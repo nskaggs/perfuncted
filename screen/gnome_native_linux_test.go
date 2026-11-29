@@ -408,3 +408,17 @@ func TestGnomeNativeCaptureDoesNotDispatchWithoutPrivateTransport(t *testing.T) 
 		t.Fatalf("unexpected temporary directory state: %v", err)
 	}
 }
+
+func TestGnomeNativeDesktopCaptureUsesAttestedCoordinates(t *testing.T) {
+	b, provider := newPrivateGnomeNativeCapture(t)
+	c, err := b.CaptureDesktop(context.Background())
+	if err != nil || c.ScreenRect != image.Rect(0, 0, 2, 2) || c.Image.Bounds().Size() != image.Pt(4, 4) {
+		t.Fatalf("desktop provenance: %+v, %v", c, err)
+	}
+	provider.mu.Lock()
+	provider.mismatchedGeometry = true
+	provider.mu.Unlock()
+	if c, err := b.CaptureDesktop(context.Background()); err == nil || c.Image != nil {
+		t.Fatalf("mismatched provenance: %+v, %v", c, err)
+	}
+}

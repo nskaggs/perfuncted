@@ -824,6 +824,8 @@ func TestScreenGrabSelectsWindowByStableIDTitleAndPID(t *testing.T) {
 	}{
 		{name: "stable id disambiguates duplicate title", args: []string{"grab", "--window-id", "editor-two", "--out", "-"}, windows: []window.Info{first, second}, wantRect: image.Rect(50, 60, 70, 75)},
 		{name: "exact title", args: []string{"grab", "--window-title", "Editor", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
+		{name: "canonical exact title", args: []string{"grab", "--window", "editor", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
+		{name: "explicit substring", args: []string{"grab", "--window-contains", "dit", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
 		{name: "pid", args: []string{"grab", "--pid", "42", "--out", "-"}, windows: []window.Info{first, second}, wantRect: image.Rect(50, 60, 70, 75)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -938,6 +940,9 @@ func TestScreenGrabWindowRejectsAmbiguityAndSelectorConflictsBeforeCapture(t *te
 			{NativeID: "two", Title: "Dialog", PID: 42, X: 8, Y: 2, W: 5, H: 5},
 		}}},
 		{name: "multiple selectors", args: []string{"grab", "--window-id", "one", "--pid", "42"}},
+		{name: "canonical selector conflict", args: []string{"grab", "--window", "Editor", "--window-title", "Editor"}},
+		{name: "empty canonical selector", args: []string{"grab", "--window", ""}},
+		{name: "empty substring selector", args: []string{"grab", "--window-contains", ""}},
 		{name: "window and rect", args: []string{"grab", "--window-id", "one", "--rect", "1,2,6,7"}},
 		{name: "background requires window selector", args: []string{"grab", "--background"}},
 		{name: "background selector cannot use rect", args: []string{"grab", "--window-id", "one", "--background", "--rect", "1,2,6,7"}},
@@ -1092,6 +1097,31 @@ func TestScreenshotPixelNearFarEdgeNeverMapsOutsideLogicalOutput(t *testing.T) {
 			if x < 0 || y < 0 || x >= tc.logical || y >= tc.logical {
 				t.Fatalf("scale=%v pixel=%d -> out of bounds (%d,%d)", tc, px, x, y)
 			}
+		}
+	}
+}
+
+func TestGrabDefaultCapturesEntireDesktop(t *testing.T) {
+	for _, command := range []string{"grab", "grab-region"} {
+		for _, bounds := range []image.Rectangle{image.Rect(0, 0, 7, 3), image.Rect(-4, -2, 12, 8)} {
+			t.Run(command+" "+bounds.String(), func(t *testing.T) {
+				var got image.Rectangle
+				capture := &pftest.Screenshotter{GrabFunc: func(_ context.Context, rect image.Rectangle) (image.Image, error) {
+					got = rect
+					return image.NewRGBA(bounds), nil
+				}}
+				var out bytes.Buffer
+				if err := runScreenCommandWithCapture(t, capture, &out, command, "--out", "-"); err != nil {
+					t.Fatal(err)
+				}
+				img, err := png.Decode(&out)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got != (image.Rectangle{}) || img.Bounds().Size() != bounds.Size() {
+					t.Fatalf("capture rect=%v output size=%v; want full desktop %v", got, img.Bounds().Size(), bounds.Size())
+				}
+			})
 		}
 	}
 }

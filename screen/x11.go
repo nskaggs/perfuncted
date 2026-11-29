@@ -167,7 +167,10 @@ func (b *X11Backend) GrabFullHash(ctx context.Context) (uint32, error) {
 		return 0, err
 	}
 	defer finish()
-	rect := image.Rect(0, 0, int(b.screen.WidthInPixels), int(b.screen.HeightInPixels))
+	rect, err := b.rootRect(ctx)
+	if err != nil {
+		return 0, err
+	}
 	if rectErr := validateX11Rect(rect); rectErr != nil {
 		return 0, rectErr
 	}
@@ -314,7 +317,10 @@ func (b *X11Backend) Grab(ctx context.Context, rect image.Rectangle) (image.Imag
 	}
 	defer finish()
 	if rect.Empty() {
-		rect = image.Rect(0, 0, int(b.screen.WidthInPixels), int(b.screen.HeightInPixels))
+		rect, err = b.rootRect(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if rectErr := validateX11Rect(rect); rectErr != nil {
 		return nil, rectErr
@@ -370,7 +376,8 @@ func (b *X11Backend) Resolution() (int, int, error) {
 		return 0, 0, err
 	}
 	defer finish()
-	return int(b.screen.WidthInPixels), int(b.screen.HeightInPixels), nil
+	rect, err := b.rootRect(context.Background())
+	return rect.Dx(), rect.Dy(), err
 }
 
 // Close closes the X11 connection.
@@ -534,4 +541,52 @@ func (b *X11Backend) siblingPixmapVisibility(tree windowTreeConnection, siblings
 		}
 	}
 	return WindowPixmapUnobscured
+}
+
+// CaptureDesktop captures the current X11 root geometry, not the dimensions
+// cached at connection setup. A resize during capture invalidates the sample.
+func (b *X11Backend) CaptureDesktop(ctx context.Context) (Capture, error) {
+	ctx = contextutil.Default(ctx)
+	if err := ctx.Err(); err != nil {
+		return Capture{}, err
+	}
+	finish, err := b.beginOperation()
+	if err != nil {
+		return Capture{}, err
+	}
+	defer finish()
+	rect, err := b.rootRect(ctx)
+	if err != nil {
+		return Capture{}, err
+	}
+	img, err := b.Grab(ctx, rect)
+	if err != nil {
+		return Capture{}, err
+	}
+	after, err := b.rootRect(ctx)
+	if err != nil {
+		return Capture{}, err
+	}
+	if after != rect || img.Bounds().Size() != rect.Size() {
+		return Capture{}, fmt.Errorf("screen/x11: root geometry changed during capture: %w", find.ErrUnverifiedCaptureGeometry)
+	}
+	return Capture{Image: img, ScreenRect: rect}, nil
+}
+
+// rootRect is called within an admitted X11 operation.
+func (b *X11Backend) rootRect(ctx context.Context) (image.Rectangle, error) {
+	if err := ctx.Err(); err != nil {
+		return image.Rectangle{}, err
+	}
+	reply, err := b.conn.GetGeometry(xproto.Drawable(b.root)).Reply()
+	if err != nil {
+		return image.Rectangle{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return image.Rectangle{}, err
+	}
+	if reply == nil || reply.Width == 0 || reply.Height == 0 {
+		return image.Rectangle{}, fmt.Errorf("screen/x11: empty capture rectangle from root geometry: %w", find.ErrUnverifiedCaptureGeometry)
+	}
+	return image.Rect(0, 0, int(reply.Width), int(reply.Height)), nil
 }

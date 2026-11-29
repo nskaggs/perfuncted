@@ -3,9 +3,12 @@
 package screen_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -16,7 +19,7 @@ import (
 )
 
 func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	size := image.Pt(896, 640)
 	session, err := perfuncted.Open(perfuncted.WithStartupContext(ctx),
@@ -57,6 +60,32 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 		}
 	}
 	check(image.Rect(-44, -26, 404, 294))
+
+	binary := filepath.Join(t.TempDir(), "pf")
+	build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", binary, "../cmd/pf")
+	build.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build CLI: %v: %s", err, out)
+	}
+	watch := exec.CommandContext(ctx, binary, "screen", "watch", "--changes", "--json", "--duration", "300ms")
+	watch.Env = session.Env()
+	wire, err := watch.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			t.Fatalf("default screen watch: %v: %s", err, exit.Stderr)
+		}
+		t.Fatal(err)
+	}
+	var initial screen.ChangeFrame
+	if err := json.NewDecoder(bytes.NewReader(wire)).Decode(&initial); err != nil {
+		t.Fatalf("decode initial stream frame: %v: %s", err, wire)
+	}
+	if !initial.FullFrame || initial.FrameID != 1 || initial.GeometryVersion != 1 || initial.BaseFrameID != nil ||
+		initial.ScreenRect != image.Rect(-44, -26, 404, 294) || initial.ImageBounds != (image.Rectangle{Max: size}) {
+		t.Fatalf("unexpected initial stream frame: %+v", initial)
+	}
+
 	sway("output HEADLESS-1 pos -70 12")
 	check(image.Rect(-70, 12, 378, 332))
 

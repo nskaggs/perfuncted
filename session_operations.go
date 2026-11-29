@@ -3,7 +3,6 @@ package perfuncted
 import (
 	context "context"
 	"errors"
-	"fmt"
 	accessibility "github.com/nskaggs/perfuncted/v2/accessibility"
 	find "github.com/nskaggs/perfuncted/v2/find"
 	input "github.com/nskaggs/perfuncted/v2/input"
@@ -424,15 +423,14 @@ func (h ScreenBundle) Capture(rect ...image.Rectangle) (r0 screen.Capture, err e
 	if len(rect) == 1 {
 		region = rect[0]
 	}
-	if len(rect) == 0 {
-		err = fmt.Errorf("screen: whole-desktop provenance unavailable; use Grab() for an image or Capture(rect) for an explicit region: %w", ErrUnsupported)
-		return
-	}
 	ctx, finish, err := h.operationScope().begin(scopeMedium, 0)
 	if err != nil {
 		return
 	}
 	defer finish(&err)
+	if len(rect) == 0 {
+		return h.backendHandle().CaptureDesktop(ctx)
+	}
 	return h.backendHandle().Capture(ctx, region)
 }
 

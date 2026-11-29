@@ -170,15 +170,18 @@ func BenchmarkWatchPixelFrameFullHD(b *testing.B) {
 		for i := 0; i < len(img.Pix); i += 4 {
 			img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = byte(i/4), byte(i/7680), 64, 255
 		}
-		capture := screen.Capture{Image: img, ScreenRect: bounds}
-		crops := []image.Rectangle{image.Rect(100, 100, 132, 132), image.Rect(160, 140, 192, 172), image.Rect(1800, 20, 1864, 36)}
-		frame := watchChangeFrame{GeometryVersion: 1}
+		crops := []image.Image{
+			img.SubImage(image.Rect(100, 100, 132, 132)),
+			img.SubImage(image.Rect(160, 140, 192, 172)),
+			img.SubImage(image.Rect(1800, 20, 1864, 36)),
+		}
+		frame := watchChangeFrame{ImageBounds: bounds, ScreenRect: bounds, GeometryVersion: 1}
 		ctx := context.Background()
 		var wire benchmarkWireCounter
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			if err := writeWatchPixelFrame(ctx, &wire, frame, capture, crops, watchPixelFrameLimit); err != nil {
+			if err := writeWatchPixelCrops(ctx, &wire, frame, crops, watchPixelFrameLimit); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -272,11 +275,11 @@ func TestScreenWatchPixelPayloads(t *testing.T) {
 
 func TestScreenWatchPixelLimit(t *testing.T) {
 	r := image.Rect(0, 0, 8, 8)
-	c := screen.Capture{Image: image.NewNRGBA(r), ScreenRect: r}
+	crops := []image.Image{image.NewNRGBA(r)}
 	f := watchChangeFrame{ImageBounds: r, ScreenRect: r, GeometryVersion: 1}
 	for _, limit := range []int{32, 200} {
 		var out bytes.Buffer
-		if err := writeWatchPixelFrame(context.Background(), &out, f, c, []image.Rectangle{r}, limit); err == nil || out.Len() != 0 {
+		if err := writeWatchPixelCrops(context.Background(), &out, f, crops, limit); err == nil || out.Len() != 0 {
 			t.Fatalf("limit=%d err=%v bytes=%d", limit, err, out.Len())
 		}
 	}

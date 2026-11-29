@@ -89,6 +89,18 @@ func certifyReleaseAccessibilityCLI(t *testing.T, s *suite) {
 	if err := json.Unmarshal(call("wait", selector, "--until", "focused", "--timeout", "5s"), &waited); err != nil || !waited.Satisfied || waited.Node.ID.ObjectPath != editable.ID.ObjectPath {
 		t.Fatalf("CLI wait: %+v %v", waited, err)
 	}
+	const fillMarker = "CLI verified fill: café 東京"
+	var fill struct {
+		Status  string
+		Receipt accessibility.ActionReceipt
+	}
+	fillOutput := call("fill", selector, "--value", fillMarker, "--expect-text", fillMarker)
+	if err := json.Unmarshal(fillOutput, &fill); err != nil || fill.Status != "verified" || fill.Receipt.Dispatch != accessibility.DispatchAccepted {
+		t.Fatalf("CLI fill receipt: %+v %v", fill, err)
+	}
+	if err := json.Unmarshal(call("wait", selector, "--text", fillMarker), &waited); err != nil || !waited.Satisfied || waited.Node.ID.ObjectPath != editable.ID.ObjectPath {
+		t.Fatalf("CLI bounded text wait: %+v %v", waited, err)
+	}
 	const marker = "CLI semantic save: café 東京"
 	call("text", selector, "--value", marker)
 	// Read-only fresh observation; never replay the text mutation.

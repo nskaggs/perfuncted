@@ -4,7 +4,7 @@ Wait for a scoped accessible control state
 
 ### Synopsis
 
-Wait for one uniquely matched accessible control using fresh complete snapshots. Notifications only wake the wait; they do not establish success. --state filters initial target selection, while --until names the state to wait for; after the first match, the wait follows that node identity. --timeout is required. --visible-only cannot be used to prove absence or a hidden state.
+Wait for one uniquely matched accessible control using fresh complete snapshots. Notifications only wake the wait; they do not establish success. --state filters initial target selection, while --until names the state to wait for; after the first match, the wait follows that node identity. --timeout is required except for a window-scoped --text presence wait, which defaults to 5s. --visible-only cannot be used to prove absence or a hidden state.
 
 ```
 pf a11y wait [flags]
@@ -28,10 +28,11 @@ pf a11y wait [flags]
       --role string                    accessible role substring
       --state stringArray              required accessible state (repeatable)
       --text string                    accessible text substring
-      --timeout duration               required maximum wait duration (e.g. 5s)
+      --timeout duration               maximum wait duration (required except window-scoped text presence: 5s)
       --until string                   state to wait for: present, absent, focused, unfocused, visible, hidden, enabled, disabled, value-changed (default "present")
       --visible-only[=true|false]      exclude invisible/off-screen nodes
       --window string                  exact managed window title
+      --window-contains string         unique managed window title substring
       --window-id string               managed window ID
 ```
 

@@ -1,6 +1,7 @@
 package screen
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
@@ -138,4 +139,11 @@ func (c Capture) ScreenPoint(pixel image.Point) (image.Point, error) {
 		X: c.ScreenRect.Min.X + int(xOffset),
 		Y: c.ScreenRect.Min.Y + int(yOffset),
 	}, nil
+}
+
+// DesktopCapturer is an optional screenshot backend capability that returns
+// the actual desktop-coordinate rectangle represented by the same capture.
+// Backends that cannot attest this mapping must not implement it.
+type DesktopCapturer interface {
+	CaptureDesktop(context.Context) (Capture, error)
 }

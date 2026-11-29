@@ -1,0 +1,167 @@
+package screen
+
+import (
+	"context"
+	"fmt"
+	"image"
+	"slices"
+	"time"
+)
+
+// ChangeFrame describes one reconstructable observation. Full frames have no
+// base; deltas refer to the previous delivered frame. Pixel crops, when
+// requested, are independently owned by the consumer.
+type ChangeFrame struct {
+	FrameID         uint64            `json:"frame_id"`
+	GeometryVersion uint64            `json:"geometry_version"`
+	BaseFrameID     *uint64           `json:"base_frame_id"`
+	Timestamp       time.Time         `json:"timestamp"`
+	ScreenRect      image.Rectangle   `json:"screen_rect"`
+	ImageBounds     image.Rectangle   `json:"image_bounds"`
+	DirtyRects      []image.Rectangle `json:"dirty_rects"`
+	FullFrame       bool              `json:"full_frame"`
+	Pixels          []image.Image     `json:"-"`
+}
+
+// ObserveChanges polls a capture source and delivers each changed frame before
+// sampling again. Backpressure is deliberate: no frame is queued or dropped,
+// so a slow consumer can never receive a delta with a missing base. Each call
+// has its own reconstruction state. Capture sources return owned snapshots;
+// delivery is synchronous and must honor cancellation.
+func ObserveChanges(ctx context.Context, poll time.Duration, includePixels bool, sample func(context.Context) (Capture, error), deliver func(ChangeFrame) error) error {
+	if ctx == nil || poll <= 0 || sample == nil || deliver == nil {
+		return fmt.Errorf("screen: invalid observation arguments")
+	}
+	var previous Capture
+	var id, version uint64
+	timer := time.NewTimer(poll)
+	timer.Stop()
+	defer timer.Stop()
+	for ctx.Err() == nil {
+		current, err := sample(ctx)
+		if err != nil {
+			return err
+		}
+		if cancelErr := ctx.Err(); cancelErr != nil {
+			return cancelErr
+		}
+		frame, changed, err := changeFrame(previous, current, id, version, includePixels)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if changed {
+			if err := deliver(frame); err != nil {
+				return err
+			}
+			id, version = frame.FrameID, frame.GeometryVersion
+		}
+		previous = current
+		timer.Reset(poll)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return ctx.Err()
+}
+
+func changeFrame(previous, current Capture, id, version uint64, includePixels bool) (ChangeFrame, bool, error) {
+	view, err := dirtyFrame(current.Image)
+	if err != nil {
+		return ChangeFrame{}, false, err
+	}
+	bounds := view.bounds
+	if _, geometryErr := current.ScreenPoint(bounds.Min); geometryErr != nil {
+		return ChangeFrame{}, false, geometryErr
+	}
+	geometryChanged := id == 0 || current.ScreenRect != previous.ScreenRect || bounds != previous.Image.Bounds()
+	var dirty []image.Rectangle
+	var resync bool
+	if geometryChanged {
+		version++
+	} else {
+		dirty, resync, err = DirtyRects(previous.Image, current.Image, 256)
+		if err != nil {
+			return ChangeFrame{}, false, err
+		}
+	}
+	full := geometryChanged || resync || slices.Equal(dirty, []image.Rectangle{bounds})
+	if !full && len(dirty) == 0 {
+		return ChangeFrame{}, false, nil
+	}
+	frame := ChangeFrame{FrameID: id + 1, GeometryVersion: version, Timestamp: time.Now().UTC(), ScreenRect: current.ScreenRect, ImageBounds: bounds, FullFrame: full}
+	if full {
+		frame.DirtyRects = []image.Rectangle{current.ScreenRect}
+		dirty = []image.Rectangle{bounds}
+	} else {
+		frame.BaseFrameID = &id
+		frame.DirtyRects, err = desktopDirtyRects(current, dirty)
+		if err != nil {
+			return ChangeFrame{}, false, err
+		}
+	}
+	if includePixels {
+		frame.Pixels, err = ownedChangeCrops(current.Image, dirty)
+		if err != nil {
+			return ChangeFrame{}, false, err
+		}
+	}
+	return frame, true, nil
+}
+
+func ownedChangeCrops(source image.Image, dirty []image.Rectangle) ([]image.Image, error) {
+	// Bound owned crop allocations before copying. The CLI also bounds the
+	// serialized record at the encoding boundary.
+	bounds := source.Bounds()
+	if bounds.Dx() > 16384 || bounds.Dy() > 16384 || bounds.Dx() > (16<<20)/bounds.Dy() {
+		return nil, fmt.Errorf("screen watch: pixel frame exceeds dimension limit")
+	}
+	pixels := make([]image.Image, 0, len(dirty))
+	for _, r := range dirty {
+		pixels = append(pixels, copyChangeCrop(source, r))
+	}
+	return pixels, nil
+}
+
+func desktopDirtyRects(capture Capture, dirty []image.Rectangle) ([]image.Rectangle, error) {
+	rects := make([]image.Rectangle, 0, len(dirty))
+	for _, r := range dirty {
+		min, err := capture.ScreenPoint(r.Min)
+		if err != nil {
+			return nil, err
+		}
+		last, err := capture.ScreenPoint(r.Max.Sub(image.Pt(1, 1)))
+		if err != nil {
+			return nil, err
+		}
+		rects = append(rects, image.Rectangle{Min: min, Max: last.Add(image.Pt(1, 1))})
+	}
+	return rects, nil
+}
+
+// Copy exact bytes rather than color-converting partially transparent pixels.
+func copyChangeCrop(src image.Image, r image.Rectangle) image.Image {
+	switch img := src.(type) {
+	case *image.RGBA:
+		dst := image.NewRGBA(r)
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			start := img.PixOffset(r.Min.X, y)
+			copy(dst.Pix[dst.PixOffset(r.Min.X, y):], img.Pix[start:start+r.Dx()*4])
+		}
+		return dst
+	case *image.NRGBA:
+		dst := image.NewNRGBA(r)
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			start := img.PixOffset(r.Min.X, y)
+			copy(dst.Pix[dst.PixOffset(r.Min.X, y):], img.Pix[start:start+r.Dx()*4])
+		}
+		return dst
+	default:
+		// DirtyRects validates the layout before reaching this point.
+		return nil
+	}
+}

@@ -26,6 +26,7 @@ pf a11y text [flags]
       --value string                   replacement text
       --visible-only[=true|false]      exclude invisible/off-screen nodes
       --window string                  exact managed window title
+      --window-contains string         unique managed window title substring
       --window-id string               managed window ID
 ```
 

@@ -25,6 +25,7 @@ type accessibilityCLIOptions struct {
 	appName        string
 	pid            int32
 	window         string
+	windowContains string
 	windowID       string
 	maxDepth       int
 	maxNodes       int
@@ -53,7 +54,10 @@ func (o accessibilityCLIOptions) requireScope() error {
 			return fmt.Errorf("accessibility: %s must be nonnegative", bound.name)
 		}
 	}
-	if strings.TrimSpace(o.appName) == "" && o.pid == 0 && strings.TrimSpace(o.window) == "" && strings.TrimSpace(o.windowID) == "" {
+	if strings.TrimSpace(o.windowContains) != "" && (strings.TrimSpace(o.window) != "" || strings.TrimSpace(o.windowID) != "") {
+		return fmt.Errorf("accessibility: --window-contains cannot be combined with another window selector")
+	}
+	if strings.TrimSpace(o.appName) == "" && o.pid == 0 && !o.hasWindowScope() {
 		return fmt.Errorf("accessibility: an explicit --app, --pid, --window, or --window-id scope is required")
 	}
 	return nil
@@ -63,7 +67,7 @@ func (o accessibilityCLIOptions) root(ctx context.Context, pf *perfuncted.Sessio
 	if err := o.requireScope(); err != nil {
 		return accessibility.NodeID{}, err
 	}
-	if strings.TrimSpace(o.window) != "" || strings.TrimSpace(o.windowID) != "" {
+	if o.hasWindowScope() {
 		return o.windowRoot(ctx, pf)
 	}
 	app, err := pf.Accessibility().WithContext(ctx).FindApplication(accessibility.ApplicationFilter{ //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
@@ -102,6 +106,13 @@ func (o accessibilityCLIOptions) windowRoot(ctx context.Context, pf *perfuncted.
 }
 
 func (o accessibilityCLIOptions) managedWindowID(ctx context.Context, pf *perfuncted.Session) (string, error) {
+	if strings.TrimSpace(o.windowContains) != "" {
+		target, err := findWindowByTitle(ctx, pf.Windows(), strings.TrimSpace(o.windowContains))
+		if err != nil {
+			return "", err
+		}
+		return target.ID().String(), nil
+	}
 	managedWindowID := strings.TrimSpace(o.windowID)
 	if strings.TrimSpace(o.window) != "" {
 		managedWindow, err := pf.Windows().WithContext(ctx).Find(window.Match{TitleExact: strings.TrimSpace(o.window)}) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
@@ -121,18 +132,30 @@ func (o accessibilityCLIOptions) managedWindowID(ctx context.Context, pf *perfun
 
 func (o accessibilityCLIOptions) locator(ctx context.Context, pf *perfuncted.Session, selector accessibility.Selector) (*perfuncted.AccessibilityLocator, error) {
 	if o.hasWindowScope() {
-		managedWindowID, err := o.managedWindowID(ctx, pf)
+		var target *perfuncted.Window
+		var err error
+		switch {
+		case strings.TrimSpace(o.window) != "":
+			target, err = pf.Windows().WithContext(ctx).Find(window.Title(strings.TrimSpace(o.window))) //nolint:contextcheck // Bound by WithContext.
+		case strings.TrimSpace(o.windowContains) != "":
+			target, err = findWindowByTitle(ctx, pf.Windows(), strings.TrimSpace(o.windowContains))
+		default:
+			target, err = resolveWindowID(ctx, pf.Windows(), strings.TrimSpace(o.windowID), true)
+		}
 		if err != nil {
 			return nil, err
 		}
+		if strings.TrimSpace(o.window) != "" && strings.TrimSpace(o.windowID) != "" && target.ID().String() != strings.TrimSpace(o.windowID) {
+			return nil, fmt.Errorf("accessibility: --window and --window-id identify different managed windows")
+		}
 		if strings.TrimSpace(o.appName) != "" || o.pid != 0 {
-			if _, err := pf.Accessibility().WithContext(ctx).FindApplication(accessibility.ApplicationFilter{ //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
-				Name: strings.TrimSpace(o.appName), PID: o.pid, WindowID: managedWindowID,
+			if _, err := pf.Accessibility().WithContext(ctx).FindApplication(accessibility.ApplicationFilter{ //nolint:contextcheck // Bound by WithContext.
+				Name: strings.TrimSpace(o.appName), PID: o.pid, WindowID: target.ID().String(),
 			}); err != nil {
 				return nil, err
 			}
 		}
-		return pf.Accessibility().LocatorForWindow(managedWindowID, selector, o.snapshot()), nil
+		return target.LocatorWithOptions(selector, o.snapshot()), nil
 	}
 	return pf.Accessibility().LocatorForApplication(accessibility.ApplicationFilter{
 		Name: strings.TrimSpace(o.appName), PID: o.pid,
@@ -291,6 +314,7 @@ func addScopeFlags(cmd *cobra.Command, opts *accessibilityCLIOptions) {
 	cmd.Flags().StringVar(&opts.appName, "app", "", "accessible application name substring")
 	cmd.Flags().Int32Var(&opts.pid, "pid", 0, "exact application process ID")
 	cmd.Flags().StringVar(&opts.window, "window", "", "exact managed window title")
+	cmd.Flags().StringVar(&opts.windowContains, "window-contains", "", "unique managed window title substring")
 	cmd.Flags().StringVar(&opts.windowID, "window-id", "", "managed window ID")
 }
 
@@ -351,7 +375,7 @@ func openAccessibilityScopeSession(ctx context.Context, openPF, openWindowPF ses
 }
 
 func (o accessibilityCLIOptions) hasWindowScope() bool {
-	return strings.TrimSpace(o.window) != "" || strings.TrimSpace(o.windowID) != ""
+	return strings.TrimSpace(o.window) != "" || strings.TrimSpace(o.windowID) != "" || strings.TrimSpace(o.windowContains) != ""
 }
 
 func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nolint:gocyclo // command wiring keeps the public workflow in one place.
@@ -441,7 +465,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 	wait := &cobra.Command{
 		Use:   "wait",
 		Short: "Wait for a scoped accessible control state",
-		Long:  "Wait for one uniquely matched accessible control using fresh complete snapshots. Notifications only wake the wait; they do not establish success. --state filters initial target selection, while --until names the state to wait for; after the first match, the wait follows that node identity. --timeout is required. --visible-only cannot be used to prove absence or a hidden state.",
+		Long:  "Wait for one uniquely matched accessible control using fresh complete snapshots. Notifications only wake the wait; they do not establish success. --state filters initial target selection, while --until names the state to wait for; after the first match, the wait follows that node identity. --timeout is required except for a window-scoped --text presence wait, which defaults to 5s. --visible-only cannot be used to prove absence or a hidden state.",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			if err := waitOpts.requireScope(); err != nil {
@@ -450,6 +474,9 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 			state, err := parseAccessibilityWaitState(waitUntil)
 			if err != nil {
 				return err
+			}
+			if !c.Flags().Changed("timeout") && waitOpts.hasWindowScope() && strings.TrimSpace(waitQuery.Text) != "" && !c.Flags().Changed("until") {
+				waitTimeout = 5 * time.Second
 			}
 			if waitTimeout <= 0 {
 				return fmt.Errorf("accessibility: --timeout must be positive")
@@ -494,7 +521,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 	addSnapshotFlags(wait, &waitOpts)
 	addQueryFlags(wait, &waitQuery, &waitAttributes)
 	wait.Flags().StringVar(&waitUntil, "until", string(perfuncted.AccessibilityWaitPresent), "state to wait for: present, absent, focused, unfocused, visible, hidden, enabled, disabled, value-changed")
-	wait.Flags().DurationVar(&waitTimeout, "timeout", 0, "required maximum wait duration (e.g. 5s)")
+	wait.Flags().DurationVar(&waitTimeout, "timeout", 0, "maximum wait duration (required except window-scoped text presence: 5s)")
 	wait.Flags().DurationVar(&waitPoll, "poll", 0, "fallback polling interval (defaults to the session interval)")
 
 	var focusedJSON bool
@@ -838,7 +865,7 @@ Examples:
 	raw.Flags().Int32Var(&rawPosition, "position", 0, "paste character position")
 	raw.Flags().Int32Var(&rawIndex, "index", 0, "child/row/column index")
 
-	cmd.AddCommand(apps, tree, find, wait, focused, atPoint, events, action, focus, text, raw)
+	cmd.AddCommand(apps, tree, find, wait, focused, atPoint, events, action, focus, text, raw, semanticActionCmd(openPF, openWindowPF, false), semanticActionCmd(openPF, openWindowPF, true))
 	return cmd
 }
 

@@ -860,11 +860,15 @@ func (s *sessionCore) waitWithEvidence(
 	defer ticker.Stop()
 	var evaluationFailures waitEvaluateFailures
 	evaluationFailures.failFast = config.failFast
+	sources := waitSourcesFor(condition)
 	for {
 		if err := s.waitState(ctx); err != nil {
 			return evidence, err
 		}
-		epoch := s.waitChanges()
+		var epoch *waitEpoch
+		if sources != 0 {
+			epoch = s.waitChangesFor(sources)
+		}
 		evidence.Evaluations++
 		ok, err := s.evaluateWaitCondition(ctx, condition, &evaluationFailures)
 		if err != nil {
@@ -877,9 +881,6 @@ func (s *sessionCore) waitWithEvidence(
 				return evidence, err
 			}
 			return evidence, nil
-		}
-		if condition.pollingOnly() {
-			epoch = nil
 		}
 		select {
 		case <-ctx.Done():
@@ -943,8 +944,8 @@ func (s *sessionCore) waitState(ctx context.Context) error {
 }
 
 type invalidationHub struct {
-	mu    sync.Mutex
-	epoch *waitEpoch
+	mu     sync.Mutex
+	epochs [4]*waitEpoch
 }
 
 // waitEpoch is immutable once notify closes done. Each waiter retains the
@@ -956,21 +957,36 @@ type waitEpoch struct {
 }
 
 func newInvalidationHub() *invalidationHub {
-	return &invalidationHub{epoch: &waitEpoch{done: make(chan struct{})}}
+	return &invalidationHub{}
 }
 
-func (h *invalidationHub) subscribe() *waitEpoch {
+func (h *invalidationHub) subscribe() *waitEpoch { return h.subscribeFor(waitAllSources) }
+
+func (h *invalidationHub) subscribeFor(sources waitSources) *waitEpoch {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.epoch
+	if h.epochs[sources] == nil {
+		h.epochs[sources] = &waitEpoch{done: make(chan struct{})}
+	}
+	return h.epochs[sources]
 }
 
 func (h *invalidationHub) notify(change waitChange) {
 	h.mu.Lock()
-	epoch := h.epoch
-	epoch.change = cloneWaitChange(change)
-	close(epoch.done)
-	h.epoch = &waitEpoch{done: make(chan struct{})}
+	for mask, epoch := range h.epochs {
+		if epoch == nil {
+			continue
+		}
+		if change.source == "window" && waitSources(mask)&waitWindowSource == 0 {
+			continue
+		}
+		if change.source == "accessibility" && waitSources(mask)&waitAccessibilitySource == 0 {
+			continue
+		}
+		epoch.change = cloneWaitChange(change)
+		close(epoch.done)
+		h.epochs[mask] = nil
+	}
 	h.mu.Unlock()
 }
 
@@ -991,66 +1007,73 @@ type windowChangeSource interface {
 	WindowChanges() <-chan struct{}
 }
 
-func (s *sessionCore) waitChanges() *waitEpoch { //nolint:gocyclo // one hub owns independent window and accessibility sources.
+func (s *sessionCore) waitChanges() *waitEpoch { return s.waitChangesFor(waitAllSources) }
+
+func (s *sessionCore) waitChangesFor(sources waitSources) *waitEpoch { //nolint:gocyclo // Both optional event sources feed the same session-owned hub.
 	s.hubOnce.Do(func() {
-		hub := newInvalidationHub()
 		s.hubMu.Lock()
-		s.hub = hub
+		s.hub = newInvalidationHub()
 		s.hubMu.Unlock()
-		if s.windows != nil && !util.IsNil(s.windows.backend()) {
-			if source, ok := s.windows.backend().(windowChangeSource); ok {
-				if changes := source.WindowChanges(); changes != nil {
+	})
+	s.hubMu.RLock()
+	hub := s.hub
+	s.hubMu.RUnlock()
+	epoch := hub.subscribeFor(sources)
+	if sources&waitWindowSource != 0 {
+		s.waitWindowOnce.Do(func() {
+			if s.windows != nil && !util.IsNil(s.windows.backend()) {
+				if source, ok := s.windows.backend().(windowChangeSource); ok {
+					if changes := source.WindowChanges(); changes != nil {
+						go func() {
+							for {
+								select {
+								case <-s.ctx.Done():
+									return
+								case _, ok := <-changes:
+									if !ok {
+										return
+									}
+									hub.notify(waitChange{source: "window"})
+								}
+							}
+						}()
+					}
+				}
+			}
+		})
+	}
+	if sources&waitAccessibilitySource != 0 {
+		s.waitAccessibilityOnce.Do(func() {
+			if s.accessibility != nil && !util.IsNil(s.accessibility.backend) {
+				var openEvents func(context.Context, accessibility.EventOptions) (<-chan accessibility.Event, error)
+				if owner, ok := s.accessibility.backend.(*accessibilityBackendOwner); ok {
+					openEvents = owner.EventsAcrossReopens
+				} else if source, ok := s.accessibility.backend.(accessibility.EventSource); ok {
+					openEvents = source.Events
+				}
+				if openEvents != nil {
 					go func() {
+						events, err := openEvents(s.ctx, accessibility.EventOptions{Buffer: 128})
+						if err != nil || events == nil {
+							return
+						}
 						for {
 							select {
 							case <-s.ctx.Done():
 								return
-							case _, ok := <-changes:
+							case event, ok := <-events:
 								if !ok {
 									return
 								}
-								hub.notify(waitChange{source: "window"})
+								hub.notify(waitChange{source: "accessibility", event: &event})
 							}
 						}
 					}()
 				}
 			}
-		}
-		if s.accessibility != nil && !util.IsNil(s.accessibility.backend) {
-			var openEvents func(context.Context, accessibility.EventOptions) (<-chan accessibility.Event, error)
-			if owner, ok := s.accessibility.backend.(*accessibilityBackendOwner); ok {
-				openEvents = owner.EventsAcrossReopens
-			} else if source, ok := s.accessibility.backend.(accessibility.EventSource); ok {
-				openEvents = source.Events
-			}
-			if openEvents != nil {
-				go func() {
-					events, err := openEvents(s.ctx, accessibility.EventOptions{Buffer: 128})
-					if err != nil || events == nil {
-						return
-					}
-					for {
-						select {
-						case <-s.ctx.Done():
-							return
-						case event, ok := <-events:
-							if !ok {
-								return
-							}
-							hub.notify(waitChange{source: "accessibility", event: &event})
-						}
-					}
-				}()
-			}
-		}
-	})
-	s.hubMu.RLock()
-	hub := s.hub
-	s.hubMu.RUnlock()
-	if hub == nil {
-		return nil
+		})
 	}
-	return hub.subscribe()
+	return epoch
 }
 
 func (s *sessionCore) notifyWaiters() {
@@ -1084,4 +1107,38 @@ func WaitFailFast() WaitOption {
 		config.failFast = true
 		return nil
 	}
+}
+
+type waitSources uint8
+
+const (
+	waitWindowSource waitSources = 1 << iota
+	waitAccessibilitySource
+	waitAllSources = waitWindowSource | waitAccessibilitySource
+)
+
+// Conditions declare the capabilities they actually observe. Unknown custom
+// event-driven conditions retain conservative coverage; polling-only conditions
+// need neither subscription. Application invalidations wake all event waiters.
+func waitSourcesFor(condition Condition) waitSources {
+	if condition.pollingOnly() {
+		return 0
+	}
+	caps, err := conditionCapabilities(condition)
+	if err != nil || len(caps) == 0 {
+		return waitAllSources
+	}
+	var sources waitSources
+	for _, cap := range caps {
+		switch cap {
+		case CapabilityWindows:
+			sources |= waitWindowSource
+		case CapabilityAccessibility:
+			sources |= waitAccessibilitySource
+		}
+	}
+	if sources == 0 {
+		return waitAllSources
+	}
+	return sources
 }

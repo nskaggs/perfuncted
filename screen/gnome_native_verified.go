@@ -11,6 +11,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
 )
 
 // GrabVerified captures the requested GNOME logical desktop region only when
@@ -20,18 +21,29 @@ import (
 //
 // This intentionally uses CaptureRegion rather than Grab: Grab normalizes
 // images after discarding the compositor's capture geometry metadata.
-//
-//nolint:gocyclo // Compositor capture geometry and cleanup are validated together.
 func (b *GnomeNativeScreenBackend) GrabVerified(ctx context.Context, rect image.Rectangle) (result find.VerifiedTemplateCapture, retErr error) {
+	if rect.Empty() {
+		return result, fmt.Errorf("screen/gnome-native: verified capture requires nonempty rectangle")
+	}
+	return b.grabVerified(ctx, rect)
+}
+
+// CaptureDesktop returns the full desktop and its native coordinate mapping.
+func (b *GnomeNativeScreenBackend) CaptureDesktop(ctx context.Context) (Capture, error) {
+	verified, err := b.grabVerified(ctx, image.Rectangle{})
+	if err != nil {
+		return Capture{}, err
+	}
+	return Capture{Image: verified.Image, ScreenRect: verified.DesktopRect}, nil
+}
+
+func (b *GnomeNativeScreenBackend) grabVerified(ctx context.Context, rect image.Rectangle) (result find.VerifiedTemplateCapture, retErr error) { //nolint:gocyclo // Keep transport cleanup and geometry validation in one capture transaction.
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
 	if b == nil || b.bridge == nil {
 		return result, fmt.Errorf("screen/gnome-native: backend is not initialised")
-	}
-	if rect.Empty() {
-		return result, fmt.Errorf("screen/gnome-native: verified capture requires nonempty rectangle")
 	}
 	if err := validateGnomeCaptureRect(rect); err != nil {
 		return result, err
@@ -51,12 +63,23 @@ func (b *GnomeNativeScreenBackend) GrabVerified(ctx context.Context, rect image.
 			result = find.VerifiedTemplateCapture{}
 		}
 	}()
-	captured, err := b.bridge.CaptureRegion(ctx, int(file.Fd()), rect)
+	var captured gnomebridge.ScreenCapture
+	if rect.Empty() {
+		captured, err = b.bridge.CaptureFull(ctx, int(file.Fd()))
+	} else {
+		captured, err = b.bridge.CaptureRegion(ctx, int(file.Fd()), rect)
+	}
 	if err != nil {
 		return result, err
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return result, ctxErr
+	}
+	if rect.Empty() {
+		if captured.Width <= 0 || captured.Height <= 0 || int64(captured.X)+int64(captured.Width) > int64(math.MaxInt) || int64(captured.Y)+int64(captured.Height) > int64(math.MaxInt) {
+			return result, fmt.Errorf("screen/gnome-native: invalid desktop geometry: %w", find.ErrUnverifiedCaptureGeometry)
+		}
+		rect = image.Rect(int(captured.X), int(captured.Y), int(captured.X)+int(captured.Width), int(captured.Y)+int(captured.Height))
 	}
 	if captured.X != int32(rect.Min.X) || captured.Y != int32(rect.Min.Y) ||
 		int(captured.Width) != rect.Dx() || int(captured.Height) != rect.Dy() {

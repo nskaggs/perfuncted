@@ -67,17 +67,20 @@ type sessionCore struct {
 	ctx    context.Context //nolint:containedctx // session owns this context
 	cancel context.CancelFunc
 
-	lifecycleMu sync.Mutex
-	closed      bool
-	apps        []*applicationState
+	lifecycleMu   sync.Mutex
+	closed        bool
+	apps          []*applicationState
+	screenWatches sync.WaitGroup
 
 	closeOnce sync.Once
 	closeDone chan struct{}
 	closeErr  error
 
-	hubOnce sync.Once
-	hubMu   sync.RWMutex
-	hub     *invalidationHub
+	hubOnce               sync.Once
+	waitWindowOnce        sync.Once
+	waitAccessibilityOnce sync.Once
+	hubMu                 sync.RWMutex
+	hub                   *invalidationHub
 }
 
 // Open creates a new Session, resolving backends and optionally starting
@@ -465,6 +468,10 @@ func (s *sessionCore) close() error {
 	if s.accessibility != nil {
 		errs = append(errs, s.accessibility.close())
 	}
+
+	// Cancellation and backend closure have revoked every admitted watch.
+	// Join producers before returning or tearing down the desktop.
+	s.screenWatches.Wait()
 
 	if s.infra != nil {
 		errs = append(errs, s.infra.stop())

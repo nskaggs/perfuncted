@@ -42,6 +42,7 @@ pf a11y action [flags]
       --timeout duration               maximum time for a verified action (must be positive) (default 5s)
       --visible-only[=true|false]      exclude invisible/off-screen nodes
       --window string                  exact managed window title
+      --window-contains string         unique managed window title substring
       --window-id string               managed window ID
 ```
 

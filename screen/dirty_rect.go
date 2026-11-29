@@ -1,6 +1,7 @@
 package screen
 
 import (
+	"bytes"
 	"fmt"
 	"image"
 
@@ -43,6 +44,10 @@ func DirtyRects(before, after image.Image, maxRects int) (rects []image.Rectangl
 		ar := a.pix[y*a.stride : y*a.stride+w*4]
 		br := b.pix[y*b.stride : y*b.stride+w*4]
 		clear(next)
+		if bytes.Equal(ar, br) {
+			prev, next = next, prev
+			continue
+		}
 		for x := 0; x < w; {
 			if equalDirtyPixel(ar, br, x) {
 				x++

@@ -317,14 +317,18 @@ func windowCmd(
 	var verifyTitle bool
 	var verifyTitleTimeout, verifyTitlePoll time.Duration
 	activate := &cobra.Command{
-		Use:   "activate <pattern>",
-		Short: "Bring a window to the foreground by title substring (case-insensitive)",
-		Args:  cobra.ExactArgs(1),
+		Use:   "activate [pattern]",
+		Short: "Bring a selected window to the foreground",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return activateSelectedWindow(cmd, args[0], openPF, syncIf, findWindowByTitle, verifyTitle, verifyTitleTimeout, verifyTitlePoll)
+			selection, resolver, err := canonicalWindowActionSelector(cmd, args)
+			if err != nil {
+				return err
+			}
+			return activateSelectedWindow(cmd, selection, openPF, syncIf, resolver, verifyTitle, verifyTitleTimeout, verifyTitlePoll)
 		},
 	}
 
+	addCanonicalWindowActionFlags(activate)
 	activate.Flags().BoolVar(&verifyTitle, "verify", true, "verify actual window focus")
 	activate.Flags().DurationVar(&verifyTitleTimeout, "verify-timeout", 2*time.Second, "maximum time to verify focus")
 	activate.Flags().DurationVar(&verifyTitlePoll, "verify-poll", 50*time.Millisecond, "verification polling interval")
@@ -788,20 +792,19 @@ func windowCmd(
 	cmd.AddCommand(find, waitFor, waitClose, watch, findByTitle, getGeom, isVisible)
 
 	closeWin := &cobra.Command{
-		Use:   "close <title>",
-		Short: "Close a window by title",
-		Args:  cobra.ExactArgs(1),
+		Use:   "close [title]",
+		Short: "Close a selected window",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			selection, resolver, err := canonicalWindowActionSelector(cmd, args)
+			if err != nil {
+				return err
+			}
 			pf, err := openPF(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			target, err := findWindowByTitle(
-				cmd.Context(),
-				pf.Windows(),
-				args[0],
-			)
+			target, err := resolver(cmd.Context(), pf.Windows(), selection)
 			if err != nil {
 				return err
 			}
@@ -811,9 +814,11 @@ func windowCmd(
 			if err := syncIf(cmd.Context(), pf); err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "closed: %s\n", args[0])
+			return writeCLIOutput(cmd.OutOrStdout(), "closed: %s\n", selection)
 		},
 	}
+
+	addCanonicalWindowActionFlags(closeWin)
 
 	var minimizeID string
 	minimize := &cobra.Command{

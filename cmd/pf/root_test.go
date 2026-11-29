@@ -1952,3 +1952,31 @@ func TestCLIConfiguredNestedAndTraceOptionsRespectCanceledOpen(t *testing.T) {
 		})
 	}
 }
+
+func TestCanonicalRootJSONFlag(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		ok   bool
+	}{
+		{[]string{"--json", "window", "list"}, true},
+		{[]string{"window", "list", "--json"}, true},
+		{[]string{"--json", "window", "list", "--output", "json"}, true},
+		{[]string{"--json", "window", "list", "--output", "plain"}, false},
+		{[]string{"--json", "screen", "grab", "--out", "-"}, false},
+	} {
+		opens := 0
+		out, stderr, code := captureRunIO(t, tc.args, func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				opens++
+				return pftest.New(nil, nil, &pftest.Manager{Lists: [][]window.Info{{{NativeID: "1", Title: "Editor"}}}}, nil), nil
+			}
+		})
+		if tc.ok {
+			if code != 0 || !json.Valid([]byte(out)) || opens != 1 {
+				t.Fatalf("%v: out=%q err=%q code=%d opens=%d", tc.args, out, stderr, code, opens)
+			}
+		} else if code == 0 || out != "" || opens != 0 {
+			t.Fatalf("invalid format: %v out=%q err=%q code=%d opens=%d", tc.args, out, stderr, code, opens)
+		}
+	}
+}

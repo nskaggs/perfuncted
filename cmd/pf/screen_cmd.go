@@ -49,7 +49,7 @@ type screenWindowSelector struct {
 }
 
 func parseScreenWindowSelector(cmd *cobra.Command, id, title string, pid int32, metadata string) (screenWindowSelector, bool, error) {
-	changed := []string{"window-id", "window-title", "pid"}
+	changed := []string{"window-id", "window-title", "window", "window-contains", "pid"}
 	selected := make([]string, 0, len(changed))
 	for _, flag := range changed {
 		if cmd.Flags().Changed(flag) {
@@ -63,13 +63,20 @@ func parseScreenWindowSelector(cmd *cobra.Command, id, title string, pid int32, 
 		return screenWindowSelector{}, false, nil
 	}
 	if len(selected) != 1 {
-		return screenWindowSelector{}, false, fmt.Errorf("%w: choose exactly one of --window-id, --window-title, or --pid", perfuncted.ErrInvalidArgument)
+		return screenWindowSelector{}, false, fmt.Errorf("%w: choose exactly one window selector: --window-id, --window, --window-title, --window-contains, or --pid", perfuncted.ErrInvalidArgument)
 	}
 	if cmd.Flags().Changed("rect") {
 		return screenWindowSelector{}, false, fmt.Errorf("%w: --rect cannot be combined with a window selector", perfuncted.ErrInvalidArgument)
 	}
 	if cmd.Flags().Changed("metadata") && (metadata == "" || metadata == "-") {
 		return screenWindowSelector{}, false, fmt.Errorf("%w: --metadata requires a file path separate from stdout", perfuncted.ErrInvalidArgument)
+	}
+	if selected[0] == "window" || selected[0] == "window-contains" {
+		var err error
+		title, err = cmd.Flags().GetString(selected[0])
+		if err != nil {
+			return screenWindowSelector{}, false, err
+		}
 	}
 	return validateScreenWindowSelector(selected[0], id, title, pid)
 }
@@ -82,9 +89,9 @@ func validateScreenWindowSelector(kind, id, title string, pid int32) (screenWind
 			return screenWindowSelector{}, false, fmt.Errorf("%w: --window-id must be non-empty", perfuncted.ErrInvalidArgument)
 		}
 		selector.id = id
-	case "window-title":
+	case "window-title", "window", "window-contains":
 		if title == "" {
-			return screenWindowSelector{}, false, fmt.Errorf("%w: --window-title must be non-empty", perfuncted.ErrInvalidArgument)
+			return screenWindowSelector{}, false, fmt.Errorf("%w: --%s must be non-empty", perfuncted.ErrInvalidArgument, kind)
 		}
 		selector.title = title
 	case "pid":
@@ -99,9 +106,11 @@ func validateScreenWindowSelector(kind, id, title string, pid int32) (screenWind
 func resolveScreenWindow(ctx context.Context, bundle perfuncted.WindowBundle, selector screenWindowSelector) (*perfuncted.Window, error) {
 	switch selector.kind {
 	case "window-id":
-		return findWindowByStableID(ctx, bundle, selector.id)
-	case "window-title":
+		return resolveWindowID(ctx, bundle, selector.id, true)
+	case "window-title", "window":
 		return bundle.WithContext(ctx).Find(window.Match{TitleExact: selector.title}) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+	case "window-contains":
+		return findWindowByTitle(ctx, bundle, selector.title)
 	case "pid":
 		pid := selector.pid
 		return bundle.WithContext(ctx).Find(window.Match{PID: &pid}) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
@@ -173,9 +182,10 @@ func screenCmd(
 
 	grab := &cobra.Command{
 		Use:   "grab",
-		Short: "Capture a screen region or selected window as PNG",
-		Long: `Capture a screen region, or select one window with exactly one of --window-id,
---window-title, or --pid. Window title matching is exact and case-insensitive;
+		Short: "Capture the desktop, a screen region, or selected window as PNG",
+		Long: `Capture the entire desktop by default, an explicit --rect region, or select one window with exactly one of --window-id,
+--window, --window-title (legacy alias), --window-contains, or --pid. Title
+matching is exact and case-insensitive unless --window-contains is used;
 PID selection fails if that process owns multiple windows. Window selectors
 cannot be combined with --rect. Window capture uses the window manager's
 reported bounds to crop the visible desktop composite, so overlapping windows
@@ -201,7 +211,7 @@ goes to stderr.`,
 				return fmt.Errorf("%w: --background requires a window selector", perfuncted.ErrInvalidArgument)
 			}
 			var r image.Rectangle
-			if !hasWindowSelector {
+			if !hasWindowSelector && cmd.Flags().Changed("rect") {
 				r, err = parseRect(grabRectFlag)
 				if err != nil {
 					return err
@@ -294,10 +304,12 @@ goes to stderr.`,
 			return writeCLIMessage(cmd.OutOrStdout(), out)
 		},
 	}
-	grab.Flags().StringVar(&grabRectFlag, "rect", "0,0,1920,1080", "x0,y0,x1,y1")
+	grab.Flags().StringVar(&grabRectFlag, "rect", "", "x0,y0,x1,y1 (default: entire desktop)")
 	grab.Flags().StringVar(&grabOutFlag, "out", "", "PNG output path or '-' for stdout (Flatpak defaults to stdout when redirected; native defaults to /tmp/pf-grab.png)")
 	grab.Flags().StringVar(&grabWindowIDFlag, "window-id", "", "capture the visible screen rectangle of one stable window ID")
 	grab.Flags().StringVar(&grabWindowTitleFlag, "window-title", "", "capture the visible screen rectangle of one exact case-insensitive window title")
+	grab.Flags().String("window", "", "capture one window by exact case-insensitive title")
+	grab.Flags().String("window-contains", "", "capture one window by unique case-insensitive title substring")
 	grab.Flags().Int32Var(&grabPIDFlag, "pid", 0, "capture the visible screen rectangle of one unique window owned by this process ID")
 	grab.Flags().StringVar(&grabMetadataFlag, "metadata", "", "write window-capture provenance as JSON to a separate file")
 	grab.Flags().BoolVar(&grabBackgroundFlag, "background", false, "capture the target's own X11 window pixmap without activating it")
@@ -375,15 +387,20 @@ directly to stdout. Useful for piping into ffmpeg, imagemagick, or other tools.`
 	var grabRegionRect, grabRegionOut string
 	grabRegion := &cobra.Command{
 		Use:   "grab-region",
-		Short: "Capture a specific screen region",
+		Short: "Capture a specific screen region or the entire desktop",
 		Args:  cobra.NoArgs,
-		Long: `Captures a specific screen region and outputs it as a PNG.
+		Long: `Captures a specific screen region and outputs it as a PNG. Without --rect,
+it captures the entire desktop.
 If --out is not provided or is '-', the PNG data is written to stdout.
 Otherwise, it is saved to the specified file.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			r, err := parseRect(grabRegionRect)
-			if err != nil {
-				return err
+			var r image.Rectangle
+			if cmd.Flags().Changed("rect") {
+				var err error
+				r, err = parseRect(grabRegionRect)
+				if err != nil {
+					return err
+				}
 			}
 			pf, err := openPF(cmd.Context())
 			if err != nil {
@@ -406,26 +423,32 @@ Otherwise, it is saved to the specified file.`,
 			return png.Encode(cmd.OutOrStdout(), img)
 		},
 	}
-	grabRegion.Flags().StringVar(&grabRegionRect, "rect", "0,0,1920,1080", "x0,y0,x1,y1")
+	grabRegion.Flags().StringVar(&grabRegionRect, "rect", "", "x0,y0,x1,y1 (default: entire desktop)")
 	grabRegion.Flags().StringVar(&grabRegionOut, "out", "-", "output path or '-' for stdout")
 
 	cmd.AddCommand(getAllPixels, grabRegion)
 
 	var watchRectFlag, watchPollFlag, watchDurFlag string
+	var watchWindowID, watchWindowTitle string
+	var watchPID int32
+	var watchJSON bool
 	var watchOutputFlag string
 	var watchChanges, watchIncludePixels bool
 	watch := &cobra.Command{
 		Use:   "watch",
-		Short: "Continuously print hash changes in a screen region",
+		Short: "Continuously observe changes in the desktop, a region, or a window",
 		Args:  cobra.NoArgs,
-		Long: `Polls a screen region and prints a timestamped line whenever the pixel hash
+		Long: `Polls the desktop by default, an explicit region, or a stable window, and
+prints a timestamped line whenever the pixel hash
 changes. Useful for tuning poll intervals, spotting oscillating regions, and
 understanding which parts of the screen change during an action.
 
 Output format:
   <timestamp>  <hash>  <label>
 
-With --changes --output json, emit metadata-only NDJSON from full-frame polling.
+With --changes --output json (or --changes --json), emit metadata-only NDJSON.
+Whole-desktop changes require backend-attested desktop coordinates; otherwise
+use --rect or a window selector. Window capture uses the visible desktop crop.
 The initial frame and resyncs have no base frame; unchanged samples are silent.
 Dirty rectangles are desktop bounds, capped at 256 before full-frame resync.
 Geometry version starts at 1 and advances only when screen or image bounds change.
@@ -440,6 +463,12 @@ records fail before output. No pixels are encoded without explicit opt-in.
 
 Runs until --duration expires or Ctrl+C.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if watchJSON {
+				if cmd.Flags().Changed("output") && !strings.EqualFold(watchOutputFlag, "json") {
+					return fmt.Errorf("--json conflicts with --output")
+				}
+				watchOutputFlag = "json"
+			}
 			mode, err := parseOutputMode(watchOutputFlag)
 			if err != nil {
 				return err
@@ -450,9 +479,16 @@ Runs until --duration expires or Ctrl+C.`,
 			if watchChanges && mode != outputModeJSON {
 				return fmt.Errorf("--changes requires --output json")
 			}
-			r, err := parseRect(watchRectFlag)
+			selector, hasWindow, err := parseScreenWindowSelector(cmd, watchWindowID, watchWindowTitle, watchPID, "")
 			if err != nil {
 				return err
+			}
+			var r image.Rectangle
+			if cmd.Flags().Changed("rect") {
+				r, err = parseRect(watchRectFlag)
+				if err != nil {
+					return err
+				}
 			}
 			poll, err := parseDuration(watchPollFlag, 100*time.Millisecond)
 			if err != nil {
@@ -468,7 +504,11 @@ Runs until --duration expires or Ctrl+C.`,
 			if err != nil {
 				return err
 			}
-			pf, err := openPF(cmd.Context())
+			watchOpen := openPF
+			if hasWindow && len(optionalOpeners) > 1 {
+				watchOpen = optionalOpeners[1]
+			}
+			pf, err := watchOpen(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -480,8 +520,22 @@ Runs until --duration expires or Ctrl+C.`,
 				defer cancel()
 			}
 
+			var target *perfuncted.Window
+			if hasWindow {
+				target, err = resolveScreenWindow(ctx, pf.Windows(), selector)
+				if err != nil {
+					return err
+				}
+			}
 			if watchChanges {
 				return watchScreenChanges(ctx, cmd.OutOrStdout(), r, poll, func(ctx context.Context, r image.Rectangle) (screen.Capture, error) {
+					if target != nil {
+						capture, err := pf.Screen().WithContext(ctx).CaptureWindow(target) //nolint:contextcheck // Bound by WithContext.
+						return capture.Capture, err
+					}
+					if r == (image.Rectangle{}) {
+						return pf.Screen().WithContext(ctx).Capture() //nolint:contextcheck // Bound by WithContext.
+					}
 					return pf.Screen().WithContext(ctx).Capture(r) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
 				}, watchIncludePixels)
 			}
@@ -499,7 +553,20 @@ Runs until --duration expires or Ctrl+C.`,
 					return nil
 				default:
 				}
-				h, err := pf.Screen().WithContext(ctx).GrabRegionHash(r)
+				var h uint32
+				var err error
+				switch {
+				case target != nil:
+					capture, captureErr := pf.Screen().WithContext(ctx).CaptureWindow(target)
+					err = captureErr
+					if err == nil {
+						h = find.PixelHash(capture.Image, nil)
+					}
+				case r == (image.Rectangle{}):
+					h, err = pf.Screen().WithContext(ctx).GrabFullHash()
+				default:
+					h, err = pf.Screen().WithContext(ctx).GrabRegionHash(r)
+				}
 				if err != nil {
 					if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 						return nil
@@ -547,10 +614,16 @@ Runs until --duration expires or Ctrl+C.`,
 			}
 		},
 	}
-	watch.Flags().StringVar(&watchRectFlag, "rect", "0,0,1920,1080", "x0,y0,x1,y1 region to monitor")
+	watch.Flags().StringVar(&watchRectFlag, "rect", "", "x0,y0,x1,y1 region to monitor (default: desktop)")
 	watch.Flags().StringVar(&watchPollFlag, "poll", "100ms", "poll interval")
 	watch.Flags().StringVar(&watchDurFlag, "duration", "", "stop after this duration (e.g. 10s); default runs until Ctrl+C")
 	watch.Flags().StringVar(&watchOutputFlag, "output", "plain", "plain|json")
+	watch.Flags().BoolVar(&watchJSON, "json", false, "emit JSON output (alias for --output json)")
+	watch.Flags().StringVar(&watchWindowID, "window-id", "", "monitor a stable window ID")
+	watch.Flags().StringVar(&watchWindowTitle, "window-title", "", "monitor one exact case-insensitive window title")
+	watch.Flags().String("window", "", "monitor one exact case-insensitive window title")
+	watch.Flags().String("window-contains", "", "monitor one unique case-insensitive title substring")
+	watch.Flags().Int32Var(&watchPID, "pid", 0, "monitor one unique window owned by this PID")
 	watch.Flags().BoolVar(&watchChanges, "changes", false, "emit metadata-only dirty rectangles (requires --output json)")
 	watch.Flags().BoolVar(&watchIncludePixels, "include-pixels", false, "include exact PNG crops (requires --changes --output json)")
 	cmd.AddCommand(watch)

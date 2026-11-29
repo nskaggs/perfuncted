@@ -143,6 +143,32 @@ func newRootCmd(openPFFactory cliOpenFactory) *cobra.Command {
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 	}
+	var rootJSON bool
+	root.PersistentFlags().BoolVar(&rootJSON, "json", false, "request JSON on commands supporting JSON output")
+	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		if !root.PersistentFlags().Changed("json") {
+			return nil
+		}
+		if local := cmd.LocalNonPersistentFlags().Lookup("json"); local != nil {
+			if !rootJSON {
+				return nil
+			}
+			if local.Changed && local.Value.String() != "true" {
+				return fmt.Errorf("--json conflicts with --json=false")
+			}
+			return cmd.Flags().Set("json", "true")
+		}
+		if output := cmd.Flags().Lookup("output"); output != nil {
+			if !rootJSON {
+				return nil
+			}
+			if output.Changed && !strings.EqualFold(output.Value.String(), "json") {
+				return fmt.Errorf("--json conflicts with --output")
+			}
+			return cmd.Flags().Set("output", "json")
+		}
+		return fmt.Errorf("unknown flag: --json (unsupported for %s)", cmd.CommandPath())
+	}
 	root.PersistentFlags().BoolVar(&cfg.nested, "nested", false,
 		"start and target a new nested Wayland session")
 	root.PersistentFlags().BoolVar(&cfg.traceActions, "trace-actions", cfg.traceActions,

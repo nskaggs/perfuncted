@@ -19,6 +19,7 @@ pf input move-relative [flags]
 
 ```
       --input-backend string                     input backend: auto or remote-desktop (authorized Wayland portal/EIS) (default "auto")
+      --json[=true|false]                        request JSON on commands supporting JSON output
       --nested[=true|false]                      start and target a new nested Wayland session
       --remember-input-permission[=true|false]   request persistent authorization for remote-desktop input
       --sync[=true|false]                        sync after observable mutating commands when supported

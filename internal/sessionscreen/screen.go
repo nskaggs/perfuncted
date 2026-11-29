@@ -768,3 +768,33 @@ func (o *Owner) CheckAvailable(operation string) error {
 func (o *Owner) SavePNG(ctx context.Context, img image.Image, path string) error {
 	return o.savePNG(ctx, img, path)
 }
+
+// CaptureDesktop preserves a backend-attested desktop coordinate mapping.
+func (s *state) CaptureDesktop(ctx context.Context) (screen.Capture, error) {
+	if err := s.checkAvailable("capture"); err != nil {
+		return screen.Capture{}, err
+	}
+	backend, ok := s.backend.(screen.DesktopCapturer)
+	if !ok {
+		return screen.Capture{}, fmt.Errorf("screen: whole-desktop provenance unavailable; use an explicit region: %w", capability.ErrUnsupported)
+	}
+	ctx, cancel := s.gate.BackendContext(ctx)
+	defer cancel()
+	result, err := backend.CaptureDesktop(ctx)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return screen.Capture{}, ctxErr
+	}
+	if openErr := s.gate.EnsureOpen(); openErr != nil {
+		return screen.Capture{}, openErr
+	}
+	if err != nil {
+		return screen.Capture{}, s.gate.OperationError("capture", err)
+	}
+	if err := capture.ValidateImageLayout(result.Image); err != nil {
+		return screen.Capture{}, s.gate.OperationError("capture", err)
+	}
+	if _, err := result.ScreenPoint(result.Image.Bounds().Min); err != nil {
+		return screen.Capture{}, s.gate.OperationError("capture", err)
+	}
+	return result, nil
+}

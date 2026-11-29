@@ -769,7 +769,8 @@ func TestCaptureWindowRejectsIdentityOrGeometryChangesDuringCapture(t *testing.T
 		updated window.Info
 		wantErr error
 	}{
-		{name: "identity", updated: window.Info{NativeID: "same-id", Title: "Replacement", AppID: "editor", PID: 41, X: 1, Y: 2, W: 20, H: 10}, wantErr: ErrWindowIdentityChanged},
+		{name: "identity", updated: window.Info{NativeID: "same-id", Title: "Replacement", AppID: "editor", PID: 99, X: 1, Y: 2, W: 20, H: 10}, wantErr: ErrWindowIdentityChanged},
+		{name: "rename", updated: window.Info{NativeID: "same-id", Title: "Renamed", AppID: "editor", PID: 41, X: 1, Y: 2, W: 20, H: 10}},
 		{name: "geometry", updated: window.Info{NativeID: "same-id", Title: "Editor", AppID: "editor", PID: 41, X: 3, Y: 2, W: 20, H: 10}, wantErr: ErrWindowGeometryChanged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

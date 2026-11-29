@@ -712,7 +712,7 @@ func (l *AccessibilityLocator) actionAndWait(ctx context.Context, operation stri
 			if !verify {
 				return receipt, WaitEvidence{}, nil
 			}
-			return l.waitForOutcome(ctx, receipt, postcondition, waitConfig)
+			return l.waitForOutcome(ctx, receipt, bindLocatorTextCondition(postcondition, l, identity, root), waitConfig)
 		}
 		if !locatorRetryAllowed(dispatched, attemptNumber) {
 			return receipt, WaitEvidence{}, dispatched.err
@@ -737,6 +737,23 @@ func (l *AccessibilityLocator) actionAndWait(ctx context.Context, operation stri
 }
 
 func (l *AccessibilityLocator) waitForOutcome(ctx context.Context, receipt accessibility.ActionReceipt, postcondition Condition, config waitConfig) (accessibility.ActionReceipt, WaitEvidence, error) {
+	if l.scope.window != nil {
+		original := postcondition
+		caps, _ := conditionCapabilities(original)
+		postcondition = conditionFunc{name: original.describe(), pollOnly: original.pollingOnly(), capabilities: appendUniqueCapabilities(caps, []Capability{CapabilityWindows}), check: func(ctx context.Context, session *sessionCore) (bool, error) {
+			if err := l.checkBoundWindow(ctx); err != nil {
+				return false, err
+			}
+			ok, err := original.evaluate(ctx, session)
+			if err != nil {
+				return false, err
+			}
+			if err := l.checkBoundWindow(ctx); err != nil {
+				return false, err
+			}
+			return ok, nil
+		}}
+	}
 	receipt.Outcome = accessibility.ActionOutcomeProof{Status: accessibility.ActionOutcomeNotVerified, Condition: postcondition.describe()}
 	evidence, err := l.bundle.session.waitWithEvidence(ctx, postcondition, config)
 	if err == nil {
@@ -922,6 +939,9 @@ func (l *AccessibilityLocator) waitForState(
 		}
 		return satisfied, nil
 	}, CapabilityAccessibility)
+	if l.scope.window != nil {
+		condition = WithConditionCapabilities(condition, CapabilityWindows)
+	}
 
 	evidence, err := l.bundle.session.WaitWithEvidence(ctx, condition, options...)
 	return matched, evidence, err
@@ -1042,10 +1062,15 @@ func nodeHasWarning(node accessibility.Node, prefix string) bool {
 // Locator binds a semantic selector to this original window, with safe default
 // snapshot options. The original identity is checked again before resolution.
 func (w *Window) Locator(selector accessibility.Selector) *AccessibilityLocator {
+	return w.LocatorWithOptions(selector, accessibility.SnapshotOptions{})
+}
+
+// LocatorWithOptions binds a selector and explicit snapshot bounds to the original window.
+func (w *Window) LocatorWithOptions(selector accessibility.Selector, opts accessibility.SnapshotOptions) *AccessibilityLocator {
 	if w == nil || w.state == nil || w.state.id.session == nil {
 		return &AccessibilityLocator{}
 	}
-	loc := w.state.id.session.accessibility.LocatorForWindow(w.ID().String(), selector, accessibility.SnapshotOptions{})
+	loc := w.state.id.session.accessibility.LocatorForWindow(w.ID().String(), selector, opts)
 	loc.operation = w.scope
 	loc.scope.window = w.state
 	return loc
@@ -1104,4 +1129,90 @@ func redactedDispatch(attempt locatorDispatchAttempt) accessibility.ActionReceip
 		}
 	}
 	return accessibility.ActionReceipt{Dispatch: status, Outcome: accessibility.ActionOutcomeProof{Status: accessibility.ActionOutcomeNotObserved}}
+}
+
+// TextContains observes fresh accessible text in this original window.
+func (w *Window) TextContains(text string) Condition {
+	return w.TextContainsWithOptions(text, accessibility.SnapshotOptions{})
+}
+
+// TextContainsWithOptions observes text using explicit snapshot limits.
+func (w *Window) TextContainsWithOptions(text string, opts accessibility.SnapshotOptions) Condition {
+	return w.LocatorWithOptions(accessibility.Selector{}, opts).TextContains(text)
+}
+
+// TextContains observes text in the locator's scope, independently of its
+// control selector. Used directly as the same locator's action postcondition,
+// it verifies the actual dispatch scope rather than another matching app.
+func (l *AccessibilityLocator) TextContains(text string) Condition {
+	var scoped AccessibilityLocator
+	if l != nil {
+		scoped = *l
+	}
+	scoped.selector = accessibility.Selector{Text: text}
+	return locatorTextCondition{locator: scoped, text: text}
+}
+
+type locatorTextCondition struct {
+	locator  AccessibilityLocator
+	text     string
+	pinned   bool
+	identity sessionaccessibility.LocatorIdentity
+	root     accessibility.NodeID
+}
+
+func (c locatorTextCondition) describe() string  { return "scoped accessible text contains" }
+func (c locatorTextCondition) pollingOnly() bool { return false }
+func (c locatorTextCondition) requiredCapabilities() ([]Capability, error) { //nolint:unparam // Required by the condition capability interface.
+	if c.locator.scope.kind == locatorWindowScope {
+		return []Capability{CapabilityWindows, CapabilityAccessibility}, nil
+	}
+	return []Capability{CapabilityAccessibility}, nil
+}
+func (c locatorTextCondition) preflight() error {
+	if strings.TrimSpace(c.text) == "" {
+		return fmt.Errorf("perfuncted: text condition requires nonempty text: %w", ErrInvalidArgument)
+	}
+	if c.locator.bundle == nil {
+		return ErrInvalidArgument
+	}
+	return nil
+}
+func (c locatorTextCondition) validateSession(s *sessionCore) error {
+	if c.locator.bundle == nil || c.locator.bundle.session != s {
+		return fmt.Errorf("perfuncted: text condition requires a locator from this session: %w", ErrInvalidArgument)
+	}
+	return nil
+}
+func (c locatorTextCondition) evaluate(ctx context.Context, s *sessionCore) (bool, error) {
+	if err := c.preflight(); err != nil {
+		return false, err
+	}
+	if err := c.validateSession(s); err != nil {
+		return false, err
+	}
+	matches, identity, root, stop, err := c.locator.find(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer stop()
+	if err := c.locator.checkBoundWindow(ctx); err != nil {
+		return false, err
+	}
+	if c.pinned && (sessionaccessibility.LocatorIdentityChanged(true, c.identity, c.root, identity, root) ||
+		(c.root.Incarnation != 0 && c.root.Incarnation != root.Incarnation)) {
+		return false, ErrManagedScopeChanged
+	}
+	return len(matches) > 0, nil
+}
+
+// Bind only a text condition observing the action's own scope. Conditions on
+// deliberately independent scopes retain their existing semantics.
+func bindLocatorTextCondition(condition Condition, l *AccessibilityLocator, identity sessionaccessibility.LocatorIdentity, root accessibility.NodeID) Condition {
+	c, ok := condition.(locatorTextCondition)
+	if !ok || c.locator.bundle != l.bundle || c.locator.scope != l.scope {
+		return condition
+	}
+	c.pinned, c.identity, c.root = true, identity, root
+	return c
 }

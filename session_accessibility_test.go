@@ -4412,3 +4412,23 @@ func TestPlan7RevocationRetainsRedactedDispatch(t *testing.T) {
 		t.Fatalf("revoked receipt: %+v err=%v writes=%d", r, err, b.writes)
 	}
 }
+
+func TestWindowTextConditionRejectsReplacedWindow(t *testing.T) {
+	_, fake := newLocatorWaitFixture(t, 1, false)
+	mgr := newHandleWindowManager(window.Info{NativeID: "one", Title: "Editor", PID: 42, AppID: "editor"})
+	core := newSessionForTesting(nil, nil, mgr, nil, nil, fake)
+	defer core.Close()
+	w, err := wrapSession(core).Windows().Find(window.Title("Editor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	condition := w.TextContains("Saved")
+	if err := validateConditionForSession(core, condition); err != nil {
+		t.Fatal(err)
+	}
+	mgr.setWindows(false, window.Info{NativeID: "one", Title: "Editor", PID: 99, AppID: "other"})
+	ok, err := condition.evaluate(context.Background(), core)
+	if ok || !errors.Is(err, ErrWindowIdentityChanged) || fake.snapshotCalls != 0 {
+		t.Fatalf("condition accepted replaced window: ok=%v err=%v reads=%d", ok, err, fake.snapshotCalls)
+	}
+}

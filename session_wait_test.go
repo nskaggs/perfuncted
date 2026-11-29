@@ -1319,3 +1319,66 @@ func TestWindowClosedRejectsCanceledDisappearanceAndBlankID(t *testing.T) {
 		t.Fatalf("blank native ID accepted: %v", err)
 	}
 }
+
+func TestPollingOnlyWaitDoesNotInitializeEventHub(t *testing.T) {
+	s := newSessionForTesting(nil, nil, nil, nil, nil)
+	defer s.Close()
+	if err := s.Wait(context.Background(), Predicate("ready", func(context.Context) (bool, error) { return true, nil })); err != nil {
+		t.Fatal(err)
+	}
+	s.hubMu.RLock()
+	defer s.hubMu.RUnlock()
+	if s.hub != nil {
+		t.Fatal("polling-only wait initialized event subscriptions")
+	}
+}
+
+func TestWaitSourceIsolation(t *testing.T) {
+	source := newWaitAccessibilityEventBackend()
+	manager := newHandleWindowManager(window.Info{NativeID: "w", Title: "Editor"})
+	s := newSessionForTesting(nil, nil, manager, nil, nil)
+	defer s.Close()
+	s.accessibility.backend = source
+	w := s.waitChangesFor(waitWindowSource)
+	select {
+	case <-source.opened:
+		t.Fatal("window wait subscribed to accessibility")
+	case <-time.After(10 * time.Millisecond):
+	}
+	a := s.waitChangesFor(waitAccessibilitySource)
+	select {
+	case <-source.opened:
+	case <-time.After(time.Second):
+		t.Fatal("accessibility subscription missing")
+	}
+	source.events <- accessibility.Event{Kind: "state-changed"}
+	select {
+	case <-a.done:
+	case <-time.After(time.Second):
+		t.Fatal("missing accessibility wake")
+	}
+	select {
+	case <-w.done:
+		t.Fatal("unrelated accessibility event woke window wait")
+	default:
+	}
+	manager.changes <- struct{}{}
+	select {
+	case <-w.done:
+	case <-time.After(time.Second):
+		t.Fatal("missing window wake")
+	}
+	a = s.waitChangesFor(waitAccessibilitySource)
+	w = s.waitChangesFor(waitWindowSource)
+	s.notifyWaiters()
+	select {
+	case <-a.done:
+	default:
+		t.Fatal("generic invalidation lost for accessibility")
+	}
+	select {
+	case <-w.done:
+	default:
+		t.Fatal("generic invalidation lost for window")
+	}
+}

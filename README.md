@@ -84,6 +84,7 @@ Open a disposable editor window and run:
 ```sh
 pf info
 pf window list
+pf window activate --window "Editor"
 pf input type "Hello from Perfuncted" --window "Editor"
 pf screen grab --out screenshot.png
 ```
@@ -94,6 +95,10 @@ minimize, maximize, fullscreen, unfullscreen and get-geometry also accept
 `--id` instead of a title. Input affects
 the focused application; successful dispatch does not prove the application
 accepted or saved the input.
+
+For applications that expose accessible controls, use scoped commands such as
+`pf a11y click --window "Editor" --name "Save"`. Add `--expect-text "Saved"`
+to wait for that text in the same window after dispatch.
 
 ## Capabilities
 
@@ -154,6 +159,16 @@ See the [Go library guide](docs/go-api.md) and
 
 Apache 2.0. See [LICENSE](LICENSE).
 
-### Keyboard input migration (v2)
+### CLI migration (v2)
+
+`pf screen grab` and `pf screen grab-region` use the backend's full capture when
+`--rect` is omitted. Pass `--rect 0,0,1920,1080` to keep the former fixed crop.
+For a change stream, use `pf screen watch --changes --json`. The default stream
+requires verified desktop coordinates. Pass `--rect` or select a window when
+the backend cannot verify them.
+
+`--window` selects an exact title. Use `--window-contains` for a unique
+substring or `--window-id` for a stable ID. Existing positional window commands,
+`--window-title`, and `--output json` retain their meanings.
 
 `pf input type` always types literal text, including braces. Use `pf input sendkeys '{ctrl+s}'` for interpreted key syntax. Both accept `--stdin`; specify either stdin or one positional argument. In CLI and workflow commands, `input type -- "--stdin"` types the flag literally. The old `type-literal` command is removed. Targeted `sendkeys` checks focus between parser-defined actions, accepts portable named keys, and rejects explicit key holds. Use Go `Window.Do` for a guarded batch. Window activation verifies actual focus by default; `--verify=false` explicitly requests dispatch only.

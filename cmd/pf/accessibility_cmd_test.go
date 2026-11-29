@@ -1738,3 +1738,61 @@ func TestAccessibilityWaitCommandAppearsInHelp(t *testing.T) {
 		t.Fatalf("wait command contract incomplete: long=%q flags=%v", command.Long, command.Flags().FlagUsages())
 	}
 }
+
+type cliSemanticActionFake struct {
+	cliWaitAccessibilityFake
+	clicks, fills int
+	value         string
+}
+
+func (f *cliSemanticActionFake) InvokeDefaultAction(context.Context, accessibility.NodeID) (accessibility.Action, error) {
+	f.clicks++
+	return accessibility.Action{Index: 0, Name: "default"}, nil
+}
+func (f *cliSemanticActionFake) SetTextContents(_ context.Context, _ accessibility.NodeID, value string) error {
+	f.fills++
+	f.value = value
+	return nil
+}
+
+func TestAccessibilityCanonicalSemanticActions(t *testing.T) {
+	for _, tc := range []struct {
+		args          []string
+		clicks, fills int
+		value         string
+	}{
+		{[]string{"a11y", "click", "--app", "Test", "--name", "Save", "--json"}, 1, 0, ""},
+		{[]string{"a11y", "fill", "--app", "Test", "--name", "Name", "--value", "example", "--json"}, 0, 1, "example"},
+		{[]string{"a11y", "fill", "--app", "Test", "--name", "Name", "--value=", "--json"}, 0, 1, ""},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			fake := &cliSemanticActionFake{}
+			out, stderr, code := captureRunIO(t, tc.args, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, fake), nil
+				}
+			})
+			var result accessibilityActionCLIResult
+			if code != 0 || json.Unmarshal([]byte(out), &result) != nil || result.Receipt.Dispatch != accessibility.DispatchAccepted || fake.clicks != tc.clicks || fake.fills != tc.fills || fake.value != tc.value {
+				t.Fatalf("code=%d out=%q err=%q clicks=%d fills=%d value=%q", code, out, stderr, fake.clicks, fake.fills, fake.value)
+			}
+		})
+	}
+}
+
+func TestAccessibilityCanonicalSemanticPreflight(t *testing.T) {
+	for _, args := range [][]string{
+		{"a11y", "click", "--app", "Test"},
+		{"a11y", "fill", "--app", "Test", "--name", "Name"},
+		{"a11y", "click", "--window", "Editor", "--window-id", "editor", "--name", "Save"},
+		{"a11y", "click", "--app", "Test", "--name", "Save", "--expect-text="},
+	} {
+		opens := 0
+		_, _, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) { opens++; return nil, errors.New("unexpected open") }
+		})
+		if code == 0 || opens != 0 {
+			t.Fatalf("invalid command reached session: %v %d", args, opens)
+		}
+	}
+}

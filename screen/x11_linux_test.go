@@ -356,6 +356,9 @@ func newStubScreenX11Backend(t *testing.T, hasComposite bool) (*X11Backend, *x11
 		}
 		return x11.NewMockGetImageCookie(&xproto.GetImageReply{Depth: 24, Visual: 1, Data: data}, nil)
 	}
+	mc.GetGeometryFunc = func(xproto.Drawable) x11.GetGeometryCookie {
+		return x11.NewMockGetGeometryCookie(&xproto.GetGeometryReply{Width: screenInfo.WidthInPixels, Height: screenInfo.HeightInPixels})
+	}
 	return &X11Backend{conn: mc, root: 1, screen: screenInfo, hasComposite: hasComposite}, mc
 }
 
@@ -862,5 +865,37 @@ func TestValidateX11RectRejectsWireTruncation(t *testing.T) {
 	}
 	if err := validateX11Rect(image.Rect(-32768, -32768, 32767, 32767)); err != nil {
 		t.Fatalf("valid X11 rectangle rejected: %v", err)
+	}
+}
+
+func TestX11DesktopCaptureUsesCurrentRootGeometry(t *testing.T) {
+	var calls int
+	widths := []uint16{7, 7, 11, 11, 12, 13}
+	mock := &x11.MockConnection{
+		GetGeometryFunc: func(id xproto.Drawable) x11.GetGeometryCookie {
+			if id != 1 {
+				t.Fatalf("queried drawable %v instead of root", id)
+			}
+			w := widths[calls]
+			calls++
+			return x11.NewMockGetGeometryCookie(&xproto.GetGeometryReply{Width: w, Height: 4})
+		},
+		GetImageFunc: func(_ byte, _ xproto.Drawable, x, y int16, w, h uint16, _ uint32) x11.GetImageCookie {
+			if x != 0 || y != 0 || h != 4 || w != widths[calls-1] {
+				t.Fatalf("capture geometry: %d,%d %dx%d", x, y, w, h)
+			}
+			return x11.NewMockGetImageCookie(&xproto.GetImageReply{Data: make([]byte, int(w)*int(h)*4)}, nil)
+		},
+	}
+	b := &X11Backend{conn: mock, root: 1, screen: &xproto.ScreenInfo{WidthInPixels: 1920, HeightInPixels: 1080}}
+	defer b.Close()
+	for _, w := range []int{7, 11} {
+		c, err := b.CaptureDesktop(context.Background())
+		if err != nil || c.ScreenRect != image.Rect(0, 0, w, 4) || c.Image.Bounds().Size() != image.Pt(w, 4) {
+			t.Fatalf("capture: %+v %v", c, err)
+		}
+	}
+	if c, err := b.CaptureDesktop(context.Background()); err == nil || c.Image != nil {
+		t.Fatalf("accepted changing root: %+v %v", c, err)
 	}
 }

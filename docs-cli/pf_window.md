@@ -12,6 +12,7 @@ Window management
 
 ```
       --input-backend string                     input backend: auto or remote-desktop (authorized Wayland portal/EIS) (default "auto")
+      --json[=true|false]                        request JSON on commands supporting JSON output
       --nested[=true|false]                      start and target a new nested Wayland session
       --remember-input-permission[=true|false]   request persistent authorization for remote-desktop input
       --sync[=true|false]                        sync after observable mutating commands when supported
@@ -22,11 +23,11 @@ Window management
 ### SEE ALSO
 
 * [pf](pf.md)	 - perfuncted — screen automation CLI
-* [pf window activate](pf_window_activate.md)	 - Bring a window to the foreground by title substring (case-insensitive)
+* [pf window activate](pf_window_activate.md)	 - Bring a selected window to the foreground
 * [pf window activate-id](pf_window_activate-id.md)	 - Activate a specific window even when titles are duplicated
 * [pf window active](pf_window_active.md)	 - Print the title of the currently focused window
 * [pf window active-info](pf_window_active-info.md)	 - Show compositor state of the active window as JSON
-* [pf window close](pf_window_close.md)	 - Close a window by title
+* [pf window close](pf_window_close.md)	 - Close a selected window
 * [pf window close-id](pf_window_close-id.md)	 - Close a specific window even when titles are duplicated
 * [pf window cursor](pf_window_cursor.md)	 - Query actual compositor cursor coordinates
 * [pf window find](pf_window_find.md)	 - Find matching windows and print them

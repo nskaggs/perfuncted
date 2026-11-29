@@ -7,6 +7,7 @@ import (
 	"image"
 
 	"github.com/nskaggs/perfuncted/v2/internal/capture"
+	"github.com/nskaggs/perfuncted/v2/internal/sessionwindow"
 	"github.com/nskaggs/perfuncted/v2/screen"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
@@ -257,11 +258,7 @@ func windowCaptureRect(info window.Info) (image.Rectangle, error) {
 }
 
 func sameWindowCaptureIdentity(left, right window.Info) bool {
-	return left.StableID() == right.StableID() &&
-		left.Title == right.Title &&
-		left.AppID == right.AppID &&
-		left.Class == right.Class &&
-		left.PID == right.PID
+	return sessionwindow.SameIdentity(left, right)
 }
 
 func sameWindowCaptureGeometry(left, right window.Info) bool {

@@ -128,6 +128,34 @@ Whole-desktop metadata is supported only when the backend can establish its
 desktop rectangle authoritatively; otherwise Capture() returns an
 unsupported error and the caller can use Grab().
 
+Screen observation is available through the scoped Go API:
+
+```go
+watch, err := s.Screen().WithContext(ctx).Watch(perfuncted.ScreenWatchOptions{
+    Region: image.Rect(0, 0, 800, 600),
+    IncludePixels: true,
+})
+if err != nil { return err }
+defer watch.Close()
+for frame := range watch.Frames() {
+    // Full frames replace the base; deltas reference the last delivered frame.
+    // Optional image crops are owned by the consumer.
+    _ = frame
+}
+return watch.Err()
+```
+
+Omit Region for desktop observation where the backend attests its desktop
+coordinate mapping. X11, the native GNOME bridge, and single-output wlroots
+screencopy support this with verified geometry. Use an explicit Region or set
+Window to a bound handle for a visible desktop crop when whole-desktop
+coordinates are unavailable. A single-output capture cannot describe a
+multi-output desktop.
+Each watch has independent delivery state. Slow consumers pause sampling rather
+than drop required deltas. Close cancels the producer; session shutdown joins
+all admitted producers. A scoped timeout bounds individual captures, not stream
+lifetime. The default poll interval is 100 ms, and pixels are opt-in.
+
 Long-lived subscriptions do not inherit a short operation deadline. A
 positive timeout override bounds setup; the established stream is governed
 by its explicit caller context and session lifetime. Window events are bounded, lossy notifications distributed by one session-owned reader to independent subscribers. A slow or canceled subscriber does not consume another subscriber's notifications. Canceling a scope closes only its subscription and discards unread notifications when it retires. Session or provider shutdown retires all subscriptions. Notifications already received cannot be recalled. Use fresh List or Info queries for authoritative state.

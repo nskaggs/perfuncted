@@ -1520,3 +1520,32 @@ func FuzzWindowRelativePoint(f *testing.F) {
 		}
 	})
 }
+
+func TestCanonicalWindowActionSelectors(t *testing.T) {
+	for _, tc := range []struct {
+		args    []string
+		want    string
+		invalid bool
+	}{
+		{[]string{"window", "activate", "--window", "Editor", "--verify=false"}, "exact", false},
+		{[]string{"window", "activate", "--window-id", "other", "--verify=false"}, "other", false},
+		{[]string{"window", "activate", "--window-contains", "Other", "--verify=false"}, "other", false},
+		{[]string{"window", "activate", "Editor", "--verify=false"}, "", true},
+		{[]string{"window", "activate", "--window", "Editor", "--window-id", "other"}, "", true},
+		{[]string{"window", "close", "--window-id", "other"}, "", false},
+	} {
+		mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "exact", Title: "Editor"}, {NativeID: "other", Title: "Other Editor"}}}}
+		out, stderr, code := captureRunIO(t, tc.args, func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, mgr, nil), nil }
+		})
+		if (code != 0) != tc.invalid {
+			t.Fatalf("args=%v code=%d out=%q err=%q", tc.args, code, out, stderr)
+		}
+		if tc.want != "" && (len(mgr.Activated) != 1 || mgr.Activated[0] != tc.want) {
+			t.Fatalf("args=%v activated=%v", tc.args, mgr.Activated)
+		}
+		if tc.invalid && len(mgr.Activated) != 0 {
+			t.Fatal("invalid selection dispatched")
+		}
+	}
+}

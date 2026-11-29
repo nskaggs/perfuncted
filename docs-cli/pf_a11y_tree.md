@@ -20,6 +20,7 @@ pf a11y tree [flags]
       --pid int32                      exact application process ID
       --visible-only[=true|false]      exclude invisible/off-screen nodes
       --window string                  exact managed window title
+      --window-contains string         unique managed window title substring
       --window-id string               managed window ID
 ```
 

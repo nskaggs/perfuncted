@@ -1,17 +1,20 @@
 ## pf screen watch
 
-Continuously print hash changes in a screen region
+Continuously observe changes in the desktop, a region, or a window
 
 ### Synopsis
 
-Polls a screen region and prints a timestamped line whenever the pixel hash
+Polls the desktop by default, an explicit region, or a stable window, and
+prints a timestamped line whenever the pixel hash
 changes. Useful for tuning poll intervals, spotting oscillating regions, and
 understanding which parts of the screen change during an action.
 
 Output format:
   <timestamp>  <hash>  <label>
 
-With --changes --output json, emit metadata-only NDJSON from full-frame polling.
+With --changes --output json (or --changes --json), emit metadata-only NDJSON.
+Whole-desktop changes require backend-attested desktop coordinates; otherwise
+use --rect or a window selector. Window capture uses the visible desktop crop.
 The initial frame and resyncs have no base frame; unchanged samples are silent.
 Dirty rectangles are desktop bounds, capped at 256 before full-frame resync.
 Geometry version starts at 1 and advances only when screen or image bounds change.
@@ -37,9 +40,15 @@ pf screen watch [flags]
       --duration string               stop after this duration (e.g. 10s); default runs until Ctrl+C
   -h, --help[=true|false]             help for watch
       --include-pixels[=true|false]   include exact PNG crops (requires --changes --output json)
+      --json[=true|false]             emit JSON output (alias for --output json)
       --output string                 plain|json (default "plain")
+      --pid int32                     monitor one unique window owned by this PID
       --poll string                   poll interval (default "100ms")
-      --rect string                   x0,y0,x1,y1 region to monitor (default "0,0,1920,1080")
+      --rect string                   x0,y0,x1,y1 region to monitor (default: desktop)
+      --window string                 monitor one exact case-insensitive window title
+      --window-contains string        monitor one unique case-insensitive title substring
+      --window-id string              monitor a stable window ID
+      --window-title string           monitor one exact case-insensitive window title
 ```
 
 ### Options inherited from parent commands
