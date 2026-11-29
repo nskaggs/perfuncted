@@ -79,26 +79,34 @@ See [Flatpak setup and permissions](docs/flatpak.md) for more information.
 
 ## Quickstart
 
-Open a disposable editor window and run:
+Use these commands with the stable `v1.4.0` release or a current build. Open a
+disposable editor, run `pf window list`, and copy the editor's window ID.
 
 ```sh
 pf info
 pf window list
-pf window activate --window "Editor"
-pf input type "Hello from Perfuncted" --window "Editor"
+pf window activate-id ID --verify
+pf window active-info
 pf screen grab --out screenshot.png
 ```
 
-Replace `Editor` with its exact window title. For duplicate titles, use
-`pf input type "Hello" --window-id ID` with a stable ID from `pf window list`. Move, resize,
-minimize, maximize, fullscreen, unfullscreen and get-geometry also accept
-`--id` instead of a title. Input affects
-the focused application; successful dispatch does not prove the application
-accepted or saved the input.
+Replace `ID` with the editor's ID. If activation or the active-window check
+fails, use `pf info` and the [desktop support guide](docs/desktop.md) to check
+backend support and permissions.
 
-For applications that expose accessible controls, use scoped commands such as
-`pf a11y click --window "Editor" --name "Save"`. Add `--expect-text "Saved"`
-to wait for that text in the same window after dispatch.
+### Targeted input and accessibility on `main`
+
+Build from `main` to try the newer commands. Target the disposable editor with
+`pf input type "Hello" --window-id ID`. For apps that expose accessible controls,
+use `pf a11y click --window "Editor" --name "Save"`. Add
+`--expect-text "Saved"` to wait for that text in the same window after
+dispatch. Check the result in the app before relying on it.
+
+### Common Linux desktop automation tasks
+
+- [Capture screenshots on KDE Plasma Wayland](#one-time-kde-wayland-setup), including native file pickers after KWin authorization.
+- [Find an image on screen](docs-cli/pf_find_image.md) when porting a visual automation script. Check [desktop support](docs/desktop.md) for capture and input on your compositor.
+- [Inspect accessible controls](docs/accessibility.md) when automating a desktop app or testing a GUI workflow.
 
 ## Capabilities
 
