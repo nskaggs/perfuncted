@@ -1382,3 +1382,64 @@ func TestWaitSourceIsolation(t *testing.T) {
 		t.Fatal("generic invalidation lost for window")
 	}
 }
+
+type silentActionNodeBackend struct {
+	*snapshotAccessibilityAutomationFake
+	mode    string
+	reads   int
+	actions int
+}
+
+func (b *silentActionNodeBackend) InvokeActionByName(context.Context, accessibility.NodeID, string) (accessibility.Action, error) {
+	b.actions++
+	if b.mode == "rejected" {
+		return accessibility.Action{}, &accessibility.ActionInvocationError{Dispatch: accessibility.DispatchRejected, Err: accessibility.ErrMutationRejected}
+	}
+	return accessibility.Action{Name: "press"}, nil
+}
+
+func (b *silentActionNodeBackend) ObserveActionNode(_ context.Context, _ accessibility.NodeID, baseline accessibility.Node, _ accessibility.SnapshotOptions) (accessibility.Node, bool, error) {
+	b.reads++
+	if b.reads >= 2 {
+		switch b.mode {
+		case "replaced":
+			return accessibility.Node{}, true, nil
+		case "renamed":
+			baseline.Name = "New name"
+		}
+	}
+	return baseline, true, nil
+}
+
+func TestVerifyActionNodeChangeWithoutEvents(t *testing.T) {
+	for _, mode := range []string{"replaced", "renamed", "unchanged", "rejected"} {
+		t.Run(mode, func(t *testing.T) {
+			_, fake, root, baseline := reviewChangeFixture(t)
+			backend := &silentActionNodeBackend{snapshotAccessibilityAutomationFake: fake, mode: mode}
+			session := newSessionForTesting(nil, nil, nil, nil, nil, backend)
+			t.Cleanup(func() { _ = session.Close() })
+			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			defer cancel()
+			opts := accessibility.SnapshotOptions{}
+			receipt, evidence, err := session.InvokeAccessibilityActionAndWait(ctx, root, accessibility.Query{Name: baseline.Name}, "press", opts,
+				AccessibilityNodeChanged(root, baseline, opts), WaitEvery(2*time.Millisecond))
+			if backend.actions != 1 || fake.snapshotCalls != 1 {
+				t.Fatalf("actions=%d full snapshots=%d", backend.actions, fake.snapshotCalls)
+			}
+			switch mode {
+			case "rejected":
+				if !errors.Is(err, accessibility.ErrMutationRejected) || receipt.Dispatch != accessibility.DispatchRejected || backend.reads != 0 {
+					t.Fatalf("rejection: receipt=%+v reads=%d err=%v", receipt, backend.reads, err)
+				}
+			case "unchanged":
+				if !errors.Is(err, context.DeadlineExceeded) || receipt.Dispatch != accessibility.DispatchAccepted || receipt.Outcome.Status != accessibility.ActionOutcomeNotVerified {
+					t.Fatalf("unchanged: receipt=%+v err=%v", receipt, err)
+				}
+			default:
+				if err != nil || receipt.Dispatch != accessibility.DispatchAccepted || receipt.Outcome.Status != accessibility.ActionOutcomeVerified || evidence.PollWakeups == 0 || evidence.AccessibilityWakeups != 0 {
+					t.Fatalf("changed: receipt=%+v evidence=%+v err=%v", receipt, evidence, err)
+				}
+			}
+		})
+	}
+}

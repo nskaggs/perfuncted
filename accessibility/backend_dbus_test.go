@@ -3645,3 +3645,41 @@ func TestAccessibilityRejectsMalformedHandleAndNilEnumerationContext(t *testing.
 		t.Fatalf("nil context disclosed applications: %v err=%v", apps, err)
 	}
 }
+
+func TestObserveActionNodeIgnoresUnrelatedSubtrees(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		duplicate bool
+	}{
+		{name: "detached"},
+		{name: "incomplete child list", duplicate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			replacement := objectRef{BusName: registryName, ObjectPath: "/unreadable_sibling"}
+			backend, root, _ := newSyntheticATSPIBackendWithFrameSetup(t, false, func(_, frame *syntheticATSPINode) {
+				frame.children = []objectRef{replacement}
+				if tc.duplicate {
+					frame.children = append(frame.children, replacement)
+				}
+			})
+			ctx := context.Background()
+			baseline := Node{ID: backend.refID(objectRef{BusName: registryName, ObjectPath: "/old_target"}), Parent: root}
+			node, known, err := backend.ObserveActionNode(ctx, root, baseline, SnapshotOptions{})
+			if tc.duplicate {
+				if known || !errors.Is(err, ErrIncompleteSnapshot) {
+					t.Fatalf("accepted ambiguous child list: known=%v err=%v", known, err)
+				}
+				return
+			}
+			if node.ID != (NodeID{}) || !known || err != nil {
+				t.Fatalf("detachment: node=%+v known=%v err=%v", node, known, err)
+			}
+			// A fresh whole-tree snapshot cannot prove absence when the
+			// unrelated sibling cannot be read.
+			snapshot, err := backend.Snapshot(ctx, root, SnapshotOptions{Fresh: true})
+			if err == nil && snapshot.ProviderErrors == 0 && !snapshot.Truncated {
+				t.Fatal("fixture did not simulate a broken unrelated branch")
+			}
+		})
+	}
+}

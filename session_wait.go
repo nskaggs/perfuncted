@@ -589,7 +589,7 @@ func (c accessibilityNodeChangedCondition) validateActionTarget(root accessibili
 	if !sameAccessibilityIdentity(root, c.root) {
 		return fmt.Errorf("perfuncted: accessibility verification root differs from action scope: %w", ErrManagedScopeChanged)
 	}
-	if !sameAccessibilityIdentity(current.ID, c.baseline.ID) || !sameAccessibilityNodeState(current, c.baseline) {
+	if !sameAccessibilityIdentity(current.ID, c.baseline.ID) || current.Parent != c.baseline.Parent || !sameAccessibilityNodeState(current, c.baseline) {
 		return fmt.Errorf("perfuncted: accessibility baseline target changed before dispatch: %w", ErrManagedScopeChanged)
 	}
 	return nil
@@ -598,6 +598,18 @@ func (c accessibilityNodeChangedCondition) validateActionTarget(root accessibili
 func (c accessibilityNodeChangedCondition) evaluate(ctx context.Context, session *sessionCore) (bool, error) {
 	if err := c.preflight(); err != nil {
 		return false, err
+	}
+	if owner, ok := session.accessibility.backend.(*accessibilityBackendOwner); ok {
+		node, known, err := owner.ObserveActionNode(ctx, c.root, c.baseline, c.opts)
+		if err != nil {
+			return false, err
+		}
+		if known {
+			if node.ID == (accessibility.NodeID{}) {
+				return true, nil
+			}
+			return c.compare(node)
+		}
 	}
 	opts := c.opts
 	opts.Fresh = true
@@ -613,18 +625,26 @@ func (c accessibilityNodeChangedCondition) evaluate(ctx context.Context, session
 	}
 	for _, node := range snapshot.Nodes {
 		if sameAccessibilityIdentity(node.ID, c.baseline.ID) {
-			if node.TextTruncated || len(node.Warnings) != 0 {
-				return false, fmt.Errorf("perfuncted: accessibility change target is incomplete: %w", ErrUnavailable)
-			}
-			return !sameAccessibilityNodeState(node, c.baseline), nil
+			return c.compare(node)
 		}
 	}
 	// A complete snapshot of the same root proves the baseline object is gone.
 	return true, nil
 }
 
-// AccessibilityNodeChanged succeeds when a fresh complete snapshot shows that
-// the same accessible object has a different observable state or is absent.
+func (c accessibilityNodeChangedCondition) compare(node accessibility.Node) (bool, error) {
+	if !sameAccessibilityIdentity(node.ID, c.baseline.ID) {
+		return false, ErrManagedScopeChanged
+	}
+	if node.TextTruncated || len(node.Warnings) != 0 {
+		return false, fmt.Errorf("perfuncted: accessibility change target is incomplete: %w", ErrUnavailable)
+	}
+	return !sameAccessibilityNodeState(node, c.baseline), nil
+}
+
+// AccessibilityNodeChanged succeeds when a fresh scoped observation shows that
+// the same accessible object changed state or was detached from its observed
+// location. Backends without targeted observations use a complete snapshot.
 // Capture baseline before dispatch and retain it in this condition for one
 // action's verification; errors never authorize replaying the action.
 // When used as an action postcondition, the root must match the action scope.

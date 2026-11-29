@@ -353,6 +353,24 @@ func (o *Owner) Applications(ctx context.Context) ([]accessibility.Application, 
 	return discardCanceledAccessibilityResult(result, err)
 }
 
+func (o *Owner) ObserveActionNode(ctx context.Context, root accessibility.NodeID, baseline accessibility.Node, opts accessibility.SnapshotOptions) (node accessibility.Node, known bool, err error) {
+	err = o.withBackendContext(ctx, func(backend accessibility.Backend, callCtx context.Context) error {
+		source, ok := backend.(interface {
+			ObserveActionNode(context.Context, accessibility.NodeID, accessibility.Node, accessibility.SnapshotOptions) (accessibility.Node, bool, error)
+		})
+		if !ok {
+			return nil
+		}
+		var observeErr error
+		node, known, observeErr = source.ObserveActionNode(callCtx, root, baseline, opts)
+		return observeErr
+	})
+	if err != nil {
+		return accessibility.Node{}, false, err
+	}
+	return node, known, nil
+}
+
 func (o *Owner) Snapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
 	var result accessibility.Snapshot
 	err := o.withBackendContext(ctx, func(backend accessibility.Backend, callCtx context.Context) error {
