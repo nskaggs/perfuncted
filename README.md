@@ -59,13 +59,13 @@ needed on the tested Plasma 6.6 installation. See [desktop permissions](docs/des
 
 ### Other installation methods
 
-**Go developers:**
+**Go developers:** To build the stable CLI, unpack the
+[v1.4.0 source archive](https://github.com/nskaggs/perfuncted/archive/refs/tags/v1.4.0.tar.gz)
+and run `go install ./cmd/pf` from its root. For an unreleased v2 CLI, pin a
+published commit:
 
 ```sh
-go install github.com/nskaggs/perfuncted/cmd/pf@v1.4.0
-# For an unreleased v2 build, pin an exact commit:
-# In a current Perfuncted checkout, pin the desired commit:
-# go install github.com/nskaggs/perfuncted/v2/cmd/pf@$(git rev-parse HEAD)
+go install github.com/nskaggs/perfuncted/v2/cmd/pf@b017d1970e86
 ```
 
 **Flatpak:** Download `perfuncted.flatpak` from [GitHub Releases](https://github.com/nskaggs/perfuncted/releases), then run:
@@ -137,23 +137,30 @@ See [desktop support](docs/desktop.md) and [Flatpak permissions](docs/flatpak.md
 
 ## Go library
 
+Stable v1.4.0 uses a patched X11 dependency included in its
+[source archive](https://github.com/nskaggs/perfuncted/archive/refs/tags/v1.4.0.tar.gz).
+Unpack the archive. From your Go project's root, add the replacement before
+building. Replace the example path with the unpacked directory:
+
 ```sh
-go get github.com/nskaggs/perfuncted/v2
+go mod edit -replace=github.com/jezek/xgb=/path/to/perfuncted-1.4.0/third_party/xgb
+go get github.com/nskaggs/perfuncted@v1.4.0
 ```
 
 ```go
-import "github.com/nskaggs/perfuncted/v2"
+import "github.com/nskaggs/perfuncted"
 
 func enter() error {
-    s, err := perfuncted.Open()
+    s, err := perfuncted.OpenDefault()
     if err != nil { return err }
     defer s.Close()
     return s.Do(perfuncted.Type("Hello"), perfuncted.Key("tab"))
 }
 ```
 
-See the [Go library guide](docs/go-api.md) and
-[Go API reference](https://pkg.go.dev/github.com/nskaggs/perfuncted/v2).
+See the [stable Go guide](https://github.com/nskaggs/perfuncted/blob/v1.4.0/docs/go-api.md)
+and [v1.4.0 API reference](https://pkg.go.dev/github.com/nskaggs/perfuncted@v1.4.0).
+To try the unreleased v2 module, use the [v2 development guide](docs/go-api.md).
 
 ## Documentation
 

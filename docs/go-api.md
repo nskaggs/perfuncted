@@ -1,9 +1,11 @@
-# Go library
+# Go library on `main`
 
-Perfuncted is also available as a Go library for direct desktop automation.
+This guide covers the unreleased v2 Go API. For stable v1, see the
+[installation instructions](../README.md#go-library).
+To try v2 in a Go project, pin a published commit. For example:
 
 ```bash
-go get github.com/nskaggs/perfuncted/v2
+go get github.com/nskaggs/perfuncted/v2@b017d1970e86
 ```
 
 ```go
@@ -59,7 +61,7 @@ See the [Go API reference](https://pkg.go.dev/github.com/nskaggs/perfuncted/v2).
 
 ## Migrating from v1 to v2
 
-The v2 development module deliberately changes Go source compatibility to prevent callers from overwriting session-owned backends and process state. The v2 CLI and workflow input commands use type for literal text and sendkeys for interpreted sequences. Existing v1 consumers can remain pinned to `github.com/nskaggs/perfuncted@v1.4.0`. To test unreleased v2 code, pin the desired commit explicitly.
+The v2 development module deliberately changes Go source compatibility to prevent callers from overwriting session-owned backends and process state. The v2 CLI and workflow input commands use type for literal text and sendkeys for interpreted sequences. Existing v1 consumers can keep their [v1.4.0 module and X11 replacement](../README.md#go-library). To test unreleased v2 code, pin the desired commit explicitly.
 
 Change the module requirement and all Perfuncted imports (including subpackages) to `github.com/nskaggs/perfuncted/v2`. Replace the seven session capability fields with accessor calls:
 
