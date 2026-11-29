@@ -104,6 +104,7 @@ dispatch. Check the result in the app before relying on it.
 
 ### Common Linux desktop automation tasks
 
+- [Move `xdotool` and `wmctrl` window scripts to KDE Plasma Wayland](docs/desktop.md#move-xdotool-and-wmctrl-scripts-to-kde-plasma-wayland).
 - [Capture screenshots on KDE Plasma Wayland](#one-time-kde-wayland-setup), including native file pickers after KWin authorization.
 - [Find an image on screen](docs-cli/pf_find_image.md) when porting a visual automation script. Check [desktop support](docs/desktop.md) for capture and input on your compositor.
 - [Inspect accessible controls](docs/accessibility.md) when automating a desktop app or testing a GUI workflow.

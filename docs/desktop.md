@@ -15,6 +15,26 @@ Wayland desktop portals may request user authorization for capture or input.
 See [Flatpak setup and permissions](flatpak.md) for supported paths and
 troubleshooting.
 
+## Move xdotool and wmctrl scripts to KDE Plasma Wayland
+
+If a script used `wmctrl` to list windows or `xdotool` to find the active
+window, start by running `pf info` in your Plasma Wayland session. Confirm
+window management is available, then try these commands with `pf` v1.4.0 or
+later:
+
+| Task | X11 command | Perfuncted on Plasma Wayland |
+| --- | --- | --- |
+| List windows | `wmctrl -l` | `pf window list --output json` |
+| Inspect the active window | `xdotool getactivewindow` | `pf window active-info` |
+| Activate a specific window | `wmctrl -ia ID` | `pf window activate-id ID --verify` |
+
+Use the ID returned by Perfuncted in the current session. KWin window IDs
+are UUIDs. Update any script that expects a numeric X11 window ID or parses
+the text columns from `wmctrl`. If activation fails or times out, stop the
+script before sending input. A successful focus check describes the window
+at that moment. See [stable identity and verification](#stable-identity-and-verification)
+for the guarantees that apply to subsequent commands.
+
 ## Selection and permissions
 
 `pf info` reports its selected backend. On KDE Wayland, Perfuncted tries compositor virtual input, then `/dev/uinput` configured from validated logical output geometry, and finally XTest when the compositor-wide options are unavailable. **XTest is limited to X11/XWayland windows**, and `pf info` warns about it; successful XTest initialization is not evidence that native Wayland windows can be controlled. Pure X11 still prefers XTest. Forced uinput (`PF_FORCE_INPUT=uinput`) never silently switches backends.
