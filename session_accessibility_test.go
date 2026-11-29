@@ -1461,7 +1461,9 @@ func TestAccessibilitySemanticErrorReceiptSuppressesPrivateMetadataAfterSessionC
 				actionName = ""
 			}
 			receipt, err := session.accessibility.invokeSemanticActionOnNode(context.Background(), node, actionName)
-			if !errors.Is(err, ErrSessionClosed) || backend.calls != 1 || receipt.Node.Name != "" || receipt.Action.Name != "" {
+			var dispatch *accessibility.ActionInvocationError
+			if !errors.Is(err, ErrSessionClosed) || backend.calls != 1 || receipt.Node.Name != "" || receipt.Action.Name != "" ||
+				!errors.As(err, &dispatch) || dispatch.Action != (accessibility.Action{}) || dispatch.Dispatch != accessibility.DispatchNotSent {
 				t.Fatalf("%s leaked semantic receipt after closure: receipt=%+v err=%v calls=%d", name, receipt, err, backend.calls)
 			}
 		})

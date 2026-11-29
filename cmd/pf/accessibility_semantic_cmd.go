@@ -32,7 +32,11 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool) *cobra.Com
 		if strings.TrimSpace(opts.window) != "" && strings.TrimSpace(opts.windowID) != "" {
 			return fmt.Errorf("accessibility: choose exactly one window selector")
 		}
-		query.Attributes = parseAccessibilityAttributes(attributes)
+		parsed, err := parseAccessibilityAttributes(attributes)
+		if err != nil {
+			return err
+		}
+		query.Attributes = parsed
 		if strings.TrimSpace(query.Name) == "" && strings.TrimSpace(query.Role) == "" && strings.TrimSpace(query.Text) == "" && len(query.States) == 0 && len(query.Attributes) == 0 {
 			return fmt.Errorf("accessibility: an explicit semantic selector is required")
 		}

@@ -274,6 +274,16 @@ func (b *operationState) InvokeSelectorSemanticAction(ctx context.Context, root 
 	return b.invokeSemanticActionOnNode(ctx, node, actionName)
 }
 
+// RedactActionError preserves the dispatch status without publishing the
+// selected provider action after cancellation or session shutdown.
+func RedactActionError(err error) error {
+	var invocation *accessibility.ActionInvocationError
+	if !errors.As(err, &invocation) {
+		return err
+	}
+	return &accessibility.ActionInvocationError{Dispatch: invocation.Dispatch, Err: invocation.Err}
+}
+
 func (b *operationState) invokeSemanticActionOnNode(ctx context.Context, node accessibility.Node, actionName string) (accessibility.ActionReceipt, error) {
 	name := strings.TrimSpace(actionName)
 	var chosen accessibility.Action
@@ -288,11 +298,11 @@ func (b *operationState) invokeSemanticActionOnNode(ctx context.Context, node ac
 		// failure receipt once the caller or session has lost authority.
 		if ctx != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return accessibility.ActionReceipt{}, errors.Join(ctxErr, err)
+				return accessibility.ActionReceipt{}, errors.Join(ctxErr, RedactActionError(err))
 			}
 		}
 		if openErr := b.gate.EnsureOpen(); openErr != nil {
-			return accessibility.ActionReceipt{}, errors.Join(openErr, err)
+			return accessibility.ActionReceipt{}, errors.Join(openErr, RedactActionError(err))
 		}
 		var dispatchErr *accessibility.ActionInvocationError
 		if errors.As(err, &dispatchErr) {
@@ -464,10 +474,10 @@ func (b *operationState) InvokeActionByName(ctx context.Context, id accessibilit
 	}
 	chosen, callErr := a.InvokeActionByName(ctx, id, name)
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return accessibility.Action{}, errors.Join(ctxErr, b.operationError("invoke-action-by-name", callErr))
+		return accessibility.Action{}, errors.Join(ctxErr, b.operationError("invoke-action-by-name", RedactActionError(callErr)))
 	}
 	if openErr := b.gate.EnsureOpen(); openErr != nil {
-		return accessibility.Action{}, errors.Join(openErr, b.operationError("invoke-action-by-name", callErr))
+		return accessibility.Action{}, errors.Join(openErr, b.operationError("invoke-action-by-name", RedactActionError(callErr)))
 	}
 	return chosen, b.operationError("invoke-action-by-name", callErr)
 }
@@ -489,10 +499,10 @@ func (b *operationState) InvokeDefaultAction(ctx context.Context, id accessibili
 	}
 	chosen, callErr := a.InvokeDefaultAction(ctx, id)
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return accessibility.Action{}, errors.Join(ctxErr, b.operationError("invoke-default-action", callErr))
+		return accessibility.Action{}, errors.Join(ctxErr, b.operationError("invoke-default-action", RedactActionError(callErr)))
 	}
 	if openErr := b.gate.EnsureOpen(); openErr != nil {
-		return accessibility.Action{}, errors.Join(openErr, b.operationError("invoke-default-action", callErr))
+		return accessibility.Action{}, errors.Join(openErr, b.operationError("invoke-default-action", RedactActionError(callErr)))
 	}
 	return chosen, b.operationError("invoke-default-action", callErr)
 }

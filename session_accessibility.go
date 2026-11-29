@@ -702,10 +702,10 @@ func (l *AccessibilityLocator) actionAndWait(ctx context.Context, operation stri
 		// its receipt even after cancellation or session shutdown. Do not
 		// disclose that metadata once the operation loses authority.
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return redactedDispatch(dispatched), WaitEvidence{}, errors.Join(ctxErr, dispatched.err)
+			return redactedDispatch(dispatched), WaitEvidence{}, errors.Join(ctxErr, sessionaccessibility.RedactActionError(dispatched.err))
 		}
 		if openErr := l.bundle.session.ensureOpen(); openErr != nil {
-			return redactedDispatch(dispatched), WaitEvidence{}, errors.Join(openErr, dispatched.err)
+			return redactedDispatch(dispatched), WaitEvidence{}, errors.Join(openErr, sessionaccessibility.RedactActionError(dispatched.err))
 		}
 		receipt = dispatched.receipt
 		if dispatched.err == nil {

@@ -699,12 +699,14 @@ func TestAccessibilityCLIReopenJSONOutput(t *testing.T) {
 }
 
 func TestParseAccessibilityAttributes(t *testing.T) {
-	got := parseAccessibilityAttributes([]string{"kind=Primary", " aria-label = Save = now", "invalid", "=empty"})
-	if got["kind"] != "Primary" || got["aria-label"] != "Save = now" {
-		t.Fatalf("attributes = %#v", got)
+	got, err := parseAccessibilityAttributes([]string{"kind=Primary", " aria-label = Save = now", "kind=Primary", "empty="})
+	if err != nil || len(got) != 3 || got["kind"] != "Primary" || got["aria-label"] != "Save = now" || got["empty"] != "" {
+		t.Fatalf("attributes = %#v, err = %v", got, err)
 	}
-	if _, ok := got["invalid"]; ok {
-		t.Fatal("invalid attribute was accepted")
+	for _, args := range [][]string{{"invalid"}, {"=empty"}, {"kind=Primary", "kind=Secondary"}} {
+		if got, err := parseAccessibilityAttributes(args); got != nil || err == nil {
+			t.Fatalf("accepted %#v: attributes = %#v, err = %v", args, got, err)
+		}
 	}
 }
 
@@ -1786,6 +1788,11 @@ func TestAccessibilityCanonicalSemanticPreflight(t *testing.T) {
 		{"a11y", "fill", "--app", "Test", "--name", "Name"},
 		{"a11y", "click", "--window", "Editor", "--window-id", "editor", "--name", "Save"},
 		{"a11y", "click", "--app", "Test", "--name", "Save", "--expect-text="},
+		{"a11y", "click", "--app", "Test", "--role", "button", "--attribute", "automation-id"},
+		{"a11y", "fill", "--app", "Test", "--name", "Name", "--value", "example", "--attribute", "id=first", "--attribute", "id=second"},
+		{"a11y", "action", "--app", "Test", "--role", "button", "--attribute", "=broken"},
+		{"a11y", "focus", "--app", "Test", "--role", "button", "--attribute", "invalid"},
+		{"a11y", "text", "--app", "Test", "--name", "Name", "--value", "example", "--attribute", "invalid"},
 	} {
 		opens := 0
 		_, _, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {

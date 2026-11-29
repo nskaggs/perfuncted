@@ -162,8 +162,9 @@ func TestCanceledActionDispatchWithholdsSelectedMetadata(t *testing.T) {
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("canceled invocation accepted: action=%+v err=%v", action, err)
 			}
-			if action != (Action{}) {
-				t.Fatalf("canceled invocation exposed selected metadata: %+v", action)
+			var dispatch *ActionInvocationError
+			if action != (Action{}) || !errors.As(err, &dispatch) || dispatch.Action != (Action{}) || dispatch.Dispatch != DispatchUnknown {
+				t.Fatalf("canceled invocation exposed metadata or lost dispatch certainty: action=%+v err=%+v", action, dispatch)
 			}
 			if calls != 1 {
 				t.Fatalf("expected exactly one attempted dispatch, got %d", calls)

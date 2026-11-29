@@ -435,6 +435,11 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 			if err := findOpts.requireScope(); err != nil {
 				return err
 			}
+			attributes, err := parseAccessibilityAttributes(findAttributes)
+			if err != nil {
+				return err
+			}
+			findQuery.Attributes = attributes
 			pf, err := openAccessibilityScopeSession(c.Context(), openPF, openWindowPF, findOpts)
 			if err != nil {
 				return err
@@ -444,7 +449,6 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 			if err != nil {
 				return err
 			}
-			findQuery.Attributes = parseAccessibilityAttributes(findAttributes)
 			value, err := pf.Accessibility().WithContext(c.Context()).Find(root, findQuery, findOpts.snapshot())
 			if err != nil {
 				return err
@@ -487,13 +491,17 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 			if waitOpts.visibleOnly && (state == perfuncted.AccessibilityWaitAbsent || state == perfuncted.AccessibilityWaitHidden) {
 				return fmt.Errorf("accessibility: --visible-only cannot prove absence or a hidden state")
 			}
+			attributes, err := parseAccessibilityAttributes(waitAttributes)
+			if err != nil {
+				return err
+			}
+			waitQuery.Attributes = attributes
 			pf, err := openAccessibilityScopeSession(c.Context(), openPF, openWindowPF, waitOpts)
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
 
-			waitQuery.Attributes = parseAccessibilityAttributes(waitAttributes)
 			locator, err := waitOpts.locator(c.Context(), pf, accessibility.Selector{
 				Name: waitQuery.Name, Role: waitQuery.Role, Text: waitQuery.Text,
 				States: waitQuery.States, Attributes: waitQuery.Attributes,
@@ -648,6 +656,11 @@ Examples:
 			if c.Flags().Changed("expect-text") && c.Flags().Changed("expect-state") {
 				return fmt.Errorf("accessibility: choose only one of --expect-text or --expect-state")
 			}
+			attributes, err := parseAccessibilityAttributes(actionAttributes)
+			if err != nil {
+				return err
+			}
+			actionQuery.Attributes = attributes
 			pf, err := openAccessibilityScopeSession(c.Context(), openPF, openWindowPF, actionOpts)
 			if err != nil {
 				return err
@@ -663,7 +676,6 @@ Examples:
 				}
 				return err
 			}
-			actionQuery.Attributes = parseAccessibilityAttributes(actionAttributes)
 			if !verificationRequested {
 				receipt, err := pf.Accessibility().WithContext(c.Context()).InvokeSemanticAction(root, actionQuery, actionName, actionOpts.snapshot())
 				if err != nil {
@@ -731,6 +743,11 @@ Examples:
 		if err := focusOpts.requireScope(); err != nil {
 			return err
 		}
+		attributes, err := parseAccessibilityAttributes(focusAttributes)
+		if err != nil {
+			return err
+		}
+		focusQuery.Attributes = attributes
 		pf, err := openAccessibilityScopeSession(c.Context(), openPF, openWindowPF, focusOpts)
 		if err != nil {
 			return err
@@ -740,7 +757,6 @@ Examples:
 		if err != nil {
 			return err
 		}
-		focusQuery.Attributes = parseAccessibilityAttributes(focusAttributes)
 		node, err := pf.Accessibility().WithContext(c.Context()).FindOne(root, focusQuery, focusOpts.snapshot())
 		if err != nil {
 			return err
@@ -763,6 +779,11 @@ Examples:
 		if err := textOpts.requireScope(); err != nil {
 			return err
 		}
+		attributes, err := parseAccessibilityAttributes(textAttributes)
+		if err != nil {
+			return err
+		}
+		textQuery.Attributes = attributes
 		pf, err := openAccessibilityScopeSession(c.Context(), openPF, openWindowPF, textOpts)
 		if err != nil {
 			return err
@@ -772,7 +793,6 @@ Examples:
 		if err != nil {
 			return err
 		}
-		textQuery.Attributes = parseAccessibilityAttributes(textAttributes)
 		node, err := pf.Accessibility().WithContext(c.Context()).FindOne(root, textQuery, textOpts.snapshot())
 		if err != nil {
 			return err
@@ -1043,18 +1063,21 @@ func parseAccessibilityCoordType(value string) (accessibility.CoordType, error) 
 	}
 }
 
-func parseAccessibilityAttributes(values []string) map[string]string {
+func parseAccessibilityAttributes(values []string) (map[string]string, error) {
 	if len(values) == 0 {
-		return nil
+		return nil, nil
 	}
 	attributes := make(map[string]string, len(values))
-	for _, value := range values {
+	for index, value := range values {
 		key, raw, ok := strings.Cut(value, "=")
 		key, raw = strings.TrimSpace(key), strings.TrimSpace(raw)
 		if !ok || key == "" {
-			continue
+			return nil, fmt.Errorf("accessibility: --attribute #%d must be key=value with a nonempty key", index+1)
+		}
+		if prior, exists := attributes[key]; exists && prior != raw {
+			return nil, fmt.Errorf("accessibility: conflicting --attribute values for %q", key)
 		}
 		attributes[key] = raw
 	}
-	return attributes
+	return attributes, nil
 }

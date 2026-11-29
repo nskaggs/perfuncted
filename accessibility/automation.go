@@ -264,7 +264,7 @@ func (b *dbusBackend) InvokeDefaultAction(ctx context.Context, id NodeID) (Actio
 
 func (b *dbusBackend) dispatchAction(ctx context.Context, id NodeID, chosen Action) error {
 	if err := mutationContext(ctx, "DoAction"); err != nil {
-		return &ActionInvocationError{Action: chosen, Dispatch: DispatchNotSent, Err: err}
+		return &ActionInvocationError{Dispatch: DispatchNotSent, Err: err}
 	}
 	if b != nil && b.callOverride != nil {
 		if err := b.validateHandle(id); err != nil {
@@ -272,7 +272,7 @@ func (b *dbusBackend) dispatchAction(ctx context.Context, id NodeID, chosen Acti
 		}
 		result, err := b.callOverride(ctx, id, actionIface+".DoAction", []any{chosen.Index})
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return &ActionInvocationError{Action: chosen, Dispatch: DispatchUnknown, Err: ctxErr}
+			return &ActionInvocationError{Dispatch: DispatchUnknown, Err: ctxErr}
 		}
 		if normalizedErr := normalizeMutationError(actionIface, "DoAction", err); normalizedErr != nil {
 			return &ActionInvocationError{Action: chosen, Dispatch: DispatchUnknown, Err: normalizedErr}
@@ -293,7 +293,7 @@ func (b *dbusBackend) dispatchAction(ctx context.Context, id NodeID, chosen Acti
 	}
 	call := obj.CallWithContext(ctx, actionIface+".DoAction", 0, chosen.Index)
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return &ActionInvocationError{Action: chosen, Dispatch: DispatchUnknown, Err: ctxErr}
+		return &ActionInvocationError{Dispatch: DispatchUnknown, Err: ctxErr}
 	}
 	if call.Err != nil {
 		normalizedErr := normalizeMutationError(actionIface, "DoAction", call.Err)
@@ -302,7 +302,7 @@ func (b *dbusBackend) dispatchAction(ctx context.Context, id NodeID, chosen Acti
 	var accepted bool
 	err = call.Store(&accepted)
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return &ActionInvocationError{Action: chosen, Dispatch: DispatchUnknown, Err: ctxErr}
+		return &ActionInvocationError{Dispatch: DispatchUnknown, Err: ctxErr}
 	}
 	if err != nil {
 		err = normalizeMutationError(actionIface, "DoAction", err)
