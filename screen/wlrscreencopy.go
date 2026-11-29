@@ -57,6 +57,7 @@ type WlrScreencopyBackend struct {
 	shm      *wl.Shm
 	output   *wlRawProxy
 	mgrProxy *wlRawProxy
+	desktop  wlrDesktopGeometry
 
 	// pooled shared-memory mmap to avoid creating/munmapping on every capture
 	cachedBuf []byte
@@ -179,7 +180,7 @@ func (b *WlrScreencopyBackend) withWlrContextContext(ctx context.Context, fn fun
 		b.shm = nil
 		b.output = nil
 		b.mgrProxy = nil
-
+		b.desktop = wlrDesktopGeometry{}
 	}
 	b.lastUsed = time.Now()
 
@@ -245,6 +246,8 @@ func (b *WlrScreencopyBackend) setupProxies(operationCtx context.Context, ctx *w
 
 	var mgrName, mgrVer uint32
 	var outID, outVer uint32
+	b.desktop.registry = registry
+	b.desktop.outputs = make(map[uint32]struct{})
 
 	registry.SetGlobalHandler(func(ev wl.GlobalEvent) {
 		switch ev.Interface {
@@ -252,9 +255,14 @@ func (b *WlrScreencopyBackend) setupProxies(operationCtx context.Context, ctx *w
 			mgrName = ev.Name
 			mgrVer = ev.Version
 		case "wl_output":
+			b.desktop.addOutput(ev.Name)
 			if outID == 0 {
 				outID = ev.Name
 				outVer = ev.Version
+			}
+		case "zxdg_output_manager_v1":
+			if ev.Version > 0 {
+				b.desktop.manager = ev.Name
 			}
 		case "wl_shm":
 			s := &wl.Shm{}
@@ -264,6 +272,7 @@ func (b *WlrScreencopyBackend) setupProxies(operationCtx context.Context, ctx *w
 			}
 		}
 	})
+	registry.SetGlobalRemoveHandler(b.desktop.removeGlobal)
 
 	if err := display.RoundTripContext(operationCtx); err != nil {
 		return fmt.Errorf("screen/wlr: registry round-trip: %w", err)
@@ -286,6 +295,7 @@ func (b *WlrScreencopyBackend) setupProxies(operationCtx context.Context, ctx *w
 	}
 
 	b.output = &wlRawProxy{}
+	b.desktop.selected = outID
 	ctx.Register(b.output)
 	if err := registry.BindContext(operationCtx, outID, "wl_output", min(outVer, 4), b.output.ID()); err != nil {
 		return fmt.Errorf("screen/wlr: bind output: %w", err)
@@ -308,6 +318,8 @@ func (b *WlrScreencopyBackend) applyOutputEvent(opcode uint32, data []byte) {
 			b.pW = int(mode.Width)
 			b.pH = int(mode.Height)
 		}
+	case 2: // done: an output update may change its transform without changing its size
+		b.desktop.version++
 	case 3: // scale
 		if len(data) >= 4 {
 			scale := int32(wl.Uint32(data[0:4]))
@@ -322,7 +334,11 @@ func (b *WlrScreencopyBackend) applyOutputEvent(opcode uint32, data []byte) {
 // capture output, set up SHM pool+buffer, wait for frame ready, and pass the
 // raw pixel data to fn for processing. This eliminates ~100 lines of duplication
 // between Grab, GrabFullHash, and GrabRegionHash.
-func (b *WlrScreencopyBackend) captureFrame(ctx context.Context, fn func(pixels []byte, bi bufInfo) error) error { //nolint:gocyclo
+func (b *WlrScreencopyBackend) captureFrame(ctx context.Context, fn func(pixels []byte, bi bufInfo) error) error {
+	return b.captureOutput(ctx, nil, fn)
+}
+
+func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, desktopRect *image.Rectangle, fn func(pixels []byte, bi bufInfo) error) error { //nolint:gocyclo
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("screen/wlr: capture canceled: %w", err)
@@ -352,6 +368,14 @@ func (b *WlrScreencopyBackend) captureFrame(ctx context.Context, fn func(pixels 
 		if b.mgrProxy == nil || b.output == nil || b.shm == nil {
 			return fmt.Errorf("screen/wlr: required screencopy protocol proxies unavailable")
 		}
+		var geometryVersion uint64
+		if desktopRect != nil {
+			var err error
+			geometryVersion, err = b.prepareDesktopGeometry(operationCtx, wlctx)
+			if err != nil {
+				return err
+			}
+		}
 		frameProxy := &wlRawProxy{}
 		wlctx.Register(frameProxy)
 		var frameCreated bool
@@ -378,9 +402,12 @@ func (b *WlrScreencopyBackend) captureFrame(ctx context.Context, fn func(pixels 
 		frameCreated = true
 
 		var bi bufInfo
-		var ready, failed, bufDone, copyIssued bool
+		var ready, failed, bufDone, copyIssued, yInverted bool
 
 		frameProxy.dispatchFn = func(opcode uint32, _ int, data []byte) {
+			if opcode == 1 && len(data) >= 4 { // flags
+				yInverted = wl.Uint32(data)&1 != 0
+			}
 			if opcode == 2 && !copyIssued {
 				// No pixels can be ready before the copy request. Fail closed
 				// rather than interpreting an early event as captured data.
@@ -469,6 +496,16 @@ func (b *WlrScreencopyBackend) captureFrame(ctx context.Context, fn func(pixels 
 		}
 		if failed {
 			return fmt.Errorf("screen/wlr: compositor signalled frame failed after copy")
+		}
+		if desktopRect != nil {
+			if err := wlctx.RoundTripContext(operationCtx); err != nil {
+				return fmt.Errorf("screen/wlr: verify output geometry: %w", err)
+			}
+			rect, err := b.desktop.captureRectangle(geometryVersion, bi, yInverted)
+			if err != nil {
+				return err
+			}
+			*desktopRect = rect
 		}
 
 		return fn(pixels, bi)

@@ -1,0 +1,113 @@
+package screen
+
+import (
+	"context"
+	"fmt"
+	"image"
+
+	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/capability"
+	"github.com/nskaggs/perfuncted/v2/internal/wl"
+)
+
+// wlrDesktopGeometry is owned by the screencopy connection. Its xdg-output
+// object describes the same wl_output object used in CaptureOutput requests.
+type wlrDesktopGeometry struct {
+	registry          *wl.Registry
+	manager, selected uint32
+	outputs           map[uint32]struct{}
+	bound             bool
+	position, size    image.Point
+	hasPosition       bool
+	version           uint64
+}
+
+func (g *wlrDesktopGeometry) addOutput(name uint32) {
+	if _, exists := g.outputs[name]; !exists {
+		g.outputs[name] = struct{}{}
+		g.version++
+	}
+}
+
+func (g *wlrDesktopGeometry) removeGlobal(name uint32) {
+	if name == g.manager {
+		g.manager = 0
+	}
+	if _, exists := g.outputs[name]; exists {
+		delete(g.outputs, name)
+		g.version++
+	}
+}
+
+func (g *wlrDesktopGeometry) applyEvent(opcode uint32, _ int, data []byte) {
+	if len(data) != 8 {
+		return
+	}
+	value := image.Pt(int(int32(wl.Uint32(data))), int(int32(wl.Uint32(data[4:]))))
+	switch opcode {
+	case 0: // logical_position
+		if !g.hasPosition || g.position != value {
+			g.position, g.hasPosition = value, true
+			g.version++
+		}
+	case 1: // logical_size
+		if g.size != value {
+			g.size = value
+			g.version++
+		}
+	}
+}
+
+func (b *WlrScreencopyBackend) prepareDesktopGeometry(ctx context.Context, conn *wl.Context) (uint64, error) {
+	g := &b.desktop
+	if !g.bound && g.manager != 0 {
+		manager, output := &wlRawProxy{}, &wlRawProxy{dispatchFn: g.applyEvent}
+		conn.Register(manager)
+		conn.Register(output)
+		if err := g.registry.BindContext(ctx, g.manager, "zxdg_output_manager_v1", 1, manager.ID()); err != nil {
+			return 0, fmt.Errorf("screen/wlr: bind xdg-output manager: %w", err)
+		}
+		if err := sendWaylandRequest(ctx, conn, manager.ID(), 1, wlUint32Payload(output.ID(), b.output.ID())); err != nil {
+			return 0, fmt.Errorf("screen/wlr: bind xdg-output: %w", err)
+		}
+		g.bound = true
+	}
+	if err := conn.RoundTripContext(ctx); err != nil {
+		return 0, fmt.Errorf("screen/wlr: read output geometry: %w", err)
+	}
+	if _, selected := g.outputs[g.selected]; len(g.outputs) != 1 || !selected {
+		return 0, fmt.Errorf("screen/wlr: whole-desktop capture requires exactly one output: %w", capability.ErrUnsupported)
+	}
+	if !g.hasPosition || g.size.X <= 0 || g.size.Y <= 0 {
+		return 0, fmt.Errorf("screen/wlr: no authoritative xdg-output geometry: %w", capability.ErrUnsupported)
+	}
+	return g.version, nil
+}
+
+func (g *wlrDesktopGeometry) captureRectangle(version uint64, buffer bufInfo, yInverted bool) (image.Rectangle, error) {
+	w, h := int64(buffer.width), int64(buffer.height)
+	logicalW, logicalH := int64(g.size.X), int64(g.size.Y)
+	if version != g.version || yInverted || w < logicalW || h < logicalH || w*logicalH != h*logicalW {
+		return image.Rectangle{}, fmt.Errorf("screen/wlr: captured frame does not match stable desktop geometry: %w", find.ErrUnverifiedCaptureGeometry)
+	}
+	x, y := int64(g.position.X)+logicalW, int64(g.position.Y)+logicalH
+	if int64(int(x)) != x || int64(int(y)) != y {
+		return image.Rectangle{}, fmt.Errorf("screen/wlr: desktop bounds overflow: %w", find.ErrUnverifiedCaptureGeometry)
+	}
+	return image.Rectangle{Min: g.position, Max: image.Pt(int(x), int(y))}, nil
+}
+
+// CaptureDesktop returns a single-output desktop capture with verified
+// logical coordinates. A single output image cannot represent a multi-output
+// desktop.
+func (b *WlrScreencopyBackend) CaptureDesktop(ctx context.Context) (Capture, error) {
+	var result Capture
+	err := b.captureOutput(ctx, &result.ScreenRect, func(pixels []byte, bi bufInfo) error {
+		result.Image = decodeBGRA(pixels, int(bi.width), int(bi.height), int(bi.stride))
+		return nil
+	})
+	if err != nil {
+		return Capture{}, err
+	}
+	return result, nil
+}
