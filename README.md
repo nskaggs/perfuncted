@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/nskaggs/perfuncted/actions/workflows/ci.yml/badge.svg)](https://github.com/nskaggs/perfuncted/actions/workflows/ci.yml)
 
-Automate Linux desktop apps from the shell or Go. Find windows, type and click,
+Automate Linux desktop apps from the command line. Find windows, type and click,
 capture screenshots, read text with OCR, and work with accessible controls.
 Use your desktop or run workflows in an isolated session.
 
@@ -17,7 +17,7 @@ Installs `pf` to `~/.local/bin`. Works with X11 and supported Wayland desktops.
 Rerun the installer to update.
 
 <details>
-<summary>Go and Flatpak</summary>
+<summary>Install with Go or Flatpak</summary>
 
 ```sh
 go install github.com/nskaggs/perfuncted/v2/cmd/pf@latest
@@ -35,72 +35,25 @@ flatpak run io.github.nskaggs.perfuncted info
 
 ## Automate an app
 
-This example opens FeatherPad, writes meeting notes, saves them, and checks the
-file on disk. Install FeatherPad, add the Go module, and run the program:
+With FeatherPad installed, this opens a document, writes meeting notes, saves it,
+and checks the result:
 
-```sh
-go get github.com/nskaggs/perfuncted/v2
+```bash
+set -euo pipefail
+file=$(mktemp "$PWD/meeting-notes-XXXXXX.txt")
+featherpad --standalone "$file" &
+id=$(pf window wait-for "$(basename "$file")" --timeout 10s | cut -f1)
+pf --sync input sendkeys --window-id "$id" \
+  'Meeting notes{enter}{enter}Confirm the venue{enter}Send invitations{enter}{ctrl+s}'
+pf window close-id "$id" --verify --verify-timeout 10s
+printf 'Meeting notes\n\nConfirm the venue\nSend invitations\n' | cmp - "$file"
+printf 'Saved %s\n' "$file"
 ```
 
-```go
-package main
+Use `pf --help` to explore commands, `pf run task.pf` to run a script, and
+`pf docs` to generate the full command reference.
 
-import (
-    "context"
-    "log"
-    "os"
-    "path/filepath"
-    "time"
-
-    "github.com/nskaggs/perfuncted/v2"
-    "github.com/nskaggs/perfuncted/v2/window"
-)
-
-func main() {
-    if err := writeNotes("meeting-notes.txt"); err != nil {
-        log.Fatal(err)
-    }
-}
-
-func writeNotes(path string) error {
-    const notes = "Meeting notes\n\nConfirm the venue\nSend invitations\n"
-    file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-    if err != nil {
-        return err
-    }
-    if err := file.Close(); err != nil {
-        return err
-    }
-
-    s, err := perfuncted.Open()
-    if err != nil {
-        return err
-    }
-    defer s.Close()
-    s = s.WithTimeout(10 * time.Second)
-
-    _, err = s.Launch(perfuncted.Command{Name: "featherpad", Args: []string{path}})
-    if err != nil {
-        return err
-    }
-    w, err := s.Windows().Wait(window.Match{TitleContains: filepath.Base(path)})
-    if err != nil {
-        return err
-    }
-    if err := w.Do(perfuncted.Type(notes), perfuncted.Hotkey("ctrl", "s")); err != nil {
-        return err
-    }
-
-    return s.Wait(perfuncted.Predicate("notes saved", func(context.Context) (bool, error) {
-        data, err := os.ReadFile(path)
-        return string(data) == notes, err
-    }))
-}
-```
-
-For shell scripts, `pf run task.pf` runs a sequence of commands.
-Use `pf --help` for commands, `pf docs` for the complete CLI reference,
-or browse the [Go API](https://pkg.go.dev/github.com/nskaggs/perfuncted/v2).
+Also available as a [Go library](https://pkg.go.dev/github.com/nskaggs/perfuncted/v2).
 
 ## Contributing
 
