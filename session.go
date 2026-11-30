@@ -272,7 +272,7 @@ func (s *sessionCore) initializeCapabilities(ctx context.Context, cfg openConfig
 		status.Available = err == nil
 		if err == nil {
 			status.Backend = fmt.Sprintf("%T", backend)
-			status.Operations = slices.Clone(supportedOperations(capability, backend))
+			status.Operations = supportedOperations(capability, backend)
 			status.Diagnostics = backendDiagnostics(backend)
 		}
 		s.capabilities[capability] = status

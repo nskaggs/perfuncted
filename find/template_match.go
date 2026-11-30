@@ -450,6 +450,10 @@ func scanTemplateExcluding(ctx context.Context, source *image.NRGBA, samples []t
 }
 
 func templateCandidateDiff(ctx context.Context, pixels []byte, start int, samples []templateSample, budget float64) (uint64, bool, error) {
+	if len(samples) <= 1024 {
+		diff, rejected := templateCandidateDiffShort(pixels, start, samples, budget)
+		return diff, rejected, nil
+	}
 	var diff uint64
 	for i, sample := range samples {
 		if i > 0 && i%1024 == 0 {
@@ -466,6 +470,23 @@ func templateCandidateDiff(ctx context.Context, pixels []byte, start int, sample
 		}
 	}
 	return diff, false, nil
+}
+
+// The scanner checks cancellation before each placement. The original inner
+// loop also checks only after its first 1024 samples, so small references can
+// use a loop without a redundant per-pixel branch.
+func templateCandidateDiffShort(pixels []byte, start int, samples []templateSample, budget float64) (uint64, bool) {
+	var diff uint64
+	for _, sample := range samples {
+		p := start + sample.offset
+		diff += sample.weight * uint64(abs(int(pixels[p])-int(sample.r))+
+			abs(int(pixels[p+1])-int(sample.g))+
+			abs(int(pixels[p+2])-int(sample.b)))
+		if float64(diff) > budget {
+			return 0, true
+		}
+	}
+	return diff, false
 }
 
 func templateScreenRect(x, y int, geometry templateGeometry) image.Rectangle {

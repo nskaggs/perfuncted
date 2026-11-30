@@ -2,6 +2,7 @@ package screen
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image"
 
@@ -76,7 +77,7 @@ func DirtyRects(before, after image.Image, maxRects int) (rects []image.Rectangl
 
 func equalDirtyPixel(a, b []byte, x int) bool {
 	i := x * 4
-	return a[i] == b[i] && a[i+1] == b[i+1] && a[i+2] == b[i+2] && a[i+3] == b[i+3]
+	return binary.LittleEndian.Uint32(a[i:]) == binary.LittleEndian.Uint32(b[i:])
 }
 
 type dirtyFrameView struct {

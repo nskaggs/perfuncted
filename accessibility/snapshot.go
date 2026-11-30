@@ -1445,7 +1445,7 @@ func FilterSnapshotSelector(snapshot Snapshot, selector Selector) []Node {
 	if selector.Label != "" || len(ancestors) > 0 {
 		byID = make(map[NodeID]Node, len(snapshot.Nodes))
 		if selector.Label != "" {
-			labelsFor = make(map[NodeID][]NodeID)
+			labelsFor = make(map[NodeID][]NodeID, len(snapshot.Nodes)/2)
 		}
 		for _, node := range snapshot.Nodes {
 			byID[node.ID] = node

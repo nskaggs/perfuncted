@@ -415,7 +415,20 @@ func ocrQueryTokens(query string, mode TextMatchMode) ([]string, error) {
 		return nil, nil
 	}
 	if mode == TextMatchExact || mode == TextMatchNormalizeCase {
-		if query != strings.Join(tokens, " ") {
+		position := 0
+		for i, token := range tokens {
+			if i > 0 {
+				if position >= len(query) || query[position] != ' ' {
+					return nil, fmt.Errorf("query whitespace does not match exact OCR token separators")
+				}
+				position++
+			}
+			if !strings.HasPrefix(query[position:], token) {
+				return nil, fmt.Errorf("query whitespace does not match exact OCR token separators")
+			}
+			position += len(token)
+		}
+		if position != len(query) {
 			return nil, fmt.Errorf("query whitespace does not match exact OCR token separators")
 		}
 	}
