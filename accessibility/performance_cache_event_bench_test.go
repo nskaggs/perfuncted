@@ -17,7 +17,7 @@ func BenchmarkPerformanceCacheAddExisting(b *testing.B) {
 			items := []cacheItem{{Object: root, Application: root, Parent: cacheObjectRef{ObjectPath: nullObjectPath}, ChildCount: int32(size)}}
 			for i := range size {
 				items = append(items, cacheItem{
-					Object: cacheObjectRef{BusName: bus, ObjectPath: dbus.ObjectPath(fmt.Sprintf("/app/item_%d", i))},
+					Object:      cacheObjectRef{BusName: bus, ObjectPath: dbus.ObjectPath(fmt.Sprintf("/app/item_%d", i))},
 					Application: root, Parent: root, Index: int32(i), Name: "item",
 				})
 			}
