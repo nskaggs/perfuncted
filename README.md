@@ -392,4 +392,4 @@ contains the complete types, methods, conditions, and errors.
 
 ## Contributing
 
-[Contributing guide](CONTRIBUTING.md) · [Report an issue](https://github.com/nskaggs/perfuncted/issues) · [Report a security issue](SECURITY.md)
+[Contributing guide](CONTRIBUTING.md) · [Report an issue](https://github.com/nskaggs/perfuncted/issues)
