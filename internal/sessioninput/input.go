@@ -196,8 +196,6 @@ func (b *state) ClickCenter(
 }
 
 // DoubleClick performs two primary-button clicks at x and y.
-//
-//nolint:gocyclo // Held-button cleanup and cancellation require explicit guards.
 func (b *state) DoubleClick(
 	ctx context.Context,
 	x int,
@@ -211,13 +209,10 @@ func (b *state) DoubleClick(
 	defer cancel()
 	started := time.Now()
 	defer func() { err = b.recordInputReceipt("double-click", started, err) }()
-	released := true
+	releaseNeeded := false
 	defer func() {
-		if !released {
-			cleanupErr := b.gate.OperationError(
-				"click",
-				b.backend.MouseUp(context.WithoutCancel(ctx), 1),
-			)
+		if releaseNeeded {
+			cleanupErr := b.gate.OperationError("click", b.backend.MouseUp(context.WithoutCancel(ctx), 1))
 			if cleanupErr != nil {
 				err = errors.Join(err, cleanupErr)
 			}
@@ -226,62 +221,41 @@ func (b *state) DoubleClick(
 	if err := b.gate.OperationError("pointer", b.backend.MouseMove(ctx, x, y)); err != nil {
 		return err
 	}
-	// Initial positioning never acquires a button hold. Do not inject the
-	// first click or issue a cleanup release if authority ended mid-move.
-	if err := ctx.Err(); err != nil {
-		return err
+	checkAuthority := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return b.gate.EnsureOpen()
 	}
-	if err := b.gate.EnsureOpen(); err != nil {
-		return err
+	for click := range 2 {
+		if err := checkAuthority(); err != nil {
+			return err
+		}
+		if click > 0 {
+			// Wait out the gesture interval before a second press, then
+			// recheck authority in case cancellation won during the wait.
+			timer := time.NewTimer(20 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+			if err := checkAuthority(); err != nil {
+				return err
+			}
+		}
+		// A failed press may still have acquired the button.
+		releaseNeeded = true
+		if err := b.gate.OperationError("click", b.backend.MouseDown(ctx, 1)); err != nil {
+			return err
+		}
+		if err := b.gate.OperationError("click", b.backend.MouseUp(ctx, 1)); err != nil {
+			return err
+		}
+		releaseNeeded = false
 	}
-	released = false
-	if err := b.gate.OperationError("click", b.backend.MouseDown(ctx, 1)); err != nil {
-		return err
-	}
-	if err := b.gate.OperationError("click", b.backend.MouseUp(ctx, 1)); err != nil {
-		return err
-	}
-	released = true
-	// The first click can finish after Session.Close. Refuse to schedule a
-	// second click after the owning desktop session is gone.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := b.gate.EnsureOpen(); err != nil {
-		return err
-	}
-	// Double-click inter-click spacing is an input protocol gesture interval;
-	// cancellation of the caller context still ends it immediately.
-	timer := time.NewTimer(20 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := b.gate.EnsureOpen(); err != nil {
-		return err
-	}
-	released = false
-	if err := b.gate.OperationError("click", b.backend.MouseDown(ctx, 1)); err != nil {
-		return err
-	}
-	if err := b.gate.OperationError("click", b.backend.MouseUp(ctx, 1)); err != nil {
-		return err
-	}
-	released = true
-	// A successful final release does not certify a gesture acknowledged
-	// after cancellation or session closure.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := b.gate.EnsureOpen(); err != nil {
-		return err
-	}
-	return nil
+	return checkAuthority()
 }
 
 // MouseDown presses button without releasing it.
