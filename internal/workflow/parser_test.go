@@ -1,6 +1,10 @@
 package workflow
 
 import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
 	"reflect"
 	"testing"
 )
@@ -95,5 +99,26 @@ func TestScriptSingleQuotedBackslashesRemainLiteral(t *testing.T) {
 				t.Fatalf("SplitShell(%q) = %#v, %v; want %#v", tc.line, got, err, tc.want)
 			}
 		})
+	}
+}
+
+type scriptReadCounter struct{ reads int }
+
+func (r *scriptReadCounter) Read([]byte) (int, error) {
+	r.reads++
+	return 0, io.EOF
+}
+
+func TestWorkflowCancellationBeforeRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	lifecycle := New(ctx, "synthetic")
+	source := &scriptReadCounter{}
+	err := Run(bufio.NewReader(source), lifecycle, func(int, []string) error {
+		t.Fatal("canceled workflow dispatched a command")
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || source.reads != 0 {
+		t.Fatalf("Run error = %v, source reads = %d", err, source.reads)
 	}
 }

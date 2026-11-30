@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,10 +9,17 @@ import (
 )
 
 // Run executes script lines in order using an existing lifecycle and the caller's buffered reader.
-func Run(ctx context.Context, reader *bufio.Reader, lifecycle *Lifecycle, dispatch func(int, []string) error) error {
+func Run(reader *bufio.Reader, lifecycle *Lifecycle, dispatch func(int, []string) error) error {
+	ctx := lifecycle.Context()
 	step := 0
 	for lineNo := 1; ; lineNo++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		lineBytes, readErr := reader.ReadSlice('\n')
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if errors.Is(readErr, io.EOF) && len(lineBytes) == 0 {
 			return nil
 		}
@@ -22,11 +28,6 @@ func Run(ctx context.Context, reader *bufio.Reader, lifecycle *Lifecycle, dispat
 		}
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return readErr
-		}
-		if ctx != nil {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
 		}
 		if err := runLine(lifecycle, dispatch, lineNo, string(lineBytes), &step); err != nil {
 			return err

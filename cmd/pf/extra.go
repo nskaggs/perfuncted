@@ -186,9 +186,9 @@ control record is safely recovered by starting another run with the same ID.`,
 				scriptFromStdin:   path == "-",
 			}
 			runErr := sr.run(r)
-			closeErr := pf.Close()
+			runErr = errors.Join(runErr, pf.Close())
 			if lifecycle != nil {
-				finalErr := lifecycle.Finish(errors.Join(runErr, closeErr))
+				finalErr := lifecycle.Finish(runErr)
 				return errors.Join(finalErr, control.Close())
 			}
 			return runErr
@@ -219,7 +219,7 @@ func (s *scriptRunner) run(r io.Reader) (runErr error) {
 	if s.scriptFromStdin {
 		s.in = reader
 	}
-	return workflow.Run(s.ctx, reader, lifecycle, s.exec)
+	return workflow.Run(reader, lifecycle, s.exec)
 }
 
 func (s *scriptRunner) exec(lineNo int, toks []string) error {

@@ -871,3 +871,28 @@ func TestOutputInvalidFormatDoesNotOpenSession(t *testing.T) {
 		t.Fatalf("invalid output format returned %v", err)
 	}
 }
+
+type failingScriptCleanup struct {
+	pftest.Inputter
+	closeErr error
+}
+
+func (i *failingScriptCleanup) Close() error { return i.closeErr }
+
+func TestRunScriptReportsSessionCleanupFailure(t *testing.T) {
+	closeErr := errors.New("synthetic input cleanup failure")
+	inputter := &failingScriptCleanup{closeErr: closeErr}
+	cmd := runCmd(func(context.Context) (*perfuncted.Session, error) {
+		return pftest.New(nil, inputter, nil, nil), nil
+	}, nil)
+	cmd.SetIn(strings.NewReader("input type text\n"))
+	cmd.SetArgs([]string{"-"})
+	cmd.SilenceUsage = true
+	cmd.SilenceErrors = true
+	if err := cmd.Execute(); !errors.Is(err, closeErr) {
+		t.Fatalf("run error = %v, want input cleanup failure", err)
+	}
+	if len(inputter.Calls) != 1 || inputter.Calls[0] != "type-literal:text" {
+		t.Fatalf("script calls = %v, want one successful dispatch", inputter.Calls)
+	}
+}
