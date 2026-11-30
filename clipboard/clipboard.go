@@ -222,34 +222,33 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 		_ = input.Close()
 		return fmt.Errorf("clipboard set: %w", ctxErr)
 	}
-	// A live foreground owner alone does not prove that the compositor is
-	// serving our selection. Never spawn it without a way to observe readiness.
+	// A live foreground owner alone does not prove we own the selection.
 	if len(c.getCmd) == 0 || c.getCmd[0] == "" {
 		_ = input.Close()
 		return fmt.Errorf("clipboard set: Wayland readiness command is not configured")
 	}
 	cmd, done, err := c.startWaylandOwner(ctx, input)
+	_ = input.Close()
 	if err != nil {
-		_ = input.Close()
 		return err
 	}
-	_ = input.Close()
+	retained := false
+	defer func() {
+		if !retained {
+			stopWaylandOwner(cmd, done)
+		}
+	}()
 
 	// Session-bound calls carry their policy deadline. Direct callers without
 	// one retain a finite readiness fallback.
 	readyCtx, readyCancel := waylandReadinessContext(ctx)
 	readyErr := c.waitWaylandContent(readyCtx, text)
 	readyCancel()
-	if readyErr != nil {
-		stopWaylandOwner(cmd, done)
-		if ctx.Err() != nil {
-			return fmt.Errorf("clipboard set: %w", ctx.Err())
-		}
-		return fmt.Errorf("clipboard set: owner readiness: %w", readyErr)
-	}
 	if err := ctx.Err(); err != nil {
-		stopWaylandOwner(cmd, done)
 		return fmt.Errorf("clipboard set: %w", err)
+	}
+	if readyErr != nil {
+		return fmt.Errorf("clipboard set: owner readiness: %w", readyErr)
 	}
 	// The compositor may already be serving the requested bytes from an old
 	// selection. A matching paste alone must not authorize success when the
@@ -270,9 +269,9 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 		}
 	}
 	if ownerTimeout <= 0 {
-		stopWaylandOwner(cmd, done)
-		return fmt.Errorf("clipboard set: %w", ctx.Err())
+		return fmt.Errorf("clipboard set: %w", context.DeadlineExceeded)
 	}
+	retained = true
 	go func() {
 		timer := time.NewTimer(ownerTimeout)
 		defer timer.Stop()
