@@ -21,12 +21,7 @@ func certifyReleaseAccessibilityCLI(t *testing.T, s *suite) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	binary := filepath.Join(t.TempDir(), "pf")
-	build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", binary, "../cmd/pf")
-	build.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build CLI: %v: %s", err, out)
-	}
+	binary := integrationCLIBinary(t)
 	doc := filepath.Join(t.TempDir(), "cli-semantic.txt")
 	app, owner := startEditorForParity(t, s, ctx, appSpec{name: "kwrite", launch: []string{"kwrite"}, extraEnv: []string{"QT_ACCESSIBILITY=1", "QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1"}}, doc)
 	info, originalScope, _, editable := resolveEditorForParity(t, s, ctx, app.winMatch)

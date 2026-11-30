@@ -22,7 +22,9 @@ func TestAdversarialBenchmarkSamples(t *testing.T) {
 		{"invalid infinity", "BenchmarkDesktopWindow-8  100  +Inf ns/op  32 B/op  2 allocs/op\n", 0},
 		{"negative time", "BenchmarkDesktopWindow-8  100  -12 ns/op  32 B/op  2 allocs/op\n", 0},
 		{"unrelated", "BenchmarkOther-8 100 100 ns/op 32 B/op 2 allocs/op\n", 0},
-		{"excluded accessibility", "BenchmarkDesktopAccessibility-8 100 100 ns/op 32 B/op 2 allocs/op\n", 0},
+		{"accessibility", "BenchmarkDesktopAccessibility-8 100 100 ns/op 32 B/op 2 allocs/op\n", 1},
+		{"zero allocations", "BenchmarkDesktopWindow-8 100 100 ns/op 0 B/op 0 allocs/op\n", 1},
+		{"missing zero-valued metric", "BenchmarkDesktopWindow-8 100 100 ns/op 0 B/op\n", 0},
 		{"malformed then valid", "BenchmarkDesktopWindow-8 ???\nBenchmarkDesktopWindow-8 100 75 ns/op 16 B/op 1 allocs/op\n", 1},
 	}
 	for _, tc := range cases {
@@ -92,6 +94,12 @@ func TestBenchmarkCheckerCLISubprocess(t *testing.T) {
 	}{
 		{name: "within threshold", old: baseline, new: "BenchmarkDesktopWindow-8 10 140 ns/op 24 B/op 2 allocs/op\n", threshold: "0.50", wantCode: 0, wantOutput: "BenchmarkDesktopWindow (best):"},
 		{name: "runtime regression", old: baseline, new: "BenchmarkDesktopWindow-8 10 200 ns/op 20 B/op 2 allocs/op\n", threshold: "0.5", wantCode: 1, wantOutput: "ns/op regressed"},
+		{name: "allocation improvement to zero", old: baseline, new: "BenchmarkDesktopWindow-8 10 100 ns/op 0 B/op 0 allocs/op\n", threshold: "0.5", wantCode: 0, wantOutput: "B/op 20.000 -> 0.000"},
+		{name: "zero allocation floor preserved", old: "BenchmarkDesktopWindow-8 10 100 ns/op 0 B/op 0 allocs/op\n", new: "BenchmarkDesktopWindow-8 10 100 ns/op 0 B/op 0 allocs/op\n", threshold: "0.5", wantCode: 0, wantOutput: "allocs/op 0.000 -> 0.000"},
+		{name: "bytes added to zero floor", old: "BenchmarkDesktopWindow-8 10 100 ns/op 0 B/op 0 allocs/op\n", new: "BenchmarkDesktopWindow-8 10 100 ns/op 8 B/op 1 allocs/op\n", threshold: "0.5", wantCode: 1, wantOutput: "B/op regressed"},
+		{name: "allocations added to zero floor", old: "BenchmarkDesktopWindow-8 10 100 ns/op 20 B/op 0 allocs/op\n", new: "BenchmarkDesktopWindow-8 10 100 ns/op 20 B/op 1 allocs/op\n", threshold: "0.5", wantCode: 1, wantOutput: "allocs/op regressed"},
+		{name: "unbaselined capture reported", old: baseline, new: baseline + "BenchmarkDesktopCapture/WarmFull-8 10 100 ns/op 0 B/op 0 allocs/op\n", threshold: "0.5", wantCode: 0, wantOutput: "BenchmarkDesktopCapture/WarmFull: recorded only; no regression baseline"},
+		{name: "accessibility baseline is checked", old: "BenchmarkDesktopAccessibilitySnapshot-8 10 100 ns/op 20 B/op 2 allocs/op\n", new: "BenchmarkDesktopAccessibilitySnapshot-8 10 200 ns/op 20 B/op 2 allocs/op\n", threshold: "0.5", wantCode: 1, wantOutput: "ns/op regressed"},
 		{name: "memory regression", old: baseline, new: "BenchmarkDesktopWindow-8 10 100 ns/op 50 B/op 2 allocs/op\n", threshold: "0.5", wantCode: 1, wantOutput: "B/op regressed"},
 		{name: "allocations regression", old: baseline, new: "BenchmarkDesktopWindow-8 10 100 ns/op 20 B/op 6 allocs/op\n", threshold: "0.5", wantCode: 1, wantOutput: "allocs/op regressed"},
 		{name: "new benchmark missing", old: baseline, new: "BenchmarkDesktopOther-8 10 100 ns/op 20 B/op 2 allocs/op\n", threshold: "0.5", wantCode: 1, wantOutput: "missing from current output"},
@@ -187,7 +195,7 @@ func TestParseSampleRejectsNonFiniteMeasurements(t *testing.T) {
 		{"infinite bytes", []string{"BenchmarkDesktopOpenClose-8", "3", "10", "ns/op", "+Inf", "B/op", "2", "allocs/op"}},
 		{"infinite allocs", []string{"BenchmarkDesktopOpenClose-8", "3", "10", "ns/op", "10", "B/op", "+Inf", "allocs/op"}},
 		{"negative time", []string{"BenchmarkDesktopOpenClose-8", "3", "-4", "ns/op", "10", "B/op", "2", "allocs/op"}},
-		{"zero allocs", []string{"BenchmarkDesktopOpenClose-8", "3", "10", "ns/op", "10", "B/op", "0", "allocs/op"}},
+		{"negative allocs", []string{"BenchmarkDesktopOpenClose-8", "3", "10", "ns/op", "10", "B/op", "-1", "allocs/op"}},
 		{"nan bytes", []string{"BenchmarkDesktopOpenClose-8", "3", "10", "ns/op", "NaN", "B/op", "2", "allocs/op"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -223,7 +231,7 @@ func TestReadSamplesFiltersAndAccumulatesCompletedRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(samples) != 1 || len(samples["BenchmarkDesktopOpenClose"]) != 2 {
+	if len(samples) != 2 || len(samples["BenchmarkDesktopOpenClose"]) != 2 || len(samples["BenchmarkDesktopAccessibilitySnapshot"]) != 1 {
 		t.Fatalf("unexpected parsed samples: %+v", samples)
 	}
 	best := bestSample(samples["BenchmarkDesktopOpenClose"])

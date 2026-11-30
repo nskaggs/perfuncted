@@ -34,22 +34,30 @@ jobs:
           CGO_ENABLED: "1"
         run: go test -race -short ./...
       - name: Run core benchmarks
+        shell: bash
         run: go test ./find ./accessibility ./input -run '^$' -bench 'Pixel(Hash|Found)|LocateExact|MatchTemplate|CachedChildren|RemoteKeyCode' -benchmem -count=5 | tee benchmarks.txt
+      - name: Run focused performance benchmarks
+        shell: bash
+        run: go test -p 1 ./find ./screen ./accessibility ./input ./window -run '^$' -bench '^BenchmarkPerformance' -benchmem -benchtime=100ms -count=5 -cpu=1 | tee focused-benchmarks.txt
       - name: Install benchstat
         run: go install golang.org/x/perf/cmd/benchstat@v0.0.0-20260615155930-9e4b9ddef5b6
       - name: Record benchmark stack
+        shell: bash
         run: |
           {
+            git rev-parse HEAD
             go version
             go env GOOS GOARCH GOTOOLCHAIN GOWORK
             go list -m all
           } | tee benchmark-environment.txt
       - name: Run real desktop benchmarks
+        shell: bash
         run: |
           PERFUNCTED_CAPTURE_BENCH_REAL=1 go test -tags=desktopbench . -run '^$' \
             -bench '^BenchmarkDesktop(OpenClose|RegionHash|Capture|InputClickType|WindowListActivate|AccessibilitySnapshot|AccessibilityAction)$' \
             -benchmem -benchtime=3x -count=3 -v | tee desktop-benchmarks.txt
       - name: Compare desktop benchmark distributions
+        shell: bash
         run: |
           "$(go env GOPATH)/bin/benchstat" \
             benchmarks/desktop-baseline.txt desktop-benchmarks.txt | tee desktop-benchstat.txt
@@ -65,6 +73,7 @@ jobs:
           name: benchmark-results
           path: |
             benchmarks.txt
+            focused-benchmarks.txt
             desktop-benchmarks.txt
             desktop-benchstat.txt
             benchmark-environment.txt
@@ -92,6 +101,10 @@ jobs:
           cache: true
       - uses: taiki-e/install-action@just
       - uses: ./.github/actions/install-desktop-dependencies
+      - name: Build shared integration CLI
+        run: |
+          go build -buildvcs=false -o "$RUNNER_TEMP/perfuncted-integration" ./cmd/pf
+          echo "PF_BINARY=$RUNNER_TEMP/perfuncted-integration" >> "$GITHUB_ENV"
       - name: Run Integration Tests
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"

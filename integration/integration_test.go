@@ -77,6 +77,12 @@ func TestMain(m *testing.M) {
 			code = 1
 		}
 	}
+	if err := cleanupIntegrationCLI(); err != nil {
+		fmt.Fprintf(os.Stderr, "integration CLI cleanup failed: %v\n", err)
+		if code == 0 {
+			code = 1
+		}
+	}
 	os.Exit(code)
 }
 

@@ -8,9 +8,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/png"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -29,14 +27,7 @@ func runScreenWatchSmoke(t *testing.T, s *suite) {
 	default:
 		t.Fatal("screen watch requires a managed headless session")
 	}
-	binary := filepath.Join(t.TempDir(), "pf")
-	buildCtx, cancelBuild := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancelBuild()
-	build := exec.CommandContext(buildCtx, "go", "build", "-buildvcs=false", "-o", binary, "../cmd/pf")
-	build.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build pf: %v: %s", err, output)
-	}
+	binary := integrationCLIBinary(t)
 	wantScreen := image.Rect(10, 20, 42, 44)
 	wantImage := wantScreen
 	// X11 captures are region-local; Wayland preserves the requested origin.

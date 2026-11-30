@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -65,7 +66,7 @@ func main() {
 			{name: "B/op", old: old.bytesPerOp, new: newSample.bytesPerOp},
 			{name: "allocs/op", old: old.allocsOp, new: newSample.allocsOp},
 		} {
-			if metric.old <= 0 || metric.new <= 0 || metric.new <= metric.old*(1+*maxRegression) {
+			if metric.new <= metric.old*(1+*maxRegression) {
 				continue
 			}
 			failures = append(failures, fmt.Sprintf(
@@ -76,12 +77,28 @@ func main() {
 		fmt.Printf("%s (best): ns/op %.3f -> %.3f, B/op %.3f -> %.3f, allocs/op %.3f -> %.3f\n",
 			name, old.nsPerOp, newSample.nsPerOp, old.bytesPerOp, newSample.bytesPerOp, old.allocsOp, newSample.allocsOp)
 	}
+	// New workloads are measurements until they have a comparable baseline.
+	// Report that boundary explicitly instead of silently ignoring their output.
+	for _, name := range unbaselinedNames(baseline, current) {
+		fmt.Printf("%s: recorded only; no regression baseline\n", name)
+	}
 	if len(failures) != 0 {
 		for _, failure := range failures {
 			fmt.Fprintln(os.Stderr, "benchmark regression:", failure)
 		}
 		os.Exit(1)
 	}
+}
+
+func unbaselinedNames(baseline, current map[string][]sample) []string {
+	var names []string
+	for name := range current {
+		if _, ok := baseline[name]; !ok {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 func validMaxRegression(value float64) bool {
@@ -106,7 +123,7 @@ func readSamples(path string) (map[string][]sample, error) {
 	samples := make(map[string][]sample)
 	for _, line := range strings.Split(string(data), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 2 || !strings.HasPrefix(fields[0], "BenchmarkDesktop") || strings.HasPrefix(fields[0], "BenchmarkDesktopAccessibility") {
+		if len(fields) < 2 || !strings.HasPrefix(fields[0], "BenchmarkDesktop") {
 			continue
 		}
 		parsed, ok := parseSample(fields)
@@ -166,7 +183,11 @@ func parseSample(fields []string) (sample, bool) {
 			s.allocsOp = value
 		}
 	}
-	return s, s.nsPerOp > 0 && s.bytesPerOp > 0 && s.allocsOp > 0 &&
+	return s, seen["ns/op"] && seen["B/op"] && seen["allocs/op"] && s.valid()
+}
+
+func (s sample) valid() bool {
+	return s.nsPerOp > 0 && s.bytesPerOp >= 0 && s.allocsOp >= 0 &&
 		!math.IsInf(s.nsPerOp, 0) && !math.IsInf(s.bytesPerOp, 0) && !math.IsInf(s.allocsOp, 0)
 }
 

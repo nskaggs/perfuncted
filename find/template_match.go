@@ -207,6 +207,20 @@ func MatchTemplatesInImage(ctx context.Context, src image.Image, area image.Rect
 	if err != nil {
 		return nil, err
 	}
+	if maxResults == 1 {
+		match, err := scanTemplate(ctx, source, samples, weightSum, geometry, minConfidence)
+		// Preserve the public return boundary after the scanner completes.
+		if ctxErr := contextErr(ctx); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if errors.Is(err, ErrNotFound) {
+			return []TemplateMatch{}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return []TemplateMatch{match}, nil
+	}
 	return collectTemplateMatches(ctx, source, samples, weightSum, geometry, minConfidence, maxResults)
 }
 

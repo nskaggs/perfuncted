@@ -155,14 +155,9 @@ func (t *kwinDBusTransport) CaptureArea(ctx context.Context, rect image.Rectangl
 	if err := validateKWinRect(rect); err != nil {
 		return nil, err
 	}
-	img, err := t.CaptureActiveScreen(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if rect.Intersect(img.Bounds()).Empty() {
-		return nil, fmt.Errorf("screen/kwin: region outside captured workspace")
-	}
-	return requireCapturedImage("screen/kwin", cropImage(img, rect))
+	// Preserve native workspace capture, but carry the ROI to the decoder so
+	// raw frames do not need a full decoded image just to return a small crop.
+	return t.capturePixels(ctx, kwinShotIface+".CaptureWorkspace", image.Rectangle{}, rect)
 }
 
 func validateKWinRect(rect image.Rectangle) error {
@@ -186,6 +181,10 @@ func (t *kwinDBusTransport) CaptureActiveScreen(ctx context.Context) (image.Imag
 }
 
 func (t *kwinDBusTransport) capture(ctx context.Context, method string, rect image.Rectangle, args ...any) (image.Image, error) {
+	return t.capturePixels(ctx, method, rect, image.Rectangle{}, args...)
+}
+
+func (t *kwinDBusTransport) capturePixels(ctx context.Context, method string, rect, region image.Rectangle, args ...any) (image.Image, error) {
 	ctx, cancel := context.WithTimeout(contextutil.Default(ctx), kwinPipeDrainTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
@@ -218,7 +217,7 @@ func (t *kwinDBusTransport) capture(ctx context.Context, method string, rect ima
 	if err != nil {
 		return nil, fmt.Errorf("screen/kwin: read pipe: %w", err)
 	}
-	return decodeKWinPixels(data, rect, results)
+	return decodeKWinPixelsRegion(data, rect, results, region)
 }
 
 func kwinPipeDrainContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -261,9 +260,15 @@ func drainKWinPipe(ctx context.Context, r *os.File) ([]byte, error) {
 //
 //	17 = Format_RGBA8888  → bytes: R, G, B, A
 //	 4 = Format_ARGB32    → bytes on LE: B, G, R, A  (default GPU framebuffer)
-func decodeKWinPixels(data []byte, rect image.Rectangle, results map[string]dbus.Variant) (image.Image, error) { //nolint:gocyclo // raw pixel decoding has format-specific validation branches
+func decodeKWinPixels(data []byte, rect image.Rectangle, results map[string]dbus.Variant) (image.Image, error) {
+	return decodeKWinPixelsRegion(data, rect, results, image.Rectangle{})
+}
+
+// A nonempty region is decoded directly only when fully inside a valid raw
+// frame. PNG and partially clipped crops retain their existing crop semantics.
+func decodeKWinPixelsRegion(data []byte, rect image.Rectangle, results map[string]dbus.Variant, region image.Rectangle) (image.Image, error) { //nolint:gocyclo // raw pixel decoding has format-specific validation branches
 	if img, err := png.Decode(bytes.NewReader(data)); err == nil {
-		return img, nil
+		return cropKWinPixels(img, region)
 	}
 
 	w, h := kwinImageSize(rect, results)
@@ -295,18 +300,27 @@ func decodeKWinPixels(data []byte, rect image.Rectangle, results map[string]dbus
 		return nil, fmt.Errorf("screen/kwin: short pixel buffer: got %d bytes, want %d (stride=%d)", len(data), required, stride)
 	}
 
-	img := image.NewNRGBA(image.Rect(0, 0, w, h))
-	if isRGBA && stride == img.Stride {
-		copy(img.Pix, data[:h*stride])
-		return img, nil
+	// Validate the complete compositor buffer above, even if the requested
+	// ROI's bytes happen to be present in an otherwise truncated frame.
+	full := image.Rect(0, 0, w, h)
+	decoded := full
+	if !region.Empty() && region.In(full) {
+		decoded = region
 	}
-	for y := 0; y < h; y++ {
-		srcRow := data[y*stride : y*stride+w*4]
-		dstRow := img.Pix[y*img.Stride : y*img.Stride+w*4]
+	img := image.NewNRGBA(decoded)
+	if isRGBA && decoded == full && stride == img.Stride {
+		copy(img.Pix, data[:h*stride])
+		return cropKWinPixels(img, region)
+	}
+	for y := decoded.Min.Y; y < decoded.Max.Y; y++ {
+		start := y*stride + decoded.Min.X*4
+		srcRow := data[start : start+decoded.Dx()*4]
+		dstStart := img.PixOffset(decoded.Min.X, y)
+		dstRow := img.Pix[dstStart : dstStart+decoded.Dx()*4]
 		if isRGBA {
 			copy(dstRow, srcRow)
 		} else {
-			for x := 0; x < w*4; x += 4 {
+			for x := 0; x < len(srcRow); x += 4 {
 				dstRow[x] = srcRow[x+2]   // R ← B
 				dstRow[x+1] = srcRow[x+1] // G ← G
 				dstRow[x+2] = srcRow[x]   // B ← R
@@ -314,7 +328,20 @@ func decodeKWinPixels(data []byte, rect image.Rectangle, results map[string]dbus
 			}
 		}
 	}
-	return img, nil
+	return cropKWinPixels(img, region)
+}
+
+func cropKWinPixels(img image.Image, region image.Rectangle) (image.Image, error) {
+	if region.Empty() {
+		return img, nil
+	}
+	if region.Intersect(img.Bounds()).Empty() {
+		return nil, fmt.Errorf("screen/kwin: region outside captured workspace")
+	}
+	if region == img.Bounds() {
+		return requireCapturedImage("screen/kwin", img)
+	}
+	return requireCapturedImage("screen/kwin", cropImage(img, region))
 }
 
 func kwinImageSize(rect image.Rectangle, results map[string]dbus.Variant) (w, h int) {

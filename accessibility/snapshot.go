@@ -1231,47 +1231,38 @@ func appendUnique(values []string, value string) []string {
 }
 
 func cloneSnapshot(in Snapshot) Snapshot {
-	out := in
-	out.Nodes = append([]Node(nil), in.Nodes...)
+	out := cloneSnapshotResponse(in)
 	out.TruncationReasons = append([]string(nil), in.TruncationReasons...)
 	out.Warnings = append([]string(nil), in.Warnings...)
+	// Cache copies historically normalize empty node collections to nil.
+	// Response projections preserve empty slices, so retain that distinction.
 	for i := range out.Nodes {
-		out.Nodes[i].Interfaces = append([]string(nil), in.Nodes[i].Interfaces...)
-		out.Nodes[i].States = append([]string(nil), in.Nodes[i].States...)
-		out.Nodes[i].Children = append([]NodeID(nil), in.Nodes[i].Children...)
-		out.Nodes[i].Warnings = append([]string(nil), in.Nodes[i].Warnings...)
-		out.Nodes[i].Actions = append([]Action(nil), in.Nodes[i].Actions...)
-		if in.Nodes[i].Value != nil {
-			value := *in.Nodes[i].Value
-			out.Nodes[i].Value = &value
+		node := &out.Nodes[i]
+		if len(node.Interfaces) == 0 {
+			node.Interfaces = nil
 		}
-		if in.Nodes[i].Selection != nil {
-			selection := *in.Nodes[i].Selection
-			out.Nodes[i].Selection = &selection
+		if len(node.States) == 0 {
+			node.States = nil
 		}
-		if in.Nodes[i].Table != nil {
-			table := *in.Nodes[i].Table
-			out.Nodes[i].Table = &table
+		if len(node.Children) == 0 {
+			node.Children = nil
 		}
-		if in.Nodes[i].Document != nil {
-			document := *in.Nodes[i].Document
-			out.Nodes[i].Document = &document
+		if len(node.Warnings) == 0 {
+			node.Warnings = nil
 		}
-		if in.Nodes[i].Relations != nil {
-			out.Nodes[i].Relations = make(map[string][]NodeID, len(in.Nodes[i].Relations))
-			for key, values := range in.Nodes[i].Relations {
-				out.Nodes[i].Relations[key] = append([]NodeID(nil), values...)
-			}
-		}
-		if in.Nodes[i].Attributes != nil {
-			out.Nodes[i].Attributes = make(map[string]string, len(in.Nodes[i].Attributes))
-			for key, value := range in.Nodes[i].Attributes {
-				out.Nodes[i].Attributes[key] = value
-			}
+		if len(node.Actions) == 0 {
+			node.Actions = nil
 		}
 	}
 	if len(out.Nodes) > 0 {
 		out.Root = out.Nodes[0]
+	} else {
+		// A root-only cache entry retains its existing empty relation slices.
+		for relation, targets := range in.Root.Relations {
+			if targets != nil && len(targets) == 0 {
+				out.Root.Relations[relation] = []NodeID{}
+			}
+		}
 	}
 	return out
 }
@@ -1442,17 +1433,35 @@ func FilterSnapshot(snapshot Snapshot, query Query) []Node {
 // locator waits, and actions. It resolves labels and ancestry only from nodes
 // inside the supplied managed snapshot.
 func FilterSnapshotSelector(snapshot Snapshot, selector Selector) []Node {
+	selector.Name = strings.ToLower(strings.TrimSpace(selector.Name))
+	selector.Role = strings.ToLower(strings.TrimSpace(selector.Role))
+	selector.Text = strings.ToLower(strings.TrimSpace(selector.Text))
+	selector.Label = strings.ToLower(strings.TrimSpace(selector.Label))
+	ancestors := normalizedAncestors(selector.Ancestors)
+
 	result := make([]Node, 0)
-	byID := make(map[NodeID]Node, len(snapshot.Nodes))
-	labelsFor := make(map[NodeID][]NodeID)
-	for _, node := range snapshot.Nodes {
-		byID[node.ID] = node
-		for _, target := range node.Relations["label-for"] {
-			labelsFor[target] = append(labelsFor[target], node.ID)
+	var byID map[NodeID]Node
+	var labelsFor map[NodeID][]NodeID
+	if selector.Label != "" || len(ancestors) > 0 {
+		byID = make(map[NodeID]Node, len(snapshot.Nodes))
+		if selector.Label != "" {
+			labelsFor = make(map[NodeID][]NodeID)
+		}
+		for _, node := range snapshot.Nodes {
+			byID[node.ID] = node
+			if labelsFor != nil {
+				for _, target := range node.Relations["label-for"] {
+					labelsFor[target] = append(labelsFor[target], node.ID)
+				}
+			}
 		}
 	}
+	var visited map[NodeID]struct{}
+	if len(ancestors) > 0 {
+		visited = make(map[NodeID]struct{}, min(len(snapshot.Nodes), 16))
+	}
 	for _, node := range snapshot.Nodes {
-		if !matchesSelectorNode(node, selector) || !matchesLabel(byID, labelsFor, node, selector.Label) || !matchesAncestors(byID, node, selector.Ancestors) {
+		if !matchesSelectorNode(node, selector) || !matchesLabel(byID, labelsFor, node, selector.Label) || !matchesNormalizedAncestors(byID, node, ancestors, visited) {
 			continue
 		}
 		result = append(result, node)
@@ -1598,6 +1607,8 @@ func isOptionalWarning(warning string) bool {
 	return false
 }
 
+// matchesSelectorNode receives normalized substring fields; exact fields retain
+// their original Unicode EqualFold semantics.
 func matchesSelectorNode(node Node, selector Selector) bool {
 	if want := selector.NameExact; want != "" && !strings.EqualFold(node.Name, want) {
 		return false
@@ -1605,20 +1616,20 @@ func matchesSelectorNode(node Node, selector Selector) bool {
 	if want := selector.RoleExact; want != "" && !strings.EqualFold(node.Role, want) {
 		return false
 	}
-	if want := strings.ToLower(strings.TrimSpace(selector.Name)); want != "" && !strings.Contains(strings.ToLower(node.Name), want) {
+	if want := selector.Name; want != "" && !strings.Contains(strings.ToLower(node.Name), want) {
 		return false
 	}
-	if want := strings.ToLower(strings.TrimSpace(selector.Role)); want != "" && !strings.Contains(strings.ToLower(node.Role), want) {
+	if want := selector.Role; want != "" && !strings.Contains(strings.ToLower(node.Role), want) {
 		return false
 	}
-	if want := strings.ToLower(strings.TrimSpace(selector.Text)); want != "" && !strings.Contains(strings.ToLower(node.Text), want) {
+	if want := selector.Text; want != "" && !strings.Contains(strings.ToLower(node.Text), want) {
 		return false
 	}
 	return matchesStates(node.States, selector.States) && matchesAttributes(node.Attributes, selector.Attributes)
 }
 
-func matchesLabel(byID map[NodeID]Node, labelsFor map[NodeID][]NodeID, node Node, requested string) bool {
-	want := strings.ToLower(strings.TrimSpace(requested))
+// matchesLabel receives the label normalized once for this filter invocation.
+func matchesLabel(byID map[NodeID]Node, labelsFor map[NodeID][]NodeID, node Node, want string) bool {
 	if want == "" {
 		return true
 	}
@@ -1645,14 +1656,32 @@ func labelMatches(label Node, want string) bool {
 	return strings.Contains(strings.ToLower(label.Name), want) || strings.Contains(strings.ToLower(label.Text), want)
 }
 
+func normalizedAncestors(requested []AncestorSelector) []AncestorSelector {
+	if len(requested) == 0 {
+		return nil
+	}
+	normalized := make([]AncestorSelector, len(requested))
+	for i, ancestor := range requested {
+		normalized[i] = AncestorSelector{
+			Role: strings.ToLower(strings.TrimSpace(ancestor.Role)),
+			Name: strings.ToLower(strings.TrimSpace(ancestor.Name)),
+		}
+	}
+	return normalized
+}
+
 func matchesAncestors(byID map[NodeID]Node, node Node, requested []AncestorSelector) bool {
+	return matchesNormalizedAncestors(byID, node, normalizedAncestors(requested), make(map[NodeID]struct{}, min(len(byID), 16)))
+}
+
+func matchesNormalizedAncestors(byID map[NodeID]Node, node Node, requested []AncestorSelector, visited map[NodeID]struct{}) bool {
 	if len(requested) == 0 {
 		return true
 	}
 	parent := node.Parent
-	// A malformed provider can advertise a parent cycle. Never allow the
-	// same ancestor to satisfy a later ordered constraint after looping back.
-	visited := make(map[NodeID]struct{}, len(byID))
+	// One filter invocation owns this scratch set. Clear it for each candidate;
+	// a shared ancestor may legitimately match several different target nodes.
+	clear(visited)
 	// A target is not its own ancestor, even when the provider reports a
 	// self-parent or a longer cycle that eventually returns to this node.
 	visited[node.ID] = struct{}{}

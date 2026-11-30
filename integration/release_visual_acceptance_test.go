@@ -13,7 +13,6 @@ import (
 	"image/png"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -95,12 +94,7 @@ func TestReleaseVisualAcceptanceX11(t *testing.T) {
 			t.Fatalf("ordered matches = %+v, %v; want %v, %v", matches, err, first, second)
 		}
 	})
-	binary := filepath.Join(t.TempDir(), "pf")
-	build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", binary, "../cmd/pf")
-	build.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build pf: %v: %s", err, out)
-	}
+	binary := integrationCLIBinary(t)
 	t.Run("real-screen-ocr", func(t *testing.T) {
 		cmd := exec.CommandContext(ctx, binary, "find", "text", "--query", "HELLO", "--rect", "40,40,460,180", "--provider", "tesseract", "--output", "json")
 		cmd.Env = s.rt.EnvList()

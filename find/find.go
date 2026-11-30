@@ -258,6 +258,12 @@ func pixelHashImage(img image.Image, rect image.Rectangle, newHash Hasher) uint3
 		return sum
 	}
 
+	// Concrete NRGBA frames can be converted in bounded chunks instead of
+	// allocating a second full frame. Custom hashers keep the generic path.
+	if nrgba, ok := img.(*image.NRGBA); ok && !h.customRequested {
+		return pixelHashNRGBA(nrgba, b)
+	}
+
 	// The generic draw path calls At on native NRGBA images. An incomplete
 	// capture must fail closed rather than panic while inspecting its pixels.
 	if !validPackedImageLayout(img) {

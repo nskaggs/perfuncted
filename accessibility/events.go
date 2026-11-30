@@ -679,7 +679,10 @@ func (b *dbusBackend) prepareEventTransition(sig *dbus.Signal, event Event) (Eve
 	b.cache, b.toolkits = nil, nil
 	b.cacheChildrenIndex = nil
 	if cacheSignal {
-		if items != nil {
+		// Cache publication and updates key entries through nodeIDLocked.
+		// AddAccessible never revokes identities; keep those canonical keys
+		// instead of reallocating the entire map for every added or moved node.
+		if items != nil && !strings.HasSuffix(sig.Name, "Cache:AddAccessible") {
 			rekeyed := make(map[NodeID]cacheItem, len(items))
 			for _, item := range items {
 				ref := objectRef{BusName: item.Object.BusName, ObjectPath: item.Object.ObjectPath}

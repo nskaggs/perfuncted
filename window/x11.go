@@ -299,8 +299,6 @@ func (b *X11Backend) List(ctx context.Context) ([]Info, error) {
 }
 
 // IterateWindows returns an iterator over all top-level windows.
-//
-//nolint:gocyclo // This protocol boundary explicitly handles distinct safety and error cases.
 func (b *X11Backend) IterateWindows(ctx context.Context) iter.Seq2[Info, error] {
 	return func(yield func(Info, error) bool) {
 		ctx = contextutil.Default(ctx)
@@ -314,92 +312,13 @@ func (b *X11Backend) IterateWindows(ctx context.Context) iter.Seq2[Info, error] 
 			return
 		}
 		defer finish()
-		// GetProperty length and offset are 4-byte units. A window manager
-		// may expose more than the initial chunk; BytesAfter must be consumed
-		// before returning a complete snapshot to callers.
-		const maxClientWindows = 1 << 20
-		var ids []xproto.Window
-		seen := make(map[xproto.Window]struct{})
-		var offset uint32
-		var priorBytesAfter uint32
-		for {
-			if err := ctx.Err(); err != nil {
-				yield(Info{}, fmt.Errorf("window/x11: iterate canceled: %w", err))
-				return
-			}
-			rep, err := b.conn.GetProperty(false, b.root, b.atomNetClientList,
-				xproto.AtomWindow, offset, 1024).Reply()
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				yield(Info{}, fmt.Errorf("window/x11: iterate canceled: %w", ctxErr))
-				return
-			}
-			if err != nil {
-				yield(Info{}, fmt.Errorf("window/x11: get _NET_CLIENT_LIST: %w", err))
-				return
-			}
-			if rep == nil {
-				yield(Info{}, fmt.Errorf("window/x11: nil _NET_CLIENT_LIST reply"))
-				return
-			}
-			// Format 0 means the property is unset. A subsequent missing
-			// chunk is an error, not an empty complete snapshot.
-			if rep.Format == 0 && offset == 0 && rep.BytesAfter == 0 {
-				return
-			}
-			if rep.BytesAfter%4 != 0 {
-				yield(Info{}, fmt.Errorf("window/x11: malformed _NET_CLIENT_LIST trailing byte count %d", rep.BytesAfter))
-				return
-			}
-			if rep.Format != 32 {
-				yield(Info{}, fmt.Errorf("window/x11: unexpected _NET_CLIENT_LIST format %d", rep.Format))
-				return
-			}
-			if len(rep.Value)%4 != 0 {
-				yield(Info{}, fmt.Errorf("window/x11: malformed _NET_CLIENT_LIST payload length %d", len(rep.Value)))
-				return
-			}
-			// Count raw property words, not unique IDs: duplicate identifiers
-			// cannot bypass the budget on X11 round trips and input size.
-			if uint64(offset)+uint64(len(rep.Value)/4)+uint64(rep.BytesAfter/4) > maxClientWindows {
-				yield(Info{}, fmt.Errorf("window/x11: _NET_CLIENT_LIST exceeds supported size"))
-				return
-			}
-			if rep.BytesAfter != 0 && len(rep.Value) == 0 {
-				yield(Info{}, fmt.Errorf("window/x11: non-progressing _NET_CLIENT_LIST reply"))
-				return
-			}
-			// Each successive chunk consumes bytes that the previous reply
-			// counted as remaining. If the count does not decrease by the
-			// consumed length, the property changed or the server is broken.
-			if offset != 0 && (uint64(len(rep.Value))+uint64(rep.BytesAfter) != uint64(priorBytesAfter)) {
-				yield(Info{}, fmt.Errorf("window/x11: inconsistent _NET_CLIENT_LIST remaining bytes"))
-				return
-			}
-			priorBytesAfter = rep.BytesAfter
-			for i := 0; i < len(rep.Value); i += 4 {
-				id := xproto.Window(uint32(rep.Value[i]) | uint32(rep.Value[i+1])<<8 |
-					uint32(rep.Value[i+2])<<16 | uint32(rep.Value[i+3])<<24)
-				// X11 None is not a client window. Including it in a malformed
-				// list can also falsely mark it active when no window has focus.
-				if id == xproto.WindowNone {
-					continue
-				}
-				if _, exists := seen[id]; exists {
-					continue
-				}
-				seen[id] = struct{}{}
-				ids = append(ids, id)
-			}
-			if rep.BytesAfter == 0 {
-				break
-			}
-			// Reject unreasonable sizes and offset wraparound rather than
-			// allocating indefinitely for a broken or adversarial server.
-			if uint64(offset)+uint64(len(rep.Value)/4) > uint64(^uint32(0)) {
-				yield(Info{}, fmt.Errorf("window/x11: _NET_CLIENT_LIST exceeds supported size"))
-				return
-			}
-			offset += uint32(len(rep.Value) / 4)
+		ids, present, err := b.clientWindowIDs(ctx)
+		if err != nil {
+			yield(Info{}, err)
+			return
+		}
+		if !present {
+			return
 		}
 
 		// in case of error, activeWindow is not likely to match any id value
@@ -410,25 +329,7 @@ func (b *X11Backend) IterateWindows(ctx context.Context) iter.Seq2[Info, error] 
 				yield(Info{}, fmt.Errorf("window/x11: iterate canceled: %w", err))
 				return
 			}
-			x, y, w, h := b.windowGeometry(id)
-			minimized, maximized, fullscreen := b.windowState(id)
-			appID, class := b.windowClass(id)
-			info := Info{
-				ID:         uint64(id),
-				NativeID:   strconv.FormatUint(uint64(id), 10),
-				Title:      b.windowTitle(id),
-				AppID:      appID,
-				Class:      class,
-				PID:        b.windowPID(id),
-				X:          x,
-				Y:          y,
-				W:          w,
-				H:          h,
-				Minimized:  minimized,
-				Maximized:  maximized,
-				Fullscreen: fullscreen,
-				Active:     id == activeWindow,
-			}
+			info := b.windowInfo(id, activeWindow)
 			// Window metadata involves several X11 round trips, any of which
 			// can complete at the same time as caller cancellation.
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -439,6 +340,114 @@ func (b *X11Backend) IterateWindows(ctx context.Context) iter.Seq2[Info, error] 
 				return
 			}
 		}
+	}
+}
+
+// clientWindowIDs validates the complete client list before any metadata is read.
+// The presence result preserves the unset-property path, which has no active-window read.
+// Callers must hold an operation admission while consuming the snapshot.
+//
+//nolint:gocyclo // Protocol pagination retains every malformed-input and cancellation check.
+func (b *X11Backend) clientWindowIDs(ctx context.Context) ([]xproto.Window, bool, error) {
+	// GetProperty length and offset are 4-byte units. A window manager
+	// may expose more than the initial chunk; BytesAfter must be consumed
+	// before returning a complete snapshot to callers.
+	const maxClientWindows = 1 << 20
+	var ids []xproto.Window
+	seen := make(map[xproto.Window]struct{})
+	var offset uint32
+	var priorBytesAfter uint32
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, false, fmt.Errorf("window/x11: iterate canceled: %w", err)
+		}
+		rep, err := b.conn.GetProperty(false, b.root, b.atomNetClientList,
+			xproto.AtomWindow, offset, 1024).Reply()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, false, fmt.Errorf("window/x11: iterate canceled: %w", ctxErr)
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("window/x11: get _NET_CLIENT_LIST: %w", err)
+		}
+		if rep == nil {
+			return nil, false, fmt.Errorf("window/x11: nil _NET_CLIENT_LIST reply")
+		}
+		// Format 0 means the property is unset. A subsequent missing
+		// chunk is an error, not an empty complete snapshot.
+		if rep.Format == 0 && offset == 0 && rep.BytesAfter == 0 {
+			return nil, false, nil
+		}
+		if rep.BytesAfter%4 != 0 {
+			return nil, false, fmt.Errorf("window/x11: malformed _NET_CLIENT_LIST trailing byte count %d", rep.BytesAfter)
+		}
+		if rep.Format != 32 {
+			return nil, false, fmt.Errorf("window/x11: unexpected _NET_CLIENT_LIST format %d", rep.Format)
+		}
+		if len(rep.Value)%4 != 0 {
+			return nil, false, fmt.Errorf("window/x11: malformed _NET_CLIENT_LIST payload length %d", len(rep.Value))
+		}
+		// Count raw property words, not unique IDs: duplicate identifiers
+		// cannot bypass the budget on X11 round trips and input size.
+		if uint64(offset)+uint64(len(rep.Value)/4)+uint64(rep.BytesAfter/4) > maxClientWindows {
+			return nil, false, fmt.Errorf("window/x11: _NET_CLIENT_LIST exceeds supported size")
+		}
+		if rep.BytesAfter != 0 && len(rep.Value) == 0 {
+			return nil, false, fmt.Errorf("window/x11: non-progressing _NET_CLIENT_LIST reply")
+		}
+		// Each successive chunk consumes bytes that the previous reply
+		// counted as remaining. If the count does not decrease by the
+		// consumed length, the property changed or the server is broken.
+		if offset != 0 && (uint64(len(rep.Value))+uint64(rep.BytesAfter) != uint64(priorBytesAfter)) {
+			return nil, false, fmt.Errorf("window/x11: inconsistent _NET_CLIENT_LIST remaining bytes")
+		}
+		priorBytesAfter = rep.BytesAfter
+		for i := 0; i < len(rep.Value); i += 4 {
+			id := xproto.Window(uint32(rep.Value[i]) | uint32(rep.Value[i+1])<<8 |
+				uint32(rep.Value[i+2])<<16 | uint32(rep.Value[i+3])<<24)
+			// X11 None is not a client window. Including it in a malformed
+			// list can also falsely mark it active when no window has focus.
+			if id == xproto.WindowNone {
+				continue
+			}
+			if _, exists := seen[id]; exists {
+				continue
+			}
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+		if rep.BytesAfter == 0 {
+			break
+		}
+		// Reject unreasonable sizes and offset wraparound rather than
+		// allocating indefinitely for a broken or adversarial server.
+		if uint64(offset)+uint64(len(rep.Value)/4) > uint64(^uint32(0)) {
+			return nil, false, fmt.Errorf("window/x11: _NET_CLIENT_LIST exceeds supported size")
+		}
+		offset += uint32(len(rep.Value) / 4)
+	}
+	return ids, true, nil
+}
+
+// windowInfo reads one current client's metadata in the established order.
+func (b *X11Backend) windowInfo(id, activeWindow xproto.Window) Info {
+	x, y, w, h := b.windowGeometry(id)
+	minimized, maximized, fullscreen := b.windowState(id)
+	appID, class := b.windowClass(id)
+	return Info{
+		ID:         uint64(id),
+		NativeID:   strconv.FormatUint(uint64(id), 10),
+		Title:      b.windowTitle(id),
+		AppID:      appID,
+		Class:      class,
+		PID:        b.windowPID(id),
+		X:          x,
+		Y:          y,
+		W:          w,
+		H:          h,
+		Minimized:  minimized,
+		Maximized:  maximized,
+		Fullscreen: fullscreen,
+		Active:     id == activeWindow,
 	}
 }
 
@@ -865,11 +874,24 @@ func (b *X11Backend) InfoByID(ctx context.Context, id string) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	for info, listErr := range b.IterateWindows(ctx) {
-		if listErr != nil {
-			return Info{}, listErr
-		}
-		if info.ID == uint64(win) {
+	ids, present, err := b.clientWindowIDs(ctx)
+	if err != nil {
+		return Info{}, err
+	}
+	if present {
+		// Preserve the active-window read even for an empty present list.
+		activeWindow, _ := b.activeWindow()
+		for _, candidate := range ids {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return Info{}, fmt.Errorf("window/x11: iterate canceled: %w", ctxErr)
+			}
+			if candidate != win {
+				continue
+			}
+			info := b.windowInfo(win, activeWindow)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return Info{}, fmt.Errorf("window/x11: iterate canceled: %w", ctxErr)
+			}
 			return info, nil
 		}
 	}

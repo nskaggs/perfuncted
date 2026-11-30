@@ -422,7 +422,13 @@ func (b *XTestBackend) typeContext(ctx context.Context, s string) error { //noli
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := b.typeAction(ctx, a); err != nil {
+		if a.text != "" {
+			// The whole command has already passed keysym and held-state
+			// validation. Keep direct literal/action entry points guarded.
+			if err := b.typeValidatedText(ctx, a.text); err != nil {
+				return err
+			}
+		} else if err := b.typeAction(ctx, a); err != nil {
 			return err
 		}
 	}
@@ -665,6 +671,7 @@ func (b *XTestBackend) temporaryModifierKeycodes(mod modifiers) ([]xproto.Keycod
 // applied around it. This is layout-independent: the X server tells us which
 // keysyms need which modifiers.
 func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string) error {
+	var scratch [levelModifierCapacity]xproto.Keycode
 	for _, ch := range s {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -673,7 +680,7 @@ func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string) error 
 		if err != nil {
 			return fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err)
 		}
-		if _, err := b.levelModifiers(level); err != nil {
+		if _, err := b.levelModifiersInto(scratch[:0], level); err != nil {
 			return fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err)
 		}
 	}
@@ -685,6 +692,12 @@ func (b *XTestBackend) typeText(ctx context.Context, s string) error {
 	if err := b.validateTextKeysyms(ctx, s); err != nil {
 		return err
 	}
+	return b.typeValidatedText(ctx, s)
+}
+
+// typeValidatedText emits a literal after the caller has checked its whole
+// logical command. Only typeContext's batch preflight and typeText call it.
+func (b *XTestBackend) typeValidatedText(ctx context.Context, s string) error {
 	// One buffer for the whole string, so a long literal does not allocate a
 	// modifier slice per character.
 	scratch := make([]xproto.Keycode, 0, levelModifierCapacity)

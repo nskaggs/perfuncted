@@ -1,6 +1,7 @@
 package find
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -287,30 +288,38 @@ func groupOCRWords(ctx context.Context, words []OCRWord, bounds image.Rectangle)
 }
 
 func sortedOCRLineKeys(lines map[ocrLineKey][]OCRWord) []ocrLineKey {
-	keys := make([]ocrLineKey, 0, len(lines))
-	for key := range lines {
-		keys = append(keys, key)
+	type orderedLine struct {
+		key  ocrLineKey
+		x, y int
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		liX, liY := lineTopLeft(lines[keys[i]])
-		ljX, ljY := lineTopLeft(lines[keys[j]])
-		if liY != ljY {
-			return liY < ljY
+	ordered := make([]orderedLine, 0, len(lines))
+	for key, words := range lines {
+		x, y := lineTopLeft(words)
+		ordered = append(ordered, orderedLine{key: key, x: x, y: y})
+	}
+	slices.SortFunc(ordered, func(a, b orderedLine) int {
+		// Compare without subtraction so large line IDs cannot overflow.
+		if n := cmp.Compare(a.y, b.y); n != 0 {
+			return n
 		}
-		if liX != ljX {
-			return liX < ljX
+		if n := cmp.Compare(a.x, b.x); n != 0 {
+			return n
 		}
-		if keys[i].page != keys[j].page {
-			return keys[i].page < keys[j].page
+		if n := cmp.Compare(a.key.page, b.key.page); n != 0 {
+			return n
 		}
-		if keys[i].block != keys[j].block {
-			return keys[i].block < keys[j].block
+		if n := cmp.Compare(a.key.block, b.key.block); n != 0 {
+			return n
 		}
-		if keys[i].paragraph != keys[j].paragraph {
-			return keys[i].paragraph < keys[j].paragraph
+		if n := cmp.Compare(a.key.paragraph, b.key.paragraph); n != 0 {
+			return n
 		}
-		return keys[i].line < keys[j].line
+		return cmp.Compare(a.key.line, b.key.line)
 	})
+	keys := make([]ocrLineKey, len(ordered))
+	for i, line := range ordered {
+		keys[i] = line.key
+	}
 	return keys
 }
 
