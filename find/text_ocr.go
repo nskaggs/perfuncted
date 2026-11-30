@@ -262,7 +262,7 @@ func matchOCRWords(ctx context.Context, words []OCRWord, capture VerifiedTemplat
 
 func validOCRWord(word OCRWord, bounds image.Rectangle) bool {
 	return utf8.ValidString(word.Text) && len(word.Text) <= maxOCRWordBytes &&
-		strings.TrimSpace(word.Text) == word.Text && len(strings.Fields(word.Text)) == 1 &&
+		word.Text != "" && strings.IndexFunc(word.Text, unicode.IsSpace) < 0 &&
 		!strings.ContainsRune(word.Text, '\x00') && word.Page >= 0 && word.Block >= 0 &&
 		word.Paragraph >= 0 && word.Line >= 0 && word.Word >= 0 &&
 		!word.PixelRect.Empty() && word.PixelRect.In(bounds)
@@ -325,34 +325,31 @@ func matchOCRLine(ctx context.Context, line []OCRWord, capture VerifiedTemplateC
 		return line[i].PixelRect.Min.Y < line[j].PixelRect.Min.Y
 	})
 	var matches []TextMatch
-	for start := range line {
+	for start := 0; start+len(tokens) <= len(line); start++ {
 		if err := contextErr(ctx); err != nil {
 			return nil, err
 		}
-		if len(line)-start < len(tokens) {
+		span := line[start : start+len(tokens)]
+		if !slices.EqualFunc(span, tokens, func(word OCRWord, token string) bool {
+			return normalizeOCRWord(word.Text, mode) == token
+		}) {
 			continue
 		}
-		match, ok, err := matchOCRSpan(line[start:start+len(tokens)], capture, tokens, mode)
+		match, err := ocrSpanMatch(span, capture)
 		if err != nil {
 			return nil, err
 		}
-		if ok {
-			matches = append(matches, match)
-		}
+		matches = append(matches, match)
 	}
 	return matches, nil
 }
 
-func matchOCRSpan(words []OCRWord, capture VerifiedTemplateCapture, tokens []string, mode TextMatchMode) (TextMatch, bool, error) {
-	textParts := make([]string, len(tokens))
+func ocrSpanMatch(words []OCRWord, capture VerifiedTemplateCapture) (TextMatch, error) {
+	textParts := make([]string, len(words))
 	var pixelRect image.Rectangle
 	var confidence float64
 	confidenceKnown := true
-	for offset, token := range tokens {
-		word := words[offset]
-		if normalizeOCRWord(word.Text, mode) != token {
-			return TextMatch{}, false, nil
-		}
+	for offset, word := range words {
 		textParts[offset] = word.Text
 		if offset == 0 {
 			pixelRect = word.PixelRect
@@ -367,14 +364,14 @@ func matchOCRSpan(words []OCRWord, capture VerifiedTemplateCapture, tokens []str
 	}
 	mapped, err := mapOCRRect(pixelRect, capture)
 	if err != nil {
-		return TextMatch{}, false, err
+		return TextMatch{}, err
 	}
 	match := TextMatch{Text: strings.Join(textParts, " "), Rect: mapped, PixelRect: pixelRect}
 	if confidenceKnown {
-		mean := confidence / float64(len(tokens))
+		mean := confidence / float64(len(words))
 		match.Confidence = &mean
 	}
-	return match, true, nil
+	return match, nil
 }
 
 func ocrMatchLess(a, b TextMatch) bool {
