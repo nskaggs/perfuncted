@@ -721,155 +721,67 @@ func (m *WaylandWindowManager) ResizeByID(_ context.Context, _ string, _, _ int)
 
 // CloseWindowByID closes the window identified by id.
 func (m *WaylandWindowManager) CloseWindowByID(ctx context.Context, id string) error {
-	ctx = contextutil.Default(ctx)
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("window/wayland: close canceled: %w", err)
-	}
-	return m.withOperation(ctx, func() error {
-		if err := m.display.RoundTripContext(ctx); err != nil {
-			return err
-		}
-		hid, _, err := m.lookupByID(id)
-		if err != nil {
-			return err
-		}
-		if !m.canControlToplevels() {
-			return ErrNotSupported
-		}
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("window/wayland: close canceled: %w", err)
-		}
-		return m.sendHandleRequest(ctx, hid, 5, nil)
-	})
+	return m.mutateToplevel(ctx, id, "close", 1, toplevelRequest{opcode: 5})
 }
 
 // MinimizeByID minimizes the window identified by id.
 func (m *WaylandWindowManager) MinimizeByID(ctx context.Context, id string) error {
-	ctx = contextutil.Default(ctx)
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("window/wayland: minimize canceled: %w", err)
-	}
-	return m.withOperation(ctx, func() error {
-		if err := m.display.RoundTripContext(ctx); err != nil {
-			return err
-		}
-		hid, _, err := m.lookupByID(id)
-		if err != nil {
-			return err
-		}
-		if !m.canControlToplevels() {
-			return ErrNotSupported
-		}
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("window/wayland: minimize canceled: %w", err)
-		}
-		return m.sendHandleRequest(ctx, hid, 2, nil)
-	})
+	return m.mutateToplevel(ctx, id, "minimize", 1, toplevelRequest{opcode: 2})
 }
 
 // MaximizeByID maximizes the window identified by id.
 func (m *WaylandWindowManager) MaximizeByID(ctx context.Context, id string) error {
-	ctx = contextutil.Default(ctx)
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("window/wayland: maximize canceled: %w", err)
-	}
-	return m.withOperation(ctx, func() error {
-		if err := m.display.RoundTripContext(ctx); err != nil {
-			return err
-		}
-		hid, _, err := m.lookupByID(id)
-		if err != nil {
-			return err
-		}
-		if !m.canControlToplevels() {
-			return ErrNotSupported
-		}
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("window/wayland: maximize canceled: %w", err)
-		}
-		return m.sendHandleRequest(ctx, hid, 0, nil)
-	})
+	return m.mutateToplevel(ctx, id, "maximize", 1, toplevelRequest{opcode: 0})
 }
 
 // FullscreenByID changes the fullscreen state of the window identified by id.
-func (m *WaylandWindowManager) FullscreenByID(
-	ctx context.Context,
-	id string,
-) error {
-	ctx = contextutil.Default(ctx)
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("window/wayland: fullscreen canceled: %w", err)
-	}
-	return m.withOperation(ctx, func() error {
-		if err := m.display.RoundTripContext(ctx); err != nil {
-			return err
-		}
-		handleID, _, err := m.lookupByID(id)
-		if err != nil {
-			return err
-		}
-		if !m.canFullscreenToplevels() {
-			return ErrNotSupported
-		}
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("window/wayland: fullscreen canceled: %w", err)
-		}
-		// A null wl_output lets the compositor choose the target output.
-		return m.sendHandleRequest(ctx, handleID, 7, make([]byte, 4))
-	})
+func (m *WaylandWindowManager) FullscreenByID(ctx context.Context, id string) error {
+	// A null wl_output lets the compositor choose the target output.
+	return m.mutateToplevel(ctx, id, "fullscreen", 2, toplevelRequest{opcode: 7, payload: make([]byte, 4)})
 }
 
 // UnfullscreenByID clears fullscreen state for the window identified by id.
-func (m *WaylandWindowManager) UnfullscreenByID(
-	ctx context.Context,
-	id string,
-) error {
-	ctx = contextutil.Default(ctx)
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("window/wayland: unfullscreen canceled: %w", err)
-	}
-	return m.withOperation(ctx, func() error {
-		if err := m.display.RoundTripContext(ctx); err != nil {
-			return err
-		}
-		handleID, _, err := m.lookupByID(id)
-		if err != nil {
-			return err
-		}
-		if !m.canFullscreenToplevels() {
-			return ErrNotSupported
-		}
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("window/wayland: unfullscreen canceled: %w", err)
-		}
-		return m.sendHandleRequest(ctx, handleID, 8, nil)
-	})
+func (m *WaylandWindowManager) UnfullscreenByID(ctx context.Context, id string) error {
+	return m.mutateToplevel(ctx, id, "unfullscreen", 2, toplevelRequest{opcode: 8})
 }
 
 // RestoreByID restores the window identified by id.
 func (m *WaylandWindowManager) RestoreByID(ctx context.Context, id string) error {
+	return m.mutateToplevel(ctx, id, "restore", 1, toplevelRequest{opcode: 1}, toplevelRequest{opcode: 3})
+}
+
+type toplevelRequest struct {
+	opcode  uint32
+	payload []byte
+}
+
+// mutateToplevel resolves a fresh handle and keeps the operation serialization
+// through all its requests. Each request has its own cancellation checkpoint.
+func (m *WaylandWindowManager) mutateToplevel(ctx context.Context, id, operation string, version uint32, requests ...toplevelRequest) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("window/wayland: restore canceled: %w", err)
+		return fmt.Errorf("window/wayland: %s canceled: %w", operation, err)
 	}
 	return m.withOperation(ctx, func() error {
 		if err := m.display.RoundTripContext(ctx); err != nil {
 			return err
 		}
-		hid, _, err := m.lookupByID(id)
+		handle, _, err := m.lookupByID(id)
 		if err != nil {
 			return err
 		}
-		if !m.canControlToplevels() {
+		if m.wlrProtocolVersion() < version {
 			return ErrNotSupported
 		}
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("window/wayland: restore canceled: %w", err)
+		for _, request := range requests {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("window/wayland: %s canceled: %w", operation, err)
+			}
+			if err := m.sendHandleRequest(ctx, handle, request.opcode, request.payload); err != nil {
+				return err
+			}
 		}
-		if err := m.sendHandleRequest(ctx, hid, 1, nil); err != nil {
-			return err
-		}
-		return m.sendHandleRequest(ctx, hid, 3, nil)
+		return nil
 	})
 }
 
