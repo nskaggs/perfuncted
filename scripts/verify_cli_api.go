@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"go/types"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -64,32 +63,15 @@ func candidatesFromMethod(name string) []string {
 }
 
 func methodsForType(pkg *packages.Package, typeName string) ([]string, error) {
-	obj := pkg.Types.Scope().Lookup(typeName)
-	if obj == nil {
-		return nil, fmt.Errorf("type %s not found in package %s", typeName, pkg.PkgPath)
+	methods, err := cliname.ExportedMethods(pkg.Types, typeName)
+	if err != nil {
+		return nil, err
 	}
-	named, ok := obj.Type().(*types.Named)
-	if !ok {
-		return nil, fmt.Errorf("%s is not a named type", typeName)
+	names := make([]string, 0, len(methods))
+	for _, method := range methods {
+		names = append(names, method.Name())
 	}
-
-	// Use pointer method set to be permissive (includes both pointer/value receivers)
-	ms := types.NewMethodSet(types.NewPointer(named))
-	set := map[string]bool{}
-	for i := 0; i < ms.Len(); i++ {
-		sel := ms.At(i)
-		m := sel.Obj()
-		// only exported
-		if m.Exported() {
-			set[m.Name()] = true
-		}
-	}
-	out := make([]string, 0, len(set))
-	for k := range set {
-		out = append(out, k)
-	}
-	slices.Sort(out)
-	return out, nil
+	return names, nil
 }
 
 // manualCLIAPIMethods records intentional, hand-written CLI names that do not

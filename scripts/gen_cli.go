@@ -47,30 +47,6 @@ type generatedCommand struct {
 	cmdVar string
 }
 
-func methodsForType(pkg *packages.Package, typeName string) ([]*types.Func, error) {
-	obj := pkg.Types.Scope().Lookup(typeName)
-	if obj == nil {
-		return nil, fmt.Errorf("type %s not found in package %s", typeName, pkg.PkgPath)
-	}
-	named, ok := obj.Type().(*types.Named)
-	if !ok {
-		return nil, fmt.Errorf("%s is not a named type", typeName)
-	}
-	ms := types.NewMethodSet(types.NewPointer(named))
-	out := []*types.Func{}
-	for i := 0; i < ms.Len(); i++ {
-		sel := ms.At(i)
-		m := sel.Obj().(*types.Func)
-		if m.Exported() {
-			out = append(out, m)
-		}
-	}
-	slices.SortFunc(out, func(a, b *types.Func) int {
-		return strings.Compare(a.Name(), b.Name())
-	})
-	return out, nil
-}
-
 func loadMapping(path string) (Mapping, error) {
 	m := Mapping{}
 	b, err := os.ReadFile(path)
@@ -193,7 +169,7 @@ func main() {
 	generated := map[string][]generatedCommand{}
 
 	for grp, tname := range bundleTypes {
-		methods, err := methodsForType(perfPkg, tname)
+		methods, err := cliname.ExportedMethods(perfPkg.Types, tname)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 			continue

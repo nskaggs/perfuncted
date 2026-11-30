@@ -1,8 +1,11 @@
-// Package cliname owns the method-to-command naming rule shared by the CLI
-// generator and the generated/API drift verifier.
+// Package cliname owns the CLI generator and API verifier's shared rules
+// for selecting Go methods and mapping their names to commands.
 package cliname
 
 import (
+	"fmt"
+	"go/types"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -29,4 +32,29 @@ func Hyphenate(s string) string {
 		words = append(words, string(buf))
 	}
 	return strings.Join(words, "-")
+}
+
+// ExportedMethods returns the exported pointer and value methods of a named type.
+func ExportedMethods(pkg *types.Package, typeName string) ([]*types.Func, error) {
+	obj := pkg.Scope().Lookup(typeName)
+	if obj == nil {
+		return nil, fmt.Errorf("type %s not found in package %s", typeName, pkg.Path())
+	}
+	named, ok := obj.Type().(*types.Named)
+	if !ok {
+		return nil, fmt.Errorf("%s is not a named type", typeName)
+	}
+	ms := types.NewMethodSet(types.NewPointer(named))
+	out := make([]*types.Func, 0, ms.Len())
+	for i := 0; i < ms.Len(); i++ {
+		sel := ms.At(i)
+		m := sel.Obj().(*types.Func)
+		if m.Exported() {
+			out = append(out, m)
+		}
+	}
+	slices.SortFunc(out, func(a, b *types.Func) int {
+		return strings.Compare(a.Name(), b.Name())
+	})
+	return out, nil
 }
