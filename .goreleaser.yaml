@@ -5,9 +5,9 @@ before:
   hooks:
     - go generate ./...
     - go mod tidy
-    - go run -tags=gencli ./scripts/gen_cli.go
+    - go run ./scripts/gen_cli
     - go test -short ./...
-    - go run ./scripts/verify_cli_api.go
+    - go run ./scripts/verify_cli_api
 
 builds:
   - id: pf
