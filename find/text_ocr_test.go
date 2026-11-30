@@ -98,6 +98,29 @@ func TestFindTextExactNoMatchAndResultLimit(t *testing.T) {
 	}
 }
 
+func TestFindTextUnicodeCaseAndExactWhitespaceModes(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 40, 10))
+	provider := &textTestRecognizer{words: []OCRWord{
+		{Text: "CAFÉ", PixelRect: image.Rect(0, 0, 16, 8), Line: 1, Word: 1},
+		{Text: "ÉTÉ", PixelRect: image.Rect(18, 0, 30, 8), Line: 1, Word: 2},
+	}}
+	options := TextOptions{Recognizer: provider, MatchMode: TextMatchNormalizeCase}
+	got, err := RecognizeTextInImage(context.Background(), img, "café été", options)
+	if err != nil || len(got.Matches) != 1 || got.Matches[0].Text != "CAFÉ ÉTÉ" {
+		t.Fatalf("Unicode case match = %+v, error = %v", got, err)
+	}
+	got, err = RecognizeTextInImage(context.Background(), img, "café été", TextOptions{Recognizer: provider})
+	if err != nil || len(got.Matches) != 0 {
+		t.Fatalf("default exact match = %+v, error = %v", got, err)
+	}
+	if err := ValidateTextOptions("café  été", TextOptions{Recognizer: provider}); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("default exact whitespace error = %v", err)
+	}
+	if err := ValidateTextOptions("café  été", TextOptions{Recognizer: provider, MatchMode: TextMatchNormalizeWhitespace}); err != nil {
+		t.Fatalf("normalized whitespace error = %v", err)
+	}
+}
+
 func TestFindTextRejectsProviderAndGeometryFailuresBeforeReturningMatches(t *testing.T) {
 	area := image.Rect(0, 0, 4, 4)
 	img := image.NewNRGBA(image.Rect(0, 0, 4, 4))

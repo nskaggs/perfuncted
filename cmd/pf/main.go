@@ -38,6 +38,7 @@ func runWithFactory(
 		// The version report has no desktop or root-flag dependency. Avoid
 		// constructing the full command tree for this frequent probe.
 		cmd := versionCmd()
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
 		cmd.SetArgs([]string{})
 		if err := cmd.ExecuteContext(ctx); err != nil {
 			fmt.Fprintln(cmd.ErrOrStderr(), err)

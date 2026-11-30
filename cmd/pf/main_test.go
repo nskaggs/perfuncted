@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -68,5 +69,56 @@ func TestVersionFastPathDoesNotReparseProcessArguments(t *testing.T) {
 	stdout, stderr, code := captureRunIO(t, []string{"version"}, defaultOpenPFFactory)
 	if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "pf ") {
 		t.Fatalf("version: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
+func TestVersionFastPathReportsOutputFailureOnce(t *testing.T) {
+	badOut, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer badOut.Close()
+	errRead, errWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer errRead.Close()
+	oldOut, oldErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = badOut, errWrite
+	defer func() { os.Stdout, os.Stderr = oldOut, oldErr }()
+
+	code := runWithFactory(context.Background(), []string{"version"}, defaultOpenPFFactory)
+	if err := errWrite.Close(); err != nil {
+		t.Fatal(err)
+	}
+	message, err := io.ReadAll(errRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 1 || strings.Count(string(message), "\n") != 1 || strings.Contains(string(message), "Usage:") {
+		t.Fatalf("version failure: code=%d stderr=%q", code, message)
+	}
+}
+
+func TestVersionFlagAndArgumentFormsKeepRootSemantics(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantOutput string
+		args             []string
+		wantCode         int
+	}{
+		{name: "help", args: []string{"version", "--help"}, wantOutput: "Usage:", wantCode: 0},
+		{name: "root JSON unsupported", args: []string{"--json", "version"}, wantOutput: "unsupported for pf version", wantCode: 1},
+		{name: "extra argument", args: []string{"version", "extra"}, wantOutput: "unknown command \"extra\"", wantCode: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, code := captureRunIO(t, tc.args, defaultOpenPFFactory)
+			if code != tc.wantCode {
+				t.Fatalf("args=%q: code=%d stdout=%q stderr=%q", tc.args, code, stdout, stderr)
+			}
+			output := stdout + stderr
+			if !strings.Contains(output, tc.wantOutput) {
+				t.Fatalf("args=%q: output=%q lacks %q", tc.args, output, tc.wantOutput)
+			}
+		})
 	}
 }
