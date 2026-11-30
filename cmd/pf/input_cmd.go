@@ -481,14 +481,23 @@ func inputCmd(
 		},
 	}
 
-	var clickWindowID, clickWindowLegacyID string
+	var clickWindowID, clickWindowLegacyID, clickWindowCapture string
 	var clickWindowTitle string
 	var clickWindowX, clickWindowY, clickWindowButton int
 	clickWindow := &cobra.Command{
 		Use:   "click-window",
-		Short: "Click a window-relative logical point using an explicitly declared backend coordinate space",
+		Short: "Click a window-relative point or a pixel from a window capture",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("capture") {
+				if cmd.Flags().Changed("id") || cmd.Flags().Changed("window-id") || cmd.Flags().Changed("title") {
+					return fmt.Errorf("--capture supplies the target; omit other window selectors")
+				}
+				if !cmd.Flags().Changed("x") || !cmd.Flags().Changed("y") {
+					return fmt.Errorf("--capture requires --x and --y image pixel coordinates")
+				}
+				return clickFromWindowCapture(cmd, openInputWindow, syncIf, clickWindowCapture, image.Pt(clickWindowX, clickWindowY), clickWindowButton)
+			}
 			id := clickWindowID
 			if cmd.Flags().Changed("id") {
 				if cmd.Flags().Changed("window-id") {
@@ -543,8 +552,9 @@ func inputCmd(
 	clickWindow.Flags().StringVar(&clickWindowID, "window-id", "", "stable ID from window discovery")
 	clickWindow.Flags().StringVar(&clickWindowLegacyID, "id", "", "alias for --window-id")
 	clickWindow.Flags().StringVar(&clickWindowTitle, "title", "", "unique window title substring")
-	clickWindow.Flags().IntVar(&clickWindowX, "x", -1, "logical window-relative X")
-	clickWindow.Flags().IntVar(&clickWindowY, "y", -1, "logical window-relative Y")
+	clickWindow.Flags().StringVar(&clickWindowCapture, "capture", "", "use window capture JSON metadata and image pixel coordinates (native X11/XTEST)")
+	clickWindow.Flags().IntVar(&clickWindowX, "x", -1, "logical window-relative X (image pixel with --capture)")
+	clickWindow.Flags().IntVar(&clickWindowY, "y", -1, "logical window-relative Y (image pixel with --capture)")
 	clickWindow.Flags().IntVar(&clickWindowButton, "button", 1, "mouse button")
 	cmd.AddCommand(clickWindow)
 	var clickScreenX, clickScreenY, clickScreenButton int

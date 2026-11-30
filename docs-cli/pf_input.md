@@ -26,7 +26,7 @@ Mouse and keyboard injection
 * [pf input click](pf_input_click.md)	 - Click a mouse button at coordinates
 * [pf input click-center](pf_input_click-center.md)	 - Click the center of a rectangle
 * [pf input click-screen](pf_input_click-screen.md)	 - Click at physical screenshot pixels via authoritative output and backend coordinates
-* [pf input click-window](pf_input_click-window.md)	 - Click a window-relative logical point using an explicitly declared backend coordinate space
+* [pf input click-window](pf_input_click-window.md)	 - Click a window-relative point or a pixel from a window capture
 * [pf input coordinate-space](pf_input_coordinate-space.md)	 - Print the pointer backend coordinate space
 * [pf input double-click](pf_input_double-click.md)	 - Double-click at coordinates
 * [pf input drag-and-drop](pf_input_drag-and-drop.md)	 - Drag from one coordinate to another (press, move, release)

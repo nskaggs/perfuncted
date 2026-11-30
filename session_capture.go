@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 
+	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/internal/sessionwindow"
 	"github.com/nskaggs/perfuncted/v2/screen"
@@ -38,6 +39,7 @@ func (s *screenState) CaptureWindow(ctx context.Context, target *windowState) (s
 		return screen.WindowCapture{}, err
 	}
 
+	mapping := s.x11WindowInputMapping(ctx, before, requested)
 	capture, err := s.Capture(ctx, requested)
 	if err != nil {
 		return screen.WindowCapture{}, err
@@ -49,6 +51,9 @@ func (s *screenState) CaptureWindow(ctx context.Context, target *windowState) (s
 	}
 	if err := validateWindowCaptureImage(capture); err != nil {
 		return screen.WindowCapture{}, err
+	}
+	if mapping != nil && !s.session.checkX11RootGeometry(ctx, after.StableID(), capture.ScreenRect) {
+		mapping = nil
 	}
 	if err := ctx.Err(); err != nil {
 		return screen.WindowCapture{}, err
@@ -71,7 +76,36 @@ func (s *screenState) CaptureWindow(ctx context.Context, target *windowState) (s
 		State:          screen.WindowCaptureStateUnknown,
 		GeometrySource: "window-manager-reported",
 		Occlusion:      "desktop composite; overlapping windows may appear",
+		InputMapping:   mapping,
 	}, nil
+}
+
+func (s *screenState) x11WindowInputMapping(ctx context.Context, info window.Info, bounds image.Rectangle) *screen.WindowInputMapping {
+	if _, ok := s.backend().(*screen.X11Backend); !ok ||
+		!s.session.nativeX11Windows() || (info.Class == "" && info.AppID == "" && info.PID == 0) ||
+		!s.session.checkX11RootGeometry(ctx, info.StableID(), bounds) {
+		return nil
+	}
+	return &screen.WindowInputMapping{
+		Space: string(input.PointerCoordinateSpaceRootPixels), Display: s.session.X11Display(), Class: info.Class,
+	}
+}
+
+func (s *sessionCore) nativeX11Windows() bool {
+	if s.X11Display() == "" || s.WaylandDisplay() != "" || s.env.Get("XDG_SESSION_TYPE") == "wayland" {
+		return false
+	}
+	_, ok := s.windows.backend().(*window.X11Backend)
+	return ok
+}
+
+func (s *sessionCore) checkX11RootGeometry(ctx context.Context, id string, bounds image.Rectangle) bool {
+	manager, ok := s.windows.backend().(*window.X11Backend)
+	if !ok {
+		return false
+	}
+	actual, err := manager.RootGeometryByID(ctx, id)
+	return err == nil && actual == bounds
 }
 
 // CaptureWindowBackground reads a target-only buffer when the selected screen

@@ -199,7 +199,11 @@ Import the `window` domain package for selectors. `w.Do` and
 `w.WaitActive()` observes focus without requesting activation. These are
 point-in-time checks, not atomic input ownership. `w.Capture()` captures
 the visible desktop rectangle (overlap may appear); it does not imply
-authoritative screenshot-to-input mapping.
+authoritative screenshot-to-input mapping on every backend. When the capture
+contains native X11 input mapping and XTEST is available, use
+`w.ClickCaptured(capture, image.Pt(x, y), 1)` for image pixel coordinates.
+It checks the same window, geometry, focus and X11 hit target before pressing.
+The check is not atomic and does not verify that the application acted.
 
 For accessibility, explicitly require the accessibility capability when
 opening the session. A resolved window supplies the locator's scope and

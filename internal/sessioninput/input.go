@@ -161,6 +161,27 @@ func (b *state) MouseClick(
 	})
 }
 
+// MouseClickWindow dispatches through a backend that can check destination
+// ownership at the press boundary.
+func (o *Owner) MouseClickWindow(ctx context.Context, id string, point image.Point, button int, check func(context.Context) error) error {
+	if o == nil || o.state == nil {
+		return capability.ErrNilSession
+	}
+	if err := o.checkAvailable("click"); err != nil {
+		return err
+	}
+	backend, ok := o.backend.(*input.XTestBackend)
+	if !ok {
+		return o.gate.OperationError("click", input.ErrNotSupported)
+	}
+	ctx, cancel := o.operationContext(ctx)
+	defer cancel()
+	o.gate.Tracef("input", "capture-click %s %d,%d,%d", id, point.X, point.Y, button)
+	return o.singleInputAction(ctx, "capture-click", "click", time.Now(), func() error {
+		return backend.MouseClickWindow(ctx, id, point.X, point.Y, button, check)
+	})
+}
+
 // ClickCenter clicks the center of rect with the primary button.
 func (b *state) ClickCenter(
 	ctx context.Context,

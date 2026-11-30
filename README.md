@@ -109,10 +109,18 @@ Use `pf input type "Hello" --window-id "$id"` for literal text. Accessible
 want a dispatch receipt only. The text check observes presence in the original
 window and can succeed if the text was already there.
 
-For pointer input, `pf input click-window --window-id "$id" --x 20 --y 30`
-takes logical coordinates relative to the window. Screenshot coordinates are
-image pixels. Use them only after verifying the capture scale, geometry and
-current window. A window screenshot can include an overlapping window.
+For a window screenshot on native X11 with XTEST input, save capture metadata
+and use the PNG's pixel coordinates:
+
+```sh
+pf screen grab --window-id "$id" --out before.png --metadata before.json
+pf input click-window --capture before.json --x 20 --y 30
+```
+
+The capture must be from the same desktop, and the target must still be active,
+at the recorded geometry, and reachable at that point. The check cannot lock
+the desktop. Keep the PNG and its metadata together. Without `--capture`,
+`click-window --window-id "$id"` takes window-relative logical coordinates.
 
 ### Common Linux desktop automation tasks
 

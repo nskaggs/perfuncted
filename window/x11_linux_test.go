@@ -2196,3 +2196,20 @@ func TestX11WindowHandleRejectsNone(t *testing.T) {
 		})
 	}
 }
+
+func TestX11RootGeometryRequiresRootTranslation(t *testing.T) {
+	b, conn := newStubX11Backend(t, true, "Test")
+	for _, sameScreen := range []bool{false, true} {
+		conn.TranslateCoordinatesFunc = func(_, _ xproto.Window, _, _ int16) x11.TranslateCoordinatesCookie {
+			return x11.NewMockTranslateCoordinatesCookie(&xproto.TranslateCoordinatesReply{SameScreen: sameScreen, DstX: 12, DstY: 25})
+		}
+		rect, err := b.RootGeometryByID(context.Background(), "50")
+		if sameScreen {
+			if err != nil || rect.Min.X != 12 || rect.Min.Y != 25 || rect.Empty() {
+				t.Fatalf("root geometry=%v err=%v", rect, err)
+			}
+		} else if !errors.Is(err, ErrNotSupported) || !rect.Empty() {
+			t.Fatalf("unverified geometry=%v err=%v", rect, err)
+		}
+	}
+}

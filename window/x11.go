@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"image"
 	"iter"
 	"net"
 	"strconv"
@@ -211,18 +212,23 @@ func (b *X11Backend) windowHasDecoration(win xproto.Window) bool {
 
 // windowGeometry returns the geometry of a window, including its decoration
 func (b *X11Backend) windowGeometry(win xproto.Window) (int, int, int, int) {
+	x, y, w, h, _ := b.windowGeometryWithSource(win)
+	return x, y, w, h
+}
+
+func (b *X11Backend) windowGeometryWithSource(win xproto.Window) (int, int, int, int, bool) {
 	geo, err := b.conn.GetGeometry(xproto.Drawable(win)).Reply()
 	if err != nil || geo == nil {
-		return 0, 0, 0, 0
+		return 0, 0, 0, 0, false
 	}
 
 	trans, err := b.conn.TranslateCoordinates(win, b.root, 0, 0).Reply()
 	if err != nil || trans == nil {
-		return int(geo.X), int(geo.Y), int(geo.Width), int(geo.Height)
+		return int(geo.X), int(geo.Y), int(geo.Width), int(geo.Height), false
 	}
 
 	if !b.windowHasDecoration(win) {
-		return int(trans.DstX), int(trans.DstY), int(geo.Width), int(geo.Height)
+		return int(trans.DstX), int(trans.DstY), int(geo.Width), int(geo.Height), trans.SameScreen
 	}
 
 	x := int(trans.DstX)
@@ -251,7 +257,33 @@ func (b *X11Backend) windowGeometry(win xproto.Window) (int, int, int, int) {
 		}
 	}
 
-	return x, y, w, h
+	return x, y, w, h, trans.SameScreen
+}
+
+// RootGeometryByID returns the window rectangle only when X11 has attested
+// the translation into root coordinates. It never returns parent coordinates.
+func (b *X11Backend) RootGeometryByID(ctx context.Context, id string) (image.Rectangle, error) {
+	ctx = contextutil.Default(ctx)
+	if err := ctx.Err(); err != nil {
+		return image.Rectangle{}, err
+	}
+	finish, err := b.beginOperation()
+	if err != nil {
+		return image.Rectangle{}, err
+	}
+	defer finish()
+	win, err := x11WindowID(id)
+	if err != nil {
+		return image.Rectangle{}, err
+	}
+	x, y, w, h, established := b.windowGeometryWithSource(win)
+	if err := ctx.Err(); err != nil {
+		return image.Rectangle{}, err
+	}
+	if !established || w <= 0 || h <= 0 {
+		return image.Rectangle{}, fmt.Errorf("window/x11: root coordinates unavailable for %s: %w", id, ErrNotSupported)
+	}
+	return image.Rect(x, y, x+w, y+h), nil
 }
 
 // List returns top-level windows from the X11 client list.

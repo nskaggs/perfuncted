@@ -1,6 +1,6 @@
 ## pf input click-window
 
-Click a window-relative logical point using an explicitly declared backend coordinate space
+Click a window-relative point or a pixel from a window capture
 
 ```
 pf input click-window [flags]
@@ -10,12 +10,13 @@ pf input click-window [flags]
 
 ```
       --button int          mouse button (default 1)
+      --capture string      use window capture JSON metadata and image pixel coordinates (native X11/XTEST)
   -h, --help[=true|false]   help for click-window
       --id string           alias for --window-id
       --title string        unique window title substring
       --window-id string    stable ID from window discovery
-      --x int               logical window-relative X (default -1)
-      --y int               logical window-relative Y (default -1)
+      --x int               logical window-relative X (image pixel with --capture) (default -1)
+      --y int               logical window-relative Y (image pixel with --capture) (default -1)
 ```
 
 ### Options inherited from parent commands

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -797,6 +798,84 @@ func (b *XTestBackend) mouseClick(ctx context.Context, x, y, button int) error {
 	if err := b.mouseMove(ctx, x, y); err != nil {
 		return err
 	}
+	return b.pressAndRelease(ctx, button)
+}
+
+// MouseClickWindow checks that the destination is inside the target window's
+// X11 input tree before moving and again before pressing. check revalidates
+// the caller's target and geometry before each check. X11 observation and
+// dispatch are separate requests, so this is not a pointer or focus lock.
+func (b *XTestBackend) MouseClickWindow(ctx context.Context, id string, x, y, button int, check func(context.Context) error) error {
+	target, err := strconv.ParseUint(id, 10, 32)
+	if err != nil || target == 0 || x < 0 || y < 0 || x > 32767 || y > 32767 || check == nil {
+		return fmt.Errorf("input/xtest: invalid window click target %q at %d,%d", id, x, y)
+	}
+	if err := validateMouseButton("input/xtest", button); err != nil {
+		return err
+	}
+	return b.withOperation(ctx, func(ctx context.Context) error {
+		if err := check(ctx); err != nil {
+			return err
+		}
+		if err := b.checkPointWindow(ctx, xproto.Window(target), int16(x), int16(y)); err != nil {
+			return err
+		}
+		if err := b.mouseMove(ctx, x, y); err != nil {
+			return err
+		}
+		if err := check(ctx); err != nil {
+			return err
+		}
+		if err := b.checkPointerWindow(ctx, xproto.Window(target), x, y); err != nil {
+			return err
+		}
+		return b.pressAndRelease(ctx, button)
+	})
+}
+
+func (b *XTestBackend) checkPointerWindow(ctx context.Context, target xproto.Window, x, y int) error {
+	current := b.root
+	for range 64 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		pointer, err := b.conn.QueryPointer(current).Reply()
+		if err != nil || pointer == nil || !pointer.SameScreen || int(pointer.RootX) != x || int(pointer.RootY) != y {
+			return fmt.Errorf("input/xtest: pointer destination changed before press: %w", errors.Join(ErrNotSupported, err))
+		}
+		if pointer.Child == target {
+			return nil
+		}
+		if pointer.Child == xproto.WindowNone || pointer.Child == current {
+			break
+		}
+		current = pointer.Child
+	}
+	return fmt.Errorf("input/xtest: pointer is outside target window %d before press: %w", target, ErrNotSupported)
+}
+
+func (b *XTestBackend) checkPointWindow(ctx context.Context, target xproto.Window, x, y int16) error {
+	current := b.root
+	for range 64 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		reply, err := b.conn.TranslateCoordinates(b.root, current, x, y).Reply()
+		if err != nil {
+			return err
+		}
+		if reply == nil || !reply.SameScreen || reply.Child == xproto.WindowNone || reply.Child == current {
+			break
+		}
+		if reply.Child == target {
+			return nil
+		}
+		current = reply.Child
+	}
+	return fmt.Errorf("input/xtest: point (%d,%d) does not reach target window %d: %w", x, y, target, ErrNotSupported)
+}
+
+func (b *XTestBackend) pressAndRelease(ctx context.Context, button int) error {
 	if err := b.mouseButton(ctx, xproto.ButtonPress, button); err != nil {
 		// A failed X11 request may still have delivered button-down.
 		// Compensate independently of the operation context and preserve

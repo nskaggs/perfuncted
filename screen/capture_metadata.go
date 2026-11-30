@@ -62,18 +62,27 @@ var (
 // screen bounds were established.
 type WindowCapture struct {
 	Capture        `json:"-"`
-	WindowID       string             `json:"window_id"`
-	Title          string             `json:"title"`
-	AppID          string             `json:"app_id,omitempty"`
-	PID            int32              `json:"pid,omitempty"`
-	ScreenRect     image.Rectangle    `json:"screen_rect"`
-	PixelBounds    image.Rectangle    `json:"pixel_bounds"`
-	PixelScaleX    float64            `json:"pixel_scale_x"`
-	PixelScaleY    float64            `json:"pixel_scale_y"`
-	Mode           WindowCaptureMode  `json:"mode"`
-	State          WindowCaptureState `json:"state,omitempty"`
-	GeometrySource string             `json:"geometry_source"`
-	Occlusion      string             `json:"occlusion"`
+	WindowID       string              `json:"window_id"`
+	Title          string              `json:"title"`
+	AppID          string              `json:"app_id,omitempty"`
+	PID            int32               `json:"pid,omitempty"`
+	ScreenRect     image.Rectangle     `json:"screen_rect"`
+	PixelBounds    image.Rectangle     `json:"pixel_bounds"`
+	PixelScaleX    float64             `json:"pixel_scale_x"`
+	PixelScaleY    float64             `json:"pixel_scale_y"`
+	Mode           WindowCaptureMode   `json:"mode"`
+	State          WindowCaptureState  `json:"state,omitempty"`
+	GeometrySource string              `json:"geometry_source"`
+	Occlusion      string              `json:"occlusion"`
+	InputMapping   *WindowInputMapping `json:"input_mapping,omitempty"`
+}
+
+// WindowInputMapping records the desktop coordinate space and observed
+// window class for a capture that can be checked before pointer input.
+type WindowInputMapping struct {
+	Space   string `json:"space"`
+	Display string `json:"display"`
+	Class   string `json:"class,omitempty"`
 }
 
 // ReportsDownscale reports whether the capture is smaller than the region it represents.
@@ -97,11 +106,20 @@ func (c Capture) ScreenPoint(pixel image.Point) (image.Point, error) {
 	if util.IsNil(c.Image) {
 		return image.Point{}, fmt.Errorf("perfuncted: capture has no image: %w", capability.ErrInvalidArgument)
 	}
-	imageBounds := c.Image.Bounds()
+	return mapCapturePoint(c.Image.Bounds(), c.ScreenRect, pixel)
+}
+
+// RecordedScreenPoint maps a captured pixel to its recorded screen coordinate. It
+// also works on metadata read from JSON. The result is not input authority.
+func (c WindowCapture) RecordedScreenPoint(pixel image.Point) (image.Point, error) {
+	return mapCapturePoint(c.PixelBounds, c.ScreenRect, pixel)
+}
+
+func mapCapturePoint(imageBounds, screenRect image.Rectangle, pixel image.Point) (image.Point, error) {
 	imageWidth, imageWidthOK := capture.AxisSpan(imageBounds.Min.X, imageBounds.Max.X)
 	imageHeight, imageHeightOK := capture.AxisSpan(imageBounds.Min.Y, imageBounds.Max.Y)
-	screenWidth, screenWidthOK := capture.AxisSpan(c.ScreenRect.Min.X, c.ScreenRect.Max.X)
-	screenHeight, screenHeightOK := capture.AxisSpan(c.ScreenRect.Min.Y, c.ScreenRect.Max.Y)
+	screenWidth, screenWidthOK := capture.AxisSpan(screenRect.Min.X, screenRect.Max.X)
+	screenHeight, screenHeightOK := capture.AxisSpan(screenRect.Min.Y, screenRect.Max.Y)
 	if !imageWidthOK || !imageHeightOK || !screenWidthOK || !screenHeightOK {
 		return image.Point{}, fmt.Errorf("perfuncted: capture has empty or invalid bounds: %w", capability.ErrInvalidArgument)
 	}
@@ -123,21 +141,21 @@ func (c Capture) ScreenPoint(pixel image.Point) (image.Point, error) {
 	if lhsHi != rhsHi || lhsLo != rhsLo {
 		return image.Point{}, fmt.Errorf(
 			"perfuncted: capture %v is not a uniform scaling of region %v: %w",
-			imageBounds, c.ScreenRect, capability.ErrInvalidArgument,
+			imageBounds, screenRect, capability.ErrInvalidArgument,
 		)
 	}
 	if imageWidth < screenWidth || imageHeight < screenHeight {
 		return image.Point{}, fmt.Errorf(
 			"perfuncted: capture %v is smaller than region %v: it cannot be told apart from a clipped capture: %w",
-			imageBounds, c.ScreenRect, capability.ErrInvalidArgument,
+			imageBounds, screenRect, capability.ErrInvalidArgument,
 		)
 	}
 
 	xOffset := capture.ScaleOffset(uint64(pixel.X)-uint64(imageBounds.Min.X), imageWidth, screenWidth)
 	yOffset := capture.ScaleOffset(uint64(pixel.Y)-uint64(imageBounds.Min.Y), imageHeight, screenHeight)
 	return image.Point{
-		X: c.ScreenRect.Min.X + int(xOffset),
-		Y: c.ScreenRect.Min.Y + int(yOffset),
+		X: screenRect.Min.X + int(xOffset),
+		Y: screenRect.Min.Y + int(yOffset),
 	}, nil
 }
 
