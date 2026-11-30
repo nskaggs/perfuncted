@@ -1,4 +1,4 @@
-# Mapping file for generator (scripts/gen_cli.go).
+# Mapping file for generator (scripts/gen_cli).
 # Structure: <group>:
 #   <MethodName>:
 #     name: <cli-name>           # override the hyphenated CLI command name

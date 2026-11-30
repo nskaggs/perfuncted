@@ -70,7 +70,7 @@ install-dev-tools:
 
 # Generate CLI code and documentation
 generate:
-    CGO_ENABLED=0 go run -tags=gencli ./scripts/gen_cli.go
+    CGO_ENABLED=0 go run ./scripts/gen_cli
     rm -rf docs-cli/
     CGO_ENABLED=0 go run ./cmd/pf/ docs --dir ./docs-cli
 
@@ -80,7 +80,7 @@ docs: generate
 # Verify generated files are current
 check-generate:
 	@set -e; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' 0 2 3 15; \
-	CGO_ENABLED=0 go run -tags=gencli ./scripts/gen_cli.go --output "$tmp/autogen_gen.go"; \
+	CGO_ENABLED=0 go run ./scripts/gen_cli --output "$tmp/autogen_gen.go"; \
 	CGO_ENABLED=0 go run ./cmd/pf/ docs --dir "$tmp/docs-cli" >/dev/null; \
 	diff -u cmd/pf/autogen_gen.go "$tmp/autogen_gen.go"; \
 	diff -ru docs-cli "$tmp/docs-cli"
@@ -100,7 +100,7 @@ check-docs:
 
 # Verify CLI commands and API methods are in sync (coverage both directions).
 check-api-sync:
-    CGO_ENABLED=0 go run ./scripts/verify_cli_api.go
+    CGO_ENABLED=0 go run ./scripts/verify_cli_api
 
 
 # ── CI & quality ──────────────────────────────────────────────────────────────

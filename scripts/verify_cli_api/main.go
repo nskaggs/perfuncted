@@ -425,7 +425,7 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 	}
 
 	fmt.Println("\nThis is a best-effort check. Some commands map to multiple API calls or use different names.")
-	fmt.Println("If these warnings are expected, whitelist them or improve mapping rules in scripts/verify_cli_api.go")
+	fmt.Println("If these warnings are expected, whitelist them or improve mapping rules in scripts/verify_cli_api")
 
 	if len(missingInAPI) > 0 || len(missingInCLI) > 0 {
 		return 1

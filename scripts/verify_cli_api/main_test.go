@@ -9,7 +9,7 @@ import (
 )
 
 func TestCLISyncCheckerValidatesRealRepositoryAndRejectsOutdatedDocs(t *testing.T) {
-	root, err := filepath.Abs("..")
+	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestCLISyncCheckerNeverFallsBackToUnrelatedModule(t *testing.T) {
 // An invalid documentation glob must be a hard verification failure rather
 // than silently interpreting the documentation set as empty.
 func TestCLISyncCheckerRejectsMalformedDocumentationGlob(t *testing.T) {
-	root, err := filepath.Abs("..")
+	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}

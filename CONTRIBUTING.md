@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Go 1.27.0
+- Go 1.27.4 (see [go.mod](go.mod))
 - [`just`](https://github.com/casey/just)
 - A Linux desktop session for local runtime checks
 
@@ -15,6 +15,23 @@ just install-dev-tools
 The integration suite additionally needs the display, Wayland, X11, D-Bus,
 clipboard, and test-application packages listed in
 [the CI workflow](.github/workflows/ci.yml).
+
+## Where to start
+
+Follow `session.WithTimeout(timeout).Screen().Capture()` through the scoped
+public methods in [session_operations.go](session_operations.go) and the
+deadline and lifetime rules in [session_scope.go](session_scope.go).
+[session.go](session.go) wires the capability owners. Screen backend calls
+run through [internal/sessionscreen](internal/sessionscreen). Window capture
+and its guarded X11 click share [session_capture.go](session_capture.go).
+The capture records and coordinate conversion live in
+[screen/capture_metadata.go](screen/capture_metadata.go).
+
+[scripts/cli-mapping.yaml](scripts/cli-mapping.yaml) supplies names and help
+text to the [CLI generator](scripts/gen_cli), which writes
+[cmd/pf/autogen_gen.go](cmd/pf/autogen_gen.go). The assembled commands generate
+the [CLI reference](docs-cli). Use the generation and verification commands
+below when changing this path.
 
 ## Checks
 
