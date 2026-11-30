@@ -29,15 +29,6 @@ func (malformedBridgeReply) CallWithContext(_ context.Context, _ string, _ dbus.
 // operation; a closed client or transport without descriptor passing must
 // never dispatch input or capture operations to a stale GNOME bridge object.
 func TestBridgeCancellationAndDisconnectedTransportFailClosed(t *testing.T) {
-	cause := errors.New("caller revoked bridge authority")
-	ctx, cancel := context.WithCancelCause(context.Background())
-	cancel(cause)
-	if err := bridgeContextError(ctx); !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
-		t.Fatalf("bridge cancellation dropped its cause: %v", err)
-	}
-	if err := bridgeContextError(context.Background()); err != nil {
-		t.Fatalf("live bridge context rejected: %v", err)
-	}
 	closed := &Client{closed: true, obj: malformedBridgeReply{}}
 	if err := closed.Key(context.Background(), 37, true); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("closed client accepted synthetic key injection: %v", err)
@@ -1186,6 +1177,27 @@ func TestGNOMEUnknownDBusErrorWindowIdentityFallback(t *testing.T) {
 				if errors.Is(translated, ErrUnavailable) {
 					t.Fatalf("legacy extension error unexpectedly classified as unavailable: %v", translated)
 				}
+			}
+		})
+	}
+}
+
+func TestBridgePublicOperationsPreservePreCanceledCause(t *testing.T) {
+	cause := errors.New("caller revoked operation")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(cause)
+	client := &Client{closed: true}
+	for _, tc := range []struct {
+		name string
+		run  func() error
+	}{
+		{"without arguments", func() error { return client.Ping(ctx) }},
+		{"with arguments", func() error { return client.Activate(ctx, "1") }},
+		{"with descriptor", func() error { _, err := client.CaptureFull(ctx, 0); return err }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.run(); !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+				t.Fatalf("error = %v, want caller cancellation and its cause", err)
 			}
 		})
 	}

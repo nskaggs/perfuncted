@@ -201,53 +201,8 @@ func (c *Client) HasCapability(capability string) bool {
 	return c != nil && slices.Contains(c.caps, capability)
 }
 
-// bridgeContextError preserves cancellation and its cause across late D-Bus
-// acknowledgments, including callers with an independent cancellation cause.
-func bridgeContextError(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, err) {
-			return errors.Join(err, cause)
-		}
-		return err
-	}
-	return nil
-}
-
 func (c *Client) call(ctx context.Context, iface, method string, out ...any) error {
-	ctx = contextutil.Default(ctx)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		// Direct callers get a finite protocol safety ceiling; Session-bound
-		// calls already carry the effective operation policy.
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-	}
-	c.mu.Lock()
-	if c.closed || c.obj == nil {
-		c.mu.Unlock()
-		return fmt.Errorf("%w: client is closed", ErrUnavailable)
-	}
-	object := c.obj
-	c.mu.Unlock()
-	call := object.CallWithContext(ctx, iface+"."+method, 0)
-	if call.Err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, ctxErr) {
-				return errors.Join(ctxErr, cause)
-			}
-			return ctxErr
-		}
-		return translateDBusError(call.Err)
-	}
-	if len(out) != 0 {
-		if err := call.Store(out...); err != nil {
-			return fmt.Errorf("decode %s.%s reply: %w", iface, method, err)
-		}
-	}
-	return bridgeContextError(ctx)
+	return c.callWithArgsOut(ctx, iface, method, nil, out...)
 }
 
 func translateDBusError(err error) error {
@@ -496,17 +451,13 @@ func (c *Client) callWithArgs(ctx context.Context, iface, method string, args ..
 }
 
 func (c *Client) callWithArgsOut(ctx context.Context, iface, method string, args []any, out ...any) error {
-	ctx = contextutil.Default(ctx)
-	if err := ctx.Err(); err != nil {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return err
 	}
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		// Direct bridge callers get a finite method ceiling. Session-bound
-		// operations pass their effective TimeoutPolicy deadline here.
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-	}
+	// A session deadline remains authoritative. Direct bridge calls have
+	// a finite protocol ceiling even without a caller deadline.
+	ctx, cancel := contextutil.WithTimeoutFallback(ctx, 5*time.Second)
+	defer cancel()
 	c.mu.Lock()
 	if c.closed || c.obj == nil {
 		c.mu.Unlock()
@@ -515,13 +466,10 @@ func (c *Client) callWithArgsOut(ctx context.Context, iface, method string, args
 	object := c.obj
 	c.mu.Unlock()
 	call := object.CallWithContext(ctx, iface+"."+method, 0, args...)
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return err
+	}
 	if call.Err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, ctxErr) {
-				return errors.Join(ctxErr, cause)
-			}
-			return ctxErr
-		}
 		return translateDBusError(call.Err)
 	}
 	if len(out) != 0 {
@@ -529,7 +477,7 @@ func (c *Client) callWithArgsOut(ctx context.Context, iface, method string, args
 			return fmt.Errorf("decode %s.%s reply: %w", iface, method, err)
 		}
 	}
-	return bridgeContextError(ctx)
+	return contextutil.ErrorWithCause(ctx)
 }
 
 func (c *Client) Activate(ctx context.Context, id string) error {
@@ -614,18 +562,12 @@ func (c *Client) CaptureRegion(ctx context.Context, fd int, rect image.Rectangle
 }
 
 func (c *Client) capture(ctx context.Context, method string, fd int, args []any, out ...any) error {
-	ctx = contextutil.Default(ctx)
-	if err := ctx.Err(); err != nil {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return err
 	}
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		// Capture has a larger direct-client safety ceiling for compositor
-		// image transfer. Session-bound captures carry the effective policy
-		// deadline, which remains authoritative when it is earlier.
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-	}
+	// Screenshot transfer has a longer ceiling for direct callers.
+	ctx, cancel := contextutil.WithTimeoutFallback(ctx, 10*time.Second)
+	defer cancel()
 	c.mu.Lock()
 	if c.closed || c.obj == nil {
 		c.mu.Unlock()
@@ -639,13 +581,13 @@ func (c *Client) capture(ctx context.Context, method string, fd int, args []any,
 	}
 	params := append([]any{dbus.UnixFD(fd)}, args...)
 	call := object.CallWithContext(ctx, ScreenInterface+"."+method, 0, params...)
-	if call.Err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, ctxErr) {
-				return fmt.Errorf("gnome bridge: %s: %w", method, errors.Join(ctxErr, cause))
-			}
-			return fmt.Errorf("gnome bridge: %s: %w", method, ctxErr)
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		if call.Err != nil {
+			return fmt.Errorf("gnome bridge: %s: %w", method, err)
 		}
+		return err
+	}
+	if call.Err != nil {
 		return fmt.Errorf("gnome bridge: %s: %w", method, translateDBusError(call.Err))
 	}
 	if len(out) > 0 {
@@ -653,7 +595,7 @@ func (c *Client) capture(ctx context.Context, method string, fd int, args []any,
 			return fmt.Errorf("decode %s reply: %w", method, err)
 		}
 	}
-	return bridgeContextError(ctx)
+	return contextutil.ErrorWithCause(ctx)
 }
 
 func (c *Client) Key(ctx context.Context, keyval uint32, pressed bool) error {
