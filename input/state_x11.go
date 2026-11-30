@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
@@ -180,9 +181,15 @@ func (b *x11Observer) LockState(ctx context.Context, name string) (StateObservat
 }
 
 func x11LockModifierMask(conn *xgb.Conn, name string, keysym xproto.Keysym) (uint16, error) {
-	requested, err := x11KeycodesForSymbols(conn, []xproto.Keysym{keysym})
+	// Resolve all lock symbols from the same keyboard mapping reply. A
+	// layout change must not mix old and new keycode assignments.
+	keyboard, err := readX11KeyboardMap(conn)
 	if err != nil {
 		return 0, err
+	}
+	requested := keyboard.keycodes([]xproto.Keysym{keysym})
+	if len(requested) == 0 {
+		return 0, ErrObservationUnsupported
 	}
 	requestedSet := make(map[xproto.Keycode]bool, len(requested))
 	for _, code := range requested {
@@ -193,14 +200,7 @@ func x11LockModifierMask(conn *xgb.Conn, name string, keysym xproto.Keysym) (uin
 		if otherName == name {
 			continue
 		}
-		codes, mapErr := x11KeycodesForSymbols(conn, []xproto.Keysym{otherKeysym})
-		if errors.Is(mapErr, ErrObservationUnsupported) {
-			continue
-		}
-		if mapErr != nil {
-			return 0, mapErr
-		}
-		for _, code := range codes {
+		for _, code := range keyboard.keycodes([]xproto.Keysym{otherKeysym}) {
 			otherLocks[code] = true
 		}
 	}
@@ -290,43 +290,54 @@ func (b *x11Observer) MouseButtonState(ctx context.Context, button int) (StateOb
 }
 
 func x11KeycodesForSymbols(conn *xgb.Conn, symbols []xproto.Keysym) ([]xproto.Keycode, error) {
-	setup := xproto.Setup(conn)
-	if setup == nil || setup.MaxKeycode < setup.MinKeycode {
-		return nil, ErrObservationUnavailable
-	}
-	count := int(setup.MaxKeycode) - int(setup.MinKeycode) + 1
-	if count <= 0 || count > 255 {
-		return nil, ErrObservationUnavailable
-	}
-	reply, err := xproto.GetKeyboardMapping(conn, setup.MinKeycode, byte(count)).Reply()
+	keyboard, err := readX11KeyboardMap(conn)
 	if err != nil {
 		return nil, err
 	}
-	if reply == nil || reply.KeysymsPerKeycode == 0 {
-		return nil, ErrObservationUnavailable
-	}
-	stride := int(reply.KeysymsPerKeycode)
-	if stride > len(reply.Keysyms)/count || count*stride != len(reply.Keysyms) {
-		return nil, ErrObservationUnavailable
-	}
-	wanted := make(map[xproto.Keysym]bool, len(symbols))
-	for _, symbol := range symbols {
-		wanted[symbol] = true
-	}
-	codes := make([]xproto.Keycode, 0, len(symbols))
-	for offset, symbol := range reply.Keysyms {
-		if wanted[symbol] {
-			code := int(setup.MinKeycode) + offset/stride
-			if code > int(setup.MaxKeycode) {
-				return nil, ErrObservationUnavailable
-			}
-			codes = append(codes, xproto.Keycode(code))
-		}
-	}
+	codes := keyboard.keycodes(symbols)
 	if len(codes) == 0 {
 		return nil, ErrObservationUnsupported
 	}
 	return codes, nil
+}
+
+type x11KeyboardMap struct {
+	first   xproto.Keycode
+	stride  int
+	symbols []xproto.Keysym
+}
+
+func readX11KeyboardMap(conn *xgb.Conn) (x11KeyboardMap, error) {
+	setup := xproto.Setup(conn)
+	if setup == nil || setup.MaxKeycode < setup.MinKeycode {
+		return x11KeyboardMap{}, ErrObservationUnavailable
+	}
+	count := int(setup.MaxKeycode) - int(setup.MinKeycode) + 1
+	if count <= 0 || count > 255 {
+		return x11KeyboardMap{}, ErrObservationUnavailable
+	}
+	reply, err := xproto.GetKeyboardMapping(conn, setup.MinKeycode, byte(count)).Reply()
+	if err != nil {
+		return x11KeyboardMap{}, err
+	}
+	if reply == nil || reply.KeysymsPerKeycode == 0 {
+		return x11KeyboardMap{}, ErrObservationUnavailable
+	}
+	stride := int(reply.KeysymsPerKeycode)
+	if stride > len(reply.Keysyms)/count || count*stride != len(reply.Keysyms) {
+		return x11KeyboardMap{}, ErrObservationUnavailable
+	}
+	return x11KeyboardMap{first: setup.MinKeycode, stride: stride, symbols: reply.Keysyms}, nil
+}
+
+func (m x11KeyboardMap) keycodes(symbols []xproto.Keysym) []xproto.Keycode {
+	codes := make([]xproto.Keycode, 0, len(symbols))
+	for offset, symbol := range m.symbols {
+		if slices.Contains(symbols, symbol) {
+			codes = append(codes, m.first+xproto.Keycode(offset/m.stride))
+		}
+	}
+	return codes
 }
 
 func findX11LockModifier(mapping *xproto.GetModifierMappingReply, requestedSet map[xproto.Keycode]bool, modifierMasks []uint16) (uint16, error) {
