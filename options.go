@@ -360,6 +360,9 @@ func WithRemoteDesktopInput(options input.RemoteDesktopOptions) Option {
 		}
 		copy := options
 		cfg.portalInput = &copy
+		if cfg.required == nil {
+			cfg.required = make(map[Capability]struct{})
+		}
 		cfg.required[CapabilityInput] = struct{}{}
 		cfg.capabilitiesSelected = true
 		return nil
@@ -402,11 +405,17 @@ func requestCapabilities(required bool, capabilities []Capability) Option {
 				if _, ok := cfg.optional[cap]; ok {
 					return fmt.Errorf("perfuncted: %w: capability %q cannot be both required and optional", ErrInvalidArgument, cap)
 				}
+				if cfg.required == nil {
+					cfg.required = make(map[Capability]struct{})
+				}
 				cfg.required[cap] = struct{}{}
 				continue
 			}
 			if _, ok := cfg.required[cap]; ok {
 				return fmt.Errorf("perfuncted: %w: capability %q cannot be both required and optional", ErrInvalidArgument, cap)
+			}
+			if cfg.optional == nil {
+				cfg.optional = make(map[Capability]struct{})
 			}
 			cfg.optional[cap] = struct{}{}
 		}

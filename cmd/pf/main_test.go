@@ -59,3 +59,14 @@ func TestCLIMainRejectsUnknownCommandWithFailureExit(t *testing.T) {
 		t.Fatalf("unknown command failure omitted diagnostics: %q", output)
 	}
 }
+
+func TestVersionFastPathDoesNotReparseProcessArguments(t *testing.T) {
+	oldArgs := os.Args
+	os.Args = []string{"pf", "version"}
+	t.Cleanup(func() { os.Args = oldArgs })
+
+	stdout, stderr, code := captureRunIO(t, []string{"version"}, defaultOpenPFFactory)
+	if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "pf ") {
+		t.Fatalf("version: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}

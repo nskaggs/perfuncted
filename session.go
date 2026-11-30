@@ -99,9 +99,7 @@ func openSession(ctx context.Context, opts ...Option) (*sessionCore, error) {
 
 func parseOpenOptions(opts []Option) (openConfig, error) {
 	cfg := openConfig{
-		required: make(map[Capability]struct{}),
-		optional: make(map[Capability]struct{}),
-		target:   targetSelection{kind: TargetHost},
+		target: targetSelection{kind: TargetHost},
 	}
 	for _, option := range opts {
 		if option != nil {
@@ -732,6 +730,9 @@ func Open(opts ...Option) (*Session, error) {
 	}
 	if !cfg.capabilitiesSelected {
 		cfg.implicitCapabilities = true
+		if cfg.optional == nil {
+			cfg.optional = make(map[Capability]struct{}, 5)
+		}
 		for _, cap := range []Capability{CapabilityInput, CapabilityScreen, CapabilityWindows, CapabilityOutputs, CapabilityClipboard} {
 			cfg.optional[cap] = struct{}{}
 		}

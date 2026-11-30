@@ -34,6 +34,17 @@ func runWithFactory(
 	openPFFactory cliOpenFactory,
 ) int {
 	ctx = contextutil.Default(ctx)
+	if len(args) == 1 && args[0] == "version" {
+		// The version report has no desktop or root-flag dependency. Avoid
+		// constructing the full command tree for this frequent probe.
+		cmd := versionCmd()
+		cmd.SetArgs([]string{})
+		if err := cmd.ExecuteContext(ctx); err != nil {
+			fmt.Fprintln(cmd.ErrOrStderr(), err)
+			return 1
+		}
+		return 0
+	}
 	cmd := newRootCmd(openPFFactory) //nolint:contextcheck // cobra command doesn't accept context at construction time
 	cmd.SetArgs(args)
 	if err := cmd.ExecuteContext(ctx); err != nil {
