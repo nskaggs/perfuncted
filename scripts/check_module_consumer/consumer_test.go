@@ -73,7 +73,39 @@ func TestPublishedModuleConsumer(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(filepath.Join(consumer, "go.mod"), []byte("module example.invalid/perfuncted-consumer\n\ngo 1.27.4\n\nrequire "+path+" "+version+"\n"))
-	write(filepath.Join(consumer, "consumer.go"), []byte("package consumer\nimport (\n _ \""+path+"\"\n _ \""+path+"/input\"\n _ \""+path+"/pftest\"\n)\n"))
+	// Compile the caller's targeting and observation journey against the
+	// archive. Imports alone would miss a change in public method signatures.
+	write(filepath.Join(consumer, "consumer.go"), []byte(`package consumer
+
+import (
+	"context"
+	"image"
+
+	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/accessibility"
+	_ "github.com/nskaggs/perfuncted/v2/input"
+	_ "github.com/nskaggs/perfuncted/v2/pftest"
+	"github.com/nskaggs/perfuncted/v2/screen"
+	"github.com/nskaggs/perfuncted/v2/window"
+)
+
+func Save(ctx context.Context, s *perfuncted.Session) (accessibility.ActionReceipt, perfuncted.WaitEvidence, error) {
+	w, err := s.WithContext(ctx).Windows().Find(window.Title("Editor"))
+	if err != nil {
+		return accessibility.ActionReceipt{}, perfuncted.WaitEvidence{}, err
+	}
+	return w.Locator(accessibility.Selector{NameExact: "Save", RoleExact: "button"}).
+		ClickAndWait(w.TextContains("Saved"))
+}
+
+func ClickPixel(ctx context.Context, w *perfuncted.Window, capture screen.WindowCapture, pixel image.Point) error {
+	return w.WithContext(ctx).ClickCaptured(capture, pixel, 1)
+}
+
+func Watch(ctx context.Context, s *perfuncted.Session) (*perfuncted.ScreenWatch, error) {
+	return s.Screen().WithContext(ctx).Watch()
+}
+`))
 	localProxy := (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(tmp, "proxy"))}).String()
 	fallback, err := exec.Command("go", "env", "GOPROXY").Output()
 	if err != nil {

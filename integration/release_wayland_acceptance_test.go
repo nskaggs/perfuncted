@@ -116,21 +116,9 @@ func TestReleaseVisualAcceptanceWayland(t *testing.T) {
 }
 
 func paintReleaseGlyphs(img *image.RGBA) {
-	glyphs := map[rune][]string{
-		'H': {"10001", "10001", "10001", "11111", "10001", "10001", "10001"},
-		'E': {"11111", "10000", "10000", "11110", "10000", "10000", "11111"},
-		'L': {"10000", "10000", "10000", "10000", "10000", "10000", "11111"},
-		'O': {"01110", "10001", "10001", "10001", "10001", "10001", "01110"},
-	}
-	for i, letter := range []rune("HELLO") {
-		for y, row := range glyphs[letter] {
-			for x, bit := range row {
-				if bit == '1' {
-					p := image.Pt(52+i*84+x*12, 64+y*12)
-					draw.Draw(img, image.Rectangle{Min: p, Max: p.Add(image.Pt(12, 12))}, image.NewUniform(color.Black), image.Point{}, draw.Src)
-				}
-			}
-		}
+	black := image.NewUniform(color.Black)
+	for _, rect := range releaseGlyphRects() {
+		draw.Draw(img, rect, black, image.Point{}, draw.Src)
 	}
 }
 

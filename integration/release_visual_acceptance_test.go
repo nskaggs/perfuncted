@@ -69,8 +69,15 @@ func TestReleaseVisualAcceptanceX11(t *testing.T) {
 		}
 		conn.Sync()
 	}
+	// Establish the shared scene before selecting any subtest.
+	paint(0xff0000, xproto.Rectangle{X: 12, Y: 150, Width: 10, Height: 10}, xproto.Rectangle{X: 42, Y: 150, Width: 10, Height: 10})
+	glyphs := releaseGlyphRects()
+	rects := make([]xproto.Rectangle, 0, len(glyphs))
+	for _, rect := range glyphs {
+		rects = append(rects, xproto.Rectangle{X: int16(rect.Min.X - 40), Y: int16(rect.Min.Y - 40), Width: uint16(rect.Dx()), Height: uint16(rect.Dy())})
+	}
+	paint(0, rects...)
 	t.Run("real-framebuffer-templates", func(t *testing.T) {
-		paint(0xff0000, xproto.Rectangle{X: 12, Y: 150, Width: 10, Height: 10}, xproto.Rectangle{X: 42, Y: 150, Width: 10, Height: 10})
 		template := image.NewRGBA(image.Rect(0, 0, 10, 10))
 		for y := 0; y < 10; y++ {
 			for x := 0; x < 10; x++ {
@@ -95,23 +102,6 @@ func TestReleaseVisualAcceptanceX11(t *testing.T) {
 		t.Fatalf("build pf: %v: %s", err, out)
 	}
 	t.Run("real-screen-ocr", func(t *testing.T) {
-		glyphs := map[rune][]string{
-			'H': {"10001", "10001", "10001", "11111", "10001", "10001", "10001"},
-			'E': {"11111", "10000", "10000", "11110", "10000", "10000", "11111"},
-			'L': {"10000", "10000", "10000", "10000", "10000", "10000", "11111"},
-			'O': {"01110", "10001", "10001", "10001", "10001", "10001", "01110"},
-		}
-		var rects []xproto.Rectangle
-		for i, letter := range []rune("HELLO") {
-			for y, row := range glyphs[letter] {
-				for x, bit := range row {
-					if bit == '1' {
-						rects = append(rects, xproto.Rectangle{X: int16(12 + i*84 + x*12), Y: int16(24 + y*12), Width: 12, Height: 12})
-					}
-				}
-			}
-		}
-		paint(0, rects...)
 		cmd := exec.CommandContext(ctx, binary, "find", "text", "--query", "HELLO", "--rect", "40,40,460,180", "--provider", "tesseract", "--output", "json")
 		cmd.Env = s.rt.EnvList()
 		var stderr bytes.Buffer
@@ -184,6 +174,7 @@ func TestReleaseVisualAcceptanceX11(t *testing.T) {
 		}
 	})
 	t.Run("native-input-command-events", func(t *testing.T) { certifyReleaseX11InputCommands(t, ctx, s, binary, conn, win, root.Root) })
+	t.Run("capture-click-events", func(t *testing.T) { certifyReleaseCaptureClickX11(t, ctx, s, binary, conn, root) })
 	t.Run("unsupported-timed-motion-fails-before-dispatch", func(t *testing.T) {
 		if err := s.pf.Input().WithContext(ctx).MouseMove(150, 150); err != nil {
 			t.Fatal(err)

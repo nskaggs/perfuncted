@@ -18,6 +18,7 @@ regression. The regular integration suite remains a separate gate.
 | Pointer observation | Independent X11 QueryPointer readback, CLI provenance; explicit unsupported Wayland JSON | Both X11 modes |
 | Global input observation and state | Strict native Xvfb keyboard/button observation; CLI button state from independent XTest; unsupported Wayland queries | Dedicated X11 |
 | Window capture | Real window geometry and identity; CLI by ID and title with PNG and metadata; no unsupported output; redirected pixmap under occluder | All four / dedicated X11 |
+| Capture-based click | Native X11 button events at the selected capture pixel; stale geometry rejected without pointer movement | Both X11 modes |
 | Named sessions | Independent real Sway owners, attachment, distinct native clipboard contents, duplicate/active recovery rejection, both owners stopped | Dedicated headless Wayland |
 | Accessibility | Real Qt/GTK editor state waits, scoped absence, opposite-state rejection, verified mutations and disk save | Dedicated strict AT-SPI |
 | Workflow control | Real headless Sway pause/resume/stop; process-protocol and stale-owner tests | Dedicated Wayland and unit |

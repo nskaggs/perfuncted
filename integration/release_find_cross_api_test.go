@@ -83,3 +83,24 @@ func certifyReleaseFindCLIAndGoOCR(t *testing.T, ctx context.Context, s *suite, 
 	}
 	t.Logf("independent Go and CLI recognition agrees at %s", fmt.Sprint(cli.Matches[0].Rect))
 }
+
+func releaseGlyphRects() []image.Rectangle {
+	var rects []image.Rectangle
+	glyphs := map[rune][]string{
+		'H': {"10001", "10001", "10001", "11111", "10001", "10001", "10001"},
+		'E': {"11111", "10000", "10000", "11110", "10000", "10000", "11111"},
+		'L': {"10000", "10000", "10000", "10000", "10000", "10000", "11111"},
+		'O': {"01110", "10001", "10001", "10001", "10001", "10001", "01110"},
+	}
+	for i, letter := range []rune("HELLO") {
+		for y, row := range glyphs[letter] {
+			for x, bit := range row {
+				if bit == '1' {
+					p := image.Pt(52+i*84+x*12, 64+y*12)
+					rects = append(rects, image.Rectangle{Min: p, Max: p.Add(image.Pt(12, 12))})
+				}
+			}
+		}
+	}
+	return rects
+}
