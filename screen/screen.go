@@ -111,128 +111,84 @@ func OpenRuntime(rt env.Runtime) (Screenshotter, error) { //nolint:gocyclo
 
 // OpenRuntimeContext opens the screenshot backend for rt while honoring ctx
 // during context-aware transport setup.
-func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Screenshotter, error) { //nolint:gocyclo
+func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Screenshotter, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if display := rt.Display(); display != "" && rt.SocketPath() == "" && rt.Get("PF_SCREEN_BACKEND") == "" {
-		return openX11Runtime(display)
+	display, socket, selected := rt.Display(), rt.SocketPath(), rt.Get("PF_SCREEN_BACKEND")
+	bus := rt.Get("DBUS_SESSION_BUS_ADDRESS")
+	x11 := func() (Screenshotter, error) { return NewX11Backend(display) }
+	if display != "" && socket == "" && selected == "" {
+		return openScreenBackends(ctx, nil, x11)
 	}
-	compositorKind, detectErr := compositor.DetectRuntimeContext(ctx, rt)
-	if detectErr != nil {
-		return nil, detectErr
-	}
-	if selected := rt.Get("PF_SCREEN_BACKEND"); selected != "" {
-		if selected != "kwin-shot2" || compositorKind != compositor.KDE {
-			return nil, fmt.Errorf("screen: unsupported explicit backend %q for this session", selected)
-		}
-		return NewKWinShotBackendForBusContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
-	}
-	switch compositorKind {
-	case compositor.KDE:
-		if b, err := NewKWinShotBackendForBusContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS")); err == nil {
-			return b, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if b, err := NewExtCaptureBackendForSocketContext(ctx, rt.SocketPath()); err == nil {
-			return b, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		// Fall back to xdg-desktop-portal (xdg-desktop-portal-kde) when KWin
-		// screenshot authorization is denied. The portal may show a one-time
-		// consent dialog on first use; once granted the permission is remembered.
-		if b, err := NewPortalDBusBackendForBusContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS")); err == nil {
-			return b, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("screen: KDE requires KWin.ScreenShot2 auth or xdg-desktop-portal")
-
-	case compositor.Wlroots:
-		if b, err := NewWlrScreencopyBackendForSocketContext(ctx, rt.SocketPath()); err == nil {
-			return b, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if b, err := NewExtCaptureBackendForSocketContext(ctx, rt.SocketPath()); err == nil {
-			return b, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("screen: wlroots compositor but no screencopy protocol available")
-
-	case compositor.GNOME:
-		if b, err := NewGnomeNativeScreenBackendForRuntimeContext(ctx, rt); err == nil {
-			return b, nil
-		} else if errors.Is(err, gnomebridge.ErrSessionRestartRequired) {
-			return nil, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if b, err := NewGnomeShellScreenshotBackendForBusContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS")); err == nil {
-			return b, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if b, err := NewPortalDBusBackendForBusContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS")); err == nil {
-			return b, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("screen: GNOME Wayland requires GNOME Shell unsafe mode or xdg-desktop-portal")
-
-	case compositor.X11:
-		display := rt.Display()
-		if display == "" {
-			return nil, fmt.Errorf("screen: no display (set WAYLAND_DISPLAY or DISPLAY)")
-		}
-		return openX11Runtime(display)
-
-	default: // Unknown Wayland compositor — try protocols then portal
-		if b, err := NewWlrScreencopyBackendForSocketContext(ctx, rt.SocketPath()); err == nil {
-			return b, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if b, err := NewExtCaptureBackendForSocketContext(ctx, rt.SocketPath()); err == nil {
-			return b, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if b, err := NewPortalDBusBackendForBusContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS")); err == nil {
-			return b, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if display := rt.Display(); display != "" {
-			return openX11Runtime(display)
-		}
-		return nil, fmt.Errorf("screen: unsupported Wayland compositor")
-	}
-}
-
-// openX11Runtime does not expose a typed-nil backend when the X11
-// connection cannot be established.
-func openX11Runtime(display string) (Screenshotter, error) {
-	backend, err := NewX11Backend(display)
+	kind, err := compositor.DetectRuntimeContext(ctx, rt)
 	if err != nil {
 		return nil, err
 	}
-	return backend, nil
+	kwin := func() (Screenshotter, error) { return NewKWinShotBackendForBusContext(ctx, bus) }
+	if selected != "" {
+		if selected != "kwin-shot2" || kind != compositor.KDE {
+			return nil, fmt.Errorf("screen: unsupported explicit backend %q for this session", selected)
+		}
+		return openScreenBackends(ctx, nil, kwin)
+	}
+
+	wlr := func() (Screenshotter, error) { return NewWlrScreencopyBackendForSocketContext(ctx, socket) }
+	ext := func() (Screenshotter, error) { return NewExtCaptureBackendForSocketContext(ctx, socket) }
+	portal := func() (Screenshotter, error) { return NewPortalDBusBackendForBusContext(ctx, bus) }
+	switch kind {
+	case compositor.KDE:
+		return openScreenBackends(ctx, errors.New("screen: KDE requires KWin.ScreenShot2 auth or xdg-desktop-portal"), kwin, ext, portal)
+	case compositor.Wlroots:
+		return openScreenBackends(ctx, errors.New("screen: wlroots compositor but no screencopy protocol available"), wlr, ext)
+	case compositor.GNOME:
+		native := func() (Screenshotter, error) { return NewGnomeNativeScreenBackendForRuntimeContext(ctx, rt) }
+		shell := func() (Screenshotter, error) { return NewGnomeShellScreenshotBackendForBusContext(ctx, bus) }
+		return openScreenBackends(ctx, errors.New("screen: GNOME Wayland requires GNOME Shell unsafe mode or xdg-desktop-portal"), native, shell, portal)
+	case compositor.X11:
+		if display == "" {
+			return nil, fmt.Errorf("screen: no display (set WAYLAND_DISPLAY or DISPLAY)")
+		}
+		return openScreenBackends(ctx, nil, x11)
+	default:
+		if display != "" {
+			return openScreenBackends(ctx, nil, wlr, ext, portal, x11)
+		}
+		return openScreenBackends(ctx, errors.New("screen: unsupported Wayland compositor"), wlr, ext, portal)
+	}
+}
+
+// openScreenBackends owns acquisition until a usable backend can be returned.
+// A nil fallback preserves the final constructor error.
+func openScreenBackends(ctx context.Context, fallback error, candidates ...func() (Screenshotter, error)) (Screenshotter, error) {
+	var lastErr error
+	for _, open := range candidates {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		backend, err := open()
+		if !util.IsNil(backend) {
+			if err == nil && ctx.Err() == nil {
+				return backend, nil
+			}
+			err = errors.Join(err, backend.Close())
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, errors.Join(ctxErr, err)
+		}
+		if errors.Is(err, gnomebridge.ErrSessionRestartRequired) {
+			return nil, err
+		}
+		if err == nil {
+			err = errors.New("screen: constructor returned no backend")
+		}
+		lastErr = err
+	}
+	if fallback != nil {
+		return nil, fallback
+	}
+	return nil, lastErr
 }
 
 // ProbeRuntime returns availability details for rt in backend priority order.

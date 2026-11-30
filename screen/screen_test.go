@@ -1842,3 +1842,16 @@ func TestScreenOpenRuntimeCanceledBeforeCompositorDiscovery(t *testing.T) {
 		t.Fatalf("canceled discovery attempted X11 dial: %v", err)
 	}
 }
+
+func TestExplicitKWinBackendFailureReturnsNoBackend(t *testing.T) {
+	runtime := env.FromEnviron([]string{
+		"XDG_CURRENT_DESKTOP=KDE",
+		"WAYLAND_DISPLAY=wayland-unavailable",
+		"XDG_RUNTIME_DIR=" + t.TempDir(),
+		"PF_SCREEN_BACKEND=kwin-shot2",
+	})
+	backend, err := OpenRuntimeContext(context.Background(), runtime)
+	if backend != nil || err == nil || !strings.Contains(err.Error(), "D-Bus session unset") {
+		t.Fatalf("backend = %T, error = %v, want failed explicit KWin selection without a backend", backend, err)
+	}
+}
