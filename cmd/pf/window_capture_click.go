@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/screen"
 	"github.com/spf13/cobra"
 )
@@ -71,7 +72,8 @@ func readWindowCapture(path string) (screen.WindowCapture, error) {
 	if err := json.Unmarshal(payload, &result); err != nil {
 		return result, fmt.Errorf("decode capture metadata: %w", err)
 	}
-	if result.WindowID == "" || result.InputMapping == nil {
+	mapping := result.InputMapping
+	if result.WindowID == "" || mapping == nil || mapping.Space != string(input.PointerCoordinateSpaceRootPixels) || mapping.Display == "" {
 		return result, fmt.Errorf("capture metadata does not contain a supported window input mapping")
 	}
 	return result, nil

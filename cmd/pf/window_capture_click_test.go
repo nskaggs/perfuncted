@@ -16,6 +16,7 @@ func TestClickWindowCaptureRejectsUnsupportedMetadataBeforeOpening(t *testing.T)
 	for _, payload := range []string{
 		`{"window_id":"editor"}`,
 		`{"window_id":"editor","input_mapping":{}}{}`,
+		`{"window_id":"editor","input_mapping":{"space":"global-logical","display":":1"},"screen_rect":{"Min":{"X":0,"Y":0},"Max":{"X":2,"Y":2}},"pixel_bounds":{"Min":{"X":0,"Y":0},"Max":{"X":2,"Y":2}}}`,
 		strings.Repeat(" ", 17<<10),
 	} {
 		if err := os.WriteFile(path, []byte(payload), 0600); err != nil {

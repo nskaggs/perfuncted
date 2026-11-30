@@ -503,6 +503,17 @@ func TestTypeLiteralUsesCanonicalPositionalArgument(t *testing.T) {
 	}
 }
 
+type cancelAfterClickInput struct {
+	*pftest.Inputter
+	cancel context.CancelFunc
+}
+
+func (in cancelAfterClickInput) MouseClick(ctx context.Context, x, y, button int) error {
+	err := in.Inputter.MouseClick(ctx, x, y, button)
+	in.cancel()
+	return err
+}
+
 type syncTrackingInputter struct {
 	*pftest.Inputter
 	syncCalls int
@@ -1166,15 +1177,15 @@ func TestScreenAndInputCliOnlyFeatures(t *testing.T) { //nolint:gocyclo // subte
 		}
 	})
 
-	t.Run("click repeat canceled during delay", func(t *testing.T) {
+	t.Run("click repeat canceled after first dispatch", func(t *testing.T) {
 		inp := &pftest.Inputter{}
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		stdout, stderr, code := captureRunIOContext(ctx, t, []string{
 			"input", "click", "--repeat", "3", "--delay", "1s",
 		}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
-				return pftest.New(nil, inp, nil, nil), nil
+				return pftest.New(nil, cancelAfterClickInput{inp, cancel}, nil, nil), nil
 			}
 		})
 		if code == 0 {
@@ -1183,8 +1194,8 @@ func TestScreenAndInputCliOnlyFeatures(t *testing.T) { //nolint:gocyclo // subte
 		if got := len(inp.Calls); got != 1 {
 			t.Fatalf("click calls after cancellation = %d, want 1; calls=%v", got, inp.Calls)
 		}
-		if !strings.Contains(stderr, context.DeadlineExceeded.Error()) {
-			t.Fatalf("stderr = %q, want deadline error", stderr)
+		if !strings.Contains(stderr, context.Canceled.Error()) {
+			t.Fatalf("stderr = %q, want cancellation error", stderr)
 		}
 	})
 }

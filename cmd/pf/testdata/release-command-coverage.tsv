@@ -1,7 +1,7 @@
 a11y action	native-atspi:TestAccessibilityCertification
 a11y apps	native-atspi:TestAccessibilityCertification
 a11y at-point	contract:TestAccessibilityCLICommandsJSON
-a11y click	contract:TestAccessibilityCanonicalSemanticActions
+a11y click	contract:TestAccessibilityCanonicalSemanticActions/TestAccessibilityExactTargetDoesNotDispatchToSubstring
 a11y events	contract:TestAccessibilityCLICommandsJSON/TestAccessibilityCLIEventsDefaultToJSONLines
 a11y fill	contract:TestAccessibilityCanonicalSemanticActions
 a11y find	native-atspi:TestAccessibilityCertification
@@ -32,7 +32,7 @@ info	packaged-live:TestFlatpakBundleBuildInstallAndRun
 input click	x11:TestReleaseVisualAcceptanceX11
 input click-center	x11:TestReleaseVisualAcceptanceX11
 input click-screen	contract:TestScreenPixelsClickActualMappedCoordinates
-input click-window	contract:TestWindowRelativeClickTargetsStableIDOnly
+input click-window	contract:TestWindowRelativeClickTargetsStableIDOnly/TestClickWindowCaptureRejectsUnsupportedMetadataBeforeOpening/TestInputClickWindowCanonicalIDAlias
 input coordinate-space	contract:TestInputCoordinateSpaceReportsBackendContract
 input double-click	x11:TestReleaseVisualAcceptanceX11
 input drag-and-drop	wayland-motion-and-x11-rejection:TestReleaseVisualAcceptanceWayland/TestReleaseVisualAcceptanceX11
@@ -85,7 +85,7 @@ window active-info	matrix:TestReleaseCLIWorkflowMatrix
 window close	contract:TestSyntheticWindowCommandsAcrossLifecycle
 window close-id	matrix:TestReleaseCLIWorkflowMatrix
 window cursor	native-kde:verify-kde-wayland-automation.sh
-window find	matrix:TestReleaseCLIWorkflowMatrix
+window find	contract:TestWindowFindAndWaitCLISyntheticStateAndTimeouts/TestWindowFindOneJSON
 window find-by-title	matrix:TestReleaseCLIWorkflowMatrix
 window float	native-kde:verify-kde-wayland-automation.sh
 window fullscreen	native-kde:verify-kde-wayland-automation.sh
