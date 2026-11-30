@@ -84,23 +84,31 @@ func TestFlatpakReleaseInstructionsUseOnlyPublishedAssets(t *testing.T) {
 		t.Fatalf("obsolete host launcher must not exist: %v", err)
 	}
 	flatpakCI := read(".github/workflows/flatpak.yml")
-	for _, workflow := range []struct{ name, content string }{
-		{"Flatpak", flatpakCI},
-		{"Release", release},
+	const gate = "uses: ./.github/actions/verify-flatpak"
+	acceptance := read(".github/actions/verify-flatpak/action.yml")
+	for _, required := range []string{
+		"PF_FLATPAK_EXPORT_BUNDLE: ${{ runner.temp }}/perfuncted.flatpak",
+		"PF_FLATPAK_TEST_BUNDLE: ${{ runner.temp }}/perfuncted.flatpak",
+		`PF_FLATPAK_REQUIRE_UPGRADE: "1"`,
+		`PF_FLATPAK_WLROOTS_TEST: "1"`,
+		"TestFlatpakPrebuiltWlrootsCapabilityAndEffects",
 	} {
-		if !strings.Contains(workflow.content, "PF_FLATPAK_EXPORT_BUNDLE: ${{ runner.temp }}/perfuncted.flatpak") {
-			t.Fatalf("%s workflow must export the verified bundle outside isolated test workspace", workflow.name)
+		if !strings.Contains(acceptance, required) {
+			t.Errorf("shared Flatpak acceptance is missing %q", required)
 		}
 	}
-	if !strings.Contains(flatpakCI, "PF_FLATPAK_WLROOTS_TEST: \"1\"") ||
-		!strings.Contains(release, "PF_FLATPAK_WLROOTS_TEST: \"1\"") {
-		t.Fatal("installed Flatpak native Wayland capability and authority checks must run in CI and before release")
+	ciGate := strings.Index(flatpakCI, gate)
+	ciUpload := strings.Index(flatpakCI, "path: ${{ runner.temp }}/perfuncted.flatpak")
+	if ciGate < 0 || ciUpload <= ciGate {
+		t.Fatal("Flatpak CI must validate the bundle before uploading that artifact")
 	}
-	if !strings.Contains(flatpakCI, "path: ${{ runner.temp }}/perfuncted.flatpak") {
-		t.Fatal("Flatpak CI artifact upload references the old unpopulated checkout path")
-	}
-	if strings.Index(release, "      - name: Run GoReleaser") <= strings.Index(release, "      - name: Build Flatpak bundle") {
+	releaseGate := strings.Index(release, gate)
+	releasePublish := strings.Index(release, "      - name: Run GoReleaser")
+	if releaseGate < 0 || releasePublish <= releaseGate {
 		t.Fatal("release must pass installed Flatpak acceptance before publishing via GoReleaser")
+	}
+	if !strings.Contains(release, "      - name: Verify Flatpak bundle\n        if: ${{ steps.prerelease.outputs.prerelease != 'true' }}\n        "+gate) {
+		t.Fatal("the shared release acceptance gate must run for stable releases")
 	}
 	if !strings.Contains(guide, "RemoteDesktop") ||
 		!strings.Contains(guide, "attended") {

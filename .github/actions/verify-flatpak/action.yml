@@ -1,0 +1,54 @@
+name: Verify Flatpak bundle
+description: Build and verify the Flatpak bundle used by CI and stable releases.
+
+inputs:
+  github-token:
+    description: Token used to download the pinned previous release.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install Flatpak tooling
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y flatpak libgdk-pixbuf2.0-bin libgdk-pixbuf-2.0-0 librsvg2-common xvfb xterm openbox kwin-wayland gnome-shell x11-utils xdotool sway foot
+
+    - name: Verify real native KDE Wayland migration workflows
+      shell: bash
+      run: |
+        kwin_major="$(kwin_wayland --version 2>&1 | sed -n 's/^kwin \([0-9][0-9]*\)\..*/\1/p' | head -1)"
+        if [ -z "$kwin_major" ]; then kwin_major=0; fi
+        if [ "$kwin_major" -lt 6 ]; then
+          echo "KWin 6+ is required for the native desktop acceptance gate, got $kwin_major" >&2
+          exit 1
+        fi
+        CGO_ENABLED=0 go build -o "$RUNNER_TEMP/pf-kde-e2e" ./cmd/pf
+        PF_KDE_CLI_BINARY="$RUNNER_TEMP/pf-kde-e2e" bash scripts/verify-kde-wayland-automation.sh
+
+    - name: Fetch pinned previous release for upgrade test
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/pf-previous"
+        gh release download v1.2.3 --repo nskaggs/perfuncted --pattern perfuncted.flatpak --dir "$RUNNER_TEMP/pf-previous"
+        echo "5607b377e502c968db1458260d37afb6dd50afc30b6ad5a784c3f7741f844f87  $RUNNER_TEMP/pf-previous/perfuncted.flatpak" | sha256sum -c -
+        echo "PF_FLATPAK_PREVIOUS_BUNDLE=$RUNNER_TEMP/pf-previous/perfuncted.flatpak" >> "$GITHUB_ENV"
+
+    - name: Run Flatpak integration tests
+      env:
+        CGO_ENABLED: "0"
+        PF_FLATPAK_DESKTOP_TARGET: kde,gnome
+        PF_FLATPAK_REQUIRE_UPGRADE: "1"
+        PF_FLATPAK_EXPORT_BUNDLE: ${{ runner.temp }}/perfuncted.flatpak
+      shell: bash
+      run: go test -tags=integration ./flatpaktest -count=1 -v -timeout=60m
+
+    - name: Verify installed Flatpak status and native Wayland authority boundaries
+      env:
+        PF_FLATPAK_TEST_BUNDLE: ${{ runner.temp }}/perfuncted.flatpak
+        PF_FLATPAK_WLROOTS_TEST: "1"
+      shell: bash
+      run: go test -tags=integration ./flatpaktest -run '^TestFlatpakPrebuiltWlrootsCapabilityAndEffects$' -count=1 -v -timeout=15m
