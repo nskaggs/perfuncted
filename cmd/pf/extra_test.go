@@ -307,8 +307,6 @@ func TestRunCLIRejectsBadScriptFilesBeforeSessionOpening(t *testing.T) {
 }
 
 func TestOutputCLIRefusesBackendAndWriterFailures(t *testing.T) {
-	original := outputFormatFlag
-	t.Cleanup(func() { outputFormatFlag = original })
 	failure := errors.New("synthetic output listing failed")
 	for _, tc := range []struct {
 		name                              string
@@ -836,5 +834,40 @@ func TestScriptLiteralStdinFlagDoesNotConsumeCommands(t *testing.T) {
 				t.Fatalf("calls=%v want=%v", inp.Calls, want)
 			}
 		})
+	}
+}
+
+func TestOutputFormatBelongsToItsCommand(t *testing.T) {
+	open := func(context.Context) (*perfuncted.Session, error) {
+		return pftest.NewWithOutputs(nil, nil, nil, &outputTestLister{outs: []output.Info{{Name: "display"}}}, nil), nil
+	}
+	jsonCommand := outputCmd(open)
+	plainCommand := outputCmd(open)
+	var jsonOutput, plainOutput bytes.Buffer
+	jsonCommand.SetOut(&jsonOutput)
+	plainCommand.SetOut(&plainOutput)
+	jsonCommand.SetArgs([]string{"list", "--output", "json"})
+	plainCommand.SetArgs([]string{"list"})
+	if err := jsonCommand.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if err := plainCommand.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(jsonOutput.String(), "{") || !strings.HasPrefix(plainOutput.String(), "display\t") {
+		t.Fatalf("json output = %q, plain output = %q", &jsonOutput, &plainOutput)
+	}
+}
+
+func TestOutputInvalidFormatDoesNotOpenSession(t *testing.T) {
+	cmd := outputCmd(func(context.Context) (*perfuncted.Session, error) {
+		t.Fatal("invalid format reached the desktop")
+		return nil, nil
+	})
+	cmd.SetArgs([]string{"list", "--output", "csv"})
+	cmd.SilenceUsage = true
+	cmd.SilenceErrors = true
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "unknown output format") {
+		t.Fatalf("invalid output format returned %v", err)
 	}
 }

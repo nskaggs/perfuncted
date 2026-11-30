@@ -28,15 +28,18 @@ import (
 	"github.com/nskaggs/perfuncted/v2/window"
 )
 
-var outputFormatFlag = "plain"
-
 func outputCmd(openPF sessionOpener) *cobra.Command {
+	var outputFormat string
 	cmd := &cobra.Command{Use: "output", Short: "Output discovery and metadata"}
 	list := &cobra.Command{
 		Use:   "list",
 		Short: "List outputs",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			format := strings.ToLower(outputFormat)
+			if format != "plain" && format != "json" {
+				return fmt.Errorf("unknown output format %q", outputFormat)
+			}
 			pf, err := openPF(cmd.Context())
 			if err != nil {
 				return err
@@ -46,7 +49,7 @@ func outputCmd(openPF sessionOpener) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			switch strings.ToLower(outputFormatFlag) {
+			switch format {
 			case "plain":
 				out := cmd.OutOrStdout()
 				for _, o := range outs {
@@ -62,13 +65,11 @@ func outputCmd(openPF sessionOpener) *cobra.Command {
 						return err
 					}
 				}
-			default:
-				return fmt.Errorf("unknown output format %q", outputFormatFlag)
 			}
 			return nil
 		},
 	}
-	list.Flags().StringVar(&outputFormatFlag, "output", "plain", "plain|json")
+	list.Flags().StringVar(&outputFormat, "output", "plain", "plain|json")
 	cmd.AddCommand(list)
 	return cmd
 }
