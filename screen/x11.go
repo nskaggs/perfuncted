@@ -158,93 +158,18 @@ func unsupportedPixmap(reason string, cause error) error {
 
 // GrabFullHash returns a CRC32 checksum of the entire screen.
 func (b *X11Backend) GrabFullHash(ctx context.Context) (uint32, error) {
-	ctx = contextutil.Default(ctx)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return 0, fmt.Errorf("screen/x11: capture canceled: %w", ctxErr)
-	}
-	finish, err := b.beginOperation()
-	if err != nil {
-		return 0, err
-	}
-	defer finish()
-	rect, err := b.rootRect(ctx)
-	if err != nil {
-		return 0, err
-	}
-	if rectErr := validateX11Rect(rect); rectErr != nil {
-		return 0, rectErr
-	}
-	drawable, free := b.compositeDrawableForRoot()
-	defer free()
-
-	x := int16(rect.Min.X)
-	y := int16(rect.Min.Y)
-	w := uint16(rect.Dx())
-	h := uint16(rect.Dy())
-	planeMask := uint32(0xffffffff)
-
-	reply, err := b.conn.GetImage(xproto.ImageFormatZPixmap,
-		drawable, x, y, w, h, planeMask).Reply()
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return 0, fmt.Errorf("screen/x11: capture canceled: %w", ctxErr)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("screen/x11: XGetImage: %w", err)
-	}
-	if err := validateX11PixelBuffer(reply.Data, int(w), int(h)); err != nil {
-		return 0, err
-	}
-
-	return crc32.ChecksumIEEE(reply.Data), nil
+	return b.GrabRegionHash(ctx, image.Rectangle{})
 }
 
 // GrabRegionHash returns a fast CRC32 hash for the specified rect. It uses
 // XGetImage on the requested rectangle to avoid an intermediate image decode.
 func (b *X11Backend) GrabRegionHash(ctx context.Context, rect image.Rectangle) (uint32, error) {
-	ctx = contextutil.Default(ctx)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return 0, fmt.Errorf("screen/x11: capture canceled: %w", ctxErr)
-	}
-	if rect != (image.Rectangle{}) && rect.Empty() {
-		return 0, fmt.Errorf("screen/x11: invalid empty capture region %v", rect)
-	}
-	if rect.Empty() {
-		return b.GrabFullHash(ctx)
-	}
-	finish, err := b.beginOperation()
+	pixels, _, err := b.grabRootPixels(ctx, rect)
 	if err != nil {
 		return 0, err
 	}
-	defer finish()
-	if rectErr := validateX11Rect(rect); rectErr != nil {
-		return 0, rectErr
-	}
-
-	drawable, free := b.compositeDrawableForRoot()
-	defer free()
-
-	x := int16(rect.Min.X)
-	y := int16(rect.Min.Y)
-	w := uint16(rect.Dx())
-	h := uint16(rect.Dy())
-	planeMask := uint32(0xffffffff)
-
-	reply, err := b.conn.GetImage(xproto.ImageFormatZPixmap,
-		drawable, x, y, w, h, planeMask).Reply()
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return 0, fmt.Errorf("screen/x11: capture canceled: %w", ctxErr)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("screen/x11: XGetImage: %w", err)
-	}
-	if err := validateX11PixelBuffer(reply.Data, int(w), int(h)); err != nil {
-		return 0, err
-	}
-
-	return crc32.ChecksumIEEE(reply.Data), nil
+	return crc32.ChecksumIEEE(pixels), nil
 }
-
-// X11Backend captures screen regions via XGetImage on an X11 or XWayland display.
 
 func (b *X11Backend) compositeDrawableForRoot() (xproto.Drawable, func()) {
 	drawable := xproto.Drawable(b.root)
@@ -304,26 +229,34 @@ func NewX11Backend(displayName string) (*X11Backend, error) {
 // On composited displays it snapshots the root via NameWindowPixmap so that
 // the actual composited framebuffer is captured rather than the bare root pixmap.
 func (b *X11Backend) Grab(ctx context.Context, rect image.Rectangle) (image.Image, error) {
+	pixels, size, err := b.grabRootPixels(ctx, rect)
+	if err != nil {
+		return nil, err
+	}
+	return decodeBGRA(pixels, size.X, size.Y, size.X*4), nil
+}
+
+func (b *X11Backend) grabRootPixels(ctx context.Context, rect image.Rectangle) ([]byte, image.Point, error) {
 	ctx = contextutil.Default(ctx)
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, fmt.Errorf("screen/x11: capture canceled: %w", ctxErr)
+		return nil, image.Point{}, fmt.Errorf("screen/x11: capture canceled: %w", ctxErr)
 	}
 	if rect != (image.Rectangle{}) && rect.Empty() {
-		return nil, fmt.Errorf("screen/x11: invalid empty capture region %v", rect)
+		return nil, image.Point{}, fmt.Errorf("screen/x11: invalid empty capture region %v", rect)
 	}
 	finish, err := b.beginOperation()
 	if err != nil {
-		return nil, err
+		return nil, image.Point{}, err
 	}
 	defer finish()
 	if rect.Empty() {
 		rect, err = b.rootRect(ctx)
 		if err != nil {
-			return nil, err
+			return nil, image.Point{}, err
 		}
 	}
 	if rectErr := validateX11Rect(rect); rectErr != nil {
-		return nil, rectErr
+		return nil, image.Point{}, rectErr
 	}
 	drawable, free := b.compositeDrawableForRoot()
 	defer free()
@@ -337,16 +270,19 @@ func (b *X11Backend) Grab(ctx context.Context, rect image.Rectangle) (image.Imag
 	reply, err := b.conn.GetImage(xproto.ImageFormatZPixmap,
 		drawable, x, y, w, h, planeMask).Reply()
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, fmt.Errorf("screen/x11: capture canceled: %w", ctxErr)
+		return nil, image.Point{}, fmt.Errorf("screen/x11: capture canceled: %w", ctxErr)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("screen/x11: XGetImage: %w", err)
+		return nil, image.Point{}, fmt.Errorf("screen/x11: XGetImage: %w", err)
+	}
+	if reply == nil {
+		return nil, image.Point{}, fmt.Errorf("screen/x11: XGetImage: missing image reply")
 	}
 	if err := validateX11PixelBuffer(reply.Data, int(w), int(h)); err != nil {
-		return nil, err
+		return nil, image.Point{}, err
 	}
 
-	return decodeBGRA(reply.Data, int(w), int(h), int(w)*4), nil
+	return reply.Data, rect.Size(), nil
 }
 
 // GrabVerified proves that the requested root-window rectangle is contained

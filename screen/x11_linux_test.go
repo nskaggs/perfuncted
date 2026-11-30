@@ -899,3 +899,36 @@ func TestX11DesktopCaptureUsesCurrentRootGeometry(t *testing.T) {
 		t.Fatalf("accepted changing root: %+v %v", c, err)
 	}
 }
+
+type noImageReplyCookie struct{}
+
+func (noImageReplyCookie) Reply() (*xproto.GetImageReply, error) { return nil, nil }
+
+func TestX11RootCaptureRejectsMissingImageReply(t *testing.T) {
+	region := image.Rect(1, 1, 2, 2)
+	for _, tc := range []struct {
+		name string
+		run  func(*X11Backend) error
+	}{
+		{"grab", func(b *X11Backend) error { _, err := b.Grab(context.Background(), region); return err }},
+		{"region hash", func(b *X11Backend) error { _, err := b.GrabRegionHash(context.Background(), region); return err }},
+		{"full hash", func(b *X11Backend) error { _, err := b.GrabFullHash(context.Background()); return err }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			conn := &x11.MockConnection{
+				GetGeometryFunc: func(xproto.Drawable) x11.GetGeometryCookie {
+					return x11.NewMockGetGeometryCookie(&xproto.GetGeometryReply{Width: 4, Height: 4})
+				},
+				GetImageFunc: func(byte, xproto.Drawable, int16, int16, uint16, uint16, uint32) x11.GetImageCookie {
+					calls++
+					return noImageReplyCookie{}
+				},
+			}
+			backend := &X11Backend{conn: conn, screen: &xproto.ScreenInfo{WidthInPixels: 4, HeightInPixels: 4}}
+			if err := tc.run(backend); err == nil || !strings.Contains(err.Error(), "missing image reply") || calls != 1 {
+				t.Fatalf("capture error = %v, image requests = %d", err, calls)
+			}
+		})
+	}
+}
