@@ -32,13 +32,11 @@ func TestFlatpakReleaseInstructionsUseOnlyPublishedAssets(t *testing.T) {
 	if !strings.Contains(release, "git for-each-ref --format='%(contents)'") || !strings.Contains(release, "git cat-file -t") {
 		t.Fatal("release workflow must preserve curated annotated tag notes")
 	}
-	// Keep the complete user installation path in the README. Maintainer
-	// acceptance procedures belong in CONTRIBUTING.
+	// Keep the published install and first capability check in the README.
+	// Detailed command options belong in CLI help.
 	for _, required := range []string{
 		"flatpak install --user ./perfuncted.flatpak",
-		"flatpak run io.github.nskaggs.perfuncted session check",
 		"flatpak run io.github.nskaggs.perfuncted info",
-		"flatpak run --filesystem=",
 	} {
 		if !strings.Contains(readme, required) {
 			t.Errorf("README missing Flatpak installation command %q", required)
