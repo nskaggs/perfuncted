@@ -154,6 +154,25 @@ func (i *coverageTitleClickInput) PointerCoordinateSpace(context.Context) (input
 	return i.space, i.spaceErr
 }
 
+func TestInputClickWindowCanonicalIDAlias(t *testing.T) {
+	for _, flag := range []string{"--window-id", "--id"} {
+		t.Run(flag, func(t *testing.T) {
+			target := window.Info{NativeID: "editor-window", Title: "Editor", X: 100, Y: 200, W: 400, H: 300}
+			in := &coverageTitleClickInput{
+				Inputter: &pftest.Inputter{},
+				space:    input.CoordinateSpaceInfo{Kind: input.CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1},
+			}
+			mgr := &pftest.Manager{Lists: [][]window.Info{{target}, {target}}}
+			out, stderr, code := captureRunIO(t, []string{"input", "click-window", flag, target.NativeID, "--x", "20", "--y", "30"}, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, mgr, nil), nil }
+			})
+			if code != 0 || !strings.Contains(strings.Join(in.Calls, ","), "click:120,230") {
+				t.Fatalf("code=%d calls=%v out=%q err=%q", code, in.Calls, out, stderr)
+			}
+		})
+	}
+}
+
 func TestInputClickWindowTitleRequiresOneCurrentTargetAndSafeDispatch(t *testing.T) {
 	coordinateError := errors.New("synthetic coordinate metadata unavailable")
 	clickError := errors.New("synthetic click transport failure")

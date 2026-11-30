@@ -32,12 +32,12 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool) *cobra.Com
 		if strings.TrimSpace(opts.window) != "" && strings.TrimSpace(opts.windowID) != "" {
 			return fmt.Errorf("accessibility: choose exactly one window selector")
 		}
-		parsed, err := parseAccessibilityAttributes(attributes)
+		parsed, err := parseAccessibilityQueryFlags(c, attributes)
 		if err != nil {
 			return err
 		}
 		query.Attributes = parsed
-		if strings.TrimSpace(query.Name) == "" && strings.TrimSpace(query.Role) == "" && strings.TrimSpace(query.Text) == "" && len(query.States) == 0 && len(query.Attributes) == 0 {
+		if strings.TrimSpace(query.Name) == "" && strings.TrimSpace(query.Role) == "" && query.NameExact == "" && query.RoleExact == "" && strings.TrimSpace(query.Text) == "" && len(query.States) == 0 && len(query.Attributes) == 0 {
 			return fmt.Errorf("accessibility: an explicit semantic selector is required")
 		}
 		if fill && (!c.Flags().Changed("value") || !utf8.ValidString(value)) {
@@ -61,7 +61,7 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool) *cobra.Com
 			return err
 		}
 		defer pf.Close()
-		loc, err := opts.locator(ctx, pf, accessibility.Selector{Name: query.Name, Role: query.Role, Text: query.Text, States: query.States, Attributes: query.Attributes})
+		loc, err := opts.locator(ctx, pf, query.Selector())
 		if err != nil {
 			return err
 		}

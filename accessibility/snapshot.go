@@ -1435,13 +1435,7 @@ func (b *dbusBackend) Find(ctx context.Context, root NodeID, query Query, opts S
 // one bounded snapshot for both selection and diagnostic candidates instead
 // of paying two AT-SPI traversals.
 func FilterSnapshot(snapshot Snapshot, query Query) []Node {
-	return FilterSnapshotSelector(snapshot, Selector{
-		Name:       query.Name,
-		Role:       query.Role,
-		Text:       query.Text,
-		States:     query.States,
-		Attributes: query.Attributes,
-	})
+	return FilterSnapshotSelector(snapshot, query.Selector())
 }
 
 // FilterSnapshotSelector is the shared predicate path for semantic discovery,
@@ -1564,7 +1558,7 @@ func knownNodeWarning(warning string) bool {
 }
 
 func selectorUsesName(selector Selector) bool {
-	if strings.TrimSpace(selector.Name) != "" || strings.TrimSpace(selector.Label) != "" {
+	if strings.TrimSpace(selector.Name) != "" || selector.NameExact != "" || strings.TrimSpace(selector.Label) != "" {
 		return true
 	}
 	for _, ancestor := range selector.Ancestors {
@@ -1576,7 +1570,7 @@ func selectorUsesName(selector Selector) bool {
 }
 
 func selectorUsesRole(selector Selector) bool {
-	if strings.TrimSpace(selector.Role) != "" {
+	if strings.TrimSpace(selector.Role) != "" || selector.RoleExact != "" {
 		return true
 	}
 	for _, ancestor := range selector.Ancestors {
@@ -1605,6 +1599,12 @@ func isOptionalWarning(warning string) bool {
 }
 
 func matchesSelectorNode(node Node, selector Selector) bool {
+	if want := selector.NameExact; want != "" && !strings.EqualFold(node.Name, want) {
+		return false
+	}
+	if want := selector.RoleExact; want != "" && !strings.EqualFold(node.Role, want) {
+		return false
+	}
 	if want := strings.ToLower(strings.TrimSpace(selector.Name)); want != "" && !strings.Contains(strings.ToLower(node.Name), want) {
 		return false
 	}

@@ -485,9 +485,10 @@ func windowCmd(
 	cmd.AddCommand(kdeWindowExtraCommands(openPF)...)
 
 	var waitForPollFlag, waitForTimeoutFlag string
+	var findOne, findJSON bool
 	find := &cobra.Command{
 		Use:   "find [match-spec ...]",
-		Short: "Find matching windows and print them",
+		Short: "Find matching windows, or require exactly one with --one",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			match, err := parseWindowMatchArgs(args)
@@ -499,6 +500,21 @@ func windowCmd(
 				return err
 			}
 			defer pf.Close()
+			ctx := cmd.Context()
+			if findOne {
+				target, findErr := pf.Windows().WithContext(ctx).Find(match)
+				if findErr != nil {
+					return findErr
+				}
+				info, infoErr := target.WithContext(ctx).Info()
+				if infoErr != nil {
+					return infoErr
+				}
+				if findJSON {
+					return json.NewEncoder(cmd.OutOrStdout()).Encode(info)
+				}
+				return printWindowPlain(cmd.OutOrStdout(), info)
+			}
 			wins, err := collectWindowMatches(
 				cmd.Context(),
 				pf.Windows(),
@@ -510,9 +526,14 @@ func windowCmd(
 			if len(wins) == 0 {
 				return windowNotFoundError(match)
 			}
+			if findJSON {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(wins)
+			}
 			return printWindowListPlain(cmd.OutOrStdout(), wins)
 		},
 	}
+	find.Flags().BoolVar(&findOne, "one", false, "require exactly one match; in JSON mode emit one window object")
+	addJSONFlag(find, &findJSON)
 
 	waitFor := &cobra.Command{
 		Use:   "wait-for [match-spec ...]",

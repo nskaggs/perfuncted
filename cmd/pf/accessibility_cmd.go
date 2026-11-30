@@ -330,6 +330,8 @@ func addSnapshotFlags(cmd *cobra.Command, opts *accessibilityCLIOptions) {
 func addQueryFlags(cmd *cobra.Command, query *accessibility.Query, attributes *[]string) {
 	cmd.Flags().StringVar(&query.Name, "name", "", "accessible name substring")
 	cmd.Flags().StringVar(&query.Role, "role", "", "accessible role substring")
+	cmd.Flags().StringVar(&query.NameExact, "name-exact", "", "exact accessible name (case-insensitive)")
+	cmd.Flags().StringVar(&query.RoleExact, "role-exact", "", "exact accessible role (case-insensitive)")
 	cmd.Flags().StringVar(&query.Text, "text", "", "accessible text substring")
 	cmd.Flags().StringArrayVar(&query.States, "state", nil, "required accessible state (repeatable)")
 	cmd.Flags().StringArrayVar(attributes, "attribute", nil, "required attribute key=value (repeatable)")
@@ -435,7 +437,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 			if err := findOpts.requireScope(); err != nil {
 				return err
 			}
-			attributes, err := parseAccessibilityAttributes(findAttributes)
+			attributes, err := parseAccessibilityQueryFlags(c, findAttributes)
 			if err != nil {
 				return err
 			}
@@ -491,7 +493,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 			if waitOpts.visibleOnly && (state == perfuncted.AccessibilityWaitAbsent || state == perfuncted.AccessibilityWaitHidden) {
 				return fmt.Errorf("accessibility: --visible-only cannot prove absence or a hidden state")
 			}
-			attributes, err := parseAccessibilityAttributes(waitAttributes)
+			attributes, err := parseAccessibilityQueryFlags(c, waitAttributes)
 			if err != nil {
 				return err
 			}
@@ -502,10 +504,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 			}
 			defer pf.Close()
 
-			locator, err := waitOpts.locator(c.Context(), pf, accessibility.Selector{
-				Name: waitQuery.Name, Role: waitQuery.Role, Text: waitQuery.Text,
-				States: waitQuery.States, Attributes: waitQuery.Attributes,
-			})
+			locator, err := waitOpts.locator(c.Context(), pf, waitQuery.Selector())
 			if err != nil {
 				return err
 			}
@@ -656,7 +655,7 @@ Examples:
 			if c.Flags().Changed("expect-text") && c.Flags().Changed("expect-state") {
 				return fmt.Errorf("accessibility: choose only one of --expect-text or --expect-state")
 			}
-			attributes, err := parseAccessibilityAttributes(actionAttributes)
+			attributes, err := parseAccessibilityQueryFlags(c, actionAttributes)
 			if err != nil {
 				return err
 			}
@@ -743,7 +742,7 @@ Examples:
 		if err := focusOpts.requireScope(); err != nil {
 			return err
 		}
-		attributes, err := parseAccessibilityAttributes(focusAttributes)
+		attributes, err := parseAccessibilityQueryFlags(c, focusAttributes)
 		if err != nil {
 			return err
 		}
@@ -779,7 +778,7 @@ Examples:
 		if err := textOpts.requireScope(); err != nil {
 			return err
 		}
-		attributes, err := parseAccessibilityAttributes(textAttributes)
+		attributes, err := parseAccessibilityQueryFlags(c, textAttributes)
 		if err != nil {
 			return err
 		}
@@ -1061,6 +1060,21 @@ func parseAccessibilityCoordType(value string) (accessibility.CoordType, error) 
 	default:
 		return 0, fmt.Errorf("unknown coordinate space %q (want screen, window, or parent)", value)
 	}
+}
+
+func parseAccessibilityQueryFlags(cmd *cobra.Command, attributes []string) (map[string]string, error) {
+	for _, flag := range []string{"name-exact", "role-exact"} {
+		if cmd.Flags().Changed(flag) {
+			value, err := cmd.Flags().GetString(flag)
+			if err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(value) == "" {
+				return nil, fmt.Errorf("accessibility: --%s must be nonempty", flag)
+			}
+		}
+	}
+	return parseAccessibilityAttributes(attributes)
 }
 
 func parseAccessibilityAttributes(values []string) (map[string]string, error) {

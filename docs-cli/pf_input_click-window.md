@@ -11,8 +11,9 @@ pf input click-window [flags]
 ```
       --button int          mouse button (default 1)
   -h, --help[=true|false]   help for click-window
-      --id string           stable ID from window list
+      --id string           alias for --window-id
       --title string        unique window title substring
+      --window-id string    stable ID from window discovery
       --x int               logical window-relative X (default -1)
       --y int               logical window-relative Y (default -1)
 ```

@@ -481,7 +481,7 @@ func inputCmd(
 		},
 	}
 
-	var clickWindowID string
+	var clickWindowID, clickWindowLegacyID string
 	var clickWindowTitle string
 	var clickWindowX, clickWindowY, clickWindowButton int
 	clickWindow := &cobra.Command{
@@ -489,8 +489,18 @@ func inputCmd(
 		Short: "Click a window-relative logical point using an explicitly declared backend coordinate space",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if (clickWindowID == "") == (clickWindowTitle == "") {
-				return fmt.Errorf("specify exactly one of --id or --title")
+			id := clickWindowID
+			if cmd.Flags().Changed("id") {
+				if cmd.Flags().Changed("window-id") {
+					return fmt.Errorf("choose only one of --window-id and --id")
+				}
+				id = clickWindowLegacyID
+			}
+			if cmd.Flags().Changed("window-id") && strings.TrimSpace(id) == "" {
+				return fmt.Errorf("--window-id must be nonempty")
+			}
+			if (id == "") == (clickWindowTitle == "") {
+				return fmt.Errorf("specify exactly one of --window-id (or --id) and --title")
 			}
 			if openInputWindow == nil {
 				return fmt.Errorf("click-window requires windows capability")
@@ -501,8 +511,8 @@ func inputCmd(
 			}
 			defer pf.Close()
 			var target *perfuncted.Window
-			if clickWindowID != "" {
-				target, err = findWindowByStableID(cmd.Context(), pf.Windows(), clickWindowID)
+			if id != "" {
+				target, err = findWindowByStableID(cmd.Context(), pf.Windows(), id)
 			} else {
 				target, err = findWindowByTitle(cmd.Context(), pf.Windows(), clickWindowTitle)
 			}
@@ -530,7 +540,8 @@ func inputCmd(
 			return writeCLIOutput(cmd.OutOrStdout(), "click event sent to window %s at %d,%d (backend %d,%d)\n", target.ID().String(), clickWindowX, clickWindowY, px, py)
 		},
 	}
-	clickWindow.Flags().StringVar(&clickWindowID, "id", "", "stable ID from window list")
+	clickWindow.Flags().StringVar(&clickWindowID, "window-id", "", "stable ID from window discovery")
+	clickWindow.Flags().StringVar(&clickWindowLegacyID, "id", "", "alias for --window-id")
 	clickWindow.Flags().StringVar(&clickWindowTitle, "title", "", "unique window title substring")
 	clickWindow.Flags().IntVar(&clickWindowX, "x", -1, "logical window-relative X")
 	clickWindow.Flags().IntVar(&clickWindowY, "y", -1, "logical window-relative Y")

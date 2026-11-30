@@ -206,11 +206,13 @@ opening the session. A resolved window supplies the locator's scope and
 safe default snapshot configuration:
 
 ~~~go
-save := w.Locator(accessibility.Selector{Role: "button", Name: "Save"})
-receipt, err := save.Click()
+save := w.Locator(accessibility.Selector{RoleExact: "button", NameExact: "Save"})
+receipt, evidence, err := save.WithContext(ctx).ClickAndWait(w.TextContains("Saved"))
 ~~~
 
-Import the `accessibility` domain package for selectors. `Click`, `Fill`
+Import the `accessibility` domain package for selectors. `NameExact` and
+`RoleExact` match case-insensitively. `Name` and `Role` still match substrings.
+`Click`, `Fill`
 and `Invoke` return dispatch receipts, not proof of application effect.
 For independent proof use `ClickAndWait`, `FillAndWait` or
 `InvokeActionAndWait` with a caller-supplied condition. The bound locator

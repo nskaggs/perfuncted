@@ -172,7 +172,7 @@ func (b *operationState) Find(ctx context.Context, root accessibility.NodeID, qu
 	if err != nil {
 		return nil, b.operationError("find", err)
 	}
-	selector := selectorFromQuery(query)
+	selector := query.Selector()
 	if err := accessibility.ValidateSemanticSnapshot(snapshot, selector); err != nil {
 		return nil, b.operationError("find", err)
 	}
@@ -183,17 +183,7 @@ func (b *operationState) Find(ctx context.Context, root accessibility.NodeID, qu
 // context comes from the same snapshot so a miss costs one AT-SPI traversal,
 // not a find plus a second diagnostic snapshot.
 func (b *operationState) FindOne(ctx context.Context, root accessibility.NodeID, query accessibility.Query, opts accessibility.SnapshotOptions) (accessibility.Node, error) {
-	return b.FindOneSelector(ctx, root, selectorFromQuery(query), opts)
-}
-
-func selectorFromQuery(query accessibility.Query) accessibility.Selector {
-	return accessibility.Selector{
-		Name:       query.Name,
-		Role:       query.Role,
-		Text:       query.Text,
-		States:     query.States,
-		Attributes: query.Attributes,
-	}
+	return b.FindOneSelector(ctx, root, query.Selector(), opts)
 }
 
 // FindOneSelector resolves one target through the shared semantic predicate
@@ -221,7 +211,7 @@ func (b *operationState) FindOneSelector(ctx context.Context, root accessibility
 	if err != nil {
 		return accessibility.Node{}, b.operationError("find", err)
 	}
-	query := accessibility.Query{Name: selector.Name, Role: selector.Role, Text: selector.Text, States: selector.States, Attributes: selector.Attributes}
+	query := accessibility.Query{Name: selector.Name, Role: selector.Role, NameExact: selector.NameExact, RoleExact: selector.RoleExact, Text: selector.Text, States: selector.States, Attributes: selector.Attributes}
 	if err := accessibility.ValidateSemanticSnapshot(snapshot, selector); err != nil {
 		return accessibility.Node{}, b.operationError("find", &accessibility.MatchError{Operation: "find", Err: err, Candidates: accessibility.CandidatesForQuery(snapshot, query, 32)})
 	}

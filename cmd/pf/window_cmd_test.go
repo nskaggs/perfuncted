@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"io"
@@ -370,6 +372,29 @@ func TestWindowFindAndWaitCLISyntheticStateAndTimeouts(t *testing.T) {
 				t.Fatalf("CLI %v fabricated successful state: code=%d output=%q err=%q", tc.args, code, out, errOut)
 			}
 		})
+	}
+}
+
+func TestWindowFindOneJSON(t *testing.T) {
+	for _, count := range []int{0, 1, 2} {
+		matches := make([]window.Info, 0, count)
+		for i := range count {
+			matches = append(matches, window.Info{NativeID: fmt.Sprintf("editor-%d", i), Title: "Editor"})
+		}
+		mgr := &pftest.Manager{Lists: [][]window.Info{matches}}
+		out, stderr, code := captureRunIO(t, []string{"window", "find", "title=Editor", "--one", "--json"}, func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, mgr, nil), nil }
+		})
+		if count != 1 {
+			if code == 0 || out != "" {
+				t.Fatalf("%d matches: code=%d out=%q err=%q", count, code, out, stderr)
+			}
+			continue
+		}
+		var info window.Info
+		if code != 0 || json.Unmarshal([]byte(out), &info) != nil || info.NativeID != "editor-0" {
+			t.Fatalf("code=%d out=%q err=%q", code, out, stderr)
+		}
 	}
 }
 

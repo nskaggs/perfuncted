@@ -1764,6 +1764,7 @@ func TestAccessibilityCanonicalSemanticActions(t *testing.T) {
 		value         string
 	}{
 		{[]string{"a11y", "click", "--app", "Test", "--name", "Save", "--json"}, 1, 0, ""},
+		{[]string{"a11y", "click", "--app", "Test", "--name-exact", "Save", "--role-exact", "button", "--json"}, 1, 0, ""},
 		{[]string{"a11y", "fill", "--app", "Test", "--name", "Name", "--value", "example", "--json"}, 0, 1, "example"},
 		{[]string{"a11y", "fill", "--app", "Test", "--name", "Name", "--value=", "--json"}, 0, 1, ""},
 	} {
@@ -1782,12 +1783,27 @@ func TestAccessibilityCanonicalSemanticActions(t *testing.T) {
 	}
 }
 
+func TestAccessibilityExactTargetDoesNotDispatchToSubstring(t *testing.T) {
+	fake := &cliSemanticActionFake{}
+	args := []string{"a11y", "click", "--app", "Test", "--name-exact", "Sav", "--role-exact", "button", "--json"}
+	out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+		return func(context.Context) (*perfuncted.Session, error) {
+			return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, fake), nil
+		}
+	})
+	var result accessibilityActionCLIResult
+	if code == 0 || json.Unmarshal([]byte(out), &result) != nil || result.Status != "preflight-failed" || fake.clicks != 0 {
+		t.Fatalf("code=%d out=%q err=%q clicks=%d", code, out, stderr, fake.clicks)
+	}
+}
+
 func TestAccessibilityCanonicalSemanticPreflight(t *testing.T) {
 	for _, args := range [][]string{
 		{"a11y", "click", "--app", "Test"},
 		{"a11y", "fill", "--app", "Test", "--name", "Name"},
 		{"a11y", "click", "--window", "Editor", "--window-id", "editor", "--name", "Save"},
 		{"a11y", "click", "--app", "Test", "--name", "Save", "--expect-text="},
+		{"a11y", "click", "--app", "Test", "--name-exact=", "--role", "button"},
 		{"a11y", "click", "--app", "Test", "--role", "button", "--attribute", "automation-id"},
 		{"a11y", "fill", "--app", "Test", "--name", "Name", "--value", "example", "--attribute", "id=first", "--attribute", "id=second"},
 		{"a11y", "action", "--app", "Test", "--role", "button", "--attribute", "=broken"},

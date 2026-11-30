@@ -23,9 +23,11 @@ pf a11y wait [flags]
       --max-text-bytes int             maximum UTF-8 text bytes per node
       --max-total-bytes int            hard maximum serialized snapshot bytes
       --name string                    accessible name substring
+      --name-exact string              exact accessible name (case-insensitive)
       --pid int32                      exact application process ID
       --poll duration                  fallback polling interval (defaults to the session interval)
       --role string                    accessible role substring
+      --role-exact string              exact accessible role (case-insensitive)
       --state stringArray              required accessible state (repeatable)
       --text string                    accessible text substring
       --timeout duration               maximum wait duration (required except window-scoped text presence: 5s)

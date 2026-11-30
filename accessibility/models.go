@@ -198,8 +198,11 @@ func (o SnapshotOptions) normalized() SnapshotOptions {
 }
 
 // Query filters a bounded snapshot. Matching is case-insensitive substring
-// matching; an empty field is ignored.
+// matching unless NameExact or RoleExact is supplied. Exact constraints use
+// case-insensitive equality and combine with any substring constraints.
 type Query struct {
+	NameExact  string            `json:"nameExact,omitempty"`
+	RoleExact  string            `json:"roleExact,omitempty"`
 	Name       string            `json:"name,omitempty"`
 	Role       string            `json:"role,omitempty"`
 	Text       string            `json:"text,omitempty"`
@@ -209,8 +212,11 @@ type Query struct {
 
 // Selector matches accessible objects by semantic properties in one bounded
 // snapshot. Name, role, label, and ancestor fields use case-insensitive
-// substring matching; every requested state must be present.
+// substring matching; every requested state must be present. NameExact and
+// RoleExact add case-insensitive equality constraints.
 type Selector struct {
+	NameExact  string             `json:"nameExact,omitempty"`
+	RoleExact  string             `json:"roleExact,omitempty"`
 	Role       string             `json:"role,omitempty"`
 	Name       string             `json:"name,omitempty"`
 	Label      string             `json:"label,omitempty"`

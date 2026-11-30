@@ -30,7 +30,7 @@ Window management
 * [pf window close](pf_window_close.md)	 - Close a selected window
 * [pf window close-id](pf_window_close-id.md)	 - Close a specific window even when titles are duplicated
 * [pf window cursor](pf_window_cursor.md)	 - Query actual compositor cursor coordinates
-* [pf window find](pf_window_find.md)	 - Find matching windows and print them
+* [pf window find](pf_window_find.md)	 - Find matching windows, or require exactly one with --one
 * [pf window find-by-title](pf_window_find-by-title.md)	 - Find a window by title and print info
 * [pf window float](pf_window_float.md)	 - Remove a window from native KWin tiling, restoring floating behavior
 * [pf window fullscreen](pf_window_fullscreen.md)	 - Fullscreen a window by title or stable ID

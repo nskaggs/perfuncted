@@ -160,7 +160,9 @@ func CandidatesForQuery(snapshot Snapshot, query Query, limit int) []Candidate {
 	}
 	// Normalize the query once rather than once for every candidate node.
 	query.Name = strings.ToLower(query.Name)
+	query.NameExact = strings.ToLower(query.NameExact)
 	query.Role = strings.ToLower(query.Role)
+	query.RoleExact = strings.ToLower(query.RoleExact)
 	query.Text = strings.ToLower(query.Text)
 	result := make([]Candidate, 0, min(limit, len(snapshot.Nodes)))
 	for _, node := range snapshot.Nodes {
@@ -205,11 +207,13 @@ func CandidatesForQuery(snapshot Snapshot, query Query, limit int) []Candidate {
 func candidateNearQuery(node Node, query Query) bool {
 	// With state/attribute-only queries there is no text discriminator:
 	// report bounded nearby candidates instead of suppressing all diagnostics.
-	if query.Name == "" && query.Role == "" && query.Text == "" {
+	if query.Name == "" && query.Role == "" && query.NameExact == "" && query.RoleExact == "" && query.Text == "" {
 		return true
 	}
 	return (query.Name != "" && strings.Contains(strings.ToLower(node.Name), query.Name)) ||
 		(query.Role != "" && strings.Contains(strings.ToLower(node.Role), query.Role)) ||
+		(query.NameExact != "" && strings.Contains(strings.ToLower(node.Name), query.NameExact)) ||
+		(query.RoleExact != "" && strings.Contains(strings.ToLower(node.Role), query.RoleExact)) ||
 		(query.Text != "" && strings.Contains(strings.ToLower(node.Text), query.Text))
 }
 

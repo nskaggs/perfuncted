@@ -96,11 +96,23 @@ backend support and permissions.
 
 ### Targeted input and accessibility on `main`
 
-Build from `main` to try the newer commands. Target the disposable editor with
-`pf input type "Hello" --window-id ID`. For apps that expose accessible controls,
-use `pf a11y click --window "Editor" --name "Save"`. Add
-`--expect-text "Saved"` to wait for that text in the same window after
-dispatch. Check the result in the app before relying on it.
+Build from `main` to try the newer commands. Resolve one window and reuse its ID
+for input or accessibility:
+
+```sh
+id=$(pf window find 'title=Editor' --one --json | jq -er .NativeID) || exit 1
+pf a11y click --window-id "$id" --role-exact button --name-exact Save --expect-text Saved
+```
+
+Use `pf input type "Hello" --window-id "$id"` for literal text. Accessible
+`--name` and `--role` still accept substrings. Remove `--expect-text` when you
+want a dispatch receipt only. The text check observes presence in the original
+window and can succeed if the text was already there.
+
+For pointer input, `pf input click-window --window-id "$id" --x 20 --y 30`
+takes logical coordinates relative to the window. Screenshot coordinates are
+image pixels. Use them only after verifying the capture scale, geometry and
+current window. A window screenshot can include an overlapping window.
 
 ### Common Linux desktop automation tasks
 

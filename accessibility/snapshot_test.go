@@ -2568,3 +2568,29 @@ func TestSnapshotSemanticWarningSelectorDependencyMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestExactSemanticTarget(t *testing.T) {
+	snapshot := Snapshot{Nodes: []Node{
+		{ID: NodeID{ObjectPath: "/save"}, Name: "Save", Role: "button"},
+		{ID: NodeID{ObjectPath: "/save_as"}, Name: "Save As", Role: "button"},
+		{ID: NodeID{ObjectPath: "/toggle"}, Name: "Save", Role: "toggle button"},
+	}}
+	for _, tc := range []struct {
+		query Query
+		count int
+	}{
+		{Query{Name: "save", Role: "button"}, 3},
+		{Query{NameExact: "SAVE", RoleExact: "BUTTON"}, 1},
+		{Query{NameExact: "sav", RoleExact: "button"}, 0},
+		{Query{NameExact: "save", Name: "other"}, 0},
+	} {
+		got := FilterSnapshot(snapshot, tc.query)
+		if len(got) != tc.count || (tc.count == 1 && got[0].ID.ObjectPath != "/save") {
+			t.Fatalf("query=%+v matched %+v", tc.query, got)
+		}
+	}
+	snapshot.Nodes[0].Warnings = []string{accessibleIface + ".Name: property unavailable"}
+	if err := ValidateSemanticSnapshot(snapshot, Selector{NameExact: "Save"}); err == nil {
+		t.Fatal("exact name ignored unreadable provider state")
+	}
+}
