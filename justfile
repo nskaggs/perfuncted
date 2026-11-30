@@ -68,34 +68,31 @@ install-dev-tools:
     CGO_ENABLED=0 go install golang.org/x/vuln/cmd/govulncheck@{{vulncheck_version}}
     CGO_ENABLED=0 go install golang.org/x/tools/cmd/deadcode@{{deadcode_version}}
 
-# Generate CLI code and documentation
+# Generate CLI code
 generate:
     CGO_ENABLED=0 go run ./scripts/gen_cli
-    rm -rf docs-cli/
-    CGO_ENABLED=0 go run ./cmd/pf/ docs --dir ./docs-cli
 
-# Generate CLI documentation
-docs: generate
+# Generate an optional local CLI reference
+docs dir="./docs-cli":
+    CGO_ENABLED=0 go run ./cmd/pf/ docs --dir "{{dir}}"
 
 # Verify generated files are current
 check-generate:
 	@set -e; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' 0 2 3 15; \
 	CGO_ENABLED=0 go run ./scripts/gen_cli --output "$tmp/autogen_gen.go"; \
-	CGO_ENABLED=0 go run ./cmd/pf/ docs --dir "$tmp/docs-cli" >/dev/null; \
-	diff -u cmd/pf/autogen_gen.go "$tmp/autogen_gen.go"; \
-	diff -ru docs-cli "$tmp/docs-cli"
+	diff -u cmd/pf/autogen_gen.go "$tmp/autogen_gen.go"
 
-# Verify public Go documentation and docs-cli descriptions.
+# Verify public Go documentation and command descriptions.
 # Fails if any file still says "Auto-generated wrapper" — add a real
 # short/long description to scripts/cli-mapping.yaml instead.
 check-docs:
-    @echo "Checking docs-cli for placeholder text..."
-    @if grep -rl "Auto-generated wrapper" docs-cli/ cmd/; then \
+    @echo "Checking command sources for placeholder text..."
+    @if grep -rn "Auto-generated wrapper" cmd/ scripts/cli-mapping.yaml; then \
         echo "ERROR: found 'Auto-generated wrapper' placeholder text."; \
         echo "  Add a 'short' description in scripts/cli-mapping.yaml for the affected method."; \
         exit 1; \
     fi
-    @echo "docs-cli: OK (no placeholders found)"
+    @echo "Command descriptions: OK (no placeholders found)"
     golangci-lint run --config .golangci-docs.yml --timeout=5m ./ ./clipboard ./find ./input ./output ./pftest ./poll ./screen ./transport ./window
 
 # Verify CLI commands and API methods are in sync (coverage both directions).
@@ -133,7 +130,7 @@ test-module-consumer:
 precommit: quality-fast
 
 # Run every local CI gate with headless display coverage.
-ci: test-race benchmark desktop-benchmark quality test-integration-headless-x11 test-input-observation-x11 test-integration-headless-wayland test-session test-integration-backends test-accessibility-certification test-release
+ci: test-race benchmark performance-benchmark desktop-benchmark quality test-integration-headless-x11 test-input-observation-x11 test-integration-headless-wayland test-session test-integration-backends test-accessibility-certification test-release
 
 
 # ── build & install ────────────────────────────────────────────────────────────
@@ -162,6 +159,10 @@ test-race:
 # Run the benchmark lane used by the remote performance job.
 benchmark:
     CGO_ENABLED=0 go test ./find ./accessibility ./input -run '^$' -bench 'Pixel(Hash|Found)|LocateExact|MatchTemplate|CachedChildren|RemoteKeyCode' -benchmem -count=5
+
+# Measure fixed synthetic workloads without desktop setup or input pacing.
+performance-benchmark:
+    CGO_ENABLED=0 go test -p 1 ./find ./screen ./accessibility ./input ./window -run '^$' -bench '^BenchmarkPerformance' -benchmem -benchtime=100ms -count=5 -cpu=1
 
 # Run bounded real desktop benchmarks. The suite starts its own headless
 # Wayland session and records the backend/display/runtime labels in -v output.

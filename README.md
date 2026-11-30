@@ -1,210 +1,395 @@
-# perfuncted
+# Perfuncted
 
 [![CI](https://github.com/nskaggs/perfuncted/actions/workflows/ci.yml/badge.svg)](https://github.com/nskaggs/perfuncted/actions/workflows/ci.yml)
 
-**Your Linux desktop, now scriptable.**
+Perfuncted automates Linux desktop applications from the command line or Go.
+Find windows, send keyboard and pointer input, capture screenshots, and work
+with accessible controls.
 
-Perfuncted provides `pf`, a command-line tool for automating Linux desktop
-applications. Capture screenshots, control windows, send keyboard and mouse
-input, inspect application controls, and build repeatable workflows with scripts.
+[Install](#install) · [Try it](#try-it) · [Common tasks](#common-tasks) · [Use Go](#use-go) · [Contributing](#contributing)
 
-Works with X11 and supported Wayland desktops, including GNOME and KDE Plasma.
+## Install
 
-## Install pf
-
-Install the native Linux CLI (x86-64 or ARM64) with one command:
+Install the native Linux CLI for x86-64 or ARM64:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nskaggs/perfuncted/main/scripts/install.sh | sh
+pf info
 ```
 
-The installer downloads the latest stable binary from GitHub Releases, checks
-its SHA-256 checksum, and installs `pf` to `~/.local/bin` without sudo or a Go
-toolchain. Rerun the same command to upgrade. If `~/.local/bin` is not on your
-`PATH`, add it or run `~/.local/bin/pf` directly.
+The installer checks the download's SHA-256 checksum and installs `pf` to
+`~/.local/bin`. It needs neither sudo nor Go. Add that directory to your
+`PATH` if needed. Rerun the installer to update.
 
-Pin a version or choose another installation directory:
+You can also inspect the [installer](scripts/install.sh) or download a binary
+from [Releases](https://github.com/nskaggs/perfuncted/releases).
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/nskaggs/perfuncted/main/scripts/install.sh | PF_VERSION=v1.3.1 sh
-curl -fsSL https://raw.githubusercontent.com/nskaggs/perfuncted/main/scripts/install.sh | PF_INSTALL_DIR="$HOME/bin" sh
-```
+Perfuncted works with X11 and supported Wayland desktops, including GNOME,
+KDE Plasma, and Sway. `pf info` reports the available capabilities and selected
+backends. Support depends on the operation and desktop permissions.
 
-The [installer source](scripts/install.sh) is available to inspect before
-running. Alternatively, download the `linux_amd64` or `linux_arm64` tarball
-directly from [GitHub Releases](https://github.com/nskaggs/perfuncted/releases).
+<details>
+<summary>Desktop permissions</summary>
 
-Verify the installation with `pf version` and `pf info`.
+On GNOME, the native CLI installs its bundled Shell bridge when a capability
+needs it. Log out and back in if GNOME needs to load the extension.
 
-### One-time KDE Wayland setup
-
-For complete desktop capture, including native file pickers, authorize Perfuncted
-for KWin screenshots once. The installer offers this on an interactive KDE
-Wayland session. For an unattended installation, explicitly opt in:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/nskaggs/perfuncted/main/scripts/install.sh | PF_KWIN_CAPTURE=yes sh
-```
-
-Already installed using Go or a release archive? Register the existing binary:
+On KDE Wayland, authorize native KWin screenshots to include desktop dialogs.
+The installer offers this in an interactive session. To register an existing
+installation:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nskaggs/perfuncted/main/scripts/install.sh | sh -s -- --authorize-kwin "$(command -v pf)"
 PF_SCREEN_BACKEND=kwin-shot2 pf info
 ```
 
-KWin decides authorization through its normal application registry. Stable non-symlink executable paths are required for KWin registration. Same-path
-upgrades retain the registration; no sudo, logout or security-policy change is
-needed on the tested Plasma 6.6 installation. See [desktop permissions](docs/desktop.md#native-kwin-screen-capture) for revocation and Go applications.
-
-### Other installation methods
-
-**Go developers:** To build the stable CLI, unpack the
-[v1.4.0 source archive](https://github.com/nskaggs/perfuncted/archive/refs/tags/v1.4.0.tar.gz)
-and run `go install ./cmd/pf` from its root. For an unreleased v2 CLI, pin a
-published commit:
+Use a stable executable path, not a symlink. KWin grants capture permission to
+that executable; Go applications need their own application registration.
+Remove the registration with:
 
 ```sh
-go install github.com/nskaggs/perfuncted/v2/cmd/pf@b017d1970e86
+curl -fsSL https://raw.githubusercontent.com/nskaggs/perfuncted/main/scripts/install.sh | sh -s -- --remove-kwin
 ```
 
-**Flatpak:** Download `perfuncted.flatpak` from [GitHub Releases](https://github.com/nskaggs/perfuncted/releases), then run:
+Wayland portals may ask permission for screenshots or input. To request an
+interactive RemoteDesktop input session:
+
+```sh
+pf --input-backend remote-desktop info
+```
+
+Add `--remember-input-permission` only when you want to request persistent
+permission. An XTest input backend can control X11 and XWayland windows;
+it cannot control native Wayland windows.
+
+</details>
+
+<details>
+<summary>Install with Go</summary>
+
+```sh
+go install github.com/nskaggs/perfuncted/v2/cmd/pf@latest
+```
+
+Go installs the executable in `GOBIN`, or `GOPATH/bin` when `GOBIN` is unset.
+
+</details>
+
+<details>
+<summary>Install with Flatpak</summary>
+
+Download `perfuncted.flatpak` from
+[Releases](https://github.com/nskaggs/perfuncted/releases), then run:
 
 ```sh
 flatpak install --user ./perfuncted.flatpak
 flatpak run io.github.nskaggs.perfuncted info
+flatpak run io.github.nskaggs.perfuncted session check
+flatpak run io.github.nskaggs.perfuncted screen grab --out - > screenshot.png
 ```
 
-See [Flatpak setup and permissions](docs/flatpak.md) for more information.
+Use `flatpak run io.github.nskaggs.perfuncted` wherever an example uses `pf`.
+Flatpak does not install a separate host `pf` command. Redirecting PNG output
+writes the screenshot through your shell, without granting folder access.
 
-## Quickstart
-
-Use these commands with the stable `v1.4.0` release or a current build. Open a
-disposable editor, run `pf window list`, and copy the editor's window ID.
+Pipe a script into the sandbox, or grant access to one directory for that run:
 
 ```sh
-pf info
+cat task.pf | flatpak run io.github.nskaggs.perfuncted run -
+flatpak run --filesystem="$PWD":ro io.github.nskaggs.perfuncted run "$PWD/task.pf"
+flatpak run --filesystem="$PWD" io.github.nskaggs.perfuncted screen grab --out "$PWD/screenshot.png"
+```
+
+The `:ro` grant permits reads. The writable grant permits screenshots in that
+directory. For a persistent grant, use `flatpak override --user`; inspect
+grants with `--show` and remove all user overrides for this application with
+`--reset io.github.nskaggs.perfuncted`.
+
+To install an updated downloaded bundle:
+
+```sh
+flatpak install --user --reinstall ./perfuncted.flatpak
+```
+
+Application data and user overrides are preserved. Flatpak targets the existing
+desktop. Use the native CLI for managed headless or nested desktops. GNOME's
+bridge must be installed on the host through the native CLI; Flatpak cannot
+install the host extension. Where the desktop supports it, request input
+permission with `--input-backend remote-desktop`.
+
+</details>
+
+## Try it
+
+Open a disposable editor window. List the windows and copy its ID:
+
+```sh
 pf window list
-pf window activate-id ID --verify
-pf window active-info
-pf screen grab --out screenshot.png
 ```
 
-Replace `ID` with the editor's ID. If activation or the active-window check
-fails, use `pf info` and the [desktop support guide](docs/desktop.md) to check
-backend support and permissions.
-
-### Targeted input and accessibility on `main`
-
-Build from `main` to try the newer commands. Resolve one window and reuse its ID
-for input or accessibility:
+Replace the value below with that ID, then enter some text and capture the window:
 
 ```sh
-id=$(pf window find 'title=Editor' --one --json | jq -er .NativeID) || exit 1
-pf a11y click --window-id "$id" --role-exact button --name-exact Save --expect-text Saved
+id='PASTE_WINDOW_ID'
+pf window activate-id "$id"
+pf input type "Hello from Perfuncted" --window-id "$id"
+pf screen grab --window-id "$id" --out screenshot.png
 ```
 
-Use `pf input type "Hello" --window-id "$id"` for literal text. Accessible
-`--name` and `--role` still accept substrings. Remove `--expect-text` when you
-want a dispatch receipt only. The text check observes presence in the original
-window and can succeed if the text was already there.
+The text should appear in the editor and the screenshot should appear in your
+current directory. If a command fails, stop and check its error before sending
+more input. Use `pf --help` or a command's `--help` for its full options.
 
-For a window screenshot on native X11 with XTEST input, save capture metadata
-and use the PNG's pixel coordinates:
+## Common tasks
+
+### Choose a window
+
+Reuse the ID from `pf window list` while the window remains open:
 
 ```sh
-pf screen grab --window-id "$id" --out before.png --metadata before.json
-pf input click-window --capture before.json --x 20 --y 30
+pf window get-geometry --id "$id" --output json
+pf window move --id "$id" --x 100 --y 100
+pf window resize --id "$id" --w 1000 --h 700
 ```
 
-The capture must be from the same desktop, and the target must still be active,
-at the recorded geometry, and reachable at that point. The check cannot lock
-the desktop. Keep the PNG and its metadata together. Without `--capture`,
-`click-window --window-id "$id"` takes window-relative logical coordinates.
+IDs belong to the current desktop session. Discover them again after a window
+closes or the session changes. A window ID does not lock keyboard focus.
 
-### Common Linux desktop automation tasks
+For input, capture, and accessibility, `--window` selects an exact title,
+`--window-contains` selects a unique title substring, and `--window-id`
+selects an ID. Window management also accepts positional title substrings.
+A title must identify one window; use an ID when titles change or repeat.
 
-- [Move `xdotool` and `wmctrl` window scripts to KDE Plasma Wayland](docs/desktop.md#move-xdotool-and-wmctrl-scripts-to-kde-plasma-wayland).
-- [Capture screenshots on KDE Plasma Wayland](#one-time-kde-wayland-setup), including native file pickers after KWin authorization.
-- [Find an image on screen](docs-cli/pf_find_image.md) when porting a visual automation script. Check [desktop support](docs/desktop.md) for capture and input on your compositor.
-- [Inspect accessible controls](docs/accessibility.md) when automating a desktop app or testing a GUI workflow.
+Activation verifies focus by default. `--verify=false` requests dispatch
+without waiting for focus. Most mutations report dispatch, not the final app
+state. When completion is uncertain, inspect the result before repeating an
+action.
 
-## Capabilities
-
-| Capability | Example commands |
-| --- | --- |
-| Windows and virtual desktops | `pf window list`, `pf window activate-id`, `pf desktop list` |
-| Keyboard and pointer | `pf input type`, `pf input click-window`, `pf input move` |
-| Screen capture and visual search | `pf screen grab`, `pf find image`, `pf find text` |
-| Accessibility | `pf a11y apps`, `pf a11y wait`, `pf a11y action` |
-| Repeatable workflows | `pf run task.pf`, `pf workflow status` |
-| Managed sessions | `pf session start`, `pf session check` |
-
-Availability varies with compositor and permissions. Prefer stable window IDs,
-explicit coordinate spaces, scoped semantic selectors and independently
-observed postconditions.
-
-## Desktop support
-
-Perfuncted supports X11 and supported Wayland environments, including GNOME,
-KDE Plasma and Sway. Run `pf info` to inspect available capabilities.
-Wayland portals may require explicit consent; the GNOME native bridge may
-require a logout and login.
-
-For complete KDE capture, follow the [one-time KDE Wayland setup](#one-time-kde-wayland-setup).
-Perfuncted automatically prefers authorized native KWin capture; otherwise
-it may fall back to the Screenshot portal, which can omit its own dialogs.
-See [desktop support](docs/desktop.md) and [Flatpak permissions](docs/flatpak.md).
-
-## Go library
-
-Stable v1.4.0 uses a patched X11 dependency included in its
-[source archive](https://github.com/nskaggs/perfuncted/archive/refs/tags/v1.4.0.tar.gz).
-Unpack the archive. From your Go project's root, add the replacement before
-building. Replace the example path with the unpacked directory:
+### Enter text and send shortcuts
 
 ```sh
-go mod edit -replace=github.com/jezek/xgb=/path/to/perfuncted-1.4.0/third_party/xgb
-go get github.com/nskaggs/perfuncted@v1.4.0
+pf input type 'Invoice {A} + tax' --window-id "$id"
+pf input sendkeys '{ctrl+s}' --window-id "$id"
+printf '%s' 'Text from a script' | pf input type --stdin --window-id "$id"
 ```
+
+`type` enters literal text. `sendkeys` interprets key sequences. Both accept
+one text argument or `--stdin`. Use `pf input type -- "--stdin"` to type the
+flag itself.
+
+Targeted input checks focus before dispatch. A successful input command does
+not prove the application accepted or saved the text. On X11, a character
+missing from the active keymap can be unsupported.
+
+### Capture and search the screen
+
+```sh
+pf screen grab --out desktop.png
+pf screen grab --rect 0,0,800,600 --out region.png
+pf screen grab --window-id "$id" --out window.png --metadata window.json
+```
+
+A window capture shows its visible desktop rectangle, so overlapping windows
+may appear. Minimized or clipped windows can be unavailable. Keep the PNG and
+its metadata together when using capture coordinates for input.
+
+On native X11 with XTEST, click a pixel from a window capture:
+
+```sh
+pf input click-window --capture window.json --x 20 --y 30
+```
+
+This checks the recorded desktop, window, geometry, focus, and hit target
+before dispatch. It cannot lock the desktop or prove the application acted.
+Without `--capture`, `click-window --window-id "$id"` takes window-relative
+logical coordinates.
+
+Use `--background` on `screen grab` for a supported, already redirected X11
+window buffer. It does not activate the window. The buffer can be stale;
+unavailable background capture returns an error.
+
+`pf find image` searches for a template and `pf find text` uses OCR.
+Their `--help` output lists the inputs and matching options. For a stream
+of changed screen regions:
+
+```sh
+pf screen watch --rect 0,0,800,600 --changes --json
+```
+
+Whole-desktop change streams need verified desktop coordinates. Choose a region
+or window when the backend cannot provide them.
+
+### Move and click
+
+`pf input click` uses backend-native global coordinates.
+`pf input coordinate-space` reports that coordinate system.
+`click-window` uses logical window coordinates; `click-screen` converts
+screenshot pixels only when the output mapping is known. These spaces can differ
+on scaled desktops. Multi-output screenshot conversion is rejected when the
+mapping is ambiguous.
+
+Immediate motion is the default. Use `--duration` for smooth movement:
+
+```sh
+pf input move --from-x 100 --from-y 100 --x 800 --y 450 --duration 500ms --easing ease-in-out
+pf input drag-and-drop --x1 100 --y1 100 --x2 800 --y2 450 --duration 700ms
+```
+
+Smooth motion needs a verified backend coordinate space. When the backend
+cannot read the pointer position, supply both origin coordinates.
+Use the command's `--help` for curve, variation, and repeatable path options.
+
+### Use accessible controls
+
+Accessibility selects controls by their exposed names and roles.
+Start by listing applications and inspecting the target:
+
+```sh
+pf a11y apps
+pf a11y tree --app Editor
+pf a11y wait --window-id "$id" --role-exact button --name-exact Save --until enabled --timeout 5s
+pf a11y click --window-id "$id" --role-exact button --name-exact Save --expect-text Saved --timeout 5s --json
+```
+
+Replace the app and control names with values from the accessibility tree.
+`--name-exact` and `--role-exact` match whole values without case sensitivity.
+`--name` and `--role` match substrings. Multiple matching controls are an error.
+
+`--expect-text` checks for text in the selected window. It can succeed when
+the text was already present. `--expect-state changed` compares the selected
+control with its state before the action. Verification confirms the condition
+was observed; it does not establish what caused it. A timeout preserves the
+dispatch receipt and never repeats the action.
+
+Waits can check presence, absence, focus, visibility, enabled state, or a
+changed value. They follow the original control and verify fresh accessibility
+data. An accessible visibility state does not prove the control is unobscured.
+Sensitive values stay redacted unless explicitly requested.
+
+For a native file chooser, use:
+
+```sh
+pf input select-file --id "$chooser_id" --path /absolute/path/to/file
+```
+
+Set `chooser_id` to the chooser's window ID. The helper checks the file,
+uses the clipboard to enter its path, waits for the chooser to close, and
+restores the previous clipboard text. Check the result in the app to confirm
+the file was accepted.
+
+### Run scripts and observe input
+
+```sh
+pf run task.pf
+pf workflow status
+```
+
+A `.pf` script contains CLI commands without the leading `pf`.
+Use `pf run --help` for script input and `pf workflow --help` for controlling
+an active workflow. Use `pf session --help` for managed desktop sessions.
+
+Input observation is separate from input injection. On supported native X11
+sessions, listen for a named shortcut or query a key or mouse button:
+
+```sh
+pf input hotkey listen --combo F8 --event press --timeout 30s
+pf input state --key shift
+pf input state --button left
+```
+
+Cancel a listener with Ctrl+C. Observation reports logical server state,
+which can include synthetic input. Unsupported desktops return an error.
+
+## Use Go
+
+Add the module to your project:
+
+```sh
+go get github.com/nskaggs/perfuncted/v2
+```
+
+This complete program finds an editor by its exact title and types into it.
+Replace `Editor` with your window's title:
 
 ```go
-import "github.com/nskaggs/perfuncted"
+package main
 
-func enter() error {
-    s, err := perfuncted.OpenDefault()
-    if err != nil { return err }
+import (
+    "log"
+    "time"
+
+    "github.com/nskaggs/perfuncted/v2"
+    "github.com/nskaggs/perfuncted/v2/window"
+)
+
+func main() {
+    if err := enterText(); err != nil {
+        log.Fatal(err)
+    }
+}
+
+func enterText() error {
+    s, err := perfuncted.Open(perfuncted.Require(
+        perfuncted.CapabilityWindows,
+        perfuncted.CapabilityInput,
+    ))
+    if err != nil {
+        return err
+    }
     defer s.Close()
-    return s.Do(perfuncted.Type("Hello"), perfuncted.Key("tab"))
+
+    w, err := s.Windows().Find(window.Title("Editor"))
+    if err != nil {
+        return err
+    }
+    return w.WithTimeout(5 * time.Second).Do(
+        perfuncted.Type("Hello from Perfuncted"),
+        perfuncted.Key("enter"),
+    )
 }
 ```
 
-See the [stable Go guide](https://github.com/nskaggs/perfuncted/blob/v1.4.0/docs/go-api.md)
-and [v1.4.0 API reference](https://pkg.go.dev/github.com/nskaggs/perfuncted@v1.4.0).
-To try the unreleased v2 module, use the [v2 development guide](docs/go-api.md).
+### Sessions and deadlines
 
-## Documentation
+A session owns its desktop resources. Close it when finished.
+`Open()` attempts input, screen, windows, outputs, and clipboard without
+interactive authorization. Use `Require` for capabilities the program needs
+and `Optional` for capabilities it can do without. Explicit selections replace
+the default set. Accessibility and input observation need an explicit selection.
 
-- [CLI command reference](docs-cli/pf.md)
-- [Desktop automation and permissions](docs/desktop.md)
-- [Accessibility automation](docs/accessibility.md)
-- [Flatpak installation](docs/flatpak.md)
-- [Contributing](CONTRIBUTING.md)
+Use `WithHeadless()` or `WithNested()` when opening a managed isolated desktop.
+Use `WithStartupContext(ctx)` to bound startup.
 
-## License
+Session handles, windows, and locators support `WithContext(ctx)` and
+`WithTimeout(duration)`. They share the underlying session.
+Timeouts start at each call; a batch timeout covers the whole batch.
+The earlier caller deadline wins. A subscription's setup timeout does not
+limit its established lifetime; close it or cancel its context when finished.
 
-Apache 2.0. See [LICENSE](LICENSE).
+### Selected windows and results
 
-### CLI migration (v2)
+A resolved window retains its identity when its title changes.
+`w.Do(...)` activates that window, waits for focus, and checks the target before
+each input step. Missing targets, ambiguity, and lost focus return errors.
+`Type` is literal text, `Key` is a named key, and `Hotkey` is a chord.
+`StepError` identifies a failed batch step.
 
-`pf screen grab` and `pf screen grab-region` use the backend's full capture when
-`--rect` is omitted. Pass `--rect 0,0,1920,1080` to keep the former fixed crop.
-For a change stream, use `pf screen watch --changes --json`. The default stream
-requires verified desktop coordinates. Pass `--rect` or select a window when
-the backend cannot verify them.
+Use `s.Screen().WithContext(ctx).GrabRegionHash(region)` for a bounded region
+hash, or `w.Capture()` for a window image and metadata.
+Use `w.ClickCaptured(capture, point, button)` for capture pixel coordinates
+when the capture supplies supported native input mapping.
 
-`--window` selects an exact title. Use `--window-contains` for a unique
-substring or `--window-id` for a stable ID. Existing positional window commands,
-`--window-title`, and `--output json` retain their meanings.
+For semantic actions, require `CapabilityAccessibility`, obtain a control
+with `w.Locator(accessibility.Selector{RoleExact: "button", NameExact: "Save"})`,
+and use `WithContext(ctx).ClickAndWait(w.TextContains("Saved"))`.
+Import selectors from `github.com/nskaggs/perfuncted/v2/accessibility`.
+`Click`, `Fill`, and `Invoke` return dispatch receipts; the corresponding
+wait operations also return observation evidence. Uncertain actions are not
+automatically repeated.
 
-`pf input type` always types literal text, including braces. Use `pf input sendkeys '{ctrl+s}'` for interpreted key syntax. Both accept `--stdin`; specify either stdin or one positional argument. In CLI and workflow commands, `input type -- "--stdin"` types the flag literally. The old `type-literal` command is removed. Targeted `sendkeys` checks focus between parser-defined actions, accepts portable named keys, and rejects explicit key holds. Use Go `Window.Do` for a guarded batch. Window activation verifies actual focus by default; `--verify=false` explicitly requests dispatch only.
+The [Go API reference](https://pkg.go.dev/github.com/nskaggs/perfuncted/v2)
+contains the complete types, methods, conditions, and errors.
+
+## Contributing
+
+[Contributing guide](CONTRIBUTING.md) · [Report an issue](https://github.com/nskaggs/perfuncted/issues) · [Report a security issue](SECURITY.md)

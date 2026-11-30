@@ -13,7 +13,7 @@ func TestCLISyncCheckerValidatesRealRepositoryAndRejectsOutdatedDocs(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := verifyCLISync(root, filepath.Join(root, "docs-cli")); got != 0 {
+	if got := verifyGeneratedCLI(root); got != 0 {
 		t.Fatalf("real CLI documentation has API discrepancies; exit=%d", got)
 	}
 	docRoot := t.TempDir()
@@ -25,6 +25,12 @@ func TestCLISyncCheckerValidatesRealRepositoryAndRejectsOutdatedDocs(t *testing.
 	}
 	if got := verifyCLISync(root, t.TempDir()); got != 1 {
 		t.Fatalf("missing documented API commands were accepted: exit=%d", got)
+	}
+}
+
+func TestCLISyncCheckerRejectsDocumentationGenerationFailure(t *testing.T) {
+	if got := verifyGeneratedCLI(t.TempDir()); got != 2 {
+		t.Fatalf("failed command generation was accepted: exit=%d, want 2", got)
 	}
 }
 

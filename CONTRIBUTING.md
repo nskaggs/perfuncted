@@ -1,93 +1,76 @@
 # Contributing
 
-## Prerequisites
+## Build and check a change
 
-- Go 1.27.4 (see [go.mod](go.mod))
-- [`just`](https://github.com/casey/just)
-- A Linux desktop session for local runtime checks
+Use the Go toolchain specified in [go.mod](go.mod) and
+[`just`](https://github.com/casey/just). Runtime checks need Linux.
+Install the development tools with:
 
-Install the repository's development tools with:
-
-```bash
+```sh
 just install-dev-tools
 ```
 
-The integration suite additionally needs the display, Wayland, X11, D-Bus,
-clipboard, and test-application packages listed in
-[the CI workflow](.github/workflows/ci.yml).
-
-## Where to start
-
-Follow `session.WithTimeout(timeout).Screen().Capture()` through the scoped
-public methods in [session_operations.go](session_operations.go) and the
-deadline and lifetime rules in [session_scope.go](session_scope.go).
-[session.go](session.go) wires the capability owners. Screen backend calls
-run through [internal/sessionscreen](internal/sessionscreen). Window capture
-and its guarded X11 click share [session_capture.go](session_capture.go).
-The capture records and coordinate conversion live in
-[screen/capture_metadata.go](screen/capture_metadata.go).
-
-[scripts/cli-mapping.yaml](scripts/cli-mapping.yaml) supplies names and help
-text to the [CLI generator](scripts/gen_cli), which writes
-[cmd/pf/autogen_gen.go](cmd/pf/autogen_gen.go). The assembled commands generate
-the [CLI reference](docs-cli). Use the generation and verification commands
-below when changing this path.
-
-## Checks
-
-Use the fast pre-commit gate while iterating:
-
-```bash
-just precommit
-```
-
-Before submitting a change, run the full static and unit suite:
-
-```bash
-just quality
-```
-
+Run `just precommit` while iterating and `just quality` before submitting.
 Run integration checks sequentially because they share managed display and
 temporary-session resources:
 
-```bash
+```sh
 just test-integration
 ```
 
-For CLI changes, regenerate and verify the checked-in reference:
+The display, Wayland, X11, D-Bus, clipboard, and test-application dependencies
+are listed in [the CI workflow](.github/workflows/ci.yml).
 
-```bash
-just docs
+Keep tests with their implementation component. Use separate files for distinct
+components, build constraints, external test packages, independent harnesses,
+and shared fixtures. Add tests for changed behavior, including relevant failures.
+
+## Find the implementation
+
+Follow `session.WithTimeout(timeout).Screen().Capture()` through
+[session_operations.go](session_operations.go) and
+[session_scope.go](session_scope.go).
+[session.go](session.go) connects the capability owners.
+Screen operations run through [internal/sessionscreen](internal/sessionscreen).
+Window capture and guarded X11 clicks share [session_capture.go](session_capture.go).
+Capture coordinates live in [screen/capture_metadata.go](screen/capture_metadata.go).
+
+[scripts/cli-mapping.yaml](scripts/cli-mapping.yaml) supplies command names and
+help text to [scripts/gen_cli](scripts/gen_cli). After changing the mapping,
+regenerate the Go commands and check the API relationship:
+
+```sh
+just generate
+just check-generate
 just check-api-sync
 ```
 
-Keep generated files formatted, preserve the public API contract, and include
-tests for behavior changes.
+## Documentation
 
-## Test organization
+Keep user instructions in [README.md](README.md) and contributor procedures here.
+Describe current behavior, use public examples, and keep each explanation in
+one place. Update examples when an API or command changes. Keep private notes,
+plans, credentials, diagnostic logs, and machine identifiers outside tracked
+content.
 
-Keep regression, adversarial, coverage and ordinary unit tests together in the
-existing test file for their logical implementation component. Use separate files
-for distinct components, incompatible build constraints, external test packages,
-independent integration harnesses and genuinely shared fixtures. Preserve each
-test scenario, assertion and build scope when reorganizing; do not create a new
-file for each bug or date. Prefer descriptive component filenames over numbered
-shards or file-per-regression naming.
+Command help is the source for the complete CLI reference. Generate a local
+copy when needed:
 
-## Documentation and examples
+```sh
+just docs
+# Choose another output directory:
+just docs /tmp/perfuncted-cli-reference
+```
 
-Keep committed content suitable for public distribution. Use synthetic examples,
-generic paths and reproducible fixtures. Keep local investigation notes,
-implementation plans, diagnostic logs, credentials and machine-specific
-identifiers outside the repository. Explain behavior and observable outcomes,
-not the circumstances in which a defect was discovered.
+Generated Markdown is local output and is not committed. `just check-api-sync`
+generates fresh command details in a temporary directory before comparing them
+with the public Go API. `just check-docs` checks help descriptions and Go
+documentation. Use [compiled examples](example_external_test.go) when updating
+the README.
 
-Regenerate CLI documentation from its command sources rather than editing
-generated reference pages directly.
+## Desktop acceptance
 
-## Desktop acceptance testing
-
-Validate normal and failure paths before invoking a real desktop. See [desktop automation](docs/desktop.md) for the public contracts.
+Run ordinary tests before touching a desktop:
 
 ```sh
 go test -count=1 ./...
@@ -95,133 +78,141 @@ go test -race ./input ./cmd/pf
 go test ./cmd/pf -run '^$' -fuzz '^FuzzWindowRelativePoint$' -fuzztime=5s
 ```
 
-### Acceptance sequence (real desktop, after unit tests)
+Use disposable applications. Start with `pf info`, `pf output list`, and
+`pf window list`. Record the selected backend, output geometry, scale,
+and stable window IDs. Verify activation before sending input.
 
-1. Run `pf info`, `pf output list` and `pf window list` without modifying desktop state. Check selected input backend, fractional scale, and stable IDs.
-2. Open a **disposable test window** under native Wayland and under X11. Validate window IDs, activation, and explicit verification. Avoid using production browser windows as targets.
-3. With permission, issue one click at the center of a disposable button and check its title/counter changed. Check it remains unchanged when input should not reach the target.
-4. Open a disposable local file chooser, select an arbitrary temporary test file, and verify chooser closure and clipboard restoration.
-5. Do not promote or claim backend-wide reliability solely from one desktop: capture compositor, backend, monitor topology, and acceptance outcomes. Automated synthetic tests cover GNOME bridge, Wayland virtual-input, portal EIS, XTest, uinput and no-backend fallback via existing backend tests plus new selection and validation matrices.
+Test both the expected effect and rejection when the target is unavailable.
+For a file chooser, check closure and clipboard restoration, then verify the
+application's result. Record the compositor and configuration with the outcome.
 
-The tests make no claim that every compositor implements portal/EIS, uinput absolute positioning, or AT-SPI semantics identically. Those capabilities must remain explicit and independently verified.
+Synthetic D-Bus and socket fixtures cover portal/EIS authorization, input
+delivery, screenshot decoding, cancellation, revocation, and unsupported paths.
+They validate protocol behavior. Attended RemoteDesktop consent and native
+compositor effects need a visible desktop and an operator.
 
-### Synthetic protocol acceptance
+For Flatpak, use the repository-only
+[`scripts/pf-flatpak-attended-check`](scripts/pf-flatpak-attended-check)
+on a visible GNOME or KDE desktop. Check allowed and denied requests,
+cancellation, revocation, application restart, and explicitly enabled permission
+restoration. GNOME bridge checks require the host bridge.
+The attended helper is not a release download.
 
-A deterministic, private `dbus-daemon` fixture executes a complete synthetic Remote Desktop portal authorization: `CreateSession`, `SelectDevices`, `Start`, Unix-FD `ConnectToEIS`, the EIS handshake, seat capability binding, device discovery/resumption, keyboard and pointer delivery, and session close. Additional socket-backed cases cover scrolling, text, click, held-key/button release, device pause/revocation, malformed framing, grant denial, incomplete device scope, canceled requests, and invalid persistent restore tokens. The tests do not bypass or assert real desktop consent; a live user-authorized EIS session still requires separate acceptance.
+For live Firefox keyboard acceptance, use an authorized unlocked desktop:
 
-A separate synthetic screenshot portal verifies successful PNG capture and crop/hash, explicit authorization denial, invalid URI, unreadable path, failed consent completion, cancellation, and serialized capture operations. CLI tests also reject negative-origin, mixed-scale, and disjoint multi-monitor screenshot-coordinate conversion and verify fail-closed behavior when a second monitor is connected. This exercises snapshot-level fail-closed routing; it does not prove in-flight hotplug atomicity, rotation support, or a compositor-independent multi-output coordinate transform.
+```sh
+PF_LIVE_KEYBOARD_TEST=1 PF_BIN="$(command -v pf)" go test -tags integration ./integration/live -run '^TestLiveFirefoxKeyboardRegression$' -v
+```
 
-These fixtures are unit-level protocol acceptance, not evidence of a successful Firefox upload, KDE/GTK file picker, live GNOME extension, or real compositor event delivery.
+This test creates a disposable window and checks its identity before input.
+Run it without competing desktop activity. A successful backend dispatch or
+protocol acknowledgement does not prove an application completed the task.
 
-### Further validation
+## Release acceptance
 
-Exercise authorization denial and revocation, mixed-scale output changes, native compositor input and capture, file chooser completion, and scoped accessibility operations on disposable applications. Synthetic tests and statement coverage do not substitute for observed real desktop events.
+Run the display-specific gates used by CI:
 
-## Screenshot capture benchmarks
+```sh
+just test-release-matrix headless-x11
+just test-release-matrix nested-x11
+just test-release-matrix headless-wayland
+just test-release-matrix nested-wayland
+```
 
-These benchmarks measure `Screenshotter.Grab` results. They are separate from
-`BenchmarkDesktopRegionHash`, `BenchmarkDecodeBGRA`, and
-`BenchmarkCapturePNGEncode`: hashes and pixel conversion do not measure a full
-screenshot operation, and PNG encoding is optional caller work.
+Use a fresh test process for each acceptance pass with `-count=1`.
+Keep independent visual and editor scenarios on fresh desktops. Run the regular
+integration suite separately. Shared-desktop behavior needs its own evidence.
 
-### Controlled real capture runs
+| Surface | Required evidence |
+| --- | --- |
+| Go scripting and window steps | Editor content persisted and checked independently |
+| Script completion and ID reuse | Success and failure receipts, file contents, PNG and hash results, no post-failure output |
+| Clipboard | Native tools in both directions, whitespace, multiline text, and Unicode |
+| Visual search and OCR | Independent positions and geometry, ordered results, successful no-match |
+| Screen streams | Exact dirty regions on X11; reconstruction across Wayland redraws and resyncs |
+| Timed movement and drag | Native event sequence, final position, cancellation release, unsupported coordinates rejected before dispatch |
+| Pointer and global input observation | Independent X11 readback and event delivery, explicit unsupported Wayland results |
+| Window capture | Identity, geometry, pixels, metadata, and redirected X11 capture under an occluder |
+| Capture-based input | Native X11 events at the selected pixel; stale geometry rejected before pointer movement |
+| Named sessions | Independent owners, attachment, distinct clipboard contents, rejected duplicates, complete shutdown |
+| Accessibility | Real Qt/GTK state waits, scoped absence, verified mutations, and saved content |
+| Workflow control | Real pause, resume, and stop; process protocol and stale-owner checks |
+| Packaging | Static binary, GoReleaser smoke test, and installed Flatpak acceptance |
 
-The repository's `desktopbench` build tag and
-`PERFUNCTED_CAPTURE_BENCH_REAL=1` opt-in are both required for real capture
-benchmarks. The X11 benchmark starts a private Xvfb server and passes its
-display directly to `NewX11Backend`; it never reads the caller's `DISPLAY`.
-The root package desktop benchmark starts the existing private headless Sway
-session. Neither path stores screenshot pixels.
+This inventory defines required scenarios, not universal coverage of every
+method, flag, or desktop. GNOME/KWin native input, portal permissions, uinput,
+and hardware-specific behavior require the relevant environment.
+
+The [command coverage ledger](cmd/pf/testdata/release-command-coverage.tsv)
+maps each runnable command to a named acceptance scenario and evidence tier.
+The gate rejects missing or stale entries, unknown tiers, unmapped commands,
+and absent test references:
+
+```sh
+just test-release-command-contracts
+```
+
+This gate also runs in `just quality`. It requires explicit passing events
+from the named tests, including their subtests. Display, named-session, and
+AT-SPI lanes likewise reject a zero exit status with no matching test.
+Deterministic command contracts supplement desktop scenarios; they do not
+claim a live pass for every backend. Native KDE acceptance is also required
+by the Flatpak and tagged-release workflows.
+
+## Screenshot benchmarks
+
+Measure `Screenshotter.Grab` separately from hashing, pixel conversion,
+and optional PNG encoding. Real capture benchmarks require both the
+`desktopbench` build tag and an explicit opt-in:
 
 ```sh
 export GOWORK=off
 export PERFUNCTED_CAPTURE_BENCH_REAL=1
-CGO_ENABLED=0 go test -tags=desktopbench ./screen -run '^$' \
-  -bench '^BenchmarkCaptureX11$' -benchmem -benchtime=3x -count=3 -v
-CGO_ENABLED=0 go test -tags=desktopbench . -run '^$' \
-  -bench '^BenchmarkDesktopCapture$' -benchmem -benchtime=3x -count=3 -v
+CGO_ENABLED=0 go test -tags=desktopbench ./screen -run '^$' -bench '^BenchmarkCaptureX11$' -benchmem -benchtime=3x -count=3 -v
+CGO_ENABLED=0 go test -tags=desktopbench . -run '^$' -bench '^BenchmarkDesktopCapture$' -benchmem -benchtime=3x -count=3 -v
 ```
 
-For the ordinary headless Wayland performance lane, use `just desktop-benchmark`.
-The reported Go `ns/op`, `B/op`, and `allocs/op` cover the timed operation.
-Warm full and region runs also gather 50 direct `Grab` samples outside the Go
-benchmark timer and report nearest-rank p50 and p95. First-frame runs use
-repeated fresh managed sessions; their Go average is reported, and p95 is
-omitted because the benchmark's small iteration count is not enough to support
-that percentile. Warm sample output includes min, median, p95, and max. The
-Sway lane labels its underlying backend type and measures
-both direct backend `Grab` and the public `ScreenBundle.Grab` facade as separate
-modes. A 256×256 region is used only when the output geometry supports it; the
-actual request and returned bounds are logged.
+The X11 benchmark starts a private Xvfb server and does not use the caller's
+display. The root benchmark starts a private headless Sway session.
+Neither stores screenshot pixels. Use `just desktop-benchmark` for the
+ordinary headless Wayland performance lane.
 
-Each run labels its source, concrete backend type, protocol or managed
-compositor, output geometry, Go version, OS/architecture, and CPU count.
-Display socket values, screenshot data, window titles, portal URIs, and tokens
-are excluded. Missing Xvfb or an unsupported output is reported as skipped or
-failed setup, never as a zero-latency result.
+Go's `ns/op`, `B/op`, and `allocs/op` cover the timed operation.
+Warm full-frame and region runs collect 50 additional samples for min, median,
+p95, and max. First-frame runs use fresh sessions and report a Go average;
+the small sample count does not support p95. The Sway lane labels the concrete
+backend and separates direct backend calls from the public session facade.
 
-### Lifecycle and authorization notes
+Publish the commit, runtime, compositor, geometry, and measurement method.
+Missing providers are skipped or failed setup, never zero-latency results.
+Omit host identifiers, raw pixels, window titles, portal URIs, and tokens.
 
-The X11 case opens a direct X11 connection and issues `Grab` for each frame.
-The managed Sway case logs the selected Go backend type; inspect that type
-before comparing it with a different machine or compositor. Existing portal
-implementation opens one D-Bus connection per backend, then issues a new
-Screenshot request for every `Grab`, serializes requests, decodes the full
-workspace PNG, and crops a requested region in process. A new request does not
-establish whether consent was newly prompted or remembered. Ext-image-copy
-backends establish capture proxies during backend construction and then capture
-frames through that state. These are implementation lifecycle notes, not
-latency claims.
+Portal capture opens a new screenshot request for each frame, decodes the full
+image, and then crops the requested region. Ext-image-copy backends retain
+capture proxies between frames. Compare those lifecycles explicitly.
+A headless run cannot establish whether user consent was prompted or retained.
+Attended GNOME, KDE, and portal checks are separate from these benchmarks.
 
-Attended GNOME, KDE, and portal runs are not part of the default benchmark
-commands.
-Do not infer whether permission was cached or prompted from a headless run, and
-do not redirect a denied portal request to a more privileged backend.
+## Publish a release
 
-Publish benchmark results with the commit, runtime, compositor, geometry, and measurement method; omit machine identifiers, raw pixels and unrelated local diagnostics.
+The [release workflow](.github/workflows/release.yml) builds artifacts from
+clean `vX.Y.Z` tags. Prerelease tags are excluded from GitHub release
+publication. The workflow reruns quality checks and attaches the verified
+Flatpak bundle alongside the native binaries.
 
-## Release workflow
+Before tagging, run:
 
-Releases are built by the GitHub Actions release workflow from a version tag.
-The workflow reruns the deterministic quality gates before building the Go
-artifacts and attaching the Flatpak bundle alongside the other release
-artifacts.
-
-Prerelease tags (anything matching `v*-rc*`, `v*-alpha*`, `v*-beta*`,
-`v*-pre*`, or `v*-dev*`) do **not** trigger a release: they are excluded by the
-workflow trigger and skipped by the in-job guard. They publish the module
-version on the proxy when pushed, without creating a GitHub release. Only clean
-`vX.Y.Z` tags create a release.
-
-Before creating a release tag, run:
-
-```bash
+```sh
 just quality
 just test-integration
 just test-release-static
 ```
 
-CLI documentation is generated from the command sources and should be current
-in the tagged tree:
+Quality includes generated Go parity, help and API checks, external module
+consumption, and command contract acceptance. The direct release verifier
+also generates its own temporary command reference.
 
-```bash
-just check-generate
-just check-docs
-just check-api-sync
-```
-
-The release workflow is defined in
-[`.github/workflows/release.yml`](.github/workflows/release.yml).
-
-### Release notes
-
-The release workflow uses the annotated tag message as the curated release
-body when present. Lightweight tags fall back to GitHub-generated notes.
-For curated releases, put the approved Markdown in the tag annotation. Keep
-history thematic so fallback notes read well:
-
-- Open significant changes with a one- or two-sentence summary.
-- Group related work in focused commits under short headings.
-- Use dry, factual bullets for user-visible changes and validation.
-- Omit commit counts and extended narrative; the comparison link provides the
-  complete commit list.
+Use an annotated tag for curated release notes. The tag message supplies the
+release body; lightweight tags use GitHub-generated notes. Lead with the
+user-visible result, group related changes, and keep validation factual.
+The comparison link supplies the full commit list.

@@ -24,7 +24,7 @@ func TestFlatpakReleaseInstructionsUseOnlyPublishedAssets(t *testing.T) {
 		return string(data)
 	}
 	readme := read("README.md")
-	guide := read("docs/flatpak.md")
+	contributing := read("CONTRIBUTING.md")
 	release := read(".github/workflows/release.yml")
 	if strings.Contains(release, ".github/release-notes") || !strings.Contains(release, "/repos/$GITHUB_REPOSITORY/releases/generate-notes") || !strings.Contains(release, "gh release edit \"$GITHUB_REF_NAME\"") {
 		t.Fatal("release notes must use GitHub fallback without repository-local version files")
@@ -32,38 +32,21 @@ func TestFlatpakReleaseInstructionsUseOnlyPublishedAssets(t *testing.T) {
 	if !strings.Contains(release, "git for-each-ref --format='%(contents)'") || !strings.Contains(release, "git cat-file -t") {
 		t.Fatal("release workflow must preserve curated annotated tag notes")
 	}
-	// The README is deliberately concise. The full invocation and filesystem
-	// examples belong in the dedicated Flatpak guide, not on the landing page.
+	// Keep the complete user installation path in the README. Maintainer
+	// acceptance procedures belong in CONTRIBUTING.
 	for _, required := range []string{
 		"flatpak install --user ./perfuncted.flatpak",
-		"flatpak run io.github.nskaggs.perfuncted info",
-		"(docs/flatpak.md)",
-	} {
-		if !strings.Contains(readme, required) {
-			t.Errorf("README missing basic Flatpak entry point %q", required)
-		}
-	}
-	for _, required := range []string{
-		"flatpak install --user -y ./perfuncted.flatpak",
 		"flatpak run io.github.nskaggs.perfuncted session check",
 		"flatpak run io.github.nskaggs.perfuncted info",
 		"flatpak run --filesystem=",
 	} {
-		if !strings.Contains(guide, required) {
-			t.Errorf("Flatpak guide missing detailed first-run command %q", required)
+		if !strings.Contains(readme, required) {
+			t.Errorf("README missing Flatpak installation command %q", required)
 		}
 	}
-	for _, target := range []struct{ name, doc string }{
-		{"README", readme},
-		{"Flatpak guide", guide},
-	} {
-		if strings.Contains(target.doc, "install -Dm755 scripts/pf-flatpak") ||
-			strings.Contains(target.doc, "flatpak install --user -y ./dist/flatpak/perfuncted.flatpak") {
-			t.Errorf("%s still requires an undeclared repository checkout", target.name)
-		}
-	}
-	if strings.Contains(readme, `(docs/flatpak.md)\n`) {
-		t.Fatal("README contains literal newline escapes instead of rendered paragraphs")
+	if strings.Contains(readme, "install -Dm755 scripts/pf-flatpak") ||
+		strings.Contains(readme, "flatpak install --user -y ./dist/flatpak/perfuncted.flatpak") {
+		t.Error("README requires an undeclared repository checkout")
 	}
 	if !strings.Contains(release, "gh release upload") ||
 		!strings.Contains(release, "\"$RUNNER_TEMP/perfuncted.flatpak\" --clobber") {
@@ -72,7 +55,7 @@ func TestFlatpakReleaseInstructionsUseOnlyPublishedAssets(t *testing.T) {
 	for _, document := range []struct{ name, content string }{
 		{"release workflow", release},
 		{"README", readme},
-		{"Flatpak guide", guide},
+		{"contributing guide", contributing},
 	} {
 		if strings.Contains(document.content, "scripts/pf-flatpak ") ||
 			strings.Contains(document.content, "install -Dm755 ./pf-flatpak") ||
@@ -110,9 +93,9 @@ func TestFlatpakReleaseInstructionsUseOnlyPublishedAssets(t *testing.T) {
 	if !strings.Contains(release, "      - name: Verify Flatpak bundle\n        if: ${{ steps.prerelease.outputs.prerelease != 'true' }}\n        "+gate) {
 		t.Fatal("the shared release acceptance gate must run for stable releases")
 	}
-	if !strings.Contains(guide, "RemoteDesktop") ||
-		!strings.Contains(guide, "attended") {
-		t.Fatal("guide must distinguish actual Wayland consent testing from unattended capability probes")
+	if !strings.Contains(contributing, "RemoteDesktop") ||
+		!strings.Contains(contributing, "attended") {
+		t.Fatal("contributor instructions must distinguish attended Wayland consent testing from capability probes")
 	}
 	if strings.Contains(release, "pf-flatpak-attended-check") {
 		t.Fatal("attended desktop tests belong in the repository, not release downloads")

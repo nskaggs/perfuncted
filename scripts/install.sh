@@ -11,7 +11,7 @@ Usage: sh install.sh [--help]
        sh install.sh --remove-kwin
 
 Environment:
-  PF_VERSION       Release to install (e.g. v1.3.1); defaults to latest stable
+  PF_VERSION       Release tag to install; defaults to latest stable
   PF_INSTALL_DIR   Destination directory; defaults to $HOME/.local/bin
   PF_KWIN_CAPTURE  yes/no/ask (default ask on KDE Wayland; unattended no)
 

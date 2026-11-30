@@ -10,13 +10,9 @@
 !/README.md
 !/CONTRIBUTING.md
 !/SECURITY.md
-!/docs/desktop.md
-!/docs/accessibility.md
-!/docs/go-api.md
-!/docs/flatpak.md
 !/third_party/xgb/README.md
 !/internal/third_party/xgb/LOCAL_CHANGES.md
-!docs-cli/*.md
+/docs-cli/
 /notes/
 /localsource/
 /ref/

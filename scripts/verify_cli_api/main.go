@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -140,7 +141,27 @@ func skipMethodForCLISync(name string) bool {
 }
 
 func main() {
-	os.Exit(verifyCLISync(".", "docs-cli"))
+	os.Exit(verifyGeneratedCLI("."))
+}
+
+// verifyGeneratedCLI checks the current command tree without requiring
+// generated reference files in the source checkout.
+func verifyGeneratedCLI(moduleDir string) int {
+	docsDir, err := os.MkdirTemp("", "perfuncted-cli-docs-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "creating command reference directory:", err)
+		return 2
+	}
+	defer func() { _ = os.RemoveAll(docsDir) }()
+
+	cmd := exec.Command("go", "run", "./cmd/pf", "docs", "--dir", docsDir)
+	cmd.Dir = moduleDir
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "generating command reference:", err)
+		return 2
+	}
+	return verifyCLISync(moduleDir, docsDir)
 }
 
 // verifyCLISync checks the actual exported bundle API against generated CLI
