@@ -834,45 +834,60 @@ func (b *XTestBackend) MouseClickWindow(ctx context.Context, id string, x, y, bu
 }
 
 func (b *XTestBackend) checkPointerWindow(ctx context.Context, target xproto.Window, x, y int) error {
-	current := b.root
-	for range 64 {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	reached, err := b.reachesWindow(ctx, target, func(current xproto.Window) (xproto.Window, error) {
 		pointer, err := b.conn.QueryPointer(current).Reply()
 		if err != nil || pointer == nil || !pointer.SameScreen || int(pointer.RootX) != x || int(pointer.RootY) != y {
-			return fmt.Errorf("input/xtest: pointer destination changed before press: %w", errors.Join(ErrNotSupported, err))
+			return xproto.WindowNone, fmt.Errorf("input/xtest: pointer destination changed before press: %w", errors.Join(ErrNotSupported, err))
 		}
-		if pointer.Child == target {
-			return nil
-		}
-		if pointer.Child == xproto.WindowNone || pointer.Child == current {
-			break
-		}
-		current = pointer.Child
+		return pointer.Child, nil
+	})
+	if err != nil {
+		return err
 	}
-	return fmt.Errorf("input/xtest: pointer is outside target window %d before press: %w", target, ErrNotSupported)
+	if !reached {
+		return fmt.Errorf("input/xtest: pointer is outside target window %d before press: %w", target, ErrNotSupported)
+	}
+	return nil
 }
 
 func (b *XTestBackend) checkPointWindow(ctx context.Context, target xproto.Window, x, y int16) error {
+	reached, err := b.reachesWindow(ctx, target, func(current xproto.Window) (xproto.Window, error) {
+		reply, err := b.conn.TranslateCoordinates(b.root, current, x, y).Reply()
+		if err != nil || reply == nil || !reply.SameScreen {
+			return xproto.WindowNone, err
+		}
+		return reply.Child, nil
+	})
+	if err != nil {
+		return err
+	}
+	if !reached {
+		return fmt.Errorf("input/xtest: point (%d,%d) does not reach target window %d: %w", x, y, target, ErrNotSupported)
+	}
+	return nil
+}
+
+// reachesWindow follows one provider-reported child at a time. The same
+// bound applies to the initial point lookup and the post-move pointer check.
+func (b *XTestBackend) reachesWindow(ctx context.Context, target xproto.Window, childAt func(xproto.Window) (xproto.Window, error)) (bool, error) {
 	current := b.root
 	for range 64 {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
-		reply, err := b.conn.TranslateCoordinates(b.root, current, x, y).Reply()
+		child, err := childAt(current)
 		if err != nil {
-			return err
+			return false, err
 		}
-		if reply == nil || !reply.SameScreen || reply.Child == xproto.WindowNone || reply.Child == current {
+		if child == xproto.WindowNone || child == current {
 			break
 		}
-		if reply.Child == target {
-			return nil
+		if child == target {
+			return true, nil
 		}
-		current = reply.Child
+		current = child
 	}
-	return fmt.Errorf("input/xtest: point (%d,%d) does not reach target window %d: %w", x, y, target, ErrNotSupported)
+	return false, nil
 }
 
 func (b *XTestBackend) pressAndRelease(ctx context.Context, button int) error {

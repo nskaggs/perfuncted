@@ -653,3 +653,18 @@ func TestXTestCaptureClickRefusesCoveredOrChangedTarget(t *testing.T) {
 		})
 	}
 }
+
+func TestXTestCaptureClickBoundsCyclicProviderTree(t *testing.T) {
+	b := &XTestBackend{root: 1}
+	reads := 0
+	reached, err := b.reachesWindow(context.Background(), 3, func(w xproto.Window) (xproto.Window, error) {
+		reads++
+		if w == 1 {
+			return 2, nil
+		}
+		return 1, nil
+	})
+	if err != nil || reached || reads != 64 {
+		t.Fatalf("cyclic lookup: reached=%t reads=%d err=%v", reached, reads, err)
+	}
+}
