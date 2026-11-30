@@ -133,21 +133,13 @@ func (b *KWinShotBackend) Grab(ctx context.Context, rect image.Rectangle) (image
 
 // GrabFullHash returns a pixel hash of the native workspace.
 func (b *KWinShotBackend) GrabFullHash(ctx context.Context) (uint32, error) {
-	img, err := b.Grab(ctx, image.Rectangle{})
-	if err != nil {
-		return 0, err
-	}
-	return find.PixelHash(img, nil), nil
+	return b.GrabRegionHash(ctx, image.Rectangle{})
 }
 
-// GrabRegionHash computes a CRC32 pixel fingerprint for rect. For KWin this
-// falls back to Grab + PixelHash so the hash stays consistent with GrabFullHash.
+// GrabRegionHash computes the canonical CRC32 fingerprint of captured pixels.
 func (b *KWinShotBackend) GrabRegionHash(ctx context.Context, rect image.Rectangle) (uint32, error) {
 	if rect != (image.Rectangle{}) && rect.Empty() {
 		return 0, fmt.Errorf("screen/kwin: invalid empty capture region %v", rect)
-	}
-	if rect.Empty() {
-		return b.GrabFullHash(ctx)
 	}
 	img, err := b.Grab(ctx, rect)
 	if err != nil {

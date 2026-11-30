@@ -25,11 +25,7 @@ var _ Screenshotter = (*PortalDBusBackend)(nil)
 
 // GrabFullHash returns a fast pixel hash of the entire screen.
 func (b *PortalDBusBackend) GrabFullHash(ctx context.Context) (uint32, error) {
-	img, err := b.Grab(ctx, image.Rectangle{})
-	if err != nil {
-		return 0, err
-	}
-	return find.PixelHash(img, nil), nil
+	return b.GrabRegionHash(ctx, image.Rectangle{})
 }
 
 // GrabRegionHash returns a fast pixel hash of rect.

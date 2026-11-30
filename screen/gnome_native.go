@@ -153,11 +153,7 @@ func resizeNearest(src image.Image, width, height int) image.Image {
 
 // GrabFullHash returns a pixel hash for the full screen.
 func (b *GnomeNativeScreenBackend) GrabFullHash(ctx context.Context) (uint32, error) {
-	img, err := b.Grab(ctx, image.Rectangle{})
-	if err != nil {
-		return 0, err
-	}
-	return find.PixelHash(img, nil), nil
+	return b.GrabRegionHash(ctx, image.Rectangle{})
 }
 
 // GrabRegionHash returns a pixel hash for a screen region.
