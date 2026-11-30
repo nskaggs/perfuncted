@@ -1855,3 +1855,50 @@ func TestExplicitKWinBackendFailureReturnsNoBackend(t *testing.T) {
 		t.Fatalf("backend = %T, error = %v, want failed explicit KWin selection without a backend", backend, err)
 	}
 }
+
+type closeTrackedCaptureBackend struct {
+	Screenshotter
+	closes int
+}
+
+func (b *closeTrackedCaptureBackend) Close() error {
+	b.closes++
+	return nil
+}
+
+func TestScreenSelectionReleasesUnpublishedBackends(t *testing.T) {
+	t.Run("partial acquisition before fallback", func(t *testing.T) {
+		partial := &closeTrackedCaptureBackend{}
+		fallback := &closeTrackedCaptureBackend{}
+		got, err := openScreenBackends(context.Background(), nil,
+			func() (Screenshotter, error) { return partial, errors.New("incomplete acquisition") },
+			func() (Screenshotter, error) {
+				if partial.closes != 1 {
+					t.Fatalf("fallback started with %d closes for partially acquired backend", partial.closes)
+				}
+				return fallback, nil
+			},
+		)
+		if got != fallback || err != nil || fallback.closes != 0 {
+			t.Fatalf("backend = %T, error = %v, fallback closes = %d", got, err, fallback.closes)
+		}
+	})
+	t.Run("successful acquisition after cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		late := &closeTrackedCaptureBackend{}
+		got, err := openScreenBackends(ctx, nil,
+			func() (Screenshotter, error) {
+				cancel()
+				return late, nil
+			},
+			func() (Screenshotter, error) {
+				t.Fatal("canceled selection started a fallback")
+				return nil, nil
+			},
+		)
+		if got != nil || !errors.Is(err, context.Canceled) || late.closes != 1 {
+			t.Fatalf("backend = %T, error = %v, late backend closes = %d", got, err, late.closes)
+		}
+	})
+}
