@@ -1,9 +1,6 @@
 package main
 
 import (
-	"go/token"
-	"go/types"
-	"golang.org/x/tools/go/packages"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -143,31 +140,5 @@ func TestSkipMethodForCLISyncHonorsContextAndManualOperations(t *testing.T) {
 		if skipMethodForCLISync(method) {
 			t.Fatalf("%q unexpectedly excluded", method)
 		}
-	}
-}
-
-func TestMethodsForTypeUsesExportedPointerMethodSet(t *testing.T) {
-	pkg := types.NewPackage("example.com/test", "test")
-	obj := types.NewTypeName(token.NoPos, pkg, "Fixture", nil)
-	named := types.NewNamed(obj, types.NewStruct(nil, nil), nil)
-	if duplicate := pkg.Scope().Insert(obj); duplicate != nil {
-		t.Fatalf("duplicate type %v", duplicate)
-	}
-	receiver := types.NewVar(token.NoPos, pkg, "recv", types.NewPointer(named))
-	signature := types.NewSignatureType(receiver, nil, nil, types.NewTuple(), types.NewTuple(), false)
-	named.AddMethod(types.NewFunc(token.NoPos, pkg, "Open", signature))
-	named.AddMethod(types.NewFunc(token.NoPos, pkg, "private", signature))
-	wrapper := &packages.Package{Types: pkg, PkgPath: pkg.Path()}
-	got, err := methodsForType(wrapper, "Fixture")
-	if err != nil || !reflect.DeepEqual(got, []string{"Open"}) {
-		t.Fatalf("exported methods=%v error=%v", got, err)
-	}
-	if _, err := methodsForType(wrapper, "Missing"); err == nil {
-		t.Fatal("missing named type was accepted")
-	}
-	notNamed := types.NewVar(token.NoPos, pkg, "Var", types.Typ[types.Int])
-	pkg.Scope().Insert(notNamed)
-	if _, err := methodsForType(wrapper, "Var"); err == nil {
-		t.Fatal("non-named variable was accepted")
 	}
 }

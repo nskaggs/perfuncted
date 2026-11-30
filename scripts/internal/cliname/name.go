@@ -47,10 +47,8 @@ func ExportedMethods(pkg *types.Package, typeName string) ([]*types.Func, error)
 	ms := types.NewMethodSet(types.NewPointer(named))
 	out := make([]*types.Func, 0, ms.Len())
 	for i := 0; i < ms.Len(); i++ {
-		sel := ms.At(i)
-		m := sel.Obj().(*types.Func)
-		if m.Exported() {
-			out = append(out, m)
+		if method, ok := ms.At(i).Obj().(*types.Func); ok && method.Exported() {
+			out = append(out, method)
 		}
 	}
 	slices.SortFunc(out, func(a, b *types.Func) int {
