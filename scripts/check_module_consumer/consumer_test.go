@@ -127,7 +127,8 @@ func Watch(ctx context.Context, s *perfuncted.Session) (*perfuncted.ScreenWatch,
 	}
 	install := exec.Command("go", "install", path+"/cmd/pf@"+version)
 	install.Dir = consumer
-	install.Env = append(command.Env, "GOBIN="+bin)
+	install.Env = append(install.Env, command.Env...)
+	install.Env = append(install.Env, "GOBIN="+bin)
 	if output, err := install.CombinedOutput(); err != nil {
 		t.Fatalf("external module CLI install failed: %v\n%s", err, output)
 	}
