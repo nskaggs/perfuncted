@@ -8,6 +8,9 @@ Perfuncted provides `pf`, a command-line tool for automating Linux desktop
 applications. Capture screenshots, control windows, send keyboard and mouse
 input, inspect application controls, and run repeatable workflows.
 
+Target specific windows and accessible controls instead of relying only on
+screen coordinates. Inspect the result to verify what happened.
+
 Works with X11 and supported Wayland desktops, including GNOME, KDE Plasma,
 and Sway.
 
@@ -63,39 +66,18 @@ flatpak run io.github.nskaggs.perfuncted info
 
 ## Quickstart
 
-Inspect your desktop, find windows, and take a screenshot:
+With Dolphin open:
 
 ```sh
-pf info
 pf window list
-pf window active-info
+pf window move --title Dolphin --x 120 --y 80
+pf window activate --window-contains Dolphin
+pf input move --x 420 --y 260
+pf input click --x 420 --y 260
+pf a11y find --app Dolphin --role button --name Back
+pf a11y click --app Dolphin --role button --name Back
+pf input sendkeys '{ctrl+l}'
 pf screen grab --out screenshot.png
-```
-
-### Automate a document
-
-With KWrite installed, this example creates release notes, saves them, and
-verifies the result:
-
-```bash
-set -euo pipefail
-file=$(mktemp "$PWD/release-notes-XXXXXX.md")
-kwrite "$file" &
-id=$(pf window wait-for "$(basename "$file")" --timeout 15s | cut -f1)
-pf --sync input sendkeys --window-id "$id" \
-  'Release notes{enter}{enter}Tested on Linux{enter}{ctrl+s}'
-pf window close-id "$id" --verify --verify-timeout 10s
-printf 'Release notes\n\nTested on Linux\n' | cmp - "$file"
-printf 'Saved %s\n' "$file"
-```
-
-### Common tasks
-
-```sh
-pf a11y apps
-pf clipboard get
-pf desktop list
-pf window list
 ```
 
 Run a sequence of commands with `pf run task.pf`.
@@ -107,7 +89,7 @@ Run a sequence of commands with `pf run task.pf`.
 | Windows and virtual desktops | `pf window list`, `pf window activate-id`, `pf desktop list` |
 | Keyboard and pointer | `pf input type`, `pf input click-window`, `pf input move` |
 | Screenshots and visual search | `pf screen grab`, `pf find image`, `pf find text` |
-| Accessibility | `pf a11y apps`, `pf a11y wait`, `pf a11y action` |
+| Accessibility | `pf a11y find`, `pf a11y click`, `pf a11y wait` |
 | Scripts and workflows | `pf run`, `pf workflow status` |
 | Managed sessions | `pf session start`, `pf session check` |
 
