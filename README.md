@@ -39,6 +39,12 @@ one-time registration. To enable it during unattended installation:
 curl -fsSL https://raw.githubusercontent.com/nskaggs/perfuncted/main/scripts/install.sh | PF_KWIN_CAPTURE=yes sh
 ```
 
+### GNOME Wayland
+
+The native CLI installs its bundled GNOME Shell integration when a GNOME
+capability first needs it. Log out and back in once if prompted.
+Flatpak uses the host installation.
+
 ### Other installation methods
 
 **Go:**
@@ -68,18 +74,18 @@ pf screen grab --out screenshot.png
 
 ### Automate a document
 
-With FeatherPad installed, this example opens a document, writes meeting
-notes, saves them, and verifies the saved file:
+With KWrite installed, this example creates release notes, saves them, and
+verifies the result:
 
 ```bash
 set -euo pipefail
-file=$(mktemp "$PWD/meeting-notes-XXXXXX.txt")
-featherpad --standalone "$file" &
-id=$(pf window wait-for "$(basename "$file")" --timeout 10s | cut -f1)
+file=$(mktemp "$PWD/release-notes-XXXXXX.md")
+kwrite "$file" &
+id=$(pf window wait-for "$(basename "$file")" --timeout 15s | cut -f1)
 pf --sync input sendkeys --window-id "$id" \
-  'Meeting notes{enter}{enter}Confirm the venue{enter}Send invitations{enter}{ctrl+s}'
+  'Release notes{enter}{enter}Tested on Linux{enter}{ctrl+s}'
 pf window close-id "$id" --verify --verify-timeout 10s
-printf 'Meeting notes\n\nConfirm the venue\nSend invitations\n' | cmp - "$file"
+printf 'Release notes\n\nTested on Linux\n' | cmp - "$file"
 printf 'Saved %s\n' "$file"
 ```
 
