@@ -1006,7 +1006,7 @@ func selectFileGuarded(ctx context.Context, pf *perfuncted.Session, target *perf
 	if err := pf.Clipboard().WithContext(ctx).Set(path); err != nil { //nolint:contextcheck // Scoped context.
 		return err
 	}
-	for _, sequence := range []string{"{ctrl+l}", "{ctrl+v}", "{enter}"} {
+	for _, sequence := range []string{"{ctrl+l}", "{ctrl+v}"} {
 		if sequence == "{ctrl+v}" {
 			current, err := pf.Clipboard().WithContext(ctx).Get() //nolint:contextcheck // Scoped context.
 			if err != nil {
@@ -1023,21 +1023,37 @@ func selectFileGuarded(ctx context.Context, pf *perfuncted.Session, target *perf
 			return err
 		}
 	}
+	if err := sendChooserEnter(ctx, pf, target, false); err != nil {
+		return err
+	}
 	if confirm {
-		err := checkChooserFocus(ctx, target)
-		switch {
-		case errors.Is(err, perfuncted.ErrWindowNotFound):
-			// First Enter may have already closed the chooser. Never send
-			// another Enter to whatever application now owns focus.
-		case err != nil:
+		if err := sendChooserEnter(ctx, pf, target, true); err != nil {
 			return err
-		default:
-			if err := pf.Input().WithContext(ctx).SendKeys("{enter}"); err != nil { //nolint:contextcheck // Scoped context.
-				return err
-			}
 		}
 	}
 	return waitWindowGone(ctx, target, 10*time.Second, 75*time.Millisecond)
+}
+
+// GTK can process a pasted location and resolve it after input dispatch has
+// returned. Give each stage time to settle before rechecking focus and sending
+// Return. The window still has to close before selection is reported.
+func sendChooserEnter(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, allowClosed bool) error {
+	timer := time.NewTimer(250 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+	}
+	err := checkChooserFocus(ctx, target)
+	if allowClosed && errors.Is(err, perfuncted.ErrWindowNotFound) {
+		// The first Return may have accepted the selection on its own.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return pf.Input().WithContext(ctx).SendKeys("{enter}") //nolint:contextcheck // Scoped context.
 }
 
 func checkChooserFocus(ctx context.Context, target *perfuncted.Window) error {
