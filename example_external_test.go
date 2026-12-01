@@ -12,23 +12,28 @@ import (
 )
 
 func ExampleOpen() {
-	s, err := perfuncted.Open(perfuncted.Require(perfuncted.CapabilityInput))
+	s, err := perfuncted.Open(perfuncted.Require(perfuncted.CapabilityWindows))
 	if err != nil {
 		return
 	}
 	defer s.Close()
-	_ = s.Do(perfuncted.Type("Invoice {A} + tax"), perfuncted.Key("tab"), perfuncted.Type("12.34"))
-}
-
-// ExampleWindowTarget_Do compiles the opt-in window-targeted scripting path.
-// A real session requires a managed desktop with observable window identity.
-func ExampleWindowTarget_Do() {
-	s, err := perfuncted.Open(perfuncted.Require(perfuncted.CapabilityInput), perfuncted.Require(perfuncted.CapabilityWindows))
+	w, err := s.Windows().Find(window.Match{TitleContains: "Dolphin"})
 	if err != nil {
 		return
 	}
-	defer s.Close()
-	_ = s.Window("Editor").Do(perfuncted.Type("Hello"), perfuncted.Key("tab"))
+	original, err := w.Info()
+	if err != nil || original.Maximized || original.Fullscreen || original.Minimized {
+		return
+	}
+	defer func() { _ = w.Move(original.X, original.Y) }()
+	if err := w.Move(120, 80); err != nil {
+		return
+	}
+	moved, err := w.Info()
+	if err != nil || moved.X != 120 || moved.Y != 80 {
+		return
+	}
+	// Output:
 }
 
 func ExampleCapabilityStatus_Supports() {
@@ -63,20 +68,18 @@ func ExampleSession_Wait_cancellation() {
 }
 
 func ExampleAccessibilityLocator_ClickAndWait() {
-	verifiedSave := func(ctx context.Context, session *perfuncted.Session, window *perfuncted.Window, saved perfuncted.Condition) error {
-		locator := session.Accessibility().LocatorForWindow(window.ID().String(), accessibility.Selector{
-			Role: "button", Name: "Save",
-		}, accessibility.SnapshotOptions{})
-		receipt, _, err := locator.WithContext(ctx).ClickAndWait(saved)
+	verifiedBack := func(ctx context.Context, target *perfuncted.Window, navigated perfuncted.Condition) error {
+		locator := target.Locator(accessibility.Selector{Role: "button", Name: "Back"})
+		receipt, _, err := locator.WithContext(ctx).ClickAndWait(navigated)
 		if err != nil {
 			return err
 		}
 		if receipt.Dispatch != accessibility.DispatchAccepted || receipt.Outcome.Status != accessibility.ActionOutcomeVerified {
-			return errors.New("save action lacks accepted dispatch or independent verification")
+			return errors.New("back action lacks accepted dispatch or verified navigation")
 		}
 		return nil
 	}
-	_ = verifiedSave
+	_ = verifiedBack
 	// Output:
 }
 
@@ -85,32 +88,15 @@ func imageRect() (r image.Rectangle) {
 	return image.Rect(0, 0, 1, 1)
 }
 
-// ExampleWindow_Do shows reuse of one discovered window without a title lookup.
-func ExampleWindow_Do() {
-	s, err := perfuncted.Open()
-	if err != nil {
-		return
-	}
-	defer s.Close()
-	w, err := s.Windows().Find(window.Title("Editor"))
-	if err != nil {
-		return
-	}
-	if err := w.Do(perfuncted.Type("Hello"), perfuncted.Key("enter")); err != nil {
-		return
-	}
-	_, _ = w.Capture()
-}
-
 func ExampleWindow_Locator() {
 	s, err := perfuncted.Open(perfuncted.Require(perfuncted.CapabilityWindows, perfuncted.CapabilityAccessibility))
 	if err != nil {
 		return
 	}
 	defer s.Close()
-	w, err := s.Windows().Find(window.Title("Editor"))
+	w, err := s.Windows().Find(window.Match{TitleContains: "Dolphin"})
 	if err != nil {
 		return
 	}
-	_, _ = w.Locator(accessibility.Selector{Role: "button", Name: "Save"}).Click()
+	_, _ = w.Locator(accessibility.Selector{Role: "button", Name: "Back"}).Click()
 }

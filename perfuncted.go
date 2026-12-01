@@ -1,6 +1,10 @@
-// Package perfuncted is a Go library for automating Linux desktop applications.
-// It auto-detects the right backend at runtime across X11, wlroots Wayland
-// (Sway, Hyprland), KDE Plasma, and GNOME — no configuration needed.
+// Package perfuncted provides Go APIs for automating Linux desktop applications.
+// The `pf` CLI is the primary interface; see
+// https://github.com/nskaggs/perfuncted#readme for installation and commands.
+//
+// In Go, [Open] creates a desktop [Session]. Find a [Window], then use its
+// [AccessibilityLocator] to locate and operate accessible controls. Available
+// capabilities depend on the desktop session; inspect [Session.Capability].
 package perfuncted
 
 import (

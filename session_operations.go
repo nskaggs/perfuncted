@@ -62,7 +62,7 @@ func (h *Session) InvokeAccessibilityActionAndWait(root accessibility.NodeID, qu
 	return h.coreState().InvokeAccessibilityActionAndWait(ctx, root, query, actionName, snapshotOptions, postcondition, waitOptions...)
 }
 
-// Launch performs the scoped Launch operation.
+// Launch starts command as a session-owned application and returns its handle.
 func (h *Session) Launch(command Command) (r0 *Application, err error) {
 	ctx, finish, err := h.operationScope().begin(scopeStartup, 0)
 	if err != nil {
@@ -178,7 +178,8 @@ func (h InputBundle) KeyUp(key string) (err error) {
 	return h.handle.KeyUp(ctx, key)
 }
 
-// Click performs the scoped MouseClick operation.
+// Click sends a mouse click at desktop coordinates. It uses button 1 unless
+// one optional button is supplied.
 func (h InputBundle) Click(x int, y int, button ...int) (err error) {
 	if len(button) > 1 {
 		err = ErrInvalidArgument
@@ -413,7 +414,7 @@ func (h ScreenBundle) WithTimeout(d time.Duration) ScreenBundle {
 	return h
 }
 
-// Capture performs the scoped Capture operation.
+// Capture captures the full desktop, or the supplied region when one is given.
 func (h ScreenBundle) Capture(rect ...image.Rectangle) (r0 screen.Capture, err error) {
 	if len(rect) > 1 {
 		err = ErrInvalidArgument
@@ -732,7 +733,9 @@ func (h WindowBundle) Events() (r0 <-chan window.Event, err error) {
 	return h.state.events.subscribe(ctx, h.scope.core.ctx, stream, release)
 }
 
-// Find performs the scoped Find operation.
+// Find returns the unique window matching match. It returns
+// ErrWindowNotFound when there is no match and ErrWindowAmbiguous when there
+// is more than one.
 func (h WindowBundle) Find(match window.Match) (r0 *Window, err error) {
 	if validationErr := match.Validate(); validationErr != nil {
 		return nil, errors.Join(ErrInvalidArgument, validationErr)
@@ -1640,7 +1643,9 @@ func (h *AccessibilityLocator) WithTimeout(d time.Duration) *AccessibilityLocato
 	return &copy
 }
 
-// ClickAndWait performs the scoped ClickAndWait operation.
+// ClickAndWait dispatches the uniquely matched control's default action at
+// most once, then waits for the caller-supplied postcondition. It never repeats
+// an accepted action.
 func (h *AccessibilityLocator) ClickAndWait(postcondition Condition, options ...WaitOption) (r0 accessibility.ActionReceipt, r1 WaitEvidence, err error) {
 	ctx, finish, err := h.operationScope().begin(scopeBatch, 0)
 	if err != nil {
