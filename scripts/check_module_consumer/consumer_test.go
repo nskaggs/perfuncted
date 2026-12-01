@@ -119,4 +119,24 @@ func Watch(ctx context.Context, s *perfuncted.Session) (*perfuncted.ScreenWatch,
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("external module consumer failed: %v\n%s", err, output)
 	}
+	// Go-installed CLI binaries have no GoReleaser ldflags. Confirm that their
+	// version command instead reports the published module version.
+	bin := filepath.Join(tmp, "bin")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	install := exec.Command("go", "install", path+"/cmd/pf@"+version)
+	install.Dir = consumer
+	install.Env = append(command.Env, "GOBIN="+bin)
+	if output, err := install.CombinedOutput(); err != nil {
+		t.Fatalf("external module CLI install failed: %v\n%s", err, output)
+	}
+	output, err := exec.Command(filepath.Join(bin, "pf"), "version").CombinedOutput()
+	if err != nil {
+		t.Fatalf("installed pf version failed: %v\n%s", err, output)
+	}
+	wantVersion := "pf " + strings.TrimPrefix(version, "v") + "\n"
+	if !strings.HasPrefix(string(output), wantVersion) {
+		t.Fatalf("installed module version = %q, want prefix %q", output, wantVersion)
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"image"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +48,29 @@ func docsCmd(root *cobra.Command) *cobra.Command {
 
 // ── version ─────────────────────────────────────────────────────────────────────────
 
+// reportedVersion preserves an explicit release stamp, or uses the module
+// version embedded by `go install ...@version`. Local builds have no published
+// version, but must never print an empty one.
+func reportedVersion() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		return resolveVersion("", info.Main.Version)
+	}
+	return "unknown"
+}
+
+func resolveVersion(stamped, moduleVersion string) string {
+	if stamped != "" {
+		return stamped
+	}
+	if len(moduleVersion) > 1 && moduleVersion[0] == 'v' && moduleVersion[1] >= '0' && moduleVersion[1] <= '9' {
+		return moduleVersion[1:]
+	}
+	return "unknown"
+}
+
 func versionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
@@ -54,7 +78,7 @@ func versionCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
-			if err := writeCLIOutput(out, "pf %s\n", version); err != nil {
+			if err := writeCLIOutput(out, "pf %s\n", reportedVersion()); err != nil {
 				return err
 			}
 			if err := writeCLIOutput(out, "  commit:  %s\n", commit); err != nil {

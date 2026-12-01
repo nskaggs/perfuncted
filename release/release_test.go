@@ -139,9 +139,9 @@ func TestBinaryStatic(t *testing.T) {
 		}
 	})
 
-	t.Run("version_is_stamped_or_blank", func(t *testing.T) {
-		// Local builds may have an empty version because ldflags were not set.
-		// Release builds should be stamped by GoReleaser.
+	t.Run("version_is_nonempty", func(t *testing.T) {
+		// GoReleaser stamps a release; Go-installed binaries use their module
+		// version, and source builds report "unknown" instead of a blank value.
 		stdout, _, code := run(t, bin, "version")
 		if code != 0 {
 			t.Fatalf("version exit code = %d, want 0", code)
@@ -149,10 +149,10 @@ func TestBinaryStatic(t *testing.T) {
 		// Extract version token: first line is "pf <version>"
 		line := strings.SplitN(stdout, "\n", 2)[0]
 		fields := strings.Fields(line)
-		if len(fields) >= 2 {
-			ver := fields[1]
-			t.Logf("version: %s", ver)
+		if len(fields) != 2 {
+			t.Fatalf("version must include a nonempty value: %q", line)
 		}
+		t.Logf("version: %s", fields[1])
 	})
 
 	t.Run("version_help_exits_zero", func(t *testing.T) {

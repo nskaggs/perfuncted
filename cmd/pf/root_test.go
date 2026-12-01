@@ -1763,8 +1763,31 @@ func TestVersionCmd(t *testing.T) {
 	if !strings.HasPrefix(stdout, "pf ") {
 		t.Fatalf("stdout = %q, want it to start with 'pf '", stdout)
 	}
+	if firstLine := strings.SplitN(stdout, "\n", 2)[0]; len(strings.Fields(firstLine)) != 2 {
+		t.Fatalf("version must not be empty: %q", stdout)
+	}
 	if strings.Contains(stdout, "dev") {
 		t.Fatalf("stdout = %q, want it to avoid hardcoded dev", stdout)
+	}
+}
+
+func TestResolveVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, stamped, module, want string
+	}{
+		{"goreleaser stamp wins", "2.0.0", "v2.1.0", "2.0.0"},
+		{"go install released module", "", "v2.0.0", "2.0.0"},
+		{"go install prerelease module", "", "v2.0.0-rc.1", "2.0.0-rc.1"},
+		{"go install pseudo version", "", "v2.0.1-0.20261130000000-abc123", "2.0.1-0.20261130000000-abc123"},
+		{"go run local module", "", "(devel)", "unknown"},
+		{"unavailable build info", "", "", "unknown"},
+		{"invalid module version", "", "unexpected", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveVersion(tc.stamped, tc.module); got != tc.want {
+				t.Fatalf("resolveVersion(%q, %q) = %q, want %q", tc.stamped, tc.module, got, tc.want)
+			}
+		})
 	}
 }
 
