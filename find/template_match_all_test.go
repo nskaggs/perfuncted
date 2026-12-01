@@ -8,6 +8,8 @@ import (
 	"image"
 	"image/color"
 	"math/rand"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -442,12 +444,19 @@ func TestMatchTemplatesInImageCancelsBeforeReturningBoundedResults(t *testing.T)
 	src := image.NewNRGBA(image.Rect(0, 0, 1, 1))
 	ref := image.NewNRGBA(src.Bounds())
 	ref.SetNRGBA(0, 0, color.NRGBA{A: 255})
-	// Nine normalization/sample checks, three scan checks, then the final
-	// return authority check after the requested result count is reached.
-	ctx := &templateCancelAtContext{Context: context.Background(), at: 13}
+	// Cancel on the first context check back in the public method after the
+	// scanner ran. Setup and scan may add or remove checks independently.
+	scanning := false
+	ctx := &templateCheckContext{Context: context.Background(), check: func() bool {
+		if templateCheckWithin("scanTemplateExcluding") {
+			scanning = true
+			return false
+		}
+		return scanning && templateCheckWithin("MatchTemplatesInImage")
+	}}
 	got, err := MatchTemplatesInImage(ctx, src, src.Bounds(), ref, 1, 1)
 	if !errors.Is(err, context.Canceled) || got != nil {
-		t.Fatalf("final cancellation=%v %v checks=%d", got, err, ctx.calls)
+		t.Fatalf("final cancellation=%v %v, scanner reached=%v", got, err, scanning)
 	}
 }
 
@@ -455,9 +464,39 @@ func TestMatchTemplatesInImageDropsMidScanCancellation(t *testing.T) {
 	src := image.NewNRGBA(image.Rect(0, 0, 1, 1))
 	ref := image.NewNRGBA(src.Bounds())
 	ref.SetNRGBA(0, 0, color.NRGBA{A: 255})
-	ctx := &templateCancelAtContext{Context: context.Background(), at: 10}
+	ctx := &templateCheckContext{Context: context.Background(), check: func() bool {
+		return templateCheckWithin("collectTemplateMatches")
+	}}
 	result, err := MatchTemplatesInImage(ctx, src, src.Bounds(), ref, 1, 64)
 	if !errors.Is(err, context.Canceled) || result != nil {
-		t.Fatalf("midscan cancellation=%v %v checks=%d", result, err, ctx.calls)
+		t.Fatalf("midscan cancellation=%v %v", result, err)
+	}
+}
+
+type templateCheckContext struct {
+	context.Context
+	check func() bool
+}
+
+func (c *templateCheckContext) Err() error {
+	if c.check() {
+		return context.Canceled
+	}
+	return nil
+}
+
+// CallersFrames also reports inlined matcher functions.
+func templateCheckWithin(function string) bool {
+	var pcs [16]uintptr
+	n := runtime.Callers(2, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, "/find."+function) {
+			return true
+		}
+		if !more {
+			return false
+		}
 	}
 }

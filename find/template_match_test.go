@@ -6,8 +6,58 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"slices"
 	"testing"
 )
+
+func TestTemplateMatchPaddedTranslucentSubimages(t *testing.T) {
+	src, srcOK := image.NewNRGBA(image.Rect(-8, -7, 21, 22)).SubImage(image.Rect(-3, 2, 5, 8)).(*image.NRGBA)
+	ref, refOK := image.NewNRGBA(image.Rect(10, 20, 22, 30)).SubImage(image.Rect(13, 25, 15, 27)).(*image.NRGBA)
+	if !srcOK || !refOK {
+		t.Fatal("expected two NRGBA subimages")
+	}
+	at := image.Pt(1, 4)
+	for y := 0; y < 2; y++ {
+		for x := 0; x < 2; x++ {
+			pixel := color.NRGBA{R: byte(90 + 30*x), G: byte(75 + 30*y), B: 180, A: 128}
+			ref.SetNRGBA(ref.Rect.Min.X+x, ref.Rect.Min.Y+y, pixel)
+			src.SetNRGBA(at.X+x, at.Y+y, pixel)
+		}
+	}
+	// Mismatching RGB at zero reference alpha must not affect confidence.
+	ref.SetNRGBA(14, 26, color.NRGBA{R: 255})
+	src.SetNRGBA(at.X+1, at.Y+1, color.NRGBA{B: 255, A: 255})
+	area := image.Rect(-45, 13, -37, 19)
+	start := area.Min.Add(at.Sub(src.Rect.Min))
+	want := TemplateMatch{Rect: image.Rectangle{Min: start, Max: start.Add(ref.Rect.Size())}, Confidence: 1}
+	sourcePixels, referencePixels := slices.Clone(src.Pix), slices.Clone(ref.Pix)
+
+	for _, tc := range []struct {
+		name     string
+		src, ref image.Image
+	}{
+		{"NRGBA", src, ref},
+		// Expose only image.Image to force the generic conversion path.
+		{"generic", struct{ image.Image }{src}, struct{ image.Image }{ref}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			got, err := MatchTemplateInImage(ctx, tc.src, area, tc.ref, 1)
+			if err != nil || got != want {
+				t.Fatalf("single match = %v, %v; want %v", got, err, want)
+			}
+			for _, limit := range []int{1, 4} {
+				got, err := MatchTemplatesInImage(ctx, tc.src, area, tc.ref, 1, limit)
+				if err != nil || !slices.Equal(got, []TemplateMatch{want}) {
+					t.Fatalf("matches (limit %d) = %v, %v; want [%v]", limit, got, err, want)
+				}
+			}
+		})
+	}
+	if !slices.Equal(src.Pix, sourcePixels) || !slices.Equal(ref.Pix, referencePixels) {
+		t.Fatal("matching modified source or reference pixels")
+	}
+}
 
 type templateStaticScreen struct {
 	frame image.Image

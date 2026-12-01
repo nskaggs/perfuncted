@@ -119,6 +119,7 @@ func validateVerifiedTemplateCapture(capture VerifiedTemplateCapture, requested 
 // declared searchArea really is the area covered by src: the image-only API
 // cannot independently verify capture provenance, even at integral scales.
 // Context checks run during normalization, scanning, and pixel comparison.
+// Callers must keep the input images unchanged until the search returns.
 func MatchTemplateInImage(
 	ctx context.Context,
 	src image.Image,
@@ -185,6 +186,7 @@ func MatchTemplates(ctx context.Context, sc Screenshotter, area image.Rectangle,
 
 // MatchTemplatesInImage searches an already-captured image. The caller must
 // attest that src represents area; this API cannot verify capture provenance.
+// Callers must keep the input images unchanged until the search returns.
 func MatchTemplatesInImage(ctx context.Context, src image.Image, area image.Rectangle, reference image.Image, minConfidence float64, maxResults int) ([]TemplateMatch, error) {
 	ctx = contextutil.Default(ctx)
 	if err := validateTemplateMatchLimit(maxResults); err != nil {
@@ -544,6 +546,11 @@ func scaleTemplateOffset(offset uint64, from, to int, roundUp bool) uint64 {
 func packedTemplateImage(ctx context.Context, img image.Image) (*image.NRGBA, error) {
 	if err := contextErr(ctx); err != nil {
 		return nil, err
+	}
+	// The caller validated the layout. The scanner uses offsets relative to
+	// Pix[0] and honors Stride, including for subimages with nonzero bounds.
+	if packed, ok := img.(*image.NRGBA); ok {
+		return packed, nil
 	}
 	bounds := img.Bounds()
 	// Rebase potentially nonzero image bounds to a compact zero-origin frame.
