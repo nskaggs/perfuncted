@@ -8,7 +8,6 @@ import (
 	"image"
 	"math"
 	"slices"
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -245,15 +244,13 @@ func matchOCRWords(ctx context.Context, words []OCRWord, capture VerifiedTemplat
 		limit = defaultOCRMatches
 	}
 	for _, key := range sortedOCRLineKeys(lines) {
-		matches, err := matchOCRLine(ctx, lines[key], capture, queryTokens, options.MatchMode)
+		matches, err := appendOCRLineMatches(ctx, result.Matches, lines[key], capture, queryTokens, options.MatchMode)
 		if err != nil {
 			return TextResult{}, err
 		}
-		result.Matches = append(result.Matches, matches...)
+		result.Matches = matches
 	}
-	sort.SliceStable(result.Matches, func(i, j int) bool {
-		return ocrMatchLess(result.Matches[i], result.Matches[j])
-	})
+	slices.SortStableFunc(result.Matches, compareOCRMatches)
 	if err := contextErr(ctx); err != nil {
 		return TextResult{}, err
 	}
@@ -326,24 +323,23 @@ func sortedOCRLineKeys(lines map[ocrLineKey][]OCRWord) []ocrLineKey {
 	return keys
 }
 
-func matchOCRLine(ctx context.Context, line []OCRWord, capture VerifiedTemplateCapture, tokens []string, mode TextMatchMode) ([]TextMatch, error) {
-	sort.SliceStable(line, func(i, j int) bool {
-		if line[i].Word != line[j].Word {
-			return line[i].Word < line[j].Word
+func appendOCRLineMatches(ctx context.Context, matches []TextMatch, line []OCRWord, capture VerifiedTemplateCapture, tokens []string, mode TextMatchMode) ([]TextMatch, error) {
+	slices.SortStableFunc(line, func(a, b OCRWord) int {
+		if n := cmp.Compare(a.Word, b.Word); n != 0 {
+			return n
 		}
-		if line[i].PixelRect.Min.X != line[j].PixelRect.Min.X {
-			return line[i].PixelRect.Min.X < line[j].PixelRect.Min.X
+		if n := cmp.Compare(a.PixelRect.Min.X, b.PixelRect.Min.X); n != 0 {
+			return n
 		}
-		return line[i].PixelRect.Min.Y < line[j].PixelRect.Min.Y
+		return cmp.Compare(a.PixelRect.Min.Y, b.PixelRect.Min.Y)
 	})
-	var matches []TextMatch
 	for start := 0; start+len(tokens) <= len(line); start++ {
 		if err := contextErr(ctx); err != nil {
 			return nil, err
 		}
 		span := line[start : start+len(tokens)]
 		if !slices.EqualFunc(span, tokens, func(word OCRWord, token string) bool {
-			return normalizeOCRWord(word.Text, mode) == token
+			return ocrWordMatches(word.Text, token, mode)
 		}) {
 			continue
 		}
@@ -386,17 +382,17 @@ func ocrSpanMatch(words []OCRWord, capture VerifiedTemplateCapture) (TextMatch, 
 	return match, nil
 }
 
-func ocrMatchLess(a, b TextMatch) bool {
-	if a.Rect.Min.Y != b.Rect.Min.Y {
-		return a.Rect.Min.Y < b.Rect.Min.Y
+func compareOCRMatches(a, b TextMatch) int {
+	if n := cmp.Compare(a.Rect.Min.Y, b.Rect.Min.Y); n != 0 {
+		return n
 	}
-	if a.Rect.Min.X != b.Rect.Min.X {
-		return a.Rect.Min.X < b.Rect.Min.X
+	if n := cmp.Compare(a.Rect.Min.X, b.Rect.Min.X); n != 0 {
+		return n
 	}
-	if a.Rect.Max.Y != b.Rect.Max.Y {
-		return a.Rect.Max.Y < b.Rect.Max.Y
+	if n := cmp.Compare(a.Rect.Max.Y, b.Rect.Max.Y); n != 0 {
+		return n
 	}
-	return a.Text < b.Text
+	return cmp.Compare(a.Text, b.Text)
 }
 
 func lineTopLeft(words []OCRWord) (x, y int) {
@@ -443,11 +439,23 @@ func ocrQueryTokens(query string, mode TextMatchMode) ([]string, error) {
 	return tokens, nil
 }
 
-func normalizeOCRWord(text string, mode TextMatchMode) string {
-	if mode == TextMatchNormalizeCase || mode == TextMatchNormalize {
-		return strings.Map(unicode.ToLower, text)
+// Tokens are already normalized and provider words have been validated.
+// Compare lowercase runes directly so unsuccessful spans need no strings.
+func ocrWordMatches(text, token string, mode TextMatchMode) bool {
+	if text == token {
+		return true
 	}
-	return text
+	if mode != TextMatchNormalizeCase && mode != TextMatchNormalize {
+		return false
+	}
+	for _, r := range text {
+		want, width := utf8.DecodeRuneInString(token)
+		if width == 0 || unicode.ToLower(r) != want {
+			return false
+		}
+		token = token[width:]
+	}
+	return token == ""
 }
 
 func mapOCRRect(rect image.Rectangle, capture VerifiedTemplateCapture) (image.Rectangle, error) {

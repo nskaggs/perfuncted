@@ -5,7 +5,9 @@ import (
 	"errors"
 	"image"
 	"math"
+	"strings"
 	"testing"
+	"unicode"
 )
 
 type textTestCapture struct {
@@ -40,6 +42,36 @@ func (r *textTestRecognizer) Recognize(_ context.Context, _ image.Image) ([]OCRW
 		r.cancel()
 	}
 	return r.words, r.err
+}
+
+func TestOCRWordMatchesLowercaseOracle(t *testing.T) {
+	words := []string{"İSTANBUL", "istanbul", "KEY", "key", "ſ", "S", "Σ", "σ", "ς", "\ufffd", "word\ufffd", "WORD"}
+	for _, mode := range []TextMatchMode{TextMatchExact, TextMatchNormalizeWhitespace, TextMatchNormalizeCase, TextMatchNormalize} {
+		for _, word := range words {
+			for _, query := range words {
+				wantWord, wantQuery := word, query
+				if mode == TextMatchNormalizeCase || mode == TextMatchNormalize {
+					wantWord, wantQuery = strings.Map(unicode.ToLower, word), strings.Map(unicode.ToLower, query)
+				}
+				if got, want := ocrWordMatches(word, wantQuery, mode), wantWord == wantQuery; got != want {
+					t.Fatalf("mode %q word %q query %q: got %t, want %t", mode, word, query, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestOCRLineSortPreservesProviderOrderForTiedWords(t *testing.T) {
+	box := image.Rect(2, 3, 7, 8)
+	provider := &textTestRecognizer{words: []OCRWord{
+		{Text: "first", Word: 1, PixelRect: box},
+		{Text: "second", Word: 1, PixelRect: box},
+	}}
+	img := image.NewNRGBA(image.Rect(0, 0, 10, 10))
+	got, err := RecognizeTextInImage(context.Background(), img, "first second", TextOptions{Recognizer: provider})
+	if err != nil || len(got.Matches) != 1 || got.Matches[0].Text != "first second" || got.Matches[0].Rect != box {
+		t.Fatalf("tied words: got %+v, %v", got, err)
+	}
 }
 
 func TestFindTextMapsNormalizedPhraseAndOrdersMultipleMatches(t *testing.T) {
