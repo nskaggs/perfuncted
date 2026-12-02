@@ -1,6 +1,7 @@
 package accessibility
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1623,13 +1624,13 @@ func matchesSelectorNode(node Node, selector Selector) bool {
 	if want := selector.RoleExact; want != "" && !strings.EqualFold(node.Role, want) {
 		return false
 	}
-	if want := selector.Name; want != "" && !strings.Contains(strings.ToLower(node.Name), want) {
+	if want := selector.Name; want != "" && !containsLowered(node.Name, want) {
 		return false
 	}
-	if want := selector.Role; want != "" && !strings.Contains(strings.ToLower(node.Role), want) {
+	if want := selector.Role; want != "" && !containsLowered(node.Role, want) {
 		return false
 	}
-	if want := selector.Text; want != "" && !strings.Contains(strings.ToLower(node.Text), want) {
+	if want := selector.Text; want != "" && !containsLowered(node.Text, want) {
 		return false
 	}
 	return matchesStates(node.States, selector.States) && matchesAttributes(node.Attributes, selector.Attributes)
@@ -1660,7 +1661,27 @@ func matchesLabel(byID map[NodeID]*Node, labelsFor map[NodeID][]NodeID, node Nod
 }
 
 func labelMatches(label Node, want string) bool {
-	return strings.Contains(strings.ToLower(label.Name), want) || strings.Contains(strings.ToLower(label.Text), want)
+	return containsLowered(label.Name, want) || containsLowered(label.Text, want)
+}
+
+// containsLowered has the same byte-substring semantics as lowercasing text
+// first. Short ASCII strings can be lowercased without allocating a string.
+func containsLowered(text, want string) bool {
+	var folded [128]byte
+	if len(text) <= len(folded) {
+		for i := 0; i < len(text); i++ {
+			c := text[i]
+			if c >= utf8.RuneSelf {
+				return strings.Contains(strings.ToLower(text), want)
+			}
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			folded[i] = c
+		}
+		return bytes.Contains(folded[:len(text)], []byte(want))
+	}
+	return strings.Contains(strings.ToLower(text), want)
 }
 
 func normalizedAncestors(requested []AncestorSelector) []AncestorSelector {

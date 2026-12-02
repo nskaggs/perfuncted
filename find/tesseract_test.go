@@ -71,6 +71,18 @@ func TestParseTesseractTSVWordsAndConfidence(t *testing.T) {
 	}
 }
 
+func TestParseTesseractTSVUnicodeWordBoundaries(t *testing.T) {
+	const row = "5\t1\t2\t3\t4\t1\t0\t0\t2\t2\t90\t"
+	const surrounded = "\u2003café\u00a0"
+	words, err := parseTesseractTSV([]byte(validTesseractHeader+row+surrounded+"\n"+row+"\u2003"), 10, 10)
+	if err != nil || len(words) != 1 || words[0].Text != surrounded {
+		t.Fatalf("parse = %+v, %v", words, err)
+	}
+	if _, err := parseTesseractTSV([]byte(validTesseractHeader+row+"two\u2003words"), 10, 10); !errors.Is(err, ErrOCRRecognition) {
+		t.Fatalf("Unicode-separated words returned %v", err)
+	}
+}
+
 func TestParseTesseractTSVRejectsMalformedUntrustedRows(t *testing.T) {
 	cases := map[string]string{
 		"header":                "wrong\theader\n",

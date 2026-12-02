@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
@@ -232,10 +233,11 @@ func encodeTesseractInput(img image.Image) (limitedBuffer, int, int, error) {
 
 func parseTesseractWord(row []string, width, height int) (OCRWord, bool, error) {
 	text := row[11]
-	if strings.TrimSpace(text) == "" {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
 		return OCRWord{}, false, nil
 	}
-	if len(text) > maxOCRWordBytes || !utf8.ValidString(text) || strings.ContainsRune(text, '\x00') || len(strings.Fields(text)) != 1 {
+	if len(text) > maxOCRWordBytes || !utf8.ValidString(text) || strings.ContainsRune(text, '\x00') || strings.IndexFunc(trimmed, unicode.IsSpace) >= 0 {
 		return OCRWord{}, false, fmt.Errorf("find: invalid Tesseract word text: %w", ErrOCRRecognition)
 	}
 	ids, coords, err := parseTesseractWordGeometry(row, width, height)

@@ -169,6 +169,21 @@ func TestPerformanceSelectorMatchesIndependentGraphReference(t *testing.T) {
 	}
 }
 
+func TestSelectorLoweredSubstringMatchesStandardLibrary(t *testing.T) {
+	for _, text := range []string{
+		"", "DoCUMENT 42", "Line\x00END", "Σ ς K", "İSTANBUL", "Invalid \xff TEXT", "invalid \xff text",
+		strings.Repeat("A", 127), strings.Repeat("A", 128), strings.Repeat("A", 129),
+		strings.Repeat("X", 127) + "İ",
+	} {
+		for _, query := range []string{"", "document", "42", "\x00end", "σ", "ς", "k", "istanbul", "\xff", "\ufffd", "aa", "xi", "missing"} {
+			want := strings.Contains(strings.ToLower(text), query)
+			if got := containsLowered(text, query); got != want {
+				t.Fatalf("containsLowered(%q, %q) = %t, want %t", text, query, got, want)
+			}
+		}
+	}
+}
+
 func performanceCacheCloneFixture() Snapshot {
 	node := func(path string) Node {
 		id := NodeID{BusName: "org.test.Clone", ObjectPath: path, Generation: 4, Incarnation: 1}
