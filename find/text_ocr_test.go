@@ -304,6 +304,37 @@ func TestReviewOCRLimitPreservesGlobalReadingOrder(t *testing.T) {
 	}
 }
 
+func TestOCRMatchCollectorMatchesFullStableSort(t *testing.T) {
+	matches := make([]TextMatch, 129)
+	for i := range matches {
+		confidence := float64(i)
+		x, y := (i*3)%4, (i*11)%7
+		rect := image.Rect(x, y, x+1+i%3, y+2)
+		matches[i] = TextMatch{Text: "CAFÉ", Rect: rect, PixelRect: rect, Confidence: &confidence}
+	}
+	sorted := slices.Clone(matches)
+	slices.SortStableFunc(sorted, compareOCRMatches)
+	for _, limit := range []int{1, 3, 8, 64, len(matches), defaultOCRMatches} {
+		collector := ocrMatchCollector{limit: limit}
+		for _, match := range matches {
+			collector.add(match)
+			if cap(collector.matches) > 2*limit || len(collector.matches) >= 2*limit {
+				t.Fatalf("limit %d: retained %d of %d slots", limit, len(collector.matches), cap(collector.matches))
+			}
+		}
+		collector.sortAndTrim()
+		want := sorted[:min(limit, len(sorted))]
+		if !slices.Equal(collector.matches, want) || collector.truncated != (limit < len(sorted)) {
+			t.Fatalf("limit %d: result diverged from a full stable sort", limit)
+		}
+		for _, discarded := range collector.matches[len(collector.matches):cap(collector.matches)] {
+			if discarded != (TextMatch{}) {
+				t.Fatalf("limit %d: discarded match storage was not cleared", limit)
+			}
+		}
+	}
+}
+
 func TestOCRRejectsMalformedPackedStorageBeforeRecognition(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(4, 8, 8, 12))
 	img.Pix = img.Pix[:1]

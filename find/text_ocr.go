@@ -245,22 +245,54 @@ func matchOCRWords(ctx context.Context, words []OCRWord, capture VerifiedTemplat
 		limit = defaultOCRMatches
 	}
 	var confidences ocrConfidenceSlots
+	collector := ocrMatchCollector{matches: result.Matches, limit: limit}
 	for _, key := range sortedOCRLineKeys(lines.all, len(lines.spans)) {
-		matches, err := appendOCRLineMatches(ctx, result.Matches, lines.line(key), capture, queryTokens, options.MatchMode, &confidences)
-		if err != nil {
+		if err := collectOCRLineMatches(ctx, &collector, lines.line(key), capture, queryTokens, options.MatchMode, &confidences); err != nil {
 			return TextResult{}, err
 		}
-		result.Matches = matches
 	}
-	slices.SortStableFunc(result.Matches, compareOCRMatches)
+	collector.sortAndTrim()
 	if err := contextErr(ctx); err != nil {
 		return TextResult{}, err
 	}
-	if len(result.Matches) > limit {
-		result.Matches = slices.Clone(result.Matches[:limit])
-		result.Truncated = true
+	result.Matches = collector.matches
+	result.Truncated = collector.truncated
+	if result.Truncated {
+		result.Matches = slices.Clone(result.Matches)
 	}
 	return result, nil
+}
+
+// Keep at most two batches of candidates while still checking every span.
+// A stable trim retains the earliest discovery on ties, including ties
+// between candidates already kept and candidates discovered later.
+type ocrMatchCollector struct {
+	matches   []TextMatch
+	limit     int
+	truncated bool
+}
+
+func (c *ocrMatchCollector) add(match TextMatch) {
+	ceiling := 2 * c.limit
+	if len(c.matches) == cap(c.matches) {
+		next := min(ceiling, max(1, 2*cap(c.matches)))
+		grown := make([]TextMatch, len(c.matches), next)
+		copy(grown, c.matches)
+		c.matches = grown
+	}
+	c.matches = append(c.matches, match)
+	if len(c.matches) == ceiling {
+		c.sortAndTrim()
+	}
+}
+
+func (c *ocrMatchCollector) sortAndTrim() {
+	slices.SortStableFunc(c.matches, compareOCRMatches)
+	if len(c.matches) > c.limit {
+		clear(c.matches[c.limit:])
+		c.matches = c.matches[:c.limit]
+		c.truncated = true
+	}
 }
 
 func validOCRWord(word OCRWord, bounds image.Rectangle) bool {
@@ -365,7 +397,7 @@ func sortedOCRLineKeys(lines iter.Seq2[ocrLineKey, []OCRWord], count int) []ocrL
 	return keys
 }
 
-func appendOCRLineMatches(ctx context.Context, matches []TextMatch, line []OCRWord, capture VerifiedTemplateCapture, tokens []string, mode TextMatchMode, confidences *ocrConfidenceSlots) ([]TextMatch, error) {
+func collectOCRLineMatches(ctx context.Context, collector *ocrMatchCollector, line []OCRWord, capture VerifiedTemplateCapture, tokens []string, mode TextMatchMode, confidences *ocrConfidenceSlots) error {
 	slices.SortStableFunc(line, func(a, b OCRWord) int {
 		if n := cmp.Compare(a.Word, b.Word); n != 0 {
 			return n
@@ -377,7 +409,7 @@ func appendOCRLineMatches(ctx context.Context, matches []TextMatch, line []OCRWo
 	})
 	for start := 0; start+len(tokens) <= len(line); start++ {
 		if err := contextErr(ctx); err != nil {
-			return nil, err
+			return err
 		}
 		span := line[start : start+len(tokens)]
 		if !slices.EqualFunc(span, tokens, func(word OCRWord, token string) bool {
@@ -387,11 +419,11 @@ func appendOCRLineMatches(ctx context.Context, matches []TextMatch, line []OCRWo
 		}
 		match, err := ocrSpanMatch(span, capture, confidences)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		matches = append(matches, match)
+		collector.add(match)
 	}
-	return matches, nil
+	return nil
 }
 
 // Each match gets its own value. Small chunks avoid allocating per match while
