@@ -257,7 +257,7 @@ func TestSemanticSelectorRejectsRepeatedAncestorFromParentCycle(t *testing.T) {
 	target := Node{ID: targetID, Role: "entry", Parent: containerID}
 	container := Node{ID: containerID, Role: "group", Name: "Compose", Parent: intermediateID}
 	middle := Node{ID: intermediateID, Role: "section", Name: "Details", Parent: containerID}
-	nodes := map[NodeID]Node{targetID: target, containerID: container, intermediateID: middle}
+	nodes := map[NodeID]*Node{targetID: &target, containerID: &container, intermediateID: &middle}
 	repeated := []AncestorSelector{{Role: "group", Name: "Compose"}, {Role: "group", Name: "Compose"}}
 	if matchesAncestors(nodes, target, repeated) {
 		t.Fatal("cyclic AT-SPI parent chain re-used the same Compose group for two required ancestors")
@@ -268,8 +268,7 @@ func TestSemanticSelectorRejectsRepeatedAncestorFromParentCycle(t *testing.T) {
 	// A real distinct outer group must still authorize repeated constraints.
 	outerID := NodeID{BusName: targetID.BusName, ObjectPath: "/outer", Generation: 7}
 	middle.Parent = outerID
-	nodes[intermediateID] = middle
-	nodes[outerID] = Node{ID: outerID, Role: "group", Name: "Compose"}
+	nodes[outerID] = &Node{ID: outerID, Role: "group", Name: "Compose"}
 	if !matchesAncestors(nodes, target, repeated) {
 		t.Fatal("two distinct Compose ancestors were rejected")
 	}
@@ -1472,12 +1471,12 @@ func TestSelectorMissingAncestorCannotAuthorizeDescendantMatch(t *testing.T) {
 	root := NodeID{BusName: "org.example.Editor", ObjectPath: "/root", Generation: 4}
 	group := NodeID{BusName: root.BusName, ObjectPath: "/missing-group", Generation: 4}
 	leaf := Node{ID: NodeID{BusName: root.BusName, ObjectPath: "/button", Generation: 4}, Parent: group, Name: "Submit", Role: "push-button"}
-	byID := map[NodeID]Node{leaf.ID: leaf, root: {ID: root, Role: "frame", Name: "Editor"}}
+	byID := map[NodeID]*Node{leaf.ID: &leaf, root: {ID: root, Role: "frame", Name: "Editor"}}
 	constraints := []AncestorSelector{{Role: "frame", Name: "Editor"}}
 	if matchesAncestors(byID, leaf, constraints) {
 		t.Fatal("unobserved parent chain authorized descendant selector")
 	}
-	byID[group] = Node{ID: group, Parent: root, Role: "group", Name: "Form"}
+	byID[group] = &Node{ID: group, Parent: root, Role: "group", Name: "Form"}
 	if !matchesAncestors(byID, leaf, constraints) {
 		t.Fatal("complete observed parent chain rejected")
 	}

@@ -1285,6 +1285,19 @@ func TestFilterSnapshotSelectorResolvesLabelAndOrderedAncestors(t *testing.T) {
 	if len(got) != 1 || got[0].ID != field {
 		t.Fatalf("selector matches = %+v, want field %v", got, field)
 	}
+	got[0].ID = NodeID{}
+	if snapshot.Nodes[3].ID != field {
+		t.Fatal("changing a returned node value modified the snapshot")
+	}
+
+	// The relation still names the old ID. A new incarnation at the same
+	// object path cannot provide the missing label evidence.
+	snapshot.Nodes[2].Relations = nil
+	snapshot.Nodes[2].ID.Incarnation++
+	snapshot.Nodes[3].Relations = map[string][]NodeID{"labelled-by": {label}}
+	if got := FilterSnapshotSelector(snapshot, Selector{Role: "input", Label: "email"}); len(got) != 0 {
+		t.Fatalf("stale label identity matched: %+v", got)
+	}
 }
 
 func TestValidateSemanticSnapshotRejectsIncompleteTargetEvidence(t *testing.T) {

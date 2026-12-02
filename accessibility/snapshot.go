@@ -1439,15 +1439,16 @@ func FilterSnapshotSelector(snapshot Snapshot, selector Selector) []Node {
 	selector.Label = strings.ToLower(strings.TrimSpace(selector.Label))
 	ancestors := normalizedAncestors(selector.Ancestors)
 
-	result := make([]Node, 0)
-	var byID map[NodeID]Node
+	var matches []*Node
+	var byID map[NodeID]*Node
 	var labelsFor map[NodeID][]NodeID
 	if selector.Label != "" || len(ancestors) > 0 {
-		byID = make(map[NodeID]Node, len(snapshot.Nodes))
+		byID = make(map[NodeID]*Node, len(snapshot.Nodes))
 		if selector.Label != "" {
 			labelsFor = make(map[NodeID][]NodeID, len(snapshot.Nodes)/2)
 		}
-		for _, node := range snapshot.Nodes {
+		for i := range snapshot.Nodes {
+			node := &snapshot.Nodes[i]
 			byID[node.ID] = node
 			if labelsFor != nil {
 				for _, target := range node.Relations["label-for"] {
@@ -1460,11 +1461,17 @@ func FilterSnapshotSelector(snapshot Snapshot, selector Selector) []Node {
 	if len(ancestors) > 0 {
 		visited = make(map[NodeID]struct{}, min(len(snapshot.Nodes), 16))
 	}
-	for _, node := range snapshot.Nodes {
-		if !matchesSelectorNode(node, selector) || !matchesLabel(byID, labelsFor, node, selector.Label) || !matchesNormalizedAncestors(byID, node, ancestors, visited) {
+	for i := range snapshot.Nodes {
+		node := &snapshot.Nodes[i]
+		if !matchesSelectorNode(*node, selector) || !matchesLabel(byID, labelsFor, *node, selector.Label) || !matchesNormalizedAncestors(byID, *node, ancestors, visited) {
 			continue
 		}
-		result = append(result, node)
+		matches = append(matches, node)
+	}
+	// Keep the search scratch compact and copy full nodes only once.
+	result := make([]Node, len(matches))
+	for i, node := range matches {
+		result[i] = *node
 	}
 	return result
 }
@@ -1629,7 +1636,7 @@ func matchesSelectorNode(node Node, selector Selector) bool {
 }
 
 // matchesLabel receives the label normalized once for this filter invocation.
-func matchesLabel(byID map[NodeID]Node, labelsFor map[NodeID][]NodeID, node Node, want string) bool {
+func matchesLabel(byID map[NodeID]*Node, labelsFor map[NodeID][]NodeID, node Node, want string) bool {
 	if want == "" {
 		return true
 	}
@@ -1637,7 +1644,7 @@ func matchesLabel(byID map[NodeID]Node, labelsFor map[NodeID][]NodeID, node Node
 		if id == node.ID {
 			continue
 		}
-		if label, ok := byID[id]; ok && labelMatches(label, want) {
+		if label, ok := byID[id]; ok && labelMatches(*label, want) {
 			return true
 		}
 	}
@@ -1645,7 +1652,7 @@ func matchesLabel(byID map[NodeID]Node, labelsFor map[NodeID][]NodeID, node Node
 		if labelID == node.ID {
 			continue
 		}
-		if label, ok := byID[labelID]; ok && labelMatches(label, want) {
+		if label, ok := byID[labelID]; ok && labelMatches(*label, want) {
 			return true
 		}
 	}
@@ -1670,11 +1677,11 @@ func normalizedAncestors(requested []AncestorSelector) []AncestorSelector {
 	return normalized
 }
 
-func matchesAncestors(byID map[NodeID]Node, node Node, requested []AncestorSelector) bool {
+func matchesAncestors(byID map[NodeID]*Node, node Node, requested []AncestorSelector) bool {
 	return matchesNormalizedAncestors(byID, node, normalizedAncestors(requested), make(map[NodeID]struct{}, min(len(byID), 16)))
 }
 
-func matchesNormalizedAncestors(byID map[NodeID]Node, node Node, requested []AncestorSelector, visited map[NodeID]struct{}) bool {
+func matchesNormalizedAncestors(byID map[NodeID]*Node, node Node, requested []AncestorSelector, visited map[NodeID]struct{}) bool {
 	if len(requested) == 0 {
 		return true
 	}
@@ -1696,7 +1703,7 @@ func matchesNormalizedAncestors(byID map[NodeID]Node, node Node, requested []Anc
 			if !ok {
 				return false
 			}
-			if matchesSelectorNode(ancestor, Selector{Role: constraint.Role, Name: constraint.Name}) {
+			if matchesSelectorNode(*ancestor, Selector{Role: constraint.Role, Name: constraint.Name}) {
 				parent = ancestor.Parent
 				found = true
 				break
