@@ -1019,7 +1019,10 @@ func (b *RemoteDesktopBackend) validateTypeHeldSequence(actions []keySend, keyco
 }
 
 func modifierNames(mod modifiers) []string {
-	var names []string
+	return appendModifierNames(nil, mod)
+}
+
+func appendModifierNames(names []string, mod modifiers) []string {
 	if mod.shift {
 		names = append(names, "shift")
 	}

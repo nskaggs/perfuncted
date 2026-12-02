@@ -394,6 +394,7 @@ func (b *XTestBackend) typeContext(ctx context.Context, s string) error { //noli
 	}
 	// Validate the entire logical command before producing its first XTEST
 	// event. A missing keysym at the tail must not partially type the prefix.
+	var modifierCodes [4]xproto.Keycode
 	for _, a := range actions {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -407,7 +408,7 @@ func (b *XTestBackend) typeContext(ctx context.Context, s string) error { //noli
 			if _, err := b.keycodeFor(a.key); err != nil {
 				return err
 			}
-			if _, err := b.temporaryModifierKeycodes(a.modifiers); err != nil {
+			if _, err := b.temporaryModifierKeycodes(modifierCodes[:0], a.modifiers); err != nil {
 				return err
 			}
 		}
@@ -487,7 +488,8 @@ func (b *XTestBackend) typeAction(ctx context.Context, a keySend) (err error) { 
 	if err != nil {
 		return err
 	}
-	modKeys, err := b.temporaryModifierKeycodes(a.modifiers)
+	var modifierCodes [4]xproto.Keycode
+	modKeys, err := b.temporaryModifierKeycodes(modifierCodes[:0], a.modifiers)
 	if err != nil {
 		return err
 	}
@@ -651,11 +653,9 @@ func (b *XTestBackend) temporaryModifiers(codes []xproto.Keycode) []xproto.Keyco
 	return out
 }
 
-func (b *XTestBackend) temporaryModifierKeycodes(mod modifiers) ([]xproto.Keycode, error) {
-	keys := modifierNames(mod)
-
-	out := make([]xproto.Keycode, 0, len(keys))
-	for _, key := range keys {
+func (b *XTestBackend) temporaryModifierKeycodes(out []xproto.Keycode, mod modifiers) ([]xproto.Keycode, error) {
+	var names [4]string
+	for _, key := range appendModifierNames(names[:0], mod) {
 		kc, err := b.keycodeFor(key)
 		if err != nil {
 			return nil, err

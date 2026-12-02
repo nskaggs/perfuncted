@@ -62,6 +62,29 @@ func TestPerformanceNRGBAHashExhaustiveAlphaAndLayouts(t *testing.T) {
 	}
 }
 
+func TestPerformanceNRGBAHashOpaqueChunksAndMixedTail(t *testing.T) {
+	const chunkPixels = 8192
+	parent := image.NewNRGBA(image.Rect(-6, 9, chunkPixels+8, 13))
+	for i := 0; i < len(parent.Pix); i += 4 {
+		parent.Pix[i], parent.Pix[i+1], parent.Pix[i+2], parent.Pix[i+3] = byte(i), byte(i>>8), 91, 255
+	}
+	for _, width := range []int{1, 3, chunkPixels + 1} {
+		bounds := image.Rect(-2, 10, -2+width, 12)
+		crop := parent.SubImage(bounds)
+		check := func() {
+			t.Helper()
+			if got, want := PixelHash(crop, nil), performanceOriginalNRGBAHash(crop); got != want {
+				t.Fatalf("width %d: hash=%08x independent=%08x", width, got, want)
+			}
+		}
+		check()
+		last := parent.PixOffset(bounds.Max.X-1, bounds.Max.Y-1)
+		parent.Pix[last+3] = 127
+		check()
+		parent.Pix[last+3] = 255
+	}
+}
+
 type performanceCountingHash struct {
 	hash.Hash32
 	writes int

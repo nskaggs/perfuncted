@@ -1,6 +1,7 @@
 package find
 
 import (
+	"encoding/binary"
 	"hash/crc32"
 	"image"
 )
@@ -16,15 +17,22 @@ func pixelHashNRGBA(img *image.NRGBA, bounds image.Rectangle) uint32 {
 	if !ok {
 		return 0
 	}
-	var scratch [32 * 1024]byte
-	chunk := scratch[:min(rowBytes, len(scratch))]
+	const chunkBytes = 32 * 1024
+	var scratch []byte
 	var sum uint32
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 		start := img.PixOffset(bounds.Min.X, y)
 		row := img.Pix[start : start+rowBytes]
-		for offset := 0; offset < len(row); offset += len(chunk) {
-			dst := chunk[:min(len(chunk), len(row)-offset)]
-			src := row[offset : offset+len(dst)]
+		for offset := 0; offset < len(row); offset += chunkBytes {
+			src := row[offset : offset+min(chunkBytes, len(row)-offset)]
+			if opaqueNRGBAChunk(src) {
+				sum = crc32.Update(sum, crc32.IEEETable, src)
+				continue
+			}
+			if scratch == nil {
+				scratch = make([]byte, min(rowBytes, chunkBytes))
+			}
+			dst := scratch[:len(src)]
 			copy(dst, src)
 			for i := 0; i < len(dst); i += 4 {
 				if src[i+3] == 255 {
@@ -41,4 +49,16 @@ func pixelHashNRGBA(img *image.NRGBA, bounds image.Rectangle) uint32 {
 		}
 	}
 	return sum
+}
+
+// Check two alpha bytes at a time. The input contains whole pixels only.
+func opaqueNRGBAChunk(pixels []byte) bool {
+	const alphaMask = 0xff000000ff000000
+	for len(pixels) >= 8 {
+		if binary.LittleEndian.Uint64(pixels)&alphaMask != alphaMask {
+			return false
+		}
+		pixels = pixels[8:]
+	}
+	return len(pixels) == 0 || pixels[3] == 255
 }

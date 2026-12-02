@@ -524,7 +524,7 @@ func TestXTestNonModifierKeysAreNotTracked(t *testing.T) {
 // temporaryModifiers drops the ones the caller already holds.
 func TestXTestTemporaryModifiersExcludesHeldOnes(t *testing.T) {
 	b, _ := newModifierXTestBackend(t)
-	requested, err := b.temporaryModifierKeycodes(modifiers{shift: true, ctrl: true, alt: true, super: true})
+	requested, err := b.temporaryModifierKeycodes(nil, modifiers{shift: true, ctrl: true, alt: true, super: true})
 	if err != nil {
 		t.Fatalf("temporaryModifierKeycodes: %v", err)
 	}
