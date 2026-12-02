@@ -11,6 +11,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/window"
 )
 
+// ExampleOpen moves a Dolphin window on a desktop that supports window positioning.
 func ExampleOpen() {
 	s, err := perfuncted.Open(perfuncted.Require(perfuncted.CapabilityWindows))
 	if err != nil {
@@ -33,7 +34,6 @@ func ExampleOpen() {
 	if err != nil || moved.X != 120 || moved.Y != 80 {
 		return
 	}
-	// Output:
 }
 
 func ExampleCapabilityStatus_Supports() {
@@ -68,19 +68,22 @@ func ExampleSession_Wait_cancellation() {
 }
 
 func ExampleAccessibilityLocator_ClickAndWait() {
-	verifiedBack := func(ctx context.Context, target *perfuncted.Window, navigated perfuncted.Condition) error {
-		locator := target.Locator(accessibility.Selector{Role: "button", Name: "Back"})
-		receipt, _, err := locator.WithContext(ctx).ClickAndWait(navigated)
-		if err != nil {
-			return err
-		}
-		if receipt.Dispatch != accessibility.DispatchAccepted || receipt.Outcome.Status != accessibility.ActionOutcomeVerified {
-			return errors.New("back action lacks accepted dispatch or verified navigation")
-		}
-		return nil
+	s, err := perfuncted.Open(perfuncted.Require(perfuncted.CapabilityWindows, perfuncted.CapabilityAccessibility))
+	if err != nil {
+		return
 	}
-	_ = verifiedBack
-	// Output:
+	defer s.Close()
+	dialog, err := s.Windows().Find(window.Title("Open File"))
+	if err != nil {
+		return
+	}
+	cancel := dialog.Locator(accessibility.Selector{Role: "button", Name: "Cancel"})
+	receipt, _, err := cancel.ClickAndWait(perfuncted.WindowClosed(dialog))
+	if err != nil {
+		fmt.Println(receipt.Dispatch, err)
+		return
+	}
+	fmt.Println(receipt.Outcome.Status)
 }
 
 // imageRect keeps the examples focused on the public session contract.
