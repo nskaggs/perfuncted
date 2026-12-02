@@ -3163,6 +3163,7 @@ func TestPackedImageLayoutAndPixelScanRejectMalformedBuffers(t *testing.T) {
 		{"negative stride", image.Rect(0, 0, 2, 2), -4, 16},
 		{"short row", image.Rect(0, 0, 2, 2), 4, 16},
 		{"row-count overflow", image.Rect(0, 0, 2, math.MaxInt), math.MaxInt, 16},
+		{"unrepresentable height", image.Rect(0, math.MinInt, 2, math.MaxInt), 8, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if n, ok := packedBufferSize(tc.rect, tc.stride); ok || n != 0 {

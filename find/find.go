@@ -1209,7 +1209,7 @@ func packedBufferSize(bounds image.Rectangle, stride int) (int, bool) {
 		return 0, false
 	}
 	rows := bounds.Dy()
-	if rows-1 > (int(^uint(0)>>1)-rowBytes)/stride {
+	if rows <= 0 || rows-1 > (int(^uint(0)>>1)-rowBytes)/stride {
 		return 0, false
 	}
 	return (rows-1)*stride + rowBytes, true
