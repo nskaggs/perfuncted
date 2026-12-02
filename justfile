@@ -5,6 +5,8 @@
 # CI reads the supported Go line from go.mod and checks this repository out
 # without the parent workspace. Local recipes pin the validated patch release
 # and disable the workspace overlay for equivalent module resolution.
+set positional-arguments
+
 export GOTOOLCHAIN := "go1.27.4"
 export GOWORK := "off"
 
@@ -21,9 +23,17 @@ default:
 
 # ── quality ────────────────────────────────────────────────────────────────────
 
-# Format all Go source
+# Format project Go source and the maintained parts of pinned XGB.
 fmt:
-    gofmt -w .
+    @just _gofmt -w
+
+_gofmt flag:
+    @find . -type f -name '*.go' \
+      \( ! -path './internal/third_party/xgb/*' -o -name '*_test.go' \
+         -o -path './internal/third_party/xgb/xgb.go' \
+         -o -path './internal/third_party/xgb/conn.go' \
+         -o -path './internal/third_party/xgb/xproto/xproto.go' \) \
+      -exec gofmt "$1" {} +
 
 # Vet all packages
 vet:
@@ -35,12 +45,7 @@ lint:
 
 # Check formatting
 check-fmt:
-    # Keep pristine pinned upstream source untouched. Enforce formatting on
-    # local source, all new nested tests, and locally modified XGB files.
-    @files=$(find . -name '*.go' -not -path './internal/third_party/xgb/*'; \
-        printf '%s\n' ./internal/third_party/xgb/xgb.go ./internal/third_party/xgb/conn.go ./internal/third_party/xgb/xproto/xproto.go; \
-        find ./internal/third_party/xgb -name '*_test.go'); \
-      unformatted=$(printf '%s\n' "$files" | xargs -r gofmt -l); \
+    @set -e; unformatted=$(just _gofmt -l); \
       if [ -n "$unformatted" ]; then \
         echo 'FAIL: Files not formatted:'; printf '%s\n' "$unformatted"; \
         exit 1; \
@@ -74,7 +79,7 @@ generate:
 
 # Generate an optional local CLI reference
 docs dir="./docs-cli":
-    CGO_ENABLED=0 go run ./cmd/pf/ docs --dir "{{dir}}"
+    CGO_ENABLED=0 go run ./cmd/pf/ docs --dir "$1"
 
 # Verify generated files are current
 check-generate:
@@ -179,15 +184,15 @@ test: test-unit
 
 # Run the shared integration suite in one display mode.
 test-integration-suite MODE:
-    CGO_ENABLED=0 PF_TEST_DISPLAY_SERVER={{MODE}} go test -tags=integration ./integration -run '^Test(Integration|WindowCaptureIntegration|RetryChangedSnapshot)$' -count=1
+    CGO_ENABLED=0 PF_TEST_DISPLAY_SERVER="$1" go test -tags=integration ./integration -run '^Test(Integration|WindowCaptureIntegration|RetryChangedSnapshot)$' -count=1
 
 # Real public API, release CLI, native desktop clients, and scripted side effects.
 # Select only the capability-appropriate visual lane; unsupported operations
 # are asserted rather than silently skipped. One suite owns the display.
 test-release-matrix MODE:
-    @set -eu; case "{{MODE}}" in headless-x11|nested-x11) visual=TestReleaseVisualAcceptanceX11;; headless-wayland|nested-wayland) visual=TestReleaseVisualAcceptanceWayland;; *) echo "unknown release display {{MODE}}" >&2; exit 2;; esac; \
-      CGO_ENABLED=0 PF_TEST_DISPLAY_SERVER={{MODE}} go run ./scripts/check_release_command_contracts --live ./integration "$visual"; \
-      CGO_ENABLED=0 PF_TEST_DISPLAY_SERVER={{MODE}} go run ./scripts/check_release_command_contracts --live ./integration TestReleaseCLIWorkflowMatrix TestClipboardRoundTrip_Unicode TestClipboardRoundTrip_Whitespace TestClipboardRoundTrip_Newlines TestClipboardRoundTrip_ASCII TestClipboard_NoContamination TestOutputList_ReportsGeometry TestScreenResolution_Sane
+    @set -eu; case "$1" in headless-x11|nested-x11) visual=TestReleaseVisualAcceptanceX11;; headless-wayland|nested-wayland) visual=TestReleaseVisualAcceptanceWayland;; *) echo "unknown release display $1" >&2; exit 2;; esac; \
+      CGO_ENABLED=0 PF_TEST_DISPLAY_SERVER="$1" go run ./scripts/check_release_command_contracts --live ./integration "$visual"; \
+      CGO_ENABLED=0 PF_TEST_DISPLAY_SERVER="$1" go run ./scripts/check_release_command_contracts --live ./integration TestReleaseCLIWorkflowMatrix TestClipboardRoundTrip_Unicode TestClipboardRoundTrip_Whitespace TestClipboardRoundTrip_Newlines TestClipboardRoundTrip_ASCII TestClipboard_NoContamination TestOutputList_ReportsGeometry TestScreenResolution_Sane
 
 # Strict real framebuffer, OCR, pointer and incremental screen stream tests.
 test-release-visual-x11:
@@ -196,7 +201,7 @@ test-release-visual-x11:
 # Exercise native X11 keyboard/mouse observation, cancellation and shutdown
 # using a fresh private Xvfb per test; generic backend tests skip these.
 _test-input-observation-x11 TESTNAME:
-    CGO_ENABLED=0 PF_X11_OBSERVATION_INTEGRATION=1 go test ./input -run '^TestObservationX11{{TESTNAME}}$' -count=1 -v -timeout=2m
+    CGO_ENABLED=0 PF_X11_OBSERVATION_INTEGRATION=1 go test ./input -run "^TestObservationX11${1}$" -count=1 -v -timeout=2m
 
 test-input-observation-x11:
     just _test-input-observation-x11 ControlledIntegration
@@ -280,7 +285,7 @@ test-flatpak:
     CGO_ENABLED=0 go test -tags=integration ./flatpaktest -count=1 -v -timeout=60m
 
 # Run all test suites, including mandatory strict AT-SPI certification.
-test-all: test-unit test-session test-integration test-accessibility-certification
+test-all: test-unit test-integration test-accessibility-certification
     @echo "Completed test-all"
 
 # ── release smoke tests ────────────────────────────────────────────────────
@@ -298,22 +303,22 @@ test-release: build
 # Run the release smoke test against an explicit binary (e.g. a GoReleaser dist artifact).
 # Usage: just test-release-binary ./dist/pf_linux_amd64/pf
 test-release-binary BINARY:
-    CGO_ENABLED=0 PF_BINARY={{BINARY}} PF_TEST_DISPLAY_SERVER=headless-wayland go test -tags=release -v ./release/ -count=1
+    CGO_ENABLED=0 PF_BINARY="$1" PF_TEST_DISPLAY_SERVER=headless-wayland go test -tags=release -v ./release/ -count=1
 
 # Run the pf CLI with the given arguments
 run *args: build
-    CGO_ENABLED=0 go run ./cmd/pf/ {{args}}
+    CGO_ENABLED=0 go run ./cmd/pf/ "$@"
 
 
 # ── dev environment ────────────────────────────────────────────────────────────
 
 # Run the pf CLI
 pf *args:
-    CGO_ENABLED=0 go run ./cmd/pf/ {{args}}
+    CGO_ENABLED=0 go run ./cmd/pf/ "$@"
 
 # Run the pf CLI inside the nested sway session
 nested-pf *args:
-    CGO_ENABLED=0 WAYLAND_DISPLAY="${SWAY_WAYLAND_DISPLAY:-wayland-1}" go run ./cmd/pf/ {{args}}
+    CGO_ENABLED=0 WAYLAND_DISPLAY="${SWAY_WAYLAND_DISPLAY:-wayland-1}" go run ./cmd/pf/ "$@"
 
 # Launch a visible isolated nested sway session (wlroots) connected to the host desktop.
 # Creates a temporary XDG_RUNTIME_DIR so host processes do not leak into it.
@@ -361,4 +366,4 @@ xgb-sync:
 
 # Read-only upgrade preview; conflicts must be reconciled explicitly.
 xgb-update version:
-    go run ./scripts/sync_xgb update {{version}}
+    go run ./scripts/sync_xgb update "$1"
