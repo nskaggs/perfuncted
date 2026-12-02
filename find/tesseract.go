@@ -167,19 +167,19 @@ func parseTesseractTSV(data []byte, width, height int) ([]OCRWord, error) {
 	if len(data) == 0 || len(data) > maxOCRTSVBytes || !utf8.Valid(data) {
 		return nil, fmt.Errorf("find: malformed or oversized Tesseract TSV: %w", ErrOCRRecognition)
 	}
-	lines := strings.Split(string(data), "\n")
-	header := strings.TrimSuffix(lines[0], "\r")
+	header, rows, _ := strings.Cut(string(data), "\n")
+	header = strings.TrimSuffix(header, "\r")
 	if header != "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext" {
 		return nil, fmt.Errorf("find: malformed Tesseract TSV header: %w", ErrOCRRecognition)
 	}
 	words := make([]OCRWord, 0, 64)
-	for _, line := range lines[1:] {
+	for line := range strings.SplitSeq(rows, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		if line == "" {
 			continue
 		}
-		row := strings.Split(line, "\t")
-		if len(row) != 12 {
+		row, valid := splitTesseractRow(line)
+		if !valid {
 			return nil, fmt.Errorf("find: malformed Tesseract TSV row: %w", ErrOCRRecognition)
 		}
 		if len(words) >= maxOCRWords {
@@ -192,7 +192,7 @@ func parseTesseractTSV(data []byte, width, height int) ([]OCRWord, error) {
 		if level != 5 {
 			continue
 		}
-		word, ok, err := parseTesseractWord(row, width, height)
+		word, ok, err := parseTesseractWord(row[:], width, height)
 		if err != nil {
 			return nil, err
 		}
@@ -201,6 +201,17 @@ func parseTesseractTSV(data []byte, width, height int) ([]OCRWord, error) {
 		}
 	}
 	return words, nil
+}
+
+func splitTesseractRow(line string) (row [12]string, ok bool) {
+	for i := range len(row) - 1 {
+		row[i], line, ok = strings.Cut(line, "\t")
+		if !ok {
+			return row, false
+		}
+	}
+	row[len(row)-1] = line
+	return row, !strings.ContainsRune(line, '\t')
 }
 
 func encodeTesseractInput(img image.Image) (limitedBuffer, int, int, error) {

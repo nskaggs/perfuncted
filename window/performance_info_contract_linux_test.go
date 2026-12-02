@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -170,5 +171,61 @@ func TestPerformanceX11InfoByIDRevokesTargetMetadata(t *testing.T) {
 	got, err := b.InfoByID(ctx, "50")
 	if got != (Info{}) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("revoked metadata = %+v, %v", got, err)
+	}
+}
+
+type lookupRootTree []xproto.Window
+
+func (c lookupRootTree) Reply() (*xproto.QueryTreeReply, error) {
+	return &xproto.QueryTreeReply{Children: c}, nil
+}
+
+type lookupRootAttributes struct {
+	reply xproto.GetWindowAttributesReply
+	err   error
+}
+
+func (c lookupRootAttributes) Reply() (*xproto.GetWindowAttributesReply, error) {
+	return &c.reply, c.err
+}
+
+func TestPerformanceX11InfoByIDValidatesRootFallbackBeforeMetadata(t *testing.T) {
+	lateFailure := errors.New("late root child failure")
+	for _, fail := range []bool{false, true} {
+		b, conn := newStubX11Backend(t, true, "target")
+		property := conn.GetPropertyFunc
+		var checked []xproto.Window
+		reads := 0
+		conn.QueryTreeFunc = func(xproto.Window) x11.QueryTreeCookie { return lookupRootTree{50, 51, 52} }
+		conn.GetWindowAttributesFunc = func(id xproto.Window) x11.GetWindowAttributesCookie {
+			checked = append(checked, id)
+			if id == 52 && fail {
+				return lookupRootAttributes{err: lateFailure}
+			}
+			return lookupRootAttributes{reply: xproto.GetWindowAttributesReply{
+				Class: xproto.WindowClassInputOutput, MapState: xproto.MapStateViewable, OverrideRedirect: id == 51,
+			}}
+		}
+		conn.GetPropertyFunc = func(del bool, win xproto.Window, prop, typ xproto.Atom, offset, limit uint32) x11.GetPropertyCookie {
+			if prop == b.atomNetClientList {
+				return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{})
+			}
+			if !slices.Equal(checked, []xproto.Window{50, 51, 52}) {
+				t.Fatalf("metadata accessed before all fallback children were checked: %v", checked)
+			}
+			reads++
+			return property(del, win, prop, typ, offset, limit)
+		}
+		got, err := b.InfoByID(context.Background(), "50")
+		if !slices.Equal(checked, []xproto.Window{50, 51, 52}) {
+			t.Fatalf("fallback child order or completeness changed: %v", checked)
+		}
+		if fail {
+			if !errors.Is(err, lateFailure) || got != (Info{}) || reads != 0 {
+				t.Fatalf("late fallback failure = %+v, %v with %d metadata reads", got, err, reads)
+			}
+		} else if err != nil || got.ID != 50 || got.Title != "target" || reads == 0 {
+			t.Fatalf("root lookup = %+v, %v with %d metadata reads", got, err, reads)
+		}
 	}
 }

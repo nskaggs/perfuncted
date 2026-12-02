@@ -73,12 +73,14 @@ func TestParseTesseractTSVWordsAndConfidence(t *testing.T) {
 
 func TestParseTesseractTSVRejectsMalformedUntrustedRows(t *testing.T) {
 	cases := map[string]string{
-		"header":              "wrong\theader\n",
-		"columns":             validTesseractHeader + "5\t1\t2\n",
-		"negative coordinate": validTesseractHeader + "5\t1\t2\t3\t4\t1\t-1\t0\t2\t2\t90\tbad\n",
-		"outside image":       validTesseractHeader + "5\t1\t2\t3\t4\t1\t9\t9\t2\t2\t90\tbad\n",
-		"invalid confidence":  validTesseractHeader + "5\t1\t2\t3\t4\t1\t0\t0\t2\t2\t101\tbad\n",
-		"whitespace word":     validTesseractHeader + "5\t1\t2\t3\t4\t1\t0\t0\t2\t2\t90\ttwo words\n",
+		"header":                "wrong\theader\n",
+		"columns":               validTesseractHeader + "5\t1\t2\n",
+		"extra column":          validTesseractHeader + "5\t1\t2\t3\t4\t1\t0\t0\t2\t2\t90\tword\textra",
+		"extra non-word column": validTesseractHeader + "1\t1\t0\t0\t0\t0\t0\t0\t2\t2\t-1\t\t",
+		"negative coordinate":   validTesseractHeader + "5\t1\t2\t3\t4\t1\t-1\t0\t2\t2\t90\tbad\n",
+		"outside image":         validTesseractHeader + "5\t1\t2\t3\t4\t1\t9\t9\t2\t2\t90\tbad\n",
+		"invalid confidence":    validTesseractHeader + "5\t1\t2\t3\t4\t1\t0\t0\t2\t2\t101\tbad\n",
+		"whitespace word":       validTesseractHeader + "5\t1\t2\t3\t4\t1\t0\t0\t2\t2\t90\ttwo words\n",
 	}
 	for name, data := range cases {
 		t.Run(name, func(t *testing.T) {
