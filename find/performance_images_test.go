@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"maps"
 	"math/rand"
 	"reflect"
 	"slices"
@@ -287,7 +288,7 @@ func TestPerformanceOCRLineOrderMatchesFrozenComparator(t *testing.T) {
 	}
 	want := performanceOriginalOCRLineOrder(lines)
 	for attempt := 0; attempt < 5; attempt++ {
-		if got := sortedOCRLineKeys(lines); !slices.Equal(got, want) {
+		if got := sortedOCRLineKeys(maps.All(lines), len(lines)); !slices.Equal(got, want) {
 			t.Fatalf("order changed: got=%v want=%v", got, want)
 		}
 	}

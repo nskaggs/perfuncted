@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"iter"
 	"math"
 	"slices"
 	"strings"
@@ -243,8 +244,8 @@ func matchOCRWords(ctx context.Context, words []OCRWord, capture VerifiedTemplat
 	if limit == 0 {
 		limit = defaultOCRMatches
 	}
-	for _, key := range sortedOCRLineKeys(lines) {
-		matches, err := appendOCRLineMatches(ctx, result.Matches, lines[key], capture, queryTokens, options.MatchMode)
+	for _, key := range sortedOCRLineKeys(lines.all, len(lines.spans)) {
+		matches, err := appendOCRLineMatches(ctx, result.Matches, lines.line(key), capture, queryTokens, options.MatchMode)
 		if err != nil {
 			return TextResult{}, err
 		}
@@ -269,30 +270,70 @@ func validOCRWord(word OCRWord, bounds image.Rectangle) bool {
 		!word.PixelRect.Empty() && word.PixelRect.In(bounds)
 }
 
-func groupOCRWords(ctx context.Context, words []OCRWord, bounds image.Rectangle) (map[ocrLineKey][]OCRWord, error) {
-	lines := make(map[ocrLineKey][]OCRWord)
-	for _, word := range words {
-		if err := contextErr(ctx); err != nil {
-			return nil, err
-		}
-		if !validOCRWord(word, bounds) {
-			return nil, fmt.Errorf("%w: provider returned invalid text or pixel bounds", ErrOCRRecognition)
-		}
-		if word.Confidence != nil && (math.IsNaN(*word.Confidence) || math.IsInf(*word.Confidence, 0) || *word.Confidence < 0 || *word.Confidence > 100) {
-			return nil, fmt.Errorf("%w: provider returned invalid confidence", ErrOCRRecognition)
-		}
-		key := ocrLineKey{word.Page, word.Block, word.Paragraph, word.Line}
-		lines[key] = append(lines[key], word)
-	}
-	return lines, nil
+type ocrLineSpan struct{ start, end int }
+
+type groupedOCRWords struct {
+	spans map[ocrLineKey]ocrLineSpan
+	words []OCRWord
 }
 
-func sortedOCRLineKeys(lines map[ocrLineKey][]OCRWord) []ocrLineKey {
+func (g groupedOCRWords) line(key ocrLineKey) []OCRWord {
+	span := g.spans[key]
+	return g.words[span.start:span.end:span.end]
+}
+
+func (g groupedOCRWords) all(yield func(ocrLineKey, []OCRWord) bool) {
+	for key, span := range g.spans {
+		if !yield(key, g.words[span.start:span.end:span.end]) {
+			return
+		}
+	}
+}
+
+func groupOCRWords(ctx context.Context, words []OCRWord, bounds image.Rectangle) (groupedOCRWords, error) {
+	spans := make(map[ocrLineKey]ocrLineSpan)
+	for _, word := range words {
+		if err := contextErr(ctx); err != nil {
+			return groupedOCRWords{}, err
+		}
+		if !validOCRWord(word, bounds) {
+			return groupedOCRWords{}, fmt.Errorf("%w: provider returned invalid text or pixel bounds", ErrOCRRecognition)
+		}
+		if word.Confidence != nil && (math.IsNaN(*word.Confidence) || math.IsInf(*word.Confidence, 0) || *word.Confidence < 0 || *word.Confidence > 100) {
+			return groupedOCRWords{}, fmt.Errorf("%w: provider returned invalid confidence", ErrOCRRecognition)
+		}
+		key := ocrLineKey{word.Page, word.Block, word.Paragraph, word.Line}
+		span := spans[key]
+		span.end++
+		spans[key] = span
+	}
+	// Reserve one disjoint span per line. Fill in provider order so stable
+	// sorts on the owned copy preserve ties even for interleaved input.
+	offset := 0
+	for key, count := range spans {
+		spans[key] = ocrLineSpan{start: offset, end: offset}
+		offset += count.end
+	}
+	packed := make([]OCRWord, len(words))
+	for _, word := range words {
+		if err := contextErr(ctx); err != nil {
+			return groupedOCRWords{}, err
+		}
+		key := ocrLineKey{word.Page, word.Block, word.Paragraph, word.Line}
+		span := spans[key]
+		packed[span.end] = word
+		span.end++
+		spans[key] = span
+	}
+	return groupedOCRWords{spans: spans, words: packed}, nil
+}
+
+func sortedOCRLineKeys(lines iter.Seq2[ocrLineKey, []OCRWord], count int) []ocrLineKey {
 	type orderedLine struct {
 		key  ocrLineKey
 		x, y int
 	}
-	ordered := make([]orderedLine, 0, len(lines))
+	ordered := make([]orderedLine, 0, count)
 	for key, words := range lines {
 		x, y := lineTopLeft(words)
 		ordered = append(ordered, orderedLine{key: key, x: x, y: y})

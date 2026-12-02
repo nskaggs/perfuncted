@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"maps"
 	"testing"
 )
 
@@ -104,7 +105,7 @@ func BenchmarkPerformanceOCRLineOrder(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		keys := sortedOCRLineKeys(lines)
+		keys := sortedOCRLineKeys(maps.All(lines), len(lines))
 		if len(keys) != lineCount || keys[0].line != 0 {
 			b.Fatalf("unexpected line order: %v", keys)
 		}

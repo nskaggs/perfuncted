@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -71,6 +72,32 @@ func TestOCRLineSortPreservesProviderOrderForTiedWords(t *testing.T) {
 	got, err := RecognizeTextInImage(context.Background(), img, "first second", TextOptions{Recognizer: provider})
 	if err != nil || len(got.Matches) != 1 || got.Matches[0].Text != "first second" || got.Matches[0].Rect != box {
 		t.Fatalf("tied words: got %+v, %v", got, err)
+	}
+}
+
+func TestOCRGroupingPreservesInterleavedOrderAndOwnsWords(t *testing.T) {
+	box := image.Rect(1, 2, 5, 7)
+	words := []OCRWord{
+		{Text: "first", PixelRect: box, Line: 1},
+		{Text: "other", PixelRect: box, Page: 2, Line: 1},
+		{Text: "second", PixelRect: box, Line: 1},
+	}
+	original := slices.Clone(words)
+	groups, err := groupOCRWords(context.Background(), words, box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := groups.line(ocrLineKey{line: 1})
+	other := groups.line(ocrLineKey{page: 2, line: 1})
+	if !slices.Equal(line, []OCRWord{words[0], words[2]}) || !slices.Equal(other, []OCRWord{words[1]}) {
+		t.Fatalf("grouped lines: %+v and %+v", line, other)
+	}
+	if cap(line) != len(line) || cap(other) != len(other) {
+		t.Fatalf("group storage exceeds line bounds: %d/%d and %d/%d", len(line), cap(line), len(other), cap(other))
+	}
+	line[0], line[1] = line[1], line[0]
+	if !slices.Equal(words, original) || other[0] != original[1] {
+		t.Fatal("editing a line changed provider storage or another line")
 	}
 }
 
