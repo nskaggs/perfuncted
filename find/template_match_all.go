@@ -36,6 +36,9 @@ func (h templateRankHeap) pushTop(candidate templateRank, limit int) templateRan
 		h.down(0, false)
 		return h
 	}
+	if h == nil {
+		h = make(templateRankHeap, 0, min(limit, 4096))
+	}
 	h = append(h, candidate)
 	for i := len(h) - 1; i > 0; {
 		parent := (i - 1) / 2
@@ -97,9 +100,9 @@ func (h templateRankHeap) popBest() (templateRank, templateRankHeap) {
 
 // templateRetentionLimit is a provably sufficient top-rank prefix for greedy
 // suppression. One selected rectangle overlaps at most D pixel placements.
-// Before the Kth surviving match, at most (K-1)*(D-1) higher-ranked
-// placements can have been removed by earlier survivors. Therefore the first
-// K*D candidates contain every possible survivor in the first K results.
+// Each of the first K-1 survivors accounts for itself and at most D-1
+// suppressed placements. If a Kth survivor exists, its rank is therefore
+// at most (K-1)*D+1.
 //
 // Integer screenshot-to-desktop scaling can make adjacent pixel placements
 // share a logical rectangle. The conservative bound expands each radius by
@@ -116,7 +119,7 @@ func templateRetentionLimit(g templateGeometry, maxResults int) int {
 	overlapWidth := min(columns, radiusX)
 	overlapHeight := min(rows, radiusY)
 	total := int64(columns) * int64(rows)
-	bound := int64(maxResults) * int64(overlapWidth) * int64(overlapHeight)
+	bound := int64(maxResults-1)*int64(overlapWidth)*int64(overlapHeight) + 1
 	if bound > total {
 		return int(total)
 	}
@@ -127,9 +130,10 @@ func collectTemplateMatches(ctx context.Context, source *image.NRGBA, samples []
 	columns := g.sourceW - g.referenceW + 1
 	rows := g.sourceH - g.referenceH + 1
 	limit := templateRetentionLimit(g, maxResults)
-	heap := make(templateRankHeap, 0, min(limit, 4096))
+	var heap templateRankHeap
 	maxDiff := float64(weightSum) * 3 * 255
 	const cancelStride = 128
+scan:
 	for y := 0; y < rows; y++ {
 		if err := contextErr(ctx); err != nil {
 			return nil, err
@@ -141,8 +145,8 @@ func collectTemplateMatches(ctx context.Context, source *image.NRGBA, samples []
 				}
 			}
 			floor := minConfidence
-			if len(heap) == limit && heap[0].confidence > floor {
-				floor = heap[0].confidence
+			if len(heap) == limit {
+				floor = max(floor, heap[0].confidence)
 			}
 			// Reuse the same alpha-weighted SAD and upward-rounded prune budget as
 			// the best-only path. The final floating-point confidence check preserves
@@ -160,6 +164,10 @@ func collectTemplateMatches(ctx context.Context, source *image.NRGBA, samples []
 				continue
 			}
 			heap = heap.pushTop(templateRank{confidence: confidence, index: uint32(y*columns + x)}, limit)
+			// Later perfect ties lose on scan order.
+			if len(heap) == limit && heap[0].confidence == 1 {
+				break scan
+			}
 		}
 	}
 	if err := contextErr(ctx); err != nil {
@@ -174,7 +182,7 @@ func collectTemplateMatches(ctx context.Context, source *image.NRGBA, samples []
 // extractTemplateMatches consumes retained placements in exact priority order,
 // applying the same greedy overlap policy as repeated best-match scans.
 func extractTemplateMatches(ctx context.Context, heap templateRankHeap, g templateGeometry, columns, maxResults int) ([]TemplateMatch, error) {
-	matches := make([]TemplateMatch, 0, maxResults)
+	matches := make([]TemplateMatch, 0, min(maxResults, len(heap)))
 	for len(heap) > 0 && len(matches) < maxResults {
 		if err := contextErr(ctx); err != nil {
 			return nil, err

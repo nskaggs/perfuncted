@@ -142,14 +142,14 @@ func TestTemplateRetentionIncludesSuppressedHigherRankedCandidates(t *testing.T)
 		t.Fatalf("bounded by total possible placements = %d", n)
 	}
 	g = templateGeometry{sourceW: 1920, sourceH: 1080, referenceW: 4, referenceH: 4, screenW: 1920, screenH: 1080}
-	if n := templateRetentionLimit(g, 64); n != 3136 {
-		t.Fatalf("4x4 overlap bound = %d, want 3136", n)
+	if n := templateRetentionLimit(g, 64); n != 3088 {
+		t.Fatalf("4x4 overlap bound = %d, want 3088", n)
 	}
 	// At 2x, placements sharing the same desktop rectangle can overlap
 	// even if their pixel template intervals do not.
 	g = templateGeometry{sourceW: 16, sourceH: 12, referenceW: 1, referenceH: 1, screenW: 8, screenH: 6}
-	if n := templateRetentionLimit(g, 2); n != 18 {
-		t.Fatalf("2x conservative bound = %d, want 18", n)
+	if n := templateRetentionLimit(g, 2); n != 10 {
+		t.Fatalf("2x conservative bound = %d, want 10", n)
 	}
 }
 
