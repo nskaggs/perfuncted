@@ -244,8 +244,9 @@ func matchOCRWords(ctx context.Context, words []OCRWord, capture VerifiedTemplat
 	if limit == 0 {
 		limit = defaultOCRMatches
 	}
+	var confidences ocrConfidenceSlots
 	for _, key := range sortedOCRLineKeys(lines.all, len(lines.spans)) {
-		matches, err := appendOCRLineMatches(ctx, result.Matches, lines.line(key), capture, queryTokens, options.MatchMode)
+		matches, err := appendOCRLineMatches(ctx, result.Matches, lines.line(key), capture, queryTokens, options.MatchMode, &confidences)
 		if err != nil {
 			return TextResult{}, err
 		}
@@ -364,7 +365,7 @@ func sortedOCRLineKeys(lines iter.Seq2[ocrLineKey, []OCRWord], count int) []ocrL
 	return keys
 }
 
-func appendOCRLineMatches(ctx context.Context, matches []TextMatch, line []OCRWord, capture VerifiedTemplateCapture, tokens []string, mode TextMatchMode) ([]TextMatch, error) {
+func appendOCRLineMatches(ctx context.Context, matches []TextMatch, line []OCRWord, capture VerifiedTemplateCapture, tokens []string, mode TextMatchMode, confidences *ocrConfidenceSlots) ([]TextMatch, error) {
 	slices.SortStableFunc(line, func(a, b OCRWord) int {
 		if n := cmp.Compare(a.Word, b.Word); n != 0 {
 			return n
@@ -384,7 +385,7 @@ func appendOCRLineMatches(ctx context.Context, matches []TextMatch, line []OCRWo
 		}) {
 			continue
 		}
-		match, err := ocrSpanMatch(span, capture)
+		match, err := ocrSpanMatch(span, capture, confidences)
 		if err != nil {
 			return nil, err
 		}
@@ -393,13 +394,32 @@ func appendOCRLineMatches(ctx context.Context, matches []TextMatch, line []OCRWo
 	return matches, nil
 }
 
-func ocrSpanMatch(words []OCRWord, capture VerifiedTemplateCapture) (TextMatch, error) {
-	textParts := make([]string, len(words))
+// Each match gets its own value. Small chunks avoid allocating per match while
+// limiting how much storage an individually retained confidence keeps alive.
+type ocrConfidenceSlots struct {
+	available []float64
+	nextSize  int
+}
+
+func (slots *ocrConfidenceSlots) store(value float64) *float64 {
+	if len(slots.available) == 0 {
+		size := max(1, slots.nextSize)
+		slots.available = make([]float64, size)
+		slots.nextSize = min(32, size*2)
+	}
+	slot := &slots.available[0]
+	*slot = value
+	slots.available = slots.available[1:]
+	return slot
+}
+
+func ocrSpanMatch(words []OCRWord, capture VerifiedTemplateCapture, confidences *ocrConfidenceSlots) (TextMatch, error) {
+	textBytes := len(words) - 1 // Separating ASCII spaces.
 	var pixelRect image.Rectangle
 	var confidence float64
 	confidenceKnown := true
 	for offset, word := range words {
-		textParts[offset] = word.Text
+		textBytes += len(word.Text)
 		if offset == 0 {
 			pixelRect = word.PixelRect
 		} else {
@@ -415,12 +435,26 @@ func ocrSpanMatch(words []OCRWord, capture VerifiedTemplateCapture) (TextMatch, 
 	if err != nil {
 		return TextMatch{}, err
 	}
-	match := TextMatch{Text: strings.Join(textParts, " "), Rect: mapped, PixelRect: pixelRect}
+	match := TextMatch{Text: joinOCRSpanText(words, textBytes), Rect: mapped, PixelRect: pixelRect}
 	if confidenceKnown {
-		mean := confidence / float64(len(words))
-		match.Confidence = &mean
+		match.Confidence = confidences.store(confidence / float64(len(words)))
 	}
 	return match, nil
+}
+
+func joinOCRSpanText(words []OCRWord, textBytes int) string {
+	if len(words) == 1 {
+		return words[0].Text
+	}
+	var text strings.Builder
+	text.Grow(textBytes)
+	for i, word := range words {
+		if i != 0 {
+			text.WriteByte(' ')
+		}
+		text.WriteString(word.Text)
+	}
+	return text.String()
 }
 
 func compareOCRMatches(a, b TextMatch) int {

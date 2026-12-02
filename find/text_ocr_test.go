@@ -101,6 +101,49 @@ func TestOCRGroupingPreservesInterleavedOrderAndOwnsWords(t *testing.T) {
 	}
 }
 
+func TestOCRResultConfidenceSlotsRemainIndependentAfterCap(t *testing.T) {
+	confidence := 93.5
+	words := make([]OCRWord, 72)
+	for i := range words {
+		words[i] = OCRWord{Text: "CAFÉ", PixelRect: image.Rect(0, i*4, 4, i*4+3), Line: i, Confidence: &confidence}
+	}
+	words[2].Confidence = nil
+	provider := &textTestRecognizer{words: words}
+	options := TextOptions{Recognizer: provider, MatchMode: TextMatchNormalizeCase, MaxResults: 40}
+	img := image.NewNRGBA(image.Rect(0, 0, 8, len(words)*4))
+	result, err := RecognizeTextInImage(context.Background(), img, "café", options)
+	if err != nil || !result.Truncated || len(result.Matches) != 40 {
+		t.Fatalf("capped result count=%d truncated=%t, err=%v", len(result.Matches), result.Truncated, err)
+	}
+	slots := make(map[*float64]bool)
+	for i, match := range result.Matches {
+		if match.Rect != words[i].PixelRect {
+			t.Fatalf("match %d out of order: %+v", i, match)
+		}
+		if i == 2 {
+			if match.Confidence != nil {
+				t.Fatal("unknown confidence became known")
+			}
+			continue
+		}
+		slot := match.Confidence
+		if slot == nil || slot == &confidence || *slot != confidence || slots[slot] {
+			t.Fatalf("match %d does not own its confidence", i)
+		}
+		slots[slot] = true
+	}
+	*result.Matches[34].Confidence = 1
+	if confidence != 93.5 || *result.Matches[35].Confidence != 93.5 {
+		t.Fatal("editing one match changed another confidence")
+	}
+	// A valid early span and a low result cap must not hide a later error.
+	words[len(words)-1].PixelRect = image.Rectangle{}
+	got, err := RecognizeTextInImage(context.Background(), img, "café", options)
+	if !errors.Is(err, ErrOCRRecognition) || got.Provider != "" || got.Matches != nil {
+		t.Fatalf("late invalid word returned %+v, %v", got, err)
+	}
+}
+
 func TestFindTextMapsNormalizedPhraseAndOrdersMultipleMatches(t *testing.T) {
 	area := image.Rect(100, 200, 120, 220)
 	img := image.NewNRGBA(image.Rect(0, 0, 40, 40))
