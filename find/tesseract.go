@@ -62,7 +62,7 @@ func NewTesseractProvider(executable, language string) (*TesseractProvider, erro
 		return nil, fmt.Errorf("find: query Tesseract languages: %w", ErrOCRProviderUnavailable)
 	}
 	available := map[string]bool{}
-	for _, languageLine := range strings.Split(stdout.String(), "\n") {
+	for _, languageLine := range strings.Split(stdout.buf.String(), "\n") {
 		languageLine = strings.TrimSpace(languageLine)
 		if languageLine != "" && !strings.HasPrefix(languageLine, "List of available languages") {
 			available[languageLine] = true
@@ -99,7 +99,7 @@ func (p *TesseractProvider) Recognize(ctx context.Context, img image.Image) ([]O
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
-	stdout, stderr, overflow, runErr := runBoundedOCRCommand(ctx, p.executable, []string{"stdin", "stdout", "--psm", "6", "-l", p.language, "tsv"}, input.Bytes())
+	stdout, stderr, overflow, runErr := runBoundedOCRCommand(ctx, p.executable, []string{"stdin", "stdout", "--psm", "6", "-l", p.language, "tsv"}, input.buf.Bytes())
 	if runErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -139,25 +139,25 @@ func runBoundedOCRCommand(ctx context.Context, executable string, args []string,
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		err = ctxErr
 	}
-	return bytes.Clone(stdoutBuffer.Bytes()), bytes.Clone(stderrBuffer.Bytes()), stdoutBuffer.overflow || stderrBuffer.overflow, err
+	return stdoutBuffer.buf.Bytes(), stderrBuffer.buf.Bytes(), stdoutBuffer.overflow || stderrBuffer.overflow, err
 }
 
 type limitedBuffer struct {
-	bytes.Buffer
+	buf      bytes.Buffer
 	limit    int
 	overflow bool
 }
 
 func (b *limitedBuffer) Write(data []byte) (int, error) {
-	remaining := b.limit - b.Len()
+	remaining := b.limit - b.buf.Len()
 	if len(data) > remaining {
 		if remaining > 0 {
-			_, _ = b.Buffer.Write(data[:remaining])
+			_, _ = b.buf.Write(data[:remaining])
 		}
 		b.overflow = true
 		return remaining, errOCROutputLimit
 	}
-	return b.Buffer.Write(data)
+	return b.buf.Write(data)
 }
 
 func missingTesseractLanguage(stderr string) bool {

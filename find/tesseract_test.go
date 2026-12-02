@@ -107,8 +107,8 @@ func TestTesseractDiagnosticsAndOutputLimitAreTyped(t *testing.T) {
 	}
 	buffer := limitedBuffer{limit: 3}
 	n, err := buffer.Write([]byte("four"))
-	if n != 3 || !errors.Is(err, errOCROutputLimit) || !buffer.overflow || buffer.String() != "fou" {
-		t.Fatalf("write n=%d err=%v overflow=%v output=%q", n, err, buffer.overflow, buffer.String())
+	if n != 3 || !errors.Is(err, errOCROutputLimit) || !buffer.overflow || buffer.buf.String() != "fou" {
+		t.Fatalf("write n=%d err=%v overflow=%v output=%q", n, err, buffer.overflow, buffer.buf.String())
 	}
 }
 
@@ -126,5 +126,13 @@ func TestBoundedOCRCommandKillsCanceledProcess(t *testing.T) {
 	}
 	if time.Since(started) > 2*time.Second {
 		t.Fatalf("canceled child took %s to exit", time.Since(started))
+	}
+}
+
+func TestOCRCommandBoundsPipeOutput(t *testing.T) {
+	const script = "head -c 17000 /dev/zero >&2"
+	_, stderr, overflow, err := runBoundedOCRCommand(context.Background(), "sh", []string{"-c", script}, nil)
+	if !overflow || !errors.Is(err, errOCROutputLimit) || len(stderr) != maxOCRStderr {
+		t.Fatalf("stderr bytes=%d overflow=%v err=%v", len(stderr), overflow, err)
 	}
 }
