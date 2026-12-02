@@ -107,15 +107,23 @@ func Watch(ctx context.Context, s *perfuncted.Session) (*perfuncted.ScreenWatch,
 }
 `))
 	localProxy := (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(tmp, "proxy"))}).String()
+	sharedCache, err := exec.Command("go", "env", "GOMODCACHE").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Use existing dependency downloads as a file proxy. The temporary module
+	// cache owns the synthetic release and is removed with the fixture.
+	downloads := filepath.Join(strings.TrimSpace(string(sharedCache)), "cache", "download")
+	cachedProxy := (&url.URL{Scheme: "file", Path: filepath.ToSlash(downloads)}).String()
 	fallback, err := exec.Command("go", "env", "GOPROXY").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Only the synthetic candidate bypasses the public checksum database.
 	// Ordinary dependencies retain the normal proxy/checksum configuration.
-	command := exec.Command("go", "test", "-mod=mod", "-run", "^$", "./...")
+	command := exec.Command("go", "test", "-modcacherw", "-mod=mod", "-run", "^$", "./...")
 	command.Dir = consumer
-	command.Env = append(os.Environ(), "GOWORK=off", "GOPROXY="+localProxy+","+strings.TrimSpace(string(fallback)), "GONOPROXY=none", "GONOSUMDB="+path)
+	command.Env = append(os.Environ(), "GOWORK=off", "GOMODCACHE="+filepath.Join(tmp, "modcache"), "GOPROXY="+localProxy+","+cachedProxy+","+strings.TrimSpace(string(fallback)), "GONOPROXY=none", "GONOSUMDB="+path)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("external module consumer failed: %v\n%s", err, output)
 	}
@@ -125,7 +133,7 @@ func Watch(ctx context.Context, s *perfuncted.Session) (*perfuncted.ScreenWatch,
 	if err := os.Mkdir(bin, 0700); err != nil {
 		t.Fatal(err)
 	}
-	install := exec.Command("go", "install", path+"/cmd/pf@"+version)
+	install := exec.Command("go", "install", "-modcacherw", path+"/cmd/pf@"+version)
 	install.Dir = consumer
 	install.Env = append(install.Env, command.Env...)
 	install.Env = append(install.Env, "GOBIN="+bin)
