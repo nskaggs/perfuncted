@@ -59,6 +59,7 @@ make_fixture() {
 # fixture architecture: $arch
 [ "\$1" = version ] || exit 1
 printf 'pf %s\\n' "${TEST_BINARY_VERSION:-1.3.1}"
+exit "${TEST_BINARY_EXIT:-0}"
 EOF
     chmod 755 "$fixture_bin"
     archive="perfuncted_1.3.1_linux_${arch}.tar.gz"
@@ -117,6 +118,10 @@ printf '\ninvalid-data' >> "$tmp/releases/perfuncted_1.3.1_linux_amd64.tar.gz"
 assert_failure 'corrupt archive checksum' run_installer env PF_VERSION=v1.3.1
 cmp -s "$tmp/bin/pf" "$tmp/previous" || fail "checksum failure changed installed binary"
 printf 'PASS: failed install preserves previous executable\n'
+
+TEST_BINARY_EXIT=7 make_fixture
+assert_failure 'version probe exits unsuccessfully after printing the expected version' run_installer env PF_VERSION=v1.3.1
+cmp -s "$tmp/bin/pf" "$tmp/previous" || fail "failed version probe replaced executable"
 
 unset TEST_BINARY_VERSION
 TEST_BINARY_VERSION=2.0.0 make_fixture

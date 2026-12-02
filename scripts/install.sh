@@ -171,8 +171,8 @@ mkdir -p -- "$install_dir" || die "cannot create $install_dir"
 staged=$(mktemp "$install_dir/.pf.XXXXXXXX") || die "cannot stage executable"
 tar -xOzf "$workdir/$asset" pf > "$staged" || die "archive does not contain pf"
 chmod 755 "$staged" || die "cannot make pf executable"
-installed_version=$("$staged" version | sed -n '1s/^pf //p') \
-  || die "downloaded pf cannot run"
+"$staged" version > "$workdir/version.txt" || die "downloaded pf cannot run"
+installed_version=$(sed -n '1s/^pf //p' "$workdir/version.txt")
 [ "$installed_version" = "${version#v}" ] \
   || die "binary reports version '$installed_version', expected '${version#v}'"
 mv -f -- "$staged" "$install_dir/pf" || die "cannot install pf"
