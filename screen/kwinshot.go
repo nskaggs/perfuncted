@@ -10,6 +10,7 @@
 package screen
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -213,11 +214,7 @@ func (t *kwinDBusTransport) capturePixels(ctx context.Context, method string, re
 		return nil, fmt.Errorf("screen/kwin: store results: %w", storeErr)
 	}
 
-	data, err := drainKWinPipe(ctx, r)
-	if err != nil {
-		return nil, fmt.Errorf("screen/kwin: read pipe: %w", err)
-	}
-	return decodeKWinPixelsRegion(data, rect, results, region)
+	return decodeKWinPipeImage(ctx, r, rect, results, region)
 }
 
 func kwinPipeDrainContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -225,23 +222,11 @@ func kwinPipeDrainContext(ctx context.Context) (context.Context, context.CancelF
 }
 
 func drainKWinPipe(ctx context.Context, r *os.File) ([]byte, error) {
-	drainCtx, cancel := kwinPipeDrainContext(ctx)
-	defer cancel()
-	deadline, _ := drainCtx.Deadline()
-	if err := r.SetReadDeadline(deadline); err != nil {
-		return nil, fmt.Errorf("pipe deadline: %w", err)
+	drainCtx, release, err := prepareKWinPipeRead(ctx, r)
+	if err != nil {
+		return nil, err
 	}
-
-	cancelDone := make(chan struct{})
-	stopCancel := context.AfterFunc(drainCtx, func() {
-		_ = r.SetReadDeadline(time.Now())
-		close(cancelDone)
-	})
-	defer func() {
-		if !stopCancel() {
-			<-cancelDone
-		}
-	}()
+	defer release()
 
 	data, err := io.ReadAll(r)
 	if err != nil {
@@ -250,6 +235,216 @@ func drainKWinPipe(ctx context.Context, r *os.File) ([]byte, error) {
 		}
 	}
 	return data, err
+}
+
+func prepareKWinPipeRead(ctx context.Context, r *os.File) (context.Context, func(), error) {
+	drainCtx, cancel := kwinPipeDrainContext(ctx)
+	deadline, _ := drainCtx.Deadline()
+	if err := r.SetReadDeadline(deadline); err != nil {
+		cancel()
+		return nil, nil, fmt.Errorf("pipe deadline: %w", err)
+	}
+
+	cancelDone := make(chan struct{})
+	stopCancel := context.AfterFunc(drainCtx, func() {
+		_ = r.SetReadDeadline(time.Now())
+		close(cancelDone)
+	})
+	release := func() {
+		if !stopCancel() {
+			<-cancelDone
+		}
+		cancel()
+	}
+	return drainCtx, release, nil
+}
+
+func decodeKWinPipeImage(ctx context.Context, r *os.File, rect image.Rectangle, results map[string]dbus.Variant, region image.Rectangle) (image.Image, error) {
+	readCtx, release, err := prepareKWinPipeRead(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	img, err := decodeKWinPixelsStream(readCtx, r, rect, results, region)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return nil, fmt.Errorf("screen/kwin: read pipe: %w", err)
+	}
+	return img, err
+}
+
+func decodeKWinPixelsStream(ctx context.Context, source io.Reader, rect image.Rectangle, results map[string]dbus.Variant, region image.Rectangle) (image.Image, error) {
+	reader := bufio.NewReader(source)
+	isPNG, err := isKWinPNG(ctx, reader)
+	if err != nil {
+		return nil, err
+	}
+	if isPNG {
+		// PNG is uncommon, but preserve decoder precedence and malformed-PNG
+		// fallback semantics by retaining its encoded bytes for the existing path.
+		data, readErr := io.ReadAll(reader)
+		if readErr != nil {
+			return nil, kwinPipeReadError(ctx, readErr)
+		}
+		return decodeKWinPixelsRegion(data, rect, results, region)
+	}
+	return decodeKWinRawPixelsStream(ctx, reader, rect, results, region)
+}
+
+func isKWinPNG(ctx context.Context, reader *bufio.Reader) (bool, error) {
+	const pngHeader = "\x89PNG\r\n\x1a\n"
+	header, err := reader.Peek(len(pngHeader))
+	if err == nil {
+		return string(header) == pngHeader, nil
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return false, nil
+	}
+	return false, kwinPipeReadError(ctx, err)
+}
+
+type kwinRawPixelLayout struct {
+	width    int
+	height   int
+	stride   int
+	required uint64
+	isRGBA   bool
+}
+
+func parseKWinRawPixelLayout(rect image.Rectangle, results map[string]dbus.Variant) (kwinRawPixelLayout, error) {
+	w, h := kwinImageSize(rect, results)
+	stride := w * 4
+	if sv, ok := results["stride"]; ok {
+		if s, ok := sv.Value().(uint32); ok && s > 0 {
+			stride = int(s)
+		}
+	}
+	if w <= 0 || h <= 0 {
+		return kwinRawPixelLayout{}, fmt.Errorf("screen/kwin: invalid pixel dimensions %dx%d", w, h)
+	}
+	rowBytes := uint64(w) * 4
+	if stride <= 0 || uint64(stride) < rowBytes {
+		return kwinRawPixelLayout{}, fmt.Errorf("screen/kwin: invalid pixel stride %d for width %d", stride, w)
+	}
+	if uint64(h) > ^uint64(0)/uint64(stride) {
+		return kwinRawPixelLayout{}, fmt.Errorf("screen/kwin: pixel buffer size overflows for %dx%d (stride=%d)", w, h, stride)
+	}
+	required := uint64(h) * uint64(stride)
+	if required > uint64(^uint(0)>>1) {
+		return kwinRawPixelLayout{}, fmt.Errorf("screen/kwin: pixel buffer size overflows for %dx%d (stride=%d)", w, h, stride)
+	}
+	isRGBA := false
+	if fv, ok := results["format"]; ok {
+		if f, ok := fv.Value().(uint32); ok && f == 17 {
+			isRGBA = true
+		}
+	}
+	return kwinRawPixelLayout{width: w, height: h, stride: stride, required: required, isRGBA: isRGBA}, nil
+}
+
+func decodeKWinRawPixelsStream(ctx context.Context, reader io.Reader, rect image.Rectangle, results map[string]dbus.Variant, region image.Rectangle) (image.Image, error) {
+	layout, err := parseKWinRawPixelLayout(rect, results)
+	if err != nil {
+		return nil, err
+	}
+	full := image.Rect(0, 0, layout.width, layout.height)
+	decoded := full
+	if !region.Empty() && region.In(full) {
+		decoded = region
+	}
+	img := image.NewNRGBA(decoded)
+	var consumed uint64
+	if layout.isRGBA && decoded == full && layout.stride == img.Stride {
+		if err := readKWinPixelsExact(ctx, reader, img.Pix, &consumed, layout.required, layout.stride); err != nil {
+			return nil, err
+		}
+	} else if err := readKWinPixelRows(ctx, reader, img, decoded, layout, &consumed); err != nil {
+		return nil, err
+	}
+	if _, err := io.Copy(io.Discard, reader); err != nil {
+		return nil, kwinPipeReadError(ctx, err)
+	}
+	return cropKWinPixels(img, region)
+}
+
+func readKWinPixelRows(ctx context.Context, reader io.Reader, img *image.NRGBA, decoded image.Rectangle, layout kwinRawPixelLayout, consumed *uint64) error {
+	rowBytes := decoded.Dx() * 4
+	var row []byte
+	if !layout.isRGBA {
+		row = make([]byte, rowBytes)
+	}
+	leftBytes := uint64(decoded.Min.X) * 4
+	tailBytes := uint64(layout.stride) - uint64(decoded.Max.X)*4
+	var discardBuffer []byte
+	if decoded.Min.Y > 0 || decoded.Max.Y < layout.height || leftBytes > 0 || tailBytes > 0 {
+		discardBuffer = make([]byte, min(layout.stride, 32<<10))
+	}
+	if err := discardKWinPixelsExact(ctx, reader, uint64(decoded.Min.Y)*uint64(layout.stride), discardBuffer, consumed, layout.required, layout.stride); err != nil {
+		return err
+	}
+	for y := decoded.Min.Y; y < decoded.Max.Y; y++ {
+		if err := discardKWinPixelsExact(ctx, reader, leftBytes, discardBuffer, consumed, layout.required, layout.stride); err != nil {
+			return err
+		}
+		if err := readKWinPixelRow(ctx, reader, img, decoded, y, layout, row, consumed); err != nil {
+			return err
+		}
+		if err := discardKWinPixelsExact(ctx, reader, tailBytes, discardBuffer, consumed, layout.required, layout.stride); err != nil {
+			return err
+		}
+	}
+	return discardKWinPixelsExact(ctx, reader, uint64(layout.height-decoded.Max.Y)*uint64(layout.stride), discardBuffer, consumed, layout.required, layout.stride)
+}
+
+func readKWinPixelRow(ctx context.Context, reader io.Reader, img *image.NRGBA, decoded image.Rectangle, y int, layout kwinRawPixelLayout, row []byte, consumed *uint64) error {
+	dstStart := img.PixOffset(decoded.Min.X, y)
+	dst := img.Pix[dstStart : dstStart+decoded.Dx()*4]
+	if layout.isRGBA {
+		return readKWinPixelsExact(ctx, reader, dst, consumed, layout.required, layout.stride)
+	}
+	if err := readKWinPixelsExact(ctx, reader, row, consumed, layout.required, layout.stride); err != nil {
+		return err
+	}
+	for x := 0; x < len(row); x += 4 {
+		dst[x], dst[x+1], dst[x+2], dst[x+3] = row[x+2], row[x+1], row[x], row[x+3]
+	}
+	return nil
+}
+
+func readKWinPixelsExact(ctx context.Context, reader io.Reader, dst []byte, consumed *uint64, required uint64, stride int) error {
+	n, err := io.ReadFull(reader, dst)
+	*consumed += uint64(n)
+	if err != nil {
+		return kwinPixelReadError(ctx, err, *consumed, required, stride)
+	}
+	return nil
+}
+
+func discardKWinPixelsExact(ctx context.Context, reader io.Reader, count uint64, buffer []byte, consumed *uint64, required uint64, stride int) error {
+	for count > 0 {
+		n := min(uint64(len(buffer)), count)
+		if err := readKWinPixelsExact(ctx, reader, buffer[:int(n)], consumed, required, stride); err != nil {
+			return err
+		}
+		count -= n
+	}
+	return nil
+}
+
+func kwinPixelReadError(ctx context.Context, err error, consumed, required uint64, stride int) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("screen/kwin: short pixel buffer: got %d bytes, want %d (stride=%d)", consumed, required, stride)
+	}
+	return kwinPipeReadError(ctx, err)
+}
+
+func kwinPipeReadError(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return fmt.Errorf("screen/kwin: read pipe: %w", err)
 }
 
 // decodeKWinPixels decodes raw pixel data from the KWin ScreenShot2 pipe.

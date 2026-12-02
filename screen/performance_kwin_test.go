@@ -4,6 +4,7 @@ package screen
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"image/png"
@@ -168,6 +169,80 @@ func TestPerformanceKWinRawROIMatchesFrozenFullDecode(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestPerformanceKWinRawPixelStreamMatchesBufferedDecoder(t *testing.T) {
+	const width, height = 31, 23
+	for _, format := range []uint32{4, 17} {
+		for _, padding := range []int{0, 7} {
+			stride := width*4 + padding
+			data := make([]byte, stride*height+13)
+			for y := 0; y < height; y++ {
+				for x := 0; x < width; x++ {
+					i := y*stride + x*4
+					data[i], data[i+1], data[i+2], data[i+3] = byte(x*3), byte(y*5), byte(x+y), byte(x^y)
+				}
+			}
+			metadata := map[string]dbus.Variant{
+				"width": dbus.MakeVariant(uint32(width)), "height": dbus.MakeVariant(uint32(height)),
+				"stride": dbus.MakeVariant(uint32(stride)), "format": dbus.MakeVariant(format),
+			}
+			for _, region := range []image.Rectangle{
+				{}, image.Rect(0, 0, width, height), image.Rect(3, 4, 25, 19),
+				image.Rect(-2, -1, 7, 8), image.Rect(width-2, height-2, width+3, height+4),
+				image.Rect(width+1, 0, width+3, 2),
+			} {
+				want, wantErr := decodeKWinPixelsRegion(data, image.Rectangle{}, metadata, region)
+				got, err := decodeKWinPixelsStream(context.Background(), bytes.NewReader(data), image.Rectangle{}, metadata, region)
+				if wantErr != nil {
+					if err == nil || err.Error() != wantErr.Error() || got != nil {
+						t.Fatalf("format=%d padding=%d region=%v: stream=%v %v want=%v", format, padding, region, got, err, wantErr)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatalf("format=%d padding=%d region=%v: %v", format, padding, region, err)
+				}
+				performanceCheckKWinImages(t, got, want)
+			}
+
+			short := data[:len(data)-14]
+			want, wantErr := decodeKWinPixelsRegion(short, image.Rectangle{}, metadata, image.Rect(1, 2, 4, 5))
+			got, err := decodeKWinPixelsStream(context.Background(), bytes.NewReader(short), image.Rectangle{}, metadata, image.Rect(1, 2, 4, 5))
+			if wantErr == nil || err == nil || err.Error() != wantErr.Error() || got != nil || want != nil {
+				t.Fatalf("short frame: stream=%v %v want=%v %v", got, err, want, wantErr)
+			}
+		}
+	}
+}
+
+func TestPerformanceKWinPNGStreamMatchesBufferedDecoder(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 9, 7))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i * 17)
+	}
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, img); err != nil {
+		t.Fatal(err)
+	}
+	metadata := map[string]dbus.Variant{
+		"width": dbus.MakeVariant(uint32(100000)), "height": dbus.MakeVariant(uint32(100000)),
+		"stride": dbus.MakeVariant(uint32(1)), "format": dbus.MakeVariant(uint32(17)),
+	}
+	for _, region := range []image.Rectangle{{}, image.Rect(2, 1, 8, 6), image.Rect(-1, -2, 4, 5), image.Rect(10, 0, 11, 1)} {
+		want, wantErr := decodeKWinPixelsRegion(encoded.Bytes(), image.Rectangle{}, metadata, region)
+		got, err := decodeKWinPixelsStream(context.Background(), bytes.NewReader(encoded.Bytes()), image.Rectangle{}, metadata, region)
+		if wantErr != nil {
+			if err == nil || err.Error() != wantErr.Error() || got != nil {
+				t.Fatalf("region=%v: stream=%v %v want=%v", region, got, err, wantErr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("region=%v: %v", region, err)
+		}
+		performanceCheckKWinImages(t, got, want)
 	}
 }
 
