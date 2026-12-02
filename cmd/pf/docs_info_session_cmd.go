@@ -452,11 +452,20 @@ Use session cleanup for orphaned runtimes.`,
 	return cmd
 }
 
-func writeSessionStartup(out, diagnosticOut io.Writer, runtime map[string]string) error {
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
+
+func writeSessionExports(out io.Writer, runtime map[string]string) error {
 	for _, key := range []string{"XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"} {
-		if err := writeCLIOutput(out, "export %s=%s\n", key, runtime[key]); err != nil {
+		if err := writeCLIOutput(out, "export %s=%s\n", key, shellQuote(runtime[key])); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func writeSessionStartup(out, diagnosticOut io.Writer, runtime map[string]string) error {
+	if err := writeSessionExports(out, runtime); err != nil {
+		return err
 	}
 	if err := writeCLIOutput(diagnosticOut, "session: running (XDG=%s)\n", runtime["XDG_RUNTIME_DIR"]); err != nil {
 		return err

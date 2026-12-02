@@ -27,7 +27,7 @@ func TestNamedSessionInvalidNameAndQuote(t *testing.T) {
 			t.Fatalf("accepted %q", name)
 		}
 	}
-	if got := namedShellQuote("a'b"); got != "'a'\"'\"'b'" {
+	if got := shellQuote("a'b"); got != "'a'\"'\"'b'" {
 		t.Fatalf("quote: %q", got)
 	}
 }
@@ -109,7 +109,7 @@ func TestNamedCommandsLifecycle(t *testing.T) {
 						}
 					}
 				} else if op == "attach" {
-					if !strings.Contains(out, "export XDG_RUNTIME_DIR="+namedShellQuote("/tmp/a'b")) {
+					if !strings.Contains(out, "export XDG_RUNTIME_DIR="+shellQuote("/tmp/a'b")) {
 						t.Fatal(out)
 					}
 				} else if !strings.Contains(out, o.Record().ID+" ready") {

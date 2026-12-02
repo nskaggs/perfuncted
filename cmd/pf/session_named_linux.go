@@ -8,7 +8,6 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/sessionregistry"
 	"github.com/spf13/cobra"
 	"os"
-	"strings"
 )
 
 func runNamedSessionCommand(cmd *cobra.Command, root *os.File, mode outputMode, operation, name string, printEnv bool) error {
@@ -35,12 +34,7 @@ func runNamedSessionCommand(cmd *cobra.Command, root *os.File, mode outputMode, 
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(reply)
 	}
 	if operation == "attach" {
-		for _, key := range []string{"XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"} {
-			if writeErr := writeCLIOutput(cmd.OutOrStdout(), "export %s=%s\n", key, namedShellQuote(reply.Environment[key])); writeErr != nil {
-				return writeErr
-			}
-		}
-		return nil
+		return writeSessionExports(cmd.OutOrStdout(), reply.Environment)
 	}
 	return writeCLIOutput(cmd.OutOrStdout(), "%s %s %s\n", reply.Name, reply.ID, reply.State)
 }
@@ -105,5 +99,3 @@ func namedCommandsWithRegistry(registry func() (*os.File, error)) []*cobra.Comma
 func namedCommands() []*cobra.Command {
 	return namedCommandsWithRegistry(sessionregistry.Registry)
 }
-
-func namedShellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }

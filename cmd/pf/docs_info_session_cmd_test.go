@@ -534,6 +534,17 @@ func TestSyntheticSessionStartEmitsEnvironmentAndWaitsForCancellation(t *testing
 	}
 }
 
+func TestSessionStartupQuotesRuntimeDirectory(t *testing.T) {
+	var stdout bytes.Buffer
+	runtime := map[string]string{"XDG_RUNTIME_DIR": "/tmp/Alice's desktop"}
+	if err := writeSessionStartup(&stdout, io.Discard, runtime); err != nil {
+		t.Fatal(err)
+	}
+	if first, _, _ := strings.Cut(stdout.String(), "\n"); first != `export XDG_RUNTIME_DIR='/tmp/Alice'"'"'s desktop'` {
+		t.Fatalf("runtime export = %q", first)
+	}
+}
+
 func TestSyntheticSessionStartReportsOpenAndOutputFailures(t *testing.T) {
 	wanted := errors.New("synthetic desktop startup failed")
 	cmd := sessionStartCmdWithOpener(func(context.Context, ...perfuncted.Option) (*perfuncted.Session, error) { return nil, wanted })
