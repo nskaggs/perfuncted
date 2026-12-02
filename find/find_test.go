@@ -1129,6 +1129,7 @@ func TestWaitForFn_CanceledContextAfterGrab(t *testing.T) {
 	sc := &cancelOnGrabScreenshotter{img: img, cancel: cancel}
 
 	got, err := WaitForFn(ctx, sc, image.Rect(0, 0, 4, 4), func(context.Context, image.Image) bool {
+		t.Fatal("predicate received a frame after cancellation")
 		return true
 	}, 10*time.Millisecond)
 	if !errors.Is(err, context.Canceled) {

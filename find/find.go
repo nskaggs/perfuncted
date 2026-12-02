@@ -1312,6 +1312,9 @@ func WaitForFn(ctx context.Context, sc Screenshotter, rect image.Rectangle, fn f
 		if err := checkImage(img, "predicate grab"); err != nil {
 			return false, 0, err
 		}
+		if err := ctx.Err(); err != nil {
+			return false, 0, err
+		}
 		if fn(ctx, img) {
 			foundImg = img
 			return true, 0, nil
