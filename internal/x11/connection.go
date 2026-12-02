@@ -25,6 +25,8 @@ type Connection interface {
 	GetProperty(Delete bool, Window xproto.Window, Property, Type xproto.Atom, LongOffset, LongLength uint32) GetPropertyCookie
 	GetGeometry(Drawable xproto.Drawable) GetGeometryCookie
 	TranslateCoordinates(SrcWindow, DstWindow xproto.Window, SrcX, SrcY int16) TranslateCoordinatesCookie
+	QueryTree(Window xproto.Window) QueryTreeCookie
+	GetWindowAttributes(Window xproto.Window) GetWindowAttributesCookie
 	QueryPointer(Window xproto.Window) QueryPointerCookie
 	SendEventChecked(Propagate bool, Destination xproto.Window, EventMask uint32, Event string) SendEventCookie
 	MapWindowChecked(Window xproto.Window) MapWindowCookie

@@ -5,6 +5,7 @@ package window
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"iter"
@@ -343,8 +344,10 @@ func (b *X11Backend) IterateWindows(ctx context.Context) iter.Seq2[Info, error] 
 	}
 }
 
+const maxClientWindows = 1 << 20
+
 // clientWindowIDs validates the complete client list before any metadata is read.
-// The presence result preserves the unset-property path, which has no active-window read.
+// An unset list falls back to the mapped children of a non-reparenting compositor.
 // Callers must hold an operation admission while consuming the snapshot.
 //
 //nolint:gocyclo // Protocol pagination retains every malformed-input and cancellation check.
@@ -352,7 +355,6 @@ func (b *X11Backend) clientWindowIDs(ctx context.Context) ([]xproto.Window, bool
 	// GetProperty length and offset are 4-byte units. A window manager
 	// may expose more than the initial chunk; BytesAfter must be consumed
 	// before returning a complete snapshot to callers.
-	const maxClientWindows = 1 << 20
 	var ids []xproto.Window
 	seen := make(map[xproto.Window]struct{})
 	var offset uint32
@@ -374,8 +376,8 @@ func (b *X11Backend) clientWindowIDs(ctx context.Context) ([]xproto.Window, bool
 		}
 		// Format 0 means the property is unset. A subsequent missing
 		// chunk is an error, not an empty complete snapshot.
-		if rep.Format == 0 && offset == 0 && rep.BytesAfter == 0 {
-			return nil, false, nil
+		if rep.Format == 0 && rep.Type == xproto.AtomNone && offset == 0 && rep.BytesAfter == 0 && len(rep.Value) == 0 {
+			return b.rootClientWindows(ctx)
 		}
 		if rep.BytesAfter%4 != 0 {
 			return nil, false, fmt.Errorf("window/x11: malformed _NET_CLIENT_LIST trailing byte count %d", rep.BytesAfter)
@@ -429,6 +431,40 @@ func (b *X11Backend) clientWindowIDs(ctx context.Context) ([]xproto.Window, bool
 }
 
 // windowInfo reads one current client's metadata in the established order.
+// Non-reparenting compositors can publish focus without an EWMH client list.
+// Inspect direct, mapped client windows only. Keep inactive clients in the
+// snapshot so a focus change cannot be mistaken for a closed dialog.
+func (b *X11Backend) rootClientWindows(ctx context.Context) ([]xproto.Window, bool, error) {
+	tree, err := b.conn.QueryTree(b.root).Reply()
+	if err != nil {
+		return nil, false, err
+	}
+	if tree == nil || len(tree.Children) > maxClientWindows {
+		return nil, false, fmt.Errorf("window/x11: invalid root window tree")
+	}
+	var ids []xproto.Window
+	for _, child := range tree.Children {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		attrs, err := b.conn.GetWindowAttributes(child).Reply()
+		var gone xproto.WindowError
+		if errors.As(err, &gone) {
+			continue
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if attrs == nil {
+			return nil, false, fmt.Errorf("window/x11: missing client window attributes")
+		}
+		if attrs.Class == xproto.WindowClassInputOutput && !attrs.OverrideRedirect && attrs.MapState == xproto.MapStateViewable {
+			ids = append(ids, child)
+		}
+	}
+	return ids, len(ids) > 0, nil
+}
+
 func (b *X11Backend) windowInfo(id, activeWindow xproto.Window) Info {
 	x, y, w, h := b.windowGeometry(id)
 	minimized, maximized, fullscreen := b.windowState(id)

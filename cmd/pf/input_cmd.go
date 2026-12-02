@@ -12,9 +12,11 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/clipboard"
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/spf13/cobra"
 )
@@ -629,6 +631,11 @@ func inputCmd(
 			return err
 		}
 		defer pf.Close()
+		status := pf.Capability(perfuncted.CapabilityClipboard)
+		typePath := errors.Is(status.Failure, clipboard.ErrNoClipboardTool) && pf.X11Display() != "" && pf.WaylandDisplay() == ""
+		if status.Failure != nil && !typePath {
+			return status.Failure
+		}
 		var target *perfuncted.Window
 		if fileTargetID != "" {
 			target, err = resolveWindowID(cmd.Context(), pf.Windows(), fileTargetID, true)
@@ -651,7 +658,12 @@ func inputCmd(
 		if waitErr := waitWindowActive(cmd.Context(), target, 2*time.Second, 50*time.Millisecond); waitErr != nil {
 			return waitErr
 		}
-		if err := selectFileGuarded(cmd.Context(), pf, target, filePath, confirmFile); err != nil {
+		if typePath {
+			err = typeChooserPath(cmd.Context(), pf, target, filePath, confirmFile)
+		} else {
+			err = selectFileGuarded(cmd.Context(), pf, target, filePath, confirmFile)
+		}
+		if err != nil {
 			return err
 		}
 		return writeCLIOutput(cmd.OutOrStdout(), "file chooser closed after selection: %s (not proof of cloud upload)\n", target.ID().String())
@@ -990,6 +1002,54 @@ func dispatchKeyboardText(ctx context.Context, pf *perfuncted.Session, title, id
 	return target.WithContext(ctx).Do(step) //nolint:contextcheck // Scoped context is bound explicitly.
 }
 
+//nolint:contextcheck // The input bundle is bound to ctx for the entire interaction.
+func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, path string, confirm bool) error {
+	if strings.IndexFunc(path, unicode.IsControl) >= 0 {
+		return errors.New("file chooser cannot type a path containing control characters")
+	}
+	in := pf.Input().WithContext(ctx)
+	if err := checkChooserFocus(ctx, target); err != nil {
+		return err
+	}
+	if err := in.SendKeys("{ctrl+l}"); err != nil {
+		return err
+	}
+	if err := settledChooserFocus(ctx, target); err != nil {
+		return err
+	}
+	if err := in.SendKeys("{ctrl+a}"); err != nil {
+		return err
+	}
+	// GTK inserts inline directory completions between synthetic keystrokes.
+	// Stage beneath a nonexistent root child and remove that prefix in the
+	// field once the entire unmodified filename is present.
+	prefix := "/:"
+	for {
+		_, err := os.Lstat(prefix)
+		if errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("file chooser staging prefix: %w", err)
+		}
+		prefix += ":"
+	}
+	prefix += "/"
+	if err := checkChooserFocus(ctx, target); err != nil {
+		return err
+	}
+	if err := in.WithTimeout(30 * time.Second).Type(prefix + path); err != nil {
+		return err
+	}
+	if err := checkChooserFocus(ctx, target); err != nil {
+		return err
+	}
+	if err := in.SendKeys("{home}" + strings.Repeat("{delete}", len(prefix))); err != nil {
+		return err
+	}
+	return finishChooser(ctx, pf, target, confirm)
+}
+
 // selectFileGuarded never refocuses a chooser after initial activation. A
 // successful final observation confirms disappearance, not acceptance of a file.
 func selectFileGuarded(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, path string, confirm bool) (result error) {
@@ -1023,6 +1083,10 @@ func selectFileGuarded(ctx context.Context, pf *perfuncted.Session, target *perf
 			return err
 		}
 	}
+	return finishChooser(ctx, pf, target, confirm)
+}
+
+func finishChooser(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, confirm bool) error {
 	if err := sendChooserEnter(ctx, pf, target, false); err != nil {
 		return err
 	}
@@ -1037,7 +1101,7 @@ func selectFileGuarded(ctx context.Context, pf *perfuncted.Session, target *perf
 // GTK can process a pasted location and resolve it after input dispatch has
 // returned. Give each stage time to settle before rechecking focus and sending
 // Return. The window still has to close before selection is reported.
-func sendChooserEnter(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, allowClosed bool) error {
+func settledChooserFocus(ctx context.Context, target *perfuncted.Window) error {
 	timer := time.NewTimer(250 * time.Millisecond)
 	defer timer.Stop()
 	select {
@@ -1045,7 +1109,11 @@ func sendChooserEnter(ctx context.Context, pf *perfuncted.Session, target *perfu
 		return ctx.Err()
 	case <-timer.C:
 	}
-	err := checkChooserFocus(ctx, target)
+	return checkChooserFocus(ctx, target)
+}
+
+func sendChooserEnter(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, allowClosed bool) error {
+	err := settledChooserFocus(ctx, target)
 	if allowClosed && errors.Is(err, perfuncted.ErrWindowNotFound) {
 		// The first Return may have accepted the selection on its own.
 		return nil

@@ -98,17 +98,16 @@ func openRequired(
 	}
 }
 
-// openRequiredOptional keeps the primary capability mandatory while probing
-// a secondary read-only capability without making it a prerequisite.
+// openRequiredOptional probes one additional capability alongside the required ones.
 func openRequiredOptional(
 	factory cliOpenFactory,
 	cfg *cliConfig,
-	required perfuncted.Capability,
 	optional perfuncted.Capability,
+	required ...perfuncted.Capability,
 ) sessionOpener {
 	return func(ctx context.Context) (*perfuncted.Session, error) {
 		scoped := *cfg
-		scoped.required = []perfuncted.Capability{required}
+		scoped.required = required
 		scoped.optional = []perfuncted.Capability{optional}
 		return factory(&scoped)(ctx)
 	}
@@ -193,7 +192,7 @@ func newRootCmd(openPFFactory cliOpenFactory) *cobra.Command {
 	)
 	inputWindowOpen := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityWindows)
 	inputOutputOpen := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityOutputs)
-	inputDialogOpen := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityWindows, perfuncted.CapabilityClipboard)
+	inputDialogOpen := openRequiredOptional(openPFFactory, cfg, perfuncted.CapabilityClipboard, perfuncted.CapabilityInput, perfuncted.CapabilityWindows)
 	inputObserverOpen := openRequired(openPFFactory, cfg, perfuncted.CapabilityInputObservation)
 	inputOpen := openRequired(
 		openPFFactory,
@@ -237,7 +236,7 @@ func newRootCmd(openPFFactory cliOpenFactory) *cobra.Command {
 	infoOpen := openOptional(openPFFactory, cfg, allCapabilities...)
 	runOpen := openOptional(openPFFactory, cfg, allCapabilities...)
 	root.AddCommand(
-		screenCmd(screenOpen, openRequiredOptional(openPFFactory, cfg, perfuncted.CapabilityScreen, perfuncted.CapabilityOutputs), screenWindowOpen),
+		screenCmd(screenOpen, openRequiredOptional(openPFFactory, cfg, perfuncted.CapabilityOutputs, perfuncted.CapabilityScreen), screenWindowOpen),
 		inputCmd(inputOpen, cfg, inputWindowOpen, inputOutputOpen, inputDialogOpen, inputObserverOpen),
 		windowCmd(windowOpen, cfg),
 		desktopCmd(windowOpen),

@@ -120,3 +120,30 @@ func TestSelectFilePreflightRejectsUnsafePathsBeforeDesktopAuthorization(t *test
 		})
 	}
 }
+
+func TestClipboardlessChooserStopsOnFocusLoss(t *testing.T) {
+	info := window.Info{NativeID: "chooser", PID: 42, Title: "Fixture", Active: true}
+	manager := &pftest.Manager{Lists: [][]window.Info{{info}}}
+	in := &chooserObservingInput{Inputter: &pftest.Inputter{}}
+	in.after = func(keys string) {
+		if keys == "{ctrl+a}" {
+			info.Active = false
+			manager.Lists = [][]window.Info{{info}}
+		}
+	}
+	pf := pftest.New(nil, in, manager, nil)
+	defer pf.Close()
+	target, err := resolveWindowID(t.Context(), pf.Windows(), "chooser", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := typeChooserPath(t.Context(), pf, target, "/example.txt", true); !errors.Is(err, perfuncted.ErrWindowFocusUnverified) {
+		t.Fatalf("focus loss: %v", err)
+	}
+	if len(in.Calls) != 2 {
+		t.Fatalf("sent input after focus loss: %v", in.Calls)
+	}
+	if err := typeChooserPath(t.Context(), pf, target, "/line\nbreak", true); err == nil || len(in.Calls) != 2 {
+		t.Fatalf("control character accepted: %v %v", err, in.Calls)
+	}
+}
