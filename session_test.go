@@ -811,7 +811,7 @@ func TestManagedSwayConfigSelectionStaysInsideRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TMPDIR", activeTempRoot)
-	if sessionruntime.IsSafeToRemoveDir(unsafeDir) {
+	if sessionruntime.IsManagedSessionDir(unsafeDir) {
 		t.Fatalf("fixture path %q unexpectedly qualifies as safe", unsafeDir)
 	}
 	if _, err := (&sessionInfra{xdgDir: unsafeDir}).writeEmbeddedConfig("configs/headless.conf", image.Point{}); err == nil {
@@ -842,7 +842,7 @@ func TestWriteChildPIDRequiresSafeLocationAndPositivePID(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TMPDIR", activeTempRoot)
-	if sessionruntime.IsSafeToRemoveDir(unsafeDir) {
+	if sessionruntime.IsManagedSessionDir(unsafeDir) {
 		t.Fatalf("fixture path %q unexpectedly qualifies as safe", unsafeDir)
 	}
 	(&sessionInfra{xdgDir: unsafeDir}).writeChildPID("child.pid", os.Getpid())
@@ -969,10 +969,7 @@ func TestSessionSwayConfigRejectsCancellationAfterPhaseSuccess(t *testing.T) {
 }
 
 func TestSessionSignalCleanupReportsUnsafeRuntimeFailureAfterCancellation(t *testing.T) {
-	runtimeDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtimeDir := t.TempDir()
 	infra := &sessionInfra{xdgDir: runtimeDir, stopDone: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	unregister := infra.CleanupOnSignal(ctx)
@@ -1515,10 +1512,7 @@ func TestSessionSignalCleanupRetainsUnsafeRuntimeDirectory(t *testing.T) {
 	const childEnv = "PF_TEST_SIGNAL_CLEANUP_FAILURE"
 	const dirEnv = "PF_TEST_SIGNAL_CLEANUP_FAILURE_DIR"
 	if os.Getenv(childEnv) != "1" {
-		dir := filepath.Join(testutil.ShortRuntimeDir(t), "unsafe-runtime")
-		if err := os.Mkdir(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
+		dir := managedTeardownFixture(t)
 		args := []string{"-test.run=^TestSessionSignalCleanupRetainsUnsafeRuntimeDirectory$", "-test.timeout=8s"}
 		if coverageDir := flag.Lookup("test.gocoverdir"); coverageDir != nil && coverageDir.Value.String() != "" {
 			args = append(args, "-test.gocoverdir="+coverageDir.Value.String())
@@ -3677,7 +3671,7 @@ func TestManagedSessionLongTMPDIRAutomaticallyUsesShortPrivateRuntime(t *testing
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
 		t.Fatalf("runtime dir should be private 0700: %v %v", info, err)
 	}
-	if !sessionruntime.IsManagedSessionDir(runtimeDir) || !sessionruntime.IsSafeToRemoveDir(runtimeDir) {
+	if !sessionruntime.IsManagedSessionDir(runtimeDir) {
 		t.Fatal("shortened directory must be recognized for safe cleanup")
 	}
 	children, err := filepath.Glob(filepath.Join(temp, "perfuncted-xdg-*"))

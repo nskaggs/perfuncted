@@ -8,36 +8,15 @@ import (
 
 // IsManagedSessionDir checks the exact managed runtime naming boundary.
 func IsManagedSessionDir(dir string) bool {
-	if !IsSafeToRemoveDir(dir) {
+	if !filepath.IsAbs(dir) || dir != filepath.Clean(dir) || dir == filepath.Clean(os.TempDir()) {
 		return false
 	}
-	cleaned := filepath.Clean(dir)
 	for _, root := range ManagedSessionTempRoots() {
-		if matchesManagedSessionRoot(cleaned, root) {
+		if matchesManagedSessionRoot(dir, root) {
 			return true
 		}
 	}
 	return false
-}
-
-// IsSafeToRemoveDir rejects broad or unrelated cleanup scopes.
-func IsSafeToRemoveDir(dir string) bool {
-	if dir == "" {
-		return false
-	}
-	cleaned := filepath.Clean(dir)
-	if cleaned == "/" || cleaned == "." {
-		return false
-	}
-	tmp := filepath.Clean(os.TempDir())
-	if cleaned == tmp {
-		return false
-	}
-	if strings.HasPrefix(cleaned, tmp+string(os.PathSeparator)) {
-		return true
-	}
-	// Only our exact managed pattern qualifies outside the caller's TMPDIR.
-	return matchesManagedSessionRoot(cleaned, "/tmp")
 }
 
 // matchesManagedSessionRoot accepts only a directly nested managed runtime

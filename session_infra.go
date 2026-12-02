@@ -596,7 +596,7 @@ func (i *sessionInfra) stop() error {
 		i.stopManagedProcess(i.atspiCmd, stopTimeout)
 		i.stopManagedProcess(i.dbusCmd, stopTimeout)
 		if i.xdgDir != "" {
-			if !sessionruntime.IsSafeToRemoveDir(i.xdgDir) {
+			if !sessionruntime.IsManagedSessionDir(i.xdgDir) {
 				i.stopErr = fmt.Errorf("session: refuse unsafe managed runtime directory %q", i.xdgDir)
 				slog.Warn("session: skip removal of non-managed directory", "path", i.xdgDir)
 			} else if info, err := os.Lstat(i.xdgDir); errors.Is(err, os.ErrNotExist) {

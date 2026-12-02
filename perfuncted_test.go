@@ -24,7 +24,6 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
 	sessionruntime "github.com/nskaggs/perfuncted/v2/internal/runtime"
-	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
 	"github.com/nskaggs/perfuncted/v2/output"
 	"github.com/nskaggs/perfuncted/v2/window"
@@ -436,11 +435,19 @@ func TestClipboardPasteWithoutInputReturnsCapabilityError(t *testing.T) {
 	}
 }
 
-func TestSessionCloseCleansOwnedInfrastructure(t *testing.T) {
-	xdgDir := filepath.Join(testutil.ShortRuntimeDir(t), "xdg")
-	if err := os.MkdirAll(xdgDir, 0o700); err != nil {
-		t.Fatalf("mkdir xdg: %v", err)
+func managedTeardownFixture(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("TMPDIR", root)
+	dir := filepath.Join(root, "perfuncted-xdg-fixture")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
 	}
+	return dir
+}
+
+func TestSessionCloseCleansOwnedInfrastructure(t *testing.T) {
+	xdgDir := managedTeardownFixture(t)
 	session := newSessionForTesting(nil, nil, nil, nil, nil)
 	session.infra = &sessionInfra{xdgDir: xdgDir}
 
@@ -1051,10 +1058,7 @@ func TestHelperProcess(t *testing.T) {
 }
 
 func TestCleanupOnSignalStopsOnContextCancel(t *testing.T) {
-	xdgDir := filepath.Join(testutil.ShortRuntimeDir(t), "xdg")
-	if err := os.MkdirAll(xdgDir, 0700); err != nil {
-		t.Fatalf("mkdir xdg: %v", err)
-	}
+	xdgDir := managedTeardownFixture(t)
 	infra := &sessionInfra{xdgDir: xdgDir}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1079,10 +1083,7 @@ func TestCleanupOnSignalStopsOnContextCancel(t *testing.T) {
 }
 
 func TestSessionStopUnregistersAutoSignalHandler(t *testing.T) {
-	xdgDir := filepath.Join(testutil.ShortRuntimeDir(t), "xdg")
-	if err := os.MkdirAll(xdgDir, 0o700); err != nil {
-		t.Fatalf("mkdir xdg: %v", err)
-	}
+	xdgDir := managedTeardownFixture(t)
 	infra := &sessionInfra{xdgDir: xdgDir}
 	infra.unregister = infra.CleanupOnSignal(context.Background())
 
@@ -1096,10 +1097,7 @@ func TestSessionStopUnregistersAutoSignalHandler(t *testing.T) {
 }
 
 func TestSessionCleanupRemovesXDGRuntimeDir(t *testing.T) {
-	xdgDir := filepath.Join(testutil.ShortRuntimeDir(t), "xdg")
-	if err := os.MkdirAll(xdgDir, 0o700); err != nil {
-		t.Fatalf("mkdir xdg: %v", err)
-	}
+	xdgDir := managedTeardownFixture(t)
 
 	infra := &sessionInfra{xdgDir: xdgDir}
 	if err := infra.stop(); err != nil {

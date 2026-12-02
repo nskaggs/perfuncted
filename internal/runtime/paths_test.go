@@ -30,28 +30,6 @@ func TestReapSessionDirSkipsNonManagedPath(t *testing.T) {
 	}
 }
 
-func TestIsSafeToRemoveDir(t *testing.T) {
-	tmp := filepath.Clean(os.TempDir())
-	if !IsSafeToRemoveDir(filepath.Join(tmp, "perfuncted-xdg-ABC123")) {
-		t.Fatal("IsSafeToRemoveDir for managed dir = false, want true")
-	}
-	if !IsSafeToRemoveDir(filepath.Join(tmp, "TestSomething", "001", "xdg")) {
-		t.Fatal("IsSafeToRemoveDir for nested tmp dir = false, want true")
-	}
-	if IsSafeToRemoveDir(tmp) {
-		t.Fatalf("IsSafeToRemoveDir(tmp) = true, want false")
-	}
-	if IsSafeToRemoveDir("/") {
-		t.Fatalf("IsSafeToRemoveDir(/) = true, want false")
-	}
-	if IsSafeToRemoveDir("") {
-		t.Fatalf("IsSafeToRemoveDir(empty) = true, want false")
-	}
-	if IsSafeToRemoveDir("/etc") {
-		t.Fatalf("IsSafeToRemoveDir(/etc) = true, want false")
-	}
-}
-
 func TestIsManagedSessionDir(t *testing.T) {
 	prefix := nestedSessionPrefix()
 	tmp := filepath.Clean(os.TempDir())
