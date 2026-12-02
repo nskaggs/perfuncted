@@ -201,3 +201,16 @@ func TestReviewOCRLimitPreservesGlobalReadingOrder(t *testing.T) {
 		t.Fatalf("result=%+v err=%v", got, err)
 	}
 }
+
+func TestOCRRejectsMalformedPackedStorageBeforeRecognition(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(4, 8, 8, 12))
+	img.Pix = img.Pix[:1]
+	provider := &textTestRecognizer{}
+	_, err := RecognizeTextInImage(context.Background(), img, "text", TextOptions{Recognizer: provider})
+	if !errors.Is(err, ErrInvalidFrame) || provider.calls != 0 {
+		t.Fatalf("error=%v recognizer calls=%d", err, provider.calls)
+	}
+	if _, _, _, err := encodeTesseractInput(img); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("PNG encoding error=%v", err)
+	}
+}

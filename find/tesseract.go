@@ -16,7 +16,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
-	"github.com/nskaggs/perfuncted/v2/internal/util"
 )
 
 const (
@@ -206,14 +205,10 @@ func parseTesseractTSV(data []byte, width, height int) ([]OCRWord, error) {
 
 func encodeTesseractInput(img image.Image) (limitedBuffer, int, int, error) {
 	var input limitedBuffer
-	if util.IsNil(img) || img.Bounds().Empty() {
-		return input, 0, 0, fmt.Errorf("find: Tesseract input image is empty: %w", ErrInvalidFrame)
+	if err := validateOCRImage(img); err != nil {
+		return input, 0, 0, fmt.Errorf("%w: %w", ErrInvalidFrame, err)
 	}
-	bounds := img.Bounds()
-	width, height := bounds.Dx(), bounds.Dy()
-	if width <= 0 || height <= 0 || width > 8192 || height > 8192 || width > maxOCRImagePixels/height {
-		return input, 0, 0, fmt.Errorf("find: Tesseract input dimensions %dx%d exceed limits: %w", width, height, ErrInvalidFrame)
-	}
+	width, height := img.Bounds().Dx(), img.Bounds().Dy()
 	input.limit = maxOCRPNGBytes
 	if err := png.Encode(&input, img); err != nil {
 		if input.overflow {

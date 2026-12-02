@@ -166,6 +166,9 @@ func validateOCRImage(img image.Image) error {
 	if err := checkImage(img, "OCR input"); err != nil {
 		return fmt.Errorf("%w: %w", ErrOCRGeometry, err)
 	}
+	if !validPackedImageLayout(img) {
+		return fmt.Errorf("find: malformed OCR pixel storage: %w", ErrInvalidFrame)
+	}
 	width, height := img.Bounds().Dx(), img.Bounds().Dy()
 	if width <= 0 || height <= 0 || width > 8192 || height > 8192 || width > maxOCRImagePixels/height {
 		return fmt.Errorf("find: OCR image dimensions %dx%d exceed supported limits: %w", width, height, ErrInvalidFrame)
