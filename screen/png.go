@@ -11,10 +11,14 @@ import (
 
 const (
 	capturePNGSignature = "\x89PNG\r\n\x1a\n"
-	maxCapturePNGAxis   = 65535
-	maxCapturePNGPixels = 64 << 20
+	maxCaptureAxis      = 65535
+	maxCapturePixels    = 64 << 20
 	maxCapturePNGBytes  = 512 << 20
 )
+
+func validCaptureDimensions(width, height uint64) bool {
+	return width > 0 && height > 0 && width <= maxCaptureAxis && height <= maxCaptureAxis && width*height <= maxCapturePixels
+}
 
 // decodeCapturePNG checks the first chunk before image/png allocates the
 // framebuffer. Replaying the prefix also supports nonseekable transports.
@@ -28,7 +32,7 @@ func decodeCapturePNG(source io.Reader) (image.Image, error) {
 		return nil, fmt.Errorf("invalid PNG header")
 	}
 	width, height := binary.BigEndian.Uint32(prefix[16:20]), binary.BigEndian.Uint32(prefix[20:24])
-	if width == 0 || height == 0 || width > maxCapturePNGAxis || height > maxCapturePNGAxis || uint64(width)*uint64(height) > maxCapturePNGPixels {
+	if !validCaptureDimensions(uint64(width), uint64(height)) {
 		return nil, fmt.Errorf("PNG dimensions %dx%d exceed screenshot limits", width, height)
 	}
 	return png.Decode(io.MultiReader(bytes.NewReader(prefix[:]), input))

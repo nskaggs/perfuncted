@@ -120,6 +120,9 @@ func normalizeGnomeCapture(img image.Image, capture gnomebridge.ScreenCapture) (
 		capture.Scale <= 0 || math.IsNaN(capture.Scale) || math.IsInf(capture.Scale, 0) {
 		return nil, fmt.Errorf("screen/gnome-native: invalid capture geometry %#v", capture)
 	}
+	if !validCaptureDimensions(uint64(capture.Width), uint64(capture.Height)) {
+		return nil, fmt.Errorf("screen/gnome-native: logical capture dimensions %dx%d exceed screenshot limits", capture.Width, capture.Height)
+	}
 	if got := img.Bounds(); got.Dx() != int(capture.PixelWidth) || got.Dy() != int(capture.PixelHeight) {
 		return nil, fmt.Errorf(
 			"screen/gnome-native: PNG dimensions %dx%d do not match capture geometry %dx%d",

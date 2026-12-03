@@ -64,12 +64,14 @@ type privateGnomeCapture struct {
 	invalidPNG         bool
 	mismatchedGeometry bool
 	removeTransport    bool
+	logicalWidth       int32
 }
 
 func (p *privateGnomeCapture) capture(fd dbus.UnixFD, kind string) (int32, int32, int32, int32, int32, int32, float64, *dbus.Error) {
 	p.mu.Lock()
 	p.captures = append(p.captures, kind)
 	reject, invalid, mismatch, removeTransport := p.reject, p.invalidPNG, p.mismatchedGeometry, p.removeTransport
+	logicalWidth := p.logicalWidth
 	p.mu.Unlock()
 	if reject {
 		return 0, 0, 0, 0, 0, 0, 0, dbus.MakeFailedError(errors.New("capture rejected"))
@@ -104,6 +106,9 @@ func (p *privateGnomeCapture) capture(fd dbus.UnixFD, kind string) (int32, int32
 	}
 	if mismatch {
 		return 0, 0, 2, 2, 1, 1, 2, nil
+	}
+	if logicalWidth != 0 {
+		return 0, 0, logicalWidth, 2, 4, 4, 2, nil
 	}
 	return 0, 0, 2, 2, 4, 4, 2, nil
 }
@@ -368,6 +373,19 @@ func TestNormalizeGnomeCaptureRejectsMetadataMismatch(t *testing.T) {
 	)
 	if err == nil {
 		t.Fatal("normalizeGnomeCapture accepted mismatched PNG geometry")
+	}
+}
+
+func TestGnomeNativeRejectsOutOfRangeLogicalCaptureDimensions(t *testing.T) {
+	backend, provider := newPrivateGnomeNativeCapture(t)
+	provider.mu.Lock()
+	// The provider still returns its normal 4x4 PNG. Keep the regression
+	// fixture small while exercising the independent logical size check.
+	provider.logicalWidth = 65536
+	provider.mu.Unlock()
+	img, err := backend.Grab(t.Context(), image.Rectangle{})
+	if img != nil || err == nil || !strings.Contains(err.Error(), "logical capture dimensions") {
+		t.Fatalf("invalid native logical geometry produced pixels=%t err=%v", img != nil, err)
 	}
 }
 
