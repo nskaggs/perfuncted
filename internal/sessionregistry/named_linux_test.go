@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"golang.org/x/sys/unix"
+	"io"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -282,5 +285,60 @@ func TestListCanReuseRegistryAndHonorsCancellation(t *testing.T) {
 	cancel()
 	if replies, err := List(ctx, root); !errors.Is(err, context.Canceled) || replies != nil {
 		t.Errorf("canceled list = %+v, %v", replies, err)
+	}
+}
+
+func TestNamedSessionAcceptsOnlyCompleteControlFrames(t *testing.T) {
+	owner := namedTestReserve(t)
+	if err := owner.Publish(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		owner.Serve(ctx, nil, cancel, nil)
+	}()
+	defer func() {
+		_ = owner.CloseListener()
+		<-done
+	}()
+
+	prefix := fmt.Sprintf(`{"ID":%q,"Operation":"inspect"`, owner.record.ID)
+	for name, frame := range map[string]string{
+		"trailing data":     prefix + "}{}\n",
+		"missing delimiter": prefix + "}",
+		"unknown field":     prefix + `,"Unexpected":true}` + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dialer := net.Dialer{}
+			socket, err := dialer.DialContext(ctx, "unix", namedFDPath(owner.dir, "control"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer socket.Close()
+			if err := socket.SetDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(socket, frame); err != nil {
+				t.Fatal(err)
+			}
+			unixSocket, ok := socket.(*net.UnixConn)
+			if !ok {
+				t.Fatalf("unexpected socket type %T", socket)
+			}
+			if err := unixSocket.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			reply, err := io.ReadAll(socket)
+			if err != nil || len(reply) != 0 {
+				t.Fatalf("malformed frame returned %q, %v", reply, err)
+			}
+		})
+	}
+	got, err := Call(ctx, owner.root, owner.record.Name, "inspect")
+	if err != nil || got.State != "ready" {
+		t.Fatalf("properly framed request returned %+v, %v", got, err)
 	}
 }

@@ -4,6 +4,8 @@
 package sessionregistry
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -276,7 +278,7 @@ func (o *Owner) handle(ctx context.Context, c *net.UnixConn, env map[string]stri
 		return false
 	}
 	var req namedRequest
-	if json.NewDecoder(io.LimitReader(c, 4096)).Decode(&req) != nil || req.ID != o.record.ID {
+	if readControlRequest(c, 4096, &req) != nil || req.ID != o.record.ID {
 		return false
 	}
 	reply := Reply{ID: o.record.ID, Name: o.record.Name, State: "ready"}
@@ -302,6 +304,28 @@ func (o *Owner) handle(ctx context.Context, c *net.UnixConn, env map[string]stri
 	// Never retry a stop, even if the response is lost.
 	_ = json.NewEncoder(c).Encode(reply)
 	return req.Operation == "stop"
+}
+
+// readControlRequest admits one complete, newline-delimited control frame.
+// Decode alone can accept a valid JSON prefix before the frame is complete.
+func readControlRequest(reader io.Reader, limit int64, request any) error {
+	line, err := bufio.NewReader(io.LimitReader(reader, limit+1)).ReadBytes('\n')
+	if err != nil {
+		return err
+	}
+	if int64(len(line)) > limit {
+		return errors.New("control request too large")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(request); err != nil {
+		return err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New("control request must contain one JSON object")
+	}
+	return nil
 }
 
 var errNamedStale = errors.New("stale session owner")

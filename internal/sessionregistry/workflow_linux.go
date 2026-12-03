@@ -3,7 +3,6 @@
 package sessionregistry
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -214,23 +213,8 @@ func workflowHandle(conn *net.UnixConn, w *workflow.Lifecycle) {
 
 func workflowReadRequest(reader io.Reader) (workflowRequest, error) {
 	var req workflowRequest
-	line, err := bufio.NewReader(io.LimitReader(reader, workflowControlFrameLimit+1)).ReadBytes('\n')
-	if err != nil {
-		return req, err
-	}
-	if len(line) > workflowControlFrameLimit {
-		return req, errors.New("workflow request too large")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(line))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil {
-		return req, err
-	}
-	var extra any
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		return req, errors.New("workflow request must contain one JSON object")
-	}
-	return req, nil
+	err := readControlRequest(reader, workflowControlFrameLimit, &req)
+	return req, err
 }
 
 func workflowApply(w *workflow.Lifecycle, req workflowRequest) (WorkflowReply, error) {
