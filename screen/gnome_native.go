@@ -166,13 +166,17 @@ func resizeNearest(ctx context.Context, src image.Image, width, height int) (ima
 		sourceColumns[x] = srcBounds.Min.X + int(int64(x)*int64(srcWidth)/int64(width))
 	}
 	readPixel := resizePixelReader(src)
+	const pixelsPerChunk = 128
 	for y := 0; y < height; y++ {
-		if err := contextutil.ErrorWithCause(ctx); err != nil {
-			return nil, err
-		}
 		srcY := srcBounds.Min.Y + int(int64(y)*int64(srcHeight)/int64(height))
-		for x, srcX := range sourceColumns {
-			dst.SetRGBA(x, y, readPixel(srcX, srcY))
+		for x := 0; x < width; x += pixelsPerChunk {
+			if err := contextutil.ErrorWithCause(ctx); err != nil {
+				return nil, err
+			}
+			columns := sourceColumns[x:min(x+pixelsPerChunk, width)]
+			for i, srcX := range columns {
+				dst.SetRGBA(x+i, y, readPixel(srcX, srcY))
+			}
 		}
 	}
 	if err := contextutil.ErrorWithCause(ctx); err != nil {

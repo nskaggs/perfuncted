@@ -380,16 +380,17 @@ func (img *cancelingCaptureImage) At(x, y int) color.Color {
 }
 
 func TestNormalizeGnomeCaptureStopsResamplingOnCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	cause := errors.New("capture request withdrawn")
 	frame := &cancelingCaptureImage{
-		Image:  image.NewRGBA(image.Rect(0, 0, 256, 256)),
-		cancel: cancel,
+		Image:  image.NewRGBA(image.Rect(0, 0, 8192, 8)),
+		cancel: func() { cancel(cause) },
 	}
-	capture := gnomebridge.ScreenCapture{Width: 128, Height: 128, PixelWidth: 256, PixelHeight: 256, Scale: 2}
+	capture := gnomebridge.ScreenCapture{Width: 4096, Height: 4, PixelWidth: 8192, PixelHeight: 8, Scale: 2}
 	got, err := normalizeGnomeCapture(ctx, frame, capture)
-	if got != nil || !errors.Is(err, context.Canceled) || frame.reads > int(capture.Width) {
-		t.Fatalf("normalization exposed a frame or ran past the canceled row: image=%t error=%v pixel reads=%d", got != nil, err, frame.reads)
+	if got != nil || !errors.Is(err, context.Canceled) || !errors.Is(err, cause) || frame.reads == 0 || frame.reads > 128 {
+		t.Fatalf("cancelled normalization = image %t, error %v, pixel reads %d", got != nil, err, frame.reads)
 	}
 }
 
