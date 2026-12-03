@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // A malformed or unrelated Wayland event must not complete a pending
@@ -1079,6 +1081,105 @@ func TestContextDispatchContextCancelsBlockedRead(t *testing.T) {
 	_ = ctx.Close()
 	listener.Close()
 	<-serverDone
+}
+
+func TestContextDispatchResumesInterruptedFrame(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		prefix int
+	}{
+		{"partial header", 4},
+		{"partial payload", 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socket := testutil.ShortSocketPath(t, "fragmented")
+			listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			client, err := ConnectContext(t.Context(), socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			peer, err := listener.AcceptUnix()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+
+			delivered := make(chan uint32, 2)
+			proxy := &RawProxy{OnEvent: func(opcode uint32, _ int, data []byte) {
+				if opcode != 7 || len(data) != 8 || Uint32(data[:4]) != 23 {
+					t.Errorf("misframed event opcode=%d payload=%v", opcode, data)
+					return
+				}
+				delivered <- Uint32(data[4:])
+			}}
+			client.Register(proxy)
+			var event [16]byte
+			PutUint32(event[:4], proxy.ID())
+			PutUint32(event[4:8], 16<<16|7)
+			PutUint32(event[8:12], 23)
+			PutUint32(event[12:], 29)
+			if _, err := peer.Write(event[:tc.prefix]); err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			dispatched := make(chan error, 1)
+			go func() { dispatched <- client.DispatchContext(ctx) }()
+			waitForWaylandPrefixRead(t, client.conn)
+			cancel()
+			if err := <-dispatched; !errors.Is(err, context.Canceled) {
+				t.Fatalf("interrupted dispatch returned %v", err)
+			}
+			if len(delivered) != 0 {
+				t.Fatal("an incomplete event reached its proxy")
+			}
+			if _, err := peer.Write(event[tc.prefix:]); err != nil {
+				t.Fatal(err)
+			}
+			PutUint32(event[12:], 31)
+			if _, err := peer.Write(event[:]); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []uint32{29, 31} {
+				next, stop := context.WithTimeout(t.Context(), time.Second)
+				err := client.DispatchContext(next)
+				stop()
+				if err != nil || len(delivered) != 1 || <-delivered != want {
+					t.Fatalf("dispatch after cancellation did not deliver word %d: %v", want, err)
+				}
+			}
+		})
+	}
+}
+
+func waitForWaylandPrefixRead(t *testing.T, conn *net.UnixConn) {
+	t.Helper()
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var queued int
+		var ioctlErr error
+		err := raw.Control(func(fd uintptr) {
+			queued, ioctlErr = unix.IoctlGetInt(int(fd), unix.TIOCINQ)
+		})
+		if err := errors.Join(err, ioctlErr); err != nil {
+			t.Fatal(err)
+		}
+		if queued == 0 {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("dispatch did not read the transmitted prefix")
 }
 
 func TestContextWriteMsgContextCancelsBlockedWrite(t *testing.T) { //nolint:gocyclo // deterministically drives the socket into a blocked-write state.

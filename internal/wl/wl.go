@@ -99,7 +99,12 @@ type Context struct {
 	conn    *net.UnixConn
 	objects map[uint32]Proxy
 	nextID  uint32
-	buf     []byte
+
+	// The dispatch gate owns frame progress across interrupted reads.
+	buf        []byte
+	header     [8]byte
+	headerRead int
+	bodyRead   int
 
 	objectsMu         sync.RWMutex
 	closed            atomic.Bool
@@ -336,15 +341,17 @@ func (ctx *Context) dispatch() error {
 	if ctx == nil || ctx.conn == nil {
 		return nil
 	}
-	var hdr [8]byte
-	if _, err := io.ReadFull(ctx.conn, hdr[:]); err != nil {
+	n, err := io.ReadFull(ctx.conn, ctx.header[ctx.headerRead:])
+	ctx.headerRead += n
+	if err != nil {
 		return fmt.Errorf("wl: %w", err)
 	}
-	senderID := Uint32(hdr[0:4])
-	sizeOpcode := Uint32(hdr[4:8])
+	senderID := Uint32(ctx.header[0:4])
+	sizeOpcode := Uint32(ctx.header[4:8])
 	wireSize := sizeOpcode >> 16
 	opcode := sizeOpcode & 0xffff
 	if wireSize < 8 || wireSize%4 != 0 {
+		ctx.headerRead = 0
 		return fmt.Errorf("wl: invalid message size %d: must be at least 8 and 4-byte aligned", wireSize)
 	}
 	size := int(wireSize) - 8
@@ -354,10 +361,13 @@ func (ctx *Context) dispatch() error {
 			ctx.buf = make([]byte, size)
 		}
 		data = ctx.buf[:size]
-		if _, err := io.ReadFull(ctx.conn, data); err != nil {
+		n, err := io.ReadFull(ctx.conn, data[ctx.bodyRead:])
+		ctx.bodyRead += n
+		if err != nil {
 			return fmt.Errorf("wl: %w", err)
 		}
 	}
+	ctx.headerRead, ctx.bodyRead = 0, 0
 	ctx.objectsMu.RLock()
 	p, ok := ctx.objects[senderID]
 	ctx.objectsMu.RUnlock()
