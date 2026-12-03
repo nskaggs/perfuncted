@@ -428,14 +428,18 @@ func certifyAccessibilityEditor(t *testing.T, s *suite, representative accessibi
 			t.Fatalf("%s child inherited host AT-SPI routing variable %s", representative.name, key)
 		}
 	}
-	info, err := findWindowInfo(s.pf, ctx, app.winMatch)
+	editorWindow, err := findWindowHandle(s.pf, ctx, app.winMatch)
+	if err != nil {
+		t.Fatalf("resolve managed %s window: %v", representative.name, err)
+	}
+	info, err := editorWindow.WithContext(ctx).Info()
 	if err != nil {
 		t.Fatalf("read managed %s window: %v", representative.name, err)
 	}
 	if strings.TrimSpace(info.NativeID) == "" {
 		t.Fatalf("managed %s window has no canonical native identity: %+v", representative.name, info)
 	}
-	if err := activateWindow(s.pf, ctx, app.winMatch); err != nil {
+	if err := editorWindow.WithContext(ctx).Activate(); err != nil {
 		t.Fatalf("activate managed %s window before AT-SPI focus: %v", representative.name, err)
 	}
 	options := certificationSnapshotOptions()
@@ -581,7 +585,7 @@ func certifyAccessibilityEditor(t *testing.T, s *suite, representative accessibi
 	}
 	expected := marker + unicodeSuffix
 
-	if err := activateWindow(s.pf, ctx, app.winMatch); err != nil {
+	if err := editorWindow.WithContext(ctx).Activate(); err != nil {
 		t.Fatalf("activate %s for save: %v", representative.name, err)
 	}
 	if err := s.pf.Input().WithContext(ctx).SendKeys("{ctrl+s}"); err != nil {
@@ -595,11 +599,13 @@ func certifyAccessibilityEditor(t *testing.T, s *suite, representative accessibi
 		t.Fatalf("on-disk %s contents differ from expected Unicode certification text: got=%q want=%q", representative.name, saved, expected+"\n")
 	}
 
-	if err := closeWindow(s.pf, ctx, app.winMatch); err != nil {
+	closeCtx, closeCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer closeCancel()
+	if err := editorWindow.WithContext(closeCtx).Close(); err != nil {
 		t.Fatalf("close certified %s window: %v", representative.name, err)
 	}
-	if err := waitForWindowClose(s.pf, app.winMatch, 30*time.Second); err != nil {
-		t.Fatalf("wait for certified %s window close: %v", representative.name, err)
+	if err := editorWindow.WithContext(closeCtx).WaitClosed(); err != nil {
+		t.Fatalf("wait for certified %s window %s close: %v", representative.name, info.NativeID, err)
 	}
 }
 
