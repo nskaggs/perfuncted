@@ -647,6 +647,20 @@ func TestCropRGBAClipsToSource(t *testing.T) {
 	}
 }
 
+func TestCropImageRejectsDimensionsOutsideCaptureLimits(t *testing.T) {
+	bounds := image.Rect(0, 0, 2, 2)
+	requested := image.Rect(0, 0, maxCaptureAxis+1, 2)
+	for _, src := range []image.Image{
+		image.NewRGBA(bounds),
+		image.NewNRGBA(bounds),
+		struct{ image.Image }{image.NewGray(bounds)},
+	} {
+		if cropped := cropImage(src, requested); !cropped.Bounds().Empty() {
+			t.Errorf("crop of %T returned oversized bounds %v", src, cropped.Bounds())
+		}
+	}
+}
+
 func TestCropRGBARejectsOverflowingRectangles(t *testing.T) {
 	maxInt := int(^uint(0) >> 1)
 	src := image.NewRGBA(image.Rect(0, 0, 1, 1))

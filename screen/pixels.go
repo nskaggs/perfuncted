@@ -142,7 +142,7 @@ func cropRGBA(src *image.RGBA, rect image.Rectangle) *image.RGBA {
 		}
 		return src
 	}
-	width, height, ok := safePixelRectDimensions(rect)
+	width, height, ok := captureCropDimensions(rect)
 	if !ok {
 		return image.NewRGBA(image.Rect(0, 0, 0, 0))
 	}
@@ -215,6 +215,13 @@ func safePixelDimension(min, max int) (int, bool) {
 	return int(distance), true
 }
 
+// An allocated crop must obey the same dimension limits as a decoded capture,
+// even when it would mostly contain padding around a small source image.
+func captureCropDimensions(rect image.Rectangle) (width, height int, ok bool) {
+	width, height, ok = safePixelRectDimensions(rect)
+	return width, height, ok && validCaptureDimensions(uint64(width), uint64(height))
+}
+
 func cropImage(img image.Image, rect image.Rectangle) image.Image {
 	if rect.Empty() {
 		return img
@@ -238,7 +245,7 @@ func cropImage(img image.Image, rect image.Rectangle) image.Image {
 		// Standard images with SubImage support retain requested geometry
 		// and transparent padding even for completely disjoint regions.
 		// Partially clipped generic images also preserve their geometry.
-		width, height, ok := safePixelRectDimensions(rect)
+		width, height, ok := captureCropDimensions(rect)
 		if !ok {
 			return image.NewRGBA(image.Rectangle{})
 		}
@@ -246,6 +253,9 @@ func cropImage(img image.Image, rect image.Rectangle) image.Image {
 		position := r.Min.Sub(rect.Min)
 		draw.Draw(out, image.Rectangle{Min: position, Max: position.Add(r.Size())}, img, r.Min, draw.Src)
 		return out
+	}
+	if _, _, ok := captureCropDimensions(r); !ok {
+		return image.NewRGBA(image.Rectangle{})
 	}
 	out := image.NewRGBA(r)
 	draw.Draw(out, out.Bounds(), img, r.Min, draw.Src)
