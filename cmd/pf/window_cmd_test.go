@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
@@ -1203,6 +1204,48 @@ func TestWindowWatchCancellationDuringEnumerationExitsCleanly(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("canceled watch exit=%d stdout=%q stderr=%q; want successful shutdown", code, stdout, stderr)
 	}
+}
+
+func TestWindowWatchEmitsOnlyChangedSnapshots(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		before := window.Info{NativeID: "editor", Title: "Editor"}
+		after := window.Info{NativeID: "editor", Title: "Saved"}
+		manager := &pftest.Manager{Lists: [][]window.Info{
+			{}, {}, {before}, {before}, {before}, {before}, {after}, {after},
+		}}
+		cmd := windowCmd(func(context.Context) (*perfuncted.Session, error) {
+			return pftest.New(nil, nil, manager, nil), nil
+		}, nil)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"watch", "--output", "json"})
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := cmd.ExecuteContext(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		dec := json.NewDecoder(&out)
+		for _, title := range []string{"", "Editor", "Saved"} {
+			var snapshot struct {
+				Windows []window.Info
+				Count   int
+			}
+			if err := dec.Decode(&snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if title == "" {
+				if snapshot.Count != 0 || len(snapshot.Windows) != 0 {
+					t.Fatalf("expected an initial empty snapshot, got %+v", snapshot)
+				}
+			} else if snapshot.Count != 1 || len(snapshot.Windows) != 1 || snapshot.Windows[0].Title != title {
+				t.Fatalf("snapshot for %q = %+v", title, snapshot)
+			}
+		}
+		if err := dec.Decode(new(any)); err != io.EOF {
+			t.Fatalf("unexpected record after last change: %v", err)
+		}
+	})
 }
 
 type watchRejectingWriter struct{ attempts int }

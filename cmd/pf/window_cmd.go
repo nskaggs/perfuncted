@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -732,7 +733,7 @@ func windowCmd(
 			defer pf.Close()
 			ticker := time.NewTicker(250 * time.Millisecond)
 			defer ticker.Stop()
-			var last string
+			var last []window.Info
 			enc := json.NewEncoder(cmd.OutOrStdout())
 			ctx := cmd.Context()
 			for {
@@ -752,15 +753,10 @@ func windowCmd(
 					}
 					return err
 				}
-				raw, err := json.Marshal(wins)
-				if err != nil {
-					return err
-				}
-				cur := string(raw)
-				if cur == last {
+				if last != nil && slices.Equal(wins, last) {
 					continue
 				}
-				last = cur
+				last = wins
 				if mode == outputModeJSON {
 					if err := enc.Encode(map[string]any{"windows": wins, "count": len(wins)}); err != nil {
 						return err
