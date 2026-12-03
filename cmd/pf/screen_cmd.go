@@ -20,6 +20,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/screen"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 )
 
 // singleOutputPhysicalResolution uses already-authoritative output metadata
@@ -387,8 +388,11 @@ goes to stderr.`,
 		Short: "Capture the entire screen and output raw RGBA pixels to stdout",
 		Args:  cobra.NoArgs,
 		Long: `Captures the entire screen and writes the packed 8-bit RGBA pixels with premultiplied alpha
-directly to stdout. Useful for piping into ffmpeg, imagemagick, or other tools.`,
+directly to stdout. Redirect it to a file or pipe it into another tool.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := refuseBinaryTerminal(cmd.OutOrStdout()); err != nil {
+				return err
+			}
 			pf, err := openPF(cmd.Context())
 			if err != nil {
 				return err
@@ -410,7 +414,7 @@ directly to stdout. Useful for piping into ffmpeg, imagemagick, or other tools.`
 		Long: `Captures a specific screen region and outputs it as a PNG. Without --rect,
 it captures the entire desktop.
 If --out is not provided or is '-', the PNG data is written to stdout.
-Otherwise, it is saved to the specified file.`,
+Redirect binary stdout to a file or pipe. A file supplied with --out is saved directly.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var r image.Rectangle
 			if cmd.Flags().Changed("rect") {
@@ -420,12 +424,18 @@ Otherwise, it is saved to the specified file.`,
 					return err
 				}
 			}
+			toFile := grabRegionOut != "" && grabRegionOut != "-"
+			if !toFile {
+				if err := refuseBinaryTerminal(cmd.OutOrStdout()); err != nil {
+					return err
+				}
+			}
 			pf, err := openPF(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			if grabRegionOut != "" && grabRegionOut != "-" {
+			if toFile {
 				// The bundle publishes PNGs atomically after successful encoding.
 				// os.Create would truncate an existing screenshot before an
 				// untrusted capture's encoding failure is even known.
@@ -910,17 +920,26 @@ func insideFlatpakSandbox() bool {
 	return err == nil
 }
 
-// Raw PNG on an interactive terminal can corrupt its state. Shell redirects
-// and ordinary Go io.Writer buffers are safe destinations.
+// Binary screen output can corrupt terminal state. Files, pipes, and
+// non-terminal character devices are valid destinations.
 func refuseBinaryTerminal(w io.Writer) error {
-	if f, ok := w.(*os.File); ok {
-		info, err := f.Stat()
-		if err != nil {
-			return fmt.Errorf("inspect screenshot output: %w", err)
-		}
-		if info.Mode()&os.ModeCharDevice != 0 {
-			return fmt.Errorf("PNG output is binary; redirect to a host file (pf screen grab > screenshot.png) or specify --out in a shared directory")
-		}
+	f, ok := w.(*os.File)
+	if !ok {
+		return nil
 	}
-	return nil
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect screenshot output: %w", err)
+	}
+	if info.Mode()&os.ModeCharDevice == 0 {
+		return nil
+	}
+	_, err = unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
+	if errors.Is(err, unix.ENOTTY) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect screenshot output: %w", err)
+	}
+	return errors.New("screen output is binary; redirect stdout to a file or pipe")
 }

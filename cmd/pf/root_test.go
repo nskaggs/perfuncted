@@ -114,14 +114,36 @@ func TestGrabExplicitStdoutIsOnlyPNGAndUsesCapturedPixels(t *testing.T) {
 	}
 }
 
-func TestGrabBinaryOutputRejectsCharacterDevicesButAllowsFiles(t *testing.T) {
-	tty, err := os.OpenFile("/dev/null", os.O_WRONLY, 0)
+func TestScreenBinaryCommandsRejectTerminalBeforeCapture(t *testing.T) {
+	tty, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	if err != nil {
+		t.Skipf("no private pseudo-terminal: %v", err)
+	}
+	defer tty.Close()
+	for _, args := range [][]string{{"grab", "--out", "-"}, {"grab-region"}, {"get-all-pixels"}} {
+		t.Run(args[0], func(t *testing.T) {
+			cmd := screenCmd(func(context.Context) (*perfuncted.Session, error) {
+				t.Fatal("screen session opened for terminal output")
+				return nil, nil
+			})
+			cmd.SetOut(tty)
+			cmd.SetArgs(args)
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), "redirect") {
+				t.Fatalf("terminal output returned %v, want binary redirect guidance", err)
+			}
+		})
+	}
+}
+
+func TestGrabBinaryOutputAllowsNonTerminalWriters(t *testing.T) {
+	null, err := os.OpenFile("/dev/null", os.O_WRONLY, 0)
 	if err != nil {
 		t.Skipf("no test character device: %v", err)
 	}
-	defer tty.Close()
-	if err := refuseBinaryTerminal(tty); err == nil || !strings.Contains(err.Error(), "redirect") {
-		t.Fatalf("terminal-like device accepted binary screenshot: %v", err)
+	defer null.Close()
+	if err := refuseBinaryTerminal(null); err != nil {
+		t.Fatalf("redirect to /dev/null refused: %v", err)
 	}
 	file, err := os.Create(filepath.Join(t.TempDir(), "capture.png"))
 	if err != nil {
