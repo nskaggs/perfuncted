@@ -49,7 +49,7 @@ func DirtyRects(before, after image.Image, maxRects int) (rects []image.Rectangl
 			prev, next = next, prev
 			continue
 		}
-		for x := 0; x < w; {
+		for x := equalDirtyPrefix(ar, br); x < w; {
 			if equalDirtyPixel(ar, br, x) {
 				x++
 				continue
@@ -73,6 +73,17 @@ func DirtyRects(before, after image.Image, maxRects int) (rects []image.Rectangl
 		prev, next = next, prev
 	}
 	return rects, false, nil
+}
+
+// equalDirtyPrefix returns the number of pixels in whole equal blocks before
+// the first mixed block or the trailing partial block of a changed row.
+func equalDirtyPrefix(a, b []byte) int {
+	const blockBytes = 32 * 4
+	i := 0
+	for i <= len(a)-blockBytes && bytes.Equal(a[i:i+blockBytes], b[i:i+blockBytes]) {
+		i += blockBytes
+	}
+	return i / 4
 }
 
 func equalDirtyPixel(a, b []byte, x int) bool {

@@ -87,6 +87,38 @@ func TestDirtyRectsGeometry(t *testing.T) {
 	}
 }
 
+func TestDirtyRectsAcrossEqualBlocks(t *testing.T) {
+	bounds := image.Rect(-7, 3, 94, 7)
+	a := image.NewNRGBA(bounds)
+	b, ok := image.NewNRGBA(bounds.Inset(-5)).SubImage(bounds).(*image.NRGBA)
+	if !ok {
+		t.Fatal("expected NRGBA subimage")
+	}
+	want := []image.Rectangle{
+		image.Rect(24, 3, 26, 5),
+		image.Rect(57, 3, 58, 4),
+		image.Rect(93, 3, 94, 4),
+		image.Rect(57, 5, 58, 6),
+		image.Rect(24, 6, 26, 7),
+	}
+	for _, r := range want {
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			for x := r.Min.X; x < r.Max.X; x++ {
+				// A change in a hidden color byte still counts.
+				b.SetNRGBA(x, y, color.NRGBA{B: 41})
+			}
+		}
+	}
+	got, resync, err := screen.DirtyRects(a, b, len(want))
+	if err != nil || resync || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, %v, %v; want %v", got, resync, err, want)
+	}
+	got, resync, err = screen.DirtyRects(a, b, len(want)-1)
+	if err != nil || !resync || got != nil {
+		t.Fatalf("over cap: got %v, %v, %v", got, resync, err)
+	}
+}
+
 func TestDirtyRectsMalformed(t *testing.T) {
 	a := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	max := int(^uint(0) >> 1)
