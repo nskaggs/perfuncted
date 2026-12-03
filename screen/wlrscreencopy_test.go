@@ -939,6 +939,7 @@ func TestWlrCaptureCancellationAfterCopyDoesNotPublishHash(t *testing.T) {
 
 	copyObserved := make(chan struct{}, 1)
 	postCopyEventPermit := make(chan struct{})
+	postCopyEventSent := make(chan struct{})
 	var postCopyEventOnce sync.Once
 	releasePostCopyEvent := func() { postCopyEventOnce.Do(func() { close(postCopyEventPermit) }) }
 	defer releasePostCopyEvent()
@@ -949,7 +950,7 @@ func TestWlrCaptureCancellationAfterCopyDoesNotPublishHash(t *testing.T) {
 			serverDone <- acceptErr
 			return
 		}
-		serverDone <- wlrFakeCompositorWithCopySignal(conn, "cancel after copy request", copyObserved, postCopyEventPermit)
+		serverDone <- wlrFakeCompositorWithCopySignal(conn, "cancel after copy request", copyObserved, postCopyEventPermit, postCopyEventSent)
 	}()
 
 	backend := newWlrScreencopyBackendWithContextConnector(socket, wl.ConnectContext, time.Minute)
@@ -978,6 +979,13 @@ func TestWlrCaptureCancellationAfterCopyDoesNotPublishHash(t *testing.T) {
 		releasePostCopyEvent()
 	case <-ctx.Done():
 		t.Fatalf("compositor did not observe the capture copy request: %v", ctx.Err())
+	}
+	select {
+	case <-postCopyEventSent:
+	case serverErr := <-serverDone:
+		t.Fatalf("synthetic compositor did not send the post-copy event: %v", serverErr)
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for the post-copy event: %v", ctx.Err())
 	}
 	select {
 	case <-gateCtx.checkReached:
@@ -1266,10 +1274,10 @@ func wlrGlobalPayload(name uint32, iface string, version uint32) []byte {
 // wlrFakeCompositor exercises the real registry, binder, screencopy frame,
 // shared-memory setup, and ready/error dispatch over a Unix socket.
 func wlrFakeCompositor(conn *net.UnixConn, frameOutcome string) error {
-	return wlrFakeCompositorWithCopySignal(conn, frameOutcome, nil, nil)
+	return wlrFakeCompositorWithCopySignal(conn, frameOutcome, nil, nil, nil)
 }
 
-func wlrFakeCompositorWithCopySignal(conn *net.UnixConn, frameOutcome string, copyObserved chan<- struct{}, postCopyEventPermit <-chan struct{}) error {
+func wlrFakeCompositorWithCopySignal(conn *net.UnixConn, frameOutcome string, copyObserved chan<- struct{}, postCopyEventPermit <-chan struct{}, postCopyEventSent chan<- struct{}) error {
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
 	var registryID, managerID, outputID, frameID uint32
@@ -1424,7 +1432,7 @@ func wlrFakeCompositorWithCopySignal(conn *net.UnixConn, frameOutcome string, co
 		}
 		if frameID != 0 && sender == frameID && opcode == 0 { // copy
 			sawCopy = true
-			if frameOutcome == "cancel after copy request" && (copyObserved == nil || postCopyEventPermit == nil) {
+			if frameOutcome == "cancel after copy request" && (copyObserved == nil || postCopyEventPermit == nil || postCopyEventSent == nil) {
 				return errors.New("post-copy cancellation fixture requires event synchronization channels")
 			}
 			if frameOutcome == "cancel after copy request" {
@@ -1435,6 +1443,7 @@ func wlrFakeCompositorWithCopySignal(conn *net.UnixConn, frameOutcome string, co
 				if err := writeExtTestEvent(conn, outputID, 3, wlUint32Payload(2)); err != nil {
 					return err
 				}
+				close(postCopyEventSent)
 				continue
 			}
 			if frameOutcome == "disconnect after copy request" {
