@@ -65,19 +65,15 @@ func TestExtCaptureReusesAndReplacesCachedBufferByGeometry(t *testing.T) {
 					return
 				}
 				callback := wl.Uint32(body)
-				constraints := []struct {
-					sender, opcode uint32
-					body           []byte
-				}{
-					{3, 0, wlUint32Payload(sizes[syncs][0], sizes[syncs][1])},
-					{3, 1, wlUint32Payload(0)},
-					{callback, 0, nil},
-				}
-				for _, event := range constraints {
-					if err := writeExtTestEvent(conn, event.sender, event.opcode, event.body); err != nil {
+				if syncs == 0 || sizes[syncs] != sizes[syncs-1] {
+					if err := writeExtSHMConstraints(conn, 3, sizes[syncs][0], sizes[syncs][1]); err != nil {
 						serverDone <- err
 						return
 					}
+				}
+				if err := writeExtTestEvent(conn, callback, 0, nil); err != nil {
+					serverDone <- err
+					return
 				}
 				syncs++
 				continue
@@ -272,6 +268,10 @@ func TestExtCaptureRejectsUntrustedWaylandConstraintsBeforeSharedMemoryAllocatio
 			opcode uint32
 			data   []byte
 		}{{0, wlUint32Payload(0x40000000, 2)}, {1, wlUint32Payload(0)}}, "width is too large"},
+		{"no supported shared-memory format", []struct {
+			opcode uint32
+			data   []byte
+		}{{0, wlUint32Payload(2, 2)}, {1, wlUint32Payload(0x34324752)}}, "supported shared-memory format"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			socket := testutil.ShortSocketPath(t, "wayland.sock")
@@ -300,6 +300,10 @@ func TestExtCaptureRejectsUntrustedWaylandConstraintsBeforeSharedMemoryAllocatio
 						done <- lintShadow70
 						return
 					}
+				}
+				if doneErr := writeExtTestEvent(conn, 3, 4, nil); doneErr != nil {
+					done <- doneErr
+					return
 				}
 				if lintShadow75 := writeExtTestEvent(conn, callback, 0, nil); lintShadow75 != nil {
 					done <- lintShadow75
@@ -654,7 +658,7 @@ func TestExtCaptureRealWaylandFailedFrameNeverReturnsImageOrHash(t *testing.T) {
 					sender, opcode uint32
 					body           []byte
 				}{
-					{3, 0, wlUint32Payload(2, 2)}, {3, 1, wlUint32Payload(0)}, {callback, 0, nil},
+					{3, 0, wlUint32Payload(2, 2)}, {3, 1, wlUint32Payload(0)}, {3, 4, nil}, {callback, 0, nil},
 				} {
 					if lintShadow73 := writeExtTestEvent(conn, event.sender, event.opcode, event.body); lintShadow73 != nil {
 						serverDone <- lintShadow73
@@ -757,6 +761,7 @@ func TestExtCaptureFrameProcessingCancellationCannotPublishSuccess(t *testing.T)
 		}{
 			{3, 0, wlUint32Payload(2, 2)},
 			{3, 1, wlUint32Payload(0)},
+			{3, 4, nil},
 			{callback, 0, nil},
 		} {
 			if err := writeExtTestEvent(conn, ev.sender, ev.opcode, ev.body); err != nil {
@@ -965,6 +970,7 @@ func TestExtCaptureFailsClosedOnSessionRoundTripAndBufferGeometryErrors(t *testi
 				}{
 					{3, 0, wlUint32Payload(tc.width, tc.height)},
 					{3, 1, wlUint32Payload(0)},
+					{3, 4, nil},
 					{callback, 0, nil},
 				} {
 					if err := writeExtTestEvent(conn, event.sender, event.opcode, event.body); err != nil {
@@ -1050,6 +1056,7 @@ func TestExtCaptureDoesNotPublishHashWhenSharedMemoryPoolTransportFails(t *testi
 		}{
 			{3, 0, wlUint32Payload(2, 2)},
 			{3, 1, wlUint32Payload(0)},
+			{3, 4, nil},
 			{callback, 0, nil},
 		} {
 			if writeErr := writeExtTestEvent(conn, event.sender, event.opcode, event.body); writeErr != nil {
@@ -1193,7 +1200,7 @@ func TestExtCaptureSyntheticWaylandCaptureLifecycle(t *testing.T) {
 					sender, op uint32
 					body       []byte
 				}{
-					{3, 0, wlUint32Payload(2, 2)}, {3, 1, wlUint32Payload(0)}, {callbackID, 0, nil},
+					{3, 0, wlUint32Payload(2, 2)}, {3, 1, wlUint32Payload(0)}, {3, 4, nil}, {callbackID, 0, nil},
 				} {
 					if lintShadow74 := writeExtTestEvent(conn, event.sender, event.op, event.body); lintShadow74 != nil {
 						serverDone <- lintShadow74
@@ -1501,10 +1508,7 @@ func TestExtCaptureCloseCancelsBlockedCapture(t *testing.T) { //nolint:gocyclo /
 			return
 		}
 		callbackID := wl.Uint32(request[8:12])
-		if writeErr := writeExtTestEvent(conn, 3, 0, wlUint32Payload(1, 1)); writeErr != nil {
-			return
-		}
-		if writeErr := writeExtTestEvent(conn, 3, 1, wlUint32Payload(0)); writeErr != nil {
+		if writeErr := writeExtSHMConstraints(conn, 3, 1, 1); writeErr != nil {
 			return
 		}
 		if writeErr := writeExtTestEvent(conn, callbackID, 0, nil); writeErr != nil {
@@ -1615,6 +1619,16 @@ func writeExtTestEvent(w io.Writer, sender, opcode uint32, body []byte) error {
 	copy(msg[8:], body)
 	_, err := w.Write(msg)
 	return err
+}
+
+func writeExtSHMConstraints(w io.Writer, session, width, height uint32) error {
+	if err := writeExtTestEvent(w, session, 1, wlUint32Payload(0)); err != nil {
+		return err
+	}
+	if err := writeExtTestEvent(w, session, 0, wlUint32Payload(width, height)); err != nil {
+		return err
+	}
+	return writeExtTestEvent(w, session, 4, nil)
 }
 
 // wl_output only sends the scale event from version 2, so binding lower leaves

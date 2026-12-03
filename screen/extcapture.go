@@ -80,6 +80,7 @@ type ExtCaptureBackend struct {
 	sourceMgrProxy *wlRawProxy
 	sourceProxy    *wlRawProxy
 	sessProxy      *wlRawProxy
+	constraints    extSessionConstraints
 
 	// pooled shared-memory mmap to avoid creating/munmapping on every capture
 	cachedBuf []byte
@@ -89,25 +90,67 @@ type ExtCaptureBackend struct {
 
 type extSessionInfo struct {
 	width, height, format uint32
+	sizeReported          bool
+	shmReported           bool
+	malformed             bool
 }
 
-func applyExtSessionEvent(si *extSessionInfo, stopped, invalid *bool, opcode uint32, data []byte) {
+// Constraints belong to the capture session. The compositor sends an initial
+// batch and sends subsequent batches when the constraints change.
+type extSessionConstraints struct {
+	current, pending extSessionInfo
+	receiving        bool
+	stopped          bool
+}
+
+func (s *extSessionConstraints) apply(opcode uint32, _ int, data []byte) {
 	switch opcode {
 	case 0: // buffer_size
-		if len(data) < 8 {
-			*invalid = true
+		s.receiving = true
+		if len(data) != 8 || s.pending.sizeReported {
+			s.pending.malformed = true
 			return
 		}
-		si.width = wl.Uint32(data[0:4])
-		si.height = wl.Uint32(data[4:8])
+		s.pending.width = wl.Uint32(data[:4])
+		s.pending.height = wl.Uint32(data[4:])
+		s.pending.sizeReported = true
 	case 1: // shm_format
-		if len(data) < 4 {
-			*invalid = true
+		s.receiving = true
+		if len(data) != 4 {
+			s.pending.malformed = true
 			return
 		}
-		si.format = wl.Uint32(data[0:4])
+		format := wl.Uint32(data)
+		if !s.pending.shmReported && (format == 0 || format == 1) { // wl_shm ARGB8888 or XRGB8888
+			s.pending.format = format
+			s.pending.shmReported = true
+		}
+	case 2, 3: // dmabuf_device, dmabuf_format
+		s.receiving = true
+	case 4: // done
+		s.pending.malformed = s.pending.malformed || len(data) != 0
+		s.current = s.pending
+		s.pending = extSessionInfo{}
+		s.receiving = false
 	case 5: // stopped
-		*stopped = true
+		s.stopped = true
+	}
+}
+
+func (s *extSessionConstraints) bufferInfo() (extSessionInfo, error) {
+	switch {
+	case s.stopped:
+		return extSessionInfo{}, fmt.Errorf("screen/ext: capture session stopped")
+	case s.current.malformed || s.pending.malformed:
+		return extSessionInfo{}, fmt.Errorf("screen/ext: compositor sent malformed session constraints")
+	case s.receiving:
+		return extSessionInfo{}, fmt.Errorf("screen/ext: compositor did not finish sending session constraints")
+	case s.current.width == 0 || s.current.height == 0:
+		return extSessionInfo{}, fmt.Errorf("screen/ext: session did not report buffer size")
+	case !s.current.shmReported:
+		return extSessionInfo{}, fmt.Errorf("screen/ext: session did not advertise a supported shared-memory format")
+	default:
+		return s.current, nil
 	}
 }
 
@@ -216,7 +259,7 @@ func NewExtCaptureBackendForSocketContext(cancel context.Context, sock string) (
 			return fmt.Errorf("screen/ext: create_source: %w", err)
 		}
 
-		b.sessProxy = &wlRawProxy{}
+		b.sessProxy = &wlRawProxy{dispatchFn: b.constraints.apply}
 		ctx.Register(b.sessProxy)
 		if err := sendExtCreateSession(cancel, ctx, b.mgrProxy.ID(), b.sessProxy.ID(), b.sourceProxy.ID()); err != nil {
 			return fmt.Errorf("screen/ext: create_session: %w", err)
@@ -394,26 +437,19 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, fn func(pixels []b
 			}
 		}()
 
-		// Session events: 0=buffer_size, 1=shm_format, 5=stopped.
-		var si extSessionInfo
-		var stopped, invalidEvent bool
-		b.sessProxy.dispatchFn = func(opcode uint32, _ int, data []byte) {
-			applyExtSessionEvent(&si, &stopped, &invalidEvent, opcode, data)
+		if b.constraints.stopped {
+			return fmt.Errorf("screen/ext: capture session stopped")
 		}
+		b.sessProxy.dispatchFn = b.constraints.apply
 		if err := b.session.Display.RoundTripContext(captureCtx); err != nil {
 			return fmt.Errorf("screen/ext: session round-trip: %w", err)
-		}
-		if invalidEvent {
-			return fmt.Errorf("screen/ext: compositor sent malformed session constraints")
-		}
-		if stopped {
-			return fmt.Errorf("screen/ext: capture session stopped before constraints arrived")
 		}
 		if err := captureCtx.Err(); err != nil {
 			return fmt.Errorf("screen/ext: capture canceled: %w", err)
 		}
-		if si.width == 0 || si.height == 0 {
-			return fmt.Errorf("screen/ext: session did not report buffer size")
+		si, constraintErr := b.constraints.bufferInfo()
+		if constraintErr != nil {
+			return constraintErr
 		}
 
 		stride64 := uint64(si.width) * 4
@@ -474,7 +510,7 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, fn func(pixels []b
 			wl.Unregister(wlctx, wlbuf)
 		}()
 
-		// create_frame(new_id) — session opcode 1.
+		// create_frame(new_id) — session opcode 0.
 		frameProxy := &wlRawProxy{}
 		wlctx.Register(frameProxy)
 		defer func() { //nolint:contextcheck // cleanup intentionally uses an independent bounded context.
@@ -507,13 +543,16 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, fn func(pixels []b
 			return fmt.Errorf("screen/ext: capture: %w", err)
 		}
 
-		for !ready && !failed {
+		for !ready && !failed && !b.constraints.stopped {
 			if err := captureCtx.Err(); err != nil {
 				return err
 			}
 			if err := wl.DispatchContext(captureCtx, wlctx); err != nil {
 				return fmt.Errorf("screen/ext: dispatch: %w", err)
 			}
+		}
+		if b.constraints.stopped {
+			return fmt.Errorf("screen/ext: capture session stopped")
 		}
 		if failed {
 			return fmt.Errorf("screen/ext: compositor signalled frame failed")

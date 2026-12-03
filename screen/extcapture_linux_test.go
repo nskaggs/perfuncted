@@ -70,6 +70,7 @@ func TestExtCaptureSharedMemoryQuotaFailureDoesNotPublishPixels(t *testing.T) {
 		}{
 			{3, 0, wlUint32Payload(2, 2)},
 			{3, 1, wlUint32Payload(0)},
+			{3, 4, nil},
 			{wl.Uint32(request[8:]), 0, nil},
 		} {
 			if err := writeExtTestEvent(conn, event.sender, event.opcode, event.body); err != nil {

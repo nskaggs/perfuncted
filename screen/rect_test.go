@@ -210,18 +210,26 @@ func TestCaptureBufferSizeRejectsInvalidGeometry(t *testing.T) {
 	}
 }
 
-func TestApplyExtSessionEventRejectsShortPayloads(t *testing.T) {
-	var info extSessionInfo
-	var stopped, invalid bool
-	applyExtSessionEvent(&info, &stopped, &invalid, 0, make([]byte, 4))
-	if !invalid {
-		t.Fatal("short buffer_size payload was accepted")
+func TestExtSessionConstraintsWaitsForCompleteUpdates(t *testing.T) {
+	var constraints extSessionConstraints
+	constraints.apply(1, 0, wlUint32Payload(0))
+	constraints.apply(0, 0, wlUint32Payload(2, 2))
+	if info, err := constraints.bufferInfo(); err == nil || info.width != 0 {
+		t.Fatalf("incomplete initial constraints published %+v, %v", info, err)
 	}
-
-	invalid = false
-	applyExtSessionEvent(&info, &stopped, &invalid, 1, nil)
-	if !invalid {
-		t.Fatal("short shm_format payload was accepted")
+	constraints.apply(4, 0, nil)
+	if info, err := constraints.bufferInfo(); err != nil || info.width != 2 || info.format != 0 {
+		t.Fatalf("complete constraints returned %+v, %v", info, err)
+	}
+	constraints.apply(0, 0, wlUint32Payload(3, 2))
+	if info, err := constraints.bufferInfo(); err == nil || info.width != 0 {
+		t.Fatalf("partial update published %+v, %v", info, err)
+	}
+	constraints.apply(1, 0, wlUint32Payload(1))
+	constraints.apply(1, 0, wlUint32Payload(0x34324752))
+	constraints.apply(4, 0, nil)
+	if info, err := constraints.bufferInfo(); err != nil || info.width != 3 || info.format != 1 {
+		t.Fatalf("complete update returned %+v, %v", info, err)
 	}
 }
 
