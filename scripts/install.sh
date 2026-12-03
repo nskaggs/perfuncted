@@ -25,6 +25,13 @@ die() {
 }
 
 
+validate_kwin_executable_path() {
+  # KWin needs an exact stable executable path without Exec field expansion.
+  case "$1" in
+    *[!a-zA-Z0-9_./-]*) die "Unsupported characters in executable path; install pf at a simple stable path" ;;
+  esac
+}
+
 register_kwin() (
 [ "$#" -le 1 ] || { usage >&2; exit 2; }
 [ -n "${HOME:-}" ] || { echo 'HOME required' >&2; exit 1; }
@@ -46,8 +53,7 @@ bin="${1:-$HOME/.local/bin/pf}"
 case "$bin" in /*) ;; *) echo 'Executable path must be absolute' >&2; exit 1;; esac
 [ ! -L "$bin" ] || die "KWin registration requires a stable, non-symlink pf executable; install pf at its permanent path"
 bin=$(readlink -f -- "$bin")
-# An exact stable path, not a shell command or desktop Exec field expansion.
-case "$bin" in *[!a-zA-Z0-9_./-]*) echo 'Unsupported characters in executable path; install pf at a simple stable path' >&2; exit 1;; esac
+validate_kwin_executable_path "$bin"
 [ -f "$bin" ] && [ -x "$bin" ] && [ "$(basename "$bin")" = pf ] || { echo 'Installed pf executable required' >&2; exit 1; }
 "$bin" version >/dev/null
 mkdir -p -- "$dir"
@@ -166,6 +172,28 @@ mkdir -p -- "$install_dir" || die "cannot create $install_dir"
 [ -d "$install_dir" ] && [ -w "$install_dir" ] || die "cannot write to $install_dir"
 [ ! -d "$install_dir/pf" ] || die "$install_dir/pf is a directory"
 
+# On KDE, offer the one-time capability grant; unattended installs must opt in.
+case ${PF_KWIN_CAPTURE:-ask} in
+  yes) kwin_register=yes ;;
+  no) kwin_register=no ;;
+  ask)
+    kwin_register=no
+    case ${XDG_CURRENT_DESKTOP:-}:${XDG_SESSION_TYPE:-} in
+      *KDE*:wayland)
+        if ( : </dev/tty ) 2>/dev/null; then
+          printf '%s' 'Authorize Perfuncted for native KWin screen capture? [y/N] ' >/dev/tty
+          IFS= read -r answer </dev/tty || answer=no
+          case "$answer" in y|Y|yes|YES) kwin_register=yes;; esac
+        fi ;;
+    esac ;;
+  *) die 'PF_KWIN_CAPTURE must be yes, no or ask' ;;
+esac
+if [ "$kwin_register" = yes ]; then
+  command -v kbuildsycoca6 >/dev/null || die "KDE application registry unavailable (kbuildsycoca6); no executable replaced"
+  kwin_install_dir=$(readlink -f -- "$install_dir") || die "cannot resolve $install_dir"
+  validate_kwin_executable_path "$kwin_install_dir/pf"
+fi
+
 # Extract only the executable, not arbitrary paths from the archive. Stage on the
 # destination filesystem, then atomically replace the previous installation.
 staged=$(mktemp "$install_dir/.pf.XXXXXXXX") || die "cannot stage executable"
@@ -184,22 +212,6 @@ case :${PATH:-}: in
   *) printf 'Add %s to PATH to run pf directly.\n' "$install_dir" ;;
 esac
 
-# On KDE, offer the one-time capability grant; unattended installs must opt in.
-case ${PF_KWIN_CAPTURE:-ask} in
-  yes) kwin_register=yes ;;
-  no) kwin_register=no ;;
-  ask)
-    kwin_register=no
-    case ${XDG_CURRENT_DESKTOP:-}:${XDG_SESSION_TYPE:-} in
-      *KDE*:wayland)
-        if ( : </dev/tty ) 2>/dev/null; then
-          printf '%s' 'Authorize Perfuncted for native KWin screen capture? [y/N] ' >/dev/tty
-          IFS= read -r answer </dev/tty || answer=no
-          case "$answer" in y|Y|yes|YES) kwin_register=yes;; esac
-        fi ;;
-    esac ;;
-  *) die 'PF_KWIN_CAPTURE must be yes, no or ask' ;;
-esac
 if [ "$kwin_register" = yes ]; then
   register_kwin "$install_dir/pf"
 fi

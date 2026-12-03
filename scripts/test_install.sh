@@ -157,6 +157,13 @@ cat > "$tmp/mockbin/kbuildsycoca6" <<'MOCK'
 MOCK
 chmod 755 "$tmp/mockbin/kbuildsycoca6"
 export XDG_DATA_HOME="$tmp/kde-data"
+kwin_unsupported_dir="$tmp/home with spaces/.local/bin"
+printf '%s\n' 'previous installation' > "$kwin_unsupported_dir/pf"
+cp "$kwin_unsupported_dir/pf" "$tmp/previous-kwin-bin"
+assert_failure 'KWin opt-in rejects unsupported destination' run_installer env PF_VERSION=v1.3.1 PF_KWIN_CAPTURE=yes PF_INSTALL_DIR="$kwin_unsupported_dir"
+grep -Fq 'Unsupported characters in executable path' "$tmp/stderr" || fail "missing KWin destination error"
+cmp -s "$kwin_unsupported_dir/pf" "$tmp/previous-kwin-bin" || fail "failed KWin opt-in replaced executable"
+test ! -e "$XDG_DATA_HOME/applications/io.github.nskaggs.perfuncted.desktop" || fail "failed KWin opt-in left authorization"
 run_installer env PF_VERSION=v1.3.1 PF_KWIN_CAPTURE=yes >"$tmp/stdout"
 entry="$XDG_DATA_HOME/applications/io.github.nskaggs.perfuncted.desktop"
 grep -Fxq "Exec=$tmp/bin/pf" "$entry" || fail "KWin registration executable"
