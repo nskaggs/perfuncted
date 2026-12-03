@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -66,4 +67,20 @@ func TestExternalClipboardCommandsPreferCallerCancellationAfterStart(t *testing.
 
 func shellQuoteClipboardPath(path string) string {
 	return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
+}
+
+func TestClipboardExternalReadRejectsUnfinishedHelperOutput(t *testing.T) {
+	backend := &extCmdClipboard{getCmd: []string{"sh", "-c", "sleep 1 & printf complete"}}
+	ctx := context.Background()
+	t.Run("get", func(t *testing.T) {
+		got, err := backend.Get(ctx)
+		if got != "" || !errors.Is(err, exec.ErrWaitDelay) {
+			t.Fatalf("Get returned %q, %v from a helper with stdout still open", got, err)
+		}
+	})
+	t.Run("readiness", func(t *testing.T) {
+		if backend.waylandContentMatches(ctx, "complete") {
+			t.Fatal("readiness accepted bytes from a helper with stdout still open")
+		}
+	})
 }

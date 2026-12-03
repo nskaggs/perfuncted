@@ -124,6 +124,16 @@ type extCmdClipboard struct {
 	env    []string
 }
 
+// foregroundCommand bounds pipe cleanup after the helper exits or its
+// context expires. A descendant holding an inherited descriptor cannot
+// keep a clipboard operation waiting indefinitely.
+func (c *extCmdClipboard) foregroundCommand(ctx context.Context, args []string) *exec.Cmd {
+	cmd := executil.CommandContext(ctx, args[0], args[1:]...)
+	cmd.Env = c.env
+	cmd.WaitDelay = 250 * time.Millisecond
+	return cmd
+}
+
 func (c *extCmdClipboard) Get(ctx context.Context) (string, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -132,9 +142,7 @@ func (c *extCmdClipboard) Get(ctx context.Context) (string, error) {
 	if c == nil || len(c.getCmd) == 0 || c.getCmd[0] == "" {
 		return "", fmt.Errorf("clipboard get: command is not configured")
 	}
-	cmd := executil.CommandContext(ctx, c.getCmd[0], c.getCmd[1:]...)
-	// Ensure the external tool runs with the session env captured at Open().
-	cmd.Env = c.env
+	cmd := c.foregroundCommand(ctx, c.getCmd)
 
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -165,9 +173,7 @@ func (c *extCmdClipboard) Set(ctx context.Context, text string) error {
 	if filepath.Base(c.setCmd[0]) == "wl-copy" {
 		return c.setWayland(ctx, text)
 	}
-	cmd := executil.CommandContext(ctx, c.setCmd[0], c.setCmd[1:]...)
-	// Ensure the external tool runs with the session env captured at Open().
-	cmd.Env = c.env
+	cmd := c.foregroundCommand(ctx, c.setCmd)
 
 	cmd.Stdin = bytes.NewBufferString(text)
 	// Even an empty write may cause a failed owner to echo the *previous*
@@ -367,8 +373,7 @@ func (m *clipboardContentMatcher) matches() bool {
 
 // waylandContentMatches reports whether the compositor already serves want.
 func (c *extCmdClipboard) waylandContentMatches(ctx context.Context, want string) bool {
-	cmd := executil.CommandContext(ctx, c.getCmd[0], c.getCmd[1:]...)
-	cmd.Env = c.env
+	cmd := c.foregroundCommand(ctx, c.getCmd)
 	matcher := &clipboardContentMatcher{want: want}
 	cmd.Stdout = matcher
 	return cmd.Run() == nil && matcher.matches()
