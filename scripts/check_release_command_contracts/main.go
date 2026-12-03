@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"slices"
 	"strings"
 )
+
+var errContractEventStream = errors.New("read contract test events")
 
 func main() {
 	if err := run(); err != nil {
@@ -90,6 +93,14 @@ func executeRequired(required map[string]bool, args []string) error {
 		return err
 	}
 	eventErr := verifyEvents(out, os.Stdout, required)
+	if errors.Is(eventErr, errContractEventStream) {
+		// The scanner stopped before EOF. Waiting with stdout unread can
+		// deadlock while the child is still writing the rejected event.
+		_ = out.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return eventErr
+	}
 	if err := cmd.Wait(); err != nil {
 		return err
 	}
@@ -126,7 +137,7 @@ func verifyEvents(in io.Reader, out io.Writer, required map[string]bool) error {
 		}
 	}
 	if err := scan.Err(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errContractEventStream, err)
 	}
 	if eventErr != nil {
 		return eventErr

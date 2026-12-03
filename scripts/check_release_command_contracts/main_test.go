@@ -2,8 +2,11 @@ package main
 
 import (
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGateRejectsMissingSkippedFailedAndMalformedEvidence(t *testing.T) {
@@ -34,5 +37,34 @@ func TestRequiredContractsDeduplicatesAndIgnoresLiveLanes(t *testing.T) {
 	}
 	if _, err := requiredContracts("a\tmatrix:TestLive"); err == nil {
 		t.Fatal("empty contract lane accepted")
+	}
+}
+
+func TestGateReapsChildWhenEventExceedsFrameLimit(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\nexec \"$PF_CONTRACT_TEST_BINARY\" -test.run '^TestOversizedEventChild$'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PF_CONTRACT_TEST_BINARY", os.Args[0])
+	err := executeRequired(map[string]bool{"TestRequired": false}, nil)
+	if err == nil || !strings.Contains(err.Error(), "token too long") {
+		t.Fatalf("expected the oversized event error, got %v", err)
+	}
+}
+
+func TestOversizedEventChild(t *testing.T) {
+	if os.Getenv("PF_CONTRACT_TEST_BINARY") == "" {
+		return
+	}
+	// Prevent the reproducer from leaving a blocked child if the checker
+	// stops reading and then waits for the writer to exit.
+	watchdog := time.AfterFunc(time.Second, func() { os.Exit(42) })
+	defer watchdog.Stop()
+	chunk := strings.Repeat("x", 1<<20)
+	for range 6 {
+		if _, err := io.WriteString(os.Stdout, chunk); err != nil {
+			return
+		}
 	}
 }
