@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A one-shot D-Bus failure while releasing a tapped key must not leave the
@@ -87,6 +88,66 @@ func (b *cancelingGnomeBridge) PointerLocation(context.Context) (int, int, error
 	}
 	return 72, 83, nil
 }
+
+type blockingGnomePointerBridge struct {
+	recordingGnomeBridge
+	entered chan struct{}
+	release chan struct{}
+	moves   chan int32
+}
+
+func (b *blockingGnomePointerBridge) PointerMove(_ context.Context, x, _ int32) error {
+	if x == 1 {
+		close(b.entered)
+		<-b.release
+		return nil
+	}
+	b.moves <- x
+	return nil
+}
+
+func TestGnomeNativeQueuedPointerCancellationDoesNotWaitForBridge(t *testing.T) {
+	bridge := &blockingGnomePointerBridge{entered: make(chan struct{}), release: make(chan struct{}), moves: make(chan int32, 2)}
+	backend := &GnomeNativeBackend{bridge: bridge}
+	first := make(chan error, 1)
+	go func() { first <- backend.MouseMove(t.Context(), 1, 1) }()
+	defer func() {
+		close(bridge.release)
+		select {
+		case err := <-first:
+			if err != nil {
+				t.Errorf("first move: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Error("first move did not finish")
+		}
+	}()
+	select {
+	case <-bridge.entered:
+	case <-time.After(time.Second):
+		t.Fatal("first move did not reach the bridge")
+	}
+
+	base, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx := &cancelDuringInputPreflight{Context: base, cancel: cancel}
+	queued := make(chan error, 1)
+	go func() { queued <- backend.MouseMove(ctx, 2, 2) }()
+	select {
+	case err := <-queued:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled queued move returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled queued move still waited for a prior bridge operation")
+	}
+	select {
+	case x := <-bridge.moves:
+		t.Fatalf("cancelled move dispatched to x=%d", x)
+	default:
+	}
+}
+
 func TestGnomeNativeLateProviderSuccessCannotOutrunCallerCancellation(t *testing.T) {
 	for _, tc := range []struct {
 		name string

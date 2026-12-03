@@ -2440,13 +2440,13 @@ func serveSyntheticAuthorizedEISPeer(conn *net.UnixConn) error { //nolint:gocycl
 	return nil
 }
 
-type cancelDuringPortalPreflight struct {
+type cancelDuringInputPreflight struct {
 	context.Context //nolint:containedctx // deterministic canceled-provider boundary, not a stored operation.
 	cancel          context.CancelFunc
 	once            sync.Once
 }
 
-func (c *cancelDuringPortalPreflight) Err() error {
+func (c *cancelDuringInputPreflight) Err() error {
 	err := c.Context.Err()
 	c.once.Do(c.cancel)
 	return err
@@ -2468,7 +2468,7 @@ func TestPortalCanceledZeroScrollDoesNotAcknowledgeSuccess(t *testing.T) {
 			b := syntheticQueuedPortal()
 			base, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			ctx := &cancelDuringPortalPreflight{Context: base, cancel: cancel}
+			ctx := &cancelDuringInputPreflight{Context: base, cancel: cancel}
 			if err := tc.run(b, ctx); !errors.Is(err, context.Canceled) {
 				t.Fatalf("scroll acknowledged a canceled operation: %v", err)
 			}
@@ -2483,7 +2483,7 @@ func TestPortalCanceledCoordinateMetadataDoesNotPublish(t *testing.T) {
 	b.sender.pointers = []eiPointerDevice{{device: 11, pointer: 22, regions: []eiRegion{{x: 0, y: 0, width: 100, height: 100, scale: 1}}}}
 	base, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ctx := &cancelDuringPortalPreflight{Context: base, cancel: cancel}
+	ctx := &cancelDuringInputPreflight{Context: base, cancel: cancel}
 	space, err := b.PointerCoordinateSpace(ctx)
 	if !errors.Is(err, context.Canceled) || space.Kind != "" {
 		t.Fatalf("canceled metadata query returned %+v, %v", space, err)

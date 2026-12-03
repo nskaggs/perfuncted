@@ -41,9 +41,10 @@ type GnomeNativeBackend struct {
 	// combination presses the modifiers it needs and releases them afterwards,
 	// so one the caller already holds must not be released or the caller's
 	// gesture ends partway through. It is read and written only inside an
-	// operation, which mu serializes.
-	held modifiers
-	mu   sync.Mutex
+	// operation, which the gate serializes.
+	held     modifiers
+	gateOnce sync.Once
+	gate     chan struct{}
 }
 
 var gnomeSpecialKeyvals = map[keymap.Key]uint32{
@@ -101,22 +102,27 @@ func NewGnomeNativeBackendForRuntimeContext(ctx context.Context, rt env.Runtime)
 
 func (b *GnomeNativeBackend) operation(ctx context.Context, fn func(context.Context) error) error {
 	ctx = contextutil.Default(ctx)
-	if err := ctx.Err(); err != nil {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return err
 	}
-	if b == nil {
+	if b == nil || b.bridge == nil {
 		return fmt.Errorf("input/gnome-native: backend is not initialised")
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.bridge == nil {
-		return fmt.Errorf("input/gnome-native: backend is not initialised")
+	b.gateOnce.Do(func() { b.gate = make(chan struct{}, 1) })
+	select {
+	case <-ctx.Done():
+		return contextutil.ErrorWithCause(ctx)
+	case b.gate <- struct{}{}:
 	}
-	// GNOME may complete a D-Bus call after the caller has canceled. Never
-	// advertise its late acknowledgment as success or erase the provider's
-	// own error when cancellation races with a reply.
+	defer func() { <-b.gate }()
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return err
+	}
+
+	// GNOME may complete a D-Bus call after the caller has canceled. Preserve
+	// both cancellation and the provider's result.
 	err := fn(ctx)
-	return errors.Join(err, ctx.Err())
+	return errors.Join(err, contextutil.ErrorWithCause(ctx))
 }
 
 func gnomeKeyval(key string) (uint32, error) {
