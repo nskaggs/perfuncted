@@ -22,6 +22,8 @@ import (
 	"unsafe"
 )
 
+func eiF32(value float32) []byte { return eiU32(math.Float32bits(value)) }
+
 func newAuthorizedEISOperationFixture(t *testing.T) (*RemoteDesktopBackend, *net.UnixConn) {
 	t.Helper()
 	client, server := unixConnectionPair(t)

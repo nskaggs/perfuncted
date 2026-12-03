@@ -349,3 +349,20 @@ func TestEISSerialAuthorityProtocolEventMatrix(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkEISPointerFrame(b *testing.B) {
+	sender := &eiSender{
+		client: &eiClient{},
+		pointers: []eiPointerDevice{{
+			device:  11,
+			pointer: 12,
+			regions: []eiRegion{{width: 1920, height: 1080}},
+		}},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := eiPointerFrame(sender, 320, 240); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

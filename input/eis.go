@@ -761,17 +761,17 @@ func (s *eiSender) pointerForPoint(x, y int) (eiPointerDevice, bool) {
 }
 
 func eiRequest(object uint64, opcode uint32, body []byte) []byte {
-	size := eiHeaderSize + len(body)
-	if size%4 != 0 {
-		body = append(body, make([]byte, 4-size%4)...)
-		size = eiHeaderSize + len(body)
-	}
-	message := make([]byte, size)
-	binary.NativeEndian.PutUint64(message[:8], object)
-	binary.NativeEndian.PutUint32(message[8:12], uint32(size))
-	binary.NativeEndian.PutUint32(message[12:16], opcode)
-	copy(message[16:], body)
+	size := (eiHeaderSize + len(body) + 3) &^ 3
+	message := make([]byte, 0, size)
+	message = appendEIHeader(message, object, opcode, uint32(size))[:size]
+	copy(message[eiHeaderSize:], body)
 	return message
+}
+
+func appendEIHeader(message []byte, object uint64, opcode, size uint32) []byte {
+	message = binary.NativeEndian.AppendUint64(message, object)
+	message = binary.NativeEndian.AppendUint32(message, size)
+	return binary.NativeEndian.AppendUint32(message, opcode)
 }
 
 func eiU32(value uint32) []byte {
@@ -780,15 +780,11 @@ func eiU32(value uint32) []byte {
 	return buf
 }
 
-func eiI32(value int32) []byte { return eiU32(uint32(value)) }
-
 func eiU64(value uint64) []byte {
 	buf := make([]byte, 8)
 	binary.NativeEndian.PutUint64(buf, value)
 	return buf
 }
-
-func eiF32(value float32) []byte { return eiU32(math.Float32bits(value)) }
 
 func eiString(value string) []byte {
 	raw := append([]byte(value), 0)
@@ -860,16 +856,26 @@ func monotonicMicroseconds(clockGettime func(int32, *unix.Timespec) error) (uint
 	return uint64(ts.Sec)*1_000_000 + uint64(ts.Nsec)/1_000, nil
 }
 
-func eiFrame(sender *eiSender, device uint64, serial uint32) ([]byte, error) {
-	var clockGettime func(int32, *unix.Timespec) error
-	if sender != nil {
-		clockGettime = sender.clockGettime
-	}
-	timestamp, err := monotonicMicroseconds(clockGettime)
+const eiFrameSize = eiHeaderSize + 12
+
+func appendEIFrame(message []byte, sender *eiSender, device uint64, serial uint32) ([]byte, error) {
+	timestamp, err := monotonicMicroseconds(sender.clockGettime)
 	if err != nil {
 		return nil, fmt.Errorf("input/eis: read monotonic clock: %w", err)
 	}
-	return eiRequest(device, 3, append(eiU32(serial), eiU64(timestamp)...)), nil
+	message = appendEIHeader(message, device, 3, eiFrameSize)
+	message = binary.NativeEndian.AppendUint32(message, serial)
+	return binary.NativeEndian.AppendUint64(message, timestamp), nil
+}
+
+// Each fixed-size input request and its device frame travel in one batch.
+func eiInputFrame(sender *eiSender, device, object uint64, opcode, first, second uint32) ([]byte, error) {
+	const requestSize = eiHeaderSize + 8
+	message := make([]byte, 0, requestSize+eiFrameSize)
+	message = appendEIHeader(message, object, opcode, requestSize)
+	message = binary.NativeEndian.AppendUint32(message, first)
+	message = binary.NativeEndian.AppendUint32(message, second)
+	return appendEIFrame(message, sender, device, sender.client.serial.Load())
 }
 
 func eiTextFrames(sender *eiSender, text string) ([][]byte, error) {
@@ -889,11 +895,11 @@ func eiTextFrames(sender *eiSender, text string) ([][]byte, error) {
 	frames := make([][]byte, 0, len(chunks))
 	for _, chunk := range chunks {
 		request := eiRequest(sender.text, 2, eiString(chunk))
-		frame, err := eiFrame(sender, sender.textDev, sender.client.serial.Load())
+		frame, err := appendEIFrame(request, sender, sender.textDev, sender.client.serial.Load())
 		if err != nil {
 			return nil, err
 		}
-		frames = append(frames, append(request, frame...))
+		frames = append(frames, frame)
 	}
 	return frames, nil
 }
@@ -926,12 +932,7 @@ func eiKeyFrame(sender *eiSender, key uint32, pressed bool) ([]byte, error) {
 	if pressed {
 		state = 1
 	}
-	request := eiRequest(sender.keyboard, 1, append(eiU32(key), eiU32(state)...))
-	frame, err := eiFrame(sender, sender.keyboardDev, sender.client.serial.Load())
-	if err != nil {
-		return nil, err
-	}
-	return append(request, frame...), nil
+	return eiInputFrame(sender, sender.keyboardDev, sender.keyboard, 1, key, state)
 }
 
 func eiButtonFrame(sender *eiSender, button uint32, pressed bool) ([]byte, error) {
@@ -942,12 +943,7 @@ func eiButtonFrame(sender *eiSender, button uint32, pressed bool) ([]byte, error
 	if pressed {
 		state = 1
 	}
-	request := eiRequest(sender.button, 1, append(eiU32(button), eiU32(state)...))
-	frame, err := eiFrame(sender, sender.buttonDev, sender.client.serial.Load())
-	if err != nil {
-		return nil, err
-	}
-	return append(request, frame...), nil
+	return eiInputFrame(sender, sender.buttonDev, sender.button, 1, button, state)
 }
 
 func eiPointerFrame(sender *eiSender, x, y int) ([]byte, error) {
@@ -962,12 +958,7 @@ func eiPointerFrame(sender *eiSender, x, y int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	request := eiRequest(pointer.pointer, 1, append(eiF32(floatX), eiF32(floatY)...))
-	frame, err := eiFrame(sender, pointer.device, sender.client.serial.Load())
-	if err != nil {
-		return nil, err
-	}
-	return append(request, frame...), nil
+	return eiInputFrame(sender, pointer.device, pointer.pointer, 1, math.Float32bits(floatX), math.Float32bits(floatY))
 }
 
 func eiPointerCoordinates(x, y int) (float32, float32, error) {
@@ -982,10 +973,5 @@ func eiScrollFrame(sender *eiSender, x, y int32) ([]byte, error) {
 	if sender == nil || sender.client == nil || sender.scroll == 0 || sender.scrollDev == 0 {
 		return nil, unsupportedError("remote-desktop", "scroll input")
 	}
-	request := eiRequest(sender.scroll, 2, append(eiI32(x), eiI32(y)...))
-	frame, err := eiFrame(sender, sender.scrollDev, sender.client.serial.Load())
-	if err != nil {
-		return nil, err
-	}
-	return append(request, frame...), nil
+	return eiInputFrame(sender, sender.scrollDev, sender.scroll, 2, uint32(x), uint32(y))
 }
