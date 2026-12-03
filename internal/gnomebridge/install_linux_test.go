@@ -199,22 +199,24 @@ func TestInstallRuntimeUsesIsolatedDefaultGSettingsRunner(t *testing.T) {
 func TestGSettingsExtensionQuoteAndParseRoundTrip(t *testing.T) {
 	values := []string{
 		"ordinary@example.org",
+		"",
+		"two\nlines@example.org",
 		"name'with-quote@example.org",
 		`backslash\component@example.org`,
 		`combined\'characters@example.org`,
 		`double"quote@example.org`,
 	}
 	encoded := "[" + strings.Join(mapStrings(values, quoteGVariantString), ", ") + "]"
-	if got := parseEnabledExtensions(encoded); !slices.Equal(got, values) {
-		t.Fatalf("quoted GVariant round-trip: encoded=%q got=%q want=%q", encoded, got, values)
+	if got, err := parseExtensionList(encoded); err != nil || !slices.Equal(got, values) {
+		t.Fatalf("quoted GVariant round-trip: encoded=%q got=%q want=%q err=%v", encoded, got, values, err)
 	}
 }
 
 func TestGSettingsExtensionParserAcceptsEscapedQuotedValues(t *testing.T) {
 	input := `["gnome\\extension@example.org", 'quoted\'identifier@example.org', 'plain@example.org']`
 	want := []string{`gnome\extension@example.org`, "quoted'identifier@example.org", "plain@example.org"}
-	if got := parseEnabledExtensions(input); !slices.Equal(got, want) {
-		t.Fatalf("parsed escaped GVariant values: got=%q want=%q", got, want)
+	if got, err := parseExtensionList(input); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("parsed escaped GVariant values: got=%q want=%q err=%v", got, want, err)
 	}
 }
 
@@ -236,7 +238,7 @@ var absentInstallerContext context.Context
 func TestRunGSettingsIsolatedRuntimeEnvironmentAndExitStatus(t *testing.T) {
 	bin := t.TempDir()
 	script := filepath.Join(bin, "gsettings")
-	contents := "#!/bin/sh\nprintf 'state=%s arguments=%s' \"$PF_SYNTHETIC_GSETTINGS_STATE\" \"$*\"\nif [ \"$1\" = fail ]; then printf ' denied' >&2; exit 23; fi\n"
+	contents := "#!/bin/sh\nprintf 'state=%s arguments=%s' \"$PF_SYNTHETIC_GSETTINGS_STATE\" \"$*\"\nif [ \"$1\" = fail ]; then printf ' denied' >&2; exit 23; fi\nprintf 'synthetic warning' >&2\n"
 	if err := os.WriteFile(script, []byte(contents), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +254,7 @@ func TestRunGSettingsIsolatedRuntimeEnvironmentAndExitStatus(t *testing.T) {
 	}
 	out, err = runGSettings(context.Background(), rt, "fail", "org.gnome.shell")
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 23 || !strings.Contains(string(out), "denied") {
+	if !errors.As(err, &exit) || exit.ExitCode() != 23 || !strings.Contains(string(exit.Stderr), "denied") || strings.Contains(string(out), "denied") {
 		t.Fatalf("failed command: out=%q err=%v", out, err)
 	}
 	canceled, cancel := context.WithCancel(context.Background())
@@ -568,13 +570,13 @@ func TestInstallerConflictingExtensionTargetCleansStagingWithoutChangingSettings
 }
 
 func TestParseEnabledExtensions(t *testing.T) {
-	got := parseEnabledExtensions("@as ['one@example', 'two@example']")
-	want := []string{"one@example", "two@example"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("parseEnabledExtensions = %v, want %v", got, want)
+	got, err := parseExtensionList("@as ['one@example', 'two\\u00e9\\n@example']")
+	want := []string{"one@example", "twoé\n@example"}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("parseExtensionList = %v, want %v, err=%v", got, want, err)
 	}
-	if got := parseEnabledExtensions("[]"); len(got) != 0 {
-		t.Fatalf("parseEnabledExtensions([]) = %v", got)
+	if got, err := parseExtensionList("@as []"); err != nil || len(got) != 0 {
+		t.Fatalf("parseExtensionList(@as []) = %v, err=%v", got, err)
 	}
 }
 
@@ -592,6 +594,37 @@ func TestParseGSettingsBool(t *testing.T) {
 		if got := parseGSettingsBool(test.value); got != test.want {
 			t.Fatalf("parseGSettingsBool(%q) = %v, want %v", test.value, got, test.want)
 		}
+	}
+}
+
+func TestEnsureEnabledRejectsMalformedSettingsBeforeAnyWrite(t *testing.T) {
+	for _, test := range []struct {
+		name, disabled, enabled string
+	}{
+		{"truncated enabled", "[]", "['existing@example',"},
+		{"trailing diagnostic", "[]", "['existing@example']\nwarning: failed"},
+		{"missing delimiter", "[]", "['existing@example' 'extra@example']"},
+		{"trailing delimiter", "[]", "['existing@example',]"},
+		{"missing type delimiter", "[]", "@as['existing@example']"},
+		{"truncated disabled", "['" + extensionUUID + "'", "[]"},
+		{"wrong disabled type", "@ai []", "[]"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			writes := 0
+			installer := Installer{Run: func(_ context.Context, _ env.Runtime, args ...string) ([]byte, error) {
+				if args[0] == "set" {
+					writes++
+					return nil, nil
+				}
+				if args[2] == "disabled-extensions" {
+					return []byte(test.disabled), nil
+				}
+				return []byte(test.enabled), nil
+			}}
+			if err := installer.ensureEnabled(context.Background(), env.FromEnviron(nil)); err == nil || writes != 0 {
+				t.Fatalf("malformed settings accepted: writes=%d err=%v", writes, err)
+			}
+		})
 	}
 }
 
@@ -668,8 +701,10 @@ func TestInstallerDoesNotRewriteEnabledSettingWhenAlreadyEnabled(t *testing.T) {
 		switch args[2] {
 		case "allow-extension-installation":
 			return []byte("true"), nil
-		case "disable-user-extensions", "disabled-extensions":
+		case "disable-user-extensions":
 			return []byte("false"), nil
+		case "disabled-extensions":
+			return []byte("@as []"), nil
 		default:
 			return []byte("['" + extensionUUID + "']"), nil
 		}

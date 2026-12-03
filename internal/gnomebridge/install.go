@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
@@ -351,7 +352,14 @@ func (i Installer) ensureEnabled(ctx context.Context, rt env.Runtime) error {
 	if err != nil {
 		return fmt.Errorf("gnome bridge: read enabled extensions: %w", err)
 	}
-	current := parseEnabledExtensions(string(out))
+	current, err := parseExtensionList(string(out))
+	if err != nil {
+		return fmt.Errorf("gnome bridge: parse enabled extensions: %w", err)
+	}
+	disabled, err := parseExtensionList(string(disabledOut))
+	if err != nil {
+		return fmt.Errorf("gnome bridge: parse disabled extensions: %w", err)
+	}
 	if !slices.Contains(current, extensionUUID) {
 		current = append(current, extensionUUID)
 		value := "[" + strings.Join(mapStrings(current, quoteGVariantString), ", ") + "]"
@@ -360,7 +368,6 @@ func (i Installer) ensureEnabled(ctx context.Context, rt env.Runtime) error {
 		}
 	}
 	// Clear the explicit disable only after the enabled list is confirmed.
-	disabled := parseEnabledExtensions(string(disabledOut))
 	if filtered, changed := removeString(disabled, extensionUUID); changed {
 		value := "[" + strings.Join(mapStrings(filtered, quoteGVariantString), ", ") + "]"
 		if _, err := i.settings(ctx, rt, "set", "org.gnome.shell", "disabled-extensions", value); err != nil {
@@ -390,37 +397,86 @@ func removeString(values []string, target string) ([]string, bool) {
 func runGSettings(ctx context.Context, rt env.Runtime, args ...string) ([]byte, error) {
 	cmd := executil.CommandContext(ctx, "gsettings", args...)
 	cmd.Env = rt.EnvList()
-	return cmd.CombinedOutput()
+	return cmd.Output()
 }
 
-func parseEnabledExtensions(value string) []string {
-	var extensions []string
-	for i := 0; i < len(value); {
-		if value[i] != '\'' && value[i] != '"' {
-			i++
-			continue
-		}
-		quote := value[i]
-		i++
-		var builder strings.Builder
-		for i < len(value) {
-			if value[i] == '\\' && i+1 < len(value) {
-				builder.WriteByte(value[i+1])
-				i += 2
-				continue
-			}
-			if value[i] == quote {
-				i++
-				break
-			}
-			builder.WriteByte(value[i])
-			i++
-		}
-		if builder.Len() != 0 {
-			extensions = append(extensions, builder.String())
+var errMalformedExtensionList = errors.New("expected a complete GVariant string array")
+
+func parseExtensionList(value string) ([]string, error) {
+	value = strings.TrimSpace(value)
+	if typed, ok := strings.CutPrefix(value, "@as"); ok {
+		value = strings.TrimSpace(typed)
+		if value == typed {
+			return nil, errMalformedExtensionList
 		}
 	}
-	return extensions
+	if !utf8.ValidString(value) || strings.IndexByte(value, 0) >= 0 || len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' {
+		return nil, errMalformedExtensionList
+	}
+	value = strings.TrimSpace(value[1 : len(value)-1])
+	var extensions []string
+	for value != "" {
+		extension, rest, err := parseExtensionString(value)
+		if err != nil {
+			return nil, err
+		}
+		extensions = append(extensions, extension)
+		value = strings.TrimSpace(rest)
+		if value == "" {
+			break
+		}
+		if value[0] != ',' {
+			return nil, errMalformedExtensionList
+		}
+		value = strings.TrimSpace(value[1:])
+		if value == "" {
+			return nil, errMalformedExtensionList
+		}
+	}
+	return extensions, nil
+}
+
+func parseExtensionString(value string) (string, string, error) {
+	quote := value[0]
+	if quote != '\'' && quote != '"' {
+		return "", "", errMalformedExtensionList
+	}
+	var decoded strings.Builder
+	for i := 1; i < len(value); i++ {
+		switch value[i] {
+		case quote:
+			return decoded.String(), value[i+1:], nil
+		case '\\':
+			consumed, err := decodeExtensionEscape(&decoded, value[i:])
+			if err != nil {
+				return "", "", err
+			}
+			i += consumed - 1
+		default:
+			decoded.WriteByte(value[i])
+		}
+	}
+	return "", "", errMalformedExtensionList
+}
+
+func decodeExtensionEscape(decoded *strings.Builder, value string) (int, error) {
+	if len(value) < 2 {
+		return 0, errMalformedExtensionList
+	}
+	switch value[1] {
+	case 'a', 'b', 'f', 'n', 'r', 't', 'v', 'u', 'U':
+		char, _, rest, err := strconv.UnquoteChar(value, 0)
+		if err != nil || char == 0 {
+			return 0, errMalformedExtensionList
+		}
+		decoded.WriteRune(char)
+		return len(value) - len(rest), nil
+	case '\n':
+		return 2, nil
+	default:
+		decoded.WriteByte(value[1])
+		return 2, nil
+	}
 }
 
 func quoteGVariantString(value string) string {
