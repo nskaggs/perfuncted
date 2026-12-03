@@ -565,6 +565,13 @@ func (k *KWinScriptManager) ActivateByID(ctx context.Context, id string) error {
 
 // MoveByID positions the window identified by id.
 func (k *KWinScriptManager) MoveByID(ctx context.Context, id string, x, y int) error {
+	ctx = contextutil.Default(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := ValidatePosition(x, y); err != nil {
+		return err
+	}
 	result, err := k.runScript(ctx, func(svc string) string {
 		return kwinFindByIDScript(id, svc, kwinMoveAction(x, y))
 	})
@@ -580,6 +587,13 @@ func kwinMoveAction(x, y int) string {
 
 // ResizeByID resizes the window identified by id.
 func (k *KWinScriptManager) ResizeByID(ctx context.Context, id string, width, height int) error {
+	ctx = contextutil.Default(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := ValidateSize(width, height); err != nil {
+		return err
+	}
 	result, err := k.runScript(ctx, func(svc string) string {
 		action := "var g = w.frameGeometry;\n            w.frameGeometry = {x: Math.round(g.x), y: Math.round(g.y), width: " + strconv.Itoa(width) + ", height: " + strconv.Itoa(height) + "};"
 		return kwinFindByIDScript(id, svc, action)

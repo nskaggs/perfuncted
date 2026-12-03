@@ -428,3 +428,24 @@ func TestGNOMENativeAndSwayAdvertisedWindowOperationsAreIndependent(t *testing.T
 		t.Fatalf("unsupported Sway restore result: %v", err)
 	}
 }
+
+func TestGnomeEvalRejectsInvalidWindowGeometryBeforeDispatch(t *testing.T) {
+	calls := 0
+	m := &GnomeManager{evalJS: func(context.Context, string) (string, error) {
+		calls++
+		return "ok", nil
+	}}
+	ctx := context.Background()
+	outOfRange := int64(math.MaxInt32) + 1
+	if strconv.IntSize > 32 {
+		if err := m.MoveByID(ctx, "17", int(outOfRange), 20); !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("out-of-range move = %v", err)
+		}
+	}
+	if err := m.ResizeByID(ctx, "17", 0, 600); !errors.Is(err, ErrInvalidArgument) {
+		t.Errorf("zero-width resize = %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("invalid geometry dispatched %d Shell Eval calls", calls)
+	}
+}

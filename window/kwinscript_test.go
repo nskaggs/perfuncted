@@ -778,3 +778,15 @@ func TestSyntheticKWinScriptCancelledCallbackCleansLoadedScripts(t *testing.T) {
 		t.Fatalf("canceled script leaked: load=%d unload=%d", loaded, unloaded)
 	}
 }
+
+func TestKWinGeometryRejectsInvalidSizeBeforeLoadingScripts(t *testing.T) {
+	manager, provider := newSyntheticKWinManager(t)
+	if err := manager.ResizeByID(context.Background(), "42", 600, -1); !errors.Is(err, ErrInvalidArgument) {
+		t.Errorf("negative-height resize = %v", err)
+	}
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	if provider.loadCount != 0 {
+		t.Errorf("invalid geometry loaded %d KWin scripts", provider.loadCount)
+	}
+}

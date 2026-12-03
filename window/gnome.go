@@ -280,11 +280,25 @@ func (g *GnomeManager) ActivateByID(ctx context.Context, id string) error {
 
 // MoveByID positions the window identified by id.
 func (g *GnomeManager) MoveByID(ctx context.Context, id string, x, y int) error {
+	ctx = contextutil.Default(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := ValidatePosition(x, y); err != nil {
+		return err
+	}
 	return g.actOnWindowByID(ctx, id, "w.move_frame(true, "+strconv.Itoa(x)+", "+strconv.Itoa(y)+")")
 }
 
 // ResizeByID resizes the window identified by id.
 func (g *GnomeManager) ResizeByID(ctx context.Context, id string, w, h int) error {
+	ctx = contextutil.Default(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := ValidateSize(w, h); err != nil {
+		return err
+	}
 	return g.actOnWindowByID(ctx, id, "w.move_resize_frame(true, w.get_frame_rect().x, w.get_frame_rect().y, "+strconv.Itoa(w)+", "+strconv.Itoa(h)+")")
 }
 
