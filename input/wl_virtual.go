@@ -595,6 +595,9 @@ func (b *WlVirtualBackend) scroll(ctx context.Context, axis uint32, clicks int) 
 		if b.ptr == nil || b.ptr.ID() == 0 {
 			return unsupportedError("input/wl-virtual", "virtual pointer device unavailable")
 		}
+		if clicks == 0 {
+			return contextutil.ErrorWithCause(opCtx)
+		}
 		// wl_pointer.axis: value in wl_fixed_t (24.8 fixed-point).
 		// Convention: ~15 pixels per discrete scroll notch.
 		value := int32(clicks * 15 * 256) // wl_fixed_t

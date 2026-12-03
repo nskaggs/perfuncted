@@ -824,6 +824,21 @@ func TestWlVirtualScrollDirectionsEmitSignedAxisAndFrame(t *testing.T) {
 	}
 }
 
+func TestWlVirtualZeroScrollDoesNotSendWaylandFrames(t *testing.T) {
+	backend, peer := newCapturedWlVirtualBackend(t)
+	for _, scroll := range []func(context.Context, int) error{backend.ScrollUp, backend.ScrollDown, backend.ScrollLeft, backend.ScrollRight} {
+		if err := scroll(t.Context(), 0); err != nil {
+			t.Fatalf("zero scroll: %v", err)
+		}
+	}
+	if err := backend.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if messages := readCapturedWlWrites(t, peer); len(messages) != 0 {
+		t.Fatalf("zero scroll emitted %d Wayland messages", len(messages))
+	}
+}
+
 func TestWlVirtualScrollInvalidMagnitudeNeverEmitsProtocol(t *testing.T) {
 	backend, peer := newCapturedWlVirtualBackend(t)
 	for _, invoke := range []func() error{
