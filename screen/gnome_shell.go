@@ -17,6 +17,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
+	"golang.org/x/sys/unix"
 )
 
 var _ Screenshotter = (*GnomeShellScreenshotBackend)(nil)
@@ -111,13 +112,13 @@ func removeScreenshotIfOwned(path, requestedPath string) error {
 	return nil
 }
 
-func openScreenshotFile(path string) (*os.File, *os.Root, error) {
+func openScreenshotFile(path string, flags int) (*os.File, *os.Root, error) {
 	path = filepath.Clean(path)
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, nil, err
 	}
-	f, err := root.Open(filepath.Base(path))
+	f, err := root.OpenFile(filepath.Base(path), flags, 0)
 	if err != nil {
 		_ = root.Close()
 		return nil, nil, err
@@ -174,7 +175,7 @@ func (b *GnomeShellScreenshotBackend) grab(ctx context.Context, rect image.Recta
 	if used != path {
 		return nil, fmt.Errorf("screen/gnome-shell: compositor returned an unexpected screenshot path")
 	}
-	return decodeScreenshot(path)
+	return decodeScreenshot(ctx, path)
 }
 
 func (b *GnomeShellScreenshotBackend) captureToPath(ctx context.Context, rect image.Rectangle, path string) (bool, string, error) {
@@ -203,8 +204,13 @@ func methodName(method string) string {
 	return method
 }
 
-func decodeScreenshot(path string) (img image.Image, retErr error) {
-	f, root, err := openScreenshotFile(path)
+func decodeScreenshot(ctx context.Context, path string) (img image.Image, retErr error) {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return nil, err
+	}
+	// A replacement FIFO can block even in open, before it is possible to
+	// inspect the descriptor. Open without blocking and accept only a file.
+	f, root, err := openScreenshotFile(path, os.O_RDONLY|unix.O_NONBLOCK)
 	if err != nil {
 		return nil, fmt.Errorf("screen/gnome-shell: open %s: %w", path, err)
 	}
@@ -217,7 +223,17 @@ func decodeScreenshot(path string) (img image.Image, retErr error) {
 		}
 	}()
 
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("screen/gnome-shell: inspect screenshot: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("screen/gnome-shell: screenshot transport must be a regular file")
+	}
 	img, err = png.Decode(f)
+	if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
 		return nil, fmt.Errorf("screen/gnome-shell: decode PNG: %w", err)
 	}

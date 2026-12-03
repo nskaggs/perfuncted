@@ -412,7 +412,7 @@ func TestOpenScreenshotFileRejectsSymlinkOutsideParent(t *testing.T) {
 	if err := os.WriteFile(insidePath, []byte("inside"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, root, err := openScreenshotFile(insidePath)
+	f, root, err := openScreenshotFile(insidePath, os.O_RDONLY)
 	if err != nil {
 		t.Fatalf("openScreenshotFile(%q): %v", insidePath, err)
 	}
@@ -427,7 +427,7 @@ func TestOpenScreenshotFileRejectsSymlinkOutsideParent(t *testing.T) {
 	if err := os.Symlink(outsidePath, symlinkPath); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := openScreenshotFile(symlinkPath); err == nil {
+	if _, _, err := openScreenshotFile(symlinkPath, os.O_RDONLY); err == nil {
 		t.Fatalf("openScreenshotFile(%q) unexpectedly followed an external symlink", symlinkPath)
 	}
 }

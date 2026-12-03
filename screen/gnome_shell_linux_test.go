@@ -5,13 +5,16 @@ package screen
 import (
 	"context"
 	"errors"
-	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
 	"image"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
+	"golang.org/x/sys/unix"
 )
 
 // The GNOME bridge is an external source of geometry. Reject malformed
@@ -159,7 +162,7 @@ func TestGnomeScreenshotDecoderRejectsSymlinkOutsideTransportRoot(t *testing.T) 
 	if err := os.Symlink(secret, transport); err != nil {
 		t.Fatal(err)
 	}
-	img, err := decodeScreenshot(transport)
+	img, err := decodeScreenshot(context.Background(), transport)
 	if img != nil || err == nil || !strings.Contains(err.Error(), "path escapes") {
 		t.Fatalf("decoder read outside transport root: img=%v error=%v", img, err)
 	}
@@ -206,14 +209,47 @@ func TestGnomeShellCaptureRejectsUnwritableTemporaryDirectoryWithoutDBus(t *test
 func TestGnomeScreenshotDecodeRejectsMissingAndInvalidPNG(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "absent.png")
-	if img, err := decodeScreenshot(missing); img != nil || err == nil || !strings.Contains(err.Error(), "open") {
+	if img, err := decodeScreenshot(context.Background(), missing); img != nil || err == nil || !strings.Contains(err.Error(), "open") {
 		t.Fatalf("missing screenshot image=%v err=%v", img, err)
 	}
 	malformed := filepath.Join(dir, "malformed.png")
 	if err := os.WriteFile(malformed, []byte("not a PNG"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if img, err := decodeScreenshot(malformed); img != nil || err == nil || !strings.Contains(err.Error(), "decode PNG") {
+	if img, err := decodeScreenshot(context.Background(), malformed); img != nil || err == nil || !strings.Contains(err.Error(), "decode PNG") {
 		t.Fatalf("corrupt screenshot image=%v err=%v", img, err)
+	}
+}
+
+func TestGnomeScreenshotDecoderRejectsNamedPipeBeforeReading(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "capture.png")
+	if err := unix.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Keep both ends open without sending any bytes. An unsafe decoder
+	// then blocks instead of just receiving EOF.
+	peer, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	type result struct {
+		img image.Image
+		err error
+	}
+	decoded := make(chan result, 1)
+	go func() {
+		img, err := decodeScreenshot(context.Background(), path)
+		decoded <- result{img, err}
+	}()
+	select {
+	case got := <-decoded:
+		if got.img != nil || got.err == nil || !strings.Contains(got.err.Error(), "regular file") {
+			t.Fatalf("named-pipe decode returned image=%v error=%v", got.img, got.err)
+		}
+	case <-time.After(time.Second):
+		_ = peer.Close()
+		<-decoded
+		t.Fatal("screenshot decoder blocked reading a named pipe")
 	}
 }

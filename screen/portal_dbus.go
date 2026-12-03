@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -386,7 +387,7 @@ func (b *PortalDBusBackend) Grab(ctx context.Context, rect image.Rectangle) (img
 			if err != nil {
 				return nil, fmt.Errorf("screen/portal: parse URI %q: %w", fileURI, err)
 			}
-			f, root, err := openScreenshotFile(path)
+			f, root, err := openScreenshotFile(path, os.O_RDONLY)
 			if err != nil {
 				return nil, fmt.Errorf("screen/portal: open %s: %w", path, err)
 			}

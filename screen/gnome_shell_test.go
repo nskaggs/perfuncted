@@ -354,7 +354,7 @@ func TestGnomeShellReportsCleanupFailureWithoutDeletingReplacementContents(t *te
 
 func TestGnomeScreenshotDecodeRejectsMissingParent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing-parent", "capture.png")
-	if img, err := decodeScreenshot(path); img != nil || !errors.Is(err, os.ErrNotExist) {
+	if img, err := decodeScreenshot(context.Background(), path); img != nil || !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("decode with missing parent returned image=%v err=%v", img, err)
 	}
 }
