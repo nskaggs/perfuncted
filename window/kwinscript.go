@@ -545,10 +545,14 @@ func kwinActionResultByID(id, result string) error {
 			strings.TrimPrefix(result, kwinScriptErrorPrefix),
 		)
 	}
-	if result != kwinScriptFoundResult {
+	switch result {
+	case kwinScriptFoundResult:
+		return nil
+	case "":
 		return ErrWindowNotFound
+	default:
+		return fmt.Errorf("window/kwinscript: unexpected action result for id=%q", id)
 	}
-	return nil
 }
 
 // ActivateByID focuses the window identified by id.

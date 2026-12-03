@@ -790,3 +790,14 @@ func TestKWinGeometryRejectsInvalidSizeBeforeLoadingScripts(t *testing.T) {
 		t.Errorf("invalid geometry loaded %d KWin scripts", provider.loadCount)
 	}
 }
+
+func TestKWinCloseRejectsUnrecognizedActionReply(t *testing.T) {
+	manager, provider := newSyntheticKWinManager(t)
+	provider.mu.Lock()
+	provider.actionOverride = "unexpected callback"
+	provider.mu.Unlock()
+	err := manager.CloseWindowByID(context.Background(), "7")
+	if err == nil || errors.Is(err, ErrWindowNotFound) || !strings.Contains(err.Error(), "unexpected action result") {
+		t.Fatalf("invalid KWin close reply = %v, want a protocol error", err)
+	}
+}
