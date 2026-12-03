@@ -50,36 +50,35 @@ if [[ -z "${repo_root}" ]]; then
   exit 1
 fi
 
-# Dependencies
-if ! command -v gh >/dev/null 2>&1; then
+# Publishing uses GitHub CLI. A local build only needs Git and Go.
+if [[ -n "$version" ]] && ! command -v gh >/dev/null 2>&1; then
   echo "gh CLI not found; please install and authenticate (gh auth login)." >&2
   exit 1
 fi
 
-# Ensure branch is up to date
-git -C "$repo_root" fetch origin "$branch" --quiet || git -C "$repo_root" fetch --all --quiet
-
-# Resolve commit (prefer origin/branch, then branch, then HEAD)
-if commit=$(git -C "$repo_root" rev-parse --verify "origin/${branch}" 2>/dev/null); then
-  :
-elif commit=$(git -C "$repo_root" rev-parse --verify "${branch}" 2>/dev/null); then
-  :
-else
-  commit=$(git -C "$repo_root" rev-parse --verify HEAD)
+ref="refs/heads/$branch"
+if ! git -C "$repo_root" check-ref-format "$ref" ||
+   ! published=$(git -C "$repo_root" ls-remote --exit-code origin "$ref"); then
+  echo "Cannot resolve published branch $branch on origin." >&2
+  exit 1
 fi
+read -r commit resolved_ref <<< "$published"
+if [[ "$resolved_ref" != "$ref" || ! "$commit" =~ ^([[:xdigit:]]{40}|[[:xdigit:]]{64})$ ]]; then
+  echo "Cannot resolve published branch $branch to a commit." >&2
+  exit 1
+fi
+git -C "$repo_root" fetch --no-tags origin "$commit"
 
 echo "Using commit $commit (branch: $branch)"
 
-# Build in a detached worktree to avoid modifying the current checkout
+# Export the resolved published tree without registering another checkout.
 tmpdir=$(mktemp -d)
 cleanup() {
-  set +e
-  git -C "$repo_root" worktree remove --force "$tmpdir" 2>/dev/null || true
-  rm -rf "$tmpdir"
+  rm -rf -- "$tmpdir"
 }
 trap cleanup EXIT
 
-git -C "$repo_root" worktree add --detach "$tmpdir" "$commit"
+git -C "$repo_root" archive "$commit" | tar -x -C "$tmpdir"
 
 # Build metadata
 timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -96,7 +95,7 @@ mkdir -p "$outdir"
 echo "Building static linux/amd64 binary..."
 (
   cd "$tmpdir"
-  GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$ldflags" -o "${outdir}/pf" ./cmd/pf
+  GOWORK=off GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$ldflags" -o "${outdir}/pf" ./cmd/pf
 )
 
 echo "Built: ${outdir}/pf"
