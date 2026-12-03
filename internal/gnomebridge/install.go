@@ -326,18 +326,18 @@ func (i Installer) settings(ctx context.Context, rt env.Runtime, args ...string)
 }
 
 func (i Installer) checkInstallPolicy(ctx context.Context, rt env.Runtime) error {
-	allowInstallation, err := i.settings(ctx, rt, "get", "org.gnome.shell", "allow-extension-installation")
+	allowInstallation, err := i.readPolicyBool(ctx, rt, "allow-extension-installation")
 	if err != nil {
 		return fmt.Errorf("gnome bridge: read extension-installation policy: %w", err)
 	}
-	if !parseGSettingsBool(string(allowInstallation)) {
+	if !allowInstallation {
 		return fmt.Errorf("%w: GNOME extension installation is disabled by org.gnome.shell allow-extension-installation; set it to true or ask the system administrator", ErrUnavailable)
 	}
-	disabledUserExtensions, err := i.settings(ctx, rt, "get", "org.gnome.shell", "disable-user-extensions")
+	disabledUserExtensions, err := i.readPolicyBool(ctx, rt, "disable-user-extensions")
 	if err != nil {
 		return fmt.Errorf("gnome bridge: read user-extension policy: %w", err)
 	}
-	if parseGSettingsBool(string(disabledUserExtensions)) {
+	if disabledUserExtensions {
 		return fmt.Errorf("%w: GNOME user extensions are disabled by org.gnome.shell disable-user-extensions; set it to false and retry", ErrUnavailable)
 	}
 	return nil
@@ -377,8 +377,23 @@ func (i Installer) ensureEnabled(ctx context.Context, rt env.Runtime) error {
 	return nil
 }
 
-func parseGSettingsBool(value string) bool {
-	return strings.EqualFold(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(value), "@b ")), "true")
+func (i Installer) readPolicyBool(ctx context.Context, rt env.Runtime, key string) (bool, error) {
+	value, err := i.settings(ctx, rt, "get", "org.gnome.shell", key)
+	if err != nil {
+		return false, err
+	}
+	return parseGSettingsBool(string(value))
+}
+
+func parseGSettingsBool(value string) (bool, error) {
+	switch strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(value), "@b ")) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, errors.New("expected a GVariant boolean")
+	}
 }
 
 func removeString(values []string, target string) ([]string, bool) {

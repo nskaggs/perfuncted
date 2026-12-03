@@ -584,16 +584,46 @@ func TestParseGSettingsBool(t *testing.T) {
 	for _, test := range []struct {
 		value string
 		want  bool
+		valid bool
 	}{
-		{value: "true", want: true},
-		{value: "@b true", want: true},
-		{value: "false", want: false},
-		{value: "@b false", want: false},
-		{value: "['true']", want: false},
+		{value: "true", want: true, valid: true},
+		{value: "@b true", want: true, valid: true},
+		{value: "false", valid: true},
+		{value: "@b false", valid: true},
+		{value: "['true']"},
+		{value: ""},
+		{value: "@btrue"},
 	} {
-		if got := parseGSettingsBool(test.value); got != test.want {
-			t.Fatalf("parseGSettingsBool(%q) = %v, want %v", test.value, got, test.want)
+		if got, err := parseGSettingsBool(test.value); got != test.want || (err == nil) != test.valid {
+			t.Fatalf("parseGSettingsBool(%q) = %v, %v; want %v, valid=%v", test.value, got, err, test.want, test.valid)
 		}
+	}
+}
+
+func TestInstallerRejectsMalformedPolicyBeforePublishing(t *testing.T) {
+	for _, key := range []string{"allow-extension-installation", "disable-user-extensions"} {
+		t.Run(key, func(t *testing.T) {
+			installer := Installer{
+				DataHome: t.TempDir(),
+				Run: func(_ context.Context, _ env.Runtime, args ...string) ([]byte, error) {
+					switch args[2] {
+					case key:
+						return []byte("false?"), nil
+					case "allow-extension-installation":
+						return []byte("true"), nil
+					default:
+						return []byte("[]"), nil
+					}
+				},
+			}
+			path, err := installer.Install(t.Context(), env.FromEnviron(nil))
+			if err == nil || !strings.Contains(err.Error(), "expected a GVariant boolean") || path != "" {
+				t.Errorf("malformed policy returned path=%q err=%v", path, err)
+			}
+			if _, err := os.Stat(filepath.Join(installer.DataHome, "gnome-shell")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("malformed policy created an extension tree: %v", err)
+			}
+		})
 	}
 }
 
