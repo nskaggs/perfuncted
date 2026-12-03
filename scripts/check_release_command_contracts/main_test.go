@@ -53,7 +53,7 @@ func TestGateReapsChildWhenEventExceedsFrameLimit(t *testing.T) {
 	}
 }
 
-func TestOversizedEventChild(t *testing.T) {
+func TestOversizedEventChild(_ *testing.T) {
 	if os.Getenv("PF_CONTRACT_TEST_BINARY") == "" {
 		return
 	}

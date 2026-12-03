@@ -73,9 +73,9 @@ func contextErr(ctx context.Context) error {
 }
 
 // Search rows can be very wide, so check within each row as well as at
-// its boundary. Pure image helpers use a nil context.
+// its boundary. Pure image helpers use a background context.
 func pixelScanCanceled(ctx context.Context, offset int) bool {
-	return ctx != nil && offset&127 == 0 && ctx.Err() != nil
+	return offset&127 == 0 && ctx.Err() != nil
 }
 
 func checkAvailable(sc Screenshotter) error {
@@ -859,7 +859,7 @@ func LocateExactInImage(src image.Image, searchArea image.Rectangle, reference i
 	if err := validateLocateRequest(searchArea, reference); err != nil {
 		return image.Rectangle{}, err
 	}
-	return locateExactInImage(nil, src, searchArea, reference)
+	return locateExactInImage(context.Background(), src, searchArea, reference)
 }
 
 func validateLocateRequest(area image.Rectangle, reference image.Image) error {
@@ -977,30 +977,37 @@ func locateExactInImage(ctx context.Context, src image.Image, searchArea image.R
 	return image.Rectangle{}, fmt.Errorf("%w: exact match", ErrNotFound)
 }
 
+// locateAnchorRow favors a detailed row after repeated first-row collisions.
+func locateAnchorRow(ctx context.Context, ref *image.RGBA, bounds image.Rectangle, rowBytes int) int {
+	if bounds.Dy() <= 1 {
+		return 0
+	}
+	selectedRow, score := 1, -1
+	for candidate := 1; candidate < bounds.Dy(); candidate++ {
+		rowStart := (bounds.Min.Y+candidate-ref.Rect.Min.Y)*ref.Stride + (bounds.Min.X-ref.Rect.Min.X)*4
+		pixels := ref.Pix[rowStart : rowStart+rowBytes]
+		candidateScore := 0
+		for offset := 4; offset < len(pixels); offset += 4 {
+			if pixelScanCanceled(ctx, offset/4-1) {
+				return 0
+			}
+			if pixels[offset] != pixels[offset-4] || pixels[offset+1] != pixels[offset-3] || pixels[offset+2] != pixels[offset-2] || pixels[offset+3] != pixels[offset-1] {
+				candidateScore++
+			}
+		}
+		if candidateScore > score {
+			selectedRow, score = candidate, candidateScore
+		}
+	}
+	return selectedRow
+}
+
 // selectLocateAnchor chooses a detailed reference row and a byte window that
 // contrasts with the source pixel at a failed candidate.
 func selectLocateAnchor(ctx context.Context, ref *image.RGBA, bounds image.Rectangle, rowBytes int, sourcePixel []byte) (row, start, length int) {
-	row = 0
-	if bounds.Dy() > 1 {
-		// Repeated collisions on the first row require a different reference row.
-		selectedRow, score := 1, -1
-		for candidate := 1; candidate < bounds.Dy(); candidate++ {
-			rowStart := (bounds.Min.Y+candidate-ref.Rect.Min.Y)*ref.Stride + (bounds.Min.X-ref.Rect.Min.X)*4
-			pixels := ref.Pix[rowStart : rowStart+rowBytes]
-			candidateScore := 0
-			for offset := 4; offset < len(pixels); offset += 4 {
-				if pixelScanCanceled(ctx, offset/4-1) {
-					return 0, 0, 0
-				}
-				if pixels[offset] != pixels[offset-4] || pixels[offset+1] != pixels[offset-3] || pixels[offset+2] != pixels[offset-2] || pixels[offset+3] != pixels[offset-1] {
-					candidateScore++
-				}
-			}
-			if candidateScore > score {
-				selectedRow, score = candidate, candidateScore
-			}
-		}
-		row = selectedRow
+	row = locateAnchorRow(ctx, ref, bounds, rowBytes)
+	if ctx.Err() != nil {
+		return 0, 0, 0
 	}
 
 	rowStart := (bounds.Min.Y+row-ref.Rect.Min.Y)*ref.Stride + (bounds.Min.X-ref.Rect.Min.X)*4
@@ -1073,37 +1080,11 @@ func validPackedImageLayout(img image.Image) bool {
 func matchAt(ctx context.Context, src, ref image.Image, ox, oy int) bool {
 	rb := ref.Bounds()
 
-	// Fast path: direct Pix row comparison for *image.RGBA images.
-	// Avoids per-pixel interface dispatch and color model conversion.
-	srcRGBA, srcOk := src.(*image.RGBA)
-	refRGBA, refOk := ref.(*image.RGBA)
-	if srcOk && refOk {
-		w4, ok := packedRowBytes(rb.Dx())
-		if !ok {
-			return false
+	if srcRGBA, ok := src.(*image.RGBA); ok {
+		if refRGBA, ok := ref.(*image.RGBA); ok {
+			return matchPackedAt(ctx, srcRGBA, refRGBA, ox, oy)
 		}
-		if _, ok := packedBufferSize(srcRGBA.Rect, srcRGBA.Stride); !ok {
-			return false
-		}
-		if _, ok := packedBufferSize(refRGBA.Rect, refRGBA.Stride); !ok {
-			return false
-		}
-		for y := 0; y < rb.Dy(); y++ {
-			if contextErr(ctx) != nil {
-				return false
-			}
-			srcOff := (oy+y-srcRGBA.Rect.Min.Y)*srcRGBA.Stride + (ox-srcRGBA.Rect.Min.X)*4
-			refOff := (rb.Min.Y+y-refRGBA.Rect.Min.Y)*refRGBA.Stride + (rb.Min.X-refRGBA.Rect.Min.X)*4
-			if srcOff < 0 || srcOff > len(srcRGBA.Pix)-w4 || refOff < 0 || refOff > len(refRGBA.Pix)-w4 {
-				return false
-			}
-			if !bytes.Equal(srcRGBA.Pix[srcOff:srcOff+w4], refRGBA.Pix[refOff:refOff+w4]) {
-				return false
-			}
-		}
-		return true
 	}
-
 	// Slow path: generic image via At() + colour model conversion.
 	for y := 0; y < rb.Dy(); y++ {
 		for x := 0; x < rb.Dx(); x++ {
@@ -1115,6 +1096,34 @@ func matchAt(ctx context.Context, src, ref image.Image, ox, oy int) bool {
 			if cSrc != cRef {
 				return false
 			}
+		}
+	}
+	return true
+}
+
+func matchPackedAt(ctx context.Context, srcRGBA, refRGBA *image.RGBA, ox, oy int) bool {
+	rb := refRGBA.Bounds()
+	w4, ok := packedRowBytes(rb.Dx())
+	if !ok {
+		return false
+	}
+	if _, ok := packedBufferSize(srcRGBA.Rect, srcRGBA.Stride); !ok {
+		return false
+	}
+	if _, ok := packedBufferSize(refRGBA.Rect, refRGBA.Stride); !ok {
+		return false
+	}
+	for y := 0; y < rb.Dy(); y++ {
+		if contextErr(ctx) != nil {
+			return false
+		}
+		srcOff := (oy+y-srcRGBA.Rect.Min.Y)*srcRGBA.Stride + (ox-srcRGBA.Rect.Min.X)*4
+		refOff := (rb.Min.Y+y-refRGBA.Rect.Min.Y)*refRGBA.Stride + (rb.Min.X-refRGBA.Rect.Min.X)*4
+		if srcOff < 0 || srcOff > len(srcRGBA.Pix)-w4 || refOff < 0 || refOff > len(refRGBA.Pix)-w4 {
+			return false
+		}
+		if !bytes.Equal(srcRGBA.Pix[srcOff:srcOff+w4], refRGBA.Pix[refOff:refOff+w4]) {
+			return false
 		}
 	}
 	return true
@@ -1133,7 +1142,7 @@ func PixelFound(img image.Image, rect image.Rectangle, target color.RGBA, tolera
 	if err != nil {
 		return image.Point{}, false
 	}
-	return pixelFoundInBounds(nil, img, scanBounds, rect, target, tolerance)
+	return pixelFoundInBounds(context.Background(), img, scanBounds, rect, target, tolerance)
 }
 
 func pixelFoundInBounds(ctx context.Context, img image.Image, scanBounds, rect image.Rectangle, target color.RGBA, tolerance int) (image.Point, bool) {
@@ -1201,10 +1210,7 @@ func scanPackedPixels(
 			}
 			if (tolerance == 0 &&
 				r == target.R && g == target.G && b == target.B) ||
-				(tolerance != 0 &&
-					abs(int(r)-int(target.R)) <= tolerance &&
-					abs(int(g)-int(target.G)) <= tolerance &&
-					abs(int(b)-int(target.B)) <= tolerance) {
+				(tolerance != 0 && colorClose(color.RGBA{R: r, G: g, B: b}, target, tolerance)) {
 				return image.Pt(pointOrigin.X+(x-bounds.Min.X), pointOrigin.Y+(y-bounds.Min.Y)), true
 			}
 			off += 4

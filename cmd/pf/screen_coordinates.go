@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2/output"
+	"image"
 	"math/big"
 )
 
@@ -23,7 +24,8 @@ func screenshotPointToLogical(outputs []output.Info, x, y int) (int, int, error)
 	o := active[0]
 	g := o.Geometry
 	physicalW, physicalH := o.ScreenPixelSize()
-	if g.W <= 0 || g.H <= 0 || x < 0 || y < 0 || x >= physicalW || y >= physicalH {
+	pixelBounds := image.Rectangle{Max: image.Pt(physicalW, physicalH)}
+	if g.W <= 0 || g.H <= 0 || !image.Pt(x, y).In(pixelBounds) {
 		return 0, 0, fmt.Errorf("invalid screenshot point or missing authoritative output geometry")
 	}
 	// Round local output-pixel ratios before translating to global logical

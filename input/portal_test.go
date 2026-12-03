@@ -3144,7 +3144,6 @@ func TestPortalEISStartupCancelsBlockedHandshakeWrite(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		_ = peer.Close()
-		_ = <-result
-		t.Fatal("a blocked EIS handshake write ignored cancellation")
+		t.Fatalf("a blocked EIS handshake write ignored cancellation: %v", <-result)
 	}
 }

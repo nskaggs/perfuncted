@@ -127,7 +127,7 @@ func (h ScreenBundle) Watch(options ...ScreenWatchOptions) (*ScreenWatch, error)
 		})
 		if ctx.Err() != nil && errors.Is(w.err, ctx.Err()) {
 			w.err = contextutil.ErrorWithCause(ctx)
-			if context.Cause(ctx) == errScreenWatchClosed {
+			if errors.Is(context.Cause(ctx), errScreenWatchClosed) {
 				w.err = nil
 			}
 		}

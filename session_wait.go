@@ -742,8 +742,8 @@ func windowClosed(target *windowState) Condition {
 				ctx,
 				target.id.native,
 			)
-			if err := contextutil.ErrorWithCause(ctx); err != nil {
-				return false, err
+			if cancelErr := contextutil.ErrorWithCause(ctx); cancelErr != nil {
+				return false, cancelErr
 			}
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return false, err

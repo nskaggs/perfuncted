@@ -640,7 +640,6 @@ func TestTemplatePNGRejectsNamedPipeBeforeReading(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		_ = peer.Close()
-		<-result
-		t.Fatal("template loader tried to read the named pipe")
+		t.Fatalf("template loader tried to read the named pipe: %v", <-result)
 	}
 }
