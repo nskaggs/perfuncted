@@ -622,7 +622,7 @@ func outputScaleString(info output.Info) string {
 }
 
 func outputInfoJSON(o output.Info) map[string]any {
-	return map[string]any{
+	fields := map[string]any{
 		"name":              o.Name,
 		"backend":           o.Backend,
 		"geometry":          o.Geometry,
@@ -640,6 +640,10 @@ func outputInfoJSON(o output.Info) map[string]any {
 		"available":         o.Available,
 		"reason":            o.Reason,
 	}
+	if o.SwapsAxes {
+		fields["swaps_axes"] = true
+	}
+	return fields
 }
 
 type infoReport struct {

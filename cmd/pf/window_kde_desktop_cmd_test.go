@@ -49,6 +49,33 @@ func TestScreenPixelsClickActualMappedCoordinates(t *testing.T) {
 	}
 }
 
+func TestScreenPixelsClickUsesRotatedOutputAxes(t *testing.T) {
+	in := &coordinateTestInput{Inputter: &pftest.Inputter{}, space: input.CoordinateSpaceInfo{
+		Kind: input.CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1,
+	}}
+	outputs := &outputTestLister{outs: []output.Info{{
+		Available: true, Geometry: output.Geometry{W: 540, H: 960},
+		ResolutionW: 1920, ResolutionH: 1080, SwapsAxes: true,
+	}}}
+	open := func(*cliConfig) sessionOpener {
+		return func(context.Context) (*perfuncted.Session, error) {
+			return pftest.NewWithOutputs(nil, in, nil, outputs, nil), nil
+		}
+	}
+	out, stderr, code := captureRunIO(t, []string{"input", "click-screen", "--x", "540", "--y", "1440"}, open)
+	if code != 0 || !strings.Contains(out, "-> input 270,720") {
+		t.Fatalf("rotated screenshot click: code=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+	if calls := strings.Join(in.Calls, ","); !strings.Contains(calls, "270") || !strings.Contains(calls, "720") {
+		t.Fatalf("input backend received %q, expected a click at 270,720", calls)
+	}
+	in.Calls = nil
+	_, stderr, code = captureRunIO(t, []string{"input", "click-screen", "--x", "1080", "--y", "100"}, open)
+	if code == 0 || len(in.Calls) != 0 {
+		t.Fatalf("outside rotated screenshot: code=%d calls=%v stderr=%q", code, in.Calls, stderr)
+	}
+}
+
 func TestWindowRelativeClickTargetsStableIDOnly(t *testing.T) {
 	in := &coordinateTestInput{Inputter: &pftest.Inputter{}, space: input.CoordinateSpaceInfo{Kind: input.CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1}}
 	mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "a", Title: "Duplicate", X: 100, Y: 200, W: 600, H: 300}, {NativeID: "b", Title: "Duplicate", X: 300, Y: 400, W: 200, H: 200}}}}

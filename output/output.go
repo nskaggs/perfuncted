@@ -37,6 +37,9 @@ type Info struct {
 	ResolutionW int `json:"resolution_w,omitempty"`
 	// ResolutionH is the physical pixel height, when available. Wayland reports the native mode height before rotation.
 	ResolutionH int `json:"resolution_h,omitempty"`
+	// SwapsAxes reports a compositor transform that exchanges native mode
+	// width and height in the displayed image.
+	SwapsAxes bool `json:"swaps_axes,omitempty"`
 	// Scale is the compositor scale factor.
 	// For fractional scales, Scale is zero and ScaleNumerator/ScaleDenominator
 	// carry the exact ratio when the backend can determine it.
@@ -61,6 +64,15 @@ type Info struct {
 	Available bool `json:"available,omitempty"`
 	// Reason describes an unavailable output when applicable.
 	Reason string `json:"reason,omitempty"`
+}
+
+// ScreenPixelSize returns the mode size in the displayed image's X and Y
+// axes. ResolutionW and ResolutionH retain the original mode dimensions.
+func (o Info) ScreenPixelSize() (width, height int) {
+	if o.SwapsAxes {
+		return o.ResolutionH, o.ResolutionW
+	}
+	return o.ResolutionW, o.ResolutionH
 }
 
 // Lister lists available outputs.

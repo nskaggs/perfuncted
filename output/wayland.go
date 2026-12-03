@@ -19,7 +19,6 @@ import (
 )
 
 type waylandOutput struct {
-	swapsAxes      bool
 	globalID       uint32
 	version        uint32
 	proxy          *wl.RawProxy
@@ -198,7 +197,7 @@ func (o *waylandOutput) updateProxy(proxy *wl.RawProxy) { //nolint:gocyclo
 					// Quarter turns (including flipped variants) exchange the mode axes.
 					transform := wl.Uint32(data[next:])
 					if transform <= 7 {
-						o.swapsAxes = transform%2 != 0
+						o.info.SwapsAxes = transform%2 != 0
 						o.recomputeGeometryLocked()
 					}
 				}
@@ -296,24 +295,16 @@ func (o *waylandOutput) recomputeGeometryLocked() {
 		return
 	}
 	scale := maxInt(1, o.info.Scale)
-	w, h := o.logicalAxisPixels()
+	w, h := o.info.ScreenPixelSize()
 	o.info.Geometry.W = ceilDiv(w, scale)
 	o.info.Geometry.H = ceilDiv(h, scale)
-}
-
-// logicalAxisPixels gives mode dimensions along compositor X and Y.
-func (o *waylandOutput) logicalAxisPixels() (int, int) {
-	if o.swapsAxes {
-		return o.info.ResolutionH, o.info.ResolutionW
-	}
-	return o.info.ResolutionW, o.info.ResolutionH
 }
 
 func (o *waylandOutput) updateLogicalScaleLocked() {
 	if !o.hasLogicalSize || o.logicalW <= 0 || o.logicalH <= 0 || o.info.ResolutionW <= 0 || o.info.ResolutionH <= 0 {
 		return
 	}
-	physicalW, physicalH := o.logicalAxisPixels()
+	physicalW, physicalH := o.info.ScreenPixelSize()
 	if uint64(physicalW)*uint64(o.logicalH) != uint64(physicalH)*uint64(o.logicalW) {
 		return
 	}

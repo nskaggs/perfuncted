@@ -424,6 +424,7 @@ func TestScreenResolutionUsesSingleConfirmedOutputWithoutCapture(t *testing.T) {
 		want    string
 	}{
 		{"physical pixels not logical coordinates", []output.Info{{Name: "eDP-1", Available: true, Geometry: output.Geometry{W: 1600, H: 900}, ResolutionW: 1920, ResolutionH: 1080}}, "1920x1080\n"},
+		{"rotated screenshot axes", []output.Info{{Name: "DP-1", Available: true, Geometry: output.Geometry{W: 540, H: 960}, ResolutionW: 1920, ResolutionH: 1080, SwapsAxes: true}}, "1080x1920\n"},
 		{"multi-output falls back to capture", []output.Info{{Available: true, ResolutionW: 1920, ResolutionH: 1080}, {Available: true, ResolutionW: 1280, ResolutionH: 720}}, ""},
 		{"missing pixel size falls back to capture", []output.Info{{Available: true, Geometry: output.Geometry{W: 1600, H: 900}}}, ""},
 	} {

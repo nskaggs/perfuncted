@@ -2474,6 +2474,10 @@ func TestWaylandTransformsUpdateLogicalGeometryAndScale(t *testing.T) {
 		if transform%2 == 1 {
 			want.W, want.H = want.H, want.W
 		}
+		width, height := out.info.ScreenPixelSize()
+		if width != 2*want.W || height != 2*want.H || out.info.ResolutionW != 1920 || out.info.ResolutionH != 1080 {
+			t.Errorf("transform %d screenshot=%dx%d native=%dx%d, want screenshot=%dx%d native=1920x1080", transform, width, height, out.info.ResolutionW, out.info.ResolutionH, 2*want.W, 2*want.H)
+		}
 		if out.info.Geometry != want {
 			t.Errorf("transform %d geometry %+v, want %+v", transform, out.info.Geometry, want)
 		}

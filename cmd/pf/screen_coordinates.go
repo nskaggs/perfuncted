@@ -6,13 +6,6 @@ import (
 	"math/big"
 )
 
-// validScreenshotPoint requires geometry from one authoritative output and
-// rejects negative and out-of-bounds positions before coordinate arithmetic.
-func validScreenshotPoint(info output.Info, x, y int) bool {
-	g := info.Geometry
-	return g.W > 0 && g.H > 0 && info.ResolutionW > 0 && info.ResolutionH > 0 && x >= 0 && y >= 0 && x < info.ResolutionW && y < info.ResolutionH
-}
-
 // screenshotPointToLogical maps physical pixels from a full-screen screenshot
 // into compositor-logical coordinates. The global physical layout of multiple
 // fractional-scale outputs cannot be inferred safely from per-output metadata;
@@ -29,7 +22,8 @@ func screenshotPointToLogical(outputs []output.Info, x, y int) (int, int, error)
 	}
 	o := active[0]
 	g := o.Geometry
-	if !validScreenshotPoint(o, x, y) {
+	physicalW, physicalH := o.ScreenPixelSize()
+	if g.W <= 0 || g.H <= 0 || x < 0 || y < 0 || x >= physicalW || y >= physicalH {
 		return 0, 0, fmt.Errorf("invalid screenshot point or missing authoritative output geometry")
 	}
 	// Round local output-pixel ratios before translating to global logical
@@ -57,11 +51,11 @@ func screenshotPointToLogical(outputs []output.Info, x, y int) (int, int, error)
 		}
 		return int(n), nil
 	}
-	lx, err := roundAxis(x, g.W, o.ResolutionW, g.X)
+	lx, err := roundAxis(x, g.W, physicalW, g.X)
 	if err != nil {
 		return 0, 0, err
 	}
-	ly, err := roundAxis(y, g.H, o.ResolutionH, g.Y)
+	ly, err := roundAxis(y, g.H, physicalH, g.Y)
 	if err != nil {
 		return 0, 0, err
 	}

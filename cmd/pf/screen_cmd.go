@@ -35,10 +35,11 @@ func singleOutputPhysicalResolution(ctx context.Context, outputs perfuncted.Outp
 		return 0, 0, false
 	}
 	item := items[0]
-	if !item.Available || item.ResolutionW <= 0 || item.ResolutionH <= 0 {
+	width, height := item.ScreenPixelSize()
+	if !item.Available || width <= 0 || height <= 0 {
 		return 0, 0, false
 	}
-	return item.ResolutionW, item.ResolutionH, true
+	return width, height, true
 }
 
 type screenWindowSelector struct {
