@@ -87,11 +87,13 @@ func NewWaylandListerContext(ctx context.Context, sock string) (*WaylandLister, 
 			if ev.Interface != "zxdg_output_manager_v1" {
 				continue
 			}
-			l.xdgManager = &wl.RawProxy{}
-			s.Ctx.Register(l.xdgManager)
-			if err := s.Registry.BindContext(ctx, ev.Name, ev.Interface, minUint32(ev.Version, 3), l.xdgManager.ID()); err != nil {
+			manager := &wl.RawProxy{}
+			s.Ctx.Register(manager)
+			if err := s.Registry.BindContext(ctx, ev.Name, ev.Interface, minUint32(ev.Version, 3), manager.ID()); err != nil {
+				wl.Unregister(s.Ctx, manager)
 				return fmt.Errorf("output/wayland: bind xdg-output manager: %w", err)
 			}
+			l.xdgManager = manager
 			break
 		}
 		if err := s.Display.RoundTripContext(ctx); err != nil {
@@ -108,8 +110,7 @@ func NewWaylandListerContext(ctx context.Context, sock string) (*WaylandLister, 
 		return nil
 	})
 	if initErr != nil {
-		_ = s.Close()
-		return nil, fmt.Errorf("output/wayland: initialize: %w", initErr)
+		return nil, fmt.Errorf("output/wayland: initialize: %w", errors.Join(initErr, l.Close()))
 	}
 	return l, nil
 }
@@ -700,6 +701,10 @@ func (l *WaylandLister) Close() error {
 		l.outputsMu.Unlock()
 		l.topologyMu.Unlock()
 
+		if len(outputs) == 0 && manager == nil {
+			l.closeErr = l.session.Close()
+			return
+		}
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		admitted := false

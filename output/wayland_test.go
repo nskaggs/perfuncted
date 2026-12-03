@@ -535,6 +535,89 @@ func TestWaylandListerRejectsDisconnectDuringInitialOutputSync(t *testing.T) {
 	}
 }
 
+func TestWaylandListerReleasesBoundOutputsOnCanceledInitialization(t *testing.T) {
+	socket := testutil.ShortSocketPath(t, "wayland.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	initCtx, cancelInit := context.WithCancel(ctx)
+	defer cancelInit()
+	serverDone := make(chan error, 1)
+	go func() { serverDone <- serveCanceledOutputInitialization(listener, cancelInit) }()
+
+	sibling, err := wl.NewSessionContext(ctx, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sibling.Close()
+	lister, initErr := NewWaylandListerContext(initCtx, socket)
+	if lister != nil {
+		_ = lister.Close()
+		t.Fatal("canceled initialization published a lister")
+	}
+	if !errors.Is(initErr, context.Canceled) {
+		t.Fatalf("initialization error = %v, want cancellation", initErr)
+	}
+	syncErr := sibling.SyncContext(ctx)
+	if err := <-serverDone; err != nil {
+		t.Fatalf("synthetic compositor: %v", err)
+	}
+	if syncErr != nil {
+		t.Fatalf("shared connection stopped working: %v", syncErr)
+	}
+}
+
+func serveCanceledOutputInitialization(listener net.Listener, cancelInit context.CancelFunc) error {
+	conn, err := listener.Accept()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		return err
+	}
+	var registryID uint32
+	var roundTrips int
+	outputIDs := make(map[uint32]uint32)
+	canceled := false
+	for {
+		message, err := readWaylandMessage(conn)
+		if err != nil {
+			return err
+		}
+		sender, opcode := wl.Uint32(message[:4]), wl.Uint32(message[4:8])&0xffff
+		if sender == 1 && opcode == 0 && roundTrips == 1 && !canceled {
+			if len(outputIDs) != 2 {
+				return fmt.Errorf("expected two output binds before cancellation, got %v", outputIDs)
+			}
+			canceled = true
+			cancelInit()
+			continue
+		}
+		if canceled && sender == 1 && opcode == 0 {
+			if len(outputIDs) != 0 {
+				return fmt.Errorf("canceled lister kept bound outputs: %v", outputIDs)
+			}
+			return sendWaylandRoundTripEvents(conn, message[8:], registryID, outputIDs, 3)
+		}
+		if canceled && opcode == 0 && len(message) == 8 {
+			for name, id := range outputIDs {
+				if id == sender {
+					delete(outputIDs, name)
+				}
+			}
+		}
+		registryID, roundTrips, err = handleWaylandOutputRequest(conn, message, registryID, outputIDs, roundTrips)
+		if err != nil {
+			return err
+		}
+	}
+}
+
 // A malformed compositor announcement is not an authorized output. ID zero
 // is the Wayland display object, and an interface version of zero cannot be
 // bound; neither may appear in a screen enumeration or topology delta.
