@@ -5,8 +5,10 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -75,7 +77,7 @@ func TestParseTesseractTSVUnicodeWordBoundaries(t *testing.T) {
 	const row = "5\t1\t2\t3\t4\t1\t0\t0\t2\t2\t90\t"
 	const surrounded = "\u2003café\u00a0"
 	words, err := parseTesseractTSV([]byte(validTesseractHeader+row+surrounded+"\n"+row+"\u2003"), 10, 10)
-	if err != nil || len(words) != 1 || words[0].Text != surrounded {
+	if err != nil || len(words) != 1 || words[0].Text != "café" {
 		t.Fatalf("parse = %+v, %v", words, err)
 	}
 	if _, err := parseTesseractTSV([]byte(validTesseractHeader+row+"two\u2003words"), 10, 10); !errors.Is(err, ErrOCRRecognition) {
@@ -134,7 +136,7 @@ func TestBoundedOCRCommandKillsCanceledProcess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	_, _, _, err = runBoundedOCRCommand(ctx, sleep, []string{"30"}, nil)
+	_, _, err = runBoundedOCRCommand(ctx, sleep, []string{"30"}, nil, maxOCRTSVBytes)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("command error=%v", err)
 	}
@@ -144,9 +146,47 @@ func TestBoundedOCRCommandKillsCanceledProcess(t *testing.T) {
 }
 
 func TestOCRCommandBoundsPipeOutput(t *testing.T) {
-	const script = "head -c 17000 /dev/zero >&2"
-	_, stderr, overflow, err := runBoundedOCRCommand(context.Background(), "sh", []string{"-c", script}, nil)
-	if !overflow || !errors.Is(err, errOCROutputLimit) || len(stderr) != maxOCRStderr {
-		t.Fatalf("stderr bytes=%d overflow=%v err=%v", len(stderr), overflow, err)
+	const script = "head -c 17000 /dev/zero >&2; exec sleep 2"
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, stderr, err := runBoundedOCRCommand(ctx, "sh", []string{"-c", script}, nil, maxOCRTSVBytes)
+	if !errors.Is(err, errOCROutputLimit) || len(stderr) != maxOCRStderr {
+		t.Fatalf("stderr bytes=%d err=%v", len(stderr), err)
+	}
+}
+
+func TestTesseractWordLimitCountsOnlyWords(t *testing.T) {
+	const word = "5\t1\t1\t1\t1\t1\t0\t0\t2\t2\t90\tword\n"
+	const trailer = "4\t1\t1\t1\t2\t0\t0\t0\t2\t2\t-1\t\n5\t1\t1\t1\t2\t1\t0\t0\t2\t2\t90\t \n"
+	data := validTesseractHeader + strings.Repeat(word, maxOCRWords) + trailer
+	words, err := parseTesseractTSV([]byte(data), 2, 2)
+	if err != nil || len(words) != maxOCRWords {
+		t.Fatalf("word limit with structural and blank rows: got %d words, %v", len(words), err)
+	}
+	if _, err := parseTesseractTSV([]byte(data+word), 2, 2); !errors.Is(err, ErrOCRRecognition) {
+		t.Fatalf("extra word: %v", err)
+	}
+}
+
+func TestOCRCommandBoundsWaitForInheritedPipes(t *testing.T) {
+	_, _, err := runBoundedOCRCommand(context.Background(), "sh", []string{"-c", "sleep 2 &"}, nil, maxOCRTSVBytes)
+	if !errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("inherited output pipes: %v", err)
+	}
+}
+
+func TestTesseractProviderKeepsResolvedRelativeExecutable(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const script = "#!/bin/sh\nif [ \"$1\" = --list-langs ]; then echo eng; else cat >/dev/null; printf '%s' '" + validTesseractHeader + "'; fi\n"
+	if err := os.WriteFile("engine", []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	provider, err := NewTesseractProvider("./engine", "eng")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	if _, err := provider.Recognize(context.Background(), image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A failed capture is never evidence of a match, change, or settled state.
@@ -461,7 +462,7 @@ func TestFindTextCLIJSONUsesExplicitProviderAndScreenCoordinates(t *testing.T) {
 	t.Cleanup(func() { _ = session.Close() })
 	openCalls := 0
 	open := func(context.Context) (*perfuncted.Session, error) { openCalls++; return session, nil }
-	factory := func(executable, language string) (find.OCRRecognizer, error) {
+	factory := func(_ context.Context, executable, language string) (find.OCRRecognizer, error) {
 		if executable != "" || language != "eng" {
 			t.Fatalf("factory executable=%q language=%q", executable, language)
 		}
@@ -491,7 +492,9 @@ func TestFindTextCLIMissingProviderAndBadRequestsDoNotOpenSession(t *testing.T) 
 		openCalls++
 		return nil, errors.New("must not open")
 	}
-	missing := func(string, string) (find.OCRRecognizer, error) { return nil, find.ErrOCRProviderUnavailable }
+	missing := func(context.Context, string, string) (find.OCRRecognizer, error) {
+		return nil, find.ErrOCRProviderUnavailable
+	}
 	cmd := findTextCmd(open, missing)
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
@@ -502,7 +505,9 @@ func TestFindTextCLIMissingProviderAndBadRequestsDoNotOpenSession(t *testing.T) 
 		t.Fatalf("missing provider err=%v open=%d out=%q", err, openCalls, output.String())
 	}
 
-	cmd = findTextCmd(open, func(string, string) (find.OCRRecognizer, error) { return &commandTextRecognizer{}, nil })
+	cmd = findTextCmd(open, func(context.Context, string, string) (find.OCRRecognizer, error) {
+		return &commandTextRecognizer{}, nil
+	})
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
 	cmd.SetArgs([]string{"--query", "Continue", "--rect", "0,0,1,1", "--provider", "remote"})
@@ -516,7 +521,7 @@ func TestFindTextCLIPlainNoMatchIsSuccess(t *testing.T) {
 	session := perfuncted.NewSessionForTesting(&verifiedTemplateTestScreenshotter{Screenshotter: &pftest.Screenshotter{Frames: []image.Image{image.NewNRGBA(region)}}}, nil, nil, nil, nil)
 	t.Cleanup(func() { _ = session.Close() })
 	provider := &commandTextRecognizer{}
-	cmd := findTextCmd(func(context.Context) (*perfuncted.Session, error) { return session, nil }, func(string, string) (find.OCRRecognizer, error) { return provider, nil })
+	cmd := findTextCmd(func(context.Context) (*perfuncted.Session, error) { return session, nil }, func(context.Context, string, string) (find.OCRRecognizer, error) { return provider, nil })
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
 	cmd.SetArgs([]string{"--query", "missing", "--rect", "0,0,2,2", "--provider", "tesseract"})
@@ -524,5 +529,26 @@ func TestFindTextCLIPlainNoMatchIsSuccess(t *testing.T) {
 	cmd.SetOut(&output)
 	if err := cmd.Execute(); err != nil || output.String() != "no match\n" {
 		t.Fatalf("err=%v output=%q", err, output.String())
+	}
+}
+
+func TestFindTextTimeoutIncludesLanguageProbe(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tesseract"), []byte("#!/bin/sh\nexec /bin/sleep 2\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	cmd := findTextCmd(func(context.Context) (*perfuncted.Session, error) {
+		t.Fatal("opened desktop after provider timeout")
+		return nil, nil
+	}, defaultTextRecognizer)
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	cmd.SetArgs([]string{"--query", "word", "--rect", "0,0,1,1", "--provider", "tesseract", "--timeout", "50ms"})
+	started := time.Now()
+	if err := cmd.Execute(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("probe timeout: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed >= time.Second {
+		t.Fatalf("50ms provider timeout took %s", elapsed)
 	}
 }

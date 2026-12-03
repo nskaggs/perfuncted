@@ -8,7 +8,9 @@ import (
 	"image"
 	"image/png"
 	"math"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -42,6 +44,17 @@ type TesseractProvider struct {
 // screen. An empty executable selects "tesseract" from PATH. Language is a
 // Tesseract language identifier such as "eng" or "eng+deu".
 func NewTesseractProvider(executable, language string) (*TesseractProvider, error) {
+	return NewTesseractProviderContext(context.Background(), executable, language)
+}
+
+// NewTesseractProviderContext resolves the executable and checks installed
+// languages within the caller's deadline and the two-second discovery limit.
+func NewTesseractProviderContext(ctx context.Context, executable, language string) (*TesseractProvider, error) {
+	ctx, cancel := context.WithTimeout(contextutil.Default(ctx), 2*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if executable == "" {
 		executable = "tesseract"
 	}
@@ -49,20 +62,25 @@ func NewTesseractProvider(executable, language string) (*TesseractProvider, erro
 		return nil, fmt.Errorf("find: invalid Tesseract language %q: %w", language, ErrOCRProviderUnavailable)
 	}
 	path, err := exec.LookPath(executable)
+	if err == nil && !filepath.IsAbs(path) {
+		// Retain the original path components: cleaning link/../engine can
+		// change which executable the filesystem resolves.
+		var cwd string
+		cwd, err = os.Getwd()
+		path = cwd + string(os.PathSeparator) + path
+	}
 	if err != nil {
 		return nil, fmt.Errorf("find: resolve Tesseract executable: %w: %w", ErrOCRProviderUnavailable, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	stdout := limitedBuffer{limit: maxOCRLangList}
-	stderr := limitedBuffer{limit: maxOCRStderr}
-	cmd := exec.CommandContext(ctx, path, "--list-langs")
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil || stdout.overflow || stderr.overflow {
+	stdout, _, err := runBoundedOCRCommand(ctx, path, []string{"--list-langs"}, nil, maxOCRLangList)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, fmt.Errorf("find: query Tesseract languages: %w: %w", ErrOCRProviderUnavailable, ctxErr)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("find: query Tesseract languages: %w", ErrOCRProviderUnavailable)
 	}
 	available := map[string]bool{}
-	for _, languageLine := range strings.Split(stdout.buf.String(), "\n") {
+	for _, languageLine := range strings.Split(string(stdout), "\n") {
 		languageLine = strings.TrimSpace(languageLine)
 		if languageLine != "" && !strings.HasPrefix(languageLine, "List of available languages") {
 			available[languageLine] = true
@@ -99,21 +117,18 @@ func (p *TesseractProvider) Recognize(ctx context.Context, img image.Image) ([]O
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
-	stdout, stderr, overflow, runErr := runBoundedOCRCommand(ctx, p.executable, []string{"stdin", "stdout", "--psm", "6", "-l", p.language, "tsv"}, input.buf.Bytes())
+	stdout, stderr, runErr := runBoundedOCRCommand(ctx, p.executable, []string{"stdin", "stdout", "--psm", "6", "-l", p.language, "tsv"}, input.buf.Bytes(), maxOCRTSVBytes)
 	if runErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		if errors.Is(runErr, errOCROutputLimit) || overflow {
+		if errors.Is(runErr, errOCROutputLimit) {
 			return nil, fmt.Errorf("find: Tesseract output exceeded configured limit: %w", ErrOCRRecognition)
 		}
 		if missingTesseractLanguage(string(stderr)) {
 			return nil, fmt.Errorf("find: Tesseract language %q became unavailable: %w", p.language, ErrOCRProviderUnavailable)
 		}
 		return nil, fmt.Errorf("find: Tesseract process failed: %w", runErr)
-	}
-	if overflow {
-		return nil, fmt.Errorf("find: Tesseract output exceeded configured limit: %w", ErrOCRRecognition)
 	}
 	words, err := parseTesseractTSV(stdout, width, height)
 	if err != nil {
@@ -125,27 +140,35 @@ func (p *TesseractProvider) Recognize(ctx context.Context, img image.Image) ([]O
 	return words, nil
 }
 
-func runBoundedOCRCommand(ctx context.Context, executable string, args []string, input []byte) (stdout, stderr []byte, overflow bool, err error) {
+func runBoundedOCRCommand(ctx context.Context, executable string, args []string, input []byte, stdoutLimit int) (stdout, stderr []byte, err error) {
 	ctx = contextutil.Default(ctx)
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, nil, false, ctxErr
+		return nil, nil, ctxErr
 	}
-	stdoutBuffer := limitedBuffer{limit: maxOCRTSVBytes}
-	stderrBuffer := limitedBuffer{limit: maxOCRStderr}
-	cmd := exec.CommandContext(ctx, executable, args...)
+	commandCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stdoutBuffer := limitedBuffer{limit: stdoutLimit, onOverflow: cancel}
+	stderrBuffer := limitedBuffer{limit: maxOCRStderr, onOverflow: cancel}
+	cmd := exec.CommandContext(commandCtx, executable, args...)
+	// A wrapper can exit while a child still holds its output pipes open.
+	cmd.WaitDelay = 100 * time.Millisecond
 	cmd.Stdin = bytes.NewReader(input)
 	cmd.Stdout, cmd.Stderr = &stdoutBuffer, &stderrBuffer
 	err = cmd.Run()
+	if stdoutBuffer.overflow || stderrBuffer.overflow {
+		err = errOCROutputLimit
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		err = ctxErr
 	}
-	return stdoutBuffer.buf.Bytes(), stderrBuffer.buf.Bytes(), stdoutBuffer.overflow || stderrBuffer.overflow, err
+	return stdoutBuffer.buf.Bytes(), stderrBuffer.buf.Bytes(), err
 }
 
 type limitedBuffer struct {
-	buf      bytes.Buffer
-	limit    int
-	overflow bool
+	buf        bytes.Buffer
+	limit      int
+	overflow   bool
+	onOverflow func()
 }
 
 func (b *limitedBuffer) Write(data []byte) (int, error) {
@@ -155,6 +178,9 @@ func (b *limitedBuffer) Write(data []byte) (int, error) {
 			_, _ = b.buf.Write(data[:remaining])
 		}
 		b.overflow = true
+		if b.onOverflow != nil {
+			b.onOverflow()
+		}
 		return remaining, errOCROutputLimit
 	}
 	return b.buf.Write(data)
@@ -183,9 +209,6 @@ func parseTesseractTSV(data []byte, width, height int) ([]OCRWord, error) {
 		if !valid {
 			return nil, fmt.Errorf("find: malformed Tesseract TSV row: %w", ErrOCRRecognition)
 		}
-		if len(words) >= maxOCRWords {
-			return nil, fmt.Errorf("find: Tesseract returned too many words: %w", ErrOCRRecognition)
-		}
 		level, parseErr := strconv.Atoi(row[0])
 		if parseErr != nil || level < 1 || level > 5 {
 			return nil, fmt.Errorf("find: invalid Tesseract TSV level: %w", ErrOCRRecognition)
@@ -198,6 +221,9 @@ func parseTesseractTSV(data []byte, width, height int) ([]OCRWord, error) {
 			return nil, err
 		}
 		if ok {
+			if len(words) >= maxOCRWords {
+				return nil, fmt.Errorf("find: Tesseract returned too many words: %w", ErrOCRRecognition)
+			}
 			words = append(words, word)
 		}
 	}
@@ -248,7 +274,7 @@ func parseTesseractWord(row []string, width, height int) (OCRWord, bool, error) 
 	if err != nil || math.IsNaN(confidence) || math.IsInf(confidence, 0) || confidence < 0 || confidence > 100 {
 		return OCRWord{}, false, fmt.Errorf("find: invalid Tesseract confidence: %w", ErrOCRRecognition)
 	}
-	return OCRWord{Text: text, PixelRect: image.Rect(coords[0], coords[1], coords[0]+coords[2], coords[1]+coords[3]), Confidence: &confidence, Page: ids[0], Block: ids[1], Paragraph: ids[2], Line: ids[3], Word: ids[4]}, true, nil
+	return OCRWord{Text: trimmed, PixelRect: image.Rect(coords[0], coords[1], coords[0]+coords[2], coords[1]+coords[3]), Confidence: &confidence, Page: ids[0], Block: ids[1], Paragraph: ids[2], Line: ids[3], Word: ids[4]}, true, nil
 }
 func parseTesseractWordGeometry(row []string, width, height int) ([5]int, [4]int, error) {
 	var ids [5]int

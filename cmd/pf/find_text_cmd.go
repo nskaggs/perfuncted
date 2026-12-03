@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-type textRecognizerFactory func(executable, language string) (find.OCRRecognizer, error)
+type textRecognizerFactory func(ctx context.Context, executable, language string) (find.OCRRecognizer, error)
 
 func findTextCmd(openPF sessionOpener, newRecognizer textRecognizerFactory) *cobra.Command {
 	var query, rectFlag, providerName, language, matchMode, output, timeoutFlag string
@@ -63,7 +63,9 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			}
 			// Resolve the optional executable before opening the desktop session so a
 			// missing provider cannot trigger capture or permission side effects.
-			recognizer, err := newRecognizer("", language)
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			recognizer, err := newRecognizer(ctx, "", language)
 			if err != nil {
 				return err
 			}
@@ -71,8 +73,6 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			if validationErr := find.ValidateTextOptions(query, options); validationErr != nil {
 				return validationErr
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
 			pf, err := openPF(ctx)
 			if err != nil {
 				return err
@@ -121,6 +121,6 @@ func writeTextMatches(w io.Writer, output string, result find.TextResult) error 
 	return nil
 }
 
-func defaultTextRecognizer(executable, language string) (find.OCRRecognizer, error) {
-	return find.NewTesseractProvider(executable, language)
+func defaultTextRecognizer(ctx context.Context, executable, language string) (find.OCRRecognizer, error) {
+	return find.NewTesseractProviderContext(ctx, executable, language)
 }
