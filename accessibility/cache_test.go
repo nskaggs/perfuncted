@@ -344,6 +344,21 @@ func TestATSPIPrivateBusCachedProtectedMetadataRedactionAndFreshBypass(t *testin
 	}
 }
 
+func TestATSPIPrivateBusCachedOrdinaryRoleCannotExposeNewPasswordValue(t *testing.T) {
+	b, id, provider := newOptionalATSPINode(t)
+	b.cacheItems[id] = cacheItem{
+		Object: cacheObjectRef{BusName: id.BusName, ObjectPath: dbus.ObjectPath(id.ObjectPath)},
+		Name:   "cached field", Role: 43, Interfaces: []string{valueIface},
+	}
+	provider.mu.Lock()
+	provider.protected = true
+	provider.mu.Unlock()
+	node, err := b.readNode(t.Context(), id, NodeID{}, 40, false)
+	if err != nil || !node.Redacted || node.Value != nil || node.RoleID != rolePasswordText {
+		t.Fatalf("cached role allowed reading a now-protected value: role=%d redacted=%t value-present=%t err=%v", node.RoleID, node.Redacted, node.Value != nil, err)
+	}
+}
+
 const syntheticCacheService = "org.example.PerfunctedCache"
 
 type syntheticCacheProvider struct {

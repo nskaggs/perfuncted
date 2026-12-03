@@ -60,8 +60,8 @@ type Node struct {
 	Visible   bool           `json:"visible"`
 	Showing   bool           `json:"showing"`
 	Enabled   bool           `json:"enabled"`
-	// Redacted is true when password-field content was intentionally
-	// removed. Callers can still use the node's role, bounds, and state.
+	// Redacted is true when text or value was withheld for a password field
+	// or because the provider's role could not be established.
 	Redacted bool     `json:"redacted,omitempty"`
 	Warnings []string `json:"warnings,omitempty"`
 }

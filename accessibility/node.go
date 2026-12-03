@@ -80,7 +80,7 @@ func (b *dbusBackend) readNodeWithCache(ctx context.Context, id, parent NodeID, 
 		}
 	}
 	b.readNodeComponent(ctx, id, node.Interfaces, &node)
-	redact := !allowSensitive && node.RoleID == rolePasswordText
+	redact := !allowSensitive && b.shouldRedactNodeContent(ctx, id, &node, found)
 	if !redact {
 		if err := b.readNodeText(ctx, id, node.Interfaces, maxText, &node); err != nil && !allowCache {
 			node.Warnings = append(node.Warnings, fmt.Sprintf("%s: %v", textIface, err))
@@ -106,6 +106,25 @@ func (b *dbusBackend) readNodeWithCache(ctx context.Context, id, parent NodeID, 
 		return Node{}, err
 	}
 	return node, nil
+}
+
+func (b *dbusBackend) shouldRedactNodeContent(ctx context.Context, id NodeID, node *Node, cached bool) bool {
+	if node.RoleID == rolePasswordText {
+		return true
+	}
+	if !contains(node.Interfaces, textIface) && !contains(node.Interfaces, valueIface) {
+		return false
+	}
+	if cached {
+		// Cache metadata can predate a change to password mode. The text and
+		// value requests that follow read the provider's current content.
+		var role uint32
+		if err := b.call(ctx, id, accessibleIface+".GetRole", nil, &role); err != nil {
+			return true
+		}
+		node.RoleID, node.Role = role, roleName(role)
+	}
+	return node.RoleID == 0 || node.RoleID == rolePasswordText
 }
 
 func maxInt32(value int32) int32 {
