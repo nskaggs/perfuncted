@@ -148,6 +148,71 @@ func TestGnomeNativeQueuedPointerCancellationDoesNotWaitForBridge(t *testing.T) 
 	}
 }
 
+type shutdownGnomeBridge struct {
+	recordingGnomeBridge
+	entered  chan struct{}
+	returned chan struct{}
+	closeErr error
+	closes   int
+}
+
+func (b *shutdownGnomeBridge) PointerMove(ctx context.Context, _, _ int32) error {
+	close(b.entered)
+	<-ctx.Done()
+	close(b.returned)
+	return nil
+}
+
+func (b *shutdownGnomeBridge) Close() error {
+	b.closes++
+	select {
+	case <-b.returned:
+		return b.closeErr
+	default:
+		return errors.New("bridge closed while pointer operation was in flight")
+	}
+}
+
+func TestGnomeNativeCloseCancelsInputBeforeClosingBridge(t *testing.T) {
+	closeErr := errors.New("synthetic bridge close result")
+	bridge := &shutdownGnomeBridge{entered: make(chan struct{}), returned: make(chan struct{}), closeErr: closeErr}
+	backend := &GnomeNativeBackend{bridge: bridge}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	move := make(chan error, 1)
+	go func() { move <- backend.MouseMove(ctx, 1, 1) }()
+	select {
+	case <-bridge.entered:
+	case <-time.After(time.Second):
+		t.Fatal("move did not reach the bridge")
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- backend.Close() }()
+	select {
+	case err := <-closed:
+		if !errors.Is(err, closeErr) {
+			t.Fatalf("bridge closed out of order: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("close did not cancel the active operation")
+	}
+	select {
+	case err := <-move:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("move acknowledged after shutdown: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("active move did not return")
+	}
+	if err := backend.Close(); !errors.Is(err, closeErr) || bridge.closes != 1 {
+		t.Fatalf("repeated close returned %v after %d bridge closes", err, bridge.closes)
+	}
+	if space, err := backend.PointerCoordinateSpace(t.Context()); err == nil || space.Kind != "" {
+		t.Fatalf("closed GNOME backend reported coordinate space %v, error %v", space, err)
+	}
+}
+
 func TestGnomeNativeLateProviderSuccessCannotOutrunCallerCancellation(t *testing.T) {
 	for _, tc := range []struct {
 		name string

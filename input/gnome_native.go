@@ -15,9 +15,12 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
 	"github.com/nskaggs/perfuncted/v2/internal/keymap"
+	oplife "github.com/nskaggs/perfuncted/v2/internal/operation"
 )
 
 var _ Inputter = (*GnomeNativeBackend)(nil)
+
+var errGnomeNativeBackendClosed = errors.New("input/gnome-native: backend is closed")
 
 // gnomeBridge is the GNOME Shell bridge surface this backend uses. Isolating it
 // from *gnomebridge.Client lets the key and text paths be exercised without a
@@ -36,7 +39,8 @@ type gnomeBridge interface {
 // GnomeNativeBackend resolves the public input syntax in Go and sends only
 // primitive key/pointer notifications through the GNOME bridge.
 type GnomeNativeBackend struct {
-	bridge gnomeBridge
+	bridge     gnomeBridge
+	operations oplife.Tracker
 	// held records which modifiers the caller is holding through KeyDown. A
 	// combination presses the modifiers it needs and releases them afterwards,
 	// so one the caller already holds must not be released or the caller's
@@ -108,21 +112,26 @@ func (b *GnomeNativeBackend) operation(ctx context.Context, fn func(context.Cont
 	if b == nil || b.bridge == nil {
 		return fmt.Errorf("input/gnome-native: backend is not initialised")
 	}
+	opCtx, finish, err := b.operations.Begin(ctx, errGnomeNativeBackendClosed)
+	if err != nil {
+		return err
+	}
+	defer finish()
 	b.gateOnce.Do(func() { b.gate = make(chan struct{}, 1) })
 	select {
-	case <-ctx.Done():
-		return contextutil.ErrorWithCause(ctx)
+	case <-opCtx.Done():
+		return contextutil.ErrorWithCause(opCtx)
 	case b.gate <- struct{}{}:
 	}
 	defer func() { <-b.gate }()
-	if err := contextutil.ErrorWithCause(ctx); err != nil {
+	if err := contextutil.ErrorWithCause(opCtx); err != nil {
 		return err
 	}
 
 	// GNOME may complete a D-Bus call after the caller has canceled. Preserve
 	// both cancellation and the provider's result.
-	err := fn(ctx)
-	return errors.Join(err, contextutil.ErrorWithCause(ctx))
+	err = fn(opCtx)
+	return errors.Join(err, contextutil.ErrorWithCause(opCtx))
 }
 
 func gnomeKeyval(key string) (uint32, error) {
@@ -507,6 +516,9 @@ func (b *GnomeNativeBackend) PointerCoordinateSpace(ctx context.Context) (Coordi
 	if b == nil || b.bridge == nil {
 		return CoordinateSpaceInfo{}, unsupportedError("input/gnome-native", "pointer coordinate space")
 	}
+	if b.operations.Closed() {
+		return CoordinateSpaceInfo{}, errGnomeNativeBackendClosed
+	}
 	return CoordinateSpaceInfo{Kind: CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1}, nil
 }
 
@@ -659,7 +671,7 @@ func (b *GnomeNativeBackend) Close() error {
 	if b == nil || b.bridge == nil {
 		return nil
 	}
-	return b.bridge.Close()
+	return b.operations.Close(b.bridge.Close)
 }
 
 // ObservePointer reports the GNOME compositor's global logical pointer coordinates.
