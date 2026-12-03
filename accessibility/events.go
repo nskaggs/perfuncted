@@ -301,21 +301,27 @@ func deregisterEvents(ctx context.Context, registry eventRegistrar, registered [
 type eventCoalesceKey struct {
 	kind, property, value string
 	node                  NodeID
+	child                 cacheObjectRef
 }
 
-func coalesceEvent(lastKey *eventCoalesceKey, lastAt *time.Time, event Event) bool {
+func coalesceEvent(lastKey *eventCoalesceKey, lastAt *time.Time, sig *dbus.Signal, event Event) bool {
 	if lastKey == nil || lastAt == nil {
-		return false
-	}
-	// Protected values and text changes omit the changed content. Matching
-	// metadata, including the same text offset, cannot prove a duplicate.
-	if sensitiveEventProperty(event.Property) || textChangeEvent(event.Kind) {
-		*lastKey, *lastAt = eventCoalesceKey{}, event.Timestamp
 		return false
 	}
 	// A non-sensitive property can change multiple times inside one window.
 	// A reused path in a new generation or incarnation is a different node.
 	key := eventCoalesceKey{kind: event.Kind, node: event.Node, property: event.Property, value: event.Value}
+	identifiable := true
+	if sig != nil && atspiSignal(event.Kind, eventObjectIface, "ChildrenChanged") {
+		// Two children can occupy the same index in consecutive signals.
+		key.child, identifiable = childrenChangedObject(sig.Body)
+	}
+	// Protected values and text changes omit the changed content. Matching
+	// metadata, including the same text offset, cannot prove a duplicate.
+	if !identifiable || sensitiveEventProperty(event.Property) || textChangeEvent(event.Kind) {
+		*lastKey, *lastAt = eventCoalesceKey{}, event.Timestamp
+		return false
+	}
 	// Out-of-order timestamps must not be treated as duplicates: negative
 	// durations are also less than the coalescing window but indicate that
 	// the earlier reference is no longer authoritative.
@@ -635,7 +641,7 @@ func (b *dbusBackend) runEventDispatcher(ctx context.Context, access *dbus.Conn,
 			if !active {
 				continue
 			}
-			if coalesceEvent(&lastKey, &lastAt, event) {
+			if coalesceEvent(&lastKey, &lastAt, sig, event) {
 				b.eventsMu.Lock()
 				for _, subscriber := range b.subscribers {
 					subscriber.dropped++

@@ -30,7 +30,7 @@ func TestEventCoalescingWithoutCompleteHistoryNeverDropsEvent(t *testing.T) {
 		{name: "both missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if coalesceEvent(tc.key, tc.at, event) {
+			if coalesceEvent(tc.key, tc.at, nil, event) {
 				t.Fatal("event with incomplete history was dropped")
 			}
 		})
@@ -45,12 +45,12 @@ func TestEventCoalescingRequiresNonnegativeElapsedTime(t *testing.T) {
 	event := Event{Kind: "object:state-changed", Node: NodeID{BusName: "org.example.App", ObjectPath: "/button", Generation: 1}, Property: "focused", Timestamp: now}
 	var key eventCoalesceKey
 	var last time.Time
-	if coalesceEvent(&key, &last, event) {
+	if coalesceEvent(&key, &last, nil, event) {
 		t.Fatal("initial event suppressed")
 	}
 	earlier := event
 	earlier.Timestamp = now.Add(-time.Second)
-	if coalesceEvent(&key, &last, earlier) {
+	if coalesceEvent(&key, &last, nil, earlier) {
 		t.Fatal("out-of-order event suppressed")
 	}
 	if !last.Equal(earlier.Timestamp) {
@@ -58,12 +58,12 @@ func TestEventCoalescingRequiresNonnegativeElapsedTime(t *testing.T) {
 	}
 	duplicate := earlier
 	duplicate.Timestamp = earlier.Timestamp.Add(eventCoalesceWindow / 2)
-	if !coalesceEvent(&key, &last, duplicate) {
+	if !coalesceEvent(&key, &last, nil, duplicate) {
 		t.Fatal("legitimate close duplicate not coalesced")
 	}
 	distinct := duplicate
 	distinct.Property = "enabled"
-	if coalesceEvent(&key, &last, distinct) {
+	if coalesceEvent(&key, &last, nil, distinct) {
 		t.Fatal("distinct state property suppressed")
 	}
 }
@@ -81,16 +81,16 @@ func TestEventCoalescingPreservesNewObjectIdentity(t *testing.T) {
 			var at time.Time
 			event := Event{Kind: "object:state-changed", Node: NodeID{BusName: "org.example.App", ObjectPath: "/button", Generation: 1},
 				Property: "focused", Value: "1", Timestamp: time.Now()}
-			if coalesceEvent(&key, &at, event) {
+			if coalesceEvent(&key, &at, nil, event) {
 				t.Fatal("initial event suppressed")
 			}
 			event.Node = tc.next
 			event.Timestamp = event.Timestamp.Add(time.Millisecond)
-			if coalesceEvent(&key, &at, event) {
+			if coalesceEvent(&key, &at, nil, event) {
 				t.Fatalf("first event for new identity was suppressed: %+v", event.Node)
 			}
 			event.Timestamp = event.Timestamp.Add(time.Millisecond)
-			if !coalesceEvent(&key, &at, event) {
+			if !coalesceEvent(&key, &at, nil, event) {
 				t.Fatal("duplicate for the current identity was delivered")
 			}
 		})
@@ -106,40 +106,40 @@ func TestATSPICoalescingNeverDropsDistinctOrRedactedStateTransitions(t *testing.
 	var key eventCoalesceKey
 	var at time.Time
 	first := Event{Kind: "object:property-change", Node: node, Property: "Name", Value: "Save", Timestamp: base}
-	if coalesceEvent(&key, &at, first) {
+	if coalesceEvent(&key, &at, nil, first) {
 		t.Fatal("first event suppressed")
 	}
 	duplicate := first
 	duplicate.Timestamp = base.Add(time.Millisecond)
-	if !coalesceEvent(&key, &at, duplicate) {
+	if !coalesceEvent(&key, &at, nil, duplicate) {
 		t.Fatal("same-value duplicate not coalesced")
 	}
 	changed := first
 	changed.Value = "Delete"
 	changed.Timestamp = base.Add(2 * time.Millisecond)
-	if coalesceEvent(&key, &at, changed) {
+	if coalesceEvent(&key, &at, nil, changed) {
 		t.Fatal("new value discarded as duplicate")
 	}
 	changed.Timestamp = base.Add(3 * time.Millisecond)
-	if !coalesceEvent(&key, &at, changed) {
+	if !coalesceEvent(&key, &at, nil, changed) {
 		t.Fatal("same new value not coalesced")
 	}
 	protected := first
 	protected.Property = "CurrentValue"
 	protected.Value = ""
 	protected.Timestamp = base.Add(4 * time.Millisecond)
-	if coalesceEvent(&key, &at, protected) {
+	if coalesceEvent(&key, &at, nil, protected) {
 		t.Fatal("first redacted event discarded")
 	}
 	protected.Timestamp = base.Add(5 * time.Millisecond)
-	if coalesceEvent(&key, &at, protected) {
+	if coalesceEvent(&key, &at, nil, protected) {
 		t.Fatal("second redacted transition discarded with no way to prove duplication")
 	}
 	// Dropped duplicate timestamps must not prevent a later in-window state
 	// change from being reported.
 	after := changed
 	after.Timestamp = base.Add(6 * time.Millisecond)
-	if coalesceEvent(&key, &at, after) {
+	if coalesceEvent(&key, &at, nil, after) {
 		t.Fatal("different property after secret transition discarded")
 	}
 }
@@ -264,6 +264,42 @@ func TestATSPIEventValueAliasesNeverPublishSensitivePayload(t *testing.T) {
 	}
 }
 
+func TestATSPIChildrenChangedCoalescesOnlyMatchingChildren(t *testing.T) {
+	for _, detail := range []string{"add", "remove"} {
+		t.Run(detail, func(t *testing.T) {
+			const sender = ":1.9"
+			base := time.Now()
+			var lastKey eventCoalesceKey
+			var lastAt time.Time
+			childA := dbus.MakeVariant(cacheObjectRef{BusName: sender, ObjectPath: "/child_a"})
+			childB := dbus.MakeVariant(cacheObjectRef{BusName: sender, ObjectPath: "/child_b"})
+			for i, tc := range []struct {
+				name      string
+				child     dbus.Variant
+				coalesced bool
+			}{
+				{"first child", childA, false},
+				{"second child at the same index", childB, false},
+				{"same child and index", childB, true},
+				{"malformed child", dbus.MakeVariant("missing reference"), false},
+				{"child after malformed event", childB, false},
+			} {
+				sig := &dbus.Signal{
+					Name:   "org.a11y.atspi.Event.Object.ChildrenChanged",
+					Sender: sender,
+					Path:   "/parent",
+					Body:   []any{detail, int32(0), int32(0), tc.child, map[string]dbus.Variant{}},
+				}
+				event := signalEvent(sig)
+				event.Timestamp = base.Add(time.Duration(i) * time.Millisecond)
+				if got := coalesceEvent(&lastKey, &lastAt, sig, event); got != tc.coalesced {
+					t.Fatalf("%s: coalesced = %t, want %t", tc.name, got, tc.coalesced)
+				}
+			}
+		})
+	}
+}
+
 func TestATSPITextChangesAtTheSameOffsetRemainDistinct(t *testing.T) {
 	base := time.Now()
 	var lastKey eventCoalesceKey
@@ -278,7 +314,7 @@ func TestATSPITextChangesAtTheSameOffsetRemainDistinct(t *testing.T) {
 		if event.Value != "4" {
 			t.Fatalf("text event exposed value %q, want only the numeric offset", event.Value)
 		}
-		if coalesceEvent(&lastKey, &lastAt, event) {
+		if coalesceEvent(&lastKey, &lastAt, signal, event) {
 			t.Errorf("distinct text change at offset %s was coalesced", event.Value)
 		}
 		signal.Body[1] = "malformed text offset"

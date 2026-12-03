@@ -204,13 +204,13 @@ func TestEventCoalescingTracksDuplicateInvalidations(t *testing.T) {
 	first := Event{Kind: "focus", Node: NodeID{BusName: "app", ObjectPath: "/node", Generation: 1}, Timestamp: base}
 	var lastKey eventCoalesceKey
 	var lastAt time.Time
-	if coalesceEvent(&lastKey, &lastAt, first) {
+	if coalesceEvent(&lastKey, &lastAt, nil, first) {
 		t.Fatal("first event was coalesced")
 	}
-	if !coalesceEvent(&lastKey, &lastAt, Event{Kind: first.Kind, Node: first.Node, Timestamp: base.Add(time.Millisecond)}) {
+	if !coalesceEvent(&lastKey, &lastAt, nil, Event{Kind: first.Kind, Node: first.Node, Timestamp: base.Add(time.Millisecond)}) {
 		t.Fatal("duplicate event was not coalesced")
 	}
-	if coalesceEvent(&lastKey, &lastAt, Event{Kind: first.Kind, Node: first.Node, Timestamp: base.Add(eventCoalesceWindow + time.Millisecond)}) {
+	if coalesceEvent(&lastKey, &lastAt, nil, Event{Kind: first.Kind, Node: first.Node, Timestamp: base.Add(eventCoalesceWindow + time.Millisecond)}) {
 		t.Fatal("event outside coalescing window was coalesced")
 	}
 }
@@ -1581,7 +1581,7 @@ func TestCoalescedSignalStillTransitionsBackend(t *testing.T) {
 
 	firstSig, firstEvent := sig(base)
 	firstEvent = backend.prepareEvent(firstSig, firstEvent)
-	if coalesceEvent(&lastKey, &lastAt, firstEvent) {
+	if coalesceEvent(&lastKey, &lastAt, firstSig, firstEvent) {
 		t.Fatal("first signal was coalesced")
 	}
 	if backend.Generation() != 5 || firstEvent.Node.Generation != 5 || backend.observationRevision != 1 {
@@ -1593,7 +1593,7 @@ func TestCoalescedSignalStillTransitionsBackend(t *testing.T) {
 	// coalesced with the first notification.
 	secondSig, secondEvent := sig(base.Add(time.Millisecond))
 	secondEvent = backend.prepareEvent(secondSig, secondEvent)
-	if !coalesceEvent(&lastKey, &lastAt, secondEvent) {
+	if !coalesceEvent(&lastKey, &lastAt, secondSig, secondEvent) {
 		t.Fatal("duplicate signal was not delivery-coalesced")
 	}
 	if backend.Generation() != 5 || secondEvent.Node.Generation != 5 || backend.observationRevision != 2 {
@@ -1620,7 +1620,7 @@ func TestCoalescedCacheSignalAppliesDelta(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		sig := &dbus.Signal{Name: cacheIface + ":AddAccessible", Sender: "org.test", Body: []any{item}}
 		event := backend.prepareEvent(sig, Event{Kind: sig.Name, Node: item.nodeIDAt(backend.Generation()), Timestamp: base.Add(time.Duration(i) * time.Millisecond)})
-		if coalesced := coalesceEvent(&lastKey, &lastAt, event); i == 0 && coalesced {
+		if coalesced := coalesceEvent(&lastKey, &lastAt, sig, event); i == 0 && coalesced {
 			t.Fatal("first cache signal was coalesced")
 		} else if i == 1 && !coalesced {
 			t.Fatal("second cache signal was not delivery-coalesced")
@@ -2042,7 +2042,7 @@ func TestCoalescedChildrenRemovalStillRevokesTarget(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		sig := newSignal()
 		event := backend.prepareEvent(sig, Event{Kind: sig.Name, Node: NodeID{BusName: sig.Sender, ObjectPath: string(sig.Path)}, Timestamp: base.Add(time.Duration(i) * time.Millisecond)})
-		if coalesced := coalesceEvent(&lastKey, &lastAt, event); i == 0 && coalesced {
+		if coalesced := coalesceEvent(&lastKey, &lastAt, sig, event); i == 0 && coalesced {
 			t.Fatal("first child removal was coalesced")
 		} else if i == 1 && !coalesced {
 			t.Fatal("duplicate child removal was not coalesced for delivery")
