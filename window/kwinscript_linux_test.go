@@ -232,6 +232,45 @@ func TestKWinFailedScriptStartupUnloadsAndAllowsRecovery(t *testing.T) {
 	}
 }
 
+func TestKWinCanceledLoadReplyUnloadsPossiblyRegisteredScript(t *testing.T) {
+	manager, provider := newSyntheticKWinManager(t)
+	registered, releaseReply := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(releaseReply) })
+	provider.mu.Lock()
+	provider.afterLoad = func() {
+		close(registered)
+		<-releaseReply
+	}
+	provider.mu.Unlock()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := manager.ActiveTitle(ctx)
+		result <- err
+	}()
+	select {
+	case <-registered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("provider did not register the script")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled script load returned %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("script load stayed blocked on provider reply")
+	}
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	if provider.startCount != 0 || provider.unloadCount != 1 || provider.unloadedPlugin != provider.plugin {
+		t.Fatalf("registration was not retired: starts=%d unloads=%d loaded=%q unloaded=%q",
+			provider.startCount, provider.unloadCount, provider.plugin, provider.unloadedPlugin)
+	}
+}
+
 func TestKWinScriptTemporaryDirectoryFailureReleasesDBusName(t *testing.T) {
 	manager, provider := newSyntheticKWinManager(t)
 	original := os.Getenv("TMPDIR")

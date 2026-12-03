@@ -175,22 +175,16 @@ func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(svc stri
 	// operation leaks one loaded script (and polling callers accumulate
 	// thousands of them).
 	plugin := fmt.Sprintf("pf_%d_%d", os.Getpid(), atomic.AddUint64(&kwinScriptSequence, 1))
-	var scriptID int
-	if err := scr.CallWithContext(ctx, kwinScriptIface+".loadScript", 0, scriptPath, plugin).Store(&scriptID); err != nil {
-		return "", fmt.Errorf("window/kwinscript: loadScript: %w", err)
-	}
+	load := scr.CallWithContext(ctx, kwinScriptIface+".loadScript", 0, scriptPath, plugin)
 	defer func() {
-		// Detach from the caller's context so cleanup still runs after a
-		// cancellation or deadline, but bound it so a wedged bus cannot
-		// stall the caller.
-		// Script removal is independent best-effort cleanup after cancellation;
-		// keep the D-Bus call from delaying the caller indefinitely.
-		unloadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		if err := scr.CallWithContext(unloadCtx, kwinScriptIface+".unloadScript", 0, plugin).Err; err != nil {
-			resultErr = errors.Join(resultErr, fmt.Errorf("window/kwinscript: unloadScript %d: %w", scriptID, err))
+		if err := unloadKWinScript(ctx, scr, plugin, load.Err); err != nil {
+			resultErr = errors.Join(resultErr, err)
 		}
 	}()
+	var scriptID int
+	if err := load.Store(&scriptID); err != nil {
+		return "", fmt.Errorf("window/kwinscript: loadScript: %w", err)
+	}
 	// start() triggers the scripting engine to execute loaded scripts.
 	// Without this call the script is registered but never runs.
 	if err := scr.CallWithContext(ctx, kwinScriptIface+".start", 0).Err; err != nil {
@@ -198,6 +192,20 @@ func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(svc stri
 	}
 
 	return waitForKWinResult(ctx, recv, scriptID)
+}
+
+func unloadKWinScript(ctx context.Context, scripting dbus.BusObject, plugin string, loadErr error) error {
+	// A canceled reply can leave a registered script. An explicit provider
+	// rejection needs no unload.
+	if loadErr != nil && !errors.Is(loadErr, context.Canceled) && !errors.Is(loadErr, context.DeadlineExceeded) {
+		return nil
+	}
+	unloadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := scripting.CallWithContext(unloadCtx, kwinScriptIface+".unloadScript", 0, plugin).Err; err != nil {
+		return fmt.Errorf("window/kwinscript: unloadScript %s: %w", plugin, err)
+	}
+	return nil
 }
 
 func requestKWinName(ctx context.Context, conn *dbus.Conn, svc string) error {

@@ -552,10 +552,12 @@ type syntheticKWinScriptService struct {
 	loadCount               int
 	startCount              int
 	unloadCount             int
+	unloadedPlugin          string
 	loadedPath              string
 	loadedScript            string
 	noCallback              bool
 	failLoad                bool
+	afterLoad               func()
 	failStart               bool
 	replaceLoadedScriptPath bool
 	closeClientConnOnStart  *dbus.Conn
@@ -627,7 +629,11 @@ func (s *syntheticKWinScriptService) LoadScript(path, plugin string) (int32, *db
 	s.loadCount++
 	s.loadedPath = path
 	s.loadedScript = string(data)
+	afterLoad := s.afterLoad
 	s.mu.Unlock()
+	if afterLoad != nil {
+		afterLoad()
+	}
 	return 12, nil
 }
 func (s *syntheticKWinScriptService) Start() *dbus.Error {
@@ -651,6 +657,7 @@ func (s *syntheticKWinScriptService) Start() *dbus.Error {
 func (s *syntheticKWinScriptService) UnloadScript(plugin string) *dbus.Error {
 	s.mu.Lock()
 	s.unloadCount++
+	s.unloadedPlugin = plugin
 	s.mu.Unlock()
 	return nil
 }
