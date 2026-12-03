@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"sync"
@@ -152,7 +153,7 @@ func (b *ownerState) SwitchDesktop(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return b.desktopMutationResult(ctx, "switch-desktop", backend.SwitchDesktop(ctx, id))
+	return b.mutationResult(ctx, "switch-desktop", backend.SwitchDesktop(ctx, id))
 }
 
 // SetWindowDesktopByID moves a window to one existing virtual desktop.
@@ -171,7 +172,7 @@ func (b *ownerState) SetWindowDesktopByID(ctx context.Context, id, desktopID str
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return b.desktopMutationResult(ctx, "set-window-desktop", backend.SetWindowDesktopByID(ctx, id, desktopID))
+	return b.mutationResult(ctx, "set-window-desktop", backend.SetWindowDesktopByID(ctx, id, desktopID))
 }
 
 // SetKeepAboveByID changes KWin's compositor-owned stacking state.
@@ -190,7 +191,7 @@ func (b *ownerState) SetKeepAboveByID(ctx context.Context, id string, on bool) e
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return b.desktopMutationResult(ctx, "keep-above", backend.SetKeepAboveByID(ctx, id, on))
+	return b.mutationResult(ctx, "keep-above", backend.SetKeepAboveByID(ctx, id, on))
 }
 
 // SetKeepBelowByID changes KWin's compositor-owned stacking state.
@@ -209,7 +210,7 @@ func (b *ownerState) SetKeepBelowByID(ctx context.Context, id string, on bool) e
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return b.desktopMutationResult(ctx, "keep-below", backend.SetKeepBelowByID(ctx, id, on))
+	return b.mutationResult(ctx, "keep-below", backend.SetKeepBelowByID(ctx, id, on))
 }
 
 // CursorPosition reads the compositor's actual pointer position. This is
@@ -263,7 +264,7 @@ func (b *ownerState) SetShadeByID(ctx context.Context, id string, on bool) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return b.desktopMutationResult(ctx, "shade-when-supported", backend.SetShadeByID(ctx, id, on))
+	return b.mutationResult(ctx, "shade-when-supported", backend.SetShadeByID(ctx, id, on))
 }
 
 // TileWindowByID assigns the native KWin custom tile containing an absolute
@@ -283,7 +284,7 @@ func (b *ownerState) TileWindowByID(ctx context.Context, id string, x, y int) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return b.desktopMutationResult(ctx, "tile-window", backend.TileWindowByID(ctx, id, x, y))
+	return b.mutationResult(ctx, "tile-window", backend.TileWindowByID(ctx, id, x, y))
 }
 
 // FloatWindowByID removes a window from its native KWin tile.
@@ -302,16 +303,16 @@ func (b *ownerState) FloatWindowByID(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return b.desktopMutationResult(ctx, "float-window", backend.FloatWindowByID(ctx, id))
+	return b.mutationResult(ctx, "float-window", backend.FloatWindowByID(ctx, id))
 }
 
-// desktopMutationResult does not acknowledge a window or desktop mutation after
+// mutationResult does not acknowledge a window or desktop mutation after
 // its caller has withdrawn authorization or its owning session has closed.
 // Preserve concurrent backend errors for diagnosis rather than hiding them.
-func (b *ownerState) desktopMutationResult(ctx context.Context, operation string, backendErr error) error {
+func (b *ownerState) mutationResult(ctx context.Context, operation string, backendErr error) error {
 	result := b.gate.OperationError(operation, backendErr)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return errors.Join(ctxErr, result)
+	if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
+		return errors.Join(ctxErr, b.gate.EnsureOpen(), result)
 	}
 	if sessionErr := b.gate.EnsureOpen(); sessionErr != nil {
 		return errors.Join(sessionErr, result)
@@ -407,7 +408,7 @@ func (w *Target) Activate(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return w.owner.gate.OperationError("activate", backend.ActivateByID(ctx, w.native))
+	return w.owner.mutationResult(ctx, "activate", backend.ActivateByID(ctx, w.native))
 }
 
 // Move positions the window at x and y. Negative coordinates are valid for a
@@ -426,7 +427,7 @@ func (w *Target) Move(ctx context.Context, x int, y int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return w.owner.gate.OperationError("move", backend.MoveByID(ctx, w.native, x, y))
+	return w.owner.mutationResult(ctx, "move", backend.MoveByID(ctx, w.native, x, y))
 }
 
 // Resize changes the window size to width by height. Both edges must be
@@ -450,7 +451,7 @@ func (w *Target) Resize(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return w.owner.gate.OperationError("resize", backend.ResizeByID(ctx, w.native, width, height))
+	return w.owner.mutationResult(ctx, "resize", backend.ResizeByID(ctx, w.native, width, height))
 }
 
 // Close requests that the window close.
@@ -464,7 +465,7 @@ func (w *Target) Close(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return w.owner.gate.OperationError("close", backend.CloseWindowByID(ctx, w.native))
+	return w.owner.mutationResult(ctx, "close", backend.CloseWindowByID(ctx, w.native))
 }
 
 // Minimize minimizes the window.
@@ -478,7 +479,7 @@ func (w *Target) Minimize(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return w.owner.gate.OperationError("minimize", backend.MinimizeByID(ctx, w.native))
+	return w.owner.mutationResult(ctx, "minimize", backend.MinimizeByID(ctx, w.native))
 }
 
 // Maximize maximizes the window.
@@ -492,7 +493,7 @@ func (w *Target) Maximize(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return w.owner.gate.OperationError("maximize", backend.MaximizeByID(ctx, w.native))
+	return w.owner.mutationResult(ctx, "maximize", backend.MaximizeByID(ctx, w.native))
 }
 
 // Fullscreen makes the window occupy the screen.
@@ -506,7 +507,7 @@ func (w *Target) Fullscreen(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return w.owner.gate.OperationError("fullscreen", backend.FullscreenByID(ctx, w.native))
+	return w.owner.mutationResult(ctx, "fullscreen", backend.FullscreenByID(ctx, w.native))
 }
 
 // Unfullscreen restores the window from fullscreen mode.
@@ -520,7 +521,7 @@ func (w *Target) Unfullscreen(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return w.owner.gate.OperationError("fullscreen", backend.UnfullscreenByID(ctx, w.native))
+	return w.owner.mutationResult(ctx, "fullscreen", backend.UnfullscreenByID(ctx, w.native))
 }
 
 // Restore returns the window to its normal state.
@@ -534,7 +535,7 @@ func (w *Target) Restore(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return w.owner.gate.OperationError("restore", backend.RestoreByID(ctx, w.native))
+	return w.owner.mutationResult(ctx, "restore", backend.RestoreByID(ctx, w.native))
 }
 
 type Owner struct{ *ownerState }

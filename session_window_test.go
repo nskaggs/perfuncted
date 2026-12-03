@@ -120,6 +120,51 @@ func TestAllWindowOperationsRejectCanceledContextBeforeBackendDispatch(t *testin
 	}
 }
 
+type lateWindowMoveManager struct {
+	*handleWindowManager
+	after func() error
+}
+
+func (m *lateWindowMoveManager) MoveByID(ctx context.Context, id string, x, y int) error {
+	if err := m.handleWindowManager.MoveByID(ctx, id, x, y); err != nil {
+		return err
+	}
+	return m.after()
+}
+
+func TestWindowMovePreservesLateAuthorityLossAndBackendError(t *testing.T) {
+	failure := errors.New("synthetic move reply failed")
+	for _, name := range []string{"caller canceled after dispatch", "session closed after dispatch"} {
+		t.Run(name, func(t *testing.T) {
+			manager := &lateWindowMoveManager{handleWindowManager: newHandleWindowManager(window.Info{NativeID: "target", Title: "Editor"})}
+			core := newSessionForTesting(nil, nil, manager, nil, nil)
+			t.Cleanup(func() { _ = core.Close() })
+			handle, err := core.windows.Find(t.Context(), window.Match{TitleExact: "Editor"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			want := error(context.Canceled)
+			manager.after = func() error {
+				cancel()
+				return failure
+			}
+			if name == "session closed after dispatch" {
+				want = ErrSessionClosed
+				manager.after = func() error { return core.Close() }
+			}
+			err = handle.Move(ctx, 10, 20)
+			if !errors.Is(err, want) || (errors.Is(want, context.Canceled) && !errors.Is(err, failure)) {
+				t.Fatalf("move returned %v, want authority error %v and any backend failure", err, want)
+			}
+			if len(manager.actions) != 1 {
+				t.Fatalf("move must dispatch once, got %v", manager.actions)
+			}
+		})
+	}
+}
+
 // Geometry the backends cannot represent must be refused at the facade, before
 // any backend call, so no compositor is asked for a size it will silently
 // truncate.
