@@ -807,7 +807,7 @@ func TestExtCaptureFrameProcessingCancellationCannotPublishSuccess(t *testing.T)
 	backend := &ExtCaptureBackend{session: &wl.Session{Sock: sock, Ctx: ctx, Display: wl.NewDisplay(ctx)}, shm: shm, sessProxy: sess, outputScale: 1}
 	captureCtx, cancel := context.WithCancel(context.Background())
 	processed := false
-	err = backend.grabInternal(captureCtx, func(pixels []byte, w, h, stride int) error { processed = true; cancel(); return nil })
+	err = backend.grabInternal(captureCtx, false, func(pixels []byte, w, h, stride int) error { processed = true; cancel(); return nil })
 	if !processed {
 		t.Fatal("capture never processed a completed frame")
 	}
@@ -1130,45 +1130,58 @@ func TestExtCaptureDoesNotPublishHashWhenSharedMemoryPoolTransportFails(t *testi
 // A synthetic Wayland socket advertises actual session constraints and frame
 // readiness, while the backend performs the real shm/pool/frame wire sequence.
 func TestExtCaptureSyntheticWaylandCaptureLifecycle(t *testing.T) {
+	verifiedRegion := image.Rect(1, 0, 2, 2)
+	grabVerified := func(b *ExtCaptureBackend) (image.Image, uint32, error) {
+		frame, err := b.GrabVerified(t.Context(), verifiedRegion)
+		if err == nil && (frame.DesktopRect != verifiedRegion || frame.PixelScale != 1 || frame.Image.Bounds().Size() != verifiedRegion.Size()) {
+			err = fmt.Errorf("unexpected verified capture: %+v", frame)
+		}
+		return frame.Image, 0, err
+	}
 	for _, tc := range []struct {
-		name            string
-		operation       func(*ExtCaptureBackend) (image.Image, uint32, error)
-		wantImage       bool
-		unsetScale      bool
-		wantEmptyRegion bool
+		name       string
+		operation  func(*ExtCaptureBackend) (image.Image, uint32, error)
+		wantImage  bool
+		unsetScale bool
+		transform  []byte
+		wantErr    error
 	}{
 		{"full image", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			img, err := b.Grab(context.Background(), image.Rectangle{})
 			return img, 0, err
-		}, true, false, false},
+		}, true, false, nil, nil},
 		{"cropped image", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			img, err := b.Grab(context.Background(), image.Rect(1, 1, 2, 2))
 			return img, 0, err
-		}, true, false, false},
+		}, true, false, nil, nil},
 		{"full hash", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			h, err := b.GrabFullHash(context.Background())
 			return nil, h, err
-		}, false, false, false},
+		}, false, false, nil, nil},
 		{"zero region means full hash", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			h, err := b.GrabRegionHash(context.Background(), image.Rectangle{})
 			return nil, h, err
-		}, false, false, false},
+		}, false, false, nil, nil},
 		{"region hash", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			h, err := b.GrabRegionHash(context.Background(), image.Rect(0, 0, 1, 1))
 			return nil, h, err
-		}, false, false, false},
+		}, false, false, nil, nil},
 		{"region entirely outside captured output", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			h, err := b.GrabRegionHash(context.Background(), image.Rect(400, 500, 402, 503))
 			return nil, h, err
-		}, false, false, true},
+		}, false, false, nil, find.ErrEmptyRegion},
 		{"region hash before output scale", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			h, err := b.GrabRegionHash(context.Background(), image.Rect(0, 0, 1, 1))
 			return nil, h, err
-		}, false, true, false},
+		}, false, true, nil, nil},
 		{"cropped image before output scale", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			img, err := b.Grab(context.Background(), image.Rect(1, 1, 2, 2))
 			return img, 0, err
-		}, true, true, false},
+		}, true, true, nil, nil},
+		{"verified identity", grabVerified, true, false, wlUint32Payload(0), nil},
+		{"verified rotated", grabVerified, false, false, wlUint32Payload(1), find.ErrUnverifiedCaptureGeometry},
+		{"verified missing transform", grabVerified, false, false, nil, find.ErrUnverifiedCaptureGeometry},
+		{"verified malformed transform", grabVerified, false, false, []byte{}, find.ErrUnverifiedCaptureGeometry},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sock := testutil.ShortSocketPath(t, "wayland.sock")
@@ -1231,6 +1244,12 @@ func TestExtCaptureSyntheticWaylandCaptureLifecycle(t *testing.T) {
 						frameID = wl.Uint32(body[:4])
 					}
 					if frameID != 0 && sender == frameID && opcode == 3 {
+						if tc.transform != nil {
+							if transformErr := writeExtTestEvent(conn, frameID, 0, tc.transform); transformErr != nil {
+								serverDone <- transformErr
+								return
+							}
+						}
 						lintShadow103 := writeExtTestEvent(conn, frameID, 3, nil)
 						serverDone <- lintShadow103
 						<-releaseServer
@@ -1278,14 +1297,14 @@ func TestExtCaptureSyntheticWaylandCaptureLifecycle(t *testing.T) {
 				t.Fatal("compositor never saw frame capture")
 			}
 			close(releaseServer)
-			if tc.wantEmptyRegion {
-				if !errors.Is(captureErr, find.ErrEmptyRegion) || img != nil || hash != 0 {
-					t.Fatalf("out-of-frame region disclosed screenshot/hash: image=%v hash=%08x err=%v", img, hash, captureErr)
+			if tc.wantErr != nil {
+				if !errors.Is(captureErr, tc.wantErr) || img != nil || hash != 0 {
+					t.Fatalf("failed capture returned image=%v hash=%08x err=%v, want %v", img, hash, captureErr, tc.wantErr)
 				}
 			} else if captureErr != nil {
 				t.Fatalf("screencopy failed: %v", captureErr)
 			}
-			if tc.wantEmptyRegion {
+			if tc.wantErr != nil {
 				// Error responses must still release the compositor's capture resources.
 			} else if tc.wantImage {
 				if img == nil {

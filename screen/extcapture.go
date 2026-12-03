@@ -278,7 +278,7 @@ func NewExtCaptureBackendForSocketContext(cancel context.Context, sock string) (
 // hashes taken from Grab images or other backends.
 func (b *ExtCaptureBackend) GrabFullHash(ctx context.Context) (uint32, error) {
 	var hash uint32
-	if err := b.grabInternal(ctx, func(pixels []byte, w, h, stride int) error {
+	if err := b.grabInternal(ctx, false, func(pixels []byte, w, h, stride int) error {
 		var err error
 		hash, err = find.PixelHashBGRA(pixels, w, h, stride, image.Rectangle{})
 		return err
@@ -318,7 +318,7 @@ func (b *ExtCaptureBackend) GrabRegionHash(ctx context.Context, rect image.Recta
 		return b.GrabFullHash(ctx)
 	}
 	var hash uint32
-	if err := b.grabInternal(ctx, func(pixels []byte, w, h, stride int) error {
+	if err := b.grabInternal(ctx, false, func(pixels []byte, w, h, stride int) error {
 		// Crop rect to the buffer bounds.
 		scale := int(b.outputScale)
 		if scale <= 0 {
@@ -345,7 +345,7 @@ func (b *ExtCaptureBackend) Grab(ctx context.Context, rect image.Rectangle) (ima
 		return nil, fmt.Errorf("screen/ext: invalid empty capture region %v", rect)
 	}
 	var outImg image.Image
-	if err := b.grabInternal(ctx, func(pixels []byte, w, h, stride int) error {
+	if err := b.grabInternal(ctx, false, func(pixels []byte, w, h, stride int) error {
 		// Crop to requested rect. Convert logical rect -> physical using outputScale.
 		if rect.Dx() <= 0 || rect.Dy() <= 0 {
 			outImg = decodeBGRA(pixels, w, h, stride)
@@ -364,15 +364,15 @@ func (b *ExtCaptureBackend) Grab(ctx context.Context, rect image.Rectangle) (ima
 	return requireCapturedImage("extcapture", outImg)
 }
 
-// GrabVerified rejects captures whose output scale is unknown or whose frame
-// does not fully contain the requested physical pixel rectangle.
+// GrabVerified requires a normal frame transform, a known output scale, and
+// full coverage of the requested physical pixel rectangle.
 func (b *ExtCaptureBackend) GrabVerified(ctx context.Context, rect image.Rectangle) (find.VerifiedTemplateCapture, error) {
 	if b == nil || rect.Empty() {
 		return find.VerifiedTemplateCapture{}, fmt.Errorf("%w: invalid ExtCapture backend or empty region", find.ErrUnverifiedCaptureGeometry)
 	}
 	var scale uint32
 	var outImg image.Image
-	if err := b.grabInternal(ctx, func(pixels []byte, width, height, stride int) error {
+	if err := b.grabInternal(ctx, true, func(pixels []byte, width, height, stride int) error {
 		// grabInternal serializes protocol state and dispatches output metadata
 		// before invoking this callback, so scale belongs to this frame.
 		scale = b.outputScale
@@ -398,7 +398,7 @@ func (b *ExtCaptureBackend) GrabVerified(ctx context.Context, rect image.Rectang
 	return find.VerifiedTemplateCapture{Image: img, DesktopRect: rect, PixelScale: int(scale)}, nil
 }
 
-func (b *ExtCaptureBackend) grabInternal(ctx context.Context, fn func(pixels []byte, w, h, stride int) error) error { //nolint:gocyclo
+func (b *ExtCaptureBackend) grabInternal(ctx context.Context, requireNormalTransform bool, fn func(pixels []byte, w, h, stride int) error) error { //nolint:gocyclo
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("screen/ext: capture canceled: %w", err)
@@ -530,9 +530,13 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, fn func(pixels []b
 		}
 
 		// capture — frame opcode 3.
-		var ready, failed bool
-		frameProxy.dispatchFn = func(opcode uint32, _ int, _ []byte) {
+		var ready, failed, normalTransform bool
+		var transformCount int
+		frameProxy.dispatchFn = func(opcode uint32, _ int, data []byte) {
 			switch opcode {
+			case 0: // transform
+				transformCount++
+				normalTransform = len(data) == 4 && wl.Uint32(data) == 0
 			case 3: // ready
 				ready = true
 			case 4: // failed
@@ -560,6 +564,9 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, fn func(pixels []b
 
 		if err := captureCtx.Err(); err != nil {
 			return err
+		}
+		if requireNormalTransform && (transformCount != 1 || !normalTransform) {
+			return fmt.Errorf("%w: ext-image-copy frame did not report exactly one normal transform", find.ErrUnverifiedCaptureGeometry)
 		}
 		processErr := fn(pixels, int(si.width), int(si.height), int(stride))
 		// Frame decoding and hashing can outlive a concurrent cancellation.
