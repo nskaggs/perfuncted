@@ -12,6 +12,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/screen"
 )
 
@@ -73,15 +74,11 @@ type watchPixelPayload struct {
 // The writer bounds accumulated PNG bytes; bytes.Buffer capacity is bounded by its growth policy.
 // PNG's own row workspace is bounded by the axis limit.
 type watchPNGWriter struct {
-	checkCanceled func() error
-	buf           bytes.Buffer
-	limit         int
+	buf   bytes.Buffer
+	limit int
 }
 
 func (w *watchPNGWriter) Write(p []byte) (int, error) {
-	if err := w.checkCanceled(); err != nil {
-		return 0, err
-	}
 	if len(p) > w.limit-w.buf.Len() {
 		return 0, fmt.Errorf("screen watch: pixel frame exceeds size limit")
 	}
@@ -106,8 +103,8 @@ func writeWatchPixelCrops(ctx context.Context, out io.Writer, frame watchChangeF
 			return cancelErr
 		}
 		r := crop.Bounds()
-		w := watchPNGWriter{checkCanceled: ctx.Err, limit: remaining / 4 * 3}
-		if err := encoder.Encode(&w, crop); err != nil {
+		w := watchPNGWriter{limit: remaining / 4 * 3}
+		if err := encoder.Encode(contextutil.Writer(ctx, &w), crop); err != nil {
 			return err
 		}
 		remaining -= base64.StdEncoding.EncodedLen(w.buf.Len())

@@ -343,7 +343,7 @@ func TestOCRRejectsMalformedPackedStorageBeforeRecognition(t *testing.T) {
 	if !errors.Is(err, ErrInvalidFrame) || provider.calls != 0 {
 		t.Fatalf("error=%v recognizer calls=%d", err, provider.calls)
 	}
-	if _, _, _, err := encodeTesseractInput(img); !errors.Is(err, ErrInvalidFrame) {
+	if _, _, _, err := encodeTesseractInput(context.Background(), img); !errors.Is(err, ErrInvalidFrame) {
 		t.Fatalf("PNG encoding error=%v", err)
 	}
 }

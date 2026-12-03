@@ -4,6 +4,7 @@ package contextutil
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 )
 
@@ -44,6 +45,21 @@ func ErrorWithCause(ctx context.Context) error {
 	}
 	return errors.Join(err, cause)
 }
+
+// Writer checks ctx before handing each chunk to dst. A write already in
+// progress remains owned by dst.
+func Writer(ctx context.Context, dst io.Writer) io.Writer {
+	return writerFunc(func(p []byte) (int, error) {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		return dst.Write(p)
+	})
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (write writerFunc) Write(p []byte) (int, error) { return write(p) }
 
 // noninteractiveStartupKey carries only a restriction on implicit backend
 // acquisition. It cannot grant access to a provider or alter operation policy.

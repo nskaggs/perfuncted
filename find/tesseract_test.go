@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,6 +62,38 @@ func TestTesseractProviderRecognizesRenderedLocalText(t *testing.T) {
 }
 
 const validTesseractHeader = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+
+type canceledOCRPixels struct {
+	*image.NRGBA
+	cancel context.CancelFunc
+	reads  int
+}
+
+func (img *canceledOCRPixels) At(x, y int) color.Color {
+	img.reads++
+	if img.reads == 4096 {
+		img.cancel()
+	}
+	return img.NRGBA.At(x, y)
+}
+
+func TestTesseractProviderInterruptsPNGEncoding(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const width, height = 1024, 1024
+	img := &canceledOCRPixels{NRGBA: image.NewNRGBA(image.Rect(0, 0, width, height)), cancel: cancel}
+	random := rand.New(rand.NewPCG(15, 31))
+	for i := range img.Pix {
+		img.Pix[i] = byte(random.Uint32())
+	}
+	provider := &TesseractProvider{executable: filepath.Join(t.TempDir(), "must-not-start"), language: "eng"}
+	if _, err := provider.Recognize(ctx, img); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled PNG returned %v", err)
+	}
+	if img.reads >= width*height/2 {
+		t.Fatalf("PNG read %d pixels after cancellation at 4096 reads", img.reads)
+	}
+}
 
 func TestParseTesseractTSVWordsAndConfidence(t *testing.T) {
 	data := validTesseractHeader +

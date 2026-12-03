@@ -110,7 +110,7 @@ func (p *TesseractProvider) Recognize(ctx context.Context, img image.Image) ([]O
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
-	input, width, height, err := encodeTesseractInput(img)
+	input, width, height, err := encodeTesseractInput(ctx, img)
 	if err != nil {
 		return nil, err
 	}
@@ -219,13 +219,13 @@ func splitTesseractRow(line string) (row [12]string, ok bool) {
 	return row, !strings.ContainsRune(line, '\t')
 }
 
-func encodeTesseractInput(img image.Image) ([]byte, int, int, error) {
+func encodeTesseractInput(ctx context.Context, img image.Image) ([]byte, int, int, error) {
 	if err := validateOCRImage(img); err != nil {
 		return nil, 0, 0, fmt.Errorf("%w: %w", ErrInvalidFrame, err)
 	}
 	width, height := img.Bounds().Dx(), img.Bounds().Dy()
 	input := executil.BoundedBuffer{Limit: maxOCRPNGBytes}
-	if err := png.Encode(&input, img); err != nil {
+	if err := png.Encode(contextutil.Writer(ctx, &input), img); err != nil {
 		if input.Overflowed() {
 			return nil, 0, 0, fmt.Errorf("find: Tesseract input PNG exceeded %d bytes: %w", maxOCRPNGBytes, ErrInvalidFrame)
 		}

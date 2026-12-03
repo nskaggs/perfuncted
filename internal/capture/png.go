@@ -7,6 +7,8 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 )
 
 // WritePNG stages a validated image in the destination directory. An optional
@@ -27,7 +29,7 @@ func WritePNG(ctx context.Context, path string, img image.Image, checkPublish fu
 	if err := ValidateImageLayout(img); err != nil {
 		return errors.Join(err, file.Close())
 	}
-	writeErr := png.Encode(file, img)
+	writeErr := png.Encode(contextutil.Writer(ctx, file), img)
 	if writeErr == nil {
 		writeErr = file.Chmod(0600)
 	}
