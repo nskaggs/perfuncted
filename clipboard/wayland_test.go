@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"github.com/nskaggs/perfuncted/v2/internal/executil"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -218,21 +219,45 @@ func TestWaylandSetAcceptsMatchingSelectionFromLiveOwner(t *testing.T) {
 	}
 }
 
+func TestWaylandOwnerExitInterruptsPendingPaste(t *testing.T) {
+	dir := t.TempDir()
+	owner := filepath.Join(dir, "wl-copy")
+	paste := filepath.Join(dir, "wl-paste")
+	started := filepath.Join(dir, "paste-started")
+	// Hold the owner until the paste probe is running, then exit while that
+	// probe is waiting. The caller deadline only bounds a broken implementation.
+	if err := os.WriteFile(owner, []byte("#!/bin/sh\nwhile [ ! -f \"$PROBE_STARTED\" ]; do sleep 0.01; done\nexit 23\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paste, []byte("#!/bin/sh\n: > \"$PROBE_STARTED\"\nexec sleep 30\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cb := &extCmdClipboard{setCmd: []string{owner}, getCmd: []string{paste}, env: append(os.Environ(), "PROBE_STARTED="+started)}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err := cb.Set(ctx, "new selection")
+	if err == nil || !strings.Contains(err.Error(), "owner exited") || ctx.Err() != nil {
+		t.Fatalf("owner exit during paste: Set=%v, caller=%v", err, ctx.Err())
+	}
+}
+
 func TestWaylandInputPreservesExactBytesAndRewinds(t *testing.T) {
 	text := "first\x00line\nπ\n" + strings.Repeat("x", 128*1024)
-	f, path, err := waylandInput(text)
+	f, err := waylandInput(text)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	defer os.Remove(path)
-	if !strings.HasPrefix(filepath.Base(path), "perfuncted-clipboard-input-") {
-		t.Fatalf("unexpected temporary name: %q", path)
+	if _, err := os.Lstat(f.Name()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("clipboard bytes still reachable by filename: %v", err)
+	}
+	if !strings.HasPrefix(filepath.Base(f.Name()), "perfuncted-clipboard-input-") {
+		t.Fatalf("unexpected temporary name: %q", f.Name())
 	}
 	if pos, err := f.Seek(0, 1); err != nil || pos != 0 {
 		t.Fatalf("input not rewound: offset=%d err=%v", pos, err)
 	}
-	got, err := os.ReadFile(path)
+	got, err := io.ReadAll(f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,9 +270,9 @@ func TestWaylandInputReturnsCreateFailureWithoutFile(t *testing.T) {
 	root := t.TempDir()
 	absent := filepath.Join(root, "no-such-directory")
 	t.Setenv("TMPDIR", absent)
-	f, path, err := waylandInput("secret")
-	if f != nil || path != "" || err == nil || !strings.Contains(err.Error(), "clipboard set: create input:") || !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("create failure = (%v, %q, %v)", f, path, err)
+	f, err := waylandInput("secret")
+	if f != nil || err == nil || !strings.Contains(err.Error(), "clipboard set: create input:") || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("create failure = (%v, %v)", f, err)
 	}
 }
 
@@ -259,27 +284,23 @@ func TestWaylandInputPrivateModeAndIndependentOwnership(t *testing.T) {
 	previous := syscall.Umask(0)
 	defer syscall.Umask(previous)
 
-	first, firstPath, err := waylandInput("first private selection")
+	first, err := waylandInput("first private selection")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer first.Close()
-	defer os.Remove(firstPath)
-	second, secondPath, err := waylandInput("second private selection")
+	second, err := waylandInput("second private selection")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer second.Close()
-	defer os.Remove(secondPath)
 
-	if firstPath == secondPath {
-		t.Fatal("independent owners reused a staging file")
-	}
-	for _, path := range []string{firstPath, secondPath} {
+	for _, file := range []*os.File{first, second} {
+		path := file.Name()
 		if filepath.Dir(path) != root {
 			t.Fatalf("staging path outside controlled directory: %q", path)
 		}
-		info, err := os.Stat(path)
+		info, err := file.Stat()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -287,11 +308,11 @@ func TestWaylandInputPrivateModeAndIndependentOwnership(t *testing.T) {
 			t.Fatalf("staging file %q has mode %04o; want 0600", path, mode)
 		}
 	}
-	firstBytes, err := os.ReadFile(firstPath)
+	firstBytes, err := io.ReadAll(first)
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondBytes, err := os.ReadFile(secondPath)
+	secondBytes, err := io.ReadAll(second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,16 +389,15 @@ func TestWaylandOwnerCleanupReapsSyntheticSelectionOwner(t *testing.T) {
 func TestWaylandClipboardInputIsPrivateAndComplete(t *testing.T) {
 	for _, content := range []string{"", "hello\n\n", "É😀\x00end"} {
 		t.Run(content, func(t *testing.T) {
-			file, path, err := waylandInput(content)
+			file, err := waylandInput(content)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer os.Remove(path)
 			defer file.Close()
-			if info, lintShadow65 := os.Stat(path); lintShadow65 != nil || info.Mode().Perm()&0077 != 0 {
+			if info, lintShadow65 := file.Stat(); lintShadow65 != nil || info.Mode().Perm()&0077 != 0 {
 				t.Fatalf("clipboard input is not private: %v %v", info, lintShadow65)
 			}
-			data, err := os.ReadFile(path)
+			data, err := io.ReadAll(io.NewSectionReader(file, 0, int64(len(content))+1))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -442,13 +462,12 @@ func TestWaylandOwnerStartFailureCleansPrivateStaging(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
 	backend := &extCmdClipboard{setCmd: []string{filepath.Join(dir, "missing-wl-copy")}}
-	input, inputPath, err := waylandInput("private clipboard bytes")
+	input, err := waylandInput("private clipboard bytes")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(inputPath)
 	defer input.Close()
-	owner, done, err := backend.startWaylandOwner(context.Background(), input)
+	owner, done, err := backend.startWaylandOwner(context.Background(), input, func() {})
 	if owner != nil || done != nil || err == nil || !strings.Contains(err.Error(), "clipboard set") {
 		t.Fatalf("missing owner launched: owner=%v done=%v err=%v", owner, done, err)
 	}
@@ -456,22 +475,21 @@ func TestWaylandOwnerStartFailureCleansPrivateStaging(t *testing.T) {
 	if err != nil || len(captures) != 0 {
 		t.Fatalf("failed owner leaked diagnostic files: %v %v", captures, err)
 	}
-	if content, err := os.ReadFile(inputPath); err != nil || string(content) != "private clipboard bytes" {
+	if content, err := io.ReadAll(input); err != nil || string(content) != "private clipboard bytes" {
 		t.Fatalf("staged bytes changed after failed start: %q %v", content, err)
 	}
 }
 
 func TestWaylandOwnerStartsWithoutStderrStaging(t *testing.T) {
 	dir := t.TempDir()
-	input, inputPath, err := waylandInput("private")
+	input, err := waylandInput("private")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(inputPath)
 	defer input.Close()
 	t.Setenv("TMPDIR", filepath.Join(dir, "does-not-exist"))
 	backend := &extCmdClipboard{setCmd: []string{"/bin/true"}}
-	owner, done, err := backend.startWaylandOwner(context.Background(), input)
+	owner, done, err := backend.startWaylandOwner(context.Background(), input, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,14 +502,13 @@ func TestWaylandOwnerStartsWithoutStderrStaging(t *testing.T) {
 func TestWaylandOwnerStartReapsExitedProcessAndDeletesDiagnosticFile(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
-	input, inputPath, err := waylandInput("private")
+	input, err := waylandInput("private")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(inputPath)
 	defer input.Close()
 	backend := &extCmdClipboard{setCmd: []string{"/bin/true"}}
-	owner, done, err := backend.startWaylandOwner(context.Background(), input)
+	owner, done, err := backend.startWaylandOwner(context.Background(), input, func() {})
 	if err != nil || owner == nil || done == nil {
 		t.Fatalf("expected synthetic owner: %v %v %v", owner, done, err)
 	}

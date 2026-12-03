@@ -18,6 +18,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/executil"
 	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
+	"github.com/nskaggs/perfuncted/v2/internal/shmutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	pollpkg "github.com/nskaggs/perfuncted/v2/poll"
 )
@@ -197,11 +198,10 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("clipboard set: %w", err)
 	}
-	input, inputPath, err := waylandInput(text)
+	input, err := waylandInput(text)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(inputPath)
 	// The owner intentionally outlives the setup context. Before detaching
 	// it, recheck cancellation after input staging to avoid spawning an
 	// unauthorized clipboard owner for a request that already ended.
@@ -214,7 +214,11 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 		_ = input.Close()
 		return fmt.Errorf("clipboard set: Wayland readiness command is not configured")
 	}
-	cmd, done, err := c.startWaylandOwner(ctx, input)
+	// A reaped owner cannot establish the selection. Interrupt an in-flight
+	// paste probe immediately, even when the caller has a long deadline.
+	readyCtx, readyCancel := waylandReadinessContext(ctx)
+	defer readyCancel()
+	cmd, done, err := c.startWaylandOwner(ctx, input, readyCancel)
 	_ = input.Close()
 	if err != nil {
 		return err
@@ -226,16 +230,9 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 		}
 	}()
 
-	// Session-bound calls carry their policy deadline. Direct callers without
-	// one retain a finite readiness fallback.
-	readyCtx, readyCancel := waylandReadinessContext(ctx)
 	readyErr := c.waitWaylandContent(readyCtx, text)
-	readyCancel()
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("clipboard set: %w", err)
-	}
-	if readyErr != nil {
-		return fmt.Errorf("clipboard set: owner readiness: %w", readyErr)
 	}
 	// The compositor may already be serving the requested bytes from an old
 	// selection. A matching paste alone must not authorize success when the
@@ -244,6 +241,10 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 	case <-done:
 		return fmt.Errorf("clipboard set: foreground owner exited before selection readiness")
 	default:
+	}
+
+	if readyErr != nil {
+		return fmt.Errorf("clipboard set: owner readiness: %w", readyErr)
 	}
 
 	// The owner must remain alive long enough for readers to consume the
@@ -272,29 +273,30 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 }
 
 func waylandReadinessContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return contextutil.WithTimeoutFallback(ctx, time.Second)
+	ctx = contextutil.Default(ctx)
+	if _, ok := ctx.Deadline(); ok {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, time.Second)
 }
 
-func waylandInput(text string) (*os.File, string, error) {
-	input, err := os.CreateTemp("", "perfuncted-clipboard-input-*")
+func waylandInput(text string) (*os.File, error) {
+	input, err := shmutil.CreateUnlinkedTemp("", "perfuncted-clipboard-input-*")
 	if err != nil {
-		return nil, "", fmt.Errorf("clipboard set: create input: %w", err)
+		return nil, fmt.Errorf("clipboard set: create input: %w", err)
 	}
-	inputPath := input.Name()
 	if _, err := input.WriteString(text); err != nil {
 		_ = input.Close()
-		_ = os.Remove(inputPath)
-		return nil, "", fmt.Errorf("clipboard set: write input: %w", err)
+		return nil, fmt.Errorf("clipboard set: write input: %w", err)
 	}
 	if _, err := input.Seek(0, 0); err != nil {
 		_ = input.Close()
-		_ = os.Remove(inputPath)
-		return nil, "", fmt.Errorf("clipboard set: rewind input: %w", err)
+		return nil, fmt.Errorf("clipboard set: rewind input: %w", err)
 	}
-	return input, inputPath, nil
+	return input, nil
 }
 
-func (c *extCmdClipboard) startWaylandOwner(ctx context.Context, input *os.File) (*exec.Cmd, <-chan struct{}, error) {
+func (c *extCmdClipboard) startWaylandOwner(ctx context.Context, input *os.File, cancelReadiness context.CancelFunc) (*exec.Cmd, <-chan struct{}, error) {
 	cmd := executil.CommandContext(context.WithoutCancel(ctx), c.setCmd[0], c.setCmd[1:]...)
 	cmd.Env = c.env
 	cmd.Stdin = input
@@ -308,6 +310,7 @@ func (c *extCmdClipboard) startWaylandOwner(ctx context.Context, input *os.File)
 	go func() {
 		_ = cmd.Wait()
 		close(done)
+		cancelReadiness()
 	}()
 	return cmd, done, nil
 }

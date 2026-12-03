@@ -31,12 +31,12 @@ func TestWaylandInputWriteFailureRemovesPrivateStaging(t *testing.T) {
 		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limited); err != nil {
 			t.Fatal(err)
 		}
-		file, path, writeErr := waylandInput("private clipboard content")
+		file, writeErr := waylandInput("private clipboard content")
 		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &original); err != nil {
 			t.Fatal(err)
 		}
-		if file != nil || path != "" || !errors.Is(writeErr, syscall.EFBIG) || !strings.Contains(writeErr.Error(), "write input") {
-			t.Fatalf("failed staging returned file=%v path=%q err=%v", file, path, writeErr)
+		if file != nil || !errors.Is(writeErr, syscall.EFBIG) || !strings.Contains(writeErr.Error(), "write input") {
+			t.Fatalf("failed staging returned file=%v err=%v", file, writeErr)
 		}
 		entries, err := os.ReadDir(os.TempDir())
 		if err != nil {

@@ -39,15 +39,27 @@ func createFileWithMemfd(size int64, memfd func() (int, error)) (*os.File, error
 	if dir == "" {
 		return nil, fmt.Errorf("XDG_RUNTIME_DIR not set")
 	}
-	f, err := os.CreateTemp(dir, "perfuncted-shm-*")
+	f, err := CreateUnlinkedTemp(dir, "perfuncted-shm-*")
 	if err != nil {
 		return nil, err
 	}
 	if err := f.Truncate(size); err != nil {
 		_ = f.Close()
-		_ = os.Remove(f.Name())
 		return nil, err
 	}
-	os.Remove(f.Name()) //nolint:errcheck
+	return f, nil
+}
+
+// CreateUnlinkedTemp returns a private, seekable file with no directory
+// entry. Its storage is released when the last open descriptor is closed.
+func CreateUnlinkedTemp(dir, pattern string) (*os.File, error) {
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Remove(f.Name()); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
 	return f, nil
 }
