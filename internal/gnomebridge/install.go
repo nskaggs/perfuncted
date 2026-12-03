@@ -311,25 +311,25 @@ func (i Installer) ensureEnabled(ctx context.Context, rt env.Runtime) error {
 	if err != nil {
 		return fmt.Errorf("gnome bridge: read disabled extensions: %w", err)
 	}
-	disabled := parseEnabledExtensions(string(disabledOut))
-	if filtered, changed := removeString(disabled, extensionUUID); changed {
-		value := "[" + strings.Join(mapStrings(filtered, quoteGVariantString), ", ") + "]"
-		if _, setErr := run(ctx, rt, "set", "org.gnome.shell", "disabled-extensions", value); setErr != nil {
-			return fmt.Errorf("gnome bridge: enable extension by clearing disabled state: %w", setErr)
-		}
-	}
 	out, err := run(ctx, rt, "get", "org.gnome.shell", "enabled-extensions")
 	if err != nil {
 		return fmt.Errorf("gnome bridge: read enabled extensions: %w", err)
 	}
 	current := parseEnabledExtensions(string(out))
-	if slices.Contains(current, extensionUUID) {
-		return nil
+	if !slices.Contains(current, extensionUUID) {
+		current = append(current, extensionUUID)
+		value := "[" + strings.Join(mapStrings(current, quoteGVariantString), ", ") + "]"
+		if _, err := run(ctx, rt, "set", "org.gnome.shell", "enabled-extensions", value); err != nil {
+			return fmt.Errorf("gnome bridge: enable extension for next session: %w", err)
+		}
 	}
-	current = append(current, extensionUUID)
-	value := "[" + strings.Join(mapStrings(current, quoteGVariantString), ", ") + "]"
-	if _, err := run(ctx, rt, "set", "org.gnome.shell", "enabled-extensions", value); err != nil {
-		return fmt.Errorf("gnome bridge: enable extension for next session: %w", err)
+	// Clear the explicit disable only after the enabled list is confirmed.
+	disabled := parseEnabledExtensions(string(disabledOut))
+	if filtered, changed := removeString(disabled, extensionUUID); changed {
+		value := "[" + strings.Join(mapStrings(filtered, quoteGVariantString), ", ") + "]"
+		if _, err := run(ctx, rt, "set", "org.gnome.shell", "disabled-extensions", value); err != nil {
+			return fmt.Errorf("gnome bridge: enable extension by clearing disabled state: %w", err)
+		}
 	}
 	return nil
 }

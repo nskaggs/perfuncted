@@ -425,9 +425,9 @@ func TestGNOMEInstallerSettingsReadAndWriteFailuresPreservePublishedExtension(t 
 		{"read installation policy", 1, "[]", "[]", "read extension-installation policy"},
 		{"read user extension policy", 2, "[]", "[]", "read user-extension policy"},
 		{"read disabled list", 3, "[]", "[]", "read disabled extensions"},
-		{"clear disabled extension", 4, "['" + extensionUUID + "']", "[]", "clearing disabled state"},
 		{"read enabled list", 4, "[]", "[]", "read enabled extensions"},
 		{"write enabled list", 5, "[]", "[]", "enable extension for next session"},
+		{"clear disabled extension", 6, "['" + extensionUUID + "']", "[]", "clearing disabled state"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dataHome := t.TempDir()
@@ -699,8 +699,46 @@ func TestInstallerClearsOnlyOwnDisabledExtension(t *testing.T) {
 	if _, err := installer.Install(context.Background(), env.FromEnviron(nil)); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
-	if len(calls) != 5 || calls[3][0] != "set" || calls[3][3] != "['other@example']" {
+	if len(calls) != 5 || calls[4][0] != "set" || calls[4][3] != "['other@example']" {
 		t.Fatalf("gsettings calls = %v, want only own disabled entry removed", calls)
+	}
+}
+
+func TestInstallerPreservesDisabledExtensionWhenEnabledListFails(t *testing.T) {
+	failure := errors.New("synthetic enabled list failure")
+	for _, failOperation := range []string{"get", "set"} {
+		t.Run(failOperation, func(t *testing.T) {
+			disabled := "['other@example', '" + extensionUUID + "']"
+			runner := func(_ context.Context, _ env.Runtime, args ...string) ([]byte, error) {
+				switch args[2] {
+				case "allow-extension-installation":
+					return []byte("true"), nil
+				case "disable-user-extensions":
+					return []byte("false"), nil
+				case "disabled-extensions":
+					if args[0] == "set" {
+						disabled = args[3]
+					}
+					return []byte(disabled), nil
+				case "enabled-extensions":
+					if args[0] == failOperation {
+						return nil, failure
+					}
+					return []byte("[]"), nil
+				default:
+					t.Fatalf("unexpected settings command %v", args)
+					return nil, nil
+				}
+			}
+			installer := Installer{DataHome: t.TempDir(), Run: runner}
+			_, err := installer.Install(t.Context(), env.FromEnviron(nil))
+			if !errors.Is(err, failure) {
+				t.Fatalf("missing settings error: %v", err)
+			}
+			if want := "['other@example', '" + extensionUUID + "']"; disabled != want {
+				t.Fatalf("cleared disabled state before enabled list succeeded: %s", disabled)
+			}
+		})
 	}
 }
 
