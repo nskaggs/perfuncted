@@ -2,6 +2,7 @@
 package diagnostic
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -33,9 +34,24 @@ func RedactProbeResults(results []probe.Result, environment []string) []probe.Re
 		return nil
 	}
 	redacted := append([]probe.Result(nil), results...)
+	redact := RoutingRedactor(environment)
+	for i := range redacted {
+		redacted[i].Reason = redact(redacted[i].Reason)
+	}
+	return redacted
+}
+
+// RoutingRedactor hides configured socket paths and resolved D-Bus endpoints
+// in human-readable diagnostic text.
+func RoutingRedactor(environment []string) func(string) string {
 	values := EnvironmentMap(environment)
 	address := values["DBUS_SESSION_BUS_ADDRESS"]
 	privateValues := append([]string{address, values["XDG_RUNTIME_DIR"]}, unixBusEndpoints(address)...)
+	for _, key := range []string{"WAYLAND_DISPLAY", "SWAYSOCK"} {
+		if path := values[key]; filepath.IsAbs(path) {
+			privateValues = append(privateValues, path)
+		}
+	}
 	// Match the complete address or endpoint before a shorter runtime path.
 	slices.SortFunc(privateValues, func(a, b string) int { return len(b) - len(a) })
 	var replacements []string
@@ -45,10 +61,7 @@ func RedactProbeResults(results []probe.Result, environment []string) []probe.Re
 		}
 	}
 	replacer := strings.NewReplacer(replacements...)
-	for i := range redacted {
-		redacted[i].Reason = replacer.Replace(redacted[i].Reason)
-	}
-	return redacted
+	return replacer.Replace
 }
 
 // Unix dial errors contain the decoded endpoint without its D-Bus address syntax.
@@ -86,6 +99,9 @@ func Environment(environment []string) map[string]string {
 		if value := all[key]; value != "" {
 			values[key] = value
 		}
+	}
+	if filepath.IsAbs(values["WAYLAND_DISPLAY"]) {
+		values["WAYLAND_DISPLAY"] = "<set>"
 	}
 	for _, key := range []string{"DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"} {
 		if all[key] != "" {

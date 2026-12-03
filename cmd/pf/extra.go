@@ -670,11 +670,12 @@ func buildInfoReport(session *perfuncted.Session) infoReport {
 	kind := compositor.DetectRuntime(runtime)
 	caps := map[string]capabilityEntry{}
 	probes := diagnostic.Probes(runtime)
+	redact := diagnostic.RoutingRedactor(sessionEnv)
 
 	for _, status := range session.Capabilities() {
 		reason := ""
 		if status.Failure != nil {
-			reason = status.Failure.Error()
+			reason = redact(status.Failure.Error())
 		}
 		caps[string(status.Capability)] = capabilityEntry{
 			Requested:  status.Requested,

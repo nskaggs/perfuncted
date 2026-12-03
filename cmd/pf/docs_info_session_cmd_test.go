@@ -159,6 +159,39 @@ func (w *infoFailingWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func TestInfoRedactsRoutingInCapabilityFailuresAndAbsoluteDisplay(t *testing.T) {
+	dir := t.TempDir()
+	bus := filepath.Join(dir, "private bus")
+	display := filepath.Join(dir, "private display")
+	target := perfuncted.EnvironmentTarget([]string{
+		"WAYLAND_DISPLAY=" + display,
+		"XDG_SESSION_TYPE=wayland",
+		"XDG_CURRENT_DESKTOP=KDE",
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + strings.ReplaceAll(bus, " ", "%20"),
+	})
+	for _, mode := range []string{"plain", "json"} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := infoCmd(func(ctx context.Context) (*perfuncted.Session, error) {
+				return perfuncted.Open(perfuncted.WithStartupContext(ctx), perfuncted.WithTarget(target),
+					perfuncted.Optional(perfuncted.CapabilityWindows))
+			})
+			cmd.SetArgs([]string{"--output", mode})
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			if err := cmd.ExecuteContext(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			got := out.String()
+			if strings.Contains(got, bus) || strings.Contains(got, display) {
+				t.Errorf("%s report exposed a private routing path", mode)
+			}
+			if !strings.Contains(got, "KWin scripting unavailable") {
+				t.Errorf("%s report lost the backend failure category", mode)
+			}
+		})
+	}
+}
+
 func TestInfoPlainShowsResolvedBackendAndRedactsUnrelatedEnvironment(t *testing.T) {
 	session := pftest.New(nil, nil, nil, nil)
 	report := infoReport{Target: "synthetic managed session", Compositor: "Wayland", Environment: map[string]string{
