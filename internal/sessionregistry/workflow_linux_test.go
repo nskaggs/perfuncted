@@ -164,6 +164,9 @@ func TestWorkflowControlRejectsMalformedAuthenticatedStatus(t *testing.T) {
 		{ID: id, State: workflow.Running, Accepted: true, LastCompletedStep: -1},
 		{ID: id, State: workflow.Paused, Accepted: true, CurrentStep: 8, LastCompletedStep: 1, CurrentStepPhase: "waiting"},
 		{ID: id, State: workflow.Running, Accepted: true, TerminalError: "operation_failed"},
+		{ID: id, State: workflow.Completed, Accepted: true, TerminalError: "operation_failed"},
+		{ID: id, State: workflow.Completed, Accepted: true, CurrentStep: 1, CurrentStepPhase: "running"},
+		{ID: id, State: workflow.Failed, Accepted: true},
 	} {
 		done := make(chan error, 1)
 		go func() {

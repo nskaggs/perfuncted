@@ -303,7 +303,14 @@ func validateWorkflowStatus(status workflow.Status, terminalOnly bool) error {
 		if terminalOnly || status.TerminalError != "" {
 			return errors.New("workflow status contains inconsistent terminal information")
 		}
-	case workflow.Stopped, workflow.Failed, workflow.Completed:
+	case workflow.Completed:
+		if status.TerminalError != "" || status.CurrentStep != 0 {
+			return errors.New("workflow status reports completion with a failure or unfinished step")
+		}
+	case workflow.Stopped, workflow.Failed:
+		if status.State == workflow.Failed && status.TerminalError == "" {
+			return errors.New("workflow status reports failure without an error category")
+		}
 		switch status.TerminalError {
 		case "", "canceled", "deadline_exceeded", "operation_failed":
 		default:
