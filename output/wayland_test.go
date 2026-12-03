@@ -1993,6 +1993,20 @@ func TestWaylandXDgOutputProvidesFractionalScaleAndLogicalGeometry(t *testing.T)
 	if out.info.Scale != 0 || out.info.ScaleNumerator != 5 || out.info.ScaleDenominator != 4 {
 		t.Fatalf("fractional scale = %d/%d:%d, want 0/5:4", out.info.Scale, out.info.ScaleNumerator, out.info.ScaleDenominator)
 	}
+
+	// A changed mode can invalidate the old ratio before a corresponding
+	// logical size arrives. Exporting the old ratio would misplace points.
+	wl.PutUint32(mode[4:8], 1920)
+	wlProxy.OnEvent(1, 0, mode)
+	if out.info.Scale != 0 || out.info.ScaleNumerator != 0 || out.info.ScaleDenominator != 0 {
+		t.Fatalf("inconsistent mode and logical size still reported a scale: %+v", out.info)
+	}
+	wl.PutUint32(logicalSize[0:4], 1280)
+	wl.PutUint32(logicalSize[4:8], 960)
+	xdgProxy.OnEvent(1, 0, logicalSize)
+	if out.info.Scale != 0 || out.info.ScaleNumerator != 3 || out.info.ScaleDenominator != 2 {
+		t.Fatalf("expected fresh 3:2 scale after logical size updated: %+v", out.info)
+	}
 }
 
 func TestWaylandOutputEventParsingIgnoresMalformedEvents(t *testing.T) {

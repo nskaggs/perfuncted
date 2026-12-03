@@ -31,6 +31,7 @@ type waylandOutput struct {
 	logicalH       int
 	hasLogicalPos  bool
 	hasLogicalSize bool
+	scaleInferred  bool
 	mu             sync.RWMutex
 	info           Info
 }
@@ -198,7 +199,11 @@ func (o *waylandOutput) updateProxy(proxy *wl.RawProxy) { //nolint:gocyclo
 					// Quarter turns (including flipped variants) exchange the mode axes.
 					transform := wl.Uint32(data[next:])
 					if transform <= 7 {
-						o.info.SwapsAxes = transform%2 != 0
+						swapsAxes := transform%2 != 0
+						if o.info.SwapsAxes != swapsAxes {
+							o.invalidateInferredScaleLocked()
+						}
+						o.info.SwapsAxes = swapsAxes
 						o.recomputeGeometryLocked()
 					}
 				}
@@ -208,8 +213,12 @@ func (o *waylandOutput) updateProxy(proxy *wl.RawProxy) { //nolint:gocyclo
 			// Reject bogus zero/negative values before they replace the last
 			// confirmed physical resolution or propagate into capture bounds.
 			if mode, ok := wl.DecodeOutputMode(data); ok && mode.Flags&wl.OutputModeCurrent != 0 && int32(mode.Width) > 0 && int32(mode.Height) > 0 {
-				o.info.ResolutionW = int(mode.Width)
-				o.info.ResolutionH = int(mode.Height)
+				width, height := int(mode.Width), int(mode.Height)
+				if o.info.ResolutionW != width || o.info.ResolutionH != height {
+					o.invalidateInferredScaleLocked()
+				}
+				o.info.ResolutionW = width
+				o.info.ResolutionH = height
 				o.recomputeGeometryLocked()
 			}
 		case 3: // scale
@@ -222,6 +231,7 @@ func (o *waylandOutput) updateProxy(proxy *wl.RawProxy) { //nolint:gocyclo
 				if scale <= 0 {
 					return
 				}
+				o.scaleInferred = false
 				o.info.Scale = scale
 				o.info.ScaleNumerator = scale
 				o.info.ScaleDenominator = 1
@@ -309,6 +319,7 @@ func (o *waylandOutput) updateLogicalScaleLocked() {
 	if uint64(physicalW)*uint64(o.logicalH) != uint64(physicalH)*uint64(o.logicalW) {
 		return
 	}
+	o.scaleInferred = true
 	if physicalW%o.logicalW != 0 || physicalH%o.logicalH != 0 {
 		numerator, denominator := reducedRatio(physicalW, o.logicalW)
 		o.info.Scale = 0
@@ -320,6 +331,15 @@ func (o *waylandOutput) updateLogicalScaleLocked() {
 	o.info.Scale = scale
 	o.info.ScaleNumerator = scale
 	o.info.ScaleDenominator = 1
+}
+
+func (o *waylandOutput) invalidateInferredScaleLocked() {
+	if o.scaleInferred {
+		o.scaleInferred = false
+		o.info.Scale = 0
+		o.info.ScaleNumerator = 0
+		o.info.ScaleDenominator = 0
+	}
 }
 
 func ceilDiv(value, divisor int) int {

@@ -42,7 +42,8 @@ type Info struct {
 	SwapsAxes bool `json:"swaps_axes,omitempty"`
 	// Scale is the compositor scale factor.
 	// For fractional scales, Scale is zero and ScaleNumerator/ScaleDenominator
-	// carry the exact ratio when the backend can determine it.
+	// carry the exact ratio when the backend can determine it. All three
+	// fields are zero when the scale is unknown.
 	Scale int `json:"scale,omitempty"`
 	// ScaleNumerator and ScaleDenominator represent the logical-to-physical
 	// scale as a reduced positive rational number when available.
