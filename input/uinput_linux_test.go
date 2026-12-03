@@ -979,6 +979,18 @@ func TestUinputLogicalBoundsIgnoreUnavailableOutputsAndRejectOverflow(t *testing
 	if err == nil || !strings.Contains(err.Error(), "exceeds input device range") {
 		t.Fatalf("overflowing output geometry accepted: %v", err)
 	}
+	for _, geometry := range []output.Geometry{
+		{X: math.MaxInt, W: 2, H: 480},
+		{Y: math.MaxInt, W: 640, H: 2},
+	} {
+		width, height, err = uinputBoundsFromOutputs([]output.Info{
+			{Available: true, Geometry: output.Geometry{W: 1920, H: 1080}},
+			{Available: true, Geometry: geometry},
+		})
+		if err == nil || width != 0 || height != 0 {
+			t.Fatalf("bounds ignored an overflowing active output %+v and returned %dx%d, %v", geometry, width, height, err)
+		}
+	}
 }
 
 func TestUinputLogicalBoundsDiscoveryPreservesCancellationAndOpenFailure(t *testing.T) {

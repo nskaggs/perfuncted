@@ -26,7 +26,7 @@ func validateUinputDimensions(width, height int32) error {
 // layouts that need a negative origin: the virtual touchpad currently advertises
 // [0,max] axes, and silently clipping negative coordinates would misclick.
 func uinputBoundsFromOutputs(outputs []output.Info) (int32, int32, error) {
-	var maxX, maxY int64
+	var maxX, maxY int
 	found := false
 	for _, o := range outputs {
 		if !o.Available {
@@ -36,10 +36,10 @@ func uinputBoundsFromOutputs(outputs []output.Info) (int32, int32, error) {
 		if g.X < 0 || g.Y < 0 || g.W <= 0 || g.H <= 0 {
 			return 0, 0, fmt.Errorf("input/uinput: unsupported logical output geometry (%d,%d %dx%d)", g.X, g.Y, g.W, g.H)
 		}
-		x, y := int64(g.X)+int64(g.W), int64(g.Y)+int64(g.H)
-		if x > math.MaxInt32 || y > math.MaxInt32 {
+		if g.X > math.MaxInt32-g.W || g.Y > math.MaxInt32-g.H {
 			return 0, 0, fmt.Errorf("input/uinput: output geometry exceeds input device range")
 		}
+		x, y := g.X+g.W, g.Y+g.H
 		if x > maxX {
 			maxX = x
 		}
