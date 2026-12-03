@@ -1130,7 +1130,7 @@ func TestExtCaptureDoesNotPublishHashWhenSharedMemoryPoolTransportFails(t *testi
 // A synthetic Wayland socket advertises actual session constraints and frame
 // readiness, while the backend performs the real shm/pool/frame wire sequence.
 func TestExtCaptureSyntheticWaylandCaptureLifecycle(t *testing.T) {
-	verifiedRegion := image.Rect(1, 0, 2, 2)
+	verifiedRegion := image.Rect(0, 0, 1, 1)
 	grabVerified := func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 		frame, err := b.GrabVerified(t.Context(), verifiedRegion)
 		if err == nil && (frame.DesktopRect != verifiedRegion || frame.PixelScale != 1 || frame.Image.Bounds().Size() != verifiedRegion.Size()) {
@@ -1144,44 +1144,48 @@ func TestExtCaptureSyntheticWaylandCaptureLifecycle(t *testing.T) {
 		wantImage  bool
 		unsetScale bool
 		transform  []byte
+		scales     []uint32
 		wantErr    error
 	}{
 		{"full image", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			img, err := b.Grab(context.Background(), image.Rectangle{})
 			return img, 0, err
-		}, true, false, nil, nil},
+		}, true, false, nil, nil, nil},
 		{"cropped image", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			img, err := b.Grab(context.Background(), image.Rect(1, 1, 2, 2))
 			return img, 0, err
-		}, true, false, nil, nil},
+		}, true, false, nil, nil, nil},
 		{"full hash", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			h, err := b.GrabFullHash(context.Background())
 			return nil, h, err
-		}, false, false, nil, nil},
+		}, false, false, nil, nil, nil},
 		{"zero region means full hash", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			h, err := b.GrabRegionHash(context.Background(), image.Rectangle{})
 			return nil, h, err
-		}, false, false, nil, nil},
+		}, false, false, nil, nil, nil},
 		{"region hash", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			h, err := b.GrabRegionHash(context.Background(), image.Rect(0, 0, 1, 1))
 			return nil, h, err
-		}, false, false, nil, nil},
+		}, false, false, nil, nil, nil},
 		{"region entirely outside captured output", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			h, err := b.GrabRegionHash(context.Background(), image.Rect(400, 500, 402, 503))
 			return nil, h, err
-		}, false, false, nil, find.ErrEmptyRegion},
+		}, false, false, nil, nil, find.ErrEmptyRegion},
 		{"region hash before output scale", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			h, err := b.GrabRegionHash(context.Background(), image.Rect(0, 0, 1, 1))
 			return nil, h, err
-		}, false, true, nil, nil},
+		}, false, true, nil, nil, nil},
 		{"cropped image before output scale", func(b *ExtCaptureBackend) (image.Image, uint32, error) {
 			img, err := b.Grab(context.Background(), image.Rect(1, 1, 2, 2))
 			return img, 0, err
-		}, true, true, nil, nil},
-		{"verified identity", grabVerified, true, false, wlUint32Payload(0), nil},
-		{"verified rotated", grabVerified, false, false, wlUint32Payload(1), find.ErrUnverifiedCaptureGeometry},
-		{"verified missing transform", grabVerified, false, false, nil, find.ErrUnverifiedCaptureGeometry},
-		{"verified malformed transform", grabVerified, false, false, []byte{}, find.ErrUnverifiedCaptureGeometry},
+		}, true, true, nil, nil, nil},
+		{"verified identity", grabVerified, true, false, wlUint32Payload(0), nil, nil},
+		{"verified rotated", grabVerified, false, false, wlUint32Payload(1), nil, find.ErrUnverifiedCaptureGeometry},
+		{"verified missing transform", grabVerified, false, false, nil, nil, find.ErrUnverifiedCaptureGeometry},
+		{"verified malformed transform", grabVerified, false, false, []byte{}, nil, find.ErrUnverifiedCaptureGeometry},
+		{"verified unchanged scale", grabVerified, true, false, wlUint32Payload(0), []uint32{1}, nil},
+		{"verified scale changed and restored", grabVerified, false, false, wlUint32Payload(0), []uint32{2, 1}, find.ErrUnverifiedCaptureGeometry},
+		{"verified invalid initial scale", grabVerified, false, true, wlUint32Payload(0), []uint32{0}, find.ErrUnverifiedCaptureGeometry},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sock := testutil.ShortSocketPath(t, "wayland.sock")
@@ -1244,6 +1248,12 @@ func TestExtCaptureSyntheticWaylandCaptureLifecycle(t *testing.T) {
 						frameID = wl.Uint32(body[:4])
 					}
 					if frameID != 0 && sender == frameID && opcode == 3 {
+						for _, scale := range tc.scales {
+							if scaleErr := writeExtTestEvent(conn, 4, wlOutputScaleOpcode, wlUint32Payload(scale)); scaleErr != nil {
+								serverDone <- scaleErr
+								return
+							}
+						}
 						if tc.transform != nil {
 							if transformErr := writeExtTestEvent(conn, frameID, 0, tc.transform); transformErr != nil {
 								serverDone <- transformErr
@@ -1264,13 +1274,16 @@ func TestExtCaptureSyntheticWaylandCaptureLifecycle(t *testing.T) {
 			}
 			shm := &wl.Shm{}
 			sess := &wlRawProxy{}
+			output := &wlRawProxy{}
 			ctx.Register(shm)
 			ctx.Register(sess)
-			if shm.ID() != 2 || sess.ID() != 3 {
+			ctx.Register(output)
+			if shm.ID() != 2 || sess.ID() != 3 || output.ID() != 4 {
 				close(releaseServer)
-				t.Fatalf("unexpected fixture objects: shm=%d sess=%d", shm.ID(), sess.ID())
+				t.Fatalf("unexpected fixture objects: shm=%d sess=%d output=%d", shm.ID(), sess.ID(), output.ID())
 			}
 			backend := &ExtCaptureBackend{session: &wl.Session{Sock: sock, Ctx: ctx, Display: wl.NewDisplay(ctx)}, shm: shm, sessProxy: sess, outputScale: 1}
+			output.dispatchFn = func(opcode uint32, _ int, data []byte) { backend.applyOutputEvent(opcode, data) }
 			if tc.unsetScale {
 				backend.outputScale = 0 // compositor has not yet announced a scale
 			}
@@ -1672,8 +1685,7 @@ func TestWlOutputBindVersionRequestsTheScaleEvent(t *testing.T) {
 	}
 }
 
-// The scale event is what turns a logical region into the output's pixel scale,
-// so it has to be recorded, and a zero scale normalized to one.
+// Only a positive scale event establishes the output's pixel scale.
 func TestApplyOutputEventRecordsScale(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -1685,7 +1697,7 @@ func TestApplyOutputEventRecordsScale(t *testing.T) {
 		{name: "scale 2", opcode: wlOutputScaleOpcode, data: []byte{2, 0, 0, 0}, want: 2},
 		{name: "scale 3", opcode: wlOutputScaleOpcode, data: []byte{3, 0, 0, 0}, want: 3},
 		{name: "little endian", opcode: wlOutputScaleOpcode, data: []byte{0x02, 0x01, 0, 0}, want: 258},
-		{name: "zero normalized to one", opcode: wlOutputScaleOpcode, data: []byte{0, 0, 0, 0}, want: 1},
+		{name: "zero leaves scale unknown", opcode: wlOutputScaleOpcode, data: []byte{0, 0, 0, 0}, want: 0},
 		{name: "geometry ignored", opcode: 0, data: []byte{9, 0, 0, 0}, want: 0},
 		{name: "mode ignored", opcode: 1, data: []byte{2, 0, 0, 0}, want: 0},
 		{name: "done ignored", opcode: 2, data: nil, want: 0},

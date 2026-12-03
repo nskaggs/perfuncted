@@ -49,13 +49,11 @@ func (b *ExtCaptureBackend) applyOutputEvent(opcode uint32, data []byte) {
 		return
 	}
 	scale := int32(wl.Uint32(data[0:4]))
-	if scale <= 0 {
-		if b.outputScale == 0 {
-			b.outputScale = 1
-		}
+	if scale <= 0 || uint32(scale) == b.outputScale {
 		return
 	}
 	b.outputScale = uint32(scale)
+	b.scaleVersion++
 }
 
 // ExtCaptureBackend captures screen regions through an external capture process
@@ -74,6 +72,7 @@ type ExtCaptureBackend struct {
 	sourceMgrVer uint32
 	outputProxy  *wlRawProxy
 	outputScale  uint32
+	scaleVersion uint64
 
 	// cached proxies
 	mgrProxy       *wlRawProxy
@@ -364,7 +363,7 @@ func (b *ExtCaptureBackend) Grab(ctx context.Context, rect image.Rectangle) (ima
 	return requireCapturedImage("extcapture", outImg)
 }
 
-// GrabVerified requires a normal frame transform, a known output scale, and
+// GrabVerified requires a normal frame transform, a stable output scale, and
 // full coverage of the requested physical pixel rectangle.
 func (b *ExtCaptureBackend) GrabVerified(ctx context.Context, rect image.Rectangle) (find.VerifiedTemplateCapture, error) {
 	if b == nil || rect.Empty() {
@@ -398,7 +397,7 @@ func (b *ExtCaptureBackend) GrabVerified(ctx context.Context, rect image.Rectang
 	return find.VerifiedTemplateCapture{Image: img, DesktopRect: rect, PixelScale: int(scale)}, nil
 }
 
-func (b *ExtCaptureBackend) grabInternal(ctx context.Context, requireNormalTransform bool, fn func(pixels []byte, w, h, stride int) error) error { //nolint:gocyclo
+func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry bool, fn func(pixels []byte, w, h, stride int) error) error { //nolint:gocyclo
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("screen/ext: capture canceled: %w", err)
@@ -451,6 +450,7 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, requireNormalTrans
 		if constraintErr != nil {
 			return constraintErr
 		}
+		scaleVersion := b.scaleVersion
 
 		stride64 := uint64(si.width) * 4
 		if stride64 > uint64(^uint32(0)) {
@@ -565,8 +565,13 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, requireNormalTrans
 		if err := captureCtx.Err(); err != nil {
 			return err
 		}
-		if requireNormalTransform && (transformCount != 1 || !normalTransform) {
-			return fmt.Errorf("%w: ext-image-copy frame did not report exactly one normal transform", find.ErrUnverifiedCaptureGeometry)
+		if verifyGeometry {
+			if transformCount != 1 || !normalTransform {
+				return fmt.Errorf("%w: ext-image-copy frame did not report exactly one normal transform", find.ErrUnverifiedCaptureGeometry)
+			}
+			if b.scaleVersion != scaleVersion {
+				return fmt.Errorf("%w: ext-image-copy output scale changed during capture", find.ErrUnverifiedCaptureGeometry)
+			}
 		}
 		processErr := fn(pixels, int(si.width), int(si.height), int(stride))
 		// Frame decoding and hashing can outlive a concurrent cancellation.
