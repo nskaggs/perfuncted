@@ -62,7 +62,7 @@ func benchmarkX11InfoByID(b *testing.B, count int) {
 				case backend.atomNetClientList:
 					listRequests++
 					start, end := int(offset)*4, min(len(ids), int(offset+limit)*4)
-					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: ids[start:end], BytesAfter: uint32(len(ids) - end)})
+					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: ids[start:end], BytesAfter: uint32(len(ids) - end)})
 				case backend.atomNetActiveWindow:
 					activeRequests++
 					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: active})

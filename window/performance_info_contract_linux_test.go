@@ -40,7 +40,7 @@ func TestPerformanceX11InfoByIDReadsOnlyTargetMetadata(t *testing.T) {
 			conn.GetPropertyFunc = func(del bool, win xproto.Window, prop, typ xproto.Atom, offset, count uint32) x11.GetPropertyCookie {
 				if prop == b.atomNetClientList {
 					listCalls++
-					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: ids})
+					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: ids})
 				}
 				if win != b.root {
 					reads[win]++
@@ -92,7 +92,7 @@ func TestPerformanceX11InfoByIDValidatesLaterPagesBeforeMetadata(t *testing.T) {
 		{name: "transport", err: transportErr},
 		{name: "nil reply", message: "nil _NET_CLIENT_LIST"},
 		{name: "wrong format", reply: &xproto.GetPropertyReply{Format: 8, Value: []byte{51, 0, 0, 0}}, message: "unexpected _NET_CLIENT_LIST format"},
-		{name: "changed remainder", reply: &xproto.GetPropertyReply{Format: 32, Value: []byte{51, 0, 0, 0}, BytesAfter: 4}, message: "inconsistent _NET_CLIENT_LIST remaining"},
+		{name: "changed remainder", reply: &xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: []byte{51, 0, 0, 0}, BytesAfter: 4}, message: "inconsistent _NET_CLIENT_LIST remaining"},
 		{name: "canceled failure", err: transportErr, cancel: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -103,11 +103,11 @@ func TestPerformanceX11InfoByIDValidatesLaterPagesBeforeMetadata(t *testing.T) {
 			conn.GetPropertyFunc = func(_ bool, _ xproto.Window, prop, _ xproto.Atom, offset, _ uint32) x11.GetPropertyCookie {
 				if prop != b.atomNetClientList {
 					metadata++
-					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32})
+					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32})
 				}
 				pages++
 				if offset == 0 {
-					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: []byte{50, 0, 0, 0}, BytesAfter: 4})
+					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: []byte{50, 0, 0, 0}, BytesAfter: 4})
 				}
 				if tc.cancel {
 					cancel()

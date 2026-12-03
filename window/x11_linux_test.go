@@ -226,7 +226,7 @@ func TestX11ClientListRejectsInconsistentRemainder(t *testing.T) {
 				if calls > 1 {
 					t.Fatal("read another chunk despite invalid prior reply")
 				}
-				return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: tc.format, Value: tc.payload, BytesAfter: tc.bytesAfter})
+				return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: tc.format, Value: tc.payload, BytesAfter: tc.bytesAfter})
 			}
 			result, err := b.List(context.Background())
 			if err == nil || len(result) != 0 || !strings.Contains(err.Error(), "_NET_CLIENT_LIST") {
@@ -239,6 +239,25 @@ func TestX11ClientListRejectsInconsistentRemainder(t *testing.T) {
 // An X server is permitted to close or malfunction while the client list is
 // read. Neither a nil reply nor canceled pagination can publish an incomplete
 // window list as if it were authoritative.
+func TestX11ClientListRejectsWrongTypeEvenWhenPropertyIsEmpty(t *testing.T) {
+	b, conn := newStubX11Backend(t, false, "")
+	conn.GetPropertyFunc = func(_ bool, _ xproto.Window, p, typ xproto.Atom, _, _ uint32) x11.GetPropertyCookie {
+		if p != b.atomNetClientList {
+			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{})
+		}
+		if typ != xproto.AtomWindow {
+			t.Fatalf("unexpected property query: atom=%d type=%d", p, typ)
+		}
+		// A type-mismatched GetProperty reply carries the real type and
+		// format, but no value. An empty CARDINAL list is not a WINDOW list.
+		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomCardinal, Format: 32})
+	}
+	windows, err := b.List(t.Context())
+	if len(windows) != 0 || err == nil || !strings.Contains(err.Error(), "_NET_CLIENT_LIST type") {
+		t.Fatalf("wrong property type reported windows=%v err=%v", windows, err)
+	}
+}
+
 func TestX11ClientListNilPropertyReplyNeverPublishesWindows(t *testing.T) {
 	b, conn := newStubX11Backend(t, false, "")
 	calls := 0
@@ -277,7 +296,7 @@ func TestX11ClientListCanceledDuringSecondPageDiscardsFirstPage(t *testing.T) {
 			}
 			data := make([]byte, 4)
 			binary.LittleEndian.PutUint32(data, 50)
-			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: data, BytesAfter: 4})
+			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: data, BytesAfter: 4})
 		}
 		if offset != 1 {
 			t.Fatalf("second page offset %d", offset)
@@ -285,7 +304,7 @@ func TestX11ClientListCanceledDuringSecondPageDiscardsFirstPage(t *testing.T) {
 		cancel() // transport finishes but authorization expired before accepting the reply
 		data := make([]byte, 4)
 		binary.LittleEndian.PutUint32(data, 51)
-		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: data})
+		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: data})
 	}
 	windows, err := b.List(ctx)
 	if len(windows) != 0 || !errors.Is(err, context.Canceled) {
@@ -311,12 +330,12 @@ func TestX11ClientListReadsEveryPropertyChunk(t *testing.T) {
 		if offset == 0 {
 			data := make([]byte, 4)
 			binary.LittleEndian.PutUint32(data, 50)
-			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: data, BytesAfter: 4})
+			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: data, BytesAfter: 4})
 		}
 		if offset == 1 {
 			data := make([]byte, 4)
 			binary.LittleEndian.PutUint32(data, 51)
-			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: data})
+			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: data})
 		}
 		t.Fatalf("unexpected property offset %d", offset)
 		return nil
@@ -340,7 +359,7 @@ func TestX11ClientListRejectsNonProgressingPropertyChunks(t *testing.T) {
 		if calls > 2 {
 			t.Fatal("pagination looped without progress")
 		}
-		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, BytesAfter: 4})
+		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, BytesAfter: 4})
 	}
 	infos, err := b.List(context.Background())
 	if err == nil || len(infos) != 0 {
@@ -367,7 +386,7 @@ func TestX11ClientListRejectsOversizedRawPropertyBeforePagination(t *testing.T) 
 		}
 		v := make([]byte, 4)
 		binary.LittleEndian.PutUint32(v, 50)
-		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: v, BytesAfter: 4 * (1 << 20)})
+		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: v, BytesAfter: 4 * (1 << 20)})
 	}
 	infos, err := b.List(context.Background())
 	if err == nil || len(infos) != 0 || !strings.Contains(err.Error(), "exceeds supported size") {
@@ -397,7 +416,7 @@ func TestX11ClientListRejectsStalledRemainingBytes(t *testing.T) {
 		}
 		data := make([]byte, 4)
 		binary.LittleEndian.PutUint32(data, uint32(49+calls))
-		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: data, BytesAfter: 4})
+		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: data, BytesAfter: 4})
 	}
 	infos, err := b.List(context.Background())
 	if err == nil || len(infos) != 0 || !strings.Contains(err.Error(), "_NET_CLIENT_LIST") {
@@ -455,7 +474,7 @@ func TestX11IterateWindowsDeduplicatesRepeatedClientIDs(t *testing.T) {
 			for i, id := range []uint32{50, 51, 50} {
 				binary.LittleEndian.PutUint32(data[i*4:], id)
 			}
-			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: data})
+			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: data})
 		}
 		return old(del, w, p, kind, offset, length)
 	}
@@ -659,7 +678,7 @@ func TestX11IterateWindowsSkipsInvalidZeroClientID(t *testing.T) {
 		if p == b.atomNetClientList {
 			v := make([]byte, 8)
 			binary.LittleEndian.PutUint32(v[4:], 50)
-			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: v})
+			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: v})
 		}
 		return prev(del, w, p, typ, offset, length)
 	}
@@ -742,7 +761,7 @@ func TestX11IteratorConsumerStopDoesNotReadFollowingWindow(t *testing.T) {
 			data := make([]byte, 8)
 			binary.LittleEndian.PutUint32(data[:4], uint32(first))
 			binary.LittleEndian.PutUint32(data[4:], uint32(second))
-			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: data})
+			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: data})
 		}
 		if w == second {
 			secondReads++
@@ -774,7 +793,7 @@ func TestX11IteratorCancellationAfterFirstYieldStopsMetadata(t *testing.T) {
 			data := make([]byte, 8)
 			binary.LittleEndian.PutUint32(data[:4], 50)
 			binary.LittleEndian.PutUint32(data[4:], uint32(second))
-			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: data})
+			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: data})
 		}
 		if w == second {
 			secondReads++
@@ -1255,7 +1274,7 @@ func newStubX11Backend(t *testing.T, withWindow bool, title string) (*X11Backend
 	// Default: return an empty client list (Format 32, zero bytes) so that
 	// IterateWindows/findByTitle return "not found" rather than a format error.
 	conn.GetPropertyFunc = func(d bool, w xproto.Window, p, tp xproto.Atom, lo, ll uint32) x11.GetPropertyCookie {
-		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: []byte{}})
+		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: []byte{}})
 	}
 	if withWindow {
 		wid := xproto.Window(50)
@@ -1263,7 +1282,7 @@ func newStubX11Backend(t *testing.T, withWindow bool, title string) (*X11Backend
 		conn.GetPropertyFunc = func(d bool, w xproto.Window, p, tp xproto.Atom, lo, ll uint32) x11.GetPropertyCookie {
 			switch p {
 			case b.atomNetClientList:
-				return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: []byte{byte(wid), byte(wid >> 8), byte(wid >> 16), byte(wid >> 24)}})
+				return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: []byte{byte(wid), byte(wid >> 8), byte(wid >> 16), byte(wid >> 24)}})
 			case b.atomNetWMName:
 				return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 8, Value: titleBytes})
 			case b.atomNetWMPID:
@@ -1342,7 +1361,7 @@ func TestX11Backend_List_UnexpectedFormat(t *testing.T) {
 func TestX11Backend_List_MalformedPayloadLength(t *testing.T) {
 	b, conn := newStubX11Backend(t, false, "")
 	conn.GetPropertyFunc = func(d bool, w xproto.Window, p, tp xproto.Atom, lo, ll uint32) x11.GetPropertyCookie {
-		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: []byte{1, 2, 3}})
+		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: []byte{1, 2, 3}})
 	}
 	_, err := b.List(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "malformed _NET_CLIENT_LIST payload length") {

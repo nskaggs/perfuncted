@@ -431,6 +431,9 @@ func (b *X11Backend) visitClientList(ctx context.Context, visit func([]byte)) (b
 		if rep.Format != 32 {
 			return false, fmt.Errorf("window/x11: unexpected _NET_CLIENT_LIST format %d", rep.Format)
 		}
+		if rep.Type != xproto.AtomWindow {
+			return false, fmt.Errorf("window/x11: unexpected _NET_CLIENT_LIST type %d", rep.Type)
+		}
 		if len(rep.Value)%4 != 0 {
 			return false, fmt.Errorf("window/x11: malformed _NET_CLIENT_LIST payload length %d", len(rep.Value))
 		}
