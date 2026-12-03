@@ -91,6 +91,41 @@ func TestGnomeCaptureRejectsNonzeroEmptyRegions(t *testing.T) {
 	}
 }
 
+func TestGnomeCaptureRejectsOversizedRegionsBeforeDBus(t *testing.T) {
+	native, nativeProvider := newPrivateGnomeNativeCapture(t)
+	nativeProvider.mu.Lock()
+	nativeProvider.reject = true
+	nativeBefore := len(nativeProvider.captures)
+	nativeProvider.mu.Unlock()
+	shell, shellProvider := newSyntheticGnomeScreenshotBackend(t)
+	shellProvider.mu.Lock()
+	shellProvider.deny = true
+	shellBefore := len(shellProvider.observed)
+	shellProvider.mu.Unlock()
+
+	for _, backend := range []Screenshotter{native, shell} {
+		for _, rect := range []image.Rectangle{
+			image.Rect(0, 0, maxCaptureAxis+1, 1),
+			image.Rect(0, 0, 8193, 8192),
+		} {
+			img, err := backend.Grab(t.Context(), rect)
+			if img != nil || err == nil || !strings.Contains(err.Error(), "exceeds screenshot limits") {
+				t.Errorf("%T oversized capture %v returned image=%t err=%v", backend, rect, img != nil, err)
+			}
+		}
+	}
+
+	nativeProvider.mu.Lock()
+	nativeAfter := len(nativeProvider.captures)
+	nativeProvider.mu.Unlock()
+	shellProvider.mu.Lock()
+	shellAfter := len(shellProvider.observed)
+	shellProvider.mu.Unlock()
+	if nativeAfter != nativeBefore || shellAfter != shellBefore {
+		t.Fatalf("oversized captures reached D-Bus: native=%d shell=%d", nativeAfter-nativeBefore, shellAfter-shellBefore)
+	}
+}
+
 // The hash and resolution adapters must never convert a failed GNOME capture
 // into apparently valid black pixels, a zero checksum, or screen dimensions.
 func TestGnomeShellHashAndResolutionPropagateRevokedAuthorization(t *testing.T) {

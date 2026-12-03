@@ -121,6 +121,9 @@ func validateGnomeCaptureRect(rect image.Rectangle) error {
 	if width > 1<<31-1 || height > 1<<31-1 {
 		return fmt.Errorf("screen/gnome: capture size %dx%d exceeds int32 range", width, height)
 	}
+	if !validCaptureDimensions(width, height) {
+		return fmt.Errorf("screen/gnome: capture size %dx%d exceeds screenshot limits", width, height)
+	}
 	return nil
 }
 
