@@ -364,18 +364,18 @@ type clipboardContentMatcher struct {
 }
 
 func (m *clipboardContentMatcher) Write(p []byte) (int, error) {
-	if !m.mismatch {
-		for _, b := range p {
-			if m.offset >= len(m.want) || m.want[m.offset] != b {
-				m.mismatch = true
-				if m.onMismatch != nil {
-					m.onMismatch()
-				}
-				break
-			}
-			m.offset++
-		}
+	if m.mismatch {
+		return len(p), nil
 	}
+	remaining := m.want[m.offset:]
+	if len(p) > len(remaining) || string(p) != remaining[:len(p)] {
+		m.mismatch = true
+		if m.onMismatch != nil {
+			m.onMismatch()
+		}
+		return len(p), nil
+	}
+	m.offset += len(p)
 	return len(p), nil
 }
 

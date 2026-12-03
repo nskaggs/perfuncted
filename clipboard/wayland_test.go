@@ -663,6 +663,26 @@ func TestWaylandReadinessStreamingComparisonBoundsUnrelatedSelections(t *testing
 	}
 }
 
+func BenchmarkWaylandClipboardReadinessComparison(b *testing.B) {
+	const chunkSize = 32 << 10
+	selection := strings.Repeat("selection-bytes\n", 1<<16)
+	data := bytes.Repeat([]byte("selection-bytes\n"), 1<<16)
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	for b.Loop() {
+		matcher := clipboardContentMatcher{want: selection}
+		for start := 0; start < len(data); start += chunkSize {
+			end := min(start+chunkSize, len(data))
+			if _, err := matcher.Write(data[start:end]); err != nil {
+				b.Fatal(err)
+			}
+		}
+		if !matcher.matches() {
+			b.Fatal("complete clipboard selection did not match")
+		}
+	}
+}
+
 func TestWaylandReadinessRetriesAfterStreamingWrongSelection(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "first probe")
 	backend := &extCmdClipboard{getCmd: []string{"/bin/sh", "-c", `
