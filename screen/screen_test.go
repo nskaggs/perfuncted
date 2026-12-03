@@ -12,6 +12,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
+	"github.com/nskaggs/perfuncted/v2/internal/probe"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"github.com/nskaggs/perfuncted/v2/internal/x11test"
@@ -137,6 +138,58 @@ func TestSyntheticScreenProbeDbusFailureBoundaries(t *testing.T) {
 	}
 	if r := checkGnomeShellScreenshot(unavailable, compositor.GNOME); r.Available || r.Reason == "" {
 		t.Fatalf("unavailable GNOME %+v", r)
+	}
+}
+
+func TestScreenDBusProbesReleaseSilentPrivatePeers(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		probe func(env.Runtime) probe.Result
+	}{
+		{"portal", checkPortalDbus},
+		{"kwin", func(rt env.Runtime) probe.Result { return checkKWinShot(rt, compositor.KDE) }},
+		{"gnome", func(rt env.Runtime) probe.Result { return checkGnomeShellScreenshot(rt, compositor.GNOME) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := testutil.ShortSocketPath(t, "silent-bus")
+			listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			if err := listener.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan probe.Result, 1)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				result <- tc.probe(env.FromEnviron([]string{"DBUS_SESSION_BUS_ADDRESS=unix:path=" + path}))
+			}()
+			peer, err := listener.AcceptUnix()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_ = peer.Close()
+				<-done
+			}()
+			select {
+			case got := <-result:
+				if got.Available || got.Reason == "" {
+					t.Fatalf("silent bus was reported as available: %+v", got)
+				}
+			case <-time.After(4 * time.Second):
+				t.Fatal("screen probe did not return while the bus withheld authentication")
+			}
+			if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.Copy(io.Discard, peer); err != nil {
+				t.Fatalf("screen probe left its transport open: %v", err)
+			}
+		})
 	}
 }
 

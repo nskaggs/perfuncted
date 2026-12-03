@@ -9,7 +9,6 @@ package compositor
 import (
 	"context"
 	"strings"
-	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
@@ -186,7 +185,7 @@ func kwinOnBus(ctx context.Context, addr string) bool {
 		return false
 	}
 	// Synchronous discovery also needs a ceiling when called without a deadline.
-	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	probeCtx, cancel := dbusutil.ProbeContext(ctx)
 	defer cancel()
 	conn, err := dbusutil.SessionBusAddressContext(probeCtx, addr)
 	if err != nil {

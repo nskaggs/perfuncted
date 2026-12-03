@@ -223,9 +223,11 @@ func checkKWinShot(rt env.Runtime, kind compositor.Session) probe.Result {
 		r.Reason = "not a KDE Plasma session"
 		return r
 	}
-	// Try the real constructor: it performs a 1×1 probe grab so we detect
-	// KDE Plasma 6 authorization failures (not just D-Bus reachability).
-	b, err := NewKWinShotBackendForBus(rt.Get("DBUS_SESSION_BUS_ADDRESS"))
+	// The native constructor verifies capture authorization as well as
+	// D-Bus reachability.
+	ctx, cancel := dbusutil.ProbeContext(context.Background())
+	defer cancel()
+	b, err := NewKWinShotBackendForBusContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
 	if err != nil {
 		r.Reason = "native capture probe failed: " + err.Error()
 		return r
@@ -268,16 +270,22 @@ func checkPortalDbus(rt env.Runtime) probe.Result {
 		r.Reason = "D-Bus session unavailable"
 		return r
 	}
-	conn, err := dbusutil.SessionBusAddress(rt.Get("DBUS_SESSION_BUS_ADDRESS"))
+	ctx, cancel := dbusutil.ProbeContext(context.Background())
+	defer cancel()
+	conn, err := dbusutil.SessionBusAddressContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
 	if err != nil {
 		r.Reason = "D-Bus session unavailable"
 		return r
 	}
 	defer conn.Close()
-	if dbusutil.HasService(conn, "org.freedesktop.portal.Desktop") {
+	present, err := dbusutil.HasServiceContext(ctx, conn, "org.freedesktop.portal.Desktop")
+	switch {
+	case err != nil:
+		r.Reason = "D-Bus service probe failed: " + err.Error()
+	case present:
 		r.Available = true
 		r.Reason = "org.freedesktop.portal.Desktop on session bus"
-	} else {
+	default:
 		r.Reason = "org.freedesktop.portal.Desktop not on session bus"
 	}
 	return r
@@ -289,7 +297,9 @@ func checkGnomeShellScreenshot(rt env.Runtime, kind compositor.Session) probe.Re
 		r.Reason = "not a GNOME session"
 		return r
 	}
-	b, err := NewGnomeShellScreenshotBackendForBus(rt.Get("DBUS_SESSION_BUS_ADDRESS"))
+	ctx, cancel := dbusutil.ProbeContext(context.Background())
+	defer cancel()
+	b, err := NewGnomeShellScreenshotBackendForBusContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
 	if err != nil {
 		switch {
 		case strings.Contains(err.Error(), "not on session bus"):

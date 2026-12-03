@@ -18,6 +18,12 @@ import (
 // context determines the handshake deadline.
 const handshakeCleanupTimeout = 250 * time.Millisecond
 
+// ProbeContext bounds optional bus discovery without extending a caller's
+// deadline. A diagnostic probe must be able to proceed past an unresponsive bus.
+func ProbeContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, 2*time.Second)
+}
+
 // SessionBusAddress returns a session bus connection using addr when provided.
 // When addr is empty it falls back to the current process session bus.
 func SessionBusAddress(addr string) (*dbus.Conn, error) {

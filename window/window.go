@@ -318,7 +318,9 @@ func checkKWinScript(rt env.Runtime, kind compositor.Session) probe.Result {
 		r.Reason = "D-Bus unavailable"
 		return r
 	}
-	conn, err := dbusutil.SessionBusAddress(rt.Get("DBUS_SESSION_BUS_ADDRESS"))
+	ctx, cancel := dbusutil.ProbeContext(context.Background())
+	defer cancel()
+	conn, err := dbusutil.SessionBusAddressContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
 	if err != nil {
 		r.Reason = fmt.Sprintf("D-Bus unavailable: %v", err)
 		return r
@@ -326,7 +328,7 @@ func checkKWinScript(rt env.Runtime, kind compositor.Session) probe.Result {
 	defer conn.Close()
 	var intro string
 	obj := conn.Object("org.kde.KWin", "/Scripting")
-	if err := obj.Call("org.freedesktop.DBus.Introspectable.Introspect", 0).Store(&intro); err != nil {
+	if err := obj.CallWithContext(ctx, "org.freedesktop.DBus.Introspectable.Introspect", 0).Store(&intro); err != nil {
 		r.Reason = fmt.Sprintf("org.kde.kwin.Scripting not accessible: %v", err)
 		return r
 	}
@@ -345,7 +347,9 @@ func checkGnomeShellEval(rt env.Runtime, kind compositor.Session) probe.Result {
 		r.Reason = "not a GNOME session"
 		return r
 	}
-	g, err := NewGnomeManagerForBus(rt.Get("DBUS_SESSION_BUS_ADDRESS"))
+	ctx, cancel := dbusutil.ProbeContext(context.Background())
+	defer cancel()
+	g, err := NewGnomeManagerForBusContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
 	if err != nil {
 		r.Reason = err.Error()
 		return r
