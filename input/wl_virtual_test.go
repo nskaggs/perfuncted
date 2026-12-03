@@ -615,6 +615,33 @@ func TestWlVirtualPointerRejectsUnknownOutputGeometry(t *testing.T) {
 // protocol encoder must also enforce its signed 24.8 representation limit.
 // In particular, a negative overflow must fail before dereferencing an
 // uninitialized compositor transport or sending any wire messages.
+func TestWlVirtualPointerTargetPreflightDoesNotSendInput(t *testing.T) {
+	backend, peer := newCapturedWlVirtualBackend(t)
+	backend.applyOutputMode(1200, 800)
+	validator, ok := any(backend).(PointerTargetValidator)
+	if !ok {
+		t.Fatal("Wayland virtual pointer cannot preflight a drag endpoint")
+	}
+	ctx := t.Context()
+	if err := validator.ValidatePointerTarget(ctx, 400, 200); err != nil {
+		t.Fatalf("valid pointer destination: %v", err)
+	}
+	for _, point := range [][2]int{{-1, 3}, {1201, 400}, {500, 801}} {
+		if err := validator.ValidatePointerTarget(ctx, point[0], point[1]); err == nil {
+			t.Errorf("invalid Wayland destination %v passed preflight", point)
+		}
+	}
+	if err := backend.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := validator.ValidatePointerTarget(ctx, 400, 200); err == nil {
+		t.Error("closed backend accepted pointer validation")
+	}
+	if messages := readCapturedWlWrites(t, peer); len(messages) != 0 {
+		t.Fatalf("pointer validation emitted %d Wayland messages", len(messages))
+	}
+}
+
 func TestWlVirtualScrollEncoderRejectsSignedOverflowBeforeTransport(t *testing.T) {
 	b := &WlVirtualBackend{}
 	for _, clicks := range []int{-maxScrollClicks - 1, maxScrollClicks + 1} {

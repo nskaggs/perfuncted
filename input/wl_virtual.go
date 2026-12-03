@@ -304,24 +304,48 @@ func (b *WlVirtualBackend) ptrFrame(cancel context.Context, ctx wl.Ctx) error {
 	return ctx.WriteMsgContext(cancel, buf[:], nil)
 }
 
-func (b *WlVirtualBackend) mouseMoveEvent(cancel context.Context, ctx wl.Ctx, x, y int) error {
+// ValidatePointerTarget checks an absolute pointer destination without
+// dispatching Wayland requests.
+func (b *WlVirtualBackend) ValidatePointerTarget(ctx context.Context, x, y int) error {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return err
+	}
+	if b == nil || b.session == nil || b.session.Display == nil {
+		return fmt.Errorf("input/wl-virtual: backend not initialised")
+	}
+	if err := b.checkOpen(); err != nil {
+		return err
+	}
+	_, _, err := b.pointerMotionExtent(x, y)
+	return err
+}
+
+func (b *WlVirtualBackend) pointerMotionExtent(x, y int) (uint32, uint32, error) {
 	if b.ptr == nil || b.ptr.ID() == 0 {
-		return unsupportedError("input/wl-virtual", "virtual pointer device unavailable")
+		return 0, 0, unsupportedError("input/wl-virtual", "virtual pointer device unavailable")
 	}
 	if x < 0 || y < 0 {
-		return fmt.Errorf("input/wl-virtual: absolute coordinates must be non-negative, got (%d,%d)", x, y)
+		return 0, 0, fmt.Errorf("input/wl-virtual: absolute coordinates must be non-negative, got (%d,%d)", x, y)
 	}
 	if uint64(x) > uint64(^uint32(0)) || uint64(y) > uint64(^uint32(0)) {
-		return fmt.Errorf("input/wl-virtual: absolute coordinates exceed uint32 range, got (%d,%d)", x, y)
+		return 0, 0, fmt.Errorf("input/wl-virtual: absolute coordinates exceed uint32 range, got (%d,%d)", x, y)
 	}
 	outW, outH := b.outputExtent()
 	// Absolute motion requires the compositor's real logical output extent.
 	// Guessing a nominal desktop size silently sends the wrong coordinates.
 	if outW == 0 || outH == 0 {
-		return fmt.Errorf("input/wl-virtual: output extent unavailable: %w", ErrNotSupported)
+		return 0, 0, fmt.Errorf("input/wl-virtual: output extent unavailable: %w", ErrNotSupported)
 	}
 	if uint64(x) > uint64(outW) || uint64(y) > uint64(outH) {
-		return fmt.Errorf("input/wl-virtual: absolute coordinates exceed output extent, got (%d,%d) for %dx%d", x, y, outW, outH)
+		return 0, 0, fmt.Errorf("input/wl-virtual: absolute coordinates exceed output extent, got (%d,%d) for %dx%d", x, y, outW, outH)
+	}
+	return outW, outH, nil
+}
+
+func (b *WlVirtualBackend) mouseMoveEvent(cancel context.Context, ctx wl.Ctx, x, y int) error {
+	outW, outH, err := b.pointerMotionExtent(x, y)
+	if err != nil {
+		return err
 	}
 	var buf [28]byte
 	wl.PutUint32(buf[0:], b.ptr.ID())
