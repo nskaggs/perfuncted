@@ -254,6 +254,39 @@ func TestFindPixelInspectionRejectsCancellationDuringActualPixelRead(t *testing.
 	}
 }
 
+func TestPixelSearchCancellationStopsWideScan(t *testing.T) {
+	region := image.Rect(0, 0, 16384, 1)
+	wanted := color.RGBA{R: 1, A: 255}
+	ref := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	ref.SetRGBA(0, 0, wanted)
+	for _, tc := range []struct {
+		name string
+		run  func(context.Context, Screenshotter) error
+	}{
+		{"color", func(ctx context.Context, sc Screenshotter) error {
+			_, err := FindColor(ctx, sc, region, wanted, 0)
+			return err
+		}},
+		{"exact", func(ctx context.Context, sc Screenshotter) error {
+			_, err := LocateExact(ctx, sc, region, ref)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			img := &cancelOnPixelImage{bounds: region, cancel: cancel}
+			err := tc.run(ctx, &pixelInspectionScreenshotter{img: img})
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("search returned %v, want cancellation", err)
+			}
+			if img.reads == 0 || img.reads > 256 {
+				t.Fatalf("search read %d pixels after cancellation at the first read", img.reads)
+			}
+		})
+	}
+}
+
 // Even a provider that disregards ctx must never be called for a query that
 // the client already canceled before dispatch.
 func TestFindPixelOperationsNeverGrabAfterPreCancellation(t *testing.T) {
@@ -1759,10 +1792,10 @@ func TestMatchAt_SlowPath(t *testing.T) {
 		}
 	}
 
-	if !matchAt(src, ref, 4, 6) {
+	if !matchAt(nil, src, ref, 4, 6) {
 		t.Fatal("matchAt slow path: should match at (4,6)")
 	}
-	if matchAt(src, ref, 0, 0) {
+	if matchAt(nil, src, ref, 0, 0) {
 		t.Fatal("matchAt slow path: should not match at (0,0)")
 	}
 }
@@ -1966,10 +1999,10 @@ func TestMatchAt(t *testing.T) {
 		}
 	}
 
-	if !matchAt(src, ref, 3, 3) {
+	if !matchAt(nil, src, ref, 3, 3) {
 		t.Fatal("should match at (3,3)")
 	}
-	if matchAt(src, ref, 0, 0) {
+	if matchAt(nil, src, ref, 0, 0) {
 		t.Fatal("should not match at (0,0)")
 	}
 }
@@ -2991,7 +3024,7 @@ func TestLocateAnchorSelectsHighContrastDarkerReferenceWindow(t *testing.T) {
 	}
 	ref.SetRGBA(0, 0, color.RGBA{R: 0, G: 0, B: 0, A: 255})
 	sourcePixel := []byte{240, 240, 240, 255}
-	row, start, length := selectLocateAnchor(ref, bounds, bounds.Dx()*4, sourcePixel)
+	row, start, length := selectLocateAnchor(nil, ref, bounds, bounds.Dx()*4, sourcePixel)
 	if row != 0 || start != 1 || length != locateAnchorWindowBytes {
 		t.Fatalf("dark contrast window not preferred: row=%d start=%d length=%d", row, start, length)
 	}
@@ -3173,14 +3206,14 @@ func TestPackedImageLayoutAndPixelScanRejectMalformedBuffers(t *testing.T) {
 		t.Fatalf("truncated RGBA returned %+v %v", point, ok)
 	}
 	ref := image.NewRGBA(image.Rect(0, 0, 1, 1))
-	if found := matchAt(malformed, ref, 20, 40); found {
+	if found := matchAt(nil, malformed, ref, 20, 40); found {
 		t.Fatal("truncated source matched full image")
 	}
 	// The source layout is valid, but the reference has a matching stride with
 	// too few bytes for even one pixel. A reported match would be untrusted.
 	source := image.NewRGBA(image.Rect(20, 40, 22, 42))
 	shortReference := &image.RGBA{Pix: make([]byte, 2), Stride: 4, Rect: image.Rect(0, 0, 1, 1)}
-	if found := matchAt(source, shortReference, 20, 40); found {
+	if found := matchAt(nil, source, shortReference, 20, 40); found {
 		t.Fatal("truncated reference matched valid image")
 	}
 	if _, err := LocateExactInImage(source, source.Bounds(), shortReference); err == nil {
@@ -3223,13 +3256,13 @@ func TestExactPackedMatcherRejectsMalformedSourceAndReferenceLayout(t *testing.T
 	good.SetRGBA(0, 0, color.RGBA{R: 19, A: 255})
 	malformedSource := &image.RGBA{Pix: make([]byte, 16), Stride: 3, Rect: bounds}
 	malformedReference := &image.RGBA{Pix: make([]byte, 16), Stride: 3, Rect: bounds}
-	if matchAt(malformedSource, good, 0, 0) {
+	if matchAt(nil, malformedSource, good, 0, 0) {
 		t.Fatal("invalid capture stride accepted")
 	}
-	if matchAt(good, malformedReference, 0, 0) {
+	if matchAt(nil, good, malformedReference, 0, 0) {
 		t.Fatal("invalid reference stride accepted")
 	}
-	if !matchAt(good, good, 0, 0) {
+	if !matchAt(nil, good, good, 0, 0) {
 		t.Fatal("valid packed match rejected")
 	}
 }
@@ -3809,7 +3842,7 @@ func TestPixelSearchRejectsMissingAndInvalidPackedFrames(t *testing.T) {
 		t.Fatalf("missing image reported match %v %v", point, found)
 	}
 	bounds := image.Rect(0, 0, 2, 2)
-	if point, found := scanPackedPixels(make([]byte, 16), bounds, bounds, 3, image.Point{}, target, 0, false); found || point != (image.Point{}) {
+	if point, found := scanPackedPixels(nil, make([]byte, 16), bounds, bounds, 3, image.Point{}, target, 0, false); found || point != (image.Point{}) {
 		t.Fatalf("malformed packed stride reported match %v %v", point, found)
 	}
 }
