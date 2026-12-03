@@ -131,6 +131,12 @@ func TestManagedProcessWaitGroupMissingOwnerAndInvalidContext(t *testing.T) {
 	if !p.groupGone {
 		t.Fatal("missing group was not retired after wait")
 	}
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cause := errors.New("owner ended cleanup observation")
+	cancel(cause)
+	if err := p.WaitGroup(ctx, errInvalidArgument); !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+		t.Fatalf("retired group wait acknowledged revoked observation: %v", err)
+	}
 	if !p.waitGroupTimeout(0) {
 		t.Fatal("retired group unexpectedly timed out")
 	}

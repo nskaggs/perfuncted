@@ -207,8 +207,11 @@ func (m *Group) WaitGroup(ctx context.Context, invalidArgument error) error {
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
+			return err
+		}
 		if !m.GroupAlive() {
-			return nil
+			return contextutil.ErrorWithCause(ctx)
 		}
 		select {
 		case <-ctx.Done():
