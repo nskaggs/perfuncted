@@ -771,6 +771,7 @@ func TestSyntheticScreenshotPortalCaptureCropAndHash(t *testing.T) {
 }
 
 func TestSyntheticScreenshotPortalFailsClosedOnPermissionAndFileErrors(t *testing.T) {
+	missing := "file://" + filepath.Join(t.TempDir(), "missing.png")
 	for _, tc := range []struct {
 		name string
 		code uint32
@@ -780,23 +781,25 @@ func TestSyntheticScreenshotPortalFailsClosedOnPermissionAndFileErrors(t *testin
 	}{
 		{"permission denied", 1, "", false, "denied"},
 		{"non-file URI", 0, "https://invalid.example/capture.png", false, "unsupported"},
-		{"missing image", 0, "file:///tmp/perfuncted-unavailable-capture.png", false, "open"},
-		{"malformed png", 0, "", false, "parse"},
+		{"missing image", 0, missing, false, "open"},
+		{"empty URI", 0, "", false, "parse"},
 		{"no response", 0, "", true, "timed out"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend, portal := newSyntheticScreenshotPortal(t)
-			backend.SetCaptureTimeout(70 * time.Millisecond)
+			if tc.skip {
+				backend.SetCaptureTimeout(70 * time.Millisecond)
+			}
 			portal.mu.Lock()
 			portal.code = tc.code
 			portal.uri = tc.uri
 			portal.skip = tc.skip
 			portal.mu.Unlock()
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_, err := backend.Grab(ctx, image.Rectangle{})
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("Grab error %v, want %q", err, tc.want)
+			img, err := backend.Grab(ctx, image.Rectangle{})
+			if img != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Grab returned image=%v err=%v, want no image and error %q", img, err, tc.want)
 			}
 			if !strings.Contains(strings.Join(backend.Diagnostics(), " "), "last failure") {
 				t.Fatal("capture failure not reflected in diagnostics")
