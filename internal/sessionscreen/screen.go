@@ -84,6 +84,7 @@ func (s *state) grabHash(
 func (s *state) grab(
 	ctx context.Context,
 	rect image.Rectangle,
+	useVerifiedGeometry bool,
 ) (image.Image, error) {
 	if err := s.checkAvailable("capture"); err != nil {
 		return nil, err
@@ -91,7 +92,18 @@ func (s *state) grab(
 	s.traceAction("grab rect=%s", rect)
 	ctx, cancel := s.gate.BackendContext(ctx)
 	defer cancel()
-	img, err := s.backend.Grab(ctx, rect)
+	var img image.Image
+	var err error
+	if verified, ok := s.backend.(find.VerifiedTemplateScreenshotter); ok && useVerifiedGeometry {
+		var frame find.VerifiedTemplateCapture
+		frame, err = verified.GrabVerified(ctx, rect)
+		if err == nil {
+			err = frame.ValidateRegion(rect)
+		}
+		img = frame.Image
+	} else {
+		img, err = s.backend.Grab(ctx, rect)
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -115,7 +127,7 @@ func (s *state) Grab(
 	ctx context.Context,
 	rect image.Rectangle,
 ) (image.Image, error) {
-	return s.grab(ctx, rect)
+	return s.grab(ctx, rect, false)
 }
 
 // GrabFullHash returns a hash of the full screen.
@@ -134,7 +146,7 @@ func (s *state) GrabRegionHash(
 // GetAllPixels captures the full screen.
 func (s *state) GetAllPixels(ctx context.Context) (image.Image, error) {
 	s.traceAction("get-all-pixels")
-	return s.grab(ctx, image.Rectangle{})
+	return s.grab(ctx, image.Rectangle{}, false)
 }
 
 // GrabRegion captures rect.
@@ -143,7 +155,7 @@ func (s *state) GrabRegion(
 	rect image.Rectangle,
 ) (image.Image, error) {
 	s.traceAction("grab-region rect=%s", rect)
-	return s.grab(ctx, rect)
+	return s.grab(ctx, rect, false)
 }
 
 // CaptureRegion captures rect and writes it as a PNG to path.
@@ -154,7 +166,7 @@ func (s *state) CaptureRegion(
 ) error {
 	ctx = contextutil.Default(ctx)
 	s.traceAction("capture-region rect=%s path=%q", rect, path)
-	img, err := s.grab(ctx, rect)
+	img, err := s.grab(ctx, rect, false)
 	if err != nil {
 		return err
 	}
@@ -217,7 +229,7 @@ func (s *state) GetMultiplePixels(
 	if err != nil {
 		return nil, s.gate.OperationError("pixel", err)
 	}
-	img, err := s.grab(ctx, bounds)
+	img, err := s.grab(ctx, bounds, true)
 	if err != nil {
 		return nil, err
 	}
@@ -675,7 +687,7 @@ func (s *state) Capture(ctx context.Context, rect image.Rectangle) (screen.Captu
 	if rect.Empty() {
 		return screen.Capture{}, fmt.Errorf("screen: capture provenance requires a non-empty rectangle: %w", capability.ErrInvalidArgument)
 	}
-	img, err := s.grab(ctx, rect)
+	img, err := s.grab(ctx, rect, false)
 	if err != nil {
 		return screen.Capture{}, err
 	}

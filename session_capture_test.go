@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1815,6 +1816,41 @@ type templateBundleScreenshotter struct {
 	frame  image.Image
 	err    error
 	grabFn func(context.Context, image.Rectangle) (image.Image, error)
+}
+
+type pixelRegionScreenshotter struct {
+	templateBundleScreenshotter
+	region image.Rectangle
+	grabs  int
+}
+
+func (s *pixelRegionScreenshotter) GrabVerified(context.Context, image.Rectangle) (find.VerifiedTemplateCapture, error) {
+	s.grabs++
+	return find.VerifiedTemplateCapture{Image: s.frame, DesktopRect: s.region, PixelScale: 2}, nil
+}
+
+func TestScreenGetMultiplePixelsUsesVerifiedGeometry(t *testing.T) {
+	points := []image.Point{{10, 21}, {11, 21}, {10, 21}}
+	region := image.Rect(10, 21, 12, 22)
+	frame := image.NewRGBA(image.Rect(30, 40, 34, 42))
+	left, right := color.RGBA{R: 10, A: 255}, color.RGBA{B: 20, A: 255}
+	frame.SetRGBA(30, 40, left)
+	frame.SetRGBA(32, 40, right)
+	backend := &pixelRegionScreenshotter{templateBundleScreenshotter: templateBundleScreenshotter{frame: frame}, region: region}
+	session := newSessionForTesting(backend, nil, nil, nil, nil)
+	t.Cleanup(func() { _ = session.Close() })
+
+	got, err := session.screen.GetMultiplePixels(t.Context(), points)
+	want := []color.RGBA{left, right, left}
+	if err != nil || !slices.Equal(got, want) || backend.grabs != 1 {
+		t.Fatalf("GetMultiplePixels = %v, %v after %d verified captures, want %v after one", got, err, backend.grabs, want)
+	}
+
+	backend.region = region.Add(image.Pt(1, 0))
+	got, err = session.screen.GetMultiplePixels(t.Context(), points)
+	if !errors.Is(err, find.ErrUnverifiedCaptureGeometry) || got != nil || backend.grabs != 2 {
+		t.Fatalf("GetMultiplePixels with shifted bounds = %v, %v after %d verified captures; want rejected geometry", got, err, backend.grabs)
+	}
 }
 
 func (s *templateBundleScreenshotter) Grab(ctx context.Context, rect image.Rectangle) (image.Image, error) {

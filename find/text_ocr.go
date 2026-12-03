@@ -131,7 +131,7 @@ func RecognizeText(ctx context.Context, sc VerifiedTemplateScreenshotter, area i
 	if err := contextErr(ctx); err != nil {
 		return TextResult{}, err
 	}
-	if err := validateVerifiedTemplateCapture(capture, area); err != nil {
+	if err := capture.ValidateRegion(area); err != nil {
 		return TextResult{}, fmt.Errorf("%w: %w", ErrOCRGeometry, err)
 	}
 	if err := validateOCRImage(capture.Image); err != nil {

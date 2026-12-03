@@ -82,13 +82,15 @@ func MatchTemplate(
 	if err := contextErr(ctx); err != nil {
 		return TemplateMatch{}, err
 	}
-	if err := validateVerifiedTemplateCapture(capture, searchArea); err != nil {
+	if err := capture.ValidateRegion(searchArea); err != nil {
 		return TemplateMatch{}, err
 	}
 	return MatchTemplateInImage(ctx, capture.Image, searchArea, reference, minConfidence)
 }
 
-func validateVerifiedTemplateCapture(capture VerifiedTemplateCapture, requested image.Rectangle) error {
+// ValidateRegion checks that the attested bounds and pixel scale agree with
+// the actual image dimensions and the requested desktop region.
+func (capture VerifiedTemplateCapture) ValidateRegion(requested image.Rectangle) error {
 	if capture.DesktopRect != requested {
 		return fmt.Errorf("%w: backend covered %v, requested %v", ErrUnverifiedCaptureGeometry, capture.DesktopRect, requested)
 	}
@@ -178,7 +180,7 @@ func MatchTemplates(ctx context.Context, sc Screenshotter, area image.Rectangle,
 	if err := contextErr(ctx); err != nil {
 		return nil, err
 	}
-	if err := validateVerifiedTemplateCapture(capture, area); err != nil {
+	if err := capture.ValidateRegion(area); err != nil {
 		return nil, err
 	}
 	return MatchTemplatesInImage(ctx, capture.Image, area, reference, minConfidence, maxResults)

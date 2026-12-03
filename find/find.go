@@ -1256,7 +1256,7 @@ func grabPixelRegion(ctx context.Context, sc Screenshotter, rect image.Rectangle
 		if err != nil {
 			return nil, image.Rectangle{}, 0, err
 		}
-		if geometryErr := validateVerifiedTemplateCapture(capture, rect); geometryErr != nil {
+		if geometryErr := capture.ValidateRegion(rect); geometryErr != nil {
 			return nil, image.Rectangle{}, 0, geometryErr
 		}
 		bounds, err := searchImageBounds(capture.Image, image.Rectangle{})
