@@ -42,8 +42,11 @@ func TestDesktopProbesReuseOneWaylandRegistryConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(results) != 4 || len(results["output"]) != 1 || !results["output"][0].Available {
+	if len(results) != 4 || len(results["output"]) != 1 {
 		t.Fatalf("private desktop probes did not finish: %v", results)
+	}
+	if result := results["output"][0]; result.Available || result.Selected || !strings.Contains(result.Reason, "no wl_output") {
+		t.Fatalf("empty registry reported an available output: %+v", result)
 	}
 	if count := accepted.Load(); count != 1 {
 		t.Fatalf("desktop diagnostics opened %d Wayland connections, want one", count)

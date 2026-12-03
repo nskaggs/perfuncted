@@ -251,6 +251,23 @@ func TestProbeRuntime_UnreachableWaylandWithoutX11ReportsUnavailable(t *testing.
 	}
 }
 
+func TestOutputProbeRejectsClosedWaylandSocket(t *testing.T) {
+	path := testutil.ShortSocketPath(t, "closed-output.sock")
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.SetUnlinkOnClose(false)
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rt := env.FromEnviron([]string{"WAYLAND_DISPLAY=" + path, "DISPLAY=invalid-display-name", "XDG_CURRENT_DESKTOP=SWAY"})
+	results := ProbeRuntime(rt)
+	if len(results) != 1 || results[0].Name != "wayland" || results[0].Available || results[0].Selected {
+		t.Fatalf("closed Wayland socket reported as usable: %+v", results)
+	}
+}
+
 func TestProbeRuntime_NoSessionReportsUnavailable(t *testing.T) {
 	rt := env.FromEnviron([]string{})
 

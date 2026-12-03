@@ -154,9 +154,16 @@ func ProbeRuntimeContext(ctx context.Context, rt env.Runtime) []probe.Result {
 			}
 			return []probe.Result{{Name: "wayland", Available: false, Reason: fmt.Sprintf("WAYLAND_DISPLAY=%q socket unreachable", sock)}}
 		}
-		kind, err := compositor.DetectRuntimeContext(ctx, rt)
+		kind, registry, err := compositor.InspectRuntimeContext(ctx, rt)
 		if err != nil {
 			return nil
+		}
+		if registry == nil {
+			return []probe.Result{{Name: "wayland", Reason: "Wayland registry unavailable"}}
+		}
+		defer registry.Close()
+		if len(outputGlobals(registry.GlobalsSnapshot())) == 0 {
+			return []probe.Result{{Name: "wayland", Reason: "no wl_output globals advertised"}}
 		}
 		return []probe.Result{{Name: "wayland", Available: true, Selected: true, Reason: kind.String()}}
 	}
