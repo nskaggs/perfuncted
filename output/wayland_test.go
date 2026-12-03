@@ -2107,7 +2107,7 @@ func BenchmarkWaylandOutputSnapshot(b *testing.B) {
 			for i := range count {
 				lister.outputs = append(lister.outputs, &waylandOutput{
 					globalID: uint32(count - i),
-					info: Info{Name: fmt.Sprintf("DP-%d", count-i), Backend: "wayland", Geometry: Geometry{W: 1920, H: 1080}, Available: true},
+					info:     Info{Name: fmt.Sprintf("DP-%d", count-i), Backend: "wayland", Geometry: Geometry{W: 1920, H: 1080}, Available: true},
 				})
 			}
 			b.ReportAllocs()
