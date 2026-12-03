@@ -110,7 +110,7 @@ func NewWaylandListerContext(ctx context.Context, sock string) (*WaylandLister, 
 		return nil
 	})
 	if initErr != nil {
-		return nil, fmt.Errorf("output/wayland: initialize: %w", errors.Join(initErr, l.Close()))
+		return nil, fmt.Errorf("output/wayland: initialize: %w", errors.Join(initErr, l.close(ctx)))
 	}
 	return l, nil
 }
@@ -677,6 +677,10 @@ func (l *WaylandLister) snapshotOutputs() []Info {
 
 // Close releases the Wayland connection.
 func (l *WaylandLister) Close() error {
+	return l.close(context.Background())
+}
+
+func (l *WaylandLister) close(ctx context.Context) error {
 	if l == nil {
 		return nil
 	}
@@ -701,42 +705,45 @@ func (l *WaylandLister) Close() error {
 		l.outputsMu.Unlock()
 		l.topologyMu.Unlock()
 
-		if len(outputs) == 0 && manager == nil {
-			l.closeErr = l.session.Close()
-			return
-		}
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		admitted := false
-		l.closeErr = wl.WithOperationContext(cleanupCtx, l.session.Ctx, func() error {
-			admitted = true
-			var errs []error
-			for _, out := range outputs {
-				if err := l.releaseOutput(cleanupCtx, out); err != nil && !errors.Is(err, net.ErrClosed) {
-					errs = append(errs, err)
-				}
-			}
-			if manager != nil {
-				if err := sendWaylandDestructor(cleanupCtx, l.session.Ctx, manager); err != nil && !errors.Is(err, net.ErrClosed) {
-					errs = append(errs, err)
-				}
-				wl.Unregister(l.session.Ctx, manager)
-			}
-			return errors.Join(errs...)
-		})
-		if !admitted {
-			// A sibling may still own the connection. Drop this lister's
-			// local proxies even when their wire destructors could not run.
-			for _, out := range outputs {
-				unregisterOutputProxies(l.session.Ctx, out)
-			}
-			if manager != nil {
-				wl.Unregister(l.session.Ctx, manager)
-			}
-		}
-		l.closeErr = errors.Join(l.closeErr, l.session.Close())
+		l.closeErr = errors.Join(l.releaseBindings(ctx, outputs, manager), l.session.Close())
 	})
 	return l.closeErr
+}
+
+func (l *WaylandLister) releaseBindings(ctx context.Context, outputs []*waylandOutput, manager *wl.RawProxy) error {
+	if len(outputs) == 0 && manager == nil {
+		return nil
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	admitted := false
+	err := wl.WithOperationContext(cleanupCtx, l.session.Ctx, func() error {
+		admitted = true
+		var errs []error
+		for _, out := range outputs {
+			if err := l.releaseOutput(cleanupCtx, out); err != nil && !errors.Is(err, net.ErrClosed) {
+				errs = append(errs, err)
+			}
+		}
+		if manager != nil {
+			if err := sendWaylandDestructor(cleanupCtx, l.session.Ctx, manager); err != nil && !errors.Is(err, net.ErrClosed) {
+				errs = append(errs, err)
+			}
+			wl.Unregister(l.session.Ctx, manager)
+		}
+		return errors.Join(errs...)
+	})
+	if !admitted {
+		// A sibling may still own the connection. Drop this lister's
+		// local proxies even when their wire destructors could not run.
+		for _, out := range outputs {
+			unregisterOutputProxies(l.session.Ctx, out)
+		}
+		if manager != nil {
+			wl.Unregister(l.session.Ctx, manager)
+		}
+	}
+	return err
 }
 
 func minUint32(a, b uint32) uint32 {
