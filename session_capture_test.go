@@ -1853,6 +1853,52 @@ func TestScreenGetMultiplePixelsUsesVerifiedGeometry(t *testing.T) {
 	}
 }
 
+func BenchmarkGetMultiplePixelsHiDPI(b *testing.B) {
+	const side = 64
+	region := image.Rect(100, 200, 100+side, 200+side)
+	bounds := image.Rect(0, 0, side*2, side*2)
+	points := make([]image.Point, 0, side*side)
+	for y := region.Min.Y; y < region.Max.Y; y++ {
+		for x := region.Min.X; x < region.Max.X; x++ {
+			points = append(points, image.Pt(x, y))
+		}
+	}
+	for _, variant := range []struct {
+		name  string
+		frame image.Image
+	}{
+		{"RGBA", image.NewRGBA(bounds)},
+		{"NRGBA", image.NewNRGBA(bounds)},
+	} {
+		b.Run(variant.name, func(b *testing.B) {
+			backend := &pixelRegionScreenshotter{templateBundleScreenshotter: templateBundleScreenshotter{frame: variant.frame}, region: region}
+			session := newSessionForTesting(backend, nil, nil, nil, nil)
+			b.Cleanup(func() { _ = session.Close() })
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := session.screen.GetMultiplePixels(b.Context(), points); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestScreenGetMultiplePixelsPreservesPremultipliedColor(t *testing.T) {
+	region := image.Rect(10, 20, 12, 21)
+	frame := image.NewNRGBA(region)
+	first, last := image.Pt(10, 20), image.Pt(11, 20)
+	frame.SetNRGBA(first.X, first.Y, color.NRGBA{R: 192, G: 101, B: 51, A: 128})
+	frame.SetNRGBA(last.X, last.Y, color.NRGBA{R: 81, G: 72, B: 63, A: 0})
+	session := newSessionForTesting(syntheticMalformedScreenshotter{frame: frame}, nil, nil, nil, nil)
+	t.Cleanup(func() { _ = session.Close() })
+	want := []color.Color{color.RGBAModel.Convert(frame.At(first.X, first.Y)), color.RGBAModel.Convert(frame.At(last.X, last.Y))}
+	got, err := session.screen.GetMultiplePixels(t.Context(), []image.Point{first, last})
+	if err != nil || len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("GetMultiplePixels = %v, %v; want %v", got, err, want)
+	}
+}
+
 func (s *templateBundleScreenshotter) Grab(ctx context.Context, rect image.Rectangle) (image.Image, error) {
 	if s.grabFn != nil {
 		return s.grabFn(ctx, rect)

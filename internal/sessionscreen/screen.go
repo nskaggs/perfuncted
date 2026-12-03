@@ -252,6 +252,16 @@ func (s *state) GetMultiplePixels(
 				fmt.Errorf("screen: capture bounds %v do not contain requested point %v", imgBounds, points[i]),
 			)
 		}
+		// Native packed captures can be sampled without boxing each pixel.
+		switch frame := img.(type) {
+		case *image.RGBA:
+			out[i] = frame.RGBAAt(imagePoint.X, imagePoint.Y)
+			continue
+		case *image.NRGBA:
+			r, g, b, a := frame.NRGBAAt(imagePoint.X, imagePoint.Y).RGBA()
+			out[i] = color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: uint8(a >> 8)}
+			continue
+		}
 		rgba, ok := color.RGBAModel.Convert(
 			img.At(imagePoint.X, imagePoint.Y),
 		).(color.RGBA)
