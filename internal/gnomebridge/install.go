@@ -192,15 +192,34 @@ func (i Installer) Install(ctx context.Context, rt env.Runtime) (string, error) 
 	if err := rejectSymlinkDirectoryAncestors(root); err != nil {
 		return "", err
 	}
+	if err := validateExtensionDestination(dest); err != nil {
+		return "", err
+	}
+	if err := i.checkInstallPolicy(ctx, rt); err != nil {
+		return "", err
+	}
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return "", err
+	}
+	if err := publishExtension(ctx, root, dest); err != nil {
+		return "", err
+	}
+	if err := i.ensureEnabled(ctx, rt); err != nil {
+		return dest, err
+	}
+	return dest, nil
+}
+
+func publishExtension(ctx context.Context, root, dest string) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
-		return "", fmt.Errorf("gnome bridge: create extension directory: %w", err)
+		return fmt.Errorf("gnome bridge: create extension directory: %w", err)
 	}
 	if err := rejectSymlinkDirectoryAncestors(root); err != nil {
-		return "", err
+		return err
 	}
 	tmp, err := os.MkdirTemp(root, ".perfuncted-extension-")
 	if err != nil {
-		return "", fmt.Errorf("gnome bridge: create temporary extension directory: %w", err)
+		return fmt.Errorf("gnome bridge: create temporary extension directory: %w", err)
 	}
 	keepTemp := true
 	defer func() {
@@ -209,16 +228,16 @@ func (i Installer) Install(ctx context.Context, rt env.Runtime) (string, error) 
 		}
 	}()
 	if err := writeEmbeddedExtension(tmp); err != nil {
-		return "", err
+		return err
+	}
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return err
 	}
 	if err := atomicReplaceDirectory(tmp, dest); err != nil {
-		return "", err
+		return err
 	}
 	keepTemp = false
-	if err := i.ensureEnabled(ctx, rt); err != nil {
-		return dest, err
-	}
-	return dest, nil
+	return nil
 }
 
 // rejectSymlinkDirectoryAncestors refuses to provision through a symlink in
@@ -260,6 +279,20 @@ func writeEmbeddedExtension(dest string) error {
 	return nil
 }
 
+func validateExtensionDestination(dest string) error {
+	info, err := os.Lstat(dest)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("gnome bridge: inspect existing extension: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("gnome bridge: existing extension target is not a directory")
+	}
+	return nil
+}
+
 func atomicReplaceDirectory(tmp, dest string) error {
 	if filepath.Dir(tmp) != filepath.Dir(dest) {
 		return fmt.Errorf("gnome bridge: atomic extension replacement requires a shared parent directory")
@@ -272,12 +305,8 @@ func atomicReplaceDirectory(tmp, dest string) error {
 	// RENAME_EXCHANGE can swap a directory with a regular file or symlink.
 	// Reject those destinations rather than deleting the displaced file in
 	// the staging directory after the exchange.
-	info, err := os.Lstat(dest)
-	if err != nil {
-		return fmt.Errorf("gnome bridge: inspect existing extension: %w", err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("gnome bridge: existing extension target is not a directory")
+	if err := validateExtensionDestination(dest); err != nil {
+		return err
 	}
 	if err := unix.Renameat2(unix.AT_FDCWD, tmp, unix.AT_FDCWD, dest, unix.RENAME_EXCHANGE); err != nil {
 		return fmt.Errorf("gnome bridge: atomically replace extension: %w", err)
@@ -288,30 +317,37 @@ func atomicReplaceDirectory(tmp, dest string) error {
 	return nil
 }
 
-func (i Installer) ensureEnabled(ctx context.Context, rt env.Runtime) error {
-	run := i.Run
-	if run == nil {
-		run = runGSettings
+func (i Installer) settings(ctx context.Context, rt env.Runtime, args ...string) ([]byte, error) {
+	if i.Run != nil {
+		return i.Run(ctx, rt, args...)
 	}
-	allowInstallation, err := run(ctx, rt, "get", "org.gnome.shell", "allow-extension-installation")
+	return runGSettings(ctx, rt, args...)
+}
+
+func (i Installer) checkInstallPolicy(ctx context.Context, rt env.Runtime) error {
+	allowInstallation, err := i.settings(ctx, rt, "get", "org.gnome.shell", "allow-extension-installation")
 	if err != nil {
 		return fmt.Errorf("gnome bridge: read extension-installation policy: %w", err)
 	}
 	if !parseGSettingsBool(string(allowInstallation)) {
 		return fmt.Errorf("%w: GNOME extension installation is disabled by org.gnome.shell allow-extension-installation; set it to true or ask the system administrator", ErrUnavailable)
 	}
-	disabledUserExtensions, err := run(ctx, rt, "get", "org.gnome.shell", "disable-user-extensions")
+	disabledUserExtensions, err := i.settings(ctx, rt, "get", "org.gnome.shell", "disable-user-extensions")
 	if err != nil {
 		return fmt.Errorf("gnome bridge: read user-extension policy: %w", err)
 	}
 	if parseGSettingsBool(string(disabledUserExtensions)) {
 		return fmt.Errorf("%w: GNOME user extensions are disabled by org.gnome.shell disable-user-extensions; set it to false and retry", ErrUnavailable)
 	}
-	disabledOut, err := run(ctx, rt, "get", "org.gnome.shell", "disabled-extensions")
+	return nil
+}
+
+func (i Installer) ensureEnabled(ctx context.Context, rt env.Runtime) error {
+	disabledOut, err := i.settings(ctx, rt, "get", "org.gnome.shell", "disabled-extensions")
 	if err != nil {
 		return fmt.Errorf("gnome bridge: read disabled extensions: %w", err)
 	}
-	out, err := run(ctx, rt, "get", "org.gnome.shell", "enabled-extensions")
+	out, err := i.settings(ctx, rt, "get", "org.gnome.shell", "enabled-extensions")
 	if err != nil {
 		return fmt.Errorf("gnome bridge: read enabled extensions: %w", err)
 	}
@@ -319,7 +355,7 @@ func (i Installer) ensureEnabled(ctx context.Context, rt env.Runtime) error {
 	if !slices.Contains(current, extensionUUID) {
 		current = append(current, extensionUUID)
 		value := "[" + strings.Join(mapStrings(current, quoteGVariantString), ", ") + "]"
-		if _, err := run(ctx, rt, "set", "org.gnome.shell", "enabled-extensions", value); err != nil {
+		if _, err := i.settings(ctx, rt, "set", "org.gnome.shell", "enabled-extensions", value); err != nil {
 			return fmt.Errorf("gnome bridge: enable extension for next session: %w", err)
 		}
 	}
@@ -327,7 +363,7 @@ func (i Installer) ensureEnabled(ctx context.Context, rt env.Runtime) error {
 	disabled := parseEnabledExtensions(string(disabledOut))
 	if filtered, changed := removeString(disabled, extensionUUID); changed {
 		value := "[" + strings.Join(mapStrings(filtered, quoteGVariantString), ", ") + "]"
-		if _, err := run(ctx, rt, "set", "org.gnome.shell", "disabled-extensions", value); err != nil {
+		if _, err := i.settings(ctx, rt, "set", "org.gnome.shell", "disabled-extensions", value); err != nil {
 			return fmt.Errorf("gnome bridge: enable extension by clearing disabled state: %w", err)
 		}
 	}

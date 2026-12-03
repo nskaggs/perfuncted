@@ -460,6 +460,12 @@ func TestGNOMEInstallerSettingsReadAndWriteFailuresPreservePublishedExtension(t 
 				t.Fatalf("settings failure not surfaced: %v", err)
 			}
 			wantPath := filepath.Join(dataHome, extensionDirectory)
+			if tc.failAt <= 2 {
+				if _, statErr := os.Stat(wantPath); path != "" || !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("failed policy read published an extension: path=%q err=%v", path, statErr)
+				}
+				return
+			}
 			if path != wantPath {
 				t.Fatalf("already installed extension path not returned: %q want %q", path, wantPath)
 			}
@@ -752,9 +758,15 @@ func TestInstallerRejectsDisabledUserExtensions(t *testing.T) {
 		return []byte("true"), nil
 	}
 	installer := Installer{DataHome: t.TempDir(), Run: runner}
-	_, err := installer.Install(context.Background(), env.FromEnviron(nil))
+	path, err := installer.Install(context.Background(), env.FromEnviron(nil))
 	if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "disable-user-extensions") {
 		t.Fatalf("Install error = %v, want actionable policy error", err)
+	}
+	if path != "" {
+		t.Fatalf("disabled extension policy returned an installed path: %q", path)
+	}
+	if _, err := os.Stat(filepath.Join(installer.DataHome, "gnome-shell")); !os.IsNotExist(err) {
+		t.Fatalf("disabled extension policy still created staging directories: %v", err)
 	}
 	if len(calls) != 2 {
 		t.Fatalf("gsettings calls = %v, want installation and user-extension policy checks", calls)
@@ -768,9 +780,17 @@ func TestInstallerRejectsDisallowedExtensionInstallation(t *testing.T) {
 		return []byte("false"), nil
 	}
 	installer := Installer{DataHome: t.TempDir(), Run: runner}
-	_, err := installer.Install(context.Background(), env.FromEnviron(nil))
+	createPreviousExtension(t, installer.DataHome)
+	path, err := installer.Install(context.Background(), env.FromEnviron(nil))
 	if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "allow-extension-installation") {
 		t.Fatalf("Install error = %v, want actionable installation-policy error", err)
+	}
+	if path != "" {
+		t.Fatalf("disallowed installation returned an installed path: %q", path)
+	}
+	previous, readErr := os.ReadFile(filepath.Join(installer.DataHome, extensionDirectory, "stale.js"))
+	if readErr != nil || string(previous) != "old extension" {
+		t.Fatalf("disallowed installation modified the existing extension: %q %v", previous, readErr)
 	}
 	if len(calls) != 1 {
 		t.Fatalf("gsettings calls = %v, want installation policy check only", calls)
@@ -1067,7 +1087,7 @@ func TestBundledExtensionDeclaresSupportedShellRange(t *testing.T) {
 }
 
 // A user may revoke write permission on an existing extension directory.
-// Provisioning must not overwrite an existing extension or run gsettings when
+// Provisioning must not overwrite an existing extension or mutate settings when
 // it cannot stage an atomic replacement in that directory.
 func TestGNOMEInstallerRejectsUnwritableExtensionRootBeforeSettingsMutation(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -1090,17 +1110,21 @@ func TestGNOMEInstallerRejectsUnwritableExtensionRootBeforeSettingsMutation(t *t
 		t.Fatal(err)
 	}
 	defer func() { _ = os.Chmod(root, 0o700) }()
-	calls := 0
-	installer := Installer{DataHome: home, Run: func(context.Context, env.Runtime, ...string) ([]byte, error) {
-		calls++
-		return nil, errors.New("gsettings must not run after failed staging")
+	installer := Installer{DataHome: home, Run: func(_ context.Context, _ env.Runtime, args ...string) ([]byte, error) {
+		if args[0] == "get" {
+			switch args[2] {
+			case "allow-extension-installation":
+				return []byte("true"), nil
+			case "disable-user-extensions":
+				return []byte("false"), nil
+			}
+		}
+		t.Fatalf("unexpected settings operation: %v", args)
+		return nil, nil
 	}}
 	path, err := installer.Install(context.Background(), env.FromEnviron(nil))
 	if path != "" || !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("unwritable extension staging accepted: path=%q err=%v", path, err)
-	}
-	if calls != 0 {
-		t.Fatalf("failed extension staging invoked gsettings %d times", calls)
 	}
 	if data, err := os.ReadFile(marker); err != nil || string(data) != "keep this content" {
 		t.Fatalf("failed staging changed the existing extension: data=%q err=%v", data, err)
