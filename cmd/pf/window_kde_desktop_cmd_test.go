@@ -446,9 +446,14 @@ func TestKDEStateWaiterHandlesImmediateSuccessAndProbeError(t *testing.T) {
 	if err := waitForKWinState(context.Background(), func(context.Context) (bool, error) { return false, cause }); !errors.Is(err, cause) {
 		t.Fatalf("lost error: %v", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := waitForKWinState(ctx, func(context.Context) (bool, error) { return false, nil }); !errors.Is(err, context.Canceled) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancelCause := errors.New("verification interrupted")
+	cancel(cancelCause)
+	err := waitForKWinState(ctx, func(context.Context) (bool, error) {
+		t.Fatal("canceled verification queried the compositor")
+		return false, nil
+	})
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, cancelCause) {
 		t.Fatalf("canceled wait succeeded: %v", err)
 	}
 }

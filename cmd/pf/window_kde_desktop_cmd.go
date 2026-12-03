@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 	"strconv"
@@ -88,21 +89,24 @@ func waitForKWinState(ctx context.Context, probe func(context.Context) (bool, er
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
+			return err
+		}
 		ok, err := probe(ctx)
 		if err != nil {
-			return errors.Join(ctx.Err(), err)
+			return errors.Join(contextutil.ErrorWithCause(ctx), err)
 		}
 		if ok {
 			// A positive compositor observation does not authorize success
 			// after the caller has canceled the verification request.
-			if ctxErr := ctx.Err(); ctxErr != nil {
+			if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
 				return ctxErr
 			}
 			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return contextutil.ErrorWithCause(ctx)
 		case <-ticker.C:
 		}
 	}
