@@ -369,9 +369,9 @@ func TestPortalImmediateCapturePolicyExpirationNeverPublishesPixels(t *testing.T
 	}
 }
 
-// The portal delivers a full-screen PNG. A requested region completely
-// outside that image is not a successful capture of transparent pixels.
-func TestSyntheticScreenshotPortalRejectsWhollyOutsideCaptureRegion(t *testing.T) {
+// The portal delivers a full-screen PNG. Every pixel in a requested region
+// must come from that capture.
+func TestSyntheticScreenshotPortalRejectsUncoveredCaptureRegion(t *testing.T) {
 	backend, portal := newSyntheticScreenshotPortal(t)
 	path := filepath.Join(t.TempDir(), "screen.png")
 	f, err := os.Create(path)
@@ -388,12 +388,21 @@ func TestSyntheticScreenshotPortalRejectsWhollyOutsideCaptureRegion(t *testing.T
 	portal.mu.Lock()
 	portal.uri = "file://" + path
 	portal.mu.Unlock()
-	for _, rect := range []image.Rectangle{image.Rect(8, 8, 10, 10), image.Rect(-10, -10, -8, -8)} {
+	for _, rect := range []image.Rectangle{
+		image.Rect(8, 8, 10, 10), image.Rect(-10, -10, -8, -8),
+		image.Rect(-1, 1, 2, 3), image.Rect(1, -1, 3, 2),
+		image.Rect(2, 1, 5, 3), image.Rect(1, 2, 3, 5),
+	} {
 		img, err := backend.Grab(context.Background(), rect)
 		if err == nil || img != nil || !strings.Contains(err.Error(), "outside") {
 			t.Fatalf("out-of-bounds screenshot %v returned image=%v error=%v", rect, img, err)
 		}
 	}
+	rect := image.Rect(-1, 1, 2, 3)
+	if hash, err := backend.GrabRegionHash(t.Context(), rect); err == nil || hash != 0 {
+		t.Fatalf("uncovered screenshot %v returned hash=%08x error=%v", rect, hash, err)
+	}
+
 }
 
 // A revoked capture must not progress to backend initialization or expose pixels,

@@ -430,11 +430,10 @@ func (b *PortalDBusBackend) Grab(ctx context.Context, rect image.Rectangle) (img
 			if rect.Empty() {
 				return img, nil
 			}
-			// A requested region entirely outside the captured workspace is
-			// not a successful image capture. Other backends fail closed here;
-			// returning an empty image would let callers hash blank pixels.
-			if rect.Intersect(img.Bounds()).Empty() {
-				return nil, fmt.Errorf("screen/portal: requested region is outside captured image")
+			// A successful region capture must contain only observed pixels.
+			// Reject incomplete coverage before a crop can pad it with zeros.
+			if !rect.In(img.Bounds()) {
+				return nil, fmt.Errorf("screen/portal: requested region extends outside captured image")
 			}
 			return cropImage(img, rect), nil
 		}
