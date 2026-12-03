@@ -112,8 +112,11 @@ func collectOne(ctx context.Context, sc Screenshotter, rect image.Rectangle, tim
 	elapsed := time.Since(started)
 	captureErr := captureCtx.Err()
 	cancel()
-	if err == nil && captureErr != nil {
+	switch {
+	case err == nil:
 		err = captureErr
+	case captureErr != nil && !errors.Is(err, captureErr):
+		err = errors.Join(captureErr, err)
 	}
 	if err != nil {
 		return 0, image.Rectangle{}, err

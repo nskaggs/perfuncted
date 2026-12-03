@@ -171,6 +171,19 @@ func TestCollectCapturesAndPreservesFailureCounts(t *testing.T) {
 			t.Fatalf("durations=%v timeout error=%#v", durations, err)
 		}
 	})
+	t.Run("backend error after per-capture deadline", func(t *testing.T) {
+		failure := errors.New("frame transport failed")
+		sc := fakeScreenshotter{grab: func(ctx context.Context, _ image.Rectangle) (image.Image, error) {
+			<-ctx.Done()
+			return nil, failure
+		}}
+		durations, _, err := Collect(t.Context(), sc, image.Rectangle{}, 1, time.Millisecond)
+		var collectionErr *CollectionError
+		if len(durations) != 0 || !errors.As(err, &collectionErr) || !collectionErr.TimedOut ||
+			!errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, failure) {
+			t.Fatalf("durations=%v timeout evidence=%#v", durations, err)
+		}
+	})
 	t.Run("caller canceled before capture", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
