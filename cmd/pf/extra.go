@@ -131,6 +131,8 @@ func runCmd(
 		Short: "Run CLI commands from a script file or stdin",
 		Long: `Run CLI commands from a script file or stdin.
 
+Scripted window moves preserve coordinates whose flags are omitted.
+
 Use --workflow-id to expose same-user pause, resume, stop, and status controls:
 
   pf run task.pf --workflow-id task-1
@@ -314,7 +316,20 @@ func (s *scriptRunner) execWindow(
 		if err != nil {
 			return err
 		}
-		if err := target.WithContext(s.ctx).Move(x, y); err != nil {
+		target = target.WithContext(s.ctx)
+		if x == nil || y == nil {
+			info, err := target.Info()
+			if err != nil {
+				return err
+			}
+			if x == nil {
+				x = &info.X
+			}
+			if y == nil {
+				y = &info.Y
+			}
+		}
+		if err := target.Move(*x, *y); err != nil {
 			return err
 		}
 		return s.syncWindows()
@@ -323,11 +338,14 @@ func (s *scriptRunner) execWindow(
 		if err != nil {
 			return err
 		}
+		if w == nil || h == nil {
+			return fmt.Errorf("script line %d: window resize requires --w and --h", lineNo)
+		}
 		target, err := s.targetForTitle(title)
 		if err != nil {
 			return err
 		}
-		if err := target.WithContext(s.ctx).Resize(w, h); err != nil {
+		if err := target.WithContext(s.ctx).Resize(*w, *h); err != nil {
 			return err
 		}
 		return s.syncWindows()
@@ -411,41 +429,41 @@ func (s *scriptRunner) runWindowAction(
 }
 
 // Move and resize use the same selector grammar with different axis flags.
-func parseWindowGeometryArgs(args []string, firstFlag, secondFlag string) (title string, first, second int, err error) {
+func parseWindowGeometryArgs(args []string, firstFlag, secondFlag string) (title string, first, second *int, err error) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch arg {
 		case firstFlag, secondFlag:
 			i++
 			if i == len(args) {
-				return "", 0, 0, fmt.Errorf("%s requires a value", arg)
+				return "", nil, nil, fmt.Errorf("%s requires a value", arg)
 			}
 			n, err := strconv.Atoi(args[i])
 			if err != nil {
-				return "", 0, 0, err
+				return "", nil, nil, err
 			}
 			if arg == firstFlag {
-				first = n
+				first = &n
 			} else {
-				second = n
+				second = &n
 			}
 			continue
 		case "--title":
 			i++
 			if i == len(args) {
-				return "", 0, 0, errors.New("--title requires a value")
+				return "", nil, nil, errors.New("--title requires a value")
 			}
 			arg = args[i]
 		default:
 			if strings.HasPrefix(arg, "--") {
-				return "", 0, 0, fmt.Errorf("unknown window option %q", arg)
+				return "", nil, nil, fmt.Errorf("unknown window option %q", arg)
 			}
 		}
 		if strings.TrimSpace(arg) == "" {
-			return "", 0, 0, errors.New("explicit window title must not be blank")
+			return "", nil, nil, errors.New("explicit window title must not be blank")
 		}
 		if title != "" {
-			return "", 0, 0, errors.New("multiple window titles")
+			return "", nil, nil, errors.New("multiple window titles")
 		}
 		title = arg
 	}

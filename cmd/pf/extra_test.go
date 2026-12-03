@@ -531,6 +531,41 @@ func TestScriptRunnerStoppedOnCanceledContext(t *testing.T) {
 	}
 }
 
+type scriptMoveRecorder struct {
+	pftest.Manager
+	moves []image.Point
+}
+
+func (m *scriptMoveRecorder) MoveByID(_ context.Context, _ string, x, y int) error {
+	m.moves = append(m.moves, image.Pt(x, y))
+	return nil
+}
+
+func TestScriptWindowMovePreservesOmittedAxes(t *testing.T) {
+	for _, tc := range []struct {
+		args string
+		want image.Point
+	}{
+		{"--x 80", image.Pt(80, 40)},
+		{"--y 90", image.Pt(30, 90)},
+		{"--x 0 --y 0", image.Point{}},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			manager := &scriptMoveRecorder{}
+			manager.Lists = [][]window.Info{{{NativeID: "win", Title: "Editor", X: 30, Y: 40, W: 200, H: 100}}}
+			session := pftest.New(nil, nil, manager, nil)
+			defer session.Close()
+			runner := &scriptRunner{ctx: t.Context(), pf: session, out: io.Discard}
+			if err := runner.run(strings.NewReader("window select title=Editor\nwindow move " + tc.args + "\n")); err != nil {
+				t.Fatal(err)
+			}
+			if len(manager.moves) != 1 || manager.moves[0] != tc.want {
+				t.Fatalf("moves = %v, want one move to %v", manager.moves, tc.want)
+			}
+		})
+	}
+}
+
 func TestScriptRunnerValidatesMoveResizeOptions(t *testing.T) {
 	for _, args := range [][]string{{"--title"}, {"--x"}, {"--y"}, {"--x", "x"}, {"--y", "x"}} {
 		if _, _, _, err := parseWindowGeometryArgs(args, "--x", "--y"); err == nil {
@@ -543,12 +578,12 @@ func TestScriptRunnerValidatesMoveResizeOptions(t *testing.T) {
 		}
 	}
 	title, x, y, err := parseWindowGeometryArgs([]string{"--title", "Editor", "--x", "-30", "--y", "22"}, "--x", "--y")
-	if err != nil || title != "Editor" || x != -30 || y != 22 {
-		t.Fatalf("move %q,%d,%d: %v", title, x, y, err)
+	if err != nil || title != "Editor" || x == nil || y == nil || *x != -30 || *y != 22 {
+		t.Fatalf("move options parsed incorrectly for %q: %v", title, err)
 	}
 	title, w, h, err := parseWindowGeometryArgs([]string{"Editor", "--w", "200", "--h", "100"}, "--w", "--h")
-	if err != nil || title != "Editor" || w != 200 || h != 100 {
-		t.Fatalf("resize %q,%d,%d: %v", title, w, h, err)
+	if err != nil || title != "Editor" || w == nil || h == nil || *w != 200 || *h != 100 {
+		t.Fatalf("resize options parsed incorrectly for %q: %v", title, err)
 	}
 }
 
