@@ -556,6 +556,12 @@ func TestWlrQueuedConnectionCancelsBeforeConnectorCall(t *testing.T) {
 	entered := make(chan struct{})
 	backend.initJanitor = func() { close(entered) }
 	backend.ctxMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			backend.ctxMu.Unlock()
+		}
+	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -564,20 +570,20 @@ func TestWlrQueuedConnectionCancelsBeforeConnectorCall(t *testing.T) {
 	select {
 	case <-entered:
 	case <-time.After(time.Second):
-		backend.ctxMu.Unlock()
 		cancel()
 		t.Fatal("operation did not reach queued initialization")
 	}
 	cancel()
-	backend.ctxMu.Unlock()
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled queued connection returned %v", err)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("canceled queued connection did not finish")
+		t.Fatal("canceled queued connection waited for the active capture lock")
 	}
+	backend.ctxMu.Unlock()
+	locked = false
 	if calls := connectCalls.Load(); calls != 0 {
 		t.Fatalf("canceled operation invoked connector %d times", calls)
 	}
@@ -589,12 +595,42 @@ func TestWlrQueuedConnectionCancelsBeforeConnectorCall(t *testing.T) {
 	}
 }
 
+func TestWlrResolutionDeadlineDoesNotWaitForCaptureLock(t *testing.T) {
+	backend := &WlrScreencopyBackend{pW: 1920, pH: 1080}
+	backend.ctxMu.Lock()
+	defer backend.ctxMu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		w, h, err := backend.ResolutionWithContext(ctx)
+		if w != 0 || h != 0 {
+			err = fmt.Errorf("resolution returned %dx%d: %w", w, h, err)
+		}
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("resolution returned %v, want deadline", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("resolution was blocked behind the active capture lock")
+	}
+}
+
 func TestWlrCloseDuringQueuedConnectionPreventsNewTransport(t *testing.T) {
 	var connectCalls atomic.Int32
 	backend := NewWlrScreencopyBackendWithConnector("unused", func(string) (*wl.Context, error) { connectCalls.Add(1); return &wl.Context{}, nil }, time.Minute)
 	entered := make(chan struct{})
 	backend.initJanitor = func() { close(entered) }
 	backend.ctxMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			backend.ctxMu.Unlock()
+		}
+	}()
 	pending := make(chan error, 1)
 	go func() {
 		pending <- backend.withWlrContextContext(context.Background(), func(*wl.Context, context.Context) error { return nil })
@@ -602,7 +638,6 @@ func TestWlrCloseDuringQueuedConnectionPreventsNewTransport(t *testing.T) {
 	select {
 	case <-entered:
 	case <-time.After(time.Second):
-		backend.ctxMu.Unlock()
 		t.Fatal("operation did not reach queued initialization")
 	}
 	closeDone := make(chan error, 1)
@@ -610,18 +645,18 @@ func TestWlrCloseDuringQueuedConnectionPreventsNewTransport(t *testing.T) {
 	select {
 	case <-backend.done:
 	case <-time.After(time.Second):
-		backend.ctxMu.Unlock()
 		t.Fatal("Close did not retire backend")
 	}
-	backend.ctxMu.Unlock()
 	select {
 	case err := <-pending:
 		if err == nil || !strings.Contains(err.Error(), "closed") {
 			t.Fatalf("queued call survived backend Close: %v", err)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("queued call never returned")
+		t.Fatal("queued call waited for the capture lock after shutdown")
 	}
+	backend.ctxMu.Unlock()
+	locked = false
 	select {
 	case err := <-closeDone:
 		if err != nil {

@@ -2,6 +2,7 @@ package screen
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"os"
@@ -26,17 +27,45 @@ var (
 	// Cache retention is an idle-resource policy, not a capture operation
 	// deadline. Active captures remain governed by their caller context.
 	defaultWlrCacheTTL = 5 * time.Minute
+	errWlrClosed       = errors.New("screen/wlr: backend is closed")
 )
 
 // bufInfo describes the raw buffer provided by the compositor (format, dims).
 // It is used to detect when a pooled mmap + shm file must be reallocated.
 type bufInfo struct{ format, width, height, stride uint32 }
 
+// wlrCaptureLock serializes connection state while allowing queued callers to
+// leave on cancellation or shutdown. Cleanup takes the lock without cancellation.
+type wlrCaptureLock struct {
+	once sync.Once
+	slot chan struct{}
+}
+
+func (l *wlrCaptureLock) channel() chan struct{} {
+	l.once.Do(func() { l.slot = make(chan struct{}, 1) })
+	return l.slot
+}
+
+func (l *wlrCaptureLock) Lock() { l.channel() <- struct{}{} }
+
+func (l *wlrCaptureLock) lockContext(ctx context.Context, closed <-chan struct{}) error {
+	select {
+	case l.channel() <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-closed:
+		return errWlrClosed
+	}
+}
+
+func (l *wlrCaptureLock) Unlock() { <-l.slot }
+
 // WlrScreencopyBackend captures pixels through wlr-screencopy.
 type WlrScreencopyBackend struct {
 	sock string
 	// ctxMu protects the connection, lastUsed, and cached capture buffer.
-	ctxMu        sync.Mutex
+	ctxMu        wlrCaptureLock
 	ctx          *wl.Context
 	lastUsed     time.Time
 	connect      func(context.Context, string) (*wl.Context, error)
@@ -143,7 +172,7 @@ func (b *WlrScreencopyBackend) withWlrContextContext(ctx context.Context, fn fun
 		return fmt.Errorf("screen/wlr: backend is nil")
 	}
 	if b.closed.Load() {
-		return fmt.Errorf("screen/wlr: backend is closed")
+		return errWlrClosed
 	}
 	// Only constructors install the connector and janitor lifecycle. A
 	// zero-value or partially constructed backend cannot safely capture.
@@ -152,13 +181,22 @@ func (b *WlrScreencopyBackend) withWlrContextContext(ctx context.Context, fn fun
 	}
 	b.initJanitor()
 
-	b.ctxMu.Lock()
+	if lockErr := b.ctxMu.lockContext(ctx, b.done); lockErr != nil {
+		return lockErr
+	}
 	defer b.ctxMu.Unlock()
-	if b.closed.Load() {
-		return fmt.Errorf("screen/wlr: backend is closed")
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
 	}
 	operationCtx, cancel := context.WithCancel(ctx)
 	b.activeMu.Lock()
+	if b.closed.Load() {
+		b.activeMu.Unlock()
+		cancel()
+		return errWlrClosed
+	}
 	b.activeCancel = cancel
 	b.activeMu.Unlock()
 	defer func() {
@@ -608,7 +646,8 @@ func (b *WlrScreencopyBackend) Resolution() (int, int, error) {
 	return b.ResolutionWithContext(context.Background())
 }
 
-// ResolutionWithContext returns output dimensions after synchronizing the compositor.
+// ResolutionWithContext returns the current connection's cached mode, or
+// obtains the dimensions from a full capture if no mode has been observed.
 func (b *WlrScreencopyBackend) ResolutionWithContext(ctx context.Context) (int, int, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -618,11 +657,19 @@ func (b *WlrScreencopyBackend) ResolutionWithContext(ctx context.Context) (int, 
 		return 0, 0, fmt.Errorf("screen/wlr: backend is nil")
 	}
 	if b.closed.Load() {
-		return 0, 0, fmt.Errorf("screen/wlr: backend is closed")
+		return 0, 0, errWlrClosed
 	}
-	b.ctxMu.Lock()
+	if err := b.ctxMu.lockContext(ctx, b.done); err != nil {
+		return 0, 0, err
+	}
 	pW, pH := b.pW, b.pH
 	b.ctxMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
+	}
+	if b.closed.Load() {
+		return 0, 0, errWlrClosed
+	}
 
 	if pW > 0 && pH > 0 {
 		return pW, pH, nil
