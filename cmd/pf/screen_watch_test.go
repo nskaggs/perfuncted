@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/pftest"
 	"github.com/nskaggs/perfuncted/v2/screen"
@@ -142,6 +143,53 @@ func TestScreenWatchLegacyHashCompatibility(t *testing.T) {
 				if err := json.Unmarshal([]byte(out), &m); err != nil || len(m) != 3 || m["event"] != "initial" || m["hash"] != "0xecbb4b55" || m["timestamp"] == nil {
 					t.Fatalf("legacy %q: %v", out, err)
 				}
+			}
+		})
+	}
+}
+
+type watchTruncatingWriter struct {
+	writes int
+}
+
+func (w *watchTruncatingWriter) Write(data []byte) (int, error) {
+	w.writes++
+	return len(data) - 1, nil
+}
+
+func TestScreenWatchStopsAfterIncompleteOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"hash text", nil},
+		{"hash JSON", []string{"--output", "json"}},
+		{"geometry JSON", []string{"--output", "json", "--changes"}},
+		{"pixels JSON", []string{"--output", "json", "--changes", "--include-pixels"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			samples := 0
+			sc := &pftest.Screenshotter{GrabFunc: func(ctx context.Context, rect image.Rectangle) (image.Image, error) {
+				samples++
+				if samples > 1 {
+					cancel()
+					return nil, ctx.Err()
+				}
+				return image.NewRGBA(rect), nil
+			}}
+			cmd := screenCmd(func(context.Context) (*perfuncted.Session, error) {
+				return pftest.New(sc, nil, nil, nil), nil
+			})
+			out := &watchTruncatingWriter{}
+			cmd.SilenceUsage = true
+			cmd.SilenceErrors = true
+			cmd.SetOut(out)
+			cmd.SetArgs(append([]string{"watch", "--rect", "0,0,2,2", "--poll", "1ms"}, tc.args...))
+			err := cmd.ExecuteContext(ctx)
+			if !errors.Is(err, io.ErrShortWrite) || samples != 1 || out.writes != 1 {
+				t.Fatalf("watch returned err=%v after %d samples and %d writes", err, samples, out.writes)
 			}
 		})
 	}

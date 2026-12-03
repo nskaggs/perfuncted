@@ -567,7 +567,8 @@ Runs until --duration expires or Ctrl+C.`,
 			first := true
 			start := time.Now()
 			streak := 0
-			enc := json.NewEncoder(cmd.OutOrStdout())
+			out := watchRecordWriter{cmd.OutOrStdout()}
+			enc := json.NewEncoder(out)
 			timer := time.NewTimer(poll)
 			stopAndDrainTimer(timer)
 			defer timer.Stop()
@@ -602,7 +603,7 @@ Runs until --duration expires or Ctrl+C.`,
 							return err
 						}
 					} else {
-						if err := writeCLIOutput(cmd.OutOrStdout(), "%s  0x%08x  (initial)\n", ts, h); err != nil {
+						if err := writeCLIOutput(out, "%s  0x%08x  (initial)\n", ts, h); err != nil {
 							return err
 						}
 					}
@@ -616,7 +617,7 @@ Runs until --duration expires or Ctrl+C.`,
 							return err
 						}
 					} else {
-						if err := writeCLIOutput(cmd.OutOrStdout(), "%s  0x%08x  (+%s after %d stable)\n", ts, h, elapsed.Round(time.Millisecond), streak); err != nil {
+						if err := writeCLIOutput(out, "%s  0x%08x  (+%s after %d stable)\n", ts, h, elapsed.Round(time.Millisecond), streak); err != nil {
 							return err
 						}
 					}
