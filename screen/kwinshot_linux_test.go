@@ -13,6 +13,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -387,6 +388,31 @@ func TestKWinRawCaptureRejectsInvalidCropBeforeReadingPixels(t *testing.T) {
 		if img != nil || err == nil || !strings.Contains(err.Error(), tc.want) || source.Len() != len(pixels) {
 			t.Errorf("region %v returned image=%t err=%v after reading %d bytes", tc.region, img != nil, err, len(pixels)-source.Len())
 		}
+	}
+}
+
+type cancelOnFrameEOF struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+func (r cancelOnFrameEOF) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if errors.Is(err, io.EOF) {
+		r.cancel()
+	}
+	return n, err
+}
+
+func TestKWinRawCaptureDoesNotPublishAfterCancellationAtEOF(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	frame := image.Rect(0, 0, 2, 1)
+	pixels := []byte{1, 2, 3, 255, 4, 5, 6, 255}
+	source := cancelOnFrameEOF{Reader: bytes.NewReader(pixels), cancel: cancel}
+	img, err := decodeKWinPixelsStream(ctx, source, frame, nil, image.Rectangle{})
+	if img != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("capture cancelled before EOF returned image=%t err=%v", img != nil, err)
 	}
 }
 

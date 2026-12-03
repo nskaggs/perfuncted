@@ -345,18 +345,9 @@ func decodeKWinRawPixelsStream(ctx context.Context, reader io.Reader, rect image
 		return nil, err
 	}
 	full := image.Rect(0, 0, layout.width, layout.height)
-	decoded := full
-	if !region.Empty() {
-		switch {
-		case region.Intersect(full).Empty():
-			return nil, fmt.Errorf("screen/kwin: region outside captured workspace")
-		case region.In(full):
-			decoded = region
-		default:
-			if _, _, ok := captureCropDimensions(region); !ok {
-				return nil, fmt.Errorf("screen/kwin: crop dimensions exceed screenshot limits")
-			}
-		}
+	decoded, err := kwinRawDecodeBounds(full, region)
+	if err != nil {
+		return nil, err
 	}
 	img := image.NewNRGBA(decoded)
 	var consumed uint64
@@ -373,7 +364,29 @@ func decodeKWinRawPixelsStream(ctx context.Context, reader io.Reader, rect image
 	} else if !errors.Is(err, io.EOF) {
 		return nil, kwinPipeReadError(ctx, err)
 	}
-	return cropKWinPixels(img, region)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	cropped, cropErr := cropKWinPixels(img, region)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	return cropped, cropErr
+}
+
+func kwinRawDecodeBounds(full, region image.Rectangle) (image.Rectangle, error) {
+	switch {
+	case region.Empty():
+		return full, nil
+	case region.In(full):
+		return region, nil
+	case !region.Overlaps(full):
+		return image.Rectangle{}, fmt.Errorf("screen/kwin: region outside captured workspace")
+	}
+	if _, _, ok := captureCropDimensions(region); !ok {
+		return image.Rectangle{}, fmt.Errorf("screen/kwin: crop dimensions exceed screenshot limits")
+	}
+	return full, nil
 }
 
 func readKWinPixelRows(ctx context.Context, reader io.Reader, img *image.NRGBA, decoded image.Rectangle, layout kwinRawPixelLayout, consumed *uint64) error {
