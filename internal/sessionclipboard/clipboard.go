@@ -13,10 +13,11 @@ import (
 type Owner struct {
 	backend clipboard.Clipboard
 	gate    capability.Admission
+	writes  chan struct{}
 }
 
 func New(gate capability.Admission, backend clipboard.Clipboard) *Owner {
-	return &Owner{backend: backend, gate: gate}
+	return &Owner{backend: backend, gate: gate, writes: make(chan struct{}, 1)}
 }
 
 // Install is used only during unpublished session construction.
@@ -34,10 +35,30 @@ func (o *Owner) Get(ctx context.Context) (string, error) {
 	return capability.Read(ctx, o.gate, "clipboard", "get", o.backend.Get)
 }
 func (o *Owner) Set(ctx context.Context, text string) error {
+	return o.SetAndUse(ctx, text, nil)
+}
+
+// SetAndUse holds the session's clipboard write slot through an optional
+// consumer, keeping another write from changing the staged selection.
+func (o *Owner) SetAndUse(ctx context.Context, text string, use func(context.Context) error) error {
 	if err := o.CheckAvailable("set"); err != nil {
 		return err
 	}
-	return capability.Write(ctx, o.gate, "clipboard", "set", func(ctx context.Context) error { return o.backend.Set(ctx, text) })
+	writeCtx, cancel := o.gate.BackendContext(ctx)
+	defer cancel()
+	select {
+	case <-writeCtx.Done():
+		return writeCtx.Err()
+	case o.writes <- struct{}{}:
+		defer func() { <-o.writes }()
+	}
+	if err := capability.Write(writeCtx, o.gate, "clipboard", "set", func(ctx context.Context) error { return o.backend.Set(ctx, text) }); err != nil {
+		return err
+	}
+	if use != nil {
+		return use(ctx)
+	}
+	return nil
 }
 func (o *Owner) Close() error {
 	if o == nil || util.IsNil(o.backend) {

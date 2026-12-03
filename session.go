@@ -990,17 +990,15 @@ func (s *sessionCore) pasteWithInputContext(
 	if err := input.CheckAvailable("keyboard"); err != nil {
 		return err
 	}
-	if err := s.clipboard.Set(ctx, text); err != nil {
-		return err
-	}
-	// Clipboard ownership can finish after the caller has canceled. Do not
-	// dispatch the paste shortcut after authorization has ended.
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
+	return s.clipboard.SetAndUse(ctx, text, func(ctx context.Context) error {
+		// The caller can revoke permission after the clipboard write succeeds.
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
-	}
-	return input.Type(ctx, "{ctrl+v}")
+		return input.Type(ctx, "{ctrl+v}")
+	})
 }
 
 type inputState = sessioninput.Owner

@@ -188,6 +188,57 @@ type cancelAfterSetClipboard struct {
 	setCalls int
 }
 
+type bufferedSelectionPasteInput struct {
+	pftest.Inputter
+	clipboard *pftest.Clipboard
+	entered   chan struct{}
+	resume    <-chan struct{}
+	observed  string
+}
+
+func (i *bufferedSelectionPasteInput) Type(ctx context.Context, _ string) error {
+	close(i.entered)
+	select {
+	case <-i.resume:
+		var err error
+		i.observed, err = i.clipboard.Get(ctx)
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestSessionPastePreventsAnotherClipboardWriteBeforeDispatchCompletes(t *testing.T) {
+	cb := &pftest.Clipboard{}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	resume := make(chan struct{})
+	input := &bufferedSelectionPasteInput{clipboard: cb, entered: make(chan struct{}), resume: resume}
+	session := pftest.New(nil, input, nil, cb)
+	defer session.Close()
+	done := make(chan error, 1)
+	go func() { done <- session.WithContext(ctx).Paste("first selection") }()
+	select {
+	case <-input.entered:
+	case <-ctx.Done():
+		t.Fatal("paste shortcut never reached the backend")
+	}
+	err := session.Clipboard().WithContext(ctx).WithTimeout(50 * time.Millisecond).Set("competing selection")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("concurrent clipboard write returned %v, want deadline while paste owns the selection", err)
+	}
+	close(resume)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if input.observed != "first selection" {
+		t.Fatalf("paste read %q, want the selection it staged", input.observed)
+	}
+	if err := session.Clipboard().WithContext(ctx).Set("next selection"); err != nil || cb.Text != "next selection" {
+		t.Fatalf("clipboard write after paste returned %v, selection=%q", err, cb.Text)
+	}
+}
+
 func (c *cancelAfterSetClipboard) Set(_ context.Context, text string) error {
 	c.setCalls++
 	c.Text = text
