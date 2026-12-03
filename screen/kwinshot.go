@@ -291,21 +291,29 @@ type kwinRawPixelLayout struct {
 // QImage uses native ARGB byte order for format 6 and byte-ordered RGBA
 // for formats 17 and 18. KWin ships either premultiplied layout.
 const (
+	kwinRGB32                 = 4
+	kwinARGB32                = 5
 	kwinARGB32Premultiplied   = 6
+	kwinRGBX8888              = 16
 	kwinRGBA8888              = 17
 	kwinRGBA8888Premultiplied = 18
 )
 
 func parseKWinRawPixelLayout(rect image.Rectangle, results map[string]dbus.Variant) (kwinRawPixelLayout, error) {
-	w, h := kwinImageSize(rect, results)
+	w, err := kwinRawMetadata(results, "width", rect.Dx())
+	if err != nil {
+		return kwinRawPixelLayout{}, err
+	}
+	h, err := kwinRawMetadata(results, "height", rect.Dy())
+	if err != nil {
+		return kwinRawPixelLayout{}, err
+	}
 	if !validCaptureDimensions(uint64(w), uint64(h)) {
 		return kwinRawPixelLayout{}, fmt.Errorf("screen/kwin: invalid pixel dimensions %dx%d", w, h)
 	}
-	stride := w * 4
-	if sv, ok := results["stride"]; ok {
-		if s, ok := sv.Value().(uint32); ok && s > 0 {
-			stride = int(s)
-		}
+	stride, err := kwinRawMetadata(results, "stride", w*4)
+	if err != nil {
+		return kwinRawPixelLayout{}, err
 	}
 	rowBytes := uint64(w) * 4
 	if stride <= 0 || uint64(stride) < rowBytes {
@@ -315,10 +323,18 @@ func parseKWinRawPixelLayout(rect image.Rectangle, results map[string]dbus.Varia
 	if required > maxRawCaptureBytes {
 		return kwinRawPixelLayout{}, fmt.Errorf("screen/kwin: raw frame size %d exceeds %d bytes", required, maxRawCaptureBytes)
 	}
-	format, _ := results["format"].Value().(uint32)
+	format, err := kwinRawMetadata(results, "format", kwinARGB32)
+	if err != nil {
+		return kwinRawPixelLayout{}, err
+	}
+	switch format {
+	case kwinRGB32, kwinARGB32, kwinARGB32Premultiplied, kwinRGBX8888, kwinRGBA8888, kwinRGBA8888Premultiplied:
+	default:
+		return kwinRawPixelLayout{}, fmt.Errorf("screen/kwin: unsupported raw pixel format %d", format)
+	}
 	return kwinRawPixelLayout{
 		width: w, height: h, stride: stride, required: required,
-		isRGBA:        format == kwinRGBA8888 || format == kwinRGBA8888Premultiplied,
+		isRGBA:        format == kwinRGBX8888 || format == kwinRGBA8888 || format == kwinRGBA8888Premultiplied,
 		premultiplied: format == kwinARGB32Premultiplied || format == kwinRGBA8888Premultiplied,
 	}, nil
 }
@@ -470,22 +486,16 @@ func cropKWinPixels(img image.Image, region image.Rectangle) (image.Image, error
 	return requireCapturedImage("screen/kwin", cropImage(img, region))
 }
 
-func kwinImageSize(rect image.Rectangle, results map[string]dbus.Variant) (w, h int) {
-	w, h = rect.Dx(), rect.Dy()
-	if results == nil {
-		return w, h
+func kwinRawMetadata(results map[string]dbus.Variant, key string, fallback int) (int, error) {
+	field, present := results[key]
+	if !present {
+		return fallback, nil
 	}
-	if sv, ok := results["width"]; ok {
-		if s, ok := sv.Value().(uint32); ok && s > 0 {
-			w = int(s)
-		}
+	value, ok := field.Value().(uint32)
+	if !ok {
+		return 0, fmt.Errorf("screen/kwin: raw pixel %s must be an unsigned 32-bit integer", key)
 	}
-	if sv, ok := results["height"]; ok {
-		if s, ok := sv.Value().(uint32); ok && s > 0 {
-			h = int(s)
-		}
-	}
-	return w, h
+	return int(value), nil
 }
 
 // Resolution returns the native workspace dimensions.

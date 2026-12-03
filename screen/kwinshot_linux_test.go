@@ -440,6 +440,38 @@ func TestKWinRawCaptureDecodesPremultipliedQtColors(t *testing.T) {
 	}
 }
 
+func TestKWinRawCaptureValidatesReportedLayoutBeforeDecoding(t *testing.T) {
+	pixels := []byte{21, 42, 63, 255, 0, 0, 0, 255}
+	rect := image.Rect(0, 0, 2, 1)
+	for _, bad := range []struct {
+		key   string
+		value any
+	}{
+		{"width", uint32(0)},
+		{"height", float64(1)},
+		{"stride", uint32(0)},
+		{"stride", "8"},
+		{"format", uint32(13)}, // RGB888 uses three bytes per pixel.
+		{"format", "17"},
+	} {
+		t.Run(bad.key, func(t *testing.T) {
+			meta := map[string]dbus.Variant{bad.key: dbus.MakeVariant(bad.value)}
+			img, err := decodeKWinFixture(t.Context(), pixels, rect, meta)
+			if img != nil || err == nil {
+				t.Fatalf("raw capture accepted %s=%v: image=%v err=%v", bad.key, bad.value, img, err)
+			}
+		})
+	}
+	meta := map[string]dbus.Variant{"format": dbus.MakeVariant(uint32(16))} // RGBX8888
+	img, err := decodeKWinFixture(t.Context(), pixels, rect, meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := img.At(0, 0); got != (color.NRGBA{R: 21, G: 42, B: 63, A: 255}) {
+		t.Fatalf("byte-ordered RGBX decoded as %+v", got)
+	}
+}
+
 func TestKWinPNGPixelCaptureIgnoresUntrustedRawFormatMetadata(t *testing.T) {
 	source := image.NewNRGBA(image.Rect(0, 0, 2, 1))
 	source.SetNRGBA(0, 0, color.NRGBA{1, 2, 3, 255})
