@@ -2,11 +2,14 @@ package screen
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"image"
 	"image/png"
 	"io"
+
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 )
 
 const (
@@ -22,8 +25,8 @@ func validCaptureDimensions(width, height uint64) bool {
 
 // decodeCapturePNG checks the first chunk before image/png allocates the
 // framebuffer. Replaying the prefix also supports nonseekable transports.
-func decodeCapturePNG(source io.Reader) (image.Image, error) {
-	input := io.LimitReader(source, maxCapturePNGBytes)
+func decodeCapturePNG(ctx context.Context, source io.Reader) (image.Image, error) {
+	input := io.LimitReader(contextutil.Reader(ctx, source), maxCapturePNGBytes)
 	var prefix [24]byte
 	if _, err := io.ReadFull(input, prefix[:]); err != nil {
 		return nil, err
@@ -35,5 +38,9 @@ func decodeCapturePNG(source io.Reader) (image.Image, error) {
 	if !validCaptureDimensions(uint64(width), uint64(height)) {
 		return nil, fmt.Errorf("PNG dimensions %dx%d exceed screenshot limits", width, height)
 	}
-	return png.Decode(io.MultiReader(bytes.NewReader(prefix[:]), input))
+	frame, err := png.Decode(io.MultiReader(bytes.NewReader(prefix[:]), input))
+	if cancelErr := contextutil.ErrorWithCause(ctx); cancelErr != nil {
+		return nil, cancelErr
+	}
+	return frame, err
 }

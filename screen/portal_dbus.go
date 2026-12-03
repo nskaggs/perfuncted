@@ -402,7 +402,7 @@ func (b *PortalDBusBackend) Grab(ctx context.Context, rect image.Rectangle) (img
 				defer close(interruptDone)
 				_ = f.Close()
 			})
-			img, err := decodeCapturePNG(f)
+			img, err := decodeCapturePNG(requestCtx, f)
 			if !stopInterrupt() {
 				<-interruptDone
 			}

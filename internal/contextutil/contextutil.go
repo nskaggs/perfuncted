@@ -61,6 +61,21 @@ type writerFunc func([]byte) (int, error)
 
 func (write writerFunc) Write(p []byte) (int, error) { return write(p) }
 
+// Reader checks ctx before handing each read to src. The caller owns
+// interrupting a read that is already in progress.
+func Reader(ctx context.Context, src io.Reader) io.Reader {
+	return readerFunc(func(p []byte) (int, error) {
+		if err := ErrorWithCause(ctx); err != nil {
+			return 0, err
+		}
+		return src.Read(p)
+	})
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (read readerFunc) Read(p []byte) (int, error) { return read(p) }
+
 // noninteractiveStartupKey carries only a restriction on implicit backend
 // acquisition. It cannot grant access to a provider or alter operation policy.
 type noninteractiveStartupKey struct{}

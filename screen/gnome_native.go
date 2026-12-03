@@ -91,7 +91,7 @@ func (b *GnomeNativeScreenBackend) Grab(ctx context.Context, rect image.Rectangl
 	if _, seekErr := f.Seek(0, 0); seekErr != nil {
 		return nil, fmt.Errorf("screen/gnome-native: rewind transport: %w", seekErr)
 	}
-	img, err = decodeCapturePNG(f)
+	img, err = decodeCapturePNG(ctx, f)
 	if err != nil {
 		return nil, fmt.Errorf("screen/gnome-native: decode PNG: %w", err)
 	}

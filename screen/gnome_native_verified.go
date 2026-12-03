@@ -99,7 +99,7 @@ func (b *GnomeNativeScreenBackend) grabVerified(ctx context.Context, rect image.
 	if _, seekErr := file.Seek(0, 0); seekErr != nil {
 		return result, fmt.Errorf("screen/gnome-native: rewind verified screenshot transport: %w", seekErr)
 	}
-	pixels, err := decodeCapturePNG(file)
+	pixels, err := decodeCapturePNG(ctx, file)
 	if err != nil {
 		return result, fmt.Errorf("screen/gnome-native: decode verified PNG: %w", err)
 	}

@@ -278,7 +278,7 @@ func decodeKWinPixelsStream(ctx context.Context, source io.Reader, rect image.Re
 		return nil, err
 	}
 	if isPNG {
-		img, err := decodeKWinPNGCrop(reader, region)
+		img, err := decodeKWinPNGCrop(ctx, reader, region)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
@@ -458,7 +458,7 @@ func decodeKWinPixels(data []byte, rect image.Rectangle, results map[string]dbus
 // frame. PNG and partially clipped crops retain their existing crop semantics.
 func decodeKWinPixelsRegion(data []byte, rect image.Rectangle, results map[string]dbus.Variant, region image.Rectangle) (image.Image, error) { //nolint:gocyclo // raw pixel decoding has format-specific validation branches
 	if bytes.HasPrefix(data, []byte(capturePNGSignature)) {
-		return decodeKWinPNGCrop(bytes.NewReader(data), region)
+		return decodeKWinPNGCrop(context.Background(), bytes.NewReader(data), region)
 	}
 
 	w, h := kwinImageSize(rect, results)
@@ -521,8 +521,8 @@ func decodeKWinPixelsRegion(data []byte, rect image.Rectangle, results map[strin
 	return cropKWinPixels(img, region)
 }
 
-func decodeKWinPNGCrop(source io.Reader, region image.Rectangle) (image.Image, error) {
-	img, err := decodeCapturePNG(source)
+func decodeKWinPNGCrop(ctx context.Context, source io.Reader, region image.Rectangle) (image.Image, error) {
+	img, err := decodeCapturePNG(ctx, source)
 	if err != nil {
 		return nil, fmt.Errorf("screen/kwin: decode PNG: %w", err)
 	}

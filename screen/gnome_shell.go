@@ -229,7 +229,7 @@ func decodeScreenshot(ctx context.Context, path string) (img image.Image, retErr
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("screen/gnome-shell: screenshot transport must be a regular file")
 	}
-	img, err = decodeCapturePNG(f)
+	img, err = decodeCapturePNG(ctx, f)
 	if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
 		return nil, ctxErr
 	}
