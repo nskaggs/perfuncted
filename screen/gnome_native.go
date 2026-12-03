@@ -83,6 +83,11 @@ func (b *GnomeNativeScreenBackend) Grab(ctx context.Context, rect image.Rectangl
 	if err != nil {
 		return nil, err
 	}
+	if !rect.Empty() {
+		if geometryErr := checkGnomeCapturedRegion(capture, rect); geometryErr != nil {
+			return nil, geometryErr
+		}
+	}
 	if _, seekErr := f.Seek(0, 0); seekErr != nil {
 		return nil, fmt.Errorf("screen/gnome-native: rewind transport: %w", seekErr)
 	}
@@ -91,6 +96,14 @@ func (b *GnomeNativeScreenBackend) Grab(ctx context.Context, rect image.Rectangl
 		return nil, fmt.Errorf("screen/gnome-native: decode PNG: %w", err)
 	}
 	return normalizeGnomeCapture(img, capture)
+}
+
+func checkGnomeCapturedRegion(capture gnomebridge.ScreenCapture, rect image.Rectangle) error {
+	if int(capture.X) != rect.Min.X || int(capture.Y) != rect.Min.Y ||
+		int(capture.Width) != rect.Dx() || int(capture.Height) != rect.Dy() {
+		return fmt.Errorf("screen/gnome-native: captured desktop region does not match requested region: %w", find.ErrUnverifiedCaptureGeometry)
+	}
+	return nil
 }
 
 func validateGnomeCaptureRect(rect image.Rectangle) error {

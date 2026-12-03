@@ -18,8 +18,8 @@ import (
 // represents every requested pixel. An ambiguous, clipped, or fractionally
 // scaled capture is rejected instead of publishing inaccurate desktop points.
 //
-// This intentionally uses CaptureRegion rather than Grab: Grab normalizes
-// images after discarding the compositor's capture geometry metadata.
+// This retains native pixels and the verified pixel scale. Grab returns an
+// image resampled to logical coordinates.
 func (b *GnomeNativeScreenBackend) GrabVerified(ctx context.Context, rect image.Rectangle) (result find.VerifiedTemplateCapture, retErr error) {
 	if rect.Empty() {
 		return result, fmt.Errorf("screen/gnome-native: verified capture requires nonempty rectangle")
@@ -80,9 +80,8 @@ func (b *GnomeNativeScreenBackend) grabVerified(ctx context.Context, rect image.
 		}
 		rect = image.Rect(int(captured.X), int(captured.Y), int(captured.X)+int(captured.Width), int(captured.Y)+int(captured.Height))
 	}
-	if captured.X != int32(rect.Min.X) || captured.Y != int32(rect.Min.Y) ||
-		int(captured.Width) != rect.Dx() || int(captured.Height) != rect.Dy() {
-		return result, fmt.Errorf("screen/gnome-native: captured desktop region does not match requested region: %w", find.ErrUnverifiedCaptureGeometry)
+	if geometryErr := checkGnomeCapturedRegion(captured, rect); geometryErr != nil {
+		return result, geometryErr
 	}
 	// The compositor's stage capture scale is independent of the requested
 	// PNG dimensions. A partial capture could otherwise look like a lower

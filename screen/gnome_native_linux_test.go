@@ -65,6 +65,7 @@ type privateGnomeCapture struct {
 	mismatchedGeometry bool
 	removeTransport    bool
 	logicalWidth       int32
+	shiftedRegion      bool
 }
 
 func (p *privateGnomeCapture) capture(fd dbus.UnixFD, kind string) (int32, int32, int32, int32, int32, int32, float64, *dbus.Error) {
@@ -119,7 +120,13 @@ func (p *privateGnomeCapture) CaptureRegion(fd dbus.UnixFD, x, y, w, h int32) (i
 	if w <= 0 || h <= 0 {
 		return 0, 0, 0, 0, 0, 0, 0, dbus.MakeFailedError(errors.New("invalid requested region"))
 	}
-	return p.capture(fd, "region")
+	_, _, width, height, pixelWidth, pixelHeight, scale, err := p.capture(fd, "region")
+	p.mu.Lock()
+	if p.shiftedRegion {
+		x++
+	}
+	p.mu.Unlock()
+	return x, y, width, height, pixelWidth, pixelHeight, scale, err
 }
 func newPrivateGnomeNativeCapture(t *testing.T) (*GnomeNativeScreenBackend, *privateGnomeCapture) {
 	t.Helper()
@@ -386,6 +393,22 @@ func TestGnomeNativeRejectsOutOfRangeLogicalCaptureDimensions(t *testing.T) {
 	img, err := backend.Grab(t.Context(), image.Rectangle{})
 	if img != nil || err == nil || !strings.Contains(err.Error(), "logical capture dimensions") {
 		t.Fatalf("invalid native logical geometry produced pixels=%t err=%v", img != nil, err)
+	}
+}
+
+func TestGnomeNativeRejectsRegionAtDifferentDesktopOrigin(t *testing.T) {
+	backend, provider := newPrivateGnomeNativeCapture(t)
+	provider.mu.Lock()
+	provider.shiftedRegion = true
+	provider.mu.Unlock()
+	region := image.Rect(5, 7, 7, 9)
+	img, err := backend.Grab(t.Context(), region)
+	if img != nil || !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
+		t.Fatalf("different provider origin returned pixels=%t err=%v", img != nil, err)
+	}
+	hash, err := backend.GrabRegionHash(t.Context(), region)
+	if hash != 0 || !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
+		t.Fatalf("different provider origin returned hash=%x err=%v", hash, err)
 	}
 }
 
