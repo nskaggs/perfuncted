@@ -19,9 +19,13 @@ var (
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// The first signal requests cleanup. Restore normal signal handling so a
+	// stalled operation (for example a stdin read) can still be terminated.
+	restoreOnCancel := context.AfterFunc(ctx, stop)
 	code := run(ctx, os.Args[1:])
-	os.Exit(code) //nolint:gocritic // exitAfterDefer: defer stop() runs before os.Exit in process exit
+	restoreOnCancel()
+	stop()
+	os.Exit(code)
 }
 
 func run(ctx context.Context, args []string) int {
