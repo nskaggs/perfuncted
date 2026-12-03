@@ -3,6 +3,7 @@
 package screen
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"image"
@@ -137,6 +138,35 @@ func BenchmarkKWinAuthorizationProbe(b *testing.B) {
 				}
 				if err != nil || img.Bounds().Size() != tc.want {
 					b.Fatalf("probe image=%v error=%v, want %v", img, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkKWinPremultipliedFrame(b *testing.B) {
+	bounds := image.Rect(0, 0, 1920, 1080)
+	for _, mixed := range []bool{false, true} {
+		name := "opaque"
+		if mixed {
+			name = "mixed-alpha"
+		}
+		b.Run(name, func(b *testing.B) {
+			data := make([]byte, bounds.Dx()*bounds.Dy()*4)
+			for i := 0; i < len(data); i += 4 {
+				data[i], data[i+1], data[i+2], data[i+3] = 8, 12, 16, 255
+				if mixed && i%32 == 0 {
+					data[i+3] = 128
+				}
+			}
+			metadata := map[string]dbus.Variant{
+				"format": dbus.MakeVariant(uint32(kwinARGB32Premultiplied)),
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				img, err := decodeKWinRawPixelsStream(b.Context(), bytes.NewReader(data), bounds, metadata, image.Rectangle{})
+				if err != nil || img == nil || img.Bounds() != bounds {
+					b.Fatalf("premultiplied frame dimensions or decode failed: %v", err)
 				}
 			}
 		})

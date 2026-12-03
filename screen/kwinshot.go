@@ -433,6 +433,9 @@ func readKWinPixelRow(ctx context.Context, reader io.Reader, img *image.NRGBA, d
 	if layout.premultiplied {
 		for i := 0; i < len(dst); i += 4 {
 			alpha := uint16(dst[i+3])
+			if alpha == 255 {
+				continue
+			}
 			for channel := range 3 {
 				dst[i+channel] = unpremultiplyKWinChannel(dst[i+channel], alpha)
 			}
