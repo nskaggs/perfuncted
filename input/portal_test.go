@@ -497,6 +497,36 @@ func TestRemoteDesktopAuthorizedValidationDoesNotMutateEISState(t *testing.T) {
 func syntheticQueuedPortal() *RemoteDesktopBackend {
 	return &RemoteDesktopBackend{sender: &eiSender{}, portal: &portalSession{}, commands: make(chan remoteDesktopCommand), stop: make(chan struct{}), revoked: make(chan struct{})}
 }
+func TestRemoteDesktopPointerPreflightChecksAuthorizedRegionsWithoutDispatch(t *testing.T) {
+	backend := syntheticQueuedPortal()
+	backend.commands = make(chan remoteDesktopCommand, 4)
+	backend.sender.pointers = []eiPointerDevice{
+		{device: 11, pointer: 21, regions: []eiRegion{{x: 10, y: 20, width: 40, height: 40, scale: 1}}},
+		{device: 12, pointer: 22, regions: []eiRegion{{x: 40, y: 20, width: 40, height: 40, scale: 1}}},
+	}
+	validator, ok := any(backend).(PointerTargetValidator)
+	if !ok {
+		t.Fatal("RemoteDesktop cannot preflight a drag endpoint")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := validator.ValidatePointerTarget(ctx, 20, 30); err != nil {
+		t.Fatalf("authorized EIS destination: %v", err)
+	}
+	for _, point := range [][2]int{{5, 30}, {45, 30}, {60, 60}} {
+		if err := validator.ValidatePointerTarget(ctx, point[0], point[1]); err == nil || !strings.Contains(err.Error(), "outside the authorized EIS regions") {
+			t.Errorf("unauthorized or ambiguous EIS destination %v passed preflight: %v", point, err)
+		}
+	}
+	backend.revokedState.Store(&remoteStateError{err: ErrRemoteDesktopRevoked})
+	if err := validator.ValidatePointerTarget(ctx, 20, 30); !errors.Is(err, ErrRemoteDesktopRevoked) {
+		t.Errorf("revoked EIS validation: %v", err)
+	}
+	if len(backend.commands) != 0 || backend.hasPointer {
+		t.Fatal("EIS preflight queued motion or modified pointer state")
+	}
+}
+
 func TestRemoteDesktopSubmitRejectsCanceledAndUnavailableQueue(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

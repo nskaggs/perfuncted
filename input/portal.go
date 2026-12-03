@@ -1157,8 +1157,9 @@ func (b *RemoteDesktopBackend) TypeLiteral(ctx context.Context, value string) er
 	})
 }
 
-// MouseMove places the pointer inside one advertised EIS region.
-func (b *RemoteDesktopBackend) MouseMove(ctx context.Context, x, y int) error {
+// ValidatePointerTarget checks whether the session authorizes a pointer
+// destination without queuing any EIS commands.
+func (b *RemoteDesktopBackend) ValidatePointerTarget(ctx context.Context, x, y int) error {
 	if ctx == nil {
 		return errors.New("input/remote-desktop: nil operation context")
 	}
@@ -1168,11 +1169,26 @@ func (b *RemoteDesktopBackend) MouseMove(ctx context.Context, x, y int) error {
 	if err := b.stateError(); err != nil {
 		return err
 	}
+	if err := b.validatePointerRegion(x, y); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+func (b *RemoteDesktopBackend) validatePointerRegion(x, y int) error {
 	if !b.sender.hasAuthorizedPointer() {
 		return unsupportedError("remote-desktop", "absolute pointer input")
 	}
 	if !b.sender.validatePoint(x, y) {
 		return fmt.Errorf("input/remote-desktop: (%d,%d) is outside the authorized EIS regions", x, y)
+	}
+	return nil
+}
+
+// MouseMove moves the pointer to an absolute position.
+func (b *RemoteDesktopBackend) MouseMove(ctx context.Context, x, y int) error {
+	if err := b.ValidatePointerTarget(ctx, x, y); err != nil {
+		return err
 	}
 	return b.submit(ctx, func() error { //nolint:contextcheck // command cancellation interrupts EIS writes; revocation owns independent teardown.
 		frame, err := eiPointerFrame(b.sender, x, y)
@@ -1223,11 +1239,8 @@ func (b *RemoteDesktopBackend) MouseClick(ctx context.Context, x, y, button int)
 	if b.sender.button == 0 || b.sender.buttonDev == 0 {
 		return unsupportedError("remote-desktop", "button input")
 	}
-	if !b.sender.hasAuthorizedPointer() {
-		return unsupportedError("remote-desktop", "absolute pointer input")
-	}
-	if !b.sender.validatePoint(x, y) {
-		return fmt.Errorf("input/remote-desktop: (%d,%d) is outside the authorized EIS regions", x, y)
+	if err := b.validatePointerRegion(x, y); err != nil {
+		return err
 	}
 	return b.submit(ctx, func() error { //nolint:contextcheck // click cancellation or EIS failure retires the session with independent teardown.
 		// A click ends with button-up. Do not release a button that the
