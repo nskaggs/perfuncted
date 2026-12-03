@@ -103,7 +103,7 @@ func TestKWinCaptureRejectsMalformedReplyAndInterruptedPipe(t *testing.T) {
 // A compositor capture whose read descriptor was already closed cannot be
 // reported as a successful, empty screenshot. Propagate the pipe deadline
 // setup failure while retaining the underlying closed-descriptor identity.
-func TestDrainKWinPipeRejectsClosedReadDescriptor(t *testing.T) {
+func TestDecodeKWinPipeRejectsClosedReadDescriptor(t *testing.T) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -112,9 +112,9 @@ func TestDrainKWinPipeRejectsClosedReadDescriptor(t *testing.T) {
 	if err := reader.Close(); err != nil {
 		t.Fatal(err)
 	}
-	pixels, err := drainKWinPipe(context.Background(), reader)
-	if len(pixels) != 0 || err == nil || !strings.Contains(err.Error(), "pipe deadline") || !strings.Contains(err.Error(), "closed file") {
-		t.Fatalf("closed KWin capture pipe: pixels=%d err=%v", len(pixels), err)
+	img, err := decodeKWinPipeImage(t.Context(), reader, image.Rect(0, 0, 1, 1), nil, image.Rectangle{})
+	if img != nil || err == nil || !strings.Contains(err.Error(), "pipe deadline") || !strings.Contains(err.Error(), "closed file") {
+		t.Fatalf("closed KWin capture pipe: image=%v err=%v", img, err)
 	}
 }
 
@@ -196,7 +196,7 @@ func TestKWinPackedRGBA8888PreservesTransparentPixels(t *testing.T) {
 		"width": dbus.MakeVariant(uint32(2)), "height": dbus.MakeVariant(uint32(2)),
 		"stride": dbus.MakeVariant(uint32(8)), "format": dbus.MakeVariant(uint32(17)),
 	}
-	img, err := decodeKWinPixels(pixels, image.Rectangle{}, metadata)
+	img, err := decodeKWinFixture(t.Context(), pixels, image.Rectangle{}, metadata)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestKWinTransportRejectsInvalidCaptureBeforeCallingDBus(t *testing.T) {
 
 func TestKWinRawPixelDecodeSupportsRegionWithoutMetadata(t *testing.T) {
 	rect := image.Rect(10, 20, 11, 21)
-	img, err := decodeKWinPixels([]byte{33, 22, 11, 255}, rect, nil)
+	img, err := decodeKWinFixture(t.Context(), []byte{33, 22, 11, 255}, rect, nil)
 	if err != nil {
 		t.Fatalf("raw BGRA without metadata: %v", err)
 	}
@@ -388,7 +388,7 @@ func TestKWinRawCaptureDecodesRowsWithPaddedStrides(t *testing.T) {
 				"stride": dbus.MakeVariant(uint32(8)),
 				"format": dbus.MakeVariant(tc.format),
 			}
-			img, err := decodeKWinPixels(tc.data, image.Rectangle{}, meta)
+			img, err := decodeKWinFixture(t.Context(), tc.data, image.Rectangle{}, meta)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -401,7 +401,7 @@ func TestKWinRawCaptureDecodesRowsWithPaddedStrides(t *testing.T) {
 				}
 			}
 			for _, truncated := range []int{0, 4, 8, 12, 15} {
-				if _, err := decodeKWinPixels(tc.data[:truncated], image.Rectangle{}, meta); err == nil || !strings.Contains(err.Error(), "short pixel buffer") {
+				if _, err := decodeKWinFixture(t.Context(), tc.data[:truncated], image.Rectangle{}, meta); err == nil || !strings.Contains(err.Error(), "short pixel buffer") {
 					t.Fatalf("truncated to %d bytes accepted: %v", truncated, err)
 				}
 			}
@@ -420,7 +420,7 @@ func TestKWinPNGPixelCaptureIgnoresUntrustedRawFormatMetadata(t *testing.T) {
 	// PNG is a supported alternate KWin transport format. Its self-describing
 	// dimensions and pixels take precedence over raw QImage format metadata.
 	meta := map[string]dbus.Variant{"width": dbus.MakeVariant(uint32(1)), "height": dbus.MakeVariant(uint32(1)), "format": dbus.MakeVariant(uint32(4))}
-	got, err := decodeKWinPixels(encoded.Bytes(), image.Rectangle{}, meta)
+	got, err := decodeKWinFixture(t.Context(), encoded.Bytes(), image.Rectangle{}, meta)
 	if err != nil {
 		t.Fatal(err)
 	}

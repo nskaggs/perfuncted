@@ -11,7 +11,6 @@ package screen
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -216,22 +215,6 @@ func (t *kwinDBusTransport) capturePixels(ctx context.Context, method string, re
 
 func kwinPipeDrainContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return contextutil.WithTimeoutFallback(ctx, kwinPipeDrainTimeout)
-}
-
-func drainKWinPipe(ctx context.Context, r *os.File) ([]byte, error) {
-	drainCtx, release, err := prepareKWinPipeRead(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-
-	data, err := io.ReadAll(r)
-	if err != nil {
-		if drainErr := drainCtx.Err(); drainErr != nil {
-			return nil, drainErr
-		}
-	}
-	return data, err
 }
 
 func prepareKWinPipeRead(ctx context.Context, r *os.File) (context.Context, func(), error) {
@@ -439,66 +422,6 @@ func kwinPipeReadError(ctx context.Context, err error) error {
 		return ctxErr
 	}
 	return fmt.Errorf("screen/kwin: read pipe: %w", err)
-}
-
-// decodeKWinPixels decodes raw pixel data from the KWin ScreenShot2 pipe.
-// A PNG signature selects PNG decoding; other data uses the native raw format.
-//
-// QImage format constants used for raw path:
-//
-//	17 = Format_RGBA8888  → bytes: R, G, B, A
-//	 4 = Format_ARGB32    → bytes on LE: B, G, R, A  (default GPU framebuffer)
-func decodeKWinPixels(data []byte, rect image.Rectangle, results map[string]dbus.Variant) (image.Image, error) {
-	return decodeKWinPixelsRegion(data, rect, results, image.Rectangle{})
-}
-
-// A nonempty region is decoded directly only when fully inside a valid raw
-// frame. PNG and partially clipped crops retain their existing crop semantics.
-func decodeKWinPixelsRegion(data []byte, rect image.Rectangle, results map[string]dbus.Variant, region image.Rectangle) (image.Image, error) { //nolint:gocyclo // raw pixel decoding has format-specific validation branches
-	if bytes.HasPrefix(data, []byte(capturePNGSignature)) {
-		return decodeKWinPNGCrop(context.Background(), bytes.NewReader(data), region)
-	}
-
-	layout, err := parseKWinRawPixelLayout(rect, results)
-	if err != nil {
-		return nil, err
-	}
-	if layout.required > uint64(len(data)) {
-		return nil, fmt.Errorf("screen/kwin: short pixel buffer: got %d bytes, want %d (stride=%d)", len(data), layout.required, layout.stride)
-	}
-	if layout.required < uint64(len(data)) {
-		return nil, fmt.Errorf("screen/kwin: trailing bytes after raw frame")
-	}
-
-	// Validate the complete compositor buffer above, even if the requested
-	// ROI's bytes happen to be present in an otherwise truncated frame.
-	full := image.Rect(0, 0, layout.width, layout.height)
-	decoded := full
-	if !region.Empty() && region.In(full) {
-		decoded = region
-	}
-	img := image.NewNRGBA(decoded)
-	if layout.isRGBA && decoded == full && layout.stride == img.Stride {
-		copy(img.Pix, data)
-		return cropKWinPixels(img, region)
-	}
-	for y := decoded.Min.Y; y < decoded.Max.Y; y++ {
-		start := y*layout.stride + decoded.Min.X*4
-		srcRow := data[start : start+decoded.Dx()*4]
-		dstStart := img.PixOffset(decoded.Min.X, y)
-		dstRow := img.Pix[dstStart : dstStart+decoded.Dx()*4]
-		if layout.isRGBA {
-			copy(dstRow, srcRow)
-		} else {
-			for x := 0; x < len(srcRow); x += 4 {
-				dstRow[x] = srcRow[x+2]   // R ← B
-				dstRow[x+1] = srcRow[x+1] // G ← G
-				dstRow[x+2] = srcRow[x]   // B ← R
-				dstRow[x+3] = srcRow[x+3] // A ← A
-			}
-		}
-	}
-	return cropKWinPixels(img, region)
 }
 
 func decodeKWinPNGCrop(ctx context.Context, source io.Reader, region image.Rectangle) (image.Image, error) {

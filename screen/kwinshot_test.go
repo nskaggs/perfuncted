@@ -1,6 +1,7 @@
 package screen
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -369,7 +370,7 @@ func TestKWinPipeDrainContextPreservesPolicyDeadline(t *testing.T) {
 	}
 }
 
-func TestDrainKWinPipeHonorsCallerCancellation(t *testing.T) {
+func TestDecodeKWinPipeHonorsCallerCancellation(t *testing.T) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatalf("os.Pipe: %v", err)
@@ -380,7 +381,7 @@ func TestDrainKWinPipeHonorsCallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	go func() {
-		_, drainErr := drainKWinPipe(ctx, reader)
+		_, drainErr := decodeKWinPipeImage(ctx, reader, image.Rect(0, 0, 1, 1), nil, image.Rectangle{})
 		result <- drainErr
 	}()
 	cancel()
@@ -388,11 +389,15 @@ func TestDrainKWinPipeHonorsCallerCancellation(t *testing.T) {
 	select {
 	case err := <-result:
 		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("drainKWinPipe error = %v, want context.Canceled", err)
+			t.Fatalf("decodeKWinPipeImage error = %v, want context.Canceled", err)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("drainKWinPipe did not unblock after caller cancellation")
+		t.Fatal("decodeKWinPipeImage did not unblock after caller cancellation")
 	}
+}
+
+func decodeKWinFixture(ctx context.Context, data []byte, rect image.Rectangle, results map[string]dbus.Variant) (image.Image, error) {
+	return decodeKWinPixelsStream(ctx, bytes.NewReader(data), rect, results, image.Rectangle{})
 }
 
 func TestDecodeKWinPixels_UsesResultDimensions(t *testing.T) {
@@ -408,7 +413,7 @@ func TestDecodeKWinPixels_UsesResultDimensions(t *testing.T) {
 		"format": dbus.MakeVariant(uint32(4)),
 	}
 
-	img, err := decodeKWinPixels(data, image.Rectangle{}, results)
+	img, err := decodeKWinFixture(t.Context(), data, image.Rectangle{}, results)
 	if err != nil {
 		t.Fatalf("decodeKWinPixels: %v", err)
 	}
@@ -448,7 +453,7 @@ func TestDecodeKWinPixelsRejectsInvalidGeometry(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := decodeKWinPixels(make([]byte, 8), image.Rectangle{}, tt.results); err == nil {
+			if _, err := decodeKWinFixture(t.Context(), make([]byte, 8), image.Rectangle{}, tt.results); err == nil {
 				t.Fatal("decodeKWinPixels unexpectedly accepted invalid geometry")
 			}
 		})

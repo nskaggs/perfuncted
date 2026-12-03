@@ -71,7 +71,7 @@ func BenchmarkPerformanceKWinROI(b *testing.B) {
 				"format": dbus.MakeVariant(uint32(4)),
 			}
 			roi := image.Rect(320, 240, 720, 540)
-			ref, err := decodeKWinPixels(data, image.Rectangle{}, metadata)
+			ref, err := performanceOriginalKWinRegion(data, image.Rectangle{}, metadata, image.Rectangle{})
 			if err != nil {
 				b.Fatal(err)
 			}
