@@ -4001,6 +4001,24 @@ func TestFindColorZeroOriginCapture(t *testing.T) {
 	}
 }
 
+func TestFindColorUsesVerifiedDesktopScale(t *testing.T) {
+	region := image.Rect(10, -20, 14, -16)
+	frame := image.NewNRGBA(image.Rect(30, 40, 38, 48))
+	frame.SetNRGBA(35, 47, color.NRGBA{R: 23, G: 45, B: 67, A: 255})
+	target := color.RGBA{R: 23, G: 45, B: 67, A: 255}
+	sc := &templateVerifiedFixture{capture: VerifiedTemplateCapture{Image: frame, DesktopRect: region, PixelScale: 2}}
+	got, err := FindColor(t.Context(), sc, region, target, 0)
+	if want := image.Pt(12, -17); err != nil || got != want || sc.calls != 1 {
+		t.Fatalf("FindColor = %v, %v after %d verified captures, want %v after one", got, err, sc.calls, want)
+	}
+
+	sc.capture.DesktopRect = region.Add(image.Pt(1, 0))
+	got, err = FindColor(t.Context(), sc, region, target, 0)
+	if !errors.Is(err, ErrUnverifiedCaptureGeometry) || got != (image.Point{}) {
+		t.Fatalf("FindColor with mismatched bounds = %v, %v; want rejected geometry", got, err)
+	}
+}
+
 func TestFindColorFullScreenCapturePreservesImageOrigin(t *testing.T) {
 	bounds := image.Rect(10, 20, 30, 40)
 	want := image.Pt(13, 24)

@@ -1219,8 +1219,9 @@ func packedBufferSize(bounds image.Rectangle, stride int) (int, bool) {
 }
 
 // FindColor scans rect for the first pixel whose colour is within tolerance of
-// target. Returns the absolute (x, y) of the match. Tolerance is applied per
-// channel: |r-r'| ≤ tol && |g-g'| ≤ tol && |b-b'| ≤ tol.
+// target. A backend that verifies capture geometry maps the match into desktop
+// coordinates. With an empty rect the result uses the full image's coordinates.
+// Tolerance is applied per channel: |r-r'| ≤ tol && |g-g'| ≤ tol && |b-b'| ≤ tol.
 func FindColor(ctx context.Context, sc Screenshotter, rect image.Rectangle, target color.RGBA, tolerance int) (image.Point, error) { //nolint:revive // exported API name is intentional
 	ctx = contextutil.Default(ctx)
 	if err := checkAvailable(sc); err != nil {
@@ -1232,25 +1233,45 @@ func FindColor(ctx context.Context, sc Screenshotter, rect image.Rectangle, targ
 	if tolerance < 0 || tolerance > 255 {
 		return image.Point{}, fmt.Errorf("find: invalid tolerance %d (want 0..255)", tolerance)
 	}
-	img, err := sc.Grab(ctx, rect)
-	if err != nil {
-		return image.Point{}, fmt.Errorf("find: find-color grab: %w", err)
-	}
-	scanBounds, err := searchImageBounds(img, rect)
+	img, scanBounds, scale, err := grabColorSearch(ctx, sc, rect)
 	if err != nil {
 		return image.Point{}, err
 	}
 	if err := contextErr(ctx); err != nil {
 		return image.Point{}, err
 	}
-	p, ok := pixelFoundInBounds(ctx, img, scanBounds, rect, target, tolerance)
+	p, ok := pixelFoundInBounds(ctx, img, scanBounds, image.Rectangle{}, target, tolerance)
 	if err := contextErr(ctx); err != nil {
 		return image.Point{}, err
 	}
 	if ok {
+		if !rect.Empty() {
+			offset := p.Sub(scanBounds.Min)
+			p = rect.Min.Add(image.Pt(offset.X/scale, offset.Y/scale))
+		}
 		return p, nil
 	}
 	return image.Point{}, fmt.Errorf("%w: colour #%02x%02x%02x (tolerance=%d)", ErrNotFound, target.R, target.G, target.B, tolerance)
+}
+
+func grabColorSearch(ctx context.Context, sc Screenshotter, rect image.Rectangle) (image.Image, image.Rectangle, int, error) {
+	if verified, ok := sc.(VerifiedTemplateScreenshotter); ok && !rect.Empty() {
+		capture, err := verified.GrabVerified(ctx, rect)
+		if err != nil {
+			return nil, image.Rectangle{}, 0, fmt.Errorf("find: find-color grab: %w", err)
+		}
+		if geometryErr := validateVerifiedTemplateCapture(capture, rect); geometryErr != nil {
+			return nil, image.Rectangle{}, 0, geometryErr
+		}
+		bounds, err := searchImageBounds(capture.Image, image.Rectangle{})
+		return capture.Image, bounds, capture.PixelScale, err
+	}
+	img, err := sc.Grab(ctx, rect)
+	if err != nil {
+		return nil, image.Rectangle{}, 0, fmt.Errorf("find: find-color grab: %w", err)
+	}
+	bounds, err := searchImageBounds(img, rect)
+	return img, bounds, 1, err
 }
 
 func colorClose(a, b color.RGBA, tol int) bool {
