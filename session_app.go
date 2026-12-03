@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/nskaggs/perfuncted/v2/internal/env"
@@ -31,7 +34,7 @@ var sessionRoutingKeys = []string{
 
 // Command describes an external program to launch as an Application.
 type Command struct {
-	// Name is the executable to start.
+	// Name is the executable to start. Explicit relative paths resolve from Dir.
 	Name string
 	// Args contains arguments passed to Name.
 	Args []string
@@ -80,7 +83,7 @@ func (s *sessionCore) Launch(
 		return nil, fmt.Errorf("perfuncted: launch: %w: command name is empty", ErrInvalidArgument)
 	}
 
-	resolved, err := exec.LookPath(command.Name)
+	resolved, err := resolveApplicationExecutable(command)
 	if err != nil {
 		return nil, fmt.Errorf("perfuncted: launch %q: %w", command.Name, err)
 	}
@@ -119,6 +122,27 @@ func (s *sessionCore) Launch(
 	s.apps = append(s.apps, app)
 	go app.reap()
 	return app, nil
+}
+
+func resolveApplicationExecutable(command Command) (string, error) {
+	name := command.Name
+	if filepath.IsAbs(name) || !strings.ContainsRune(name, filepath.Separator) {
+		return exec.LookPath(name)
+	}
+	// Preserve path components so a symlink followed by ".." is resolved
+	// by the filesystem just as it would be after changing into Dir.
+	const separator = string(filepath.Separator)
+	if command.Dir != "" {
+		name = command.Dir + separator + name
+	}
+	if !filepath.IsAbs(name) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		name = cwd + separator + name
+	}
+	return exec.LookPath(name)
 }
 
 func (s *sessionCore) routingEnvironment() []string {

@@ -117,6 +117,60 @@ func TestApplicationPathTracksResolvedSyntheticExecutable(t *testing.T) {
 	}
 }
 
+func TestApplicationLaunchResolvesRelativeExecutableFromCommandDir(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	work := filepath.Join(root, "work")
+	target := filepath.Join(root, "target")
+	for _, dir := range []string{work, filepath.Join(target, "leaf")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(target, "leaf"), filepath.Join(work, "link")); err != nil {
+		t.Fatal(err)
+	}
+	const fixture = "pf-application-fixture"
+	for _, item := range []struct{ dir, output string }{{work, "direct"}, {target, "linked"}} {
+		if err := os.WriteFile(filepath.Join(item.dir, fixture), []byte("#!/bin/sh\nprintf "+item.output+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	core := newSessionForTesting(nil, nil, nil, nil, nil)
+	defer core.Close()
+	session := wrapSession(core)
+	for _, test := range []struct{ name, dir, output, executable string }{
+		{"./" + fixture, work, "direct", filepath.Join(work, fixture)},
+		{"./" + fixture, "work", "direct", filepath.Join(work, fixture)},
+		{"link/../" + fixture, "work", "linked", filepath.Join(target, fixture)},
+	} {
+		var stdout bytes.Buffer
+		app, err := session.Launch(Command{Name: test.name, Dir: test.dir, Stdout: &stdout})
+		if err != nil {
+			t.Errorf("launch %q in %q: %v", test.name, test.dir, err)
+			continue
+		}
+		if err := app.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		if got := stdout.String(); got != test.output {
+			t.Errorf("launch %q in %q produced %q, want %q", test.name, test.dir, got, test.output)
+		}
+		actual, err := os.Stat(app.Path())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := os.Stat(test.executable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !filepath.IsAbs(app.Path()) || !os.SameFile(actual, want) {
+			t.Errorf("reported executable %q does not identify %q", app.Path(), test.executable)
+		}
+	}
+}
+
 func TestApplicationLaunchUsesSessionRoutingWithCustomEnvironment(t *testing.T) {
 	core := newSessionForTesting(nil, nil, nil, nil, nil)
 	core.env = env.FromEnviron([]string{"DISPLAY=:caller"}).WithSession("/synthetic/runtime", "managed-wayland", "unix:path=/synthetic/bus")
