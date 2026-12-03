@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestUinputReportsLogicalCoordinatesOnlyAfterSingleOutputDiscovery(t *testing.T) {
@@ -140,6 +141,30 @@ func TestUinputPublicScrollDirectionsRejectInvalidCountsBeforeDeviceAccess(t *te
 			})
 		}
 	}
+}
+
+func TestUinputZeroScrollDoesNotAllocateOrWriteMouseDevice(t *testing.T) {
+	oldFactory := createUinputMouse
+	t.Cleanup(func() { createUinputMouse = oldFactory })
+	mouse := &recordingMouse{}
+	created := 0
+	createUinputMouse = func(string, []byte) (uinput.Mouse, error) {
+		created++
+		return mouse, nil
+	}
+	backend := &UinputBackend{readyAt: time.Unix(1, 0)}
+	for _, scroll := range []func(context.Context, int) error{backend.ScrollUp, backend.ScrollDown, backend.ScrollLeft, backend.ScrollRight} {
+		if err := scroll(t.Context(), 0); err != nil {
+			t.Fatalf("zero scroll: %v", err)
+		}
+	}
+	if events := mouse.eventsSnapshot(); created != 0 || len(events) != 0 {
+		t.Fatalf("zero scroll created %d devices and emitted %v", created, events)
+	}
+	if !backend.lastDispatch.IsZero() {
+		t.Error("zero scroll recorded a device dispatch")
+	}
+
 }
 
 // Internal helpers are also required to validate button IDs independently

@@ -957,65 +957,43 @@ func (b *UinputBackend) withMouse(fn func(uinput.Mouse) error) error {
 
 // ScrollUp scrolls upward by clicks.
 func (b *UinputBackend) ScrollUp(ctx context.Context, clicks int) error {
-	// Cancellation takes precedence over payload validation.
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-	if err := validateScrollClicks(clicks); err != nil {
-		return err
-	}
-	return b.withOperation(ctx, func(ctx context.Context) error {
-		return b.scroll(ctx, false, -clicks, clicks)
-	})
+	return b.scrollDirection(ctx, false, -1, clicks)
 }
 
 // ScrollDown scrolls downward by clicks.
 func (b *UinputBackend) ScrollDown(ctx context.Context, clicks int) error {
-	// Cancellation takes precedence over payload validation.
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-	if err := validateScrollClicks(clicks); err != nil {
-		return err
-	}
-	return b.withOperation(ctx, func(ctx context.Context) error {
-		return b.scroll(ctx, false, clicks, clicks)
-	})
+	return b.scrollDirection(ctx, false, 1, clicks)
 }
 
 // ScrollLeft scrolls left by clicks.
 func (b *UinputBackend) ScrollLeft(ctx context.Context, clicks int) error {
-	// Cancellation takes precedence over payload validation.
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-	if err := validateScrollClicks(clicks); err != nil {
-		return err
-	}
-	return b.withOperation(ctx, func(ctx context.Context) error {
-		return b.scroll(ctx, true, -clicks, clicks)
-	})
+	return b.scrollDirection(ctx, true, -1, clicks)
 }
 
 // ScrollRight scrolls right by clicks.
 func (b *UinputBackend) ScrollRight(ctx context.Context, clicks int) error {
-	// Cancellation takes precedence over payload validation.
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	return b.scrollDirection(ctx, true, 1, clicks)
+}
+
+func (b *UinputBackend) scrollDirection(ctx context.Context, horizontal bool, direction, clicks int) error {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return err
 	}
 	if err := validateScrollClicks(clicks); err != nil {
 		return err
 	}
+	if clicks == 0 {
+		// Check lifecycle and cancellation without warming a device or
+		// recording dispatch for a no-op.
+		opCtx, finish, err := b.beginOperation(ctx)
+		if err != nil {
+			return err
+		}
+		defer finish()
+		return contextOutcome(opCtx)
+	}
 	return b.withOperation(ctx, func(ctx context.Context) error {
-		return b.scroll(ctx, true, clicks, clicks)
+		return b.scroll(ctx, horizontal, direction*clicks, clicks)
 	})
 }
 
@@ -1025,6 +1003,9 @@ func (b *UinputBackend) scroll(ctx context.Context, horizontal bool, delta, clic
 	}
 	if err := validateScrollClicks(clicks); err != nil {
 		return err
+	}
+	if clicks == 0 {
+		return ctx.Err()
 	}
 	return b.withMouse(func(mouse uinput.Mouse) error {
 		return mouse.Wheel(horizontal, int32(delta))
