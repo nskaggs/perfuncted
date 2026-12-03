@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/png"
 	"math"
 	"os"
 
@@ -87,7 +86,7 @@ func (b *GnomeNativeScreenBackend) Grab(ctx context.Context, rect image.Rectangl
 	if _, seekErr := f.Seek(0, 0); seekErr != nil {
 		return nil, fmt.Errorf("screen/gnome-native: rewind transport: %w", seekErr)
 	}
-	img, err = png.Decode(f)
+	img, err = decodeCapturePNG(f)
 	if err != nil {
 		return nil, fmt.Errorf("screen/gnome-native: decode PNG: %w", err)
 	}

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/png"
 	"os"
 	"strconv"
 	"strings"
@@ -400,7 +399,7 @@ func (b *PortalDBusBackend) Grab(ctx context.Context, rect image.Rectangle) (img
 				defer close(interruptDone)
 				_ = f.Close()
 			})
-			img, err := png.Decode(f)
+			img, err := decodeCapturePNG(f)
 			if !stopInterrupt() {
 				<-interruptDone
 			}

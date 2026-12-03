@@ -62,6 +62,30 @@ func TestScreenshotPortalRejectsAuthorizedCorruptPNGAndRecovers(t *testing.T) {
 	}
 }
 
+func TestScreenshotPortalRejectsUnsupportedPNGDimensions(t *testing.T) {
+	backend, portal := newSyntheticScreenshotPortal(t)
+	path := filepath.Join(t.TempDir(), "wide-fixture.png")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One row keeps this fixture small while exercising the axis limit.
+	if err := png.Encode(file, image.NewGray(image.Rect(0, 0, 65536, 1))); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	portal.mu.Lock()
+	portal.uri = "file://" + path
+	portal.mu.Unlock()
+	img, err := backend.Grab(t.Context(), image.Rectangle{})
+	if err == nil || img != nil || !strings.Contains(err.Error(), "PNG dimensions") {
+		t.Fatalf("unsupported PNG dimensions returned pixels=%t err=%v", img != nil, err)
+	}
+}
+
 // A portal can disappear after construction but before capture authorization.
 // The original client remains connected to the session bus; it must still
 // refuse pixels instead of trusting a stale previously resolved service.

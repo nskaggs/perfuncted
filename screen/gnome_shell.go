@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -230,7 +229,7 @@ func decodeScreenshot(ctx context.Context, path string) (img image.Image, retErr
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("screen/gnome-shell: screenshot transport must be a regular file")
 	}
-	img, err = png.Decode(f)
+	img, err = decodeCapturePNG(f)
 	if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
 		return nil, ctxErr
 	}

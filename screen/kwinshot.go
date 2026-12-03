@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/png"
 	"io"
 	"os"
 	"time"
@@ -279,22 +278,19 @@ func decodeKWinPixelsStream(ctx context.Context, source io.Reader, rect image.Re
 		return nil, err
 	}
 	if isPNG {
-		// PNG is uncommon, but preserve decoder precedence and malformed-PNG
-		// fallback semantics by retaining its encoded bytes for the existing path.
-		data, readErr := io.ReadAll(reader)
-		if readErr != nil {
-			return nil, kwinPipeReadError(ctx, readErr)
+		img, err := decodeKWinPNGCrop(reader, region)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
-		return decodeKWinPixelsRegion(data, rect, results, region)
+		return img, err
 	}
 	return decodeKWinRawPixelsStream(ctx, reader, rect, results, region)
 }
 
 func isKWinPNG(ctx context.Context, reader *bufio.Reader) (bool, error) {
-	const pngHeader = "\x89PNG\r\n\x1a\n"
-	header, err := reader.Peek(len(pngHeader))
+	header, err := reader.Peek(len(capturePNGSignature))
 	if err == nil {
-		return string(header) == pngHeader, nil
+		return string(header) == capturePNGSignature, nil
 	}
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return false, nil
@@ -448,8 +444,7 @@ func kwinPipeReadError(ctx context.Context, err error) error {
 }
 
 // decodeKWinPixels decodes raw pixel data from the KWin ScreenShot2 pipe.
-// It tries PNG first (some KWin builds write a PNG to the pipe rather than
-// raw pixels), then falls back to raw BGRA/RGBA decoding.
+// A PNG signature selects PNG decoding; other data uses the native raw format.
 //
 // QImage format constants used for raw path:
 //
@@ -462,8 +457,8 @@ func decodeKWinPixels(data []byte, rect image.Rectangle, results map[string]dbus
 // A nonempty region is decoded directly only when fully inside a valid raw
 // frame. PNG and partially clipped crops retain their existing crop semantics.
 func decodeKWinPixelsRegion(data []byte, rect image.Rectangle, results map[string]dbus.Variant, region image.Rectangle) (image.Image, error) { //nolint:gocyclo // raw pixel decoding has format-specific validation branches
-	if img, err := png.Decode(bytes.NewReader(data)); err == nil {
-		return cropKWinPixels(img, region)
+	if bytes.HasPrefix(data, []byte(capturePNGSignature)) {
+		return decodeKWinPNGCrop(bytes.NewReader(data), region)
 	}
 
 	w, h := kwinImageSize(rect, results)
@@ -522,6 +517,14 @@ func decodeKWinPixelsRegion(data []byte, rect image.Rectangle, results map[strin
 				dstRow[x+3] = srcRow[x+3] // A ← A
 			}
 		}
+	}
+	return cropKWinPixels(img, region)
+}
+
+func decodeKWinPNGCrop(source io.Reader, region image.Rectangle) (image.Image, error) {
+	img, err := decodeCapturePNG(source)
+	if err != nil {
+		return nil, fmt.Errorf("screen/kwin: decode PNG: %w", err)
 	}
 	return cropKWinPixels(img, region)
 }
