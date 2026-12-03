@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"iter"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -302,10 +303,9 @@ func coalesceEvent(lastKey *eventCoalesceKey, lastAt *time.Time, event Event) bo
 	if lastKey == nil || lastAt == nil {
 		return false
 	}
-	// A redacted event carries no reliable value identity. Multiple changes
-	// to a protected field must remain observable even when they happen in
-	// one coalescing interval; identical empty payloads prove nothing.
-	if sensitiveEventProperty(event.Property) {
+	// Protected values and text changes omit the changed content. Matching
+	// metadata, including the same text offset, cannot prove a duplicate.
+	if sensitiveEventProperty(event.Property) || textChangeEvent(event.Kind) {
 		*lastKey, *lastAt = eventCoalesceKey{}, event.Timestamp
 		return false
 	}
@@ -335,13 +335,21 @@ func signalEvent(sig *dbus.Signal) Event {
 			event.Property = property
 		}
 	}
-	if len(sig.Body) > 1 {
-		event.Value = fmt.Sprint(sig.Body[1])
-		if sensitiveEventProperty(event.Property) {
-			event.Value = ""
+	if len(sig.Body) > 1 && !sensitiveEventProperty(event.Property) {
+		if textChangeEvent(event.Kind) {
+			if offset, ok := sig.Body[1].(int32); ok {
+				event.Value = strconv.FormatInt(int64(offset), 10)
+			}
+		} else {
+			event.Value = fmt.Sprint(sig.Body[1])
 		}
 	}
 	return event
+}
+
+func textChangeEvent(kind string) bool {
+	member := kind[strings.LastIndexAny(kind, ".:")+1:]
+	return member == "TextChanged" || member == "text-changed"
 }
 
 func sensitiveEventProperty(property string) bool {

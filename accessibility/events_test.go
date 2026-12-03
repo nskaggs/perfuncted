@@ -264,6 +264,30 @@ func TestATSPIEventValueAliasesNeverPublishSensitivePayload(t *testing.T) {
 	}
 }
 
+func TestATSPITextChangesAtTheSameOffsetRemainDistinct(t *testing.T) {
+	base := time.Now()
+	var lastKey eventCoalesceKey
+	var lastAt time.Time
+	for i, text := range []string{"a", "b"} {
+		signal := &dbus.Signal{
+			Name: "org.a11y.atspi.Event.Object.TextChanged", Sender: ":1.5", Path: "/editor",
+			Body: []any{"insert", int32(4), int32(1), dbus.MakeVariant(text), map[string]dbus.Variant{}},
+		}
+		event := signalEvent(signal)
+		event.Timestamp = base.Add(time.Duration(i) * time.Millisecond)
+		if event.Value != "4" {
+			t.Fatalf("text event exposed value %q, want only the numeric offset", event.Value)
+		}
+		if coalesceEvent(&lastKey, &lastAt, event) {
+			t.Errorf("distinct text change at offset %s was coalesced", event.Value)
+		}
+		signal.Body[1] = "malformed text offset"
+		if got := signalEvent(signal); got.Value != "" {
+			t.Errorf("text change exposed an invalid offset value: %q", got.Value)
+		}
+	}
+}
+
 type ambiguousRegistrationRegistry struct {
 	mu                  sync.Mutex
 	first               sync.Once
