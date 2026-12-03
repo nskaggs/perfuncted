@@ -324,6 +324,27 @@ func TestUinputMiddleClickDoesNotMoveBeforeMouseDeviceAcquisition(t *testing.T) 
 	}
 }
 
+func TestUinputMiddleClickRejectsInvalidDestinationBeforeDeviceCreation(t *testing.T) {
+	b, touchpad, mouse := newUinputActionBackend()
+	b.logicalWidth, b.logicalHeight = 100, 80
+	b.mouse = nil
+	created := 0
+	old := createUinputMouse
+	t.Cleanup(func() { createUinputMouse = old })
+	createUinputMouse = func(string, []byte) (uinput.Mouse, error) {
+		created++
+		return mouse, nil
+	}
+
+	err := b.MouseClick(t.Context(), 100, 30, 2)
+	if err == nil || !strings.Contains(err.Error(), "outside logical desktop bounds") {
+		t.Errorf("invalid middle-click destination returned %v", err)
+	}
+	if created != 0 || len(touchpad.events) != 0 || len(mouse.eventsSnapshot()) != 0 {
+		t.Fatalf("invalid middle click created %d devices, touchpad events %v, mouse events %v", created, touchpad.events, mouse.eventsSnapshot())
+	}
+}
+
 func TestUinputMiddleClickWithAcquiredMousePreservesMotionPressRelease(t *testing.T) {
 	b, tp, mouse := newUinputActionBackend()
 	if err := b.MouseClick(context.Background(), 30, 40, 2); err != nil {

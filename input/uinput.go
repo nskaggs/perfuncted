@@ -761,6 +761,13 @@ func (b *UinputBackend) MouseMove(ctx context.Context, x, y int) error {
 }
 
 func (b *UinputBackend) mouseMove(ctx context.Context, x, y int) error {
+	if err := b.validateMouseMove(ctx, x, y); err != nil {
+		return err
+	}
+	return b.touchpad.MoveTo(int32(x), int32(y))
+}
+
+func (b *UinputBackend) validateMouseMove(ctx context.Context, x, y int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -774,7 +781,7 @@ func (b *UinputBackend) mouseMove(ctx context.Context, x, y int) error {
 	} else if x < -1<<31 || x > 1<<31-1 || y < -1<<31 || y > 1<<31-1 {
 		return fmt.Errorf("input/uinput: coordinates (%d,%d) exceed int32 range", x, y)
 	}
-	return b.touchpad.MoveTo(int32(x), int32(y))
+	return nil
 }
 
 // MouseClick moves to x and y and clicks button.
@@ -793,6 +800,9 @@ func (b *UinputBackend) MouseClick(ctx context.Context, x, y, button int) error 
 		// the primary and secondary buttons on the touchpad. Acquire it
 		// before moving to avoid a partial click if acquisition fails.
 		if button == 2 {
+			if err := b.validateMouseMove(ctx, x, y); err != nil {
+				return err
+			}
 			if err := b.withMouse(func(uinput.Mouse) error { return nil }); err != nil {
 				return err
 			}
