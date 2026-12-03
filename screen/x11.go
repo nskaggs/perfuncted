@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 	"github.com/nskaggs/perfuncted/v2/internal/x11"
@@ -278,7 +279,7 @@ func (b *X11Backend) grabRootPixels(ctx context.Context, rect image.Rectangle) (
 	if reply == nil {
 		return nil, image.Point{}, fmt.Errorf("screen/x11: XGetImage: missing image reply")
 	}
-	if err := validateX11PixelBuffer(reply.Data, int(w), int(h)); err != nil {
+	if err := validateX11PixelBuffer(reply, int(w), int(h)); err != nil {
 		return nil, image.Point{}, err
 	}
 
@@ -366,13 +367,18 @@ func (b *X11Backend) beginOperation() (func(), error) {
 	}), nil
 }
 
-func validateX11PixelBuffer(data []byte, w, h int) error {
+func validateX11PixelBuffer(reply *xproto.GetImageReply, w, h int) error {
 	if w <= 0 || h <= 0 {
 		return fmt.Errorf("screen/x11: invalid pixel dimensions %dx%d", w, h)
 	}
+	// The decoder expects eight bits per color channel. A depth-30
+	// screen can still use four bytes per pixel with a different layout.
+	if reply.Depth != 24 && reply.Depth != 32 {
+		return capability.Unsupported("screen", "x11", fmt.Sprintf("unsupported color depth %d", reply.Depth))
+	}
 	expected := uint64(w) * uint64(h) * 4
-	if expected > uint64(len(data)) {
-		return fmt.Errorf("screen/x11: short pixel buffer: got %d bytes, want %d", len(data), expected)
+	if expected > uint64(len(reply.Data)) {
+		return fmt.Errorf("screen/x11: short pixel buffer: got %d bytes, want %d", len(reply.Data), expected)
 	}
 	return nil
 }
@@ -433,7 +439,7 @@ func (b *X11Backend) readTargetPixmap(windowID xproto.Window, geometry *xproto.G
 		}
 		return nil, fmt.Errorf("screen/x11: read target pixmap: %w", err)
 	}
-	if err := validateX11PixelBuffer(reply.Data, int(geometry.Width), int(geometry.Height)); err != nil {
+	if err := validateX11PixelBuffer(reply, int(geometry.Width), int(geometry.Height)); err != nil {
 		return nil, err
 	}
 	return reply.Data, nil

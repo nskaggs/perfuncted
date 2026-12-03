@@ -253,7 +253,7 @@ func TestX11RejectsNonzeroEmptyRegionsWithoutGetImage(t *testing.T) {
 			called := 0
 			conn.GetImageFunc = func(_ byte, _ xproto.Drawable, _, _ int16, _, _ uint16, _ uint32) x11.GetImageCookie {
 				called++
-				return x11.NewMockGetImageCookie(&xproto.GetImageReply{Data: make([]byte, 16)}, nil)
+				return x11.NewMockGetImageCookie(&xproto.GetImageReply{Depth: 24, Data: make([]byte, 16)}, nil)
 			}
 			img, err := b.Grab(context.Background(), rect)
 			if img != nil || err == nil || !strings.Contains(err.Error(), "invalid empty capture region") {
@@ -332,7 +332,7 @@ func TestX11NilBackendLifecycleContracts(t *testing.T) {
 
 func TestValidateX11PixelBufferRejectsNonPositiveDimensions(t *testing.T) {
 	for _, dims := range [][2]int{{0, 1}, {1, 0}, {-1, 2}} {
-		if err := validateX11PixelBuffer(nil, dims[0], dims[1]); err == nil {
+		if err := validateX11PixelBuffer(&xproto.GetImageReply{Depth: 24}, dims[0], dims[1]); err == nil {
 			t.Errorf("pixel dimensions %dx%d unexpectedly accepted", dims[0], dims[1])
 		}
 	}
@@ -884,7 +884,7 @@ func TestX11DesktopCaptureUsesCurrentRootGeometry(t *testing.T) {
 			if x != 0 || y != 0 || h != 4 || w != widths[calls-1] {
 				t.Fatalf("capture geometry: %d,%d %dx%d", x, y, w, h)
 			}
-			return x11.NewMockGetImageCookie(&xproto.GetImageReply{Data: make([]byte, int(w)*int(h)*4)}, nil)
+			return x11.NewMockGetImageCookie(&xproto.GetImageReply{Depth: 24, Data: make([]byte, int(w)*int(h)*4)}, nil)
 		},
 	}
 	b := &X11Backend{conn: mock, root: 1, screen: &xproto.ScreenInfo{WidthInPixels: 1920, HeightInPixels: 1080}}
@@ -930,5 +930,24 @@ func TestX11RootCaptureRejectsMissingImageReply(t *testing.T) {
 				t.Fatalf("capture error = %v, image requests = %d", err, calls)
 			}
 		})
+	}
+}
+
+func TestX11RejectsDeepColorFramesBeforeDecodingOrHashing(t *testing.T) {
+	backend, mock := newStubScreenX11Backend(t, false)
+	defer backend.Close()
+	mock.GetImageFunc = func(byte, xproto.Drawable, int16, int16, uint16, uint16, uint32) x11.GetImageCookie {
+		return x11.NewMockGetImageCookie(&xproto.GetImageReply{
+			Depth: 30,
+			Data:  []byte{0xff, 0x03, 0x00, 0x00},
+		}, nil)
+	}
+	region := image.Rect(0, 0, 1, 1)
+	ctx := context.Background()
+	if img, err := backend.Grab(ctx, region); img != nil || err == nil || !strings.Contains(err.Error(), "depth 30") {
+		t.Errorf("30-bit capture returned image=%v err=%v", img, err)
+	}
+	if hash, err := backend.GrabRegionHash(ctx, region); hash != 0 || err == nil || !strings.Contains(err.Error(), "depth 30") {
+		t.Errorf("30-bit capture returned hash=%08x err=%v", hash, err)
 	}
 }
