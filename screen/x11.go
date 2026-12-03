@@ -403,6 +403,9 @@ func validateX11Rect(rect image.Rectangle) error {
 	if rect.Max.X > rect.Min.X+maxDimension || rect.Max.Y > rect.Min.Y+maxDimension {
 		return fmt.Errorf("screen/x11: rectangle dimensions exceed X11 limits: %v", rect)
 	}
+	if !validCaptureDimensions(uint64(rect.Dx()), uint64(rect.Dy())) {
+		return fmt.Errorf("screen/x11: capture size %dx%d exceeds pixel budget", rect.Dx(), rect.Dy())
+	}
 	return nil
 }
 
@@ -428,6 +431,9 @@ func (b *X11Backend) targetPixmapGeometry(tree windowTreeConnection, windowID xp
 }
 
 func (b *X11Backend) readTargetPixmap(windowID xproto.Window, geometry *xproto.GetGeometryReply) ([]byte, error) {
+	if !validCaptureDimensions(uint64(geometry.Width), uint64(geometry.Height)) {
+		return nil, fmt.Errorf("screen/x11: background capture size %dx%d exceeds pixel budget: %w", geometry.Width, geometry.Height, ErrBackgroundWindowCaptureUnsupported)
+	}
 	pixmapID, err := b.conn.NewID()
 	if err != nil {
 		return nil, fmt.Errorf("screen/x11: allocate target pixmap: %w", err)

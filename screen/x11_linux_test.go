@@ -863,8 +863,34 @@ func TestValidateX11RectRejectsWireTruncation(t *testing.T) {
 			t.Errorf("validateX11Rect(%v) unexpectedly accepted", rect)
 		}
 	}
-	if err := validateX11Rect(image.Rect(-32768, -32768, 32767, 32767)); err != nil {
+	if err := validateX11Rect(image.Rect(-32768, -32768, 32767, -32767)); err != nil {
 		t.Fatalf("valid X11 rectangle rejected: %v", err)
+	}
+}
+
+func TestX11CaptureRejectsOversizedFramesBeforeGetImage(t *testing.T) {
+	backend, conn := newStubScreenX11Backend(t, false)
+	const side = 8193
+	geometry := &xproto.GetGeometryReply{Width: side, Height: side, Depth: 24}
+	conn.GetGeometryFunc = func(xproto.Drawable) x11.GetGeometryCookie {
+		return x11.NewMockGetGeometryCookie(geometry)
+	}
+	calls := 0
+	conn.GetImageFunc = func(byte, xproto.Drawable, int16, int16, uint16, uint16, uint32) x11.GetImageCookie {
+		calls++
+		return x11.NewMockGetImageCookie(&xproto.GetImageReply{Depth: 24}, nil)
+	}
+	if _, err := backend.Grab(t.Context(), image.Rect(0, 0, side, side)); err == nil || !strings.Contains(err.Error(), "capture size") {
+		t.Errorf("oversized root capture: %v", err)
+	}
+	if _, err := backend.GrabFullHash(t.Context()); err == nil || !strings.Contains(err.Error(), "capture size") {
+		t.Errorf("oversized root hash: %v", err)
+	}
+	if _, err := backend.readTargetPixmap(7, geometry); err == nil || !strings.Contains(err.Error(), "capture size") {
+		t.Errorf("oversized background pixmap: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("oversized captures dispatched %d XGetImage requests", calls)
 	}
 }
 
