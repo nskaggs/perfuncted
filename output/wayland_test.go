@@ -110,6 +110,49 @@ func TestWaylandCloseReportsAllDestructorTransportErrorsAndUnregisters(t *testin
 	}
 }
 
+func TestWaylandCloseBoundsWaitingForSharedTransportAndUnregisters(t *testing.T) {
+	_, lister := newWaylandOutputCleanupFixture(t)
+	connection := lister.session.Ctx
+	out := newWaylandOutput(wl.GlobalEvent{Name: 7, Interface: "wl_output", Version: 4})
+	out.proxy, out.xdgProxy = &wl.RawProxy{}, &wl.RawProxy{}
+	lister.outputs = []*waylandOutput{out}
+	owned := []*wl.RawProxy{out.proxy, out.xdgProxy, lister.xdgManager}
+	for _, proxy := range owned {
+		connection.Register(proxy)
+	}
+	holding, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	go func() {
+		_ = connection.WithOperationContext(context.Background(), func() error {
+			close(holding)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-holding:
+	case <-time.After(time.Second):
+		t.Fatal("shared transport operation did not start")
+	}
+	done := make(chan error, 1)
+	go func() { done <- lister.Close() }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("close returned %v, want shared transport cleanup timeout", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("lister close waited indefinitely for another transport owner")
+	}
+	for _, proxy := range owned {
+		replacement := &wl.RawProxy{}
+		connection.SetProxy(proxy.ID(), replacement)
+		if replacement.ID() != proxy.ID() {
+			t.Fatalf("close retained protocol proxy %d after timing out", proxy.ID())
+		}
+	}
+}
+
 // A canceled discovery request cannot touch a Wayland socket or disclose a
 // partial output snapshot. Its cancellation takes priority over malformed
 // runtime settings, including a missing WAYLAND_DISPLAY.

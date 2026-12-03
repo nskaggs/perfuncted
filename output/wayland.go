@@ -593,12 +593,12 @@ func (l *WaylandLister) releaseOutput(ctx context.Context, out *waylandOutput) e
 	if out == nil || l.session == nil || l.session.Ctx == nil {
 		return nil
 	}
+	defer unregisterOutputProxies(l.session.Ctx, out)
 	var err error
 	if out.xdgProxy != nil {
 		if releaseErr := sendWaylandDestructor(ctx, l.session.Ctx, out.xdgProxy); releaseErr != nil {
 			err = errors.Join(err, releaseErr)
 		}
-		wl.Unregister(l.session.Ctx, out.xdgProxy)
 	}
 	if out.proxy != nil {
 		if out.version >= 3 {
@@ -606,9 +606,20 @@ func (l *WaylandLister) releaseOutput(ctx context.Context, out *waylandOutput) e
 				err = errors.Join(err, releaseErr)
 			}
 		}
-		wl.Unregister(l.session.Ctx, out.proxy)
 	}
 	return err
+}
+
+func unregisterOutputProxies(connection wl.Ctx, out *waylandOutput) {
+	if out == nil {
+		return
+	}
+	if out.xdgProxy != nil {
+		wl.Unregister(connection, out.xdgProxy)
+	}
+	if out.proxy != nil {
+		wl.Unregister(connection, out.proxy)
+	}
 }
 
 func sendWaylandDestructor(ctx context.Context, connection wl.Ctx, proxy *wl.RawProxy) error {
@@ -689,21 +700,35 @@ func (l *WaylandLister) Close() error {
 		l.outputsMu.Unlock()
 		l.topologyMu.Unlock()
 
-		l.closeErr = wl.WithOperationContext(context.Background(), l.session.Ctx, func() error {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		admitted := false
+		l.closeErr = wl.WithOperationContext(cleanupCtx, l.session.Ctx, func() error {
+			admitted = true
 			var errs []error
 			for _, out := range outputs {
-				if err := l.releaseOutput(context.Background(), out); err != nil && !errors.Is(err, net.ErrClosed) {
+				if err := l.releaseOutput(cleanupCtx, out); err != nil && !errors.Is(err, net.ErrClosed) {
 					errs = append(errs, err)
 				}
 			}
 			if manager != nil {
-				if err := sendWaylandDestructor(context.Background(), l.session.Ctx, manager); err != nil && !errors.Is(err, net.ErrClosed) {
+				if err := sendWaylandDestructor(cleanupCtx, l.session.Ctx, manager); err != nil && !errors.Is(err, net.ErrClosed) {
 					errs = append(errs, err)
 				}
 				wl.Unregister(l.session.Ctx, manager)
 			}
 			return errors.Join(errs...)
 		})
+		if !admitted {
+			// A sibling may still own the connection. Drop this lister's
+			// local proxies even when their wire destructors could not run.
+			for _, out := range outputs {
+				unregisterOutputProxies(l.session.Ctx, out)
+			}
+			if manager != nil {
+				wl.Unregister(l.session.Ctx, manager)
+			}
+		}
 		l.closeErr = errors.Join(l.closeErr, l.session.Close())
 	})
 	return l.closeErr
