@@ -233,8 +233,8 @@ func (o *Owner) Publish() error {
 		return chmodErr
 	}
 	var socket unix.Stat_t
-	if err := unix.Fstatat(int(o.dir.Fd()), "control", &socket, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return fmt.Errorf("inspect session control socket: %w", err)
+	if statErr := unix.Fstatat(int(o.dir.Fd()), "control", &socket, unix.AT_SYMLINK_NOFOLLOW); statErr != nil {
+		return fmt.Errorf("inspect session control socket: %w", statErr)
 	}
 	if socket.Mode != unix.S_IFSOCK|0600 || socket.Uid != uint32(os.Geteuid()) || socket.Nlink != 1 {
 		return errors.New("unsafe session control socket")
