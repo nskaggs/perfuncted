@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
+	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"image"
 	"image/color"
 	"image/png"
@@ -698,19 +699,14 @@ func newSyntheticScreenshotPortal(t *testing.T) (*PortalDBusBackend, *syntheticS
 	if _, err := exec.LookPath("dbus-daemon"); err != nil {
 		t.Skip("dbus-daemon unavailable")
 	}
-	dir, err := os.MkdirTemp("", "pf-screen-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	socket := filepath.Join(dir, "bus")
-	addr := "unix:path=" + socket
+	addr := "unix:path=" + testutil.ShortSocketPath(t, "bus")
 	proc := exec.Command("dbus-daemon", "--session", "--nofork", "--address="+addr)
 	if startErr := proc.Start(); startErr != nil {
 		t.Fatal(startErr)
 	}
 	t.Cleanup(func() { _ = proc.Process.Kill(); _ = proc.Wait() })
 	var service *dbus.Conn
+	var err error
 	for i := 0; i < 100; i++ {
 		service, err = dbusutil.SessionBusAddressContext(context.Background(), addr)
 		if err == nil {

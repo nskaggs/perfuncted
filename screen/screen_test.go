@@ -1044,11 +1044,7 @@ func startCurrentGnomeScreenBridge(t *testing.T) (string, string) {
 	if _, err := exec.LookPath("dbus-daemon"); err != nil {
 		t.Skipf("private D-Bus server unavailable: %v", err)
 	}
-	dir, err := os.MkdirTemp("", "pfgn-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testutil.ShortSocketDir(t)
 	address := "unix:path=" + filepath.Join(dir, "bus")
 	command := exec.Command("dbus-daemon", "--session", "--nofork", "--nopidfile", "--address="+address, "--print-address=1")
 	stdout, err := command.StdoutPipe()

@@ -2802,19 +2802,14 @@ func startSyntheticPortalBus(t *testing.T) (*dbus.Conn, *syntheticPortal) {
 	if _, err := exec.LookPath("dbus-daemon"); err != nil {
 		t.Skip("dbus-daemon unavailable")
 	}
-	dir, err := os.MkdirTemp("", "pf-portal-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	socket := filepath.Join(dir, "bus")
-	address := "unix:path=" + socket
+	address := "unix:path=" + testutil.ShortSocketPath(t, "bus")
 	proc := exec.Command("dbus-daemon", "--session", "--nofork", "--address="+address)
 	if startErr := proc.Start(); startErr != nil {
 		t.Fatal(startErr)
 	}
 	t.Cleanup(func() { _ = proc.Process.Kill(); _ = proc.Wait() })
 	var service *dbus.Conn
+	var err error
 	for i := 0; i < 100; i++ {
 		service, err = dbusutil.SessionBusAddressContext(context.Background(), address)
 		if err == nil {
