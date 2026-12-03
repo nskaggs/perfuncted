@@ -801,3 +801,18 @@ func TestKWinCloseRejectsUnrecognizedActionReply(t *testing.T) {
 		t.Fatalf("invalid KWin close reply = %v, want a protocol error", err)
 	}
 }
+
+func TestKWinSyncReportsMissingScriptingService(t *testing.T) {
+	manager, provider := newSyntheticKWinManager(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := manager.Sync(ctx); err != nil {
+		t.Fatalf("available KWin Scripting: %v", err)
+	}
+	if _, err := provider.conn.ReleaseName(kwinScriptSvc); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Sync(ctx); err == nil || !strings.Contains(err.Error(), "KWin Scripting") {
+		t.Fatalf("sync after KWin release = %v", err)
+	}
+}

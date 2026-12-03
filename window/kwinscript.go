@@ -74,17 +74,12 @@ func NewKWinScriptManagerForBusContext(ctx context.Context, addr string) (*KWinS
 	if err != nil {
 		return nil, fmt.Errorf("window/kwinscript: D-Bus: %w", err)
 	}
-	var intro string
-	obj := conn.Object(kwinScriptSvc, kwinScriptPath)
-	if err := obj.CallWithContext(ctx, "org.freedesktop.DBus.Introspectable.Introspect", 0).Store(&intro); err != nil {
+	manager := &KWinScriptManager{conn: conn}
+	if err := manager.Sync(ctx); err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("window/kwinscript: KWin Scripting not on session bus: %w", err)
+		return nil, err
 	}
-	if !strings.Contains(intro, kwinScriptIface) {
-		_ = conn.Close()
-		return nil, fmt.Errorf("window/kwinscript: %s interface absent", kwinScriptIface)
-	}
-	return &KWinScriptManager{conn: conn}, nil
+	return manager, nil
 }
 
 // pfReceiver is the temporary D-Bus object that KWin scripts call back into.
@@ -479,7 +474,18 @@ func (k *KWinScriptManager) Sync(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("window/kwinscript: sync canceled: %w", err)
 	}
-	return nil
+	if k == nil || k.conn == nil {
+		return fmt.Errorf("window/kwinscript: backend not initialised")
+	}
+	var intro string
+	obj := k.conn.Object(kwinScriptSvc, kwinScriptPath)
+	if err := obj.CallWithContext(ctx, "org.freedesktop.DBus.Introspectable.Introspect", 0).Store(&intro); err != nil {
+		return fmt.Errorf("window/kwinscript: KWin Scripting not on session bus: %w", err)
+	}
+	if !strings.Contains(intro, kwinScriptIface) {
+		return fmt.Errorf("window/kwinscript: %s interface absent", kwinScriptIface)
+	}
+	return ctx.Err()
 }
 
 // SupportedOperations returns operations supported by KWin scripting.

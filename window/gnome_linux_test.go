@@ -326,3 +326,22 @@ func TestGnomeRuntimePrivateShellEvalFallbackWithoutNativeBridge(t *testing.T) {
 		t.Fatal("GNOME fallback never probed Shell.Eval")
 	}
 }
+
+func TestGnomeSyncReportsUnavailableShellEval(t *testing.T) {
+	ctx, address, provider := startSyntheticGNOMEEvalBus(t)
+	manager, err := NewGnomeManagerForBusContext(ctx, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	if err := manager.Sync(ctx); err != nil {
+		t.Fatalf("available Shell Eval: %v", err)
+	}
+	provider.mu.Lock()
+	provider.success = false
+	provider.result = "evaluation disabled"
+	provider.mu.Unlock()
+	if err := manager.Sync(ctx); err == nil || !strings.Contains(err.Error(), "evaluation disabled") {
+		t.Fatalf("sync after Shell Eval disabled = %v", err)
+	}
+}

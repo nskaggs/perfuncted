@@ -59,9 +59,7 @@ func NewGnomeManagerForBusContext(ctx context.Context, addr string) (*GnomeManag
 		return nil, fmt.Errorf("gnome: session bus: %w", err)
 	}
 	g := &GnomeManager{conn: conn}
-	// Probe to ensure Eval works.
-	_, err = g.eval(ctx, `"ok"`)
-	if err != nil {
+	if err := g.Sync(ctx); err != nil {
 		return nil, errors.Join(
 			fmt.Errorf("gnome: Shell Eval not available: %w", err),
 			conn.Close(),
@@ -208,11 +206,21 @@ func (g *GnomeManager) Close() error {
 	return g.conn.Close()
 }
 
-// Sync refreshes the GNOME Shell connection when supported.
+// Sync verifies that GNOME Shell can still evaluate a read-only probe.
 func (g *GnomeManager) Sync(ctx context.Context) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("gnome: sync canceled: %w", err)
+	}
+	result, err := g.eval(ctx, `"ok"`)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("gnome: sync canceled: %w", ctxErr)
+	}
+	if err != nil {
+		return err
+	}
+	if result != "ok" {
+		return fmt.Errorf("window/gnome: unexpected Shell Eval probe result")
 	}
 	return nil
 }
