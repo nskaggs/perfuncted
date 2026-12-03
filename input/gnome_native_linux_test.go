@@ -527,6 +527,33 @@ func (b *pointerGnomeBridge) Scroll(_ context.Context, axis string, amount float
 	return b.scrollErr
 }
 
+func TestGnomeNativePointerTargetPreflightDoesNotSendInput(t *testing.T) {
+	bridge := &pointerGnomeBridge{}
+	backend := &GnomeNativeBackend{bridge: bridge}
+	validator, ok := any(backend).(PointerTargetValidator)
+	if !ok {
+		t.Fatal("GNOME native input cannot preflight a drag endpoint")
+	}
+	if err := validator.ValidatePointerTarget(t.Context(), -40, 90); err != nil {
+		t.Fatalf("valid global GNOME destination: %v", err)
+	}
+	outside := int64(math.MaxInt32) + 1
+	if int64(int(outside)) == outside {
+		if err := validator.ValidatePointerTarget(t.Context(), 0, int(outside)); err == nil || !strings.Contains(err.Error(), "int32 range") {
+			t.Errorf("unrepresentable GNOME destination passed validation: %v", err)
+		}
+	}
+	if err := backend.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := validator.ValidatePointerTarget(t.Context(), -40, 90); !errors.Is(err, errGnomeNativeBackendClosed) {
+		t.Errorf("closed GNOME backend returned %v", err)
+	}
+	if len(bridge.events) != 0 {
+		t.Fatalf("GNOME preflight emitted input: %v", bridge.events)
+	}
+}
+
 func TestGnomePointerNormalClickAndFourScrollDirections(t *testing.T) {
 	bridge := &pointerGnomeBridge{}
 	b := &GnomeNativeBackend{bridge: bridge}

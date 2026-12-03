@@ -54,9 +54,9 @@ type PointerCoordinateSpaceReporter interface {
 }
 
 // PointerTargetValidator optionally checks an absolute pointer destination
-// without injecting any input. Compound gestures use this to validate every
-// endpoint before the first mouse press; backends without proved bounds do
-// not provide this interface.
+// without injecting input. Implementations enforce protocol limits and any
+// known desktop bounds. Compound gestures use these checks before dispatching
+// the first input event.
 type PointerTargetValidator interface {
 	ValidatePointerTarget(context.Context, int, int) error
 }

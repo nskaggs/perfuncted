@@ -124,8 +124,8 @@ func (b *GnomeNativeBackend) operation(ctx context.Context, fn func(context.Cont
 	case b.gate <- struct{}{}:
 	}
 	defer func() { <-b.gate }()
-	if err := contextutil.ErrorWithCause(opCtx); err != nil {
-		return err
+	if ctxErr := contextutil.ErrorWithCause(opCtx); ctxErr != nil {
+		return ctxErr
 	}
 
 	// GNOME may complete a D-Bus call after the caller has canceled. Preserve
@@ -493,6 +493,21 @@ func (b *GnomeNativeBackend) releaseModifierKeys(ctx context.Context, keys []uin
 		}
 	}
 	return cleanupErr
+}
+
+// ValidatePointerTarget checks the GNOME pointer protocol's coordinate range
+// without sending an input request to the bridge.
+func (b *GnomeNativeBackend) ValidatePointerTarget(ctx context.Context, x, y int) error {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return err
+	}
+	if b == nil || b.bridge == nil {
+		return unsupportedError("input/gnome-native", "pointer backend unavailable")
+	}
+	if b.operations.Closed() {
+		return errGnomeNativeBackendClosed
+	}
+	return validateGnomeCoordinates(x, y)
 }
 
 // MouseMove moves the pointer to absolute global logical screen coordinates.
