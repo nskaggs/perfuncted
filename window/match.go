@@ -285,11 +285,8 @@ func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 	}
 	var m Match
 	for _, tok := range tokens {
-		key, val, hasValue := strings.Cut(tok, "=")
-		if !hasValue {
-			key, val, hasValue = strings.Cut(tok, ":")
-		}
-		if !hasValue {
+		separator := strings.IndexAny(tok, "=:")
+		if separator < 0 {
 			if strings.TrimSpace(tok) == "" {
 				return Match{}, fmt.Errorf("window: empty title selector: %w", ErrInvalidArgument)
 			}
@@ -317,6 +314,7 @@ func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 			continue
 		}
 
+		key, val := tok[:separator], tok[separator+1:]
 		switch strings.ToLower(strings.TrimSuffix(key, "~")) {
 		case "title":
 			if strings.TrimSpace(val) == "" {

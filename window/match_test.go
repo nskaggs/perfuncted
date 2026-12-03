@@ -529,13 +529,17 @@ func TestParseMatchSpec_InvalidBoolValue(t *testing.T) {
 }
 
 func TestParseMatchSpec_ColonSyntax(t *testing.T) {
-	// title:value is the colon-separator form
-	got, err := ParseMatchSpec("title:MyTitle")
-	if err != nil {
-		t.Fatalf("ParseMatchSpec error = %v", err)
-	}
-	if got.TitleExact != "MyTitle" {
-		t.Fatalf("TitleExact = %q, want MyTitle", got.TitleExact)
+	for _, tc := range []struct{ spec, title string }{
+		{"title:MyTitle", "MyTitle"},
+		{`title:"Editor x=y: draft"`, "Editor x=y: draft"},
+		{`title="Editor: x=y draft"`, "Editor: x=y draft"},
+	} {
+		t.Run(tc.spec, func(t *testing.T) {
+			got, err := ParseMatchSpec(tc.spec)
+			if err != nil || got.TitleExact != tc.title || !got.Matches(Info{Title: tc.title}) {
+				t.Fatalf("match=%+v err=%v, want exact title %q", got, err, tc.title)
+			}
+		})
 	}
 }
 
