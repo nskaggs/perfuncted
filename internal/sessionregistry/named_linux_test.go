@@ -119,6 +119,9 @@ func TestNamedRecovery(t *testing.T) {
 func TestNamedRegistryRejectsInvalidNameBeforeFilesystemAccess(t *testing.T) {
 	const name = "invalid name"
 	path := t.TempDir()
+	if err := os.Chmod(path, 0700); err != nil {
+		t.Fatal(err)
+	}
 	root, err := OpenDir(unix.AT_FDCWD, path)
 	if err != nil {
 		t.Fatal(err)

@@ -262,7 +262,7 @@ func TestClipboardRequiresGNOMESessionRestartAfterBridgeUpgrade(t *testing.T) {
 	}
 
 	bin := t.TempDir()
-	gsettings := "#!/bin/sh\nif [ \"$1\" = get ]; then\n  case \"$3\" in\n    allow-extension-installation) echo true ;;\n    disable-user-extensions|disabled-extensions|enabled-extensions) echo '[]' ;;\n    *) exit 1 ;;\n  esac\nfi\nexit 0\n"
+	gsettings := "#!/bin/sh\nif [ \"$1\" = get ]; then\n  case \"$3\" in\n    allow-extension-installation) echo true ;;\n    disable-user-extensions) echo false ;;\n    disabled-extensions|enabled-extensions) echo '[]' ;;\n    *) exit 1 ;;\n  esac\nfi\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(bin, "gsettings"), []byte(gsettings), 0700); err != nil {
 		t.Fatal(err)
 	}
