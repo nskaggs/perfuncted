@@ -280,6 +280,9 @@ func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 	if err != nil {
 		return Match{}, err
 	}
+	if len(tokens) == 0 && strings.TrimSpace(spec) != "" {
+		return Match{}, fmt.Errorf("window: match spec has no selectors: %w", ErrInvalidArgument)
+	}
 	var m Match
 	for _, tok := range tokens {
 		key, val, hasValue := strings.Cut(tok, "=")
@@ -287,6 +290,9 @@ func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 			key, val, hasValue = strings.Cut(tok, ":")
 		}
 		if !hasValue {
+			if strings.TrimSpace(tok) == "" {
+				return Match{}, fmt.Errorf("window: empty title selector: %w", ErrInvalidArgument)
+			}
 			switch strings.ToLower(tok) {
 			case "active":
 				t := true
@@ -325,8 +331,14 @@ func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 				m.TitleExact = val
 			}
 		case "app", "app_id", "appid":
+			if strings.TrimSpace(val) == "" {
+				return Match{}, fmt.Errorf("window: empty application selector: %w", ErrInvalidArgument)
+			}
 			m.AppID = val
 		case "class":
+			if strings.TrimSpace(val) == "" {
+				return Match{}, fmt.Errorf("window: empty class selector: %w", ErrInvalidArgument)
+			}
 			m.Class = val
 		case "pid":
 			v, err := strconv.ParseInt(val, 10, 32)
@@ -415,12 +427,14 @@ func tokenizeMatchSpec(spec string) ([]string, error) {
 	var quoted strings.Builder
 	var quote rune
 	escaped := false
+	tokenStarted := false
 	flush := func() {
-		if buf.Len() == 0 {
+		if !tokenStarted {
 			return
 		}
 		tokens = append(tokens, buf.String())
 		buf.Reset()
+		tokenStarted = false
 	}
 	for _, r := range spec {
 		switch {
@@ -467,9 +481,11 @@ func tokenizeMatchSpec(spec string) ([]string, error) {
 			switch r {
 			case '"', '\'':
 				quote = r
+				tokenStarted = true
 			case ' ', '\t', '\n', '\r', ',':
 				flush()
 			default:
+				tokenStarted = true
 				buf.WriteRune(r)
 			}
 		}

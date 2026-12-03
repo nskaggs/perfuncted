@@ -1204,9 +1204,10 @@ func TestWaitForMatchCloseMissingBackendAndCanceledWait(t *testing.T) {
 	if err := WaitForMatchClose(context.Background(), nil, Match{TitleContains: "editor"}, time.Millisecond); err == nil {
 		t.Fatal("nil backend incorrectly reported window closed")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := WaitForMatchClose(ctx, &fakeManager{}, Match{TitleContains: "editor"}, time.Millisecond); !errors.Is(err, context.Canceled) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cause := errors.New("window wait interrupted")
+	cancel(cause)
+	if err := WaitForMatchClose(ctx, &fakeManager{}, Match{TitleContains: "editor"}, time.Millisecond); !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
 		t.Fatalf("canceled wait reported window closed: %v", err)
 	}
 }
@@ -1284,8 +1285,8 @@ func TestFindByTitleNilManager(t *testing.T) {
 	}
 }
 
-func TestPlan6ExplicitEmptyTitleIsNotWildcard(t *testing.T) {
-	for _, spec := range []string{`title=""`, `title~=""`, `title="  "`, `title=`, `title~:`} {
+func TestExplicitEmptyWindowSelectorIsNotWildcard(t *testing.T) {
+	for _, spec := range []string{`,,`, `""`, `"  "`, `title=""`, `title~=""`, `title="  "`, `title=`, `title~:`, `app=`, `appid=""`, `app_id="  "`, `class=`} {
 		if _, err := ParseMatchSpec(spec); !errors.Is(err, ErrInvalidArgument) {
 			t.Errorf("%q: %v", spec, err)
 		}
