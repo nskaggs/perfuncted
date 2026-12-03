@@ -489,3 +489,60 @@ func TestGnomeNativeDesktopCaptureUsesAttestedCoordinates(t *testing.T) {
 		t.Fatalf("mismatched provenance: %+v, %v", c, err)
 	}
 }
+
+func TestNormalizeGnomeScaledFramePreservesAlphaAndOrigin(t *testing.T) {
+	bounds := image.Rect(-3, 7, 2, 13)
+	rgba, nrgba := image.NewRGBA(bounds), image.NewNRGBA(bounds)
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			alpha := uint8(255 - (x-bounds.Min.X)*40)
+			rgba.SetRGBA(x, y, color.RGBA{R: 40, G: uint8(y), A: alpha})
+			nrgba.SetNRGBA(x, y, color.NRGBA{R: 140, G: uint8(y), A: alpha})
+		}
+	}
+	metadata := gnomebridge.ScreenCapture{Width: 2, Height: 3, PixelWidth: 5, PixelHeight: 6, Scale: 2}
+	for _, src := range []image.Image{rgba, nrgba, struct{ image.Image }{nrgba}} {
+		got, err := normalizeGnomeCapture(t.Context(), src, metadata)
+		if err != nil || got == nil {
+			t.Fatalf("scaled %T: %v", src, err)
+		}
+		for y := range int(metadata.Height) {
+			for x := range int(metadata.Width) {
+				want := color.RGBAModel.Convert(src.At(bounds.Min.X+x*5/2, bounds.Min.Y+y*6/3))
+				if pixel := got.At(x, y); pixel != want {
+					t.Errorf("scaled %T pixel (%d,%d) = %v, want %v", src, x, y, pixel, want)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkNormalizeGnomeScaledFrame(b *testing.B) {
+	bounds := image.Rect(0, 0, 3840, 2160)
+	opaque, mixed := image.NewRGBA(bounds), image.NewNRGBA(bounds)
+	for i := 0; i < len(opaque.Pix); i += 4 {
+		opaque.Pix[i], opaque.Pix[i+1], opaque.Pix[i+2], opaque.Pix[i+3] = byte(i/4), 32, 64, 255
+		mixed.Pix[i], mixed.Pix[i+1], mixed.Pix[i+2], mixed.Pix[i+3] = byte(i/4), 32, 64, 255
+		if i%32 == 0 {
+			mixed.Pix[i+3] = 128
+		}
+	}
+	metadata := gnomebridge.ScreenCapture{Width: 1920, Height: 1080, PixelWidth: 3840, PixelHeight: 2160, Scale: 2}
+	for _, tc := range []struct {
+		name  string
+		frame image.Image
+	}{
+		{"RGBA", opaque},
+		{"NRGBA", mixed},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				frame, err := normalizeGnomeCapture(b.Context(), tc.frame, metadata)
+				if err != nil || frame == nil || frame.Bounds() != image.Rect(0, 0, 1920, 1080) {
+					b.Fatalf("scaled frame could not be normalized: %v", err)
+				}
+			}
+		})
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"math"
 	"os"
 
@@ -159,6 +160,7 @@ func resizeNearest(ctx context.Context, src image.Image, width, height int) (ima
 	srcBounds := src.Bounds()
 	srcWidth := srcBounds.Dx()
 	srcHeight := srcBounds.Dy()
+	readPixel := resizePixelReader(src)
 	for y := 0; y < height; y++ {
 		if err := contextutil.ErrorWithCause(ctx); err != nil {
 			return nil, err
@@ -166,13 +168,34 @@ func resizeNearest(ctx context.Context, src image.Image, width, height int) (ima
 		srcY := srcBounds.Min.Y + int(int64(y)*int64(srcHeight)/int64(height))
 		for x := 0; x < width; x++ {
 			srcX := srcBounds.Min.X + int(int64(x)*int64(srcWidth)/int64(width))
-			dst.Set(x, y, src.At(srcX, srcY))
+			dst.SetRGBA(x, y, readPixel(srcX, srcY))
 		}
 	}
 	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return nil, err
 	}
 	return dst, nil
+}
+
+func resizePixelReader(src image.Image) func(int, int) color.RGBA {
+	switch frame := src.(type) {
+	case *image.RGBA:
+		return frame.RGBAAt
+	case *image.NRGBA:
+		return func(x, y int) color.RGBA {
+			pixel := frame.NRGBAAt(x, y)
+			if pixel.A == 255 {
+				return color.RGBA(pixel)
+			}
+			r, g, b, a := pixel.RGBA()
+			return color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: uint8(a >> 8)}
+		}
+	default:
+		return func(x, y int) color.RGBA {
+			r, g, b, a := src.At(x, y).RGBA()
+			return color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: uint8(a >> 8)}
+		}
+	}
 }
 
 // GrabFullHash returns a pixel hash for the full screen.
