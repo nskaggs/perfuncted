@@ -58,6 +58,31 @@ func TestApplyStatesDecodesATSPIStateBitmask(t *testing.T) {
 	}
 }
 
+func TestSyntheticATSPIStateSelectorsUseProviderBitNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		bits   []uint32
+		states []string
+	}{
+		{"single line", []uint32{1 << 26}, []string{"single-line"}},
+		{"mixed value and read-only", []uint32{1 << 16, (1 << 0) | (1 << 11)}, []string{"modal", "indeterminate", "read-only"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, id, _ := newSyntheticATSPIBackendWithFrameSetup(t, false, func(_, node *syntheticATSPINode) {
+				node.states = tc.bits
+			})
+			snapshot, err := backend.Snapshot(t.Context(), id, SnapshotOptions{Fresh: true, MaxNodes: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			matches := FilterSnapshotSelector(snapshot, Selector{States: tc.states})
+			if len(matches) != 1 || matches[0].ID != id || !reflect.DeepEqual(matches[0].States, tc.states) {
+				t.Fatalf("wire bits %v decoded as %v, selector %v matched %d nodes", tc.bits, snapshot.Root.States, tc.states, len(matches))
+			}
+		})
+	}
+}
+
 func TestRoleNameDecodesFirefoxSemanticRoles(t *testing.T) {
 	for role, want := range map[uint32]string{
 		69:  "window",

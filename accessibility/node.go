@@ -455,7 +455,22 @@ func roleName(role uint32) string {
 }
 
 func stateName(state uint32) string {
-	states := map[uint32]string{1: "active", 3: "busy", 4: "checked", 5: "collapsed", 7: "editable", 8: "enabled", 9: "expandable", 10: "expanded", 11: "focusable", 12: "focused", 20: "pressed", 22: "selectable", 23: "selected", 24: "sensitive", 25: "showing", 26: "indeterminate", 27: "stale", 28: "transient", 29: "vertical", 30: "visible", 33: "required", 34: "truncated"}
+	// AtspiStateType defines bit positions, including positions in the
+	// second 32-bit word. Ignore the invalid and last-defined sentinels.
+	states := [...]string{
+		1: "active", 2: "armed", 3: "busy", 4: "checked", 5: "collapsed",
+		6: "defunct", 7: "editable", 8: "enabled", 9: "expandable", 10: "expanded",
+		11: "focusable", 12: "focused", 13: "has-tooltip", 14: "horizontal", 15: "iconified",
+		16: "modal", 17: "multi-line", 18: "multiselectable", 19: "opaque", 20: "pressed",
+		21: "resizable", 22: "selectable", 23: "selected", 24: "sensitive", 25: "showing",
+		26: "single-line", 27: "stale", 28: "transient", 29: "vertical", 30: "visible",
+		31: "manages-descendants", 32: "indeterminate", 33: "required", 34: "truncated", 35: "animated",
+		36: "invalid-entry", 37: "supports-autocompletion", 38: "selectable-text", 39: "is-default", 40: "visited",
+		41: "checkable", 42: "has-popup", 43: "read-only",
+	}
+	if state >= uint32(len(states)) {
+		return ""
+	}
 	return states[state]
 }
 
