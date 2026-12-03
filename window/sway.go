@@ -28,6 +28,7 @@ const (
 	swayMsgRunCommand = 0
 	swayMsgSubscribe  = 2
 	swayMsgGetTree    = 4
+	swayMsgGetVersion = 7
 )
 
 // swayNode is the recursive JSON tree node returned by GET_TREE.
@@ -75,12 +76,12 @@ type SwayManager struct {
 	// round-trip: with a mutex a caller whose deadline passed while another query
 	// was in flight would block on admission until that query finished, even
 	// though it has no reason to wait for work it no longer wants.
-	gateOnce   sync.Once
-	gate       chan struct{}
-	conn       net.Conn
-	activeMu   sync.Mutex
-	activeConn net.Conn
-	closeOnce  sync.Once
+	gateOnce     sync.Once
+	gate         chan struct{}
+	conn         net.Conn
+	activeMu     sync.Mutex
+	activeCancel context.CancelFunc
+	closeOnce    sync.Once
 
 	eventOnce      sync.Once
 	eventMu        sync.Mutex
@@ -180,6 +181,9 @@ func swayQueryConn(ctx context.Context, conn net.Conn, msgType uint32, payload s
 		return nil, fmt.Errorf("window/sway: connection is nil")
 	}
 	if err := conn.SetDeadline(swayQueryDeadline(ctx)); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
@@ -284,13 +288,19 @@ func (m *SwayManager) query(ctx context.Context, msgType uint32, payload string)
 		return nil, err
 	}
 	defer release()
-	if m.closed.Load() {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if !m.beginQuery(cancel) {
 		return nil, fmt.Errorf("window/sway: manager is closed: %w", net.ErrClosed)
 	}
+	defer m.endQuery()
 
 	if m.conn == nil {
 		conn, dialErr := swayDialContext(ctx, "unix", m.sock)
 		if dialErr != nil {
+			if m.closed.Load() {
+				return nil, net.ErrClosed
+			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, ctxErr
 			}
@@ -300,11 +310,7 @@ func (m *SwayManager) query(ctx context.Context, msgType uint32, payload string)
 	}
 
 	conn := m.conn
-	if !m.beginQuery(conn) {
-		return nil, fmt.Errorf("window/sway: manager is closed: %w", net.ErrClosed)
-	}
 	body, err := swayQueryConnContext(ctx, conn, msgType, payload)
-	m.endQuery()
 	if m.closed.Load() {
 		err = net.ErrClosed
 	}
@@ -450,6 +456,9 @@ func (m *SwayManager) ActiveTitle(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("window/sway: get_tree: %w", err)
 	}
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return "", err
+	}
 	var root swayNode
 	if err := json.Unmarshal(raw, &root); err != nil {
 		return "", fmt.Errorf("window/sway: parse tree: %w", err)
@@ -543,44 +552,45 @@ func (m *SwayManager) signalClosed() {
 	m.closeOnce.Do(func() { m.closed.Store(true) })
 }
 
-func (m *SwayManager) beginQuery(conn net.Conn) bool {
+func (m *SwayManager) beginQuery(cancel context.CancelFunc) bool {
 	m.activeMu.Lock()
 	defer m.activeMu.Unlock()
 	if m.closed.Load() {
 		return false
 	}
-	m.activeConn = conn
+	m.activeCancel = cancel
 	return true
 }
 
 func (m *SwayManager) endQuery() {
 	m.activeMu.Lock()
-	m.activeConn = nil
+	m.activeCancel = nil
 	m.activeMu.Unlock()
 }
 
 func (m *SwayManager) interruptActiveQuery() {
 	m.activeMu.Lock()
-	conn := m.activeConn
+	cancel := m.activeCancel
 	m.activeMu.Unlock()
-	if conn != nil {
-		_ = conn.SetDeadline(time.Now())
+	if cancel != nil {
+		cancel()
 	}
 }
 
 // Sync verifies that the Sway IPC connection is usable.
 func (m *SwayManager) Sync(ctx context.Context) error {
 	ctx = contextutil.Default(ctx)
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("window/sway: sync canceled: %w", err)
+	body, err := m.query(ctx, swayMsgGetVersion, "")
+	if err != nil {
+		return fmt.Errorf("window/sway: sync: %w", err)
 	}
-	if m == nil {
-		return fmt.Errorf("window/sway: manager is nil")
+	var version struct {
+		HumanReadable string `json:"human_readable"`
 	}
-	if m.closed.Load() {
-		return fmt.Errorf("window/sway: manager is closed: %w", net.ErrClosed)
+	if err := json.Unmarshal(body, &version); err != nil || strings.TrimSpace(version.HumanReadable) == "" {
+		return fmt.Errorf("window/sway: sync returned invalid compositor version")
 	}
-	return nil
+	return contextutil.ErrorWithCause(ctx)
 }
 
 // SupportedOperations returns operations supported by Sway IPC.
@@ -898,6 +908,9 @@ func swayQueryConnContext(ctx context.Context, conn net.Conn, msgType uint32, pa
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if conn == nil {
+		return nil, fmt.Errorf("window/sway: connection is nil")
 	}
 	callbackDone := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {

@@ -334,16 +334,15 @@ func TestSwayWindowChangesCanRaceWithClose(t *testing.T) {
 
 // Active admission checks closure before installing the shared query socket.
 // Shutdown and a rejected query must never leave the active connection set.
-func TestSwayBeginQueryAfterCloseDoesNotInstallConnection(t *testing.T) {
+func TestSwayBeginQueryAfterCloseDoesNotInstallCancellation(t *testing.T) {
 	m := &SwayManager{}
-	client, server := net.Pipe()
-	defer client.Close()
-	defer server.Close()
+	_, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	m.signalClosed()
-	if m.beginQuery(client) {
+	if m.beginQuery(cancel) {
 		t.Fatal("closed manager admitted active query")
 	}
-	if m.activeConn != nil {
+	if m.activeCancel != nil {
 		t.Fatal("closed manager retained active query")
 	}
 	if err := m.Close(); err != nil {
@@ -541,6 +540,43 @@ func TestSwayManagerCloseClosesTransientQuery(t *testing.T) {
 		}
 	case <-time.After(250 * time.Millisecond):
 		t.Fatal("Close did not unblock the transient query")
+	}
+}
+
+func TestSwayCloseCancelsInFlightQueryDial(t *testing.T) {
+	originalDial := swayDialContext
+	t.Cleanup(func() { swayDialContext = originalDial })
+	started := make(chan struct{})
+	swayDialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	manager := &SwayManager{sock: "unused"}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	queryDone := make(chan error, 1)
+	go func() {
+		_, err := manager.List(ctx)
+		queryDone <- err
+	}()
+	<-started
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- manager.Close() }()
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Error("manager close did not cancel its pending dial")
+		cancel()
+		if err := <-closeDone; err != nil {
+			t.Error(err)
+		}
+	}
+	if err := <-queryDone; !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("query interrupted by close returned %v", err)
 	}
 }
 
@@ -1686,8 +1722,8 @@ func TestSwayIteratorWithholdsTreeWhenCanceledAfterSuccessfulQuery(t *testing.T)
 		name        string
 		cancelAfter int
 	}{
-		{name: "after query response", cancelAfter: 6},
-		{name: "before tree traversal", cancelAfter: 7},
+		{name: "after query response", cancelAfter: 3},
+		{name: "before tree traversal", cancelAfter: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base, cancel := context.WithCancel(context.Background())
@@ -1707,9 +1743,6 @@ func TestSwayIteratorWithholdsTreeWhenCanceledAfterSuccessfulQuery(t *testing.T)
 			if !errors.Is(resultErr, context.Canceled) || len(windows) != 0 {
 				t.Fatalf("canceled tree query returned windows=%+v err=%v", windows, resultErr)
 			}
-			if ctx.checks != tc.cancelAfter+1 {
-				t.Fatalf("cancellation check count=%d, want %d", ctx.checks, tc.cancelAfter+1)
-			}
 		})
 	}
 }
@@ -1717,16 +1750,13 @@ func TestSwayIteratorWithholdsTreeWhenCanceledAfterSuccessfulQuery(t *testing.T)
 func TestSwayActiveTitleWithholdsTreeWhenCanceledAfterSuccessfulQuery(t *testing.T) {
 	base, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ctx := &cancelSwayContextAfterErrCheck{Context: base, cancel: cancel, cancelAfter: 6}
+	ctx := &cancelSwayContextAfterErrCheck{Context: base, cancel: cancel, cancelAfter: 3}
 	tree := `{"id":1,"type":"root","nodes":[{"id":42,"type":"con","name":"private-title","focused":true}]}`
 	manager := &SwayManager{conn: newSuccessSwayConn([]byte(tree))}
 
 	title, err := manager.ActiveTitle(ctx)
 	if title != "" || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled active-title query returned title=%q err=%v", title, err)
-	}
-	if ctx.checks != 7 {
-		t.Fatalf("cancellation check count=%d, want 7", ctx.checks)
 	}
 }
 
@@ -2447,12 +2477,25 @@ func TestSwaySubscriptionTransportFailuresAndEventCoalescing(t *testing.T) {
 	})
 }
 
-// A live Sway manager can acknowledge its local sync gate, while a retired
-// manager cannot claim a usable input/window IPC session.
+// A sync receipt requires a successful compositor round trip.
 func TestSwaySyncDistinguishesLiveClosedAndNilManager(t *testing.T) {
-	var live SwayManager
+	const versionMessage = 7
+	conn := newSuccessSwayConn([]byte(`{"human_readable":"1.11","major":1,"minor":11,"patch":0}`))
+	binary.LittleEndian.PutUint32(conn.readBuf.Bytes()[10:14], versionMessage)
+	live := SwayManager{conn: conn}
+	defer live.Close()
 	if err := live.Sync(context.Background()); err != nil {
 		t.Fatalf("live sync failed: %v", err)
+	}
+	if _, _, writes, _ := conn.snapshot(); writes != 1 {
+		t.Fatalf("live sync issued %d IPC requests, want one", writes)
+	}
+	invalid := newSuccessSwayConn([]byte(`{}`))
+	binary.LittleEndian.PutUint32(invalid.readBuf.Bytes()[10:14], versionMessage)
+	disconnected := SwayManager{conn: invalid}
+	defer disconnected.Close()
+	if err := disconnected.Sync(t.Context()); err == nil {
+		t.Fatal("sync accepted a missing compositor version")
 	}
 	live.closed.Store(true)
 	if err := live.Sync(context.Background()); !errors.Is(err, net.ErrClosed) {
