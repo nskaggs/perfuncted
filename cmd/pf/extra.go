@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"os"
 	"path/filepath"
@@ -521,7 +522,7 @@ func (s *scriptRunner) execScreen(lineNo int, toks []string) error {
 	case "grab":
 		return s.grabScreen(toks[1:])
 	case "hash":
-		rect := "0,0,1920,1080"
+		var rect image.Rectangle
 		for i := 1; i < len(toks); i++ {
 			if toks[i] != "--rect" {
 				return fmt.Errorf("unknown screen hash option %q", toks[i])
@@ -530,13 +531,13 @@ func (s *scriptRunner) execScreen(lineNo int, toks []string) error {
 			if i >= len(toks) {
 				return fmt.Errorf("--rect requires a value")
 			}
-			rect = toks[i]
+			parsed, err := parseRect(toks[i])
+			if err != nil {
+				return err
+			}
+			rect = parsed
 		}
-		r, err := parseRect(rect)
-		if err != nil {
-			return err
-		}
-		h, err := s.pf.Screen().WithContext(s.ctx).GrabRegionHash(r)
+		h, err := s.pf.Screen().WithContext(s.ctx).GrabRegionHash(rect)
 		if err != nil {
 			return err
 		}
@@ -547,7 +548,7 @@ func (s *scriptRunner) execScreen(lineNo int, toks []string) error {
 }
 
 func (s *scriptRunner) grabScreen(args []string) error {
-	rect := "0,0,1920,1080"
+	var rect image.Rectangle
 	out := "/tmp/pf-grab.png"
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -556,7 +557,11 @@ func (s *scriptRunner) grabScreen(args []string) error {
 			if i >= len(args) {
 				return fmt.Errorf("--rect requires a value")
 			}
-			rect = args[i]
+			parsed, err := parseRect(args[i])
+			if err != nil {
+				return err
+			}
+			rect = parsed
 		case "--out":
 			i++
 			if i >= len(args) {
@@ -567,22 +572,18 @@ func (s *scriptRunner) grabScreen(args []string) error {
 			return fmt.Errorf("unknown screen grab option %q", args[i])
 		}
 	}
-	r, err := parseRect(rect)
-	if err != nil {
-		return err
-	}
 	screen := s.pf.Screen().WithContext(s.ctx)
 	if out == "-" {
 		if err := refuseBinaryTerminal(s.out); err != nil {
 			return err
 		}
-		img, err := screen.Grab(r)
+		img, err := screen.Grab(rect)
 		if err != nil {
 			return err
 		}
 		return capture.EncodePNG(s.ctx, s.out, img)
 	}
-	return screen.CaptureRegion(r, out)
+	return screen.CaptureRegion(rect, out)
 }
 
 func (s *scriptRunner) execOutput(lineNo int, toks []string) error {

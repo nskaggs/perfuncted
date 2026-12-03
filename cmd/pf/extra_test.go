@@ -11,6 +11,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/output"
 	"github.com/nskaggs/perfuncted/v2/pftest"
 	"github.com/nskaggs/perfuncted/v2/window"
+	"hash/crc32"
 	"image"
 	"image/png"
 	"io"
@@ -173,6 +174,42 @@ func TestScriptCommandsRejectUnknownOptionsBeforeSideEffects(t *testing.T) {
 			t.Fatalf("unexpected screenshot created: %v", err)
 		}
 	})
+}
+
+func TestScriptScreenCommandsUseFullCaptureWhenRegionIsOmitted(t *testing.T) {
+	frame := image.NewRGBA(image.Rect(0, 0, 11, 7))
+	frame.Pix[len(frame.Pix)-1] = 255
+	backend := &pftest.Screenshotter{GrabFunc: func(_ context.Context, rect image.Rectangle) (image.Image, error) {
+		if rect != (image.Rectangle{}) {
+			return nil, fmt.Errorf("requested %v instead of the full framebuffer", rect)
+		}
+		return frame, nil
+	}}
+	for _, command := range []string{"hash", "grab --out -"} {
+		t.Run(command, func(t *testing.T) {
+			session := pftest.New(backend, nil, nil, nil)
+			defer session.Close()
+			var out bytes.Buffer
+			runner := &scriptRunner{ctx: t.Context(), pf: session, out: &out}
+			if err := runner.run(strings.NewReader("screen " + command + "\n")); err != nil {
+				t.Fatal(err)
+			}
+			if command == "hash" {
+				want := fmt.Sprintf("%08x\n", crc32.ChecksumIEEE(frame.Pix))
+				if got := out.String(); got != want {
+					t.Fatalf("hash = %q, want %q", got, want)
+				}
+				return
+			}
+			got, err := png.Decode(&out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Bounds() != frame.Bounds() {
+				t.Fatalf("screenshot bounds = %v, want %v", got.Bounds(), frame.Bounds())
+			}
+		})
+	}
 }
 
 func TestScriptWindowTargetSelectionRequiresExplicitOrPriorSelection(t *testing.T) {
