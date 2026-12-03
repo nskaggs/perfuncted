@@ -275,10 +275,13 @@ func TestX11MockCookieConstructorsPreserveRealProtocolReplies(t *testing.T) {
 	}
 }
 
-func TestNewXgbConnectionRejectsPrivateInvalidDisplayWithoutHostFallback(t *testing.T) {
+func TestOpenWithSetupRejectsPrivateInvalidDisplayWithoutHostFallback(t *testing.T) {
 	// An impossible numeric display is explicit; never consult $DISPLAY or
 	// XAUTHORITY, never touch a real desktop and never retry a host connection.
-	conn, err := NewXgbConnection(":-1")
+	conn, err := OpenWithSetup(t.Context(), ":-1", func(*XgbConnection) error {
+		t.Fatal("invalid display reached setup callback")
+		return nil
+	})
 	if conn != nil {
 		conn.Close()
 		t.Fatal("invalid isolated X display unexpectedly connected")

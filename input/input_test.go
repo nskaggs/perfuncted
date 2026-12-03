@@ -78,7 +78,7 @@ func TestBackendConstructorReturningNilNilMustNotBeAccepted(t *testing.T) {
 	t.Cleanup(func() { newWlVirtualBackend = oW; newXTestBackend = oX; newUinputBackend = oU; statUinput = oStat })
 	newWlVirtualBackend = func(context.Context, string) (Inputter, error) { return nil, nil }
 	newUinputBackend = func(int32, int32) (Inputter, error) { return backendName{name: "uinput"}, nil }
-	newXTestBackend = func(string) (Inputter, error) { return backendName{name: "xtest"}, nil }
+	newXTestBackend = func(context.Context, string) (Inputter, error) { return backendName{name: "xtest"}, nil }
 	statUinput = func() error { return nil }
 	t.Setenv("PF_FORCE_INPUT", "")
 	rt := env.FromEnviron([]string{"DISPLAY=:99", "WAYLAND_DISPLAY=wayland-0", "XDG_RUNTIME_DIR=" + t.TempDir()})
@@ -200,7 +200,10 @@ func TestWaylandFallbackPrefersNativeUinputOverXTest(t *testing.T) {
 		calls = append(calls, "wl-virtual")
 		return nil, os.ErrNotExist
 	}
-	newXTestBackend = func(string) (Inputter, error) { calls = append(calls, "xtest"); return backendName{name: "xtest"}, nil }
+	newXTestBackend = func(context.Context, string) (Inputter, error) {
+		calls = append(calls, "xtest")
+		return backendName{name: "xtest"}, nil
+	}
 	newUinputBackend = func(int32, int32) (Inputter, error) {
 		calls = append(calls, "uinput")
 		return backendName{name: "uinput"}, nil
@@ -246,7 +249,7 @@ func TestRuntimeBackendSelectionMatrix(t *testing.T) {
 				}
 				return nil, os.ErrNotExist
 			}
-			newXTestBackend = func(string) (Inputter, error) {
+			newXTestBackend = func(context.Context, string) (Inputter, error) {
 				if tc.xt {
 					return backendName{name: "xtest"}, nil
 				}
@@ -477,7 +480,7 @@ func TestOpenRuntimeFallsBackToXTestWhenWaylandSocketUnresolvable(t *testing.T) 
 	newWlVirtualBackend = func(context.Context, string) (Inputter, error) {
 		return nil, os.ErrNotExist
 	}
-	newXTestBackend = func(string) (Inputter, error) {
+	newXTestBackend = func(context.Context, string) (Inputter, error) {
 		return noopInputter{}, nil
 	}
 	newUinputBackend = func(int32, int32) (Inputter, error) {
@@ -517,7 +520,7 @@ func TestOpenRuntimeContextStopsFallbackWhenCanceled(t *testing.T) {
 		return nil, os.ErrNotExist
 	}
 	xTestCalls, uinputCalls := 0, 0
-	newXTestBackend = func(string) (Inputter, error) {
+	newXTestBackend = func(context.Context, string) (Inputter, error) {
 		xTestCalls++
 		return noopInputter{}, nil
 	}
@@ -584,7 +587,7 @@ func TestProbeRuntimeFallsBackToXTestWhenWaylandSocketUnresolvable(t *testing.T)
 	newWlVirtualBackend = func(context.Context, string) (Inputter, error) {
 		return nil, os.ErrNotExist
 	}
-	newXTestBackend = func(string) (Inputter, error) {
+	newXTestBackend = func(context.Context, string) (Inputter, error) {
 		return noopInputter{}, nil
 	}
 	newUinputBackend = func(int32, int32) (Inputter, error) {
@@ -626,7 +629,7 @@ func TestOpenUsesCurrentEnvironment(t *testing.T) {
 		virtualCalls++
 		return noopInputter{}, nil
 	}
-	newXTestBackend = func(string) (Inputter, error) {
+	newXTestBackend = func(context.Context, string) (Inputter, error) {
 		xTestCalls++
 		return nil, os.ErrNotExist
 	}
@@ -665,7 +668,7 @@ func TestProbeUsesCurrentEnvironment(t *testing.T) {
 	newWlVirtualBackend = func(context.Context, string) (Inputter, error) {
 		return nil, os.ErrNotExist
 	}
-	newXTestBackend = func(string) (Inputter, error) {
+	newXTestBackend = func(context.Context, string) (Inputter, error) {
 		return noopInputter{}, nil
 	}
 	newUinputBackend = func(int32, int32) (Inputter, error) {
@@ -705,7 +708,7 @@ func TestOpenRuntimePrefersXTestOnX11(t *testing.T) {
 		virtualCalls++
 		return nil, os.ErrNotExist
 	}
-	newXTestBackend = func(string) (Inputter, error) {
+	newXTestBackend = func(context.Context, string) (Inputter, error) {
 		xTestCalls++
 		return noopInputter{}, nil
 	}
@@ -791,7 +794,7 @@ func TestOpenRuntimeContextReportsEveryBackendFailure(t *testing.T) {
 	wlVirtualCause := errors.New("zwlr_virtual_pointer_manager_v1 not advertised")
 	xTestCause := errors.New("cannot open display :99")
 	newWlVirtualBackend = func(context.Context, string) (Inputter, error) { return nil, wlVirtualCause }
-	newXTestBackend = func(string) (Inputter, error) { return nil, xTestCause }
+	newXTestBackend = func(context.Context, string) (Inputter, error) { return nil, xTestCause }
 	newUinputBackend = func(int32, int32) (Inputter, error) { return nil, errors.New("unexpected uinput attempt") }
 	statUinput = func() error { return os.ErrNotExist }
 

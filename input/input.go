@@ -39,8 +39,8 @@ var newUinputBackend = func(maxX, maxY int32) (Inputter, error) {
 	return NewUinputBackend(maxX, maxY)
 }
 
-var newXTestBackend = func(display string) (Inputter, error) {
-	return NewXTestBackend(display)
+var newXTestBackend = func(ctx context.Context, display string) (Inputter, error) {
+	return newXTestBackendContext(ctx, display)
 }
 
 var newGnomeNativeBackend = func(ctx context.Context, rt env.Runtime) (Inputter, error) {
@@ -310,7 +310,7 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32) (
 		}
 		if d := rt.Display(); d != "" {
 			if b, err := openInputCandidate(ctx, &attempts, "XTEST input (XWayland only)", func() (Inputter, error) {
-				return newXTestBackend(d)
+				return newXTestBackend(ctx, d)
 			}); err == nil {
 				return b, nil
 			} else if ctx.Err() != nil {
@@ -327,7 +327,7 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32) (
 	// Pure X11 or XWayland: XTest is scoped to the target display.
 	if d := rt.Display(); d != "" {
 		if b, err := openInputCandidate(ctx, &attempts, "XTEST input", func() (Inputter, error) {
-			return newXTestBackend(d)
+			return newXTestBackend(ctx, d)
 		}); err == nil {
 			return b, nil
 		} else if ctx.Err() != nil {
@@ -397,7 +397,7 @@ func checkXTest(rt env.Runtime) probe.Result {
 		r.Reason = "DISPLAY not set"
 		return r
 	}
-	b, err := newXTestBackend(d)
+	b, err := newXTestBackend(context.Background(), d)
 	if err != nil {
 		r.Reason = fmt.Sprintf("XTEST unavailable on %s: %v", d, err)
 		return r

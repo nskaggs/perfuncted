@@ -404,7 +404,9 @@ func resetRuntimeSelectorConstructors(t *testing.T) {
 	newWlVirtualBackend = func(ctx context.Context, sock string) (Inputter, error) {
 		return NewWlVirtualBackendContext(ctx, sock)
 	}
-	newXTestBackend = func(display string) (Inputter, error) { return NewXTestBackend(display) }
+	newXTestBackend = func(ctx context.Context, display string) (Inputter, error) {
+		return newXTestBackendContext(ctx, display)
+	}
 	newUinputBackend = func(maxX, maxY int32) (Inputter, error) {
 		return NewUinputBackend(maxX, maxY)
 	}
@@ -598,7 +600,7 @@ func TestOpenRuntimeForcedUinputBoundariesStayExplicit(t *testing.T) {
 	t.Run("late X11 fallback cancellation closes constructor result", func(t *testing.T) {
 		resetRuntimeSelectorConstructors(t)
 		statUinput = func() error { return nil }
-		newXTestBackend = func(string) (Inputter, error) { return nil, errors.New("XTEST unavailable") }
+		newXTestBackend = func(context.Context, string) (Inputter, error) { return nil, errors.New("XTEST unavailable") }
 		ctx, cancel := context.WithCancel(context.Background())
 		want := &selectorTrackedInputter{}
 		newUinputBackend = func(int32, int32) (Inputter, error) {
@@ -673,7 +675,7 @@ func TestOpenRuntimeContextCancellationStopsBackendFallback(t *testing.T) {
 				cancel()
 				return nil, errors.New("virtual input canceled")
 			}
-			newXTestBackend = func(string) (Inputter, error) {
+			newXTestBackend = func(context.Context, string) (Inputter, error) {
 				if tc.name == "Wayland XTEST" || tc.name == "X11 XTEST" {
 					cancel()
 				}

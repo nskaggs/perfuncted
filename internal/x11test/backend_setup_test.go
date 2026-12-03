@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/x11test"
@@ -17,7 +18,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/window"
 )
 
-func TestX11ScreenAndWindowOpenCancelStalledSetup(t *testing.T) {
+func TestX11BackendsCancelStalledSetup(t *testing.T) {
 	t.Setenv("XAUTHORITY", filepath.Join(t.TempDir(), "unused"))
 	for _, tc := range []struct {
 		name string
@@ -29,12 +30,15 @@ func TestX11ScreenAndWindowOpenCancelStalledSetup(t *testing.T) {
 		{"window", func(ctx context.Context, rt env.Runtime) (io.Closer, error) {
 			return window.OpenRuntimeContext(ctx, rt)
 		}},
+		{"input", func(ctx context.Context, rt env.Runtime) (io.Closer, error) {
+			return input.OpenRuntimeContext(ctx, rt, 0, 0)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { checkCanceledBackendSetup(t, tc.open) })
 	}
 }
 
-func TestX11ScreenAndWindowRejectMissingScreenNumber(t *testing.T) {
+func TestX11BackendsRejectMissingScreenNumber(t *testing.T) {
 	t.Setenv("XAUTHORITY", filepath.Join(t.TempDir(), "unused"))
 	display, stop, err := x11test.StartXvfbNoReset()
 	if err != nil {
@@ -47,6 +51,9 @@ func TestX11ScreenAndWindowRejectMissingScreenNumber(t *testing.T) {
 	}
 	if backend, err := window.OpenRuntimeContext(t.Context(), rt); backend != nil || err == nil || !strings.Contains(err.Error(), "missing default screen") {
 		t.Fatalf("missing X11 window screen returned backend %T, err=%v", backend, err)
+	}
+	if backend, err := input.NewXTestBackend(display + ".12"); backend != nil || err == nil || !strings.Contains(err.Error(), "missing default screen") {
+		t.Fatalf("missing X11 input screen returned backend %T, err=%v", backend, err)
 	}
 }
 

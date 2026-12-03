@@ -64,15 +64,25 @@ var errXTestBackendClosed = errors.New("input/xtest: backend is closed")
 // NewXTestBackend connects to the named X11 display and initialises XTEST.
 // Pass an empty string to use the DISPLAY environment variable.
 func NewXTestBackend(displayName string) (*XTestBackend, error) {
-	conn, err := x11.NewXgbConnection(displayName)
+	return newXTestBackendContext(context.Background(), displayName)
+}
+
+func newXTestBackendContext(ctx context.Context, displayName string) (*XTestBackend, error) {
+	var root xproto.Window
+	conn, err := x11.OpenWithSetup(ctx, displayName, func(conn *x11.XgbConnection) error {
+		screen := conn.DefaultScreen()
+		if screen == nil {
+			return errors.New("missing default screen")
+		}
+		root = screen.Root
+		if err := conn.InitXTest(); err != nil {
+			return fmt.Errorf("init XTEST: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("input/xtest: connect to display %q: %w", displayName, err)
+		return nil, fmt.Errorf("input/xtest: %w", err)
 	}
-	if err := conn.InitXTest(); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("input/xtest: init XTEST: %w", err)
-	}
-	root := conn.DefaultScreen().Root
 	// XTest's initial event delay is protocol pacing. Each operation still
 	// receives the caller/session context from the bundle.
 	return &XTestBackend{conn: conn, root: root, delay: 50 * time.Millisecond}, nil

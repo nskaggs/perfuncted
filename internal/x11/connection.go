@@ -52,14 +52,6 @@ type XgbConnection struct {
 	conn *xgb.Conn
 }
 
-func NewXgbConnection(displayName string) (*XgbConnection, error) {
-	conn, err := xgb.NewConnDisplay(displayName)
-	if err != nil {
-		return nil, err
-	}
-	return &XgbConnection{conn: conn}, nil
-}
-
 // OpenWithSetup bounds X11 authentication and backend initialization. A
 // successful connection belongs to the caller independently of ctx.
 func OpenWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error) (*XgbConnection, error) {

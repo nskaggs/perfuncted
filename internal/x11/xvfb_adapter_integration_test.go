@@ -78,7 +78,7 @@ func TestXgbRealHeadlessDisplayReadAndMutationProtocol(t *testing.T) {
 	var c *XgbConnection
 	var err error
 	for i := 0; i < 100; i++ {
-		c, err = NewXgbConnection(display)
+		c, err = OpenWithSetup(t.Context(), display, func(*XgbConnection) error { return nil })
 		if err == nil {
 			break
 		}
