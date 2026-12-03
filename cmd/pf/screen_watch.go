@@ -42,10 +42,27 @@ func watchScreenChanges(ctx context.Context, out io.Writer, rect image.Rectangle
 
 // Reaching the watch duration or receiving a cancellation ends the stream normally.
 func watchError(ctx context.Context, err error) error {
-	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+	if canceled := ctx.Err(); canceled != nil && onlyWatchCancellation(err, canceled) {
 		return nil
 	}
 	return err
+}
+
+// Joined errors may report cancellation alongside an independent failure.
+func onlyWatchCancellation(err, canceled error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		causes := joined.Unwrap()
+		for _, cause := range causes {
+			if !onlyWatchCancellation(cause, canceled) {
+				return false
+			}
+		}
+		return len(causes) > 0
+	}
+	if cause := errors.Unwrap(err); cause != nil {
+		return onlyWatchCancellation(cause, canceled)
+	}
+	return errors.Is(err, canceled)
 }
 
 const watchPixelFrameLimit = 16 << 20

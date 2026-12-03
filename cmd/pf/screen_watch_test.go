@@ -439,3 +439,28 @@ func TestScreenWatchFullCoverageResync(t *testing.T) {
 		})
 	}
 }
+
+type cancelingWatchWriter struct {
+	cancel context.CancelFunc
+	err    error
+}
+
+func (w cancelingWatchWriter) Write([]byte) (int, error) {
+	w.cancel()
+	return 0, errors.Join(context.Canceled, w.err)
+}
+
+func TestScreenWatchReportsOutputFailureAlongsideCancellation(t *testing.T) {
+	for _, includePixels := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		region := image.Rect(0, 0, 2, 2)
+		outputErr := errors.New("output unavailable")
+		err := watchScreenChanges(ctx, cancelingWatchWriter{cancel: cancel, err: outputErr}, region, time.Millisecond, func(context.Context, image.Rectangle) (screen.Capture, error) {
+			return screen.Capture{Image: image.NewRGBA(region), ScreenRect: region}, nil
+		}, includePixels)
+		cancel()
+		if !errors.Is(err, outputErr) {
+			t.Fatalf("include pixels %v: watch returned %v, want output error", includePixels, err)
+		}
+	}
+}
