@@ -301,6 +301,7 @@ func TestX11OutputListStopsBeforeNextRandRRequestAfterCancellation(t *testing.T)
 			return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionConnected, Crtc: 10, Name: []byte("DP-1")}, nil)
 		},
 		GetCrtcInfoFunc: func(randr.Crtc, xproto.Timestamp) x11.RandRCrtcInfoCookie {
+			t.Error("requested CRTC after cancellation")
 			return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Width: 1920, Height: 1080}, nil)
 		},
 	}}
@@ -333,7 +334,7 @@ func TestX11RandROutputNamesRejectMalformedWireStrings(t *testing.T) {
 					return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Width: 1920, Height: 1080}, nil)
 				},
 			}
-			info, active, err := (&X11Lister{conn: conn}).randrOutput(23, 19, 0)
+			info, active, err := (&X11Lister{conn: conn}).randrOutput(context.Background(), 23, 19, 0)
 			if err != nil || !active || info.Name != tc.want || !utf8.ValidString(info.Name) {
 				t.Fatalf("output name %q (active=%v err=%v), want %q", info.Name, active, err, tc.want)
 			}
@@ -353,6 +354,8 @@ func TestX11RandROutputAdversarialReplyMatrix(t *testing.T) {
 		{name: "missing output cookie", wantError: "no cookie"},
 		{name: "output reply failure", info: x11.NewMockRandROutputInfoCookie(nil, wireErr), wantError: "private RandR transport failed"},
 		{name: "missing output reply", info: x11.NewMockRandROutputInfoCookie(nil, nil), wantError: "no reply"},
+		{name: "output status failed", info: x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Status: randr.SetConfigFailed}, nil), wantError: "configuration status"},
+		{name: "CRTC status failed", info: x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Crtc: 7}, nil), crtc: x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Status: randr.SetConfigFailed}, nil), wantError: "configuration status"},
 		{name: "disconnected output", info: x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionDisconnected, Crtc: 7}, nil), wantInactive: true},
 		{name: "connected but no CRTC", info: x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionConnected}, nil), wantInactive: true},
 		{name: "missing CRTC cookie", info: x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionConnected, Crtc: 7}, nil), wantError: "no cookie"},
@@ -377,7 +380,7 @@ func TestX11RandROutputAdversarialReplyMatrix(t *testing.T) {
 					return tc.crtc
 				},
 			}
-			out, active, err := (&X11Lister{conn: conn}).randrOutput(23, 19, 23)
+			out, active, err := (&X11Lister{conn: conn}).randrOutput(context.Background(), 23, 19, 23)
 			if tc.wantError != "" {
 				if active || err == nil || !strings.Contains(err.Error(), tc.wantError) {
 					t.Fatalf("reply error: out=%+v active=%v err=%v", out, active, err)
@@ -604,6 +607,51 @@ func TestX11ListerIgnoresInvalidZeroRandROutputID(t *testing.T) {
 			outputs, err := lister.List(context.Background())
 			if err != nil || len(outputs) != 1 || outputs[0].Name != tc.want || calls != len(tc.ids)-1 {
 				t.Fatalf("invalid RandR output disrupted list: outputs=%+v err=%v output queries=%d", outputs, err, calls)
+			}
+		})
+	}
+}
+
+func TestX11ListerRefreshesStaleRandRTopology(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		staleOutput, alwaysStale bool
+	}{
+		{"output timestamp", true, false}, {"crtc timestamp", false, false}, {"repeated change", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			conn := &x11.MockConnection{
+				DefaultScreenFunc: func() *xproto.ScreenInfo {
+					return &xproto.ScreenInfo{Root: 1, WidthInPixels: 1024, HeightInPixels: 768}
+				},
+				GetScreenResourcesCurrentFunc: func(xproto.Window) x11.RandRScreenResourcesCookie {
+					reads++
+					return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{ConfigTimestamp: xproto.Timestamp(reads), Outputs: []randr.Output{2}}, nil)
+				},
+				GetOutputInfoFunc: func(_ randr.Output, ts xproto.Timestamp) x11.RandROutputInfoCookie {
+					if tc.staleOutput && ts == 1 {
+						return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Status: randr.SetConfigInvalidConfigTime}, nil)
+					}
+					return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Crtc: 3, Name: []byte("panel")}, nil)
+				},
+				GetCrtcInfoFunc: func(_ randr.Crtc, ts xproto.Timestamp) x11.RandRCrtcInfoCookie {
+					if ts == 1 || tc.alwaysStale {
+						return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Status: randr.SetConfigInvalidConfigTime}, nil)
+					}
+					return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Width: 800, Height: 600}, nil)
+				},
+			}
+			outs, err := (&X11Lister{conn: conn, randrAvailable: true}).List(context.Background())
+			if reads != 2 {
+				t.Errorf("read %d resource snapshots, want 2", reads)
+			}
+			if tc.alwaysStale {
+				if err == nil || len(outs) != 0 {
+					t.Fatalf("persistent stale reply: %+v, %v", outs, err)
+				}
+			} else if err != nil || len(outs) != 1 || outs[0].Name != "panel" {
+				t.Fatalf("refreshed outputs: %+v, %v", outs, err)
 			}
 		})
 	}

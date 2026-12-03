@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -59,14 +60,7 @@ func (l *X11Lister) List(ctx context.Context) ([]Info, error) {
 	if !l.randrAvailable {
 		return []Info{rootOutput(screen)}, nil
 	}
-	resources, ok := l.randrResources(screen.Root)
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("output/x11: list canceled: %w", err)
-	}
-	if !ok {
-		return []Info{rootOutput(screen)}, nil
-	}
-	outputs, err := l.listRandROutputs(ctx, screen.Root, resources)
+	outputs, err := l.currentRandROutputs(ctx, screen.Root)
 	if err != nil {
 		return nil, err
 	}
@@ -77,6 +71,41 @@ func (l *X11Lister) List(ctx context.Context) ([]Info, error) {
 		return []Info{rootOutput(screen)}, nil
 	}
 	return outputs, nil
+}
+
+var errRandRTopologyChanged = errors.New("RandR output configuration changed")
+
+// A hotplug can invalidate the configuration timestamp between the resources,
+// output and CRTC requests. Restart the entire snapshot once with a fresh timestamp.
+func (l *X11Lister) currentRandROutputs(ctx context.Context, root xproto.Window) ([]Info, error) {
+	var err error
+	for range 2 {
+		resources, ok := l.randrResources(root)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("output/x11: list canceled: %w", ctxErr)
+		}
+		if !ok {
+			// The initial miss permits root fallback. A failed refresh keeps the stale-snapshot error.
+			return nil, err
+		}
+		var outputs []Info
+		outputs, err = l.listRandROutputs(ctx, root, resources)
+		if !errors.Is(err, errRandRTopologyChanged) {
+			return outputs, err
+		}
+	}
+	return nil, err
+}
+
+func randrStatusError(status byte) error {
+	switch status {
+	case randr.SetConfigSuccess:
+		return nil
+	case randr.SetConfigInvalidConfigTime, randr.SetConfigInvalidTime:
+		return errRandRTopologyChanged
+	default:
+		return fmt.Errorf("RandR configuration status %d", status)
+	}
 }
 
 func (l *X11Lister) randrResources(root xproto.Window) (*randr.GetScreenResourcesCurrentReply, bool) {
@@ -114,7 +143,7 @@ func (l *X11Lister) listRandROutputs(ctx context.Context, root xproto.Window, re
 			continue
 		}
 		seen[id] = struct{}{}
-		info, active, err := l.randrOutput(id, resources.ConfigTimestamp, primary)
+		info, active, err := l.randrOutput(ctx, id, resources.ConfigTimestamp, primary)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("output/x11: list canceled: %w", ctxErr)
 		}
@@ -138,7 +167,7 @@ func (l *X11Lister) listRandROutputs(ctx context.Context, root xproto.Window, re
 	return outputs, nil
 }
 
-func (l *X11Lister) randrOutput(id randr.Output, timestamp xproto.Timestamp, primary randr.Output) (Info, bool, error) {
+func (l *X11Lister) randrOutput(ctx context.Context, id randr.Output, timestamp xproto.Timestamp, primary randr.Output) (Info, bool, error) {
 	cookie := l.conn.GetOutputInfo(id, timestamp)
 	if cookie == nil {
 		return Info{}, false, fmt.Errorf("output/x11: get output info for %d returned no cookie", id)
@@ -149,6 +178,12 @@ func (l *X11Lister) randrOutput(id randr.Output, timestamp xproto.Timestamp, pri
 	}
 	if outputInfo == nil {
 		return Info{}, false, fmt.Errorf("output/x11: get output info for %d returned no reply", id)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Info{}, false, ctxErr
+	}
+	if statusErr := randrStatusError(outputInfo.Status); statusErr != nil {
+		return Info{}, false, fmt.Errorf("output/x11: get output info for %d: %w", id, statusErr)
 	}
 	// A connected output without a CRTC is present but inactive, and cannot
 	// currently be targeted as a monitor.
@@ -163,7 +198,13 @@ func (l *X11Lister) randrOutput(id randr.Output, timestamp xproto.Timestamp, pri
 	if err != nil {
 		return Info{}, false, fmt.Errorf("output/x11: get CRTC info for %d: %w", outputInfo.Crtc, err)
 	}
-	if crtcInfo == nil || crtcInfo.Width == 0 || crtcInfo.Height == 0 {
+	if crtcInfo == nil {
+		return Info{}, false, nil
+	}
+	if statusErr := randrStatusError(crtcInfo.Status); statusErr != nil {
+		return Info{}, false, fmt.Errorf("output/x11: get CRTC info for %d: %w", outputInfo.Crtc, statusErr)
+	}
+	if crtcInfo.Width == 0 || crtcInfo.Height == 0 {
 		return Info{}, false, nil
 	}
 	name := trimX11Name(outputInfo.Name)
