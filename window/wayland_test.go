@@ -10,10 +10,12 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 )
 
 // A compositor may finish a round-trip just as the caller cancels. A window
@@ -615,6 +617,49 @@ func TestWaylandForeignToplevelRejectsReservedZeroHandle(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWaylandSubscriptionDoesNotRetainClosedWindows(t *testing.T) {
+	m, wire, _ := newStubWaylandManager("", true, false)
+	var manager *wl.RawProxy
+	const initialID = 77
+	wire.dispatchFn = func() error {
+		for _, proxy := range wire.objects {
+			if raw, ok := proxy.(*wl.RawProxy); ok {
+				manager = raw
+				manager.Dispatch(0, -1, wireWindowWords(initialID))
+				break
+			}
+		}
+		return nil
+	}
+	if err := m.fetchToplevels(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if manager == nil {
+		t.Fatal("missing foreign-toplevel manager")
+	}
+	const laterID = 78
+	manager.Dispatch(0, -1, wireWindowWords(laterID))
+	var retired [2]weak.Pointer[Info]
+	for i, id := range [2]uint32{initialID, laterID} {
+		info, handle := m.toplevels[id], wire.objects[id]
+		if info == nil || handle == nil {
+			t.Fatalf("missing window %d", id)
+		}
+		retired[i] = weak.Make(info)
+		handle.Dispatch(6, -1, nil)
+	}
+	if len(m.toplevels) != 0 {
+		t.Fatalf("closed windows still visible: %v", m.toplevels)
+	}
+	runtime.GC()
+	for _, ref := range retired {
+		if info := ref.Value(); info != nil {
+			t.Errorf("live subscription retained closed window %d", info.ID)
+		}
+	}
+	runtime.KeepAlive(manager)
 }
 
 // Retired Wayland callbacks may still be dispatched by a buffered reader;

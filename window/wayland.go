@@ -180,7 +180,9 @@ func (m *WaylandWindowManager) fetchToplevels(ctx context.Context) error {
 		info  *Info
 		proxy *wl.RawProxy
 	}
-	var provisional []provisionalHandle
+	// A nil slice marks committed setup. Only the first round trip needs
+	// rollback records; the ongoing subscription owns only live handles.
+	provisional := make([]provisionalHandle, 0)
 	bound := false
 	var aborted atomic.Bool
 	defer func() {
@@ -238,11 +240,13 @@ func (m *WaylandWindowManager) fetchToplevels(ctx context.Context) error {
 			return
 		}
 		m.toplevels[handleID] = info
+		handle := &wl.RawProxy{}
+		if provisional != nil {
+			provisional = append(provisional, provisionalHandle{id: handleID, info: info, proxy: handle})
+		}
 		m.toplevelsMu.Unlock()
 		m.notifyWindowChange()
-		handle := &wl.RawProxy{}
 		wlctx.SetProxy(handleID, handle)
-		provisional = append(provisional, provisionalHandle{id: handleID, info: info, proxy: handle})
 		// Each handle emits title/app_id/state/output_enter/leave/closed events.
 		handle.OnEvent = func(op uint32, _ int, d []byte) {
 			if !isWLR {
@@ -258,6 +262,9 @@ func (m *WaylandWindowManager) fetchToplevels(ctx context.Context) error {
 	if err := m.display.RoundTripContext(ctx); err != nil {
 		return err
 	}
+	m.toplevelsMu.Lock()
+	provisional = nil
+	m.toplevelsMu.Unlock()
 	bound = true
 	return nil
 }
