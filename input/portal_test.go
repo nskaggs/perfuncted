@@ -24,6 +24,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func newSyntheticRevocableRemoteDesktop(t *testing.T) (*RemoteDesktopBackend, *portalSession, *eiClient) {
@@ -3065,4 +3067,84 @@ func rejectPortalUnixFDNegotiation(client, upstream *net.UnixConn, rejected chan
 
 func portalProxyClosed(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+}
+
+func TestPortalEISStartupCancelsBlockedHandshakeWrite(t *testing.T) {
+	_, portal := startSyntheticPortalBus(t)
+	client, peer := unixConnectionPair(t)
+	defer client.Close()
+	defer peer.Close()
+	if err := client.SetWriteBuffer(4096); err != nil {
+		t.Fatal(err)
+	}
+	file, err := client.File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	fd := int(file.Fd())
+	fill := make([]byte, 4096)
+	for {
+		if _, err := unix.SendmsgN(fd, fill, nil, nil, unix.MSG_DONTWAIT); errors.Is(err, unix.EAGAIN) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	portal.mu.Lock()
+	portal.eisFD = dbus.UnixFD(fd)
+	portal.deviceMask = portalDeviceKeyboard | portalDevicePointer
+	portal.mu.Unlock()
+	if _, err := peer.Write(eiRequest(0, 0, eiU32(1))); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := env.FromEnviron([]string{
+		"WAYLAND_DISPLAY=" + testutil.ShortSocketPath(t, "wayland-fixture"),
+		"DBUS_SESSION_BUS_ADDRESS=" + portal.busAddress,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		backend, err := OpenRemoteDesktopContext(ctx, rt, RemoteDesktopOptions{})
+		if backend != nil {
+			_ = backend.Close()
+			err = errors.Join(err, errors.New("unexpected authorized backend"))
+		}
+		result <- err
+	}()
+
+	// Wait for the client to read the version event. The peer never drains
+	// its receive buffer, so the handshake cannot complete its first write.
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		unread, err := unix.IoctlGetInt(fd, unix.TIOCINQ)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if unread == 0 {
+			break
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("startup stopped before reading EIS version: %v", err)
+		case <-ctx.Done():
+			t.Fatal("startup never read the EIS version")
+		case <-tick.C:
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled handshake reported %v", err)
+		}
+	case <-time.After(time.Second):
+		_ = peer.Close()
+		_ = <-result
+		t.Fatal("a blocked EIS handshake write ignored cancellation")
+	}
 }

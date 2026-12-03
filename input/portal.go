@@ -17,6 +17,7 @@ import (
 
 	"github.com/bendahl/uinput"
 	"github.com/godbus/dbus/v5"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/keymap"
@@ -183,7 +184,18 @@ func OpenRemoteDesktopContext(ctx context.Context, rt env.Runtime, options Remot
 			return nil, fmt.Errorf("input/remote-desktop: bound EIS setup to startup deadline: %w", err)
 		}
 	}
+	// The connection belongs to startup until the EIS handshake completes.
+	// A caller cancellation must interrupt a blocked socket write even when
+	// the startup deadline is still in the future.
+	stopEISSetup := context.AfterFunc(requestCtx, func() { _ = eisConn.Close() })
 	sender, err := setupEISender(requestCtx, eisConn)
+	stopEISSetup()
+	if canceled := contextutil.ErrorWithCause(requestCtx); canceled != nil {
+		if sender != nil {
+			_ = sender.client.close()
+		}
+		err = errors.Join(err, canceled)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("input/remote-desktop: establish EIS sender: %w", err)
 	}
