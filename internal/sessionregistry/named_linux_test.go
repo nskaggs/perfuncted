@@ -332,6 +332,42 @@ func TestNamedSessionRejectsAttachCompletedAfterOwnerCancellation(t *testing.T) 
 	}
 }
 
+func TestNamedSessionServesInspectWhileAnotherClientIsStillWriting(t *testing.T) {
+	owner := namedTestReserve(t)
+	if err := owner.Publish(); err != nil {
+		t.Fatal(err)
+	}
+	parent, cancel := context.WithCancel(context.Background())
+	ctx := &observedNamedContext{Context: parent, admitted: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		owner.Serve(ctx, nil, cancel, nil)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		_ = owner.CloseListener()
+		<-done
+	})
+	client, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: namedFDPath(owner.dir, "control"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	select {
+	case <-ctx.admitted:
+	case <-time.After(time.Second):
+		t.Fatal("named owner did not admit the first client")
+	}
+
+	inspectCtx, cancelInspect := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancelInspect()
+	reply, err := Call(inspectCtx, owner.root, owner.record.Name, "inspect")
+	if err != nil || reply.State != "ready" {
+		t.Fatalf("inspect while first client is writing: reply=%+v err=%v", reply, err)
+	}
+}
+
 func namedTestReserve(t *testing.T) *Owner {
 	t.Helper()
 	var id [8]byte

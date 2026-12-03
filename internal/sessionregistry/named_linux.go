@@ -18,12 +18,16 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
 var sessionNamePattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$")
+
+const namedControlClients = 8
 
 type Record struct {
 	ID    string `json:"id"`
@@ -285,35 +289,56 @@ func namedRead(dir *os.File) (Record, error) {
 }
 
 func (o *Owner) Serve(ctx context.Context, env map[string]string, stop context.CancelFunc, finished <-chan error) {
+	slots := make(chan struct{}, namedControlClients)
+	var handlers sync.WaitGroup
+	defer handlers.Wait()
 	defer stop()
+	stopListening := context.AfterFunc(ctx, func() { _ = o.listener.Close() })
+	defer stopListening()
+	var stopping atomic.Bool
+	requestStop := func() bool {
+		// Only the accepted stop may consume the owner's terminal result.
+		if !stopping.CompareAndSwap(false, true) {
+			return false
+		}
+		stop()
+		return true
+	}
 	for {
 		c, err := o.listener.AcceptUnix()
 		if err != nil {
 			return
 		}
-		halt := o.handle(ctx, c, env, stop, finished)
-		c.Close()
-		if halt {
-			return
+		// Keep independent commands responsive while another client reads
+		// or writes its frame, with a fixed limit on admitted clients.
+		select {
+		case slots <- struct{}{}:
+			handlers.Go(func() {
+				defer func() { <-slots }()
+				defer c.Close()
+				o.handle(ctx, c, env, requestStop, finished)
+			})
+		default:
+			_ = c.Close()
 		}
 	}
 }
 
-func (o *Owner) handle(ctx context.Context, c *net.UnixConn, env map[string]string, stop context.CancelFunc, finished <-chan error) bool {
+func (o *Owner) handle(ctx context.Context, c *net.UnixConn, env map[string]string, requestStop func() bool, finished <-chan error) {
 	if c.SetDeadline(time.Now().Add(time.Second)) != nil {
-		return false
+		return
 	}
 	peer, err := namedPeer(c)
 	if err != nil || peer.Uid != uint32(os.Geteuid()) || ctx.Err() != nil {
-		return false
+		return
 	}
 	var req namedRequest
 	if readControlRequest(c, 4096, &req) != nil || req.ID != o.record.ID {
-		return false
+		return
 	}
 	// A peer may complete its frame after this owner has begun shutdown.
 	if ctx.Err() != nil {
-		return false
+		return
 	}
 	reply := Reply{ID: o.record.ID, Name: o.record.Name, State: "ready"}
 	switch req.Operation {
@@ -321,23 +346,24 @@ func (o *Owner) handle(ctx context.Context, c *net.UnixConn, env map[string]stri
 	case "attach":
 		reply.Environment = env
 	case "stop":
-		stop()
+		if !requestStop() {
+			return
+		}
 		_ = c.SetWriteDeadline(time.Now().Add(30 * time.Second))
 		select {
 		case err := <-finished:
 			if err != nil {
-				return true
+				return
 			}
 			reply.State = "stopped"
 		case <-time.After(25 * time.Second):
-			return true
+			return
 		}
 	default:
-		return false
+		return
 	}
 	// Never retry a stop, even if the response is lost.
 	_ = json.NewEncoder(c).Encode(reply)
-	return req.Operation == "stop"
 }
 
 // readControlRequest admits one complete, newline-delimited control frame.
