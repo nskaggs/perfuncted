@@ -6,6 +6,7 @@
   "goModSum": "h1:nrhwO0FX/enq75I7Y7G8iN1ubpSGZEiA3v9e9GyRFlk=",
   "patches": [
     "001-transport-and-regressions.patch",
-    "002-module-quality-and-notes.patch"
+    "002-module-quality-and-notes.patch",
+    "003-dummy-connection-response-timeout.patch"
   ]
 }

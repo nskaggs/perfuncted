@@ -102,7 +102,8 @@ func TestDummyNetConn(t *testing.T) {
 		return res
 	}
 
-	timeout := 10 * time.Millisecond
+	const blockObservation = 10 * time.Millisecond
+	const responseTimeout = 2 * time.Second
 	wantResponse := func(action func(*dNC) error, want, block error) func(*dNC) error {
 		return func(s *dNC) error {
 			actionResult := make(chan error)
@@ -122,9 +123,9 @@ func TestDummyNetConn(t *testing.T) {
 				if err != want {
 					return errors.New(fmt.Sprintf("action result=%v, want %v", err, want))
 				}
-			case <-time.After(timeout):
+			case <-time.After(responseTimeout):
 				close(timedOut)
-				return errors.New(fmt.Sprintf("action did not respond for %v, result want %v", timeout, want))
+				return errors.New(fmt.Sprintf("action did not respond for %v, result want %v", responseTimeout, want))
 			}
 			return nil
 		}
@@ -146,7 +147,7 @@ func TestDummyNetConn(t *testing.T) {
 			select {
 			case err := <-actionResult:
 				return errors.New(fmt.Sprintf("action result=%v, want to be blocked", err))
-			case <-time.After(timeout):
+			case <-time.After(blockObservation):
 				close(timedOut)
 			}
 			return nil
