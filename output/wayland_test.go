@@ -2100,6 +2100,26 @@ func TestWaylandListerSnapshotOutputsIsDeterministic(t *testing.T) {
 	}
 }
 
+func BenchmarkWaylandOutputSnapshot(b *testing.B) {
+	for _, count := range []int{2, 8} {
+		b.Run(fmt.Sprintf("outputs=%d", count), func(b *testing.B) {
+			lister := &WaylandLister{}
+			for i := range count {
+				lister.outputs = append(lister.outputs, &waylandOutput{
+					globalID: uint32(count - i),
+					info: Info{Name: fmt.Sprintf("DP-%d", count-i), Backend: "wayland", Geometry: Geometry{W: 1920, H: 1080}, Available: true},
+				})
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if got := lister.snapshotOutputs(); len(got) != count || got[0].Name != "DP-1" {
+					b.Fatalf("unexpected snapshot: %+v", got)
+				}
+			}
+		})
+	}
+}
+
 func TestWaylandOutputSnapshotSynchronizesWithEvents(t *testing.T) {
 	out := &waylandOutput{
 		info: Info{Name: "DP-1", Backend: "wayland", Scale: 1},

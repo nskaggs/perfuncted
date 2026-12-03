@@ -655,46 +655,28 @@ func sendWaylandDestructor(ctx context.Context, connection wl.Ctx, proxy *wl.Raw
 	return connection.WriteMsgContext(ctx, buf, nil)
 }
 
-type outputSnapshot struct {
-	globalID uint32
-	info     Info
-}
-
 func (l *WaylandLister) snapshotOutputs() []Info {
 	l.outputsMu.RLock()
 	outputs := slices.Clone(l.outputs)
 	l.outputsMu.RUnlock()
-	snapshots := make([]outputSnapshot, 0, len(outputs))
-	for _, output := range outputs {
-		if output != nil {
-			output.mu.RLock()
-		}
-	}
-	defer func() {
-		for i := len(outputs) - 1; i >= 0; i-- {
-			if outputs[i] != nil {
-				outputs[i].mu.RUnlock()
-			}
-		}
-	}()
 
-	for _, output := range outputs {
-		if output == nil {
-			continue
-		}
-		snapshots = append(snapshots, outputSnapshot{
-			globalID: output.globalID,
-			info:     output.info,
-		})
-	}
-	slices.SortFunc(snapshots, func(a, b outputSnapshot) int {
+	outputs = slices.DeleteFunc(outputs, func(output *waylandOutput) bool { return output == nil })
+	// Global IDs are immutable. Sort before acquiring metadata locks so the
+	// locks only cover the copy, and every snapshot acquires them in ID order.
+	slices.SortFunc(outputs, func(a, b *waylandOutput) int {
 		return cmp.Compare(a.globalID, b.globalID)
 	})
-	out := make([]Info, len(snapshots))
-	for i, snapshot := range snapshots {
-		out[i] = snapshot.info
+	infos := make([]Info, len(outputs))
+	for _, output := range outputs {
+		output.mu.RLock()
 	}
-	return out
+	for i, output := range outputs {
+		infos[i] = output.info
+	}
+	for i := len(outputs) - 1; i >= 0; i-- {
+		outputs[i].mu.RUnlock()
+	}
+	return infos
 }
 
 // Close releases the Wayland connection.
