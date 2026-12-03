@@ -18,6 +18,9 @@ func TestAdversarialBenchmarkSamples(t *testing.T) {
 		want       int
 	}{
 		{"complete", "BenchmarkDesktopWindow-8  100  100 ns/op  32 B/op  2 allocs/op\n", 1},
+		{"zero iterations", "BenchmarkDesktopWindow-8 0 100 ns/op 32 B/op 2 allocs/op\n", 0},
+		{"missing iteration count", "BenchmarkDesktopWindow-8 100 ns/op 32 B/op 2 allocs/op\n", 0},
+		{"invalid iteration count", "BenchmarkDesktopWindow-8 ? 100 ns/op 32 B/op 2 allocs/op\n", 0},
 		{"missing allocation", "BenchmarkDesktopWindow-8  100  100 ns/op  32 B/op\n", 0},
 		{"invalid infinity", "BenchmarkDesktopWindow-8  100  +Inf ns/op  32 B/op  2 allocs/op\n", 0},
 		{"negative time", "BenchmarkDesktopWindow-8  100  -12 ns/op  32 B/op  2 allocs/op\n", 0},

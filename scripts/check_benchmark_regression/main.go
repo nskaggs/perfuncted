@@ -160,30 +160,33 @@ func bestSample(samples []sample) sample {
 }
 
 func parseSample(fields []string) (sample, bool) {
-	s := sample{name: benchmarkSuffix.ReplaceAllString(fields[0], "")}
-	seen := make(map[string]bool, 3)
-	for i := 1; i+1 < len(fields); i++ {
+	// Go benchmark records contain a name, a positive iteration count,
+	// and a sequence of value/unit pairs.
+	if len(fields) < 8 || len(fields)%2 != 0 {
+		return sample{}, false
+	}
+	iterations, err := strconv.ParseUint(fields[1], 10, 64)
+	if err != nil || iterations == 0 {
+		return sample{}, false
+	}
+	metrics := make(map[string]float64, len(fields)/2-1)
+	for i := 2; i < len(fields); i += 2 {
 		value, err := strconv.ParseFloat(fields[i], 64)
 		if err != nil {
-			continue
+			return sample{}, false
 		}
-		metric := fields[i+1]
-		if metric == "ns/op" || metric == "B/op" || metric == "allocs/op" {
-			if seen[metric] {
-				return sample{}, false
-			}
-			seen[metric] = true
+		unit := fields[i+1]
+		if _, duplicate := metrics[unit]; duplicate {
+			return sample{}, false
 		}
-		switch metric {
-		case "ns/op":
-			s.nsPerOp = value
-		case "B/op":
-			s.bytesPerOp = value
-		case "allocs/op":
-			s.allocsOp = value
-		}
+		metrics[unit] = value
 	}
-	return s, seen["ns/op"] && seen["B/op"] && seen["allocs/op"] && s.valid()
+	s := sample{name: benchmarkSuffix.ReplaceAllString(fields[0], "")}
+	s.nsPerOp = metrics["ns/op"]
+	bytes, hasBytes := metrics["B/op"]
+	allocs, hasAllocs := metrics["allocs/op"]
+	s.bytesPerOp, s.allocsOp = bytes, allocs
+	return s, hasBytes && hasAllocs && s.valid()
 }
 
 func (s sample) valid() bool {
