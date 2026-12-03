@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1497,16 +1498,22 @@ func ValidateSemanticSnapshot(snapshot Snapshot, selector Selector) error {
 
 func semanticSnapshotDiagnosticReasons(snapshot Snapshot, selector Selector) []string {
 	reasons := make([]string, 0, 4)
+	addReason := func(reason string) {
+		if !slices.Contains(reasons, reason) {
+			reasons = append(reasons, reason)
+		}
+	}
 	nodeWarnings := make(map[string]int)
+	needsText := selectorUsesText(selector)
 	for _, node := range snapshot.Nodes {
 		for _, warning := range node.Warnings {
 			nodeWarnings[warning]++
 			if semanticWarningAffectsSelector(warning, selector) {
-				reasons = append(reasons, "a property required by the selector was not observed")
+				addReason("a property required by the selector was not observed")
 			}
 		}
-		if selectorUsesText(selector) && node.TextTruncated {
-			reasons = append(reasons, "selector text was truncated")
+		if needsText && node.TextTruncated {
+			addReason("selector text was truncated")
 		}
 	}
 	if snapshot.ProviderErrors != len(snapshot.Warnings) {
@@ -1518,7 +1525,7 @@ func semanticSnapshotDiagnosticReasons(snapshot Snapshot, selector Selector) []s
 			continue
 		}
 		if semanticWarningAffectsSelector(warning, selector) || !knownNodeWarning(warning) {
-			reasons = append(reasons, "tree traversal or a property required by the selector was not observed")
+			addReason("tree traversal or a property required by the selector was not observed")
 		}
 	}
 	for _, remaining := range nodeWarnings {

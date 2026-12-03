@@ -1402,6 +1402,41 @@ func TestValidateSemanticSnapshotRejectsLabelTextTruncation(t *testing.T) {
 	}
 }
 
+func TestValidateSemanticSnapshotReportsEachFailureReasonOnce(t *testing.T) {
+	const nodes = 4096
+	const nodeWarning = accessibleIface + ".Name: unavailable"
+	const traversalWarning = "child traversal failed"
+	snapshot := Snapshot{
+		Nodes:          make([]Node, nodes),
+		Warnings:       make([]string, nodes+2),
+		ProviderErrors: nodes + 2,
+	}
+	for i := range snapshot.Nodes {
+		snapshot.Nodes[i] = Node{Warnings: []string{nodeWarning}, TextTruncated: true}
+		snapshot.Warnings[i] = nodeWarning
+	}
+	snapshot.Warnings[nodes], snapshot.Warnings[nodes+1] = traversalWarning, traversalWarning
+	err := ValidateSemanticSnapshot(snapshot, Selector{Name: "Editor", Text: "Document"})
+	if !errors.Is(err, ErrIncompleteSnapshot) {
+		t.Fatalf("expected incomplete snapshot, got %v", err)
+	}
+	for _, reason := range []string{
+		"a property required by the selector was not observed",
+		"selector text was truncated",
+		"tree traversal or a property required by the selector was not observed",
+	} {
+		count := 0
+		for reported := range strings.SplitSeq(strings.TrimPrefix(err.Error(), ErrIncompleteSnapshot.Error()+": "), "; ") {
+			if reported == reason {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Errorf("expected one report of %q in %d-byte error", reason, len(err.Error()))
+		}
+	}
+}
+
 func snapshotWithNodeWarning(warning string) Snapshot {
 	return Snapshot{
 		Nodes:          []Node{{Role: "button", Warnings: []string{warning}}},
