@@ -1154,3 +1154,62 @@ func TestGrabDefaultCapturesEntireDesktop(t *testing.T) {
 		}
 	}
 }
+
+func TestScreenPredicatePreservesAlphaSemantics(t *testing.T) {
+	bounds := image.Rect(-3, -2, 5, 7)
+	rgba := image.NewRGBA(bounds).SubImage(bounds.Inset(1)).(*image.RGBA)
+	nrgba := image.NewNRGBA(bounds).SubImage(bounds.Inset(1)).(*image.NRGBA)
+	point := nrgba.Bounds().Max.Sub(image.Pt(1, 1))
+	rgba.SetRGBA(point.X, point.Y, color.RGBA{R: 100})
+	nrgba.SetNRGBA(point.X, point.Y, color.NRGBA{R: 100})
+	for _, tc := range []struct {
+		name string
+		img  image.Image
+		want bool
+	}{
+		{"non-empty", rgba, true},
+		{"opaque", rgba, false},
+		{"non-empty", nrgba, false},
+		{"opaque", nrgba, false},
+	} {
+		match, err := screenPredicate(tc.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := match(context.Background(), tc.img); got != tc.want {
+			t.Errorf("%s of %T with hidden RGB = %t, want %t", tc.name, tc.img, got, tc.want)
+		}
+	}
+	nrgba.SetNRGBA(point.X, point.Y, color.NRGBA{A: 1})
+	match, err := screenPredicate("opaque")
+	if err != nil || !match(context.Background(), nrgba) {
+		t.Fatalf("nonzero alpha did not match opaque predicate: %v", err)
+	}
+}
+
+func BenchmarkScreenPredicateTransparentFrame(b *testing.B) {
+	bounds := image.Rect(0, 0, 1920, 1080)
+	for _, frame := range []struct {
+		name string
+		img  image.Image
+	}{
+		{"RGBA", image.NewRGBA(bounds)},
+		{"NRGBA", image.NewNRGBA(bounds)},
+	} {
+		for _, name := range []string{"opaque", "non-empty"} {
+			b.Run(frame.name+"/"+name, func(b *testing.B) {
+				predicate, err := screenPredicate(name)
+				if err != nil {
+					b.Fatal(err)
+				}
+				ctx := context.Background()
+				b.ReportAllocs()
+				for b.Loop() {
+					if predicate(ctx, frame.img) {
+						b.Fatal("transparent frame unexpectedly satisfied predicate")
+					}
+				}
+			})
+		}
+	}
+}

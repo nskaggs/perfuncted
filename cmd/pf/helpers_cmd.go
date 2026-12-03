@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/capture"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 )
 
 // readCLIRegularFile checks the opened file, then bounds the read even if
@@ -188,47 +189,51 @@ func parsePoint(s string) (image.Point, error) {
 	return image.Pt(x, y), nil
 }
 
-//nolint:gocyclo // This protocol boundary explicitly handles distinct safety and error cases.
 func screenPredicate(name string) (func(context.Context, image.Image) bool, error) {
+	alphaOnly := false
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "", "non-empty", "non-zero":
-		return func(ctx context.Context, img image.Image) bool {
-			bounds := img.Bounds()
-			for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-				for x := bounds.Min.X; x < bounds.Max.X; x++ {
-					// Large transparent frames can take millions of pixel reads;
-					// bound cancellation latency even within a single long row.
-					if (x-bounds.Min.X)&63 == 0 && ctx != nil && ctx.Err() != nil {
-						return false
-					}
-					r, g, blue, a := img.At(x, y).RGBA()
-					if r|g|blue|a != 0 {
-						return ctx == nil || ctx.Err() == nil
-					}
-				}
-			}
-			return false
-		}, nil
 	case "opaque":
-		return func(ctx context.Context, img image.Image) bool {
-			bounds := img.Bounds()
-			for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-				for x := bounds.Min.X; x < bounds.Max.X; x++ {
-					// Large transparent frames can take millions of pixel reads;
-					// bound cancellation latency even within a single long row.
-					if (x-bounds.Min.X)&63 == 0 && ctx != nil && ctx.Err() != nil {
-						return false
-					}
-					_, _, _, a := img.At(x, y).RGBA()
-					if a != 0 {
-						return ctx == nil || ctx.Err() == nil
-					}
-				}
-			}
-			return false
-		}, nil
+		alphaOnly = true
 	default:
 		return nil, fmt.Errorf("invalid --predicate %q: want non-empty, non-zero, or opaque", name)
+	}
+	return func(ctx context.Context, img image.Image) bool {
+		ctx = contextutil.Default(ctx)
+		bounds := img.Bounds()
+		matches := screenPixelMatcher(img, alphaOnly)
+		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+			for x := bounds.Min.X; x < bounds.Max.X; x++ {
+				// Bound cancellation latency even on a very wide row.
+				if (x-bounds.Min.X)&63 == 0 && ctx.Err() != nil {
+					return false
+				}
+				if matches(x, y) {
+					return ctx.Err() == nil
+				}
+			}
+		}
+		return false
+	}, nil
+}
+
+func screenPixelMatcher(img image.Image, alphaOnly bool) func(int, int) bool {
+	switch frame := img.(type) {
+	case *image.RGBA:
+		return func(x, y int) bool {
+			pixel := frame.RGBAAt(x, y)
+			return pixel.A != 0 || (!alphaOnly && pixel.R|pixel.G|pixel.B != 0)
+		}
+	case *image.NRGBA:
+		return func(x, y int) bool {
+			// NRGBA's RGB channels contribute only when alpha is nonzero.
+			return frame.NRGBAAt(x, y).A != 0
+		}
+	default:
+		return func(x, y int) bool {
+			r, g, b, a := img.At(x, y).RGBA()
+			return a != 0 || (!alphaOnly && r|g|b != 0)
+		}
 	}
 }
 
