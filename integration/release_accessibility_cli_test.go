@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -142,7 +143,17 @@ func certifyReleaseAccessibilityCLI(t *testing.T, s *suite) {
 		if data, err := os.ReadFile(doc); err != nil || len(data) != 0 {
 			t.Fatalf("ambiguous action unexpectedly saved: %q %v", data, err)
 		}
-		run("a11y", "raw", "--op", "action", "--bus", save.ID.BusName, "--path", save.ID.ObjectPath, "--generation", strconv.FormatUint(save.ID.Generation, 10), "--action-name", action.Name, "--json")
+		// Object generations belong to a connection. Use the CLI observation,
+		// after confirming it discovered the same Save control as the Go API.
+		saveIndex := slices.IndexFunc(candidates, func(candidate accessibility.Node) bool {
+			return candidate.ID.BusName == save.ID.BusName && candidate.ID.ObjectPath == save.ID.ObjectPath
+		})
+		if saveIndex < 0 {
+			t.Fatalf("CLI candidates omitted the Save control %s", save.ID.ObjectPath)
+		}
+		id := candidates[saveIndex].ID
+		run("a11y", "raw", "--op", "action", "--bus", id.BusName, "--path", id.ObjectPath, "--generation", strconv.FormatUint(id.Generation, 10), "--action-name", action.Name, "--json")
+		t.Log("raw Save action accepted a handle observed by the CLI after semantic ambiguity")
 	}
 	requireExactSavedFile(t, ctx, doc, marker+"\n")
 	// Focus is a real request and the wait confirms the original node.
