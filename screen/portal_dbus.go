@@ -293,24 +293,29 @@ func (b *PortalDBusBackend) Grab(ctx context.Context, rect image.Rectangle) (img
 	if b == nil || b.conn == nil {
 		return nil, fmt.Errorf("screen/portal: backend not initialised")
 	}
-	b.initCaptureGate()
-	select {
-	case b.captureGate <- struct{}{}:
-		defer func() { <-b.captureGate }()
-	case <-ctx.Done():
-		return nil, fmt.Errorf("screen/portal: screenshot canceled: %w", ctx.Err())
+	requestPolicy, requestTimeout := b.captureTimeoutPolicy()
+	requestCtx, requestCancel := context.WithTimeout(ctx, requestTimeout)
+	defer requestCancel()
+	requestError := func() error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("screen/portal: screenshot canceled: %w", ctxErr)
+		}
+		return portalScreenshotTimeoutError(requestPolicy, portalProtocolTimeout, requestTimeout)
 	}
 	defer func() {
 		if err != nil {
 			b.recordFailure(err)
 		}
 	}()
-
-	requestPolicy, requestTimeout := b.captureTimeoutPolicy()
-	requestCtx, requestCancel := context.WithTimeout(ctx, requestTimeout)
-	defer requestCancel()
-	if requestErr := requestCtx.Err(); requestErr != nil {
-		return nil, fmt.Errorf("screen/portal: screenshot canceled: %w", requestErr)
+	// Admission and the portal request share one capture budget.
+	select {
+	case b.captureGate <- struct{}{}:
+		defer func() { <-b.captureGate }()
+	case <-requestCtx.Done():
+		return nil, requestError()
+	}
+	if requestCtx.Err() != nil {
+		return nil, requestError()
 	}
 	// Build a unique token; the portal embeds it in the request handle path.
 	token := fmt.Sprintf("pf%d", time.Now().UnixNano())
@@ -353,23 +358,19 @@ func (b *PortalDBusBackend) Grab(ctx context.Context, rect image.Rectangle) (img
 
 	// Wait for the portal response. The compositor may block for user consent,
 	// but the effective session policy and protocol ceiling bound the wait.
-	timer := time.NewTimer(requestTimeout)
-	defer timer.Stop()
 	for {
 		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("screen/portal: screenshot canceled: %w", ctx.Err())
 		case <-requestCtx.Done():
-			if ctx.Err() != nil {
-				return nil, fmt.Errorf("screen/portal: screenshot canceled: %w", ctx.Err())
-			}
-			return nil, portalScreenshotTimeoutError(requestPolicy, portalProtocolTimeout, requestTimeout)
+			return nil, requestError()
 		case sig, ok := <-ch:
 			if !ok {
 				return nil, fmt.Errorf("screen/portal: D-Bus signal channel closed")
 			}
 			if sig == nil || sig.Name != portalReqIf+".Response" || sig.Sender != portalOwner || !portalSignalMatches(sig, gotHandle, expectedHandlePath) || len(sig.Body) < 2 {
 				continue
+			}
+			if requestCtx.Err() != nil {
+				return nil, requestError()
 			}
 			code, ok := sig.Body[0].(uint32)
 			if !ok {
@@ -436,8 +437,6 @@ func (b *PortalDBusBackend) Grab(ctx context.Context, rect image.Rectangle) (img
 				return nil, fmt.Errorf("screen/portal: requested region is outside captured image")
 			}
 			return cropImage(img, rect), nil
-		case <-timer.C:
-			return nil, portalScreenshotTimeoutError(requestPolicy, portalProtocolTimeout, requestTimeout)
 		}
 	}
 }

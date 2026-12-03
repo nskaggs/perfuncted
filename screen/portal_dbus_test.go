@@ -849,6 +849,34 @@ func TestScreenshotPortalCancellationDoesNotWaitForAnUnresponsiveBus(t *testing.
 	}
 }
 
+func TestScreenshotPortalCaptureBudgetIncludesWaitingForGate(t *testing.T) {
+	backend, _ := newSyntheticScreenshotPortal(t)
+	backend.SetCaptureTimeout(70 * time.Millisecond)
+	backend.captureGate <- struct{}{}
+	defer func() { <-backend.captureGate }()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		img, err := backend.Grab(ctx, image.Rectangle{})
+		if img != nil {
+			done <- errors.New("queued capture published pixels before admission")
+			return
+		}
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("queued capture returned %v, want the capture timeout", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("queued capture did not honor its capture timeout")
+	}
+}
+
 func TestSyntheticScreenshotPortalCancellationAndSerialGate(t *testing.T) {
 	backend, portal := newSyntheticScreenshotPortal(t)
 	portal.mu.Lock()
