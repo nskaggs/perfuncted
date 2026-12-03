@@ -432,8 +432,8 @@ func (s *sessionCore) Close() error {
 func (s *sessionCore) close() error {
 	s.lifecycleMu.Lock()
 	s.closed = true
-	apps := make([]*applicationState, len(s.apps))
-	copy(apps, s.apps)
+	apps := s.apps
+	s.apps = nil
 	s.lifecycleMu.Unlock()
 	if s.cancel != nil {
 		s.cancel()

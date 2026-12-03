@@ -154,6 +154,30 @@ func TestApplicationLaunchUsesSessionRoutingWithCustomEnvironment(t *testing.T) 
 
 func TestSyntheticApplicationChildExit(t *testing.T) {}
 
+func TestApplicationExitRetiresProcessGroupAndPreservesExitResult(t *testing.T) {
+	session := newSessionForTesting(nil, nil, nil, nil, nil)
+	t.Cleanup(func() { _ = session.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	app, err := session.Launch(ctx, Command{Name: "sh", Args: []string{"-c", "exit 7"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		var exitErr *exec.ExitError
+		if err := app.Wait(ctx); !errors.As(err, &exitErr) || exitErr.ExitCode() != 7 {
+			t.Fatalf("application Wait = %v, want exit code 7", err)
+		}
+	}
+	session.lifecycleMu.Lock()
+	tracked := len(session.apps)
+	session.lifecycleMu.Unlock()
+	if tracked != 0 || !app.proc.Retired() {
+		t.Fatalf("exited application retained process group: tracked=%d retired=%t", tracked, app.proc.Retired())
+	}
+}
+
 // A caller that stops a managed process directly must escalate from TERM to
 // KILL when the process ignores TERM. Do not require Session.Close to perform
 // escalation or report the expected forced exit as a shutdown failure.

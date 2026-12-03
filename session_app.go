@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
-	"sync"
+	"slices"
 	"syscall"
 
 	"github.com/nskaggs/perfuncted/v2/internal/env"
@@ -58,8 +58,7 @@ type applicationState struct {
 	path    string
 
 	done chan struct{}
-	mu   sync.RWMutex
-	err  error
+	err  error // Published by closing done.
 }
 
 // Launch starts cmd as a managed process group. ctx governs startup only:
@@ -133,12 +132,24 @@ func (s *sessionCore) routingEnvironment() []string {
 }
 
 func (a *applicationState) reap() {
-	err := a.proc.WaitLeader()
-	a.mu.Lock()
-	a.err = err
-	a.mu.Unlock()
+	a.err = a.proc.WaitLeader()
+	// An exited leader can still have descendants in its process group.
+	if !a.proc.GroupAlive() {
+		a.session.untrackApplication(a)
+	}
 	close(a.done)
 	a.session.notifyWaiters()
+}
+
+func (s *sessionCore) untrackApplication(app *applicationState) {
+	if s == nil {
+		return
+	}
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if i := slices.Index(s.apps, app); i >= 0 {
+		s.apps = slices.Delete(s.apps, i, i+1)
+	}
 }
 
 // Wait waits for the process-group leader to exit. It is safe to call
@@ -163,8 +174,6 @@ func (a *applicationState) Wait(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		a.mu.RLock()
-		defer a.mu.RUnlock()
 		return a.err
 	}
 }
@@ -216,6 +225,7 @@ func (a *applicationState) Stop(ctx context.Context) error {
 	if err := a.proc.WaitGroup(ctx, ErrInvalidArgument); err != nil {
 		return err
 	}
+	a.session.untrackApplication(a)
 	return nil
 }
 
