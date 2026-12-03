@@ -17,7 +17,7 @@ import (
 // history cannot prove an event is a duplicate and must not be dereferenced.
 func TestEventCoalescingWithoutCompleteHistoryNeverDropsEvent(t *testing.T) {
 	now := time.Now()
-	key := eventCoalesceKey{kind: "prior"}
+	key := eventCoalesceKey{delivery: eventDeliveryKey{kind: "prior"}}
 	at := now
 	event := Event{Kind: "object:state-changed", Timestamp: now, Value: "on"}
 	for _, tc := range []struct {
@@ -320,6 +320,40 @@ func TestATSPICacheRemovalsCoalesceOnlyMatchingObjects(t *testing.T) {
 		event.Timestamp = base.Add(time.Duration(i) * time.Millisecond)
 		if got := coalesceEvent(&lastKey, &lastAt, sig, event); got != tc.coalesced {
 			t.Fatalf("signal %d: coalesced = %t, want %t", i, got, tc.coalesced)
+		}
+	}
+}
+
+func TestATSPICacheAdditionsCoalesceOnlyMatchingState(t *testing.T) {
+	const sender = ":1.9"
+	base := time.Now()
+	var lastKey eventCoalesceKey
+	var lastAt time.Time
+	app := cacheObjectRef{BusName: sender, ObjectPath: "/app"}
+	body := func(path, parent dbus.ObjectPath, name string) []any {
+		return []any{cacheItem{
+			Object: cacheObjectRef{BusName: sender, ObjectPath: path}, Application: app,
+			Parent: cacheObjectRef{BusName: sender, ObjectPath: parent}, Name: name,
+		}}
+	}
+	for i, tc := range []struct {
+		name      string
+		body      []any
+		coalesced bool
+	}{
+		{"first object", body("/first", "/app", "item"), false},
+		{"second object", body("/second", "/app", "item"), false},
+		{"identical repeat", body("/second", "/app", "item"), true},
+		{"reparented object", body("/second", "/group", "item"), false},
+		{"renamed object", body("/second", "/group", "updated"), false},
+		{"malformed", []any{"malformed"}, false},
+		{"identical malformed", []any{"malformed"}, false},
+	} {
+		sig := &dbus.Signal{Name: cacheIface + ".AddAccessible", Sender: sender, Path: cachePath, Body: tc.body}
+		event := signalEvent(sig)
+		event.Timestamp = base.Add(time.Duration(i) * time.Millisecond)
+		if got := coalesceEvent(&lastKey, &lastAt, sig, event); got != tc.coalesced {
+			t.Fatalf("%s: coalesced = %t, want %t", tc.name, got, tc.coalesced)
 		}
 	}
 }

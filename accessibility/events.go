@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -298,34 +299,23 @@ func deregisterEvents(ctx context.Context, registry eventRegistrar, registered [
 	}
 }
 
-type eventCoalesceKey struct {
+type eventDeliveryKey struct {
 	kind, property, value string
 	node                  NodeID
 	subject               cacheObjectRef
+}
+
+type eventCoalesceKey struct {
+	delivery eventDeliveryKey
+	addition cacheItem
 }
 
 func coalesceEvent(lastKey *eventCoalesceKey, lastAt *time.Time, sig *dbus.Signal, event Event) bool {
 	if lastKey == nil || lastAt == nil {
 		return false
 	}
-	// A non-sensitive property can change multiple times inside one window.
-	// A reused path in a new generation or incarnation is a different node.
-	key := eventCoalesceKey{kind: event.Kind, node: event.Node, property: event.Property, value: event.Value}
-	identifiable := true
-	if sig != nil {
-		switch {
-		case atspiSignal(sig.Name, eventObjectIface, "ChildrenChanged"):
-			// Two children can occupy the same index in consecutive signals.
-			key.subject, identifiable = childrenChangedObject(sig.Body)
-		case atspiSignal(sig.Name, cacheIface, "RemoveAccessible"):
-			// Removals for an entire application are emitted at one cache path.
-			key.subject, identifiable = cacheObjectRefFromSignal(sig.Body)
-			identifiable = identifiable && key.subject.BusName == sig.Sender
-		}
-	}
-	// Protected values and text changes omit the changed content. Matching
-	// metadata, including the same text offset, cannot prove a duplicate.
-	if !identifiable || sensitiveEventProperty(event.Property) || textChangeEvent(event.Kind) {
+	key, identifiable := deliveryKeyForSignal(sig, event)
+	if !identifiable {
 		*lastKey, *lastAt = eventCoalesceKey{}, event.Timestamp
 		return false
 	}
@@ -333,11 +323,41 @@ func coalesceEvent(lastKey *eventCoalesceKey, lastAt *time.Time, sig *dbus.Signa
 	// durations are also less than the coalescing window but indicate that
 	// the earlier reference is no longer authoritative.
 	elapsed := event.Timestamp.Sub(*lastAt)
-	if key == *lastKey && !lastAt.IsZero() && elapsed >= 0 && elapsed <= eventCoalesceWindow {
+	if key.delivery == lastKey.delivery && !lastAt.IsZero() && elapsed >= 0 && elapsed <= eventCoalesceWindow &&
+		(key.addition.Object.BusName == "" || reflect.DeepEqual(key.addition, lastKey.addition)) {
 		return true
 	}
 	*lastKey, *lastAt = key, event.Timestamp
 	return false
+}
+
+func deliveryKeyForSignal(sig *dbus.Signal, event Event) (eventCoalesceKey, bool) {
+	// Protected values and text changes omit the changed content. Matching
+	// metadata, including the same text offset, cannot prove a duplicate.
+	if sensitiveEventProperty(event.Property) || textChangeEvent(event.Kind) {
+		return eventCoalesceKey{}, false
+	}
+	// A non-sensitive property can change multiple times inside one window.
+	// A reused path in a new generation or incarnation is a different node.
+	key := eventCoalesceKey{delivery: eventDeliveryKey{kind: event.Kind, node: event.Node, property: event.Property, value: event.Value}}
+	identifiable := true
+	if sig != nil {
+		switch {
+		case atspiSignal(sig.Name, eventObjectIface, "ChildrenChanged"):
+			// Two children can occupy the same index in consecutive signals.
+			key.delivery.subject, identifiable = childrenChangedObject(sig.Body)
+		case atspiSignal(sig.Name, cacheIface, "RemoveAccessible"):
+			// Removals for an entire application are emitted at one cache path.
+			key.delivery.subject, identifiable = cacheObjectRefFromSignal(sig.Body)
+			identifiable = identifiable && key.delivery.subject.BusName == sig.Sender
+		case atspiSignal(sig.Name, cacheIface, "AddAccessible"):
+			// An existing object can be announced with new metadata or ancestry.
+			key.addition, identifiable = cacheItemFromSignal(sig.Body)
+			identifiable = identifiable && key.addition.Object.BusName == sig.Sender
+			key.delivery.subject = key.addition.Object
+		}
+	}
+	return key, identifiable
 }
 
 func signalEvent(sig *dbus.Signal) Event {
