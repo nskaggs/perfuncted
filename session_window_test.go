@@ -145,7 +145,7 @@ func TestWindowMovePreservesLateAuthorityLossAndBackendError(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			want := error(context.Canceled)
+			want := context.Canceled
 			manager.after = func() error {
 				cancel()
 				return failure
