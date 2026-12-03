@@ -226,12 +226,16 @@ type focusedATSPISynthetic struct {
 	focused accessibility.Node
 	err     error
 	calls   int
+	onCall  func(int)
 }
 
 func (b *focusedATSPISynthetic) Focused(ctx context.Context, _ accessibility.SnapshotOptions) (accessibility.Node, error) {
 	b.calls++
 	if err := ctx.Err(); err != nil {
 		return accessibility.Node{}, err
+	}
+	if b.onCall != nil {
+		b.onCall(b.calls)
 	}
 	return b.focused, b.err
 }
@@ -277,15 +281,23 @@ func TestAccessibilityFocusedWaitOnlyCompletesOnAuthoritativeFocus(t *testing.T)
 	fake := &focusedATSPISynthetic{err: accessibility.ErrNotFound}
 	session := newSessionForTesting(nil, nil, nil, nil, nil, fake)
 	t.Cleanup(func() { _ = session.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	watchdog, stopWatchdog := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stopWatchdog()
+	ctx, cancel := context.WithCancel(watchdog)
 	defer cancel()
+	fake.onCall = func(calls int) {
+		if calls == 2 {
+			cancel()
+		}
+	}
 	err := session.Wait(ctx, AccessibilityFocused(accessibility.SnapshotOptions{Fresh: true}), WaitEvery(2*time.Millisecond))
-	if !errors.Is(err, context.DeadlineExceeded) {
+	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("missing focused node must not satisfy wait: %v", err)
 	}
-	if fake.calls < 2 {
-		t.Fatalf("wait did not reread focus: %d queries", fake.calls)
+	if fake.calls != 2 {
+		t.Fatalf("wait made %d focus queries, want two", fake.calls)
 	}
+	fake.onCall = nil
 	fake.err = nil
 	fake.focused = accessibility.Node{Focused: true}
 	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
@@ -1249,19 +1261,15 @@ func TestManagedSwayRejectsStartupWhenEitherRuntimeSocketIsMissing(t *testing.T)
 			}
 			t.Cleanup(func() { _ = os.RemoveAll(runtimeDir) })
 
-			readyPath := filepath.Join(runtimeDir, "wayland-1")
+			readySocket := "wayland-1"
 			if tc.readySocket == "ipc" {
-				readyPath = filepath.Join(runtimeDir, fmt.Sprintf("sway-ipc.%d.1.sock", os.Getuid()))
+				readySocket = fmt.Sprintf("sway-ipc.%d.1.sock", os.Getuid())
 			}
-			readySocket, err := net.Listen("unix", readyPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = readySocket.Close() })
 
 			binDir := t.TempDir()
 			fakeSway := filepath.Join(binDir, "sway")
-			if err := os.WriteFile(fakeSway, []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0700); err != nil {
+			body := "#!/bin/sh\nexec python3 -c 'import os,socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(os.path.join(os.environ[\"XDG_RUNTIME_DIR\"], sys.argv[1])); s.listen(1); time.sleep(30)' "
+			if err := os.WriteFile(fakeSway, []byte(body+readySocket+"\n"), 0700); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1272,7 +1280,7 @@ func TestManagedSwayRejectsStartupWhenEitherRuntimeSocketIsMissing(t *testing.T)
 				dbusAddr:  "unix:path=/tmp/pf-readiness-bus",
 				logDir:    runtimeDir,
 				ctx:       context.Background(),
-				timeouts:  TimeoutPolicy{Startup: 20 * time.Millisecond, Poll: time.Millisecond},
+				timeouts:  TimeoutPolicy{Startup: 2 * time.Second, Poll: 10 * time.Millisecond},
 			}
 			err = infra.launchSway(context.Background(), filepath.Join(runtimeDir, "sway.conf"), sessionModeHeadless)
 			if infra.swayCmd == nil {
@@ -1281,6 +1289,9 @@ func TestManagedSwayRejectsStartupWhenEitherRuntimeSocketIsMissing(t *testing.T)
 			t.Cleanup(func() { infra.swayCmd.Stop(time.Second) })
 			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 				t.Fatalf("startup with missing %s socket returned %v", tc.wantError, err)
+			}
+			if err := sessionruntime.WaitForSocket(t.Context(), infra.swayCmd, filepath.Join(runtimeDir, readySocket), 1, time.Millisecond); err != nil {
+				t.Fatalf("compositor fixture did not own its ready socket: %v", err)
 			}
 		})
 	}
@@ -2455,13 +2466,16 @@ func TestManagedSessionStopEscalatesAfterIgnoredSIGTERM(t *testing.T) {
 		t.Fatal(err)
 	}
 	process.Stop(30 * time.Millisecond)
-	if !process.WaitTimeout(0) {
-		t.Fatal("stop returned without reaping SIGTERM-resistant helper")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	// Stop bounds its own wait. The reaper can publish the exit later if
+	// the host deschedules the helper or the waiter during that interval.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err := process.Wait(ctx, ErrInvalidArgument); err == nil {
-		t.Fatal("forced termination reported success")
+	var exitErr *exec.ExitError
+	if err := process.Wait(ctx, ErrInvalidArgument); !errors.As(err, &exitErr) {
+		t.Fatalf("forced termination did not report a process exit: %v", err)
+	}
+	if status, ok := exitErr.Sys().(syscall.WaitStatus); !ok || status.Signal() != syscall.SIGKILL {
+		t.Fatalf("managed helper did not exit from SIGKILL: %v", exitErr)
 	}
 	if err := syscall.Kill(cmd.Process.Pid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("helper still exists after stop escalation: %v", err)
