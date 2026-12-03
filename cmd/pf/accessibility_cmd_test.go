@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/accessibility"
@@ -1780,6 +1782,26 @@ func TestAccessibilityCanonicalSemanticActions(t *testing.T) {
 				t.Fatalf("code=%d out=%q err=%q clicks=%d fills=%d value=%q", code, out, stderr, fake.clicks, fake.fills, fake.value)
 			}
 		})
+	}
+}
+
+func TestAccessibilityVerifiedActionTimeoutDoesNotShortenSessionStartup(t *testing.T) {
+	parent, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	wantDeadline, _ := parent.Deadline()
+	stopped := errors.New("synthetic startup stopped")
+	open := func(ctx context.Context) (*perfuncted.Session, error) {
+		if got, ok := ctx.Deadline(); !ok || !got.Equal(wantDeadline) {
+			t.Errorf("session startup inherited deadline %v, want parent deadline %v", got, wantDeadline)
+		}
+		return nil, stopped
+	}
+	cmd := semanticActionCmd(open, open, true)
+	cmd.SetArgs([]string{"--app", "Test", "--name", "Field", "--value", "ready", "--expect-text", "ready", "--timeout", "20ms"})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	if err := cmd.ExecuteContext(parent); !errors.Is(err, stopped) {
+		t.Fatalf("verified fill returned %v, want startup result", err)
 	}
 }
 

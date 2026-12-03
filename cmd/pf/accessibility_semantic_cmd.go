@@ -51,11 +51,6 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool) *cobra.Com
 			return fmt.Errorf("accessibility: --timeout requires --expect-text")
 		}
 		ctx := c.Context()
-		if verify {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, timeout)
-			defer cancel()
-		}
 		pf, err := openAccessibilityScopeSession(ctx, openPF, openWindowPF, opts)
 		if err != nil {
 			return err
@@ -70,6 +65,9 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool) *cobra.Com
 		var evidence perfuncted.WaitEvidence
 		switch {
 		case verify:
+			verifyCtx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			loc = loc.WithContext(verifyCtx)
 			condition := loc.TextContains(expect)
 			if fill {
 				receipt, evidence, err = loc.FillAndWait(value, condition)
