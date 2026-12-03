@@ -871,10 +871,7 @@ func streamInputObservation(ctx context.Context, sub input.ObservationSubscripti
 	for {
 		select {
 		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.Canceled) {
-				return nil
-			}
-			return ctx.Err()
+			return inputObservationContextResult(ctx.Err())
 		case ev, ok := <-sub.Events():
 			if !ok {
 				if err := sub.Err(); err != nil && !errors.Is(err, context.Canceled) {
@@ -882,11 +879,21 @@ func streamInputObservation(ctx context.Context, sub input.ObservationSubscripti
 				}
 				return nil
 			}
+			if err := ctx.Err(); err != nil {
+				return inputObservationContextResult(err)
+			}
 			if err := encoder.Encode(ev); err != nil {
 				return err
 			}
 		}
 	}
+}
+
+func inputObservationContextResult(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
 }
 
 // keyboardTextCmd shares validation, targeting, stdin and synchronization.

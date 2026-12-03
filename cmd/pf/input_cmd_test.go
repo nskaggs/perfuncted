@@ -1572,3 +1572,17 @@ func TestFileChooserCapturesClipboardAfterFinalFocusObservation(t *testing.T) {
 		t.Fatalf("restored stale clipboard: %q", cb.Text)
 	}
 }
+
+func TestInputHotkeyStreamDropsQueuedEventsAfterCancellation(t *testing.T) {
+	for range 64 {
+		ctx, cancel := context.WithCancel(context.Background())
+		events := make(chan input.ObservationEvent, 1)
+		events <- input.ObservationEvent{Kind: "hotkey", ID: "F8", Transition: "press"}
+		close(events)
+		cancel()
+		var out bytes.Buffer
+		if err := streamInputObservation(ctx, &cliObservationSub{events: events}, &out); err != nil || out.Len() != 0 {
+			t.Fatalf("canceled listener output = %q, err = %v", out.String(), err)
+		}
+	}
+}
