@@ -108,7 +108,7 @@ func TestGnomeManagerSyntheticMalformedAndErrorPaths(t *testing.T) {
 	}
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	mgr := &GnomeManager{evalJS: func(ctx context.Context, script string) (string, error) { return "", ctx.Err() }}
+	mgr := &GnomeManager{evalJS: func(ctx context.Context, script string) (string, error) { return "ok", ctx.Err() }}
 	if err := mgr.ActivateByID(canceled, "17"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation lost: %v", err)
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -66,7 +67,7 @@ func startSyntheticGNOMEEvalBus(t *testing.T) (context.Context, string, *synthet
 	if reply, nameErr := server.RequestName(gnomeShellService, dbus.NameFlagDoNotQueue); nameErr != nil || reply != dbus.RequestNameReplyPrimaryOwner {
 		t.Fatalf("register private GNOME service: %v %v", reply, nameErr)
 	}
-	provider := &syntheticShellEval{success: true, result: "ok"}
+	provider := &syntheticShellEval{success: true, result: `"ok"`}
 	if exportErr := server.Export(provider, "/org/gnome/Shell", gnomeShellService); exportErr != nil {
 		t.Fatal(exportErr)
 	}
@@ -80,12 +81,12 @@ func TestGnomeManagerPrivateDBusEvalSuccessErrorsAndConnectionLifetime(t *testin
 		t.Fatalf("valid GNOME private bus was rejected: %v", err)
 	}
 	defer manager.Close()
-	result, err := manager.eval(ctx, "2 + 2")
+	result, err := manager.eval(ctx, `"ok"`)
 	if err != nil || result != "ok" {
 		t.Fatalf("successful Shell.Eval result %q %v", result, err)
 	}
 	provider.mu.Lock()
-	if len(provider.scripts) != 2 || provider.scripts[0] != `"ok"` || provider.scripts[1] != "2 + 2" {
+	if len(provider.scripts) != 2 || provider.scripts[0] != `"ok"` || provider.scripts[1] != `"ok"` {
 		t.Fatalf("wrong shell scripts: %v", provider.scripts)
 	}
 	provider.success = false
@@ -110,6 +111,42 @@ func TestGnomeManagerPrivateDBusEvalSuccessErrorsAndConnectionLifetime(t *testin
 	}
 	if _, err := manager.eval(ctx, "after-close"); err == nil {
 		t.Fatal("closed GNOME bus still accepted evaluation")
+	}
+}
+
+func TestGnomeShellEvalDecodesWindowResults(t *testing.T) {
+	ctx, address, provider := startSyntheticGNOMEEvalBus(t)
+	manager, err := NewGnomeManagerForBusContext(ctx, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	reply := func(value string) {
+		provider.mu.Lock()
+		defer provider.mu.Unlock()
+		provider.result = value
+	}
+
+	reply(strconv.Quote(syntheticGnomeWindows))
+	if windows, err := manager.List(ctx); err != nil || len(windows) != 2 || windows[0].ID != 41 {
+		t.Errorf("Shell window list = %+v, %v", windows, err)
+	}
+	const title = `An "escaped" title`
+	reply(strconv.Quote(title))
+	if focus, err := manager.ActiveTitle(ctx); err != nil || focus != title {
+		t.Errorf("Shell focus = %q, %v", focus, err)
+	}
+	reply(strconv.Quote(gnomeWindowMissing))
+	if err := manager.ActivateByID(ctx, "41"); !errors.Is(err, ErrWindowNotFound) {
+		t.Errorf("Shell action on a missing target = %v", err)
+	}
+	reply(`"unexpected"`)
+	if err := manager.ActivateByID(ctx, "41"); err == nil {
+		t.Error("Shell action with an unexpected result reported success")
+	}
+	reply(`123`)
+	if _, err := manager.ActiveTitle(ctx); err == nil {
+		t.Error("Shell focus accepted a result that was not a string")
 	}
 }
 

@@ -70,7 +70,7 @@ func NewGnomeManagerForBusContext(ctx context.Context, addr string) (*GnomeManag
 	return g, nil
 }
 
-// eval runs JavaScript in gnome-shell and returns the result string.
+// eval runs a string-valued snippet in GNOME Shell and decodes its JSON reply.
 func (g *GnomeManager) eval(ctx context.Context, js string) (string, error) {
 	if g != nil && g.evalJS != nil {
 		return g.evalJS(ctx, js)
@@ -92,7 +92,14 @@ func (g *GnomeManager) eval(ctx context.Context, js string) (string, error) {
 	if !success {
 		return "", fmt.Errorf("gnome: eval failed: %s", result)
 	}
-	return result, nil
+	var decoded *string
+	if err := json.Unmarshal([]byte(result), &decoded); err != nil {
+		return "", fmt.Errorf("window/gnome: decode Shell Eval reply: %w", err)
+	}
+	if decoded == nil {
+		return "", fmt.Errorf("window/gnome: Shell Eval returned a null result")
+	}
+	return *decoded, nil
 }
 
 // List returns visible windows reported by GNOME Shell.
@@ -185,7 +192,7 @@ func (g *GnomeManager) ActiveTitle(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("window/gnome: active title canceled: %w", err)
 	}
-	js := `(function(){ let f=global.display.get_focus_window(); return f ? f.get_title() : ""; })()`
+	js := `(function(){ let f=global.display.get_focus_window(); return f ? (f.get_title() || "") : ""; })()`
 	title, err := g.eval(ctx, js)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", fmt.Errorf("window/gnome: active title canceled: %w", ctxErr)
@@ -256,10 +263,14 @@ func (g *GnomeManager) actOnWindowByID(ctx context.Context, id string, action st
 	if err != nil {
 		return err
 	}
-	if result == gnomeWindowMissing {
+	switch result {
+	case "ok":
+		return nil
+	case gnomeWindowMissing:
 		return ErrWindowNotFound
+	default:
+		return fmt.Errorf("window/gnome: unexpected Shell Eval action result %q", result)
 	}
-	return nil
 }
 
 // ActivateByID focuses the window identified by id.
