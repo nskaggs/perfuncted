@@ -16,7 +16,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/godbus/dbus/v5"
-	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"golang.org/x/sys/unix"
@@ -35,7 +34,7 @@ func (b *PortalDBusBackend) GrabRegionHash(ctx context.Context, rect image.Recta
 	if err != nil {
 		return 0, err
 	}
-	return find.PixelHash(img, nil), nil
+	return capturedPixelHash(ctx, img)
 }
 
 // PortalDBusBackend captures the screen via the xdg-desktop-portal Screenshot

@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/godbus/dbus/v5"
-	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"golang.org/x/sys/unix"
@@ -32,7 +31,7 @@ func (b *GnomeShellScreenshotBackend) GrabRegionHash(ctx context.Context, rect i
 	if err != nil {
 		return 0, err
 	}
-	return find.PixelHash(img, nil), nil
+	return capturedPixelHash(ctx, img)
 }
 
 const (

@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
-	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 )
@@ -143,7 +142,7 @@ func (b *KWinShotBackend) GrabRegionHash(ctx context.Context, rect image.Rectang
 	if err != nil {
 		return 0, err
 	}
-	return find.PixelHash(img, nil), nil
+	return capturedPixelHash(ctx, img)
 }
 
 func (t *kwinDBusTransport) CaptureArea(ctx context.Context, rect image.Rectangle) (image.Image, error) {

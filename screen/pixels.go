@@ -1,13 +1,16 @@
 package screen
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"image"
 	"image/draw"
 	"math/bits"
 
+	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/capture"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
 )
 
@@ -30,6 +33,17 @@ func requireCapturedImage(backend string, img image.Image) (image.Image, error) 
 		)
 	}
 	return img, nil
+}
+
+func capturedPixelHash(ctx context.Context, img image.Image) (uint32, error) {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return 0, err
+	}
+	hash := find.PixelHash(img, nil)
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return 0, err
+	}
+	return hash, nil
 }
 
 // decodeBGRA decodes raw BGRA pixel data (little-endian byte order) into an

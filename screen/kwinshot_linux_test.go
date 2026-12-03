@@ -391,6 +391,18 @@ func TestKWinRawCaptureRejectsInvalidCropBeforeReadingPixels(t *testing.T) {
 	}
 }
 
+func TestKWinHashDiscardsResultCancelledDuringPixelRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	frame := &cancelingCaptureImage{Image: image.NewRGBA(image.Rect(0, 0, 2, 2)), cancel: cancel}
+	backend := &KWinShotBackend{transport: &fakeKWinTransport{active: frame}}
+
+	hash, err := backend.GrabFullHash(ctx)
+	if frame.reads == 0 || hash != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("hash=%08x error=%v after %d pixel reads, want cancellation with no hash", hash, err, frame.reads)
+	}
+}
+
 type cancelOnFrameEOF struct {
 	io.Reader
 	cancel context.CancelFunc

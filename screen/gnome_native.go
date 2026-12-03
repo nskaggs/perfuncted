@@ -186,7 +186,7 @@ func (b *GnomeNativeScreenBackend) GrabRegionHash(ctx context.Context, rect imag
 	if err != nil {
 		return 0, err
 	}
-	return find.PixelHash(img, nil), nil
+	return capturedPixelHash(ctx, img)
 }
 
 // Resolution returns the dimensions of a full-screen capture.

@@ -367,13 +367,13 @@ func TestNormalizeGnomeCaptureMapsPixelsToLogicalGeometry(t *testing.T) {
 	}
 }
 
-type cancelingGnomeCaptureImage struct {
+type cancelingCaptureImage struct {
 	image.Image
 	cancel context.CancelFunc
 	reads  int
 }
 
-func (img *cancelingGnomeCaptureImage) At(x, y int) color.Color {
+func (img *cancelingCaptureImage) At(x, y int) color.Color {
 	img.reads++
 	img.cancel()
 	return img.Image.At(x, y)
@@ -382,7 +382,7 @@ func (img *cancelingGnomeCaptureImage) At(x, y int) color.Color {
 func TestNormalizeGnomeCaptureStopsResamplingOnCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	frame := &cancelingGnomeCaptureImage{
+	frame := &cancelingCaptureImage{
 		Image:  image.NewRGBA(image.Rect(0, 0, 256, 256)),
 		cancel: cancel,
 	}
