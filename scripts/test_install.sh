@@ -58,6 +58,9 @@ make_fixture() {
 #!/bin/sh
 # fixture architecture: $arch
 [ "\$1" = version ] || exit 1
+if [ -n "\${TEST_PUBLISH_DIRECTORY:-}" ]; then
+  mkdir -- "\$TEST_PUBLISH_DIRECTORY" || exit 1
+fi
 printf 'pf %s\\n' "${TEST_BINARY_VERSION:-1.3.1}"
 exit "${TEST_BINARY_EXIT:-0}"
 EOF
@@ -139,6 +142,12 @@ printf 'PASS: default user-local installation with spaces in HOME\n'
 assert_failure 'relative installation path' run_installer env PF_VERSION=v1.3.1 PF_INSTALL_DIR=relative
 mkdir -p "$tmp/is-a-dir/pf"
 assert_failure 'existing directory named pf' run_installer env PF_VERSION=v1.3.1 PF_INSTALL_DIR="$tmp/is-a-dir"
+
+publish_dir="$tmp/publish-race"
+assert_failure 'directory created during version probe prevents publication' \
+  run_installer env PF_VERSION=v1.3.1 PF_INSTALL_DIR="$publish_dir" TEST_PUBLISH_DIRECTORY="$publish_dir/pf"
+[ -d "$publish_dir/pf" ] || fail "installer removed competing directory"
+[ -z "$(find "$publish_dir" -type f -print -quit)" ] || fail "failed publication left a staged executable"
 
 [ "$(sh "$installer" --help | grep -c 'PF_VERSION')" -eq 1 ] || fail "help output"
 printf 'PASS: installer help\n'

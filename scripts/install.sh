@@ -75,7 +75,7 @@ Terminal=true
 X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
 DESKTOP
 chmod 644 "$tmp"
-mv -f -- "$tmp" "$entry"
+mv -fT -- "$tmp" "$entry"
 kbuildsycoca6 --noincremental
 printf '%s\n' "Registered $bin for native KWin screenshots." 'Verify with PF_SCREEN_BACKEND=kwin-shot2 pf info; remove with install.sh --remove-kwin.'
 
@@ -203,7 +203,8 @@ chmod 755 "$staged" || die "cannot make pf executable"
 installed_version=$(sed -n '1s/^pf //p' "$workdir/version.txt")
 [ "$installed_version" = "${version#v}" ] \
   || die "binary reports version '$installed_version', expected '${version#v}'"
-mv -f -- "$staged" "$install_dir/pf" || die "cannot install pf"
+# Publish to the exact entry even if a directory appeared after validation.
+mv -fT -- "$staged" "$install_dir/pf" || die "cannot install pf"
 staged=''
 
 printf 'Installed pf %s to %s/pf\n' "${version#v}" "$install_dir"
