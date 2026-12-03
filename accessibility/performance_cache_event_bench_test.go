@@ -81,3 +81,35 @@ func BenchmarkPerformanceCacheAddExisting(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkCacheLeafRemoval(b *testing.B) {
+	for _, size := range []int{256, 8192} {
+		b.Run(fmt.Sprintf("%d", size), func(b *testing.B) {
+			const bus = ":1.5"
+			root := cacheObjectRef{BusName: bus, ObjectPath: "/app"}
+			items := make([]cacheItem, size+1)
+			items[0] = cacheItem{Object: root, Application: root, Parent: cacheObjectRef{ObjectPath: nullObjectPath}, ChildCount: int32(size)}
+			for i := 1; i <= size; i++ {
+				items[i] = cacheItem{
+					Object:      cacheObjectRef{BusName: bus, ObjectPath: dbus.ObjectPath(fmt.Sprintf("/item_%d", i))},
+					Application: root,
+					Parent:      root,
+					Index:       int32(i - 1),
+				}
+			}
+			backend := &dbusBackend{generation: 1}
+			backend.replaceCompleteCacheLocked(bus, items)
+			leaf := items[1]
+			signal := &dbus.Signal{Name: cacheIface + ".RemoveAccessible", Sender: bus, Path: cachePath, Body: []any{leaf.Object}}
+			event := signalEvent(signal)
+			b.ReportAllocs()
+			for b.Loop() {
+				backend.prepareEventTransition(signal, event)
+				backend.applyCacheAddLocked(leaf)
+			}
+			if len(backend.cacheItems) != len(items) || backend.cacheItems[items[0].nodeIDAt(1)].ChildCount != int32(size) {
+				b.Fatal("add/remove cycle changed the size of the complete tree")
+			}
+		})
+	}
+}

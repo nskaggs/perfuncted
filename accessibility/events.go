@@ -698,31 +698,15 @@ func (b *dbusBackend) prepareEventTransition(sig *dbus.Signal, event Event) (Eve
 	}
 
 	cacheSignal := sig != nil && cacheSignalName(sig.Name)
-	items := b.cacheItems
-	apps := b.cacheApps
-	previousGeneration := b.generation
 	b.cacheRevision++
 	b.observationRevision++
 	b.recordObservationLocked(sig, event, b.observationRevision)
 	b.transitionObjectHandlesLocked(sig)
-	if b.generation != previousGeneration {
-		items, apps = nil, nil
-	}
 	b.cache, b.toolkits = nil, nil
 	b.cacheChildrenIndex = nil
 	if cacheSignal {
-		// Cache publication and updates key entries through nodeIDLocked.
-		// AddAccessible never revokes identities; keep those canonical keys
-		// instead of reallocating the entire map for every added or moved node.
-		if items != nil && !atspiSignal(sig.Name, cacheIface, "AddAccessible") {
-			rekeyed := make(map[NodeID]cacheItem, len(items))
-			for _, item := range items {
-				ref := objectRef{BusName: item.Object.BusName, ObjectPath: item.Object.ObjectPath}
-				rekeyed[b.nodeIDLocked(ref)] = item
-			}
-			items = rekeyed
-		}
-		b.cacheItems, b.cacheApps = items, apps
+		// Revocation retires affected rows and leaves the surviving keys
+		// canonical. A generation change clears the object cache entirely.
 		b.applyCacheSignalLocked(sig)
 	} else {
 		b.cacheItems, b.cacheApps = nil, nil
