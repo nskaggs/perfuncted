@@ -71,21 +71,23 @@ func (c *eiClient) readLoop() {
 			return
 		}
 		buffer = append(buffer, data[:n]...)
-		for len(buffer) >= eiHeaderSize {
-			size := int(binary.NativeEndian.Uint32(buffer[8:12]))
+		consumed := 0
+		for len(buffer)-consumed >= eiHeaderSize {
+			pending := buffer[consumed:]
+			size := int(binary.NativeEndian.Uint32(pending[8:12]))
 			if size < eiHeaderSize || size > eiMaximumMessage || size%4 != 0 {
 				c.setReadError(fmt.Errorf("input/eis: invalid message size %d", size))
 				return
 			}
-			if len(buffer) < size {
+			if len(pending) < size {
 				break
 			}
 			message := eiMessage{
-				object: binary.NativeEndian.Uint64(buffer[:8]),
-				opcode: binary.NativeEndian.Uint32(buffer[12:16]),
-				body:   append([]byte(nil), buffer[16:size]...),
+				object: binary.NativeEndian.Uint64(pending[:8]),
+				opcode: binary.NativeEndian.Uint32(pending[12:16]),
+				body:   append([]byte(nil), pending[16:size]...),
 			}
-			buffer = buffer[size:]
+			consumed += size
 			if err := c.handleProtocolMessage(message); err != nil {
 				c.setReadError(err)
 				return
@@ -95,6 +97,11 @@ func (c *eiClient) readLoop() {
 			case <-c.stop:
 				return
 			}
+		}
+		if consumed != 0 {
+			// Keep the receive buffer's capacity across reads. Only an
+			// incomplete trailing message needs to move back to the front.
+			buffer = buffer[:copy(buffer, buffer[consumed:])]
 		}
 	}
 }

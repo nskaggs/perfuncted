@@ -3,6 +3,7 @@
 package input
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -364,5 +365,84 @@ func BenchmarkEISPointerFrame(b *testing.B) {
 		if _, err := eiPointerFrame(sender, 320, 240); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func BenchmarkEISReadStream(b *testing.B) {
+	receiver, peer := unixConnectionPair(b)
+	client := newEIClient(receiver)
+	b.Cleanup(func() { _ = client.close() })
+
+	const framesPerBatch = 4096
+	frame := eiRequest(42, 5, nil)
+	batch := make([]byte, 0, len(frame)*framesPerBatch)
+	for range framesPerBatch {
+		batch = append(batch, frame...)
+	}
+	writes := make(chan error, 1)
+	writerDone := make(chan struct{})
+	b.Cleanup(func() {
+		_ = peer.Close()
+		<-writerDone
+	})
+	go func() {
+		defer close(writerDone)
+		for {
+			if _, err := peer.Write(batch); err != nil {
+				writes <- err
+				return
+			}
+		}
+	}()
+
+	b.SetBytes(int64(len(batch)))
+	b.ReportAllocs()
+	for b.Loop() {
+		for range framesPerBatch {
+			select {
+			case message := <-client.messages:
+				if message.object != 42 || message.opcode != 5 {
+					b.Fatalf("unexpected event: %+v", message)
+				}
+			case err := <-writes:
+				b.Fatal(err)
+			case <-client.done:
+				b.Fatal(client.readError())
+			}
+		}
+	}
+}
+
+func TestEISReadStreamKeepsFragmentedFrameAcrossBufferReuse(t *testing.T) {
+	receiver, peer := unixConnectionPair(t)
+	client := newEIClient(receiver)
+	defer client.close()
+	defer peer.Close()
+
+	payload := bytes.Repeat([]byte("abcd"), 18_000)
+	large := eiRequest(42, 5, payload)
+	small := eiRequest(42, 3, []byte("next"))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := peer.SetWriteDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.Write(append(small, large[:9]...)); err != nil {
+		t.Fatal(err)
+	}
+	first, err := client.next(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.Write(append(large[9:], small...)); err != nil {
+		t.Fatal(err)
+	}
+	second, err := client.next(ctx)
+	if err != nil || second.opcode != 5 || !bytes.Equal(second.body, payload) {
+		t.Fatalf("fragmented event: opcode=%d bytes=%d error=%v", second.opcode, len(second.body), err)
+	}
+	third, err := client.next(ctx)
+	if err != nil || third.opcode != 3 || string(third.body) != "next" || string(first.body) != "next" {
+		t.Fatalf("adjacent events: first=%+v third=%+v error=%v", first, third, err)
 	}
 }

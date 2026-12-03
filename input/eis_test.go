@@ -3278,7 +3278,7 @@ func readEIRequest(t *testing.T, reader io.Reader) testEIRequest {
 	return parsed
 }
 
-func unixConnectionPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
+func unixConnectionPair(t testing.TB) (*net.UnixConn, *net.UnixConn) {
 	t.Helper()
 	path := testutil.ShortSocketPath(t, "eis.sock")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
