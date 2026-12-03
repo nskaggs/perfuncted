@@ -28,7 +28,8 @@ var ErrNoClipboardTool = errors.New("no supported clipboard tool found (install 
 
 // Clipboard is the interface for system clipboard access.
 type Clipboard interface {
-	// Get returns the current clipboard text.
+	// Get returns the current clipboard text. External clipboard helpers
+	// reject selections larger than 16 MiB.
 	Get(ctx context.Context) (string, error)
 	// Set replaces the clipboard text.
 	Set(ctx context.Context, text string) error
@@ -124,6 +125,8 @@ type extCmdClipboard struct {
 	env    []string
 }
 
+const maxExternalClipboardBytes = 16 << 20
+
 // foregroundCommand bounds pipe cleanup after the helper exits or its
 // context expires. A descendant holding an inherited descriptor cannot
 // keep a clipboard operation waiting indefinitely.
@@ -142,24 +145,26 @@ func (c *extCmdClipboard) Get(ctx context.Context) (string, error) {
 	if c == nil || len(c.getCmd) == 0 || c.getCmd[0] == "" {
 		return "", fmt.Errorf("clipboard get: command is not configured")
 	}
-	cmd := c.foregroundCommand(ctx, c.getCmd)
-
-	var out bytes.Buffer
+	commandCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := c.foregroundCommand(commandCtx, c.getCmd)
+	out := executil.BoundedBuffer{Limit: maxExternalClipboardBytes, OnOverflow: cancel}
 	cmd.Stdout = &out
 	// A failing clipboard reader can echo the current selection to stderr.
 	// Unlike Set, Get does not know the selection and cannot redact it.
 	// Preserve the subprocess exit error without capturing private output.
 	cmd.Stderr = nil
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return "", fmt.Errorf("clipboard get: %w", ctx.Err())
-		}
-		return "", fmt.Errorf("clipboard get: %w", err)
-	}
+	runErr := cmd.Run()
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("clipboard get: %w", err)
 	}
-	return out.String(), nil
+	if out.Overflowed() {
+		return "", fmt.Errorf("clipboard selection exceeds %d bytes: %w", maxExternalClipboardBytes, executil.ErrOutputLimit)
+	}
+	if runErr != nil {
+		return "", fmt.Errorf("clipboard get: %w", runErr)
+	}
+	return string(out.Bytes()), nil
 }
 
 func (c *extCmdClipboard) Set(ctx context.Context, text string) error {

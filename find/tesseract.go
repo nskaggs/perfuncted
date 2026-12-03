@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/executil"
 )
 
 const (
@@ -29,7 +30,6 @@ const (
 )
 
 var tesseractLanguagePattern = regexp.MustCompile(`^[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*$`)
-var errOCROutputLimit = errors.New("OCR output limit exceeded")
 
 // TesseractProvider runs an optional local Tesseract executable without a
 // shell, temporary files, network access, or unbounded output. Construct it
@@ -117,12 +117,12 @@ func (p *TesseractProvider) Recognize(ctx context.Context, img image.Image) ([]O
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
-	stdout, stderr, runErr := runBoundedOCRCommand(ctx, p.executable, []string{"stdin", "stdout", "--psm", "6", "-l", p.language, "tsv"}, input.buf.Bytes(), maxOCRTSVBytes)
+	stdout, stderr, runErr := runBoundedOCRCommand(ctx, p.executable, []string{"stdin", "stdout", "--psm", "6", "-l", p.language, "tsv"}, input, maxOCRTSVBytes)
 	if runErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		if errors.Is(runErr, errOCROutputLimit) {
+		if errors.Is(runErr, executil.ErrOutputLimit) {
 			return nil, fmt.Errorf("find: Tesseract output exceeded configured limit: %w", ErrOCRRecognition)
 		}
 		if missingTesseractLanguage(string(stderr)) {
@@ -147,43 +147,21 @@ func runBoundedOCRCommand(ctx context.Context, executable string, args []string,
 	}
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stdoutBuffer := limitedBuffer{limit: stdoutLimit, onOverflow: cancel}
-	stderrBuffer := limitedBuffer{limit: maxOCRStderr, onOverflow: cancel}
+	stdoutBuffer := executil.BoundedBuffer{Limit: stdoutLimit, OnOverflow: cancel}
+	stderrBuffer := executil.BoundedBuffer{Limit: maxOCRStderr, OnOverflow: cancel}
 	cmd := exec.CommandContext(commandCtx, executable, args...)
 	// A wrapper can exit while a child still holds its output pipes open.
 	cmd.WaitDelay = 100 * time.Millisecond
 	cmd.Stdin = bytes.NewReader(input)
 	cmd.Stdout, cmd.Stderr = &stdoutBuffer, &stderrBuffer
 	err = cmd.Run()
-	if stdoutBuffer.overflow || stderrBuffer.overflow {
-		err = errOCROutputLimit
+	if stdoutBuffer.Overflowed() || stderrBuffer.Overflowed() {
+		err = executil.ErrOutputLimit
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		err = ctxErr
 	}
-	return stdoutBuffer.buf.Bytes(), stderrBuffer.buf.Bytes(), err
-}
-
-type limitedBuffer struct {
-	buf        bytes.Buffer
-	limit      int
-	overflow   bool
-	onOverflow func()
-}
-
-func (b *limitedBuffer) Write(data []byte) (int, error) {
-	remaining := b.limit - b.buf.Len()
-	if len(data) > remaining {
-		if remaining > 0 {
-			_, _ = b.buf.Write(data[:remaining])
-		}
-		b.overflow = true
-		if b.onOverflow != nil {
-			b.onOverflow()
-		}
-		return remaining, errOCROutputLimit
-	}
-	return b.buf.Write(data)
+	return stdoutBuffer.Bytes(), stderrBuffer.Bytes(), err
 }
 
 func missingTesseractLanguage(stderr string) bool {
@@ -241,20 +219,19 @@ func splitTesseractRow(line string) (row [12]string, ok bool) {
 	return row, !strings.ContainsRune(line, '\t')
 }
 
-func encodeTesseractInput(img image.Image) (limitedBuffer, int, int, error) {
-	var input limitedBuffer
+func encodeTesseractInput(img image.Image) ([]byte, int, int, error) {
 	if err := validateOCRImage(img); err != nil {
-		return input, 0, 0, fmt.Errorf("%w: %w", ErrInvalidFrame, err)
+		return nil, 0, 0, fmt.Errorf("%w: %w", ErrInvalidFrame, err)
 	}
 	width, height := img.Bounds().Dx(), img.Bounds().Dy()
-	input.limit = maxOCRPNGBytes
+	input := executil.BoundedBuffer{Limit: maxOCRPNGBytes}
 	if err := png.Encode(&input, img); err != nil {
-		if input.overflow {
-			return input, 0, 0, fmt.Errorf("find: Tesseract input PNG exceeded %d bytes: %w", maxOCRPNGBytes, ErrInvalidFrame)
+		if input.Overflowed() {
+			return nil, 0, 0, fmt.Errorf("find: Tesseract input PNG exceeded %d bytes: %w", maxOCRPNGBytes, ErrInvalidFrame)
 		}
-		return input, 0, 0, fmt.Errorf("find: encode Tesseract input PNG: %w", err)
+		return nil, 0, 0, fmt.Errorf("find: encode Tesseract input PNG: %w", err)
 	}
-	return input, width, height, nil
+	return input.Bytes(), width, height, nil
 }
 
 func parseTesseractWord(row []string, width, height int) (OCRWord, bool, error) {

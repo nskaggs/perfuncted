@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -83,4 +84,24 @@ func TestClipboardExternalReadRejectsUnfinishedHelperOutput(t *testing.T) {
 			t.Fatal("readiness accepted bytes from a helper with stdout still open")
 		}
 	})
+}
+
+func TestClipboardExternalReadRejectsOversizedSelectionWithoutPartialOutput(t *testing.T) {
+	const maxSelection = 16 << 20
+	head, err := exec.LookPath("head")
+	if err != nil {
+		t.Skip("head unavailable")
+	}
+	backend := &extCmdClipboard{getCmd: []string{head, "-c", strconv.Itoa(maxSelection + 1), "/dev/zero"}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	got, err := backend.Get(ctx)
+	if len(got) != 0 || err == nil || !strings.Contains(err.Error(), "clipboard selection exceeds") {
+		t.Fatalf("oversized selection returned %d bytes, error=%v", len(got), err)
+	}
+	backend.getCmd[2] = strconv.Itoa(maxSelection)
+	got, err = backend.Get(ctx)
+	if len(got) != maxSelection || err != nil {
+		t.Fatalf("selection at the limit returned %d bytes, error=%v", len(got), err)
+	}
 }

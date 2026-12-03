@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nskaggs/perfuncted/v2/internal/executil"
 )
 
 func TestTesseractProviderRecognizesRenderedLocalText(t *testing.T) {
@@ -117,15 +119,11 @@ func TestNewTesseractProviderRequiresSafeLanguageAndInstalledExecutable(t *testi
 	}
 }
 
-func TestTesseractDiagnosticsAndOutputLimitAreTyped(t *testing.T) {
+func TestTesseractLanguageDiagnosticsAreClassified(t *testing.T) {
 	if !missingTesseractLanguage("Error opening data file /private/path/eng.traineddata") || missingTesseractLanguage("generic recognition failure") {
 		t.Fatal("Tesseract language diagnostics were not classified")
 	}
-	buffer := limitedBuffer{limit: 3}
-	n, err := buffer.Write([]byte("four"))
-	if n != 3 || !errors.Is(err, errOCROutputLimit) || !buffer.overflow || buffer.buf.String() != "fou" {
-		t.Fatalf("write n=%d err=%v overflow=%v output=%q", n, err, buffer.overflow, buffer.buf.String())
-	}
+
 }
 
 func TestBoundedOCRCommandKillsCanceledProcess(t *testing.T) {
@@ -150,7 +148,7 @@ func TestOCRCommandBoundsPipeOutput(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_, stderr, err := runBoundedOCRCommand(ctx, "sh", []string{"-c", script}, nil, maxOCRTSVBytes)
-	if !errors.Is(err, errOCROutputLimit) || len(stderr) != maxOCRStderr {
+	if !errors.Is(err, executil.ErrOutputLimit) || len(stderr) != maxOCRStderr {
 		t.Fatalf("stderr bytes=%d err=%v", len(stderr), err)
 	}
 }
