@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -33,13 +34,28 @@ type sessionOpener func(context.Context) (*perfuncted.Session, error)
 type cliOpenFactory func(*cliConfig) sessionOpener
 
 func writeCLIOutput(w io.Writer, format string, args ...any) error {
-	_, err := fmt.Fprintf(w, format, args...)
+	_, err := fmt.Fprintf(completeCLIWriter{w}, format, args...)
 	return err
 }
 
 func writeCLIMessage(w io.Writer, args ...any) error {
-	_, err := fmt.Fprintln(w, args...)
+	_, err := fmt.Fprintln(completeCLIWriter{w}, args...)
 	return err
+}
+
+func newCLIJSONEncoder(w io.Writer) *json.Encoder {
+	return json.NewEncoder(completeCLIWriter{w})
+}
+
+// Command output must report incomplete records as a write failure.
+type completeCLIWriter struct{ io.Writer }
+
+func (w completeCLIWriter) Write(data []byte) (int, error) {
+	n, err := w.Writer.Write(data)
+	if err == nil && n != len(data) {
+		return n, io.ErrShortWrite
+	}
+	return n, err
 }
 
 func defaultOpenPFFactory(cfg *cliConfig) sessionOpener {

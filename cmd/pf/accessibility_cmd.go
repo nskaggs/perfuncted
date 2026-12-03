@@ -196,9 +196,9 @@ func (o accessibilityRawOptions) node() (accessibility.NodeID, error) {
 
 func accessibilityOutput(w io.Writer, jsonMode bool, value any) error {
 	if jsonMode {
-		return json.NewEncoder(w).Encode(value)
+		return newCLIJSONEncoder(w).Encode(value)
 	}
-	return writeAccessibilityText(w, value)
+	return writeAccessibilityText(completeCLIWriter{w}, value)
 }
 
 func writeAccessibilityText(w io.Writer, value any) error {
@@ -598,7 +598,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 		if err != nil {
 			return err
 		}
-		enc := json.NewEncoder(c.OutOrStdout())
+		enc := newCLIJSONEncoder(c.OutOrStdout())
 		for {
 			select {
 			case <-c.Context().Done():

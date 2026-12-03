@@ -5,7 +5,6 @@ import (
 
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -59,7 +58,7 @@ func outputCmd(openPF sessionOpener) *cobra.Command {
 					}
 				}
 			case "json":
-				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc := newCLIJSONEncoder(cmd.OutOrStdout())
 				for _, o := range outs {
 					if err := enc.Encode(outputInfoJSON(o)); err != nil {
 						return err
@@ -609,7 +608,7 @@ func (s *scriptRunner) execInfo(lineNo int, toks []string) error {
 	if err != nil {
 		return err
 	}
-	enc := json.NewEncoder(s.out)
+	enc := newCLIJSONEncoder(s.out)
 	enc.SetIndent("", "  ")
 	return enc.Encode(report)
 }

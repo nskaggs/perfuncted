@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -68,7 +67,7 @@ separate from whether the Caps Lock key is held.`,
 			if err != nil {
 				return err
 			}
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(state)
+			return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(state)
 		},
 	}
 	cmd.Flags().StringVar(&keyName, "key", "", "named key or modifier to query")

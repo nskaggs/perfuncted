@@ -4,7 +4,6 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/sessionregistry"
 
 	"context"
-	"encoding/json"
 	"fmt"
 	"image"
 	"io"
@@ -117,7 +116,7 @@ func infoCmd(
 				return err
 			}
 			if mode == outputModeJSON {
-				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc := newCLIJSONEncoder(cmd.OutOrStdout())
 				enc.SetIndent("", "  ")
 				return enc.Encode(report)
 			}

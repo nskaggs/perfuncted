@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -444,7 +443,7 @@ func inputCmd(
 				if observeErr != nil {
 					return observeErr
 				}
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+				return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(result)
 			}
 			x, y, err := pf.Input().WithContext(cmd.Context()).PointerLocation()
 			if err != nil && errors.Is(err, perfuncted.ErrUnsupported) && openInputWindow != nil {
@@ -868,7 +867,7 @@ func inputHotkeyCmd(openObserver sessionOpener) *cobra.Command {
 // streamInputObservation owns the single consumer of a bounded subscription.
 // It neither registers input hooks nor changes Session/capability ownership.
 func streamInputObservation(ctx context.Context, sub input.ObservationSubscription, out io.Writer) error {
-	encoder := json.NewEncoder(out)
+	encoder := newCLIJSONEncoder(out)
 	for {
 		select {
 		case <-ctx.Done():

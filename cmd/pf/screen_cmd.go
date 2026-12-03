@@ -577,8 +577,8 @@ Runs until --duration expires or Ctrl+C.`,
 			first := true
 			start := time.Now()
 			streak := 0
-			out := watchRecordWriter{cmd.OutOrStdout()}
-			enc := json.NewEncoder(out)
+			out := cmd.OutOrStdout()
+			enc := newCLIJSONEncoder(out)
 			timer := time.NewTimer(poll)
 			stopAndDrainTimer(timer)
 			defer timer.Stop()
@@ -825,7 +825,7 @@ plain format for quick interactive checks.`,
 					}
 				}
 			case "json":
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
+				return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(out)
 			default:
 				return fmt.Errorf("invalid --output %q: want plain or json", multiOutputFlag)
 			}

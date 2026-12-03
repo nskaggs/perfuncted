@@ -477,36 +477,36 @@ func main() { //nolint:gocyclo // The generator keeps signature selection and co
 				sb.WriteString("\t\t\tif err != nil { return err }\n")
 				sb.WriteString("\t\t\tif err := png.Encode(f, img); err != nil { return errors.Join(err, f.Close()) }\n")
 				sb.WriteString("\t\t\tif err := f.Close(); err != nil { return fmt.Errorf(\"close output: %w\", err) }\n")
-				sb.WriteString("\t\t\tif _, err := fmt.Fprintln(cmd.OutOrStdout(), out); err != nil { return err }\n")
+				sb.WriteString("\t\t\tif _, err := fmt.Fprintln(completeCLIWriter{cmd.OutOrStdout()}, out); err != nil { return err }\n")
 				sb.WriteString("\t\t\treturn nil\n")
 			case "uint32":
 				fmt.Fprintf(&sb, "\t\t\th, err := %s\n", callStr)
 				sb.WriteString("\t\t\tif err != nil { return err }\n")
-				sb.WriteString("\t\t\tif _, err := fmt.Fprintf(cmd.OutOrStdout(), \"%08x\\n\", h); err != nil { return err }\n")
+				sb.WriteString("\t\t\tif _, err := fmt.Fprintf(completeCLIWriter{cmd.OutOrStdout()}, \"%08x\\n\", h); err != nil { return err }\n")
 				sb.WriteString("\t\t\treturn nil\n")
 			case "uint32-rect":
 				fmt.Fprintf(&sb, "\t\t\th, rect, err := %s\n", callStr)
 				sb.WriteString("\t\t\tif err != nil { return err }\n")
-				sb.WriteString("\t\t\tif _, err := fmt.Fprintf(cmd.OutOrStdout(), \"%08x %d,%d,%d,%d\\n\", h, rect.Min.X, rect.Min.Y, rect.Max.X, rect.Max.Y); err != nil { return err }\n")
+				sb.WriteString("\t\t\tif _, err := fmt.Fprintf(completeCLIWriter{cmd.OutOrStdout()}, \"%08x %d,%d,%d,%d\\n\", h, rect.Min.X, rect.Min.Y, rect.Max.X, rect.Max.Y); err != nil { return err }\n")
 				sb.WriteString("\t\t\treturn nil\n")
 			case "string":
 				fmt.Fprintf(&sb, "\t\t\tres, err := %s\n", callStr)
 				sb.WriteString("\t\t\tif err != nil { return err }\n")
-				sb.WriteString("\t\t\tif _, err := fmt.Fprint(cmd.OutOrStdout(), res); err != nil { return err }\n")
+				sb.WriteString("\t\t\tif _, err := fmt.Fprint(completeCLIWriter{cmd.OutOrStdout()}, res); err != nil { return err }\n")
 				sb.WriteString("\t\t\treturn nil\n")
 			case "int-int":
 				fmt.Fprintf(&sb, "\t\t\tw, h, err := %s\n", callStr)
 				sb.WriteString("\t\t\tif err != nil { return err }\n")
 				if grp == "input" && mn == "PointerLocation" {
-					sb.WriteString("\t\t\tif _, err := fmt.Fprintf(cmd.OutOrStdout(), \"%d,%d\\n\", w, h); err != nil { return err }\n")
+					sb.WriteString("\t\t\tif _, err := fmt.Fprintf(completeCLIWriter{cmd.OutOrStdout()}, \"%d,%d\\n\", w, h); err != nil { return err }\n")
 				} else {
-					sb.WriteString("\t\t\tif _, err := fmt.Fprintf(cmd.OutOrStdout(), \"%dx%d\\n\", w, h); err != nil { return err }\n")
+					sb.WriteString("\t\t\tif _, err := fmt.Fprintf(completeCLIWriter{cmd.OutOrStdout()}, \"%dx%d\\n\", w, h); err != nil { return err }\n")
 				}
 				sb.WriteString("\t\t\treturn nil\n")
 			case "int":
 				fmt.Fprintf(&sb, "\t\t\tres, err := %s\n", callStr)
 				sb.WriteString("\t\t\tif err != nil { return err }\n")
-				sb.WriteString("\t\t\tif _, err := fmt.Fprintf(cmd.OutOrStdout(), \"%d\\n\", res); err != nil { return err }\n")
+				sb.WriteString("\t\t\tif _, err := fmt.Fprintf(completeCLIWriter{cmd.OutOrStdout()}, \"%d\\n\", res); err != nil { return err }\n")
 				sb.WriteString("\t\t\treturn nil\n")
 			default:
 				// error-only or no-return

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2"
@@ -33,7 +32,7 @@ func desktopCmd(openPF sessionOpener) *cobra.Command {
 				return err
 			}
 			if format == "json" {
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(desktops)
+				return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(desktops)
 			}
 			for _, d := range desktops {
 				if err := writeCLIOutput(cmd.OutOrStdout(), "%d\t%t\t%s\t%s\n", d.Position, d.Current, d.ID, d.Name); err != nil {
@@ -133,7 +132,7 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(info)
+			return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(info)
 		},
 	}
 	cursor := &cobra.Command{Use: "cursor", Short: "Query actual compositor cursor coordinates", Args: cobra.NoArgs,

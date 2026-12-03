@@ -1929,6 +1929,24 @@ func TestWindowListReportsShortOutputWrite(t *testing.T) {
 	}
 }
 
+func TestCLIRejectsIncompletePlainAndJSONRecords(t *testing.T) {
+	for _, mode := range []string{"plain", "json"} {
+		t.Run(mode, func(t *testing.T) {
+			out := &interruptedPNGOutput{}
+			cmd := windowCmd(func(context.Context) (*perfuncted.Session, error) {
+				manager := &pftest.Manager{Lists: [][]window.Info{{{ID: 7, Title: "Editor"}}}}
+				return pftest.New(nil, nil, manager, nil), nil
+			}, nil)
+			cmd.SetOut(out)
+			cmd.SetArgs([]string{"list", "--output", mode})
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, io.ErrShortWrite) || out.writes != 1 {
+				t.Fatalf("truncated %s output returned %v after %d writes", mode, err, out.writes)
+			}
+		})
+	}
+}
+
 func TestClipboardGetReportsShortOutputWrite(t *testing.T) {
 	out := &shortOutputWriter{max: 1}
 	cmd := clipboardCmd(func(context.Context) (*perfuncted.Session, error) {

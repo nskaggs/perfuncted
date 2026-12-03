@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2"
@@ -308,7 +307,7 @@ func windowCmd(
 			case string(windowOutputPlain):
 				return printWindowListPlain(cmd.OutOrStdout(), wins)
 			case string(windowOutputJSON):
-				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(wins); err != nil {
+				if err := newCLIJSONEncoder(cmd.OutOrStdout()).Encode(wins); err != nil {
 					return err
 				}
 			default:
@@ -516,7 +515,7 @@ func windowCmd(
 					return infoErr
 				}
 				if findJSON {
-					return json.NewEncoder(cmd.OutOrStdout()).Encode(info)
+					return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(info)
 				}
 				return printWindowPlain(cmd.OutOrStdout(), info)
 			}
@@ -532,7 +531,7 @@ func windowCmd(
 				return windowNotFoundError(match)
 			}
 			if findJSON {
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(wins)
+				return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(wins)
 			}
 			return printWindowListPlain(cmd.OutOrStdout(), wins)
 		},
@@ -639,7 +638,7 @@ func windowCmd(
 			}
 			switch mode {
 			case outputModeJSON:
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
+				return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(map[string]any{
 					"title": title,
 					"geometry": map[string]int{
 						"x": info.X,
@@ -734,7 +733,7 @@ func windowCmd(
 			ticker := time.NewTicker(250 * time.Millisecond)
 			defer ticker.Stop()
 			var last []window.Info
-			enc := json.NewEncoder(cmd.OutOrStdout())
+			enc := newCLIJSONEncoder(cmd.OutOrStdout())
 			ctx := cmd.Context()
 			for {
 				select {

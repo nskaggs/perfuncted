@@ -26,7 +26,7 @@ func autogenScreenCommands(openPF sessionOpener) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%08x\n", h); err != nil {
+			if _, err := fmt.Fprintf(completeCLIWriter{cmd.OutOrStdout()}, "%08x\n", h); err != nil {
 				return err
 			}
 			return nil
@@ -62,7 +62,7 @@ func autogenScreenCommands(openPF sessionOpener) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%08x\n", h); err != nil {
+			if _, err := fmt.Fprintf(completeCLIWriter{cmd.OutOrStdout()}, "%08x\n", h); err != nil {
 				return err
 			}
 			return nil
@@ -106,7 +106,7 @@ func autogenScreenCommands(openPF sessionOpener) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%08x\n", h); err != nil {
+			if _, err := fmt.Fprintf(completeCLIWriter{cmd.OutOrStdout()}, "%08x\n", h); err != nil {
 				return err
 			}
 			return nil

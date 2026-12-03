@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"time"
@@ -101,7 +100,7 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 
 func writeTextMatches(w io.Writer, output string, result find.TextResult) error {
 	if output == "json" {
-		return json.NewEncoder(w).Encode(result)
+		return newCLIJSONEncoder(w).Encode(result)
 	}
 	if len(result.Matches) == 0 {
 		return writeCLIOutput(w, "no match\n")

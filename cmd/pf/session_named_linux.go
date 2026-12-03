@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"github.com/nskaggs/perfuncted/v2/internal/sessionregistry"
 	"github.com/spf13/cobra"
@@ -22,7 +21,7 @@ func runNamedSessionCommand(cmd *cobra.Command, root *os.File, mode outputMode, 
 			return err
 		}
 		if mode == outputModeJSON {
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(sessionregistry.Reply{Name: name, State: "recovered"})
+			return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(sessionregistry.Reply{Name: name, State: "recovered"})
 		}
 		return writeCLIOutput(cmd.OutOrStdout(), "%s recovered\n", name)
 	}
@@ -31,7 +30,7 @@ func runNamedSessionCommand(cmd *cobra.Command, root *os.File, mode outputMode, 
 		return err
 	}
 	if mode == outputModeJSON {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(reply)
+		return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(reply)
 	}
 	if operation == "attach" {
 		return writeSessionExports(cmd.OutOrStdout(), reply.Environment)
@@ -45,7 +44,7 @@ func listNamedSessions(cmd *cobra.Command, root *os.File, mode outputMode) error
 		return err
 	}
 	if mode == outputModeJSON {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(replies)
+		return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(replies)
 	}
 	for _, r := range replies {
 		if writeErr := writeCLIOutput(cmd.OutOrStdout(), "%s %s %s\n", r.Name, r.ID, r.State); writeErr != nil {

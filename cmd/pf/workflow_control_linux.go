@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"github.com/nskaggs/perfuncted/v2/internal/sessionregistry"
 	"github.com/spf13/cobra"
@@ -50,7 +49,7 @@ do not provide a global hotkey or process supervisor.`,
 				return err
 			}
 			if mode == outputModeJSON {
-				err = json.NewEncoder(cmd.OutOrStdout()).Encode(reply)
+				err = newCLIJSONEncoder(cmd.OutOrStdout()).Encode(reply)
 			} else {
 				err = writeCLIOutput(cmd.OutOrStdout(), "%s %s\n", reply.ID, reply.State)
 			}

@@ -28,19 +28,8 @@ type watchChangeFrame struct {
 	FullFrame       bool                `json:"full_frame"`
 }
 
-// A truncated record cannot serve as the base for the next watch update.
-type watchRecordWriter struct{ io.Writer }
-
-func (w watchRecordWriter) Write(data []byte) (int, error) {
-	n, err := w.Writer.Write(data)
-	if err == nil && n != len(data) {
-		return n, io.ErrShortWrite
-	}
-	return n, err
-}
-
 func watchScreenChanges(ctx context.Context, out io.Writer, rect image.Rectangle, poll time.Duration, capture func(context.Context, image.Rectangle) (screen.Capture, error), includePixels bool) error {
-	enc := json.NewEncoder(watchRecordWriter{out})
+	enc := newCLIJSONEncoder(out)
 	err := screen.ObserveChanges(ctx, poll, includePixels, func(ctx context.Context) (screen.Capture, error) { return capture(ctx, rect) }, func(f screen.ChangeFrame) error {
 		frame := watchChangeFrame{FrameID: f.FrameID, GeometryVersion: f.GeometryVersion, BaseFrameID: f.BaseFrameID, Timestamp: f.Timestamp, ScreenRect: f.ScreenRect, ImageBounds: f.ImageBounds, DirtyRects: f.DirtyRects, FullFrame: f.FullFrame}
 		if !includePixels {
@@ -127,6 +116,6 @@ func writeWatchPixelCrops(ctx context.Context, out io.Writer, frame watchChangeF
 		return cancelErr
 	}
 	data = append(data, '\n')
-	_, err = (watchRecordWriter{out}).Write(data)
+	_, err = (completeCLIWriter{out}).Write(data)
 	return err
 }
