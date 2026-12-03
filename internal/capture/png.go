@@ -17,6 +17,10 @@ func WritePNG(ctx context.Context, path string, img image.Image, checkPublish fu
 	}
 	file, err := os.CreateTemp(filepath.Dir(path), ".perfuncted-png-*")
 	if err != nil {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			return &os.PathError{Op: "create screenshot", Path: path, Err: pathErr.Err}
+		}
 		return err
 	}
 	defer os.Remove(file.Name())
