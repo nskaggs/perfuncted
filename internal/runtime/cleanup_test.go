@@ -773,6 +773,15 @@ func TestParseSessionSubdirMountsDecodesKernelEscapes(t *testing.T) {
 	}
 }
 
+func TestParseSessionSubdirMountsPreservesUnicodeWhitespaceInPaths(t *testing.T) {
+	root := "/tmp/perfuncted-xdg-foo\u00a0bar"
+	mount := root + "/child\u2003volume"
+	data := []byte("24 23 0:12 / " + mount + " rw - tmpfs tmpfs rw\n")
+	if got := ParseSessionSubdirMounts(root, data); !reflect.DeepEqual(got, []string{mount}) {
+		t.Fatalf("runtime mount lost from mountinfo: got %q, want %q", got, mount)
+	}
+}
+
 func TestUnmountSubdirsWithPreservesUnmountedState(t *testing.T) {
 	const mount = "/tmp/perfuncted-xdg-test/nested"
 	tests := []struct {

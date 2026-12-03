@@ -19,8 +19,8 @@ func ReadSessionSubdirMounts(dir string) ([]string, error) {
 	return ParseSessionSubdirMounts(dir, data), nil
 }
 
-// Linux mountinfo percent-encodes neither spaces nor backslashes: it encodes
-// ASCII whitespace and '\\' as octal escapes. Compare decoded mountpoints
+// Linux mountinfo encodes spaces, tabs, newlines, and backslashes in paths
+// as octal escapes. Compare decoded mountpoints
 // rather than the raw fields, or a managed runtime with spaces can go unseen.
 var mountInfoPathUnescape = strings.NewReplacer(
 	`\040`, " ",
@@ -37,8 +37,10 @@ func ParseSessionSubdirMounts(dir string, data []byte) []string {
 	dir = filepath.Clean(dir)
 	prefix := dir + string(filepath.Separator)
 	var mounts []string
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
+	for line := range strings.SplitSeq(string(data), "\n") {
+		// The kernel uses ASCII spaces between fields. Unicode whitespace
+		// can appear literally in a mount path.
+		fields := strings.FieldsFunc(line, func(r rune) bool { return r == ' ' })
 		if len(fields) < 5 {
 			continue
 		}
