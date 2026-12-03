@@ -162,3 +162,38 @@ func TestManagedSwayIPCReadinessUsesLiteralRuntimeAndRealSocket(t *testing.T) {
 		t.Fatal("non-socket file passed Sway IPC readiness")
 	}
 }
+
+func TestManagedSocketReadinessRequiresListenerAndSkipsStaleIPC(t *testing.T) {
+	dir, err := os.MkdirTemp("/var/tmp", "pfready-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	stale := filepath.Join(dir, "sway-ipc.1.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: stale, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.SetUnlinkOnClose(false)
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := WaitForSocket(t.Context(), nil, stale, 1, time.Millisecond); err == nil {
+		t.Error("closed Unix listener satisfied managed readiness")
+	}
+	if err := WaitForSwayIPCSocket(t.Context(), nil, dir, 1, time.Millisecond); err == nil {
+		t.Error("closed IPC listener satisfied Sway readiness")
+	}
+	live := filepath.Join(dir, "sway-ipc.2.sock")
+	active, err := net.Listen("unix", live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Close()
+	if err := WaitForSwayIPCSocket(t.Context(), nil, dir, 1, time.Millisecond); err != nil {
+		t.Fatalf("earlier stale path blocked reachable Sway IPC: %v", err)
+	}
+	if got := SwaySocketPath(dir); got != live {
+		t.Fatalf("managed runtime published %q instead of listening socket %q", got, live)
+	}
+}
