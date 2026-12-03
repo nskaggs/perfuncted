@@ -48,7 +48,7 @@ func TestApplyStatesDecodesATSPIStateBitmask(t *testing.T) {
 		&node,
 	)
 
-	for _, want := range []string{"enabled", "focused", "visible", "protected"} {
+	for _, want := range []string{"enabled", "focused", "visible", "truncated"} {
 		if !contains(node.States, want) {
 			t.Fatalf("decoded states = %v, missing %q", node.States, want)
 		}
@@ -163,9 +163,6 @@ func TestEventOptionsNormalizeAndSignalConversion(t *testing.T) {
 	e := signalEvent(nil)
 	if e.Timestamp.IsZero() {
 		t.Fatal("nil signal did not get timestamp")
-	}
-	if !hasSensitiveState([]string{"visible", "protected"}) || hasSensitiveState([]string{"visible"}) {
-		t.Fatal("sensitive state detection incorrect")
 	}
 	e = signalEvent(&dbus.Signal{Name: "org.a11y.atspi.Event.Object:PropertyChange", Sender: "org.test.App", Path: dbus.ObjectPath("/node"), Body: []any{"Name", "Save"}})
 	if e.Node.BusName != "org.test.App" || e.Node.ObjectPath != "/node" || e.Property != "Name" || e.Value != "Save" {
@@ -3198,6 +3195,7 @@ type syntheticATSPINode struct {
 	propertyFailure     string
 	attributesFailure   string
 	attributesHook      func()
+	textHook            func()
 	roleFailure         string
 	stateFailure        string
 	application         objectRef
@@ -3254,6 +3252,9 @@ func (n *syntheticATSPINode) GetAccessibleAtPoint(_, _ int32, _ uint32) (objectR
 	return n.pointResult, nil
 }
 func (n *syntheticATSPINode) GetText(start, end int32) (string, *dbus.Error) {
+	if n.textHook != nil {
+		n.textHook()
+	}
 	if start < 0 || end < start || end > int32(len(n.text)) {
 		return "", dbus.MakeFailedError(errors.New("invalid text range"))
 	}
@@ -3324,7 +3325,7 @@ func newSyntheticATSPIBackendWithFrameSetup(t *testing.T, protected bool, setup 
 		x:           10, y: 15, width: 900, height: 700,
 	}
 	if protected {
-		frame.states = append(frame.states, 1<<2)
+		frame.role = rolePasswordText
 	}
 	if setup != nil {
 		setup(root, frame)
@@ -3405,6 +3406,34 @@ func TestSyntheticATSPIProtectedNodeNeverLeaksTextOrAttributes(t *testing.T) {
 	raw, err := backend.readNodeFresh(context.Background(), id, NodeID{}, 20, true)
 	if err != nil || raw.Redacted || raw.Text != "sensitive text" {
 		t.Fatalf("explicitly authorized sensitive read = %+v, %v", raw, err)
+	}
+}
+
+func TestSyntheticATSPIDefaultReadUsesPasswordRoleForPrivacy(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		role     uint32
+		states   []uint32
+		redacted bool
+	}{
+		{"password without other privacy signals", 40, []uint32{1 << 8}, true},
+		{"interactive entry", 79, []uint32{(1 << 8) | (1 << 24)}, false},
+		{"visually truncated entry", 79, []uint32{1 << 8, 1 << 2}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var textReads atomic.Int32
+			backend, id, _ := newSyntheticATSPIBackendWithFrameSetup(t, false, func(_, node *syntheticATSPINode) {
+				node.role, node.states = tc.role, tc.states
+				node.textHook = func() { textReads.Add(1) }
+			})
+			node, err := backend.readNodeFresh(t.Context(), id, NodeID{}, 40, false)
+			if err != nil || node.Redacted != tc.redacted || (node.Text == "") != tc.redacted {
+				t.Fatalf("role=%d redacted=%t has-text=%t err=%v", tc.role, node.Redacted, node.Text != "", err)
+			}
+			if tc.redacted && textReads.Load() != 0 {
+				t.Fatal("default snapshot requests password text from the provider")
+			}
+		})
 	}
 }
 

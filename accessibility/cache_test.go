@@ -311,15 +311,15 @@ func TestATSPIAlreadyLoadedCacheRejectsCanceledCaller(t *testing.T) {
 }
 
 // Cache.GetItems is authoritative for accessible identity and state only
-// while its generation is live. A protected cached state must trigger the
+// while its generation is live. A cached password role must trigger the
 // same redaction rules as the fresh D-Bus provider path; a caller opting for
 // fresh evidence must not accidentally use cached display names or states.
 func TestATSPIPrivateBusCachedProtectedMetadataRedactionAndFreshBypass(t *testing.T) {
 	b, id, _ := newOptionalATSPINode(t)
 	b.cacheItems[id] = cacheItem{
 		Object: cacheObjectRef{BusName: id.BusName, ObjectPath: dbus.ObjectPath(id.ObjectPath)},
-		Name:   "cached private title", Description: "cached description", Role: 43,
-		States: []uint32{0, 1 << 2}, ChildCount: -12,
+		Name:   "cached private title", Description: "cached description", Role: rolePasswordText,
+		States: []uint32{1 << 8}, ChildCount: -12,
 		Interfaces: []string{valueIface, actionIface, selectionIface, tableIface, documentIface},
 	}
 	cached, err := b.readNode(context.Background(), id, NodeID{}, 40, false)

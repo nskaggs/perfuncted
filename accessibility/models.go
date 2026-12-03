@@ -60,7 +60,7 @@ type Node struct {
 	Visible   bool           `json:"visible"`
 	Showing   bool           `json:"showing"`
 	Enabled   bool           `json:"enabled"`
-	// Redacted is true when sensitive/protected content was intentionally
+	// Redacted is true when password-field content was intentionally
 	// removed. Callers can still use the node's role, bounds, and state.
 	Redacted bool     `json:"redacted,omitempty"`
 	Warnings []string `json:"warnings,omitempty"`
@@ -134,8 +134,8 @@ type SnapshotOptions struct {
 	// UTF-8 byte cap; AT-SPI character offsets remain character-based.
 	MaxTotalBytes int  `json:"maxTotalBytes,omitempty"`
 	VisibleOnly   bool `json:"visibleOnly,omitempty"`
-	// AllowSensitive disables the default redaction of AT-SPI sensitive and
-	// protected text/value attributes. Use only for an explicit trusted flow.
+	// AllowSensitive disables default redaction of AT-SPI password fields.
+	// Use only for an explicit trusted flow.
 	AllowSensitive bool `json:"allowSensitive,omitempty"`
 	// Fresh bypasses both snapshot and AT-SPI cache data so semantic actions and
 	// locator checks read current provider nodes and child lists.

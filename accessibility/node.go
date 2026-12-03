@@ -9,6 +9,8 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
+const rolePasswordText = 40 // ATSPI_ROLE_PASSWORD_TEXT
+
 func (b *dbusBackend) readNode(ctx context.Context, id, parent NodeID, maxText int, allowSensitive bool) (Node, error) {
 	return b.readNodeWithCache(ctx, id, parent, maxText, allowSensitive, true)
 }
@@ -78,11 +80,17 @@ func (b *dbusBackend) readNodeWithCache(ctx context.Context, id, parent NodeID, 
 		}
 	}
 	b.readNodeComponent(ctx, id, node.Interfaces, &node)
-	if err := b.readNodeText(ctx, id, node.Interfaces, maxText, &node); err != nil && !allowCache {
-		node.Warnings = append(node.Warnings, fmt.Sprintf("%s: %v", textIface, err))
+	redact := !allowSensitive && node.RoleID == rolePasswordText
+	if !redact {
+		if err := b.readNodeText(ctx, id, node.Interfaces, maxText, &node); err != nil && !allowCache {
+			node.Warnings = append(node.Warnings, fmt.Sprintf("%s: %v", textIface, err))
+		}
 	}
 	if err := b.readNodeAttributes(ctx, id, &node); err != nil && !allowCache {
 		node.Warnings = append(node.Warnings, fmt.Sprintf("%s.GetAttributes: %v", accessibleIface, err))
+	}
+	if redact {
+		redactSensitiveNode(&node)
 	}
 	b.readNodeOptional(ctx, id, node.Interfaces, &node)
 	// Best-effort provider reads intentionally collect warnings, but caller
@@ -90,9 +98,6 @@ func (b *dbusBackend) readNodeWithCache(ctx context.Context, id, parent NodeID, 
 	// partially observed node would misrepresent it as a fresh observation.
 	if err := ctx.Err(); err != nil {
 		return Node{}, err
-	}
-	if !allowSensitive && hasSensitiveState(node.States) {
-		redactSensitiveNode(&node)
 	}
 	if err := b.generationError(expected); err != nil {
 		return Node{}, err
@@ -126,15 +131,6 @@ func redactSensitiveNode(node *Node) {
 			delete(node.Attributes, key)
 		}
 	}
-}
-
-func hasSensitiveState(states []string) bool {
-	for _, state := range states {
-		if strings.EqualFold(state, "sensitive") || strings.EqualFold(state, "protected") {
-			return true
-		}
-	}
-	return false
 }
 
 func (b *dbusBackend) readNodeRoleAndCount(ctx context.Context, id NodeID, node *Node) {
@@ -245,7 +241,7 @@ func (b *dbusBackend) readNodeAttributes(ctx context.Context, id NodeID, node *N
 // provider that implements only part of an interface must not make the whole
 // node unreadable.
 func (b *dbusBackend) readNodeOptional(ctx context.Context, id NodeID, interfaces []string, node *Node) { //nolint:gocyclo // each optional interface is intentionally isolated.
-	if contains(interfaces, valueIface) {
+	if !node.Redacted && contains(interfaces, valueIface) {
 		value := &ValueInfo{}
 		if err := b.propertyFloat(ctx, id, valueIface, "CurrentValue", &value.Current); err == nil {
 			for _, field := range []struct {
@@ -423,33 +419,34 @@ func roleName(role uint32) string {
 	// landmark (110) are used to bound console prompt discovery around the
 	// large output subtree.
 	roles := map[uint32]string{
-		7:   "check-box",
-		11:  "combo-box",
-		16:  "dialog",
-		23:  "frame",
-		25:  "html-container",
-		28:  "internal-frame",
-		31:  "list",
-		32:  "list-item",
-		39:  "panel",
-		43:  "button",
-		61:  "text",
-		69:  "window",
-		73:  "paragraph",
-		75:  "application",
-		78:  "embedded",
-		79:  "entry",
-		82:  "document-frame",
-		83:  "heading",
-		84:  "page",
-		85:  "section",
-		88:  "link",
-		98:  "list-box",
-		99:  "grouping",
-		106: "audio",
-		110: "landmark",
-		129: "push-button",
-		130: "switch",
+		7:                "check-box",
+		11:               "combo-box",
+		16:               "dialog",
+		23:               "frame",
+		25:               "html-container",
+		28:               "internal-frame",
+		31:               "list",
+		32:               "list-item",
+		39:               "panel",
+		rolePasswordText: "password-text",
+		43:               "button",
+		61:               "text",
+		69:               "window",
+		73:               "paragraph",
+		75:               "application",
+		78:               "embedded",
+		79:               "entry",
+		82:               "document-frame",
+		83:               "heading",
+		84:               "page",
+		85:               "section",
+		88:               "link",
+		98:               "list-box",
+		99:               "grouping",
+		106:              "audio",
+		110:              "landmark",
+		129:              "push-button",
+		130:              "switch",
 	}
 	if name, ok := roles[role]; ok {
 		return name
@@ -458,7 +455,7 @@ func roleName(role uint32) string {
 }
 
 func stateName(state uint32) string {
-	states := map[uint32]string{1: "active", 3: "busy", 4: "checked", 5: "collapsed", 7: "editable", 8: "enabled", 9: "expandable", 10: "expanded", 11: "focusable", 12: "focused", 20: "pressed", 22: "selectable", 23: "selected", 24: "sensitive", 25: "showing", 26: "indeterminate", 27: "stale", 28: "transient", 29: "vertical", 30: "visible", 33: "required", 34: "protected"}
+	states := map[uint32]string{1: "active", 3: "busy", 4: "checked", 5: "collapsed", 7: "editable", 8: "enabled", 9: "expandable", 10: "expanded", 11: "focusable", 12: "focused", 20: "pressed", 22: "selectable", 23: "selected", 24: "sensitive", 25: "showing", 26: "indeterminate", 27: "stale", 28: "transient", 29: "vertical", 30: "visible", 33: "required", 34: "truncated"}
 	return states[state]
 }
 

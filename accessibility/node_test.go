@@ -156,16 +156,18 @@ func (p *optionalATSPINode) Get(iface, name string) (dbus.Variant, *dbus.Error) 
 	}
 	return dbus.MakeVariant(value), nil
 }
-func (*optionalATSPINode) GetRole() (uint32, *dbus.Error) { return 43, nil }
-func (*optionalATSPINode) GetInterfaces() ([]string, *dbus.Error) {
-	return []string{valueIface, actionIface, selectionIface, tableIface, documentIface}, nil
-}
-func (p *optionalATSPINode) GetState() ([]uint32, *dbus.Error) {
+func (p *optionalATSPINode) GetRole() (uint32, *dbus.Error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if p.protected {
-		return []uint32{0, 1 << 2}, nil
+		return rolePasswordText, nil
 	}
+	return 43, nil
+}
+func (*optionalATSPINode) GetInterfaces() ([]string, *dbus.Error) {
+	return []string{valueIface, actionIface, selectionIface, tableIface, documentIface}, nil
+}
+func (*optionalATSPINode) GetState() ([]uint32, *dbus.Error) {
 	return []uint32{1 << 8}, nil
 }
 func (*optionalATSPINode) GetAttributes() (map[string]string, *dbus.Error) {
