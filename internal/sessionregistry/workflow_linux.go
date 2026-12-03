@@ -19,6 +19,7 @@ import (
 )
 
 const workflowControlFrameLimit = 1024
+const workflowControlClients = 8
 
 type workflowRequest struct {
 	ID        string `json:"id"`
@@ -92,18 +93,33 @@ func startWorkflowControlIn(root *os.File, w *workflow.Lifecycle) (*WorkflowCont
 		return nil, fmt.Errorf("publish workflow control: %w", err)
 	}
 	control := &WorkflowControl{owner: owner, workflow: w, done: make(chan struct{})}
-	go func() {
-		defer close(control.done)
-		for {
-			conn, err := owner.listener.AcceptUnix()
-			if err != nil {
-				return
-			}
-			workflowHandle(conn, w)
+	go control.serve()
+	return control, nil
+}
+
+func (c *WorkflowControl) serve() {
+	defer close(c.done)
+	slots := make(chan struct{}, workflowControlClients)
+	var handlers sync.WaitGroup
+	defer handlers.Wait()
+	for {
+		conn, err := c.owner.listener.AcceptUnix()
+		if err != nil {
+			return
+		}
+		// A stop request can hold its reply until cleanup completes. Leave
+		// other clients free to observe that transition, with bounded admission.
+		select {
+		case slots <- struct{}{}:
+			handlers.Go(func() {
+				defer func() { <-slots }()
+				defer conn.Close()
+				workflowHandle(conn, c.workflow)
+			})
+		default:
 			_ = conn.Close()
 		}
-	}()
-	return control, nil
+	}
 }
 
 func (c *WorkflowControl) Close() error {

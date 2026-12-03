@@ -189,6 +189,58 @@ func TestWorkflowControlSeparateProcessHelper(t *testing.T) {
 	}
 }
 
+func TestWorkflowStatusRemainsReachableWhileStopWaitsForCleanup(t *testing.T) {
+	path := testutil.ShortSocketDir(t)
+	open := func() *os.File {
+		t.Helper()
+		root, err := OpenDir(unix.AT_FDCWD, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	w := workflow.New(t.Context(), "stopping-workflow")
+	control, err := startWorkflowControlIn(open(), w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if w.Status().State != workflow.Stopped {
+			_ = w.Finish(context.Canceled)
+		}
+		_ = control.Close()
+	}()
+	root := open()
+	defer root.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	type result struct {
+		reply WorkflowReply
+		err   error
+	}
+	stopped := make(chan result, 1)
+	go func() {
+		reply, err := CallWorkflow(ctx, root, w.ID(), "stop")
+		stopped <- result{reply, err}
+	}()
+	select {
+	case <-w.Context().Done():
+	case <-ctx.Done():
+		t.Fatal("the stop request did not reach the run")
+	}
+	statusCtx, stopStatus := context.WithTimeout(ctx, 2*time.Second)
+	defer stopStatus()
+	reply, err := CallWorkflow(statusCtx, root, w.ID(), "status")
+	if err != nil || reply.State != workflow.Stopping {
+		t.Fatalf("status while cleanup is pending = %+v, %v", reply, err)
+	}
+	_ = w.Finish(context.Canceled)
+	got := workflowReceive(t, stopped)
+	if got.err != nil || !got.reply.Accepted || got.reply.State != workflow.Stopped {
+		t.Fatalf("stop did not preserve its terminal receipt: %+v", got)
+	}
+}
+
 func TestWorkflowControlProtocol(t *testing.T) {
 	path := testutil.ShortSocketDir(t)
 	open := func() *os.File {
