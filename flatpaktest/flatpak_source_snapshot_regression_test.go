@@ -62,12 +62,36 @@ func TestFlatpakSourceSnapshotDoesNotCreateWorktreeOrTouchCheckoutBuildArtifacts
 }
 
 func TestFlatpakSourceSnapshotStampsArchivedRevision(t *testing.T) {
-	repo := mustRepoRoot(t)
-	archived, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD^").Output()
-	if err != nil {
+	// Use two local commits rather than relying on the checkout's parent:
+	// GitHub Actions and other consumers can legitimately clone at depth one.
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := flatpakGit(repo, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	git("init", "--quiet")
+	git("config", "user.name", "Flatpak snapshot test")
+	git("config", "user.email", "snapshot@example.invalid")
+	git("config", "commit.gpgsign", "false")
+	git("config", "core.hooksPath", "/dev/null")
+	if err := os.Mkdir(filepath.Join(repo, "flatpak"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	revision := strings.TrimSpace(string(archived))
+	marker := filepath.Join(repo, "flatpak", "marker.txt")
+	if err := os.WriteFile(marker, []byte("archived"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "flatpak/marker.txt")
+	git("commit", "--quiet", "-m", "archived source")
+	revision := git("rev-parse", "HEAD")
+	if err := os.WriteFile(marker, []byte("current"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("commit", "--quiet", "-am", "current source")
 	source := filepath.Join(t.TempDir(), "source")
 	if err := snapshotFlatpakSource(repo, source, revision); err != nil {
 		t.Fatal(err)
@@ -79,6 +103,10 @@ func TestFlatpakSourceSnapshotStampsArchivedRevision(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(string(stamp)), "\n")
 	if len(lines) != 3 || lines[1] != revision {
 		t.Fatalf("Flatpak source revision %s was stamped as %q", revision, stamp)
+	}
+	contents, err := os.ReadFile(filepath.Join(source, "flatpak", "marker.txt"))
+	if err != nil || string(contents) != "archived" {
+		t.Fatalf("snapshot must contain the archived source, got %q (%v)", contents, err)
 	}
 }
 

@@ -19,6 +19,11 @@ BenchmarkDesktopRegionHash-8              3 16298767 ns/op 277546 B/op 212 alloc
 BenchmarkDesktopInputClickType-8          3 63539405 ns/op 24514 B/op 221 allocs/op
 BenchmarkDesktopInputClickType-8          3 62459841 ns/op 24829 B/op 223 allocs/op
 BenchmarkDesktopInputClickType-8          3 61361843 ns/op 24429 B/op 220 allocs/op
-BenchmarkDesktopWindowListActivate-8      3 369760 ns/op 11357 B/op 77 allocs/op
-BenchmarkDesktopWindowListActivate-8      3 408644 ns/op 13162 B/op 82 allocs/op
-BenchmarkDesktopWindowListActivate-8      3 376893 ns/op 11216 B/op 75 allocs/op
+# WindowListActivate recaptured 2026-12-03, Go 1.27.4, headless Wayland,
+# GitHub CI run 47063449304, after adding a fresh identity check before
+# handle-based mutations (972cda5b). This adds a compositor tree read.
+# CI measured ~17.2 kB/op versus ~11.4 kB/op, with faster best latency
+# (299 us versus 370 us). Keep the existing 50% regression budget.
+BenchmarkDesktopWindowListActivate-4                    	       3	    299425 ns/op	   17194 B/op	      83 allocs/op
+BenchmarkDesktopWindowListActivate-4                    	       3	    328683 ns/op	   17194 B/op	      83 allocs/op
+BenchmarkDesktopWindowListActivate-4                    	       3	   1189064 ns/op	   17258 B/op	      84 allocs/op
