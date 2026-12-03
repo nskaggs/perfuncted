@@ -65,3 +65,39 @@ func TestOwnerDiscoveryKeepsIdentityAndSuppressesRevokedResults(t *testing.T) {
 		t.Fatalf("close=%v calls=%d", err, backend.closes)
 	}
 }
+
+type refreshedWindowBackend struct {
+	window.IDManager
+	info window.Info
+}
+
+func (b *refreshedWindowBackend) InfoByID(context.Context, string) (window.Info, error) {
+	return b.info, nil
+}
+
+func TestTargetInfoRejectsReplyFromAnotherWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		initial window.Info
+		wrong   window.Info
+	}{
+		{"opaque IDs", window.Info{NativeID: "one", PID: 8, Title: "Original"}, window.Info{NativeID: "two", PID: 8, Title: "Wrong window"}},
+		{"numeric IDs", window.Info{ID: 1, PID: 8, Title: "Original"}, window.Info{ID: 2, PID: 8, Title: "Wrong window"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &refreshedWindowBackend{info: tc.wrong}
+			owner := New(&discoveryGate{}, backend)
+			target := owner.Target(tc.initial)
+			info, err := target.Info(t.Context())
+			if !errors.Is(err, ErrIdentityChanged) || info != (window.Info{}) || target.Title() != tc.initial.Title {
+				t.Fatalf("wrong ID affected target: info=%+v err=%v cached title=%q", info, err, target.Title())
+			}
+			backend.info = tc.initial
+			backend.info.Title = "Refreshed"
+			info, err = target.Info(t.Context())
+			if err != nil || info.NativeID != tc.initial.StableID() || target.Title() != "Refreshed" {
+				t.Fatalf("matching ID did not refresh target: info=%+v err=%v cached title=%q", info, err, target.Title())
+			}
+		})
+	}
+}

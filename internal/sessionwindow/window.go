@@ -367,10 +367,10 @@ func (w *Target) Info(ctx context.Context) (window.Info, error) {
 	if err != nil {
 		return window.Info{}, w.owner.gate.OperationError("info", err)
 	}
-	info.NativeID = w.native
 	if !SameIdentity(info, w.initial) {
 		return window.Info{}, ErrIdentityChanged
 	}
+	info.NativeID = w.native
 	w.mu.Lock()
 	w.snapshot = info
 	w.mu.Unlock()
