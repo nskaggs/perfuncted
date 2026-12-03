@@ -295,18 +295,34 @@ func (b *X11Backend) grabRootPixels(ctx context.Context, rect image.Rectangle) (
 	return reply.Data, rect.Size(), nil
 }
 
-// GrabVerified proves that the requested root-window rectangle is contained
-// in the X11 screen and that XGetImage returned its exact pixel dimensions.
+// GrabVerified checks the live root geometry on both sides of the capture.
 func (b *X11Backend) GrabVerified(ctx context.Context, rect image.Rectangle) (find.VerifiedTemplateCapture, error) {
+	ctx = contextutil.Default(ctx)
 	if b == nil || b.screen == nil || rect.Empty() {
 		return find.VerifiedTemplateCapture{}, fmt.Errorf("%w: invalid X11 screen or empty region %v", find.ErrUnverifiedCaptureGeometry, rect)
 	}
-	if !rect.In(image.Rect(0, 0, int(b.screen.WidthInPixels), int(b.screen.HeightInPixels))) {
+	finish, err := b.beginOperation()
+	if err != nil {
+		return find.VerifiedTemplateCapture{}, err
+	}
+	defer finish()
+	before, err := b.rootRect(ctx)
+	if err != nil {
+		return find.VerifiedTemplateCapture{}, err
+	}
+	if !rect.In(before) {
 		return find.VerifiedTemplateCapture{}, fmt.Errorf("%w: X11 region %v is outside screen bounds", find.ErrUnverifiedCaptureGeometry, rect)
 	}
 	img, err := b.Grab(ctx, rect)
 	if err != nil {
 		return find.VerifiedTemplateCapture{}, err
+	}
+	after, err := b.rootRect(ctx)
+	if err != nil {
+		return find.VerifiedTemplateCapture{}, err
+	}
+	if before != after {
+		return find.VerifiedTemplateCapture{}, fmt.Errorf("%w: X11 root geometry changed from %v to %v", find.ErrUnverifiedCaptureGeometry, before, after)
 	}
 	bounds := img.Bounds()
 	if bounds.Dx() != rect.Dx() || bounds.Dy() != rect.Dy() {

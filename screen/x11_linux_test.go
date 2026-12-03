@@ -5,6 +5,7 @@ package screen
 import (
 	"context"
 	"errors"
+	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/composite"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
@@ -206,6 +207,10 @@ func TestX11HeadlessServerScreenCaptureAndCanonicalRegionHashes(t *testing.T) {
 	img, err := b.Grab(ctx, rect)
 	if err != nil || img == nil || img.Bounds().Dx() != 8 || img.Bounds().Dy() != 8 {
 		t.Fatalf("real region=%v %v", img, err)
+	}
+	verified, err := b.GrabVerified(ctx, rect)
+	if err != nil || verified.Image == nil || verified.DesktopRect != rect || verified.Image.Bounds() != img.Bounds() {
+		t.Fatalf("real verified region=%+v %v", verified, err)
 	}
 	hash, err := b.GrabRegionHash(ctx, rect)
 	if err != nil || hash == 0 {
@@ -923,6 +928,41 @@ func TestX11DesktopCaptureUsesCurrentRootGeometry(t *testing.T) {
 	}
 	if c, err := b.CaptureDesktop(context.Background()); err == nil || c.Image != nil {
 		t.Fatalf("accepted changing root: %+v %v", c, err)
+	}
+}
+
+func TestX11VerifiedCaptureUsesLiveBoundsAndRejectsResize(t *testing.T) {
+	for _, resize := range []bool{false, true} {
+		t.Run(strconv.FormatBool(resize), func(t *testing.T) {
+			b, conn := newStubScreenX11Backend(t, false)
+			b.screen.WidthInPixels = 2
+			b.screen.HeightInPixels = 2
+			rootReads, captures := 0, 0
+			conn.GetGeometryFunc = func(xproto.Drawable) x11.GetGeometryCookie {
+				rootReads++
+				width := uint16(4)
+				if resize && rootReads > 1 {
+					width = 3
+				}
+				return x11.NewMockGetGeometryCookie(&xproto.GetGeometryReply{Width: width, Height: 2})
+			}
+			conn.GetImageFunc = func(byte, xproto.Drawable, int16, int16, uint16, uint16, uint32) x11.GetImageCookie {
+				captures++
+				return x11.NewMockGetImageCookie(&xproto.GetImageReply{Depth: 24, Data: []byte{1, 2, 3, 255}}, nil)
+			}
+			rect := image.Rect(3, 0, 4, 1)
+			frame, err := b.GrabVerified(t.Context(), rect)
+			if resize {
+				if frame.Image != nil || !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
+					t.Errorf("verified capture accepted a resize: %+v err=%v", frame, err)
+				}
+			} else if err != nil || frame.Image == nil || frame.DesktopRect != rect {
+				t.Errorf("live root rejected a valid region: %+v err=%v", frame, err)
+			}
+			if rootReads != 2 || captures != 1 {
+				t.Errorf("verification called geometry %d times and image %d times", rootReads, captures)
+			}
+		})
 	}
 }
 
