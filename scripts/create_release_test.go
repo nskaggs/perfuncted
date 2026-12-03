@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -85,11 +86,16 @@ func TestReleaseBuilderChecksRemoteTagBeforePublication(t *testing.T) {
 		tag         string
 		wantFailure string
 		changes     bool
+		origin      string
+		replace     bool
 	}{
 		{name: "lightweight mismatch", tag: oldRevision + "\trefs/tags/v2.9.0\n", wantFailure: "tag v2.9.0 points to " + oldRevision},
 		{name: "annotated mismatch", tag: annotatedTag + "\trefs/tags/v2.9.0\n" + oldRevision + "\trefs/tags/v2.9.0^{}\n", wantFailure: "tag v2.9.0 points to " + oldRevision},
 		{name: "annotated match", tag: annotatedTag + "\trefs/tags/v2.9.0\n" + revision + "\trefs/tags/v2.9.0^{}\n"},
 		{name: "new tag"},
+		{name: "HTTPS origin", origin: "https://github.com/example/project/"},
+		{name: "replace on SSH origin", origin: "ssh://git@github.com/example/project.git", replace: true},
+		{name: "local origin", origin: "/some/local/repo", wantFailure: "Cannot determine GitHub release repository"},
 		{name: "tag appears during build", changes: true, wantFailure: "tag v2.9.0 points to " + oldRevision},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,6 +106,7 @@ set -eu
 if [ "$1" = -C ]; then shift 2; fi
 case "$*" in
   'rev-parse --show-toplevel') printf '%s\n' "$PF_TEST_ROOT";;
+  'remote get-url origin') printf '%s\n' "$PF_TEST_ORIGIN";;
   'check-ref-format '*) ;;
   'ls-remote --exit-code origin refs/heads/main') printf '%s\trefs/heads/main\n' "$PF_TEST_REVISION";;
   'ls-remote origin refs/tags/v2.9.0 refs/tags/v2.9.0^{}')
@@ -117,13 +124,14 @@ esac
 				"gh": `#!/bin/sh
 set -eu
 case "$*" in
-  'release view v2.9.0') exit 1;;
-  'release view v2.9.0 --json url -q .url') printf 'synthetic-release\n';;
-  'release create v2.9.0 '*)
+  'release delete --yes v2.9.0 --repo github.com/example/project') printf 'delete\n' >> "$PF_TEST_MUTATIONS";;
+  'release view v2.9.0 --repo github.com/example/project') test "$PF_TEST_REPLACE" = true;;
+  'release view v2.9.0 --json url -q .url --repo github.com/example/project') printf 'synthetic-release\n';;
+  'release create v2.9.0 '*' --repo github.com/example/project')
     test "$5" = "--target"
     test "$6" = "$PF_TEST_REVISION"
     printf 'publish\n' >> "$PF_TEST_MUTATIONS";;
-  *) printf 'gh %s\n' "$*" >> "$PF_TEST_MUTATIONS"; exit 92;;
+  *) printf 'wrong repository from %s\n' "$GH_REPO" >> "$PF_TEST_MUTATIONS"; exit 92;;
 esac
 `,
 			} {
@@ -137,22 +145,31 @@ esac
 			if tc.changes {
 				changes = "1"
 			}
+			origin := tc.origin
+			if origin == "" {
+				origin = "git@github.com:example/project.git"
+			}
 			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "PF_TEST_ROOT="+dir,
 				"PF_TEST_TAG="+tc.tag, "PF_TEST_REVISION="+revision, "PF_TEST_OLD_REVISION="+oldRevision,
-				"PF_TEST_CHANGES="+changes, "PF_TEST_MUTATIONS="+mutations)
+				"PF_TEST_CHANGES="+changes, "PF_TEST_MUTATIONS="+mutations, "PF_TEST_ORIGIN="+origin,
+				"PF_TEST_REPLACE="+strconv.FormatBool(tc.replace), "GH_REPO=github.com/example/unrelated")
 			output, err := cmd.CombinedOutput()
 			transcript, mutationErr := os.ReadFile(mutations)
 			if tc.wantFailure == "" {
-				if err != nil || mutationErr != nil || string(transcript) != "publish\n" {
+				want := "publish\n"
+				if tc.replace {
+					want = "delete\n" + want
+				}
+				if err != nil || mutationErr != nil || string(transcript) != want || !strings.Contains(string(output), "Release created: synthetic-release") {
 					t.Fatalf("expected publication: %v, %v, %s\n%s", err, mutationErr, transcript, output)
 				}
 				return
 			}
 			if err == nil || !strings.Contains(string(output), tc.wantFailure) {
-				t.Fatalf("mismatched tag was not rejected: %v\n%s", err, output)
+				t.Fatalf("invalid release was not rejected: %v\n%s", err, output)
 			}
 			if !os.IsNotExist(mutationErr) {
-				t.Fatalf("release builder invoked publication after mismatched tag: %v %s", mutationErr, transcript)
+				t.Fatalf("release builder invoked publication after validation failure: %v %s", mutationErr, transcript)
 			}
 		})
 	}

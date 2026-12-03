@@ -56,6 +56,35 @@ if [[ -n "$version" ]] && ! command -v gh >/dev/null 2>&1; then
   exit 1
 fi
 
+resolve_release_repository() {
+  local url host path
+  local https_pattern='^https?://([[:alnum:]][[:alnum:].-]+)/(.*)$'
+  local ssh_pattern='^ssh://([^/@:]+@)?([[:alnum:]][[:alnum:].-]+)(:[0-9]+)?/(.*)$'
+  local scp_pattern='^([^/@:]+@)?([[:alnum:]][[:alnum:].-]+):([^/].*)$'
+  url=$(git -C "$repo_root" remote get-url origin) || return 1
+  if [[ "$url" =~ $https_pattern ]]; then
+    host=${BASH_REMATCH[1]}
+    path=${BASH_REMATCH[2]}
+  elif [[ "$url" =~ $ssh_pattern ]]; then
+    host=${BASH_REMATCH[2]}
+    path=${BASH_REMATCH[4]}
+  elif [[ "$url" =~ $scp_pattern ]]; then
+    host=${BASH_REMATCH[2]}
+    path=${BASH_REMATCH[3]}
+  else
+    return 1
+  fi
+  path=${path%/}
+  path=${path%.git}
+  [[ "$path" =~ ^[[:alnum:]-]+/[[:alnum:]_.-]+$ ]] || return 1
+  printf '%s/%s\n' "$host" "$path"
+}
+
+if [[ -n "$version" ]] && ! release_repo=$(resolve_release_repository); then
+  echo 'Cannot determine GitHub release repository from origin.' >&2
+  exit 1
+fi
+
 ref="refs/heads/$branch"
 if ! git -C "$repo_root" check-ref-format "$ref" ||
    ! published=$(git -C "$repo_root" ls-remote --exit-code origin "$ref"); then
@@ -146,10 +175,10 @@ fi
 # GitHub honors --target only when creating a tag. Check again after the build
 # so a tag published during compilation cannot silently select another commit.
 verify_release_tag
-if gh release view "$version" >/dev/null 2>&1; then
+if gh release view "$version" --repo "$release_repo" >/dev/null 2>&1; then
   if [[ "$replace" == "true" ]]; then
     echo "Existing release ${version} found; deleting (replace mode)..."
-    gh release delete --yes "$version"
+    gh release delete --yes "$version" --repo "$release_repo"
   else
     echo "Release ${version} already exists. Use --replace to overwrite." >&2
     exit 1
@@ -158,8 +187,8 @@ fi
 
 echo "Creating GitHub release ${version} targeted to ${commit} and uploading ${outdir}/pf..."
 # Create release and upload asset
-if gh release create "$version" "${outdir}/pf" --target "$commit" --title "$version" --notes "Release ${version} built from ${commit}"; then
-  echo "Release created: $(gh release view "$version" --json url -q .url)"
+if gh release create "$version" "${outdir}/pf" --target "$commit" --title "$version" --notes "Release ${version} built from ${commit}" --repo "$release_repo"; then
+  echo "Release created: $(gh release view "$version" --json url -q .url --repo "$release_repo")"
   exit 0
 else
   echo "gh release create failed" >&2
