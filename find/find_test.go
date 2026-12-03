@@ -4141,6 +4141,25 @@ func TestFirstPixelReadsRequestedCoordinateInFullFrame(t *testing.T) {
 	}
 }
 
+func TestFirstPixelReadsTopLeftOfVerifiedHiDPICrop(t *testing.T) {
+	region := image.Rect(1, 1, 2, 2)
+	frame := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	want := color.RGBA{R: 23, G: 45, B: 67, A: 255}
+	frame.SetRGBA(0, 0, want)
+	frame.SetRGBA(1, 1, color.RGBA{R: 80, A: 255})
+	sc := &templateVerifiedFixture{capture: VerifiedTemplateCapture{Image: frame, DesktopRect: region, PixelScale: 2}}
+	got, err := FirstPixel(t.Context(), sc, region)
+	if err != nil || got != want || sc.calls != 1 {
+		t.Fatalf("FirstPixel = %v, %v after %d verified captures, want %v after one", got, err, sc.calls, want)
+	}
+
+	sc.capture.PixelScale = 1
+	got, err = FirstPixel(t.Context(), sc, region)
+	if !errors.Is(err, ErrUnverifiedCaptureGeometry) || got != (color.RGBA{}) {
+		t.Fatalf("FirstPixel with mismatched scale = %v, %v; want rejected geometry", got, err)
+	}
+}
+
 func TestLocateRejectsInvalidSearchBeforeCapture(t *testing.T) {
 	area := image.Rect(10, 20, 14, 24)
 	needle := image.NewRGBA(image.Rect(0, 0, 1, 1))

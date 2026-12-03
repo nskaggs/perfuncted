@@ -336,11 +336,7 @@ func FirstPixel(ctx context.Context, sc Screenshotter, rect image.Rectangle) (co
 		return color.RGBA{}, fmt.Errorf("find: first pixel requires a non-empty rectangle")
 	}
 	region := image.Rectangle{Min: rect.Min, Max: rect.Min.Add(image.Pt(1, 1))}
-	img, err := sc.Grab(ctx, region)
-	if err != nil {
-		return color.RGBA{}, fmt.Errorf("find: first pixel: %w", err)
-	}
-	bounds, err := searchImageBounds(img, region)
+	img, bounds, _, err := grabPixelRegion(ctx, sc, region)
 	if err != nil {
 		return color.RGBA{}, fmt.Errorf("find: first pixel: %w", err)
 	}
@@ -1233,9 +1229,9 @@ func FindColor(ctx context.Context, sc Screenshotter, rect image.Rectangle, targ
 	if tolerance < 0 || tolerance > 255 {
 		return image.Point{}, fmt.Errorf("find: invalid tolerance %d (want 0..255)", tolerance)
 	}
-	img, scanBounds, scale, err := grabColorSearch(ctx, sc, rect)
+	img, scanBounds, scale, err := grabPixelRegion(ctx, sc, rect)
 	if err != nil {
-		return image.Point{}, err
+		return image.Point{}, fmt.Errorf("find: find-color: %w", err)
 	}
 	if err := contextErr(ctx); err != nil {
 		return image.Point{}, err
@@ -1254,11 +1250,11 @@ func FindColor(ctx context.Context, sc Screenshotter, rect image.Rectangle, targ
 	return image.Point{}, fmt.Errorf("%w: colour #%02x%02x%02x (tolerance=%d)", ErrNotFound, target.R, target.G, target.B, tolerance)
 }
 
-func grabColorSearch(ctx context.Context, sc Screenshotter, rect image.Rectangle) (image.Image, image.Rectangle, int, error) {
+func grabPixelRegion(ctx context.Context, sc Screenshotter, rect image.Rectangle) (image.Image, image.Rectangle, int, error) {
 	if verified, ok := sc.(VerifiedTemplateScreenshotter); ok && !rect.Empty() {
 		capture, err := verified.GrabVerified(ctx, rect)
 		if err != nil {
-			return nil, image.Rectangle{}, 0, fmt.Errorf("find: find-color grab: %w", err)
+			return nil, image.Rectangle{}, 0, err
 		}
 		if geometryErr := validateVerifiedTemplateCapture(capture, rect); geometryErr != nil {
 			return nil, image.Rectangle{}, 0, geometryErr
@@ -1268,7 +1264,7 @@ func grabColorSearch(ctx context.Context, sc Screenshotter, rect image.Rectangle
 	}
 	img, err := sc.Grab(ctx, rect)
 	if err != nil {
-		return nil, image.Rectangle{}, 0, fmt.Errorf("find: find-color grab: %w", err)
+		return nil, image.Rectangle{}, 0, err
 	}
 	bounds, err := searchImageBounds(img, rect)
 	return img, bounds, 1, err
