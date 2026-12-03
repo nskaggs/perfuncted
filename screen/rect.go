@@ -7,6 +7,9 @@ import (
 	"math"
 )
 
+// Allow row padding beyond the largest packed frame.
+const maxRawCaptureBytes = 8 * maxCapturePixels
+
 // logicalRectToPhysical scales a logical compositor rect into physical pixels.
 //
 // A scale of 1 leaves the rect unchanged. Values <= 0 are treated as 1.
@@ -43,18 +46,17 @@ func scaleCoord(value, scale int) int {
 }
 
 // captureBufferSize validates the 4-byte-per-pixel shared-memory geometry used
-// by the capture backends and returns the allocation size accepted by wl_shm.
+// by the capture backends and returns the bounded wl_shm allocation size.
 func captureBufferSize(width, height, stride uint32) (int, error) {
-	if width == 0 || height == 0 {
-		return 0, fmt.Errorf("capture geometry has zero dimensions")
+	if !validCaptureDimensions(uint64(width), uint64(height)) {
+		return 0, fmt.Errorf("invalid capture dimensions %dx%d", width, height)
 	}
 	rowBytes := uint64(width) * 4
 	if uint64(stride) < rowBytes {
 		return 0, fmt.Errorf("capture stride %d is smaller than row width %d", stride, rowBytes)
 	}
 	size := uint64(stride) * uint64(height)
-	maxInt := uint64(^uint(0) >> 1)
-	if size > maxInt || size > uint64(1<<31-1) {
+	if size > maxRawCaptureBytes {
 		return 0, fmt.Errorf("capture buffer size %d is too large", size)
 	}
 	return int(size), nil

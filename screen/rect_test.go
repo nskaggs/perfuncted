@@ -192,6 +192,9 @@ func TestCaptureBufferSizeRejectsInvalidGeometry(t *testing.T) {
 		{name: "zero height", width: 1, stride: 4, wantErr: true},
 		{name: "short stride", width: 2, height: 1, stride: 4, wantErr: true},
 		{name: "valid padded rows", width: 2, height: 3, stride: 12, wantSize: 36},
+		{name: "overlong row", width: 65536, height: 1, stride: 65536 * 4, wantErr: true},
+		{name: "pixel budget", width: 10000, height: 10000, stride: 40000, wantErr: true},
+		{name: "padding budget", width: 1, height: 1, stride: 512<<20 + 4, wantErr: true},
 		{name: "overflow", width: ^uint32(0), height: ^uint32(0), stride: ^uint32(0), wantErr: true},
 	}
 	for _, tt := range tests {

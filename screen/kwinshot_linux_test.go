@@ -346,6 +346,31 @@ func TestKWinShotRejectsMissingFrameAcrossOperations(t *testing.T) {
 
 // KWin sends untrusted byte buffers and stride/format metadata over D-Bus.
 // Verify padding bytes never leak into visible pixels and missing rows fail closed.
+func TestKWinRawCaptureBoundsGeometryAndPayload(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		width, height, stride uint32
+		data                  []byte
+		want                  string
+	}{
+		{"oversized row", 65536, 1, 65536 * 4, make([]byte, 65536*4), "dimensions"},
+		{"excessive padding", 1, 1, 1 << 30, make([]byte, 4), "frame size"},
+		{"trailing bytes", 1, 1, 4, make([]byte, 5), "trailing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := map[string]dbus.Variant{
+				"width":  dbus.MakeVariant(tc.width),
+				"height": dbus.MakeVariant(tc.height),
+				"stride": dbus.MakeVariant(tc.stride),
+			}
+			img, err := decodeKWinPixelsStream(t.Context(), bytes.NewReader(tc.data), image.Rectangle{}, meta, image.Rectangle{})
+			if img != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("raw decode returned image=%t error=%v, want %q", img != nil, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestKWinRawCaptureDecodesRowsWithPaddedStrides(t *testing.T) {
 	// Distinct colored pixels, with poison padding after each row.
 	for _, tc := range []struct {

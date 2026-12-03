@@ -101,9 +101,8 @@ func NewKWinShotBackendForBusContext(ctx context.Context, addr string) (*KWinSho
 
 // Grab captures a physical-pixel region. An empty rect requests the full
 // workspace capture path. KWin writes pixel data to a Unix pipe; the D-Bus reply
-// carries format metadata in an a{sv}. We close our write-end copy after the
-// synchronous call returns (KWin has already written + closed its dup'd copy
-// by then), then drain the read end.
+// carries format metadata in an a{sv}. After receiving metadata, we close our
+// write-end copy and read from the compositor's asynchronous writer.
 func (b *KWinShotBackend) Grab(ctx context.Context, rect image.Rectangle) (image.Image, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -199,8 +198,7 @@ func (t *kwinDBusTransport) capturePixels(ctx context.Context, method string, re
 	callArgs := append(append(make([]any, 0, len(args)+2), args...), map[string]dbus.Variant{"native-resolution": dbus.MakeVariant(true)}, dbus.UnixFD(w.Fd()))
 	var results map[string]dbus.Variant
 	call := t.kwin.CallWithContext(ctx, method, 0, callArgs...)
-	// Close our copy now; KWin received its own via SCM_RIGHTS and has already
-	// written + closed its copy by the time Call() returns (it's synchronous).
+	// KWin owns a separate descriptor and can stream the pixels after replying.
 	closeErr := w.Close()
 
 	if call.Err != nil {
@@ -308,25 +306,22 @@ type kwinRawPixelLayout struct {
 
 func parseKWinRawPixelLayout(rect image.Rectangle, results map[string]dbus.Variant) (kwinRawPixelLayout, error) {
 	w, h := kwinImageSize(rect, results)
+	if !validCaptureDimensions(uint64(w), uint64(h)) {
+		return kwinRawPixelLayout{}, fmt.Errorf("screen/kwin: invalid pixel dimensions %dx%d", w, h)
+	}
 	stride := w * 4
 	if sv, ok := results["stride"]; ok {
 		if s, ok := sv.Value().(uint32); ok && s > 0 {
 			stride = int(s)
 		}
 	}
-	if w <= 0 || h <= 0 {
-		return kwinRawPixelLayout{}, fmt.Errorf("screen/kwin: invalid pixel dimensions %dx%d", w, h)
-	}
 	rowBytes := uint64(w) * 4
 	if stride <= 0 || uint64(stride) < rowBytes {
 		return kwinRawPixelLayout{}, fmt.Errorf("screen/kwin: invalid pixel stride %d for width %d", stride, w)
 	}
-	if uint64(h) > ^uint64(0)/uint64(stride) {
-		return kwinRawPixelLayout{}, fmt.Errorf("screen/kwin: pixel buffer size overflows for %dx%d (stride=%d)", w, h, stride)
-	}
 	required := uint64(h) * uint64(stride)
-	if required > uint64(^uint(0)>>1) {
-		return kwinRawPixelLayout{}, fmt.Errorf("screen/kwin: pixel buffer size overflows for %dx%d (stride=%d)", w, h, stride)
+	if required > maxRawCaptureBytes {
+		return kwinRawPixelLayout{}, fmt.Errorf("screen/kwin: raw frame size %d exceeds %d bytes", required, maxRawCaptureBytes)
 	}
 	isRGBA := false
 	if fv, ok := results["format"]; ok {
@@ -356,7 +351,10 @@ func decodeKWinRawPixelsStream(ctx context.Context, reader io.Reader, rect image
 	} else if err := readKWinPixelRows(ctx, reader, img, decoded, layout, &consumed); err != nil {
 		return nil, err
 	}
-	if _, err := io.Copy(io.Discard, reader); err != nil {
+	var trailing [1]byte
+	if _, err := io.ReadFull(reader, trailing[:]); err == nil {
+		return nil, fmt.Errorf("screen/kwin: trailing bytes after raw frame")
+	} else if !errors.Is(err, io.EOF) {
 		return nil, kwinPipeReadError(ctx, err)
 	}
 	return cropKWinPixels(img, region)
@@ -461,53 +459,35 @@ func decodeKWinPixelsRegion(data []byte, rect image.Rectangle, results map[strin
 		return decodeKWinPNGCrop(context.Background(), bytes.NewReader(data), region)
 	}
 
-	w, h := kwinImageSize(rect, results)
-	stride := w * 4
-	if sv, ok := results["stride"]; ok {
-		if s, ok := sv.Value().(uint32); ok && s > 0 {
-			stride = int(s)
-		}
+	layout, err := parseKWinRawPixelLayout(rect, results)
+	if err != nil {
+		return nil, err
 	}
-
-	// QImage::Format_RGBA8888 = 17 stores R,G,B,A in byte order.
-	// All other common formats (Format_ARGB32 = 4) store B,G,R,A on LE.
-	isRGBA := false
-	if fv, ok := results["format"]; ok {
-		if f, ok := fv.Value().(uint32); ok && f == 17 {
-			isRGBA = true
-		}
+	if layout.required > uint64(len(data)) {
+		return nil, fmt.Errorf("screen/kwin: short pixel buffer: got %d bytes, want %d (stride=%d)", len(data), layout.required, layout.stride)
 	}
-
-	if w <= 0 || h <= 0 {
-		return nil, fmt.Errorf("screen/kwin: invalid pixel dimensions %dx%d", w, h)
-	}
-	rowBytes := uint64(w) * 4
-	if stride <= 0 || uint64(stride) < rowBytes {
-		return nil, fmt.Errorf("screen/kwin: invalid pixel stride %d for width %d", stride, w)
-	}
-	required := uint64(h) * uint64(stride)
-	if required > uint64(len(data)) {
-		return nil, fmt.Errorf("screen/kwin: short pixel buffer: got %d bytes, want %d (stride=%d)", len(data), required, stride)
+	if layout.required < uint64(len(data)) {
+		return nil, fmt.Errorf("screen/kwin: trailing bytes after raw frame")
 	}
 
 	// Validate the complete compositor buffer above, even if the requested
 	// ROI's bytes happen to be present in an otherwise truncated frame.
-	full := image.Rect(0, 0, w, h)
+	full := image.Rect(0, 0, layout.width, layout.height)
 	decoded := full
 	if !region.Empty() && region.In(full) {
 		decoded = region
 	}
 	img := image.NewNRGBA(decoded)
-	if isRGBA && decoded == full && stride == img.Stride {
-		copy(img.Pix, data[:h*stride])
+	if layout.isRGBA && decoded == full && layout.stride == img.Stride {
+		copy(img.Pix, data)
 		return cropKWinPixels(img, region)
 	}
 	for y := decoded.Min.Y; y < decoded.Max.Y; y++ {
-		start := y*stride + decoded.Min.X*4
+		start := y*layout.stride + decoded.Min.X*4
 		srcRow := data[start : start+decoded.Dx()*4]
 		dstStart := img.PixOffset(decoded.Min.X, y)
 		dstRow := img.Pix[dstStart : dstStart+decoded.Dx()*4]
-		if isRGBA {
+		if layout.isRGBA {
 			copy(dstRow, srcRow)
 		} else {
 			for x := 0; x < len(srcRow); x += 4 {
