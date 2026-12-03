@@ -777,6 +777,45 @@ func TestInputBundleDragAndDropRetriesReleaseAfterReleaseFailure(t *testing.T) {
 	}
 }
 
+type blockedGestureRelease struct {
+	dragCleanupInput
+	bounded bool
+}
+
+func (b *blockedGestureRelease) MouseUp(ctx context.Context, _ int) error {
+	b.mouseUpCalls++
+	if _, b.bounded = ctx.Deadline(); !b.bounded {
+		return errors.New("synthetic backend would wait forever without a deadline")
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestPrimaryButtonCleanupHasIndependentDeadline(t *testing.T) {
+	pressErr := errors.New("synthetic primary press failure")
+	for _, tc := range []struct {
+		name string
+		call func(*perfuncted.Session, context.Context) error
+	}{
+		{"double-click", func(s *perfuncted.Session, ctx context.Context) error {
+			return s.Input().WithContext(ctx).DoubleClick(1, 2)
+		}},
+		{"drag", func(s *perfuncted.Session, ctx context.Context) error {
+			return s.Input().WithContext(ctx).DragAndDrop(1, 2, 3, 4)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &blockedGestureRelease{dragCleanupInput: dragCleanupInput{mouseDownErr: pressErr}}
+			session := pftest.New(nil, backend, nil, nil)
+			t.Cleanup(func() { _ = session.Close() })
+			err := tc.call(session, t.Context())
+			if !errors.Is(err, pressErr) || !errors.Is(err, context.DeadlineExceeded) || !backend.bounded || backend.mouseUpCalls != 1 {
+				t.Fatalf("gesture cleanup: deadline=%t releases=%d err=%v", backend.bounded, backend.mouseUpCalls, err)
+			}
+		})
+	}
+}
+
 func TestInputBundleScroll_DxPositive(t *testing.T) {
 	inp := &pftest.Inputter{}
 	pf := pftest.New(nil, inp, nil, nil)

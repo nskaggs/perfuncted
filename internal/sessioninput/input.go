@@ -212,7 +212,7 @@ func (b *state) DoubleClick(
 	releaseNeeded := false
 	defer func() {
 		if releaseNeeded {
-			cleanupErr := b.gate.OperationError("click", b.backend.MouseUp(context.WithoutCancel(ctx), 1))
+			cleanupErr := b.releasePrimaryButton(ctx)
 			if cleanupErr != nil {
 				err = errors.Join(err, cleanupErr)
 			}
@@ -395,6 +395,14 @@ func (b *state) Sync(ctx context.Context) error {
 	return b.gate.OperationError("sync", capability.ErrUnsupported)
 }
 
+func (b *state) releasePrimaryButton(ctx context.Context) error {
+	// A press can be dispatched before an error reaches the caller. Give its
+	// release a short independent deadline, even after caller cancellation.
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
+	defer cancel()
+	return b.gate.OperationError("click", b.backend.MouseUp(cleanupCtx, 1))
+}
+
 // DragAndDrop drags the primary button from (x1, y1) to (x2, y2).
 func (b *state) DragAndDrop(ctx context.Context, x1, y1, x2, y2 int) error {
 	return b.dragPoints(ctx, []motionPoint{{X: x1, Y: y1}, {X: x2, Y: y2}}, 0)
@@ -436,7 +444,7 @@ func (b *state) dragPoints(ctx context.Context, points []motionPoint, duration t
 	released := false
 	defer func() {
 		if !released {
-			cleanupErr := b.gate.OperationError("click", b.backend.MouseUp(context.WithoutCancel(ctx), 1))
+			cleanupErr := b.releasePrimaryButton(ctx)
 			if cleanupErr != nil {
 				err = errors.Join(err, cleanupErr)
 			}
