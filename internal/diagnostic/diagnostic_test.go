@@ -1,14 +1,74 @@
 package diagnostic
 
 import (
+	"context"
+	"io"
+	"net"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/probe"
+	"github.com/nskaggs/perfuncted/v2/internal/testutil"
+	"github.com/nskaggs/perfuncted/v2/internal/wl"
 )
+
+func TestDesktopProbesReuseOneWaylandRegistryConnection(t *testing.T) {
+	path := testutil.ShortSocketPath(t, "diag-wl")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	var accepted atomic.Int32
+	go func() {
+		for {
+			conn, err := listener.AcceptUnix()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			go serveDiagnosticRegistry(conn)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, results, err := ProbeDesktop(ctx, env.FromEnviron([]string{"WAYLAND_DISPLAY=" + path}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 4 || len(results["output"]) != 1 || !results["output"][0].Available {
+		t.Fatalf("private desktop probes did not finish: %v", results)
+	}
+	if count := accepted.Load(); count != 1 {
+		t.Fatalf("desktop diagnostics opened %d Wayland connections, want one", count)
+	}
+}
+
+func serveDiagnosticRegistry(conn *net.UnixConn) {
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	var request [12]byte
+	for {
+		if _, err := io.ReadFull(conn, request[:]); err != nil {
+			return
+		}
+		if wl.Uint32(request[4:8])&0xffff != 0 {
+			continue // GetRegistry. An empty registry is a valid response.
+		}
+		var done [12]byte
+		wl.PutUint32(done[:4], wl.Uint32(request[8:]))
+		wl.PutUint32(done[4:8], 12<<16)
+		if _, err := conn.Write(done[:]); err != nil {
+			return
+		}
+	}
+}
 
 func TestProbesRedactDecodedDBusSocketOutsideRuntimeDir(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "private dial endpoint")
@@ -19,7 +79,11 @@ func TestProbesRedactDecodedDBusSocketOutsideRuntimeDir(t *testing.T) {
 		"XDG_CURRENT_DESKTOP=GNOME",
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + strings.ReplaceAll(socket, " ", "%20"),
 	})
-	for _, result := range Probes(rt)["screen"] {
+	_, results, err := ProbeDesktop(t.Context(), rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, result := range results["screen"] {
 		if result.Name == "gnome-native" {
 			if !strings.Contains(result.Reason, "dial unix <set>") || strings.Contains(result.Reason, socket) {
 				t.Fatalf("GNOME diagnostic exposed the D-Bus socket or lost dial evidence: %+v", result)
@@ -103,7 +167,10 @@ func TestProbesOfflineEnvironmentRedactsRoutingAndEnumeratesSurfaces(t *testing.
 	const address = "unix:path=/unreachable-pf-dbus-bus-privacy-probe"
 	const runtimeDir = "/unreachable-pf-runtime-privacy-probe"
 	rt := env.FromEnviron([]string{"WAYLAND_DISPLAY=missing-pf-wayland", "XDG_RUNTIME_DIR=" + runtimeDir, "DBUS_SESSION_BUS_ADDRESS=" + address, "XDG_CURRENT_DESKTOP=unknown"})
-	results := Probes(rt)
+	_, results, err := ProbeDesktop(t.Context(), rt)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"screen", "input", "window", "output"} {
 		list, ok := results[name]
 		if !ok || len(list) == 0 {

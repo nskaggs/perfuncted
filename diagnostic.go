@@ -12,7 +12,6 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2/accessibility"
 	"github.com/nskaggs/perfuncted/v2/input"
-	"github.com/nskaggs/perfuncted/v2/internal/compositor"
 	diagnostic "github.com/nskaggs/perfuncted/v2/internal/diagnostic"
 	"github.com/nskaggs/perfuncted/v2/internal/probe"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
@@ -84,9 +83,7 @@ func (s *sessionCore) CaptureFailureBundle(ctx context.Context, options FailureB
 	}
 
 	probeCtx, cancelProbes := s.diagnosticContext(ctx)
-	kind, _ := compositor.DetectRuntimeContext(probeCtx, s.env)
-	probes := diagnostic.ProbesContext(probeCtx, s.env)
-	probeErr := probeCtx.Err()
+	kind, probes, probeErr := diagnostic.ProbeDesktop(probeCtx, s.env)
 	cancelProbes()
 
 	manifest := failureManifest{

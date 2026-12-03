@@ -52,55 +52,65 @@ func DetectRuntime(rt env.Runtime) Session {
 // operation's deadline. A reachable but unresponsive compositor must not
 // block authorization or backend selection after the caller cancels.
 func DetectRuntimeContext(ctx context.Context, rt env.Runtime) (Session, error) {
+	kind, registry, err := InspectRuntimeContext(ctx, rt)
+	if registry != nil {
+		_ = registry.Close()
+	}
+	return kind, err
+}
+
+// InspectRuntimeContext identifies the compositor and transfers an optional
+// registry session so follow-up probes can reuse the same connection.
+func InspectRuntimeContext(ctx context.Context, rt env.Runtime) (Session, *wl.Session, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
-		return Unknown, err
+		return Unknown, nil, err
 	}
 	if rt.Get("WAYLAND_DISPLAY") == "" {
-		return X11, nil
+		return X11, nil, nil
 	}
 
 	// Probe the real compositor socket first. Flatpak may filter wlroots-
 	// specific privileged protocol globals while leaving shared decoration
 	// protocols. When no compositor-specific protocol is visible, preserve
 	// an explicit Sway/wlroots session hint rather than mislabeling the socket.
-	if s, ok := probeGlobalsContext(ctx, rt); ok {
+	if s, registry := probeGlobalsContext(ctx, rt); registry != nil {
 		if s != Unknown {
-			return s, nil
+			return s, registry, nil
 		}
 		if wlrootsSessionHint(rt) {
-			return Wlroots, nil
+			return Wlroots, registry, nil
 		}
-		return Unknown, nil
+		return Unknown, registry, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return Unknown, err
+		return Unknown, nil, err
 	}
 
 	// Env-var fallbacks (fast but unreliable for nested sessions).
 	if rt.Get("SWAYSOCK") != "" || rt.Get("HYPRLAND_INSTANCE_SIGNATURE") != "" {
-		return Wlroots, nil
+		return Wlroots, nil, nil
 	}
 	desktop := strings.ToUpper(rt.Get("XDG_CURRENT_DESKTOP"))
 	switch {
 	case desktopHasID(desktop, "KDE"):
-		return KDE, nil
+		return KDE, nil, nil
 	case desktopHasID(desktop, "GNOME"):
-		return GNOME, nil
+		return GNOME, nil, nil
 	case desktopHasID(desktop, "SWAY"),
 		desktopHasID(desktop, "HYPRLAND"),
 		desktopHasID(desktop, "RIVER"),
 		desktopHasID(desktop, "WAYFIRE"):
-		return Wlroots, nil
+		return Wlroots, nil, nil
 	}
 	kwin := kwinOnBus(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
 	if err := ctx.Err(); err != nil {
-		return Unknown, err
+		return Unknown, nil, err
 	}
 	if kwin {
-		return KDE, nil
+		return KDE, nil, nil
 	}
-	return Unknown, nil
+	return Unknown, nil, nil
 }
 
 // wlrootsSessionHint is only used when the compositor registry is
@@ -135,17 +145,16 @@ func desktopHasID(desktops, name string) bool {
 // Wlroots protocols seen on the actual socket take priority over KDE D-Bus
 // presence, so nested sway/Hyprland sessions inside a KDE desktop are
 // correctly identified as wlroots.
-func probeGlobalsContext(ctx context.Context, rt env.Runtime) (Session, bool) {
+func probeGlobalsContext(ctx context.Context, rt env.Runtime) (Session, *wl.Session) {
 	sock := rt.SocketPath()
 	if sock == "" {
-		return 0, false
+		return 0, nil
 	}
 	// Use the Session helper to connect and synchronously collect globals.
 	s, err := wl.NewSessionContext(ctx, sock)
 	if err != nil {
-		return 0, false
+		return 0, nil
 	}
-	defer s.Close()
 
 	var hasWlroots, hasKDE, hasGNOME bool
 	for _, ev := range s.GlobalsSnapshot() {
@@ -170,13 +179,13 @@ func probeGlobalsContext(ctx context.Context, rt env.Runtime) (Session, bool) {
 	// Return priority based on collected globals.
 	switch {
 	case hasWlroots:
-		return Wlroots, true
+		return Wlroots, s
 	case hasKDE:
-		return KDE, true
+		return KDE, s
 	case hasGNOME:
-		return GNOME, true
+		return GNOME, s
 	default:
-		return Unknown, true
+		return Unknown, s
 	}
 }
 

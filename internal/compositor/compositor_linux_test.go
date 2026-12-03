@@ -303,12 +303,12 @@ func TestCompositorDetectionCanceledAndUnreachableSocketDoNotSelectDesktopAuthor
 	if kind, err := DetectRuntimeContext(canceled, rt); kind != Unknown || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled detection selected %s err=%v", kind, err)
 	}
-	if kind, ok := probeGlobalsContext(context.Background(), env.FromEnviron([]string{"WAYLAND_DISPLAY=", "XDG_RUNTIME_DIR="})); ok || kind != X11 {
-		t.Fatalf("empty compositor socket detected: kind=%s ok=%v", kind, ok)
+	if kind, registry := probeGlobalsContext(context.Background(), env.FromEnviron([]string{"WAYLAND_DISPLAY=", "XDG_RUNTIME_DIR="})); registry != nil || kind != X11 {
+		t.Fatalf("empty compositor socket detected: kind=%s ok=%v", kind, registry)
 	}
 	missing := env.FromEnviron([]string{"WAYLAND_DISPLAY=" + filepath.Join(t.TempDir(), "no-socket")})
-	if kind, ok := probeGlobalsContext(context.Background(), missing); ok || kind != X11 {
-		t.Fatalf("unreachable compositor accepted: kind=%s ok=%v", kind, ok)
+	if kind, registry := probeGlobalsContext(context.Background(), missing); registry != nil || kind != X11 {
+		t.Fatalf("unreachable compositor accepted: kind=%s ok=%v", kind, registry)
 	}
 	deadline, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer stop()

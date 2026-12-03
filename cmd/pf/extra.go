@@ -20,7 +20,6 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/input"
-	"github.com/nskaggs/perfuncted/v2/internal/compositor"
 	diagnostic "github.com/nskaggs/perfuncted/v2/internal/diagnostic"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/probe"
@@ -671,15 +670,11 @@ func buildInfoReport(ctx context.Context, session *perfuncted.Session) (infoRepo
 	sessionEnv := session.Env()
 	runtime := env.FromEnviron(sessionEnv)
 	envVars := diagnostic.Environment(sessionEnv)
-	kind, err := compositor.DetectRuntimeContext(ctx, runtime)
+	kind, probes, err := diagnostic.ProbeDesktop(ctx, runtime)
 	if err != nil {
 		return infoReport{}, err
 	}
 	caps := map[string]capabilityEntry{}
-	probes := diagnostic.ProbesContext(ctx, runtime)
-	if err := ctx.Err(); err != nil {
-		return infoReport{}, err
-	}
 	redact := diagnostic.RoutingRedactor(sessionEnv)
 
 	for _, status := range session.Capabilities() {

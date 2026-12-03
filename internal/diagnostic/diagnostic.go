@@ -10,6 +10,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/input"
+	"github.com/nskaggs/perfuncted/v2/internal/compositor"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/probe"
 	"github.com/nskaggs/perfuncted/v2/output"
@@ -17,14 +18,18 @@ import (
 	"github.com/nskaggs/perfuncted/v2/window"
 )
 
-// Probes reports the availability of every diagnostic surface using the same
-// runtime snapshot and redacts sensitive values from probe reasons.
-func Probes(rt env.Runtime) map[string][]probe.Result {
-	return ProbesContext(context.Background(), rt)
-}
-
-// ProbesContext returns the redacted surfaces that completed before ctx ended.
-func ProbesContext(ctx context.Context, rt env.Runtime) map[string][]probe.Result {
+// ProbeDesktop identifies the compositor and reports the redacted surfaces
+// that completed before ctx ended. Keep the initial registry connection while
+// probing so every surface can reuse it.
+func ProbeDesktop(ctx context.Context, rt env.Runtime) (compositor.Session, map[string][]probe.Result, error) {
+	kind, registry, err := compositor.InspectRuntimeContext(ctx, rt)
+	if registry != nil {
+		defer registry.Close()
+	}
+	results := make(map[string][]probe.Result, 4)
+	if err != nil {
+		return kind, results, err
+	}
 	surfaces := []struct {
 		name string
 		run  func(context.Context, env.Runtime) []probe.Result
@@ -34,7 +39,6 @@ func ProbesContext(ctx context.Context, rt env.Runtime) map[string][]probe.Resul
 		{"window", window.ProbeRuntimeContext},
 		{"output", output.ProbeRuntimeContext},
 	}
-	results := make(map[string][]probe.Result, len(surfaces))
 	environment := rt.EnvList()
 	for _, surface := range surfaces {
 		if ctx.Err() != nil {
@@ -46,7 +50,7 @@ func ProbesContext(ctx context.Context, rt env.Runtime) map[string][]probe.Resul
 		}
 		results[surface.name] = RedactProbeResults(found, environment)
 	}
-	return results
+	return kind, results, ctx.Err()
 }
 
 // RedactProbeResults returns a copy of results with routing values removed
