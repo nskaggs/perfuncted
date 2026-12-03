@@ -821,37 +821,64 @@ type Anchor struct {
 	X, Y int
 }
 
+// searchImageBounds maps a desktop region into the capture. Some backends
+// return desktop coordinates, others put the requested region at the start of
+// the image. Both layouts must contain enough pixels for the whole search.
+func searchImageBounds(img image.Image, region image.Rectangle) (image.Rectangle, error) {
+	if err := checkImage(img, "search capture"); err != nil {
+		return image.Rectangle{}, err
+	}
+	bounds := img.Bounds()
+	if bounds.Empty() || bounds.Dx() <= 0 || bounds.Dy() <= 0 || !validPackedImageLayout(img) {
+		return image.Rectangle{}, fmt.Errorf("find: invalid capture layout %v: %w", bounds, ErrInvalidFrame)
+	}
+	if region.Empty() {
+		return bounds, nil
+	}
+	width, height := region.Dx(), region.Dy()
+	if width <= 0 || height <= 0 || bounds.Dx() < width || bounds.Dy() < height {
+		return image.Rectangle{}, fmt.Errorf("find: capture %v cannot cover region %v: %w", bounds, region, ErrInvalidFrame)
+	}
+	if region.In(bounds) {
+		return region, nil
+	}
+	return image.Rectangle{Min: bounds.Min, Max: bounds.Min.Add(region.Size())}, nil
+}
+
 // LocateExactInImage performs an exact byte-for-byte search of reference within src.
 // searchArea describes the screen-area that src was captured from, so returned
 // coordinates can be translated back to screen space. This avoids the caller
 // having to perform a second Grab.
-func LocateExactInImage(src image.Image, searchArea image.Rectangle, reference image.Image) (image.Rectangle, error) { //nolint:gocyclo
-	if searchArea.Empty() {
-		return image.Rectangle{}, fmt.Errorf("find: locate search area is empty")
-	}
-	if err := checkImage(src, "locate source"); err != nil {
+func LocateExactInImage(src image.Image, searchArea image.Rectangle, reference image.Image) (image.Rectangle, error) {
+	if err := validateLocateRequest(searchArea, reference); err != nil {
 		return image.Rectangle{}, err
+	}
+	return locateExactInImage(src, searchArea, reference)
+}
+
+func validateLocateRequest(area image.Rectangle, reference image.Image) error {
+	if area.Empty() || area.Dx() <= 0 || area.Dy() <= 0 {
+		return fmt.Errorf("find: invalid locate search area %v: %w", area, ErrEmptyRegion)
 	}
 	if err := checkImage(reference, "locate reference"); err != nil {
+		return err
+	}
+	rb := reference.Bounds()
+	if rb.Empty() || rb.Dx() <= 0 || rb.Dy() <= 0 || !validPackedImageLayout(reference) {
+		return fmt.Errorf("find: invalid reference layout %v: %w", rb, ErrInvalidFrame)
+	}
+	if rb.Dx() > area.Dx() || rb.Dy() > area.Dy() {
+		return fmt.Errorf("find: reference image larger than search area")
+	}
+	return nil
+}
+
+func locateExactInImage(src image.Image, searchArea image.Rectangle, reference image.Image) (image.Rectangle, error) { //nolint:gocyclo
+	sb, err := searchImageBounds(src, searchArea)
+	if err != nil {
 		return image.Rectangle{}, err
 	}
-	if reference.Bounds().Empty() {
-		return image.Rectangle{}, fmt.Errorf("find: reference image is empty")
-	}
-
-	sb := src.Bounds()
 	rb := reference.Bounds()
-
-	// Image.At panics when an *image.RGBA or *image.NRGBA carries an
-	// incomplete or inconsistent Pix buffer. Untrusted capture providers can
-	// return such images; reject their layout before inspecting anchor pixels.
-	if !validPackedImageLayout(src) || !validPackedImageLayout(reference) {
-		return image.Rectangle{}, fmt.Errorf("%w: malformed packed image layout", ErrNotFound)
-	}
-
-	if rb.Dx() > sb.Dx() || rb.Dy() > sb.Dy() {
-		return image.Rectangle{}, fmt.Errorf("find: reference image larger than search area")
-	}
 
 	// Keep the top-left pixel ready for the generic image path.
 	refFirst := color.RGBAModel.Convert(reference.At(rb.Min.X, rb.Min.Y)).(color.RGBA) //nolint:errcheck // color.RGBAModel.Convert always returns color.RGBA
@@ -863,14 +890,14 @@ func LocateExactInImage(src image.Image, searchArea image.Rectangle, reference i
 		srcRowBytes, srcLayoutOK := packedRowBytes(sb.Dx())
 		refRowBytes, refLayoutOK := packedRowBytes(rb.Dx())
 		if !srcLayoutOK || !refLayoutOK {
-			return image.Rectangle{}, fmt.Errorf("%w: invalid packed image layout", ErrNotFound)
+			return image.Rectangle{}, fmt.Errorf("%w: invalid packed image layout", ErrInvalidFrame)
 		}
 		// Read the reference bytes directly from Pix (avoids color model conversion in inner loop).
 		refOff0 := (rb.Min.Y-refRGBA.Rect.Min.Y)*refRGBA.Stride + (rb.Min.X-refRGBA.Rect.Min.X)*4
 		if refOff0 >= 0 && refOff0 <= len(refRGBA.Pix)-4 && srcRGBA.Stride >= srcRowBytes && refRGBA.Stride >= refRowBytes {
 			refBufferSize, refBufferOK := packedBufferSize(refRGBA.Rect, refRGBA.Stride)
 			if !refBufferOK || len(refRGBA.Pix) < refBufferSize {
-				return image.Rectangle{}, fmt.Errorf("%w: invalid reference row layout", ErrNotFound)
+				return image.Rectangle{}, fmt.Errorf("%w: invalid reference row layout", ErrInvalidFrame)
 			}
 			anchorRow, anchorStart, anchorLen := 0, 0, 4
 			for anchorPass := 0; anchorPass < 2; anchorPass++ {
@@ -990,6 +1017,9 @@ func LocateExact(ctx context.Context, sc Screenshotter, searchArea image.Rectang
 	if err := contextErr(ctx); err != nil {
 		return image.Rectangle{}, err
 	}
+	if err := validateLocateRequest(searchArea, reference); err != nil {
+		return image.Rectangle{}, err
+	}
 	src, err := sc.Grab(ctx, searchArea)
 	if err != nil {
 		return image.Rectangle{}, fmt.Errorf("find: locate grab: %w", err)
@@ -997,7 +1027,7 @@ func LocateExact(ctx context.Context, sc Screenshotter, searchArea image.Rectang
 	if err := contextErr(ctx); err != nil {
 		return image.Rectangle{}, err
 	}
-	match, matchErr := LocateExactInImage(src, searchArea, reference)
+	match, matchErr := locateExactInImage(src, searchArea, reference)
 	if err := contextErr(ctx); err != nil {
 		return image.Rectangle{}, err
 	}
@@ -1071,32 +1101,18 @@ func translateRect(r image.Rectangle, fromMin, toMin image.Point) image.Rectangl
 // PixelFound scans img (which was captured for rect) for the first pixel
 // whose colour is within tolerance of target. Returns the absolute screen
 // coordinate and true if found.
-func PixelFound(img image.Image, rect image.Rectangle, target color.RGBA, tolerance int) (image.Point, bool) { //nolint:gocyclo
-	if checkImage(img, "pixel scan") != nil {
+func PixelFound(img image.Image, rect image.Rectangle, target color.RGBA, tolerance int) (image.Point, bool) {
+	scanBounds, err := searchImageBounds(img, rect)
+	if err != nil {
 		return image.Point{}, false
 	}
-	b := img.Bounds()
-	scanBounds := b
+	return pixelFoundInBounds(img, scanBounds, rect, target, tolerance)
+}
+
+func pixelFoundInBounds(img image.Image, scanBounds, rect image.Rectangle, target color.RGBA, tolerance int) (image.Point, bool) {
 	pointOrigin := rect.Min
-	if !rect.Empty() {
-		if rect.In(b) {
-			// Bounds that contain the requested desktop rectangle use screen
-			// coordinates directly, so scan only that portion of the image.
-			scanBounds = rect
-			pointOrigin = b.Min
-		} else {
-			// A zero-origin capture of the requested region maps its first pixel
-			// to rect.Min. Limit larger region images to the requested extent.
-			if width := rect.Dx(); width < scanBounds.Dx() {
-				scanBounds.Max.X = scanBounds.Min.X + width
-			}
-			if height := rect.Dy(); height < scanBounds.Dy() {
-				scanBounds.Max.Y = scanBounds.Min.Y + height
-			}
-		}
-	} else {
-		// A full-screen capture already carries the desktop point in its bounds.
-		pointOrigin = b.Min
+	if rect.Empty() {
+		pointOrigin = scanBounds.Min
 	}
 
 	// Fast path: read directly from Pix for *image.RGBA, avoiding per-pixel
@@ -1117,7 +1133,7 @@ func PixelFound(img image.Image, rect image.Rectangle, target color.RGBA, tolera
 		for x := scanBounds.Min.X; x < scanBounds.Max.X; x++ {
 			c := color.RGBAModel.Convert(img.At(x, y)).(color.RGBA) //nolint:errcheck // color.RGBAModel.Convert always returns color.RGBA
 			if colorClose(c, target, tolerance) {
-				return image.Pt(pointOrigin.X+x-b.Min.X, pointOrigin.Y+y-b.Min.Y), true
+				return image.Pt(pointOrigin.X+(x-scanBounds.Min.X), pointOrigin.Y+(y-scanBounds.Min.Y)), true
 			}
 		}
 	}
@@ -1134,11 +1150,8 @@ func scanPackedPixels(
 	tolerance int,
 	straightAlpha bool,
 ) (image.Point, bool) {
-	if _, ok := packedBufferSize(imageBounds, stride); !ok {
-		return image.Point{}, false
-	}
-	minRequired, _ := packedBufferSize(imageBounds, stride)
-	if len(pix) < minRequired {
+	minRequired, ok := packedBufferSize(imageBounds, stride)
+	if !ok || len(pix) < minRequired {
 		return image.Point{}, false
 	}
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
@@ -1158,7 +1171,7 @@ func scanPackedPixels(
 					abs(int(r)-int(target.R)) <= tolerance &&
 					abs(int(g)-int(target.G)) <= tolerance &&
 					abs(int(b)-int(target.B)) <= tolerance) {
-				return image.Pt(pointOrigin.X+x-imageBounds.Min.X, pointOrigin.Y+y-imageBounds.Min.Y), true
+				return image.Pt(pointOrigin.X+(x-bounds.Min.X), pointOrigin.Y+(y-bounds.Min.Y)), true
 			}
 			off += 4
 		}
@@ -1206,13 +1219,14 @@ func FindColor(ctx context.Context, sc Screenshotter, rect image.Rectangle, targ
 	if err != nil {
 		return image.Point{}, fmt.Errorf("find: find-color grab: %w", err)
 	}
-	if err := checkImage(img, "find-color grab"); err != nil {
+	scanBounds, err := searchImageBounds(img, rect)
+	if err != nil {
 		return image.Point{}, err
 	}
 	if err := contextErr(ctx); err != nil {
 		return image.Point{}, err
 	}
-	p, ok := PixelFound(img, rect, target, tolerance)
+	p, ok := pixelFoundInBounds(img, scanBounds, rect, target, tolerance)
 	if err := contextErr(ctx); err != nil {
 		return image.Point{}, err
 	}
@@ -1264,8 +1278,24 @@ func WaitForLocate(ctx context.Context, sc Screenshotter, searchArea image.Recta
 	return foundRect, nil
 }
 
+// regionImage retains a generic capture's color model and pixel precision
+// when the provider returns a larger image without SubImage support.
+type regionImage struct {
+	image.Image
+	rect image.Rectangle
+}
+
+func (r regionImage) Bounds() image.Rectangle { return r.rect }
+
+func (r regionImage) At(x, y int) color.Color {
+	if !image.Pt(x, y).In(r.rect) {
+		return color.Transparent
+	}
+	return r.Image.At(x, y)
+}
+
 // WaitForFn polls rect every poll interval until fn returns true for the
-// grabbed image, or ctx expires. fn receives ctx and the raw grabbed image
+// grabbed image, or ctx expires. fn receives ctx and the requested image region
 // each iteration so it can respect cancellation and inspect the image with
 // any predicate (brightness, color presence, histogram, etc.).
 func WaitForFn(ctx context.Context, sc Screenshotter, rect image.Rectangle, fn func(context.Context, image.Image) bool, pollDur time.Duration) (image.Image, error) {
@@ -1282,8 +1312,18 @@ func WaitForFn(ctx context.Context, sc Screenshotter, rect image.Rectangle, fn f
 		if err != nil {
 			return false, 0, err
 		}
-		if err := checkImage(img, "predicate grab"); err != nil {
+		bounds, err := searchImageBounds(img, rect)
+		if err != nil {
 			return false, 0, err
+		}
+		if bounds != img.Bounds() {
+			if sub, ok := img.(interface {
+				SubImage(image.Rectangle) image.Image
+			}); ok {
+				img = sub.SubImage(bounds)
+			} else {
+				img = regionImage{Image: img, rect: bounds}
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return false, 0, err

@@ -3996,3 +3996,91 @@ func TestFindColorFullFrameImageHonorsRequestedRegion(t *testing.T) {
 		t.Fatalf("FindColor point = %v, want %v", got, want)
 	}
 }
+
+func TestLocateExactWithinFullFrame(t *testing.T) {
+	frame := image.NewRGBA(image.Rect(-10, 20, 20, 40))
+	needle := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	target := color.RGBA{R: 203, A: 255}
+	needle.SetRGBA(0, 0, target)
+	frame.SetRGBA(-9, 21, target)
+	area := image.Rect(4, 27, 12, 33)
+	for _, src := range []image.Image{frame, syntheticImage{frame}} {
+		if got, err := LocateExactInImage(src, area, needle); !got.Empty() || !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%T matched outside the search area: got %v, err %v", src, got, err)
+		}
+		frame.SetRGBA(11, 32, target)
+		got, err := LocateExact(context.Background(), fullFrameScreenshotter{frame: src}, area, needle)
+		if err != nil || got != image.Rect(11, 32, 12, 33) {
+			t.Fatalf("%T match = %v, err %v", src, got, err)
+		}
+		frame.SetRGBA(11, 32, color.RGBA{})
+	}
+}
+
+func TestVisualQueriesRejectIncompleteFrames(t *testing.T) {
+	area := image.Rect(20, 30, 24, 34)
+	needle := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	for _, frame := range []image.Image{
+		image.NewRGBA(image.Rect(0, 0, 3, 4)),
+		&image.Gray{Rect: area, Stride: 4, Pix: make([]byte, 4)},
+	} {
+		sc := fullFrameScreenshotter{frame: frame}
+		called := false
+		if _, err := WaitForFn(context.Background(), sc, area, func(context.Context, image.Image) bool {
+			called = true
+			return true
+		}, time.Millisecond); !errors.Is(err, ErrInvalidFrame) || called {
+			t.Errorf("%T predicate called=%v, err=%v", frame, called, err)
+		}
+		if _, err := FindColor(context.Background(), sc, area, color.RGBA{}, 0); !errors.Is(err, ErrInvalidFrame) {
+			t.Errorf("%T color lookup error = %v", frame, err)
+		}
+		if _, err := LocateExactInImage(frame, area, needle); !errors.Is(err, ErrInvalidFrame) {
+			t.Errorf("%T exact lookup error = %v", frame, err)
+		}
+	}
+}
+
+func TestLocateRejectsInvalidSearchBeforeCapture(t *testing.T) {
+	area := image.Rect(10, 20, 14, 24)
+	needle := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	for _, tc := range []struct {
+		region    image.Rectangle
+		reference image.Image
+	}{
+		{image.Rectangle{}, needle},
+		{area, nil},
+		{area, image.NewGray(image.Rect(0, 0, 5, 4))},
+		{area, &image.Gray{Rect: needle.Bounds()}},
+	} {
+		sc := &faultControlledCapture{image: needle}
+		if _, err := LocateExact(context.Background(), sc, tc.region, tc.reference); err == nil || len(sc.grabs) != 0 {
+			t.Fatalf("invalid search %v, reference %T: error=%v captures=%d", tc.region, tc.reference, err, len(sc.grabs))
+		}
+	}
+}
+
+func TestWaitForFnScopesFullFrameToRequestedRegion(t *testing.T) {
+	frame := image.NewGray(image.Rect(0, 0, 8, 8))
+	frame.SetGray(0, 0, color.Gray{Y: 255})
+	frame.SetGray(4, 4, color.Gray{Y: 11})
+	region := image.Rect(4, 4, 6, 6)
+	for _, src := range []image.Image{frame, syntheticImage{frame}} {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		got, err := WaitForFn(ctx, fullFrameScreenshotter{frame: src}, region, func(_ context.Context, img image.Image) bool {
+			if img.Bounds() != region {
+				t.Errorf("%T predicate saw bounds %v, want %v", src, img.Bounds(), region)
+			}
+			return true
+		}, time.Millisecond)
+		cancel()
+		if err != nil || got.Bounds() != region {
+			t.Fatalf("%T returned %v, err=%v", src, got, err)
+		}
+		r, _, _, _ := got.At(0, 0).RGBA()
+		inside, _, _, _ := got.At(4, 4).RGBA()
+		if r != 0 || inside != 11*257 {
+			t.Fatalf("%T region pixel values outside=%d inside=%d", src, r, inside)
+		}
+	}
+}
