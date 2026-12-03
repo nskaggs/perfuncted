@@ -90,8 +90,11 @@ func (b *dbusBackend) Snapshot(ctx context.Context, root NodeID, opts SnapshotOp
 			}
 			return Snapshot{}, generationErr
 		}
+		// A cached read can race with a provider filling its cache. Retry
+		// against the same explicit handle while it is still valid.
+		retryObservation := requestedRoot == (NodeID{}) || (!opts.Fresh && attempt == 0)
 		if observationErr := b.observationChangesError(expectedObservation, root, walker.snapshot, opts.Fresh); observationErr != nil {
-			if requestedRoot == (NodeID{}) {
+			if retryObservation {
 				continue
 			}
 			return Snapshot{}, observationErr
@@ -108,7 +111,7 @@ func (b *dbusBackend) Snapshot(ctx context.Context, root NodeID, opts SnapshotOp
 			if requestedRoot == (NodeID{}) && errors.Is(err, ErrStaleGeneration) {
 				continue
 			}
-			if requestedRoot == (NodeID{}) && errors.Is(err, ErrObservationChanged) {
+			if retryObservation && errors.Is(err, ErrObservationChanged) {
 				continue
 			}
 			return Snapshot{}, err

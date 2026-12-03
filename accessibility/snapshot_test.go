@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1073,6 +1074,35 @@ func TestATSPISnapshotCacheTTLExpiresAndFreshBypassesUnexpiredEntry(t *testing.T
 	following, err := backend.Snapshot(ctx, root, opts)
 	if err != nil || following.Root.Name != first.Root.Name {
 		t.Fatalf("Fresh result did not repair shared cache: %q %v", following.Root.Name, err)
+	}
+}
+
+func TestCachedExplicitSnapshotRetriesTransientProviderChange(t *testing.T) {
+	var backend *dbusBackend
+	var root NodeID
+	var changeOnce sync.Once
+	backendReady := make(chan struct{})
+	backend, root, _ = newSyntheticATSPIBackendWithFrameSetup(t, false, func(_, frame *syntheticATSPINode) {
+		frame.children = []objectRef{{BusName: registryName, ObjectPath: dbus.ObjectPath("/org/a11y/atspi/accessible/app")}}
+		frame.childrenHook = func() {
+			<-backendReady
+			changeOnce.Do(func() {
+				sig := &dbus.Signal{
+					Name:   "org.a11y.atspi.Event.Object.PropertyChange",
+					Sender: registryName,
+					Path:   "/org/a11y/atspi/accessible/editor",
+					Body:   []any{"Name", "Editor changed during snapshot"},
+				}
+				backend.prepareEventTransition(sig, signalEvent(sig))
+			})
+		}
+	})
+	close(backendReady)
+	defer backend.Close()
+
+	snapshot, err := backend.Snapshot(context.Background(), root, SnapshotOptions{})
+	if err != nil || snapshot.Root.ID != root || len(snapshot.Nodes) < 2 {
+		t.Fatalf("retry did not obtain a stable snapshot of the same root: root=%+v nodes=%d err=%v", snapshot.Root.ID, len(snapshot.Nodes), err)
 	}
 }
 
