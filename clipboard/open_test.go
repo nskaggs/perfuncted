@@ -41,6 +41,7 @@ func TestClipboardOpenCurrentRuntimeUsesOnlyControlledSyntheticXclip(t *testing.
 		t.Fatalf("Open rejected controlled synthetic X11 tool: %v", err)
 	}
 	defer cb.Close()
+	t.Setenv("PATH", t.TempDir())
 	got, err := cb.Get(context.Background())
 	if err != nil || got != "synthetic clipboard\n" {
 		t.Fatalf("synthetic clipboard read=%q err=%v", got, err)
@@ -49,7 +50,7 @@ func TestClipboardOpenCurrentRuntimeUsesOnlyControlledSyntheticXclip(t *testing.
 		t.Fatalf("synthetic clipboard write: %v", err)
 	}
 	selected, ok := cb.(*extCmdClipboard)
-	if !ok || len(selected.getCmd) == 0 || selected.getCmd[0] != "xclip" {
+	if !ok || len(selected.getCmd) == 0 || selected.getCmd[0] != script {
 		t.Fatalf("wrong clipboard backend selected: %T", cb)
 	}
 	if !strings.Contains(strings.Join(selected.env, " "), "DISPLAY=:298") {
@@ -292,7 +293,7 @@ func TestClipboardOpenRuntimeSelectsWaylandOnlyWhenSocketAndBothToolsExist(t *te
 	if !ok {
 		t.Fatalf("unexpected Wayland backend %T", clip)
 	}
-	if !slices.Equal(selected.getCmd, []string{"wl-paste", "--no-newline"}) || !slices.Equal(selected.setCmd, []string{"wl-copy", "--foreground"}) {
+	if !slices.Equal(selected.getCmd, []string{filepath.Join(bin, "wl-paste"), "--no-newline"}) || !slices.Equal(selected.setCmd, []string{filepath.Join(bin, "wl-copy"), "--foreground"}) {
 		t.Fatalf("wrong Wayland subprocess contract: get=%v set=%v", selected.getCmd, selected.setCmd)
 	}
 	if !slices.Contains(selected.env, "CUSTOM_SELECTION_MARKER=selection-fixture") {
@@ -309,7 +310,7 @@ func TestClipboardOpenRuntimeSelectsWaylandOnlyWhenSocketAndBothToolsExist(t *te
 		t.Fatal(err)
 	}
 	selected, ok = fallback.(*extCmdClipboard)
-	if !ok || len(selected.getCmd) == 0 || selected.getCmd[0] != "xclip" {
+	if !ok || len(selected.getCmd) == 0 || selected.getCmd[0] != filepath.Join(bin, "xclip") {
 		t.Fatalf("missing Wayland paste tool selected unsafe backend: %T %+v", fallback, selected)
 	}
 	if err := fallback.Close(); err != nil {
@@ -329,7 +330,7 @@ func TestClipboardOpenRuntimeSelectsWaylandOnlyWhenSocketAndBothToolsExist(t *te
 		t.Fatal(err)
 	}
 	selected, ok = fallback.(*extCmdClipboard)
-	if !ok || len(selected.setCmd) == 0 || selected.setCmd[0] != "xclip" {
+	if !ok || len(selected.setCmd) == 0 || selected.setCmd[0] != filepath.Join(bin, "xclip") {
 		t.Fatalf("missing Wayland copy tool selected unsafe backend: %T %+v", fallback, selected)
 	}
 	if err := fallback.Close(); err != nil {

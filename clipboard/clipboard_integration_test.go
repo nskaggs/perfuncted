@@ -6,6 +6,7 @@ package clipboard
 import (
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"net"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -53,7 +54,11 @@ func TestOpenCapturesSessionEnv(t *testing.T) {
 	if got := env["DBUS_SESSION_BUS_ADDRESS"]; got != "unix:path="+filepath.Join(runtimeDir, "bus") {
 		t.Fatalf("DBUS_SESSION_BUS_ADDRESS = %q", got)
 	}
-	if got, want := wl.setCmd, []string{"wl-copy", "--foreground"}; !reflect.DeepEqual(got, want) {
+	copyPath, err := exec.LookPath("wl-copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := wl.setCmd, []string{copyPath, "--foreground"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("Wayland clipboard set command = %v, want %v", got, want)
 	}
 }

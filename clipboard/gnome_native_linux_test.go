@@ -222,7 +222,7 @@ func TestClipboardFallsBackWhenGNOMEBridgeLacksClipboardCapability(t *testing.T)
 	}
 	defer selected.Close()
 	command, ok := selected.(*extCmdClipboard)
-	if !ok || len(command.getCmd) == 0 || command.getCmd[0] != "xclip" {
+	if !ok || len(command.getCmd) == 0 || command.getCmd[0] != filepath.Join(bin, "xclip") {
 		t.Fatalf("missing GNOME capability selected %T, want xclip fallback", selected)
 	}
 }

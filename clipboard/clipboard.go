@@ -84,17 +84,17 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 	}
 
 	if sock != "" && wl.SocketReachable(sock) {
-		if _, err := executil.LookPath("wl-copy"); err == nil {
-			if _, err := executil.LookPath("wl-paste"); err == nil {
+		if copyPath, copyErr := executil.LookPath("wl-copy"); copyErr == nil {
+			if pastePath, pasteErr := executil.LookPath("wl-paste"); pasteErr == nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					return nil, ctxErr
 				}
 				return &extCmdClipboard{
-					getCmd: []string{"wl-paste", "--no-newline"},
+					getCmd: []string{pastePath, "--no-newline"},
 					// Keep the owner in the foreground. Set starts it asynchronously
 					// so multiple consumers can read the selection without waiting on
 					// wl-copy first.
-					setCmd: []string{"wl-copy", "--foreground"},
+					setCmd: []string{copyPath, "--foreground"},
 					env:    extraEnv,
 				}, nil
 			}
@@ -102,13 +102,13 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 	}
 
 	if display != "" {
-		if _, err := executil.LookPath("xclip"); err == nil {
+		if path, lookupErr := executil.LookPath("xclip"); lookupErr == nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, ctxErr
 			}
 			return &extCmdClipboard{
-				getCmd: []string{"xclip", "-selection", "clipboard", "-o"},
-				setCmd: []string{"xclip", "-selection", "clipboard"},
+				getCmd: []string{path, "-selection", "clipboard", "-o"},
+				setCmd: []string{path, "-selection", "clipboard"},
 				env:    extraEnv,
 			}, nil
 		}
