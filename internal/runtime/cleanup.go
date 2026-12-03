@@ -439,10 +439,13 @@ func StopRecordedProcess(
 		slog.Debug("session: kill stale process group", "pid", pid, "error", err)
 	}
 	postKillCtx, cancel := context.WithTimeout(ctx, grace)
-	_ = waitForOwnedProcessGroup(postKillCtx, owner)
+	waitErr = waitForOwnedProcessGroup(postKillCtx, owner)
 	cancel()
 	if err := ctx.Err(); err != nil {
 		return false, contextutil.ErrorWithCause(ctx)
+	}
+	if waitErr != nil {
+		return false, fmt.Errorf("session: confirm stale process group stopped: %w", waitErr)
 	}
 	return true, nil
 }

@@ -3,15 +3,49 @@
 package runtime
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+func TestStopRecordedProcessReportsUnconfirmedForcedExit(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", "trap '' TERM; printf 'ready\\n'; read -r hold")
+	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+dir)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cmd.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	if line, err := bufio.NewReader(output).ReadString('\n'); err != nil || line != "ready\n" {
+		t.Fatalf("owned child failed to start: %q, %v", line, err)
+	}
+	stopped, err := StopRecordedProcess(ctx, cmd.Process.Pid, dir, 0)
+	if stopped || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unconfirmed forced shutdown = %v, %v", stopped, err)
+	}
+}
 
 // Stale-session cleanup must never wait for a FIFO writer to provide a PID.
 // Both owner and helper metadata are untrusted files inside a runtime tree.
