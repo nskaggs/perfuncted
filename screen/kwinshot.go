@@ -85,10 +85,9 @@ func NewKWinShotBackendForBusContext(ctx context.Context, addr string) (*KWinSho
 	}
 	obj := conn.Object(kwinShotDest, kwinShotPath)
 	b := &KWinShotBackend{transport: &kwinDBusTransport{conn: conn, kwin: obj}}
-	// Probe grab: verify the process has screenshot authorization.
-	// KDE Plasma checks the calling executable against the installed
-	// desktop application declaration; the compositor decides authorization.
-	if _, err := b.Grab(ctx, image.Rectangle{}); err != nil {
+	// The probe uses the same native workspace method as CaptureArea. Keep
+	// just one decoded pixel on the raw path while validating the whole reply.
+	if _, err := b.Grab(ctx, image.Rect(0, 0, 1, 1)); err != nil {
 		return nil, errors.Join(
 			fmt.Errorf("screen/kwin: authorization check failed: %w", err),
 			conn.Close(),

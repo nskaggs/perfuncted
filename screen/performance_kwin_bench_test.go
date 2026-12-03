@@ -101,3 +101,44 @@ func BenchmarkPerformanceKWinROI(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkKWinAuthorizationProbe(b *testing.B) {
+	const width, height = 3840, 2160
+	for _, tc := range []struct {
+		name string
+		roi  image.Rectangle
+		want image.Point
+	}{
+		{"workspace decode", image.Rectangle{}, image.Pt(width, height)},
+		{"one-pixel decode", image.Rect(0, 0, 1, 1), image.Pt(1, 1)},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			fixture := &performanceKWinPipe{
+				data: make([]byte, width*height*4),
+				metadata: map[string]dbus.Variant{
+					"width":  dbus.MakeVariant(uint32(width)),
+					"height": dbus.MakeVariant(uint32(height)),
+					"stride": dbus.MakeVariant(uint32(width * 4)),
+					"format": dbus.MakeVariant(uint32(kwinARGB32Premultiplied)),
+				},
+			}
+			transport := &kwinDBusTransport{kwin: fixture}
+			b.ReportAllocs()
+			for b.Loop() {
+				var img image.Image
+				var err error
+				if tc.roi.Empty() {
+					img, err = transport.CaptureActiveScreen(b.Context())
+				} else {
+					img, err = transport.CaptureArea(b.Context(), tc.roi)
+				}
+				if writeErr := <-fixture.done; writeErr != nil {
+					b.Fatal(writeErr)
+				}
+				if err != nil || img.Bounds().Size() != tc.want {
+					b.Fatalf("probe image=%v error=%v, want %v", img, err, tc.want)
+				}
+			}
+		})
+	}
+}
