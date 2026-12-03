@@ -280,12 +280,21 @@ func isKWinPNG(ctx context.Context, reader *bufio.Reader) (bool, error) {
 }
 
 type kwinRawPixelLayout struct {
-	width    int
-	height   int
-	stride   int
-	required uint64
-	isRGBA   bool
+	width         int
+	height        int
+	stride        int
+	required      uint64
+	isRGBA        bool
+	premultiplied bool
 }
+
+// QImage uses native ARGB byte order for format 6 and byte-ordered RGBA
+// for formats 17 and 18. KWin ships either premultiplied layout.
+const (
+	kwinARGB32Premultiplied   = 6
+	kwinRGBA8888              = 17
+	kwinRGBA8888Premultiplied = 18
+)
 
 func parseKWinRawPixelLayout(rect image.Rectangle, results map[string]dbus.Variant) (kwinRawPixelLayout, error) {
 	w, h := kwinImageSize(rect, results)
@@ -306,13 +315,12 @@ func parseKWinRawPixelLayout(rect image.Rectangle, results map[string]dbus.Varia
 	if required > maxRawCaptureBytes {
 		return kwinRawPixelLayout{}, fmt.Errorf("screen/kwin: raw frame size %d exceeds %d bytes", required, maxRawCaptureBytes)
 	}
-	isRGBA := false
-	if fv, ok := results["format"]; ok {
-		if f, ok := fv.Value().(uint32); ok && f == 17 {
-			isRGBA = true
-		}
-	}
-	return kwinRawPixelLayout{width: w, height: h, stride: stride, required: required, isRGBA: isRGBA}, nil
+	format, _ := results["format"].Value().(uint32)
+	return kwinRawPixelLayout{
+		width: w, height: h, stride: stride, required: required,
+		isRGBA:        format == kwinRGBA8888 || format == kwinRGBA8888Premultiplied,
+		premultiplied: format == kwinARGB32Premultiplied || format == kwinRGBA8888Premultiplied,
+	}, nil
 }
 
 func decodeKWinRawPixelsStream(ctx context.Context, reader io.Reader, rect image.Rectangle, results map[string]dbus.Variant, region image.Rectangle) (image.Image, error) {
@@ -327,7 +335,7 @@ func decodeKWinRawPixelsStream(ctx context.Context, reader io.Reader, rect image
 	}
 	img := image.NewNRGBA(decoded)
 	var consumed uint64
-	if layout.isRGBA && decoded == full && layout.stride == img.Stride {
+	if layout.isRGBA && !layout.premultiplied && decoded == full && layout.stride == img.Stride {
 		if err := readKWinPixelsExact(ctx, reader, img.Pix, &consumed, layout.required, layout.stride); err != nil {
 			return nil, err
 		}
@@ -376,15 +384,32 @@ func readKWinPixelRow(ctx context.Context, reader io.Reader, img *image.NRGBA, d
 	dstStart := img.PixOffset(decoded.Min.X, y)
 	dst := img.Pix[dstStart : dstStart+decoded.Dx()*4]
 	if layout.isRGBA {
-		return readKWinPixelsExact(ctx, reader, dst, consumed, layout.required, layout.stride)
+		row = dst
 	}
 	if err := readKWinPixelsExact(ctx, reader, row, consumed, layout.required, layout.stride); err != nil {
 		return err
 	}
-	for x := 0; x < len(row); x += 4 {
-		dst[x], dst[x+1], dst[x+2], dst[x+3] = row[x+2], row[x+1], row[x], row[x+3]
+	if !layout.isRGBA {
+		for x := 0; x < len(row); x += 4 {
+			dst[x], dst[x+1], dst[x+2], dst[x+3] = row[x+2], row[x+1], row[x], row[x+3]
+		}
+	}
+	if layout.premultiplied {
+		for i := 0; i < len(dst); i += 4 {
+			alpha := uint16(dst[i+3])
+			for channel := range 3 {
+				dst[i+channel] = unpremultiplyKWinChannel(dst[i+channel], alpha)
+			}
+		}
 	}
 	return nil
+}
+
+func unpremultiplyKWinChannel(channel byte, alpha uint16) byte {
+	if alpha == 0 {
+		return 0
+	}
+	return byte(min(255, (uint16(channel)*255+alpha/2)/alpha))
 }
 
 func readKWinPixelsExact(ctx context.Context, reader io.Reader, dst []byte, consumed *uint64, required uint64, stride int) error {

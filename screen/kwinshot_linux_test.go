@@ -409,6 +409,37 @@ func TestKWinRawCaptureDecodesRowsWithPaddedStrides(t *testing.T) {
 	}
 }
 
+func TestKWinRawCaptureDecodesPremultipliedQtColors(t *testing.T) {
+	for _, fixture := range []struct {
+		name   string
+		format uint32
+		pixels []byte
+	}{
+		{"ARGB32", 6, []byte{32, 64, 128, 128, 0, 0, 0, 0}},
+		{"RGBA8888", 18, []byte{128, 64, 32, 128, 0, 0, 0, 0}},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			meta := map[string]dbus.Variant{
+				"width": dbus.MakeVariant(uint32(2)), "height": dbus.MakeVariant(uint32(1)),
+				"format": dbus.MakeVariant(fixture.format),
+			}
+			for _, region := range []image.Rectangle{{}, image.Rect(0, 0, 1, 1)} {
+				img, err := decodeKWinPixelsStream(t.Context(), bytes.NewReader(fixture.pixels), image.Rectangle{}, meta, region)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := color.NRGBA{R: 255, G: 128, B: 64, A: 128}
+				if got := img.At(0, 0); got != want {
+					t.Errorf("region %v: premultiplied pixel decoded as %+v, want %+v", region, got, want)
+				}
+				if region.Empty() && img.At(1, 0) != (color.NRGBA{}) {
+					t.Errorf("fully transparent pixel was changed: %+v", img.At(1, 0))
+				}
+			}
+		})
+	}
+}
+
 func TestKWinPNGPixelCaptureIgnoresUntrustedRawFormatMetadata(t *testing.T) {
 	source := image.NewNRGBA(image.Rect(0, 0, 2, 1))
 	source.SetNRGBA(0, 0, color.NRGBA{1, 2, 3, 255})
