@@ -205,11 +205,15 @@ func (b *dbusBackend) applyStates(states []uint32, node *Node) {
 }
 
 func (b *dbusBackend) readNodeComponent(ctx context.Context, id NodeID, interfaces []string, node *Node) {
-	if !contains(interfaces, componentIface) {
+	// AT-SPI screen extents are meaningful only for showing, visible components.
+	if !node.Showing || !node.Visible || !contains(interfaces, componentIface) {
 		return
 	}
 	var extents struct{ X, Y, Width, Height int32 }
 	if err := b.call(ctx, id, componentIface+".GetExtents", []any{uint32(0)}, &extents); err != nil {
+		return
+	}
+	if extents.Width <= 0 || extents.Height <= 0 {
 		return
 	}
 	node.Bounds = Rect{X: int(extents.X), Y: int(extents.Y), Width: int(extents.Width), Height: int(extents.Height)}

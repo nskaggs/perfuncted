@@ -3485,6 +3485,42 @@ func TestSyntheticATSPIWindowCorrelationUsesLiveIdentity(t *testing.T) {
 	}
 }
 
+func TestSyntheticATSPIOnlyReportsUsableScreenExtents(t *testing.T) {
+	const showing = 1 << 25
+	const visible = 1 << 30
+	for _, tc := range []struct {
+		name   string
+		state  uint32
+		bounds Rect
+		usable bool
+	}{
+		{"visible on secondary display", visible | showing, Rect{X: -900, Y: -50, Width: 100, Height: 80}, true},
+		{"visible but outside viewport", visible, Rect{X: 10, Y: 15, Width: 100, Height: 80}, false},
+		{"showing without visibility", showing, Rect{X: 10, Y: 15, Width: 100, Height: 80}, false},
+		{"empty extent", visible | showing, Rect{X: 10, Y: 15, Width: 0, Height: 80}, false},
+		{"negative extent", visible | showing, Rect{X: 10, Y: 15, Width: 100, Height: -1}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, id, _ := newSyntheticATSPIBackendWithFrameSetup(t, false, func(_, frame *syntheticATSPINode) {
+				frame.states = []uint32{tc.state}
+				frame.x, frame.y = int32(tc.bounds.X), int32(tc.bounds.Y)
+				frame.width, frame.height = int32(tc.bounds.Width), int32(tc.bounds.Height)
+			})
+			snapshot, err := backend.Snapshot(t.Context(), id, SnapshotOptions{Fresh: true, MaxNodes: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := Rect{}
+			if tc.usable {
+				want = tc.bounds
+			}
+			if snapshot.Root.HasBounds != tc.usable || snapshot.Root.Bounds != want {
+				t.Fatalf("HasBounds=%t Bounds=%+v, want %t %+v", snapshot.Root.HasBounds, snapshot.Root.Bounds, tc.usable, want)
+			}
+		})
+	}
+}
+
 func TestSyntheticATSPIApplicationsAndFreshLookup(t *testing.T) {
 	backend, _, _ := newSyntheticATSPIBackend(t, false)
 	ctx := context.Background()
