@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -570,9 +571,9 @@ func canceledPortalHashContext() context.Context {
 	return ctx
 }
 
-type portalAttackObservable struct{ requests chan dbus.ObjectPath }
+type portalRequestRecorder struct{ requests chan dbus.ObjectPath }
 
-func (p *portalAttackObservable) Screenshot(_ string, opts map[string]dbus.Variant) (dbus.ObjectPath, *dbus.Error) {
+func (p *portalRequestRecorder) Screenshot(_ string, opts map[string]dbus.Variant) (dbus.ObjectPath, *dbus.Error) {
 	token, _ := opts["handle_token"].Value().(string)
 	path := dbus.ObjectPath("/org/freedesktop/portal/desktop/request/fixture/" + token)
 	select {
@@ -598,7 +599,7 @@ func TestScreenshotPortalRejectsForgedResponseAndUnrelatedSignalMember(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, portal := newSyntheticScreenshotPortal(t)
-			provider := &portalAttackObservable{requests: make(chan dbus.ObjectPath, 1)}
+			provider := &portalRequestRecorder{requests: make(chan dbus.ObjectPath, 1)}
 			if err := portal.conn.Export(provider, portalPath, portalSsIf); err != nil {
 				t.Fatal(err)
 			}
@@ -668,6 +669,7 @@ func TestScreenshotPortalRejectsForgedResponseAndUnrelatedSignalMember(t *testin
 
 type syntheticScreenshotPortal struct {
 	conn          *dbus.Conn
+	busProcess    *os.Process
 	busAddress    string
 	mu            sync.Mutex
 	code          uint32
@@ -722,7 +724,7 @@ func newSyntheticScreenshotPortal(t *testing.T) (*PortalDBusBackend, *syntheticS
 	if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
 		t.Fatalf("register screenshot service: %v, %v", reply, err)
 	}
-	portal := &syntheticScreenshotPortal{conn: service, busAddress: addr}
+	portal := &syntheticScreenshotPortal{conn: service, busProcess: proc.Process, busAddress: addr}
 	if exportErr := service.Export(portal, portalPath, portalSsIf); exportErr != nil {
 		t.Fatal(exportErr)
 	}
@@ -805,6 +807,45 @@ func TestSyntheticScreenshotPortalFailsClosedOnPermissionAndFileErrors(t *testin
 				t.Fatal("capture failure not reflected in diagnostics")
 			}
 		})
+	}
+}
+
+func TestScreenshotPortalCancellationDoesNotWaitForAnUnresponsiveBus(t *testing.T) {
+	backend, portal := newSyntheticScreenshotPortal(t)
+	provider := &portalRequestRecorder{requests: make(chan dbus.ObjectPath, 1)}
+	if err := portal.conn.Export(provider, portalPath, portalSsIf); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := backend.Grab(ctx, image.Rectangle{})
+		done <- err
+	}()
+	select {
+	case <-provider.requests:
+	case <-time.After(3 * time.Second):
+		t.Fatal("screenshot request never reached the private bus")
+	}
+
+	if err := portal.busProcess.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = portal.busProcess.Signal(syscall.SIGCONT) }()
+	var status syscall.WaitStatus
+	if _, err := syscall.Wait4(portal.busProcess.Pid, &status, syscall.WUNTRACED, nil); err != nil || !status.Stopped() {
+		t.Fatalf("private bus did not stop: status=%v err=%v", status, err)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) || len(backend.captureGate) != 0 {
+			t.Fatalf("cancelled capture returned %v, gate length=%d", err, len(backend.captureGate))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled capture waited for a reply from the stopped private bus")
 	}
 }
 

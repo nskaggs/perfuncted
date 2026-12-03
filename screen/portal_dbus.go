@@ -261,6 +261,18 @@ func NewPortalDBusBackendForBusContext(ctx context.Context, addr string) (*Porta
 			conn.Close(),
 		)
 	}
+	// This connection belongs to one backend. Keep its response match until
+	// Close so capture completion never has to wait for a RemoveMatch reply.
+	if matchErr := conn.AddMatchSignalContext(ctx,
+		dbus.WithMatchSender(portalDest),
+		dbus.WithMatchInterface(portalReqIf),
+		dbus.WithMatchMember("Response"),
+	); matchErr != nil {
+		return nil, errors.Join(fmt.Errorf("screen/portal: subscribe to screenshot responses: %w", matchErr), conn.Close())
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, errors.Join(ctxErr, conn.Close())
+	}
 	backend := &PortalDBusBackend{conn: conn}
 	backend.initCaptureGate()
 	return backend, nil
@@ -325,17 +337,6 @@ func (b *PortalDBusBackend) Grab(ctx context.Context, rect image.Rectangle) (img
 	ch := make(chan *dbus.Signal, 4)
 	b.conn.Signal(ch)
 	defer b.conn.RemoveSignal(ch)
-	matchOptions := []dbus.MatchOption{
-		dbus.WithMatchSender(portalDest),
-		dbus.WithMatchInterface(portalReqIf),
-		dbus.WithMatchMember("Response"),
-	}
-	if err := b.conn.AddMatchSignalContext(requestCtx, matchOptions...); err != nil {
-		return nil, fmt.Errorf("screen/portal: AddMatch: %w", err)
-	}
-	defer func(cleanupCtx context.Context) {
-		_ = b.conn.RemoveMatchSignalContext(cleanupCtx, matchOptions...)
-	}(context.WithoutCancel(requestCtx))
 
 	obj := b.conn.Object(portalDest, portalPath)
 	opts := map[string]dbus.Variant{
