@@ -315,14 +315,14 @@ func (b *dbusBackend) applyCacheSignalLocked(sig *dbus.Signal) {
 		b.cacheItems = make(map[NodeID]cacheItem)
 	}
 	switch {
-	case strings.HasSuffix(sig.Name, "Cache:AddAccessible"):
+	case atspiSignal(sig.Name, cacheIface, "AddAccessible"):
 		item, ok := cacheItemFromSignal(sig.Body)
 		if !ok || item.Object.BusName != sig.Sender {
 			b.cacheItems, b.cacheApps, b.cache = nil, nil, nil
 			return
 		}
 		b.applyCacheAddLocked(item)
-	case strings.HasSuffix(sig.Name, "Cache:RemoveAccessible"):
+	case atspiSignal(sig.Name, cacheIface, "RemoveAccessible"):
 		ref, ok := cacheObjectRefFromSignal(sig.Body)
 		if !ok || ref.BusName != sig.Sender {
 			b.cacheItems, b.cacheApps, b.cache = nil, nil, nil

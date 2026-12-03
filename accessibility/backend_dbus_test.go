@@ -1497,7 +1497,10 @@ func TestCompleteCacheLoadPromotesDeltaAndKeepsAuthoritativeSiblings(t *testing.
 		Parent:      cacheObjectRef{BusName: root.BusName, ObjectPath: dbus.ObjectPath(root.ObjectPath)},
 		Index:       1,
 	}
-	backend.prepareEvent(&dbus.Signal{Name: cacheIface + ":AddAccessible", Sender: root.BusName, Body: []any{newItem}}, Event{Kind: cacheIface + ":AddAccessible"})
+	backend.prepareEvent(&dbus.Signal{Name: cacheIface + ".AddAccessible", Sender: root.BusName, Body: []any{newItem}}, Event{Kind: cacheIface + ".AddAccessible"})
+	if _, exists := backend.cacheItems[backend.nodeIDLocked(objectRef(newItem.Object))]; !exists {
+		t.Fatal("wire AddAccessible did not update the cache")
+	}
 	if backend.cacheApps[root.BusName] {
 		t.Fatal("Cache:Add delta claimed full-cache completeness")
 	}
@@ -1883,7 +1886,7 @@ func TestChildrenChangedRemovalStalesTargetBeforeAction(t *testing.T) {
 		},
 	}
 	signal := &dbus.Signal{
-		Name:   "org.a11y.atspi.Event.Object:ChildrenChanged",
+		Name:   "org.a11y.atspi.Event.Object.ChildrenChanged",
 		Sender: root.BusName,
 		Path:   dbus.ObjectPath(root.ObjectPath),
 		Body: []any{

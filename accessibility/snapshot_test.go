@@ -911,10 +911,10 @@ func TestSnapshotConcurrentRemovalAndWindowCreationScopeBoundaries(t *testing.T)
 		{"observed descendant removed", observationChange{node: foreign, removedChild: childIdentity, childrenRemove: true}, rootIdentity, "window", true},
 		{"unknown same-app removal", observationChange{node: objectIdentity{busName: root.BusName, objectPath: "/unknown"}, cacheRemove: true}, rootIdentity, "window", true},
 		{"different-app removal", observationChange{node: foreign, cacheRemove: true}, rootIdentity, "window", false},
-		{"foreign window creation", observationChange{kind: "Window:Create", node: foreign}, rootIdentity, "application", false},
-		{"in-app window creation", observationChange{kind: "Window:Create", node: objectIdentity{busName: root.BusName, objectPath: "/window/new"}}, rootIdentity, "application", true},
-		{"in-window scope create unrelated", observationChange{kind: "Window:Create", node: objectIdentity{busName: root.BusName, objectPath: "/window/new"}}, rootIdentity, "window", false},
-		{"desktop scope creation", observationChange{kind: "Window:Create", node: foreign}, objectIdentity{busName: registryName, objectPath: string(desktopPath)}, "desktop", true},
+		{"foreign window creation", observationChange{kind: "org.a11y.atspi.Event.Window.Create", node: foreign}, rootIdentity, "application", false},
+		{"in-app window creation", observationChange{kind: "org.a11y.atspi.Event.Window.Create", node: objectIdentity{busName: root.BusName, objectPath: "/window/new"}}, rootIdentity, "application", true},
+		{"in-window scope create unrelated", observationChange{kind: "org.a11y.atspi.Event.Window.Create", node: objectIdentity{busName: root.BusName, objectPath: "/window/new"}}, rootIdentity, "window", false},
+		{"desktop scope creation", observationChange{kind: "org.a11y.atspi.Event.Window.Create", node: foreign}, objectIdentity{busName: registryName, objectPath: string(desktopPath)}, "desktop", true},
 		{"unknown changed identity", observationChange{unknown: true}, rootIdentity, "window", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

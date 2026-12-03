@@ -26,7 +26,11 @@ type eventStart struct {
 	callerCanceled bool
 }
 
-const observationHistoryLimit = 8192
+const (
+	observationHistoryLimit = 8192
+	eventObjectIface        = "org.a11y.atspi.Event.Object"
+	eventWindowIface        = "org.a11y.atspi.Event.Window"
+)
 
 type objectIdentity struct {
 	busName    string
@@ -259,9 +263,9 @@ func registerEventFamilies(ctx context.Context, registry eventRegistrar, unique 
 
 func subscribeEventMatches(ctx context.Context, access *dbus.Conn) ([][]dbus.MatchOption, error) {
 	matches := [][]dbus.MatchOption{
-		{dbus.WithMatchInterface("org.a11y.atspi.Event.Object")},
+		{dbus.WithMatchInterface(eventObjectIface)},
 		{dbus.WithMatchInterface("org.a11y.atspi.Event.Focus")},
-		{dbus.WithMatchInterface("org.a11y.atspi.Event.Window")},
+		{dbus.WithMatchInterface(eventWindowIface)},
 		{dbus.WithMatchInterface(cacheIface)},
 	}
 	for i, match := range matches {
@@ -680,7 +684,7 @@ func (b *dbusBackend) prepareEventTransition(sig *dbus.Signal, event Event) (Eve
 		return event, false
 	}
 
-	cacheSignal := sig != nil && stringsHasCachePrefix(sig.Name)
+	cacheSignal := sig != nil && cacheSignalName(sig.Name)
 	items := b.cacheItems
 	apps := b.cacheApps
 	previousGeneration := b.generation
@@ -697,7 +701,7 @@ func (b *dbusBackend) prepareEventTransition(sig *dbus.Signal, event Event) (Eve
 		// Cache publication and updates key entries through nodeIDLocked.
 		// AddAccessible never revokes identities; keep those canonical keys
 		// instead of reallocating the entire map for every added or moved node.
-		if items != nil && !strings.HasSuffix(sig.Name, "Cache:AddAccessible") {
+		if items != nil && !atspiSignal(sig.Name, cacheIface, "AddAccessible") {
 			rekeyed := make(map[NodeID]cacheItem, len(items))
 			for _, item := range items {
 				ref := objectRef{BusName: item.Object.BusName, ObjectPath: item.Object.ObjectPath}
@@ -720,13 +724,13 @@ func (b *dbusBackend) transitionObjectHandlesLocked(sig *dbus.Signal) {
 	}
 	name := sig.Name
 	switch {
-	case strings.HasSuffix(name, "Window:Destroy"):
+	case atspiSignal(name, eventWindowIface, "Destroy"):
 		b.revokeOrInvalidateLocked(objectIdentity{busName: sig.Sender, objectPath: string(sig.Path)})
-	case strings.HasSuffix(name, "Cache:RemoveAccessible"):
+	case atspiSignal(name, cacheIface, "RemoveAccessible"):
 		b.transitionCacheRemovalLocked(sig)
-	case strings.HasSuffix(name, "Object:ChildrenChanged"):
+	case atspiSignal(name, eventObjectIface, "ChildrenChanged"):
 		b.transitionChildrenRemovalLocked(sig)
-	case strings.HasSuffix(name, "Object:StateChanged"):
+	case atspiSignal(name, eventObjectIface, "StateChanged"):
 		b.transitionDefunctLocked(sig)
 	}
 }
@@ -835,7 +839,7 @@ func (b *dbusBackend) recordObservationLocked(sig *dbus.Signal, event Event, rev
 		change.unknown = true
 	} else {
 		switch {
-		case strings.HasSuffix(sig.Name, "Cache:AddAccessible"):
+		case atspiSignal(sig.Name, cacheIface, "AddAccessible"):
 			change.cacheAdd = true
 			item, ok := cacheItemFromSignal(sig.Body)
 			if !ok || item.Object.BusName != sig.Sender || item.Application.BusName != item.Object.BusName {
@@ -848,9 +852,9 @@ func (b *dbusBackend) recordObservationLocked(sig *dbus.Signal, event Event, rev
 					change.unknown = true
 				}
 			}
-		case strings.HasSuffix(sig.Name, "Cache:RemoveAccessible"):
+		case atspiSignal(sig.Name, cacheIface, "RemoveAccessible"):
 			b.recordCacheRemovalObservationLocked(&change, sig)
-		case strings.HasSuffix(sig.Name, "Object:ChildrenChanged") && len(sig.Body) > 0 && sig.Body[0] == "remove":
+		case atspiSignal(sig.Name, eventObjectIface, "ChildrenChanged") && len(sig.Body) > 0 && sig.Body[0] == "remove":
 			b.recordChildrenRemovalObservationLocked(&change, sig)
 		default:
 			if !change.node.valid() {
@@ -1040,8 +1044,12 @@ func (b *dbusBackend) deliverEvent(event Event) {
 	}
 }
 
-func stringsHasCachePrefix(name string) bool {
-	return strings.HasPrefix(name, cacheIface+":") || strings.Contains(name, ".Cache:")
+func atspiSignal(name, iface, member string) bool {
+	return name == iface+"."+member || name == iface+":"+member
+}
+
+func cacheSignalName(name string) bool {
+	return strings.HasPrefix(name, cacheIface+".") || strings.HasPrefix(name, cacheIface+":")
 }
 
 func eventCleanupContext() (context.Context, context.CancelFunc) {

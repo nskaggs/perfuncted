@@ -130,7 +130,7 @@ func referencePerformanceCacheTransition(b *dbusBackend, sig *dbus.Signal, event
 		return event, false
 	}
 
-	cacheSignal := sig != nil && stringsHasCachePrefix(sig.Name)
+	cacheSignal := sig != nil && cacheSignalName(sig.Name)
 	items := b.cacheItems
 	apps := b.cacheApps
 	previousGeneration := b.generation

@@ -229,7 +229,7 @@ func observationChangeError(change observationChange, rootID, root objectIdentit
 	if _, relevant := nodes[change.node]; relevant {
 		return fmt.Errorf("%w: provider state changed for an observed object", ErrObservationChanged)
 	}
-	if strings.HasSuffix(change.kind, "Window:Create") &&
+	if atspiSignal(change.kind, eventWindowIface, "Create") &&
 		(root.busName == registryName || (rootRole == "application" && change.node.busName == root.busName)) {
 		return fmt.Errorf("%w: window creation could add a semantic match to the observed scope", ErrObservationChanged)
 	}

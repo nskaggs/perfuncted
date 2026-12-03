@@ -1175,6 +1175,35 @@ func startSyntheticEventBus(t *testing.T, reject map[string]bool) (*dbus.Conn, *
 	t.Cleanup(func() { _ = client.Close() })
 	return service, &dbusBackend{generation: 1, access: client}, reg
 }
+func TestAccessibilityWindowDestroyedOnPrivateBusRevokesHandle(t *testing.T) {
+	service, b, _ := startSyntheticEventBus(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	events, err := b.Events(ctx, EventOptions{Buffer: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "/org/a11y/atspi/accessible/window"
+	const kind = "org.a11y.atspi.Event.Window.Destroy"
+	b.mu.Lock()
+	id := b.nodeIDLocked(objectRef{BusName: service.Names()[0], ObjectPath: path})
+	b.mu.Unlock()
+	if err := service.Emit(path, kind, "", int32(0), int32(0), dbus.MakeVariant(""), map[string]dbus.Variant{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-events:
+		if event.Kind != kind || event.Node.BusName != id.BusName {
+			t.Fatalf("unexpected wire event: %+v", event)
+		}
+	case <-ctx.Done():
+		t.Fatal("Window.Destroy was not delivered")
+	}
+	if err := b.validateHandle(id); !errors.Is(err, ErrStaleNode) {
+		t.Fatalf("destroyed window handle validation = %v, want ErrStaleNode", err)
+	}
+}
+
 func TestAccessibilityPrivateBusEventSubscriptionLifecycle(t *testing.T) {
 	service, b, registry := startSyntheticEventBus(t, nil)
 	ctx, cancel := context.WithCancel(context.Background())

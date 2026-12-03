@@ -34,7 +34,7 @@ func TestFreshWindowResolutionObservationChangeRelevanceMatrix(t *testing.T) {
 		{"observed window", observationChange{node: windowID}, true},
 		{"new unknown child of application", observationChange{cacheAdd: true, node: objectIdentity{busName: appID.busName, objectPath: "/new-child"}, parent: appID}, true},
 		{"removed observed window", observationChange{childrenRemove: true, removedChild: windowID, node: foreignID}, true},
-		{"window creation same application", observationChange{kind: "org.a11y.atspi.Event.Window:Create", node: objectIdentity{busName: appID.busName, objectPath: "/new-window"}}, true},
+		{"window creation same application", observationChange{kind: "org.a11y.atspi.Event.Window.Create", node: objectIdentity{busName: appID.busName, objectPath: "/new-window"}}, true},
 		{"foreign unrelated property", observationChange{kind: "org.a11y.atspi.Event.Object:PropertyChange", node: foreignID}, false},
 		{"foreign unrelated cache addition", observationChange{cacheAdd: true, node: foreignID}, false},
 	} {
