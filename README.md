@@ -80,7 +80,8 @@ pf input sendkeys '{ctrl+l}'
 pf screen grab --out screenshot.png
 ```
 
-Run a sequence of commands with `pf run task.pf`.
+Run a sequence of commands from a regular file with `pf run task.pf`, or use
+`pf run -` to read commands from standard input.
 
 ## Capabilities
 

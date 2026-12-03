@@ -86,37 +86,32 @@ type scriptRunner struct {
 	scriptFromStdin   bool
 }
 
-func validateControlledScriptFile(f *os.File) error {
+func validateScriptFile(f *os.File) error {
 	info, err := f.Stat()
 	if err != nil {
 		return err
 	}
 	if !info.Mode().IsRegular() {
-		return errors.New("workflow controls require a regular script file")
+		return errors.New("script path must be a regular file")
 	}
 	return nil
 }
 
-func openScriptFile(path string, controlled bool) (*os.File, error) {
+func openScriptFile(path string) (*os.File, error) {
 	cleanPath := filepath.Clean(path)
 	root, err := os.OpenRoot(filepath.Dir(cleanPath))
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	flags := os.O_RDONLY
-	if controlled {
-		flags |= unix.O_NONBLOCK
-	}
-	file, err := root.OpenFile(filepath.Base(cleanPath), flags, 0)
+	// Opening without blocking lets us reject named pipes before reading them.
+	file, err := root.OpenFile(filepath.Base(cleanPath), os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
-	if controlled {
-		if err := validateControlledScriptFile(file); err != nil {
-			_ = file.Close()
-			return nil, err
-		}
+	if err := validateScriptFile(file); err != nil {
+		_ = file.Close()
+		return nil, err
 	}
 	return file, nil
 }
@@ -129,7 +124,7 @@ func runCmd(
 	cmd := &cobra.Command{
 		Use:   "run FILE",
 		Short: "Run CLI commands from a script file or stdin",
-		Long: `Run CLI commands from a script file or stdin.
+		Long: `Run CLI commands from a regular script file, or use '-' to read stdin.
 
 Scripted window moves preserve coordinates whose flags are omitted.
 
@@ -167,7 +162,7 @@ control record is safely recovered by starting another run with the same ID.`,
 			if path == "-" {
 				r = cmd.InOrStdin()
 			} else {
-				f, err := openScriptFile(path, workflowID != "")
+				f, err := openScriptFile(path)
 				if err != nil {
 					return err
 				}

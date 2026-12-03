@@ -17,27 +17,35 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestReviewControlledWorkflowRejectsNonregularScript(t *testing.T) {
+func TestRunRejectsNonregularScriptPaths(t *testing.T) {
 	fifo := filepath.Join(t.TempDir(), "script.fifo")
 	if err := unix.Mkfifo(fifo, 0600); err != nil {
 		t.Fatal(err)
 	}
 	// O_RDWR keeps the FIFO open without blocking the test itself. The
-	// controlled runner must reject it before opening a desktop or reading.
+	// runner must reject it before opening a desktop or reading.
 	fd, err := unix.Open(fifo, unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unix.Close(fd)
-	for _, path := range []string{fifo, "/dev/null"} {
-		t.Run(filepath.Base(path), func(t *testing.T) {
-			id := "rv-" + workflow.New(context.Background(), "").ID()[:24]
+	id := "rv-" + workflow.New(context.Background(), "").ID()[:24]
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"controlled FIFO", []string{fifo, "--workflow-id", id}},
+		{"controlled device", []string{"/dev/null", "--workflow-id", id}},
+		{"uncontrolled FIFO", []string{fifo}},
+		{"uncontrolled device", []string{"/dev/null"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			called := false
 			cmd := runCmd(func(context.Context) (*perfuncted.Session, error) {
 				called = true
 				return nil, errors.New("unexpected session open")
 			}, nil)
-			cmd.SetArgs([]string{path, "--workflow-id", id})
+			cmd.SetArgs(tc.args)
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -54,7 +62,7 @@ func TestReviewControlledWorkflowRejectsNonregularScript(t *testing.T) {
 	}
 }
 
-func TestReviewControlledWorkflowScriptStatFailure(t *testing.T) {
+func TestScriptFileStatFailure(t *testing.T) {
 	file, err := os.CreateTemp(t.TempDir(), "script-*.pf")
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +70,7 @@ func TestReviewControlledWorkflowScriptStatFailure(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateControlledScriptFile(file); !errors.Is(err, os.ErrClosed) {
+	if err := validateScriptFile(file); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("closed script stat error=%v", err)
 	}
 }
