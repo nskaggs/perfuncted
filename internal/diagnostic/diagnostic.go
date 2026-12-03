@@ -2,8 +2,10 @@
 package diagnostic
 
 import (
+	"slices"
 	"strings"
 
+	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/probe"
@@ -32,14 +34,47 @@ func RedactProbeResults(results []probe.Result, environment []string) []probe.Re
 	}
 	redacted := append([]probe.Result(nil), results...)
 	values := EnvironmentMap(environment)
-	for i := range redacted {
-		for _, key := range []string{"DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"} {
-			if value := values[key]; value != "" {
-				redacted[i].Reason = strings.ReplaceAll(redacted[i].Reason, value, "<set>")
-			}
+	address := values["DBUS_SESSION_BUS_ADDRESS"]
+	privateValues := append([]string{address, values["XDG_RUNTIME_DIR"]}, unixBusEndpoints(address)...)
+	// Match the complete address or endpoint before a shorter runtime path.
+	slices.SortFunc(privateValues, func(a, b string) int { return len(b) - len(a) })
+	var replacements []string
+	for _, value := range privateValues {
+		if value != "" {
+			replacements = append(replacements, value, "<set>")
 		}
 	}
+	replacer := strings.NewReplacer(replacements...)
+	for i := range redacted {
+		redacted[i].Reason = replacer.Replace(redacted[i].Reason)
+	}
 	return redacted
+}
+
+// Unix dial errors contain the decoded endpoint without its D-Bus address syntax.
+func unixBusEndpoints(address string) []string {
+	var endpoints []string
+	for candidate := range strings.SplitSeq(address, ";") {
+		fields, ok := strings.CutPrefix(candidate, "unix:")
+		if !ok {
+			continue
+		}
+		for field := range strings.SplitSeq(fields, ",") {
+			key, encoded, _ := strings.Cut(field, "=")
+			if key != "path" && key != "abstract" {
+				continue
+			}
+			decoded, err := dbus.UnescapeBusAddressValue(encoded)
+			if err != nil || decoded == "" {
+				continue
+			}
+			if key == "abstract" {
+				decoded = "@" + decoded
+			}
+			endpoints = append(endpoints, decoded)
+		}
+	}
+	return endpoints
 }
 
 // Environment returns the allowlisted environment metadata suitable for a

@@ -1,12 +1,34 @@
 package diagnostic
 
 import (
-	"github.com/nskaggs/perfuncted/v2/internal/env"
-	"github.com/nskaggs/perfuncted/v2/internal/probe"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/nskaggs/perfuncted/v2/internal/env"
+	"github.com/nskaggs/perfuncted/v2/internal/probe"
 )
+
+func TestProbesRedactDecodedDBusSocketOutsideRuntimeDir(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "private dial endpoint")
+	rt := env.FromEnviron([]string{
+		"WAYLAND_DISPLAY=missing-pf-wayland",
+		"XDG_RUNTIME_DIR=" + t.TempDir(),
+		"XDG_SESSION_TYPE=wayland",
+		"XDG_CURRENT_DESKTOP=GNOME",
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + strings.ReplaceAll(socket, " ", "%20"),
+	})
+	for _, result := range Probes(rt)["screen"] {
+		if result.Name == "gnome-native" {
+			if !strings.Contains(result.Reason, "dial unix <set>") || strings.Contains(result.Reason, socket) {
+				t.Fatalf("GNOME diagnostic exposed the D-Bus socket or lost dial evidence: %+v", result)
+			}
+			return
+		}
+	}
+	t.Fatal("no GNOME screen probe")
+}
 
 func TestEnvironmentFiltersAndRedacts(t *testing.T) {
 	t.Parallel()
