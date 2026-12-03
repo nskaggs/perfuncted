@@ -91,7 +91,7 @@ func TestGnomeShellCaptureMethodNamesAreBounded(t *testing.T) {
 func TestGnomeShellScreenshotProbePrivateBusAvailability(t *testing.T) {
 	_, portal := newSyntheticScreenshotPortal(t)
 	rt := env.FromEnviron([]string{"DBUS_SESSION_BUS_ADDRESS=" + portal.busAddress})
-	missing := checkGnomeShellScreenshot(rt, compositor.GNOME)
+	missing := checkGnomeShellScreenshot(context.Background(), rt, compositor.GNOME)
 	if missing.Available || !strings.Contains(missing.Reason, "not on session bus") {
 		t.Fatalf("missing GNOME service advertised: %+v", missing)
 	}
@@ -103,7 +103,7 @@ func TestGnomeShellScreenshotProbePrivateBusAvailability(t *testing.T) {
 	if err := portal.conn.Export(fake, gnomeShellShotPath, gnomeShellShotIface); err != nil {
 		t.Fatal(err)
 	}
-	available := checkGnomeShellScreenshot(rt, compositor.GNOME)
+	available := checkGnomeShellScreenshot(context.Background(), rt, compositor.GNOME)
 	if !available.Available || !strings.Contains(available.Reason, "unsafe mode") {
 		t.Fatalf("authorized GNOME service not advertised: %+v", available)
 	}
@@ -114,7 +114,7 @@ func TestGnomeShellScreenshotProbePrivateBusAvailability(t *testing.T) {
 	if observed == 0 {
 		t.Fatal("probe did not perform an authorization capture")
 	}
-	denied := checkGnomeShellScreenshot(rt, compositor.GNOME)
+	denied := checkGnomeShellScreenshot(context.Background(), rt, compositor.GNOME)
 	if denied.Available || !strings.Contains(denied.Reason, "permission denied") {
 		t.Fatalf("denied GNOME service advertised: %+v", denied)
 	}

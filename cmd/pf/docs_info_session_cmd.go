@@ -112,7 +112,10 @@ func infoCmd(
 				return err
 			}
 			defer session.Close()
-			report := buildInfoReport(session)
+			report, err := buildInfoReport(cmd.Context(), session)
+			if err != nil {
+				return err
+			}
 			if mode == outputModeJSON {
 				enc := json.NewEncoder(cmd.OutOrStdout())
 				enc.SetIndent("", "  ")

@@ -193,31 +193,34 @@ func openScreenBackends(ctx context.Context, fallback error, candidates ...func(
 
 // ProbeRuntime returns availability details for rt in backend priority order.
 func ProbeRuntime(rt env.Runtime) []probe.Result {
-	kind := compositor.DetectRuntime(rt)
+	return ProbeRuntimeContext(context.Background(), rt)
+}
+
+// ProbeRuntimeContext bounds availability checks by ctx.
+func ProbeRuntimeContext(ctx context.Context, rt env.Runtime) []probe.Result {
+	kind, err := compositor.DetectRuntimeContext(ctx, rt)
+	if err != nil {
+		return nil
+	}
 	if selected := rt.Get("PF_SCREEN_BACKEND"); selected != "" {
 		if selected == "kwin-shot2" {
-			return probe.SelectBest([]probe.Result{checkKWinShot(rt, kind)})
+			return probe.SelectBest([]probe.Result{checkKWinShot(ctx, rt, kind)})
 		}
 		return []probe.Result{{Name: selected, Reason: "unsupported explicit backend"}}
 	}
-	globals := wl.ListGlobals(rt.SocketPath())
+	globals := wl.ListGlobalsContext(ctx, rt.SocketPath())
 
 	return probe.SelectBest([]probe.Result{
-		checkKWinShot(rt, kind),
-		checkGnomeNative(rt, kind),
+		checkKWinShot(ctx, rt, kind),
+		gnomebridge.ProbeCapabilityContext(ctx, rt, gnomebridge.CapabilityScreen),
 		checkWlrScreencopy(globals),
 		checkExtCapture(globals),
-		checkGnomeShellScreenshot(rt, kind),
-		checkPortalDbus(rt),
+		checkGnomeShellScreenshot(ctx, rt, kind),
+		checkPortalDbus(ctx, rt),
 	})
 }
 
-func checkGnomeNative(rt env.Runtime, kind compositor.Session) probe.Result {
-	_ = kind
-	return gnomebridge.ProbeCapability(rt, gnomebridge.CapabilityScreen)
-}
-
-func checkKWinShot(rt env.Runtime, kind compositor.Session) probe.Result {
+func checkKWinShot(ctx context.Context, rt env.Runtime, kind compositor.Session) probe.Result {
 	r := probe.Result{Name: "kwin-shot2"}
 	if kind != compositor.KDE {
 		r.Reason = "not a KDE Plasma session"
@@ -225,7 +228,7 @@ func checkKWinShot(rt env.Runtime, kind compositor.Session) probe.Result {
 	}
 	// The native constructor verifies capture authorization as well as
 	// D-Bus reachability.
-	ctx, cancel := dbusutil.ProbeContext(context.Background())
+	ctx, cancel := dbusutil.ProbeContext(ctx)
 	defer cancel()
 	b, err := NewKWinShotBackendForBusContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
 	if err != nil {
@@ -264,13 +267,13 @@ func checkExtCapture(globals map[string]bool) probe.Result {
 	return r
 }
 
-func checkPortalDbus(rt env.Runtime) probe.Result {
+func checkPortalDbus(ctx context.Context, rt env.Runtime) probe.Result {
 	r := probe.Result{Name: "portal"}
 	if rt.Get("DBUS_SESSION_BUS_ADDRESS") == "" {
 		r.Reason = "D-Bus session unavailable"
 		return r
 	}
-	ctx, cancel := dbusutil.ProbeContext(context.Background())
+	ctx, cancel := dbusutil.ProbeContext(ctx)
 	defer cancel()
 	conn, err := dbusutil.SessionBusAddressContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
 	if err != nil {
@@ -291,13 +294,13 @@ func checkPortalDbus(rt env.Runtime) probe.Result {
 	return r
 }
 
-func checkGnomeShellScreenshot(rt env.Runtime, kind compositor.Session) probe.Result {
+func checkGnomeShellScreenshot(ctx context.Context, rt env.Runtime, kind compositor.Session) probe.Result {
 	r := probe.Result{Name: "gnome-shell-screenshot"}
 	if kind != compositor.GNOME {
 		r.Reason = "not a GNOME session"
 		return r
 	}
-	ctx, cancel := dbusutil.ProbeContext(context.Background())
+	ctx, cancel := dbusutil.ProbeContext(ctx)
 	defer cancel()
 	b, err := NewGnomeShellScreenshotBackendForBusContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
 	if err != nil {

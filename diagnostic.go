@@ -83,12 +83,18 @@ func (s *sessionCore) CaptureFailureBundle(ctx context.Context, options FailureB
 		return "", fmt.Errorf("perfuncted: create failure bundle directory %q: %w", directory, err)
 	}
 
+	probeCtx, cancelProbes := s.diagnosticContext(ctx)
+	kind, _ := compositor.DetectRuntimeContext(probeCtx, s.env)
+	probes := diagnostic.ProbesContext(probeCtx, s.env)
+	probeErr := probeCtx.Err()
+	cancelProbes()
+
 	manifest := failureManifest{
 		FormatVersion:     2,
 		CapturedAt:        time.Now().UTC(),
 		Operation:         options.Operation,
 		Target:            string(s.Target().Kind()),
-		Compositor:        compositor.DetectRuntime(s.env).String(), //nolint:contextcheck // Runtime detection has no contextual API; bundle records a best-effort snapshot.
+		Compositor:        kind.String(),
 		Environment:       diagnostic.Environment(s.env.EnvList()),
 		Build:             diagnostic.CurrentBuildInfo(),
 		LogDirectory:      s.LogPath(),
@@ -96,7 +102,7 @@ func (s *sessionCore) CaptureFailureBundle(ctx context.Context, options FailureB
 		Capabilities:      diagnosticCapabilities(s.Capabilities()),
 		Timeouts:          s.Timeouts(),
 		TimeoutProvenance: s.timeoutProvenance(),
-		Probes:            diagnostic.Probes(s.env), //nolint:contextcheck // probe APIs are synchronous and do not accept a context.
+		Probes:            probes,
 		ArtifactErrors:    make(map[string]string),
 	}
 	if options.Error != nil {
@@ -104,6 +110,9 @@ func (s *sessionCore) CaptureFailureBundle(ctx context.Context, options FailureB
 	}
 
 	artifactErrors := s.captureFailureArtifacts(ctx, directory, &manifest, options)
+	if probeErr != nil {
+		artifactErrors = errors.Join(artifactErrors, fmt.Errorf("desktop probes: %w", probeErr))
+	}
 
 	manifest.Artifacts = uniqueSortedStrings(manifest.Artifacts)
 	manifest.ArtifactErrors = copyStringMap(manifest.ArtifactErrors)

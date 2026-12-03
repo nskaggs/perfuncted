@@ -2,6 +2,7 @@
 package diagnostic
 
 import (
+	"context"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,13 +19,33 @@ import (
 // Probes reports the availability of every diagnostic surface using the same
 // runtime snapshot and redacts sensitive values from probe reasons.
 func Probes(rt env.Runtime) map[string][]probe.Result {
-	environment := rt.EnvList()
-	return map[string][]probe.Result{
-		"screen": RedactProbeResults(screen.ProbeRuntime(rt), environment),
-		"input":  RedactProbeResults(input.ProbeRuntime(rt), environment),
-		"window": RedactProbeResults(window.ProbeRuntime(rt), environment),
-		"output": RedactProbeResults(output.ProbeRuntime(rt), environment),
+	return ProbesContext(context.Background(), rt)
+}
+
+// ProbesContext returns the redacted surfaces that completed before ctx ended.
+func ProbesContext(ctx context.Context, rt env.Runtime) map[string][]probe.Result {
+	surfaces := []struct {
+		name string
+		run  func(context.Context, env.Runtime) []probe.Result
+	}{
+		{"screen", screen.ProbeRuntimeContext},
+		{"input", input.ProbeRuntimeContext},
+		{"window", window.ProbeRuntimeContext},
+		{"output", output.ProbeRuntimeContext},
 	}
+	results := make(map[string][]probe.Result, len(surfaces))
+	environment := rt.EnvList()
+	for _, surface := range surfaces {
+		if ctx.Err() != nil {
+			break
+		}
+		found := surface.run(ctx, rt)
+		if ctx.Err() != nil {
+			break
+		}
+		results[surface.name] = RedactProbeResults(found, environment)
+	}
+	return results
 }
 
 // RedactProbeResults returns a copy of results with routing values removed

@@ -47,16 +47,16 @@ func TestSyntheticWindowProbeUnavailableCompositorServices(t *testing.T) {
 		{"KDE invalid bus", brokenBus, compositor.KDE, "D-Bus unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := checkKWinScript(tc.rt, tc.session)
+			r := checkKWinScript(context.Background(), tc.rt, tc.session)
 			if r.Available || !strings.Contains(r.Reason, tc.want) {
 				t.Fatalf("unexpected KWin probe %+v", r)
 			}
 		})
 	}
-	if r := checkGnomeShellEval(absent, compositor.X11); r.Available || !strings.Contains(r.Reason, "not a GNOME") {
+	if r := checkGnomeShellEval(context.Background(), absent, compositor.X11); r.Available || !strings.Contains(r.Reason, "not a GNOME") {
 		t.Fatalf("X11 GNOME %+v", r)
 	}
-	if r := checkGnomeShellEval(brokenBus, compositor.GNOME); r.Available || r.Reason == "" {
+	if r := checkGnomeShellEval(context.Background(), brokenBus, compositor.GNOME); r.Available || r.Reason == "" {
 		t.Fatalf("unavailable GNOME %+v", r)
 	}
 }

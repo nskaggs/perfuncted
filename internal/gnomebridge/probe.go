@@ -16,20 +16,31 @@ import (
 // negotiation, and capability checking used by window, input, screen, and
 // clipboard backends.
 func ProbeCapability(rt env.Runtime, capability string) probe.Result {
-	return probeCapability(rt, capability, NewClientForBus)
+	return ProbeCapabilityContext(context.Background(), rt, capability)
+}
+
+// ProbeCapabilityContext performs GNOME bridge discovery and negotiation within ctx.
+func ProbeCapabilityContext(ctx context.Context, rt env.Runtime, capability string) probe.Result {
+	return probeCapability(ctx, rt, capability, NewClientForBus)
 }
 
 func probeCapability(
+	ctx context.Context,
 	rt env.Runtime,
 	capability string,
 	connect func(context.Context, string) (*Client, error),
 ) probe.Result {
 	r := probe.Result{Name: "gnome-native"}
-	if compositor.DetectRuntime(rt) != compositor.GNOME {
+	kind, err := compositor.DetectRuntimeContext(ctx, rt)
+	if err != nil {
+		r.Reason = err.Error()
+		return r
+	}
+	if kind != compositor.GNOME {
 		r.Reason = "not a GNOME session"
 		return r
 	}
-	bridge, err := connect(context.Background(), rt.Get("DBUS_SESSION_BUS_ADDRESS"))
+	bridge, err := connect(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
 	if err != nil {
 		r.Reason = err.Error()
 		return r

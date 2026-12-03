@@ -7,6 +7,7 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,6 +18,8 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2/accessibility"
 	"github.com/nskaggs/perfuncted/v2/internal/diagnostic"
+	"github.com/nskaggs/perfuncted/v2/internal/env"
+	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/output"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
@@ -664,6 +667,56 @@ func TestFailureBundleOmitsFreeformCapabilityDiagnostics(t *testing.T) {
 		}
 	}
 	t.Fatal("manifest lost the structured screen capability status")
+}
+
+func TestFailureBundleCancellationInterruptsSilentDesktopProbe(t *testing.T) {
+	socket := filepath.Join(testutil.ShortSocketDir(t), "wl")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := listener.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	session := newSessionForTesting(nil, nil, nil, nil, nil)
+	defer session.Close()
+	session.env = env.FromEnviron([]string{"WAYLAND_DISPLAY=" + socket})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	directory := t.TempDir()
+	done := make(chan error, 1)
+	go func() {
+		_, err := session.CaptureFailureBundle(ctx, FailureBundleOptions{Directory: directory})
+		done <- err
+	}()
+	conn, err := listener.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("failure bundle returned %v after probe cancellation", err)
+		}
+	case <-time.After(time.Second):
+		_ = conn.Close()
+		_ = listener.Close()
+		select {
+		case delayedErr := <-done:
+			t.Fatalf("failure bundle waited for the unresponsive desktop after cancellation: %v", delayedErr)
+		case <-time.After(time.Second):
+			t.Fatal("failure bundle did not return after the desktop socket closed")
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(directory, "manifest.json")); err != nil {
+		t.Fatalf("failure bundle lost the partial manifest: %v", err)
+	}
 }
 
 // A failure bundle aggregates failures from independent capture components.

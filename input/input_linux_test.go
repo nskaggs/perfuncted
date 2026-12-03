@@ -201,7 +201,7 @@ func TestProbeSelectBest_NoneAvailable(t *testing.T) {
 
 func TestCheckXTest_NoDisplay(t *testing.T) {
 	rt := emptyRuntime()
-	r := checkXTest(rt)
+	r := checkXTest(context.Background(), rt)
 	if r.Available {
 		t.Error("xtest should not be available without DISPLAY")
 	}

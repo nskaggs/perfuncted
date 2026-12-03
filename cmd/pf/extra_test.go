@@ -61,9 +61,32 @@ func TestBuildInfoReportUsesSessionRuntime(t *testing.T) {
 	}
 	defer session.Close()
 
-	got := buildInfoReport(session)
+	got, err := buildInfoReport(context.Background(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got, want := got.Compositor, "wlroots Wayland"; got != want {
 		t.Fatalf("Compositor = %q, want %q", got, want)
+	}
+}
+
+func TestInfoCancellationAfterOpenWritesNoReport(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := infoCmd(func(context.Context) (*perfuncted.Session, error) {
+		cancel()
+		return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil), nil
+	})
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(io.Discard)
+	cmd.SilenceUsage = true
+	cmd.SetArgs([]string{"--output", "json"})
+	if err := cmd.ExecuteContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("info returned %v after cancellation", err)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("info wrote %d bytes after cancellation", stdout.Len())
 	}
 }
 

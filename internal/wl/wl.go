@@ -937,10 +937,15 @@ func SocketReachable(sock string) bool {
 // ListGlobals connects to sock, enumerates all advertised globals, and returns
 // a set of interface names. Returns nil if the socket is unreachable.
 func ListGlobals(sock string) map[string]bool {
+	return ListGlobalsContext(context.Background(), sock)
+}
+
+// ListGlobalsContext enumerates advertised globals while ctx is active.
+func ListGlobalsContext(ctx context.Context, sock string) map[string]bool {
 	if sock == "" {
 		return nil
 	}
-	s, err := NewSession(sock)
+	s, err := NewSessionContext(ctx, sock)
 	if err != nil {
 		return nil
 	}

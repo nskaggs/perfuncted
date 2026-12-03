@@ -292,23 +292,26 @@ func openX11Runtime(ctx context.Context, display string) (Manager, error) {
 
 // ProbeRuntime returns availability details for rt in backend priority order.
 func ProbeRuntime(rt env.Runtime) []probe.Result {
-	kind := compositor.DetectRuntime(rt)
-	globals := wl.ListGlobals(rt.SocketPath())
+	return ProbeRuntimeContext(context.Background(), rt)
+}
+
+// ProbeRuntimeContext bounds availability checks by ctx.
+func ProbeRuntimeContext(ctx context.Context, rt env.Runtime) []probe.Result {
+	kind, err := compositor.DetectRuntimeContext(ctx, rt)
+	if err != nil {
+		return nil
+	}
+	globals := wl.ListGlobalsContext(ctx, rt.SocketPath())
 
 	return probe.SelectBest([]probe.Result{
-		checkKWinScript(rt, kind),
-		checkGnomeNative(rt, kind),
-		checkGnomeShellEval(rt, kind),
+		checkKWinScript(ctx, rt, kind),
+		gnomebridge.ProbeCapabilityContext(ctx, rt, gnomebridge.CapabilityWindows),
+		checkGnomeShellEval(ctx, rt, kind),
 		checkForeignToplevel(globals),
 	})
 }
 
-func checkGnomeNative(rt env.Runtime, kind compositor.Session) probe.Result {
-	_ = kind
-	return gnomebridge.ProbeCapability(rt, gnomebridge.CapabilityWindows)
-}
-
-func checkKWinScript(rt env.Runtime, kind compositor.Session) probe.Result {
+func checkKWinScript(ctx context.Context, rt env.Runtime, kind compositor.Session) probe.Result {
 	r := probe.Result{Name: "kwin-scripting"}
 	if kind != compositor.KDE {
 		r.Reason = "not a KDE Plasma session"
@@ -318,7 +321,7 @@ func checkKWinScript(rt env.Runtime, kind compositor.Session) probe.Result {
 		r.Reason = "D-Bus unavailable"
 		return r
 	}
-	ctx, cancel := dbusutil.ProbeContext(context.Background())
+	ctx, cancel := dbusutil.ProbeContext(ctx)
 	defer cancel()
 	conn, err := dbusutil.SessionBusAddressContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
 	if err != nil {
@@ -341,13 +344,13 @@ func checkKWinScript(rt env.Runtime, kind compositor.Session) probe.Result {
 	return r
 }
 
-func checkGnomeShellEval(rt env.Runtime, kind compositor.Session) probe.Result {
+func checkGnomeShellEval(ctx context.Context, rt env.Runtime, kind compositor.Session) probe.Result {
 	r := probe.Result{Name: "gnome-shell-eval"}
 	if kind != compositor.GNOME {
 		r.Reason = "not a GNOME session"
 		return r
 	}
-	ctx, cancel := dbusutil.ProbeContext(context.Background())
+	ctx, cancel := dbusutil.ProbeContext(ctx)
 	defer cancel()
 	g, err := NewGnomeManagerForBusContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
 	if err != nil {

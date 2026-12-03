@@ -18,7 +18,7 @@ func TestProbeCapabilityPrefersAdvertisedGNOMEBridge(t *testing.T) {
 		"XDG_CURRENT_DESKTOP=GNOME",
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/session",
 	})
-	got := probeCapability(rt, CapabilityInput, func(_ context.Context, address string) (*Client, error) {
+	got := probeCapability(context.Background(), rt, CapabilityInput, func(_ context.Context, address string) (*Client, error) {
 		if address != rt.Get("DBUS_SESSION_BUS_ADDRESS") {
 			t.Fatalf("bridge address = %q, want runtime session bus", address)
 		}
@@ -61,7 +61,7 @@ func TestProbeCapabilityKeepsUnsupportedAndProtocolMismatchUnavailable(t *testin
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := probeCapability(rt, CapabilityInput, test.open)
+			got := probeCapability(context.Background(), rt, CapabilityInput, test.open)
 			if got.Available || got.Selected || !strings.Contains(got.Reason, test.cause) {
 				t.Fatalf("probe result = %+v, want unavailable explicit %q reason", got, test.cause)
 			}

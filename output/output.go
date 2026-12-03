@@ -134,6 +134,14 @@ func openX11Lister(ctx context.Context, display string) (Lister, error) {
 
 // ProbeRuntime reports how the output lister would be selected.
 func ProbeRuntime(rt env.Runtime) []probe.Result {
+	return ProbeRuntimeContext(context.Background(), rt)
+}
+
+// ProbeRuntimeContext bounds availability checks by ctx.
+func ProbeRuntimeContext(ctx context.Context, rt env.Runtime) []probe.Result {
+	if ctx.Err() != nil {
+		return nil
+	}
 	display := rt.Display()
 	sock := rt.SocketPath()
 	if display != "" && sock == "" {
@@ -146,7 +154,11 @@ func ProbeRuntime(rt env.Runtime) []probe.Result {
 			}
 			return []probe.Result{{Name: "wayland", Available: false, Reason: fmt.Sprintf("WAYLAND_DISPLAY=%q socket unreachable", sock)}}
 		}
-		return []probe.Result{{Name: "wayland", Available: true, Selected: true, Reason: compositor.DetectRuntime(rt).String()}}
+		kind, err := compositor.DetectRuntimeContext(ctx, rt)
+		if err != nil {
+			return nil
+		}
+		return []probe.Result{{Name: "wayland", Available: true, Selected: true, Reason: kind.String()}}
 	}
 	return []probe.Result{{Name: "output", Available: false, Reason: "no output source available"}}
 }

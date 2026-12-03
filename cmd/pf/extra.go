@@ -606,9 +606,13 @@ func (s *scriptRunner) execOutput(lineNo int, toks []string) error {
 func (s *scriptRunner) execInfo(lineNo int, toks []string) error {
 	_ = lineNo
 	_ = toks
+	report, err := buildInfoReport(s.ctx, s.pf)
+	if err != nil {
+		return err
+	}
 	enc := json.NewEncoder(s.out)
 	enc.SetIndent("", "  ")
-	return enc.Encode(buildInfoReport(s.pf))
+	return enc.Encode(report)
 }
 
 func outputScaleString(info output.Info) string {
@@ -663,13 +667,19 @@ type capabilityEntry struct {
 	Operations []string `json:"operations,omitempty"`
 }
 
-func buildInfoReport(session *perfuncted.Session) infoReport {
+func buildInfoReport(ctx context.Context, session *perfuncted.Session) (infoReport, error) {
 	sessionEnv := session.Env()
 	runtime := env.FromEnviron(sessionEnv)
 	envVars := diagnostic.Environment(sessionEnv)
-	kind := compositor.DetectRuntime(runtime)
+	kind, err := compositor.DetectRuntimeContext(ctx, runtime)
+	if err != nil {
+		return infoReport{}, err
+	}
 	caps := map[string]capabilityEntry{}
-	probes := diagnostic.Probes(runtime)
+	probes := diagnostic.ProbesContext(ctx, runtime)
+	if err := ctx.Err(); err != nil {
+		return infoReport{}, err
+	}
 	redact := diagnostic.RoutingRedactor(sessionEnv)
 
 	for _, status := range session.Capabilities() {
@@ -692,5 +702,5 @@ func buildInfoReport(session *perfuncted.Session) infoReport {
 		Environment:  envVars,
 		Probes:       probes,
 		Capabilities: caps,
-	}
+	}, nil
 }

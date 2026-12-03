@@ -122,21 +122,21 @@ func TestSyntheticScreenProbeDbusFailureBoundaries(t *testing.T) {
 	missing := env.FromEnviron(nil)
 	unavailable := env.FromEnviron([]string{"DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/perfuncted-screen-bus"})
 	for _, rt := range []env.Runtime{missing, unavailable} {
-		r := checkPortalDbus(rt)
+		r := checkPortalDbus(context.Background(), rt)
 		if r.Available || r.Reason != "D-Bus session unavailable" {
 			t.Fatalf("unreachable portal %+v", r)
 		}
 	}
-	if r := checkKWinShot(missing, compositor.X11); r.Available || !strings.Contains(r.Reason, "not a KDE") {
+	if r := checkKWinShot(context.Background(), missing, compositor.X11); r.Available || !strings.Contains(r.Reason, "not a KDE") {
 		t.Fatalf("X11 KWin %+v", r)
 	}
-	if r := checkKWinShot(unavailable, compositor.KDE); r.Available || !strings.Contains(r.Reason, "native capture probe failed") {
+	if r := checkKWinShot(context.Background(), unavailable, compositor.KDE); r.Available || !strings.Contains(r.Reason, "native capture probe failed") {
 		t.Fatalf("unavailable KWin %+v", r)
 	}
-	if r := checkGnomeShellScreenshot(missing, compositor.X11); r.Available || !strings.Contains(r.Reason, "not a GNOME") {
+	if r := checkGnomeShellScreenshot(context.Background(), missing, compositor.X11); r.Available || !strings.Contains(r.Reason, "not a GNOME") {
 		t.Fatalf("X11 GNOME %+v", r)
 	}
-	if r := checkGnomeShellScreenshot(unavailable, compositor.GNOME); r.Available || r.Reason == "" {
+	if r := checkGnomeShellScreenshot(context.Background(), unavailable, compositor.GNOME); r.Available || r.Reason == "" {
 		t.Fatalf("unavailable GNOME %+v", r)
 	}
 }
@@ -146,9 +146,11 @@ func TestScreenDBusProbesReleaseSilentPrivatePeers(t *testing.T) {
 		name  string
 		probe func(env.Runtime) probe.Result
 	}{
-		{"portal", checkPortalDbus},
-		{"kwin", func(rt env.Runtime) probe.Result { return checkKWinShot(rt, compositor.KDE) }},
-		{"gnome", func(rt env.Runtime) probe.Result { return checkGnomeShellScreenshot(rt, compositor.GNOME) }},
+		{"portal", func(rt env.Runtime) probe.Result { return checkPortalDbus(context.Background(), rt) }},
+		{"kwin", func(rt env.Runtime) probe.Result { return checkKWinShot(context.Background(), rt, compositor.KDE) }},
+		{"gnome", func(rt env.Runtime) probe.Result {
+			return checkGnomeShellScreenshot(context.Background(), rt, compositor.GNOME)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1696,12 +1698,12 @@ func assertRuntimeStopsFallbackWhenPrimaryWaylandSetupIsCanceled(t *testing.T, d
 func TestScreenPortalProbeDistinguishesConnectedBusWithoutProviderFromAuthorizedProvider(t *testing.T) {
 	address, _ := startSyntheticKWinBus(t, false)
 	rt := env.FromEnviron([]string{"DBUS_SESSION_BUS_ADDRESS=" + address})
-	absent := checkPortalDbus(rt)
+	absent := checkPortalDbus(context.Background(), rt)
 	if absent.Available || absent.Reason != "org.freedesktop.portal.Desktop not on session bus" {
 		t.Fatalf("unregistered portal advertised: %+v", absent)
 	}
 	_, provider := newSyntheticScreenshotPortal(t)
-	available := checkPortalDbus(env.FromEnviron([]string{"DBUS_SESSION_BUS_ADDRESS=" + provider.busAddress}))
+	available := checkPortalDbus(context.Background(), env.FromEnviron([]string{"DBUS_SESSION_BUS_ADDRESS=" + provider.busAddress}))
 	if !available.Available || !strings.Contains(available.Reason, "on session bus") {
 		t.Fatalf("healthy private portal not discovered: %+v", available)
 	}
@@ -1710,7 +1712,7 @@ func TestScreenPortalProbeDistinguishesConnectedBusWithoutProviderFromAuthorized
 func TestScreenKWinProbeVerifiesRealPrivateServiceAuthorization(t *testing.T) {
 	address, provider := startSyntheticKWinBus(t, true)
 	rt := env.FromEnviron([]string{"DBUS_SESSION_BUS_ADDRESS=" + address})
-	available := checkKWinShot(rt, compositor.KDE)
+	available := checkKWinShot(context.Background(), rt, compositor.KDE)
 	if !available.Available || available.Name != "kwin-shot2" {
 		t.Fatalf("authorized private KWin was denied: %+v", available)
 	}

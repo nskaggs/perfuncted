@@ -118,7 +118,7 @@ func TestKWinProbeRejectsFailedPrivateScriptingIntrospection(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime := env.FromEnviron([]string{"DBUS_SESSION_BUS_ADDRESS=" + provider.busAddress})
-	result := checkKWinScript(runtime, compositor.KDE)
+	result := checkKWinScript(context.Background(), runtime, compositor.KDE)
 	if result.Available || result.Name != "kwin-scripting" || !strings.Contains(result.Reason, "not accessible") || !strings.Contains(result.Reason, "synthetic private scripting introspection denied") {
 		t.Fatalf("KWin probe authorized failed introspection: %+v", result)
 	}
@@ -129,11 +129,11 @@ func TestKWinProbeRejectsFailedPrivateScriptingIntrospection(t *testing.T) {
 func TestKWinProbeRequiresIntrospectedScriptingInterface(t *testing.T) {
 	_, provider := newSyntheticKWinManager(t)
 	rt := env.FromEnviron([]string{"DBUS_SESSION_BUS_ADDRESS=" + provider.busAddress})
-	result := checkKWinScript(rt, compositor.KDE)
+	result := checkKWinScript(context.Background(), rt, compositor.KDE)
 	if result.Name != "kwin-scripting" || !result.Available || !strings.Contains(result.Reason, "accessible") {
 		t.Fatalf("private-bus KWin scripting capability denied: %+v", result)
 	}
-	if unrelated := checkKWinScript(rt, compositor.GNOME); unrelated.Available || !strings.Contains(unrelated.Reason, "not a KDE") {
+	if unrelated := checkKWinScript(context.Background(), rt, compositor.GNOME); unrelated.Available || !strings.Contains(unrelated.Reason, "not a KDE") {
 		t.Fatalf("KWin capability leaked into another compositor: %+v", unrelated)
 	}
 }
@@ -150,7 +150,7 @@ func TestKWinProbeRejectsPrivateBusWithoutScriptingInterface(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := env.FromEnviron([]string{"DBUS_SESSION_BUS_ADDRESS=" + provider.busAddress})
-	result := checkKWinScript(rt, compositor.KDE)
+	result := checkKWinScript(context.Background(), rt, compositor.KDE)
 	if result.Available || result.Name != "kwin-scripting" || !strings.Contains(result.Reason, "interface absent") {
 		t.Fatalf("KWin falsely advertised without scripting interface: %+v", result)
 	}

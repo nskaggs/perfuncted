@@ -397,10 +397,10 @@ func TestGNOMERuntimeSetupAndProbeCancellationAndUnreachableBus(t *testing.T) {
 		var available bool
 		switch probe.name {
 		case "gnome-shell-eval":
-			got := checkGnomeShellEval(rt, compositor.GNOME)
+			got := checkGnomeShellEval(context.Background(), rt, compositor.GNOME)
 			gotName, gotReason, available = got.Name, got.Reason, got.Available
 		case "kwin-scripting":
-			got := checkKWinScript(rt, compositor.GNOME)
+			got := checkKWinScript(context.Background(), rt, compositor.GNOME)
 			gotName, gotReason, available = got.Name, got.Reason, got.Available
 		}
 		if gotName != probe.name || available || gotReason == "" {
@@ -409,7 +409,7 @@ func TestGNOMERuntimeSetupAndProbeCancellationAndUnreachableBus(t *testing.T) {
 	}
 	// A KDE-labelled but unreachable D-Bus service must not be considered
 	// available just because its desktop label matches.
-	if got := checkKWinScript(rt, compositor.KDE); got.Available || !strings.Contains(got.Reason, "D-Bus unavailable") {
+	if got := checkKWinScript(context.Background(), rt, compositor.KDE); got.Available || !strings.Contains(got.Reason, "D-Bus unavailable") {
 		t.Fatalf("KWin probe incorrectly authorized: %+v", got)
 	}
 }

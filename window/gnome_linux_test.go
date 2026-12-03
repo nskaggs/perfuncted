@@ -248,7 +248,7 @@ func TestGnomeShellEvalConstructorRejectsCanceledOrUnspecifiedBus(t *testing.T) 
 func TestGnomeShellEvalProbeRequiresLiveAuthorizedPrivateBus(t *testing.T) {
 	_, address, provider := startSyntheticGNOMEEvalBus(t)
 	rt := env.FromEnviron([]string{"DBUS_SESSION_BUS_ADDRESS=" + address})
-	got := checkGnomeShellEval(rt, compositor.GNOME)
+	got := checkGnomeShellEval(context.Background(), rt, compositor.GNOME)
 	if !got.Available || got.Name != "gnome-shell-eval" || !strings.Contains(got.Reason, "unsafe mode") {
 		t.Fatalf("usable private GNOME shell not advertised: %+v", got)
 	}
@@ -258,7 +258,7 @@ func TestGnomeShellEvalProbeRequiresLiveAuthorizedPrivateBus(t *testing.T) {
 	}
 	provider.failure = true
 	provider.mu.Unlock()
-	got = checkGnomeShellEval(rt, compositor.GNOME)
+	got = checkGnomeShellEval(context.Background(), rt, compositor.GNOME)
 	if got.Available || !strings.Contains(got.Reason, "Shell Eval not available") {
 		t.Fatalf("revoked Shell.Eval still advertised: %+v", got)
 	}

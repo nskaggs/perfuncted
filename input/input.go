@@ -366,38 +366,47 @@ func Probe() []probe.Result {
 
 // ProbeRuntime returns availability details for rt.
 func ProbeRuntime(rt env.Runtime) []probe.Result {
+	return ProbeRuntimeContext(context.Background(), rt)
+}
+
+// ProbeRuntimeContext bounds availability checks by ctx.
+func ProbeRuntimeContext(ctx context.Context, rt env.Runtime) []probe.Result {
 	var results []probe.Result
-	if compositor.DetectRuntime(rt) == compositor.GNOME {
-		results = append(results, checkGnomeNative(rt))
+	kind, err := compositor.DetectRuntimeContext(ctx, rt)
+	if err != nil {
+		return nil
+	}
+	if kind == compositor.GNOME {
+		results = append(results, checkGnomeNative(ctx, rt))
 	}
 	if sock := rt.SocketPath(); sock != "" {
-		globs := wl.ListGlobals(sock)
+		globs := wl.ListGlobalsContext(ctx, sock)
 		results = append(results, checkWlVirtualWithGlobs(sock, globs))
 		results = append(results, checkUinput())
 		if rt.Display() != "" {
-			results = append(results, checkXTest(rt))
+			results = append(results, checkXTest(ctx, rt))
 		}
 		return probe.SelectBest(results)
 	}
 	results = append(results, []probe.Result{
-		checkXTest(rt),
+		checkXTest(ctx, rt),
 		checkUinput(),
 	}...)
 	return probe.SelectBest(results)
 }
 
-func checkGnomeNative(rt env.Runtime) probe.Result {
-	return gnomebridge.ProbeCapability(rt, gnomebridge.CapabilityInput)
+func checkGnomeNative(ctx context.Context, rt env.Runtime) probe.Result {
+	return gnomebridge.ProbeCapabilityContext(ctx, rt, gnomebridge.CapabilityInput)
 }
 
-func checkXTest(rt env.Runtime) probe.Result {
+func checkXTest(ctx context.Context, rt env.Runtime) probe.Result {
 	r := probe.Result{Name: "xtest"}
 	d := rt.Display()
 	if d == "" {
 		r.Reason = "DISPLAY not set"
 		return r
 	}
-	b, err := newXTestBackend(context.Background(), d)
+	b, err := newXTestBackend(ctx, d)
 	if err != nil {
 		r.Reason = fmt.Sprintf("XTEST unavailable on %s: %v", d, err)
 		return r

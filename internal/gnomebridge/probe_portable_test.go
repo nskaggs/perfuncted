@@ -23,7 +23,7 @@ func TestProbeCapabilityCrossBackendAdvertisementMatrix(t *testing.T) {
 		{"synthetic-capability", "synthetic-capability interface"},
 	} {
 		t.Run(tc.capability, func(t *testing.T) {
-			got := probeCapability(rt, tc.capability, func(ctx context.Context, address string) (*Client, error) {
+			got := probeCapability(context.Background(), rt, tc.capability, func(ctx context.Context, address string) (*Client, error) {
 				if ctx == nil || address != rt.Get("DBUS_SESSION_BUS_ADDRESS") {
 					t.Fatalf("wrong bus context or address: %q", address)
 				}
@@ -38,7 +38,7 @@ func TestProbeCapabilityCrossBackendAdvertisementMatrix(t *testing.T) {
 
 func TestProbeCapabilityNonGNOMENeverConnectsToSessionBus(t *testing.T) {
 	rt := env.FromEnviron([]string{"XDG_CURRENT_DESKTOP=KDE", "WAYLAND_DISPLAY=wayland-0", "DBUS_SESSION_BUS_ADDRESS=unix:path=/private-session"})
-	result := probeCapability(rt, CapabilityInput, func(context.Context, string) (*Client, error) {
+	result := probeCapability(context.Background(), rt, CapabilityInput, func(context.Context, string) (*Client, error) {
 		t.Fatal("GNOME bridge probed outside GNOME session")
 		return nil, nil
 	})
@@ -51,7 +51,7 @@ func TestProbeCapabilityNonGNOMENeverConnectsToSessionBus(t *testing.T) {
 // including when a connector unexpectedly returns no error and no client.
 func TestProbeCapabilityRejectsMissingClientWithoutPanic(t *testing.T) {
 	rt := env.FromEnviron([]string{"WAYLAND_DISPLAY=wayland-0", "XDG_CURRENT_DESKTOP=GNOME", "DBUS_SESSION_BUS_ADDRESS=unix:path=/private-session"})
-	result := probeCapability(rt, CapabilityInput, func(context.Context, string) (*Client, error) { return nil, nil })
+	result := probeCapability(context.Background(), rt, CapabilityInput, func(context.Context, string) (*Client, error) { return nil, nil })
 	if result.Available || result.Name != "gnome-native" || !strings.Contains(result.Reason, "does not advertise") {
 		t.Fatalf("missing client was not rejected: %+v", result)
 	}

@@ -667,7 +667,7 @@ func TestGnomeNativeLiteralUnicodeDoesNotPasteWhileCallerHoldsModifier(t *testin
 // An unavailable GNOME bridge must never be advertised as authorized input.
 func TestGnomeInputProbeFailsClosedWithoutBridge(t *testing.T) {
 	rt := syntheticGNOMERuntime(t)
-	result := checkGnomeNative(rt)
+	result := checkGnomeNative(context.Background(), rt)
 	if result.Available {
 		t.Fatalf("missing GNOME input bridge advertised as available: %+v", result)
 	}
