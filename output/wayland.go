@@ -19,6 +19,7 @@ import (
 )
 
 type waylandOutput struct {
+	swapsAxes      bool
 	globalID       uint32
 	version        uint32
 	proxy          *wl.RawProxy
@@ -190,9 +191,17 @@ func (o *waylandOutput) updateProxy(proxy *wl.RawProxy) { //nolint:gocyclo
 			// zero, not as an impossible negative panel size.
 			o.info.PhysicalW = maxInt(0, int(int32(wl.Uint32(data[8:12]))))
 			o.info.PhysicalH = maxInt(0, int(int32(wl.Uint32(data[12:16]))))
-			if make, model, ok := readWlStrings(data, 20); ok {
+			if make, model, next, ok := readWlStrings(data, 20); ok {
 				o.info.Make = make
 				o.info.Model = model
+				if len(data)-next >= 4 {
+					// Quarter turns (including flipped variants) exchange the mode axes.
+					transform := wl.Uint32(data[next:])
+					if transform <= 7 {
+						o.swapsAxes = transform%2 != 0
+						o.recomputeGeometryLocked()
+					}
+				}
 			}
 		case 1: // mode: flags, width, height, refresh
 			// wl_output.mode width and height are signed protocol int32s.
@@ -287,16 +296,24 @@ func (o *waylandOutput) recomputeGeometryLocked() {
 		return
 	}
 	scale := maxInt(1, o.info.Scale)
-	w, h := o.info.ResolutionW, o.info.ResolutionH
+	w, h := o.logicalAxisPixels()
 	o.info.Geometry.W = ceilDiv(w, scale)
 	o.info.Geometry.H = ceilDiv(h, scale)
+}
+
+// logicalAxisPixels gives mode dimensions along compositor X and Y.
+func (o *waylandOutput) logicalAxisPixels() (int, int) {
+	if o.swapsAxes {
+		return o.info.ResolutionH, o.info.ResolutionW
+	}
+	return o.info.ResolutionW, o.info.ResolutionH
 }
 
 func (o *waylandOutput) updateLogicalScaleLocked() {
 	if !o.hasLogicalSize || o.logicalW <= 0 || o.logicalH <= 0 || o.info.ResolutionW <= 0 || o.info.ResolutionH <= 0 {
 		return
 	}
-	physicalW, physicalH := o.info.ResolutionW, o.info.ResolutionH
+	physicalW, physicalH := o.logicalAxisPixels()
 	if uint64(physicalW)*uint64(o.logicalH) != uint64(physicalH)*uint64(o.logicalW) {
 		return
 	}
@@ -356,16 +373,16 @@ func outputGlobals(globals []wl.GlobalEvent) []wl.GlobalEvent {
 	return outputGlobals
 }
 
-func readWlStrings(data []byte, off int) (first, second string, ok bool) {
+func readWlStrings(data []byte, off int) (first, second string, end int, ok bool) {
 	a, next, ok := readWlString(data, off)
 	if !ok {
-		return "", "", false
+		return "", "", off, false
 	}
-	b, _, ok := readWlString(data, next)
+	b, end, ok := readWlString(data, next)
 	if !ok {
-		return a, "", false
+		return a, "", next, false
 	}
-	return a, b, true
+	return a, b, end, true
 }
 
 func readWlString(data []byte, off int) (string, int, bool) {

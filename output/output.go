@@ -31,11 +31,11 @@ type Info struct {
 	Name string `json:"name,omitempty"`
 	// Backend identifies the backend that reported the output.
 	Backend string `json:"backend"`
-	// Geometry is the output rectangle in compositor coordinates.
+	// Geometry is the output rectangle in compositor coordinates, after rotation and scaling.
 	Geometry Geometry `json:"geometry"`
-	// ResolutionW is the physical pixel width, when available.
+	// ResolutionW is the physical pixel width, when available. Wayland reports the native mode width before rotation.
 	ResolutionW int `json:"resolution_w,omitempty"`
-	// ResolutionH is the physical pixel height, when available.
+	// ResolutionH is the physical pixel height, when available. Wayland reports the native mode height before rotation.
 	ResolutionH int `json:"resolution_h,omitempty"`
 	// Scale is the compositor scale factor.
 	// For fractional scales, Scale is zero and ScaleNumerator/ScaleDenominator

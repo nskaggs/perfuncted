@@ -2038,7 +2038,7 @@ func TestWaylandWireStringReaderKeepsFirstValidFieldOnTruncatedSecond(t *testing
 	first := wlStringData("Acme")
 	second := appendUint32(nil, 6)
 	second = append(second, []byte("bad")...)
-	got, secondValue, ok := readWlStrings(append(first, second...), 0)
+	got, secondValue, _, ok := readWlStrings(append(first, second...), 0)
 	if ok || got != "Acme" || secondValue != "" {
 		t.Fatalf("truncated second wire string accepted: first=%q second=%q ok=%v", got, secondValue, ok)
 	}
@@ -2432,5 +2432,31 @@ func TestWaylandOutputRejectsZeroScaleWithoutLosingConfirmedGeometry(t *testing.
 	if after.Scale != before.Scale || after.ScaleNumerator != before.ScaleNumerator ||
 		after.ScaleDenominator != before.ScaleDenominator || after.Geometry != before.Geometry {
 		t.Fatalf("malformed zero scale replaced authoritative output geometry: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestWaylandTransformsUpdateLogicalGeometryAndScale(t *testing.T) {
+	out := newWaylandOutput(wl.GlobalEvent{Name: 1, Version: 4})
+	p, xdg := &wl.RawProxy{}, &wl.RawProxy{}
+	out.updateProxy(p)
+	out.updateXDGProxy(xdg)
+	mode := appendUint32(appendUint32(appendUint32(appendUint32(nil, wl.OutputModeCurrent), 1920), 1080), 60000)
+	p.OnEvent(1, 0, mode)
+	p.OnEvent(3, 0, appendUint32(nil, 2))
+	geometry := appendWlStringData(appendWlStringData(make([]byte, 20), "Panel"), "Display")
+	for _, transform := range []uint32{1, 2, 3, 0, 5, 6, 7, 4} {
+		p.OnEvent(0, 0, appendUint32(geometry, transform))
+		want := Geometry{W: 960, H: 540}
+		if transform%2 == 1 {
+			want.W, want.H = want.H, want.W
+		}
+		if out.info.Geometry != want {
+			t.Errorf("transform %d geometry %+v, want %+v", transform, out.info.Geometry, want)
+		}
+	}
+	xdg.OnEvent(1, 0, appendUint32(appendUint32(nil, 720), 1280))
+	p.OnEvent(0, 0, appendUint32(geometry, 1))
+	if out.info.ScaleNumerator != 3 || out.info.ScaleDenominator != 2 || out.info.Scale != 0 {
+		t.Fatalf("rotated fractional scale: %+v", out.info)
 	}
 }

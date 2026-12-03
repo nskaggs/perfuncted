@@ -25,6 +25,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/input"
+	"github.com/nskaggs/perfuncted/v2/output"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
 
@@ -106,6 +107,39 @@ func TestReleaseVisualAcceptanceWayland(t *testing.T) {
 			if err == nil || len(out) != 0 || !strings.Contains(strings.ToLower(diagnostic.String()), "unsupported") {
 				t.Fatalf("unsupported command %v: stdout=%q stderr=%q err=%v", args, out, diagnostic.String(), err)
 			}
+		}
+	})
+	t.Run("rotated-fractional-output", func(t *testing.T) {
+		sockets, err := filepath.Glob(filepath.Join(s.rt.Get("XDG_RUNTIME_DIR"), "sway-ipc.*.sock"))
+		if err != nil || len(sockets) != 1 {
+			t.Fatalf("private Sway IPC: %v, %v", sockets, err)
+		}
+		configure := func(transform, scale string) {
+			t.Helper()
+			cmd := exec.CommandContext(ctx, "swaymsg", "-s", sockets[0], "output", "*", "transform", transform, "scale", scale)
+			cmd.Env = s.rt.EnvList()
+			if reply, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("configure private output: %s: %v", reply, err)
+			}
+		}
+		t.Cleanup(func() { configure("normal", "1") })
+		configure("90", "1.6")
+		cmd := exec.CommandContext(ctx, binary, "output", "list", "--output", "json")
+		cmd.Env = s.rt.EnvList()
+		data, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var info output.Info
+		if err := json.Unmarshal(data, &info); err != nil {
+			t.Fatal(err)
+		}
+		if info.Geometry.W != h*5/8 || info.Geometry.H != w*5/8 || info.Scale != 0 || info.ScaleNumerator != 8 || info.ScaleDenominator != 5 {
+			t.Fatalf("rotated %dx%d output at 160%%: %+v", w, h, info)
+		}
+		outputs, err := s.pf.Outputs().WithContext(ctx).List()
+		if err != nil || len(outputs) != 1 || outputs[0] != info {
+			t.Fatalf("existing session outputs %v, %v; fresh CLI output %+v", outputs, err, info)
 		}
 	})
 }
