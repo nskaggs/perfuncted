@@ -1,6 +1,8 @@
 package x11
 
 import (
+	"context"
+
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/composite"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/randr"
@@ -55,6 +57,19 @@ func NewXgbConnection(displayName string) (*XgbConnection, error) {
 	}
 	return &XgbConnection{conn: conn}, nil
 }
+
+// NewXgbConnectionSetupContext connects with a cancelable setup handshake.
+// The caller owns the established connection after the handshake succeeds.
+func NewXgbConnectionSetupContext(ctx context.Context, displayName string) (*XgbConnection, error) {
+	conn, err := xgb.NewConnDisplaySetupContext(ctx, displayName)
+	if err != nil {
+		return nil, err
+	}
+	return &XgbConnection{conn: conn}, nil
+}
+
+// Abort interrupts pending replies without waiting for the X11 server.
+func (c *XgbConnection) Abort() { c.conn.Abort() }
 
 func (c *XgbConnection) Close() {
 	c.conn.Close()

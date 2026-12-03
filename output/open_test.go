@@ -2,6 +2,7 @@ package output
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
@@ -10,6 +11,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"github.com/nskaggs/perfuncted/v2/internal/x11"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -73,6 +75,77 @@ func TestOpenRuntimeContextX11OnlyConnectionFailureDoesNotReturnPartialLister(t 
 	lister, err := OpenRuntimeContext(context.Background(), rt)
 	if lister != nil || err == nil || !strings.Contains(err.Error(), "output/x11: connect") {
 		t.Fatalf("invalid X11 display admitted: lister=%T err=%v", lister, err)
+	}
+}
+
+func TestOpenRuntimeContextCancelsStalledX11Setup(t *testing.T) {
+	t.Setenv("XAUTHORITY", filepath.Join(t.TempDir(), "unused"))
+	t.Run("handshake", func(t *testing.T) { checkStalledX11OutputSetup(t, false) })
+	t.Run("RandR reply", func(t *testing.T) { checkStalledX11OutputSetup(t, true) })
+}
+
+func checkStalledX11OutputSetup(t *testing.T, acknowledgeSetup bool) {
+	t.Helper()
+	path := testutil.ShortSocketPath(t, "output-x11") + ":0"
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := listener.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		lister, err := OpenRuntimeContext(ctx, env.FromEnviron([]string{"DISPLAY=" + path}))
+		if lister != nil {
+			_ = lister.Close()
+		}
+		result <- err
+	}()
+	peer, err := listener.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = peer.Close()
+		<-done
+	}()
+	if err := peer.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var setup [12]byte
+	if _, err := io.ReadFull(peer, setup[:]); err != nil {
+		t.Fatalf("read X11 setup request: %v", err)
+	}
+	if acknowledgeSetup {
+		// A minimal successful X11 setup reply admits the next request. The
+		// client does not enumerate root screens until after RandR setup.
+		reply := [40]byte{1, 0, 11, 0, 0, 0, 8, 0}
+		binary.LittleEndian.PutUint32(reply[16:20], 0x3ffff)
+		if _, err := peer.Write(reply[:]); err != nil {
+			t.Fatal(err)
+		}
+		var query [16]byte
+		if _, err := io.ReadFull(peer, query[:]); err != nil || query[0] != 98 || string(query[8:13]) != "RANDR" {
+			t.Fatalf("expected X11 RandR extension query, got %v, err=%v", query, err)
+		}
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("stalled X11 setup returned %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("X11 output discovery waited for a setup reply after cancellation")
+	}
+	if _, err := io.Copy(io.Discard, peer); err != nil {
+		t.Fatalf("canceled X11 setup left its transport open: %v", err)
 	}
 }
 

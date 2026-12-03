@@ -98,7 +98,7 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Lister, error) {
 	display := rt.Display()
 	sock := rt.SocketPath()
 	if display != "" && sock == "" {
-		return openX11Lister(display)
+		return openX11Lister(ctx, display)
 	}
 	if sock != "" {
 		if err := ctx.Err(); err != nil {
@@ -115,7 +115,7 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Lister, error) {
 			return nil, err
 		}
 		if display != "" {
-			return openX11Lister(display)
+			return openX11Lister(ctx, display)
 		}
 		return nil, fmt.Errorf("output: WAYLAND_DISPLAY=%q socket unreachable", sock)
 	}
@@ -124,8 +124,8 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Lister, error) {
 
 // openX11Lister avoids returning a typed-nil *X11Lister through the Lister
 // interface when the X11 connection cannot be established.
-func openX11Lister(display string) (Lister, error) {
-	lister, err := NewX11Lister(display)
+func openX11Lister(ctx context.Context, display string) (Lister, error) {
+	lister, err := newX11ListerContext(ctx, display)
 	if err != nil {
 		return nil, err
 	}

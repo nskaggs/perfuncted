@@ -122,6 +122,17 @@ func NewConnDisplay(display string) (*Conn, error) {
 // handshake, bounded to five seconds, and ties its lifetime to ctx. The
 // existing NewConnDisplay constructor remains unchanged.
 func NewConnDisplayContext(ctx context.Context, display string) (*Conn, error) {
+	conn, err := NewConnDisplaySetupContext(ctx, display)
+	if err != nil {
+		return nil, err
+	}
+	conn.bindAbortContext(ctx)
+	return conn, nil
+}
+
+// NewConnDisplaySetupContext bounds the X11 dial and handshake with ctx.
+// After setup, the caller owns the connection and its cancellation policy.
+func NewConnDisplaySetupContext(ctx context.Context, display string) (*Conn, error) {
 	if ctx == nil {
 		return nil, errors.New("xgb: nil connection context")
 	}
@@ -136,9 +147,7 @@ func NewConnDisplayContext(ctx context.Context, display string) (*Conn, error) {
 	}
 	// postNewConn only initializes internal channels and goroutines; its
 	// current implementation cannot fail after successful setup.
-	conn, _ := postNewConn(c)
-	conn.bindAbortContext(ctx)
-	return conn, nil
+	return postNewConn(c)
 }
 
 // bindAbortContext owns the cancellation registration until force-abort.

@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
@@ -26,11 +27,27 @@ type X11Lister struct {
 
 // NewX11Lister connects to an X11 display.
 func NewX11Lister(display string) (*X11Lister, error) {
-	conn, err := x11.NewXgbConnection(display)
+	return newX11ListerContext(context.Background(), display)
+}
+
+func newX11ListerContext(ctx context.Context, display string) (*X11Lister, error) {
+	setupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	conn, err := x11.NewXgbConnectionSetupContext(setupCtx, display)
 	if err != nil {
+		if ctxErr := setupCtx.Err(); ctxErr != nil {
+			err = ctxErr
+		}
 		return nil, fmt.Errorf("output/x11: connect to display %q: %w", display, err)
 	}
-	return &X11Lister{conn: conn, randrAvailable: conn.InitRandR() == nil}, nil
+	stop := context.AfterFunc(setupCtx, conn.Abort)
+	randrAvailable := conn.InitRandR() == nil
+	stop()
+	if err := setupCtx.Err(); err != nil {
+		conn.Abort()
+		return nil, fmt.Errorf("output/x11: initialize RandR: %w", err)
+	}
+	return &X11Lister{conn: conn, randrAvailable: randrAvailable}, nil
 }
 
 // List returns the active connected RandR outputs in deterministic order.

@@ -24,7 +24,9 @@ func TestOpenRuntimeContextSelectsAndListsLiveX11Outputs(t *testing.T) {
 	}
 	t.Cleanup(stop)
 
-	lister, err := OpenRuntimeContext(context.Background(), env.FromEnviron([]string{"DISPLAY=" + display}))
+	openCtx, cancel := context.WithCancel(context.Background())
+	lister, err := OpenRuntimeContext(openCtx, env.FromEnviron([]string{"DISPLAY=" + display}))
+	cancel()
 	if err != nil {
 		t.Fatalf("open output runtime on Xvfb: %v", err)
 	}
