@@ -107,7 +107,7 @@ func validateYCbCrCapturePlanes(frame *image.YCbCr) error {
 
 func validatePackedCaptureRows(rect image.Rectangle, stride int, pix []byte, bytesPerPixel int) error {
 	width, height := rect.Dx(), rect.Dy()
-	if width < 0 || height < 0 {
+	if rect.Max.X < rect.Min.X || rect.Max.Y < rect.Min.Y || width < 0 || height < 0 {
 		return fmt.Errorf("screen: invalid capture bounds %v", rect)
 	}
 	if width == 0 || height == 0 {

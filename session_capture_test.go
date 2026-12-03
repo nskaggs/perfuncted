@@ -133,6 +133,10 @@ func TestScreenBundleNeverPublishesMalformedCaptureOrOverwritesExistingPNG(t *te
 		{"Alpha16 truncated", &image.Alpha16{Rect: image.Rect(0, 0, 2, 2), Stride: 4, Pix: make([]byte, 7)}},
 		{"CMYK truncated", &image.CMYK{Rect: image.Rect(0, 0, 2, 2), Stride: 8, Pix: make([]byte, 15)}},
 		{"inverted bounds", &image.RGBA{Rect: image.Rectangle{Min: image.Pt(2, 0), Max: image.Pt(1, 2)}, Stride: 8, Pix: make([]byte, 16)}},
+		{"inverted bounds wrapping to one pixel", &image.RGBA{
+			Rect:   image.Rectangle{Min: image.Pt(maxInt, 0), Max: image.Pt(-maxInt-1, 1)},
+			Stride: 4, Pix: []byte{1, 2, 3, 255},
+		}},
 		{"width overflow", &image.RGBA{Rect: image.Rect(0, 0, maxInt, 1), Stride: maxInt}},
 		{"YCbCr Y plane truncated", &image.YCbCr{
 			Rect: image.Rect(0, 0, 2, 2), YStride: 2, CStride: 1,
