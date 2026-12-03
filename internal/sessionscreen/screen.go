@@ -235,22 +235,20 @@ func (s *state) GetMultiplePixels(
 	}
 	// grab has already rejected nil, typed-nil, and malformed capture frames.
 	imgBounds := img.Bounds()
-	imagePoints, err := translatePointsToImage(points, bounds, imgBounds)
+	mapping, err := newCapturePointMapping(bounds, imgBounds)
 	if err != nil {
 		return nil, s.gate.OperationError("pixel", err)
 	}
-	for i, imagePoint := range imagePoints {
+	for i, point := range points {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if err := s.gate.EnsureOpen(); err != nil {
 			return nil, err
 		}
-		if !imagePoint.In(imgBounds) {
-			return nil, s.gate.OperationError(
-				"pixel",
-				fmt.Errorf("screen: capture bounds %v do not contain requested point %v", imgBounds, points[i]),
-			)
+		imagePoint, mapErr := mapping.imagePoint(point)
+		if mapErr != nil {
+			return nil, s.gate.OperationError("pixel", mapErr)
 		}
 		// Native packed captures can be sampled without boxing each pixel.
 		switch frame := img.(type) {
@@ -401,28 +399,22 @@ func pointsBounds(points []image.Point) (image.Rectangle, error) {
 	return image.Rect(minX, minY, maxX+1, maxY+1), nil
 }
 
-// translatePointsToImage maps points given in desktop coordinates onto the
-// pixels of a capture of the region they span.
-//
-// A capture of a desktop region is returned at the output's pixel scale, so the
-// mapping is a ratio along each axis rather than a constant offset: with a
-// doubled scale the point half way across the region is half way across the
-// image, not at the same pixel offset. This is the inverse of Capture.ScreenPoint
-// and uses the same rounding, so the two directions agree.
-// A capture smaller than the region is refused, and Capture.ScreenPoint refuses the same
-// one. Origin is not compared: the Capture contract allows image coordinates to have a
-// different origin, so only the spans decide whether the image covers the region.
-func translatePointsToImage(
-	points []image.Point,
-	region image.Rectangle,
-	imageBounds image.Rectangle,
-) ([]image.Point, error) {
+type capturePointMapping struct {
+	region                    image.Rectangle
+	imageOrigin               image.Point
+	regionWidth, regionHeight uint64
+	imageWidth, imageHeight   uint64
+}
+
+// newCapturePointMapping checks the two spans once so pixels can be sampled
+// directly in order. The image origin may differ from the desktop origin.
+func newCapturePointMapping(region, imageBounds image.Rectangle) (capturePointMapping, error) {
 	regionWidth, regionWidthOK := capture.AxisSpan(region.Min.X, region.Max.X)
 	regionHeight, regionHeightOK := capture.AxisSpan(region.Min.Y, region.Max.Y)
 	imageWidth, imageWidthOK := capture.AxisSpan(imageBounds.Min.X, imageBounds.Max.X)
 	imageHeight, imageHeightOK := capture.AxisSpan(imageBounds.Min.Y, imageBounds.Max.Y)
 	if !regionWidthOK || !regionHeightOK || !imageWidthOK || !imageHeightOK {
-		return nil, errors.New("screen: capture region or image has empty bounds")
+		return capturePointMapping{}, errors.New("screen: capture region or image has empty bounds")
 	}
 
 	// A capture that came back smaller than the requested region is not a scaled
@@ -438,7 +430,7 @@ func translatePointsToImage(
 	lhsHi, lhsLo := bits.Mul64(imageWidth, regionHeight)
 	rhsHi, rhsLo := bits.Mul64(imageHeight, regionWidth)
 	if lhsHi != rhsHi || lhsLo != rhsLo {
-		return nil, fmt.Errorf(
+		return capturePointMapping{}, fmt.Errorf(
 			"screen: capture %v is not a uniform scaling of region %v: the capture is clipped",
 			imageBounds, region,
 		)
@@ -454,26 +446,27 @@ func translatePointsToImage(
 	// ratio and so passes a uniform-scale check, while every point past the midpoint
 	// reads a different place on screen than the one asked for.
 	if imageWidth < regionWidth || imageHeight < regionHeight {
-		return nil, fmt.Errorf(
+		return capturePointMapping{}, fmt.Errorf(
 			"screen: capture %v has fewer pixels than region %v: it cannot be told apart from a clipped capture",
 			imageBounds, region,
 		)
 	}
 
-	out := make([]image.Point, 0, len(points))
-	for _, point := range points {
-		if !point.In(region) {
-			return nil, fmt.Errorf(
-				"screen: point %v is outside the captured region %v",
-				point, region,
-			)
-		}
-		out = append(out, image.Point{
-			X: imageBounds.Min.X + int(capture.ScaleOffset(uint64(point.X-region.Min.X), regionWidth, imageWidth)),
-			Y: imageBounds.Min.Y + int(capture.ScaleOffset(uint64(point.Y-region.Min.Y), regionHeight, imageHeight)),
-		})
+	return capturePointMapping{
+		region: region, imageOrigin: imageBounds.Min,
+		regionWidth: regionWidth, regionHeight: regionHeight,
+		imageWidth: imageWidth, imageHeight: imageHeight,
+	}, nil
+}
+
+func (m capturePointMapping) imagePoint(point image.Point) (image.Point, error) {
+	if !point.In(m.region) {
+		return image.Point{}, fmt.Errorf("screen: point %v is outside the captured region %v", point, m.region)
 	}
-	return out, nil
+	return image.Point{
+		X: m.imageOrigin.X + int(capture.ScaleOffset(uint64(point.X-m.region.Min.X), m.regionWidth, m.imageWidth)),
+		Y: m.imageOrigin.Y + int(capture.ScaleOffset(uint64(point.Y-m.region.Min.Y), m.regionHeight, m.imageHeight)),
+	}, nil
 }
 
 // WaitForNoChange waits until rect remains unchanged for stable samples.

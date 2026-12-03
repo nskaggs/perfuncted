@@ -8,6 +8,22 @@ import (
 	"testing"
 )
 
+func translatePointsToImage(points []image.Point, region, imageBounds image.Rectangle) ([]image.Point, error) {
+	mapping, err := newCapturePointMapping(region, imageBounds)
+	if err != nil {
+		return nil, err
+	}
+	translated := make([]image.Point, 0, len(points))
+	for _, point := range points {
+		imagePoint, mapErr := mapping.imagePoint(point)
+		if mapErr != nil {
+			return nil, mapErr
+		}
+		translated = append(translated, imagePoint)
+	}
+	return translated, nil
+}
+
 // A capture of a desktop region comes back at the output's pixel scale, so a
 // desktop point maps onto the image by ratio along each axis. Translating by a
 // constant offset returned a neighbouring pixel for every point except the first
