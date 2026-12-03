@@ -289,7 +289,7 @@ func (s *sessionCore) SwaySocket() string {
 	if s == nil || s.infra == nil {
 		return ""
 	}
-	return sessionruntime.SwaySocketPath(s.infra.xdgDir)
+	return sessionruntime.SwaySocketPath(s.infra.xdgDir, s.infra.swayCmd)
 }
 
 // Application is a detached, non-owning handle to a session-owned process group.

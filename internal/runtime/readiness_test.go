@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 )
 
 // Malformed readiness patterns are configuration errors, not missing sockets.
@@ -193,7 +195,34 @@ func TestManagedSocketReadinessRequiresListenerAndSkipsStaleIPC(t *testing.T) {
 	if err := WaitForSwayIPCSocket(t.Context(), nil, dir, 1, time.Millisecond); err != nil {
 		t.Fatalf("earlier stale path blocked reachable Sway IPC: %v", err)
 	}
-	if got := SwaySocketPath(dir); got != live {
+	if got := SwaySocketPath(dir, nil); got != live {
 		t.Fatalf("managed runtime published %q instead of listening socket %q", got, live)
+	}
+}
+
+func TestManagedSocketReadinessRequiresExpectedPeerProcess(t *testing.T) {
+	dir := testutil.ShortSocketDir(t)
+	path := filepath.Join(dir, "sway-ipc.fixture.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	owner := &SessionProcess{proc: &Group{pid: os.Getpid()}}
+	other := &SessionProcess{proc: &Group{pid: os.Getpid() + 1}}
+	if err := WaitForSocket(t.Context(), other, path, 1, time.Millisecond); err == nil {
+		t.Error("a listening socket from another process satisfied startup")
+	}
+	if err := WaitForSwayIPCSocket(t.Context(), other, dir, 1, time.Millisecond); err == nil {
+		t.Error("a listening Sway socket from another process satisfied startup")
+	}
+	if err := WaitForSocket(t.Context(), owner, path, 1, time.Millisecond); err != nil {
+		t.Errorf("an owned listening socket was rejected: %v", err)
+	}
+	if err := WaitForSwayIPCSocket(t.Context(), owner, dir, 1, time.Millisecond); err != nil {
+		t.Errorf("an owned Sway IPC socket was rejected: %v", err)
+	}
+	if got := SwaySocketPath(dir, other); got != "" {
+		t.Errorf("published Sway IPC from another process: %q", got)
 	}
 }
