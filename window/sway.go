@@ -222,34 +222,50 @@ func writeSwayMessage(conn net.Conn, msgType uint32, payload string) error {
 	return nil
 }
 
-func readSwayMessage(conn net.Conn) (uint32, []byte, error) {
-	hdr := make([]byte, 14)
-	if _, err := io.ReadFull(conn, hdr); err != nil {
-		return 0, nil, err
+func readSwayHeader(conn net.Conn) (uint32, uint32, error) {
+	var hdr [14]byte
+	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+		return 0, 0, err
 	}
 	if string(hdr[0:6]) != string(swayMagic[:]) {
-		return 0, nil, fmt.Errorf("bad magic")
+		return 0, 0, fmt.Errorf("bad magic")
 	}
 	bodyLen := binary.LittleEndian.Uint32(hdr[6:10])
 	if bodyLen > 64<<20 {
-		return 0, nil, fmt.Errorf("message body too large: %d", bodyLen)
+		return 0, 0, fmt.Errorf("message body too large: %d", bodyLen)
 	}
+	return binary.LittleEndian.Uint32(hdr[10:14]), bodyLen, nil
+}
+
+func readSwayBody(conn net.Conn, bodyLen uint32) ([]byte, error) {
 	body := make([]byte, bodyLen)
 	if _, err := io.ReadFull(conn, body); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+func readSwayMessage(conn net.Conn) (uint32, []byte, error) {
+	messageType, bodyLen, err := readSwayHeader(conn)
+	if err != nil {
 		return 0, nil, err
 	}
-	return binary.LittleEndian.Uint32(hdr[10:14]), body, nil
+	body, err := readSwayBody(conn, bodyLen)
+	if err != nil {
+		return 0, nil, err
+	}
+	return messageType, body, nil
 }
 
 func readSwayResponse(conn net.Conn, expectedType uint32) ([]byte, error) {
-	messageType, body, err := readSwayMessage(conn)
+	messageType, bodyLen, err := readSwayHeader(conn)
 	if err != nil {
 		return nil, err
 	}
 	if messageType != expectedType {
 		return nil, fmt.Errorf("unexpected response type %d (want %d)", messageType, expectedType)
 	}
-	return body, nil
+	return readSwayBody(conn, bodyLen)
 }
 
 func (m *SwayManager) query(ctx context.Context, msgType uint32, payload string) ([]byte, error) {

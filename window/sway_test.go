@@ -611,7 +611,8 @@ func TestSwayQueryConnRejectsUnexpectedResponseType(t *testing.T) {
 			serverDone <- err
 			return
 		}
-		serverDone <- writeSwayMessage(server, swayMsgRunCommand, `{"unexpected":true}`)
+		_, err = server.Write(swayFrame(swayMsgRunCommand, []byte(`{"unexpected":true}`))[:14])
+		serverDone <- err
 	}()
 
 	_, err := swayQueryConn(context.Background(), client, swayMsgGetTree, "")
@@ -1146,7 +1147,8 @@ func TestSwayWindowChangesRejectsUnexpectedSubscriptionResponse(t *testing.T) {
 			serverErr <- fmt.Errorf("subscribe request type = %d, want %d", messageType, swayMsgSubscribe)
 			return
 		}
-		serverErr <- writeSwayMessage(server, swayMsgGetTree, `{"unexpected":true}`)
+		_, err = server.Write(swayFrame(swayMsgGetTree, []byte(`{"unexpected":true}`))[:14])
+		serverErr <- err
 	}()
 
 	manager := &SwayManager{sock: "test"}
@@ -1391,7 +1393,7 @@ func TestSwayManagerRetiresConnectionAfterMalformedResponse(t *testing.T) {
 	go func() {
 		_, _, err := readSwayMessage(firstPeer)
 		if err == nil {
-			err = writeSwayMessage(firstPeer, swayMsgSubscribe, `{ "success": true }`)
+			_, err = firstPeer.Write(swayFrame(swayMsgSubscribe, []byte(`{ "success": true }`))[:14])
 		}
 		serverResult <- err
 	}()
@@ -1476,6 +1478,10 @@ func TestSwayIPCRejectsMalformedResponseWireFrames(t *testing.T) {
 	}{
 		{"valid tree response", func() (uint32, []byte) { return swayMsgGetTree, []byte(`{"id":1,"type":"root"}`) }, ""},
 		{"wrong response type", func() (uint32, []byte) { return swayMsgSubscribe, []byte(`{"success":true}`) }, "unexpected response type"},
+		{"wrong type without body", func() (uint32, []byte) {
+			frame := swayFrame(swayMsgSubscribe, []byte(`{"success":true}`))
+			return ^uint32(0), frame[:14]
+		}, "unexpected response type"},
 		{"bad magic", func() (uint32, []byte) {
 			msg := swayFrame(swayMsgGetTree, []byte(`{}`))
 			copy(msg[:6], []byte("BADIPC"))
@@ -1528,7 +1534,8 @@ func TestSwayIPCRejectsMalformedResponseWireFrames(t *testing.T) {
 			} else if err == nil || !strings.Contains(err.Error(), tc.want) || len(raw) != 0 {
 				t.Fatalf("malformed response accepted raw=%q error=%v, want %q", raw, err, tc.want)
 			}
-			if err := <-serverErr; err != nil && !errors.Is(err, net.ErrClosed) {
+			_ = client.Close()
+			if err := <-serverErr; err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.ErrClosedPipe) {
 				t.Fatalf("synthetic compositor send: %v", err)
 			}
 		})
