@@ -800,7 +800,10 @@ func (b *UinputBackend) MouseClick(ctx context.Context, x, y, button int) error 
 		if err := b.mouseMove(ctx, x, y); err != nil {
 			return err
 		}
-		if err := b.mouseDown(ctx, button); err != nil {
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
+			return err
+		}
+		if err := b.dispatchButtonPress(button); err != nil {
 			// Device writes can fail after the press reached the kernel.
 			// Best-effort release prevents an uncertain partial press from
 			// leaving the physical button held. Retain both failures.
@@ -843,6 +846,10 @@ func (b *UinputBackend) mouseDown(ctx context.Context, button int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	return b.dispatchButtonPress(button)
+}
+
+func (b *UinputBackend) dispatchButtonPress(button int) error {
 	if button != 2 && b.touchpad == nil {
 		return unsupportedError("input/uinput", "touchpad device unavailable")
 	}

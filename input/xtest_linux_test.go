@@ -984,6 +984,24 @@ func TestXTestKeyUpFailurePreservesHeldModifierOwnership(t *testing.T) {
 	}
 }
 
+func TestXTestClickCancellationAfterMotionDoesNotReleaseAnUnpressedButton(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	backend, events := newTestXTestBackend(t, 1, []xproto.Keysym{'a'}, func(event xtestEvent) error {
+		if event.eventType == xproto.MotionNotify {
+			cancel()
+		}
+		return nil
+	})
+	t.Cleanup(func() { _ = backend.Close() })
+	if err := backend.MouseClick(ctx, 12, 34, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("MouseClick returned %v, want cancellation", err)
+	}
+	if want := []xtestEvent{{eventType: xproto.MotionNotify}}; !sameXTestEvents(*events, want) {
+		t.Fatalf("canceled before press but sent button input: %+v", *events)
+	}
+}
+
 func TestXTestClickCancellationAfterPressStillReleasesButton(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

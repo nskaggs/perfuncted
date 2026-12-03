@@ -914,19 +914,11 @@ func (b *XTestBackend) reachesWindow(ctx context.Context, target xproto.Window, 
 }
 
 func (b *XTestBackend) pressAndRelease(ctx context.Context, button int) error {
-	if err := b.mouseButton(ctx, xproto.ButtonPress, button); err != nil {
-		// A failed X11 request may still have delivered button-down.
-		// Compensate independently of the operation context and preserve
-		// both the transport error and any cleanup failure.
-		return errors.Join(err, ctx.Err(), b.mouseButton(context.Background(), xproto.ButtonRelease, button)) //nolint:contextcheck // button cleanup survives caller cancellation
-	}
-	if err := sleepContext(ctx, b.delay); err != nil {
-		if upErr := b.mouseButton(context.Background(), xproto.ButtonRelease, button); upErr != nil { //nolint:contextcheck // intentional: release button even if context cancelled
-			return errors.Join(err, upErr)
-		}
+	if err := b.pressMouseButton(ctx, button); err != nil {
 		return err
 	}
-	return b.mouseButton(context.Background(), xproto.ButtonRelease, button) //nolint:contextcheck // intentional: release button even if context cancelled
+	holdErr := sleepContext(ctx, b.delay)
+	return errors.Join(holdErr, b.dispatchMouseButton(xproto.ButtonRelease, button))
 }
 
 // MouseDown presses button.
@@ -939,13 +931,20 @@ func (b *XTestBackend) MouseDown(ctx context.Context, button int) error {
 		return err
 	}
 	return b.withOperation(ctx, func(ctx context.Context) error {
-		if err := b.mouseButton(ctx, xproto.ButtonPress, button); err != nil {
-			// The server may have acted on the press before reporting a
-			// request failure. Release independently of caller cancellation.
-			return errors.Join(err, ctx.Err(), b.mouseButton(context.Background(), xproto.ButtonRelease, button)) //nolint:contextcheck // compensating release survives cancellation
-		}
-		return nil
+		return b.pressMouseButton(ctx, button)
 	})
+}
+
+func (b *XTestBackend) pressMouseButton(ctx context.Context, button int) error {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return err
+	}
+	if err := b.dispatchMouseButton(xproto.ButtonPress, button); err != nil {
+		// The server may have received this press. Release only after an
+		// attempted dispatch and preserve both transport results.
+		return errors.Join(err, contextutil.ErrorWithCause(ctx), b.dispatchMouseButton(xproto.ButtonRelease, button))
+	}
+	return nil
 }
 
 func (b *XTestBackend) mouseButton(ctx context.Context, eventType byte, button int) error {
@@ -953,6 +952,10 @@ func (b *XTestBackend) mouseButton(ctx context.Context, eventType byte, button i
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	return b.dispatchMouseButton(eventType, button)
+}
+
+func (b *XTestBackend) dispatchMouseButton(eventType byte, button int) error {
 	return b.conn.FakeInputChecked(eventType, byte(button),
 		xproto.TimeCurrentTime, b.root, 0, 0, 0).Check()
 }
@@ -1034,14 +1037,8 @@ func (b *XTestBackend) scroll(ctx context.Context, button, clicks int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := b.mouseButton(ctx, xproto.ButtonPress, button); err != nil {
-			// A checked XTEST wheel press may have been processed before
-			// an error was returned. Compensate without emitting further
-			// scroll ticks, even if the original context is now canceled.
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
-			cleanupErr := b.mouseButton(cleanupCtx, xproto.ButtonRelease, button)
-			cancel()
-			return errors.Join(err, ctx.Err(), cleanupErr)
+		if err := b.pressMouseButton(ctx, button); err != nil {
+			return err
 		}
 		if err := b.mouseButton(ctx, xproto.ButtonRelease, button); err != nil {
 			// The press may already have reached the server. A failed release

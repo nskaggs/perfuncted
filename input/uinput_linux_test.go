@@ -2576,6 +2576,30 @@ func TestUinputMouseMoveRejectsCoordinatesThatWouldTruncate(t *testing.T) {
 	}
 }
 
+type cancelingUinputMotionTouchpad struct {
+	recordingTouchPad
+	cancel context.CancelFunc
+}
+
+func (t *cancelingUinputMotionTouchpad) MoveTo(x, y int32) error {
+	err := t.recordingTouchPad.MoveTo(x, y)
+	t.cancel()
+	return err
+}
+
+func TestUinputClickCancellationAfterMotionDoesNotReleaseAnUnpressedButton(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	touchpad := &cancelingUinputMotionTouchpad{cancel: cancel}
+	backend := &UinputBackend{touchpad: touchpad}
+	if err := backend.MouseClick(ctx, 12, 34, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("MouseClick returned %v, want cancellation", err)
+	}
+	if want := []string{"move:12,34"}; !slices.Equal(touchpad.events, want) {
+		t.Fatalf("canceled before press but sent button input: %v", touchpad.events)
+	}
+}
+
 func TestUinputMouseClickReleasesAfterCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	tp := &cancelingTouchPad{cancel: cancel}
