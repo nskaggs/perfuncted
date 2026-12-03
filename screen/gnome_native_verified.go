@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"image"
 	"math"
-	"os"
 
 	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
+	"github.com/nskaggs/perfuncted/v2/internal/shmutil"
 )
 
 // GrabVerified captures the requested GNOME logical desktop region only when
@@ -47,18 +47,13 @@ func (b *GnomeNativeScreenBackend) grabVerified(ctx context.Context, rect image.
 	if err := validateGnomeCaptureRect(rect); err != nil {
 		return result, err
 	}
-	file, err := os.CreateTemp("", "perfuncted-gnome-verified-*.png")
+	file, err := shmutil.CreateUnlinkedTemp("", "perfuncted-gnome-verified-*.png")
 	if err != nil {
 		return result, fmt.Errorf("screen/gnome-native: create verified screenshot transport: %w", err)
 	}
-	path := file.Name()
 	defer func() {
 		if closeErr := file.Close(); closeErr != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("screen/gnome-native: close verified transport: %w", closeErr))
-			result = find.VerifiedTemplateCapture{}
-		}
-		if removeErr := os.Remove(path); removeErr != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("screen/gnome-native: remove verified transport: %w", removeErr))
 			result = find.VerifiedTemplateCapture{}
 		}
 	}()

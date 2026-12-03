@@ -5,12 +5,12 @@ package screen
 import (
 	"context"
 	"errors"
-	"fmt"
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
+	"golang.org/x/sys/unix"
 	"image"
 	"image/color"
 	"image/png"
@@ -24,23 +24,23 @@ import (
 	"time"
 )
 
-// An out-of-contract GNOME service can unlink the temporary transport file
-// while retaining its already-open descriptor. The caller must fail closed:
-// even a valid decoded PNG is not an authorized capture when cleanup fails.
-func TestGnomeNativeUnlinkedTransportFailsClosedWithoutReturningPixels(t *testing.T) {
+func TestGnomeNativeCapturePassesAnonymousTransport(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("TMPDIR", root)
 	backend, provider := newPrivateGnomeNativeCapture(t)
 	provider.mu.Lock()
-	provider.removeTransport = true
+	provider.requireUnlinkedTransport = true
 	provider.mu.Unlock()
-	img, err := backend.Grab(context.Background(), image.Rectangle{})
-	if err == nil || !strings.Contains(err.Error(), "remove transport") || img != nil {
-		t.Fatalf("deleted transport disclosed image=%v, error=%v", img, err)
+
+	if img, err := backend.Grab(t.Context(), image.Rectangle{}); err != nil || img == nil {
+		t.Errorf("native capture over an unnamed descriptor: image=%t error=%v", img != nil, err)
 	}
-	matches, err := filepath.Glob(filepath.Join(root, "perfuncted-gnome-capture-*.png"))
-	if err != nil || len(matches) != 0 {
-		t.Fatalf("capture left private files behind: %v (%v)", matches, err)
+	if frame, err := backend.CaptureDesktop(t.Context()); err != nil || frame.Image == nil {
+		t.Errorf("verified capture over an unnamed descriptor: image=%t error=%v", frame.Image != nil, err)
+	}
+	files, err := os.ReadDir(root)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("capture left transport files behind: %v (%v)", files, err)
 	}
 }
 
@@ -58,20 +58,20 @@ func (privateGnomeCore) GetCapabilities() ([]string, *dbus.Error) {
 }
 
 type privateGnomeCapture struct {
-	mu                 sync.Mutex
-	captures           []string
-	reject             bool
-	invalidPNG         bool
-	mismatchedGeometry bool
-	removeTransport    bool
-	logicalWidth       int32
-	shiftedRegion      bool
+	mu                       sync.Mutex
+	captures                 []string
+	reject                   bool
+	invalidPNG               bool
+	mismatchedGeometry       bool
+	requireUnlinkedTransport bool
+	logicalWidth             int32
+	shiftedRegion            bool
 }
 
 func (p *privateGnomeCapture) capture(fd dbus.UnixFD, kind string) (int32, int32, int32, int32, int32, int32, float64, *dbus.Error) {
 	p.mu.Lock()
 	p.captures = append(p.captures, kind)
-	reject, invalid, mismatch, removeTransport := p.reject, p.invalidPNG, p.mismatchedGeometry, p.removeTransport
+	reject, invalid, mismatch, requireUnlinkedTransport := p.reject, p.invalidPNG, p.mismatchedGeometry, p.requireUnlinkedTransport
 	logicalWidth := p.logicalWidth
 	p.mu.Unlock()
 	if reject {
@@ -79,6 +79,15 @@ func (p *privateGnomeCapture) capture(fd dbus.UnixFD, kind string) (int32, int32
 	}
 	f := os.NewFile(uintptr(fd), "private-gnome-image")
 	defer f.Close()
+	if requireUnlinkedTransport {
+		var stat unix.Stat_t
+		if err := unix.Fstat(int(fd), &stat); err != nil {
+			return 0, 0, 0, 0, 0, 0, 0, dbus.MakeFailedError(err)
+		}
+		if stat.Nlink != 0 {
+			return 0, 0, 0, 0, 0, 0, 0, dbus.MakeFailedError(errors.New("screenshot descriptor still has a filesystem link"))
+		}
+	}
 	if invalid {
 		if _, err := f.Write([]byte("bad image")); err != nil {
 			return 0, 0, 0, 0, 0, 0, 0, dbus.MakeFailedError(err)
@@ -91,20 +100,7 @@ func (p *privateGnomeCapture) capture(fd dbus.UnixFD, kind string) (int32, int32
 			return 0, 0, 0, 0, 0, 0, 0, dbus.MakeFailedError(err)
 		}
 	}
-	if removeTransport {
-		// Simulate a bridge deleting its caller-owned transport before the
-		// caller can finish validating and cleaning up the capture.
-		path, err := os.Readlink(filepath.Join("/proc/self/fd", fmt.Sprint(int(fd))))
-		if err != nil {
-			return 0, 0, 0, 0, 0, 0, 0, dbus.MakeFailedError(fmt.Errorf("capture transport path: %w", err))
-		}
-		if !strings.HasPrefix(filepath.Base(path), "perfuncted-gnome-capture-") {
-			return 0, 0, 0, 0, 0, 0, 0, dbus.MakeFailedError(fmt.Errorf("unexpected capture transport %q", path))
-		}
-		if err := os.Remove(path); err != nil {
-			return 0, 0, 0, 0, 0, 0, 0, dbus.MakeFailedError(err)
-		}
-	}
+
 	if mismatch {
 		return 0, 0, 2, 2, 1, 1, 2, nil
 	}

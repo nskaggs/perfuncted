@@ -10,20 +10,20 @@ import (
 	"image"
 	"image/color"
 	"math"
-	"os"
 
 	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
+	"github.com/nskaggs/perfuncted/v2/internal/shmutil"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
 )
 
 var _ Screenshotter = (*GnomeNativeScreenBackend)(nil)
 
 // GnomeNativeScreenBackend captures through Shell.Screenshot in the bundled
-// extension. The only filesystem object is a private caller-owned temporary
-// file used as the seekable Unix-FD transport.
+// extension. Screenshots use a private, unlinked file as a seekable Unix-FD
+// transport.
 type GnomeNativeScreenBackend struct {
 	bridge *gnomebridge.Client
 }
@@ -60,19 +60,14 @@ func (b *GnomeNativeScreenBackend) Grab(ctx context.Context, rect image.Rectangl
 	if err := validateGnomeCaptureRect(rect); err != nil {
 		return nil, err
 	}
-	f, err := os.CreateTemp("", "perfuncted-gnome-capture-*.png")
+	f, err := shmutil.CreateUnlinkedTemp("", "perfuncted-gnome-capture-*.png")
 	if err != nil {
 		return nil, fmt.Errorf("screen/gnome-native: create transport: %w", err)
 	}
-	path := f.Name()
 	defer func() {
 		if closeErr := f.Close(); closeErr != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("screen/gnome-native: close transport: %w", closeErr))
 			img = nil // Never expose pixels after a failed transport teardown.
-		}
-		if removeErr := os.Remove(path); removeErr != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("screen/gnome-native: remove transport: %w", removeErr))
-			img = nil
 		}
 	}()
 	var capture gnomebridge.ScreenCapture
