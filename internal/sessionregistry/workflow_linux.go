@@ -183,7 +183,10 @@ func workflowReadTerminalStatus(dir *os.File, id string) (workflow.Status, error
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return status, errors.New("terminal workflow status must contain one JSON object")
 	}
-	if err := validateTerminalWorkflowStatus(status, id); err != nil {
+	if status.ID != id {
+		return status, errors.New("terminal workflow status ID mismatch")
+	}
+	if err := validateWorkflowStatus(status, true); err != nil {
 		return status, err
 	}
 	return status, nil
@@ -301,35 +304,43 @@ func CallWorkflow(ctx context.Context, root *os.File, id, operation string) (Wor
 	return exchangeWorkflowRequest(ctx, client, dir, id, operation)
 }
 
-func validateTerminalWorkflowStatus(status workflow.Status, id string) error {
-	if status.ID != id || status.LastCompletedStep < 0 || status.CurrentStep < 0 {
-		return errors.New("invalid terminal workflow status")
+func validateWorkflowStatus(status workflow.Status, terminalOnly bool) error {
+	switch status.State {
+	case workflow.Running, workflow.Pausing, workflow.Paused, workflow.Resuming, workflow.Stopping:
+		if terminalOnly || status.TerminalError != "" {
+			return errors.New("workflow status contains inconsistent terminal information")
+		}
+	case workflow.Stopped, workflow.Failed, workflow.Completed:
+		switch status.TerminalError {
+		case "", "canceled", "deadline_exceeded", "operation_failed":
+		default:
+			return errors.New("invalid workflow status error category")
+		}
+	default:
+		return errors.New("invalid workflow status state")
+	}
+	return validateWorkflowProgress(status)
+}
+
+func validateWorkflowProgress(status workflow.Status) error {
+	if status.LastCompletedStep < 0 || status.CurrentStep < 0 {
+		return errors.New("workflow status contains a negative step")
 	}
 	if status.CurrentStep == 0 {
 		if status.CurrentStepPhase != "" {
-			return errors.New("terminal workflow phase has no current step")
+			return errors.New("workflow status phase has no current step")
 		}
-	} else if status.CurrentStep != status.LastCompletedStep+1 {
-		return errors.New("terminal workflow steps are inconsistent")
+		return nil
 	}
-	switch status.State {
-	case workflow.Stopped, workflow.Failed, workflow.Completed:
+	if status.CurrentStep-1 != status.LastCompletedStep {
+		return errors.New("workflow status steps are inconsistent")
+	}
+	switch status.CurrentStepPhase {
+	case "waiting", "running", "failed", "canceled":
+		return nil
 	default:
-		return errors.New("workflow status is not terminal")
+		return errors.New("invalid workflow status phase")
 	}
-	if status.CurrentStep != 0 {
-		switch status.CurrentStepPhase {
-		case "waiting", "running", "failed", "canceled":
-		default:
-			return errors.New("invalid terminal workflow phase")
-		}
-	}
-	switch status.TerminalError {
-	case "", "canceled", "deadline_exceeded", "operation_failed":
-	default:
-		return errors.New("invalid workflow error category")
-	}
-	return nil
 }
 
 func dialWorkflowEndpoint(ctx context.Context, dir *os.File, rec Record, id, operation string) (net.Conn, unix.Stat_t, *WorkflowReply, error) {
@@ -413,6 +424,13 @@ func exchangeWorkflowRequest(ctx context.Context, client *net.UnixConn, dir *os.
 	}
 	if reply.ID != id {
 		return WorkflowReply{}, errors.New("workflow reply ID mismatch")
+	}
+	status := workflow.Status{
+		ID: reply.ID, State: reply.State, LastCompletedStep: reply.LastCompletedStep,
+		CurrentStep: reply.CurrentStep, CurrentStepPhase: reply.CurrentStepPhase, TerminalError: reply.TerminalError,
+	}
+	if err := validateWorkflowStatus(status, false); err != nil {
+		return WorkflowReply{}, err
 	}
 	return reply, ctx.Err()
 }

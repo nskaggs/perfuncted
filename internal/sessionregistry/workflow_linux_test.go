@@ -137,6 +137,60 @@ func TestWorkflowControlRejectsReusedPIDIdentity(t *testing.T) {
 	}
 }
 
+func TestWorkflowControlRejectsMalformedAuthenticatedStatus(t *testing.T) {
+	const id = "invalid-status"
+	path := testutil.ShortSocketDir(t)
+	root, err := OpenDir(unix.AT_FDCWD, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := ReserveIn(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	if err := owner.Publish(); err != nil {
+		t.Fatal(err)
+	}
+	clientRoot, err := OpenDir(unix.AT_FDCWD, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientRoot.Close()
+	for _, status := range []WorkflowReply{
+		{ID: id, Accepted: true},
+		{ID: id, State: "unknown", Accepted: true},
+		{ID: id, State: workflow.Running, Accepted: true, LastCompletedStep: -1},
+		{ID: id, State: workflow.Paused, Accepted: true, CurrentStep: 8, LastCompletedStep: 1, CurrentStepPhase: "waiting"},
+		{ID: id, State: workflow.Running, Accepted: true, TerminalError: "operation_failed"},
+	} {
+		done := make(chan error, 1)
+		go func() {
+			conn, err := owner.listener.AcceptUnix()
+			if err != nil {
+				done <- err
+				return
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(time.Second))
+			if _, err := workflowReadRequest(conn); err != nil {
+				done <- err
+				return
+			}
+			done <- json.NewEncoder(conn).Encode(status)
+		}()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		reply, err := CallWorkflow(ctx, clientRoot, id, "status")
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), "workflow status") || reply.Accepted {
+			t.Errorf("invalid status %+v returned reply=%+v err=%v", status, reply, err)
+		}
+		if serverErr := workflowReceive(t, done); serverErr != nil {
+			t.Fatal(serverErr)
+		}
+	}
+}
+
 func TestWorkflowControlUsesSeparateCLIProcess(t *testing.T) {
 	path := testutil.ShortSocketDir(t)
 	root, err := OpenDir(unix.AT_FDCWD, path)
