@@ -125,6 +125,40 @@ type lateWindowMoveManager struct {
 	after func() error
 }
 
+func TestWindowHandleRejectsAllMutationsAfterItsIDIsReused(t *testing.T) {
+	initial := window.Info{NativeID: "recycled", PID: 101, AppID: "editor", Title: "Original"}
+	manager := newHandleWindowManager(initial)
+	session := newSessionForTesting(nil, nil, manager, nil, nil)
+	defer session.Close()
+	handle, err := session.windows.Find(t.Context(), window.Match{TitleExact: initial.Title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := initial
+	replacement.PID = 102
+	manager.setWindows(false, replacement)
+	for name, action := range map[string]func(context.Context) error{
+		"activate":     handle.Activate,
+		"close":        handle.Close,
+		"move":         func(ctx context.Context) error { return handle.Move(ctx, 11, 22) },
+		"resize":       func(ctx context.Context) error { return handle.Resize(ctx, 300, 200) },
+		"fullscreen":   handle.Fullscreen,
+		"unfullscreen": handle.Unfullscreen,
+		"minimize":     handle.Minimize,
+		"maximize":     handle.Maximize,
+		"restore":      handle.Restore,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := action(t.Context()); !errors.Is(err, ErrWindowIdentityChanged) {
+				t.Errorf("action returned %v, want identity change", err)
+			}
+		})
+	}
+	if len(manager.actions) != 0 {
+		t.Fatalf("window mutations dispatched against a replacement: %v", manager.actions)
+	}
+}
+
 func (m *lateWindowMoveManager) MoveByID(ctx context.Context, id string, x, y int) error {
 	if err := m.handleWindowManager.MoveByID(ctx, id, x, y); err != nil {
 		return err

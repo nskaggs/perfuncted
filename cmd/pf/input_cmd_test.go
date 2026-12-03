@@ -1469,6 +1469,17 @@ func (i *chooserObservingInput) Type(ctx context.Context, s string) error {
 	return err
 }
 
+func chooserInputClosingAfter(inputter *pftest.Inputter, manager *pftest.Manager, enters int) *chooserObservingInput {
+	return &chooserObservingInput{Inputter: inputter, after: func(sequence string) {
+		if sequence == "{enter}" {
+			enters--
+			if enters == 0 {
+				manager.Lists = [][]window.Info{{}}
+			}
+		}
+	}}
+}
+
 func TestGuardedFileChooserDoesNotDispatchToAnotherWindow(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "fixture.txt")
 	if err := os.WriteFile(file, []byte("fixture"), 0600); err != nil {
@@ -1481,30 +1492,34 @@ func TestGuardedFileChooserDoesNotDispatchToAnotherWindow(t *testing.T) {
 	replaced.PID++
 	cases := []struct {
 		name            string
-		observations    [][]window.Info
+		changeAfter     string
+		windows         []window.Info
 		changeClipboard bool
 		wantCalls       int
 		wantError       bool
 		wantClipboard   string
 	}{
-		{"focus stolen before paste", [][]window.Info{{info}, {info}, {info}, {info}, {info}, {inactive}}, false, 1, true, "prior"},
-		{"identity changed before paste", [][]window.Info{{info}, {info}, {info}, {info}, {info}, {replaced}}, false, 1, true, "prior"},
-		{"first enter closes dialog", [][]window.Info{{info}, {info}, {info}, {info}, {info}, {info}, {info}, {}}, false, 3, false, "prior"},
-		{"focus stolen after first enter", [][]window.Info{{info}, {info}, {info}, {info}, {info}, {info}, {info}, {inactive}}, false, 3, true, "prior"},
-		{"clipboard changed before paste", [][]window.Info{{info}}, true, 1, true, "new owner"},
+		{"focus stolen before paste", "{ctrl+l}", []window.Info{inactive}, false, 1, true, "prior"},
+		{"identity changed before paste", "{ctrl+l}", []window.Info{replaced}, false, 1, true, "prior"},
+		{"first enter closes dialog", "{enter}", nil, false, 3, false, "prior"},
+		{"focus stolen after first enter", "{enter}", []window.Info{inactive}, false, 3, true, "prior"},
+		{"clipboard changed before paste", "{ctrl+l}", nil, true, 1, true, "new owner"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			clipboard := &pftest.Clipboard{Text: "prior"}
 			in := &chooserObservingInput{Inputter: &pftest.Inputter{}}
-			if tc.changeClipboard {
-				in.after = func(s string) {
-					if s == "{ctrl+l}" {
-						clipboard.Text = "new owner"
-					}
+			mgr := &pftest.Manager{Lists: [][]window.Info{{info}}}
+			in.after = func(s string) {
+				if s != tc.changeAfter {
+					return
+				}
+				if tc.changeClipboard {
+					clipboard.Text = "new owner"
+				} else {
+					mgr.Lists = [][]window.Info{tc.windows}
 				}
 			}
-			mgr := &pftest.Manager{Lists: tc.observations}
 			opener := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, mgr, clipboard), nil }
 			cmd := inputCmd(opener, nil, nil, nil, opener)
 			cmd.SetArgs([]string{"select-file", "--id", "chooser", "--path", file})
@@ -1541,8 +1556,8 @@ func TestFileChooserCapturesClipboardAfterFinalFocusObservation(t *testing.T) {
 	}
 	info := window.Info{NativeID: "chooser", Title: "File Upload", AppID: "chooser", PID: 55, Active: true}
 	cb := &pftest.Clipboard{Text: "old clipboard"}
-	mgr := &chooserClipboardChangeOnRead{Manager: &pftest.Manager{Lists: [][]window.Info{{info}, {info}, {info}, {info}, {info}, {info}, {info}, {}}}, clipboard: cb}
-	in := &pftest.Inputter{}
+	mgr := &chooserClipboardChangeOnRead{Manager: &pftest.Manager{Lists: [][]window.Info{{info}}}, clipboard: cb}
+	in := chooserInputClosingAfter(&pftest.Inputter{}, mgr.Manager, 1)
 	opener := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, mgr, cb), nil }
 	cmd := inputCmd(opener, nil, nil, nil, opener)
 	cmd.SetArgs([]string{"select-file", "--id", "chooser", "--path", file})

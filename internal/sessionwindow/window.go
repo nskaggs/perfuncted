@@ -352,6 +352,17 @@ func (w *Target) Info(ctx context.Context) (window.Info, error) {
 	}
 	ctx, cancel := w.owner.gate.BackendContext(ctx)
 	defer cancel()
+	info, err := w.readCurrentInfo(ctx, backend, "info")
+	if err != nil {
+		return window.Info{}, err
+	}
+	w.mu.Lock()
+	w.snapshot = info
+	w.mu.Unlock()
+	return info, nil
+}
+
+func (w *Target) readCurrentInfo(ctx context.Context, backend window.IDManager, operation string) (window.Info, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return window.Info{}, ctxErr
 	}
@@ -365,15 +376,12 @@ func (w *Target) Info(ctx context.Context) (window.Info, error) {
 		return window.Info{}, sessionErr
 	}
 	if err != nil {
-		return window.Info{}, w.owner.gate.OperationError("info", err)
+		return window.Info{}, w.owner.gate.OperationError(operation, err)
 	}
 	if !SameIdentity(info, w.initial) {
 		return window.Info{}, ErrIdentityChanged
 	}
 	info.NativeID = w.native
-	w.mu.Lock()
-	w.snapshot = info
-	w.mu.Unlock()
 	return info, nil
 }
 
@@ -397,18 +405,26 @@ func (w *Target) backend(operation string) (window.IDManager, error) {
 	return backend, nil
 }
 
+func (w *Target) mutate(ctx context.Context, backend window.IDManager, operation string, apply func(context.Context) error) error {
+	ctx, cancel := w.owner.gate.BackendContext(ctx)
+	defer cancel()
+	// A native identifier can be reused after discovery. Confirm that it
+	// still addresses the selected window before sending a mutation.
+	if _, err := w.readCurrentInfo(ctx, backend, operation); err != nil {
+		return err
+	}
+	return w.owner.mutationResult(ctx, operation, apply(ctx))
+}
+
 // Activate focuses the window.
 func (w *Target) Activate(ctx context.Context) error {
 	backend, err := w.backend("activate")
 	if err != nil {
 		return err
 	}
-	ctx, cancel := w.owner.gate.BackendContext(ctx)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return w.owner.mutationResult(ctx, "activate", backend.ActivateByID(ctx, w.native))
+	return w.mutate(ctx, backend, "activate", func(ctx context.Context) error {
+		return backend.ActivateByID(ctx, w.native)
+	})
 }
 
 // Move positions the window at x and y. Negative coordinates are valid for a
@@ -422,12 +438,9 @@ func (w *Target) Move(ctx context.Context, x int, y int) error {
 	if err := window.ValidatePosition(x, y); err != nil {
 		return w.owner.gate.OperationError("move", err)
 	}
-	ctx, cancel := w.owner.gate.BackendContext(ctx)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return w.owner.mutationResult(ctx, "move", backend.MoveByID(ctx, w.native, x, y))
+	return w.mutate(ctx, backend, "move", func(ctx context.Context) error {
+		return backend.MoveByID(ctx, w.native, x, y)
+	})
 }
 
 // Resize changes the window size to width by height. Both edges must be
@@ -446,12 +459,9 @@ func (w *Target) Resize(
 	if err := window.ValidateSize(width, height); err != nil {
 		return w.owner.gate.OperationError("resize", err)
 	}
-	ctx, cancel := w.owner.gate.BackendContext(ctx)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return w.owner.mutationResult(ctx, "resize", backend.ResizeByID(ctx, w.native, width, height))
+	return w.mutate(ctx, backend, "resize", func(ctx context.Context) error {
+		return backend.ResizeByID(ctx, w.native, width, height)
+	})
 }
 
 // Close requests that the window close.
@@ -460,12 +470,9 @@ func (w *Target) Close(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := w.owner.gate.BackendContext(ctx)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return w.owner.mutationResult(ctx, "close", backend.CloseWindowByID(ctx, w.native))
+	return w.mutate(ctx, backend, "close", func(ctx context.Context) error {
+		return backend.CloseWindowByID(ctx, w.native)
+	})
 }
 
 // Minimize minimizes the window.
@@ -474,12 +481,9 @@ func (w *Target) Minimize(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := w.owner.gate.BackendContext(ctx)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return w.owner.mutationResult(ctx, "minimize", backend.MinimizeByID(ctx, w.native))
+	return w.mutate(ctx, backend, "minimize", func(ctx context.Context) error {
+		return backend.MinimizeByID(ctx, w.native)
+	})
 }
 
 // Maximize maximizes the window.
@@ -488,12 +492,9 @@ func (w *Target) Maximize(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := w.owner.gate.BackendContext(ctx)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return w.owner.mutationResult(ctx, "maximize", backend.MaximizeByID(ctx, w.native))
+	return w.mutate(ctx, backend, "maximize", func(ctx context.Context) error {
+		return backend.MaximizeByID(ctx, w.native)
+	})
 }
 
 // Fullscreen makes the window occupy the screen.
@@ -502,12 +503,9 @@ func (w *Target) Fullscreen(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := w.owner.gate.BackendContext(ctx)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return w.owner.mutationResult(ctx, "fullscreen", backend.FullscreenByID(ctx, w.native))
+	return w.mutate(ctx, backend, "fullscreen", func(ctx context.Context) error {
+		return backend.FullscreenByID(ctx, w.native)
+	})
 }
 
 // Unfullscreen restores the window from fullscreen mode.
@@ -516,12 +514,9 @@ func (w *Target) Unfullscreen(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := w.owner.gate.BackendContext(ctx)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return w.owner.mutationResult(ctx, "fullscreen", backend.UnfullscreenByID(ctx, w.native))
+	return w.mutate(ctx, backend, "fullscreen", func(ctx context.Context) error {
+		return backend.UnfullscreenByID(ctx, w.native)
+	})
 }
 
 // Restore returns the window to its normal state.
@@ -530,12 +525,9 @@ func (w *Target) Restore(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := w.owner.gate.BackendContext(ctx)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return w.owner.mutationResult(ctx, "restore", backend.RestoreByID(ctx, w.native))
+	return w.mutate(ctx, backend, "restore", func(ctx context.Context) error {
+		return backend.RestoreByID(ctx, w.native)
+	})
 }
 
 type Owner struct{ *ownerState }

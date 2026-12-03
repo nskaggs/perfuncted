@@ -54,7 +54,8 @@ func TestSelectFileClipboardFailuresNeverReportSuccess(t *testing.T) {
 			if tc.typeError {
 				in.Err = errors.New("synthetic typing failure")
 			}
-			mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {}}}
+			mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}}}
+			chooserInput := chooserInputClosingAfter(in, mgr, 2)
 			cb := &pftest.Clipboard{Text: "prior"}
 			if tc.getError {
 				cb.GetErr = failure
@@ -71,7 +72,9 @@ func TestSelectFileClipboardFailuresNeverReportSuccess(t *testing.T) {
 				clipboard = &filePickerFailOnRestoreClipboard{Clipboard: cb, fail: failure}
 			}
 			stdout, stderr, exit := captureRunIO(t, []string{"input", "select-file", "--title", "File Upload", "--path", file}, func(*cliConfig) sessionOpener {
-				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, mgr, clipboard), nil }
+				return func(context.Context) (*perfuncted.Session, error) {
+					return pftest.New(nil, chooserInput, mgr, clipboard), nil
+				}
 			})
 			if exit == 0 || stdout != "" || !strings.Contains(stderr, tc.want) || len(in.Calls) != tc.typed || cb.Text != tc.clipboard {
 				t.Fatalf("case=%s exit=%d stdout=%q stderr=%q calls=%v clipboard=%q want=%q", tc.name, exit, stdout, stderr, in.Calls, cb.Text, tc.want)

@@ -101,10 +101,11 @@ func TestFileChooserRestoresClipboardAfterSuccessAndInputFailure(t *testing.T) {
 			if fail {
 				in.Err = os.ErrPermission
 			}
-			mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}, {}}}
+			mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}}}
+			chooserInput := chooserInputClosingAfter(in, mgr, 2)
 			cb := &pftest.Clipboard{Text: "prior clipboard"}
 			stdout, stderr, code := captureRunIO(t, []string{"input", "select-file", "--id", "dialog-1", "--path", file}, func(*cliConfig) sessionOpener {
-				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, mgr, cb), nil }
+				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, chooserInput, mgr, cb), nil }
 			})
 			if fail && code == 0 || !fail && code != 0 {
 				t.Fatalf("fail=%v code=%d stdout=%q stderr=%q", fail, code, stdout, stderr)

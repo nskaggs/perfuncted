@@ -1003,7 +1003,6 @@ func TestWindowBundleActiveTitleMoveCloseSyncAndWaiters(t *testing.T) {
 			Titles: []string{"Firefox"},
 			Lists: [][]window.Info{
 				{{ID: 1, Title: "Firefox"}},
-				{},
 			},
 		},
 	}
@@ -1024,14 +1023,15 @@ func TestWindowBundleActiveTitleMoveCloseSyncAndWaiters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Find: %v", err)
 	}
-	if err := target.WithContext(ctx).WaitClosed(); err != nil {
-		t.Fatalf("WaitForClose: %v", err)
-	}
 	if err := target.WithContext(ctx).Move(10, 20); err != nil {
 		t.Fatalf("Move: %v", err)
 	}
 	if err := target.WithContext(ctx).Close(); err != nil {
 		t.Fatalf("CloseWindow: %v", err)
+	}
+	mgr.Lists = [][]window.Info{{}}
+	if err := target.WithContext(ctx).WaitClosed(); err != nil {
+		t.Fatalf("WaitForClose: %v", err)
 	}
 	if err := pf.Windows().WithContext(ctx).Sync(); err != nil {
 		t.Fatalf("Sync: %v", err)
