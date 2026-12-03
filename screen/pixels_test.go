@@ -648,6 +648,19 @@ func TestCropRGBAClipsToSource(t *testing.T) {
 	}
 }
 
+func TestCropImageRejectsInvalidNonRGBABackingStorage(t *testing.T) {
+	bounds := image.Rect(0, 0, 2, 2)
+	for _, src := range []image.Image{
+		&image.NRGBA{Pix: make([]byte, 8), Stride: 8, Rect: bounds},
+		&image.Gray{Pix: make([]byte, 2), Stride: 2, Rect: bounds},
+		&image.Paletted{Pix: []uint8{1, 0, 0, 0}, Stride: 2, Rect: bounds, Palette: color.Palette{color.Black}},
+	} {
+		if cropped := cropImage(src, bounds); !cropped.Bounds().Empty() {
+			t.Errorf("malformed %T returned non-empty crop %v", src, cropped.Bounds())
+		}
+	}
+}
+
 func TestCropImageRejectsDimensionsOutsideCaptureLimits(t *testing.T) {
 	bounds := image.Rect(0, 0, 2, 2)
 	requested := image.Rect(0, 0, maxCaptureAxis+1, 2)

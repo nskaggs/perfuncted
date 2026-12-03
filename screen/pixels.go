@@ -228,6 +228,9 @@ func cropImage(img image.Image, rect image.Rectangle) image.Image {
 	if rgba, ok := img.(*image.RGBA); ok {
 		return cropRGBA(rgba, rect)
 	}
+	if capture.ValidateImageLayout(img) != nil {
+		return image.NewRGBA(image.Rectangle{})
+	}
 	r := rect.Intersect(img.Bounds())
 	si, hasSubImage := img.(interface {
 		SubImage(image.Rectangle) image.Image
