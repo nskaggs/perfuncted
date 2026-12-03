@@ -361,6 +361,17 @@ func TestAtomicKeySequences(t *testing.T) {
 	}
 }
 
+func TestAtomicKeySequencesRejectModifierAliasesAsChordTargets(t *testing.T) {
+	for _, key := range []string{"control_l", "alt_l", "shift_l", "super_l"} {
+		if got, err := AtomicKeySequences(t.Context(), "{ctrl+"+key+"}"); got != nil || err == nil {
+			t.Errorf("accepted alias %q as a non-modifier chord target: %v, %v", key, got, err)
+		}
+		if got, err := AtomicKeySequences(t.Context(), "{"+key+"}"); len(got) != 1 || err != nil {
+			t.Errorf("rejected standalone modifier tap %q: %v, %v", key, got, err)
+		}
+	}
+}
+
 func TestAtomicKeySequencesCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

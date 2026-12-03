@@ -212,11 +212,8 @@ func parseCombo(name string, down, up bool) (keySend, error) {
 }
 
 func isModifierName(s string) bool {
-	switch s {
-	case "ctrl", "control", "alt", "shift", "super", "meta", "win", "logo":
-		return true
-	}
-	return false
+	key, ok := keymap.FromString(s)
+	return ok && keymap.IsModifier(key)
 }
 
 // ValidateKeySequence checks the syntax accepted by Type without dispatching
