@@ -777,7 +777,7 @@ func TestX11Backend_GrabRegionHash_Error(t *testing.T) {
 
 func TestX11Backend_Grab_ImageCheck(t *testing.T) {
 	b, mc := newStubScreenX11Backend(t, false)
-	data := make([]byte, 4*4*4)
+	data := make([]byte, 2*2*4)
 	for y := 0; y < 2; y++ {
 		for x := 0; x < 2; x++ {
 			off := (y*2 + x) * 4
@@ -1038,5 +1038,23 @@ func TestX11RejectsDeepColorFramesBeforeDecodingOrHashing(t *testing.T) {
 	}
 	if hash, err := backend.GrabRegionHash(ctx, region); hash != 0 || err == nil || !strings.Contains(err.Error(), "depth 30") {
 		t.Errorf("30-bit capture returned hash=%08x err=%v", hash, err)
+	}
+}
+
+func TestX11RejectsTrailingPixelBytesBeforeDecodingOrHashing(t *testing.T) {
+	backend, mock := newStubScreenX11Backend(t, false)
+	defer backend.Close()
+	mock.GetImageFunc = func(byte, xproto.Drawable, int16, int16, uint16, uint16, uint32) x11.GetImageCookie {
+		return x11.NewMockGetImageCookie(&xproto.GetImageReply{
+			Depth: 24,
+			Data:  []byte{1, 2, 3, 255, 4, 5, 6, 255},
+		}, nil)
+	}
+	region := image.Rect(0, 0, 1, 1)
+	if img, err := backend.Grab(t.Context(), region); img != nil || err == nil || !strings.Contains(err.Error(), "trailing pixel bytes") {
+		t.Errorf("oversized pixel reply returned image=%v err=%v", img, err)
+	}
+	if hash, err := backend.GrabRegionHash(t.Context(), region); hash != 0 || err == nil || !strings.Contains(err.Error(), "trailing pixel bytes") {
+		t.Errorf("oversized pixel reply returned hash=%08x err=%v", hash, err)
 	}
 }

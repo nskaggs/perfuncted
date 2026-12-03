@@ -412,6 +412,9 @@ func validateX11PixelBuffer(reply *xproto.GetImageReply, w, h int) error {
 	if expected > uint64(len(reply.Data)) {
 		return fmt.Errorf("screen/x11: short pixel buffer: got %d bytes, want %d", len(reply.Data), expected)
 	}
+	if expected < uint64(len(reply.Data)) {
+		return fmt.Errorf("screen/x11: trailing pixel bytes: got %d bytes, want %d", len(reply.Data), expected)
+	}
 	return nil
 }
 
