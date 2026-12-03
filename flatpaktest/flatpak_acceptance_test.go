@@ -10,10 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nskaggs/perfuncted/v2/internal/x11test"
+	"go.yaml.in/yaml/v3"
 )
 
 // testInstalledFlatpakCLI validates the distributed bundle, not the host Go
@@ -215,17 +217,13 @@ func TestFlatpakManifestContract(t *testing.T) {
 		"runtime: org.freedesktop.Platform",
 		"runtime-version: '26.08'",
 		"org.freedesktop.Sdk.Extension.golang",
-		"--socket=wayland",
-		"--socket=fallback-x11",
 	} {
 		if !strings.Contains(m, want) {
 			t.Errorf("manifest missing %q", want)
 		}
 	}
-	for _, forbidden := range []string{"--filesystem=host", "--filesystem=home", "--filesystem=host-os", "--device=all"} {
-		if strings.Contains(m, forbidden) {
-			t.Errorf("manifest unexpectedly grants broad file access %q", forbidden)
-		}
+	if err := validateFlatpakFinishArgs(manifest); err != nil {
+		t.Error(err)
 	}
 	appstream, err := os.ReadFile(filepath.Join(repo, "flatpak", "io.github.nskaggs.perfuncted.metainfo.xml"))
 	if err != nil {
@@ -235,5 +233,40 @@ func TestFlatpakManifestContract(t *testing.T) {
 		if !bytes.Contains(appstream, []byte(want)) {
 			t.Errorf("AppStream missing %q", want)
 		}
+	}
+}
+
+func validateFlatpakFinishArgs(manifest []byte) error {
+	var config struct {
+		FinishArgs []string `yaml:"finish-args"`
+	}
+	if err := yaml.Unmarshal(manifest, &config); err != nil {
+		return fmt.Errorf("parse Flatpak finish arguments: %w", err)
+	}
+	expected := []string{
+		"--share=ipc",
+		"--socket=fallback-x11",
+		"--socket=wayland",
+		"--talk-name=org.gnome.Shell",
+		"--talk-name=org.kde.KWin",
+	}
+	slices.Sort(config.FinishArgs)
+	if !slices.Equal(config.FinishArgs, expected) {
+		return fmt.Errorf("Flatpak finish arguments changed: got %q, want %q", config.FinishArgs, expected)
+	}
+	return nil
+}
+
+func TestFlatpakManifestPermissionCheckRejectsUnapprovedGrants(t *testing.T) {
+	const defaults = "finish-args:\n  - --share=ipc\n  - --socket=wayland\n  - --socket=fallback-x11\n  - --talk-name=org.gnome.Shell\n  - --talk-name=org.kde.KWin\n"
+	if err := validateFlatpakFinishArgs([]byte(defaults)); err != nil {
+		t.Fatalf("approved permissions rejected: %v", err)
+	}
+	for _, extra := range []string{"--socket=session-bus", "--share=network", "--filesystem=/", "--talk-name=org.example.Unreviewed", "--socket=wayland"} {
+		t.Run(extra, func(t *testing.T) {
+			if err := validateFlatpakFinishArgs([]byte(defaults + "  - " + extra + "\n")); err == nil {
+				t.Fatalf("accepted extra finish argument %q", extra)
+			}
+		})
 	}
 }
