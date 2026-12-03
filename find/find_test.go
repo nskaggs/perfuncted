@@ -1195,6 +1195,41 @@ func TestScanFor_CanceledContextDuringPollReturnsContextError(t *testing.T) {
 	}
 }
 
+func TestWaitForFnUsesAttestedRegionAtDeviceScale(t *testing.T) {
+	area := image.Rect(1, 1, 6, 5)
+	frame := image.NewRGBA(image.Rect(0, 0, 10, 8))
+	frame.SetRGBA(9, 7, color.RGBA{R: 100, A: 255})
+	for _, tc := range []struct {
+		name  string
+		area  image.Rectangle
+		scale int
+		valid bool
+	}{
+		{"complete scaled capture", area, 2, true},
+		{"wrong desktop origin", area.Add(image.Pt(1, 0)), 2, false},
+		{"wrong scale", area, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sc := &templateVerifiedFixture{capture: VerifiedTemplateCapture{Image: frame, DesktopRect: tc.area, PixelScale: tc.scale}}
+			called := false
+			got, err := WaitForFn(context.Background(), sc, area, func(_ context.Context, img image.Image) bool {
+				called = true
+				if img.Bounds() != frame.Bounds() || img.At(9, 7) != frame.At(9, 7) {
+					t.Errorf("predicate received incomplete image bounds %v", img.Bounds())
+				}
+				return true
+			}, time.Millisecond)
+			if tc.valid {
+				if !called || got != frame || err != nil || sc.calls != 1 {
+					t.Fatalf("verified capture was not handed to the predicate: called=%t image=%T err=%v verified calls=%d", called, got, err, sc.calls)
+				}
+			} else if called || got != nil || !errors.Is(err, ErrUnverifiedCaptureGeometry) {
+				t.Fatalf("unverified capture reached predicate: called=%t image=%T err=%v", called, got, err)
+			}
+		})
+	}
+}
+
 func TestWaitForFn_CanceledContextAfterGrab(t *testing.T) {
 	img := solidRGBA(color.RGBA{R: 200, G: 100, B: 50, A: 255})
 	ctx, cancel := context.WithCancel(context.Background())

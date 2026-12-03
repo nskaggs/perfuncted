@@ -1342,11 +1342,7 @@ func WaitForFn(ctx context.Context, sc Screenshotter, rect image.Rectangle, fn f
 	}
 	var foundImg image.Image
 	_, err := poll(ctx, pollDur, 0, func(attempt int) (bool, uint32, error) {
-		img, err := sc.Grab(ctx, rect)
-		if err != nil {
-			return false, 0, err
-		}
-		bounds, err := searchImageBounds(img, rect)
+		img, bounds, _, err := grabPixelRegion(ctx, sc, rect)
 		if err != nil {
 			return false, 0, err
 		}
