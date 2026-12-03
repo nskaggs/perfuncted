@@ -5,6 +5,7 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/godbus/dbus/v5"
@@ -68,6 +69,7 @@ func RoutingRedactor(environment []string) func(string) string {
 	values := EnvironmentMap(environment)
 	address := values["DBUS_SESSION_BUS_ADDRESS"]
 	privateValues := append([]string{address, values["XDG_RUNTIME_DIR"]}, unixBusEndpoints(address)...)
+	privateValues = append(privateValues, x11RoutingValues(values["DISPLAY"])...)
 	for _, key := range []string{"WAYLAND_DISPLAY", "SWAYSOCK"} {
 		if path := values[key]; filepath.IsAbs(path) {
 			privateValues = append(privateValues, path)
@@ -83,6 +85,50 @@ func RoutingRedactor(environment []string) func(string) string {
 	}
 	replacer := strings.NewReplacer(replacements...)
 	return replacer.Replace
+}
+
+func localX11Display(display string) bool {
+	route, number, ok := strings.Cut(display, ":")
+	if !ok || (route != "" && route != "unix" && route != "unix/") {
+		return false
+	}
+	index, screen, hasScreen := strings.Cut(number, ".")
+	if _, err := strconv.ParseUint(index, 10, 32); err != nil {
+		return false
+	}
+	if hasScreen {
+		_, err := strconv.ParseUint(screen, 10, 32)
+		return err == nil
+	}
+	return true
+}
+
+func x11RoutingValues(display string) []string {
+	if display == "" || localX11Display(display) {
+		return nil
+	}
+	values := []string{display}
+	colon := strings.LastIndexByte(display, ':')
+	if colon < 0 {
+		return values
+	}
+	route := display[:colon]
+	if filepath.IsAbs(route) {
+		if route != "/" {
+			values = append(values, route)
+		}
+		return values
+	}
+	host := route[strings.LastIndexByte(route, '/')+1:]
+	if host == "" {
+		return values
+	}
+	values = append(values, "lookup "+host)
+	number, _, _ := strings.Cut(display[colon+1:], ".")
+	if index, err := strconv.ParseUint(number, 10, 16); err == nil {
+		values = append(values, host+":"+strconv.FormatUint(6000+index, 10))
+	}
+	return values
 }
 
 // Unix dial errors contain the decoded endpoint without its D-Bus address syntax.
@@ -123,6 +169,9 @@ func Environment(environment []string) map[string]string {
 	}
 	if filepath.IsAbs(values["WAYLAND_DISPLAY"]) {
 		values["WAYLAND_DISPLAY"] = "<set>"
+	}
+	if display := values["DISPLAY"]; display != "" && !localX11Display(display) {
+		values["DISPLAY"] = "<set>"
 	}
 	for _, key := range []string{"DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"} {
 		if all[key] != "" {

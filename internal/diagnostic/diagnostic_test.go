@@ -56,6 +56,29 @@ func TestEnvironmentFiltersAndRedacts(t *testing.T) {
 	}
 }
 
+func TestDiagnosticRedactsPrivateX11Routing(t *testing.T) {
+	for _, tc := range []struct {
+		display string
+		reason  string
+		private string
+	}{
+		{"/synthetic/private-x11:7.1", "cannot connect to /synthetic/private-x11:7.1: dial unix /synthetic/private-x11:7", "/synthetic/private-x11"},
+		{"tcp/synthetic-private.example.test:7", "cannot connect to tcp/synthetic-private.example.test:7: dial tcp: lookup synthetic-private.example.test on 127.0.0.1: no such host", "synthetic-private.example.test"},
+		{"192.0.2.21:7", "cannot connect to 192.0.2.21:7: dial tcp 192.0.2.21:6007: connection refused", "192.0.2.21"},
+	} {
+		t.Run(tc.display, func(t *testing.T) {
+			environment := []string{"DISPLAY=" + tc.display}
+			if got := Environment(environment)["DISPLAY"]; got != "<set>" {
+				t.Errorf("display environment = %q, want presence only", got)
+			}
+			reason := RoutingRedactor(environment)(tc.reason)
+			if strings.Contains(reason, tc.private) || !strings.Contains(reason, "cannot connect") {
+				t.Errorf("dial reason exposed destination or lost failure category: %q", reason)
+			}
+		})
+	}
+}
+
 func TestRedactProbeResultsCopiesAndRedacts(t *testing.T) {
 	t.Parallel()
 
