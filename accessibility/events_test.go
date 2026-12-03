@@ -300,6 +300,30 @@ func TestATSPIChildrenChangedCoalescesOnlyMatchingChildren(t *testing.T) {
 	}
 }
 
+func TestATSPICacheRemovalsCoalesceOnlyMatchingObjects(t *testing.T) {
+	const sender = ":1.9"
+	base := time.Now()
+	var lastKey eventCoalesceKey
+	var lastAt time.Time
+	for i, tc := range []struct {
+		body      []any
+		coalesced bool
+	}{
+		{[]any{[]any{sender, dbus.ObjectPath("/first")}}, false},
+		{[]any{[]any{sender, dbus.ObjectPath("/second")}}, false},
+		{[]any{[]any{sender, dbus.ObjectPath("/second")}}, true},
+		{[]any{"malformed"}, false},
+		{[]any{"malformed"}, false},
+	} {
+		sig := &dbus.Signal{Name: cacheIface + ".RemoveAccessible", Sender: sender, Path: cachePath, Body: tc.body}
+		event := signalEvent(sig)
+		event.Timestamp = base.Add(time.Duration(i) * time.Millisecond)
+		if got := coalesceEvent(&lastKey, &lastAt, sig, event); got != tc.coalesced {
+			t.Fatalf("signal %d: coalesced = %t, want %t", i, got, tc.coalesced)
+		}
+	}
+}
+
 func TestATSPITextChangesAtTheSameOffsetRemainDistinct(t *testing.T) {
 	base := time.Now()
 	var lastKey eventCoalesceKey

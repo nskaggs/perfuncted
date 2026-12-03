@@ -301,7 +301,7 @@ func deregisterEvents(ctx context.Context, registry eventRegistrar, registered [
 type eventCoalesceKey struct {
 	kind, property, value string
 	node                  NodeID
-	child                 cacheObjectRef
+	subject               cacheObjectRef
 }
 
 func coalesceEvent(lastKey *eventCoalesceKey, lastAt *time.Time, sig *dbus.Signal, event Event) bool {
@@ -312,9 +312,16 @@ func coalesceEvent(lastKey *eventCoalesceKey, lastAt *time.Time, sig *dbus.Signa
 	// A reused path in a new generation or incarnation is a different node.
 	key := eventCoalesceKey{kind: event.Kind, node: event.Node, property: event.Property, value: event.Value}
 	identifiable := true
-	if sig != nil && atspiSignal(event.Kind, eventObjectIface, "ChildrenChanged") {
-		// Two children can occupy the same index in consecutive signals.
-		key.child, identifiable = childrenChangedObject(sig.Body)
+	if sig != nil {
+		switch {
+		case atspiSignal(sig.Name, eventObjectIface, "ChildrenChanged"):
+			// Two children can occupy the same index in consecutive signals.
+			key.subject, identifiable = childrenChangedObject(sig.Body)
+		case atspiSignal(sig.Name, cacheIface, "RemoveAccessible"):
+			// Removals for an entire application are emitted at one cache path.
+			key.subject, identifiable = cacheObjectRefFromSignal(sig.Body)
+			identifiable = identifiable && key.subject.BusName == sig.Sender
+		}
 	}
 	// Protected values and text changes omit the changed content. Matching
 	// metadata, including the same text offset, cannot prove a duplicate.
