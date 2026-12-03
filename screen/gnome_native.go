@@ -84,10 +84,14 @@ func (b *GnomeNativeScreenBackend) Grab(ctx context.Context, rect image.Rectangl
 			return nil, geometryErr
 		}
 	}
+	if geometryErr := validateGnomeCaptureMetadata(capture); geometryErr != nil {
+		return nil, geometryErr
+	}
 	if _, seekErr := f.Seek(0, 0); seekErr != nil {
 		return nil, fmt.Errorf("screen/gnome-native: rewind transport: %w", seekErr)
 	}
-	img, err = decodeCapturePNG(ctx, f)
+	expected := image.Pt(int(capture.PixelWidth), int(capture.PixelHeight))
+	img, err = decodeCapturePNGWithSize(ctx, f, expected)
 	if err != nil {
 		return nil, fmt.Errorf("screen/gnome-native: decode PNG: %w", err)
 	}
@@ -127,13 +131,8 @@ func normalizeGnomeCapture(ctx context.Context, img image.Image, capture gnomebr
 	if util.IsNil(img) {
 		return nil, fmt.Errorf("screen/gnome-native: capture returned a nil image")
 	}
-	if capture.Width <= 0 || capture.Height <= 0 ||
-		capture.PixelWidth <= 0 || capture.PixelHeight <= 0 ||
-		capture.Scale <= 0 || math.IsNaN(capture.Scale) || math.IsInf(capture.Scale, 0) {
-		return nil, fmt.Errorf("screen/gnome-native: invalid capture geometry %#v", capture)
-	}
-	if !validCaptureDimensions(uint64(capture.Width), uint64(capture.Height)) {
-		return nil, fmt.Errorf("screen/gnome-native: logical capture dimensions %dx%d exceed screenshot limits", capture.Width, capture.Height)
+	if err := validateGnomeCaptureMetadata(capture); err != nil {
+		return nil, err
 	}
 	if got := img.Bounds(); got.Dx() != int(capture.PixelWidth) || got.Dy() != int(capture.PixelHeight) {
 		return nil, fmt.Errorf(
@@ -148,6 +147,21 @@ func normalizeGnomeCapture(ctx context.Context, img image.Image, capture gnomebr
 		return img, nil
 	}
 	return resizeNearest(ctx, img, int(capture.Width), int(capture.Height))
+}
+
+func validateGnomeCaptureMetadata(capture gnomebridge.ScreenCapture) error {
+	if capture.Width <= 0 || capture.Height <= 0 ||
+		capture.PixelWidth <= 0 || capture.PixelHeight <= 0 ||
+		capture.Scale <= 0 || math.IsNaN(capture.Scale) || math.IsInf(capture.Scale, 0) {
+		return fmt.Errorf("screen/gnome-native: invalid capture geometry %#v", capture)
+	}
+	if !validCaptureDimensions(uint64(capture.Width), uint64(capture.Height)) {
+		return fmt.Errorf("screen/gnome-native: logical capture dimensions %dx%d exceed screenshot limits", capture.Width, capture.Height)
+	}
+	if !validCaptureDimensions(uint64(capture.PixelWidth), uint64(capture.PixelHeight)) {
+		return fmt.Errorf("screen/gnome-native: physical capture dimensions %dx%d exceed screenshot limits", capture.PixelWidth, capture.PixelHeight)
+	}
+	return nil
 }
 
 func resizeNearest(ctx context.Context, src image.Image, width, height int) (image.Image, error) {

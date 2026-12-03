@@ -57,6 +57,26 @@ func TestGnomeVerifiedCaptureRejectsMismatchedPNGHeaderBeforeDecoding(t *testing
 	}
 }
 
+func TestGnomeNativeCaptureValidatesGeometryBeforePNGDecoding(t *testing.T) {
+	backend, provider := newPrivateGnomeNativeCapture(t)
+	provider.mu.Lock()
+	provider.pngHeaderSize = image.Pt(8, 4)
+	provider.mu.Unlock()
+
+	if img, err := backend.Grab(t.Context(), image.Rectangle{}); img != nil || !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
+		t.Errorf("mismatched PNG header returned image=%t error=%v, want rejected geometry", img != nil, err)
+	}
+
+	provider.mu.Lock()
+	provider.pngHeaderSize = image.Point{}
+	provider.logicalWidth = maxCaptureAxis + 1
+	provider.invalidPNG = true
+	provider.mu.Unlock()
+	if img, err := backend.Grab(t.Context(), image.Rectangle{}); img != nil || err == nil || !strings.Contains(err.Error(), "logical capture dimensions") {
+		t.Errorf("invalid metadata returned image=%t error=%v, want logical dimension failure before decoding", img != nil, err)
+	}
+}
+
 type privateGnomeCore struct{}
 
 func (privateGnomeCore) GetProtocolVersion() (uint32, *dbus.Error) {
