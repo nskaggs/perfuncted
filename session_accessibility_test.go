@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/accessibility"
@@ -2033,32 +2034,34 @@ func TestAccessibilityActionWaitPreflightsConditionCapabilitiesAndOptions(t *tes
 }
 
 func TestAccessibilityActionWaitTimeoutPreservesAcceptedReceiptWithoutReplay(t *testing.T) {
-	spy := &accessibilityAutomationSpy{}
-	fake := &accessibilityAutomationFake{
-		bundleAccessibilityFake:    &bundleAccessibilityFake{gen: 3},
-		accessibilityAutomationSpy: spy,
-	}
-	session := newSessionForTesting(nil, nil, nil, nil, nil, fake)
-	defer session.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-	receipt, evidence, err := session.InvokeAccessibilityActionAndWait(
-		ctx,
-		accessibility.NodeID{BusName: "org.test", ObjectPath: "/root", Generation: 3},
-		accessibility.Query{Name: "Save"}, "press", accessibility.SnapshotOptions{},
-		Predicate("never satisfied", func(context.Context) (bool, error) { return false, nil }),
-		WaitEvery(time.Millisecond),
-	)
-	var verificationErr *ActionVerificationError
-	if !errors.As(err, &verificationErr) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("error = %v, want ActionVerificationError wrapping deadline", err)
-	}
-	if receipt.Dispatch != accessibility.DispatchAccepted || receipt.Outcome.Status != accessibility.ActionOutcomeNotVerified {
-		t.Fatalf("receipt = %+v, want accepted and not verified", receipt)
-	}
-	if len(spy.calls) != 1 || spy.calls[0] != "action-name" || evidence.Evaluations == 0 {
-		t.Fatalf("calls=%v evidence=%+v, want one dispatch and fresh evaluations", spy.calls, evidence)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		spy := &accessibilityAutomationSpy{}
+		fake := &accessibilityAutomationFake{
+			bundleAccessibilityFake:    &bundleAccessibilityFake{gen: 3},
+			accessibilityAutomationSpy: spy,
+		}
+		session := newSessionForTesting(nil, nil, nil, nil, nil, fake)
+		defer session.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		defer cancel()
+		receipt, evidence, err := session.InvokeAccessibilityActionAndWait(
+			ctx,
+			accessibility.NodeID{BusName: "org.test", ObjectPath: "/root", Generation: 3},
+			accessibility.Query{Name: "Save"}, "press", accessibility.SnapshotOptions{},
+			Predicate("never satisfied", func(context.Context) (bool, error) { return false, nil }),
+			WaitEvery(time.Millisecond),
+		)
+		var verificationErr *ActionVerificationError
+		if !errors.As(err, &verificationErr) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want ActionVerificationError wrapping deadline", err)
+		}
+		if receipt.Dispatch != accessibility.DispatchAccepted || receipt.Outcome.Status != accessibility.ActionOutcomeNotVerified {
+			t.Fatalf("receipt = %+v, want accepted and not verified", receipt)
+		}
+		if len(spy.calls) != 1 || spy.calls[0] != "action-name" || evidence.Evaluations == 0 {
+			t.Fatalf("calls=%v evidence=%+v, want one dispatch and fresh evaluations", spy.calls, evidence)
+		}
+	})
 }
 
 func TestInvokeSemanticActionRejectsTruncatedUniqueSnapshot(t *testing.T) {
