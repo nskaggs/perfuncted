@@ -89,15 +89,16 @@ func TestWaitFuncAlreadyCanceledDoesNotCallCallback(t *testing.T) {
 }
 
 func TestWaitFuncCancellationDuringSuccessfulCallbackDoesNotReturnSuccess(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cause := errors.New("poll interrupted")
 	var calls atomic.Int32
 
 	got, err := WaitFunc(ctx, time.Millisecond, func() (string, error) {
 		calls.Add(1)
-		cancel()
+		cancel(cause)
 		return "unexpected", nil
 	})
-	if !errors.Is(err, context.Canceled) {
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
 		t.Fatalf("WaitFunc error = %v, want context.Canceled", err)
 	}
 	if got != "" {

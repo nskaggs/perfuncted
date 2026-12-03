@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/accessibility"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
@@ -741,8 +742,8 @@ func windowClosed(target *windowState) Condition {
 				ctx,
 				target.id.native,
 			)
-			if ctx.Err() != nil {
-				return false, ctx.Err()
+			if err := contextutil.ErrorWithCause(ctx); err != nil {
+				return false, err
 			}
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return false, err
@@ -849,7 +850,7 @@ func (s *sessionCore) prepareWait(ctx context.Context, condition Condition, opti
 	if err := s.ensureOpen(); err != nil {
 		return waitConfig{}, err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return waitConfig{}, err
 	}
 	if err := validateWaitCondition(s, condition, operation); err != nil {
@@ -904,7 +905,7 @@ func (s *sessionCore) waitWithEvidence(
 		}
 		select {
 		case <-ctx.Done():
-			return evidence, ctx.Err()
+			return evidence, contextutil.ErrorWithCause(ctx)
 		case <-s.ctx.Done():
 			return evidence, ErrSessionClosed
 		case <-waitEpochDone(epoch):
@@ -957,7 +958,7 @@ func (e *WaitEvidence) recordWaitChange(change waitChange) {
 }
 
 func (s *sessionCore) waitState(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return err
 	}
 	return s.ensureOpen()

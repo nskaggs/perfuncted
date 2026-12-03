@@ -206,3 +206,21 @@ func TestScreenWatchSubscribersKeepIndependentBases(t *testing.T) {
 		t.Fatalf("slow subscriber did not retain its independent initial frame: %+v", first)
 	}
 }
+
+func TestScreenWatchReportsCallerCancellationCause(t *testing.T) {
+	source := &desktopWatchFixture{samples: make(chan screen.Capture)}
+	s := pftest.New(source, nil, nil, nil)
+	defer s.Close()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	stream, err := s.Screen().WithContext(ctx).Watch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cause := errors.New("watch interrupted")
+	cancel(cause)
+	err = stream.Close()
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+		t.Fatalf("close error = %v, want context cancellation and %v", err, cause)
+	}
+}

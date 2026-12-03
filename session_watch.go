@@ -6,6 +6,7 @@ import (
 	"image"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/screen"
 )
 
@@ -119,14 +120,14 @@ func (h ScreenBundle) Watch(options ...ScreenWatchOptions) (*ScreenWatch, error)
 		}, func(frame screen.ChangeFrame) error {
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return contextutil.ErrorWithCause(ctx)
 			case frames <- frame:
 				return nil
 			}
 		})
 		if ctx.Err() != nil && errors.Is(w.err, ctx.Err()) {
-			w.err = context.Cause(ctx)
-			if errors.Is(w.err, errScreenWatchClosed) {
+			w.err = contextutil.ErrorWithCause(ctx)
+			if context.Cause(ctx) == errScreenWatchClosed {
 				w.err = nil
 			}
 		}

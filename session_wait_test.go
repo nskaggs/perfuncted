@@ -1018,13 +1018,14 @@ func TestWaitEvaluateFailuresResetEndsStreakNotTotal(t *testing.T) {
 func TestWaitWithEvidenceRejectsCancellationBeforeFirstEvaluation(t *testing.T) {
 	session := newSessionForTesting(nil, nil, nil, nil, nil)
 	t.Cleanup(func() { _ = session.Close() })
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cause := errors.New("wait interrupted")
+	cancel(cause)
 	evidence, err := session.waitWithEvidence(ctx, Predicate("not evaluated", func(context.Context) (bool, error) {
 		t.Fatal("canceled wait evaluated its predicate")
 		return false, nil
 	}), waitConfig{interval: time.Millisecond})
-	if !errors.Is(err, context.Canceled) || evidence != (WaitEvidence{}) {
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, cause) || evidence != (WaitEvidence{}) {
 		t.Fatalf("canceled wait returned evidence=%+v err=%v", evidence, err)
 	}
 }

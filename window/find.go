@@ -22,11 +22,11 @@ func find(ctx context.Context, m Manager, match Matcher, label string) (Info, er
 		return Info{}, err
 	}
 	ctx = contextutil.Default(ctx)
-	if err := ctx.Err(); err != nil {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return Info{}, err
 	}
 	for w, err := range m.IterateWindows(ctx) {
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
 			return Info{}, ctxErr
 		}
 		if err != nil {
@@ -36,7 +36,7 @@ func find(ctx context.Context, m Manager, match Matcher, label string) (Info, er
 			return w, nil
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return Info{}, err
 	}
 	return Info{}, fmt.Errorf("window matching %q not found: %w", label, ErrWindowNotFound)
@@ -74,7 +74,7 @@ func WaitForMatchClose(ctx context.Context, m Manager, match Match, poll time.Du
 	}()
 
 	for {
-		if err := ctx.Err(); err != nil {
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
 			return fmt.Errorf("wait for window close %q: %w", match.String(), err)
 		}
 		// An absent window is successful completion, not an exceptional
@@ -82,7 +82,7 @@ func WaitForMatchClose(ctx context.Context, m Manager, match Match, poll time.Du
 		// (and a timer) for the common already-closed case.
 		found := false
 		for w, err := range m.IterateWindows(ctx) {
-			if ctxErr := ctx.Err(); ctxErr != nil {
+			if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
 				return fmt.Errorf("wait for window close %q: %w", match.String(), ctxErr)
 			}
 			if err != nil {
@@ -93,7 +93,7 @@ func WaitForMatchClose(ctx context.Context, m Manager, match Match, poll time.Du
 				break
 			}
 		}
-		if err := ctx.Err(); err != nil {
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
 			return fmt.Errorf("wait for window close %q: %w", match.String(), err)
 		}
 		if !found {
@@ -104,7 +104,7 @@ func WaitForMatchClose(ctx context.Context, m Manager, match Match, poll time.Du
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("wait for window close %q: %w", match.String(), ctx.Err())
+			return fmt.Errorf("wait for window close %q: %w", match.String(), contextutil.ErrorWithCause(ctx))
 		case <-ticker.C:
 		}
 	}

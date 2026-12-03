@@ -6,6 +6,8 @@ import (
 	"image"
 	"slices"
 	"time"
+
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 )
 
 // ChangeFrame describes one reconstructable observation. Full frames have no
@@ -42,14 +44,14 @@ func ObserveChanges(ctx context.Context, poll time.Duration, includePixels bool,
 		if err != nil {
 			return err
 		}
-		if cancelErr := ctx.Err(); cancelErr != nil {
+		if cancelErr := contextutil.ErrorWithCause(ctx); cancelErr != nil {
 			return cancelErr
 		}
 		frame, changed, err := changeFrame(previous, current, id, version, includePixels)
 		if err != nil {
 			return err
 		}
-		if err := ctx.Err(); err != nil {
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
 			return err
 		}
 		if changed {
@@ -62,11 +64,11 @@ func ObserveChanges(ctx context.Context, poll time.Duration, includePixels bool,
 		timer.Reset(poll)
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return contextutil.ErrorWithCause(ctx)
 		case <-timer.C:
 		}
 	}
-	return ctx.Err()
+	return contextutil.ErrorWithCause(ctx)
 }
 
 func changeFrame(previous, current Capture, id, version uint64, includePixels bool) (ChangeFrame, bool, error) {

@@ -63,13 +63,13 @@ func WaitFunc[T any](ctx context.Context, pollInterval time.Duration, fn func() 
 	}()
 
 	for {
-		if err := ctx.Err(); err != nil {
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
 			var zero T
 			return zero, fmt.Errorf("poll.WaitFunc: %w", err)
 		}
 
 		result, err := fn()
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
 			var zero T
 			return zero, fmt.Errorf("poll.WaitFunc: %w", ctxErr)
 		}
@@ -82,7 +82,7 @@ func WaitFunc[T any](ctx context.Context, pollInterval time.Duration, fn func() 
 		select {
 		case <-ctx.Done():
 			var zero T
-			return zero, fmt.Errorf("poll.WaitFunc: %w", ctx.Err())
+			return zero, fmt.Errorf("poll.WaitFunc: %w", contextutil.ErrorWithCause(ctx))
 		case <-ticker.C:
 		}
 	}
