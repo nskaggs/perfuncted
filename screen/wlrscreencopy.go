@@ -49,7 +49,7 @@ type WlrScreencopyBackend struct {
 	activeCancel context.CancelFunc
 	healthMu     sync.RWMutex
 	lastFailure  string
-	// last observed output dimensions and scale (1 if unknown)
+	// Output dimensions and scale from the current connection. Zero is unknown.
 	scale  uint32
 	pW, pH int // physical dimensions from mode event
 
@@ -104,8 +104,7 @@ func newWlrScreencopyBackendWithContextConnector(sock string, connect func(conte
 					b.ctxMu.Lock()
 					if time.Since(b.lastUsed) > b.ttl {
 						if b.ctx != nil {
-							_ = b.ctx.Close()
-							b.ctx = nil
+							b.retireConnection()
 						}
 						b.releaseCaptureBuffer()
 					}
@@ -177,17 +176,12 @@ func (b *WlrScreencopyBackend) withWlrContextContext(ctx context.Context, fn fun
 			return fmt.Errorf("screen/wlr: connector returned nil connection")
 		}
 		b.ctx = ctx
-		b.shm = nil
-		b.output = nil
-		b.mgrProxy = nil
-		b.desktop = wlrDesktopGeometry{}
 	}
 	b.lastUsed = time.Now()
 
 	if b.mgrProxy == nil {
 		if err := b.setupProxies(operationCtx, b.ctx); err != nil {
-			_ = b.ctx.Close()
-			b.ctx = nil
+			b.retireConnection()
 			return err
 		}
 	}
@@ -202,8 +196,7 @@ func (b *WlrScreencopyBackend) withWlrContextContext(ctx context.Context, fn fun
 		fnErr = operationCtx.Err()
 	}
 	if fnErr != nil {
-		_ = b.ctx.Close()
-		b.ctx = nil
+		b.retireConnection()
 		return fnErr
 	}
 	b.lastUsed = time.Now()
@@ -659,14 +652,24 @@ func (b *WlrScreencopyBackend) Close() error {
 		}
 		b.activeMu.Unlock()
 		b.ctxMu.Lock()
-		if b.ctx != nil {
-			_ = b.ctx.Close()
-			b.ctx = nil
-		}
+		b.retireConnection()
 		b.releaseCaptureBuffer()
 		b.ctxMu.Unlock()
 	})
 	return nil
+}
+
+// retireConnection requires ctxMu and drops metadata tied to the old socket.
+func (b *WlrScreencopyBackend) retireConnection() {
+	if b.ctx != nil {
+		_ = b.ctx.Close()
+		b.ctx = nil
+	}
+	b.shm = nil
+	b.output = nil
+	b.mgrProxy = nil
+	b.desktop = wlrDesktopGeometry{}
+	b.pW, b.pH, b.scale = 0, 0, 0
 }
 
 // releaseCaptureBuffer requires ctxMu and retires the mmap and its descriptor.

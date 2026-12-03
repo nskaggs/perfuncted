@@ -1172,6 +1172,7 @@ func TestWlrSubmillisecondCacheTTLReapsIdleResourcesAndReconnects(t *testing.T) 
 		cachedFile = file
 		backend.cachedFd, backend.cachedBuf = file, pixels
 		backend.cachedBI = bufInfo{width: 32, height: 32, stride: 128}
+		backend.pW, backend.pH, backend.scale = 1920, 1080, 2
 		return nil
 	}); err != nil {
 		t.Fatalf("initial capture connection: %v", err)
@@ -1185,10 +1186,14 @@ func TestWlrSubmillisecondCacheTTLReapsIdleResourcesAndReconnects(t *testing.T) 
 		backend.ctxMu.Lock()
 		idle := backend.ctx == nil
 		bufferReleased := backend.cachedFd == nil && backend.cachedBuf == nil && backend.cachedBI == (bufInfo{})
+		geometryReleased := backend.pW == 0 && backend.pH == 0 && backend.scale == 0
 		backend.ctxMu.Unlock()
 		if idle {
 			if !bufferReleased {
 				t.Fatal("TTL released the connection but retained the idle capture buffer")
+			}
+			if !geometryReleased {
+				t.Fatal("TTL released the connection but retained its output geometry")
 			}
 			break
 		}
@@ -1698,6 +1703,30 @@ func TestWithWlrContextReconnect(t *testing.T) {
 	// Next call should reconnect
 	if err := b.withWlrContext(func(ctx *wl.Context) error { return nil }); err != nil {
 		t.Fatalf("expected reconnect to succeed, got %v", err)
+	}
+}
+
+func TestWlrResolutionDiscardsModeAfterConnectionFailure(t *testing.T) {
+	reconnectErr := errors.New("synthetic compositor unavailable on reconnect")
+	connects := 0
+	b := newWlrScreencopyBackendWithContextConnector("synthetic-socket", func(context.Context, string) (*wl.Context, error) {
+		connects++
+		if connects == 1 {
+			return &wl.Context{}, nil
+		}
+		return nil, reconnectErr
+	}, time.Minute)
+	t.Cleanup(func() { _ = b.Close() })
+	captureErr := errors.New("synthetic capture transport failure")
+	if err := b.withWlrContext(func(*wl.Context) error {
+		b.pW, b.pH, b.scale = 1920, 1080, 2
+		return captureErr
+	}); !errors.Is(err, captureErr) {
+		t.Fatalf("capture returned %v, want %v", err, captureErr)
+	}
+	w, h, err := b.ResolutionWithContext(t.Context())
+	if w != 0 || h != 0 || !errors.Is(err, reconnectErr) || connects != 2 {
+		t.Fatalf("Resolution returned %dx%d, %v after %d connects; want failed reconnect and no old mode", w, h, err, connects)
 	}
 }
 
