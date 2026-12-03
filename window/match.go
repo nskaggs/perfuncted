@@ -277,6 +277,9 @@ func (m Match) String() string {
 //   - title~=<substring>
 //   - app_id=..., class=..., pid=..., id=...
 //   - active, minimized, maximized, fullscreen, visible-only
+//
+// Conflicting values for a title, application, class, PID, or window ID
+// selector are rejected.
 func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 	tokens, err := tokenizeMatchSpec(spec)
 	if err != nil {
@@ -309,7 +312,7 @@ func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 				m.VisibleOnly = true
 			default:
 				if m.TitleContains != "" {
-					return Match{}, fmt.Errorf("window: multiple title substring terms in %q", spec)
+					return Match{}, fmt.Errorf("window: multiple title substring terms: %w", ErrInvalidArgument)
 				}
 				m.TitleContains = tok
 			}
@@ -322,38 +325,43 @@ func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 			if strings.TrimSpace(val) == "" {
 				return Match{}, fmt.Errorf("window: empty title selector: %w", ErrInvalidArgument)
 			}
-			// key may be "title" (exact) or "title~" (substring). The trailing "~"
-			// is stripped by TrimSuffix before the switch, so case "title~" here
-			// would be unreachable — the HasSuffix check below distinguishes the two.
+			field, name := &m.TitleExact, "title"
 			if strings.HasSuffix(key, "~") {
-				m.TitleContains = val
-			} else {
-				m.TitleExact = val
+				field, name = &m.TitleContains, "title substring"
+			}
+			if err := assignMatchText(field, val, name); err != nil {
+				return Match{}, err
 			}
 		case "app", "app_id", "appid":
 			if strings.TrimSpace(val) == "" {
 				return Match{}, fmt.Errorf("window: empty application selector: %w", ErrInvalidArgument)
 			}
-			m.AppID = val
+			if err := assignMatchText(&m.AppID, val, "application"); err != nil {
+				return Match{}, err
+			}
 		case "class":
 			if strings.TrimSpace(val) == "" {
 				return Match{}, fmt.Errorf("window: empty class selector: %w", ErrInvalidArgument)
 			}
-			m.Class = val
+			if err := assignMatchText(&m.Class, val, "class"); err != nil {
+				return Match{}, err
+			}
 		case "pid":
 			v, err := strconv.ParseInt(val, 10, 32)
 			if err != nil {
 				return Match{}, fmt.Errorf("window: parse pid %q: %w", val, err)
 			}
-			pid := int32(v)
-			m.PID = &pid
+			if err := assignMatchNumber(&m.PID, int32(v), "PID"); err != nil {
+				return Match{}, err
+			}
 		case "id":
 			v, err := strconv.ParseUint(val, 10, 64)
 			if err != nil {
 				return Match{}, fmt.Errorf("window: parse id %q: %w", val, err)
 			}
-			id := v
-			m.ID = &id
+			if err := assignMatchNumber(&m.ID, v, "window ID"); err != nil {
+				return Match{}, err
+			}
 		case "state":
 			if err := applyMatchState(&m, val); err != nil {
 				return Match{}, err
@@ -393,6 +401,22 @@ func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 		}
 	}
 	return m, nil
+}
+
+func assignMatchText(field *string, value, name string) error {
+	if *field != "" && !strings.EqualFold(*field, value) {
+		return fmt.Errorf("window: conflicting %s selectors: %w", name, ErrInvalidArgument)
+	}
+	*field = value
+	return nil
+}
+
+func assignMatchNumber[T int32 | uint64](field **T, value T, name string) error {
+	if *field != nil && **field != value {
+		return fmt.Errorf("window: conflicting %s selectors: %w", name, ErrInvalidArgument)
+	}
+	*field = &value
+	return nil
 }
 
 func applyMatchState(m *Match, raw string) error {

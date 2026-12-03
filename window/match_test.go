@@ -511,6 +511,28 @@ func TestParseMatchSpec_MultipleTitleSubstrings(t *testing.T) {
 	}
 }
 
+func TestParseMatchSpecRejectsConflictingIdentitySelectors(t *testing.T) {
+	for _, spec := range []string{
+		"id:4 id:8",
+		"pid:4 pid:8",
+		"title:Editor title:Browser",
+		"Editor title~=Browser",
+		"title~=Browser Editor",
+		"app:editor app_id:browser",
+		"class:Editor class:Browser",
+	} {
+		t.Run(spec, func(t *testing.T) {
+			if _, err := ParseMatchSpec(spec); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("conflicting selectors returned %v, want invalid argument", err)
+			}
+		})
+	}
+	match, err := ParseMatchSpec("pid:42 pid:042 id:3 id:3 app:Editor app_id:editor title:Editor title~=edit")
+	if err != nil || !match.Matches(Info{PID: 42, ID: 3, AppID: "editor", Title: "Editor"}) {
+		t.Fatalf("compatible predicates returned %+v %v", match, err)
+	}
+}
+
 func TestParseMatchSpec_UnknownKey(t *testing.T) {
 	_, err := ParseMatchSpec("boguskey=value")
 	if err == nil {
