@@ -30,7 +30,11 @@ func TestFlatpakSourceSnapshotDoesNotCreateWorktreeOrTouchCheckoutBuildArtifacts
 	if err := os.WriteFile(sentinel, []byte("preserve"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := snapshotFlatpakSource(repo, source); err != nil {
+	revision, err := flatpakSourceCommit(repo, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := snapshotFlatpakSource(repo, source, revision); err != nil {
 		t.Fatal(err)
 	}
 	if before != worktrees() {
@@ -42,22 +46,36 @@ func TestFlatpakSourceSnapshotDoesNotCreateWorktreeOrTouchCheckoutBuildArtifacts
 	if _, err := os.Stat(filepath.Join(source, "io.github.nskaggs.perfuncted.yml")); err != nil {
 		t.Fatalf("manifest absent from source snapshot: %v", err)
 	}
-	if err := writeFlatpakBuildInfo(repo, source); err != nil {
-		t.Fatal(err)
-	}
 	raw, err := os.ReadFile(filepath.Join(source, "flatpak", "build-info.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	revision, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), strings.TrimSpace(string(revision))) {
+	if !strings.Contains(string(raw), revision) {
 		t.Fatalf("snapshot metadata not stamped from checked-out revision: %q", raw)
 	}
 	raw, err = os.ReadFile(sentinel)
 	if err != nil || string(raw) != "preserve" {
 		t.Fatalf("unrelated build artifacts changed: %s %v", raw, err)
+	}
+}
+
+func TestFlatpakSourceSnapshotStampsArchivedRevision(t *testing.T) {
+	repo := mustRepoRoot(t)
+	archived, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD^").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision := strings.TrimSpace(string(archived))
+	source := filepath.Join(t.TempDir(), "source")
+	if err := snapshotFlatpakSource(repo, source, revision); err != nil {
+		t.Fatal(err)
+	}
+	stamp, err := os.ReadFile(filepath.Join(source, "flatpak", "build-info.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(stamp)), "\n")
+	if len(lines) != 3 || lines[1] != revision {
+		t.Fatalf("Flatpak source revision %s was stamped as %q", revision, stamp)
 	}
 }

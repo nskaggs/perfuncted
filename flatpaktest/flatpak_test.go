@@ -81,11 +81,8 @@ func TestFlatpakBundleBuildInstallAndRun(t *testing.T) {
 	if err := mustWriteFlatpakServiceFile(dbusHome); err != nil {
 		t.Fatalf("write flatpak D-Bus service file: %v", err)
 	}
-	if err := snapshotFlatpakSource(repoRoot, sourceRoot); err != nil {
+	if err := snapshotFlatpakSource(repoRoot, sourceRoot, "HEAD"); err != nil {
 		t.Fatalf("create Flatpak source snapshot: %v", err)
-	}
-	if err := writeFlatpakBuildInfo(repoRoot, sourceRoot); err != nil {
-		t.Fatalf("write stamped Flatpak build metadata: %v", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(bundlePath), 0o755); err != nil {
 		t.Fatalf("create bundle directory: %v", err)
@@ -398,14 +395,17 @@ func assertVersionOutput(t *testing.T, stdout string) {
 	}
 }
 
-// snapshotFlatpakSource extracts the committed tree without registering a Git
-// worktree or reading in-flight edits. Build outputs remain confined to the
-// caller-owned test root and may be safely cleaned up after the test.
-func snapshotFlatpakSource(repoRoot, sourceRoot string) error {
+// snapshotFlatpakSource archives and stamps one resolved Git commit in the
+// caller-owned test root without registering a worktree or reading edits.
+func snapshotFlatpakSource(repoRoot, sourceRoot, revision string) error {
+	commit, err := flatpakSourceCommit(repoRoot, revision)
+	if err != nil {
+		return err
+	}
 	if err := os.Mkdir(sourceRoot, 0o700); err != nil {
 		return fmt.Errorf("create snapshot directory: %w", err)
 	}
-	archive := exec.Command("git", "-C", repoRoot, "archive", "--format=tar", "HEAD")
+	archive := exec.Command("git", "-C", repoRoot, "archive", "--format=tar", commit)
 	pipe, err := archive.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("open Git archive pipe: %w", err)
@@ -424,6 +424,9 @@ func snapshotFlatpakSource(repoRoot, sourceRoot string) error {
 	}
 	if gitErr != nil {
 		return fmt.Errorf("Git archive failed: %w: %s", gitErr, gitStderr.String())
+	}
+	if err := writeFlatpakBuildInfo(repoRoot, sourceRoot, commit); err != nil {
+		return fmt.Errorf("write stamped Flatpak build metadata: %w", err)
 	}
 	return nil
 }
