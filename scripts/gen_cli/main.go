@@ -380,7 +380,6 @@ func main() { //nolint:gocyclo // The generator keeps signature selection and co
 				sb.WriteString("\t\tArgs:  cobra.NoArgs,\n")
 			}
 			sb.WriteString("\t\tRunE: func(cmd *cobra.Command, args []string) error {\n")
-			sb.WriteString("\t\t\tpf, err := openPF(cmd.Context())\n\t\t\tif err != nil { return err }\n\t\t\tdefer pf.Close()\n")
 			// parse params
 			rectIndex := 0
 			for i := start; i < params.Len(); i++ {
@@ -413,6 +412,8 @@ func main() { //nolint:gocyclo // The generator keeps signature selection and co
 					sb.WriteString("\t\t\tif err != nil { return err }\n")
 				}
 			}
+
+			sb.WriteString("\t\t\tpf, err := openPF(cmd.Context())\n\t\t\tif err != nil { return err }\n\t\t\tdefer pf.Close()\n")
 
 			// call and handle results
 			callParams := []string{}

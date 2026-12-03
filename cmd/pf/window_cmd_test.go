@@ -1574,3 +1574,12 @@ func TestCanonicalWindowActionSelectors(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowMatchArgsPreserveLiteralQuotesInTitle(t *testing.T) {
+	for _, title := range []string{"What'sNew", `The"Editor"`, "April's notes"} {
+		match, err := parseWindowMatchArgs([]string{"title=" + title})
+		if err != nil || match.TitleExact != title {
+			t.Errorf("title %q: parsed %+v, %v", title, match, err)
+		}
+	}
+}

@@ -59,6 +59,7 @@ func TestFindCommandsRejectMalformedRectangleBeforeCapture(t *testing.T) {
 		{"find", "wait-for-no-change", "--rect", "invalid"},
 		{"find", "wait-for-visible-change", "--rect", "invalid"},
 		{"find", "color", "--color", "0c2238", "--rect", "invalid"},
+		{"find", "scan-for", "--rects", "invalid", "--wants", "1234"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			opens, frames := 0, 0
@@ -68,15 +69,14 @@ func TestFindCommandsRejectMalformedRectangleBeforeCapture(t *testing.T) {
 					return pftest.New(&pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) { frames++; return nil, os.ErrPermission }}, nil, nil, nil), nil
 				}
 			})
-			if opens != 1 || frames != 0 || code == 0 || stdout != "" || stderr == "" || strings.Contains(stderr, "permission denied") {
+			if opens != 0 || frames != 0 || code == 0 || stdout != "" || stderr == "" || strings.Contains(stderr, "permission denied") {
 				t.Fatalf("malformed rect args=%v opens=%d frames=%d code=%d stdout=%q stderr=%q", args, opens, frames, code, stdout, stderr)
 			}
 		})
 	}
 }
 
-// Invalid timing controls are rejected before a find command observes any
-// frame, even if the session has already been opened for that operation.
+// Invalid timing controls must fail before the desktop session opens.
 func TestFindCommandsRejectInvalidTimingBeforeScreenshot(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -104,7 +104,7 @@ func TestFindCommandsRejectInvalidTimingBeforeScreenshot(t *testing.T) {
 					}}, nil, nil, nil), nil
 				}
 			})
-			if opens != 1 || grabs != 0 || exit == 0 || stdout != "" || stderr == "" {
+			if opens != 0 || grabs != 0 || exit == 0 || stdout != "" || stderr == "" {
 				t.Fatalf("invalid timing %v opens=%d grabs=%d exit=%d stdout=%q stderr=%q", tc.args, opens, grabs, exit, stdout, stderr)
 			}
 		})
@@ -550,5 +550,36 @@ func TestFindTextTimeoutIncludesLanguageProbe(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed >= time.Second {
 		t.Fatalf("50ms provider timeout took %s", elapsed)
+	}
+}
+
+func TestWaitCommandsBoundSessionStartup(t *testing.T) {
+	for _, args := range [][]string{
+		{"find", "wait-for", "--hash", "1"}, {"find", "wait-for-change", "--initial", "1"},
+		{"find", "wait-for-no-change"}, {"find", "wait-for-visible-change"},
+		{"find", "scan-for", "--rects", "0,0,2,2", "--wants", "1"},
+		{"screen", "wait-for-fn"}, {"screen", "wait-for-settle"},
+		{"window", "wait-for", "Editor"}, {"window", "wait-close", "Editor"},
+		{"screen", "watch", "--duration", "5s"},
+	} {
+		t.Run(strings.Join(args[:2], "/"), func(t *testing.T) {
+			stop := errors.New("stop at session startup")
+			cmd := newRootCmd(func(*cliConfig) sessionOpener {
+				return func(ctx context.Context) (*perfuncted.Session, error) {
+					deadline, ok := ctx.Deadline()
+					if !ok || time.Until(deadline) > 5*time.Second {
+						t.Error("startup did not receive command deadline")
+					}
+					return nil, stop
+				}
+			})
+			if args[1] != "watch" {
+				args = append(args, "--timeout", "5s")
+			}
+			cmd.SetArgs(args)
+			if err := cmd.ExecuteContext(context.Background()); !errors.Is(err, stop) {
+				t.Fatalf("command failed before startup: %v", err)
+			}
+		})
 	}
 }

@@ -36,6 +36,11 @@ func watchScreenChanges(ctx context.Context, out io.Writer, rect image.Rectangle
 		}
 		return writeWatchPixelCrops(ctx, out, frame, f.Pixels, watchPixelFrameLimit)
 	})
+	return watchError(ctx, err)
+}
+
+// Reaching the watch duration or receiving a cancellation ends the stream normally.
+func watchError(ctx context.Context, err error) error {
 	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 		return nil
 	}

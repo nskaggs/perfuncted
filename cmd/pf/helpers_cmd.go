@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nskaggs/perfuncted/v2/internal/capture"
 )
 
 func parseDuration(s string, def time.Duration) (time.Duration, error) {
@@ -128,6 +130,12 @@ func parseRect(s string) (image.Rectangle, error) {
 	// silently granting a larger capture than the user requested.
 	if vals[2] <= vals[0] || vals[3] <= vals[1] {
 		return image.Rectangle{}, fmt.Errorf("--rect requires x1 > x0 and y1 > y0; got %q", s)
+	}
+	if _, ok := capture.AxisSpan(vals[0], vals[2]); !ok {
+		return image.Rectangle{}, fmt.Errorf("--rect width exceeds supported range: %q", s)
+	}
+	if _, ok := capture.AxisSpan(vals[1], vals[3]); !ok {
+		return image.Rectangle{}, fmt.Errorf("--rect height exceeds supported range: %q", s)
 	}
 	return image.Rect(vals[0], vals[1], vals[2], vals[3]), nil
 }

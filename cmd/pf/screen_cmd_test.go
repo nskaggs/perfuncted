@@ -318,6 +318,9 @@ func TestScreenInvalidLocalArgumentsNeverOpenDesktopSession(t *testing.T) {
 		{"grab region rectangle", []string{"screen", "grab-region", "--rect", "malformed"}},
 		{"watch rectangle", []string{"screen", "watch", "--rect", "malformed"}},
 		{"watch poll", []string{"screen", "watch", "--poll", "not-a-duration"}},
+		{"overflowing width", []string{"screen", "grab", "--rect", fmt.Sprintf("%d,0,%d,1", math.MinInt, math.MaxInt)}},
+		{"overflowing height", []string{"screen", "grab", "--rect", fmt.Sprintf("0,%d,1,%d", math.MinInt, math.MaxInt)}},
+		{"negative watch duration", []string{"screen", "watch", "--duration=-1s"}},
 		{"watch duration", []string{"screen", "watch", "--duration", "not-a-duration"}},
 		{"wait predicate rectangle", []string{"screen", "wait-for-fn", "--rect", "malformed"}},
 		{"wait predicate name", []string{"screen", "wait-for-fn", "--predicate", "unknown-predicate"}},
@@ -742,8 +745,7 @@ func TestRawScreenshotAcceptsMinimalFinalRowOfPaddedSubimage(t *testing.T) {
 	}
 }
 
-// A watch canceled after session setup but before its first sample must exit
-// cleanly without capturing pixels or writing a misleading initial sample.
+// A pre-canceled watch should exit before opening a desktop session.
 func TestScreenWatchCanceledBeforeInitialSampleDoesNotCapture(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -760,7 +762,7 @@ func TestScreenWatchCanceledBeforeInitialSampleDoesNotCapture(t *testing.T) {
 			return pftest.New(capture, nil, nil, nil), nil
 		}
 	})
-	if code != 0 || opens != 1 || samples != 0 || out != "" {
+	if code != 0 || opens != 0 || samples != 0 || out != "" {
 		t.Fatalf("canceled watch code=%d opens=%d samples=%d stdout=%q stderr=%q", code, opens, samples, out, errOut)
 	}
 }

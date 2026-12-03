@@ -44,11 +44,6 @@ func autogenScreenCommands(openPF sessionOpener) []*cobra.Command {
 		Short: "Wait for a screen region to stop changing",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
 			r_0, err := parseRect(cmd_screen_wait_for_no_change_rect)
 			if err != nil {
 				return err
@@ -58,6 +53,11 @@ func autogenScreenCommands(openPF sessionOpener) []*cobra.Command {
 			if err != nil {
 				return err
 			}
+			pf, err := openPF(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer pf.Close()
 			h, err := pf.Screen().WithContext(cmd.Context()).WaitForNoChange(r_0, cmd_screen_wait_for_no_change_stable, cmd_screen_wait_for_no_change_poll_dur)
 			if err != nil {
 				return err
@@ -84,11 +84,6 @@ func autogenScreenCommands(openPF sessionOpener) []*cobra.Command {
 		Short: "Wait for a screen region to stop changing, starting from an initial hash",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
 			r_0, err := parseRect(cmd_screen_wait_for_no_change_from_rect)
 			if err != nil {
 				return err
@@ -102,6 +97,11 @@ func autogenScreenCommands(openPF sessionOpener) []*cobra.Command {
 			if err != nil {
 				return err
 			}
+			pf, err := openPF(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer pf.Close()
 			h, err := pf.Screen().WithContext(cmd.Context()).WaitForNoChangeFrom(r_0, cmd_screen_wait_for_no_change_from_initial_parsed, cmd_screen_wait_for_no_change_from_stable, cmd_screen_wait_for_no_change_from_poll_dur)
 			if err != nil {
 				return err

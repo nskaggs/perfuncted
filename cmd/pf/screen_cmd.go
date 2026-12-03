@@ -524,27 +524,33 @@ Runs until --duration expires or Ctrl+C.`,
 			if err != nil {
 				return err
 			}
-			watchOpen := openPF
-			if hasWindow && len(optionalOpeners) > 1 {
-				watchOpen = optionalOpeners[1]
+			if dur < 0 {
+				return fmt.Errorf("--duration must be non-negative")
 			}
-			pf, err := watchOpen(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
 			ctx := cmd.Context()
 			var cancel context.CancelFunc
 			if dur > 0 {
 				ctx, cancel = context.WithTimeout(ctx, dur)
 				defer cancel()
 			}
+			if ctx.Err() != nil {
+				return nil
+			}
+			watchOpen := openPF
+			if hasWindow && len(optionalOpeners) > 1 {
+				watchOpen = optionalOpeners[1]
+			}
+			pf, err := watchOpen(ctx)
+			if err != nil {
+				return watchError(ctx, err)
+			}
+			defer pf.Close()
 
 			var target *perfuncted.Window
 			if hasWindow {
 				target, err = resolveScreenWindow(ctx, pf.Windows(), selector)
 				if err != nil {
-					return err
+					return watchError(ctx, err)
 				}
 			}
 			if watchChanges {
@@ -588,10 +594,7 @@ Runs until --duration expires or Ctrl+C.`,
 					h, err = pf.Screen().WithContext(ctx).GrabRegionHash(r)
 				}
 				if err != nil {
-					if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-						return nil
-					}
-					return err
+					return watchError(ctx, err)
 				}
 				ts := time.Now().Format("15:04:05.000")
 				switch {
@@ -700,13 +703,13 @@ check than a raw hash comparison.`,
 			if err != nil {
 				return err
 			}
-			pf, err := openPF(cmd.Context())
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			pf, err := openPF(ctx)
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
 			img, err := pf.Screen().WithContext(ctx).WaitForFn(r, pred, poll)
 			if err != nil {
 				return err
@@ -744,13 +747,13 @@ uses a no-op action so it still works as a pure readiness probe.`,
 			if err != nil {
 				return err
 			}
-			pf, err := openPF(cmd.Context())
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			pf, err := openPF(ctx)
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
 			h, err := pf.Screen().WithContext(ctx).WaitForSettle(r, func() error { return nil }, stable, poll)
 			if err != nil {
 				return err

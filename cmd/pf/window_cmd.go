@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"io"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -30,8 +31,8 @@ func parseWindowMatchArgs(args []string) (window.Match, error) {
 	// shell argument as a single match token, including positional titles.
 	parts := append([]string(nil), args...)
 	for i, arg := range parts {
-		if strings.ContainsAny(arg, " \t\n\r,") {
-			parts[i] = `"` + strings.ReplaceAll(strings.ReplaceAll(arg, `\`, `\\`), `"`, `\"`) + `"`
+		if strings.ContainsAny(arg, " \t\n\r,\"'") {
+			parts[i] = strconv.Quote(arg)
 		}
 	}
 	return window.ParseMatchSpec(strings.Join(parts, " "))
@@ -552,13 +553,13 @@ func windowCmd(
 			if err != nil {
 				return err
 			}
-			pf, err := openPF(cmd.Context())
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			pf, err := openPF(ctx)
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
 			w, err := waitForWindowMatch(ctx, pf.Windows(), match, poll)
 			if err != nil {
 				return err
@@ -587,13 +588,13 @@ func windowCmd(
 			if err != nil {
 				return err
 			}
-			pf, err := openPF(cmd.Context())
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			pf, err := openPF(ctx)
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
 			if err := waitForWindowCloseMatch(ctx, pf, match, poll); err != nil {
 				return err
 			}

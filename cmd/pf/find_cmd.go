@@ -21,11 +21,6 @@ func findCmd(
 		Short: "Wait until a region's pixel hash equals the provided hash",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
 			r, err := parseRect(waitForRectFlag)
 			if err != nil {
 				return err
@@ -44,6 +39,11 @@ func findCmd(
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
+			pf, err := openPF(ctx)
+			if err != nil {
+				return err
+			}
+			defer pf.Close()
 			h, err := pf.Screen().WithContext(ctx).WaitFor(r, want, poll)
 			if err != nil {
 				return err
@@ -64,11 +64,6 @@ func findCmd(
 		Short: "Wait until a region's pixel hash changes from an initial value",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
 			r, err := parseRect(waitForChangeRectFlag)
 			if err != nil {
 				return err
@@ -81,15 +76,21 @@ func findCmd(
 			if err != nil {
 				return err
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
 			var initial uint32
-			if waitForChangeCaptureInitial {
-				if initial, err = pf.Screen().WithContext(ctx).GrabRegionHash(r); err != nil {
+			if !waitForChangeCaptureInitial {
+				if initial, err = parseHash(waitForChangeHashFlag); err != nil {
 					return err
 				}
-			} else {
-				if initial, err = parseHash(waitForChangeHashFlag); err != nil {
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			pf, err := openPF(ctx)
+			if err != nil {
+				return err
+			}
+			defer pf.Close()
+			if waitForChangeCaptureInitial {
+				if initial, err = pf.Screen().WithContext(ctx).GrabRegionHash(r); err != nil {
 					return err
 				}
 			}
@@ -119,11 +120,6 @@ func findCmd(
 samples. Pairs with wait-for-change: use wait-for-change to detect when something
 starts (e.g. navigation begins), then wait-for-no-change to detect when it finishes.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
 			r, err := parseRect(waitForNoChangeRectFlag)
 			if err != nil {
 				return err
@@ -138,6 +134,11 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
+			pf, err := openPF(ctx)
+			if err != nil {
+				return err
+			}
+			defer pf.Close()
 			h, err := pf.Screen().WithContext(ctx).WaitForNoChange(
 				r,
 				waitForNoChangeStableCount,
@@ -161,11 +162,6 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 		Short: "Scan multiple regions until one matches its expected hash",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
 			rects, err := parseRects(scanForRectsFlag)
 			if err != nil {
 				return err
@@ -190,6 +186,11 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
+			pf, err := openPF(ctx)
+			if err != nil {
+				return err
+			}
+			defer pf.Close()
 			res, err := pf.Screen().WithContext(ctx).ScanFor(rects, wants, poll)
 			if err != nil {
 				return err
@@ -214,11 +215,6 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 		Short: "Wait until a region's visible content changes (useful for animations/loads)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
 			r, err := parseRect(vfRect)
 			if err != nil {
 				return err
@@ -233,6 +229,11 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
+			pf, err := openPF(ctx)
+			if err != nil {
+				return err
+			}
+			defer pf.Close()
 			initial, err := pf.Screen().WithContext(ctx).GrabRegionHash(r)
 			if err != nil {
 				return err
@@ -266,11 +267,6 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 		Short: "Find the first pixel matching a colour within tolerance",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
 			r, err := parseRect(colorRectFlag)
 			if err != nil {
 				return err
@@ -279,6 +275,14 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 			if err != nil {
 				return err
 			}
+			if colorTolerance < 0 || colorTolerance > 255 {
+				return fmt.Errorf("invalid --tolerance %d (want 0..255)", colorTolerance)
+			}
+			pf, err := openPF(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer pf.Close()
 			pt, err := pf.Screen().WithContext(cmd.Context()).FindColor(r, c, colorTolerance)
 			if err != nil {
 				return err
