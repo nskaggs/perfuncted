@@ -2446,3 +2446,28 @@ func TestSwayTreeDiscoveryExcludesZeroAndNegativeWindowHandles(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSwayFindsUntitledWindowsByApplicationIdentity(t *testing.T) {
+	tree := `{"id":1,"type":"root","nodes":[
+		{"id":42,"type":"con","name":"","app_id":"org.example.Editor","pid":1234,"focused":true},
+		{"id":43,"type":"floating_con","name":null,"window":1048578,"window_properties":{"class":"Terminal"}},
+		{"id":44,"type":"con","name":null,"app_id":null,"pid":null}
+	]}`
+	manager, finish := newSyntheticSwayCommands(t, tree, "")
+	defer func() { _, _ = finish() }()
+	ctx := context.Background()
+	windows, err := manager.List(ctx)
+	if err != nil || len(windows) != 2 {
+		t.Fatalf("window discovery = %+v, %v", windows, err)
+	}
+	pid := int32(1234)
+	if windows[0].NativeID != "42" || !(Match{AppID: "org.example.Editor", PID: &pid}).Matches(windows[0]) {
+		t.Fatalf("native window lost application identity: %+v", windows[0])
+	}
+	if windows[1].NativeID != "43" || windows[1].Class != "Terminal" {
+		t.Fatalf("XWayland window lost application identity: %+v", windows[1])
+	}
+	if title, err := manager.ActiveTitle(ctx); title != "" || err != nil {
+		t.Fatalf("untitled focused window = %q, %v", title, err)
+	}
+}

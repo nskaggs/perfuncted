@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -31,15 +32,28 @@ const (
 
 // swayNode is the recursive JSON tree node returned by GET_TREE.
 type swayNode struct {
-	ID            int64      `json:"id"`
-	Name          string     `json:"name"`
-	AppID         string     `json:"app_id"`
+	ID               int64  `json:"id"`
+	Name             string `json:"name"`
+	AppID            string `json:"app_id"`
+	PID              int64  `json:"pid"`
+	Window           uint32 `json:"window"`
+	WindowProperties struct {
+		Class string `json:"class"`
+	} `json:"window_properties"`
 	Type          string     `json:"type"`
 	Rect          swayRect   `json:"rect"`
 	Focused       bool       `json:"focused"`
 	Fullscreen    int        `json:"fullscreen_mode"`
 	Nodes         []swayNode `json:"nodes"`
 	FloatingNodes []swayNode `json:"floating_nodes"`
+}
+
+func (n *swayNode) isWindow() bool {
+	// A window can have an empty title. Sway also reports native application,
+	// owning process, or XWayland window identity on actual window nodes.
+	return n.ID > 0 && len(n.Nodes) == 0 && len(n.FloatingNodes) == 0 &&
+		(n.Type == "con" || n.Type == "floating_con") &&
+		(n.Name != "" || n.AppID != "" || n.PID > 0 || n.Window != 0)
 }
 
 type swayRect struct {
@@ -336,18 +350,18 @@ func (m *SwayManager) IterateWindows(ctx context.Context) iter.Seq2[Info, error]
 				yield(Info{}, fmt.Errorf("window/sway: iterate canceled: %w", err))
 				return false
 			}
-			// Sway container IDs are positive. ID zero is not a usable
-			// handle and must not be published for later window actions.
-			if n.ID <= 0 {
-				return true
-			}
-			isLeaf := len(n.Nodes) == 0 && len(n.FloatingNodes) == 0
-			if isLeaf && (n.Type == "con" || n.Type == "floating_con") && n.Name != "" {
+			if n.isWindow() {
+				var pid int32
+				if n.PID > 0 && n.PID <= math.MaxInt32 {
+					pid = int32(n.PID)
+				}
 				info := Info{
 					ID:       uint64(n.ID),
 					NativeID: strconv.FormatInt(n.ID, 10),
 					Title:    n.Name,
 					AppID:    n.AppID,
+					PID:      pid,
+					Class:    n.WindowProperties.Class,
 					X:        n.Rect.X,
 					Y:        n.Rect.Y,
 					// A malformed Sway tree can report negative dimensions.
@@ -381,9 +395,7 @@ func duplicateSwayWindowID(root *swayNode) int64 {
 	seen := make(map[int64]struct{})
 	var duplicateID int64
 	walkTree(root, func(n *swayNode) bool {
-		if n.ID <= 0 || n.Name == "" ||
-			(n.Type != "con" && n.Type != "floating_con") ||
-			len(n.Nodes) != 0 || len(n.FloatingNodes) != 0 {
+		if !n.isWindow() {
 			return true
 		}
 		if _, exists := seen[n.ID]; exists {
@@ -432,8 +444,7 @@ func (m *SwayManager) ActiveTitle(ctx context.Context) (string, error) {
 	var title string
 	focused := 0
 	walkTree(&root, func(n *swayNode) bool {
-		if n.Focused && n.ID > 0 && n.Name != "" && len(n.Nodes) == 0 && len(n.FloatingNodes) == 0 &&
-			(n.Type == "con" || n.Type == "floating_con") {
+		if n.Focused && n.isWindow() {
 			focused++
 			title = n.Name
 			return focused < 2
@@ -446,7 +457,7 @@ func (m *SwayManager) ActiveTitle(ctx context.Context) (string, error) {
 	if focused > 1 {
 		return "", fmt.Errorf("window/sway: multiple focused windows in compositor tree")
 	}
-	if title == "" {
+	if focused == 0 {
 		return "", fmt.Errorf("window/sway: no focused window")
 	}
 	return title, nil
