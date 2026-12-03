@@ -387,24 +387,31 @@ func (b *dbusBackend) canTrackRevokedObjectsLocked(removed map[objectIdentity]st
 }
 
 func (b *dbusBackend) adjustCachedChildrenForRevocationLocked(removed map[objectIdentity]struct{}) {
-	parentsByChild := make(map[objectIdentity]objectIdentity, len(b.parents)+len(b.cacheItems))
-	for child, parent := range b.parents {
-		parentsByChild[child] = parent
-	}
+	// Recorded parents are already indexed. Keep a separate entry only for
+	// a child whose ancestry comes from the cache alone.
+	cacheParents := make(map[objectIdentity]objectIdentity)
 	for id, item := range b.cacheItems {
 		child := objectIdentity{busName: id.BusName, objectPath: id.ObjectPath}
-		parent := objectIdentity{busName: item.Parent.BusName, objectPath: string(item.Parent.ObjectPath)}
-		if observed, ok := parentsByChild[child]; ok {
+		parent := cacheParentIdentity(item.Parent)
+		observed, known := b.parents[child]
+		if !known {
+			observed, known = cacheParents[child]
+		}
+		if known {
 			if observed != parent {
 				b.invalidateCacheApplicationLocked(child.busName)
 			}
 			continue
 		}
-		parentsByChild[child] = parent
+		cacheParents[child] = parent
 	}
 	removedChildrenByParent := make(map[objectIdentity]int)
-	for child, parent := range parentsByChild {
-		if _, childRemoved := removed[child]; !childRemoved {
+	for child := range removed {
+		parent, known := b.parents[child]
+		if !known {
+			parent, known = cacheParents[child]
+		}
+		if !known {
 			continue
 		}
 		if _, parentRemoved := removed[parent]; !parentRemoved {

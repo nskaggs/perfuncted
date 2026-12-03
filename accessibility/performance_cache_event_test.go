@@ -96,6 +96,19 @@ func TestPerformanceCacheAddMatchesOriginalTransitions(t *testing.T) {
 	}
 }
 
+func TestCacheRevocationChecksConflictingAncestryOfSurvivors(t *testing.T) {
+	const bus = "org.test.EventPerformance"
+	backend := performanceCacheEventFixture(t)
+	backend.parents[objectIdentity{busName: bus, objectPath: "/left"}] = objectIdentity{busName: bus, objectPath: "/right"}
+
+	if !backend.revokeObjectLocked(objectIdentity{busName: bus, objectPath: "/child"}) {
+		t.Fatal("revocation unexpectedly required a generation reset")
+	}
+	if backend.cacheApps[bus] || len(backend.cacheItems) != 0 {
+		t.Fatal("revocation kept an authoritative cache with conflicting parent information")
+	}
+}
+
 func assertPerformanceCacheState(t *testing.T, got, want *dbusBackend) {
 	t.Helper()
 	if got.generation != want.generation || got.cacheRevision != want.cacheRevision || got.observationRevision != want.observationRevision ||
