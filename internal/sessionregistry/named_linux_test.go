@@ -116,6 +116,31 @@ func TestNamedRecovery(t *testing.T) {
 	}
 }
 
+func TestNamedRegistryRejectsInvalidNameBeforeFilesystemAccess(t *testing.T) {
+	const name = "invalid name"
+	path := t.TempDir()
+	root, err := OpenDir(unix.AT_FDCWD, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Call(t.Context(), root, name, "inspect"); err == nil || !strings.Contains(err.Error(), "invalid session name") {
+		t.Errorf("invalid name reached lookup: %v", err)
+	}
+	owner, err := ReserveIn(root, name)
+	if owner != nil || err == nil || !strings.Contains(err.Error(), "invalid session name") {
+		t.Errorf("invalid name reached reservation: owner=%v err=%v", owner != nil, err)
+	}
+	if entries, err := os.ReadDir(path); err != nil || len(entries) != 0 {
+		t.Errorf("invalid name modified the registry: entries=%v err=%v", entries, err)
+	}
+	if owner != nil {
+		owner.Close()
+	}
+	if _, err := root.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("reservation did not release its registry handle: %v", err)
+	}
+}
+
 func TestNamedOwnerClosePreservesReplacementControlArtifact(t *testing.T) {
 	registry := t.TempDir()
 	if err := os.Chmod(registry, 0700); err != nil {

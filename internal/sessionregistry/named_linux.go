@@ -125,6 +125,14 @@ func Reserve(name string) (*Owner, error) {
 
 // ReserveIn takes ownership of root, even on failure.
 func ReserveIn(root *os.File, name string) (*Owner, error) {
+	if !ValidName(name) {
+		root.Close()
+		return nil, errors.New("invalid session name (1-32 letters, digits, underscores or hyphens)")
+	}
+	if err := namedCheck(int(root.Fd()), unix.S_IFDIR, 0700, false); err != nil {
+		root.Close()
+		return nil, err
+	}
 	// Serialize creation through acquisition of the reservation lock.
 	if err := unix.Flock(int(root.Fd()), unix.LOCK_EX); err != nil {
 		root.Close()
@@ -438,6 +446,9 @@ func Call(ctx context.Context, root *os.File, name, operation string) (Reply, er
 	if err := ctx.Err(); err != nil {
 		return reply, err
 	}
+	if !ValidName(name) {
+		return reply, errors.New("invalid session name")
+	}
 	dir, err := OpenDir(int(root.Fd()), name)
 	if err != nil {
 		return reply, err
@@ -450,6 +461,11 @@ func Call(ctx context.Context, root *os.File, name, operation string) (Reply, er
 	if rec.Name != name {
 		return reply, errors.New("session name mismatch")
 	}
+	return callNamedEndpoint(ctx, dir, rec, operation)
+}
+
+func callNamedEndpoint(ctx context.Context, dir *os.File, rec Record, operation string) (Reply, error) {
+	var reply Reply
 	start, err := namedProcStart(rec.PID)
 	if err != nil || start != rec.Start {
 		return reply, errNamedStale
@@ -479,7 +495,7 @@ func Call(ctx context.Context, root *os.File, name, operation string) (Reply, er
 	if authErr := authenticateNamedPeer(c, rec); authErr != nil {
 		return reply, authErr
 	}
-	reply, err = exchangeNamedRequest(ctx, c, rec, name, operation)
+	reply, err = exchangeNamedRequest(ctx, c, rec, rec.Name, operation)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return Reply{}, ctxErr
 	}
