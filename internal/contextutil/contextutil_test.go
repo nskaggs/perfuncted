@@ -3,6 +3,7 @@ package contextutil
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -126,5 +127,14 @@ func TestNoninteractiveStartupRestrictionSurvivesDerivedContext(t *testing.T) {
 	cancel()
 	if !errors.Is(derived.Err(), context.Canceled) {
 		t.Fatal("restriction severed parent cancellation")
+	}
+}
+
+func TestErrorWithCausePreservesWrappedCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cause := fmt.Errorf("capture stopped: %w", context.Canceled)
+	cancel(cause)
+	if got := ErrorWithCause(ctx); !errors.Is(got, cause) || !errors.Is(got, context.Canceled) {
+		t.Fatalf("cancellation cause lost: %v", got)
 	}
 }

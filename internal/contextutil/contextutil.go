@@ -36,8 +36,11 @@ func ErrorWithCause(ctx context.Context) error {
 		return nil
 	}
 	cause := context.Cause(ctx)
-	if cause == nil || errors.Is(cause, err) {
+	if cause == nil {
 		return err
+	}
+	if errors.Is(cause, err) {
+		return cause
 	}
 	return errors.Join(err, cause)
 }
