@@ -177,7 +177,7 @@ func (w *Lifecycle) Stop() bool {
 func (w *Lifecycle) Checkpoint() error {
 	for {
 		w.mu.Lock()
-		if err := w.ctx.Err(); err != nil {
+		if err := contextutil.ErrorWithCause(w.ctx); err != nil {
 			w.mu.Unlock()
 			return err
 		}
@@ -197,7 +197,7 @@ func (w *Lifecycle) Checkpoint() error {
 		select {
 		case <-changed:
 		case <-w.ctx.Done():
-			return w.ctx.Err()
+			return contextutil.ErrorWithCause(w.ctx)
 		}
 	}
 }
@@ -212,7 +212,7 @@ func (w *Lifecycle) Finish(err error) error {
 	case w.state == Stopping || w.ctx.Err() != nil:
 		w.transition(Stopped)
 		if err == nil {
-			err = w.ctx.Err()
+			err = contextutil.ErrorWithCause(w.ctx)
 		}
 		if errors.Is(err, context.Canceled) && w.currentStep != 0 {
 			w.currentStepPhase = "canceled"

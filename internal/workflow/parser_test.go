@@ -111,15 +111,16 @@ func (r *scriptReadCounter) Read([]byte) (int, error) {
 }
 
 func TestWorkflowCancellationBeforeRead(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cause := errors.New("script interrupted")
+	cancel(cause)
 	lifecycle := New(ctx, "synthetic")
 	source := &scriptReadCounter{}
 	err := Run(bufio.NewReader(source), lifecycle, func(int, []string) error {
 		t.Fatal("canceled workflow dispatched a command")
 		return nil
 	})
-	if !errors.Is(err, context.Canceled) || source.reads != 0 {
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, cause) || source.reads != 0 {
 		t.Fatalf("Run error = %v, source reads = %d", err, source.reads)
 	}
 }

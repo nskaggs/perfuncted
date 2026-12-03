@@ -7,6 +7,8 @@ import (
 	"io"
 	"strings"
 	"unicode"
+
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 )
 
 // Run executes script lines in order using an existing lifecycle and the caller's buffered reader.
@@ -14,11 +16,11 @@ func Run(reader *bufio.Reader, lifecycle *Lifecycle, dispatch func(int, []string
 	ctx := lifecycle.Context()
 	step := 0
 	for lineNo := 1; ; lineNo++ {
-		if err := ctx.Err(); err != nil {
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
 			return err
 		}
 		lineBytes, readErr := reader.ReadSlice('\n')
-		if err := ctx.Err(); err != nil {
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
 			return err
 		}
 		if errors.Is(readErr, io.EOF) && len(lineBytes) == 0 {
@@ -28,7 +30,7 @@ func Run(reader *bufio.Reader, lifecycle *Lifecycle, dispatch func(int, []string
 			return fmt.Errorf("script line %d: token too long", lineNo)
 		}
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			return readErr
+			return fmt.Errorf("script line %d: %w", lineNo, readErr)
 		}
 		if err := runLine(lifecycle, dispatch, lineNo, string(lineBytes), &step); err != nil {
 			return err
