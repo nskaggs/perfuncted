@@ -265,7 +265,14 @@ func (ctx *Context) WriteMsgContext(cancel context.Context, data, oob []byte) er
 	}
 
 	n, oobn, err, resetErr := ctx.writeMsgUnixContext(cancel, data, oob)
-	return finishWriteResult(cancel.Err(), n, oobn, err, resetErr, len(data), len(oob))
+	result := finishWriteResult(cancel.Err(), n, oobn, err, resetErr, len(data), len(oob))
+	// A partial request or descriptor transfer cannot be rolled back on this
+	// stream. Later callers must never append another frame to that prefix.
+	wrotePrefix := (n > 0 || oobn > 0) && (n != len(data) || oobn != len(oob))
+	if wrotePrefix || resetErr != nil {
+		return errors.Join(result, ctx.Close())
+	}
+	return result
 }
 
 func finishWriteResult(cancelErr error, n, oobn int, writeErr, resetErr error, dataLen, oobLen int) error {

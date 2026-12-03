@@ -1305,6 +1305,63 @@ func privateSessionWaylandPeer(conn *net.UnixConn) error {
 		}
 	}
 }
+func TestWaylandSessionCacheReplacesClosedTransportWhenOldHandleSurvives(t *testing.T) {
+	socket := testutil.ShortSocketPath(t, "reconnect")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	peers := make(chan error, 2)
+	go func() {
+		for range 2 {
+			conn, err := listener.AcceptUnix()
+			if err != nil {
+				peers <- err
+				return
+			}
+			peers <- privateSessionWaylandPeer(conn)
+		}
+	}()
+	ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	old, err := NewSessionContext(ctx, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	if err := old.Ctx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	current, err := NewSessionContext(ctx, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer current.Close()
+	if current.Ctx == old.Ctx {
+		t.Fatal("a new session reused a closed cached transport")
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := current.SyncContext(ctx); err != nil {
+		t.Fatalf("closing the old handle invalidated its replacement: %v", err)
+	}
+	if err := current.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		select {
+		case err := <-peers:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("private compositor connection did not close")
+		}
+	}
+}
+
 func TestRealSyntheticWaylandSessionCacheRefcountsGlobalChangesAndContextCancellation(t *testing.T) {
 	socket := testutil.ShortSocketPath(t, "wayland.sock")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})

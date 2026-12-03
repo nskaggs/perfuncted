@@ -1261,6 +1261,60 @@ blocked:
 	<-serverDone
 }
 
+func TestWaylandPartialWriteRetiresCorruptedStream(t *testing.T) {
+	socket := testutil.ShortSocketPath(t, "partial-write")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := ConnectContext(t.Context(), socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.conn.SetWriteBuffer(1024); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := listener.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if err := peer.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	frame := make([]byte, (1<<16)-4)
+	PutUint32(frame[:4], 1)
+	PutUint32(frame[4:8], uint32(len(frame))<<16)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	written := make(chan error, 1)
+	go func() { written <- client.WriteMsgContext(ctx, frame, nil) }()
+	// Reading one byte proves a prefix reached the peer. With the small
+	// socket buffer, the full frame cannot arrive until the peer drains it.
+	var first [1]byte
+	if _, err := io.ReadFull(peer, first[:]); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case err := <-written:
+		if err == nil || (!errors.Is(err, context.Canceled) && !strings.Contains(err.Error(), "short write")) {
+			t.Fatalf("interrupted write returned %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("partial write did not stop on cancellation")
+	}
+	if err := client.ensureOpen(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("shared transport remained usable after a partial send: %v", err)
+	}
+	if n, err := io.Copy(io.Discard, peer); err != nil || n >= int64(len(frame)-1) {
+		t.Fatalf("partial frame retained a live stream: remaining bytes=%d err=%v", n, err)
+	}
+}
+
 func TestContextCloseInterruptsBlockedWrite(t *testing.T) { //nolint:gocyclo // deterministically drives the socket into a blocked-write state.
 	sock := testutil.ShortSocketPath(t, "wayland.sock")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})

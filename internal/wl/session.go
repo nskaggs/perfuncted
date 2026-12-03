@@ -42,6 +42,17 @@ var (
 	sessionCache   = make(map[string]*sessionRef)
 )
 
+// liveSessionRef requires sessionCacheMu. Existing handles can release their
+// old reference independently after the closed transport is evicted.
+func liveSessionRef(sock string) *sessionRef {
+	ref := sessionCache[sock]
+	if ref != nil && ref.sess.Ctx.ensureOpen() != nil {
+		delete(sessionCache, sock)
+		return nil
+	}
+	return ref
+}
+
 // NewSession returns a cached, reference-counted Session for sock. If no
 // session exists, a new connection is established and cached. Call Close() on
 // the returned Session to release the reference.
@@ -61,7 +72,7 @@ func NewSessionContext(cancel context.Context, sock string) (*Session, error) {
 	defer cancelSetup()
 	cancel = setupCtx
 	sessionCacheMu.Lock()
-	if ref, ok := sessionCache[sock]; ok {
+	if ref := liveSessionRef(sock); ref != nil {
 		if err := cancel.Err(); err != nil {
 			sessionCacheMu.Unlock()
 			return nil, err
@@ -103,7 +114,7 @@ func NewSessionContext(cancel context.Context, sock string) (*Session, error) {
 
 	sessionCacheMu.Lock()
 	// Another goroutine may have created the session while we were dialing.
-	if ref, ok := sessionCache[sock]; ok {
+	if ref := liveSessionRef(sock); ref != nil {
 		if err := cancel.Err(); err != nil {
 			sessionCacheMu.Unlock()
 			_ = ctx.Close()
