@@ -88,10 +88,11 @@ func TestCropRGBADoesNotReadMalformedBackingStorage(t *testing.T) {
 	}{
 		{"missing backing pixels", &image.RGBA{Pix: nil, Stride: 8, Rect: image.Rect(0, 0, 2, 2)}},
 		{"truncated backing pixels", &image.RGBA{Pix: []byte{1, 2, 3, 4}, Stride: 8, Rect: image.Rect(0, 0, 2, 2)}},
+		{"stride overflows frame byte count", &image.RGBA{Pix: make([]byte, 4), Stride: math.MaxInt, Rect: image.Rect(0, 0, 1, 3)}},
 		{"zero stride", &image.RGBA{Pix: make([]byte, 16), Stride: 0, Rect: image.Rect(0, 0, 2, 2)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			crop := cropRGBA(tc.src, image.Rect(0, 0, 2, 2))
+			crop := cropRGBA(tc.src, tc.src.Bounds())
 			if !crop.Bounds().Empty() {
 				t.Fatalf("malformed RGBA storage was returned as an image: %v", crop.Bounds())
 			}
