@@ -6,6 +6,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/randr"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 	"github.com/nskaggs/perfuncted/v2/internal/x11"
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -443,6 +444,44 @@ func TestX11ListerRejectsListAfterClose(t *testing.T) {
 	}
 	if _, err := lister.List(context.Background()); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("List error = %v, want net.ErrClosed", err)
+	}
+}
+
+func TestX11ListerRejectsClosureDuringList(t *testing.T) {
+	for _, stage := range []string{"root screen", "RandR resources", "CRTC geometry"} {
+		t.Run(stage, func(t *testing.T) {
+			conn := &x11.MockConnection{}
+			lister := &X11Lister{conn: conn, randrAvailable: stage != "root screen"}
+			closeAt := func(current string) {
+				if current == stage {
+					if err := lister.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			conn.DefaultScreenFunc = func() *xproto.ScreenInfo {
+				closeAt("root screen")
+				return &xproto.ScreenInfo{Root: 1, WidthInPixels: 800, HeightInPixels: 600}
+			}
+			conn.GetScreenResourcesCurrentFunc = func(xproto.Window) x11.RandRScreenResourcesCookie {
+				closeAt("RandR resources")
+				if stage == "RandR resources" {
+					return x11.NewMockRandRScreenResourcesCookie(nil, io.EOF)
+				}
+				return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{Outputs: []randr.Output{10}}, nil)
+			}
+			conn.GetOutputInfoFunc = func(randr.Output, xproto.Timestamp) x11.RandROutputInfoCookie {
+				return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Crtc: 20, Connection: randr.ConnectionConnected}, nil)
+			}
+			conn.GetCrtcInfoFunc = func(randr.Crtc, xproto.Timestamp) x11.RandRCrtcInfoCookie {
+				closeAt("CRTC geometry")
+				return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Width: 800, Height: 600}, nil)
+			}
+			got, err := lister.List(t.Context())
+			if !errors.Is(err, net.ErrClosed) || len(got) != 0 {
+				t.Fatalf("List after closure during %s = %+v, %v; want no outputs and net.ErrClosed", stage, got, err)
+			}
+		})
 	}
 }
 

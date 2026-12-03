@@ -50,12 +50,12 @@ func (l *X11Lister) List(ctx context.Context) ([]Info, error) {
 	if l == nil || l.conn == nil {
 		return nil, fmt.Errorf("output/x11: lister is not initialised")
 	}
-	if l.closed.Load() {
-		return nil, fmt.Errorf("output/x11: lister is closed: %w", net.ErrClosed)
+	if err := l.listStateError(ctx); err != nil {
+		return nil, err
 	}
 	screen := l.conn.DefaultScreen()
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("output/x11: list canceled: %w", err)
+	if err := l.listStateError(ctx); err != nil {
+		return nil, err
 	}
 	if screen == nil {
 		return nil, fmt.Errorf("output/x11: no default screen")
@@ -72,13 +72,23 @@ func (l *X11Lister) List(ctx context.Context) ([]Info, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("output/x11: list canceled: %w", err)
+	if err := l.listStateError(ctx); err != nil {
+		return nil, err
 	}
 	if len(outputs) == 0 {
 		return []Info{rootOutput(screen)}, nil
 	}
 	return outputs, nil
+}
+
+func (l *X11Lister) listStateError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("output/x11: list canceled: %w", err)
+	}
+	if l.closed.Load() {
+		return fmt.Errorf("output/x11: lister is closed: %w", net.ErrClosed)
+	}
+	return nil
 }
 
 var errRandRTopologyChanged = errors.New("RandR output configuration changed")
@@ -88,9 +98,12 @@ var errRandRTopologyChanged = errors.New("RandR output configuration changed")
 func (l *X11Lister) currentRandROutputs(ctx context.Context, root xproto.Window) ([]Info, error) {
 	var err error
 	for range 2 {
+		if stateErr := l.listStateError(ctx); stateErr != nil {
+			return nil, stateErr
+		}
 		resources, ok := l.randrResources(root)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, fmt.Errorf("output/x11: list canceled: %w", ctxErr)
+		if stateErr := l.listStateError(ctx); stateErr != nil {
+			return nil, stateErr
 		}
 		if !ok {
 			// The initial miss permits root fallback. A failed refresh keeps the stale-snapshot error.
@@ -137,8 +150,8 @@ func (l *X11Lister) listRandROutputs(ctx context.Context, root xproto.Window, re
 	outputs := make([]Info, 0, len(resources.Outputs))
 	seen := make(map[randr.Output]struct{}, len(resources.Outputs))
 	for _, id := range resources.Outputs {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("output/x11: list canceled: %w", err)
+		if err := l.listStateError(ctx); err != nil {
+			return nil, err
 		}
 		// RandR None (zero) is not an output object; malformed resource
 		// lists must not trigger a request for this invalid identifier.
@@ -152,8 +165,8 @@ func (l *X11Lister) listRandROutputs(ctx context.Context, root xproto.Window, re
 		}
 		seen[id] = struct{}{}
 		info, active, err := l.randrOutput(ctx, id, resources.ConfigTimestamp, primary)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, fmt.Errorf("output/x11: list canceled: %w", ctxErr)
+		if stateErr := l.listStateError(ctx); stateErr != nil {
+			return nil, stateErr
 		}
 		if err != nil {
 			return nil, err
@@ -187,8 +200,8 @@ func (l *X11Lister) randrOutput(ctx context.Context, id randr.Output, timestamp 
 	if outputInfo == nil {
 		return Info{}, false, fmt.Errorf("output/x11: get output info for %d returned no reply", id)
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return Info{}, false, ctxErr
+	if stateErr := l.listStateError(ctx); stateErr != nil {
+		return Info{}, false, stateErr
 	}
 	if statusErr := randrStatusError(outputInfo.Status); statusErr != nil {
 		return Info{}, false, fmt.Errorf("output/x11: get output info for %d: %w", id, statusErr)
