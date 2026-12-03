@@ -107,19 +107,16 @@ func (p *TesseractProvider) Recognize(ctx context.Context, img image.Image) ([]O
 		return nil, fmt.Errorf("%w: Tesseract provider was not constructed", ErrOCRProviderUnavailable)
 	}
 	ctx = contextutil.Default(ctx)
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
 		return nil, ctxErr
 	}
 	input, width, height, err := encodeTesseractInput(ctx, img)
 	if err != nil {
 		return nil, err
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr
-	}
 	stdout, stderr, runErr := runBoundedOCRCommand(ctx, p.executable, []string{"stdin", "stdout", "--psm", "6", "-l", p.language, "tsv"}, input, maxOCRTSVBytes)
 	if runErr != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
 			return nil, ctxErr
 		}
 		if errors.Is(runErr, executil.ErrOutputLimit) {
@@ -130,19 +127,12 @@ func (p *TesseractProvider) Recognize(ctx context.Context, img image.Image) ([]O
 		}
 		return nil, fmt.Errorf("find: Tesseract process failed: %w", runErr)
 	}
-	words, err := parseTesseractTSV(stdout, width, height)
-	if err != nil {
-		return nil, err
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr
-	}
-	return words, nil
+	return parseTesseractTSV(ctx, stdout, width, height)
 }
 
 func runBoundedOCRCommand(ctx context.Context, executable string, args []string, input []byte, stdoutLimit int) (stdout, stderr []byte, err error) {
 	ctx = contextutil.Default(ctx)
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
 		return nil, nil, ctxErr
 	}
 	commandCtx, cancel := context.WithCancel(ctx)
@@ -158,7 +148,7 @@ func runBoundedOCRCommand(ctx context.Context, executable string, args []string,
 	if stdoutBuffer.Overflowed() || stderrBuffer.Overflowed() {
 		err = executil.ErrOutputLimit
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
 		err = ctxErr
 	}
 	return stdoutBuffer.Bytes(), stderrBuffer.Bytes(), err
@@ -168,7 +158,10 @@ func missingTesseractLanguage(stderr string) bool {
 	return strings.Contains(stderr, "Failed loading language") || strings.Contains(stderr, "Error opening data file")
 }
 
-func parseTesseractTSV(data []byte, width, height int) ([]OCRWord, error) {
+func parseTesseractTSV(ctx context.Context, data []byte, width, height int) ([]OCRWord, error) {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return nil, err
+	}
 	if len(data) == 0 || len(data) > maxOCRTSVBytes || !utf8.Valid(data) {
 		return nil, fmt.Errorf("find: malformed or oversized Tesseract TSV: %w", ErrOCRRecognition)
 	}
@@ -179,22 +172,14 @@ func parseTesseractTSV(data []byte, width, height int) ([]OCRWord, error) {
 	}
 	words := make([]OCRWord, 0, 64)
 	for line := range strings.SplitSeq(rows, "\n") {
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
+			return nil, err
+		}
 		line = strings.TrimSuffix(line, "\r")
 		if line == "" {
 			continue
 		}
-		row, valid := splitTesseractRow(line)
-		if !valid {
-			return nil, fmt.Errorf("find: malformed Tesseract TSV row: %w", ErrOCRRecognition)
-		}
-		level, parseErr := strconv.Atoi(row[0])
-		if parseErr != nil || level < 1 || level > 5 {
-			return nil, fmt.Errorf("find: invalid Tesseract TSV level: %w", ErrOCRRecognition)
-		}
-		if level != 5 {
-			continue
-		}
-		word, ok, err := parseTesseractWord(row[:], width, height)
+		word, ok, err := parseTesseractTSVRow(line, width, height)
 		if err != nil {
 			return nil, err
 		}
@@ -205,7 +190,25 @@ func parseTesseractTSV(data []byte, width, height int) ([]OCRWord, error) {
 			words = append(words, word)
 		}
 	}
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return nil, err
+	}
 	return words, nil
+}
+
+func parseTesseractTSVRow(line string, width, height int) (OCRWord, bool, error) {
+	row, valid := splitTesseractRow(line)
+	if !valid {
+		return OCRWord{}, false, fmt.Errorf("find: malformed Tesseract TSV row: %w", ErrOCRRecognition)
+	}
+	level, err := strconv.Atoi(row[0])
+	if err != nil || level < 1 || level > 5 {
+		return OCRWord{}, false, fmt.Errorf("find: invalid Tesseract TSV level: %w", ErrOCRRecognition)
+	}
+	if level != 5 {
+		return OCRWord{}, false, nil
+	}
+	return parseTesseractWord(row[:], width, height)
 }
 
 func splitTesseractRow(line string) (row [12]string, ok bool) {

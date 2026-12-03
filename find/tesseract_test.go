@@ -99,7 +99,7 @@ func TestParseTesseractTSVWordsAndConfidence(t *testing.T) {
 	data := validTesseractHeader +
 		"5\t1\t2\t3\t4\t1\t8\t9\t10\t11\t87.5\tContinue\n" +
 		"5\t1\t2\t3\t4\t2\t20\t9\t15\t11\t92\tnow\n"
-	words, err := parseTesseractTSV([]byte(data), 40, 30)
+	words, err := parseTesseractTSV(t.Context(), []byte(data), 40, 30)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,11 +111,11 @@ func TestParseTesseractTSVWordsAndConfidence(t *testing.T) {
 func TestParseTesseractTSVUnicodeWordBoundaries(t *testing.T) {
 	const row = "5\t1\t2\t3\t4\t1\t0\t0\t2\t2\t90\t"
 	const surrounded = "\u2003café\u00a0"
-	words, err := parseTesseractTSV([]byte(validTesseractHeader+row+surrounded+"\n"+row+"\u2003"), 10, 10)
+	words, err := parseTesseractTSV(t.Context(), []byte(validTesseractHeader+row+surrounded+"\n"+row+"\u2003"), 10, 10)
 	if err != nil || len(words) != 1 || words[0].Text != "café" {
 		t.Fatalf("parse = %+v, %v", words, err)
 	}
-	if _, err := parseTesseractTSV([]byte(validTesseractHeader+row+"two\u2003words"), 10, 10); !errors.Is(err, ErrOCRRecognition) {
+	if _, err := parseTesseractTSV(t.Context(), []byte(validTesseractHeader+row+"two\u2003words"), 10, 10); !errors.Is(err, ErrOCRRecognition) {
 		t.Fatalf("Unicode-separated words returned %v", err)
 	}
 }
@@ -133,12 +133,12 @@ func TestParseTesseractTSVRejectsMalformedUntrustedRows(t *testing.T) {
 	}
 	for name, data := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := parseTesseractTSV([]byte(data), 10, 10); !errors.Is(err, ErrOCRRecognition) {
+			if _, err := parseTesseractTSV(t.Context(), []byte(data), 10, 10); !errors.Is(err, ErrOCRRecognition) {
 				t.Fatalf("error=%v", err)
 			}
 		})
 	}
-	if _, err := parseTesseractTSV([]byte(validTesseractHeader+"5\t1\t2\t3\t4\t1\t0\t0\t2\t2\tNaN\tbad\n"), 10, 10); !errors.Is(err, ErrOCRRecognition) {
+	if _, err := parseTesseractTSV(t.Context(), []byte(validTesseractHeader+"5\t1\t2\t3\t4\t1\t0\t0\t2\t2\tNaN\tbad\n"), 10, 10); !errors.Is(err, ErrOCRRecognition) {
 		t.Fatalf("NaN confidence error=%v", err)
 	}
 }
@@ -176,6 +176,43 @@ func TestBoundedOCRCommandKillsCanceledProcess(t *testing.T) {
 	}
 }
 
+func TestTesseractCancellationReturnsCallerCause(t *testing.T) {
+	cause := errors.New("recognition superseded")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(cause)
+	provider := &TesseractProvider{executable: "unused-ocr-executable", language: "eng"}
+	words, err := provider.Recognize(ctx, image.NewGray(image.Rect(0, 0, 2, 2)))
+	if words != nil || !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+		t.Fatalf("canceled recognition returned %v, %v, want both cancellation and %v", words, err, cause)
+	}
+}
+
+func TestTesseractTSVCancellationDiscardsPartialWords(t *testing.T) {
+	const firstRow = "5\t1\t1\t1\t1\t1\t0\t0\t2\t2\t90\tword\n"
+	cause := errors.New("recognition superseded while parsing")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	input := &cancelDuringTSV{Context: ctx, cancel: func() { cancel(cause) }}
+	words, err := parseTesseractTSV(input, []byte(validTesseractHeader+firstRow+"partial row"), 2, 2)
+	if words != nil || !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+		t.Fatalf("canceled TSV returned %v, %v, want both cancellation and %v", words, err, cause)
+	}
+}
+
+type cancelDuringTSV struct {
+	context.Context
+	cancel func()
+	checks int
+}
+
+func (c *cancelDuringTSV) Err() error {
+	c.checks++
+	if c.checks == 3 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
 func TestOCRCommandBoundsPipeOutput(t *testing.T) {
 	const script = "head -c 17000 /dev/zero >&2; exec sleep 2"
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -190,11 +227,11 @@ func TestTesseractWordLimitCountsOnlyWords(t *testing.T) {
 	const word = "5\t1\t1\t1\t1\t1\t0\t0\t2\t2\t90\tword\n"
 	const trailer = "4\t1\t1\t1\t2\t0\t0\t0\t2\t2\t-1\t\n5\t1\t1\t1\t2\t1\t0\t0\t2\t2\t90\t \n"
 	data := validTesseractHeader + strings.Repeat(word, maxOCRWords) + trailer
-	words, err := parseTesseractTSV([]byte(data), 2, 2)
+	words, err := parseTesseractTSV(t.Context(), []byte(data), 2, 2)
 	if err != nil || len(words) != maxOCRWords {
 		t.Fatalf("word limit with structural and blank rows: got %d words, %v", len(words), err)
 	}
-	if _, err := parseTesseractTSV([]byte(data+word), 2, 2); !errors.Is(err, ErrOCRRecognition) {
+	if _, err := parseTesseractTSV(t.Context(), []byte(data+word), 2, 2); !errors.Is(err, ErrOCRRecognition) {
 		t.Fatalf("extra word: %v", err)
 	}
 }

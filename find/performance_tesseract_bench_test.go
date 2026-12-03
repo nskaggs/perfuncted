@@ -22,7 +22,7 @@ func BenchmarkPerformanceTesseractTSV(b *testing.B) {
 			b.SetBytes(int64(len(data)))
 			b.ReportAllocs()
 			for b.Loop() {
-				words, err := parseTesseractTSV(data, 1920, 1080)
+				words, err := parseTesseractTSV(b.Context(), data, 1920, 1080)
 				if err != nil || len(words) != count {
 					b.Fatalf("parse returned %d words, %v", len(words), err)
 				}
