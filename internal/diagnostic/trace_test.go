@@ -176,3 +176,44 @@ func TestActionTracerWritesToLoggerAndWriter(t *testing.T) {
 		t.Fatalf("logger trace = %q", got)
 	}
 }
+
+type blockedTraceWriter struct {
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (w *blockedTraceWriter) Write(p []byte) (int, error) {
+	close(w.entered)
+	<-w.resume
+	return len(p), nil
+}
+
+func TestTraceHistoryRemainsReadableWhileOutputIsBlocked(t *testing.T) {
+	writer := &blockedTraceWriter{entered: make(chan struct{}), resume: make(chan struct{})}
+	tracer := NewTracer(writer, nil, 0)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		tracer.Tracef("capture", "waiting for writer")
+	}()
+	defer func() {
+		close(writer.resume)
+		<-finished
+	}()
+
+	select {
+	case <-writer.entered:
+	case <-time.After(time.Second):
+		t.Fatal("trace never reached the writer")
+	}
+	history := make(chan []string, 1)
+	go func() { history <- tracer.Recent() }()
+	select {
+	case got := <-history:
+		if len(got) != 1 || got[0] != "capture waiting for writer" {
+			t.Fatalf("history = %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("reading the trace history waited for the output sink")
+	}
+}
