@@ -413,6 +413,43 @@ func TestAccessibilityBusAddressPropagatesCancellationAndDeadline(t *testing.T) 
 	}
 }
 
+func TestManagedAccessibilityPublishesOnlyABusWithARegistry(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, atspiBusLauncherName), []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	for _, ready := range []bool{false, true} {
+		t.Run(strconv.FormatBool(ready), func(t *testing.T) {
+			provider := &syntheticAccessibilityAddress{}
+			address := startSessionAccessibilityBus(t, provider)
+			provider.mu.Lock()
+			provider.responses = []string{address}
+			provider.mu.Unlock()
+			if ready {
+				registry, err := dbusutil.ConnectContext(t.Context(), address)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = registry.Close() })
+				reply, err := registry.RequestName("org.a11y.atspi.Registry", dbus.NameFlagDoNotQueue)
+				if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
+					t.Fatalf("register synthetic AT-SPI registry: %v %v", reply, err)
+				}
+			}
+			infra := &sessionInfra{ctx: t.Context(), dbusAddr: address, stopDone: make(chan struct{})}
+			t.Cleanup(func() { _ = infra.stop() })
+			(&sessionCore{}).tryStartAccessibility(t.Context(), infra, time.Second)
+			if infra.atspiCmd == nil {
+				t.Fatal("managed accessibility launcher did not start")
+			}
+			if published := infra.atspiAddr != ""; published != ready {
+				t.Fatalf("managed accessibility address published=%t, registry ready=%t", published, ready)
+			}
+		})
+	}
+}
+
 func TestLaunchAccessibilityOwnsAndStopsSyntheticLauncher(t *testing.T) {
 	t.Setenv("ATSPI_DBUS_IMPLEMENTATION", "dbus-broker")
 	bin := t.TempDir()

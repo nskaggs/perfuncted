@@ -33,6 +33,7 @@ const (
 	atspiBusService       = "org.a11y.Bus"
 	atspiBusPath          = dbus.ObjectPath("/org/a11y/bus")
 	atspiBusAddressMethod = "org.a11y.Bus.GetAddress"
+	atspiRegistryService  = "org.a11y.atspi.Registry"
 )
 
 type sessionMode int
@@ -186,21 +187,43 @@ func (s *sessionCore) tryStartAccessibility(startupCtx context.Context, infra *s
 	if launchErr := s.runStartupPhase(startupCtx, StartupPhaseAccessibilityLauncher, infra.launchAccessibility); launchErr != nil {
 		return
 	}
-	// The launcher registers org.a11y.Bus asynchronously; resolve under a
-	// bounded wait before advertising the address to managed applications.
+	// The launcher can return a bus address before its registry is usable.
+	// Verify that the private bus can activate the registry before sharing it.
 	addressCtx, cancel := context.WithTimeout(startupCtx, wait)
 	defer cancel()
 	var address string
 	err := s.runStartupPhase(addressCtx, StartupPhaseAccessibilityBusAddress, func() error {
 		var readErr error
 		address, readErr = infra.accessibilityBusAddress(addressCtx)
-		return readErr
+		if readErr != nil {
+			return readErr
+		}
+		return startAccessibilityRegistry(addressCtx, address)
 	})
 	if err != nil {
 		slog.Debug("session: accessibility bus address not ready", "error", err)
 		return
 	}
 	infra.atspiAddr = address
+}
+
+func startAccessibilityRegistry(ctx context.Context, address string) error {
+	bus, err := dbusutil.ConnectContext(ctx, address)
+	if err != nil {
+		return fmt.Errorf("connect to managed accessibility bus: %w", err)
+	}
+	defer bus.Close()
+	control := bus.BusObject()
+	var running bool
+	if err := control.CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0, atspiRegistryService).Store(&running); err != nil {
+		return fmt.Errorf("inspect managed accessibility registry: %w", err)
+	}
+	if !running {
+		if err := control.CallWithContext(ctx, "org.freedesktop.DBus.StartServiceByName", 0, atspiRegistryService, uint32(0)).Err; err != nil {
+			return fmt.Errorf("activate managed accessibility registry: %w", err)
+		}
+	}
+	return contextutil.ErrorWithCause(ctx)
 }
 
 func (s *sessionCore) resolveSessionSwayConfig(ctx context.Context, infra *sessionInfra, mode sessionMode, config SessionConfig) (string, error) {
