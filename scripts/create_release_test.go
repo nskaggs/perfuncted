@@ -75,3 +75,85 @@ printf 'build\n' > "$PF_TEST_ROOT/build-receipt"
 		})
 	}
 }
+
+func TestReleaseBuilderChecksRemoteTagBeforePublication(t *testing.T) {
+	const revision = "0123456789012345678901234567890123456789"
+	const oldRevision = "abcdef0123456789abcdef0123456789abcdef01"
+	const annotatedTag = "23456789abcdef0123456789abcdef0123456789"
+	for _, tc := range []struct {
+		name        string
+		tag         string
+		wantFailure string
+		changes     bool
+	}{
+		{name: "lightweight mismatch", tag: oldRevision + "\trefs/tags/v2.9.0\n", wantFailure: "tag v2.9.0 points to " + oldRevision},
+		{name: "annotated mismatch", tag: annotatedTag + "\trefs/tags/v2.9.0\n" + oldRevision + "\trefs/tags/v2.9.0^{}\n", wantFailure: "tag v2.9.0 points to " + oldRevision},
+		{name: "annotated match", tag: annotatedTag + "\trefs/tags/v2.9.0\n" + revision + "\trefs/tags/v2.9.0^{}\n"},
+		{name: "new tag"},
+		{name: "tag appears during build", changes: true, wantFailure: "tag v2.9.0 points to " + oldRevision},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, script := range map[string]string{
+				"git": `#!/bin/sh
+set -eu
+if [ "$1" = -C ]; then shift 2; fi
+case "$*" in
+  'rev-parse --show-toplevel') printf '%s\n' "$PF_TEST_ROOT";;
+  'check-ref-format '*) ;;
+  'ls-remote --exit-code origin refs/heads/main') printf '%s\trefs/heads/main\n' "$PF_TEST_REVISION";;
+  'ls-remote origin refs/tags/v2.9.0 refs/tags/v2.9.0^{}')
+    if [ "$PF_TEST_CHANGES" = 1 ] && [ -f "$PF_TEST_ROOT/built" ]; then
+      printf '%s\trefs/tags/v2.9.0\n' "$PF_TEST_OLD_REVISION"
+    else
+      printf '%s' "$PF_TEST_TAG"
+    fi;;
+  "fetch --no-tags origin $PF_TEST_REVISION") ;;
+  "archive $PF_TEST_REVISION") tar -c -C "$PF_TEST_ROOT" git;;
+  *) printf 'git %s\n' "$*" >> "$PF_TEST_MUTATIONS"; exit 91;;
+esac
+`,
+				"go": "#!/bin/sh\ntouch \"$PF_TEST_ROOT/built\"\n",
+				"gh": `#!/bin/sh
+set -eu
+case "$*" in
+  'release view v2.9.0') exit 1;;
+  'release view v2.9.0 --json url -q .url') printf 'synthetic-release\n';;
+  'release create v2.9.0 '*)
+    test "$5" = "--target"
+    test "$6" = "$PF_TEST_REVISION"
+    printf 'publish\n' >> "$PF_TEST_MUTATIONS";;
+  *) printf 'gh %s\n' "$*" >> "$PF_TEST_MUTATIONS"; exit 92;;
+esac
+`,
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mutations := filepath.Join(dir, "mutations")
+			cmd := exec.CommandContext(t.Context(), "bash", "create_release.sh", "--replace", "v2.9.0")
+			changes := "0"
+			if tc.changes {
+				changes = "1"
+			}
+			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "PF_TEST_ROOT="+dir,
+				"PF_TEST_TAG="+tc.tag, "PF_TEST_REVISION="+revision, "PF_TEST_OLD_REVISION="+oldRevision,
+				"PF_TEST_CHANGES="+changes, "PF_TEST_MUTATIONS="+mutations)
+			output, err := cmd.CombinedOutput()
+			transcript, mutationErr := os.ReadFile(mutations)
+			if tc.wantFailure == "" {
+				if err != nil || mutationErr != nil || string(transcript) != "publish\n" {
+					t.Fatalf("expected publication: %v, %v, %s\n%s", err, mutationErr, transcript, output)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(string(output), tc.wantFailure) {
+				t.Fatalf("mismatched tag was not rejected: %v\n%s", err, output)
+			}
+			if !os.IsNotExist(mutationErr) {
+				t.Fatalf("release builder invoked publication after mismatched tag: %v %s", mutationErr, transcript)
+			}
+		})
+	}
+}

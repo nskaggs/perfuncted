@@ -67,6 +67,43 @@ if [[ "$resolved_ref" != "$ref" || ! "$commit" =~ ^([[:xdigit:]]{40}|[[:xdigit:]
   echo "Cannot resolve published branch $branch to a commit." >&2
   exit 1
 fi
+
+verify_release_tag() {
+  local tag_ref="refs/tags/$version" tags object observed_ref tag_object="" peeled=""
+  if ! tags=$(git -C "$repo_root" ls-remote origin "$tag_ref" "$tag_ref^{}"); then
+    echo "Cannot inspect release tag $version on origin." >&2
+    return 1
+  fi
+  if [[ -z "$tags" ]]; then
+    return 0
+  fi
+  while read -r object observed_ref; do
+    if [[ ! "$object" =~ ^([[:xdigit:]]{40}|[[:xdigit:]]{64})$ ]]; then
+      echo "Invalid object for release tag $version." >&2
+      return 1
+    fi
+    case "$observed_ref" in
+      "$tag_ref") tag_object="$object";;
+      "$tag_ref^{}") peeled="$object";;
+      *) echo "Unexpected ref while checking release tag $version." >&2; return 1;;
+    esac
+  done <<< "$tags"
+
+  local tagged_commit="${peeled:-$tag_object}"
+  if [[ -z "$tag_object" || "$tagged_commit" != "$commit" ]]; then
+    echo "Release tag $version points to $tagged_commit, expected $commit." >&2
+    return 1
+  fi
+}
+
+if [[ -n "$version" ]]; then
+  if [[ "$version" == -* ]] || ! git -C "$repo_root" check-ref-format "refs/tags/$version"; then
+    echo "Invalid release tag $version." >&2
+    exit 1
+  fi
+  verify_release_tag
+fi
+
 git -C "$repo_root" fetch --no-tags origin "$commit"
 
 echo "Using commit $commit (branch: $branch)"
@@ -106,6 +143,9 @@ if [[ -z "$version" ]]; then
 fi
 
 # Create or replace GitHub release
+# GitHub honors --target only when creating a tag. Check again after the build
+# so a tag published during compilation cannot silently select another commit.
+verify_release_tag
 if gh release view "$version" >/dev/null 2>&1; then
   if [[ "$replace" == "true" ]]; then
     echo "Existing release ${version} found; deleting (replace mode)..."
