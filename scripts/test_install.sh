@@ -173,6 +173,19 @@ assert_failure 'KWin opt-in rejects unsupported destination' run_installer env P
 grep -Fq 'Unsupported characters in executable path' "$tmp/stderr" || fail "missing KWin destination error"
 cmp -s "$kwin_unsupported_dir/pf" "$tmp/previous-kwin-bin" || fail "failed KWin opt-in replaced executable"
 test ! -e "$XDG_DATA_HOME/applications/io.github.nskaggs.perfuncted.desktop" || fail "failed KWin opt-in left authorization"
+
+kwin_foreign_data="$tmp/kde-foreign"
+kwin_foreign_bin="$tmp/foreign-bin"
+mkdir -p "$kwin_foreign_data/applications" "$kwin_foreign_bin"
+kwin_foreign_entry="$kwin_foreign_data/applications/io.github.nskaggs.perfuncted.desktop"
+printf '%s\n' 'Name=Another application' >"$kwin_foreign_entry"
+cp "$kwin_foreign_entry" "$tmp/previous-foreign-desktop"
+cp "$tmp/previous-kwin-bin" "$kwin_foreign_bin/pf"
+assert_failure 'KWin opt-in refuses a foreign desktop entry before upgrading' \
+  run_installer env PF_VERSION=v1.3.1 PF_KWIN_CAPTURE=yes PF_INSTALL_DIR="$kwin_foreign_bin" XDG_DATA_HOME="$kwin_foreign_data"
+cmp -s "$kwin_foreign_entry" "$tmp/previous-foreign-desktop" || fail "failed KWin opt-in changed foreign desktop entry"
+cmp -s "$kwin_foreign_bin/pf" "$tmp/previous-kwin-bin" || fail "failed KWin opt-in replaced executable"
+
 run_installer env PF_VERSION=v1.3.1 PF_KWIN_CAPTURE=yes >"$tmp/stdout"
 entry="$XDG_DATA_HOME/applications/io.github.nskaggs.perfuncted.desktop"
 grep -Fxq "Exec=$tmp/bin/pf" "$entry" || fail "KWin registration executable"

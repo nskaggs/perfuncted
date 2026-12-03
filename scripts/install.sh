@@ -32,18 +32,30 @@ validate_kwin_executable_path() {
   esac
 }
 
+kwin_desktop_entry() {
+  [ -n "${HOME:-}" ] || die 'HOME required'
+  data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
+  case "$data_dir" in /*) ;; *) die 'XDG_DATA_HOME must be absolute';; esac
+  printf '%s/applications/io.github.nskaggs.perfuncted.desktop\n' "$data_dir"
+}
+
+validate_kwin_entry() {
+  [ ! -L "$1" ] || die 'refusing symlink desktop entry'
+  if [ -e "$1" ]; then
+    [ -f "$1" ] || die 'refusing non-regular desktop entry'
+    grep -Fxq 'Name=Perfuncted' "$1" && grep -Fxq 'X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2' "$1" ||
+      die 'refusing unrecognized desktop entry'
+  fi
+}
+
 register_kwin() (
 [ "$#" -le 1 ] || { usage >&2; exit 2; }
-[ -n "${HOME:-}" ] || { echo 'HOME required' >&2; exit 1; }
-dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-entry="$dir/io.github.nskaggs.perfuncted.desktop"
-[ ! -L "$entry" ] || die "refusing symlink desktop entry"
-case "$dir" in /*) ;; *) echo 'XDG_DATA_HOME must be absolute' >&2; exit 1;; esac
+entry=$(kwin_desktop_entry)
+dir=${entry%/*}
 command -v kbuildsycoca6 >/dev/null || { echo 'KDE application registry unavailable (kbuildsycoca6)' >&2; exit 1; }
 if [ "${1:-}" = --remove ]; then
+  validate_kwin_entry "$entry"
   if [ -e "$entry" ]; then
-    grep -Fxq 'Name=Perfuncted' "$entry" && grep -Fxq 'X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2' "$entry" ||
-      { echo 'Refusing to remove unrecognized desktop entry' >&2; exit 1; }
     rm -- "$entry"
   fi
   kbuildsycoca6 --noincremental
@@ -57,11 +69,7 @@ validate_kwin_executable_path "$bin"
 [ -f "$bin" ] && [ -x "$bin" ] && [ "$(basename "$bin")" = pf ] || { echo 'Installed pf executable required' >&2; exit 1; }
 "$bin" version >/dev/null
 mkdir -p -- "$dir"
-[ ! -L "$entry" ] || { echo 'Refusing symlink desktop entry' >&2; exit 1; }
-if [ -e "$entry" ]; then
-  grep -Fxq 'Name=Perfuncted' "$entry" && grep -Fxq 'X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2' "$entry" ||
-    { echo 'Refusing to overwrite unrecognized desktop entry' >&2; exit 1; }
-fi
+validate_kwin_entry "$entry"
 tmp=$(mktemp "$dir/.perfuncted.XXXXXXXX")
 trap 'rm -f -- "$tmp"' EXIT HUP INT TERM
 cat > "$tmp" <<DESKTOP
@@ -203,6 +211,12 @@ chmod 755 "$staged" || die "cannot make pf executable"
 installed_version=$(sed -n '1s/^pf //p' "$workdir/version.txt")
 [ "$installed_version" = "${version#v}" ] \
   || die "binary reports version '$installed_version', expected '${version#v}'"
+if [ "$kwin_register" = yes ]; then
+  kwin_entry=$(kwin_desktop_entry)
+  mkdir -p -- "${kwin_entry%/*}" || die 'cannot prepare the KWin desktop entry directory'
+  validate_kwin_entry "$kwin_entry"
+  [ -w "${kwin_entry%/*}" ] || die 'cannot write to the KWin desktop entry directory'
+fi
 # Publish to the exact entry even if a directory appeared after validation.
 mv -fT -- "$staged" "$install_dir/pf" || die "cannot install pf"
 staged=''
