@@ -27,7 +27,7 @@ func TestSessionLogRetentionRejectsRelativeRootAfterWorkingDirectoryRemoval(t *t
 		if _, err := os.Getwd(); err == nil {
 			t.Fatal("deleted cwd unexpectedly resolved")
 		}
-		if sessionLogRootHasLiteralDirectories("relative-session-logs") {
+		if sessionLogRootHasLiteralDirectories("relative-session-logs", false) {
 			t.Fatal("relative log root beneath deleted cwd was accepted")
 		}
 		CleanupSessionLogs("relative-session-logs", time.Hour)

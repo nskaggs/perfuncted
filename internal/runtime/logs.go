@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -17,18 +18,14 @@ const (
 // CreateSessionLogDir creates a unique owner-private log directory.
 func CreateSessionLogDir(configuredRoot string) (string, error) {
 	root := configuredRoot
-	if root == "" {
+	private := root == ""
+	if private {
 		root = filepath.Join(os.TempDir(), "perfuncted-logs")
-		if err := ensureSessionLogRoot(root, true); err != nil {
-			return "", err
-		}
-		CleanupSessionLogs(root, defaultSessionLogAge)
-	} else {
-		if err := ensureSessionLogRoot(root, false); err != nil {
-			return "", err
-		}
-		CleanupSessionLogs(root, defaultSessionLogAge)
 	}
+	if err := ensureSessionLogRoot(root, private); err != nil {
+		return "", err
+	}
+	CleanupSessionLogs(root, defaultSessionLogAge)
 
 	dir, err := os.MkdirTemp(root, SessionLogPrefix)
 	if err != nil {
@@ -57,13 +54,16 @@ func OpenPrivateSessionLog(path string) (*os.File, error) {
 }
 
 func ensureSessionLogRoot(root string, private bool) error {
+	if !private && !sessionLogRootHasLiteralDirectories(root, true) {
+		return fmt.Errorf("session log root contains a non-directory or symlink component: %s", root)
+	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return err
 	}
 	// An explicit, caller-selected log root must not redirect into another
 	// tree through a symlinked ancestor. The default internally generated
 	// log root may live beneath a short TMPDIR symlink used for Unix sockets.
-	if !private && !sessionLogRootHasLiteralDirectories(root) {
+	if !private && !sessionLogRootHasLiteralDirectories(root, false) {
 		return fmt.Errorf("session log root contains a non-directory or symlink component: %s", root)
 	}
 	info, err := os.Lstat(root)
@@ -87,7 +87,7 @@ func CleanupSessionLogs(root string, maxAge time.Duration) {
 	// The public cleanup entry point can be called without session startup's
 	// directory validation. Never follow a root or ancestor alias into an
 	// unrelated filesystem tree when deciding what to delete.
-	if !sessionLogRootHasLiteralDirectories(root) {
+	if !sessionLogRootHasLiteralDirectories(root, false) {
 		return
 	}
 	entries, err := os.ReadDir(root)
@@ -101,7 +101,7 @@ func CleanupSessionLogs(root string, maxAge time.Duration) {
 		}
 		path := filepath.Join(root, entry.Name())
 		info, err := entry.Info()
-		if err != nil || now.Sub(info.ModTime()) <= maxAge {
+		if err != nil || !IsPrivateSessionRuntimeInfo(info) || info.Mode().Perm() != 0700 || now.Sub(info.ModTime()) <= maxAge {
 			continue
 		}
 		if err := os.RemoveAll(path); err != nil {
@@ -113,14 +113,18 @@ func CleanupSessionLogs(root string, maxAge time.Duration) {
 // sessionLogRootHasLiteralDirectories rejects symlinks in every path
 // component, not just the final root. Lstat(root) alone follows a symlink in
 // a parent directory, which could redirect retention into unrelated data.
-func sessionLogRootHasLiteralDirectories(root string) bool {
+func sessionLogRootHasLiteralDirectories(root string, allowMissing bool) bool {
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return false
 	}
 	for dir := filepath.Clean(absolute); ; dir = filepath.Dir(dir) {
 		info, err := os.Lstat(dir)
-		if err != nil || !info.IsDir() {
+		if err != nil {
+			if !allowMissing || !errors.Is(err, os.ErrNotExist) {
+				return false
+			}
+		} else if !info.IsDir() {
 			return false
 		}
 		parent := filepath.Dir(dir)

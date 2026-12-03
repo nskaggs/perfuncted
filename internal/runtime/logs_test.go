@@ -184,3 +184,54 @@ func TestCreateSessionLogDirRejectsSymlinkedAncestorBeforeCleanup(t *testing.T) 
 		t.Fatalf("startup retention deleted external log: content=%q err=%v", b, readErr)
 	}
 }
+
+func TestSessionLogRootRejectsAliasBeforeCreatingMissingDirectories(t *testing.T) {
+	base := t.TempDir()
+	other := filepath.Join(base, "other")
+	if err := os.Mkdir(other, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(other, alias); err != nil {
+		t.Fatal(err)
+	}
+	if path, err := CreateSessionLogDir(filepath.Join(alias, "missing", "logs")); path != "" || err == nil {
+		t.Fatalf("aliased log root returned %q, %v", path, err)
+	}
+	entries, err := os.ReadDir(other)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("denied log setup changed the alias target: %v, %v", entries, err)
+	}
+}
+
+func TestSessionLogRetentionKeepsSharedSamePrefixDirectory(t *testing.T) {
+	root := t.TempDir()
+	owned, err := CreateSessionLogDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := filepath.Join(root, SessionLogPrefix+"shared")
+	if err := os.Mkdir(shared, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0775); err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(shared, "keep")
+	if err := os.WriteFile(data, []byte("shared content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	for _, path := range []string{owned, shared} {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	CleanupSessionLogs(root, time.Hour)
+	if _, err := os.Stat(owned); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired private log remains: %v", err)
+	}
+	if got, err := os.ReadFile(data); err != nil || string(got) != "shared content" {
+		t.Fatalf("retention removed a shared directory: %q, %v", got, err)
+	}
+}
