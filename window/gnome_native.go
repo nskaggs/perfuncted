@@ -173,12 +173,17 @@ func (m *GnomeNativeManager) List(ctx context.Context) ([]Info, error) {
 // IterateWindows returns an iterator over visible GNOME windows.
 func (m *GnomeNativeManager) IterateWindows(ctx context.Context) iter.Seq2[Info, error] {
 	return func(yield func(Info, error) bool) {
+		ctx = contextutil.Default(ctx)
 		windows, err := m.List(ctx)
 		if err != nil {
 			yield(Info{}, err)
 			return
 		}
 		for _, window := range windows {
+			if err := ctx.Err(); err != nil {
+				yield(Info{}, err)
+				return
+			}
 			if !yield(window, nil) {
 				return
 			}

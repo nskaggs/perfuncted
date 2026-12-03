@@ -173,7 +173,10 @@ func (privateGNOMECore) GetCapabilities() ([]string, *dbus.Error) {
 type privateGNOMEWindows struct{}
 
 func (privateGNOMEWindows) ListWindows() ([]gnomebridge.WindowInfo, *dbus.Error) {
-	return []gnomebridge.WindowInfo{{ID: "17", Title: "Private Editor", AppID: "org.test.Editor", Width: 600, Height: 400}}, nil
+	return []gnomebridge.WindowInfo{
+		{ID: "17", Title: "Private Editor", AppID: "org.test.Editor", Width: 600, Height: 400},
+		{ID: "18", Title: "Private Terminal"},
+	}, nil
 }
 func (privateGNOMEWindows) GetActiveWindow() (gnomebridge.WindowInfo, *dbus.Error) {
 	return gnomebridge.WindowInfo{ID: "17", Title: "Private Editor", Active: true}, nil
@@ -211,19 +214,10 @@ func TestGnomeNativeManagerPrivateBusListingAndSubscription(t *testing.T) { //no
 	}
 	defer manager.Close()
 	list, err := manager.List(context.Background())
-	if err != nil || len(list) != 1 || list[0].ID != 17 || list[0].Title != "Private Editor" {
+	if err != nil || len(list) != 2 || list[0].ID != 17 || list[0].Title != "Private Editor" {
 		t.Fatalf("list %+v %v", list, err)
 	}
-	count := 0
-	for win, err := range manager.IterateWindows(context.Background()) {
-		if err != nil || win.ID != 17 {
-			t.Fatalf("iterator %+v %v", win, err)
-		}
-		count++
-	}
-	if count != 1 {
-		t.Fatalf("iterator count %d", count)
-	}
+	assertGnomeNativeIteratorCancellation(t, manager)
 	title, err := manager.ActiveTitle(context.Background())
 	if err != nil || title != "Private Editor" {
 		t.Fatalf("active title %q %v", title, err)
@@ -254,6 +248,28 @@ func TestGnomeNativeManagerPrivateBusListingAndSubscription(t *testing.T) { //no
 	}
 	if windows, err := manager.List(context.Background()); err == nil || len(windows) != 0 || !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("closed listing %+v %v", windows, err)
+	}
+}
+
+func assertGnomeNativeIteratorCancellation(t *testing.T, manager *GnomeNativeManager) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var ids []uint64
+	var terminal error
+	for win, err := range manager.IterateWindows(ctx) {
+		if err != nil {
+			terminal = err
+			if win.ID != 0 || win.NativeID != "" {
+				t.Errorf("iterator error carried a window: %+v", win)
+			}
+			continue
+		}
+		ids = append(ids, win.ID)
+		cancel()
+	}
+	if !slices.Equal(ids, []uint64{17}) || !errors.Is(terminal, context.Canceled) {
+		t.Fatalf("iterator after cancellation yielded IDs %v with terminal error %v", ids, terminal)
 	}
 }
 
