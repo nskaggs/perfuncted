@@ -534,6 +534,19 @@ func TestSyntheticSessionStartEmitsEnvironmentAndWaitsForCancellation(t *testing
 	}
 }
 
+func TestSessionStartRejectsInvalidResolutionBeforeOpen(t *testing.T) {
+	for _, args := range [][]string{{"--res-x=0"}, {"--res-y=-1"}, {"--res-x=2147483648"}} {
+		cmd := sessionStartCmdWithOpener(func(context.Context, ...perfuncted.Option) (*perfuncted.Session, error) {
+			t.Fatalf("opened session for %v", args)
+			return nil, nil
+		})
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+}
+
 func TestSessionStartupQuotesRuntimeDirectory(t *testing.T) {
 	var stdout bytes.Buffer
 	runtime := map[string]string{"XDG_RUNTIME_DIR": "/tmp/Alice's desktop"}

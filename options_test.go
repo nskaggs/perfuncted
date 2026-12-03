@@ -3,6 +3,7 @@ package perfuncted
 import (
 	"errors"
 	"fmt"
+	"image"
 	"strings"
 	"testing"
 	"time"
@@ -165,5 +166,16 @@ func TestStartupWaitAttemptsUsesConfiguredPolicy(t *testing.T) {
 	})
 	if got != 4 {
 		t.Fatalf("startup wait attempts = %d, want 4", got)
+	}
+}
+
+func TestManagedResolutionValidation(t *testing.T) {
+	for _, selectTarget := range []func(...SessionConfig) Option{WithHeadless, WithNested} {
+		for _, size := range []image.Point{{X: -1, Y: 2}, {X: 8}, {Y: 8}} {
+			cfg := newIsolatedOptionConfig()
+			if err := selectTarget(SessionConfig{Resolution: size})(cfg); !errors.Is(err, ErrInvalidArgument) || cfg.selected {
+				t.Errorf("resolution %v: selected=%v, err=%v", size, cfg.selected, err)
+			}
+		}
 	}
 }

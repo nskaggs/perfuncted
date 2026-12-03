@@ -9,6 +9,7 @@ import (
 	"image"
 	"io"
 	"log/slog"
+	"math"
 	"slices"
 	"time"
 )
@@ -246,7 +247,8 @@ func (t DesktopTarget) clone() DesktopTarget {
 // SessionConfig controls infrastructure created by WithHeadless or
 // WithNested.
 type SessionConfig struct {
-	// Resolution is the requested managed-session size.
+	// Resolution is the requested managed-session size. The zero point selects
+	// the default. Explicit dimensions must be positive and fit in int32.
 	Resolution image.Point
 	// SwayConfigPath selects the Sway configuration file.
 	SwayConfigPath string
@@ -373,6 +375,10 @@ func selectManagedTarget(kind TargetKind, sessionConfig SessionConfig) Option {
 	return func(cfg *openConfig) error {
 		if cfg.selected {
 			return fmt.Errorf("perfuncted: %w: desktop target options are mutually exclusive", ErrInvalidArgument)
+		}
+		size := sessionConfig.Resolution
+		if size != (image.Point{}) && (size.X <= 0 || size.Y <= 0 || size.X > math.MaxInt32 || size.Y > math.MaxInt32) {
+			return fmt.Errorf("perfuncted: %w: managed resolution %v requires positive 32-bit dimensions", ErrInvalidArgument, size)
 		}
 		cfg.selected = true
 		cfg.target = targetSelection{

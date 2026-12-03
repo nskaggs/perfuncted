@@ -369,7 +369,7 @@ func sessionStartCmd() *cobra.Command {
 // sessionStartCmdWithOpener shares the real command transaction with an
 // isolated test session, without starting an actual desktop compositor.
 func sessionStartCmdWithOpener(open func(context.Context, ...perfuncted.Option) (*perfuncted.Session, error)) *cobra.Command {
-	var startResX, startResY int
+	var startResX, startResY int32
 	var startSwayConf, startName string
 	cmd := &cobra.Command{
 		Use:   "start",
@@ -387,11 +387,13 @@ stale reservation after its owner exits, including interrupted publication;
 this removes only validated registry artifacts, not desktop processes.
 Use session cleanup for orphaned runtimes.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg := perfuncted.SessionConfig{}
-			if startResX > 0 && startResY > 0 {
-				cfg.Resolution = image.Pt(startResX, startResY)
+			if startResX <= 0 || startResY <= 0 {
+				return fmt.Errorf("%w: --res-x and --res-y must be positive", perfuncted.ErrInvalidArgument)
 			}
-			cfg.SwayConfigPath = startSwayConf
+			cfg := perfuncted.SessionConfig{
+				Resolution:     image.Pt(int(startResX), int(startResY)),
+				SwayConfigPath: startSwayConf,
+			}
 
 			ctx := cmd.Context()
 			var cancel context.CancelFunc
@@ -446,8 +448,8 @@ Use session cleanup for orphaned runtimes.`,
 		},
 	}
 	cmd.Flags().StringVar(&startName, "name", "", "reserve a named foreground session for same-user attach and stop")
-	cmd.Flags().IntVar(&startResX, "res-x", 1024, "horizontal resolution")
-	cmd.Flags().IntVar(&startResY, "res-y", 768, "vertical resolution")
+	cmd.Flags().Int32Var(&startResX, "res-x", 1024, "horizontal resolution")
+	cmd.Flags().Int32Var(&startResY, "res-y", 768, "vertical resolution")
 	cmd.Flags().StringVar(&startSwayConf, "sway-config", "", "path to custom sway config (default: embedded)")
 	return cmd
 }
