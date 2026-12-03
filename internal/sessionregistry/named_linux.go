@@ -384,7 +384,11 @@ func readControlFrame(reader io.Reader, limit int64, target any) error {
 	if err != nil {
 		return err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(line))
+	return decodeControlObject(line, target)
+}
+
+func decodeControlObject(data []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
 		return err
@@ -392,6 +396,33 @@ func readControlFrame(reader io.Reader, limit int64, target any) error {
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return errors.New("control frame must contain one JSON object")
+	}
+	return validateControlFields(data)
+}
+
+func validateControlFields(data []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	start, err := decoder.Token()
+	if err != nil || start != json.Delim('{') {
+		return errors.New("control frame must contain one JSON object")
+	}
+	var seen []string
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		if err != nil || !ok {
+			return errors.New("invalid control field")
+		}
+		for _, previous := range seen {
+			if strings.EqualFold(previous, key) {
+				return errors.New("duplicate control field")
+			}
+		}
+		seen = append(seen, key)
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
 	}
 	return nil
 }

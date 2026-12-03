@@ -510,6 +510,7 @@ func TestNamedSessionAcceptsOnlyCompleteControlFrames(t *testing.T) {
 		"trailing data":     prefix + "}{}\n",
 		"missing delimiter": prefix + "}",
 		"unknown field":     prefix + `,"Unexpected":true}` + "\n",
+		"duplicate field":   prefix + `,"operation":"inspect"}` + "\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			dialer := net.Dialer{}

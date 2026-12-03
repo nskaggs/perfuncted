@@ -3,7 +3,6 @@
 package sessionregistry
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -174,14 +173,8 @@ func workflowReadTerminalStatus(dir *os.File, id string) (workflow.Status, error
 	if len(data) > 4096 {
 		return status, errors.New("oversized workflow status")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&status); err != nil {
+	if err := decodeControlObject(data, &status); err != nil {
 		return status, err
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return status, errors.New("terminal workflow status must contain one JSON object")
 	}
 	if status.ID != id {
 		return status, errors.New("terminal workflow status ID mismatch")

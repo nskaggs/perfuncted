@@ -55,6 +55,7 @@ func TestWorkflowRequestValidation(t *testing.T) {
 		data string
 	}{
 		{name: "unknown field", data: `{"id":"x","operation":"status","extra":true}` + "\n"},
+		{name: "duplicate field", data: `{"id":"x","ID":"x","operation":"status"}` + "\n"},
 		{name: "trailing object", data: `{"id":"x","operation":"status"}{}` + "\n"},
 		{name: "oversized", data: `{"id":"x","operation":"status"}` + strings.Repeat(" ", workflowControlFrameLimit) + "\n"},
 	} {
