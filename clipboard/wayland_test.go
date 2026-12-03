@@ -461,7 +461,7 @@ func TestWaylandOwnerStartFailureCleansPrivateStaging(t *testing.T) {
 	}
 }
 
-func TestWaylandOwnerStartFailsWhenPrivateStderrUnavailable(t *testing.T) {
+func TestWaylandOwnerStartsWithoutStderrStaging(t *testing.T) {
 	dir := t.TempDir()
 	input, inputPath, err := waylandInput("private")
 	if err != nil {
@@ -472,8 +472,12 @@ func TestWaylandOwnerStartFailsWhenPrivateStderrUnavailable(t *testing.T) {
 	t.Setenv("TMPDIR", filepath.Join(dir, "does-not-exist"))
 	backend := &extCmdClipboard{setCmd: []string{"/bin/true"}}
 	owner, done, err := backend.startWaylandOwner(context.Background(), input)
-	if owner != nil || done != nil || !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("invalid stderr staging: owner=%v done=%v err=%v", owner, done, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if !owner.ProcessState.Success() {
+		t.Fatalf("owner exited with %v", owner.ProcessState)
 	}
 }
 

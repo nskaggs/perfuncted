@@ -202,6 +202,7 @@ func TestExtCmdClipboardSetDoesNotWaitForClipboardDaemon(t *testing.T) {
 	// wl-copy uses a foreground owner plus an independently verified paste
 	// readiness path, exercised by TestWaylandSetDoesNotWaitForPasteConsumer.
 	// The daemonized stderr-handoff path applies to xclip.
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
 	for _, tool := range []string{"xclip"} {
 		t.Run(tool, func(t *testing.T) {
 			cb := &extCmdClipboard{setCmd: []string{tool}}

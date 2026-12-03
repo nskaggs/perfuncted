@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -141,7 +140,7 @@ func (c *extCmdClipboard) Get(ctx context.Context) (string, error) {
 	// A failing clipboard reader can echo the current selection to stderr.
 	// Unlike Set, Get does not know the selection and cannot redact it.
 	// Preserve the subprocess exit error without capturing private output.
-	cmd.Stderr = io.Discard
+	cmd.Stderr = nil
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("clipboard get: %w", ctx.Err())
@@ -172,21 +171,9 @@ func (c *extCmdClipboard) Set(ctx context.Context, text string) error {
 	cmd.Stdin = bytes.NewBufferString(text)
 	// Even an empty write may cause a failed owner to echo the *previous*
 	// selection to stderr. Never read or publish clipboard-owner stderr.
-	// xclip can daemonize and inherit stderr: a private regular file rather
-	// than a pipe avoids making cmd.Run wait for the daemon to exit.
-	if filepath.Base(c.setCmd[0]) == "xclip" {
-		stderrFile, err := os.CreateTemp("", "perfuncted-clipboard-stderr-*")
-		if err != nil {
-			return fmt.Errorf("clipboard set: create stderr capture: %w", err)
-		}
-		defer func() {
-			_ = stderrFile.Close()
-			_ = os.Remove(stderrFile.Name())
-		}()
-		cmd.Stderr = stderrFile
-	} else {
-		cmd.Stderr = io.Discard
-	}
+	// A nil Stderr connects the child directly to the null device, including
+	// daemonized xclip descendants that keep the descriptor open.
+	cmd.Stderr = nil
 	if runErr := cmd.Run(); runErr != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("clipboard set: %w", ctx.Err())
@@ -311,22 +298,15 @@ func (c *extCmdClipboard) startWaylandOwner(ctx context.Context, input *os.File)
 	cmd := executil.CommandContext(context.WithoutCancel(ctx), c.setCmd[0], c.setCmd[1:]...)
 	cmd.Env = c.env
 	cmd.Stdin = input
-	stderrFile, err := os.CreateTemp("", "perfuncted-clipboard-stderr-*")
-	if err != nil {
-		return nil, nil, fmt.Errorf("clipboard set: create stderr capture: %w", err)
-	}
-	stderrPath := stderrFile.Name()
-	cmd.Stderr = stderrFile
+	// The foreground owner can outlive the caller. Discard its diagnostics
+	// without creating a file whose cleanup depends on the caller surviving.
+	cmd.Stderr = nil
 	if err := cmd.Start(); err != nil {
-		_ = stderrFile.Close()
-		_ = os.Remove(stderrPath)
 		return nil, nil, fmt.Errorf("clipboard set: %w", err)
 	}
 	done := make(chan struct{})
 	go func() {
 		_ = cmd.Wait()
-		_ = stderrFile.Close()
-		_ = os.Remove(stderrPath)
 		close(done)
 	}()
 	return cmd, done, nil
