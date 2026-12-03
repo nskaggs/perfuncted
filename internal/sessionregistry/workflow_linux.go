@@ -56,12 +56,11 @@ func WorkflowRegistry() (*os.File, error) {
 }
 
 type WorkflowControl struct {
-	owner          *Owner
-	workflow       *workflow.Lifecycle
-	socketIdentity unix.Stat_t
-	done           chan struct{}
-	once           sync.Once
-	closeErr       error
+	owner    *Owner
+	workflow *workflow.Lifecycle
+	done     chan struct{}
+	once     sync.Once
+	closeErr error
 }
 
 func StartWorkflowControl(w *workflow.Lifecycle) (*WorkflowControl, error) {
@@ -92,12 +91,7 @@ func startWorkflowControlIn(root *os.File, w *workflow.Lifecycle) (*WorkflowCont
 		owner.Close()
 		return nil, fmt.Errorf("publish workflow control: %w", err)
 	}
-	var socketIdentity unix.Stat_t
-	if err := unix.Fstatat(int(owner.dir.Fd()), "control", &socketIdentity, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		owner.Close()
-		return nil, fmt.Errorf("inspect workflow control: %w", err)
-	}
-	control := &WorkflowControl{owner: owner, workflow: w, socketIdentity: socketIdentity, done: make(chan struct{})}
+	control := &WorkflowControl{owner: owner, workflow: w, done: make(chan struct{})}
 	go func() {
 		defer close(control.done)
 		for {
@@ -119,16 +113,7 @@ func (c *WorkflowControl) Close() error {
 			c.closeErr = errors.Join(c.closeErr, c.owner.listener.Close())
 		}
 		<-c.done
-		var current unix.Stat_t
-		if err := unix.Fstatat(int(c.owner.dir.Fd()), "control", &current, unix.AT_SYMLINK_NOFOLLOW); err == nil {
-			if sameWorkflowSocket(c.socketIdentity, current) {
-				c.closeErr = errors.Join(c.closeErr, unix.Unlinkat(int(c.owner.dir.Fd()), "control", 0))
-			} else {
-				c.closeErr = errors.Join(c.closeErr, errors.New("workflow control socket changed during cleanup"))
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			c.closeErr = errors.Join(c.closeErr, err)
-		}
+		c.closeErr = errors.Join(c.closeErr, c.owner.removeControlSocket())
 		c.closeErr = errors.Join(c.closeErr, c.owner.dir.Close(), c.owner.root.Close())
 	})
 	return c.closeErr
@@ -251,10 +236,6 @@ func workflowWaitTerminal(w *workflow.Lifecycle, limit time.Duration) {
 			return
 		}
 	}
-}
-
-func sameWorkflowSocket(a, b unix.Stat_t) bool {
-	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode == b.Mode && a.Uid == b.Uid && a.Nlink == b.Nlink
 }
 
 func CallWorkflow(ctx context.Context, root *os.File, id, operation string) (WorkflowReply, error) {
@@ -389,7 +370,7 @@ func authenticateWorkflowEndpoint(client *net.UnixConn, dir *os.File, rec Record
 		return errors.New("workflow owner identity changed")
 	}
 	var current unix.Stat_t
-	if err := unix.Fstatat(int(dir.Fd()), "control", &current, unix.AT_SYMLINK_NOFOLLOW); err != nil || !sameWorkflowSocket(endpoint, current) {
+	if err := unix.Fstatat(int(dir.Fd()), "control", &current, unix.AT_SYMLINK_NOFOLLOW); err != nil || !sameControlSocket(endpoint, current) {
 		return errors.New("workflow endpoint changed")
 	}
 	return nil

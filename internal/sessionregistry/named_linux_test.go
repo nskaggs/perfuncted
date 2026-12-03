@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -112,6 +113,42 @@ func TestNamedRecovery(t *testing.T) {
 				_ = unix.Unlinkat(int(o.dir.Fd()), entry, 0)
 			}
 		})
+	}
+}
+
+func TestNamedOwnerClosePreservesReplacementControlArtifact(t *testing.T) {
+	registry := t.TempDir()
+	if err := os.Chmod(registry, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := OpenDir(unix.AT_FDCWD, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := ReserveIn(root, "capture-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	if err := owner.Publish(); err != nil {
+		t.Fatal(err)
+	}
+	reservation := filepath.Join(registry, "capture-session")
+	endpoint := filepath.Join(reservation, "control")
+	if err := os.Rename(endpoint, filepath.Join(reservation, "old-control")); err != nil {
+		t.Fatal(err)
+	}
+	const replacement = "a replacement owned by a different lifecycle"
+	if err := os.WriteFile(endpoint, []byte(replacement), 0600); err != nil {
+		t.Fatal(err)
+	}
+	owner.Close()
+	got, err := os.ReadFile(endpoint)
+	if err != nil || string(got) != replacement {
+		t.Fatalf("session cleanup removed or modified the replacement: %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(reservation, "record")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("session cleanup retained its own record: %v", err)
 	}
 }
 

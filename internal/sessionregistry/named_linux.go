@@ -45,10 +45,11 @@ type namedRequest struct {
 }
 
 type Owner struct {
-	root     *os.File
-	dir      *os.File
-	record   Record
-	listener *net.UnixListener
+	root          *os.File
+	dir           *os.File
+	record        Record
+	listener      *net.UnixListener
+	controlSocket *unix.Stat_t
 }
 
 // Use fstat directly: os.FileInfo.Sys is syscall.Stat_t, not necessarily unix.Stat_t.
@@ -170,7 +171,7 @@ func (o *Owner) Close() {
 	if o.listener != nil {
 		o.listener.Close()
 	}
-	_ = unix.Unlinkat(int(o.dir.Fd()), "control", 0)
+	_ = o.removeControlSocket()
 	_ = unix.Unlinkat(int(o.dir.Fd()), "record", 0)
 	var owned, current unix.Stat_t
 	if unix.Fstat(int(o.dir.Fd()), &owned) == nil &&
@@ -180,6 +181,27 @@ func (o *Owner) Close() {
 	}
 	o.dir.Close()
 	o.root.Close()
+}
+
+func (o *Owner) removeControlSocket() error {
+	if o.controlSocket == nil {
+		return nil
+	}
+	var current unix.Stat_t
+	if err := unix.Fstatat(int(o.dir.Fd()), "control", &current, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if !sameControlSocket(*o.controlSocket, current) {
+		return errors.New("control socket changed during cleanup")
+	}
+	return unix.Unlinkat(int(o.dir.Fd()), "control", 0)
+}
+
+func sameControlSocket(a, b unix.Stat_t) bool {
+	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode == b.Mode && a.Uid == b.Uid && a.Nlink == b.Nlink
 }
 
 func namedPeer(c *net.UnixConn) (*unix.Ucred, error) {
@@ -210,6 +232,14 @@ func (o *Owner) Publish() error {
 	if chmodErr := os.Chmod(path, 0600); chmodErr != nil {
 		return chmodErr
 	}
+	var socket unix.Stat_t
+	if err := unix.Fstatat(int(o.dir.Fd()), "control", &socket, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return fmt.Errorf("inspect session control socket: %w", err)
+	}
+	if socket.Mode != unix.S_IFSOCK|0600 || socket.Uid != uint32(os.Geteuid()) || socket.Nlink != 1 {
+		return errors.New("unsafe session control socket")
+	}
+	o.controlSocket = &socket
 	// Publish metadata only after binding. An exclusive regular file in the
 	// private reservation cannot overwrite a symlink or preexisting inode.
 	fd, err := unix.Openat(int(o.dir.Fd()), "record.tmp", unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
