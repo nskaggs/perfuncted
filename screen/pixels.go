@@ -1,9 +1,11 @@
 package screen
 
 import (
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/draw"
+	"math/bits"
 
 	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
@@ -45,6 +47,10 @@ func decodeBGRA(data []byte, w, h, stride int) *image.RGBA {
 		return image.NewRGBA(image.Rect(0, 0, 0, 0))
 	}
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	if stride == rowBytes && len(data) >= len(img.Pix) {
+		convertPackedBGRA(img.Pix, data[:len(img.Pix)])
+		return img
+	}
 	for row := 0; row < h; row++ {
 		if row > int(^uint(0)>>1)/stride {
 			break
@@ -123,6 +129,26 @@ func copyBGRA(dst, src []byte) {
 		dst[i], dst[i+2] = dst[i+2], dst[i]
 		dst[i+3] = 0xff
 	}
+}
+
+func convertPackedBGRA(dst, src []byte) {
+	n := len(dst)
+	i := 0
+	for ; i <= n-16; i += 16 {
+		from, to := src[i:i+16], dst[i:i+16]
+		binary.LittleEndian.PutUint32(to[0:4], opaqueRGBA(binary.LittleEndian.Uint32(from[0:4])))
+		binary.LittleEndian.PutUint32(to[4:8], opaqueRGBA(binary.LittleEndian.Uint32(from[4:8])))
+		binary.LittleEndian.PutUint32(to[8:12], opaqueRGBA(binary.LittleEndian.Uint32(from[8:12])))
+		binary.LittleEndian.PutUint32(to[12:16], opaqueRGBA(binary.LittleEndian.Uint32(from[12:16])))
+	}
+	for ; i <= n-4; i += 4 {
+		binary.LittleEndian.PutUint32(dst[i:i+4], opaqueRGBA(binary.LittleEndian.Uint32(src[i:i+4])))
+	}
+}
+
+// Reverse BGRA, shift away its old alpha, and make the pixel opaque.
+func opaqueRGBA(bgra uint32) uint32 {
+	return bits.ReverseBytes32(bgra)>>8 | 0xff000000
 }
 
 // cropRGBA extracts the sub-rectangle rect from a full-screen RGBA image,
