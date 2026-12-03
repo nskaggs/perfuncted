@@ -113,3 +113,39 @@ func BenchmarkCacheLeafRemoval(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkRevokedSubtree(b *testing.B) {
+	for _, tc := range []struct {
+		name    string
+		apps    int
+		perApp  int
+		chained bool
+	}{
+		{"many applications", 128, 64, false},
+		{"wide application", 1, 8192, false},
+		{"deep application", 1, 8192, true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			backend := &dbusBackend{generation: 1}
+			for app := range tc.apps {
+				bus := fmt.Sprintf(":1.%d", app+1)
+				root := cacheObjectRef{BusName: bus, ObjectPath: "/app"}
+				parent := root
+				for i := range tc.perApp {
+					child := cacheObjectRef{BusName: bus, ObjectPath: dbus.ObjectPath(fmt.Sprintf("/item_%d", i))}
+					backend.recordParentLocked(child, parent)
+					if tc.chained {
+						parent = child
+					}
+				}
+			}
+			root := objectIdentity{busName: ":1.1", objectPath: "/app"}
+			b.ReportAllocs()
+			for b.Loop() {
+				if got := len(backend.removedObjectTreeLocked(root)); got != tc.perApp+1 {
+					b.Fatalf("removed %d objects, want %d", got, tc.perApp+1)
+				}
+			}
+		})
+	}
+}

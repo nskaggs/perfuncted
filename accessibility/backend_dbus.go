@@ -318,31 +318,38 @@ func (b *dbusBackend) revokeObjectLocked(root objectIdentity) bool {
 }
 
 func (b *dbusBackend) removedObjectTreeLocked(root objectIdentity) map[objectIdentity]struct{} {
-	children := make(map[objectIdentity][]objectIdentity, len(b.parents))
-	for child, parent := range b.parents {
-		if child.busName != parent.busName {
-			continue
+	// Descendants on a different bus keep their handles. Index only paths
+	// in the affected application, with one shared backing array for edges.
+	type childLink struct {
+		path string
+		next int
+	}
+	children := make(map[string]int)
+	links := []childLink{{}} // Zero marks the end of a parent's child list.
+	add := func(child, parent objectIdentity) {
+		if child.busName == root.busName && parent.busName == root.busName {
+			links = append(links, childLink{path: child.objectPath, next: children[parent.objectPath]})
+			children[parent.objectPath] = len(links) - 1
 		}
-		children[parent] = append(children[parent], child)
+	}
+	for child, parent := range b.parents {
+		add(child, parent)
 	}
 	for _, item := range b.cacheItems {
 		child := objectIdentity{busName: item.Object.BusName, objectPath: string(item.Object.ObjectPath)}
-		if _, observed := b.parents[child]; observed {
-			continue
+		if _, observed := b.parents[child]; !observed {
+			add(child, cacheParentIdentity(item.Parent))
 		}
-		parent := cacheParentIdentity(item.Parent)
-		if child.busName != parent.busName {
-			continue
-		}
-		children[parent] = append(children[parent], child)
 	}
 	removed := map[objectIdentity]struct{}{root: {}}
-	queue := []objectIdentity{root}
+	queue := []string{root.objectPath}
 	for i := 0; i < len(queue); i++ {
-		for _, child := range children[queue[i]] {
+		for link := children[queue[i]]; link != 0; link = links[link].next {
+			path := links[link].path
+			child := objectIdentity{busName: root.busName, objectPath: path}
 			if _, seen := removed[child]; !seen {
 				removed[child] = struct{}{}
-				queue = append(queue, child)
+				queue = append(queue, path)
 			}
 		}
 	}
