@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"image"
 	"image/draw"
-	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/find"
+	captureutil "github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/screen"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
@@ -272,7 +272,7 @@ goes to stderr.`,
 					if err != nil {
 						return err
 					}
-					if encodeErr := png.Encode(cmd.OutOrStdout(), capture.Image); encodeErr != nil {
+					if encodeErr := captureutil.EncodePNG(cmd.Context(), cmd.OutOrStdout(), capture.Image); encodeErr != nil {
 						return encodeErr
 					}
 				} else {
@@ -311,7 +311,7 @@ goes to stderr.`,
 				if err != nil {
 					return err
 				}
-				return png.Encode(cmd.OutOrStdout(), img)
+				return captureutil.EncodePNG(cmd.Context(), cmd.OutOrStdout(), img)
 			}
 			if err := pf.Screen().WithContext(cmd.Context()).CaptureRegion(r, out); err != nil {
 				return err
@@ -438,7 +438,7 @@ Otherwise, it is saved to the specified file.`,
 			if err != nil {
 				return err
 			}
-			return png.Encode(cmd.OutOrStdout(), img)
+			return captureutil.EncodePNG(cmd.Context(), cmd.OutOrStdout(), img)
 		},
 	}
 	grabRegion.Flags().StringVar(&grabRegionRect, "rect", "", "x0,y0,x1,y1 (default: entire desktop)")

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/input"
+	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	diagnostic "github.com/nskaggs/perfuncted/v2/internal/diagnostic"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/probe"
@@ -581,7 +581,7 @@ func (s *scriptRunner) grabScreen(args []string) error {
 		if err != nil {
 			return err
 		}
-		return png.Encode(s.out, img)
+		return capture.EncodePNG(s.ctx, s.out, img)
 	}
 	return screen.CaptureRegion(r, out)
 }

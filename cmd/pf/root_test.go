@@ -1796,6 +1796,49 @@ type shortOutputWriter struct {
 	max int
 }
 
+type interruptedPNGOutput struct {
+	cancel context.CancelFunc
+	writes int
+}
+
+func (w *interruptedPNGOutput) Write(p []byte) (int, error) {
+	w.writes++
+	if w.cancel != nil {
+		w.cancel()
+		return len(p), nil
+	}
+	return len(p) - 1, nil
+}
+
+func TestScreenPNGStdoutRejectsShortWritesAndCancellation(t *testing.T) {
+	for _, args := range [][]string{{"grab", "--out", "-"}, {"grab-region", "--out", "-"}} {
+		for _, canceled := range []bool{false, true} {
+			t.Run(args[0]+"/"+strconv.FormatBool(canceled), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				out := &interruptedPNGOutput{}
+				want := io.ErrShortWrite
+				if canceled {
+					out.cancel = cancel
+					want = context.Canceled
+				}
+				frame := image.NewRGBA(image.Rect(0, 0, 2, 2))
+				cmd := screenCmd(func(context.Context) (*perfuncted.Session, error) {
+					return pftest.New(&pftest.Screenshotter{Frames: []image.Image{frame}}, nil, nil, nil), nil
+				})
+				cmd.SetOut(out)
+				cmd.SetErr(io.Discard)
+				cmd.SilenceUsage = true
+				cmd.SetArgs(args)
+				err := cmd.ExecuteContext(ctx)
+				if !errors.Is(err, want) || out.writes != 1 {
+					t.Fatalf("PNG stdout returned %v after %d writes, want %v after one write", err, out.writes, want)
+				}
+			})
+		}
+	}
+}
+
 func (w *shortOutputWriter) Write(p []byte) (int, error) {
 	originalLen := len(p)
 	if len(p) > w.max {

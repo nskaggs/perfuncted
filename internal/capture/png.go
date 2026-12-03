@@ -5,11 +5,27 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 )
+
+// EncodePNG validates the captured pixels and writes one complete PNG while
+// the operation remains live.
+func EncodePNG(ctx context.Context, dst io.Writer, img image.Image) error {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return err
+	}
+	if err := ValidateImageLayout(img); err != nil {
+		return err
+	}
+	if err := png.Encode(contextutil.Writer(ctx, dst), img); err != nil {
+		return err
+	}
+	return contextutil.ErrorWithCause(ctx)
+}
 
 // WritePNG stages a validated image in the destination directory. An optional
 // authorization check runs immediately before publishing the complete file.
@@ -26,10 +42,7 @@ func WritePNG(ctx context.Context, path string, img image.Image, checkPublish fu
 		return err
 	}
 	defer os.Remove(file.Name())
-	if err := ValidateImageLayout(img); err != nil {
-		return errors.Join(err, file.Close())
-	}
-	writeErr := png.Encode(contextutil.Writer(ctx, file), img)
+	writeErr := EncodePNG(ctx, file, img)
 	if writeErr == nil {
 		writeErr = file.Chmod(0600)
 	}

@@ -46,14 +46,18 @@ func ErrorWithCause(ctx context.Context) error {
 	return errors.Join(err, cause)
 }
 
-// Writer checks ctx before handing each chunk to dst. A write already in
-// progress remains owned by dst.
+// Writer checks ctx before each chunk and rejects incomplete writes. A write
+// already in progress remains owned by dst.
 func Writer(ctx context.Context, dst io.Writer) io.Writer {
 	return writerFunc(func(p []byte) (int, error) {
-		if err := ctx.Err(); err != nil {
+		if err := ErrorWithCause(ctx); err != nil {
 			return 0, err
 		}
-		return dst.Write(p)
+		n, err := dst.Write(p)
+		if err == nil && n != len(p) {
+			return n, io.ErrShortWrite
+		}
+		return n, err
 	})
 }
 
