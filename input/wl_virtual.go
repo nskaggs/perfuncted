@@ -134,8 +134,8 @@ func NewWlVirtualBackendContext(cancel context.Context, sock string) (*WlVirtual
 	if err := cancel.Err(); err != nil {
 		return nil, err
 	}
-	// Use the helper to connect and enumerate globals.
-	s, err := wl.NewSessionContext(cancel, sock)
+	// Disconnecting the device connection releases both virtual devices.
+	s, err := wl.NewOwnedSessionContext(cancel, sock)
 	if err != nil {
 		return nil, fmt.Errorf("input/wl-virtual: %w", err)
 	}

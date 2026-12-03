@@ -304,17 +304,28 @@ func TestWlVirtualConstructorUsesRealAdvertisedGlobalsAndInputWire(t *testing.T)
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	serverDone := make(chan error, 1)
-	go func() {
-		conn, lintShadow186 := listener.AcceptUnix()
-		if lintShadow186 != nil {
-			serverDone <- lintShadow186
-			return
-		}
-		serverDone <- virtualManagerCompositor(conn, globals, true)
-	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	startPeer := func(wantInput bool) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			conn, acceptErr := listener.AcceptUnix()
+			if acceptErr != nil {
+				done <- acceptErr
+				return
+			}
+			done <- virtualManagerCompositor(conn, globals, wantInput)
+		}()
+		return done
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
+	discoveryDone := startPeer(false)
+	discovery, err := wl.NewSessionContext(ctx, socket)
+	if err != nil {
+		t.Fatalf("open discovery connection: %v", err)
+	}
+	defer discovery.Close()
+
+	serverDone := startPeer(true)
 	b, err := NewWlVirtualBackendContext(ctx, socket)
 	if err != nil {
 		t.Fatalf("valid synthetic Wayland compositor rejected: %v", err)
@@ -338,8 +349,17 @@ func TestWlVirtualConstructorUsesRealAdvertisedGlobalsAndInputWire(t *testing.T)
 		if serverErr != nil {
 			t.Fatalf("compositor reported bad wire sequence: %v", serverErr)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("compositor did not observe backend cleanup")
+	case <-ctx.Done():
+		t.Fatal("closing virtual input left its compositor devices connected")
+	}
+	if err := discovery.SyncContext(ctx); err != nil {
+		t.Fatalf("closing virtual input interrupted discovery: %v", err)
+	}
+	if err := discovery.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-discoveryDone; err != nil {
+		t.Fatalf("discovery compositor: %v", err)
 	}
 }
 
