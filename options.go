@@ -389,18 +389,21 @@ func selectManagedTarget(kind TargetKind, sessionConfig SessionConfig) Option {
 	}
 }
 
-// Require requests capabilities that must open successfully.
+// Require requests capabilities that must open successfully. It copies the
+// requested capabilities when the option is created.
 func Require(capabilities ...Capability) Option {
 	return requestCapabilities(true, capabilities)
 }
 
 // Optional requests capabilities whose failures remain inspectable through
-// Capability and Capabilities.
+// Capability and Capabilities. It copies the requested capabilities when the
+// option is created.
 func Optional(capabilities ...Capability) Option {
 	return requestCapabilities(false, capabilities)
 }
 
 func requestCapabilities(required bool, capabilities []Capability) Option {
+	capabilities = slices.Clone(capabilities)
 	return func(cfg *openConfig) error {
 		cfg.capabilitiesSelected = true
 		for _, cap := range capabilities {

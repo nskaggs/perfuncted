@@ -179,3 +179,33 @@ func TestManagedResolutionValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestCapabilityOptionsKeepTheirOriginalSelection(t *testing.T) {
+	selected := []Capability{CapabilityWindows}
+	requireWindows := Require(selected...)
+	optionalWindows := Optional(selected...)
+	selected[0] = CapabilityInput
+
+	for _, tc := range []struct {
+		name     string
+		option   Option
+		required bool
+	}{
+		{"required", requireWindows, true},
+		{"optional", optionalWindows, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := newIsolatedOptionConfig()
+			if err := tc.option(config); err != nil {
+				t.Fatal(err)
+			}
+			want, other := config.optional, config.required
+			if tc.required {
+				want, other = config.required, config.optional
+			}
+			if _, requested := want[CapabilityWindows]; !requested || len(want) != 1 || len(other) != 0 {
+				t.Fatalf("caller mutation changed capability policy: required=%v optional=%v", config.required, config.optional)
+			}
+		})
+	}
+}
