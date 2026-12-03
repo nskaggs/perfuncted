@@ -503,6 +503,7 @@ func TestRemoteDesktopPointerPreflightChecksAuthorizedRegionsWithoutDispatch(t *
 	backend.sender.pointers = []eiPointerDevice{
 		{device: 11, pointer: 21, regions: []eiRegion{{x: 10, y: 20, width: 40, height: 40, scale: 1}}},
 		{device: 12, pointer: 22, regions: []eiRegion{{x: 40, y: 20, width: 40, height: 40, scale: 1}}},
+		{device: 13, pointer: 23, regions: []eiRegion{{x: 1 << 24, y: 20, width: 4, height: 40, scale: 1}}},
 	}
 	validator, ok := any(backend).(PointerTargetValidator)
 	if !ok {
@@ -517,6 +518,12 @@ func TestRemoteDesktopPointerPreflightChecksAuthorizedRegionsWithoutDispatch(t *
 		if err := validator.ValidatePointerTarget(ctx, point[0], point[1]); err == nil || !strings.Contains(err.Error(), "outside the authorized EIS regions") {
 			t.Errorf("unauthorized or ambiguous EIS destination %v passed preflight: %v", point, err)
 		}
+	}
+	if err := validator.ValidatePointerTarget(ctx, 1<<24, 30); err != nil {
+		t.Errorf("exactly representable EIS destination: %v", err)
+	}
+	if err := validator.ValidatePointerTarget(ctx, 1<<24+1, 30); err == nil || !strings.Contains(err.Error(), "cannot be represented exactly") {
+		t.Errorf("lossy EIS destination passed preflight: %v", err)
 	}
 	backend.revokedState.Store(&remoteStateError{err: ErrRemoteDesktopRevoked})
 	if err := validator.ValidatePointerTarget(ctx, 20, 30); !errors.Is(err, ErrRemoteDesktopRevoked) {

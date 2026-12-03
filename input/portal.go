@@ -1182,7 +1182,8 @@ func (b *RemoteDesktopBackend) validatePointerRegion(x, y int) error {
 	if !b.sender.validatePoint(x, y) {
 		return fmt.Errorf("input/remote-desktop: (%d,%d) is outside the authorized EIS regions", x, y)
 	}
-	return nil
+	_, _, err := eiPointerCoordinates(x, y)
+	return err
 }
 
 // MouseMove moves the pointer to an absolute position.

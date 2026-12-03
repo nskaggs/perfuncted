@@ -958,9 +958,9 @@ func eiPointerFrame(sender *eiSender, x, y int) ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("input/eis: (%d,%d) is outside the available absolute pointer regions", x, y)
 	}
-	floatX, floatY := float32(x), float32(y)
-	if float64(floatX) != float64(x) || float64(floatY) != float64(y) {
-		return nil, errors.New("input/eis: pointer coordinate cannot be represented exactly by the protocol")
+	floatX, floatY, err := eiPointerCoordinates(x, y)
+	if err != nil {
+		return nil, err
 	}
 	request := eiRequest(pointer.pointer, 1, append(eiF32(floatX), eiF32(floatY)...))
 	frame, err := eiFrame(sender, pointer.device, sender.client.serial.Load())
@@ -968,6 +968,14 @@ func eiPointerFrame(sender *eiSender, x, y int) ([]byte, error) {
 		return nil, err
 	}
 	return append(request, frame...), nil
+}
+
+func eiPointerCoordinates(x, y int) (float32, float32, error) {
+	floatX, floatY := float32(x), float32(y)
+	if float64(floatX) != float64(x) || float64(floatY) != float64(y) {
+		return 0, 0, errors.New("input/eis: pointer coordinate cannot be represented exactly by the protocol")
+	}
+	return floatX, floatY, nil
 }
 
 func eiScrollFrame(sender *eiSender, x, y int32) ([]byte, error) {
