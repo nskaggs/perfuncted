@@ -126,7 +126,7 @@ func newWaylandOutput(ev wl.GlobalEvent) *waylandOutput {
 			Scale:            1,
 			ScaleNumerator:   1,
 			ScaleDenominator: 1,
-			Available:        true,
+			Reason:           "no current mode reported",
 		},
 	}
 }
@@ -219,6 +219,8 @@ func (o *waylandOutput) updateProxy(proxy *wl.RawProxy) { //nolint:gocyclo
 				}
 				o.info.ResolutionW = width
 				o.info.ResolutionH = height
+				o.info.Available = true
+				o.info.Reason = ""
 				o.recomputeGeometryLocked()
 			}
 		case 3: // scale

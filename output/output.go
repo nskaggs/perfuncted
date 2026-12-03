@@ -61,7 +61,7 @@ type Info struct {
 	Description string `json:"description,omitempty"`
 	// Primary reports whether the output is the primary display.
 	Primary bool `json:"primary,omitempty"`
-	// Available reports whether the output can currently be queried.
+	// Available reports whether the backend has current geometry for the output.
 	Available bool `json:"available,omitempty"`
 	// Reason describes an unavailable output when applicable.
 	Reason string `json:"reason,omitempty"`

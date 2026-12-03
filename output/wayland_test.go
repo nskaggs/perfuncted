@@ -1468,8 +1468,11 @@ func TestWaylandListerTracksLiveOutputTopology(t *testing.T) {
 	if len(got) != 3 || got[2].Name != "DP-3" {
 		t.Fatalf("outputs after add = %+v, want DP-1, DP-2, DP-3", got)
 	}
-	if !got[2].Available {
-		t.Fatalf("new output = %+v, want available", got[2])
+	if got[0].Available || got[0].Reason == "" || got[1].Available || got[1].Reason == "" {
+		t.Fatalf("outputs with no current mode were reported ready: %+v", got[:2])
+	}
+	if !got[2].Available || got[2].Reason != "" || got[2].Geometry.W != 1280 || got[2].Geometry.H != 720 {
+		t.Fatalf("new output = %+v, want available at 1280x720", got[2])
 	}
 
 	got, err = lister.List(context.Background())
@@ -1553,6 +1556,14 @@ func serveDynamicWaylandOutputs(
 				}
 			case 4:
 				if err := sendWaylandOutputNameLocked(&writeMu, conn, outputIDs[20], "DP-3"); err != nil {
+					return err
+				}
+				mode := make([]byte, 16)
+				wl.PutUint32(mode[:4], wl.OutputModeCurrent)
+				wl.PutUint32(mode[4:8], 1280)
+				wl.PutUint32(mode[8:12], 720)
+				wl.PutUint32(mode[12:16], 60000)
+				if err := writeWaylandMessageLocked(&writeMu, conn, outputIDs[20], 1, mode); err != nil {
 					return err
 				}
 			}
