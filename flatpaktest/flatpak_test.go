@@ -410,6 +410,7 @@ func snapshotFlatpakSource(repoRoot, sourceRoot, revision string) error {
 	if err != nil {
 		return fmt.Errorf("open Git archive pipe: %w", err)
 	}
+	defer func() { _ = pipe.Close() }()
 	var gitStderr bytes.Buffer
 	archive.Stderr = &gitStderr
 	if err := archive.Start(); err != nil {
@@ -418,11 +419,14 @@ func snapshotFlatpakSource(repoRoot, sourceRoot, revision string) error {
 	extract := exec.Command("tar", "-xf", "-", "-C", sourceRoot)
 	extract.Stdin = pipe
 	extractOut, extractErr := extract.CombinedOutput()
-	gitErr := archive.Wait()
 	if extractErr != nil {
+		// The parent still owns the pipe reader after tar exits. Close it
+		// before waiting so git cannot remain blocked writing the archive.
+		_ = pipe.Close()
+		_ = archive.Wait()
 		return fmt.Errorf("extract Git archive: %w: %s", extractErr, extractOut)
 	}
-	if gitErr != nil {
+	if gitErr := archive.Wait(); gitErr != nil {
 		return fmt.Errorf("Git archive failed: %w: %s", gitErr, gitStderr.String())
 	}
 	if err := writeFlatpakBuildInfo(repoRoot, sourceRoot, commit); err != nil {
