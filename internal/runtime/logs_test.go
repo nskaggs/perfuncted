@@ -101,6 +101,26 @@ func TestSessionLogDefaultRootFailsClosedWhenTempParentIsFile(t *testing.T) {
 	}
 }
 
+func TestSessionLogDefaultRootIsIndependentOfSharedLegacyName(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TMPDIR", root)
+	legacy := filepath.Join(root, "perfuncted-logs")
+	if err := os.WriteFile(legacy, []byte("another user's entry"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := CreateSessionLogDir("")
+	if err != nil {
+		t.Fatalf("shared temporary directory prevented private log creation: %v", err)
+	}
+	info, err := os.Stat(filepath.Dir(dir))
+	if err != nil || !IsPrivateSessionRuntimeInfo(info) || info.Mode().Perm() != 0700 {
+		t.Fatalf("default log root is not private: dir=%q info=%v err=%v", dir, info, err)
+	}
+	if data, err := os.ReadFile(legacy); err != nil || string(data) != "another user's entry" {
+		t.Fatalf("legacy name mutated: %q %v", data, err)
+	}
+}
+
 // Teardown can race with another owner which already closed an acquired log.
 // The close helper is best-effort and must never reopen or modify the file.
 func TestSessionLogCloseHandlesAlreadyClosedFileWithoutChangingContents(t *testing.T) {

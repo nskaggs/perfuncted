@@ -20,7 +20,8 @@ func CreateSessionLogDir(configuredRoot string) (string, error) {
 	root := configuredRoot
 	private := root == ""
 	if private {
-		root = filepath.Join(os.TempDir(), "perfuncted-logs")
+		// TMPDIR can be shared by several users while each log root is private.
+		root = filepath.Join(os.TempDir(), fmt.Sprintf("perfuncted-logs-%d", os.Geteuid()))
 	}
 	if err := ensureSessionLogRoot(root, private); err != nil {
 		return "", err
@@ -74,6 +75,9 @@ func ensureSessionLogRoot(root string, private bool) error {
 		return fmt.Errorf("session log root is not a directory: %s", root)
 	}
 	if private {
+		if !IsPrivateSessionRuntimeInfo(info) {
+			return fmt.Errorf("default session log root is not privately owned: %s", root)
+		}
 		return os.Chmod(root, 0o700)
 	}
 	return nil
