@@ -9,6 +9,7 @@ package compositor
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
@@ -93,11 +94,12 @@ func DetectRuntimeContext(ctx context.Context, rt env.Runtime) (Session, error) 
 		desktopHasID(desktop, "WAYFIRE"):
 		return Wlroots, nil
 	}
-	if kwinOnBus(rt.Get("DBUS_SESSION_BUS_ADDRESS")) { //nolint:contextcheck // The DBus probe has its own deadline and checks cancellation afterward.
-		return KDE, nil
-	}
+	kwin := kwinOnBus(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
 	if err := ctx.Err(); err != nil {
 		return Unknown, err
+	}
+	if kwin {
+		return KDE, nil
 	}
 	return Unknown, nil
 }
@@ -179,26 +181,18 @@ func probeGlobalsContext(ctx context.Context, rt env.Runtime) (Session, bool) {
 	}
 }
 
-func kwinOnBus(addr string) bool {
+func kwinOnBus(ctx context.Context, addr string) bool {
 	if addr == "" {
 		return false
 	}
-	conn, err := dbusutil.SessionBusAddress(addr)
+	// Synchronous discovery also needs a ceiling when called without a deadline.
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	conn, err := dbusutil.SessionBusAddressContext(probeCtx, addr)
 	if err != nil {
 		return false
 	}
 	defer conn.Close()
-	var names []string
-	if err := conn.BusObject().Call("org.freedesktop.DBus.ListNames", 0).Store(&names); err != nil {
-		return false
-	}
-	for _, n := range names {
-		// KWin's well-known bus name is exact. A different application may
-		// legitimately own org.kde.KWinTools or KWinSpoof, neither of which
-		// establishes KWin compositor support.
-		if n == "org.kde.KWin" {
-			return true
-		}
-	}
-	return false
+	present, err := dbusutil.HasServiceContext(probeCtx, conn, "org.kde.KWin")
+	return err == nil && present
 }

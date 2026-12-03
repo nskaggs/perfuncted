@@ -84,6 +84,52 @@ func TestCompositorCancellationDuringRegistryProbeFailsClosed(t *testing.T) {
 	}
 }
 
+func TestCompositorCancellationDuringKWinBusAuthentication(t *testing.T) {
+	dir := testutil.ShortSocketDir(t)
+	busPath := filepath.Join(dir, "bus")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: busPath, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := listener.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runtime := env.FromEnviron([]string{"XDG_RUNTIME_DIR=" + dir, "WAYLAND_DISPLAY=missing", "DBUS_SESSION_BUS_ADDRESS=unix:path=" + busPath})
+	type detection struct {
+		kind Session
+		err  error
+	}
+	result := make(chan detection, 1)
+	go func() {
+		kind, err := DetectRuntimeContext(ctx, runtime)
+		result <- detection{kind, err}
+	}()
+	peer, err := listener.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	cancel()
+	select {
+	case got := <-result:
+		if got.kind != Unknown || !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("canceled KWin probe selected %v with err %v", got.kind, got.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("KWin probe stayed blocked on bus authentication after cancellation")
+	}
+	if err := peer.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, peer); err != nil {
+		t.Fatalf("canceled KWin probe left the bus transport open: %v", err)
+	}
+}
+
 func TestKWinDetectionRequiresExactBusServiceName(t *testing.T) {
 	if _, err := exec.LookPath("dbus-daemon"); err != nil {
 		t.Skip("synthetic dbus-daemon unavailable")
@@ -115,7 +161,7 @@ func TestKWinDetectionRequiresExactBusServiceName(t *testing.T) {
 	if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
 		t.Fatalf("register impostor service: %v %v", reply, err)
 	}
-	if kwinOnBus(address) {
+	if kwinOnBus(ctx, address) {
 		t.Fatal("KWin detection accepted unrelated bus name with KWin prefix")
 	}
 	rt := env.FromEnviron([]string{"WAYLAND_DISPLAY=perfuncted-missing-socket", "DBUS_SESSION_BUS_ADDRESS=" + address})
@@ -126,7 +172,7 @@ func TestKWinDetectionRequiresExactBusServiceName(t *testing.T) {
 	if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
 		t.Fatalf("register genuine KWin service: %v %v", reply, err)
 	}
-	if !kwinOnBus(address) {
+	if !kwinOnBus(ctx, address) {
 		t.Fatal("exact KWin service not detected")
 	}
 	if got := DetectRuntime(rt); got != KDE {
