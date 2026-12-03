@@ -648,6 +648,21 @@ func TestCompileMatch_Matches(t *testing.T) {
 	}
 }
 
+func TestMatcherUsesCurrentTitleSubstring(t *testing.T) {
+	original := Info{Title: "Legacy title"}
+	current := Info{Title: "Active Document"}
+	literal := Matcher{Match: Match{TitleContains: "ACTIVE"}}
+	compiled := CompileMatch(Match{TitleContains: "LEGACY"})
+	compiled.TitleContains = "ACTIVE"
+	for name, matcher := range map[string]Matcher{"literal": literal, "updated compiled": compiled} {
+		t.Run(name, func(t *testing.T) {
+			if matcher.Matches(original) || !matcher.Matches(current) {
+				t.Fatal("matcher ignored the current title substring")
+			}
+		})
+	}
+}
+
 // ── Match.String — all fields ─────────────────────────────────────────────────
 
 func TestMatchString_AllFields(t *testing.T) {

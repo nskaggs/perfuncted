@@ -45,6 +45,7 @@ type Match struct {
 type Matcher struct {
 	Match
 
+	compiledTitle      string
 	titleContainsLower string
 }
 
@@ -88,6 +89,7 @@ func CompileMatch(m Match) Matcher {
 
 	compiled := Matcher{
 		Match:              cloneMatch(m),
+		compiledTitle:      m.TitleContains,
 		titleContainsLower: strings.ToLower(m.TitleContains),
 	}
 
@@ -134,23 +136,23 @@ func cloneMatch(m Match) Match {
 
 // Matches reports whether info satisfies m.
 func (m Match) Matches(info Info) bool {
-	matcher := Matcher{Match: m}
-	if m.TitleContains != "" {
-		matcher.titleContainsLower = strings.ToLower(m.TitleContains)
-	}
-	return matcher.matches(info)
+	return m.matches(info, strings.ToLower(m.TitleContains))
 }
 
 // Matches reports whether info satisfies m.
 func (m Matcher) Matches(info Info) bool {
-	return m.matches(info)
+	lower := m.titleContainsLower
+	if m.TitleContains != m.compiledTitle {
+		lower = strings.ToLower(m.TitleContains)
+	}
+	return m.matches(info, lower)
 }
 
-func (m Matcher) matches(info Info) bool { //nolint:gocyclo
+func (m Match) matches(info Info, titleContainsLower string) bool { //nolint:gocyclo
 	if m.invalidTitle {
 		return false
 	}
-	if m.TitleContains != "" && !containsFoldLower(info.Title, m.titleContainsLower) {
+	if m.TitleContains != "" && !containsFoldLower(info.Title, titleContainsLower) {
 		return false
 	}
 	if m.TitleExact != "" && !strings.EqualFold(info.Title, m.TitleExact) {
