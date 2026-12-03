@@ -49,13 +49,14 @@ func DirtyRects(before, after image.Image, maxRects int) (rects []image.Rectangl
 			prev, next = next, prev
 			continue
 		}
-		for x := equalDirtyPrefix(ar, br); x < w; {
+		startScan, endScan := dirtyRowScanBounds(ar, br)
+		for x := startScan; x < endScan; {
 			if equalDirtyPixel(ar, br, x) {
 				x++
 				continue
 			}
 			start := x
-			for x < w && !equalDirtyPixel(ar, br, x) {
+			for x < endScan && !equalDirtyPixel(ar, br, x) {
 				x++
 			}
 			s := span{start, x}
@@ -75,15 +76,18 @@ func DirtyRects(before, after image.Image, maxRects int) (rects []image.Rectangl
 	return rects, false, nil
 }
 
-// equalDirtyPrefix returns the number of pixels in whole equal blocks before
-// the first mixed block or the trailing partial block of a changed row.
-func equalDirtyPrefix(a, b []byte) int {
+// dirtyRowScanBounds skips equal blocks at both ends of an already changed
+// row. Start and end are measured in pixels, so the remaining scan stays exact.
+func dirtyRowScanBounds(a, b []byte) (int, int) {
 	const blockBytes = 32 * 4
-	i := 0
-	for i <= len(a)-blockBytes && bytes.Equal(a[i:i+blockBytes], b[i:i+blockBytes]) {
-		i += blockBytes
+	start, end := 0, len(a)
+	for end-start >= blockBytes && bytes.Equal(a[start:start+blockBytes], b[start:start+blockBytes]) {
+		start += blockBytes
 	}
-	return i / 4
+	for end-start >= blockBytes && bytes.Equal(a[end-blockBytes:end], b[end-blockBytes:end]) {
+		end -= blockBytes
+	}
+	return start / 4, end / 4
 }
 
 func equalDirtyPixel(a, b []byte, x int) bool {
