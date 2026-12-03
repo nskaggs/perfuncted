@@ -351,6 +351,9 @@ func Recover(root *os.File, name string) error {
 
 func Call(ctx context.Context, root *os.File, name, operation string) (Reply, error) {
 	var reply Reply
+	if err := ctx.Err(); err != nil {
+		return reply, err
+	}
 	dir, err := OpenDir(int(root.Fd()), name)
 	if err != nil {
 		return reply, err
@@ -389,10 +392,14 @@ func Call(ctx context.Context, root *os.File, name, operation string) (Reply, er
 	}
 	cancelWatch := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer cancelWatch()
-	if err := authenticateNamedPeer(c, rec); err != nil {
-		return reply, err
+	if authErr := authenticateNamedPeer(c, rec); authErr != nil {
+		return reply, authErr
 	}
-	return exchangeNamedRequest(ctx, c, rec, name, operation)
+	reply, err = exchangeNamedRequest(ctx, c, rec, name, operation)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Reply{}, ctxErr
+	}
+	return reply, err
 }
 
 func SafeEnv(runtime map[string]string) map[string]string {
@@ -534,7 +541,17 @@ func namedRequestDeadline(ctx context.Context, operation string) time.Time {
 
 // List returns named-session status in the existing registry enumeration order.
 func List(ctx context.Context, root *os.File) ([]Reply, error) {
-	names, err := root.Readdirnames(-1)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Each enumeration starts at the first entry, including concurrent calls
+	// through the same registry handle.
+	dir, err := OpenDir(int(root.Fd()), ".")
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	names, err := dir.Readdirnames(-1)
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +560,10 @@ func List(ctx context.Context, root *os.File) ([]Reply, error) {
 		if !sessionNamePattern.MatchString(name) {
 			continue
 		}
-		reply, callErr := Call(ctx, root, name, "inspect")
+		reply, callErr := Call(ctx, dir, name, "inspect")
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if callErr != nil {
 			state := "unavailable"
 			if errors.Is(callErr, errNamedStale) {
@@ -554,6 +574,9 @@ func List(ctx context.Context, root *os.File) ([]Reply, error) {
 		replies = append(replies, reply)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return replies, nil
 }
 

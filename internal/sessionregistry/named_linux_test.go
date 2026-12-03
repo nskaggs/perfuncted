@@ -258,3 +258,29 @@ func namedTestReserve(t *testing.T) *Owner {
 	t.Cleanup(o.Close)
 	return o
 }
+
+func TestListCanReuseRegistryAndHonorsCancellation(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := OpenDir(unix.AT_FDCWD, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := os.Mkdir(namedFDPath(root, "example"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		replies, err := List(context.Background(), root)
+		if err != nil || len(replies) != 1 || replies[0].Name != "example" || replies[0].State != "unavailable" {
+			t.Errorf("list %d = %+v, %v", i+1, replies, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if replies, err := List(ctx, root); !errors.Is(err, context.Canceled) || replies != nil {
+		t.Errorf("canceled list = %+v, %v", replies, err)
+	}
+}
