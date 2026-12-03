@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
+	"sort"
 	"strings"
 	"time"
 
@@ -857,13 +859,22 @@ func (b *dbusBackend) recordObservationLocked(sig *dbus.Signal, event Event, rev
 	b.observationHead = (b.observationHead + 1) % observationHistoryLimit
 }
 
-// observationChangesLocked visits retained changes from oldest to newest.
+// observationChangesAfterLocked visits newer changes in revision order.
 // The caller holds b.mu for the lifetime of the iteration.
-func (b *dbusBackend) observationChangesLocked(yield func(observationChange) bool) {
-	for _, segment := range [...][]observationChange{b.observationHistory[b.observationHead:], b.observationHistory[:b.observationHead]} {
-		for _, change := range segment {
-			if !yield(change) {
-				return
+func (b *dbusBackend) observationChangesAfterLocked(expected uint64) iter.Seq[observationChange] {
+	return func(yield func(observationChange) bool) {
+		for _, segment := range [...][]observationChange{b.observationHistory[b.observationHead:], b.observationHistory[:b.observationHead]} {
+			if len(segment) == 0 || segment[len(segment)-1].revision <= expected {
+				continue
+			}
+			first := 0
+			if segment[0].revision <= expected {
+				first = sort.Search(len(segment), func(i int) bool { return segment[i].revision > expected })
+			}
+			for _, change := range segment[first:] {
+				if !yield(change) {
+					return
+				}
 			}
 		}
 	}

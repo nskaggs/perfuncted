@@ -495,7 +495,7 @@ func TestATSPIObservationHistoryBoundedEvictionPreservesChangeOrder(t *testing.T
 		t.Fatalf("history overflow retained=%d floor=%d, want %d floor %d", len(b.observationHistory), b.observationFloor, observationHistoryLimit, wantFloor)
 	}
 	wantRevision := uint64(wantFloor + 1)
-	for change := range b.observationChangesLocked {
+	for change := range b.observationChangesAfterLocked(wantFloor) {
 		if !change.node.valid() || change.revision != wantRevision {
 			t.Fatalf("observation at revision %d = %+v", wantRevision, change)
 		}
@@ -503,6 +503,18 @@ func TestATSPIObservationHistoryBoundedEvictionPreservesChangeOrder(t *testing.T
 	}
 	if wantRevision != lastRevision+1 {
 		t.Fatalf("last visited revision %d, want %d", wantRevision-1, lastRevision)
+	}
+	for _, expected := range []uint64{lastRevision - 6, lastRevision - 1, lastRevision} {
+		want := expected + 1
+		for change := range b.observationChangesAfterLocked(expected) {
+			if change.revision != want {
+				t.Fatalf("after revision %d, got %d, want %d", expected, change.revision, want)
+			}
+			want++
+		}
+		if want != lastRevision+1 {
+			t.Fatalf("after revision %d, ended at %d, want %d", expected, want-1, lastRevision)
+		}
 	}
 }
 func TestATSPIEventRefDecoderRejectsSpoofedOrIncorrectlyTypedReferences(t *testing.T) {

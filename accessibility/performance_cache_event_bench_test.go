@@ -28,6 +28,34 @@ func BenchmarkObservationHistoryAtCapacity(b *testing.B) {
 	}
 }
 
+func BenchmarkObservationValidationAtCapacity(b *testing.B) {
+	backend := &dbusBackend{generation: 1}
+	signal := &dbus.Signal{Name: "org.a11y.atspi.Event.Object:PropertyChange", Sender: ":1.5", Path: "/other"}
+	event := Event{Kind: signal.Name, Node: NodeID{BusName: signal.Sender, ObjectPath: string(signal.Path), Generation: 1}}
+	for range observationHistoryLimit + 5 {
+		backend.observationRevision++
+		backend.recordObservationLocked(signal, event, backend.observationRevision)
+	}
+	root := NodeID{BusName: ":1.8", ObjectPath: "/app", Generation: 1}
+	snapshot := Snapshot{Root: Node{ID: root, Role: "application"}}
+	for _, tc := range []struct {
+		name     string
+		expected uint64
+	}{
+		{"most recent change", backend.observationRevision - 1},
+		{"entire retained history", backend.observationFloor},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := backend.observationChangesError(tc.expected, root, snapshot, true); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkPerformanceCacheAddExisting(b *testing.B) {
 	for _, size := range []int{256, 8192} {
 		b.Run(fmt.Sprintf("%d", size), func(b *testing.B) {

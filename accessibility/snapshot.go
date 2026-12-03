@@ -208,10 +208,7 @@ func (b *dbusBackend) observationChangesErrorLocked(expected uint64, root NodeID
 		nodes[objectIdentity{busName: snapshot.Root.ID.BusName, objectPath: snapshot.Root.ID.ObjectPath}] = snapshot.Root
 	}
 	rootID := objectIdentity{busName: root.BusName, objectPath: root.ObjectPath}
-	for change := range b.observationChangesLocked {
-		if change.revision <= expected {
-			continue
-		}
+	for change := range b.observationChangesAfterLocked(expected) {
 		if err := observationChangeError(change, rootID, rootID, snapshot.Root.Role, nodes, fresh); err != nil {
 			return err
 		}
@@ -342,10 +339,7 @@ func (b *dbusBackend) applicationResolutionChangesError(expected uint64, desktop
 		apps[identity] = struct{}{}
 		appBuses[identity.busName] = struct{}{}
 	}
-	for change := range b.observationChangesLocked {
-		if change.revision <= expected {
-			continue
-		}
+	for change := range b.observationChangesAfterLocked(expected) {
 		if change.unknown {
 			return fmt.Errorf("%w: signal identity could not be established", ErrObservationChanged)
 		}
@@ -387,10 +381,7 @@ func (b *dbusBackend) windowResolutionChangesError(expected uint64, desktop Node
 		nodes[objectIdentity{busName: node.ID.BusName, objectPath: node.ID.ObjectPath}] = node
 	}
 	desktopIdentity := objectIdentity{busName: desktop.BusName, objectPath: desktop.ObjectPath}
-	for change := range b.observationChangesLocked {
-		if change.revision <= expected {
-			continue
-		}
+	for change := range b.observationChangesAfterLocked(expected) {
 		if err := windowResolutionChangeError(change, desktopIdentity, apps, nodes); err != nil {
 			return err
 		}
