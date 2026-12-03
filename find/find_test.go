@@ -4090,6 +4090,9 @@ func TestVisualQueriesRejectIncompleteFrames(t *testing.T) {
 	needle := image.NewRGBA(image.Rect(0, 0, 1, 1))
 	for _, frame := range []image.Image{
 		image.NewRGBA(image.Rect(0, 0, 3, 4)),
+		// Large enough in both dimensions, but neither a containing
+		// desktop capture nor an exact crop in a different coordinate space.
+		image.NewRGBA(image.Rect(19, 29, 23, 35)),
 		&image.Gray{Rect: area, Stride: 4, Pix: make([]byte, 4)},
 	} {
 		sc := fullFrameScreenshotter{frame: frame}
@@ -4106,6 +4109,17 @@ func TestVisualQueriesRejectIncompleteFrames(t *testing.T) {
 		if _, err := LocateExactInImage(frame, area, needle); !errors.Is(err, ErrInvalidFrame) {
 			t.Errorf("%T exact lookup error = %v", frame, err)
 		}
+	}
+}
+
+func TestFirstPixelReadsRequestedCoordinateInFullFrame(t *testing.T) {
+	area := image.Rect(-3, 8, -1, 10)
+	frame := image.NewRGBA(image.Rect(-5, 4, 3, 12))
+	want := color.RGBA{R: 82, G: 37, A: 255}
+	frame.SetRGBA(area.Min.X, area.Min.Y, want)
+	got, err := FirstPixel(t.Context(), fullFrameScreenshotter{frame: frame}, area)
+	if err != nil || got != want {
+		t.Fatalf("FirstPixel = %v, %v; want %v", got, err, want)
 	}
 }
 

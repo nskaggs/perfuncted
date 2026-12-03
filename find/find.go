@@ -335,24 +335,19 @@ func FirstPixel(ctx context.Context, sc Screenshotter, rect image.Rectangle) (co
 	if rect.Empty() {
 		return color.RGBA{}, fmt.Errorf("find: first pixel requires a non-empty rectangle")
 	}
-	img, err := sc.Grab(ctx, image.Rect(rect.Min.X, rect.Min.Y, rect.Min.X+1, rect.Min.Y+1))
+	region := image.Rectangle{Min: rect.Min, Max: rect.Min.Add(image.Pt(1, 1))}
+	img, err := sc.Grab(ctx, region)
 	if err != nil {
 		return color.RGBA{}, fmt.Errorf("find: first pixel: %w", err)
 	}
-	if err := checkImage(img, "first pixel grab"); err != nil {
-		return color.RGBA{}, err
-	}
-	if !validPackedImageLayout(img) {
-		return color.RGBA{}, fmt.Errorf("find: first pixel grab: malformed image layout: %w", ErrInvalidFrame)
+	bounds, err := searchImageBounds(img, region)
+	if err != nil {
+		return color.RGBA{}, fmt.Errorf("find: first pixel: %w", err)
 	}
 	if err := contextErr(ctx); err != nil {
 		return color.RGBA{}, err
 	}
-	b := img.Bounds()
-	if b.Empty() {
-		return color.RGBA{}, fmt.Errorf("find: first pixel grab returned empty image")
-	}
-	pixel := color.RGBAModel.Convert(img.At(b.Min.X, b.Min.Y)).(color.RGBA) //nolint:errcheck // color.RGBAModel.Convert always returns color.RGBA
+	pixel := color.RGBAModel.Convert(img.At(bounds.Min.X, bounds.Min.Y)).(color.RGBA) //nolint:errcheck // color.RGBAModel.Convert always returns color.RGBA
 	if err := contextErr(ctx); err != nil {
 		return color.RGBA{}, err
 	}
@@ -807,9 +802,8 @@ type Anchor struct {
 	X, Y int
 }
 
-// searchImageBounds maps a desktop region into the capture. Some backends
-// return desktop coordinates, others put the requested region at the start of
-// the image. Both layouts must contain enough pixels for the whole search.
+// searchImageBounds accepts desktop-aligned frames, exact crops at any image
+// origin, and crops stored at the start of a larger zero-origin buffer.
 func searchImageBounds(img image.Image, region image.Rectangle) (image.Rectangle, error) {
 	if err := checkImage(img, "search capture"); err != nil {
 		return image.Rectangle{}, err
@@ -821,14 +815,17 @@ func searchImageBounds(img image.Image, region image.Rectangle) (image.Rectangle
 	if region.Empty() {
 		return bounds, nil
 	}
-	width, height := region.Dx(), region.Dy()
-	if width <= 0 || height <= 0 || bounds.Dx() < width || bounds.Dy() < height {
-		return image.Rectangle{}, fmt.Errorf("find: capture %v cannot cover region %v: %w", bounds, region, ErrInvalidFrame)
-	}
 	if region.In(bounds) {
 		return region, nil
 	}
-	return image.Rectangle{Min: bounds.Min, Max: bounds.Min.Add(region.Size())}, nil
+	if region.Size() == bounds.Size() {
+		return bounds, nil
+	}
+	if bounds.Min == (image.Point{}) && !region.Overlaps(bounds) && region.Dx() > 0 && region.Dy() > 0 &&
+		region.Dx() <= bounds.Dx() && region.Dy() <= bounds.Dy() {
+		return image.Rectangle{Max: region.Size()}, nil
+	}
+	return image.Rectangle{}, fmt.Errorf("find: capture %v cannot cover region %v: %w", bounds, region, ErrInvalidFrame)
 }
 
 // LocateExactInImage performs an exact byte-for-byte search of reference within src.
