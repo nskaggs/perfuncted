@@ -662,3 +662,20 @@ func TestWaylandReadinessStreamingComparisonBoundsUnrelatedSelections(t *testing
 		})
 	}
 }
+
+func TestWaylandReadinessRetriesAfterStreamingWrongSelection(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "first probe")
+	backend := &extCmdClipboard{getCmd: []string{"/bin/sh", "-c", `
+if [ ! -e "$1" ]; then
+    : > "$1"
+    printf 'previous selection'
+    exec /bin/sleep 4
+fi
+printf 'requested selection'
+`, "clipboard-fixture", marker}}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := backend.waitWaylandContent(ctx, "requested selection"); err != nil {
+		t.Fatalf("the wrong selection kept the readiness probe blocked: %v", err)
+	}
+}

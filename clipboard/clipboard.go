@@ -350,13 +350,13 @@ const (
 	waylandPollMaxInterval = 250 * time.Millisecond
 )
 
-// clipboardContentMatcher compares a stream without buffering arbitrary
-// previous clipboard data. Once the content diverges, remaining bytes are
-// drained and discarded so the child can finish normally.
+// clipboardContentMatcher compares a stream without buffering the previous
+// selection. A mismatch settles the comparison even if the source stalls.
 type clipboardContentMatcher struct {
-	want     string
-	offset   int
-	mismatch bool
+	want       string
+	offset     int
+	mismatch   bool
+	onMismatch func()
 }
 
 func (m *clipboardContentMatcher) Write(p []byte) (int, error) {
@@ -364,6 +364,9 @@ func (m *clipboardContentMatcher) Write(p []byte) (int, error) {
 		for _, b := range p {
 			if m.offset >= len(m.want) || m.want[m.offset] != b {
 				m.mismatch = true
+				if m.onMismatch != nil {
+					m.onMismatch()
+				}
 				break
 			}
 			m.offset++
@@ -378,8 +381,10 @@ func (m *clipboardContentMatcher) matches() bool {
 
 // waylandContentMatches reports whether the compositor already serves want.
 func (c *extCmdClipboard) waylandContentMatches(ctx context.Context, want string) bool {
-	cmd := c.foregroundCommand(ctx, c.getCmd)
-	matcher := &clipboardContentMatcher{want: want}
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := c.foregroundCommand(probeCtx, c.getCmd)
+	matcher := &clipboardContentMatcher{want: want, onMismatch: cancel}
 	cmd.Stdout = matcher
 	return cmd.Run() == nil && matcher.matches()
 }
