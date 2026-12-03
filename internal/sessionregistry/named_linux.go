@@ -333,7 +333,7 @@ func (o *Owner) handle(ctx context.Context, c *net.UnixConn, env map[string]stri
 		return
 	}
 	var req namedRequest
-	if readControlRequest(c, 4096, &req) != nil || req.ID != o.record.ID {
+	if readControlFrame(c, 4096, &req) != nil || req.ID != o.record.ID {
 		return
 	}
 	// A peer may complete its frame after this owner has begun shutdown.
@@ -366,24 +366,24 @@ func (o *Owner) handle(ctx context.Context, c *net.UnixConn, env map[string]stri
 	_ = json.NewEncoder(c).Encode(reply)
 }
 
-// readControlRequest admits one complete, newline-delimited control frame.
+// readControlFrame admits one complete, newline-delimited control frame.
 // Decode alone can accept a valid JSON prefix before the frame is complete.
-func readControlRequest(reader io.Reader, limit int64, request any) error {
+func readControlFrame(reader io.Reader, limit int64, target any) error {
 	line, err := bufio.NewReader(io.LimitReader(reader, limit+1)).ReadBytes('\n')
+	if int64(len(line)) > limit {
+		return errors.New("control frame too large")
+	}
 	if err != nil {
 		return err
 	}
-	if int64(len(line)) > limit {
-		return errors.New("control request too large")
-	}
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(request); err != nil {
+	if err := decoder.Decode(target); err != nil {
 		return err
 	}
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		return errors.New("control request must contain one JSON object")
+		return errors.New("control frame must contain one JSON object")
 	}
 	return nil
 }
@@ -596,7 +596,7 @@ func exchangeNamedRequest(ctx context.Context, c *net.UnixConn, rec Record, name
 	if encodeErr := json.NewEncoder(c).Encode(namedRequest{rec.ID, operation}); encodeErr != nil {
 		return reply, encodeErr
 	}
-	if decodeErr := json.NewDecoder(io.LimitReader(c, 8192)).Decode(&reply); decodeErr != nil {
+	if decodeErr := readControlFrame(c, 8192, &reply); decodeErr != nil {
 		return reply, decodeErr
 	}
 	if reply.ID != rec.ID || reply.Name != name {

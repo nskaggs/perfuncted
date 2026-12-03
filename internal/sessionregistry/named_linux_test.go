@@ -413,6 +413,53 @@ func TestListCanReuseRegistryAndHonorsCancellation(t *testing.T) {
 	}
 }
 
+func TestControlClientsRejectUnterminatedStopReplies(t *testing.T) {
+	for _, operation := range []string{"session", "workflow"} {
+		t.Run(operation, func(t *testing.T) {
+			owner := namedTestReserve(t)
+			if err := owner.Publish(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				conn, err := owner.listener.AcceptUnix()
+				if err != nil {
+					done <- err
+					return
+				}
+				defer conn.Close()
+				var request namedRequest
+				if err := json.NewDecoder(conn).Decode(&request); err != nil {
+					done <- err
+					return
+				}
+				var raw string
+				if operation == "session" {
+					raw = fmt.Sprintf(`{"id":%q,"name":%q,"state":"stopped"}`, owner.record.ID, owner.record.Name)
+				} else {
+					raw = fmt.Sprintf(`{"id":%q,"state":"stopped","accepted":true}`, owner.record.Name)
+				}
+				_, err = io.WriteString(conn, raw)
+				done <- err
+			}()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			var err error
+			if operation == "session" {
+				_, err = Call(ctx, owner.root, owner.record.Name, "stop")
+			} else {
+				_, err = CallWorkflow(ctx, owner.root, owner.record.Name, "stop")
+			}
+			if sendErr := <-done; sendErr != nil {
+				t.Fatal(sendErr)
+			}
+			if !errors.Is(err, io.EOF) {
+				t.Fatalf("unterminated stop reply returned %v, want EOF", err)
+			}
+		})
+	}
+}
+
 func TestNamedSessionAcceptsOnlyCompleteControlFrames(t *testing.T) {
 	owner := namedTestReserve(t)
 	if err := owner.Publish(); err != nil {

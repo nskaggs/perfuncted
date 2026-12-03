@@ -214,7 +214,7 @@ func workflowHandle(conn *net.UnixConn, w *workflow.Lifecycle) {
 
 func workflowReadRequest(reader io.Reader) (workflowRequest, error) {
 	var req workflowRequest
-	err := readControlRequest(reader, workflowControlFrameLimit, &req)
+	err := readControlFrame(reader, workflowControlFrameLimit, &req)
 	return req, err
 }
 
@@ -400,9 +400,7 @@ func exchangeWorkflowRequest(ctx context.Context, client *net.UnixConn, dir *os.
 	if encodeErr := json.NewEncoder(client).Encode(workflowRequest{ID: id, Operation: operation}); encodeErr != nil {
 		return reply, encodeErr
 	}
-	decoder := json.NewDecoder(io.LimitReader(client, workflowControlFrameLimit+1))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&reply); err != nil {
+	if err := readControlFrame(client, workflowControlFrameLimit, &reply); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return WorkflowReply{}, ctxErr
 		}
