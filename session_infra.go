@@ -73,7 +73,7 @@ func (s *sessionCore) startSession(
 	config SessionConfig,
 	wantAccessibility bool,
 ) (_ *sessionInfra, startupErr error) {
-	if err := ctx.Err(); err != nil {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return nil, fmt.Errorf("session: startup: %w", err)
 	}
 	if config.Resolution == (image.Point{}) {
@@ -156,13 +156,23 @@ func (s *sessionCore) startSession(
 	}); err != nil {
 		return nil, fmt.Errorf("session: sway: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
+	if err := s.startClipboardHelper(startupCtx, infra); err != nil {
 		return nil, fmt.Errorf("session: startup: %w", err)
 	}
-
-	_ = s.runStartupPhase(startupCtx, StartupPhaseClipboardHelper, infra.launchWlPaste)
-
 	return infra, nil
+}
+
+func (s *sessionCore) startClipboardHelper(ctx context.Context, infra *sessionInfra) error {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return err
+	}
+	_ = s.runStartupPhase(ctx, StartupPhaseClipboardHelper, func() error {
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
+			return err
+		}
+		return infra.launchWlPaste()
+	})
+	return contextutil.ErrorWithCause(ctx)
 }
 
 // tryStartAccessibility keeps optional AT-SPI launch and address lookup

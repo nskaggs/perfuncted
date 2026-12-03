@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -2787,6 +2788,39 @@ func TestStartSessionCancellationAfterSwayReadinessStopsProcessesAndCleansRuntim
 		}
 	}
 	requireNoManagedSessionDirs(t, root)
+}
+
+func TestManagedStartupHonorsCancellationAtClipboardPhase(t *testing.T) {
+	for _, cancelAt := range []StartupPhaseState{StartupPhaseStarted, StartupPhaseSucceeded} {
+		t.Run(string(cancelAt), func(t *testing.T) {
+			root := prepareHeadlessHelpers(t, true)
+			cause := errors.New("caller canceled managed startup")
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			var phases []StartupPhaseState
+			core := &sessionCore{startupObserver: func(phase StartupPhase, state StartupPhaseState) {
+				if phase == StartupPhaseClipboardHelper {
+					phases = append(phases, state)
+					if state == cancelAt {
+						cancel(cause)
+					}
+				}
+			}}
+			infra, err := core.startSession(ctx, sessionModeHeadless, SessionConfig{
+				Timeouts: TimeoutPolicy{Startup: 3 * time.Second, Poll: time.Millisecond},
+			}, false)
+			if infra != nil {
+				_ = infra.stop()
+			}
+			if infra != nil || !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+				t.Errorf("managed startup after cancellation returned infrastructure=%v err=%v", infra != nil, err)
+			}
+			if cancelAt == StartupPhaseStarted && !slices.Equal(phases, []StartupPhaseState{StartupPhaseStarted, StartupPhaseCanceled}) {
+				t.Errorf("clipboard helper was not canceled before dispatch: %v", phases)
+			}
+			requireNoManagedSessionDirs(t, root)
+		})
+	}
 }
 
 // A startup error and its cleanup error are both authoritative. The caller
