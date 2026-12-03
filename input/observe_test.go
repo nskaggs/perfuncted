@@ -1439,3 +1439,47 @@ func TestNativeX11PeerExecutableAuthority(t *testing.T) {
 		})
 	}
 }
+
+func TestXI2ListenCancellationInterruptsStalledServerRequests(t *testing.T) {
+	for _, operation := range []string{"XWAYLAND", "XIQueryVersion", "GetKeyboardMapping", "GetInputFocus"} {
+		t.Run(operation, func(t *testing.T) {
+			requested := make(chan struct{})
+			release := make(chan struct{})
+			defer close(release)
+			display := startMockXI2Server(t, mockX11Options{onAction: func(action string) {
+				if action == operation {
+					close(requested)
+					<-release
+				}
+			}})
+			observer := &x11Observer{display: display, subscriptions: make(map[*observationSubscription]struct{})}
+			defer observer.Close()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			finished := make(chan error, 1)
+			go func() {
+				sub, err := observer.Listen(ctx, ObservationFilter{Combo: "F8"})
+				if sub != nil {
+					_ = sub.Close()
+					err = errors.Join(err, errors.New("unexpected live subscription"))
+				}
+				finished <- err
+			}()
+			select {
+			case <-requested:
+				cancel()
+			case <-time.After(time.Second):
+				t.Fatalf("server did not receive %s", operation)
+			}
+			select {
+			case err := <-finished:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("aborted %s returned %v", operation, err)
+				}
+			case <-time.After(time.Second):
+				t.Fatalf("cancel did not unblock %s while server withheld reply", operation)
+			}
+		})
+	}
+}
