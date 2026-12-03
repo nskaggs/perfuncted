@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -1477,6 +1476,13 @@ func TestExtCaptureCloseCancelsBlockedCapture(t *testing.T) { //nolint:gocyclo /
 	serverReady := make(chan struct{})
 	captureSent := make(chan struct{})
 	releaseServer := make(chan struct{})
+	defer func() {
+		select {
+		case <-releaseServer:
+		default:
+			close(releaseServer)
+		}
+	}()
 	serverDone := make(chan struct{})
 	go func() {
 		defer close(serverDone)
@@ -1541,13 +1547,33 @@ func TestExtCaptureCloseCancelsBlockedCapture(t *testing.T) { //nolint:gocyclo /
 		sessProxy:   sessProxy,
 		outputScale: 1,
 	}
+	defer b.Close()
 
 	grabDone := make(chan error, 1)
 	go func() {
 		_, grabErr := b.GrabFullHash(context.Background())
 		grabDone <- grabErr
 	}()
-	<-captureSent
+	select {
+	case <-captureSent:
+	case <-time.After(time.Second):
+		t.Fatal("active capture did not reach compositor")
+	}
+	queuedCtx, cancelQueued := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancelQueued()
+	queuedResult := make(chan error, 1)
+	go func() {
+		_, grabErr := b.GrabFullHash(queuedCtx)
+		queuedResult <- grabErr
+	}()
+	select {
+	case grabErr := <-queuedResult:
+		if !errors.Is(grabErr, context.DeadlineExceeded) {
+			t.Fatalf("queued capture returned %v, want deadline", grabErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("queued capture waited behind a blocked Wayland operation after its deadline")
+	}
 
 	closeDone := make(chan error, 2)
 	go func() { closeDone <- b.Close() }()
@@ -1721,14 +1747,13 @@ func TestExtCaptureIncompleteSessionFailsClosedWithoutPanic(t *testing.T) {
 	}
 }
 
-type extCaptureObservedDoneContext struct {
+type extCaptureCancelOnAdmission struct {
 	context.Context
-	doneCalled chan struct{}
-	doneOnce   sync.Once
+	cancel context.CancelFunc
 }
 
-func (c *extCaptureObservedDoneContext) Done() <-chan struct{} {
-	c.doneOnce.Do(func() { close(c.doneCalled) })
+func (c *extCaptureCancelOnAdmission) Done() <-chan struct{} {
+	c.cancel()
 	return c.Context.Done()
 }
 
@@ -1736,32 +1761,11 @@ func (c *extCaptureObservedDoneContext) Done() <-chan struct{} {
 // session or shared-memory state.
 func TestExtCaptureCancellationDuringAdmissionDoesNotStartCapture(t *testing.T) {
 	backend := &ExtCaptureBackend{}
-	backend.mu.Lock()
-	base, cancel := context.WithCancel(context.Background())
+	base, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	ctx := &extCaptureObservedDoneContext{Context: base, doneCalled: make(chan struct{})}
-	result := make(chan error, 1)
-	go func() {
-		_, err := backend.GrabFullHash(ctx)
-		result <- err
-	}()
-
-	select {
-	case <-ctx.doneCalled:
-	case <-time.After(time.Second):
-		backend.mu.Unlock()
-		t.Fatal("capture did not reach context admission")
-	}
-	cancel()
-	backend.mu.Unlock()
-
-	select {
-	case err := <-result:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("capture after admission cancellation returned %v, want cancellation", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("canceled capture did not leave the backend critical section")
+	ctx := &extCaptureCancelOnAdmission{Context: base, cancel: cancel}
+	if _, err := backend.GrabFullHash(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("capture after admission cancellation returned %v, want cancellation", err)
 	}
 
 	if backend.session != nil || backend.shm != nil || backend.sessProxy != nil {

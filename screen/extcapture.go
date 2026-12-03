@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"image"
 	"os"
-	"sync"
 	"syscall"
 	"time"
 
@@ -64,9 +63,8 @@ func (b *ExtCaptureBackend) applyOutputEvent(opcode uint32, data []byte) {
 // in-process capture path, so the pixels come from a helper this backend owns and
 // must shut down.
 type ExtCaptureBackend struct {
-	// mu protects the session-owned protocol state, shm, manager globals, and outputProxy.
-	mu sync.Mutex
 	// operations owns admission, active cancellation, and close results.
+	// The owned Wayland connection serializes access to capture state.
 	operations   oplife.Tracker
 	session      *wl.Session
 	shm          *wl.Shm
@@ -368,8 +366,6 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, fn func(pixels []b
 	}
 	defer finish()
 
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	if err := captureCtx.Err(); err != nil {
 		return fmt.Errorf("screen/ext: capture canceled: %w", err)
 	}
@@ -549,9 +545,7 @@ func (b *ExtCaptureBackend) Close() error {
 		return nil
 	}
 	return b.operations.Close(func() error {
-		// Keep protocol and mmap cleanup under mu, never while holding the
-		// lifecycle owner's state lock.
-		b.mu.Lock()
+		// Close runs this only after all admitted capture operations finish.
 		if b.cachedBuf != nil {
 			_ = syscall.Munmap(b.cachedBuf)
 			b.cachedBuf = nil
@@ -560,7 +554,6 @@ func (b *ExtCaptureBackend) Close() error {
 			_ = b.cachedFd.Close()
 			b.cachedFd = nil
 		}
-		b.mu.Unlock()
 		if b.session != nil {
 			return b.session.Close()
 		}
