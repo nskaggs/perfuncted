@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1354,18 +1355,36 @@ func TestScreenWaitForSettleCancellingActionSkipsChangePoll(t *testing.T) {
 // Before entering the stable-image phase the facade must check authority
 // again, discarding the change hash without dispatching another screenshot.
 func TestScreenSettleRejectsCallerRevocationAtPhaseBoundary(t *testing.T) {
-	base, deadlineCancel := context.WithTimeout(context.Background(), time.Second)
+	base, deadlineCancel := context.WithTimeout(t.Context(), time.Second)
 	defer deadlineCancel()
-	owner, cancel := context.WithCancelCause(base)
-	defer cancel(nil)
-	ctx := &cancelAtErrCallContext{Context: owner, cancel: cancel, target: 10}
+	owner, cancel := context.WithCancel(base)
+	defer cancel()
 	source := &settleFinalCaptureRevocation{}
+	ctx := &cancelAtSettleTransition{Context: owner, source: source, cancel: cancel}
 	session := newSessionForTesting(source, nil, nil, nil, nil)
 	t.Cleanup(func() { _ = session.Close() })
 	hash, err := session.screen.WaitForSettle(ctx, image.Rect(0, 0, 3, 3), nil, 1, time.Millisecond)
-	if hash != 0 || !errors.Is(err, context.Canceled) || source.calls != 2 || ctx.calls != 10 {
-		t.Fatalf("canceled phase transition: hash=%08x err=%v checks=%d captures=%d", hash, err, ctx.calls, source.calls)
+	if hash != 0 || !errors.Is(err, context.Canceled) || source.calls != 2 || !ctx.transition {
+		t.Fatalf("canceled phase transition: hash=%08x err=%v reached=%t captures=%d", hash, err, ctx.transition, source.calls)
 	}
+}
+
+type cancelAtSettleTransition struct {
+	context.Context
+	source     *settleFinalCaptureRevocation
+	cancel     context.CancelFunc
+	transition bool
+}
+
+func (c *cancelAtSettleTransition) Err() error {
+	if !c.transition && c.source.calls == 2 {
+		pc, _, _, _ := runtime.Caller(1)
+		if caller := runtime.FuncForPC(pc); caller != nil && strings.HasSuffix(caller.Name(), "/internal/sessionscreen.(*state).WaitForSettle") {
+			c.transition = true
+			c.cancel()
+		}
+	}
+	return c.Context.Err()
 }
 
 // The FirstPixel helper checks caller authority while acquiring and sampling

@@ -895,10 +895,14 @@ func BenchmarkWaitFor_ImmediatelyTrue(b *testing.B) {
 type noFrameCanceledScreenshotter struct {
 	cancel context.CancelFunc
 	reads  int
+	first  image.Image
 }
 
 func (s *noFrameCanceledScreenshotter) Grab(ctx context.Context, _ image.Rectangle) (image.Image, error) {
 	s.reads++
+	if s.reads == 1 && s.first != nil {
+		return s.first, nil
+	}
 	s.cancel()
 	return nil, ctx.Err()
 }
@@ -925,6 +929,37 @@ func TestWaitForChangeDoesNotReplaceKnownHashWhenFirstGrabCancelsWithoutFrame(t 
 				t.Fatalf("expected exactly one failed attempt, got %d", source.reads)
 			}
 		})
+	}
+}
+
+func TestVisualWaitKeepsLastObservationWhenNextCaptureCancels(t *testing.T) {
+	const initial = 0x1234feed
+	region := image.Rect(0, 0, 4, 4)
+	frame := solidRGBA(color.RGBA{B: 255, A: 255})
+	want := PixelHash(frame, nil)
+	for _, tc := range []struct {
+		name string
+		wait func(context.Context, Screenshotter, time.Duration) (uint32, error)
+	}{
+		{"target hash", func(ctx context.Context, source Screenshotter, poll time.Duration) (uint32, error) {
+			return WaitFor(ctx, source, region, initial, poll, nil)
+		}},
+		{"stable hash", func(ctx context.Context, source Screenshotter, poll time.Duration) (uint32, error) {
+			return WaitForNoChangeAfter(ctx, source, region, initial, 3, poll, nil)
+		}},
+	} {
+		for _, interval := range []time.Duration{time.Millisecond, 0} {
+			t.Run(tc.name+"/"+interval.String(), func(t *testing.T) {
+				cause := errors.New("desktop target closed")
+				ctx, cancel := context.WithCancelCause(t.Context())
+				defer cancel(nil)
+				source := &noFrameCanceledScreenshotter{cancel: func() { cancel(cause) }, first: frame}
+				got, err := tc.wait(ctx, source, interval)
+				if got != want || source.reads != 2 || !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+					t.Fatalf("wait returned %08x after %d reads, want last hash %08x and cancellation cause, err=%v", got, source.reads, want, err)
+				}
+			})
+		}
 	}
 }
 
@@ -2832,7 +2867,7 @@ func TestFindDirectHashAndPixelPreflightRejectBeforeCapture(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	backend := &pixelInspectionScreenshotter{img: image.NewRGBA(image.Rect(0, 0, 2, 2))}
-	hash, err := grabImageHash(ctx, backend, image.Rect(0, 0, 2, 2), nil, false)
+	hash, err := grabImageHash(ctx, backend, image.Rect(0, 0, 2, 2), nil)
 	if hash != 0 || !errors.Is(err, context.Canceled) || backend.grabs != 0 {
 		t.Fatalf("pre-canceled direct image hash accessed capture: hash=%08x err=%v grabs=%d", hash, err, backend.grabs)
 	}
@@ -3005,7 +3040,7 @@ func BenchmarkCanonicalFourHashesCached(b *testing.B) {
 	for b.Loop() {
 		fast := selectedHashBackend(sc, nil)
 		for range 4 {
-			got, err := readWaitHash(ctx, sc, fast, rect, nil)
+			got, err := readCaptureHash(ctx, sc, fast, rect, nil)
 			if err != nil || got != 13 {
 				b.Fatalf("hash=%d err=%v", got, err)
 			}

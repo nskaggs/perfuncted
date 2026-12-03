@@ -294,29 +294,16 @@ func GrabHash(ctx context.Context, sc Screenshotter, rect image.Rectangle, newHa
 	if err := contextErr(ctx); err != nil {
 		return 0, err
 	}
-	if newHash == nil {
-		if fast, ok := sc.(CanonicalHashScreenshotter); ok && fast.CanonicalHashing() {
-			var value uint32
-			var err error
-			if rect.Empty() {
-				value, err = fast.GrabFullHash(ctx)
-			} else {
-				value, err = fast.GrabRegionHash(ctx, rect)
-			}
-			if ctxErr := contextErr(ctx); ctxErr != nil {
-				return 0, ctxErr
-			}
-			return value, err
-		}
+	value, err := readCaptureHash(ctx, sc, selectedHashBackend(sc, newHash), rect, newHash)
+	if ctxErr := contextErr(ctx); ctxErr != nil {
+		return 0, ctxErr
 	}
-	return grabImageHash(ctx, sc, rect, newHash, false)
+	return value, err
 }
 
-// grabImageHash shares frame validation between direct observations and wait
-// loops. Wait loops intentionally preserve their last observed hash alongside
-// cancellation for their documented timeout diagnostics; the direct GrabHash
-// API does not publish hashes from canceled observations.
-func grabImageHash(ctx context.Context, sc Screenshotter, rect image.Rectangle, newHash Hasher, preserveLastOnCancel bool) (uint32, error) {
+// A successfully validated frame yields an observation even when the caller
+// has since canceled. Callers decide whether to expose it as diagnostic data.
+func grabImageHash(ctx context.Context, sc Screenshotter, rect image.Rectangle, newHash Hasher) (uint32, error) {
 	if err := contextErr(ctx); err != nil {
 		return 0, err
 	}
@@ -333,14 +320,7 @@ func grabImageHash(ctx context.Context, sc Screenshotter, rect image.Rectangle, 
 	if !rect.Empty() && (img.Bounds().Dx() != rect.Dx() || img.Bounds().Dy() != rect.Dy()) {
 		return 0, fmt.Errorf("find: hash grab returned partial region %v for requested %v: %w", img.Bounds(), rect, ErrInvalidFrame)
 	}
-	value := PixelHash(img, newHash)
-	if err := contextErr(ctx); err != nil {
-		if preserveLastOnCancel {
-			return value, err
-		}
-		return 0, err
-	}
-	return value, nil
+	return PixelHash(img, newHash), nil
 }
 
 // FirstPixel returns the colour of the top-left pixel of rect captured from sc.
@@ -398,6 +378,9 @@ func poll(ctx context.Context, pollDur time.Duration, onCancel uint32, fn func(a
 			}
 			done, res, err := fn(attempt)
 			if err != nil {
+				if canceled := contextutil.ErrorWithCause(ctx); canceled != nil {
+					return onCancel, canceled
+				}
 				return res, err
 			}
 			if err := contextErr(ctx); err != nil {
@@ -416,7 +399,7 @@ func poll(ctx context.Context, pollDur time.Duration, onCancel uint32, fn func(a
 			select {
 			case <-ctx.Done():
 				t.Stop()
-				return res, ctx.Err()
+				return res, contextutil.ErrorWithCause(ctx)
 			case <-t.C:
 				onCancel = res
 			}
@@ -437,6 +420,9 @@ func poll(ctx context.Context, pollDur time.Duration, onCancel uint32, fn func(a
 		}
 		done, res, err := fn(0)
 		if err != nil {
+			if canceled := contextutil.ErrorWithCause(ctx); canceled != nil {
+				return onCancel, canceled
+			}
 			return res, err
 		}
 		if err := contextErr(ctx); err != nil {
@@ -450,7 +436,7 @@ func poll(ctx context.Context, pollDur time.Duration, onCancel uint32, fn func(a
 		}
 		select {
 		case <-ctx.Done():
-			return res, ctx.Err()
+			return res, contextutil.ErrorWithCause(ctx)
 		case <-ticker.C:
 			onCancel = res
 		}
@@ -470,14 +456,14 @@ func selectedHashBackend(sc Screenshotter, newHash Hasher) CanonicalHashScreensh
 	return fast
 }
 
-func readWaitHash(ctx context.Context, sc Screenshotter, fast CanonicalHashScreenshotter, rect image.Rectangle, newHash Hasher) (uint32, error) {
+func readCaptureHash(ctx context.Context, sc Screenshotter, fast CanonicalHashScreenshotter, rect image.Rectangle, newHash Hasher) (uint32, error) {
 	if fast != nil {
 		if rect.Empty() {
 			return fast.GrabFullHash(ctx)
 		}
 		return fast.GrabRegionHash(ctx, rect)
 	}
-	return grabImageHash(ctx, sc, rect, newHash, true)
+	return grabImageHash(ctx, sc, rect, newHash)
 }
 
 // WaitFor polls rect every poll interval until its pixel hash equals want, or ctx expires.
@@ -490,7 +476,7 @@ func WaitFor(ctx context.Context, sc Screenshotter, rect image.Rectangle, want u
 	}
 	fast := selectedHashBackend(sc, newHash)
 	h, err := poll(ctx, pollDur, 0, func(attempt int) (bool, uint32, error) {
-		h, err := readWaitHash(ctx, sc, fast, rect, newHash)
+		h, err := readCaptureHash(ctx, sc, fast, rect, newHash)
 		if err != nil {
 			return false, h, err
 		}
@@ -500,8 +486,8 @@ func WaitFor(ctx context.Context, sc Screenshotter, rect image.Rectangle, want u
 		return false, h, nil
 	})
 	if err != nil {
-		if ctx.Err() != nil {
-			return h, fmt.Errorf("find: timeout waiting for hash %08x (last: %08x): %w", want, h, ctx.Err())
+		if canceled := contextutil.ErrorWithCause(ctx); canceled != nil {
+			return h, fmt.Errorf("find: timeout waiting for hash %08x (last: %08x): %w", want, h, canceled)
 		}
 		return 0, err
 	}
@@ -518,14 +504,8 @@ func WaitForChange(ctx context.Context, sc Screenshotter, rect image.Rectangle, 
 	}
 	fast := selectedHashBackend(sc, newHash)
 	h, err := poll(ctx, pollDur, initial, func(attempt int) (bool, uint32, error) {
-		h, err := readWaitHash(ctx, sc, fast, rect, newHash)
+		h, err := readCaptureHash(ctx, sc, fast, rect, newHash)
 		if err != nil {
-			// An interrupted backend can return the zero value without ever
-			// observing a frame. Keep the caller's last known hash instead
-			// of interpreting that failed read as a real zero-hash sample.
-			if ctx.Err() != nil && h == 0 {
-				return false, initial, err
-			}
 			return false, h, err
 		}
 		if h != initial {
@@ -534,8 +514,8 @@ func WaitForChange(ctx context.Context, sc Screenshotter, rect image.Rectangle, 
 		return false, h, nil
 	})
 	if err != nil {
-		if ctx.Err() != nil {
-			return h, fmt.Errorf("find: timeout waiting for change in rect %v (hash stable at %08x): %w", rect, initial, ctx.Err())
+		if canceled := contextutil.ErrorWithCause(ctx); canceled != nil {
+			return h, fmt.Errorf("find: timeout waiting for change in rect %v (hash stable at %08x): %w", rect, initial, canceled)
 		}
 		return 0, err
 	}
@@ -628,7 +608,7 @@ func canonicalHashProbe(
 // after a visible change. Use the same region validation as WaitForChange.
 func grabHashProbe(ctx context.Context, sc Screenshotter, rect image.Rectangle, newHash Hasher, streak *stableStreak) func(int) (bool, uint32, error) {
 	return func(int) (bool, uint32, error) {
-		h, err := grabImageHash(ctx, sc, rect, newHash, true)
+		h, err := grabImageHash(ctx, sc, rect, newHash)
 		if err != nil {
 			return false, h, err
 		}
@@ -673,8 +653,8 @@ func waitForNoChange(ctx context.Context, sc Screenshotter, rect image.Rectangle
 
 	h, err := poll(ctx, pollDur, streak.last, probe)
 	if err != nil {
-		if ctx.Err() != nil {
-			return h, fmt.Errorf("find: WaitForNoChange timeout: region still changing after %d/%d stable samples (last hash %08x): %w", streak.count, streak.stable, streak.last, ctx.Err())
+		if canceled := contextutil.ErrorWithCause(ctx); canceled != nil {
+			return h, fmt.Errorf("find: WaitForNoChange timeout: region still changing after %d/%d stable samples (last hash %08x): %w", streak.count, streak.stable, h, canceled)
 		}
 		return 0, err
 	}
