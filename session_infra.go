@@ -328,9 +328,9 @@ func (i *sessionInfra) launchDBus(ctx context.Context) error {
 
 	busPath := filepath.Join(i.xdgDir, "bus")
 	observeStartupPhase(i.startupObserver, StartupPhaseDBusSocketReady, StartupPhaseStarted)
-	if err := sessionruntime.WaitForSocket(ctx, busPath, startupWaitAttempts(i.timeouts), i.timeouts.Poll); err != nil {
+	if err := sessionruntime.WaitForSocket(ctx, i.dbusCmd, busPath, startupWaitAttempts(i.timeouts), i.timeouts.Poll); err != nil {
 		observeStartupPhase(i.startupObserver, StartupPhaseDBusSocketReady, startupPhaseResult(ctx, err))
-		return fmt.Errorf("dbus socket %s did not appear within %s: %w", busPath, i.timeouts.Startup, err)
+		return fmt.Errorf("wait for dbus socket %s: %w", busPath, err)
 	}
 	observeStartupPhase(i.startupObserver, StartupPhaseDBusSocketReady, StartupPhaseSucceeded)
 	return nil
@@ -456,14 +456,14 @@ func (i *sessionInfra) launchSway(
 	observeStartupPhase(i.startupObserver, StartupPhaseSwaySocketsReady, StartupPhaseStarted)
 	g := new(errgroup.Group)
 	g.Go(func() error {
-		if readinessErr := sessionruntime.WaitForSocket(ctx, socketPath, startupWaitAttempts(i.timeouts), i.timeouts.Poll); readinessErr != nil {
-			return fmt.Errorf("wayland socket %s did not appear within %s: %w", socketPath, i.timeouts.Startup, readinessErr)
+		if readinessErr := sessionruntime.WaitForSocket(ctx, i.swayCmd, socketPath, startupWaitAttempts(i.timeouts), i.timeouts.Poll); readinessErr != nil {
+			return fmt.Errorf("wait for wayland socket %s: %w", socketPath, readinessErr)
 		}
 		return nil
 	})
 	g.Go(func() error {
-		if readinessErr := sessionruntime.WaitForSwayIPCSocket(ctx, i.xdgDir, startupWaitAttempts(i.timeouts), i.timeouts.Poll); readinessErr != nil {
-			return fmt.Errorf("sway IPC socket in %s did not appear within %s: %w", i.xdgDir, i.timeouts.Startup, readinessErr)
+		if readinessErr := sessionruntime.WaitForSwayIPCSocket(ctx, i.swayCmd, i.xdgDir, startupWaitAttempts(i.timeouts), i.timeouts.Poll); readinessErr != nil {
+			return fmt.Errorf("wait for sway IPC socket in %s: %w", i.xdgDir, readinessErr)
 		}
 		return nil
 	})

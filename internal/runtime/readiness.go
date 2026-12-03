@@ -60,16 +60,38 @@ var errPollTimeout = errors.New("poll timeout")
 
 // PollCondition observes readiness within the supplied attempt budget.
 func PollCondition(ctx context.Context, attempts int, interval time.Duration, done func() bool) error {
+	return pollCondition(ctx, nil, attempts, interval, done)
+}
+
+func pollCondition(ctx context.Context, process *SessionProcess, attempts int, interval time.Duration, done func() bool) error {
+	var exited <-chan struct{}
+	if process != nil {
+		exited = process.waitDone
+	}
+	interrupted := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		select {
+		case <-exited:
+			if process.waitErr != nil {
+				return fmt.Errorf("managed process exited before readiness: %w", process.waitErr)
+			}
+			return errors.New("managed process exited before readiness")
+		default:
+			return nil
+		}
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for i := 0; i < attempts; i++ {
-		if err := ctx.Err(); err != nil {
+		if err := interrupted(); err != nil {
 			return err
 		}
 		ready := done()
 		// A readiness probe may finish just as the owner cancels startup.
 		// Never accept a successful predicate after authorization has ended.
-		if err := ctx.Err(); err != nil {
+		if err := interrupted(); err != nil {
 			return err
 		}
 		if ready {
@@ -80,11 +102,13 @@ func PollCondition(ctx context.Context, attempts int, interval time.Duration, do
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return interrupted()
+		case <-exited:
+			return interrupted()
 		case <-ticker.C:
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	if err := interrupted(); err != nil {
 		return err
 	}
 	return errPollTimeout
@@ -93,8 +117,8 @@ func PollCondition(ctx context.Context, attempts int, interval time.Duration, do
 // WaitForSwayIPCSocket checks the exact managed runtime directory rather
 // than globbing across its path components. File lookalikes and symlinks do
 // not demonstrate that the compositor created an IPC socket.
-func WaitForSwayIPCSocket(ctx context.Context, dir string, attempts int, interval time.Duration) error {
-	err := PollCondition(ctx, attempts, interval, func() bool { return SwaySocketPath(dir) != "" })
+func WaitForSwayIPCSocket(ctx context.Context, process *SessionProcess, dir string, attempts int, interval time.Duration) error {
+	err := pollCondition(ctx, process, attempts, interval, func() bool { return SwaySocketPath(dir) != "" })
 	if errors.Is(err, errPollTimeout) {
 		return fmt.Errorf("sway IPC socket in %s did not appear within %s", dir, time.Duration(attempts)*interval)
 	}
@@ -104,8 +128,8 @@ func WaitForSwayIPCSocket(ctx context.Context, dir string, attempts int, interva
 // WaitForSocket requires an actual Unix socket at the managed runtime path.
 // A regular file, directory, or symlink cannot prove that the child created
 // its IPC endpoint and must never be accepted as startup readiness.
-func WaitForSocket(ctx context.Context, path string, attempts int, interval time.Duration) error {
-	err := PollCondition(ctx, attempts, interval, func() bool {
+func WaitForSocket(ctx context.Context, process *SessionProcess, path string, attempts int, interval time.Duration) error {
+	err := pollCondition(ctx, process, attempts, interval, func() bool {
 		info, statErr := os.Lstat(path)
 		return statErr == nil && info.Mode()&os.ModeSocket != 0
 	})

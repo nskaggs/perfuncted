@@ -1215,7 +1215,7 @@ func TestManagedSwayRejectsStartupWhenEitherRuntimeSocketIsMissing(t *testing.T)
 
 			binDir := t.TempDir()
 			fakeSway := filepath.Join(binDir, "sway")
-			if err := os.WriteFile(fakeSway, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+			if err := os.WriteFile(fakeSway, []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0700); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1229,16 +1229,12 @@ func TestManagedSwayRejectsStartupWhenEitherRuntimeSocketIsMissing(t *testing.T)
 				timeouts:  TimeoutPolicy{Startup: 20 * time.Millisecond, Poll: time.Millisecond},
 			}
 			err = infra.launchSway(context.Background(), filepath.Join(runtimeDir, "sway.conf"), sessionModeHeadless)
-			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
-				t.Fatalf("startup with missing %s socket returned %v", tc.wantError, err)
-			}
 			if infra.swayCmd == nil {
 				t.Fatal("readiness check failed before the compositor process was started")
 			}
-			waitCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			if err := infra.swayCmd.Wait(waitCtx, ErrInvalidArgument); err != nil {
-				t.Fatalf("fake compositor did not exit cleanly: %v", err)
+			t.Cleanup(func() { infra.swayCmd.Stop(time.Second) })
+			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("startup with missing %s socket returned %v", tc.wantError, err)
 			}
 		})
 	}
@@ -2666,7 +2662,7 @@ func TestManagedSessionSocketReadinessRejectsFilesDirectoriesAndSymlinks(t *test
 		{"real unix socket", socket, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := sessionruntime.WaitForSocket(context.Background(), tc.path, 1, time.Millisecond)
+			err := sessionruntime.WaitForSocket(context.Background(), nil, tc.path, 1, time.Millisecond)
 			if tc.ready && err != nil {
 				t.Fatalf("real socket rejected: %v", err)
 			}
@@ -4731,6 +4727,27 @@ checked:
 		if hasStartupPhase(events, phase) {
 			t.Fatalf("startup passed canceled D-Bus readiness and entered %q", phase)
 		}
+	}
+	requireNoManagedSessionDirs(t, tmp)
+}
+
+func TestOpenSurfacesManagedDBusExitBeforeReadiness(t *testing.T) {
+	tmp := prepareHeadlessHelpers(t, false)
+	if err := os.WriteFile(filepath.Join(tmp, "bin", "dbus-daemon"), []byte("#!/bin/sh\nexit 23\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	opened, err := openSession(ctx, WithHeadless(SessionConfig{Timeouts: TimeoutPolicy{
+		Startup: 10 * time.Second, Poll: 5 * time.Second,
+	}}))
+	if opened != nil {
+		_ = opened.Close()
+		t.Fatal("startup succeeded without a live D-Bus process")
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 23 || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("startup should report the child exit status before the readiness deadline, got %v", err)
 	}
 	requireNoManagedSessionDirs(t, tmp)
 }

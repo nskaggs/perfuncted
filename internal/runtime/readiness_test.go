@@ -118,14 +118,14 @@ func TestPollConditionRejectsCancellationDuringSuccessfulProbe(t *testing.T) {
 // readiness, even if other Sway sockets are available on the host.
 func TestSwayReadinessMissingManagedRuntimeFailsClosed(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
-	err := WaitForSwayIPCSocket(context.Background(), missing, 1, time.Millisecond)
+	err := WaitForSwayIPCSocket(context.Background(), nil, missing, 1, time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "sway IPC socket") {
 		t.Fatalf("missing managed runtime unexpectedly ready: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := WaitForSwayIPCSocket(ctx, missing, 3, time.Millisecond); !errors.Is(err, context.Canceled) {
+	if err := WaitForSwayIPCSocket(ctx, nil, missing, 3, time.Millisecond); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled readiness must report caller cancellation: %v", err)
 	}
 }
@@ -146,7 +146,7 @@ func TestManagedSwayIPCReadinessUsesLiteralRuntimeAndRealSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	if err := WaitForSwayIPCSocket(context.Background(), own, 1, time.Millisecond); err != nil {
+	if err := WaitForSwayIPCSocket(context.Background(), nil, own, 1, time.Millisecond); err != nil {
 		t.Fatalf("real socket under literal runtime not ready: %v", err)
 	}
 	if err := listener.Close(); err != nil {
@@ -158,7 +158,7 @@ func TestManagedSwayIPCReadinessUsesLiteralRuntimeAndRealSocket(t *testing.T) {
 	if err := os.WriteFile(socket, []byte("fake"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := WaitForSwayIPCSocket(context.Background(), own, 1, time.Millisecond); err == nil {
+	if err := WaitForSwayIPCSocket(context.Background(), nil, own, 1, time.Millisecond); err == nil {
 		t.Fatal("non-socket file passed Sway IPC readiness")
 	}
 }
