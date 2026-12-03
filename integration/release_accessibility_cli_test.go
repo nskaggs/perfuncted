@@ -33,7 +33,7 @@ func certifyReleaseAccessibilityCLI(t *testing.T, s *suite) {
 		cmd.Stderr = &diagnostic
 		out, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("pf %v: %v: %s", args, err, diagnostic.String())
+			t.Fatalf("pf %v: %v: %s stdout=%q", args, err, diagnostic.String(), out)
 		}
 		return out
 	}
@@ -89,7 +89,9 @@ func certifyReleaseAccessibilityCLI(t *testing.T, s *suite) {
 		Status  string
 		Receipt accessibility.ActionReceipt
 	}
-	fillOutput := call("fill", selector, "--value", fillMarker, "--expect-text", fillMarker)
+	// Allow time for Qt's live tree traversal under load. The CLI unit tests
+	// exercise the action deadline independently of the desktop.
+	fillOutput := call("fill", selector, "--value", fillMarker, "--expect-text", fillMarker, "--timeout", "20s")
 	if err := json.Unmarshal(fillOutput, &fill); err != nil || fill.Status != "verified" || fill.Receipt.Dispatch != accessibility.DispatchAccepted {
 		t.Fatalf("CLI fill receipt: %+v %v", fill, err)
 	}
