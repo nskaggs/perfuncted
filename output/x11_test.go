@@ -238,6 +238,42 @@ func TestX11ListerDeduplicatesRepeatedRandROutputIDs(t *testing.T) {
 	}
 }
 
+func TestX11ListerSharesCRTCGeometryWithinOneSnapshot(t *testing.T) {
+	queries := 0
+	var width uint16 = 1024
+	conn := &x11.MockConnection{
+		DefaultScreenFunc: func() *xproto.ScreenInfo {
+			return &xproto.ScreenInfo{Root: 1, WidthInPixels: 1920, HeightInPixels: 1080}
+		},
+		GetScreenResourcesCurrentFunc: func(xproto.Window) x11.RandRScreenResourcesCookie {
+			return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{ConfigTimestamp: 12, Outputs: []randr.Output{10, 11}}, nil)
+		},
+		GetOutputInfoFunc: func(id randr.Output, _ xproto.Timestamp) x11.RandROutputInfoCookie {
+			name := "DP-1"
+			if id == 11 {
+				name = "HDMI-1"
+			}
+			return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionConnected, Crtc: 20, Name: []byte(name)}, nil)
+		},
+		GetCrtcInfoFunc: func(id randr.Crtc, timestamp xproto.Timestamp) x11.RandRCrtcInfoCookie {
+			if id != 20 || timestamp != 12 {
+				t.Fatalf("unexpected CRTC request: %d, %d", id, timestamp)
+			}
+			queries++
+			return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Width: width, Height: 768}, nil)
+		},
+	}
+	lister := &X11Lister{conn: conn, randrAvailable: true}
+	for i, expectedWidth := range []uint16{1024, 1280} {
+		width = expectedWidth
+		got, err := lister.List(t.Context())
+		if err != nil || len(got) != 2 || got[0].Name != "DP-1" || got[1].Name != "HDMI-1" ||
+			got[0].Geometry != got[1].Geometry || got[0].Geometry.W != int(width) || queries != i+1 {
+			t.Fatalf("snapshot %d: outputs=%+v err=%v CRTC queries=%d, want one new query at width %d", i+1, got, err, queries, width)
+		}
+	}
+}
+
 // The root fallback represents a drawable screen. A zero-sized root from a
 // broken X server is not an available display and must not be advertised.
 func TestX11ListerRejectsZeroSizedRootGeometry(t *testing.T) {
@@ -335,7 +371,7 @@ func TestX11RandROutputNamesRejectMalformedWireStrings(t *testing.T) {
 					return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Width: 1920, Height: 1080}, nil)
 				},
 			}
-			info, active, err := (&X11Lister{conn: conn}).randrOutput(context.Background(), 23, 19, 0)
+			info, active, err := (&X11Lister{conn: conn}).randrOutput(context.Background(), 23, 19, 0, make(map[randr.Crtc]*randr.GetCrtcInfoReply))
 			if err != nil || !active || info.Name != tc.want || !utf8.ValidString(info.Name) {
 				t.Fatalf("output name %q (active=%v err=%v), want %q", info.Name, active, err, tc.want)
 			}
@@ -381,7 +417,7 @@ func TestX11RandROutputAdversarialReplyMatrix(t *testing.T) {
 					return tc.crtc
 				},
 			}
-			out, active, err := (&X11Lister{conn: conn}).randrOutput(context.Background(), 23, 19, 23)
+			out, active, err := (&X11Lister{conn: conn}).randrOutput(context.Background(), 23, 19, 23, make(map[randr.Crtc]*randr.GetCrtcInfoReply))
 			if tc.wantError != "" {
 				if active || err == nil || !strings.Contains(err.Error(), tc.wantError) {
 					t.Fatalf("reply error: out=%+v active=%v err=%v", out, active, err)

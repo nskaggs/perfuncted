@@ -149,6 +149,7 @@ func (l *X11Lister) listRandROutputs(ctx context.Context, root xproto.Window, re
 
 	outputs := make([]Info, 0, len(resources.Outputs))
 	seen := make(map[randr.Output]struct{}, len(resources.Outputs))
+	controllers := make(map[randr.Crtc]*randr.GetCrtcInfoReply)
 	for _, id := range resources.Outputs {
 		if err := l.listStateError(ctx); err != nil {
 			return nil, err
@@ -164,7 +165,7 @@ func (l *X11Lister) listRandROutputs(ctx context.Context, root xproto.Window, re
 			continue
 		}
 		seen[id] = struct{}{}
-		info, active, err := l.randrOutput(ctx, id, resources.ConfigTimestamp, primary)
+		info, active, err := l.randrOutput(ctx, id, resources.ConfigTimestamp, primary, controllers)
 		if stateErr := l.listStateError(ctx); stateErr != nil {
 			return nil, stateErr
 		}
@@ -188,7 +189,7 @@ func (l *X11Lister) listRandROutputs(ctx context.Context, root xproto.Window, re
 	return outputs, nil
 }
 
-func (l *X11Lister) randrOutput(ctx context.Context, id randr.Output, timestamp xproto.Timestamp, primary randr.Output) (Info, bool, error) {
+func (l *X11Lister) randrOutput(ctx context.Context, id randr.Output, timestamp xproto.Timestamp, primary randr.Output, controllers map[randr.Crtc]*randr.GetCrtcInfoReply) (Info, bool, error) {
 	cookie := l.conn.GetOutputInfo(id, timestamp)
 	if cookie == nil {
 		return Info{}, false, fmt.Errorf("output/x11: get output info for %d returned no cookie", id)
@@ -211,21 +212,11 @@ func (l *X11Lister) randrOutput(ctx context.Context, id randr.Output, timestamp 
 	if outputInfo.Connection != randr.ConnectionConnected || outputInfo.Crtc == 0 {
 		return Info{}, false, nil
 	}
-	crtcCookie := l.conn.GetCrtcInfo(outputInfo.Crtc, timestamp)
-	if crtcCookie == nil {
-		return Info{}, false, fmt.Errorf("output/x11: get CRTC info for %d returned no cookie", outputInfo.Crtc)
-	}
-	crtcInfo, err := crtcCookie.Reply()
+	crtcInfo, err := l.randrController(outputInfo.Crtc, timestamp, controllers)
 	if err != nil {
-		return Info{}, false, fmt.Errorf("output/x11: get CRTC info for %d: %w", outputInfo.Crtc, err)
+		return Info{}, false, err
 	}
-	if crtcInfo == nil {
-		return Info{}, false, nil
-	}
-	if statusErr := randrStatusError(crtcInfo.Status); statusErr != nil {
-		return Info{}, false, fmt.Errorf("output/x11: get CRTC info for %d: %w", outputInfo.Crtc, statusErr)
-	}
-	if crtcInfo.Width == 0 || crtcInfo.Height == 0 {
+	if crtcInfo == nil || crtcInfo.Width == 0 || crtcInfo.Height == 0 {
 		return Info{}, false, nil
 	}
 	name := trimX11Name(outputInfo.Name)
@@ -246,6 +237,29 @@ func (l *X11Lister) randrOutput(ctx context.Context, id randr.Output, timestamp 
 		Primary:          id == primary,
 		Available:        true,
 	}, true, nil
+}
+
+// Mirrored outputs can share a controller. Reuse its reply for one snapshot
+// only, including when the controller currently supplies no drawable output.
+func (l *X11Lister) randrController(id randr.Crtc, timestamp xproto.Timestamp, controllers map[randr.Crtc]*randr.GetCrtcInfoReply) (*randr.GetCrtcInfoReply, error) {
+	if info, ok := controllers[id]; ok {
+		return info, nil
+	}
+	cookie := l.conn.GetCrtcInfo(id, timestamp)
+	if cookie == nil {
+		return nil, fmt.Errorf("output/x11: get CRTC info for %d returned no cookie", id)
+	}
+	info, err := cookie.Reply()
+	if err != nil {
+		return nil, fmt.Errorf("output/x11: get CRTC info for %d: %w", id, err)
+	}
+	if info != nil {
+		if statusErr := randrStatusError(info.Status); statusErr != nil {
+			return nil, fmt.Errorf("output/x11: get CRTC info for %d: %w", id, statusErr)
+		}
+	}
+	controllers[id] = info
+	return info, nil
 }
 
 // rootOutput preserves useful single-canvas behavior on X servers that do
