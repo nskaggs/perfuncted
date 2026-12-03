@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
 	pollpkg "github.com/nskaggs/perfuncted/v2/poll"
@@ -411,6 +412,7 @@ func poll(ctx context.Context, pollDur time.Duration, onCancel uint32, fn func(a
 				t.Stop()
 				return res, ctx.Err()
 			case <-t.C:
+				onCancel = res
 			}
 		}
 	}
@@ -444,6 +446,7 @@ func poll(ctx context.Context, pollDur time.Duration, onCancel uint32, fn func(a
 		case <-ctx.Done():
 			return res, ctx.Err()
 		case <-ticker.C:
+			onCancel = res
 		}
 	}
 }
@@ -538,13 +541,9 @@ func WaitForChange(ctx context.Context, sc Screenshotter, rect image.Rectangle, 
 // WaitForChange: use WaitForChange to detect when a transition begins (e.g. a click
 // triggers a page load), then WaitForNoChange to detect when it finishes settling.
 //
-// stable must be ≥ 1. A value of 5 with poll=200ms means the region must look
-// identical for one full second before returning.
+// stable must be ≥ 1. A value of 5 means the region must look
+// identical across five observations (four intervals between samples).
 func WaitForNoChange(ctx context.Context, sc Screenshotter, rect image.Rectangle, stable int, poll time.Duration, newHash Hasher) (uint32, error) {
-	ctx = contextutil.Default(ctx)
-	if err := checkAvailable(sc); err != nil {
-		return 0, err
-	}
 	return WaitForNoChangeFrom(ctx, sc, rect, 0, stable, poll, newHash)
 }
 
@@ -570,21 +569,14 @@ func newStableStreak(initial uint32, stable int) stableStreak {
 // advance folds one hash into the streak, reporting whether the region has now
 // looked unchanged for the required number of samples.
 func (s *stableStreak) advance(h uint32) (done bool, last uint32) {
-	if s.count > 0 && h == s.last {
+	if s.count == 0 || h != s.last {
+		s.last = h
+		s.count = 1
+	} else {
 		s.count++
-		if s.count >= s.stable {
-			return true, h
-		}
-		return false, h
 	}
-	s.last = h
-	s.count = 1
-	return false, h
+	return s.count >= s.stable, h
 }
-
-// changed records a certain change that was observed without hashing, so the
-// next hash restarts the streak rather than extending it.
-func (s *stableStreak) changed() { s.count = 0 }
 
 // canonicalHashProbe answers polls from a backend that can hash its framebuffer
 // in place, which is what keeps a full-screen settle loop from materializing an
@@ -626,52 +618,35 @@ func canonicalHashProbe(
 	}
 }
 
-// grabHashProbe compares through Grab. Before hashing, it compares the top-left
-// pixel with the previous sample: if that changed the hashes cannot match, so
-// the full-image hash is skipped and the streak restarts. This is conservative —
-// it only skips a hash when a change is certain.
-func grabHashProbe(
-	ctx context.Context,
-	sc Screenshotter,
-	rect image.Rectangle,
-	newHash Hasher,
-	streak *stableStreak,
-) func(int) (bool, uint32, error) {
-	var sentinel color.RGBA
-	sentinelSet := false
+// Every captured frame can start a stable run, including the first frame
+// after a visible change. Use the same region validation as WaitForChange.
+func grabHashProbe(ctx context.Context, sc Screenshotter, rect image.Rectangle, newHash Hasher, streak *stableStreak) func(int) (bool, uint32, error) {
 	return func(int) (bool, uint32, error) {
-		img, err := sc.Grab(ctx, rect)
+		h, err := grabImageHash(ctx, sc, rect, newHash, true)
 		if err != nil {
-			return false, 0, err
+			return false, h, err
 		}
-		if err := checkImage(img, "wait-for-no-change grab"); err != nil {
-			return false, 0, err
-		}
-		if !validPackedImageLayout(img) {
-			return false, 0, fmt.Errorf("find: wait-for-no-change grab: malformed image layout: %w", ErrInvalidFrame)
-		}
-		b := img.Bounds()
-		if b.Empty() {
-			return false, 0, fmt.Errorf("find: wait-for-no-change grab returned empty image")
-		}
-		cur := color.RGBAModel.Convert(img.At(b.Min.X, b.Min.Y)).(color.RGBA) //nolint:errcheck // color.RGBAModel.Convert always returns color.RGBA
-		if sentinelSet && cur != sentinel {
-			sentinel = cur
-			streak.changed()
-			// Keep polling until stable, but skip this round's hash.
-			return false, streak.last, nil
-		}
-		sentinel = cur
-		sentinelSet = true
-		done, h := streak.advance(PixelHash(img, newHash))
+		done, h := streak.advance(h)
 		return done, h, nil
 	}
 }
 
 // WaitForNoChangeFrom is the same as WaitForNoChange but accepts an initial hash
 // to avoid the first capture if the caller already knows the current state.
-// If initial is 0, the first capture is performed immediately.
+// An initial value of 0 starts an empty streak. Use WaitForNoChangeAfter
+// when zero is the hash of a known observation.
 func WaitForNoChangeFrom(ctx context.Context, sc Screenshotter, rect image.Rectangle, initial uint32, stable int, pollDur time.Duration, newHash Hasher) (uint32, error) {
+	return waitForNoChange(ctx, sc, rect, newStableStreak(initial, stable), pollDur, newHash)
+}
+
+// WaitForNoChangeAfter counts the observed hash as the first sample, including
+// when that hash is zero. It always makes at least one fresh observation.
+func WaitForNoChangeAfter(ctx context.Context, sc Screenshotter, rect image.Rectangle, observed uint32, stable int, pollDur time.Duration, newHash Hasher) (uint32, error) {
+	streak := stableStreak{last: observed, count: 1, stable: max(1, stable)}
+	return waitForNoChange(ctx, sc, rect, streak, pollDur, newHash)
+}
+
+func waitForNoChange(ctx context.Context, sc Screenshotter, rect image.Rectangle, streak stableStreak, pollDur time.Duration, newHash Hasher) (uint32, error) {
 	ctx = contextutil.Default(ctx)
 	if err := checkAvailable(sc); err != nil {
 		return 0, err
@@ -685,8 +660,6 @@ func WaitForNoChangeFrom(ctx context.Context, sc Screenshotter, rect image.Recta
 	if rect.Empty() {
 		return 0, fmt.Errorf("find: wait-for-no-change region %v covers no pixels: %w", rect, ErrEmptyRegion)
 	}
-	streak := newStableStreak(initial, stable)
-
 	probe := canonicalHashProbe(ctx, sc, rect, newHash, &streak)
 	if probe == nil {
 		probe = grabHashProbe(ctx, sc, rect, newHash, &streak)
@@ -1031,8 +1004,8 @@ func LocateExact(ctx context.Context, sc Screenshotter, searchArea image.Rectang
 	return match, matchErr
 }
 
-// validPackedImageLayout prevents image.Image.At from panicking on truncated
-// RGBA/NRGBA captures. Generic images retain their own At implementation.
+// Keep the RGBA hot paths allocation-free and validate the layouts of other
+// standard image types before hashing or inspecting pixels.
 func validPackedImageLayout(img image.Image) bool {
 	switch packed := img.(type) {
 	case *image.RGBA:
@@ -1042,7 +1015,7 @@ func validPackedImageLayout(img image.Image) bool {
 		size, ok := packedBufferSize(packed.Rect, packed.Stride)
 		return ok && len(packed.Pix) >= size
 	default:
-		return true
+		return capture.ValidateImageLayout(img) == nil
 	}
 }
 

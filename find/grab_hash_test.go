@@ -194,6 +194,42 @@ func TestWaitForNoChangeFromUsesCanonicalHashFastPath(t *testing.T) {
 	}
 }
 
+func TestStableSampleCountWithZeroHash(t *testing.T) {
+	rect := image.Rect(0, 0, 4, 4)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name      string
+		stable    int
+		observed  bool
+		wantCalls int
+	}{
+		{"single sample", 1, false, 1},
+		{"unseeded zero", 2, false, 2},
+		{"observed zero", 2, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sc := &canonicalSettlingScreenshotter{hashes: []uint32{0}, canonical: true}
+			wait := WaitForNoChangeFrom
+			if tc.observed {
+				wait = WaitForNoChangeAfter
+			}
+			got, err := wait(ctx, sc, rect, 0, tc.stable, time.Millisecond, nil)
+			if err != nil || got != 0 || sc.regionCalls != tc.wantCalls {
+				t.Fatalf("hash %08x, captures %d, err %v; want zero in %d captures", got, sc.regionCalls, err, tc.wantCalls)
+			}
+		})
+	}
+}
+
+func TestWaitForNoChangeRejectsIncompleteGrayscaleCapture(t *testing.T) {
+	rect := image.Rect(0, 0, 4, 4)
+	sc := malformedCaptureBackend{frame: &image.Gray{Rect: rect, Stride: 4, Pix: make([]byte, 12)}}
+	_, err := WaitForNoChange(context.Background(), sc, rect, 1, time.Millisecond, nil)
+	if !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("incomplete capture error = %v, want ErrInvalidFrame", err)
+	}
+}
+
 // A caller-supplied hasher is not interchangeable with a backend-local checksum,
 // so it must keep using Grab even when the backend is marked canonical.
 func TestWaitForNoChangeFromFallsBackToGrabForCustomHasher(t *testing.T) {

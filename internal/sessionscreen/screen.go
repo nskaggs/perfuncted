@@ -378,7 +378,7 @@ func (s *state) WaitForSettle(
 	if openErr := s.gate.EnsureOpen(); openErr != nil {
 		return 0, openErr
 	}
-	stableHash, err := find.WaitForNoChangeFrom(
+	stableHash, err := find.WaitForNoChangeAfter(
 		ctx,
 		s.backend,
 		rect,

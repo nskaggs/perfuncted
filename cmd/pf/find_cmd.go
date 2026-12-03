@@ -234,23 +234,19 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 				return err
 			}
 			defer pf.Close()
-			initial, err := pf.Screen().WithContext(ctx).GrabRegionHash(r)
-			if err != nil {
-				return err
-			}
-			h, err := pf.Screen().WithContext(ctx).WaitForChange(r, initial, poll)
-			if err != nil {
-				return err
-			}
+			screen := pf.Screen().WithContext(ctx)
+			var h uint32
 			if vfStable > 1 {
-				h, err = pf.Screen().WithContext(ctx).WaitForNoChange(
-					r,
-					vfStable,
-					poll,
-				)
-				if err != nil {
-					return err
+				h, err = screen.WaitForSettle(r, nil, vfStable, poll)
+			} else {
+				initial, captureErr := screen.GrabRegionHash(r)
+				if captureErr != nil {
+					return captureErr
 				}
+				h, err = screen.WaitForChange(r, initial, poll)
+			}
+			if err != nil {
+				return err
 			}
 			return writeCLIOutput(cmd.OutOrStdout(), "%08x\n", h)
 		},

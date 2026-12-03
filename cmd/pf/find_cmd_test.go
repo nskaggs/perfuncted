@@ -189,6 +189,37 @@ func TestFindVisibleChangeDoesNotPublishPartialHashAfterLateCaptureFailure(t *te
 	}
 }
 
+func TestVisibleChangeCountsConsecutiveCaptures(t *testing.T) {
+	before := pftest.SolidImage(8, 8, color.RGBA{R: 255, A: 255})
+	transition := pftest.SolidImage(8, 8, color.RGBA{G: 255, A: 255})
+	after := pftest.SolidImage(8, 8, color.RGBA{B: 255, A: 255})
+	for _, tc := range []struct {
+		stable int
+		frames []image.Image
+	}{
+		{2, []image.Image{before, after, after}},
+		{3, []image.Image{before, transition, transition, after, after, after}},
+	} {
+		reads := 0
+		args := []string{"find", "wait-for-visible-change", "--rect", "0,0,8,8", "--poll", "1ms", "--stable", fmt.Sprint(tc.stable)}
+		stdout, stderr, exit := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				return pftest.New(&pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) {
+					if reads == len(tc.frames) {
+						return nil, io.ErrUnexpectedEOF
+					}
+					reads++
+					return tc.frames[reads-1], nil
+				}}, nil, nil, nil), nil
+			}
+		})
+		want := fmt.Sprintf("%08x\n", find.PixelHash(after, nil))
+		if exit != 0 || stdout != want || reads != len(tc.frames) {
+			t.Fatalf("stable=%d reads=%d exit=%d stdout=%q stderr=%q want %q", tc.stable, reads, exit, stdout, stderr, want)
+		}
+	}
+}
+
 func TestFindImageAllCLI(t *testing.T) {
 	ref := image.NewNRGBA(image.Rect(0, 0, 1, 1))
 	ref.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 255})

@@ -358,6 +358,10 @@ func TestFindRejectsPartialCapturedRegionGeometryWithoutFalseMatches(t *testing.
 			_, err := GrabHash(context.Background(), capture, image.Rect(10, 10, 12, 12), nil)
 			return err
 		}},
+		{"stable region", func() error {
+			_, err := WaitForNoChange(context.Background(), capture, image.Rect(10, 10, 12, 12), 2, time.Millisecond, nil)
+			return err
+		}},
 		{"compact scan", func() error {
 			_, err := ScanFor(context.Background(), capture, []image.Rectangle{image.Rect(10, 10, 11, 11), image.Rect(11, 10, 12, 11)}, []uint32{hash, hash}, 0, nil)
 			return err
@@ -1419,48 +1423,38 @@ func TestClampPoll_PositivePassThrough(t *testing.T) {
 	}
 }
 
-// ── WaitForNoChange adaptive – pixel sentinel change path ─────────────────────
-
-// TestWaitForNoChange_AdaptivePoll_SentinelChange exercises the fast pixel
-// check that resets the streak when the top-left pixel changes.
-func TestWaitForNoChange_AdaptivePoll_SentinelChange(t *testing.T) {
+func TestWaitForNoChange_AdaptivePoll_ColorChange(t *testing.T) {
 	red := solidRGBA(color.RGBA{R: 255, A: 255})
 	blue := solidRGBA(color.RGBA{B: 255, A: 255})
 
 	// Pattern: red, blue, blue, blue → streak of 3 blues should reach stable=3.
-	sc := newSeqScreen(red, blue, blue, blue, blue, blue)
+	sc := newSeqScreen(red, blue, blue, blue)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
 	_, err := WaitForNoChange(ctx, sc, image.Rect(0, 0, 4, 4), 3, 0, nil)
 	if err != nil {
-		t.Fatalf("WaitForNoChange sentinel change: unexpected error: %v", err)
+		t.Fatalf("WaitForNoChange color change: unexpected error: %v", err)
 	}
 }
 
-// TestWaitForNoChange_FixedPoll_SentinelChange exercises the sentinel pixel
-// fast-reject path in the fixed-poll branch of WaitForNoChangeFrom.
-func TestWaitForNoChange_FixedPoll_SentinelChange(t *testing.T) {
+func TestWaitForNoChange_FixedPoll_ColorChange(t *testing.T) {
 	red := solidRGBA(color.RGBA{R: 255, A: 255})
 	blue := solidRGBA(color.RGBA{B: 255, A: 255})
 
-	// red → blue (sentinel change) → blue → blue → stable=2
-	sc := newSeqScreen(red, blue, blue, blue, blue, blue)
+	sc := newSeqScreen(red, blue, blue)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
 	_, err := WaitForNoChange(ctx, sc, image.Rect(0, 0, 4, 4), 2, 5*time.Millisecond, nil)
 	if err != nil {
-		t.Fatalf("WaitForNoChange fixed-poll sentinel: unexpected error: %v", err)
+		t.Fatalf("WaitForNoChange fixed-poll: unexpected error: %v", err)
 	}
 }
 
-// TestWaitForNoChange_FixedPoll_SentinelTimeout ensures timeout when sentinel
-// keeps changing in the fixed-poll path. Uses changingScreenshotter which
-// truly alternates forever (never stabilises).
-func TestWaitForNoChange_FixedPoll_SentinelTimeout(t *testing.T) {
+func TestWaitForNoChange_FixedPoll_ChangingUntilTimeout(t *testing.T) {
 	sc := &changingScreenshotter{}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -1468,7 +1462,7 @@ func TestWaitForNoChange_FixedPoll_SentinelTimeout(t *testing.T) {
 
 	_, err := WaitForNoChange(ctx, sc, image.Rect(0, 0, 4, 4), 5, 5*time.Millisecond, nil)
 	if err == nil {
-		t.Fatal("WaitForNoChange fixed-poll sentinel: expected timeout")
+		t.Fatal("WaitForNoChange fixed-poll: expected timeout")
 	}
 }
 
@@ -1614,8 +1608,7 @@ func TestEmptyImageFromGrabRejectedByWaitForNoChange(t *testing.T) {
 }
 
 // TestWaitForNoChange_TimeoutReturnsLastHash verifies that WaitForNoChangeFrom
-// returns the last computed hash on timeout instead of zero when the fast
-// sentinel path keeps skipping full hashes.
+// returns the last computed hash on timeout as the source alternates between two colors.
 func TestWaitForNoChange_TimeoutReturnsLastHash(t *testing.T) {
 	want := PixelHash(solidRGBA(color.RGBA{R: 0x12, G: 0x34, B: 0x56, A: 0xff}), nil)
 
@@ -1640,8 +1633,12 @@ func TestWaitForNoChange_TimeoutReturnsLastHash(t *testing.T) {
 			if got == 0 {
 				t.Fatal("WaitForNoChangeFrom: returned 0 on timeout; want last observed hash")
 			}
-			if got != want {
-				t.Fatalf("WaitForNoChangeFrom: timeout returned %08x, want %08x", got, want)
+			last := want
+			if sc.count > 0 && sc.count%2 == 0 {
+				last = PixelHash(solidRGBA(color.RGBA{R: 0x78, G: 0x9a, B: 0xbc, A: 0xff}), nil)
+			}
+			if got != last {
+				t.Fatalf("WaitForNoChangeFrom: timeout returned %08x, want %08x", got, last)
 			}
 		})
 	}
@@ -3249,7 +3246,7 @@ func TestNoChangeProbeRejectsEmptyGrabWithoutAdvancingStreak(t *testing.T) {
 	streak := newStableStreak(0, 2)
 	probe := grabHashProbe(context.Background(), genericEmptyFrameScreenshotter{}, image.Rect(0, 0, 2, 2), nil, &streak)
 	done, hash, err := probe(0)
-	if done || hash != 0 || err == nil || !strings.Contains(err.Error(), "empty image") {
+	if done || hash != 0 || !errors.Is(err, ErrInvalidFrame) {
 		t.Fatalf("empty grab counted as stable: done=%v hash=%d err=%v", done, hash, err)
 	}
 }
@@ -3745,9 +3742,8 @@ func TestStableStreakConfirmedChangeResetsEarlierSamples(t *testing.T) {
 	if done, _ := streak.advance(hash); done {
 		t.Fatal("two matching samples declared three-sample stability")
 	}
-	streak.changed()
-	if streak.count != 0 {
-		t.Fatalf("confirmed change retained %d previous samples", streak.count)
+	if done, _ := streak.advance(hash + 1); done || streak.count != 1 {
+		t.Fatalf("new run started with %d samples", streak.count)
 	}
 	for i := 1; i < 3; i++ {
 		if done, got := streak.advance(hash); done || got != hash {
