@@ -45,6 +45,8 @@ type Command struct {
 	// routing keys always come from the session. A routing key absent from the
 	// session is removed from the child environment. An empty, non-nil slice
 	// intentionally launches with only the routing keys present in the session.
+	// WAYLAND_SOCKET is removed because Launch does not pass a Wayland socket
+	// descriptor to the child.
 	Env []string
 	// Stdin supplies standard input to the child.
 	Stdin io.Reader
@@ -96,6 +98,9 @@ func (s *sessionCore) Launch(
 		base := env.FromEnviron(command.Env).Without(sessionRoutingKeys...)
 		execCommand.Env = env.Merge(base.EnvList(), s.routingEnvironment()...)
 	}
+	execCommand.Env = slices.DeleteFunc(execCommand.Env, func(entry string) bool {
+		return strings.HasPrefix(entry, "WAYLAND_SOCKET=")
+	})
 	execCommand.Stdin = command.Stdin
 	execCommand.Stdout = command.Stdout
 	execCommand.Stderr = command.Stderr

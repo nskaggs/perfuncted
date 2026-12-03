@@ -208,6 +208,39 @@ func TestApplicationLaunchUsesSessionRoutingWithCustomEnvironment(t *testing.T) 
 
 func TestSyntheticApplicationChildExit(t *testing.T) {}
 
+func TestApplicationLaunchDropsUnpassedWaylandSocketDescriptor(t *testing.T) {
+	core := newSessionForTesting(nil, nil, nil, nil, nil)
+	core.env = env.FromEnviron([]string{"WAYLAND_DISPLAY=selected-display", "WAYLAND_SOCKET=71"})
+	session := wrapSession(core)
+	t.Cleanup(func() { _ = session.Close() })
+	for _, tc := range []struct {
+		name string
+		env  []string
+	}{
+		{"runtime environment", nil},
+		{"explicit environment", []string{"WAYLAND_SOCKET=72"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			app, err := session.Launch(Command{
+				Name:   "sh",
+				Args:   []string{"-c", `printf '%s|%s' "$WAYLAND_DISPLAY" "${WAYLAND_SOCKET-unset}"`},
+				Env:    tc.env,
+				Stdout: &out,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := app.Wait(); err != nil {
+				t.Fatal(err)
+			}
+			if got := out.String(); got != "selected-display|unset" {
+				t.Fatalf("child display environment = %q", got)
+			}
+		})
+	}
+}
+
 func TestApplicationExitRetiresProcessGroupAndPreservesExitResult(t *testing.T) {
 	session := newSessionForTesting(nil, nil, nil, nil, nil)
 	t.Cleanup(func() { _ = session.Close() })

@@ -91,7 +91,7 @@ func (r Runtime) WithSession(xdgRuntimeDir, waylandDisplay, dbusAddr string) Run
 		delete(out.vars, key)
 	}
 	out.vars["XDG_SESSION_TYPE"] = "wayland"
-	for _, key := range []string{"DISPLAY", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE"} {
+	for _, key := range []string{"DISPLAY", "WAYLAND_SOCKET", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE"} {
 		delete(out.vars, key)
 	}
 	return out

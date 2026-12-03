@@ -10,7 +10,7 @@ import (
 
 func TestRuntimeSnapshotsDoNotLeakHostOrMutateOriginals(t *testing.T) {
 	original := FromEnviron([]string{
-		"DISPLAY=:19", "WAYLAND_DISPLAY=wayland-host", "XDG_RUNTIME_DIR=/run/user/19",
+		"DISPLAY=:19", "WAYLAND_DISPLAY=wayland-host", "WAYLAND_SOCKET=71", "XDG_RUNTIME_DIR=/run/user/19",
 		"AT_SPI_BUS=host-accessibility", "ATSPI_BUS_ADDRESS=host-a11y",
 		"AT_SPI_BUS_ADDRESS=host-legacy-a11y", "HYPRLAND_INSTANCE_SIGNATURE=host-signature",
 		"SWAYSOCK=host-sway", "KEY=first=second", "INVALID", "=empty-key", "KEY=overridden=third",
@@ -25,14 +25,14 @@ func TestRuntimeSnapshotsDoNotLeakHostOrMutateOriginals(t *testing.T) {
 		t.Fatalf("empty key was not parsed verbatim %q %v", value, ok)
 	}
 	moved := original.WithSession("/run/user/42", "wayland-42", "unix:path=/run/user/42/bus")
-	if moved.Has("DISPLAY") || moved.Has("SWAYSOCK") || moved.Has("HYPRLAND_INSTANCE_SIGNATURE") || moved.Has("ATSPI_BUS_ADDRESS") {
+	if moved.Has("DISPLAY") || moved.Has("WAYLAND_SOCKET") || moved.Has("SWAYSOCK") || moved.Has("HYPRLAND_INSTANCE_SIGNATURE") || moved.Has("ATSPI_BUS_ADDRESS") {
 		t.Fatalf("managed session leaked host desktop routing: %v", moved.EnvList())
 	}
 	if got := moved.Get("WAYLAND_DISPLAY"); got != "wayland-42" {
 		t.Fatalf("managed session display = %q", got)
 	}
-	if got := original.Get("DISPLAY"); got != ":19" {
-		t.Fatalf("source changed after managed-session clone: %q", got)
+	if original.Get("DISPLAY") != ":19" || original.Get("WAYLAND_SOCKET") != "71" {
+		t.Fatal("source changed after managed-session clone")
 	}
 	isolated := moved.With("KEY", "child").Without("DBUS_SESSION_BUS_ADDRESS", "KEY")
 	if isolated.Has("DBUS_SESSION_BUS_ADDRESS") || isolated.Has("KEY") {
