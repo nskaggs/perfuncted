@@ -2,6 +2,8 @@ package x11
 
 import (
 	"context"
+	"fmt"
+	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/composite"
@@ -58,18 +60,31 @@ func NewXgbConnection(displayName string) (*XgbConnection, error) {
 	return &XgbConnection{conn: conn}, nil
 }
 
-// NewXgbConnectionSetupContext connects with a cancelable setup handshake.
-// The caller owns the established connection after the handshake succeeds.
-func NewXgbConnectionSetupContext(ctx context.Context, displayName string) (*XgbConnection, error) {
+// OpenWithSetup bounds X11 authentication and backend initialization. A
+// successful connection belongs to the caller independently of ctx.
+func OpenWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error) (*XgbConnection, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	conn, err := xgb.NewConnDisplaySetupContext(ctx, displayName)
 	if err != nil {
+		if canceled := ctx.Err(); canceled != nil {
+			err = canceled
+		}
+		return nil, fmt.Errorf("connect to display %q: %w", displayName, err)
+	}
+	adapter := &XgbConnection{conn: conn}
+	stop := context.AfterFunc(ctx, conn.Abort)
+	err = setup(adapter)
+	stop()
+	if canceled := ctx.Err(); canceled != nil {
+		err = fmt.Errorf("initialize display %q: %w", displayName, canceled)
+	}
+	if err != nil {
+		conn.Abort()
 		return nil, err
 	}
-	return &XgbConnection{conn: conn}, nil
+	return adapter, nil
 }
-
-// Abort interrupts pending replies without waiting for the X11 server.
-func (c *XgbConnection) Abort() { c.conn.Abort() }
 
 func (c *XgbConnection) Close() {
 	c.conn.Close()
@@ -80,7 +95,12 @@ func (c *XgbConnection) Sync() {
 }
 
 func (c *XgbConnection) DefaultScreen() *xproto.ScreenInfo {
-	return xproto.Setup(c.conn).DefaultScreen(c.conn)
+	roots := c.Setup().Roots
+	index := c.conn.DefaultScreen
+	if index < 0 || index >= len(roots) {
+		return nil
+	}
+	return &roots[index]
 }
 
 func (c *XgbConnection) Setup() *xproto.SetupInfo {

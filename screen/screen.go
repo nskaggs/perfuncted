@@ -118,7 +118,7 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Screenshotter, err
 	}
 	display, socket, selected := rt.Display(), rt.SocketPath(), rt.Get("PF_SCREEN_BACKEND")
 	bus := rt.Get("DBUS_SESSION_BUS_ADDRESS")
-	x11 := func() (Screenshotter, error) { return NewX11Backend(display) }
+	x11 := func() (Screenshotter, error) { return newX11BackendContext(ctx, display) }
 	if display != "" && socket == "" && selected == "" {
 		return openScreenBackends(ctx, nil, x11)
 	}

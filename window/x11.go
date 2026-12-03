@@ -53,12 +53,25 @@ type X11Backend struct {
 // NewX11Backend connects to the X11 display and interns the EWMH atoms needed
 // for window management. Pass an empty string to use the DISPLAY environment variable.
 func NewX11Backend(displayName string) (*X11Backend, error) {
-	conn, err := x11.NewXgbConnection(displayName)
+	return newX11BackendContext(context.Background(), displayName)
+}
+
+func newX11BackendContext(ctx context.Context, displayName string) (*X11Backend, error) {
+	b := &X11Backend{}
+	conn, err := x11.OpenWithSetup(ctx, displayName, b.initialize)
 	if err != nil {
-		return nil, fmt.Errorf("window/x11: connect to display %q: %w", displayName, err)
+		return nil, fmt.Errorf("window/x11: %w", err)
 	}
-	b := &X11Backend{conn: conn}
-	b.root = conn.DefaultScreen().Root
+	b.conn = conn
+	return b, nil
+}
+
+func (b *X11Backend) initialize(conn *x11.XgbConnection) error {
+	screen := conn.DefaultScreen()
+	if screen == nil {
+		return errors.New("missing default screen")
+	}
+	b.root = screen.Root
 
 	atoms := map[string]*xproto.Atom{
 		"_NET_CLIENT_LIST":             &b.atomNetClientList,
@@ -75,14 +88,16 @@ func NewX11Backend(displayName string) (*X11Backend, error) {
 		"UTF8_STRING":                  &b.atomUTF8String,
 	}
 	for name, ptr := range atoms {
-		rep, err := b.conn.InternAtom(false, uint16(len(name)), name).Reply()
+		rep, err := conn.InternAtom(false, uint16(len(name)), name).Reply()
 		if err != nil {
-			conn.Close()
-			return nil, fmt.Errorf("window/x11: intern atom %q: %w", name, err)
+			return fmt.Errorf("intern atom %q: %w", name, err)
+		}
+		if rep == nil {
+			return fmt.Errorf("intern atom %q returned no reply", name)
 		}
 		*ptr = rep.Atom
 	}
-	return b, nil
+	return nil
 }
 
 func (b *X11Backend) activeWindow() (xproto.Window, error) {

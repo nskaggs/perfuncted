@@ -9,7 +9,6 @@ import (
 	"net"
 	"slices"
 	"sync/atomic"
-	"time"
 	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
@@ -31,21 +30,13 @@ func NewX11Lister(display string) (*X11Lister, error) {
 }
 
 func newX11ListerContext(ctx context.Context, display string) (*X11Lister, error) {
-	setupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	conn, err := x11.NewXgbConnectionSetupContext(setupCtx, display)
+	var randrAvailable bool
+	conn, err := x11.OpenWithSetup(ctx, display, func(conn *x11.XgbConnection) error {
+		randrAvailable = conn.InitRandR() == nil
+		return nil
+	})
 	if err != nil {
-		if ctxErr := setupCtx.Err(); ctxErr != nil {
-			err = ctxErr
-		}
-		return nil, fmt.Errorf("output/x11: connect to display %q: %w", display, err)
-	}
-	stop := context.AfterFunc(setupCtx, conn.Abort)
-	randrAvailable := conn.InitRandR() == nil
-	stop()
-	if err := setupCtx.Err(); err != nil {
-		conn.Abort()
-		return nil, fmt.Errorf("output/x11: initialize RandR: %w", err)
+		return nil, fmt.Errorf("output/x11: %w", err)
 	}
 	return &X11Lister{conn: conn, randrAvailable: randrAvailable}, nil
 }

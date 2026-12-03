@@ -207,7 +207,7 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Manager, error) { 
 		return nil, err
 	}
 	if display := rt.Display(); display != "" && rt.SocketPath() == "" {
-		return openX11Runtime(display)
+		return openX11Runtime(ctx, display)
 	}
 	compositorKind, detectErr := compositor.DetectRuntimeContext(ctx, rt)
 	if detectErr != nil {
@@ -249,7 +249,7 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Manager, error) { 
 			return nil, ctxErr
 		}
 		if display := rt.Display(); display != "" {
-			return openX11Runtime(display)
+			return openX11Runtime(ctx, display)
 		}
 		return nil, fmt.Errorf("window: unsupported Wayland compositor")
 
@@ -258,7 +258,7 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Manager, error) { 
 		if d == "" {
 			return nil, fmt.Errorf("window: no display (set WAYLAND_DISPLAY or DISPLAY)")
 		}
-		return openX11Runtime(d)
+		return openX11Runtime(ctx, d)
 	}
 }
 
@@ -282,8 +282,8 @@ func openGNOMERuntimeContext(ctx context.Context, rt env.Runtime) (Manager, erro
 
 // openX11Runtime does not expose a typed-nil backend when the X11
 // connection cannot be established.
-func openX11Runtime(display string) (Manager, error) {
-	backend, err := NewX11Backend(display)
+func openX11Runtime(ctx context.Context, display string) (Manager, error) {
+	backend, err := newX11BackendContext(ctx, display)
 	if err != nil {
 		return nil, err
 	}

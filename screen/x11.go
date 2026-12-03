@@ -211,18 +211,27 @@ type X11Backend struct {
 // NewX11Backend opens a connection to the X11 display specified by displayName
 // (e.g. ":0"). Pass an empty string to use the DISPLAY environment variable.
 func NewX11Backend(displayName string) (*X11Backend, error) {
-	conn, err := x11.NewXgbConnection(displayName)
+	return newX11BackendContext(context.Background(), displayName)
+}
+
+func newX11BackendContext(ctx context.Context, displayName string) (*X11Backend, error) {
+	b := &X11Backend{}
+	conn, err := x11.OpenWithSetup(ctx, displayName, func(conn *x11.XgbConnection) error {
+		b.screen = conn.DefaultScreen()
+		if b.screen == nil {
+			return errors.New("missing default screen")
+		}
+		b.root = b.screen.Root
+		b.hasComposite = conn.InitComposite() == nil
+		if active, atomErr := conn.InternAtom(true, uint16(len("_NET_ACTIVE_WINDOW")), "_NET_ACTIVE_WINDOW").Reply(); atomErr == nil && active != nil {
+			b.activeAtom = active.Atom
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("screen/x11: connect to display %q: %w", displayName, err)
+		return nil, fmt.Errorf("screen/x11: %w", err)
 	}
-	sc := conn.DefaultScreen()
-	b := &X11Backend{conn: conn, root: sc.Root, screen: sc}
-	if b.conn.InitComposite() == nil {
-		b.hasComposite = true
-	}
-	if active, atomErr := b.conn.InternAtom(true, uint16(len("_NET_ACTIVE_WINDOW")), "_NET_ACTIVE_WINDOW").Reply(); atomErr == nil && active != nil {
-		b.activeAtom = active.Atom
-	}
+	b.conn = conn
 	return b, nil
 }
 
