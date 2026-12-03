@@ -95,7 +95,7 @@ func (b *GnomeNativeScreenBackend) Grab(ctx context.Context, rect image.Rectangl
 	if err != nil {
 		return nil, fmt.Errorf("screen/gnome-native: decode PNG: %w", err)
 	}
-	return normalizeGnomeCapture(img, capture)
+	return normalizeGnomeCapture(ctx, img, capture)
 }
 
 func checkGnomeCapturedRegion(capture gnomebridge.ScreenCapture, rect image.Rectangle) error {
@@ -124,7 +124,10 @@ func validateGnomeCaptureRect(rect image.Rectangle) error {
 	return nil
 }
 
-func normalizeGnomeCapture(img image.Image, capture gnomebridge.ScreenCapture) (image.Image, error) {
+func normalizeGnomeCapture(ctx context.Context, img image.Image, capture gnomebridge.ScreenCapture) (image.Image, error) {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return nil, err
+	}
 	if util.IsNil(img) {
 		return nil, fmt.Errorf("screen/gnome-native: capture returned a nil image")
 	}
@@ -148,22 +151,28 @@ func normalizeGnomeCapture(img image.Image, capture gnomebridge.ScreenCapture) (
 	if capture.Width == capture.PixelWidth && capture.Height == capture.PixelHeight {
 		return img, nil
 	}
-	return resizeNearest(img, int(capture.Width), int(capture.Height)), nil
+	return resizeNearest(ctx, img, int(capture.Width), int(capture.Height))
 }
 
-func resizeNearest(src image.Image, width, height int) image.Image {
+func resizeNearest(ctx context.Context, src image.Image, width, height int) (image.Image, error) {
 	dst := image.NewRGBA(image.Rect(0, 0, width, height))
 	srcBounds := src.Bounds()
 	srcWidth := srcBounds.Dx()
 	srcHeight := srcBounds.Dy()
 	for y := 0; y < height; y++ {
-		srcY := srcBounds.Min.Y + y*srcHeight/height
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
+			return nil, err
+		}
+		srcY := srcBounds.Min.Y + int(int64(y)*int64(srcHeight)/int64(height))
 		for x := 0; x < width; x++ {
-			srcX := srcBounds.Min.X + x*srcWidth/width
+			srcX := srcBounds.Min.X + int(int64(x)*int64(srcWidth)/int64(width))
 			dst.Set(x, y, src.At(srcX, srcY))
 		}
 	}
-	return dst
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return nil, err
+	}
+	return dst, nil
 }
 
 // GrabFullHash returns a pixel hash for the full screen.

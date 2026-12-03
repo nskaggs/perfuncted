@@ -40,7 +40,7 @@ func TestNormalizeGnomeCaptureRejectsMalformedGeometryMatrix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			capture := valid
 			tc.change(&capture)
-			got, err := normalizeGnomeCapture(frame, capture)
+			got, err := normalizeGnomeCapture(context.Background(), frame, capture)
 			if got != nil || err == nil || !strings.Contains(err.Error(), "invalid capture geometry") {
 				t.Fatalf("malformed capture returned image=%v error=%v", got, err)
 			}
@@ -53,7 +53,7 @@ func TestNormalizeGnomeCaptureRejectsMalformedGeometryMatrix(t *testing.T) {
 func TestNormalizeGnomeCaptureIdentityPreservesFrame(t *testing.T) {
 	frame := image.NewRGBA(image.Rect(7, 9, 9, 11))
 	capture := gnomebridge.ScreenCapture{Width: 2, Height: 2, PixelWidth: 2, PixelHeight: 2, Scale: 1}
-	got, err := normalizeGnomeCapture(frame, capture)
+	got, err := normalizeGnomeCapture(context.Background(), frame, capture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestNormalizeGnomeCaptureIdentityPreservesFrame(t *testing.T) {
 func TestNormalizeGnomeCaptureRejectsTypedNilFrame(t *testing.T) {
 	var rgba *image.RGBA
 	capture := gnomebridge.ScreenCapture{Width: 2, Height: 2, PixelWidth: 2, PixelHeight: 2, Scale: 1}
-	got, err := normalizeGnomeCapture(rgba, capture)
+	got, err := normalizeGnomeCapture(context.Background(), rgba, capture)
 	if err == nil || got != nil {
 		t.Fatalf("invalid GNOME image accepted: %v, %v", got, err)
 	}

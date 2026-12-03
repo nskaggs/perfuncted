@@ -349,7 +349,7 @@ func TestNormalizeGnomeCaptureMapsPixelsToLogicalGeometry(t *testing.T) {
 		}
 	}
 
-	got, err := normalizeGnomeCapture(src, gnomebridge.ScreenCapture{
+	got, err := normalizeGnomeCapture(context.Background(), src, gnomebridge.ScreenCapture{
 		Width:       2,
 		Height:      2,
 		PixelWidth:  4,
@@ -367,8 +367,34 @@ func TestNormalizeGnomeCaptureMapsPixelsToLogicalGeometry(t *testing.T) {
 	}
 }
 
+type cancelingGnomeCaptureImage struct {
+	image.Image
+	cancel context.CancelFunc
+	reads  int
+}
+
+func (img *cancelingGnomeCaptureImage) At(x, y int) color.Color {
+	img.reads++
+	img.cancel()
+	return img.Image.At(x, y)
+}
+
+func TestNormalizeGnomeCaptureStopsResamplingOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	frame := &cancelingGnomeCaptureImage{
+		Image:  image.NewRGBA(image.Rect(0, 0, 256, 256)),
+		cancel: cancel,
+	}
+	capture := gnomebridge.ScreenCapture{Width: 128, Height: 128, PixelWidth: 256, PixelHeight: 256, Scale: 2}
+	got, err := normalizeGnomeCapture(ctx, frame, capture)
+	if got != nil || !errors.Is(err, context.Canceled) || frame.reads > int(capture.Width) {
+		t.Fatalf("normalization exposed a frame or ran past the canceled row: image=%t error=%v pixel reads=%d", got != nil, err, frame.reads)
+	}
+}
+
 func TestNormalizeGnomeCaptureRejectsMetadataMismatch(t *testing.T) {
-	_, err := normalizeGnomeCapture(
+	_, err := normalizeGnomeCapture(context.Background(),
 		image.NewRGBA(image.Rect(0, 0, 4, 4)),
 		gnomebridge.ScreenCapture{
 			Width:       2,
