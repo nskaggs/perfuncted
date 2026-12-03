@@ -1510,3 +1510,16 @@ func TestXI2ListenCancellationInterruptsStalledServerRequests(t *testing.T) {
 		})
 	}
 }
+
+func TestXI2ReadDiscardsSuccessfulEventAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub := newObservationSubscription(nil)
+	event, ok := receiveXI2Event(ctx, sub, func() (xgb.Event, error) {
+		cancel()
+		return xproto.GeGenericEvent{}, nil
+	})
+	if event != nil || ok || !errors.Is(sub.Err(), context.Canceled) {
+		t.Fatalf("canceled read returned event=%T ok=%v err=%v", event, ok, sub.Err())
+	}
+}

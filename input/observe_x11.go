@@ -280,8 +280,6 @@ func (b *x11Observer) Listen(ctx context.Context, filter ObservationFilter) (Obs
 	return sub, nil
 }
 
-// observationStreamError keeps authoritative caller cancellation distinct
-// from genuine protocol stream loss, even when the socket read wins the race.
 // receiveXI2Event is the sole XGB read boundary for this subscription.
 // A valid event is returned; any transport/EOF condition terminates the
 // stream. A callable read seam allows exact malformed-read regression tests.
@@ -295,9 +293,14 @@ func receiveXI2Event(ctx context.Context, sub *observationSubscription, next fun
 		sub.finish(observationStreamError(ctx, errors.New("X11 connection closed")))
 		return nil, false
 	}
+	if err := ctx.Err(); err != nil {
+		sub.finish(err)
+		return nil, false
+	}
 	return event, true
 }
 
+// observationStreamError gives caller cancellation priority over socket loss.
 func observationStreamError(ctx context.Context, cause error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
