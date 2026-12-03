@@ -105,9 +105,9 @@ func BenchmarkPerformanceOCRLineOrder(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		keys := sortedOCRLineKeys(maps.All(lines), len(lines))
-		if len(keys) != lineCount || keys[0].line != 0 {
-			b.Fatalf("unexpected line order: %v", keys)
+		ordered := sortedOCRLines(maps.All(lines), len(lines))
+		if len(ordered) != lineCount || ordered[0].key.line != 0 {
+			b.Fatalf("unexpected line order: %v", ordered)
 		}
 	}
 }

@@ -246,8 +246,8 @@ func matchOCRWords(ctx context.Context, words []OCRWord, capture VerifiedTemplat
 	}
 	var confidences ocrConfidenceSlots
 	collector := ocrMatchCollector{matches: result.Matches, limit: limit}
-	for _, key := range sortedOCRLineKeys(lines.all, len(lines.spans)) {
-		if err := collectOCRLineMatches(ctx, &collector, lines.line(key), capture, queryTokens, options.MatchMode, &confidences); err != nil {
+	for _, line := range sortedOCRLines(lines.all, len(lines.spans)) {
+		if err := collectOCRLineMatches(ctx, &collector, lines.line(line.key), capture, queryTokens, options.MatchMode, &confidences); err != nil {
 			return TextResult{}, err
 		}
 	}
@@ -361,17 +361,18 @@ func groupOCRWords(ctx context.Context, words []OCRWord, bounds image.Rectangle)
 	return groupedOCRWords{spans: spans, words: packed}, nil
 }
 
-func sortedOCRLineKeys(lines iter.Seq2[ocrLineKey, []OCRWord], count int) []ocrLineKey {
-	type orderedLine struct {
-		key  ocrLineKey
-		x, y int
-	}
-	ordered := make([]orderedLine, 0, count)
+type orderedOCRLine struct {
+	key  ocrLineKey
+	x, y int
+}
+
+func sortedOCRLines(lines iter.Seq2[ocrLineKey, []OCRWord], count int) []orderedOCRLine {
+	ordered := make([]orderedOCRLine, 0, count)
 	for key, words := range lines {
 		x, y := lineTopLeft(words)
-		ordered = append(ordered, orderedLine{key: key, x: x, y: y})
+		ordered = append(ordered, orderedOCRLine{key: key, x: x, y: y})
 	}
-	slices.SortFunc(ordered, func(a, b orderedLine) int {
+	slices.SortFunc(ordered, func(a, b orderedOCRLine) int {
 		// Compare without subtraction so large line IDs cannot overflow.
 		if n := cmp.Compare(a.y, b.y); n != 0 {
 			return n
@@ -390,11 +391,7 @@ func sortedOCRLineKeys(lines iter.Seq2[ocrLineKey, []OCRWord], count int) []ocrL
 		}
 		return cmp.Compare(a.key.line, b.key.line)
 	})
-	keys := make([]ocrLineKey, len(ordered))
-	for i, line := range ordered {
-		keys[i] = line.key
-	}
-	return keys
+	return ordered
 }
 
 func collectOCRLineMatches(ctx context.Context, collector *ocrMatchCollector, line []OCRWord, capture VerifiedTemplateCapture, tokens []string, mode TextMatchMode, confidences *ocrConfidenceSlots) error {

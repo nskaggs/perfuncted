@@ -288,7 +288,7 @@ func TestPerformanceOCRLineOrderMatchesFrozenComparator(t *testing.T) {
 	}
 	want := performanceOriginalOCRLineOrder(lines)
 	for attempt := 0; attempt < 5; attempt++ {
-		if got := sortedOCRLineKeys(maps.All(lines), len(lines)); !slices.Equal(got, want) {
+		if got := sortedOCRLines(maps.All(lines), len(lines)); !slices.EqualFunc(got, want, func(line orderedOCRLine, key ocrLineKey) bool { return line.key == key }) {
 			t.Fatalf("order changed: got=%v want=%v", got, want)
 		}
 	}
