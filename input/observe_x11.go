@@ -487,38 +487,35 @@ func (s *xi2State) hasDown() bool {
 }
 
 func (s *xi2State) chordActive() bool {
-	if s.keymap == nil {
-		return false
-	}
 	// Do not invent a chord by combining Ctrl from one keyboard and
 	// the target key from a different keyboard. A chord must be satisfied
 	// by a single XI2 source device.
 	for _, keys := range s.down {
-		target := false
-		mods := map[string]bool{}
-		for code := range keys {
-			if s.keymap.target[byte(code)] {
-				target = true
-			}
-			if mod, ok := s.keymap.modifiers[byte(code)]; ok {
-				mods[mod] = true
-			}
-		}
-		if !target || len(mods) != len(s.keymap.expected) {
-			continue
-		}
-		all := true
-		for expected := range s.keymap.expected {
-			if !mods[expected] {
-				all = false
-				break
-			}
-		}
-		if all {
+		if s.keymap.matches(keys) {
 			return true
 		}
 	}
 	return false
+}
+
+func (k *xi2ChordMap) matches(keys map[uint32]bool) bool {
+	if k == nil {
+		return false
+	}
+	target := false
+	mods := map[string]bool{}
+	for code := range keys {
+		if k.target[byte(code)] {
+			target = true
+		}
+		if mod, ok := k.modifiers[byte(code)]; ok {
+			if !k.expected[mod] {
+				return false
+			}
+			mods[mod] = true
+		}
+	}
+	return target && len(mods) == len(k.expected)
 }
 
 //nolint:gocyclo // preserves exact press/release and repeat transitions
@@ -526,6 +523,9 @@ func (s *xi2State) onEvent(e xi2Raw) (ObservationEvent, bool) {
 	isKey := e.kind == 13 || e.kind == 14
 	isButton := e.kind == 15 || e.kind == 16
 	if !isKey && !isButton {
+		return ObservationEvent{}, false
+	}
+	if isKey && e.detail > 255 {
 		return ObservationEvent{}, false
 	}
 	pressed := e.kind == 13 || e.kind == 15
@@ -574,7 +574,8 @@ func (s *xi2State) onEvent(e xi2Raw) (ObservationEvent, bool) {
 		case current && !s.active:
 			transition = "press"
 		default:
-			if !repeated || !current || !s.filter.ReportRepeat {
+			if !repeated || !current || !s.filter.ReportRepeat ||
+				!s.keymap.target[byte(e.detail)] || !s.keymap.matches(s.down[device]) {
 				return ObservationEvent{}, false
 			}
 		}

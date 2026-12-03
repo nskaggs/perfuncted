@@ -769,6 +769,33 @@ func TestXI2ChordStateAndMultipleDevices(t *testing.T) {
 		t.Fatalf("unknown repeat creates press %+v", got)
 	}
 }
+func TestXI2ChordRepeatRequiresTheTargetOnAMatchingSource(t *testing.T) {
+	mapping := &xi2ChordMap{
+		target:    map[byte]bool{72: true},
+		modifiers: map[byte]string{37: "Ctrl"},
+		expected:  map[string]bool{"Ctrl": true},
+	}
+	state := newXI2State(ObservationFilter{Combo: "Ctrl+F8", Transition: "both", ReportRepeat: true}, mapping)
+	step := func(source uint16, key uint32, want, repeat bool) {
+		t.Helper()
+		ev, ok := state.onEvent(xi2Raw{kind: 13, source: source, detail: key})
+		if ok != want || (ok && (ev.Repeat != repeat || ev.Transition != "press")) {
+			t.Fatalf("source=%d key=%d observed=%t event=%+v, want observed=%t repeat=%t", source, key, ok, ev, want, repeat)
+		}
+	}
+	step(1, 37, false, false)
+	step(1, 72, true, false)
+	step(1, 45, false, false)
+	step(1, 45, false, false) // A different key is repeating.
+	step(1, 37, false, false) // A held modifier is not the chord target.
+	step(2, 72, false, false)
+	step(2, 72, false, false) // This keyboard does not hold Ctrl.
+	step(1, 72, true, true)
+	state = newXI2State(ObservationFilter{Combo: "Ctrl+F8", Transition: "both", ReportRepeat: true}, mapping)
+	step(1, 37, false, false)
+	step(1, 72+256, false, false) // Out-of-range detail must not alias F8.
+}
+
 func TestXI2MouseButtonTransitions(t *testing.T) {
 	state := newXI2State(ObservationFilter{Button: 1, Transition: "both"}, nil)
 	for _, tc := range []struct {
