@@ -278,7 +278,7 @@ func (m Match) String() string {
 //   - app_id=..., class=..., pid=..., id=...
 //   - active, minimized, maximized, fullscreen, visible-only
 //
-// Conflicting values for a title, application, class, PID, or window ID
+// Conflicting values for a title, application, class, PID, window ID, or state
 // selector are rejected.
 func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 	tokens, err := tokenizeMatchSpec(spec)
@@ -289,38 +289,30 @@ func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 		return Match{}, fmt.Errorf("window: match spec has no selectors: %w", ErrInvalidArgument)
 	}
 	var m Match
+	var visible *bool
 	for _, tok := range tokens {
 		separator := strings.IndexAny(tok, "=:")
 		if separator < 0 {
 			if strings.TrimSpace(tok) == "" {
 				return Match{}, fmt.Errorf("window: empty title selector: %w", ErrInvalidArgument)
 			}
-			switch strings.ToLower(tok) {
-			case "active":
-				t := true
-				m.Active = &t
-			case "minimized":
-				t := true
-				m.Minimized = &t
-			case "maximized":
-				t := true
-				m.Maximized = &t
-			case "fullscreen":
-				t := true
-				m.Fullscreen = &t
-			case "visible", "visible-only":
-				m.VisibleOnly = true
-			default:
-				if m.TitleContains != "" {
-					return Match{}, fmt.Errorf("window: multiple title substring terms: %w", ErrInvalidArgument)
+			field, name := matchStateField(&m, &visible, strings.ToLower(tok))
+			if field != nil {
+				if err := assignMatchValue(field, true, name); err != nil {
+					return Match{}, err
 				}
-				m.TitleContains = tok
+				continue
 			}
+			if m.TitleContains != "" {
+				return Match{}, fmt.Errorf("window: multiple title substring terms: %w", ErrInvalidArgument)
+			}
+			m.TitleContains = tok
 			continue
 		}
 
 		key, val := tok[:separator], tok[separator+1:]
-		switch strings.ToLower(strings.TrimSuffix(key, "~")) {
+		normalizedKey := strings.ToLower(strings.TrimSuffix(key, "~"))
+		switch normalizedKey {
 		case "title":
 			if strings.TrimSpace(val) == "" {
 				return Match{}, fmt.Errorf("window: empty title selector: %w", ErrInvalidArgument)
@@ -351,7 +343,7 @@ func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 			if err != nil {
 				return Match{}, fmt.Errorf("window: parse pid %q: %w", val, err)
 			}
-			if err := assignMatchNumber(&m.PID, int32(v), "PID"); err != nil {
+			if err := assignMatchValue(&m.PID, int32(v), "PID"); err != nil {
 				return Match{}, err
 			}
 		case "id":
@@ -359,47 +351,28 @@ func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 			if err != nil {
 				return Match{}, fmt.Errorf("window: parse id %q: %w", val, err)
 			}
-			if err := assignMatchNumber(&m.ID, v, "window ID"); err != nil {
+			if err := assignMatchValue(&m.ID, v, "window ID"); err != nil {
 				return Match{}, err
 			}
 		case "state":
-			if err := applyMatchState(&m, val); err != nil {
+			if err := applyMatchState(&m, &visible, val); err != nil {
 				return Match{}, err
 			}
-		case "active":
-			b, err := parseMatchBool(val)
-			if err != nil {
-				return Match{}, fmt.Errorf("window: parse active %q: %w", val, err)
-			}
-			m.Active = &b
-		case "minimized":
-			b, err := parseMatchBool(val)
-			if err != nil {
-				return Match{}, fmt.Errorf("window: parse minimized %q: %w", val, err)
-			}
-			m.Minimized = &b
-		case "maximized":
-			b, err := parseMatchBool(val)
-			if err != nil {
-				return Match{}, fmt.Errorf("window: parse maximized %q: %w", val, err)
-			}
-			m.Maximized = &b
-		case "fullscreen":
-			b, err := parseMatchBool(val)
-			if err != nil {
-				return Match{}, fmt.Errorf("window: parse fullscreen %q: %w", val, err)
-			}
-			m.Fullscreen = &b
-		case "visible", "visible-only":
-			b, err := parseMatchBool(val)
-			if err != nil {
-				return Match{}, fmt.Errorf("window: parse visible-only %q: %w", val, err)
-			}
-			m.VisibleOnly = b
 		default:
-			return Match{}, fmt.Errorf("window: unknown match key %q", key)
+			field, name := matchStateField(&m, &visible, normalizedKey)
+			if field == nil {
+				return Match{}, fmt.Errorf("window: unknown match key %q", key)
+			}
+			b, err := parseMatchBool(val)
+			if err != nil {
+				return Match{}, fmt.Errorf("window: parse %s %q: %w", name, val, err)
+			}
+			if err := assignMatchValue(field, b, name); err != nil {
+				return Match{}, err
+			}
 		}
 	}
+	m.VisibleOnly = visible != nil && *visible
 	return m, nil
 }
 
@@ -411,7 +384,7 @@ func assignMatchText(field *string, value, name string) error {
 	return nil
 }
 
-func assignMatchNumber[T int32 | uint64](field **T, value T, name string) error {
+func assignMatchValue[T bool | int32 | uint64](field **T, value T, name string) error {
 	if *field != nil && **field != value {
 		return fmt.Errorf("window: conflicting %s selectors: %w", name, ErrInvalidArgument)
 	}
@@ -419,26 +392,30 @@ func assignMatchNumber[T int32 | uint64](field **T, value T, name string) error 
 	return nil
 }
 
-func applyMatchState(m *Match, raw string) error {
-	negated := strings.HasPrefix(raw, "-")
-	name := strings.ToLower(strings.TrimPrefix(raw, "-"))
-	on := !negated
-
-	switch name {
-	case "active":
-		m.Active = boolPtr(on)
-	case "minimized":
-		m.Minimized = boolPtr(on)
-	case "maximized":
-		m.Maximized = boolPtr(on)
-	case "fullscreen":
-		m.Fullscreen = boolPtr(on)
-	case "visible", "visible-only":
-		m.VisibleOnly = on
-	default:
+func applyMatchState(m *Match, visible **bool, raw string) error {
+	state, negated := strings.CutPrefix(raw, "-")
+	field, name := matchStateField(m, visible, strings.ToLower(state))
+	if field == nil {
 		return fmt.Errorf("window: unknown state %q", raw)
 	}
-	return nil
+	return assignMatchValue(field, !negated, name)
+}
+
+func matchStateField(m *Match, visible **bool, name string) (**bool, string) {
+	switch name {
+	case "active":
+		return &m.Active, name
+	case "minimized":
+		return &m.Minimized, name
+	case "maximized":
+		return &m.Maximized, name
+	case "fullscreen":
+		return &m.Fullscreen, name
+	case "visible", "visible-only":
+		return visible, "visible-only"
+	default:
+		return nil, ""
+	}
 }
 
 func boolPtr(v bool) *bool {

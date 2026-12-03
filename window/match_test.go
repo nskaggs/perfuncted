@@ -350,7 +350,8 @@ func TestApplyMatchState_AllFields(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.raw, func(t *testing.T) {
 			var m Match
-			if err := applyMatchState(&m, tc.raw); err != nil {
+			var visible *bool
+			if err := applyMatchState(&m, &visible, tc.raw); err != nil {
 				t.Fatalf("applyMatchState(%q) error = %v", tc.raw, err)
 			}
 			if !boolPtrEq(m.Active, tc.wantActive) {
@@ -365,8 +366,8 @@ func TestApplyMatchState_AllFields(t *testing.T) {
 			if !boolPtrEq(m.Fullscreen, tc.wantFS) {
 				t.Errorf("Fullscreen = %v, want %v", m.Fullscreen, tc.wantFS)
 			}
-			if m.VisibleOnly != tc.wantVis {
-				t.Errorf("VisibleOnly = %v, want %v", m.VisibleOnly, tc.wantVis)
+			if got := visible != nil && *visible; got != tc.wantVis {
+				t.Errorf("visible-only = %v, want %v", got, tc.wantVis)
 			}
 		})
 	}
@@ -374,7 +375,8 @@ func TestApplyMatchState_AllFields(t *testing.T) {
 
 func TestApplyMatchState_UnknownState(t *testing.T) {
 	var m Match
-	if err := applyMatchState(&m, "bogusstate"); err == nil {
+	var visible *bool
+	if err := applyMatchState(&m, &visible, "bogusstate"); err == nil {
 		t.Fatal("applyMatchState expected error for unknown state")
 	}
 }
@@ -530,6 +532,28 @@ func TestParseMatchSpecRejectsConflictingIdentitySelectors(t *testing.T) {
 	match, err := ParseMatchSpec("pid:42 pid:042 id:3 id:3 app:Editor app_id:editor title:Editor title~=edit")
 	if err != nil || !match.Matches(Info{PID: 42, ID: 3, AppID: "editor", Title: "Editor"}) {
 		t.Fatalf("compatible predicates returned %+v %v", match, err)
+	}
+}
+
+func TestParseMatchSpecRejectsConflictingStateSelectors(t *testing.T) {
+	for _, spec := range []string{
+		"active state:-active",
+		"active=false active",
+		"minimized=no state:minimized",
+		"state:-maximized maximized=1",
+		"fullscreen=false fullscreen=on",
+		"visible=false visible-only",
+		"state:visible visible-only=off",
+	} {
+		t.Run(spec, func(t *testing.T) {
+			if _, err := ParseMatchSpec(spec); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("conflicting state selectors returned %v, want invalid argument", err)
+			}
+		})
+	}
+	match, err := ParseMatchSpec("active state:active active=yes visible=false state:-visible-only")
+	if err != nil || !match.Matches(Info{Active: true, Minimized: true}) {
+		t.Fatalf("compatible states returned %+v %v", match, err)
 	}
 }
 
