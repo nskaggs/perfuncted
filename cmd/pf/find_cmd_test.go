@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // A failed capture is never evidence of a match, change, or settled state.
@@ -612,5 +614,33 @@ func TestWaitCommandsBoundSessionStartup(t *testing.T) {
 				t.Fatalf("command failed before startup: %v", err)
 			}
 		})
+	}
+}
+
+func TestTemplatePNGRejectsNamedPipeBeforeReading(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stream.png")
+	if err := unix.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := decodeTemplatePNG(path)
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		if err == nil || !strings.Contains(err.Error(), "template PNG must be a regular file") {
+			t.Fatalf("unexpected template result: %v", err)
+		}
+	case <-time.After(time.Second):
+		_ = peer.Close()
+		<-result
+		t.Fatal("template loader tried to read the named pipe")
 	}
 }

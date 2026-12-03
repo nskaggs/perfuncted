@@ -6,12 +6,44 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"io"
+	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/capture"
 )
+
+// readCLIRegularFile checks the opened file, then bounds the read even if
+// the file grows. Nonblocking open prevents a named pipe from stalling
+// validation before the file type can be checked.
+func readCLIRegularFile(path, label string, limit int64) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", label, err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat %s: %w", label, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s must be a regular file", label)
+	}
+	if info.Size() > limit {
+		return nil, fmt.Errorf("%s exceeds %d-byte limit", label, limit)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", label, err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s exceeds %d-byte limit", label, limit)
+	}
+	return data, nil
+}
 
 func parseDuration(s string, def time.Duration) (time.Duration, error) {
 	if s == "" {

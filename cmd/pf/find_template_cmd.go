@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
-	"io"
 	"math"
-	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -118,25 +116,9 @@ storage plus allocation overhead. The full search is scanned once.`,
 }
 
 func decodeTemplatePNG(path string) (image.Image, error) {
-	file, err := os.Open(path)
+	data, err := readCLIRegularFile(path, "template PNG", maxTemplatePNGBytes)
 	if err != nil {
-		return nil, fmt.Errorf("open template PNG: %w", err)
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("stat template PNG: %w", err)
-	}
-	if info.Size() > maxTemplatePNGBytes {
-		return nil, fmt.Errorf("template PNG exceeds %d-byte limit", maxTemplatePNGBytes)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(file, maxTemplatePNGBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read template PNG: %w", err)
-	}
-	if len(data) > maxTemplatePNGBytes {
-		return nil, fmt.Errorf("template PNG exceeds %d-byte limit", maxTemplatePNGBytes)
+		return nil, err
 	}
 	config, err := png.DecodeConfig(bytes.NewReader(data))
 	if err != nil {

@@ -5,9 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
-	"io"
-	"os"
-	"syscall"
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/input"
@@ -48,26 +45,9 @@ func clickFromWindowCapture(cmd *cobra.Command, open sessionOpener, syncIf func(
 func readWindowCapture(path string) (screen.WindowCapture, error) {
 	const limit = 16 << 10
 	var result screen.WindowCapture
-	// Check the open file itself. A FIFO must not block the CLI before
-	// its size and regular file checks can run.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	payload, err := readCLIRegularFile(path, "capture metadata", limit)
 	if err != nil {
-		return result, fmt.Errorf("open capture metadata: %w", err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return result, fmt.Errorf("stat capture metadata: %w", err)
-	}
-	if !info.Mode().IsRegular() || info.Size() > limit {
-		return result, fmt.Errorf("capture metadata must be a regular file of at most %d bytes", limit)
-	}
-	payload, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return result, fmt.Errorf("read capture metadata: %w", err)
-	}
-	if len(payload) > limit {
-		return result, fmt.Errorf("capture metadata exceeds %d bytes", limit)
+		return result, err
 	}
 	if err := json.Unmarshal(payload, &result); err != nil {
 		return result, fmt.Errorf("decode capture metadata: %w", err)
