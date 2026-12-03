@@ -622,6 +622,50 @@ func TestDiagnosticCapabilityFailureDoesNotPublishProviderErrorPayload(t *testin
 	}
 }
 
+type reportingFailureBundleScreen struct {
+	syntheticMalformedScreenshotter
+	message string
+}
+
+func (s *reportingFailureBundleScreen) Diagnostics() []string { return []string{s.message} }
+
+func TestFailureBundleOmitsFreeformCapabilityDiagnostics(t *testing.T) {
+	const message = "last failure: unable to read /synthetic/private-document-7ec91"
+	backend := &reportingFailureBundleScreen{
+		syntheticMalformedScreenshotter: syntheticMalformedScreenshotter{frame: image.NewRGBA(image.Rect(0, 0, 2, 2))},
+		message:                         message,
+	}
+	session := newSessionForTesting(backend, nil, nil, nil, nil)
+	t.Cleanup(func() { _ = session.Close() })
+	status := session.Capability(CapabilityScreen)
+	if !reflect.DeepEqual(status.Diagnostics, []string{message}) {
+		t.Fatalf("live screen diagnostics = %v", status.Diagnostics)
+	}
+
+	directory := t.TempDir()
+	path, _ := session.CaptureFailureBundle(context.Background(), FailureBundleOptions{Directory: directory})
+	if path != directory {
+		t.Fatalf("bundle path = %q, want %q", path, directory)
+	}
+	data, err := os.ReadFile(filepath.Join(path, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(message)) {
+		t.Fatal("manifest contained a freeform backend diagnostic")
+	}
+	var manifest failureManifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range manifest.Capabilities {
+		if status.Capability == string(CapabilityScreen) && status.Available && status.Backend != "" {
+			return
+		}
+	}
+	t.Fatal("manifest lost the structured screen capability status")
+}
+
 // A failure bundle aggregates failures from independent capture components.
 // A repeated failure category must not multiply its entry or make artifact
 // ordering depend on the order in which capture workers reported errors.

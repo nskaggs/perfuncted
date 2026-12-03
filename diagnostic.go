@@ -60,6 +60,7 @@ type AccessibilityFailureEvidence struct {
 // the returned error reports collection failures after the successful files
 // have been written. Its manifest records the effective timeout policy and
 // whether each field came from SessionConfig or the library defaults.
+// Capability entries record structured status and omit free-form backend diagnostics.
 func (s *sessionCore) CaptureFailureBundle(ctx context.Context, options FailureBundleOptions) (string, error) {
 	if s == nil {
 		return "", ErrNilSession
@@ -290,27 +291,25 @@ func timeoutFieldProvenance(value time.Duration) string {
 }
 
 type diagnosticCapability struct {
-	Capability  string   `json:"capability"`
-	Requested   bool     `json:"requested"`
-	Required    bool     `json:"required"`
-	Available   bool     `json:"available"`
-	Backend     string   `json:"backend,omitempty"`
-	Operations  []string `json:"operations,omitempty"`
-	Diagnostics []string `json:"diagnostics,omitempty"`
-	Failure     string   `json:"failure,omitempty"`
+	Capability string   `json:"capability"`
+	Requested  bool     `json:"requested"`
+	Required   bool     `json:"required"`
+	Available  bool     `json:"available"`
+	Backend    string   `json:"backend,omitempty"`
+	Operations []string `json:"operations,omitempty"`
+	Failure    string   `json:"failure,omitempty"`
 }
 
 func diagnosticCapabilities(statuses []CapabilityStatus) []diagnosticCapability {
 	out := make([]diagnosticCapability, 0, len(statuses))
 	for _, status := range statuses {
 		item := diagnosticCapability{
-			Capability:  string(status.Capability),
-			Requested:   status.Requested,
-			Required:    status.Required,
-			Available:   status.Available,
-			Backend:     status.Backend,
-			Operations:  append([]string(nil), status.Operations...),
-			Diagnostics: append([]string(nil), status.Diagnostics...),
+			Capability: string(status.Capability),
+			Requested:  status.Requested,
+			Required:   status.Required,
+			Available:  status.Available,
+			Backend:    status.Backend,
+			Operations: append([]string(nil), status.Operations...),
 		}
 		if status.Failure != nil {
 			// Backend errors may include window titles, filesystem paths, or
