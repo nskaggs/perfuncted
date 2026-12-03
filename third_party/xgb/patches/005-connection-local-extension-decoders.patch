@@ -1,0 +1,601 @@
+--- a/source/xgb.go
++++ b/final/xgb.go
+@@ -82,6 +82,9 @@
+ 	// not be used. It is exported for use in the extension sub-packages.
+ 	Extensions map[string]byte
+ 
++	extensionEvents map[int]NewEventFun
++	extensionErrors map[int]NewErrorFun
++
+ 	idRangeFuncMu sync.RWMutex
+ 	idRangeFunc   func(*Conn) (uint32, uint32, error)
+ }
+@@ -221,8 +224,44 @@
+ 	return postNewConn(c)
+ }
+ 
++// RegisterExtension installs the server-assigned opcode and event/error bases
++// on this connection. Other X servers can assign different bases.
++func (c *Conn) RegisterExtension(name string, opcode, firstEvent, firstError byte) {
++	c.ExtLock.Lock()
++	defer c.ExtLock.Unlock()
++	c.Extensions[name] = opcode
++	for offset, constructor := range NewExtEventFuncs[name] {
++		c.extensionEvents[int(firstEvent)+offset] = constructor
++	}
++	for offset, constructor := range NewExtErrorFuncs[name] {
++		c.extensionErrors[int(firstError)+offset] = constructor
++	}
++}
++
++func (c *Conn) errorDecoder(code int) NewErrorFun {
++	c.ExtLock.RLock()
++	constructor := c.extensionErrors[code]
++	c.ExtLock.RUnlock()
++	if constructor == nil {
++		constructor = NewErrorFuncs[code]
++	}
++	return constructor
++}
++
++func (c *Conn) eventDecoder(code int) NewEventFun {
++	c.ExtLock.RLock()
++	constructor := c.extensionEvents[code]
++	c.ExtLock.RUnlock()
++	if constructor == nil {
++		constructor = NewEventFuncs[code]
++	}
++	return constructor
++}
++
+ func postNewConn(c *Conn) (*Conn, error) {
+ 	c.Extensions = make(map[string]byte)
++	c.extensionEvents = make(map[int]NewEventFun)
++	c.extensionErrors = make(map[int]NewErrorFun)
+ 
+ 	c.cookieChan = make(chan *Cookie, cookieBuffer)
+ 	c.xidChan = make(chan xid, xidBuffer)
+@@ -287,10 +326,8 @@
+ // in the extension sub-packages.
+ var NewEventFuncs = make(map[int]NewEventFun)
+ 
+-// NewExtEventFuncs is a temporary map that stores event constructor functions
+-// for each extension. When an extension is initialized, each event for that
+-// extension is added to the 'NewEventFuncs' map. It should not be used. It is
+-// exported for use in the extension sub-packages.
++// NewExtEventFuncs stores event constructors keyed by their extension and
++// relative event number. Extension packages populate it during Go initialization.
+ var NewExtEventFuncs = make(map[string]map[int]NewEventFun)
+ 
+ // Error is an interface that can contain any of the errors returned by
+@@ -310,10 +347,8 @@
+ // the extension sub-packages.
+ var NewErrorFuncs = make(map[int]NewErrorFun)
+ 
+-// NewExtErrorFuncs is a temporary map that stores error constructor functions
+-// for each extension. When an extension is initialized, each error for that
+-// extension is added to the 'NewErrorFuncs' map. It should not be used. It is
+-// exported for use in the extension sub-packages.
++// NewExtErrorFuncs stores error constructors keyed by their extension and
++// relative error number. Extension packages populate it during Go initialization.
+ var NewExtErrorFuncs = make(map[string]map[int]NewErrorFun)
+ 
+ // eventOrError corresponds to values that can be either an event or an
+@@ -620,8 +655,8 @@
+ 		case 0: // This is an error
+ 			// Use the constructor function for this error (that is auto
+ 			// generated) by looking it up by the error number.
+-			newErrFun, ok := NewErrorFuncs[int(buf[1])]
+-			if !ok {
++			newErrFun := c.errorDecoder(int(buf[1]))
++			if newErrFun == nil {
+ 				Logger.Printf("BUG: Could not find error constructor function "+
+ 					"for error with number %d.", buf[1])
+ 				continue
+@@ -672,8 +707,8 @@
+ 			// the most significant bit (which is set when it was sent from
+ 			// a SendEvent request).
+ 			evNum := int(buf[0] & 127)
+-			newEventFun, ok := NewEventFuncs[evNum]
+-			if !ok {
++			newEventFun := c.eventDecoder(evNum)
++			if newEventFun == nil {
+ 				Logger.Printf("BUG: Could not find event construct function "+
+ 					"for event with number %d.", evNum)
+ 				continue
+--- a/source/bigreq/bigreq.go
++++ b/final/bigreq/bigreq.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named BIG-REQUESTS could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["BIG-REQUESTS"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["BIG-REQUESTS"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["BIG-REQUESTS"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("BIG-REQUESTS", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/composite/composite.go
++++ b/final/composite/composite.go
+@@ -20,15 +20,7 @@
+ 		return xgb.Errorf("No extension named Composite could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["Composite"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["Composite"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["Composite"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("Composite", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/damage/damage.go
++++ b/final/damage/damage.go
+@@ -20,15 +20,7 @@
+ 		return xgb.Errorf("No extension named DAMAGE could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["DAMAGE"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["DAMAGE"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["DAMAGE"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("DAMAGE", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/dpms/dpms.go
++++ b/final/dpms/dpms.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named DPMS could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["DPMS"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["DPMS"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["DPMS"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("DPMS", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/dri2/dri2.go
++++ b/final/dri2/dri2.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named DRI2 could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["DRI2"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["DRI2"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["DRI2"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("DRI2", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/ge/ge.go
++++ b/final/ge/ge.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named Generic Event Extension could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["Generic Event Extension"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["Generic Event Extension"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["Generic Event Extension"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("Generic Event Extension", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/glx/glx.go
++++ b/final/glx/glx.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named GLX could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["GLX"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["GLX"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["GLX"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("GLX", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/randr/randr.go
++++ b/final/randr/randr.go
+@@ -20,15 +20,7 @@
+ 		return xgb.Errorf("No extension named RANDR could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["RANDR"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["RANDR"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["RANDR"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("RANDR", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/record/record.go
++++ b/final/record/record.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named RECORD could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["RECORD"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["RECORD"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["RECORD"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("RECORD", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/render/render.go
++++ b/final/render/render.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named RENDER could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["RENDER"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["RENDER"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["RENDER"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("RENDER", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/res/res.go
++++ b/final/res/res.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named X-Resource could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["X-Resource"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["X-Resource"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["X-Resource"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("X-Resource", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/screensaver/screensaver.go
++++ b/final/screensaver/screensaver.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named MIT-SCREEN-SAVER could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["MIT-SCREEN-SAVER"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["MIT-SCREEN-SAVER"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["MIT-SCREEN-SAVER"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("MIT-SCREEN-SAVER", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/shape/shape.go
++++ b/final/shape/shape.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named SHAPE could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["SHAPE"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["SHAPE"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["SHAPE"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("SHAPE", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/shm/shm.go
++++ b/final/shm/shm.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named MIT-SHM could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["MIT-SHM"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["MIT-SHM"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["MIT-SHM"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("MIT-SHM", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/xcmisc/xcmisc.go
++++ b/final/xcmisc/xcmisc.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named XC-MISC could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["XC-MISC"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["XC-MISC"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["XC-MISC"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("XC-MISC", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/xevie/xevie.go
++++ b/final/xevie/xevie.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named XEVIE could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["XEVIE"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["XEVIE"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["XEVIE"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("XEVIE", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/xf86dri/xf86dri.go
++++ b/final/xf86dri/xf86dri.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named XFree86-DRI could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["XFree86-DRI"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["XFree86-DRI"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["XFree86-DRI"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("XFree86-DRI", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/xf86vidmode/xf86vidmode.go
++++ b/final/xf86vidmode/xf86vidmode.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named XFree86-VidModeExtension could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["XFree86-VidModeExtension"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["XFree86-VidModeExtension"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["XFree86-VidModeExtension"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("XFree86-VidModeExtension", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/xfixes/xfixes.go
++++ b/final/xfixes/xfixes.go
+@@ -21,15 +21,7 @@
+ 		return xgb.Errorf("No extension named XFIXES could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["XFIXES"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["XFIXES"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["XFIXES"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("XFIXES", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/xinerama/xinerama.go
++++ b/final/xinerama/xinerama.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named XINERAMA could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["XINERAMA"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["XINERAMA"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["XINERAMA"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("XINERAMA", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/xprint/xprint.go
++++ b/final/xprint/xprint.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named XpExtension could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["XpExtension"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["XpExtension"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["XpExtension"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("XpExtension", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/xselinux/xselinux.go
++++ b/final/xselinux/xselinux.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named SELinux could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["SELinux"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["SELinux"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["SELinux"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("SELinux", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/xtest/xtest.go
++++ b/final/xtest/xtest.go
+@@ -19,15 +19,7 @@
+ 		return xgb.Errorf("No extension named XTEST could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["XTEST"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["XTEST"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["XTEST"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("XTEST", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/xv/xv.go
++++ b/final/xv/xv.go
+@@ -20,15 +20,7 @@
+ 		return xgb.Errorf("No extension named XVideo could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["XVideo"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["XVideo"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["XVideo"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("XVideo", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/xvmc/xvmc.go
++++ b/final/xvmc/xvmc.go
+@@ -20,15 +20,7 @@
+ 		return xgb.Errorf("No extension named XVideo-MotionCompensation could be found on on the server.")
+ 	}
+ 
+-	c.ExtLock.Lock()
+-	c.Extensions["XVideo-MotionCompensation"] = reply.MajorOpcode
+-	c.ExtLock.Unlock()
+-	for evNum, fun := range xgb.NewExtEventFuncs["XVideo-MotionCompensation"] {
+-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
+-	}
+-	for errNum, fun := range xgb.NewExtErrorFuncs["XVideo-MotionCompensation"] {
+-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
+-	}
++	c.RegisterExtension("XVideo-MotionCompensation", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+ 
+--- a/source/xgbgen/context.go
++++ b/final/xgbgen/context.go
+@@ -114,17 +114,7 @@
+ 			"on the server.\")", xname)
+ 		c.Putln("}")
+ 		c.Putln("")
+-		c.Putln("c.ExtLock.Lock()")
+-		c.Putln("c.Extensions[\"%s\"] = reply.MajorOpcode", xname)
+-		c.Putln("c.ExtLock.Unlock()")
+-		c.Putln("for evNum, fun := range xgb.NewExtEventFuncs[\"%s\"] {",
+-			xname)
+-		c.Putln("xgb.NewEventFuncs[int(reply.FirstEvent) + evNum] = fun")
+-		c.Putln("}")
+-		c.Putln("for errNum, fun := range xgb.NewExtErrorFuncs[\"%s\"] {",
+-			xname)
+-		c.Putln("xgb.NewErrorFuncs[int(reply.FirstError) + errNum] = fun")
+-		c.Putln("}")
++		c.Putln("c.RegisterExtension(\"%s\", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)", xname)
+ 		c.Putln("return nil")
+ 		c.Putln("}")
+ 		c.Putln("")

@@ -20,15 +20,7 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named RANDR could be found on on the server.")
 	}
 
-	c.ExtLock.Lock()
-	c.Extensions["RANDR"] = reply.MajorOpcode
-	c.ExtLock.Unlock()
-	for evNum, fun := range xgb.NewExtEventFuncs["RANDR"] {
-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
-	}
-	for errNum, fun := range xgb.NewExtErrorFuncs["RANDR"] {
-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
-	}
+	c.RegisterExtension("RANDR", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
 }
 

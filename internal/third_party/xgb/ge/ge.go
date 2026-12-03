@@ -19,15 +19,7 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named Generic Event Extension could be found on on the server.")
 	}
 
-	c.ExtLock.Lock()
-	c.Extensions["Generic Event Extension"] = reply.MajorOpcode
-	c.ExtLock.Unlock()
-	for evNum, fun := range xgb.NewExtEventFuncs["Generic Event Extension"] {
-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
-	}
-	for errNum, fun := range xgb.NewExtErrorFuncs["Generic Event Extension"] {
-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
-	}
+	c.RegisterExtension("Generic Event Extension", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
 }
 

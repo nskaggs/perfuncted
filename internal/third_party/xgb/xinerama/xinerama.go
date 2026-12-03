@@ -19,15 +19,7 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named XINERAMA could be found on on the server.")
 	}
 
-	c.ExtLock.Lock()
-	c.Extensions["XINERAMA"] = reply.MajorOpcode
-	c.ExtLock.Unlock()
-	for evNum, fun := range xgb.NewExtEventFuncs["XINERAMA"] {
-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
-	}
-	for errNum, fun := range xgb.NewExtErrorFuncs["XINERAMA"] {
-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
-	}
+	c.RegisterExtension("XINERAMA", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
 }
 

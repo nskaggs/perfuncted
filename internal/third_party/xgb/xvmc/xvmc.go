@@ -20,15 +20,7 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named XVideo-MotionCompensation could be found on on the server.")
 	}
 
-	c.ExtLock.Lock()
-	c.Extensions["XVideo-MotionCompensation"] = reply.MajorOpcode
-	c.ExtLock.Unlock()
-	for evNum, fun := range xgb.NewExtEventFuncs["XVideo-MotionCompensation"] {
-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
-	}
-	for errNum, fun := range xgb.NewExtErrorFuncs["XVideo-MotionCompensation"] {
-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
-	}
+	c.RegisterExtension("XVideo-MotionCompensation", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
 }
 

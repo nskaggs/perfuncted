@@ -114,17 +114,7 @@ func (c *Context) Morph(xmlBytes []byte) {
 			"on the server.\")", xname)
 		c.Putln("}")
 		c.Putln("")
-		c.Putln("c.ExtLock.Lock()")
-		c.Putln("c.Extensions[\"%s\"] = reply.MajorOpcode", xname)
-		c.Putln("c.ExtLock.Unlock()")
-		c.Putln("for evNum, fun := range xgb.NewExtEventFuncs[\"%s\"] {",
-			xname)
-		c.Putln("xgb.NewEventFuncs[int(reply.FirstEvent) + evNum] = fun")
-		c.Putln("}")
-		c.Putln("for errNum, fun := range xgb.NewExtErrorFuncs[\"%s\"] {",
-			xname)
-		c.Putln("xgb.NewErrorFuncs[int(reply.FirstError) + errNum] = fun")
-		c.Putln("}")
+		c.Putln("c.RegisterExtension(\"%s\", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)", xname)
 		c.Putln("return nil")
 		c.Putln("}")
 		c.Putln("")

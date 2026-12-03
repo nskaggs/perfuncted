@@ -21,15 +21,7 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named XFIXES could be found on on the server.")
 	}
 
-	c.ExtLock.Lock()
-	c.Extensions["XFIXES"] = reply.MajorOpcode
-	c.ExtLock.Unlock()
-	for evNum, fun := range xgb.NewExtEventFuncs["XFIXES"] {
-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
-	}
-	for errNum, fun := range xgb.NewExtErrorFuncs["XFIXES"] {
-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
-	}
+	c.RegisterExtension("XFIXES", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
 }
 

@@ -19,15 +19,7 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named XFree86-DRI could be found on on the server.")
 	}
 
-	c.ExtLock.Lock()
-	c.Extensions["XFree86-DRI"] = reply.MajorOpcode
-	c.ExtLock.Unlock()
-	for evNum, fun := range xgb.NewExtEventFuncs["XFree86-DRI"] {
-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
-	}
-	for errNum, fun := range xgb.NewExtErrorFuncs["XFree86-DRI"] {
-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
-	}
+	c.RegisterExtension("XFree86-DRI", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
 }
 

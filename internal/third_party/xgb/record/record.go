@@ -19,15 +19,7 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named RECORD could be found on on the server.")
 	}
 
-	c.ExtLock.Lock()
-	c.Extensions["RECORD"] = reply.MajorOpcode
-	c.ExtLock.Unlock()
-	for evNum, fun := range xgb.NewExtEventFuncs["RECORD"] {
-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
-	}
-	for errNum, fun := range xgb.NewExtErrorFuncs["RECORD"] {
-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
-	}
+	c.RegisterExtension("RECORD", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
 }
 

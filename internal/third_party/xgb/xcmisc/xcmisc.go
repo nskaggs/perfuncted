@@ -19,15 +19,7 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named XC-MISC could be found on on the server.")
 	}
 
-	c.ExtLock.Lock()
-	c.Extensions["XC-MISC"] = reply.MajorOpcode
-	c.ExtLock.Unlock()
-	for evNum, fun := range xgb.NewExtEventFuncs["XC-MISC"] {
-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
-	}
-	for errNum, fun := range xgb.NewExtErrorFuncs["XC-MISC"] {
-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
-	}
+	c.RegisterExtension("XC-MISC", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
 }
 

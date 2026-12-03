@@ -19,15 +19,7 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named SELinux could be found on on the server.")
 	}
 
-	c.ExtLock.Lock()
-	c.Extensions["SELinux"] = reply.MajorOpcode
-	c.ExtLock.Unlock()
-	for evNum, fun := range xgb.NewExtEventFuncs["SELinux"] {
-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
-	}
-	for errNum, fun := range xgb.NewExtErrorFuncs["SELinux"] {
-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
-	}
+	c.RegisterExtension("SELinux", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
 }
 

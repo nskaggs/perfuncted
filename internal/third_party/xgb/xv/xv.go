@@ -20,15 +20,7 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named XVideo could be found on on the server.")
 	}
 
-	c.ExtLock.Lock()
-	c.Extensions["XVideo"] = reply.MajorOpcode
-	c.ExtLock.Unlock()
-	for evNum, fun := range xgb.NewExtEventFuncs["XVideo"] {
-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
-	}
-	for errNum, fun := range xgb.NewExtErrorFuncs["XVideo"] {
-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
-	}
+	c.RegisterExtension("XVideo", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
 }
 

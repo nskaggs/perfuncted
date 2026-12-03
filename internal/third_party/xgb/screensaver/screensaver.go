@@ -19,15 +19,7 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named MIT-SCREEN-SAVER could be found on on the server.")
 	}
 
-	c.ExtLock.Lock()
-	c.Extensions["MIT-SCREEN-SAVER"] = reply.MajorOpcode
-	c.ExtLock.Unlock()
-	for evNum, fun := range xgb.NewExtEventFuncs["MIT-SCREEN-SAVER"] {
-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
-	}
-	for errNum, fun := range xgb.NewExtErrorFuncs["MIT-SCREEN-SAVER"] {
-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
-	}
+	c.RegisterExtension("MIT-SCREEN-SAVER", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
 }
 

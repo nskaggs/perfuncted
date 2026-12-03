@@ -19,15 +19,7 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named X-Resource could be found on on the server.")
 	}
 
-	c.ExtLock.Lock()
-	c.Extensions["X-Resource"] = reply.MajorOpcode
-	c.ExtLock.Unlock()
-	for evNum, fun := range xgb.NewExtEventFuncs["X-Resource"] {
-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
-	}
-	for errNum, fun := range xgb.NewExtErrorFuncs["X-Resource"] {
-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
-	}
+	c.RegisterExtension("X-Resource", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
 }
 

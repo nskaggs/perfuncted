@@ -19,15 +19,7 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named BIG-REQUESTS could be found on on the server.")
 	}
 
-	c.ExtLock.Lock()
-	c.Extensions["BIG-REQUESTS"] = reply.MajorOpcode
-	c.ExtLock.Unlock()
-	for evNum, fun := range xgb.NewExtEventFuncs["BIG-REQUESTS"] {
-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
-	}
-	for errNum, fun := range xgb.NewExtErrorFuncs["BIG-REQUESTS"] {
-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
-	}
+	c.RegisterExtension("BIG-REQUESTS", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
 }
 

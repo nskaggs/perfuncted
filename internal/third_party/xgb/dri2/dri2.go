@@ -19,15 +19,7 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named DRI2 could be found on on the server.")
 	}
 
-	c.ExtLock.Lock()
-	c.Extensions["DRI2"] = reply.MajorOpcode
-	c.ExtLock.Unlock()
-	for evNum, fun := range xgb.NewExtEventFuncs["DRI2"] {
-		xgb.NewEventFuncs[int(reply.FirstEvent)+evNum] = fun
-	}
-	for errNum, fun := range xgb.NewExtErrorFuncs["DRI2"] {
-		xgb.NewErrorFuncs[int(reply.FirstError)+errNum] = fun
-	}
+	c.RegisterExtension("DRI2", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
 }
 

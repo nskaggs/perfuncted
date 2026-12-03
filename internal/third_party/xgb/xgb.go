@@ -82,6 +82,9 @@ type Conn struct {
 	// not be used. It is exported for use in the extension sub-packages.
 	Extensions map[string]byte
 
+	extensionEvents map[int]NewEventFun
+	extensionErrors map[int]NewErrorFun
+
 	idRangeFuncMu sync.RWMutex
 	idRangeFunc   func(*Conn) (uint32, uint32, error)
 }
@@ -221,8 +224,44 @@ func NewConnNetWithCookieHex(netConn net.Conn, cookieHex string) (*Conn, error) 
 	return postNewConn(c)
 }
 
+// RegisterExtension installs the server-assigned opcode and event/error bases
+// on this connection. Other X servers can assign different bases.
+func (c *Conn) RegisterExtension(name string, opcode, firstEvent, firstError byte) {
+	c.ExtLock.Lock()
+	defer c.ExtLock.Unlock()
+	c.Extensions[name] = opcode
+	for offset, constructor := range NewExtEventFuncs[name] {
+		c.extensionEvents[int(firstEvent)+offset] = constructor
+	}
+	for offset, constructor := range NewExtErrorFuncs[name] {
+		c.extensionErrors[int(firstError)+offset] = constructor
+	}
+}
+
+func (c *Conn) errorDecoder(code int) NewErrorFun {
+	c.ExtLock.RLock()
+	constructor := c.extensionErrors[code]
+	c.ExtLock.RUnlock()
+	if constructor == nil {
+		constructor = NewErrorFuncs[code]
+	}
+	return constructor
+}
+
+func (c *Conn) eventDecoder(code int) NewEventFun {
+	c.ExtLock.RLock()
+	constructor := c.extensionEvents[code]
+	c.ExtLock.RUnlock()
+	if constructor == nil {
+		constructor = NewEventFuncs[code]
+	}
+	return constructor
+}
+
 func postNewConn(c *Conn) (*Conn, error) {
 	c.Extensions = make(map[string]byte)
+	c.extensionEvents = make(map[int]NewEventFun)
+	c.extensionErrors = make(map[int]NewErrorFun)
 
 	c.cookieChan = make(chan *Cookie, cookieBuffer)
 	c.xidChan = make(chan xid, xidBuffer)
@@ -287,10 +326,8 @@ type NewEventFun func(buf []byte) Event
 // in the extension sub-packages.
 var NewEventFuncs = make(map[int]NewEventFun)
 
-// NewExtEventFuncs is a temporary map that stores event constructor functions
-// for each extension. When an extension is initialized, each event for that
-// extension is added to the 'NewEventFuncs' map. It should not be used. It is
-// exported for use in the extension sub-packages.
+// NewExtEventFuncs stores event constructors keyed by their extension and
+// relative event number. Extension packages populate it during Go initialization.
 var NewExtEventFuncs = make(map[string]map[int]NewEventFun)
 
 // Error is an interface that can contain any of the errors returned by
@@ -310,10 +347,8 @@ type NewErrorFun func(buf []byte) Error
 // the extension sub-packages.
 var NewErrorFuncs = make(map[int]NewErrorFun)
 
-// NewExtErrorFuncs is a temporary map that stores error constructor functions
-// for each extension. When an extension is initialized, each error for that
-// extension is added to the 'NewErrorFuncs' map. It should not be used. It is
-// exported for use in the extension sub-packages.
+// NewExtErrorFuncs stores error constructors keyed by their extension and
+// relative error number. Extension packages populate it during Go initialization.
 var NewExtErrorFuncs = make(map[string]map[int]NewErrorFun)
 
 // eventOrError corresponds to values that can be either an event or an
@@ -620,8 +655,8 @@ func (c *Conn) readResponses() {
 		case 0: // This is an error
 			// Use the constructor function for this error (that is auto
 			// generated) by looking it up by the error number.
-			newErrFun, ok := NewErrorFuncs[int(buf[1])]
-			if !ok {
+			newErrFun := c.errorDecoder(int(buf[1]))
+			if newErrFun == nil {
 				Logger.Printf("BUG: Could not find error constructor function "+
 					"for error with number %d.", buf[1])
 				continue
@@ -672,8 +707,8 @@ func (c *Conn) readResponses() {
 			// the most significant bit (which is set when it was sent from
 			// a SendEvent request).
 			evNum := int(buf[0] & 127)
-			newEventFun, ok := NewEventFuncs[evNum]
-			if !ok {
+			newEventFun := c.eventDecoder(evNum)
+			if newEventFun == nil {
 				Logger.Printf("BUG: Could not find event construct function "+
 					"for event with number %d.", evNum)
 				continue
