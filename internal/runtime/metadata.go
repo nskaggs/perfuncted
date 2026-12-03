@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"errors"
 	"fmt"
 	"golang.org/x/sys/unix"
 	"io"
@@ -12,11 +13,31 @@ import (
 
 // ReadSessionSubdirMounts reads mount points within an explicitly scoped runtime.
 func ReadSessionSubdirMounts(dir string) ([]string, error) {
-	data, err := os.ReadFile("/proc/self/mountinfo")
+	return readSessionSubdirMounts(dir, os.ReadFile)
+}
+
+func readSessionSubdirMounts(dir string, read func(string) ([]byte, error)) ([]string, error) {
+	if dir == "" {
+		return nil, nil
+	}
+	path, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	return ParseSessionSubdirMounts(dir, data), nil
+	// The mount namespace reports physical pathnames. Resolve the runtime
+	// parent so a short TMPDIR alias cannot hide mounts from cleanup.
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	data, err := read("/proc/self/mountinfo")
+	if err != nil {
+		return nil, err
+	}
+	return ParseSessionSubdirMounts(filepath.Join(parent, filepath.Base(path)), data), nil
 }
 
 // Linux mountinfo encodes spaces, tabs, newlines, and backslashes in paths

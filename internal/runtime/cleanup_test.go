@@ -782,6 +782,29 @@ func TestParseSessionSubdirMountsPreservesUnicodeWhitespaceInPaths(t *testing.T)
 	}
 }
 
+func TestReadSessionSubdirMountsResolvesRuntimeAncestorAlias(t *testing.T) {
+	base := t.TempDir()
+	physical := filepath.Join(base, "physical", "perfuncted-xdg-test")
+	if err := os.MkdirAll(physical, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(filepath.Dir(physical), alias); err != nil {
+		t.Fatal(err)
+	}
+	runtimePath := filepath.Join(alias, filepath.Base(physical))
+	mount := filepath.Join(physical, "nested")
+	mounts, err := readSessionSubdirMounts(runtimePath, func(path string) ([]byte, error) {
+		if path != "/proc/self/mountinfo" {
+			t.Fatalf("unexpected mount snapshot: %q", path)
+		}
+		return []byte("24 23 0:12 / " + mount + " rw - tmpfs tmpfs rw\n"), nil
+	})
+	if err != nil || !reflect.DeepEqual(mounts, []string{mount}) {
+		t.Fatalf("aliased runtime mount lost: mounts=%q err=%v", mounts, err)
+	}
+}
+
 func TestUnmountSubdirsWithPreservesUnmountedState(t *testing.T) {
 	const mount = "/tmp/perfuncted-xdg-test/nested"
 	tests := []struct {
