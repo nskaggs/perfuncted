@@ -460,12 +460,17 @@ func stateName(state uint32) string {
 }
 
 func relationName(relation uint32) string {
-	relations := map[uint32]string{
-		0: "label-for", 1: "labelled-by", 2: "controller-for", 3: "controlled-by",
-		4: "member-of", 5: "tooltip-for", 6: "described-by", 7: "description-for",
-		8: "node-child-of", 9: "flows-to", 10: "flows-from", 11: "subwindow-of",
-		12: "embeds", 13: "embedded-by", 14: "popup-for", 15: "parent-window-of",
-		16: "details", 17: "details-for", 18: "error-message", 19: "error-for",
+	// Keep the wire values from AtspiRelationType. NULL and the deprecated
+	// EXTENDED placeholder (9) do not describe a concrete relationship.
+	relations := [...]string{
+		1: "label-for", 2: "labelled-by", 3: "controller-for", 4: "controlled-by",
+		5: "member-of", 6: "tooltip-for", 7: "node-child-of", 8: "node-parent-of",
+		10: "flows-to", 11: "flows-from", 12: "subwindow-of", 13: "embeds",
+		14: "embedded-by", 15: "popup-for", 16: "parent-window-of", 17: "description-for",
+		18: "described-by", 19: "details", 20: "details-for", 21: "error-message", 22: "error-for",
+	}
+	if relation >= uint32(len(relations)) {
+		return ""
 	}
 	return relations[relation]
 }

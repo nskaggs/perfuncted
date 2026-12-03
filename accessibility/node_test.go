@@ -186,7 +186,8 @@ func (p *optionalATSPINode) GetRelationSet() ([]struct {
 		RelationType uint32
 		Targets      []objectRef
 	}{
-		{RelationType: 1, Targets: []objectRef{{BusName: registryName, ObjectPath: "/org/a11y/atspi/accessible/label"}, {BusName: registryName, ObjectPath: nullObjectPath}}},
+		{RelationType: 2, Targets: []objectRef{{BusName: registryName, ObjectPath: "/org/a11y/atspi/accessible/label"}, {BusName: registryName, ObjectPath: nullObjectPath}}},
+		{RelationType: 0, Targets: []objectRef{{BusName: registryName, ObjectPath: "/org/a11y/atspi/accessible/no_relation"}}},
 		{RelationType: 1000, Targets: []objectRef{{BusName: registryName, ObjectPath: "/org/a11y/atspi/accessible/ignored"}}},
 	}, nil
 }
@@ -362,6 +363,11 @@ func TestPrivateATSPIOptionalMetadataNumericConversionAndRelations(t *testing.T)
 	if len(node.Relations) != 1 {
 		t.Fatalf("unknown or null relation target leaked: %+v", node.Relations)
 	}
+	label := Node{ID: relation[0], Name: "Record viewer"}
+	matches := FilterSnapshotSelector(Snapshot{Nodes: []Node{node, label}}, Selector{Label: "Record viewer"})
+	if len(matches) != 1 || matches[0].ID != node.ID {
+		t.Fatalf("wire label relation did not select its control: %+v", matches)
+	}
 	if len(node.Warnings) != 0 {
 		t.Fatalf("healthy optional provider generated warnings: %v", node.Warnings)
 	}
@@ -470,7 +476,7 @@ func TestPrivateATSPIPropertyFloatAcceptsOnlyNumericDBusVariants(t *testing.T) {
 			}
 		})
 	}
-	if got := relationName(1); got != "labelled-by" {
+	if got := relationName(2); got != "labelled-by" {
 		t.Fatalf("labelled-by mapping = %q", got)
 	}
 	if got := relationName(1000); got != "" {
