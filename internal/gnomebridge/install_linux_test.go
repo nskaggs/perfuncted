@@ -8,6 +8,7 @@ import (
 	"errors"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
+	"github.com/nskaggs/perfuncted/v2/internal/executil"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Refuse to replace a non-directory GNOME extension target. A failed
@@ -262,6 +264,26 @@ func TestRunGSettingsIsolatedRuntimeEnvironmentAndExitStatus(t *testing.T) {
 	_, err = runGSettings(canceled, rt, "get", "org.gnome.shell")
 	if err == nil {
 		t.Fatal("canceled context launched gsettings without an error")
+	}
+}
+
+func TestRunGSettingsRejectsOversizedOutput(t *testing.T) {
+	bin := t.TempDir()
+	script := filepath.Join(bin, "gsettings")
+	const content = "#!/bin/sh\ncase $1 in stdout) exec head -c 2097152 /dev/zero;; stderr) exec head -c 65536 /dev/zero >&2;; esac\n"
+	if err := os.WriteFile(script, []byte(content), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, stream := range []string{"stdout", "stderr"} {
+		t.Run(stream, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			out, err := runGSettings(ctx, envRuntimeForGSettings(bin, "fixture"), stream)
+			if len(out) != 0 || !errors.Is(err, executil.ErrOutputLimit) {
+				t.Fatalf("oversized %s returned %d bytes, err=%v", stream, len(out), err)
+			}
+		})
 	}
 }
 

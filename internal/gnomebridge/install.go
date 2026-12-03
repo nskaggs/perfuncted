@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -410,9 +411,28 @@ func removeString(values []string, target string) ([]string, bool) {
 }
 
 func runGSettings(ctx context.Context, rt env.Runtime, args ...string) ([]byte, error) {
-	cmd := executil.CommandContext(ctx, "gsettings", args...)
+	const stdoutLimit = 1 << 20
+	const stderrLimit = 16 << 10
+	commandCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stdout := executil.BoundedBuffer{Limit: stdoutLimit, OnOverflow: cancel}
+	stderr := executil.BoundedBuffer{Limit: stderrLimit, OnOverflow: cancel}
+	cmd := executil.CommandContext(commandCtx, "gsettings", args...)
 	cmd.Env = rt.EnvList()
-	return cmd.Output()
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.WaitDelay = 200 * time.Millisecond
+	err := cmd.Run()
+	if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if stdout.Overflowed() || stderr.Overflowed() {
+		return nil, fmt.Errorf("gsettings: %w", executil.ErrOutputLimit)
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		exit.Stderr = stderr.Bytes()
+	}
+	return stdout.Bytes(), err
 }
 
 var errMalformedExtensionList = errors.New("expected a complete GVariant string array")
