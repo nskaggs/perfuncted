@@ -403,8 +403,7 @@ func main() { //nolint:gocyclo // The generator keeps signature selection and co
 					fmt.Fprintf(&sb, "\t\t\t%s_parsed, err := parseHash(%s)\n", vname, vname)
 					sb.WriteString("\t\t\tif err != nil { return err }\n")
 				case "rect":
-					// parse rect
-					fmt.Fprintf(&sb, "\t\t\tr_%d, err := parseRect(%s_%s)\n", rectIndex, cmdVar, pname)
+					fmt.Fprintf(&sb, "\t\t\tr_%d, err := parseRect(%s)\n", rectIndex, vname)
 					sb.WriteString("\t\t\tif err != nil { return err }\n")
 					rectIndex++
 				case "duration":
@@ -557,7 +556,8 @@ func main() { //nolint:gocyclo // The generator keeps signature selection and co
 				case "uint32hex":
 					fmt.Fprintf(&sb, "\t%s.Flags().StringVar(&%s, %q, \"\", %q)\n", cmdVar, vname, pname, flagUsage(pname, pname))
 				case "rect":
-					fmt.Fprintf(&sb, "\t%s.Flags().StringVar(&%s, \"rect\", \"0,0,1920,1080\", %q)\n", cmdVar, vname, flagUsage("rect", "x0,y0,x1,y1"))
+					fmt.Fprintf(&sb, "\t%s.Flags().StringVar(&%s, \"rect\", \"\", %q)\n", cmdVar, vname, flagUsage("rect", "x0,y0,x1,y1 (required)"))
+					fmt.Fprintf(&sb, "\t_ = %s.MarkFlagRequired(\"rect\")\n", cmdVar)
 				case "duration":
 					fmt.Fprintf(&sb, "\t%s.Flags().StringVar(&%s, %q, \"\", %q)\n", cmdVar, vname, pname, flagUsage(pname, pname))
 				}

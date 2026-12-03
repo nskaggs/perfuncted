@@ -68,7 +68,8 @@ func autogenScreenCommands(openPF sessionOpener) []*cobra.Command {
 			return nil
 		},
 	}
-	cmd_screen_wait_for_no_change.Flags().StringVar(&cmd_screen_wait_for_no_change_rect, "rect", "0,0,1920,1080", "region to monitor as x0,y0,x1,y1")
+	cmd_screen_wait_for_no_change.Flags().StringVar(&cmd_screen_wait_for_no_change_rect, "rect", "", "region to monitor as x0,y0,x1,y1 (required)")
+	_ = cmd_screen_wait_for_no_change.MarkFlagRequired("rect")
 	cmd_screen_wait_for_no_change.Flags().IntVar(&cmd_screen_wait_for_no_change_stable, "stable", 0, "number of stable samples required")
 	cmd_screen_wait_for_no_change.Flags().StringVar(&cmd_screen_wait_for_no_change_poll, "poll", "", "polling interval (e.g. 200ms)")
 
@@ -112,7 +113,8 @@ func autogenScreenCommands(openPF sessionOpener) []*cobra.Command {
 			return nil
 		},
 	}
-	cmd_screen_wait_for_no_change_from.Flags().StringVar(&cmd_screen_wait_for_no_change_from_rect, "rect", "0,0,1920,1080", "region to monitor as x0,y0,x1,y1")
+	cmd_screen_wait_for_no_change_from.Flags().StringVar(&cmd_screen_wait_for_no_change_from_rect, "rect", "", "region to monitor as x0,y0,x1,y1 (required)")
+	_ = cmd_screen_wait_for_no_change_from.MarkFlagRequired("rect")
 	cmd_screen_wait_for_no_change_from.Flags().StringVar(&cmd_screen_wait_for_no_change_from_initial, "initial", "", "initial CRC32 hash (decimal or 0xhex)")
 	cmd_screen_wait_for_no_change_from.Flags().IntVar(&cmd_screen_wait_for_no_change_from_stable, "stable", 0, "number of stable samples required")
 	cmd_screen_wait_for_no_change_from.Flags().StringVar(&cmd_screen_wait_for_no_change_from_poll, "poll", "", "polling interval (e.g. 200ms)")
