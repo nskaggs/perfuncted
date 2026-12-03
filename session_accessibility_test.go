@@ -3773,12 +3773,28 @@ func TestAccessibilityLocatorWaitResolvesSingleAuthoritativeTargetAndPreservesEv
 }
 func TestAccessibilityLocatorWaitNotFoundPollsUntilCallerCancellation(t *testing.T) {
 	locator, fake := newLocatorWaitFixture(t, 0, false)
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	ctx, stopWatchdog := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stopWatchdog()
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	locator.bundle.backend = &cancelOnSecondLocatorSnapshot{snapshotAccessibilityAutomationFake: fake, cancel: cancel}
 	node, evidence, err := locator.WithContext(ctx).Wait(WaitEvery(time.Millisecond))
-	if !errors.Is(err, context.DeadlineExceeded) || node.ID.BusName != "" || evidence.Evaluations < 2 || fake.snapshotCalls < 2 {
+	if !errors.Is(err, context.Canceled) || node.ID.BusName != "" || evidence.Evaluations != 2 || evidence.PollWakeups == 0 || fake.snapshotCalls != 2 {
 		t.Fatalf("transient no match was not polled until caller cancellation: node=%+v evidence=%+v calls=%d err=%v", node, evidence, fake.snapshotCalls, err)
 	}
+}
+
+type cancelOnSecondLocatorSnapshot struct {
+	*snapshotAccessibilityAutomationFake
+	cancel context.CancelFunc
+}
+
+func (b *cancelOnSecondLocatorSnapshot) Snapshot(ctx context.Context, root accessibility.NodeID, options accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
+	snapshot, err := b.snapshotAccessibilityAutomationFake.Snapshot(ctx, root, options)
+	if b.snapshotCalls == 2 {
+		b.cancel()
+	}
+	return snapshot, err
 }
 func TestAccessibilityLocatorWaitFailsClosedOnAmbiguousOrIncompleteSemanticSnapshot(t *testing.T) {
 	for _, tc := range []struct {

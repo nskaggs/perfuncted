@@ -417,7 +417,14 @@ func TestLaunchAccessibilityOwnsAndStopsSyntheticLauncher(t *testing.T) {
 	t.Setenv("ATSPI_DBUS_IMPLEMENTATION", "dbus-broker")
 	bin := t.TempDir()
 	launcher := filepath.Join(bin, atspiBusLauncherName)
-	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nprintf '%s' \"$ATSPI_DBUS_IMPLEMENTATION\" > \"$XDG_RUNTIME_DIR/atspi-implementation\"\nexec /bin/sleep 30\n"), 0700); err != nil {
+	script := `#!/bin/sh
+set -e
+implementation="$XDG_RUNTIME_DIR/atspi-implementation"
+printf '%s' "$ATSPI_DBUS_IMPLEMENTATION" > "$implementation.tmp"
+/bin/mv "$implementation.tmp" "$implementation"
+exec /bin/sleep 30
+`
+	if err := os.WriteFile(launcher, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
@@ -436,6 +443,7 @@ func TestLaunchAccessibilityOwnsAndStopsSyntheticLauncher(t *testing.T) {
 		_ = os.RemoveAll(runtimeDir)
 		t.Fatalf("launch synthetic AT-SPI helper: %v", err)
 	}
+	t.Cleanup(func() { _ = infra.stop() })
 	implementationFile := filepath.Join(runtimeDir, "atspi-implementation")
 	if err := sessionruntime.WaitForFile(context.Background(), implementationFile, 100, 5*time.Millisecond); err != nil {
 		t.Fatal(err)
