@@ -280,6 +280,58 @@ func TestNamedSessionIsolation(t *testing.T) {
 	}
 }
 
+type observedNamedContext struct {
+	context.Context
+	admitted chan struct{}
+	once     sync.Once
+}
+
+func (ctx *observedNamedContext) Err() error {
+	err := ctx.Context.Err()
+	ctx.once.Do(func() { close(ctx.admitted) })
+	return err
+}
+
+func TestNamedSessionRejectsAttachCompletedAfterOwnerCancellation(t *testing.T) {
+	owner := namedTestReserve(t)
+	if err := owner.Publish(); err != nil {
+		t.Fatal(err)
+	}
+	parent, cancel := context.WithCancel(context.Background())
+	ctx := &observedNamedContext{Context: parent, admitted: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		owner.Serve(ctx, map[string]string{"WAYLAND_DISPLAY": "synthetic-private-display"}, cancel, nil)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		_ = owner.CloseListener()
+		<-done
+	})
+	client, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: namedFDPath(owner.dir, "control"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.admitted:
+	case <-time.After(time.Second):
+		t.Fatal("named owner did not accept the connection")
+	}
+	cancel()
+	if err := json.NewEncoder(client).Encode(namedRequest{owner.record.ID, "attach"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(client)
+	if err != nil || len(data) != 0 {
+		t.Fatalf("canceled owner returned attach data %q, err=%v", data, err)
+	}
+}
+
 func namedTestReserve(t *testing.T) *Owner {
 	t.Helper()
 	var id [8]byte

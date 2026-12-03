@@ -311,6 +311,10 @@ func (o *Owner) handle(ctx context.Context, c *net.UnixConn, env map[string]stri
 	if readControlRequest(c, 4096, &req) != nil || req.ID != o.record.ID {
 		return false
 	}
+	// A peer may complete its frame after this owner has begun shutdown.
+	if ctx.Err() != nil {
+		return false
+	}
 	reply := Reply{ID: o.record.ID, Name: o.record.Name, State: "ready"}
 	switch req.Operation {
 	case "inspect":
