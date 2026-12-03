@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/shmutil"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"image"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1149,14 +1151,29 @@ func TestWlrResolutionUsesCapturedDimensionsWhenOutputModeIsAbsent(t *testing.T)
 // Cache TTLs shorter than the ticker's minimum supported interval must not
 // strand idle Wayland resources or continuously spin. After the idle context
 // is reaped, the next authorized operation must create a fresh connection.
-func TestWlrSubmillisecondCacheTTLReapsIdleContextAndReconnects(t *testing.T) {
+func TestWlrSubmillisecondCacheTTLReapsIdleResourcesAndReconnects(t *testing.T) {
 	var connects atomic.Int32
 	backend := newWlrScreencopyBackendWithContextConnector("synthetic-short-ttl", func(context.Context, string) (*wl.Context, error) {
 		connects.Add(1)
 		return &wl.Context{}, nil
 	}, time.Nanosecond)
 	t.Cleanup(func() { _ = backend.Close() })
-	if err := backend.withWlrContextContext(context.Background(), func(*wl.Context, context.Context) error { return nil }); err != nil {
+	var cachedFile *os.File
+	if err := backend.withWlrContextContext(t.Context(), func(*wl.Context, context.Context) error {
+		file, err := shmutil.CreateFile(4096)
+		if err != nil {
+			return err
+		}
+		pixels, err := syscall.Mmap(int(file.Fd()), 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+		if err != nil {
+			_ = file.Close()
+			return err
+		}
+		cachedFile = file
+		backend.cachedFd, backend.cachedBuf = file, pixels
+		backend.cachedBI = bufInfo{width: 32, height: 32, stride: 128}
+		return nil
+	}); err != nil {
 		t.Fatalf("initial capture connection: %v", err)
 	}
 	if connects.Load() != 1 {
@@ -1167,14 +1184,21 @@ func TestWlrSubmillisecondCacheTTLReapsIdleContextAndReconnects(t *testing.T) {
 	for {
 		backend.ctxMu.Lock()
 		idle := backend.ctx == nil
+		bufferReleased := backend.cachedFd == nil && backend.cachedBuf == nil && backend.cachedBI == (bufInfo{})
 		backend.ctxMu.Unlock()
 		if idle {
+			if !bufferReleased {
+				t.Fatal("TTL released the connection but retained the idle capture buffer")
+			}
 			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("submillisecond TTL never released idle Wayland context")
 		}
 		time.Sleep(time.Millisecond)
+	}
+	if _, err := cachedFile.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("idle capture descriptor still open: %v", err)
 	}
 	if err := backend.withWlrContextContext(context.Background(), func(*wl.Context, context.Context) error { return nil }); err != nil {
 		t.Fatalf("post-reap reconnection: %v", err)

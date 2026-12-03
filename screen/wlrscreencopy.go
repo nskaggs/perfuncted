@@ -35,7 +35,7 @@ type bufInfo struct{ format, width, height, stride uint32 }
 // WlrScreencopyBackend captures pixels through wlr-screencopy.
 type WlrScreencopyBackend struct {
 	sock string
-	// ctxMu protects ctx and lastUsed.
+	// ctxMu protects the connection, lastUsed, and cached capture buffer.
 	ctxMu        sync.Mutex
 	ctx          *wl.Context
 	lastUsed     time.Time
@@ -102,12 +102,12 @@ func newWlrScreencopyBackendWithContextConnector(sock string, connect func(conte
 				select {
 				case <-ticker.C:
 					b.ctxMu.Lock()
-					if b.ctx != nil {
-						idle := time.Since(b.lastUsed)
-						if idle > b.ttl {
+					if time.Since(b.lastUsed) > b.ttl {
+						if b.ctx != nil {
 							_ = b.ctx.Close()
 							b.ctx = nil
 						}
+						b.releaseCaptureBuffer()
 					}
 					b.ctxMu.Unlock()
 				case <-b.done:
@@ -448,14 +448,7 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, desktopRect *i
 		if b.cachedBuf != nil && b.cachedBI == bi && len(b.cachedBuf) >= size {
 			pixels = b.cachedBuf[:size]
 		} else {
-			if b.cachedBuf != nil {
-				_ = syscall.Munmap(b.cachedBuf)
-				b.cachedBuf = nil
-			}
-			if b.cachedFd != nil {
-				_ = b.cachedFd.Close()
-				b.cachedFd = nil
-			}
+			b.releaseCaptureBuffer()
 			f, createErr := shmutil.CreateFile(int64(size))
 			if createErr != nil {
 				return fmt.Errorf("screen/wlr: shm file: %w", createErr)
@@ -670,18 +663,23 @@ func (b *WlrScreencopyBackend) Close() error {
 			_ = b.ctx.Close()
 			b.ctx = nil
 		}
-		// clean up pooled mmap and associated fd
-		if b.cachedBuf != nil {
-			_ = syscall.Munmap(b.cachedBuf)
-			b.cachedBuf = nil
-		}
-		if b.cachedFd != nil {
-			_ = b.cachedFd.Close()
-			b.cachedFd = nil
-		}
+		b.releaseCaptureBuffer()
 		b.ctxMu.Unlock()
 	})
 	return nil
+}
+
+// releaseCaptureBuffer requires ctxMu and retires the mmap and its descriptor.
+func (b *WlrScreencopyBackend) releaseCaptureBuffer() {
+	if b.cachedBuf != nil {
+		_ = syscall.Munmap(b.cachedBuf)
+		b.cachedBuf = nil
+	}
+	if b.cachedFd != nil {
+		_ = b.cachedFd.Close()
+		b.cachedFd = nil
+	}
+	b.cachedBI = bufInfo{}
 }
 
 // NewWlrScreencopyBackendForSocket connects to sock and creates a wlr backend.
