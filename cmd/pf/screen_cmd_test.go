@@ -993,6 +993,11 @@ func TestScreenGrabMetadataCannotOverwritePNG(t *testing.T) {
 	if err := os.Symlink(imagePath, metadataAlias); err != nil {
 		t.Fatal(err)
 	}
+	dirAlias := filepath.Join(dir, "alias")
+	if err := os.Symlink(dir, dirAlias); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, tc := range []struct {
 		name         string
 		imagePath    string
@@ -1000,6 +1005,7 @@ func TestScreenGrabMetadataCannotOverwritePNG(t *testing.T) {
 	}{
 		{name: "same lexical path", imagePath: "same.png", metadataPath: "./same.png"},
 		{name: "same file through symlink", imagePath: imagePath, metadataPath: metadataAlias},
+		{name: "new file through directory alias", imagePath: filepath.Join(dir, "new.png"), metadataPath: filepath.Join(dirAlias, "new.png")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opens := 0

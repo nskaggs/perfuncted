@@ -125,9 +125,29 @@ func sameOutputPath(left, right string) bool {
 	}
 	leftAbs, leftErr := filepath.Abs(left)
 	rightAbs, rightErr := filepath.Abs(right)
-	if leftErr == nil && rightErr == nil && filepath.Clean(leftAbs) == filepath.Clean(rightAbs) {
+	if leftErr == nil && rightErr == nil && leftAbs == rightAbs {
 		return true
 	}
+	if sameFile(left, right) {
+		return true
+	}
+	// An atomic rename publishes into a directory entry. Two names may
+	// designate the same entry even before either output file exists.
+	leftDir, leftName := filepath.Split(left)
+	rightDir, rightName := filepath.Split(right)
+	if leftName != rightName {
+		return false
+	}
+	if leftDir == "" {
+		leftDir = "."
+	}
+	if rightDir == "" {
+		rightDir = "."
+	}
+	return sameFile(leftDir, rightDir)
+}
+
+func sameFile(left, right string) bool {
 	leftInfo, leftErr := os.Stat(left)
 	rightInfo, rightErr := os.Stat(right)
 	return leftErr == nil && rightErr == nil && os.SameFile(leftInfo, rightInfo)
