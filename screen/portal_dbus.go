@@ -19,6 +19,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
+	"golang.org/x/sys/unix"
 )
 
 var _ Screenshotter = (*PortalDBusBackend)(nil)
@@ -386,7 +387,9 @@ func (b *PortalDBusBackend) Grab(ctx context.Context, rect image.Rectangle) (img
 			if err != nil {
 				return nil, fmt.Errorf("screen/portal: parse URI %q: %w", fileURI, err)
 			}
-			f, root, err := openScreenshotFile(path, os.O_RDONLY)
+			// A FIFO with no writer can stall in open itself, before the
+			// decode cancellation callback owns a descriptor.
+			f, root, err := openScreenshotFile(path, os.O_RDONLY|unix.O_NONBLOCK)
 			if err != nil {
 				return nil, fmt.Errorf("screen/portal: open %s: %w", path, err)
 			}

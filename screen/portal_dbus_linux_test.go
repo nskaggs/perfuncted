@@ -71,6 +71,43 @@ func TestScreenshotPortalCancellationInterruptsBlockedPNGTransport(t *testing.T)
 	}
 }
 
+func TestScreenshotPortalDoesNotBlockOpeningTransportWithoutWriter(t *testing.T) {
+	backend, provider := newSyntheticScreenshotPortal(t)
+	fifo := filepath.Join(t.TempDir(), "no-writer.fifo")
+	if err := unix.Mkfifo(fifo, 0600); err != nil {
+		t.Skipf("FIFO unsupported: %v", err)
+	}
+	provider.mu.Lock()
+	provider.uri = "file://" + fifo
+	provider.mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	var img image.Image
+	var captureErr error
+	go func() {
+		defer close(done)
+		img, captureErr = backend.Grab(ctx, image.Rectangle{})
+	}()
+	select {
+	case <-done:
+		if img != nil || captureErr == nil || len(backend.captureGate) != 0 {
+			t.Fatalf("transport without a writer returned pixels=%t err=%v", img != nil, captureErr)
+		}
+	case <-time.After(time.Second):
+		// Release the old blocking open without leaving a test goroutine alive.
+		fd, err := unix.Open(fifo, unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if err == nil {
+			_ = unix.Close(fd)
+		}
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+		}
+		t.Fatal("portal capture stayed in open after its deadline")
+	}
+}
+
 // A portal provider can hand back a pipe-like file which remains readable
 // after the caller cancels. The screenshot must not be published after that
 // cancel, even when a syntactically valid PNG arrives later.
