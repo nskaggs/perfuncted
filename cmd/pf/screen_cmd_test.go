@@ -1157,8 +1157,11 @@ func TestGrabDefaultCapturesEntireDesktop(t *testing.T) {
 
 func TestScreenPredicatePreservesAlphaSemantics(t *testing.T) {
 	bounds := image.Rect(-3, -2, 5, 7)
-	rgba := image.NewRGBA(bounds).SubImage(bounds.Inset(1)).(*image.RGBA)
-	nrgba := image.NewNRGBA(bounds).SubImage(bounds.Inset(1)).(*image.NRGBA)
+	rgba, rgbaOK := image.NewRGBA(bounds).SubImage(bounds.Inset(1)).(*image.RGBA)
+	nrgba, nrgbaOK := image.NewNRGBA(bounds).SubImage(bounds.Inset(1)).(*image.NRGBA)
+	if !rgbaOK || !nrgbaOK {
+		t.Fatal("expected packed subimages")
+	}
 	point := nrgba.Bounds().Max.Sub(image.Pt(1, 1))
 	rgba.SetRGBA(point.X, point.Y, color.RGBA{R: 100})
 	nrgba.SetNRGBA(point.X, point.Y, color.NRGBA{R: 100})

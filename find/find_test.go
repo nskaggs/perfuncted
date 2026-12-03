@@ -4195,6 +4195,29 @@ func TestFirstPixelReadsTopLeftOfVerifiedHiDPICrop(t *testing.T) {
 	}
 }
 
+func TestLocateExactMapsVerifiedDevicePixelsToDesktop(t *testing.T) {
+	area := image.Rect(-18, 20, -10, 27)
+	frame := image.NewRGBA(image.Rect(10, 30, 26, 44))
+	needle := image.NewRGBA(image.Rect(0, 0, 9, 3))
+	for y := range needle.Rect.Dy() {
+		for x := range needle.Rect.Dx() {
+			pixel := color.RGBA{R: uint8(x + 1), G: uint8(y + 1), A: 255}
+			needle.SetRGBA(x, y, pixel)
+			frame.SetRGBA(15+x, 33+y, pixel)
+		}
+	}
+	sc := &templateVerifiedFixture{capture: VerifiedTemplateCapture{Image: frame, DesktopRect: area, PixelScale: 2}}
+	want := image.Rect(-16, 21, -11, 23)
+	if got, err := LocateExact(t.Context(), sc, area, needle); err != nil || got != want || sc.calls != 1 {
+		t.Fatalf("LocateExact returned %v, %v after %d verified captures, want %v after one", got, err, sc.calls, want)
+	}
+
+	sc.capture.DesktopRect = area.Add(image.Pt(1, 0))
+	if got, err := LocateExact(t.Context(), sc, area, needle); !errors.Is(err, ErrUnverifiedCaptureGeometry) || !got.Empty() {
+		t.Fatalf("LocateExact with wrong desktop origin returned %v, %v, want rejected geometry", got, err)
+	}
+}
+
 func TestLocateRejectsInvalidSearchBeforeCapture(t *testing.T) {
 	area := image.Rect(10, 20, 14, 24)
 	needle := image.NewRGBA(image.Rect(0, 0, 1, 1))

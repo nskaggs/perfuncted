@@ -829,13 +829,13 @@ func searchImageBounds(img image.Image, region image.Rectangle) (image.Rectangle
 // coordinates can be translated back to screen space. This avoids the caller
 // having to perform a second Grab.
 func LocateExactInImage(src image.Image, searchArea image.Rectangle, reference image.Image) (image.Rectangle, error) {
-	if err := validateLocateRequest(searchArea, reference); err != nil {
+	if err := validateLocateRequest(searchArea, reference, true); err != nil {
 		return image.Rectangle{}, err
 	}
 	return locateExactInImage(context.Background(), src, searchArea, reference)
 }
 
-func validateLocateRequest(area image.Rectangle, reference image.Image) error {
+func validateLocateRequest(area image.Rectangle, reference image.Image, limitToDesktopSize bool) error {
 	if area.Empty() || area.Dx() <= 0 || area.Dy() <= 0 {
 		return fmt.Errorf("find: invalid locate search area %v: %w", area, ErrEmptyRegion)
 	}
@@ -846,7 +846,7 @@ func validateLocateRequest(area image.Rectangle, reference image.Image) error {
 	if rb.Empty() || rb.Dx() <= 0 || rb.Dy() <= 0 || !validPackedImageLayout(reference) {
 		return fmt.Errorf("find: invalid reference layout %v: %w", rb, ErrInvalidFrame)
 	}
-	if rb.Dx() > area.Dx() || rb.Dy() > area.Dy() {
+	if limitToDesktopSize && (rb.Dx() > area.Dx() || rb.Dy() > area.Dy()) {
 		return fmt.Errorf("find: reference image larger than search area")
 	}
 	return nil
@@ -1009,7 +1009,9 @@ func selectLocateAnchor(ctx context.Context, ref *image.RGBA, bounds image.Recta
 }
 
 // LocateExact performs an exact byte-for-byte search of reference within the searchArea.
-// It returns the absolute image.Rectangle where it matches.
+// The result covers the matched pixels in desktop coordinates. When the
+// backend attests the capture scale, the reference is matched in capture
+// pixels and the result is rounded outward to cover the desktop area.
 func LocateExact(ctx context.Context, sc Screenshotter, searchArea image.Rectangle, reference image.Image) (image.Rectangle, error) {
 	ctx = contextutil.Default(ctx)
 	if err := checkAvailable(sc); err != nil {
@@ -1018,8 +1020,12 @@ func LocateExact(ctx context.Context, sc Screenshotter, searchArea image.Rectang
 	if err := contextErr(ctx); err != nil {
 		return image.Rectangle{}, err
 	}
-	if err := validateLocateRequest(searchArea, reference); err != nil {
+	verified, hasVerified := sc.(VerifiedTemplateScreenshotter)
+	if err := validateLocateRequest(searchArea, reference, !hasVerified); err != nil {
 		return image.Rectangle{}, err
+	}
+	if hasVerified {
+		return locateExactVerified(ctx, verified, searchArea, reference)
 	}
 	src, err := sc.Grab(ctx, searchArea)
 	if err != nil {
@@ -1033,6 +1039,35 @@ func LocateExact(ctx context.Context, sc Screenshotter, searchArea image.Rectang
 		return image.Rectangle{}, err
 	}
 	return match, matchErr
+}
+
+func locateExactVerified(ctx context.Context, sc VerifiedTemplateScreenshotter, area image.Rectangle, reference image.Image) (image.Rectangle, error) {
+	capture, captureErr := sc.GrabVerified(ctx, area)
+	if captureErr != nil {
+		return image.Rectangle{}, fmt.Errorf("find: locate grab: %w", captureErr)
+	}
+	if err := contextErr(ctx); err != nil {
+		return image.Rectangle{}, err
+	}
+	if err := capture.ValidateRegion(area); err != nil {
+		return image.Rectangle{}, err
+	}
+	sourceBounds, referenceBounds := capture.Image.Bounds(), reference.Bounds()
+	if referenceBounds.Dx() > sourceBounds.Dx() || referenceBounds.Dy() > sourceBounds.Dy() {
+		return image.Rectangle{}, fmt.Errorf("find: reference image larger than search area")
+	}
+	match, err := locateExactInImage(ctx, capture.Image, sourceBounds, reference)
+	if ctxErr := contextErr(ctx); ctxErr != nil {
+		return image.Rectangle{}, ctxErr
+	}
+	if err != nil {
+		return image.Rectangle{}, err
+	}
+	offset := match.Sub(sourceBounds.Min)
+	scale := capture.PixelScale
+	min := image.Pt(offset.Min.X/scale, offset.Min.Y/scale)
+	max := image.Pt((offset.Max.X-1)/scale+1, (offset.Max.Y-1)/scale+1)
+	return image.Rectangle{Min: area.Min.Add(min), Max: area.Min.Add(max)}, nil
 }
 
 // Keep the RGBA hot paths allocation-free and validate the layouts of other
