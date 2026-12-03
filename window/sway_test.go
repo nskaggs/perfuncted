@@ -334,6 +334,10 @@ func TestSwayWindowChangesCanRaceWithClose(t *testing.T) {
 
 // Active admission checks closure before installing the shared query socket.
 // Shutdown and a rejected query must never leave the active connection set.
+// A function-valued field would make this exported type noncomparable,
+// breaking v2.0 consumers that use it as a map key or compare values.
+var _ map[SwayManager]struct{}
+
 func TestSwayBeginQueryAfterCloseDoesNotInstallCancellation(t *testing.T) {
 	m := &SwayManager{}
 	_, cancel := context.WithCancel(t.Context())

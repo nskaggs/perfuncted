@@ -30,6 +30,16 @@
     <keyword>x11</keyword>
   </keywords>
   <releases>
+    <release version="2.1.0" date="2026-12-03">
+      <description>
+        <p>Faster screen processing, more reliable window targeting and accessibility, improved cancellation and desktop session handling, and more robust native and Flatpak packaging.</p>
+      </description>
+    </release>
+    <release version="2.0.0" date="2026-12-01">
+      <description>
+        <p>Simpler desktop automation with consistent window targeting, a redesigned Go API, better screen observation, and improved Wayland support.</p>
+      </description>
+    </release>
     <release version="1.3.0" date="2026-11-09">
       <description>
         <p>Wayland RemoteDesktop portal input, verified accessibility locators, safer targeting, and improved desktop reliability.</p>

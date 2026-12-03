@@ -76,11 +76,12 @@ type SwayManager struct {
 	// round-trip: with a mutex a caller whose deadline passed while another query
 	// was in flight would block on admission until that query finished, even
 	// though it has no reason to wait for work it no longer wants.
-	gateOnce     sync.Once
-	gate         chan struct{}
-	conn         net.Conn
-	activeMu     sync.Mutex
-	activeCancel context.CancelFunc
+	gateOnce sync.Once
+	gate     chan struct{}
+	conn     net.Conn
+	activeMu sync.Mutex
+	// Keep the exported manager comparable, as in v2.0.0.
+	activeCancel *context.CancelFunc
 	closeOnce    sync.Once
 
 	eventOnce      sync.Once
@@ -558,7 +559,7 @@ func (m *SwayManager) beginQuery(cancel context.CancelFunc) bool {
 	if m.closed.Load() {
 		return false
 	}
-	m.activeCancel = cancel
+	m.activeCancel = &cancel
 	return true
 }
 
@@ -573,7 +574,7 @@ func (m *SwayManager) interruptActiveQuery() {
 	cancel := m.activeCancel
 	m.activeMu.Unlock()
 	if cancel != nil {
-		cancel()
+		(*cancel)()
 	}
 }
 
