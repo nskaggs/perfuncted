@@ -144,6 +144,7 @@ type dbusBackend struct {
 	observationRevision uint64
 	cacheRevision       uint64
 	observationHistory  []observationChange
+	observationHead     int // index of the oldest retained observation
 	observationFloor    uint64
 	disconnected        bool
 	closed              bool

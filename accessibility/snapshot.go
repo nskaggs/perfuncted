@@ -208,7 +208,7 @@ func (b *dbusBackend) observationChangesErrorLocked(expected uint64, root NodeID
 		nodes[objectIdentity{busName: snapshot.Root.ID.BusName, objectPath: snapshot.Root.ID.ObjectPath}] = snapshot.Root
 	}
 	rootID := objectIdentity{busName: root.BusName, objectPath: root.ObjectPath}
-	for _, change := range b.observationHistory {
+	for change := range b.observationChangesLocked {
 		if change.revision <= expected {
 			continue
 		}
@@ -342,7 +342,7 @@ func (b *dbusBackend) applicationResolutionChangesError(expected uint64, desktop
 		apps[identity] = struct{}{}
 		appBuses[identity.busName] = struct{}{}
 	}
-	for _, change := range b.observationHistory {
+	for change := range b.observationChangesLocked {
 		if change.revision <= expected {
 			continue
 		}
@@ -387,7 +387,7 @@ func (b *dbusBackend) windowResolutionChangesError(expected uint64, desktop Node
 		nodes[objectIdentity{busName: node.ID.BusName, objectPath: node.ID.ObjectPath}] = node
 	}
 	desktopIdentity := objectIdentity{busName: desktop.BusName, objectPath: desktop.ObjectPath}
-	for _, change := range b.observationHistory {
+	for change := range b.observationChangesLocked {
 		if change.revision <= expected {
 			continue
 		}

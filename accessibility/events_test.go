@@ -484,19 +484,25 @@ func TestATSPIDefunctStateWireVariants(t *testing.T) {
 }
 func TestATSPIObservationHistoryBoundedEvictionPreservesChangeOrder(t *testing.T) {
 	b := &dbusBackend{generation: 3}
-	for i := uint64(1); i <= observationHistoryLimit+5; i++ {
-		sig := &dbus.Signal{Name: "org.a11y.atspi.Event.Object:PropertyChange", Sender: "org.example.App", Path: dbus.ObjectPath("/node")}
-		event := Event{Kind: "object:property-change", Node: NodeID{BusName: "org.example.App", ObjectPath: "/node", Generation: 3}}
+	const lastRevision = 2*observationHistoryLimit + 5
+	const wantFloor = lastRevision - observationHistoryLimit
+	sig := &dbus.Signal{Name: "org.a11y.atspi.Event.Object:PropertyChange", Sender: "org.example.App", Path: dbus.ObjectPath("/node")}
+	event := Event{Kind: "object:property-change", Node: NodeID{BusName: "org.example.App", ObjectPath: "/node", Generation: 3}}
+	for i := uint64(1); i <= lastRevision; i++ {
 		b.recordObservationLocked(sig, event, i)
 	}
-	if len(b.observationHistory) != observationHistoryLimit || b.observationFloor != 5 {
-		t.Fatalf("history overflow retained=%d floor=%d, want %d floor 5", len(b.observationHistory), b.observationFloor, observationHistoryLimit)
+	if len(b.observationHistory) != observationHistoryLimit || b.observationFloor != wantFloor {
+		t.Fatalf("history overflow retained=%d floor=%d, want %d floor %d", len(b.observationHistory), b.observationFloor, observationHistoryLimit, wantFloor)
 	}
-	if first, last := b.observationHistory[0].revision, b.observationHistory[len(b.observationHistory)-1].revision; first != 6 || last != observationHistoryLimit+5 {
-		t.Fatalf("history tail out of order: first=%d last=%d", first, last)
+	wantRevision := uint64(wantFloor + 1)
+	for change := range b.observationChangesLocked {
+		if !change.node.valid() || change.revision != wantRevision {
+			t.Fatalf("observation at revision %d = %+v", wantRevision, change)
+		}
+		wantRevision++
 	}
-	if !b.observationHistory[0].node.valid() {
-		t.Fatal("event lost authoritative node identity")
+	if wantRevision != lastRevision+1 {
+		t.Fatalf("last visited revision %d, want %d", wantRevision-1, lastRevision)
 	}
 }
 func TestATSPIEventRefDecoderRejectsSpoofedOrIncorrectlyTypedReferences(t *testing.T) {

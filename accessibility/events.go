@@ -848,12 +848,25 @@ func (b *dbusBackend) recordObservationLocked(sig *dbus.Signal, event Event, rev
 			}
 		}
 	}
-	if len(b.observationHistory) == observationHistoryLimit {
-		b.observationFloor = b.observationHistory[0].revision
-		copy(b.observationHistory, b.observationHistory[1:])
-		b.observationHistory = b.observationHistory[:len(b.observationHistory)-1]
+	if len(b.observationHistory) < observationHistoryLimit {
+		b.observationHistory = append(b.observationHistory, change)
+		return
 	}
-	b.observationHistory = append(b.observationHistory, change)
+	b.observationFloor = b.observationHistory[b.observationHead].revision
+	b.observationHistory[b.observationHead] = change
+	b.observationHead = (b.observationHead + 1) % observationHistoryLimit
+}
+
+// observationChangesLocked visits retained changes from oldest to newest.
+// The caller holds b.mu for the lifetime of the iteration.
+func (b *dbusBackend) observationChangesLocked(yield func(observationChange) bool) {
+	for _, segment := range [...][]observationChange{b.observationHistory[b.observationHead:], b.observationHistory[:b.observationHead]} {
+		for _, change := range segment {
+			if !yield(change) {
+				return
+			}
+		}
+	}
 }
 
 func (b *dbusBackend) recordCacheRemovalObservationLocked(change *observationChange, sig *dbus.Signal) {

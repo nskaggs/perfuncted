@@ -9,6 +9,25 @@ import (
 
 var performanceCacheEventSink Event
 
+func BenchmarkObservationHistoryAtCapacity(b *testing.B) {
+	backend := &dbusBackend{generation: 1}
+	signal := &dbus.Signal{Name: "org.a11y.atspi.Event.Object:PropertyChange", Sender: ":1.5", Path: "/node"}
+	event := Event{Kind: signal.Name, Node: NodeID{BusName: signal.Sender, ObjectPath: string(signal.Path), Generation: 1}}
+	var revision uint64
+	for range observationHistoryLimit {
+		revision++
+		backend.recordObservationLocked(signal, event, revision)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		revision++
+		backend.recordObservationLocked(signal, event, revision)
+	}
+	if backend.observationFloor != revision-observationHistoryLimit {
+		b.Fatalf("observation floor %d after revision %d", backend.observationFloor, revision)
+	}
+}
+
 func BenchmarkPerformanceCacheAddExisting(b *testing.B) {
 	for _, size := range []int{256, 8192} {
 		b.Run(fmt.Sprintf("%d", size), func(b *testing.B) {
