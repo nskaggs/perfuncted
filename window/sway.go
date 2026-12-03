@@ -605,6 +605,8 @@ func (m *SwayManager) WindowChanges() <-chan struct{} {
 		return nil
 	}
 	m.eventOnce.Do(func() {
+		m.eventMu.Lock()
+		defer m.eventMu.Unlock()
 		m.eventCh = make(chan struct{}, 1)
 		m.eventStop = make(chan struct{})
 		m.eventDone = make(chan struct{})

@@ -293,6 +293,45 @@ func TestSwayWindowChangesAfterCloseNeverDialsAndStaysClosed(t *testing.T) {
 	}
 }
 
+func TestSwayWindowChangesCanRaceWithClose(t *testing.T) {
+	for range 32 {
+		manager := &SwayManager{}
+		start := make(chan struct{})
+		changes := make(chan (<-chan struct{}), 1)
+		stopped := make(chan error, 1)
+		go func() {
+			<-start
+			changes <- manager.WindowChanges()
+		}()
+		go func() {
+			<-start
+			stopped <- manager.Close()
+		}()
+		close(start)
+		select {
+		case err := <-stopped:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Sway close waited for a subscription that never started")
+		}
+		select {
+		case ch := <-changes:
+			select {
+			case _, open := <-ch:
+				if open {
+					t.Fatal("received a notification after Sway close")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("Sway changes channel remained open after close")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Sway changes initialization did not return")
+		}
+	}
+}
+
 // Active admission checks closure before installing the shared query socket.
 // Shutdown and a rejected query must never leave the active connection set.
 func TestSwayBeginQueryAfterCloseDoesNotInstallConnection(t *testing.T) {
