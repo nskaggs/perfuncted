@@ -216,7 +216,7 @@ func TestPNGGrabRegionKeepsExistingFileWhenEncodingFails(t *testing.T) {
 	if strings.Contains(errout.String(), target) {
 		t.Fatalf("failed PNG encoding published success destination: %q", errout.String())
 	}
-	matches, err := filepath.Glob(filepath.Join(dir, ".perfuncted-capture-*"))
+	matches, err := filepath.Glob(filepath.Join(dir, ".perfuncted-png-*"))
 	if err != nil || len(matches) != 0 {
 		t.Fatalf("failed PNG encoding leaked temp files: %v %v", matches, err)
 	}
@@ -258,7 +258,7 @@ func TestPNGGrabRegionPublishesCompleteImageAfterSuccessfulEncoding(t *testing.T
 	if got != (color.RGBA{R: 17, G: 28, B: 39, A: 255}) {
 		t.Fatalf("published image pixel changed: %+v", got)
 	}
-	matches, err := filepath.Glob(filepath.Join(dir, ".perfuncted-capture-*"))
+	matches, err := filepath.Glob(filepath.Join(dir, ".perfuncted-png-*"))
 	if err != nil || len(matches) != 0 {
 		t.Fatalf("temporary capture remained: %v %v", matches, err)
 	}

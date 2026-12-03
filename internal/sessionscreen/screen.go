@@ -12,11 +12,8 @@ import (
 	"github.com/nskaggs/perfuncted/v2/screen"
 	"image"
 	"image/color"
-	"image/png"
 	"math"
 	"math/bits"
-	"os"
-	"path/filepath"
 	"time"
 )
 
@@ -165,45 +162,8 @@ func (s *state) CaptureRegion(
 }
 
 func (s *state) savePNG(ctx context.Context, img image.Image, path string) error {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return ctxErr
-	}
-	if util.IsNil(img) {
-		return s.gate.OperationError("capture", fmt.Errorf("screen: capture returned nil image"))
-	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".perfuncted-capture-*")
-	if err != nil {
-		return s.gate.OperationError("capture", fmt.Errorf("screen: create %q: %w", path, err))
-	}
-	tempPath := file.Name()
-	defer os.Remove(tempPath)
-	encodeErr := png.Encode(file, img)
-	closeErr := file.Close()
-	if encodeErr != nil && closeErr != nil {
-		return s.gate.OperationError(
-			"capture",
-			errors.Join(encodeErr, fmt.Errorf("screen: close %q: %w", path, closeErr)),
-		)
-	}
-	if encodeErr != nil {
-		return s.gate.OperationError("capture", encodeErr)
-	}
-	if closeErr != nil {
-		return s.gate.OperationError("capture", fmt.Errorf("screen: close %q: %w", path, closeErr))
-	}
-	// Encoding may call an image provider after the capture has completed.
-	// Cancellation or Session.Close during that work revokes permission to
-	// publish the resulting screenshot, preserving any existing destination.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.gate.EnsureOpen(); err != nil {
-		return err
-	}
-	if err := os.Rename(tempPath, path); err != nil {
-		return s.gate.OperationError("capture", fmt.Errorf("screen: publish %q: %w", path, err))
-	}
-	return nil
+	err := capture.WritePNG(ctx, path, img, s.gate.EnsureOpen)
+	return s.gate.OperationError("capture", err)
 }
 
 // GetPixel returns the pixel at x and y.

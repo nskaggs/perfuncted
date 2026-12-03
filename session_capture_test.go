@@ -114,6 +114,28 @@ func (s syntheticMalformedScreenshotter) GrabRegionHash(context.Context, image.R
 }
 func (s syntheticMalformedScreenshotter) Close() error { return nil }
 
+func TestScreenPNGPublicationValidatesImageBeforeEncoding(t *testing.T) {
+	owner := newSessionForTesting(nil, nil, nil, nil, nil)
+	t.Cleanup(func() { _ = owner.Close() })
+	path := filepath.Join(t.TempDir(), "capture.png")
+	const previous = "previous complete capture"
+	if err := os.WriteFile(path, []byte(previous), 0600); err != nil {
+		t.Fatal(err)
+	}
+	frame := &image.NRGBA{Rect: image.Rect(0, 0, 2, 2), Stride: 8, Pix: []byte{0, 0, 0, 255}}
+	if err := owner.screen.savePNG(t.Context(), frame, path); err == nil {
+		t.Fatal("malformed frame was accepted for PNG publication")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != previous {
+		t.Fatalf("previous PNG was replaced: %q, %v", got, err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("failed publication left staged files: %v, %v", entries, err)
+	}
+}
+
 func TestScreenBundleNeverPublishesMalformedCaptureOrOverwritesExistingPNG(t *testing.T) {
 	maxInt := int(^uint(0) >> 1)
 	for _, tc := range []struct {
@@ -188,7 +210,7 @@ func TestScreenBundleNeverPublishesMalformedCaptureOrOverwritesExistingPNG(t *te
 			if err != nil || string(data) != "preserve original" {
 				t.Fatalf("malformed capture overwrote existing file: %v %q", err, data)
 			}
-			matches, err := filepath.Glob(filepath.Join(filepath.Dir(target), ".perfuncted-capture-*"))
+			matches, err := filepath.Glob(filepath.Join(filepath.Dir(target), ".perfuncted-png-*"))
 			if err != nil || len(matches) != 0 {
 				t.Fatalf("temporary capture leaked: %v %v", matches, err)
 			}

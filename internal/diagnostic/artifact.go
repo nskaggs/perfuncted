@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"image"
-	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -92,34 +91,7 @@ func WriteJSON(path string, value any) error {
 }
 
 func WritePNG(ctx context.Context, path string, img image.Image) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	dir := filepath.Dir(path)
-	file, err := os.CreateTemp(dir, ".perfuncted-png-*")
-	if err != nil {
-		return err
-	}
-	tempPath := file.Name()
-	defer os.Remove(tempPath)
-	if err := capture.ValidateImageLayout(img); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := png.Encode(file, img); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tempPath, 0o600); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return os.Rename(tempPath, path)
+	return capture.WritePNG(ctx, path, img, nil)
 }
 
 //nolint:unparam // Explicit file mode is part of the safe atomic write helper contract.
