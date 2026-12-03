@@ -375,7 +375,7 @@ func (b *WlrScreencopyBackend) captureFrame(ctx context.Context, fn func(pixels 
 	return b.captureOutput(ctx, nil, fn)
 }
 
-func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, desktopRect *image.Rectangle, fn func(pixels []byte, bi bufInfo) error) error { //nolint:gocyclo
+func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrCaptureGeometry, fn func(pixels []byte, bi bufInfo) error) error { //nolint:gocyclo
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("screen/wlr: capture canceled: %w", err)
@@ -406,9 +406,9 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, desktopRect *i
 			return fmt.Errorf("screen/wlr: required screencopy protocol proxies unavailable")
 		}
 		var geometryVersion uint64
-		if desktopRect != nil {
+		if geometry != nil {
 			var err error
-			geometryVersion, err = b.prepareDesktopGeometry(operationCtx, wlctx)
+			geometryVersion, err = b.prepareOutputGeometry(operationCtx, wlctx, geometry.singleOutput)
 			if err != nil {
 				return err
 			}
@@ -527,7 +527,7 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, desktopRect *i
 		if failed {
 			return fmt.Errorf("screen/wlr: compositor signalled frame failed after copy")
 		}
-		if desktopRect != nil {
+		if geometry != nil {
 			if err := wlctx.RoundTripContext(operationCtx); err != nil {
 				return fmt.Errorf("screen/wlr: verify output geometry: %w", err)
 			}
@@ -535,7 +535,7 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, desktopRect *i
 			if err != nil {
 				return err
 			}
-			*desktopRect = rect
+			geometry.outputRect = rect
 		}
 
 		return fn(pixels, bi)
@@ -566,22 +566,26 @@ func (b *WlrScreencopyBackend) Grab(ctx context.Context, rect image.Rectangle) (
 	return requireCapturedImage("wlr", outImg)
 }
 
-// GrabVerified checks the compositor's reported output scale and refuses any
-// requested pixel rectangle that the captured frame does not fully contain.
+// GrabVerified maps a desktop rectangle into the selected output's frame using
+// stable compositor geometry. The frame must have exact integer pixel scale.
 func (b *WlrScreencopyBackend) GrabVerified(ctx context.Context, rect image.Rectangle) (find.VerifiedTemplateCapture, error) {
 	if b == nil || rect.Empty() {
 		return find.VerifiedTemplateCapture{}, fmt.Errorf("%w: empty Wlr capture region", find.ErrUnverifiedCaptureGeometry)
 	}
 	var scale uint32
 	var outImg image.Image
-	if err := b.captureFrame(ctx, func(pixels []byte, bi bufInfo) error {
-		// Read the scale alongside this frame while the backend serializes its
-		// protocol state, so it describes the pixels being decoded.
-		scale = b.scale
-		if scale == 0 {
-			return fmt.Errorf("%w: Wlr output scale is unknown", find.ErrUnverifiedCaptureGeometry)
+	var geometry wlrCaptureGeometry
+	if err := b.captureOutput(ctx, &geometry, func(pixels []byte, bi bufInfo) error {
+		if !rect.In(geometry.outputRect) {
+			return fmt.Errorf("%w: desktop capture region %v is outside selected output %v", find.ErrUnverifiedCaptureGeometry, rect, geometry.outputRect)
 		}
-		physical, err := verifiedPhysicalRect(rect, scale, int(bi.width), int(bi.height))
+		logicalWidth := uint32(geometry.outputRect.Dx())
+		if bi.width%logicalWidth != 0 {
+			return fmt.Errorf("%w: Wlr frame has a fractional output scale", find.ErrUnverifiedCaptureGeometry)
+		}
+		scale = bi.width / logicalWidth
+		local := rect.Sub(geometry.outputRect.Min)
+		physical, err := verifiedPhysicalRect(local, scale, int(bi.width), int(bi.height))
 		if err != nil {
 			return err
 		}

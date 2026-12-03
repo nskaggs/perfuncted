@@ -58,7 +58,7 @@ func (g *wlrDesktopGeometry) applyEvent(opcode uint32, _ int, data []byte) {
 	}
 }
 
-func (b *WlrScreencopyBackend) prepareDesktopGeometry(ctx context.Context, conn *wl.Context) (uint64, error) {
+func (b *WlrScreencopyBackend) prepareOutputGeometry(ctx context.Context, conn *wl.Context, singleOutput bool) (uint64, error) {
 	g := &b.desktop
 	if !g.bound && g.manager != 0 {
 		manager, output := &wlRawProxy{}, &wlRawProxy{dispatchFn: g.applyEvent}
@@ -75,13 +75,21 @@ func (b *WlrScreencopyBackend) prepareDesktopGeometry(ctx context.Context, conn 
 	if err := conn.RoundTripContext(ctx); err != nil {
 		return 0, fmt.Errorf("screen/wlr: read output geometry: %w", err)
 	}
-	if _, selected := g.outputs[g.selected]; len(g.outputs) != 1 || !selected {
+	if singleOutput && len(g.outputs) != 1 {
 		return 0, fmt.Errorf("screen/wlr: whole-desktop capture requires exactly one output: %w", capability.ErrUnsupported)
 	}
+	if _, selected := g.outputs[g.selected]; !selected {
+		return 0, fmt.Errorf("screen/wlr: selected output is no longer present: %w: %w", find.ErrUnverifiedCaptureGeometry, capability.ErrUnsupported)
+	}
 	if !g.hasPosition || g.size.X <= 0 || g.size.Y <= 0 {
-		return 0, fmt.Errorf("screen/wlr: no authoritative xdg-output geometry: %w", capability.ErrUnsupported)
+		return 0, fmt.Errorf("screen/wlr: no authoritative xdg-output geometry: %w: %w", find.ErrUnverifiedCaptureGeometry, capability.ErrUnsupported)
 	}
 	return g.version, nil
+}
+
+type wlrCaptureGeometry struct {
+	outputRect   image.Rectangle
+	singleOutput bool
 }
 
 func (g *wlrDesktopGeometry) captureRectangle(version uint64, buffer bufInfo, yInverted bool) (image.Rectangle, error) {
@@ -102,12 +110,14 @@ func (g *wlrDesktopGeometry) captureRectangle(version uint64, buffer bufInfo, yI
 // desktop.
 func (b *WlrScreencopyBackend) CaptureDesktop(ctx context.Context) (Capture, error) {
 	var result Capture
-	err := b.captureOutput(ctx, &result.ScreenRect, func(pixels []byte, bi bufInfo) error {
+	geometry := wlrCaptureGeometry{singleOutput: true}
+	err := b.captureOutput(ctx, &geometry, func(pixels []byte, bi bufInfo) error {
 		result.Image = decodeBGRA(pixels, int(bi.width), int(bi.height), int(bi.stride))
 		return nil
 	})
 	if err != nil {
 		return Capture{}, err
 	}
+	result.ScreenRect = geometry.outputRect
 	return result, nil
 }

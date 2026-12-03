@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/screen"
 )
 
@@ -60,6 +61,14 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 		}
 	}
 	check(image.Rect(-44, -26, 404, 294))
+	checkRegion := func(region, wantPixels image.Rectangle) {
+		t.Helper()
+		frame, err := backend.GrabVerified(ctx, region)
+		if err != nil || frame.Image == nil || frame.DesktopRect != region || frame.PixelScale != 2 || frame.Image.Bounds() != wantPixels {
+			t.Fatalf("verified region %v returned %+v, %v; want image bounds %v at scale 2", region, frame, err, wantPixels)
+		}
+	}
+	checkRegion(image.Rect(-40, -22, -30, -14), image.Rect(8, 8, 28, 24))
 
 	binary := filepath.Join(t.TempDir(), "pf")
 	build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", binary, "../cmd/pf")
@@ -88,6 +97,10 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 
 	sway("output HEADLESS-1 pos -70 12")
 	check(image.Rect(-70, 12, 378, 332))
+	checkRegion(image.Rect(-64, 18, -54, 29), image.Rect(12, 12, 32, 34))
+	if frame, err := backend.GrabVerified(ctx, image.Rect(-71, 18, -54, 29)); !errors.Is(err, find.ErrUnverifiedCaptureGeometry) || frame.Image != nil {
+		t.Fatalf("partially outside region returned a verified image: %+v, %v", frame, err)
+	}
 
 	sway("create_output")
 	frame, err := backend.CaptureDesktop(ctx)
@@ -98,4 +111,5 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 	if err != nil || img.Bounds().Size() != image.Pt(64, 32) {
 		t.Fatalf("legacy region capture failed: %v", err)
 	}
+	checkRegion(image.Rect(-64, 18, -54, 29), image.Rect(12, 12, 32, 34))
 }
