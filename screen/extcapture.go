@@ -129,7 +129,7 @@ func NewExtCaptureBackendForSocketContext(cancel context.Context, sock string) (
 	if sock == "" {
 		return nil, fmt.Errorf("screen/ext: WAYLAND_DISPLAY not set")
 	}
-	s, err := wl.NewSessionContext(cancel, sock)
+	s, err := wl.NewOwnedSessionContext(cancel, sock)
 	if err != nil {
 		return nil, fmt.Errorf("screen/ext: %w", err)
 	}

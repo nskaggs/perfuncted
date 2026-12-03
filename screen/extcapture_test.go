@@ -404,6 +404,63 @@ func serveExtConstructorPeer(conn *net.UnixConn, skip string) error {
 	return serveExtConstructorPeerWithGlobals(conn, skip, nil)
 }
 
+func TestExtCaptureCloseReleasesCompositorSessionWhileDiscoveryRemainsOpen(t *testing.T) {
+	socket := testutil.ShortSocketPath(t, "wayland.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	startPeer := func() <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			conn, err := listener.AcceptUnix()
+			if err != nil {
+				done <- err
+				return
+			}
+			done <- serveExtConstructorPeer(conn, "")
+		}()
+		return done
+	}
+
+	discoveryDone := startPeer()
+	discovery, err := wl.NewSessionContext(ctx, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer discovery.Close()
+
+	captureDone := startPeer()
+	backend, err := NewExtCaptureBackendForSocketContext(ctx, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	if err := backend.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := discovery.SyncContext(ctx); err != nil {
+		t.Fatalf("closing capture interrupted discovery: %v", err)
+	}
+	select {
+	case err := <-captureDone:
+		if err != nil {
+			t.Fatalf("capture compositor: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("closing capture left its compositor session open")
+	}
+	if err := discovery.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-discoveryDone; err != nil {
+		t.Fatalf("discovery compositor: %v", err)
+	}
+}
+
 func serveExtConstructorPeerWithGlobals(conn *net.UnixConn, skip string, additional []extConstructorAdvertisedGlobal) error {
 	return serveExtConstructorPeerWithOutputScale(conn, skip, additional, 0)
 }

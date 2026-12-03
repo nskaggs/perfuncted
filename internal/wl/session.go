@@ -13,11 +13,8 @@ import (
 
 // Session encapsulates a Wayland connection and the display/registry helpers.
 // It performs a registry round-trip to populate its advertised-global snapshot.
-// Sessions are cached per-socket and reference-counted: calling NewSession will
-// return a shared Session and increment its refcount; Close decrements the
-// refcount and only closes the underlying connection when the last holder
-// releases it.
-
+// NewSession shares a reference-counted connection per socket.
+// NewOwnedSessionContext gives the caller its own connection.
 type Session struct {
 	Sock     string
 	Ctx      *Context
@@ -84,6 +81,44 @@ func NewSessionContext(cancel context.Context, sock string) (*Session, error) {
 	}
 	sessionCacheMu.Unlock()
 
+	canonical, err := openSession(cancel, sock)
+	if err != nil {
+		return nil, err
+	}
+	sessionCacheMu.Lock()
+	// Another goroutine may have created the session while we were dialing.
+	if ref := liveSessionRef(sock); ref != nil {
+		if err := cancel.Err(); err != nil {
+			sessionCacheMu.Unlock()
+			_ = canonical.Ctx.Close()
+			return nil, err
+		}
+		ref.refs++
+		sessionCacheMu.Unlock()
+		_ = canonical.Ctx.Close()
+		return newSessionHandle(ref), nil
+	}
+	if err := cancel.Err(); err != nil {
+		sessionCacheMu.Unlock()
+		_ = canonical.Ctx.Close()
+		return nil, err
+	}
+	ref := &sessionRef{sess: canonical, refs: 1}
+	canonical.ref = ref
+	sessionCache[sock] = ref
+	sessionCacheMu.Unlock()
+	return newSessionHandle(ref), nil
+}
+
+// NewOwnedSessionContext opens an independent connection for a backend that
+// releases compositor objects by closing the connection.
+func NewOwnedSessionContext(ctx context.Context, sock string) (*Session, error) {
+	setupCtx, cancelSetup := sessionSetupContext(ctx)
+	defer cancelSetup()
+	return openSession(setupCtx, sock)
+}
+
+func openSession(cancel context.Context, sock string) (*Session, error) {
 	ctx, err := ConnectContext(cancel, sock)
 	if err != nil {
 		return nil, fmt.Errorf("wl: connect: %w", err)
@@ -112,30 +147,7 @@ func NewSessionContext(cancel context.Context, sock string) (*Session, error) {
 		return nil, err
 	}
 
-	sessionCacheMu.Lock()
-	// Another goroutine may have created the session while we were dialing.
-	if ref := liveSessionRef(sock); ref != nil {
-		if err := cancel.Err(); err != nil {
-			sessionCacheMu.Unlock()
-			_ = ctx.Close()
-			return nil, err
-		}
-		ref.refs++
-		sessionCacheMu.Unlock()
-		// Close newly created ctx; use the existing cached session instead.
-		_ = ctx.Close()
-		return newSessionHandle(ref), nil
-	}
-	if err := cancel.Err(); err != nil {
-		sessionCacheMu.Unlock()
-		_ = ctx.Close()
-		return nil, err
-	}
-	ref := &sessionRef{sess: canonical, refs: 1}
-	canonical.ref = ref
-	sessionCache[sock] = ref
-	sessionCacheMu.Unlock()
-	return newSessionHandle(ref), nil
+	return canonical, nil
 }
 
 func sessionSetupContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -250,8 +262,8 @@ func (s *Session) isClosed() bool {
 	return s.closeDone
 }
 
-// Close decrements the cached session's reference count and closes the
-// underlying connection when it reaches zero.
+// Close closes an owned connection or releases one reference to a cached
+// connection. The last cached reference closes the connection.
 func (s *Session) Close() error {
 	if s == nil {
 		return nil
