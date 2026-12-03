@@ -966,6 +966,29 @@ func TestX11VerifiedCaptureUsesLiveBoundsAndRejectsResize(t *testing.T) {
 	}
 }
 
+func TestX11BackgroundCaptureCannotPublishAfterForegroundProbeCancels(t *testing.T) {
+	b, conn := newStubScreenX11Backend(t, true)
+	b.screen.RootDepth = 24
+	b.activeAtom = 5
+	conn.GetGeometryFunc = func(xproto.Drawable) x11.GetGeometryCookie {
+		return x11.NewMockGetGeometryCookie(&xproto.GetGeometryReply{Width: 2, Height: 2, Depth: 24})
+	}
+	conn.TranslateCoordinatesFunc = func(xproto.Window, xproto.Window, int16, int16) x11.TranslateCoordinatesCookie {
+		return x11.NewMockTranslateCoordinatesCookie(&xproto.TranslateCoordinatesReply{SameScreen: true})
+	}
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	cause := errors.New("caller revoked the capture")
+	conn.GetPropertyFunc = func(bool, xproto.Window, xproto.Atom, xproto.Atom, uint32, uint32) x11.GetPropertyCookie {
+		cancel(cause)
+		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: []byte{7, 0, 0, 0}})
+	}
+	capture, err := b.CaptureWindowPixmap(ctx, "7")
+	if capture.Image != nil || !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+		t.Fatalf("canceled background capture returned %+v, %v", capture, err)
+	}
+}
+
 type noImageReplyCookie struct{}
 
 func (noImageReplyCookie) Reply() (*xproto.GetImageReply, error) { return nil, nil }

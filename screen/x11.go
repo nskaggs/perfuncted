@@ -64,7 +64,7 @@ type windowTreeConnection interface {
 // compositor must already have redirected the mapped target.
 func (b *X11Backend) CaptureWindowPixmap(ctx context.Context, stableID string) (WindowPixmapCapture, error) {
 	ctx = contextutil.Default(ctx)
-	if err := ctx.Err(); err != nil {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return WindowPixmapCapture{}, fmt.Errorf("screen/x11: background capture canceled: %w", err)
 	}
 	finish, err := b.beginOperation()
@@ -96,13 +96,20 @@ func (b *X11Backend) CaptureWindowPixmap(ctx context.Context, stableID string) (
 		return WindowPixmapCapture{}, err
 	}
 
-	if err := ctx.Err(); err != nil {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return WindowPixmapCapture{}, fmt.Errorf("screen/x11: background capture canceled: %w", err)
 	}
-	visibility := b.windowPixmapVisibility(tree, windowID, rootRect)
+	visibility := b.windowPixmapVisibility(ctx, tree, windowID, rootRect)
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return WindowPixmapCapture{}, fmt.Errorf("screen/x11: background capture canceled: %w", err)
+	}
 	foreground, foregroundKnown := b.windowIsForeground(windowID)
+	img := decodeBGRA(data, width, height, width*4)
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return WindowPixmapCapture{}, fmt.Errorf("screen/x11: background capture canceled: %w", err)
+	}
 	return WindowPixmapCapture{
-		Image:           decodeBGRA(data, width, height, width*4),
+		Image:           img,
 		ScreenRect:      rootRect,
 		Visibility:      visibility,
 		Foreground:      foreground,
@@ -123,12 +130,12 @@ func (b *X11Backend) windowIsForeground(target xproto.Window) (bool, bool) {
 	return active == target, true
 }
 
-func (b *X11Backend) windowPixmapVisibility(tree windowTreeConnection, target xproto.Window, targetRect image.Rectangle) WindowPixmapVisibility {
+func (b *X11Backend) windowPixmapVisibility(ctx context.Context, tree windowTreeConnection, target xproto.Window, targetRect image.Rectangle) WindowPixmapVisibility {
 	rootBounds := image.Rect(0, 0, int(b.screen.WidthInPixels), int(b.screen.HeightInPixels))
 	if !targetRect.In(rootBounds) {
 		return WindowPixmapUnknown
 	}
-	rootChild, ok := b.rootChildForPixmap(tree, target)
+	rootChild, ok := b.rootChildForPixmap(ctx, tree, target)
 	if !ok {
 		return WindowPixmapUnknown
 	}
@@ -146,7 +153,7 @@ func (b *X11Backend) windowPixmapVisibility(tree windowTreeConnection, target xp
 	if index < 0 {
 		return WindowPixmapUnknown
 	}
-	return b.siblingPixmapVisibility(tree, rootTree.Children[index+1:], targetRect)
+	return b.siblingPixmapVisibility(ctx, tree, rootTree.Children[index+1:], targetRect)
 }
 
 func unsupportedPixmap(reason string, cause error) error {
@@ -476,9 +483,12 @@ func (b *X11Backend) readTargetPixmap(windowID xproto.Window, geometry *xproto.G
 	return reply.Data, nil
 }
 
-func (b *X11Backend) rootChildForPixmap(tree windowTreeConnection, target xproto.Window) (xproto.Window, bool) {
+func (b *X11Backend) rootChildForPixmap(ctx context.Context, tree windowTreeConnection, target xproto.Window) (xproto.Window, bool) {
 	rootChild := target
 	for depth := 0; depth < 64; depth++ {
+		if ctx.Err() != nil {
+			return 0, false
+		}
 		reply, err := tree.QueryTree(rootChild).Reply()
 		if err != nil || reply == nil || reply.Parent == xproto.WindowNone {
 			return 0, false
@@ -491,8 +501,11 @@ func (b *X11Backend) rootChildForPixmap(tree windowTreeConnection, target xproto
 	return 0, false
 }
 
-func (b *X11Backend) siblingPixmapVisibility(tree windowTreeConnection, siblings []xproto.Window, targetRect image.Rectangle) WindowPixmapVisibility {
+func (b *X11Backend) siblingPixmapVisibility(ctx context.Context, tree windowTreeConnection, siblings []xproto.Window, targetRect image.Rectangle) WindowPixmapVisibility {
 	for _, sibling := range siblings {
+		if ctx.Err() != nil {
+			return WindowPixmapUnknown
+		}
 		attrs, err := tree.GetWindowAttributes(sibling).Reply()
 		if err != nil || attrs == nil {
 			return WindowPixmapUnknown
