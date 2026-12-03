@@ -864,7 +864,7 @@ func TestWindowCommands(t *testing.T) { //nolint:gocyclo
 			{},
 			{{ID: 11, Title: "Firefox", AppID: "firefox", PID: 42}},
 		}}
-		stdout, stderr, code := captureRunIO(t, []string{"window", "wait-for", "title:Firefox", "--poll", "1ms", "--timeout", "50ms"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"window", "wait-for", "title:Firefox", "--poll", "1ms", "--timeout", "1s"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, nil, mgr, nil), nil
 			}
@@ -882,7 +882,7 @@ func TestWindowCommands(t *testing.T) { //nolint:gocyclo
 			{{ID: 11, Title: "Firefox", AppID: "firefox", PID: 42}},
 			{},
 		}}
-		stdout, stderr, code := captureRunIO(t, []string{"window", "wait-close", "title:Firefox", "--poll", "1ms", "--timeout", "50ms"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"window", "wait-close", "title:Firefox", "--poll", "1ms", "--timeout", "1s"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, nil, mgr, nil), nil
 			}

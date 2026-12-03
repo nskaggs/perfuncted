@@ -1195,6 +1195,7 @@ type motionSpy struct {
 	up          int
 	moves       int
 	validation  int
+	validated   []image.Point
 	onValidate  func()
 	onLocate    func()
 	onMove      func()
@@ -1248,6 +1249,7 @@ func (s *motionSpy) PointerCoordinateSpace(_ context.Context) (input.CoordinateS
 }
 func (s *motionSpy) ValidatePointerTarget(_ context.Context, x, y int) error {
 	s.validation++
+	s.validated = append(s.validated, image.Pt(x, y))
 	if s.onValidate != nil {
 		s.onValidate()
 	}
@@ -1265,15 +1267,18 @@ func TestMotionOptionsAndEnvelope(t *testing.T) {
 	if err := pf.Input().WithContext(context.Background()).MouseMoveSmooth(&a, b, opts); err != nil {
 		t.Fatal(err)
 	}
-	if s.moves < 3 || s.moves > 121 {
+	if s.moves < 2 || s.moves > 121 {
 		t.Fatalf("moves=%d", s.moves)
 	}
-	if s.validation != s.moves {
-		t.Fatalf("validation count=%d moves=%d", s.validation, s.moves)
+	if len(s.validated) < 3 || s.validated[0] != a || s.validated[len(s.validated)-1] != b {
+		t.Fatalf("unexpected prevalidated motion path: %v", s.validated)
 	}
 	if s.Inputter.Calls[0] != "move:0,0" || s.Inputter.Calls[len(s.Inputter.Calls)-1] != "move:100,100" {
 		t.Fatal(s.Inputter.Calls)
 	}
+	// Scheduling may skip expired samples, but every dispatched point must
+	// appear in order on the prevalidated path.
+	remaining := s.validated
 	for _, c := range s.Inputter.Calls {
 		var x, y int
 		if _, err := fmt.Sscanf(c, "move:%d,%d", &x, &y); err != nil {
@@ -1282,6 +1287,11 @@ func TestMotionOptionsAndEnvelope(t *testing.T) {
 		if x < -66 || x > 166 || y < -66 || y > 166 {
 			t.Fatal(c)
 		}
+		at := slices.Index(remaining, image.Pt(x, y))
+		if at < 0 {
+			t.Fatalf("unvalidated or out-of-order pointer motion: %s", c)
+		}
+		remaining = remaining[at+1:]
 	}
 	r := &motionSpy{}
 	other := pftest.New(nil, r, nil, nil)
@@ -1289,8 +1299,8 @@ func TestMotionOptionsAndEnvelope(t *testing.T) {
 	if err := other.Input().WithContext(context.Background()).MouseMoveSmooth(&a, b, opts); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(s.Inputter.Calls, r.Inputter.Calls) {
-		t.Fatal("seeded motion not deterministic")
+	if !slices.Equal(s.validated, r.validated) {
+		t.Fatal("seeded motion path was not deterministic")
 	}
 }
 func TestMotionValidationBeforeInput(t *testing.T) {
