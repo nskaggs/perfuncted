@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -40,7 +39,8 @@ type Command struct {
 	Dir string
 	// Env supplies the complete child environment base when non-nil. The
 	// session environment is used when Env is nil, and authoritative session
-	// routing keys are overlaid in both cases. An empty, non-nil slice therefore
+	// routing keys always come from the session. A routing key absent from the
+	// session is removed from the child environment. An empty, non-nil slice
 	// intentionally launches with only the routing keys present in the session.
 	Env []string
 	// Stdin supplies standard input to the child.
@@ -88,17 +88,12 @@ func (s *sessionCore) Launch(
 
 	execCommand := exec.Command(resolved, command.Args...)
 	execCommand.Dir = command.Dir
-	baseEnvironment := commandEnvironment(command.Env)
 	if command.Env == nil {
-		// The session environment is already a host snapshot with managed
-		// routing applied. Use it directly so deleted routing keys cannot be
-		// reintroduced from the live parent process.
-		baseEnvironment = s.env.EnvList()
+		execCommand.Env = s.env.EnvList()
+	} else {
+		base := env.FromEnviron(command.Env).Without(sessionRoutingKeys...)
+		execCommand.Env = env.Merge(base.EnvList(), s.routingEnvironment()...)
 	}
-	execCommand.Env = env.Merge(
-		baseEnvironment,
-		s.routingEnvironment()...,
-	)
 	execCommand.Stdin = command.Stdin
 	execCommand.Stdout = command.Stdout
 	execCommand.Stderr = command.Stderr
@@ -125,13 +120,6 @@ func (s *sessionCore) Launch(
 	s.apps = append(s.apps, app)
 	go app.reap()
 	return app, nil
-}
-
-func commandEnvironment(values []string) []string {
-	if values == nil {
-		return os.Environ()
-	}
-	return values
 }
 
 func (s *sessionCore) routingEnvironment() []string {

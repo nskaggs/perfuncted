@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
 
@@ -113,6 +114,41 @@ func TestApplicationPathTracksResolvedSyntheticExecutable(t *testing.T) {
 	}
 	if err := app.Wait(context.Background()); err != nil {
 		t.Fatalf("synthetic child process failed: %v; stderr=%q", err, childStderr.String())
+	}
+}
+
+func TestApplicationLaunchUsesSessionRoutingWithCustomEnvironment(t *testing.T) {
+	core := newSessionForTesting(nil, nil, nil, nil, nil)
+	core.env = env.FromEnviron([]string{"DISPLAY=:caller"}).WithSession("/synthetic/runtime", "managed-wayland", "unix:path=/synthetic/bus")
+	session := wrapSession(core)
+	t.Cleanup(func() { _ = session.Close() })
+
+	for _, tc := range []struct {
+		name  string
+		extra []string
+		want  string
+	}{
+		{"session environment", nil, "managed-wayland|unset|unset|unset"},
+		{"empty environment", []string{}, "managed-wayland|unset|unset|unset"},
+		{"custom environment", []string{"WAYLAND_DISPLAY=caller-wayland", "DISPLAY=:caller", "ATSPI_BUS_ADDRESS=caller-bus", "PF_APP_OPTION=keep"}, "managed-wayland|unset|unset|keep"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			app, err := session.Launch(Command{
+				Name: "sh",
+				Args: []string{"-c", `printf '%s|%s|%s|%s' "$WAYLAND_DISPLAY" "${DISPLAY-unset}" "${ATSPI_BUS_ADDRESS-unset}" "${PF_APP_OPTION-unset}"`},
+				Env:  tc.extra, Stdout: &out,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := app.Wait(); err != nil {
+				t.Fatal(err)
+			}
+			if got := out.String(); got != tc.want {
+				t.Fatalf("launched child environment = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
