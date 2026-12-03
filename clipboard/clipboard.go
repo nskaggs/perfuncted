@@ -31,7 +31,8 @@ type Clipboard interface {
 	// Get returns the current clipboard text. External clipboard helpers
 	// reject selections larger than 16 MiB.
 	Get(ctx context.Context) (string, error)
-	// Set replaces the clipboard text.
+	// Set replaces the clipboard text. External clipboard helpers reject
+	// selections larger than 16 MiB before changing the selection.
 	Set(ctx context.Context, text string) error
 	// Close releases clipboard resources.
 	Close() error
@@ -174,6 +175,9 @@ func (c *extCmdClipboard) Set(ctx context.Context, text string) error {
 	}
 	if c == nil || len(c.setCmd) == 0 || c.setCmd[0] == "" {
 		return fmt.Errorf("clipboard set: command is not configured")
+	}
+	if len(text) > maxExternalClipboardBytes {
+		return fmt.Errorf("clipboard selection exceeds %d bytes", maxExternalClipboardBytes)
 	}
 	if filepath.Base(c.setCmd[0]) == "wl-copy" {
 		return c.setWayland(ctx, text)

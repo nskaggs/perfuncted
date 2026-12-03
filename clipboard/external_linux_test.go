@@ -105,3 +105,27 @@ func TestClipboardExternalReadRejectsOversizedSelectionWithoutPartialOutput(t *t
 		t.Fatalf("selection at the limit returned %d bytes, error=%v", len(got), err)
 	}
 }
+
+func TestClipboardExternalWriteRejectsOversizedSelectionBeforeStartingOwner(t *testing.T) {
+	text := strings.Repeat("x", (16<<20)+1)
+	for _, helper := range []string{"xclip", "wl-copy"} {
+		t.Run(helper, func(t *testing.T) {
+			dir := t.TempDir()
+			marker := filepath.Join(dir, "started")
+			executable := filepath.Join(dir, helper)
+			script := "#!/bin/sh\nprintf started > \"$1\"\nexec /bin/cat >/dev/null\n"
+			if err := os.WriteFile(executable, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			backend := &extCmdClipboard{setCmd: []string{executable, marker}, getCmd: []string{"/bin/false"}}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if err := backend.Set(ctx, text); err == nil || !strings.Contains(err.Error(), "clipboard selection exceeds") {
+				t.Errorf("oversized clipboard write returned %v", err)
+			}
+			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("oversized clipboard write started an external owner: %v", err)
+			}
+		})
+	}
+}
