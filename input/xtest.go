@@ -784,6 +784,28 @@ func (b *XTestBackend) keyUpKC(kc xproto.Keycode) error {
 	return b.conn.FakeInputChecked(xproto.KeyRelease, byte(kc), xproto.TimeCurrentTime, b.root, 0, 0, 0).Check()
 }
 
+// ValidatePointerTarget checks whether the XTEST wire format can represent
+// the destination without sending input to the X server.
+func (b *XTestBackend) ValidatePointerTarget(ctx context.Context, x, y int) error {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return err
+	}
+	if b == nil || b.conn == nil {
+		return unsupportedError("input/xtest", "pointer backend unavailable")
+	}
+	if b.operations.Closed() {
+		return errXTestBackendClosed
+	}
+	return validateXTestCoordinates(x, y)
+}
+
+func validateXTestCoordinates(x, y int) error {
+	if x < -1<<15 || x > 1<<15-1 || y < -1<<15 || y > 1<<15-1 {
+		return fmt.Errorf("input/xtest: coordinates (%d,%d) exceed X11 int16 range", x, y)
+	}
+	return nil
+}
+
 // MouseMove moves the pointer to absolute coordinates x and y.
 func (b *XTestBackend) MouseMove(ctx context.Context, x, y int) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
@@ -796,8 +818,8 @@ func (b *XTestBackend) mouseMove(ctx context.Context, x, y int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if x < -1<<15 || x > 1<<15-1 || y < -1<<15 || y > 1<<15-1 {
-		return fmt.Errorf("input/xtest: coordinates (%d,%d) exceed X11 int16 range", x, y)
+	if err := validateXTestCoordinates(x, y); err != nil {
+		return err
 	}
 	return b.conn.FakeInputChecked(xproto.MotionNotify, 0,
 		xproto.TimeCurrentTime, b.root, int16(x), int16(y), 0).Check()

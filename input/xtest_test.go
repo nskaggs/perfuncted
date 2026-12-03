@@ -312,6 +312,38 @@ func TestXTestPointerLocationHidesCoordinatesCanceledDuringReply(t *testing.T) {
 // A caller that has already canceled may not get a different outcome from
 // malformed button or scroll arguments. The XTEST connection is deliberately
 // absent; none of these calls may reach its transport.
+func TestXTestPointerTargetPreflightDoesNotSendInput(t *testing.T) {
+	var writes int
+	conn := &x11.MockConnection{
+		FakeInputCheckedFunc: func(_, _ byte, _ uint32, _ xproto.Window, _, _ int16, _ byte) x11.XTestFakeInputCookie {
+			writes++
+			return x11.NewMockXTestFakeInputCookie(nil)
+		},
+	}
+	backend := &XTestBackend{conn: conn, root: 1}
+	validator, ok := any(backend).(PointerTargetValidator)
+	if !ok {
+		t.Fatal("XTEST cannot preflight a drag endpoint")
+	}
+	if err := validator.ValidatePointerTarget(t.Context(), 1280, 800); err != nil {
+		t.Fatalf("valid X11 destination: %v", err)
+	}
+	for _, point := range [][2]int{{1 << 15, 0}, {0, -1<<15 - 1}} {
+		if err := validator.ValidatePointerTarget(t.Context(), point[0], point[1]); err == nil || !strings.Contains(err.Error(), "int16 range") {
+			t.Errorf("destination %v: %v, want X11 coordinate range error", point, err)
+		}
+	}
+	if err := backend.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := validator.ValidatePointerTarget(t.Context(), 1280, 800); !errors.Is(err, errXTestBackendClosed) {
+		t.Errorf("closed XTEST validator returned %v", err)
+	}
+	if writes != 0 {
+		t.Fatalf("XTEST validator emitted %d input requests", writes)
+	}
+}
+
 func TestXTestPreCanceledPointerAndScrollRejectBeforeValidation(t *testing.T) {
 	b := &XTestBackend{}
 	ctx, cancel := context.WithCancel(context.Background())
