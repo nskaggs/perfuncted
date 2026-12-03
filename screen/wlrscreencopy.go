@@ -76,8 +76,11 @@ type WlrScreencopyBackend struct {
 	closed       atomic.Bool
 	activeMu     sync.Mutex
 	activeCancel context.CancelFunc
-	healthMu     sync.RWMutex
-	lastFailure  string
+
+	healthMu       sync.RWMutex
+	lastFailure    string
+	needsReconnect bool
+
 	// Output dimensions and scale from the current connection. Zero is unknown.
 	scale  uint32
 	pW, pH int // physical dimensions from mode event
@@ -154,17 +157,8 @@ func (b *WlrScreencopyBackend) withWlrContext(fn func(ctx *wl.Context) error) er
 }
 
 //nolint:gocyclo // This protocol boundary explicitly handles distinct safety and error cases.
-func (b *WlrScreencopyBackend) withWlrContextContext(ctx context.Context, fn func(*wl.Context, context.Context) error) (err error) {
+func (b *WlrScreencopyBackend) withWlrContextContext(ctx context.Context, fn func(*wl.Context, context.Context) error) (result error) {
 	ctx = contextutil.Default(ctx)
-	if b != nil {
-		defer func() {
-			if err != nil {
-				b.healthMu.Lock()
-				b.lastFailure = err.Error()
-				b.healthMu.Unlock()
-			}
-		}()
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -204,6 +198,16 @@ func (b *WlrScreencopyBackend) withWlrContextContext(ctx context.Context, fn fun
 		b.activeMu.Lock()
 		b.activeCancel = nil
 		b.activeMu.Unlock()
+	}()
+	// Only an admitted operation can update transport health. Publish it
+	// before releasing the capture lock so a later recovery wins.
+	defer func() {
+		b.healthMu.Lock()
+		defer b.healthMu.Unlock()
+		b.needsReconnect = result != nil
+		if result != nil {
+			b.lastFailure = result.Error()
+		}
 	}()
 	if b.ctx == nil {
 		ctx, err := b.connect(operationCtx, b.sock)
@@ -248,7 +252,7 @@ func (b *WlrScreencopyBackend) Diagnostics() []string {
 		return []string{"backend unavailable"}
 	}
 	b.healthMu.RLock()
-	lastFailure := b.lastFailure
+	lastFailure, needsReconnect := b.lastFailure, b.needsReconnect
 	b.healthMu.RUnlock()
 	diagnostics := []string{
 		"capture concurrency: serialized by the backend connection lock",
@@ -257,8 +261,10 @@ func (b *WlrScreencopyBackend) Diagnostics() []string {
 	switch {
 	case b.closed.Load():
 		diagnostics = append(diagnostics, "connection health: closed")
-	case lastFailure != "":
+	case needsReconnect:
 		diagnostics = append(diagnostics, "connection health: reconnect required after last failure")
+	case lastFailure != "":
+		diagnostics = append(diagnostics, "connection health: recovered after last failure")
 	default:
 		diagnostics = append(diagnostics, "connection health: no recorded failures")
 	}

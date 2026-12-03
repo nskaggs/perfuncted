@@ -458,7 +458,7 @@ func TestWlrScreencopyIgnoresNoncurrentAndInvalidOutputModes(t *testing.T) {
 }
 
 // A revoked capture cannot open a new Wayland connection or run its callback,
-// even if a connector would otherwise succeed. Health records the refusal.
+// even if a connector would otherwise succeed. Health remains untouched.
 func TestWlrCanceledOperationNeverConnectsOrExecutesCapture(t *testing.T) {
 	connects, calls := 0, 0
 	b := newWlrScreencopyBackendWithContextConnector("fake", func(context.Context, string) (*wl.Context, error) {
@@ -472,8 +472,8 @@ func TestWlrCanceledOperationNeverConnectsOrExecutesCapture(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || connects != 0 || calls != 0 {
 		t.Fatalf("canceled capture crossed transport boundary: err=%v connects=%d callbacks=%d", err, connects, calls)
 	}
-	if got := strings.Join(b.Diagnostics(), "; "); !strings.Contains(got, "context canceled") || !strings.Contains(got, "reconnect required") {
-		t.Fatalf("canceled operation not reflected in backend diagnostics: %s", got)
+	if got := strings.Join(b.Diagnostics(), "; "); !strings.Contains(got, "no recorded failures") || strings.Contains(got, "reconnect required") {
+		t.Fatalf("cancellation before admission was reported as a transport failure: %s", got)
 	}
 }
 
@@ -1734,10 +1734,16 @@ func TestWithWlrContextReconnect(t *testing.T) {
 	if b.ctx != nil {
 		t.Fatalf("expected cached ctx to be nil after error")
 	}
+	if got := strings.Join(b.Diagnostics(), "; "); !strings.Contains(got, "reconnect required") || !strings.Contains(got, "simulated protocol error") {
+		t.Fatalf("failed connection was not reported in diagnostics: %s", got)
+	}
 
 	// Next call should reconnect
 	if err := b.withWlrContext(func(ctx *wl.Context) error { return nil }); err != nil {
 		t.Fatalf("expected reconnect to succeed, got %v", err)
+	}
+	if got := strings.Join(b.Diagnostics(), "; "); strings.Contains(got, "reconnect required") || !strings.Contains(got, "recovered") || !strings.Contains(got, "simulated protocol error") {
+		t.Fatalf("diagnostics did not report the recovery and retain the failure: %s", got)
 	}
 }
 
