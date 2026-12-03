@@ -33,7 +33,7 @@ func ValidateImageLayout(img image.Image) error {
 	case *image.Alpha16:
 		return validatePackedCaptureRows(frame.Rect, frame.Stride, frame.Pix, 2)
 	case *image.Paletted:
-		return validatePackedCaptureRows(frame.Rect, frame.Stride, frame.Pix, 1)
+		return validatePalettedCapture(frame)
 	case *image.CMYK:
 		return validatePackedCaptureRows(frame.Rect, frame.Stride, frame.Pix, 4)
 	case *image.YCbCr:
@@ -46,6 +46,33 @@ func ValidateImageLayout(img image.Image) error {
 	default:
 		return nil
 	}
+}
+
+func validatePalettedCapture(frame *image.Paletted) error {
+	if err := validatePackedCaptureRows(frame.Rect, frame.Stride, frame.Pix, 1); err != nil {
+		return err
+	}
+	if frame.Rect.Empty() {
+		return nil
+	}
+	for i, c := range frame.Palette {
+		if util.IsNil(c) {
+			return fmt.Errorf("screen: invalid capture palette color at index %d", i)
+		}
+	}
+	if len(frame.Palette) >= 256 {
+		return nil
+	}
+	width := frame.Rect.Dx()
+	for y := frame.Rect.Min.Y; y < frame.Rect.Max.Y; y++ {
+		offset := frame.PixOffset(frame.Rect.Min.X, y)
+		for _, index := range frame.Pix[offset : offset+width] {
+			if int(index) >= len(frame.Palette) {
+				return fmt.Errorf("screen: invalid capture palette index %d", index)
+			}
+		}
+	}
+	return nil
 }
 
 func validateYCbCrCapturePlanes(frame *image.YCbCr) error {

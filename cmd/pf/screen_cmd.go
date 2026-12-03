@@ -1,12 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
+	"image/draw"
 	"image/png"
 	"io"
 	"os"
@@ -385,7 +385,7 @@ goes to stderr.`,
 		Use:   "get-all-pixels",
 		Short: "Capture the entire screen and output raw RGBA pixels to stdout",
 		Args:  cobra.NoArgs,
-		Long: `Captures the entire screen and writes the raw 8-bit RGBA pixel data
+		Long: `Captures the entire screen and writes the packed 8-bit RGBA pixels with premultiplied alpha
 directly to stdout. Useful for piping into ffmpeg, imagemagick, or other tools.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			pf, err := openPF(cmd.Context())
@@ -397,10 +397,7 @@ directly to stdout. Useful for piping into ffmpeg, imagemagick, or other tools.`
 			if err != nil {
 				return err
 			}
-			if rgba, ok := img.(*image.RGBA); ok {
-				return writePackedRGBAPixels(cmd.OutOrStdout(), rgba)
-			}
-			return fmt.Errorf("unexpected image type %T", img)
+			return writePackedRGBAPixels(cmd.Context(), cmd.OutOrStdout(), img)
 		},
 	}
 
@@ -843,26 +840,41 @@ plain format for quick interactive checks.`,
 	return cmd
 }
 
-// writePackedRGBAPixels emits exactly one tight RGBA row per image row.
-// Captures may use padded strides and sub-images; copying Pix directly would
-// expose padding bytes that are not pixels and may contain stale user data.
-// Validate the entire layout before emitting any potentially partial output.
-func writePackedRGBAPixels(dst io.Writer, img *image.RGBA) error {
-	if img == nil {
-		return fmt.Errorf("screen: invalid RGBA frame: nil capture")
+// The session validates the source layout before returning a capture.
+func writePackedRGBAPixels(ctx context.Context, dst io.Writer, img image.Image) error {
+	bounds := img.Bounds()
+	width := bounds.Dx()
+	if bounds.Empty() || bounds.Dy() <= 0 || width <= 0 || width > int(^uint(0)>>1)/4 {
+		return fmt.Errorf("screen: invalid RGBA frame bounds %v", bounds)
 	}
-	width, height := img.Bounds().Dx(), img.Bounds().Dy()
-	if width <= 0 || height <= 0 || width > int(^uint(0)>>1)/4 {
-		return fmt.Errorf("screen: invalid RGBA frame bounds %v", img.Bounds())
+	rgba, packed := img.(*image.RGBA)
+	var converted *image.RGBA
+	if !packed {
+		// Bound scratch space even when a custom image represents a very wide row.
+		converted = image.NewRGBA(image.Rect(0, 0, min(width, 16*1024), 1))
 	}
-	rowSize := width * 4
-	if img.Stride < rowSize || len(img.Pix) < rowSize || (height-1) > (len(img.Pix)-rowSize)/img.Stride {
-		return fmt.Errorf("screen: invalid RGBA frame stride=%d length=%d bounds=%v", img.Stride, len(img.Pix), img.Bounds())
-	}
-	for row := 0; row < height; row++ {
-		offset := row * img.Stride
-		if _, err := io.Copy(dst, bytes.NewReader(img.Pix[offset:offset+rowSize])); err != nil {
-			return err
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			var pixels []byte
+			if packed {
+				offset := rgba.PixOffset(x, y)
+				pixels = rgba.Pix[offset : offset+width*4]
+			} else {
+				n := min(bounds.Max.X-x, converted.Rect.Dx())
+				draw.Draw(converted, image.Rect(0, 0, n, 1), img, image.Pt(x, y), draw.Src)
+				pixels = converted.Pix[:n*4]
+			}
+			n, err := dst.Write(pixels)
+			if err != nil {
+				return err
+			}
+			if n != len(pixels) {
+				return io.ErrShortWrite
+			}
+			x += n / 4
 		}
 	}
 	return nil

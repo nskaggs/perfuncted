@@ -74,15 +74,42 @@ func TestScreenCommandsPreserveCaptureAndEncodingFailures(t *testing.T) {
 	}
 }
 
-func TestGetAllPixelsRejectsUnexpectedCaptureTypeWithoutOutput(t *testing.T) {
-	frame := image.NewGray(image.Rect(0, 0, 1, 1))
-	var out bytes.Buffer
-	err := runScreenCommandWithCapture(t, &pftest.Screenshotter{Frames: []image.Image{frame}}, &out, "get-all-pixels")
-	if err == nil || !strings.Contains(err.Error(), "unexpected image type *image.Gray") {
-		t.Fatalf("get-all-pixels error = %v, want concrete image type rejection", err)
+func TestGetAllPixelsConvertsPNGPixelFormats(t *testing.T) {
+	rect := image.Rect(-3, 4, -1, 6)
+	for _, tc := range []struct {
+		name  string
+		frame image.Image
+		want  []byte
+	}{
+		{"gray", &image.Gray{Rect: rect, Stride: 3, Pix: []byte{10, 20, 99, 30, 40}},
+			[]byte{10, 10, 10, 255, 20, 20, 20, 255, 30, 30, 30, 255, 40, 40, 40, 255}},
+		{"straight alpha", &image.NRGBA{Rect: rect, Stride: 8, Pix: []byte{
+			255, 0, 0, 128, 255, 255, 255, 0, 1, 2, 3, 255, 0, 255, 0, 64,
+		}}, []byte{128, 0, 0, 128, 0, 0, 0, 0, 1, 2, 3, 255, 0, 64, 0, 64}},
+		{"indexed", &image.Paletted{Rect: rect, Stride: 3, Pix: []byte{1, 0, 99, 0, 1},
+			Palette: color.Palette{color.Black, color.White}},
+			[]byte{255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := rawScreenshotCommand(t, tc.frame)
+			if err != nil || !bytes.Equal(got, tc.want) {
+				t.Fatalf("pixels = %x, error = %v, want %x", got, err, tc.want)
+			}
+		})
 	}
-	if out.Len() != 0 {
-		t.Fatalf("unexpected capture type emitted %d bytes", out.Len())
+}
+
+func TestGetAllPixelsConvertsAcrossChunks(t *testing.T) {
+	frame := image.NewGray(image.Rect(7, -2, 20007, 0))
+	want := make([]byte, 0, len(frame.Pix)*4)
+	for i := range frame.Pix {
+		v := byte(i % 251)
+		frame.Pix[i] = v
+		want = append(want, v, v, v, 255)
+	}
+	got, err := rawScreenshotCommand(t, frame)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("converted %d of %d expected bytes, error = %v", len(got), len(want), err)
 	}
 }
 
@@ -360,27 +387,20 @@ func TestScreenInvalidLocalArgumentsNeverOpenDesktopSession(t *testing.T) {
 	}
 }
 
-// The raw RGBA writer is a public CLI output boundary. Validate the complete
-// image layout before streaming any pixels, even when a screenshot provider
-// bypasses higher-level image validation.
-func TestScreenRawWriterRejectsMissingAndTruncatedFramesBeforeOutput(t *testing.T) {
+func TestRawScreenshotRejectsInvalidPaletteBeforeWriting(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		frame *image.RGBA
-		want  string
+		name    string
+		palette color.Palette
 	}{
-		{"missing image", nil, "nil capture"},
-		{"truncated backing buffer", &image.RGBA{Rect: image.Rect(0, 0, 2, 2), Stride: 8, Pix: make([]byte, 8)}, "invalid RGBA frame stride"},
-		{"invalid negative stride", &image.RGBA{Rect: image.Rect(0, 0, 2, 2), Stride: -8, Pix: make([]byte, 16)}, "invalid RGBA frame stride"},
+		{"missing index", color.Palette{color.Black}},
+		{"nil color", color.Palette{color.Black, nil}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var stdout bytes.Buffer
-			err := writePackedRGBAPixels(&stdout, tc.frame)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("malformed frame accepted: %v", err)
-			}
-			if stdout.Len() != 0 {
-				t.Fatalf("malformed frame leaked %d bytes", stdout.Len())
+			frame := &image.Paletted{Rect: image.Rect(0, 0, 1, 2), Stride: 1,
+				Pix: []byte{0, 1}, Palette: tc.palette}
+			got, err := rawScreenshotCommand(t, frame)
+			if err == nil || len(got) != 0 {
+				t.Fatalf("invalid palette produced %x, error = %v", got, err)
 			}
 		})
 	}
