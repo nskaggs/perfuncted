@@ -371,6 +371,25 @@ func TestKWinRawCaptureBoundsGeometryAndPayload(t *testing.T) {
 	}
 }
 
+func TestKWinRawCaptureRejectsInvalidCropBeforeReadingPixels(t *testing.T) {
+	frame := image.Rect(0, 0, 2, 2)
+	metadata := map[string]dbus.Variant{}
+	pixels := make([]byte, frame.Dx()*frame.Dy()*4)
+	for _, tc := range []struct {
+		region image.Rectangle
+		want   string
+	}{
+		{image.Rect(3, 0, 4, 1), "outside captured workspace"},
+		{image.Rect(0, 0, maxCaptureAxis+1, 2), "crop dimensions exceed screenshot limits"},
+	} {
+		source := bytes.NewReader(pixels)
+		img, err := decodeKWinRawPixelsStream(t.Context(), source, frame, metadata, tc.region)
+		if img != nil || err == nil || !strings.Contains(err.Error(), tc.want) || source.Len() != len(pixels) {
+			t.Errorf("region %v returned image=%t err=%v after reading %d bytes", tc.region, img != nil, err, len(pixels)-source.Len())
+		}
+	}
+}
+
 func TestKWinRawCaptureDecodesRowsWithPaddedStrides(t *testing.T) {
 	// Distinct colored pixels, with poison padding after each row.
 	for _, tc := range []struct {

@@ -346,8 +346,17 @@ func decodeKWinRawPixelsStream(ctx context.Context, reader io.Reader, rect image
 	}
 	full := image.Rect(0, 0, layout.width, layout.height)
 	decoded := full
-	if !region.Empty() && region.In(full) {
-		decoded = region
+	if !region.Empty() {
+		switch {
+		case region.Intersect(full).Empty():
+			return nil, fmt.Errorf("screen/kwin: region outside captured workspace")
+		case region.In(full):
+			decoded = region
+		default:
+			if _, _, ok := captureCropDimensions(region); !ok {
+				return nil, fmt.Errorf("screen/kwin: crop dimensions exceed screenshot limits")
+			}
+		}
 	}
 	img := image.NewNRGBA(decoded)
 	var consumed uint64
