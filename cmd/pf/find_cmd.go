@@ -286,10 +286,11 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 			return writeCLIOutput(cmd.OutOrStdout(), "%d,%d\n", pt.X, pt.Y)
 		},
 	}
-	findColor.Flags().StringVar(&colorRectFlag, "rect", "0,0,1920,1080", "search area x0,y0,x1,y1")
+	findColor.Flags().StringVar(&colorRectFlag, "rect", "", "search area x0,y0,x1,y1 (required)")
 	findColor.Flags().StringVar(&colorTargetFlag, "color", "", "target colour as RRGGBB hex (required)")
 	findColor.Flags().IntVar(&colorTolerance, "tolerance", 0, "per-channel tolerance (0-255)")
 	_ = findColor.MarkFlagRequired("color")
+	_ = findColor.MarkFlagRequired("rect")
 
 	cmd.AddCommand(findColor, waitForVisibleChange, findTemplateCmd(openPF), findTextCmd(openPF, defaultTextRecognizer))
 	return cmd

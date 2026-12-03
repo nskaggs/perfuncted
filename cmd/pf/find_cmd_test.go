@@ -78,6 +78,22 @@ func TestFindCommandsRejectMalformedRectangleBeforeCapture(t *testing.T) {
 	}
 }
 
+func TestFindColorRequiresAnExplicitSearchRegion(t *testing.T) {
+	for _, extra := range [][]string{nil, {"--rect="}, {"--rect", "0,0,0,0"}} {
+		args := append([]string{"find", "color", "--color", "0c2238"}, extra...)
+		opens := 0
+		stdout, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				opens++
+				return nil, errors.New("unexpected session open")
+			}
+		})
+		if opens != 0 || code == 0 || stdout != "" || !strings.Contains(stderr, "rect") {
+			t.Fatalf("args=%v opens=%d code=%d stdout=%q stderr=%q", args, opens, code, stdout, stderr)
+		}
+	}
+}
+
 // Invalid timing controls must fail before the desktop session opens.
 func TestFindCommandsRejectInvalidTimingBeforeScreenshot(t *testing.T) {
 	for _, tc := range []struct {
@@ -141,7 +157,7 @@ func TestFindCommandsRejectFailedSessionOpenWithoutPublishingResults(t *testing.
 		{"wait for no change", []string{"find", "wait-for-no-change"}},
 		{"scan for", []string{"find", "scan-for", "--rects", "0,0,8,8", "--wants", "0x12"}},
 		{"wait for visible change", []string{"find", "wait-for-visible-change"}},
-		{"color", []string{"find", "color", "--color", "0c2238"}},
+		{"color", []string{"find", "color", "--color", "0c2238", "--rect", "0,0,8,8"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			attempts := 0
