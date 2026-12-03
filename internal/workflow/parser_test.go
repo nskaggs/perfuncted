@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -120,5 +121,20 @@ func TestWorkflowCancellationBeforeRead(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) || source.reads != 0 {
 		t.Fatalf("Run error = %v, source reads = %d", err, source.reads)
+	}
+}
+
+func TestWorkflowStatusIdentifiesMalformedStep(t *testing.T) {
+	w := New(context.Background(), "fixture")
+	var lines []int
+	err := Run(bufio.NewReader(strings.NewReader("# comment\ninfo\n\ninput type 'bad\ninfo\n")), w,
+		func(line int, _ []string) error { lines = append(lines, line); return nil })
+	if err == nil || !strings.Contains(err.Error(), "line 4") {
+		t.Fatalf("parse error: %v", err)
+	}
+	_ = w.Finish(err)
+	got := w.Status()
+	if !reflect.DeepEqual(lines, []int{2}) || got.State != Failed || got.LastCompletedStep != 1 || got.CurrentStep != 2 || got.CurrentStepPhase != "failed" {
+		t.Fatalf("dispatch=%v status=%+v", lines, got)
 	}
 }

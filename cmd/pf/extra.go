@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -97,6 +98,30 @@ func validateControlledScriptFile(f *os.File) error {
 	return nil
 }
 
+func openScriptFile(path string, controlled bool) (*os.File, error) {
+	cleanPath := filepath.Clean(path)
+	root, err := os.OpenRoot(filepath.Dir(cleanPath))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	flags := os.O_RDONLY
+	if controlled {
+		flags |= unix.O_NONBLOCK
+	}
+	file, err := root.OpenFile(filepath.Base(cleanPath), flags, 0)
+	if err != nil {
+		return nil, err
+	}
+	if controlled {
+		if err := validateControlledScriptFile(file); err != nil {
+			_ = file.Close()
+			return nil, err
+		}
+	}
+	return file, nil
+}
+
 func runCmd(
 	openPF sessionOpener,
 	cfg *cliConfig,
@@ -123,35 +148,29 @@ input type/sendkeys --stdin and explicit key-down/key-up syntax; atomic key chor
 available. Use input type -- "--stdin" to type that literal flag. A crash can make the live state unavailable until the stale private
 control record is safely recovered by starting another run with the same ID.`,
 		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			path := args[0]
-			if workflowID != "" && path == "-" {
+		PreRunE: func(cmd *cobra.Command, args []string) error {
+			if !cmd.Flags().Changed("workflow-id") {
+				return nil
+			}
+			if workflowID == "" {
+				return errors.New("--workflow-id requires a non-empty ID")
+			}
+			if args[0] == "-" {
 				return errors.New("workflow controls require a script file; stdin cannot be interrupted while waiting for the next line")
 			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := args[0]
 			var r io.Reader
 			if path == "-" {
 				r = cmd.InOrStdin()
 			} else {
-				cleanPath := filepath.Clean(path)
-				root, err := os.OpenRoot(filepath.Dir(cleanPath))
-				if err != nil {
-					return err
-				}
-				defer root.Close()
-				flags := os.O_RDONLY
-				if workflowID != "" {
-					flags |= unix.O_NONBLOCK
-				}
-				f, err := root.OpenFile(filepath.Base(cleanPath), flags, 0)
+				f, err := openScriptFile(path, workflowID != "")
 				if err != nil {
 					return err
 				}
 				defer f.Close()
-				if workflowID != "" {
-					if err := validateControlledScriptFile(f); err != nil {
-						return err
-					}
-				}
 				r = f
 			}
 			var lifecycle *workflow.Lifecycle
@@ -288,7 +307,7 @@ func (s *scriptRunner) execWindow(
 		}
 		return s.runWindowAction(toks[0], target)
 	case "move":
-		title, x, y, err := s.parseWindowMoveArgs(toks[1:])
+		title, x, y, err := parseWindowGeometryArgs(toks[1:], "--x", "--y")
 		if err != nil {
 			return err
 		}
@@ -301,7 +320,7 @@ func (s *scriptRunner) execWindow(
 		}
 		return s.syncWindows()
 	case "resize":
-		title, w, h, err := s.parseWindowResizeArgs(toks[1:])
+		title, w, h, err := parseWindowGeometryArgs(toks[1:], "--w", "--h")
 		if err != nil {
 			return err
 		}
@@ -335,7 +354,11 @@ func (s *scriptRunner) windowTarget(
 	args []string,
 ) (*perfuncted.Window, error) {
 	if len(args) > 0 {
-		return s.targetForTitle(strings.Join(args, " "))
+		title := strings.Join(args, " ")
+		if strings.TrimSpace(title) == "" {
+			return nil, errors.New("explicit window title must not be blank")
+		}
+		return s.targetForTitle(title)
 	}
 	if s.selectedWindow != nil {
 		return s.selectedWindow, nil
@@ -388,84 +411,46 @@ func (s *scriptRunner) runWindowAction(
 	return s.syncWindows()
 }
 
-//nolint:dupl // Move and resize deliberately share the same CLI grammar and error contract.
-func (s *scriptRunner) parseWindowMoveArgs(args []string) (title string, x, y int, err error) {
-	title = ""
-	x = 0
-	y = 0
+// Move and resize use the same selector grammar with different axis flags.
+func parseWindowGeometryArgs(args []string, firstFlag, secondFlag string) (title string, first, second int, err error) {
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
+		arg := args[i]
+		switch arg {
+		case firstFlag, secondFlag:
+			i++
+			if i == len(args) {
+				return "", 0, 0, fmt.Errorf("%s requires a value", arg)
+			}
+			n, err := strconv.Atoi(args[i])
+			if err != nil {
+				return "", 0, 0, err
+			}
+			if arg == firstFlag {
+				first = n
+			} else {
+				second = n
+			}
+			continue
 		case "--title":
 			i++
-			if i >= len(args) {
-				return "", 0, 0, fmt.Errorf("--title requires a value")
+			if i == len(args) {
+				return "", 0, 0, errors.New("--title requires a value")
 			}
-			title = args[i]
-		case "--x":
-			i++
-			if i >= len(args) {
-				return "", 0, 0, fmt.Errorf("--x requires a value")
-			}
-			x, err = strconv.Atoi(args[i])
-			if err != nil {
-				return "", 0, 0, err
-			}
-		case "--y":
-			i++
-			if i >= len(args) {
-				return "", 0, 0, fmt.Errorf("--y requires a value")
-			}
-			y, err = strconv.Atoi(args[i])
-			if err != nil {
-				return "", 0, 0, err
-			}
+			arg = args[i]
 		default:
-			if strings.HasPrefix(args[i], "--") || title != "" {
-				return "", 0, 0, fmt.Errorf("unknown window option %q", args[i])
+			if strings.HasPrefix(arg, "--") {
+				return "", 0, 0, fmt.Errorf("unknown window option %q", arg)
 			}
-			title = args[i]
 		}
-	}
-	return
-}
-
-//nolint:dupl // Move and resize deliberately share the same CLI grammar and error contract.
-func (s *scriptRunner) parseWindowResizeArgs(args []string) (title string, w, h int, err error) {
-	w, h = 0, 0
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--title":
-			i++
-			if i >= len(args) {
-				return "", 0, 0, fmt.Errorf("--title requires a value")
-			}
-			title = args[i]
-		case "--w":
-			i++
-			if i >= len(args) {
-				return "", 0, 0, fmt.Errorf("--w requires a value")
-			}
-			w, err = strconv.Atoi(args[i])
-			if err != nil {
-				return "", 0, 0, err
-			}
-		case "--h":
-			i++
-			if i >= len(args) {
-				return "", 0, 0, fmt.Errorf("--h requires a value")
-			}
-			h, err = strconv.Atoi(args[i])
-			if err != nil {
-				return "", 0, 0, err
-			}
-		default:
-			if strings.HasPrefix(args[i], "--") || title != "" {
-				return "", 0, 0, fmt.Errorf("unknown window option %q", args[i])
-			}
-			title = args[i]
+		if strings.TrimSpace(arg) == "" {
+			return "", 0, 0, errors.New("explicit window title must not be blank")
 		}
+		if title != "" {
+			return "", 0, 0, errors.New("multiple window titles")
+		}
+		title = arg
 	}
-	return
+	return title, first, second, nil
 }
 
 func (s *scriptRunner) execInput(lineNo int, toks []string) error {
@@ -536,31 +521,7 @@ func (s *scriptRunner) execScreen(lineNo int, toks []string) error {
 	}
 	switch toks[0] {
 	case "grab":
-		rect := "0,0,1920,1080"
-		out := "/tmp/pf-grab.png"
-		for i := 1; i < len(toks); i++ {
-			switch toks[i] {
-			case "--rect":
-				i++
-				if i >= len(toks) {
-					return fmt.Errorf("--rect requires a value")
-				}
-				rect = toks[i]
-			case "--out":
-				i++
-				if i >= len(toks) {
-					return fmt.Errorf("--out requires a value")
-				}
-				out = toks[i]
-			default:
-				return fmt.Errorf("unknown screen grab option %q", toks[i])
-			}
-		}
-		r, err := parseRect(rect)
-		if err != nil {
-			return err
-		}
-		return s.pf.Screen().WithContext(s.ctx).CaptureRegion(r, out)
+		return s.grabScreen(toks[1:])
 	case "hash":
 		rect := "0,0,1920,1080"
 		for i := 1; i < len(toks); i++ {
@@ -585,6 +546,45 @@ func (s *scriptRunner) execScreen(lineNo int, toks []string) error {
 	default:
 		return fmt.Errorf("script line %d: unsupported screen subcommand %q", lineNo, toks[0])
 	}
+}
+
+func (s *scriptRunner) grabScreen(args []string) error {
+	rect := "0,0,1920,1080"
+	out := "/tmp/pf-grab.png"
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--rect":
+			i++
+			if i >= len(args) {
+				return fmt.Errorf("--rect requires a value")
+			}
+			rect = args[i]
+		case "--out":
+			i++
+			if i >= len(args) {
+				return fmt.Errorf("--out requires a value")
+			}
+			out = args[i]
+		default:
+			return fmt.Errorf("unknown screen grab option %q", args[i])
+		}
+	}
+	r, err := parseRect(rect)
+	if err != nil {
+		return err
+	}
+	screen := s.pf.Screen().WithContext(s.ctx)
+	if out == "-" {
+		if err := refuseBinaryTerminal(s.out); err != nil {
+			return err
+		}
+		img, err := screen.Grab(r)
+		if err != nil {
+			return err
+		}
+		return png.Encode(s.out, img)
+	}
+	return screen.CaptureRegion(r, out)
 }
 
 func (s *scriptRunner) execOutput(lineNo int, toks []string) error {

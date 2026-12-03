@@ -12,6 +12,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/pftest"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"image"
+	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -76,9 +77,9 @@ func TestScriptRunnerUnmatchedAndMalformedCommandBoundaries(t *testing.T) {
 	}{
 		{"find unmatched", func(s *scriptRunner) error { return s.execWindow(4, []string{"find", "title=DoesNotExist"}) }, "not found"},
 		{"duplicate move title", func(s *scriptRunner) error {
-			_, _, _, err := s.parseWindowMoveArgs([]string{"Editor", "Another"})
+			_, _, _, err := parseWindowGeometryArgs([]string{"Editor", "Another"}, "--x", "--y")
 			return err
-		}, "unknown window option"},
+		}, "multiple window titles"},
 		{"missing screen subcommand", func(s *scriptRunner) error { return s.execScreen(9, nil) }, "missing screen subcommand"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -471,22 +472,21 @@ func TestScriptRunnerStoppedOnCanceledContext(t *testing.T) {
 }
 
 func TestScriptRunnerValidatesMoveResizeOptions(t *testing.T) {
-	s, _, _, _ := newScriptFixture(t)
 	for _, args := range [][]string{{"--title"}, {"--x"}, {"--y"}, {"--x", "x"}, {"--y", "x"}} {
-		if _, _, _, err := s.parseWindowMoveArgs(args); err == nil {
+		if _, _, _, err := parseWindowGeometryArgs(args, "--x", "--y"); err == nil {
 			t.Fatalf("accepted invalid move args %v", args)
 		}
 	}
 	for _, args := range [][]string{{"--title"}, {"--w"}, {"--h"}, {"--w", "x"}, {"--h", "x"}} {
-		if _, _, _, err := s.parseWindowResizeArgs(args); err == nil {
+		if _, _, _, err := parseWindowGeometryArgs(args, "--w", "--h"); err == nil {
 			t.Fatalf("accepted invalid resize args %v", args)
 		}
 	}
-	title, x, y, err := s.parseWindowMoveArgs([]string{"--title", "Editor", "--x", "-30", "--y", "22"})
+	title, x, y, err := parseWindowGeometryArgs([]string{"--title", "Editor", "--x", "-30", "--y", "22"}, "--x", "--y")
 	if err != nil || title != "Editor" || x != -30 || y != 22 {
 		t.Fatalf("move %q,%d,%d: %v", title, x, y, err)
 	}
-	title, w, h, err := s.parseWindowResizeArgs([]string{"Editor", "--w", "200", "--h", "100"})
+	title, w, h, err := parseWindowGeometryArgs([]string{"Editor", "--w", "200", "--h", "100"}, "--w", "--h")
 	if err != nil || title != "Editor" || w != 200 || h != 100 {
 		t.Fatalf("resize %q,%d,%d: %v", title, w, h, err)
 	}
@@ -894,5 +894,61 @@ func TestRunScriptReportsSessionCleanupFailure(t *testing.T) {
 	}
 	if len(inputter.Calls) != 1 || inputter.Calls[0] != "type-literal:text" {
 		t.Fatalf("script calls = %v, want one successful dispatch", inputter.Calls)
+	}
+}
+
+func TestRunPreservesEscapedTrailingWhitespace(t *testing.T) {
+	for _, ending := range []string{"\n", "\r\n", ""} {
+		runner, keyboard, _, _ := newScriptFixture(t)
+		err := runner.run(strings.NewReader("input type hello\\ " + ending))
+		if err != nil || !reflect.DeepEqual(keyboard.Calls, []string{"type-literal:hello "}) {
+			t.Errorf("line ending %q: calls=%q, err=%v", ending, keyboard.Calls, err)
+		}
+	}
+}
+
+func TestScriptWindowRejectsExplicitEmptyOrConflictingTitle(t *testing.T) {
+	for _, action := range []string{`window select ""`, `window activate ""`, `window move --title "" --x 3`,
+		`window resize "" --w 10 --h 20`, `window move First --title Editor --x 3`,
+		`window resize --title First --title Editor --w 10 --h 20`} {
+		t.Run(action, func(t *testing.T) {
+			runner, _, manager, _ := newScriptFixture(t)
+			err := runner.run(strings.NewReader("window select title=Editor\n" + action))
+			if err == nil || len(manager.Activated) != 0 {
+				t.Fatalf("invalid selector: activated=%v, err=%v", manager.Activated, err)
+			}
+		})
+	}
+}
+
+func TestScriptScreenGrabWritesPNGToStdout(t *testing.T) {
+	t.Chdir(t.TempDir())
+	runner, _, _, output := newScriptFixture(t)
+	if err := runner.run(strings.NewReader("screen grab --rect 0,0,2,3 --out -")); err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(output.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.Bounds() != image.Rect(0, 0, 2, 3) {
+		t.Fatal(img.Bounds())
+	}
+	if _, err := os.Stat("-"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected file output: %v", err)
+	}
+}
+
+func TestRunRejectsExplicitEmptyWorkflowIDBeforeStartup(t *testing.T) {
+	opened := false
+	cmd := runCmd(func(context.Context) (*perfuncted.Session, error) {
+		opened = true
+		return nil, errors.New("unexpected desktop startup")
+	}, nil)
+	cmd.SetArgs([]string{"-", "--workflow-id="})
+	cmd.SetIn(strings.NewReader(""))
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	if err := cmd.Execute(); err == nil || opened {
+		t.Fatalf("empty workflow ID: opened=%t, err=%v", opened, err)
 	}
 }

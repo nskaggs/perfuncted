@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
 )
 
 // Run executes script lines in order using an existing lifecycle and the caller's buffered reader.
@@ -36,18 +37,18 @@ func Run(reader *bufio.Reader, lifecycle *Lifecycle, dispatch func(int, []string
 }
 
 func runLine(lifecycle *Lifecycle, dispatch func(int, []string) error, lineNo int, raw string, step *int) error {
-	line := strings.TrimSpace(raw)
+	// SplitShell owns trailing whitespace: the last space may be escaped.
+	line := strings.TrimSuffix(raw, "\n")
+	line = strings.TrimLeftFunc(strings.TrimSuffix(line, "\r"), unicode.IsSpace)
 	if line == "" || strings.HasPrefix(line, "#") {
 		return nil
 	}
+	*step++
 	toks, err := SplitShell(line)
 	if err != nil {
+		lifecycle.BeginStep(*step, "failed")
 		return fmt.Errorf("script line %d: %w", lineNo, err)
 	}
-	if len(toks) == 0 {
-		return nil
-	}
-	*step++
 	lifecycle.BeginStep(*step, "waiting")
 	if err := lifecycle.Checkpoint(); err != nil {
 		return err

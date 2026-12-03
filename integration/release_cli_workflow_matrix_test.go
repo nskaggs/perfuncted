@@ -108,7 +108,7 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 		run("", "input", "type", "{enter}", "--window-id", target.ID().String())
 		outPath := filepath.Join(t.TempDir(), "captured.png")
 		script := filepath.Join(t.TempDir(), "workflow.pf")
-		lines := []string{"window select " + app.winMatch, "window activate", "input type ScriptSuffix", "input sendkeys {ctrl+s}", "screen grab --rect 10,20,42,44 --out " + outPath}
+		lines := []string{"window select " + app.winMatch, "window activate", "input type Script\\ ", "input type Suffix", "input sendkeys {ctrl+s}", "screen grab --rect 10,20,42,44 --out " + outPath}
 		if err := os.WriteFile(script, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -121,15 +121,18 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 			}
 		})
 		run("", "run", script, "--workflow-id", id)
-		var status struct {
+		type workflowStatus struct {
 			ID                string `json:"id"`
 			State             string `json:"state"`
 			LastCompletedStep int    `json:"last_completed_step"`
+			CurrentStep       int    `json:"current_step"`
+			CurrentStepPhase  string `json:"current_step_phase"`
 		}
+		var status workflowStatus
 		if err := json.Unmarshal(run("", "workflow", "status", id, "--output", "json"), &status); err != nil || status.ID != id || status.State != "completed" || status.LastCompletedStep != len(lines) {
 			t.Fatalf("terminal workflow receipt: %+v, %v", status, err)
 		}
-		want := "GoPrefix{enter}ScriptSuffix"
+		want := "GoPrefix{enter}Script Suffix"
 		got, err := waitForFileContains(ctx, doc, want, 10*time.Second)
 		if err != nil || strings.TrimSuffix(got, "\n") != want {
 			actual, _ := os.ReadFile(doc)
@@ -142,6 +145,11 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 		img, err := png.Decode(bytes.NewReader(data))
 		if err != nil || img.Bounds() != image.Rect(0, 0, 32, 24) {
 			t.Fatalf("script PNG: %v", err)
+		}
+		stream := run("screen grab --rect 10,20,42,44 --out -\n", "run", "-")
+		streamed, err := png.Decode(bytes.NewReader(stream))
+		if err != nil || streamed.Bounds() != img.Bounds() {
+			t.Fatalf("script PNG on stdout: %v", err)
 		}
 		// A second controlled run with the same ID exercises stale-terminal
 		// recovery and must publish a new step count rather than replay history.
@@ -160,20 +168,23 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 		// The failure must not execute any subsequent command or publish its
 		// output. The terminal receipt must attest the last completed step.
 		forbidden := filepath.Join(t.TempDir(), "must-not-exist.png")
-		lines = []string{"screen hash --rect 10,20,42,44", "invalid-release-command", "screen grab --rect 10,20,42,44 --out " + forbidden}
-		if err := os.WriteFile(script, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		cmd = exec.CommandContext(ctx, binary, "run", script, "--workflow-id", id)
-		cmd.Env = s.rt.EnvList()
-		if out, err := cmd.CombinedOutput(); err == nil {
-			t.Fatalf("invalid script succeeded: %s", out)
-		}
-		if err := json.Unmarshal(run("", "workflow", "status", id, "--output", "json"), &status); err != nil || status.State != "failed" || status.LastCompletedStep != 1 {
-			t.Fatalf("failed receipt: %+v, %v", status, err)
-		}
-		if _, err := os.Stat(forbidden); !os.IsNotExist(err) {
-			t.Fatalf("script continued after failure: %v", err)
+		for _, invalid := range []string{"invalid-release-command", "input type 'unterminated"} {
+			lines = []string{"screen hash --rect 10,20,42,44", invalid, "screen grab --rect 10,20,42,44 --out " + forbidden}
+			if err := os.WriteFile(script, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			failedRun := exec.CommandContext(ctx, binary, "run", script, "--workflow-id", id)
+			failedRun.Env = s.rt.EnvList()
+			if out, err := failedRun.CombinedOutput(); err == nil {
+				t.Fatalf("invalid script succeeded: %s", out)
+			}
+			var failed workflowStatus
+			if err := json.Unmarshal(run("", "workflow", "status", id, "--output", "json"), &failed); err != nil || failed.State != "failed" || failed.LastCompletedStep != 1 || failed.CurrentStep != 2 || failed.CurrentStepPhase != "failed" {
+				t.Fatalf("failed receipt: %+v, %v", failed, err)
+			}
+			if _, err := os.Stat(forbidden); !os.IsNotExist(err) {
+				t.Fatalf("script continued after failure: %v", err)
+			}
 		}
 		data, err = os.ReadFile(doc)
 		if err != nil || strings.TrimSuffix(string(data), "\n") != want {

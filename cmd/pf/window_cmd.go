@@ -31,6 +31,9 @@ func parseWindowMatchArgs(args []string) (window.Match, error) {
 	// shell argument as a single match token, including positional titles.
 	parts := append([]string(nil), args...)
 	for i, arg := range parts {
+		if strings.TrimSpace(arg) == "" {
+			return window.Match{}, fmt.Errorf("%w: empty window match argument", window.ErrInvalidArgument)
+		}
 		if strings.ContainsAny(arg, " \t\n\r,\"'") {
 			parts[i] = strconv.Quote(arg)
 		}
