@@ -17,12 +17,12 @@ import (
 // history cannot prove an event is a duplicate and must not be dereferenced.
 func TestEventCoalescingWithoutCompleteHistoryNeverDropsEvent(t *testing.T) {
 	now := time.Now()
-	key := "prior"
+	key := eventCoalesceKey{kind: "prior"}
 	at := now
 	event := Event{Kind: "object:state-changed", Timestamp: now, Value: "on"}
 	for _, tc := range []struct {
 		name string
-		key  *string
+		key  *eventCoalesceKey
 		at   *time.Time
 	}{
 		{name: "missing key", at: &at},
@@ -43,7 +43,7 @@ func TestEventCoalescingWithoutCompleteHistoryNeverDropsEvent(t *testing.T) {
 func TestEventCoalescingRequiresNonnegativeElapsedTime(t *testing.T) {
 	now := time.Now()
 	event := Event{Kind: "object:state-changed", Node: NodeID{BusName: "org.example.App", ObjectPath: "/button", Generation: 1}, Property: "focused", Timestamp: now}
-	var key string
+	var key eventCoalesceKey
 	var last time.Time
 	if coalesceEvent(&key, &last, event) {
 		t.Fatal("initial event suppressed")
@@ -68,13 +68,42 @@ func TestEventCoalescingRequiresNonnegativeElapsedTime(t *testing.T) {
 	}
 }
 
+func TestEventCoalescingPreservesNewObjectIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		next NodeID
+	}{
+		{"new generation", NodeID{BusName: "org.example.App", ObjectPath: "/button", Generation: 2}},
+		{"reused path", NodeID{BusName: "org.example.App", ObjectPath: "/button", Generation: 1, Incarnation: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var key eventCoalesceKey
+			var at time.Time
+			event := Event{Kind: "object:state-changed", Node: NodeID{BusName: "org.example.App", ObjectPath: "/button", Generation: 1},
+				Property: "focused", Value: "1", Timestamp: time.Now()}
+			if coalesceEvent(&key, &at, event) {
+				t.Fatal("initial event suppressed")
+			}
+			event.Node = tc.next
+			event.Timestamp = event.Timestamp.Add(time.Millisecond)
+			if coalesceEvent(&key, &at, event) {
+				t.Fatalf("first event for new identity was suppressed: %+v", event.Node)
+			}
+			event.Timestamp = event.Timestamp.Add(time.Millisecond)
+			if !coalesceEvent(&key, &at, event) {
+				t.Fatal("duplicate for the current identity was delivered")
+			}
+		})
+	}
+}
+
 // Two transitions of one property are not duplicates simply because they
 // occur inside the coalescing window. For redacted values, the payload has
 // deliberately been erased, so equality cannot establish duplication.
 func TestATSPICoalescingNeverDropsDistinctOrRedactedStateTransitions(t *testing.T) {
 	base := time.Now()
 	node := NodeID{BusName: "org.example.App", ObjectPath: "/editor", Generation: 4}
-	var key string
+	var key eventCoalesceKey
 	var at time.Time
 	first := Event{Kind: "object:property-change", Node: node, Property: "Name", Value: "Save", Timestamp: base}
 	if coalesceEvent(&key, &at, first) {

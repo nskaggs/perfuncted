@@ -180,7 +180,7 @@ func TestEventOptionsNormalizeAndSignalConversion(t *testing.T) {
 func TestEventCoalescingTracksDuplicateInvalidations(t *testing.T) {
 	base := time.Now()
 	first := Event{Kind: "focus", Node: NodeID{BusName: "app", ObjectPath: "/node", Generation: 1}, Timestamp: base}
-	lastKey := ""
+	var lastKey eventCoalesceKey
 	var lastAt time.Time
 	if coalesceEvent(&lastKey, &lastAt, first) {
 		t.Fatal("first event was coalesced")
@@ -1551,7 +1551,7 @@ func TestCoalescedSignalStillTransitionsBackend(t *testing.T) {
 		}
 		return s, Event{Kind: s.Name, Node: NodeID{BusName: s.Sender, ObjectPath: string(s.Path)}, Property: "Name", Timestamp: at}
 	}
-	lastKey := ""
+	var lastKey eventCoalesceKey
 	var lastAt time.Time
 
 	firstSig, firstEvent := sig(base)
@@ -1590,7 +1590,7 @@ func TestCoalescedCacheSignalAppliesDelta(t *testing.T) {
 		Parent:      cacheObjectRef{BusName: "org.test", ObjectPath: "/parent"},
 	}
 	base := time.Now()
-	lastKey := ""
+	var lastKey eventCoalesceKey
 	var lastAt time.Time
 	for i := 0; i < 2; i++ {
 		sig := &dbus.Signal{Name: cacheIface + ":AddAccessible", Sender: "org.test", Body: []any{item}}
@@ -2011,7 +2011,7 @@ func TestCoalescedChildrenRemovalStillRevokesTarget(t *testing.T) {
 			},
 		}
 	}
-	lastKey := ""
+	var lastKey eventCoalesceKey
 	var lastAt time.Time
 	base := time.Now()
 	for i := 0; i < 2; i++ {
