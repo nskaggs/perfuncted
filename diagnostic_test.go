@@ -193,7 +193,7 @@ func TestDiagnosticPNGFailedDestinationPreservesOriginalAndCleansStaging(t *test
 	if err := os.WriteFile(marker, []byte("untouched"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := diagnostic.WritePNG(target, image.NewRGBA(image.Rect(0, 0, 2, 2))); err == nil {
+	if err := diagnostic.WritePNG(context.Background(), target, image.NewRGBA(image.Rect(0, 0, 2, 2))); err == nil {
 		t.Fatal("PNG replaced an existing directory")
 	}
 	got, err := os.ReadFile(marker)
@@ -201,7 +201,7 @@ func TestDiagnosticPNGFailedDestinationPreservesOriginalAndCleansStaging(t *test
 		t.Fatalf("existing target mutated: %q %v", got, err)
 	}
 	assertNoDiagnosticTemporaryArtifacts(t, dir)
-	if err := diagnostic.WritePNG(filepath.Join(dir, "screen.png"), image.NewNRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+	if err := diagnostic.WritePNG(context.Background(), filepath.Join(dir, "screen.png"), image.NewNRGBA(image.Rect(0, 0, 2, 2))); err != nil {
 		t.Fatal(err)
 	}
 	file, err := os.Open(filepath.Join(dir, "screen.png"))
@@ -231,7 +231,7 @@ func TestDiagnosticAtomicMissingDirectoryNeverCreatesTarget(t *testing.T) {
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("unexpected partial target: %v", err)
 	}
-	if err := diagnostic.WritePNG(filepath.Join(dir, "missing", "screen.png"), image.NewRGBA(image.Rect(0, 0, 1, 1))); !os.IsNotExist(err) {
+	if err := diagnostic.WritePNG(context.Background(), filepath.Join(dir, "missing", "screen.png"), image.NewRGBA(image.Rect(0, 0, 1, 1))); !os.IsNotExist(err) {
 		t.Fatalf("diagnostic.WritePNG to missing dir: %v", err)
 	}
 	assertNoDiagnosticTemporaryArtifacts(t, dir)
@@ -280,6 +280,25 @@ func TestDiagnosticScreenshotDoesNotWriteLateCanceledSensitivePixels(t *testing.
 	if backend.grabCalls != 1 {
 		t.Fatalf("fixture expected completed grab, got %d", backend.grabCalls)
 	}
+}
+
+func TestDiagnosticScreenshotCancellationDuringEncodingPreservesPreviousFile(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	session := newSessionForTesting(syntheticMalformedScreenshotter{frame: &cancelDuringPNGEncoding{cancel: cancel}}, nil, nil, nil, nil)
+	t.Cleanup(func() { _ = session.Close() })
+	dir := t.TempDir()
+	path := filepath.Join(dir, "screenshot.png")
+	if err := os.WriteFile(path, []byte("previous"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.captureScreenshot(ctx, dir); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled PNG encoding returned %v", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "previous" {
+		t.Fatalf("previous screenshot = %q, %v", data, err)
+	}
+	assertNoDiagnosticTemporaryArtifacts(t, dir)
 }
 
 type cancelingDiagnosticWindowManager struct {
@@ -529,7 +548,7 @@ func TestDiagnosticWriteAtomicFailsClosedWithoutWritableParent(t *testing.T) {
 
 func TestDiagnosticWritePNGRejectsMissingParentAndDoesNotWriteOutsideBundle(t *testing.T) {
 	dir := t.TempDir()
-	err := diagnostic.WritePNG(filepath.Join(dir, "missing", "screen.png"), nil)
+	err := diagnostic.WritePNG(context.Background(), filepath.Join(dir, "missing", "screen.png"), nil)
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing screenshot directory returned %v", err)
 	}
@@ -749,7 +768,7 @@ func TestDiagnosticPNGWriterRejectsAbsentImagesWithoutPanicking(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "capture.png")
-			if err := diagnostic.WritePNG(path, tc.img); err == nil {
+			if err := diagnostic.WritePNG(context.Background(), path, tc.img); err == nil {
 				t.Fatal("missing screenshot accepted")
 			}
 			if _, err := os.Lstat(path); !os.IsNotExist(err) {
@@ -770,7 +789,7 @@ func TestDiagnosticPNGEncodingRejectsZeroSizedImageAndCleansStaging(t *testing.T
 		t.Run(rect.String(), func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "screen.png")
-			err := diagnostic.WritePNG(path, image.NewRGBA(rect))
+			err := diagnostic.WritePNG(context.Background(), path, image.NewRGBA(rect))
 			if err == nil || !strings.Contains(err.Error(), "invalid image size") {
 				t.Fatalf("zero-pixel screenshot unexpectedly encoded: %v", err)
 			}
@@ -792,7 +811,7 @@ func TestDiagnosticPNGEncodeFailureLeavesExistingScreenshotAndNoTempFiles(t *tes
 	if err := os.WriteFile(target, original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := diagnostic.WritePNG(target, image.NewRGBA(image.Rectangle{})); err == nil {
+	if err := diagnostic.WritePNG(context.Background(), target, image.NewRGBA(image.Rectangle{})); err == nil {
 		t.Fatal("empty image accepted as diagnostic PNG")
 	}
 	data, err := os.ReadFile(target)

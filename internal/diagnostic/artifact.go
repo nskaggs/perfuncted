@@ -1,9 +1,8 @@
 package diagnostic
 
 import (
+	"context"
 	"encoding/json"
-	"fmt"
-	"github.com/nskaggs/perfuncted/v2/internal/util"
 	"image"
 	"image/png"
 	"os"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nskaggs/perfuncted/v2/internal/capture"
 )
 
 type BuildInfo struct {
@@ -90,7 +91,10 @@ func WriteJSON(path string, value any) error {
 	return WriteAtomic(path, data, 0o600)
 }
 
-func WritePNG(path string, img image.Image) error {
+func WritePNG(ctx context.Context, path string, img image.Image) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	dir := filepath.Dir(path)
 	file, err := os.CreateTemp(dir, ".perfuncted-png-*")
 	if err != nil {
@@ -98,9 +102,9 @@ func WritePNG(path string, img image.Image) error {
 	}
 	tempPath := file.Name()
 	defer os.Remove(tempPath)
-	if util.IsNil(img) {
+	if err := capture.ValidateImageLayout(img); err != nil {
 		_ = file.Close()
-		return fmt.Errorf("diagnostic: no screenshot image to encode")
+		return err
 	}
 	if err := png.Encode(file, img); err != nil {
 		_ = file.Close()
@@ -110,6 +114,9 @@ func WritePNG(path string, img image.Image) error {
 		return err
 	}
 	if err := os.Chmod(tempPath, 0o600); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return os.Rename(tempPath, path)

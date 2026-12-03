@@ -12,7 +12,6 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2/accessibility"
 	"github.com/nskaggs/perfuncted/v2/input"
-	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/internal/compositor"
 	diagnostic "github.com/nskaggs/perfuncted/v2/internal/diagnostic"
 	"github.com/nskaggs/perfuncted/v2/internal/probe"
@@ -179,12 +178,7 @@ func (s *sessionCore) captureScreenshot(ctx context.Context, directory string) e
 	if util.IsNil(img) {
 		return errors.New("screen backend returned a nil image")
 	}
-	// Unlike the public ScreenBundle path, diagnostics read the capture
-	// backend directly. Reject truncated planes before PNG accesses them.
-	if err := capture.ValidateImageLayout(img); err != nil {
-		return err
-	}
-	return diagnostic.WritePNG(filepath.Join(directory, "screenshot.png"), img)
+	return diagnostic.WritePNG(ctx, filepath.Join(directory, "screenshot.png"), img)
 }
 
 func (s *sessionCore) captureWindows(ctx context.Context, directory string) error {

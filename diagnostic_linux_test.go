@@ -3,6 +3,7 @@
 package perfuncted
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"github.com/nskaggs/perfuncted/v2/internal/diagnostic"
@@ -37,7 +38,7 @@ func TestDiagnosticDiskQuotaFailurePreservesArtifacts(t *testing.T) {
 			t.Fatal(err)
 		}
 		atomicErr := diagnostic.WriteAtomic(manifest, []byte("replacement"), 0o600)
-		pngErr := diagnostic.WritePNG(screenshot, image.NewRGBA(image.Rect(0, 0, 2, 2)))
+		pngErr := diagnostic.WritePNG(context.Background(), screenshot, image.NewRGBA(image.Rect(0, 0, 2, 2)))
 		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &original); err != nil {
 			t.Fatal(err)
 		}

@@ -198,7 +198,7 @@ func TestDiagnosticAtomicWritesLeaveNoPartialFiles(t *testing.T) {
 		}
 	}
 	pngPath := filepath.Join(dir, "screenshot.png")
-	if pngErr := diagnostic.WritePNG(pngPath, image.NewRGBA(image.Rect(0, 0, 2, 2))); pngErr != nil {
+	if pngErr := diagnostic.WritePNG(context.Background(), pngPath, image.NewRGBA(image.Rect(0, 0, 2, 2))); pngErr != nil {
 		t.Fatalf("diagnostic.WritePNG: %v", pngErr)
 	}
 	entries, readErr = os.ReadDir(dir)
