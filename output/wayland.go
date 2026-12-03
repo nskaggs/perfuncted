@@ -486,8 +486,19 @@ func (l *WaylandLister) reconcileTopology(ctx context.Context) error {
 		return nil
 	}
 	return wl.WithOperationContext(ctx, l.session.Ctx, func() error {
-		errs := l.bindAddedOutputs(ctx, added, desired)
-		errs = append(errs, l.releaseRemovedOutputs(ctx, removed)...)
+		// Keep removed proxies owned until the serialized operation is
+		// admitted. Cancellation before this point leaves them for the retry.
+		l.outputsMu.Lock()
+		l.outputs = slices.DeleteFunc(l.outputs, func(out *waylandOutput) bool {
+			if out == nil {
+				return true
+			}
+			_, keep := desired[out.globalID]
+			return !keep
+		})
+		l.outputsMu.Unlock()
+		errs := l.releaseRemovedOutputs(ctx, removed)
+		errs = append(errs, l.bindAddedOutputs(ctx, added, desired)...)
 		if len(added) > 0 {
 			if err := l.session.Display.RoundTripContext(ctx); err != nil {
 				errs = append(errs, fmt.Errorf("output/wayland: synchronize new output: %w", err))
@@ -505,8 +516,8 @@ func (l *WaylandLister) topologyChanges(globals []wl.GlobalEvent) (map[uint32]wl
 		}
 	}
 
-	l.outputsMu.Lock()
-	defer l.outputsMu.Unlock()
+	l.outputsMu.RLock()
+	defer l.outputsMu.RUnlock()
 	current := make(map[uint32]struct{}, len(l.outputs))
 	for _, out := range l.outputs {
 		if out != nil {
@@ -526,18 +537,14 @@ func (l *WaylandLister) topologyChanges(globals []wl.GlobalEvent) (map[uint32]wl
 		added = append(added, newWaylandOutput(ev))
 	}
 	removed := make([]*waylandOutput, 0)
-	remaining := l.outputs[:0]
 	for _, out := range l.outputs {
 		if out == nil {
 			continue
 		}
-		if _, ok := desired[out.globalID]; ok {
-			remaining = append(remaining, out)
-		} else {
+		if _, ok := desired[out.globalID]; !ok {
 			removed = append(removed, out)
 		}
 	}
-	l.outputs = remaining
 	return desired, added, removed
 }
 
@@ -575,9 +582,16 @@ func (l *WaylandLister) bindAddedOutputsWith(ctx context.Context, added []*wayla
 }
 
 func (l *WaylandLister) releaseRemovedOutputs(ctx context.Context, removed []*waylandOutput) []error {
+	if len(removed) == 0 {
+		return nil
+	}
+	// Retirement already removed these objects from the lister. Finish
+	// their destructors independently of the caller's canceled List.
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
 	var errs []error
 	for _, out := range removed {
-		if err := l.releaseOutput(ctx, out); err != nil && !errors.Is(err, net.ErrClosed) {
+		if err := l.releaseOutput(cleanupCtx, out); err != nil && !errors.Is(err, net.ErrClosed) {
 			errs = append(errs, err)
 		}
 	}

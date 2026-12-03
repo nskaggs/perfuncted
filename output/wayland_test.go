@@ -841,11 +841,23 @@ func TestWaylandGeometryTreatsNegativePhysicalMillimetersAsUnavailable(t *testin
 	}
 }
 
-// Shutdown must not silently discard destructor failures from a compositor
-// transport. All retired outputs must still lose their proxy registrations,
-// even when the transport refuses to send their destruction requests.
-func TestWaylandRetiredOutputsPropagateTransportCancellationAndReleaseProxies(t *testing.T) {
-	connection := &wl.Context{}
+func TestWaylandRetiredOutputsReleaseProxiesAfterCallerCancellation(t *testing.T) {
+	socket := testutil.ShortSocketPath(t, "output-release")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	connection, err := wl.Connect(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	peer, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
 	makeOutput := func(global uint32, version uint32, withXDG bool) *waylandOutput {
 		out := newWaylandOutput(wl.GlobalEvent{Name: global, Interface: "wl_output", Version: version})
 		proxy := &wl.RawProxy{}
@@ -864,11 +876,23 @@ func TestWaylandRetiredOutputsPropagateTransportCancellationAndReleaseProxies(t 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	errs := lister.releaseRemovedOutputs(ctx, []*waylandOutput{first, second})
-	if len(errs) != 1 || !errors.Is(errs[0], context.Canceled) {
-		t.Fatalf("retired Wayland destructor failures = %v, want one cancellation error", errs)
+	if len(errs) != 0 {
+		t.Fatalf("retiring outputs after caller cancellation: %v", errs)
 	}
-	// Each retired output must relinquish its registration even on a failed
-	// protocol write, so a late compositor event cannot mutate retired state.
+	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for _, proxy := range []*wl.RawProxy{first.xdgProxy, first.proxy} {
+		var wire [8]byte
+		if _, err := io.ReadFull(peer, wire[:]); err != nil {
+			t.Fatalf("no destructor for output proxy %d: %v", proxy.ID(), err)
+		}
+		if wl.Uint32(wire[:4]) != proxy.ID() || wl.Uint32(wire[4:]) != 8<<16 {
+			t.Fatalf("unexpected destructor for output proxy %d: %x", proxy.ID(), wire)
+		}
+	}
+	// Even a wl_output version without a destructor must relinquish its
+	// client registration when retired.
 	for _, proxy := range []*wl.RawProxy{first.proxy, first.xdgProxy, second.proxy} {
 		if proxy.ID() == 0 {
 			t.Fatal("test proxy had no registered identity")
@@ -2023,8 +2047,8 @@ func TestWaylandTopologyReconcileSkipsDuplicateAndNilEntriesWhilePreservingSnaps
 	if len(desired) != 2 || len(added) != 1 || added[0].globalID != 10 || len(removed) != 1 || removed[0].globalID != 7 {
 		t.Fatalf("topology failed to reconcile announcements desired=%v added=%+v removed=%+v", desired, added, removed)
 	}
-	if remain := l.snapshotOutputs(); len(remain) != 1 || remain[0].Name != "DP-2" {
-		t.Fatalf("reconciliation lost retained output: %+v", remain)
+	if remain := l.snapshotOutputs(); len(remain) != 2 || remain[0].Name != "DP-2" || remain[1].Name != "eDP-7" {
+		t.Fatalf("planning changed the last published topology: %+v", remain)
 	}
 	if err := l.releaseOutput(context.Background(), removed[0]); err != nil {
 		t.Fatal(err)
@@ -2458,5 +2482,31 @@ func TestWaylandTransformsUpdateLogicalGeometryAndScale(t *testing.T) {
 	p.OnEvent(0, 0, appendUint32(geometry, 1))
 	if out.info.ScaleNumerator != 3 || out.info.ScaleDenominator != 2 || out.info.Scale != 0 {
 		t.Fatalf("rotated fractional scale: %+v", out.info)
+	}
+}
+
+func TestWaylandTopologyRetainsUnreleasedOutputsWhenAdmissionIsCanceled(t *testing.T) {
+	conn := &wl.Context{}
+	proxy := &wl.RawProxy{}
+	conn.Register(proxy)
+	out := newWaylandOutput(wl.GlobalEvent{Name: 11, Interface: "wl_output", Version: 4})
+	out.proxy = proxy
+	lister := &WaylandLister{
+		session: &wl.Session{Ctx: conn, Registry: &wl.Registry{}, Display: wl.NewDisplay(conn)},
+		outputs: []*waylandOutput{out},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := lister.reconcileTopology(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled reconciliation returned %v", err)
+	}
+	if len(lister.outputs) != 1 || lister.outputs[0] != out {
+		t.Fatal("the lister lost ownership of an unreleased output")
+	}
+	if err := lister.reconcileTopology(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(lister.outputs) != 0 {
+		t.Fatal("retry did not remove the disconnected output")
 	}
 }
