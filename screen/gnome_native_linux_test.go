@@ -4,6 +4,7 @@ package screen
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/find"
@@ -44,6 +45,18 @@ func TestGnomeNativeCapturePassesAnonymousTransport(t *testing.T) {
 	}
 }
 
+func TestGnomeVerifiedCaptureRejectsMismatchedPNGHeaderBeforeDecoding(t *testing.T) {
+	backend, provider := newPrivateGnomeNativeCapture(t)
+	provider.mu.Lock()
+	provider.pngHeaderSize = image.Pt(8, 4)
+	provider.mu.Unlock()
+
+	frame, err := backend.CaptureDesktop(t.Context())
+	if frame.Image != nil || !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
+		t.Fatalf("mismatched header returned image=%t error=%v, want rejected geometry", frame.Image != nil, err)
+	}
+}
+
 type privateGnomeCore struct{}
 
 func (privateGnomeCore) GetProtocolVersion() (uint32, *dbus.Error) {
@@ -62,6 +75,7 @@ type privateGnomeCapture struct {
 	captures                 []string
 	reject                   bool
 	invalidPNG               bool
+	pngHeaderSize            image.Point
 	mismatchedGeometry       bool
 	requireUnlinkedTransport bool
 	logicalWidth             int32
@@ -72,7 +86,7 @@ func (p *privateGnomeCapture) capture(fd dbus.UnixFD, kind string) (int32, int32
 	p.mu.Lock()
 	p.captures = append(p.captures, kind)
 	reject, invalid, mismatch, requireUnlinkedTransport := p.reject, p.invalidPNG, p.mismatchedGeometry, p.requireUnlinkedTransport
-	logicalWidth := p.logicalWidth
+	logicalWidth, pngHeaderSize := p.logicalWidth, p.pngHeaderSize
 	p.mu.Unlock()
 	if reject {
 		return 0, 0, 0, 0, 0, 0, 0, dbus.MakeFailedError(errors.New("capture rejected"))
@@ -88,7 +102,17 @@ func (p *privateGnomeCapture) capture(fd dbus.UnixFD, kind string) (int32, int32
 			return 0, 0, 0, 0, 0, 0, 0, dbus.MakeFailedError(errors.New("screenshot descriptor still has a filesystem link"))
 		}
 	}
-	if invalid {
+	if pngHeaderSize != (image.Point{}) {
+		// Send the PNG prefix only. Geometry must be rejected before any
+		// request for the rest of the image.
+		var prefix [24]byte
+		copy(prefix[:], capturePNGSignature+"\x00\x00\x00\x0dIHDR")
+		binary.BigEndian.PutUint32(prefix[16:20], uint32(pngHeaderSize.X))
+		binary.BigEndian.PutUint32(prefix[20:24], uint32(pngHeaderSize.Y))
+		if _, err := f.Write(prefix[:]); err != nil {
+			return 0, 0, 0, 0, 0, 0, 0, dbus.MakeFailedError(err)
+		}
+	} else if invalid {
 		if _, err := f.Write([]byte("bad image")); err != nil {
 			return 0, 0, 0, 0, 0, 0, 0, dbus.MakeFailedError(err)
 		}

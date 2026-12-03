@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"io"
 
+	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 )
 
@@ -26,6 +27,10 @@ func validCaptureDimensions(width, height uint64) bool {
 // decodeCapturePNG checks the first chunk before image/png allocates the
 // framebuffer. Replaying the prefix also supports nonseekable transports.
 func decodeCapturePNG(ctx context.Context, source io.Reader) (image.Image, error) {
+	return decodeCapturePNGWithSize(ctx, source, image.Point{})
+}
+
+func decodeCapturePNGWithSize(ctx context.Context, source io.Reader, expected image.Point) (image.Image, error) {
 	input := io.LimitReader(contextutil.Reader(ctx, source), maxCapturePNGBytes)
 	var prefix [24]byte
 	if _, err := io.ReadFull(input, prefix[:]); err != nil {
@@ -37,6 +42,9 @@ func decodeCapturePNG(ctx context.Context, source io.Reader) (image.Image, error
 	width, height := binary.BigEndian.Uint32(prefix[16:20]), binary.BigEndian.Uint32(prefix[20:24])
 	if !validCaptureDimensions(uint64(width), uint64(height)) {
 		return nil, fmt.Errorf("PNG dimensions %dx%d exceed screenshot limits", width, height)
+	}
+	if actual := image.Pt(int(width), int(height)); expected != (image.Point{}) && actual != expected {
+		return nil, fmt.Errorf("%w: PNG dimensions %dx%d do not match reported %dx%d", find.ErrUnverifiedCaptureGeometry, width, height, expected.X, expected.Y)
 	}
 	frame, err := png.Decode(io.MultiReader(bytes.NewReader(prefix[:]), input))
 	if cancelErr := contextutil.ErrorWithCause(ctx); cancelErr != nil {

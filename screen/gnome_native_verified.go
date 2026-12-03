@@ -94,15 +94,13 @@ func (b *GnomeNativeScreenBackend) grabVerified(ctx context.Context, rect image.
 	if _, seekErr := file.Seek(0, 0); seekErr != nil {
 		return result, fmt.Errorf("screen/gnome-native: rewind verified screenshot transport: %w", seekErr)
 	}
-	pixels, err := decodeCapturePNG(ctx, file)
+	expected := image.Pt(int(captured.PixelWidth), int(captured.PixelHeight))
+	pixels, err := decodeCapturePNGWithSize(ctx, file, expected)
 	if err != nil {
 		return result, fmt.Errorf("screen/gnome-native: decode verified PNG: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err
-	}
-	if pixels.Bounds().Dx() != int(captured.PixelWidth) || pixels.Bounds().Dy() != int(captured.PixelHeight) {
-		return result, fmt.Errorf("screen/gnome-native: PNG does not match reported pixel coverage: %w", find.ErrUnverifiedCaptureGeometry)
 	}
 	return find.VerifiedTemplateCapture{Image: pixels, DesktopRect: rect, PixelScale: scale}, nil
 }
