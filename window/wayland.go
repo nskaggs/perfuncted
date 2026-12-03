@@ -114,7 +114,8 @@ func NewWaylandWindowManagerForSocketContext(ctx context.Context, sock string) (
 		return nil, fmt.Errorf("window/wayland: WAYLAND_DISPLAY not set")
 	}
 
-	s, err := wl.NewSessionContext(ctx, sock)
+	// Closing this connection also ends the compositor's subscription.
+	s, err := wl.NewOwnedSessionContext(ctx, sock)
 	if err != nil {
 		return nil, fmt.Errorf("window/wayland: %w", err)
 	}

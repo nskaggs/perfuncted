@@ -374,6 +374,62 @@ func TestWaylandWindowManagerRealSyntheticConstructorAndToplevelDiscovery(t *tes
 	}
 }
 
+func TestWaylandManagerCloseReleasesSubscriptionWhileDiscoveryRemainsOpen(t *testing.T) {
+	socket := testutil.ShortSocketPath(t, "wayland.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	startPeer := func() <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			conn, acceptErr := listener.AcceptUnix()
+			if acceptErr != nil {
+				done <- acceptErr
+				return
+			}
+			done <- serveWindowCompositor(conn, "both")
+		}()
+		return done
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	discoveryDone := startPeer()
+	discovery, err := wl.NewSessionContext(ctx, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer discovery.Close()
+
+	managerDone := startPeer()
+	manager, err := NewWaylandWindowManagerForSocketContext(ctx, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := discovery.SyncContext(ctx); err != nil {
+		t.Fatalf("closing window manager interrupted discovery: %v", err)
+	}
+	select {
+	case err := <-managerDone:
+		if err != nil {
+			t.Fatalf("window compositor: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("closing window manager left its subscription connected")
+	}
+	if err := discovery.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-discoveryDone; err != nil {
+		t.Fatalf("discovery compositor: %v", err)
+	}
+}
+
 func TestWaylandWindowEnumerationStableUnderEveryMetadataTie(t *testing.T) {
 	base := Info{ID: 77, NativeID: "shared", Title: "Editor", AppID: "com.example.Editor", Class: "edit", PID: 450, X: 10, Y: 20, W: 640, H: 480}
 	for _, tc := range []struct {
