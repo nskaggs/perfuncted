@@ -9,6 +9,7 @@
     "002-module-quality-and-notes.patch",
     "003-dummy-connection-response-timeout.patch",
     "004-setup-scoped-context.patch",
-    "005-connection-local-extension-decoders.patch"
+    "005-connection-local-extension-decoders.patch",
+    "006-bounded-reply-framing.patch"
   ]
 }

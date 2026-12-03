@@ -45,6 +45,8 @@ const (
 	// bursts of events.
 	eventBuffer            = 5000
 	maxGenericEventPayload = 1 << 20
+	// Allow a packed 64-megapixel GetImage reply, the screen capture limit.
+	maxReplyPayload = 256 << 20
 )
 
 // A Conn represents a connection to an X server.
@@ -668,23 +670,12 @@ func (c *Conn) readResponses() {
 			// cookie's error channel below.
 		case 1: // This is a reply
 			seq = Get16(buf[2:])
-
-			// check to see if this reply has more bytes to be read
-			size := Get32(buf[4:])
-			if size > 0 {
-				byteCount := 32 + size*4
-				biggerBuf := make([]byte, byteCount)
-				copy(biggerBuf[:32], buf)
-				if _, err := io.ReadFull(c.conn, biggerBuf[32:]); err != nil {
-					Logger.Printf("A read error is unrecoverable: %s", err)
-					if !c.sendReadEvent(err) {
-						return
-					}
-					return
-				}
-				replyBytes = biggerBuf
-			} else {
-				replyBytes = buf
+			var readErr error
+			replyBytes, readErr = readVariableFrame(c.conn, buf, maxReplyPayload, "reply")
+			if readErr != nil {
+				Logger.Printf("A read error is unrecoverable: %s", readErr)
+				c.sendReadEvent(readErr)
+				return
 			}
 
 			// This reply is sent to its corresponding cookie below.
@@ -835,12 +826,16 @@ func (c *Conn) PollForEvent() (Event, Error) {
 // fatal: the connection cannot safely resynchronize after a partial frame.
 // Get32 follows this XGB connection's existing little-endian wire convention.
 func readGenericEvent(r io.Reader, header []byte) ([]byte, error) {
+	return readVariableFrame(r, header, maxGenericEventPayload, "GenericEvent")
+}
+
+func readVariableFrame(r io.Reader, header []byte, maxPayload uint32, kind string) ([]byte, error) {
 	if len(header) != 32 {
-		return nil, fmt.Errorf("xgb: invalid GenericEvent header size %d", len(header))
+		return nil, fmt.Errorf("xgb: invalid %s header size %d", kind, len(header))
 	}
 	units := Get32(header[4:8])
-	if units > maxGenericEventPayload/4 {
-		return nil, fmt.Errorf("xgb: GenericEvent payload %d units exceeds %d-byte limit", units, maxGenericEventPayload)
+	if units > maxPayload/4 {
+		return nil, fmt.Errorf("xgb: %s payload %d units exceeds %d-byte limit", kind, units, maxPayload)
 	}
 	if units == 0 {
 		return header, nil
@@ -848,7 +843,7 @@ func readGenericEvent(r io.Reader, header []byte) ([]byte, error) {
 	frame := make([]byte, 32+int(units)*4)
 	copy(frame, header)
 	if _, err := io.ReadFull(r, frame[32:]); err != nil {
-		return nil, fmt.Errorf("xgb: truncated GenericEvent payload: %w", err)
+		return nil, fmt.Errorf("xgb: truncated %s payload: %w", kind, err)
 	}
 	return frame, nil
 }
