@@ -43,5 +43,7 @@ runs:
       run: |
         set -euo pipefail
         mapfile -t packages <<< "$PACKAGES"
-        sudo apt-get update
-        sudo apt-get install -y --no-install-recommends "${packages[@]}"
+        # Bound each package mirror request; callers also set a step deadline.
+        apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+        sudo apt-get "${apt_options[@]}" update
+        sudo apt-get "${apt_options[@]}" install -y --no-install-recommends "${packages[@]}"

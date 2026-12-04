@@ -22,6 +22,7 @@ jobs:
   performance:
     name: Race & Benchmarks
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -29,6 +30,7 @@ jobs:
           go-version: '1.27.4'
           cache: true
       - uses: ./.github/actions/install-desktop-dependencies
+        timeout-minutes: 10
       - name: Run race detector
         env:
           CGO_ENABLED: "1"
@@ -54,20 +56,48 @@ jobs:
         shell: bash
         run: |
           PERFUNCTED_CAPTURE_BENCH_REAL=1 go test -tags=desktopbench . -run '^$' \
-            -bench '^BenchmarkDesktop(OpenClose|RegionHash|Capture|InputClickType|WindowListActivate|AccessibilitySnapshot|AccessibilityAction)$' \
+            -bench '^BenchmarkDesktop(OpenClose|RegionHash|Capture|InputClickType|AccessibilitySnapshot|AccessibilityAction)$' \
             -benchmem -benchtime=3x -count=3 -v | tee desktop-benchmarks.txt
+      - name: Measure window activation against a fixed same-runner reference
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          # This reference includes fresh window identity checks. The sub-ms
+          # round-trip is sensitive to runner scheduling, especially at 3x.
+          # Keep a fixed reference rather than resetting the budget on failure.
+          reference=b525396128d168db23956608bc3ab066ee8e5789
+          git fetch --no-tags --depth=1 origin "$reference"
+          reference_dir=$(mktemp -d "$RUNNER_TEMP/perfuncted-window-reference.XXXXXX")
+          trap 'rm -rf -- "$reference_dir"' EXIT
+          git archive "$reference" | tar -x -C "$reference_dir"
+          export GOWORK=off
+          bench=(go test -tags=desktopbench . -run '^$' -bench '^BenchmarkDesktopWindowListActivate$' -benchmem -benchtime=500ms -count=3 -timeout=5m)
+          (cd "$reference_dir" && "${bench[@]}") | tee desktop-window-reference.txt
+          "${bench[@]}" | tee desktop-window-current.txt
+          # Fail closed if the environment did not produce all repetitions.
+          for results in desktop-window-reference.txt desktop-window-current.txt; do
+            test "$(grep -c '^BenchmarkDesktopWindowListActivate-' "$results")" -eq 3
+          done
       - name: Compare desktop benchmark distributions
         shell: bash
         run: |
           "$(go env GOPATH)/bin/benchstat" \
             benchmarks/desktop-baseline.txt desktop-benchmarks.txt | tee desktop-benchstat.txt
+          "$(go env GOPATH)/bin/benchstat" \
+            desktop-window-reference.txt desktop-window-current.txt | tee -a desktop-benchstat.txt
       - name: Check desktop benchmark regression budget
         run: |
           go run ./scripts/check_benchmark_regression \
             -baseline benchmarks/desktop-baseline.txt \
             -current desktop-benchmarks.txt \
             -max-regression 0.50
+          go run ./scripts/check_benchmark_regression \
+            -baseline desktop-window-reference.txt \
+            -current desktop-window-current.txt \
+            -max-regression 0.50
       - name: Upload benchmark results
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: benchmark-results
@@ -75,6 +105,8 @@ jobs:
             benchmarks.txt
             focused-benchmarks.txt
             desktop-benchmarks.txt
+            desktop-window-reference.txt
+            desktop-window-current.txt
             desktop-benchstat.txt
             benchmark-environment.txt
 
@@ -85,6 +117,7 @@ jobs:
   integration-suite:
     name: Integration (${{ matrix.display }})
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -101,6 +134,7 @@ jobs:
           cache: true
       - uses: taiki-e/install-action@just
       - uses: ./.github/actions/install-desktop-dependencies
+        timeout-minutes: 10
       - name: Build shared integration CLI
         run: |
           go build -buildvcs=false -o "$RUNNER_TEMP/perfuncted-integration" ./cmd/pf
@@ -138,11 +172,13 @@ jobs:
   accessibility-certification:
     name: AT-SPI Certification (Headless Wayland)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     container:
       image: ubuntu:26.04
       options: --privileged
     steps:
       - name: Install test dependencies
+        timeout-minutes: 10
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
@@ -168,6 +204,7 @@ jobs:
   integration-session:
     name: Integration (Session Lifecycle)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -176,6 +213,7 @@ jobs:
           cache: true
       - uses: taiki-e/install-action@just
       - uses: ./.github/actions/install-desktop-dependencies
+        timeout-minutes: 10
       - name: Run Session Lifecycle Test
         run: just test-session
       - name: Upload integration logs
@@ -189,6 +227,7 @@ jobs:
   integration-backends:
     name: Integration (Backends)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -197,6 +236,7 @@ jobs:
           cache: true
       - uses: taiki-e/install-action@just
       - uses: ./.github/actions/install-desktop-dependencies
+        timeout-minutes: 10
       - name: Run Backend Integration Tests
         run: just test-integration-backends
       - name: Upload integration logs
@@ -211,6 +251,7 @@ jobs:
     name: Release Smoke Test
     needs: quality
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -221,6 +262,7 @@ jobs:
           cache: true
       - uses: taiki-e/install-action@just
       - uses: ./.github/actions/install-desktop-dependencies
+        timeout-minutes: 10
         with:
           packages: |
             sway

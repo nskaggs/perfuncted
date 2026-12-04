@@ -23,7 +23,10 @@ BenchmarkDesktopInputClickType-8          3 61361843 ns/op 24429 B/op 220 allocs
 # GitHub CI run 47063449304, after adding a fresh identity check before
 # handle-based mutations (972cda5b). This adds a compositor tree read.
 # CI measured ~17.2 kB/op versus ~11.4 kB/op, with faster best latency
-# (299 us versus 370 us). Keep the existing 50% regression budget.
-BenchmarkDesktopWindowListActivate-4                    	       3	    299425 ns/op	   17194 B/op	      83 allocs/op
-BenchmarkDesktopWindowListActivate-4                    	       3	    328683 ns/op	   17194 B/op	      83 allocs/op
-BenchmarkDesktopWindowListActivate-4                    	       3	   1189064 ns/op	   17258 B/op	      84 allocs/op
+# (299 us versus 370 us). Subsequent CI runs varied from 438 to 539 us.
+# Window activation now uses b5253961 as a fixed reference measured on the
+# same runner with 500ms samples, retaining the 50% budget for all metrics.
+# Historical 3x measurements are retained below for context, not gating.
+# BenchmarkDesktopWindowListActivate-4                    	       3	    299425 ns/op	   17194 B/op	      83 allocs/op
+# BenchmarkDesktopWindowListActivate-4                    	       3	    328683 ns/op	   17194 B/op	      83 allocs/op
+# BenchmarkDesktopWindowListActivate-4                    	       3	   1189064 ns/op	   17258 B/op	      84 allocs/op
