@@ -14,6 +14,8 @@ screen coordinates. Inspect the result to verify what happened.
 Works with X11 and supported Wayland desktops, including GNOME, KDE Plasma,
 and Sway.
 
+[Website and examples](https://perfuncted.com/) · [Documentation](https://perfuncted.com/docs/)
+
 ## Install pf
 
 Install the native Linux CLI (x86-64 or ARM64):
