@@ -244,7 +244,7 @@ func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		priorPID := selection.pid
+		priorPID := selection.usesPID()
 		if err := selection.checkLauncher(done); err != nil {
 			return nil, err
 		}
@@ -257,7 +257,7 @@ func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle
 		if err := selection.checkLauncher(done); err != nil {
 			return nil, err
 		}
-		if selection.pid != priorPID {
+		if selection.usesPID() != priorPID {
 			candidate = launchCandidate{}
 		}
 		target, err := uniqueNewLaunchWindow(matches, before, selection)
@@ -271,11 +271,11 @@ func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle
 			if infoErr != nil {
 				return target, infoErr
 			}
-			priorPID = selection.pid
+			priorPID = selection.usesPID()
 			if exitErr := selection.checkLauncher(done); exitErr != nil {
 				return target, exitErr
 			}
-			if selection.pid != priorPID {
+			if selection.usesPID() != priorPID {
 				// A newly broadened selector has not been stabilized.
 				candidate = launchCandidate{}
 				continue
@@ -290,11 +290,11 @@ func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle
 			return nil, ctx.Err()
 		case err := <-*done:
 			*done = nil
-			priorPID = selection.pid
+			priorPID = selection.usesPID()
 			if exitErr := selection.launcherExited(err); exitErr != nil {
 				return nil, exitErr
 			}
-			if selection.pid != priorPID {
+			if selection.usesPID() != priorPID {
 				candidate = launchCandidate{}
 			}
 		case <-ticker.C:
@@ -329,6 +329,10 @@ type launchSelection struct {
 	match      window.Match
 	executable string
 	pid        int
+}
+
+func (s launchSelection) usesPID() bool {
+	return s.pid > 0 && !hasLaunchIdentitySelector(s.match)
 }
 
 func (s launchSelection) matches(info window.Info) bool {
@@ -406,10 +410,21 @@ func uniqueNewLaunchWindow(matches []*perfuncted.Window, before map[string]bool,
 }
 
 func prepareLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions, checkLauncher func() error) (window.Info, error) {
+	// Discovery has just refreshed the selected handle. When no mutations
+	// are requested, return that observation rather than querying it again.
+	if !opts.size && !opts.position && !opts.activate {
+		if err := checkLauncher(); err != nil {
+			return window.Info{}, err
+		}
+		return target.CachedInfo(), ctx.Err()
+	}
 	// Resize first: some window managers reposition a resized window.
 	if opts.size {
-		if err := resizeLaunchWindow(ctx, target, opts, checkLauncher); err != nil {
-			return window.Info{}, err
+		info, err := resizeLaunchWindow(ctx, target, opts, checkLauncher)
+		if err != nil || (!opts.position && !opts.activate) {
+			// A size-only launch is already verified. Only subsequent
+			// mutations require another stabilization interval.
+			return info, err
 		}
 	}
 	if opts.position {
@@ -435,27 +450,30 @@ func prepareLaunchWindow(ctx context.Context, target *perfuncted.Window, opts wi
 // then commit its initial size instead. Give the first request a bounded
 // observation window, and reapply the same size once if it has not settled.
 // All mutations retain the original identity-checked handle.
-func resizeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions, checkLauncher func() error) error {
+func resizeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions, checkLauncher func() error) (window.Info, error) {
 	size := windowLaunchOptions{size: true, w: opts.w, h: opts.h}
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := checkLauncher(); err != nil {
-			return err
+			return window.Info{}, err
 		}
 		if err := target.WithContext(ctx).Resize(opts.w, opts.h); err != nil { //nolint:contextcheck // Context is bound by the scoped API.
-			return err
+			return window.Info{}, err
 		}
 		verifyCtx := ctx
 		cancel := func() {}
 		if attempt == 0 {
 			verifyCtx, cancel = context.WithTimeout(ctx, time.Second)
 		}
-		_, err := observeLaunchWindow(verifyCtx, target, size, checkLauncher)
+		info, err := observeLaunchWindow(verifyCtx, target, size, checkLauncher)
+		// A backend or launcher can itself report a deadline error. Only
+		// retry when our bounded verification interval actually expired.
+		expired := errors.Is(verifyCtx.Err(), context.DeadlineExceeded)
 		cancel()
-		if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || attempt == 1 {
-			return err
+		if err == nil || ctx.Err() != nil || !expired || !errors.Is(err, context.DeadlineExceeded) || attempt == 1 {
+			return info, err
 		}
 	}
-	return context.DeadlineExceeded
+	return window.Info{}, context.DeadlineExceeded
 }
 
 // A compositor may report its pending geometry before the client has

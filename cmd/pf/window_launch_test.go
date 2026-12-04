@@ -668,3 +668,127 @@ func TestWindowLaunchChecksLauncherDuringPreparation(t *testing.T) {
 		})
 	}
 }
+
+// Discovery already refreshes the selected stable handle. With no
+// preparation requested, a second immediate Info call is redundant.
+func TestWindowLaunchDiscoveryOnlyInfoReads(t *testing.T) {
+	manager := &launchTestManager{}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	reads := 0
+	got, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+		manager.windows = []window.Info{{NativeID: "new", Class: "dolphin", W: 700, H: 500}}
+		manager.beforeInfo = func() { reads++ }
+		return launchedWindowProcess{}, nil
+	})
+	if err != nil || got.ID != "new" || got.Window.W != 700 || len(manager.calls) != 0 {
+		t.Fatalf("launch failed: %+v %v %v", got, err, manager.calls)
+	}
+	if reads != 1 {
+		t.Fatalf("want one fresh metadata read, got %d", reads)
+	}
+}
+
+func TestWindowLaunchSizeOnlyDoesNotRestabilize(t *testing.T) {
+	manager := &launchTestManager{}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	reads := 0
+	got, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{size: true, w: 800, h: 600}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+		manager.windows = []window.Info{{NativeID: "new", Class: "dolphin", W: 700, H: 500}}
+		manager.beforeInfo = func() {
+			if len(manager.calls) > 0 {
+				reads++
+			}
+		}
+		return launchedWindowProcess{}, nil
+	})
+	if err != nil || got.Window.W != 800 || got.Window.H != 600 || !slices.Equal(manager.calls, []string{"resize:new"}) {
+		t.Fatalf("launch failed: %+v %v %v", got, err, manager.calls)
+	}
+	// A 250ms stabilization sampled every 100ms takes four reads
+	// on an idle machine; allow one extra for scheduling jitter.
+	if reads > 5 {
+		t.Fatalf("redundant post-resize observations: %d", reads)
+	}
+	t.Logf("post-resize metadata reads: %d", reads)
+}
+
+func BenchmarkWindowLaunchPreparation(b *testing.B) {
+	for _, mode := range []string{"none", "size", "size-and-position"} {
+		b.Run(mode, func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				manager := &launchTestManager{windows: []window.Info{{NativeID: "new", Class: "dolphin", W: 700, H: 500}}}
+				session := pftest.New(nil, nil, manager, nil)
+				windows, err := session.Windows().List()
+				if err != nil || len(windows) != 1 {
+					b.Fatalf("fixture: %v %v", windows, err)
+				}
+				reads := 0
+				manager.beforeInfo = func() { reads++ }
+				opts := windowLaunchOptions{size: mode != "none", w: 800, h: 600, position: mode == "size-and-position", x: 40, y: 50}
+				if _, err := prepareLaunchWindow(context.Background(), windows[0], opts, func() error { return nil }); err != nil {
+					b.Fatal(err)
+				}
+				b.ReportMetric(float64(reads), "info-reads/op")
+				if err := session.Close(); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// An explicit selector is independent of the PID. A successful launcher
+// exit must not reset its already observed stabilization interval.
+func TestWindowLaunchExplicitSelectorExitDoesNotRestabilize(t *testing.T) {
+	manager := &launchTestManager{}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	reads := 0
+	got, err := launchWindow(ctx, session, []string{"wrapper"}, windowLaunchOptions{match: window.Match{Class: "dolphin"}}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+		manager.windows = []window.Info{{NativeID: "new", Class: "dolphin", PID: 4321}}
+		manager.nextList = func() {
+			reads++
+			if reads == 2 {
+				time.Sleep(launchStabilization)
+				done <- nil
+			}
+		}
+		return launchedWindowProcess{pid: 1234, done: done}, nil
+	})
+	if err != nil || got.ID != "new" || reads != 2 {
+		t.Fatalf("explicit selection restarted discovery: %+v %v lists=%d", got, err, reads)
+	}
+}
+
+// A launcher error wrapping DeadlineExceeded is not a resize observation
+// timeout. Retrying would consume the original failure and report success.
+func TestWindowLaunchDoesNotRetryLauncherDeadline(t *testing.T) {
+	manager := &launchTestManager{}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{size: true, w: 800, h: 600}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+		manager.windows = []window.Info{{NativeID: "new", Class: "dolphin", PID: 1234}}
+		manager.beforeInfo = func() {
+			if len(manager.calls) > 0 {
+				manager.beforeInfo = nil
+				done <- context.DeadlineExceeded
+			}
+		}
+		return launchedWindowProcess{pid: 1234, done: done}, nil
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "launcher exited") || !slices.Equal(manager.calls, []string{"resize:new"}) {
+		t.Fatalf("launcher deadline lost or retried: %v mutations=%v", err, manager.calls)
+	}
+}
