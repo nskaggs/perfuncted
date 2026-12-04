@@ -26,3 +26,5 @@ jobs:
         run: just quality
       - name: Test native CLI installer (offline fixtures)
         run: bash scripts/test_install.sh
+      - name: Test desktop dependency installer (offline fixtures)
+        run: bash .github/actions/install-desktop-dependencies/test.sh
