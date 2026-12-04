@@ -11,6 +11,9 @@ import (
 	"testing"
 )
 
+// Preserve the v2.0 type's comparability for existing Go consumers.
+var _ map[GnomeNativeBackend]struct{}
+
 // Held modifiers may outlive a failed command or a malformed key identity.
 // Neither an absent state object nor an unrecognized key name may create
 // phantom modifier state or clear an already-held key.

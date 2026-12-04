@@ -39,8 +39,11 @@ type gnomeBridge interface {
 // GnomeNativeBackend resolves the public input syntax in Go and sends only
 // primitive key/pointer notifications through the GNOME bridge.
 type GnomeNativeBackend struct {
-	bridge     gnomeBridge
-	operations oplife.Tracker
+	bridge gnomeBridge
+	// Keep the exported backend comparable as in v2.0.0, while retaining
+	// a zero-value-ready, per-backend operation lifecycle.
+	operationsOnce sync.Once
+	operations     *oplife.Tracker
 	// held records which modifiers the caller is holding through KeyDown. A
 	// combination presses the modifiers it needs and releases them afterwards,
 	// so one the caller already holds must not be released or the caller's
@@ -104,6 +107,11 @@ func NewGnomeNativeBackendForRuntimeContext(ctx context.Context, rt env.Runtime)
 	return &GnomeNativeBackend{bridge: bridge}, nil
 }
 
+func (b *GnomeNativeBackend) operationTracker() *oplife.Tracker {
+	b.operationsOnce.Do(func() { b.operations = &oplife.Tracker{} })
+	return b.operations
+}
+
 func (b *GnomeNativeBackend) operation(ctx context.Context, fn func(context.Context) error) error {
 	ctx = contextutil.Default(ctx)
 	if err := contextutil.ErrorWithCause(ctx); err != nil {
@@ -112,7 +120,7 @@ func (b *GnomeNativeBackend) operation(ctx context.Context, fn func(context.Cont
 	if b == nil || b.bridge == nil {
 		return fmt.Errorf("input/gnome-native: backend is not initialised")
 	}
-	opCtx, finish, err := b.operations.Begin(ctx, errGnomeNativeBackendClosed)
+	opCtx, finish, err := b.operationTracker().Begin(ctx, errGnomeNativeBackendClosed)
 	if err != nil {
 		return err
 	}
@@ -504,7 +512,7 @@ func (b *GnomeNativeBackend) ValidatePointerTarget(ctx context.Context, x, y int
 	if b == nil || b.bridge == nil {
 		return unsupportedError("input/gnome-native", "pointer backend unavailable")
 	}
-	if b.operations.Closed() {
+	if b.operationTracker().Closed() {
 		return errGnomeNativeBackendClosed
 	}
 	return validateGnomeCoordinates(x, y)
@@ -531,7 +539,7 @@ func (b *GnomeNativeBackend) PointerCoordinateSpace(ctx context.Context) (Coordi
 	if b == nil || b.bridge == nil {
 		return CoordinateSpaceInfo{}, unsupportedError("input/gnome-native", "pointer coordinate space")
 	}
-	if b.operations.Closed() {
+	if b.operationTracker().Closed() {
 		return CoordinateSpaceInfo{}, errGnomeNativeBackendClosed
 	}
 	return CoordinateSpaceInfo{Kind: CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1}, nil
@@ -686,7 +694,7 @@ func (b *GnomeNativeBackend) Close() error {
 	if b == nil || b.bridge == nil {
 		return nil
 	}
-	return b.operations.Close(b.bridge.Close)
+	return b.operationTracker().Close(b.bridge.Close)
 }
 
 // ObservePointer reports the GNOME compositor's global logical pointer coordinates.
