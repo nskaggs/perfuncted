@@ -24,3 +24,41 @@ func TestPreserveClipboardRejectsBeforeFallback(t *testing.T) {
 		t.Fatalf("canceled: %v", err)
 	}
 }
+
+type clipboardStrictGnomeBridge struct {
+	recordingGnomeBridge
+	text, pasted []string
+	cancel       context.CancelFunc
+}
+
+func (b *clipboardStrictGnomeBridge) Text(_ context.Context, s string) error {
+	b.text = append(b.text, s)
+	if b.cancel != nil {
+		b.cancel()
+	}
+	return nil
+}
+func (b *clipboardStrictGnomeBridge) Paste(_ context.Context, s string) error {
+	b.pasted = append(b.pasted, s)
+	return nil
+}
+func TestPreserveClipboardGnomeDirectPath(t *testing.T) {
+	bridge := &clipboardStrictGnomeBridge{}
+	backend := &GnomeNativeBackend{bridge: bridge}
+	defer backend.Close()
+	if err := TypeLiteralPreservingClipboard(context.Background(), backend, "hello {ctrl+s}"); err != nil {
+		t.Fatal(err)
+	}
+	if len(bridge.text) != 1 || bridge.text[0] != "hello {ctrl+s}" || len(bridge.pasted) != 0 {
+		t.Fatal("literal path did not preserve clipboard")
+	}
+	if err := TypeLiteralPreservingClipboard(context.Background(), backend, "café"); !errors.Is(err, ErrNotSupported) || len(bridge.text) != 1 || len(bridge.pasted) != 0 {
+		t.Fatalf("Unicode fallback dispatched: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bridge.cancel = cancel
+	if err := TypeLiteralPreservingClipboard(ctx, backend, "cancelled"); !errors.Is(err, context.Canceled) || len(bridge.pasted) != 0 {
+		t.Fatalf("late cancellation: %v", err)
+	}
+}

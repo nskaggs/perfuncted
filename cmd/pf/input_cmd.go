@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -17,6 +18,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/clipboard"
 	"github.com/nskaggs/perfuncted/v2/input"
+	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 )
 
@@ -904,7 +906,7 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 		// Targeted sequences are preflighted and guarded at parser-defined boundaries.
 	}
 	var stdin, preserveClipboard bool
-	var title, id string
+	var title, id, expectedActive string
 	cmd := &cobra.Command{
 		Use:   name + " <text>",
 		Short: short,
@@ -914,6 +916,18 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 			targeted, err := keyboardTarget(cmd, title, id)
 			if err != nil {
 				return err
+			}
+			var expected *window.Info
+			if cmd.Flags().Changed("expect-active") {
+				if targeted {
+					return fmt.Errorf("choose --expect-active or a window selector")
+				}
+				info, parseErr := parseExpectedActive(expectedActive)
+				if parseErr != nil {
+					return parseErr
+				}
+				expected = &info
+				targeted = true
 			}
 			text, err := readKeyboardText(cmd.InOrStdin(), args, stdin)
 			if err != nil {
@@ -940,7 +954,13 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 				return err
 			}
 			defer pf.Close()
-			if dispatchErr := dispatchKeyboardTextMode(cmd.Context(), pf, title, id, text, keys, preserveClipboard); dispatchErr != nil {
+			var dispatchErr error
+			if expected != nil {
+				dispatchErr = dispatchExpectedActive(cmd.Context(), pf, *expected, text, preserveClipboard)
+			} else {
+				dispatchErr = dispatchKeyboardTextMode(cmd.Context(), pf, title, id, text, keys, preserveClipboard)
+			}
+			if dispatchErr != nil {
 				return dispatchErr
 			}
 			return syncIf(cmd.Context(), pf)
@@ -949,6 +969,7 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
 	if !keys {
 		cmd.Flags().BoolVar(&preserveClipboard, "preserve-clipboard", false, "fail rather than use any clipboard-writing fallback")
+		cmd.Flags().StringVar(&expectedActive, "expect-active", "", "expected identity JSON from window active-info; never activate another window")
 	}
 	cmd.Flags().StringVar(&title, "window", "", "target an exact, unique window title")
 	cmd.Flags().StringVar(&id, "window-id", "", "target a unique stable window ID")
@@ -990,14 +1011,42 @@ func keyboardTarget(cmd *cobra.Command, title, id string) (bool, error) {
 	return byTitle || byID, nil
 }
 
+// parseExpectedActive accepts identity metadata, never a title-only match.
+func parseExpectedActive(raw string) (window.Info, error) {
+	var expected window.Info
+	if len(raw) > 65536 || json.Unmarshal([]byte(raw), &expected) != nil ||
+		!expected.Active || strings.TrimSpace(expected.NativeID) == "" || expected.PID < 0 ||
+		(expected.PID == 0 && expected.AppID == "" && expected.Class == "") {
+		return window.Info{}, fmt.Errorf("invalid expected active window identity: %w", window.ErrInvalidArgument)
+	}
+	return expected, nil
+}
+
+func dispatchExpectedActive(ctx context.Context, pf *perfuncted.Session, expected window.Info, text string, preserveClipboard bool) error {
+	active := true
+	target, err := pf.Windows().WithContext(ctx).Find(window.Match{Active: &active}) //nolint:contextcheck // The caller context is bound explicitly.
+	if err != nil {
+		return err
+	}
+	info := target.CachedInfo()
+	if info.StableID() != expected.NativeID || info.PID != expected.PID || info.AppID != expected.AppID || info.Class != expected.Class || !info.Active {
+		return fmt.Errorf("expected active window changed: %w", perfuncted.ErrWindowIdentityChanged)
+	}
+	step := perfuncted.Type(text)
+	if preserveClipboard {
+		step = perfuncted.TypePreservingClipboard(text)
+	}
+	return target.WithContext(ctx).DoActive(step) //nolint:contextcheck // The caller context is bound explicitly.
+}
+
 func dispatchKeyboardTextMode(ctx context.Context, pf *perfuncted.Session, title, id, text string, keys, preserveClipboard bool) error {
 	if title == "" && id == "" {
 		if keys {
 			return pf.Input().WithContext(ctx).SendKeys(text) //nolint:contextcheck // Scoped context is bound explicitly.
 		}
 		if preserveClipboard {
-			return pf.Input().WithContext(ctx).TypePreservingClipboard(text)
-		} //nolint:contextcheck // Scoped context is bound explicitly.
+			return pf.Input().WithContext(ctx).TypePreservingClipboard(text) //nolint:contextcheck // Scoped context is bound explicitly.
+		}
 		return pf.Input().WithContext(ctx).Type(text) //nolint:contextcheck // Scoped context is bound explicitly.
 	}
 	step := perfuncted.Type(text)

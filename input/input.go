@@ -16,6 +16,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
 	"github.com/nskaggs/perfuncted/v2/internal/probe"
+	"github.com/nskaggs/perfuncted/v2/internal/util"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"golang.org/x/sys/unix"
 	"math"
@@ -52,21 +53,24 @@ var statUinput = func() error {
 	return err
 }
 
-// TypeLiteralPreservingClipboard sends literal key input only on backends known
-// not to write the clipboard for the requested text. It fails before dispatch
-// if clipboard preservation cannot be guaranteed.
+// ClipboardPreservingTyper is an optional backend contract. Implementations
+// must not read or write the clipboard or fall back to a clipboard paste.
+// Unsupported payloads must fail before dispatch.
+type ClipboardPreservingTyper interface {
+	TypeLiteralPreservingClipboard(context.Context, string) error
+}
+
+// TypeLiteralPreservingClipboard uses the explicitly supported non-clipboard
+// path only. Unknown or uninitialized backends fail closed.
 func TypeLiteralPreservingClipboard(ctx context.Context, backend Inputter, text string) error {
-	if err := contextutil.Default(ctx).Err(); err != nil {
+	ctx = contextutil.Default(ctx)
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	switch b := backend.(type) {
-	case *GnomeNativeBackend:
-		return b.typeLiteralPreservingClipboard(ctx, text)
-	case *XTestBackend, *WlVirtualBackend, *UinputBackend, *RemoteDesktopBackend:
-		return backend.TypeLiteral(ctx, text)
-	default:
-		return fmt.Errorf("clipboard-preserving typing unavailable: %w", ErrNotSupported)
+	if b, ok := backend.(ClipboardPreservingTyper); ok && !util.IsNil(b) {
+		return b.TypeLiteralPreservingClipboard(ctx, text)
 	}
+	return fmt.Errorf("clipboard-preserving typing unavailable: %w", ErrNotSupported)
 }
 
 // ErrNotSupported is returned when the selected input backend cannot perform an operation.

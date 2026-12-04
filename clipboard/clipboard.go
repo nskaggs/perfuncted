@@ -75,7 +75,10 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 	display := rt.Display()
 	sock := rt.SocketPath()
 
-	compositorKind, err := compositor.DetectRuntimeContext(ctx, rt)
+	compositorKind, registry, err := compositor.InspectRuntimeContext(ctx, rt)
+	if registry != nil {
+		defer registry.Close()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -99,9 +102,13 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					return nil, ctxErr
 				}
+				var primary []string
+				if registry != nil && waylandPrimaryAdvertised(registry.GlobalsSnapshot()) {
+					primary = []string{pastePath, "--primary", "--no-newline", "--type", "text"}
+				}
 				return &extCmdClipboard{
 					getCmd:     []string{pastePath, "--no-newline"},
-					primaryCmd: []string{pastePath, "--primary", "--no-newline", "--type", "text"},
+					primaryCmd: primary,
 					// Keep the owner in the foreground. Set starts it asynchronously
 					// so multiple consumers can read the selection without waiting on
 					// wl-copy first.
@@ -136,6 +143,25 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 	return nil, ErrNoClipboardTool
 }
 
+// waylandPrimaryAdvertised checks the registry already collected at startup.
+// Advertisement does not guarantee a selection exists or that access remains
+// authorized; the actual helper read must still succeed.
+func waylandPrimaryAdvertised(globals []wl.GlobalEvent) bool {
+	for _, g := range globals {
+		switch g.Interface {
+		case "zwp_primary_selection_device_manager_v1", "ext_data_control_manager_v1":
+			if g.Version >= 1 {
+				return true
+			}
+		case "zwlr_data_control_manager_v1":
+			if g.Version >= 2 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type extCmdClipboard struct {
 	getCmd     []string
 	primaryCmd []string
@@ -163,6 +189,10 @@ func (c *extCmdClipboard) Get(ctx context.Context) (string, error) {
 }
 
 func (c *extCmdClipboard) GetPrimary(ctx context.Context) (string, error) {
+	ctx = contextutil.Default(ctx)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if c == nil || len(c.primaryCmd) == 0 {
 		return "", ErrPrimaryUnsupported
 	}

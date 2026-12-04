@@ -53,6 +53,9 @@ func TestClipboardOpenCurrentRuntimeUsesOnlyControlledSyntheticXclip(t *testing.
 	if !ok || len(selected.getCmd) == 0 || selected.getCmd[0] != script {
 		t.Fatalf("wrong clipboard backend selected: %T", cb)
 	}
+	if !slices.Equal(selected.primaryCmd, []string{script, "-selection", "primary", "-o"}) {
+		t.Fatalf("incorrect X11 primary command: %v", selected.primaryCmd)
+	}
 	if !strings.Contains(strings.Join(selected.env, " "), "DISPLAY=:298") {
 		t.Fatalf("runtime DISPLAY missing from subprocess environment: %v", selected.env)
 	}
@@ -296,6 +299,9 @@ func TestClipboardOpenRuntimeSelectsWaylandOnlyWhenSocketAndBothToolsExist(t *te
 	if !slices.Equal(selected.getCmd, []string{filepath.Join(bin, "wl-paste"), "--no-newline"}) || !slices.Equal(selected.setCmd, []string{filepath.Join(bin, "wl-copy"), "--foreground"}) {
 		t.Fatalf("wrong Wayland subprocess contract: get=%v set=%v", selected.getCmd, selected.setCmd)
 	}
+	if len(selected.primaryCmd) != 0 || slices.Contains(selected.SupportedOperations(), "get-primary") {
+		t.Fatal("primary advertised without protocol")
+	}
 	if !slices.Contains(selected.env, "CUSTOM_SELECTION_MARKER=selection-fixture") {
 		t.Fatalf("lost runtime-scoped environment: %v", selected.env)
 	}
@@ -312,6 +318,9 @@ func TestClipboardOpenRuntimeSelectsWaylandOnlyWhenSocketAndBothToolsExist(t *te
 	selected, ok = fallback.(*extCmdClipboard)
 	if !ok || len(selected.getCmd) == 0 || selected.getCmd[0] != filepath.Join(bin, "xclip") {
 		t.Fatalf("missing Wayland paste tool selected unsafe backend: %T %+v", fallback, selected)
+	}
+	if len(selected.primaryCmd) != 0 {
+		t.Fatal("Wayland fallback advertised X11 primary")
 	}
 	if err := fallback.Close(); err != nil {
 		t.Fatal(err)

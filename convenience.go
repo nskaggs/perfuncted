@@ -376,11 +376,18 @@ func (t *WindowTarget) Do(steps ...Step) (result error) {
 	if err != nil {
 		return err
 	}
-	return s.runWindowSteps(ctx, w, steps, t.view.scope.timeout)
+	return s.runWindowSteps(ctx, w, steps, t.view.scope.timeout, true)
 }
 
 // Do runs the same guarded batch on the originally discovered window.
-func (w *Window) Do(steps ...Step) (result error) {
+func (w *Window) Do(steps ...Step) error { return w.do(true, steps...) }
+
+// DoActive dispatches guarded steps only while this window remains active.
+// It never activates or redirects to a different window. As with Do, focus
+// observations are point-in-time checks, not atomic input ownership.
+func (w *Window) DoActive(steps ...Step) error { return w.do(false, steps...) }
+
+func (w *Window) do(activate bool, steps ...Step) (result error) {
 	if w == nil || w.state == nil || w.state.id.session == nil {
 		return ErrNilSession
 	}
@@ -397,7 +404,7 @@ func (w *Window) Do(steps ...Step) (result error) {
 	if len(steps) == 0 {
 		return nil
 	}
-	return s.runWindowSteps(ctx, w.state, steps, w.scope.timeout)
+	return s.runWindowSteps(ctx, w.state, steps, w.scope.timeout, activate)
 }
 
 func (s *sessionCore) preflightWindowSteps(ctx context.Context, steps []Step) error {
@@ -417,18 +424,11 @@ func (s *sessionCore) preflightWindowSteps(ctx context.Context, steps []Step) er
 	return nil
 }
 
-func (s *sessionCore) runWindowSteps(ctx context.Context, w *windowState, steps []Step, override time.Duration) error {
+func (s *sessionCore) runWindowSteps(ctx context.Context, w *windowState, steps []Step, override time.Duration, activate bool) error {
 	selected := w.InitialInfo()
-	_, err := w.Info(ctx)
-	if err != nil {
-		return err
-	}
 	// An ID and title alone cannot distinguish a recycled compositor handle.
 	if selected.PID == 0 && selected.AppID == "" && selected.Class == "" {
 		return fmt.Errorf("window target has no independent application identity: %w", ErrUnsupported)
-	}
-	if activateErr := w.Activate(ctx); activateErr != nil {
-		return activateErr
 	}
 	guard := func(ctx context.Context) error {
 		info, infoErr := w.Info(ctx)
@@ -436,6 +436,16 @@ func (s *sessionCore) runWindowSteps(ctx context.Context, w *windowState, steps 
 			return infoErr
 		}
 		return windowTargetIdentity(info)
+	}
+
+	if !activate {
+		return s.runStepsChecked(ctx, steps, guard)
+	}
+	if _, err := w.Info(ctx); err != nil {
+		return err
+	}
+	if err := w.Activate(ctx); err != nil {
+		return err
 	}
 
 	// Activation is asynchronous on several compositors. Wait for an observed
@@ -446,7 +456,7 @@ func (s *sessionCore) runWindowSteps(ctx context.Context, w *windowState, steps 
 	}
 	focusCtx, cancelFocus := context.WithTimeout(ctx, focusBudget)
 	defer cancelFocus()
-	err = w.waitActive(focusCtx, s.Timeouts().Poll)
+	err := w.waitActive(focusCtx, s.Timeouts().Poll)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 			return fmt.Errorf("window target activation not observed: %w: %w", ErrWindowFocusUnverified, err)

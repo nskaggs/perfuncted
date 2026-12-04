@@ -1586,3 +1586,44 @@ func TestInputHotkeyStreamDropsQueuedEventsAfterCancellation(t *testing.T) {
 		}
 	}
 }
+
+type clipboardSafeCLIInput struct{ pftest.Inputter }
+
+func (b *clipboardSafeCLIInput) TypeLiteralPreservingClipboard(ctx context.Context, text string) error {
+	return b.TypeLiteral(ctx, text)
+}
+
+func TestClipboardSafeExpectedActiveIdentity(t *testing.T) {
+	const identity = `{"NativeID":"editor","PID":42,"AppID":"editor","Class":"Editor","Active":true}`
+	for _, tc := range []struct {
+		name    string
+		info    window.Info
+		success bool
+	}{
+		{"same", window.Info{NativeID: "editor", PID: 42, AppID: "editor", Class: "Editor", Active: true}, true},
+		{"recycled", window.Info{NativeID: "editor", PID: 43, AppID: "editor", Class: "Editor", Active: true}, false},
+		{"inactive", window.Info{NativeID: "editor", PID: 42, AppID: "editor", Class: "Editor"}, false},
+		{"other", window.Info{NativeID: "other", PID: 42, AppID: "editor", Class: "Editor", Active: true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inp := &clipboardSafeCLIInput{}
+			mgr := &pftest.Manager{Lists: [][]window.Info{{tc.info}}}
+			open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, inp, mgr, nil), nil }
+			root := inputCmd(open, nil, open)
+			root.SetArgs([]string{"type", "--preserve-clipboard", "--expect-active", identity, "literal {ctrl+s}"})
+			root.SilenceErrors = true
+			root.SilenceUsage = true
+			err := root.ExecuteContext(context.Background())
+			if (err == nil) != tc.success || len(mgr.Activated) != 0 {
+				t.Fatalf("err=%v activation=%v", err, mgr.Activated)
+			}
+			if tc.success {
+				if len(inp.Calls) != 1 || inp.Calls[0] != "type-literal:literal {ctrl+s}" {
+					t.Fatalf("calls=%v", inp.Calls)
+				}
+			} else if len(inp.Calls) != 0 {
+				t.Fatalf("unexpected input=%v", inp.Calls)
+			}
+		})
+	}
+}

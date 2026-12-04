@@ -522,6 +522,11 @@ func (b *WlVirtualBackend) Type(ctx context.Context, s string) error {
 
 // TypeLiteral sends text literally, without interpreting key syntax.
 func (b *WlVirtualBackend) TypeLiteral(ctx context.Context, s string) error {
+	return b.TypeLiteralPreservingClipboard(ctx, s)
+}
+
+// TypeLiteralPreservingClipboard emits keyboard input without accessing the clipboard.
+func (b *WlVirtualBackend) TypeLiteralPreservingClipboard(ctx context.Context, s string) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
