@@ -1,0 +1,12 @@
+name = "perfuncted-site"
+compatibility_date = "2026-12-03"
+workers_dev = false
+preview_urls = false
+
+[[routes]]
+pattern = "perfuncted.com"
+custom_domain = true
+
+[assets]
+directory = "./public"
+not_found_handling = "404-page"

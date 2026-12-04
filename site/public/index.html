@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Perfuncted — Linux Desktop Automation CLI for X11 and Wayland</title>
+  <meta name="description" content="Script your Linux desktop with Perfuncted (pf): control windows, keyboard and mouse, capture screenshots, and find accessible controls on X11 and supported Wayland desktops.">
+  <link rel="canonical" href="https://perfuncted.com/">
+  <meta property="og:site_name" content="Perfuncted">
+  <meta property="og:title" content="Perfuncted — Linux Desktop Automation CLI for X11 and Wayland">
+  <meta property="og:description" content="Script your Linux desktop with Perfuncted (pf): control windows, keyboard and mouse, capture screenshots, and find accessible controls on X11 and supported Wayland desktops.">
+  <meta property="og:url" content="https://perfuncted.com/">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#182620">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"Perfuncted","url":"https://perfuncted.com/"}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Perfuncted","alternateName":"pf","applicationCategory":"DeveloperApplication","operatingSystem":"Linux","url":"https://perfuncted.com/","downloadUrl":"https://github.com/nskaggs/perfuncted/releases","codeRepository":"https://github.com/nskaggs/perfuncted","license":"https://www.apache.org/licenses/LICENSE-2.0","description":"Open-source Linux desktop automation CLI and Go library for X11 and supported Wayland desktops."}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="header"><div class="wrap header-inner"><a class="brand" href="/" aria-label="Perfuncted home"><span class="mark" aria-hidden="true">&gt;_</span>perfuncted</a><nav aria-label="Main navigation"><a href="/#install">Install</a><a href="/wayland/">Wayland</a><a href="/agents/">AI agents</a><a href="/docs/">Docs</a><a href="https://github.com/nskaggs/perfuncted">GitHub ↗</a></nav></div></header>
+<main id="main" class="wrap">
+<section class="hero">
+  <p class="eyebrow">LINUX DESKTOP AUTOMATION</p>
+  <h1>Your Linux desktop,<br>now scriptable.</h1>
+  <p class="lead">Perfuncted gives you <code>pf</code>, a command-line tool for automating Linux desktop applications. Move windows, click buttons by name, send keystrokes, and capture screenshots.</p>
+  <p class="platforms">X11 · KDE Plasma · GNOME · Sway</p>
+  <div class="actions"><a class="button" href="#install">Get started</a><a class="secondary" href="https://github.com/nskaggs/perfuncted">View source on GitHub ↗</a></div>
+</section>
+<section class="demo" aria-label="Example">
+  <div class="terminal"><div class="terminal-head"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><span>shell · Dolphin open</span></div>
+<pre><code>pf window move --title Dolphin --x 120 --y 80
+pf window activate --window-contains Dolphin
+pf input move --x 420 --y 260
+pf input click --x 420 --y 260
+pf a11y find --app Dolphin --role button --name Back
+pf a11y click --app Dolphin --role button --name Back
+pf screen grab --out screenshot.png</code></pre>
+  </div>
+  <p class="muted">Control the desktop, then inspect the result. Commands depend on your desktop's available capabilities.</p>
+</section>
+<section class="features" aria-label="Capabilities">
+  <article><h2>Windows</h2><p>List, move, resize and activate windows. Work with virtual desktops on supported environments.</p></article>
+  <article><h2>Keyboard &amp; mouse</h2><p>Send keys, type text, move the pointer and click, including window-relative operations.</p></article>
+  <article><h2>Accessibility</h2><p>Find and interact with accessible controls using application, role and name instead of screen coordinates alone.</p></article>
+  <article><h2>Screen capture</h2><p>Capture screenshots and locate images or text. Build repeatable workflows with the CLI or Go library.</p></article>
+</section>
+<section id="install" class="section">
+  <h2>Install <code>pf</code></h2>
+  <p>Native Linux CLI for x86-64 and ARM64. The installer verifies the release and installs to <code>~/.local/bin</code>.</p>
+  <pre><code>curl -fsSL https://raw.githubusercontent.com/nskaggs/perfuncted/main/scripts/install.sh | sh
+pf version
+pf info</code></pre>
+  <p>Prefer a package? <a href="https://github.com/nskaggs/perfuncted/releases">Download a release</a>. For Go and Flatpak, see the <a href="https://github.com/nskaggs/perfuncted#install-pf">installation instructions</a>.</p>
+</section>
+<section class="section">
+  <h2>Learn by doing</h2>
+  <div class="guides">
+    <a href="/wayland/"><strong>Automating Wayland</strong><span>Move from xdotool and wmctrl on X11 to supported Wayland desktops.</span></a>
+    <a href="/agents/"><strong>Desktop automation for AI agents</strong><span>Inspect, act and verify with ordinary shell commands.</span></a>
+    <a href="/docs/"><strong>Command reference &amp; Go API</strong><span>Find the documentation and get help for your installed version.</span></a>
+  </div>
+</section>
+</main>
+<footer class="wrap footer"><span>Open source under Apache 2.0.</span><span><a href="https://github.com/nskaggs/perfuncted">Source</a> · <a href="https://github.com/nskaggs/perfuncted/issues">Issues</a> · <a href="https://github.com/nskaggs/perfuncted/releases">Releases</a></span></footer>
+</body>
+</html>
