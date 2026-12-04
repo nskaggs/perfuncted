@@ -411,6 +411,7 @@ func TestCLICommandTreeIncludesUniqueFeatures(t *testing.T) {
 		{"window", "watch"},
 		{"output", "list"},
 		{"run"},
+		{"launch"},
 		{"info"},
 		{"session"},
 		{"clipboard", "get"},
@@ -426,6 +427,9 @@ func TestCLICommandTreeIncludesUniqueFeatures(t *testing.T) {
 		if got := findCommandPath(root, path...); got == nil {
 			t.Fatalf("missing command path %q", strings.Join(path, " "))
 		}
+	}
+	if got := findCommandPath(root, "window", "launch"); got != nil {
+		t.Fatal("launch belongs at the root, not under window")
 	}
 }
 

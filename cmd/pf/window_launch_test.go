@@ -20,14 +20,22 @@ import (
 
 type launchTestManager struct {
 	pftest.Manager
-	windows []window.Info
-	calls   []string
+	windows    []window.Info
+	calls      []string
+	nextList   func()
+	beforeInfo func()
+	closeErr   error
 }
+
+func (m *launchTestManager) Close() error { return m.closeErr }
 
 func (m *launchTestManager) SupportedOperations() []string {
 	return []string{"discover", "info", "resize", "move", "activate"}
 }
 func (m *launchTestManager) List(ctx context.Context) ([]window.Info, error) {
+	if m.nextList != nil {
+		m.nextList()
+	}
 	return slices.Clone(m.windows), ctx.Err()
 }
 func (m *launchTestManager) IterateWindows(ctx context.Context) iter.Seq2[window.Info, error] {
@@ -44,6 +52,9 @@ func (m *launchTestManager) IterateWindows(ctx context.Context) iter.Seq2[window
 	}
 }
 func (m *launchTestManager) InfoByID(ctx context.Context, id string) (window.Info, error) {
+	if m.beforeInfo != nil {
+		m.beforeInfo()
+	}
 	for _, w := range m.windows {
 		if w.StableID() == id {
 			return w, ctx.Err()
@@ -202,5 +213,185 @@ func TestWindowLaunchReportsLauncherFailure(t *testing.T) {
 	})
 	if !errors.Is(err, failure) || len(manager.calls) != 0 {
 		t.Fatalf("launch failure was not preserved: %v %v", err, manager.calls)
+	}
+}
+
+type deferredLaunchResizeManager struct {
+	*launchTestManager
+	readsUntilResize int
+	width, height    int
+}
+
+func (m *deferredLaunchResizeManager) ResizeByID(_ context.Context, id string, w, h int) error {
+	m.calls = append(m.calls, "resize:"+id)
+	m.width, m.height = w, h
+	m.readsUntilResize = 2
+	return nil
+}
+
+func (m *deferredLaunchResizeManager) InfoByID(ctx context.Context, id string) (window.Info, error) {
+	info, err := m.launchTestManager.InfoByID(ctx, id)
+	if m.readsUntilResize > 0 {
+		m.readsUntilResize--
+		if m.readsUntilResize == 0 {
+			for i := range m.windows {
+				if m.windows[i].StableID() == id {
+					m.windows[i].W, m.windows[i].H = m.width, m.height
+				}
+			}
+		}
+	}
+	return info, err
+}
+
+func (m *deferredLaunchResizeManager) MoveByID(ctx context.Context, id string, x, y int) error {
+	if m.readsUntilResize > 0 {
+		return errors.New("move dispatched before resize was committed")
+	}
+	return m.launchTestManager.MoveByID(ctx, id, x, y)
+}
+
+func TestWindowLaunchObservesResizeBeforeMove(t *testing.T) {
+	manager := &deferredLaunchResizeManager{launchTestManager: &launchTestManager{}}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	got, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{
+		match: window.Match{Class: "dolphin"}, size: true, position: true, w: 1600, h: 900, x: 100, y: 50,
+	}, func(context.Context, []string, []string) (<-chan error, error) {
+		manager.windows = []window.Info{{NativeID: "new", Class: "dolphin", W: 800, H: 600}}
+		return nil, nil
+	})
+	if err != nil || got.ID != "new" || got.Window.W != 1600 || got.Window.H != 900 || got.Window.X != 100 || got.Window.Y != 50 {
+		t.Fatalf("launch did not observe committed resize and move: %+v, %v", got, err)
+	}
+	if !slices.Equal(manager.calls, []string{"resize:new", "move:new"}) {
+		t.Fatalf("unexpected mutations: %v", manager.calls)
+	}
+}
+
+func TestWindowLaunchStabilizesNewWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		second  []window.Info
+		wantID  string
+		wantErr error
+	}{
+		{"overlap", []window.Info{{NativeID: "splash", Class: "dolphin"}, {NativeID: "main", Class: "dolphin"}}, "", perfuncted.ErrWindowAmbiguous},
+		{"replacement", []window.Info{{NativeID: "main", Class: "dolphin"}}, "main", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := &launchTestManager{}
+			session := pftest.New(nil, nil, manager, nil)
+			defer session.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			got, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{match: window.Match{Class: "dolphin"}, position: true, x: 100, y: 50}, func(context.Context, []string, []string) (<-chan error, error) {
+				reads := 0
+				manager.windows = []window.Info{{NativeID: "splash", Class: "dolphin"}}
+				manager.nextList = func() {
+					reads++
+					if reads == 2 {
+						manager.windows = tc.second
+					}
+				}
+				return nil, nil
+			})
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) || len(manager.calls) != 0 {
+					t.Fatalf("ambiguous startup mutated a window: %v %v", err, manager.calls)
+				}
+				return
+			}
+			if err != nil || got.ID != tc.wantID || !slices.Equal(manager.calls, []string{"move:main"}) {
+				t.Fatalf("splash was selected or launch failed: %+v %v %v", got, err, manager.calls)
+			}
+		})
+	}
+}
+
+func TestWindowLaunchRechecksSelector(t *testing.T) {
+	manager := &launchTestManager{}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{match: window.Match{TitleExact: "Ready"}, position: true, x: 10, y: 20}, func(context.Context, []string, []string) (<-chan error, error) {
+		manager.windows = []window.Info{{NativeID: "new", Title: "Ready", Class: "dolphin"}}
+		manager.beforeInfo = func() { manager.windows[0].Title = "Not Ready" }
+		return nil, nil
+	})
+	if err == nil || len(manager.calls) != 0 || !strings.Contains(err.Error(), "window new") {
+		t.Fatalf("changed selector permitted mutation: %v %v", err, manager.calls)
+	}
+}
+
+func TestWindowLaunchCancelDuringStabilization(t *testing.T) {
+	manager := &launchTestManager{}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{match: window.Match{Class: "dolphin"}, position: true, x: 10, y: 20}, func(context.Context, []string, []string) (<-chan error, error) {
+		manager.windows = []window.Info{{NativeID: "new", Class: "dolphin"}}
+		reads := 0
+		manager.nextList = func() {
+			reads++
+			if reads == 2 {
+				cancel()
+			}
+		}
+		return nil, nil
+	})
+	if !errors.Is(err, context.Canceled) || len(manager.calls) != 0 || !strings.Contains(err.Error(), "application was started") {
+		t.Fatalf("cancellation not preserved: %v %v", err, manager.calls)
+	}
+}
+
+type launchFailWriter struct{ err error }
+
+func (w launchFailWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestWindowLaunchPostStartFailuresPreserveID(t *testing.T) {
+	failure := errors.New("synthetic failure")
+	for _, mode := range []string{"cleanup", "output", "json-output", "cancellation"} {
+		t.Run(mode, func(t *testing.T) {
+			manager := &launchTestManager{}
+			if mode == "cleanup" {
+				manager.closeErr = failure
+			}
+			open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }
+			cmd := windowLaunchCmd(open, &cliConfig{}, func(context.Context, []string, []string) (<-chan error, error) {
+				manager.windows = []window.Info{{NativeID: "new", Class: "dolphin"}}
+				return nil, nil
+			})
+			cmd.SilenceUsage = true
+			cmd.SilenceErrors = true
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			args := []string{"--match", "class=dolphin"}
+			if mode == "json-output" {
+				args = append(args, "--json")
+			}
+			if mode == "output" || mode == "json-output" {
+				cmd.SetOut(launchFailWriter{failure})
+			}
+			cmd.SetArgs(append(args, "--", "dolphin"))
+			want := failure
+			var err error
+			if mode == "cancellation" {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				want = context.Canceled
+				err = finishWindowLaunch(ctx, cmd, windowLaunchResult{ID: "new"}, nil, false)
+			} else {
+				err = cmd.Execute()
+			}
+			if !errors.Is(err, want) || !strings.Contains(err.Error(), "application was started; window new") || out.Len() != 0 {
+				t.Fatalf("lost side-effect evidence: %v, stdout=%q", err, out.String())
+			}
+		})
 	}
 }

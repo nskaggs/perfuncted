@@ -255,6 +255,7 @@ func newRootCmd(openPFFactory cliOpenFactory) *cobra.Command {
 		screenCmd(screenOpen, openRequiredOptional(openPFFactory, cfg, perfuncted.CapabilityOutputs, perfuncted.CapabilityScreen), screenWindowOpen),
 		inputCmd(inputOpen, cfg, inputWindowOpen, inputOutputOpen, inputDialogOpen, inputObserverOpen),
 		windowCmd(windowOpen, cfg),
+		windowLaunchCmd(windowOpen, cfg, startWindowProcess),
 		desktopCmd(windowOpen),
 		outputCmd(outputOpen),
 		findCmd(screenOpen),
