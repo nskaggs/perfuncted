@@ -608,3 +608,63 @@ func TestWindowLaunchRecoversRevertedResizeOnce(t *testing.T) {
 		t.Fatalf("resize recovery did not converge on the same window: %+v %v %v", got, err, manager.calls)
 	}
 }
+
+// The last list may contain another matching app window that was not eligible
+// until the direct launcher exited. Check the entire list under the new policy.
+func TestWindowLaunchRechecksAllCandidatesOnDelegation(t *testing.T) {
+	manager := &launchTestManager{}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{position: true, x: 10, y: 20}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+		manager.windows = []window.Info{{NativeID: "direct", Class: "dolphin", PID: 1234}}
+		reads := 0
+		manager.nextList = func() {
+			reads++
+			if reads == 2 {
+				time.Sleep(launchStabilization)
+				manager.windows = append(manager.windows, window.Info{NativeID: "forwarded", Class: "dolphin", PID: 4321})
+				done <- nil
+			}
+		}
+		return launchedWindowProcess{pid: 1234, done: done}, nil
+	})
+	if !errors.Is(err, perfuncted.ErrWindowAmbiguous) || len(manager.calls) != 0 {
+		t.Fatalf("delegation widened selection without rechecking: %v %v", err, manager.calls)
+	}
+}
+
+func TestWindowLaunchChecksLauncherDuringPreparation(t *testing.T) {
+	for _, phase := range []string{"initial-info", "after-resize"} {
+		t.Run(phase, func(t *testing.T) {
+			manager := &launchTestManager{}
+			session := pftest.New(nil, nil, manager, nil)
+			defer session.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			failure := errors.New("launcher failed after discovery")
+			_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{
+				size: true, w: 800, h: 600, position: true, x: 10, y: 20,
+			}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+				manager.windows = []window.Info{{NativeID: "new", Class: "dolphin", PID: 1234}}
+				manager.beforeInfo = func() {
+					if phase == "initial-info" || len(manager.calls) > 0 {
+						manager.beforeInfo = nil
+						done <- failure
+					}
+				}
+				return launchedWindowProcess{pid: 1234, done: done}, nil
+			})
+			var want []string
+			if phase == "after-resize" {
+				want = []string{"resize:new"}
+			}
+			if !errors.Is(err, failure) || !strings.Contains(err.Error(), "window new") || !slices.Equal(manager.calls, want) {
+				t.Fatalf("late failure ignored: %v mutations=%v want=%v", err, manager.calls, want)
+			}
+		})
+	}
+}

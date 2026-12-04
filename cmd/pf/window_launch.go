@@ -207,21 +207,15 @@ func launchWindow(ctx context.Context, session *perfuncted.Session, args []strin
 		return result, fmt.Errorf("launch: start %q: %w", args[0], err)
 	}
 	selection := launchSelection{match: opts.match, executable: filepath.Base(args[0]), pid: process.pid}
-	target, err := waitForNewLaunchWindow(ctx, windows, &selection, before, process.done)
+	target, err := waitForNewLaunchWindow(ctx, windows, &selection, before, &process.done)
 	if err != nil {
 		return result, describeLaunchDiscoveryError(target, opts.match, err)
 	}
 	id := target.ID().String()
-	// Rediscover fresh metadata on the identity-checked handle before any
-	// mutation. A splash or title transition may invalidate the selector.
-	fresh, err := target.WithContext(ctx).Info() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
-	if err == nil && !selection.matches(fresh) {
-		err = fmt.Errorf("new window no longer matches the launch identity: %w", window.ErrWindowNotFound)
-	}
-	if err != nil {
-		return result, fmt.Errorf("launch: application was started; window %s: %w", id, err)
-	}
-	info, err := prepareLaunchWindow(ctx, target, opts)
+	// Discovery has resolved an identity-checked handle. Never retarget it
+	// during preparation, but keep observing failures of the original launch.
+	checkLauncher := func() error { return selection.checkLauncher(&process.done) }
+	info, err := prepareLaunchWindow(ctx, target, opts, checkLauncher)
 	if err != nil {
 		return result, fmt.Errorf("launch: application was started; window %s: %w", id, err)
 	}
@@ -242,7 +236,7 @@ func launchDiscoveryError(target *perfuncted.Window, err error) error {
 	return fmt.Errorf("launch: application was started; %w", err)
 }
 
-func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle, selection *launchSelection, before map[string]bool, done <-chan error) (*perfuncted.Window, error) {
+func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle, selection *launchSelection, before map[string]bool, done *<-chan error) (*perfuncted.Window, error) {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	var candidate launchCandidate
@@ -250,33 +244,58 @@ func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := selection.checkLauncher(&done); err != nil {
+		priorPID := selection.pid
+		if err := selection.checkLauncher(done); err != nil {
 			return nil, err
 		}
 		matches, err := windows.WithContext(ctx).List() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
 		if err != nil {
 			return nil, err
 		}
+		// The launcher may have exited while the compositor was listing
+		// windows. Apply the current policy to the entire observation.
+		if err := selection.checkLauncher(done); err != nil {
+			return nil, err
+		}
+		if selection.pid != priorPID {
+			candidate = launchCandidate{}
+		}
 		target, err := uniqueNewLaunchWindow(matches, before, selection)
 		if err != nil {
 			return nil, err
 		}
 		if candidate.observe(target, time.Now()) {
-			if exitErr := selection.checkLauncher(&done); exitErr != nil {
+			// Refresh the identity-checked handle before selecting it.
+			// A title or splash transition may invalidate the selector.
+			fresh, infoErr := target.WithContext(ctx).Info() //nolint:contextcheck // Context is bound by the scoped API.
+			if infoErr != nil {
+				return target, infoErr
+			}
+			priorPID = selection.pid
+			if exitErr := selection.checkLauncher(done); exitErr != nil {
 				return target, exitErr
 			}
-			if selection.matches(target.CachedInfo()) {
-				return target, ctx.Err()
+			if selection.pid != priorPID {
+				// A newly broadened selector has not been stabilized.
+				candidate = launchCandidate{}
+				continue
 			}
-			candidate = launchCandidate{}
+			if !selection.matches(fresh) {
+				return target, fmt.Errorf("new window no longer matches the launch identity: %w", window.ErrWindowNotFound)
+			}
+			return target, ctx.Err()
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case err := <-done:
-			done = nil
+		case err := <-*done:
+			*done = nil
+			priorPID = selection.pid
 			if exitErr := selection.launcherExited(err); exitErr != nil {
 				return nil, exitErr
+			}
+			if selection.pid != priorPID {
+				candidate = launchCandidate{}
 			}
 		case <-ticker.C:
 		}
@@ -386,33 +405,42 @@ func uniqueNewLaunchWindow(matches []*perfuncted.Window, before map[string]bool,
 	return target, nil
 }
 
-func prepareLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions) (window.Info, error) {
+func prepareLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions, checkLauncher func() error) (window.Info, error) {
 	// Resize first: some window managers reposition a resized window.
 	if opts.size {
-		if err := resizeLaunchWindow(ctx, target, opts); err != nil {
+		if err := resizeLaunchWindow(ctx, target, opts, checkLauncher); err != nil {
 			return window.Info{}, err
 		}
 	}
 	if opts.position {
+		if err := checkLauncher(); err != nil {
+			return window.Info{}, err
+		}
 		if err := target.WithContext(ctx).Move(opts.x, opts.y); err != nil { //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
 			return window.Info{}, err
 		}
 	}
 	if opts.activate {
+		if err := checkLauncher(); err != nil {
+			return window.Info{}, err
+		}
 		if err := target.WithContext(ctx).Activate(); err != nil { //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
 			return window.Info{}, err
 		}
 	}
-	return observeLaunchWindow(ctx, target, opts)
+	return observeLaunchWindow(ctx, target, opts, checkLauncher)
 }
 
 // A newly floated Wayland window can acknowledge a requested resize and
 // then commit its initial size instead. Give the first request a bounded
 // observation window, and reapply the same size once if it has not settled.
 // All mutations retain the original identity-checked handle.
-func resizeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions) error {
+func resizeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions, checkLauncher func() error) error {
 	size := windowLaunchOptions{size: true, w: opts.w, h: opts.h}
 	for attempt := 0; attempt < 2; attempt++ {
+		if err := checkLauncher(); err != nil {
+			return err
+		}
 		if err := target.WithContext(ctx).Resize(opts.w, opts.h); err != nil { //nolint:contextcheck // Context is bound by the scoped API.
 			return err
 		}
@@ -421,7 +449,7 @@ func resizeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts win
 		if attempt == 0 {
 			verifyCtx, cancel = context.WithTimeout(ctx, time.Second)
 		}
-		_, err := observeLaunchWindow(verifyCtx, target, size)
+		_, err := observeLaunchWindow(verifyCtx, target, size, checkLauncher)
 		cancel()
 		if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || attempt == 1 {
 			return err
@@ -435,13 +463,19 @@ func resizeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts win
 // issuing a dependent move or reporting completion.
 const launchGeometryStabilization = 250 * time.Millisecond
 
-func observeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions) (window.Info, error) {
+func observeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions, checkLauncher func() error) (window.Info, error) {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	var stableSince time.Time
 	for {
+		if err := checkLauncher(); err != nil {
+			return window.Info{}, err
+		}
 		info, err := target.WithContext(ctx).Info() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
 		if err != nil {
+			return info, err
+		}
+		if err := checkLauncher(); err != nil {
 			return info, err
 		}
 		if opts.matchesPreparedWindow(info) {
