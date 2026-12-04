@@ -688,12 +688,10 @@ func runEditorScenario(t *testing.T, s *suite, app appSpec) {
 	if _, err := waitForWindow(s.pf, docName, 20*time.Second); err != nil {
 		t.Fatalf("wait for %s document title %q: %v", app.name, docName, err)
 	}
-	active, err := s.pf.Windows().WithContext(ctx).ActiveTitle()
-	if err != nil {
-		t.Fatalf("active title: %v", err)
-	}
-	if !strings.Contains(strings.ToLower(active), strings.ToLower(app.winMatch)) {
-		t.Fatalf("active title %q does not match %q", active, app.winMatch)
+	// Window discovery and focus are separate window-manager transitions.
+	// Wait for the actual document to become active before proceeding.
+	if err := waitForActiveWindow(ctx, s.pf, docName); err != nil {
+		t.Fatalf("wait for active %s document: %v", app.name, err)
 	}
 
 	info, err := findWindowInfo(s.pf, ctx, app.winMatch)
