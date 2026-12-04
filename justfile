@@ -184,7 +184,7 @@ test: test-unit
 
 # Run the shared integration suite in one display mode.
 test-integration-suite MODE:
-    CGO_ENABLED=0 PF_TEST_DISPLAY_SERVER="$1" go test -tags=integration ./integration -run '^Test(Integration|WindowCaptureIntegration|RetryChangedSnapshot)$' -count=1
+    CGO_ENABLED=0 PF_TEST_DISPLAY_SERVER="$1" go test -tags=integration ./integration -run '^Test(Integration|WindowCaptureIntegration|RetryChangedSnapshot|EditorFocus.*)$' -count=1
 
 # Real public API, release CLI, native desktop clients, and scripted side effects.
 # Select only the capability-appropriate visual lane; unsupported operations
@@ -227,7 +227,7 @@ test-integration-nested-x11:
 
 # Integration suite against nested X11 with tracing and slower execution
 test-integration-nested-x11-debug:
-    CGO_ENABLED=0 PF_TRACE_ACTIONS=1 PF_TRACE_DELAY=1000ms PF_TEST_DISPLAY_SERVER=nested-x11 go test -tags=integration ./integration -run '^Test(Integration|WindowCaptureIntegration|RetryChangedSnapshot)$' -count=1 -v
+    CGO_ENABLED=0 PF_TRACE_ACTIONS=1 PF_TRACE_DELAY=1000ms PF_TEST_DISPLAY_SERVER=nested-x11 go test -tags=integration ./integration -run '^Test(Integration|WindowCaptureIntegration|RetryChangedSnapshot|EditorFocus.*)$' -count=1 -v
 
 # Run the shared integration suite against headless Wayland.
 test-integration-headless-wayland:
@@ -253,7 +253,7 @@ test-integration-nested-wayland:
 
 # Integration suite against nested Wayland with tracing and slower execution
 test-integration-nested-wayland-debug:
-    CGO_ENABLED=0 PF_TRACE_ACTIONS=1 PF_TRACE_DELAY=1000ms PF_TEST_DISPLAY_SERVER=nested-wayland go test -tags=integration ./integration -run '^Test(Integration|WindowCaptureIntegration|RetryChangedSnapshot)$' -count=1 -v
+    CGO_ENABLED=0 PF_TRACE_ACTIONS=1 PF_TRACE_DELAY=1000ms PF_TEST_DISPLAY_SERVER=nested-wayland go test -tags=integration ./integration -run '^Test(Integration|WindowCaptureIntegration|RetryChangedSnapshot|EditorFocus.*)$' -count=1 -v
 
 # Run the package-level backend integration tests.
 test-integration-backends:

@@ -685,22 +685,20 @@ func runEditorScenario(t *testing.T, s *suite, app appSpec) {
 	}
 
 	docName := filepath.Base(saveFile)
-	if _, err := waitForWindow(s.pf, docName, 20*time.Second); err != nil {
+	docCtx, cancelDoc := context.WithTimeout(ctx, 20*time.Second)
+	document, err := s.pf.Windows().WithContext(docCtx).Wait(
+		window.Match{TitleContains: docName}, perfuncted.WaitEvery(100*time.Millisecond),
+	)
+	cancelDoc()
+	if err != nil {
 		t.Fatalf("wait for %s document title %q: %v", app.name, docName, err)
 	}
-	// Maximizing a newly mapped window does not guarantee that the window
-	// manager has focused it. Explicitly activate the discovered document
-	// after preparing its geometry, then verify the focus independently.
-	if err := activateWindow(s.pf, ctx, docName); err != nil {
-		t.Fatalf("activate %s document: %v", app.name, err)
-	}
-	if err := waitForActiveWindow(ctx, s.pf, docName); err != nil {
-		t.Fatalf("wait for active %s document: %v", app.name, err)
-	}
-
-	info, err := findWindowInfo(s.pf, ctx, app.winMatch)
+	// A window manager may ignore an activation request while it applies
+	// startup geometry. Verify focus on the exact document and re-request
+	// it only while the same window remains unfocused.
+	info, err := focusEditorDocument(ctx, document)
 	if err != nil {
-		t.Fatalf("find window: %v", err)
+		t.Fatalf("focus %s document %q: %v", app.name, docName, err)
 	}
 	// The GTK3 regression checks physical input and persisted text. Its
 	// accessibility provider can stall; AT-SPI has dedicated certification.
@@ -720,7 +718,7 @@ func runEditorScenario(t *testing.T, s *suite, app appSpec) {
 		t.Fatalf("capture rect %v fell outside the screen %dx%d", rect, screenW, screenH)
 	}
 
-	if err := activateWindow(s.pf, ctx, app.winMatch); err != nil {
+	if _, err := focusEditorDocument(ctx, document); err != nil {
 		t.Fatalf("activate before typing: %v", err)
 	}
 
@@ -805,7 +803,7 @@ func runEditorScenario(t *testing.T, s *suite, app appSpec) {
 		t.Fatalf("clipboard get after paste = %q, %v", got, err)
 	}
 
-	if err := activateWindow(s.pf, ctx, app.winMatch); err != nil {
+	if _, err := focusEditorDocument(ctx, document); err != nil {
 		t.Fatalf("activate before save: %v", err)
 	}
 	if err := s.pf.Input().WithContext(ctx).SendKeys("{ctrl+s}"); err != nil {
