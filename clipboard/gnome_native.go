@@ -45,6 +45,14 @@ func (c *GnomeNativeClipboard) Get(ctx context.Context) (string, error) {
 	return c.bridge.GetText(ctx)
 }
 
+// GetPrimary reads primary selection text through GNOME Shell.
+func (c *GnomeNativeClipboard) GetPrimary(ctx context.Context) (string, error) {
+	if c == nil || c.bridge == nil {
+		return "", fmt.Errorf("clipboard/gnome-native: backend is not initialised")
+	}
+	return c.bridge.GetPrimaryText(ctx)
+}
+
 // Set replaces clipboard text through GNOME Shell.
 func (c *GnomeNativeClipboard) Set(ctx context.Context, text string) error {
 	if c == nil || c.bridge == nil {

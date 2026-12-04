@@ -53,6 +53,11 @@ type Step struct {
 // Type constructs a literal-text step; braces and modifiers are not parsed.
 func Type(text string) Step { return Step{kind: "type-literal", text: text} }
 
+// TypePreservingClipboard constructs a literal-text step that must not change the clipboard.
+func TypePreservingClipboard(text string) Step {
+	return Step{kind: "type-literal-preserving-clipboard", text: text}
+}
+
 // Key constructs a single named-key step using the portable key vocabulary.
 // SendKeys is available for backend-specific key names.
 func Key(name string) Step { return Step{kind: "key", text: name} }
@@ -124,7 +129,7 @@ func validToken(s string) bool {
 }
 func (step Step) validate(ctx context.Context) error {
 	switch step.kind {
-	case "type-literal", "click":
+	case "type-literal", "type-literal-preserving-clipboard", "click":
 		return nil
 	case "type-keys":
 		if input.ValidateKeySequence(ctx, step.text) == nil {
@@ -274,6 +279,8 @@ func (s *sessionCore) runStep(ctx context.Context, step Step) error {
 	switch step.kind {
 	case "type-literal":
 		err = s.input.TypeLiteral(ctx, step.text)
+	case "type-literal-preserving-clipboard":
+		err = s.input.TypeLiteralPreservingClipboard(ctx, step.text)
 	case "type-keys", "atomic-keys":
 		err = s.input.Type(ctx, step.text)
 	case "key", "hotkey":

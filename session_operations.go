@@ -337,6 +337,16 @@ func (h InputBundle) Type(text string) (err error) {
 	return h.handle.TypeLiteral(ctx, text)
 }
 
+// TypePreservingClipboard sends literal text without changing the clipboard, or fails if unsupported.
+func (h InputBundle) TypePreservingClipboard(text string) (err error) {
+	ctx, finish, err := h.operationScope().begin(scopeShort, 0)
+	if err != nil {
+		return
+	}
+	defer finish(&err)
+	return h.handle.TypeLiteralPreservingClipboard(ctx, text)
+}
+
 // WithContext returns a copy bound to ctx without changing the original.
 func (h InputObservationBundle) WithContext(ctx context.Context) InputObservationBundle {
 	h.scope = h.scope.withContext(ctx)
@@ -914,6 +924,16 @@ func (h ClipboardBundle) Get() (r0 string, err error) {
 	}
 	defer finish(&err)
 	return h.state.Get(ctx)
+}
+
+// GetPrimary reads highlighted text from the primary selection, without changing the clipboard.
+func (h ClipboardBundle) GetPrimary() (r0 string, err error) {
+	ctx, finish, err := h.operationScope().begin(scopeMedium, 0)
+	if err != nil {
+		return
+	}
+	defer finish(&err)
+	return h.state.GetPrimary(ctx)
 }
 
 // Set replaces the clipboard text.

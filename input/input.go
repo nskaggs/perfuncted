@@ -52,6 +52,23 @@ var statUinput = func() error {
 	return err
 }
 
+// TypeLiteralPreservingClipboard sends literal key input only on backends known
+// not to write the clipboard for the requested text. It fails before dispatch
+// if clipboard preservation cannot be guaranteed.
+func TypeLiteralPreservingClipboard(ctx context.Context, backend Inputter, text string) error {
+	if err := contextutil.Default(ctx).Err(); err != nil {
+		return err
+	}
+	switch b := backend.(type) {
+	case *GnomeNativeBackend:
+		return b.typeLiteralPreservingClipboard(ctx, text)
+	case *XTestBackend, *WlVirtualBackend, *UinputBackend, *RemoteDesktopBackend:
+		return backend.TypeLiteral(ctx, text)
+	default:
+		return fmt.Errorf("clipboard-preserving typing unavailable: %w", ErrNotSupported)
+	}
+}
+
 // ErrNotSupported is returned when the selected input backend cannot perform an operation.
 var ErrNotSupported = errors.New("input: operation not supported on this backend")
 

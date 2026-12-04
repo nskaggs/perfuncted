@@ -631,6 +631,13 @@ func (c *Client) GetText(ctx context.Context) (string, error) {
 	}
 	return text, nil
 }
+func (c *Client) GetPrimaryText(ctx context.Context) (string, error) {
+	var text string
+	if err := c.call(ctx, ClipboardInterface, "GetPrimaryText", &text); err != nil {
+		return "", fmt.Errorf("gnome bridge: primary selection get: %w", err)
+	}
+	return text, nil
+}
 func (c *Client) SetText(ctx context.Context, text string) error {
 	if err := c.callWithArgs(ctx, ClipboardInterface, "SetText", text); err != nil {
 		return fmt.Errorf("gnome bridge: clipboard set: %w", err)

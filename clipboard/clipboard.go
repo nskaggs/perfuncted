@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
@@ -25,6 +26,15 @@ import (
 
 // ErrNoClipboardTool reports that no supported clipboard executable is installed.
 var ErrNoClipboardTool = errors.New("no supported clipboard tool found (install wl-clipboard or xclip)")
+
+// PrimaryReader is an optional backend capability for reading the primary selection.
+// It must not substitute the regular clipboard for the primary selection.
+type PrimaryReader interface {
+	GetPrimary(context.Context) (string, error)
+}
+
+// ErrPrimaryUnsupported indicates that the primary selection cannot be read.
+var ErrPrimaryUnsupported = errors.New("primary selection is not supported")
 
 // Clipboard is the interface for system clipboard access.
 type Clipboard interface {
@@ -90,7 +100,8 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 					return nil, ctxErr
 				}
 				return &extCmdClipboard{
-					getCmd: []string{pastePath, "--no-newline"},
+					getCmd:     []string{pastePath, "--no-newline"},
+					primaryCmd: []string{pastePath, "--primary", "--no-newline", "--type", "text"},
 					// Keep the owner in the foreground. Set starts it asynchronously
 					// so multiple consumers can read the selection without waiting on
 					// wl-copy first.
@@ -106,10 +117,15 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, ctxErr
 			}
+			var primary []string
+			if sock == "" && rt.Get("WAYLAND_DISPLAY") == "" && rt.Get("WAYLAND_SOCKET") == "" && !strings.EqualFold(rt.Get("XDG_SESSION_TYPE"), "wayland") {
+				primary = []string{path, "-selection", "primary", "-o"}
+			}
 			return &extCmdClipboard{
-				getCmd: []string{path, "-selection", "clipboard", "-o"},
-				setCmd: []string{path, "-selection", "clipboard"},
-				env:    extraEnv,
+				primaryCmd: primary,
+				getCmd:     []string{path, "-selection", "clipboard", "-o"},
+				setCmd:     []string{path, "-selection", "clipboard"},
+				env:        extraEnv,
 			}, nil
 		}
 	}
@@ -121,9 +137,10 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 }
 
 type extCmdClipboard struct {
-	getCmd []string
-	setCmd []string
-	env    []string
+	getCmd     []string
+	primaryCmd []string
+	setCmd     []string
+	env        []string
 }
 
 const maxExternalClipboardBytes = 16 << 20
@@ -139,16 +156,30 @@ func (c *extCmdClipboard) foregroundCommand(ctx context.Context, args []string) 
 }
 
 func (c *extCmdClipboard) Get(ctx context.Context) (string, error) {
+	if c == nil {
+		return "", fmt.Errorf("clipboard get: command is not configured")
+	}
+	return c.get(ctx, c.getCmd)
+}
+
+func (c *extCmdClipboard) GetPrimary(ctx context.Context) (string, error) {
+	if c == nil || len(c.primaryCmd) == 0 {
+		return "", ErrPrimaryUnsupported
+	}
+	return c.get(ctx, c.primaryCmd)
+}
+
+func (c *extCmdClipboard) get(ctx context.Context, args []string) (string, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("clipboard get: %w", err)
 	}
-	if c == nil || len(c.getCmd) == 0 || c.getCmd[0] == "" {
+	if len(args) == 0 || args[0] == "" {
 		return "", fmt.Errorf("clipboard get: command is not configured")
 	}
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := c.foregroundCommand(commandCtx, c.getCmd)
+	cmd := c.foregroundCommand(commandCtx, args)
 	out := executil.BoundedBuffer{Limit: maxExternalClipboardBytes, OnOverflow: cancel}
 	cmd.Stdout = &out
 	// A failing clipboard reader can echo the current selection to stderr.
@@ -432,7 +463,12 @@ func captureRuntimeEnv(rt env.Runtime) []string {
 	return rt.EnvList()
 }
 
-func (c *extCmdClipboard) SupportedOperations() []string { return capability.Operations("clipboard") }
+func (c *extCmdClipboard) SupportedOperations() []string {
+	if c == nil || len(c.primaryCmd) == 0 {
+		return capability.Operations("clipboard", "get-primary")
+	}
+	return capability.Operations("clipboard")
+}
 
 // SupportedOperations reports the operations supported by the GNOME backend.
 func (c *GnomeNativeClipboard) SupportedOperations() []string {

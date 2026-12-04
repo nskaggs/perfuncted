@@ -88,3 +88,31 @@ func TestOwnerDispatchAndRevocation(t *testing.T) {
 		t.Fatalf("close=%v calls=%d", err, backend.closes)
 	}
 }
+
+type primaryFixture struct{ clipboardFixture }
+
+func (b *primaryFixture) GetPrimary(ctx context.Context) (string, error) { return b.Get(ctx) }
+
+func TestPrimaryOwnerDeniesAndDoesNotFallback(t *testing.T) {
+	ctx := context.Background()
+	gate := &clipboardGate{}
+	old := &clipboardFixture{value: "private"}
+	owner := New(gate, old)
+	if got, err := owner.GetPrimary(ctx); got != "" || err == nil || old.reads != 0 {
+		t.Fatalf("fallback: %q %v reads=%d", got, err, old.reads)
+	}
+	primary := &primaryFixture{clipboardFixture: clipboardFixture{value: "highlight"}}
+	owner.Install(primary)
+	gate.deny = "get-primary"
+	if got, err := owner.GetPrimary(ctx); got != "" || !errors.Is(err, capability.ErrUnsupported) || primary.reads != 0 {
+		t.Fatalf("denied: %q %v", got, err)
+	}
+	gate.deny = ""
+	if got, err := owner.GetPrimary(ctx); got != "highlight" || err != nil {
+		t.Fatalf("primary: %q %v", got, err)
+	}
+	primary.after = func() { gate.closed = true }
+	if got, err := owner.GetPrimary(ctx); got != "" || !errors.Is(err, capability.ErrSessionClosed) {
+		t.Fatalf("revoked: %q %v", got, err)
+	}
+}

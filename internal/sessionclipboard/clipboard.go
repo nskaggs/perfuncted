@@ -34,6 +34,17 @@ func (o *Owner) Get(ctx context.Context) (string, error) {
 	}
 	return capability.Read(ctx, o.gate, "clipboard", "get", o.backend.Get)
 }
+func (o *Owner) GetPrimary(ctx context.Context) (string, error) {
+	if err := o.CheckAvailable("get-primary"); err != nil {
+		return "", err
+	}
+	reader, ok := o.backend.(clipboard.PrimaryReader)
+	if !ok {
+		return "", o.gate.OperationError("get-primary", clipboard.ErrPrimaryUnsupported)
+	}
+	return capability.Read(ctx, o.gate, "clipboard", "get-primary", reader.GetPrimary)
+}
+
 func (o *Owner) Set(ctx context.Context, text string) error {
 	return o.SetAndUse(ctx, text, nil)
 }

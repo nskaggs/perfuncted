@@ -25,8 +25,10 @@ type clipboardPrivateCore struct{}
 func (clipboardPrivateCore) GetProtocolVersion() (uint32, *dbus.Error) {
 	return gnomebridge.ProtocolVersion, nil
 }
-func (clipboardPrivateCore) GetExtensionVersion() (string, *dbus.Error) { return "1", nil }
-func (clipboardPrivateCore) GetShellVersion() (string, *dbus.Error)     { return "51", nil }
+func (clipboardPrivateCore) GetExtensionVersion() (string, *dbus.Error) {
+	return gnomebridge.ExtensionVersion, nil
+}
+func (clipboardPrivateCore) GetShellVersion() (string, *dbus.Error) { return "51", nil }
 func (clipboardPrivateCore) GetCapabilities() ([]string, *dbus.Error) {
 	return []string{gnomebridge.CapabilityClipboard}, nil
 }
@@ -53,6 +55,7 @@ func (p *clipboardPrivateProvider) GetText() (string, *dbus.Error) {
 	defer p.mu.Unlock()
 	return p.text, nil
 }
+func (p *clipboardPrivateProvider) GetPrimaryText() (string, *dbus.Error) { return "highlight π", nil }
 func (p *clipboardPrivateProvider) SetText(text string) *dbus.Error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -107,6 +110,9 @@ func TestGnomeNativeClipboardRealPrivateBusNegotiatesAndRoundTripsUTF8(t *testin
 	if err != nil || got != "initial" {
 		t.Fatalf("initial clipboard text %q err %v", got, err)
 	}
+	if selected, err := native.GetPrimary(ctx); err != nil || selected != "highlight π" {
+		t.Fatalf("primary = %q, %v", selected, err)
+	}
 	if setErr := native.Set(ctx, "invalid\x00clipboard"); setErr == nil || !strings.Contains(setErr.Error(), "null char") {
 		t.Fatalf("D-Bus accepted an invalid embedded NUL: %v", setErr)
 	}
@@ -134,6 +140,9 @@ func TestGnomeNativeClipboardRealPrivateBusNegotiatesAndRoundTripsUTF8(t *testin
 	stop()
 	if got, err := native.Get(canceled); !errors.Is(err, context.Canceled) || got != "" {
 		t.Fatalf("canceled get disclosed text %q err %v", got, err)
+	}
+	if selected, err := native.GetPrimary(canceled); selected != "" || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled primary = %q, %v", selected, err)
 	}
 	if err := native.Set(canceled, "must-not-apply"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled set accepted: %v", err)
@@ -301,7 +310,7 @@ func TestGnomeNativeUninitializedBoundary(t *testing.T) {
 
 func TestClipboardCapabilitiesAreIsolated(t *testing.T) {
 	native := (*GnomeNativeClipboard)(nil)
-	cmd := (*extCmdClipboard)(nil)
+	cmd := &extCmdClipboard{primaryCmd: []string{"test-primary"}}
 	a, b := native.SupportedOperations(), cmd.SupportedOperations()
 	if len(a) == 0 || !reflect.DeepEqual(a, b) {
 		t.Fatalf("inconsistent operations: %v %v", a, b)

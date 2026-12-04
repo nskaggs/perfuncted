@@ -7,10 +7,10 @@ export class Clipboard {
             throw new Error('GNOME clipboard is unavailable');
     }
 
-    getText() {
+    getText(primary = false) {
         return new Promise((resolve, reject) => {
             try {
-                this._clipboard.get_text(St.ClipboardType.CLIPBOARD, (_clipboard, value) => {
+                this._clipboard.get_text(primary ? St.ClipboardType.PRIMARY : St.ClipboardType.CLIPBOARD, (_clipboard, value) => {
                     resolve(value ?? '');
                 });
             } catch (error) {

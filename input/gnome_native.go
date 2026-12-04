@@ -271,6 +271,15 @@ func (b *GnomeNativeBackend) TypeLiteral(ctx context.Context, text string) error
 	})
 }
 
+// typeLiteralPreservingClipboard preflights the entire ASCII payload once.
+// No Unicode fallback or clipboard mutation is permitted.
+func (b *GnomeNativeBackend) typeLiteralPreservingClipboard(ctx context.Context, text string) error {
+	if !gnomeDirectText(text) {
+		return fmt.Errorf("GNOME Unicode typing requires clipboard paste: %w", ErrNotSupported)
+	}
+	return b.operation(ctx, func(ctx context.Context) error { return b.bridge.Text(ctx, text) })
+}
+
 func (b *GnomeNativeBackend) typeText(ctx context.Context, text string, held modifiers) error {
 	if gnomeDirectText(text) {
 		return b.bridge.Text(ctx, text)
@@ -282,7 +291,8 @@ func (b *GnomeNativeBackend) typeText(ctx context.Context, text string, held mod
 }
 
 func gnomeDirectText(text string) bool {
-	for _, r := range text {
+	for i := 0; i < len(text); i++ {
+		r := text[i]
 		if (r < 0x20 && r != '\n' && r != '\r' && r != '\t' && r != '\b') || r > 0x7e {
 			return false
 		}

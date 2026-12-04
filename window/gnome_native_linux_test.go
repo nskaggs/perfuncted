@@ -164,8 +164,10 @@ type privateGNOMECore struct{}
 func (privateGNOMECore) GetProtocolVersion() (uint32, *dbus.Error) {
 	return gnomebridge.ProtocolVersion, nil
 }
-func (privateGNOMECore) GetExtensionVersion() (string, *dbus.Error) { return "1-test", nil }
-func (privateGNOMECore) GetShellVersion() (string, *dbus.Error)     { return "51-test", nil }
+func (privateGNOMECore) GetExtensionVersion() (string, *dbus.Error) {
+	return gnomebridge.ExtensionVersion, nil
+}
+func (privateGNOMECore) GetShellVersion() (string, *dbus.Error) { return "51-test", nil }
 func (privateGNOMECore) GetCapabilities() ([]string, *dbus.Error) {
 	return []string{gnomebridge.CapabilityWindows}, nil
 }

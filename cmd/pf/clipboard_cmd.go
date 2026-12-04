@@ -5,6 +5,7 @@ import "github.com/spf13/cobra"
 func clipboardCmd(openPF sessionOpener) *cobra.Command {
 	cmd := &cobra.Command{Use: "clipboard", Short: "Clipboard operations"}
 
+	var primary bool
 	get := &cobra.Command{
 		Use:   "get",
 		Short: "Print clipboard contents",
@@ -15,13 +16,21 @@ func clipboardCmd(openPF sessionOpener) *cobra.Command {
 				return err
 			}
 			defer pf.Close()
-			s, err := pf.Clipboard().WithContext(cmd.Context()).Get()
+			cb := pf.Clipboard().WithContext(cmd.Context())
+			var s string
+			if primary {
+				s, err = cb.GetPrimary()
+			} else {
+				s, err = cb.Get()
+			}
 			if err != nil {
 				return err
 			}
 			return writeCLIOutput(cmd.OutOrStdout(), "%s", s)
 		},
 	}
+
+	get.Flags().BoolVar(&primary, "primary", false, "read the highlighted primary selection instead of the clipboard")
 
 	set := &cobra.Command{
 		Use:   "set <text>",

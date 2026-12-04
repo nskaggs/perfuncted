@@ -903,7 +903,7 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 		name, short = "sendkeys", "Send interpreted key sequences (e.g. {ctrl+s})"
 		// Targeted sequences are preflighted and guarded at parser-defined boundaries.
 	}
-	var stdin bool
+	var stdin, preserveClipboard bool
 	var title, id string
 	cmd := &cobra.Command{
 		Use:   name + " <text>",
@@ -940,13 +940,16 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 				return err
 			}
 			defer pf.Close()
-			if dispatchErr := dispatchKeyboardText(cmd.Context(), pf, title, id, text, keys); dispatchErr != nil {
+			if dispatchErr := dispatchKeyboardTextMode(cmd.Context(), pf, title, id, text, keys, preserveClipboard); dispatchErr != nil {
 				return dispatchErr
 			}
 			return syncIf(cmd.Context(), pf)
 		},
 	}
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
+	if !keys {
+		cmd.Flags().BoolVar(&preserveClipboard, "preserve-clipboard", false, "fail rather than use any clipboard-writing fallback")
+	}
 	cmd.Flags().StringVar(&title, "window", "", "target an exact, unique window title")
 	cmd.Flags().StringVar(&id, "window-id", "", "target a unique stable window ID")
 	return cmd
@@ -987,14 +990,20 @@ func keyboardTarget(cmd *cobra.Command, title, id string) (bool, error) {
 	return byTitle || byID, nil
 }
 
-func dispatchKeyboardText(ctx context.Context, pf *perfuncted.Session, title, id, text string, keys bool) error {
+func dispatchKeyboardTextMode(ctx context.Context, pf *perfuncted.Session, title, id, text string, keys, preserveClipboard bool) error {
 	if title == "" && id == "" {
 		if keys {
 			return pf.Input().WithContext(ctx).SendKeys(text) //nolint:contextcheck // Scoped context is bound explicitly.
 		}
+		if preserveClipboard {
+			return pf.Input().WithContext(ctx).TypePreservingClipboard(text)
+		} //nolint:contextcheck // Scoped context is bound explicitly.
 		return pf.Input().WithContext(ctx).Type(text) //nolint:contextcheck // Scoped context is bound explicitly.
 	}
 	step := perfuncted.Type(text)
+	if preserveClipboard {
+		step = perfuncted.TypePreservingClipboard(text)
+	}
 	if keys {
 		step = perfuncted.SendKeys(text)
 	}

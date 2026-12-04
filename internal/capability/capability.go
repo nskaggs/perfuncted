@@ -145,6 +145,7 @@ var operationsBySurface = map[string][]string{
 	},
 	"clipboard": {
 		"get",
+		"get-primary",
 		"set",
 	},
 	"accessibility": {

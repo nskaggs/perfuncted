@@ -55,3 +55,37 @@ func TestClipboardCommandsFailClosedOnOpenAndReadErrors(t *testing.T) {
 		}
 	})
 }
+
+type cliPrimaryClipboard struct {
+	pftest.Clipboard
+	primary string
+	reads   int
+}
+
+func (cb *cliPrimaryClipboard) GetPrimary(context.Context) (string, error) {
+	cb.reads++
+	return cb.primary, nil
+}
+
+func TestClipboardCLIPrimaryDoesNotReadRegularClipboard(t *testing.T) {
+	cb := &cliPrimaryClipboard{Clipboard: pftest.Clipboard{Text: "regular"}, primary: "highlight π\n"}
+	cmd := clipboardCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, nil, cb), nil })
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"get", "--primary"})
+	if err := cmd.Execute(); err != nil || out.String() != "highlight π\n" || cb.reads != 1 || cb.Text != "regular" {
+		t.Fatalf("primary output=%q reads=%d err=%v", out.String(), cb.reads, err)
+	}
+}
+func TestClipboardCLIPrimaryUnsupportedDoesNotFallback(t *testing.T) {
+	cb := &pftest.Clipboard{Text: "private"}
+	cmd := clipboardCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, nil, cb), nil })
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SilenceErrors = true
+	cmd.SilenceUsage = true
+	cmd.SetArgs([]string{"get", "--primary"})
+	if err := cmd.Execute(); !errors.Is(err, perfuncted.ErrUnsupported) || out.Len() != 0 {
+		t.Fatalf("unsupported primary leaked output=%q err=%v", out.String(), err)
+	}
+}

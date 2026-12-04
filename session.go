@@ -292,7 +292,13 @@ func supportedOperations(capability Capability, backend any) []string {
 	}); ok {
 		return slices.Clone(reporter.SupportedOperations())
 	}
-	return capabilityOperations(capability)
+	ops := capabilityOperations(capability)
+	if capability == CapabilityClipboard {
+		if _, ok := backend.(clipboard.PrimaryReader); !ok {
+			ops = slices.DeleteFunc(ops, func(op string) bool { return op == "get-primary" })
+		}
+	}
+	return ops
 }
 
 func backendDiagnostics(backend any) []string {
@@ -934,6 +940,9 @@ func (b *bundleBase) operationError(operation string, err error) error {
 	}
 	if matchesOperationError(err, input.ErrInvalidObservationFilter, input.ErrInvalidStateQuery, window.ErrInvalidArgument) {
 		err = errors.Join(ErrInvalidArgument, err)
+	}
+	if errors.Is(err, clipboard.ErrPrimaryUnsupported) {
+		err = errors.Join(ErrUnsupported, err)
 	}
 	var unsupported capability.UnsupportedError
 	if errors.As(err, &unsupported) {
