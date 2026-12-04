@@ -688,8 +688,12 @@ func runEditorScenario(t *testing.T, s *suite, app appSpec) {
 	if _, err := waitForWindow(s.pf, docName, 20*time.Second); err != nil {
 		t.Fatalf("wait for %s document title %q: %v", app.name, docName, err)
 	}
-	// Window discovery and focus are separate window-manager transitions.
-	// Wait for the actual document to become active before proceeding.
+	// Maximizing a newly mapped window does not guarantee that the window
+	// manager has focused it. Explicitly activate the discovered document
+	// after preparing its geometry, then verify the focus independently.
+	if err := activateWindow(s.pf, ctx, docName); err != nil {
+		t.Fatalf("activate %s document: %v", app.name, err)
+	}
 	if err := waitForActiveWindow(ctx, s.pf, docName); err != nil {
 		t.Fatalf("wait for active %s document: %v", app.name, err)
 	}
