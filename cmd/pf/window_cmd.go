@@ -486,6 +486,7 @@ func windowCmd(
 	unfullscreen.Flags().StringVar(&unfullscreenID, "id", "", "stable window ID from window list (instead of positional title)")
 
 	cmd.AddCommand(list, activate, active, move, resize, fullscreen, unfullscreen)
+	cmd.AddCommand(windowLaunchCmd(openPF, cfg, startWindowProcess))
 	cmd.AddCommand(kdeWindowExtraCommands(openPF)...)
 
 	var waitForPollFlag, waitForTimeoutFlag string

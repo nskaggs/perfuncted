@@ -93,6 +93,7 @@ window get-geometry	matrix:TestReleaseCLIWorkflowMatrix
 window is-visible	matrix:TestReleaseCLIWorkflowMatrix
 window keep-above	native-kde:verify-kde-wayland-automation.sh
 window keep-below	native-kde:verify-kde-wayland-automation.sh
+window launch	contract:TestWindowLaunchSelectsOnlyNewWindowAndReturnsID/TestWindowLaunchRejectsAmbiguityAndDoesNotMutate/TestWindowLaunchValidatesBeforeOpeningOrStarting/TestWindowLaunchWaitDoesNotSelectExistingWindow/TestWindowLaunchDetachedProcessSurvivesCancellation/TestWindowLaunchReportsLauncherFailure
 window list	matrix:TestReleaseCLIWorkflowMatrix
 window maximize	contract:TestSyntheticWindowCommandsAcrossLifecycle
 window minimize	native-kde:verify-kde-wayland-automation.sh
