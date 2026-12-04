@@ -194,3 +194,113 @@ func TestX11TitleFallsBackToLegacyWMNameWithoutLeakingInvalidUTF8Property(t *tes
 		t.Fatalf("unexpected title resolution order: %v", names)
 	}
 }
+
+func TestX11ResizeUsesReportedFrameDimensions(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		decorated             bool
+		width, height         int
+		extents               [4]uint32
+		wantWidth, wantHeight uint32
+		wantErr               bool
+	}{
+		{"decorated", true, 1600, 900, [4]uint32{1, 1, 26, 1}, 1598, 873, false},
+		{"client-side-decoration", false, 1600, 900, [4]uint32{1, 1, 26, 1}, 1600, 900, false},
+		{"too-small", true, 2, 25, [4]uint32{1, 1, 26, 1}, 0, 0, true},
+		{"invalid-extents", true, 1600, 900, [4]uint32{0xffffffff, 1, 26, 1}, 1600, 900, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, conn := newStubX11Backend(t, true, "A")
+			conn.GetPropertyFunc = func(_ bool, _ xproto.Window, p, _ xproto.Atom, _, _ uint32) x11.GetPropertyCookie {
+				switch p {
+				case b.atomMotifWMHints:
+					data := make([]byte, 20)
+					binary.LittleEndian.PutUint32(data, 2)
+					if tc.decorated {
+						binary.LittleEndian.PutUint32(data[8:], 1)
+					}
+					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: data})
+				case b.atomNetFrameExtent:
+					data := make([]byte, 16)
+					for i, v := range tc.extents {
+						binary.LittleEndian.PutUint32(data[i*4:], v)
+					}
+					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: data})
+				}
+				return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{})
+			}
+			calls := 0
+			conn.ConfigureWindowCheckedFunc = func(_ xproto.Window, mask uint16, values []uint32) x11.ConfigureWindowCookie {
+				calls++
+				if mask != xproto.ConfigWindowWidth|xproto.ConfigWindowHeight || len(values) != 2 || values[0] != tc.wantWidth || values[1] != tc.wantHeight {
+					t.Fatalf("wrong client size: %v", values)
+				}
+				return &x11.MockCheckCookie{}
+			}
+			err := b.ResizeByID(context.Background(), "50", tc.width, tc.height)
+			if tc.wantErr {
+				if err == nil || calls != 0 {
+					t.Fatalf("impossible resize dispatched: %v %d", err, calls)
+				}
+				return
+			}
+			if err != nil || calls != 1 {
+				t.Fatalf("resize failed: %v %d", err, calls)
+			}
+		})
+	}
+}
+
+func TestX11MoveUsesReportedFramePosition(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		decorated          bool
+		x, y, wantX, wantY int
+		wantErr            bool
+	}{
+		{"decorated", true, 100, 50, 101, 76, false},
+		{"undecorated", false, 100, 50, 100, 50, false},
+		{"negative", true, -100, -50, -99, -24, false},
+		{"overflow", true, 32767, 0, 0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, conn := newStubX11Backend(t, true, "A")
+			conn.GetPropertyFunc = func(_ bool, _ xproto.Window, p, _ xproto.Atom, _, _ uint32) x11.GetPropertyCookie {
+				switch p {
+				case b.atomMotifWMHints:
+					data := make([]byte, 20)
+					binary.LittleEndian.PutUint32(data, 2)
+					if tc.decorated {
+						binary.LittleEndian.PutUint32(data[8:], 1)
+					}
+					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: data})
+				case b.atomNetFrameExtent:
+					data := make([]byte, 16)
+					for i, v := range []uint32{1, 1, 26, 1} {
+						binary.LittleEndian.PutUint32(data[i*4:], v)
+					}
+					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: data})
+				}
+				return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{})
+			}
+			calls := 0
+			conn.ConfigureWindowCheckedFunc = func(_ xproto.Window, mask uint16, values []uint32) x11.ConfigureWindowCookie {
+				calls++
+				if mask != xproto.ConfigWindowX|xproto.ConfigWindowY || len(values) != 2 || int(int32(values[0])) != tc.wantX || int(int32(values[1])) != tc.wantY {
+					t.Fatalf("wrong client position: %v", values)
+				}
+				return &x11.MockCheckCookie{}
+			}
+			err := b.MoveByID(context.Background(), "50", tc.x, tc.y)
+			if tc.wantErr {
+				if err == nil || calls != 0 {
+					t.Fatalf("invalid move dispatched: %v %d", err, calls)
+				}
+				return
+			}
+			if err != nil || calls != 1 {
+				t.Fatalf("move failed: %v %d", err, calls)
+			}
+		})
+	}
+}

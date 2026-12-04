@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -15,13 +16,18 @@ import (
 	"github.com/spf13/cobra"
 )
 
-type windowProcessStarter func(context.Context, []string, []string) (<-chan error, error)
+type launchedWindowProcess struct {
+	pid  int
+	done <-chan error
+}
+
+type windowProcessStarter func(context.Context, []string, []string) (launchedWindowProcess, error)
 
 // The CLI launches an independent application, not a Session-owned process.
 // Closing the short-lived discovery session must not stop the application.
-func startWindowProcess(ctx context.Context, args, environment []string) (<-chan error, error) {
+func startWindowProcess(ctx context.Context, args, environment []string) (launchedWindowProcess, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return launchedWindowProcess{}, err
 	}
 	child := exec.Command(args[0], args[1:]...) //nolint:gosec // The caller explicitly supplies the executable and arguments.
 	child.Env = slices.DeleteFunc(slices.Clone(environment), func(entry string) bool {
@@ -30,11 +36,11 @@ func startWindowProcess(ctx context.Context, args, environment []string) (<-chan
 	// No inherited terminal or pipes: an application may outlive this CLI.
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := child.Start(); err != nil {
-		return nil, err
+		return launchedWindowProcess{}, err
 	}
 	done := make(chan error, 1)
 	go func() { done <- child.Wait() }()
-	return done, nil
+	return launchedWindowProcess{pid: child.Process.Pid, done: done}, nil
 }
 
 type windowLaunchOptions struct {
@@ -56,18 +62,19 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 	var matchSpec string
 	var asJSON bool
 	cmd := &cobra.Command{
-		Use:   "launch --match SELECTOR [flags] -- PROGRAM [ARGS...]",
+		Use:   "launch [flags] -- PROGRAM [ARGS...]",
 		Short: "Launch an application, prepare its new window, and print its stable ID",
 		Long: "Launch an application on the current desktop and wait for exactly one new matching window. " +
 			"Existing window IDs are excluded, including windows whose titles change. " +
-			"Use an explicit application, class, title or PID selector. " +
+			"By default, identify windows by the launched process ID; use application ID/class matching the executable name when the compositor has no PID or the launcher exits successfully. " +
+			"Use --match to override automatic selection for wrappers or applications with different window identities. " +
 			"The candidate must remain the only new match for a short observation interval. " +
 			"Do not concurrently open another window matching that selector; observed uniqueness cannot prove which launch created a window or guarantee that no later window appears. " +
-			"Use a selector specific to the intended window, especially for apps with splash screens. " +
+			"For apps with splash screens, use a selector specific to the intended window. " +
 			"Requested geometry and focus are checked before returning the ID. " +
 			"The application may already be running after any post-launch error; inspect existing windows before retrying. " +
 			"Executables are resolved using the invoking environment's PATH. Child standard streams are detached. An ephemeral --nested session is not supported.",
-		Example: "  pf launch --match class=org.kde.dolphin --x 100 --y 50 --w 1600 --h 900 -- dolphin --new-window",
+		Example: "  pf launch --x 100 --y 50 --w 1600 --h 900 -- dolphin --new-window",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cfg != nil && cfg.nested {
@@ -78,6 +85,9 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 				return fmt.Errorf("launch requires both --x and --y, or both --w and --h, for each requested geometry change")
 			}
 			opts.position, opts.size = flags.Changed("x"), flags.Changed("w")
+			if flags.Changed("match") && strings.TrimSpace(matchSpec) == "" {
+				return fmt.Errorf("launch: --match must not be empty")
+			}
 			if err := opts.validate(matchSpec, args[0]); err != nil {
 				return err
 			}
@@ -92,7 +102,7 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&matchSpec, "match", "", "window match specification, e.g. class=org.kde.dolphin")
+	f.StringVar(&matchSpec, "match", "", "override automatic window selection, e.g. class=org.kde.dolphin")
 	f.DurationVar(&opts.timeout, "timeout", 15*time.Second, "deadline for launch, new window discovery and verification")
 	f.IntVar(&opts.x, "x", 0, "window x coordinate (requires --y)")
 	f.IntVar(&opts.y, "y", 0, "window y coordinate (requires --x)")
@@ -123,14 +133,17 @@ func finishWindowLaunch(ctx context.Context, cmd *cobra.Command, result windowLa
 }
 
 func (opts *windowLaunchOptions) validate(matchSpec, executable string) error {
-	match, err := window.ParseMatchSpec(matchSpec)
-	if err != nil {
-		return err
+	opts.match = window.Match{}
+	if matchSpec != "" {
+		match, err := window.ParseMatchSpec(matchSpec)
+		if err != nil {
+			return err
+		}
+		if !hasLaunchIdentitySelector(match) {
+			return fmt.Errorf("launch: --match requires an application, class, title or PID selector")
+		}
+		opts.match = match
 	}
-	if !hasLaunchIdentitySelector(match) {
-		return fmt.Errorf("launch requires --match with an application, class, title or PID selector")
-	}
-	opts.match = match
 	if opts.position {
 		if positionErr := window.ValidatePosition(opts.x, opts.y); positionErr != nil {
 			return positionErr
@@ -189,20 +202,21 @@ func launchWindow(ctx context.Context, session *perfuncted.Session, args []strin
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return result, ctxErr
 	}
-	done, err := start(ctx, args, session.Env())
+	process, err := start(ctx, args, session.Env())
 	if err != nil {
 		return result, fmt.Errorf("launch: start %q: %w", args[0], err)
 	}
-	target, err := waitForNewLaunchWindow(ctx, windows, opts.match, before, done)
+	selection := launchSelection{match: opts.match, executable: filepath.Base(args[0]), pid: process.pid}
+	target, err := waitForNewLaunchWindow(ctx, windows, &selection, before, process.done)
 	if err != nil {
-		return result, fmt.Errorf("launch: application was started; %w", err)
+		return result, describeLaunchDiscoveryError(target, opts.match, err)
 	}
 	id := target.ID().String()
 	// Rediscover fresh metadata on the identity-checked handle before any
 	// mutation. A splash or title transition may invalidate the selector.
 	fresh, err := target.WithContext(ctx).Info() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
-	if err == nil && !opts.match.Matches(fresh) {
-		err = fmt.Errorf("new window no longer matches %q: %w", opts.match.String(), window.ErrWindowNotFound)
+	if err == nil && !selection.matches(fresh) {
+		err = fmt.Errorf("new window no longer matches the launch identity: %w", window.ErrWindowNotFound)
 	}
 	if err != nil {
 		return result, fmt.Errorf("launch: application was started; window %s: %w", id, err)
@@ -214,7 +228,21 @@ func launchWindow(ctx context.Context, session *perfuncted.Session, args []strin
 	return windowLaunchResult{ID: id, Window: info}, nil
 }
 
-func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle, match window.Match, before map[string]bool, done <-chan error) (*perfuncted.Window, error) {
+func describeLaunchDiscoveryError(target *perfuncted.Window, match window.Match, err error) error {
+	if !hasLaunchIdentitySelector(match) && errors.Is(err, context.DeadlineExceeded) && target == nil {
+		err = fmt.Errorf("automatic window selection did not finish; inspect open windows before retrying with --match: %w", err)
+	}
+	return launchDiscoveryError(target, err)
+}
+
+func launchDiscoveryError(target *perfuncted.Window, err error) error {
+	if target != nil {
+		return fmt.Errorf("launch: application was started; window %s: %w", target.ID().String(), err)
+	}
+	return fmt.Errorf("launch: application was started; %w", err)
+}
+
+func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle, selection *launchSelection, before map[string]bool, done <-chan error) (*perfuncted.Window, error) {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	var candidate launchCandidate
@@ -222,45 +250,103 @@ func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		// A successful launcher may forward the request to an existing
-		// process and exit before the new window appears (e.g. Dolphin).
-		select {
-		case err := <-done:
-			done = nil
-			if err != nil {
-				return nil, fmt.Errorf("launcher exited: %w", err)
-			}
-		default:
+		if err := selection.checkLauncher(&done); err != nil {
+			return nil, err
 		}
-		matches, err := windows.WithContext(ctx).List(match) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+		matches, err := windows.WithContext(ctx).List() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
 		if err != nil {
 			return nil, err
 		}
-		target, err := uniqueNewLaunchWindow(matches, before)
+		target, err := uniqueNewLaunchWindow(matches, before, selection)
 		if err != nil {
 			return nil, err
 		}
 		if candidate.observe(target, time.Now()) {
-			return target, ctx.Err()
+			if exitErr := selection.checkLauncher(&done); exitErr != nil {
+				return target, exitErr
+			}
+			if selection.matches(target.CachedInfo()) {
+				return target, ctx.Err()
+			}
+			candidate = launchCandidate{}
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case err := <-done:
 			done = nil
-			if err != nil {
-				return nil, fmt.Errorf("launcher exited: %w", err)
+			if exitErr := selection.launcherExited(err); exitErr != nil {
+				return nil, exitErr
 			}
 		case <-ticker.C:
 		}
 	}
 }
 
+func (s *launchSelection) checkLauncher(done *<-chan error) error {
+	select {
+	case err := <-*done:
+		*done = nil
+		return s.launcherExited(err)
+	default:
+		return nil
+	}
+}
+
+// A successful launcher may delegate to an existing process and exit. Its
+// former PID is no longer evidence; the application identity can be used.
+func (s *launchSelection) launcherExited(err error) error {
+	s.pid = 0
+	if err != nil {
+		return fmt.Errorf("launcher exited: %w", err)
+	}
+	return nil
+}
+
+// The PID covers apps whose window class differs from the executable. The
+// application/class fallback covers forwarding and missing compositor PIDs.
+// Never infer ownership from a title or from being the only new window.
+type launchSelection struct {
+	match      window.Match
+	executable string
+	pid        int
+}
+
+func (s launchSelection) matches(info window.Info) bool {
+	if hasLaunchIdentitySelector(s.match) {
+		return s.match.Matches(info)
+	}
+	if s.pid > 0 && info.PID > 0 {
+		return int(info.PID) == s.pid
+	}
+	return launchAppNameMatches(s.executable, info.AppID) || launchAppNameMatches(s.executable, info.Class)
+}
+
+func launchAppNameMatches(executable, identity string) bool {
+	if executable == "" || identity == "" {
+		return false
+	}
+	if strings.EqualFold(executable, identity) {
+		return true
+	}
+	// Reverse-DNS application IDs, e.g. org.kde.dolphin. Do not use
+	// substring or title matching; "notdolphin" is a different identity.
+	_, name, ok := strings.Cut(identity, ".")
+	if !ok {
+		return false
+	}
+	return strings.EqualFold(executable, name[strings.LastIndex(name, ".")+1:])
+}
+
+func sameLaunchIdentity(a, b window.Info) bool {
+	return a.StableID() == b.StableID() && a.PID == b.PID && a.AppID == b.AppID && a.Class == b.Class
+}
+
 const launchStabilization = 400 * time.Millisecond
 
 type launchCandidate struct {
-	id    string
-	since time.Time
+	identity window.Info
+	since    time.Time
 }
 
 // An observed disappearance or replacement starts a fresh interval. This
@@ -271,17 +357,20 @@ func (c *launchCandidate) observe(target *perfuncted.Window, now time.Time) bool
 		*c = launchCandidate{}
 		return false
 	}
-	id := target.ID().String()
-	if c.id != id {
-		c.id, c.since = id, now
+	info := target.CachedInfo()
+	if c.since.IsZero() || !sameLaunchIdentity(c.identity, info) {
+		c.identity, c.since = info, now
 		return false
 	}
 	return now.Sub(c.since) >= launchStabilization
 }
 
-func uniqueNewLaunchWindow(matches []*perfuncted.Window, before map[string]bool) (*perfuncted.Window, error) {
+func uniqueNewLaunchWindow(matches []*perfuncted.Window, before map[string]bool, selection *launchSelection) (*perfuncted.Window, error) {
 	var target *perfuncted.Window
 	for _, w := range matches {
+		if !selection.matches(w.CachedInfo()) {
+			continue
+		}
 		id := w.ID().String()
 		if id == "" {
 			return nil, fmt.Errorf("launch: new window has no stable identity")
@@ -300,12 +389,7 @@ func uniqueNewLaunchWindow(matches []*perfuncted.Window, before map[string]bool)
 func prepareLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions) (window.Info, error) {
 	// Resize first: some window managers reposition a resized window.
 	if opts.size {
-		if err := target.WithContext(ctx).Resize(opts.w, opts.h); err != nil { //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
-			return window.Info{}, err
-		}
-		// Wayland resize requests can be acknowledged before the client commits
-		// its new size. Moving too early can overwrite pending frame geometry.
-		if _, err := observeLaunchWindow(ctx, target, windowLaunchOptions{size: true, w: opts.w, h: opts.h}); err != nil {
+		if err := resizeLaunchWindow(ctx, target, opts); err != nil {
 			return window.Info{}, err
 		}
 	}
@@ -322,16 +406,54 @@ func prepareLaunchWindow(ctx context.Context, target *perfuncted.Window, opts wi
 	return observeLaunchWindow(ctx, target, opts)
 }
 
+// A newly floated Wayland window can acknowledge a requested resize and
+// then commit its initial size instead. Give the first request a bounded
+// observation window, and reapply the same size once if it has not settled.
+// All mutations retain the original identity-checked handle.
+func resizeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions) error {
+	size := windowLaunchOptions{size: true, w: opts.w, h: opts.h}
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := target.WithContext(ctx).Resize(opts.w, opts.h); err != nil { //nolint:contextcheck // Context is bound by the scoped API.
+			return err
+		}
+		verifyCtx := ctx
+		cancel := func() {}
+		if attempt == 0 {
+			verifyCtx, cancel = context.WithTimeout(ctx, time.Second)
+		}
+		_, err := observeLaunchWindow(verifyCtx, target, size)
+		cancel()
+		if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || attempt == 1 {
+			return err
+		}
+	}
+	return context.DeadlineExceeded
+}
+
+// A compositor may report its pending geometry before the client has
+// committed the configure event. Require a short stable observation before
+// issuing a dependent move or reporting completion.
+const launchGeometryStabilization = 250 * time.Millisecond
+
 func observeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions) (window.Info, error) {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
+	var stableSince time.Time
 	for {
 		info, err := target.WithContext(ctx).Info() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
 		if err != nil {
 			return info, err
 		}
 		if opts.matchesPreparedWindow(info) {
-			return info, ctx.Err()
+			now := time.Now()
+			if stableSince.IsZero() {
+				stableSince = now
+			}
+			if (!opts.position && !opts.size && !opts.activate) || now.Sub(stableSince) >= launchGeometryStabilization {
+				return info, ctx.Err()
+			}
+		} else {
+			stableSince = time.Time{}
 		}
 		select {
 		case <-ctx.Done():

@@ -88,7 +88,7 @@ func TestWindowLaunchSelectsOnlyNewWindowAndReturnsID(t *testing.T) {
 		{NativeID: "old-other", Title: "Other", Class: "other", PID: 124},
 	}}
 	open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }
-	start := func(_ context.Context, args, _ []string) (<-chan error, error) {
+	start := func(_ context.Context, args, _ []string) (launchedWindowProcess, error) {
 		if !slices.Equal(args, []string{"dolphin", "--new-window"}) {
 			t.Fatalf("launch arguments: %v", args)
 		}
@@ -98,7 +98,7 @@ func TestWindowLaunchSelectsOnlyNewWindowAndReturnsID(t *testing.T) {
 		manager.windows = append(manager.windows, window.Info{NativeID: "new", Class: "org.kde.dolphin", Title: "Dolphin", PID: 123, W: 800, H: 600})
 		done := make(chan error, 1)
 		done <- nil // D-Bus forwarding launcher exits successfully.
-		return done, nil
+		return launchedWindowProcess{done: done}, nil
 	}
 	cmd := windowLaunchCmd(open, &cliConfig{}, start)
 	var out bytes.Buffer
@@ -122,9 +122,9 @@ func TestWindowLaunchSelectsOnlyNewWindowAndReturnsID(t *testing.T) {
 func TestWindowLaunchRejectsAmbiguityAndDoesNotMutate(t *testing.T) {
 	manager := &launchTestManager{}
 	open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }
-	start := func(context.Context, []string, []string) (<-chan error, error) {
+	start := func(context.Context, []string, []string) (launchedWindowProcess, error) {
 		manager.windows = []window.Info{{NativeID: "a", Class: "dolphin"}, {NativeID: "b", Class: "dolphin"}}
-		return nil, nil
+		return launchedWindowProcess{}, nil
 	}
 	cmd := windowLaunchCmd(open, &cliConfig{}, start)
 	var out bytes.Buffer
@@ -143,7 +143,7 @@ func TestWindowLaunchRejectsAmbiguityAndDoesNotMutate(t *testing.T) {
 
 func TestWindowLaunchValidatesBeforeOpeningOrStarting(t *testing.T) {
 	for _, args := range [][]string{
-		{"--", "dolphin"},
+		{"--match", "", "--", "dolphin"},
 		{"--match", "active", "--", "dolphin"},
 		{"--match", "class=dolphin", "--x", "2", "--", "dolphin"},
 		{"--match", "class=dolphin", "--w", "0", "--h", "50", "--", "dolphin"},
@@ -170,7 +170,9 @@ func TestWindowLaunchWaitDoesNotSelectExistingWindow(t *testing.T) {
 	defer session.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{match: window.Match{Class: "dolphin"}}, func(context.Context, []string, []string) (<-chan error, error) { return nil, nil })
+	_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{match: window.Match{Class: "dolphin"}}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+		return launchedWindowProcess{}, nil
+	})
 	if !errors.Is(err, context.DeadlineExceeded) || len(manager.calls) != 0 {
 		t.Fatalf("existing window selected or bad error: %v %v", err, manager.calls)
 	}
@@ -180,13 +182,13 @@ func TestWindowLaunchDetachedProcessSurvivesCancellation(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "launched")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done, err := startWindowProcess(ctx, []string{"/bin/sh", "-c", "sleep 0.1; printf alive > \"$1\"", "sh", marker}, os.Environ())
+	process, err := startWindowProcess(ctx, []string{"/bin/sh", "-c", "sleep 0.1; printf alive > \"$1\"", "sh", marker}, os.Environ())
 	if err != nil {
 		t.Fatal(err)
 	}
 	cancel()
 	select {
-	case err := <-done:
+	case err := <-process.done:
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,10 +208,10 @@ func TestWindowLaunchReportsLauncherFailure(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	failure := errors.New("launcher failed")
-	_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{match: window.Match{Class: "dolphin"}}, func(context.Context, []string, []string) (<-chan error, error) {
+	_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{match: window.Match{Class: "dolphin"}}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
 		done := make(chan error, 1)
 		done <- failure
-		return done, nil
+		return launchedWindowProcess{done: done}, nil
 	})
 	if !errors.Is(err, failure) || len(manager.calls) != 0 {
 		t.Fatalf("launch failure was not preserved: %v %v", err, manager.calls)
@@ -259,9 +261,9 @@ func TestWindowLaunchObservesResizeBeforeMove(t *testing.T) {
 	defer cancel()
 	got, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{
 		match: window.Match{Class: "dolphin"}, size: true, position: true, w: 1600, h: 900, x: 100, y: 50,
-	}, func(context.Context, []string, []string) (<-chan error, error) {
+	}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
 		manager.windows = []window.Info{{NativeID: "new", Class: "dolphin", W: 800, H: 600}}
-		return nil, nil
+		return launchedWindowProcess{}, nil
 	})
 	if err != nil || got.ID != "new" || got.Window.W != 1600 || got.Window.H != 900 || got.Window.X != 100 || got.Window.Y != 50 {
 		t.Fatalf("launch did not observe committed resize and move: %+v, %v", got, err)
@@ -287,7 +289,7 @@ func TestWindowLaunchStabilizesNewWindow(t *testing.T) {
 			defer session.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			got, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{match: window.Match{Class: "dolphin"}, position: true, x: 100, y: 50}, func(context.Context, []string, []string) (<-chan error, error) {
+			got, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{match: window.Match{Class: "dolphin"}, position: true, x: 100, y: 50}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
 				reads := 0
 				manager.windows = []window.Info{{NativeID: "splash", Class: "dolphin"}}
 				manager.nextList = func() {
@@ -296,7 +298,7 @@ func TestWindowLaunchStabilizesNewWindow(t *testing.T) {
 						manager.windows = tc.second
 					}
 				}
-				return nil, nil
+				return launchedWindowProcess{}, nil
 			})
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) || len(manager.calls) != 0 {
@@ -317,10 +319,10 @@ func TestWindowLaunchRechecksSelector(t *testing.T) {
 	defer session.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{match: window.Match{TitleExact: "Ready"}, position: true, x: 10, y: 20}, func(context.Context, []string, []string) (<-chan error, error) {
+	_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{match: window.Match{TitleExact: "Ready"}, position: true, x: 10, y: 20}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
 		manager.windows = []window.Info{{NativeID: "new", Title: "Ready", Class: "dolphin"}}
 		manager.beforeInfo = func() { manager.windows[0].Title = "Not Ready" }
-		return nil, nil
+		return launchedWindowProcess{}, nil
 	})
 	if err == nil || len(manager.calls) != 0 || !strings.Contains(err.Error(), "window new") {
 		t.Fatalf("changed selector permitted mutation: %v %v", err, manager.calls)
@@ -333,7 +335,7 @@ func TestWindowLaunchCancelDuringStabilization(t *testing.T) {
 	defer session.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{match: window.Match{Class: "dolphin"}, position: true, x: 10, y: 20}, func(context.Context, []string, []string) (<-chan error, error) {
+	_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{match: window.Match{Class: "dolphin"}, position: true, x: 10, y: 20}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
 		manager.windows = []window.Info{{NativeID: "new", Class: "dolphin"}}
 		reads := 0
 		manager.nextList = func() {
@@ -342,7 +344,7 @@ func TestWindowLaunchCancelDuringStabilization(t *testing.T) {
 				cancel()
 			}
 		}
-		return nil, nil
+		return launchedWindowProcess{}, nil
 	})
 	if !errors.Is(err, context.Canceled) || len(manager.calls) != 0 || !strings.Contains(err.Error(), "application was started") {
 		t.Fatalf("cancellation not preserved: %v %v", err, manager.calls)
@@ -362,9 +364,9 @@ func TestWindowLaunchPostStartFailuresPreserveID(t *testing.T) {
 				manager.closeErr = failure
 			}
 			open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }
-			cmd := windowLaunchCmd(open, &cliConfig{}, func(context.Context, []string, []string) (<-chan error, error) {
+			cmd := windowLaunchCmd(open, &cliConfig{}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
 				manager.windows = []window.Info{{NativeID: "new", Class: "dolphin"}}
-				return nil, nil
+				return launchedWindowProcess{}, nil
 			})
 			cmd.SilenceUsage = true
 			cmd.SilenceErrors = true
@@ -393,5 +395,216 @@ func TestWindowLaunchPostStartFailuresPreserveID(t *testing.T) {
 				t.Fatalf("lost side-effect evidence: %v, stdout=%q", err, out.String())
 			}
 		})
+	}
+}
+
+func TestWindowLaunchAutomaticSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, executable string
+		pid              int
+		exit             bool
+		target           window.Info
+	}{
+		{"direct-pid", "/usr/bin/actual-app", 1234, false, window.Info{NativeID: "new", PID: 1234, Class: "OtherClass"}},
+		{"forwarded-class", "dolphin", 1234, true, window.Info{NativeID: "new", PID: 4321, Class: "org.kde.dolphin"}},
+		{"wayland-app-id", "featherpad", 0, false, window.Info{NativeID: "new", AppID: "org.example.FeatherPad"}},
+		{"x11-class", "featherpad", 0, false, window.Info{NativeID: "new", Class: "FeatherPad"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := &launchTestManager{windows: []window.Info{{NativeID: "old", Class: tc.target.Class, AppID: tc.target.AppID}}}
+			open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }
+			cmd := windowLaunchCmd(open, &cliConfig{}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+				manager.windows = append(manager.windows, window.Info{NativeID: "unrelated", Class: "not" + filepath.Base(tc.executable), Title: filepath.Base(tc.executable)}, tc.target)
+				p := launchedWindowProcess{pid: tc.pid}
+				if tc.exit {
+					done := make(chan error, 1)
+					done <- nil
+					p.done = done
+				}
+				return p, nil
+			})
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetArgs([]string{"--x", "100", "--y", "50", "--", tc.executable})
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if strings.TrimSpace(out.String()) != "new" || !slices.Equal(manager.calls, []string{"move:new"}) {
+				t.Fatalf("selected wrong window: %q %v", out.String(), manager.calls)
+			}
+		})
+	}
+}
+
+func TestWindowLaunchAutomaticSelectionNeverGuessesByTitle(t *testing.T) {
+	manager := &launchTestManager{}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{position: true, x: 100, y: 50}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+		manager.windows = []window.Info{{NativeID: "unrelated", Title: "Dolphin", Class: "notdolphin", PID: 4321}}
+		return launchedWindowProcess{pid: 1234}, nil
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || len(manager.calls) != 0 {
+		t.Fatalf("guessed target: %v %v", err, manager.calls)
+	}
+}
+
+func TestWindowLaunchExplicitSelectorOverridesInference(t *testing.T) {
+	manager := &launchTestManager{}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	got, err := launchWindow(ctx, session, []string{"wrapper"}, windowLaunchOptions{match: window.Match{Class: "custom"}, position: true, x: 100, y: 50}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+		manager.windows = []window.Info{{NativeID: "wrapper", Class: "wrapper", PID: 1234}, {NativeID: "wanted", Class: "custom", PID: 4321}}
+		return launchedWindowProcess{pid: 1234}, nil
+	})
+	if err != nil || got.ID != "wanted" || !slices.Equal(manager.calls, []string{"move:wanted"}) {
+		t.Fatalf("explicit override failed: %+v %v %v", got, err, manager.calls)
+	}
+}
+
+func TestWindowLaunchStabilizationResetsOnReusedIdentity(t *testing.T) {
+	manager := &launchTestManager{windows: []window.Info{{NativeID: "same", PID: 11, Class: "dolphin"}}}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	get := func() *perfuncted.Window {
+		t.Helper()
+		handles, err := session.Windows().List()
+		if err != nil || len(handles) != 1 {
+			t.Fatalf("fixture: %v %v", handles, err)
+		}
+		return handles[0]
+	}
+	var c launchCandidate
+	now := time.Now()
+	if c.observe(get(), now) {
+		t.Fatal("first observation accepted")
+	}
+	manager.windows[0].PID = 22
+	if c.observe(get(), now.Add(launchStabilization)) {
+		t.Fatal("reused ID inherited stabilization")
+	}
+	if !c.observe(get(), now.Add(2*launchStabilization)) {
+		t.Fatal("stable replacement was not accepted")
+	}
+	manager.windows[0].Class = "replacement"
+	if c.observe(get(), now.Add(3*launchStabilization)) {
+		t.Fatal("changed class inherited stabilization")
+	}
+}
+
+func TestWindowLaunchDiscoveryErrorPreservesKnownID(t *testing.T) {
+	manager := &launchTestManager{windows: []window.Info{{NativeID: "new", Class: "dolphin"}}}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	windows, err := session.Windows().List()
+	if err != nil || len(windows) != 1 {
+		t.Fatalf("fixture: %v", err)
+	}
+	got := launchDiscoveryError(windows[0], context.Canceled)
+	if !errors.Is(got, context.Canceled) || !strings.Contains(got.Error(), "window new") || len(manager.calls) != 0 {
+		t.Fatalf("lost ID or mutated: %v %v", got, manager.calls)
+	}
+}
+
+func TestWindowLaunchFinalDiscoveryFailure(t *testing.T) {
+	manager := &launchTestManager{}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	failure := errors.New("launcher failed during discovery")
+	done := make(chan error, 1)
+	_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{position: true, x: 1, y: 2}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+		manager.windows = []window.Info{{NativeID: "new", Class: "dolphin", PID: 1234}}
+		first := time.Now()
+		manager.nextList = func() {
+			if time.Since(first) >= launchStabilization {
+				select {
+				case done <- failure:
+				default:
+				}
+			}
+		}
+		return launchedWindowProcess{pid: 1234, done: done}, nil
+	})
+	if !errors.Is(err, failure) || len(manager.calls) != 0 {
+		t.Fatalf("launcher failure did not prevent mutation: %v %v", err, manager.calls)
+	}
+}
+
+func TestWindowLaunchKnownDifferentPIDDoesNotInferUntilDelegation(t *testing.T) {
+	selection := launchSelection{executable: "dolphin", pid: 1234}
+	info := window.Info{NativeID: "new", PID: 4321, Class: "org.kde.dolphin"}
+	if selection.matches(info) {
+		t.Fatal("different PID accepted before successful forwarding")
+	}
+	if err := selection.launcherExited(nil); err != nil || !selection.matches(info) {
+		t.Fatalf("successful forwarding was not recognized: %v", err)
+	}
+	info.Class = "notdolphin"
+	if selection.matches(info) {
+		t.Fatal("substring match accepted")
+	}
+}
+
+func TestWindowLaunchAutomaticDelegationAmbiguity(t *testing.T) {
+	manager := &launchTestManager{}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{position: true, x: 1, y: 2}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+		manager.windows = []window.Info{{NativeID: "a", Class: "org.kde.dolphin", PID: 4321}, {NativeID: "b", AppID: "dolphin", PID: 4321}}
+		done := make(chan error, 1)
+		done <- nil
+		return launchedWindowProcess{pid: 1234, done: done}, nil
+	})
+	if !errors.Is(err, perfuncted.ErrWindowAmbiguous) || len(manager.calls) != 0 {
+		t.Fatalf("ambiguous delegation accepted: %v %v", err, manager.calls)
+	}
+}
+
+type revertingLaunchResizeManager struct {
+	*launchTestManager
+	attempts int
+	revert   bool
+}
+
+func (m *revertingLaunchResizeManager) ResizeByID(ctx context.Context, id string, w, h int) error {
+	m.attempts++
+	m.revert = m.attempts == 1
+	return m.launchTestManager.ResizeByID(ctx, id, w, h)
+}
+
+func (m *revertingLaunchResizeManager) InfoByID(ctx context.Context, id string) (window.Info, error) {
+	info, err := m.launchTestManager.InfoByID(ctx, id)
+	if m.revert {
+		m.revert = false
+		for i := range m.windows {
+			if m.windows[i].StableID() == id {
+				m.windows[i].W, m.windows[i].H = 700, 500
+			}
+		}
+	}
+	return info, err
+}
+
+func TestWindowLaunchRecoversRevertedResizeOnce(t *testing.T) {
+	manager := &revertingLaunchResizeManager{launchTestManager: &launchTestManager{}}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	got, err := launchWindow(ctx, session, []string{"dolphin"}, windowLaunchOptions{size: true, w: 800, h: 600, position: true, x: 40, y: 50}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+		manager.windows = []window.Info{{NativeID: "new", Class: "dolphin", W: 700, H: 500}}
+		return launchedWindowProcess{}, nil
+	})
+	if err != nil || got.ID != "new" || got.Window.W != 800 || got.Window.H != 600 || got.Window.X != 40 || got.Window.Y != 50 ||
+		!slices.Equal(manager.calls, []string{"resize:new", "resize:new", "move:new"}) {
+		t.Fatalf("resize recovery did not converge on the same window: %+v %v %v", got, err, manager.calls)
 	}
 }

@@ -41,6 +41,7 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 		}
 		return out
 	}
+	t.Run("launch", func(t *testing.T) { certifyReleaseLaunch(ctx, t, s, binary) })
 	t.Run("native-clipboard-interoperability", func(t *testing.T) {
 		read, write := []string{"wl-paste", "--no-newline"}, []string{"wl-copy"}
 		if s.mode == displayHeadlessX11 || s.mode == displayNestedX11 {

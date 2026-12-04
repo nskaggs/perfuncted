@@ -245,37 +245,32 @@ func (b *X11Backend) windowGeometryWithSource(win xproto.Window) (int, int, int,
 		return int(geo.X), int(geo.Y), int(geo.Width), int(geo.Height), false
 	}
 
+	left, right, top, bottom := b.windowFrameExtents(win, int(geo.Width), int(geo.Height))
+	return int(trans.DstX) - left, int(trans.DstY) - top,
+		int(geo.Width) + left + right, int(geo.Height) + top + bottom, trans.SameScreen
+}
+
+// windowFrameExtents uses the same validated decoration evidence for geometry
+// observation and resize. The size contract is the outer window frame.
+func (b *X11Backend) windowFrameExtents(win xproto.Window, width, height int) (left, right, top, bottom int) {
 	if !b.windowHasDecoration(win) {
-		return int(trans.DstX), int(trans.DstY), int(geo.Width), int(geo.Height), trans.SameScreen
+		return 0, 0, 0, 0
 	}
-
-	x := int(trans.DstX)
-	y := int(trans.DstY)
-	w := int(geo.Width)
-	h := int(geo.Height)
-
-	// decorated windows shall be translated again by the size of the decorations
 	reply, err := b.conn.GetProperty(false, win, b.atomNetFrameExtent,
 		xproto.AtomCardinal, 0, 4).Reply()
-	if err == nil && reply != nil && reply.Format == 32 && reply.BytesAfter == 0 && len(reply.Value) == 16 {
-		left := int(uint32(reply.Value[0]) | uint32(reply.Value[1])<<8 | uint32(reply.Value[2])<<16 | uint32(reply.Value[3])<<24)
-		right := int(uint32(reply.Value[4]) | uint32(reply.Value[5])<<8 | uint32(reply.Value[6])<<16 | uint32(reply.Value[7])<<24)
-		top := int(uint32(reply.Value[8]) | uint32(reply.Value[9])<<8 | uint32(reply.Value[10])<<16 | uint32(reply.Value[11])<<24)
-		bottom := int(uint32(reply.Value[12]) | uint32(reply.Value[13])<<8 | uint32(reply.Value[14])<<16 | uint32(reply.Value[15])<<24)
-
-		// X11 window dimensions are 16-bit. Discard impossible decoration
-		// extents rather than exposing arbitrarily large geometry from a
-		// malformed or untrusted client/WM property.
-		if uint64(w)+uint64(left)+uint64(right) <= uint64(^uint16(0)) &&
-			uint64(h)+uint64(top)+uint64(bottom) <= uint64(^uint16(0)) {
-			x -= left
-			y -= top
-			w += left + right
-			h += top + bottom
-		}
+	if err != nil || reply == nil || reply.Format != 32 || reply.BytesAfter != 0 || len(reply.Value) != 16 {
+		return 0, 0, 0, 0
 	}
-
-	return x, y, w, h, trans.SameScreen
+	l := binary.LittleEndian.Uint32(reply.Value[0:4])
+	r := binary.LittleEndian.Uint32(reply.Value[4:8])
+	t := binary.LittleEndian.Uint32(reply.Value[8:12])
+	d := binary.LittleEndian.Uint32(reply.Value[12:16])
+	// Reject extents which cannot be represented in X11 geometry.
+	if uint64(width)+uint64(l)+uint64(r) > uint64(MaxDimension) ||
+		uint64(height)+uint64(t)+uint64(d) > uint64(MaxDimension) {
+		return 0, 0, 0, 0
+	}
+	return int(l), int(r), int(t), int(d)
 }
 
 // RootGeometryByID returns the window rectangle only when X11 has attested
@@ -721,7 +716,8 @@ func (b *X11Backend) ActivateByID(ctx context.Context, id string) error {
 		}.Bytes())).Check())
 }
 
-// MoveByID positions the window identified by id.
+// MoveByID positions the outer frame of the window identified by id when
+// the window manager reports valid decoration extents.
 func (b *X11Backend) MoveByID(ctx context.Context, id string, x, y int) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -742,12 +738,25 @@ func (b *X11Backend) MoveByID(ctx context.Context, id string, x, y int) error {
 	if err != nil {
 		return err
 	}
+	// ConfigureWindow positions the client area; Info reports the outer
+	// frame when valid window-manager decoration extents are available.
+	if geo, readErr := b.conn.GetGeometry(xproto.Drawable(win)).Reply(); readErr == nil && geo != nil {
+		left, _, top, _ := b.windowFrameExtents(win, int(geo.Width), int(geo.Height))
+		x, y = x+left, y+top
+		if x < -32768 || x > 32767 || y < -32768 || y > 32767 {
+			return fmt.Errorf("window/x11: decorated client position %d,%d exceeds signed X11 coordinate range", x, y)
+		}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	return x11MutationResult(ctx, "move", b.conn.ConfigureWindowChecked(win,
 		xproto.ConfigWindowX|xproto.ConfigWindowY,
 		[]uint32{uint32(x), uint32(y)}).Check())
 }
 
-// ResizeByID resizes the window identified by id.
+// ResizeByID resizes the outer frame of the window identified by id when
+// the window manager reports valid decoration extents.
 func (b *X11Backend) ResizeByID(ctx context.Context, id string, w, h int) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -767,6 +776,18 @@ func (b *X11Backend) ResizeByID(ctx context.Context, id string, w, h int) error 
 	win, err := x11WindowID(id)
 	if err != nil {
 		return err
+	}
+	// ConfigureWindow takes client dimensions, while Info reports the frame.
+	// Use the same decoration evidence as Info to preserve that contract.
+	if geo, readErr := b.conn.GetGeometry(xproto.Drawable(win)).Reply(); readErr == nil && geo != nil {
+		left, right, top, bottom := b.windowFrameExtents(win, int(geo.Width), int(geo.Height))
+		w, h = w-left-right, h-top-bottom
+		if w <= 0 || h <= 0 {
+			return fmt.Errorf("window/x11: requested frame is smaller than its decorations: %w", ErrInvalidArgument)
+		}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
 	}
 	return x11MutationResult(ctx, "resize", b.conn.ConfigureWindowChecked(win,
 		xproto.ConfigWindowWidth|xproto.ConfigWindowHeight,
