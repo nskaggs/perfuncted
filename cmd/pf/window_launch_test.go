@@ -721,6 +721,7 @@ func TestWindowLaunchSizeOnlyDoesNotRestabilize(t *testing.T) {
 func BenchmarkWindowLaunchPreparation(b *testing.B) {
 	for _, mode := range []string{"none", "size", "size-and-position"} {
 		b.Run(mode, func(b *testing.B) {
+			totalReads := 0
 			for i := 0; i < b.N; i++ {
 				manager := &launchTestManager{windows: []window.Info{{NativeID: "new", Class: "dolphin", W: 700, H: 500}}}
 				session := pftest.New(nil, nil, manager, nil)
@@ -734,11 +735,12 @@ func BenchmarkWindowLaunchPreparation(b *testing.B) {
 				if _, err := prepareLaunchWindow(context.Background(), windows[0], opts, func() error { return nil }); err != nil {
 					b.Fatal(err)
 				}
-				b.ReportMetric(float64(reads), "info-reads/op")
+				totalReads += reads
 				if err := session.Close(); err != nil {
 					b.Fatal(err)
 				}
 			}
+			b.ReportMetric(float64(totalReads)/float64(b.N), "info-reads/op")
 		})
 	}
 }
@@ -790,5 +792,46 @@ func TestWindowLaunchDoesNotRetryLauncherDeadline(t *testing.T) {
 	})
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "launcher exited") || !slices.Equal(manager.calls, []string{"resize:new"}) {
 		t.Fatalf("launcher deadline lost or retried: %v mutations=%v", err, manager.calls)
+	}
+}
+
+// When the first verification deadline and an unrelated failure coincide,
+// only a genuine unsettled-geometry observation is eligible for retry.
+func TestWindowLaunchCoincidentDeadlineDoesNotRetry(t *testing.T) {
+	for _, source := range []string{"launcher", "metadata"} {
+		t.Run(source, func(t *testing.T) {
+			manager := &launchTestManager{windows: []window.Info{{NativeID: "new", Class: "dolphin", W: 700, H: 500}}}
+			session := pftest.New(nil, nil, manager, nil)
+			defer session.Close()
+			windows, err := session.Windows().List()
+			if err != nil || len(windows) != 1 {
+				t.Fatalf("fixture: %v %v", windows, err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			failed := false
+			checkLauncher := func() error {
+				if source == "launcher" && !failed && len(manager.calls) > 0 {
+					failed = true
+					// The bounded verification context has already been
+					// created. Deliver the failure after its deadline.
+					time.Sleep(1100 * time.Millisecond)
+					return context.DeadlineExceeded
+				}
+				return nil
+			}
+			if source == "metadata" {
+				manager.beforeInfo = func() {
+					if !failed && len(manager.calls) > 0 {
+						failed = true
+						time.Sleep(1100 * time.Millisecond)
+					}
+				}
+			}
+			_, err = resizeLaunchWindow(ctx, windows[0], windowLaunchOptions{size: true, w: 800, h: 600}, checkLauncher)
+			if !failed || !errors.Is(err, context.DeadlineExceeded) || !slices.Equal(manager.calls, []string{"resize:new"}) {
+				t.Fatalf("coincident %s deadline lost or retried: %v mutations=%v", source, err, manager.calls)
+			}
+		})
 	}
 }

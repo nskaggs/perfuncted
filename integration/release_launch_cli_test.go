@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,6 +59,12 @@ func certifyReleaseLaunch(ctx context.Context, t *testing.T, s *suite, binary st
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Errorf("close launched fixture %s: %v %s", got.ID, err, out)
 			}
+			// close-id only acknowledges the window-manager request. The
+			// detached editor can still write its settings while exiting.
+			// Wait before TempDir's cleanup removes its private profile.
+			if err := waitReleaseLaunchProcessExit(cleanupCtx, got.Window.PID); err != nil {
+				t.Errorf("wait for launched fixture %s (pid %d): %v", got.ID, got.Window.PID, err)
+			}
 		})
 		return got
 	}
@@ -83,4 +91,38 @@ func certifyReleaseLaunch(ctx context.Context, t *testing.T, s *suite, binary st
 	}
 	// A separate command consumes the returned stable ID.
 	run("window", "get-geometry", "--id", second.ID)
+}
+
+// The fixture is a standalone local Linux process. A zombie has already
+// finished all writes even if its new parent has not reaped it yet.
+func waitReleaseLaunchProcessExit(ctx context.Context, pid int32) error {
+	if pid <= 0 {
+		return errors.New("standalone fixture has no process ID")
+	}
+	path := fmt.Sprintf("/proc/%d/stat", pid)
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		stat, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// comm is enclosed in parentheses and may itself contain spaces
+		// and parentheses. The state is the first field after the last ).
+		end := bytes.LastIndexByte(stat, ')')
+		if end < 0 || end+2 >= len(stat) {
+			return fmt.Errorf("malformed process stat for pid %d", pid)
+		}
+		if state := stat[end+2]; state == 'Z' || state == 'X' {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }

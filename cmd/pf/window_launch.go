@@ -244,8 +244,7 @@ func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		priorPID := selection.usesPID()
-		if err := selection.checkLauncher(done); err != nil {
+		if err := candidate.checkLauncher(selection, done); err != nil {
 			return nil, err
 		}
 		matches, err := windows.WithContext(ctx).List() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
@@ -254,52 +253,69 @@ func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle
 		}
 		// The launcher may have exited while the compositor was listing
 		// windows. Apply the current policy to the entire observation.
-		if err := selection.checkLauncher(done); err != nil {
-			return nil, err
-		}
-		if selection.usesPID() != priorPID {
-			candidate = launchCandidate{}
+		if exitErr := candidate.checkLauncher(selection, done); exitErr != nil {
+			return nil, exitErr
 		}
 		target, err := uniqueNewLaunchWindow(matches, before, selection)
 		if err != nil {
 			return nil, err
 		}
 		if candidate.observe(target, time.Now()) {
-			// Refresh the identity-checked handle before selecting it.
-			// A title or splash transition may invalidate the selector.
-			fresh, infoErr := target.WithContext(ctx).Info() //nolint:contextcheck // Context is bound by the scoped API.
-			if infoErr != nil {
-				return target, infoErr
+			confirmed, confirmErr := candidate.confirm(ctx, target, selection, done)
+			if confirmed != nil || confirmErr != nil {
+				return confirmed, confirmErr
 			}
-			priorPID = selection.usesPID()
-			if exitErr := selection.checkLauncher(done); exitErr != nil {
-				return target, exitErr
-			}
-			if selection.usesPID() != priorPID {
-				// A newly broadened selector has not been stabilized.
-				candidate = launchCandidate{}
-				continue
-			}
-			if !selection.matches(fresh) {
-				return target, fmt.Errorf("new window no longer matches the launch identity: %w", window.ErrWindowNotFound)
-			}
-			return target, ctx.Err()
+			continue
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case err := <-*done:
 			*done = nil
-			priorPID = selection.usesPID()
-			if exitErr := selection.launcherExited(err); exitErr != nil {
+			priorPID := selection.usesPID()
+			exitErr := selection.launcherExited(err)
+			candidate.resetOnPolicyChange(priorPID, selection)
+			if exitErr != nil {
 				return nil, exitErr
-			}
-			if selection.usesPID() != priorPID {
-				candidate = launchCandidate{}
 			}
 		case <-ticker.C:
 		}
 	}
+}
+
+// Reset only when the matching policy changes, not on a successful exit
+// under an explicit selector.
+func (c *launchCandidate) resetOnPolicyChange(priorPID bool, selection *launchSelection) {
+	if selection.usesPID() != priorPID {
+		*c = launchCandidate{}
+	}
+}
+
+func (c *launchCandidate) checkLauncher(selection *launchSelection, done *<-chan error) error {
+	priorPID := selection.usesPID()
+	err := selection.checkLauncher(done)
+	c.resetOnPolicyChange(priorPID, selection)
+	return err
+}
+
+// Confirm the stable handle and current selector before mutation. If the
+// launcher exited during the refresh and broadened the selection, restart
+// discovery rather than trusting the old observation.
+func (c *launchCandidate) confirm(ctx context.Context, target *perfuncted.Window, selection *launchSelection, done *<-chan error) (*perfuncted.Window, error) {
+	fresh, err := target.WithContext(ctx).Info() //nolint:contextcheck // Context is bound by the scoped API.
+	if err != nil {
+		return target, err
+	}
+	if exitErr := c.checkLauncher(selection, done); exitErr != nil {
+		return target, exitErr
+	}
+	if c.since.IsZero() {
+		return nil, nil
+	}
+	if !selection.matches(fresh) {
+		return target, fmt.Errorf("new window no longer matches the launch identity: %w", window.ErrWindowNotFound)
+	}
+	return target, ctx.Err()
 }
 
 func (s *launchSelection) checkLauncher(done *<-chan error) error {
@@ -465,11 +481,10 @@ func resizeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts win
 			verifyCtx, cancel = context.WithTimeout(ctx, time.Second)
 		}
 		info, err := observeLaunchWindow(verifyCtx, target, size, checkLauncher)
-		// A backend or launcher can itself report a deadline error. Only
-		// retry when our bounded verification interval actually expired.
-		expired := errors.Is(verifyCtx.Err(), context.DeadlineExceeded)
 		cancel()
-		if err == nil || ctx.Err() != nil || !expired || !errors.Is(err, context.DeadlineExceeded) || attempt == 1 {
+		// Retry only an observation timeout, never an unrelated launcher
+		// or backend failure that happens to coincide with the deadline.
+		if ctx.Err() != nil || attempt == 1 || !errors.Is(err, errLaunchGeometryUnsettled) || !errors.Is(err, context.DeadlineExceeded) {
 			return info, err
 		}
 	}
@@ -479,10 +494,15 @@ func resizeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts win
 // A compositor may report its pending geometry before the client has
 // committed the configure event. Require a short stable observation before
 // issuing a dependent move or reporting completion.
-const launchGeometryStabilization = 250 * time.Millisecond
+const (
+	launchGeometryStabilization = 250 * time.Millisecond
+	launchGeometryPollInterval  = 100 * time.Millisecond
+)
+
+var errLaunchGeometryUnsettled = errors.New("requested geometry or focus not observed")
 
 func observeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions, checkLauncher func() error) (window.Info, error) {
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(launchGeometryPollInterval)
 	defer ticker.Stop()
 	var stableSince time.Time
 	for {
@@ -507,12 +527,26 @@ func observeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts wi
 		} else {
 			stableSince = time.Time{}
 		}
+		// Schedule the next sample from this observation, not from a
+		// potentially stale tick. Do not start another read when its
+		// scheduled time would be at or beyond the deadline.
+		if waitErr := waitLaunchGeometryPoll(ctx, ticker); waitErr != nil {
+			return info, fmt.Errorf("%w (observed %dx%d at %d,%d; active=%t): %w", errLaunchGeometryUnsettled, info.W, info.H, info.X, info.Y, info.Active, waitErr)
+		}
+	}
+}
+
+func waitLaunchGeometryPoll(ctx context.Context, ticker *time.Ticker) error {
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= launchGeometryPollInterval {
+		<-ctx.Done()
+	} else {
+		ticker.Reset(launchGeometryPollInterval)
 		select {
 		case <-ctx.Done():
-			return info, fmt.Errorf("requested geometry or focus not observed (observed %dx%d at %d,%d; active=%t): %w", info.W, info.H, info.X, info.Y, info.Active, ctx.Err())
 		case <-ticker.C:
 		}
 	}
+	return ctx.Err()
 }
 
 func (opts windowLaunchOptions) matchesPreparedWindow(info window.Info) bool {
