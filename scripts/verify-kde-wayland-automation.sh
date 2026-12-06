@@ -37,8 +37,22 @@ unset DISPLAY XAUTHORITY
 if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
   command -v kbuildsycoca6 >/dev/null
   python3 -c 'from PIL import Image'
-  # Authorize the test executable inside this disposable application registry.
-  # The standalone test binary must be named pf, just like the installed CLI.
+  # A minimal headless KWin installation may not provide applications.menu.
+  # KApplicationTrader resolves restricted interfaces through the service
+  # registry, so give this private desktop a deterministic application menu.
+  export XDG_MENU_PREFIX=pf-
+  mkdir -p "$XDG_CONFIG_HOME/menus"
+  cat > "$XDG_CONFIG_HOME/menus/pf-applications.menu" <<'MENU'
+<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD Menu 1.0//EN"
+  "http://www.freedesktop.org/standards/menu-spec/1.0/menu.dtd">
+<Menu>
+  <Name>Applications</Name>
+  <DefaultAppDirs/>
+  <Include><Filename>io.github.nskaggs.perfuncted.desktop</Filename></Include>
+</Menu>
+MENU
+  # Authorize only the test executable inside the disposable application
+  # registry. The binary must be named pf, just like the installed CLI.
   scripts/install.sh --authorize-kwin "$PF_BIN"
   cp "$PF_BIN" "$workdir/unregistered-pf"
 fi
