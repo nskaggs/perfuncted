@@ -348,6 +348,21 @@ func (s *sessionCore) ensureOpen() error {
 	return nil
 }
 
+// requireKeyboardPacing rejects providers that cannot honor a requested delay
+// rather than silently dispatching with their usual timing.
+func requireKeyboardPacing(backend input.Inputter) (input.Inputter, error) {
+	switch backend.(type) {
+	case *input.XTestBackend, *input.WlVirtualBackend:
+		return backend, nil
+	default:
+		err := fmt.Errorf("explicit keyboard delay is supported only by X11 XTEST and wlroots virtual keyboard: %w", ErrUnsupported)
+		if backend != nil {
+			err = errors.Join(err, backend.Close())
+		}
+		return nil, err
+	}
+}
+
 func (s *sessionCore) openCapability(capability Capability) (any, error) {
 	return s.openCapabilityContext(context.Background(), capability)
 }
@@ -369,13 +384,21 @@ func (s *sessionCore) openCapabilityContext(ctx context.Context, capability Capa
 		return openCapabilityBackend(
 			ctx, s.Timeouts().Startup, capability,
 			func(ctx context.Context) (input.Inputter, error) {
+				_, paced := contextutil.InputKeyDelay(ctx)
 				if s.portalInput != nil {
+					if paced {
+						return nil, fmt.Errorf("explicit keyboard delay is not supported by remote-desktop input: %w", ErrUnsupported)
+					}
 					return openRemoteDesktopInput(ctx, s.env, *s.portalInput)
 				}
 				if s.pointerInput {
 					return input.OpenPointerRuntimeContext(ctx, s.env, maxX, maxY)
 				}
-				return openInput(ctx, s.env, maxX, maxY)
+				backend, openErr := openInput(ctx, s.env, maxX, maxY)
+				if openErr != nil || !paced {
+					return backend, openErr
+				}
+				return requireKeyboardPacing(backend)
 			},
 			nil,
 			func(backend input.Inputter) { s.input.Install(backend) },

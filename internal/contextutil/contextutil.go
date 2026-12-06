@@ -142,6 +142,19 @@ func ClipboardCommandStartup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(clipboardCommandStartupKey{}) == true
 }
 
+type inputKeyDelayKey struct{}
+
+// WithInputKeyDelay scopes an explicit keyboard pacing override to input startup.
+func WithInputKeyDelay(ctx context.Context, delay time.Duration) context.Context {
+	return context.WithValue(Default(ctx), inputKeyDelayKey{}, delay)
+}
+
+// InputKeyDelay distinguishes an explicit zero override from no override.
+func InputKeyDelay(ctx context.Context) (time.Duration, bool) {
+	delay, ok := Default(ctx).Value(inputKeyDelayKey{}).(time.Duration)
+	return delay, ok
+}
+
 type keyboardCommandStartupKey struct{}
 
 // WithKeyboardCommandStartup scopes virtual input setup to one keyboard command.

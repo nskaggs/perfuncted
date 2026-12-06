@@ -30,7 +30,7 @@ func inputCommandGroup() *cobra.Command {
 	return &cobra.Command{
 		Use:   "input",
 		Short: "Mouse and keyboard injection",
-		Long:  "Mouse and keyboard injection. X11 XTEST and wlroots virtual keyboard input use zero artificial key delay by default. Set PF_X11_INPUT_DELAY or PF_WAYLAND_KEY_DELAY to a Go duration (0 to 1s) for compatibility pacing. Other input backends and mouse hold intervals have independent timing policies.",
+		Long:  "Mouse and keyboard injection. X11 XTEST and wlroots virtual keyboard input use zero artificial key delay by default. Use --delay on type or sendkeys to override pacing (0 to 1s); PF_X11_INPUT_DELAY and PF_WAYLAND_KEY_DELAY remain environment defaults. Other input backends and mouse hold intervals have independent timing policies.",
 	}
 }
 
@@ -1081,6 +1081,7 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 		// Targeted sequences are preflighted and guarded at parser-defined boundaries.
 	}
 	var stdin, preserveClipboard bool
+	var delay time.Duration
 	var title, id, expectedActive string
 	cmd := &cobra.Command{
 		Use:   name + " <text>",
@@ -1088,6 +1089,13 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 		Long:  short + ". Successful dispatch does not prove application acceptance.",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			if cmd.Flags().Changed("delay") {
+				if delay < 0 || delay > time.Second {
+					return fmt.Errorf("--delay must be between 0 and 1s")
+				}
+				ctx = contextutil.WithInputKeyDelay(ctx, delay)
+			}
 			targeted, err := keyboardTarget(cmd, title, id)
 			if err != nil {
 				return err
@@ -1109,34 +1117,35 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 				return err
 			}
 			if !targeted {
-				return runUntargetedKeyboardText(cmd.Context(), open, syncIf, text, keys, preserveClipboard)
+				return runUntargetedKeyboardText(ctx, open, syncIf, text, keys, preserveClipboard)
 			}
 			if keys {
-				if _, validationErr := input.AtomicKeySequences(cmd.Context(), text); validationErr != nil {
+				if _, validationErr := input.AtomicKeySequences(ctx, text); validationErr != nil {
 					return validationErr
 				}
 			}
 			if openWindow == nil {
 				return fmt.Errorf("targeted input requires window capability")
 			}
-			pf, err := openWindow(cmd.Context())
+			pf, err := openWindow(ctx)
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
 			var dispatchErr error
 			if expected != nil {
-				dispatchErr = dispatchExpectedActive(cmd.Context(), pf, *expected, text, preserveClipboard)
+				dispatchErr = dispatchExpectedActive(ctx, pf, *expected, text, preserveClipboard)
 			} else {
-				dispatchErr = dispatchKeyboardTextMode(cmd.Context(), pf, title, id, text, keys, preserveClipboard)
+				dispatchErr = dispatchKeyboardTextMode(ctx, pf, title, id, text, keys, preserveClipboard)
 			}
 			if dispatchErr != nil {
 				return dispatchErr
 			}
-			return syncIf(cmd.Context(), pf)
+			return syncIf(ctx, pf)
 		},
 	}
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
+	cmd.Flags().DurationVar(&delay, "delay", 0, "keyboard pacing per key (X11 XTEST and wlroots, 0 to 1s; overrides environment default)")
 	if !keys {
 		cmd.Flags().BoolVar(&preserveClipboard, "preserve-clipboard", false, "fail rather than use any clipboard-writing fallback")
 		cmd.Flags().StringVar(&expectedActive, "expect-active", "", "expected identity JSON from window active-info; never activate another window")

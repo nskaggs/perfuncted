@@ -5209,3 +5209,24 @@ func TestCallerStreamSetupOverrideExpiresOnlyDuringSetup(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+func TestExplicitKeyboardPacingRejectsUnsupportedBackend(t *testing.T) {
+	original := openInput
+	defer func() { openInput = original }()
+	backend := &closeCountingInput{}
+	openInput = func(ctx context.Context, _ env.Runtime, _, _ int32) (input.Inputter, error) {
+		if delay, explicit := contextutil.InputKeyDelay(ctx); delay != 20*time.Millisecond || !explicit {
+			t.Fatalf("startup lost explicit pacing: %v %t", delay, explicit)
+		}
+		return backend, nil
+	}
+	ctx := contextutil.WithInputKeyDelay(context.Background(), 20*time.Millisecond)
+	session, err := Open(WithStartupContext(ctx), Require(CapabilityInput))
+	if session != nil {
+		_ = session.Close()
+		t.Fatal("opened unsupported backend")
+	}
+	if !errors.Is(err, ErrUnsupported) || backend.calls.Load() != 1 {
+		t.Fatalf("err=%v closes=%d", err, backend.calls.Load())
+	}
+}

@@ -88,7 +88,7 @@ func NewXTestBackend(displayName string) (*XTestBackend, error) {
 }
 
 func newXTestBackendContext(ctx context.Context, displayName string) (*XTestBackend, error) {
-	delay, err := configuredPacing("PF_X11_INPUT_DELAY", 0)
+	delay, err := startupPacing(ctx, "PF_X11_INPUT_DELAY")
 	if err != nil {
 		return nil, err
 	}

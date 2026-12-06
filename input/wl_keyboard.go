@@ -79,7 +79,7 @@ type wlKeyboard struct {
 // newWlKeyboard binds zwp_virtual_keyboard_manager_v1 and creates a virtual
 // keyboard. seatID is the wl_registry name of the wl_seat (required by protocol).
 func newWlKeyboard(cancel context.Context, ctx *wl.Context, registry *wl.Registry, mgrID, mgrVer, seatID uint32) (*wlKeyboard, error) {
-	delay, err := configuredPacing("PF_WAYLAND_KEY_DELAY", 0)
+	delay, err := startupPacing(cancel, "PF_WAYLAND_KEY_DELAY")
 	if err != nil {
 		return nil, err
 	}

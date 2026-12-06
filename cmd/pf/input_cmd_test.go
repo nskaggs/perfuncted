@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/input"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xtest"
@@ -1623,6 +1624,43 @@ func TestClipboardSafeExpectedActiveIdentity(t *testing.T) {
 				}
 			} else if len(inp.Calls) != 0 {
 				t.Fatalf("unexpected input=%v", inp.Calls)
+			}
+		})
+	}
+}
+
+func TestKeyboardDelayFlag(t *testing.T) {
+	for _, tc := range []struct {
+		args            []string
+		delay           time.Duration
+		explicit, valid bool
+	}{
+		{[]string{"type", "hello"}, 0, false, true},
+		{[]string{"type", "--delay", "0", "hello"}, 0, true, true},
+		{[]string{"sendkeys", "--delay", "20ms", "{enter}"}, 20 * time.Millisecond, true, true},
+		{[]string{"type", "--delay", "30ms", "--window", "Editor", "hello"}, 30 * time.Millisecond, true, true},
+		{[]string{"type", "--delay", "-1ms", "hello"}, 0, false, false},
+		{[]string{"sendkeys", "--delay", "1001ms", "{enter}"}, 0, false, false},
+		{[]string{"type", "--delay", "slow", "hello"}, 0, false, false},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			opened := 0
+			inp := &pftest.Inputter{}
+			mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "editor", Title: "Editor", AppID: "editor", Active: true}}}}
+			open := func(ctx context.Context) (*perfuncted.Session, error) {
+				opened++
+				got, explicit := contextutil.InputKeyDelay(ctx)
+				if got != tc.delay || explicit != tc.explicit {
+					t.Fatalf("delay=%v explicit=%t; want %v %t", got, explicit, tc.delay, tc.explicit)
+				}
+				return pftest.New(nil, inp, mgr, nil), nil
+			}
+			root := inputCmd(open, nil, open)
+			root.SetArgs(tc.args)
+			root.SilenceErrors, root.SilenceUsage = true, true
+			err := root.ExecuteContext(context.Background())
+			if (err == nil) != tc.valid || (opened == 1) != tc.valid {
+				t.Fatalf("err=%v opens=%d calls=%v", err, opened, inp.Calls)
 			}
 		})
 	}
