@@ -100,9 +100,11 @@ func (s operationScope) duration(class operationClass, extra time.Duration) time
 	duration := policy.Medium
 	switch class {
 	case scopeShort:
-		duration = policy.Short
-	case scopeLong, scopeWait, scopeCleanup, scopeBatch:
+		duration = contextutil.AddTimeoutAllowance(policy.Short, extra)
+	case scopeLong, scopeWait, scopeCleanup:
 		duration = policy.Long
+	case scopeBatch:
+		duration = contextutil.AddTimeoutAllowance(policy.Long, extra)
 	case scopeStartup:
 		duration = policy.Startup
 	case scopeDiagnostic:

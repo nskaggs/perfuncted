@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/input"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/keymap"
 	"github.com/nskaggs/perfuncted/v2/internal/sessionwindow"
 	"github.com/nskaggs/perfuncted/v2/window"
@@ -183,20 +184,34 @@ func (s *sessionCore) Type(text string) error { return s.Do(Type(text)) }
 // Key immediately sends one named key to the currently focused application.
 func (s *sessionCore) Key(name string) error { return s.Do(Key(name)) }
 
+func keyboardStepAllowance(ctx context.Context, steps []Step) time.Duration {
+	if delay, explicit := contextutil.InputKeyDelay(ctx); !explicit || delay <= 0 {
+		return 0
+	}
+	var extra time.Duration
+	for _, step := range steps {
+		switch step.kind {
+		case "type-literal", "type-literal-preserving-clipboard", "type-keys", "atomic-keys", "key", "hotkey":
+			extra = contextutil.AddTimeoutAllowance(extra, contextutil.KeyboardPacingAllowance(ctx, step.text))
+		}
+	}
+	return extra
+}
+
 // operationContext resolves a whole batch's deadline.
-func (s *Session) operationContext() (context.Context, func(*error), error) {
+func (s *Session) operationContext(steps ...Step) (context.Context, func(*error), error) {
 	if s == nil || s.core == nil {
 		return nil, nil, ErrNilSession
 	}
 	if err := s.core.ensureOpen(); err != nil {
 		return nil, nil, err
 	}
-	return s.operationScope().begin(scopeBatch, 0)
+	return s.operationScope().begin(scopeBatch, keyboardStepAllowance(s.scope.ctx, steps))
 }
 
 // Do executes steps after a single shared capability preflight.
 func (s *Session) Do(steps ...Step) (result error) {
-	ctx, cleanup, err := s.operationContext()
+	ctx, cleanup, err := s.operationContext(steps...)
 	if err != nil {
 		return err
 	}
@@ -354,7 +369,7 @@ func (t *WindowTarget) Do(steps ...Step) (result error) {
 	if t == nil || t.view == nil || t.view.core == nil {
 		return ErrNilSession
 	}
-	ctx, cleanup, err := t.view.operationContext()
+	ctx, cleanup, err := t.view.operationContext(steps...)
 	if err != nil {
 		return err
 	}
@@ -393,7 +408,7 @@ func (w *Window) do(activate bool, steps ...Step) (result error) {
 	}
 	s := w.state.id.session
 	view := &Session{core: s, scope: w.scope}
-	ctx, finish, err := view.operationContext()
+	ctx, finish, err := view.operationContext(steps...)
 	if err != nil {
 		return err
 	}
@@ -503,7 +518,7 @@ func (t *WindowTarget) WithTimeout(d time.Duration) *WindowTarget {
 // immediate gives single-step shortcuts the same default budget as Input.
 func (s *Session) immediate(step Step) error {
 	if s != nil && s.core != nil && s.scope.timeout == 0 {
-		s = s.WithTimeout(s.core.Timeouts().Short)
+		s = s.WithTimeout(contextutil.AddTimeoutAllowance(s.core.Timeouts().Short, keyboardStepAllowance(s.scope.ctx, []Step{step})))
 	}
 	return s.Do(step)
 }

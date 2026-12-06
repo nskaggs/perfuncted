@@ -141,6 +141,8 @@ func measure(messages <-chan *dbus.Message, portal, binary, png string) (map[str
 						field[dbus.ObjectPath](msg, dbus.FieldPath) == handle &&
 						!stoppedAt.IsZero() {
 						result["close_sent_ms"] = ms(stoppedAt)
+						// The monitor observes the Close request on the bus; this
+						// does not prove the portal processed it or dismissed UI.
 						result["received_ms"] = ms(started)
 					}
 				}

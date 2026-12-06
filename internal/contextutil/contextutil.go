@@ -149,6 +149,32 @@ func WithInputKeyDelay(ctx context.Context, delay time.Duration) context.Context
 	return context.WithValue(Default(ctx), inputKeyDelayKey{}, delay)
 }
 
+// AddTimeoutAllowance adds intentional work to a deadline budget without
+// overflowing time.Duration. An explicit caller deadline still caps the context.
+func AddTimeoutAllowance(base, extra time.Duration) time.Duration {
+	const maxDuration = time.Duration(1<<63 - 1)
+	if extra > 0 && base > maxDuration-extra {
+		return maxDuration
+	}
+	return base + extra
+}
+
+// KeyboardPacingAllowance bounds the intentional key holds and inter-key
+// sleeps on both supported backends. Each byte accounts for at most one key
+// tap, and wlroots can sleep twice per tap. Using bytes also bounds key syntax.
+func KeyboardPacingAllowance(ctx context.Context, text string) time.Duration {
+	delay, explicit := InputKeyDelay(ctx)
+	if !explicit || delay <= 0 || delay > time.Second {
+		return 0
+	}
+	const maxDuration = time.Duration(1<<63 - 1)
+	perByte := 2 * delay
+	if uint64(len(text)) > uint64(maxDuration/perByte) {
+		return maxDuration
+	}
+	return time.Duration(len(text)) * perByte
+}
+
 // InputKeyDelay distinguishes an explicit zero override from no override.
 func InputKeyDelay(ctx context.Context) (time.Duration, bool) {
 	delay, ok := Default(ctx).Value(inputKeyDelayKey{}).(time.Duration)

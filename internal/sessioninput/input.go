@@ -100,7 +100,7 @@ func (b *state) typeContext(ctx context.Context, text string) error {
 	if err := b.checkAvailable("keyboard"); err != nil {
 		return err
 	}
-	ctx, cancel := b.operationContext(ctx)
+	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(ctx, text))
 	defer cancel()
 	b.gate.Tracef("input", "type")
 	started := time.Now()
@@ -115,7 +115,7 @@ func (b *state) TypeLiteral(ctx context.Context, text string) error {
 	if err := b.checkAvailable("keyboard"); err != nil {
 		return err
 	}
-	ctx, cancel := b.operationContext(ctx)
+	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(ctx, text))
 	defer cancel()
 	b.gate.Tracef("input", "type-literal")
 	started := time.Now()
@@ -129,7 +129,7 @@ func (b *state) TypeLiteralPreservingClipboard(ctx context.Context, text string)
 	if err := b.checkAvailable("keyboard"); err != nil {
 		return err
 	}
-	ctx, cancel := b.operationContext(ctx)
+	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(ctx, text))
 	defer cancel()
 	b.gate.Tracef("input", "type-literal-preserving-clipboard")
 	return b.singleInputAction(ctx, "type-literal-preserving-clipboard", "keyboard", time.Now(), func() error { return input.TypeLiteralPreservingClipboard(ctx, b.backend, text) })

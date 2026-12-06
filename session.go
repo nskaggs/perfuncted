@@ -1055,7 +1055,7 @@ func (a bundleAdmission) InputContext(ctx context.Context, extra time.Duration) 
 	if ctx != nil && ctx.Value(scopeDeadlineKey{}) == true {
 		return ctx, func() {}
 	}
-	return a.base.backendContext(ctx, extra+a.base.session.Timeouts().Short)
+	return a.base.backendContext(ctx, contextutil.AddTimeoutAllowance(a.base.session.Timeouts().Short, extra))
 }
 func (a bundleAdmission) Tracef(component, format string, args ...any) {
 	a.base.traceAction(component, format, args...)

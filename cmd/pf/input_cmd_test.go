@@ -1665,3 +1665,118 @@ func TestKeyboardDelayFlag(t *testing.T) {
 		})
 	}
 }
+
+// TestKeyboardDelayControlledX11 exercises actual key dispatch beyond the
+// ordinary operation budget and release of a key when the caller cancels.
+func TestKeyboardDelayControlledX11(t *testing.T) {
+	if os.Getenv("PF_X11_OBSERVATION_INTEGRATION") != "1" {
+		t.Skip("requires isolated Xvfb")
+	}
+	display, stop, err := x11test.StartXvfbNoReset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	t.Setenv("DISPLAY", display)
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("WAYLAND_SOCKET", "")
+	t.Setenv("XDG_SESSION_TYPE", "x11")
+	t.Setenv("PF_FORCE_INPUT", "")
+	observer, err := xgb.NewConnDisplay(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+	screen := xproto.Setup(observer).DefaultScreen(observer)
+	id, err := xproto.NewWindowId(observer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mask := uint32(xproto.EventMaskKeyPress | xproto.EventMaskKeyRelease)
+	if err := xproto.CreateWindowChecked(observer, screen.RootDepth, id, screen.Root, 0, 0, 200, 200, 0, xproto.WindowClassInputOutput, screen.RootVisual, xproto.CwEventMask, []uint32{mask}).Check(); err != nil {
+		t.Fatal(err)
+	}
+	if err := xproto.MapWindowChecked(observer, id).Check(); err != nil {
+		t.Fatal(err)
+	}
+	if err := xproto.SetInputFocusChecked(observer, xproto.InputFocusNone, id, xproto.TimeCurrentTime).Check(); err != nil {
+		t.Fatal(err)
+	}
+	run := func(ctx context.Context, args ...string) error {
+		root := newRootCmd(defaultOpenPFFactory)
+		root.SetArgs(append([]string{"input"}, args...))
+		root.SilenceErrors, root.SilenceUsage = true, true
+		return root.ExecuteContext(ctx)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	const count = 55
+	start := time.Now()
+	if err := run(ctx, "type", "--delay", "100ms", strings.Repeat("a", count)); err != nil {
+		t.Fatalf("paced command: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 5*time.Second {
+		t.Fatalf("paced command returned too early: %v", elapsed)
+	}
+	observer.Sync()
+	presses, releases := drainPacedKeyEvents(t, observer)
+	if presses != count || releases != count {
+		t.Fatalf("paced command events: %d presses, %d releases; want %d each", presses, releases, count)
+	}
+	// Wait until the first key really reached the isolated window before
+	// canceling; do not confuse cancellation during startup with key cleanup.
+	stopCtx, stopCommand := context.WithCancel(ctx)
+	defer stopCommand()
+	done := make(chan error, 1)
+	go func() { done <- run(stopCtx, "type", "--delay", "1s", "ab") }()
+	deadline := time.After(5 * time.Second)
+	for {
+		event, eventErr := observer.PollForEvent()
+		if eventErr != nil {
+			t.Fatal(eventErr)
+		}
+		if _, ok := event.(xproto.KeyPressEvent); ok {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("no paced key press before cancellation")
+		case commandErr := <-done:
+			t.Fatalf("command ended before cancellation: %v", commandErr)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	stopCommand()
+	select {
+	case commandErr := <-done:
+		if !errors.Is(commandErr, context.Canceled) {
+			t.Fatalf("cancellation lost: %v", commandErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("paced command did not terminate after cancellation")
+	}
+	observer.Sync()
+	presses, releases = drainPacedKeyEvents(t, observer)
+	if presses != 0 || releases != 1 {
+		t.Fatalf("cancellation events: %d extra presses, %d releases", presses, releases)
+	}
+}
+
+func drainPacedKeyEvents(t *testing.T, observer *xgb.Conn) (presses, releases int) {
+	t.Helper()
+	for {
+		event, err := observer.PollForEvent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event == nil {
+			return
+		}
+		switch event.(type) {
+		case xproto.KeyPressEvent:
+			presses++
+		case xproto.KeyReleaseEvent:
+			releases++
+		}
+	}
+}

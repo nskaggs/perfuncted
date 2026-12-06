@@ -6,6 +6,7 @@ import (
 	accessibility "github.com/nskaggs/perfuncted/v2/accessibility"
 	find "github.com/nskaggs/perfuncted/v2/find"
 	input "github.com/nskaggs/perfuncted/v2/input"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	output "github.com/nskaggs/perfuncted/v2/output"
 	screen "github.com/nskaggs/perfuncted/v2/screen"
 	window "github.com/nskaggs/perfuncted/v2/window"
@@ -319,7 +320,7 @@ func (h InputBundle) Sync() (err error) {
 
 // SendKeys performs the scoped Type operation.
 func (h InputBundle) SendKeys(text string) (err error) {
-	ctx, finish, err := h.operationScope().begin(scopeShort, 0)
+	ctx, finish, err := h.operationScope().begin(scopeShort, contextutil.KeyboardPacingAllowance(h.scope.ctx, text))
 	if err != nil {
 		return
 	}
@@ -329,7 +330,7 @@ func (h InputBundle) SendKeys(text string) (err error) {
 
 // Type performs the scoped TypeLiteral operation.
 func (h InputBundle) Type(text string) (err error) {
-	ctx, finish, err := h.operationScope().begin(scopeShort, 0)
+	ctx, finish, err := h.operationScope().begin(scopeShort, contextutil.KeyboardPacingAllowance(h.scope.ctx, text))
 	if err != nil {
 		return
 	}
@@ -339,7 +340,7 @@ func (h InputBundle) Type(text string) (err error) {
 
 // TypePreservingClipboard sends literal text without changing the clipboard, or fails if unsupported.
 func (h InputBundle) TypePreservingClipboard(text string) (err error) {
-	ctx, finish, err := h.operationScope().begin(scopeShort, 0)
+	ctx, finish, err := h.operationScope().begin(scopeShort, contextutil.KeyboardPacingAllowance(h.scope.ctx, text))
 	if err != nil {
 		return
 	}
