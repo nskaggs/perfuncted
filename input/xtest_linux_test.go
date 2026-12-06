@@ -2267,3 +2267,26 @@ func TestEnsureKeymapPrefersATypableLevelForARepeatedKeysym(t *testing.T) {
 		t.Fatalf("the keysym is reported untypable: %v", err)
 	}
 }
+
+func TestXTestMouseClicksIgnoreKeyboardPacing(t *testing.T) {
+	backend, events := newTestXTestBackend(t, 1, []xproto.Keysym{'a'}, nil)
+	t.Cleanup(func() { _ = backend.Close() })
+	backend.delay = time.Hour
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	want := make([]xtestEvent, 0, 12)
+	for range 4 {
+		if err := backend.MouseClick(ctx, 12, 34, 1); err != nil {
+			t.Fatalf("mouse click inherited keyboard pacing: %v", err)
+		}
+		want = append(want, xtestEvent{eventType: xproto.MotionNotify},
+			xtestEvent{eventType: xproto.ButtonPress, detail: 1},
+			xtestEvent{eventType: xproto.ButtonRelease, detail: 1})
+	}
+	if !sameXTestEvents(*events, want) {
+		t.Fatalf("mouse click events = %+v, want %+v", *events, want)
+	}
+	if backend.keyboardPacing() != time.Hour {
+		t.Fatal("mouse clicks altered keyboard pacing")
+	}
+}

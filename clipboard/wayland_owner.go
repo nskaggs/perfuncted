@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -63,6 +64,10 @@ func ServeWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 		return err
 	}
 	source := &clipboardOwnerSource{data: data, transfers: make(chan struct{}, 32)}
+	// The data requests carry independent file descriptors. Once the
+	// compositor cancels the selection, stop dispatching but let accepted
+	// requests finish before the owner process exits.
+	defer source.drainTransfers()
 	source.OnEvent = source.onEvent
 	s.Ctx.Register(source)
 	requests = appendClipboardRequest(requests, manager.ID(), 0, source.ID()) // create_data_source
@@ -164,7 +169,15 @@ type clipboardOwnerSource struct {
 	wl.RawProxy
 	data      []byte
 	transfers chan struct{}
+	active    sync.WaitGroup
 	canceled  bool
+}
+
+// drainTransfers is called after the last dispatch (including setup errors).
+// Each admitted write has its own bounded deadline.
+func (s *clipboardOwnerSource) drainTransfers() {
+	s.canceled = true
+	s.active.Wait()
 }
 
 func (s *clipboardOwnerSource) EventHasFD(opcode uint32) bool { return opcode == 0 }
@@ -180,13 +193,17 @@ func (s *clipboardOwnerSource) onEvent(opcode uint32, fd int, data []byte) {
 	}
 	select {
 	case s.transfers <- struct{}{}:
-		go func() {
+		s.active.Go(func() {
 			defer func() { <-s.transfers }()
 			out := os.NewFile(uintptr(fd), "clipboard-request")
 			defer out.Close()
-			_ = out.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			// Refuse descriptors without deadline support: the owner must
+			// be able to drain even when a reader stops consuming bytes.
+			if err := out.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				return
+			}
 			_, _ = out.Write(s.data)
-		}()
+		})
 	default:
 		_ = unix.Close(fd)
 	}

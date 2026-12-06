@@ -812,3 +812,49 @@ func TestKWinSyncReportsMissingScriptingService(t *testing.T) {
 		t.Fatalf("sync after KWin release = %v", err)
 	}
 }
+
+func TestSyntheticKWinCloseReturnsAuthenticatedOwner(t *testing.T) {
+	manager, provider := newSyntheticKWinManager(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	const id = "{a0123456-1234-5678-9abc-0123456789ab}"
+	const row = `[{"id":"{a0123456-1234-5678-9abc-0123456789ab}","title":"Editor","app_id":"editor","class":"Editor","pid":33,"x":10,"y":20,"width":700,"height":480,"active":true}]`
+	provider.listOverride = row
+	closed, err := manager.RequestCloseByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := manager.InfoByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closed.StableID() != id || closed.KWinOwner == "" || closed.KWinOwner != current.KWinOwner {
+		t.Fatalf("close returned incomplete identity: close=%+v current=%+v", closed, current)
+	}
+	// A compositor restart must produce a different authenticated owner,
+	// even if it reports the same UUID, process and application identity.
+	if _, err := provider.conn.ReleaseName(kwinScriptSvc); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := dbusutil.SessionBusAddressContext(ctx, provider.busAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacement.Close()
+	if reply, err := replacement.RequestName(kwinScriptSvc, dbus.NameFlagDoNotQueue); err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
+		t.Fatalf("own replacement service: %v %v", reply, err)
+	}
+	next := &syntheticKWinScriptService{conn: replacement, listOverride: row}
+	if err := replacement.ExportWithMap(next, map[string]string{
+		"LoadScript": "loadScript", "Start": "start", "UnloadScript": "unloadScript",
+	}, kwinScriptPath, kwinScriptIface); err != nil {
+		t.Fatal(err)
+	}
+	refreshed, err := manager.InfoByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.StableID() != closed.StableID() || refreshed.KWinOwner == "" || refreshed.KWinOwner == closed.KWinOwner {
+		t.Fatalf("replacement identity not distinguished: close=%+v replacement=%+v", closed, refreshed)
+	}
+}

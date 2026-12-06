@@ -96,3 +96,60 @@ func pasteKeyEvents(t *testing.T, observer *xgb.Conn) (presses, releases int) {
 		}
 	}
 }
+
+func TestClickBatchDoesNotInheritKeyboardPacing(t *testing.T) {
+	if _, err := exec.LookPath("Xvfb"); err != nil {
+		t.Skip("requires Xvfb")
+	}
+	display, stop, err := x11test.StartXvfbNoReset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	observer, err := xgb.NewConnDisplay(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+	screen := xproto.Setup(observer).DefaultScreen(observer)
+	id, err := xproto.NewWindowId(observer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mask := uint32(xproto.EventMaskButtonPress | xproto.EventMaskButtonRelease)
+	if err := xproto.CreateWindowChecked(observer, screen.RootDepth, id, screen.Root, 0, 0, 200, 200, 0, xproto.WindowClassInputOutput, screen.RootVisual, xproto.CwEventMask, []uint32{mask}).Check(); err != nil {
+		t.Fatal(err)
+	}
+	if err := xproto.MapWindowChecked(observer, id).Check(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PF_X11_INPUT_DELAY", "1s")
+	backend, err := input.NewXTestBackend(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf := wrapSession(newSessionForTesting(nil, backend, nil, nil, nil))
+	t.Cleanup(func() { _ = pf.Close() })
+	if err := pf.WithTimeout(2*time.Second).Do(Click(12, 34), Click(23, 45), Click(34, 56)); err != nil {
+		t.Fatalf("click-only batch inherited keyboard pacing: %v", err)
+	}
+	observer.Sync()
+	var presses, releases int
+	for {
+		event, err := observer.PollForEvent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch event.(type) {
+		case nil:
+			if presses != 3 || releases != 3 {
+				t.Fatalf("expected three complete clicks, got %d presses and %d releases", presses, releases)
+			}
+			return
+		case xproto.ButtonPressEvent:
+			presses++
+		case xproto.ButtonReleaseEvent:
+			releases++
+		}
+	}
+}

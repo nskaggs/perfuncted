@@ -999,7 +999,8 @@ func (k *KWinScriptManager) RequestCloseByID(ctx context.Context, id string) (In
 		return Info{}, ErrWindowNotFound
 	}
 	ctx = contextutil.Default(ctx)
-	data, err := k.runScript(ctx, func(destination, iface string) string {
+	var owner string
+	data, err := k.runScriptWithOwner(ctx, &owner, func(destination, iface string) string {
 		selector, _ := json.Marshal(id)
 		closeAction := fmt.Sprintf(kwinCloseSelectedWindow, strconv.IntSize-1, kwinScriptErrorPrefix)
 		return fmt.Sprintf(kwinWindowSnapshot, selector, false, "selected = w;", closeAction, destination, iface)
@@ -1020,6 +1021,7 @@ func (k *KWinScriptManager) RequestCloseByID(ctx context.Context, id string) (In
 	if len(infos) != 1 || infos[0].StableID() != id {
 		return Info{}, ErrWindowNotFound
 	}
+	infos[0].KWinOwner = owner
 	return infos[0], nil
 }
 

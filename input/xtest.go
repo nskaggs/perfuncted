@@ -1151,8 +1151,9 @@ func (b *XTestBackend) pressAndRelease(ctx context.Context, button int) error {
 	if err := b.pressMouseButton(ctx, button); err != nil {
 		return err
 	}
-	holdErr := sleepContext(ctx, b.delay)
-	return errors.Join(holdErr, b.dispatchMouseButton(xproto.ButtonRelease, button))
+	// Compatibility pacing applies only to keyboard events. Release the
+	// mouse button even if cancellation arrived after the checked press.
+	return errors.Join(contextOutcome(ctx), b.dispatchMouseButton(xproto.ButtonRelease, button))
 }
 
 // MouseDown presses button.
