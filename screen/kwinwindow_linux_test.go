@@ -53,7 +53,10 @@ func TestKWinWindowFrameTransport(t *testing.T) {
 				if method != kwinShotIface+".CaptureWindow" || len(args) != 3 || args[0] != testKWinUUID {
 					t.Fatalf("unexpected call: %s %v", method, args)
 				}
-				options := args[1].(map[string]dbus.Variant)
+				options, ok := args[1].(map[string]dbus.Variant)
+				if !ok {
+					t.Fatalf("unexpected options type: %T", args[1])
+				}
 				for key, want := range map[string]bool{"include-decoration": true, "native-resolution": false, "include-shadow": false, "include-cursor": false} {
 					if options[key].Value() != want {
 						t.Fatalf("%s=%v, want %t", key, options[key], want)
@@ -62,7 +65,11 @@ func TestKWinWindowFrameTransport(t *testing.T) {
 				if tc.reply != "" {
 					return &dbus.Call{Err: dbus.Error{Name: tc.reply}}
 				}
-				if _, err := unix.Write(int(args[2].(dbus.UnixFD)), make([]byte, tc.length)); err != nil {
+				fd, ok := args[2].(dbus.UnixFD)
+				if !ok {
+					t.Fatalf("unexpected descriptor type: %T", args[2])
+				}
+				if _, err := unix.Write(int(fd), make([]byte, tc.length)); err != nil {
 					t.Fatal(err)
 				}
 				return &dbus.Call{Body: []any{map[string]dbus.Variant{

@@ -84,7 +84,7 @@ func validKWinWindowUUID(id string) bool {
 				return false
 			}
 		default:
-			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
 				return false
 			}
 		}
@@ -261,13 +261,20 @@ func decodeKWinWindowFrame(ctx context.Context, r *os.File, results map[string]d
 	if results["type"].Value() != "raw" || results["scale"].Value() != float64(1) {
 		return nil, fmt.Errorf("screen/kwin: expected raw scale-1 window frame: %w", ErrKWinWindowFrameUnsupported)
 	}
-	for _, key := range []string{"width", "height", "stride", "format"} {
+	width, ok := results["width"].Value().(uint32)
+	if !ok {
+		return nil, errors.New("screen/kwin: missing or invalid window frame width")
+	}
+	height, ok := results["height"].Value().(uint32)
+	if !ok {
+		return nil, errors.New("screen/kwin: missing or invalid window frame height")
+	}
+	for _, key := range []string{"stride", "format"} {
 		if _, ok := results[key].Value().(uint32); !ok {
 			return nil, fmt.Errorf("screen/kwin: missing or invalid window frame %s", key)
 		}
 	}
-	if int64(results["width"].Value().(uint32)) != int64(size.X) ||
-		int64(results["height"].Value().(uint32)) != int64(size.Y) {
+	if int64(width) != int64(size.X) || int64(height) != int64(size.Y) {
 		return nil, fmt.Errorf("screen/kwin: frame size does not match logical window geometry: %w", ErrKWinWindowFrameUnsupported)
 	}
 	readCtx, release, err := prepareKWinPipeRead(ctx, r)
