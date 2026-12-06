@@ -25,8 +25,10 @@ type Session struct {
 	ref       *sessionRef
 	globalsMu sync.RWMutex
 	globals   []GlobalEvent
-	closeMu   sync.Mutex
-	closeDone bool
+	// Only the opening goroutine can see the registry until its first sync.
+	registryStarting bool
+	closeMu          sync.Mutex
+	closeDone        bool
 }
 
 // sessionRef tracks a cached session and its reference count.
@@ -147,11 +149,12 @@ func openSession(cancel context.Context, sock string, receiveFDs bool, keep func
 	r := &Registry{}
 	ctx.Register(r)
 	canonical := &Session{
-		Sock:     sock,
-		Ctx:      ctx,
-		Display:  d,
-		Registry: r,
-		globals:  make([]GlobalEvent, 0),
+		Sock:             sock,
+		Ctx:              ctx,
+		Display:          d,
+		Registry:         r,
+		globals:          make([]GlobalEvent, 0),
+		registryStarting: true,
 	}
 	if keep == nil {
 		r.SetGlobalHandler(canonical.addGlobal)
@@ -177,6 +180,7 @@ func openSession(cancel context.Context, sock string, receiveFDs bool, keep func
 		_ = ctx.Close()
 		return nil, err
 	}
+	canonical.registryStarting = false
 
 	return canonical, nil
 }
@@ -246,6 +250,17 @@ func (s *Session) GlobalsSnapshot() []GlobalEvent {
 	return slices.Clone(canonical.globals)
 }
 
+// AppendGlobalsSnapshot appends an independent registry snapshot to dst.
+func (s *Session) AppendGlobalsSnapshot(dst []GlobalEvent) []GlobalEvent {
+	canonical := s.canonical()
+	if canonical == nil {
+		return dst
+	}
+	canonical.globalsMu.RLock()
+	defer canonical.globalsMu.RUnlock()
+	return append(dst, canonical.globals...)
+}
+
 func (s *Session) canonical() *Session {
 	if s == nil {
 		return nil
@@ -261,8 +276,10 @@ func (s *Session) addGlobal(ev GlobalEvent) {
 	if canonical == nil {
 		return
 	}
-	canonical.globalsMu.Lock()
-	defer canonical.globalsMu.Unlock()
+	if !canonical.registryStarting {
+		canonical.globalsMu.Lock()
+		defer canonical.globalsMu.Unlock()
+	}
 	for i, existing := range canonical.globals {
 		if existing.Name == ev.Name {
 			canonical.globals[i] = ev
@@ -279,8 +296,13 @@ func (s *Session) removeGlobal(name uint32) {
 	if canonical == nil {
 		return
 	}
-	canonical.globalsMu.Lock()
-	defer canonical.globalsMu.Unlock()
+	if !canonical.registryStarting {
+		canonical.globalsMu.Lock()
+		defer canonical.globalsMu.Unlock()
+	}
+	if n := len(canonical.globals); n == 0 || name > canonical.globals[n-1].Name {
+		return
+	}
 	remaining := canonical.globals[:0]
 	for _, ev := range canonical.globals {
 		if ev.Name != name {

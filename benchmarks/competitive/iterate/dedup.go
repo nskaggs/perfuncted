@@ -17,6 +17,66 @@ type artifactKey struct {
 	filesystem uint64
 }
 
+type executableIdentity struct {
+	Device uint64 `json:"device"`
+	Inode  uint64 `json:"inode"`
+	Size   int64  `json:"size"`
+}
+
+// Consolidate the copies only after the fixture exits. Until then every copy
+// needs its own inode so a residency check or eviction affects only that arm.
+func retainFixtureExecutables(stageDir, artifacts string, attempts []attempt) {
+	copies := make(map[string]executableIdentity)
+	for _, a := range attempts {
+		if a.ExecutableCopy != "" && a.ExecutableIdentity != nil {
+			identity, found := copies[a.ExecutableCopy]
+			if !found {
+				copies[a.ExecutableCopy] = *a.ExecutableIdentity
+			} else if identity != *a.ExecutableIdentity {
+				// A path that changed identity must retain its independent copy.
+				copies[a.ExecutableCopy] = executableIdentity{}
+			}
+		}
+	}
+	for path, identity := range copies {
+		if err := retainFixtureExecutable(stageDir, artifacts, path, identity); err != nil {
+			fmt.Fprintf(os.Stderr, "keeping fixture executable %s: %v\n", path, err)
+		}
+	}
+}
+
+func retainFixtureExecutable(stageDir, artifacts, path string, identity executableIdentity) error {
+	root, err := filepath.EvalSymlinks(filepath.Join(stageDir, "executables"))
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		return fmt.Errorf("path is outside its fixture executable directory")
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	if resolved != path {
+		return fmt.Errorf("path is not a private fixture copy")
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	if !info.Mode().IsRegular() || info.Mode()&0100 == 0 || stat.Nlink != 1 ||
+		identity != (executableIdentity{uint64(stat.Dev), uint64(stat.Ino), info.Size()}) {
+		return fmt.Errorf("file does not match the private inode recorded by the fixture")
+	}
+	digest, err := fileDigest(path)
+	if err != nil {
+		return err
+	}
+	return retainArtifact(path, artifacts, digest)
+}
+
 func deduplicateEvidence() error {
 	apply := flag.Bool("apply", false, "replace byte-identical artifacts with hard links")
 	flag.Parse()

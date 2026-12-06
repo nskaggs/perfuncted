@@ -50,44 +50,49 @@ type StateReader interface {
 	MouseButtonState(context.Context, int) (StateObservation, error)
 }
 
-var stateKeysyms = map[string][]xproto.Keysym{
-	"shift":       {0xffe1, 0xffe2},
-	"ctrl":        {0xffe3, 0xffe4},
-	"control":     {0xffe3, 0xffe4},
-	"alt":         {0xffe9, 0xffea},
-	"super":       {0xffeb, 0xffec},
-	"meta":        {0xffeb, 0xffec},
-	"win":         {0xffeb, 0xffec},
-	"shift_l":     {0xffe1},
-	"leftshift":   {0xffe1},
-	"shift_r":     {0xffe2},
-	"rightshift":  {0xffe2},
-	"ctrl_l":      {0xffe3},
-	"control_l":   {0xffe3},
-	"leftctrl":    {0xffe3},
-	"ctrl_r":      {0xffe4},
-	"control_r":   {0xffe4},
-	"rightctrl":   {0xffe4},
-	"alt_l":       {0xffe9},
-	"leftalt":     {0xffe9},
-	"alt_r":       {0xffea},
-	"rightalt":    {0xffea},
-	"super_l":     {0xffeb},
-	"leftsuper":   {0xffeb},
-	"super_r":     {0xffec},
-	"rightsuper":  {0xffec},
-	"capslock":    {0xffe5},
-	"caps_lock":   {0xffe5},
-	"numlock":     {0xff7f},
-	"num_lock":    {0xff7f},
-	"scrolllock":  {0xff14},
-	"scroll_lock": {0xff14},
+func stateKeysyms(name string) []xproto.Keysym {
+	switch name {
+	case "shift":
+		return []xproto.Keysym{0xffe1, 0xffe2}
+	case "ctrl", "control":
+		return []xproto.Keysym{0xffe3, 0xffe4}
+	case "alt":
+		return []xproto.Keysym{0xffe9, 0xffea}
+	case "super", "meta", "win":
+		return []xproto.Keysym{0xffeb, 0xffec}
+	case "shift_l", "leftshift":
+		return []xproto.Keysym{0xffe1}
+	case "shift_r", "rightshift":
+		return []xproto.Keysym{0xffe2}
+	case "ctrl_l", "control_l", "leftctrl":
+		return []xproto.Keysym{0xffe3}
+	case "ctrl_r", "control_r", "rightctrl":
+		return []xproto.Keysym{0xffe4}
+	case "alt_l", "leftalt":
+		return []xproto.Keysym{0xffe9}
+	case "alt_r", "rightalt":
+		return []xproto.Keysym{0xffea}
+	case "super_l", "leftsuper":
+		return []xproto.Keysym{0xffeb}
+	case "super_r", "rightsuper":
+		return []xproto.Keysym{0xffec}
+	case "capslock", "caps_lock":
+		return []xproto.Keysym{0xffe5}
+	case "numlock", "num_lock":
+		return []xproto.Keysym{0xff7f}
+	case "scrolllock", "scroll_lock":
+		return []xproto.Keysym{0xff14}
+	}
+	return nil
 }
 
-var stateLockKeysyms = map[string]xproto.Keysym{
-	"capslock":   0xffe5,
-	"numlock":    0xff7f,
-	"scrolllock": 0xff14,
+var stateLocks = [...]struct {
+	name   string
+	symbol xproto.Keysym
+}{
+	{"capslock", 0xffe5},
+	{"numlock", 0xff7f},
+	{"scrolllock", 0xff14},
 }
 
 func normalizeStateKey(name string) (string, []xproto.Keysym, error) {
@@ -95,10 +100,10 @@ func normalizeStateKey(name string) (string, []xproto.Keysym, error) {
 	if name == "" || strings.ContainsRune(name, '\x00') {
 		return "", nil, fmt.Errorf("%w: key name must be non-empty", ErrInvalidStateQuery)
 	}
-	if symbols, ok := stateKeysyms[name]; ok {
+	if symbols := stateKeysyms(name); symbols != nil {
 		return name, symbols, nil
 	}
-	if symbol, ok := keysymForName[name]; ok {
+	if symbol := keysymForName(name); symbol != 0 {
 		return name, []xproto.Keysym{symbol}, nil
 	}
 	return "", nil, fmt.Errorf("%w: unsupported key name %q", ErrInvalidStateQuery, name)
@@ -113,11 +118,12 @@ func ValidateKeyStateQuery(name string) error {
 func normalizeLockStateName(name string) (string, xproto.Keysym, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	name = strings.ReplaceAll(name, "_", "")
-	symbol, ok := stateLockKeysyms[name]
-	if !ok {
-		return "", 0, fmt.Errorf("%w: unsupported lock state %q", ErrInvalidStateQuery, name)
+	for _, lock := range stateLocks {
+		if name == lock.name {
+			return name, lock.symbol, nil
+		}
 	}
-	return name, symbol, nil
+	return "", 0, fmt.Errorf("%w: unsupported lock state %q", ErrInvalidStateQuery, name)
 }
 
 // ValidateLockStateQuery rejects unsupported lock names before opening an observer.

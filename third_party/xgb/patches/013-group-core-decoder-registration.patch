@@ -1,0 +1,642 @@
+diff --git a/source/xproto/xproto.go b/final/xproto/xproto.go
+index e1878218..d27e9e19 100644
+--- a/source/xproto/xproto.go
++++ b/final/xproto/xproto.go
+@@ -9,6 +9,76 @@ import (
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
+ )
+ 
++var coreErrorDecoders = [...]xgb.NewErrorFun{
++	1:  RequestErrorNew,
++	2:  ValueErrorNew,
++	3:  WindowErrorNew,
++	4:  PixmapErrorNew,
++	5:  AtomErrorNew,
++	6:  CursorErrorNew,
++	7:  FontErrorNew,
++	8:  MatchErrorNew,
++	9:  DrawableErrorNew,
++	10: AccessErrorNew,
++	11: AllocErrorNew,
++	12: ColormapErrorNew,
++	13: GContextErrorNew,
++	14: IDChoiceErrorNew,
++	15: NameErrorNew,
++	16: LengthErrorNew,
++	17: ImplementationErrorNew,
++}
++
++var coreEventDecoders = [...]xgb.NewEventFun{
++	2:  KeyPressEventNew,
++	3:  KeyReleaseEventNew,
++	4:  ButtonPressEventNew,
++	5:  ButtonReleaseEventNew,
++	6:  MotionNotifyEventNew,
++	7:  EnterNotifyEventNew,
++	8:  LeaveNotifyEventNew,
++	9:  FocusInEventNew,
++	10: FocusOutEventNew,
++	11: KeymapNotifyEventNew,
++	12: ExposeEventNew,
++	13: GraphicsExposureEventNew,
++	14: NoExposureEventNew,
++	15: VisibilityNotifyEventNew,
++	16: CreateNotifyEventNew,
++	17: DestroyNotifyEventNew,
++	18: UnmapNotifyEventNew,
++	19: MapNotifyEventNew,
++	20: MapRequestEventNew,
++	21: ReparentNotifyEventNew,
++	22: ConfigureNotifyEventNew,
++	23: ConfigureRequestEventNew,
++	24: GravityNotifyEventNew,
++	25: ResizeRequestEventNew,
++	26: CirculateNotifyEventNew,
++	27: CirculateRequestEventNew,
++	28: PropertyNotifyEventNew,
++	29: SelectionClearEventNew,
++	30: SelectionRequestEventNew,
++	31: SelectionNotifyEventNew,
++	32: ColormapNotifyEventNew,
++	33: ClientMessageEventNew,
++	34: MappingNotifyEventNew,
++	35: GeGenericEventNew,
++}
++
++func init() {
++	for code, constructor := range coreErrorDecoders {
++		if constructor != nil {
++			xgb.NewErrorFuncs[code] = constructor
++		}
++	}
++	for code, constructor := range coreEventDecoders {
++		if constructor != nil {
++			xgb.NewEventFuncs[code] = constructor
++		}
++	}
++}
++
+ // Setup parses the setup bytes retrieved when
+ // connecting into a SetupInfo struct.
+ func Setup(c *xgb.Conn) *SetupInfo {
+@@ -56,10 +126,6 @@ func (err AccessError) Error() string {
+ 	return "BadAccess {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[10] = AccessErrorNew
+-}
+-
+ const (
+ 	AccessControlDisable = 0
+ 	AccessControlEnable  = 1
+@@ -99,10 +165,6 @@ func (err AllocError) Error() string {
+ 	return "BadAlloc {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[11] = AllocErrorNew
+-}
+-
+ const (
+ 	AllowAsyncPointer   = 0
+ 	AllowSyncPointer    = 1
+@@ -318,10 +380,6 @@ func (err AtomError) Error() string {
+ 	return "BadAtom {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[5] = AtomErrorNew
+-}
+-
+ const (
+ 	AutoRepeatModeOff     = 0
+ 	AutoRepeatModeOn      = 1
+@@ -514,10 +572,6 @@ func (v ButtonPressEvent) String() string {
+ 	return "ButtonPress {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[4] = ButtonPressEventNew
+-}
+-
+ // ButtonRelease is the event number for a ButtonReleaseEvent.
+ const ButtonRelease = 5
+ 
+@@ -559,10 +613,6 @@ func (v ButtonReleaseEvent) String() string {
+ 	return "ButtonRelease {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[5] = ButtonReleaseEventNew
+-}
+-
+ const (
+ 	CapStyleNotLast    = 0
+ 	CapStyleButt       = 1
+@@ -796,10 +846,6 @@ func (v CirculateNotifyEvent) String() string {
+ 	return "CirculateNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[26] = CirculateNotifyEventNew
+-}
+-
+ // CirculateRequest is the event number for a CirculateRequestEvent.
+ const CirculateRequest = 27
+ 
+@@ -833,10 +879,6 @@ func (v CirculateRequestEvent) String() string {
+ 	return "CirculateRequest {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[27] = CirculateRequestEventNew
+-}
+-
+ // ClientMessage is the event number for a ClientMessageEvent.
+ const ClientMessage = 33
+ 
+@@ -917,10 +959,6 @@ func (v ClientMessageEvent) String() string {
+ 	return "ClientMessage {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[33] = ClientMessageEventNew
+-}
+-
+ // ClientMessageDataUnion is a represention of the ClientMessageDataUnion union type.
+ // Note that to *create* a Union, you should *never* create
+ // this struct directly (unless you know what you're doing).
+@@ -1251,10 +1289,6 @@ func (err ColormapError) Error() string {
+ 	return "BadColormap {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[12] = ColormapErrorNew
+-}
+-
+ const (
+ 	ColormapAllocNone = 0
+ 	ColormapAllocAll  = 1
+@@ -1356,10 +1390,6 @@ func (v ColormapNotifyEvent) String() string {
+ 	return "ColormapNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[32] = ColormapNotifyEventNew
+-}
+-
+ const (
+ 	ColormapStateUninstalled = 0
+ 	ColormapStateInstalled   = 1
+@@ -1511,10 +1541,6 @@ func (v ConfigureNotifyEvent) String() string {
+ 	return "ConfigureNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[22] = ConfigureNotifyEventNew
+-}
+-
+ // ConfigureRequest is the event number for a ConfigureRequestEvent.
+ const ConfigureRequest = 23
+ 
+@@ -1641,10 +1667,6 @@ func (v ConfigureRequestEvent) String() string {
+ 	return "ConfigureRequest {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[23] = ConfigureRequestEventNew
+-}
+-
+ const (
+ 	CoordModeOrigin   = 0
+ 	CoordModePrevious = 1
+@@ -1778,10 +1800,6 @@ func (v CreateNotifyEvent) String() string {
+ 	return "CreateNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[16] = CreateNotifyEventNew
+-}
+-
+ type Cursor uint32
+ 
+ func NewCursorId(c *xgb.Conn) (Cursor, error) {
+@@ -1830,10 +1848,6 @@ func (err CursorError) Error() string {
+ 	return "BadCursor {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[6] = CursorErrorNew
+-}
+-
+ const (
+ 	CwBackPixmap       = 1
+ 	CwBackPixel        = 2
+@@ -1998,10 +2012,6 @@ func (v DestroyNotifyEvent) String() string {
+ 	return "DestroyNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[17] = DestroyNotifyEventNew
+-}
+-
+ type Drawable uint32
+ 
+ func NewDrawableId(c *xgb.Conn) (Drawable, error) {
+@@ -2046,10 +2056,6 @@ func (err DrawableError) Error() string {
+ 	return "BadDrawable {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[9] = DrawableErrorNew
+-}
+-
+ // EnterNotify is the event number for a EnterNotifyEvent.
+ const EnterNotify = 7
+ 
+@@ -2192,10 +2198,6 @@ func (v EnterNotifyEvent) String() string {
+ 	return "EnterNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[7] = EnterNotifyEventNew
+-}
+-
+ const (
+ 	EventMaskNoEvent              = 0
+ 	EventMaskKeyPress             = 1
+@@ -2329,10 +2331,6 @@ func (v ExposeEvent) String() string {
+ 	return "Expose {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[12] = ExposeEventNew
+-}
+-
+ const (
+ 	ExposuresNotAllowed = 0
+ 	ExposuresAllowed    = 1
+@@ -2434,10 +2432,6 @@ func (v FocusInEvent) String() string {
+ 	return "FocusIn {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[9] = FocusInEventNew
+-}
+-
+ // FocusOut is the event number for a FocusOutEvent.
+ const FocusOut = 10
+ 
+@@ -2471,10 +2465,6 @@ func (v FocusOutEvent) String() string {
+ 	return "FocusOut {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[10] = FocusOutEventNew
+-}
+-
+ type Font uint32
+ 
+ func NewFontId(c *xgb.Conn) (Font, error) {
+@@ -2519,10 +2509,6 @@ func (err FontError) Error() string {
+ 	return "BadFont {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[7] = FontErrorNew
+-}
+-
+ const (
+ 	FontNone = 0
+ )
+@@ -2696,10 +2682,6 @@ func (err GContextError) Error() string {
+ 	return "BadGContext {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[13] = GContextErrorNew
+-}
+-
+ const (
+ 	GcFunction           = 1
+ 	GcPlaneMask          = 2
+@@ -2779,10 +2761,6 @@ func (v GeGenericEvent) String() string {
+ 	return "GeGeneric {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[35] = GeGenericEventNew
+-}
+-
+ const (
+ 	GetPropertyTypeAny = 0
+ )
+@@ -2924,10 +2902,6 @@ func (v GraphicsExposureEvent) String() string {
+ 	return "GraphicsExposure {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[13] = GraphicsExposureEventNew
+-}
+-
+ const (
+ 	GravityBitForget = 0
+ 	GravityWinUnmap  = 0
+@@ -3026,10 +3000,6 @@ func (v GravityNotifyEvent) String() string {
+ 	return "GravityNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[24] = GravityNotifyEventNew
+-}
+-
+ const (
+ 	GxClear        = 0
+ 	GxAnd          = 1
+@@ -3169,10 +3139,6 @@ func (err IDChoiceError) Error() string {
+ 	return "BadIDChoice {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[14] = IDChoiceErrorNew
+-}
+-
+ const (
+ 	ImageFormatXYBitmap = 0
+ 	ImageFormatXYPixmap = 1
+@@ -3218,10 +3184,6 @@ func (err ImplementationError) Error() string {
+ 	return "BadImplementation {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[17] = ImplementationErrorNew
+-}
+-
+ const (
+ 	InputFocusNone           = 0
+ 	InputFocusPointerRoot    = 1
+@@ -3409,10 +3371,6 @@ func (v KeyPressEvent) String() string {
+ 	return "KeyPress {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[2] = KeyPressEventNew
+-}
+-
+ // KeyRelease is the event number for a KeyReleaseEvent.
+ const KeyRelease = 3
+ 
+@@ -3454,10 +3412,6 @@ func (v KeyReleaseEvent) String() string {
+ 	return "KeyRelease {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[3] = KeyReleaseEventNew
+-}
+-
+ type Keycode byte
+ 
+ type Keycode32 uint32
+@@ -3509,10 +3463,6 @@ func (v KeymapNotifyEvent) String() string {
+ 	return "KeymapNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[11] = KeymapNotifyEventNew
+-}
+-
+ type Keysym uint32
+ 
+ const (
+@@ -3561,10 +3511,6 @@ func (v LeaveNotifyEvent) String() string {
+ 	return "LeaveNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[8] = LeaveNotifyEventNew
+-}
+-
+ const (
+ 	LedModeOff = 0
+ 	LedModeOn  = 1
+@@ -3604,10 +3550,6 @@ func (err LengthError) Error() string {
+ 	return "BadLength {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[16] = LengthErrorNew
+-}
+-
+ const (
+ 	LineStyleSolid      = 0
+ 	LineStyleOnOffDash  = 1
+@@ -3713,10 +3655,6 @@ func (v MapNotifyEvent) String() string {
+ 	return "MapNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[19] = MapNotifyEventNew
+-}
+-
+ // MapRequest is the event number for a MapRequestEvent.
+ const MapRequest = 20
+ 
+@@ -3784,10 +3722,6 @@ func (v MapRequestEvent) String() string {
+ 	return "MapRequest {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[20] = MapRequestEventNew
+-}
+-
+ const (
+ 	MapStateUnmapped   = 0
+ 	MapStateUnviewable = 1
+@@ -3880,10 +3814,6 @@ func (v MappingNotifyEvent) String() string {
+ 	return "MappingNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[34] = MappingNotifyEventNew
+-}
+-
+ const (
+ 	MappingStatusSuccess = 0
+ 	MappingStatusBusy    = 1
+@@ -3924,10 +3854,6 @@ func (err MatchError) Error() string {
+ 	return "BadMatch {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[8] = MatchErrorNew
+-}
+-
+ const (
+ 	ModMaskShift   = 1
+ 	ModMaskLock    = 2
+@@ -4092,10 +4018,6 @@ func (v MotionNotifyEvent) String() string {
+ 	return "MotionNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[6] = MotionNotifyEventNew
+-}
+-
+ // BadName is the error number for a BadName.
+ const BadName = 15
+ 
+@@ -4130,10 +4052,6 @@ func (err NameError) Error() string {
+ 	return "BadName {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[15] = NameErrorNew
+-}
+-
+ // NoExposure is the event number for a NoExposureEvent.
+ const NoExposure = 14
+ 
+@@ -4214,10 +4132,6 @@ func (v NoExposureEvent) String() string {
+ 	return "NoExposure {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[14] = NoExposureEventNew
+-}
+-
+ const (
+ 	NotifyDetailAncestor         = 0
+ 	NotifyDetailVirtual          = 1
+@@ -4280,10 +4194,6 @@ func (err PixmapError) Error() string {
+ 	return "BadPixmap {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[4] = PixmapErrorNew
+-}
+-
+ const (
+ 	PixmapNone = 0
+ )
+@@ -4452,10 +4362,6 @@ func (v PropertyNotifyEvent) String() string {
+ 	return "PropertyNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[28] = PropertyNotifyEventNew
+-}
+-
+ const (
+ 	QueryShapeOfLargestCursor  = 0
+ 	QueryShapeOfFastestTile    = 1
+@@ -4642,10 +4548,6 @@ func (v ReparentNotifyEvent) String() string {
+ 	return "ReparentNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[21] = ReparentNotifyEventNew
+-}
+-
+ // BadRequest is the error number for a BadRequest.
+ const BadRequest = 1
+ 
+@@ -4706,10 +4608,6 @@ func (err RequestError) Error() string {
+ 	return "BadRequest {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[1] = RequestErrorNew
+-}
+-
+ // ResizeRequest is the event number for a ResizeRequestEvent.
+ const ResizeRequest = 25
+ 
+@@ -4785,10 +4683,6 @@ func (v ResizeRequestEvent) String() string {
+ 	return "ResizeRequest {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[25] = ResizeRequestEventNew
+-}
+-
+ type Rgb struct {
+ 	Red   uint16
+ 	Green uint16
+@@ -5178,10 +5072,6 @@ func (v SelectionClearEvent) String() string {
+ 	return "SelectionClear {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[29] = SelectionClearEventNew
+-}
+-
+ // SelectionNotify is the event number for a SelectionNotifyEvent.
+ const SelectionNotify = 31
+ 
+@@ -5273,10 +5163,6 @@ func (v SelectionNotifyEvent) String() string {
+ 	return "SelectionNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[31] = SelectionNotifyEventNew
+-}
+-
+ // SelectionRequest is the event number for a SelectionRequestEvent.
+ const SelectionRequest = 30
+ 
+@@ -5376,10 +5262,6 @@ func (v SelectionRequestEvent) String() string {
+ 	return "SelectionRequest {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[30] = SelectionRequestEventNew
+-}
+-
+ const (
+ 	SendEventDestPointerWindow = 0
+ 	SendEventDestItemFocus     = 1
+@@ -6138,10 +6020,6 @@ func (v UnmapNotifyEvent) String() string {
+ 	return "UnmapNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[18] = UnmapNotifyEventNew
+-}
+-
+ // BadValue is the error number for a BadValue.
+ const BadValue = 2
+ 
+@@ -6202,10 +6080,6 @@ func (err ValueError) Error() string {
+ 	return "BadValue {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[2] = ValueErrorNew
+-}
+-
+ const (
+ 	VisibilityUnobscured        = 0
+ 	VisibilityPartiallyObscured = 1
+@@ -6284,10 +6158,6 @@ func (v VisibilityNotifyEvent) String() string {
+ 	return "VisibilityNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewEventFuncs[15] = VisibilityNotifyEventNew
+-}
+-
+ const (
+ 	VisualClassStaticGray  = 0
+ 	VisualClassGrayScale   = 1
+@@ -6441,10 +6311,6 @@ func (err WindowError) Error() string {
+ 	return "BadWindow {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+ 
+-func init() {
+-	xgb.NewErrorFuncs[3] = WindowErrorNew
+-}
+-
+ const (
+ 	WindowClassCopyFromParent = 0
+ 	WindowClassInputOutput    = 1

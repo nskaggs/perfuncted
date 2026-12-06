@@ -93,10 +93,8 @@ func openX11ActiveTitle(ctx context.Context, display string) (*X11Backend, error
 	if err != nil {
 		return nil, fmt.Errorf("window/x11: connect to display %q: %w", display, err)
 	}
-	var info xproto.SetupInfo
-	xproto.SetupInfoRead(reader.SetupBytes(), &info)
-	screen := reader.DefaultScreen()
-	if screen < 0 || screen >= len(info.Roots) {
+	screen, ok := x11.ReadRootGeometry(reader.SetupBytes(), reader.DefaultScreen())
+	if !ok {
 		_ = reader.Close()
 		return nil, fmt.Errorf("window/x11: missing default screen")
 	}
@@ -106,7 +104,7 @@ func openX11ActiveTitle(ctx context.Context, display string) (*X11Backend, error
 		return nil, fmt.Errorf("window/x11: initialize title atoms: %w", err)
 	}
 	return &X11Backend{
-		root: info.Roots[screen].Root, atomNetActiveWindow: atoms[0],
+		root: screen.Root, atomNetActiveWindow: atoms[0],
 		atomNetWMName: atoms[1], atomUTF8String: atoms[2],
 		activeTitleOnly: true, titleReader: reader, titleGate: make(chan struct{}, 1),
 	}, nil
@@ -689,22 +687,24 @@ func (b *X11Backend) clientWindowIDs(ctx context.Context, readFocus bool) ([]xpr
 }
 
 // containsClientWindow checks membership without storing unrelated EWMH IDs.
-// It still validates all pages before the caller reads any metadata.
-func (b *X11Backend) containsClientWindow(ctx context.Context, target xproto.Window) (found, present bool, err error) {
-	present, err = b.visitClientList(ctx, nil, func(page []byte) {
+// Single-page membership allows the caller to use a prefetched identity.
+func (b *X11Backend) containsClientWindow(ctx context.Context, target xproto.Window, first x11.GetPropertyCookie) (found, present, singlePage bool, err error) {
+	pages := 0
+	present, err = b.visitClientList(ctx, first, func(page []byte) {
+		pages++
 		for !found && len(page) != 0 {
 			found = xproto.Window(binary.LittleEndian.Uint32(page)) == target
 			page = page[4:]
 		}
 	})
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	if !present {
 		ids, fallbackPresent, err := b.rootClientWindows(ctx)
-		return slices.Contains(ids, target), fallbackPresent, err
+		return slices.Contains(ids, target), fallbackPresent, false, err
 	}
-	return found, true, nil
+	return found, true, pages == 1, nil
 }
 
 // visitClientList validates every page of a present EWMH client list. An unset
@@ -1399,6 +1399,7 @@ type x11WindowDetail uint8
 const (
 	x11WindowFull x11WindowDetail = iota
 	x11WindowIdentity
+	x11WindowFocusIdentity
 	x11WindowGeometry
 	x11WindowMetadata
 )
@@ -1417,6 +1418,11 @@ func (b *X11Backend) InfoByID(ctx context.Context, id string) (Info, error) {
 // The returned Info contains only native ID, PID, application ID and class.
 func (b *X11Backend) IdentityByID(ctx context.Context, id string) (Info, error) {
 	return b.infoByID(ctx, id, x11WindowIdentity)
+}
+
+// FocusIdentityByID reads client membership, stable identity, and root focus.
+func (b *X11Backend) FocusIdentityByID(ctx context.Context, id string) (Info, error) {
+	return b.infoByID(ctx, id, x11WindowFocusIdentity)
 }
 
 func (b *X11Backend) windowIdentity(id xproto.Window) Info {
@@ -1461,7 +1467,7 @@ func (b *X11Backend) CheckClientID(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	found, _, err := b.containsClientWindow(ctx, win)
+	found, _, _, err := b.containsClientWindow(ctx, win, nil)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("window/x11: info canceled: %w", ctxErr)
 	}
@@ -1485,23 +1491,72 @@ func (b *X11Backend) infoByID(ctx context.Context, id string, detail x11WindowDe
 	if err != nil {
 		return Info{}, err
 	}
-	found, present, err := b.containsClientWindow(ctx, win)
+	var first x11.GetPropertyCookie
+	var focus x11.GetPropertyCookie
+	var identity x11IdentityRequest
+	var snapshot x11WindowInfoRequest
+	if conn, ok := b.conn.(*x11.XgbConnection); ok &&
+		(detail == x11WindowIdentity || detail == x11WindowFocusIdentity || detail == x11WindowFull) {
+		if err := ctx.Err(); err != nil {
+			return Info{}, fmt.Errorf("window/x11: info canceled: %w", err)
+		}
+		reads := [...]xproto.PropertyRead{
+			{Window: b.root, Property: b.atomNetClientList, Type: xproto.AtomWindow, Length: 1024},
+			{Window: win, Property: b.atomNetWMPID, Type: xproto.AtomCardinal, Length: 1},
+			{Window: win, Property: xproto.AtomWmClass, Type: xproto.AtomString, Length: 1024},
+			{Window: b.root, Property: b.atomNetActiveWindow, Type: xproto.AtomWindow, Length: 1},
+			{Window: win, Property: b.atomNetWMState, Type: xproto.AtomAtom, Length: 64},
+			{Window: win, Property: b.atomNetWMName, Type: b.atomUTF8String, Length: 1024},
+		}
+		var replies [len(reads)]x11.GetPropertyCookie
+		count := len(reads)
+		switch detail {
+		case x11WindowIdentity:
+			count = 3
+		case x11WindowFocusIdentity:
+			count = 4
+		}
+		conn.GetProperties(reads[:count], replies[:count])
+		first = replies[0]
+		identity = x11IdentityRequest{pid: replies[1], class: replies[2]}
+		if detail != x11WindowIdentity {
+			focus = replies[3]
+		}
+		if detail == x11WindowFull {
+			snapshot = x11WindowInfoRequest{
+				geometry: b.conn.GetGeometry(xproto.Drawable(win)),
+				pid:      replies[1], class: replies[2], state: replies[4], title: replies[5],
+			}
+		}
+	}
+	found, present, singlePage, err := b.containsClientWindow(ctx, win, first)
 	if err != nil {
 		return Info{}, err
 	}
 	if present {
 		var activeWindow xproto.Window
-		if detail == x11WindowFull {
+		if detail == x11WindowFull || detail == x11WindowFocusIdentity {
 			// Preserve the active-window read even for an empty present list.
-			activeWindow, _ = b.activeWindow()
+			if singlePage && focus != nil {
+				activeWindow, _ = readActiveWindow(focus)
+			} else {
+				activeWindow, _ = b.activeWindow()
+			}
 		}
 		if found {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return Info{}, fmt.Errorf("window/x11: iterate canceled: %w", ctxErr)
 			}
 			var info Info
-			if detail == x11WindowIdentity {
-				info = b.windowIdentity(win)
+			if detail == x11WindowIdentity || detail == x11WindowFocusIdentity {
+				if singlePage && first != nil {
+					info = identity.read(win)
+				} else {
+					info = b.windowIdentity(win)
+				}
+				info.Active = win == activeWindow
+			} else if singlePage && snapshot.geometry != nil {
+				info = b.readWindowInfo(win, activeWindow, snapshot, nil)
 			} else {
 				info = b.windowInfo(win, activeWindow, true, detail == x11WindowFull, nil)
 			}

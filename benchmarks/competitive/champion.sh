@@ -148,29 +148,39 @@ fi
 if [[ $mode == gaps ]]; then
     rank=ratio
     champion_only=false
+    all_metrics=false
     while [[ ${1:-} == --* ]]; do
         case $1 in
             --by-ms) rank=ms ;;
             --champion-only) champion_only=true ;;
-            *) fail 'Use gaps [--by-ms] [--champion-only] [LIMIT], from 1 to 999.' ;;
+            --all-metrics) all_metrics=true ;;
+            *) fail 'Use gaps [--by-ms] [--champion-only] [--all-metrics] [LIMIT], from 1 to 999.' ;;
         esac
         shift
     done
     limit=${1:-8}
-    [[ $# -le 1 && $limit =~ ^[1-9][0-9]{0,2}$ ]] || fail 'Use gaps [--by-ms] [--champion-only] [LIMIT], from 1 to 999.'
+    [[ $# -le 1 && $limit =~ ^[1-9][0-9]{0,2}$ ]] || fail 'Use gaps [--by-ms] [--champion-only] [--all-metrics] [LIMIT], from 1 to 999.'
     scorecard_is_current || refresh_scorecard
-    jq -r --arg sha "$champion" --arg rank "$rank" --argjson limit "$limit" --argjson champion_only "$champion_only" '
+    jq -r --arg sha "$champion" --arg rank "$rank" --argjson limit "$limit" \
+        --argjson champion_only "$champion_only" --argjson all_metrics "$all_metrics" '
         def matched:
             if .Gap then
                 {gap: .Gap, pf: .Champion, peer: .FastestPeer}
             elif .LastMatch then
                 {gap: .LastMatch.Gap, pf: .LastMatch.Perfuncted, peer: .LastMatch.Peer}
             else empty end;
+        def metric_priority:
+            {"verified": 0, "observed": 1, "received": 2, "command": 3, "cpu": 4};
         ([.Workloads[] | {workload: .Workload, fixture: .Fixture} + matched
             | select(.gap > 1 and ($champion_only == false or .pf.Digest == $sha))
-            | .gap_ms = (.pf.Median - .peer.Median)]
-            | sort_by((if .pf.Digest == $sha then 0 else 1 end),
-                (if $rank == "ms" then -.gap_ms else -.gap end), .workload, .fixture)
+            | (.workload | capture("^(?<operation>.*)@(?<metric>[^@]+)$")) as $workload
+            | . + {operation: $workload.operation, metric: $workload.metric}]
+            | if $all_metrics then .
+              else group_by([.operation, .fixture])
+                  | map(min_by([(.pf.Digest != $sha), (metric_priority[.metric] // 5)])) end
+            | map(.gap_ms = (.pf.Median - .peer.Median))
+            | sort_by((if $rank == "ms" then -.gap_ms else -.gap end),
+                (if .pf.Digest == $sha then 0 else 1 end), .workload, .fixture)
             | .[:$limit]) as $rows
         | (["workload", "pf/peer", "gap ms", "pf ms", "peer", "peer ms", "pf binary", "fixture", "evidence"] | @tsv),
           ($rows[] | [.workload, (.gap * 100 | round / 100), (.gap_ms * 1000 | round / 1000), .pf.Median,

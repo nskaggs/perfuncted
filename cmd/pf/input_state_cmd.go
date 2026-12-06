@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/nskaggs/perfuncted/v2/input"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/spf13/cobra"
 )
 
@@ -26,48 +29,18 @@ separate from whether the Caps Lock key is held.`,
 			if output != "json" {
 				return fmt.Errorf("unsupported output %q (use json)", output)
 			}
-			selectors := 0
-			for _, name := range []string{"key", "lock", "button"} {
-				if cmd.Flags().Changed(name) {
-					selectors++
+			var kind, value string
+			for _, selector := range [...]struct{ kind, value string }{
+				{"key", keyName}, {"lock", lockName}, {"button", buttonName},
+			} {
+				if cmd.Flags().Changed(selector.kind) {
+					if kind != "" {
+						return fmt.Errorf("select exactly one of --key, --lock, or --button")
+					}
+					kind, value = selector.kind, selector.value
 				}
 			}
-			if selectors != 1 {
-				return fmt.Errorf("select exactly one of --key, --lock, or --button")
-			}
-			if cmd.Flags().Changed("key") {
-				if err := input.ValidateKeyStateQuery(keyName); err != nil {
-					return err
-				}
-			} else if cmd.Flags().Changed("lock") {
-				if err := input.ValidateLockStateQuery(lockName); err != nil {
-					return err
-				}
-			} else if _, err := parseInputStateButton(buttonName); err != nil {
-				return err
-			}
-			pf, err := openObserver(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			var state input.StateObservation
-			switch {
-			case cmd.Flags().Changed("key"):
-				state, err = pf.InputObservation().WithContext(cmd.Context()).KeyState(keyName)
-			case cmd.Flags().Changed("lock"):
-				state, err = pf.InputObservation().WithContext(cmd.Context()).LockState(lockName)
-			default:
-				var button int
-				button, err = parseInputStateButton(buttonName)
-				if err == nil {
-					state, err = pf.InputObservation().WithContext(cmd.Context()).MouseButtonState(button)
-				}
-			}
-			if err != nil {
-				return err
-			}
-			return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(state)
+			return writeInputState(cmd.Context(), openObserver, cmd.OutOrStdout(), kind, value)
 		},
 	}
 	cmd.Flags().StringVar(&keyName, "key", "", "named key or modifier to query")
@@ -75,6 +48,55 @@ separate from whether the Caps Lock key is held.`,
 	cmd.Flags().StringVar(&buttonName, "button", "", "mouse button to query (left, middle, right, button4, button5)")
 	cmd.Flags().StringVar(&output, "output", "json", "output format: json")
 	return cmd
+}
+
+func writeInputState(ctx context.Context, openObserver sessionOpener, out io.Writer, kind, value string) error {
+	var button int
+	var err error
+	switch kind {
+	case "key":
+		err = input.ValidateKeyStateQuery(value)
+	case "lock":
+		err = input.ValidateLockStateQuery(value)
+	case "button":
+		button, err = parseInputStateButton(value)
+	default:
+		return fmt.Errorf("select exactly one of --key, --lock, or --button")
+	}
+	if err != nil {
+		return err
+	}
+	pf, err := openObserver(contextutil.WithInputStateStartup(ctx))
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+
+	observer := pf.InputObservation().WithContext(ctx)
+	var state input.StateObservation
+	switch kind {
+	case "key":
+		state, err = observer.KeyState(value)
+	case "lock":
+		state, err = observer.LockState(value)
+	case "button":
+		state, err = observer.MouseButtonState(button)
+	}
+	if err != nil {
+		return err
+	}
+	var inline [256]byte
+	line := appendCLIJSONString(append(inline[:0], `{"kind":`...), state.Kind)
+	line = appendCLIJSONString(append(line, `,"name":`...), state.Name)
+	line = appendCLIJSONString(append(line, `,"state":`...), string(state.State))
+	line = appendCLIJSONString(append(line, `,"provider":`...), state.Provider)
+	line = appendCLIJSONString(append(line, `,"provenance":`...), state.Provenance)
+	line, err = state.ObservedAt.AppendText(append(line, `,"observed_at":"`...))
+	if err != nil {
+		return err
+	}
+	_, err = (completeCLIWriter{out}).Write(append(line, '"', '}', '\n'))
+	return err
 }
 
 func parseInputStateButton(value string) (int, error) {

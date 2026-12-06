@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -74,19 +75,16 @@ type hostContext struct {
 // Unsupported or missing CPU measurements fail closed through normal evidence
 // validation, rather than silently passing a latency-only result.
 func withWorkGuards(cases selection) selection {
+	return withMetricCompanions(cases, "cpu", "command")
+}
+
+func withMetricCompanions(cases selection, metrics ...string) selection {
 	out := append(selection(nil), cases...)
 	for _, w := range cases {
-		for _, m := range []string{"cpu", "command"} {
+		for _, m := range metrics {
 			companion := w
 			companion.Metric = m
-			found := false
-			for _, v := range out {
-				if v == companion {
-					found = true
-					break
-				}
-			}
-			if !found {
+			if !slices.Contains(out, companion) {
 				out = append(out, companion)
 			}
 		}

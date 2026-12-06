@@ -209,6 +209,12 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Manager, error) { 
 	if display := rt.Display(); display != "" && rt.SocketPath() == "" {
 		return openX11Runtime(ctx, display)
 	}
+	swayPeer := contextutil.SwayPeerStartup(ctx)
+	if (swayPeer || contextutil.ActiveTitleStartup(ctx)) && rt.Get("WAYLAND_SOCKET") == "" {
+		if manager := probeSwayOnWaylandPeer(ctx, rt.Get("SWAYSOCK"), rt.SocketPath(), swayPeer); manager != nil {
+			return manager, nil
+		}
+	}
 	// A KDE session hint can start a private bus handshake while Wayland
 	// identifies the compositor. Only the registry-selected backend can
 	// proceed with an operation, including in a nested Wayland session.
@@ -301,10 +307,14 @@ func openX11Runtime(ctx context.Context, display string) (Manager, error) {
 	return backend, nil
 }
 
-// One-shot Sway commands use IPC after compositor discovery and have no
-// subsequent consumer of the Wayland registry connection.
+// One-shot Sway and KWin commands use IPC after compositor discovery. They
+// can close a private registry as soon as its compositor markers are read.
 func detectWindowCompositor(ctx context.Context, rt env.Runtime) (compositor.Session, error) {
 	if contextutil.WindowDiscoveryStartup(ctx) && rt.Get("SWAYSOCK") != "" {
+		return compositor.DetectOwnedRuntimeContext(ctx, rt)
+	}
+	if rt.Get("WAYLAND_SOCKET") == "" &&
+		(contextutil.KWinWindowCommandStartup(ctx) || contextutil.VirtualDesktopStartup(ctx)) {
 		return compositor.DetectOwnedRuntimeContext(ctx, rt)
 	}
 	return compositor.DetectRuntimeContext(ctx, rt)

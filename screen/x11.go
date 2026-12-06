@@ -229,8 +229,12 @@ func newX11BackendContext(ctx context.Context, displayName string) (*X11Backend,
 			return errors.New("missing default screen")
 		}
 		b.root = b.screen.Root
+		// These two requests are independent. Queue the atom lookup so its
+		// reply can arrive while Composite discovery is in flight.
+		const activeWindowAtom = "_NET_ACTIVE_WINDOW"
+		activeWindow := conn.InternAtom(true, uint16(len(activeWindowAtom)), activeWindowAtom)
 		b.hasComposite = conn.InitComposite() == nil
-		if active, atomErr := conn.InternAtom(true, uint16(len("_NET_ACTIVE_WINDOW")), "_NET_ACTIVE_WINDOW").Reply(); atomErr == nil && active != nil {
+		if active, atomErr := activeWindow.Reply(); atomErr == nil && active != nil {
 			b.activeAtom = active.Atom
 		}
 		return nil

@@ -19,6 +19,17 @@ func Current() Runtime {
 	return FromEnviron(os.Environ())
 }
 
+// CurrentFor captures only the host variables needed by a read-only backend.
+func CurrentFor(keys ...string) Runtime {
+	vars := make(map[string]string, len(keys))
+	for _, key := range keys {
+		if value, ok := os.LookupEnv(key); ok {
+			vars[key] = value
+		}
+	}
+	return Runtime{vars: vars}
+}
+
 // FromEnviron parses env vars in KEY=VALUE form into a Runtime snapshot.
 func FromEnviron(values []string) Runtime {
 	vars := make(map[string]string, len(values))

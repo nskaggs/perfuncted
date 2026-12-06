@@ -1,6 +1,9 @@
 package keymap
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Key is a generic key identifier shared by input backends.
 type Key int
@@ -77,51 +80,74 @@ const (
 	KeyF12
 )
 
-var nameToKey = map[string]Key{
-	// letters
-	"a": KeyA, "b": KeyB, "c": KeyC, "d": KeyD, "e": KeyE, "f": KeyF,
-	"g": KeyG, "h": KeyH, "i": KeyI, "j": KeyJ, "k": KeyK, "l": KeyL,
-	"m": KeyM, "n": KeyN, "o": KeyO, "p": KeyP, "q": KeyQ, "r": KeyR,
-	"s": KeyS, "t": KeyT, "u": KeyU, "v": KeyV, "w": KeyW, "x": KeyX,
-	"y": KeyY, "z": KeyZ,
+type keyAlias struct {
+	name string
+	key  Key
+}
 
-	// digits
-	"0": Key0, "1": Key1, "2": Key2, "3": Key3, "4": Key4,
-	"5": Key5, "6": Key6, "7": Key7, "8": Key8, "9": Key9,
-
-	// named
-	"space": KeySpace,
-	"enter": KeyEnter, "return": KeyEnter,
-	"tab":       KeyTab,
-	"backspace": KeyBackspace,
-	"escape":    KeyEscape, "esc": KeyEscape,
-
-	// modifiers
-	"ctrl": KeyCtrl, "control": KeyCtrl, "control_l": KeyCtrl,
-	"alt": KeyAlt, "alt_l": KeyAlt,
-	"shift": KeyShift, "shift_l": KeyShift,
-	// "win" is accepted in combo syntax by input/keysend.go, so it is part of the
-	// input contract and has to resolve here too. Held-modifier tracking resolves
-	// names through this table, so a name it lacks is invisible to that tracking
-	// even though the combo parser accepts it.
-	"super": KeySuper, "meta": KeySuper, "logo": KeySuper, "super_l": KeySuper, "win": KeySuper,
-
-	// arrows and navigation
-	"up": KeyUp, "down": KeyDown, "left": KeyLeft, "right": KeyRight,
-	"home": KeyHome, "end": KeyEnd,
-	"page_up": KeyPageUp, "pageup": KeyPageUp, "prior": KeyPageUp,
-	"page_down": KeyPageDown, "pagedown": KeyPageDown, "next": KeyPageDown,
-	"insert": KeyInsert, "delete": KeyDelete,
-
-	// function keys
-	"f1": KeyF1, "f2": KeyF2, "f3": KeyF3, "f4": KeyF4, "f5": KeyF5, "f6": KeyF6,
-	"f7": KeyF7, "f8": KeyF8, "f9": KeyF9, "f10": KeyF10, "f11": KeyF11, "f12": KeyF12,
+// namedAliases is ordered by name so lookup can use static data.
+var namedAliases = [...]keyAlias{
+	{"alt", KeyAlt},
+	{"alt_l", KeyAlt},
+	{"backspace", KeyBackspace},
+	{"control", KeyCtrl},
+	{"control_l", KeyCtrl},
+	{"ctrl", KeyCtrl},
+	{"delete", KeyDelete},
+	{"down", KeyDown},
+	{"end", KeyEnd},
+	{"enter", KeyEnter},
+	{"esc", KeyEscape},
+	{"escape", KeyEscape},
+	{"home", KeyHome},
+	{"insert", KeyInsert},
+	{"left", KeyLeft},
+	{"logo", KeySuper},
+	{"meta", KeySuper},
+	{"next", KeyPageDown},
+	{"page_down", KeyPageDown},
+	{"page_up", KeyPageUp},
+	{"pagedown", KeyPageDown},
+	{"pageup", KeyPageUp},
+	{"prior", KeyPageUp},
+	{"return", KeyEnter},
+	{"right", KeyRight},
+	{"shift", KeyShift},
+	{"shift_l", KeyShift},
+	{"space", KeySpace},
+	{"super", KeySuper},
+	{"super_l", KeySuper},
+	{"tab", KeyTab},
+	{"up", KeyUp},
+	{"win", KeySuper},
 }
 
 // FromString maps a canonical key name to Key.
 func FromString(s string) (Key, bool) {
-	k, ok := nameToKey[strings.ToLower(s)]
-	return k, ok
+	s = strings.ToLower(s)
+	if len(s) == 1 {
+		switch c := s[0]; {
+		case c >= 'a' && c <= 'z':
+			return KeyA + Key(c-'a'), true
+		case c >= '0' && c <= '9':
+			return Key0 + Key(c-'0'), true
+		}
+	}
+	if len(s) >= 2 && s[0] == 'f' {
+		switch {
+		case len(s) == 2 && s[1] >= '1' && s[1] <= '9':
+			return KeyF1 + Key(s[1]-'1'), true
+		case len(s) == 3 && s[1] == '1' && s[2] >= '0' && s[2] <= '2':
+			return KeyF10 + Key(s[2]-'0'), true
+		}
+	}
+	index, found := slices.BinarySearchFunc(namedAliases[:], s, func(alias keyAlias, name string) int {
+		return strings.Compare(alias.name, name)
+	})
+	if !found {
+		return KeyUnknown, false
+	}
+	return namedAliases[index].key, true
 }
 
 // IsModifier reports whether k is a modifier key.

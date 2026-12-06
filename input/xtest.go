@@ -234,39 +234,60 @@ func (b *XTestBackend) withScopedPointer(ctx context.Context, fn func(context.Co
 	return errors.Join(err, contextOutcome(ctx))
 }
 
-// keysymForName maps a key name to an X11 keysym value.
-// Letters map to their correct keysyms (A→0x41, a→0x61). typeText queries
-// the server keymap to determine which level each keysym lives at, and holds
-// the modifiers that level requires; see levelModifiers.
-var keysymForName = map[string]xproto.Keysym{
-	"a": 0x61, "b": 0x62, "c": 0x63, "d": 0x64, "e": 0x65,
-	"f": 0x66, "g": 0x67, "h": 0x68, "i": 0x69, "j": 0x6a,
-	"k": 0x6b, "l": 0x6c, "m": 0x6d, "n": 0x6e, "o": 0x6f,
-	"p": 0x70, "q": 0x71, "r": 0x72, "s": 0x73, "t": 0x74,
-	"u": 0x75, "v": 0x76, "w": 0x77, "x": 0x78, "y": 0x79, "z": 0x7a,
-	"A": 0x41, "B": 0x42, "C": 0x43, "D": 0x44, "E": 0x45,
-	"F": 0x46, "G": 0x47, "H": 0x48, "I": 0x49, "J": 0x4a,
-	"K": 0x4b, "L": 0x4c, "M": 0x4d, "N": 0x4e, "O": 0x4f,
-	"P": 0x50, "Q": 0x51, "R": 0x52, "S": 0x53, "T": 0x54,
-	"U": 0x55, "V": 0x56, "W": 0x57, "X": 0x58, "Y": 0x59, "Z": 0x5a,
-	"0": 0x30, "1": 0x31, "2": 0x32, "3": 0x33, "4": 0x34,
-	"5": 0x35, "6": 0x36, "7": 0x37, "8": 0x38, "9": 0x39,
-	" ": 0x20, "space": 0x20,
-	"return": 0xff0d, "enter": 0xff0d,
-	"tab":       0xff09,
-	"backspace": 0xff08,
-	"escape":    0xff1b, "esc": 0xff1b,
-	"up": 0xff52, "down": 0xff54, "left": 0xff51, "right": 0xff53,
-	"home": 0xff50, "end": 0xff57,
-	"page_up": 0xff55, "pageup": 0xff55, "prior": 0xff55,
-	"page_down": 0xff56, "pagedown": 0xff56, "next": 0xff56,
-	"insert": 0xff63, "delete": 0xffff,
-	"ctrl": 0xffe3, "shift": 0xffe1, "alt": 0xffe9, "super": 0xffeb,
-	"control": 0xffe3, "control_l": 0xffe3, "shift_l": 0xffe1,
-	"alt_l": 0xffe9, "meta": 0xffeb, "logo": 0xffeb, "win": 0xffeb, "super_l": 0xffeb,
-	"f1": 0xffbe, "f2": 0xffbf, "f3": 0xffc0, "f4": 0xffc1,
-	"f5": 0xffc2, "f6": 0xffc3, "f7": 0xffc4, "f8": 0xffc5,
-	"f9": 0xffc6, "f10": 0xffc7, "f11": 0xffc8, "f12": 0xffc9,
+// keysymForName resolves named keys and alphanumerics. A zero result means the
+// name is unknown. Printable punctuation is handled separately for input.
+func keysymForName(name string) xproto.Keysym {
+	if len(name) == 1 {
+		c := name[0]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == ' ' {
+			return xproto.Keysym(c)
+		}
+	}
+	switch name {
+	case "space":
+		return 0x20
+	case "return", "enter":
+		return 0xff0d
+	case "tab":
+		return 0xff09
+	case "backspace":
+		return 0xff08
+	case "escape", "esc":
+		return 0xff1b
+	case "up":
+		return 0xff52
+	case "down":
+		return 0xff54
+	case "left":
+		return 0xff51
+	case "right":
+		return 0xff53
+	case "home":
+		return 0xff50
+	case "end":
+		return 0xff57
+	case "page_up", "pageup", "prior":
+		return 0xff55
+	case "page_down", "pagedown", "next":
+		return 0xff56
+	case "insert":
+		return 0xff63
+	case "delete":
+		return 0xffff
+	case "ctrl", "control", "control_l":
+		return 0xffe3
+	case "shift", "shift_l":
+		return 0xffe1
+	case "alt", "alt_l":
+		return 0xffe9
+	case "super", "meta", "logo", "win", "super_l":
+		return 0xffeb
+	case "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9":
+		return 0xffbe + xproto.Keysym(name[1]-'1')
+	case "f10", "f11", "f12":
+		return 0xffc7 + xproto.Keysym(name[2]-'0')
+	}
+	return 0
 }
 
 // isoLevel3ShiftKeysym is ISO_Level3_Shift, the keysym a layout assigns to the
@@ -429,18 +450,17 @@ func (b *XTestBackend) ensureKeymap() (map[xproto.Keysym]keycodeLevel, error) {
 }
 
 func (b *XTestBackend) keycodeFor(key string) (xproto.Keycode, error) {
-	sym, ok := keysymForName[key]
-	if !ok && len(key) == 1 {
-		// For single printable ASCII characters not in the map, use the
+	sym := keysymForName(key)
+	if sym == 0 && len(key) == 1 {
+		// For single printable ASCII characters without a named keysym, use the
 		// character code directly. Reject control characters and non-ASCII
 		// bytes that are not valid keysyms.
 		c := key[0]
 		if c >= 0x20 && c < 0x7f {
 			sym = xproto.Keysym(c)
-			ok = true
 		}
 	}
-	if !ok {
+	if sym == 0 {
 		return 0, fmt.Errorf("input/xtest: unknown key %q", key)
 	}
 	kc, _, err := b.keycodeAndLevel(sym)
@@ -939,6 +959,34 @@ func (b *XTestBackend) MouseMove(ctx context.Context, x, y int) error {
 	})
 }
 
+// TryMoveAndReadPointer combines adjacent move and location commands on a
+// scoped X11 connection with a shared cancellation lifetime. When handled is
+// false, the caller can perform the two ordinary operations separately.
+func (b *XTestBackend) TryMoveAndReadPointer(ctx context.Context, x, y int) (rootX, rootY int, handled bool, err error) {
+	if b == nil || b.scopedPointer == nil || !b.scopedPointer.move || !b.scopedPointer.query ||
+		!contextutil.ReusesPointerDeadline(ctx) {
+		return 0, 0, false, nil
+	}
+	err = b.withScopedPointer(ctx, func(ctx context.Context) error {
+		if err := validateXTestCoordinates(x, y); err != nil {
+			return err
+		}
+		if b.serialPointer == nil {
+			return errXTestBackendClosed
+		}
+		var err error
+		rootX, rootY, err = b.serialPointer.MoveAndRead(ctx, int16(x), int16(y))
+		if err != nil {
+			b.closeSerialPointer()
+		}
+		return err
+	})
+	if err != nil {
+		return 0, 0, true, err
+	}
+	return rootX, rootY, true, nil
+}
+
 func (b *XTestBackend) mouseMove(ctx context.Context, x, y int, allowSerial bool) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -1302,9 +1350,15 @@ func (b *XTestBackend) Close() error {
 		if pointer := b.scopedPointer; pointer != nil {
 			pointer.closed.Store(true)
 			close(pointer.closing)
-			pointer.pointer.Interrupt()
 			gate := b.operationGateChannel()
-			<-gate
+			select {
+			case <-gate:
+			default:
+				// Wake an operation that still owns the transport before
+				// waiting for it to release the gate.
+				pointer.pointer.Interrupt()
+				<-gate
+			}
 			defer func() { gate <- struct{}{} }()
 		}
 		b.closeSerialPointer()

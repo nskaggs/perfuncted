@@ -61,6 +61,10 @@ func listOutputs(ctx context.Context, openPF sessionOpener, out io.Writer, forma
 	if err != nil {
 		return err
 	}
+	return writeOutputList(out, format, outs)
+}
+
+func writeOutputList(out io.Writer, format string, outs []output.Info) error {
 	switch format {
 	case "plain":
 		for _, o := range outs {
@@ -70,9 +74,12 @@ func listOutputs(ctx context.Context, openPF sessionOpener, out io.Writer, forma
 			}
 		}
 	case "json":
-		enc := newCLIJSONEncoder(out)
+		var inline [512]byte
+		line := inline[:0]
+		writer := completeCLIWriter{out}
 		for _, o := range outs {
-			if err := enc.Encode(outputInfoJSON(o)); err != nil {
+			line = appendOutputJSON(line[:0], o)
+			if _, err := writer.Write(line); err != nil {
 				return err
 			}
 		}
@@ -211,6 +218,11 @@ func runScript(
 		}
 	}
 	readOnlyPointerScript := pointerQueries > 0
+	if (readOnlyPointerScript || len(pointerSteps) > 0) && cfg != nil && cfg.directPointerScript && workflowID == "" {
+		if handled, err := runHostPointerScript(ctx, out, pointerQueries, pointerSteps, queriesWithMoves); handled {
+			return err
+		}
+	}
 	scopedScript := inputOnly || readOnlyPointerScript || len(pointerSteps) != 0
 	var lifecycle *workflow.Lifecycle
 	var control *sessionregistry.WorkflowControl
@@ -368,24 +380,7 @@ func (s *scriptRunner) run(r io.Reader) (runErr error) {
 	}
 	if len(s.pointerSteps) != 0 {
 		input := s.pf.Input().WithContext(s.ctx)
-		var line [42]byte
-		for _, step := range s.pointerSteps {
-			if err := contextutil.ErrorWithCause(s.ctx); err != nil {
-				return err
-			}
-			if step.query {
-				x, y, err := input.PointerLocation()
-				if err != nil {
-					return err
-				}
-				if err := writePointerCoordinates(s.out, line[:0], x, y); err != nil {
-					return err
-				}
-			} else if err := input.MouseMove(step.point.X, step.point.Y); err != nil {
-				return err
-			}
-		}
-		return contextutil.ErrorWithCause(s.ctx)
+		return writePointerSteps(s.ctx, s.out, s.pointerSteps, input.PointerLocation, input.MouseMove, nil)
 	}
 	// Use a single buffered reader for script lines and any subsequent
 	// input type --stdin payload. A Scanner can prefetch the remaining stdin
@@ -401,20 +396,149 @@ func (s *scriptRunner) runPointerQueries() error {
 	// A private run has no status or pause observer. Keep the cancellation
 	// boundary and publish each location before issuing the next query.
 	input := s.pf.Input().WithContext(s.ctx)
-	var line [42]byte
-	for range s.pointerQueries {
-		if err := contextutil.ErrorWithCause(s.ctx); err != nil {
-			return err
+	return writePointerQueries(s.ctx, s.out, s.pointerQueries, input.PointerLocation)
+}
+
+func runHostPointerScript(ctx context.Context, out io.Writer, count int, steps []pointerStep, queriesWithMoves bool) (handled bool, err error) {
+	policy := perfuncted.DefaultTimeoutPolicy
+	start := contextutil.WithSerialPointerOperations(ctx)
+	if count > 0 || queriesWithMoves {
+		start = contextutil.WithPointerQueryStartup(start)
+	}
+	if len(steps) > 0 {
+		start = contextutil.WithPointerMoveStartup(start)
+	}
+	startup, stopStartup := context.WithTimeout(start, policy.Startup)
+	backend, openErr := input.OpenRuntimeContext(startup, hostX11InputRuntime(), 0, 0)
+	startupErr := contextutil.ErrorWithCause(startup)
+	stopStartup()
+	if backend != nil {
+		defer func() {
+			closeErr := backend.Close()
+			if handled && closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
+		}()
+	}
+	if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
+		return true, ctxErr
+	}
+	if startupErr != nil {
+		return true, startupErr
+	}
+	x11, ok := backend.(*input.XTestBackend)
+	if !ok || openErr != nil {
+		return false, nil
+	}
+	if os.Getenv("GOMAXPROCS") == "" && runtime.GOMAXPROCS(0) != 1 {
+		runtime.GOMAXPROCS(1)
+		if ctx.Value(processExitContextKey{}) != true {
+			defer runtime.SetDefaultGOMAXPROCS()
 		}
-		x, y, err := input.PointerLocation()
+	}
+	parent, cancel := context.WithCancel(ctx)
+	defer cancel()
+	repeated, release := contextutil.WithRepeatedPointerOperations(parent)
+	defer release()
+	read := func() (int, int, error) {
+		query, disarm, _ := contextutil.StartRepeatedPointerDeadline(repeated, parent, policy.Short)
+		defer disarm()
+		x, y, err := x11.PointerLocation(query)
+		if cause := contextutil.ErrorWithCause(query); cause != nil {
+			return 0, 0, cause
+		}
 		if err != nil {
+			return 0, 0, &perfuncted.OperationError{
+				Capability: perfuncted.CapabilityInput,
+				Operation:  "pointer-location",
+				Err:        err,
+			}
+		}
+		return x, y, nil
+	}
+	if len(steps) == 0 {
+		return true, writePointerQueries(ctx, out, count, read)
+	}
+	move := func(x, y int) error {
+		query, disarm, _ := contextutil.StartRepeatedPointerDeadline(repeated, parent, policy.Short)
+		defer disarm()
+		err := x11.MouseMove(query, x, y)
+		if cause := contextutil.ErrorWithCause(query); cause != nil {
+			return cause
+		}
+		if err != nil {
+			return &perfuncted.OperationError{Capability: perfuncted.CapabilityInput, Operation: "pointer", Err: err}
+		}
+		return nil
+	}
+	moveAndRead := func(x, y int) (int, int, bool, error) {
+		query, disarm, _ := contextutil.StartRepeatedPointerDeadline(repeated, parent, policy.Short)
+		defer disarm()
+		rootX, rootY, handled, err := x11.TryMoveAndReadPointer(query, x, y)
+		if !handled {
+			return 0, 0, false, nil
+		}
+		if cause := contextutil.ErrorWithCause(query); cause != nil {
+			return 0, 0, true, cause
+		}
+		if err != nil {
+			return 0, 0, true, &perfuncted.OperationError{Capability: perfuncted.CapabilityInput, Operation: "pointer", Err: err}
+		}
+		return rootX, rootY, true, nil
+	}
+	return true, writePointerSteps(ctx, out, steps, read, move, moveAndRead)
+}
+
+func writePointerSteps(ctx context.Context, out io.Writer, steps []pointerStep, read func() (int, int, error), move func(int, int) error, moveAndRead func(int, int) (int, int, bool, error)) error {
+	var line [42]byte
+	for i := 0; i < len(steps); i++ {
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
 			return err
 		}
-		if err := writePointerCoordinates(s.out, line[:0], x, y); err != nil {
+		step := steps[i]
+		if moveAndRead != nil && !step.query && i+1 < len(steps) && steps[i+1].query {
+			x, y, handled, err := moveAndRead(step.point.X, step.point.Y)
+			if err != nil {
+				return err
+			}
+			if handled {
+				if err := writePointerCoordinates(out, line[:0], x, y); err != nil {
+					return err
+				}
+				i++
+				continue
+			}
+		}
+		if step.query {
+			x, y, err := read()
+			if err != nil {
+				return err
+			}
+			if err := writePointerCoordinates(out, line[:0], x, y); err != nil {
+				return err
+			}
+		} else if err := move(step.point.X, step.point.Y); err != nil {
 			return err
 		}
 	}
-	return contextutil.ErrorWithCause(s.ctx)
+	return contextutil.ErrorWithCause(ctx)
+}
+
+func writePointerQueries(ctx context.Context, out io.Writer, count int, read func() (int, int, error)) error {
+	var line [42]byte
+	for range count {
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
+			return err
+		}
+		x, y, err := read()
+		if err != nil {
+			return err
+		}
+		if err := writePointerCoordinates(out, line[:0], x, y); err != nil {
+			return err
+		}
+	}
+	return contextutil.ErrorWithCause(ctx)
 }
 
 func (s *scriptRunner) exec(lineNo int, toks []string) error {
@@ -890,49 +1014,6 @@ func outputScaleString(info output.Info) string {
 		return fmt.Sprintf("%d/%d", info.ScaleNumerator, info.ScaleDenominator)
 	}
 	return "unknown"
-}
-
-// outputJSON keeps the CLI's complete record shape and its field order.
-type outputJSON struct {
-	Available        bool            `json:"available"`
-	Backend          string          `json:"backend"`
-	Description      string          `json:"description"`
-	Geometry         output.Geometry `json:"geometry"`
-	Make             string          `json:"make"`
-	Model            string          `json:"model"`
-	Name             string          `json:"name"`
-	PhysicalH        int             `json:"physical_h"`
-	PhysicalW        int             `json:"physical_w"`
-	Primary          bool            `json:"primary"`
-	Reason           string          `json:"reason"`
-	ResolutionH      int             `json:"resolution_h"`
-	ResolutionW      int             `json:"resolution_w"`
-	Scale            int             `json:"scale"`
-	ScaleDenominator int             `json:"scale_denominator"`
-	ScaleNumerator   int             `json:"scale_numerator"`
-	SwapsAxes        bool            `json:"swaps_axes,omitempty"`
-}
-
-func outputInfoJSON(o output.Info) outputJSON {
-	return outputJSON{
-		Available:        o.Available,
-		Backend:          o.Backend,
-		Description:      o.Description,
-		Geometry:         o.Geometry,
-		Make:             o.Make,
-		Model:            o.Model,
-		Name:             o.Name,
-		PhysicalH:        o.PhysicalH,
-		PhysicalW:        o.PhysicalW,
-		Primary:          o.Primary,
-		Reason:           o.Reason,
-		ResolutionH:      o.ResolutionH,
-		ResolutionW:      o.ResolutionW,
-		Scale:            o.Scale,
-		ScaleDenominator: o.ScaleDenominator,
-		ScaleNumerator:   o.ScaleNumerator,
-		SwapsAxes:        o.SwapsAxes,
-	}
 }
 
 type infoReport struct {

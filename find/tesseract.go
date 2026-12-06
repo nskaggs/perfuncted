@@ -11,10 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -30,9 +28,20 @@ const (
 	maxOCRLangList = 64 << 10
 )
 
-var tesseractLanguagePattern = sync.OnceValue(func() *regexp.Regexp {
-	return regexp.MustCompile(`^[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*$`)
-})
+func validTesseractLanguage(language string) bool {
+	for part := range strings.SplitSeq(language, "+") {
+		if part == "" {
+			return false
+		}
+		for i := range len(part) {
+			c := part[i]
+			if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // TesseractProvider runs an optional local Tesseract executable without a
 // shell, temporary files, network access, or unbounded output. Construct it
@@ -61,7 +70,7 @@ func NewTesseractProviderContext(ctx context.Context, executable, language strin
 	if executable == "" {
 		executable = "tesseract"
 	}
-	if language == "" || !tesseractLanguagePattern().MatchString(language) {
+	if !validTesseractLanguage(language) {
 		return nil, fmt.Errorf("find: invalid Tesseract language %q: %w", language, ErrOCRProviderUnavailable)
 	}
 	path, err := exec.LookPath(executable)

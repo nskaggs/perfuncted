@@ -362,6 +362,24 @@ func (w *Target) Info(ctx context.Context) (window.Info, error) {
 	return info, nil
 }
 
+// Active checks focus while retaining the target's stable identity proof.
+func (w *Target) Active(ctx context.Context) (bool, error) {
+	if contextutil.X11ActivationLookup(ctx) {
+		backend, err := w.backend("info")
+		if err != nil {
+			return false, err
+		}
+		if x11, ok := backend.(*window.X11Backend); ok {
+			ctx, cancel := w.owner.gate.BackendContext(ctx)
+			defer cancel()
+			info, err := w.readAndValidateIdentity(ctx, x11.FocusIdentityByID, "info")
+			return info.Active, err
+		}
+	}
+	info, err := w.Info(ctx)
+	return info.Active, err
+}
+
 func (w *Target) readCurrentInfo(ctx context.Context, backend window.IDManager, operation string) (window.Info, error) {
 	if x11, ok := backend.(*window.X11Backend); ok && contextutil.X11GeometryLookup(ctx) {
 		return w.readAndValidateIdentity(ctx, x11.GeometryInfoByID, operation)

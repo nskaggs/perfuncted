@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -391,7 +393,7 @@ func (m *SwayManager) InitialWindowList(ctx context.Context) ([]Info, error) {
 }
 
 // InitialWindowByID consumes the CLI's authenticated discovery snapshot once.
-// Callers refresh the selected identity before returning authoritative metadata.
+// To revalidate an existing handle, use InfoByID to obtain a new snapshot.
 func (m *SwayManager) InitialWindowByID(ctx context.Context, id uint64) (Info, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -492,8 +494,13 @@ func parseSwayTree(raw []byte) (*swayNode, error) {
 }
 
 func decodeSwayTree(raw []byte, root *swayNode) error {
-	if err := json.Unmarshal(raw, root); err != nil {
-		return fmt.Errorf("window/sway: parse tree: %w", err)
+	// Decode the snapshot in one pass with the existing field matching and
+	// merge rules. On failure, reparse into a clean tree for the legacy error.
+	if err := jsonv2.Unmarshal(raw, root, json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false)); err != nil {
+		*root = swayNode{}
+		if err := json.Unmarshal(raw, root); err != nil {
+			return fmt.Errorf("window/sway: parse tree: %w", err)
+		}
 	}
 	return validateSwayTreeRoot(*root)
 }
@@ -513,10 +520,15 @@ func resetSwayTree(root *swayNode) {
 }
 
 func swayWindowInTree(ctx context.Context, tree *swayNode, id uint64) (Info, error) {
-	for info, err := range func(yield func(Info, error) bool) { iterateSwayWindows(ctx, tree, yield) } {
-		if err != nil || info.ID == id {
-			return info, err
-		}
+	match, duplicateID := inspectSwayWindowIDs(tree, id)
+	if duplicateID != 0 {
+		return Info{}, fmt.Errorf("window/sway: duplicate window identity %d", duplicateID)
+	}
+	if err := ctx.Err(); err != nil {
+		return Info{}, fmt.Errorf("window/sway: iterate canceled: %w", err)
+	}
+	if match != nil {
+		return match.windowInfo(), nil
 	}
 	return Info{}, ErrWindowNotFound
 }
@@ -533,20 +545,49 @@ func validateSwayTreeRoot(root swayNode) error {
 // duplicateSwayWindowID validates all actionable handles before the iterator
 // emits anything. Compositor tree corruption must not create ambiguous IDs.
 func duplicateSwayWindowID(root *swayNode) int64 {
-	seen := make(map[int64]struct{})
+	_, duplicateID := inspectSwayWindowIDs(root, 0)
+	return duplicateID
+}
+
+// inspectSwayWindowIDs finds the requested node while validating every window
+// identity, including those following the match.
+func inspectSwayWindowIDs(root *swayNode, id uint64) (*swayNode, int64) {
+	var inline [32]int64
+	seen := inline[:0]
+	var overflow map[int64]struct{}
+	var match *swayNode
 	var duplicateID int64
 	walkTree(root, func(n *swayNode) bool {
 		if !n.isWindow() {
 			return true
 		}
-		if _, exists := seen[n.ID]; exists {
-			duplicateID = n.ID
-			return false
+		if overflow == nil {
+			if slices.Contains(seen, n.ID) {
+				duplicateID = n.ID
+				return false
+			}
+			if len(seen) < cap(seen) {
+				seen = append(seen, n.ID)
+			} else {
+				overflow = make(map[int64]struct{}, 2*len(seen))
+				for _, existing := range seen {
+					overflow[existing] = struct{}{}
+				}
+				overflow[n.ID] = struct{}{}
+			}
+		} else {
+			if _, exists := overflow[n.ID]; exists {
+				duplicateID = n.ID
+				return false
+			}
+			overflow[n.ID] = struct{}{}
 		}
-		seen[n.ID] = struct{}{}
+		if uint64(n.ID) == id {
+			match = n
+		}
 		return true
 	})
-	return duplicateID
+	return match, duplicateID
 }
 
 // walkTree performs a pre-order traversal of the sway tree and calls fn for each node.
@@ -994,27 +1035,37 @@ func (m *SwayManager) requestSwayFocusSnapshot(ctx context.Context, numeric uint
 }
 
 func (m *SwayManager) requestSwayFocusEvent(ctx context.Context, id uint64) (Info, error) {
+	ctx = contextutil.Default(ctx)
 	var current Info
 	_, err := m.exchangeConnection(ctx, true, func(ctx context.Context, conn net.Conn) ([]byte, error) {
-		return swayInterruptibleExchange(ctx, conn, func() ([]byte, error) {
-			if err := conn.SetDeadline(swayQueryDeadline(ctx)); err != nil {
-				return nil, err
-			}
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			var buffer [96]byte
-			request := appendSwayMessage(buffer[:0], swayMsgSubscribe, `["window"]`)
-			request = appendSwayMessage(request, swayMsgRunCommand, "[con_id="+strconv.FormatUint(id, 10)+"] focus")
-			request = appendSwayMessage(request, swayMsgGetSeats, "")
-			if err := writeSwayBytes(conn, request); err != nil {
-				return nil, err
-			}
-			result, err := readSwayFocusReplies(conn, id)
-			current = result
+		// Subscription makes this connection single-use, so cancel by
+		// closing it. No subsequent query can race to reuse its deadline.
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		defer stop()
+		if err := conn.SetDeadline(swayQueryDeadline(ctx)); err != nil {
 			return nil, err
-		})
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var buffer [96]byte
+		var command [40]byte
+		focus := append(command[:0], "[con_id="...)
+		focus = strconv.AppendUint(focus, id, 10)
+		focus = append(focus, "] focus"...)
+		request := appendSwayMessage(buffer[:0], swayMsgSubscribe, `["window"]`)
+		request = appendSwayMessage(request, swayMsgRunCommand, string(focus))
+		request = appendSwayMessage(request, swayMsgGetSeats, "")
+		if err := writeSwayBytes(conn, request); err != nil {
+			return nil, err
+		}
+		var err error
+		current, err = readSwayFocusReplies(conn, id)
+		return nil, err
 	})
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Info{}, ctxErr
+	}
 	return current, err
 }
 

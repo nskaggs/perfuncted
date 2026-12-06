@@ -1,0 +1,84 @@
+diff --git a/source/xgb.go b/final/xgb.go
+index 8d7e6421..3c4420df 100644
+--- a/source/xgb.go
++++ b/final/xgb.go
+@@ -58,6 +58,7 @@ type Conn struct {
+ 	setupResourceIdMask uint32
+ 
+ 	eventChan  chan eventOrError
++	replyOnly  bool
+ 	cookieChan chan *Cookie
+ 	xidChan    chan xid
+ 	// Only sendRequests and its synchronous noop helper assign sequences.
+@@ -135,13 +136,24 @@ func NewConnDisplayContext(ctx context.Context, display string) (*Conn, error) {
+ // NewConnDisplaySetupContext bounds the X11 dial and handshake with ctx.
+ // After setup, the caller owns the connection and its cancellation policy.
+ func NewConnDisplaySetupContext(ctx context.Context, display string) (*Conn, error) {
++	return newConnDisplaySetupContext(ctx, display, false)
++}
++
++// NewConnDisplayReplyOnlyContext opens a connection for checked requests only.
++// It ignores unsolicited events and errors, and must not be used for event
++// observation or unchecked requests.
++func NewConnDisplayReplyOnlyContext(ctx context.Context, display string) (*Conn, error) {
++	return newConnDisplaySetupContext(ctx, display, true)
++}
++
++func newConnDisplaySetupContext(ctx context.Context, display string, replyOnly bool) (*Conn, error) {
+ 	if ctx == nil {
+ 		return nil, errors.New("xgb: nil connection context")
+ 	}
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+-	c := &Conn{}
++	c := &Conn{replyOnly: replyOnly}
+ 	setupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+ 	defer cancel()
+ 	if err := c.connectContext(setupCtx, display); err != nil {
+@@ -262,10 +274,14 @@ func postNewConn(c *Conn) (*Conn, error) {
+ 	c.extensionEvents = make(map[int]NewEventFun)
+ 	c.extensionErrors = make(map[int]NewErrorFun)
+ 
+-	c.cookieChan = make(chan *Cookie, cookieBuffer)
++	cookieCapacity, requestCapacity, eventCapacity := cookieBuffer, reqBuffer, eventBuffer
++	if c.replyOnly {
++		cookieCapacity, requestCapacity, eventCapacity = 64, 1, 0
++	}
++	c.cookieChan = make(chan *Cookie, cookieCapacity)
+ 	c.xidChan = make(chan xid, xidBuffer)
+-	c.reqChan = make(chan *request, reqBuffer)
+-	c.eventChan = make(chan eventOrError, eventBuffer)
++	c.reqChan = make(chan *request, requestCapacity)
++	c.eventChan = make(chan eventOrError, eventCapacity)
+ 	c.doneSend = make(chan struct{})
+ 	c.doneRead = make(chan struct{})
+ 	c.aborted = make(chan struct{})
+@@ -499,7 +515,7 @@ func (c *Conn) NewRequest(buf []byte, cookie *Cookie) {
+ // NewRequestBatch sends contiguous requests in one write. Each request has
+ // its own cookie in wire order. Keep one queue slot free for synchronization.
+ func (c *Conn) NewRequestBatch(buf []byte, cookies []*Cookie) {
+-	if len(cookies) == 0 || len(cookies) >= cookieBuffer {
++	if len(cookies) == 0 || len(cookies) >= cap(c.cookieChan) {
+ 		panic("xgb: invalid request batch size")
+ 	}
+ 	c.submitRequest(&request{buf: buf, batch: cookies})
+@@ -550,7 +566,7 @@ func (c *Conn) sendRequests() {
+ 			if req.cookie != nil {
+ 				count++
+ 			}
+-			if len(c.cookieChan)+count >= cookieBuffer {
++			if len(c.cookieChan)+count >= cap(c.cookieChan) {
+ 				if err := c.noop(); err != nil {
+ 					// Shut everything down.
+ 					c.conn.Close()
+@@ -607,6 +623,9 @@ func (c *Conn) writeBuffer(buf []byte) error {
+ // sendReadEvent prevents an aborted connection from leaking its reader when
+ // its public event queue is full (the normal graceful dispatch is unchanged).
+ func (c *Conn) sendReadEvent(ev eventOrError) bool {
++	if c.replyOnly {
++		return true
++	}
+ 	select {
+ 	case c.eventChan <- ev:
+ 		return true

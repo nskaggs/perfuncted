@@ -211,6 +211,17 @@ func ScreenResolutionStartup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(screenResolutionStartupKey{}) == true
 }
 
+type inputStateStartupKey struct{}
+
+// WithInputStateStartup marks a CLI session opened for one input state query.
+func WithInputStateStartup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), inputStateStartupKey{}, true)
+}
+
+func InputStateStartup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(inputStateStartupKey{}) == true
+}
+
 type windowDiscoveryStartupKey struct{}
 
 // WithWindowDiscoveryStartup marks a CLI session that immediately discovers
@@ -221,6 +232,18 @@ func WithWindowDiscoveryStartup(ctx context.Context) context.Context {
 
 func WindowDiscoveryStartup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(windowDiscoveryStartupKey{}) == true
+}
+
+type swayPeerStartupKey struct{}
+
+// WithSwayPeerStartup permits the scoped CLI to authenticate Sway discovery
+// by comparing the IPC and Wayland socket peers.
+func WithSwayPeerStartup(ctx context.Context) context.Context {
+	return context.WithValue(WithWindowDiscoveryStartup(ctx), swayPeerStartupKey{}, true)
+}
+
+func SwayPeerStartup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(swayPeerStartupKey{}) == true
 }
 
 type activeTitleStartupKey struct{}
@@ -256,6 +279,18 @@ func WithX11GeometryLookup(ctx context.Context) context.Context {
 
 func X11GeometryLookup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(x11GeometryLookupKey{}) == true
+}
+
+type x11ActivationLookupKey struct{}
+
+// WithX11ActivationLookup marks a one-shot command whose handle only needs
+// native identity and focus state.
+func WithX11ActivationLookup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), x11ActivationLookupKey{}, true)
+}
+
+func X11ActivationLookup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(x11ActivationLookupKey{}) == true
 }
 
 type kwinGeometryInfoKey struct{}

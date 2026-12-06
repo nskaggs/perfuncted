@@ -55,6 +55,7 @@ func StartRepeatedPointerDeadline(original, bound context.Context, timeout time.
 	d.deadline = time.Now().Add(timeout)
 	if d.timer == nil {
 		d.Context, d.cancel = context.WithCancelCause(bound)
+		d.parentDeadline, d.hasParentDeadline = bound.Deadline()
 		d.timer = time.AfterFunc(timeout, d.expire)
 	} else {
 		d.timer.Reset(timeout)
@@ -64,10 +65,12 @@ func StartRepeatedPointerDeadline(original, bound context.Context, timeout time.
 
 type repeatedPointerDeadline struct {
 	context.Context
-	mu       sync.Mutex
-	deadline time.Time
-	timer    *time.Timer
-	cancel   context.CancelCauseFunc
+	mu                sync.Mutex
+	deadline          time.Time
+	parentDeadline    time.Time
+	hasParentDeadline bool
+	timer             *time.Timer
+	cancel            context.CancelCauseFunc
 }
 
 // ReusesPointerDeadline reports whether ctx belongs to a sequence of pointer
@@ -86,8 +89,8 @@ func (d *repeatedPointerDeadline) Deadline() (time.Time, bool) {
 	d.mu.Lock()
 	deadline := d.deadline
 	d.mu.Unlock()
-	if parent, ok := d.Context.Deadline(); ok && (deadline.IsZero() || parent.Before(deadline)) {
-		return parent, true
+	if d.hasParentDeadline && (deadline.IsZero() || d.parentDeadline.Before(deadline)) {
+		return d.parentDeadline, true
 	}
 	return deadline, !deadline.IsZero()
 }

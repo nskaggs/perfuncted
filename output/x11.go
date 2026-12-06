@@ -21,6 +21,7 @@ import (
 type X11Lister struct {
 	conn           x11.Connection
 	randrAvailable bool
+	oneShot        bool
 	closed         atomic.Bool
 }
 
@@ -31,11 +32,17 @@ func NewX11Lister(display string) (*X11Lister, error) {
 
 // NewX11ListerContext opens an X11 display and discovers its RandR support.
 func NewX11ListerContext(ctx context.Context, display string) (*X11Lister, error) {
+	resolutionOnly := contextutil.ScreenResolutionStartup(ctx)
+	oneShot := resolutionOnly || contextutil.OutputListStartup(ctx)
+	open := x11.OpenWithSetup
+	if oneShot {
+		open = x11.OpenReplyOnlyWithSetup
+	}
 	var randrAvailable bool
-	conn, err := x11.OpenWithSetup(ctx, display, func(conn *x11.XgbConnection) error {
-		if contextutil.ScreenResolutionStartup(ctx) {
-			screen := conn.DefaultScreen()
-			if screen == nil || screen.Root == 0 {
+	conn, err := open(ctx, display, func(conn *x11.XgbConnection) error {
+		if resolutionOnly {
+			screen, ok := conn.DefaultRootGeometry()
+			if !ok || screen.Root == 0 {
 				return errors.New("missing default screen")
 			}
 		}
@@ -45,7 +52,7 @@ func NewX11ListerContext(ctx context.Context, display string) (*X11Lister, error
 	if err != nil {
 		return nil, fmt.Errorf("output/x11: %w", err)
 	}
-	return &X11Lister{conn: conn, randrAvailable: randrAvailable}, nil
+	return &X11Lister{conn: conn, randrAvailable: randrAvailable, oneShot: oneShot}, nil
 }
 
 // RootResolution reads the current dimensions of the X11 root window.
@@ -53,8 +60,8 @@ func (l *X11Lister) RootResolution(ctx context.Context) (int, int, error) {
 	if err := l.listStateError(ctx); err != nil {
 		return 0, 0, err
 	}
-	screen := l.conn.DefaultScreen()
-	if screen == nil || screen.Root == 0 {
+	screen, ok := l.defaultRootGeometry()
+	if !ok || screen.Root == 0 {
 		return 0, 0, errors.New("output/x11: missing default screen")
 	}
 	if conn, ok := l.conn.(*x11.XgbConnection); ok {
@@ -86,17 +93,17 @@ func (l *X11Lister) List(ctx context.Context) ([]Info, error) {
 	if err := l.listStateError(ctx); err != nil {
 		return nil, err
 	}
-	screen := l.conn.DefaultScreen()
+	screen, ok := l.defaultRootGeometry()
 	if err := l.listStateError(ctx); err != nil {
 		return nil, err
 	}
-	if screen == nil {
+	if !ok {
 		return nil, fmt.Errorf("output/x11: no default screen")
 	}
 	// A zero-sized root is not a drawable screen. Do not claim an
 	// available root fallback with impossible display geometry.
-	if screen.WidthInPixels == 0 || screen.HeightInPixels == 0 {
-		return nil, fmt.Errorf("output/x11: invalid root screen dimensions %dx%d", screen.WidthInPixels, screen.HeightInPixels)
+	if screen.Width == 0 || screen.Height == 0 {
+		return nil, fmt.Errorf("output/x11: invalid root screen dimensions %dx%d", screen.Width, screen.Height)
 	}
 	if !l.randrAvailable {
 		return []Info{rootOutput(screen)}, nil
@@ -112,6 +119,17 @@ func (l *X11Lister) List(ctx context.Context) ([]Info, error) {
 		return []Info{rootOutput(screen)}, nil
 	}
 	return outputs, nil
+}
+
+func (l *X11Lister) defaultRootGeometry() (x11.RootGeometry, bool) {
+	if conn, ok := l.conn.(*x11.XgbConnection); ok {
+		return conn.DefaultRootGeometry()
+	}
+	screen := l.conn.DefaultScreen()
+	if screen == nil {
+		return x11.RootGeometry{}, false
+	}
+	return x11.RootGeometry{Root: screen.Root, Width: screen.WidthInPixels, Height: screen.HeightInPixels}, true
 }
 
 func (l *X11Lister) listStateError(ctx context.Context) error {
@@ -191,6 +209,11 @@ func (l *X11Lister) listRandROutputs(ctx context.Context, primaryCookie x11.Rand
 	outputs := make([]Info, 0, len(resources.Outputs))
 	seen := make(map[randr.Output]struct{}, len(resources.Outputs))
 	controllers := make(map[randr.Crtc]*randr.GetCrtcInfoReply)
+	var outputCookies map[randr.Output]x11.RandROutputInfoCookie
+	var controllerCookies map[randr.Crtc]x11.RandRCrtcInfoCookie
+	if conn, ok := l.conn.(*x11.XgbConnection); ok && l.listStateError(ctx) == nil {
+		outputCookies, controllerCookies = conn.GetRandRDetails(resources)
+	}
 	for _, id := range resources.Outputs {
 		if err := l.listStateError(ctx); err != nil {
 			return nil, err
@@ -206,7 +229,14 @@ func (l *X11Lister) listRandROutputs(ctx context.Context, primaryCookie x11.Rand
 			continue
 		}
 		seen[id] = struct{}{}
-		info, active, err := l.randrOutput(ctx, id, resources.ConfigTimestamp, primary, controllers)
+		var info Info
+		var active bool
+		var err error
+		if cookie := outputCookies[id]; cookie != nil {
+			info, active, err = l.readRandROutput(ctx, id, resources.ConfigTimestamp, primary, controllers, cookie, controllerCookies)
+		} else {
+			info, active, err = l.randrOutput(ctx, id, resources.ConfigTimestamp, primary, controllers)
+		}
 		if stateErr := l.listStateError(ctx); stateErr != nil {
 			return nil, stateErr
 		}
@@ -231,7 +261,10 @@ func (l *X11Lister) listRandROutputs(ctx context.Context, primaryCookie x11.Rand
 }
 
 func (l *X11Lister) randrOutput(ctx context.Context, id randr.Output, timestamp xproto.Timestamp, primary randr.Output, controllers map[randr.Crtc]*randr.GetCrtcInfoReply) (Info, bool, error) {
-	cookie := l.conn.GetOutputInfo(id, timestamp)
+	return l.readRandROutput(ctx, id, timestamp, primary, controllers, l.conn.GetOutputInfo(id, timestamp), nil)
+}
+
+func (l *X11Lister) readRandROutput(ctx context.Context, id randr.Output, timestamp xproto.Timestamp, primary randr.Output, controllers map[randr.Crtc]*randr.GetCrtcInfoReply, cookie x11.RandROutputInfoCookie, prefetched map[randr.Crtc]x11.RandRCrtcInfoCookie) (Info, bool, error) {
 	if cookie == nil {
 		return Info{}, false, fmt.Errorf("output/x11: get output info for %d returned no cookie", id)
 	}
@@ -253,7 +286,7 @@ func (l *X11Lister) randrOutput(ctx context.Context, id randr.Output, timestamp 
 	if outputInfo.Connection != randr.ConnectionConnected || outputInfo.Crtc == 0 {
 		return Info{}, false, nil
 	}
-	crtcInfo, err := l.randrController(outputInfo.Crtc, timestamp, controllers)
+	crtcInfo, err := l.randrController(outputInfo.Crtc, timestamp, controllers, prefetched[outputInfo.Crtc])
 	if err != nil {
 		return Info{}, false, err
 	}
@@ -282,11 +315,13 @@ func (l *X11Lister) randrOutput(ctx context.Context, id randr.Output, timestamp 
 
 // Mirrored outputs can share a controller. Reuse its reply for one snapshot
 // only, including when the controller currently supplies no drawable output.
-func (l *X11Lister) randrController(id randr.Crtc, timestamp xproto.Timestamp, controllers map[randr.Crtc]*randr.GetCrtcInfoReply) (*randr.GetCrtcInfoReply, error) {
+func (l *X11Lister) randrController(id randr.Crtc, timestamp xproto.Timestamp, controllers map[randr.Crtc]*randr.GetCrtcInfoReply, cookie x11.RandRCrtcInfoCookie) (*randr.GetCrtcInfoReply, error) {
 	if info, ok := controllers[id]; ok {
 		return info, nil
 	}
-	cookie := l.conn.GetCrtcInfo(id, timestamp)
+	if cookie == nil {
+		cookie = l.conn.GetCrtcInfo(id, timestamp)
+	}
 	if cookie == nil {
 		return nil, fmt.Errorf("output/x11: get CRTC info for %d returned no cookie", id)
 	}
@@ -305,13 +340,13 @@ func (l *X11Lister) randrController(id randr.Crtc, timestamp xproto.Timestamp, c
 
 // rootOutput preserves useful single-canvas behavior on X servers that do
 // not expose a usable RandR 1.3+ output topology.
-func rootOutput(screen *xproto.ScreenInfo) Info {
+func rootOutput(screen x11.RootGeometry) Info {
 	return Info{
 		Name:             "x11-root",
 		Backend:          "x11",
-		Geometry:         Geometry{W: int(screen.WidthInPixels), H: int(screen.HeightInPixels)},
-		ResolutionW:      int(screen.WidthInPixels),
-		ResolutionH:      int(screen.HeightInPixels),
+		Geometry:         Geometry{W: int(screen.Width), H: int(screen.Height)},
+		ResolutionW:      int(screen.Width),
+		ResolutionH:      int(screen.Height),
 		Scale:            1,
 		ScaleNumerator:   1,
 		ScaleDenominator: 1,
@@ -335,6 +370,12 @@ func trimX11Name(raw []byte) string {
 // Close releases the X11 connection.
 func (l *X11Lister) Close() error {
 	if l == nil || l.closed.Swap(true) {
+		return nil
+	}
+	if conn, ok := l.conn.(*x11.XgbConnection); ok && l.oneShot {
+		// All observations use checked replies. Closing needs no flush or
+		// extra server round trip to settle a mutation.
+		conn.Abort()
 		return nil
 	}
 	if l.conn != nil {

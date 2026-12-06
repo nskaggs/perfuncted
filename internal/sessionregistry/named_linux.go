@@ -15,7 +15,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,10 +23,6 @@ import (
 
 	"golang.org/x/sys/unix"
 )
-
-var sessionNamePattern = sync.OnceValue(func() *regexp.Regexp {
-	return regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
-})
 
 const namedControlClients = 8
 
@@ -100,22 +95,29 @@ func namedProcStart(pid int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	end := strings.LastIndexByte(string(data), ')')
+	end := bytes.LastIndexByte(data, ')')
 	if end < 0 {
 		return "", errors.New("invalid process stat")
 	}
-	fields := strings.Fields(string(data[end+1:]))
-	if len(fields) <= 19 || fields[0] == "Z" {
-		return "", errors.New("owner not live")
+	index := 0 // State is field 3; the process start time is field 22.
+	for field := range bytes.FieldsSeq(data[end+1:]) {
+		if index == 0 && len(field) == 1 && field[0] == 'Z' {
+			break
+		}
+		if index == 19 {
+			start := string(field)
+			if _, err := strconv.ParseUint(start, 10, 64); err != nil {
+				return "", err
+			}
+			return start, nil
+		}
+		index++
 	}
-	if _, err = strconv.ParseUint(fields[19], 10, 64); err != nil {
-		return "", err
-	}
-	return fields[19], nil
+	return "", errors.New("owner not live")
 }
 
 func Reserve(name string) (*Owner, error) {
-	if !sessionNamePattern().MatchString(name) {
+	if !ValidName(name) {
 		return nil, errors.New("invalid session name (1-32 letters, digits, underscores or hyphens)")
 	}
 	root, err := Registry()
@@ -292,7 +294,7 @@ func namedRead(dir *os.File) (Record, error) {
 		return rec, decodeErr
 	}
 	id, err := hex.DecodeString(rec.ID)
-	if err != nil || len(id) != 16 || !sessionNamePattern().MatchString(rec.Name) {
+	if err != nil || len(id) != 16 || !ValidName(rec.Name) {
 		return rec, errors.New("invalid session record")
 	}
 	return rec, nil
@@ -342,16 +344,27 @@ func (o *Owner) handle(ctx context.Context, c *net.UnixConn, env map[string]stri
 	if err != nil || peer.Uid != uint32(os.Geteuid()) || ctx.Err() != nil {
 		return
 	}
-	var req namedRequest
-	if readControlFrame(c, 4096, &req) != nil || req.ID != o.record.ID {
+	line, err := readControlLine(c, 4096)
+	if err != nil {
 		return
+	}
+	// Owner IDs are hexadecimal, so the standard stop request can be
+	// matched in full without decoding JSON. Keep the strict decoder for
+	// other requests and encodings.
+	operation := "stop"
+	if !bytes.Equal(line, []byte(`{"ID":"`+o.record.ID+`","Operation":"stop"}`+"\n")) {
+		var req namedRequest
+		if decodeControlObject(line, &req) != nil || req.ID != o.record.ID {
+			return
+		}
+		operation = req.Operation
 	}
 	// A peer may complete its frame after this owner has begun shutdown.
 	if ctx.Err() != nil {
 		return
 	}
 	reply := Reply{ID: o.record.ID, Name: o.record.Name, State: "ready"}
-	switch req.Operation {
+	switch operation {
 	case "inspect":
 	case "attach":
 		reply.Environment = env
@@ -379,14 +392,19 @@ func (o *Owner) handle(ctx context.Context, c *net.UnixConn, env map[string]stri
 // readControlFrame admits one complete, newline-delimited control frame.
 // Decode alone can accept a valid JSON prefix before the frame is complete.
 func readControlFrame(reader io.Reader, limit int64, target any) error {
-	line, err := bufio.NewReader(io.LimitReader(reader, limit+1)).ReadBytes('\n')
-	if int64(len(line)) > limit {
-		return errors.New("control frame too large")
-	}
+	line, err := readControlLine(reader, limit)
 	if err != nil {
 		return err
 	}
 	return decodeControlObject(line, target)
+}
+
+func readControlLine(reader io.Reader, limit int64) ([]byte, error) {
+	line, err := bufio.NewReader(io.LimitReader(reader, limit+1)).ReadBytes('\n')
+	if int64(len(line)) > limit {
+		return nil, errors.New("control frame too large")
+	}
+	return line, err
 }
 
 func decodeControlObject(data []byte, target any) error {
@@ -434,7 +452,7 @@ var errNamedStale = errors.New("stale session owner")
 // Recovery removes registry entries only, never signals a process or removes
 // a desktop runtime. Existing session cleanup handles orphaned runtimes.
 func Recover(root *os.File, name string) error {
-	if !sessionNamePattern().MatchString(name) {
+	if !ValidName(name) {
 		return errors.New("invalid session name")
 	}
 	if err := namedCheck(int(root.Fd()), unix.S_IFDIR, 0700, false); err != nil {
@@ -645,7 +663,16 @@ func exchangeNamedRequest(ctx context.Context, c *net.UnixConn, rec Record, name
 	if encodeErr := json.NewEncoder(c).Encode(namedRequest{rec.ID, operation}); encodeErr != nil {
 		return reply, encodeErr
 	}
-	if decodeErr := readControlFrame(c, 8192, &reply); decodeErr != nil {
+	line, err := readControlLine(c, 8192)
+	if err != nil {
+		return reply, err
+	}
+	// The authenticated record has a hexadecimal ID and a validated name.
+	// Match the entire canonical acknowledgment, including its terminator.
+	if operation == "stop" && bytes.Equal(line, []byte(`{"id":"`+rec.ID+`","name":"`+name+`","state":"stopped"}`+"\n")) {
+		return Reply{ID: rec.ID, Name: name, State: "stopped"}, ctx.Err()
+	}
+	if decodeErr := decodeControlObject(line, &reply); decodeErr != nil {
 		return reply, decodeErr
 	}
 	if reply.ID != rec.ID || reply.Name != name {
@@ -690,7 +717,7 @@ func List(ctx context.Context, root *os.File) ([]Reply, error) {
 	}
 	replies := []Reply{}
 	for _, name := range names {
-		if !sessionNamePattern().MatchString(name) {
+		if !ValidName(name) {
 			continue
 		}
 		reply, callErr := Call(ctx, dir, name, "inspect")
@@ -714,7 +741,20 @@ func List(ctx context.Context, root *os.File) ([]Reply, error) {
 }
 
 // ValidName checks the existing registry name grammar.
-func ValidName(name string) bool { return sessionNamePattern().MatchString(name) }
+func ValidName(name string) bool {
+	if len(name) < 1 || len(name) > 32 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			i > 0 && (c == '_' || c == '-') {
+			continue
+		}
+		return false
+	}
+	return true
+}
 
 // CloseListener releases the listening endpoint before the owner is retired.
 func (o *Owner) CloseListener() error { return o.listener.Close() }

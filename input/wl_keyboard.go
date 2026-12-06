@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -225,21 +226,29 @@ func (k *wlKeyboard) clearTempModsBestEffort(ctx context.Context, modBitmask uin
 	_ = k.sendModifiers(cleanupCtx)
 }
 
-// alignNamedAliases preserves the original spelling of a held key while
+// normalizeSendkeys preserves the original spelling of a held key while
 // resolving later aliases to the same physical key. It also covers holds
 // established earlier in this batch, before any compositor writes occur.
-func (k *wlKeyboard) alignNamedAliases(actions []keySend) []keySend {
+func (k *wlKeyboard) normalizeSendkeys(actions []keySend) []keySend {
+	firstKey := slices.IndexFunc(actions, func(action keySend) bool { return action.text == "" })
+	if firstKey < 0 {
+		return actions
+	}
+	actions = slices.Clone(actions)
 	owners := make(map[uint32]string)
 	for key := range k.held {
 		if code, _, named := namedKey(key); named && code > kcSuper {
 			owners[code] = key
 		}
 	}
-	aligned := make([]keySend, len(actions))
-	copy(aligned, actions)
-	for i := range aligned {
-		a := &aligned[i]
+	for i := firstKey; i < len(actions); i++ {
+		a := &actions[i]
 		if a.text != "" {
+			continue
+		}
+		// A named Space and a literal space share held-key ownership.
+		if strings.EqualFold(a.key, "space") {
+			a.key = " "
 			continue
 		}
 		code, _, named := namedKey(a.key)
@@ -255,7 +264,7 @@ func (k *wlKeyboard) alignNamedAliases(actions []keySend) []keySend {
 			owners[code] = a.key
 		}
 	}
-	return aligned
+	return actions
 }
 
 func (k *wlKeyboard) heldNamedAlias(key string) string {
@@ -366,18 +375,7 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 	if len(actions) == 0 {
 		return nil
 	}
-	// Space is represented by a literal rune, not five typed letters.
-	// Keep it in the same held-key ownership domain as literal spaces.
-	normalized := make([]keySend, len(actions))
-	copy(normalized, actions)
-	for i := range normalized {
-		if normalized[i].text == "" && strings.EqualFold(normalized[i].key, "space") {
-			normalized[i].key = " "
-		}
-	}
-	// Align aliases before ownership preflight, preserving the key spelling
-	// and keycode slot recorded by the original hold.
-	actions = k.alignNamedAliases(normalized)
+	actions = k.normalizeSendkeys(actions)
 	// First pass: collect all unique runes from text actions and all named
 	// keycodes so we can build a single keymap that covers everything.
 	var allRunes []rune
@@ -557,6 +555,9 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 	keymapText := xkbBuild(maxSlot, kc.String(), sym.String())
 	if err := k.uploadKeymapAndRestoreMods(ctx, keymapText); err != nil {
 		return err
+	}
+	if wire, ok := k.ctx.(*wl.Context); ok && literalCommand && k.keyDelay == 0 {
+		return k.typeLiteralBatches(ctx, wire, actions[0].text, runeSlots)
 	}
 
 	type keyAction struct {
@@ -1006,6 +1007,31 @@ func (k *wlKeyboard) tap(ctx context.Context, keycode uint32) error {
 	}
 	if err := k.sendKey(ctx, keycode, 0); err != nil {
 		return errors.Join(err, k.cleanupSendKey(ctx, keycode))
+	}
+	return nil
+}
+
+func (k *wlKeyboard) typeLiteralBatches(ctx context.Context, wire *wl.Context, text string, slots map[rune]uint32) error {
+	// On an unpaced one-shot device, queue up to eight complete taps per
+	// write. A full write releases every key. A partial write closes the
+	// connection, which releases the device and any interrupted press.
+	var batch [8 * 40]byte
+	used := 0
+	for _, r := range text {
+		timestamp := uint32(time.Now().UnixMilli())
+		slot := slots[r]
+		k.encodeKey(batch[used:used+20], slot, 1, timestamp)
+		k.encodeKey(batch[used+20:used+40], slot, 0, timestamp)
+		used += 40
+		if used == len(batch) {
+			if err := wire.WriteMsgContext(ctx, batch[:], nil); err != nil {
+				return err
+			}
+			used = 0
+		}
+	}
+	if used != 0 {
+		return wire.WriteMsgContext(ctx, batch[:used], nil)
 	}
 	return nil
 }

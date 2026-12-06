@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -143,36 +142,37 @@ func (c *waylandClipboard) openDevice(ctx context.Context, s *wl.Session, primar
 		device.selectionEvent = 3
 	}
 	device.OnEvent = device.onEvent
-	if _, err := c.bindDevice(ctx, s, &device.RawProxy); err != nil {
+	var storage [128]byte
+	requests, _, err := c.appendDeviceRequests(storage[:0], s, &device.RawProxy)
+	if err != nil {
 		return nil, err
 	}
-	if err := s.Display.RoundTripContext(ctx); err != nil {
+	if err := s.Display.RoundTripAfter(ctx, requests, nil); err != nil {
 		return nil, err
 	}
 	return device, nil
 }
 
-func (c *waylandClipboard) bindDevice(ctx context.Context, s *wl.Session, device *wl.RawProxy) (*wl.RawProxy, error) {
+func (c *waylandClipboard) appendDeviceRequests(requests []byte, s *wl.Session, device *wl.RawProxy) ([]byte, *wl.RawProxy, error) {
 	seat := &wl.RawProxy{}
 	manager := &wl.RawProxy{}
 	s.Ctx.Register(seat)
 	s.Ctx.Register(manager)
 	s.Ctx.Register(device)
-	if err := s.Registry.BindContext(ctx, c.seat.Name, c.seat.Interface, 1, seat.ID()); err != nil {
-		return nil, err
+	requests, err := s.Registry.AppendBindRequest(requests, c.seat.Name, c.seat.Interface, 1, seat.ID())
+	if err != nil {
+		return nil, nil, err
 	}
-	if err := s.Registry.BindContext(ctx, c.manager.Name, c.manager.Interface, c.manager.Version, manager.ID()); err != nil {
-		return nil, err
+	requests, err = s.Registry.AppendBindRequest(requests, c.manager.Name, c.manager.Interface, c.manager.Version, manager.ID())
+	if err != nil {
+		return nil, nil, err
 	}
 	var request [16]byte
 	wl.PutUint32(request[:4], manager.ID())
 	wl.PutUint32(request[4:8], 16<<16|1) // get_data_device
 	wl.PutUint32(request[8:12], device.ID())
 	wl.PutUint32(request[12:], seat.ID())
-	if err := s.Ctx.WriteMsgContext(ctx, request[:], nil); err != nil {
-		return nil, err
-	}
-	return manager, nil
+	return append(requests, request[:]...), manager, nil
 }
 
 func (c *waylandClipboard) read(ctx context.Context, primary bool) (string, bool, error) {
@@ -289,14 +289,10 @@ func readWaylandClipboardText(reader *os.File) (string, error) {
 		return "", err
 	}
 	const mediumCapacity = 64 << 10
-	var value strings.Builder
-	value.Grow(mediumCapacity)
-	_, _ = value.Write(first[:n])
-	_, err = io.Copy(&value, io.LimitReader(reader, mediumCapacity-int64(n)))
-	if err != nil {
-		return "", err
-	}
-	if value.Len() == mediumCapacity {
+	value := make([]byte, mediumCapacity)
+	prefixLen := copy(value, first[:n])
+	n, err = io.ReadFull(reader, value[prefixLen:])
+	if err == nil {
 		// Increase room for the producer only after the transfer reaches this
 		// size. The kernel may decline the request under pipe memory limits.
 		if raw, err := reader.SyscallConn(); err == nil {
@@ -304,12 +300,15 @@ func readWaylandClipboardText(reader *os.File) (string, error) {
 				_, _ = unix.FcntlInt(fd, unix.F_SETPIPE_SZ, 1<<20)
 			})
 		}
-		return readLargeWaylandClipboardText(reader, value.String())
+		return readLargeWaylandClipboardText(reader, value)
 	}
-	return value.String(), nil
+	if err != io.EOF && err != io.ErrUnexpectedEOF {
+		return "", err
+	}
+	return unsafe.String(unsafe.SliceData(value), prefixLen+n), nil
 }
 
-func readLargeWaylandClipboardText(reader *os.File, prefix string) (string, error) {
+func readLargeWaylandClipboardText(reader *os.File, prefix []byte) (string, error) {
 	// Read directly into the final buffer. The extra byte detects overflow
 	// while still distinguishing a selection exactly at the limit from EOF.
 	data := make([]byte, maxExternalClipboardBytes+1)

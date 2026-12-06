@@ -85,6 +85,10 @@ In Sway keyboard candidate confirmations, a wtype arm ends after its first
 failed attempt. A peer with any failure cannot rank. The fixture retains
 that attempt and records the skipped repetitions in
 skipped-peer-attempts.jsonl. Dedicated scorecard measurements run all trials.
+Keyboard verification reads the GTK event log from the start of each
+attempt. It retains the full log, checks the exact final text, and records
+the application's event timestamp. The scorecard distinguishes these
+attempts from historical runs that scanned the full log.
 
 Use SUITE:CASE with command, batch, sway, or kwin. Select measured command
 latency by default, or append @observed or @verified when the fixture records
@@ -122,6 +126,9 @@ Use --screen, --confirm and --regression-percent to adjust the gate.
 Use --gain-percent only to ask whether a specific improvement is supported.
 Set --confirm 0 for screening only. Each invocation retains raw attempts
 and runner logs.
+Candidate iterations with byte-identical executables retain the matching
+digests and return inconclusive before starting fixtures. Scorecard
+measurements still run when the supplied executables are identical.
 
 Repeat --gain-workload with selected workloads to declare where a gain
 should appear. Every selected workload still checks correctness and
@@ -206,7 +213,8 @@ The 'window activate-id 25 clients' variant also verifies that 23 background
 windows remain present and unfocused.
 The 'window activate-id already focused' variant verifies the same target
 before and after the request. It measures verified completion without
-requiring a new focus event.
+requiring a new focus event. The two-window variants share a compositor
+when selected together, with separate initial focus, preflights, and trials.
 The Sway 'window close-id' case starts a fresh GTK client for each attempt.
 It compares `pf` and `swaymsg` targeting the same native ID, timestamps GTK
 receiving the graceful close, and confirms the window disappeared. A setup
@@ -223,6 +231,9 @@ Use `--operation-only` with `commands.py --case` to skip repeated help timing
 while retaining command discovery and live verification.
 The focused X11 move and pointer-query cases accept counts of 1, 100, and
 1000. They verify ordered motion events or each reported coordinate.
+The motion verifier checks for late GTK events at 1 ms intervals. The
+observed metric uses the event timestamp and the verified metric includes
+the complete sequence and final pointer-position check.
 The '100 moves and pointer queries single process' case verifies both the
 motion observed by the fixture and the location reported after each move.
 Focused PNG and raw RGBA cases at 1920x1080 and 3840x2160 record output
@@ -290,8 +301,9 @@ records the fixture's GTK focus transition on the monotonic clock, and
 confirms that the compositor still reports the exact requested native ID.
 The report shows both time to GTK focus and time to verified completion.
 Use kwin:window-close@verified with the same kdotool settings to compare
-graceful close requests. Each tool gets a fresh GTK process. The fixture checks
-its PID and native window ID before timing, then requires a successful GTK exit
+graceful close requests. Each tool gets a fresh GTK process. The fixture waits
+for GTK to report focus, checks its PID and native window ID before timing,
+then requires a successful GTK exit
 and an independent KWin observation that the exact window disappeared. Both
 Perfuncted builds must also reject a missing ID before timing. Select
 @received for time to GTK's close-request event and @observed for time to
@@ -521,12 +533,13 @@ measurements stay blank. After a promotion, the scorecard retains the last
 verified head-to-head result in separate columns with its Perfuncted binary
 digest. Open gaps can be prioritized while the current champion is awaiting
 measurement.
-The gap report lists measured champion gaps first, followed by historical
-gaps awaiting a champion measurement. Within each group, the default ordering
-uses the ratio of Perfuncted to peer time. Use `champion.sh gaps --by-ms` to
-rank by the absolute time difference or add `--champion-only` to show only
-gaps measured with the current champion executable. The full scorecard
-retains the historical matched results.
+The gap report ranks each workload and fixture once by the ratio of Perfuncted
+to peer time. It prefers current champion evidence and verified completion
+when choosing among metrics with a measured peer lead. Historical gaps are
+labeled and can appear at the top when the lead is large. Use
+`champion.sh gaps --by-ms` to rank by the absolute time difference,
+`--champion-only` to require current champion evidence, or `--all-metrics`
+to show each metric. The full scorecard retains historical matched results.
 
     bash benchmarks/competitive/champion.sh measure --screen 7 \
         --workload 'sway:output list' --workload 'sway:output list 2 scaled displays'
@@ -559,6 +572,9 @@ the candidate or repeating its screen.
 
 Binaries are stored once per SHA-256 and retained run paths are linked to the
 same immutable executable. Each run retains its own decision and raw attempts.
+Warm and cold executable fixtures use private inodes during measurement.
+Their raw attempts record device, inode, size, and page residency. After the
+fixture exits, managed runs link the copies to the shared executable store.
 Benchmark builds omit embedded Git checkout metadata. The decision still
 records the checkout revision and the exact executable digests. Use
 `champion.sh rebuild` once from a clean champion checkout when adopting the
@@ -586,6 +602,9 @@ targets command latency. Repeat the flag to target both metrics. Every
 selected metric guards promotion, including any explicit @verified or
 @observed metric. This mode
 also records Linux CPU/memory/I/O PSI before and after each timed operation.
+Shared-host scorecard measurements also report verified completion from
+the same attempts, including when the selected latency metric is an earlier
+milestone.
 By default, a measured pair differing by more than 10 percentage points of
 pre-operation CPU avg10 pressure, or missing that evidence, makes the
 comparison inconclusive. A competitor must also clear the same gate

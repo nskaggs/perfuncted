@@ -149,6 +149,11 @@ func (b *state) MouseMove(
 	b.gate.Tracef("input", "mouse-move %d,%d", x, y)
 	started := time.Now()
 	return b.singleInputAction(ctx, "mouse-move", "pointer", started, func() error {
+		if flusher, ok := b.backend.(interface {
+			MouseMoveAndFlush(context.Context, int, int) error
+		}); ok {
+			return flusher.MouseMoveAndFlush(ctx, x, y)
+		}
 		if err := b.backend.MouseMove(ctx, x, y); err != nil {
 			return err
 		}

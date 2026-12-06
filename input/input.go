@@ -285,7 +285,13 @@ func openRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32, p
 
 	// GNOME's Shell extension has compositor authority and therefore avoids
 	// both wlroots-only virtual protocols and host-level uinput permissions.
-	compositorKind, registry, detectErr := compositor.InspectOwnedRuntimeContext(ctx, rt)
+	inspect := compositor.InspectOwnedRuntimeContext
+	if pointerOnly {
+		inspect = func(ctx context.Context, rt env.Runtime) (compositor.Session, *wl.Session, error) {
+			return compositor.InspectOwnedRuntimeGlobalsContext(ctx, rt, virtualPointerGlobal)
+		}
+	}
+	compositorKind, registry, detectErr := inspect(ctx, rt)
 	defer func() {
 		if registry != nil {
 			_ = registry.Close()

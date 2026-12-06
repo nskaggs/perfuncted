@@ -2,9 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
+	"slices"
 
+	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/clipboard"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/spf13/cobra"
 )
 
@@ -28,18 +33,22 @@ func clipboardCmd(openPF sessionOpener) *cobra.Command {
 		Short: "Set clipboard contents",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pf, err := openPF(contextutil.WithClipboardCommandStartup(cmd.Context()))
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			return pf.Clipboard().WithContext(cmd.Context()).Set(args[0])
+			return setClipboardSelection(cmd.Context(), openPF, args[0])
 		},
 	}
 
 	cmd.AddCommand(get, set)
 
 	return cmd
+}
+
+func setClipboardSelection(ctx context.Context, openPF sessionOpener, value string) error {
+	pf, err := openPF(contextutil.WithClipboardCommandStartup(ctx))
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	return pf.Clipboard().WithContext(ctx).Set(value)
 }
 
 func writeClipboardSelection(ctx context.Context, openPF sessionOpener, out io.Writer, primary bool) error {
@@ -58,6 +67,57 @@ func writeClipboardSelection(ctx context.Context, openPF sessionOpener, out io.W
 	if err != nil {
 		return err
 	}
+	return writeClipboardText(out, value)
+}
+
+func writeHostClipboardSelection(ctx context.Context, out io.Writer, primary bool) error {
+	ctx = contextutil.Default(ctx)
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return err
+	}
+	policy := perfuncted.DefaultTimeoutPolicy
+	startup, cancelStartup := context.WithTimeout(contextutil.WithClipboardCommandStartup(ctx), policy.Startup)
+	backend, err := clipboard.OpenRuntimeContext(startup, env.Current())
+	startupErr := contextutil.ErrorWithCause(startup)
+	cancelStartup()
+	if backend != nil {
+		defer backend.Close()
+	}
+	if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
+		return ctxErr
+	}
+	if err = errors.Join(err, startupErr); err != nil {
+		return &perfuncted.CapabilityError{Capability: perfuncted.CapabilityClipboard, Operation: "open", Err: errors.Join(perfuncted.ErrUnavailable, err)}
+	}
+	operation, read := "get", backend.Get
+	if primary {
+		operation = "get-primary"
+		reader, ok := backend.(clipboard.PrimaryReader)
+		supported, reports := backend.(interface{ SupportedOperations() []string })
+		if !ok || reports && !slices.Contains(supported.SupportedOperations(), operation) {
+			return &perfuncted.CapabilityError{Capability: perfuncted.CapabilityClipboard, Operation: operation, Err: perfuncted.ErrUnsupported}
+		}
+		read = reader.GetPrimary
+	}
+	query, cancelQuery := context.WithTimeout(ctx, policy.Medium)
+	defer cancelQuery()
+	value, err := read(query)
+	if queryErr := contextutil.ErrorWithCause(query); queryErr != nil {
+		return queryErr
+	}
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		if errors.Is(err, clipboard.ErrPrimaryUnsupported) {
+			err = errors.Join(perfuncted.ErrUnsupported, err)
+		}
+		return &perfuncted.OperationError{Capability: perfuncted.CapabilityClipboard, Operation: operation, Err: err}
+	}
+	return writeClipboardText(out, value)
+}
+
+func writeClipboardText(out io.Writer, value string) error {
 	n, err := io.WriteString(out, value)
 	if err == nil && n != len(value) {
 		return io.ErrShortWrite

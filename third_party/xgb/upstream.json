@@ -15,6 +15,10 @@
     "008-serial-title-queries.patch",
     "009-serial-request-interrupt.patch",
     "010-serial-repeated-interrupt.patch",
-    "011-inventory-pipeline.patch"
+    "011-inventory-pipeline.patch",
+    "012-serial-pointer-move-observation.patch",
+    "012a-reply-only-connections.patch",
+    "013-group-core-decoder-registration.patch",
+    "014-use-static-core-decoders.patch"
   ]
 }

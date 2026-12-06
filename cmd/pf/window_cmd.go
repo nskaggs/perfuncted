@@ -13,7 +13,9 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/input"
+	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 )
@@ -176,6 +178,17 @@ func windowSelectionLabel(title, id string) string {
 	return title
 }
 
+func windowIDDiscovery(ctx context.Context, id string) context.Context {
+	if exactSwayWindowID(id) {
+		return contextutil.WithSwayPeerStartup(ctx)
+	}
+	discovery := contextutil.WithWindowDiscoveryStartup(ctx)
+	if len(id) == 38 && id[0] == '{' && id[37] == '}' {
+		return contextutil.WithKWinWindowCommandStartup(discovery)
+	}
+	return discovery
+}
+
 // activateSelectedWindow shares the exact activation, synchronization, and
 // optional focus-verification transaction for title and stable-ID selectors.
 func activateSelectedWindow(
@@ -192,9 +205,11 @@ func activateSelectedWindow(
 	if verify && (verifyTimeout <= 0 || verifyPoll <= 0) {
 		return fmt.Errorf("activation verification requires positive durations")
 	}
-	discovery := contextutil.WithWindowDiscoveryStartup(ctx)
-	if exactID && len(selection) == 38 && selection[0] == '{' && selection[37] == '}' {
-		discovery = contextutil.WithKWinWindowCommandStartup(discovery)
+	var discovery context.Context
+	if exactID {
+		discovery = windowIDDiscovery(ctx, selection)
+	} else {
+		discovery = contextutil.WithWindowDiscoveryStartup(ctx)
 	}
 	session, err := openPF(discovery)
 	if err != nil {
@@ -217,6 +232,9 @@ func activateSelectedWindow(
 		}
 		target, focused, err = windows.WithContext(discovery).ActivateID(selection)
 	default:
+		if backend == "*window.X11Backend" {
+			discovery = contextutil.WithX11ActivationLookup(discovery)
+		}
 		target, err = find(discovery, windows, selection)
 		if err == nil {
 			err = target.WithContext(ctx).Activate()
@@ -233,7 +251,7 @@ func activateSelectedWindow(
 	}
 	if verify {
 		if (cfg != nil && cfg.sync) || !focused {
-			if err := waitWindowActive(ctx, target, verifyTimeout, verifyPoll); err != nil {
+			if err := waitWindowActive(contextutil.WithX11ActivationLookup(ctx), target, verifyTimeout, verifyPoll); err != nil {
 				return err
 			}
 		}
@@ -248,11 +266,19 @@ type windowStateAction struct {
 	apply       func(*perfuncted.Window) error
 }
 
-var windowStateActions = map[string]windowStateAction{
-	"fullscreen":   {"Fullscreen a window by title or stable ID", "fullscreen", (*perfuncted.Window).Fullscreen},
-	"unfullscreen": {"Exit fullscreen for a window by title or stable ID", "unfullscreen", (*perfuncted.Window).Unfullscreen},
-	"minimize":     {"Minimize a window by title or stable ID", "minimized", (*perfuncted.Window).Minimize},
-	"maximize":     {"Maximize a window by title or stable ID", "maximized", (*perfuncted.Window).Maximize},
+func windowStateActionFor(name string) windowStateAction {
+	switch name {
+	case "fullscreen":
+		return windowStateAction{"Fullscreen a window by title or stable ID", "fullscreen", (*perfuncted.Window).Fullscreen}
+	case "unfullscreen":
+		return windowStateAction{"Exit fullscreen for a window by title or stable ID", "unfullscreen", (*perfuncted.Window).Unfullscreen}
+	case "minimize":
+		return windowStateAction{"Minimize a window by title or stable ID", "minimized", (*perfuncted.Window).Minimize}
+	case "maximize":
+		return windowStateAction{"Maximize a window by title or stable ID", "maximized", (*perfuncted.Window).Maximize}
+	default:
+		return windowStateAction{}
+	}
 }
 
 func windowCommandGroup() *cobra.Command {
@@ -267,7 +293,7 @@ func syncWindowCommand(cfg *cliConfig, ctx context.Context, pf *perfuncted.Sessi
 }
 
 func windowStateCmd(openPF sessionOpener, cfg *cliConfig, name string) *cobra.Command {
-	action := windowStateActions[name]
+	action := windowStateActionFor(name)
 	var id string
 	cmd := &cobra.Command{
 		Use:   name + " [title]",
@@ -310,7 +336,7 @@ func windowActiveTitleCmd(openPF sessionOpener) *cobra.Command {
 }
 
 func writeActiveWindowTitle(ctx context.Context, openPF sessionOpener, out io.Writer) error {
-	discovery := contextutil.WithKWinWindowCommandStartup(contextutil.WithWindowDiscoveryStartup(ctx))
+	discovery := activeWindowTitleDiscovery(ctx)
 	pf, err := openPF(contextutil.WithActiveTitleStartup(discovery))
 	if err != nil {
 		return err
@@ -319,6 +345,49 @@ func writeActiveWindowTitle(ctx context.Context, openPF sessionOpener, out io.Wr
 	title, err := pf.Windows().WithContext(discovery).ActiveTitle()
 	if err != nil {
 		return err
+	}
+	return writeCLIMessage(out, title)
+}
+
+func activeWindowTitleDiscovery(ctx context.Context) context.Context {
+	return contextutil.WithKWinWindowCommandStartup(contextutil.WithWindowDiscoveryStartup(ctx))
+}
+
+func writeHostActiveWindowTitle(ctx context.Context, out io.Writer) error {
+	ctx = activeWindowTitleDiscovery(contextutil.Default(ctx))
+	policy := perfuncted.DefaultTimeoutPolicy
+	startup, stopStartup := context.WithTimeout(contextutil.WithActiveTitleStartup(ctx), policy.Startup)
+	backend, err := window.OpenRuntimeContext(startup, env.Current())
+	startupErr := contextutil.ErrorWithCause(startup)
+	stopStartup()
+	if backend != nil {
+		defer backend.Close()
+	}
+	if startupErr != nil {
+		return startupErr
+	}
+	if err != nil {
+		return &perfuncted.CapabilityError{Capability: perfuncted.CapabilityWindows, Operation: "open", Err: errors.Join(perfuncted.ErrUnavailable, err)}
+	}
+	const operation = "active-title"
+	if reporter, ok := backend.(interface{ SupportedOperations() []string }); ok && !slices.Contains(reporter.SupportedOperations(), operation) {
+		return &perfuncted.CapabilityError{Capability: perfuncted.CapabilityWindows, Operation: operation, Err: perfuncted.ErrUnsupported}
+	}
+	query, stopQuery := context.WithTimeout(ctx, policy.Medium)
+	defer stopQuery()
+	title, err := backend.ActiveTitle(query)
+	if queryErr := contextutil.ErrorWithCause(query); queryErr != nil {
+		return queryErr
+	}
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		var unsupported capability.UnsupportedError
+		if errors.Is(err, window.ErrNotSupported) || errors.As(err, &unsupported) {
+			err = errors.Join(perfuncted.ErrUnsupported, err)
+		}
+		return &perfuncted.OperationError{Capability: perfuncted.CapabilityWindows, Operation: operation, Err: err}
 	}
 	return writeCLIMessage(out, title)
 }
@@ -359,7 +428,7 @@ func writeWindowInventory(ctx context.Context, openPF sessionOpener, out io.Writ
 	if format != string(windowOutputPlain) && format != string(windowOutputJSON) {
 		return fmt.Errorf("unknown output format %q", outputFormat)
 	}
-	startup := contextutil.WithKWinWindowCommandStartup(contextutil.WithWindowDiscoveryStartup(ctx))
+	startup := contextutil.WithKWinWindowCommandStartup(contextutil.WithSwayPeerStartup(ctx))
 	pf, err := openPF(startup)
 	if err != nil {
 		return err
@@ -855,6 +924,56 @@ const (
 	defaultCloseVerifyPoll    = 2 * time.Millisecond
 )
 
+func writeHostKWinGeometry(ctx context.Context, out io.Writer, id string, jsonOutput bool) (bool, error) {
+	ctx = contextutil.Default(ctx)
+	policy := perfuncted.DefaultTimeoutPolicy
+	startup, cancel := context.WithTimeout(contextutil.WithKWinWindowCommandStartup(ctx), policy.Startup)
+	backend, err := window.OpenRuntimeContext(startup, env.Current())
+	startupErr := contextutil.ErrorWithCause(startup)
+	cancel()
+	if backend != nil {
+		defer backend.Close()
+	}
+	if startupErr != nil {
+		return true, startupErr
+	}
+	if err != nil {
+		return true, &perfuncted.CapabilityError{Capability: perfuncted.CapabilityWindows, Operation: "open", Err: errors.Join(perfuncted.ErrUnavailable, err)}
+	}
+	kwin, ok := backend.(*window.KWinScriptManager)
+	if !ok {
+		// The socket identifies a different compositor from the desktop hint.
+		return false, nil
+	}
+	query, stop := context.WithTimeout(ctx, policy.Medium)
+	defer stop()
+	var emit func() error
+	if jsonOutput {
+		var info window.Info
+		info, err = kwin.GeometryInfoByID(query, id)
+		emit = func() error { return encodeWindowGeometry(out, info.Title, info) }
+	} else {
+		bounds, readErr := kwin.GeometryByID(query, id)
+		err = readErr
+		emit = func() error {
+			return writeWindowBounds(out, bounds.Min.X, bounds.Min.Y, bounds.Max.X, bounds.Max.Y)
+		}
+	}
+	if queryErr := contextutil.ErrorWithCause(query); queryErr != nil {
+		return true, queryErr
+	}
+	if errors.Is(err, window.ErrWindowNotFound) {
+		return true, fmt.Errorf("window id %q: %w", id, err)
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true, err
+	}
+	if err != nil {
+		return true, &perfuncted.OperationError{Capability: perfuncted.CapabilityWindows, Operation: "discover", Err: err}
+	}
+	return true, emit()
+}
+
 func writeWindowGeometry(ctx context.Context, openPF sessionOpener, out io.Writer, title, id string, mode outputMode) error {
 	startup := ctx
 	if id != "" && (mode != outputModeJSON || exactKWinWindowID(id)) {
@@ -864,7 +983,7 @@ func writeWindowGeometry(ctx context.Context, openPF sessionOpener, out io.Write
 		startup = contextutil.WithX11GeometryLookup(startup)
 	}
 	if exactSwayWindowID(id) {
-		startup = contextutil.WithWindowDiscoveryStartup(startup)
+		startup = contextutil.WithSwayPeerStartup(startup)
 	}
 	pf, err := openPF(startup)
 	if err != nil {
@@ -874,12 +993,13 @@ func writeWindowGeometry(ctx context.Context, openPF sessionOpener, out io.Write
 	lookup := ctx
 	backend := pf.Capability(perfuncted.CapabilityWindows).Backend
 	kwin := backend == "*window.KWinScriptManager"
+	swaySnapshot := backend == "*window.SwayManager" && contextutil.WindowDiscoveryStartup(startup)
 	if id != "" {
 		if kwin && mode == outputModeJSON {
 			lookup = contextutil.WithKWinGeometryInfo(lookup)
 		} else if backend == "*window.X11Backend" {
 			lookup = contextutil.WithX11GeometryLookup(lookup)
-		} else if backend == "*window.SwayManager" && contextutil.WindowDiscoveryStartup(startup) {
+		} else if swaySnapshot {
 			lookup = startup
 		}
 	}
@@ -889,15 +1009,16 @@ func writeWindowGeometry(ctx context.Context, openPF sessionOpener, out io.Write
 		if err != nil {
 			return err
 		}
-		return writeCLIOutput(out, "%d,%d,%d,%d\n", bounds.Min.X, bounds.Min.Y, bounds.Max.X, bounds.Max.Y)
+		return writeWindowBounds(out, bounds.Min.X, bounds.Min.Y, bounds.Max.X, bounds.Max.Y)
 	}
 	target, err := resolveWindowSelection(lookup, windows, title, id)
 	if err != nil {
 		return err
 	}
 	var info window.Info
-	if id != "" && kwin {
-		// Resolution already returned the requested KWin geometry snapshot.
+	if id != "" && (kwin || swaySnapshot) {
+		// Exact-ID resolution already returned the geometry from this
+		// command's compositor snapshot. There is no prior handle to refresh.
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -913,25 +1034,35 @@ func writeWindowGeometry(ctx context.Context, openPF sessionOpener, out io.Write
 	}
 	switch mode {
 	case outputModeJSON:
-		return newCLIJSONEncoder(out).Encode(map[string]any{
-			"title": title,
-			"geometry": map[string]int{
-				"x": info.X,
-				"y": info.Y,
-				"w": info.W,
-				"h": info.H,
-			},
-		})
+		return encodeWindowGeometry(out, title, info)
 	default:
-		return writeCLIOutput(out, "%d,%d,%d,%d\n", info.X, info.Y, info.X+info.W, info.Y+info.H)
+		return writeWindowBounds(out, info.X, info.Y, info.X+info.W, info.Y+info.H)
 	}
 }
 
+func writeWindowBounds(out io.Writer, left, top, right, bottom int) error {
+	var inline [84]byte
+	line := strconv.AppendInt(inline[:0], int64(left), 10)
+	line = strconv.AppendInt(append(line, ','), int64(top), 10)
+	line = strconv.AppendInt(append(line, ','), int64(right), 10)
+	line = strconv.AppendInt(append(line, ','), int64(bottom), 10)
+	_, err := (completeCLIWriter{out}).Write(append(line, '\n'))
+	return err
+}
+
+func encodeWindowGeometry(out io.Writer, title string, info window.Info) error {
+	var inline [256]byte
+	line := strconv.AppendInt(append(inline[:0], `{"geometry":{"h":`...), int64(info.H), 10)
+	line = strconv.AppendInt(append(line, `,"w":`...), int64(info.W), 10)
+	line = strconv.AppendInt(append(line, `,"x":`...), int64(info.X), 10)
+	line = strconv.AppendInt(append(line, `,"y":`...), int64(info.Y), 10)
+	line = appendCLIJSONString(append(line, `},"title":`...), title)
+	_, err := (completeCLIWriter{out}).Write(append(line, '}', '\n'))
+	return err
+}
+
 func closeWindowByID(ctx context.Context, out io.Writer, id string, openPF sessionOpener, cfg *cliConfig, verify bool, verifyTimeout, verifyPoll time.Duration) error {
-	discovery := contextutil.WithWindowDiscoveryStartup(ctx)
-	if len(id) == 38 && id[0] == '{' && id[37] == '}' {
-		discovery = contextutil.WithKWinWindowCommandStartup(discovery)
-	}
+	discovery := windowIDDiscovery(ctx, id)
 	pf, err := openPF(discovery)
 	if err != nil {
 		return err

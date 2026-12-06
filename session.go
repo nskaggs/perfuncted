@@ -1027,6 +1027,11 @@ const inputReceiptHistoryLimit = sessioninput.ReceiptHistoryLimit
 // Input and screen share the same private composition adapter.
 
 func (a bundleAdmission) InputContext(ctx context.Context, extra time.Duration) (context.Context, context.CancelFunc) {
+	// A scoped caller already owns the deadline. Avoid resolving the session's
+	// default timeout policy on every input operation inside that scope.
+	if ctx != nil && ctx.Value(scopeDeadlineKey{}) == true {
+		return ctx, func() {}
+	}
 	return a.base.backendContext(ctx, extra+a.base.session.Timeouts().Short)
 }
 func (a bundleAdmission) Tracef(component, format string, args ...any) {

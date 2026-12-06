@@ -56,9 +56,18 @@ type XgbConnection struct {
 // OpenWithSetup bounds X11 authentication and backend initialization. A
 // successful connection belongs to the caller independently of ctx.
 func OpenWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error) (*XgbConnection, error) {
+	return openWithSetup(ctx, displayName, setup, xgb.NewConnDisplaySetupContext)
+}
+
+// OpenReplyOnlyWithSetup opens a private X11 connection for checked replies.
+func OpenReplyOnlyWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error) (*XgbConnection, error) {
+	return openWithSetup(ctx, displayName, setup, xgb.NewConnDisplayReplyOnlyContext)
+}
+
+func openWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error, open func(context.Context, string) (*xgb.Conn, error)) (*XgbConnection, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	conn, err := xgb.NewConnDisplaySetupContext(ctx, displayName)
+	conn, err := open(ctx, displayName)
 	if err != nil {
 		if canceled := ctx.Err(); canceled != nil {
 			err = canceled
@@ -105,6 +114,11 @@ func (c *XgbConnection) Setup() *xproto.SetupInfo {
 	return xproto.Setup(c.conn)
 }
 
+// DefaultRootGeometry reads the setup fields needed for root-window queries.
+func (c *XgbConnection) DefaultRootGeometry() (RootGeometry, bool) {
+	return ReadRootGeometry(c.conn.SetupBytes, c.conn.DefaultScreen)
+}
+
 func (c *XgbConnection) InitRandR() error {
 	return randr.Init(c.conn)
 }
@@ -137,6 +151,50 @@ func (c *XgbConnection) GetRandRRootSnapshot(root xproto.Window) (RandRScreenRes
 
 func (c *XgbConnection) GetOutputInfo(Output randr.Output, ConfigTimestamp xproto.Timestamp) RandROutputInfoCookie {
 	return randr.GetOutputInfo(c.conn, Output, ConfigTimestamp)
+}
+
+// GetRandRDetails sends output and controller reads from a resource snapshot
+// together. Callers consume only controller replies referenced by an output.
+func (c *XgbConnection) GetRandRDetails(resources *randr.GetScreenResourcesCurrentReply) (map[randr.Output]RandROutputInfoCookie, map[randr.Crtc]RandRCrtcInfoCookie) {
+	count := len(resources.Outputs) + len(resources.Crtcs)
+	if len(resources.Outputs) < 2 || count > 32 {
+		return nil, nil
+	}
+	c.conn.ExtLock.RLock()
+	opcode, available := c.conn.Extensions["RANDR"]
+	c.conn.ExtLock.RUnlock()
+	if !available {
+		return nil, nil
+	}
+	requests := make([]byte, 0, 12*count)
+	cookies := make([]*xgb.Cookie, 0, count)
+	appendRequest := func(minor byte, id uint32) *xgb.Cookie {
+		var request [12]byte
+		request[0], request[1] = opcode, minor
+		xgb.Put16(request[2:], 3)
+		xgb.Put32(request[4:], id)
+		xgb.Put32(request[8:], uint32(resources.ConfigTimestamp))
+		requests = append(requests, request[:]...)
+		cookie := c.conn.NewCookie(true, true)
+		cookies = append(cookies, cookie)
+		return cookie
+	}
+	outputs := make(map[randr.Output]RandROutputInfoCookie, len(resources.Outputs))
+	for _, id := range resources.Outputs {
+		if id != 0 && outputs[id] == nil {
+			outputs[id] = randr.GetOutputInfoCookie{Cookie: appendRequest(9, uint32(id))}
+		}
+	}
+	controllers := make(map[randr.Crtc]RandRCrtcInfoCookie, len(resources.Crtcs))
+	for _, id := range resources.Crtcs {
+		if id != 0 && controllers[id] == nil {
+			controllers[id] = randr.GetCrtcInfoCookie{Cookie: appendRequest(20, uint32(id))}
+		}
+	}
+	if len(cookies) != 0 {
+		c.conn.NewRequestBatch(requests, cookies)
+	}
+	return outputs, controllers
 }
 
 func (c *XgbConnection) GetCrtcInfo(Crtc randr.Crtc, ConfigTimestamp xproto.Timestamp) RandRCrtcInfoCookie {
@@ -201,7 +259,7 @@ func (c *XgbConnection) QueryPointer(Window xproto.Window) QueryPointerCookie {
 type SerialPointer struct {
 	reader  *xgb.SerialReader
 	request [8]byte
-	motion  [40]byte
+	motion  [44]byte
 }
 
 func OpenSerialPointer(ctx context.Context, display string, expectedRoot xproto.Window) (*SerialPointer, error) {
@@ -209,14 +267,12 @@ func OpenSerialPointer(ctx context.Context, display string, expectedRoot xproto.
 	if err != nil {
 		return nil, err
 	}
-	var setup xproto.SetupInfo
-	xproto.SetupInfoRead(reader.SetupBytes(), &setup)
-	index := reader.DefaultScreen()
-	if index < 0 || index >= len(setup.Roots) {
+	screen, ok := ReadRootGeometry(reader.SetupBytes(), reader.DefaultScreen())
+	if !ok {
 		_ = reader.Close()
 		return nil, fmt.Errorf("X11: pointer display has no default root")
 	}
-	root := setup.Roots[index].Root
+	root := screen.Root
 	if root == 0 || (expectedRoot != 0 && root != expectedRoot) {
 		_ = reader.Close()
 		return nil, fmt.Errorf("X11: pointer display root changed")
@@ -267,6 +323,18 @@ func (q *SerialPointer) Move(ctx context.Context, x, y int16) error {
 	xgb.Put16(q.motion[24:], uint16(x))
 	xgb.Put16(q.motion[26:], uint16(y))
 	return q.reader.CheckVoid(ctx, q.motion[:36])
+}
+
+// MoveAndRead uses QueryPointer as the barrier for the preceding XTEST move.
+func (q *SerialPointer) MoveAndRead(ctx context.Context, x, y int16) (int, int, error) {
+	xgb.Put16(q.motion[24:], uint16(x))
+	xgb.Put16(q.motion[26:], uint16(y))
+	copy(q.motion[36:], q.request[:])
+	reply, err := q.reader.ReadRepeatedReplyAfterVoid(ctx, q.motion[:])
+	if err != nil {
+		return 0, 0, err
+	}
+	return int(int16(xgb.Get16(reply[16:]))), int(int16(xgb.Get16(reply[18:]))), nil
 }
 
 func (q *SerialPointer) Close() error { return q.reader.Close() }

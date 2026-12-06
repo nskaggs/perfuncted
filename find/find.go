@@ -61,10 +61,6 @@ type Hasher func() hash.Hash32
 // DefaultHasher uses CRC32 IEEE.
 var DefaultHasher Hasher = crc32.NewIEEE
 
-// DefaultHasher is exported and assignable. A caller that replaces it must
-// continue to define the hash used for a nil Hasher argument.
-var standardCRC32HasherCode = reflect.ValueOf(crc32.NewIEEE).Pointer()
-
 func contextErr(ctx context.Context) error {
 	if ctx == nil {
 		return nil
@@ -225,7 +221,8 @@ func (a *pixelHashAccumulator) writeRGBARows(rgba *image.RGBA, b image.Rectangle
 func pixelHashImage(img image.Image, rect image.Rectangle, newHash Hasher) uint32 {
 	// Keep the exported DefaultHasher override functional. When it remains
 	// CRC32 IEEE, hash directly without allocating a hash.Hash32 instance.
-	if newHash == nil && reflect.ValueOf(DefaultHasher).Pointer() != standardCRC32HasherCode {
+	// An assigned DefaultHasher still defines the nil-Hasher fallback.
+	if newHash == nil && reflect.ValueOf(DefaultHasher).Pointer() != reflect.ValueOf(crc32.NewIEEE).Pointer() {
 		newHash = DefaultHasher
 	}
 	var h pixelHashAccumulator

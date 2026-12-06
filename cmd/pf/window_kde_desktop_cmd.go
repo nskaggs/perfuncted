@@ -11,6 +11,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 )
@@ -45,17 +46,25 @@ func switchVirtualDesktop(ctx context.Context, openPF sessionOpener, out io.Writ
 		return err
 	}
 	defer pf.Close()
+	return switchDesktopAndVerify(ctx, out, id, verify, func(opCtx context.Context) error {
+		return pf.Windows().WithContext(opCtx).SwitchDesktop(id)
+	}, func(opCtx context.Context) ([]window.DesktopInfo, error) {
+		return pf.Windows().WithContext(opCtx).ListDesktops()
+	})
+}
+
+func switchDesktopAndVerify(ctx context.Context, out io.Writer, id string, verify bool, selectDesktop func(context.Context) error, list func(context.Context) ([]window.DesktopInfo, error)) error {
 	switchCtx := ctx
 	var observed func() bool
 	if verify {
 		switchCtx, observed = contextutil.WithDesktopSwitchObservation(ctx)
 	}
-	if err := pf.Windows().WithContext(switchCtx).SwitchDesktop(id); err != nil {
+	if err := selectDesktop(switchCtx); err != nil {
 		return err
 	}
 	if verify && !observed() {
-		err = waitForKWinState(ctx, func(pollCtx context.Context) (bool, error) {
-			desktops, lookupErr := pf.Windows().WithContext(pollCtx).ListDesktops() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+		err := waitForKWinState(ctx, func(pollCtx context.Context) (bool, error) {
+			desktops, lookupErr := list(pollCtx)
 			if lookupErr != nil {
 				return false, lookupErr
 			}
@@ -86,6 +95,10 @@ func writeDesktopInventory(ctx context.Context, openPF sessionOpener, out io.Wri
 	if err != nil {
 		return err
 	}
+	return emitDesktopInventory(out, format, desktops)
+}
+
+func emitDesktopInventory(out io.Writer, format string, desktops []window.DesktopInfo) error {
 	if format == "json" {
 		return newCLIJSONEncoder(out).Encode(desktops)
 	}
@@ -95,6 +108,56 @@ func writeDesktopInventory(ctx context.Context, openPF sessionOpener, out io.Wri
 		}
 	}
 	return nil
+}
+
+func runHostKWinDesktop(ctx context.Context, out io.Writer, format, id string) (bool, error) {
+	if format == "" && strings.TrimSpace(id) == "" {
+		return true, fmt.Errorf("desktop ID must not be blank")
+	}
+	ctx = contextutil.Default(ctx)
+	policy := perfuncted.DefaultTimeoutPolicy
+	startup, stop := context.WithTimeout(contextutil.WithVirtualDesktopStartup(ctx), policy.Startup)
+	backend, err := window.OpenRuntimeContext(startup, env.Current())
+	startupErr := contextutil.ErrorWithCause(startup)
+	stop()
+	if backend != nil {
+		defer backend.Close()
+	}
+	if startupErr != nil {
+		return true, startupErr
+	}
+	if err != nil {
+		return true, &perfuncted.CapabilityError{Capability: perfuncted.CapabilityWindows, Operation: "open", Err: errors.Join(perfuncted.ErrUnavailable, err)}
+	}
+	kwin, ok := backend.(*window.KWinScriptManager)
+	if !ok {
+		return false, nil
+	}
+	list := func(parent context.Context) ([]window.DesktopInfo, error) {
+		query, cancel := context.WithTimeout(parent, policy.Medium)
+		defer cancel()
+		rows, err := kwin.ListDesktops(query)
+		return rows, desktopOperationResult(query, "list-desktops", err)
+	}
+	if format != "" {
+		rows, err := list(ctx)
+		if err != nil {
+			return true, err
+		}
+		return true, emitDesktopInventory(out, format, rows)
+	}
+	return true, switchDesktopAndVerify(ctx, out, id, true, func(parent context.Context) error {
+		query, cancel := context.WithTimeout(parent, policy.Medium)
+		defer cancel()
+		return desktopOperationResult(query, "switch-desktop", kwin.SwitchDesktop(query, id))
+	}, list)
+}
+
+func desktopOperationResult(ctx context.Context, operation string, err error) error {
+	if err != nil {
+		err = &perfuncted.OperationError{Capability: perfuncted.CapabilityWindows, Operation: operation, Err: err}
+	}
+	return errors.Join(contextutil.ErrorWithCause(ctx), err)
 }
 
 func waitForKWinState(ctx context.Context, probe func(context.Context) (bool, error)) error {

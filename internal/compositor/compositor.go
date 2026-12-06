@@ -73,16 +73,22 @@ func InspectOwnedRuntimeContext(ctx context.Context, rt env.Runtime) (Session, *
 	})
 }
 
-// DetectOwnedRuntimeContext uses a private registry that keeps only the
-// interfaces needed for compositor identification.
-func DetectOwnedRuntimeContext(ctx context.Context, rt env.Runtime) (Session, error) {
-	kind, registry, err := inspectRuntimeContext(ctx, rt, func(ctx context.Context, rt env.Runtime) (Session, *wl.Session) {
+// InspectOwnedRuntimeGlobalsContext retains compositor identification globals
+// and the additional interfaces needed by the backend taking the connection.
+func InspectOwnedRuntimeGlobalsContext(ctx context.Context, rt env.Runtime, keep func(string) bool) (Session, *wl.Session, error) {
+	return inspectRuntimeContext(ctx, rt, func(ctx context.Context, rt env.Runtime) (Session, *wl.Session) {
 		return probeGlobals(ctx, rt, func(ctx context.Context, sock string) (*wl.Session, error) {
 			return wl.NewOwnedFilteredSessionContext(ctx, sock, func(iface string) bool {
-				return compositorInterface(iface) != Unknown
+				return compositorInterface(iface) != Unknown || (keep != nil && keep(iface))
 			})
 		})
 	})
+}
+
+// DetectOwnedRuntimeContext uses a private registry that keeps only the
+// interfaces needed for compositor identification.
+func DetectOwnedRuntimeContext(ctx context.Context, rt env.Runtime) (Session, error) {
+	kind, registry, err := InspectOwnedRuntimeGlobalsContext(ctx, rt, nil)
 	if registry != nil {
 		_ = registry.Close()
 	}

@@ -230,7 +230,7 @@ func (b *UinputBackend) withOperation(ctx context.Context, fn func(context.Conte
 // keyCode maps generic Key identifiers to uinput codes.
 // Use internal/keymap to resolve string names — this keeps naming consistent
 // across backends.
-var keyCode = map[keymap.Key]int{
+var keyCode = [...]int{
 	keymap.KeyA: uinput.KeyA, keymap.KeyB: uinput.KeyB, keymap.KeyC: uinput.KeyC, keymap.KeyD: uinput.KeyD,
 	keymap.KeyE: uinput.KeyE, keymap.KeyF: uinput.KeyF, keymap.KeyG: uinput.KeyG, keymap.KeyH: uinput.KeyH,
 	keymap.KeyI: uinput.KeyI, keymap.KeyJ: uinput.KeyJ, keymap.KeyK: uinput.KeyK, keymap.KeyL: uinput.KeyL,
@@ -275,8 +275,8 @@ func (b *UinputBackend) resolveKey(key string) (int, error) {
 			return 0, fmt.Errorf("input/uinput: unknown key %q", key)
 		}
 	}
-	if k, ok := keymap.FromString(key); ok {
-		if code, ok := keyCode[k]; ok {
+	if k, ok := keymap.FromString(key); ok && k >= 0 && int(k) < len(keyCode) {
+		if code := keyCode[k]; code != 0 {
 			return code, nil
 		}
 	}
@@ -476,20 +476,30 @@ func (b *UinputBackend) validateHeldModifierSequence(actions []keySend) error {
 	return nil
 }
 
-// modifierBits maps a modifier keycode to its bit in the held-modifier mask.
-// Codes that are not modifiers map to zero.
-var modifierBits = map[int]uint32{
-	uinput.KeyLeftshift:  1 << 0,
-	uinput.KeyRightshift: 1 << 1,
-	uinput.KeyLeftctrl:   1 << 2,
-	uinput.KeyRightctrl:  1 << 3,
-	uinput.KeyLeftalt:    1 << 4,
-	uinput.KeyRightalt:   1 << 5,
-	uinput.KeyLeftmeta:   1 << 6,
-	uinput.KeyRightmeta:  1 << 7,
+// modifierBit returns the held-modifier mask bit for a keycode, or zero for
+// a non-modifier key.
+func modifierBit(code int) uint32 {
+	switch code {
+	case uinput.KeyLeftshift:
+		return 1 << 0
+	case uinput.KeyRightshift:
+		return 1 << 1
+	case uinput.KeyLeftctrl:
+		return 1 << 2
+	case uinput.KeyRightctrl:
+		return 1 << 3
+	case uinput.KeyLeftalt:
+		return 1 << 4
+	case uinput.KeyRightalt:
+		return 1 << 5
+	case uinput.KeyLeftmeta:
+		return 1 << 6
+	case uinput.KeyRightmeta:
+		return 1 << 7
+	default:
+		return 0
+	}
 }
-
-func modifierBit(code int) uint32 { return modifierBits[code] }
 
 // modifierHeld reports whether the caller is already holding code.
 func (b *UinputBackend) modifierHeld(code int) bool {

@@ -744,10 +744,17 @@ func runWindowClose(binary, peer, fixture, path string, row map[string]any, veri
 	row["failure_phase"] = "setup"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	readyReader, readyWriter, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer readyReader.Close()
+	defer readyWriter.Close()
 	events := path + ".jsonl"
 	app := exec.CommandContext(ctx, "/usr/bin/python3", fixture)
 	app.Env = append(os.Environ(), "GDK_BACKEND=wayland", "NO_AT_BRIDGE=1",
-		"BENCH_CLOSE_TIMESTAMP=1", "BENCH_LOG="+events)
+		"BENCH_CLOSE_TIMESTAMP=1", "BENCH_CLOSE_READY_FD=3", "BENCH_LOG="+events)
+	app.ExtraFiles = []*os.File{readyWriter}
 	stderr, err := os.Create(path + ".log")
 	if err != nil {
 		return err
@@ -757,6 +764,7 @@ func runWindowClose(binary, peer, fixture, path string, row map[string]any, veri
 	if err := app.Start(); err != nil {
 		return err
 	}
+	_ = readyWriter.Close()
 	type completion struct {
 		when   time.Time
 		whenNS int64
@@ -774,21 +782,22 @@ func runWindowClose(binary, peer, fixture, path string, row map[string]any, veri
 			<-done
 		}
 	}()
+	// Geometry events can precede focus. Wait until GTK reports the new
+	// window active before paying for a compositor script to get its ID.
+	deadline := time.Now().Add(2 * time.Second)
+	if err := readyReader.SetReadDeadline(deadline); err != nil {
+		return err
+	}
+	var ready [1]byte
+	if _, err := io.ReadFull(readyReader, ready[:]); err != nil {
+		return fmt.Errorf("GTK fixture did not report focus readiness: %w", err)
+	}
+	if ready[0] != 1 {
+		return fmt.Errorf("GTK fixture sent an invalid focus readiness signal: %d", ready[0])
+	}
 	var id string
-	ready, probes := false, 0
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		// GTK writes an event when the new surface is configured. Avoid
-		// starting a KWin script while the fixture has yet to show a window.
-		if !ready {
-			stat, err := os.Stat(events)
-			if err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("inspect GTK fixture events: %w", err)
-			}
-			if err != nil || stat.Size() == 0 {
-				continue
-			}
-			ready = true
-		}
+	probes := 0
+	for ; time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		probes++
 		query, err := run([]string{peer, "getactivewindow"})
 		if err != nil || len(strings.Fields(string(query))) != 1 {

@@ -58,6 +58,7 @@ type Conn struct {
 	setupResourceIdMask uint32
 
 	eventChan  chan eventOrError
+	replyOnly  bool
 	cookieChan chan *Cookie
 	xidChan    chan xid
 	// Only sendRequests and its synchronous noop helper assign sequences.
@@ -135,13 +136,24 @@ func NewConnDisplayContext(ctx context.Context, display string) (*Conn, error) {
 // NewConnDisplaySetupContext bounds the X11 dial and handshake with ctx.
 // After setup, the caller owns the connection and its cancellation policy.
 func NewConnDisplaySetupContext(ctx context.Context, display string) (*Conn, error) {
+	return newConnDisplaySetupContext(ctx, display, false)
+}
+
+// NewConnDisplayReplyOnlyContext opens a connection for checked requests only.
+// It ignores unsolicited events and errors, and must not be used for event
+// observation or unchecked requests.
+func NewConnDisplayReplyOnlyContext(ctx context.Context, display string) (*Conn, error) {
+	return newConnDisplaySetupContext(ctx, display, true)
+}
+
+func newConnDisplaySetupContext(ctx context.Context, display string, replyOnly bool) (*Conn, error) {
 	if ctx == nil {
 		return nil, errors.New("xgb: nil connection context")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	c := &Conn{}
+	c := &Conn{replyOnly: replyOnly}
 	setupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := c.connectContext(setupCtx, display); err != nil {
@@ -229,12 +241,32 @@ func (c *Conn) RegisterExtension(name string, opcode, firstEvent, firstError byt
 	c.ExtLock.Lock()
 	defer c.ExtLock.Unlock()
 	c.Extensions[name] = opcode
-	for offset, constructor := range NewExtEventFuncs[name] {
+	events := NewExtEventFuncs[name]
+	if len(events) != 0 && c.extensionEvents == nil {
+		c.extensionEvents = make(map[int]NewEventFun, len(events))
+	}
+	for offset, constructor := range events {
 		c.extensionEvents[int(firstEvent)+offset] = constructor
 	}
-	for offset, constructor := range NewExtErrorFuncs[name] {
+	errs := NewExtErrorFuncs[name]
+	if len(errs) != 0 && c.extensionErrors == nil {
+		c.extensionErrors = make(map[int]NewErrorFun, len(errs))
+	}
+	for offset, constructor := range errs {
 		c.extensionErrors[int(firstError)+offset] = constructor
 	}
+}
+
+var (
+	coreEvents []NewEventFun
+	coreErrors []NewErrorFun
+)
+
+// RegisterCoreDecoders is called once by xproto during package initialization.
+// The tables must remain immutable after registration.
+func RegisterCoreDecoders(events []NewEventFun, errs []NewErrorFun) {
+	coreEvents = events
+	coreErrors = errs
 }
 
 func (c *Conn) errorDecoder(code int) NewErrorFun {
@@ -242,7 +274,11 @@ func (c *Conn) errorDecoder(code int) NewErrorFun {
 	constructor := c.extensionErrors[code]
 	c.ExtLock.RUnlock()
 	if constructor == nil {
-		constructor = NewErrorFuncs[code]
+		var override bool
+		constructor, override = NewErrorFuncs[code]
+		if !override && uint(code) < uint(len(coreErrors)) {
+			constructor = coreErrors[code]
+		}
 	}
 	return constructor
 }
@@ -252,20 +288,26 @@ func (c *Conn) eventDecoder(code int) NewEventFun {
 	constructor := c.extensionEvents[code]
 	c.ExtLock.RUnlock()
 	if constructor == nil {
-		constructor = NewEventFuncs[code]
+		var override bool
+		constructor, override = NewEventFuncs[code]
+		if !override && uint(code) < uint(len(coreEvents)) {
+			constructor = coreEvents[code]
+		}
 	}
 	return constructor
 }
 
 func postNewConn(c *Conn) (*Conn, error) {
 	c.Extensions = make(map[string]byte)
-	c.extensionEvents = make(map[int]NewEventFun)
-	c.extensionErrors = make(map[int]NewErrorFun)
 
-	c.cookieChan = make(chan *Cookie, cookieBuffer)
+	cookieCapacity, requestCapacity, eventCapacity := cookieBuffer, reqBuffer, eventBuffer
+	if c.replyOnly {
+		cookieCapacity, requestCapacity, eventCapacity = 64, 1, 0
+	}
+	c.cookieChan = make(chan *Cookie, cookieCapacity)
 	c.xidChan = make(chan xid, xidBuffer)
-	c.reqChan = make(chan *request, reqBuffer)
-	c.eventChan = make(chan eventOrError, eventBuffer)
+	c.reqChan = make(chan *request, requestCapacity)
+	c.eventChan = make(chan eventOrError, eventCapacity)
 	c.doneSend = make(chan struct{})
 	c.doneRead = make(chan struct{})
 	c.aborted = make(chan struct{})
@@ -318,9 +360,7 @@ type Event interface {
 // It should not be used. It is exported for use in the extension sub-packages.
 type NewEventFun func(buf []byte) Event
 
-// NewEventFuncs is a map from event numbers to functions that create
-// the corresponding event. It should not be used. It is exported for use
-// in the extension sub-packages.
+// NewEventFuncs adds or overrides constructors by core event number.
 var NewEventFuncs = make(map[int]NewEventFun)
 
 // NewExtEventFuncs stores event constructors keyed by their extension and
@@ -339,9 +379,7 @@ type Error interface {
 // It should not be used. It is exported for use in the extension sub-packages.
 type NewErrorFun func(buf []byte) Error
 
-// NewErrorFuncs is a map from error numbers to functions that create
-// the corresponding error. It should not be used. It is exported for use in
-// the extension sub-packages.
+// NewErrorFuncs adds or overrides constructors by core error number.
 var NewErrorFuncs = make(map[int]NewErrorFun)
 
 // NewExtErrorFuncs stores error constructors keyed by their extension and
@@ -499,7 +537,7 @@ func (c *Conn) NewRequest(buf []byte, cookie *Cookie) {
 // NewRequestBatch sends contiguous requests in one write. Each request has
 // its own cookie in wire order. Keep one queue slot free for synchronization.
 func (c *Conn) NewRequestBatch(buf []byte, cookies []*Cookie) {
-	if len(cookies) == 0 || len(cookies) >= cookieBuffer {
+	if len(cookies) == 0 || len(cookies) >= cap(c.cookieChan) {
 		panic("xgb: invalid request batch size")
 	}
 	c.submitRequest(&request{buf: buf, batch: cookies})
@@ -550,7 +588,7 @@ func (c *Conn) sendRequests() {
 			if req.cookie != nil {
 				count++
 			}
-			if len(c.cookieChan)+count >= cookieBuffer {
+			if len(c.cookieChan)+count >= cap(c.cookieChan) {
 				if err := c.noop(); err != nil {
 					// Shut everything down.
 					c.conn.Close()
@@ -607,6 +645,9 @@ func (c *Conn) writeBuffer(buf []byte) error {
 // sendReadEvent prevents an aborted connection from leaking its reader when
 // its public event queue is full (the normal graceful dispatch is unchanged).
 func (c *Conn) sendReadEvent(ev eventOrError) bool {
+	if c.replyOnly {
+		return true
+	}
 	select {
 	case c.eventChan <- ev:
 		return true

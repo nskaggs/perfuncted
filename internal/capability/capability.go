@@ -105,97 +105,102 @@ func Write(ctx context.Context, gate Admission, component, operation string, wri
 	return gate.OperationError(operation, err)
 }
 
-var operationsBySurface = map[string][]string{
-	"screen": {
-		"capture",
-		"hash",
-		"pixel",
-		"resolution",
-		"wait",
-		"wait-change",
-		"wait-stable",
-	},
-	"input-observation": {"listen-hotkey", "listen-button"},
-	"input": {
-		"keyboard",
-		"pointer",
-		"click",
-		"scroll",
-		"drag",
-		"pointer-location",
-		"pointer-coordinate-space",
-		"sync",
-	},
-	"windows": {
-		"discover",
-		"active-title",
-		"sync",
-		"info",
-		"activate",
-		"move",
-		"resize",
-		"close",
-		"minimize",
-		"maximize",
-		"fullscreen",
-		"restore",
-	},
-	"outputs": {
-		"list",
-	},
-	"clipboard": {
-		"get",
-		"get-primary",
-		"set",
-	},
-	"accessibility": {
-		"applications",
-		"snapshot",
-		"find",
-		"find-application",
-		"focused",
-		"at-point",
-		"events",
-		"outline",
-		"invoke-action",
-		"invoke-action-by-name",
-		"invoke-default-action",
-		"grab-focus",
-		"scroll",
-		"scroll-to-point",
-		"set-position",
-		"set-size",
-		"set-extents",
-		"set-value",
-		"set-text-contents",
-		"insert-text",
-		"delete-text",
-		"copy-text",
-		"cut-text",
-		"paste-text",
-		"set-caret",
-		"set-text-selection",
-		"add-text-selection",
-		"remove-text-selection",
-		"set-document-text-selections",
-		"select-child",
-		"deselect-child",
-		"select-all",
-		"clear-selection",
-		"deselect-selected-child",
-		"select-row",
-		"deselect-row",
-		"select-column",
-		"deselect-column",
-		"window-root",
-		"reopen",
-	},
+func operationsForSurface(surface string) []string {
+	switch surface {
+	case "screen":
+		return []string{
+			"capture",
+			"hash",
+			"pixel",
+			"resolution",
+			"wait",
+			"wait-change",
+			"wait-stable",
+		}
+	case "input-observation":
+		return []string{"listen-hotkey", "listen-button"}
+	case "input":
+		return []string{
+			"keyboard",
+			"pointer",
+			"click",
+			"scroll",
+			"drag",
+			"pointer-location",
+			"pointer-coordinate-space",
+			"sync",
+		}
+	case "windows":
+		return []string{
+			"discover",
+			"active-title",
+			"sync",
+			"info",
+			"activate",
+			"move",
+			"resize",
+			"close",
+			"minimize",
+			"maximize",
+			"fullscreen",
+			"restore",
+		}
+	case "outputs":
+		return []string{"list"}
+	case "clipboard":
+		return []string{"get", "get-primary", "set"}
+	case "accessibility":
+		return []string{
+			"applications",
+			"snapshot",
+			"find",
+			"find-application",
+			"focused",
+			"at-point",
+			"events",
+			"outline",
+			"invoke-action",
+			"invoke-action-by-name",
+			"invoke-default-action",
+			"grab-focus",
+			"scroll",
+			"scroll-to-point",
+			"set-position",
+			"set-size",
+			"set-extents",
+			"set-value",
+			"set-text-contents",
+			"insert-text",
+			"delete-text",
+			"copy-text",
+			"cut-text",
+			"paste-text",
+			"set-caret",
+			"set-text-selection",
+			"add-text-selection",
+			"remove-text-selection",
+			"set-document-text-selections",
+			"select-child",
+			"deselect-child",
+			"select-all",
+			"clear-selection",
+			"deselect-selected-child",
+			"select-row",
+			"deselect-row",
+			"select-column",
+			"deselect-column",
+			"window-root",
+			"reopen",
+		}
+	default:
+		return nil
+	}
 }
 
 // Operations returns a defensive copy of the canonical operation names for a
 // capability surface, optionally omitting operations unsupported by a backend.
 func Operations(surface string, exclude ...string) []string {
-	operations := slices.Clone(operationsBySurface[surface])
+	operations := operationsForSurface(surface)
 	for _, name := range exclude {
 		operations = slices.DeleteFunc(operations, func(operation string) bool {
 			return operation == name

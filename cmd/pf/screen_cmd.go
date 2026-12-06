@@ -18,6 +18,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/find"
 	captureutil "github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/output"
 	"github.com/nskaggs/perfuncted/v2/screen"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
@@ -33,7 +34,14 @@ func singleOutputPhysicalResolution(ctx context.Context, outputs perfuncted.Outp
 		return 0, 0, false
 	}
 	items, err := outputs.WithContext(ctx).List() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
-	if err != nil || ctx.Err() != nil || len(items) != 1 {
+	if err != nil || ctx.Err() != nil {
+		return 0, 0, false
+	}
+	return singleAvailablePixelSize(items)
+}
+
+func singleAvailablePixelSize(items []output.Info) (int, int, bool) {
+	if len(items) != 1 {
 		return 0, 0, false
 	}
 	item := items[0]
@@ -42,6 +50,47 @@ func singleOutputPhysicalResolution(ctx context.Context, outputs perfuncted.Outp
 		return 0, 0, false
 	}
 	return width, height, true
+}
+
+func writeX11ScreenResolution(ctx context.Context, out io.Writer, display string) error {
+	ctx = contextutil.Default(ctx)
+	policy := perfuncted.DefaultTimeoutPolicy
+	startup, stopStartup := context.WithTimeout(contextutil.WithScreenResolutionStartup(ctx), policy.Startup)
+	lister, err := output.NewX11ListerContext(startup, display)
+	startupErr := contextutil.ErrorWithCause(startup)
+	stopStartup()
+	if lister != nil {
+		defer lister.Close()
+	}
+	if startupErr != nil {
+		return startupErr
+	}
+	if err != nil {
+		return &perfuncted.CapabilityError{
+			Capability: perfuncted.CapabilityScreen,
+			Operation:  "open",
+			Err:        errors.Join(perfuncted.ErrUnavailable, fmt.Errorf("screen/x11: %w", err)),
+		}
+	}
+	query, stopQuery := context.WithTimeout(ctx, policy.Medium)
+	outs, err := lister.List(query)
+	queryErr := query.Err()
+	stopQuery()
+	if err == nil && queryErr == nil {
+		if w, h, ok := singleAvailablePixelSize(outs); ok {
+			return writeCLIOutput(out, "%dx%d\n", w, h)
+		}
+	}
+	resolution, stopResolution := context.WithTimeout(ctx, policy.Medium)
+	defer stopResolution()
+	w, h, err := lister.RootResolution(resolution)
+	if contextErr := contextutil.ErrorWithCause(resolution); contextErr != nil {
+		return contextErr
+	}
+	if err != nil {
+		return &perfuncted.OperationError{Capability: perfuncted.CapabilityScreen, Operation: "resolution", Err: err}
+	}
+	return writeCLIOutput(out, "%dx%d\n", w, h)
 }
 
 func writeScreenResolution(ctx context.Context, openPF sessionOpener, out io.Writer) error {

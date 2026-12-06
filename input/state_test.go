@@ -223,14 +223,18 @@ func TestInputStateX11ControlledIntegration(t *testing.T) {
 	}
 	keycode := func(symbol xproto.Keysym) byte {
 		t.Helper()
-		codes, err := x11KeycodesForSymbols(injector, []xproto.Keysym{symbol})
-		if err != nil || len(codes) == 0 {
-			t.Fatalf("find keycode for keysym %#x: %v", symbol, err)
+		keyboard, err := readX11KeyboardMap(injector)
+		if err != nil {
+			t.Fatalf("read keyboard mapping: %v", err)
+		}
+		codes := keyboard.keycodes([]xproto.Keysym{symbol})
+		if len(codes) == 0 {
+			t.Fatalf("find keycode for keysym %#x", symbol)
 		}
 		return byte(codes[0])
 	}
 
-	f8 := keycode(keysymForName["f8"])
+	f8 := keycode(keysymForName("f8"))
 	if got, err := reader.KeyState(ctx, "F8"); err != nil || got.State != StateReleased {
 		t.Fatalf("initial F8 state = %+v, %v", got, err)
 	}
@@ -243,7 +247,7 @@ func TestInputStateX11ControlledIntegration(t *testing.T) {
 		t.Fatalf("released F8 state = %+v, %v", got, err)
 	}
 
-	shift := keycode(stateKeysyms["shift"][0])
+	shift := keycode(stateKeysyms("shift")[0])
 	inject(xproto.KeyPress, shift)
 	if got, err := reader.KeyState(ctx, "shift"); err != nil || got.State != StatePressed {
 		t.Fatalf("pressed Shift modifier = %+v, %v", got, err)
@@ -255,7 +259,11 @@ func TestInputStateX11ControlledIntegration(t *testing.T) {
 
 	for _, name := range []string{"capslock", "numlock"} {
 		t.Run(name, func(t *testing.T) {
-			lockKey := keycode(stateLockKeysyms[name])
+			_, symbol, err := normalizeLockStateName(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lockKey := keycode(symbol)
 			initialLock, err := reader.LockState(ctx, name)
 			if err != nil {
 				t.Fatalf("initial %s mode: %v", name, err)

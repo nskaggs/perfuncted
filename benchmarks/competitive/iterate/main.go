@@ -151,6 +151,9 @@ type attempt struct {
 		SystemCPUMS *float64 `json:"system_cpu_ms"`
 		PeakRSSKiB  *int64   `json:"peak_rss_kib"`
 	} `json:"usage"`
+
+	ExecutableCopy     string              `json:"executable_copy"`
+	ExecutableIdentity *executableIdentity `json:"executable_identity"`
 }
 
 func (a attempt) time(metric string) *float64 {
@@ -350,6 +353,9 @@ func run() error {
 	}
 	if r.sharedHost {
 		cases = withWorkGuards(cases)
+		if measure {
+			cases = withMetricCompanions(cases, "verified")
+		}
 		explicit := false
 		flag.Visit(func(f *flag.Flag) {
 			if f.Name == "max-cpu-pressure-delta-pct" {
@@ -387,7 +393,7 @@ func run() error {
 		return fmt.Errorf("create new evidence directory: %w", err)
 	}
 	result := report{Verdict: "inconclusive", Revision: strings.TrimSpace(string(rev)),
-		Binaries: make(map[string]string), Fixture: fixtureSettings(), Gain: gain, GainCases: gainCases, Regress: regress, SharedHost: r.sharedHost}
+		Binaries: make(map[string]string), Fixture: fixtureSettings(cases), Gain: gain, GainCases: gainCases, Regress: regress, SharedHost: r.sharedHost}
 	if !measure && (confirm == 0 || screenReceipt != "") {
 		result.ScreenOptions = &screenOptions{InputOnly: r.inputOnly, CommandArgs: r.commandOptions}
 	}
@@ -419,6 +425,16 @@ func run() error {
 	}
 	if r.singleBuild && result.Binaries["candidate"] != result.Binaries["reference"] {
 		return errors.New("--single-build requires identical candidate and reference executables")
+	}
+	if !measure && screenReceipt == "" && result.Binaries["candidate"] == result.Binaries["reference"] {
+		// Sampling an identical executable pair cannot establish a source
+		// improvement. Retain both identities without starting any fixtures.
+		result.Reason = "candidate executable matches the reference byte for byte"
+		if err := saveReport(r.out, result); err != nil {
+			return err
+		}
+		fmt.Printf("%s | %s | evidence %s\n", result.Verdict, result.Reason, r.out)
+		return nil
 	}
 	if r.kwin != "" {
 		result.KWinSettings = map[string]string{
@@ -557,6 +573,8 @@ func focusedFixtureGroup(w workload) string {
 			return "sway-clipboard"
 		case "single key", "literal text 35 chars":
 			return "sway-keyboard"
+		case "window activate-id", "window activate-id already focused":
+			return "sway-focus"
 		}
 	}
 	return ""
@@ -697,15 +715,13 @@ func (r runner) stage(cases []workload, phase string, reps int, gain, regress fl
 			}
 			if evidence.issue == "" {
 				evidence.attempts, err = loadAttempts(raw)
+				if err == nil && w.Suite == "command" && r.artifacts != "" {
+					retainFixtureExecutables(evidence.dir, r.artifacts, evidence.attempts)
+				}
 				if err != nil {
 					evidence.issue = fmt.Sprintf("attempt evidence unavailable: %v", err)
 					if evidence.runnerError != "" && errors.Is(err, os.ErrNotExist) {
 						evidence.issue = "fixture runner failed before recording attempts; see its log"
-					}
-					if w.Suite == "sway" && (w.Case == "window close-id" || strings.HasPrefix(w.Case, "window activate-id")) && errors.Is(err, os.ErrNotExist) {
-						if issue, failed := swayMissingIDPreflight(evidence.dir, w.Case); issue != "" {
-							evidence.issue, evidence.failed = issue, failed
-						}
 					}
 					if w.Suite == "kwin" && (w.Case == "window-close" || w.Case == "window-close-dispatch") && errors.Is(err, os.ErrNotExist) {
 						if issue, failed := kwinClosePreflight(evidence.dir); issue != "" {
@@ -723,6 +739,11 @@ func (r runner) stage(cases []workload, phase string, reps int, gain, regress fl
 		}
 		row := comparison{Workload: w, Stage: phase, Seed: seed, Trials: reps, Evidence: evidence.dir,
 			SingleBuild: r.singleBuild, Command: evidence.argv, RunnerError: evidence.runnerError, Issue: evidence.issue, Failed: evidence.failed, Host: evidence.host}
+		if w.Suite == "sway" && evidence.runnerError != "" {
+			if issue, failed := swayMissingIDPreflight(evidence.dir, w.Case); issue != "" {
+				row.Issue, row.Failed = issue, failed
+			}
+		}
 		if row.Issue == "" {
 			row.measure(evidence.attempts, gain, regress)
 			if r.sharedHost || r.maxCPUPressureDelta >= 0 {
@@ -736,11 +757,10 @@ func (r runner) stage(cases []workload, phase string, reps int, gain, regress fl
 }
 
 func swayMissingIDPreflight(dir, workload string) (issue string, candidateFailed bool) {
-	action := "close"
-	if strings.HasPrefix(workload, "window activate-id") {
-		action = "activate"
+	if workload != "window close-id" && !strings.HasPrefix(workload, "window activate-id") {
+		return "", false
 	}
-	path := filepath.Join(dir, "sway", action+"-missing-id.json")
+	path := filepath.Join(dir, "sway", strings.ReplaceAll(workload, " ", "-")+"-missing-id.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", false
@@ -749,9 +769,13 @@ func swayMissingIDPreflight(dir, workload string) (issue string, candidateFailed
 		Exit     *int `json:"exit"`
 		Verified bool `json:"verified"`
 	}
-	if json.Unmarshal(data, &checks) == nil && checks["pf reference"].Verified {
+	if json.Unmarshal(data, &checks) == nil {
+		reference, hasReference := checks["pf reference"]
 		candidate := checks["pf"]
-		if candidate.Exit != nil && *candidate.Exit >= 0 && !candidate.Verified {
+		if candidate.Verified && (!hasReference || reference.Verified) {
+			return "", false
+		}
+		if reference.Verified && candidate.Exit != nil && *candidate.Exit >= 0 && !candidate.Verified {
 			return "candidate failed missing-ID verification; see " + path, true
 		}
 	}
@@ -958,7 +982,9 @@ func retainArtifact(path, dir, digest string) error {
 	return os.Rename(pending, path)
 }
 
-func fixtureSettings() map[string]string {
+const swayKeyboardObserverSetting = "PF_SWAY_BENCH_KEYBOARD_OBSERVER"
+
+func fixtureSettings(cases []workload) map[string]string {
 	settings := make(map[string]string)
 	for _, entry := range os.Environ() {
 		name, value, _ := strings.Cut(entry, "=")
@@ -966,6 +992,10 @@ func fixtureSettings() map[string]string {
 			strings.HasPrefix(name, "PF_SWAY_BENCH_") {
 			settings[name] = value
 		}
+	}
+	delete(settings, swayKeyboardObserverSetting)
+	if slices.ContainsFunc(cases, func(w workload) bool { return focusedFixtureGroup(w) == "sway-keyboard" }) {
+		settings[swayKeyboardObserverSetting] = "event-offset-v1"
 	}
 	return settings
 }

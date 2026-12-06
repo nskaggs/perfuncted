@@ -86,10 +86,17 @@ func newWaylandListerContext(ctx context.Context, sock string, oneShot bool) (*W
 	l := &WaylandLister{session: s, ownsSocket: oneShot, stopCtx: stopCtx, stopCancel: stopCancel}
 
 	initErr := wl.WithOperationContext(ctx, s.Ctx, func() error {
-		globals := s.GlobalsSnapshot()
-		for _, ev := range outputGlobals(globals) {
+		var registry, selected [4]wl.GlobalEvent
+		var storage [192]byte
+		requests := storage[:0]
+		var batch *[]byte
+		if oneShot {
+			batch = &requests
+		}
+		globals := s.AppendGlobalsSnapshot(registry[:0])
+		for _, ev := range appendOutputGlobals(selected[:0], globals) {
 			out := newWaylandOutput(ev)
-			if err := l.bindOutput(ctx, out, ev); err != nil {
+			if err := l.bindOutputRequest(ctx, out, ev, batch); err != nil {
 				return err
 			}
 			l.outputs = append(l.outputs, out)
@@ -103,7 +110,7 @@ func newWaylandListerContext(ctx context.Context, sock string, oneShot bool) (*W
 			}
 			manager := &wl.RawProxy{}
 			s.Ctx.Register(manager)
-			if err := s.Registry.BindContext(ctx, ev.Name, ev.Interface, minUint32(ev.Version, 3), manager.ID()); err != nil {
+			if err := l.bindGlobal(ctx, ev.Name, ev.Interface, minUint32(ev.Version, 3), manager.ID(), batch); err != nil {
 				wl.Unregister(s.Ctx, manager)
 				return fmt.Errorf("output/wayland: bind xdg-output manager: %w", err)
 			}
@@ -117,7 +124,7 @@ func newWaylandListerContext(ctx context.Context, sock string, oneShot bool) (*W
 		}
 		if l.xdgManager != nil {
 			for _, out := range l.outputs {
-				if err := l.bindXDGOutput(ctx, out); err != nil {
+				if err := l.bindXDGOutputRequest(ctx, out, batch); err != nil {
 					return err
 				}
 			}
@@ -125,8 +132,10 @@ func newWaylandListerContext(ctx context.Context, sock string, oneShot bool) (*W
 				return s.Display.RoundTripContext(ctx)
 			}
 		}
-		// The scoped CLI always calls List next, and its sync collects the
-		// queued mode, scale, and topology events before publishing results.
+		if oneShot {
+			// List synchronizes these bindings before returning output data.
+			return s.Ctx.WriteMsgContext(ctx, requests, nil)
+		}
 		return nil
 	})
 	if initErr != nil {
@@ -151,10 +160,14 @@ func newWaylandOutput(ev wl.GlobalEvent) *waylandOutput {
 }
 
 func (l *WaylandLister) bindOutput(ctx context.Context, out *waylandOutput, ev wl.GlobalEvent) error {
+	return l.bindOutputRequest(ctx, out, ev, nil)
+}
+
+func (l *WaylandLister) bindOutputRequest(ctx context.Context, out *waylandOutput, ev wl.GlobalEvent, batch *[]byte) error {
 	proxy := &wl.RawProxy{}
 	l.session.Ctx.Register(proxy)
 	version := minUint32(ev.Version, 4)
-	if err := l.session.Registry.BindContext(ctx, ev.Name, "wl_output", version, proxy.ID()); err != nil {
+	if err := l.bindGlobal(ctx, ev.Name, "wl_output", version, proxy.ID(), batch); err != nil {
 		wl.Unregister(l.session.Ctx, proxy)
 		return fmt.Errorf("output/wayland: bind wl_output: %w", err)
 	}
@@ -164,7 +177,22 @@ func (l *WaylandLister) bindOutput(ctx context.Context, out *waylandOutput, ev w
 	return nil
 }
 
+func (l *WaylandLister) bindGlobal(ctx context.Context, name uint32, iface string, version, id uint32, batch *[]byte) error {
+	if batch == nil {
+		return l.session.Registry.BindContext(ctx, name, iface, version, id)
+	}
+	requests, err := l.session.Registry.AppendBindRequest(*batch, name, iface, version, id)
+	if err == nil {
+		*batch = requests
+	}
+	return err
+}
+
 func (l *WaylandLister) bindXDGOutput(ctx context.Context, out *waylandOutput) error {
+	return l.bindXDGOutputRequest(ctx, out, nil)
+}
+
+func (l *WaylandLister) bindXDGOutputRequest(ctx context.Context, out *waylandOutput, batch *[]byte) error {
 	if l.xdgManager == nil || out == nil || out.proxy == nil {
 		return nil
 	}
@@ -175,7 +203,9 @@ func (l *WaylandLister) bindXDGOutput(ctx context.Context, out *waylandOutput) e
 	buf = appendUint32(buf, 16<<16|1) // zxdg_output_manager_v1.get_xdg_output
 	buf = appendUint32(buf, proxy.ID())
 	buf = appendUint32(buf, out.proxy.ID())
-	if err := l.session.Ctx.WriteMsgContext(ctx, buf, nil); err != nil {
+	if batch != nil {
+		*batch = append(*batch, buf...)
+	} else if err := l.session.Ctx.WriteMsgContext(ctx, buf, nil); err != nil {
 		wl.Unregister(l.session.Ctx, proxy)
 		return fmt.Errorf("output/wayland: bind xdg output: %w", err)
 	}
@@ -386,7 +416,10 @@ func gcd(a, b int) int {
 }
 
 func outputGlobals(globals []wl.GlobalEvent) []wl.GlobalEvent {
-	var outputGlobals []wl.GlobalEvent
+	return appendOutputGlobals(nil, globals)
+}
+
+func appendOutputGlobals(dst, globals []wl.GlobalEvent) []wl.GlobalEvent {
 	seen := make(map[uint32]struct{})
 	for _, ev := range globals {
 		// Registry global names and advertised interface versions must both
@@ -401,9 +434,9 @@ func outputGlobals(globals []wl.GlobalEvent) []wl.GlobalEvent {
 			continue
 		}
 		seen[ev.Name] = struct{}{}
-		outputGlobals = append(outputGlobals, ev)
+		dst = append(dst, ev)
 	}
-	return outputGlobals
+	return dst
 }
 
 func readWlStrings(data []byte, off int) (first, second string, end int, ok bool) {
@@ -514,7 +547,8 @@ func (l *WaylandLister) reconcileTopology(ctx context.Context) error {
 		// collection. There is no live registry to reconcile in that case.
 		return nil
 	}
-	globals := outputGlobals(l.session.GlobalsSnapshot())
+	var registry, selected [4]wl.GlobalEvent
+	globals := appendOutputGlobals(selected[:0], l.session.AppendGlobalsSnapshot(registry[:0]))
 	if l.matchesOutputTopology(globals) {
 		return nil
 	}
@@ -693,8 +727,9 @@ func sendWaylandDestructor(ctx context.Context, connection wl.Ctx, proxy *wl.Raw
 }
 
 func (l *WaylandLister) snapshotOutputs() []Info {
+	var inline [4]*waylandOutput
 	l.outputsMu.RLock()
-	outputs := slices.Clone(l.outputs)
+	outputs := append(inline[:0], l.outputs...)
 	l.outputsMu.RUnlock()
 
 	outputs = slices.DeleteFunc(outputs, func(output *waylandOutput) bool { return output == nil })
@@ -739,7 +774,7 @@ func (l *WaylandLister) close(ctx context.Context) error {
 		// object owned by this lister before releasing its session reference.
 		l.topologyMu.Lock()
 		l.outputsMu.Lock()
-		outputs := slices.Clone(l.outputs)
+		outputs := l.outputs
 		l.outputs = nil
 		manager := l.xdgManager
 		l.xdgManager = nil

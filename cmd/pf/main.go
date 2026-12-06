@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -38,16 +39,13 @@ func main() {
 	if len(args) == 1 && args[0] == "version" {
 		os.Exit(run(context.Background(), args))
 	}
-	_, outputs := exactOutputListFormat(args)
-	_, windows := exactWaylandWindowListFormat(args)
-	_, _, moves := exactX11PointerMove(args)
-	_, _, color := exactX11FindColor(args)
-	if (outputs || windows || exactScreenResolution(args) || exactDesktopListFormat(args) != "" || exactDesktopSwitch(args) || exactActiveWindowTitle(args) || exactClipboardGet(args) || exactNativeWindowGeometry(args) || exactKWinActiveWindowInfo(args) || plainWorkflowStatus(args) || plainShortNamedSessionCommand(args)) && os.Getenv("GOMAXPROCS") == "" {
-		// Short queries spend most of their time in protocol I/O.
-		// Avoid running their protocol and cancellation work on separate workers.
-		runtime.GOMAXPROCS(1)
-	} else if (plainX11PointerQuery(args) || moves || color || exactX11InputOnlyScript(args) || exactNativeActivateID(args) || exactNativeCloseID(args) || plainX11VisualWait(args) || plainX11PNGGrab(args) || exactWaylandKeyboardCommand(args)) && os.Getenv("GOMAXPROCS") == "" {
-		// These operations issue their protocol requests serially.
+	if exactClipboardGet(args) && os.Getenv("GOGC") == "" {
+		// A one-shot clipboard read retains its bounded result until exit.
+		// Give the transfer room to finish before scheduling collection.
+		debug.SetGCPercent(800)
+	}
+	if serialProtocolCommand(args) && os.Getenv("GOMAXPROCS") == "" {
+		// These one-shot commands issue their protocol requests serially.
 		runtime.GOMAXPROCS(1)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -58,11 +56,45 @@ func main() {
 	}
 	// The first signal requests cleanup. Restore normal signal handling so a
 	// stalled operation (for example a stdin read) can still be terminated.
-	restoreOnCancel := context.AfterFunc(ctx, stop)
-	code := run(context.WithValue(ctx, processExitContextKey{}, true), args)
-	restoreOnCancel()
-	stop()
-	os.Exit(code)
+	context.AfterFunc(ctx, stop)
+	// run owns command cleanup. Process exit releases the signal handler
+	// after it returns, without waiting for the signal dispatcher again.
+	os.Exit(run(context.WithValue(ctx, processExitContextKey{}, true), args))
+}
+
+func serialProtocolCommand(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "input":
+		_, _, pointerAction := exactPointerAction(args)
+		return pointerAction || plainX11PointerQuery(args) || exactWaylandKeyboardCommand(args)
+	case "output":
+		_, exact := exactOutputListFormat(args)
+		return exact
+	case "screen":
+		return exactScreenResolution(args) || plainX11VisualWait(args) || plainX11PNGGrab(args)
+	case "window":
+		_, list := exactWaylandWindowListFormat(args)
+		return list || exactActiveWindowTitle(args) || exactNativeWindowGeometry(args) ||
+			exactKWinActiveWindowInfo(args) || exactNativeActivateID(args) || exactNativeCloseID(args)
+	case "desktop":
+		return exactDesktopListFormat(args) != "" || exactDesktopSwitch(args)
+	case "clipboard":
+		return exactClipboardGet(args)
+	case "find":
+		_, _, color := exactX11FindColor(args)
+		return color || plainX11VisualWait(args)
+	case "run":
+		return exactX11InputOnlyScript(args)
+	case "session":
+		return plainShortNamedSessionCommand(args)
+	case "workflow":
+		return plainWorkflowStatus(args)
+	default:
+		return false
+	}
 }
 
 func plainX11PointerQuery(args []string) bool {
@@ -74,14 +106,41 @@ func plainWorkflowStatus(args []string) bool {
 }
 
 func plainShortNamedSessionCommand(args []string) bool {
+	if !plainNamedSessionOperation(args) {
+		return false
+	}
+	if args[1] != "stop" {
+		return true
+	}
+	_, exact := exactNamedSessionMode(args)
+	return exact
+}
+
+func plainNamedSessionOperation(args []string) bool {
 	if len(args) < 3 || args[0] != "session" || strings.HasPrefix(args[2], "-") {
 		return false
 	}
 	switch args[1] {
-	case "inspect", "attach", "recover":
+	case "inspect", "attach", "recover", "stop":
 		return true
 	default:
 		return false
+	}
+}
+
+func exactNamedSessionMode(args []string) (outputMode, bool) {
+	if !plainNamedSessionOperation(args) || args[2] == "help" {
+		return outputModePlain, false
+	}
+	switch len(args) {
+	case 3:
+		return outputModePlain, true
+	case 4:
+		return outputModeJSON, args[3] == "--output=json"
+	case 5:
+		return outputModeJSON, args[3] == "--output" && args[4] == "json"
+	default:
+		return outputModePlain, false
 	}
 }
 
@@ -127,8 +186,15 @@ func plainX11PNGGrab(args []string) bool {
 	}
 }
 
-func exactX11PointerMove(args []string) (int, int, bool) {
-	if len(args) != 6 || args[0] != "input" || args[1] != "move" || !plainX11Environment() {
+func exactPointerAction(args []string) (int, int, bool) {
+	if len(args) != 6 || args[0] != "input" {
+		return 0, 0, false
+	}
+	if args[1] == "move" {
+		if !plainX11Environment() && !swayWaylandEnvironment() {
+			return 0, 0, false
+		}
+	} else if args[1] != "click" || !swayWaylandEnvironment() {
 		return 0, 0, false
 	}
 	xFlag, xArg, yFlag, yArg := args[2], args[3], args[4], args[5]
@@ -138,9 +204,13 @@ func exactX11PointerMove(args []string) (int, int, bool) {
 	if xFlag != "--x" || yFlag != "--y" {
 		return 0, 0, false
 	}
-	x, xErr := strconv.ParseInt(xArg, 0, 64)
-	y, yErr := strconv.ParseInt(yArg, 0, 64)
+	x, xErr := strconv.ParseInt(xArg, 0, strconv.IntSize)
+	y, yErr := strconv.ParseInt(yArg, 0, strconv.IntSize)
 	return int(x), int(y), xErr == nil && yErr == nil
+}
+
+func swayWaylandEnvironment() bool {
+	return os.Getenv("SWAYSOCK") != "" && (os.Getenv("WAYLAND_DISPLAY") != "" || os.Getenv("WAYLAND_SOCKET") != "")
 }
 
 func exactX11FindColor(args []string) (rect, target string, exact bool) {
@@ -157,7 +227,83 @@ func exactX11FindColor(args []string) (rect, target string, exact bool) {
 }
 
 func run(ctx context.Context, args []string) int {
+	if handled, err := runExactHostCommand(ctx, args); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	return runWithFactory(ctx, args, defaultOpenPFFactory)
+}
+
+func runExactHostCommand(ctx context.Context, args []string) (bool, error) {
+	if len(args) == 0 {
+		return false, nil
+	}
+	switch args[0] {
+	case "session":
+		if mode, exact := exactNamedSessionMode(args); exact {
+			return true, runHostNamedSession(ctx, os.Stdout, mode, args[1], args[2])
+		}
+	case "desktop":
+		if os.Getenv("WAYLAND_DISPLAY") != "" && strings.EqualFold(os.Getenv("XDG_CURRENT_DESKTOP"), "KDE") {
+			format := exactDesktopListFormat(args)
+			if format != "" || exactDesktopSwitch(args) {
+				cfg := cliEnvironmentConfig()
+				if !cfg.traceActions && cfg.traceDelay == 0 {
+					var id string
+					if format == "" {
+						id = args[2]
+					}
+					return runHostKWinDesktop(ctx, os.Stdout, format, id)
+				}
+			}
+		}
+	case "window":
+		if exactNativeWindowGeometry(args) && exactKWinWindowID(args[3]) {
+			cfg := cliEnvironmentConfig()
+			if !cfg.traceActions && cfg.traceDelay == 0 {
+				return writeHostKWinGeometry(ctx, os.Stdout, args[3], len(args) == 6)
+			}
+		}
+		if exactActiveWindowTitle(args) {
+			cfg := cliEnvironmentConfig()
+			if !cfg.traceActions && cfg.traceDelay == 0 {
+				return true, writeHostActiveWindowTitle(ctx, os.Stdout)
+			}
+		}
+	case "input":
+		if plainX11PointerQuery(args) {
+			cfg := cliEnvironmentConfig()
+			if !cfg.traceActions && cfg.traceDelay == 0 {
+				openWithWindows := openRequired(defaultOpenPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityWindows)
+				return true, locateHostPointer(ctx, openWithWindows, os.Stdout)
+			}
+		}
+	case "clipboard":
+		if exactClipboardGet(args) {
+			cfg := cliEnvironmentConfig()
+			if !cfg.traceActions && cfg.traceDelay == 0 {
+				return true, writeHostClipboardSelection(ctx, os.Stdout, len(args) == 3)
+			}
+		}
+	case "screen":
+		if exactScreenResolution(args) && plainX11Environment() && os.Getenv("PF_SCREEN_BACKEND") == "" {
+			cfg := cliEnvironmentConfig()
+			if !cfg.traceActions && cfg.traceDelay == 0 {
+				return true, writeX11ScreenResolution(ctx, os.Stdout, os.Getenv("DISPLAY"))
+			}
+		}
+	case "output":
+		if format, exact := exactOutputListFormat(args); exact {
+			cfg := cliEnvironmentConfig()
+			if !cfg.traceActions && cfg.traceDelay == 0 {
+				return true, listHostOutputs(ctx, os.Stdout, format)
+			}
+		}
+	}
+	return false, nil
 }
 
 func runWithFactory(
@@ -173,6 +319,16 @@ func runWithFactory(
 		return 0
 	}
 	ctx = contextutil.Default(ctx)
+	if kind := exactInputStateKind(args); kind != "" {
+		cfg := cliEnvironmentConfig()
+		cfg.inputBackend = "auto"
+		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInputObservation)
+		if err := writeInputState(ctx, open, os.Stdout, kind, args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	if plainX11PointerQuery(args) {
 		cfg := cliEnvironmentConfig()
 		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput)
@@ -183,15 +339,32 @@ func runWithFactory(
 		}
 		return 0
 	}
-	if x, y, direct := exactX11PointerMove(args); direct {
+	if x, y, direct := exactPointerAction(args); direct {
 		cfg := cliEnvironmentConfig()
-		cfg.pointerInput = true
-		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput)
-		if err := movePointerDirect(contextutil.WithPointerMoveStartup(ctx), open, os.Stdout, cfg, x, y); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
+		onX11 := plainX11Environment()
+		click := args[1] == "click"
+		if !cfg.traceActions && cfg.traceDelay == 0 {
+			if handled, err := runHostPointerAction(ctx, os.Stdout, x, y, onX11, click); handled {
+				if err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					return 1
+				}
+				return 0
+			}
 		}
-		return 0
+		if !click {
+			cfg.pointerInput = true
+			open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput)
+			startup := ctx
+			if onX11 {
+				startup = contextutil.WithPointerMoveStartup(ctx)
+			}
+			if err := movePointerDirect(startup, open, os.Stdout, cfg, x, y); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			return 0
+		}
 	}
 	if format, direct := exactWaylandWindowListFormat(args); direct {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)
@@ -236,6 +409,14 @@ func runWithFactory(
 	if exactClipboardGet(args) {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityClipboard)
 		if err := writeClipboardSelection(ctx, open, os.Stdout, len(args) == 3); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
+	if exactWaylandClipboardSet(args) {
+		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityClipboard)
+		if err := setClipboardSelection(ctx, open, args[len(args)-1]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
@@ -302,8 +483,23 @@ func runWithFactory(
 		!strings.HasPrefix(args[1], "-") && plainX11Environment() {
 		cfg := cliEnvironmentConfig()
 		cfg.inputBackend = "auto"
+		cfg.directPointerScript = !cfg.traceActions && cfg.traceDelay == 0
 		inputOpen := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput)
 		if err := runScript(ctx, args[len(args)-1], os.Stdin, os.Stdout, openAllOptional(openPFFactory, cfg), cfg, "", inputOnlyScript, inputOpen); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
+	if exactWaylandKeyboardCommand(args) {
+		cfg := cliEnvironmentConfig()
+		text, err := readKeyboardText(nil, args[len(args)-1:], false)
+		if err == nil {
+			open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput)
+			keys := args[1] == "sendkeys"
+			err = runUntargetedKeyboardText(ctx, open, inputCommandSync(cfg), text, keys, !keys)
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
@@ -313,11 +509,8 @@ func runWithFactory(
 	if group == "input" && args[1] == "location" {
 		group = "input location"
 	}
-	if group == "input" && exactWaylandKeyboardCommand(args) {
-		group = "input " + args[1]
-	}
 	if group == "window" {
-		if _, ok := windowStateActions[args[1]]; ok || args[1] == "active" || args[1] == "activate-id" {
+		if windowStateActionFor(args[1]).apply != nil || args[1] == "active" || args[1] == "activate-id" {
 			group = "window " + args[1]
 		}
 	}
@@ -328,6 +521,18 @@ func runWithFactory(
 		return 1
 	}
 	return 0
+}
+
+func exactInputStateKind(args []string) string {
+	if len(args) != 4 || args[0] != "input" || args[1] != "state" || strings.HasPrefix(args[3], "-") {
+		return ""
+	}
+	switch args[2] {
+	case "--key", "--lock", "--button":
+		return args[2][2:]
+	default:
+		return ""
+	}
 }
 
 func exactOutputListFormat(args []string) (string, bool) {
@@ -410,6 +615,13 @@ func exactKWinActiveWindowInfo(args []string) bool {
 func exactClipboardGet(args []string) bool {
 	return (len(args) == 2 || len(args) == 3 && args[2] == "--primary") &&
 		args[0] == "clipboard" && args[1] == "get"
+}
+
+func exactWaylandClipboardSet(args []string) bool {
+	if len(args) < 3 || args[0] != "clipboard" || args[1] != "set" || os.Getenv("WAYLAND_DISPLAY") == "" {
+		return false
+	}
+	return len(args) == 3 && !strings.HasPrefix(args[2], "-") || len(args) == 4 && args[2] == "--"
 }
 
 func exactNativeActivateID(args []string) bool {

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
@@ -19,22 +20,28 @@ type x11Observer struct {
 	closed        bool
 	subscriptions map[*observationSubscription]struct{}
 	stateConns    map[*xgb.Conn]struct{}
+	stateStartup  *xgb.Conn
 }
 
 func openX11Observer(ctx context.Context, display string) (*x11Observer, error) {
 	if err := nativeX11Peer(display); err != nil {
 		return nil, err
 	}
-	conn, opcode, err := openXI2Connection(ctx, display)
+	retain := contextutil.InputStateStartup(ctx)
+	conn, _, err := openXI2ConnectionFor(ctx, display, retain)
 	if err != nil {
 		return nil, err
 	}
-	_ = opcode
-	conn.Abort()
-	return &x11Observer{
+	observer := &x11Observer{
 		display: display, subscriptions: make(map[*observationSubscription]struct{}),
 		stateConns: make(map[*xgb.Conn]struct{}),
-	}, nil
+	}
+	if retain {
+		observer.stateStartup = conn
+	} else {
+		conn.Abort()
+	}
+	return observer, nil
 }
 func (b *x11Observer) SupportedOperations() []string {
 	return []string{"listen-hotkey", "listen-button", "query-key-state", "query-lock-state", "query-button-state"}
@@ -54,7 +61,12 @@ func (b *x11Observer) Close() error {
 	for conn := range b.stateConns {
 		stateConns = append(stateConns, conn)
 	}
+	startup := b.stateStartup
+	b.stateStartup = nil
 	b.mu.Unlock()
+	if startup != nil {
+		startup.Abort()
+	}
 	for _, conn := range stateConns {
 		conn.Abort()
 	}
@@ -64,14 +76,28 @@ func (b *x11Observer) Close() error {
 	return nil
 }
 
-//nolint:gocyclo // stateful X11 extension negotiation includes independent failure boundaries
 func openXI2Connection(ctx context.Context, display string) (*xgb.Conn, byte, error) {
+	return openXI2ConnectionFor(ctx, display, false)
+}
+
+//nolint:gocyclo // stateful X11 extension negotiation includes independent failure boundaries
+func openXI2ConnectionFor(ctx context.Context, display string, stateStartup bool) (*xgb.Conn, byte, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, 0, ctxErr
 	}
-	c, err := xgb.NewConnDisplayContext(ctx, display)
+	open := xgb.NewConnDisplayContext
+	if stateStartup {
+		open = xgb.NewConnDisplayReplyOnlyContext
+	}
+	c, err := open(ctx, display)
 	if err != nil {
 		return nil, 0, classifyXI2ConnectionError(err)
+	}
+	if stateStartup {
+		// Keep negotiation cancellable. The first state query supplies its
+		// own deadline once the startup context has been released.
+		stop := context.AfterFunc(ctx, c.Abort)
+		defer stop()
 	}
 	fail := func(err error) (*xgb.Conn, byte, error) {
 		c.Abort()
@@ -82,14 +108,16 @@ func openXI2Connection(ctx context.Context, display string) (*xgb.Conn, byte, er
 	}
 	// XWAYLAND is an explicit protocol identity extension. The peer-process
 	// check above additionally rejects older Xwayland lacking this extension.
-	wayland, err := xproto.QueryExtension(c, uint16(len("XWAYLAND")), "XWAYLAND").Reply()
+	waylandQuery := xproto.QueryExtension(c, uint16(len("XWAYLAND")), "XWAYLAND")
+	inputQuery := xproto.QueryExtension(c, uint16(len("XInputExtension")), "XInputExtension")
+	wayland, err := waylandQuery.Reply()
 	if err != nil {
 		return fail(fmt.Errorf("%w: XWAYLAND verification: %w", ErrObservationUnavailable, err))
 	}
 	if extensionErr := validateNativeX11Extension(wayland); extensionErr != nil {
 		return fail(extensionErr)
 	}
-	extension, err := xproto.QueryExtension(c, uint16(len("XInputExtension")), "XInputExtension").Reply()
+	extension, err := inputQuery.Reply()
 	if err != nil {
 		return fail(fmt.Errorf("%w: XI2 query: %w", ErrObservationUnavailable, err))
 	}

@@ -40,16 +40,6 @@ func readSessionSubdirMounts(dir string, read func(string) ([]byte, error)) ([]s
 	return ParseSessionSubdirMounts(filepath.Join(parent, filepath.Base(path)), data), nil
 }
 
-// Linux mountinfo encodes spaces, tabs, newlines, and backslashes in paths
-// as octal escapes. Compare decoded mountpoints
-// rather than the raw fields, or a managed runtime with spaces can go unseen.
-var mountInfoPathUnescape = strings.NewReplacer(
-	`\040`, " ",
-	`\011`, "\t",
-	`\012`, "\n",
-	`\134`, `\`,
-)
-
 // ParseSessionSubdirMounts decodes kernel mount paths and selects only the runtime tree.
 func ParseSessionSubdirMounts(dir string, data []byte) []string {
 	if dir == "" {
@@ -58,6 +48,7 @@ func ParseSessionSubdirMounts(dir string, data []byte) []string {
 	dir = filepath.Clean(dir)
 	prefix := dir + string(filepath.Separator)
 	var mounts []string
+	var unescape *strings.Replacer
 	for line := range strings.SplitSeq(string(data), "\n") {
 		// The kernel uses ASCII spaces between fields. Unicode whitespace
 		// can appear literally in a mount path.
@@ -65,7 +56,15 @@ func ParseSessionSubdirMounts(dir string, data []byte) []string {
 		if len(fields) < 5 {
 			continue
 		}
-		mountpoint := mountInfoPathUnescape.Replace(fields[4])
+		mountpoint := fields[4]
+		if strings.ContainsRune(mountpoint, '\\') {
+			// Linux mountinfo uses octal escapes for spaces, tabs, newlines,
+			// and backslashes. Compare the decoded path with the runtime.
+			if unescape == nil {
+				unescape = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+			}
+			mountpoint = unescape.Replace(mountpoint)
+		}
 		if mountpoint == dir || strings.HasPrefix(mountpoint, prefix) {
 			mounts = append(mounts, mountpoint)
 		}

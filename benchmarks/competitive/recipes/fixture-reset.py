@@ -10,6 +10,15 @@ def out(*a): log.write(json.dumps(a)+'\n')
 if os.environ.get('BENCH_CLOSE_TIMESTAMP') == '1':
     from time import monotonic_ns
     w.connect('delete-event', lambda widget, event: (out('close-request', monotonic_ns()), False)[1])
+if 'BENCH_CLOSE_READY_FD' in os.environ:
+    close_ready = os.fdopen(int(os.environ['BENCH_CLOSE_READY_FD']), 'wb', buffering=0)
+
+    def signal_close_ready(window, _):
+        if window.is_active() and not close_ready.closed:
+            with close_ready:
+                close_ready.write(b'\x01')
+
+    w.connect('notify::is-active', signal_close_ready)
 e.connect('changed',lambda w: out('text',w.get_text()))
 w.connect('key-press-event',lambda w,x: (out('key',x.keyval),False)[1])
 area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK|Gdk.EventMask.BUTTON_RELEASE_MASK|Gdk.EventMask.POINTER_MOTION_MASK|Gdk.EventMask.SCROLL_MASK)

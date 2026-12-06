@@ -26,6 +26,7 @@ type cliConfig struct {
 	inputBackend            string
 	rememberInputPermission bool
 	pointerInput            bool
+	directPointerScript     bool
 	required                []perfuncted.Capability
 	optional                []perfuncted.Capability
 }
@@ -46,6 +47,20 @@ func writeCLIMessage(w io.Writer, args ...any) error {
 
 func newCLIJSONEncoder(w io.Writer) *json.Encoder {
 	return json.NewEncoder(completeCLIWriter{w})
+}
+
+func appendCLIJSONString(dst []byte, value string) []byte {
+	for i := 0; i < len(value); i++ {
+		ch := value[i]
+		if ch < ' ' || ch >= 0x80 || ch == '"' || ch == '\\' || ch == '<' || ch == '>' || ch == '&' {
+			// Marshal handles escaping and invalid UTF-8 for plain strings.
+			encoded, _ := json.Marshal(value)
+			return append(dst, encoded...)
+		}
+	}
+	dst = append(dst, '"')
+	dst = append(dst, value...)
+	return append(dst, '"')
 }
 
 // Command output must report incomplete records as a write failure.
@@ -280,11 +295,6 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 	if group == "input location" {
 		input := inputCommandGroup()
 		input.AddCommand(inputLocationCmd(inputOpen, inputWindowOpen))
-		root.AddCommand(input)
-	}
-	if group == "input sendkeys" || group == "input type" {
-		input := inputCommandGroup()
-		input.AddCommand(keyboardTextCmd(inputOpen, inputWindowOpen, inputCommandSync(cfg), group == "input sendkeys"))
 		root.AddCommand(input)
 	}
 	add("input", func() *cobra.Command {

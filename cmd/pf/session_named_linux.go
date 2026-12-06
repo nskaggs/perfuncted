@@ -3,13 +3,25 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"io"
+	"os"
+
 	"github.com/nskaggs/perfuncted/v2/internal/sessionregistry"
 	"github.com/spf13/cobra"
-	"os"
 )
 
-func runNamedSessionCommand(cmd *cobra.Command, root *os.File, mode outputMode, operation, name string, printEnv bool) error {
+func runHostNamedSession(ctx context.Context, out io.Writer, mode outputMode, operation, name string) error {
+	root, err := sessionregistry.Registry()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return runNamedSessionCommand(ctx, out, root, mode, operation, name, false)
+}
+
+func runNamedSessionCommand(ctx context.Context, out io.Writer, root *os.File, mode outputMode, operation, name string, printEnv bool) error {
 	if !sessionregistry.ValidName(name) {
 		return errors.New("invalid session name")
 	}
@@ -21,21 +33,21 @@ func runNamedSessionCommand(cmd *cobra.Command, root *os.File, mode outputMode, 
 			return err
 		}
 		if mode == outputModeJSON {
-			return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(sessionregistry.Reply{Name: name, State: "recovered"})
+			return newCLIJSONEncoder(out).Encode(sessionregistry.Reply{Name: name, State: "recovered"})
 		}
-		return writeCLIOutput(cmd.OutOrStdout(), "%s recovered\n", name)
+		return writeCLIOutput(out, "%s recovered\n", name)
 	}
-	reply, err := sessionregistry.Call(cmd.Context(), root, name, operation)
+	reply, err := sessionregistry.Call(ctx, root, name, operation)
 	if err != nil {
 		return err
 	}
 	if mode == outputModeJSON {
-		return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(reply)
+		return newCLIJSONEncoder(out).Encode(reply)
 	}
 	if operation == "attach" {
-		return writeSessionExports(cmd.OutOrStdout(), reply.Environment)
+		return writeSessionExports(out, reply.Environment)
 	}
-	return writeCLIOutput(cmd.OutOrStdout(), "%s %s %s\n", reply.Name, reply.ID, reply.State)
+	return writeCLIOutput(out, "%s %s %s\n", reply.Name, reply.ID, reply.State)
 }
 
 func listNamedSessions(cmd *cobra.Command, root *os.File, mode outputMode) error {
@@ -80,7 +92,7 @@ func namedCommandsWithRegistry(registry func() (*os.File, error)) []*cobra.Comma
 			if operation == "list" {
 				return listNamedSessions(cmd, root, mode)
 			}
-			return runNamedSessionCommand(cmd, root, mode, operation, args[0], printEnv)
+			return runNamedSessionCommand(cmd.Context(), cmd.OutOrStdout(), root, mode, operation, args[0], printEnv)
 		}}
 		if operation == "recover" {
 			cmd.Long = "Remove only known registry artifacts from a stale named reservation after obtaining its exclusive owner lock. Unpublished reservations may contain partial temporary metadata; published records must have a verified absent owner or a reused PID with a different valid start time. Unsafe or uncertain identities are refused. No process or desktop runtime is removed."

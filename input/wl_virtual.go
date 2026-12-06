@@ -135,13 +135,23 @@ func NewWlVirtualBackendContext(cancel context.Context, sock string) (*WlVirtual
 	return newWlVirtualForSocket(cancel, sock, false)
 }
 
+func virtualPointerGlobal(iface string) bool {
+	return iface == "zwlr_virtual_pointer_manager_v1" || iface == "wl_output"
+}
+
 func newWlVirtualForSocket(cancel context.Context, sock string, pointerOnly bool) (*WlVirtualBackend, error) {
 	cancel = contextutil.Default(cancel)
 	if err := cancel.Err(); err != nil {
 		return nil, err
 	}
 	// Disconnecting the device connection releases both virtual devices.
-	s, err := wl.NewOwnedSessionContext(cancel, sock)
+	open := wl.NewOwnedSessionContext
+	if pointerOnly {
+		open = func(ctx context.Context, sock string) (*wl.Session, error) {
+			return wl.NewOwnedFilteredSessionContext(ctx, sock, virtualPointerGlobal)
+		}
+	}
+	s, err := open(cancel, sock)
 	if err != nil {
 		return nil, fmt.Errorf("input/wl-virtual: %w", err)
 	}
@@ -212,9 +222,19 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 			}
 			return nil
 		}
+		var setup [128]byte
+		requests := setup[:0]
+		bind := registry.BindContext
+		if pointerOnly {
+			bind = func(_ context.Context, name uint32, iface string, version, id uint32) error {
+				var err error
+				requests, err = registry.AppendBindRequest(requests, name, iface, version, id)
+				return err
+			}
+		}
 		mgrProxy := &wl.RawProxy{}
 		wlctx.Register(mgrProxy)
-		if bindErr := registry.BindContext(cancel, ptrMgrID, "zwlr_virtual_pointer_manager_v1", min(ptrMgrVer, 2), mgrProxy.ID()); bindErr != nil {
+		if bindErr := bind(cancel, ptrMgrID, "zwlr_virtual_pointer_manager_v1", min(ptrMgrVer, 2), mgrProxy.ID()); bindErr != nil {
 			return fmt.Errorf("input/wl-virtual: bind virtual pointer manager: %w", bindErr)
 		}
 
@@ -223,7 +243,7 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 		wlctx.Register(outProxy)
 		outputBound := false
 		if outID != 0 {
-			if bindErr := registry.BindContext(
+			if bindErr := bind(
 				cancel, outID, "wl_output",
 				wlOutputBindVersion(outVer),
 				outProxy.ID(),
@@ -256,15 +276,15 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 		wl.PutUint32(buf[4:], 16<<16) // size=16, opcode=0 (create_virtual_pointer)
 		wl.PutUint32(buf[8:], 0)      // seat = null
 		wl.PutUint32(buf[12:], b.ptr.ID())
-		if writeErr := wlctx.WriteMsgContext(cancel, buf[:], nil); writeErr != nil {
-			return fmt.Errorf("input/wl-virtual: create virtual pointer: %w", writeErr)
-		}
-
 		if pointerOnly {
-			if err := s.Display.RoundTripContext(cancel); err != nil {
+			// Receive the current mode and scale before authorizing a target.
+			if err := s.Display.RoundTripAfter(cancel, append(requests, buf[:]...), nil); err != nil {
 				return fmt.Errorf("input/wl-virtual: output round-trip: %w", err)
 			}
 			return nil
+		}
+		if writeErr := wlctx.WriteMsgContext(cancel, buf[:], nil); writeErr != nil {
+			return fmt.Errorf("input/wl-virtual: create virtual pointer: %w", writeErr)
 		}
 
 		// The keyboard warmup round-trip also receives the output's initial
@@ -340,9 +360,13 @@ func (b *WlVirtualBackend) ptrFrame(cancel context.Context, ctx wl.Ctx) error {
 		return unsupportedError("input/wl-virtual", "virtual pointer device unavailable")
 	}
 	var buf [8]byte
+	b.encodePointerFrame(buf[:])
+	return ctx.WriteMsgContext(cancel, buf[:], nil)
+}
+
+func (b *WlVirtualBackend) encodePointerFrame(buf []byte) {
 	wl.PutUint32(buf[0:], b.ptr.ID())
 	wl.PutUint32(buf[4:], 8<<16|4) // size=8, opcode=4 (frame)
-	return ctx.WriteMsgContext(cancel, buf[:], nil)
 }
 
 // ValidatePointerTarget checks an absolute pointer destination without
@@ -384,11 +408,27 @@ func (b *WlVirtualBackend) pointerMotionExtent(x, y int) (uint32, uint32, error)
 }
 
 func (b *WlVirtualBackend) mouseMoveEvent(cancel context.Context, ctx wl.Ctx, x, y int) error {
+	var buf [36]byte
+	if err := b.encodeAbsoluteMove(buf[:28], x, y); err != nil {
+		return err
+	}
+	if _, ok := ctx.(*wl.Context); ok {
+		// Queue the motion and its frame together on the real transport. A
+		// partial write retires the connection and its virtual device.
+		b.encodePointerFrame(buf[28:])
+		return ctx.WriteMsgContext(cancel, buf[:], nil)
+	}
+	if err := ctx.WriteMsgContext(cancel, buf[:28], nil); err != nil {
+		return err
+	}
+	return b.ptrFrame(cancel, ctx)
+}
+
+func (b *WlVirtualBackend) encodeAbsoluteMove(buf []byte, x, y int) error {
 	outW, outH, err := b.pointerMotionExtent(x, y)
 	if err != nil {
 		return err
 	}
-	var buf [28]byte
 	wl.PutUint32(buf[0:], b.ptr.ID())
 	wl.PutUint32(buf[4:], 28<<16|1) // size=28, opcode=1 (motion_absolute)
 	wl.PutUint32(buf[8:], b.now())
@@ -397,10 +437,7 @@ func (b *WlVirtualBackend) mouseMoveEvent(cancel context.Context, ctx wl.Ctx, x,
 	wl.PutUint32(buf[16:], uint32(y))
 	wl.PutUint32(buf[20:], outW)
 	wl.PutUint32(buf[24:], outH)
-	if err := ctx.WriteMsgContext(cancel, buf[:], nil); err != nil {
-		return err
-	}
-	return b.ptrFrame(cancel, ctx)
+	return nil
 }
 
 func (b *WlVirtualBackend) buttonEvent(cancel context.Context, ctx wl.Ctx, code, state uint32) error {
@@ -408,15 +445,19 @@ func (b *WlVirtualBackend) buttonEvent(cancel context.Context, ctx wl.Ctx, code,
 		return unsupportedError("input/wl-virtual", "virtual pointer device unavailable")
 	}
 	var buf [20]byte
+	b.encodeButton(buf[:], code, state)
+	if err := ctx.WriteMsgContext(cancel, buf[:], nil); err != nil {
+		return err
+	}
+	return b.ptrFrame(cancel, ctx)
+}
+
+func (b *WlVirtualBackend) encodeButton(buf []byte, code, state uint32) {
 	wl.PutUint32(buf[0:], b.ptr.ID())
 	wl.PutUint32(buf[4:], 20<<16|2) // size=20, opcode=2 (button)
 	wl.PutUint32(buf[8:], b.now())
 	wl.PutUint32(buf[12:], code)
 	wl.PutUint32(buf[16:], state)
-	if err := ctx.WriteMsgContext(cancel, buf[:], nil); err != nil {
-		return err
-	}
-	return b.ptrFrame(cancel, ctx)
 }
 
 // MouseMove moves the pointer to absolute position (x, y) in the compositor's
@@ -430,6 +471,19 @@ func (b *WlVirtualBackend) MouseMove(ctx context.Context, x, y int) error {
 	}
 	return b.withOperation(ctx, func(wlctx wl.Ctx, opCtx context.Context) error {
 		return b.mouseMoveEvent(opCtx, wlctx, x, y)
+	})
+}
+
+// MouseMoveAndFlush sends the move and its delivery barrier together, and
+// waits for the compositor to acknowledge that it processed the requests.
+func (b *WlVirtualBackend) MouseMoveAndFlush(ctx context.Context, x, y int) error {
+	return b.withOperation(ctx, func(_ wl.Ctx, opCtx context.Context) error {
+		var buf [48]byte
+		if err := b.encodeAbsoluteMove(buf[:28], x, y); err != nil {
+			return err
+		}
+		b.encodePointerFrame(buf[28:36])
+		return b.session.Display.RoundTripAfter(opCtx, buf[:36], nil)
 	})
 }
 
@@ -518,11 +572,33 @@ func (b *WlVirtualBackend) MouseClick(ctx context.Context, x, y, button int) err
 }
 
 func (b *WlVirtualBackend) mouseClickEvents(ctx context.Context, wlctx wl.Ctx, x, y int, code uint32) error {
-	if err := b.mouseMoveEvent(ctx, wlctx, x, y); err != nil {
+	var requests [104]byte
+	motionSize := 0
+	live := b.session != nil && b.session.Registry != nil
+	if b.pointerOnly && live {
+		if err := b.encodeAbsoluteMove(requests[:28], x, y); err != nil {
+			return err
+		}
+		b.encodePointerFrame(requests[28:36])
+		motionSize = 36
+	} else if err := b.mouseMoveEvent(ctx, wlctx, x, y); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if live {
+		// Keep the press and release in distinct frames and send both with
+		// the delivery barrier before disconnecting the virtual device.
+		buttons := requests[motionSize:]
+		b.encodeButton(buttons[:20], code, 1)
+		b.encodePointerFrame(buttons[20:28])
+		b.encodeButton(buttons[28:48], code, 0)
+		b.encodePointerFrame(buttons[48:56])
+		if err := b.session.Display.RoundTripAfter(ctx, requests[:motionSize+56], nil); err != nil {
+			return errors.Join(err, ctx.Err(), b.cleanupButtonEvent(ctx, wlctx, code, 0))
+		}
+		return nil
 	}
 	if err := b.buttonEvent(ctx, wlctx, code, 1); err != nil {
 		// The compositor may have received the button-down event even
@@ -535,11 +611,6 @@ func (b *WlVirtualBackend) mouseClickEvents(ctx context.Context, wlctx wl.Ctx, x
 	}
 	if err := b.buttonEvent(ctx, wlctx, code, 0); err != nil {
 		return errors.Join(err, b.cleanupButtonEvent(ctx, wlctx, code, 0))
-	}
-	// Each button state has its own frame. Wait for both frames to reach
-	// the compositor before a short-lived client disconnects its device.
-	if b.session != nil && b.session.Registry != nil {
-		return b.session.Display.RoundTripContext(ctx)
 	}
 	return nil
 }
@@ -597,7 +668,8 @@ func (b *WlVirtualBackend) typeContext(ctx context.Context, s string) error {
 		return err
 	}
 	return b.withOperation(ctx, func(_ wl.Ctx, opCtx context.Context) error {
-		actions, err := parseKeySendContext(opCtx, s)
+		var inline [4]keySend
+		actions, err := parseKeySendActions(opCtx, s, inline[:0], true)
 		if err != nil {
 			return err
 		}

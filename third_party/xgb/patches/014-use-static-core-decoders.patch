@@ -1,0 +1,117 @@
+diff --git a/source/xgb.go b/final/xgb.go
+index 3c4420df..ac7837ae 100644
+--- a/source/xgb.go
++++ b/final/xgb.go
+@@ -241,20 +241,44 @@ func (c *Conn) RegisterExtension(name string, opcode, firstEvent, firstError byt
+ 	c.ExtLock.Lock()
+ 	defer c.ExtLock.Unlock()
+ 	c.Extensions[name] = opcode
+-	for offset, constructor := range NewExtEventFuncs[name] {
++	events := NewExtEventFuncs[name]
++	if len(events) != 0 && c.extensionEvents == nil {
++		c.extensionEvents = make(map[int]NewEventFun, len(events))
++	}
++	for offset, constructor := range events {
+ 		c.extensionEvents[int(firstEvent)+offset] = constructor
+ 	}
+-	for offset, constructor := range NewExtErrorFuncs[name] {
++	errs := NewExtErrorFuncs[name]
++	if len(errs) != 0 && c.extensionErrors == nil {
++		c.extensionErrors = make(map[int]NewErrorFun, len(errs))
++	}
++	for offset, constructor := range errs {
+ 		c.extensionErrors[int(firstError)+offset] = constructor
+ 	}
+ }
+ 
++var (
++	coreEvents []NewEventFun
++	coreErrors []NewErrorFun
++)
++
++// RegisterCoreDecoders is called once by xproto during package initialization.
++// The tables must remain immutable after registration.
++func RegisterCoreDecoders(events []NewEventFun, errs []NewErrorFun) {
++	coreEvents = events
++	coreErrors = errs
++}
++
+ func (c *Conn) errorDecoder(code int) NewErrorFun {
+ 	c.ExtLock.RLock()
+ 	constructor := c.extensionErrors[code]
+ 	c.ExtLock.RUnlock()
+ 	if constructor == nil {
+-		constructor = NewErrorFuncs[code]
++		var override bool
++		constructor, override = NewErrorFuncs[code]
++		if !override && uint(code) < uint(len(coreErrors)) {
++			constructor = coreErrors[code]
++		}
+ 	}
+ 	return constructor
+ }
+@@ -264,15 +288,17 @@ func (c *Conn) eventDecoder(code int) NewEventFun {
+ 	constructor := c.extensionEvents[code]
+ 	c.ExtLock.RUnlock()
+ 	if constructor == nil {
+-		constructor = NewEventFuncs[code]
++		var override bool
++		constructor, override = NewEventFuncs[code]
++		if !override && uint(code) < uint(len(coreEvents)) {
++			constructor = coreEvents[code]
++		}
+ 	}
+ 	return constructor
+ }
+ 
+ func postNewConn(c *Conn) (*Conn, error) {
+ 	c.Extensions = make(map[string]byte)
+-	c.extensionEvents = make(map[int]NewEventFun)
+-	c.extensionErrors = make(map[int]NewErrorFun)
+ 
+ 	cookieCapacity, requestCapacity, eventCapacity := cookieBuffer, reqBuffer, eventBuffer
+ 	if c.replyOnly {
+@@ -334,9 +360,7 @@ type Event interface {
+ // It should not be used. It is exported for use in the extension sub-packages.
+ type NewEventFun func(buf []byte) Event
+ 
+-// NewEventFuncs is a map from event numbers to functions that create
+-// the corresponding event. It should not be used. It is exported for use
+-// in the extension sub-packages.
++// NewEventFuncs adds or overrides constructors by core event number.
+ var NewEventFuncs = make(map[int]NewEventFun)
+ 
+ // NewExtEventFuncs stores event constructors keyed by their extension and
+@@ -355,9 +379,7 @@ type Error interface {
+ // It should not be used. It is exported for use in the extension sub-packages.
+ type NewErrorFun func(buf []byte) Error
+ 
+-// NewErrorFuncs is a map from error numbers to functions that create
+-// the corresponding error. It should not be used. It is exported for use in
+-// the extension sub-packages.
++// NewErrorFuncs adds or overrides constructors by core error number.
+ var NewErrorFuncs = make(map[int]NewErrorFun)
+ 
+ // NewExtErrorFuncs stores error constructors keyed by their extension and
+diff --git a/source/xproto/xproto.go b/final/xproto/xproto.go
+index d27e9e19..3ca7499c 100644
+--- a/source/xproto/xproto.go
++++ b/final/xproto/xproto.go
+@@ -67,16 +67,7 @@ var coreEventDecoders = [...]xgb.NewEventFun{
+ }
+ 
+ func init() {
+-	for code, constructor := range coreErrorDecoders {
+-		if constructor != nil {
+-			xgb.NewErrorFuncs[code] = constructor
+-		}
+-	}
+-	for code, constructor := range coreEventDecoders {
+-		if constructor != nil {
+-			xgb.NewEventFuncs[code] = constructor
+-		}
+-	}
++	xgb.RegisterCoreDecoders(coreEventDecoders[:], coreErrorDecoders[:])
+ }
+ 
+ // Setup parses the setup bytes retrieved when

@@ -157,13 +157,20 @@ def prepare_executable(source, row):
     row["executable_copy"] = str(copy)
     page_size = mmap.PAGESIZE
     with copy.open("rb") as file:
-        length = os.fstat(file.fileno()).st_size
+        stat = os.fstat(file.fileno())
+        length = stat.st_size
+        row["executable_identity"] = {"device": stat.st_dev, "inode": stat.st_ino, "size": length}
         pages = (length + page_size - 1) // page_size
         cold = args.executable_cache == "cold"
         wanted = 0 if cold else pages
         checks = []
         libc = ctypes.CDLL(None, use_errno=True)
-        for _ in range(3 if cold else 1):
+        # A just-exited child can still hold references to executable pages.
+        # Leave time for release before retrying cold setup. Keep every cache
+        # observation and start the operation timer only after verification.
+        for delay in (0, 0.002, 0.008, 0.025, 0.065) if cold else (0,):
+            if delay:
+                time.sleep(delay)
             if cold:
                 os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
             with mmap.mmap(file.fileno(), length, access=mmap.ACCESS_COPY) as mapping:
@@ -893,6 +900,25 @@ Gtk.main()
             op("input move-relative",["--dx","10","--dy","10"],lambda b:wait_for(lambda:mousepos()==(310,260)),move_prep)
             op("input location",[],eq(b"300,250"),move_prep,
                peer=("xdotool", [shutil.which("xdotool"), "getmouselocation", "--shell"], verify_peer_location, None))
+            def verify_shift(payload, expected):
+                observation = json.loads(payload)
+                require(observation["kind"] == "key" and observation["name"] == "shift",
+                        "wrong input state selector")
+                require(observation["state"] == expected and observation["provider"] == "x11-core"
+                        and observation["provenance"] == "unknown" and observation["observed_at"],
+                        "wrong X11 Shift observation")
+
+            def release_shift():
+                checked(["xdotool", "keyup", "Shift_L", "Shift_R"])
+
+            op("input state", ["--key", "shift"], lambda payload: verify_shift(payload, "released"), release_shift,
+               variant="X11 released modifier")
+            if selected_case("input state", "X11 held modifier"):
+                try:
+                    op("input state", ["--key", "shift"], lambda payload: verify_shift(payload, "pressed"),
+                       lambda: checked(["xdotool", "keydown", "Shift_L"]), variant="X11 held modifier")
+                finally:
+                    release_shift()
             op("input coordinate-space",[],lambda b:require(bool(b.strip()),"missing coordinate space"))
             op("input click",["--x","200","--y","230"],event_count("up"),click_prep)
             op("input click-center",["--rect","190,220,210,240"],event_count("up"),click_prep)
@@ -1529,10 +1555,10 @@ raw.close()
 (out/"peer-tools.json").write_text(json.dumps(peer_tools, indent=2)+"\n")
 groups={}
 for r in records:
-    k=(r["binary"],r["command"],r["scope"],tuple(r.get("argv_key",r["argv"])))
+    k=(r["binary"],r["command"],r["scope"],r["variant"] or "",tuple(r.get("argv_key",r["argv"])))
     groups.setdefault(k,[]).append(r)
 summary=[]
-for (binary,cmd,scope,argv),rs in sorted(groups.items()):
+for (binary,cmd,scope,variant,argv),rs in sorted(groups.items()):
     samples=[r["duration_ms"] for r in rs if not r["warmup"] and r["ok"]]
     failed=[r for r in rs if not r["ok"]]
     observed=[r["observed_ms"] for r in rs if not r["warmup"] and r["ok"] and "observed_ms" in r]
@@ -1540,7 +1566,7 @@ for (binary,cmd,scope,argv),rs in sorted(groups.items()):
     cpu=[r["cpu_ms"] for r in rs if not r["warmup"] and r["ok"]]
     faults=[r["major_faults"] for r in rs if not r["warmup"] and r["ok"]]
     summary.append({"binary":binary,"command":cmd,"scope":scope,"argv":argv,
-                    "variant":rs[0]["variant"],
+                    "variant":variant or None,
                     "successful":len(samples),"attempts":sum(not r["warmup"] for r in rs),
                     "errors_including_warmup":len(failed),"median_ms":statistics.median(samples) if samples else None,
                     "observed_median_ms":statistics.median(observed) if observed else None,
@@ -1590,7 +1616,7 @@ if selected is not None:
     unverified = [row for row in summary if row["successful"] == 0]
     if unverified and not args.record_failures:
         labels = ", ".join(f"{row['command']} {row['binary']} {row['scope']}" for row in unverified)
-        sys.exit(f"No verified attempts for {labels}")
+        raise SystemExit(f"No verified attempts for {labels}")
     if args.operation_only:
         measured = {(tuple(row["command"].split()), row["variant"]) for row in summary}
         measured_paths = {path for path, _ in measured}
@@ -1599,6 +1625,6 @@ if selected is not None:
                    if (variant is None and path not in measured_paths) or
                       (variant is not None and (path, variant) not in measured)]
         if missing:
-            sys.exit("No operation measured for " + ", ".join(sorted(missing)))
+            raise SystemExit("No operation measured for " + ", ".join(sorted(missing)))
 if any(r["scope"]=="help" and not r["ok"] for r in records):
     raise SystemExit("one or more command help probes failed")

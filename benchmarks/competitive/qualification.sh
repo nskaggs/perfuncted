@@ -46,6 +46,8 @@ commands	command:launch
 commands	command:input move
 commands	command:input move-relative
 commands	command:input location
+commands	command:input state#X11 released modifier
+commands	command:input state#X11 held modifier
 commands	command:input click
 commands	command:input click-center
 commands	command:input click-screen

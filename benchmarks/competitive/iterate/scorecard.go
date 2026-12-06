@@ -170,6 +170,9 @@ func scoreFixture(r report, c comparison) string {
 	prefix := map[string]string{"kwin": "PF_KWIN_BENCH_", "sway": "PF_SWAY_BENCH_", "batch": "PF_BENCH_CANDIDATE_GOMAXPROCS"}[c.Workload.Suite]
 	if prefix != "" {
 		for k, v := range r.Fixture {
+			if k == swayKeyboardObserverSetting && focusedFixtureGroup(c.Workload) != "sway-keyboard" {
+				continue
+			}
 			if k == "PF_KWIN_BENCH_INVENTORY_SCRIPT" &&
 				c.Workload.Case != "window-list" && c.Workload.Case != "active-window" {
 				continue

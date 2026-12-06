@@ -93,15 +93,26 @@ if keyboard_case:
                     continue""",
     )
     source = replace(
-        source, "    def reset_text():",
-        """    def verify_text(before, expected):
+        source,
+        "    def reset_text():\n"
+        "        before=len(ev()); pathlib.Path(str(logfile)+'.reset').touch()\n"
+        "        wait_for(lambda: any(a[0]=='reset' for a in ev()[before:]),1)",
+        """    def keyboard_events_after(offset):
+        with logfile.open('rb') as events:
+            events.seek(offset)
+            return [json.loads(line) for line in events if line.startswith(b'[')]
+
+    def verify_text(before, expected):
         def matched():
-            latest = next((event for event in reversed(ev()[before:]) if event[0] == 'text'), None)
+            latest = next((event for event in reversed(keyboard_events_after(before)) if event[0] == 'text'), None)
             if latest is not None and latest[1] == expected:
                 return latest[2]
         return wait_for(matched, 1)
 
-    def reset_text():""",
+    def reset_text():
+        before = logfile.stat().st_size
+        pathlib.Path(str(logfile)+'.reset').touch()
+        wait_for(lambda: any(event[0] == 'reset' for event in keyboard_events_after(before)), 1)""",
     )
     source = replace(source, "verify=lambda b:wait_for(lambda:textnow()==payload,1)",
                      "verify=lambda b:verify_text(b, payload)")
@@ -169,8 +180,7 @@ if focus_case:
     source = "import queue, socket, threading\n" + source
     source = replace(
         source, "    rng=random.Random(42)",
-        f"    focus_background = {focus_background}\n"
-        f"    already_focused = {case == 'window activate-id already focused'}\n" + """    def focus_windows():
+        f"    focus_background = {focus_background}\n" + """    def focus_windows():
         pending = [json.loads(checked(sw('-t', 'get_tree', '-r'), env))]
         found = {}
         backgrounds = set()
@@ -237,11 +247,14 @@ if focus_case:
         assert focus_windows() == {titles[0]: (target, True), titles[1]: (decoy, False)}
         return observed
 
-    add(FOCUS_CASE, {'pf': p('window', 'activate-id', '{focus_id}'),
-                               'swaymsg': sw('-r', f'[con_id={target}] focus')},
-        prep=reset_focus, verify=verify_focus)
+    # Run focus changes first so no already-focused setup event can precede
+    # a measured focus change in the observer's queue.
+    for focus_name in FOCUS_CASES:
+        add(focus_name, {'pf': p('window', 'activate-id', '{focus_id}'),
+                         'swaymsg': sw('-r', f'[con_id={target}] focus')},
+            prep=reset_focus, verify=verify_focus)
 
-    rng=random.Random(42)""".replace("FOCUS_CASE", repr(case)),
+    rng=random.Random(42)""".replace("FOCUS_CASES", repr(sorted(cases))),
     )
 if multi_window:
     list_case = """
@@ -598,6 +611,7 @@ source = replace(
     source,
     "        if name not in ('literal text 35 chars','single key','full PNG 1280x720'):continue",
     f"""        if name not in {tuple(cases)!r}: continue
+        already_focused = name == 'window activate-id already focused'
         clipboard_large = None
         if name == 'clipboard read large':
             clipboard_large = clipboard_text * 160000
@@ -618,7 +632,6 @@ source = replace(
             missing_id = str(2**63 - 1)
             is_activation = name.startswith('window activate-id')
             placeholder = '{{focus_id}}' if is_activation else '{{close_id}}'
-            action = 'activate' if is_activation else 'close'
             if is_activation:
                 initial_focus = reset_focus()
             missing_attempts = {{}}
@@ -634,7 +647,7 @@ source = replace(
                                 b'not found' in missing.stderr and not missing.stdout}}
                     except Exception as exc:
                         missing_attempts[tool] = {{'error': f'{{type(exc).__name__}}: {{exc}}', 'verified': False}}
-            (d/f'{{action}}-missing-id.json').write_text(json.dumps(missing_attempts)+'\\n')
+            (d/(name.replace(' ', '-')+'-missing-id.json')).write_text(json.dumps(missing_attempts)+'\\n')
             assert all(attempt['verified'] for attempt in missing_attempts.values()), missing_attempts
         if name.startswith('full PNG'):
             checked(['grim', str(d/'expected.png')], env)
@@ -793,6 +806,12 @@ source = replace(
                             failure_phase=failure_phase if error else None)) + '\\n')""",
 )
 if keyboard_case:
+    source = replace(
+        source, "                    prep(); before = len(ev())",
+        """                    prep()
+                    before = (logfile.stat().st_size if name in ('single key', 'literal text 35 chars')
+                              else len(ev()))""",
+    )
     source = replace(
         source, "        for k,vs in samples.items():",
         """                if stop_unrankable_peer and tool.startswith('wtype') and error and i < reps:

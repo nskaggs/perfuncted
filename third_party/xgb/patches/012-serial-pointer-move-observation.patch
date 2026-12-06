@@ -1,0 +1,30 @@
+diff --git a/source/serial.go b/final/serial.go
+index 271c3d27..863bcf64 100644
+--- a/source/serial.go
++++ b/final/serial.go
+@@ -50,6 +50,16 @@ func (r *SerialReader) ReadReply(ctx context.Context, request []byte) ([]byte, e
+ // whose context has a common cancellation lifetime. The caller must cancel
+ // that lifetime when the sequence ends and retire the reader afterwards.
+ func (r *SerialReader) ReadRepeatedReply(ctx context.Context, request []byte) ([]byte, error) {
++	return r.repeatedRoundTrip(ctx, request, false)
++}
++
++// ReadRepeatedReplyAfterVoid sends one void request followed by a reply
++// request. The latter checks the former and supplies its own reply.
++func (r *SerialReader) ReadRepeatedReplyAfterVoid(ctx context.Context, requests []byte) ([]byte, error) {
++	return r.repeatedRoundTrip(ctx, requests, true)
++}
++
++func (r *SerialReader) repeatedRoundTrip(ctx context.Context, request []byte, checkedVoid bool) ([]byte, error) {
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+@@ -61,7 +71,7 @@ func (r *SerialReader) ReadRepeatedReply(ctx context.Context, request []byte) ([
+ 		r.repeatedDone = done
+ 		context.AfterFunc(ctx, r.interrupt)
+ 	}
+-	reply, err := r.readReply(request, false, 0)
++	reply, err := r.readReply(request, checkedVoid, 0)
+ 	if ctxErr := ctx.Err(); ctxErr != nil {
+ 		_ = r.Close()
+ 		return nil, ctxErr

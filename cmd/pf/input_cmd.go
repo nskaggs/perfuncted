@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -18,7 +19,9 @@ import (
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/clipboard"
 	"github.com/nskaggs/perfuncted/v2/input"
+	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 )
@@ -69,6 +72,61 @@ func locatePointer(ctx context.Context, openPF, openInputWindow sessionOpener, o
 	}
 	defer pf.Close()
 	x, y, err := pf.Input().WithContext(ctx).PointerLocation()
+	return writePointerLocation(ctx, openInputWindow, out, x, y, err)
+}
+
+func hostX11InputRuntime() env.Runtime {
+	// The uinput fallback also uses display routing to resolve its bounds.
+	return env.CurrentFor("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "WAYLAND_SOCKET")
+}
+
+func locateHostPointer(ctx context.Context, openInputWindow sessionOpener, out io.Writer) error {
+	ctx = contextutil.Default(ctx)
+	policy := perfuncted.DefaultTimeoutPolicy
+	startup, stopStartup := context.WithTimeout(contextutil.WithPointerQueryStartup(ctx), policy.Startup)
+	backend, err := input.OpenRuntimeContext(startup, hostX11InputRuntime(), 0, 0)
+	startupErr := contextutil.ErrorWithCause(startup)
+	stopStartup()
+	if backend != nil {
+		defer backend.Close()
+	}
+	if startupErr != nil {
+		return startupErr
+	}
+	if err != nil {
+		return &perfuncted.CapabilityError{
+			Capability: perfuncted.CapabilityInput,
+			Operation:  "open",
+			Err:        errors.Join(perfuncted.ErrUnavailable, err),
+		}
+	}
+	const operation = "pointer-location"
+	if provider, ok := backend.(interface{ SupportedOperations() []string }); ok &&
+		!slices.Contains(provider.SupportedOperations(), operation) {
+		err := &perfuncted.CapabilityError{Capability: perfuncted.CapabilityInput, Operation: operation, Err: perfuncted.ErrUnsupported}
+		return writePointerLocation(ctx, openInputWindow, out, 0, 0, err)
+	}
+	query, stopQuery := context.WithTimeout(ctx, policy.Short)
+	x, y, err := backend.PointerLocation(query)
+	queryErr := contextutil.ErrorWithCause(query)
+	stopQuery()
+	if queryErr != nil {
+		return queryErr
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if err != nil {
+		var unsupported capability.UnsupportedError
+		if errors.Is(err, input.ErrNotSupported) || errors.As(err, &unsupported) {
+			err = errors.Join(perfuncted.ErrUnsupported, err)
+		}
+		err = &perfuncted.OperationError{Capability: perfuncted.CapabilityInput, Operation: operation, Err: err}
+	}
+	return writePointerLocation(ctx, openInputWindow, out, x, y, err)
+}
+
+func writePointerLocation(ctx context.Context, openInputWindow sessionOpener, out io.Writer, x, y int, err error) error {
 	if errors.Is(err, perfuncted.ErrUnsupported) && openInputWindow != nil {
 		// KDE can query the composited cursor through its window backend
 		// when the input backend only offers injection.
@@ -82,6 +140,77 @@ func locatePointer(ctx context.Context, openPF, openInputWindow sessionOpener, o
 		return err
 	}
 	return writeCLIOutput(out, "%d,%d\n", x, y)
+}
+
+// runHostPointerAction uses the selected backend when it confirms delivery.
+// Other providers retain the normal session handling.
+func runHostPointerAction(ctx context.Context, out io.Writer, x, y int, onX11, click bool) (bool, error) {
+	start := ctx
+	if onX11 {
+		start = contextutil.WithPointerMoveStartup(ctx)
+	}
+	startup, stop := context.WithTimeout(start, perfuncted.DefaultTimeoutPolicy.Startup)
+	var rt env.Runtime
+	if onX11 {
+		rt = hostX11InputRuntime()
+	} else {
+		rt = env.Current()
+	}
+	backend, err := input.OpenPointerRuntimeContext(startup, rt, 0, 0)
+	startupErr := contextutil.ErrorWithCause(startup)
+	stop()
+	if backend != nil {
+		defer backend.Close()
+	}
+	if startupErr != nil {
+		return true, startupErr
+	}
+	if err != nil {
+		return false, nil
+	}
+	var perform func(context.Context, int, int) error
+	if onX11 {
+		if x11, ok := backend.(*input.XTestBackend); ok {
+			perform = x11.MouseMove
+		}
+	} else if wayland, ok := backend.(interface {
+		MouseMoveAndFlush(context.Context, int, int) error
+		MouseClick(context.Context, int, int, int) error
+	}); ok {
+		perform = wayland.MouseMoveAndFlush
+		if click {
+			perform = func(ctx context.Context, x, y int) error {
+				return wayland.MouseClick(ctx, x, y, 1)
+			}
+		}
+	}
+	if perform == nil {
+		return false, nil
+	}
+	query, stop := context.WithTimeout(ctx, perfuncted.DefaultTimeoutPolicy.Short)
+	defer stop()
+	err = perform(query, x, y)
+	if cause := contextutil.ErrorWithCause(query); cause != nil {
+		return true, cause
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true, err
+	}
+	if err != nil {
+		operation := "pointer"
+		if click {
+			operation = "click"
+		}
+		var unsupported capability.UnsupportedError
+		if errors.Is(err, input.ErrNotSupported) || errors.As(err, &unsupported) {
+			err = errors.Join(perfuncted.ErrUnsupported, err)
+		}
+		return true, &perfuncted.OperationError{Capability: perfuncted.CapabilityInput, Operation: operation, Err: err}
+	}
+	if click {
+		return true, writeCLIOutput(out, "clicked button %d at %d,%d\n", 1, x, y)
+	}
+	return true, writeCLIOutput(out, "moved to %d,%d\n", x, y)
 }
 
 func movePointerDirect(ctx context.Context, openPF sessionOpener, out io.Writer, cfg *cliConfig, x, y int) error {
@@ -979,26 +1108,18 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 			if err != nil {
 				return err
 			}
+			if !targeted {
+				return runUntargetedKeyboardText(cmd.Context(), open, syncIf, text, keys, preserveClipboard)
+			}
 			if keys {
-				if targeted {
-					if _, validationErr := input.AtomicKeySequences(cmd.Context(), text); validationErr != nil {
-						return validationErr
-					}
-				} else if validationErr := input.ValidateKeySequence(cmd.Context(), text); validationErr != nil {
+				if _, validationErr := input.AtomicKeySequences(cmd.Context(), text); validationErr != nil {
 					return validationErr
 				}
 			}
-			opener := open
-			startup := cmd.Context()
-			if targeted {
-				if openWindow == nil {
-					return fmt.Errorf("targeted input requires window capability")
-				}
-				opener = openWindow
-			} else if text != "" && (keys || preserveClipboard) {
-				startup = contextutil.WithKeyboardCommandStartup(startup)
+			if openWindow == nil {
+				return fmt.Errorf("targeted input requires window capability")
 			}
-			pf, err := opener(startup)
+			pf, err := openWindow(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -1023,6 +1144,27 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 	cmd.Flags().StringVar(&title, "window", "", "target an exact, unique window title")
 	cmd.Flags().StringVar(&id, "window-id", "", "target a unique stable window ID")
 	return cmd
+}
+
+func runUntargetedKeyboardText(ctx context.Context, open sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, text string, keys, preserveClipboard bool) error {
+	if keys {
+		if err := input.ValidateKeySequence(ctx, text); err != nil {
+			return err
+		}
+	}
+	startup := ctx
+	if text != "" && (keys || preserveClipboard) {
+		startup = contextutil.WithKeyboardCommandStartup(ctx)
+	}
+	pf, err := open(startup)
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	if err := dispatchKeyboardTextMode(ctx, pf, "", "", text, keys, preserveClipboard); err != nil {
+		return err
+	}
+	return syncIf(ctx, pf)
 }
 
 const maxKeyboardTextBytes = 4 * 1024 * 1024

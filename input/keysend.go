@@ -82,13 +82,18 @@ func ValidateWorkflowKeySend(ctx context.Context, sequence string) error {
 }
 
 func parseKeySendContext(ctx context.Context, input string) ([]keySend, error) {
+	return parseKeySendActions(ctx, input, nil, true)
+}
+
+// parseKeySendActions can check syntax without retaining actions, or append
+// them to storage supplied by a caller that will dispatch them immediately.
+func parseKeySendActions(ctx context.Context, input string, sends []keySend, collect bool) ([]keySend, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if input == "" {
 		return nil, nil
 	}
-	var sends []keySend
 	for i := 0; i < len(input); {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -109,7 +114,9 @@ func parseKeySendContext(ctx context.Context, input string) ([]keySend, error) {
 			if err != nil {
 				return nil, err
 			}
-			sends = append(sends, ks)
+			if collect {
+				sends = append(sends, ks)
+			}
 			i += end + 1
 		} else {
 			next, err := indexByteContext(ctx, input[i:], '{')
@@ -117,10 +124,11 @@ func parseKeySendContext(ctx context.Context, input string) ([]keySend, error) {
 				return nil, err
 			}
 			if next == -1 {
-				sends = append(sends, keySend{text: input[i:]})
-				break
+				next = len(input) - i
 			}
-			sends = append(sends, keySend{text: input[i : i+next]})
+			if collect {
+				sends = append(sends, keySend{text: input[i : i+next]})
+			}
 			i += next
 		}
 	}
@@ -222,7 +230,7 @@ func ValidateKeySequence(ctx context.Context, sequence string) error {
 	if ctx == nil {
 		return errors.New("input: nil context")
 	}
-	if _, err := parseKeySendContext(ctx, sequence); err != nil {
+	if _, err := parseKeySendActions(ctx, sequence, nil, false); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

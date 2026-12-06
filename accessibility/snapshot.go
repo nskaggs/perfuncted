@@ -1138,20 +1138,14 @@ func estimateStringSliceJSONSize(values []string) int {
 
 // jsonPlainByteSize[b] is 1 for a byte that contributes one encoded byte to a
 // JSON string, and 0 for every byte that needs escaping, control-character
-// handling, or multi-byte decoding. Replacing the per-byte decision switch with
-// one table lookup keeps the result identical while removing the branch chain
-// from the hot snapshot-sizing path.
-var jsonPlainByteSize = buildJSONPlainByteSize()
-
-func buildJSONPlainByteSize() [256]uint8 {
-	var table [256]uint8
-	for b := 0x20; b < utf8.RuneSelf; b++ {
-		table[b] = 1
-	}
-	for _, b := range []byte{'"', '\\', '<', '>', '&'} {
-		table[b] = 0
-	}
-	return table
+// handling, or multi-byte decoding. Only printable ASCII can pass through.
+var jsonPlainByteSize = [256]uint8{
+	0x20: 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, // skip " and &
+	0x30: 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, // skip < and >
+	0x40: 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+	0x50: 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, // skip backslash
+	0x60: 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+	0x70: 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
 }
 
 func jsonStringSize(value string) int {

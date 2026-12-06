@@ -93,6 +93,8 @@ fixture.write_text(fixture_source)
 script = directory / "batch-compare.py"
 source = script.read_text()
 source = "import re, resource\nfrom x11_fixture import setup_authority\n" + source
+source = replace(source, "def wait_for(fn,seconds=4):", "def wait_for(fn,seconds=4,interval=.015):")
+source = replace(source, "        time.sleep(.015)", "        time.sleep(interval)")
 helper = pathlib.Path(__file__).with_name("x11_fixture.py")
 (directory / helper.name).write_bytes(helper.read_bytes())
 source = replace(
@@ -223,7 +225,9 @@ source = source[:start] + f"""    expected_moves = [[200 + i % 2 * 100, 230] for
         def motions():
             return [(stamp, values) for stamp, kind, *values in records_since(before) if kind == 'move']
         try:
-            seen = wait_for(lambda: (records if len(records := motions()) >= {pointer_count} else None), 1)
+            # The command can exit just before GTK delivers the last motion.
+            # Sample readiness without adding a full 15 ms to verified latency.
+            seen = wait_for(lambda: (records if len(records := motions()) >= {pointer_count} else None), 1, interval=.001)
         except RuntimeError:
             seen = motions()
         actual = [values for _, values in seen]

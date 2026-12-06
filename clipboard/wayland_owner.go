@@ -19,18 +19,27 @@ const WaylandOwnerCommand = "__wayland-clipboard-owner"
 var clipboardTextTypes = []string{waylandClipboardUTF8, "text/plain", "UTF8_STRING", "STRING", "TEXT"}
 
 // ServeWaylandOwner owns the selection until the compositor cancels it. The
-// parent passes private, seekable input and a separate readiness pipe.
+// parent passes private, seekable input and a separate readiness descriptor.
 func ServeWaylandOwner(ctx context.Context, socket string, input, ready *os.File) error {
-	if info, err := ready.Stat(); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
-		return errors.New("clipboard owner: readiness pipe required")
+	status, err := ready.Stat()
+	if err != nil || status.Mode()&(os.ModeNamedPipe|os.ModeSocket) == 0 {
+		return errors.New("clipboard owner: readiness descriptor required")
 	}
 	defer ready.Close()
-	if info, err := input.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() > maxExternalClipboardBytes {
+	info, err := input.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > maxExternalClipboardBytes {
 		return errors.New("clipboard owner: invalid input file")
 	}
-	data, err := io.ReadAll(io.LimitReader(input, maxExternalClipboardBytes+1))
+	// The private file is complete before the owner starts. Reserve one extra
+	// byte to detect growth without reallocating while reading the payload.
+	data := make([]byte, int(info.Size())+1)
+	n, err := io.ReadFull(input, data)
 	_ = input.Close()
-	if err != nil || len(data) > maxExternalClipboardBytes || !utf8.Valid(data) {
+	if err != io.EOF && err != io.ErrUnexpectedEOF {
+		return errors.New("clipboard owner: invalid input file")
+	}
+	data = data[:n]
+	if !utf8.Valid(data) {
 		return errors.New("clipboard owner: invalid UTF-8 input")
 	}
 	setup, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -46,15 +55,15 @@ func ServeWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 	}
 	device := &clipboardOwnerDevice{context: ctx}
 	device.OnEvent = device.onEvent
-	manager, err := clipboard.bindDevice(setup, s, &device.RawProxy)
+	var storage [320]byte
+	requests, manager, err := clipboard.appendDeviceRequests(storage[:0], s, &device.RawProxy)
 	if err != nil {
 		return err
 	}
 	source := &clipboardOwnerSource{data: data, transfers: make(chan struct{}, 32)}
 	source.OnEvent = source.onEvent
 	s.Ctx.Register(source)
-	var storage [192]byte
-	requests := appendClipboardRequest(storage[:0], manager.ID(), 0, source.ID()) // create_data_source
+	requests = appendClipboardRequest(requests, manager.ID(), 0, source.ID()) // create_data_source
 	for _, mime := range clipboardTextTypes {
 		size := (len(mime) + 4) &^ 3
 		requests = appendClipboardRequest(requests, source.ID(), 0, uint32(len(mime)+1)) // offer
@@ -64,6 +73,19 @@ func ServeWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 		copy(requests[start:], mime)
 	}
 	requests = appendClipboardRequest(requests, device.ID(), 0, source.ID()) // set_selection
+	if status.Mode()&os.ModeSocket != 0 {
+		deadline, _ := setup.Deadline()
+		if err := ready.SetReadDeadline(deadline); err != nil {
+			return err
+		}
+		stop := context.AfterFunc(setup, func() { _ = ready.Close() })
+		var publish [1]byte
+		_, err := io.ReadFull(ready, publish[:])
+		stop()
+		if err != nil || publish[0] != 1 {
+			return errors.New("clipboard owner: selection publication was canceled")
+		}
+	}
 	if err := s.Display.RoundTripAfter(setup, requests, nil); err != nil {
 		return err
 	}

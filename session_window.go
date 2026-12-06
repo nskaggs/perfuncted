@@ -442,7 +442,7 @@ func (s WindowBundle) ResolveID(id string, unique bool) (_ *Window, err error) {
 		// requested client, with the same membership proof as enumeration.
 		if numberErr == nil && number > 0 && number <= math.MaxUint32 {
 			readClient = backend.InfoByID
-			if contextutil.X11GeometryLookup(ctx) {
+			if contextutil.X11GeometryLookup(ctx) || contextutil.X11ActivationLookup(ctx) {
 				readClient = backend.IdentityByID
 			}
 		}
@@ -704,11 +704,11 @@ func (w *windowState) waitActive(ctx context.Context, poll time.Duration) error 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		info, err := w.Info(ctx)
+		active, err := w.target().Active(ctx)
 		if err != nil {
 			return err
 		}
-		if info.Active {
+		if active {
 			return nil
 		}
 		select {

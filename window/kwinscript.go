@@ -171,14 +171,28 @@ func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(destinat
 	if k == nil || k.conn == nil {
 		return "", fmt.Errorf("window/kwinscript: backend not initialised")
 	}
+	var unload *dbus.Call
+	var cancelUnload context.CancelFunc
+	defer func() {
+		if unload != nil {
+			defer cancelUnload()
+			if err := (<-unload.Done).Err; err != nil {
+				resultErr = errors.Join(resultErr, fmt.Errorf("window/kwinscript: unloadScript: %w", err))
+			}
+		}
+	}()
 
 	// D-Bus already assigned this connection a unique name. Give each
 	// script a distinct interface so concurrent callbacks cannot collide.
 	destination := k.conn.Names()[0]
-	iface := fmt.Sprintf("org.kde.pflist%d_%d", os.Getpid(), atomic.AddUint64(&kwinScriptSequence, 1))
+	var id [48]byte
+	suffix := strconv.AppendInt(id[:0], int64(os.Getpid()), 10)
+	suffix = append(suffix, '_')
+	suffix = strconv.AppendUint(suffix, atomic.AddUint64(&kwinScriptSequence, 1), 10)
+	iface := "org.kde.pflist" + string(suffix)
 
 	recv := &pfReceiver{ch: make(chan string, 1)}
-	err := k.conn.Export(recv, "/", iface)
+	err := k.conn.ExportMethodTable(map[string]any{"ReportWindows": recv.ReportWindows}, "/", iface)
 	if err != nil {
 		return "", fmt.Errorf("window/kwinscript: Export: %w", err)
 	}
@@ -205,11 +219,13 @@ func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(destinat
 	// unloadScript below can find and remove it again — without this, every
 	// operation leaks one loaded script (and polling callers accumulate
 	// thousands of them).
-	plugin := fmt.Sprintf("pf_%d_%d", os.Getpid(), atomic.AddUint64(&kwinScriptSequence, 1))
+	plugin := "pf_" + string(suffix)
 	load := scr.CallWithContext(ctx, kwinScriptIface+".loadScript", 0, scriptPath, plugin)
 	defer func() {
-		if err := unloadKWinScript(ctx, scr, plugin, load.Err); err != nil {
-			resultErr = errors.Join(resultErr, err)
+		if unload == nil {
+			if err := unloadKWinScript(ctx, scr, plugin, load.Err); err != nil {
+				resultErr = errors.Join(resultErr, err)
+			}
 		}
 	}()
 	var scriptID int
@@ -220,7 +236,15 @@ func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(destinat
 		return "", err
 	}
 
-	return waitForKWinResult(ctx, recv, scriptID)
+	result, resultErr = waitForKWinResult(ctx, recv, scriptID)
+	if resultErr == nil {
+		// The callback confirms KWin has read the file and run the script.
+		// Remove the local file and callback while the bus processes unload.
+		var unloadCtx context.Context
+		unloadCtx, cancelUnload = context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		unload = scr.GoWithContext(unloadCtx, kwinScriptIface+".unloadScript", 0, nil, plugin)
+	}
+	return result, resultErr
 }
 
 func (k *KWinScriptManager) startScript(ctx context.Context, scripting dbus.BusObject, id int) error {

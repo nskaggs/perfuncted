@@ -394,6 +394,13 @@ func TestUinputKeyUpClearsHeldModifier(t *testing.T) {
 	}
 }
 
+var testModifierCodes = [...]int{
+	uinput.KeyLeftshift, uinput.KeyRightshift,
+	uinput.KeyLeftctrl, uinput.KeyRightctrl,
+	uinput.KeyLeftalt, uinput.KeyRightalt,
+	uinput.KeyLeftmeta, uinput.KeyRightmeta,
+}
+
 // Non-modifier keys must not be tracked as modifiers.
 func TestUinputNonModifierKeysAreNotTracked(t *testing.T) {
 	kb := &recordingKeyboard{}
@@ -403,7 +410,7 @@ func TestUinputNonModifierKeysAreNotTracked(t *testing.T) {
 	if err := b.KeyDown(ctx, "a"); err != nil {
 		t.Fatalf("KeyDown(a): %v", err)
 	}
-	for code := range modifierBits {
+	for _, code := range testModifierCodes {
 		if b.modifierHeld(code) {
 			t.Fatalf("plain key press marked modifier %d as held", code)
 		}
@@ -415,21 +422,12 @@ func TestUinputNonModifierKeysAreNotTracked(t *testing.T) {
 
 // The modifier set must cover both sides of every modifier with a distinct bit.
 func TestModifierBitsCoverLeftAndRightVariants(t *testing.T) {
-	for _, code := range []int{
-		uinput.KeyLeftshift, uinput.KeyRightshift,
-		uinput.KeyLeftctrl, uinput.KeyRightctrl,
-		uinput.KeyLeftalt, uinput.KeyRightalt,
-		uinput.KeyLeftmeta, uinput.KeyRightmeta,
-	} {
-		if modifierBit(code) == 0 {
-			t.Fatalf("modifier %d has no bit", code)
-		}
-	}
 	if modifierBit(uinput.KeyA) != 0 {
 		t.Fatal("a plain key has a modifier bit")
 	}
 	seen := map[uint32]int{}
-	for code, bit := range modifierBits {
+	for _, code := range testModifierCodes {
+		bit := modifierBit(code)
 		if bit == 0 {
 			t.Fatalf("modifier %d maps to an empty bit", code)
 		}
@@ -437,9 +435,6 @@ func TestModifierBitsCoverLeftAndRightVariants(t *testing.T) {
 			t.Fatalf("modifiers %d and %d share bit %d", other, code, bit)
 		}
 		seen[bit] = code
-	}
-	if len(seen) != len(modifierBits) {
-		t.Fatalf("modifier table has %d entries but %d distinct bits", len(modifierBits), len(seen))
 	}
 }
 

@@ -54,7 +54,7 @@ type GnomeNativeBackend struct {
 	gate     chan struct{}
 }
 
-var gnomeSpecialKeyvals = map[keymap.Key]uint32{
+var gnomeSpecialKeyvals = [...]uint32{
 	keymap.KeySpace:     0x20,
 	keymap.KeyEnter:     0xff0d,
 	keymap.KeyTab:       0xff09,
@@ -85,8 +85,11 @@ func gnomeNamedKeyval(k keymap.Key) (uint32, bool) {
 	case k >= keymap.KeyF1 && k <= keymap.KeyF12:
 		return 0xffbe + uint32(k-keymap.KeyF1), true
 	default:
-		keyval, ok := gnomeSpecialKeyvals[k]
-		return keyval, ok
+		if k < 0 || int(k) >= len(gnomeSpecialKeyvals) {
+			return 0, false
+		}
+		keyval := gnomeSpecialKeyvals[k]
+		return keyval, keyval != 0
 	}
 }
 

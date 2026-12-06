@@ -286,7 +286,7 @@ func TestXTestKeyNameResolutionPrintableASCIIAndUntrustedBytes(t *testing.T) {
 	backend := &XTestBackend{keymap: map[xproto.Keysym]keycodeLevel{
 		xproto.Keysym('~'):    {keycode: 47},
 		xproto.Keysym('a'):    {keycode: 38},
-		keysymForName["ctrl"]: {keycode: 37},
+		keysymForName("ctrl"): {keycode: 37},
 	}}
 	for _, tc := range []struct {
 		name string

@@ -62,7 +62,7 @@ Use --reuse-executables to link a retained --binary and optional --reference in 
 Use --case NAME with --suite batch or sway to run one exact workload. Use --reps N to
 override measured repetitions and --compact for one comparison line with full logs retained.
 Repeat --case to share a fixture for batch pointer queries, batch or Sway
-clipboard reads, or the two Sway keyboard workloads.
+clipboard reads, Sway keyboard workloads, or Sway two-window activation.
 Use --list-cases on its own to list the accepted focused batch and sway workloads.
 uinput is opt-in: requires sudo -n and exclusively grabs the new virtual device.
 Results go into a new private directory; no checkout changes or package installs.
@@ -100,10 +100,11 @@ elif (( ${#case_names[@]} > 1 )); then
         case "$selected_case" in
             'clipboard read'|'clipboard read primary'|'clipboard read large') group=clipboard;;
             'single key'|'literal text 35 chars') group=keyboard;;
+            'window activate-id'|'window activate-id already focused') group=focus;;
             *) echo "Case cannot share a focused Sway run: $selected_case" >&2; exit 2;;
         esac
         if [[ -n $fixture_group && $group != "$fixture_group" ]]; then
-            echo "Select Sway clipboard reads or Sway keyboard workloads" >&2
+            echo "Select cases from a single Sway fixture group" >&2
             exit 2
         fi
         if [[ ${seen_cases[$selected_case]:-} ]]; then

@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -333,19 +334,30 @@ func (ctx *Context) writeMsgUnixContext(cancel context.Context, data, oob []byte
 }
 
 // interruptSocketIO sets a socket deadline only when the caller cancels.
-// Finish joins any running callback before clearing that deadline, while the
-// read or write gate still owns that direction of the shared connection.
+// Finish clears that deadline while the read or write gate still owns that
+// direction of the connection and prevents a late callback from setting it.
 func interruptSocketIO(ctx context.Context, setDeadline func(time.Time) error) func() error {
-	done := make(chan struct{})
+	if ctx.Done() == nil {
+		return func() error { return nil }
+	}
+	var state struct {
+		sync.Mutex
+		finished bool
+	}
 	stop := context.AfterFunc(ctx, func() {
-		_ = setDeadline(time.Now())
-		close(done)
+		state.Lock()
+		defer state.Unlock()
+		if !state.finished {
+			_ = setDeadline(time.Now())
+		}
 	})
 	return func() error {
 		if stop() {
 			return nil
 		}
-		<-done
+		state.Lock()
+		defer state.Unlock()
+		state.finished = true
 		return setDeadline(time.Time{})
 	}
 }
@@ -387,7 +399,13 @@ func (ctx *Context) dispatch() error {
 	}
 	size := int(wireSize) - 8
 	var data []byte
-	if size > 0 {
+	if size > 0 && ctx.bodyRead == 0 && size <= ctx.reader.Buffered() {
+		// A burst of small events is usually already in the socket buffer.
+		// Borrow this frame through dispatch, which consumes data synchronously.
+		data, _ = ctx.reader.Peek(size)
+		data = data[:size:size]
+		defer ctx.reader.Discard(size)
+	} else if size > 0 {
 		if size > len(ctx.buf) {
 			ctx.buf = make([]byte, size)
 		}
@@ -843,21 +861,36 @@ func (r *Registry) Bind(name uint32, iface string, ver, newID uint32) error {
 
 // BindContext sends wl_registry.bind with cancellation-aware I/O.
 func (r *Registry) BindContext(cancel context.Context, name uint32, iface string, ver, newID uint32) error {
+	var inline [96]byte
+	buf, err := r.AppendBindRequest(inline[:0], name, iface, ver, newID)
+	if err != nil {
+		return err
+	}
+	return r.ctx.WriteMsgContext(cancel, buf, nil)
+}
+
+// AppendBindRequest appends a validated bind for a registered proxy to dst.
+func (r *Registry) AppendBindRequest(dst []byte, name uint32, iface string, ver, newID uint32) ([]byte, error) {
 	// Interface names are nonempty NUL-terminated Wayland strings. Binding
 	// version zero or object ID zero is invalid on the wire; reject these
 	// before sending a request that can disconnect the compositor client.
 	if iface == "" || strings.IndexByte(iface, 0) >= 0 || !utf8.ValidString(iface) || ver == 0 || newID == 0 {
-		return fmt.Errorf("wl: invalid registry bind interface=%q version=%d new_id=%d", iface, ver, newID)
+		return dst, fmt.Errorf("wl: invalid registry bind interface=%q version=%d new_id=%d", iface, ver, newID)
 	}
-	var buf []byte
+	// Reserve the complete request so appending a protocol name and its
+	// trailing fields does not grow the buffer several times.
+	size := 24 + ((len(iface) + 4) &^ 3)
+	if size > 65535 {
+		return dst, fmt.Errorf("wl: registry bind interface too long: %d bytes", len(iface))
+	}
+	buf := slices.Grow(dst, size)
 	buf = put32(buf, r.ID())
-	buf = put32(buf, 0) // placeholder: filled in below with size|opcode
+	buf = put32(buf, uint32(size)<<16) // opcode 0 = bind
 	buf = put32(buf, name)
 	buf = putStr(buf, iface)
 	buf = put32(buf, ver)
 	buf = put32(buf, newID)
-	PutUint32(buf[4:], uint32(len(buf))<<16) // opcode 0 = bind
-	return r.ctx.WriteMsgContext(cancel, buf, nil)
+	return buf, nil
 }
 
 // ── Callback ──────────────────────────────────────────────────────────────────
