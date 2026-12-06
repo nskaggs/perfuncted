@@ -858,6 +858,19 @@ func (b *XTestBackend) typeTextRune(ctx context.Context, ch rune, scratch []xpro
 	if err != nil {
 		return fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err)
 	}
+	if level == 0 && b.delay == 0 {
+		if conn, ok := b.conn.(*x11.XgbConnection); ok {
+			// Queue both halves before checking them. Waiting between
+			// them would cost a second round trip for an unpaced tap.
+			press := conn.FakeInputChecked(xproto.KeyPress, byte(kc), xproto.TimeCurrentTime, b.root, 0, 0, 0)
+			release := conn.FakeInputChecked(xproto.KeyRelease, byte(kc), xproto.TimeCurrentTime, b.root, 0, 0, 0)
+			conn.Sync()
+			if releaseErr := release.Check(); releaseErr != nil {
+				return errors.Join(press.Check(), releaseErr, b.keyUpKC(kc), ctx.Err())
+			}
+			return errors.Join(press.Check(), ctx.Err())
+		}
+	}
 	required, err := b.levelModifiersInto(scratch, level)
 	if err != nil {
 		return fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err)

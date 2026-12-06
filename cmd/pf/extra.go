@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
@@ -97,6 +98,7 @@ type scriptRunner struct {
 	out               io.Writer
 	pf                *perfuncted.Session
 	selectedWindow    *perfuncted.Window
+	pendingActivation *perfuncted.Window
 	sync              bool
 	scriptFromStdin   bool
 }
@@ -545,6 +547,9 @@ func (s *scriptRunner) exec(lineNo int, toks []string) error {
 	if len(toks) == 0 {
 		return nil
 	}
+	if toks[0] != "input" || len(toks) < 2 || (toks[1] != "type" && toks[1] != "sendkeys") {
+		s.pendingActivation = nil
+	}
 	switch toks[0] {
 	case "window":
 		return s.execWindow(lineNo, toks[1:])
@@ -720,7 +725,13 @@ func (s *scriptRunner) runWindowAction(
 	if err != nil {
 		return err
 	}
-	return s.syncWindows()
+	if err := s.syncWindows(); err != nil {
+		return err
+	}
+	if action == "activate" && s.pf.Capability(perfuncted.CapabilityWindows).Backend == "*window.X11Backend" {
+		s.pendingActivation = target
+	}
+	return nil
 }
 
 // Move and resize use the same selector grammar with different axis flags.
@@ -863,6 +874,8 @@ func (s *scriptRunner) execInputPointer(lineNo int, toks []string) error {
 }
 
 func (s *scriptRunner) execInputType(lineNo int, toks []string) error {
+	activation := s.pendingActivation
+	s.pendingActivation = nil
 	stdin := len(toks) == 2 && toks[1] == "--stdin"
 	if stdin && s.externalLifecycle {
 		return errors.New("input --stdin is not available with workflow controls because stream reads cannot be interrupted")
@@ -877,12 +890,22 @@ func (s *scriptRunner) execInputType(lineNo int, toks []string) error {
 	if err != nil {
 		return fmt.Errorf("script line %d: input requires exactly one text argument or --stdin: %w", lineNo, err)
 	}
-	if toks[0] == "sendkeys" {
-		if s.externalLifecycle {
-			if err := input.ValidateWorkflowKeySend(s.ctx, text); err != nil {
-				return fmt.Errorf("script line %d: workflow input is not safe for interruption: %w", lineNo, err)
-			}
+	keys := toks[0] == "sendkeys"
+	if keys && s.externalLifecycle {
+		if err := input.ValidateWorkflowKeySend(s.ctx, text); err != nil {
+			return fmt.Errorf("script line %d: workflow input is not safe for interruption: %w", lineNo, err)
 		}
+	}
+	if activation != nil && text != "" {
+		// X11 acknowledges the activation request before the window
+		// manager moves focus. Keep the adjacent keyboard step from
+		// typing into the previously focused window.
+		ctx := contextutil.WithX11ActivationLookup(s.ctx)
+		if err := waitWindowActive(ctx, activation, defaultActivationVerifyTimeout, 2*time.Millisecond); err != nil {
+			return err
+		}
+	}
+	if keys {
 		if err := s.pf.Input().WithContext(s.ctx).SendKeys(text); err != nil {
 			return err
 		}
