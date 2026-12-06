@@ -1134,3 +1134,56 @@ func TestTargetedSendKeysGuardsEachParsedAction(t *testing.T) {
 		}
 	})
 }
+
+func (b *windowInputSpy) TypeLiteralPreservingClipboard(_ context.Context, value string) error {
+	b.mu.Lock()
+	b.calls = append(b.calls, "preserved:"+value)
+	b.mu.Unlock()
+	if b.after != nil {
+		b.after()
+	}
+	return nil
+}
+
+func TestKeyboardStepAllowance(t *testing.T) {
+	delay := 20 * time.Millisecond
+	steps := []Step{
+		Type("ab"), TypePreservingClipboard("c"), SendKeys("{tab}"),
+		Key("a"), Hotkey("ctrl", "s"), Click(1, 2), Delay(time.Second),
+	}
+	want := 2 * delay * time.Duration(len("ab")+len("c")+len("{tab}")+len("a")+len("ctrl+s"))
+	if got := keyboardStepAllowance(delay, steps); got != want {
+		t.Fatalf("keyboard allowance = %v, want %v", got, want)
+	}
+	for _, disabled := range []time.Duration{0, -delay} {
+		if got := keyboardStepAllowance(disabled, steps); got != 0 {
+			t.Fatalf("disabled allowance = %v", got)
+		}
+	}
+	if got := keyboardStepAllowance(delay, []Step{Click(1, 2), Delay(time.Second)}); got != 0 {
+		t.Fatalf("non-keyboard allowance = %v", got)
+	}
+}
+
+func TestDoActivePreservesClipboardAndNeverActivates(t *testing.T) {
+	core, manager, backend := windowConvenienceFixture(t, window.Info{
+		NativeID: "1", Title: "Journal", PID: 42, AppID: "editor", Active: true,
+	})
+	w, err := wrapSession(core).Windows().Find(window.Title("Journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.after = func() {
+		manager.mu.Lock()
+		manager.windows[0].Active = false
+		manager.mu.Unlock()
+	}
+	err = w.DoActive(TypePreservingClipboard("literal {ctrl+s}"), TypePreservingClipboard("never"))
+	var stepErr *StepError
+	if !errors.Is(err, ErrWindowFocusUnverified) || !errors.As(err, &stepErr) ||
+		stepErr.Index != 1 || stepErr.MayHaveDispatched ||
+		len(manager.actions) != 0 ||
+		!reflect.DeepEqual(backend.callsSnapshot(), []string{"preserved:literal {ctrl+s}"}) {
+		t.Fatalf("DoActive err=%v activations=%v input=%v", err, manager.actions, backend.callsSnapshot())
+	}
+}
