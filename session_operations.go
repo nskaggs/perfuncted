@@ -76,7 +76,12 @@ func (h *Session) Launch(command Command) (r0 *Application, err error) {
 // Paste writes text through the clipboard when available and otherwise types
 // it directly.
 func (h *Session) Paste(text string) (err error) {
-	ctx, finish, err := h.operationScope().begin(scopeMedium, 0)
+	scope := h.operationScope()
+	var allowance time.Duration
+	if scope.core != nil {
+		allowance = scope.core.pastePacingAllowance(text)
+	}
+	ctx, finish, err := scope.begin(scopeMedium, allowance)
 	if err != nil {
 		return
 	}

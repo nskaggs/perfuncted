@@ -577,6 +577,15 @@ func (s *sessionCore) Env() []string {
 	return s.env.EnvList()
 }
 
+// pastePacingAllowance accounts for the actual keyboard work, not the size
+// of clipboard data when the clipboard path only dispatches a paste chord.
+func (s *sessionCore) pastePacingAllowance(text string) time.Duration {
+	if s.Has(CapabilityClipboard) {
+		text = "{ctrl+v}"
+	}
+	return contextutil.KeyboardPacingAllowance(s.input.Handle().KeyboardPacing(), text)
+}
+
 // Paste writes text through the clipboard when available and otherwise types
 // it directly.
 func (s *sessionCore) Paste(ctx context.Context, text string) (result error) {
