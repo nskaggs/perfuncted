@@ -395,8 +395,7 @@ Wayland compositor delivery barrier.
 Checkpoint qualification
 ========================
 
-See checkpoint-2026-12-06.md for the qualified comparison against the
-original baseline and applicable competitors.
+Keep qualification reports and raw results in the ignored evidence/ directory.
 
 List the maintained competitive acceptance inventory:
 
