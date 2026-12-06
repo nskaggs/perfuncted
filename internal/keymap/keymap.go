@@ -133,13 +133,8 @@ func FromString(s string) (Key, bool) {
 			return Key0 + Key(c-'0'), true
 		}
 	}
-	if len(s) >= 2 && s[0] == 'f' {
-		switch {
-		case len(s) == 2 && s[1] >= '1' && s[1] <= '9':
-			return KeyF1 + Key(s[1]-'1'), true
-		case len(s) == 3 && s[1] == '1' && s[2] >= '0' && s[2] <= '2':
-			return KeyF10 + Key(s[2]-'0'), true
-		}
+	if key, ok := functionKey(s); ok {
+		return key, true
 	}
 	index, found := slices.BinarySearchFunc(namedAliases[:], s, func(alias keyAlias, name string) int {
 		return strings.Compare(alias.name, name)
@@ -148,6 +143,20 @@ func FromString(s string) (Key, bool) {
 		return KeyUnknown, false
 	}
 	return namedAliases[index].key, true
+}
+
+func functionKey(s string) (Key, bool) {
+	if len(s) < 2 || s[0] != 'f' {
+		return KeyUnknown, false
+	}
+	switch {
+	case len(s) == 2 && s[1] >= '1' && s[1] <= '9':
+		return KeyF1 + Key(s[1]-'1'), true
+	case len(s) == 3 && s[1] == '1' && s[2] >= '0' && s[2] <= '2':
+		return KeyF10 + Key(s[2]-'0'), true
+	default:
+		return KeyUnknown, false
+	}
 }
 
 // IsModifier reports whether k is a modifier key.

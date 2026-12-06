@@ -26,8 +26,8 @@ func writeFindColor(ctx context.Context, openPF sessionOpener, out io.Writer, re
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
-	pt, err := pf.Screen().WithContext(ctx).FindColor(r, c, tolerance)
+	defer pf.Close()                                                   //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	pt, err := pf.Screen().WithContext(ctx).FindColor(r, c, tolerance) //nolint:contextcheck // The scoped handle already binds the caller context.
 	if err != nil {
 		return err
 	}

@@ -549,7 +549,8 @@ func (c *extCmdClipboard) startNativeWaylandOwner(ctx context.Context, input *os
 	if !slices.ContainsFunc(ownerEnv, func(entry string) bool { return strings.HasPrefix(entry, "GOMAXPROCS=") }) {
 		// The owner spends most of its lifetime waiting on Wayland and pipes.
 		// Set the default before exec so runtime initialization uses it too.
-		cmd.Env = append(ownerEnv, "GOMAXPROCS=1")
+		ownerEnv = append(ownerEnv, "GOMAXPROCS=1")
+		cmd.Env = ownerEnv
 	}
 	cmd.Stdin = input
 	cmd.ExtraFiles = []*os.File{child}

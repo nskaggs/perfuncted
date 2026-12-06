@@ -70,8 +70,8 @@ func locatePointer(ctx context.Context, openPF, openInputWindow sessionOpener, o
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
-	x, y, err := pf.Input().WithContext(ctx).PointerLocation()
+	defer pf.Close()                                           //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	x, y, err := pf.Input().WithContext(ctx).PointerLocation() //nolint:contextcheck // The scoped handle already binds the caller context.
 	return writePointerLocation(ctx, openInputWindow, out, x, y, err)
 }
 
@@ -132,8 +132,8 @@ func writePointerLocation(ctx context.Context, openInputWindow sessionOpener, ou
 		// when the input backend only offers injection.
 		other, openErr := openInputWindow(ctx)
 		if openErr == nil {
-			x, y, err = other.Windows().WithContext(ctx).CursorPosition()
-			_ = other.Close()
+			x, y, err = other.Windows().WithContext(ctx).CursorPosition() //nolint:contextcheck // The scoped handle already binds the caller context.
+			_ = other.Close()                                             //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 		}
 	}
 	if err != nil {
@@ -218,12 +218,12 @@ func movePointerDirect(ctx context.Context, openPF sessionOpener, out io.Writer,
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
-	if err := pf.Input().WithContext(ctx).MouseMove(x, y); err != nil {
+	defer pf.Close()                                                    //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	if err := pf.Input().WithContext(ctx).MouseMove(x, y); err != nil { //nolint:contextcheck // The scoped handle already binds the caller context.
 		return err
 	}
 	if cfg != nil && cfg.sync {
-		if err := pf.Input().WithContext(ctx).Sync(); err != nil {
+		if err := pf.Input().WithContext(ctx).Sync(); err != nil { //nolint:contextcheck // The scoped handle already binds the caller context.
 			return err
 		}
 	}
@@ -1103,21 +1103,9 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 			if err != nil {
 				return err
 			}
-			targeted, err := keyboardTarget(cmd, title, id)
+			targeted, expected, err := keyboardTargetSelection(cmd, title, id, expectedActive)
 			if err != nil {
 				return err
-			}
-			var expected *window.Info
-			if cmd.Flags().Changed("expect-active") {
-				if targeted {
-					return fmt.Errorf("choose --expect-active or a window selector")
-				}
-				info, parseErr := parseExpectedActive(expectedActive)
-				if parseErr != nil {
-					return parseErr
-				}
-				expected = &info
-				targeted = true
 			}
 			text, err := readKeyboardText(cmd.InOrStdin(), args, stdin)
 			if err != nil {
@@ -1176,7 +1164,7 @@ func runUntargetedKeyboardText(ctx context.Context, open sessionOpener, syncIf f
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
+	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 	if err := dispatchKeyboardTextMode(ctx, pf, "", "", text, keys, preserveClipboard); err != nil {
 		return err
 	}
@@ -1216,6 +1204,24 @@ func keyboardTarget(cmd *cobra.Command, title, id string) (bool, error) {
 		return false, fmt.Errorf("choose one nonempty --window or --window-id")
 	}
 	return byTitle || byID, nil
+}
+
+func keyboardTargetSelection(cmd *cobra.Command, title, id, expectedActive string) (bool, *window.Info, error) {
+	targeted, err := keyboardTarget(cmd, title, id)
+	if err != nil {
+		return false, nil, err
+	}
+	if !cmd.Flags().Changed("expect-active") {
+		return targeted, nil, nil
+	}
+	if targeted {
+		return false, nil, fmt.Errorf("choose --expect-active or a window selector")
+	}
+	info, err := parseExpectedActive(expectedActive)
+	if err != nil {
+		return false, nil, err
+	}
+	return true, &info, nil
 }
 
 // parseExpectedActive accepts identity metadata, never a title-only match.

@@ -70,17 +70,17 @@ func writeInputState(ctx context.Context, openObserver sessionOpener, out io.Wri
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
+	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 
 	observer := pf.InputObservation().WithContext(ctx)
 	var state input.StateObservation
 	switch kind {
 	case "key":
-		state, err = observer.KeyState(value)
+		state, err = observer.KeyState(value) //nolint:contextcheck // The scoped handle already binds the caller context.
 	case "lock":
-		state, err = observer.LockState(value)
+		state, err = observer.LockState(value) //nolint:contextcheck // The scoped handle already binds the caller context.
 	case "button":
-		state, err = observer.MouseButtonState(button)
+		state, err = observer.MouseButtonState(button) //nolint:contextcheck // The scoped handle already binds the caller context.
 	}
 	if err != nil {
 		return err

@@ -123,7 +123,7 @@ func findWindowByStableID(ctx context.Context, bundle perfuncted.WindowBundle, i
 }
 
 func resolveWindowID(ctx context.Context, bundle perfuncted.WindowBundle, id string, unique bool) (*perfuncted.Window, error) {
-	return bundle.WithContext(ctx).ResolveID(id, unique)
+	return bundle.WithContext(ctx).ResolveID(id, unique) //nolint:contextcheck // The scoped handle already binds the caller context.
 }
 
 // windowSelectorArgs preserves the existing title syntax unless --id is
@@ -215,7 +215,7 @@ func activateSelectedWindow(
 	if err != nil {
 		return err
 	}
-	defer session.Close()
+	defer session.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 	var target *perfuncted.Window
 	focused := false
 	windows := session.Windows()
@@ -225,19 +225,19 @@ func activateSelectedWindow(
 	}
 	switch backend {
 	case "*window.KWinScriptManager":
-		target, focused, err = windows.WithContext(ctx).ActivateID(selection)
+		target, focused, err = windows.WithContext(ctx).ActivateID(selection) //nolint:contextcheck // The scoped handle already binds the caller context.
 	case "*window.SwayManager":
 		if verify && verifyTimeout == defaultActivationVerifyTimeout && (cfg == nil || !cfg.sync) {
 			discovery = contextutil.WithSwayActivationObservation(discovery)
 		}
-		target, focused, err = windows.WithContext(discovery).ActivateID(selection)
+		target, focused, err = windows.WithContext(discovery).ActivateID(selection) //nolint:contextcheck // The scoped handle already binds the caller context.
 	default:
 		if backend == "*window.X11Backend" {
 			discovery = contextutil.WithX11ActivationLookup(discovery)
 		}
 		target, err = find(discovery, windows, selection)
 		if err == nil {
-			err = target.WithContext(ctx).Activate()
+			err = target.WithContext(ctx).Activate() //nolint:contextcheck // The scoped handle already binds the caller context.
 		}
 	}
 	if err != nil {
@@ -341,8 +341,8 @@ func writeActiveWindowTitle(ctx context.Context, openPF sessionOpener, out io.Wr
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
-	title, err := pf.Windows().WithContext(discovery).ActiveTitle()
+	defer pf.Close()                                                //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	title, err := pf.Windows().WithContext(discovery).ActiveTitle() //nolint:contextcheck // The scoped handle already binds the caller context.
 	if err != nil {
 		return err
 	}
@@ -433,19 +433,19 @@ func writeWindowInventory(ctx context.Context, openPF sessionOpener, out io.Writ
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
+	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 	bundle := pf.Windows().WithContext(ctx)
 	var wins []window.Info
 	if pf.Capability(perfuncted.CapabilityWindows).Backend == "*window.KWinScriptManager" {
 		// KWin selects clients and their metadata in one compositor callback.
 		var handles []*perfuncted.Window
-		handles, err = bundle.List(window.Match{})
+		handles, err = bundle.List(window.Match{}) //nolint:contextcheck // The scoped handle already binds the caller context.
 		wins = make([]window.Info, len(handles))
 		for i, handle := range handles {
 			wins[i] = handle.CachedInfo()
 		}
 	} else {
-		wins, err = bundle.ListInfo(window.Match{}, format == string(windowOutputJSON))
+		wins, err = bundle.ListInfo(window.Match{}, format == string(windowOutputJSON)) //nolint:contextcheck // The scoped handle already binds the caller context.
 	}
 	if err != nil {
 		return err
@@ -989,25 +989,26 @@ func writeWindowGeometry(ctx context.Context, openPF sessionOpener, out io.Write
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
+	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 	lookup := ctx
 	backend := pf.Capability(perfuncted.CapabilityWindows).Backend
 	kwin := backend == "*window.KWinScriptManager"
 	swaySnapshot := backend == "*window.SwayManager" && contextutil.WindowDiscoveryStartup(startup)
 	if id != "" {
-		if kwin && mode == outputModeJSON {
+		switch {
+		case kwin && mode == outputModeJSON:
 			lookup = contextutil.WithKWinGeometryInfo(lookup)
-		} else if backend == "*window.X11Backend" {
+		case backend == "*window.X11Backend":
 			lookup = contextutil.WithX11GeometryLookup(lookup)
-		} else if swaySnapshot {
+		case swaySnapshot:
 			lookup = startup
 		}
 	}
 	windows := pf.Windows().WithContext(lookup)
 	if id != "" && mode != outputModeJSON && kwin {
-		bounds, err := windows.GeometryByID(id)
-		if err != nil {
-			return err
+		bounds, geometryErr := windows.GeometryByID(id) //nolint:contextcheck // The scoped handle already binds the caller context.
+		if geometryErr != nil {
+			return geometryErr
 		}
 		return writeWindowBounds(out, bounds.Min.X, bounds.Min.Y, bounds.Max.X, bounds.Max.Y)
 	}
@@ -1024,7 +1025,7 @@ func writeWindowGeometry(ctx context.Context, openPF sessionOpener, out io.Write
 		}
 		info = target.CachedInfo()
 	} else {
-		info, err = target.WithContext(lookup).Info()
+		info, err = target.WithContext(lookup).Info() //nolint:contextcheck // The scoped handle already binds the caller context.
 		if err != nil {
 			return err
 		}
@@ -1067,14 +1068,14 @@ func closeWindowByID(ctx context.Context, out io.Writer, id string, openPF sessi
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
+	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 	windows := pf.Windows().WithContext(discovery)
 	var target *perfuncted.Window
 	var closed bool
 	if verify && verifyTimeout == defaultCloseVerifyTimeout && verifyPoll == defaultCloseVerifyPoll && (cfg == nil || !cfg.sync) {
-		target, closed, err = windows.CloseIDObserved(id)
+		target, closed, err = windows.CloseIDObserved(id) //nolint:contextcheck // The scoped handle already binds the caller context.
 	} else {
-		target, err = windows.CloseID(id)
+		target, err = windows.CloseID(id) //nolint:contextcheck // The scoped handle already binds the caller context.
 	}
 	if err != nil {
 		return err

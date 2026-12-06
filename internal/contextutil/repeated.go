@@ -8,13 +8,13 @@ import (
 )
 
 type repeatedOperationContext struct {
-	context.Context
-	once     sync.Once
-	owner    context.Context
-	bound    context.Context
-	cancel   context.CancelCauseFunc
-	stop     func() bool
-	deadline *repeatedPointerDeadline
+	context.Context //nolint:containedctx // Implements context.Context for one explicitly scoped batch.
+	once            sync.Once
+	owner           context.Context //nolint:containedctx // Exact session lifetime identity for the shared binding.
+	bound           context.Context //nolint:containedctx // Cached derived context released with this batch.
+	cancel          context.CancelCauseFunc
+	stop            func() bool
+	deadline        *repeatedPointerDeadline
 }
 
 // WithRepeatedOperations lets sequential operations share one cancellation
@@ -65,7 +65,7 @@ func StartRepeatedPointerDeadline(original, bound context.Context, timeout time.
 }
 
 type repeatedPointerDeadline struct {
-	context.Context
+	context.Context   //nolint:containedctx // Implements context.Context for serial pointer operations.
 	mu                sync.Mutex
 	deadline          time.Time
 	parentDeadline    time.Time

@@ -179,12 +179,12 @@ func probeSwayManager(ctx context.Context, socket string) (*SwayManager, error) 
 	}
 	body, err := manager.query(ctx, swayMsgGetTree, "")
 	if err != nil {
-		_ = manager.Close()
+		_ = manager.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 		return nil, err
 	}
 	tree, err := parseSwayTree(body)
 	if err != nil || ctx.Err() != nil {
-		_ = manager.Close()
+		_ = manager.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 		return nil, errors.Join(err, ctx.Err())
 	}
 	manager.initialTree.Store(tree)
@@ -956,7 +956,8 @@ func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observ
 		return info, Info{}, nil
 	}
 	var latest []byte
-	if tree != nil && !info.Active {
+	switch {
+	case tree != nil && !info.Active:
 		// The scoped CLI can use a window event for identity and a post-command
 		// seat snapshot for current focus. Fall back to a tree if either lacks
 		// the evidence needed to verify the result.
@@ -971,7 +972,7 @@ func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observ
 		if focusErr != nil {
 			return Info{}, Info{}, focusErr
 		}
-	} else if tree != nil && contextutil.SwayActivationObservation(ctx) {
+	case tree != nil && contextutil.SwayActivationObservation(ctx):
 		// This one-shot command already identified the focused window on the
 		// retained IPC connection. Sway assigns a new ID to each node, so a
 		// fresh matching seat focus confirms the same window still has focus.
@@ -986,7 +987,7 @@ func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observ
 		if seatsErr != nil {
 			return Info{}, Info{}, seatsErr
 		}
-	} else {
+	default:
 		latest, err = m.requestSwayFocusSnapshot(ctx, numeric, swayMsgGetTree)
 		if err != nil {
 			return Info{}, Info{}, err

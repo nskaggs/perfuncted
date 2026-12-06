@@ -447,6 +447,7 @@ func (ctx *Context) DispatchContext(cancel context.Context) error { //nolint:con
 	return ctx.dispatchContext(cancel, nil)
 }
 
+//nolint:contextcheck // The low-level dispatch API intentionally normalizes a nil caller context.
 func (ctx *Context) dispatchContext(cancel context.Context, done <-chan struct{}) error {
 	if cancel == nil {
 		cancel = context.Background() //nolint:contextcheck // nil is intentionally normalized for this low-level API.

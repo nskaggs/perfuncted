@@ -191,10 +191,6 @@ func decodeActiveWindow(rep *xproto.GetPropertyReply) xproto.Window {
 	return id
 }
 
-func (b *X11Backend) windowState(win xproto.Window) (minimized, maximized, fullscreen bool) {
-	return b.readWindowState(b.conn.GetProperty(false, win, b.atomNetWMState, xproto.AtomAtom, 0, 64))
-}
-
 func (b *X11Backend) readWindowState(cookie x11.GetPropertyCookie) (minimized, maximized, fullscreen bool) {
 	rep, err := cookie.Reply()
 	if err != nil || rep == nil || rep.Format != 32 || rep.BytesAfter != 0 || len(rep.Value)%4 != 0 {
@@ -254,11 +250,6 @@ func decodeTitle(rep *xproto.GetPropertyReply, err error, unicode bool) string {
 		runes[i] = rune(value)
 	}
 	return string(runes)
-}
-
-// windowPID returns the PID stored in _NET_WM_PID, or 0 if unavailable.
-func (b *X11Backend) windowPID(win xproto.Window) int32 {
-	return readWindowPID(b.conn.GetProperty(false, win, b.atomNetWMPID, xproto.AtomCardinal, 0, 1))
 }
 
 func readWindowPID(cookie x11.GetPropertyCookie) int32 {
@@ -327,12 +318,6 @@ func readWindowHasDecoration(cookie x11.GetPropertyCookie) bool {
 		return true
 	}
 	return decorations != 0
-}
-
-// windowGeometry returns the geometry of a window, including its decoration
-func (b *X11Backend) windowGeometry(win xproto.Window) (int, int, int, int) {
-	x, y, w, h, _ := b.windowGeometryWithSource(win)
-	return x, y, w, h
 }
 
 func (b *X11Backend) windowGeometryWithSource(win xproto.Window) (int, int, int, int, bool) {
@@ -1548,16 +1533,17 @@ func (b *X11Backend) infoByID(ctx context.Context, id string, detail x11WindowDe
 				return Info{}, fmt.Errorf("window/x11: iterate canceled: %w", ctxErr)
 			}
 			var info Info
-			if detail == x11WindowIdentity || detail == x11WindowFocusIdentity {
+			switch {
+			case detail == x11WindowIdentity || detail == x11WindowFocusIdentity:
 				if singlePage && first != nil {
 					info = identity.read(win)
 				} else {
 					info = b.windowIdentity(win)
 				}
 				info.Active = win == activeWindow
-			} else if singlePage && snapshot.geometry != nil {
+			case singlePage && snapshot.geometry != nil:
 				info = b.readWindowInfo(win, activeWindow, snapshot, nil)
-			} else {
+			default:
 				info = b.windowInfo(win, activeWindow, true, detail == x11WindowFull, nil)
 			}
 			if ctxErr := ctx.Err(); ctxErr != nil {

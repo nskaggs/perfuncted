@@ -304,3 +304,18 @@ func TestX11MoveUsesReportedFramePosition(t *testing.T) {
 		})
 	}
 }
+
+func (b *X11Backend) windowState(win xproto.Window) (minimized, maximized, fullscreen bool) {
+	return b.readWindowState(b.conn.GetProperty(false, win, b.atomNetWMState, xproto.AtomAtom, 0, 64))
+}
+
+// windowPID returns the PID stored in _NET_WM_PID, or 0 if unavailable.
+func (b *X11Backend) windowPID(win xproto.Window) int32 {
+	return readWindowPID(b.conn.GetProperty(false, win, b.atomNetWMPID, xproto.AtomCardinal, 0, 1))
+}
+
+// windowGeometry returns the geometry of a window, including its decoration
+func (b *X11Backend) windowGeometry(win xproto.Window) (int, int, int, int) {
+	x, y, w, h, _ := b.windowGeometryWithSource(win)
+	return x, y, w, h
+}

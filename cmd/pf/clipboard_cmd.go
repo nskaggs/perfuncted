@@ -47,8 +47,8 @@ func setClipboardSelection(ctx context.Context, openPF sessionOpener, value stri
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
-	return pf.Clipboard().WithContext(ctx).Set(value)
+	defer pf.Close()                                  //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	return pf.Clipboard().WithContext(ctx).Set(value) //nolint:contextcheck // The scoped handle already binds the caller context.
 }
 
 func writeClipboardSelection(ctx context.Context, openPF sessionOpener, out io.Writer, primary bool) error {
@@ -56,13 +56,13 @@ func writeClipboardSelection(ctx context.Context, openPF sessionOpener, out io.W
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
+	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 	cb := pf.Clipboard().WithContext(ctx)
 	var value string
 	if primary {
-		value, err = cb.GetPrimary()
+		value, err = cb.GetPrimary() //nolint:contextcheck // The scoped handle already binds the caller context.
 	} else {
-		value, err = cb.Get()
+		value, err = cb.Get() //nolint:contextcheck // The scoped handle already binds the caller context.
 	}
 	if err != nil {
 		return err

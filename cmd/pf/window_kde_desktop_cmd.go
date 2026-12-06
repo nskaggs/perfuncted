@@ -45,11 +45,11 @@ func switchVirtualDesktop(ctx context.Context, openPF sessionOpener, out io.Writ
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
+	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 	return switchDesktopAndVerify(ctx, out, id, verify, func(opCtx context.Context) error {
-		return pf.Windows().WithContext(opCtx).SwitchDesktop(id)
+		return pf.Windows().WithContext(opCtx).SwitchDesktop(id) //nolint:contextcheck // The scoped handle already binds the caller context.
 	}, func(opCtx context.Context) ([]window.DesktopInfo, error) {
-		return pf.Windows().WithContext(opCtx).ListDesktops()
+		return pf.Windows().WithContext(opCtx).ListDesktops() //nolint:contextcheck // The scoped handle already binds the caller context.
 	})
 }
 
@@ -90,8 +90,8 @@ func writeDesktopInventory(ctx context.Context, openPF sessionOpener, out io.Wri
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
-	desktops, err := pf.Windows().WithContext(ctx).ListDesktops()
+	defer pf.Close()                                              //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	desktops, err := pf.Windows().WithContext(ctx).ListDesktops() //nolint:contextcheck // The scoped handle already binds the caller context.
 	if err != nil {
 		return err
 	}
@@ -194,9 +194,9 @@ func writeActiveWindowInfo(ctx context.Context, openPF sessionOpener, out io.Wri
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
+	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 	active := true
-	handles, err := pf.Windows().WithContext(ctx).List(window.Match{Active: &active})
+	handles, err := pf.Windows().WithContext(ctx).List(window.Match{Active: &active}) //nolint:contextcheck // The scoped handle already binds the caller context.
 	if err != nil {
 		return err
 	}
@@ -211,7 +211,7 @@ func writeActiveWindowInfo(ctx context.Context, openPF sessionOpener, out io.Wri
 		}
 		return newCLIJSONEncoder(out).Encode(handles[0].CachedInfo())
 	}
-	info, err := handles[0].WithContext(ctx).Info()
+	info, err := handles[0].WithContext(ctx).Info() //nolint:contextcheck // The scoped handle already binds the caller context.
 	if err != nil {
 		return err
 	}

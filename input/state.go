@@ -50,7 +50,7 @@ type StateReader interface {
 	MouseButtonState(context.Context, int) (StateObservation, error)
 }
 
-func stateKeysyms(name string) []xproto.Keysym {
+func stateKeysyms(name string) []xproto.Keysym { //nolint:gocyclo // The switch is a declarative mapping of distinct X11 key names.
 	switch name {
 	case "shift":
 		return []xproto.Keysym{0xffe1, 0xffe2}

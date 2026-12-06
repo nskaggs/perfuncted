@@ -91,6 +91,10 @@ func SplitShell(s string) ([]string, error) {
 		}
 		return fields, nil
 	}
+	return splitQuotedShell(s)
+}
+
+func splitQuotedShell(s string) ([]string, error) {
 	var out []string
 	var cur strings.Builder
 	inQuote := byte(0)

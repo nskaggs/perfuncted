@@ -69,12 +69,8 @@ func (s *selection) Set(spec string) error {
 	if metric == "" {
 		metric = "command"
 	}
-	if metric == "received" {
-		if suite != "kwin" || (name != "window-close" && name != "window-close-dispatch" && name != "portal-cancel") {
-			return fmt.Errorf("received timing is available on KWin window close and portal cancellation workloads")
-		}
-	} else if !slices.Contains([]string{"command", "cpu", "observed", "verified"}, metric) {
-		return fmt.Errorf("invalid metric %q; use command, cpu, observed, received or verified", metric)
+	if err := validateWorkloadMetric(suite, name, metric); err != nil {
+		return err
 	}
 	if explicitVariant && (suite != "command" || variant == "") {
 		return errors.New("use #VARIANT only for a command workload")
@@ -87,6 +83,17 @@ func (s *selection) Set(spec string) error {
 		return fmt.Errorf("duplicate workload %s", w)
 	}
 	*s = append(*s, w)
+	return nil
+}
+
+func validateWorkloadMetric(suite, name, metric string) error {
+	if metric == "received" {
+		if suite != "kwin" || !slices.Contains([]string{"window-close", "window-close-dispatch", "portal-cancel"}, name) {
+			return fmt.Errorf("received timing is available on KWin window close and portal cancellation workloads")
+		}
+	} else if !slices.Contains([]string{"command", "cpu", "observed", "verified"}, metric) {
+		return fmt.Errorf("invalid metric %q; use command, cpu, observed, received or verified", metric)
+	}
 	return nil
 }
 
@@ -477,21 +484,24 @@ func run() error {
 		} else {
 			result.Screen = r.stage(cases, "screen", screen, gain, regress)
 		}
-		if failed, reason := defects(result.Screen); failed || reason != "" {
+		failed, reason := defects(result.Screen)
+		index := regressionIndex(result.Screen)
+		switch {
+		case failed || reason != "":
 			result.Reason = reason
 			if failed {
 				result.Verdict = "reject"
 			}
-		} else if index := regressionIndex(result.Screen); index >= 0 {
+		case index >= 0:
 			result.Verdict = "reject"
 			result.Reason = "screen found a regression in " + result.Screen[index].Workload.String()
-		} else if !slices.ContainsFunc(result.Screen, func(row comparison) bool {
+		case !slices.ContainsFunc(result.Screen, func(row comparison) bool {
 			return gainCases.includes(row.Workload) && row.Delta < -gain
-		}) {
+		}):
 			result.Reason = "screen found no qualifying gain in the targeted workloads"
-		} else if confirm == 0 {
+		case confirm == 0:
 			result.Reason = screenOnlyReason
-		} else {
+		default:
 			result.Reason = "screen found a promising gain; confirmation pending"
 			if err := saveReport(r.out, result); err != nil {
 				return err
@@ -857,8 +867,9 @@ func (r runner) kwinWindowQueryMatrix(path string, reps int, cases []string) (*e
 		return nil, err
 	}
 	script := filepath.Join(r.repo, "benchmarks", "competitive")
-	args := []string{filepath.Join(script, "kwin-fixture.sh"), path, "--window-query-matrix",
-		filepath.Join(script, "kwin-window-fixture.sh"), r.kwin, r.candidate, r.reference, strconv.Itoa(reps)}
+	args := make([]string, 0, 8+len(cases))
+	args = append(args, filepath.Join(script, "kwin-fixture.sh"), path, "--window-query-matrix",
+		filepath.Join(script, "kwin-window-fixture.sh"), r.kwin, r.candidate, r.reference, strconv.Itoa(reps))
 	cmd := exec.Command("bash", append(args, cases...)...)
 	cmd.Env = append(os.Environ(), "KDE_SESSION_VERSION=6", "PF_KWIN_BENCH_PIPEWIRE=0",
 		"PF_KWIN_BENCH_INVENTORY_SCRIPT="+filepath.Join(script, "kwin-window-inventory.js"))

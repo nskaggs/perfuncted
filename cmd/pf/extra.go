@@ -57,8 +57,8 @@ func listOutputs(ctx context.Context, openPF sessionOpener, out io.Writer, forma
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
-	outs, err := pf.Outputs().WithContext(ctx).List()
+	defer pf.Close()                                  //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	outs, err := pf.Outputs().WithContext(ctx).List() //nolint:contextcheck // The scoped handle already binds the caller context.
 	if err != nil {
 		return err
 	}
@@ -229,7 +229,7 @@ func runScript(
 	var lifecycle *workflow.Lifecycle
 	var control *sessionregistry.WorkflowControl
 	var err error
-	runCtx := ctx
+	runCtx := ctx //nolint:contextcheck // The lifecycle context below derives from ctx.
 	if workflowID != "" {
 		lifecycle = workflow.New(ctx, workflowID)
 		control, err = sessionregistry.StartWorkflowControl(lifecycle)

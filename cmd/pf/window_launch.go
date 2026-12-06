@@ -270,17 +270,7 @@ func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle
 			}
 			continue
 		}
-		delay := poll
-		if !candidate.since.IsZero() {
-			// Recheck at the actual end of the uniqueness interval even
-			// when its deadline falls between regular poll times.
-			delay = min(delay, time.Until(candidate.since.Add(launchStabilization)))
-		} else if remaining := time.Until(firstPollWindow); remaining > 0 {
-			// Catch promptly mapped windows without increasing polling
-			// for applications that take longer to start.
-			delay = min(25*time.Millisecond, remaining)
-		}
-		timer.Reset(delay)
+		timer.Reset(launchPollDelay(poll, candidate.since, firstPollWindow))
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -296,6 +286,18 @@ func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle
 		case <-timer.C:
 		}
 	}
+}
+
+func launchPollDelay(poll time.Duration, since, firstPollWindow time.Time) time.Duration {
+	if !since.IsZero() {
+		// Recheck at the end of the uniqueness interval even between polls.
+		return min(poll, time.Until(since.Add(launchStabilization)))
+	}
+	if remaining := time.Until(firstPollWindow); remaining > 0 {
+		// Catch prompt mappings without increasing long-running polling.
+		return min(25*time.Millisecond, remaining)
+	}
+	return poll
 }
 
 // Reset only when the matching policy changes, not on a successful exit

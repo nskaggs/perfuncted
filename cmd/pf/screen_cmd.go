@@ -98,11 +98,11 @@ func writeScreenResolution(ctx context.Context, openPF sessionOpener, out io.Wri
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
+	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 	if w, h, ok := singleOutputPhysicalResolution(ctx, pf.Outputs()); ok {
 		return writeCLIOutput(out, "%dx%d\n", w, h)
 	}
-	w, h, err := pf.Screen().WithContext(ctx).Resolution()
+	w, h, err := pf.Screen().WithContext(ctx).Resolution() //nolint:contextcheck // The scoped handle already binds the caller context.
 	if err != nil {
 		return err
 	}

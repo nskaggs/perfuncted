@@ -134,11 +134,12 @@ func (q *qualificationReport) read(root string) error {
 		return err
 	}
 	head := strings.TrimSpace(string(revision))
-	if q.cases == nil {
+	switch {
+	case q.cases == nil:
 		q.cases, q.binaries, q.trials = catalog, binaries, trials
-	} else if !slices.Equal(q.binaries, binaries) {
+	case !slices.Equal(q.binaries, binaries):
 		return fmt.Errorf("binary identity differs in %s", root)
-	} else {
+	default:
 		for _, spec := range catalog {
 			if !slices.Contains(q.cases, spec) {
 				q.cases = append(q.cases, spec)

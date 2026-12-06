@@ -118,7 +118,7 @@ func appendClipboardRequest(dst []byte, object, opcode, value uint32) []byte {
 
 type clipboardOwnerDevice struct {
 	wl.RawProxy
-	context   context.Context
+	context   context.Context //nolint:containedctx // Protocol event callbacks share the owner lifetime.
 	announced uint32
 	selected  [2]uint32
 	err       error
