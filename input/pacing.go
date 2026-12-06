@@ -35,3 +35,12 @@ func startupPacing(ctx context.Context, name string) (time.Duration, error) {
 	}
 	return configuredPacing(name, 0)
 }
+
+// KeyboardPacing reports the effective delay captured by the input backend at
+// startup. Backends without configurable keyboard pacing return zero.
+func KeyboardPacing(backend Inputter) time.Duration {
+	if paced, ok := backend.(interface{ keyboardPacing() time.Duration }); ok {
+		return paced.keyboardPacing()
+	}
+	return 0
+}

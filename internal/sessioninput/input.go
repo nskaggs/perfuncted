@@ -15,11 +15,20 @@ import (
 
 // InputBundle exposes input operations through a capability-safe facade.
 type state struct {
-	backend      input.Inputter
-	receiptMu    sync.Mutex
-	receiptSeq   uint64
-	receiptTrail []input.ActionReceipt
-	gate         Admission
+	backend       input.Inputter
+	keyboardDelay time.Duration
+	receiptMu     sync.Mutex
+	receiptSeq    uint64
+	receiptTrail  []input.ActionReceipt
+	gate          Admission
+}
+
+// KeyboardPacing is immutable after capability startup.
+func (b *state) KeyboardPacing() time.Duration {
+	if b == nil {
+		return 0
+	}
+	return b.keyboardDelay
 }
 
 func (b *state) checkAvailable(operation string) error {
@@ -100,7 +109,7 @@ func (b *state) typeContext(ctx context.Context, text string) error {
 	if err := b.checkAvailable("keyboard"); err != nil {
 		return err
 	}
-	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(ctx, text))
+	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(b.KeyboardPacing(), text))
 	defer cancel()
 	b.gate.Tracef("input", "type")
 	started := time.Now()
@@ -115,7 +124,7 @@ func (b *state) TypeLiteral(ctx context.Context, text string) error {
 	if err := b.checkAvailable("keyboard"); err != nil {
 		return err
 	}
-	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(ctx, text))
+	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(b.KeyboardPacing(), text))
 	defer cancel()
 	b.gate.Tracef("input", "type-literal")
 	started := time.Now()
@@ -129,7 +138,7 @@ func (b *state) TypeLiteralPreservingClipboard(ctx context.Context, text string)
 	if err := b.checkAvailable("keyboard"); err != nil {
 		return err
 	}
-	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(ctx, text))
+	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(b.KeyboardPacing(), text))
 	defer cancel()
 	b.gate.Tracef("input", "type-literal-preserving-clipboard")
 	return b.singleInputAction(ctx, "type-literal-preserving-clipboard", "keyboard", time.Now(), func() error { return input.TypeLiteralPreservingClipboard(ctx, b.backend, text) })
@@ -803,7 +812,7 @@ type Owner struct{ *state }
 type Handle struct{ *state }
 
 func New(gate Admission, backend input.Inputter) *Owner {
-	return &Owner{&state{gate: gate, backend: backend}}
+	return &Owner{&state{gate: gate, backend: backend, keyboardDelay: input.KeyboardPacing(backend)}}
 }
 func (o *Owner) Handle() Handle {
 	if o == nil {
@@ -811,7 +820,10 @@ func (o *Owner) Handle() Handle {
 	}
 	return Handle{o.state}
 }
-func (o *Owner) Install(backend input.Inputter) { o.backend = backend }
+func (o *Owner) Install(backend input.Inputter) {
+	o.backend = backend
+	o.keyboardDelay = input.KeyboardPacing(backend)
+}
 func (o *Owner) Close() error {
 	if o == nil {
 		return nil

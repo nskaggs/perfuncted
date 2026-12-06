@@ -1723,6 +1723,32 @@ func TestKeyboardDelayControlledX11(t *testing.T) {
 	if presses != count || releases != count {
 		t.Fatalf("paced command events: %d presses, %d releases; want %d each", presses, releases, count)
 	}
+	// Environment defaults must use the same budget as explicit pacing.
+	t.Setenv("PF_X11_INPUT_DELAY", "100ms")
+	start = time.Now()
+	if err := run(ctx, "type", strings.Repeat("a", count)); err != nil {
+		t.Fatalf("environment-paced command: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 5*time.Second {
+		t.Fatalf("environment-paced command returned too early: %v", elapsed)
+	}
+	observer.Sync()
+	presses, releases = drainPacedKeyEvents(t, observer)
+	if presses != count || releases != count {
+		t.Fatalf("environment-paced command events: %d presses, %d releases; want %d each", presses, releases, count)
+	}
+	// A short caller deadline proves explicit zero overrides the environment.
+	zeroCtx, stopZero := context.WithTimeout(ctx, 3*time.Second)
+	err = run(zeroCtx, "type", "--delay", "0", strings.Repeat("a", count))
+	stopZero()
+	if err != nil {
+		t.Fatalf("explicit-zero command: %v", err)
+	}
+	observer.Sync()
+	presses, releases = drainPacedKeyEvents(t, observer)
+	if presses != count || releases != count {
+		t.Fatalf("explicit-zero command events: %d presses, %d releases; want %d each", presses, releases, count)
+	}
 	// Wait until the first key really reached the isolated window before
 	// canceling; do not confuse cancellation during startup with key cleanup.
 	stopCtx, stopCommand := context.WithCancel(ctx)

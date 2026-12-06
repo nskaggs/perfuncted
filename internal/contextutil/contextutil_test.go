@@ -140,16 +140,14 @@ func TestErrorWithCausePreservesWrappedCancellation(t *testing.T) {
 }
 
 func TestKeyboardPacingAllowance(t *testing.T) {
-	ctx := context.Background()
-	if got := KeyboardPacingAllowance(ctx, "hello"); got != 0 {
+	if got := KeyboardPacingAllowance(0, "hello"); got != 0 {
 		t.Fatalf("default allowance %v", got)
 	}
-	ctx = WithInputKeyDelay(ctx, 300*time.Millisecond)
-	if got := KeyboardPacingAllowance(ctx, "abcdefghijkl"); got != 7200*time.Millisecond {
+	if got := KeyboardPacingAllowance(300*time.Millisecond, "abcdefghijkl"); got != 7200*time.Millisecond {
 		t.Fatalf("allowance %v", got)
 	}
-	if got := KeyboardPacingAllowance(WithInputKeyDelay(ctx, 0), "hello"); got != 0 {
-		t.Fatalf("zero override allowance %v", got)
+	if got := KeyboardPacingAllowance(-time.Second, "hello"); got != 0 {
+		t.Fatalf("invalid allowance %v", got)
 	}
 	const maxDuration = time.Duration(1<<63 - 1)
 	if got := AddTimeoutAllowance(maxDuration-time.Second, 2*time.Second); got != maxDuration {

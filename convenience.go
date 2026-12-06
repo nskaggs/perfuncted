@@ -184,15 +184,15 @@ func (s *sessionCore) Type(text string) error { return s.Do(Type(text)) }
 // Key immediately sends one named key to the currently focused application.
 func (s *sessionCore) Key(name string) error { return s.Do(Key(name)) }
 
-func keyboardStepAllowance(ctx context.Context, steps []Step) time.Duration {
-	if delay, explicit := contextutil.InputKeyDelay(ctx); !explicit || delay <= 0 {
+func keyboardStepAllowance(delay time.Duration, steps []Step) time.Duration {
+	if delay <= 0 {
 		return 0
 	}
 	var extra time.Duration
 	for _, step := range steps {
 		switch step.kind {
 		case "type-literal", "type-literal-preserving-clipboard", "type-keys", "atomic-keys", "key", "hotkey":
-			extra = contextutil.AddTimeoutAllowance(extra, contextutil.KeyboardPacingAllowance(ctx, step.text))
+			extra = contextutil.AddTimeoutAllowance(extra, contextutil.KeyboardPacingAllowance(delay, step.text))
 		}
 	}
 	return extra
@@ -206,7 +206,7 @@ func (s *Session) operationContext(steps ...Step) (context.Context, func(*error)
 	if err := s.core.ensureOpen(); err != nil {
 		return nil, nil, err
 	}
-	return s.operationScope().begin(scopeBatch, keyboardStepAllowance(s.scope.ctx, steps))
+	return s.operationScope().begin(scopeBatch, keyboardStepAllowance(s.core.input.Handle().KeyboardPacing(), steps))
 }
 
 // Do executes steps after a single shared capability preflight.
@@ -518,7 +518,7 @@ func (t *WindowTarget) WithTimeout(d time.Duration) *WindowTarget {
 // immediate gives single-step shortcuts the same default budget as Input.
 func (s *Session) immediate(step Step) error {
 	if s != nil && s.core != nil && s.scope.timeout == 0 {
-		s = s.WithTimeout(contextutil.AddTimeoutAllowance(s.core.Timeouts().Short, keyboardStepAllowance(s.scope.ctx, []Step{step})))
+		s = s.WithTimeout(contextutil.AddTimeoutAllowance(s.core.Timeouts().Short, keyboardStepAllowance(s.core.input.Handle().KeyboardPacing(), []Step{step})))
 	}
 	return s.Do(step)
 }

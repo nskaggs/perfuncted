@@ -1419,3 +1419,10 @@ func (b *XTestBackend) ObservePointer(ctx context.Context) (PointerObservation, 
 	}
 	return result, nil
 }
+
+func (b *XTestBackend) keyboardPacing() time.Duration {
+	if b == nil {
+		return 0
+	}
+	return b.delay
+}

@@ -845,3 +845,10 @@ func (b *WlVirtualBackend) Close() error {
 		return nil
 	})
 }
+
+func (b *WlVirtualBackend) keyboardPacing() time.Duration {
+	if b == nil || b.kbd == nil {
+		return 0
+	}
+	return b.kbd.keyDelay
+}

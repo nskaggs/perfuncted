@@ -57,3 +57,21 @@ func TestStartupPacingOverride(t *testing.T) {
 		t.Fatalf("explicit override must supersede invalid environment: %v, %v", got, err)
 	}
 }
+
+func TestKeyboardPacingCaptured(t *testing.T) {
+	for _, tc := range []struct {
+		backend Inputter
+		want    time.Duration
+	}{
+		{nil, 0},
+		{(*XTestBackend)(nil), 0},
+		{&XTestBackend{delay: 20 * time.Millisecond}, 20 * time.Millisecond},
+		{(*WlVirtualBackend)(nil), 0},
+		{&WlVirtualBackend{}, 0},
+		{&WlVirtualBackend{kbd: &wlKeyboard{keyDelay: 35 * time.Millisecond}}, 35 * time.Millisecond},
+	} {
+		if got := KeyboardPacing(tc.backend); got != tc.want {
+			t.Fatalf("pacing for %T = %v, want %v", tc.backend, got, tc.want)
+		}
+	}
+}

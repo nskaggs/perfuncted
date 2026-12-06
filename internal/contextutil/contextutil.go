@@ -162,9 +162,8 @@ func AddTimeoutAllowance(base, extra time.Duration) time.Duration {
 // KeyboardPacingAllowance bounds the intentional key holds and inter-key
 // sleeps on both supported backends. Each byte accounts for at most one key
 // tap, and wlroots can sleep twice per tap. Using bytes also bounds key syntax.
-func KeyboardPacingAllowance(ctx context.Context, text string) time.Duration {
-	delay, explicit := InputKeyDelay(ctx)
-	if !explicit || delay <= 0 || delay > time.Second {
+func KeyboardPacingAllowance(delay time.Duration, text string) time.Duration {
+	if delay <= 0 || delay > time.Second {
 		return 0
 	}
 	const maxDuration = time.Duration(1<<63 - 1)
