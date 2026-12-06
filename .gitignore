@@ -46,3 +46,17 @@ coverage*.out
 # Local benchmark archives and Python bytecode
 /benchmarks/competitive/historical/
 /benchmarks/competitive/__pycache__/
+
+# Local benchmark results (never commit raw measurements)
+/benchmarks/desktop-baseline.txt
+/benchmarks/performance-*.txt
+/benchmarks/performance-*.md
+/benchmark-results/
+/benchmarks.txt
+/focused-benchmarks.txt
+/desktop-benchmarks.txt
+/desktop-reference.txt
+/desktop-window-reference.txt
+/desktop-window-current.txt
+/desktop-benchstat.txt
+/benchmark-environment.txt

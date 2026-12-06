@@ -174,10 +174,11 @@ performance-benchmark:
 # The 50% comparison budget is intentionally broad for shared CI hosts.
 desktop-benchmark:
     @set -euo pipefail; \
-      output=$(mktemp); \
-      trap 'rm -f "$output"' EXIT; \
-      PERFUNCTED_CAPTURE_BENCH_REAL=1 CGO_ENABLED=0 go test -tags=desktopbench . -run '^$' -bench '^BenchmarkDesktop(OpenClose|RegionHash|Capture|InputClickType|WindowListActivate|AccessibilitySnapshot|AccessibilityAction)$' -benchmem -benchtime=3x -count=3 -v | tee "$output"; \
-      CGO_ENABLED=0 go run ./scripts/check_benchmark_regression -baseline benchmarks/desktop-baseline.txt -current "$output" -max-regression 0.50
+      output=$(mktemp -d); \
+      trap 'rm -rf "$output"' EXIT; \
+      bash benchmarks/desktop.sh "$output"; \
+      CGO_ENABLED=0 go run ./scripts/check_benchmark_regression -baseline "$output/desktop-reference.txt" -current "$output/desktop-benchmarks.txt" -max-regression 0.50; \
+      CGO_ENABLED=0 go run ./scripts/check_benchmark_regression -baseline "$output/desktop-window-reference.txt" -current "$output/desktop-window-current.txt" -max-regression 0.50
 
 # Run unit tests (default alias)
 test: test-unit

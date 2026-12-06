@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the supplied command in a disposable KWin session. Use runlog --scratch.
+# Run the supplied command in a disposable KWin session.
 set -euo pipefail
 [[ $# -ge 2 && -d "$1" && -n "${TMPDIR:-}" ]] || {
   echo 'usage: kwin-fixture.sh EXISTING_OUTPUT_DIRECTORY COMMAND [ARGS...]' >&2

@@ -1,5 +1,5 @@
 // Command check_benchmark_regression compares bounded desktop benchmark output
-// with a checked-in baseline. The deliberately broad default threshold covers
+// with a reference measured on the same runner. The deliberately broad default threshold covers
 // compositor noise; a regression still fails when a measured budget is
 // exceeded.
 package main
@@ -136,19 +136,10 @@ func readSamples(path string) (map[string][]sample, error) {
 
 // bestSample returns the single least-disturbed run and reports that run's own numbers.
 //
-// Every measurement here is compositor-backed and shares the machine with whatever else
-// the build is running, so a run taken under load reads slower than the same code on an
-// idle box. The median of three therefore tracked the machine's load as much as the code's
-// cost: WindowListActivate failed at about 780000 ns/op while the preceding CI steps were
-// still loading the box, and the identical commit measures about 442000 against a 369760
-// baseline on a quiet machine, which is inside the documented threshold.
-//
-// Taking the lowest run is the standard choice for a noisy timing measurement, and a real
-// regression slows every run rather than only the unlucky ones. The chosen run's bytes and
-// allocations are reported alongside its time, because they come from the same run: picking
-// the lowest value of each metric separately would combine numbers from different runs into
-// a run that never happened, and three regressions in three different metrics would each be
-// compared against a best case belonging to one of the others.
+// Compositor-backed measurements are sensitive to shared host load.
+// Select the lowest observed latency and retain that sample's own bytes
+// and allocations; independently minimizing each metric would combine
+// measurements that never occurred together.
 func bestSample(samples []sample) sample {
 	best := samples[0]
 	for _, candidate := range samples[1:] {

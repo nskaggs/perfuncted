@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Reproduce historical competitive suites in disposable, isolated sessions.
+# Run competitive suites in disposable, isolated sessions.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
 baseline=b647339c1027c94f3b9f6f1434bdbc8e3ce5fbd8
-revision=$baseline
+revision=HEAD
 suite=all
 out=
 binary=
@@ -52,9 +52,9 @@ while (($#)); do
         --out) out="${2:?missing output directory}"; shift 2;;
         --help|-h) cat <<'HELP'
 Usage: benchmarks/competitive/run.sh [--revision REF] [--binary FILE] [--suite all|x11|batch|sway|sway-pointer|prototype|uinput] [--batch-input-only] [--batch-reference FILE] [--out NEW_DIRECTORY]
-Default: pinned Dec 4 baseline and all desktop suites (including prototype).
-Use --revision HEAD for current committed source. For an existing new revision,
-the prototype suite is skipped by 'all'; use --suite prototype on the baseline.
+Default: HEAD and all applicable desktop suites.
+Use --revision REF to select committed source. For a non-reference revision,
+the prototype suite is skipped by 'all'; use --revision b647339c --suite prototype to reproduce the pinned reference.
 Use --binary FILE for a prebuilt candidate (records SHA-256; skips prototype).
 Use --batch-input-only with --suite batch and a binary supporting pf run --input-only.
 Use --reference to compare with another pf binary.
