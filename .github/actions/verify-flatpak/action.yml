@@ -39,13 +39,9 @@ runs:
         done
         test -n "$vgem_node" && test -c "$vgem_node"
         sudo chown "$(id -u):$(id -g)" "$vgem_node"
-        # Older libdrm versions cannot enumerate faux devices; stock KWin
-        # has a CI-specific fallback to card1 for precisely this case.
-        if [ ! -e /dev/dri/card1 ]; then
-          sudo ln -s "$vgem_node" /dev/dri/card1
-        fi
+        test -r "$vgem_node" && test -w "$vgem_node"
+        echo "PF_KWIN_VGEM_NODE=$vgem_node" >> "$GITHUB_ENV"
         ls -l /dev/dri
-        test -r /dev/dri/card1 && test -w /dev/dri/card1
 
     - name: Verify real native KDE Wayland migration workflows
       shell: bash
@@ -58,6 +54,18 @@ runs:
         fi
         mkdir -p "$RUNNER_TEMP/pf-kde-e2e"
         CGO_ENABLED=0 go build -o "$RUNNER_TEMP/pf-kde-e2e/pf" ./cmd/pf
+        # Stock KWin falls back to card1 on CI when libdrm cannot enumerate
+        # faux devices. The runner may already have an unrelated card1.
+        # Map only the verified vgem node and restore the original on exit.
+        if [ ! -e /dev/dri/card1 ]; then
+          sudo ln -s "$PF_KWIN_VGEM_NODE" /dev/dri/card1
+          trap 'sudo rm /dev/dri/card1' EXIT
+        elif ! [ /dev/dri/card1 -ef "$PF_KWIN_VGEM_NODE" ]; then
+          sudo mount --bind "$PF_KWIN_VGEM_NODE" /dev/dri/card1
+          trap 'sudo umount /dev/dri/card1' EXIT
+        fi
+        test /dev/dri/card1 -ef "$PF_KWIN_VGEM_NODE"
+        test -r /dev/dri/card1 && test -w /dev/dri/card1
         LIBGL_ALWAYS_SOFTWARE=1 PF_KDE_CLI_BINARY="$RUNNER_TEMP/pf-kde-e2e/pf" PF_KDE_CAPTURE_ACCEPTANCE=1 PF_KDE_TEST_OUTPUTS=2 bash scripts/verify-kde-wayland-automation.sh
 
     - name: Fetch pinned previous release for upgrade test
