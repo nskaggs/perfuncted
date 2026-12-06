@@ -7,19 +7,21 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
-	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
-	"github.com/nskaggs/perfuncted/v2/internal/x11"
-	"github.com/nskaggs/perfuncted/v2/internal/x11test"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+	"github.com/nskaggs/perfuncted/v2/internal/x11"
+	"github.com/nskaggs/perfuncted/v2/internal/x11test"
 )
 
 func TestX11ActiveTitleDoesNotPublishTitleAfterCancellationDuringMetadataRead(t *testing.T) {
@@ -119,11 +121,12 @@ func TestX11WindowMutationsStopWhenAtomLookupFails(t *testing.T) {
 			if sentEvents != 0 {
 				t.Fatalf("mutation sent %d X11 events after atom lookup failed", sentEvents)
 			}
-			if len(lookups) == 0 || lookups[len(lookups)-1] != tc.failedAtom {
-				t.Fatalf("atom lookups = %v, want failure at %s", lookups, tc.failedAtom)
+			wantLookups := []string{"WM_DELETE_WINDOW", "WM_PROTOCOLS"}
+			if tc.minimize {
+				wantLookups = []string{"WM_CHANGE_STATE"}
 			}
-			if tc.failedAtom == "WM_DELETE_WINDOW" && len(lookups) != 1 {
-				t.Fatalf("close looked up atoms after delete-atom failure: %v", lookups)
+			if !slices.Equal(lookups, wantLookups) {
+				t.Fatalf("atom lookups = %v, want %v", lookups, wantLookups)
 			}
 		})
 	}

@@ -63,6 +63,7 @@ const (
 	// portalProtocolTimeout bounds a response request because the portal
 	// protocol provides no caller-configurable consent deadline.
 	portalProtocolTimeout = 30 * time.Second
+	portalCloseTimeout    = 100 * time.Millisecond
 )
 
 // portalCaptureTimeout returns the smaller of the caller policy and the
@@ -342,17 +343,31 @@ func (b *PortalDBusBackend) Grab(ctx context.Context, rect image.Rectangle) (img
 	b.conn.Signal(ch)
 	defer b.conn.RemoveSignal(ch)
 
-	obj := b.conn.Object(portalDest, portalPath)
+	obj := b.conn.Object(portalOwner, portalPath)
 	opts := map[string]dbus.Variant{
 		"handle_token": dbus.MakeVariant(token),
 		"interactive":  dbus.MakeVariant(false),
 	}
-	var gotHandle dbus.ObjectPath
-	if err := obj.CallWithContext(requestCtx, portalSsIf+".Screenshot", 0, "", opts).Store(&gotHandle); err != nil {
+	gotHandle := expectedHandlePath
+	var returnedHandle dbus.ObjectPath
+	pending := true
+	defer func() {
+		if !pending {
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(requestCtx), portalCloseTimeout)
+		defer cancel()
+		// End interaction even when the screenshot call was canceled before
+		// it returned its handle. Waiting for the desktop to reply can stall
+		// behind its pending consent dialog.
+		_ = b.conn.Object(portalOwner, gotHandle).CallWithContext(cleanupCtx, portalReqIf+".Close", dbus.FlagNoReplyExpected).Err
+	}()
+	if err := obj.CallWithContext(requestCtx, portalSsIf+".Screenshot", 0, "", opts).Store(&returnedHandle); err != nil {
+		pending = requestCtx.Err() != nil
 		return nil, fmt.Errorf("screen/portal: Screenshot: %w", err)
 	}
-	if gotHandle == "" {
-		gotHandle = expectedHandlePath
+	if returnedHandle != "" {
+		gotHandle = returnedHandle
 	}
 
 	// Wait for the portal response. The compositor may block for user consent,
@@ -368,6 +383,7 @@ func (b *PortalDBusBackend) Grab(ctx context.Context, rect image.Rectangle) (img
 			if sig == nil || sig.Name != portalReqIf+".Response" || sig.Sender != portalOwner || !portalSignalMatches(sig, gotHandle, expectedHandlePath) || len(sig.Body) < 2 {
 				continue
 			}
+			pending = false
 			if requestCtx.Err() != nil {
 				return nil, requestError()
 			}

@@ -4,13 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
-	"strconv"
-	"strings"
-	"time"
 )
 
 //nolint:gocyclo // Registration of independent desktop subcommands contributes branches to the command factory.
@@ -19,67 +21,80 @@ func desktopCmd(openPF sessionOpener) *cobra.Command {
 	format := "plain"
 	list := &cobra.Command{Use: "list", Short: "List virtual desktops with their stable IDs", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if format != "plain" && format != "json" {
-				return fmt.Errorf("unknown output format %q", format)
-			}
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			desktops, err := pf.Windows().WithContext(cmd.Context()).ListDesktops()
-			if err != nil {
-				return err
-			}
-			if format == "json" {
-				return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(desktops)
-			}
-			for _, d := range desktops {
-				if err := writeCLIOutput(cmd.OutOrStdout(), "%d\t%t\t%s\t%s\n", d.Position, d.Current, d.ID, d.Name); err != nil {
-					return err
-				}
-			}
-			return nil
+			return writeDesktopInventory(cmd.Context(), openPF, cmd.OutOrStdout(), format)
 		},
 	}
 	list.Flags().StringVar(&format, "output", "plain", "plain|json")
 	var verify bool
 	switchTo := &cobra.Command{Use: "switch <desktop-id>", Short: "Switch to a virtual desktop by stable ID",
 		Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-			if strings.TrimSpace(args[0]) == "" {
-				return fmt.Errorf("desktop ID must not be blank")
-			}
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			if switchErr := pf.Windows().WithContext(cmd.Context()).SwitchDesktop(args[0]); switchErr != nil {
-				return switchErr
-			}
-			if verify {
-				err = waitForKWinState(cmd.Context(), func(ctx context.Context) (bool, error) {
-					desktops, lookupErr := pf.Windows().WithContext(ctx).ListDesktops() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
-					if lookupErr != nil {
-						return false, lookupErr
-					}
-					for _, d := range desktops {
-						if d.ID == args[0] {
-							return d.Current, nil
-						}
-					}
-					return false, window.ErrDesktopNotFound
-				})
-				if err != nil {
-					return fmt.Errorf("virtual desktop switch verification: %w", err)
-				}
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "switched to desktop %s\n", args[0])
+			return switchVirtualDesktop(cmd.Context(), openPF, cmd.OutOrStdout(), args[0], verify)
 		},
 	}
 	switchTo.Flags().BoolVar(&verify, "verify", true, "confirm current desktop changed")
 	root.AddCommand(list, switchTo)
 	return root
+}
+
+func switchVirtualDesktop(ctx context.Context, openPF sessionOpener, out io.Writer, id string, verify bool) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("desktop ID must not be blank")
+	}
+	pf, err := openPF(contextutil.WithVirtualDesktopStartup(ctx))
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	switchCtx := ctx
+	var observed func() bool
+	if verify {
+		switchCtx, observed = contextutil.WithDesktopSwitchObservation(ctx)
+	}
+	if err := pf.Windows().WithContext(switchCtx).SwitchDesktop(id); err != nil {
+		return err
+	}
+	if verify && !observed() {
+		err = waitForKWinState(ctx, func(pollCtx context.Context) (bool, error) {
+			desktops, lookupErr := pf.Windows().WithContext(pollCtx).ListDesktops() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+			if lookupErr != nil {
+				return false, lookupErr
+			}
+			for _, d := range desktops {
+				if d.ID == id {
+					return d.Current, nil
+				}
+			}
+			return false, window.ErrDesktopNotFound
+		})
+		if err != nil {
+			return fmt.Errorf("virtual desktop switch verification: %w", err)
+		}
+	}
+	return writeCLIOutput(out, "switched to desktop %s\n", id)
+}
+
+func writeDesktopInventory(ctx context.Context, openPF sessionOpener, out io.Writer, format string) error {
+	if format != "plain" && format != "json" {
+		return fmt.Errorf("unknown output format %q", format)
+	}
+	pf, err := openPF(contextutil.WithVirtualDesktopStartup(ctx))
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	desktops, err := pf.Windows().WithContext(ctx).ListDesktops()
+	if err != nil {
+		return err
+	}
+	if format == "json" {
+		return newCLIJSONEncoder(out).Encode(desktops)
+	}
+	for _, d := range desktops {
+		if err := writeCLIOutput(out, "%d\t%t\t%s\t%s\n", d.Position, d.Current, d.ID, d.Name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func waitForKWinState(ctx context.Context, probe func(context.Context) (bool, error)) error {
@@ -111,28 +126,40 @@ func waitForKWinState(ctx context.Context, probe func(context.Context) (bool, er
 	}
 }
 
+func writeActiveWindowInfo(ctx context.Context, openPF sessionOpener, out io.Writer) error {
+	pf, err := openPF(contextutil.WithKWinWindowCommandStartup(ctx))
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	active := true
+	handles, err := pf.Windows().WithContext(ctx).List(window.Match{Active: &active})
+	if err != nil {
+		return err
+	}
+	if len(handles) != 1 {
+		return fmt.Errorf("expected one active window, found %d: %w", len(handles), window.ErrWindowNotFound)
+	}
+	if pf.Capability(perfuncted.CapabilityWindows).Backend == "*window.KWinScriptManager" {
+		// KWin's discovery snapshot contains the complete state.
+		// A second inventory could describe a window after it lost focus.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return newCLIJSONEncoder(out).Encode(handles[0].CachedInfo())
+	}
+	info, err := handles[0].WithContext(ctx).Info()
+	if err != nil {
+		return err
+	}
+	return newCLIJSONEncoder(out).Encode(info)
+}
+
 //nolint:gocyclo // Each GUI subcommand has independent validation and explicit fail-closed capability handling.
 func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 	state := &cobra.Command{Use: "active-info", Short: "Show compositor state of the active window as JSON", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			active := true
-			handles, err := pf.Windows().WithContext(cmd.Context()).List(window.Match{Active: &active})
-			if err != nil {
-				return err
-			}
-			if len(handles) != 1 {
-				return fmt.Errorf("expected one active window, found %d: %w", len(handles), window.ErrWindowNotFound)
-			}
-			info, err := handles[0].WithContext(cmd.Context()).Info()
-			if err != nil {
-				return err
-			}
-			return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(info)
+			return writeActiveWindowInfo(cmd.Context(), openPF, cmd.OutOrStdout())
 		},
 	}
 	cursor := &cobra.Command{Use: "cursor", Short: "Query actual compositor cursor coordinates", Args: cobra.NoArgs,

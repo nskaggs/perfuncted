@@ -85,7 +85,7 @@ func TestDocumentationCLIWritesActualMarkdownAndRejectsInvalidDestination(t *tes
 	}
 }
 
-func TestDocumentationAndVersionWritersPropagateFailureAtEveryStage(t *testing.T) {
+func TestDocumentationAndVersionWritersPropagateOutputFailure(t *testing.T) {
 	root := &cobra.Command{Use: "pf"}
 	root.AddCommand(docsCmd(root))
 	target := filepath.Join(t.TempDir(), "docs")
@@ -94,13 +94,10 @@ func TestDocumentationAndVersionWritersPropagateFailureAtEveryStage(t *testing.T
 	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "synthetic output failure") {
 		t.Fatalf("documentation report swallowed output failure: %v", err)
 	}
-	for stage := 1; stage <= 4; stage++ {
-		version := versionCmd()
-		output := &infoFailingWriter{max: stage}
-		version.SetOut(output)
-		if err := version.Execute(); !errors.Is(err, io.ErrClosedPipe) {
-			t.Fatalf("version report stage %d: %v", stage, err)
-		}
+	version := versionCmd()
+	version.SetOut(&infoFailingWriter{max: 1})
+	if err := version.Execute(); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("version report swallowed output failure: %v", err)
 	}
 }
 

@@ -279,11 +279,12 @@ type openConfig struct {
 	required map[Capability]struct{}
 	optional map[Capability]struct{}
 
-	trace       bool
-	traceDelay  time.Duration
-	traceOut    io.Writer
-	logger      *slog.Logger
-	portalInput *input.RemoteDesktopOptions
+	trace        bool
+	traceDelay   time.Duration
+	traceOut     io.Writer
+	logger       *slog.Logger
+	portalInput  *input.RemoteDesktopOptions
+	pointerInput bool
 }
 
 // Option configures Open.
@@ -347,6 +348,15 @@ func selectManagedTargetConfig(kind TargetKind, configs []SessionConfig) Option 
 		cfg = configs[0]
 	}
 	return selectManagedTarget(kind, cfg)
+}
+
+// WithPointerInputStartup allows the automatic input backend to initialize
+// only pointer devices. Use it for sessions that only dispatch pointer input.
+func WithPointerInputStartup() Option {
+	return func(cfg *openConfig) error {
+		cfg.pointerInput = true
+		return nil
+	}
 }
 
 // WithRemoteDesktopInput selects the user-authorized XDG RemoteDesktop portal

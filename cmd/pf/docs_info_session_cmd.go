@@ -17,7 +17,6 @@ import (
 	diagnostic "github.com/nskaggs/perfuncted/v2/internal/diagnostic"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"github.com/spf13/cobra"
-	"github.com/spf13/cobra/doc"
 )
 
 func docsCmd(root *cobra.Command) *cobra.Command {
@@ -30,7 +29,7 @@ func docsCmd(root *cobra.Command) *cobra.Command {
 			if err := os.MkdirAll(dirFlag, 0755); err != nil {
 				return err
 			}
-			if err := doc.GenMarkdownTree(root, dirFlag); err != nil {
+			if err := writeCommandMarkdownTree(root, dirFlag); err != nil {
 				return err
 			}
 			if _, err := os.Stat("/.flatpak-info"); err == nil {
@@ -76,19 +75,13 @@ func versionCmd() *cobra.Command {
 		Short: "Print version information",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			out := cmd.OutOrStdout()
-			if err := writeCLIOutput(out, "pf %s\n", reportedVersion()); err != nil {
-				return err
-			}
-			if err := writeCLIOutput(out, "  commit:  %s\n", commit); err != nil {
-				return err
-			}
-			if err := writeCLIOutput(out, "  date:    %s\n", date); err != nil {
-				return err
-			}
-			return writeCLIOutput(out, "  builtBy: %s\n", builtBy)
+			return writeVersion(cmd.OutOrStdout())
 		},
 	}
+}
+
+func writeVersion(out io.Writer) error {
+	return writeCLIOutput(out, "pf %s\n  commit:  %s\n  date:    %s\n  builtBy: %s\n", reportedVersion(), commit, date, builtBy)
 }
 
 // ── info ────────────────────────────────────────────────────────────────────────────

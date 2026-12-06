@@ -67,7 +67,7 @@ func TestSharedMemoryProxiesIgnoreUnrecognizedEvents(t *testing.T) {
 	}
 }
 
-func TestDispatchReportsDeadlineResetFailureAfterCallbackClosesConnection(t *testing.T) {
+func TestDispatchReportsConnectionClosedByCallback(t *testing.T) {
 	for _, cancelInCallback := range []bool{false, true} {
 		name := "closed"
 		if cancelInCallback {
@@ -109,10 +109,10 @@ func TestDispatchReportsDeadlineResetFailureAfterCallbackClosesConnection(t *tes
 				t.Fatal(err)
 			}
 			err = client.DispatchContext(ctx)
-			if !errors.Is(err, net.ErrClosed) || !strings.Contains(err.Error(), "reset read deadline") {
-				t.Fatalf("closed connection reset error = %v", err)
+			if !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("closed connection error = %v", err)
 			}
-			if cancelInCallback && !errors.Is(err, context.Canceled) {
+			if cancelInCallback && (!errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "reset read deadline")) {
 				t.Fatalf("reset failure lost caller cancellation: %v", err)
 			}
 		})
@@ -383,7 +383,7 @@ func (c *dispatchWatcherContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-func TestDispatchReportsReadAndDeadlineResetFailuresAfterLocalClose(t *testing.T) {
+func TestDispatchReportsReadFailureAfterLocalClose(t *testing.T) {
 	client, _ := newShutdownTestConnection(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -400,8 +400,8 @@ func TestDispatchReportsReadAndDeadlineResetFailuresAfterLocalClose(t *testing.T
 	}
 	select {
 	case err := <-result:
-		if !errors.Is(err, net.ErrClosed) || !strings.Contains(err.Error(), "wl:") || !strings.Contains(err.Error(), "reset read deadline") {
-			t.Fatalf("dispatch lost read or deadline-reset failure: %v", err)
+		if !errors.Is(err, net.ErrClosed) || !strings.Contains(err.Error(), "wl:") {
+			t.Fatalf("dispatch lost read failure: %v", err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("closed transport did not unblock dispatch")

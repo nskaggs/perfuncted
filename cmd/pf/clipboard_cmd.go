@@ -1,6 +1,12 @@
 package main
 
-import "github.com/spf13/cobra"
+import (
+	"context"
+	"io"
+
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/spf13/cobra"
+)
 
 func clipboardCmd(openPF sessionOpener) *cobra.Command {
 	cmd := &cobra.Command{Use: "clipboard", Short: "Clipboard operations"}
@@ -11,22 +17,7 @@ func clipboardCmd(openPF sessionOpener) *cobra.Command {
 		Short: "Print clipboard contents",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			cb := pf.Clipboard().WithContext(cmd.Context())
-			var s string
-			if primary {
-				s, err = cb.GetPrimary()
-			} else {
-				s, err = cb.Get()
-			}
-			if err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "%s", s)
+			return writeClipboardSelection(cmd.Context(), openPF, cmd.OutOrStdout(), primary)
 		},
 	}
 
@@ -37,7 +28,7 @@ func clipboardCmd(openPF sessionOpener) *cobra.Command {
 		Short: "Set clipboard contents",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pf, err := openPF(cmd.Context())
+			pf, err := openPF(contextutil.WithClipboardCommandStartup(cmd.Context()))
 			if err != nil {
 				return err
 			}
@@ -49,6 +40,29 @@ func clipboardCmd(openPF sessionOpener) *cobra.Command {
 	cmd.AddCommand(get, set)
 
 	return cmd
+}
+
+func writeClipboardSelection(ctx context.Context, openPF sessionOpener, out io.Writer, primary bool) error {
+	pf, err := openPF(contextutil.WithClipboardCommandStartup(ctx))
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	cb := pf.Clipboard().WithContext(ctx)
+	var value string
+	if primary {
+		value, err = cb.GetPrimary()
+	} else {
+		value, err = cb.Get()
+	}
+	if err != nil {
+		return err
+	}
+	n, err := io.WriteString(out, value)
+	if err == nil && n != len(value) {
+		return io.ErrShortWrite
+	}
+	return err
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────────────

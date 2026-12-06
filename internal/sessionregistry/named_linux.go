@@ -25,7 +25,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var sessionNamePattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$")
+var sessionNamePattern = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+})
 
 const namedControlClients = 8
 
@@ -113,7 +115,7 @@ func namedProcStart(pid int) (string, error) {
 }
 
 func Reserve(name string) (*Owner, error) {
-	if !sessionNamePattern.MatchString(name) {
+	if !sessionNamePattern().MatchString(name) {
 		return nil, errors.New("invalid session name (1-32 letters, digits, underscores or hyphens)")
 	}
 	root, err := Registry()
@@ -290,7 +292,7 @@ func namedRead(dir *os.File) (Record, error) {
 		return rec, decodeErr
 	}
 	id, err := hex.DecodeString(rec.ID)
-	if err != nil || len(id) != 16 || !sessionNamePattern.MatchString(rec.Name) {
+	if err != nil || len(id) != 16 || !sessionNamePattern().MatchString(rec.Name) {
 		return rec, errors.New("invalid session record")
 	}
 	return rec, nil
@@ -432,7 +434,7 @@ var errNamedStale = errors.New("stale session owner")
 // Recovery removes registry entries only, never signals a process or removes
 // a desktop runtime. Existing session cleanup handles orphaned runtimes.
 func Recover(root *os.File, name string) error {
-	if !sessionNamePattern.MatchString(name) {
+	if !sessionNamePattern().MatchString(name) {
 		return errors.New("invalid session name")
 	}
 	if err := namedCheck(int(root.Fd()), unix.S_IFDIR, 0700, false); err != nil {
@@ -688,7 +690,7 @@ func List(ctx context.Context, root *os.File) ([]Reply, error) {
 	}
 	replies := []Reply{}
 	for _, name := range names {
-		if !sessionNamePattern.MatchString(name) {
+		if !sessionNamePattern().MatchString(name) {
 			continue
 		}
 		reply, callErr := Call(ctx, dir, name, "inspect")
@@ -712,7 +714,7 @@ func List(ctx context.Context, root *os.File) ([]Reply, error) {
 }
 
 // ValidName checks the existing registry name grammar.
-func ValidName(name string) bool { return sessionNamePattern.MatchString(name) }
+func ValidName(name string) bool { return sessionNamePattern().MatchString(name) }
 
 // CloseListener releases the listening endpoint before the owner is retired.
 func (o *Owner) CloseListener() error { return o.listener.Close() }

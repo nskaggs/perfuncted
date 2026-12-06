@@ -46,27 +46,51 @@ func (s operationScope) begin(class operationClass, extra time.Duration) (contex
 		return nil, nil, ErrInvalidArgument
 	}
 	parent := contextutil.Default(s.ctx)
+	var sharedLifetime bool
+	if class == scopeShort && s.core != nil && s.core.ctx != nil {
+		parent, sharedLifetime = contextutil.RepeatedOperationParent(parent, s.core.ctx, ErrSessionClosed, func(ctx context.Context) context.Context {
+			return context.WithValue(ctx, scopeDeadlineKey{}, true)
+		})
+	}
 	if err := contextutil.ErrorWithCause(parent); err != nil {
 		return nil, nil, err
 	}
 	if class == scopeStream {
 		return parent, func(*error) {}, nil
 	}
-	ctx, cancel := context.WithTimeout(parent, s.duration(class, extra))
+	duration := s.duration(class, extra)
+	if sharedLifetime {
+		if ctx, disarm, ok := contextutil.StartRepeatedPointerDeadline(s.ctx, parent, duration); ok {
+			return ctx, func(err *error) {
+				disarm()
+				joinScopeCause(ctx, err)
+			}, nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(parent, duration)
 	// Composite waits retain bounded individual backend attempts.
-	if class != scopeWait && class != scopeDiagnostic && class != scopeCleanup && (class != scopeBatch || s.timeout > 0) {
+	if !sharedLifetime && class != scopeWait && class != scopeDiagnostic && class != scopeCleanup && (class != scopeBatch || s.timeout > 0) {
 		ctx = context.WithValue(ctx, scopeDeadlineKey{}, true)
 	}
-	ctx, cancel, stop := s.bindLifetime(ctx, cancel, class)
+	var stop func() bool
+	if !sharedLifetime {
+		ctx, cancel, stop = s.bindLifetime(ctx, cancel, class)
+	}
 	return ctx, func(err *error) {
-		if *err != nil {
-			if cause := contextutil.ErrorWithCause(ctx); cause != nil && !errors.Is(*err, cause) {
-				*err = errors.Join(*err, cause)
-			}
+		joinScopeCause(ctx, err)
+		if stop != nil {
+			stop()
 		}
-		stop()
 		cancel()
 	}, nil
+}
+
+func joinScopeCause(ctx context.Context, err *error) {
+	if *err != nil {
+		if cause := contextutil.ErrorWithCause(ctx); cause != nil && !errors.Is(*err, cause) {
+			*err = errors.Join(*err, cause)
+		}
+	}
 }
 func (s operationScope) duration(class operationClass, extra time.Duration) time.Duration {
 	policy := DefaultTimeoutPolicy

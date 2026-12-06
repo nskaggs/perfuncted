@@ -120,7 +120,7 @@ func TestKWinCursorPrivateBusRejectsMalformedOrOutOfRangeCoordinates(t *testing.
 func TestKWinFindByIDScriptUsesQuotedLiteral(t *testing.T) {
 	id := "Line\\Path\nQuote'\r"
 	literal := strconv.Quote(id)
-	script := kwinFindByIDScript(id, "org.kde.pflist1", "w.closeWindow();")
+	script := kwinFindByIDScript(id, ":1.42", "org.kde.pflist1", "w.closeWindow();")
 
 	want := "var targetId = " + literal
 	if !strings.Contains(script, want) {
@@ -149,7 +149,7 @@ func TestKWinActionResultByIDReportsUntitledWindowAsFound(t *testing.T) {
 }
 
 func TestKWinFindByIDScriptReportsFoundWithoutReadingCaption(t *testing.T) {
-	script := kwinFindByIDScript("opaque", "org.kde.pflist1", "w.closeWindow();")
+	script := kwinFindByIDScript("opaque", ":1.42", "org.kde.pflist1", "w.closeWindow();")
 
 	if strings.Contains(script, "w.caption") {
 		t.Fatalf("kwinFindByIDScript still reads the caption, which is empty for untitled windows:\n%s", script)
@@ -167,7 +167,7 @@ func TestKWinFindByIDScriptReportsFoundWithoutReadingCaption(t *testing.T) {
 // The action runs after the found marker is set, so a throwing action must
 // still surface as a script error rather than as success.
 func TestKWinFindByIDScriptReportsActionFailureOverFoundMarker(t *testing.T) {
-	script := kwinFindByIDScript("opaque", "org.kde.pflist1", "w.closeWindow();")
+	script := kwinFindByIDScript("opaque", ":1.42", "org.kde.pflist1", "w.closeWindow();")
 
 	marker := strings.Index(script, "found = "+strconv.Quote(kwinScriptFoundResult))
 	action := strings.Index(script, "w.closeWindow();")
@@ -384,10 +384,10 @@ func TestKWinScriptTransportRejectsUnusableTemporaryDirectory(t *testing.T) {
 	}
 	t.Setenv("TMPDIR", notDirectory)
 	called := false
-	path, err := writeKWinScript(func(string) string {
+	path, err := writeKWinScript(func() string {
 		called = true
 		return "callDBus('untrusted');"
-	}, "org.example.private")
+	})
 	if err == nil || !strings.Contains(err.Error(), "temp file") || path != "" {
 		t.Fatalf("unusable temp storage returned path %q, err %v", path, err)
 	}
@@ -404,14 +404,8 @@ func TestKWinScriptTransportRejectsUnusableTemporaryDirectory(t *testing.T) {
 // is later loaded by the privileged KWin scripting D-Bus interface.
 func TestKWinScriptTransportWritesPrivateExactContent(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
-	const service = "org.kde.pflist123_456"
-	want := "callDBus('" + service + "', '/', '" + service + "', 'ReportWindows', 'a\\\\b');"
-	path, err := writeKWinScript(func(got string) string {
-		if got != service {
-			t.Fatalf("builder service = %q, want %q", got, service)
-		}
-		return want
-	}, service)
+	want := `callDBus(':1.42', '/', 'org.kde.pflist123_456', 'ReportWindows', 'sample');`
+	path, err := writeKWinScript(func() string { return want })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,7 +492,7 @@ func TestKWinRunScriptCanceledContextShortCircuits(t *testing.T) {
 	cancel()
 
 	called := false
-	_, err := (&KWinScriptManager{}).runScript(ctx, func(string) string {
+	_, err := (&KWinScriptManager{}).runScript(ctx, func(string, string) string {
 		called = true
 		return ""
 	})
@@ -511,7 +505,7 @@ func TestKWinRunScriptCanceledContextShortCircuits(t *testing.T) {
 }
 
 func TestKWinRunScriptRequiresInitializedBackend(t *testing.T) {
-	_, err := (&KWinScriptManager{}).runScript(context.Background(), func(string) string { return "" })
+	_, err := (&KWinScriptManager{}).runScript(context.Background(), func(string, string) string { return "" })
 	if err == nil || err.Error() != "window/kwinscript: backend not initialised" {
 		t.Fatalf("runScript error = %v, want backend not initialised", err)
 	}
@@ -544,7 +538,8 @@ type syntheticKWinScriptService struct {
 	busAddress              string // private D-Bus used by synthetic runtime acceptance tests
 	conn                    *dbus.Conn
 	mu                      sync.Mutex
-	svc                     string
+	callbackDestination     string
+	callbackInterface       string
 	plugin                  string
 	response                string
 	listOverride            string // test-only synthetic provider reply for multi-window iteration
@@ -563,7 +558,7 @@ type syntheticKWinScriptService struct {
 	closeClientConnOnStart  *dbus.Conn
 }
 
-var syntheticKWinServiceName = regexp.MustCompile(`org\.kde\.pflist[0-9]+_[0-9]+`)
+var syntheticKWinCallback = regexp.MustCompile(`callDBus\(['"](:[0-9]+\.[0-9]+)['"],\s*'/',\s*['"](org\.kde\.pflist[0-9]+_[0-9]+)['"]`)
 
 func (s *syntheticKWinScriptService) Introspect() (string, *dbus.Error) {
 	return "<node><interface name=\"" + kwinScriptIface + "\" /></node>", nil
@@ -593,8 +588,8 @@ func (s *syntheticKWinScriptService) LoadScript(path, plugin string) (int32, *db
 			return 0, dbus.MakeFailedError(err)
 		}
 	}
-	service := syntheticKWinServiceName.FindString(string(data))
-	if service == "" {
+	callback := syntheticKWinCallback.FindStringSubmatch(string(data))
+	if callback == nil {
 		return 0, dbus.MakeFailedError(errors.New("missing callback service in script"))
 	}
 	var response string
@@ -623,7 +618,7 @@ func (s *syntheticKWinScriptService) LoadScript(path, plugin string) (int32, *db
 		}
 	}
 	s.mu.Lock()
-	s.svc = service
+	s.callbackDestination, s.callbackInterface = callback[1], callback[2]
 	s.plugin = plugin
 	s.response = response
 	s.loadCount++
@@ -638,7 +633,8 @@ func (s *syntheticKWinScriptService) LoadScript(path, plugin string) (int32, *db
 }
 func (s *syntheticKWinScriptService) Start() *dbus.Error {
 	s.mu.Lock()
-	svc, response, skip, failStart := s.svc, s.response, s.noCallback, s.failStart
+	destination, iface := s.callbackDestination, s.callbackInterface
+	response, skip, failStart := s.response, s.noCallback, s.failStart
 	closeClientConn := s.closeClientConnOnStart
 	s.startCount++
 	s.mu.Unlock()
@@ -650,7 +646,7 @@ func (s *syntheticKWinScriptService) Start() *dbus.Error {
 		return nil
 	}
 	if !skip {
-		go func() { _ = s.conn.Object(svc, "/").Call(svc+".ReportWindows", 0, response).Err }()
+		go func() { _ = s.conn.Object(destination, "/").Call(iface+".ReportWindows", 0, response).Err }()
 	}
 	return nil
 }

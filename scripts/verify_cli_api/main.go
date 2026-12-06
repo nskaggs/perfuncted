@@ -84,14 +84,15 @@ var manualCLIAPIMethods = map[string]map[string]string{
 		"text": "FindText",
 	},
 	"window": {
-		"active-info": "List",
-		"cursor":      "CursorPosition",
-		"set-desktop": "SetWindowDesktopByID",
-		"keep-above":  "SetKeepAboveByID",
-		"keep-below":  "SetKeepBelowByID",
-		"shade":       "SetShadeByID",
-		"tile":        "TileWindowByID",
-		"float":       "FloatWindowByID",
+		"active-info":  "List",
+		"cursor":       "CursorPosition",
+		"get-geometry": "GeometryByID",
+		"set-desktop":  "SetWindowDesktopByID",
+		"keep-above":   "SetKeepAboveByID",
+		"keep-below":   "SetKeepBelowByID",
+		"shade":        "SetShadeByID",
+		"tile":         "TileWindowByID",
+		"float":        "FloatWindowByID",
 	},
 	"desktop": {
 		"list":   "ListDesktops",
@@ -255,7 +256,6 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 			"close":         true,
 			"find-by-title": true,
 			"fullscreen":    true,
-			"get-geometry":  true,
 			"is-visible":    true,
 			"iterate":       true,
 			"maximize":      true,
@@ -309,6 +309,8 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 		"window": {
 			"Events":  true,
 			"Restore": true,
+			// Commands resolve stable IDs as part of a larger operation.
+			"ResolveID": true,
 		},
 	}
 

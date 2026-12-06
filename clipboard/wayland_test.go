@@ -467,7 +467,7 @@ func TestWaylandOwnerStartFailureCleansPrivateStaging(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer input.Close()
-	owner, done, err := backend.startWaylandOwner(context.Background(), input, func() {})
+	owner, done, err := backend.startWaylandOwner(context.Background(), input, func() {}, "")
 	if owner != nil || done != nil || err == nil || !strings.Contains(err.Error(), "clipboard set") {
 		t.Fatalf("missing owner launched: owner=%v done=%v err=%v", owner, done, err)
 	}
@@ -489,7 +489,7 @@ func TestWaylandOwnerStartsWithoutStderrStaging(t *testing.T) {
 	defer input.Close()
 	t.Setenv("TMPDIR", filepath.Join(dir, "does-not-exist"))
 	backend := &extCmdClipboard{setCmd: []string{"/bin/true"}}
-	owner, done, err := backend.startWaylandOwner(context.Background(), input, func() {})
+	owner, done, err := backend.startWaylandOwner(context.Background(), input, func() {}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +508,7 @@ func TestWaylandOwnerStartReapsExitedProcessAndDeletesDiagnosticFile(t *testing.
 	}
 	defer input.Close()
 	backend := &extCmdClipboard{setCmd: []string{"/bin/true"}}
-	owner, done, err := backend.startWaylandOwner(context.Background(), input, func() {})
+	owner, done, err := backend.startWaylandOwner(context.Background(), input, func() {}, "")
 	if err != nil || owner == nil || done == nil {
 		t.Fatalf("expected synthetic owner: %v %v %v", owner, done, err)
 	}

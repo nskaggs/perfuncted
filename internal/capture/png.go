@@ -21,7 +21,11 @@ func EncodePNG(ctx context.Context, dst io.Writer, img image.Image) error {
 	if err := ValidateImageLayout(img); err != nil {
 		return err
 	}
-	if err := png.Encode(contextutil.Writer(ctx, dst), img); err != nil {
+	// Screenshots are primarily latency-sensitive. BestSpeed is still
+	// lossless and avoids the default compressor's longer search. Keep
+	// stream-size-constrained watch records on their separate encoder.
+	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := encoder.Encode(contextutil.Writer(ctx, dst), img); err != nil {
 		return err
 	}
 	return contextutil.ErrorWithCause(ctx)

@@ -42,3 +42,7 @@ coverage*.out
 # Private improvement audits and implementation plans
 /plans/
 /evidence/
+
+# Local benchmark archives and Python bytecode
+/benchmarks/competitive/historical/
+/benchmarks/competitive/__pycache__/

@@ -250,7 +250,10 @@ func (b *X11Backend) Grab(ctx context.Context, rect image.Rectangle) (image.Imag
 	if err != nil {
 		return nil, err
 	}
-	return decodeBGRA(pixels, size.X, size.Y, size.X*4), nil
+	// The validated XGetImage payload belongs to this reply. Convert it in
+	// place and transfer its storage to the resulting image.
+	convertPackedBGRA(pixels, pixels)
+	return &image.RGBA{Pix: pixels, Stride: size.X * 4, Rect: image.Rectangle{Max: size}}, nil
 }
 
 func (b *X11Backend) grabRootPixels(ctx context.Context, rect image.Rectangle) ([]byte, image.Point, error) {

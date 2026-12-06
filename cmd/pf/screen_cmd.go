@@ -17,6 +17,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/find"
 	captureutil "github.com/nskaggs/perfuncted/v2/internal/capture"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/screen"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
@@ -41,6 +42,22 @@ func singleOutputPhysicalResolution(ctx context.Context, outputs perfuncted.Outp
 		return 0, 0, false
 	}
 	return width, height, true
+}
+
+func writeScreenResolution(ctx context.Context, openPF sessionOpener, out io.Writer) error {
+	pf, err := openPF(contextutil.WithScreenResolutionStartup(ctx))
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	if w, h, ok := singleOutputPhysicalResolution(ctx, pf.Outputs()); ok {
+		return writeCLIOutput(out, "%dx%d\n", w, h)
+	}
+	w, h, err := pf.Screen().WithContext(ctx).Resolution()
+	if err != nil {
+		return err
+	}
+	return writeCLIOutput(out, "%dx%d\n", w, h)
 }
 
 type screenWindowSelector struct {
@@ -669,19 +686,7 @@ Runs until --duration expires or Ctrl+C.`,
 		Short: "Print the screen resolution",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openResolution(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			if w, h, ok := singleOutputPhysicalResolution(cmd.Context(), pf.Outputs()); ok {
-				return writeCLIOutput(cmd.OutOrStdout(), "%dx%d\n", w, h)
-			}
-			w, h, err := pf.Screen().WithContext(cmd.Context()).Resolution()
-			if err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "%dx%d\n", w, h)
+			return writeScreenResolution(cmd.Context(), openResolution, cmd.OutOrStdout())
 		},
 	}
 
@@ -860,6 +865,28 @@ func writePackedRGBAPixels(ctx context.Context, dst io.Writer, img image.Image) 
 		return fmt.Errorf("screen: invalid RGBA frame bounds %v", bounds)
 	}
 	rgba, packed := img.(*image.RGBA)
+	const largeFrameBytes = 16 * 1024 * 1024
+	if packed && rgba.Stride == width*4 && bounds.Dy() <= len(rgba.Pix)/rgba.Stride &&
+		bounds.Dy() > largeFrameBytes/rgba.Stride {
+		// Large packed frames benefit from fewer writes. Keep the batch
+		// size bounded so cancellation is checked during output.
+		remaining := rgba.Pix[:bounds.Dy()*rgba.Stride]
+		for len(remaining) != 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			chunk := remaining[:min(len(remaining), 64*1024)]
+			n, err := dst.Write(chunk)
+			if err != nil {
+				return err
+			}
+			if n != len(chunk) {
+				return io.ErrShortWrite
+			}
+			remaining = remaining[n:]
+		}
+		return nil
+	}
 	var converted *image.RGBA
 	if !packed {
 		// Bound scratch space even when a custom image represents a very wide row.

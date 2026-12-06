@@ -209,13 +209,24 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Manager, error) { 
 	if display := rt.Display(); display != "" && rt.SocketPath() == "" {
 		return openX11Runtime(ctx, display)
 	}
-	compositorKind, detectErr := compositor.DetectRuntimeContext(ctx, rt)
+	// A KDE session hint can start a private bus handshake while Wayland
+	// identifies the compositor. Only the registry-selected backend can
+	// proceed with an operation, including in a nested Wayland session.
+	var pendingKWin <-chan kwinOpenResult
+	if (contextutil.KWinWindowCommandStartup(ctx) || contextutil.VirtualDesktopStartup(ctx)) &&
+		strings.EqualFold(rt.Get("XDG_CURRENT_DESKTOP"), "KDE") &&
+		rt.SocketPath() != "" && rt.Get("DBUS_SESSION_BUS_ADDRESS") != "" {
+		var cancel context.CancelFunc
+		pendingKWin, cancel = beginKWinWindowOpen(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
+		defer cancel()
+	}
+	compositorKind, detectErr := detectWindowCompositor(ctx, rt)
 	if detectErr != nil {
 		return nil, detectErr
 	}
 	switch compositorKind {
 	case compositor.KDE:
-		m, err := NewKWinScriptManagerForBusContext(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
+		m, err := finishKWinWindowOpen(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"), pendingKWin)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, ctxErr
@@ -288,6 +299,15 @@ func openX11Runtime(ctx context.Context, display string) (Manager, error) {
 		return nil, err
 	}
 	return backend, nil
+}
+
+// One-shot Sway commands use IPC after compositor discovery and have no
+// subsequent consumer of the Wayland registry connection.
+func detectWindowCompositor(ctx context.Context, rt env.Runtime) (compositor.Session, error) {
+	if contextutil.WindowDiscoveryStartup(ctx) && rt.Get("SWAYSOCK") != "" {
+		return compositor.DetectOwnedRuntimeContext(ctx, rt)
+	}
+	return compositor.DetectRuntimeContext(ctx, rt)
 }
 
 // ProbeRuntime returns availability details for rt in backend priority order.

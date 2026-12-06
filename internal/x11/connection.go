@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/composite"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/randr"
@@ -82,6 +83,11 @@ func (c *XgbConnection) Close() {
 	c.conn.Close()
 }
 
+// Abort interrupts outstanding requests by closing the connection.
+func (c *XgbConnection) Abort() {
+	c.conn.Abort()
+}
+
 func (c *XgbConnection) Sync() {
 	c.conn.Sync()
 }
@@ -107,6 +113,28 @@ func (c *XgbConnection) GetScreenResourcesCurrent(Window xproto.Window) RandRScr
 	return randr.GetScreenResourcesCurrent(c.conn, Window)
 }
 
+// GetRandRRootSnapshot sends the two independent RandR root requests in one
+// write. Their checked cookies retain their individual reply and error types.
+func (c *XgbConnection) GetRandRRootSnapshot(root xproto.Window) (RandRScreenResourcesCookie, RandROutputPrimaryCookie) {
+	c.conn.ExtLock.RLock()
+	opcode, available := c.conn.Extensions["RANDR"]
+	c.conn.ExtLock.RUnlock()
+	if !available {
+		return nil, nil
+	}
+	var requests [16]byte
+	requests[0], requests[1] = opcode, 25 // GetScreenResourcesCurrent
+	xgb.Put16(requests[2:], 2)
+	xgb.Put32(requests[4:], uint32(root))
+	requests[8], requests[9] = opcode, 31 // GetOutputPrimary
+	xgb.Put16(requests[10:], 2)
+	xgb.Put32(requests[12:], uint32(root))
+	resources := c.conn.NewCookie(true, true)
+	primary := c.conn.NewCookie(true, true)
+	c.conn.NewRequestBatch(requests[:], []*xgb.Cookie{resources, primary})
+	return randr.GetScreenResourcesCurrentCookie{Cookie: resources}, randr.GetOutputPrimaryCookie{Cookie: primary}
+}
+
 func (c *XgbConnection) GetOutputInfo(Output randr.Output, ConfigTimestamp xproto.Timestamp) RandROutputInfoCookie {
 	return randr.GetOutputInfo(c.conn, Output, ConfigTimestamp)
 }
@@ -124,9 +152,23 @@ func (c *XgbConnection) InternAtom(OnlyIfExists bool, NameLen uint16, Name strin
 	return NewXProtoInternAtomCookie(cookie)
 }
 
+// InternAtoms issues at most 32 checked intern requests in one write.
+func (c *XgbConnection) InternAtoms(names []string, dst []xproto.InternAtomCookie) {
+	xproto.InternAtomBatch(c.conn, names, dst)
+}
+
 func (c *XgbConnection) GetProperty(Delete bool, Window xproto.Window, Property, Type xproto.Atom, LongOffset, LongLength uint32) GetPropertyCookie {
 	cookie := xproto.GetProperty(c.conn, Delete, Window, Property, Type, LongOffset, LongLength)
 	return NewXProtoGetPropertyCookie(cookie)
+}
+
+// GetProperties issues one bounded batch of checked reads and fills dst in request order.
+func (c *XgbConnection) GetProperties(reads []xproto.PropertyRead, dst []GetPropertyCookie) {
+	var cookies [xproto.PropertyReadBatchLimit]xproto.GetPropertyCookie
+	xproto.GetPropertyBatch(c.conn, reads, cookies[:len(reads)])
+	for i, cookie := range cookies[:len(reads)] {
+		dst[i] = NewXProtoGetPropertyCookie(cookie)
+	}
 }
 
 func (c *XgbConnection) GetGeometry(Drawable xproto.Drawable) GetGeometryCookie {
@@ -153,6 +195,84 @@ func (c *XgbConnection) QueryPointer(Window xproto.Window) QueryPointerCookie {
 	cookie := xproto.QueryPointer(c.conn, Window)
 	return NewXProtoQueryPointerCookie(cookie)
 }
+
+// SerialPointer processes one checked move or fresh location query at a time
+// on its own authenticated connection.
+type SerialPointer struct {
+	reader  *xgb.SerialReader
+	request [8]byte
+	motion  [40]byte
+}
+
+func OpenSerialPointer(ctx context.Context, display string, expectedRoot xproto.Window) (*SerialPointer, error) {
+	reader, err := xgb.OpenSerialReader(ctx, display)
+	if err != nil {
+		return nil, err
+	}
+	var setup xproto.SetupInfo
+	xproto.SetupInfoRead(reader.SetupBytes(), &setup)
+	index := reader.DefaultScreen()
+	if index < 0 || index >= len(setup.Roots) {
+		_ = reader.Close()
+		return nil, fmt.Errorf("X11: pointer display has no default root")
+	}
+	root := setup.Roots[index].Root
+	if root == 0 || (expectedRoot != 0 && root != expectedRoot) {
+		_ = reader.Close()
+		return nil, fmt.Errorf("X11: pointer display root changed")
+	}
+	q := &SerialPointer{reader: reader}
+	q.request[0] = 38 // QueryPointer
+	xgb.Put16(q.request[2:], 2)
+	xgb.Put32(q.request[4:], uint32(root))
+	q.motion[1] = 2 // XTEST FakeInput
+	xgb.Put16(q.motion[2:], 9)
+	q.motion[4] = xproto.MotionNotify
+	xgb.Put32(q.motion[12:], uint32(root))
+	return q, nil
+}
+
+// Read queries the pointer and reports whether it is on this root.
+func (q *SerialPointer) Read(ctx context.Context) (x, y int, sameScreen bool, err error) {
+	var reply []byte
+	if contextutil.ReusesPointerDeadline(ctx) {
+		reply, err = q.reader.ReadRepeatedReply(ctx, q.request[:])
+	} else {
+		reply, err = q.reader.ReadReply(ctx, q.request[:])
+	}
+	if err != nil {
+		return 0, 0, false, err
+	}
+	return int(int16(xgb.Get16(reply[16:]))), int(int16(xgb.Get16(reply[18:]))), reply[1] == 1, nil
+}
+
+// EnsureXTest resolves and checks the XTEST opcode on this connection.
+func (q *SerialPointer) EnsureXTest(ctx context.Context) error {
+	if q.motion[0] != 0 {
+		return nil
+	}
+	request := [16]byte{98, 0, 4, 0, 5, 0, 0, 0, 'X', 'T', 'E', 'S', 'T'} // QueryExtension
+	reply, err := q.reader.ReadReply(ctx, request[:])
+	if err != nil {
+		return err
+	}
+	if reply[8] != 1 || reply[9] < 128 {
+		return fmt.Errorf("X11: XTEST unavailable on serial pointer connection")
+	}
+	q.motion[0] = reply[9]
+	return nil
+}
+
+func (q *SerialPointer) Move(ctx context.Context, x, y int16) error {
+	xgb.Put16(q.motion[24:], uint16(x))
+	xgb.Put16(q.motion[26:], uint16(y))
+	return q.reader.CheckVoid(ctx, q.motion[:36])
+}
+
+func (q *SerialPointer) Close() error { return q.reader.Close() }
+
+// Interrupt permanently wakes the private connection, even during a query.
+func (q *SerialPointer) Interrupt() { q.reader.Interrupt() }
 
 func (c *XgbConnection) SendEventChecked(Propagate bool, Destination xproto.Window, EventMask uint32, Event string) SendEventCookie {
 	cookie := xproto.SendEventChecked(c.conn, Propagate, Destination, EventMask, Event)

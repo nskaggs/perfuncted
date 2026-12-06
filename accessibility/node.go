@@ -52,32 +52,19 @@ func (b *dbusBackend) readNodeWithCache(ctx context.Context, id, parent NodeID, 
 		node.Interfaces = b.readNodeInterfaces(ctx, id)
 		b.readNodeStates(ctx, id, &node)
 	default:
-		if err := b.property(ctx, id, accessibleIface, "Name", &node.Name); err != nil {
-			node.Warnings = append(node.Warnings, fmt.Sprintf("%s.Name: %v", accessibleIface, err))
+		if err := b.readFreshNodeMetadata(ctx, id, &node); err != nil {
+			return Node{}, err
 		}
-		_ = b.property(ctx, id, accessibleIface, "Description", &node.Description)
-		var childCount int32
-		if err := b.property(ctx, id, accessibleIface, "ChildCount", &childCount); err != nil {
-			node.Warnings = append(node.Warnings, fmt.Sprintf("%s.ChildCount: %v", accessibleIface, err))
-		} else {
-			node.ChildCount = int(maxInt32(childCount))
+	}
+	var attributes *dbus.Call
+	if !allowCache {
+		object, err := b.object(id)
+		if err != nil {
+			return Node{}, err
 		}
-		var role uint32
-		if err := b.call(ctx, id, accessibleIface+".GetRole", nil, &role); err != nil {
-			node.Warnings = append(node.Warnings, fmt.Sprintf("%s.GetRole: %v", accessibleIface, err))
-		} else {
-			node.RoleID = role
-			node.Role = roleName(role)
-		}
-		if err := b.call(ctx, id, accessibleIface+".GetInterfaces", nil, &node.Interfaces); err != nil {
-			node.Warnings = append(node.Warnings, fmt.Sprintf("%s.GetInterfaces: %v", accessibleIface, err))
-		}
-		var states []uint32
-		if err := b.call(ctx, id, accessibleIface+".GetState", nil, &states); err != nil {
-			node.Warnings = append(node.Warnings, fmt.Sprintf("%s.GetState: %v", accessibleIface, err))
-		} else {
-			b.applyStates(states, &node)
-		}
+		// Attributes and component extents are independent. Start both
+		// before waiting for either response on a fresh node.
+		attributes = object.GoWithContext(ctx, accessibleIface+".GetAttributes", 0, nil)
 	}
 	b.readNodeComponent(ctx, id, node.Interfaces, &node)
 	redact := !allowSensitive && b.shouldRedactNodeContent(ctx, id, &node, found)
@@ -86,8 +73,12 @@ func (b *dbusBackend) readNodeWithCache(ctx context.Context, id, parent NodeID, 
 			node.Warnings = append(node.Warnings, fmt.Sprintf("%s: %v", textIface, err))
 		}
 	}
-	if err := b.readNodeAttributes(ctx, id, &node); err != nil && !allowCache {
-		node.Warnings = append(node.Warnings, fmt.Sprintf("%s.GetAttributes: %v", accessibleIface, err))
+	if attributes != nil {
+		if err := storeNodeCall(<-attributes.Done, &node.Attributes); err != nil {
+			node.Warnings = append(node.Warnings, fmt.Sprintf("%s.GetAttributes: %v", accessibleIface, err))
+		}
+	} else {
+		_ = b.call(ctx, id, accessibleIface+".GetAttributes", nil, &node.Attributes)
 	}
 	if redact {
 		redactSensitiveNode(&node)
@@ -106,6 +97,77 @@ func (b *dbusBackend) readNodeWithCache(ctx context.Context, id, parent NodeID, 
 		return Node{}, err
 	}
 	return node, nil
+}
+
+func (b *dbusBackend) readFreshNodeMetadata(ctx context.Context, id NodeID, node *Node) error {
+	// These metadata reads are independent. Role and interface information
+	// must be collected before deciding whether to request node content.
+	const (
+		roleIndex  = 3
+		stateIndex = 5
+	)
+	var childCount int32
+	var role uint32
+	var states []uint32
+	reads := [...]struct {
+		name     string
+		property bool
+		out      any
+		call     *dbus.Call
+	}{
+		{name: "Name", property: true, out: &node.Name},
+		{name: "Description", property: true, out: &node.Description},
+		{name: "ChildCount", property: true, out: &childCount},
+		roleIndex: {name: "GetRole", out: &role},
+		{name: "GetInterfaces", out: &node.Interfaces},
+		stateIndex: {name: "GetState", out: &states},
+	}
+	for i := range reads {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		object, err := b.object(id)
+		if err != nil {
+			if stale := b.generationError(id.Generation); stale != nil {
+				return stale
+			}
+			return err
+		}
+		read := &reads[i]
+		if read.property {
+			read.call = object.GoWithContext(ctx, propertiesIface+".Get", 0, nil, accessibleIface, read.name)
+		} else {
+			read.call = object.GoWithContext(ctx, accessibleIface+"."+read.name, 0, nil)
+		}
+	}
+	var succeeded [len(reads)]bool
+	for i, read := range reads {
+		call := <-read.call.Done
+		var err error
+		if read.property {
+			var value dbus.Variant
+			if err = storeNodeCall(call, &value); err == nil {
+				err = decodeNodeProperty(value, accessibleIface, read.name, read.out)
+			}
+		} else {
+			err = storeNodeCall(call, read.out)
+		}
+		succeeded[i] = err == nil
+		if err != nil && read.name != "Description" {
+			node.Warnings = append(node.Warnings, fmt.Sprintf("%s.%s: %v", accessibleIface, read.name, err))
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	node.ChildCount = int(maxInt32(childCount))
+	if succeeded[roleIndex] {
+		node.RoleID, node.Role = role, roleName(role)
+	}
+	if succeeded[stateIndex] {
+		b.applyStates(states, node)
+	}
+	return nil
 }
 
 func (b *dbusBackend) shouldRedactNodeContent(ctx context.Context, id NodeID, node *Node, cached bool) bool {
@@ -250,20 +312,21 @@ func (b *dbusBackend) readNodeText(ctx context.Context, id NodeID, interfaces []
 	return nil
 }
 
-func (b *dbusBackend) readNodeAttributes(ctx context.Context, id NodeID, node *Node) error {
-	var attrs map[string]string
-	if err := b.call(ctx, id, accessibleIface+".GetAttributes", nil, &attrs); err != nil {
-		return err
-	}
-	node.Attributes = attrs
-	return nil
-}
-
 // readNodeOptional performs best-effort reads for the optional AT-SPI
 // interfaces advertised by GetInterfaces. Every field is independent: a
 // provider that implements only part of an interface must not make the whole
 // node unreadable.
 func (b *dbusBackend) readNodeOptional(ctx context.Context, id NodeID, interfaces []string, node *Node) { //nolint:gocyclo // each optional interface is intentionally isolated.
+	var relations *dbus.Call
+	var relationErr error
+	if len(interfaces) > 0 {
+		var object dbus.BusObject
+		object, relationErr = b.object(id)
+		if relationErr == nil {
+			// Relations are independent of the optional interface reads below.
+			relations = object.GoWithContext(ctx, accessibleIface+".GetRelationSet", 0, nil)
+		}
+	}
 	if !node.Redacted && contains(interfaces, valueIface) {
 		value := &ValueInfo{}
 		if err := b.propertyFloat(ctx, id, valueIface, "CurrentValue", &value.Current); err == nil {
@@ -336,19 +399,21 @@ func (b *dbusBackend) readNodeOptional(ctx context.Context, id NodeID, interface
 			node.Warnings = append(node.Warnings, fmt.Sprintf("%s: no readable document properties", documentIface))
 		}
 	}
-	if len(interfaces) > 0 {
-		b.readNodeRelations(ctx, id, node)
+	if relations != nil {
+		relationErr = b.readNodeRelations(<-relations.Done, node)
+	}
+	if relationErr != nil {
+		node.Warnings = append(node.Warnings, fmt.Sprintf("%s.GetRelationSet: %v", accessibleIface, relationErr))
 	}
 }
 
-func (b *dbusBackend) readNodeRelations(ctx context.Context, id NodeID, node *Node) {
+func (b *dbusBackend) readNodeRelations(call *dbus.Call, node *Node) error {
 	var relations []struct {
 		RelationType uint32
 		Targets      []objectRef
 	}
-	if err := b.call(ctx, id, accessibleIface+".GetRelationSet", nil, &relations); err != nil {
-		node.Warnings = append(node.Warnings, fmt.Sprintf("%s.GetRelationSet: %v", accessibleIface, err))
-		return
+	if err := storeNodeCall(call, &relations); err != nil {
+		return err
 	}
 	for _, relation := range relations {
 		name := relationName(relation.RelationType)
@@ -364,6 +429,7 @@ func (b *dbusBackend) readNodeRelations(ctx context.Context, id NodeID, node *No
 			}
 		}
 	}
+	return nil
 }
 
 func (b *dbusBackend) propertyFloat(ctx context.Context, id NodeID, iface, name string, out *float64) error {
@@ -394,7 +460,11 @@ func (b *dbusBackend) call(ctx context.Context, id NodeID, method string, args [
 	if args == nil {
 		args = []any{}
 	}
-	err = obj.CallWithContext(ctx, method, 0, args...).Store(out)
+	return storeNodeCall(obj.CallWithContext(ctx, method, 0, args...), out)
+}
+
+func storeNodeCall(call *dbus.Call, out any) error {
+	err := call.Store(out)
 	if err != nil && isDisconnectedDBusError(err) {
 		return fmt.Errorf("%w: %w", ErrDisconnected, err)
 	}
@@ -406,6 +476,10 @@ func (b *dbusBackend) property(ctx context.Context, id NodeID, iface, name strin
 	if err := b.call(ctx, id, propertiesIface+".Get", []any{iface, name}, &variant); err != nil {
 		return err
 	}
+	return decodeNodeProperty(variant, iface, name, out)
+}
+
+func decodeNodeProperty(variant dbus.Variant, iface, name string, out any) error {
 	value := variant.Value()
 	switch dst := out.(type) {
 	case *string:

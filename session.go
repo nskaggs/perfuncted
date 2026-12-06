@@ -55,9 +55,10 @@ type sessionCore struct {
 	config          SessionConfig
 	startupObserver StartupPhaseObserver
 	portalInput     *input.RemoteDesktopOptions
+	pointerInput    bool
 	timeoutInput    TimeoutPolicy
 	hasTimeoutInput bool
-	target          DesktopTarget
+	targetKind      TargetKind
 	env             env.Runtime
 	tracer          *diagnostic.Tracer
 	infra           *sessionInfra
@@ -125,6 +126,7 @@ func openConfiguredSession(ctx context.Context, cfg openConfig) (*sessionCore, e
 		config:          cfg.target.config,
 		startupObserver: cfg.startupObserver,
 		portalInput:     cfg.portalInput,
+		pointerInput:    cfg.pointerInput,
 		timeoutInput:    timeoutInput,
 		hasTimeoutInput: true,
 		capabilities:    make(map[Capability]CapabilityStatus, len(allCapabilities)),
@@ -210,10 +212,7 @@ func (s *sessionCore) resolveRuntime(ctx context.Context, target targetSelection
 	default:
 		return fmt.Errorf("perfuncted: unknown target kind %q", target.kind)
 	}
-	s.target = DesktopTarget{
-		kind: target.kind,
-		env:  s.env.EnvList(),
-	}
+	s.targetKind = target.kind
 	return nil
 }
 
@@ -373,6 +372,9 @@ func (s *sessionCore) openCapabilityContext(ctx context.Context, capability Capa
 				if s.portalInput != nil {
 					return openRemoteDesktopInput(ctx, s.env, *s.portalInput)
 				}
+				if s.pointerInput {
+					return input.OpenPointerRuntimeContext(ctx, s.env, maxX, maxY)
+				}
 				return openInput(ctx, s.env, maxX, maxY)
 			},
 			nil,
@@ -395,7 +397,12 @@ func (s *sessionCore) openCapabilityContext(ctx context.Context, capability Capa
 	case CapabilityOutputs:
 		return openCapabilityBackend(
 			ctx, s.Timeouts().Startup, capability,
-			func(ctx context.Context) (output.Lister, error) { return openOutput(ctx, s.env) },
+			func(ctx context.Context) (output.Lister, error) {
+				if reader, ok := s.screen.backend().(interface{ OutputLister() output.Lister }); ok {
+					return reader.OutputLister(), nil
+				}
+				return openOutput(ctx, s.env)
+			},
 			nil,
 			func(backend output.Lister) { s.outputs.Install(backend) },
 		)
@@ -532,10 +539,10 @@ func (s *sessionCore) Timeouts() TimeoutPolicy {
 
 // Target returns the exact immutable desktop target.
 func (s *sessionCore) Target() DesktopTarget {
-	if s == nil {
+	if s == nil || s.targetKind == "" {
 		return DesktopTarget{}
 	}
-	return s.target.clone()
+	return DesktopTarget{kind: s.targetKind, env: s.env.EnvList()}
 }
 
 // Env returns a copy of the process environment that routes child processes to

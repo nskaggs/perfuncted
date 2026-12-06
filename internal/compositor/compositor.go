@@ -62,6 +62,34 @@ func DetectRuntimeContext(ctx context.Context, rt env.Runtime) (Session, error) 
 // InspectRuntimeContext identifies the compositor and transfers an optional
 // registry session so follow-up probes can reuse the same connection.
 func InspectRuntimeContext(ctx context.Context, rt env.Runtime) (Session, *wl.Session, error) {
+	return inspectRuntimeContext(ctx, rt, probeGlobalsContext)
+}
+
+// InspectOwnedRuntimeContext provides an independent registry connection for
+// backends that release their own compositor objects by disconnecting.
+func InspectOwnedRuntimeContext(ctx context.Context, rt env.Runtime) (Session, *wl.Session, error) {
+	return inspectRuntimeContext(ctx, rt, func(ctx context.Context, rt env.Runtime) (Session, *wl.Session) {
+		return probeGlobals(ctx, rt, wl.NewOwnedSessionContext)
+	})
+}
+
+// DetectOwnedRuntimeContext uses a private registry that keeps only the
+// interfaces needed for compositor identification.
+func DetectOwnedRuntimeContext(ctx context.Context, rt env.Runtime) (Session, error) {
+	kind, registry, err := inspectRuntimeContext(ctx, rt, func(ctx context.Context, rt env.Runtime) (Session, *wl.Session) {
+		return probeGlobals(ctx, rt, func(ctx context.Context, sock string) (*wl.Session, error) {
+			return wl.NewOwnedFilteredSessionContext(ctx, sock, func(iface string) bool {
+				return compositorInterface(iface) != Unknown
+			})
+		})
+	})
+	if registry != nil {
+		_ = registry.Close()
+	}
+	return kind, err
+}
+
+func inspectRuntimeContext(ctx context.Context, rt env.Runtime, probe func(context.Context, env.Runtime) (Session, *wl.Session)) (Session, *wl.Session, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return Unknown, nil, err
@@ -74,7 +102,7 @@ func InspectRuntimeContext(ctx context.Context, rt env.Runtime) (Session, *wl.Se
 	// specific privileged protocol globals while leaving shared decoration
 	// protocols. When no compositor-specific protocol is visible, preserve
 	// an explicit Sway/wlroots session hint rather than mislabeling the socket.
-	if s, registry := probeGlobalsContext(ctx, rt); registry != nil {
+	if s, registry := probe(ctx, rt); registry != nil {
 		if s != Unknown {
 			return s, registry, nil
 		}
@@ -146,32 +174,28 @@ func desktopHasID(desktops, name string) bool {
 // presence, so nested sway/Hyprland sessions inside a KDE desktop are
 // correctly identified as wlroots.
 func probeGlobalsContext(ctx context.Context, rt env.Runtime) (Session, *wl.Session) {
+	return probeGlobals(ctx, rt, wl.NewSessionContext)
+}
+
+func probeGlobals(ctx context.Context, rt env.Runtime, open func(context.Context, string) (*wl.Session, error)) (Session, *wl.Session) {
 	sock := rt.SocketPath()
 	if sock == "" {
 		return 0, nil
 	}
 	// Use the Session helper to connect and synchronously collect globals.
-	s, err := wl.NewSessionContext(ctx, sock)
+	s, err := open(ctx, sock)
 	if err != nil {
 		return 0, nil
 	}
 
 	var hasWlroots, hasKDE, hasGNOME bool
 	for _, ev := range s.GlobalsSnapshot() {
-		iface := ev.Interface
-		switch iface {
-		case "zwlr_screencopy_manager_v1",
-			"zwlr_foreign_toplevel_manager_v1",
-			"zwlr_virtual_keyboard_manager_v1",
-			"zwlr_virtual_pointer_manager_v1":
+		switch compositorInterface(ev.Interface) {
+		case Wlroots:
 			hasWlroots = true
-		case "org_kde_plasma_shell", "kde_plasma_shell":
-			// A shared org_kde_* extension is not proof of KWin. Sway
-			// also advertises KDE server-decoration protocols; Flatpak's
-			// Wayland proxy can filter wlroots-specific globals, leaving
-			// the shared decoration extension as a false KDE signal.
+		case KDE:
 			hasKDE = true
-		case "gtk_shell1", "gtk_surface1":
+		case GNOME:
 			hasGNOME = true
 		}
 	}
@@ -186,6 +210,24 @@ func probeGlobalsContext(ctx context.Context, rt env.Runtime) (Session, *wl.Sess
 		return GNOME, s
 	default:
 		return Unknown, s
+	}
+}
+
+func compositorInterface(iface string) Session {
+	switch iface {
+	case "zwlr_screencopy_manager_v1",
+		"zwlr_foreign_toplevel_manager_v1",
+		"zwlr_virtual_keyboard_manager_v1",
+		"zwlr_virtual_pointer_manager_v1":
+		return Wlroots
+	case "org_kde_plasma_shell", "kde_plasma_shell":
+		// Sway also advertises KDE decoration interfaces. Those shared
+		// interfaces alone do not identify KWin.
+		return KDE
+	case "gtk_shell1", "gtk_surface1":
+		return GNOME
+	default:
+		return Unknown
 	}
 }
 

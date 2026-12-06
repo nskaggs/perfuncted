@@ -106,7 +106,8 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Lister, error) {
 			return nil, err
 		}
 		if wl.SocketReachable(sock) {
-			lister, err := NewWaylandListerContext(ctx, sock)
+			oneShot := contextutil.OutputListStartup(ctx) && rt.Get("WAYLAND_SOCKET") == ""
+			lister, err := newWaylandListerContext(ctx, sock, oneShot)
 			if err != nil {
 				return nil, err
 			}
@@ -126,7 +127,7 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Lister, error) {
 // openX11Lister avoids returning a typed-nil *X11Lister through the Lister
 // interface when the X11 connection cannot be established.
 func openX11Lister(ctx context.Context, display string) (Lister, error) {
-	lister, err := newX11ListerContext(ctx, display)
+	lister, err := NewX11ListerContext(ctx, display)
 	if err != nil {
 		return nil, err
 	}

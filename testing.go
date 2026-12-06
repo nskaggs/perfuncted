@@ -47,12 +47,9 @@ func newSessionForTesting(
 			map[Capability]CapabilityStatus,
 			len(allCapabilities),
 		),
-		closeDone: make(chan struct{}),
-		env:       env.FromEnviron([]string{}),
-		target: DesktopTarget{
-			kind: TargetExplicit,
-			env:  []string{},
-		},
+		closeDone:  make(chan struct{}),
+		env:        env.FromEnviron([]string{}),
+		targetKind: TargetExplicit,
 	}
 	session.ctx, session.cancel = context.WithCancel(context.Background())
 	// Test sessions retain a bounded action history without writing to the

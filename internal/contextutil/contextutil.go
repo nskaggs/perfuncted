@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync/atomic"
 	"time"
 )
 
@@ -94,4 +95,197 @@ func WithNoninteractiveStartup(ctx context.Context) context.Context {
 // noninteractive resources.
 func NoninteractiveStartup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(noninteractiveStartupKey{}) == true
+}
+
+type serialPointerOperationsKey struct{}
+
+// WithSerialPointerOperations enables a private X11 request/reply connection for
+// repeated pointer operations in an uncontrolled input script.
+func WithSerialPointerOperations(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), serialPointerOperationsKey{}, true)
+}
+
+func SerialPointerOperations(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(serialPointerOperationsKey{}) == true
+}
+
+type virtualDesktopStartupKey struct{}
+
+type swayActivationObservationKey struct{}
+
+func WithSwayActivationObservation(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), swayActivationObservationKey{}, true)
+}
+
+func SwayActivationObservation(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(swayActivationObservationKey{}) == true
+}
+
+// WithVirtualDesktopStartup scopes window startup to a virtual desktop command.
+func WithVirtualDesktopStartup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), virtualDesktopStartupKey{}, true)
+}
+
+func VirtualDesktopStartup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(virtualDesktopStartupKey{}) == true
+}
+
+type clipboardCommandStartupKey struct{}
+
+// WithClipboardCommandStartup scopes acquisition to one clipboard command.
+func WithClipboardCommandStartup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), clipboardCommandStartupKey{}, true)
+}
+
+// ClipboardCommandStartup reports whether acquisition is scoped to one clipboard command.
+func ClipboardCommandStartup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(clipboardCommandStartupKey{}) == true
+}
+
+type keyboardCommandStartupKey struct{}
+
+// WithKeyboardCommandStartup scopes virtual input setup to one keyboard command.
+func WithKeyboardCommandStartup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), keyboardCommandStartupKey{}, true)
+}
+
+func KeyboardCommandStartup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(keyboardCommandStartupKey{}) == true
+}
+
+type clipboardOwnerExecutableKey struct{}
+
+// WithClipboardOwnerExecutable identifies the CLI executable that can serve
+// Wayland clipboard data after its parent command returns.
+func WithClipboardOwnerExecutable(ctx context.Context, path string) context.Context {
+	return context.WithValue(Default(ctx), clipboardOwnerExecutableKey{}, path)
+}
+
+func ClipboardOwnerExecutable(ctx context.Context) string {
+	path, _ := Default(ctx).Value(clipboardOwnerExecutableKey{}).(string)
+	return path
+}
+
+type pointerQueryStartupKey struct{}
+
+// WithPointerQueryStartup requests pointer reads in a scoped input connection.
+func WithPointerQueryStartup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), pointerQueryStartupKey{}, true)
+}
+
+// PointerQueryStartup reports whether the scoped connection needs pointer reads.
+func PointerQueryStartup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(pointerQueryStartupKey{}) == true
+}
+
+type pointerMoveStartupKey struct{}
+
+// WithPointerMoveStartup requests checked moves in a scoped input connection.
+func WithPointerMoveStartup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), pointerMoveStartupKey{}, true)
+}
+
+func PointerMoveStartup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(pointerMoveStartupKey{}) == true
+}
+
+type outputListStartupKey struct{}
+
+// WithOutputListStartup scopes Wayland output discovery to a single CLI list.
+func WithOutputListStartup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), outputListStartupKey{}, true)
+}
+
+func OutputListStartup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(outputListStartupKey{}) == true
+}
+
+type screenResolutionStartupKey struct{}
+
+// WithScreenResolutionStartup marks a CLI session that only reads dimensions.
+func WithScreenResolutionStartup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), screenResolutionStartupKey{}, true)
+}
+
+func ScreenResolutionStartup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(screenResolutionStartupKey{}) == true
+}
+
+type windowDiscoveryStartupKey struct{}
+
+// WithWindowDiscoveryStartup marks a CLI session that immediately discovers
+// windows and refreshes the selected identities before acting or reporting.
+func WithWindowDiscoveryStartup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), windowDiscoveryStartupKey{}, true)
+}
+
+func WindowDiscoveryStartup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(windowDiscoveryStartupKey{}) == true
+}
+
+type activeTitleStartupKey struct{}
+
+// WithActiveTitleStartup scopes window initialization to one CLI title query.
+func WithActiveTitleStartup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), activeTitleStartupKey{}, true)
+}
+
+func ActiveTitleStartup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(activeTitleStartupKey{}) == true
+}
+
+type kwinWindowCommandStartupKey struct{}
+
+// WithKWinWindowCommandStartup marks a CLI operation that calls the KWin
+// interface it needs directly, without a separate startup probe.
+func WithKWinWindowCommandStartup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), kwinWindowCommandStartupKey{}, true)
+}
+
+func KWinWindowCommandStartup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(kwinWindowCommandStartupKey{}) == true
+}
+
+type x11GeometryLookupKey struct{}
+
+// WithX11GeometryLookup scopes the CLI lookup to verified identity, title,
+// and frame geometry.
+func WithX11GeometryLookup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), x11GeometryLookupKey{}, true)
+}
+
+func X11GeometryLookup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(x11GeometryLookupKey{}) == true
+}
+
+type kwinGeometryInfoKey struct{}
+
+// WithKWinGeometryInfo scopes an ID lookup to its caption and frame geometry.
+func WithKWinGeometryInfo(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), kwinGeometryInfoKey{}, true)
+}
+
+func KWinGeometryInfo(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(kwinGeometryInfoKey{}) == true
+}
+
+type desktopSwitchObservationKey struct{}
+
+// WithDesktopSwitchObservation records whether the backend verified this switch.
+func WithDesktopSwitchObservation(ctx context.Context) (context.Context, func() bool) {
+	var observed atomic.Bool
+	return context.WithValue(Default(ctx), desktopSwitchObservationKey{}, &observed), observed.Load
+}
+
+// DesktopSwitchObservationRequested reports whether the caller can consume the
+// backend's verification of the selected desktop.
+func DesktopSwitchObservationRequested(ctx context.Context) bool {
+	return ctx.Value(desktopSwitchObservationKey{}) != nil
+}
+
+// RecordDesktopSwitchObservation records an authoritative current desktop reply.
+func RecordDesktopSwitchObservation(ctx context.Context) {
+	if observed, ok := ctx.Value(desktopSwitchObservationKey{}).(*atomic.Bool); ok {
+		observed.Store(true)
+	}
 }

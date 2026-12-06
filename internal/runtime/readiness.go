@@ -87,7 +87,16 @@ func pollCondition(ctx context.Context, process *SessionProcess, attempts int, i
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	for i := 0; i < attempts; i++ {
+	// Fresh managed sockets often become ready before the first regular
+	// tick. Check once sooner without shortening the configured wait budget.
+	const earlySocketProbe = 20 * time.Millisecond
+	var early <-chan time.Time
+	if process != nil && attempts > 1 && interval > earlySocketProbe {
+		timer := time.NewTimer(earlySocketProbe)
+		defer timer.Stop()
+		early = timer.C
+	}
+	for i := 0; i < attempts; {
 		if err := interrupted(); err != nil {
 			return err
 		}
@@ -108,7 +117,11 @@ func pollCondition(ctx context.Context, process *SessionProcess, attempts int, i
 			return interrupted()
 		case <-exited:
 			return interrupted()
+		case <-early:
+			early = nil
 		case <-ticker.C:
+			early = nil
+			i++
 		}
 	}
 	if err := interrupted(); err != nil {

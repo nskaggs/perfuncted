@@ -4434,7 +4434,7 @@ func TestLaunchDoesNotReintroduceHostAccessibilityBus(t *testing.T) {
 	t.Setenv("AT_SPI_BUS_ADDRESS", "unix:path=/host/legacy-accessibility-bus")
 	session := newSessionForTesting(nil, nil, nil, nil, nil)
 	session.env = env.FromEnviron([]string{"PATH=" + os.Getenv("PATH")})
-	session.target = DesktopTarget{kind: TargetHeadless, env: session.env.EnvList()}
+	session.targetKind = TargetHeadless
 	t.Cleanup(func() { _ = session.Close() })
 
 	var stdout bytes.Buffer

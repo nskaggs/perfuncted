@@ -3,12 +3,13 @@ package input
 import (
 	"context"
 	"errors"
-	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
-	"github.com/nskaggs/perfuncted/v2/internal/x11"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+	"github.com/nskaggs/perfuncted/v2/internal/x11"
 )
 
 // Internal XTEST helpers must refuse canceled operations before touching an
@@ -21,7 +22,7 @@ func TestXTestInternalDispatchRejectsCanceledOperationsBeforeX11Access(t *testin
 		name string
 		run  func() error
 	}{
-		{"pointer movement", func() error { return backend.mouseMove(ctx, 12, 34) }},
+		{"pointer movement", func() error { return backend.mouseMove(ctx, 12, 34, true) }},
 		{"button event", func() error { return backend.mouseButton(ctx, xproto.ButtonPress, 1) }},
 		{"scroll", func() error { return backend.scroll(ctx, 4, 1) }},
 		{"text preflight", func() error { return backend.validateTextKeysyms(ctx, "a") }},

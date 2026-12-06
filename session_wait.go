@@ -738,10 +738,15 @@ func windowClosed(target *windowState) Condition {
 			}
 			ctx, cancel := session.windows.backendContext(ctx, session.Timeouts().Medium)
 			defer cancel()
-			_, err := backend.InfoByID(
-				ctx,
-				target.id.native,
-			)
+			var err error
+			switch backend := backend.(type) {
+			case *window.X11Backend:
+				err = backend.CheckClientID(ctx, target.id.native)
+			case *window.KWinScriptManager:
+				err = backend.CheckWindowID(ctx, target.id.native)
+			default:
+				_, err = backend.InfoByID(ctx, target.id.native)
+			}
 			if cancelErr := contextutil.ErrorWithCause(ctx); cancelErr != nil {
 				return false, cancelErr
 			}

@@ -3,12 +3,37 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/spf13/cobra"
 )
 
 //nolint:gocyclo // Cobra command assembly is intentionally centralized
+func writeFindColor(ctx context.Context, openPF sessionOpener, out io.Writer, rect, target string, tolerance int) error {
+	r, err := parseRect(rect)
+	if err != nil {
+		return err
+	}
+	c, err := parseColor(target)
+	if err != nil {
+		return err
+	}
+	if tolerance < 0 || tolerance > 255 {
+		return fmt.Errorf("invalid --tolerance %d (want 0..255)", tolerance)
+	}
+	pf, err := openPF(ctx)
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	pt, err := pf.Screen().WithContext(ctx).FindColor(r, c, tolerance)
+	if err != nil {
+		return err
+	}
+	return writeCLIOutput(out, "%d,%d\n", pt.X, pt.Y)
+}
+
 func findCmd(
 	openPF sessionOpener,
 ) *cobra.Command {
@@ -263,27 +288,7 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 		Short: "Find the first pixel matching a colour within tolerance",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			r, err := parseRect(colorRectFlag)
-			if err != nil {
-				return err
-			}
-			c, err := parseColor(colorTargetFlag)
-			if err != nil {
-				return err
-			}
-			if colorTolerance < 0 || colorTolerance > 255 {
-				return fmt.Errorf("invalid --tolerance %d (want 0..255)", colorTolerance)
-			}
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			pt, err := pf.Screen().WithContext(cmd.Context()).FindColor(r, c, colorTolerance)
-			if err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "%d,%d\n", pt.X, pt.Y)
+			return writeFindColor(cmd.Context(), openPF, cmd.OutOrStdout(), colorRectFlag, colorTargetFlag, colorTolerance)
 		},
 	}
 	findColor.Flags().StringVar(&colorRectFlag, "rect", "", "search area x0,y0,x1,y1 (required)")

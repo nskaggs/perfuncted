@@ -237,8 +237,11 @@ func launchDiscoveryError(target *perfuncted.Window, err error) error {
 }
 
 func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle, selection *launchSelection, before map[string]bool, done *<-chan error) (*perfuncted.Window, error) {
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
+	const poll = 100 * time.Millisecond
+	timer := time.NewTimer(poll)
+	stopAndDrainTimer(timer)
+	defer timer.Stop()
+	firstPollWindow := time.Now().Add(poll)
 	var candidate launchCandidate
 	for {
 		if err := ctx.Err(); err != nil {
@@ -267,10 +270,22 @@ func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle
 			}
 			continue
 		}
+		delay := poll
+		if !candidate.since.IsZero() {
+			// Recheck at the actual end of the uniqueness interval even
+			// when its deadline falls between regular poll times.
+			delay = min(delay, time.Until(candidate.since.Add(launchStabilization)))
+		} else if remaining := time.Until(firstPollWindow); remaining > 0 {
+			// Catch promptly mapped windows without increasing polling
+			// for applications that take longer to start.
+			delay = min(25*time.Millisecond, remaining)
+		}
+		timer.Reset(delay)
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case err := <-*done:
+			stopAndDrainTimer(timer)
 			*done = nil
 			priorPID := selection.usesPID()
 			exitErr := selection.launcherExited(err)
@@ -278,7 +293,7 @@ func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle
 			if exitErr != nil {
 				return nil, exitErr
 			}
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }

@@ -1,0 +1,396 @@
+diff --git a/source/serial.go b/final/serial.go
+new file mode 100644
+index 00000000..a72e9aee
+--- /dev/null
++++ b/final/serial.go
+@@ -0,0 +1,111 @@
++package xgb
++
++import (
++	"context"
++	"fmt"
++	"io"
++	"time"
++)
++
++// SerialReader owns a private X11 connection for requests with fixed replies
++// and checked void requests. A caller must serialize its requests.
++type SerialReader struct {
++	conn      *Conn
++	socket    io.ReadWriteCloser
++	interrupt func()
++	frame     [32]byte
++}
++
++// OpenSerialReader uses the usual XGB display and authority handshake.
++func OpenSerialReader(ctx context.Context, display string) (*SerialReader, error) {
++	if display == "" {
++		return nil, fmt.Errorf("xgb: serial reader requires an explicit display")
++	}
++	setup, cancel := context.WithTimeout(ctx, 5*time.Second)
++	defer cancel()
++	c := &Conn{}
++	if err := c.connectContext(setup, display); err != nil {
++		return nil, err
++	}
++	socket, interrupt := serialTransport(c.conn)
++	return &SerialReader{conn: c, socket: socket, interrupt: interrupt}, nil
++}
++
++func (r *SerialReader) DefaultScreen() int { return r.conn.DefaultScreen }
++func (r *SerialReader) SetupBytes() []byte { return r.conn.SetupBytes }
++func (r *SerialReader) Close() error       { return r.socket.Close() }
++
++// ReadReply sends one request and returns its reply, valid until the next
++// request. Cancellation during I/O or a broken frame closes the connection.
++func (r *SerialReader) ReadReply(ctx context.Context, request []byte) ([]byte, error) {
++	return r.roundTrip(ctx, request, false)
++}
++
++// CheckVoid checks one request by sending a GetInputFocus barrier after it.
++func (r *SerialReader) CheckVoid(ctx context.Context, request []byte) error {
++	_, err := r.roundTrip(ctx, append(request, r.conn.getInputFocusRequest()...), true)
++	return err
++}
++
++func (r *SerialReader) roundTrip(ctx context.Context, request []byte, checkedVoid bool) ([]byte, error) {
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
++	stop := context.AfterFunc(ctx, r.interrupt)
++	reply, err := r.readReply(request, checkedVoid)
++	if !stop() {
++		_ = r.Close()
++	}
++	if ctxErr := ctx.Err(); ctxErr != nil {
++		return nil, ctxErr
++	}
++	return reply, err
++}
++
++func (r *SerialReader) readReply(request []byte, checkedVoid bool) (_ []byte, resultErr error) {
++	defer func() {
++		if resultErr != nil {
++			_ = r.Close()
++		}
++	}()
++	sequence := r.conn.newSequenceId()
++	if checkedVoid {
++		sequence = r.conn.newSequenceId()
++	}
++	n, err := r.socket.Write(request)
++	if err != nil {
++		return nil, err
++	}
++	if n != len(request) {
++		return nil, io.ErrShortWrite
++	}
++	for {
++		frame := r.frame[:]
++		if _, err := io.ReadFull(r.socket, frame); err != nil {
++			return nil, err
++		}
++		switch frame[0] {
++		case 0, 1:
++			observed := Get16(frame[2:])
++			if observed != sequence && !(checkedVoid && frame[0] == 0 && observed == sequence-1) {
++				return nil, fmt.Errorf("xgb: unexpected reply sequence %d, want %d", observed, sequence)
++			}
++			if frame[0] == 0 {
++				if decode := r.conn.errorDecoder(int(frame[1])); decode != nil {
++					return nil, decode(frame)
++				}
++				return nil, fmt.Errorf("xgb: unexpected error code %d", frame[1])
++			}
++			if Get32(frame[4:]) != 0 {
++				return nil, fmt.Errorf("xgb: unexpected payload in fixed reply")
++			}
++			return frame, nil
++		default:
++			if frame[0]&127 == 35 { // GenericEvent can carry a trailing payload.
++				if _, err := readGenericEvent(r.socket, frame); err != nil {
++					return nil, err
++				}
++			}
++		}
++	}
++}
+diff --git a/source/serial_linux.go b/final/serial_linux.go
+new file mode 100644
+index 00000000..19006dbb
+--- /dev/null
++++ b/final/serial_linux.go
+@@ -0,0 +1,28 @@
++package xgb
++
++import (
++	"io"
++	"net"
++
++	"golang.org/x/sys/unix"
++)
++
++// A local fixed-reply stream can wait for X11 directly on the calling
++// thread. Shutdown wakes blocking reads and writes when the request ends.
++func serialTransport(conn net.Conn) (io.ReadWriteCloser, func()) {
++	if local, ok := conn.(*net.UnixConn); ok {
++		file, err := local.File()
++		if err == nil {
++			raw, err := file.SyscallConn()
++			if err == nil {
++				_ = local.Close()
++				_ = file.Fd() // Switch this privately owned socket to blocking I/O.
++				return file, func() {
++					_ = raw.Control(func(fd uintptr) { _ = unix.Shutdown(int(fd), unix.SHUT_RDWR) })
++				}
++			}
++			_ = file.Close()
++		}
++	}
++	return conn, func() { _ = conn.Close() }
++}
+diff --git a/source/serial_other.go b/final/serial_other.go
+new file mode 100644
+index 00000000..d9f31952
+--- /dev/null
++++ b/final/serial_other.go
+@@ -0,0 +1,12 @@
++//go:build !linux
++
++package xgb
++
++import (
++	"io"
++	"net"
++)
++
++func serialTransport(conn net.Conn) (io.ReadWriteCloser, func()) {
++	return conn, func() { _ = conn.Close() }
++}
+diff --git a/source/xgb.go b/final/xgb.go
+index 5150b0aa..a9b4769e 100644
+--- a/source/xgb.go
++++ b/final/xgb.go
+@@ -1,6 +1,7 @@
+ package xgb
+ 
+ import (
++	"bufio"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -30,11 +31,6 @@ const (
+ 	// that expensive.
+ 	xidBuffer = 5
+ 
+-	// seqBuffer represents the queue size of the sequence number channel.
+-	// I don't think this value matters much, since sequence number generation
+-	// is not that expensive.
+-	seqBuffer = 5
+-
+ 	// reqBuffer represents the queue size of the number of requests that
+ 	// can be made until new ones block. This value seems OK.
+ 	reqBuffer = 100
+@@ -64,10 +60,11 @@ type Conn struct {
+ 	eventChan  chan eventOrError
+ 	cookieChan chan *Cookie
+ 	xidChan    chan xid
+-	seqChan    chan uint16
+-	reqChan    chan *request
+-	doneSend   chan struct{}
+-	doneRead   chan struct{}
++	// Only sendRequests and its synchronous noop helper assign sequences.
++	sequence uint16
++	reqChan  chan *request
++	doneSend chan struct{}
++	doneRead chan struct{}
+ 	// Only context-created observation connections use force-abort. Graceful
+ 	// Close and all existing connection users keep their original behavior.
+ 	abortOnce sync.Once
+@@ -267,7 +264,6 @@ func postNewConn(c *Conn) (*Conn, error) {
+ 
+ 	c.cookieChan = make(chan *Cookie, cookieBuffer)
+ 	c.xidChan = make(chan xid, xidBuffer)
+-	c.seqChan = make(chan uint16, seqBuffer)
+ 	c.reqChan = make(chan *request, reqBuffer)
+ 	c.eventChan = make(chan eventOrError, eventBuffer)
+ 	c.doneSend = make(chan struct{})
+@@ -275,7 +271,6 @@ func postNewConn(c *Conn) (*Conn, error) {
+ 	c.aborted = make(chan struct{})
+ 
+ 	go c.generateXIds()
+-	go c.generateSeqIds()
+ 	go c.sendRequests()
+ 	go c.readResponses()
+ 
+@@ -460,36 +455,11 @@ func (c *Conn) generateXIds() {
+ 	}
+ }
+ 
+-// newSeqId fetches the next sequence id from the Conn.seqChan channel.
++// newSequenceId assigns the next X11 sequence on the request writer.
++// The 16-bit sequence wraps naturally as specified by the protocol.
+ func (c *Conn) newSequenceId() uint16 {
+-	return <-c.seqChan
+-}
+-
+-// generateSeqIds returns new sequence ids. It is meant to be run in its
+-// own goroutine.
+-// A sequence id is generated for *every* request. It's the identifier used
+-// to match up replies with requests.
+-// Since sequence ids can only be 16 bit integers we start over at zero when it
+-// comes time to wrap.
+-// N.B. As long as the cookie buffer is less than 2^16, there are no limitations
+-// on the number (or kind) of requests made in sequence.
+-func (c *Conn) generateSeqIds() {
+-	defer close(c.seqChan)
+-
+-	seqid := uint16(1)
+-	for {
+-		select {
+-		case c.seqChan <- seqid:
+-			if seqid == uint16((1<<16)-1) {
+-				seqid = 0
+-			} else {
+-				seqid++
+-			}
+-		case <-c.doneSend:
+-			// c.sendRequests is down and since only that function uses sequence ids (via newSequenceId method), we don't need this goroutine running anymore.
+-			return
+-		}
+-	}
++	c.sequence++
++	return c.sequence
+ }
+ 
+ // request encapsulates a buffer of raw bytes (containing the request data)
+@@ -631,6 +601,7 @@ func (c *Conn) readResponses() {
+ 	defer c.conn.Close()
+ 	defer close(c.doneRead)
+ 
++	reader := bufio.NewReader(c.conn)
+ 	var (
+ 		err        Error
+ 		seq        uint16
+@@ -640,11 +611,13 @@ func (c *Conn) readResponses() {
+ 	for {
+ 		buf := make([]byte, 32)
+ 		err, seq = nil, 0
+-		if _, err := io.ReadFull(c.conn, buf); err != nil {
++		if _, err := io.ReadFull(reader, buf); err != nil {
+ 			select {
+ 			case <-c.doneSend:
+ 				// gracefully closing
+ 				return
++			case <-c.aborted:
++				return
+ 			default:
+ 			}
+ 			Logger.Printf("A read error is unrecoverable: %s", err)
+@@ -671,7 +644,7 @@ func (c *Conn) readResponses() {
+ 		case 1: // This is a reply
+ 			seq = Get16(buf[2:])
+ 			var readErr error
+-			replyBytes, readErr = readVariableFrame(c.conn, buf, maxReplyPayload, "reply")
++			replyBytes, readErr = readVariableFrame(reader, buf, maxReplyPayload, "reply")
+ 			if readErr != nil {
+ 				Logger.Printf("A read error is unrecoverable: %s", readErr)
+ 				c.sendReadEvent(readErr)
+@@ -684,7 +657,7 @@ func (c *Conn) readResponses() {
+ 			// before dispatching any later event, error, or reply.
+ 			if buf[0]&127 == 35 {
+ 				var readErr error
+-				buf, readErr = readGenericEvent(c.conn, buf)
++				buf, readErr = readGenericEvent(reader, buf)
+ 				if readErr != nil {
+ 					if !c.sendReadEvent(readErr) {
+ 						return
+diff --git a/source/xproto/xproto.go b/final/xproto/xproto.go
+index 9c977a73..7fe0e8f8 100644
+--- a/source/xproto/xproto.go
++++ b/final/xproto/xproto.go
+@@ -4,6 +4,8 @@ package xproto
+ // This file is automatically generated from xproto.xml. Edit at your peril!
+ 
+ import (
++	"fmt"
++
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
+ )
+ 
+@@ -9314,11 +9316,11 @@ func (cook GetImageCookie) Reply() (*GetImageReply, error) {
+ 	if buf == nil {
+ 		return nil, nil
+ 	}
+-	return getImageReply(buf), nil
++	return getImageReply(buf)
+ }
+ 
+ // getImageReply reads a byte slice into a GetImageReply value.
+-func getImageReply(buf []byte) *GetImageReply {
++func getImageReply(buf []byte) (*GetImageReply, error) {
+ 	v := new(GetImageReply)
+ 	b := 1 // skip reply determinant
+ 
+@@ -9336,11 +9338,13 @@ func getImageReply(buf []byte) *GetImageReply {
+ 
+ 	b += 20 // padding
+ 
+-	v.Data = make([]byte, (int(v.Length) * 4))
+-	copy(v.Data[:(int(v.Length)*4)], buf[b:])
+-	b += int((int(v.Length) * 4))
+-
+-	return v
++	length := uint64(v.Length) * 4
++	if length != uint64(len(buf)-b) {
++		return nil, fmt.Errorf("X11 GetImage: image length does not match the reply")
++	}
++	// The reply owns its frame, including the complete pixel payload.
++	v.Data = buf[b:]
++	return v, nil
+ }
+ 
+ // Write request to wire for GetImage
+@@ -10041,11 +10045,11 @@ func (cook GetPropertyCookie) Reply() (*GetPropertyReply, error) {
+ 	if buf == nil {
+ 		return nil, nil
+ 	}
+-	return getPropertyReply(buf), nil
++	return getPropertyReply(buf)
+ }
+ 
+ // getPropertyReply reads a byte slice into a GetPropertyReply value.
+-func getPropertyReply(buf []byte) *GetPropertyReply {
++func getPropertyReply(buf []byte) (*GetPropertyReply, error) {
+ 	v := new(GetPropertyReply)
+ 	b := 1 // skip reply determinant
+ 
+@@ -10069,11 +10073,23 @@ func getPropertyReply(buf []byte) *GetPropertyReply {
+ 
+ 	b += 12 // padding
+ 
+-	v.Value = make([]byte, (int(v.ValueLen) * (int(v.Format) / 8)))
+-	copy(v.Value[:(int(v.ValueLen)*(int(v.Format)/8))], buf[b:])
+-	b += int((int(v.ValueLen) * (int(v.Format) / 8)))
+-
+-	return v
++	switch v.Format {
++	case 0:
++		if v.ValueLen != 0 {
++			return nil, fmt.Errorf("X11 GetProperty: nonempty value without a format")
++		}
++	case 8, 16, 32:
++	default:
++		return nil, fmt.Errorf("X11 GetProperty: invalid format %d", v.Format)
++	}
++	length := uint64(v.ValueLen) * uint64(v.Format/8)
++	if length > uint64(len(buf)-b) {
++		return nil, fmt.Errorf("X11 GetProperty: property value exceeds reply length")
++	}
++	// Each reply owns its frame. Limit capacity so appending cannot alter padding.
++	end := b + int(length)
++	v.Value = buf[b:end:end]
++	return v, nil
+ }
+ 
+ // Write request to wire for GetProperty

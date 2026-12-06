@@ -1,5 +1,5 @@
 // Package clipboard provides cross-platform clipboard access for Linux desktops.
-// On Wayland it uses wl-copy/wl-paste; on X11, it uses xclip.
+// It supports native reads and external clipboard helpers on Wayland and X11.
 package clipboard
 
 import (
@@ -7,11 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/compositor"
@@ -68,16 +71,21 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// Capture current session-specific environment so external clipboard
-	// tools (wl-copy/wl-paste) are invoked against the correct Wayland
-	// compositor when the parent process later calls Set/Get.
-	extraEnv := captureRuntimeEnv(rt)
 	display := rt.Display()
 	sock := rt.SocketPath()
 
-	compositorKind, registry, err := compositor.InspectRuntimeContext(ctx, rt)
+	inspect := compositor.InspectRuntimeContext
+	owned := contextutil.ClipboardCommandStartup(ctx) && rt.Get("WAYLAND_SOCKET") == ""
+	if owned {
+		inspect = compositor.InspectOwnedRuntimeContext
+	}
+	compositorKind, registry, err := inspect(ctx, rt)
 	if registry != nil {
-		defer registry.Close()
+		defer func() {
+			if registry != nil {
+				_ = registry.Close()
+			}
+		}()
 	}
 	if err != nil {
 		return nil, err
@@ -106,15 +114,24 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 				if registry != nil && waylandPrimaryAdvertised(registry.GlobalsSnapshot()) {
 					primary = []string{pastePath, "--primary", "--no-newline", "--type", "text"}
 				}
-				return &extCmdClipboard{
+				helper := &extCmdClipboard{
 					getCmd:     []string{pastePath, "--no-newline"},
 					primaryCmd: primary,
 					// Keep the owner in the foreground. Set starts it asynchronously
 					// so multiple consumers can read the selection without waiting on
 					// wl-copy first.
 					setCmd: []string{copyPath, "--foreground"},
-					env:    extraEnv,
-				}, nil
+				}
+				helper.setHelperRuntime(rt, owned)
+				if owned && registry != nil {
+					helper.wayland = newWaylandClipboard(registry)
+					if helper.wayland != nil {
+						helper.nativeOwnerExecutable = contextutil.ClipboardOwnerExecutable(ctx)
+						helper.nativeOwnerSocket = registry.Sock
+						registry = nil
+					}
+				}
+				return helper, nil
 			}
 		}
 	}
@@ -125,15 +142,25 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 				return nil, ctxErr
 			}
 			var primary []string
+			var nativeDisplay string
 			if sock == "" && rt.Get("WAYLAND_DISPLAY") == "" && rt.Get("WAYLAND_SOCKET") == "" && !strings.EqualFold(rt.Get("XDG_SESSION_TYPE"), "wayland") {
 				primary = []string{path, "-selection", "primary", "-o"}
+				// XGB reads Xauthority and the home directory from the process
+				// environment. Keep helpers for runtimes with a different identity.
+				if rt.Get("XAUTHLOCALHOSTNAME") == "" {
+					nativeDisplay = display
+				}
 			}
-			return &extCmdClipboard{
-				primaryCmd: primary,
-				getCmd:     []string{path, "-selection", "clipboard", "-o"},
-				setCmd:     []string{path, "-selection", "clipboard"},
-				env:        extraEnv,
-			}, nil
+			helper := &extCmdClipboard{
+				primaryCmd:   primary,
+				getCmd:       []string{path, "-selection", "clipboard", "-o"},
+				setCmd:       []string{path, "-selection", "clipboard"},
+				x11Display:   nativeDisplay,
+				x11Authority: rt.Get("XAUTHORITY"),
+				x11Home:      rt.Get("HOME"),
+			}
+			helper.setHelperRuntime(rt, owned)
+			return helper, nil
 		}
 	}
 
@@ -145,7 +172,7 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 
 // waylandPrimaryAdvertised checks the registry already collected at startup.
 // Advertisement does not guarantee a selection exists or that access remains
-// authorized; the actual helper read must still succeed.
+// authorized; the requested read must still succeed.
 func waylandPrimaryAdvertised(globals []wl.GlobalEvent) bool {
 	for _, g := range globals {
 		switch g.Interface {
@@ -163,20 +190,44 @@ func waylandPrimaryAdvertised(globals []wl.GlobalEvent) bool {
 }
 
 type extCmdClipboard struct {
-	getCmd     []string
-	primaryCmd []string
-	setCmd     []string
-	env        []string
+	getCmd                []string
+	primaryCmd            []string
+	setCmd                []string
+	env                   []string
+	lazyEnv               func() []string
+	x11Display            string
+	x11Authority          string
+	x11Home               string
+	wayland               *waylandClipboard
+	nativeOwnerExecutable string
+	nativeOwnerSocket     string
 }
 
 const maxExternalClipboardBytes = 16 << 20
+
+func (c *extCmdClipboard) setHelperRuntime(rt env.Runtime, owned bool) {
+	// Native one-command reads normally never start a helper. Retain the
+	// immutable runtime snapshot and serialize it only if a helper runs.
+	if owned {
+		c.lazyEnv = sync.OnceValue(rt.EnvList)
+		return
+	}
+	c.env = rt.EnvList()
+}
+
+func (c *extCmdClipboard) helperEnvironment() []string {
+	if c.lazyEnv != nil {
+		return c.lazyEnv()
+	}
+	return c.env
+}
 
 // foregroundCommand bounds pipe cleanup after the helper exits or its
 // context expires. A descendant holding an inherited descriptor cannot
 // keep a clipboard operation waiting indefinitely.
 func (c *extCmdClipboard) foregroundCommand(ctx context.Context, args []string) *exec.Cmd {
 	cmd := executil.CommandContext(ctx, args[0], args[1:]...)
-	cmd.Env = c.env
+	cmd.Env = c.helperEnvironment()
 	cmd.WaitDelay = 250 * time.Millisecond
 	return cmd
 }
@@ -185,7 +236,7 @@ func (c *extCmdClipboard) Get(ctx context.Context) (string, error) {
 	if c == nil {
 		return "", fmt.Errorf("clipboard get: command is not configured")
 	}
-	return c.get(ctx, c.getCmd)
+	return c.getSelection(ctx, c.getCmd, false)
 }
 
 func (c *extCmdClipboard) GetPrimary(ctx context.Context) (string, error) {
@@ -196,7 +247,32 @@ func (c *extCmdClipboard) GetPrimary(ctx context.Context) (string, error) {
 	if c == nil || len(c.primaryCmd) == 0 {
 		return "", ErrPrimaryUnsupported
 	}
-	return c.get(ctx, c.primaryCmd)
+	return c.getSelection(ctx, c.primaryCmd, true)
+}
+
+func (c *extCmdClipboard) getSelection(ctx context.Context, args []string, primary bool) (string, error) {
+	ctx = contextutil.Default(ctx)
+	if c.wayland != nil && ctx.Err() == nil {
+		value, handled, err := c.wayland.read(ctx, primary)
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("clipboard get: %w", ctx.Err())
+		}
+		if handled {
+			return value, err
+		}
+	}
+	if c.x11Display != "" && ctx.Err() == nil &&
+		c.x11Authority == os.Getenv("XAUTHORITY") && c.x11Home == os.Getenv("HOME") &&
+		os.Getenv("XAUTHLOCALHOSTNAME") == "" {
+		value, accepted, err := readX11Selection(ctx, c.x11Display, primary)
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("clipboard get: %w", ctx.Err())
+		}
+		if accepted {
+			return value, err
+		}
+	}
+	return c.get(ctx, args)
 }
 
 func (c *extCmdClipboard) get(ctx context.Context, args []string) (string, error) {
@@ -294,7 +370,40 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 	// paste probe immediately, even when the caller has a long deadline.
 	readyCtx, readyCancel := waylandReadinessContext(ctx)
 	defer readyCancel()
-	cmd, done, err := c.startWaylandOwner(ctx, input, readyCancel)
+	waitReady := c.waitWaylandContent
+	if c.wayland != nil {
+		if session := c.wayland.session.Swap(nil); session != nil {
+			defer session.Close()
+			device, err := c.wayland.openDevice(readyCtx, session, false)
+			if err == nil && !device.finished && !device.invalid {
+				initial := device.updates
+				waitReady = func(ctx context.Context, want string) error {
+					if device.waitForWrite(ctx, session, initial, want) {
+						return ctx.Err()
+					}
+					return c.waitWaylandContent(ctx, want)
+				}
+			}
+		}
+	}
+	if err := readyCtx.Err(); err != nil {
+		_ = input.Close()
+		return fmt.Errorf("clipboard set: %w", err)
+	}
+	var mime string
+	if utf8.ValidString(text) && filepath.Base(c.setCmd[0]) == "wl-copy" {
+		// Set receives text, so wl-copy can skip content sniffing for UTF-8.
+		mime = waylandClipboardUTF8
+	}
+	var cmd *exec.Cmd
+	var done <-chan struct{}
+	var ownerReady *os.File
+	if mime == waylandClipboardUTF8 && c.nativeOwnerExecutable != "" {
+		cmd, done, ownerReady = c.startNativeWaylandOwner(ctx, input, readyCancel)
+	}
+	if cmd == nil {
+		cmd, done, err = c.startWaylandOwner(ctx, input, readyCancel, mime)
+	}
 	_ = input.Close()
 	if err != nil {
 		return err
@@ -305,8 +414,18 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 			stopWaylandOwner(cmd, done)
 		}
 	}()
+	if ownerReady != nil {
+		defer ownerReady.Close()
+		stop := context.AfterFunc(readyCtx, func() { _ = ownerReady.Close() })
+		var response [1]byte
+		_, statusErr := io.ReadFull(ownerReady, response[:])
+		stop()
+		if statusErr != nil || response[0] != 1 {
+			return fmt.Errorf("clipboard set: native owner did not confirm selection: %w", errors.Join(ctx.Err(), statusErr))
+		}
+	}
 
-	readyErr := c.waitWaylandContent(readyCtx, text)
+	readyErr := waitReady(readyCtx, text)
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("clipboard set: %w", err)
 	}
@@ -372,9 +491,13 @@ func waylandInput(text string) (*os.File, error) {
 	return input, nil
 }
 
-func (c *extCmdClipboard) startWaylandOwner(ctx context.Context, input *os.File, cancelReadiness context.CancelFunc) (*exec.Cmd, <-chan struct{}, error) {
-	cmd := executil.CommandContext(context.WithoutCancel(ctx), c.setCmd[0], c.setCmd[1:]...)
-	cmd.Env = c.env
+func (c *extCmdClipboard) startWaylandOwner(ctx context.Context, input *os.File, cancelReadiness context.CancelFunc, mime string) (*exec.Cmd, <-chan struct{}, error) {
+	args := c.setCmd[1:]
+	if mime != "" {
+		args = append(append([]string(nil), args...), "--type", mime)
+	}
+	cmd := executil.CommandContext(context.WithoutCancel(ctx), c.setCmd[0], args...)
+	cmd.Env = c.helperEnvironment()
 	cmd.Stdin = input
 	// The foreground owner can outlive the caller. Discard its diagnostics
 	// without creating a file whose cleanup depends on the caller surviving.
@@ -382,13 +505,34 @@ func (c *extCmdClipboard) startWaylandOwner(ctx context.Context, input *os.File,
 	if err := cmd.Start(); err != nil {
 		return nil, nil, fmt.Errorf("clipboard set: %w", err)
 	}
+	return cmd, reapWaylandOwner(cmd, cancelReadiness), nil
+}
+
+func (c *extCmdClipboard) startNativeWaylandOwner(ctx context.Context, input *os.File, cancelReadiness context.CancelFunc) (*exec.Cmd, <-chan struct{}, *os.File) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, nil, nil
+	}
+	defer writer.Close()
+	cmd := executil.CommandContext(context.WithoutCancel(ctx), c.nativeOwnerExecutable, WaylandOwnerCommand, c.nativeOwnerSocket)
+	cmd.Env = c.helperEnvironment()
+	cmd.Stdin = input
+	cmd.ExtraFiles = []*os.File{writer}
+	if err := cmd.Start(); err != nil {
+		_ = reader.Close()
+		return nil, nil, nil
+	}
+	return cmd, reapWaylandOwner(cmd, cancelReadiness), reader
+}
+
+func reapWaylandOwner(cmd *exec.Cmd, cancelReadiness context.CancelFunc) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		_ = cmd.Wait()
 		close(done)
 		cancelReadiness()
 	}()
-	return cmd, done, nil
+	return done
 }
 
 func stopWaylandOwner(cmd *exec.Cmd, done <-chan struct{}) {
@@ -487,10 +631,13 @@ func (c *extCmdClipboard) waitWaylandContent(ctx context.Context, want string) e
 	}
 }
 
-func (c *extCmdClipboard) Close() error { return nil }
-
-func captureRuntimeEnv(rt env.Runtime) []string {
-	return rt.EnvList()
+func (c *extCmdClipboard) Close() error {
+	if c != nil && c.wayland != nil {
+		if session := c.wayland.session.Swap(nil); session != nil {
+			return session.Close()
+		}
+	}
+	return nil
 }
 
 func (c *extCmdClipboard) SupportedOperations() []string {

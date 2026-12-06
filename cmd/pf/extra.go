@@ -4,6 +4,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/sessionregistry"
 
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/capture"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	diagnostic "github.com/nskaggs/perfuncted/v2/internal/diagnostic"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/probe"
@@ -36,37 +39,7 @@ func outputCmd(openPF sessionOpener) *cobra.Command {
 		Short: "List outputs",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			format := strings.ToLower(outputFormat)
-			if format != "plain" && format != "json" {
-				return fmt.Errorf("unknown output format %q", outputFormat)
-			}
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			outs, err := pf.Outputs().WithContext(cmd.Context()).List()
-			if err != nil {
-				return err
-			}
-			switch format {
-			case "plain":
-				out := cmd.OutOrStdout()
-				for _, o := range outs {
-					if err := writeCLIOutput(out, "%s\t%s\tgeometry=%d,%d,%d,%d\tresolution=%dx%d\tscale=%s\n",
-						o.Name, o.Backend, o.Geometry.X, o.Geometry.Y, o.Geometry.W, o.Geometry.H, o.ResolutionW, o.ResolutionH, outputScaleString(o)); err != nil {
-						return err
-					}
-				}
-			case "json":
-				enc := newCLIJSONEncoder(cmd.OutOrStdout())
-				for _, o := range outs {
-					if err := enc.Encode(outputInfoJSON(o)); err != nil {
-						return err
-					}
-				}
-			}
-			return nil
+			return listOutputs(cmd.Context(), openPF, cmd.OutOrStdout(), outputFormat)
 		},
 	}
 	list.Flags().StringVar(&outputFormat, "output", "plain", "plain|json")
@@ -74,7 +47,42 @@ func outputCmd(openPF sessionOpener) *cobra.Command {
 	return cmd
 }
 
+func listOutputs(ctx context.Context, openPF sessionOpener, out io.Writer, format string) error {
+	format = strings.ToLower(format)
+	if format != "plain" && format != "json" {
+		return fmt.Errorf("unknown output format %q", format)
+	}
+	pf, err := openPF(contextutil.WithOutputListStartup(ctx))
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	outs, err := pf.Outputs().WithContext(ctx).List()
+	if err != nil {
+		return err
+	}
+	switch format {
+	case "plain":
+		for _, o := range outs {
+			if err := writeCLIOutput(out, "%s\t%s\tgeometry=%d,%d,%d,%d\tresolution=%dx%d\tscale=%s\n",
+				o.Name, o.Backend, o.Geometry.X, o.Geometry.Y, o.Geometry.W, o.Geometry.H, o.ResolutionW, o.ResolutionH, outputScaleString(o)); err != nil {
+				return err
+			}
+		}
+	case "json":
+		enc := newCLIJSONEncoder(out)
+		for _, o := range outs {
+			if err := enc.Encode(outputInfoJSON(o)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 type scriptRunner struct {
+	pointerQueries    int
+	pointerSteps      []pointerStep
 	lifecycle         *workflow.Lifecycle
 	externalLifecycle bool
 	ctx               context.Context //nolint:containedctx // runner owns command context
@@ -119,14 +127,18 @@ func openScriptFile(path string) (*os.File, error) {
 func runCmd(
 	openPF sessionOpener,
 	cfg *cliConfig,
+	inputOnlyOpen ...sessionOpener,
 ) *cobra.Command {
 	var workflowID string
+	var inputOnly bool
 	cmd := &cobra.Command{
 		Use:   "run FILE",
 		Short: "Run CLI commands from a script file or stdin",
 		Long: `Run CLI commands from a regular script file, or use '-' to read stdin.
 
 Scripted window moves preserve coordinates whose flags are omitted.
+Direct pointer operations support input move --x X --y Y and input click
+--x X --y Y [--button 1]; both require explicit coordinates.
 
 Use --workflow-id to expose same-user pause, resume, stop, and status controls:
 
@@ -157,65 +169,176 @@ control record is safely recovered by starting another run with the same ID.`,
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path := args[0]
-			var r io.Reader
-			if path == "-" {
-				r = cmd.InOrStdin()
-			} else {
-				f, err := openScriptFile(path)
-				if err != nil {
-					return err
-				}
-				defer f.Close()
-				r = f
-			}
-			var lifecycle *workflow.Lifecycle
-			var control *sessionregistry.WorkflowControl
-			var err error
-			runCtx := cmd.Context()
-			if workflowID != "" {
-				lifecycle = workflow.New(cmd.Context(), workflowID)
-				control, err = sessionregistry.StartWorkflowControl(lifecycle)
-				if err != nil {
-					lifecycle.Cancel()
-					return err
-				}
-				defer lifecycle.Cancel()
-				runCtx = lifecycle.Context()
-			}
-			pf, err := openPF(runCtx)
-			if err != nil {
-				if lifecycle != nil {
-					return errors.Join(lifecycle.Finish(err), control.Close())
-				}
-				return err
-			}
-			sr := &scriptRunner{
-				lifecycle:         lifecycle,
-				externalLifecycle: lifecycle != nil,
-				ctx:               runCtx,
-				in:                cmd.InOrStdin(),
-				out:               cmd.OutOrStdout(),
-				pf:                pf,
-				sync:              cfg != nil && cfg.sync,
-				scriptFromStdin:   path == "-",
-			}
-			runErr := sr.run(r)
-			runErr = errors.Join(runErr, pf.Close())
-			if lifecycle != nil {
-				finalErr := lifecycle.Finish(runErr)
-				return errors.Join(finalErr, control.Close())
-			}
-			return runErr
+			return runScript(cmd.Context(), args[0], cmd.InOrStdin(), cmd.OutOrStdout(), openPF, cfg, workflowID, inputOnly, inputOnlyOpen...)
 		},
 	}
 	cmd.Flags().StringVar(&workflowID, "workflow-id", "", "explicit ID for same-user workflow control")
+	if len(inputOnlyOpen) == 1 {
+		cmd.Flags().BoolVar(&inputOnly, "input-only", false, "open only the input capability for pointer and keyboard scripts")
+	}
 	return cmd
+}
+
+func runScript(
+	ctx context.Context, path string, in io.Reader, out io.Writer,
+	openPF sessionOpener, cfg *cliConfig, workflowID string, inputOnly bool,
+	inputOnlyOpen ...sessionOpener,
+) error {
+	var r io.Reader
+	pointerQueries := 0
+	var pointerSteps []pointerStep
+	var queriesWithMoves bool
+	if path == "-" {
+		r = in
+	} else {
+		f, err := openScriptFile(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		r = f
+		if workflowID == "" && len(inputOnlyOpen) == 1 {
+			reader := bufio.NewReaderSize(f, bufio.MaxScanTokenSize)
+			r = reader
+			script, err := reader.Peek(reader.Size())
+			if errors.Is(err, io.EOF) {
+				pointerQueries = countPointerQueries(script)
+				if pointerQueries == 0 && plainX11Environment() &&
+					(cfg == nil || !cfg.sync && !cfg.nested && cfg.inputBackend != "remote-desktop") {
+					pointerSteps, queriesWithMoves = parsePlainPointerSteps(script)
+				}
+			}
+		}
+	}
+	readOnlyPointerScript := pointerQueries > 0
+	scopedScript := inputOnly || readOnlyPointerScript || len(pointerSteps) != 0
+	var lifecycle *workflow.Lifecycle
+	var control *sessionregistry.WorkflowControl
+	var err error
+	runCtx := ctx
+	if workflowID != "" {
+		lifecycle = workflow.New(ctx, workflowID)
+		control, err = sessionregistry.StartWorkflowControl(lifecycle)
+		if err != nil {
+			lifecycle.Cancel()
+			return err
+		}
+		defer lifecycle.Cancel()
+		runCtx = lifecycle.Context()
+	}
+	opener := openPF
+	if scopedScript {
+		if len(inputOnlyOpen) != 1 {
+			return errors.New("input-only script opener unavailable")
+		}
+		opener = inputOnlyOpen[0]
+	}
+	if lifecycle == nil {
+		runCtx = contextutil.WithSerialPointerOperations(runCtx)
+	}
+	if readOnlyPointerScript || queriesWithMoves {
+		runCtx = contextutil.WithPointerQueryStartup(runCtx)
+	}
+	if len(pointerSteps) != 0 {
+		runCtx = contextutil.WithPointerMoveStartup(runCtx)
+	}
+	pf, err := opener(runCtx)
+	if err != nil {
+		if lifecycle != nil {
+			return errors.Join(lifecycle.Finish(err), control.Close())
+		}
+		return err
+	}
+	if scopedScript && lifecycle == nil && os.Getenv("GOMAXPROCS") == "" &&
+		pf.Capability(perfuncted.CapabilityInput).Backend == "*input.XTestBackend" {
+		// Serial X11 scripts benefit from limiting Go execution
+		// to one CPU, reducing scheduler work between requests.
+		runtime.GOMAXPROCS(1)
+		if ctx.Value(processExitContextKey{}) != true {
+			defer runtime.SetDefaultGOMAXPROCS()
+		}
+	}
+	sr := &scriptRunner{
+		lifecycle:         lifecycle,
+		externalLifecycle: lifecycle != nil,
+		ctx:               runCtx,
+		in:                in,
+		out:               out,
+		pf:                pf,
+		pointerQueries:    pointerQueries,
+		pointerSteps:      pointerSteps,
+		sync:              cfg != nil && cfg.sync,
+		scriptFromStdin:   path == "-",
+	}
+	runErr := sr.run(r)
+	runErr = errors.Join(runErr, pf.Close())
+	if lifecycle != nil {
+		finalErr := lifecycle.Finish(runErr)
+		return errors.Join(finalErr, control.Close())
+	}
+	return runErr
+}
+
+// countPointerQueries recognizes complete scripts containing only pointer
+// reads and comments. Zero selects the general script runner.
+func countPointerQueries(script []byte) int {
+	count := 0
+	for len(script) != 0 {
+		line, rest, _ := bytes.Cut(script, []byte("\n"))
+		script = rest
+		line = bytes.Trim(bytes.TrimSuffix(line, []byte("\r")), " \t")
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+		const command = "input"
+		if len(line) <= len(command) || !bytes.HasPrefix(line, []byte(command)) ||
+			(line[len(command)] != ' ' && line[len(command)] != '\t') ||
+			!bytes.Equal(bytes.TrimLeft(line[len(command):], " \t"), []byte("location")) {
+			return 0
+		}
+		count++
+	}
+	return count
+}
+
+type pointerStep struct {
+	point image.Point
+	query bool
+}
+
+// parsePlainPointerSteps recognizes whole scripts in the canonical spelling.
+// Other spellings and invalid arguments use the normal line-by-line parser.
+func parsePlainPointerSteps(script []byte) (steps []pointerStep, hasQuery bool) {
+	for len(script) != 0 {
+		line, rest, _ := bytes.Cut(script, []byte("\n"))
+		script = rest
+		if bytes.Equal(line, []byte("input location")) {
+			steps = append(steps, pointerStep{query: true})
+			hasQuery = true
+			continue
+		}
+		coordinates, ok := bytes.CutPrefix(line, []byte("input move --x "))
+		if !ok {
+			return nil, false
+		}
+		xText, yText, ok := bytes.Cut(coordinates, []byte(" --y "))
+		if !ok {
+			return nil, false
+		}
+		x, xErr := strconv.Atoi(string(xText))
+		y, yErr := strconv.Atoi(string(yText))
+		if xErr != nil || yErr != nil {
+			return nil, false
+		}
+		steps = append(steps, pointerStep{point: image.Pt(x, y)})
+	}
+	return steps, hasQuery
 }
 
 func (s *scriptRunner) run(r io.Reader) (runErr error) {
 	originalCtx := s.ctx
-	if s.lifecycle == nil {
+	privateLifecycle := s.lifecycle == nil
+	if privateLifecycle {
 		s.lifecycle = workflow.New(s.ctx, "")
 	}
 	lifecycle := s.lifecycle
@@ -227,6 +350,43 @@ func (s *scriptRunner) run(r io.Reader) (runErr error) {
 		s.ctx = originalCtx
 		s.lifecycle = nil
 	}()
+	if privateLifecycle && (s.pointerQueries > 1 || len(s.pointerSteps) > 1) && plainX11Environment() &&
+		s.pf.Capability(perfuncted.CapabilityInput).Backend == "*input.XTestBackend" {
+		ctx, release := contextutil.WithRepeatedPointerOperations(s.ctx)
+		defer release()
+		s.ctx = ctx
+	} else if !s.externalLifecycle || s.pointerQueries > 0 {
+		ctx, release := contextutil.WithRepeatedOperations(s.ctx)
+		defer release()
+		s.ctx = ctx
+	}
+	if s.pointerQueries > 0 {
+		if privateLifecycle {
+			return s.runPointerQueries()
+		}
+		return workflow.RunRepeated(lifecycle, s.pointerQueries, s.writePointerLocation)
+	}
+	if len(s.pointerSteps) != 0 {
+		input := s.pf.Input().WithContext(s.ctx)
+		var line [42]byte
+		for _, step := range s.pointerSteps {
+			if err := contextutil.ErrorWithCause(s.ctx); err != nil {
+				return err
+			}
+			if step.query {
+				x, y, err := input.PointerLocation()
+				if err != nil {
+					return err
+				}
+				if err := writePointerCoordinates(s.out, line[:0], x, y); err != nil {
+					return err
+				}
+			} else if err := input.MouseMove(step.point.X, step.point.Y); err != nil {
+				return err
+			}
+		}
+		return contextutil.ErrorWithCause(s.ctx)
+	}
 	// Use a single buffered reader for script lines and any subsequent
 	// input type --stdin payload. A Scanner can prefetch the remaining stdin
 	// into its private buffer, leaving io.ReadAll(s.in) with no bytes.
@@ -235,6 +395,26 @@ func (s *scriptRunner) run(r io.Reader) (runErr error) {
 		s.in = reader
 	}
 	return workflow.Run(reader, lifecycle, s.exec)
+}
+
+func (s *scriptRunner) runPointerQueries() error {
+	// A private run has no status or pause observer. Keep the cancellation
+	// boundary and publish each location before issuing the next query.
+	input := s.pf.Input().WithContext(s.ctx)
+	var line [42]byte
+	for range s.pointerQueries {
+		if err := contextutil.ErrorWithCause(s.ctx); err != nil {
+			return err
+		}
+		x, y, err := input.PointerLocation()
+		if err != nil {
+			return err
+		}
+		if err := writePointerCoordinates(s.out, line[:0], x, y); err != nil {
+			return err
+		}
+	}
+	return contextutil.ErrorWithCause(s.ctx)
 }
 
 func (s *scriptRunner) exec(lineNo int, toks []string) error {
@@ -281,11 +461,7 @@ func (s *scriptRunner) execWindow(
 		s.selectedWindow = target
 		return nil
 	case "list":
-		wins, err := collectWindowMatches(
-			s.ctx,
-			s.pf.Windows(),
-			window.Match{},
-		)
+		wins, err := s.pf.Windows().WithContext(s.ctx).ListInfo(window.Match{}, false)
 		if err != nil {
 			return err
 		}
@@ -472,15 +648,94 @@ func (s *scriptRunner) execInput(lineNo int, toks []string) error {
 	switch toks[0] {
 	case "type", "sendkeys":
 		return s.execInputType(lineNo, toks)
+	case "move", "click":
+		return s.execInputPointer(lineNo, toks)
 	case "location":
-		x, y, err := s.pf.Input().WithContext(s.ctx).PointerLocation()
-		if err != nil {
-			return err
-		}
-		return writeCLIOutput(s.out, "%d,%d\n", x, y)
+		return s.writePointerLocation()
 	default:
 		return fmt.Errorf("script line %d: unsupported input subcommand %q", lineNo, toks[0])
 	}
+}
+
+func (s *scriptRunner) writePointerLocation() error {
+	x, y, err := s.pf.Input().WithContext(s.ctx).PointerLocation()
+	if err != nil {
+		return err
+	}
+	var line [42]byte
+	return writePointerCoordinates(s.out, line[:0], x, y)
+}
+
+func writePointerCoordinates(out io.Writer, line []byte, x, y int) error {
+	output := strconv.AppendInt(line, int64(x), 10)
+	output = strconv.AppendInt(append(output, ','), int64(y), 10)
+	_, err := (completeCLIWriter{out}).Write(append(output, '\n'))
+	return err
+}
+
+// execInputPointer dispatches direct pointer operations in the already-open
+// session. Explicit coordinates prevent a typo from silently clicking (0,0).
+func (s *scriptRunner) execInputPointer(lineNo int, toks []string) error {
+	kind := toks[0]
+	var x, y int
+	button := 1
+	const (
+		seenX = 1 << iota
+		seenY
+		seenButton
+	)
+	seen := 0
+	for i := 1; i < len(toks); i++ {
+		arg := toks[i]
+		var bit int
+		switch arg {
+		case "--x":
+			bit = seenX
+		case "--y":
+			bit = seenY
+		case "--button":
+			bit = seenButton
+			if kind != "click" {
+				return fmt.Errorf("script line %d: --button requires input click", lineNo)
+			}
+		default:
+			return fmt.Errorf("script line %d: unknown input %s option %q", lineNo, kind, arg)
+		}
+		if seen&bit != 0 || i+1 == len(toks) {
+			return fmt.Errorf("script line %d: %s requires exactly one value", lineNo, arg)
+		}
+		seen |= bit
+		i++
+		n, err := strconv.Atoi(toks[i])
+		if err != nil {
+			return fmt.Errorf("script line %d: %s: %w", lineNo, arg, err)
+		}
+		switch arg {
+		case "--x":
+			x = n
+		case "--y":
+			y = n
+		case "--button":
+			button = n
+		}
+	}
+	if seen&(seenX|seenY) != seenX|seenY {
+		return fmt.Errorf("script line %d: input %s requires --x and --y", lineNo, kind)
+	}
+	if button < 1 || button > 3 {
+		return fmt.Errorf("script line %d: unsupported mouse button %d", lineNo, button)
+	}
+	bundle := s.pf.Input().WithContext(s.ctx)
+	var err error
+	if kind == "move" {
+		err = bundle.MouseMove(x, y)
+	} else {
+		err = bundle.Click(x, y, button)
+	}
+	if err != nil {
+		return err
+	}
+	return s.syncInput()
 }
 
 func (s *scriptRunner) execInputType(lineNo int, toks []string) error {
@@ -637,29 +892,47 @@ func outputScaleString(info output.Info) string {
 	return "unknown"
 }
 
-func outputInfoJSON(o output.Info) map[string]any {
-	fields := map[string]any{
-		"name":              o.Name,
-		"backend":           o.Backend,
-		"geometry":          o.Geometry,
-		"resolution_w":      o.ResolutionW,
-		"resolution_h":      o.ResolutionH,
-		"scale":             o.Scale,
-		"scale_numerator":   o.ScaleNumerator,
-		"scale_denominator": o.ScaleDenominator,
-		"physical_w":        o.PhysicalW,
-		"physical_h":        o.PhysicalH,
-		"make":              o.Make,
-		"model":             o.Model,
-		"description":       o.Description,
-		"primary":           o.Primary,
-		"available":         o.Available,
-		"reason":            o.Reason,
+// outputJSON keeps the CLI's complete record shape and its field order.
+type outputJSON struct {
+	Available        bool            `json:"available"`
+	Backend          string          `json:"backend"`
+	Description      string          `json:"description"`
+	Geometry         output.Geometry `json:"geometry"`
+	Make             string          `json:"make"`
+	Model            string          `json:"model"`
+	Name             string          `json:"name"`
+	PhysicalH        int             `json:"physical_h"`
+	PhysicalW        int             `json:"physical_w"`
+	Primary          bool            `json:"primary"`
+	Reason           string          `json:"reason"`
+	ResolutionH      int             `json:"resolution_h"`
+	ResolutionW      int             `json:"resolution_w"`
+	Scale            int             `json:"scale"`
+	ScaleDenominator int             `json:"scale_denominator"`
+	ScaleNumerator   int             `json:"scale_numerator"`
+	SwapsAxes        bool            `json:"swaps_axes,omitempty"`
+}
+
+func outputInfoJSON(o output.Info) outputJSON {
+	return outputJSON{
+		Available:        o.Available,
+		Backend:          o.Backend,
+		Description:      o.Description,
+		Geometry:         o.Geometry,
+		Make:             o.Make,
+		Model:            o.Model,
+		Name:             o.Name,
+		PhysicalH:        o.PhysicalH,
+		PhysicalW:        o.PhysicalW,
+		Primary:          o.Primary,
+		Reason:           o.Reason,
+		ResolutionH:      o.ResolutionH,
+		ResolutionW:      o.ResolutionW,
+		Scale:            o.Scale,
+		ScaleDenominator: o.ScaleDenominator,
+		ScaleNumerator:   o.ScaleNumerator,
+		SwapsAxes:        o.SwapsAxes,
 	}
-	if o.SwapsAxes {
-		fields["swaps_axes"] = true
-	}
-	return fields
 }
 
 type infoReport struct {

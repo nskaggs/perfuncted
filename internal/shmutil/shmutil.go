@@ -26,7 +26,7 @@ func CreateFile(size int64) (*os.File, error) {
 func createFileWithMemfd(size int64, memfd func() (int, error)) (*os.File, error) {
 	// Try memfd_create first (preferred)
 	if fd, err := memfd(); err == nil {
-		if err := unix.Ftruncate(fd, size); err == nil {
+		if size == 0 || unix.Ftruncate(fd, size) == nil {
 			// Wrap the FD in an *os.File and return. Name is empty (anonymous).
 			f := os.NewFile(uintptr(fd), "")
 			return f, nil
@@ -43,9 +43,11 @@ func createFileWithMemfd(size int64, memfd func() (int, error)) (*os.File, error
 	if err != nil {
 		return nil, err
 	}
-	if err := f.Truncate(size); err != nil {
-		_ = f.Close()
-		return nil, err
+	if size != 0 {
+		if err := f.Truncate(size); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
 	}
 	return f, nil
 }

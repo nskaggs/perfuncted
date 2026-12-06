@@ -39,6 +39,7 @@ type waylandOutput struct {
 // WaylandLister lists outputs through the wl_output protocol.
 type WaylandLister struct {
 	session    *wl.Session
+	ownsSocket bool
 	outputs    []*waylandOutput
 	xdgManager *wl.RawProxy
 	topologyMu sync.Mutex
@@ -58,6 +59,10 @@ func NewWaylandLister(sock string) (*WaylandLister, error) {
 // NewWaylandListerContext connects to the Wayland socket and discovers
 // outputs while honoring ctx during connection and protocol initialization.
 func NewWaylandListerContext(ctx context.Context, sock string) (*WaylandLister, error) {
+	return newWaylandListerContext(ctx, sock, false)
+}
+
+func newWaylandListerContext(ctx context.Context, sock string, oneShot bool) (*WaylandLister, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -65,12 +70,20 @@ func NewWaylandListerContext(ctx context.Context, sock string) (*WaylandLister, 
 	if sock == "" {
 		return nil, fmt.Errorf("output/wayland: WAYLAND_DISPLAY not set")
 	}
-	s, err := wl.NewSessionContext(ctx, sock)
+	open := wl.NewSessionContext
+	if oneShot {
+		open = func(ctx context.Context, sock string) (*wl.Session, error) {
+			return wl.NewOwnedFilteredSessionContext(ctx, sock, func(iface string) bool {
+				return iface == "wl_output" || iface == "zxdg_output_manager_v1"
+			})
+		}
+	}
+	s, err := open(ctx, sock)
 	if err != nil {
 		return nil, fmt.Errorf("output/wayland: connect: %w", err)
 	}
 	stopCtx, stopCancel := context.WithCancel(context.Background())
-	l := &WaylandLister{session: s, stopCtx: stopCtx, stopCancel: stopCancel}
+	l := &WaylandLister{session: s, ownsSocket: oneShot, stopCtx: stopCtx, stopCancel: stopCancel}
 
 	initErr := wl.WithOperationContext(ctx, s.Ctx, func() error {
 		globals := s.GlobalsSnapshot()
@@ -97,8 +110,10 @@ func NewWaylandListerContext(ctx context.Context, sock string) (*WaylandLister, 
 			l.xdgManager = manager
 			break
 		}
-		if err := s.Display.RoundTripContext(ctx); err != nil {
-			return err
+		if !oneShot {
+			if err := s.Display.RoundTripContext(ctx); err != nil {
+				return err
+			}
 		}
 		if l.xdgManager != nil {
 			for _, out := range l.outputs {
@@ -106,8 +121,12 @@ func NewWaylandListerContext(ctx context.Context, sock string) (*WaylandLister, 
 					return err
 				}
 			}
-			return s.Display.RoundTripContext(ctx)
+			if !oneShot {
+				return s.Display.RoundTripContext(ctx)
+			}
 		}
+		// The scoped CLI always calls List next, and its sync collects the
+		// queued mode, scale, and topology events before publishing results.
 		return nil
 	})
 	if initErr != nil {
@@ -367,8 +386,8 @@ func gcd(a, b int) int {
 }
 
 func outputGlobals(globals []wl.GlobalEvent) []wl.GlobalEvent {
-	outputGlobals := make([]wl.GlobalEvent, 0, len(globals))
-	seen := make(map[uint32]struct{}, len(globals))
+	var outputGlobals []wl.GlobalEvent
+	seen := make(map[uint32]struct{})
 	for _, ev := range globals {
 		// Registry global names and advertised interface versions must both
 		// be nonzero. Binding ID zero or version zero cannot create a valid
@@ -495,7 +514,11 @@ func (l *WaylandLister) reconcileTopology(ctx context.Context) error {
 		// collection. There is no live registry to reconcile in that case.
 		return nil
 	}
-	desired, added, removed := l.topologyChanges(outputGlobals(l.session.GlobalsSnapshot()))
+	globals := outputGlobals(l.session.GlobalsSnapshot())
+	if l.matchesOutputTopology(globals) {
+		return nil
+	}
+	desired, added, removed := l.topologyChanges(globals)
 	if len(added) == 0 && len(removed) == 0 {
 		return nil
 	}
@@ -520,6 +543,20 @@ func (l *WaylandLister) reconcileTopology(ctx context.Context) error {
 		}
 		return errors.Join(errs...)
 	})
+}
+
+func (l *WaylandLister) matchesOutputTopology(globals []wl.GlobalEvent) bool {
+	l.outputsMu.RLock()
+	defer l.outputsMu.RUnlock()
+	if len(globals) != len(l.outputs) {
+		return false
+	}
+	for i, out := range l.outputs {
+		if out == nil || out.globalID != globals[i].Name {
+			return false
+		}
+	}
+	return true
 }
 
 func (l *WaylandLister) topologyChanges(globals []wl.GlobalEvent) (map[uint32]wl.GlobalEvent, []*waylandOutput, []*waylandOutput) {
@@ -709,7 +746,12 @@ func (l *WaylandLister) close(ctx context.Context) error {
 		l.outputsMu.Unlock()
 		l.topologyMu.Unlock()
 
-		l.closeErr = errors.Join(l.releaseBindings(ctx, outputs, manager), l.session.Close())
+		if l.ownsSocket {
+			// Disconnecting the private connection releases its bindings.
+			l.closeErr = l.session.Close()
+		} else {
+			l.closeErr = errors.Join(l.releaseBindings(ctx, outputs, manager), l.session.Close())
+		}
 	})
 	return l.closeErr
 }

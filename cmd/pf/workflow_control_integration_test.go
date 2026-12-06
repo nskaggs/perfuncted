@@ -22,6 +22,9 @@ func TestWorkflowControlHeadlessWayland(t *testing.T) {
 	if os.Getenv("PF_TEST_DISPLAY_SERVER") != "headless-wayland" {
 		t.Skip("requires the managed headless Wayland session")
 	}
+	// Keep the native keyboard request in flight long enough to stop it
+	// through the workflow socket, independently of the default key pacing.
+	t.Setenv("PF_WAYLAND_KEY_DELAY", "2ms")
 	id := "wf-integration-" + workflow.New(context.Background(), "").ID()[:12]
 	script := filepath.Join(t.TempDir(), "workflow.pf")
 	longInput := strings.Repeat("a", 2000)

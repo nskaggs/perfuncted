@@ -17,6 +17,17 @@ func supportedOperations(pointerLocation, coordinateSpace bool, additionalExclus
 // backend. It is consumed by the parent Session when publishing capability
 // status; it is not a second dispatch table.
 func (b *XTestBackend) SupportedOperations() []string {
+	if b != nil && b.scopedPointer != nil {
+		pointer := b.scopedPointer
+		switch {
+		case pointer.move && pointer.query:
+			return []string{"pointer", "pointer-location"}
+		case pointer.move:
+			return []string{"pointer"}
+		default:
+			return []string{"pointer-location"}
+		}
+	}
 	return supportedOperations(true, false)
 }
 
@@ -32,6 +43,12 @@ func (b *UinputBackend) SupportedOperations() []string {
 // virtual-input request offers no completion barrier, so this backend omits
 // sync.
 func (b *WlVirtualBackend) SupportedOperations() []string {
+	if b != nil && b.pointerOnly {
+		return supportedOperations(false, true, "sync", "keyboard")
+	}
+	if b != nil && b.keyboardOnly {
+		return []string{"keyboard"}
+	}
 	return supportedOperations(false, true, "sync")
 }
 

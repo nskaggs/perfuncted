@@ -71,9 +71,9 @@ func TestKWinScriptStagingFailureRemovesPrivateFile(t *testing.T) {
 				t.Errorf("restore file size limit: %v", err)
 			}
 		}()
-		path, err := writeKWinScript(func(string) string {
+		path, err := writeKWinScript(func() string {
 			return "callDBus('org.kde.private', '/', 'org.kde.private', 'ReportWindows', 'private');"
-		}, "org.kde.private")
+		})
 		if path != "" || !errors.Is(err, syscall.EFBIG) || !strings.Contains(err.Error(), "write temp file") {
 			t.Fatalf("quota failure returned path %q, err %v", path, err)
 		}
@@ -160,30 +160,13 @@ func TestKWinRunScriptJoinsCleanupErrorsAfterBusDisconnect(t *testing.T) {
 	if result != "" {
 		t.Fatalf("script result = %q, want no result after D-Bus disconnect", result)
 	}
-	if err == nil || !strings.Contains(err.Error(), "unloadScript") || !strings.Contains(err.Error(), "release D-Bus name") {
+	if err == nil || !strings.Contains(err.Error(), "unloadScript") {
 		t.Fatalf("script error = %v, want start and cleanup failures joined", err)
 	}
 }
 
-func TestRequestKWinNameRejectsNameOwnedBySameConnection(t *testing.T) {
-	_, provider := newSyntheticKWinManager(t)
-	const serviceName = "org.kde.pflistCoverageDuplicate"
-	reply, err := provider.conn.RequestName(serviceName, dbus.NameFlagDoNotQueue)
-	if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
-		t.Fatalf("claim synthetic callback name: reply=%v err=%v", reply, err)
-	}
-	t.Cleanup(func() { _, _ = provider.conn.ReleaseName(serviceName) })
-
-	err = requestKWinName(context.Background(), provider.conn, serviceName)
-	if err == nil || !strings.Contains(err.Error(), "already taken") || !strings.Contains(err.Error(), serviceName) {
-		t.Fatalf("duplicate RequestName error = %v, want already-taken error for %s", err, serviceName)
-	}
-}
-
-// KWin script execution acquires a D-Bus name and script registration, both
-// resources with longer lifetimes than a single attempted window query. Each
-// failed startup stage must release what it acquired and leave the connection
-// capable of running a subsequent authorized operation.
+// Failed startup releases the operation's callback and script registration
+// and leaves the connection usable.
 func TestKWinFailedScriptStartupUnloadsAndAllowsRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		name                               string
@@ -271,7 +254,7 @@ func TestKWinCanceledLoadReplyUnloadsPossiblyRegisteredScript(t *testing.T) {
 	}
 }
 
-func TestKWinScriptTemporaryDirectoryFailureReleasesDBusName(t *testing.T) {
+func TestKWinScriptTemporaryDirectoryFailureAllowsRecovery(t *testing.T) {
 	manager, provider := newSyntheticKWinManager(t)
 	original := os.Getenv("TMPDIR")
 	t.Cleanup(func() {

@@ -18,9 +18,88 @@ import (
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/clipboard"
 	"github.com/nskaggs/perfuncted/v2/input"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 )
+
+func inputCommandGroup() *cobra.Command {
+	return &cobra.Command{
+		Use:   "input",
+		Short: "Mouse and keyboard injection",
+		Long:  "Mouse and keyboard injection. X11 XTEST and wlroots virtual keyboard input use zero artificial key delay by default. Set PF_X11_INPUT_DELAY or PF_WAYLAND_KEY_DELAY to a Go duration (0 to 1s) for compatibility pacing. Other input backends and mouse hold intervals have independent timing policies.",
+	}
+}
+
+func inputLocationCmd(openPF, openInputWindow sessionOpener) *cobra.Command {
+	var locationOutput string
+	location := &cobra.Command{
+		Use:   "location",
+		Short: "Print current pointer location",
+		Long:  "Print current pointer location as x,y or JSON. JSON reports fresh GNOME global logical coordinates (1:1) or X11 root framebuffer pixels (native 1:1, not monitor scaling). Signed coordinates and origin zero are valid. observedAt is the local observation receipt time, not an atomic guarantee for subsequent input. Portal/EIS, virtual pointer, uinput and unverified KDE routes return unsupported in JSON; plain output retains its existing fallback.",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if locationOutput != "plain" && locationOutput != "json" {
+				return fmt.Errorf("invalid location output %q", locationOutput)
+			}
+			if locationOutput == "plain" {
+				return locatePointer(cmd.Context(), openPF, openInputWindow, cmd.OutOrStdout())
+			}
+			pf, err := openPF(contextutil.WithPointerQueryStartup(cmd.Context()))
+			if err != nil {
+				return err
+			}
+			defer pf.Close()
+			result, err := pf.Input().WithContext(cmd.Context()).ObservePointer()
+			if err != nil {
+				return err
+			}
+			return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(result)
+		},
+	}
+
+	location.Flags().StringVar(&locationOutput, "output", "plain", "Output format: plain or json (authoritative input provider only)")
+	return location
+}
+
+func locatePointer(ctx context.Context, openPF, openInputWindow sessionOpener, out io.Writer) error {
+	pf, err := openPF(contextutil.WithPointerQueryStartup(ctx))
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	x, y, err := pf.Input().WithContext(ctx).PointerLocation()
+	if errors.Is(err, perfuncted.ErrUnsupported) && openInputWindow != nil {
+		// KDE can query the composited cursor through its window backend
+		// when the input backend only offers injection.
+		other, openErr := openInputWindow(ctx)
+		if openErr == nil {
+			x, y, err = other.Windows().WithContext(ctx).CursorPosition()
+			_ = other.Close()
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return writeCLIOutput(out, "%d,%d\n", x, y)
+}
+
+func movePointerDirect(ctx context.Context, openPF sessionOpener, out io.Writer, cfg *cliConfig, x, y int) error {
+	pf, err := openPF(ctx)
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	if err := pf.Input().WithContext(ctx).MouseMove(x, y); err != nil {
+		return err
+	}
+	if cfg != nil && cfg.sync {
+		if err := pf.Input().WithContext(ctx).Sync(); err != nil {
+			return err
+		}
+	}
+	return writeCLIOutput(out, "moved to %d,%d\n", x, y)
+}
 
 //nolint:gocyclo // Cobra command assembly is intentionally centralized
 func inputCmd(
@@ -42,13 +121,12 @@ func inputCmd(
 	if len(inputWindowOpeners) > 3 {
 		openInputObserver = inputWindowOpeners[3]
 	}
-	cmd := &cobra.Command{Use: "input", Short: "Mouse and keyboard injection"}
-	syncIf := func(ctx context.Context, pf *perfuncted.Session) error {
-		if cfg != nil && cfg.sync {
-			return pf.Input().WithContext(ctx).Sync() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
-		}
-		return nil
+	openPointer := openPF
+	if len(inputWindowOpeners) > 4 {
+		openPointer = inputWindowOpeners[4]
 	}
+	cmd := inputCommandGroup()
+	syncIf := inputCommandSync(cfg)
 
 	var mx, my, button int
 	var motionDuration, motionEasing string
@@ -86,20 +164,19 @@ func inputCmd(
 			if cmd.Flags().Changed("from-x") != cmd.Flags().Changed("from-y") {
 				return fmt.Errorf("from-x and from-y must both be supplied")
 			}
-			pf, err := openPF(cmd.Context())
+			if opts.Duration == 0 {
+				return movePointerDirect(cmd.Context(), openPointer, cmd.OutOrStdout(), cfg, mx, my)
+			}
+			pf, err := openPointer(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			if opts.Duration == 0 {
-				err = pf.Input().WithContext(cmd.Context()).MouseMove(mx, my)
-			} else {
-				var origin *image.Point
-				if cmd.Flags().Changed("from-x") {
-					origin = &image.Point{X: fromX, Y: fromY}
-				}
-				err = pf.Input().WithContext(cmd.Context()).MouseMoveSmooth(origin, image.Point{X: mx, Y: my}, opts)
+			var origin *image.Point
+			if cmd.Flags().Changed("from-x") {
+				origin = &image.Point{X: fromX, Y: fromY}
 			}
+			err = pf.Input().WithContext(cmd.Context()).MouseMoveSmooth(origin, image.Point{X: mx, Y: my}, opts)
 			if err != nil {
 				return err
 			}
@@ -192,7 +269,7 @@ func inputCmd(
 			if err != nil {
 				return err
 			}
-			pf, err := openPF(cmd.Context())
+			pf, err := openPointer(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -425,47 +502,7 @@ func inputCmd(
 	mouseup.Flags().IntVar(&muy, "y", -1, "y coordinate (optional)")
 	mouseup.Flags().IntVar(&muButton, "button", 1, "button number")
 
-	var locationOutput string
-	location := &cobra.Command{
-		Use:   "location",
-		Short: "Print current pointer location",
-		Long:  "Print current pointer location as x,y or JSON. JSON reports fresh GNOME global logical coordinates (1:1) or X11 root framebuffer pixels (native 1:1, not monitor scaling). Signed coordinates and origin zero are valid. observedAt is the local observation receipt time, not an atomic guarantee for subsequent input. Portal/EIS, virtual pointer, uinput and unverified KDE routes return unsupported in JSON; plain output retains its existing fallback.",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if locationOutput != "plain" && locationOutput != "json" {
-				return fmt.Errorf("invalid location output %q", locationOutput)
-			}
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			if locationOutput == "json" {
-				result, observeErr := pf.Input().WithContext(cmd.Context()).ObservePointer()
-				if observeErr != nil {
-					return observeErr
-				}
-				return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(result)
-			}
-			x, y, err := pf.Input().WithContext(cmd.Context()).PointerLocation()
-			if err != nil && errors.Is(err, perfuncted.ErrUnsupported) && openInputWindow != nil {
-				// uinput and portal-EIS can inject input but cannot read the
-				// composited cursor. KDE's window backend can query KWin
-				// directly, without requiring a privileged injection device.
-				other, openErr := openInputWindow(cmd.Context())
-				if openErr == nil {
-					x, y, err = other.Windows().WithContext(cmd.Context()).CursorPosition()
-					_ = other.Close()
-				}
-			}
-			if err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "%d,%d\n", x, y)
-		},
-	}
-
-	location.Flags().StringVar(&locationOutput, "output", "plain", "Output format: plain or json (authoritative input provider only)")
+	location := inputLocationCmd(openPF, openInputWindow)
 	coordinateSpace := &cobra.Command{
 		Use:   "coordinate-space",
 		Short: "Print the pointer backend coordinate space",
@@ -898,6 +935,15 @@ func inputObservationContextResult(err error) error {
 	return err
 }
 
+func inputCommandSync(cfg *cliConfig) func(context.Context, *perfuncted.Session) error {
+	return func(ctx context.Context, pf *perfuncted.Session) error {
+		if cfg != nil && cfg.sync {
+			return pf.Input().WithContext(ctx).Sync() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+		}
+		return nil
+	}
+}
+
 // keyboardTextCmd shares validation, targeting, stdin and synchronization.
 func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, keys bool) *cobra.Command {
 	name, short := "type", "Type literal text without interpreting key syntax"
@@ -943,13 +989,16 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 				}
 			}
 			opener := open
+			startup := cmd.Context()
 			if targeted {
 				if openWindow == nil {
 					return fmt.Errorf("targeted input requires window capability")
 				}
 				opener = openWindow
+			} else if text != "" && (keys || preserveClipboard) {
+				startup = contextutil.WithKeyboardCommandStartup(startup)
 			}
-			pf, err := opener(cmd.Context())
+			pf, err := opener(startup)
 			if err != nil {
 				return err
 			}

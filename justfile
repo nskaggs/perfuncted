@@ -28,7 +28,7 @@ fmt:
     @just _gofmt -w
 
 _gofmt flag:
-    @find . -type f -name '*.go' \
+    @find . \( -path './.git' -o -path './evidence' \) -prune -o -type f -name '*.go' \
       \( ! -path './internal/third_party/xgb/*' -o -name '*_test.go' \
          -o -path './internal/third_party/xgb/xgb.go' \
          -o -path './internal/third_party/xgb/conn.go' \

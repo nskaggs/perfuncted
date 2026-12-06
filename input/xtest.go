@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
@@ -22,9 +24,10 @@ var _ Inputter = (*XTestBackend)(nil)
 // XTestBackend injects keyboard and mouse events via the X11 XTEST extension.
 // It only works on X11 or XWayland sessions. Prefer UinputBackend when available.
 type XTestBackend struct {
-	conn  x11.Connection
-	root  xproto.Window
-	delay time.Duration
+	conn          x11.Connection
+	root          xproto.Window
+	delay         time.Duration
+	scopedPointer *serialPointerLifetime
 
 	// operations owns admission, active cancellation, and close results.
 	operations oplife.Tracker
@@ -34,6 +37,11 @@ type XTestBackend struct {
 	// this boundary.
 	operationGateOnce sync.Once
 	operationGate     chan struct{}
+
+	// The operation gate owns the optional serial pointer connection.
+	openSerialPointer    func(context.Context) (*x11.SerialPointer, error)
+	pointerOperationSeen bool
+	serialPointer        *x11.SerialPointer
 
 	// keymapMu guards the cached keymap. A failed read is not cached: a transient
 	// failure would otherwise leave the backend unable to name any keycode for the
@@ -59,7 +67,19 @@ type keycodeLevel struct {
 	level   int
 }
 
+// serialPointerLifetime owns shutdown for a scoped X11 pointer
+// connection. Its pointer remains available to interrupt a blocked operation
+// even if the operation gate has retired the connection after an error.
+type serialPointerLifetime struct {
+	pointer *x11.SerialPointer
+	closing chan struct{}
+	closed  atomic.Bool
+	move    bool
+	query   bool
+}
+
 var errXTestBackendClosed = errors.New("input/xtest: backend is closed")
+var errEmptyPointerReply = errors.New("input/xtest: empty pointer query reply")
 
 // NewXTestBackend connects to the named X11 display and initialises XTEST.
 // Pass an empty string to use the DISPLAY environment variable.
@@ -68,6 +88,10 @@ func NewXTestBackend(displayName string) (*XTestBackend, error) {
 }
 
 func newXTestBackendContext(ctx context.Context, displayName string) (*XTestBackend, error) {
+	delay, err := configuredPacing("PF_X11_INPUT_DELAY", 0)
+	if err != nil {
+		return nil, err
+	}
 	var root xproto.Window
 	conn, err := x11.OpenWithSetup(ctx, displayName, func(conn *x11.XgbConnection) error {
 		screen := conn.DefaultScreen()
@@ -83,9 +107,45 @@ func newXTestBackendContext(ctx context.Context, displayName string) (*XTestBack
 	if err != nil {
 		return nil, fmt.Errorf("input/xtest: %w", err)
 	}
-	// XTest's initial event delay is protocol pacing. Each operation still
-	// receives the caller/session context from the bundle.
-	return &XTestBackend{conn: conn, root: root, delay: 50 * time.Millisecond}, nil
+	// Checked XTEST requests are ordered. Compatibility pacing is opt-in;
+	// cancellation and release cleanup remain independent of the delay.
+	b := &XTestBackend{conn: conn, root: root, delay: delay}
+	if displayName != "" && contextutil.SerialPointerOperations(ctx) {
+		authority, home := os.Getenv("XAUTHORITY"), os.Getenv("HOME")
+		b.openSerialPointer = func(ctx context.Context) (*x11.SerialPointer, error) {
+			if authority != os.Getenv("XAUTHORITY") || home != os.Getenv("HOME") {
+				return nil, fmt.Errorf("input/xtest: process X11 authority changed")
+			}
+			return x11.OpenSerialPointer(ctx, displayName, root)
+		}
+	}
+	return b, nil
+}
+
+func newXTestPointerQueryContext(ctx context.Context, display string) (*XTestBackend, error) {
+	return newXTestSerialPointerContext(ctx, display, false, true)
+}
+
+func newXTestSerialPointerContext(ctx context.Context, display string, move, query bool) (*XTestBackend, error) {
+	if _, err := configuredPacing("PF_X11_INPUT_DELAY", 0); err != nil {
+		return nil, err
+	}
+	pointer, err := x11.OpenSerialPointer(ctx, display, 0)
+	if err != nil {
+		return nil, err
+	}
+	// QueryPointer is a core X11 request. Negotiate XTEST only when this
+	// connection will also dispatch a checked motion request.
+	if move {
+		if err := pointer.EnsureXTest(ctx); err != nil {
+			_ = pointer.Close()
+			return nil, err
+		}
+	}
+	return &XTestBackend{
+		serialPointer: pointer,
+		scopedPointer: &serialPointerLifetime{pointer: pointer, closing: make(chan struct{}), move: move, query: query},
+	}, nil
 }
 
 func (b *XTestBackend) operationGateChannel() chan struct{} {
@@ -103,9 +163,22 @@ func (b *XTestBackend) beginOperation(ctx context.Context) (context.Context, fun
 	return b.operations.Begin(ctx, errXTestBackendClosed)
 }
 func (b *XTestBackend) withOperation(ctx context.Context, fn func(context.Context) error) error {
+	if b != nil && b.scopedPointer != nil {
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
+			return err
+		}
+		return unsupportedError("input/xtest", "operation outside the scoped X11 pointer connection")
+	}
+	return b.withQueryOperation(ctx, fn)
+}
+
+func (b *XTestBackend) withQueryOperation(ctx context.Context, fn func(context.Context) error) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if b != nil && b.scopedPointer != nil {
+		return b.withScopedPointer(ctx, fn)
 	}
 	opCtx, finish, err := b.beginOperation(ctx)
 	if err != nil {
@@ -126,6 +199,39 @@ func (b *XTestBackend) withOperation(ctx context.Context, fn func(context.Contex
 	// X11 may complete a transport write as its owner cancels. Preserve
 	// cancellation and any device error instead of acknowledging success.
 	return errors.Join(fn(opCtx), contextOutcome(opCtx))
+}
+
+func (b *XTestBackend) withScopedPointer(ctx context.Context, fn func(context.Context) error) error {
+	pointer := b.scopedPointer
+	if pointer.closed.Load() {
+		return errXTestBackendClosed
+	}
+	gate := b.operationGateChannel()
+	// Sequential callers can take an available gate without registering
+	// for cancellation until they reach the actual transport operation.
+	select {
+	case <-gate:
+	default:
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-pointer.closing:
+			return context.Canceled
+		case <-gate:
+		}
+	}
+	defer func() { gate <- struct{}{} }()
+	if pointer.closed.Load() {
+		return context.Canceled
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err := fn(ctx)
+	if pointer.closed.Load() {
+		return errors.Join(err, context.Canceled, contextOutcome(ctx))
+	}
+	return errors.Join(err, contextOutcome(ctx))
 }
 
 // keysymForName maps a key name to an X11 keysym value.
@@ -813,18 +919,50 @@ func validateXTestCoordinates(x, y int) error {
 
 // MouseMove moves the pointer to absolute coordinates x and y.
 func (b *XTestBackend) MouseMove(ctx context.Context, x, y int) error {
+	if b != nil && b.scopedPointer != nil && b.scopedPointer.move {
+		return b.withQueryOperation(ctx, func(ctx context.Context) error {
+			if err := validateXTestCoordinates(x, y); err != nil {
+				return err
+			}
+			if b.serialPointer == nil {
+				return errXTestBackendClosed
+			}
+			if err := b.serialPointer.Move(ctx, int16(x), int16(y)); err != nil {
+				b.closeSerialPointer()
+				return err
+			}
+			return nil
+		})
+	}
 	return b.withOperation(ctx, func(ctx context.Context) error {
-		return b.mouseMove(ctx, x, y)
+		return b.mouseMove(ctx, x, y, true)
 	})
 }
 
-func (b *XTestBackend) mouseMove(ctx context.Context, x, y int) error {
+func (b *XTestBackend) mouseMove(ctx context.Context, x, y int, allowSerial bool) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := validateXTestCoordinates(x, y); err != nil {
 		return err
+	}
+	if allowSerial {
+		b.prepareSerialPointer(ctx)
+		if b.serialPointer != nil {
+			if err := b.serialPointer.EnsureXTest(ctx); err == nil {
+				err := b.serialPointer.Move(ctx, int16(x), int16(y))
+				if err != nil {
+					b.closeSerialPointer()
+				}
+				return err
+			}
+			// Extension setup failed before any motion was sent.
+			b.closeSerialPointer()
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 	return b.conn.FakeInputChecked(xproto.MotionNotify, 0,
 		xproto.TimeCurrentTime, b.root, int16(x), int16(y), 0).Check()
@@ -845,7 +983,7 @@ func (b *XTestBackend) MouseClick(ctx context.Context, x, y, button int) error {
 }
 
 func (b *XTestBackend) mouseClick(ctx context.Context, x, y, button int) error {
-	if err := b.mouseMove(ctx, x, y); err != nil {
+	if err := b.mouseMove(ctx, x, y, false); err != nil {
 		return err
 	}
 	return b.pressAndRelease(ctx, button)
@@ -870,7 +1008,7 @@ func (b *XTestBackend) MouseClickWindow(ctx context.Context, id string, x, y, bu
 		if err := b.checkPointWindow(ctx, xproto.Window(target), int16(x), int16(y)); err != nil {
 			return err
 		}
-		if err := b.mouseMove(ctx, x, y); err != nil {
+		if err := b.mouseMove(ctx, x, y, false); err != nil {
 			return err
 		}
 		if err := check(ctx); err != nil {
@@ -1084,15 +1222,19 @@ func (b *XTestBackend) scroll(ctx context.Context, button, clicks int) error {
 // PointerLocation returns the pointer coordinates from XTEST.
 func (b *XTestBackend) PointerLocation(ctx context.Context) (int, int, error) {
 	var x, y int
-	err := b.withOperation(ctx, func(context.Context) error {
-		rep, err := b.conn.QueryPointer(b.root).Reply()
+	err := b.withQueryOperation(ctx, func(ctx context.Context) error {
+		b.prepareSerialPointer(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var err error
+		x, y, _, err = b.queryPointer(ctx)
+		if err == errEmptyPointerReply {
+			return err
+		}
 		if err != nil {
 			return fmt.Errorf("input/xtest: query pointer: %w", err)
 		}
-		if rep == nil {
-			return errors.New("input/xtest: empty pointer query reply")
-		}
-		x, y = int(rep.RootX), int(rep.RootY)
 		return nil
 	})
 	if err != nil {
@@ -1101,6 +1243,46 @@ func (b *XTestBackend) PointerLocation(ctx context.Context) (int, int, error) {
 		return 0, 0, err
 	}
 	return x, y, nil
+}
+
+func (b *XTestBackend) queryPointer(ctx context.Context) (int, int, bool, error) {
+	if b.serialPointer != nil {
+		x, y, sameScreen, err := b.serialPointer.Read(ctx)
+		if err != nil {
+			b.closeSerialPointer()
+		}
+		return x, y, sameScreen, err
+	}
+	if b.conn == nil {
+		return 0, 0, false, errors.New("pointer query connection is unavailable")
+	}
+	reply, err := b.conn.QueryPointer(b.root).Reply()
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if reply == nil {
+		return 0, 0, false, errEmptyPointerReply
+	}
+	return int(reply.RootX), int(reply.RootY), reply.SameScreen, nil
+}
+
+func (b *XTestBackend) prepareSerialPointer(ctx context.Context) {
+	if b.openSerialPointer == nil {
+		return
+	}
+	if !b.pointerOperationSeen {
+		b.pointerOperationSeen = true
+		return
+	}
+	b.serialPointer, _ = b.openSerialPointer(ctx)
+	b.openSerialPointer = nil
+}
+
+func (b *XTestBackend) closeSerialPointer() {
+	if b.serialPointer != nil {
+		_ = b.serialPointer.Close()
+		b.serialPointer = nil
+	}
 }
 
 // Sync flushes pending XTEST events.
@@ -1117,6 +1299,15 @@ func (b *XTestBackend) Close() error {
 		return nil
 	}
 	return b.operations.Close(func() error {
+		if pointer := b.scopedPointer; pointer != nil {
+			pointer.closed.Store(true)
+			close(pointer.closing)
+			pointer.pointer.Interrupt()
+			gate := b.operationGateChannel()
+			<-gate
+			defer func() { gate <- struct{}{} }()
+		}
+		b.closeSerialPointer()
 		if b.conn != nil {
 			b.conn.Close()
 		}
@@ -1142,15 +1333,18 @@ func preferKeycodeLevel(candidate, existing keycodeLevel) bool {
 // ObservePointer reports signed X11 root pixels when the pointer is on this root.
 func (b *XTestBackend) ObservePointer(ctx context.Context) (PointerObservation, error) {
 	var result PointerObservation
-	err := b.withOperation(ctx, func(context.Context) error {
-		rep, err := b.conn.QueryPointer(b.root).Reply()
+	err := b.withQueryOperation(ctx, func(ctx context.Context) error {
+		x, y, sameScreen, err := b.queryPointer(ctx)
+		if err == errEmptyPointerReply {
+			return unsupportedError("input/xtest", "pointer observation on this root")
+		}
 		if err != nil {
 			return err
 		}
-		if rep == nil || !rep.SameScreen {
+		if !sameScreen {
 			return unsupportedError("input/xtest", "pointer observation on this root")
 		}
-		result = PointerObservation{X: int(rep.RootX), Y: int(rep.RootY), CoordinateSpace: CoordinateSpaceInfo{Kind: PointerCoordinateSpaceRootPixels, ScaleX: 1, ScaleY: 1}, Provider: "x11-root", ObservedAt: time.Now().UTC()}
+		result = PointerObservation{X: x, Y: y, CoordinateSpace: CoordinateSpaceInfo{Kind: PointerCoordinateSpaceRootPixels, ScaleX: 1, ScaleY: 1}, Provider: "x11-root", ObservedAt: time.Now().UTC()}
 		return nil
 	})
 	if err != nil {

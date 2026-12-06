@@ -11,6 +11,7 @@ import (
 // kind of cookie, i.e., 'GetInputFocusCookie'.
 type Cookie struct {
 	conn      *Conn
+	batch     *checkedReplySlot
 	Sequence  uint16
 	replyChan chan []byte
 	errorChan chan error
@@ -64,12 +65,55 @@ func (c *Conn) NewCookie(checked, reply bool) *Cookie {
 	return cookie
 }
 
+type checkedReplyGroup struct {
+	done      chan struct{}
+	remaining int // owned by the response reader after the batch is submitted
+}
+
+type checkedReplySlot struct {
+	cookie Cookie
+	group  *checkedReplyGroup
+	reply  []byte
+	err    error
+}
+
+// NewCheckedReplyBatch prepares checked reply cookies that share one
+// completion signal. Replies and protocol errors still belong to each cookie.
+func (c *Conn) NewCheckedReplyBatch(cookies []*Cookie) {
+	group := &checkedReplyGroup{done: make(chan struct{}), remaining: len(cookies)}
+	slots := make([]checkedReplySlot, len(cookies))
+	for i := range slots {
+		slot := &slots[i]
+		slot.group = group
+		slot.cookie.conn = c
+		slot.cookie.batch = slot
+		cookies[i] = &slot.cookie
+	}
+}
+
+// complete runs on the connection's response reader.
+func (s *checkedReplySlot) complete(reply []byte, err error) {
+	s.reply, s.err = reply, err
+	s.group.remaining--
+	if s.group.remaining == 0 {
+		close(s.group.done)
+	}
+}
+
 // Reply detects whether this is a checked or unchecked cookie, and calls
 // 'replyChecked' or 'replyUnchecked' appropriately.
 //
 // Unless you're building requests from bytes by hand, this method should
 // not be used.
 func (c Cookie) Reply() ([]byte, error) {
+	if c.batch != nil {
+		select {
+		case <-c.batch.group.done:
+			return c.batch.reply, c.batch.err
+		case <-c.conn.doneRead:
+			return nil, io.EOF
+		}
+	}
 	// checked
 	if c.errorChan != nil {
 		return c.replyChecked()
@@ -146,7 +190,7 @@ func (c Cookie) replyUnchecked() ([]byte, error) {
 // Unless you're building requests from bytes by hand, this method should
 // not be used.
 func (c Cookie) Check() error {
-	if c.replyChan != nil {
+	if c.replyChan != nil || c.batch != nil {
 		return errors.New("Cannot call 'Check' on a cookie that is " +
 			"expecting a *reply*. Use 'Reply' instead.")
 	}

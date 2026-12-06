@@ -5,10 +5,20 @@ package window
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/godbus/dbus/v5"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+)
+
+const (
+	kwinDesktopPath  = "/VirtualDesktopManager"
+	kwinDesktopIface = "org.kde.KWin.VirtualDesktopManager"
 )
 
 func parseKWinDesktops(data string) ([]DesktopInfo, error) {
@@ -31,6 +41,10 @@ func parseKWinDesktops(data string) ([]DesktopInfo, error) {
 			return nil, fmt.Errorf("window/kwinscript: desktop %d has null current state", i)
 		}
 	}
+	return validateKWinDesktops(desktops)
+}
+
+func validateKWinDesktops(desktops []DesktopInfo) ([]DesktopInfo, error) {
 	seen := map[string]bool{}
 	seenPositions := map[int]bool{}
 	currentCount := 0
@@ -52,7 +66,17 @@ func parseKWinDesktops(data string) ([]DesktopInfo, error) {
 
 // ListDesktops reports KWin virtual desktops in their current order.
 func (k *KWinScriptManager) ListDesktops(ctx context.Context) ([]DesktopInfo, error) {
-	data, err := k.runScript(ctx, func(svc string) string {
+	ctx = contextutil.Default(ctx)
+	desktops, err := k.desktopProperties(ctx)
+	if desktops != nil || err != nil {
+		return desktops, err
+	}
+	if k.deferScriptingCheck {
+		if err := k.Sync(ctx); err != nil {
+			return nil, err
+		}
+	}
+	data, err := k.runScript(ctx, func(destination, iface string) string {
 		return fmt.Sprintf(`
 var ds=workspace.desktops || [];
 var active=workspace.currentDesktop;
@@ -63,7 +87,7 @@ for(var i=0;i<ds.length;i++){
     items.push({id:String(d.id),name:String(d.name || ''),position:i+1,current:String(d.id)===activeId});
 }
 callDBus(%q,'/',%q,'ReportWindows',JSON.stringify(items));
-`, svc, svc)
+`, destination, iface)
 	})
 	if err != nil {
 		return nil, err
@@ -71,12 +95,89 @@ callDBus(%q,'/',%q,'ReportWindows',JSON.stringify(items));
 	return parseKWinDesktops(data)
 }
 
+// desktopProperties reads the list and current ID together. A missing
+// interface uses the scripting path for older KWin versions.
+func (k *KWinScriptManager) desktopProperties(ctx context.Context) ([]DesktopInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if k == nil || k.conn == nil {
+		return nil, fmt.Errorf("window/kwinscript: backend not initialised")
+	}
+	obj := k.conn.Object(kwinScriptSvc, kwinDesktopPath)
+	reply := obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.GetAll", 0,
+		kwinDesktopIface)
+	if canceled := ctx.Err(); canceled != nil {
+		return nil, canceled
+	}
+	if err := reply.Err; err != nil {
+		var replyErr dbus.Error
+		if errors.As(err, &replyErr) {
+			switch replyErr.Name {
+			case "org.freedesktop.DBus.Error.UnknownObject",
+				"org.freedesktop.DBus.Error.UnknownInterface",
+				"org.freedesktop.DBus.Error.UnknownMethod":
+				return nil, nil
+			}
+		}
+		return nil, fmt.Errorf("window/kwinscript: desktop properties: %w", err)
+	}
+	// Call.Store reconstructs variants in maps, losing the wire signatures
+	// of compound values such as the desktop array.
+	if len(reply.Body) != 1 {
+		return nil, fmt.Errorf("window/kwinscript: invalid desktop properties response")
+	}
+	props, ok := reply.Body[0].(map[string]dbus.Variant)
+	if !ok {
+		return nil, fmt.Errorf("window/kwinscript: invalid desktop properties response")
+	}
+	value, hasDesktops := props["desktops"]
+	activeValue, hasCurrent := props["current"]
+	if !hasDesktops || !hasCurrent {
+		return nil, nil
+	}
+	activeID, ok := activeValue.Value().(string)
+	if !ok {
+		return nil, fmt.Errorf("window/kwinscript: invalid current desktop property")
+	}
+	var rows []struct {
+		Position uint32
+		ID       string
+		Name     string
+	}
+	switch value.Signature().String() {
+	case "a(uss)", "a(iss)":
+		if err := value.Store(&rows); err != nil {
+			return nil, fmt.Errorf("window/kwinscript: decode desktop properties: %w", err)
+		}
+	default:
+		return nil, nil
+	}
+	result := make([]DesktopInfo, len(rows))
+	for i, row := range rows {
+		if uint64(row.Position) != uint64(i) {
+			return nil, fmt.Errorf("window/kwinscript: invalid desktop property order")
+		}
+		result[i] = DesktopInfo{ID: row.ID, Name: row.Name, Position: i + 1, Current: row.ID == activeID}
+	}
+	return validateKWinDesktops(result)
+}
+
 // SwitchDesktop selects an existing KWin virtual desktop by stable ID.
 func (k *KWinScriptManager) SwitchDesktop(ctx context.Context, id string) error {
 	if strings.TrimSpace(id) == "" {
 		return fmt.Errorf("window/kwinscript: empty desktop ID: %w", ErrInvalidArgument)
 	}
-	result, err := k.runScript(ctx, func(svc string) string {
+	ctx = contextutil.Default(ctx)
+	if handled, err := k.switchDesktopProperty(ctx, id); handled || err != nil {
+		return err
+	}
+	if k.deferScriptingCheck {
+		if err := k.Sync(ctx); err != nil {
+			return err
+		}
+	}
+	result, err := k.runScript(ctx, func(destination, iface string) string {
 		return fmt.Sprintf(`
 var ds=workspace.desktops || [];
 var targetId=%s;
@@ -92,7 +193,7 @@ try{
     }
 }catch(e){failure=String(e)}
 callDBus(%q,'/',%q,'ReportWindows',failure ? %q+failure : (ok ? %q : %q));
-`, strconv.Quote(id), svc, svc, kwinScriptErrorPrefix, kwinScriptFoundResult, "__pf_desktop_missing__")
+`, strconv.Quote(id), destination, iface, kwinScriptErrorPrefix, kwinScriptFoundResult, "__pf_desktop_missing__")
 	})
 	if err != nil {
 		return err
@@ -101,6 +202,95 @@ callDBus(%q,'/',%q,'ReportWindows',failure ? %q+failure : (ok ? %q : %q));
 		return ErrDesktopNotFound
 	}
 	return kwinActionResultByID(id, result)
+}
+
+func (k *KWinScriptManager) switchDesktopProperty(ctx context.Context, id string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+	if k == nil || k.conn == nil {
+		return true, fmt.Errorf("window/kwinscript: backend not initialised")
+	}
+	verifySelection := contextutil.DesktopSwitchObservationRequested(ctx)
+	if !verifySelection {
+		desktops, err := k.desktopProperties(ctx)
+		if desktops == nil || err != nil {
+			return false, err
+		}
+		index := slices.IndexFunc(desktops, func(desktop DesktopInfo) bool { return desktop.ID == id })
+		if index < 0 {
+			return true, ErrDesktopNotFound
+		}
+		if desktops[index].Current {
+			return true, ctx.Err()
+		}
+	}
+
+	obj := k.conn.Object(kwinScriptSvc, kwinDesktopPath)
+	set := obj.GoWithContext(ctx, "org.freedesktop.DBus.Properties.Set", 0, nil,
+		kwinDesktopIface, "current", dbus.MakeVariant(id))
+	var observation *dbus.Call
+	if verifySelection {
+		observation = obj.GoWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, nil,
+			kwinDesktopIface, "current")
+	}
+	set = <-set.Done
+	err := set.Err
+	if canceled := ctx.Err(); canceled != nil {
+		return true, errors.Join(canceled, err)
+	}
+	if err != nil {
+		var replyErr dbus.Error
+		if errors.As(err, &replyErr) {
+			switch replyErr.Name {
+			case "org.freedesktop.DBus.Error.PropertyReadOnly", "org.freedesktop.DBus.Error.UnknownProperty",
+				"org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.DBus.Error.UnknownInterface",
+				"org.freedesktop.DBus.Error.UnknownMethod":
+				return false, nil
+			}
+		}
+		return true, fmt.Errorf("window/kwinscript: set current desktop: %w", err)
+	}
+
+	// The setter can acknowledge an ID that disappeared after the inventory.
+	// Read back the current desktop before reporting a completed switch.
+	if observation != nil {
+		observation = <-observation.Done
+		if canceled := ctx.Err(); canceled != nil {
+			return true, canceled
+		}
+		var current dbus.Variant
+		if observation.ResponseSequence > set.ResponseSequence && observation.Store(&current) == nil {
+			if activeID, ok := current.Value().(string); ok && activeID == id {
+				contextutil.RecordDesktopSwitchObservation(ctx)
+				return true, nil
+			}
+		}
+	}
+	var current dbus.Variant
+	if err := obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0,
+		kwinDesktopIface, "current").Store(&current); err != nil {
+		return true, fmt.Errorf("window/kwinscript: read current desktop: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+	if activeID, ok := current.Value().(string); !ok || activeID != id {
+		if verifySelection && ok {
+			// KWin can acknowledge an unknown ID without changing the desktop.
+			// Read the inventory only when the requested desktop was not selected.
+			desktops, err := k.desktopProperties(ctx)
+			if err != nil {
+				return true, err
+			}
+			if desktops != nil && !slices.ContainsFunc(desktops, func(desktop DesktopInfo) bool { return desktop.ID == id }) {
+				return true, ErrDesktopNotFound
+			}
+		}
+		return true, fmt.Errorf("window/kwinscript: compositor did not select desktop %q", id)
+	}
+	contextutil.RecordDesktopSwitchObservation(ctx)
+	return true, nil
 }
 
 // SetWindowDesktopByID places a window on exactly one existing virtual desktop.
@@ -117,8 +307,8 @@ for(var i=0;i<ds.length;i++){
 if(!dest){throw new Error('virtual desktop not found')}
 w.desktops=[dest];
 `, strconv.Quote(desktopID))
-	result, err := k.runScript(ctx, func(svc string) string {
-		return kwinFindByIDScript(windowID, svc, js)
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		return kwinFindByIDScript(windowID, destination, iface, js)
 	})
 	if err != nil {
 		return err
@@ -128,8 +318,8 @@ w.desktops=[dest];
 
 // SetKeepAboveByID sets the KWin keep-above state for one exact window.
 func (k *KWinScriptManager) SetKeepAboveByID(ctx context.Context, id string, on bool) error {
-	result, err := k.runScript(ctx, func(svc string) string {
-		return kwinFindByIDScript(id, svc, fmt.Sprintf("w.keepAbove = %t;", on))
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		return kwinFindByIDScript(id, destination, iface, fmt.Sprintf("w.keepAbove = %t;", on))
 	})
 	if err != nil {
 		return err
@@ -139,8 +329,8 @@ func (k *KWinScriptManager) SetKeepAboveByID(ctx context.Context, id string, on 
 
 // SetKeepBelowByID sets the KWin keep-below state for one exact window.
 func (k *KWinScriptManager) SetKeepBelowByID(ctx context.Context, id string, on bool) error {
-	result, err := k.runScript(ctx, func(svc string) string {
-		return kwinFindByIDScript(id, svc, fmt.Sprintf("w.keepBelow = %t;", on))
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		return kwinFindByIDScript(id, destination, iface, fmt.Sprintf("w.keepBelow = %t;", on))
 	})
 	if err != nil {
 		return err
@@ -151,11 +341,11 @@ func (k *KWinScriptManager) SetKeepBelowByID(ctx context.Context, id string, on 
 // CursorPosition obtains the compositor's actual cursor position, which
 // uinput and libei cannot read back from their injection device.
 func (k *KWinScriptManager) CursorPosition(ctx context.Context) (int, int, error) {
-	data, err := k.runScript(ctx, func(svc string) string {
+	data, err := k.runScript(ctx, func(destination, iface string) string {
 		return fmt.Sprintf(`
 var p=workspace.cursorPos;
 callDBus(%q,'/',%q,'ReportWindows',JSON.stringify({x:Number(p.x),y:Number(p.y)}));
-`, svc, svc)
+`, destination, iface)
 	})
 	if err != nil {
 		return 0, 0, err
@@ -184,8 +374,8 @@ callDBus(%q,'/',%q,'ReportWindows',JSON.stringify({x:Number(p.x),y:Number(p.y)})
 // SetShadeByID requests real KWin titlebar shading. A compositor that
 // disallows shading for this window returns a clear capability error.
 func (k *KWinScriptManager) SetShadeByID(ctx context.Context, id string, on bool) error {
-	result, err := k.runScript(ctx, func(svc string) string {
-		return kwinFindByIDScript(id, svc, fmt.Sprintf(
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		return kwinFindByIDScript(id, destination, iface, fmt.Sprintf(
 			"if (!w.shadeable) { throw new Error('window is not shadeable in this compositor'); } w.shade = %t;", on))
 	})
 	if err != nil {
@@ -218,8 +408,8 @@ if (!w.tile) {
     throw new Error('KWin did not associate window with requested tile');
 }
 `, x, y)
-	result, err := k.runScript(ctx, func(svc string) string {
-		return kwinFindByIDScript(id, svc, action)
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		return kwinFindByIDScript(id, destination, iface, action)
 	})
 	if err != nil {
 		return err
@@ -234,8 +424,8 @@ func (k *KWinScriptManager) FloatWindowByID(ctx context.Context, id string) erro
 	if strings.TrimSpace(id) == "" {
 		return fmt.Errorf("window/kwinscript: empty window ID: %w", ErrInvalidArgument)
 	}
-	result, err := k.runScript(ctx, func(svc string) string {
-		return kwinFindByIDScript(id, svc, `w.tile = null;
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		return kwinFindByIDScript(id, destination, iface, `w.tile = null;
 if (w.tile) { throw new Error('KWin did not release the tile'); }`)
 	})
 	if err != nil {

@@ -223,14 +223,19 @@ func (m *Group) WaitGroup(ctx context.Context, invalidArgument error) error {
 
 func (m *Group) waitGroupTimeout(timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
+	// The leader can be reaped while a helper descendant is still exiting.
+	// Probe once early before settling into the normal polling cadence.
+	interval := time.Millisecond
 	for {
 		if !m.GroupAlive() {
 			return true
 		}
-		if time.Now().After(deadline) {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
 			return false
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(min(interval, remaining))
+		interval = 10 * time.Millisecond
 	}
 }
 

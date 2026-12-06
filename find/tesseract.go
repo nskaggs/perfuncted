@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -29,7 +30,9 @@ const (
 	maxOCRLangList = 64 << 10
 )
 
-var tesseractLanguagePattern = regexp.MustCompile(`^[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*$`)
+var tesseractLanguagePattern = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*$`)
+})
 
 // TesseractProvider runs an optional local Tesseract executable without a
 // shell, temporary files, network access, or unbounded output. Construct it
@@ -58,7 +61,7 @@ func NewTesseractProviderContext(ctx context.Context, executable, language strin
 	if executable == "" {
 		executable = "tesseract"
 	}
-	if language == "" || !tesseractLanguagePattern.MatchString(language) {
+	if language == "" || !tesseractLanguagePattern().MatchString(language) {
 		return nil, fmt.Errorf("find: invalid Tesseract language %q: %w", language, ErrOCRProviderUnavailable)
 	}
 	path, err := exec.LookPath(executable)
@@ -228,7 +231,13 @@ func encodeTesseractInput(ctx context.Context, img image.Image) ([]byte, int, in
 	}
 	width, height := img.Bounds().Dx(), img.Bounds().Dy()
 	input := executil.BoundedBuffer{Limit: maxOCRPNGBytes}
-	if err := png.Encode(contextutil.Writer(ctx, &input), img); err != nil {
+	// The PNG is used once over a local pipe. Keep the faster lossless encode
+	// for frames whose 16-bit RGBA pixels and PNG framing fit the input budget.
+	encoder := png.Encoder{CompressionLevel: png.DefaultCompression}
+	if width*height <= maxOCRPNGBytes/10 {
+		encoder.CompressionLevel = png.BestSpeed
+	}
+	if err := encoder.Encode(contextutil.Writer(ctx, &input), img); err != nil {
 		if input.Overflowed() {
 			return nil, 0, 0, fmt.Errorf("find: Tesseract input PNG exceeded %d bytes: %w", maxOCRPNGBytes, ErrInvalidFrame)
 		}

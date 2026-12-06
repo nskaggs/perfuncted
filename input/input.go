@@ -248,7 +248,17 @@ func openInputCandidate(
 
 // OpenRuntimeContext opens the input backend for rt while honoring ctx during
 // context-aware transport setup.
-func OpenRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32) (Inputter, error) { //nolint:gocyclo
+func OpenRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32) (Inputter, error) {
+	return openRuntimeContext(ctx, rt, maxX, maxY, false)
+}
+
+// OpenPointerRuntimeContext opens input for pointer operations and skips
+// creating a Wayland virtual keyboard when the compositor supports it.
+func OpenPointerRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32) (Inputter, error) {
+	return openRuntimeContext(ctx, rt, maxX, maxY, true)
+}
+
+func openRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32, pointerOnly bool) (Inputter, error) { //nolint:gocyclo
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -275,7 +285,12 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32) (
 
 	// GNOME's Shell extension has compositor authority and therefore avoids
 	// both wlroots-only virtual protocols and host-level uinput permissions.
-	compositorKind, detectErr := compositor.DetectRuntimeContext(ctx, rt)
+	compositorKind, registry, detectErr := compositor.InspectOwnedRuntimeContext(ctx, rt)
+	defer func() {
+		if registry != nil {
+			_ = registry.Close()
+		}
+	}()
 	if detectErr != nil {
 		return nil, detectErr
 	}
@@ -314,6 +329,14 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32) (
 	// Selection must not report XTEST as full-desktop input when uinput works.
 	if sock := rt.SocketPath(); sock != "" {
 		if b, err := openInputCandidate(ctx, &attempts, "wl-virtual input", func() (Inputter, error) {
+			if registry != nil {
+				owned := registry
+				registry = nil
+				return newWlVirtualFromSession(ctx, owned, pointerOnly)
+			}
+			if pointerOnly {
+				return newWlVirtualForSocket(ctx, sock, true)
+			}
 			return newWlVirtualBackend(ctx, sock)
 		}); err == nil {
 			return b, nil
@@ -348,6 +371,18 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32) (
 	// Pure X11 or XWayland: XTest is scoped to the target display.
 	if d := rt.Display(); d != "" {
 		if b, err := openInputCandidate(ctx, &attempts, "XTEST input", func() (Inputter, error) {
+			if rt.Get("WAYLAND_DISPLAY") == "" && rt.Get("WAYLAND_SOCKET") == "" {
+				switch {
+				case contextutil.PointerMoveStartup(ctx):
+					if mover, err := newXTestSerialPointerContext(ctx, d, true, contextutil.PointerQueryStartup(ctx)); err == nil {
+						return mover, nil
+					}
+				case contextutil.PointerQueryStartup(ctx):
+					if query, err := newXTestPointerQueryContext(ctx, d); err == nil {
+						return query, nil
+					}
+				}
+			}
 			return newXTestBackend(ctx, d)
 		}); err == nil {
 			return b, nil

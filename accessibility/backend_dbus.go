@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -597,8 +598,12 @@ func (b *dbusBackend) tagRefs(refs []objectRef) []objectRef {
 	return refs
 }
 
-//nolint:gocyclo // This protocol boundary explicitly handles distinct safety and error cases.
 func (b *dbusBackend) Applications(ctx context.Context) ([]Application, error) {
+	return b.applications(ctx, ApplicationFilter{})
+}
+
+//nolint:gocyclo // This protocol boundary explicitly handles distinct safety and error cases.
+func (b *dbusBackend) applications(ctx context.Context, filter ApplicationFilter) ([]Application, error) {
 	if ctx == nil {
 		return nil, errors.New("accessibility: nil context")
 	}
@@ -617,34 +622,16 @@ func (b *dbusBackend) Applications(ctx context.Context) ([]Application, error) {
 		if len(refs) > maxApplications {
 			refs = refs[:maxApplications]
 		}
-		apps := make([]Application, 0, len(refs))
-		for _, ref := range refs {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			// Cache.GetItems is an optional optimization. Providers that do not
-			// expose it continue through the direct Accessible interface path.
-			if err := b.loadCache(ctx, ref.BusName); err != nil && errors.Is(err, ErrStaleGeneration) {
-				apps = nil
-				break
-			}
-			id := b.refID(ref)
-			node, err := b.readNode(ctx, id, NodeID{}, defaultMaxText, false)
-			if errors.Is(err, ErrStaleGeneration) {
-				apps = nil
-				break
-			}
-			if err != nil {
-				continue
-			}
-			app := Application{Node: node}
-			app.PID, _ = b.connectionPID(ctx, ref.BusName)
-			_ = b.property(ctx, id, "org.a11y.atspi.Application", "ToolkitName", &app.ToolkitName)
-			_ = b.property(ctx, id, "org.a11y.atspi.Application", "ToolkitVersion", &app.ToolkitVersion)
-			apps = append(apps, app)
+		refs = matchingApplicationRefs(refs, filter)
+		if filter.PID != 0 {
+			refs = b.applicationRefsByPID(ctx, refs, filter.PID)
 		}
-		if apps == nil {
+		apps, err := b.readApplications(ctx, refs, filter.PID)
+		if errors.Is(err, ErrStaleGeneration) {
 			continue
+		}
+		if err != nil {
+			return nil, err
 		}
 		if err := b.generationError(expected); err != nil {
 			continue
@@ -660,31 +647,157 @@ func (b *dbusBackend) Applications(ctx context.Context) ([]Application, error) {
 	return nil, fmt.Errorf("%w: bounded retry exhausted", ErrStaleGeneration)
 }
 
+func (b *dbusBackend) readApplications(ctx context.Context, refs []objectRef, pid int32) ([]Application, error) {
+	if len(refs) == 0 {
+		return []Application{}, nil
+	}
+	if len(refs) == 1 {
+		app, err := b.readApplication(ctx, refs[0], pid)
+		if errors.Is(err, ErrStaleGeneration) {
+			return nil, err
+		}
+		if err != nil {
+			return []Application{}, nil
+		}
+		return []Application{app}, nil
+	}
+	const parallelProviders = 8
+	type result struct {
+		app Application
+		err error
+	}
+	apps := make([]Application, 0, len(refs))
+	var results [parallelProviders]result
+	for batch := range slices.Chunk(refs, parallelProviders) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// Registry entries from one bus share their provider cache. Keep
+		// them serial while allowing independent providers to make progress.
+		if independentApplicationProviders(batch) {
+			var group sync.WaitGroup
+			for i, ref := range batch {
+				group.Go(func() { results[i].app, results[i].err = b.readApplication(ctx, ref, pid) })
+			}
+			group.Wait()
+		} else {
+			for i, ref := range batch {
+				results[i].app, results[i].err = b.readApplication(ctx, ref, pid)
+			}
+		}
+		for _, entry := range results[:len(batch)] {
+			if errors.Is(entry.err, ErrStaleGeneration) {
+				return nil, entry.err
+			}
+			if entry.err == nil {
+				apps = append(apps, entry.app)
+			}
+		}
+	}
+	return apps, nil
+}
+
+func independentApplicationProviders(refs []objectRef) bool {
+	for i, ref := range refs {
+		for _, previous := range refs[:i] {
+			if previous.BusName == ref.BusName {
+				return false
+			}
+		}
+	}
+	return len(refs) > 1
+}
+
+func (b *dbusBackend) readApplication(ctx context.Context, ref objectRef, pid int32) (Application, error) {
+	if err := ctx.Err(); err != nil {
+		return Application{}, err
+	}
+	// Cache.GetItems is optional. Providers without it use the direct interface.
+	if err := b.loadCache(ctx, ref.BusName); errors.Is(err, ErrStaleGeneration) {
+		return Application{}, err
+	}
+	id := b.refID(ref)
+	node, err := b.readNode(ctx, id, NodeID{}, defaultMaxText, false)
+	if err != nil {
+		return Application{}, err
+	}
+	if pid == 0 {
+		pid, _ = b.connectionPID(ctx, ref.BusName)
+	}
+	app := Application{Node: node, PID: pid}
+	_ = b.property(ctx, id, "org.a11y.atspi.Application", "ToolkitName", &app.ToolkitName)
+	_ = b.property(ctx, id, "org.a11y.atspi.Application", "ToolkitVersion", &app.ToolkitVersion)
+	return app, nil
+}
+
+func matchingApplicationRefs(refs []objectRef, filter ApplicationFilter) []objectRef {
+	if filter.Bus == "" && filter.WindowID == "" {
+		return refs
+	}
+	var matches []objectRef
+	for _, ref := range refs {
+		if (filter.Bus == "" || ref.BusName == filter.Bus) &&
+			(filter.WindowID == "" || string(ref.ObjectPath) == filter.WindowID) {
+			matches = append(matches, ref)
+		}
+	}
+	return matches
+}
+
+func (b *dbusBackend) applicationRefsByPID(ctx context.Context, refs []objectRef, wanted int32) []objectRef {
+	if wanted <= 0 || len(refs) == 0 {
+		return nil
+	}
+	if len(refs) == 1 {
+		if pid, err := b.connectionPID(ctx, refs[0].BusName); err == nil && pid == wanted {
+			return refs
+		}
+		return nil
+	}
+	b.mu.RLock()
+	access := b.access
+	b.mu.RUnlock()
+	if access == nil {
+		return nil
+	}
+	// These independent lookups all go to the bus daemon. Keep a bounded
+	// number in flight and retain registry order for any matching apps.
+	bus := access.BusObject()
+	var matches []objectRef
+	var calls [16]*dbus.Call
+	for batch := range slices.Chunk(refs, len(calls)) {
+		for i, ref := range batch {
+			if ctx.Err() != nil {
+				return nil
+			}
+			calls[i] = bus.GoWithContext(ctx, "org.freedesktop.DBus.GetConnectionUnixProcessID", 0, nil, ref.BusName)
+		}
+		for i, ref := range batch {
+			var pid uint32
+			if call := <-calls[i].Done; call.Store(&pid) == nil && pid == uint32(wanted) {
+				matches = append(matches, ref)
+			}
+		}
+	}
+	return matches
+}
+
 // FindApplication returns exactly one application matching filter. Name is
 // matched against the accessible name and PID/Bus are exact constraints.
 func (b *dbusBackend) FindApplication(ctx context.Context, filter ApplicationFilter) (Application, error) { //nolint:gocyclo // selector matching deliberately keeps each scope constraint visible.
-	apps, err := b.Applications(ctx)
+	apps, err := b.applications(ctx, filter)
 	if err != nil {
 		return Application{}, err
 	}
 	want := strings.ToLower(strings.TrimSpace(filter.Name))
 	matches := make([]Application, 0, 1)
 	for _, app := range apps {
-		if filter.PID != 0 && app.PID != filter.PID {
-			continue
-		}
-		if filter.Bus != "" && app.ID.BusName != filter.Bus {
-			continue
-		}
 		if want != "" && !strings.Contains(strings.ToLower(app.Name), want) {
 			continue
 		}
 		if windowTitle := strings.ToLower(strings.TrimSpace(filter.WindowTitle)); windowTitle != "" &&
 			!strings.Contains(strings.ToLower(app.Name), windowTitle) &&
 			!strings.Contains(strings.ToLower(app.Description), windowTitle) {
-			continue
-		}
-		if filter.WindowID != "" && app.ID.ObjectPath != filter.WindowID {
 			continue
 		}
 		matches = append(matches, app)

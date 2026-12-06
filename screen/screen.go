@@ -120,6 +120,9 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Screenshotter, err
 	bus := rt.Get("DBUS_SESSION_BUS_ADDRESS")
 	x11 := func() (Screenshotter, error) { return newX11BackendContext(ctx, display) }
 	if display != "" && socket == "" && selected == "" {
+		if contextutil.ScreenResolutionStartup(ctx) {
+			return openX11Resolution(ctx, display)
+		}
 		return openScreenBackends(ctx, nil, x11)
 	}
 	kind, err := compositor.DetectRuntimeContext(ctx, rt)

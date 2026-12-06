@@ -75,7 +75,7 @@ func StartWorkflowControl(w *workflow.Lifecycle) (*WorkflowControl, error) {
 // existing PID/start-time and inode-checked named-session recovery path.
 func startWorkflowControlIn(root *os.File, w *workflow.Lifecycle) (*WorkflowControl, error) {
 	id, _, _ := w.Snapshot()
-	if !sessionNamePattern.MatchString(id) {
+	if !sessionNamePattern().MatchString(id) {
 		root.Close()
 		return nil, errors.New("invalid workflow ID")
 	}
@@ -255,7 +255,7 @@ func CallWorkflow(ctx context.Context, root *os.File, id, operation string) (Wor
 	if err := ctx.Err(); err != nil {
 		return reply, err
 	}
-	if !sessionNamePattern.MatchString(id) {
+	if !sessionNamePattern().MatchString(id) {
 		return reply, errors.New("invalid workflow ID")
 	}
 	dir, err := OpenDir(int(root.Fd()), id)

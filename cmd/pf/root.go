@@ -25,6 +25,7 @@ type cliConfig struct {
 	sync                    bool
 	inputBackend            string
 	rememberInputPermission bool
+	pointerInput            bool
 	required                []perfuncted.Capability
 	optional                []perfuncted.Capability
 }
@@ -87,6 +88,9 @@ func defaultOpenPFFactory(cfg *cliConfig) sessionOpener {
 		if cfg.traceDelay > 0 {
 			opts = append(opts, perfuncted.WithTraceDelay(cfg.traceDelay))
 		}
+		if cfg.pointerInput {
+			opts = append(opts, perfuncted.WithPointerInputStartup())
+		}
 		switch cfg.inputBackend {
 		case "", "auto":
 			if cfg.rememberInputPermission {
@@ -142,7 +146,25 @@ func openOptional(
 	}
 }
 
+func openAllOptional(factory cliOpenFactory, cfg *cliConfig) sessionOpener {
+	return openOptional(factory, cfg,
+		perfuncted.CapabilityScreen,
+		perfuncted.CapabilityInput,
+		perfuncted.CapabilityWindows,
+		perfuncted.CapabilityOutputs,
+		perfuncted.CapabilityClipboard,
+		perfuncted.CapabilityAccessibility,
+	)
+}
+
 func newRootCmd(openPFFactory cliOpenFactory) *cobra.Command {
+	return newRootCmdForGroup(openPFFactory, "")
+}
+
+// newRootCmdForGroup builds the same command tree for the selected exact
+// command path without allocating unrelated command flags. Discovery,
+// help, completion, documentation and ambiguous invocations use the full tree.
+func cliEnvironmentConfig() *cliConfig {
 	cfg := &cliConfig{}
 	if envBool(os.Getenv("PF_TRACE_ACTIONS")) {
 		cfg.traceActions = true
@@ -150,6 +172,11 @@ func newRootCmd(openPFFactory cliOpenFactory) *cobra.Command {
 	if d, err := time.ParseDuration(os.Getenv("PF_TRACE_DELAY")); err == nil && d > 0 {
 		cfg.traceDelay = d
 	}
+	return cfg
+}
+
+func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Command {
+	cfg := cliEnvironmentConfig()
 
 	root := &cobra.Command{
 		Use:               "pf",
@@ -241,33 +268,49 @@ func newRootCmd(openPFFactory cliOpenFactory) *cobra.Command {
 		perfuncted.CapabilityAccessibility,
 		perfuncted.CapabilityWindows,
 	)
-	allCapabilities := []perfuncted.Capability{
-		perfuncted.CapabilityScreen,
-		perfuncted.CapabilityInput,
-		perfuncted.CapabilityWindows,
-		perfuncted.CapabilityOutputs,
-		perfuncted.CapabilityClipboard,
-		perfuncted.CapabilityAccessibility,
+	allOpen := openAllOptional(openPFFactory, cfg)
+	add := func(name string, build func() *cobra.Command) {
+		if group == "" || group == name {
+			root.AddCommand(build())
+		}
 	}
-	infoOpen := openOptional(openPFFactory, cfg, allCapabilities...)
-	runOpen := openOptional(openPFFactory, cfg, allCapabilities...)
-	root.AddCommand(
-		screenCmd(screenOpen, openRequiredOptional(openPFFactory, cfg, perfuncted.CapabilityOutputs, perfuncted.CapabilityScreen), screenWindowOpen),
-		inputCmd(inputOpen, cfg, inputWindowOpen, inputOutputOpen, inputDialogOpen, inputObserverOpen),
-		windowCmd(windowOpen, cfg),
-		windowLaunchCmd(windowOpen, cfg, startWindowProcess),
-		desktopCmd(windowOpen),
-		outputCmd(outputOpen),
-		findCmd(screenOpen),
-		runCmd(runOpen, cfg),
-		workflowCmd(),
-		clipboardCmd(clipboardOpen),
-		accessibilityCmd(accessibilityOpen, accessibilityWindowOpen),
-		infoCmd(infoOpen),
-		sessionCmd(),
-		docsCmd(root),
-		versionCmd(),
-	)
+	add("screen", func() *cobra.Command {
+		return screenCmd(screenOpen, openRequiredOptional(openPFFactory, cfg, perfuncted.CapabilityOutputs, perfuncted.CapabilityScreen), screenWindowOpen)
+	})
+	if group == "input location" {
+		input := inputCommandGroup()
+		input.AddCommand(inputLocationCmd(inputOpen, inputWindowOpen))
+		root.AddCommand(input)
+	}
+	if group == "input sendkeys" || group == "input type" {
+		input := inputCommandGroup()
+		input.AddCommand(keyboardTextCmd(inputOpen, inputWindowOpen, inputCommandSync(cfg), group == "input sendkeys"))
+		root.AddCommand(input)
+	}
+	add("input", func() *cobra.Command {
+		pointerOpen := func(ctx context.Context) (*perfuncted.Session, error) {
+			scoped := *cfg
+			scoped.pointerInput = true
+			return openRequired(openPFFactory, &scoped, perfuncted.CapabilityInput)(ctx)
+		}
+		return inputCmd(inputOpen, cfg, inputWindowOpen, inputOutputOpen, inputDialogOpen, inputObserverOpen, pointerOpen)
+	})
+	if name, ok := strings.CutPrefix(group, "window "); ok {
+		root.AddCommand(windowCmdForOperation(windowOpen, cfg, name))
+	}
+	add("window", func() *cobra.Command { return windowCmd(windowOpen, cfg) })
+	add("launch", func() *cobra.Command { return windowLaunchCmd(windowOpen, cfg, startWindowProcess) })
+	add("desktop", func() *cobra.Command { return desktopCmd(windowOpen) })
+	add("output", func() *cobra.Command { return outputCmd(outputOpen) })
+	add("find", func() *cobra.Command { return findCmd(screenOpen) })
+	add("run", func() *cobra.Command { return runCmd(allOpen, cfg, inputOpen) })
+	add("workflow", workflowCmd)
+	add("clipboard", func() *cobra.Command { return clipboardCmd(clipboardOpen) })
+	add("a11y", func() *cobra.Command { return accessibilityCmd(accessibilityOpen, accessibilityWindowOpen) })
+	add("info", func() *cobra.Command { return infoCmd(allOpen) })
+	add("session", sessionCmd)
+	add("docs", func() *cobra.Command { return docsCmd(root) })
+	add("version", versionCmd)
 	return root
 }
 

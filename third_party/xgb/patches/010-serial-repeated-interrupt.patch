@@ -1,0 +1,50 @@
+diff --git a/source/serial.go b/final/serial.go
+index 63d9926f..271c3d27 100644
+--- a/source/serial.go
++++ b/final/serial.go
+@@ -10,10 +10,11 @@ import (
+ // SerialReader owns a private X11 connection for sequential requests.
+ // A caller must serialize its requests.
+ type SerialReader struct {
+-	conn      *Conn
+-	socket    io.ReadWriteCloser
+-	interrupt func()
+-	frame     [32]byte
++	conn         *Conn
++	socket       io.ReadWriteCloser
++	interrupt    func()
++	repeatedDone <-chan struct{}
++	frame        [32]byte
+ }
+ 
+ // OpenSerialReader uses the usual XGB display and authority handshake.
+@@ -45,6 +46,29 @@ func (r *SerialReader) ReadReply(ctx context.Context, request []byte) ([]byte, e
+ 	return r.roundTrip(ctx, request, false, 0)
+ }
+ 
++// ReadRepeatedReply shares an interrupt callback across serialized requests
++// whose context has a common cancellation lifetime. The caller must cancel
++// that lifetime when the sequence ends and retire the reader afterwards.
++func (r *SerialReader) ReadRepeatedReply(ctx context.Context, request []byte) ([]byte, error) {
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
++	done := ctx.Done()
++	if done == nil || (r.repeatedDone != nil && r.repeatedDone != done) {
++		return nil, fmt.Errorf("xgb: repeated requests require the same cancellation lifetime")
++	}
++	if r.repeatedDone == nil {
++		r.repeatedDone = done
++		context.AfterFunc(ctx, r.interrupt)
++	}
++	reply, err := r.readReply(request, false, 0)
++	if ctxErr := ctx.Err(); ctxErr != nil {
++		_ = r.Close()
++		return nil, ctxErr
++	}
++	return reply, err
++}
++
+ // ReadPayloadReply accepts up to maxBytes of data after the 32-byte header.
+ func (r *SerialReader) ReadPayloadReply(ctx context.Context, request []byte, maxBytes int) ([]byte, error) {
+ 	if maxBytes < 0 {

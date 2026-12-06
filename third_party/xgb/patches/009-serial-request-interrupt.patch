@@ -1,0 +1,15 @@
+diff --git a/source/serial.go b/final/serial.go
+index 986201bd..63d9926f 100644
+--- a/source/serial.go
++++ b/final/serial.go
+@@ -35,6 +35,10 @@ func (r *SerialReader) DefaultScreen() int { return r.conn.DefaultScreen }
+ func (r *SerialReader) SetupBytes() []byte { return r.conn.SetupBytes }
+ func (r *SerialReader) Close() error       { return r.socket.Close() }
+ 
++// Interrupt wakes a pending request and renders this private stream unusable.
++// It may run concurrently with an in-flight request.
++func (r *SerialReader) Interrupt() { r.interrupt() }
++
+ // ReadReply sends one request and returns its reply, valid until the next
+ // request. Cancellation during I/O or a broken frame closes the connection.
+ func (r *SerialReader) ReadReply(ctx context.Context, request []byte) ([]byte, error) {

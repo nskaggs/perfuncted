@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"slices"
 	"sync"
@@ -81,7 +82,7 @@ func NewSessionContext(cancel context.Context, sock string) (*Session, error) {
 	}
 	sessionCacheMu.Unlock()
 
-	canonical, err := openSession(cancel, sock)
+	canonical, err := openSession(cancel, sock, false, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -115,20 +116,36 @@ func NewSessionContext(cancel context.Context, sock string) (*Session, error) {
 func NewOwnedSessionContext(ctx context.Context, sock string) (*Session, error) {
 	setupCtx, cancelSetup := sessionSetupContext(ctx)
 	defer cancelSetup()
-	return openSession(setupCtx, sock)
+	return openSession(setupCtx, sock, false, nil)
 }
 
-func openSession(cancel context.Context, sock string) (*Session, error) {
+// NewOwnedFDSessionContext opens a private Wayland connection that can
+// receive descriptor arguments from explicitly registered event handlers.
+func NewOwnedFDSessionContext(ctx context.Context, sock string) (*Session, error) {
+	setupCtx, cancelSetup := sessionSetupContext(ctx)
+	defer cancelSetup()
+	return openSession(setupCtx, sock, true, nil)
+}
+
+// NewOwnedFilteredSessionContext tracks only globals accepted by keep.
+// The private caller must only bind interfaces tracked by that filter.
+func NewOwnedFilteredSessionContext(ctx context.Context, sock string, keep func(string) bool) (*Session, error) {
+	setupCtx, cancelSetup := sessionSetupContext(ctx)
+	defer cancelSetup()
+	return openSession(setupCtx, sock, false, keep)
+}
+
+func openSession(cancel context.Context, sock string, receiveFDs bool, keep func(string) bool) (*Session, error) {
 	ctx, err := ConnectContext(cancel, sock)
 	if err != nil {
 		return nil, fmt.Errorf("wl: connect: %w", err)
 	}
-	d := NewDisplay(ctx)
-	r, err := d.GetRegistryContext(cancel)
-	if err != nil {
-		_ = ctx.Close()
-		return nil, fmt.Errorf("wl: get registry: %w", err)
+	if receiveFDs {
+		ctx.incomingFDs = &fdReader{conn: ctx.conn}
 	}
+	d := NewDisplay(ctx)
+	r := &Registry{}
+	ctx.Register(r)
 	canonical := &Session{
 		Sock:     sock,
 		Ctx:      ctx,
@@ -136,9 +153,23 @@ func openSession(cancel context.Context, sock string) (*Session, error) {
 		Registry: r,
 		globals:  make([]GlobalEvent, 0),
 	}
-	r.SetGlobalHandler(canonical.addGlobal)
+	if keep == nil {
+		r.SetGlobalHandler(canonical.addGlobal)
+	} else {
+		r.SetGlobalHandler(func(event GlobalEvent) {
+			if keep(event.Interface) {
+				canonical.addGlobal(event)
+			} else {
+				canonical.removeGlobal(event.Name)
+			}
+		})
+	}
 	r.SetGlobalRemoveHandler(canonical.removeGlobal)
-	if err := d.RoundTripContext(cancel); err != nil {
+	// Send get_registry and its sync in one write. Install handlers first so
+	// the registry events can be delivered as soon as the compositor answers.
+	var request [24]byte
+	putRegistryRequest(request[:12], r.ID())
+	if err := ctx.syncPrivateRegistry(cancel, &request); err != nil {
 		_ = ctx.Close()
 		return nil, fmt.Errorf("wl: registry round-trip: %w", err)
 	}
@@ -148,6 +179,43 @@ func openSession(cancel context.Context, sock string) (*Session, error) {
 	}
 
 	return canonical, nil
+}
+
+// syncPrivateRegistry is the first round trip on an unpublished connection.
+// Startup cancellation can close that connection directly.
+func (ctx *Context) syncPrivateRegistry(cancel context.Context, request *[24]byte) (err error) {
+	if err := cancel.Err(); err != nil {
+		return err
+	}
+	cb := &Callback{}
+	done := false
+	cb.SetDoneHandler(func() { done = true })
+	ctx.Register(cb)
+	defer ctx.Unregister(cb)
+	PutUint32(request[12:], 1) // wl_display
+	PutUint32(request[16:], 12<<16)
+	PutUint32(request[20:], cb.ID())
+
+	stop := context.AfterFunc(cancel, func() { _ = ctx.Close() })
+	defer func() {
+		stop()
+		if canceled := cancel.Err(); canceled != nil {
+			err = canceled
+		}
+	}()
+	n, err := ctx.conn.Write(request[:])
+	if err != nil {
+		return err
+	}
+	if n != len(request) {
+		return io.ErrShortWrite
+	}
+	for !done {
+		if err := ctx.dispatch(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func sessionSetupContext(ctx context.Context) (context.Context, context.CancelFunc) {

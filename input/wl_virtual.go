@@ -39,9 +39,11 @@ type WlVirtualBackend struct {
 	gateOnce      sync.Once
 	operationGate chan struct{}
 
-	session *wl.Session
-	ptr     *wl.RawProxy // zwlr_virtual_pointer_v1
-	kbd     *wlKeyboard
+	session      *wl.Session
+	ptr          *wl.RawProxy // zwlr_virtual_pointer_v1
+	kbd          *wlKeyboard
+	pointerOnly  bool
+	keyboardOnly bool
 
 	// extentMu guards the output geometry below. The wl_output event handler
 	// runs on the shared session's dispatch goroutine while input operations
@@ -123,13 +125,17 @@ func (b *WlVirtualBackend) applyOutputScale(scale uint32) {
 
 // NewWlVirtualBackend connects to sock and initialises virtual pointer and keyboard.
 // The output dimensions are probed from the first wl_output advertised.
-func NewWlVirtualBackend(sock string) (*WlVirtualBackend, error) { //nolint:gocyclo
+func NewWlVirtualBackend(sock string) (*WlVirtualBackend, error) {
 	return NewWlVirtualBackendContext(context.Background(), sock)
 }
 
 // NewWlVirtualBackendContext connects to sock and initializes virtual pointer
 // and keyboard while honoring ctx during protocol setup.
-func NewWlVirtualBackendContext(cancel context.Context, sock string) (*WlVirtualBackend, error) { //nolint:gocyclo
+func NewWlVirtualBackendContext(cancel context.Context, sock string) (*WlVirtualBackend, error) {
+	return newWlVirtualForSocket(cancel, sock, false)
+}
+
+func newWlVirtualForSocket(cancel context.Context, sock string, pointerOnly bool) (*WlVirtualBackend, error) {
 	cancel = contextutil.Default(cancel)
 	if err := cancel.Err(); err != nil {
 		return nil, err
@@ -139,7 +145,16 @@ func NewWlVirtualBackendContext(cancel context.Context, sock string) (*WlVirtual
 	if err != nil {
 		return nil, fmt.Errorf("input/wl-virtual: %w", err)
 	}
-	b := &WlVirtualBackend{session: s}
+	return newWlVirtualFromSession(cancel, s, pointerOnly)
+}
+
+// newWlVirtualFromSession takes ownership of an independent connection.
+func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly bool) (*WlVirtualBackend, error) { //nolint:gocyclo
+	if err := cancel.Err(); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	b := &WlVirtualBackend{session: s, pointerOnly: pointerOnly, keyboardOnly: !pointerOnly && contextutil.KeyboardCommandStartup(cancel)}
 
 	var ptrMgrID, ptrMgrVer uint32
 	var kbdMgrID, kbdMgrVer uint32
@@ -173,11 +188,11 @@ func NewWlVirtualBackendContext(cancel context.Context, sock string) (*WlVirtual
 		_ = s.Close()
 		return nil, fmt.Errorf("input/wl-virtual: zwlr_virtual_pointer_manager_v1 not advertised")
 	}
-	if kbdMgrID == 0 {
+	if !pointerOnly && kbdMgrID == 0 {
 		_ = s.Close()
 		return nil, fmt.Errorf("input/wl-virtual: zwp_virtual_keyboard_v1 not advertised")
 	}
-	if seatID == 0 {
+	if !pointerOnly && seatID == 0 {
 		_ = s.Close()
 		return nil, fmt.Errorf("input/wl-virtual: no wl_seat advertised")
 	}
@@ -186,6 +201,17 @@ func NewWlVirtualBackendContext(cancel context.Context, sock string) (*WlVirtual
 	registry := s.Registry
 	wlctx := s.Ctx
 	initErr := wl.WithOperationContext(cancel, wlctx, func() error {
+		if b.keyboardOnly {
+			if err := b.initKeyboard(cancel, s, kbdMgrID, kbdMgrVer, seatID, false); err != nil {
+				return err
+			}
+			// Keep device-creation errors in backend selection, where the
+			// existing fallback policy can still handle them.
+			if err := s.Display.RoundTripContext(cancel); err != nil {
+				return fmt.Errorf("input/wl-virtual: keyboard round-trip: %w", err)
+			}
+			return nil
+		}
 		mgrProxy := &wl.RawProxy{}
 		wlctx.Register(mgrProxy)
 		if bindErr := registry.BindContext(cancel, ptrMgrID, "zwlr_virtual_pointer_manager_v1", min(ptrMgrVer, 2), mgrProxy.ID()); bindErr != nil {
@@ -195,12 +221,14 @@ func NewWlVirtualBackendContext(cancel context.Context, sock string) (*WlVirtual
 		// Bind wl_output to read dimensions.
 		outProxy := &wl.RawProxy{}
 		wlctx.Register(outProxy)
+		outputBound := false
 		if outID != 0 {
 			if bindErr := registry.BindContext(
 				cancel, outID, "wl_output",
 				wlOutputBindVersion(outVer),
 				outProxy.ID(),
 			); bindErr == nil {
+				outputBound = true
 				// Handle mode (physical size) and scale events and maintain logical dims.
 				outProxy.OnEvent = func(opcode uint32, _ int, data []byte) {
 					switch opcode {
@@ -217,9 +245,6 @@ func NewWlVirtualBackendContext(cancel context.Context, sock string) (*WlVirtual
 						}
 					}
 				}
-				if err := s.Display.RoundTripContext(cancel); err != nil {
-					return fmt.Errorf("input/wl-virtual: output round-trip: %w", err)
-				}
 			}
 		}
 
@@ -235,18 +260,34 @@ func NewWlVirtualBackendContext(cancel context.Context, sock string) (*WlVirtual
 			return fmt.Errorf("input/wl-virtual: create virtual pointer: %w", writeErr)
 		}
 
-		kbd, kbdErr := newWlKeyboard(cancel, wlctx, registry, kbdMgrID, kbdMgrVer, seatID)
-		if kbdErr != nil {
-			return fmt.Errorf("input/wl-virtual: %w", kbdErr)
+		if pointerOnly {
+			if err := s.Display.RoundTripContext(cancel); err != nil {
+				return fmt.Errorf("input/wl-virtual: output round-trip: %w", err)
+			}
+			return nil
 		}
-		b.kbd = kbd
-		return nil
+
+		// The keyboard warmup round-trip also receives the output's initial
+		// mode and scale. The output bind precedes it on this connection.
+		return b.initKeyboard(cancel, s, kbdMgrID, kbdMgrVer, seatID, outputBound)
 	})
 	if initErr != nil {
 		_ = s.Close()
 		return nil, initErr
 	}
 	return b, nil
+}
+
+func (b *WlVirtualBackend) initKeyboard(ctx context.Context, s *wl.Session, manager, version, seat uint32, outputBound bool) error {
+	kbd, err := newWlKeyboard(ctx, s.Ctx, s.Registry, manager, version, seat)
+	if err != nil {
+		if outputBound && errors.Is(err, errKeyboardWarmupSync) {
+			return fmt.Errorf("input/wl-virtual: output round-trip: %w", err)
+		}
+		return fmt.Errorf("input/wl-virtual: %w", err)
+	}
+	b.kbd = kbd
+	return nil
 }
 
 func (b *WlVirtualBackend) now() uint32 {
@@ -489,14 +530,16 @@ func (b *WlVirtualBackend) mouseClickEvents(ctx context.Context, wlctx wl.Ctx, x
 		// Attempt bounded cleanup independently of caller cancellation.
 		return errors.Join(err, ctx.Err(), b.cleanupButtonEvent(ctx, wlctx, code, 0))
 	}
-	if err := sleepContext(ctx, mouseClickHoldDuration); err != nil {
-		return errors.Join(err, b.cleanupButtonEvent(ctx, wlctx, code, 0))
-	}
 	if err := ctx.Err(); err != nil {
 		return errors.Join(err, b.cleanupButtonEvent(ctx, wlctx, code, 0))
 	}
 	if err := b.buttonEvent(ctx, wlctx, code, 0); err != nil {
 		return errors.Join(err, b.cleanupButtonEvent(ctx, wlctx, code, 0))
+	}
+	// Each button state has its own frame. Wait for both frames to reach
+	// the compositor before a short-lived client disconnects its device.
+	if b.session != nil && b.session.Registry != nil {
+		return b.session.Display.RoundTripContext(ctx)
 	}
 	return nil
 }
@@ -535,7 +578,16 @@ func (b *WlVirtualBackend) TypeLiteralPreservingClipboard(ctx context.Context, s
 		if b.kbd == nil {
 			return unsupportedError("input/wl-virtual", "virtual keyboard device unavailable")
 		}
-		return b.kbd.sendkeys(opCtx, []keySend{{text: s}})
+		if err := b.kbd.sendkeys(opCtx, []keySend{{text: s}}); err != nil {
+			return err
+		}
+		// Wait for queued keyboard requests to be processed before a
+		// short-lived CLI tears down the virtual device. This is not
+		// application acceptance and does not advertise public Sync.
+		if b.session != nil {
+			return b.session.Display.RoundTripContext(opCtx)
+		}
+		return nil
 	})
 }
 
@@ -552,7 +604,16 @@ func (b *WlVirtualBackend) typeContext(ctx context.Context, s string) error {
 		if b.kbd == nil {
 			return unsupportedError("input/wl-virtual", "virtual keyboard device unavailable")
 		}
-		return b.kbd.sendkeys(opCtx, actions)
+		if err := b.kbd.sendkeys(opCtx, actions); err != nil {
+			return err
+		}
+		// Wait for queued keyboard requests to be processed before a
+		// short-lived CLI tears down the virtual device. This is not
+		// application acceptance and does not advertise public Sync.
+		if b.session != nil {
+			return b.session.Display.RoundTripContext(opCtx)
+		}
+		return nil
 	})
 }
 

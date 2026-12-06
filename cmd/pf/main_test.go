@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -118,6 +119,31 @@ func TestVersionFlagAndArgumentFormsKeepRootSemantics(t *testing.T) {
 			output := stdout + stderr
 			if !strings.Contains(output, tc.wantOutput) {
 				t.Fatalf("args=%q: output=%q lacks %q", tc.args, output, tc.wantOutput)
+			}
+		})
+	}
+}
+
+func TestScopedCommandTreePreservesGroupHelp(t *testing.T) {
+	for _, group := range []string{"input", "screen", "window", "clipboard", "find", "output", "a11y", "desktop", "session", "workflow", "run", "launch", "info"} {
+		t.Run(group, func(t *testing.T) {
+			var full, scoped bytes.Buffer
+			a := newRootCmd(defaultOpenPFFactory)
+			b := newRootCmdForGroup(defaultOpenPFFactory, group)
+			a.SetOut(&full)
+			a.SetErr(&full)
+			a.SetArgs([]string{group, "--help"})
+			b.SetOut(&scoped)
+			b.SetErr(&scoped)
+			b.SetArgs([]string{group, "--help"})
+			if err := a.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if full.String() != scoped.String() {
+				t.Fatalf("scoped help differs for %s", group)
 			}
 		})
 	}

@@ -363,10 +363,17 @@ func (w *Target) Info(ctx context.Context) (window.Info, error) {
 }
 
 func (w *Target) readCurrentInfo(ctx context.Context, backend window.IDManager, operation string) (window.Info, error) {
+	if x11, ok := backend.(*window.X11Backend); ok && contextutil.X11GeometryLookup(ctx) {
+		return w.readAndValidateIdentity(ctx, x11.GeometryInfoByID, operation)
+	}
+	return w.readAndValidateIdentity(ctx, backend.InfoByID, operation)
+}
+
+func (w *Target) readAndValidateIdentity(ctx context.Context, read func(context.Context, string) (window.Info, error), operation string) (window.Info, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return window.Info{}, ctxErr
 	}
-	info, err := backend.InfoByID(ctx, w.native)
+	info, err := read(ctx, w.native)
 	// A backend may acknowledge a read after caller cancellation. Do not
 	// expose private window data or mutate the cached handle in that case.
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -410,7 +417,11 @@ func (w *Target) mutate(ctx context.Context, backend window.IDManager, operation
 	defer cancel()
 	// A native identifier can be reused after discovery. Confirm that it
 	// still addresses the selected window before sending a mutation.
-	if _, err := w.readCurrentInfo(ctx, backend, operation); err != nil {
+	read := backend.InfoByID
+	if identity, ok := backend.(*window.X11Backend); ok {
+		read = identity.IdentityByID
+	}
+	if _, err := w.readAndValidateIdentity(ctx, read, operation); err != nil {
 		return err
 	}
 	return w.owner.mutationResult(ctx, operation, apply(ctx))
@@ -422,9 +433,25 @@ func (w *Target) Activate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if kwin, ok := backend.(*window.KWinScriptManager); ok {
+		return w.mutateMatchingKWin(ctx, "activate", kwin.ActivateMatchingWindow)
+	}
 	return w.mutate(ctx, backend, "activate", func(ctx context.Context) error {
 		return backend.ActivateByID(ctx, w.native)
 	})
+}
+
+func (w *Target) mutateMatchingKWin(ctx context.Context, operation string, apply func(context.Context, window.Info) (bool, error)) error {
+	ctx, cancel := w.owner.gate.BackendContext(ctx)
+	defer cancel()
+	matched, err := apply(ctx, w.initial)
+	if err := w.owner.mutationResult(ctx, operation, err); err != nil {
+		return err
+	}
+	if !matched {
+		return ErrIdentityChanged
+	}
+	return nil
 }
 
 // Move positions the window at x and y. Negative coordinates are valid for a
@@ -469,6 +496,23 @@ func (w *Target) Close(ctx context.Context) error {
 	backend, err := w.backend("close")
 	if err != nil {
 		return err
+	}
+	if kwin, ok := backend.(*window.KWinScriptManager); ok {
+		return w.mutateMatchingKWin(ctx, "close", kwin.CloseMatchingWindow)
+	}
+	if sway, ok := backend.(*window.SwayManager); ok {
+		ctx, cancel := w.owner.gate.BackendContext(ctx)
+		defer cancel()
+		err := sway.CloseWindowIf(ctx, w.native, func(info window.Info) error {
+			if err := w.owner.gate.EnsureOpen(); err != nil {
+				return err
+			}
+			if !SameIdentity(info, w.initial) {
+				return ErrIdentityChanged
+			}
+			return nil
+		})
+		return w.owner.mutationResult(ctx, "close", err)
 	}
 	return w.mutate(ctx, backend, "close", func(ctx context.Context) error {
 		return backend.CloseWindowByID(ctx, w.native)
@@ -587,7 +631,21 @@ func (o *Owner) Discover(ctx context.Context, match window.Match) ([]*Target, er
 	}
 	ctx, cancel := o.gate.BackendContext(ctx)
 	defer cancel()
-	infos, err := o.backend.List(ctx)
+	list := o.backend.List
+	if sway, ok := o.backend.(*window.SwayManager); ok && contextutil.WindowDiscoveryStartup(ctx) {
+		list = sway.InitialWindowList
+	} else if x11, ok := o.backend.(*window.X11Backend); ok && match.TitleContains != "" {
+		list = func(ctx context.Context) ([]window.Info, error) {
+			return x11.ListByTitle(ctx, match.TitleContains)
+		}
+	} else if match.Active != nil && *match.Active {
+		if backend, ok := o.backend.(interface {
+			ListActive(context.Context) ([]window.Info, error)
+		}); ok {
+			list = backend.ListActive
+		}
+	}
+	infos, err := list(ctx)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}

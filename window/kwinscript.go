@@ -6,7 +6,7 @@
 // internal window model, including native Wayland windows invisible to EWMH.
 //
 // Each operation:
-//  1. Registers a PID-scoped temporary D-Bus name so the script can call back.
+//  1. Exports a temporary D-Bus callback for the script's result.
 //  2. Writes a small JS snippet to a temp file.
 //  3. Calls org.kde.kwin.Scripting.loadScript — KWin runs it inside the compositor.
 //  4. The script delivers data via callDBus to our registered ReportWindows method.
@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"iter"
 	"math"
 	"os"
@@ -51,7 +52,8 @@ var kwinScriptSequence uint64
 
 // KWinScriptManager implements Manager for KDE Plasma Wayland.
 type KWinScriptManager struct {
-	conn *dbus.Conn
+	conn                *dbus.Conn
+	deferScriptingCheck bool
 }
 
 // NewKWinScriptManagerForBus returns a KWinScriptManager for the session bus
@@ -63,6 +65,10 @@ func NewKWinScriptManagerForBus(addr string) (*KWinScriptManager, error) {
 // NewKWinScriptManagerForBusContext verifies the KWin scripting interface
 // while honoring ctx during session-bus setup and introspection.
 func NewKWinScriptManagerForBusContext(ctx context.Context, addr string) (*KWinScriptManager, error) {
+	return openKWinScriptManager(ctx, addr, false)
+}
+
+func openKWinScriptManager(ctx context.Context, addr string, deferScriptingCheck bool) (*KWinScriptManager, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -74,12 +80,54 @@ func NewKWinScriptManagerForBusContext(ctx context.Context, addr string) (*KWinS
 	if err != nil {
 		return nil, fmt.Errorf("window/kwinscript: D-Bus: %w", err)
 	}
-	manager := &KWinScriptManager{conn: conn}
+	manager := &KWinScriptManager{conn: conn, deferScriptingCheck: deferScriptingCheck}
+	if deferScriptingCheck {
+		return manager, nil
+	}
 	if err := manager.Sync(ctx); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
 	return manager, nil
+}
+
+type kwinOpenResult struct {
+	manager *KWinScriptManager
+	err     error
+}
+
+func beginKWinWindowOpen(ctx context.Context, addr string) (<-chan kwinOpenResult, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	result := make(chan kwinOpenResult)
+	go func() {
+		manager, err := openKWinScriptManager(ctx, addr, true)
+		select {
+		case result <- kwinOpenResult{manager: manager, err: err}:
+		case <-ctx.Done():
+			if manager != nil {
+				_ = manager.Close()
+			}
+		}
+	}()
+	return result, cancel
+}
+
+func finishKWinWindowOpen(ctx context.Context, addr string, pending <-chan kwinOpenResult) (*KWinScriptManager, error) {
+	if pending == nil {
+		return openKWinScriptManager(ctx, addr, contextutil.VirtualDesktopStartup(ctx) || contextutil.KWinWindowCommandStartup(ctx))
+	}
+	select {
+	case result := <-pending:
+		if err := ctx.Err(); err != nil {
+			if result.manager != nil {
+				_ = result.manager.Close()
+			}
+			return nil, err
+		}
+		return result.manager, result.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // pfReceiver is the temporary D-Bus object that KWin scripts call back into.
@@ -93,13 +141,13 @@ func (r *pfReceiver) ReportWindows(data string) *dbus.Error {
 	return nil
 }
 
-func writeKWinScript(buildJS func(svc string) string, svc string) (string, error) {
+func writeKWinScript(buildJS func() string) (string, error) {
 	f, err := os.CreateTemp("", "pf-kwin-*.js")
 	if err != nil {
 		return "", fmt.Errorf("window/kwinscript: temp file: %w", err)
 	}
 	path := f.Name()
-	if _, err := f.WriteString(buildJS(svc)); err != nil {
+	if _, err := f.WriteString(buildJS()); err != nil {
 		return "", errors.Join(
 			fmt.Errorf("window/kwinscript: write temp file: %w", err),
 			f.Close(),
@@ -112,16 +160,10 @@ func writeKWinScript(buildJS func(svc string) string, svc string) (string, error
 	return path, nil
 }
 
-// runScript registers a temporary D-Bus name, writes js to a temp file, loads
-// it into KWin, waits for the script to call ReportWindows, and returns the
-// delivered string. Cleans up the name and file on return.
-//
-// The JS snippet must contain exactly one callDBus call:
-//
-//	callDBus(svc, '/', svc, 'ReportWindows', <result string>);
-//
-// where svc is the value passed to buildJS.
-func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(svc string) string) (result string, resultErr error) {
+// runScript exports a per-operation callback, loads a temporary script, and
+// waits for KWin to report the result. The script and callback are removed
+// before returning.
+func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(destination, iface string) string) (result string, resultErr error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -130,29 +172,23 @@ func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(svc stri
 		return "", fmt.Errorf("window/kwinscript: backend not initialised")
 	}
 
-	svc := fmt.Sprintf("org.kde.pflist%d_%d", os.Getpid(), atomic.AddUint64(&kwinScriptSequence, 1))
-
-	if err := requestKWinName(ctx, k.conn, svc); err != nil {
-		return "", err
-	}
-	defer func() {
-		if _, err := k.conn.ReleaseName(svc); err != nil {
-			resultErr = errors.Join(resultErr, fmt.Errorf("window/kwinscript: release D-Bus name: %w", err))
-		}
-	}()
+	// D-Bus already assigned this connection a unique name. Give each
+	// script a distinct interface so concurrent callbacks cannot collide.
+	destination := k.conn.Names()[0]
+	iface := fmt.Sprintf("org.kde.pflist%d_%d", os.Getpid(), atomic.AddUint64(&kwinScriptSequence, 1))
 
 	recv := &pfReceiver{ch: make(chan string, 1)}
-	err := k.conn.Export(recv, "/", svc)
+	err := k.conn.Export(recv, "/", iface)
 	if err != nil {
 		return "", fmt.Errorf("window/kwinscript: Export: %w", err)
 	}
 	defer func() {
-		if exportErr := k.conn.Export(nil, "/", svc); exportErr != nil {
+		if exportErr := k.conn.Export(nil, "/", iface); exportErr != nil {
 			resultErr = errors.Join(resultErr, fmt.Errorf("window/kwinscript: unexport callback: %w", exportErr))
 		}
 	}()
 
-	scriptPath, err := writeKWinScript(buildJS, svc)
+	scriptPath, err := writeKWinScript(func() string { return buildJS(destination, iface) })
 	if err != nil {
 		return "", err
 	}
@@ -180,13 +216,35 @@ func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(svc stri
 	if err := load.Store(&scriptID); err != nil {
 		return "", fmt.Errorf("window/kwinscript: loadScript: %w", err)
 	}
-	// start() triggers the scripting engine to execute loaded scripts.
-	// Without this call the script is registered but never runs.
-	if err := scr.CallWithContext(ctx, kwinScriptIface+".start", 0).Err; err != nil {
-		return "", fmt.Errorf("window/kwinscript: start: %w", err)
+	if err := k.startScript(ctx, scr, scriptID); err != nil {
+		return "", err
 	}
 
 	return waitForKWinResult(ctx, recv, scriptID)
+}
+
+func (k *KWinScriptManager) startScript(ctx context.Context, scripting dbus.BusObject, id int) error {
+	path := dbus.ObjectPath(fmt.Sprintf("/Scripting/Script%d", id))
+	script := k.conn.Object(kwinScriptSvc, path)
+	err := script.CallWithContext(ctx, "org.kde.kwin.Script.run", 0).Err
+	if err == nil {
+		return nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return errors.Join(ctxErr, err)
+	}
+	var replyErr dbus.Error
+	if errors.As(err, &replyErr) {
+		switch replyErr.Name {
+		case "org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.DBus.Error.UnknownInterface",
+			"org.freedesktop.DBus.Error.UnknownMethod":
+			if err := scripting.CallWithContext(ctx, kwinScriptIface+".start", 0).Err; err != nil {
+				return fmt.Errorf("window/kwinscript: start: %w", err)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("window/kwinscript: run script %d: %w", id, err)
 }
 
 func unloadKWinScript(ctx context.Context, scripting dbus.BusObject, plugin string, loadErr error) error {
@@ -199,17 +257,6 @@ func unloadKWinScript(ctx context.Context, scripting dbus.BusObject, plugin stri
 	defer cancel()
 	if err := scripting.CallWithContext(unloadCtx, kwinScriptIface+".unloadScript", 0, plugin).Err; err != nil {
 		return fmt.Errorf("window/kwinscript: unloadScript %s: %w", plugin, err)
-	}
-	return nil
-}
-
-func requestKWinName(ctx context.Context, conn *dbus.Conn, svc string) error {
-	var rawReply uint32
-	if err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.RequestName", 0, svc, dbus.NameFlagDoNotQueue).Store(&rawReply); err != nil {
-		return fmt.Errorf("window/kwinscript: RequestName: %w", err)
-	}
-	if dbus.RequestNameReply(rawReply) != dbus.RequestNameReplyPrimaryOwner {
-		return fmt.Errorf("window/kwinscript: D-Bus name %s already taken", svc)
 	}
 	return nil
 }
@@ -265,8 +312,9 @@ type kwinWindowRow struct {
 }
 
 func parseKWinWindowList(data string) ([]Info, error) {
+	encoded := []byte(data)
 	var rows []kwinWindowRow
-	if err := json.Unmarshal([]byte(data), &rows); err != nil {
+	if err := json.Unmarshal(encoded, &rows); err != nil {
 		return nil, fmt.Errorf("window/kwinscript: parse window list: %w", err)
 	}
 	if rows == nil {
@@ -276,14 +324,16 @@ func parseKWinWindowList(data string) ([]Info, error) {
 	// for non-finite coordinates. Preserve omitted fields for legacy providers
 	// while refusing explicit null instead of inventing ownership, focus,
 	// geometry, or other compositor state.
-	var rawRows []map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(data), &rawRows); err != nil {
-		return nil, fmt.Errorf("window/kwinscript: parse raw geometry: %w", err)
-	}
-	for i, fields := range rawRows {
-		for _, name := range []string{"x", "y", "width", "height", "pid", "active", "minimized", "maximized", "fullscreen", "keep_above", "keep_below", "shaded", "shadeable", "on_all_desktops", "desktop_ids", "tiled"} {
-			if string(fields[name]) == "null" {
-				return nil, fmt.Errorf("window/kwinscript: window %q has null state %s", rows[i].ID, name)
+	if strings.Contains(data, "null") {
+		var rawRows []map[string]json.RawMessage
+		if err := json.Unmarshal(encoded, &rawRows); err != nil {
+			return nil, fmt.Errorf("window/kwinscript: parse raw geometry: %w", err)
+		}
+		for i, fields := range rawRows {
+			for _, name := range []string{"x", "y", "width", "height", "pid", "active", "minimized", "maximized", "fullscreen", "keep_above", "keep_below", "shaded", "shadeable", "on_all_desktops", "desktop_ids", "tiled"} {
+				if string(fields[name]) == "null" {
+					return nil, fmt.Errorf("window/kwinscript: window %q has null state %s", rows[i].ID, name)
+				}
 			}
 		}
 	}
@@ -358,8 +408,11 @@ func parseKWinWindowRow(row kwinWindowRow) (Info, error) {
 		DesktopIDs:    row.DesktopIDs,
 		Tiled:         row.Tiled,
 	}
-	if id, err := numericID(info.NativeID); err == nil {
-		info.ID = id
+	// KWin 6 uses braced UUIDs. Only legacy handles can be numeric.
+	if !strings.HasPrefix(info.NativeID, "{") {
+		if id, err := numericID(info.NativeID); err == nil {
+			info.ID = id
+		}
 	}
 	return info, nil
 }
@@ -378,55 +431,59 @@ func kwinGeometryInt(value float64, name string) (int, error) {
 
 // List returns windows reported by KWin scripting.
 func (k *KWinScriptManager) List(ctx context.Context) ([]Info, error) {
-	var out []Info
-	for win, err := range k.IterateWindows(ctx) {
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, win)
+	return k.list(ctx, false)
+}
+
+// ListActive returns the focused normal window from a single compositor snapshot.
+func (k *KWinScriptManager) ListActive(ctx context.Context) ([]Info, error) {
+	return k.list(ctx, true)
+}
+
+func (k *KWinScriptManager) list(ctx context.Context, activeOnly bool) ([]Info, error) {
+	ctx = contextutil.Default(ctx)
+	infos, err := k.windowSnapshot(ctx, activeOnly, "", false)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(infos) == 0 {
+		return nil, nil
+	}
+	return infos, nil
 }
 
 // IterateWindows returns an iterator over all top-level windows.
 func (k *KWinScriptManager) IterateWindows(ctx context.Context) iter.Seq2[Info, error] {
+	return k.iterateWindows(ctx, false, "", false)
+}
+
+func (k *KWinScriptManager) windowSnapshot(ctx context.Context, activeOnly bool, nativeID string, activate bool) ([]Info, error) {
+	data, err := k.runScript(ctx, func(destination, iface string) string {
+		// JSON quoting is also valid JavaScript string syntax.
+		selector, _ := json.Marshal(nativeID)
+		action, retainWindow := "", ""
+		if activate {
+			retainWindow = "selected = w;"
+			action = fmt.Sprintf(kwinActivateSelectedWindow, strconv.IntSize-1, kwinActivateWindow, kwinScriptErrorPrefix)
+		}
+		return fmt.Sprintf(kwinWindowSnapshot, selector, activeOnly, retainWindow, action, destination, iface)
+	})
+
+	if err != nil {
+		return nil, err
+	}
+	if activate && strings.HasPrefix(data, kwinScriptErrorPrefix) {
+		return nil, kwinActionResultByID(nativeID, data)
+	}
+	return parseKWinWindowList(data)
+}
+
+func (k *KWinScriptManager) iterateWindows(ctx context.Context, activeOnly bool, nativeID string, activate bool) iter.Seq2[Info, error] {
 	return func(yield func(Info, error) bool) {
 		ctx = contextutil.Default(ctx)
-		data, err := k.runScript(ctx, func(svc string) string {
-			return fmt.Sprintf(`
-var listFunc = (typeof workspace.windowList === "function") ? workspace.windowList : workspace.clientList;
-var wins = listFunc();
-var focus = (typeof workspace.activeWindow !== 'undefined') ? workspace.activeWindow : workspace.activeClient;
-var focusID = focus ? String((typeof focus.internalId !== 'undefined') ? focus.internalId : focus.windowId) : null;
-var rows = [];
-for (var i = 0; i < wins.length; i++) {
-    var w = wins[i];
-    if (w.normalWindow) {
-        var g = w.frameGeometry;
-        var id = (typeof w.internalId !== 'undefined') ? w.internalId : w.windowId;
-        var desktops = [];
-        if (w.desktops) {
-            for (var di = 0; di < w.desktops.length; di++) {
-                desktops.push(String(w.desktops[di].id));
-            }
-        }
-        rows.push({id: String(id), title: String(w.caption || ''), app_id: String(w.resourceName || ''),
-            class: String(w.resourceClass || ''), pid: Number(w.pid) || 0, active: String(id) === focusID,
-            x: Number(g.x), y: Number(g.y), width: Number(g.width), height: Number(g.height),
-            minimized: !!w.minimized, maximized: Number(w.maximizeMode) === 3, fullscreen: !!w.fullScreen,
-            keep_above: !!w.keepAbove, keep_below: !!w.keepBelow, shaded: !!w.shade, shadeable: !!w.shadeable,
-            on_all_desktops: !!w.onAllDesktops, desktop_ids: desktops.join(','), tiled: !!w.tile});
-    }
-}
-callDBus(%q, '/', %q, 'ReportWindows', JSON.stringify(rows));
-`, svc, svc)
-		})
-		if err != nil {
-			yield(Info{}, err)
-			return
-		}
-
-		infos, err := parseKWinWindowList(data)
+		infos, err := k.windowSnapshot(ctx, activeOnly, nativeID, activate)
 		if err != nil {
 			yield(Info{}, err)
 			return
@@ -446,6 +503,41 @@ callDBus(%q, '/', %q, 'ReportWindows', JSON.stringify(rows));
 	}
 }
 
+const kwinWindowSnapshot = `
+var listFunc = (typeof workspace.windowList === "function") ? workspace.windowList : workspace.clientList;
+var wins = listFunc();
+var focus = (typeof workspace.activeWindow !== 'undefined') ? workspace.activeWindow : workspace.activeClient;
+var focusID = focus ? String((typeof focus.internalId !== 'undefined') ? focus.internalId : focus.windowId) : null;
+var target = %s;
+var rows = [];
+var selected, result;
+for (var i = 0; i < wins.length; i++) {
+    var w = wins[i];
+    if (w.normalWindow) {
+        var id = String((typeof w.internalId !== 'undefined') ? w.internalId : w.windowId);
+        if (target && id !== target) continue;
+        var active = id === focusID;
+        if (%t && !active) continue;
+        var g = w.frameGeometry;
+        %s
+        var desktops = [];
+        if (w.desktops) {
+            for (var di = 0; di < w.desktops.length; di++) {
+                desktops.push(String(w.desktops[di].id));
+            }
+        }
+        rows.push({id: id, title: String(w.caption || ''), app_id: String(w.resourceName || ''),
+            class: String(w.resourceClass || ''), pid: Number(w.pid) || 0, active: active,
+            x: Number(g.x), y: Number(g.y), width: Number(g.width), height: Number(g.height),
+            minimized: !!w.minimized, maximized: Number(w.maximizeMode) === 3, fullscreen: !!w.fullScreen,
+            keep_above: !!w.keepAbove, keep_below: !!w.keepBelow, shaded: !!w.shade, shadeable: !!w.shadeable,
+            on_all_desktops: !!w.onAllDesktops, desktop_ids: desktops.join(','), tiled: !!w.tile});
+    }
+}
+%s
+callDBus(%q, '/', %q, 'ReportWindows', result || JSON.stringify(rows));
+`
+
 const kwinScriptErrorPrefix = "__pf_error__:"
 
 // kwinScriptFoundResult is what a handle-based script reports once it has
@@ -453,10 +545,43 @@ const kwinScriptErrorPrefix = "__pf_error__:"
 // the action ran.
 const kwinScriptFoundResult = "__pf_found__"
 
+const kwinActivateWindow = `w.minimized = false;
+            (typeof workspace.activateWindow === "function") ? workspace.activateWindow(w) : workspace.activeWindow = w;`
+
+// The checks before mutation mirror the PID and frame validation in
+// parseKWinWindowList. The script must reject an invalid row before acting.
+const kwinSelectedWindowGuard = `
+if (rows.length === 1) {
+    var row = rows[0];
+    var limit = Math.pow(2, %d);
+    function validCoordinate(n) { return isFinite(n) && n >= -limit && n < limit; }
+    if (Number.isInteger(row.pid) && row.pid >= 0 && row.pid <= 2147483647 &&
+        validCoordinate(row.x) && validCoordinate(row.y) &&
+        validCoordinate(row.width) && validCoordinate(row.height) &&
+        Math.trunc(row.width) >= 0 && Math.trunc(row.height) >= 0) {
+        try {
+            var w = selected;
+`
+
+const kwinSelectedWindowResult = `
+        } catch (e) {
+            result = %q + String(e);
+        }
+    }
+}
+`
+
+const kwinActivateSelectedWindow = kwinSelectedWindowGuard + `            %s
+            var current = (typeof workspace.activeWindow !== 'undefined') ? workspace.activeWindow : workspace.activeClient;
+            row.active = !!current && String((typeof current.internalId !== 'undefined') ? current.internalId : current.windowId) === row.id;
+            row.minimized = !!selected.minimized;` + kwinSelectedWindowResult
+
+const kwinCloseSelectedWindow = kwinSelectedWindowGuard + `            w.closeWindow();` + kwinSelectedWindowResult
+
 // ActiveTitle returns the caption of the currently focused window.
 func (k *KWinScriptManager) ActiveTitle(ctx context.Context) (string, error) {
-	return k.runScript(ctx, func(svc string) string {
-		return "\nvar w = (typeof workspace.activeWindow !== 'undefined') ? workspace.activeWindow : workspace.activeClient;\ncallDBus('" + svc + "', '/', '" + svc + "', 'ReportWindows', w ? w.caption : '');\n"
+	return k.runScript(ctx, func(destination, iface string) string {
+		return "\nvar w = (typeof workspace.activeWindow !== 'undefined') ? workspace.activeWindow : workspace.activeClient;\ncallDBus('" + destination + "', '/', '" + iface + "', 'ReportWindows', w ? w.caption : '');\n"
 	})
 }
 
@@ -517,7 +642,7 @@ func (k *KWinScriptManager) SupportedOperations() []string {
 
 // --- Handle-based operations ---
 
-func kwinFindByIDScript(id, svc, actionJS string) string {
+func kwinFindByIDScript(id, destination, iface, actionJS string) string {
 	return fmt.Sprintf(`
 var listFunc = (typeof workspace.windowList === "function") ? workspace.windowList : workspace.clientList;
 var wins = listFunc();
@@ -537,7 +662,7 @@ try {
     found = %q + String(e);
 }
 callDBus('%s', '/', '%s', 'ReportWindows', found);
-`, strconv.Quote(id), kwinScriptFoundResult, actionJS, kwinScriptErrorPrefix, svc, svc)
+`, strconv.Quote(id), kwinScriptFoundResult, actionJS, kwinScriptErrorPrefix, destination, iface)
 }
 
 // kwinActionResultByID maps the script's outcome for a handle-based operation.
@@ -563,14 +688,86 @@ func kwinActionResultByID(id, result string) error {
 
 // ActivateByID focuses the window identified by id.
 func (k *KWinScriptManager) ActivateByID(ctx context.Context, id string) error {
-	result, err := k.runScript(ctx, func(svc string) string {
-		return kwinFindByIDScript(id, svc,
-			"w.minimized = false;\n            (typeof workspace.activateWindow === \"function\") ? workspace.activateWindow(w) : workspace.activeWindow = w;")
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		return kwinFindByIDScript(id, destination, iface, kwinActivateWindow)
 	})
 	if err != nil {
 		return err
 	}
 	return kwinActionResultByID(id, result)
+}
+
+// ActivateMatchingWindow checks the original process and application
+// identity in the same compositor script that requests focus. A false match
+// with no error means the ID now belongs to a different window.
+func (k *KWinScriptManager) ActivateMatchingWindow(ctx context.Context, expected Info) (bool, error) {
+	const changed = "__pf_identity_changed__"
+	id := expected.StableID()
+	appID, _ := json.Marshal(expected.AppID)
+	class, _ := json.Marshal(expected.Class)
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		action := fmt.Sprintf(`
+            if (!w.normalWindow) {
+                found = '';
+            } else if ((Number(w.pid) || 0) !== %d ||
+                       String(w.resourceName || '') !== %s ||
+                       String(w.resourceClass || '') !== %s) {
+                found = %q;
+            } else {
+                %s
+            }`, expected.PID, appID, class, changed, kwinActivateWindow)
+		return kwinFindByIDScript(id, destination, iface, action)
+	})
+	if err != nil || result == changed {
+		return false, err
+	}
+	err = kwinActionResultByID(id, result)
+	return err == nil, err
+}
+
+// CloseMatchingWindow checks the original window identity inside the same
+// compositor script that sends the graceful close request.
+func (k *KWinScriptManager) CloseMatchingWindow(ctx context.Context, expected Info) (bool, error) {
+	const changed = "__pf_identity_changed__"
+	id := expected.StableID()
+	selector, _ := json.Marshal(id)
+	appID, _ := json.Marshal(expected.AppID)
+	class, _ := json.Marshal(expected.Class)
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		return fmt.Sprintf(`
+var wins = (typeof workspace.windowList === 'function') ? workspace.windowList() : workspace.clientList();
+var found = '', w = null, target = %s;
+try {
+    for (var i = 0; i < wins.length; i++) {
+        var candidate = wins[i];
+        var id = (typeof candidate.internalId !== 'undefined') ? candidate.internalId : candidate.windowId;
+        if (!candidate.normalWindow || String(id) !== target) continue;
+        if (w) throw new Error('duplicate window identity');
+        w = candidate;
+    }
+    if (w) {
+        var g = w.frameGeometry, limit = Math.pow(2, %d);
+        function coordinate(n) { return isFinite(n) && n >= -limit && n < limit; }
+        if (!g || !coordinate(g.x) || !coordinate(g.y) || !coordinate(g.width) || !coordinate(g.height) ||
+            Math.trunc(g.width) < 0 || Math.trunc(g.height) < 0) throw new Error('invalid window geometry');
+        if ((Number(w.pid) || 0) !== %d || String(w.resourceName || '') !== %s ||
+            String(w.resourceClass || '') !== %s) {
+            found = %q;
+        } else {
+            w.closeWindow();
+            found = %q;
+        }
+    }
+} catch (e) { found = %q + String(e); }
+callDBus(%q, '/', %q, 'ReportWindows', found);
+`, selector, strconv.IntSize-1, expected.PID, appID, class, changed, kwinScriptFoundResult,
+			kwinScriptErrorPrefix, destination, iface)
+	})
+	if err != nil || result == changed {
+		return false, err
+	}
+	err = kwinActionResultByID(id, result)
+	return err == nil, err
 }
 
 // MoveByID positions the window identified by id.
@@ -582,8 +779,8 @@ func (k *KWinScriptManager) MoveByID(ctx context.Context, id string, x, y int) e
 	if err := ValidatePosition(x, y); err != nil {
 		return err
 	}
-	result, err := k.runScript(ctx, func(svc string) string {
-		return kwinFindByIDScript(id, svc, kwinMoveAction(x, y))
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		return kwinFindByIDScript(id, destination, iface, kwinMoveAction(x, y))
 	})
 	if err != nil {
 		return err
@@ -604,9 +801,9 @@ func (k *KWinScriptManager) ResizeByID(ctx context.Context, id string, width, he
 	if err := ValidateSize(width, height); err != nil {
 		return err
 	}
-	result, err := k.runScript(ctx, func(svc string) string {
+	result, err := k.runScript(ctx, func(destination, iface string) string {
 		action := "var g = w.frameGeometry;\n            w.frameGeometry = {x: Math.round(g.x), y: Math.round(g.y), width: " + strconv.Itoa(width) + ", height: " + strconv.Itoa(height) + "};"
-		return kwinFindByIDScript(id, svc, action)
+		return kwinFindByIDScript(id, destination, iface, action)
 	})
 	if err != nil {
 		return err
@@ -616,8 +813,8 @@ func (k *KWinScriptManager) ResizeByID(ctx context.Context, id string, width, he
 
 // CloseWindowByID closes the window identified by id.
 func (k *KWinScriptManager) CloseWindowByID(ctx context.Context, id string) error {
-	result, err := k.runScript(ctx, func(svc string) string {
-		return kwinFindByIDScript(id, svc, "w.closeWindow();")
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		return kwinFindByIDScript(id, destination, iface, "w.closeWindow();")
 	})
 	if err != nil {
 		return err
@@ -627,8 +824,8 @@ func (k *KWinScriptManager) CloseWindowByID(ctx context.Context, id string) erro
 
 // MinimizeByID minimizes the window identified by id.
 func (k *KWinScriptManager) MinimizeByID(ctx context.Context, id string) error {
-	result, err := k.runScript(ctx, func(svc string) string {
-		return kwinFindByIDScript(id, svc, "w.minimized = true;")
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		return kwinFindByIDScript(id, destination, iface, "w.minimized = true;")
 	})
 	if err != nil {
 		return err
@@ -638,8 +835,8 @@ func (k *KWinScriptManager) MinimizeByID(ctx context.Context, id string) error {
 
 // MaximizeByID maximizes the window identified by id.
 func (k *KWinScriptManager) MaximizeByID(ctx context.Context, id string) error {
-	result, err := k.runScript(ctx, func(svc string) string {
-		return kwinFindByIDScript(id, svc, "w.setMaximize(true, true);")
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		return kwinFindByIDScript(id, destination, iface, "w.setMaximize(true, true);")
 	})
 	if err != nil {
 		return err
@@ -651,8 +848,8 @@ func (k *KWinScriptManager) MaximizeByID(ctx context.Context, id string) error {
 // KWin may reject windows that are not fullscreenable; callers should
 // re-query window.Info when they need confirmation.
 func (k *KWinScriptManager) FullscreenByID(ctx context.Context, id string) error {
-	result, err := k.runScript(ctx, func(svc string) string {
-		return kwinFindByIDScript(id, svc, "if (!w.fullScreenable) { throw new Error('window cannot be fullscreened'); } w.fullScreen = true;")
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		return kwinFindByIDScript(id, destination, iface, "if (!w.fullScreenable) { throw new Error('window cannot be fullscreened'); } w.fullScreen = true;")
 	})
 	if err != nil {
 		return err
@@ -662,8 +859,8 @@ func (k *KWinScriptManager) FullscreenByID(ctx context.Context, id string) error
 
 // UnfullscreenByID clears the full-screen state of the exact KWin window.
 func (k *KWinScriptManager) UnfullscreenByID(ctx context.Context, id string) error {
-	result, err := k.runScript(ctx, func(svc string) string {
-		return kwinFindByIDScript(id, svc, "w.fullScreen = false;")
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		return kwinFindByIDScript(id, destination, iface, "w.fullScreen = false;")
 	})
 	if err != nil {
 		return err
@@ -673,8 +870,8 @@ func (k *KWinScriptManager) UnfullscreenByID(ctx context.Context, id string) err
 
 // RestoreByID restores the window identified by id.
 func (k *KWinScriptManager) RestoreByID(ctx context.Context, id string) error {
-	result, err := k.runScript(ctx, func(svc string) string {
-		return kwinFindByIDScript(id, svc, "w.setMaximize(false, false); w.minimized = false;")
+	result, err := k.runScript(ctx, func(destination, iface string) string {
+		return kwinFindByIDScript(id, destination, iface, "w.setMaximize(false, false); w.minimized = false;")
 	})
 	if err != nil {
 		return err
@@ -684,7 +881,79 @@ func (k *KWinScriptManager) RestoreByID(ctx context.Context, id string) error {
 
 // InfoByID returns fresh information for the window identified by id.
 func (k *KWinScriptManager) InfoByID(ctx context.Context, id string) (Info, error) {
-	for info, err := range k.IterateWindows(ctx) {
+	return k.windowByID(ctx, id, false)
+}
+
+// CheckWindowID reports whether the native ID still identifies a normal window.
+func (k *KWinScriptManager) CheckWindowID(ctx context.Context, id string) error {
+	ctx = contextutil.Default(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if k != nil && k.conn != nil && len(id) == 38 && id[0] == '{' && id[37] == '}' {
+		reply := k.conn.Object(kwinScriptSvc, "/KWin").CallWithContext(ctx, "org.kde.KWin.getWindowInfo", 0, id)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if reply.Err == nil && len(reply.Body) == 1 {
+			if fields, ok := reply.Body[0].(map[string]dbus.Variant); ok && fields != nil {
+				// getWindowInfo returns an empty map when the native ID is gone.
+				if len(fields) == 0 {
+					return ErrWindowNotFound
+				}
+				if kind, ok := fields["type"].Value().(int32); ok && kind == 0 && fields["uuid"].Value() == id {
+					return nil
+				}
+			}
+		}
+	}
+	// Older KWin versions and ambiguous native replies still use scripting.
+	_, err := k.InfoByID(ctx, id)
+	return err
+}
+
+// ActivateWindowByID selects and activates an exact normal window, returning
+// the compositor's focus observation immediately after the request.
+func (k *KWinScriptManager) ActivateWindowByID(ctx context.Context, id string) (Info, error) {
+	return k.windowByID(ctx, id, true)
+}
+
+// RequestCloseByID selects one normal window and requests a graceful close in
+// the same script, returning its identity for subsequent verification.
+func (k *KWinScriptManager) RequestCloseByID(ctx context.Context, id string) (Info, error) {
+	if id == "" {
+		return Info{}, ErrWindowNotFound
+	}
+	ctx = contextutil.Default(ctx)
+	data, err := k.runScript(ctx, func(destination, iface string) string {
+		selector, _ := json.Marshal(id)
+		closeAction := fmt.Sprintf(kwinCloseSelectedWindow, strconv.IntSize-1, kwinScriptErrorPrefix)
+		return fmt.Sprintf(kwinWindowSnapshot, selector, false, "selected = w;", closeAction, destination, iface)
+	})
+	if err != nil {
+		return Info{}, err
+	}
+	if strings.HasPrefix(data, kwinScriptErrorPrefix) {
+		return Info{}, kwinActionResultByID(id, data)
+	}
+	infos, err := parseKWinWindowList(data)
+	if err != nil {
+		return Info{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Info{}, err
+	}
+	if len(infos) != 1 || infos[0].StableID() != id {
+		return Info{}, ErrWindowNotFound
+	}
+	return infos[0], nil
+}
+
+func (k *KWinScriptManager) windowByID(ctx context.Context, id string, activate bool) (Info, error) {
+	if id == "" {
+		return Info{}, ErrWindowNotFound
+	}
+	for info, err := range k.iterateWindows(ctx, false, id, activate) {
 		if err != nil {
 			return Info{}, err
 		}
@@ -693,4 +962,93 @@ func (k *KWinScriptManager) InfoByID(ctx context.Context, id string) (Info, erro
 		}
 	}
 	return Info{}, ErrWindowNotFound
+}
+
+// GeometryByID reports KWin frame bounds and preserves the normal-window
+// selection used by InfoByID.
+func (k *KWinScriptManager) GeometryByID(ctx context.Context, id string) (image.Rectangle, error) {
+	ctx = contextutil.Default(ctx)
+	if k != nil && k.conn != nil && len(id) == 38 && id[0] == '{' && id[37] == '}' {
+		info, handled, err := k.nativeGeometry(ctx, id, false)
+		if err != nil {
+			return image.Rectangle{}, err
+		}
+		if handled {
+			return image.Rect(info.X, info.Y, info.X+info.W, info.Y+info.H), nil
+		}
+	}
+	info, err := k.InfoByID(ctx, id)
+	if err != nil {
+		return image.Rectangle{}, err
+	}
+	return image.Rect(info.X, info.Y, info.X+info.W, info.Y+info.H), nil
+}
+
+// GeometryInfoByID reads an exact window's ID, caption, and frame bounds.
+// Fall back to scripting when the native interface cannot supply that snapshot.
+func (k *KWinScriptManager) GeometryInfoByID(ctx context.Context, id string) (Info, error) {
+	ctx = contextutil.Default(ctx)
+	if k != nil && k.conn != nil && len(id) == 38 && id[0] == '{' && id[37] == '}' {
+		info, handled, err := k.nativeGeometry(ctx, id, true)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Info{}, ctxErr
+		}
+		if handled && err == nil {
+			return info, nil
+		}
+	}
+	return k.InfoByID(ctx, id)
+}
+
+func (k *KWinScriptManager) nativeGeometry(ctx context.Context, id string, requireCaption bool) (Info, bool, error) {
+	reply := k.conn.Object(kwinScriptSvc, "/KWin").CallWithContext(ctx, "org.kde.KWin.getWindowInfo", 0, id)
+	if err := ctx.Err(); err != nil {
+		return Info{}, true, err
+	}
+	if err := reply.Err; err != nil {
+		var dbusErr dbus.Error
+		if errors.As(err, &dbusErr) {
+			switch dbusErr.Name {
+			case "org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.DBus.Error.UnknownInterface",
+				"org.freedesktop.DBus.Error.UnknownMethod":
+				return Info{}, false, nil
+			}
+		}
+		return Info{}, true, fmt.Errorf("window/kwinscript: get geometry: %w", err)
+	}
+	if len(reply.Body) != 1 {
+		return Info{}, false, nil
+	}
+	fields, ok := reply.Body[0].(map[string]dbus.Variant)
+	if !ok || fields["uuid"].Value() != id {
+		return Info{}, false, nil
+	}
+	// The D-Bus "type" is the integer value of KWin's WindowType enum.
+	if kind, ok := fields["type"].Value().(int32); !ok || kind != 0 { // Normal
+		return Info{}, false, nil
+	}
+	caption, hasCaption := fields["caption"].Value().(string)
+	if requireCaption && !hasCaption {
+		return Info{}, false, nil
+	}
+	var dimensions [4]int
+	for i, name := range [...]string{"x", "y", "width", "height"} {
+		switch value := fields[name].Value().(type) {
+		case int32:
+			dimensions[i] = int(value)
+		case float64:
+			n, err := kwinGeometryInt(value, name)
+			if err != nil {
+				return Info{}, false, nil
+			}
+			dimensions[i] = n
+		default:
+			return Info{}, false, nil
+		}
+	}
+	x, y, width, height := dimensions[0], dimensions[1], dimensions[2], dimensions[3]
+	if width < 0 || height < 0 || x > math.MaxInt-width || y > math.MaxInt-height {
+		return Info{}, false, nil
+	}
+	return Info{NativeID: id, Title: caption, X: x, Y: y, W: width, H: height}, true, nil
 }

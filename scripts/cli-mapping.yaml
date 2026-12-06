@@ -69,6 +69,8 @@ input:
     skip: true
   Type:
     skip: true
+  TypePreservingClipboard:
+    skip: true
   TypeWithDelay:
     skip: true
 
@@ -156,6 +158,8 @@ window:
 
 clipboard:
   Get:
+    skip: true
+  GetPrimary:
     skip: true
   Set:
     skip: true

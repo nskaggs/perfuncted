@@ -1047,3 +1047,49 @@ func TestRunRejectsExplicitEmptyWorkflowIDBeforeStartup(t *testing.T) {
 		t.Fatalf("empty workflow ID: opened=%t, err=%v", opened, err)
 	}
 }
+
+func TestScriptPointerActionsAndValidation(t *testing.T) {
+	s, inp, _, _ := newScriptFixture(t)
+	for _, bad := range []string{
+		"input move --x 10",
+		"input click --x 10 --y 20 --button 4",
+		"input move --x 10 --x 11 --y 20",
+		"input move --x nope --y 20",
+		"input move --x 10 --y 20 --button 1",
+		"input click --x 10 --y 20 --oops",
+	} {
+		if err := s.run(strings.NewReader(bad + "\n")); err == nil {
+			t.Errorf("accepted invalid pointer action %q", bad)
+		}
+	}
+	if len(inp.Calls) != 0 {
+		t.Fatalf("invalid actions dispatched: %v", inp.Calls)
+	}
+	if err := s.run(strings.NewReader("input move --x 10 --y 20\ninput click --x 11 --y 21 --button 2\n")); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"move:10,20", "click:11,21"}; !reflect.DeepEqual(inp.Calls, want) {
+		t.Fatalf("got %v, want %v", inp.Calls, want)
+	}
+}
+
+func TestRunInputOnlySelectsScopedOpener(t *testing.T) {
+	failure := errors.New("synthetic input-only session failure")
+	path := filepath.Join(t.TempDir(), "input.pf")
+	if err := os.WriteFile(path, []byte("input move --x 1 --y 2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	full, scoped := 0, 0
+	cmd := runCmd(func(context.Context) (*perfuncted.Session, error) {
+		full++
+		return nil, failure
+	}, nil, func(context.Context) (*perfuncted.Session, error) {
+		scoped++
+		return nil, failure
+	})
+	cmd.SetArgs([]string{"--input-only", path})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, failure) || full != 0 || scoped != 1 {
+		t.Fatalf("unexpected opener selection: full=%d scoped=%d err=%v", full, scoped, err)
+	}
+}

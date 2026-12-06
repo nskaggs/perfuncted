@@ -149,7 +149,10 @@ func (b *state) MouseMove(
 	b.gate.Tracef("input", "mouse-move %d,%d", x, y)
 	started := time.Now()
 	return b.singleInputAction(ctx, "mouse-move", "pointer", started, func() error {
-		return b.backend.MouseMove(ctx, x, y)
+		if err := b.backend.MouseMove(ctx, x, y); err != nil {
+			return err
+		}
+		return b.flushMotionRequests(ctx)
 	})
 }
 
@@ -721,8 +724,8 @@ func (b *state) recordInputReceipt(operation string, started time.Time, err erro
 	b.receiptSeq++
 	receipt.Sequence = b.receiptSeq
 	if len(b.receiptTrail) == inputReceiptHistoryLimit {
-		copy(b.receiptTrail, b.receiptTrail[1:])
-		b.receiptTrail[len(b.receiptTrail)-1] = receipt
+		index := (b.receiptSeq - 1) % inputReceiptHistoryLimit
+		b.receiptTrail[index] = receipt
 	} else {
 		b.receiptTrail = append(b.receiptTrail, receipt)
 	}
@@ -735,7 +738,15 @@ func (b *state) recentInputReceipts() []input.ActionReceipt {
 		return nil
 	}
 	b.receiptMu.Lock()
-	receipts := append([]input.ActionReceipt(nil), b.receiptTrail...)
+	var receipts []input.ActionReceipt
+	if len(b.receiptTrail) == inputReceiptHistoryLimit {
+		oldest := b.receiptSeq % inputReceiptHistoryLimit
+		receipts = make([]input.ActionReceipt, 0, inputReceiptHistoryLimit)
+		receipts = append(receipts, b.receiptTrail[oldest:]...)
+		receipts = append(receipts, b.receiptTrail[:oldest]...)
+	} else {
+		receipts = append(receipts, b.receiptTrail...)
+	}
 	b.receiptMu.Unlock()
 
 	if len(receipts) > 0 && b.gate != nil {

@@ -10,6 +10,11 @@
     "003-dummy-connection-response-timeout.patch",
     "004-setup-scoped-context.patch",
     "005-connection-local-extension-decoders.patch",
-    "006-bounded-reply-framing.patch"
+    "006-bounded-reply-framing.patch",
+    "007-serial-requests-and-compact-replies.patch",
+    "008-serial-title-queries.patch",
+    "009-serial-request-interrupt.patch",
+    "010-serial-repeated-interrupt.patch",
+    "011-inventory-pipeline.patch"
   ]
 }

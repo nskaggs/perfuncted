@@ -62,10 +62,12 @@ const (
 const xkbFormatTextV1 = 1
 
 type wlKeyboard struct {
-	ctx  wl.Ctx
-	kbd  *wl.RawProxy
-	mods uint32            // currently depressed modifier bitmask
-	held map[string]uint32 // non-modifier held keys: canonical name → keycode
+	ctx           wl.Ctx
+	kbd           *wl.RawProxy
+	mods          uint32            // currently depressed modifier bitmask
+	keyDelay      time.Duration     // optional hold/inter-key pacing, fixed at creation
+	held          map[string]uint32 // non-modifier held keys: canonical name → keycode
+	warmupPending bool
 	// lastKeymap caches the most recently uploaded keymap text to avoid
 	// re-uploading identical keymaps repeatedly.
 	// lastMu protects lastKeymap.
@@ -76,6 +78,10 @@ type wlKeyboard struct {
 // newWlKeyboard binds zwp_virtual_keyboard_manager_v1 and creates a virtual
 // keyboard. seatID is the wl_registry name of the wl_seat (required by protocol).
 func newWlKeyboard(cancel context.Context, ctx *wl.Context, registry *wl.Registry, mgrID, mgrVer, seatID uint32) (*wlKeyboard, error) {
+	delay, err := configuredPacing("PF_WAYLAND_KEY_DELAY", 0)
+	if err != nil {
+		return nil, err
+	}
 	seat := &wl.RawProxy{}
 	ctx.Register(seat)
 	if err := registry.BindContext(cancel, seatID, "wl_seat", 1, seat.ID()); err != nil {
@@ -88,7 +94,7 @@ func newWlKeyboard(cancel context.Context, ctx *wl.Context, registry *wl.Registr
 		return nil, fmt.Errorf("bind virtual keyboard manager: %w", err)
 	}
 
-	k := &wlKeyboard{ctx: ctx, held: make(map[string]uint32)}
+	k := &wlKeyboard{ctx: ctx, held: make(map[string]uint32), keyDelay: delay}
 	k.kbd = &wl.RawProxy{}
 	ctx.Register(k.kbd)
 
@@ -104,14 +110,24 @@ func newWlKeyboard(cancel context.Context, ctx *wl.Context, registry *wl.Registr
 
 	// Prime the compositor seat. Some headless compositors drop the first key
 	// event if the seat's keyboard state has not been initialised yet.
+	if contextutil.KeyboardCommandStartup(cancel) {
+		k.warmupPending = true
+		return k, nil
+	}
 	if err := k.warmupContext(cancel); err != nil {
 		return nil, fmt.Errorf("keyboard warmup: %w", err)
 	}
 	return k, nil
 }
 
+var errKeyboardWarmupSync = errors.New("keyboard warmup round-trip")
+
 func (k *wlKeyboard) warmupContext(ctx context.Context) error {
-	if err := k.uploadKeymap(ctx, xkbModsOnly()); err != nil {
+	return k.warmupWithKeymap(ctx, xkbModsOnly())
+}
+
+func (k *wlKeyboard) warmupWithKeymap(ctx context.Context, keymap string) error {
+	if err := k.uploadKeymap(ctx, keymap); err != nil {
 		return err
 	}
 	if err := k.sendKey(ctx, kcShift, 1); err != nil {
@@ -119,14 +135,20 @@ func (k *wlKeyboard) warmupContext(ctx context.Context) error {
 		// failure. Never leave warmup's synthetic Shift depressed.
 		return errors.Join(err, ctx.Err(), k.cleanupSendKey(ctx, kcShift))
 	}
-	// The compositor protocol requires a short modifier settling interval;
-	// ctx remains authoritative for cancellation.
-	timer := time.NewTimer(2 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return errors.Join(ctx.Err(), k.cleanupSendKey(ctx, kcShift))
-	case <-timer.C:
+	// The compositor must process the warmup press before it is released.
+	// A display reply establishes that ordering without a fixed delay.
+	if wire, ok := k.ctx.(*wl.Context); ok {
+		if err := wire.RoundTripContext(ctx); err != nil {
+			return errors.Join(fmt.Errorf("%w: %w", errKeyboardWarmupSync, err), ctx.Err(), k.cleanupSendKey(ctx, kcShift))
+		}
+		// The display reply covers compositor processing. Give focused
+		// clients time to receive the initial keyboard state as well.
+		if err := sleepContext(ctx, 2*time.Millisecond); err != nil {
+			return errors.Join(err, ctx.Err(), k.cleanupSendKey(ctx, kcShift))
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(err, k.cleanupSendKey(ctx, kcShift))
 	}
 	if err := k.sendKey(ctx, kcShift, 0); err != nil {
 		// A failed release might not have reached the compositor.
@@ -140,7 +162,18 @@ func (k *wlKeyboard) warmupContext(ctx context.Context) error {
 // new keymap is installed, so any held modifiers (e.g. Ctrl) must be
 // re-declared after every upload.
 func (k *wlKeyboard) uploadKeymapAndRestoreMods(ctx context.Context, keymap string) error {
-	if err := k.uploadKeymap(ctx, keymap); err != nil {
+	if k.warmupPending {
+		// The command's keymap already defines Shift. The warmup round trip
+		// verifies this map before any of the requested keys are sent.
+		if err := k.warmupWithKeymap(ctx, keymap); err != nil {
+			k.lastMu.Lock()
+			k.lastKeymap = ""
+			k.lastMu.Unlock()
+			return fmt.Errorf("keyboard warmup: %w", err)
+		}
+		k.warmupPending = false
+	}
+	if err := k.uploadKeymapContext(ctx, keymap, true); err != nil {
 		return err
 	}
 	if k.mods != 0 {
@@ -480,6 +513,10 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 	var kc, sym strings.Builder
 	kc.WriteString(xkbModKeycodes())
 	sym.WriteString(xkbModSymbols())
+	// A fresh one-shot keyboard only needs symbols it will actually send.
+	// Still reserve every accelerator's slot so used keycodes match the
+	// general keymap, including the slots assigned to non-ASCII runes.
+	literalCommand := k.warmupPending && len(actions) == 1 && actions[0].text != "" && len(k.held) == 0 && k.mods == 0
 	for _, r := range allRunes {
 		slot, ok := runeSlots[r]
 		if !ok {
@@ -492,6 +529,9 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 		}
 		if slot > maxSlot {
 			maxSlot = slot
+		}
+		if literalCommand && !seenRunes[r] {
+			continue
 		}
 		fmt.Fprintf(&kc, "    <K%03d> = %d;\n", slot, slot)
 		fmt.Fprintf(&sym, "    key <K%03d> { [ %s ] };\n", slot, xkbKeysym(r))
@@ -538,8 +578,8 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 				if err := k.tap(ctx, slot); err != nil {
 					return err
 				}
-				// Key sequence pacing is required by the virtual-key protocol.
-				if err := sleepContext(ctx, 10*time.Millisecond); err != nil {
+				// Optional compatibility pacing between key taps.
+				if err := sleepContext(ctx, k.keyDelay); err != nil {
 					return err
 				}
 			}
@@ -655,7 +695,7 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 						k.clearTempModsBestEffort(ctx, tempMods)
 						return errors.Join(err, ctx.Err(), cleanupErr)
 					}
-					if err := sleepContext(ctx, 10*time.Millisecond); err != nil {
+					if err := sleepContext(ctx, k.keyDelay); err != nil {
 						// The key-down may already have reached the compositor;
 						// cleanup cannot depend on the canceled operation context.
 						upErr := k.cleanupSendKey(ctx, slot)
@@ -695,7 +735,7 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 						k.clearTempModsBestEffort(ctx, tempMods)
 						return err
 					}
-					if err := sleepContext(ctx, 10*time.Millisecond); err != nil {
+					if err := sleepContext(ctx, k.keyDelay); err != nil {
 						k.clearTempModsBestEffort(ctx, tempMods)
 						return err
 					}
@@ -854,6 +894,10 @@ func (k *wlKeyboard) releaseNamedKey(ctx context.Context, key string, kc uint32,
 // ── Protocol messages ─────────────────────────────────────────────────────────
 
 func (k *wlKeyboard) uploadKeymap(ctx context.Context, text string) error {
+	return k.uploadKeymapContext(ctx, text, false)
+}
+
+func (k *wlKeyboard) uploadKeymapContext(ctx context.Context, text string, syncMap bool) error {
 	// Hold the lock for the entire upload to prevent concurrent duplicate
 	// uploads from multiple goroutines using the same wlKeyboard instance.
 	k.lastMu.Lock()
@@ -861,22 +905,40 @@ func (k *wlKeyboard) uploadKeymap(ctx context.Context, text string) error {
 	if k.lastKeymap == text {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	data := text + "\x00"
-	f, err := shmutil.CreateFile(int64(len(data)))
+	// The complete keymap is written before passing the file to Wayland.
+	// Writing the data also sets the size of the initially empty file.
+	f, err := shmutil.CreateFile(0)
 	if err != nil {
 		return fmt.Errorf("keyboard shm: %w", err)
 	}
 	if _, err := f.WriteString(data); err != nil {
 		return errors.Join(fmt.Errorf("keyboard shm write: %w", err), f.Close())
 	}
-	var buf [16]byte
+	var buf [16 + 12]byte // keymap request and optional display sync
+	request := buf[:16]
 	wl.PutUint32(buf[0:], k.kbd.ID())
 	wl.PutUint32(buf[4:], 16<<16) // size=16, opcode=0 (keymap)
 	wl.PutUint32(buf[8:], xkbFormatTextV1)
 	wl.PutUint32(buf[12:], uint32(len(data)))
-	if err := k.ctx.WriteMsgContext(ctx, buf[:], syscall.UnixRights(int(f.Fd()))); err != nil {
-		return errors.Join(err, f.Close())
+	rights := syscall.UnixRights(int(f.Fd()))
+	// A transport or callback error can arrive after the compositor has
+	// received the request. Do not reuse the previous cached keymap then.
+	k.lastKeymap = ""
+	var uploadErr error
+	if wire, ok := k.ctx.(*wl.Context); ok && syncMap {
+		// Establish that the compositor processed the new keymap before
+		// sending key events whose meaning depends on it.
+		uploadErr = wl.NewDisplay(wire).RoundTripAfter(ctx, request, rights)
+	} else {
+		uploadErr = k.ctx.WriteMsgContext(ctx, request, rights)
+	}
+	if uploadErr != nil {
+		return errors.Join(uploadErr, f.Close())
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("keyboard shm close: %w", err)
@@ -892,14 +954,17 @@ func (k *wlKeyboard) sendKey(ctx context.Context, keycode, state uint32) error {
 	if state > 1 {
 		return fmt.Errorf("keyboard: invalid key state %d", state)
 	}
-	t := uint32(time.Now().UnixMilli() & 0xffffffff)
 	var buf [20]byte
+	k.encodeKey(buf[:], keycode, state, uint32(time.Now().UnixMilli()))
+	return k.ctx.WriteMsgContext(ctx, buf[:], nil)
+}
+
+func (k *wlKeyboard) encodeKey(buf []byte, keycode, state, timestamp uint32) {
 	wl.PutUint32(buf[0:], k.kbd.ID())
 	wl.PutUint32(buf[4:], 20<<16|1) // opcode 1 = key
-	wl.PutUint32(buf[8:], t)
+	wl.PutUint32(buf[8:], timestamp)
 	wl.PutUint32(buf[12:], keycode-8) // XKB keycode → evdev scancode
 	wl.PutUint32(buf[16:], state)
-	return k.ctx.WriteMsgContext(ctx, buf[:], nil)
 }
 
 func (k *wlKeyboard) sendModifiers(ctx context.Context) error {
@@ -913,15 +978,27 @@ func (k *wlKeyboard) sendModifiers(ctx context.Context) error {
 
 func (k *wlKeyboard) tap(ctx context.Context, keycode uint32) error {
 	ctx = contextutil.Default(ctx)
-	if err := ctx.Err(); err != nil {
+	if err := contextOutcome(ctx); err != nil {
 		return err
+	}
+	if wire, ok := k.ctx.(*wl.Context); ok && k.keyDelay == 0 && keycode >= 8 {
+		// Queue one complete tap at a time. The wire closes on partial
+		// writes, and cancellation still stops before the next key.
+		timestamp := uint32(time.Now().UnixMilli())
+		var buf [40]byte
+		k.encodeKey(buf[:20], keycode, 1, timestamp)
+		k.encodeKey(buf[20:], keycode, 0, timestamp)
+		if err := wire.WriteMsgContext(ctx, buf[:], nil); err != nil {
+			return errors.Join(err, ctx.Err(), k.cleanupSendKey(ctx, keycode))
+		}
+		return nil
 	}
 	if err := k.sendKey(ctx, keycode, 1); err != nil {
 		// The compositor may have applied the press before reporting a
 		// transport failure. Release on an independent bounded context.
 		return errors.Join(err, ctx.Err(), k.cleanupSendKey(ctx, keycode))
 	}
-	if err := sleepContext(ctx, 10*time.Millisecond); err != nil {
+	if err := sleepContext(ctx, k.keyDelay); err != nil {
 		return errors.Join(err, k.cleanupSendKey(ctx, keycode))
 	}
 	if err := ctx.Err(); err != nil {

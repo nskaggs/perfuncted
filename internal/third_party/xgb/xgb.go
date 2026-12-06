@@ -1,6 +1,7 @@
 package xgb
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -29,11 +30,6 @@ const (
 	// I don't think this value matters much, since xid generation is not
 	// that expensive.
 	xidBuffer = 5
-
-	// seqBuffer represents the queue size of the sequence number channel.
-	// I don't think this value matters much, since sequence number generation
-	// is not that expensive.
-	seqBuffer = 5
 
 	// reqBuffer represents the queue size of the number of requests that
 	// can be made until new ones block. This value seems OK.
@@ -64,10 +60,11 @@ type Conn struct {
 	eventChan  chan eventOrError
 	cookieChan chan *Cookie
 	xidChan    chan xid
-	seqChan    chan uint16
-	reqChan    chan *request
-	doneSend   chan struct{}
-	doneRead   chan struct{}
+	// Only sendRequests and its synchronous noop helper assign sequences.
+	sequence uint16
+	reqChan  chan *request
+	doneSend chan struct{}
+	doneRead chan struct{}
 	// Only context-created observation connections use force-abort. Graceful
 	// Close and all existing connection users keep their original behavior.
 	abortOnce sync.Once
@@ -267,7 +264,6 @@ func postNewConn(c *Conn) (*Conn, error) {
 
 	c.cookieChan = make(chan *Cookie, cookieBuffer)
 	c.xidChan = make(chan xid, xidBuffer)
-	c.seqChan = make(chan uint16, seqBuffer)
 	c.reqChan = make(chan *request, reqBuffer)
 	c.eventChan = make(chan eventOrError, eventBuffer)
 	c.doneSend = make(chan struct{})
@@ -275,7 +271,6 @@ func postNewConn(c *Conn) (*Conn, error) {
 	c.aborted = make(chan struct{})
 
 	go c.generateXIds()
-	go c.generateSeqIds()
 	go c.sendRequests()
 	go c.readResponses()
 
@@ -460,36 +455,11 @@ func (c *Conn) generateXIds() {
 	}
 }
 
-// newSeqId fetches the next sequence id from the Conn.seqChan channel.
+// newSequenceId assigns the next X11 sequence on the request writer.
+// The 16-bit sequence wraps naturally as specified by the protocol.
 func (c *Conn) newSequenceId() uint16 {
-	return <-c.seqChan
-}
-
-// generateSeqIds returns new sequence ids. It is meant to be run in its
-// own goroutine.
-// A sequence id is generated for *every* request. It's the identifier used
-// to match up replies with requests.
-// Since sequence ids can only be 16 bit integers we start over at zero when it
-// comes time to wrap.
-// N.B. As long as the cookie buffer is less than 2^16, there are no limitations
-// on the number (or kind) of requests made in sequence.
-func (c *Conn) generateSeqIds() {
-	defer close(c.seqChan)
-
-	seqid := uint16(1)
-	for {
-		select {
-		case c.seqChan <- seqid:
-			if seqid == uint16((1<<16)-1) {
-				seqid = 0
-			} else {
-				seqid++
-			}
-		case <-c.doneSend:
-			// c.sendRequests is down and since only that function uses sequence ids (via newSequenceId method), we don't need this goroutine running anymore.
-			return
-		}
-	}
+	c.sequence++
+	return c.sequence
 }
 
 // request encapsulates a buffer of raw bytes (containing the request data)
@@ -498,6 +468,7 @@ func (c *Conn) generateSeqIds() {
 type request struct {
 	buf    []byte
 	cookie *Cookie
+	batch  []*Cookie
 
 	// seq is closed when the request (cookie) has been sequenced by the Conn.
 	seq chan struct{}
@@ -522,13 +493,26 @@ type request struct {
 // In all likelihood, you should be able to copy and paste with some minor
 // edits the generated code for the request you want to issue.
 func (c *Conn) NewRequest(buf []byte, cookie *Cookie) {
-	seq := make(chan struct{})
+	c.submitRequest(&request{buf: buf, cookie: cookie})
+}
+
+// NewRequestBatch sends contiguous requests in one write. Each request has
+// its own cookie in wire order. Keep one queue slot free for synchronization.
+func (c *Conn) NewRequestBatch(buf []byte, cookies []*Cookie) {
+	if len(cookies) == 0 || len(cookies) >= cookieBuffer {
+		panic("xgb: invalid request batch size")
+	}
+	c.submitRequest(&request{buf: buf, batch: cookies})
+}
+
+func (c *Conn) submitRequest(req *request) {
+	req.seq = make(chan struct{})
 	select {
-	case c.reqChan <- &request{buf: buf, cookie: cookie, seq: seq}:
+	case c.reqChan <- req:
 		// request is in buffer
 		// wait until request is processed or connection is closed
 		select {
-		case <-seq:
+		case <-req.seq:
 			// request was successfully sent to X server
 		case <-c.doneSend:
 			// c.sendRequests is down, your request was not handled
@@ -562,7 +546,11 @@ func (c *Conn) sendRequests() {
 			// trip to clear out the cookie buffer.
 			// Note that we circumvent the request channel, because we're *in*
 			// the request channel.
-			if len(c.cookieChan) == cookieBuffer-1 {
+			count := len(req.batch)
+			if req.cookie != nil {
+				count++
+			}
+			if len(c.cookieChan)+count >= cookieBuffer {
 				if err := c.noop(); err != nil {
 					// Shut everything down.
 					c.conn.Close()
@@ -570,8 +558,14 @@ func (c *Conn) sendRequests() {
 					return
 				}
 			}
-			req.cookie.Sequence = c.newSequenceId()
-			c.cookieChan <- req.cookie
+			if req.cookie != nil {
+				req.cookie.Sequence = c.newSequenceId()
+				c.cookieChan <- req.cookie
+			}
+			for _, cookie := range req.batch {
+				cookie.Sequence = c.newSequenceId()
+				c.cookieChan <- cookie
+			}
 			if err := c.writeBuffer(req.buf); err != nil {
 				c.conn.Close()
 				<-c.doneRead
@@ -599,7 +593,11 @@ func (c *Conn) noop() error {
 
 // writeBuffer is a convenience function for writing a byte slice to the wire.
 func (c *Conn) writeBuffer(buf []byte) error {
-	if _, err := c.conn.Write(buf); err != nil {
+	n, err := c.conn.Write(buf)
+	if err == nil && n != len(buf) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
 		Logger.Printf("A write error is unrecoverable: %s", err)
 		return err
 	}
@@ -631,6 +629,7 @@ func (c *Conn) readResponses() {
 	defer c.conn.Close()
 	defer close(c.doneRead)
 
+	reader := bufio.NewReader(c.conn)
 	var (
 		err        Error
 		seq        uint16
@@ -638,19 +637,51 @@ func (c *Conn) readResponses() {
 	)
 
 	for {
-		buf := make([]byte, 32)
+		header, headerErr := reader.Peek(32)
 		err, seq = nil, 0
-		if _, err := io.ReadFull(c.conn, buf); err != nil {
+		if headerErr != nil {
+			if headerErr == io.EOF && len(header) != 0 {
+				headerErr = io.ErrUnexpectedEOF
+			}
 			select {
 			case <-c.doneSend:
 				// gracefully closing
 				return
+			case <-c.aborted:
+				return
 			default:
 			}
-			Logger.Printf("A read error is unrecoverable: %s", err)
-			if !c.sendReadEvent(err) {
+			Logger.Printf("A read error is unrecoverable: %s", headerErr)
+			if !c.sendReadEvent(headerErr) {
 				return
 			}
+			return
+		}
+		// The buffered header is only borrowed. Allocate the complete
+		// frame once so reply/error/event consumers own it after this read.
+		frameSize := 32
+		kind := ""
+		var maxPayload uint32
+		switch {
+		case header[0] == 1:
+			kind, maxPayload = "reply", maxReplyPayload
+		case header[0]&127 == 35:
+			kind, maxPayload = "GenericEvent", maxGenericEventPayload
+		}
+		if kind != "" {
+			units, sizeErr := variableFrameUnits(header, maxPayload, kind)
+			if sizeErr != nil {
+				Logger.Printf("A read error is unrecoverable: %s", sizeErr)
+				c.sendReadEvent(sizeErr)
+				return
+			}
+			frameSize += int(units) * 4
+		}
+		buf := make([]byte, frameSize)
+		if _, readErr := io.ReadFull(reader, buf); readErr != nil {
+			readErr = fmt.Errorf("xgb: truncated %s payload: %w", kind, readErr)
+			Logger.Printf("A read error is unrecoverable: %s", readErr)
+			c.sendReadEvent(readErr)
 			return
 		}
 		switch buf[0] {
@@ -670,28 +701,8 @@ func (c *Conn) readResponses() {
 			// cookie's error channel below.
 		case 1: // This is a reply
 			seq = Get16(buf[2:])
-			var readErr error
-			replyBytes, readErr = readVariableFrame(c.conn, buf, maxReplyPayload, "reply")
-			if readErr != nil {
-				Logger.Printf("A read error is unrecoverable: %s", readErr)
-				c.sendReadEvent(readErr)
-				return
-			}
-
-			// This reply is sent to its corresponding cookie below.
+			replyBytes = buf
 		default: // This is an event
-			// A GenericEvent is length-delimited. Consume extension payload
-			// before dispatching any later event, error, or reply.
-			if buf[0]&127 == 35 {
-				var readErr error
-				buf, readErr = readGenericEvent(c.conn, buf)
-				if readErr != nil {
-					if !c.sendReadEvent(readErr) {
-						return
-					}
-					return
-				}
-			}
 			// Use the constructor function for this event (like for errors,
 			// and is also auto generated) by looking it up by the event number.
 			// Note that we AND the event number with 127 so that we ignore
@@ -732,6 +743,14 @@ func (c *Conn) readResponses() {
 			}
 			// This is the cookie we're looking for. Process and break.
 			if cookie.Sequence == seq {
+				if cookie.batch != nil {
+					if err != nil {
+						cookie.batch.complete(nil, err)
+					} else {
+						cookie.batch.complete(replyBytes, nil)
+					}
+					break
+				}
 				if err != nil { // this is an error to a request
 					// synchronous processing
 					if cookie.errorChan != nil {
@@ -759,7 +778,7 @@ func (c *Conn) readResponses() {
 
 			switch {
 			// Checked requests with replies
-			case cookie.replyChan != nil && cookie.errorChan != nil:
+			case cookie.batch != nil || (cookie.replyChan != nil && cookie.errorChan != nil):
 				Logger.Printf("Found cookie with sequence id %d that is "+
 					"expecting a reply but will never get it. Currently "+
 					"on sequence number %d", cookie.Sequence, seq)
@@ -833,9 +852,9 @@ func readVariableFrame(r io.Reader, header []byte, maxPayload uint32, kind strin
 	if len(header) != 32 {
 		return nil, fmt.Errorf("xgb: invalid %s header size %d", kind, len(header))
 	}
-	units := Get32(header[4:8])
-	if units > maxPayload/4 {
-		return nil, fmt.Errorf("xgb: %s payload %d units exceeds %d-byte limit", kind, units, maxPayload)
+	units, err := variableFrameUnits(header, maxPayload, kind)
+	if err != nil {
+		return nil, err
 	}
 	if units == 0 {
 		return header, nil
@@ -846,4 +865,12 @@ func readVariableFrame(r io.Reader, header []byte, maxPayload uint32, kind strin
 		return nil, fmt.Errorf("xgb: truncated %s payload: %w", kind, err)
 	}
 	return frame, nil
+}
+
+func variableFrameUnits(header []byte, maxPayload uint32, kind string) (uint32, error) {
+	units := Get32(header[4:8])
+	if units > maxPayload/4 {
+		return 0, fmt.Errorf("xgb: %s payload %d units exceeds %d-byte limit", kind, units, maxPayload)
+	}
+	return units, nil
 }

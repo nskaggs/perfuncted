@@ -51,21 +51,46 @@ func runLine(lifecycle *Lifecycle, dispatch func(int, []string) error, lineNo in
 		lifecycle.BeginStep(*step, "failed")
 		return fmt.Errorf("script line %d: %w", lineNo, err)
 	}
-	lifecycle.BeginStep(*step, "waiting")
+	return runStep(lifecycle, *step, func() error { return dispatch(lineNo, toks) })
+}
+
+// RunRepeated executes a prevalidated command in script order using the same
+// cancellation and step handling as the text runner.
+func RunRepeated(lifecycle *Lifecycle, count int, command func() error) error {
+	for step := 1; step <= count; step++ {
+		if err := contextutil.ErrorWithCause(lifecycle.Context()); err != nil {
+			return err
+		}
+		if err := runStep(lifecycle, step, command); err != nil {
+			return err
+		}
+	}
+	return contextutil.ErrorWithCause(lifecycle.Context())
+}
+
+func runStep(lifecycle *Lifecycle, step int, run func() error) error {
+	lifecycle.BeginStep(step, "waiting")
 	if err := lifecycle.Checkpoint(); err != nil {
 		return err
 	}
-	lifecycle.BeginStep(*step, "running")
-	if err := dispatch(lineNo, toks); err != nil {
-		lifecycle.BeginStep(*step, "failed")
+	lifecycle.BeginStep(step, "running")
+	if err := run(); err != nil {
+		lifecycle.BeginStep(step, "failed")
 		return err
 	}
-	lifecycle.CompleteStep(*step)
+	lifecycle.CompleteStep(step)
 	return nil
 }
 
 // SplitShell parses the existing workflow token grammar.
 func SplitShell(s string) ([]string, error) {
+	if !strings.ContainsAny(s, "\\\"'") {
+		fields := strings.FieldsFunc(s, func(r rune) bool { return r == ' ' || r == '\t' })
+		if len(fields) == 0 {
+			return nil, nil
+		}
+		return fields, nil
+	}
 	var out []string
 	var cur strings.Builder
 	inQuote := byte(0)

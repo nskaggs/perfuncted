@@ -1,0 +1,174 @@
+diff --git a/source/serial.go b/final/serial.go
+index a72e9aee..986201bd 100644
+--- a/source/serial.go
++++ b/final/serial.go
+@@ -7,8 +7,8 @@ import (
+ 	"time"
+ )
+ 
+-// SerialReader owns a private X11 connection for requests with fixed replies
+-// and checked void requests. A caller must serialize its requests.
++// SerialReader owns a private X11 connection for sequential requests.
++// A caller must serialize its requests.
+ type SerialReader struct {
+ 	conn      *Conn
+ 	socket    io.ReadWriteCloser
+@@ -38,21 +38,29 @@ func (r *SerialReader) Close() error       { return r.socket.Close() }
+ // ReadReply sends one request and returns its reply, valid until the next
+ // request. Cancellation during I/O or a broken frame closes the connection.
+ func (r *SerialReader) ReadReply(ctx context.Context, request []byte) ([]byte, error) {
+-	return r.roundTrip(ctx, request, false)
++	return r.roundTrip(ctx, request, false, 0)
++}
++
++// ReadPayloadReply accepts up to maxBytes of data after the 32-byte header.
++func (r *SerialReader) ReadPayloadReply(ctx context.Context, request []byte, maxBytes int) ([]byte, error) {
++	if maxBytes < 0 {
++		return nil, fmt.Errorf("xgb: invalid reply payload limit")
++	}
++	return r.roundTrip(ctx, request, false, maxBytes)
+ }
+ 
+ // CheckVoid checks one request by sending a GetInputFocus barrier after it.
+ func (r *SerialReader) CheckVoid(ctx context.Context, request []byte) error {
+-	_, err := r.roundTrip(ctx, append(request, r.conn.getInputFocusRequest()...), true)
++	_, err := r.roundTrip(ctx, append(request, r.conn.getInputFocusRequest()...), true, 0)
+ 	return err
+ }
+ 
+-func (r *SerialReader) roundTrip(ctx context.Context, request []byte, checkedVoid bool) ([]byte, error) {
++func (r *SerialReader) roundTrip(ctx context.Context, request []byte, checkedVoid bool, maxBytes int) ([]byte, error) {
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+ 	stop := context.AfterFunc(ctx, r.interrupt)
+-	reply, err := r.readReply(request, checkedVoid)
++	reply, err := r.readReply(request, checkedVoid, maxBytes)
+ 	if !stop() {
+ 		_ = r.Close()
+ 	}
+@@ -62,9 +70,9 @@ func (r *SerialReader) roundTrip(ctx context.Context, request []byte, checkedVoi
+ 	return reply, err
+ }
+ 
+-func (r *SerialReader) readReply(request []byte, checkedVoid bool) (_ []byte, resultErr error) {
++func (r *SerialReader) readReply(request []byte, checkedVoid bool, maxBytes int) (_ []byte, resultErr error) {
+ 	defer func() {
+-		if resultErr != nil {
++		if _, protocolError := resultErr.(Error); resultErr != nil && (maxBytes == 0 || !protocolError) {
+ 			_ = r.Close()
+ 		}
+ 	}()
+@@ -72,13 +80,24 @@ func (r *SerialReader) readReply(request []byte, checkedVoid bool) (_ []byte, re
+ 	if checkedVoid {
+ 		sequence = r.conn.newSequenceId()
+ 	}
++	if err := r.write(request); err != nil {
++		return nil, err
++	}
++	return r.readFrame(sequence, checkedVoid, maxBytes)
++}
++
++func (r *SerialReader) write(request []byte) error {
+ 	n, err := r.socket.Write(request)
+ 	if err != nil {
+-		return nil, err
++		return err
+ 	}
+ 	if n != len(request) {
+-		return nil, io.ErrShortWrite
++		return io.ErrShortWrite
+ 	}
++	return nil
++}
++
++func (r *SerialReader) readFrame(sequence uint16, checkedVoid bool, maxBytes int) ([]byte, error) {
+ 	for {
+ 		frame := r.frame[:]
+ 		if _, err := io.ReadFull(r.socket, frame); err != nil {
+@@ -96,8 +115,15 @@ func (r *SerialReader) readReply(request []byte, checkedVoid bool) (_ []byte, re
+ 				}
+ 				return nil, fmt.Errorf("xgb: unexpected error code %d", frame[1])
+ 			}
+-			if Get32(frame[4:]) != 0 {
+-				return nil, fmt.Errorf("xgb: unexpected payload in fixed reply")
++			size := uint64(Get32(frame[4:])) * 4
++			if size > uint64(maxBytes) || size > uint64(int(^uint(0)>>1)-len(frame)) {
++				return nil, fmt.Errorf("xgb: reply payload exceeds %d bytes", maxBytes)
++			}
++			if size != 0 {
++				full := make([]byte, len(frame)+int(size))
++				copy(full, frame)
++				_, err := io.ReadFull(r.socket, full[len(frame):])
++				return full, err
+ 			}
+ 			return frame, nil
+ 		default:
+@@ -109,3 +135,31 @@ func (r *SerialReader) readReply(request []byte, checkedVoid bool) (_ []byte, re
+ 		}
+ 	}
+ }
++
++// ReadFixedBatch sends concatenated requests and visits one fixed reply per
++// request, in sequence. visit must consume each reply before returning.
++func (r *SerialReader) ReadFixedBatch(ctx context.Context, requests []byte, count int, visit func(int, []byte)) (resultErr error) {
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	stop := context.AfterFunc(ctx, r.interrupt)
++	defer func() {
++		if !stop() || resultErr != nil {
++			_ = r.Close()
++		}
++		if err := ctx.Err(); err != nil {
++			resultErr = err
++		}
++	}()
++	if err := r.write(requests); err != nil {
++		return err
++	}
++	for i := 0; i < count; i++ {
++		reply, err := r.readFrame(r.conn.newSequenceId(), false, 0)
++		if err != nil {
++			return err
++		}
++		visit(i, reply)
++	}
++	return nil
++}
+diff --git a/source/xproto/serial.go b/final/xproto/serial.go
+new file mode 100644
+index 00000000..83d49a4d
+--- /dev/null
++++ b/final/xproto/serial.go
+@@ -0,0 +1,30 @@
++package xproto
++
++import (
++	"context"
++
++	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
++)
++
++// InternAtomsSerial interns short, known atom names in a single request batch.
++func InternAtomsSerial(ctx context.Context, reader *xgb.SerialReader, names []string) ([]Atom, error) {
++	var requests []byte
++	for _, name := range names {
++		requests = append(requests, internAtomRequest(nil, false, uint16(len(name)), name)...)
++	}
++	atoms := make([]Atom, len(names))
++	err := reader.ReadFixedBatch(ctx, requests, len(names), func(i int, reply []byte) {
++		atoms[i] = internAtomReply(reply).Atom
++	})
++	return atoms, err
++}
++
++// GetPropertySerial reads a property with the same bounds as the request.
++func GetPropertySerial(ctx context.Context, reader *xgb.SerialReader, win Window, property, atomType Atom, words uint16) (*GetPropertyReply, error) {
++	request := getPropertyRequest(nil, false, win, property, atomType, 0, uint32(words))
++	reply, err := reader.ReadPayloadReply(ctx, request, int(words)*4)
++	if err != nil {
++		return nil, err
++	}
++	return getPropertyReply(reply)
++}

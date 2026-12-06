@@ -26,12 +26,19 @@ type X11Lister struct {
 
 // NewX11Lister connects to an X11 display.
 func NewX11Lister(display string) (*X11Lister, error) {
-	return newX11ListerContext(context.Background(), display)
+	return NewX11ListerContext(context.Background(), display)
 }
 
-func newX11ListerContext(ctx context.Context, display string) (*X11Lister, error) {
+// NewX11ListerContext opens an X11 display and discovers its RandR support.
+func NewX11ListerContext(ctx context.Context, display string) (*X11Lister, error) {
 	var randrAvailable bool
 	conn, err := x11.OpenWithSetup(ctx, display, func(conn *x11.XgbConnection) error {
+		if contextutil.ScreenResolutionStartup(ctx) {
+			screen := conn.DefaultScreen()
+			if screen == nil || screen.Root == 0 {
+				return errors.New("missing default screen")
+			}
+		}
 		randrAvailable = conn.InitRandR() == nil
 		return nil
 	})
@@ -39,6 +46,32 @@ func newX11ListerContext(ctx context.Context, display string) (*X11Lister, error
 		return nil, fmt.Errorf("output/x11: %w", err)
 	}
 	return &X11Lister{conn: conn, randrAvailable: randrAvailable}, nil
+}
+
+// RootResolution reads the current dimensions of the X11 root window.
+func (l *X11Lister) RootResolution(ctx context.Context) (int, int, error) {
+	if err := l.listStateError(ctx); err != nil {
+		return 0, 0, err
+	}
+	screen := l.conn.DefaultScreen()
+	if screen == nil || screen.Root == 0 {
+		return 0, 0, errors.New("output/x11: missing default screen")
+	}
+	if conn, ok := l.conn.(*x11.XgbConnection); ok {
+		stop := context.AfterFunc(ctx, conn.Abort)
+		defer stop()
+	}
+	reply, err := l.conn.GetGeometry(xproto.Drawable(screen.Root)).Reply()
+	if stateErr := l.listStateError(ctx); stateErr != nil {
+		return 0, 0, stateErr
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	if reply == nil || reply.Width == 0 || reply.Height == 0 {
+		return 0, 0, errors.New("output/x11: invalid root geometry")
+	}
+	return int(reply.Width), int(reply.Height), nil
 }
 
 // List returns the active connected RandR outputs in deterministic order.
@@ -101,21 +134,39 @@ func (l *X11Lister) currentRandROutputs(ctx context.Context, root xproto.Window)
 		if stateErr := l.listStateError(ctx); stateErr != nil {
 			return nil, stateErr
 		}
-		resources, ok := l.randrResources(root)
+		resourceCookie, primaryCookie := l.randrRootSnapshot(ctx, root)
 		if stateErr := l.listStateError(ctx); stateErr != nil {
 			return nil, stateErr
 		}
-		if !ok {
+		if resourceCookie == nil {
 			// The initial miss permits root fallback. A failed refresh keeps the stale-snapshot error.
 			return nil, err
 		}
+		resources, resourceErr := resourceCookie.Reply()
+		if stateErr := l.listStateError(ctx); stateErr != nil {
+			return nil, stateErr
+		}
+		if resourceErr != nil || resources == nil {
+			return nil, err
+		}
 		var outputs []Info
-		outputs, err = l.listRandROutputs(ctx, root, resources)
+		outputs, err = l.listRandROutputs(ctx, primaryCookie, resources)
 		if !errors.Is(err, errRandRTopologyChanged) {
 			return outputs, err
 		}
 	}
 	return nil, err
+}
+
+func (l *X11Lister) randrRootSnapshot(ctx context.Context, root xproto.Window) (x11.RandRScreenResourcesCookie, x11.RandROutputPrimaryCookie) {
+	if conn, ok := l.conn.(*x11.XgbConnection); ok {
+		return conn.GetRandRRootSnapshot(root)
+	}
+	resources := l.conn.GetScreenResourcesCurrent(root)
+	if resources == nil || l.listStateError(ctx) != nil {
+		return resources, nil
+	}
+	return resources, l.conn.GetOutputPrimary(root)
 }
 
 func randrStatusError(status byte) error {
@@ -129,19 +180,9 @@ func randrStatusError(status byte) error {
 	}
 }
 
-func (l *X11Lister) randrResources(root xproto.Window) (*randr.GetScreenResourcesCurrentReply, bool) {
-	cookie := l.conn.GetScreenResourcesCurrent(root)
-	if cookie == nil {
-		return nil, false
-	}
-	resources, err := cookie.Reply()
-	return resources, err == nil && resources != nil
-}
-
-func (l *X11Lister) listRandROutputs(ctx context.Context, root xproto.Window, resources *randr.GetScreenResourcesCurrentReply) ([]Info, error) {
-
+func (l *X11Lister) listRandROutputs(ctx context.Context, primaryCookie x11.RandROutputPrimaryCookie, resources *randr.GetScreenResourcesCurrentReply) ([]Info, error) {
 	primary := randr.Output(0)
-	if primaryCookie := l.conn.GetOutputPrimary(root); primaryCookie != nil {
+	if primaryCookie != nil {
 		if reply, primaryErr := primaryCookie.Reply(); primaryErr == nil && reply != nil {
 			primary = reply.Output
 		}

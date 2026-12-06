@@ -1,0 +1,464 @@
+diff --git a/source/cookie.go b/final/cookie.go
+index c012cfdb41eb6708ce3c0451bf81980ddf0da3ef..652cd0ba650aac3386d908b2e328ec9bbc4a5f66 100644
+--- a/source/cookie.go
++++ b/final/cookie.go
+@@ -11,6 +11,7 @@ import (
+ // kind of cookie, i.e., 'GetInputFocusCookie'.
+ type Cookie struct {
+ 	conn      *Conn
++	batch     *checkedReplySlot
+ 	Sequence  uint16
+ 	replyChan chan []byte
+ 	errorChan chan error
+@@ -64,12 +65,55 @@ func (c *Conn) NewCookie(checked, reply bool) *Cookie {
+ 	return cookie
+ }
+ 
++type checkedReplyGroup struct {
++	done      chan struct{}
++	remaining int // owned by the response reader after the batch is submitted
++}
++
++type checkedReplySlot struct {
++	cookie Cookie
++	group  *checkedReplyGroup
++	reply  []byte
++	err    error
++}
++
++// NewCheckedReplyBatch prepares checked reply cookies that share one
++// completion signal. Replies and protocol errors still belong to each cookie.
++func (c *Conn) NewCheckedReplyBatch(cookies []*Cookie) {
++	group := &checkedReplyGroup{done: make(chan struct{}), remaining: len(cookies)}
++	slots := make([]checkedReplySlot, len(cookies))
++	for i := range slots {
++		slot := &slots[i]
++		slot.group = group
++		slot.cookie.conn = c
++		slot.cookie.batch = slot
++		cookies[i] = &slot.cookie
++	}
++}
++
++// complete runs on the connection's response reader.
++func (s *checkedReplySlot) complete(reply []byte, err error) {
++	s.reply, s.err = reply, err
++	s.group.remaining--
++	if s.group.remaining == 0 {
++		close(s.group.done)
++	}
++}
++
+ // Reply detects whether this is a checked or unchecked cookie, and calls
+ // 'replyChecked' or 'replyUnchecked' appropriately.
+ //
+ // Unless you're building requests from bytes by hand, this method should
+ // not be used.
+ func (c Cookie) Reply() ([]byte, error) {
++	if c.batch != nil {
++		select {
++		case <-c.batch.group.done:
++			return c.batch.reply, c.batch.err
++		case <-c.conn.doneRead:
++			return nil, io.EOF
++		}
++	}
+ 	// checked
+ 	if c.errorChan != nil {
+ 		return c.replyChecked()
+@@ -146,7 +190,7 @@ func (c Cookie) replyUnchecked() ([]byte, error) {
+ // Unless you're building requests from bytes by hand, this method should
+ // not be used.
+ func (c Cookie) Check() error {
+-	if c.replyChan != nil {
++	if c.replyChan != nil || c.batch != nil {
+ 		return errors.New("Cannot call 'Check' on a cookie that is " +
+ 			"expecting a *reply*. Use 'Reply' instead.")
+ 	}
+diff --git a/source/xgb.go b/final/xgb.go
+index a9b4769e67393c5c143f7f0361dcaff1598577a6..8d7e642166e582bc861f1d1abb5a9100bdba1f96 100644
+--- a/source/xgb.go
++++ b/final/xgb.go
+@@ -468,6 +468,7 @@ func (c *Conn) newSequenceId() uint16 {
+ type request struct {
+ 	buf    []byte
+ 	cookie *Cookie
++	batch  []*Cookie
+ 
+ 	// seq is closed when the request (cookie) has been sequenced by the Conn.
+ 	seq chan struct{}
+@@ -492,13 +493,26 @@ type request struct {
+ // In all likelihood, you should be able to copy and paste with some minor
+ // edits the generated code for the request you want to issue.
+ func (c *Conn) NewRequest(buf []byte, cookie *Cookie) {
+-	seq := make(chan struct{})
++	c.submitRequest(&request{buf: buf, cookie: cookie})
++}
++
++// NewRequestBatch sends contiguous requests in one write. Each request has
++// its own cookie in wire order. Keep one queue slot free for synchronization.
++func (c *Conn) NewRequestBatch(buf []byte, cookies []*Cookie) {
++	if len(cookies) == 0 || len(cookies) >= cookieBuffer {
++		panic("xgb: invalid request batch size")
++	}
++	c.submitRequest(&request{buf: buf, batch: cookies})
++}
++
++func (c *Conn) submitRequest(req *request) {
++	req.seq = make(chan struct{})
+ 	select {
+-	case c.reqChan <- &request{buf: buf, cookie: cookie, seq: seq}:
++	case c.reqChan <- req:
+ 		// request is in buffer
+ 		// wait until request is processed or connection is closed
+ 		select {
+-		case <-seq:
++		case <-req.seq:
+ 			// request was successfully sent to X server
+ 		case <-c.doneSend:
+ 			// c.sendRequests is down, your request was not handled
+@@ -532,7 +546,11 @@ func (c *Conn) sendRequests() {
+ 			// trip to clear out the cookie buffer.
+ 			// Note that we circumvent the request channel, because we're *in*
+ 			// the request channel.
+-			if len(c.cookieChan) == cookieBuffer-1 {
++			count := len(req.batch)
++			if req.cookie != nil {
++				count++
++			}
++			if len(c.cookieChan)+count >= cookieBuffer {
+ 				if err := c.noop(); err != nil {
+ 					// Shut everything down.
+ 					c.conn.Close()
+@@ -540,8 +558,14 @@ func (c *Conn) sendRequests() {
+ 					return
+ 				}
+ 			}
+-			req.cookie.Sequence = c.newSequenceId()
+-			c.cookieChan <- req.cookie
++			if req.cookie != nil {
++				req.cookie.Sequence = c.newSequenceId()
++				c.cookieChan <- req.cookie
++			}
++			for _, cookie := range req.batch {
++				cookie.Sequence = c.newSequenceId()
++				c.cookieChan <- cookie
++			}
+ 			if err := c.writeBuffer(req.buf); err != nil {
+ 				c.conn.Close()
+ 				<-c.doneRead
+@@ -569,7 +593,11 @@ func (c *Conn) noop() error {
+ 
+ // writeBuffer is a convenience function for writing a byte slice to the wire.
+ func (c *Conn) writeBuffer(buf []byte) error {
+-	if _, err := c.conn.Write(buf); err != nil {
++	n, err := c.conn.Write(buf)
++	if err == nil && n != len(buf) {
++		err = io.ErrShortWrite
++	}
++	if err != nil {
+ 		Logger.Printf("A write error is unrecoverable: %s", err)
+ 		return err
+ 	}
+@@ -609,9 +637,12 @@ func (c *Conn) readResponses() {
+ 	)
+ 
+ 	for {
+-		buf := make([]byte, 32)
++		header, headerErr := reader.Peek(32)
+ 		err, seq = nil, 0
+-		if _, err := io.ReadFull(reader, buf); err != nil {
++		if headerErr != nil {
++			if headerErr == io.EOF && len(header) != 0 {
++				headerErr = io.ErrUnexpectedEOF
++			}
+ 			select {
+ 			case <-c.doneSend:
+ 				// gracefully closing
+@@ -620,12 +651,39 @@ func (c *Conn) readResponses() {
+ 				return
+ 			default:
+ 			}
+-			Logger.Printf("A read error is unrecoverable: %s", err)
+-			if !c.sendReadEvent(err) {
++			Logger.Printf("A read error is unrecoverable: %s", headerErr)
++			if !c.sendReadEvent(headerErr) {
+ 				return
+ 			}
+ 			return
+ 		}
++		// The buffered header is only borrowed. Allocate the complete
++		// frame once so reply/error/event consumers own it after this read.
++		frameSize := 32
++		kind := ""
++		var maxPayload uint32
++		switch {
++		case header[0] == 1:
++			kind, maxPayload = "reply", maxReplyPayload
++		case header[0]&127 == 35:
++			kind, maxPayload = "GenericEvent", maxGenericEventPayload
++		}
++		if kind != "" {
++			units, sizeErr := variableFrameUnits(header, maxPayload, kind)
++			if sizeErr != nil {
++				Logger.Printf("A read error is unrecoverable: %s", sizeErr)
++				c.sendReadEvent(sizeErr)
++				return
++			}
++			frameSize += int(units) * 4
++		}
++		buf := make([]byte, frameSize)
++		if _, readErr := io.ReadFull(reader, buf); readErr != nil {
++			readErr = fmt.Errorf("xgb: truncated %s payload: %w", kind, readErr)
++			Logger.Printf("A read error is unrecoverable: %s", readErr)
++			c.sendReadEvent(readErr)
++			return
++		}
+ 		switch buf[0] {
+ 		case 0: // This is an error
+ 			// Use the constructor function for this error (that is auto
+@@ -643,28 +701,8 @@ func (c *Conn) readResponses() {
+ 			// cookie's error channel below.
+ 		case 1: // This is a reply
+ 			seq = Get16(buf[2:])
+-			var readErr error
+-			replyBytes, readErr = readVariableFrame(reader, buf, maxReplyPayload, "reply")
+-			if readErr != nil {
+-				Logger.Printf("A read error is unrecoverable: %s", readErr)
+-				c.sendReadEvent(readErr)
+-				return
+-			}
+-
+-			// This reply is sent to its corresponding cookie below.
++			replyBytes = buf
+ 		default: // This is an event
+-			// A GenericEvent is length-delimited. Consume extension payload
+-			// before dispatching any later event, error, or reply.
+-			if buf[0]&127 == 35 {
+-				var readErr error
+-				buf, readErr = readGenericEvent(reader, buf)
+-				if readErr != nil {
+-					if !c.sendReadEvent(readErr) {
+-						return
+-					}
+-					return
+-				}
+-			}
+ 			// Use the constructor function for this event (like for errors,
+ 			// and is also auto generated) by looking it up by the event number.
+ 			// Note that we AND the event number with 127 so that we ignore
+@@ -705,6 +743,14 @@ func (c *Conn) readResponses() {
+ 			}
+ 			// This is the cookie we're looking for. Process and break.
+ 			if cookie.Sequence == seq {
++				if cookie.batch != nil {
++					if err != nil {
++						cookie.batch.complete(nil, err)
++					} else {
++						cookie.batch.complete(replyBytes, nil)
++					}
++					break
++				}
+ 				if err != nil { // this is an error to a request
+ 					// synchronous processing
+ 					if cookie.errorChan != nil {
+@@ -732,7 +778,7 @@ func (c *Conn) readResponses() {
+ 
+ 			switch {
+ 			// Checked requests with replies
+-			case cookie.replyChan != nil && cookie.errorChan != nil:
++			case cookie.batch != nil || (cookie.replyChan != nil && cookie.errorChan != nil):
+ 				Logger.Printf("Found cookie with sequence id %d that is "+
+ 					"expecting a reply but will never get it. Currently "+
+ 					"on sequence number %d", cookie.Sequence, seq)
+@@ -806,9 +852,9 @@ func readVariableFrame(r io.Reader, header []byte, maxPayload uint32, kind strin
+ 	if len(header) != 32 {
+ 		return nil, fmt.Errorf("xgb: invalid %s header size %d", kind, len(header))
+ 	}
+-	units := Get32(header[4:8])
+-	if units > maxPayload/4 {
+-		return nil, fmt.Errorf("xgb: %s payload %d units exceeds %d-byte limit", kind, units, maxPayload)
++	units, err := variableFrameUnits(header, maxPayload, kind)
++	if err != nil {
++		return nil, err
+ 	}
+ 	if units == 0 {
+ 		return header, nil
+@@ -820,3 +866,11 @@ func readVariableFrame(r io.Reader, header []byte, maxPayload uint32, kind strin
+ 	}
+ 	return frame, nil
+ }
++
++func variableFrameUnits(header []byte, maxPayload uint32, kind string) (uint32, error) {
++	units := Get32(header[4:8])
++	if units > maxPayload/4 {
++		return 0, fmt.Errorf("xgb: %s payload %d units exceeds %d-byte limit", kind, units, maxPayload)
++	}
++	return units, nil
++}
+diff --git a/source/xproto/property_batch.go b/final/xproto/property_batch.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..92e836258acad5bf1aed10dc940660214c42c5c8
+--- /dev/null
++++ b/final/xproto/property_batch.go
+@@ -0,0 +1,51 @@
++package xproto
++
++import "github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
++
++// PropertyReadBatchLimit bounds the number of pending property replies.
++const PropertyReadBatchLimit = 64
++
++type PropertyRead struct {
++	Window         Window
++	Property, Type Atom
++	Length         uint32
++}
++
++// GetPropertyBatch issues a bounded batch of checked reads from offset zero.
++func GetPropertyBatch(c *xgb.Conn, reads []PropertyRead, dst []GetPropertyCookie) {
++	if len(reads) == 0 {
++		return
++	}
++	var storage [PropertyReadBatchLimit]*xgb.Cookie
++	wire := make([]byte, len(reads)*getPropertyRequestSize)
++	cookies := storage[:len(reads)]
++	c.NewCheckedReplyBatch(cookies)
++	for i, read := range reads {
++		encodeGetPropertyRequest(wire[i*getPropertyRequestSize:], false, read.Window, read.Property, read.Type, 0, read.Length)
++		dst[i] = GetPropertyCookie{cookies[i]}
++	}
++	c.NewRequestBatch(wire, cookies)
++}
++
++// InternAtomBatch issues checked intern requests together, creating missing
++// atoms in the caller's order.
++func InternAtomBatch(c *xgb.Conn, names []string, dst []InternAtomCookie) {
++	if len(names) == 0 {
++		return
++	}
++	size := 0
++	for _, name := range names {
++		size += 8 + xgb.Pad(len(name))
++	}
++	wire := make([]byte, size)
++	var storage [32]*xgb.Cookie
++	cookies := storage[:len(names)]
++	remaining := wire
++	for i, name := range names {
++		n := encodeInternAtomRequest(remaining, false, uint16(len(name)), name)
++		remaining = remaining[n:]
++		cookies[i] = c.NewCookie(true, true)
++		dst[i] = InternAtomCookie{cookies[i]}
++	}
++	c.NewRequestBatch(wire, cookies)
++}
+diff --git a/source/xproto/xproto.go b/final/xproto/xproto.go
+index 7fe0e8f8db372ce22b0de4ffc5976ed50d7bae96..e18782184dbb398372d695ac414d125c172287cb 100644
+--- a/source/xproto/xproto.go
++++ b/final/xproto/xproto.go
+@@ -10095,39 +10095,25 @@ func getPropertyReply(buf []byte) (*GetPropertyReply, error) {
+ // Write request to wire for GetProperty
+ // getPropertyRequest writes a GetProperty request to a byte slice.
+ func getPropertyRequest(c *xgb.Conn, Delete bool, Window Window, Property Atom, Type Atom, LongOffset uint32, LongLength uint32) []byte {
+-	size := 24
+-	b := 0
+-	buf := make([]byte, size)
++	buf := make([]byte, getPropertyRequestSize)
++	encodeGetPropertyRequest(buf, Delete, Window, Property, Type, LongOffset, LongLength)
++	return buf
++}
+ 
+-	buf[b] = 20 // request opcode
+-	b += 1
++const getPropertyRequestSize = 24
+ 
+-	if Delete {
+-		buf[b] = 1
+-	} else {
+-		buf[b] = 0
++func encodeGetPropertyRequest(buf []byte, delete bool, window Window, property, atomType Atom, offset, length uint32) {
++	buf[0] = 20 // request opcode
++	buf[1] = 0
++	if delete {
++		buf[1] = 1
+ 	}
+-	b += 1
+-
+-	xgb.Put16(buf[b:], uint16(size/4)) // write request size in 4-byte units
+-	b += 2
+-
+-	xgb.Put32(buf[b:], uint32(Window))
+-	b += 4
+-
+-	xgb.Put32(buf[b:], uint32(Property))
+-	b += 4
+-
+-	xgb.Put32(buf[b:], uint32(Type))
+-	b += 4
+-
+-	xgb.Put32(buf[b:], LongOffset)
+-	b += 4
+-
+-	xgb.Put32(buf[b:], LongLength)
+-	b += 4
+-
+-	return buf
++	xgb.Put16(buf[2:], getPropertyRequestSize/4)
++	xgb.Put32(buf[4:], uint32(window))
++	xgb.Put32(buf[8:], uint32(property))
++	xgb.Put32(buf[12:], uint32(atomType))
++	xgb.Put32(buf[16:], offset)
++	xgb.Put32(buf[20:], length)
+ }
+ 
+ // GetScreenSaverCookie is a cookie used only for GetScreenSaver requests.
+@@ -11066,32 +11052,24 @@ func internAtomReply(buf []byte) *InternAtomReply {
+ // Write request to wire for InternAtom
+ // internAtomRequest writes a InternAtom request to a byte slice.
+ func internAtomRequest(c *xgb.Conn, OnlyIfExists bool, NameLen uint16, Name string) []byte {
+-	size := xgb.Pad((8 + xgb.Pad((int(NameLen) * 1))))
+-	b := 0
+-	buf := make([]byte, size)
+-
+-	buf[b] = 16 // request opcode
+-	b += 1
++	buf := make([]byte, 8+xgb.Pad(int(NameLen)))
++	encodeInternAtomRequest(buf, OnlyIfExists, NameLen, Name)
++	return buf
++}
+ 
+-	if OnlyIfExists {
+-		buf[b] = 1
+-	} else {
+-		buf[b] = 0
++func encodeInternAtomRequest(buf []byte, onlyIfExists bool, nameLen uint16, name string) int {
++	size := 8 + xgb.Pad(int(nameLen))
++	buf[0] = 16 // request opcode
++	buf[1] = 0
++	if onlyIfExists {
++		buf[1] = 1
+ 	}
+-	b += 1
+-
+-	xgb.Put16(buf[b:], uint16(size/4)) // write request size in 4-byte units
+-	b += 2
+-
+-	xgb.Put16(buf[b:], NameLen)
+-	b += 2
+-
+-	b += 2 // padding
+-
+-	copy(buf[b:], Name[:NameLen])
+-	b += int(NameLen)
+-
+-	return buf
++	xgb.Put16(buf[2:], uint16(size/4))
++	xgb.Put16(buf[4:], nameLen)
++	clear(buf[6:8])
++	copy(buf[8:], name[:nameLen])
++	clear(buf[8+int(nameLen) : size])
++	return size
+ }
+ 
+ // KillClientCookie is a cookie used only for KillClient requests.

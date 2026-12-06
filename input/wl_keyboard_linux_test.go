@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -149,46 +148,36 @@ func TestNewWlKeyboardRejectsZeroManagerVersionAfterSeatBind(t *testing.T) {
 	}
 }
 
-type keyboardCancelOnDoneCall struct {
+// Cancel after a completed socket write, so the next constructor operation
+// sees cancellation without depending on context's internal Done call count.
+type keyboardCancelAfterWrite struct {
 	context.Context
-	closeAt int
-	done    chan struct{}
-	mu      sync.Mutex
-	calls   int
+	cancel    context.CancelFunc
+	remaining int
 }
 
-func newKeyboardCancelOnDoneCall(closeAt int) *keyboardCancelOnDoneCall {
-	return &keyboardCancelOnDoneCall{Context: context.Background(), closeAt: closeAt, done: make(chan struct{})}
-}
+func (*keyboardCancelAfterWrite) Value(any) any { return nil }
 
-func (c *keyboardCancelOnDoneCall) Done() <-chan struct{} {
-	c.mu.Lock()
-	c.calls++
-	if c.calls == c.closeAt {
-		close(c.done)
-	}
-	c.mu.Unlock()
-	return c.done
-}
-
-func (c *keyboardCancelOnDoneCall) Err() error {
-	select {
-	case <-c.done:
-		return context.Canceled
-	default:
-		return nil
+func (c *keyboardCancelAfterWrite) AfterFunc(f func()) func() bool {
+	stop := context.AfterFunc(c.Context, f)
+	return func() bool {
+		stopped := stop()
+		c.remaining--
+		if c.remaining == 0 {
+			c.cancel()
+		}
+		return stopped
 	}
 }
 
 func TestNewWlKeyboardReportsCreateAndWarmupCancellationBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
-		cancelOnCall int
 		requestCount int
 		wantError    string
 	}{
-		{name: "create virtual keyboard", cancelOnCall: 5, requestCount: 2, wantError: "create virtual keyboard"},
-		{name: "warmup keymap", cancelOnCall: 7, requestCount: 3, wantError: "keyboard warmup"},
+		{name: "create virtual keyboard", requestCount: 2, wantError: "create virtual keyboard"},
+		{name: "warmup keymap", requestCount: 3, wantError: "keyboard warmup"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, registry, peer := newKeyboardConstructorTransport(t)
@@ -196,7 +185,10 @@ func TestNewWlKeyboardReportsCreateAndWarmupCancellationBoundaries(t *testing.T)
 				t.Fatalf("set constructor request deadline: %v", err)
 			}
 
-			keyboard, err := newWlKeyboard(newKeyboardCancelOnDoneCall(tc.cancelOnCall), ctx, registry, 12, 1, 13)
+			cancelCtx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			cancelAfterWrite := &keyboardCancelAfterWrite{Context: cancelCtx, cancel: cancel, remaining: tc.requestCount}
+			keyboard, err := newWlKeyboard(cancelAfterWrite, ctx, registry, 12, 1, 13)
 			if keyboard != nil || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), tc.wantError) {
 				t.Fatalf("canceled constructor request returned keyboard=%v err=%v", keyboard, err)
 			}

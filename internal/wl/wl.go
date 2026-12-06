@@ -2,6 +2,7 @@
 package wl
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -101,10 +102,13 @@ type Context struct {
 	nextID  uint32
 
 	// The dispatch gate owns frame progress across interrupted reads.
-	buf        []byte
-	header     [8]byte
-	headerRead int
-	bodyRead   int
+	reader      *bufio.Reader
+	incomingFDs *fdReader
+	buf         []byte
+	inlineBody  [256]byte
+	header      [8]byte
+	headerRead  int
+	bodyRead    int
 
 	objectsMu         sync.RWMutex
 	closed            atomic.Bool
@@ -155,12 +159,15 @@ func ConnectContext(cancel context.Context, addr string) (*Context, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("wl: Unix dial returned %T", conn)
 	}
-	return &Context{
+	ctx := &Context{
 		conn:    unixConn,
 		objects: make(map[uint32]Proxy),
 		nextID:  1,
-		buf:     make([]byte, 4096),
-	}, nil
+	}
+	// Registry, output and callback messages usually fit inline. Keep
+	// growing the receive buffer for larger protocol messages as needed.
+	ctx.buf = ctx.inlineBody[:]
+	return ctx, nil
 }
 
 // Register assigns the next client-side object ID to p and tracks it.
@@ -308,31 +315,39 @@ func finishWriteResult(cancelErr error, n, oobn int, writeErr, resetErr error, d
 		return shortErr
 	}
 	// A complete successful write owns the request: cancellation observed
-	// concurrently after WriteMsgUnix completed must not report a false failure.
+	// concurrently after the socket write completed must not report a false failure.
 	return nil
 }
 
 // writeMsgUnixContext performs one write while a cancellation watcher can
 // interrupt a blocked Unix socket write without closing the shared connection.
 func (ctx *Context) writeMsgUnixContext(cancel context.Context, data, oob []byte) (n, oobn int, err, resetErr error) {
-	finished := make(chan struct{})
-	watcherDone := make(chan struct{})
-	go func() {
-		defer close(watcherDone)
-		select {
-		case <-cancel.Done():
-			// SetWriteDeadline is safe while WriteMsgUnix is blocked and does
-			// not close the shared connection used by other Session handles.
-			_ = ctx.conn.SetWriteDeadline(time.Now())
-		case <-finished:
-		}
-	}()
-
-	n, oobn, err = ctx.conn.WriteMsgUnix(data, oob, nil)
-	close(finished)
-	<-watcherDone
-	resetErr = ctx.conn.SetWriteDeadline(time.Time{})
+	finish := interruptSocketIO(cancel, ctx.conn.SetWriteDeadline)
+	if len(oob) == 0 {
+		n, err = ctx.conn.Write(data)
+	} else {
+		n, oobn, err = ctx.conn.WriteMsgUnix(data, oob, nil)
+	}
+	resetErr = finish()
 	return n, oobn, err, resetErr
+}
+
+// interruptSocketIO sets a socket deadline only when the caller cancels.
+// Finish joins any running callback before clearing that deadline, while the
+// read or write gate still owns that direction of the shared connection.
+func interruptSocketIO(ctx context.Context, setDeadline func(time.Time) error) func() error {
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = setDeadline(time.Now())
+		close(done)
+	})
+	return func() error {
+		if stop() {
+			return nil
+		}
+		<-done
+		return setDeadline(time.Time{})
+	}
 }
 
 // Dispatch reads and dispatches exactly one Wayland message.
@@ -348,7 +363,16 @@ func (ctx *Context) dispatch() error {
 	if ctx == nil || ctx.conn == nil {
 		return nil
 	}
-	n, err := io.ReadFull(ctx.conn, ctx.header[ctx.headerRead:])
+	if ctx.reader == nil {
+		// A registry reply usually contains several events in one burst.
+		// Keep that burst buffered across per-message Dispatch calls.
+		var wire io.Reader = ctx.conn
+		if ctx.incomingFDs != nil {
+			wire = ctx.incomingFDs
+		}
+		ctx.reader = bufio.NewReader(wire)
+	}
+	n, err := io.ReadFull(ctx.reader, ctx.header[ctx.headerRead:])
 	ctx.headerRead += n
 	if err != nil {
 		return fmt.Errorf("wl: %w", err)
@@ -368,7 +392,7 @@ func (ctx *Context) dispatch() error {
 			ctx.buf = make([]byte, size)
 		}
 		data = ctx.buf[:size]
-		n, err := io.ReadFull(ctx.conn, data[ctx.bodyRead:])
+		n, err := io.ReadFull(ctx.reader, data[ctx.bodyRead:])
 		ctx.bodyRead += n
 		if err != nil {
 			return fmt.Errorf("wl: %w", err)
@@ -379,7 +403,17 @@ func (ctx *Context) dispatch() error {
 	p, ok := ctx.objects[senderID]
 	ctx.objectsMu.RUnlock()
 	if ok {
-		p.Dispatch(opcode, -1, data)
+		fd := -1
+		if proxy, ok := p.(interface{ EventHasFD(uint32) bool }); ok && proxy.EventHasFD(opcode) {
+			if ctx.incomingFDs == nil {
+				return fmt.Errorf("wl: descriptor reception is disabled")
+			}
+			fd = ctx.incomingFDs.pop()
+			if fd < 0 {
+				return fmt.Errorf("wl: missing descriptor for object %d event %d", senderID, opcode)
+			}
+		}
+		p.Dispatch(opcode, fd, data)
 	}
 	return nil
 }
@@ -389,6 +423,10 @@ func (ctx *Context) dispatch() error {
 // other users of a reference-counted session; callers decide whether a failed
 // operation should discard it.
 func (ctx *Context) DispatchContext(cancel context.Context) error { //nolint:contextcheck // cancel is the caller-owned context used to interrupt socket I/O.
+	return ctx.dispatchContext(cancel, nil)
+}
+
+func (ctx *Context) dispatchContext(cancel context.Context, done <-chan struct{}) error {
 	if cancel == nil {
 		cancel = context.Background() //nolint:contextcheck // nil is intentionally normalized for this low-level API.
 	}
@@ -411,27 +449,34 @@ func (ctx *Context) DispatchContext(cancel context.Context) error { //nolint:con
 	if err := ctx.checkOpen(cancel); err != nil {
 		return err
 	}
-	return ctx.dispatchWithCancellation(cancel)
+	if done == nil {
+		return ctx.dispatchWithCancellation(cancel)
+	}
+	return ctx.dispatchThrough(cancel, done)
 }
 
 func (ctx *Context) dispatchWithCancellation(cancel context.Context) error {
-	finished := make(chan struct{})
-	watcherDone := make(chan struct{})
-	go func() {
-		defer close(watcherDone)
-		select {
-		case <-cancel.Done():
-			// A deadline interrupts only this read; do not close the shared
-			// reference-counted transport if setting it fails.
-			_ = ctx.conn.SetReadDeadline(time.Now())
-		case <-finished:
-		}
-	}()
+	return ctx.dispatchThrough(cancel, nil)
+}
 
-	err := ctx.dispatch()
-	close(finished)
-	<-watcherDone
-	resetErr := ctx.conn.SetReadDeadline(time.Time{})
+// dispatchThrough owns the socket read deadline until one message or a
+// round-trip callback has been dispatched.
+func (ctx *Context) dispatchThrough(cancel context.Context, done <-chan struct{}) error {
+	finish := interruptSocketIO(cancel, ctx.conn.SetReadDeadline)
+	var err error
+dispatch:
+	for {
+		select {
+		case <-done:
+			break dispatch
+		default:
+		}
+		err = ctx.dispatch()
+		if err != nil || done == nil || cancel.Err() != nil {
+			break
+		}
+	}
+	resetErr := finish()
 	if cancelErr := cancel.Err(); cancelErr != nil {
 		if resetErr != nil {
 			return errors.Join(cancelErr, fmt.Errorf("wl: reset read deadline: %w", resetErr))
@@ -444,7 +489,10 @@ func (ctx *Context) dispatchWithCancellation(cancel context.Context) error {
 	if resetErr != nil {
 		return fmt.Errorf("wl: reset read deadline: %w", resetErr)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return ctx.ensureOpen()
 }
 
 // Close marks the context closed and closes the Wayland socket connection.
@@ -462,6 +510,9 @@ func (ctx *Context) Close() error {
 		// what interrupts an already-blocked read or write.
 		ctx.closed.Store(true)
 		ctx.closeErr = ctx.conn.Close()
+		if ctx.incomingFDs != nil {
+			ctx.incomingFDs.close()
+		}
 	})
 	return ctx.closeErr
 }
@@ -592,14 +643,18 @@ func (d *Display) GetRegistryContext(cancel context.Context) (*Registry, error) 
 	reg := &Registry{}
 	d.ctx.Register(reg)
 	var buf [12]byte
-	PutUint32(buf[0:], 1)        // wl_display is always ID 1
-	PutUint32(buf[4:], 12<<16|1) // size=12, opcode=1 (get_registry)
-	PutUint32(buf[8:], reg.ID())
+	putRegistryRequest(buf[:], reg.ID())
 	if err := d.ctx.WriteMsgContext(cancel, buf[:], nil); err != nil {
 		Unregister(d.ctx, reg)
 		return nil, err
 	}
 	return reg, nil
+}
+
+func putRegistryRequest(buf []byte, id uint32) {
+	PutUint32(buf[0:], 1)        // wl_display is always ID 1
+	PutUint32(buf[4:], 12<<16|1) // size=12, opcode=1 (get_registry)
+	PutUint32(buf[8:], id)
 }
 
 // Sync sends wl_display.sync and returns a Callback object.
@@ -633,10 +688,17 @@ func (d *Display) RoundTrip() error {
 // RoundTripContext performs a synchronous wl_display.sync, pumping events
 // until done or cancel is canceled.
 func (d *Display) RoundTripContext(cancel context.Context) error {
+	return d.RoundTripAfter(cancel, nil, nil)
+}
+
+// RoundTripAfter sends complete requests and their descriptors in the same
+// write as the display sync, then dispatches events through its callback.
+// It may use spare capacity at the end of requests to append the sync.
+func (d *Display) RoundTripAfter(cancel context.Context, requests, rights []byte) error {
 	if d == nil || d.ctx == nil {
 		return nil
 	}
-	return d.ctx.RoundTripContext(cancel)
+	return d.ctx.roundTripAfter(cancel, requests, rights)
 }
 
 // defaultRoundTripTimeout bounds the non-cancelable convenience round-trip
@@ -657,7 +719,11 @@ func (ctx *Context) RoundTrip() error {
 // RoundTripContext performs a synchronous wl_display.sync, pumping events
 // until done or cancel is canceled. The round-trip gate prevents concurrent
 // callers from consuming each other's sync callbacks on a shared connection.
-func (ctx *Context) RoundTripContext(cancel context.Context) error { //nolint:contextcheck // cancel is the first method argument after the receiver.
+func (ctx *Context) RoundTripContext(cancel context.Context) error {
+	return ctx.roundTripAfter(cancel, nil, nil)
+}
+
+func (ctx *Context) roundTripAfter(cancel context.Context, prefix, rights []byte) error { //nolint:contextcheck // cancel is the first method argument after the receiver.
 	if cancel == nil {
 		cancel = context.Background() //nolint:contextcheck // nil is intentionally normalized for this low-level API.
 	}
@@ -690,19 +756,14 @@ func (ctx *Context) RoundTripContext(cancel context.Context) error { //nolint:co
 	PutUint32(buf[0:], 1)
 	PutUint32(buf[4:], 12<<16)
 	PutUint32(buf[8:], cb.ID())
-	if err := ctx.WriteMsgContext(cancel, buf[:], nil); err != nil {
+	request := buf[:]
+	if len(prefix) != 0 {
+		request = append(prefix, request...)
+	}
+	if err := ctx.WriteMsgContext(cancel, request, rights); err != nil {
 		return err
 	}
-	for {
-		if err := ctx.DispatchContext(cancel); err != nil {
-			return err
-		}
-		select {
-		case <-done:
-			return nil
-		default:
-		}
-	}
+	return ctx.dispatchContext(cancel, done)
 }
 
 // ── Registry ──────────────────────────────────────────────────────────────────

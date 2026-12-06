@@ -4,8 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"math"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/sessionwindow"
 
 	"github.com/nskaggs/perfuncted/v2/window"
@@ -273,6 +278,375 @@ func (s WindowBundle) listContext(
 		result[i] = wrapWindow(v, s.scope)
 	}
 	return result, err
+}
+
+// GeometryByID reports the frame bounds of a uniquely identified window in
+// backend coordinates.
+func (s WindowBundle) GeometryByID(id string) (_ image.Rectangle, err error) {
+	// A canonical KWin UUID already names the requested frame. Other IDs
+	// still go through the resolver, which also supports numeric aliases.
+	if backend, ok := s.state.backend().(*window.KWinScriptManager); ok &&
+		len(id) == 38 && id[0] == '{' && id[37] == '}' {
+		ctx, finish, beginErr := s.operationScope().begin(scopeMedium, 0)
+		if beginErr != nil {
+			return image.Rectangle{}, beginErr
+		}
+		defer finish(&err)
+		if err := s.state.checkAvailable("discover"); err != nil {
+			return image.Rectangle{}, err
+		}
+		ctx, cancel := (bundleAdmission{&s.state.bundleBase}).BackendContext(ctx)
+		defer cancel()
+		bounds, readErr := backend.GeometryByID(ctx, id)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return image.Rectangle{}, ctxErr
+		}
+		if sessionErr := s.state.session.ensureOpen(); sessionErr != nil {
+			return image.Rectangle{}, sessionErr
+		}
+		if errors.Is(readErr, ErrWindowNotFound) {
+			return image.Rectangle{}, fmt.Errorf("window id %q: %w", id, ErrWindowNotFound)
+		}
+		return bounds, s.state.operationError("discover", readErr)
+	}
+
+	target, err := s.ResolveID(id, true)
+	if err != nil {
+		return image.Rectangle{}, err
+	}
+	info, err := target.Info()
+	if err != nil {
+		return image.Rectangle{}, err
+	}
+	return image.Rect(info.X, info.Y, info.X+info.W, info.Y+info.H), nil
+}
+
+// ListInfo refreshes the windows matched at discovery and reports their current
+// metadata in discovery order. A missing or replaced window fails the read.
+// Geometry is omitted when includeGeometry is false.
+func (s WindowBundle) ListInfo(match window.Match, includeGeometry bool) ([]window.Info, error) {
+	if match == (window.Match{}) {
+		switch backend := s.state.backend().(type) {
+		case *window.X11Backend:
+			read := backend.List
+			if !includeGeometry {
+				read = backend.ListMetadata
+			}
+			return s.refreshWindowList(backend.ListIdentities, read, includeGeometry)
+		case *window.SwayManager:
+			return s.refreshWindowList(backend.InitialWindowList, backend.List, includeGeometry)
+		case *window.KWinScriptManager:
+			return s.refreshWindowList(backend.List, backend.List, includeGeometry)
+		}
+	}
+	handles, err := s.List(match)
+	if err != nil {
+		return nil, err
+	}
+	infos := make([]window.Info, 0, len(handles))
+	for _, handle := range handles {
+		info, err := handle.Info()
+		if err != nil {
+			return nil, err
+		}
+		if !includeGeometry {
+			info.X, info.Y, info.W, info.H = 0, 0, 0, 0
+		}
+		infos = append(infos, info)
+	}
+	return infos, nil
+}
+
+func (s WindowBundle) refreshWindowList(discover, read func(context.Context) ([]window.Info, error), includeGeometry bool) (_ []window.Info, err error) {
+	ctx, finish, err := s.operationScope().begin(scopeMedium, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer finish(&err)
+	if err := s.state.checkAvailable("discover"); err != nil {
+		return nil, err
+	}
+	ctx, cancel := (bundleAdmission{&s.state.bundleBase}).BackendContext(ctx)
+	defer cancel()
+	discovered, err := discover(ctx)
+	if err := s.windowSnapshotError(ctx, "discover", err); err != nil {
+		return nil, err
+	}
+	if len(discovered) == 0 {
+		return []window.Info{}, nil
+	}
+	if err := s.state.checkAvailable("info"); err != nil {
+		return nil, err
+	}
+
+	// Reuse a fresh authoritative snapshot across the selected handles and
+	// keep their membership and identity checks in discovery order.
+	current, err := read(ctx)
+	if err := s.windowSnapshotError(ctx, "info", err); err != nil {
+		return nil, err
+	}
+	byID := make(map[string]window.Info, len(current))
+	for _, info := range current {
+		byID[info.StableID()] = info
+	}
+	for i, earlier := range discovered {
+		info, ok := byID[earlier.StableID()]
+		if !ok {
+			return nil, s.state.operationError("info", ErrWindowNotFound)
+		}
+		if !sessionwindow.SameIdentity(info, earlier) {
+			return nil, sessionwindow.ErrIdentityChanged
+		}
+		if !includeGeometry {
+			info.X, info.Y, info.W, info.H = 0, 0, 0, 0
+		}
+		discovered[i] = info
+	}
+	if err := s.windowSnapshotError(ctx, "info", nil); err != nil {
+		return nil, err
+	}
+	return discovered, nil
+}
+
+func (s WindowBundle) windowSnapshotError(ctx context.Context, operation string, readErr error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.state.session.ensureOpen(); err != nil {
+		return err
+	}
+	return s.state.operationError(operation, readErr)
+}
+
+// ResolveID selects the exact native identifier, with a numeric alias fallback.
+// When unique is true, more than one matching native or numeric ID is an error.
+func (s WindowBundle) ResolveID(id string, unique bool) (_ *Window, err error) {
+	if id == "" {
+		return nil, fmt.Errorf("window ID must be non-empty: %w", window.ErrInvalidArgument)
+	}
+	ctx, finish, err := s.operationScope().begin(scopeMedium, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer finish(&err)
+
+	base := 10
+	if len(id) >= 2 && id[0] == '0' && strings.ContainsRune("xXoObB", rune(id[1])) {
+		base = 0
+	}
+	number, numberErr := strconv.ParseUint(id, base, 64)
+	var readClient func(context.Context, string) (window.Info, error)
+	switch backend := s.state.backend().(type) {
+	case *window.X11Backend:
+		// X11 has one canonical decimal native ID per client. Read only the
+		// requested client, with the same membership proof as enumeration.
+		if numberErr == nil && number > 0 && number <= math.MaxUint32 {
+			readClient = backend.InfoByID
+			if contextutil.X11GeometryLookup(ctx) {
+				readClient = backend.IdentityByID
+			}
+		}
+	case *window.KWinScriptManager:
+		// Opaque KWin IDs cannot have a numeric alias. Keep the existing
+		// inventory resolution for callers passing numeric IDs.
+		if numberErr != nil {
+			readClient = backend.InfoByID
+			if contextutil.KWinGeometryInfo(ctx) {
+				readClient = backend.GeometryInfoByID
+			}
+		}
+	case *window.SwayManager:
+		if contextutil.WindowDiscoveryStartup(ctx) && numberErr == nil && number > 0 &&
+			number <= math.MaxInt64 && id == strconv.FormatUint(number, 10) {
+			readClient = func(ctx context.Context, _ string) (window.Info, error) {
+				return backend.InitialWindowByID(ctx, number)
+			}
+		}
+	}
+	if readClient != nil {
+		if err := s.state.checkAvailable("discover"); err != nil {
+			return nil, err
+		}
+		info, readErr := readClient(ctx, id)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if sessionErr := s.state.session.ensureOpen(); sessionErr != nil {
+			return nil, sessionErr
+		}
+		if errors.Is(readErr, ErrWindowNotFound) {
+			return nil, fmt.Errorf("window id %q: %w", id, ErrWindowNotFound)
+		}
+		if readErr != nil {
+			return nil, s.state.operationError("discover", readErr)
+		}
+		return wrapWindow(s.state.window(info), s.scope), nil
+	}
+
+	wins, err := s.listContext(ctx, window.Match{})
+	if err != nil {
+		return nil, err
+	}
+	// Exact native IDs take priority across the entire snapshot. An opaque
+	// native ID such as "010" must not be shadowed by a numeric alias for 10
+	// that happens to appear earlier in the listing.
+	var found *Window
+	for _, win := range wins {
+		if win.ID().String() == id {
+			if !unique {
+				return win, nil
+			}
+			if found != nil {
+				return nil, fmt.Errorf("window id %q: %w", id, window.ErrWindowAmbiguous)
+			}
+			found = win
+		}
+	}
+	if found != nil {
+		return found, nil
+	}
+	if numberErr == nil && number != 0 {
+		for _, win := range wins {
+			if win.CachedInfo().ID == number {
+				if !unique {
+					return win, nil
+				}
+				if found != nil {
+					return nil, fmt.Errorf("window id %q: %w", id, window.ErrWindowAmbiguous)
+				}
+				found = win
+			}
+		}
+	}
+	if found != nil {
+		return found, nil
+	}
+	return nil, fmt.Errorf("window id %q: %w", id, window.ErrWindowNotFound)
+}
+
+// ActivateID resolves and requests focus for the native ID. It returns the
+// selected window and whether the compositor observed focus during the
+// request. When no focus was observed, use the returned window to wait for it.
+func (s WindowBundle) ActivateID(id string) (_ *Window, focused bool, err error) {
+	var requestActivate func(context.Context, string) (window.Info, error)
+	var reportsFocus bool
+	switch backend := s.state.backend().(type) {
+	case *window.KWinScriptManager:
+		if len(id) == 38 && id[0] == '{' && id[37] == '}' {
+			requestActivate, reportsFocus = backend.ActivateWindowByID, true
+		}
+	case *window.SwayManager:
+		native, parseErr := strconv.ParseInt(id, 10, 64)
+		if parseErr == nil && native > 0 && id == strconv.FormatInt(native, 10) {
+			requestActivate = backend.RequestActivateByID
+			if contextutil.SwayActivationObservation(s.scope.ctx) {
+				reportsFocus = true
+				requestActivate = func(ctx context.Context, id string) (window.Info, error) {
+					before, after, err := backend.RequestAndObserveActivateByID(ctx, id)
+					if err == nil && !sessionwindow.SameIdentity(before, after) {
+						err = sessionwindow.ErrIdentityChanged
+					}
+					return after, err
+				}
+			}
+		}
+	}
+	if requestActivate != nil {
+		ctx, finish, beginErr := s.operationScope().begin(scopeMedium, 0)
+		if beginErr != nil {
+			return nil, false, beginErr
+		}
+		defer finish(&err)
+		if err := s.state.checkAvailable("activate"); err != nil {
+			return nil, false, err
+		}
+		info, activationErr := requestActivate(ctx, id)
+		if errors.Is(activationErr, ErrWindowNotFound) {
+			activationErr = fmt.Errorf("window id %q: %w", id, activationErr)
+		}
+		if err := s.windowSnapshotError(ctx, "activate", activationErr); err != nil {
+			return nil, false, err
+		}
+		return wrapWindow(s.state.window(info), s.scope), reportsFocus && info.Active, nil
+	}
+	target, err := s.ResolveID(id, false)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := target.Activate(); err != nil {
+		return nil, false, err
+	}
+	return target, false, nil
+}
+
+// CloseID resolves a window ID and requests a graceful close, returning the
+// selected handle for callers that want to wait for disappearance.
+func (s WindowBundle) CloseID(id string) (*Window, error) {
+	target, _, err := s.closeID(id, false)
+	return target, err
+}
+
+// CloseIDObserved requests a graceful close and reports whether the backend
+// immediately verified disappearance. The handle can wait for slower closes.
+func (s WindowBundle) CloseIDObserved(id string) (*Window, bool, error) {
+	return s.closeID(id, true)
+}
+
+func (s WindowBundle) closeID(id string, observe bool) (_ *Window, closed bool, err error) {
+	if s.state == nil {
+		return nil, false, ErrNilSession
+	}
+	var requestClose func(context.Context, string) (window.Info, error)
+	var requestObserved func(context.Context, string) (window.Info, bool, error)
+	switch backend := s.state.backend().(type) {
+	case *window.KWinScriptManager:
+		if len(id) == 38 && id[0] == '{' && id[37] == '}' {
+			requestClose = backend.RequestCloseByID
+		}
+	case *window.SwayManager:
+		native, parseErr := strconv.ParseInt(id, 10, 64)
+		if parseErr == nil && native > 0 && id == strconv.FormatInt(native, 10) {
+			if observe {
+				requestObserved = backend.RequestAndObserveCloseByID
+			} else {
+				requestClose = backend.RequestCloseByID
+			}
+		}
+	}
+	if requestClose != nil || requestObserved != nil {
+		ctx, finish, beginErr := s.operationScope().begin(scopeMedium, 0)
+		if beginErr != nil {
+			return nil, false, beginErr
+		}
+		defer finish(&err)
+		if err := s.state.checkAvailable("close"); err != nil {
+			return nil, false, err
+		}
+		ctx, cancel := (bundleAdmission{&s.state.bundleBase}).BackendContext(ctx)
+		defer cancel()
+		var info window.Info
+		var closeErr error
+		if requestObserved != nil {
+			info, closed, closeErr = requestObserved(ctx, id)
+		} else {
+			info, closeErr = requestClose(ctx, id)
+		}
+		if errors.Is(closeErr, ErrWindowNotFound) {
+			closeErr = fmt.Errorf("window id %q: %w", id, closeErr)
+		}
+		if err := s.windowSnapshotError(ctx, "close", closeErr); err != nil {
+			return nil, false, err
+		}
+		return wrapWindow(s.state.window(info), s.scope), closed, nil
+	}
+	target, err := s.ResolveID(id, false)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := target.Close(); err != nil {
+		return nil, false, err
+	}
+	return target, false, nil
 }
 
 // Find returns exactly one matching window.
