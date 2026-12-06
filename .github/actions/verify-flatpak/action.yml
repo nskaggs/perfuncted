@@ -15,6 +15,38 @@ runs:
         sudo apt-get update
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y flatpak libgdk-pixbuf2.0-bin libgdk-pixbuf-2.0-0 librsvg2-common xvfb xterm openbox kwin-wayland kwin-common kwin-style-breeze gnome-shell x11-utils xdotool sway foot python3-pil
 
+    - name: Provision a virtual DRM renderer for native KWin capture
+      shell: bash
+      run: |
+        # KWin's virtual backend requires a DRM device for EGL, which the
+        # ScreenShot2 plugin needs. Its upstream headless tests use vgem.
+        if ! sudo modprobe vgem; then
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+          sudo modprobe vgem
+        fi
+        sudo udevadm settle --timeout=15
+        vgem_node=
+        for device in /sys/class/drm/card[0-9]*; do
+          [ -e "$device" ] || continue
+          name="$(basename "$device")"
+          [[ "$name" =~ ^card[0-9]+$ ]] || continue
+          driver="$(readlink -f "$device/device/driver" || true)"
+          path="$(readlink -f "$device/device" || true)"
+          if [[ "$driver" == */vgem || "$path" == */vgem || "$path" == */vgem.* ]]; then
+            vgem_node="/dev/dri/$name"
+            break
+          fi
+        done
+        test -n "$vgem_node" && test -c "$vgem_node"
+        sudo chown "$(id -u):$(id -g)" "$vgem_node"
+        # Older libdrm versions cannot enumerate faux devices; stock KWin
+        # has a CI-specific fallback to card1 for precisely this case.
+        if [ ! -e /dev/dri/card1 ]; then
+          sudo ln -s "$vgem_node" /dev/dri/card1
+        fi
+        ls -l /dev/dri
+        test -r /dev/dri/card1 && test -w /dev/dri/card1
+
     - name: Verify real native KDE Wayland migration workflows
       shell: bash
       run: |
@@ -26,7 +58,7 @@ runs:
         fi
         mkdir -p "$RUNNER_TEMP/pf-kde-e2e"
         CGO_ENABLED=0 go build -o "$RUNNER_TEMP/pf-kde-e2e/pf" ./cmd/pf
-        PF_KDE_CLI_BINARY="$RUNNER_TEMP/pf-kde-e2e/pf" PF_KDE_CAPTURE_ACCEPTANCE=1 PF_KDE_TEST_OUTPUTS=2 bash scripts/verify-kde-wayland-automation.sh
+        LIBGL_ALWAYS_SOFTWARE=1 PF_KDE_CLI_BINARY="$RUNNER_TEMP/pf-kde-e2e/pf" PF_KDE_CAPTURE_ACCEPTANCE=1 PF_KDE_TEST_OUTPUTS=2 bash scripts/verify-kde-wayland-automation.sh
 
     - name: Fetch pinned previous release for upgrade test
       env:
