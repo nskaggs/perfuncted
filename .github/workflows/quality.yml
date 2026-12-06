@@ -22,6 +22,8 @@ jobs:
       - uses: taiki-e/install-action@just
       - name: Install dependencies
         run: just install-dev-tools
+      - name: Verify Flatpak vendor contract
+        run: go test -tags=integration ./flatpaktest -run '^TestFlatpakVendorMatchesModuleGraph$' -count=1
       - name: Run deterministic quality gates
         run: just quality
       - name: Test native CLI installer (offline fixtures)

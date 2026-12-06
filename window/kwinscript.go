@@ -240,9 +240,7 @@ func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(destinat
 	if resultErr == nil {
 		// The callback confirms KWin has read the file and run the script.
 		// Remove the local file and callback while the bus processes unload.
-		var unloadCtx context.Context
-		unloadCtx, cancelUnload = context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		unload = scr.GoWithContext(unloadCtx, kwinScriptIface+".unloadScript", 0, nil, plugin)
+		unload, cancelUnload = startKWinScriptUnload(ctx, scr, plugin)
 	}
 	return result, resultErr
 }
@@ -269,6 +267,13 @@ func (k *KWinScriptManager) startScript(ctx context.Context, scripting dbus.BusO
 		}
 	}
 	return fmt.Errorf("window/kwinscript: run script %d: %w", id, err)
+}
+
+// startKWinScriptUnload transfers ownership of cancellation to the caller,
+// which waits for the asynchronous reply after removing local resources.
+func startKWinScriptUnload(ctx context.Context, scripting dbus.BusObject, plugin string) (*dbus.Call, context.CancelFunc) {
+	unloadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	return scripting.GoWithContext(unloadCtx, kwinScriptIface+".unloadScript", 0, nil, plugin), cancel
 }
 
 func unloadKWinScript(ctx context.Context, scripting dbus.BusObject, plugin string, loadErr error) error {

@@ -67,11 +67,6 @@ modules:
         strip-components: 2
         type: archive
         url: https://proxy.golang.org/gopkg.in/yaml.v3/@v/v3.0.1.zip
-      - dest: vendor/github.com/cpuguy83/go-md2man/v2
-        sha256: 9ad5f2cbc644c0bb648a9b182d6b70f92e7ac4dfab5cf0ef746bbeef944fda59
-        strip-components: 4
-        type: archive
-        url: https://proxy.golang.org/github.com/cpuguy83/go-md2man/v2/@v/v2.0.7.zip
       - dest: vendor/github.com/inconshreveable/mousetrap
         sha256: 526674de624d7db108cfe7653ef110ccdfd97bc85026254224815567928ed243
         strip-components: 3
@@ -82,11 +77,6 @@ modules:
         strip-components: 3
         type: archive
         url: https://proxy.golang.org/github.com/kr/text/@v/v0.2.0.zip
-      - dest: vendor/github.com/russross/blackfriday/v2
-        sha256: 7852750d58a053ce38b01f2c203208817564f552ebf371b2b630081d7004c6ae
-        strip-components: 4
-        type: archive
-        url: https://proxy.golang.org/github.com/russross/blackfriday/v2/@v/v2.1.0.zip
       - dest: vendor/github.com/spf13/pflag
         sha256: 041f4b3813dc90681ef0d976b607a6f40a360acdd00e5dfe4111fd85f82bae46
         strip-components: 3
