@@ -189,12 +189,17 @@ fi
 echo "PASS: compositor-backed cursor reading and verified-only relative input"
 
 if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
+  # Foot renamed its colors section in newer versions.
+  colors_section=colors
+  if foot --check-config -o colors-dark.background=303090 >/dev/null 2>&1; then
+    colors_section=colors-dark
+  fi
   # Both fixtures are native Wayland terminals. Use solid, distinct fills
   # and an empty shell command to ensure no application output changes.
   kill "$foot_pid"
   wait "$foot_pid" || :
   foot --app-id=pf-capture-target --title=pf-kde-acceptance --fullscreen \
-    -o csd.preferred=server -o colors-dark.background=303090 -o cursor.style=underline -e sleep 90 > "$workdir/foot.log" 2>&1 &
+    -o csd.preferred=server -o "$colors_section.background=303090" -o cursor.style=underline -e sleep 90 > "$workdir/foot.log" 2>&1 &
   foot_pid=$!
   expect_state Fullscreen true
   expect_state Active true
@@ -206,7 +211,7 @@ if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
   }
   screen_grab --background --out "$workdir/uncovered.png"
   foot --app-id=pf-capture-cover --title=pf-capture-cover --fullscreen \
-    -o colors-dark.background=903030 -o cursor.style=underline -e sleep 90 > "$workdir/cover.log" 2>&1 &
+    -o "$colors_section.background=903030" -o cursor.style=underline -e sleep 90 > "$workdir/cover.log" 2>&1 &
   cover_pid=$!
   expect_state Active false
   cp "$workdir/windows.json" "$workdir/before.json"

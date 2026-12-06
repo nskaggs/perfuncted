@@ -1,6 +1,6 @@
 // KWin.ScreenShot2 backend for KDE Plasma Wayland.
 //
-// org.kde.KWin.ScreenShot2.CaptureArea writes raw pixel data to a Unix pipe
+// org.kde.KWin.ScreenShot2.CaptureArea writes raw pixel data to a Unix stream
 // passed as an fd argument. No portal, no user-consent dialog — this is a
 // trusted compositor API on KDE and the lowest available layer for screen
 // capture (below KWin there is only DRM, which KWin owns).
@@ -22,6 +22,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
+	"golang.org/x/sys/unix"
 )
 
 var _ Screenshotter = (*KWinShotBackend)(nil)
@@ -292,9 +293,9 @@ func (t *kwinDBusTransport) capturePipe(ctx context.Context, obj dbus.BusObject,
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("screen/kwin: capture canceled: %w", err)
 	}
-	r, w, err := os.Pipe()
+	r, w, err := newKWinCaptureStream()
 	if err != nil {
-		return nil, fmt.Errorf("screen/kwin: pipe: %w", err)
+		return nil, fmt.Errorf("screen/kwin: capture stream: %w", err)
 	}
 	defer r.Close()
 
@@ -315,6 +316,23 @@ func (t *kwinDBusTransport) capturePipe(ctx context.Context, obj dbus.BusObject,
 	}
 
 	return decode(ctx, r, results)
+}
+
+// KWin 6.6's buffered QFile writer can lose its final buffered bytes
+// when a small Linux pipe fills. A Unix stream socket preserves EOF and
+// deadline semantics, but POLLOUT leaves space for its final buffered write.
+// Keep exact frame-length and trailing-byte validation for every capture.
+func newKWinCaptureStream() (*os.File, *os.File, error) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := unix.SetsockoptInt(fds[1], unix.SOL_SOCKET, unix.SO_SNDBUF, 128<<10); err != nil {
+		_ = unix.Close(fds[0])
+		_ = unix.Close(fds[1])
+		return nil, nil, err
+	}
+	return os.NewFile(uintptr(fds[0]), "kwin-capture-read"), os.NewFile(uintptr(fds[1]), "kwin-capture-write"), nil
 }
 
 func kwinPipeDrainContext(ctx context.Context) (context.Context, context.CancelFunc) {

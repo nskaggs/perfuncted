@@ -137,7 +137,7 @@ func TestKWinBackendCloseDoesNotRetireInjectedTransport(t *testing.T) {
 	}
 }
 
-func TestKWinCaptureFailsClosedWhenPipeDescriptorsExhausted(t *testing.T) {
+func TestKWinCaptureFailsClosedWhenStreamDescriptorsExhausted(t *testing.T) {
 	const childEnv = "PF_TEST_KWIN_DESCRIPTOR_LIMIT"
 	if os.Getenv(childEnv) == "1" {
 		var original syscall.Rlimit
@@ -171,13 +171,13 @@ func TestKWinCaptureFailsClosedWhenPipeDescriptorsExhausted(t *testing.T) {
 		if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &original); err != nil {
 			t.Fatal(err)
 		}
-		if img != nil || !errors.Is(captureErr, syscall.EMFILE) || !strings.Contains(captureErr.Error(), "pipe") {
+		if img != nil || !errors.Is(captureErr, syscall.EMFILE) || !strings.Contains(captureErr.Error(), "capture stream") {
 			t.Fatalf("descriptor exhaustion returned image=%v err=%v", img, captureErr)
 		}
 		return
 	}
 
-	args := []string{"-test.run=^TestKWinCaptureFailsClosedWhenPipeDescriptorsExhausted$"}
+	args := []string{"-test.run=^TestKWinCaptureFailsClosedWhenStreamDescriptorsExhausted$"}
 	if coverageDir := flag.Lookup("test.gocoverdir"); coverageDir != nil && coverageDir.Value.String() != "" {
 		args = append(args, "-test.gocoverdir="+coverageDir.Value.String())
 	}

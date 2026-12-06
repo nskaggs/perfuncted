@@ -3,9 +3,12 @@
 package screen
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -136,5 +139,92 @@ func TestKWinWindowFrameCancellationDuringRead(t *testing.T) {
 	img, err := decodeKWinWindowFrame(ctx, read, result, image.Pt(2, 1))
 	if img != nil || (!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, os.ErrDeadlineExceeded)) {
 		t.Fatalf("blocked read returned %v, %v", img, err)
+	}
+}
+
+// Older KWin polls POLLOUT before flushing its final buffered QFile chunk.
+// Verify the capture transport leaves room for that entire final chunk even
+// when a multi-megabyte screenshot repeatedly fills the kernel send buffer.
+func TestKWinCaptureStreamBufferedWriter(t *testing.T) {
+	r, w, err := newKWinCaptureStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const size = 3 << 20
+	const tail = 16 << 10
+	want := make([]byte, size+tail)
+	for i := range want {
+		want[i] = byte(i)
+	}
+	fd := int(w.Fd())
+	if err := unix.SetNonblock(fd, true); err != nil {
+		t.Fatal(err)
+	}
+	writerDone := make(chan error, 1)
+	go func() {
+		defer w.Close()
+		waitWritable := func() error {
+			for {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
+				n, err := unix.Poll(fds, 50)
+				if errors.Is(err, unix.EINTR) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if n > 0 {
+					if fds[0].Revents&unix.POLLOUT == 0 {
+						return errors.New("capture socket closed before write")
+					}
+					return nil
+				}
+			}
+		}
+		for offset := 0; offset < size; {
+			if err := waitWritable(); err != nil {
+				writerDone <- err
+				return
+			}
+			n, err := unix.Write(fd, want[offset:size])
+			if errors.Is(err, unix.EINTR) || errors.Is(err, unix.EAGAIN) {
+				continue
+			}
+			if err != nil || n <= 0 {
+				writerDone <- fmt.Errorf("capture stream write: n=%d err=%w", n, err)
+				return
+			}
+			offset += n
+		}
+		if err := waitWritable(); err != nil {
+			writerDone <- err
+			return
+		}
+		n, err := unix.Write(fd, want[size:])
+		if err != nil || n != tail {
+			writerDone <- fmt.Errorf("buffered final write: n=%d want=%d err=%w", n, tail, err)
+			return
+		}
+		writerDone <- nil
+	}()
+	if err := r.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-writerDone; err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("capture stream truncated or corrupted: got %d bytes, want %d", len(got), len(want))
 	}
 }
