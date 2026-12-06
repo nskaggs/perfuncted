@@ -144,6 +144,8 @@ func writePointerLocation(ctx context.Context, openInputWindow sessionOpener, ou
 
 // runHostPointerAction uses the selected backend when it confirms delivery.
 // Other providers retain the normal session handling.
+//
+//nolint:gocyclo // Fast-path eligibility, backend fallback and pointer mutation/cleanup must retain their ordered boundaries.
 func runHostPointerAction(ctx context.Context, out io.Writer, x, y int, onX11, click bool) (bool, error) {
 	start := ctx
 	if onX11 {

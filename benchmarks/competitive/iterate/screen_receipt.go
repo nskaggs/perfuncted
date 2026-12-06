@@ -37,22 +37,11 @@ func reuseScreen(path string, current *report, cases selection, trials int) erro
 		len(previous.Confirm) != 0 || previous.ScreenOptions == nil {
 		return errors.New("the retained decision must be an eligible screen-only run")
 	}
-	oldPolicy, newPolicy := previous.MaxCPUPressureDelta, current.MaxCPUPressureDelta
-	if previous.Revision != current.Revision || !maps.Equal(previous.Binaries, current.Binaries) ||
-		!maps.Equal(previous.Fixture, current.Fixture) || !maps.Equal(previous.KWinSettings, current.KWinSettings) ||
-		previous.SharedHost != current.SharedHost || previous.Gain != current.Gain || previous.Regress != current.Regress ||
-		!slices.Equal(previous.GainCases, current.GainCases) ||
-		(oldPolicy == nil) != (newPolicy == nil) || oldPolicy != nil && *oldPolicy != *newPolicy ||
-		previous.ScreenOptions.InputOnly != current.ScreenOptions.InputOnly ||
-		!slices.Equal(previous.ScreenOptions.CommandArgs, current.ScreenOptions.CommandArgs) ||
-		len(previous.Screen) != len(cases) {
-		return errors.New("the screen receipt differs from the requested source, executables, fixtures or decision policy")
+	if err := validateScreenPolicy(previous, current, len(cases)); err != nil {
+		return err
 	}
-	for i, row := range previous.Screen {
-		if row.Workload != cases[i] || row.Trials != trials || row.Pairs != trials ||
-			row.Stage != "screen" || row.Issue != "" || row.Failed {
-			return errors.New("the screen receipt lacks the requested complete workload results")
-		}
+	if err := validateScreenRows(previous.Screen, cases, trials); err != nil {
+		return err
 	}
 	if regressionIndex(previous.Screen) >= 0 || !slices.ContainsFunc(previous.Screen, func(row comparison) bool {
 		return current.GainCases.includes(row.Workload) && row.Delta < -current.Gain
@@ -61,5 +50,34 @@ func reuseScreen(path string, current *report, cases selection, trials int) erro
 	}
 	current.Screen = previous.Screen
 	current.ScreenEvidence = path
+	return nil
+}
+
+func screenIdentityMatches(previous, current report) bool {
+	return previous.Revision == current.Revision && maps.Equal(previous.Binaries, current.Binaries) &&
+		maps.Equal(previous.Fixture, current.Fixture) && maps.Equal(previous.KWinSettings, current.KWinSettings)
+}
+
+func validateScreenPolicy(previous report, current *report, count int) error {
+	oldPolicy, newPolicy := previous.MaxCPUPressureDelta, current.MaxCPUPressureDelta
+	if !screenIdentityMatches(previous, *current) ||
+		previous.SharedHost != current.SharedHost || previous.Gain != current.Gain || previous.Regress != current.Regress ||
+		!slices.Equal(previous.GainCases, current.GainCases) ||
+		(oldPolicy == nil) != (newPolicy == nil) || oldPolicy != nil && *oldPolicy != *newPolicy ||
+		current.ScreenOptions == nil || previous.ScreenOptions.InputOnly != current.ScreenOptions.InputOnly ||
+		!slices.Equal(previous.ScreenOptions.CommandArgs, current.ScreenOptions.CommandArgs) ||
+		len(previous.Screen) != count {
+		return errors.New("the screen receipt differs from the requested source, executables, fixtures or decision policy")
+	}
+	return nil
+}
+
+func validateScreenRows(rows []comparison, cases selection, trials int) error {
+	for i, row := range rows {
+		if row.Workload != cases[i] || row.Trials != trials || row.Pairs != trials ||
+			row.Stage != "screen" || row.Issue != "" || row.Failed {
+			return errors.New("the screen receipt lacks the requested complete workload results")
+		}
+	}
 	return nil
 }

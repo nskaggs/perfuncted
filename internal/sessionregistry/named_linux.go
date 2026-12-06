@@ -348,16 +348,9 @@ func (o *Owner) handle(ctx context.Context, c *net.UnixConn, env map[string]stri
 	if err != nil {
 		return
 	}
-	// Owner IDs are hexadecimal, so the standard stop request can be
-	// matched in full without decoding JSON. Keep the strict decoder for
-	// other requests and encodings.
-	operation := "stop"
-	if !bytes.Equal(line, []byte(`{"ID":"`+o.record.ID+`","Operation":"stop"}`+"\n")) {
-		var req namedRequest
-		if decodeControlObject(line, &req) != nil || req.ID != o.record.ID {
-			return
-		}
-		operation = req.Operation
+	operation, ok := o.controlOperation(line)
+	if !ok {
+		return
 	}
 	// A peer may complete its frame after this owner has begun shutdown.
 	if ctx.Err() != nil {
@@ -387,6 +380,21 @@ func (o *Owner) handle(ctx context.Context, c *net.UnixConn, env map[string]stri
 	}
 	// Never retry a stop, even if the response is lost.
 	_ = json.NewEncoder(c).Encode(reply)
+}
+
+func (o *Owner) controlOperation(line []byte) (string, bool) {
+	// Owner IDs are hexadecimal, so the standard stop request can be
+	// matched in full without decoding JSON. Keep the strict decoder for
+	// other requests and encodings.
+	operation := "stop"
+	if !bytes.Equal(line, []byte(`{"ID":"`+o.record.ID+`","Operation":"stop"}`+"\n")) {
+		var req namedRequest
+		if decodeControlObject(line, &req) != nil || req.ID != o.record.ID {
+			return "", false
+		}
+		operation = req.Operation
+	}
+	return operation, true
 }
 
 // readControlFrame admits one complete, newline-delimited control frame.

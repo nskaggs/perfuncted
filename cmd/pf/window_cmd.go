@@ -191,6 +191,8 @@ func windowIDDiscovery(ctx context.Context, id string) context.Context {
 
 // activateSelectedWindow shares the exact activation, synchronization, and
 // optional focus-verification transaction for title and stable-ID selectors.
+//
+//nolint:gocyclo // Activation, selection, identity and focus observation are distinct fail-closed gates in one command.
 func activateSelectedWindow(
 	ctx context.Context,
 	out io.Writer,
@@ -974,6 +976,7 @@ func writeHostKWinGeometry(ctx context.Context, out io.Writer, id string, jsonOu
 	return true, emit()
 }
 
+//nolint:gocyclo // Backend-specific snapshot selection and output-mode handling retain one identity-checked observation.
 func writeWindowGeometry(ctx context.Context, openPF sessionOpener, out io.Writer, title, id string, mode outputMode) error {
 	startup := ctx
 	if id != "" && (mode != outputModeJSON || exactKWinWindowID(id)) {

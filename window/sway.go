@@ -321,6 +321,8 @@ func (m *SwayManager) exchange(ctx context.Context, request func(context.Context
 
 // A subscribed connection cannot be reused for ordinary requests, because
 // events can arrive between replies for the rest of the connection's life.
+//
+//nolint:gocyclo // IPC request and reply framing, cancellation and retained-connection cleanup share one exchange.
 func (m *SwayManager) exchangeConnection(ctx context.Context, retire bool, request func(context.Context, net.Conn) ([]byte, error)) ([]byte, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -925,6 +927,7 @@ func (m *SwayManager) RequestAndObserveActivateByID(ctx context.Context, id stri
 	return m.requestActivateByID(ctx, id, true)
 }
 
+//nolint:gocyclo // Fresh tree, seat and focus-event evidence must remain ordered around the activation request.
 func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observe bool) (Info, Info, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -1070,6 +1073,7 @@ func (m *SwayManager) requestSwayFocusEvent(ctx context.Context, id uint64) (Inf
 	return current, err
 }
 
+//nolint:gocyclo // Focus events and IPC replies arrive in multiple valid orders; the receive loop distinguishes each case.
 func readSwayFocusReplies(conn net.Conn, id uint64) (Info, error) {
 	reply, err := readSwayResponse(conn, swayMsgSubscribe)
 	if err != nil {
@@ -1259,6 +1263,7 @@ func (m *SwayManager) RequestAndObserveCloseByID(ctx context.Context, id string)
 	return info, false, err
 }
 
+//nolint:gocyclo // Subscription, command response and disappearance evidence are correlated in one IPC transaction.
 func requestSwayCloseObservation(ctx context.Context, conn net.Conn, id uint64) ([]byte, error) {
 	deadline := swayQueryDeadline(ctx)
 	if err := conn.SetDeadline(deadline); err != nil {

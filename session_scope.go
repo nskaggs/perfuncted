@@ -69,7 +69,7 @@ func (s operationScope) begin(class operationClass, extra time.Duration) (contex
 	}
 	ctx, cancel := context.WithTimeout(parent, duration)
 	// Composite waits retain bounded individual backend attempts.
-	if !sharedLifetime && class != scopeWait && class != scopeDiagnostic && class != scopeCleanup && (class != scopeBatch || s.timeout > 0) {
+	if s.ownsBackendDeadline(class, sharedLifetime) {
 		ctx = context.WithValue(ctx, scopeDeadlineKey{}, true)
 	}
 	var stop func() bool
@@ -83,6 +83,11 @@ func (s operationScope) begin(class operationClass, extra time.Duration) (contex
 		}
 		cancel()
 	}, nil
+}
+
+func (s operationScope) ownsBackendDeadline(class operationClass, sharedLifetime bool) bool {
+	return !sharedLifetime && class != scopeWait && class != scopeDiagnostic && class != scopeCleanup &&
+		(class != scopeBatch || s.timeout > 0)
 }
 
 func joinScopeCause(ctx context.Context, err *error) {

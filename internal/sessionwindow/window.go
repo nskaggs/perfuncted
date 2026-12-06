@@ -640,15 +640,7 @@ func (o *Owner) Target(info window.Info) *Target {
 	return &Target{owner: o.ownerState, native: native, initial: info, snapshot: info}
 }
 
-func (o *Owner) Discover(ctx context.Context, match window.Match) ([]*Target, error) {
-	if err := match.Validate(); err != nil {
-		return nil, errors.Join(capability.ErrInvalidArgument, err)
-	}
-	if err := o.CheckAvailable("discover"); err != nil {
-		return nil, err
-	}
-	ctx, cancel := o.gate.BackendContext(ctx)
-	defer cancel()
+func (o *Owner) discoveryLister(ctx context.Context, match window.Match) func(context.Context) ([]window.Info, error) {
 	list := o.backend.List
 	if sway, ok := o.backend.(*window.SwayManager); ok && contextutil.WindowDiscoveryStartup(ctx) {
 		list = sway.InitialWindowList
@@ -663,6 +655,19 @@ func (o *Owner) Discover(ctx context.Context, match window.Match) ([]*Target, er
 			list = backend.ListActive
 		}
 	}
+	return list
+}
+
+func (o *Owner) Discover(ctx context.Context, match window.Match) ([]*Target, error) {
+	if err := match.Validate(); err != nil {
+		return nil, errors.Join(capability.ErrInvalidArgument, err)
+	}
+	if err := o.CheckAvailable("discover"); err != nil {
+		return nil, err
+	}
+	ctx, cancel := o.gate.BackendContext(ctx)
+	defer cancel()
+	list := o.discoveryLister(ctx, match)
 	infos, err := list(ctx)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr

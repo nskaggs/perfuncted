@@ -68,13 +68,18 @@ func reportQualification() error {
 		return err
 	}
 	if *check {
-		for _, spec := range q.cases {
-			state := qualificationStatus(q.results[spec])
-			if state != "verified completion faster (pointwise)" && state != "no established material regression" &&
-				!strings.HasPrefix(state, "unsupported by original CLI") &&
-				state != unsupportedX11Coordinates && state != "original operation failed independent verification" {
-				return fmt.Errorf("qualification incomplete: %s %s (%s)", spec.profile, spec.selector, state)
-			}
+		return q.checkComplete()
+	}
+	return nil
+}
+
+func (q qualificationReport) checkComplete() error {
+	for _, spec := range q.cases {
+		state := qualificationStatus(q.results[spec])
+		if state != "verified completion faster (pointwise)" && state != "no established material regression" &&
+			!strings.HasPrefix(state, "unsupported by original CLI") &&
+			state != unsupportedX11Coordinates && state != "original operation failed independent verification" {
+			return fmt.Errorf("qualification incomplete: %s %s (%s)", spec.profile, spec.selector, state)
 		}
 	}
 	return nil
@@ -98,19 +103,23 @@ func readQualificationCatalog(file io.Reader) (catalog []qualificationCase, err 
 	return catalog, scan.Err()
 }
 
-func (q *qualificationReport) read(root string) error {
+func loadQualificationCatalog(root string) ([]qualificationCase, error) {
 	file, err := os.Open(filepath.Join(root, "catalog.tsv"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	catalog, err := readQualificationCatalog(file)
 	_ = file.Close()
 	if err != nil {
-		return err
+		return nil, err
 	}
+	return catalog, nil
+}
+
+func loadQualificationBinaries(root string) ([]string, error) {
 	manifest, err := os.ReadFile(filepath.Join(root, "binaries.sha256"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var binaries []string
 	for _, line := range strings.Split(strings.TrimSpace(string(manifest)), "\n") {
@@ -119,21 +128,29 @@ func (q *qualificationReport) read(root string) error {
 		}
 	}
 	if len(binaries) != 3 {
-		return fmt.Errorf("invalid binary manifest in %s", root)
+		return nil, fmt.Errorf("invalid binary manifest in %s", root)
 	}
+	return binaries, nil
+}
+
+func loadQualificationRunMetadata(root string) (int, string, error) {
 	var trials int
 	count, err := os.ReadFile(filepath.Join(root, "trials"))
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	if _, scanErr := fmt.Sscan(string(count), &trials); scanErr != nil || trials < 31 || trials > 200 {
-		return fmt.Errorf("invalid qualification trial count in %s", root)
+		return 0, "", fmt.Errorf("invalid qualification trial count in %s", root)
 	}
 	revision, err := os.ReadFile(filepath.Join(root, "revision"))
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	head := strings.TrimSpace(string(revision))
+	return trials, head, nil
+}
+
+func (q *qualificationReport) mergeCatalog(root string, catalog []qualificationCase, binaries []string, trials int, head string) error {
 	switch {
 	case q.cases == nil:
 		q.cases, q.binaries, q.trials = catalog, binaries, trials
@@ -148,6 +165,16 @@ func (q *qualificationReport) read(root string) error {
 	}
 	q.trials = min(q.trials, trials)
 	q.revisions = append(q.revisions, head)
+	return nil
+}
+
+func matchesQualificationRun(run report, head string, binaries []string) bool {
+	return run.Revision == head && run.SharedHost && run.MaxCPUPressureDelta != nil &&
+		*run.MaxCPUPressureDelta == 10 && run.Regress == 5 && run.Gain == 0 &&
+		run.Binaries["candidate"] == binaries[0] && run.Binaries["reference"] == binaries[1]
+}
+
+func loadQualificationRuns(root string, catalog []qualificationCase, head string, binaries []string) (map[string]report, error) {
 	runs := make(map[string]report)
 	for _, spec := range catalog {
 		if _, tried := runs[spec.profile]; tried {
@@ -160,23 +187,25 @@ func (q *qualificationReport) read(root string) error {
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var run report
 		if err := json.Unmarshal(data, &run); err != nil {
-			return fmt.Errorf("%s: %w", path, err)
+			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		if len(run.Confirm) == 0 && run.Verdict == "inconclusive" {
 			runs[spec.profile] = run
 			continue
 		}
-		if run.Revision != head || !run.SharedHost || run.MaxCPUPressureDelta == nil ||
-			*run.MaxCPUPressureDelta != 10 || run.Regress != 5 || run.Gain != 0 || run.Binaries["candidate"] != binaries[0] ||
-			run.Binaries["reference"] != binaries[1] {
-			return fmt.Errorf("%s has a different checkout, binary pair or host gate", path)
+		if !matchesQualificationRun(run, head, binaries) {
+			return nil, fmt.Errorf("%s has a different checkout, binary pair or host gate", path)
 		}
 		runs[spec.profile] = run
 	}
+	return runs, nil
+}
+
+func (q *qualificationReport) mergeResults(root string, catalog []qualificationCase, runs map[string]report, trials int) error {
 	for _, spec := range catalog {
 		run := runs[spec.profile]
 		var rows []comparison
@@ -203,6 +232,29 @@ func (q *qualificationReport) read(root string) error {
 	return nil
 }
 
+func (q *qualificationReport) read(root string) error {
+	catalog, err := loadQualificationCatalog(root)
+	if err != nil {
+		return err
+	}
+	binaries, err := loadQualificationBinaries(root)
+	if err != nil {
+		return err
+	}
+	trials, head, err := loadQualificationRunMetadata(root)
+	if err != nil {
+		return err
+	}
+	if mergeErr := q.mergeCatalog(root, catalog, binaries, trials, head); mergeErr != nil {
+		return mergeErr
+	}
+	runs, err := loadQualificationRuns(root, catalog, head, binaries)
+	if err != nil {
+		return err
+	}
+	return q.mergeResults(root, catalog, runs, trials)
+}
+
 func qualificationCapability(row comparison) string {
 	if row.Evidence == "" || row.Pairs > 0 {
 		return ""
@@ -216,23 +268,52 @@ func qualificationCapability(row comparison) string {
 	if row.Workload.Suite != "command" {
 		return ""
 	}
+	absent, valid := originalCommandAbsent(row)
+	if !valid {
+		return ""
+	}
+	if absent {
+		return "unsupported by original CLI (absent from help inventory)"
+	}
+	return originalCommandRejection(row)
+}
+
+func originalCommandAbsent(row comparison) (absent, valid bool) {
 	data, err := os.ReadFile(filepath.Join(row.Evidence, "inventory.json"))
 	if err != nil {
-		return ""
+		return false, false
 	}
 	var trees map[string][][]string
 	if json.Unmarshal(data, &trees) != nil || len(trees["reference"]) == 0 {
-		return ""
+		return false, false
 	}
 	path := strings.Fields(row.Workload.Case)
 	if !slices.ContainsFunc(trees["reference"], func(cmd []string) bool { return slices.Equal(cmd, path) }) &&
 		slices.ContainsFunc(trees["candidate"], func(cmd []string) bool { return slices.Equal(cmd, path) }) {
-		return "unsupported by original CLI (absent from help inventory)"
+		return true, true
 	}
+	return false, true
+}
+
+func originalCommandRejection(row comparison) string {
 	attempts, err := loadAttempts(filepath.Join(row.Evidence, "trials.jsonl"))
 	if err != nil {
 		return ""
 	}
+	coordinateRejections, scriptRejections, flagRejections := countCommandRejections(row, attempts)
+	all := row.Trials + 1
+	switch {
+	case coordinateRejections["candidate"] == all && coordinateRejections["reference"] == all:
+		return unsupportedX11Coordinates
+	case flagRejections == all:
+		return "unsupported by original CLI (required flag rejected on every trial)"
+	case row.Workload.Case == "run" && scriptRejections == all:
+		return "unsupported by original CLI (required script command rejected on every trial)"
+	}
+	return ""
+}
+
+func countCommandRejections(row comparison, attempts []attempt) (map[string]int, int, int) {
 	coordinateRejections := make(map[string]int)
 	scriptRejections, flagRejections := 0, 0
 	for _, a := range attempts {
@@ -249,16 +330,7 @@ func qualificationCapability(row comparison) string {
 			scriptRejections++
 		}
 	}
-	all := row.Trials + 1
-	switch {
-	case coordinateRejections["candidate"] == all && coordinateRejections["reference"] == all:
-		return unsupportedX11Coordinates
-	case flagRejections == all:
-		return "unsupported by original CLI (required flag rejected on every trial)"
-	case row.Workload.Case == "run" && scriptRejections == all:
-		return "unsupported by original CLI (required script command rejected on every trial)"
-	}
-	return ""
+	return coordinateRejections, scriptRejections, flagRejections
 }
 
 func focusedQualificationCapability(row comparison) string {
@@ -287,7 +359,14 @@ func focusedQualificationCapability(row comparison) string {
 			return "unsupported by original CLI (required script command rejected on every trial)"
 		}
 	}
-	if seen == row.Trials+1 && slices.Contains([]string{"window move", "move pointer"}, row.Workload.Case) {
+	if seen == row.Trials+1 {
+		return originalFocusedVerificationFailure(row, attempts)
+	}
+	return ""
+}
+
+func originalFocusedVerificationFailure(row comparison, attempts []attempt) string {
+	if slices.Contains([]string{"window move", "move pointer"}, row.Workload.Case) {
 		for _, a := range attempts {
 			if a.Tool == "pf reference" && a.Test == row.Workload.Case &&
 				(strings.HasPrefix(a.Error, "RuntimeError: expected client geometry ") ||
@@ -429,38 +508,41 @@ func (q qualificationReport) write(out io.Writer, portable bool) error {
 	fmt.Fprintf(w, "\nVerified completion medians with an eligible peer were lower for the candidate in %d workloads and lower for the peer in %d, with %d ties.\n",
 		candidateAhead, peerAhead, ties)
 	for _, spec := range q.cases {
-		result := q.results[spec]
-		fmt.Fprintf(w, "\n### %s · %s\n\n%s.\n", escapeCell(spec.profile), escapeCell(spec.selector), qualificationStatus(result))
-		if result == nil {
-			continue
-		}
-		fmt.Fprintln(w)
-		if !portable {
-			fmt.Fprintf(w, "Decision and fixture logs are recorded in `%s`.\n\n", result.receipt)
-		}
-		fmt.Fprintln(w, "| Metric | Original baseline | Frozen candidate | Competitors (fastest eligible marked) | Paired change (regression p) | Evidence status |")
-		fmt.Fprintln(w, "| --- | ---: | ---: | --- | ---: | --- |")
-		for _, row := range result.rows {
-			state := qualificationMetricState(row, result.unsupported)
-			if row.Workload.Case == "portal-cancel" && row.Workload.Metric == "received" &&
-				row.Tools["candidate"] != nil && row.Tools["candidate"].Samples == row.Trials &&
-				row.Tools["reference"] != nil && row.Tools["reference"].Missing == row.Trials {
-				state = "unsupported by original baseline (no explicit Request.Close)"
-			}
-			delta := "—"
-			if state == "paired" {
-				delta = fmt.Sprintf("%+.2f%% (%.4g)", row.Delta, row.RegressionP)
-			}
-			peer := formatPeers(row)
-			if !portable && row.Issue != "" {
-				state += " (" + row.Issue + ")"
-			}
-			fmt.Fprintf(w, "| %s | %s | %s | %s | %s | %s |\n", row.Workload.Metric,
-				formatSeries(row.Tools["reference"], row.Trials), formatSeries(row.Tools["candidate"], row.Trials),
-				escapeCell(peer), delta, escapeCell(state))
-		}
+		writeQualificationWorkload(w, spec, q.results[spec], portable)
 	}
 	return w.Flush()
+}
+
+func writeQualificationWorkload(w io.Writer, spec qualificationCase, result *qualificationResult, portable bool) {
+	fmt.Fprintf(w, "\n### %s · %s\n\n%s.\n", escapeCell(spec.profile), escapeCell(spec.selector), qualificationStatus(result))
+	if result == nil {
+		return
+	}
+	fmt.Fprintln(w)
+	if !portable {
+		fmt.Fprintf(w, "Decision and fixture logs are recorded in `%s`.\n\n", result.receipt)
+	}
+	fmt.Fprintln(w, "| Metric | Original baseline | Frozen candidate | Competitors (fastest eligible marked) | Paired change (regression p) | Evidence status |")
+	fmt.Fprintln(w, "| --- | ---: | ---: | --- | ---: | --- |")
+	for _, row := range result.rows {
+		state := qualificationMetricState(row, result.unsupported)
+		if row.Workload.Case == "portal-cancel" && row.Workload.Metric == "received" &&
+			row.Tools["candidate"] != nil && row.Tools["candidate"].Samples == row.Trials &&
+			row.Tools["reference"] != nil && row.Tools["reference"].Missing == row.Trials {
+			state = "unsupported by original baseline (no explicit Request.Close)"
+		}
+		delta := "—"
+		if state == "paired" {
+			delta = fmt.Sprintf("%+.2f%% (%.4g)", row.Delta, row.RegressionP)
+		}
+		peer := formatPeers(row)
+		if !portable && row.Issue != "" {
+			state += " (" + row.Issue + ")"
+		}
+		fmt.Fprintf(w, "| %s | %s | %s | %s | %s | %s |\n", row.Workload.Metric,
+			formatSeries(row.Tools["reference"], row.Trials), formatSeries(row.Tools["candidate"], row.Trials),
+			escapeCell(peer), delta, escapeCell(state))
+	}
 }
 
 func (q qualificationReport) peerTotals() (peerAhead, candidateAhead, ties int) {

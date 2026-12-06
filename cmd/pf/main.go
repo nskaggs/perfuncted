@@ -62,6 +62,7 @@ func main() {
 	os.Exit(run(context.WithValue(ctx, processExitContextKey{}, true), args))
 }
 
+//nolint:gocyclo // Declarative exact-command dispatch predicates are independent routes, not nested protocol state.
 func serialProtocolCommand(args []string) bool {
 	if len(args) == 0 {
 		return false
@@ -76,9 +77,7 @@ func serialProtocolCommand(args []string) bool {
 	case "screen":
 		return exactScreenResolution(args) || plainX11VisualWait(args) || plainX11PNGGrab(args)
 	case "window":
-		_, list := exactWaylandWindowListFormat(args)
-		return list || exactActiveWindowTitle(args) || exactNativeWindowGeometry(args) ||
-			exactKWinActiveWindowInfo(args) || exactNativeActivateID(args) || exactNativeCloseID(args)
+		return serialWindowCommand(args)
 	case "desktop":
 		return exactDesktopListFormat(args) != "" || exactDesktopSwitch(args)
 	case "clipboard":
@@ -95,6 +94,12 @@ func serialProtocolCommand(args []string) bool {
 	default:
 		return false
 	}
+}
+
+func serialWindowCommand(args []string) bool {
+	_, list := exactWaylandWindowListFormat(args)
+	return list || exactActiveWindowTitle(args) || exactNativeWindowGeometry(args) ||
+		exactKWinActiveWindowInfo(args) || exactNativeActivateID(args) || exactNativeCloseID(args)
 }
 
 func plainX11PointerQuery(args []string) bool {
@@ -243,64 +248,105 @@ func runExactHostCommand(ctx context.Context, args []string) (bool, error) {
 	}
 	switch args[0] {
 	case "session":
-		if mode, exact := exactNamedSessionMode(args); exact {
-			return true, runHostNamedSession(ctx, os.Stdout, mode, args[1], args[2])
-		}
+		return runExactHostSession(ctx, args)
 	case "desktop":
-		if os.Getenv("WAYLAND_DISPLAY") != "" && strings.EqualFold(os.Getenv("XDG_CURRENT_DESKTOP"), "KDE") {
-			format := exactDesktopListFormat(args)
-			if format != "" || exactDesktopSwitch(args) {
-				cfg := cliEnvironmentConfig()
-				if !cfg.traceActions && cfg.traceDelay == 0 {
-					var id string
-					if format == "" {
-						id = args[2]
-					}
-					return runHostKWinDesktop(ctx, os.Stdout, format, id)
-				}
-			}
-		}
+		return runExactHostDesktop(ctx, args)
 	case "window":
-		if exactNativeWindowGeometry(args) && exactKWinWindowID(args[3]) {
-			cfg := cliEnvironmentConfig()
-			if !cfg.traceActions && cfg.traceDelay == 0 {
-				return writeHostKWinGeometry(ctx, os.Stdout, args[3], len(args) == 6)
-			}
-		}
-		if exactActiveWindowTitle(args) {
-			cfg := cliEnvironmentConfig()
-			if !cfg.traceActions && cfg.traceDelay == 0 {
-				return true, writeHostActiveWindowTitle(ctx, os.Stdout)
-			}
-		}
+		return runExactHostWindow(ctx, args)
 	case "input":
-		if plainX11PointerQuery(args) {
-			cfg := cliEnvironmentConfig()
-			if !cfg.traceActions && cfg.traceDelay == 0 {
-				openWithWindows := openRequired(defaultOpenPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityWindows)
-				return true, locateHostPointer(ctx, openWithWindows, os.Stdout)
-			}
-		}
+		return runExactHostInput(ctx, args)
 	case "clipboard":
-		if exactClipboardGet(args) {
-			cfg := cliEnvironmentConfig()
-			if !cfg.traceActions && cfg.traceDelay == 0 {
-				return true, writeHostClipboardSelection(ctx, os.Stdout, len(args) == 3)
-			}
-		}
+		return runExactHostClipboard(ctx, args)
 	case "screen":
-		if exactScreenResolution(args) && plainX11Environment() && os.Getenv("PF_SCREEN_BACKEND") == "" {
+		return runExactHostScreen(ctx, args)
+	case "output":
+		return runExactHostOutput(ctx, args)
+	}
+	return false, nil
+}
+
+func runExactHostSession(ctx context.Context, args []string) (bool, error) {
+	if mode, exact := exactNamedSessionMode(args); exact {
+		return true, runHostNamedSession(ctx, os.Stdout, mode, args[1], args[2])
+	}
+
+	return false, nil
+}
+
+func runExactHostDesktop(ctx context.Context, args []string) (bool, error) {
+	if os.Getenv("WAYLAND_DISPLAY") != "" && strings.EqualFold(os.Getenv("XDG_CURRENT_DESKTOP"), "KDE") {
+		format := exactDesktopListFormat(args)
+		if format != "" || exactDesktopSwitch(args) {
 			cfg := cliEnvironmentConfig()
 			if !cfg.traceActions && cfg.traceDelay == 0 {
-				return true, writeX11ScreenResolution(ctx, os.Stdout, os.Getenv("DISPLAY"))
+				var id string
+				if format == "" {
+					id = args[2]
+				}
+				return runHostKWinDesktop(ctx, os.Stdout, format, id)
 			}
 		}
-	case "output":
-		if format, exact := exactOutputListFormat(args); exact {
-			cfg := cliEnvironmentConfig()
-			if !cfg.traceActions && cfg.traceDelay == 0 {
-				return true, listHostOutputs(ctx, os.Stdout, format)
-			}
+	}
+
+	return false, nil
+}
+
+func runExactHostWindow(ctx context.Context, args []string) (bool, error) {
+	if exactNativeWindowGeometry(args) && exactKWinWindowID(args[3]) {
+		cfg := cliEnvironmentConfig()
+		if !cfg.traceActions && cfg.traceDelay == 0 {
+			return writeHostKWinGeometry(ctx, os.Stdout, args[3], len(args) == 6)
+		}
+	}
+	if exactActiveWindowTitle(args) {
+		cfg := cliEnvironmentConfig()
+		if !cfg.traceActions && cfg.traceDelay == 0 {
+			return true, writeHostActiveWindowTitle(ctx, os.Stdout)
+		}
+	}
+
+	return false, nil
+}
+
+func runExactHostInput(ctx context.Context, args []string) (bool, error) {
+	if plainX11PointerQuery(args) {
+		cfg := cliEnvironmentConfig()
+		if !cfg.traceActions && cfg.traceDelay == 0 {
+			openWithWindows := openRequired(defaultOpenPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityWindows)
+			return true, locateHostPointer(ctx, openWithWindows, os.Stdout)
+		}
+	}
+
+	return false, nil
+}
+
+func runExactHostClipboard(ctx context.Context, args []string) (bool, error) {
+	if exactClipboardGet(args) {
+		cfg := cliEnvironmentConfig()
+		if !cfg.traceActions && cfg.traceDelay == 0 {
+			return true, writeHostClipboardSelection(ctx, os.Stdout, len(args) == 3)
+		}
+	}
+
+	return false, nil
+}
+
+func runExactHostScreen(ctx context.Context, args []string) (bool, error) {
+	if exactScreenResolution(args) && plainX11Environment() && os.Getenv("PF_SCREEN_BACKEND") == "" {
+		cfg := cliEnvironmentConfig()
+		if !cfg.traceActions && cfg.traceDelay == 0 {
+			return true, writeX11ScreenResolution(ctx, os.Stdout, os.Getenv("DISPLAY"))
+		}
+	}
+
+	return false, nil
+}
+
+func runExactHostOutput(ctx context.Context, args []string) (bool, error) {
+	if format, exact := exactOutputListFormat(args); exact {
+		cfg := cliEnvironmentConfig()
+		if !cfg.traceActions && cfg.traceDelay == 0 {
+			return true, listHostOutputs(ctx, os.Stdout, format)
 		}
 	}
 	return false, nil
@@ -319,25 +365,70 @@ func runWithFactory(
 		return 0
 	}
 	ctx = contextutil.Default(ctx)
+	if handled, code := runDirectInputCommands(ctx, args, openPFFactory); handled {
+		return code
+	}
+	if handled, code := runDirectWindowCommands(ctx, args, openPFFactory); handled {
+		return code
+	}
+	if handled, code := runDirectClipboardCommands(ctx, args, openPFFactory); handled {
+		return code
+	}
+	if handled, code := runDirectDisplayCommands(ctx, args, openPFFactory); handled {
+		return code
+	}
+	if handled, code := runDirectDesktopCommands(ctx, args, openPFFactory); handled {
+		return code
+	}
+	if handled, code := runDirectActiveWindowCommands(ctx, args, openPFFactory); handled {
+		return code
+	}
+	if handled, code := runDirectScriptCommands(ctx, args, openPFFactory); handled {
+		return code
+	}
+	group := fallbackCommandGroup(args)
+	cmd := newRootCmdForGroup(openPFFactory, group) //nolint:contextcheck // cobra command doesn't accept context at construction time
+	cmd.SetArgs(args)
+	if err := cmd.ExecuteContext(ctx); err != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), err)
+		return 1
+	}
+	return 0
+}
+
+func fallbackCommandGroup(args []string) string {
+	group := exactCommandGroup(args)
+	if group == "input" && args[1] == "location" {
+		group = "input location"
+	}
+	if group == "window" {
+		if windowStateActionFor(args[1]).apply != nil || args[1] == "active" || args[1] == "activate-id" {
+			group = "window " + args[1]
+		}
+	}
+	return group
+}
+
+func reportDirectCommandError(err error) int {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func runDirectInputCommands(ctx context.Context, args []string, openPFFactory cliOpenFactory) (bool, int) {
 	if kind := exactInputStateKind(args); kind != "" {
 		cfg := cliEnvironmentConfig()
 		cfg.inputBackend = "auto"
 		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInputObservation)
-		if err := writeInputState(ctx, open, os.Stdout, kind, args[3]); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return true, reportDirectCommandError(writeInputState(ctx, open, os.Stdout, kind, args[3]))
 	}
 	if plainX11PointerQuery(args) {
 		cfg := cliEnvironmentConfig()
 		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput)
 		openWithWindows := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityWindows)
-		if err := locatePointer(ctx, open, openWithWindows, os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return true, reportDirectCommandError(locatePointer(ctx, open, openWithWindows, os.Stdout))
 	}
 	if x, y, direct := exactPointerAction(args); direct {
 		cfg := cliEnvironmentConfig()
@@ -347,9 +438,9 @@ func runWithFactory(
 			if handled, err := runHostPointerAction(ctx, os.Stdout, x, y, onX11, click); handled {
 				if err != nil {
 					fmt.Fprintln(os.Stderr, err)
-					return 1
+					return true, 1
 				}
-				return 0
+				return true, 0
 			}
 		}
 		if !click {
@@ -359,20 +450,16 @@ func runWithFactory(
 			if onX11 {
 				startup = contextutil.WithPointerMoveStartup(ctx)
 			}
-			if err := movePointerDirect(startup, open, os.Stdout, cfg, x, y); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				return 1
-			}
-			return 0
+			return true, reportDirectCommandError(movePointerDirect(startup, open, os.Stdout, cfg, x, y))
 		}
 	}
+	return false, 0
+}
+
+func runDirectWindowCommands(ctx context.Context, args []string, openPFFactory cliOpenFactory) (bool, int) {
 	if format, direct := exactWaylandWindowListFormat(args); direct {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)
-		if err := writeWindowInventory(ctx, open, os.Stdout, format); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return true, reportDirectCommandError(writeWindowInventory(ctx, open, os.Stdout, format))
 	}
 	if exactNativeWindowGeometry(args) {
 		mode := outputModePlain
@@ -380,104 +467,64 @@ func runWithFactory(
 			mode = outputModeJSON
 		}
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)
-		if err := writeWindowGeometry(ctx, open, os.Stdout, "", args[3], mode); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return true, reportDirectCommandError(writeWindowGeometry(ctx, open, os.Stdout, "", args[3], mode))
 	}
 	if exactNativeActivateID(args) {
 		cfg := cliEnvironmentConfig()
 		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityWindows)
-		if err := activateSelectedWindow(ctx, os.Stdout, args[2], open, cfg, findWindowByStableID,
-			true, true, defaultActivationVerifyTimeout, defaultActivationVerifyPoll); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return true, reportDirectCommandError(activateSelectedWindow(ctx, os.Stdout, args[2], open, cfg, findWindowByStableID,
+			true, true, defaultActivationVerifyTimeout, defaultActivationVerifyPoll))
 	}
 	if exactNativeCloseID(args) {
 		cfg := cliEnvironmentConfig()
 		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityWindows)
-		if err := closeWindowByID(ctx, os.Stdout, args[2], open, cfg,
-			len(args) == 4, defaultCloseVerifyTimeout, defaultCloseVerifyPoll); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return true, reportDirectCommandError(closeWindowByID(ctx, os.Stdout, args[2], open, cfg,
+			len(args) == 4, defaultCloseVerifyTimeout, defaultCloseVerifyPoll))
 	}
+	return false, 0
+}
+
+func runDirectClipboardCommands(ctx context.Context, args []string, openPFFactory cliOpenFactory) (bool, int) {
 	if exactClipboardGet(args) {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityClipboard)
-		if err := writeClipboardSelection(ctx, open, os.Stdout, len(args) == 3); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return true, reportDirectCommandError(writeClipboardSelection(ctx, open, os.Stdout, len(args) == 3))
 	}
 	if exactWaylandClipboardSet(args) {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityClipboard)
-		if err := setClipboardSelection(ctx, open, args[len(args)-1]); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return true, reportDirectCommandError(setClipboardSelection(ctx, open, args[len(args)-1]))
 	}
+	return false, 0
+}
+
+func runDirectDisplayCommands(ctx context.Context, args []string, openPFFactory cliOpenFactory) (bool, int) {
 	if format, direct := exactOutputListFormat(args); direct {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityOutputs)
-		if err := listOutputs(ctx, open, os.Stdout, format); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return true, reportDirectCommandError(listOutputs(ctx, open, os.Stdout, format))
 	}
 	if exactScreenResolution(args) {
 		open := openRequiredOptional(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityOutputs, perfuncted.CapabilityScreen)
-		if err := writeScreenResolution(ctx, open, os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return true, reportDirectCommandError(writeScreenResolution(ctx, open, os.Stdout))
 	}
+	return false, 0
+}
+
+func runDirectDesktopCommands(ctx context.Context, args []string, openPFFactory cliOpenFactory) (bool, int) {
 	if format := exactDesktopListFormat(args); format != "" {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)
-		if err := writeDesktopInventory(ctx, open, os.Stdout, format); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return true, reportDirectCommandError(writeDesktopInventory(ctx, open, os.Stdout, format))
 	}
 	if exactDesktopSwitch(args) {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)
-		if err := switchVirtualDesktop(ctx, open, os.Stdout, args[2], true); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return true, reportDirectCommandError(switchVirtualDesktop(ctx, open, os.Stdout, args[2], true))
 	}
 	if rect, target, exact := exactX11FindColor(args); exact {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityScreen)
-		if err := writeFindColor(ctx, open, os.Stdout, rect, target, 0); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return true, reportDirectCommandError(writeFindColor(ctx, open, os.Stdout, rect, target, 0))
 	}
-	if exactKWinActiveWindowInfo(args) {
-		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)
-		if err := writeActiveWindowInfo(ctx, open, os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
-	}
-	if exactActiveWindowTitle(args) {
-		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)
-		if err := writeActiveWindowTitle(ctx, open, os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
-	}
+	return false, 0
+}
+
+func runDirectScriptCommands(ctx context.Context, args []string, openPFFactory cliOpenFactory) (bool, int) {
 	inputOnlyScript := exactX11InputOnlyScript(args)
 	if inputOnlyScript || len(args) == 2 && args[0] == "run" && args[1] != "" &&
 		!strings.HasPrefix(args[1], "-") && plainX11Environment() {
@@ -485,11 +532,7 @@ func runWithFactory(
 		cfg.inputBackend = "auto"
 		cfg.directPointerScript = !cfg.traceActions && cfg.traceDelay == 0
 		inputOpen := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput)
-		if err := runScript(ctx, args[len(args)-1], os.Stdin, os.Stdout, openAllOptional(openPFFactory, cfg), cfg, "", inputOnlyScript, inputOpen); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return true, reportDirectCommandError(runScript(ctx, args[len(args)-1], os.Stdin, os.Stdout, openAllOptional(openPFFactory, cfg), cfg, "", inputOnlyScript, inputOpen))
 	}
 	if exactWaylandKeyboardCommand(args) {
 		cfg := cliEnvironmentConfig()
@@ -501,26 +544,23 @@ func runWithFactory(
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			return 1
+			return true, 1
 		}
-		return 0
+		return true, 0
 	}
-	group := exactCommandGroup(args)
-	if group == "input" && args[1] == "location" {
-		group = "input location"
+	return false, 0
+}
+
+func runDirectActiveWindowCommands(ctx context.Context, args []string, openPFFactory cliOpenFactory) (bool, int) {
+	if exactKWinActiveWindowInfo(args) {
+		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)
+		return true, reportDirectCommandError(writeActiveWindowInfo(ctx, open, os.Stdout))
 	}
-	if group == "window" {
-		if windowStateActionFor(args[1]).apply != nil || args[1] == "active" || args[1] == "activate-id" {
-			group = "window " + args[1]
-		}
+	if exactActiveWindowTitle(args) {
+		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)
+		return true, reportDirectCommandError(writeActiveWindowTitle(ctx, open, os.Stdout))
 	}
-	cmd := newRootCmdForGroup(openPFFactory, group) //nolint:contextcheck // cobra command doesn't accept context at construction time
-	cmd.SetArgs(args)
-	if err := cmd.ExecuteContext(ctx); err != nil {
-		fmt.Fprintln(cmd.ErrOrStderr(), err)
-		return 1
-	}
-	return 0
+	return false, 0
 }
 
 func exactInputStateKind(args []string) string {

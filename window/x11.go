@@ -440,6 +440,7 @@ func (b *X11Backend) IterateWindows(ctx context.Context) iter.Seq2[Info, error] 
 	return b.iterateWindows(ctx, x11WindowFull, nil)
 }
 
+//nolint:gocyclo // Paged client enumeration and batched metadata replies preserve one cancellation-aware iterator.
 func (b *X11Backend) iterateWindows(ctx context.Context, detail x11WindowDetail, titleMatch *Matcher) iter.Seq2[Info, error] {
 	return func(yield func(Info, error) bool) {
 		ctx = contextutil.Default(ctx)
@@ -1088,6 +1089,8 @@ func (b *X11Backend) ActivateByID(ctx context.Context, id string) error {
 
 // MoveByID positions the outer frame of the window identified by id when
 // the window manager reports valid decoration extents.
+//
+//nolint:gocyclo // Coordinate validation, geometry observation and mutation retain the ordered X11 window request boundary.
 func (b *X11Backend) MoveByID(ctx context.Context, id string, x, y int) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -1462,6 +1465,7 @@ func (b *X11Backend) CheckClientID(ctx context.Context, id string) error {
 	return err
 }
 
+//nolint:gocyclo // Client-list pagination, native identity, active state and geometry snapshots are resolved in one query.
 func (b *X11Backend) infoByID(ctx context.Context, id string, detail x11WindowDetail) (Info, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {

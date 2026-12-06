@@ -188,6 +188,7 @@ control record is safely recovered by starting another run with the same ID.`,
 	return cmd
 }
 
+//nolint:gocyclo // Keep script source ownership, optional workflow registration and scoped session cleanup in one ordered lifetime.
 func runScript(
 	ctx context.Context, path string, in io.Reader, out io.Writer,
 	openPF sessionOpener, cfg *cliConfig, workflowID string, inputOnly bool,
@@ -401,6 +402,7 @@ func (s *scriptRunner) runPointerQueries() error {
 	return writePointerQueries(s.ctx, s.out, s.pointerQueries, input.PointerLocation)
 }
 
+//nolint:gocyclo // The serial X11 fast path owns one transport and its cancel/close policy through the complete batch.
 func runHostPointerScript(ctx context.Context, out io.Writer, count int, steps []pointerStep, queriesWithMoves bool) (handled bool, err error) {
 	policy := perfuncted.DefaultTimeoutPolicy
 	start := contextutil.WithSerialPointerOperations(ctx)
@@ -810,6 +812,8 @@ func writePointerCoordinates(out io.Writer, line []byte, x, y int) error {
 
 // execInputPointer dispatches direct pointer operations in the already-open
 // session. Explicit coordinates prevent a typo from silently clicking (0,0).
+//
+//nolint:gocyclo // Distinct input script grammar, capability and per-action dispatch checks are explicit.
 func (s *scriptRunner) execInputPointer(lineNo int, toks []string) error {
 	kind := toks[0]
 	var x, y int
@@ -873,6 +877,7 @@ func (s *scriptRunner) execInputPointer(lineNo int, toks []string) error {
 	return s.syncInput()
 }
 
+//nolint:gocyclo // Keep literal versus key-sequence validation, target checks and dispatch boundaries visible together.
 func (s *scriptRunner) execInputType(lineNo int, toks []string) error {
 	activation := s.pendingActivation
 	s.pendingActivation = nil

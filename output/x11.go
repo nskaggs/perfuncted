@@ -248,6 +248,11 @@ func (l *X11Lister) listRandROutputs(ctx context.Context, primaryCookie x11.Rand
 		}
 		outputs = append(outputs, info)
 	}
+	sortRandROutputs(outputs)
+	return outputs, nil
+}
+
+func sortRandROutputs(outputs []Info) {
 	slices.SortFunc(outputs, func(a, b Info) int {
 		if c := cmp.Compare(a.Name, b.Name); c != 0 {
 			return c
@@ -257,7 +262,6 @@ func (l *X11Lister) listRandROutputs(ctx context.Context, primaryCookie x11.Rand
 		}
 		return cmp.Compare(a.Geometry.Y, b.Geometry.Y)
 	})
-	return outputs, nil
 }
 
 func (l *X11Lister) randrOutput(ctx context.Context, id randr.Output, timestamp xproto.Timestamp, primary randr.Output, controllers map[randr.Crtc]*randr.GetCrtcInfoReply) (Info, bool, error) {

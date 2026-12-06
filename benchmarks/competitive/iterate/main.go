@@ -319,31 +319,70 @@ func benchmarkBuild(path string) *exec.Cmd {
 	return cmd
 }
 
-func run() error {
-	var cases, gainCases selection
-	var r runner
-	var gain, regress float64
-	var screen, confirm int
-	var measure bool
-	var screenReceipt string
-	flag.Var(&cases, "workload", "repeat SUITE:CASE[#VARIANT][@command|cpu|observed|received|verified]")
-	flag.Var(&gainCases, "gain-workload", "repeat selected workloads that can trigger promotion; others guard against regressions")
-	flag.Var(&r.commandOptions, "command-arg", "repeat a commands.py fixture option such as --a11y-background=24")
-	flag.StringVar(&r.out, "out", "", "new evidence directory")
-	flag.StringVar(&r.reference, "reference", "", "required previous Perfuncted executable")
-	flag.StringVar(&r.candidate, "candidate", "", "optional prebuilt Perfuncted executable")
-	flag.StringVar(&r.artifacts, "artifacts", "", "shared content-addressed executable directory on the evidence filesystem")
-	flag.StringVar(&screenReceipt, "screen-evidence", "", "confirm an eligible retained screen-only decision")
-	flag.BoolVar(&measure, "measure", false, "collect an unconditional measured stage without a promotion verdict")
-	flag.BoolVar(&r.singleBuild, "single-build", false, "time the candidate once per trial, using an identical reference only for fixture setup")
-	flag.BoolVar(&r.inputOnly, "batch-input-only", false, "use the existing input-only workload option for batch cases")
-	flag.BoolVar(&r.sharedHost, "shared-host", false, "measure child CPU and command latency together; both guard promotion")
-	flag.Float64Var(&r.maxCPUPressureDelta, "max-cpu-pressure-delta-pct", -1, "optional maximum pre-trial host CPU PSI difference in percentage points; -1 disables gate")
-	flag.IntVar(&screen, "screen", 7, "measured trials per tool and workload during screening")
-	flag.IntVar(&confirm, "confirm", 31, "fresh trials per tool and workload for promising changes; 0 screens only")
-	flag.Float64Var(&gain, "gain-percent", 0, "optional minimum reduction in paired latency")
-	flag.Float64Var(&regress, "regression-percent", 5, "largest acceptable paired latency increase")
+type runOptions struct {
+	cases, gainCases selection
+	r                runner
+	gain, regress    float64
+	screen, confirm  int
+	measure          bool
+	screenReceipt    string
+}
+
+func parseRunOptions() (runOptions, error) {
+	var opts runOptions
+	flag.Var(&opts.cases, "workload", "repeat SUITE:CASE[#VARIANT][@command|cpu|observed|received|verified]")
+	flag.Var(&opts.gainCases, "gain-workload", "repeat selected workloads that can trigger promotion; others guard against regressions")
+	flag.Var(&opts.r.commandOptions, "command-arg", "repeat a commands.py fixture option such as --a11y-background=24")
+	flag.StringVar(&opts.r.out, "out", "", "new evidence directory")
+	flag.StringVar(&opts.r.reference, "reference", "", "required previous Perfuncted executable")
+	flag.StringVar(&opts.r.candidate, "candidate", "", "optional prebuilt Perfuncted executable")
+	flag.StringVar(&opts.r.artifacts, "artifacts", "", "shared content-addressed executable directory on the evidence filesystem")
+	flag.StringVar(&opts.screenReceipt, "screen-evidence", "", "confirm an eligible retained screen-only decision")
+	flag.BoolVar(&opts.measure, "measure", false, "collect an unconditional measured stage without a promotion verdict")
+	flag.BoolVar(&opts.r.singleBuild, "single-build", false, "time the candidate once per trial, using an identical reference only for fixture setup")
+	flag.BoolVar(&opts.r.inputOnly, "batch-input-only", false, "use the existing input-only workload option for batch cases")
+	flag.BoolVar(&opts.r.sharedHost, "shared-host", false, "measure child CPU and command latency together; both guard promotion")
+	flag.Float64Var(&opts.r.maxCPUPressureDelta, "max-cpu-pressure-delta-pct", -1, "optional maximum pre-trial host CPU PSI difference in percentage points; -1 disables gate")
+	flag.IntVar(&opts.screen, "screen", 7, "measured trials per tool and workload during screening")
+	flag.IntVar(&opts.confirm, "confirm", 31, "fresh trials per tool and workload for promising changes; 0 screens only")
+	flag.Float64Var(&opts.gain, "gain-percent", 0, "optional minimum reduction in paired latency")
+	flag.Float64Var(&opts.regress, "regression-percent", 5, "largest acceptable paired latency increase")
 	flag.Parse()
+	err := opts.validate()
+	return opts, err
+}
+
+func (opts *runOptions) normalizeCases(cases selection) selection {
+	if opts.r.sharedHost {
+		cases = withWorkGuards(cases)
+		if opts.measure {
+			cases = withMetricCompanions(cases, "verified")
+		}
+		explicit := false
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == "max-cpu-pressure-delta-pct" {
+				explicit = true
+			}
+		})
+		if !explicit {
+			opts.r.maxCPUPressureDelta = 10
+		}
+	}
+	return cases
+}
+
+func validateTrialOptions(screen, confirm int, gain, regress float64, measure bool) error {
+	if screen < 3 || screen > 200 || (!measure && (confirm < 0 || confirm > 200 || (confirm != 0 && confirm <= screen))) ||
+		!(gain >= 0 && gain < 100) || !(regress > 0 && regress < 100) {
+		return errors.New("use 3–200 screen trials, more confirmation trials (or 0), a gain from 0 to under 100%, and a regression margin between 0 and 100%")
+	}
+	return nil
+}
+
+func (opts *runOptions) validate() error {
+	r, cases, gainCases := &opts.r, opts.cases, opts.gainCases
+	measure, screenReceipt := opts.measure, opts.screenReceipt
+	confirm := opts.confirm
 	r.stopUnrankableKeyboardPeers = !measure
 	if flag.NArg() != 0 || len(cases) == 0 || r.out == "" || r.reference == "" {
 		flag.Usage()
@@ -358,21 +397,12 @@ func run() error {
 	if r.singleBuild && (!measure || r.candidate == "") {
 		return errors.New("--single-build requires --measure and a prebuilt candidate identical to the reference")
 	}
-	if r.sharedHost {
-		cases = withWorkGuards(cases)
-		if measure {
-			cases = withMetricCompanions(cases, "verified")
-		}
-		explicit := false
-		flag.Visit(func(f *flag.Flag) {
-			if f.Name == "max-cpu-pressure-delta-pct" {
-				explicit = true
-			}
-		})
-		if !explicit {
-			r.maxCPUPressureDelta = 10
-		}
-	}
+	return opts.validateSelection(cases, gainCases)
+}
+
+func (opts *runOptions) validateSelection(cases, gainCases selection) error {
+	r := &opts.r
+	cases = opts.normalizeCases(cases)
 	if r.maxCPUPressureDelta < -1 || r.maxCPUPressureDelta > 100 || math.IsNaN(r.maxCPUPressureDelta) {
 		return errors.New("invalid CPU pressure delta")
 	}
@@ -381,23 +411,30 @@ func run() error {
 			return fmt.Errorf("gain workload %s must also be selected with --workload", target)
 		}
 	}
-	if screen < 3 || screen > 200 || (!measure && (confirm < 0 || confirm > 200 || (confirm != 0 && confirm <= screen))) ||
-		!(gain >= 0 && gain < 100) || !(regress > 0 && regress < 100) {
-		return errors.New("use 3–200 screen trials, more confirmation trials (or 0), a gain from 0 to under 100%, and a regression margin between 0 and 100%")
+	if err := validateTrialOptions(opts.screen, opts.confirm, opts.gain, opts.regress, opts.measure); err != nil {
+		return err
 	}
+	opts.cases = cases
+	return nil
+}
+
+func (opts *runOptions) initializeReport() (report, error) {
+	r := &opts.r
+	cases, gainCases, gain, regress := opts.cases, opts.gainCases, opts.gain, opts.regress
+	measure, confirm, screenReceipt := opts.measure, opts.confirm, opts.screenReceipt
 	var err error
 	if r.out, err = filepath.Abs(r.out); err != nil {
-		return err
+		return report{}, err
 	}
 	if r.repo, err = os.Getwd(); err != nil {
-		return err
+		return report{}, err
 	}
 	rev, err := exec.Command("git", "rev-parse", "HEAD").Output()
 	if err != nil {
-		return fmt.Errorf("resolve checkout revision: %w", err)
+		return report{}, fmt.Errorf("resolve checkout revision: %w", err)
 	}
 	if err := os.Mkdir(r.out, 0700); err != nil {
-		return fmt.Errorf("create new evidence directory: %w", err)
+		return report{}, fmt.Errorf("create new evidence directory: %w", err)
 	}
 	result := report{Verdict: "inconclusive", Revision: strings.TrimSpace(string(rev)),
 		Binaries: make(map[string]string), Fixture: fixtureSettings(cases), Gain: gain, GainCases: gainCases, Regress: regress, SharedHost: r.sharedHost}
@@ -407,14 +444,10 @@ func run() error {
 	if r.maxCPUPressureDelta >= 0 {
 		result.MaxCPUPressureDelta = &r.maxCPUPressureDelta
 	}
-	if err := r.prepare(cases); err != nil {
-		result.Reason = err.Error()
-		if writeErr := saveReport(r.out, result); writeErr != nil {
-			return errors.Join(err, writeErr)
-		}
-		fmt.Printf("inconclusive | %s | evidence %s\n", err, r.out)
-		return nil
-	}
+	return result, nil
+}
+
+func (r runner) recordBinaryDigests(result *report) error {
 	for name, path := range map[string]string{"candidate": r.candidate, "reference": r.reference, "kwin-runner": r.kwin} {
 		if path == "" {
 			continue
@@ -430,19 +463,10 @@ func run() error {
 			}
 		}
 	}
-	if r.singleBuild && result.Binaries["candidate"] != result.Binaries["reference"] {
-		return errors.New("--single-build requires identical candidate and reference executables")
-	}
-	if !measure && screenReceipt == "" && result.Binaries["candidate"] == result.Binaries["reference"] {
-		// Sampling an identical executable pair cannot establish a source
-		// improvement. Retain both identities without starting any fixtures.
-		result.Reason = "candidate executable matches the reference byte for byte"
-		if err := saveReport(r.out, result); err != nil {
-			return err
-		}
-		fmt.Printf("%s | %s | evidence %s\n", result.Verdict, result.Reason, r.out)
-		return nil
-	}
+	return nil
+}
+
+func (r runner) recordKWinSettings(result *report) {
 	if r.kwin != "" {
 		result.KWinSettings = map[string]string{
 			"KDE_SESSION_VERSION":              "6",
@@ -457,59 +481,117 @@ func run() error {
 			}
 		}
 	}
-	if measure {
-		result.Verdict, result.Reason = "measured", "scorecard comparison"
-		result.Confirm = r.stage(cases, "confirm", screen, gain, regress)
-		// A failed fixture can coexist with usable timings from another
-		// workload. The scorecard can also recover complete arms when only
-		// certain tools failed verification.
-		usable := 0
-		for _, row := range result.Confirm {
-			if row.Issue == "" || row.Issue == unverifiedReference || row.Issue == unverifiedPeer {
-				usable++
-			}
-		}
-		switch {
-		case usable == 0:
-			result.Verdict, result.Reason = "inconclusive", "no workload produced usable measurements"
-		case usable < len(result.Confirm):
-			result.Reason = fmt.Sprintf("partial scorecard comparison (%d of %d workloads)", usable, len(result.Confirm))
-		}
-	} else {
-		if screenReceipt != "" {
-			if err := reuseScreen(screenReceipt, &result, cases, screen); err != nil {
-				result.Reason = err.Error()
-				return errors.Join(err, saveReport(r.out, result))
-			}
-		} else {
-			result.Screen = r.stage(cases, "screen", screen, gain, regress)
-		}
-		failed, reason := defects(result.Screen)
-		index := regressionIndex(result.Screen)
-		switch {
-		case failed || reason != "":
-			result.Reason = reason
-			if failed {
-				result.Verdict = "reject"
-			}
-		case index >= 0:
-			result.Verdict = "reject"
-			result.Reason = "screen found a regression in " + result.Screen[index].Workload.String()
-		case !slices.ContainsFunc(result.Screen, func(row comparison) bool {
-			return gainCases.includes(row.Workload) && row.Delta < -gain
-		}):
-			result.Reason = "screen found no qualifying gain in the targeted workloads"
-		case confirm == 0:
-			result.Reason = screenOnlyReason
-		default:
-			result.Reason = "screen found a promising gain; confirmation pending"
-			if err := saveReport(r.out, result); err != nil {
-				return err
-			}
-			result.Confirm = r.stage(cases, "confirm", confirm, gain, regress)
-			result.Verdict, result.Reason = decide(result.Confirm, gainCases)
+}
+
+func (opts runOptions) measureReport(result *report) {
+	r, cases, screen, gain, regress := opts.r, opts.cases, opts.screen, opts.gain, opts.regress
+	result.Verdict, result.Reason = "measured", "scorecard comparison"
+	result.Confirm = r.stage(cases, "confirm", screen, gain, regress)
+	// A failed fixture can coexist with usable timings from another
+	// workload. The scorecard can also recover complete arms when only
+	// certain tools failed verification.
+	usable := 0
+	for _, row := range result.Confirm {
+		if row.Issue == "" || row.Issue == unverifiedReference || row.Issue == unverifiedPeer {
+			usable++
 		}
 	}
+	switch {
+	case usable == 0:
+		result.Verdict, result.Reason = "inconclusive", "no workload produced usable measurements"
+	case usable < len(result.Confirm):
+		result.Reason = fmt.Sprintf("partial scorecard comparison (%d of %d workloads)", usable, len(result.Confirm))
+	}
+}
+
+func (opts runOptions) screenReport(result *report) error {
+	r, cases, screen, gain, regress := opts.r, opts.cases, opts.screen, opts.gain, opts.regress
+	screenReceipt := opts.screenReceipt
+	if screenReceipt != "" {
+		if err := reuseScreen(screenReceipt, result, cases, screen); err != nil {
+			result.Reason = err.Error()
+			return errors.Join(err, saveReport(r.out, *result))
+		}
+	} else {
+		result.Screen = r.stage(cases, "screen", screen, gain, regress)
+	}
+	return opts.decideScreen(result)
+}
+
+func (opts runOptions) decideScreen(result *report) error {
+	r, cases, confirm, gain, regress, gainCases := opts.r, opts.cases, opts.confirm, opts.gain, opts.regress, opts.gainCases
+	failed, reason := defects(result.Screen)
+	index := regressionIndex(result.Screen)
+	switch {
+	case failed || reason != "":
+		result.Reason = reason
+		if failed {
+			result.Verdict = "reject"
+		}
+	case index >= 0:
+		result.Verdict = "reject"
+		result.Reason = "screen found a regression in " + result.Screen[index].Workload.String()
+	case !slices.ContainsFunc(result.Screen, func(row comparison) bool {
+		return gainCases.includes(row.Workload) && row.Delta < -gain
+	}):
+		result.Reason = "screen found no qualifying gain in the targeted workloads"
+	case confirm == 0:
+		result.Reason = screenOnlyReason
+	default:
+		result.Reason = "screen found a promising gain; confirmation pending"
+		if err := saveReport(r.out, *result); err != nil {
+			return err
+		}
+		result.Confirm = r.stage(cases, "confirm", confirm, gain, regress)
+		result.Verdict, result.Reason = decide(result.Confirm, gainCases)
+	}
+	return nil
+}
+
+func run() error {
+	opts, err := parseRunOptions()
+	if err != nil {
+		return err
+	}
+	result, err := opts.initializeReport()
+	if err != nil {
+		return err
+	}
+	r, cases, measure, screenReceipt := &opts.r, opts.cases, opts.measure, opts.screenReceipt
+	if err := r.prepare(cases); err != nil {
+		result.Reason = err.Error()
+		if writeErr := saveReport(r.out, result); writeErr != nil {
+			return errors.Join(err, writeErr)
+		}
+		fmt.Printf("inconclusive | %s | evidence %s\n", err, r.out)
+		return nil
+	}
+	if err := r.recordBinaryDigests(&result); err != nil {
+		return err
+	}
+	if r.singleBuild && result.Binaries["candidate"] != result.Binaries["reference"] {
+		return errors.New("--single-build requires identical candidate and reference executables")
+	}
+	if !measure && screenReceipt == "" && result.Binaries["candidate"] == result.Binaries["reference"] {
+		// Sampling an identical executable pair cannot establish a source
+		// improvement. Retain both identities without starting any fixtures.
+		result.Reason = "candidate executable matches the reference byte for byte"
+		if err := saveReport(r.out, result); err != nil {
+			return err
+		}
+		fmt.Printf("%s | %s | evidence %s\n", result.Verdict, result.Reason, r.out)
+		return nil
+	}
+	r.recordKWinSettings(&result)
+	if measure {
+		opts.measureReport(&result)
+	} else if err := opts.screenReport(&result); err != nil {
+		return err
+	}
+	return r.finishReport(result)
+}
+
+func (r runner) finishReport(result report) error {
 	if err := saveReport(r.out, result); err != nil {
 		return err
 	}
@@ -602,166 +684,208 @@ func isKWinWindowQuery(w workload) bool {
 	}
 }
 
-func (r runner) stage(cases []workload, phase string, reps int, gain, regress float64) []comparison {
-	seed := 42
-	if phase == "confirm" {
-		seed = 43
-	}
-	type runEvidence struct {
-		dir, issue, runnerError string
-		argv                    []string
-		attempts                []attempt
-		host                    *hostContext
-		failed                  bool
-	}
-	var commands, kwinQueries []string
-	fixtureGroups := make(map[string][]string)
-	shareKWinDesktop := slices.ContainsFunc(cases, func(w workload) bool { return w.Suite == "kwin" && w.Case == "desktop-inventory" }) &&
+type runEvidence struct {
+	dir, issue, runnerError string
+	argv                    []string
+	attempts                []attempt
+	host                    *hostContext
+	failed                  bool
+}
+
+type stageFixtures struct {
+	commands, kwinQueries []string
+	focused               map[string][]string
+	shareKWinDesktop      bool
+}
+
+func planStageFixtures(cases []workload) stageFixtures {
+	var plan stageFixtures
+	plan.focused = make(map[string][]string)
+	plan.shareKWinDesktop = slices.ContainsFunc(cases, func(w workload) bool { return w.Suite == "kwin" && w.Case == "desktop-inventory" }) &&
 		slices.ContainsFunc(cases, func(w workload) bool { return w.Suite == "kwin" && w.Case == "desktop-switch" })
 	for _, w := range cases {
-		if isKWinWindowQuery(w) && !slices.Contains(kwinQueries, w.Case) {
-			kwinQueries = append(kwinQueries, w.Case)
+		if isKWinWindowQuery(w) && !slices.Contains(plan.kwinQueries, w.Case) {
+			plan.kwinQueries = append(plan.kwinQueries, w.Case)
 		}
-		if group := focusedFixtureGroup(w); group != "" && !slices.Contains(fixtureGroups[group], w.Case) {
-			fixtureGroups[group] = append(fixtureGroups[group], w.Case)
+		if group := focusedFixtureGroup(w); group != "" && !slices.Contains(plan.focused[group], w.Case) {
+			plan.focused[group] = append(plan.focused[group], w.Case)
 		}
 		if w.Suite == "command" {
 			name := w.Case
 			if w.Variant != "" {
 				name += "#" + w.Variant
 			}
-			if !slices.Contains(commands, name) {
-				commands = append(commands, name)
+			if !slices.Contains(plan.commands, name) {
+				plan.commands = append(plan.commands, name)
 			}
 		}
 	}
+	return plan
+}
+
+func (p stageFixtures) route(w workload, phase string, index int) (key [2]string, name, kwinGroup string, fixtureCases []string) {
+	key = [2]string{w.Suite, w.Case}
+	name = fmt.Sprintf("%s-%02d", phase, index+1)
+	if w.Suite == "command" {
+		key[1], name = "", phase+"-commands"
+	}
+	group := focusedFixtureGroup(w)
+	fixtureCases = p.focused[group]
+	if len(fixtureCases) > 1 {
+		key[1], name = group, phase+"-"+group
+	}
+	if p.shareKWinDesktop && w.Suite == "kwin" && (w.Case == "desktop-inventory" || w.Case == "desktop-switch") {
+		kwinGroup = "desktop"
+	}
+	if len(p.kwinQueries) > 1 && isKWinWindowQuery(w) {
+		kwinGroup = "window-query"
+	}
+	return
+}
+
+func (r runner) runStageCommand(cmd *exec.Cmd, err error, evidence *runEvidence, w workload, phase string, seed int) {
+	if err != nil {
+		evidence.issue = err.Error()
+		return
+	}
+	if cmd != nil {
+		evidence.argv = cmd.Args
+		cmd.Env = append(cmd.Environ(), "PF_BENCH_ORDER_SEED="+strconv.Itoa(seed))
+		if w.Suite == "kwin" {
+			cmd.Env = append(cmd.Env, "PF_KWIN_BENCH_SINGLE_BUILD="+strconv.FormatBool(r.singleBuild))
+		}
+		if w.Suite == "sway" {
+			cmd.Env = append(cmd.Env, "PF_SWAY_BENCH_SCREEN="+strconv.FormatBool(phase == "screen"))
+			cmd.Env = append(cmd.Env, "PF_SWAY_BENCH_STOP_UNRANKABLE_KEYBOARD_PEERS="+
+				strconv.FormatBool(r.stopUnrankableKeyboardPeers && phase == "confirm"))
+			cmd.Env = append(cmd.Env, "PF_SWAY_BENCH_ALLOW_FAILED_KEYBOARD_PEERS=true")
+		}
+		if w.Suite == "batch" {
+			cmd.Env = append(cmd.Env, "PF_BATCH_BENCH_SCREEN="+strconv.FormatBool(phase == "screen"))
+		}
+		if r.sharedHost || r.maxCPUPressureDelta >= 0 {
+			cmd.Env = append(cmd.Env, "PF_BENCH_SHARED_HOST=true")
+		}
+		evidence.host = &hostContext{Before: readHostPressure()}
+		if runErr := runLogged(cmd, evidence.dir+".log"); runErr != nil {
+			evidence.runnerError = runErr.Error()
+		}
+		evidence.host.After = readHostPressure()
+	}
+}
+
+func sharedKWinEvidence(evidence runEvidence, kwinSharedRuns map[string]runEvidence, kwinGroup string, w workload, raw string) (runEvidence, string) {
+	if kwinGroup != "" {
+		root := evidence.dir
+		kwinSharedRuns[kwinGroup] = evidence
+		if kwinGroup == "window-query" {
+			evidence.dir = filepath.Join(root, w.Case)
+		}
+		raw = filepath.Join(evidence.dir, w.Case+"-attempts.jsonl")
+		if evidence.issue == "" && evidence.runnerError == "" {
+			status, statusErr := os.ReadFile(filepath.Join(root, w.Case+".exit"))
+			if statusErr != nil || strings.TrimSpace(string(status)) != "0" {
+				evidence.runnerError = fmt.Sprintf("%s failed; see %s", w.Case, filepath.Join(root, w.Case+".log"))
+			}
+		}
+	}
+	return evidence, raw
+}
+
+func (r runner) loadStageEvidence(evidence *runEvidence, raw string, w workload, fixtureCases []string) {
+	if evidence.issue == "" {
+		var err error
+		evidence.attempts, err = loadAttempts(raw)
+		if err == nil && w.Suite == "command" && r.artifacts != "" {
+			retainFixtureExecutables(evidence.dir, r.artifacts, evidence.attempts)
+		}
+		if err != nil {
+			evidence.issue = fmt.Sprintf("attempt evidence unavailable: %v", err)
+			if evidence.runnerError != "" && errors.Is(err, os.ErrNotExist) {
+				evidence.issue = "fixture runner failed before recording attempts; see its log"
+			}
+			if w.Suite == "kwin" && (w.Case == "window-close" || w.Case == "window-close-dispatch") && errors.Is(err, os.ErrNotExist) {
+				if issue, failed := kwinClosePreflight(evidence.dir); issue != "" {
+					evidence.issue, evidence.failed = issue, failed
+				}
+			}
+		}
+		if len(fixtureCases) > 1 && slices.ContainsFunc(evidence.attempts, func(a attempt) bool {
+			return !slices.Contains(fixtureCases, a.Test)
+		}) {
+			evidence.issue = "attempt evidence does not identify a selected fixture workload"
+		}
+	}
+}
+
+func (r runner) stageEvidence(plan stageFixtures, kwinSharedRuns map[string]runEvidence, w workload, name, kwinGroup, phase string, fixtureCases []string, reps, seed int) runEvidence {
+	var evidence runEvidence
+	var cmd *exec.Cmd
+	var raw string
+	var err error
+	if kwinGroup != "" {
+		var shared bool
+		evidence, shared = kwinSharedRuns[kwinGroup]
+		if !shared {
+			evidence.dir = filepath.Join(r.out, phase+"-kwin-"+kwinGroup)
+			if kwinGroup == "desktop" {
+				cmd, err = r.kwinDesktopMatrix(evidence.dir, reps)
+			} else {
+				cmd, err = r.kwinWindowQueryMatrix(evidence.dir, reps, plan.kwinQueries)
+			}
+		}
+	} else {
+		evidence.dir = filepath.Join(r.out, name)
+		var selected []string
+		switch {
+		case w.Suite == "command":
+			selected = plan.commands
+		case len(fixtureCases) > 1:
+			selected = fixtureCases
+		}
+		cmd, raw, err = r.command(w, evidence.dir, reps, selected)
+	}
+	r.runStageCommand(cmd, err, &evidence, w, phase, seed)
+	evidence, raw = sharedKWinEvidence(evidence, kwinSharedRuns, kwinGroup, w, raw)
+	r.loadStageEvidence(&evidence, raw, w, fixtureCases)
+	return evidence
+}
+
+func (r runner) stageRow(w workload, phase string, reps, seed int, evidence runEvidence, gain, regress float64) comparison {
+	row := comparison{Workload: w, Stage: phase, Seed: seed, Trials: reps, Evidence: evidence.dir,
+		SingleBuild: r.singleBuild, Command: evidence.argv, RunnerError: evidence.runnerError, Issue: evidence.issue, Failed: evidence.failed, Host: evidence.host}
+	if w.Suite == "sway" && evidence.runnerError != "" {
+		if issue, failed := swayMissingIDPreflight(evidence.dir, w.Case); issue != "" {
+			row.Issue, row.Failed = issue, failed
+		}
+	}
+	if row.Issue == "" {
+		row.measure(evidence.attempts, gain, regress)
+		if r.sharedHost || r.maxCPUPressureDelta >= 0 {
+			row.checkHostPairs(r.maxCPUPressureDelta)
+			row.checkPeerHostPairs(r.maxCPUPressureDelta)
+		}
+	}
+	return row
+}
+
+func (r runner) stage(cases []workload, phase string, reps int, gain, regress float64) []comparison {
+	seed := 42
+	if phase == "confirm" {
+		seed = 43
+	}
+	plan := planStageFixtures(cases)
 	runs := make(map[[2]string]runEvidence)
 	kwinSharedRuns := make(map[string]runEvidence)
 	rows := make([]comparison, 0, len(cases))
 	for index, w := range cases {
-		key := [2]string{w.Suite, w.Case}
-		name := fmt.Sprintf("%s-%02d", phase, index+1)
-		if w.Suite == "command" {
-			key[1], name = "", phase+"-commands"
-		}
-		group := focusedFixtureGroup(w)
-		fixtureCases := fixtureGroups[group]
-		if len(fixtureCases) > 1 {
-			key[1], name = group, phase+"-"+group
-		}
-		var kwinGroup string
-		if shareKWinDesktop && w.Suite == "kwin" && (w.Case == "desktop-inventory" || w.Case == "desktop-switch") {
-			kwinGroup = "desktop"
-		}
-		if len(kwinQueries) > 1 && isKWinWindowQuery(w) {
-			kwinGroup = "window-query"
-		}
+		key, name, kwinGroup, fixtureCases := plan.route(w, phase, index)
 		evidence, ready := runs[key]
 		if !ready {
-			var cmd *exec.Cmd
-			var raw string
-			var err error
-			if kwinGroup != "" {
-				var shared bool
-				evidence, shared = kwinSharedRuns[kwinGroup]
-				if !shared {
-					evidence.dir = filepath.Join(r.out, phase+"-kwin-"+kwinGroup)
-					if kwinGroup == "desktop" {
-						cmd, err = r.kwinDesktopMatrix(evidence.dir, reps)
-					} else {
-						cmd, err = r.kwinWindowQueryMatrix(evidence.dir, reps, kwinQueries)
-					}
-				}
-			} else {
-				evidence.dir = filepath.Join(r.out, name)
-				var selected []string
-				switch {
-				case w.Suite == "command":
-					selected = commands
-				case len(fixtureCases) > 1:
-					selected = fixtureCases
-				}
-				cmd, raw, err = r.command(w, evidence.dir, reps, selected)
-			}
-			if err != nil {
-				evidence.issue = err.Error()
-			} else if cmd != nil {
-				evidence.argv = cmd.Args
-				cmd.Env = append(cmd.Environ(), "PF_BENCH_ORDER_SEED="+strconv.Itoa(seed))
-				if w.Suite == "kwin" {
-					cmd.Env = append(cmd.Env, "PF_KWIN_BENCH_SINGLE_BUILD="+strconv.FormatBool(r.singleBuild))
-				}
-				if w.Suite == "sway" {
-					cmd.Env = append(cmd.Env, "PF_SWAY_BENCH_SCREEN="+strconv.FormatBool(phase == "screen"))
-					cmd.Env = append(cmd.Env, "PF_SWAY_BENCH_STOP_UNRANKABLE_KEYBOARD_PEERS="+
-						strconv.FormatBool(r.stopUnrankableKeyboardPeers && phase == "confirm"))
-					cmd.Env = append(cmd.Env, "PF_SWAY_BENCH_ALLOW_FAILED_KEYBOARD_PEERS=true")
-				}
-				if w.Suite == "batch" {
-					cmd.Env = append(cmd.Env, "PF_BATCH_BENCH_SCREEN="+strconv.FormatBool(phase == "screen"))
-				}
-				if r.sharedHost || r.maxCPUPressureDelta >= 0 {
-					cmd.Env = append(cmd.Env, "PF_BENCH_SHARED_HOST=true")
-				}
-				evidence.host = &hostContext{Before: readHostPressure()}
-				if runErr := runLogged(cmd, evidence.dir+".log"); runErr != nil {
-					evidence.runnerError = runErr.Error()
-				}
-				evidence.host.After = readHostPressure()
-			}
-			if kwinGroup != "" {
-				root := evidence.dir
-				kwinSharedRuns[kwinGroup] = evidence
-				if kwinGroup == "window-query" {
-					evidence.dir = filepath.Join(root, w.Case)
-				}
-				raw = filepath.Join(evidence.dir, w.Case+"-attempts.jsonl")
-				if evidence.issue == "" && evidence.runnerError == "" {
-					status, statusErr := os.ReadFile(filepath.Join(root, w.Case+".exit"))
-					if statusErr != nil || strings.TrimSpace(string(status)) != "0" {
-						evidence.runnerError = fmt.Sprintf("%s failed; see %s", w.Case, filepath.Join(root, w.Case+".log"))
-					}
-				}
-			}
-			if evidence.issue == "" {
-				evidence.attempts, err = loadAttempts(raw)
-				if err == nil && w.Suite == "command" && r.artifacts != "" {
-					retainFixtureExecutables(evidence.dir, r.artifacts, evidence.attempts)
-				}
-				if err != nil {
-					evidence.issue = fmt.Sprintf("attempt evidence unavailable: %v", err)
-					if evidence.runnerError != "" && errors.Is(err, os.ErrNotExist) {
-						evidence.issue = "fixture runner failed before recording attempts; see its log"
-					}
-					if w.Suite == "kwin" && (w.Case == "window-close" || w.Case == "window-close-dispatch") && errors.Is(err, os.ErrNotExist) {
-						if issue, failed := kwinClosePreflight(evidence.dir); issue != "" {
-							evidence.issue, evidence.failed = issue, failed
-						}
-					}
-				}
-				if len(fixtureCases) > 1 && slices.ContainsFunc(evidence.attempts, func(a attempt) bool {
-					return !slices.Contains(fixtureCases, a.Test)
-				}) {
-					evidence.issue = "attempt evidence does not identify a selected fixture workload"
-				}
-			}
+			evidence = r.stageEvidence(plan, kwinSharedRuns, w, name, kwinGroup, phase, fixtureCases, reps, seed)
 			runs[key] = evidence
 		}
-		row := comparison{Workload: w, Stage: phase, Seed: seed, Trials: reps, Evidence: evidence.dir,
-			SingleBuild: r.singleBuild, Command: evidence.argv, RunnerError: evidence.runnerError, Issue: evidence.issue, Failed: evidence.failed, Host: evidence.host}
-		if w.Suite == "sway" && evidence.runnerError != "" {
-			if issue, failed := swayMissingIDPreflight(evidence.dir, w.Case); issue != "" {
-				row.Issue, row.Failed = issue, failed
-			}
-		}
-		if row.Issue == "" {
-			row.measure(evidence.attempts, gain, regress)
-			if r.sharedHost || r.maxCPUPressureDelta >= 0 {
-				row.checkHostPairs(r.maxCPUPressureDelta)
-				row.checkPeerHostPairs(r.maxCPUPressureDelta)
-			}
-		}
-		rows = append(rows, row)
+		rows = append(rows, r.stageRow(w, phase, reps, seed, evidence, gain, regress))
 	}
 	return rows
 }
@@ -1044,56 +1168,112 @@ func loadAttempts(path string) ([]attempt, error) {
 	return attempts, scanner.Err()
 }
 
+func attemptMatchesWorkload(attempt attempt, w workload) bool {
+	if w.Suite == "command" && (attempt.Command != w.Case || (w.Variant != "" && attempt.Variant != w.Variant)) {
+		return false
+	}
+	if usesFocusedFixture(w) && attempt.Test != "" && attempt.Test != w.Case {
+		return false
+	}
+	return true
+}
+
+func validateObservation(tools map[string]*observations, attempt attempt, index, reps int) (string, *observations, int, error) {
+	tool := attempt.Tool
+	if attempt.Binary != "" {
+		tool = attempt.Binary
+	}
+	if tool == "" || attempt.Iteration == nil || *attempt.Iteration < 0 || *attempt.Iteration > reps {
+		return "", nil, 0, fmt.Errorf("missing tool or invalid iteration at attempt %d", index+1)
+	}
+	iteration := *attempt.Iteration
+	series := tools[tool]
+	if series == nil {
+		series = &observations{Seen: make(map[int]bool), Times: make(map[int]float64), HostBefore: make(map[int]float64)}
+		tools[tool] = series
+	}
+	if series.Seen[iteration] {
+		return "", nil, 0, fmt.Errorf("duplicate attempt for %s iteration %d; select #VARIANT for a command with multiple scenarios", tool, iteration)
+	}
+	if attempt.Warmup != (iteration == 0) {
+		return "", nil, 0, fmt.Errorf("invalid warmup for %s iteration %d", tool, iteration)
+	}
+	series.Seen[iteration] = true
+	if p, ok := attempt.HostBefore["cpu"]; ok && p.Avg10 >= 0 && p.Avg10 <= 100 && !math.IsNaN(p.Avg10) {
+		series.HostBefore[iteration] = p.Avg10
+	}
+	return tool, series, iteration, nil
+}
+
+func recordObservation(series *observations, attempt attempt, iteration int, metric string) bool {
+	if attempt.Error != "" || (attempt.OK != nil && !*attempt.OK) {
+		series.Errors++
+		if attempt.FailurePhase == "setup" {
+			series.SetupErrors++
+		}
+		return false
+	}
+	if attempt.Warmup {
+		return false
+	}
+	elapsed := attempt.time(metric)
+	if elapsed == nil || *elapsed <= 0 {
+		series.Missing++
+		return false
+	}
+	series.Times[iteration] = *elapsed
+	return true
+}
+
+func summarizeObservation(series *observations, rss []int64, samples cpuSamples, reps int) {
+	if len(rss) > 0 {
+		slices.Sort(rss)
+		n := len(rss)
+		series.PeakRSS = &peakRSSSummary{
+			Samples:   n,
+			MedianKiB: (float64(rss[(n-1)/2]) + float64(rss[n/2])) / 2,
+			P95KiB:    rss[(95*n+99)/100-1],
+		}
+	}
+	if len(samples.user) > 0 {
+		slices.Sort(samples.user)
+		slices.Sort(samples.system)
+		series.CPU = &cpuBreakdown{
+			Samples:        len(samples.user),
+			UserMedianMS:   median(samples.user),
+			SystemMedianMS: median(samples.system),
+		}
+	}
+	series.Samples = len(series.Times)
+	values := make([]float64, 0, len(series.Times))
+	for _, ms := range series.Times {
+		values = append(values, ms)
+	}
+	slices.Sort(values)
+	if len(values) > 0 {
+		series.Median = median(values)
+		series.P95 = values[(95*len(values)+99)/100-1]
+	}
+	if series.complete(reps) && len(values) >= 100 {
+		series.P99 = values[(99*len(values)+99)/100-1]
+	}
+}
+
 func readObservations(attempts []attempt, w workload, reps int) (map[string]*observations, error) {
 	tools := make(map[string]*observations)
 	breakdowns := make(map[string]cpuSamples)
 	peakRSS := make(map[string][]int64)
 	for index, attempt := range attempts {
-		if w.Suite == "command" && (attempt.Command != w.Case || (w.Variant != "" && attempt.Variant != w.Variant)) {
+		if !attemptMatchesWorkload(attempt, w) {
 			continue
 		}
-		if usesFocusedFixture(w) && attempt.Test != "" && attempt.Test != w.Case {
+		tool, series, iteration, err := validateObservation(tools, attempt, index, reps)
+		if err != nil {
+			return nil, err
+		}
+		if !recordObservation(series, attempt, iteration, w.Metric) {
 			continue
 		}
-		tool := attempt.Tool
-		if attempt.Binary != "" {
-			tool = attempt.Binary
-		}
-		if tool == "" || attempt.Iteration == nil || *attempt.Iteration < 0 || *attempt.Iteration > reps {
-			return nil, fmt.Errorf("missing tool or invalid iteration at attempt %d", index+1)
-		}
-		iteration := *attempt.Iteration
-		series := tools[tool]
-		if series == nil {
-			series = &observations{Seen: make(map[int]bool), Times: make(map[int]float64), HostBefore: make(map[int]float64)}
-			tools[tool] = series
-		}
-		if series.Seen[iteration] {
-			return nil, fmt.Errorf("duplicate attempt for %s iteration %d; select #VARIANT for a command with multiple scenarios", tool, iteration)
-		}
-		if attempt.Warmup != (iteration == 0) {
-			return nil, fmt.Errorf("invalid warmup for %s iteration %d", tool, iteration)
-		}
-		series.Seen[iteration] = true
-		if p, ok := attempt.HostBefore["cpu"]; ok && p.Avg10 >= 0 && p.Avg10 <= 100 && !math.IsNaN(p.Avg10) {
-			series.HostBefore[iteration] = p.Avg10
-		}
-		if attempt.Error != "" || (attempt.OK != nil && !*attempt.OK) {
-			series.Errors++
-			if attempt.FailurePhase == "setup" {
-				series.SetupErrors++
-			}
-			continue
-		}
-		if attempt.Warmup {
-			continue
-		}
-		elapsed := attempt.time(w.Metric)
-		if elapsed == nil || *elapsed <= 0 {
-			series.Missing++
-			continue
-		}
-		series.Times[iteration] = *elapsed
 		if w.Metric == "cpu" {
 			samples := breakdowns[tool]
 			samples.add(attempt)
@@ -1108,37 +1288,7 @@ func readObservations(attempts []attempt, w workload, reps int) (map[string]*obs
 		}
 	}
 	for tool, series := range tools {
-		if rss := peakRSS[tool]; len(rss) > 0 {
-			slices.Sort(rss)
-			n := len(rss)
-			series.PeakRSS = &peakRSSSummary{
-				Samples:   n,
-				MedianKiB: (float64(rss[(n-1)/2]) + float64(rss[n/2])) / 2,
-				P95KiB:    rss[(95*n+99)/100-1],
-			}
-		}
-		if samples := breakdowns[tool]; len(samples.user) > 0 {
-			slices.Sort(samples.user)
-			slices.Sort(samples.system)
-			series.CPU = &cpuBreakdown{
-				Samples:        len(samples.user),
-				UserMedianMS:   median(samples.user),
-				SystemMedianMS: median(samples.system),
-			}
-		}
-		series.Samples = len(series.Times)
-		values := make([]float64, 0, len(series.Times))
-		for _, ms := range series.Times {
-			values = append(values, ms)
-		}
-		slices.Sort(values)
-		if len(values) > 0 {
-			series.Median = median(values)
-			series.P95 = values[(95*len(values)+99)/100-1]
-		}
-		if series.complete(reps) && len(values) >= 100 {
-			series.P99 = values[(99*len(values)+99)/100-1]
-		}
+		summarizeObservation(series, peakRSS[tool], breakdowns[tool], reps)
 	}
 	return tools, nil
 }
@@ -1216,14 +1366,7 @@ func (row *comparison) measure(attempts []attempt, gain, regress float64) {
 	}
 	row.rankPeers()
 	if !candidate.complete(row.Trials) {
-		switch {
-		case candidate != nil && candidate.SetupErrors > 0:
-			row.Issue = fmt.Sprintf("fixture setup failed in %d of %d candidate attempts", candidate.SetupErrors, len(candidate.Seen))
-		case candidate != nil && len(candidate.Seen) == row.Trials+1 && candidate.Errors > 0:
-			row.Issue, row.Failed = fmt.Sprintf("%d candidate attempts failed verification", candidate.Errors), true
-		default:
-			row.Issue = "candidate lacks complete verified measurements"
-		}
+		row.markIncompleteCandidate(candidate)
 		return
 	}
 	if row.RunnerError != "" {
@@ -1233,6 +1376,22 @@ func (row *comparison) measure(attempts []attempt, gain, regress float64) {
 	if row.SingleBuild {
 		return
 	}
+	row.measurePairs(candidate, reference, gain, regress)
+}
+
+func (row *comparison) markIncompleteCandidate(candidate *observations) {
+
+	switch {
+	case candidate != nil && candidate.SetupErrors > 0:
+		row.Issue = fmt.Sprintf("fixture setup failed in %d of %d candidate attempts", candidate.SetupErrors, len(candidate.Seen))
+	case candidate != nil && len(candidate.Seen) == row.Trials+1 && candidate.Errors > 0:
+		row.Issue, row.Failed = fmt.Sprintf("%d candidate attempts failed verification", candidate.Errors), true
+	default:
+		row.Issue = "candidate lacks complete verified measurements"
+	}
+}
+
+func (row *comparison) measurePairs(candidate, reference *observations, gain, regress float64) {
 	deltas := make([]float64, row.Trials)
 	gains, losses, guards := 0, 0, 0
 	for i := 1; i <= row.Trials; i++ {

@@ -66,25 +66,26 @@ func PollCondition(ctx context.Context, attempts int, interval time.Duration, do
 	return pollCondition(ctx, nil, attempts, interval, done)
 }
 
+func readinessInterrupted(ctx context.Context, process *SessionProcess, exited <-chan struct{}) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-exited:
+		if process.waitErr != nil {
+			return fmt.Errorf("managed process exited before readiness: %w", process.waitErr)
+		}
+		return errors.New("managed process exited before readiness")
+	default:
+		return nil
+	}
+}
 func pollCondition(ctx context.Context, process *SessionProcess, attempts int, interval time.Duration, done func() bool) error {
 	var exited <-chan struct{}
 	if process != nil {
 		exited = process.waitDone
 	}
-	interrupted := func() error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		select {
-		case <-exited:
-			if process.waitErr != nil {
-				return fmt.Errorf("managed process exited before readiness: %w", process.waitErr)
-			}
-			return errors.New("managed process exited before readiness")
-		default:
-			return nil
-		}
-	}
+	interrupted := func() error { return readinessInterrupted(ctx, process, exited) }
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	// Fresh managed sockets often become ready before the first regular

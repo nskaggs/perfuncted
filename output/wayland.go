@@ -62,6 +62,7 @@ func NewWaylandListerContext(ctx context.Context, sock string) (*WaylandLister, 
 	return newWaylandListerContext(ctx, sock, false)
 }
 
+//nolint:gocyclo // Registry discovery and output binding share one Wayland session and failure cleanup boundary.
 func newWaylandListerContext(ctx context.Context, sock string, oneShot bool) (*WaylandLister, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {

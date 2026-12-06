@@ -163,6 +163,8 @@ func writeKWinScript(buildJS func() string) (string, error) {
 // runScript exports a per-operation callback, loads a temporary script, and
 // waits for KWin to report the result. The script and callback are removed
 // before returning.
+//
+//nolint:gocyclo // The compositor script transaction owns load, start, reply, cancellation and bounded unload ordering.
 func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(destination, iface string) string) (result string, resultErr error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -914,6 +916,8 @@ func (k *KWinScriptManager) InfoByID(ctx context.Context, id string) (Info, erro
 }
 
 // CheckWindowID reports whether the native ID still identifies a normal window.
+//
+//nolint:gocyclo // Compositor-specific lookup and identity evidence checks must fail closed independently.
 func (k *KWinScriptManager) CheckWindowID(ctx context.Context, id string) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -1029,6 +1033,7 @@ func (k *KWinScriptManager) GeometryInfoByID(ctx context.Context, id string) (In
 	return k.InfoByID(ctx, id)
 }
 
+//nolint:gocyclo // Native geometry reply parsing and validity checks form one compositor observation.
 func (k *KWinScriptManager) nativeGeometry(ctx context.Context, id string, requireCaption bool) (Info, bool, error) {
 	reply := k.conn.Object(kwinScriptSvc, "/KWin").CallWithContext(ctx, "org.kde.KWin.getWindowInfo", 0, id)
 	if err := ctx.Err(); err != nil {

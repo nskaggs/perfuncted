@@ -34,6 +34,7 @@ func writeFindColor(ctx context.Context, openPF sessionOpener, out io.Writer, re
 	return writeCLIOutput(out, "%d,%d\n", pt.X, pt.Y)
 }
 
+//nolint:gocyclo // Independent Cobra subcommands and their validation closures are counted together by this heuristic.
 func findCmd(
 	openPF sessionOpener,
 ) *cobra.Command {

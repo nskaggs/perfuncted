@@ -131,10 +131,7 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Screenshotter, err
 	}
 	kwin := func() (Screenshotter, error) { return NewKWinShotBackendForBusContext(ctx, bus) }
 	if selected != "" {
-		if selected != "kwin-shot2" || kind != compositor.KDE {
-			return nil, fmt.Errorf("screen: unsupported explicit backend %q for this session", selected)
-		}
-		return openScreenBackends(ctx, nil, kwin)
+		return openExplicitScreenBackend(ctx, selected, kind == compositor.KDE, kwin)
 	}
 
 	wlr := func() (Screenshotter, error) { return NewWlrScreencopyBackendForSocketContext(ctx, socket) }
@@ -160,6 +157,13 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Screenshotter, err
 		}
 		return openScreenBackends(ctx, errors.New("screen: unsupported Wayland compositor"), wlr, ext, portal)
 	}
+}
+
+func openExplicitScreenBackend(ctx context.Context, selected string, kde bool, kwin func() (Screenshotter, error)) (Screenshotter, error) {
+	if selected != "kwin-shot2" || !kde {
+		return nil, fmt.Errorf("screen: unsupported explicit backend %q for this session", selected)
+	}
+	return openScreenBackends(ctx, nil, kwin)
 }
 
 // openScreenBackends owns acquisition until a usable backend can be returned.

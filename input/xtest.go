@@ -243,6 +243,10 @@ func keysymForName(name string) xproto.Keysym {
 			return xproto.Keysym(c)
 		}
 	}
+	return namedX11Keysym(name)
+}
+
+func namedX11Keysym(name string) xproto.Keysym { //nolint:gocyclo // Declarative keysym alias mapping keeps constant cases allocation-free.
 	switch name {
 	case "space":
 		return 0x20
@@ -860,15 +864,7 @@ func (b *XTestBackend) typeTextRune(ctx context.Context, ch rune, scratch []xpro
 	}
 	if level == 0 && b.delay == 0 {
 		if conn, ok := b.conn.(*x11.XgbConnection); ok {
-			// Queue both halves before checking them. Waiting between
-			// them would cost a second round trip for an unpaced tap.
-			press := conn.FakeInputChecked(xproto.KeyPress, byte(kc), xproto.TimeCurrentTime, b.root, 0, 0, 0)
-			release := conn.FakeInputChecked(xproto.KeyRelease, byte(kc), xproto.TimeCurrentTime, b.root, 0, 0, 0)
-			conn.Sync()
-			if releaseErr := release.Check(); releaseErr != nil {
-				return errors.Join(press.Check(), releaseErr, b.keyUpKC(kc), ctx.Err())
-			}
-			return errors.Join(press.Check(), ctx.Err())
+			return b.unpacedTextTap(ctx, conn, kc)
 		}
 	}
 	required, err := b.levelModifiersInto(scratch, level)
@@ -918,6 +914,18 @@ func (b *XTestBackend) typeTextRune(ctx context.Context, ch rune, scratch []xpro
 		return releaseApplied(errors.Join(err, b.keyUpKC(kc)))
 	}
 	return nil
+}
+
+func (b *XTestBackend) unpacedTextTap(ctx context.Context, conn *x11.XgbConnection, kc xproto.Keycode) error {
+	// Queue both halves before checking them. Waiting between
+	// them would cost a second round trip for an unpaced tap.
+	press := conn.FakeInputChecked(xproto.KeyPress, byte(kc), xproto.TimeCurrentTime, b.root, 0, 0, 0)
+	release := conn.FakeInputChecked(xproto.KeyRelease, byte(kc), xproto.TimeCurrentTime, b.root, 0, 0, 0)
+	conn.Sync()
+	if releaseErr := release.Check(); releaseErr != nil {
+		return errors.Join(press.Check(), releaseErr, b.keyUpKC(kc), ctx.Err())
+	}
+	return errors.Join(press.Check(), ctx.Err())
 }
 
 func (b *XTestBackend) keyDownKC(kc xproto.Keycode) error {

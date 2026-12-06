@@ -20,6 +20,8 @@ var clipboardTextTypes = []string{waylandClipboardUTF8, "text/plain", "UTF8_STRI
 
 // ServeWaylandOwner owns the selection until the compositor cancels it. The
 // parent passes private, seekable input and a separate readiness descriptor.
+//
+//nolint:gocyclo // Owner handshake, input-file validation and selection publication share one connection lifetime.
 func ServeWaylandOwner(ctx context.Context, socket string, input, ready *os.File) error {
 	status, err := ready.Stat()
 	if err != nil || status.Mode()&(os.ModeNamedPipe|os.ModeSocket) == 0 {

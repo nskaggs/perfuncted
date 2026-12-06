@@ -420,6 +420,8 @@ func (s WindowBundle) windowSnapshotError(ctx context.Context, operation string,
 
 // ResolveID selects the exact native identifier, with a numeric alias fallback.
 // When unique is true, more than one matching native or numeric ID is an error.
+//
+//nolint:gocyclo // Exact-ID discovery uses backend-specific snapshots and revalidation before constructing a stable handle.
 func (s WindowBundle) ResolveID(id string, unique bool) (_ *Window, err error) {
 	if id == "" {
 		return nil, fmt.Errorf("window ID must be non-empty: %w", window.ErrInvalidArgument)
@@ -527,6 +529,8 @@ func (s WindowBundle) ResolveID(id string, unique bool) (_ *Window, err error) {
 // ActivateID resolves and requests focus for the native ID. It returns the
 // selected window and whether the compositor observed focus during the
 // request. When no focus was observed, use the returned window to wait for it.
+//
+//nolint:gocyclo // Activation and observation must preserve the selected stable identity and session authorization.
 func (s WindowBundle) ActivateID(id string) (_ *Window, focused bool, err error) {
 	var requestActivate func(context.Context, string) (window.Info, error)
 	var reportsFocus bool
@@ -592,6 +596,7 @@ func (s WindowBundle) CloseIDObserved(id string) (*Window, bool, error) {
 	return s.closeID(id, true)
 }
 
+//nolint:gocyclo // Close dispatch and observed close outcomes retain the same verified window identity and cancellation boundary.
 func (s WindowBundle) closeID(id string, observe bool) (_ *Window, closed bool, err error) {
 	if s.state == nil {
 		return nil, false, ErrNilSession

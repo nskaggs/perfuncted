@@ -15,6 +15,8 @@ import (
 
 // readX11Selection claims only UTF8_STRING conversions. After conversion is
 // requested, only an explicit refusal permits a second request via the helper.
+//
+//nolint:gocyclo // Selection negotiation owns one temporary X11 requestor and its cleanup across the conversion handshake.
 func readX11Selection(ctx context.Context, display string, primary bool) (value string, accepted bool, err error) {
 	conn, err := xgb.NewConnDisplayContext(ctx, display)
 	if err != nil {
@@ -87,6 +89,7 @@ func readX11Selection(ctx context.Context, display string, primary bool) (value 
 	}
 }
 
+//nolint:gocyclo // INCR transfer acknowledgement, byte limits, property framing and cancellation are one receive state machine.
 func readX11SelectionProperty(conn *xgb.Conn, requestor xproto.Window, property, target, incr xproto.Atom) (string, error) {
 	reply, err := getX11SelectionProperty(conn, requestor, property, maxExternalClipboardBytes)
 	if err != nil {

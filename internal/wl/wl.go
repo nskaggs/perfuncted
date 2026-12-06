@@ -369,6 +369,8 @@ func (ctx *Context) Dispatch() error {
 }
 
 // dispatch reads and dispatches exactly one Wayland message.
+//
+//nolint:gocyclo // Wayland frame validation, buffered reads, descriptor handling and synchronous dispatch form one wire state machine.
 func (ctx *Context) dispatch() error {
 	// If the underlying connection is nil (tests may construct zero-value Contexts),
 	// treat dispatch as a no-op rather than panicking.

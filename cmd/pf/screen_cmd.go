@@ -910,31 +910,14 @@ plain format for quick interactive checks.`,
 func writePackedRGBAPixels(ctx context.Context, dst io.Writer, img image.Image) error {
 	bounds := img.Bounds()
 	width := bounds.Dx()
-	if bounds.Empty() || bounds.Dy() <= 0 || width <= 0 || width > int(^uint(0)>>1)/4 {
+	if invalidPackedFrameBounds(bounds) {
 		return fmt.Errorf("screen: invalid RGBA frame bounds %v", bounds)
 	}
 	rgba, packed := img.(*image.RGBA)
 	const largeFrameBytes = 16 * 1024 * 1024
 	if packed && rgba.Stride == width*4 && bounds.Dy() <= len(rgba.Pix)/rgba.Stride &&
 		bounds.Dy() > largeFrameBytes/rgba.Stride {
-		// Large packed frames benefit from fewer writes. Keep the batch
-		// size bounded so cancellation is checked during output.
-		remaining := rgba.Pix[:bounds.Dy()*rgba.Stride]
-		for len(remaining) != 0 {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			chunk := remaining[:min(len(remaining), 64*1024)]
-			n, err := dst.Write(chunk)
-			if err != nil {
-				return err
-			}
-			if n != len(chunk) {
-				return io.ErrShortWrite
-			}
-			remaining = remaining[n:]
-		}
-		return nil
+		return writePackedFrame(ctx, dst, rgba.Pix[:bounds.Dy()*rgba.Stride])
 	}
 	var converted *image.RGBA
 	if !packed {
@@ -964,6 +947,31 @@ func writePackedRGBAPixels(ctx context.Context, dst io.Writer, img image.Image) 
 			}
 			x += n / 4
 		}
+	}
+	return nil
+}
+
+func invalidPackedFrameBounds(bounds image.Rectangle) bool {
+	return bounds.Empty() || bounds.Dy() <= 0 || bounds.Dx() <= 0 || bounds.Dx() > int(^uint(0)>>1)/4
+}
+
+func writePackedFrame(ctx context.Context, dst io.Writer, pixels []byte) error {
+	// Large packed frames benefit from fewer writes. Keep the batch
+	// size bounded so cancellation is checked during output.
+	remaining := pixels
+	for len(remaining) != 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		chunk := remaining[:min(len(remaining), 64*1024)]
+		n, err := dst.Write(chunk)
+		if err != nil {
+			return err
+		}
+		if n != len(chunk) {
+			return io.ErrShortWrite
+		}
+		remaining = remaining[n:]
 	}
 	return nil
 }

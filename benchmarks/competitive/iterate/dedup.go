@@ -102,8 +102,29 @@ func deduplicateEvidence() error {
 		return fmt.Errorf("archive must be a subdirectory of %s", evidence)
 	}
 
+	groups, err := collectArtifactGroups(root)
+	if err != nil {
+		return err
+	}
+	var links, bytes int64
+	for _, paths := range groups {
+		groupLinks, groupBytes, groupErr := deduplicateArtifactGroup(paths, *apply)
+		if groupErr != nil {
+			return groupErr
+		}
+		links += groupLinks
+		bytes += groupBytes
+	}
+	mode := "eligible"
+	if *apply {
+		mode = "linked"
+	}
+	fmt.Printf("%s | %d identical artifact paths | %d bytes of single-link copies\n", mode, links, bytes)
+	return nil
+}
+func collectArtifactGroups(root string) (map[artifactKey][]string, error) {
 	groups := make(map[artifactKey][]string)
-	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -128,63 +149,60 @@ func deduplicateEvidence() error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
+	return groups, nil
+}
 
+func deduplicateArtifactGroup(paths []string, apply bool) (int64, int64, error) {
+
+	if len(paths) < 2 {
+		return 0, 0, nil
+	}
 	var links, bytes int64
-	for _, paths := range groups {
-		if len(paths) < 2 {
+	type savedArtifact struct {
+		path string
+		info fs.FileInfo
+	}
+	saved := make(map[string]savedArtifact)
+	hashes := make(map[uint64]string)
+	for _, path := range paths {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return 0, 0, err
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || stat == nil {
+			return 0, 0, fmt.Errorf("missing filesystem identity")
+		}
+		inode := stat.Ino
+		digest := hashes[inode]
+		if digest == "" {
+			digest, err = fileDigest(path)
+			if err != nil {
+				return 0, 0, err
+			}
+			hashes[inode] = digest
+		}
+		canonical, ok := saved[digest]
+		if !ok {
+			saved[digest] = savedArtifact{path, info}
 			continue
 		}
-		type savedArtifact struct {
-			path string
-			info fs.FileInfo
+		if os.SameFile(info, canonical.info) {
+			continue
 		}
-		saved := make(map[string]savedArtifact)
-		hashes := make(map[uint64]string)
-		for _, path := range paths {
-			info, err := os.Lstat(path)
-			if err != nil {
-				return err
-			}
-			stat, ok := info.Sys().(*syscall.Stat_t)
-			if !ok || stat == nil {
-				return fmt.Errorf("missing filesystem identity")
-			}
-			inode := stat.Ino
-			digest := hashes[inode]
-			if digest == "" {
-				digest, err = fileDigest(path)
-				if err != nil {
-					return err
-				}
-				hashes[inode] = digest
-			}
-			canonical, ok := saved[digest]
-			if !ok {
-				saved[digest] = savedArtifact{path, info}
-				continue
-			}
-			if os.SameFile(info, canonical.info) {
-				continue
-			}
-			if *apply {
-				if err := linkArtifact(canonical.path, canonical.info, path, info); err != nil {
-					return err
-				}
-			}
-			links++
-			if stat.Nlink == 1 {
-				bytes += info.Size()
+		if apply {
+			if err := linkArtifact(canonical.path, canonical.info, path, info); err != nil {
+				return 0, 0, err
 			}
 		}
+		links++
+		if stat.Nlink == 1 {
+			bytes += info.Size()
+		}
 	}
-	mode := "eligible"
-	if *apply {
-		mode = "linked"
-	}
-	fmt.Printf("%s | %d identical artifact paths | %d bytes of single-link copies\n", mode, links, bytes)
-	return nil
+	return links, bytes, nil
 }
 
 func linkArtifact(source string, sourceInfo fs.FileInfo, target string, targetInfo fs.FileInfo) error {

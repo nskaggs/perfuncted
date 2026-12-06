@@ -50,16 +50,29 @@ func runScorecard() error {
 		return fmt.Errorf("scorecard requires baseline and champion digests, an output path, and a history directory")
 	}
 
-	type record struct {
-		path string
-		time int64
+	records, err := collectScorecardRecords(history)
+	if err != nil {
+		return err
 	}
-	var records []record
+	entries, err := scorecardEntries(records, *baseline, *champion)
+	if err != nil {
+		return err
+	}
+	return writeScorecard(*out, *baseline, *champion, sortedScorecardRows(entries))
+}
+
+type scorecardRecord struct {
+	path string
+	time int64
+}
+
+func collectScorecardRecords(history []string) ([]scorecardRecord, error) {
+	var records []scorecardRecord
 	seen := make(map[string]bool)
 	for _, root := range history {
 		children, err := os.ReadDir(root)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, child := range children {
 			if !child.IsDir() {
@@ -67,10 +80,10 @@ func runScorecard() error {
 			}
 			path := filepath.Join(root, child.Name(), "decision.json")
 			if stat, err := os.Stat(path); err == nil && !seen[path] {
-				records = append(records, record{path, stat.ModTime().UnixNano()})
+				records = append(records, scorecardRecord{path, stat.ModTime().UnixNano()})
 				seen[path] = true
 			} else if err != nil && !os.IsNotExist(err) {
-				return err
+				return nil, err
 			}
 		}
 	}
@@ -81,15 +94,19 @@ func runScorecard() error {
 		return records[i].time < records[j].time
 	})
 
+	return records, nil
+}
+
+func scorecardEntries(records []scorecardRecord, baseline, champion string) (map[[2]string]*scoreRow, error) {
 	entries := make(map[[2]string]*scoreRow)
 	for _, record := range records {
 		data, err := os.ReadFile(record.path)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var result report
 		if err := json.Unmarshal(data, &result); err != nil {
-			return fmt.Errorf("%s: %w", record.path, err)
+			return nil, fmt.Errorf("%s: %w", record.path, err)
 		}
 		rows := result.Confirm
 		if len(rows) == 0 {
@@ -102,9 +119,13 @@ func runScorecard() error {
 				row = &scoreRow{Workload: key[0], Fixture: key[1]}
 				entries[key] = row
 			}
-			addScore(row, measured, result, *baseline, *champion)
+			addScore(row, measured, result, baseline, champion)
 		}
 	}
+	return entries, nil
+}
+
+func sortedScorecardRows(entries map[[2]string]*scoreRow) []scoreRow {
 	rows := make([]scoreRow, 0, len(entries))
 	for _, row := range entries {
 		rows = append(rows, *row)
@@ -120,16 +141,20 @@ func runScorecard() error {
 		}
 		return a.Workload < b.Workload
 	})
+	return rows
+}
+
+func writeScorecard(out, baseline, champion string, rows []scoreRow) error {
 	scorecard := struct {
 		BaselineSHA string
 		ChampionSHA string
 		Workloads   []scoreRow
-	}{*baseline, *champion, rows}
+	}{baseline, champion, rows}
 	data, err := json.MarshalIndent(scorecard, "", "  ")
 	if err != nil {
 		return err
 	}
-	pending, err := os.CreateTemp(filepath.Dir(*out), ".scorecard-*")
+	pending, err := os.CreateTemp(filepath.Dir(out), ".scorecard-*")
 	if err != nil {
 		return err
 	}
@@ -141,7 +166,7 @@ func runScorecard() error {
 	if err := pending.Close(); err != nil {
 		return err
 	}
-	return os.Rename(pending.Name(), *out)
+	return os.Rename(pending.Name(), out)
 }
 
 func priorityGap(row scoreRow) float64 {
@@ -190,95 +215,119 @@ func scoreFixture(r report, c comparison) string {
 			}
 		}
 	}
-	for _, arg := range c.Command {
+	settings = appendFixtureCommandSettings(settings, c.Command)
+	slices.Sort(settings)
+	return strings.Join(settings, " ")
+}
+
+func appendFixtureCommandSettings(settings, command []string) []string {
+	for _, arg := range command {
 		name, _, _ := strings.Cut(arg, "=")
 		if slices.Contains([]string{"--batch-input-only", "--a11y-background", "--a11y-controls",
 			"--exact-a11y-result", "--lifecycle-background", "--ocr-layout", "--executable-cache", "--legacy-x11-title", "--x11-capture-size", "--matched-session-owner"}, name) {
 			settings = append(settings, arg)
 		}
 	}
-	slices.Sort(settings)
-	return strings.Join(settings, " ")
+	return settings
 }
 
-func addScore(dst *scoreRow, c comparison, r report, baseline, champion string) {
+func scoreEligible(c *comparison, r report, baseline, champion string) bool {
 	// A timing row must clear the fixture's correctness and completeness gates.
 	if c.Trials < 3 {
-		return
+		return false
 	}
 	if c.SingleBuild {
-		if r.Verdict != "measured" || c.RunnerError != "" || c.Issue != "" ||
-			r.Binaries["candidate"] != r.Binaries["reference"] || c.Pairs != 0 || c.Tools["reference"] != nil {
-			return
-		}
+		return validSingleBuildScore(c, r)
 	} else if c.RunnerError != "" || c.Issue != "" || c.Pairs != c.Trials {
 		if r.Verdict != "measured" || (c.Issue != unverifiedReference && c.Issue != unverifiedPeer) ||
 			r.Binaries["reference"] != baseline || r.Binaries["candidate"] != champion {
-			return
+			return false
 		}
-		// Recover verified arms from the original attempts, including
-		// warmups, when another executable's operation failed.
-		path := filepath.Join(c.Evidence, c.Workload.Suite, "attempts.jsonl")
-		switch c.Workload.Suite {
-		case "command":
-			path = filepath.Join(c.Evidence, "trials.jsonl")
-		case "kwin":
-			path = filepath.Join(c.Evidence, c.Workload.Case+"-attempts.jsonl")
-		}
-		attempts, err := loadAttempts(path)
-		if err != nil || c.recordObservations(attempts) != nil {
-			return
-		}
-		for tool, series := range c.Tools {
-			if !series.complete(c.Trials) {
-				if len(series.Seen) != c.Trials+1 || series.SetupErrors > 0 {
-					return
-				}
-				delete(c.Tools, tool)
+		return recoverVerifiedArms(c, r)
+	}
+	return true
+}
+
+func validSingleBuildScore(c *comparison, r report) bool {
+	return r.Verdict == "measured" && c.RunnerError == "" && c.Issue == "" &&
+		r.Binaries["candidate"] == r.Binaries["reference"] && c.Pairs == 0 && c.Tools["reference"] == nil
+}
+
+func recoverVerifiedArms(c *comparison, r report) bool {
+	// Recover verified arms from the original attempts, including
+	// warmups, when another executable's operation failed.
+	path := filepath.Join(c.Evidence, c.Workload.Suite, "attempts.jsonl")
+	switch c.Workload.Suite {
+	case "command":
+		path = filepath.Join(c.Evidence, "trials.jsonl")
+	case "kwin":
+		path = filepath.Join(c.Evidence, c.Workload.Case+"-attempts.jsonl")
+	}
+	attempts, err := loadAttempts(path)
+	if err != nil || c.recordObservations(attempts) != nil {
+		return false
+	}
+	for tool, series := range c.Tools {
+		if !series.complete(c.Trials) {
+			if len(series.Seen) != c.Trials+1 || series.SetupErrors > 0 {
+				return false
 			}
-		}
-		c.rankPeers()
-		if r.MaxCPUPressureDelta != nil {
-			c.checkPeerHostPairs(*r.MaxCPUPressureDelta)
+			delete(c.Tools, tool)
 		}
 	}
-	measurement := func(tool string) *scoreMeasurement {
-		m := c.Tools[tool]
-		if m == nil || m.Samples != c.Trials || m.Errors != 0 || m.Missing != 0 || m.Median <= 0 {
-			return nil
-		}
-		return &scoreMeasurement{
-			Tool: tool, Digest: r.Binaries[tool], Evidence: c.Evidence, Stage: c.Stage,
-			CheckoutHead: r.Revision, Trials: c.Trials, Median: m.Median, P95: m.P95,
-			P99: m.P99, PeakRSS: m.PeakRSS,
-		}
+	c.rankPeers()
+	if r.MaxCPUPressureDelta != nil {
+		c.checkPeerHostPairs(*r.MaxCPUPressureDelta)
 	}
-	var peer *scoreMeasurement
+	return true
+}
+
+func scoreArm(c comparison, r report, tool string) *scoreMeasurement {
+	m := c.Tools[tool]
+	if m == nil || m.Samples != c.Trials || m.Errors != 0 || m.Missing != 0 || m.Median <= 0 {
+		return nil
+	}
+	return &scoreMeasurement{
+		Tool: tool, Digest: r.Binaries[tool], Evidence: c.Evidence, Stage: c.Stage,
+		CheckoutHead: r.Revision, Trials: c.Trials, Median: m.Median, P95: m.P95,
+		P99: m.P99, PeakRSS: m.PeakRSS,
+	}
+}
+
+func selectScoreArms(dst *scoreRow, c comparison, r report, baseline, champion string) (peer, current, matched *scoreMeasurement) {
+
 	if c.Workload.comparablePeerTiming() {
-		peer = measurement(c.FastestPeer)
+		peer = scoreArm(c, r, c.FastestPeer)
 	}
-	var current, matched *scoreMeasurement
+
 	for _, tool := range []string{"candidate", "reference"} {
-		m := measurement(tool)
+		m := scoreArm(c, r, tool)
 		if m == nil || m.Digest == "" {
 			continue
 		}
 		if m.Digest == baseline && preferred(dst.Baseline, m) {
 			dst.Baseline = m
 		}
-		if matched == nil && peer != nil && (m.Digest == champion || m.Digest != baseline &&
-			(tool == "reference" || r.Verdict == "accept" && c.Stage == "confirm")) {
+		acceptedOther := acceptedScoreArm(m, baseline, tool, r.Verdict, c.Stage)
+		if matched == nil && peer != nil && (m.Digest == champion || acceptedOther) {
 			matched = m
 		}
 		if m.Digest == champion {
 			if current == nil {
 				current = m
 			}
-		} else if m.Digest != baseline && (tool == "reference" || r.Verdict == "accept" && c.Stage == "confirm") &&
-			preferred(dst.LastOther, m) {
+		} else if acceptedOther && preferred(dst.LastOther, m) {
 			dst.LastOther = m
 		}
 	}
+	return
+}
+
+func acceptedScoreArm(m *scoreMeasurement, baseline, tool, verdict, stage string) bool {
+	return m.Digest != baseline && (tool == "reference" || verdict == "accept" && stage == "confirm")
+}
+
+func updateMatchedScore(dst *scoreRow, peer, current, matched *scoreMeasurement) {
 	if matched != nil {
 		last := dst.LastMatch
 		if last == nil || last.Perfuncted.Digest != matched.Digest ||
@@ -310,6 +359,14 @@ func addScore(dst *scoreRow, c comparison, r report, baseline, champion string) 
 			dst.Gap = &gap
 		}
 	}
+}
+
+func addScore(dst *scoreRow, c comparison, r report, baseline, champion string) {
+	if !scoreEligible(&c, r, baseline, champion) {
+		return
+	}
+	peer, current, matched := selectScoreArms(dst, c, r, baseline, champion)
+	updateMatchedScore(dst, peer, current, matched)
 }
 
 func preferred(old, next *scoreMeasurement) bool {

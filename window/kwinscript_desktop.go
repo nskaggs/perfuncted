@@ -97,6 +97,8 @@ callDBus(%q,'/',%q,'ReportWindows',JSON.stringify(items));
 
 // desktopProperties reads the list and current ID together. A missing
 // interface uses the scripting path for older KWin versions.
+//
+//nolint:gocyclo // D-Bus property reply decoding and validation retain one desktop inventory observation.
 func (k *KWinScriptManager) desktopProperties(ctx context.Context) ([]DesktopInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -204,6 +206,7 @@ callDBus(%q,'/',%q,'ReportWindows',failure ? %q+failure : (ok ? %q : %q));
 	return kwinActionResultByID(id, result)
 }
 
+//nolint:gocyclo // Desktop selection, property mutation and observation must preserve the transaction and reject mismatches.
 func (k *KWinScriptManager) switchDesktopProperty(ctx context.Context, id string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return true, err
