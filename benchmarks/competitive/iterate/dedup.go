@@ -65,9 +65,12 @@ func retainFixtureExecutable(stageDir, artifacts, path string, identity executab
 	if err != nil {
 		return err
 	}
-	stat := info.Sys().(*syscall.Stat_t)
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat == nil {
+		return fmt.Errorf("missing filesystem identity")
+	}
 	if !info.Mode().IsRegular() || info.Mode()&0100 == 0 || stat.Nlink != 1 ||
-		identity != (executableIdentity{uint64(stat.Dev), uint64(stat.Ino), info.Size()}) {
+		identity != (executableIdentity{stat.Dev, stat.Ino, info.Size()}) {
 		return fmt.Errorf("file does not match the private inode recorded by the fixture")
 	}
 	digest, err := fileDigest(path)
@@ -95,7 +98,7 @@ func deduplicateEvidence() error {
 	if err != nil {
 		return err
 	}
-	if relative, err := filepath.Rel(evidence, root); err != nil || !filepath.IsLocal(relative) || relative == "." {
+	if relative, relErr := filepath.Rel(evidence, root); relErr != nil || !filepath.IsLocal(relative) || relative == "." {
 		return fmt.Errorf("archive must be a subdirectory of %s", evidence)
 	}
 
@@ -107,17 +110,20 @@ func deduplicateEvidence() error {
 		if !entry.Type().IsRegular() {
 			return nil
 		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			return infoErr
 		}
 		// Archived executables and copied fixture source are immutable inputs.
 		// Independently generated attempts and reports retain their own inodes.
 		if (info.Mode()&0111 == 0 || info.Size() < 1<<20) && filepath.Ext(path) != ".py" {
 			return nil
 		}
-		stat := info.Sys().(*syscall.Stat_t)
-		key := artifactKey{info.Size(), info.Mode(), stat.Uid, stat.Gid, uint64(stat.Dev)}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || stat == nil {
+			return fmt.Errorf("missing filesystem identity")
+		}
+		key := artifactKey{info.Size(), info.Mode(), stat.Uid, stat.Gid, stat.Dev}
 		groups[key] = append(groups[key], path)
 		return nil
 	})
@@ -141,7 +147,11 @@ func deduplicateEvidence() error {
 			if err != nil {
 				return err
 			}
-			inode := info.Sys().(*syscall.Stat_t).Ino
+			stat, ok := info.Sys().(*syscall.Stat_t)
+			if !ok || stat == nil {
+				return fmt.Errorf("missing filesystem identity")
+			}
+			inode := stat.Ino
 			digest := hashes[inode]
 			if digest == "" {
 				digest, err = fileDigest(path)
@@ -164,7 +174,7 @@ func deduplicateEvidence() error {
 				}
 			}
 			links++
-			if info.Sys().(*syscall.Stat_t).Nlink == 1 {
+			if stat.Nlink == 1 {
 				bytes += info.Size()
 			}
 		}

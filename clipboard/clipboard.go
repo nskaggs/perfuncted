@@ -408,8 +408,8 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 	if c.wayland != nil {
 		if session := c.wayland.session.Swap(nil); session != nil {
 			defer session.Close()
-			device, err := c.wayland.openDevice(readyCtx, session, false)
-			if err == nil && !device.finished && !device.invalid {
+			device, deviceErr := c.wayland.openDevice(readyCtx, session, false)
+			if deviceErr == nil && !device.finished && !device.invalid {
 				initial := device.updates
 				observeWrite = func(ctx context.Context, want string) bool {
 					return device.waitForWrite(ctx, session, initial, want)
@@ -417,8 +417,8 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 			}
 		}
 	}
-	if err := readyCtx.Err(); err != nil {
-		return fmt.Errorf("clipboard set: %w", err)
+	if readyErr420 := readyCtx.Err(); readyErr420 != nil {
+		return fmt.Errorf("clipboard set: %w", readyErr420)
 	}
 	if cmd == nil {
 		cmd, done, err = c.startWaylandOwner(ctx, input, readyCancel, mime)

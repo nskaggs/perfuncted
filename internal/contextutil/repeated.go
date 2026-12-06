@@ -2,6 +2,7 @@ package contextutil
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -97,7 +98,7 @@ func (d *repeatedPointerDeadline) Deadline() (time.Time, bool) {
 
 func (d *repeatedPointerDeadline) Err() error {
 	if err := d.Context.Err(); err != nil {
-		if context.Cause(d.Context) == (repeatedDeadlineCause{}) {
+		if errors.Is(context.Cause(d.Context), repeatedDeadlineCause{}) {
 			return context.DeadlineExceeded
 		}
 		return err

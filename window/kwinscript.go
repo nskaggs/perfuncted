@@ -260,8 +260,8 @@ func (k *KWinScriptManager) startScript(ctx context.Context, scripting dbus.BusO
 		switch replyErr.Name {
 		case "org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.DBus.Error.UnknownInterface",
 			"org.freedesktop.DBus.Error.UnknownMethod":
-			if err := scripting.CallWithContext(ctx, kwinScriptIface+".start", 0).Err; err != nil {
-				return fmt.Errorf("window/kwinscript: start: %w", err)
+			if startErr := scripting.CallWithContext(ctx, kwinScriptIface+".start", 0).Err; startErr != nil {
+				return fmt.Errorf("window/kwinscript: start: %w", startErr)
 			}
 			return nil
 		}

@@ -126,7 +126,7 @@ func (q *qualificationReport) read(root string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Sscan(string(count), &trials); err != nil || trials < 31 || trials > 200 {
+	if _, scanErr := fmt.Sscan(string(count), &trials); scanErr != nil || trials < 31 || trials > 200 {
 		return fmt.Errorf("invalid qualification trial count in %s", root)
 	}
 	revision, err := os.ReadFile(filepath.Join(root, "revision"))
@@ -416,7 +416,7 @@ func (q qualificationReport) write(out io.Writer, portable bool) error {
 		counts[qualificationStatus(q.results[spec])]++
 	}
 	fmt.Fprintf(w, "\n## Outcomes across %d workloads\n\n", len(q.cases))
-	var states []string
+	states := make([]string, 0, len(counts))
 	for state := range counts {
 		states = append(states, state)
 	}

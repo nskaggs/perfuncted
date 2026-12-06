@@ -427,8 +427,8 @@ func (m *SwayManager) IterateWindows(ctx context.Context) iter.Seq2[Info, error]
 			yield(Info{}, fmt.Errorf("window/sway: get_tree: %w", err))
 			return
 		}
-		if err := ctx.Err(); err != nil {
-			yield(Info{}, fmt.Errorf("window/sway: iterate canceled: %w", err))
+		if ctxErr430 := ctx.Err(); ctxErr430 != nil {
+			yield(Info{}, fmt.Errorf("window/sway: iterate canceled: %w", ctxErr430))
 			return
 		}
 		root, err := parseSwayTree(raw)
@@ -621,8 +621,8 @@ func (m *SwayManager) ActiveTitle(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("window/sway: get_tree: %w", err)
 	}
-	if err := contextutil.ErrorWithCause(ctx); err != nil {
-		return "", err
+	if ctxErr624 := contextutil.ErrorWithCause(ctx); ctxErr624 != nil {
+		return "", ctxErr624
 	}
 	root, err := parseSwayTree(raw)
 	if err != nil {
@@ -950,8 +950,8 @@ func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observ
 		return Info{}, Info{}, err
 	}
 	if !observe {
-		if err := m.ActivateByID(ctx, id); err != nil {
-			return Info{}, Info{}, err
+		if activateErr := m.ActivateByID(ctx, id); activateErr != nil {
+			return Info{}, Info{}, activateErr
 		}
 		return info, Info{}, nil
 	}
@@ -960,31 +960,31 @@ func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observ
 		// The scoped CLI can use a window event for identity and a post-command
 		// seat snapshot for current focus. Fall back to a tree if either lacks
 		// the evidence needed to verify the result.
-		current, err := m.requestSwayFocusEvent(ctx, numeric)
-		if err != nil {
-			return Info{}, Info{}, err
+		current, focusErr := m.requestSwayFocusEvent(ctx, numeric)
+		if focusErr != nil {
+			return Info{}, Info{}, focusErr
 		}
 		if current.ID != 0 {
 			return info, current, nil
 		}
-		latest, err = m.query(ctx, swayMsgGetTree, "")
-		if err != nil {
-			return Info{}, Info{}, err
+		latest, focusErr = m.query(ctx, swayMsgGetTree, "")
+		if focusErr != nil {
+			return Info{}, Info{}, focusErr
 		}
 	} else if tree != nil && contextutil.SwayActivationObservation(ctx) {
 		// This one-shot command already identified the focused window on the
 		// retained IPC connection. Sway assigns a new ID to each node, so a
 		// fresh matching seat focus confirms the same window still has focus.
-		seats, err := m.requestSwayFocusSnapshot(ctx, numeric, swayMsgGetSeats)
-		if err != nil {
-			return Info{}, Info{}, err
+		seats, seatsErr := m.requestSwayFocusSnapshot(ctx, numeric, swayMsgGetSeats)
+		if seatsErr != nil {
+			return Info{}, Info{}, seatsErr
 		}
 		if swaySingleSeatFocused(seats, numeric) {
 			return info, info, nil
 		}
-		latest, err = m.query(ctx, swayMsgGetTree, "")
-		if err != nil {
-			return Info{}, Info{}, err
+		latest, seatsErr = m.query(ctx, swayMsgGetTree, "")
+		if seatsErr != nil {
+			return Info{}, Info{}, seatsErr
 		}
 	} else {
 		latest, err = m.requestSwayFocusSnapshot(ctx, numeric, swayMsgGetTree)
@@ -997,8 +997,8 @@ func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observ
 	} else {
 		resetSwayTree(tree)
 	}
-	if err := decodeSwayTree(latest, tree); err != nil {
-		return Info{}, Info{}, err
+	if decodeErr := decodeSwayTree(latest, tree); decodeErr != nil {
+		return Info{}, Info{}, decodeErr
 	}
 	current, err := swayWindowInTree(ctx, tree, numeric)
 	if err != nil {
@@ -1238,11 +1238,11 @@ func (m *SwayManager) RequestAndObserveCloseByID(ctx context.Context, id string)
 		// this one-shot socket keeps cancellation from racing with that reset.
 		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		defer stop()
-		reply, err := requestSwayCloseObservation(ctx, conn, info.ID)
+		reply, observationErr := requestSwayCloseObservation(ctx, conn, info.ID)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		return reply, err
+		return reply, observationErr
 	})
 	if err != nil || raw == nil {
 		return info, false, err

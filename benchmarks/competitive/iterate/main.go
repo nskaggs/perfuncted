@@ -694,8 +694,8 @@ func (r runner) stage(cases []workload, phase string, reps int, gain, regress fl
 					cmd.Env = append(cmd.Env, "PF_BENCH_SHARED_HOST=true")
 				}
 				evidence.host = &hostContext{Before: readHostPressure()}
-				if err := runLogged(cmd, evidence.dir+".log"); err != nil {
-					evidence.runnerError = err.Error()
+				if runErr := runLogged(cmd, evidence.dir+".log"); runErr != nil {
+					evidence.runnerError = runErr.Error()
 				}
 				evidence.host.After = readHostPressure()
 			}

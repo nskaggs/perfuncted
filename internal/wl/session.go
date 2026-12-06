@@ -188,8 +188,8 @@ func openSession(cancel context.Context, sock string, receiveFDs bool, keep func
 // syncPrivateRegistry is the first round trip on an unpublished connection.
 // Startup cancellation can close that connection directly.
 func (ctx *Context) syncPrivateRegistry(cancel context.Context, request *[24]byte) (err error) {
-	if err := cancel.Err(); err != nil {
-		return err
+	if cancelErr := cancel.Err(); cancelErr != nil {
+		return cancelErr
 	}
 	cb := &Callback{}
 	done := false

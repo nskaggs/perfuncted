@@ -35,7 +35,7 @@ func ServeWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 	data := make([]byte, int(info.Size())+1)
 	n, err := io.ReadFull(input, data)
 	_ = input.Close()
-	if err != io.EOF && err != io.ErrUnexpectedEOF {
+	if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return errors.New("clipboard owner: invalid input file")
 	}
 	data = data[:n]

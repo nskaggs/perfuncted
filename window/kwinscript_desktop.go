@@ -72,8 +72,8 @@ func (k *KWinScriptManager) ListDesktops(ctx context.Context) ([]DesktopInfo, er
 		return desktops, err
 	}
 	if k.deferScriptingCheck {
-		if err := k.Sync(ctx); err != nil {
-			return nil, err
+		if syncErr := k.Sync(ctx); syncErr != nil {
+			return nil, syncErr
 		}
 	}
 	data, err := k.runScript(ctx, func(destination, iface string) string {

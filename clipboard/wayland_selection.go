@@ -199,9 +199,9 @@ func (c *waylandClipboard) read(ctx context.Context, primary bool) (string, bool
 	// direct path. Let the helper handle other MIME formats and hints.
 	var value string
 	err = receiveWaylandClipboard(ctx, s, offer.ID(), func(reader *os.File) error {
-		var err error
-		value, err = readWaylandClipboardText(reader)
-		return err
+		var readErr error
+		value, readErr = readWaylandClipboardText(reader)
+		return readErr
 	})
 	if err != nil {
 		return "", true, fmt.Errorf("clipboard get: %w", err)
@@ -265,8 +265,8 @@ func receiveWaylandClipboard(ctx context.Context, s *wl.Session, id uint32, read
 	wl.PutUint32(request[4:8], uint32(size)<<16) // receive
 	wl.PutUint32(request[8:12], uint32(mimeSize))
 	copy(request[12:], waylandClipboardUTF8)
-	if err := s.Display.RoundTripAfter(ctx, request[:size], syscall.UnixRights(int(writer.Fd()))); err != nil {
-		return err
+	if tripErr := s.Display.RoundTripAfter(ctx, request[:size], syscall.UnixRights(int(writer.Fd()))); tripErr != nil {
+		return tripErr
 	}
 	_ = writer.Close()
 
@@ -295,7 +295,7 @@ func readWaylandClipboardText(reader *os.File) (string, error) {
 	if err == nil {
 		// Increase room for the producer only after the transfer reaches this
 		// size. The kernel may decline the request under pipe memory limits.
-		if raw, err := reader.SyscallConn(); err == nil {
+		if raw, connErr := reader.SyscallConn(); connErr == nil {
 			_ = raw.Control(func(fd uintptr) {
 				_, _ = unix.FcntlInt(fd, unix.F_SETPIPE_SZ, 1<<20)
 			})

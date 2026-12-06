@@ -404,7 +404,10 @@ func (ctx *Context) dispatch() error {
 		// Borrow this frame through dispatch, which consumes data synchronously.
 		data, _ = ctx.reader.Peek(size)
 		data = data[:size:size]
-		defer ctx.reader.Discard(size)
+		defer func() {
+			// Peek proved this frame is already buffered; dispatch consumes it synchronously.
+			_, _ = ctx.reader.Discard(size)
+		}()
 	} else if size > 0 {
 		if size > len(ctx.buf) {
 			ctx.buf = make([]byte, size)

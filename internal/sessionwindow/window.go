@@ -370,9 +370,9 @@ func (w *Target) Active(ctx context.Context) (bool, error) {
 			return false, err
 		}
 		if x11, ok := backend.(*window.X11Backend); ok {
-			ctx, cancel := w.owner.gate.BackendContext(ctx)
+			backendCtx, cancel := w.owner.gate.BackendContext(ctx)
 			defer cancel()
-			info, err := w.readAndValidateIdentity(ctx, x11.FocusIdentityByID, "info")
+			info, err := w.readAndValidateIdentity(backendCtx, x11.FocusIdentityByID, "info")
 			return info.Active, err
 		}
 	}
@@ -463,8 +463,8 @@ func (w *Target) mutateMatchingKWin(ctx context.Context, operation string, apply
 	ctx, cancel := w.owner.gate.BackendContext(ctx)
 	defer cancel()
 	matched, err := apply(ctx, w.initial)
-	if err := w.owner.mutationResult(ctx, operation, err); err != nil {
-		return err
+	if mutationErr := w.owner.mutationResult(ctx, operation, err); mutationErr != nil {
+		return mutationErr
 	}
 	if !matched {
 		return ErrIdentityChanged
@@ -519,9 +519,9 @@ func (w *Target) Close(ctx context.Context) error {
 		return w.mutateMatchingKWin(ctx, "close", kwin.CloseMatchingWindow)
 	}
 	if sway, ok := backend.(*window.SwayManager); ok {
-		ctx, cancel := w.owner.gate.BackendContext(ctx)
+		backendCtx522, cancel := w.owner.gate.BackendContext(ctx)
 		defer cancel()
-		err := sway.CloseWindowIf(ctx, w.native, func(info window.Info) error {
+		err := sway.CloseWindowIf(backendCtx522, w.native, func(info window.Info) error {
 			if err := w.owner.gate.EnsureOpen(); err != nil {
 				return err
 			}
@@ -530,7 +530,7 @@ func (w *Target) Close(ctx context.Context) error {
 			}
 			return nil
 		})
-		return w.owner.mutationResult(ctx, "close", err)
+		return w.owner.mutationResult(backendCtx522, "close", err)
 	}
 	return w.mutate(ctx, backend, "close", func(ctx context.Context) error {
 		return backend.CloseWindowByID(ctx, w.native)

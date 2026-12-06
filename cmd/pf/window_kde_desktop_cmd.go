@@ -206,8 +206,8 @@ func writeActiveWindowInfo(ctx context.Context, openPF sessionOpener, out io.Wri
 	if pf.Capability(perfuncted.CapabilityWindows).Backend == "*window.KWinScriptManager" {
 		// KWin's discovery snapshot contains the complete state.
 		// A second inventory could describe a window after it lost focus.
-		if err := ctx.Err(); err != nil {
-			return err
+		if ctxErr209 := ctx.Err(); ctxErr209 != nil {
+			return ctxErr209
 		}
 		return newCLIJSONEncoder(out).Encode(handles[0].CachedInfo())
 	}

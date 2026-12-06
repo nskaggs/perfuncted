@@ -243,7 +243,7 @@ func activateSelectedWindow(
 	if err != nil {
 		return err
 	}
-	if err := syncWindowCommand(cfg, ctx, session); err != nil {
+	if err := syncWindowCommand(ctx, cfg, session); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -285,7 +285,7 @@ func windowCommandGroup() *cobra.Command {
 	return &cobra.Command{Use: "window", Short: "Window management"}
 }
 
-func syncWindowCommand(cfg *cliConfig, ctx context.Context, pf *perfuncted.Session) error {
+func syncWindowCommand(ctx context.Context, cfg *cliConfig, pf *perfuncted.Session) error {
 	if cfg != nil && cfg.sync {
 		return pf.Windows().WithContext(ctx).Sync() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
 	}
@@ -314,7 +314,7 @@ func windowStateCmd(openPF sessionOpener, cfg *cliConfig, name string) *cobra.Co
 			if err := action.apply(target.WithContext(ctx)); err != nil {
 				return err
 			}
-			if err := syncWindowCommand(cfg, ctx, pf); err != nil {
+			if err := syncWindowCommand(ctx, cfg, pf); err != nil {
 				return err
 			}
 			return writeCLIOutput(cmd.OutOrStdout(), "%s: %s\n", action.receipt, windowSelectionLabel(title, id))
@@ -463,7 +463,7 @@ func windowCmd(
 ) *cobra.Command {
 	cmd := windowCommandGroup()
 	syncIf := func(ctx context.Context, pf *perfuncted.Session) error {
-		return syncWindowCommand(cfg, ctx, pf)
+		return syncWindowCommand(ctx, cfg, pf)
 	}
 
 	var verifyTitle bool
@@ -1019,8 +1019,8 @@ func writeWindowGeometry(ctx context.Context, openPF sessionOpener, out io.Write
 	if id != "" && (kwin || swaySnapshot) {
 		// Exact-ID resolution already returned the geometry from this
 		// command's compositor snapshot. There is no prior handle to refresh.
-		if err := ctx.Err(); err != nil {
-			return err
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
 		}
 		info = target.CachedInfo()
 	} else {
@@ -1079,7 +1079,7 @@ func closeWindowByID(ctx context.Context, out io.Writer, id string, openPF sessi
 	if err != nil {
 		return err
 	}
-	if err := syncWindowCommand(cfg, ctx, pf); err != nil {
+	if err := syncWindowCommand(ctx, cfg, pf); err != nil {
 		return err
 	}
 	if verify {

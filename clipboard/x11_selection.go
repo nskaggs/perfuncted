@@ -38,9 +38,9 @@ func readX11Selection(ctx context.Context, display string, primary bool) (value 
 	incremental := xproto.InternAtom(conn, false, 4, "INCR")
 	selection := xproto.Atom(xproto.AtomPrimary)
 	if !primary {
-		reply, err := xproto.InternAtom(conn, false, 9, "CLIPBOARD").Reply()
-		if err != nil {
-			return "", false, err
+		reply, atomErr := xproto.InternAtom(conn, false, 9, "CLIPBOARD").Reply()
+		if atomErr != nil {
+			return "", false, atomErr
 		}
 		selection = reply.Atom
 	}

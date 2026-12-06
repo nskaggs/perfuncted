@@ -1073,6 +1073,16 @@ func inputCommandSync(cfg *cliConfig) func(context.Context, *perfuncted.Session)
 	}
 }
 
+func keyboardDelayContext(ctx context.Context, explicit bool, delay time.Duration) (context.Context, error) {
+	if !explicit {
+		return ctx, nil
+	}
+	if delay < 0 || delay > time.Second {
+		return nil, fmt.Errorf("--delay must be between 0 and 1s")
+	}
+	return contextutil.WithInputKeyDelay(ctx, delay), nil
+}
+
 // keyboardTextCmd shares validation, targeting, stdin and synchronization.
 func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, keys bool) *cobra.Command {
 	name, short := "type", "Type literal text without interpreting key syntax"
@@ -1089,12 +1099,9 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 		Long:  short + ". Successful dispatch does not prove application acceptance.",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
-			if cmd.Flags().Changed("delay") {
-				if delay < 0 || delay > time.Second {
-					return fmt.Errorf("--delay must be between 0 and 1s")
-				}
-				ctx = contextutil.WithInputKeyDelay(ctx, delay)
+			ctx, err := keyboardDelayContext(cmd.Context(), cmd.Flags().Changed("delay"), delay)
+			if err != nil {
+				return err
 			}
 			targeted, err := keyboardTarget(cmd, title, id)
 			if err != nil {

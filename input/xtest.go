@@ -99,8 +99,8 @@ func newXTestBackendContext(ctx context.Context, displayName string) (*XTestBack
 			return errors.New("missing default screen")
 		}
 		root = screen.Root
-		if err := conn.InitXTest(); err != nil {
-			return fmt.Errorf("init XTEST: %w", err)
+		if initErr := conn.InitXTest(); initErr != nil {
+			return fmt.Errorf("init XTEST: %w", initErr)
 		}
 		return nil
 	})
@@ -981,18 +981,18 @@ func (b *XTestBackend) TryMoveAndReadPointer(ctx context.Context, x, y int) (roo
 		return 0, 0, false, nil
 	}
 	err = b.withScopedPointer(ctx, func(ctx context.Context) error {
-		if err := validateXTestCoordinates(x, y); err != nil {
-			return err
+		if coordinateErr := validateXTestCoordinates(x, y); coordinateErr != nil {
+			return coordinateErr
 		}
 		if b.serialPointer == nil {
 			return errXTestBackendClosed
 		}
-		var err error
-		rootX, rootY, err = b.serialPointer.MoveAndRead(ctx, int16(x), int16(y))
-		if err != nil {
+		var queryErr error
+		rootX, rootY, queryErr = b.serialPointer.MoveAndRead(ctx, int16(x), int16(y))
+		if queryErr != nil {
 			b.closeSerialPointer()
 		}
-		return err
+		return queryErr
 	})
 	if err != nil {
 		return 0, 0, true, err
@@ -1290,7 +1290,7 @@ func (b *XTestBackend) PointerLocation(ctx context.Context) (int, int, error) {
 		}
 		var err error
 		x, y, _, err = b.queryPointer(ctx)
-		if err == errEmptyPointerReply {
+		if errors.Is(err, errEmptyPointerReply) {
 			return err
 		}
 		if err != nil {
@@ -1402,7 +1402,7 @@ func (b *XTestBackend) ObservePointer(ctx context.Context) (PointerObservation, 
 	var result PointerObservation
 	err := b.withQueryOperation(ctx, func(ctx context.Context) error {
 		x, y, sameScreen, err := b.queryPointer(ctx)
-		if err == errEmptyPointerReply {
+		if errors.Is(err, errEmptyPointerReply) {
 			return unsupportedError("input/xtest", "pointer observation on this root")
 		}
 		if err != nil {

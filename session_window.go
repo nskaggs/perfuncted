@@ -292,8 +292,8 @@ func (s WindowBundle) GeometryByID(id string) (_ image.Rectangle, err error) {
 			return image.Rectangle{}, beginErr
 		}
 		defer finish(&err)
-		if err := s.state.checkAvailable("discover"); err != nil {
-			return image.Rectangle{}, err
+		if availableErr := s.state.checkAvailable("discover"); availableErr != nil {
+			return image.Rectangle{}, availableErr
 		}
 		ctx, cancel := (bundleAdmission{&s.state.bundleBase}).BackendContext(ctx)
 		defer cancel()
@@ -363,27 +363,27 @@ func (s WindowBundle) refreshWindowList(discover, read func(context.Context) ([]
 		return nil, err
 	}
 	defer finish(&err)
-	if err := s.state.checkAvailable("discover"); err != nil {
-		return nil, err
+	if availableErr366 := s.state.checkAvailable("discover"); availableErr366 != nil {
+		return nil, availableErr366
 	}
 	ctx, cancel := (bundleAdmission{&s.state.bundleBase}).BackendContext(ctx)
 	defer cancel()
 	discovered, err := discover(ctx)
-	if err := s.windowSnapshotError(ctx, "discover", err); err != nil {
-		return nil, err
+	if snapshotErr := s.windowSnapshotError(ctx, "discover", err); snapshotErr != nil {
+		return nil, snapshotErr
 	}
 	if len(discovered) == 0 {
 		return []window.Info{}, nil
 	}
-	if err := s.state.checkAvailable("info"); err != nil {
-		return nil, err
+	if availableErr378 := s.state.checkAvailable("info"); availableErr378 != nil {
+		return nil, availableErr378
 	}
 
 	// Reuse a fresh authoritative snapshot across the selected handles and
 	// keep their membership and identity checks in discovery order.
 	current, err := read(ctx)
-	if err := s.windowSnapshotError(ctx, "info", err); err != nil {
-		return nil, err
+	if snapshotErr385 := s.windowSnapshotError(ctx, "info", err); snapshotErr385 != nil {
+		return nil, snapshotErr385
 	}
 	byID := make(map[string]window.Info, len(current))
 	for _, info := range current {
@@ -464,8 +464,8 @@ func (s WindowBundle) ResolveID(id string, unique bool) (_ *Window, err error) {
 		}
 	}
 	if readClient != nil {
-		if err := s.state.checkAvailable("discover"); err != nil {
-			return nil, err
+		if availableErr467 := s.state.checkAvailable("discover"); availableErr467 != nil {
+			return nil, availableErr467
 		}
 		info, readErr := readClient(ctx, id)
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -542,11 +542,11 @@ func (s WindowBundle) ActivateID(id string) (_ *Window, focused bool, err error)
 			if contextutil.SwayActivationObservation(s.scope.ctx) {
 				reportsFocus = true
 				requestActivate = func(ctx context.Context, id string) (window.Info, error) {
-					before, after, err := backend.RequestAndObserveActivateByID(ctx, id)
-					if err == nil && !sessionwindow.SameIdentity(before, after) {
-						err = sessionwindow.ErrIdentityChanged
+					before, after, activateErr := backend.RequestAndObserveActivateByID(ctx, id)
+					if activateErr == nil && !sessionwindow.SameIdentity(before, after) {
+						activateErr = sessionwindow.ErrIdentityChanged
 					}
-					return after, err
+					return after, activateErr
 				}
 			}
 		}
@@ -557,15 +557,15 @@ func (s WindowBundle) ActivateID(id string) (_ *Window, focused bool, err error)
 			return nil, false, beginErr
 		}
 		defer finish(&err)
-		if err := s.state.checkAvailable("activate"); err != nil {
-			return nil, false, err
+		if availableErr560 := s.state.checkAvailable("activate"); availableErr560 != nil {
+			return nil, false, availableErr560
 		}
 		info, activationErr := requestActivate(ctx, id)
 		if errors.Is(activationErr, ErrWindowNotFound) {
 			activationErr = fmt.Errorf("window id %q: %w", id, activationErr)
 		}
-		if err := s.windowSnapshotError(ctx, "activate", activationErr); err != nil {
-			return nil, false, err
+		if snapshotErr567 := s.windowSnapshotError(ctx, "activate", activationErr); snapshotErr567 != nil {
+			return nil, false, snapshotErr567
 		}
 		return wrapWindow(s.state.window(info), s.scope), reportsFocus && info.Active, nil
 	}
@@ -619,8 +619,8 @@ func (s WindowBundle) closeID(id string, observe bool) (_ *Window, closed bool, 
 			return nil, false, beginErr
 		}
 		defer finish(&err)
-		if err := s.state.checkAvailable("close"); err != nil {
-			return nil, false, err
+		if availableErr622 := s.state.checkAvailable("close"); availableErr622 != nil {
+			return nil, false, availableErr622
 		}
 		ctx, cancel := (bundleAdmission{&s.state.bundleBase}).BackendContext(ctx)
 		defer cancel()
@@ -634,8 +634,8 @@ func (s WindowBundle) closeID(id string, observe bool) (_ *Window, closed bool, 
 		if errors.Is(closeErr, ErrWindowNotFound) {
 			closeErr = fmt.Errorf("window id %q: %w", id, closeErr)
 		}
-		if err := s.windowSnapshotError(ctx, "close", closeErr); err != nil {
-			return nil, false, err
+		if snapshotErr637 := s.windowSnapshotError(ctx, "close", closeErr); snapshotErr637 != nil {
+			return nil, false, snapshotErr637
 		}
 		return wrapWindow(s.state.window(info), s.scope), closed, nil
 	}

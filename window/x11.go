@@ -1497,8 +1497,8 @@ func (b *X11Backend) infoByID(ctx context.Context, id string, detail x11WindowDe
 	var snapshot x11WindowInfoRequest
 	if conn, ok := b.conn.(*x11.XgbConnection); ok &&
 		(detail == x11WindowIdentity || detail == x11WindowFocusIdentity || detail == x11WindowFull) {
-		if err := ctx.Err(); err != nil {
-			return Info{}, fmt.Errorf("window/x11: info canceled: %w", err)
+		if ctxErr1500 := ctx.Err(); ctxErr1500 != nil {
+			return Info{}, fmt.Errorf("window/x11: info canceled: %w", ctxErr1500)
 		}
 		reads := [...]xproto.PropertyRead{
 			{Window: b.root, Property: b.atomNetClientList, Type: xproto.AtomWindow, Length: 1024},
