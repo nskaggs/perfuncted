@@ -1,0 +1,133 @@
+//go:build linux
+
+package screen
+
+import (
+	"context"
+	"errors"
+	"image"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/godbus/dbus/v5"
+	"golang.org/x/sys/unix"
+)
+
+const testKWinUUID = "{a0123456-1234-5678-9abc-0123456789ab}"
+
+type kwinWindowReply struct {
+	dbus.BusObject
+	call func(context.Context, string, []any) *dbus.Call
+}
+
+func (r kwinWindowReply) CallWithContext(ctx context.Context, method string, _ dbus.Flags, args ...any) *dbus.Call {
+	return r.call(ctx, method, args)
+}
+
+func TestKWinWindowFrameTransport(t *testing.T) {
+	frame := image.Rect(-100, 24, -98, 25)
+	for _, tc := range []struct {
+		name    string
+		scale   float64
+		width   uint32
+		stride  uint32
+		length  int
+		reply   string
+		want    error
+		message string
+	}{
+		{name: "raw frame", scale: 1, width: 2, stride: 8, length: 8},
+		{name: "fractional scale", scale: 1.25, width: 2, stride: 8, want: ErrKWinWindowFrameUnsupported},
+		{name: "clipped", scale: 1, width: 1, stride: 4, want: ErrKWinWindowFrameUnsupported},
+		{name: "short pipe", scale: 1, width: 2, stride: 8, length: 7, message: "short pixel buffer"},
+		{name: "trailing bytes", scale: 1, width: 2, stride: 8, length: 9, message: "trailing bytes"},
+		{name: "oversized frame", scale: 1, width: 2, stride: ^uint32(0), message: "raw frame size"},
+		{name: "permission denied", reply: kwinShotIface + ".Error.NoAuthorized", want: os.ErrPermission},
+		{name: "compositor gone", reply: "org.freedesktop.DBus.Error.NameHasNoOwner", want: ErrKWinWindowFrameUnsupported},
+		{name: "window gone", reply: kwinShotIface + ".Error.InvalidWindow", want: ErrWindowCaptureUnmapped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reply := kwinWindowReply{call: func(_ context.Context, method string, args []any) *dbus.Call {
+				if method != kwinShotIface+".CaptureWindow" || len(args) != 3 || args[0] != testKWinUUID {
+					t.Fatalf("unexpected call: %s %v", method, args)
+				}
+				options := args[1].(map[string]dbus.Variant)
+				for key, want := range map[string]bool{"include-decoration": true, "native-resolution": false, "include-shadow": false, "include-cursor": false} {
+					if options[key].Value() != want {
+						t.Fatalf("%s=%v, want %t", key, options[key], want)
+					}
+				}
+				if tc.reply != "" {
+					return &dbus.Call{Err: dbus.Error{Name: tc.reply}}
+				}
+				if _, err := unix.Write(int(args[2].(dbus.UnixFD)), make([]byte, tc.length)); err != nil {
+					t.Fatal(err)
+				}
+				return &dbus.Call{Body: []any{map[string]dbus.Variant{
+					"type": dbus.MakeVariant("raw"), "scale": dbus.MakeVariant(tc.scale),
+					"width": dbus.MakeVariant(tc.width), "height": dbus.MakeVariant(uint32(1)),
+					"format": dbus.MakeVariant(uint32(5)), "stride": dbus.MakeVariant(tc.stride),
+				}}}
+			}}
+			backend := &KWinShotBackend{owner: ":1.42", transport: &kwinDBusTransport{windowCapture: reply}}
+			img, err := backend.CaptureWindowFrame(t.Context(), ":1.42", testKWinUUID, frame)
+			switch {
+			case tc.want != nil:
+				if img != nil || !errors.Is(err, tc.want) {
+					t.Fatalf("got %v, %v, want %v", img, err, tc.want)
+				}
+			case tc.message != "":
+				if img != nil || err == nil || !strings.Contains(err.Error(), tc.message) {
+					t.Fatalf("got %v, %v, want %q", img, err, tc.message)
+				}
+			default:
+				if err != nil || img == nil || img.Bounds().Size() != frame.Size() {
+					t.Fatalf("got %v, %v, want logical frame size %v", img, err, frame.Size())
+				}
+			}
+		})
+	}
+}
+
+func TestKWinWindowFrameRejectsNonUUIDAndCancellationBeforeDispatch(t *testing.T) {
+	backend := &KWinShotBackend{owner: ":1.42", transport: &kwinDBusTransport{}}
+	frame := image.Rect(0, 0, 4, 3)
+	for _, owner := range []string{"", ":1.43"} {
+		if _, err := backend.CaptureWindowFrame(t.Context(), owner, testKWinUUID, frame); !errors.Is(err, ErrKWinWindowFrameUnsupported) {
+			t.Fatalf("capture with mismatched owner %q: %v", owner, err)
+		}
+	}
+
+	for _, id := range []string{"42", "not-a-window", "00000000-0000-0000-0000-000000000000"} {
+		if _, err := backend.CaptureWindowFrame(t.Context(), ":1.42", id, frame); !errors.Is(err, ErrKWinWindowFrameUnsupported) {
+			t.Fatalf("UUID %q: %v", id, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := backend.CaptureWindowFrame(ctx, ":1.42", testKWinUUID, frame); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled capture: %v", err)
+	}
+}
+
+func TestKWinWindowFrameCancellationDuringRead(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	defer write.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	result := map[string]dbus.Variant{
+		"type": dbus.MakeVariant("raw"), "scale": dbus.MakeVariant(float64(1)),
+		"width": dbus.MakeVariant(uint32(2)), "height": dbus.MakeVariant(uint32(1)),
+		"format": dbus.MakeVariant(uint32(5)), "stride": dbus.MakeVariant(uint32(8)),
+	}
+	img, err := decodeKWinWindowFrame(ctx, read, result, image.Pt(2, 1))
+	if img != nil || (!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, os.ErrDeadlineExceeded)) {
+		t.Fatalf("blocked read returned %v, %v", img, err)
+	}
+}

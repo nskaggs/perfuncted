@@ -30,6 +30,8 @@ const (
 	// WindowCaptureBackgroundPixmap reads the target's own already-redirected
 	// X11 Composite pixmap, independent of overlapping desktop windows.
 	WindowCaptureBackgroundPixmap WindowCaptureMode = "background-window-pixmap"
+	// WindowCaptureKWinFrame reads the target frame from KWin ScreenShot2.
+	WindowCaptureKWinFrame WindowCaptureMode = "background-kwin-frame"
 )
 
 // WindowCaptureState is the state established alongside a capture.
@@ -47,6 +49,9 @@ const (
 )
 
 var (
+	// ErrKWinWindowFrameUnsupported identifies an unavailable target-only
+	// frame or a frame whose logical mapping cannot be established.
+	ErrKWinWindowFrameUnsupported = errors.New("screen/kwin: window frame capture unsupported")
 	// ErrWindowCaptureMinimized identifies a target that is minimized, so its
 	// background buffer may be absent or stale.
 	ErrWindowCaptureMinimized = errors.New("perfuncted: minimized window has no freshness-guaranteed background buffer")

@@ -2322,3 +2322,81 @@ func TestCapturedInputRejectsStaleOrUnsupportedTarget(t *testing.T) {
 		t.Fatalf("unmapped capture: %v", err)
 	}
 }
+
+type kwinFrameScreenshotter struct {
+	*windowCaptureScreenshotter
+	capture func(context.Context, string, image.Rectangle) (image.Image, error)
+}
+
+func (s *kwinFrameScreenshotter) CaptureWindowFrame(ctx context.Context, _ string, id string, rect image.Rectangle) (image.Image, error) {
+	return s.capture(ctx, id, rect)
+}
+
+func TestCaptureWindowBackgroundKWinFrame(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		before func(*window.Info)
+		during func(*window.Info)
+		want   error
+	}{
+		{name: "frame"},
+		{name: "unverified before capture", before: func(w *window.Info) { w.KWinFrameCaptureEligible = false }, want: screen.ErrWindowCaptureUnmapped},
+		{name: "unmapped during capture", during: func(w *window.Info) { w.KWinFrameCaptureEligible = false }, want: screen.ErrWindowCaptureUnmapped},
+		{name: "moved during capture", during: func(w *window.Info) { w.X++ }, want: ErrWindowGeometryChanged},
+		{name: "KWin owner changed during capture", during: func(w *window.Info) { w.KWinOwner = ":1.2" }, want: ErrWindowIdentityChanged},
+		{name: "replaced during capture", during: func(w *window.Info) { w.PID++ }, want: ErrWindowIdentityChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := window.Info{NativeID: "{a0123456-1234-5678-9abc-0123456789ab}", Title: "Editor", PID: 32,
+				X: -20, Y: 10, W: 40, H: 30, KWinOwner: ":1.1", KWinFrameCaptureEligible: true}
+			if tc.before != nil {
+				tc.before(&info)
+			}
+			manager := newHandleWindowManager(info)
+			calls := 0
+			frame := image.Rect(-20, 10, 20, 40)
+			backend := &kwinFrameScreenshotter{
+				windowCaptureScreenshotter: &windowCaptureScreenshotter{grab: func(context.Context, image.Rectangle) (image.Image, error) {
+					t.Fatal("background capture fell back to the desktop")
+					return nil, nil
+				}},
+				capture: func(_ context.Context, id string, rect image.Rectangle) (image.Image, error) {
+					calls++
+					if id != info.NativeID || rect != frame {
+						t.Fatalf("capture target %q %v, want %q %v", id, rect, info.NativeID, frame)
+					}
+					if tc.during != nil {
+						updated := info
+						tc.during(&updated)
+						manager.setWindows(false, updated)
+					}
+					return image.NewRGBA(image.Rect(0, 0, rect.Dx(), rect.Dy())), nil
+				},
+			}
+			session := newSessionForTesting(backend, nil, manager, nil, nil)
+			t.Cleanup(func() { _ = session.Close() })
+			target, err := session.windows.Find(t.Context(), window.Match{TitleExact: "Editor"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := session.screen.CaptureWindowBackground(t.Context(), target)
+			wantCalls := 1
+			if tc.before != nil {
+				wantCalls = 0
+			}
+			if !errors.Is(err, tc.want) || len(manager.actions) != 0 || calls != wantCalls {
+				t.Fatalf("capture error=%v, want %v, calls=%d, window actions=%v", err, tc.want, calls, manager.actions)
+			}
+			if tc.want != nil {
+				if result.Image != nil {
+					t.Fatal("returned pixels for a rejected capture")
+				}
+				return
+			}
+			if result.Mode != screen.WindowCaptureKWinFrame || result.State != screen.WindowCaptureStateUnknown ||
+				result.ScreenRect != frame || result.GeometrySource != "kwin-logical-frame-geometry" || result.InputMapping != nil {
+				t.Fatalf("unexpected frame metadata: %+v", result)
+			}
+		})
+	}
+}

@@ -127,23 +127,17 @@ func (s *screenState) CaptureWindowBackground(ctx context.Context, target *windo
 		return screen.WindowCapture{}, errors.Join(ErrUnsupported,
 			fmt.Errorf("perfuncted: minimized window %q: %w", target.id.native, screen.ErrWindowCaptureMinimized))
 	}
-	capturer, ok := s.backend().(interface {
-		CaptureWindowPixmap(context.Context, string) (screen.WindowPixmapCapture, error)
-	})
-	if !ok {
-		return screen.WindowCapture{}, s.operationError("background-capture", ErrUnsupported)
-	}
 	s.traceAction("background-capture window=%s", target.id.native)
 	backendCtx, cancel := s.backendContext(ctx, s.session.Timeouts().Medium)
 	defer cancel()
-	buffer, captureErr := capturer.CaptureWindowPixmap(backendCtx, target.id.native)
+	frame, captureErr := s.captureTargetBuffer(backendCtx, before)
 	if ctxErr := backendCtx.Err(); ctxErr != nil {
 		return screen.WindowCapture{}, ctxErr
 	}
 	if openErr := s.session.ensureOpen(); openErr != nil {
 		return screen.WindowCapture{}, openErr
 	}
-	if bufferErr := validateBackgroundBuffer(buffer, captureErr); bufferErr != nil {
+	if bufferErr := validateBackgroundBuffer(frame, captureErr); bufferErr != nil {
 		return screen.WindowCapture{}, s.operationError("background-capture", bufferErr)
 	}
 	after, err := verifyWindowCaptureTarget(ctx, target, before, "background capture")
@@ -156,41 +150,72 @@ func (s *screenState) CaptureWindowBackground(ctx context.Context, target *windo
 	if err := s.session.ensureOpen(); err != nil {
 		return screen.WindowCapture{}, err
 	}
-	state := backgroundCaptureState(buffer)
-	imageBounds := buffer.Image.Bounds()
-	return screen.WindowCapture{
-		Capture:        screen.Capture{Image: buffer.Image, ScreenRect: buffer.ScreenRect},
-		WindowID:       after.StableID(),
-		Title:          after.Title,
-		AppID:          after.AppID,
-		PID:            after.PID,
-		ScreenRect:     buffer.ScreenRect,
-		PixelBounds:    imageBounds,
-		PixelScaleX:    1,
-		PixelScaleY:    1,
-		Mode:           screen.WindowCaptureBackgroundPixmap,
-		State:          state,
-		GeometrySource: "x11-window-geometry",
-		Occlusion:      "target-only Composite pixmap; visibility uses conservative top-level bounding-box overlap",
-	}, nil
+	if frame.Mode == screen.WindowCaptureKWinFrame && !after.KWinFrameCaptureEligible {
+		return screen.WindowCapture{}, errors.Join(ErrUnsupported, screen.ErrWindowCaptureUnmapped)
+	}
+	frame.WindowID = after.StableID()
+	frame.Title = after.Title
+	frame.AppID = after.AppID
+	frame.PID = after.PID
+	frame.ScreenRect = frame.Capture.ScreenRect
+	frame.PixelBounds = frame.Image.Bounds()
+	frame.PixelScaleX = 1
+	frame.PixelScaleY = 1
+	return frame, nil
 }
 
-func validateBackgroundBuffer(buffer screen.WindowPixmapCapture, captureErr error) error {
+func (s *screenState) captureTargetBuffer(ctx context.Context, before window.Info) (screen.WindowCapture, error) {
+	switch backend := s.backend().(type) {
+	case interface {
+		CaptureWindowFrame(context.Context, string, string, image.Rectangle) (image.Image, error)
+	}:
+		if !before.KWinFrameCaptureEligible {
+			return screen.WindowCapture{}, errors.Join(ErrUnsupported, screen.ErrWindowCaptureUnmapped)
+		}
+		frame, err := windowCaptureRect(before)
+		if err != nil {
+			return screen.WindowCapture{}, err
+		}
+		img, err := backend.CaptureWindowFrame(ctx, before.KWinOwner, before.StableID(), frame)
+		return screen.WindowCapture{
+			Capture:        screen.Capture{Image: img, ScreenRect: frame},
+			Mode:           screen.WindowCaptureKWinFrame,
+			State:          screen.WindowCaptureStateUnknown,
+			GeometrySource: "kwin-logical-frame-geometry",
+			Occlusion:      "target-only KWin ScreenShot2 frame; visibility unknown",
+		}, err
+	case interface {
+		CaptureWindowPixmap(context.Context, string) (screen.WindowPixmapCapture, error)
+	}:
+		buffer, err := backend.CaptureWindowPixmap(ctx, before.StableID())
+		return screen.WindowCapture{
+			Capture:        screen.Capture{Image: buffer.Image, ScreenRect: buffer.ScreenRect},
+			Mode:           screen.WindowCaptureBackgroundPixmap,
+			State:          backgroundCaptureState(buffer),
+			GeometrySource: "x11-window-geometry",
+			Occlusion:      "target-only Composite pixmap; visibility uses conservative top-level bounding-box overlap",
+		}, err
+	default:
+		return screen.WindowCapture{}, ErrUnsupported
+	}
+}
+
+func validateBackgroundBuffer(frame screen.WindowCapture, captureErr error) error {
 	if captureErr != nil {
 		switch {
-		case errors.Is(captureErr, screen.ErrBackgroundWindowUnmapped):
+		case errors.Is(captureErr, screen.ErrBackgroundWindowUnmapped), errors.Is(captureErr, screen.ErrWindowCaptureUnmapped):
 			return errors.Join(ErrUnsupported, screen.ErrWindowCaptureUnmapped, captureErr)
-		case errors.Is(captureErr, screen.ErrBackgroundWindowCaptureUnsupported):
+		case errors.Is(captureErr, screen.ErrBackgroundWindowCaptureUnsupported), errors.Is(captureErr, screen.ErrKWinWindowFrameUnsupported):
 			return errors.Join(ErrUnsupported, captureErr)
 		default:
 			return captureErr
 		}
 	}
-	if err := capture.ValidateImageLayout(buffer.Image); err != nil {
+	if err := capture.ValidateImageLayout(frame.Image); err != nil {
 		return err
 	}
-	if buffer.ScreenRect.Empty() || buffer.Image.Bounds().Dx() != buffer.ScreenRect.Dx() || buffer.Image.Bounds().Dy() != buffer.ScreenRect.Dy() {
-		return fmt.Errorf("target pixmap geometry does not match its screen rectangle: %w", ErrUnsupported)
+	if frame.Capture.ScreenRect.Empty() || frame.Image.Bounds().Size() != frame.Capture.ScreenRect.Size() {
+		return fmt.Errorf("target buffer geometry does not match its screen rectangle: %w", ErrUnsupported)
 	}
 	return nil
 }

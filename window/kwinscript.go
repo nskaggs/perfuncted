@@ -30,6 +30,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -131,13 +132,24 @@ func finishKWinWindowOpen(ctx context.Context, addr string, pending <-chan kwinO
 }
 
 // pfReceiver is the temporary D-Bus object that KWin scripts call back into.
-type pfReceiver struct{ ch chan string }
+type pfReceiver struct {
+	ch    chan string
+	once  sync.Once
+	owner string
+}
 
-func (r *pfReceiver) ReportWindows(data string) *dbus.Error {
-	select {
-	case r.ch <- data:
-	default:
+// ReportWindows accepts the first callback from the compositor instance
+// selected for this transaction. Other bus peers cannot forge snapshots.
+func (r *pfReceiver) ReportWindows(sender dbus.Sender, data string) *dbus.Error {
+	if string(sender) != r.owner {
+		return dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", []any{"unexpected KWin callback sender"})
 	}
+	r.once.Do(func() {
+		select {
+		case r.ch <- data:
+		default:
+		}
+	})
 	return nil
 }
 
@@ -163,9 +175,12 @@ func writeKWinScript(buildJS func() string) (string, error) {
 // runScript exports a per-operation callback, loads a temporary script, and
 // waits for KWin to report the result. The script and callback are removed
 // before returning.
-//
+func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(destination, iface string) string) (string, error) {
+	return k.runScriptWithOwner(ctx, nil, buildJS)
+}
+
 //nolint:gocyclo // The compositor script transaction owns load, start, reply, cancellation and bounded unload ordering.
-func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(destination, iface string) string) (result string, resultErr error) {
+func (k *KWinScriptManager) runScriptWithOwner(ctx context.Context, snapshotOwner *string, buildJS func(destination, iface string) string) (result string, resultErr error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -193,7 +208,11 @@ func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(destinat
 	suffix = strconv.AppendUint(suffix, atomic.AddUint64(&kwinScriptSequence, 1), 10)
 	iface := "org.kde.pflist" + string(suffix)
 
-	recv := &pfReceiver{ch: make(chan string, 1)}
+	var owner string
+	if err := k.conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, kwinScriptSvc).Store(&owner); err != nil {
+		return "", fmt.Errorf("window/kwinscript: resolve compositor owner: %w", err)
+	}
+	recv := &pfReceiver{ch: make(chan string, 1), owner: owner}
 	err := k.conn.ExportMethodTable(map[string]any{"ReportWindows": recv.ReportWindows}, "/", iface)
 	if err != nil {
 		return "", fmt.Errorf("window/kwinscript: Export: %w", err)
@@ -214,7 +233,7 @@ func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(destinat
 		}
 	}()
 
-	scr := k.conn.Object(kwinScriptSvc, kwinScriptPath)
+	scr := k.conn.Object(owner, kwinScriptPath)
 	// loadScript registers the script inside KWin's scripting engine for the
 	// rest of the compositor's lifetime; deleting the temp file does not
 	// remove it. Use an explicit unique plugin name so the deferred
@@ -240,6 +259,9 @@ func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(destinat
 
 	result, resultErr = waitForKWinResult(ctx, recv, scriptID)
 	if resultErr == nil {
+		if snapshotOwner != nil {
+			*snapshotOwner = owner
+		}
 		// The callback confirms KWin has read the file and run the script.
 		// Remove the local file and callback while the bus processes unload.
 		unload, cancelUnload = startKWinScriptUnload(ctx, scr, plugin)
@@ -249,7 +271,7 @@ func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(destinat
 
 func (k *KWinScriptManager) startScript(ctx context.Context, scripting dbus.BusObject, id int) error {
 	path := dbus.ObjectPath(fmt.Sprintf("/Scripting/Script%d", id))
-	script := k.conn.Object(kwinScriptSvc, path)
+	script := k.conn.Object(scripting.Destination(), path)
 	err := script.CallWithContext(ctx, "org.kde.kwin.Script.run", 0).Err
 	if err == nil {
 		return nil
@@ -320,26 +342,27 @@ func kwinResultContext(ctx context.Context) (context.Context, context.CancelFunc
 }
 
 type kwinWindowRow struct {
-	ID            string  `json:"id"`
-	Title         string  `json:"title"`
-	AppID         string  `json:"app_id"`
-	Class         string  `json:"class"`
-	PID           int32   `json:"pid"`
-	X             float64 `json:"x"`
-	Y             float64 `json:"y"`
-	Width         float64 `json:"width"`
-	Height        float64 `json:"height"`
-	Active        bool    `json:"active"`
-	Minimized     bool    `json:"minimized"`
-	Maximized     bool    `json:"maximized"`
-	Fullscreen    bool    `json:"fullscreen"`
-	KeepAbove     bool    `json:"keep_above"`
-	KeepBelow     bool    `json:"keep_below"`
-	Shaded        bool    `json:"shaded"`
-	Shadeable     bool    `json:"shadeable"`
-	OnAllDesktops bool    `json:"on_all_desktops"`
-	DesktopIDs    string  `json:"desktop_ids"`
-	Tiled         bool    `json:"tiled"`
+	ID                       string  `json:"id"`
+	Title                    string  `json:"title"`
+	AppID                    string  `json:"app_id"`
+	Class                    string  `json:"class"`
+	PID                      int32   `json:"pid"`
+	X                        float64 `json:"x"`
+	Y                        float64 `json:"y"`
+	Width                    float64 `json:"width"`
+	Height                   float64 `json:"height"`
+	Active                   bool    `json:"active"`
+	Minimized                bool    `json:"minimized"`
+	Maximized                bool    `json:"maximized"`
+	Fullscreen               bool    `json:"fullscreen"`
+	KeepAbove                bool    `json:"keep_above"`
+	KeepBelow                bool    `json:"keep_below"`
+	Shaded                   bool    `json:"shaded"`
+	Shadeable                bool    `json:"shadeable"`
+	OnAllDesktops            bool    `json:"on_all_desktops"`
+	DesktopIDs               string  `json:"desktop_ids"`
+	Tiled                    bool    `json:"tiled"`
+	KWinFrameCaptureEligible bool    `json:"frame_capture_eligible"`
 }
 
 func parseKWinWindowList(data string) ([]Info, error) {
@@ -438,6 +461,9 @@ func parseKWinWindowRow(row kwinWindowRow) (Info, error) {
 		OnAllDesktops: row.OnAllDesktops,
 		DesktopIDs:    row.DesktopIDs,
 		Tiled:         row.Tiled,
+		KWinFrameCaptureEligible: row.KWinFrameCaptureEligible &&
+			row.X == float64(x) && row.Y == float64(y) &&
+			row.Width == float64(width) && row.Height == float64(height),
 	}
 	// KWin 6 uses braced UUIDs. Only legacy handles can be numeric.
 	if !strings.HasPrefix(info.NativeID, "{") {
@@ -491,7 +517,8 @@ func (k *KWinScriptManager) IterateWindows(ctx context.Context) iter.Seq2[Info, 
 }
 
 func (k *KWinScriptManager) windowSnapshot(ctx context.Context, activeOnly bool, nativeID string, activate bool) ([]Info, error) {
-	data, err := k.runScript(ctx, func(destination, iface string) string {
+	var owner string
+	data, err := k.runScriptWithOwner(ctx, &owner, func(destination, iface string) string {
 		// JSON quoting is also valid JavaScript string syntax.
 		selector, _ := json.Marshal(nativeID)
 		action, retainWindow := "", ""
@@ -508,7 +535,14 @@ func (k *KWinScriptManager) windowSnapshot(ctx context.Context, activeOnly bool,
 	if activate && strings.HasPrefix(data, kwinScriptErrorPrefix) {
 		return nil, kwinActionResultByID(nativeID, data)
 	}
-	return parseKWinWindowList(data)
+	infos, err := parseKWinWindowList(data)
+	if err != nil {
+		return nil, err
+	}
+	for i := range infos {
+		infos[i].KWinOwner = owner
+	}
+	return infos, nil
 }
 
 func (k *KWinScriptManager) iterateWindows(ctx context.Context, activeOnly bool, nativeID string, activate bool) iter.Seq2[Info, error] {
@@ -535,6 +569,8 @@ func (k *KWinScriptManager) iterateWindows(ctx context.Context, activeOnly bool,
 }
 
 const kwinWindowSnapshot = `
+var desktop = workspace.currentDesktop;
+var activity = workspace.currentActivity;
 var listFunc = (typeof workspace.windowList === "function") ? workspace.windowList : workspace.clientList;
 var wins = listFunc();
 var focus = (typeof workspace.activeWindow !== 'undefined') ? workspace.activeWindow : workspace.activeClient;
@@ -562,7 +598,12 @@ for (var i = 0; i < wins.length; i++) {
             x: Number(g.x), y: Number(g.y), width: Number(g.width), height: Number(g.height),
             minimized: !!w.minimized, maximized: Number(w.maximizeMode) === 3, fullscreen: !!w.fullScreen,
             keep_above: !!w.keepAbove, keep_below: !!w.keepBelow, shaded: !!w.shade, shadeable: !!w.shadeable,
-            on_all_desktops: !!w.onAllDesktops, desktop_ids: desktops.join(','), tiled: !!w.tile});
+            on_all_desktops: !!w.onAllDesktops, desktop_ids: desktops.join(','), tiled: !!w.tile,
+            frame_capture_eligible: w.managed === true && w.hidden === false &&
+                w.deleted === false && w.shade !== true && !w.popupWindow &&
+                w.excludeFromCapture !== true && !!desktop && typeof desktop.id !== 'undefined' &&
+                (w.onAllDesktops || desktops.indexOf(String(desktop.id)) !== -1) &&
+                w.activities && (w.activities.length === 0 || w.activities.indexOf(activity) !== -1)});
     }
 }
 %s

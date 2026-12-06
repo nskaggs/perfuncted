@@ -279,11 +279,12 @@ cannot be combined with --rect. Window capture uses the window manager's
 reported bounds to crop the visible desktop composite, so overlapping windows
 may appear. Minimized, clipped, or geometry-unknown targets are rejected.
 
-With a window selector, --background requests the target's own X11 Composite
-pixmap. It works only when an X11 compositor has already redirected the
-mapped target; it never activates or redirects a window and never falls back
-to a screen crop. Visibility state is reported separately. Other backends,
-unmapped targets, and minimized targets return an explicit unsupported error.
+With a window selector, --background requests target-only pixels. On X11
+this requires an already-redirected Composite pixmap. On KDE Wayland it
+requires authorized KWin ScreenShot2 capture and a verifiable scale-1 frame
+on the current desktop. The frame includes decorations and excludes the
+cursor and drop shadow. Unsupported or unmapped targets fail without a
+desktop crop. Capture does not activate the window.
 
 Use --metadata FILE to write the window ID, screen rectangle, image pixel
 bounds and scale, capture mode, geometry source, and occlusion note as JSON.
@@ -400,7 +401,7 @@ goes to stderr.`,
 	grab.Flags().String("window-contains", "", "capture one window by unique case-insensitive title substring")
 	grab.Flags().Int32Var(&grabPIDFlag, "pid", 0, "capture the visible screen rectangle of one unique window owned by this process ID")
 	grab.Flags().StringVar(&grabMetadataFlag, "metadata", "", "write window-capture provenance as JSON to a separate file")
-	grab.Flags().BoolVar(&grabBackgroundFlag, "background", false, "capture the target's own X11 window pixmap without activating it")
+	grab.Flags().BoolVar(&grabBackgroundFlag, "background", false, "capture target-only pixels without activating the window")
 
 	var checksumRectFlag string
 	checksum := &cobra.Command{

@@ -44,6 +44,17 @@ one-time registration. To enable it during unattended installation:
 curl -fsSL https://raw.githubusercontent.com/nskaggs/perfuncted/main/scripts/install.sh | PF_KWIN_CAPTURE=yes sh
 ```
 
+To capture a covered window, use its exact ID from `pf window list`:
+
+```sh
+pf screen grab --window-id "$WINDOW_ID" --background --out window.png --metadata window.json
+```
+
+The authorized KWin ScreenShot2 backend returns the window frame, including
+decorations, at scale 1. The target must be mapped on the current desktop.
+Metadata reports `background-kwin-frame` with unknown visibility. The capture
+leaves focus unchanged and provides no input mapping.
+
 ### GNOME Wayland
 
 The native CLI installs its bundled GNOME Shell integration when a GNOME

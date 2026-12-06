@@ -43,14 +43,59 @@ type kwinShotTransport interface {
 // KWinShotBackend captures the screen via org.kde.KWin.ScreenShot2.
 type KWinShotBackend struct {
 	transport kwinShotTransport
+	owner     string
 }
 
 // CanonicalHashing reports that KWin hashes are computed from Grab pixels.
 func (b *KWinShotBackend) CanonicalHashing() bool { return true }
 
+type kwinWindowTransport interface {
+	CaptureWindow(context.Context, string, image.Rectangle) (image.Image, error)
+}
+
+// CaptureWindowFrame reads a KWin target frame in logical pixels. The caller
+// must supply the unique owner from the authenticated scripting snapshot and
+// resolve and revalidate the UUID and logical frame using that same owner.
+func (b *KWinShotBackend) CaptureWindowFrame(ctx context.Context, owner, id string, frame image.Rectangle) (image.Image, error) {
+	if b == nil || owner == "" || owner != b.owner {
+		return nil, ErrKWinWindowFrameUnsupported
+	}
+	transport, ok := b.transport.(kwinWindowTransport)
+	if !ok || !validKWinWindowUUID(id) {
+		return nil, ErrKWinWindowFrameUnsupported
+	}
+	if err := validateKWinRect(frame); err != nil {
+		return nil, errors.Join(ErrKWinWindowFrameUnsupported, err)
+	}
+	return transport.CaptureWindow(contextutil.Default(ctx), id, frame)
+}
+
+func validKWinWindowUUID(id string) bool {
+	if len(id) == 38 && id[0] == '{' && id[37] == '}' {
+		id = id[1:37]
+	}
+	if len(id) != 36 || id == "00000000-0000-0000-0000-000000000000" {
+		return false
+	}
+	for i, c := range []byte(id) {
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 type kwinDBusTransport struct {
-	conn *dbus.Conn
-	kwin dbus.BusObject
+	conn          *dbus.Conn
+	kwin          dbus.BusObject
+	windowCapture dbus.BusObject
 }
 
 // NewKWinShotBackendForBus opens a KWin screenshot backend on the session bus
@@ -73,18 +118,16 @@ func NewKWinShotBackendForBusContext(ctx context.Context, addr string) (*KWinSho
 	if err != nil {
 		return nil, fmt.Errorf("screen/kwin: D-Bus session: %w", err)
 	}
-	hasService, err := dbusutil.HasServiceContext(ctx, conn, kwinShotDest)
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("screen/kwin: inspect session bus: %w", err), conn.Close())
+	var owner string
+	if err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, kwinShotDest).Store(&owner); err != nil {
+		return nil, errors.Join(fmt.Errorf("screen/kwin: resolve compositor owner: %w", err), conn.Close())
 	}
-	if !hasService {
-		return nil, errors.Join(
-			fmt.Errorf("screen/kwin: %s not on session bus", kwinShotDest),
-			conn.Close(),
-		)
-	}
-	obj := conn.Object(kwinShotDest, kwinShotPath)
-	b := &KWinShotBackend{transport: &kwinDBusTransport{conn: conn, kwin: obj}}
+	b := &KWinShotBackend{owner: owner, transport: &kwinDBusTransport{
+		conn: conn,
+		kwin: conn.Object(kwinShotDest, kwinShotPath),
+		// A target capture must stay bound to this compositor instance.
+		windowCapture: conn.Object(owner, kwinShotPath),
+	}}
 	// The probe uses the same native workspace method as CaptureArea. Keep
 	// just one decoded pixel on the raw path while validating the whole reply.
 	if _, err := b.Grab(ctx, image.Rect(0, 0, 1, 1)); err != nil {
@@ -181,6 +224,62 @@ func (t *kwinDBusTransport) capture(ctx context.Context, method string, rect ima
 }
 
 func (t *kwinDBusTransport) capturePixels(ctx context.Context, method string, rect, region image.Rectangle, args ...any) (image.Image, error) {
+	return t.capturePipe(ctx, t.kwin, method, map[string]dbus.Variant{"native-resolution": dbus.MakeVariant(true)},
+		func(ctx context.Context, r *os.File, results map[string]dbus.Variant) (image.Image, error) {
+			return decodeKWinPipeImage(ctx, r, rect, results, region)
+		}, args...)
+}
+
+func (t *kwinDBusTransport) CaptureWindow(ctx context.Context, id string, frame image.Rectangle) (image.Image, error) {
+	options := map[string]dbus.Variant{
+		"include-decoration": dbus.MakeVariant(true),
+		"include-shadow":     dbus.MakeVariant(false),
+		"include-cursor":     dbus.MakeVariant(false),
+		"native-resolution":  dbus.MakeVariant(false),
+	}
+	img, err := t.capturePipe(ctx, t.windowCapture, kwinShotIface+".CaptureWindow", options,
+		func(ctx context.Context, r *os.File, results map[string]dbus.Variant) (image.Image, error) {
+			return decodeKWinWindowFrame(ctx, r, results, frame.Size())
+		}, id)
+	var reply dbus.Error
+	if errors.As(err, &reply) {
+		switch reply.Name {
+		case kwinShotIface + ".Error.NoAuthorized", "org.freedesktop.DBus.Error.AccessDenied":
+			return nil, errors.Join(os.ErrPermission, err)
+		case kwinShotIface + ".Error.InvalidWindow":
+			return nil, errors.Join(ErrWindowCaptureUnmapped, err)
+		case "org.freedesktop.DBus.Error.UnknownMethod", "org.freedesktop.DBus.Error.NameHasNoOwner", "org.freedesktop.DBus.Error.ServiceUnknown":
+			return nil, errors.Join(ErrKWinWindowFrameUnsupported, err)
+		}
+	}
+	return img, err
+}
+
+func decodeKWinWindowFrame(ctx context.Context, r *os.File, results map[string]dbus.Variant, size image.Point) (image.Image, error) {
+	// ScreenShot2 reports the actual scale. Recent KWin versions use the
+	// target scale even when native-resolution is explicitly disabled.
+	if results["type"].Value() != "raw" || results["scale"].Value() != float64(1) {
+		return nil, fmt.Errorf("screen/kwin: expected raw scale-1 window frame: %w", ErrKWinWindowFrameUnsupported)
+	}
+	for _, key := range []string{"width", "height", "stride", "format"} {
+		if _, ok := results[key].Value().(uint32); !ok {
+			return nil, fmt.Errorf("screen/kwin: missing or invalid window frame %s", key)
+		}
+	}
+	if int64(results["width"].Value().(uint32)) != int64(size.X) ||
+		int64(results["height"].Value().(uint32)) != int64(size.Y) {
+		return nil, fmt.Errorf("screen/kwin: frame size does not match logical window geometry: %w", ErrKWinWindowFrameUnsupported)
+	}
+	readCtx, release, err := prepareKWinPipeRead(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return decodeKWinRawPixelsStream(readCtx, bufio.NewReader(r), image.Rectangle{}, results, image.Rectangle{})
+}
+
+func (t *kwinDBusTransport) capturePipe(ctx context.Context, obj dbus.BusObject, method string, options map[string]dbus.Variant,
+	decode func(context.Context, *os.File, map[string]dbus.Variant) (image.Image, error), args ...any) (image.Image, error) {
 	ctx, cancel := context.WithTimeout(contextutil.Default(ctx), kwinPipeDrainTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
@@ -192,9 +291,9 @@ func (t *kwinDBusTransport) capturePixels(ctx context.Context, method string, re
 	}
 	defer r.Close()
 
-	callArgs := append(append(make([]any, 0, len(args)+2), args...), map[string]dbus.Variant{"native-resolution": dbus.MakeVariant(true)}, dbus.UnixFD(w.Fd()))
+	callArgs := append(append(make([]any, 0, len(args)+2), args...), options, dbus.UnixFD(w.Fd()))
 	var results map[string]dbus.Variant
-	call := t.kwin.CallWithContext(ctx, method, 0, callArgs...)
+	call := obj.CallWithContext(ctx, method, 0, callArgs...)
 	// KWin owns a separate descriptor and can stream the pixels after replying.
 	closeErr := w.Close()
 
@@ -208,7 +307,7 @@ func (t *kwinDBusTransport) capturePixels(ctx context.Context, method string, re
 		return nil, fmt.Errorf("screen/kwin: store results: %w", storeErr)
 	}
 
-	return decodeKWinPipeImage(ctx, r, rect, results, region)
+	return decode(ctx, r, results)
 }
 
 func kwinPipeDrainContext(ctx context.Context) (context.Context, context.CancelFunc) {

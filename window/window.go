@@ -93,6 +93,11 @@ type Info struct {
 	// Tiled reports whether KWin associates the window with a tiling area;
 	// third-party tiling scripts may use a different notion of tiled.
 	Tiled bool
+	// KWinOwner is the unique D-Bus owner that supplied this snapshot.
+	KWinOwner string `json:"-"`
+	// KWinFrameCaptureEligible reports that KWin confirmed a mapped,
+	// current-desktop window with integral logical frame geometry.
+	KWinFrameCaptureEligible bool `json:"-"`
 }
 
 // EventKind identifies a window lifecycle or focus notification.

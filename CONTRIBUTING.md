@@ -159,6 +159,19 @@ Deterministic command contracts supplement desktop scenarios; they do not
 claim a live pass for every backend. Native KDE acceptance is also required
 by the Flatpak and tagged-release workflows.
 
+Run the KWin target capture check with a test binary named `pf` and the
+`foot`, `kwin_wayland`, `kbuildsycoca6`, and Python Pillow dependencies:
+
+```sh
+go build -o /absolute/test/path/pf ./cmd/pf
+PF_KDE_CLI_BINARY=/absolute/test/path/pf PF_KDE_CAPTURE_ACCEPTANCE=1 PF_KDE_TEST_OUTPUTS=2 scripts/verify-kde-wayland-automation.sh
+```
+
+The check grants capture permission in a private application registry. Two
+native Wayland fixtures exercise full occlusion and decorated frame geometry.
+It also checks focus, pointer position, visible stacking, and permission and
+minimization refusals.
+
 ## Screenshot benchmarks
 
 Measure `Screenshotter.Grab` separately from hashing, pixel conversion,

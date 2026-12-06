@@ -12,14 +12,17 @@ runtime=$(mktemp -d /tmp/pf-kde.XXXXXX)
 chmod 700 "$runtime"
 kwin_pid=""
 foot_pid=""
+cover_pid=""
 cleanup() {
   rc=$?
   if ((rc != 0)); then
     echo "KDE acceptance failed, rc=$rc" >&2
     tail -25 "$workdir/kwin.log" >&2 || :
     tail -15 "$workdir/foot.log" >&2 || :
+    [[ ! -f "$workdir/cover.log" ]] || tail -15 "$workdir/cover.log" >&2
     cat "$workdir/error" >&2 || :
   fi
+  if [[ -n "$cover_pid" ]]; then kill "$cover_pid" 2>/dev/null || :; wait "$cover_pid" 2>/dev/null || :; fi
   if [[ -n "$foot_pid" ]]; then kill "$foot_pid" 2>/dev/null || :; wait "$foot_pid" 2>/dev/null || :; fi
   if [[ -n "$kwin_pid" ]]; then kill "$kwin_pid" 2>/dev/null || :; wait "$kwin_pid" 2>/dev/null || :; fi
   rm -rf -- "$workdir" "$runtime"
@@ -31,7 +34,15 @@ export WAYLAND_DISPLAY=wayland-pf-acceptance
 export XDG_CONFIG_HOME="$workdir/config" XDG_DATA_HOME="$workdir/data" XDG_CACHE_HOME="$workdir/cache"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 unset DISPLAY XAUTHORITY
-QT_QPA_PLATFORM=offscreen kwin_wayland --virtual --no-lockscreen --socket "$WAYLAND_DISPLAY" --width 1024 --height 768 > "$workdir/kwin.log" 2>&1 &
+if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
+  command -v kbuildsycoca6 >/dev/null
+  python3 -c 'from PIL import Image'
+  # Authorize the test executable inside this disposable application registry.
+  # The standalone test binary must be named pf, just like the installed CLI.
+  scripts/install.sh --authorize-kwin "$PF_BIN"
+  cp "$PF_BIN" "$workdir/unregistered-pf"
+fi
+QT_QPA_PLATFORM=offscreen kwin_wayland --virtual --no-lockscreen --socket "$WAYLAND_DISPLAY" --width 1024 --height 768 --output-count "${PF_KDE_TEST_OUTPUTS:-1}" > "$workdir/kwin.log" 2>&1 &
 kwin_pid=$!
 for _ in $(seq 1 100); do
   test -S "$runtime/$WAYLAND_DISPLAY" && break
@@ -61,6 +72,16 @@ assert len(matches)==1 and matches[0].get(sys.argv[2])==expected
 }
 
 expect_state Title pf-kde-acceptance
+if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
+  if PF_SCREEN_BACKEND=kwin-shot2 "$workdir/unregistered-pf" screen grab --window-title pf-kde-acceptance --background \
+      --out "$workdir/unauthorized.png" 2> "$workdir/error"; then
+    echo "Unregistered binary captured a restricted KWin frame" >&2
+    exit 1
+  fi
+  grep -qi 'NoAuthorized\|authorized\|permission' "$workdir/error"
+  test ! -e "$workdir/unauthorized.png"
+  echo "PASS: unregistered binary refused without publishing pixels"
+fi
 "$PF_BIN" info --output=json > "$workdir/info.json"
 python3 -c '
 import json,sys
@@ -68,6 +89,10 @@ r=json.load(open(sys.argv[1]))
 assert "KDE" in r["compositor"] and "Wayland" in r["compositor"]
 assert r["capabilities"]["windows"]["supported"]
 ' "$workdir/info.json"
+if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
+  PF_SCREEN_BACKEND=kwin-shot2 "$PF_BIN" info --output=json > "$workdir/kwin-info.json"
+  python3 -c 'import json,sys;s=json.load(open(sys.argv[1]))["capabilities"]["screen"];assert s["supported"] and "background-capture" in s["operations"], s' "$workdir/kwin-info.json"
+fi
 echo "PASS: genuine KDE Wayland window discovery and capabilities"
 
 "$PF_BIN" window minimize pf-kde-acceptance
@@ -148,4 +173,97 @@ if python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["capabili
   fi
 fi
 echo "PASS: compositor-backed cursor reading and verified-only relative input"
+
+if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
+  # Both fixtures are native Wayland terminals. Use solid, distinct fills
+  # and an empty shell command to ensure no application output changes.
+  kill "$foot_pid"
+  wait "$foot_pid" || :
+  foot --app-id=pf-capture-target --title=pf-kde-acceptance --fullscreen \
+    -o csd.preferred=server -o colors-dark.background=303090 -o cursor.style=underline -e sleep 90 > "$workdir/foot.log" 2>&1 &
+  foot_pid=$!
+  expect_state Fullscreen true
+  expect_state Active true
+  target=$(
+    python3 -c 'import json,sys; print(next(w["NativeID"] for w in json.load(open(sys.argv[1])) if w["Active"]))' "$workdir/windows.json"
+  )
+  screen_grab() {
+    PF_SCREEN_BACKEND=kwin-shot2 "$PF_BIN" screen grab --window-id "$target" "$@" 2> "$workdir/error"
+  }
+  screen_grab --background --out "$workdir/uncovered.png"
+  foot --app-id=pf-capture-cover --title=pf-capture-cover --fullscreen \
+    -o colors-dark.background=903030 -o cursor.style=underline -e sleep 90 > "$workdir/cover.log" 2>&1 &
+  cover_pid=$!
+  expect_state Active false
+  cp "$workdir/windows.json" "$workdir/before.json"
+  cursor=$("$PF_BIN" window cursor)
+  screen_grab --out "$workdir/desktop.png"
+  screen_grab --background --out "$workdir/covered.png" --metadata "$workdir/covered.json"
+  state
+  [[ "$cursor" == "$("$PF_BIN" window cursor)" ]]
+  screen_grab --out "$workdir/desktop-after.png"
+  python3 - "$workdir" "$target" <<'PYTEST'
+import json, pathlib, sys
+from PIL import Image
+
+d = pathlib.Path(sys.argv[1])
+metadata = json.loads((d / "covered.json").read_text())
+assert metadata["window_id"] == sys.argv[2], metadata
+assert metadata["mode"] == "background-kwin-frame", metadata
+assert metadata["state"] == "unknown" and "input_mapping" not in metadata, metadata
+assert metadata["geometry_source"] == "kwin-logical-frame-geometry", metadata
+assert metadata["pixel_scale_x"] == metadata["pixel_scale_y"] == 1, metadata
+with Image.open(d / "uncovered.png") as uncovered, Image.open(d / "covered.png") as covered, Image.open(d / "desktop.png") as desktop:
+    assert uncovered.size == covered.size == desktop.size
+    center = tuple(v // 2 for v in covered.size)
+    assert covered.convert("RGB").getpixel(center) == (48, 48, 144)
+    assert desktop.convert("RGB").getpixel(center) == (144, 48, 48)
+    # Foot redraws its own text caret when focus changes. Compare the
+    # rest of the frame and independently observe the topmost desktop.
+    region = (0, 32, covered.width, covered.height)
+    assert uncovered.convert("RGB").crop(region).tobytes() == covered.convert("RGB").crop(region).tobytes()
+    with Image.open(d / "desktop-after.png") as after:
+        assert desktop.crop(region).tobytes() == after.crop(region).tobytes()
+
+def observed_state(path):
+    return sorted((w["NativeID"], w["Active"], w["Fullscreen"], w["DesktopIDs"],
+                   w["X"], w["Y"], w["W"], w["H"]) for w in json.loads(path.read_text()))
+
+assert observed_state(d / "before.json") == observed_state(d / "windows.json")
+PYTEST
+  echo "PASS: fully occluded KWin target pixels and provenance with unchanged focus, cursor, and window state"
+
+  "$PF_BIN" window unfullscreen pf-kde-acceptance
+  expect_state Fullscreen false
+  expect_state Active false
+  screen_grab --background --out "$workdir/decorated.png" --metadata "$workdir/decorated.json"
+  python3 - "$workdir" "$target" <<'PYTEST'
+import json, pathlib, sys
+from PIL import Image
+
+d = pathlib.Path(sys.argv[1])
+metadata = json.loads((d / "decorated.json").read_text())
+w = next(w for w in json.loads((d / "windows.json").read_text()) if w["NativeID"] == sys.argv[2])
+rect = metadata["screen_rect"]
+assert rect == {"Min": {"X": w["X"], "Y": w["Y"]},
+                "Max": {"X": w["X"] + w["W"], "Y": w["Y"] + w["H"]}}, metadata
+with Image.open(d / "decorated.png") as frame:
+    assert frame.size == (w["W"], w["H"])
+    pixels = frame.convert("RGB")
+    assert pixels.getpixel((frame.width // 2, frame.height // 2)) == (48, 48, 144)
+    assert pixels.getpixel((frame.width // 2, 8)) != (48, 48, 144)
+PYTEST
+  echo "PASS: covered decorated target maps to its full KWin frame"
+
+  "$PF_BIN" window minimize pf-kde-acceptance
+  expect_state Minimized true
+  if screen_grab --background --out "$workdir/minimized.png"; then
+    echo "Background capture of minimized window falsely succeeded" >&2
+    exit 1
+  fi
+  grep -qi 'minimized' "$workdir/error"
+  test ! -e "$workdir/minimized.png"
+  echo "PASS: minimized target refused without publishing pixels"
+fi
+
 echo "KDE WAYLAND ACCEPTANCE PASSED"

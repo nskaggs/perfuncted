@@ -103,14 +103,17 @@ func TestKWinScriptStagingFailureRemovesPrivateFile(t *testing.T) {
 // handler must not block the D-Bus dispatch thread or replace the first result
 // with a later, potentially unrelated window observation.
 func TestKWinScriptReceiverIgnoresDuplicateCallbacksWithoutBlocking(t *testing.T) {
-	receiver := &pfReceiver{ch: make(chan string, 1)}
+	receiver := &pfReceiver{ch: make(chan string, 1), owner: ":1.10"}
+	if err := receiver.ReportWindows(":1.11", `{"id":"untrusted"}`); err == nil {
+		t.Fatal("accepted callback from a different D-Bus peer")
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := receiver.ReportWindows(`{"id":"first"}`); err != nil {
+		if err := receiver.ReportWindows(":1.10", `{"id":"first"}`); err != nil {
 			t.Errorf("first report returned D-Bus error: %v", err)
 		}
-		if err := receiver.ReportWindows(`{"id":"second"}`); err != nil {
+		if err := receiver.ReportWindows(":1.10", `{"id":"second"}`); err != nil {
 			t.Errorf("duplicate report returned D-Bus error: %v", err)
 		}
 	}()
@@ -123,6 +126,9 @@ func TestKWinScriptReceiverIgnoresDuplicateCallbacksWithoutBlocking(t *testing.T
 	case got := <-receiver.ch:
 		if got != `{"id":"first"}` {
 			t.Fatalf("duplicate overwrote first response: %q", got)
+		}
+		if receiver.owner != ":1.10" {
+			t.Fatalf("duplicate overwrote first sender: %q", receiver.owner)
 		}
 	default:
 		t.Fatal("first callback was dropped")

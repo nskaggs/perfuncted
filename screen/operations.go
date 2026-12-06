@@ -10,7 +10,15 @@ func supportedOperations() []string {
 func (b *X11Backend) SupportedOperations() []string { return supportedOperations() }
 
 // SupportedOperations returns the operations supported by the KWin backend.
-func (b *KWinShotBackend) SupportedOperations() []string { return supportedOperations() }
+func (b *KWinShotBackend) SupportedOperations() []string {
+	ops := supportedOperations()
+	if b != nil {
+		if _, ok := b.transport.(kwinWindowTransport); ok {
+			ops = append(ops, "background-capture")
+		}
+	}
+	return ops
+}
 
 // SupportedOperations returns the operations supported by the portal backend.
 // Portal screenshots are full-screen PNG captures even for a small region, so

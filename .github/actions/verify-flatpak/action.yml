@@ -13,7 +13,7 @@ runs:
       shell: bash
       run: |
         sudo apt-get update
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y flatpak libgdk-pixbuf2.0-bin libgdk-pixbuf-2.0-0 librsvg2-common xvfb xterm openbox kwin-wayland gnome-shell x11-utils xdotool sway foot
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y flatpak libgdk-pixbuf2.0-bin libgdk-pixbuf-2.0-0 librsvg2-common xvfb xterm openbox kwin-wayland gnome-shell x11-utils xdotool sway foot python3-pil
 
     - name: Verify real native KDE Wayland migration workflows
       shell: bash
@@ -24,8 +24,9 @@ runs:
           echo "KWin 6+ is required for the native desktop acceptance gate, got $kwin_major" >&2
           exit 1
         fi
-        CGO_ENABLED=0 go build -o "$RUNNER_TEMP/pf-kde-e2e" ./cmd/pf
-        PF_KDE_CLI_BINARY="$RUNNER_TEMP/pf-kde-e2e" bash scripts/verify-kde-wayland-automation.sh
+        mkdir -p "$RUNNER_TEMP/pf-kde-e2e"
+        CGO_ENABLED=0 go build -o "$RUNNER_TEMP/pf-kde-e2e/pf" ./cmd/pf
+        PF_KDE_CLI_BINARY="$RUNNER_TEMP/pf-kde-e2e/pf" PF_KDE_CAPTURE_ACCEPTANCE=1 PF_KDE_TEST_OUTPUTS=2 bash scripts/verify-kde-wayland-automation.sh
 
     - name: Fetch pinned previous release for upgrade test
       env:
