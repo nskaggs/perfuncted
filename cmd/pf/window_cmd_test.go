@@ -566,7 +566,7 @@ func TestCLINumericHashLeadingZeroDecimal(t *testing.T) {
 	for _, tc := range []struct {
 		raw  string
 		want uint32
-	}{{"010", 10}, {"08", 8}, {"0x10", 16}, {"abcdef", 0xabcdef}} {
+	}{{"010", 10}, {"08", 8}, {"0x10", 16}, {"0xabcdef", 0xabcdef}, {"12345678", 12345678}, {"0x12345678", 0x12345678}} {
 		got, err := parseHash(tc.raw)
 		if err != nil || got != tc.want {
 			t.Errorf("parseHash(%q) = %d, %v; want %d", tc.raw, got, err, tc.want)

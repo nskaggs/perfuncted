@@ -172,7 +172,7 @@ func testInstalledFlatpakCLI(t *testing.T, h *harness, sourceRoot, testRoot stri
 			t.Fatalf("packaged screenshot invalid: image=%+v err=%v output-bytes=%d", info, err, len(out))
 		}
 		out, _ = run(t, "--socket=x11", appID, "screen", "hash", "--rect=0,0,64,48")
-		if !regexp.MustCompile("^[0-9a-fA-F]{8}\\n$").MatchString(out) {
+		if !regexp.MustCompile("^0x[0-9a-fA-F]{8}\\n$").MatchString(out) {
 			t.Fatalf("packaged screenshot hash malformed: %q", out)
 		}
 		run(t, "--socket=x11", appID, "click", "--x=14", "--y=25")

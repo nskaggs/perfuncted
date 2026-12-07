@@ -587,7 +587,7 @@ if not args.help_only and (selected is None or selected.difference(named_paths |
                 return lambda b: require(b.startswith(b"\x89PNG\r\n\x1a\n") and struct.unpack(">II",b[16:24])==(w,h),
                                          "PNG signature/dimensions")
             def recthash(b):
-                require(re.fullmatch(rb"[0-9a-fA-F]{8}",b.strip()) is not None,"invalid hash")
+                require(re.fullmatch(rb"0x[0-9a-fA-F]{8}",b.strip()) is not None,"invalid hash")
             def reset_text():
                 before=len(events())
                 (out/"fixture.events.reset").touch()
@@ -1032,17 +1032,17 @@ Gtk.main()
             op("screen hash",[],recthash,variant="X11 full desktop")
             op("wait predicate",["--rect","0,0,20,20","--predicate","opaque","--timeout","1s"],recthash)
             def solid_region_hash(color):
-                return f"{zlib.crc32(bytes.fromhex(color + 'ff') * (20 * 20)):08x}".encode()
+                return f"0x{zlib.crc32(bytes.fromhex(color + 'ff') * (20 * 20)):08x}".encode()
             hash_cases = ("screen hash", "wait stable", "wait settle", "wait hash", "wait change", "wait match")
             if any(tuple(case.split()) in paths for case in hash_cases) or selected_case("screen watch", "unchanged hash stream"):
                 h = solid_region_hash("123456")
-                initial = "0x" + h.decode()
+                initial = h.decode()
                 op("screen hash",["--rect","0,0,20,20"],eq(h),variant="X11 region")
                 op("wait stable",["--rect","0,0,20,20","--poll","10ms","--stable","2"],eq(h),variant="X11 sample stability")
                 op("wait stable",["--rect","0,0,20,20","--poll","10ms","--stable","2","--initial",initial],eq(h),variant="X11 initial hash")
                 op("screen watch",["--rect","0,0,20,20","--poll","10ms","--duration","100ms"],contains(h),
                    variant="unchanged hash stream")
-                op("wait hash",["--rect","0,0,20,20","--hash",initial,"--timeout","1s"],eq(h))
+                op("wait hash",["--rect","0,0,20,20",initial,"--timeout","1s"],eq(h))
                 op("wait match",["--rects","0,0,20,20","--wants",initial,"--timeout","1s"],contains(h))
             settle = selected_case("wait settle")
             wait_for_change = selected_case("wait change")
@@ -1107,7 +1107,7 @@ Gtk.main()
                                        "--changes","--json","--include-pixels"],
                        verify_watch_pixels,start_background_change,variant="pixel stream")
                 restore_background()
-            op("find color",["--color","123456","--rect","0,0,20,20"],eq(b"0,0"))
+            op("find color",["123456","--rect","0,0,20,20"],eq(b"0,0"))
             if selected_case("find image"):
                 import gi
                 gi.require_version("GdkPixbuf", "2.0")

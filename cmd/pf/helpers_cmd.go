@@ -75,13 +75,14 @@ func parseDecimalOrPrefixedID(s string, bits int) (uint64, error) {
 }
 
 func parseHash(s string) (uint32, error) {
-	v, err := parseDecimalOrPrefixedID(s, 32) // handles 0x prefix + decimal
-	if err == nil {
-		return uint32(v), nil
+	base := 10
+	digits := s
+	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+		base, digits = 16, s[2:]
 	}
-	v, err = strconv.ParseUint(s, 16, 32) // fallback for raw hex like "ab12cd"
+	v, err := strconv.ParseUint(digits, base, 32)
 	if err != nil {
-		return 0, fmt.Errorf("invalid hash %q: %w", s, err)
+		return 0, fmt.Errorf("invalid hash %q (want decimal or 0x-prefixed hexadecimal): %w", s, err)
 	}
 	return uint32(v), nil
 }
@@ -230,11 +231,11 @@ func screenPixelMatcher(img image.Image, alphaOnly bool) func(int, int) bool {
 func parseColor(s string) (color.RGBA, error) {
 	s = strings.TrimPrefix(s, "#")
 	if len(s) != 6 {
-		return color.RGBA{}, fmt.Errorf("--color must be 6-digit hex RRGGBB; got %q", s)
+		return color.RGBA{}, fmt.Errorf("colour must be 6-digit hex RRGGBB; got %q", s)
 	}
 	b, err := hex.DecodeString(s)
 	if err != nil {
-		return color.RGBA{}, fmt.Errorf("--color: invalid hex %q: %w", s, err)
+		return color.RGBA{}, fmt.Errorf("colour: invalid hex %q: %w", s, err)
 	}
 	return color.RGBA{R: b[0], G: b[1], B: b[2], A: 0xff}, nil
 }

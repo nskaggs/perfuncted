@@ -196,7 +196,7 @@ func TestScriptScreenCommandsUseFullCaptureWhenRegionIsOmitted(t *testing.T) {
 				t.Fatal(err)
 			}
 			if command == "screen hash" {
-				want := fmt.Sprintf("%08x\n", crc32.ChecksumIEEE(frame.Pix))
+				want := fmt.Sprintf("0x%08x\n", crc32.ChecksumIEEE(frame.Pix))
 				if got := out.String(); got != want {
 					t.Fatalf("hash = %q, want %q", got, want)
 				}

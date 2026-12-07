@@ -474,7 +474,7 @@ func TestSyntheticScreenCaptureCommandsWriteRealImageAndPixels(t *testing.T) {
 		want string
 		path bool
 	}{
-		{"region hash", []string{"screen", "hash", "--rect", "0,0,8,8"}, fmt.Sprintf("%08x", find.PixelHash(pixels, nil)), false},
+		{"region hash", []string{"screen", "hash", "--rect", "0,0,8,8"}, fmt.Sprintf("0x%08x", find.PixelHash(pixels, nil)), false},
 		{"pixel", []string{"screen", "pixels", "--points", "4,3"}, "R=12 G=34 B=56", false},
 		{"resolution", []string{"screen", "resolution"}, "8x8", false},
 		{"screenshot", []string{"screenshot", "--rect", "0,0,8,8"}, "", true},
@@ -515,7 +515,7 @@ func TestSyntheticScreenCaptureCommandsWriteRealImageAndPixels(t *testing.T) {
 	}
 }
 func TestSyntheticScreenCommandsRejectCaptureFailures(t *testing.T) {
-	for _, args := range [][]string{{"screen", "hash"}, {"screen", "pixels", "--points", "0,0"}, {"screenshot", "--rect", "0,0,8,8", "--out", "-"}, {"screen", "pixels", "--all"}, {"find", "color", "--color", "0c2238", "--rect", "0,0,8,8"}} {
+	for _, args := range [][]string{{"screen", "hash"}, {"screen", "pixels", "--points", "0,0"}, {"screenshot", "--rect", "0,0,8,8", "--out", "-"}, {"screen", "pixels", "--all"}, {"find", "color", "0c2238", "--rect", "0,0,8,8"}} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) {
@@ -536,9 +536,9 @@ func TestSyntheticFindCLIHashAndColorMatches(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"find color", []string{"find", "color", "--color", "0c2238", "--rect", "0,0,8,8"}, "0,0"},
-		{"wait hash", []string{"wait", "hash", "--rect", "0,0,8,8", "--hash", fmt.Sprintf("0x%x", hash), "--poll", "1ms", "--timeout", "150ms"}, fmt.Sprintf("%08x", hash)},
-		{"stable hash", []string{"wait", "stable", "--rect", "0,0,8,8", "--stable", "2", "--poll", "1ms", "--timeout", "150ms"}, fmt.Sprintf("%08x", hash)},
+		{"find color", []string{"find", "color", "0c2238", "--rect", "0,0,8,8"}, "0,0"},
+		{"wait hash", []string{"wait", "hash", "--rect", "0,0,8,8", fmt.Sprintf("0x%x", hash), "--poll", "1ms", "--timeout", "150ms"}, fmt.Sprintf("0x%08x", hash)},
+		{"stable hash", []string{"wait", "stable", "--rect", "0,0,8,8", "--stable", "2", "--poll", "1ms", "--timeout", "150ms"}, fmt.Sprintf("0x%08x", hash)},
 		{"multi rect scan", []string{"wait", "match", "--rects", "0,0,8,8", "--wants", fmt.Sprintf("0x%x", hash), "--poll", "1ms", "--timeout", "150ms"}, "match"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -565,11 +565,11 @@ func TestSyntheticScreenAndFindCommandsObserveActualFrameChanges(t *testing.T) {
 		want   string
 		images []image.Image
 	}{
-		{"find wait for change", []string{"wait", "change", "--rect", "0,0,8,8", "--initial", fmt.Sprintf("0x%x", initialHash), "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("%08x", changedHash), []image.Image{after}},
-		{"find change after capture", []string{"wait", "change", "--rect", "0,0,8,8", "--capture-initial", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("%08x", changedHash), []image.Image{before, after}},
-		{"find visible change", []string{"wait", "visible-change", "--rect", "0,0,8,8", "--stable", "1", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("%08x", changedHash), []image.Image{before, after}},
-		{"find stable after change", []string{"wait", "settle", "--rect", "0,0,8,8", "--stable", "2", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("%08x", changedHash), []image.Image{before, after}},
-		{"nonempty predicate", []string{"wait", "predicate", "--rect", "0,0,8,8", "--predicate", "non-empty", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("%08x", changedHash), []image.Image{after}},
+		{"find wait for change", []string{"wait", "change", "--rect", "0,0,8,8", "--initial", fmt.Sprintf("0x%x", initialHash), "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("0x%08x", changedHash), []image.Image{after}},
+		{"find change after capture", []string{"wait", "change", "--rect", "0,0,8,8", "--capture-initial", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("0x%08x", changedHash), []image.Image{before, after}},
+		{"find visible change", []string{"wait", "visible-change", "--rect", "0,0,8,8", "--stable", "1", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("0x%08x", changedHash), []image.Image{before, after}},
+		{"find stable after change", []string{"wait", "settle", "--rect", "0,0,8,8", "--stable", "2", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("0x%08x", changedHash), []image.Image{before, after}},
+		{"nonempty predicate", []string{"wait", "predicate", "--rect", "0,0,8,8", "--predicate", "non-empty", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("0x%08x", changedHash), []image.Image{after}},
 		{"multiple pixels plain", []string{"screen", "pixels", "--points", "1,2;3,4"}, "R=20 G=30 B=40 A=255", []image.Image{after}},
 		{"multiple pixels JSON", []string{"screen", "pixels", "--points", "1,2;3,4", "--json"}, `"x":1`, []image.Image{after}},
 	} {
@@ -588,15 +588,15 @@ func TestSyntheticScreenAndFindCommandsObserveActualFrameChanges(t *testing.T) {
 
 func TestSyntheticScreenAndFindRejectInvalidInputsBeforeAnyCapture(t *testing.T) {
 	cases := [][]string{
-		{"wait", "hash", "--rect", "not-a-rect", "--hash", "0x1234"},
-		{"wait", "hash", "--rect", "0,0,8,8", "--hash", "invalid"},
+		{"wait", "hash", "--rect", "not-a-rect", "0x1234"},
+		{"wait", "hash", "--rect", "0,0,8,8", "invalid"},
 		{"wait", "change", "--rect", "bad", "--initial", "0x12"},
 		{"wait", "change", "--rect", "0,0,8,8", "--initial", "invalid"},
 		{"wait", "stable", "--rect", "bad"},
 		{"wait", "match", "--rects", "bad", "--wants", "0x1234"},
 		{"wait", "match", "--rects", "0,0,8,8", "--wants", "nothex"},
 		{"wait", "match", "--rects", "0,0,8,8;1,1,2,2", "--wants", "0x1234"},
-		{"find", "color", "--rect", "0,0,8,8", "--color", "not-hex"},
+		{"find", "color", "--rect", "0,0,8,8", "not-hex"},
 		{"wait", "predicate", "--rect", "0,0,8,8", "--predicate", "invalid"},
 		{"wait", "settle", "--rect", "0,0,8,8", "--stable", "not-a-count"},
 		{"screen", "pixels", "--points", "not-coordinates"},

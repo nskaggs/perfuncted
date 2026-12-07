@@ -218,14 +218,14 @@ func swayWaylandEnvironment() bool {
 }
 
 func exactX11FindColor(args []string) (rect, target string, exact bool) {
-	if len(args) != 6 || args[0] != "find" || args[1] != "color" || !plainX11Environment() {
+	if len(args) != 5 || args[0] != "find" || args[1] != "color" || !plainX11Environment() {
 		return "", "", false
 	}
-	if args[2] == "--rect" && args[4] == "--color" {
-		return args[3], args[5], true
+	if args[2] == "--rect" && !strings.HasPrefix(args[3], "-") && !strings.HasPrefix(args[4], "-") {
+		return args[3], args[4], true
 	}
-	if args[2] == "--color" && args[4] == "--rect" {
-		return args[5], args[3], true
+	if !strings.HasPrefix(args[2], "-") && args[3] == "--rect" && !strings.HasPrefix(args[4], "-") {
+		return args[4], args[2], true
 	}
 	return "", "", false
 }

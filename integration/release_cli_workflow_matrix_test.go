@@ -157,7 +157,7 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 		if err := os.WriteFile(script, []byte("screen hash --rect 10,20,42,44\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.TrimSpace(string(run("", "run", script, "--workflow-id", id))); len(got) != 8 {
+		if got := strings.TrimSpace(string(run("", "run", script, "--workflow-id", id))); len(got) != 10 || !strings.HasPrefix(got, "0x") {
 			t.Fatalf("script hash: %q", got)
 		}
 		if err := json.Unmarshal(run("", "workflow", "status", id, "--json"), &status); err != nil || status.State != "completed" || status.LastCompletedStep != 1 {

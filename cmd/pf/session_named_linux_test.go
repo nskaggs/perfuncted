@@ -117,7 +117,7 @@ func TestNamedCommandsLifecycle(t *testing.T) {
 				}
 			}
 			out, err := run("attach", "--print-env")
-			if mode == "json" && err == nil || mode == "plain" && (err != nil || !strings.Contains(out, "export WAYLAND_DISPLAY=")) {
+			if err == nil || !strings.Contains(err.Error(), "unknown flag") {
 				t.Fatal(out, err)
 			}
 			if _, err := run("recover"); err == nil {

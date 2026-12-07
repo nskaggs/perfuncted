@@ -18,15 +18,12 @@ func runHostNamedSession(ctx context.Context, out io.Writer, mode outputMode, op
 		return err
 	}
 	defer root.Close()
-	return runNamedSessionCommand(ctx, out, root, mode, operation, name, false)
+	return runNamedSessionCommand(ctx, out, root, mode, operation, name)
 }
 
-func runNamedSessionCommand(ctx context.Context, out io.Writer, root *os.File, mode outputMode, operation, name string, printEnv bool) error {
+func runNamedSessionCommand(ctx context.Context, out io.Writer, root *os.File, mode outputMode, operation, name string) error {
 	if !sessionregistry.ValidName(name) {
 		return errors.New("invalid session name")
-	}
-	if printEnv && mode == outputModeJSON {
-		return errors.New("--print-env conflicts with JSON output")
 	}
 	if operation == "recover" {
 		if err := sessionregistry.Recover(root, name); err != nil {
@@ -71,7 +68,6 @@ func namedCommandsWithRegistry(registry func() (*os.File, error)) []*cobra.Comma
 	for _, op := range []string{"list", "inspect", "attach", "stop", "recover"} {
 		operation := op
 		var outputJSON bool
-		var printEnv bool
 
 		args := cobra.ExactArgs(1)
 		use := operation + " NAME"
@@ -89,16 +85,13 @@ func namedCommandsWithRegistry(registry func() (*os.File, error)) []*cobra.Comma
 			if operation == "list" {
 				return listNamedSessions(cmd, root, mode)
 			}
-			return runNamedSessionCommand(cmd.Context(), cmd.OutOrStdout(), root, mode, operation, args[0], printEnv)
+			return runNamedSessionCommand(cmd.Context(), cmd.OutOrStdout(), root, mode, operation, args[0])
 		}}
 		if operation == "recover" {
 			cmd.Long = "Remove only known registry artifacts from a stale named reservation after obtaining its exclusive owner lock. Unpublished reservations may contain partial temporary metadata; published records must have a verified absent owner or a reused PID with a different valid start time. Unsafe or uncertain identities are refused. No process or desktop runtime is removed."
 		}
 		addJSONFlag(cmd, &outputJSON)
 
-		if operation == "attach" {
-			cmd.Flags().BoolVar(&printEnv, "print-env", false, "emit shell exports (also the plain-output default)")
-		}
 		commands = append(commands, cmd)
 	}
 	return commands

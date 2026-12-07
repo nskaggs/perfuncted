@@ -287,7 +287,7 @@ func screenCmd(
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "%08x\n", h)
+			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
 		},
 	}
 	checksum.Flags().StringVar(&checksumRectFlag, "rect", "", "x0,y0,x1,y1")
@@ -890,7 +890,7 @@ check than a raw hash comparison.`,
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "%08x\n", find.PixelHash(img, nil))
+			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", find.PixelHash(img, nil))
 		},
 	}
 	waitForFn.Flags().StringVar(&waitFnRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
@@ -934,7 +934,7 @@ uses a no-op action so it still works as a pure readiness probe.`,
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "%08x\n", h)
+			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
 		},
 	}
 	waitForSettle.Flags().StringVar(&settleRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")

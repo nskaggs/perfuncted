@@ -972,7 +972,7 @@ func (s *scriptRunner) execScreen(lineNo int, toks []string) error {
 		if err != nil {
 			return err
 		}
-		return writeCLIOutput(s.out, "%08x\n", h)
+		return writeCLIOutput(s.out, "0x%08x\n", h)
 	default:
 		return fmt.Errorf("script line %d: unsupported screen subcommand %q", lineNo, toks[0])
 	}

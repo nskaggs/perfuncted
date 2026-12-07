@@ -40,18 +40,18 @@ func visualWaitCmd(
 ) *cobra.Command {
 	cmd := &cobra.Command{Use: "wait", Short: "Wait for a visual condition"}
 
-	var waitForRectFlag, waitForHashFlag, waitForPollFlag, waitForTimeoutFlag string
+	var waitForRectFlag, waitForPollFlag, waitForTimeoutFlag string
 
 	waitFor := &cobra.Command{
-		Use:   "hash",
-		Short: "Wait until a region's pixel hash equals the provided hash",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Use:   "hash HASH",
+		Short: "Wait until a region's pixel hash equals the provided hash (decimal or 0xhex)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
 			r, err := parseRect(waitForRectFlag)
 			if err != nil {
 				return err
 			}
-			want, err := parseHash(waitForHashFlag)
+			want, err := parseHash(args[0])
 			if err != nil {
 				return err
 			}
@@ -74,14 +74,12 @@ func visualWaitCmd(
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "%08x\n", h)
+			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
 		},
 	}
 	waitFor.Flags().StringVar(&waitForRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
-	waitFor.Flags().StringVar(&waitForHashFlag, "hash", "", "target hash (decimal or 0xhex)")
 	waitFor.Flags().StringVar(&waitForPollFlag, "poll", "50ms", "poll interval")
 	waitFor.Flags().StringVar(&waitForTimeoutFlag, "timeout", "5s", "timeout duration")
-	_ = waitFor.MarkFlagRequired("hash")
 
 	var waitForChangeRectFlag, waitForChangeHashFlag, waitForChangePollFlag, waitForChangeTimeoutFlag string
 	var waitForChangeCaptureInitial bool
@@ -124,7 +122,7 @@ func visualWaitCmd(
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "%08x\n", h)
+			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
 		},
 	}
 	waitForChange.Flags().StringVar(&waitForChangeRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
@@ -184,7 +182,7 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "%08x\n", h)
+			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
 		},
 	}
 	waitForNoChange.Flags().StringVar(&stableInitial, "initial", "", "initial hash (decimal or 0xhex)")
@@ -233,7 +231,7 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "match %v -> %08x\n", res.Rect, res.Hash)
+			return writeCLIOutput(cmd.OutOrStdout(), "match %v -> 0x%08x\n", res.Rect, res.Hash)
 		},
 	}
 	scanFor.Flags().StringVar(&scanForRectsFlag, "rects", "", "semicolon-separated rects: x0,y0,x1,y1;...")
@@ -286,7 +284,7 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "%08x\n", h)
+			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
 		},
 	}
 	waitForVisibleChange.Flags().StringVar(&vfRect, "rect", "0,0,100,100", "x0,y0,x1,y1")
@@ -301,20 +299,18 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 
 func findCmd(openPF sessionOpener) *cobra.Command {
 	cmd := &cobra.Command{Use: "find", Short: "Locate rendered text, images, and colors"}
-	var colorRectFlag, colorTargetFlag string
+	var colorRectFlag string
 	var colorTolerance int
 	findColor := &cobra.Command{
-		Use:   "color",
+		Use:   "color RRGGBB",
 		Short: "Find the first pixel matching a colour within tolerance",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return writeFindColor(cmd.Context(), openPF, cmd.OutOrStdout(), colorRectFlag, colorTargetFlag, colorTolerance)
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return writeFindColor(cmd.Context(), openPF, cmd.OutOrStdout(), colorRectFlag, args[0], colorTolerance)
 		},
 	}
 	findColor.Flags().StringVar(&colorRectFlag, "rect", "", "search area x0,y0,x1,y1 (required)")
-	findColor.Flags().StringVar(&colorTargetFlag, "color", "", "target colour as RRGGBB hex (required)")
 	findColor.Flags().IntVar(&colorTolerance, "tolerance", 0, "per-channel tolerance (0-255)")
-	_ = findColor.MarkFlagRequired("color")
 	_ = findColor.MarkFlagRequired("rect")
 
 	cmd.AddCommand(findColor, findTemplateCmd(openPF), findTextCmd(openPF, defaultTextRecognizer))

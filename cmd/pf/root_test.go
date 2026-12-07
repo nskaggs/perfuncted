@@ -377,8 +377,8 @@ func TestGeneratedCLIUsesCommandOutputWriter(t *testing.T) {
 	if err := cmd.ExecuteContext(context.Background()); err != nil {
 		t.Fatalf("ExecuteContext: %v", err)
 	}
-	if got := out.String(); !strings.HasSuffix(got, "\n") || len(strings.TrimSpace(got)) != 8 {
-		t.Fatalf("generated stdout = %q, want an eight-digit hash", got)
+	if got := out.String(); !strings.HasSuffix(got, "\n") || len(strings.TrimSpace(got)) != 10 || !strings.HasPrefix(got, "0x") {
+		t.Fatalf("generated stdout = %q, want a prefixed eight-digit hash", got)
 	}
 }
 
@@ -648,7 +648,7 @@ func TestFindCommandFlagsDoNotBleedAcrossExecutions(t *testing.T) {
 		t.Fatal("wait stable with invalid rectangle succeeded")
 	}
 
-	root.SetArgs([]string{"wait", "hash", "--hash", fmt.Sprintf("0x%08x", want)})
+	root.SetArgs([]string{"wait", "hash", fmt.Sprintf("0x%08x", want)})
 	if err := root.ExecuteContext(context.Background()); err != nil {
 		t.Fatalf("wait hash after wait-for-no-change parse failure: %v", err)
 	}
@@ -985,7 +985,7 @@ func TestScreenAndInputCommands(t *testing.T) { //nolint:gocyclo
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
 		}
-		if _, err := strconv.ParseUint(strings.TrimSpace(stdout), 16, 32); err != nil {
+		if _, err := parseHash(strings.TrimSpace(stdout)); err != nil {
 			t.Fatalf("stdout = %q, want 8-digit hex hash: %v", stdout, err)
 		}
 	})
@@ -1018,7 +1018,7 @@ func TestScreenAndInputCommands(t *testing.T) { //nolint:gocyclo
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
 		}
-		if _, err := strconv.ParseUint(strings.TrimSpace(stdout), 16, 32); err != nil {
+		if _, err := parseHash(strings.TrimSpace(stdout)); err != nil {
 			t.Fatalf("stdout = %q, want 8-digit hex hash: %v", stdout, err)
 		}
 	})
@@ -1035,7 +1035,7 @@ func TestScreenAndInputCommands(t *testing.T) { //nolint:gocyclo
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
 		}
-		if _, err := strconv.ParseUint(strings.TrimSpace(stdout), 16, 32); err != nil {
+		if _, err := parseHash(strings.TrimSpace(stdout)); err != nil {
 			t.Fatalf("stdout = %q, want 8-digit hex hash: %v", stdout, err)
 		}
 	})
@@ -1066,7 +1066,7 @@ func TestScreenHashAndWatch(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
 		}
-		if _, err := strconv.ParseUint(strings.TrimSpace(stdout), 16, 32); err != nil {
+		if _, err := parseHash(strings.TrimSpace(stdout)); err != nil {
 			t.Fatalf("stdout = %q, want 8-digit hex hash: %v", stdout, err)
 		}
 	})
@@ -1291,7 +1291,7 @@ func TestFindWaitForVisibleChange(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
 	}
-	if _, err := strconv.ParseUint(strings.TrimSpace(stdout), 16, 32); err != nil {
+	if _, err := parseHash(strings.TrimSpace(stdout)); err != nil {
 		t.Fatalf("stdout = %q, want 8-digit hex hash: %v", stdout, err)
 	}
 }
@@ -1987,7 +1987,7 @@ func TestFindWaitForReportsShortOutputWrite(t *testing.T) {
 		return pftest.New(&pftest.Screenshotter{Frames: []image.Image{frame}}, nil, nil, nil), nil
 	})
 	cmd.SetOut(out)
-	cmd.SetArgs([]string{"hash", "--rect", "0,0,1,1", "--hash", fmt.Sprintf("%08x", want)})
+	cmd.SetArgs([]string{"hash", "--rect", "0,0,1,1", fmt.Sprintf("0x%08x", want)})
 
 	if err := cmd.Execute(); !errors.Is(err, io.ErrShortWrite) {
 		t.Fatalf("wait hash error = %v, want io.ErrShortWrite", err)

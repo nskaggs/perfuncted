@@ -41,9 +41,9 @@ func certifyReleaseScreenCommands(t *testing.T, ctx context.Context, s *suite, b
 	}
 	const region = "52,190,62,200"
 	red := []byte{255, 0, 0, 255}
-	hash := fmt.Sprintf("%08x", crc32.ChecksumIEEE(bytes.Repeat(red, 100)))
-	check("52,190", "find", "color", "--color", "ff0000", "--rect", "40,180,110,210")
-	check("52,190", "find", "color", "--color", "fe0101", "--tolerance", "1", "--rect", "40,180,110,210")
+	hash := fmt.Sprintf("0x%08x", crc32.ChecksumIEEE(bytes.Repeat(red, 100)))
+	check("52,190", "find", "color", "ff0000", "--rect", "40,180,110,210")
+	check("52,190", "find", "color", "fe0101", "--tolerance", "1", "--rect", "40,180,110,210")
 	var points []struct {
 		X, Y       int
 		R, G, B, A uint8
@@ -87,16 +87,16 @@ func certifyReleaseScreenCommands(t *testing.T, ctx context.Context, s *suite, b
 	if !bytes.Equal(raw[offset:offset+4], red) {
 		t.Fatalf("full raw image sample: %v", raw[offset:offset+4])
 	}
-	check(fmt.Sprintf("%08x", crc32.ChecksumIEEE(raw)), "screen", "hash")
-	check(hash, "wait", "hash", "--hash", "0x"+hash, "--rect", region, "--timeout", "2s")
+	check(fmt.Sprintf("0x%08x", crc32.ChecksumIEEE(raw)), "screen", "hash")
+	check(hash, "wait", "hash", hash, "--rect", region, "--timeout", "2s")
 	check(hash, "wait", "stable", "--rect", region, "--stable", "3", "--poll", "20ms", "--timeout", "2s")
 	check(hash, "wait", "stable", "--rect", region, "--stable", "3", "--poll", "20ms")
-	check(hash, "wait", "stable", "--rect", region, "--initial", "0x"+hash, "--stable", "3", "--poll", "20ms")
+	check(hash, "wait", "stable", "--rect", region, "--initial", hash, "--stable", "3", "--poll", "20ms")
 	check(hash, "wait", "predicate", "--rect", region, "--predicate", "opaque", "--timeout", "2s")
-	check("match (52,190)-(62,200) -> "+hash, "wait", "match", "--rects", "45,185,46,186;"+region, "--wants", "0x"+hash+",0x"+hash, "--timeout", "2s")
+	check("match (52,190)-(62,200) -> "+hash, "wait", "match", "--rects", "45,185,46,186;"+region, "--wants", hash+","+hash, "--timeout", "2s")
 	// An unchanged frame must never be reported as a changed frame.
 	for _, args := range [][]string{
-		{"wait", "change", "--rect", region, "--initial", "0x" + hash, "--timeout", "150ms", "--poll", "20ms"},
+		{"wait", "change", "--rect", region, "--initial", hash, "--timeout", "150ms", "--poll", "20ms"},
 		{"wait", "visible-change", "--rect", region, "--timeout", "150ms", "--poll", "20ms"},
 		{"wait", "settle", "--rect", region, "--timeout", "150ms", "--poll", "20ms"},
 	} {

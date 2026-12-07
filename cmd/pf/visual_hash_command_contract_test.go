@@ -89,7 +89,7 @@ func findContractCommand(t *testing.T, commands []*cobra.Command, name string) *
 
 func TestCanonicalCommandsUseActualSyntheticBackendAndWriteCompleteHash(t *testing.T) {
 	pixels := pftest.SolidImage(2, 2, color.RGBA{R: 21, G: 32, B: 43, A: 255})
-	want := fmt.Sprintf("%08x", find.PixelHash(pixels, nil))
+	want := fmt.Sprintf("0x%08x", find.PixelHash(pixels, nil))
 	for _, tc := range []struct {
 		name string
 		args []string

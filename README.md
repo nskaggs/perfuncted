@@ -113,6 +113,10 @@ default file is `/tmp/pf-grab.png`. Flatpak defaults to stdout and needs a
 redirect or explicit path. `pf screen pixels --all` writes packed RGBA.
 Use `pf screen pixels --points "10,20;30,40" --json` for selected samples.
 
+Visual hash results use the form `0x12345678` and can be passed directly to
+`pf wait hash 0x12345678 --rect 0,0,100,100`. Use
+`pf find color ff0000 --rect 0,0,100,100` to locate a color.
+
 Use `pf window active --json` for the active window’s structured identity.
 `pf window wait title=Editor --until absent` waits until every match disappears.
 `pf window list --json` and `pf output list --json` return JSON arrays.

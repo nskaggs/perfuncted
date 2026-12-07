@@ -30,12 +30,12 @@ func TestFindCommandsPropagateCaptureFailureWithoutPublishingHashes(t *testing.T
 		name string
 		args []string
 	}{
-		{"wait for", []string{"wait", "hash", "--rect", "0,0,8,8", "--hash", "0x1234", "--poll", "1ms", "--timeout", "200ms"}},
+		{"wait for", []string{"wait", "hash", "--rect", "0,0,8,8", "0x1234", "--poll", "1ms", "--timeout", "200ms"}},
 		{"wait for change", []string{"wait", "change", "--rect", "0,0,8,8", "--initial", "0x1234", "--poll", "1ms", "--timeout", "200ms"}},
 		{"wait for stable", []string{"wait", "stable", "--rect", "0,0,8,8", "--stable", "2", "--poll", "1ms", "--timeout", "200ms"}},
 		{"scan for", []string{"wait", "match", "--rects", "0,0,8,8", "--wants", "0x1234", "--poll", "1ms", "--timeout", "200ms"}},
 		{"visible change initial", []string{"wait", "visible-change", "--rect", "0,0,8,8", "--poll", "1ms", "--timeout", "200ms"}},
-		{"find color", []string{"find", "color", "--rect", "0,0,8,8", "--color", "0c2238"}},
+		{"find color", []string{"find", "color", "--rect", "0,0,8,8", "0c2238"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opens, frames := 0, 0
@@ -56,11 +56,11 @@ func TestFindCommandsPropagateCaptureFailureWithoutPublishingHashes(t *testing.T
 // screen reads, regardless of which find operation the caller selected.
 func TestFindCommandsRejectMalformedRectangleBeforeCapture(t *testing.T) {
 	for _, args := range [][]string{
-		{"wait", "hash", "--hash", "0x1234", "--rect", "invalid"},
+		{"wait", "hash", "0x1234", "--rect", "invalid"},
 		{"wait", "change", "--initial", "0x1234", "--rect", "invalid"},
 		{"wait", "stable", "--rect", "invalid"},
 		{"wait", "visible-change", "--rect", "invalid"},
-		{"find", "color", "--color", "0c2238", "--rect", "invalid"},
+		{"find", "color", "0c2238", "--rect", "invalid"},
 		{"wait", "match", "--rects", "invalid", "--wants", "1234"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
@@ -80,7 +80,7 @@ func TestFindCommandsRejectMalformedRectangleBeforeCapture(t *testing.T) {
 
 func TestFindColorRequiresAnExplicitSearchRegion(t *testing.T) {
 	for _, extra := range [][]string{nil, {"--rect="}, {"--rect", "0,0,0,0"}} {
-		args := append([]string{"find", "color", "--color", "0c2238"}, extra...)
+		args := append([]string{"find", "color", "0c2238"}, extra...)
 		opens := 0
 		stdout, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
@@ -100,8 +100,8 @@ func TestFindCommandsRejectInvalidTimingBeforeScreenshot(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"wait hash invalid poll", []string{"wait", "hash", "--hash", "0x12", "--poll", "invalid"}},
-		{"wait hash invalid timeout", []string{"wait", "hash", "--hash", "0x12", "--timeout", "invalid"}},
+		{"wait hash invalid poll", []string{"wait", "hash", "0x12", "--poll", "invalid"}},
+		{"wait hash invalid timeout", []string{"wait", "hash", "0x12", "--timeout", "invalid"}},
 		{"wait change invalid poll", []string{"wait", "change", "--initial", "0x12", "--poll", "invalid"}},
 		{"wait change invalid timeout", []string{"wait", "change", "--initial", "0x12", "--timeout", "invalid"}},
 		{"stable wait invalid poll", []string{"wait", "stable", "--poll", "invalid"}},
@@ -151,13 +151,13 @@ func TestFindCommandsRejectFailedSessionOpenWithoutPublishingResults(t *testing.
 		name string
 		args []string
 	}{
-		{"wait for", []string{"wait", "hash", "--hash", "0x12"}},
+		{"wait for", []string{"wait", "hash", "0x12"}},
 		{"wait for change", []string{"wait", "change", "--initial", "0x12"}},
 		{"wait for change capture", []string{"wait", "change", "--capture-initial"}},
 		{"wait for no change", []string{"wait", "stable"}},
 		{"scan for", []string{"wait", "match", "--rects", "0,0,8,8", "--wants", "0x12"}},
 		{"wait for visible change", []string{"wait", "visible-change"}},
-		{"color", []string{"find", "color", "--color", "0c2238", "--rect", "0,0,8,8"}},
+		{"color", []string{"find", "color", "0c2238", "--rect", "0,0,8,8"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			attempts := 0
@@ -231,7 +231,7 @@ func TestVisibleChangeCountsConsecutiveCaptures(t *testing.T) {
 				}}, nil, nil, nil), nil
 			}
 		})
-		want := fmt.Sprintf("%08x\n", find.PixelHash(after, nil))
+		want := fmt.Sprintf("0x%08x\n", find.PixelHash(after, nil))
 		if exit != 0 || stdout != want || reads != len(tc.frames) {
 			t.Fatalf("stable=%d reads=%d exit=%d stdout=%q stderr=%q want %q", tc.stable, reads, exit, stdout, stderr, want)
 		}
@@ -604,7 +604,7 @@ func TestFindTextTimeoutIncludesLanguageProbe(t *testing.T) {
 
 func TestWaitCommandsBoundSessionStartup(t *testing.T) {
 	for _, args := range [][]string{
-		{"wait", "hash", "--hash", "1"}, {"wait", "change", "--initial", "1"},
+		{"wait", "hash", "1"}, {"wait", "change", "--initial", "1"},
 		{"wait", "stable"}, {"wait", "visible-change"},
 		{"wait", "match", "--rects", "0,0,2,2", "--wants", "1"},
 		{"wait", "predicate"}, {"wait", "settle"},
@@ -657,5 +657,73 @@ func TestTemplatePNGRejectsNamedPipeBeforeReading(t *testing.T) {
 	case <-time.After(time.Second):
 		_ = peer.Close()
 		t.Fatalf("template loader tried to read the named pipe: %v", <-result)
+	}
+}
+
+func TestVisualHashCanonicalRoundTripAndRejectedSpellings(t *testing.T) {
+	for _, want := range []uint32{0, 0x12345678, 0x00000010, 0xabcdef01, 0xffffffff} {
+		raw := fmt.Sprintf("0x%08x", want)
+		got, err := parseHash(raw)
+		if err != nil || got != want {
+			t.Fatalf("round trip %q: got %#x, error %v, want %#x", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"abcdef", "0o10", "0b10", "0x", "4294967296", "0x100000000"} {
+		if got, err := parseHash(raw); err == nil {
+			t.Errorf("invalid hash %q accepted as %#x", raw, got)
+		}
+	}
+}
+
+func TestVisualTargetOperandsRejectRetiredFlagsBeforeOpening(t *testing.T) {
+	for _, args := range [][]string{
+		{"wait", "hash", "--hash", "0x12345678"},
+		{"wait", "hash"},
+		{"wait", "hash", "0x12345678", "0xabcdef01"},
+		{"find", "color", "--color", "ff0000", "--rect", "0,0,8,8"},
+		{"find", "color", "--rect", "0,0,8,8"},
+		{"find", "color", "ff0000", "00ff00", "--rect", "0,0,8,8"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Setenv("DISPLAY", ":1")
+			t.Setenv("WAYLAND_DISPLAY", "")
+			t.Setenv("WAYLAND_SOCKET", "")
+			t.Setenv("XDG_SESSION_TYPE", "x11")
+			opens := 0
+			stdout, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					opens++
+					return nil, errors.New("unexpected open")
+				}
+			})
+			if opens != 0 || code == 0 || stdout != "" || stderr == "" {
+				t.Fatalf("args=%v opens=%d code=%d stdout=%q stderr=%q", args, opens, code, stdout, stderr)
+			}
+		})
+	}
+}
+
+func TestExactX11FindColorCanonicalOperands(t *testing.T) {
+	t.Setenv("DISPLAY", ":1")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("WAYLAND_SOCKET", "")
+	t.Setenv("XDG_SESSION_TYPE", "x11")
+	for _, args := range [][]string{
+		{"find", "color", "ff0000", "--rect", "0,0,8,8"},
+		{"find", "color", "--rect", "0,0,8,8", "ff0000"},
+	} {
+		rect, color, exact := exactX11FindColor(args)
+		if !exact || rect != "0,0,8,8" || color != "ff0000" {
+			t.Fatalf("args=%v rect=%q color=%q exact=%v", args, rect, color, exact)
+		}
+	}
+	for _, args := range [][]string{
+		{"find", "color", "--color", "ff0000", "--rect", "0,0,8,8"},
+		{"find", "color", "--rect", "0,0,8,8", "--help"},
+		{"find", "color", "ff0000", "--rect", "--help"},
+	} {
+		if _, _, exact := exactX11FindColor(args); exact {
+			t.Fatalf("noncanonical invocation routed directly: %v", args)
+		}
 	}
 }
