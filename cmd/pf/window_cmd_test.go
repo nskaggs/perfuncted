@@ -320,8 +320,8 @@ func TestWindowExtendedCLIBehaviorsAndInvalidInputFailClosed(t *testing.T) {
 		{"unfullscreen by title", []string{"window", "unfullscreen", "--window-contains", "Editor"}, []window.Info{info}, nil, "unfullscreen: Editor", true},
 		{"resize invalid dimension", []string{"window", "resize", "--window-contains=Editor", "--w=0", "--h=300"}, []window.Info{info}, nil, "invalid", false},
 		{"resize normal", []string{"window", "resize", "--window-contains=Editor", "--w=320", "--h=240"}, []window.Info{info}, nil, "resized", true},
-		{"move preserve x", []string{"window", "move", "--window-contains=Editor", "--x=keep", "--y=41"}, []window.Info{info}, nil, "12,41", true},
-		{"move preserve y", []string{"window", "move", "--window-contains=Editor", "--x=-11", "--y=keep"}, []window.Info{info}, nil, "-11,21", true},
+		{"move preserve x", []string{"window", "move", "--window-contains=Editor", "--y=41"}, []window.Info{info}, nil, "12,41", true},
+		{"move preserve y", []string{"window", "move", "--window-contains=Editor", "--x=-11"}, []window.Info{info}, nil, "-11,21", true},
 		{"move bad x", []string{"window", "move", "--window-contains=Editor", "--x=NaN", "--y=2"}, []window.Info{info}, nil, "invalid", false},
 	}
 	for _, tc := range cases {
@@ -853,11 +853,39 @@ func TestSyntheticWindowCommandsAcrossLifecycle(t *testing.T) {
 	}
 }
 
+func TestWindowGeometryRejectsImplicitMutation(t *testing.T) {
+	for _, suffix := range [][]string{
+		{"move"},
+		{"move", "--x=keep", "--y=10"},
+		{"move", "--x=same"},
+		{"move", "--x=unchanged"},
+		{"move", "--x=-"},
+		{"move", "--x="},
+		{"resize"},
+		{"resize", "--w=10"},
+		{"resize", "--h=10"},
+	} {
+		t.Run(strings.Join(suffix, "_"), func(t *testing.T) {
+			cmd := append([]string{"window"}, suffix...)
+			cmd = append(cmd, "--window=Editor")
+			out, errOut, code := captureRunIO(t, cmd, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					t.Fatal("opened a session for an invalid geometry command")
+					return nil, nil
+				}
+			})
+			if code == 0 || out != "" || errOut == "" {
+				t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
+			}
+		})
+	}
+}
+
 func TestSyntheticWindowCommandsFailClosedOnBackendErrors(t *testing.T) {
 	for _, cmd := range [][]string{
 		{"window", "list"}, {"window", "active"}, {"window", "activate", "--window-contains", "Editor"},
 		{"window", "move", "--window-contains", "Editor", "--x", "10", "--y", "20"},
-		{"window", "resize", "--window-contains", "Editor"}, {"window", "fullscreen", "--window-contains", "Editor"},
+		{"window", "resize", "--window-contains", "Editor", "--w", "10", "--h", "20"}, {"window", "fullscreen", "--window-contains", "Editor"},
 		{"window", "unfullscreen", "--window-contains", "Editor"}, {"window", "geometry", "--window-contains", "Editor"},
 		{"window", "exists", "--window-contains", "Editor"}, {"window", "close", "--window-contains", "Editor"},
 		{"window", "minimize", "--window-contains", "Editor"}, {"window", "maximize", "--window-contains", "Editor"},

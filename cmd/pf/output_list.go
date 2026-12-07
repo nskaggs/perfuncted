@@ -87,5 +87,5 @@ func appendOutputJSON(dst []byte, o output.Info) []byte {
 	if o.SwapsAxes {
 		dst = append(dst, `,"swaps_axes":true`...)
 	}
-	return append(dst, '}', '\n')
+	return append(dst, '}')
 }

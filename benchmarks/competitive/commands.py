@@ -612,7 +612,7 @@ if not args.help_only and (selected is None or selected.difference(named_paths |
             op("session type",[],contains(b"host"))
             def verify_x11_outputs(payload):
                 rows = [(entry["name"], entry["geometry"], entry["resolution_w"], entry["resolution_h"],
-                         entry["primary"], entry["available"]) for entry in map(json.loads, payload.splitlines())]
+                         entry["primary"], entry["available"]) for entry in json.loads(payload)]
                 require(rows == [("screen", dict(x=0, y=0, w=1280, h=720), 1280, 720, False, True)],
                         f"unexpected Xvfb outputs: {rows}")
 

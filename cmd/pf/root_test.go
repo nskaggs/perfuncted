@@ -1441,11 +1441,11 @@ func TestOutputListInfoAndRun(t *testing.T) { //nolint:gocyclo
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
 		}
-		var got output.Info
+		var got []output.Info
 		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &got); err != nil {
 			t.Fatalf("json.Unmarshal(stdout) error = %v; stdout=%q", err, stdout)
 		}
-		if got.Name != "HDMI-A-1" || got.Geometry.W != 1920 || got.Scale != 2 {
+		if len(got) != 1 || got[0].Name != "HDMI-A-1" || got[0].Geometry.W != 1920 || got[0].Scale != 2 {
 			t.Fatalf("decoded output = %+v", got)
 		}
 	})

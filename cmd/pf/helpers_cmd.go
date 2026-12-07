@@ -239,19 +239,6 @@ func parseColor(s string) (color.RGBA, error) {
 	return color.RGBA{R: b[0], G: b[1], B: b[2], A: 0xff}, nil
 }
 
-func parseOptionalIntToken(raw string) (value int, unchanged bool, err error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "-", "keep", "same", "unchanged":
-		return 0, true, nil
-	default:
-		v, err := strconv.Atoi(raw)
-		if err != nil {
-			return 0, false, err
-		}
-		return v, false, nil
-	}
-}
-
 func cliOutputMode(jsonOutput bool) outputMode {
 	if jsonOutput {
 		return outputModeJSON

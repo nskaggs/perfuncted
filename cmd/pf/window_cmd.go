@@ -425,7 +425,38 @@ func writeWindowInventory(ctx context.Context, openPF sessionOpener, out io.Writ
 	if format == string(windowOutputPlain) {
 		return printWindowListPlain(out, wins)
 	}
+	if wins == nil {
+		wins = []window.Info{}
+	}
 	return newCLIJSONEncoder(out).Encode(wins)
+}
+
+func writeWindowFind(ctx context.Context, bundle perfuncted.WindowBundle, out io.Writer, match window.Match, one, jsonOutput bool) error {
+	if one {
+		target, err := bundle.WithContext(ctx).Find(match)
+		if err != nil {
+			return err
+		}
+		info, err := target.WithContext(ctx).Info()
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return newCLIJSONEncoder(out).Encode(info)
+		}
+		return printWindowPlain(out, info)
+	}
+	wins, err := collectWindowMatches(ctx, bundle, match)
+	if err != nil {
+		return err
+	}
+	if len(wins) == 0 {
+		return windowNotFoundError(match)
+	}
+	if jsonOutput {
+		return newCLIJSONEncoder(out).Encode(wins)
+	}
+	return printWindowListPlain(out, wins)
 }
 
 //nolint:gocyclo // Cobra command assembly is intentionally centralized
@@ -440,24 +471,21 @@ func windowCmd(
 
 	activate := windowActivateCmd(openPF, cfg)
 
-	var mvX, mvY string
+	var mvX, mvY int
 	move := &cobra.Command{
 		Use:   "move",
 		Short: "Move a window to absolute screen coordinates",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			keepX, keepY := !cmd.Flags().Changed("x"), !cmd.Flags().Changed("y")
+			if keepX && keepY {
+				return errors.New("window move requires --x or --y")
+			}
 			selection, resolve, err := canonicalWindowActionSelector(cmd)
 			if err != nil {
 				return err
 			}
-			x, keepX, err := parseOptionalIntToken(mvX)
-			if err != nil {
-				return err
-			}
-			y, keepY, err := parseOptionalIntToken(mvY)
-			if err != nil {
-				return err
-			}
+			x, y := mvX, mvY
 			pf, err := openPF(cmd.Context())
 			if err != nil {
 				return err
@@ -489,8 +517,8 @@ func windowCmd(
 			return writeCLIOutput(cmd.OutOrStdout(), "moved %q to %d,%d\n", selection, x, y)
 		},
 	}
-	move.Flags().StringVar(&mvX, "x", "keep", "x coordinate or keep")
-	move.Flags().StringVar(&mvY, "y", "keep", "y coordinate or keep")
+	move.Flags().IntVar(&mvX, "x", 0, "x coordinate; omit to keep current x")
+	move.Flags().IntVar(&mvY, "y", 0, "y coordinate; omit to keep current y")
 	addCanonicalWindowActionFlags(move)
 
 	var rsW, rsH int
@@ -521,8 +549,10 @@ func windowCmd(
 			return writeCLIOutput(cmd.OutOrStdout(), "resized %q to %dx%d\n", selection, rsW, rsH)
 		},
 	}
-	resize.Flags().IntVar(&rsW, "w", 800, "width in pixels")
-	resize.Flags().IntVar(&rsH, "h", 600, "height in pixels")
+	resize.Flags().IntVar(&rsW, "w", 0, "width in pixels")
+	resize.Flags().IntVar(&rsH, "h", 0, "height in pixels")
+	_ = resize.MarkFlagRequired("w")
+	_ = resize.MarkFlagRequired("h")
 	addCanonicalWindowActionFlags(resize)
 
 	var listOutputFlagJSON bool
@@ -557,36 +587,7 @@ func windowCmd(
 				return err
 			}
 			defer pf.Close()
-			ctx := cmd.Context()
-			if findOne {
-				target, findErr := pf.Windows().WithContext(ctx).Find(match)
-				if findErr != nil {
-					return findErr
-				}
-				info, infoErr := target.WithContext(ctx).Info()
-				if infoErr != nil {
-					return infoErr
-				}
-				if findJSON {
-					return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(info)
-				}
-				return printWindowPlain(cmd.OutOrStdout(), info)
-			}
-			wins, err := collectWindowMatches(
-				cmd.Context(),
-				pf.Windows(),
-				match,
-			)
-			if err != nil {
-				return err
-			}
-			if len(wins) == 0 {
-				return windowNotFoundError(match)
-			}
-			if findJSON {
-				return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(wins)
-			}
-			return printWindowListPlain(cmd.OutOrStdout(), wins)
+			return writeWindowFind(cmd.Context(), pf.Windows(), cmd.OutOrStdout(), match, findOne, findJSON)
 		},
 	}
 	find.Flags().BoolVar(&findOne, "one", false, "require exactly one match; in JSON mode emit one window object")

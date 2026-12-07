@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2"
@@ -438,6 +439,68 @@ func newScriptFixture(t *testing.T) (*scriptRunner, *pftest.Inputter, *pftest.Ma
 	return &scriptRunner{ctx: context.Background(), in: strings.NewReader("stdin payload"), out: buffer, pf: session}, inp, mgr, buffer
 }
 
+func TestScriptKeyboardRejectsFlagsBeforeDispatch(t *testing.T) {
+	s, inp, _, _ := newScriptFixture(t)
+	for _, command := range []string{"type", "paste", "key"} {
+		for _, flag := range []string{"--help", "-h", "--output", "--stdin=true"} {
+			if err := s.exec(7, []string{command, flag}); err == nil || !strings.Contains(err.Error(), "unsupported "+command+" option") {
+				t.Fatalf("%s %s: error = %v", command, flag, err)
+			}
+		}
+	}
+	if len(inp.Calls) != 0 {
+		t.Fatalf("malformed command performed input: %v", inp.Calls)
+	}
+	if err := s.run(strings.NewReader(`type -- "--help"`)); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(inp.Calls, []string{"type-literal:--help"}) {
+		t.Fatalf("explicit operand was not typed: %v", inp.Calls)
+	}
+}
+
+func TestScriptWindowFindMatchesStandalone(t *testing.T) {
+	s, _, mgr, out := newScriptFixture(t)
+	matches := []window.Info{{NativeID: "first", Title: "Editor"}, {NativeID: "second", Title: "Editor"}}
+	mgr.Lists = [][]window.Info{matches}
+	if err := s.exec(1, []string{"window", "find", "title=Editor", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var got []window.Info
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || len(got) != 2 || got[0].NativeID != "first" || got[1].NativeID != "second" {
+		t.Fatalf("expected both matching windows, got %s (%v)", out, err)
+	}
+	out.Reset()
+	err := s.exec(1, []string{"window", "find", "--one", "title=Editor"})
+	if !errors.Is(err, window.ErrWindowAmbiguous) || out.Len() != 0 || s.selectedWindow != nil {
+		t.Fatalf("ambiguous find wrote or selected a window: %v, %q", err, out)
+	}
+	mgr.Lists = [][]window.Info{matches[:1]}
+	if err := s.exec(1, []string{"window", "find", "title=Editor", "--one", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var one window.Info
+	if err := json.Unmarshal(out.Bytes(), &one); err != nil || one.NativeID != "first" || s.selectedWindow != nil {
+		t.Fatalf("unique find returned wrong window or set the selection: %s (%v)", out, err)
+	}
+}
+
+func TestInventoryJSONReturnsArrays(t *testing.T) {
+	var out bytes.Buffer
+	if err := writeOutputList(&out, "json", nil); err != nil || out.String() != "[]\n" {
+		t.Fatalf("empty output inventory = %q, %v", &out, err)
+	}
+	out.Reset()
+	infos := []output.Info{{Name: "one\n\""}, {Name: "two"}}
+	if err := writeOutputList(&out, "json", infos); err != nil {
+		t.Fatal(err)
+	}
+	var got []output.Info
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || !reflect.DeepEqual(got, infos) {
+		t.Fatalf("inventory = %s, %v", &out, err)
+	}
+}
+
 func TestScriptRunnerExercisesWindowInputScreenAndOutput(t *testing.T) {
 	s, inp, mgr, out := newScriptFixture(t)
 	destination := filepath.Join(t.TempDir(), "screenshot.png")
@@ -656,6 +719,9 @@ func TestScriptRunnerFailClosedCommandAndOutputBoundaries(t *testing.T) {
 		{"window resize --window-contains", "requires a value"},
 		{"window resize --w", "requires a value"},
 		{"window resize --h", "requires a value"},
+		{"window resize --w 10", "requires --w and --h"},
+		{"window move --window Editor", "requires --x or --y"},
+		{"window move --x keep --y 10", "invalid syntax"},
 		{"screenshot --rect", "requires a value"},
 		{"screenshot --out", "requires a value"},
 		{"screen hash --rect", "requires a value"},
@@ -923,7 +989,7 @@ func TestWorkflowCommandLocalCancellationFails(t *testing.T) {
 
 func TestScriptLiteralWindowFlagPrefixIsData(t *testing.T) {
 	runner, input, _, _ := newScriptFixture(t)
-	if err := runner.run(strings.NewReader("type '--window-example'\n")); err != nil {
+	if err := runner.run(strings.NewReader("type -- '--window-example'\n")); err != nil {
 		t.Fatal(err)
 	}
 	if len(input.Calls) != 1 || input.Calls[0] != "type-literal:--window-example" {

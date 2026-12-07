@@ -115,13 +115,20 @@ Use `pf screen pixels --points "10,20;30,40" --json` for selected samples.
 
 Use `pf window active --json` for the active window’s structured identity.
 `pf window wait title=Editor --until absent` waits until every match disappears.
+`pf window list --json` and `pf output list --json` return JSON arrays.
+For `pf window move`, supply at least one coordinate and omit an axis to keep
+its current value. For `pf window resize`, supply both `--w` and `--h`.
 `pf cursor --space` reports the input coordinate space, while
 `pf cursor --compositor` requires a position from the window compositor.
 
-Run a sequence of commands from a regular file with `pf run task.pf`, or use
-`pf run -` to read commands from standard input. Give script window actions
+Run a sequence of supported desktop commands with `pf run task.pf` or read it
+from standard input with `pf run -`. See `pf run --help` for script syntax,
+including window, keyboard, absolute pointer, screen, and inventory operations.
+Use `type -- "--help"` to enter flag-shaped text. Give script window actions
 `--id`, `--window`, or `--window-contains` to select a target explicitly.
 `window select title=Editor` sets the target for subsequent actions without a selector.
+`window find title=Editor` prints all matches without selecting one. Add
+`--one` to require a unique match or `--json` for structured results.
 
 ## Capabilities
 

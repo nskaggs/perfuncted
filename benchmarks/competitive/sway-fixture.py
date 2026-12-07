@@ -371,7 +371,7 @@ if xrandr_case:
 
     def verify_outputs(tool, output):
         if tool.startswith('pf'):
-            entries = [json.loads(line) for line in output.splitlines()]
+            entries = json.loads(output)
             assert all(row['backend'] == 'x11' and row['available'] and row['scale'] == 1 and
                        row['resolution_w'] == row['geometry']['w'] and
                        row['resolution_h'] == row['geometry']['h'] for row in entries), entries
@@ -419,7 +419,7 @@ elif case.startswith("output list"):
 
     def verify_outputs(tool, output):
         if tool.startswith('pf'):
-            entries = [json.loads(line) for line in output.splitlines()]
+            entries = json.loads(output)
             def scale(entry):
                 ratio = entry['scale_numerator'] / entry['scale_denominator']
                 assert entry['scale'] == (ratio if ratio.is_integer() else 0), entry

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"golang.org/x/sys/unix"
 
 	"github.com/nskaggs/perfuncted/v2"
@@ -76,14 +77,15 @@ func writeOutputList(out io.Writer, format string, outs []output.Info) error {
 		}
 	case "json":
 		var inline [512]byte
-		line := inline[:0]
-		writer := completeCLIWriter{out}
-		for _, o := range outs {
-			line = appendOutputJSON(line[:0], o)
-			if _, err := writer.Write(line); err != nil {
-				return err
+		doc := append(inline[:0], '[')
+		for i, o := range outs {
+			if i != 0 {
+				doc = append(doc, ',')
 			}
+			doc = appendOutputJSON(doc, o)
 		}
+		_, err := (completeCLIWriter{out}).Write(append(doc, ']', '\n'))
+		return err
 	}
 	return nil
 }
@@ -142,12 +144,26 @@ func runCmd(
 	var inputOnly bool
 	cmd := &cobra.Command{
 		Use:   "run FILE",
-		Short: "Run CLI commands from a script file or stdin",
-		Long: `Run CLI commands from a regular script file, or use '-' to read stdin.
+		Short: "Run desktop automation commands from a script file or stdin",
+		Long: `Run one supported command per line from a regular file, or use '-' for stdin.
 
-Scripted window moves preserve coordinates whose flags are omitted.
-Direct pointer operations support move --x X --y Y and click
---x X --y Y [--button 1]; both require explicit coordinates.
+  type, paste, key TEXT   One operand, or --stdin. Use -- before literal flags.
+  move --x X --y Y
+  click --x X --y Y [--button N]
+  cursor
+  window select MATCH    Set the target for later window actions.
+  window find MATCH [--one] [--json]
+  window list, window active
+  window activate, close, minimize, maximize, fullscreen, unfullscreen, restore
+  window move [--x X] [--y Y]   Set at least one coordinate.
+  window resize --w W --h H
+  screen hash [--rect X0,Y0,X1,Y1]
+  screenshot [--rect X0,Y0,X1,Y1] [--out PATH]
+  output list
+  info                   Report session information as JSON.
+
+Window actions accept --id, --window, or --window-contains to override the
+selected target. Other standalone forms require a separate pf invocation.
 
 Use --workflow-id to expose same-user pause, resume, stop, and status controls:
 
@@ -626,6 +642,9 @@ func (s *scriptRunner) execWindow(
 		if err != nil {
 			return err
 		}
+		if x == nil && y == nil {
+			return fmt.Errorf("script line %d: window move requires --x or --y", lineNo)
+		}
 		target, err := s.resolveScriptWindow(selector)
 		if err != nil {
 			return err
@@ -664,21 +683,28 @@ func (s *scriptRunner) execWindow(
 		}
 		return s.syncWindows()
 	case "find":
-		match, err := parseWindowMatchArgs(toks[1:])
-		if err != nil {
-			return err
-		}
-		wins, err := collectWindowMatches(s.ctx, s.pf.Windows(), match)
-		if err != nil {
-			return err
-		}
-		if len(wins) == 0 {
-			return windowNotFoundError(match)
-		}
-		return printWindowPlain(s.out, wins[0])
+		return s.findWindows(lineNo, toks[1:])
 	default:
 		return fmt.Errorf("script line %d: unsupported window subcommand %q", lineNo, toks[0])
 	}
+}
+
+func (s *scriptRunner) findWindows(lineNo int, args []string) error {
+	flags := pflag.NewFlagSet("window find", pflag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	one := flags.Bool("one", false, "")
+	jsonOutput := flags.Bool("json", false, "")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("script line %d: %w", lineNo, err)
+	}
+	if flags.NArg() == 0 {
+		return fmt.Errorf("script line %d: window find requires a match spec", lineNo)
+	}
+	match, err := parseWindowMatchArgs(flags.Args())
+	if err != nil {
+		return err
+	}
+	return writeWindowFind(s.ctx, s.pf.Windows(), s.out, match, *one, *jsonOutput)
 }
 
 func (s *scriptRunner) windowTarget(args []string) (*perfuncted.Window, error) {
@@ -753,10 +779,11 @@ func parseWindowGeometryArgs(args []string, firstFlag, secondFlag string) (selec
 			value = args[i]
 		}
 		if flag == firstFlag || flag == secondFlag {
-			n, err := strconv.Atoi(value)
+			axis, err := strconv.ParseInt(value, 0, strconv.IntSize)
 			if err != nil {
 				return selector, nil, nil, err
 			}
+			n := int(axis)
 			if flag == firstFlag {
 				first = &n
 			} else {
@@ -871,6 +898,8 @@ func (s *scriptRunner) execInputType(lineNo int, toks []string) error {
 		args = nil
 	} else if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
+	} else if len(args) > 0 && args[0] != "-" && strings.HasPrefix(args[0], "-") {
+		return fmt.Errorf("script line %d: unsupported %s option %q; use -- before literal text", lineNo, toks[0], args[0])
 	}
 	text, err := readKeyboardText(s.in, args, stdin)
 	if err != nil {

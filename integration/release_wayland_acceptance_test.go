@@ -130,10 +130,14 @@ func TestReleaseVisualAcceptanceWayland(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var info output.Info
-		if err := json.Unmarshal(data, &info); err != nil {
+		var inventory []output.Info
+		if err := json.Unmarshal(data, &inventory); err != nil {
 			t.Fatal(err)
 		}
+		if len(inventory) != 1 {
+			t.Fatalf("expected one output, got %+v", inventory)
+		}
+		info := inventory[0]
 		if info.Geometry.W != h*5/8 || info.Geometry.H != w*5/8 || info.Scale != 0 || info.ScaleNumerator != 8 || info.ScaleDenominator != 5 {
 			t.Fatalf("rotated %dx%d output at 160%%: %+v", w, h, info)
 		}
