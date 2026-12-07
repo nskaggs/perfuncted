@@ -449,11 +449,11 @@ func writeWindowInventory(ctx context.Context, openPF sessionOpener, out io.Writ
 
 func writeWindowFind(ctx context.Context, bundle perfuncted.WindowBundle, out io.Writer, match window.Match, one, jsonOutput bool) error {
 	if one {
-		target, err := bundle.WithContext(ctx).Find(match)
+		target, err := bundle.WithContext(ctx).Find(match) //nolint:contextcheck // The scoped handle already binds the caller context.
 		if err != nil {
 			return err
 		}
-		info, err := target.WithContext(ctx).Info()
+		info, err := target.WithContext(ctx).Info() //nolint:contextcheck // The scoped handle already binds the caller context.
 		if err != nil {
 			return err
 		}

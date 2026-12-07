@@ -691,71 +691,9 @@ goes to stderr.`,
 			}
 			defer pf.Close()
 			if hasWindowSelector {
-				target, err := resolveScreenWindow(cmd.Context(), pf.Windows(), selector)
-				if err != nil {
-					return err
-				}
-				var capture screen.WindowCapture
-				if out == "-" {
-					if grabBackgroundFlag {
-						capture, err = pf.Screen().WithContext(cmd.Context()).CaptureWindowBackground(target)
-					} else {
-						capture, err = pf.Screen().WithContext(cmd.Context()).CaptureWindow(target)
-					}
-					if err != nil {
-						return err
-					}
-					if encodeErr := captureutil.EncodePNG(cmd.Context(), cmd.OutOrStdout(), capture.Image); encodeErr != nil {
-						return encodeErr
-					}
-				} else {
-					if grabBackgroundFlag {
-						capture, err = pf.Screen().WithContext(cmd.Context()).CaptureWindowBackgroundTo(target, out)
-					} else {
-						capture, err = pf.Screen().WithContext(cmd.Context()).CaptureWindowTo(target, out)
-					}
-					if err != nil {
-						return err
-					}
-				}
-				if grabMetadataFlag != "" {
-					if err := writeWindowCaptureMetadata(cmd.Context(), capture, grabMetadataFlag); err != nil {
-						return err
-					}
-				}
-				if err := writeCLIOutput(cmd.ErrOrStderr(), "window=%s screen_rect=%d,%d,%d,%d mode=%s state=%s geometry=%s occlusion=%s\n",
-					capture.WindowID, capture.ScreenRect.Min.X, capture.ScreenRect.Min.Y,
-					capture.ScreenRect.Max.X, capture.ScreenRect.Max.Y, capture.Mode,
-					capture.State, capture.GeometrySource, capture.Occlusion); err != nil {
-					return err
-				}
-				if out == "-" {
-					return nil
-				}
-				if inFlatpak {
-					if err := writeCLIOutput(cmd.ErrOrStderr(), "Flatpak: %s may be sandbox-private unless its directory was explicitly shared; use --out - > screenshot.png for a host file.\n", out); err != nil {
-						return err
-					}
-				}
-				return writeCLIMessage(cmd.OutOrStdout(), out)
+				return writeWindowScreenshot(cmd, pf, selector, out, grabMetadataFlag, grabBackgroundFlag, inFlatpak)
 			}
-			if out == "-" {
-				img, err := pf.Screen().WithContext(cmd.Context()).Grab(r)
-				if err != nil {
-					return err
-				}
-				return captureutil.EncodePNG(cmd.Context(), cmd.OutOrStdout(), img)
-			}
-			if err := pf.Screen().WithContext(cmd.Context()).CaptureRegion(r, out); err != nil {
-				return err
-			}
-			if inFlatpak {
-				if err := writeCLIOutput(cmd.ErrOrStderr(),
-					"Flatpak: %s may be sandbox-private unless its directory was explicitly shared; use --out - > screenshot.png for a host file.\n", out); err != nil {
-					return err
-				}
-			}
-			return writeCLIMessage(cmd.OutOrStdout(), out)
+			return writeRegionScreenshot(cmd, pf, r, out, inFlatpak)
 		},
 	}
 	grab.Flags().StringVar(&grabRectFlag, "rect", "", "x0,y0,x1,y1 (default: entire desktop)")
@@ -768,6 +706,72 @@ goes to stderr.`,
 	grab.Flags().BoolVar(&grabBackgroundFlag, "background", false, "capture target-only pixels without activating the window")
 
 	return grab
+}
+
+func writeRegionScreenshot(cmd *cobra.Command, pf *perfuncted.Session, rect image.Rectangle, out string, inFlatpak bool) error {
+	bundle := pf.Screen().WithContext(cmd.Context())
+	if out == "-" {
+		img, err := bundle.Grab(rect)
+		if err != nil {
+			return err
+		}
+		return captureutil.EncodePNG(cmd.Context(), cmd.OutOrStdout(), img)
+	}
+	if err := bundle.CaptureRegion(rect, out); err != nil {
+		return err
+	}
+	return writeScreenshotFileResult(cmd, out, inFlatpak)
+}
+
+func writeWindowScreenshot(cmd *cobra.Command, pf *perfuncted.Session, selector screenWindowSelector, out, metadata string, background, inFlatpak bool) error {
+	target, err := resolveScreenWindow(cmd.Context(), pf.Windows(), selector)
+	if err != nil {
+		return err
+	}
+	var capture screen.WindowCapture
+	bundle := pf.Screen().WithContext(cmd.Context())
+	switch {
+	case out == "-" && background:
+		capture, err = bundle.CaptureWindowBackground(target)
+	case out == "-":
+		capture, err = bundle.CaptureWindow(target)
+	case background:
+		capture, err = bundle.CaptureWindowBackgroundTo(target, out)
+	default:
+		capture, err = bundle.CaptureWindowTo(target, out)
+	}
+	if err != nil {
+		return err
+	}
+	if out == "-" {
+		if err := captureutil.EncodePNG(cmd.Context(), cmd.OutOrStdout(), capture.Image); err != nil {
+			return err
+		}
+	}
+	if metadata != "" {
+		if err := writeWindowCaptureMetadata(cmd.Context(), capture, metadata); err != nil {
+			return err
+		}
+	}
+	if err := writeCLIOutput(cmd.ErrOrStderr(), "window=%s screen_rect=%d,%d,%d,%d mode=%s state=%s geometry=%s occlusion=%s\n",
+		capture.WindowID, capture.ScreenRect.Min.X, capture.ScreenRect.Min.Y,
+		capture.ScreenRect.Max.X, capture.ScreenRect.Max.Y, capture.Mode,
+		capture.State, capture.GeometrySource, capture.Occlusion); err != nil {
+		return err
+	}
+	if out == "-" {
+		return nil
+	}
+	return writeScreenshotFileResult(cmd, out, inFlatpak)
+}
+
+func writeScreenshotFileResult(cmd *cobra.Command, out string, inFlatpak bool) error {
+	if inFlatpak {
+		if err := writeCLIOutput(cmd.ErrOrStderr(), "Flatpak: %s may be sandbox-private unless its directory was explicitly shared; use --out - > screenshot.png for a host file.\n", out); err != nil {
+			return err
+		}
+	}
+	return writeCLIMessage(cmd.OutOrStdout(), out)
 }
 
 func pixelsCmd(openPF sessionOpener) *cobra.Command {

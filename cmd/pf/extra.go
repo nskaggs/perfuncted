@@ -893,11 +893,12 @@ func (s *scriptRunner) execInputType(lineNo int, toks []string) error {
 		return errors.New("input --stdin is not available with workflow controls because stream reads cannot be interrupted")
 	}
 	args := toks[1:]
-	if stdin {
+	switch {
+	case stdin:
 		args = nil
-	} else if len(args) > 0 && args[0] == "--" {
+	case len(args) > 0 && args[0] == "--":
 		args = args[1:]
-	} else if len(args) > 0 && args[0] != "-" && strings.HasPrefix(args[0], "-") {
+	case len(args) > 0 && args[0] != "-" && strings.HasPrefix(args[0], "-"):
 		return fmt.Errorf("script line %d: unsupported %s option %q; use -- before literal text", lineNo, toks[0], args[0])
 	}
 	text, err := readKeyboardText(s.in, args, stdin)
