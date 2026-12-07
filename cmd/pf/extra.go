@@ -598,12 +598,18 @@ func (s *scriptRunner) execWindow(
 		s.selectedWindow = target
 		return nil
 	case "list":
+		if len(toks) != 1 {
+			return fmt.Errorf("script line %d: window list takes no arguments", lineNo)
+		}
 		wins, err := s.pf.Windows().WithContext(s.ctx).ListInfo(window.Match{}, false)
 		if err != nil {
 			return err
 		}
 		return printWindowListPlain(s.out, wins)
 	case "active":
+		if len(toks) != 1 {
+			return fmt.Errorf("script line %d: window active takes no arguments", lineNo)
+		}
 		t, err := s.pf.Windows().WithContext(s.ctx).ActiveTitle()
 		if err != nil {
 			return err
@@ -987,6 +993,9 @@ func (s *scriptRunner) execOutput(lineNo int, toks []string) error {
 	if len(toks) == 0 || toks[0] != "list" {
 		return fmt.Errorf("script line %d: unsupported output subcommand", lineNo)
 	}
+	if len(toks) != 1 {
+		return fmt.Errorf("script line %d: output list takes no arguments", lineNo)
+	}
 	wins, err := s.pf.Outputs().WithContext(s.ctx).List()
 	if err != nil {
 		return err
@@ -1000,8 +1009,9 @@ func (s *scriptRunner) execOutput(lineNo int, toks []string) error {
 }
 
 func (s *scriptRunner) execInfo(lineNo int, toks []string) error {
-	_ = lineNo
-	_ = toks
+	if len(toks) != 0 {
+		return fmt.Errorf("script line %d: info takes no arguments", lineNo)
+	}
 	report, err := buildInfoReport(s.ctx, s.pf)
 	if err != nil {
 		return err

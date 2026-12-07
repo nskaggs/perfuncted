@@ -629,6 +629,8 @@ func inputCmd(
 	}
 	doubleClick.Flags().IntVar(&mx, "x", 0, "x coordinate")
 	doubleClick.Flags().IntVar(&my, "y", 0, "y coordinate")
+	_ = doubleClick.MarkFlagRequired("x")
+	_ = doubleClick.MarkFlagRequired("y")
 
 	var x1, y1, x2, y2 int
 	drag := &cobra.Command{
@@ -666,6 +668,10 @@ func inputCmd(
 	drag.Flags().IntVar(&y1, "y1", 0, "start y")
 	drag.Flags().IntVar(&x2, "x2", 0, "end x")
 	drag.Flags().IntVar(&y2, "y2", 0, "end y")
+	_ = drag.MarkFlagRequired("x1")
+	_ = drag.MarkFlagRequired("y1")
+	_ = drag.MarkFlagRequired("x2")
+	_ = drag.MarkFlagRequired("y2")
 	addMotionFlags(drag)
 
 	keydown := &cobra.Command{

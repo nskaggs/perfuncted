@@ -623,6 +623,29 @@ func (scriptBrokenWriter) Write([]byte) (int, error) {
 	return 0, errors.New("synthetic output failure")
 }
 
+func TestScriptReadCommandsRejectTrailingArgumentsBeforeDesktopAccess(t *testing.T) {
+	for _, tc := range []struct {
+		tokens  []string
+		command string
+	}{
+		{[]string{"output", "list", "--output", "json"}, "output list"},
+		{[]string{"window", "list", "--output", "plain"}, "window list"},
+		{[]string{"window", "active", "unexpected"}, "window active"},
+		{[]string{"info", "--output", "json"}, "info"},
+	} {
+		t.Run(strings.Join(tc.tokens, " "), func(t *testing.T) {
+			var out bytes.Buffer
+			// No session is present, so even a desktop read would fail this test.
+			runner := scriptRunner{ctx: context.Background(), out: &out}
+			err := runner.exec(7, tc.tokens)
+			want := "script line 7: " + tc.command + " takes no arguments"
+			if err == nil || err.Error() != want || out.Len() != 0 {
+				t.Fatalf("err=%v, want %q; output=%q", err, want, out.String())
+			}
+		})
+	}
+}
+
 func TestScriptRunnerFailClosedCommandAndOutputBoundaries(t *testing.T) {
 	s, inp, _, output := newScriptFixture(t)
 	for _, tc := range []struct{ script, want string }{

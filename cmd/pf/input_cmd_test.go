@@ -312,7 +312,7 @@ func TestSyntheticInputExtendedCommandsAndClipboardIndependentCalls(t *testing.T
 		{"sync", []string{"sync"}, nil, ""},
 		{"repeat defaults one", []string{"click", "--x", "0", "--y", "0", "--repeat", "0"}, []string{"click:0,0"}, "clicked button 1"},
 		{"repeat three", []string{"click", "--x", "0", "--y", "0", "--repeat", "3"}, []string{"click:0,0", "click:0,0", "click:0,0"}, "clicked button 1"},
-		{"drag", []string{"drag", "--x1", "2", "--y1", "4", "--x2", "10", "--y2", "12"}, []string{"move:2,4", "mousedown", "move:10,12", "mouseup"}, "dragged 2,4 to 10,12"},
+		{"drag from explicit origin", []string{"drag", "--x1", "0", "--y1", "0", "--x2", "10", "--y2", "12"}, []string{"move:0,0", "mousedown", "move:10,12", "mouseup"}, "dragged 0,0 to 10,12"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := &pftest.Inputter{}
@@ -449,6 +449,14 @@ func TestInputCLIRejectsPartialMouseCoordinatesAndNegativeClickRepeatsBeforeAuth
 		{"mouse down only y", []string{"mousedown", "--y", "25"}},
 		{"mouse up only x", []string{"mouseup", "--x", "15"}},
 		{"mouse up only y", []string{"mouseup", "--y", "25"}},
+		{"double-click without coordinates", []string{"double-click"}},
+		{"double-click only x", []string{"double-click", "--x=0"}},
+		{"double-click only y", []string{"double-click", "--y=0"}},
+		{"drag without coordinates", []string{"drag"}},
+		{"drag missing x1", []string{"drag", "--y1=0", "--x2=5", "--y2=7"}},
+		{"drag missing y1", []string{"drag", "--x1=0", "--x2=5", "--y2=7"}},
+		{"drag missing x2", []string{"drag", "--x1=0", "--y1=0", "--y2=7"}},
+		{"drag missing y2", []string{"drag", "--x1=0", "--y1=0", "--x2=5"}},
 		{"negative click repeat", []string{"click", "--x", "0", "--y", "0", "--repeat", "-2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1126,8 +1134,8 @@ func TestInputSmoothCLIRejectsInvalidFlagsBeforeSession(t *testing.T) {
 		{"move", "--x=5", "--y=0", "--duration=20ms", "--curve=NaN"},
 		{"move", "--x=5", "--y=0", "--duration=20ms", "--variation=17"},
 		{"move", "--x=5", "--y=0", "--duration=20ms", "--from-x=1"},
-		{"drag", "--duration=20ms", "--easing=nope"},
-		{"drag", "--duration=10ms", "--curve=0.8"},
+		{"drag", "--x1=0", "--y1=0", "--x2=5", "--y2=7", "--duration=20ms", "--easing=nope"},
+		{"drag", "--x1=0", "--y1=0", "--x2=5", "--y2=7", "--duration=10ms", "--curve=0.8"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			opens := 0
@@ -1232,7 +1240,7 @@ func TestInputCommandsRejectPostMutationSynchronizationFailures(t *testing.T) {
 	}{
 		{"move", []string{"move", "--x", "5", "--y", "9"}, "move:5,9"},
 		{"click", []string{"click", "--x", "4", "--y", "8"}, "click:4,8"},
-		{"double click", []string{"double-click"}, "mousedown"},
+		{"double click at explicit origin", []string{"double-click", "--x=0", "--y=0"}, "mousedown"},
 		{"drag", []string{"drag", "--x1", "1", "--y1", "2", "--x2", "7", "--y2", "8"}, "move:1,2"},
 		{"center", []string{"click", "--rect", "0,0,10,10"}, "click:5,5"},
 		{"type", []string{"type", "hello"}, "type-literal:hello"},
