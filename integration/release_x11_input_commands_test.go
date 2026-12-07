@@ -128,7 +128,7 @@ func certifyReleaseX11InputCommands(t *testing.T, ctx context.Context, s *suite,
 	}
 	assertButtons(1, 1, "click", "--x", "150", "--y", "150")
 	assertButtons(1, 1, "click", "--rect", "140,140,160,160")
-	assertButtons(1, 2, "double-click", "--x", "150", "--y", "150")
+	assertButtons(1, 2, "click", "--repeat", "2", "--delay", "20ms", "--x", "150", "--y", "150")
 	for _, test := range []struct {
 		direction string
 		button    byte

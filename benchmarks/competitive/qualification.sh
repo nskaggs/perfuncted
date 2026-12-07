@@ -49,7 +49,7 @@ commands	command:input state#X11 released modifier
 commands	command:input state#X11 held modifier
 commands	command:click#X11 pointer coordinates
 commands	command:click#X11 rectangle center
-commands	command:double-click
+commands	command:click#X11 double click
 commands	command:drag
 commands	command:key
 commands	command:type

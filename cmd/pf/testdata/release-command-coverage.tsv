@@ -23,7 +23,6 @@ cursor	x11-live-wayland-rejection:TestReleaseVisualAcceptanceX11/TestReleaseVisu
 desktop list	native-kde:verify-kde-wayland-automation.sh
 desktop switch	native-kde:verify-kde-wayland-automation.sh
 docs	packaged-live:TestFlatpakBundleBuildInstallAndRun
-double-click	x11:TestReleaseVisualAcceptanceX11
 drag	wayland-motion-and-x11-rejection:TestReleaseVisualAcceptanceWayland/TestReleaseVisualAcceptanceX11
 find color	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 find image	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland

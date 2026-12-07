@@ -106,7 +106,8 @@ A click without a mode uses the input backend’s pointer coordinates. Use
 `pf click --screen --x X --y Y` for physical screen pixels, `--id ID` or
 `--window TITLE` for window-relative coordinates, `--capture FILE` for image
 pixels from window screenshot metadata, or `--rect X0,Y0,X1,Y1` for a rectangle
-center. Use `pf move --dx DX --dy DY` for a relative move.
+center. Use `pf move --dx DX --dy DY` for a relative move. Use
+`pf click --x X --y Y --repeat 2 --delay 20ms` for a double click.
 
 `pf screenshot --out -` writes PNG bytes to stdout. On a native host the
 default file is `/tmp/pf-grab.png`. Flatpak defaults to stdout and needs a

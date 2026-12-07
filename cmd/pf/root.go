@@ -337,7 +337,7 @@ func envBool(raw string) bool {
 
 func isInputCommandGroup(group string) bool {
 	switch group {
-	case "", "input", "key", "move", "click", "double-click", "drag", "scroll", "cursor":
+	case "", "input", "key", "move", "click", "drag", "scroll", "cursor":
 		return true
 	default:
 		return false

@@ -111,7 +111,7 @@ var manualCLIAPIMethods = map[string]map[string][]string{
 		"keyup":     {"KeyUp"},
 		"mousedown": {"MouseDown"},
 		"mouseup":   {"MouseUp"},
-		"click":     {"Click", "ClickCenter"},
+		"click":     {"Click", "ClickCenter", "DoubleClick"},
 		"drag":      {"DragAndDrop", "DragAndDropSmooth"},
 		"key":       {"SendKeys"},
 		"type":      {"Type"},
@@ -238,7 +238,7 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 		command := strings.TrimSuffix(strings.TrimPrefix(base, "pf_"), ".md")
 		inputCommand := strings.ReplaceAll(command, "_", "-")
 		switch command {
-		case "type", "key", "cursor", "click", "double-click", "move", "drag",
+		case "type", "key", "cursor", "click", "move", "drag",
 			"scroll_up", "scroll_down", "scroll_left", "scroll_right":
 			if docs["input"] == nil {
 				docs["input"] = map[string]bool{}

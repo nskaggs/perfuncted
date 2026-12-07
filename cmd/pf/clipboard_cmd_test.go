@@ -156,6 +156,7 @@ func TestRemovedCLIFormsFailBeforeOpening(t *testing.T) {
 		{"input", "coordinate-space"},
 		{"input", "sync"},
 		{"sync"},
+		{"double-click", "--x", "0", "--y", "0"},
 		{"selected-text"},
 		{"select-file", "file.txt"},
 		{"keydown", "shift"},

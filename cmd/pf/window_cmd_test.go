@@ -915,7 +915,7 @@ func TestSyntheticInputCommandsHaveRealSideEffects(t *testing.T) {
 	}{
 		{"move", []string{"move", "--x", "17", "--y", "24"}, "move:17,24"},
 		{"click", []string{"click", "--x", "17", "--y", "24", "--repeat", "3"}, "click:17,24"},
-		{"double click", []string{"double-click", "--x", "17", "--y", "24"}, "mousedown"},
+		{"double click", []string{"click", "--repeat", "2", "--delay", "20ms", "--x", "17", "--y", "24"}, "click:17,24"},
 		{"drag", []string{"drag", "--x1", "1", "--y1", "2", "--x2", "50", "--y2", "60"}, "move:50,60"},
 		{"center", []string{"click", "--rect", "10,20,30,40"}, "click:20,30"},
 		{"type", []string{"type", "literal text"}, "type-literal:literal text"},
@@ -931,8 +931,8 @@ func TestSyntheticInputCommandsHaveRealSideEffects(t *testing.T) {
 			out, errOut, code := captureRunIO(t, tc.args, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, nil, nil), nil }
 			})
-			if tc.name == "double click" && strings.Join(in.Calls, ",") != "move:17,24,mousedown,mouseup,mousedown,mouseup" {
-				t.Fatalf("double click should press and release twice: %v", in.Calls)
+			if tc.name == "double click" && strings.Join(in.Calls, ",") != "click:17,24,click:17,24" {
+				t.Fatalf("double click should invoke two complete clicks: %v", in.Calls)
 			}
 			if code != 0 || !strings.Contains(strings.Join(in.Calls, ","), tc.want) {
 				t.Fatalf("command %v code=%d out=%q err=%q calls=%v expected %q", tc.args, code, out, errOut, in.Calls, tc.want)

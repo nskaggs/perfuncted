@@ -621,30 +621,6 @@ func inputCmd(
 	click.Flags().IntVar(&clickRepeat, "repeat", 1, "positive repeat count")
 	click.Flags().StringVar(&clickDelayFlag, "delay", "0", "non-negative delay between clicks")
 
-	doubleClick := &cobra.Command{
-		Use:   "double-click",
-		Short: "Double-click at coordinates",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			if err := pf.Input().WithContext(cmd.Context()).DoubleClick(mx, my); err != nil {
-				return err
-			}
-			if err := syncIf(cmd.Context(), pf); err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "double-clicked at %d,%d\n", mx, my)
-		},
-	}
-	decimalIntVar(doubleClick.Flags(), &mx, "x", 0, "x coordinate")
-	decimalIntVar(doubleClick.Flags(), &my, "y", 0, "y coordinate")
-	_ = doubleClick.MarkFlagRequired("x")
-	_ = doubleClick.MarkFlagRequired("y")
-
 	var x1, y1, x2, y2 int
 	drag := &cobra.Command{
 		Use:   "drag",
@@ -873,7 +849,7 @@ func inputCmd(
 	selectFile.Flags().BoolVar(&confirmFile, "confirm", true, "press final Enter to accept selection")
 	advanced.AddCommand(selectFile, keydown, keyup, mousedown, mouseup)
 
-	cmd.AddCommand(move, click, doubleClick, drag,
+	cmd.AddCommand(move, click, drag,
 		keyboardTextCmd(openPF, openInputWindow, syncIf, true), location, scrollCmd(openPF, cfg))
 
 	cmd.AddCommand(advanced)
