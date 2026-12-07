@@ -55,6 +55,9 @@ func parseDuration(s string, def time.Duration) (time.Duration, error) {
 	if err != nil {
 		return 0, fmt.Errorf("invalid duration %q: %w", s, err)
 	}
+	if v < 0 {
+		return 0, fmt.Errorf("duration must be non-negative, got %q", s)
+	}
 	return v, nil
 }
 

@@ -318,7 +318,7 @@ The initial frame and resyncs have no base frame; unchanged samples are silent.
 Dirty rectangles are desktop bounds, capped at 256 before full-frame resync.
 Geometry version starts at 1 and advances only when screen or image bounds change.
 Format and rectangle-overflow resyncs retain the geometry version.
-Negative poll intervals are rejected in changes mode.
+Negative poll intervals and durations are rejected.
 With --include-pixels (requires --changes --json), pixels contains PNG
 payloads in base64, with image-space bounds, dimensions and capture scale.
 Full frames contain the entire capture; deltas contain exact changed crops.
@@ -351,18 +351,12 @@ Runs until --duration expires or Ctrl+C.`,
 			if err != nil {
 				return err
 			}
-			if watchChanges && poll < 0 {
-				return fmt.Errorf("--changes requires a non-negative --poll")
-			}
 			if poll <= 0 {
 				poll = 100 * time.Millisecond
 			}
 			dur, err := parseDuration(watchDurFlag, 0)
 			if err != nil {
 				return err
-			}
-			if dur < 0 {
-				return fmt.Errorf("--duration must be non-negative")
 			}
 			ctx := cmd.Context()
 			var cancel context.CancelFunc

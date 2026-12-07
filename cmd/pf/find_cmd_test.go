@@ -775,3 +775,43 @@ func TestVisualWaitRejectsRetiredGrammarAndInvalidCountsBeforeSession(t *testing
 		})
 	}
 }
+
+func TestCLIRejectsNegativeWaitDurationsBeforeSession(t *testing.T) {
+	for _, base := range [][]string{
+		{"wait", "hash", "1"}, {"wait", "change", "--initial", "1"},
+		{"wait", "stable"}, {"wait", "visible-change"},
+		{"wait", "match", "0,0,2,2=1"}, {"wait", "predicate", "non-zero"},
+		{"wait", "settle"}, {"window", "wait", "title=Editor"},
+		{"window", "wait", "--until", "absent", "title=Editor"},
+	} {
+		for _, flag := range []string{"--poll", "--timeout"} {
+			args := append(append([]string(nil), base...), flag, "-1ms")
+			t.Run(strings.Join(args, " "), func(t *testing.T) {
+				opened := 0
+				out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+					return func(context.Context) (*perfuncted.Session, error) {
+						opened++
+						return nil, errors.New("unexpected session open")
+					}
+				})
+				if code == 0 || opened != 0 || out != "" || !strings.Contains(stderr, "non-negative") {
+					t.Fatalf("code=%d opened=%d stdout=%q stderr=%q", code, opened, out, stderr)
+				}
+			})
+		}
+	}
+}
+
+func TestCLIDurationParserKeepsZeroAndDefault(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", time.Second}, {"0", 0}, {"0s", 0}, {"15ms", 15 * time.Millisecond},
+	} {
+		got, err := parseDuration(tc.value, time.Second)
+		if err != nil || got != tc.want {
+			t.Fatalf("parseDuration(%q)=%v,%v want %v", tc.value, got, err, tc.want)
+		}
+	}
+}

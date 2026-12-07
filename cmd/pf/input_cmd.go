@@ -579,9 +579,6 @@ func inputCmd(
 			if err != nil {
 				return err
 			}
-			if delay < 0 {
-				return fmt.Errorf("--delay must be non-negative")
-			}
 			pf, err := openPointer(cmd.Context())
 			if err != nil {
 				return err

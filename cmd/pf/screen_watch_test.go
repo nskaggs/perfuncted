@@ -464,3 +464,21 @@ func TestScreenWatchReportsOutputFailureAlongsideCancellation(t *testing.T) {
 		}
 	}
 }
+
+func TestScreenWatchNegativeTimingRejectedInBothModes(t *testing.T) {
+	for _, mode := range [][]string{nil, {"--changes", "--json"}} {
+		for _, flag := range []string{"--poll=-1ms", "--duration=-1ms"} {
+			args := append(append([]string{"screen", "watch"}, mode...), flag)
+			opened := 0
+			out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					opened++
+					return nil, errors.New("unexpected session open")
+				}
+			})
+			if code == 0 || opened != 0 || out != "" || !strings.Contains(stderr, "non-negative") {
+				t.Fatalf("%v: code=%d opened=%d stdout=%q stderr=%q", args, code, opened, out, stderr)
+			}
+		}
+	}
+}
