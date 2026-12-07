@@ -328,7 +328,7 @@ func TestAccessibilityCLIWorkflowCommandsUseSemanticScopeAndHelpers(t *testing.T
 	for _, args := range [][]string{
 		{"a11y", "action", "--app", "Test", "--role", "button", "--json"},
 		{"a11y", "focus", "--app", "Test", "--role", "button"},
-		{"a11y", "text", "--app", "Test", "--role", "entry", "--value", "updated"},
+		{"a11y", "text", "--app", "Test", "--role", "entry", "updated"},
 	} {
 		stdout, stderr, code := captureRunIO(t, args, openCLIWithAutomation)
 		if code != 0 || stderr != "" {
@@ -729,7 +729,7 @@ func TestAccessibilityCLIValidCommandsPropagateAuthorizationDenial(t *testing.T)
 		{"events", []string{"events", "--buffer", "2"}, false},
 		{"semantic action", []string{"action", "--app", "Editor", "--role", "button"}, false},
 		{"semantic focus", []string{"focus", "--app", "Editor", "--role", "textbox"}, false},
-		{"semantic text", []string{"text", "--app", "Editor", "--role", "entry", "--value", "new"}, false},
+		{"semantic text", []string{"text", "--app", "Editor", "--role", "entry", "new"}, false},
 		{"raw focus", []string{"raw", "--op", "focus", "--bus", "org.test.App", "--path", "/node", "--generation", "1"}, false},
 		{"raw reopen", []string{"raw", "--op", "reopen"}, false},
 		{"window scoped tree", []string{"tree", "--id", "123"}, true},
@@ -890,7 +890,7 @@ func TestAccessibilityNegativePIDFailsBeforeOpeningSession(t *testing.T) {
 		{"a11y", "find", "--pid=-50"},
 		{"a11y", "action", "--pid=-2", "press"},
 		{"a11y", "focus", "--pid=-3"},
-		{"a11y", "text", "--pid=-4"},
+		{"a11y", "text", "new", "--pid=-4"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			opened := 0
@@ -1067,7 +1067,7 @@ func TestAccessibilitySemanticCommandsRequireScopeBeforeOpeningSession(t *testin
 		{"find", []string{"a11y", "find", "--name", "Save"}},
 		{"action", []string{"a11y", "action", "--role", "button", "press"}},
 		{"focus", []string{"a11y", "focus", "--role", "textbox"}},
-		{"text", []string{"a11y", "text", "--role", "entry", "--value", "confidential"}},
+		{"text", []string{"a11y", "text", "--role", "entry", "confidential"}},
 		{"empty app scope", []string{"a11y", "tree", "--app", "   "}},
 		{"empty window scope", []string{"a11y", "focus", "--window", " "}},
 		{"explicit zero PID", []string{"a11y", "find", "--pid", "0"}},
@@ -1616,7 +1616,7 @@ func TestAccessibilitySemanticFocusAndTextPreserveMutationRejection(t *testing.T
 		wantFocus, wantText int
 	}{
 		{name: "focus refused", args: []string{"a11y", "focus", "--app", "Test", "--role", "button"}, wantFocus: 1},
-		{name: "text refused", args: []string{"a11y", "text", "--app", "Test", "--role", "entry", "--value", "secret"}, wantText: 1},
+		{name: "text refused", args: []string{"a11y", "text", "--app", "Test", "--role", "entry", "secret"}, wantText: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := &semanticMutationRejectionProvider{failure: denied}
@@ -1654,7 +1654,7 @@ func TestAccessibilitySemanticMutationsRejectFailedScopeResolution(t *testing.T)
 	}{
 		{name: "action", args: []string{"a11y", "action", "--app", "Test", "--role", "button"}},
 		{name: "focus", args: []string{"a11y", "focus", "--app", "Test", "--role", "button"}},
-		{name: "text", args: []string{"a11y", "text", "--app", "Test", "--role", "entry", "--value", "secret"}},
+		{name: "text", args: []string{"a11y", "text", "--app", "Test", "--role", "entry", "secret"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opens := 0
@@ -1765,8 +1765,8 @@ func TestAccessibilityCanonicalSemanticActions(t *testing.T) {
 	}{
 		{[]string{"a11y", "click", "--app", "Test", "--name", "Save", "--json"}, 1, 0, ""},
 		{[]string{"a11y", "click", "--app", "Test", "--name-exact", "Save", "--role-exact", "button", "--json"}, 1, 0, ""},
-		{[]string{"a11y", "fill", "--app", "Test", "--name", "Name", "--value", "example", "--json"}, 0, 1, "example"},
-		{[]string{"a11y", "fill", "--app", "Test", "--name", "Name", "--value=", "--json"}, 0, 1, ""},
+		{[]string{"a11y", "fill", "--app", "Test", "--name", "Name", "example", "--json"}, 0, 1, "example"},
+		{[]string{"a11y", "fill", "--app", "Test", "--name", "Name", "", "--json"}, 0, 1, ""},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			fake := &cliSemanticActionFake{}
@@ -1795,7 +1795,7 @@ func TestAccessibilityVerifiedActionTimeoutDoesNotShortenSessionStartup(t *testi
 		return nil, stopped
 	}
 	cmd := semanticActionCmd(open, open, true)
-	cmd.SetArgs([]string{"--app", "Test", "--name", "Field", "--value", "ready", "--expect-text", "ready", "--timeout", "20ms"})
+	cmd.SetArgs([]string{"--app", "Test", "--name", "Field", "ready", "--expect-text", "ready", "--timeout", "20ms"})
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	if err := cmd.ExecuteContext(parent); !errors.Is(err, stopped) {
@@ -1825,10 +1825,10 @@ func TestAccessibilityCanonicalSemanticPreflight(t *testing.T) {
 		{"a11y", "click", "--app", "Test", "--name", "Save", "--expect-text="},
 		{"a11y", "click", "--app", "Test", "--name-exact=", "--role", "button"},
 		{"a11y", "click", "--app", "Test", "--role", "button", "--attribute", "automation-id"},
-		{"a11y", "fill", "--app", "Test", "--name", "Name", "--value", "example", "--attribute", "id=first", "--attribute", "id=second"},
+		{"a11y", "fill", "--app", "Test", "--name", "Name", "example", "--attribute", "id=first", "--attribute", "id=second"},
 		{"a11y", "action", "--app", "Test", "--role", "button", "--attribute", "=broken"},
 		{"a11y", "focus", "--app", "Test", "--role", "button", "--attribute", "invalid"},
-		{"a11y", "text", "--app", "Test", "--name", "Name", "--value", "example", "--attribute", "invalid"},
+		{"a11y", "text", "--app", "Test", "--name", "Name", "example", "--attribute", "invalid"},
 	} {
 		opens := 0
 		_, _, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
@@ -1836,6 +1836,72 @@ func TestAccessibilityCanonicalSemanticPreflight(t *testing.T) {
 		})
 		if code == 0 || opens != 0 {
 			t.Fatalf("invalid command reached session: %v %d", args, opens)
+		}
+	}
+}
+
+func TestAccessibilityReplacementRequiresExplicitText(t *testing.T) {
+	for _, operation := range []string{"text", "fill"} {
+		t.Run(operation, func(t *testing.T) {
+			for _, value := range []string{"replacement", "", "--literal"} {
+				fake := &cliSemanticActionFake{}
+				args := []string{"a11y", operation, "--app", "Test", "--name", "Name", "--", value}
+				_, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+					return func(context.Context) (*perfuncted.Session, error) {
+						return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, fake), nil
+					}
+				})
+				if code != 0 || stderr != "" || fake.fills != 1 || fake.value != value {
+					t.Fatalf("%s %q: code=%d stderr=%q fills=%d value=%q", operation, value, code, stderr, fake.fills, fake.value)
+				}
+			}
+			for _, suffix := range [][]string{
+				nil, {"--value", "retired"}, {"one", "two"}, {string([]byte{0xff})},
+			} {
+				opened := 0
+				args := append([]string{"a11y", operation, "--app", "Test", "--name", "Name"}, suffix...)
+				stdout, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+					return func(context.Context) (*perfuncted.Session, error) {
+						opened++
+						return nil, errors.New("unexpected open")
+					}
+				})
+				if code == 0 || opened != 0 || stdout != "" || stderr == "" {
+					t.Fatalf("invalid replacement args=%q code=%d opened=%d stdout=%q stderr=%q", args, code, opened, stdout, stderr)
+				}
+			}
+		})
+	}
+}
+
+func TestAccessibilityWaitExplicitPresenceUsesDefaultTimeout(t *testing.T) {
+	denied := errors.New("synthetic session startup refusal")
+	for _, condition := range [][]string{nil, {"--until", "present"}} {
+		opened := 0
+		args := append([]string{"a11y", "wait", "--window", "Editor", "--text", "Ready"}, condition...)
+		out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				opened++
+				return nil, denied
+			}
+		})
+		if code == 0 || opened != 1 || out != "" || !strings.Contains(stderr, denied.Error()) {
+			t.Fatalf("%v: code=%d opened=%d out=%q stderr=%q", args, code, opened, out, stderr)
+		}
+	}
+	for _, suffix := range [][]string{
+		{"--until", "absent"}, {"--until", "focused"}, {"--until", "present", "--timeout", "0s"},
+	} {
+		opened := 0
+		args := append([]string{"a11y", "wait", "--window", "Editor", "--text", "Ready"}, suffix...)
+		out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				opened++
+				return nil, denied
+			}
+		})
+		if code == 0 || opened != 0 || out != "" || !strings.Contains(stderr, "--timeout must be positive") {
+			t.Fatalf("%v: code=%d opened=%d out=%q stderr=%q", args, code, opened, out, stderr)
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2"
@@ -480,10 +481,11 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 			if err != nil {
 				return err
 			}
-			if !c.Flags().Changed("timeout") && waitOpts.hasWindowScope() && strings.TrimSpace(waitQuery.Text) != "" && !c.Flags().Changed("until") {
-				waitTimeout = 5 * time.Second
+			timeout := waitTimeout
+			if !c.Flags().Changed("timeout") && waitOpts.hasWindowScope() && strings.TrimSpace(waitQuery.Text) != "" && state == perfuncted.AccessibilityWaitPresent {
+				timeout = 5 * time.Second
 			}
-			if waitTimeout <= 0 {
+			if timeout <= 0 {
 				return fmt.Errorf("accessibility: --timeout must be positive")
 			}
 			if waitPoll < 0 {
@@ -511,7 +513,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 			if waitPoll > 0 {
 				options = append(options, perfuncted.WaitEvery(waitPoll))
 			}
-			node, evidence, err := locator.WithContext(c.Context()).WaitForState(state, waitTimeout, options...)
+			node, evidence, err := locator.WithContext(c.Context()).WaitForState(state, timeout, options...)
 			if err != nil {
 				return err
 			}
@@ -762,8 +764,10 @@ Examples:
 	var textOpts accessibilityCLIOptions
 	var textQuery accessibility.Query
 	var textAttributes []string
-	var textValue string
-	text := &cobra.Command{Use: "text", Short: "Resolve one editable semantic node and replace its text", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+	text := &cobra.Command{Use: "text TEXT", Short: "Resolve one editable semantic node and replace its text (empty text clears the control)", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
+		if !utf8.ValidString(args[0]) {
+			return fmt.Errorf("accessibility: replacement text must be valid UTF-8")
+		}
 		if err := textOpts.requireScope(); err != nil {
 			return err
 		}
@@ -785,7 +789,7 @@ Examples:
 		if err != nil {
 			return err
 		}
-		if err := pf.Accessibility().WithContext(c.Context()).ReplaceEditableText(node.ID, textValue); err != nil {
+		if err := pf.Accessibility().WithContext(c.Context()).ReplaceEditableText(node.ID, args[0]); err != nil {
 			return err
 		}
 		return accessibilityOutput(c.OutOrStdout(), textOpts.json, node)
@@ -794,7 +798,6 @@ Examples:
 	addScopeFlags(text, &textOpts)
 	addSnapshotFlags(text, &textOpts)
 	addQueryFlags(text, &textQuery, &textAttributes)
-	text.Flags().StringVar(&textValue, "value", "", "replacement text")
 
 	rawOpts := &accessibilityRawOptions{}
 	var rawOp string

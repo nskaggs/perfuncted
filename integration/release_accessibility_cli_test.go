@@ -92,7 +92,7 @@ func certifyReleaseAccessibilityCLI(t *testing.T, s *suite) {
 	}
 	// Allow time for Qt's live tree traversal under load. The CLI unit tests
 	// exercise the action deadline independently of the desktop.
-	fillOutput := call("fill", selector, "--value", fillMarker, "--expect-text", fillMarker, "--timeout", "20s")
+	fillOutput := call("fill", selector, fillMarker, "--expect-text", fillMarker, "--timeout", "20s")
 	if err := json.Unmarshal(fillOutput, &fill); err != nil || fill.Status != "verified" || fill.Receipt.Dispatch != accessibility.DispatchAccepted {
 		t.Fatalf("CLI fill receipt: %+v %v", fill, err)
 	}
@@ -100,7 +100,7 @@ func certifyReleaseAccessibilityCLI(t *testing.T, s *suite) {
 		t.Fatalf("CLI bounded text wait: %+v %v", waited, err)
 	}
 	const marker = "CLI semantic save: café 東京"
-	call("text", selector, "--value", marker)
+	call("text", selector, marker)
 	// Read-only fresh observation; never replay the text mutation.
 	options := certificationSnapshotOptions()
 	options.AllowSensitive = true

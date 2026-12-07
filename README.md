@@ -117,6 +117,11 @@ Visual hash results use the form `0x12345678` and can be passed directly to
 `pf wait hash 0x12345678 --rect 0,0,100,100`. Use
 `pf find color ff0000 --rect 0,0,100,100` to locate a color.
 
+Use `pf a11y text "Replacement" --window Editor --role entry` or the guarded
+`pf a11y fill "Replacement" --window Editor --role entry`. Supply an explicit
+empty string to clear a control. A window-scoped text presence wait defaults
+to five seconds whether `--until present` is written or omitted.
+
 Use `pf window active --json` for the active window’s structured identity.
 `pf window wait title=Editor --until absent` waits until every match disappears.
 `pf window list --json` and `pf output list --json` return JSON arrays.

@@ -1533,7 +1533,7 @@ Gtk.main()
                 op("a11y find",app_scope+editor,verify_editor,
                    variant=f"editor plus {args.a11y_controls} extra controls in one of {len(expected_pids)} AT-SPI providers")
                 op("a11y wait",app_scope+editor+["--timeout","1s"],contains(b"Benchmark editor"))
-                op("a11y text",app_scope+editor+["--value","Updated content"],
+                op("a11y text",app_scope+editor+["Updated content"],
                    verify_a11y_event("text Updated content"),reset_editor)
                 op("a11y action",app_scope+apply_button+["click"],verify_a11y_event("apply"))
         finally:

@@ -19,13 +19,15 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool) *cobra.Com
 	var opts accessibilityCLIOptions
 	var query accessibility.Query
 	var attributes []string
-	var value, expect string
+	var expect string
 	var timeout time.Duration
 	use, short := "click", "Invoke a unique accessible control's default action"
+	validateArgs := cobra.NoArgs
 	if fill {
-		use, short = "fill", "Replace a unique accessible control's editable text"
+		use, short = "fill TEXT", "Replace a unique accessible control's editable text (empty text clears the control)"
+		validateArgs = cobra.ExactArgs(1)
 	}
-	cmd := &cobra.Command{Use: use, Short: short, Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+	cmd := &cobra.Command{Use: use, Short: short, Args: validateArgs, RunE: func(c *cobra.Command, args []string) error {
 		if err := opts.requireScope(); err != nil {
 			return err
 		}
@@ -40,8 +42,12 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool) *cobra.Com
 		if strings.TrimSpace(query.Name) == "" && strings.TrimSpace(query.Role) == "" && query.NameExact == "" && query.RoleExact == "" && strings.TrimSpace(query.Text) == "" && len(query.States) == 0 && len(query.Attributes) == 0 {
 			return fmt.Errorf("accessibility: an explicit semantic selector is required")
 		}
-		if fill && (!c.Flags().Changed("value") || !utf8.ValidString(value)) {
-			return fmt.Errorf("accessibility: --value is required and must be valid UTF-8")
+		var value string
+		if fill {
+			value = args[0]
+			if !utf8.ValidString(value) {
+				return fmt.Errorf("accessibility: replacement text must be valid UTF-8")
+			}
 		}
 		verify := c.Flags().Changed("expect-text")
 		if verify && (strings.TrimSpace(expect) == "" || timeout <= 0) {
@@ -105,9 +111,6 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool) *cobra.Com
 	addScopeFlags(cmd, &opts)
 	addSnapshotFlags(cmd, &opts)
 	addQueryFlags(cmd, &query, &attributes)
-	if fill {
-		cmd.Flags().StringVar(&value, "value", "", "replacement text (required; empty clears the control)")
-	}
 	cmd.Flags().StringVar(&expect, "expect-text", "", "independently observe this accessible text after dispatch; does not prove causation")
 	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Second, "maximum duration of a verified action")
 	return cmd
