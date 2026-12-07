@@ -362,3 +362,19 @@ func RecordDesktopSwitchObservation(ctx context.Context) {
 		observed.Store(true)
 	}
 }
+
+type pasteDispatchGuardKey struct{}
+
+// WithPasteDispatchGuard binds a private pre-dispatch check to a paste. It
+// runs after clipboard publication while the session still owns its write slot.
+func WithPasteDispatchGuard(ctx context.Context, guard func(context.Context) error) context.Context {
+	return context.WithValue(Default(ctx), pasteDispatchGuardKey{}, guard)
+}
+
+// CheckPasteDispatch runs the optional guard without changing ordinary paste.
+func CheckPasteDispatch(ctx context.Context) error {
+	if guard, ok := Default(ctx).Value(pasteDispatchGuardKey{}).(func(context.Context) error); ok && guard != nil {
+		return guard(ctx)
+	}
+	return nil
+}

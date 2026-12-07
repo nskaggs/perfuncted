@@ -925,7 +925,20 @@ func (s *scriptRunner) execInputType(lineNo int, toks []string) error {
 			return err
 		}
 	} else if toks[0] == "paste" {
-		if err := s.pf.WithContext(s.ctx).Paste(text); err != nil {
+		ctx := s.ctx
+		if activation != nil {
+			ctx = contextutil.WithPasteDispatchGuard(ctx, func(ctx context.Context) error {
+				info, err := activation.WithContext(ctx).Info() //nolint:contextcheck // Scoped context.
+				if err != nil {
+					return err
+				}
+				if !info.Active {
+					return perfuncted.ErrWindowFocusUnverified
+				}
+				return ctx.Err()
+			})
+		}
+		if err := s.pf.WithContext(ctx).Paste(text); err != nil {
 			return err
 		}
 	} else if err := s.pf.Input().WithContext(s.ctx).Type(text); err != nil {

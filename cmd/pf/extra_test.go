@@ -1209,3 +1209,60 @@ func TestScriptExplicitPasteNeverFallsBackToTyping(t *testing.T) {
 		}
 	}
 }
+
+type scriptPasteClipboard struct {
+	pftest.Clipboard
+	afterSet func()
+}
+
+func (c *scriptPasteClipboard) Set(ctx context.Context, text string) error {
+	if err := c.Clipboard.Set(ctx, text); err != nil {
+		return err
+	}
+	c.afterSet()
+	return nil
+}
+
+func TestScriptPasteRevalidatesFocusAfterClipboardPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*window.Info)
+		want   error
+	}{
+		{"retained focus", func(*window.Info) {}, nil},
+		{"lost focus", func(w *window.Info) { w.Active = false }, perfuncted.ErrWindowFocusUnverified},
+		{"reused identity", func(w *window.Info) { w.PID++ }, perfuncted.ErrWindowIdentityChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			active := window.Info{NativeID: "win", Title: "Editor", Active: true, PID: 100}
+			manager := &pftest.Manager{Lists: [][]window.Info{{active}}}
+			in := &pftest.Inputter{}
+			cb := &scriptPasteClipboard{afterSet: func() {
+				tc.change(&active)
+				manager.Lists = [][]window.Info{{active}}
+			}}
+			session := pftest.New(nil, in, manager, cb)
+			t.Cleanup(func() { _ = session.Close() })
+			runner := &scriptRunner{ctx: t.Context(), pf: session, out: io.Discard}
+			if err := runner.execWindow(1, []string{"select", "title=Editor"}); err != nil {
+				t.Fatal(err)
+			}
+			// The real X11 activation path records this handle after activating.
+			runner.pendingActivation = runner.selectedWindow
+			err := runner.execInputType(2, []string{"paste", "payload"})
+			if cb.Text != "payload" {
+				t.Fatalf("clipboard was not published: %q", cb.Text)
+			}
+			if tc.want == nil {
+				if err != nil || !reflect.DeepEqual(in.Calls, []string{"type:{ctrl+v}"}) {
+					t.Fatalf("focused paste: error=%v calls=%v", err, in.Calls)
+				}
+			} else if !errors.Is(err, tc.want) || len(in.Calls) != 0 {
+				t.Fatalf("focus/identity change: error=%v want=%v calls=%v", err, tc.want, in.Calls)
+			}
+			if len(manager.Activated) != 0 {
+				t.Fatalf("paste unexpectedly reactivated window: %v", manager.Activated)
+			}
+		})
+	}
+}

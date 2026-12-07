@@ -1034,6 +1034,9 @@ func (s *sessionCore) pasteWithInputContext(
 				return err
 			}
 		}
+		if err := contextutil.CheckPasteDispatch(ctx); err != nil {
+			return err
+		}
 		return input.Type(ctx, "{ctrl+v}")
 	})
 }
