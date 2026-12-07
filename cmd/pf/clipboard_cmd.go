@@ -34,14 +34,14 @@ func clipboardCmd(openPF sessionOpener) *cobra.Command {
 		},
 	}
 
-	cmd.AddCommand(get, set)
+	cmd.AddCommand(get, set, clipboardSelectionCmd(openPF))
 
 	return cmd
 }
 
-func selectedTextCmd(openPF sessionOpener) *cobra.Command {
+func clipboardSelectionCmd(openPF sessionOpener) *cobra.Command {
 	return &cobra.Command{
-		Use:   "selected-text",
+		Use:   "selection",
 		Short: "Print highlighted text from the desktop primary selection",
 		Long:  "Print text published to the desktop primary selection, without reading or modifying the ordinary clipboard. Applications that do not publish a primary selection may not expose their selected text.",
 		Args:  cobra.NoArgs,

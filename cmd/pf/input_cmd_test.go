@@ -34,8 +34,8 @@ func TestInputButtonCommandsPropagateBackendRejection(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"press", []string{"mousedown", "--button", "1"}, "mousedown"},
-		{"release", []string{"mouseup", "--button", "1"}, "mouseup"},
+		{"press", []string{"input", "mousedown", "--button", "1"}, "mousedown"},
+		{"release", []string{"input", "mouseup", "--button", "1"}, "mouseup"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := &pftest.Inputter{Err: denied}
@@ -303,16 +303,16 @@ func TestSyntheticInputExtendedCommandsAndClipboardIndependentCalls(t *testing.T
 		want   []string
 		output string
 	}{
-		{"mousedown no coordinates", []string{"mousedown", "--button", "2"}, []string{"mousedown"}, "mousedown button 2"},
-		{"mousedown with coordinates", []string{"mousedown", "--x", "9", "--y", "27"}, []string{"move:9,27", "mousedown"}, "mousedown button 1"},
-		{"mousedown explicit signed coordinate", []string{"mousedown", "--x=-1", "--y=-1"}, []string{"move:-1,-1", "mousedown"}, "mousedown button 1 at -1,-1"},
-		{"mouseup no coordinates", []string{"mouseup", "--button", "3"}, []string{"mouseup"}, "mouseup button 3"},
-		{"mouseup with coordinates", []string{"mouseup", "--x", "11", "--y", "15"}, []string{"move:11,15", "mouseup"}, "mouseup button 1"},
-		{"mouseup explicit signed coordinate", []string{"mouseup", "--x=-1", "--y=-1"}, []string{"move:-1,-1", "mouseup"}, "mouseup button 1 at -1,-1"},
+		{"mousedown no coordinates", []string{"input", "mousedown", "--button", "2"}, []string{"mousedown"}, "mousedown button 2"},
+		{"mousedown with coordinates", []string{"input", "mousedown", "--x", "9", "--y", "27"}, []string{"move:9,27", "mousedown"}, "mousedown button 1"},
+		{"mousedown explicit signed coordinate", []string{"input", "mousedown", "--x=-1", "--y=-1"}, []string{"move:-1,-1", "mousedown"}, "mousedown button 1 at -1,-1"},
+		{"mouseup no coordinates", []string{"input", "mouseup", "--button", "3"}, []string{"mouseup"}, "mouseup button 3"},
+		{"mouseup with coordinates", []string{"input", "mouseup", "--x", "11", "--y", "15"}, []string{"move:11,15", "mouseup"}, "mouseup button 1"},
+		{"mouseup explicit signed coordinate", []string{"input", "mouseup", "--x=-1", "--y=-1"}, []string{"move:-1,-1", "mouseup"}, "mouseup button 1 at -1,-1"},
 		{"decimal padded coordinates", []string{"move", "--x", "010", "--y", "008"}, []string{"move:10,8"}, "moved to 10,8"},
 		{"cursor", []string{"cursor"}, nil, "0,0"},
 		{"coordinate space", []string{"cursor", "--space"}, nil, "kind=global-logical"},
-		{"sync", []string{"sync"}, nil, ""},
+
 		{"repeat defaults one", []string{"click", "--x", "0", "--y", "0"}, []string{"click:0,0"}, "clicked button 1"},
 		{"repeat three", []string{"click", "--x", "0", "--y", "0", "--repeat", "3"}, []string{"click:0,0", "click:0,0", "click:0,0"}, "clicked button 1"},
 		{"drag from explicit origin", []string{"drag", "--x1", "0", "--y1", "0", "--x2", "10", "--y2", "12"}, []string{"move:0,0", "mousedown", "move:10,12", "mouseup"}, "dragged 0,0 to 10,12"},
@@ -345,10 +345,10 @@ func TestSyntheticInputCommandsSurfaceBackendFailuresBeforeReportingSuccess(t *t
 		{"double-click", "--x", "10", "--y", "20"},
 		{"drag", "--x1", "2", "--y1", "4", "--x2", "10", "--y2", "12"},
 		{"click", "--rect", "10,20,30,40"},
-		{"type", "text"}, {"keydown", "ctrl"}, {"keyup", "ctrl"},
-		{"mousedown", "--x", "10", "--y", "20"},
-		{"mouseup", "--x", "10", "--y", "20"},
-		{"cursor"}, {"cursor", "--space"}, {"sync"},
+		{"type", "text"}, {"input", "keydown", "ctrl"}, {"input", "keyup", "ctrl"},
+		{"input", "mousedown", "--x", "10", "--y", "20"},
+		{"input", "mouseup", "--x", "10", "--y", "20"},
+		{"cursor"}, {"cursor", "--space"},
 		{"scroll", "up"}, {"scroll", "down"},
 		{"scroll", "left"}, {"scroll", "right"},
 	}
@@ -368,10 +368,10 @@ func TestSyntheticInputCommandsSurfaceBackendFailuresBeforeReportingSuccess(t *t
 func TestSyntheticInputInvalidSyntaxCannotDispatchOrOpenAnUnavailableSession(t *testing.T) {
 	for _, args := range [][]string{
 		{"move", "unexpected"},
-		{"keydown"}, {"keyup", "one", "two"},
-		{"mousedown", "unexpected"},
+		{"input", "keydown"}, {"input", "keyup", "one", "two"},
+		{"input", "mousedown", "unexpected"},
 		{"click"}, {"click", "--screen", "--x", "-1", "--y", "5"},
-		{"select-file", "--window-contains", "Dialog", "relative-path"},
+		{"input", "select-file", "--window-contains", "Dialog", "relative-path"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			opened := 0
@@ -403,17 +403,17 @@ func TestInputCommandsPropagateSessionAuthorizationFailure(t *testing.T) {
 		{"drag", []string{"drag", "--x1", "1", "--y1", "2", "--x2", "30", "--y2", "40"}},
 		{"center", []string{"click", "--rect", "0,0,10,10"}},
 		{"type", []string{"type", "private payload"}},
-		{"keydown", []string{"keydown", "shift"}},
-		{"keyup", []string{"keyup", "shift"}},
-		{"mousedown", []string{"mousedown", "--x", "12", "--y", "8"}},
-		{"mouseup", []string{"mouseup", "--x", "12", "--y", "8"}},
+		{"keydown", []string{"input", "keydown", "shift"}},
+		{"keyup", []string{"input", "keyup", "shift"}},
+		{"mousedown", []string{"input", "mousedown", "--x", "12", "--y", "8"}},
+		{"mouseup", []string{"input", "mouseup", "--x", "12", "--y", "8"}},
 		{"cursor", []string{"cursor"}},
 		{"coordinate space", []string{"cursor", "--space"}},
 		{"scroll up", []string{"scroll", "up", "--clicks", "2"}},
 		{"scroll down", []string{"scroll", "down", "--clicks", "2"}},
 		{"scroll left", []string{"scroll", "left", "--clicks", "2"}},
 		{"scroll right", []string{"scroll", "right", "--clicks", "2"}},
-		{"sync", []string{"sync"}},
+
 		{"window click", []string{"click", "--id", "synthetic-window", "--x", "1", "--y", "2"}},
 		{"screen click", []string{"click", "--screen", "--x", "1", "--y", "2"}},
 	} {
@@ -448,13 +448,13 @@ func TestInputCLIRejectsPartialMouseCoordinatesAndNegativeClickRepeatsBeforeAuth
 		name string
 		args []string
 	}{
-		{"mouse down only x", []string{"mousedown", "--x", "15"}},
-		{"mouse down only sentinel x", []string{"mousedown", "--x=-1"}},
-		{"mouse up only sentinel y", []string{"mouseup", "--y=-1"}},
+		{"mouse down only x", []string{"input", "mousedown", "--x", "15"}},
+		{"mouse down only sentinel x", []string{"input", "mousedown", "--x=-1"}},
+		{"mouse up only sentinel y", []string{"input", "mouseup", "--y=-1"}},
 		{"hex coordinate", []string{"move", "--x=0x10", "--y=20"}},
-		{"mouse down only y", []string{"mousedown", "--y", "25"}},
-		{"mouse up only x", []string{"mouseup", "--x", "15"}},
-		{"mouse up only y", []string{"mouseup", "--y", "25"}},
+		{"mouse down only y", []string{"input", "mousedown", "--y", "25"}},
+		{"mouse up only x", []string{"input", "mouseup", "--x", "15"}},
+		{"mouse up only y", []string{"input", "mouseup", "--y", "25"}},
 		{"double-click without coordinates", []string{"double-click"}},
 		{"double-click only x", []string{"double-click", "--x=0"}},
 		{"double-click only y", []string{"double-click", "--y=0"}},
@@ -467,8 +467,8 @@ func TestInputCLIRejectsPartialMouseCoordinatesAndNegativeClickRepeatsBeforeAuth
 		{"zero click repeat", []string{"click", "--x", "0", "--y", "0", "--repeat", "0"}},
 		{"negative click delay", []string{"click", "--x", "0", "--y", "0", "--repeat", "2", "--delay", "-1ms"}},
 		{"invalid click button", []string{"click", "--x", "0", "--y", "0", "--button", "4"}},
-		{"invalid mouse down button with coordinates", []string{"mousedown", "--x", "0", "--y", "0", "--button", "4"}},
-		{"invalid mouse up button with coordinates", []string{"mouseup", "--x", "0", "--y", "0", "--button", "0"}},
+		{"invalid mouse down button with coordinates", []string{"input", "mousedown", "--x", "0", "--y", "0", "--button", "4"}},
+		{"invalid mouse up button with coordinates", []string{"input", "mouseup", "--x", "0", "--y", "0", "--button", "0"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opened := 0
@@ -901,7 +901,7 @@ func TestInputCLIRejectsMissingCapabilityAndFailedStdinWithoutAuthorization(t *t
 		{"relative pointer needs window", []string{"move", "--dx", "0", "--dy", "0"}, nil, "requires window capability"},
 		{"window click needs window", []string{"click", "--window-contains", "Editor", "--x", "0", "--y", "0"}, nil, "requires windows capability"},
 		{"screenshot click needs outputs", []string{"click", "--screen", "--x", "0", "--y", "0"}, nil, "requires outputs capability"},
-		{"file selection needs dialog", []string{"select-file", "--window-contains", "Open", file}, nil, "requires window and clipboard capabilities"},
+		{"file selection needs dialog", []string{"input", "select-file", "--window-contains", "Open", file}, nil, "requires window and clipboard capabilities"},
 		{"failed stdin read", []string{"type", "--stdin"}, failedInputReader{}, "synthetic stdin read failure"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1261,10 +1261,10 @@ func TestInputCommandsRejectPostMutationSynchronizationFailures(t *testing.T) {
 		{"drag", []string{"drag", "--x1", "1", "--y1", "2", "--x2", "7", "--y2", "8"}, "move:1,2"},
 		{"center", []string{"click", "--rect", "0,0,10,10"}, "click:5,5"},
 		{"type", []string{"type", "hello"}, "type-literal:hello"},
-		{"keydown", []string{"keydown", "ctrl"}, "down:ctrl"},
-		{"keyup", []string{"keyup", "ctrl"}, "up:ctrl"},
-		{"mousedown", []string{"mousedown", "--button", "2"}, "mousedown"},
-		{"mouseup", []string{"mouseup", "--button", "2"}, "mouseup"},
+		{"keydown", []string{"input", "keydown", "ctrl"}, "down:ctrl"},
+		{"keyup", []string{"input", "keyup", "ctrl"}, "up:ctrl"},
+		{"mousedown", []string{"input", "mousedown", "--button", "2"}, "mousedown"},
+		{"mouseup", []string{"input", "mouseup", "--button", "2"}, "mouseup"},
 		{"scroll up", []string{"scroll", "up", "--clicks", "2"}, "scroll-up:2"},
 		{"scroll down", []string{"scroll", "down", "--clicks", "2"}, "scroll-down:2"},
 		{"scroll left", []string{"scroll", "left", "--clicks", "2"}, "scroll-left:2"},
@@ -1357,7 +1357,7 @@ func TestFilePickerStopsOnMissingTargetOrFailedActivation(t *testing.T) {
 			cb := &pftest.Clipboard{Text: "previous clipboard"}
 			opener := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, tc.manager, cb), nil }
 			cmd := inputCmd(opener, nil, nil, nil, opener)
-			cmd.SetArgs([]string{"select-file", "--window-contains", "File Upload", destination})
+			cmd.SetArgs([]string{"input", "select-file", "--window-contains", "File Upload", destination})
 			var stdout bytes.Buffer
 			cmd.SetOut(&stdout)
 			cmd.SetErr(io.Discard)
@@ -1554,7 +1554,7 @@ func TestGuardedFileChooserDoesNotDispatchToAnotherWindow(t *testing.T) {
 			}
 			opener := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, mgr, clipboard), nil }
 			cmd := inputCmd(opener, nil, nil, nil, opener)
-			cmd.SetArgs([]string{"select-file", "--id", "chooser", file})
+			cmd.SetArgs([]string{"input", "select-file", "--id", "chooser", file})
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
 			cmd.SilenceErrors = true
@@ -1592,7 +1592,7 @@ func TestFileChooserCapturesClipboardAfterFinalFocusObservation(t *testing.T) {
 	in := chooserInputClosingAfter(&pftest.Inputter{}, mgr.Manager, 1)
 	opener := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, mgr, cb), nil }
 	cmd := inputCmd(opener, nil, nil, nil, opener)
-	cmd.SetArgs([]string{"select-file", "--id", "chooser", file})
+	cmd.SetArgs([]string{"input", "select-file", "--id", "chooser", file})
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	cmd.SilenceErrors = true

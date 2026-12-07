@@ -925,7 +925,6 @@ Gtk.main()
             op("key",["Hello 123"],text_is("Hello 123"),prep_text)
             for direction in ["up","down","left","right"]:
                 op("scroll "+direction,["--clicks","1"],event_count("scroll"),click_prep)
-            op("sync",[],lambda b:require(mousepos()==(300,250),"pointer changed"),move_prep)
             if ("input", "hotkey", "listen") in paths:
                 def collect_shortcut(cmd, timeout):
                     with sp.Popen(cmd, env=env, stdout=sp.PIPE, stderr=sp.PIPE) as listener:
@@ -1226,7 +1225,7 @@ Gtk.main()
                 p.communicate(data,timeout=2)
             def clip_read(selection="clipboard"):
                 return checked(["xclip","-selection",selection,"-o"])
-            if ("select-file",) in paths:
+            if ("input", "select-file") in paths:
                 chooser_title = "PF Benchmark File Picker"
                 chooser_file = Path(temp)/"selection {café} %20.txt"
                 chooser_file.write_text("fixture target")
@@ -1257,7 +1256,7 @@ Gtk.main()
                     wait_for(lambda:chooser_ready.is_file() and len(chooser_ids()) == 1)
                     chooser_id = chooser_ids()[0]
                     checked(["xdotool","windowactivate","--sync",chooser_id])
-                    return ["select-file","--id",chooser_id,str(chooser_file)]
+                    return ["input", "select-file","--id",chooser_id,str(chooser_file)]
 
                 def verify_chooser(_):
                     wait_for(lambda:chooser_result.is_file())
@@ -1266,7 +1265,7 @@ Gtk.main()
                     require(not chooser_ids(), "chooser is still visible")
                     require(clip_read() == payload, "clipboard was not restored")
 
-                op("select-file", chooser_args, verify_chooser, prepare_chooser,
+                op("input select-file", chooser_args, verify_chooser, prepare_chooser,
                    timeout=5, variant="verified GTK file and restored clipboard")
                 stop_chooser()
                 checked(["xdotool","windowactivate","--sync",wid])
@@ -1277,7 +1276,7 @@ Gtk.main()
                 executable = shutil.which("xclip")
                 peer = ("xclip", [executable, "-selection", selection, "-out", "-target", "UTF8_STRING"],
                         verify, None) if executable else None
-                op("selected-text" if selection == "primary" else "clipboard get", more, verify, prep, variant=selection, peer=peer)
+                op("clipboard selection" if selection == "primary" else "clipboard get", more, verify, prep, variant=selection, peer=peer)
 
             clipboard_get("clipboard",payload,[],lambda:clipboard_owner("clipboard",payload))
             clipboard_get("primary",b"primary only",[],

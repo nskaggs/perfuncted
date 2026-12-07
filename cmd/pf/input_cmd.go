@@ -29,8 +29,8 @@ import (
 func inputCommandGroup() *cobra.Command {
 	return &cobra.Command{
 		Use:   "input",
-		Short: "Mouse and keyboard injection",
-		Long:  "Mouse and keyboard injection. X11 XTEST and wlroots virtual keyboard input use zero artificial key delay by default. Use --delay on pf type or pf key to override pacing (0 to 1s); PF_X11_INPUT_DELAY and PF_WAYLAND_KEY_DELAY remain environment defaults. Other input backends and mouse hold intervals have independent timing policies.",
+		Short: "Advanced input control and observation",
+		Long:  "Advanced input control and observation. X11 XTEST and wlroots virtual keyboard input use zero artificial key delay by default. Use --delay on pf type or pf key to override pacing (0 to 1s); PF_X11_INPUT_DELAY and PF_WAYLAND_KEY_DELAY remain environment defaults. Other input backends and mouse hold intervals have independent timing policies.",
 		Args:  cobra.NoArgs,
 		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
@@ -871,25 +871,11 @@ func inputCmd(
 	}}
 	addCanonicalWindowActionFlags(selectFile)
 	selectFile.Flags().BoolVar(&confirmFile, "confirm", true, "press final Enter to accept selection")
-	cmd.AddCommand(selectFile)
+	advanced.AddCommand(selectFile, keydown, keyup, mousedown, mouseup)
 
 	cmd.AddCommand(move, click, doubleClick, drag,
-		keyboardTextCmd(openPF, openInputWindow, syncIf, true), keydown, keyup, mousedown, mouseup, location, scrollCmd(openPF, cfg))
+		keyboardTextCmd(openPF, openInputWindow, syncIf, true), location, scrollCmd(openPF, cfg))
 
-	sync := &cobra.Command{
-		Use:   "sync",
-		Short: "Synchronize the input backend with the compositor",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			return pf.Input().WithContext(cmd.Context()).Sync()
-		},
-	}
-	cmd.AddCommand(sync)
 	cmd.AddCommand(advanced)
 
 	if openInputObserver != nil {

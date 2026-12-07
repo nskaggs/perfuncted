@@ -69,7 +69,7 @@ func (cb *cliPrimaryClipboard) GetPrimary(context.Context) (string, error) {
 
 func TestClipboardCLIPrimaryDoesNotReadRegularClipboard(t *testing.T) {
 	cb := &cliPrimaryClipboard{Clipboard: pftest.Clipboard{Text: "regular"}, primary: "highlight π\n"}
-	cmd := selectedTextCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, nil, cb), nil })
+	cmd := clipboardSelectionCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, nil, cb), nil })
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetArgs([]string{})
@@ -79,7 +79,7 @@ func TestClipboardCLIPrimaryDoesNotReadRegularClipboard(t *testing.T) {
 }
 func TestClipboardCLIPrimaryUnsupportedDoesNotFallback(t *testing.T) {
 	cb := &pftest.Clipboard{Text: "private"}
-	cmd := selectedTextCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, nil, cb), nil })
+	cmd := clipboardSelectionCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, nil, cb), nil })
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SilenceErrors = true
@@ -92,7 +92,7 @@ func TestClipboardCLIPrimaryUnsupportedDoesNotFallback(t *testing.T) {
 
 // The top-level command reads primary selection only and never falls back to
 // regular clipboard content or opens the input capability.
-func TestSelectedTextCommand(t *testing.T) {
+func TestClipboardSelectionCommand(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		primary bool
@@ -101,9 +101,9 @@ func TestSelectedTextCommand(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cb := &cliPrimaryClipboard{Clipboard: pftest.Clipboard{Text: "copied"}, primary: "highlighted"}
-			out, stderr, code := captureRunIO(t, []string{"selected-text"}, func(cfg *cliConfig) sessionOpener {
+			out, stderr, code := captureRunIO(t, []string{"clipboard", "selection"}, func(cfg *cliConfig) sessionOpener {
 				if len(cfg.required) != 1 || cfg.required[0] != perfuncted.CapabilityClipboard {
-					t.Fatalf("selected-text requested unrelated capabilities: %v", cfg.required)
+					t.Fatalf("clipboard selection requested unrelated capabilities: %v", cfg.required)
 				}
 				return func(context.Context) (*perfuncted.Session, error) {
 					if tc.primary {
@@ -155,6 +155,13 @@ func TestRemovedCLIFormsFailBeforeOpening(t *testing.T) {
 		{"input", "location"},
 		{"input", "coordinate-space"},
 		{"input", "sync"},
+		{"sync"},
+		{"selected-text"},
+		{"select-file", "file.txt"},
+		{"keydown", "shift"},
+		{"keyup", "shift"},
+		{"mousedown"},
+		{"mouseup"},
 		{"screen", "grab"},
 		{"screen", "grab-region"},
 		{"screen", "pixel", "--x", "1", "--y", "2"},
@@ -166,7 +173,7 @@ func TestRemovedCLIFormsFailBeforeOpening(t *testing.T) {
 		{"window", "move", "--title", "Editor", "--x", "2"},
 		{"window", "geometry", "--window-id", "42"},
 		{"window", "activate", "--window-title", "Editor"},
-		{"select-file", "--path", "file.txt"},
+		{"input", "select-file", "--path", "file.txt"},
 		{"find", "text", "--query", "Save"},
 		{"find", "image", "--template", "button.png"},
 		{"a11y", "action", "--action", "press"},

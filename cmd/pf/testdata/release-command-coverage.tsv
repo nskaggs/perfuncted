@@ -13,6 +13,7 @@ a11y tree	native-atspi:TestAccessibilityCertification
 a11y wait	native-atspi:TestAccessibilityCertification
 click	x11:TestReleaseVisualAcceptanceX11
 clipboard get	matrix:TestReleaseCLIWorkflowMatrix
+clipboard selection	contract:TestClipboardSelectionCommand
 clipboard set	matrix:TestReleaseCLIWorkflowMatrix
 completion bash	contract:TestReleaseShellCompletionContracts
 completion fish	contract:TestReleaseShellCompletionContracts
@@ -29,13 +30,14 @@ find image	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayl
 find text	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 info	packaged-live:TestFlatpakBundleBuildInstallAndRun
 input hotkey listen	headless-x11:TestInputHotkeyCLIControlledX11
+input keydown	x11:TestReleaseVisualAcceptanceX11
+input keyup	x11:TestReleaseVisualAcceptanceX11
+input mousedown	x11:TestReleaseVisualAcceptanceX11
+input mouseup	x11:TestReleaseVisualAcceptanceX11
+input select-file	contract:TestFileChooserRestoresClipboardAfterSuccessAndInputFailure
 input state	x11-live-wayland-rejection:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 key	matrix:TestReleaseCLIWorkflowMatrix
-keydown	x11:TestReleaseVisualAcceptanceX11
-keyup	x11:TestReleaseVisualAcceptanceX11
 launch	matrix:TestReleaseCLIWorkflowMatrix
-mousedown	x11:TestReleaseVisualAcceptanceX11
-mouseup	x11:TestReleaseVisualAcceptanceX11
 move	wayland-motion-and-x11-rejection:TestReleaseVisualAcceptanceWayland/TestReleaseVisualAcceptanceX11
 output list	packaged-live:TestFlatpakBundleBuildInstallAndRun
 paste	contract:TestExplicitPasteCommand
@@ -49,8 +51,6 @@ scroll down	x11:TestReleaseVisualAcceptanceX11
 scroll left	x11:TestReleaseVisualAcceptanceX11
 scroll right	x11:TestReleaseVisualAcceptanceX11
 scroll up	x11:TestReleaseVisualAcceptanceX11
-select-file	contract:TestFileChooserRestoresClipboardAfterSuccessAndInputFailure
-selected-text	contract:TestSelectedTextCommand
 session attach	headless-wayland:TestReleaseNamedSessions
 session check	packaged-live:TestFlatpakBundleBuildInstallAndRun
 session cleanup	contract:TestInfoSessionAndDocsCommands
@@ -60,7 +60,6 @@ session recover	headless-wayland:TestReleaseNamedSessions
 session start	headless-wayland:TestReleaseNamedSessions
 session stop	headless-wayland:TestReleaseNamedSessions
 session type	contract:TestInfoSessionAndDocsCommands
-sync	x11:TestReleaseVisualAcceptanceX11
 type	matrix:TestReleaseCLIWorkflowMatrix
 version	contract:TestVersionCmd
 wait change	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland

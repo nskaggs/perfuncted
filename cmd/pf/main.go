@@ -93,7 +93,7 @@ func serialProtocolCommand(args []string) bool {
 		return serialWindowCommand(args)
 	case "desktop":
 		return exactDesktopListFormat(args) != "" || exactDesktopSwitch(args)
-	case "clipboard", "selected-text":
+	case "clipboard":
 		return exactClipboardGet(args)
 	case "find":
 		_, _, color := exactX11FindColor(args)
@@ -254,7 +254,7 @@ func runExactHostCommand(ctx context.Context, args []string) (bool, error) {
 		return runExactHostWindow(ctx, args)
 	case "cursor":
 		return runExactHostInput(ctx, args)
-	case "clipboard", "selected-text":
+	case "clipboard":
 		return runExactHostClipboard(ctx, args)
 	case "screen":
 		return runExactHostScreen(ctx, args)
@@ -618,12 +618,11 @@ func exactKWinActiveWindowInfo(args []string) bool {
 }
 
 func exactClipboardGet(args []string) bool {
-	return len(args) == 1 && args[0] == "selected-text" ||
-		len(args) == 2 && args[0] == "clipboard" && args[1] == "get"
+	return len(args) == 2 && args[0] == "clipboard" && (args[1] == "get" || args[1] == "selection")
 }
 
 func primarySelectionCommand(args []string) bool {
-	return len(args) == 1 && args[0] == "selected-text"
+	return len(args) == 2 && args[0] == "clipboard" && args[1] == "selection"
 }
 
 func exactWaylandClipboardSet(args []string) bool {
@@ -704,7 +703,7 @@ func exactCommandGroup(args []string) string {
 		return args[0]
 	}
 	switch args[0] {
-	case "screen", "screenshot", "wait", "window", "desktop", "output", "find", "clipboard", "a11y", "session", "workflow", "run", "launch", "info", "type", "paste", "selected-text":
+	case "screen", "screenshot", "wait", "window", "desktop", "output", "find", "clipboard", "a11y", "session", "workflow", "run", "launch", "info", "type", "paste":
 		return args[0]
 	default:
 		return ""

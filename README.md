@@ -98,7 +98,7 @@ Use `pf paste` to explicitly set the clipboard and paste text. If the
 input backend cannot directly type a payload (for example Unicode on native
 GNOME), typing fails instead of silently pasting.
 
-`pf clipboard get` reads copied text; `pf selected-text` reads highlighted
+`pf clipboard get` reads copied text; `pf clipboard selection` reads highlighted
 text published by applications to the desktop primary selection, without
 changing the ordinary clipboard.
 

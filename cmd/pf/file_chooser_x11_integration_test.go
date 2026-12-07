@@ -99,7 +99,7 @@ dialog.destroy()
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir) // The chooser must work without external clipboard helpers.
-	_, stderr, rc := captureRunIOContext(ctx, t, []string{"select-file", "--id", id, target}, defaultOpenPFFactory)
+	_, stderr, rc := captureRunIOContext(ctx, t, []string{"input", "select-file", "--id", id, target}, defaultOpenPFFactory)
 	if rc != 0 {
 		t.Fatalf("select-file exited %d: %s", rc, stderr)
 	}

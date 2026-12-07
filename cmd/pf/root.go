@@ -302,7 +302,6 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 	add("run", func() *cobra.Command { return runCmd(allOpen, cfg, inputOpen) })
 	add("workflow", workflowCmd)
 	add("clipboard", func() *cobra.Command { return clipboardCmd(clipboardOpen) })
-	add("selected-text", func() *cobra.Command { return selectedTextCmd(clipboardOpen) })
 	add("a11y", func() *cobra.Command { return accessibilityCmd(accessibilityOpen, accessibilityWindowOpen) })
 	add("info", func() *cobra.Command { return infoCmd(allOpen) })
 	add("session", sessionCmd)
@@ -338,7 +337,7 @@ func envBool(raw string) bool {
 
 func isInputCommandGroup(group string) bool {
 	switch group {
-	case "", "input", "key", "move", "click", "double-click", "drag", "scroll", "keydown", "keyup", "mousedown", "mouseup", "cursor", "select-file", "sync":
+	case "", "input", "key", "move", "click", "double-click", "drag", "scroll", "cursor":
 		return true
 	default:
 		return false

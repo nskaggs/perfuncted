@@ -71,7 +71,7 @@ func TestSelectFileClipboardFailuresNeverReportSuccess(t *testing.T) {
 			if tc.restoreError {
 				clipboard = &filePickerFailOnRestoreClipboard{Clipboard: cb, fail: failure}
 			}
-			stdout, stderr, exit := captureRunIO(t, []string{"select-file", "--window-contains", "File Upload", file}, func(*cliConfig) sessionOpener {
+			stdout, stderr, exit := captureRunIO(t, []string{"input", "select-file", "--window-contains", "File Upload", file}, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) {
 					return pftest.New(nil, chooserInput, mgr, clipboard), nil
 				}
@@ -110,7 +110,7 @@ func TestSelectFilePreflightRejectsUnsafePathsBeforeDesktopAuthorization(t *test
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			opens := 0
-			args := append([]string{"select-file"}, tc.args...)
+			args := append([]string{"input", "select-file"}, tc.args...)
 			out, stderr, exit := captureRunIO(t, args, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) {
 					opens++

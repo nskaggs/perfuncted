@@ -58,8 +58,7 @@ commands	command:scroll left
 commands	command:scroll right
 commands	command:scroll up
 commands	command:input hotkey listen#observed X11 shortcut
-commands	command:select-file#verified GTK file and restored clipboard
-commands	command:sync
+commands	command:input select-file#verified GTK file and restored clipboard
 commands	command:screen resolution
 commands	command:screen pixels#X11 single point
 commands	command:screen pixels#X11 multiple points
@@ -82,7 +81,7 @@ commands	command:wait match
 commands	command:wait hash
 commands	command:wait change
 commands	command:clipboard get#clipboard
-commands	command:selected-text#primary
+commands	command:clipboard selection#primary
 commands	command:clipboard set
 commands	command:run
 workflow	command:workflow status

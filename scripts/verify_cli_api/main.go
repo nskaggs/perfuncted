@@ -238,7 +238,7 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 		command := strings.TrimSuffix(strings.TrimPrefix(base, "pf_"), ".md")
 		inputCommand := strings.ReplaceAll(command, "_", "-")
 		switch command {
-		case "type", "key", "cursor", "click", "double-click", "move", "drag", "keydown", "keyup", "mousedown", "mouseup", "select-file", "sync",
+		case "type", "key", "cursor", "click", "double-click", "move", "drag",
 			"scroll_up", "scroll_down", "scroll_left", "scroll_right":
 			if docs["input"] == nil {
 				docs["input"] = map[string]bool{}
@@ -247,13 +247,6 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 			continue
 		case "screenshot":
 			docs["screenshot"] = map[string]bool{"screenshot": true}
-			continue
-		}
-		if base == "pf_selected-text.md" {
-			if docs["clipboard"] == nil {
-				docs["clipboard"] = map[string]bool{}
-			}
-			docs["clipboard"]["get-primary"] = true
 			continue
 		}
 		m := re.FindStringSubmatch(base)
@@ -265,6 +258,9 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 		// doc files use underscores for multi-word commands (e.g. pf_input_scroll_right.md).
 		// Normalize to hyphens so it matches candidatesFromMethod output.
 		cmd := strings.ReplaceAll(m[2], "_", "-")
+		if grp == "clipboard" && cmd == "selection" {
+			cmd = "get-primary"
+		}
 		if docs[grp] == nil {
 			docs[grp] = map[string]bool{}
 		}
@@ -308,7 +304,6 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 			"mousedown":   true,
 			"mouseup":     true,
 			"paste":       true, // Session.Paste composes clipboard and input.
-			"sync":        true,
 		},
 	}
 	// Whitelist expected API-only methods that intentionally have no direct docs-cli command.

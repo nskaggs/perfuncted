@@ -104,7 +104,7 @@ func TestFileChooserRestoresClipboardAfterSuccessAndInputFailure(t *testing.T) {
 			mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}}}
 			chooserInput := chooserInputClosingAfter(in, mgr, 2)
 			cb := &pftest.Clipboard{Text: "prior clipboard"}
-			stdout, stderr, code := captureRunIO(t, []string{"select-file", "--id", "dialog-1", file}, func(*cliConfig) sessionOpener {
+			stdout, stderr, code := captureRunIO(t, []string{"input", "select-file", "--id", "dialog-1", file}, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, chooserInput, mgr, cb), nil }
 			})
 			if fail && code == 0 || !fail && code != 0 {
@@ -128,7 +128,7 @@ func TestFileChooserRefusesToTypeIntoUnfocusedWindow(t *testing.T) {
 	_ = os.WriteFile(file, []byte("test"), 0600)
 	in := &pftest.Inputter{}
 	mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: false}}}}
-	_, _, code := captureRunIO(t, []string{"select-file", "--id", "dialog-1", file}, func(*cliConfig) sessionOpener {
+	_, _, code := captureRunIO(t, []string{"input", "select-file", "--id", "dialog-1", file}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
 			return pftest.New(nil, in, mgr, &pftest.Clipboard{Text: "original"}), nil
 		}
@@ -174,7 +174,7 @@ func TestFileChooserCommandRequiresARealFileBeforeOpeningSession(t *testing.T) {
 		return func(context.Context) (*perfuncted.Session, error) { opened = true; return nil, nil }
 	}
 	for _, path := range []string{"relative.epub", filepath.Join(t.TempDir(), "missing.epub")} {
-		_, errOut, code := captureRunIO(t, []string{"select-file", "--window-contains", "File Upload", path}, factory)
+		_, errOut, code := captureRunIO(t, []string{"input", "select-file", "--window-contains", "File Upload", path}, factory)
 		if code == 0 || opened {
 			t.Fatalf("path=%q code=%d opened=%v stderr=%q", path, code, opened, errOut)
 		}

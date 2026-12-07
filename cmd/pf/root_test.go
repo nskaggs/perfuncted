@@ -719,7 +719,7 @@ func TestCLIRequestsOnlyItsCapability(t *testing.T) {
 		},
 		{
 			name: "input",
-			args: []string{"sync"},
+			args: []string{"type", "hello", "--sync"},
 			session: func() *perfuncted.Session {
 				return pftest.New(nil, &pftest.Inputter{}, nil, nil)
 			},
@@ -1040,19 +1040,6 @@ func TestScreenAndInputCommands(t *testing.T) { //nolint:gocyclo
 		}
 	})
 
-	t.Run("input sync", func(t *testing.T) {
-		stdout, stderr, code := captureRunIO(t, []string{"sync"}, func(*cliConfig) sessionOpener {
-			return func(context.Context) (*perfuncted.Session, error) {
-				return pftest.New(nil, &pftest.Inputter{}, nil, nil), nil
-			}
-		})
-		if code != 0 {
-			t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
-		}
-		if stdout != "" {
-			t.Fatalf("stdout = %q, want empty", stdout)
-		}
-	})
 }
 
 func TestScreenHashAndWatch(t *testing.T) {
