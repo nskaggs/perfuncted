@@ -661,3 +661,19 @@ func TestKDEWindowStateCommandFailuresDoNotClaimSuccess(t *testing.T) {
 		})
 	}
 }
+
+func TestKDETileRequiresExplicitCoordinatesBeforeSession(t *testing.T) {
+	for _, suffix := range [][]string{nil, {"--x=0"}, {"--y=0"}} {
+		opened := 0
+		args := append([]string{"window", "tile", "--window", "Editor"}, suffix...)
+		out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				opened++
+				return nil, errors.New("unexpected open")
+			}
+		})
+		if code == 0 || opened != 0 || out != "" || !strings.Contains(stderr, "requires both --x and --y") {
+			t.Fatalf("%v: code=%d opened=%d out=%q stderr=%q", args, code, opened, out, stderr)
+		}
+	}
+}

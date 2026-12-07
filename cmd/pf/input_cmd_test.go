@@ -1135,6 +1135,11 @@ func TestRelativePointerCLIRequiresFreshCompositorVerification(t *testing.T) {
 func TestInputSmoothCLIRejectsInvalidFlagsBeforeSession(t *testing.T) {
 	for _, args := range [][]string{
 		{"move", "--x=5", "--y=0", "--duration=-1s"},
+		{"move", "--x=5", "--y=0", "--from-x=1", "--from-y=2"},
+		{"move", "--x=5", "--y=0", "--duration=0", "--easing=ease-in-out"},
+		{"move", "--x=5", "--y=0", "--curve=0.2"},
+		{"move", "--x=5", "--y=0", "--seed=3"},
+		{"drag", "--x1=0", "--y1=0", "--x2=5", "--y2=7", "--variation=2"},
 		{"move", "--x=5", "--y=0", "--duration=11s"},
 		{"move", "--x=5", "--y=0", "--duration=20ms", "--easing=nope"},
 		{"move", "--x=5", "--y=0", "--duration=20ms", "--curve=NaN"},

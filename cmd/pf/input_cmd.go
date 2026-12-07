@@ -296,12 +296,25 @@ func inputCmd(
 		}
 		return input.MotionOptions{Duration: duration, Easing: motionEasing, Curve: motionCurve, Variation: motionVariation, Seed: motionSeed}, nil
 	}
+	validateMotionFlags := func(cmd *cobra.Command, opts input.MotionOptions) error {
+		if err := input.ValidateMotionOptions(opts); err != nil {
+			return err
+		}
+		if opts.Duration == 0 {
+			for _, flag := range []string{"easing", "curve", "variation", "seed", "from-x", "from-y"} {
+				if cmd.Flags().Changed(flag) {
+					return fmt.Errorf("--%s requires a positive --duration", flag)
+				}
+			}
+		}
+		return nil
+	}
 	addMotionFlags := func(c *cobra.Command) {
 		c.Flags().StringVar(&motionDuration, "duration", "0", "motion duration (0 means direct; max 10s)")
-		c.Flags().StringVar(&motionEasing, "easing", "linear", "linear or ease-in-out")
-		c.Flags().Float64Var(&motionCurve, "curve", 0, "perpendicular curve fraction (-0.5..0.5)")
-		c.Flags().IntVar(&motionVariation, "variation", 0, "seeded coordinate variation in units (0..16)")
-		c.Flags().Uint64Var(&motionSeed, "seed", 0, "variation seed")
+		c.Flags().StringVar(&motionEasing, "easing", "linear", "linear or ease-in-out (requires positive --duration)")
+		c.Flags().Float64Var(&motionCurve, "curve", 0, "perpendicular curve fraction (-0.5..0.5; requires positive --duration)")
+		c.Flags().IntVar(&motionVariation, "variation", 0, "seeded coordinate variation in units (0..16; requires positive --duration)")
+		c.Flags().Uint64Var(&motionSeed, "seed", 0, "variation seed (requires positive --duration)")
 	}
 
 	var relX, relY int
@@ -376,7 +389,7 @@ func inputCmd(
 			if err != nil {
 				return err
 			}
-			if validationErr := input.ValidateMotionOptions(opts); validationErr != nil {
+			if validationErr := validateMotionFlags(cmd, opts); validationErr != nil {
 				return validationErr
 			}
 			if cmd.Flags().Changed("from-x") != cmd.Flags().Changed("from-y") {
@@ -410,8 +423,8 @@ func inputCmd(
 	decimalIntVar(move.Flags(), &relY, "dy", 0, "vertical delta in compositor-logical pixels")
 	move.Flags().BoolVar(&verifyRelative, "verify", true, "confirm compositor cursor reached the target")
 	addMotionFlags(move)
-	decimalIntVar(move.Flags(), &fromX, "from-x", 0, "explicit start x (required with from-y)")
-	decimalIntVar(move.Flags(), &fromY, "from-y", 0, "explicit start y (required with from-x)")
+	decimalIntVar(move.Flags(), &fromX, "from-x", 0, "explicit start x (requires from-y and positive --duration)")
+	decimalIntVar(move.Flags(), &fromY, "from-y", 0, "explicit start y (requires from-x and positive --duration)")
 
 	var crRect, clickWindowCapture string
 	var clickPhysical bool
@@ -642,7 +655,7 @@ func inputCmd(
 			if err != nil {
 				return err
 			}
-			if validationErr := input.ValidateMotionOptions(opts); validationErr != nil {
+			if validationErr := validateMotionFlags(cmd, opts); validationErr != nil {
 				return validationErr
 			}
 			pf, err := openPF(cmd.Context())

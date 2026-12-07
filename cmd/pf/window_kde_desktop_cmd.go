@@ -396,6 +396,9 @@ func kdeTileCommands(openPF sessionOpener) []*cobra.Command {
 			if err != nil {
 				return err
 			}
+			if !cmd.Flags().Changed("x") || !cmd.Flags().Changed("y") {
+				return fmt.Errorf("window tile requires both --x and --y")
+			}
 			pf, err := openPF(cmd.Context())
 			if err != nil {
 				return err
