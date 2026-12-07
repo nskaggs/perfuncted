@@ -46,14 +46,16 @@ func TestPreserveClipboardGnomeDirectPath(t *testing.T) {
 	bridge := &clipboardStrictGnomeBridge{}
 	backend := &GnomeNativeBackend{bridge: bridge}
 	defer backend.Close()
-	if err := TypeLiteralPreservingClipboard(context.Background(), backend, "hello {ctrl+s}"); err != nil {
+	if err := backend.TypeLiteral(context.Background(), "hello {ctrl+s}"); err != nil {
 		t.Fatal(err)
 	}
 	if len(bridge.text) != 1 || bridge.text[0] != "hello {ctrl+s}" || len(bridge.pasted) != 0 {
 		t.Fatal("literal path did not preserve clipboard")
 	}
-	if err := TypeLiteralPreservingClipboard(context.Background(), backend, "café"); !errors.Is(err, ErrNotSupported) || len(bridge.text) != 1 || len(bridge.pasted) != 0 {
-		t.Fatalf("Unicode fallback dispatched: %v", err)
+	for _, typeText := range []func(context.Context, string) error{backend.TypeLiteral, backend.TypeLiteralPreservingClipboard, backend.Type} {
+		if err := typeText(context.Background(), "café"); !errors.Is(err, ErrNotSupported) || len(bridge.text) != 1 || len(bridge.pasted) != 0 {
+			t.Fatalf("unsupported text dispatched: %v", err)
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

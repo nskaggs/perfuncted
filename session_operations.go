@@ -73,13 +73,13 @@ func (h *Session) Launch(command Command) (r0 *Application, err error) {
 	return h.launchContext(ctx, command)
 }
 
-// Paste writes text through the clipboard when available and otherwise types
-// it directly.
+// Paste sets the clipboard and dispatches a paste chord. It requires both
+// clipboard and input capabilities and never substitutes literal typing.
 func (h *Session) Paste(text string) (err error) {
 	scope := h.operationScope()
 	var allowance time.Duration
 	if scope.core != nil {
-		allowance = scope.core.pastePacingAllowance(text)
+		allowance = scope.core.pastePacingAllowance()
 	}
 	ctx, finish, err := scope.begin(scopeMedium, allowance)
 	if err != nil {

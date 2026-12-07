@@ -26,7 +26,8 @@ func clipboardCmd(openPF sessionOpener) *cobra.Command {
 		},
 	}
 
-	get.Flags().BoolVar(&primary, "primary", false, "read the highlighted primary selection instead of the clipboard")
+	get.Flags().BoolVar(&primary, "primary", false, "compatibility alias for selected-text")
+	_ = get.Flags().MarkHidden("primary")
 
 	set := &cobra.Command{
 		Use:   "set <text>",
@@ -40,6 +41,18 @@ func clipboardCmd(openPF sessionOpener) *cobra.Command {
 	cmd.AddCommand(get, set)
 
 	return cmd
+}
+
+func selectedTextCmd(openPF sessionOpener) *cobra.Command {
+	return &cobra.Command{
+		Use:   "selected-text",
+		Short: "Print highlighted text from the desktop primary selection",
+		Long:  "Print text published to the desktop primary selection, without reading or modifying the ordinary clipboard. Applications that do not publish a primary selection may not expose their selected text.",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return writeClipboardSelection(cmd.Context(), openPF, cmd.OutOrStdout(), true)
+		},
+	}
 }
 
 func setClipboardSelection(ctx context.Context, openPF sessionOpener, value string) error {

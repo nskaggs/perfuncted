@@ -44,6 +44,7 @@ input mousedown	x11:TestReleaseVisualAcceptanceX11
 input mouseup	x11:TestReleaseVisualAcceptanceX11
 input move	wayland-motion-and-x11-rejection:TestReleaseVisualAcceptanceWayland/TestReleaseVisualAcceptanceX11
 input move-relative	contract:TestRelativePointerCLISuccessAndFallbackToCompositor
+input paste	contract:TestExplicitPasteCommand
 input scroll down	x11:TestReleaseVisualAcceptanceX11
 input scroll left	x11:TestReleaseVisualAcceptanceX11
 input scroll right	x11:TestReleaseVisualAcceptanceX11
@@ -69,6 +70,7 @@ screen wait-for-no-change	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisua
 screen wait-for-no-change-from	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 screen wait-for-settle	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 screen watch	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
+selected-text	contract:TestSelectedTextCommand
 session attach	headless-wayland:TestReleaseNamedSessions
 session check	packaged-live:TestFlatpakBundleBuildInstallAndRun
 session cleanup	contract:TestInfoSessionAndDocsCommands

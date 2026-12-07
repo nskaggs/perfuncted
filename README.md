@@ -93,6 +93,15 @@ pf input sendkeys '{ctrl+l}'
 pf screen grab --out screenshot.png
 ```
 
+`pf input type` sends literal keyboard input without changing the clipboard.
+Use `pf input paste` to explicitly set the clipboard and paste text. If the
+input backend cannot directly type a payload (for example Unicode on native
+GNOME), typing fails instead of silently pasting.
+
+`pf clipboard get` reads copied text; `pf selected-text` reads highlighted
+text published by applications to the desktop primary selection, without
+changing the ordinary clipboard.
+
 Run a sequence of commands from a regular file with `pf run task.pf`, or use
 `pf run -` to read commands from standard input.
 

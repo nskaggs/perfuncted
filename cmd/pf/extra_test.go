@@ -1093,3 +1093,28 @@ func TestRunInputOnlySelectsScopedOpener(t *testing.T) {
 		t.Fatalf("unexpected opener selection: full=%d scoped=%d err=%v", full, scoped, err)
 	}
 }
+
+func TestScriptExplicitPasteNeverFallsBackToTyping(t *testing.T) {
+	for _, withClipboard := range []bool{true, false} {
+		in := &pftest.Inputter{}
+		var cb *pftest.Clipboard
+		if withClipboard {
+			cb = &pftest.Clipboard{Text: "original"}
+		}
+		cmd := runCmd(func(context.Context) (*perfuncted.Session, error) {
+			return pftest.New(nil, in, nil, cb), nil
+		}, nil)
+		cmd.SetIn(strings.NewReader("input type 'literal'\ninput paste 'explicit café'\n"))
+		cmd.SetArgs([]string{"-"})
+		cmd.SilenceUsage = true
+		cmd.SilenceErrors = true
+		err := cmd.Execute()
+		if withClipboard {
+			if err != nil || cb.Text != "explicit café" || len(in.Calls) != 2 || in.Calls[0] != "type-literal:literal" || in.Calls[1] != "type:{ctrl+v}" {
+				t.Fatalf("script paste: error=%v clipboard=%q input=%v", err, cb.Text, in.Calls)
+			}
+		} else if !errors.Is(err, perfuncted.ErrUnavailable) || len(in.Calls) != 1 || in.Calls[0] != "type-literal:literal" {
+			t.Fatalf("unavailable clipboard: error=%v input=%v", err, in.Calls)
+		}
+	}
+}

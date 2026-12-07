@@ -49,7 +49,7 @@ func main() {
 		runtime.GOMAXPROCS(1)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	if len(args) >= 2 && args[0] == "clipboard" && args[1] == "set" {
+	if clipboardOwnerCommand(args) {
 		if path, err := os.Executable(); err == nil {
 			ctx = contextutil.WithClipboardOwnerExecutable(ctx, path)
 		}
@@ -60,6 +60,13 @@ func main() {
 	// run owns command cleanup. Process exit releases the signal handler
 	// after it returns, without waiting for the signal dispatcher again.
 	os.Exit(run(context.WithValue(ctx, processExitContextKey{}, true), args))
+}
+
+// The explicit clipboard-writing commands (including scripts) can serve
+// native Wayland selection ownership through this executable.
+func clipboardOwnerCommand(args []string) bool {
+	return len(args) >= 2 && (args[0] == "clipboard" && args[1] == "set" ||
+		args[0] == "input" && args[1] == "paste" || args[0] == "run")
 }
 
 //nolint:gocyclo // Declarative exact-command dispatch predicates are independent routes, not nested protocol state.
@@ -80,7 +87,7 @@ func serialProtocolCommand(args []string) bool {
 		return serialWindowCommand(args)
 	case "desktop":
 		return exactDesktopListFormat(args) != "" || exactDesktopSwitch(args)
-	case "clipboard":
+	case "clipboard", "selected-text":
 		return exactClipboardGet(args)
 	case "find":
 		_, _, color := exactX11FindColor(args)
@@ -154,7 +161,7 @@ func exactWaylandKeyboardCommand(args []string) bool {
 		(os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("WAYLAND_SOCKET") == "") {
 		return false
 	}
-	if len(args) == 3 && args[1] == "sendkeys" {
+	if len(args) == 3 && (args[1] == "sendkeys" || args[1] == "type") {
 		return !strings.HasPrefix(args[2], "-")
 	}
 	return len(args) == 4 && args[1] == "type" &&
@@ -255,7 +262,7 @@ func runExactHostCommand(ctx context.Context, args []string) (bool, error) {
 		return runExactHostWindow(ctx, args)
 	case "input":
 		return runExactHostInput(ctx, args)
-	case "clipboard":
+	case "clipboard", "selected-text":
 		return runExactHostClipboard(ctx, args)
 	case "screen":
 		return runExactHostScreen(ctx, args)
@@ -324,7 +331,7 @@ func runExactHostClipboard(ctx context.Context, args []string) (bool, error) {
 	if exactClipboardGet(args) {
 		cfg := cliEnvironmentConfig()
 		if !cfg.traceActions && cfg.traceDelay == 0 {
-			return true, writeHostClipboardSelection(ctx, os.Stdout, len(args) == 3)
+			return true, writeHostClipboardSelection(ctx, os.Stdout, primarySelectionCommand(args))
 		}
 	}
 
@@ -487,7 +494,7 @@ func runDirectWindowCommands(ctx context.Context, args []string, openPFFactory c
 func runDirectClipboardCommands(ctx context.Context, args []string, openPFFactory cliOpenFactory) (bool, int) {
 	if exactClipboardGet(args) {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityClipboard)
-		return true, reportDirectCommandError(writeClipboardSelection(ctx, open, os.Stdout, len(args) == 3))
+		return true, reportDirectCommandError(writeClipboardSelection(ctx, open, os.Stdout, primarySelectionCommand(args)))
 	}
 	if exactWaylandClipboardSet(args) {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityClipboard)
@@ -540,7 +547,7 @@ func runDirectScriptCommands(ctx context.Context, args []string, openPFFactory c
 		if err == nil {
 			open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput)
 			keys := args[1] == "sendkeys"
-			err = runUntargetedKeyboardText(ctx, open, inputCommandSync(cfg), text, keys, !keys)
+			err = runUntargetedKeyboardText(ctx, open, inputCommandSync(cfg), text, keys, !keys && len(args) == 4)
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -653,8 +660,13 @@ func exactKWinActiveWindowInfo(args []string) bool {
 }
 
 func exactClipboardGet(args []string) bool {
-	return (len(args) == 2 || len(args) == 3 && args[2] == "--primary") &&
-		args[0] == "clipboard" && args[1] == "get"
+	return len(args) == 1 && args[0] == "selected-text" ||
+		(len(args) == 2 || len(args) == 3 && args[2] == "--primary") &&
+			args[0] == "clipboard" && args[1] == "get"
+}
+
+func primarySelectionCommand(args []string) bool {
+	return len(args) == 1 && args[0] == "selected-text" || len(args) == 3 && args[2] == "--primary"
 }
 
 func exactWaylandClipboardSet(args []string) bool {

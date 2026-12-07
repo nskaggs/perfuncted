@@ -1087,7 +1087,7 @@ func keyboardDelayContext(ctx context.Context, explicit bool, delay time.Duratio
 
 // keyboardTextCmd shares validation, targeting, stdin and synchronization.
 func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, keys bool) *cobra.Command {
-	name, short := "type", "Type literal text without interpreting key syntax"
+	name, short := "type", "Type literal text without changing the clipboard"
 	if keys {
 		name, short = "sendkeys", "Send interpreted key sequences (e.g. {ctrl+s})"
 		// Targeted sequences are preflighted and guarded at parser-defined boundaries.
@@ -1144,11 +1144,40 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
 	cmd.Flags().DurationVar(&delay, "delay", 0, "keyboard pacing per key (X11 XTEST and wlroots, 0 to 1s; overrides environment default)")
 	if !keys {
-		cmd.Flags().BoolVar(&preserveClipboard, "preserve-clipboard", false, "fail rather than use any clipboard-writing fallback")
+		cmd.Flags().BoolVar(&preserveClipboard, "preserve-clipboard", false, "compatibility alias; typing always preserves the clipboard")
+		_ = cmd.Flags().MarkHidden("preserve-clipboard")
 		cmd.Flags().StringVar(&expectedActive, "expect-active", "", "expected identity JSON from window active-info; never activate another window")
 	}
 	cmd.Flags().StringVar(&title, "window", "", "target an exact, unique window title")
 	cmd.Flags().StringVar(&id, "window-id", "", "target a unique stable window ID")
+	return cmd
+}
+
+func inputPasteCmd(open sessionOpener, cfg *cliConfig) *cobra.Command {
+	var stdin bool
+	cmd := &cobra.Command{
+		Use:   "paste <text>",
+		Short: "Set the clipboard and paste text into the focused application",
+		Long:  "Explicitly replace the clipboard contents and dispatch a paste chord. This requires clipboard and input access and does not fall back to typing.",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			text, err := readKeyboardText(cmd.InOrStdin(), args, stdin)
+			if err != nil {
+				return err
+			}
+			pf, err := open(ctx)
+			if err != nil {
+				return err
+			}
+			defer pf.Close()
+			if err := pf.WithContext(ctx).Paste(text); err != nil {
+				return err
+			}
+			return inputCommandSync(cfg)(ctx, pf)
+		},
+	}
+	cmd.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
 	return cmd
 }
 
@@ -1159,7 +1188,7 @@ func runUntargetedKeyboardText(ctx context.Context, open sessionOpener, syncIf f
 		}
 	}
 	startup := ctx
-	if text != "" && (keys || preserveClipboard) {
+	if text != "" {
 		startup = contextutil.WithKeyboardCommandStartup(ctx)
 	}
 	pf, err := open(startup)

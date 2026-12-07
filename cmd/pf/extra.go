@@ -161,7 +161,7 @@ Pause takes effect between script commands; a command already in progress may
 finish before status becomes paused. Stop cancels the run context and closes
 its Session so owned input cleanup can finish. Stop cannot undo application
 changes that already happened. Controlled runs require a script file, reject
-input type/sendkeys --stdin and explicit key-down/key-up syntax; atomic key chords remain
+input type/sendkeys/paste --stdin and explicit key-down/key-up syntax; atomic key chords remain
 available. Use input type -- "--stdin" to type that literal flag. A crash can make the live state unavailable until the stale private
 control record is safely recovered by starting another run with the same ID.`,
 		Args: cobra.ExactArgs(1),
@@ -783,7 +783,7 @@ func (s *scriptRunner) execInput(lineNo int, toks []string) error {
 		return fmt.Errorf("script line %d: missing input subcommand", lineNo)
 	}
 	switch toks[0] {
-	case "type", "sendkeys":
+	case "type", "sendkeys", "paste":
 		return s.execInputType(lineNo, toks)
 	case "move", "click":
 		return s.execInputPointer(lineNo, toks)
@@ -901,7 +901,7 @@ func (s *scriptRunner) execInputType(lineNo int, toks []string) error {
 			return fmt.Errorf("script line %d: workflow input is not safe for interruption: %w", lineNo, err)
 		}
 	}
-	if activation != nil && text != "" {
+	if activation != nil && (text != "" || toks[0] == "paste") {
 		// X11 acknowledges the activation request before the window
 		// manager moves focus. Keep the adjacent keyboard step from
 		// typing into the previously focused window.
@@ -912,6 +912,10 @@ func (s *scriptRunner) execInputType(lineNo int, toks []string) error {
 	}
 	if keys {
 		if err := s.pf.Input().WithContext(s.ctx).SendKeys(text); err != nil {
+			return err
+		}
+	} else if toks[0] == "paste" {
+		if err := s.pf.WithContext(s.ctx).Paste(text); err != nil {
 			return err
 		}
 	} else if err := s.pf.Input().WithContext(s.ctx).Type(text); err != nil {

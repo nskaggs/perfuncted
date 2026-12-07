@@ -15,7 +15,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/x11test"
 )
 
-func TestPasteFallbackHonorsEffectiveKeyboardPacing(t *testing.T) {
+func TestDirectTypingHonorsEffectiveKeyboardPacing(t *testing.T) {
 	if _, err := exec.LookPath("Xvfb"); err != nil {
 		t.Skip("requires Xvfb")
 	}
@@ -50,11 +50,11 @@ func TestPasteFallbackHonorsEffectiveKeyboardPacing(t *testing.T) {
 		t.Fatal(err)
 	}
 	core := newSessionForTesting(nil, backend, nil, nil, nil)
-	core.config.Timeouts.Medium = 50 * time.Millisecond
+	core.config.Timeouts.Short = 50 * time.Millisecond
 	pf := wrapSession(core)
 	t.Cleanup(func() { _ = pf.Close() })
-	if err := pf.Paste("abc"); err != nil {
-		t.Fatalf("paced fallback: %v", err)
+	if err := pf.Type("abc"); err != nil {
+		t.Fatalf("paced direct input: %v", err)
 	}
 	observer.Sync()
 	presses, releases := pasteKeyEvents(t, observer)
@@ -63,13 +63,13 @@ func TestPasteFallbackHonorsEffectiveKeyboardPacing(t *testing.T) {
 	}
 	checkCanceledPaste := func(session *Session) {
 		t.Helper()
-		if err := session.Paste("abc"); !errors.Is(err, context.DeadlineExceeded) {
+		if err := session.Type("abc"); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("explicit shorter timeout: %v", err)
 		}
 		observer.Sync()
 		presses, releases := pasteKeyEvents(t, observer)
 		if presses >= 3 || presses != releases {
-			t.Fatalf("canceled fallback dispatched %d presses, %d releases", presses, releases)
+			t.Fatalf("canceled direct input dispatched %d presses, %d releases", presses, releases)
 		}
 	}
 	// Both explicit timeout policies and parent deadlines remain authoritative.

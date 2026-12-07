@@ -289,6 +289,7 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 			"click-screen": true,
 			"click-window": true,
 			"select-file":  true,
+			"paste":        true, // Session.Paste composes clipboard and input.
 			"sync":         true,
 		},
 	}
@@ -296,8 +297,8 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 	apiOnlyWhitelist := map[string]map[string]bool{
 		// Both profiles are selectable flags on existing move/drag-and-drop
 		// commands, not separate CLI subcommands.
-		"input":     {"MouseMoveSmooth": true, "DragAndDropSmooth": true, "TypePreservingClipboard": true}, // type --preserve-clipboard
-		"clipboard": {"GetPrimary": true},                                                                  // get --primary
+		"input":     {"MouseMoveSmooth": true, "DragAndDropSmooth": true, "TypePreservingClipboard": true}, // compatibility alias of Type
+		"clipboard": {"GetPrimary": true},                                                                  // top-level selected-text command
 		"screen": {
 			"Capture":                   true,
 			"CaptureRegion":             true,

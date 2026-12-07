@@ -89,3 +89,50 @@ func TestClipboardCLIPrimaryUnsupportedDoesNotFallback(t *testing.T) {
 		t.Fatalf("unsupported primary leaked output=%q err=%v", out.String(), err)
 	}
 }
+
+// The top-level command reads primary selection only and never falls back to
+// regular clipboard content or opens the input capability.
+func TestSelectedTextCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		primary bool
+	}{
+		{"supported", true}, {"unsupported", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cb := &cliPrimaryClipboard{Clipboard: pftest.Clipboard{Text: "copied"}, primary: "highlighted"}
+			out, stderr, code := captureRunIO(t, []string{"selected-text"}, func(cfg *cliConfig) sessionOpener {
+				if len(cfg.required) != 1 || cfg.required[0] != perfuncted.CapabilityClipboard {
+					t.Fatalf("selected-text requested unrelated capabilities: %v", cfg.required)
+				}
+				return func(context.Context) (*perfuncted.Session, error) {
+					if tc.primary {
+						return pftest.New(nil, nil, nil, cb), nil
+					}
+					return pftest.New(nil, nil, nil, &cb.Clipboard), nil
+				}
+			})
+			if tc.primary {
+				if code != 0 || out != "highlighted" || stderr != "" || cb.reads != 1 || cb.Text != "copied" {
+					t.Fatalf("selection output=%q stderr=%q code=%d reads=%d clipboard=%q", out, stderr, code, cb.reads, cb.Text)
+				}
+			} else if code == 0 || out != "" || cb.reads != 0 || cb.Text != "copied" {
+				t.Fatalf("unsupported selection output=%q stderr=%q code=%d", out, stderr, code)
+			}
+		})
+	}
+}
+
+func TestExplicitPasteCommand(t *testing.T) {
+	in := &pftest.Inputter{}
+	cb := &pftest.Clipboard{Text: "existing"}
+	out, stderr, code := captureRunIO(t, []string{"input", "paste", "café {ctrl+s}"}, func(cfg *cliConfig) sessionOpener {
+		if len(cfg.required) != 2 {
+			t.Fatalf("paste did not request input and clipboard: %v", cfg.required)
+		}
+		return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, nil, cb), nil }
+	})
+	if code != 0 || out != "" || stderr != "" || cb.Text != "café {ctrl+s}" || len(in.Calls) != 1 || in.Calls[0] != "type:{ctrl+v}" {
+		t.Fatalf("paste output=%q stderr=%q code=%d clipboard=%q input=%v", out, stderr, code, cb.Text, in.Calls)
+	}
+}

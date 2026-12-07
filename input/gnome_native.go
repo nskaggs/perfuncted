@@ -28,7 +28,6 @@ var errGnomeNativeBackendClosed = errors.New("input/gnome-native: backend is clo
 type gnomeBridge interface {
 	Key(ctx context.Context, keyval uint32, pressed bool) error
 	Text(ctx context.Context, text string) error
-	Paste(ctx context.Context, text string) error
 	PointerMove(ctx context.Context, x, y int32) error
 	PointerButton(ctx context.Context, button uint32, pressed bool) error
 	PointerLocation(ctx context.Context) (int, int, error)
@@ -222,8 +221,8 @@ func (b *GnomeNativeBackend) Type(ctx context.Context, text string) error {
 		futureHeld := b.held
 		for _, action := range actions {
 			if action.text != "" {
-				if !gnomeDirectText(action.text) && futureHeld.any() {
-					return fmt.Errorf("input/gnome-native: Unicode text with held modifiers is unavailable: %w", ErrNotSupported)
+				if textErr := validateGnomeDirectText(action.text); textErr != nil {
+					return textErr
 				}
 				continue
 			}
@@ -262,43 +261,36 @@ func (b *GnomeNativeBackend) Type(ctx context.Context, text string) error {
 	})
 }
 
-// TypeLiteral sends text without interpreting key syntax. ASCII is sent as
-// direct key input; non-ASCII text uses the GNOME clipboard paste fallback and
-// consequently updates the clipboard contents.
+// TypeLiteral sends direct keyboard input, without interpreting key syntax or
+// modifying the clipboard. Unsupported text is rejected before dispatch.
 func (b *GnomeNativeBackend) TypeLiteral(ctx context.Context, text string) error {
-	return b.operation(ctx, func(ctx context.Context) error {
-		if !utf8.ValidString(text) {
-			return fmt.Errorf("input/gnome-native: text must be valid UTF-8")
-		}
-		return b.typeText(ctx, text, b.held)
-	})
-}
-
-// TypeLiteralPreservingClipboard preflights the entire ASCII payload once.
-// No Unicode fallback or clipboard mutation is permitted.
-func (b *GnomeNativeBackend) TypeLiteralPreservingClipboard(ctx context.Context, text string) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !gnomeDirectText(text) {
-		return fmt.Errorf("GNOME Unicode typing requires clipboard paste: %w", ErrNotSupported)
+	if err := validateGnomeDirectText(text); err != nil {
+		return err
 	}
 	return b.operation(ctx, func(ctx context.Context) error { return b.directText(ctx, text) })
 }
 
-func (b *GnomeNativeBackend) directText(ctx context.Context, text string) error {
-	return b.bridge.Text(ctx, text)
+// TypeLiteralPreservingClipboard is retained as an alias of TypeLiteral.
+func (b *GnomeNativeBackend) TypeLiteralPreservingClipboard(ctx context.Context, text string) error {
+	return b.TypeLiteral(ctx, text)
 }
 
-func (b *GnomeNativeBackend) typeText(ctx context.Context, text string, held modifiers) error {
-	if gnomeDirectText(text) {
-		return b.directText(ctx, text)
+func validateGnomeDirectText(text string) error {
+	if !utf8.ValidString(text) {
+		return fmt.Errorf("input/gnome-native: text must be valid UTF-8")
 	}
-	if held.any() {
-		return fmt.Errorf("input/gnome-native: Unicode text with held modifiers is unavailable: %w", ErrNotSupported)
+	if !gnomeDirectText(text) {
+		return fmt.Errorf("input/gnome-native: direct typing does not support this text; use explicit paste if appropriate: %w", ErrNotSupported)
 	}
-	return b.bridge.Paste(ctx, text)
+	return nil
+}
+
+func (b *GnomeNativeBackend) directText(ctx context.Context, text string) error {
+	return b.bridge.Text(ctx, text)
 }
 
 func gnomeDirectText(text string) bool {
@@ -322,7 +314,7 @@ func (b *GnomeNativeBackend) typeAction(
 	pressedByCall *modifiers,
 ) error {
 	if action.text != "" {
-		return b.typeText(ctx, action.text, *held)
+		return b.directText(ctx, action.text)
 	}
 	keyval, err := gnomeKeyval(action.key)
 	if err != nil {

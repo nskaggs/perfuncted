@@ -601,37 +601,26 @@ func TestPerfunctedPaste_ClipboardPath(t *testing.T) {
 	}
 }
 
-func TestPerfunctedPaste_FallbackToType(t *testing.T) {
-	// When clipboard is nil, Paste should fall back to literal typing.
+func TestPerfunctedPaste_RequiresClipboard(t *testing.T) {
 	inp := &pftest.Inputter{}
 	pf := pftest.New(nil, inp, nil, nil)
-	ctx := context.Background()
-
-	if err := pf.WithContext(ctx).Paste("abc"); err != nil {
-		t.Fatalf("Paste: %v", err)
+	if err := pf.WithContext(context.Background()).Paste("abc"); !errors.Is(err, perfuncted.ErrUnavailable) {
+		t.Fatalf("Paste without clipboard: %v", err)
 	}
-
-	// Should have invoked the literal-typing path with the full string.
-	if !slices.Contains(inp.Calls, "type-literal:abc") {
-		t.Errorf("expected type-literal:abc in calls: %v", inp.Calls)
+	if len(inp.Calls) != 0 {
+		t.Fatalf("Paste silently typed: %v", inp.Calls)
 	}
 }
 
-func TestPerfunctedPaste_FallbackTypesArbitraryTextLiterally(t *testing.T) {
-	// Arbitrary text that resembles key syntax (braces, modifiers) must
-	// round-trip unchanged when the clipboard is unavailable. Previously the
-	// fallback routed text through key-syntax parsing, which failed on braces.
+func TestPerfunctedType_ArbitraryLiteralTextWithoutClipboard(t *testing.T) {
 	inp := &pftest.Inputter{}
 	pf := pftest.New(nil, inp, nil, nil)
-	ctx := context.Background()
-
 	js := `(function(){const x = a && { b: 1, c: "}" } + "{" ; return x})()`
-	if err := pf.WithContext(ctx).Paste(js); err != nil {
-		t.Fatalf("Paste with braces: %v", err)
+	if err := pf.WithContext(context.Background()).Type(js); err != nil {
+		t.Fatalf("Type with braces: %v", err)
 	}
-
 	if !slices.Contains(inp.Calls, "type-literal:"+js) {
-		t.Errorf("expected literal paste in calls: %v", inp.Calls)
+		t.Errorf("expected literal input in calls: %v", inp.Calls)
 	}
 }
 

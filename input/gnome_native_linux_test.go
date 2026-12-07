@@ -273,7 +273,6 @@ func TestGnomeNativeInputNormalLiteralPointerAndLifecyclePaths(t *testing.T) {
 		want string
 	}{
 		{"ASCII text", func(b *GnomeNativeBackend) error { return b.TypeLiteral(context.Background(), "ASCII 123") }, "text:ASCII 123"},
-		{"Unicode clipboard fallback", func(b *GnomeNativeBackend) error { return b.TypeLiteral(context.Background(), "café") }, "paste:café"},
 		{"multiline control-safe text", func(b *GnomeNativeBackend) error { return b.TypeLiteral(context.Background(), "a\nb") }, "text:a\nb"},
 		{"key syntax literal braces", func(b *GnomeNativeBackend) error { return b.TypeLiteral(context.Background(), "{ctrl+a}") }, "text:{ctrl+a}"},
 		{"move", func(b *GnomeNativeBackend) error { return b.MouseMove(context.Background(), 12, 24) }, "move:12,24"},
@@ -329,7 +328,6 @@ func TestGnomeNativeInputUnavailableAndProviderFailuresFailClosed(t *testing.T) 
 		call func(*GnomeNativeBackend) error
 	}{
 		{"text", func(b *GnomeNativeBackend) error { return b.TypeLiteral(context.Background(), "abc") }},
-		{"paste", func(b *GnomeNativeBackend) error { return b.TypeLiteral(context.Background(), "🎯") }},
 		{"move", func(b *GnomeNativeBackend) error { return b.MouseMove(context.Background(), 4, 5) }},
 		{"button down", func(b *GnomeNativeBackend) error { return b.MouseDown(context.Background(), 1) }},
 		{"button up", func(b *GnomeNativeBackend) error { return b.MouseUp(context.Background(), 2) }},
@@ -771,11 +769,12 @@ func TestGnomeNativeRejectsUnheldModifierReleaseBeforePrefix(t *testing.T) {
 	}
 }
 
-// Unicode needs a clipboard fallback on GNOME, which cannot run with a held
-// modifier. Invalid late combinations must be rejected before any earlier
-// text or key press reaches the window.
-func TestGnomeNativePreflightsUnicodeAgainstHeldModifierSequence(t *testing.T) {
+// Unsupported GNOME text must be rejected before any earlier text or key
+// press reaches the window, regardless of modifier state.
+func TestGnomeNativePreflightsUnsupportedUnicodeSequence(t *testing.T) {
 	for _, tc := range []struct{ name, seq string }{
+		{"Unicode without modifier", "café"},
+		{"ASCII prefix then Unicode", "safe{tab}é"},
 		{"modifier before Unicode", "{ctrl down}é{ctrl up}"},
 		{"literal prefix before modifier and Unicode", "safe{shift down}é"},
 		{"accelerator before modifier and Unicode", "{ctrl+a}{alt down}é"},
@@ -784,8 +783,8 @@ func TestGnomeNativePreflightsUnicodeAgainstHeldModifierSequence(t *testing.T) {
 			bridge := &lifecycleGnomeBridge{}
 			b := &GnomeNativeBackend{bridge: bridge}
 			err := b.Type(context.Background(), tc.seq)
-			if err == nil || !strings.Contains(err.Error(), "held modifiers") {
-				t.Fatalf("invalid clipboard gesture accepted: %v", err)
+			if !errors.Is(err, ErrNotSupported) {
+				t.Fatalf("unsupported direct input accepted: %v", err)
 			}
 			if len(bridge.log) != 0 || len(bridge.events) != 0 || b.held.any() {
 				t.Fatalf("unsupported gesture partially mutated desktop: log=%v events=%v held=%+v", bridge.log, bridge.events, b.held)
@@ -803,8 +802,8 @@ func TestGnomeNativeLiteralUnicodeDoesNotPasteWhileCallerHoldsModifier(t *testin
 	bridge.log = nil
 	bridge.events = nil
 	err := b.TypeLiteral(context.Background(), "é")
-	if err == nil || !strings.Contains(err.Error(), "held modifiers") {
-		t.Fatalf("Unicode paste with caller-held Ctrl accepted: %v", err)
+	if !errors.Is(err, ErrNotSupported) {
+		t.Fatalf("unsupported Unicode typing with caller-held Ctrl accepted: %v", err)
 	}
 	if len(bridge.log) != 0 || len(bridge.events) != 0 || !b.held.ctrl {
 		t.Fatalf("unsupported paste changed caller-held modifier state: log=%v events=%v held=%+v", bridge.log, bridge.events, b.held)

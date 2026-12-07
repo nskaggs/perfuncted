@@ -125,15 +125,14 @@ func TestClipboardBundleContextErrorsAndClose(t *testing.T) {
 	}
 }
 
-func TestPerfunctedPasteFallsBackToInputWhenClipboardUnavailable(t *testing.T) {
+func TestPerfunctedPasteDoesNotTypeWhenClipboardUnavailable(t *testing.T) {
 	inp := &pftest.Inputter{}
 	pf := pftest.New(nil, inp, nil, nil)
-
-	if err := pf.WithContext(context.Background()).Paste("typed fallback"); err != nil {
-		t.Fatalf("Paste fallback: %v", err)
+	if err := pf.WithContext(context.Background()).Paste("must not type"); !errors.Is(err, perfuncted.ErrUnavailable) {
+		t.Fatalf("Paste without clipboard: %v", err)
 	}
-	if got := inp.Typed(); got != "typed fallback" {
-		t.Fatalf("Paste fallback typed = %q, want %q", got, "typed fallback")
+	if len(inp.Calls) != 0 {
+		t.Fatalf("unexpected input: %v", inp.Calls)
 	}
 }
 

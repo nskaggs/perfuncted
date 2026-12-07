@@ -577,17 +577,13 @@ func (s *sessionCore) Env() []string {
 	return s.env.EnvList()
 }
 
-// pastePacingAllowance accounts for the actual keyboard work, not the size
-// of clipboard data when the clipboard path only dispatches a paste chord.
-func (s *sessionCore) pastePacingAllowance(text string) time.Duration {
-	if s.Has(CapabilityClipboard) {
-		text = "{ctrl+v}"
-	}
-	return contextutil.KeyboardPacingAllowance(s.input.Handle().KeyboardPacing(), text)
+// pastePacingAllowance accounts only for the explicit paste chord.
+func (s *sessionCore) pastePacingAllowance() time.Duration {
+	return contextutil.KeyboardPacingAllowance(s.input.Handle().KeyboardPacing(), "{ctrl+v}")
 }
 
-// Paste writes text through the clipboard when available and otherwise types
-// it directly.
+// Paste sets the clipboard and dispatches a paste chord. It requires both
+// clipboard and input capabilities and never substitutes literal typing.
 func (s *sessionCore) Paste(ctx context.Context, text string) (result error) {
 	if s == nil {
 		return ErrNilSession
@@ -610,17 +606,10 @@ func (s *sessionCore) Paste(ctx context.Context, text string) (result error) {
 			result = err
 		}
 	}()
-	if s.Has(CapabilityClipboard) {
-		return s.pasteWithInputContext(ctx, text, s.input)
+	if !s.Has(CapabilityClipboard) {
+		return s.clipboardAdmission.unavailable("paste")
 	}
-	if s.input == nil {
-		return &CapabilityError{
-			Capability: CapabilityInput,
-			Operation:  "paste",
-			Err:        ErrUnavailable,
-		}
-	}
-	return s.input.TypeLiteral(ctx, text)
+	return s.pasteWithInputContext(ctx, text, s.input)
 }
 
 // XDG returns the resolved XDG runtime directory for the session.

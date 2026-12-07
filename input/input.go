@@ -128,10 +128,11 @@ type Inputter interface {
 	// KeyUp releases a previously held key.
 	KeyUp(ctx context.Context, key string) error
 	// Type sends a string as a sequence of key events using key syntax.
+	// Literal text must be sent as keyboard input, never via clipboard fallback.
 	Type(ctx context.Context, s string) error
 	// TypeLiteral sends a string as text without interpreting key syntax.
-	// Braces and other key-syntax characters are typed literally, so arbitrary
-	// text such as pasted JavaScript round-trips unchanged.
+	// Braces and other key-syntax characters are typed literally. This operation
+	// must not access the clipboard or substitute a paste; unsupported text fails.
 	TypeLiteral(ctx context.Context, s string) error
 	// MouseMove moves the pointer to absolute coordinates (x, y).
 	MouseMove(ctx context.Context, x, y int) error

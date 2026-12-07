@@ -89,7 +89,7 @@ func (c *cancelDuringClipboardSet) Close() error { return nil }
 // ignoring its context must not be able to dispatch a canceled paste.
 func TestPasteRejectsCanceledRequestBeforeDesktopSideEffects(t *testing.T) {
 	for _, withClipboard := range []bool{false, true} {
-		name := "literal-fallback"
+		name := "clipboard-unavailable"
 		if withClipboard {
 			name = "clipboard-path"
 		}
@@ -158,7 +158,7 @@ func (i *cancelAfterInputAcknowledgement) TypeLiteral(ctx context.Context, text 
 // represent that observation as a verified successful paste.
 func TestPasteRejectsSuccessAcknowledgedAfterCancellation(t *testing.T) {
 	for _, withClipboard := range []bool{false, true} {
-		name := "literal-fallback"
+		name := "literal-input"
 		if withClipboard {
 			name = "clipboard-shortcut"
 		}
@@ -171,7 +171,12 @@ func TestPasteRejectsSuccessAcknowledgedAfterCancellation(t *testing.T) {
 			}
 			session := perfuncted.NewSessionForTesting(nil, input, nil, nil, clipboard)
 			t.Cleanup(func() { _ = session.Close() })
-			err := session.WithContext(ctx).Paste("payload")
+			var err error
+			if withClipboard {
+				err = session.WithContext(ctx).Paste("payload")
+			} else {
+				err = session.WithContext(ctx).Type("payload")
+			}
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("late-canceled paste returned %v, want cancellation", err)
 			}
@@ -280,14 +285,14 @@ func TestPasteReturnsCancellationAfterLateBackendSuccess(t *testing.T) {
 		}
 	})
 
-	t.Run("literal input fallback", func(t *testing.T) {
+	t.Run("literal input", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		input := &cancelAfterLiteralInput{cancel: cancel}
 		session := pftest.New(nil, input, nil, nil)
 		defer session.Close()
 
-		err := session.WithContext(ctx).Paste("late typed text")
+		err := session.WithContext(ctx).Type("late typed text")
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("Paste fallback error = %v, want context.Canceled", err)
 		}

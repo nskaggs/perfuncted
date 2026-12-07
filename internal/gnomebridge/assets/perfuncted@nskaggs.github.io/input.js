@@ -58,7 +58,7 @@ export class Input {
 
     pasteText(text, clipboard) {
         // Mutter has no compositor-level text-commit primitive. Clipboard
-        // paste is the Unicode fallback, kept separate from direct typing so
+        // Explicit paste is kept separate from direct typing so
         // it cannot consume modifiers belonging to the caller's key syntax.
         if (!clipboard || typeof clipboard.setText !== 'function')
             throw new Error('GNOME clipboard is required for Unicode text input');
