@@ -176,11 +176,11 @@ func writeKWinScript(buildJS func() string) (string, error) {
 // waits for KWin to report the result. The script and callback are removed
 // before returning.
 func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(destination, iface string) string) (string, error) {
-	return k.runScriptWithOwner(ctx, nil, buildJS)
+	return k.runScriptWithOwner(ctx, nil, nil, buildJS)
 }
 
 //nolint:gocyclo // The compositor script transaction owns load, start, reply, cancellation and bounded unload ordering.
-func (k *KWinScriptManager) runScriptWithOwner(ctx context.Context, snapshotOwner *string, buildJS func(destination, iface string) string) (result string, resultErr error) {
+func (k *KWinScriptManager) runScriptWithOwner(ctx context.Context, snapshotOwner, expectedOwner *string, buildJS func(destination, iface string) string) (result string, resultErr error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -211,6 +211,11 @@ func (k *KWinScriptManager) runScriptWithOwner(ctx context.Context, snapshotOwne
 	var owner string
 	if err := k.conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, kwinScriptSvc).Store(&owner); err != nil {
 		return "", fmt.Errorf("window/kwinscript: resolve compositor owner: %w", err)
+	}
+	// A handle must not mutate a replacement compositor, even if it reports
+	// identical window metadata. All subsequent calls target this unique owner.
+	if expectedOwner != nil && *expectedOwner != owner {
+		return kwinScriptIdentityChangedResult, nil
 	}
 	recv := &pfReceiver{ch: make(chan string, 1), owner: owner}
 	err := k.conn.ExportMethodTable(map[string]any{"ReportWindows": recv.ReportWindows}, "/", iface)
@@ -518,7 +523,7 @@ func (k *KWinScriptManager) IterateWindows(ctx context.Context) iter.Seq2[Info, 
 
 func (k *KWinScriptManager) windowSnapshot(ctx context.Context, activeOnly bool, nativeID string, activate bool) ([]Info, error) {
 	var owner string
-	data, err := k.runScriptWithOwner(ctx, &owner, func(destination, iface string) string {
+	data, err := k.runScriptWithOwner(ctx, &owner, nil, func(destination, iface string) string {
 		// JSON quoting is also valid JavaScript string syntax.
 		selector, _ := json.Marshal(nativeID)
 		action, retainWindow := "", ""
@@ -769,15 +774,17 @@ func (k *KWinScriptManager) ActivateByID(ctx context.Context, id string) error {
 	return kwinActionResultByID(id, result)
 }
 
+const kwinScriptIdentityChangedResult = "__pf_identity_changed__"
+
 // ActivateMatchingWindow checks the original process and application
 // identity in the same compositor script that requests focus. A false match
 // with no error means the ID now belongs to a different window.
 func (k *KWinScriptManager) ActivateMatchingWindow(ctx context.Context, expected Info) (bool, error) {
-	const changed = "__pf_identity_changed__"
+	const changed = kwinScriptIdentityChangedResult
 	id := expected.StableID()
 	appID, _ := json.Marshal(expected.AppID)
 	class, _ := json.Marshal(expected.Class)
-	result, err := k.runScript(ctx, func(destination, iface string) string {
+	result, err := k.runScriptWithOwner(ctx, nil, &expected.KWinOwner, func(destination, iface string) string {
 		action := fmt.Sprintf(`
             if (!w.normalWindow) {
                 found = '';
@@ -800,12 +807,12 @@ func (k *KWinScriptManager) ActivateMatchingWindow(ctx context.Context, expected
 // CloseMatchingWindow checks the original window identity inside the same
 // compositor script that sends the graceful close request.
 func (k *KWinScriptManager) CloseMatchingWindow(ctx context.Context, expected Info) (bool, error) {
-	const changed = "__pf_identity_changed__"
+	const changed = kwinScriptIdentityChangedResult
 	id := expected.StableID()
 	selector, _ := json.Marshal(id)
 	appID, _ := json.Marshal(expected.AppID)
 	class, _ := json.Marshal(expected.Class)
-	result, err := k.runScript(ctx, func(destination, iface string) string {
+	result, err := k.runScriptWithOwner(ctx, nil, &expected.KWinOwner, func(destination, iface string) string {
 		return fmt.Sprintf(`
 var wins = (typeof workspace.windowList === 'function') ? workspace.windowList() : workspace.clientList();
 var found = '', w = null, target = %s;
@@ -1000,7 +1007,7 @@ func (k *KWinScriptManager) RequestCloseByID(ctx context.Context, id string) (In
 	}
 	ctx = contextutil.Default(ctx)
 	var owner string
-	data, err := k.runScriptWithOwner(ctx, &owner, func(destination, iface string) string {
+	data, err := k.runScriptWithOwner(ctx, &owner, nil, func(destination, iface string) string {
 		selector, _ := json.Marshal(id)
 		closeAction := fmt.Sprintf(kwinCloseSelectedWindow, strconv.IntSize-1, kwinScriptErrorPrefix)
 		return fmt.Sprintf(kwinWindowSnapshot, selector, false, "selected = w;", closeAction, destination, iface)

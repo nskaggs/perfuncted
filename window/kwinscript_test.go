@@ -857,4 +857,25 @@ func TestSyntheticKWinCloseReturnsAuthenticatedOwner(t *testing.T) {
 	if refreshed.StableID() != closed.StableID() || refreshed.KWinOwner == "" || refreshed.KWinOwner == closed.KWinOwner {
 		t.Fatalf("replacement identity not distinguished: close=%+v replacement=%+v", closed, refreshed)
 	}
+	next.mu.Lock()
+	beforeLoads := next.loadCount
+	next.mu.Unlock()
+	for _, op := range []struct {
+		name string
+		run  func(context.Context, Info) (bool, error)
+	}{
+		{"activate", manager.ActivateMatchingWindow},
+		{"close", manager.CloseMatchingWindow},
+	} {
+		matched, err := op.run(ctx, closed)
+		if matched || err != nil {
+			t.Errorf("%s stale compositor identity: matched=%v err=%v", op.name, matched, err)
+		}
+	}
+	next.mu.Lock()
+	afterLoads := next.loadCount
+	next.mu.Unlock()
+	if afterLoads != beforeLoads {
+		t.Fatalf("stale handles loaded %d mutation scripts on replacement compositor", afterLoads-beforeLoads)
+	}
 }
