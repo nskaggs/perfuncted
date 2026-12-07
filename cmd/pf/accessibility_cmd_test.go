@@ -923,6 +923,9 @@ func TestAccessibilityNegativeSnapshotBoundsFailBeforeSession(t *testing.T) {
 	} {
 		t.Run(tc.command+" "+tc.flag, func(t *testing.T) {
 			args := []string{"a11y", tc.command, "--app", "Example", tc.flag}
+			if tc.command == "text" {
+				args = append(args, "replacement")
+			}
 			count := 0
 			_, stderr, exit := captureRunIO(t, args, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) { count++; return nil, nil }
