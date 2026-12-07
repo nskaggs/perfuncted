@@ -62,7 +62,7 @@ func TestScreenCommandsPreserveCaptureAndEncodingFailures(t *testing.T) {
 	}{
 		{"stdout grab", []string{"screenshot", "--out", "-"}},
 		{"file grab", []string{"screenshot", "--out", t.TempDir() + "/capture.png"}},
-		{"wait for predicate", []string{"wait", "predicate"}},
+		{"wait for predicate", []string{"wait", "predicate", "non-zero"}},
 		{"wait for settle", []string{"wait", "settle"}},
 		{"multiple pixels", []string{"screen", "pixels", "--points", "0,0"}},
 	} {
@@ -350,10 +350,10 @@ func TestScreenInvalidLocalArgumentsNeverOpenDesktopSession(t *testing.T) {
 		{"overflowing height", []string{"screenshot", "--rect", fmt.Sprintf("0,%d,1,%d", math.MinInt, math.MaxInt)}},
 		{"negative watch duration", []string{"screen", "watch", "--duration=-1s"}},
 		{"watch duration", []string{"screen", "watch", "--duration", "not-a-duration"}},
-		{"wait predicate rectangle", []string{"wait", "predicate", "--rect", "malformed"}},
-		{"wait predicate name", []string{"wait", "predicate", "--predicate", "unknown-predicate"}},
-		{"wait predicate poll", []string{"wait", "predicate", "--poll", "not-a-duration"}},
-		{"wait predicate timeout", []string{"wait", "predicate", "--timeout", "not-a-duration"}},
+		{"wait predicate rectangle", []string{"wait", "predicate", "non-zero", "--rect", "malformed"}},
+		{"wait predicate name", []string{"wait", "predicate", "unknown-predicate"}},
+		{"wait predicate poll", []string{"wait", "predicate", "non-zero", "--poll", "not-a-duration"}},
+		{"wait predicate timeout", []string{"wait", "predicate", "non-zero", "--timeout", "not-a-duration"}},
 		{"wait settle rectangle", []string{"wait", "settle", "--rect", "malformed"}},
 		{"wait settle samples", []string{"wait", "settle", "--stable", "invalid"}},
 		{"wait settle poll", []string{"wait", "settle", "--poll", "not-a-duration"}},
@@ -539,7 +539,7 @@ func TestSyntheticFindCLIHashAndColorMatches(t *testing.T) {
 		{"find color", []string{"find", "color", "0c2238", "--rect", "0,0,8,8"}, "0,0"},
 		{"wait hash", []string{"wait", "hash", "--rect", "0,0,8,8", fmt.Sprintf("0x%x", hash), "--poll", "1ms", "--timeout", "150ms"}, fmt.Sprintf("0x%08x", hash)},
 		{"stable hash", []string{"wait", "stable", "--rect", "0,0,8,8", "--stable", "2", "--poll", "1ms", "--timeout", "150ms"}, fmt.Sprintf("0x%08x", hash)},
-		{"multi rect scan", []string{"wait", "match", "--rects", "0,0,8,8", "--wants", fmt.Sprintf("0x%x", hash), "--poll", "1ms", "--timeout", "150ms"}, "match"},
+		{"multi rect scan", []string{"wait", "match", fmt.Sprintf("0,0,8,8=0x%x", hash), "--poll", "1ms", "--timeout", "150ms"}, "match"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, stderr, code := captureRunIO(t, tc.args, func(*cliConfig) sessionOpener {
@@ -569,7 +569,7 @@ func TestSyntheticScreenAndFindCommandsObserveActualFrameChanges(t *testing.T) {
 		{"find change after capture", []string{"wait", "change", "--rect", "0,0,8,8", "--capture-initial", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("0x%08x", changedHash), []image.Image{before, after}},
 		{"find visible change", []string{"wait", "visible-change", "--rect", "0,0,8,8", "--stable", "1", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("0x%08x", changedHash), []image.Image{before, after}},
 		{"find stable after change", []string{"wait", "settle", "--rect", "0,0,8,8", "--stable", "2", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("0x%08x", changedHash), []image.Image{before, after}},
-		{"nonempty predicate", []string{"wait", "predicate", "--rect", "0,0,8,8", "--predicate", "non-empty", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("0x%08x", changedHash), []image.Image{after}},
+		{"nonempty predicate", []string{"wait", "predicate", "non-zero", "--rect", "0,0,8,8", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("0x%08x", changedHash), []image.Image{after}},
 		{"multiple pixels plain", []string{"screen", "pixels", "--points", "1,2;3,4"}, "R=20 G=30 B=40 A=255", []image.Image{after}},
 		{"multiple pixels JSON", []string{"screen", "pixels", "--points", "1,2;3,4", "--json"}, `"x":1`, []image.Image{after}},
 	} {
@@ -593,11 +593,11 @@ func TestSyntheticScreenAndFindRejectInvalidInputsBeforeAnyCapture(t *testing.T)
 		{"wait", "change", "--rect", "bad", "--initial", "0x12"},
 		{"wait", "change", "--rect", "0,0,8,8", "--initial", "invalid"},
 		{"wait", "stable", "--rect", "bad"},
-		{"wait", "match", "--rects", "bad", "--wants", "0x1234"},
-		{"wait", "match", "--rects", "0,0,8,8", "--wants", "nothex"},
-		{"wait", "match", "--rects", "0,0,8,8;1,1,2,2", "--wants", "0x1234"},
+		{"wait", "match", "bad=0x1234"},
+		{"wait", "match", "0,0,8,8=nothex"},
+		{"wait", "match", "0,0,8,8;1,1,2,2=0x1234"},
 		{"find", "color", "--rect", "0,0,8,8", "not-hex"},
-		{"wait", "predicate", "--rect", "0,0,8,8", "--predicate", "invalid"},
+		{"wait", "predicate", "invalid", "--rect", "0,0,8,8"},
 		{"wait", "settle", "--rect", "0,0,8,8", "--stable", "not-a-count"},
 		{"screen", "pixels", "--points", "not-coordinates"},
 		{"screen", "pixels", "--points", "1,2", "--output", "garbage"},
@@ -645,7 +645,7 @@ func (img *cancelingPredicateImage) At(_, _ int) color.Color {
 // transparent screenshot must not continue scanning all remaining pixels
 // after its wait was canceled, nor accept a successful match after cancel.
 func TestScreenPredicateStopsScanningOnCancellation(t *testing.T) {
-	for _, name := range []string{"non-empty", "non-zero", "opaque"} {
+	for _, name := range []string{"non-zero", "non-transparent"} {
 		t.Run(name, func(t *testing.T) {
 			predicate, err := screenPredicate(name)
 			if err != nil {
@@ -678,9 +678,12 @@ func TestScreenPredicateStillFindsVisiblePixelsWhenNotCanceled(t *testing.T) {
 		rgba color.RGBA
 		want bool
 	}{
-		{"non-empty", color.RGBA{R: 50, A: 255}, true},
 		{"non-zero", color.RGBA{R: 50, A: 255}, true},
-		{"opaque", color.RGBA{R: 50, A: 255}, true},
+		{"non-zero", color.RGBA{A: 255}, true},
+		{"non-transparent", color.RGBA{R: 50, A: 255}, true},
+		{"non-transparent", color.RGBA{A: 1}, true},
+		{"non-transparent", color.RGBA{}, false},
+		{"non-zero", color.RGBA{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			predicate, err := screenPredicate(tc.name)
@@ -1171,10 +1174,10 @@ func TestScreenPredicatePreservesAlphaSemantics(t *testing.T) {
 		img  image.Image
 		want bool
 	}{
-		{"non-empty", rgba, true},
-		{"opaque", rgba, false},
-		{"non-empty", nrgba, false},
-		{"opaque", nrgba, false},
+		{"non-zero", rgba, true},
+		{"non-transparent", rgba, false},
+		{"non-zero", nrgba, false},
+		{"non-transparent", nrgba, false},
 	} {
 		match, err := screenPredicate(tc.name)
 		if err != nil {
@@ -1185,9 +1188,9 @@ func TestScreenPredicatePreservesAlphaSemantics(t *testing.T) {
 		}
 	}
 	nrgba.SetNRGBA(point.X, point.Y, color.NRGBA{A: 1})
-	match, err := screenPredicate("opaque")
+	match, err := screenPredicate("non-transparent")
 	if err != nil || !match(context.Background(), nrgba) {
-		t.Fatalf("nonzero alpha did not match opaque predicate: %v", err)
+		t.Fatalf("nonzero alpha did not match non-transparent predicate: %v", err)
 	}
 }
 
@@ -1200,7 +1203,7 @@ func BenchmarkScreenPredicateTransparentFrame(b *testing.B) {
 		{"RGBA", image.NewRGBA(bounds)},
 		{"NRGBA", image.NewNRGBA(bounds)},
 	} {
-		for _, name := range []string{"opaque", "non-empty"} {
+		for _, name := range []string{"non-transparent", "non-zero"} {
 			b.Run(frame.name+"/"+name, func(b *testing.B) {
 				predicate, err := screenPredicate(name)
 				if err != nil {

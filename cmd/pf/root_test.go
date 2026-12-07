@@ -977,7 +977,7 @@ func TestScreenAndInputCommands(t *testing.T) { //nolint:gocyclo
 			pftest.SolidImage(2, 2, color.RGBA{}),
 			pftest.SolidImage(2, 2, color.RGBA{R: 255, A: 255}),
 		}}
-		stdout, stderr, code := captureRunIO(t, []string{"wait", "predicate", "--rect", "0,0,2,2", "--predicate", "non-empty", "--poll", "1ms", "--timeout", "50ms"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"wait", "predicate", "non-zero", "--rect", "0,0,2,2", "--poll", "1ms", "--timeout", "50ms"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(sc, nil, nil, nil), nil
 			}
@@ -990,8 +990,8 @@ func TestScreenAndInputCommands(t *testing.T) { //nolint:gocyclo
 		}
 	})
 
-	t.Run("scan-for empty", func(t *testing.T) {
-		stdout, stderr, code := captureRunIO(t, []string{"wait", "match", "--rects", "", "--wants", ""}, func(*cliConfig) sessionOpener {
+	t.Run("wait match empty", func(t *testing.T) {
+		stdout, stderr, code := captureRunIO(t, []string{"wait", "match"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(&pftest.Screenshotter{Width: 2, Height: 2}, nil, nil, nil), nil
 			}
@@ -999,7 +999,7 @@ func TestScreenAndInputCommands(t *testing.T) { //nolint:gocyclo
 		if code == 0 {
 			t.Fatalf("exit code = 0, want non-zero; stdout=%q stderr=%q", stdout, stderr)
 		}
-		if !strings.Contains(stderr, "scan-for requires at least one rect/hash pair") {
+		if !strings.Contains(stderr, "wait match requires at least one rectangle=hash pair") {
 			t.Fatalf("stderr = %q, want empty-input error", stderr)
 		}
 	})

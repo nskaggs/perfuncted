@@ -98,17 +98,17 @@ func TestScreenPixelActionFailsClosedAfterHotplugChangesTopology(t *testing.T) {
 	}
 }
 
-// The CLI's opaque predicate must not mistake a fully transparent frame for
+// The CLI's non-transparent predicate must not mistake a fully transparent frame for
 // evidence of a visible window or an authorized nontransparent capture.
-func TestOpaqueScreenPredicateRejectsTransparentFrames(t *testing.T) {
-	predicate, err := screenPredicate(" opaque ")
+func TestNonTransparentScreenPredicateRejectsTransparentFrames(t *testing.T) {
+	predicate, err := screenPredicate(" non-transparent ")
 	if err != nil {
 		t.Fatal(err)
 	}
 	transparent := image.NewNRGBA(image.Rect(0, 0, 3, 2))
 	transparent.SetNRGBA(1, 1, color.NRGBA{R: 255, G: 90, B: 50, A: 0})
 	if predicate(context.Background(), transparent) {
-		t.Fatal("transparent pixels satisfy opaque predicate")
+		t.Fatal("transparent pixels satisfy non-transparent predicate")
 	}
 	transparent.SetNRGBA(1, 1, color.NRGBA{R: 255, A: 1})
 	if !predicate(context.Background(), transparent) {
@@ -625,7 +625,7 @@ func TestWindowAndScreenCommandsPropagateDesktopAuthorizationDenial(t *testing.T
 		{"screenshot region", []string{"screenshot", "--rect", "0,0,2,2"}},
 		{"screen watch", []string{"screen", "watch", "--duration", "1ms"}},
 		{"screen resolution", []string{"screen", "resolution"}},
-		{"screen wait predicate", []string{"wait", "predicate", "--timeout", "1ms"}},
+		{"screen wait predicate", []string{"wait", "predicate", "non-zero", "--timeout", "1ms"}},
 		{"screen wait settle", []string{"wait", "settle", "--timeout", "1ms"}},
 		{"screen pixel batch", []string{"screen", "pixels", "--points", "1,2;3,4"}},
 	}

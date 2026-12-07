@@ -858,20 +858,20 @@ func writeAllPixels(cmd *cobra.Command, openPF sessionOpener) error {
 }
 
 func screenWaitCommands(openPF sessionOpener) []*cobra.Command {
-	var waitFnRectFlag, waitFnPollFlag, waitFnTimeoutFlag, waitFnPredicateFlag string
+	var waitFnRectFlag, waitFnPollFlag, waitFnTimeoutFlag string
 	waitForFn := &cobra.Command{
-		Use:   "predicate",
-		Short: "Wait for a screen region to satisfy a built-in predicate",
-		Args:  cobra.NoArgs,
-		Long: `Uses the library's WaitForFn helper with a small set of practical built-in
-predicates. This is useful when the caller wants a higher-level readiness
-check than a raw hash comparison.`,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Use:   "predicate NAME",
+		Short: "Wait until at least one pixel satisfies an explicit predicate",
+		Args:  cobra.ExactArgs(1),
+		Long: `non-transparent: at least one pixel has nonzero alpha.
+non-zero: at least one pixel has a nonzero premultiplied RGBA component.
+Neither predicate requires every pixel to match.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
 			r, err := parseRect(waitFnRectFlag)
 			if err != nil {
 				return err
 			}
-			pred, err := screenPredicate(waitFnPredicateFlag)
+			pred, err := screenPredicate(args[0])
 			if err != nil {
 				return err
 			}
@@ -898,7 +898,6 @@ check than a raw hash comparison.`,
 		},
 	}
 	waitForFn.Flags().StringVar(&waitFnRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
-	waitForFn.Flags().StringVar(&waitFnPredicateFlag, "predicate", "non-empty", "built-in predicate: non-empty|opaque|non-zero")
 	waitForFn.Flags().StringVar(&waitFnPollFlag, "poll", "50ms", "poll interval")
 	waitForFn.Flags().StringVar(&waitFnTimeoutFlag, "timeout", "5s", "timeout duration")
 
@@ -918,6 +917,9 @@ uses a no-op action so it still works as a pure readiness probe.`,
 			stable, err := strconv.Atoi(strings.TrimSpace(settleStableFlag))
 			if err != nil {
 				return fmt.Errorf("invalid --stable %q: %w", settleStableFlag, err)
+			}
+			if stable < 1 {
+				return fmt.Errorf("--stable must be at least 1")
 			}
 			poll, err := parseDuration(settlePollFlag, 100*time.Millisecond)
 			if err != nil {

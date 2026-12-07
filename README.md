@@ -117,6 +117,13 @@ Visual hash results use the form `0x12345678` and can be passed directly to
 `pf wait hash 0x12345678 --rect 0,0,100,100`. Use
 `pf find color ff0000 --rect 0,0,100,100` to locate a color.
 
+Use `pf wait predicate non-transparent --rect 0,0,100,100` to wait for any
+pixel with nonzero alpha, or `non-zero` for any nonzero premultiplied RGBA
+component. Pair each region directly with its expected hash using
+`pf wait match 0,0,20,20=0x1234 30,30,50,50=0x5678`. For pairs beginning
+with negative coordinates, place options first and use `--` before the pairs.
+Stability counts must be positive.
+
 Use `pf a11y text "Replacement" --window Editor --role entry` or the guarded
 `pf a11y fill "Replacement" --window Editor --role entry`. Supply an explicit
 empty string to clear a control. A window-scoped text presence wait defaults

@@ -33,7 +33,7 @@ func TestFindCommandsPropagateCaptureFailureWithoutPublishingHashes(t *testing.T
 		{"wait for", []string{"wait", "hash", "--rect", "0,0,8,8", "0x1234", "--poll", "1ms", "--timeout", "200ms"}},
 		{"wait for change", []string{"wait", "change", "--rect", "0,0,8,8", "--initial", "0x1234", "--poll", "1ms", "--timeout", "200ms"}},
 		{"wait for stable", []string{"wait", "stable", "--rect", "0,0,8,8", "--stable", "2", "--poll", "1ms", "--timeout", "200ms"}},
-		{"scan for", []string{"wait", "match", "--rects", "0,0,8,8", "--wants", "0x1234", "--poll", "1ms", "--timeout", "200ms"}},
+		{"scan for", []string{"wait", "match", "0,0,8,8=0x1234", "--poll", "1ms", "--timeout", "200ms"}},
 		{"visible change initial", []string{"wait", "visible-change", "--rect", "0,0,8,8", "--poll", "1ms", "--timeout", "200ms"}},
 		{"find color", []string{"find", "color", "--rect", "0,0,8,8", "0c2238"}},
 	} {
@@ -61,7 +61,7 @@ func TestFindCommandsRejectMalformedRectangleBeforeCapture(t *testing.T) {
 		{"wait", "stable", "--rect", "invalid"},
 		{"wait", "visible-change", "--rect", "invalid"},
 		{"find", "color", "0c2238", "--rect", "invalid"},
-		{"wait", "match", "--rects", "invalid", "--wants", "1234"},
+		{"wait", "match", "invalid=1234"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			opens, frames := 0, 0
@@ -106,8 +106,8 @@ func TestFindCommandsRejectInvalidTimingBeforeScreenshot(t *testing.T) {
 		{"wait change invalid timeout", []string{"wait", "change", "--initial", "0x12", "--timeout", "invalid"}},
 		{"stable wait invalid poll", []string{"wait", "stable", "--poll", "invalid"}},
 		{"stable wait invalid timeout", []string{"wait", "stable", "--timeout", "invalid"}},
-		{"scan invalid poll", []string{"wait", "match", "--rects", "0,0,8,8", "--wants", "0x12", "--poll", "invalid"}},
-		{"scan invalid timeout", []string{"wait", "match", "--rects", "0,0,8,8", "--wants", "0x12", "--timeout", "invalid"}},
+		{"scan invalid poll", []string{"wait", "match", "0,0,8,8=0x12", "--poll", "invalid"}},
+		{"scan invalid timeout", []string{"wait", "match", "0,0,8,8=0x12", "--timeout", "invalid"}},
 		{"visible wait invalid poll", []string{"wait", "visible-change", "--poll", "invalid"}},
 		{"visible wait invalid timeout", []string{"wait", "visible-change", "--timeout", "invalid"}},
 	} {
@@ -155,7 +155,7 @@ func TestFindCommandsRejectFailedSessionOpenWithoutPublishingResults(t *testing.
 		{"wait for change", []string{"wait", "change", "--initial", "0x12"}},
 		{"wait for change capture", []string{"wait", "change", "--capture-initial"}},
 		{"wait for no change", []string{"wait", "stable"}},
-		{"scan for", []string{"wait", "match", "--rects", "0,0,8,8", "--wants", "0x12"}},
+		{"scan for", []string{"wait", "match", "0,0,8,8=0x12"}},
 		{"wait for visible change", []string{"wait", "visible-change"}},
 		{"color", []string{"find", "color", "0c2238", "--rect", "0,0,8,8"}},
 	} {
@@ -606,8 +606,8 @@ func TestWaitCommandsBoundSessionStartup(t *testing.T) {
 	for _, args := range [][]string{
 		{"wait", "hash", "1"}, {"wait", "change", "--initial", "1"},
 		{"wait", "stable"}, {"wait", "visible-change"},
-		{"wait", "match", "--rects", "0,0,2,2", "--wants", "1"},
-		{"wait", "predicate"}, {"wait", "settle"},
+		{"wait", "match", "0,0,2,2=1"},
+		{"wait", "predicate", "non-zero"}, {"wait", "settle"},
 		{"window", "wait", "Editor"}, {"window", "wait", "--until", "absent", "Editor"},
 		{"screen", "watch", "--duration", "5s"},
 	} {
@@ -725,5 +725,53 @@ func TestExactX11FindColorCanonicalOperands(t *testing.T) {
 		if _, _, exact := exactX11FindColor(args); exact {
 			t.Fatalf("noncanonical invocation routed directly: %v", args)
 		}
+	}
+}
+
+func TestWaitMatchPairsPreserveOrderAndValidateAllOperands(t *testing.T) {
+	rects, hashes, err := parseMatchPairs([]string{"-10,0,10,20=0x12345678", "30,40,50,60=1234"})
+	if err != nil || len(rects) != 2 || len(hashes) != 2 ||
+		rects[0] != image.Rect(-10, 0, 10, 20) || hashes[0] != 0x12345678 ||
+		rects[1] != image.Rect(30, 40, 50, 60) || hashes[1] != 1234 {
+		t.Fatalf("rects=%v hashes=%v err=%v", rects, hashes, err)
+	}
+	for _, args := range [][]string{
+		nil, {"0,0,1,1"}, {"0,0,1,1="}, {"=1"}, {"0,0,0,1=1"},
+		{"0,0,1,1=1", "2,2,3,3=bad"}, {"0,0,1,1=0x1=2"},
+	} {
+		if rects, hashes, err := parseMatchPairs(args); err == nil || rects != nil || hashes != nil {
+			t.Fatalf("invalid pairs %v produced rects=%v hashes=%v err=%v", args, rects, hashes, err)
+		}
+	}
+}
+
+func TestVisualWaitRejectsRetiredGrammarAndInvalidCountsBeforeSession(t *testing.T) {
+	for _, args := range [][]string{
+		{"wait", "predicate"},
+		{"wait", "predicate", "opaque"},
+		{"wait", "predicate", "non-empty"},
+		{"wait", "predicate", "--predicate", "non-transparent"},
+		{"wait", "predicate", "non-zero", "non-transparent"},
+		{"wait", "match", "--rects", "0,0,1,1", "--wants", "1"},
+		{"wait", "match", "0,0,1,1=1", "invalid"},
+		{"wait", "stable", "--stable", "0"},
+		{"wait", "stable", "--stable", "-1"},
+		{"wait", "settle", "--stable", "0"},
+		{"wait", "settle", "--stable", "-1"},
+		{"wait", "visible-change", "--stable", "0"},
+		{"wait", "visible-change", "--stable", "-1"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			opened := 0
+			out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					opened++
+					return nil, errors.New("unexpected open")
+				}
+			})
+			if code == 0 || opened != 0 || out != "" || stderr == "" {
+				t.Fatalf("args=%v code=%d opened=%d out=%q stderr=%q", args, code, opened, out, stderr)
+			}
+		})
 	}
 }

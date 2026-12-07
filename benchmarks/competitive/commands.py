@@ -1030,7 +1030,7 @@ Gtk.main()
             benchmark_png_capture("screenshot", ["--rect","0,0,20,20","--out","-"],
                                   20, 20, "20x20+0+0")
             op("screen hash",[],recthash,variant="X11 full desktop")
-            op("wait predicate",["--rect","0,0,20,20","--predicate","opaque","--timeout","1s"],recthash)
+            op("wait predicate",["--rect","0,0,20,20","non-transparent","--timeout","1s"],recthash)
             def solid_region_hash(color):
                 return f"0x{zlib.crc32(bytes.fromhex(color + 'ff') * (20 * 20)):08x}".encode()
             hash_cases = ("screen hash", "wait stable", "wait settle", "wait hash", "wait change", "wait match")
@@ -1043,7 +1043,7 @@ Gtk.main()
                 op("screen watch",["--rect","0,0,20,20","--poll","10ms","--duration","100ms"],contains(h),
                    variant="unchanged hash stream")
                 op("wait hash",["--rect","0,0,20,20",initial,"--timeout","1s"],eq(h))
-                op("wait match",["--rects","0,0,20,20","--wants",initial,"--timeout","1s"],contains(h))
+                op("wait match",["0,0,20,20="+initial,"--timeout","1s"],contains(h))
             settle = selected_case("wait settle")
             wait_for_change = selected_case("wait change")
             watch_pixels = selected_case("screen watch", "pixel stream")

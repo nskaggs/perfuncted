@@ -92,8 +92,8 @@ func certifyReleaseScreenCommands(t *testing.T, ctx context.Context, s *suite, b
 	check(hash, "wait", "stable", "--rect", region, "--stable", "3", "--poll", "20ms", "--timeout", "2s")
 	check(hash, "wait", "stable", "--rect", region, "--stable", "3", "--poll", "20ms")
 	check(hash, "wait", "stable", "--rect", region, "--initial", hash, "--stable", "3", "--poll", "20ms")
-	check(hash, "wait", "predicate", "--rect", region, "--predicate", "opaque", "--timeout", "2s")
-	check("match (52,190)-(62,200) -> "+hash, "wait", "match", "--rects", "45,185,46,186;"+region, "--wants", hash+","+hash, "--timeout", "2s")
+	check(hash, "wait", "predicate", "non-transparent", "--rect", region, "--timeout", "2s")
+	check("match (52,190)-(62,200) -> "+hash, "wait", "match", "45,185,46,186="+hash, region+"="+hash, "--timeout", "2s")
 	// An unchanged frame must never be reported as a changed frame.
 	for _, args := range [][]string{
 		{"wait", "change", "--rect", region, "--initial", hash, "--timeout", "150ms", "--poll", "20ms"},

@@ -145,6 +145,9 @@ func visualWaitCmd(
 samples. Pairs with wait change: use wait change to detect when something
 starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if waitForNoChangeStableCount < 1 {
+				return fmt.Errorf("--stable must be at least 1")
+			}
 			r, err := parseRect(waitForNoChangeRectFlag)
 			if err != nil {
 				return err
@@ -192,25 +195,15 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 	waitForNoChange.Flags().StringVar(&waitForNoChangePollFlag, "poll", "200ms", "poll interval")
 	waitForNoChange.Flags().StringVar(&waitForNoChangeTimeoutFlag, "timeout", "30s", "timeout duration")
 
-	var scanForRectsFlag, scanForWantsFlag, scanForPollFlag, scanForTimeoutFlag string
+	var scanForPollFlag, scanForTimeoutFlag string
 	scanFor := &cobra.Command{
-		Use:   "match",
-		Short: "Scan multiple regions until one matches its expected hash",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			rects, err := parseRects(scanForRectsFlag)
+		Use:   "match RECT=HASH [RECT=HASH ...]",
+		Short: "Scan regions in the supplied order until one matches its paired hash",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			rects, wants, err := parseMatchPairs(args)
 			if err != nil {
 				return err
-			}
-			wants, err := parseWantHashes(scanForWantsFlag)
-			if err != nil {
-				return err
-			}
-			if len(rects) != len(wants) {
-				return fmt.Errorf("len(rects)=%d != len(wants)=%d", len(rects), len(wants))
-			}
-			if len(rects) == 0 {
-				return fmt.Errorf("scan-for requires at least one rect/hash pair")
 			}
 			poll, err := parseDuration(scanForPollFlag, 50*time.Millisecond)
 			if err != nil {
@@ -234,12 +227,8 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 			return writeCLIOutput(cmd.OutOrStdout(), "match %v -> 0x%08x\n", res.Rect, res.Hash)
 		},
 	}
-	scanFor.Flags().StringVar(&scanForRectsFlag, "rects", "", "semicolon-separated rects: x0,y0,x1,y1;...")
-	scanFor.Flags().StringVar(&scanForWantsFlag, "wants", "", "comma-separated expected hashes")
 	scanFor.Flags().StringVar(&scanForPollFlag, "poll", "50ms", "poll interval")
 	scanFor.Flags().StringVar(&scanForTimeoutFlag, "timeout", "5s", "timeout duration")
-	_ = scanFor.MarkFlagRequired("rects")
-	_ = scanFor.MarkFlagRequired("wants")
 
 	cmd.AddCommand(waitFor, waitForChange, waitForNoChange, scanFor)
 
@@ -251,6 +240,9 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 		Short: "Wait until a region's visible content changes (useful for animations/loads)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if vfStable < 1 {
+				return fmt.Errorf("--stable must be at least 1")
+			}
 			r, err := parseRect(vfRect)
 			if err != nil {
 				return err

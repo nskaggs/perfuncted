@@ -78,36 +78,29 @@ func parseHash(s string) (uint32, error) {
 	return uint32(v), nil
 }
 
-func parseWantHashes(s string) ([]uint32, error) {
-	if s == "" {
-		return nil, nil
+func parseMatchPairs(args []string) ([]image.Rectangle, []uint32, error) {
+	if len(args) == 0 {
+		return nil, nil, fmt.Errorf("wait match requires at least one rectangle=hash pair")
 	}
-	parts := strings.Split(s, ",")
-	out := make([]uint32, 0, len(parts))
-	for _, p := range parts {
-		h, err := parseHash(strings.TrimSpace(p))
-		if err != nil {
-			return nil, err
+	rects := make([]image.Rectangle, 0, len(args))
+	hashes := make([]uint32, 0, len(args))
+	for _, arg := range args {
+		rectText, hashText, ok := strings.Cut(arg, "=")
+		if !ok {
+			return nil, nil, fmt.Errorf("invalid wait match pair %q: want x0,y0,x1,y1=HASH", arg)
 		}
-		out = append(out, h)
-	}
-	return out, nil
-}
-
-func parseRects(s string) ([]image.Rectangle, error) {
-	if s == "" {
-		return nil, nil
-	}
-	parts := strings.Split(s, ";")
-	out := make([]image.Rectangle, 0, len(parts))
-	for _, p := range parts {
-		r, err := parseRect(strings.TrimSpace(p))
+		rect, err := parseRect(rectText)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		out = append(out, r)
+		hash, err := parseHash(hashText)
+		if err != nil {
+			return nil, nil, err
+		}
+		rects = append(rects, rect)
+		hashes = append(hashes, hash)
 	}
-	return out, nil
+	return rects, hashes, nil
 }
 
 func parsePoints(s string) ([]image.Point, error) {
@@ -173,11 +166,11 @@ func parsePoint(s string) (image.Point, error) {
 func screenPredicate(name string) (func(context.Context, image.Image) bool, error) {
 	alphaOnly := false
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "", "non-empty", "non-zero":
-	case "opaque":
+	case "non-zero":
+	case "non-transparent":
 		alphaOnly = true
 	default:
-		return nil, fmt.Errorf("invalid --predicate %q: want non-empty, non-zero, or opaque", name)
+		return nil, fmt.Errorf("invalid predicate %q: want non-transparent or non-zero", name)
 	}
 	return func(ctx context.Context, img image.Image) bool {
 		ctx = contextutil.Default(ctx)
