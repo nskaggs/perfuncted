@@ -22,6 +22,22 @@ import (
 
 type windowResolver func(context.Context, perfuncted.WindowBundle, string) (*perfuncted.Window, error)
 
+// decimalGeometryValue keeps window geometry decimal, including padded values.
+// pflag's built-in int parser uses base zero, which can silently move a window
+// to an unintended coordinate when a decimal value has a leading zero.
+type decimalGeometryValue int
+
+func (v *decimalGeometryValue) String() string { return strconv.Itoa(int(*v)) }
+func (*decimalGeometryValue) Type() string     { return "int" }
+func (v *decimalGeometryValue) Set(raw string) error {
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return fmt.Errorf("must be a decimal integer: %w", err)
+	}
+	*v = decimalGeometryValue(n)
+	return nil
+}
+
 type windowOutputFormat string
 
 const (
@@ -517,8 +533,8 @@ func windowCmd(
 			return writeCLIOutput(cmd.OutOrStdout(), "moved %q to %d,%d\n", selection, x, y)
 		},
 	}
-	move.Flags().IntVar(&mvX, "x", 0, "x coordinate; omit to keep current x")
-	move.Flags().IntVar(&mvY, "y", 0, "y coordinate; omit to keep current y")
+	move.Flags().Var((*decimalGeometryValue)(&mvX), "x", "decimal x coordinate; omit to keep current x")
+	move.Flags().Var((*decimalGeometryValue)(&mvY), "y", "decimal y coordinate; omit to keep current y")
 	addCanonicalWindowActionFlags(move)
 
 	var rsW, rsH int
@@ -549,8 +565,8 @@ func windowCmd(
 			return writeCLIOutput(cmd.OutOrStdout(), "resized %q to %dx%d\n", selection, rsW, rsH)
 		},
 	}
-	resize.Flags().IntVar(&rsW, "w", 0, "width in pixels")
-	resize.Flags().IntVar(&rsH, "h", 0, "height in pixels")
+	resize.Flags().Var((*decimalGeometryValue)(&rsW), "w", "decimal width in pixels")
+	resize.Flags().Var((*decimalGeometryValue)(&rsH), "h", "decimal height in pixels")
 	_ = resize.MarkFlagRequired("w")
 	_ = resize.MarkFlagRequired("h")
 	addCanonicalWindowActionFlags(resize)

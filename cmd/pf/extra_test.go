@@ -612,6 +612,7 @@ func TestScriptWindowMovePreservesOmittedAxes(t *testing.T) {
 		{"--x 80", image.Pt(80, 40)},
 		{"--y 90", image.Pt(30, 90)},
 		{"--x 0 --y 0", image.Point{}},
+		{"--x 010 --y -008", image.Pt(10, -8)},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			manager := &scriptMoveRecorder{}
@@ -630,12 +631,12 @@ func TestScriptWindowMovePreservesOmittedAxes(t *testing.T) {
 }
 
 func TestScriptRunnerValidatesMoveResizeOptions(t *testing.T) {
-	for _, args := range [][]string{{"--window-contains"}, {"--x"}, {"--y"}, {"--x", "x"}, {"--y", "x"}} {
+	for _, args := range [][]string{{"--window-contains"}, {"--x"}, {"--y"}, {"--x", "x"}, {"--y", "x"}, {"--x", "0x10"}, {"--y", "10x"}} {
 		if _, _, _, err := parseWindowGeometryArgs(args, "--x", "--y"); err == nil {
 			t.Fatalf("accepted invalid move args %v", args)
 		}
 	}
-	for _, args := range [][]string{{"--window-contains"}, {"--w"}, {"--h"}, {"--w", "x"}, {"--h", "x"}} {
+	for _, args := range [][]string{{"--window-contains"}, {"--w"}, {"--h"}, {"--w", "x"}, {"--h", "x"}, {"--w", "0o10"}} {
 		if _, _, _, err := parseWindowGeometryArgs(args, "--w", "--h"); err == nil {
 			t.Fatalf("accepted invalid resize args %v", args)
 		}
@@ -644,8 +645,8 @@ func TestScriptRunnerValidatesMoveResizeOptions(t *testing.T) {
 	if err != nil || title.title != "Editor" || x == nil || y == nil || *x != -30 || *y != 22 {
 		t.Fatalf("move options parsed incorrectly for %+v: %v", title, err)
 	}
-	title, w, h, err := parseWindowGeometryArgs([]string{"--window", "Editor", "--w", "200", "--h", "100"}, "--w", "--h")
-	if err != nil || title.title != "Editor" || w == nil || h == nil || *w != 200 || *h != 100 {
+	title, w, h, err := parseWindowGeometryArgs([]string{"--window", "Editor", "--w", "010", "--h", "008"}, "--w", "--h")
+	if err != nil || title.title != "Editor" || w == nil || h == nil || *w != 10 || *h != 8 {
 		t.Fatalf("resize options parsed incorrectly for %+v: %v", title, err)
 	}
 }

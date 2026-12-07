@@ -779,11 +779,10 @@ func parseWindowGeometryArgs(args []string, firstFlag, secondFlag string) (selec
 			value = args[i]
 		}
 		if flag == firstFlag || flag == secondFlag {
-			axis, err := strconv.ParseInt(value, 0, strconv.IntSize)
+			n, err := strconv.Atoi(value)
 			if err != nil {
 				return selector, nil, nil, err
 			}
-			n := int(axis)
 			if flag == firstFlag {
 				first = &n
 			} else {

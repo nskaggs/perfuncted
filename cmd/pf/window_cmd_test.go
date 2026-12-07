@@ -824,6 +824,8 @@ func TestSyntheticWindowCommandsAcrossLifecycle(t *testing.T) {
 		{"move keep x", []string{"window", "move", "--window-contains", "Editor", "--y", "350"}, "to 100,350", ""},
 		{"move keep y", []string{"window", "move", "--window-contains", "Editor", "--x", "205"}, "to 205,200", ""},
 		{"resize", []string{"window", "resize", "--window-contains", "Editor", "--w", "320", "--h", "180"}, "320x180", ""},
+		{"decimal padded move", []string{"window", "move", "--id", "desktop-window", "--x", "010", "--y", "-008"}, "to 10,-8", ""},
+		{"decimal padded resize", []string{"window", "resize", "--id", "desktop-window", "--w", "010", "--h", "008"}, "10x8", ""},
 		{"fullscreen", []string{"window", "fullscreen", "--window-contains", "Editor"}, "fullscreen: Editor", ""},
 		{"unfullscreen", []string{"window", "unfullscreen", "--window-contains", "Editor"}, "unfullscreen: Editor", ""},
 		{"get geometry", []string{"window", "geometry", "--window-contains", "Editor"}, "100,200,740,680", ""},
@@ -861,9 +863,12 @@ func TestWindowGeometryRejectsImplicitMutation(t *testing.T) {
 		{"move", "--x=unchanged"},
 		{"move", "--x=-"},
 		{"move", "--x="},
+		{"move", "--x=0x10"},
+		{"move", "--y=10x"},
 		{"resize"},
 		{"resize", "--w=10"},
 		{"resize", "--h=10"},
+		{"resize", "--w=010", "--h=0o10"},
 	} {
 		t.Run(strings.Join(suffix, "_"), func(t *testing.T) {
 			cmd := append([]string{"window"}, suffix...)
