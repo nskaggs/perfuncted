@@ -16,18 +16,14 @@ import (
 func clipboardCmd(openPF sessionOpener) *cobra.Command {
 	cmd := &cobra.Command{Use: "clipboard", Short: "Clipboard operations"}
 
-	var primary bool
 	get := &cobra.Command{
 		Use:   "get",
 		Short: "Print clipboard contents",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return writeClipboardSelection(cmd.Context(), openPF, cmd.OutOrStdout(), primary)
+			return writeClipboardSelection(cmd.Context(), openPF, cmd.OutOrStdout(), false)
 		},
 	}
-
-	get.Flags().BoolVar(&primary, "primary", false, "compatibility alias for selected-text")
-	_ = get.Flags().MarkHidden("primary")
 
 	set := &cobra.Command{
 		Use:   "set <text>",

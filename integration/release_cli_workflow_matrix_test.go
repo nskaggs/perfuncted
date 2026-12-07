@@ -106,10 +106,10 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 		}
 		// Exercise standalone literal typing before the editor's save-time
 		// newline normalization can move the caret to a new line.
-		run("", "input", "type", "{enter}", "--window-id", target.ID().String())
+		run("", "type", "{enter}", "--window-id", target.ID().String())
 		outPath := filepath.Join(t.TempDir(), "captured.png")
 		script := filepath.Join(t.TempDir(), "workflow.pf")
-		lines := []string{"window select " + app.winMatch, "window activate", "input type Script\\ ", "input type Suffix", "input sendkeys {ctrl+s}", "screen grab --rect 10,20,42,44 --out " + outPath}
+		lines := []string{"window select " + app.winMatch, "window activate", "type Script\\ ", "type Suffix", "input sendkeys {ctrl+s}", "screen grab --rect 10,20,42,44 --out " + outPath}
 		if err := os.WriteFile(script, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -169,7 +169,7 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 		// The failure must not execute any subsequent command or publish its
 		// output. The terminal receipt must attest the last completed step.
 		forbidden := filepath.Join(t.TempDir(), "must-not-exist.png")
-		for _, invalid := range []string{"invalid-release-command", "input type 'unterminated"} {
+		for _, invalid := range []string{"invalid-release-command", "type 'unterminated"} {
 			lines = []string{"screen hash --rect 10,20,42,44", invalid, "screen grab --rect 10,20,42,44 --out " + forbidden}
 			if err := os.WriteFile(script, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
 				t.Fatal(err)

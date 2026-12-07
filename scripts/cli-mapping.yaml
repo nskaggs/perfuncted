@@ -69,8 +69,6 @@ input:
     skip: true
   Type:
     skip: true
-  TypePreservingClipboard:
-    skip: true
   TypeWithDelay:
     skip: true
 

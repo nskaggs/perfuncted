@@ -20,8 +20,8 @@ func TestSplitShellPreservesEmptyQuotedArgs(t *testing.T) {
 	}{
 		{
 			name: "empty double quoted arg",
-			line: `input type ""`,
-			want: []string{"input", "type", ""},
+			line: `type ""`,
+			want: []string{"type", ""},
 		},
 		{
 			name: "empty single quoted arg",
@@ -30,18 +30,18 @@ func TestSplitShellPreservesEmptyQuotedArgs(t *testing.T) {
 		},
 		{
 			name: "multiple empty args",
-			line: `input type "" ''`,
-			want: []string{"input", "type", "", ""},
+			line: `type "" ''`,
+			want: []string{"type", "", ""},
 		},
 		{
 			name: "quoted empty prefix keeps token",
-			line: `input type ""suffix`,
-			want: []string{"input", "type", "suffix"},
+			line: `type ""suffix`,
+			want: []string{"type", "suffix"},
 		},
 		{
 			name: "quoted empty suffix keeps token",
-			line: `input type prefix""`,
-			want: []string{"input", "type", "prefix"},
+			line: `type prefix""`,
+			want: []string{"type", "prefix"},
 		},
 	}
 
@@ -66,13 +66,13 @@ func TestScriptRunnerQuotingPreservesEmptyAndEscapedArguments(t *testing.T) {
 		want  []string
 		bad   bool
 	}{
-		{"input type 'two words'", []string{"input", "type", "two words"}, false},
-		{`input type ""`, []string{"input", "type", ""}, false},
-		{`input type hello\ world`, []string{"input", "type", "hello world"}, false},
-		{`input type "one 'inner' word"`, []string{"input", "type", "one 'inner' word"}, false},
-		{`input type 'one "inner" word'`, []string{"input", "type", "one \"inner\" word"}, false},
-		{`input type "unterminated`, nil, true},
-		{`input type trailing\`, nil, true},
+		{"type 'two words'", []string{"type", "two words"}, false},
+		{`type ""`, []string{"type", ""}, false},
+		{`type hello\ world`, []string{"type", "hello world"}, false},
+		{`type "one 'inner' word"`, []string{"type", "one 'inner' word"}, false},
+		{`type 'one "inner" word'`, []string{"type", "one \"inner\" word"}, false},
+		{`type "unterminated`, nil, true},
+		{`type trailing\`, nil, true},
 	} {
 		got, err := SplitShell(tc.input)
 		if (err != nil) != tc.bad || (!tc.bad && !reflect.DeepEqual(got, tc.want)) {
@@ -89,10 +89,10 @@ func TestScriptSingleQuotedBackslashesRemainLiteral(t *testing.T) {
 		name, line string
 		want       []string
 	}{
-		{"path", `input type 'C:\Users\Public\notes.txt'`, []string{"input", "type", `C:\Users\Public\notes.txt`}},
-		{"regex", `input type '^\w+\s+\d+$'`, []string{"input", "type", `^\w+\s+\d+$`}},
-		{"escaped outside", `input type one\ two`, []string{"input", "type", "one two"}},
-		{"literal trailing slash", `input type 'tail\'`, []string{"input", "type", `tail\`}},
+		{"path", `type 'C:\Users\Public\notes.txt'`, []string{"type", `C:\Users\Public\notes.txt`}},
+		{"regex", `type '^\w+\s+\d+$'`, []string{"type", `^\w+\s+\d+$`}},
+		{"escaped outside", `type one\ two`, []string{"type", "one two"}},
+		{"literal trailing slash", `type 'tail\'`, []string{"type", `tail\`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := SplitShell(tc.line)
@@ -128,7 +128,7 @@ func TestWorkflowCancellationBeforeRead(t *testing.T) {
 func TestWorkflowStatusIdentifiesMalformedStep(t *testing.T) {
 	w := New(context.Background(), "fixture")
 	var lines []int
-	err := Run(bufio.NewReader(strings.NewReader("# comment\ninfo\n\ninput type 'bad\ninfo\n")), w,
+	err := Run(bufio.NewReader(strings.NewReader("# comment\ninfo\n\ntype 'bad\ninfo\n")), w,
 		func(line int, _ []string) error { lines = append(lines, line); return nil })
 	if err == nil || !strings.Contains(err.Error(), "line 4") {
 		t.Fatalf("parse error: %v", err)

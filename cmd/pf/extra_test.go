@@ -122,7 +122,7 @@ func TestScriptRunnerUnmatchedAndMalformedCommandBoundaries(t *testing.T) {
 func TestScriptLiteralInputPreservesQuotedBackslashesEndToEnd(t *testing.T) {
 	s, input, _, _ := newScriptFixture(t)
 	value := `C:\Users\Public\notes.txt`
-	if err := s.run(strings.NewReader("input type '" + value + "'\n")); err != nil {
+	if err := s.run(strings.NewReader("type '" + value + "'\n")); err != nil {
 		t.Fatal(err)
 	}
 	if len(input.Calls) != 1 || input.Calls[0] != "type-literal:"+value {
@@ -277,8 +277,8 @@ func TestScriptRunnerBackendFailureStopsFollowingInput(t *testing.T) {
 			}
 			m.Err = failure
 		}},
-		{"input type", "input sendkeys private", func(_ *testing.T, _ *scriptRunner, i *pftest.Inputter, _ *pftest.Manager) { i.Err = failure }},
-		{"input sendkeys literal", "input type private", func(_ *testing.T, _ *scriptRunner, i *pftest.Inputter, _ *pftest.Manager) { i.Err = failure }},
+		{"type", "input sendkeys private", func(_ *testing.T, _ *scriptRunner, i *pftest.Inputter, _ *pftest.Manager) { i.Err = failure }},
+		{"input sendkeys literal", "type private", func(_ *testing.T, _ *scriptRunner, i *pftest.Inputter, _ *pftest.Manager) { i.Err = failure }},
 		{"pointer location", "input location", func(_ *testing.T, _ *scriptRunner, i *pftest.Inputter, _ *pftest.Manager) { i.Err = failure }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -445,7 +445,7 @@ func TestScriptRunnerExercisesWindowInputScreenAndOutput(t *testing.T) {
 		"# comments and blank lines must be ignored",
 		"",
 		"input sendkeys 'hello world'",
-		"input type 'literal {enter}'",
+		"type 'literal {enter}'",
 		"input location",
 		"window list",
 		"window active",
@@ -598,10 +598,10 @@ func TestScriptRunnerScreenCaptureFallbackAndInputStdin(t *testing.T) {
 	if err := s.execScreen(2, []string{"grab", "--rect", "0,0,2,2", "--out"}); err == nil {
 		t.Fatal("screen grab without out path was accepted")
 	}
-	if err := s.execInput(3, []string{"type", "a", "b"}); err == nil {
+	if err := s.exec(3, []string{"type", "a", "b"}); err == nil {
 		t.Fatal("literal input accepted multiple arguments")
 	}
-	if err := s.execInput(4, []string{"type", "z"}); err != nil {
+	if err := s.exec(4, []string{"type", "z"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.pf.Screen().WithContext(context.Background()).Resolution(); err != nil {
@@ -637,7 +637,7 @@ func TestScriptRunnerFailClosedCommandAndOutputBoundaries(t *testing.T) {
 		{"screen grab --out", "requires a value"},
 		{"screen hash --rect", "requires a value"},
 		{"screen unknown", "unsupported screen"},
-		{"input type", "requires exactly one"},
+		{"type", "requires exactly one"},
 		{"output unknown", "unsupported output"},
 		{"window move --title Missing --x 1 --y 2", "not found"},
 		{"window resize --title Missing --w 1 --h 2", "not found"},
@@ -655,7 +655,7 @@ func TestScriptRunnerFailClosedCommandAndOutputBoundaries(t *testing.T) {
 	if err := s.execWindow(1, []string{"activate"}); err == nil || !strings.Contains(err.Error(), "requires a title") {
 		t.Fatalf("unselected window action accepted: %v", err)
 	}
-	if err := s.run(strings.NewReader("input type ''\n")); err != nil {
+	if err := s.run(strings.NewReader("type ''\n")); err != nil {
 		t.Fatalf("empty literal should be passed through: %v", err)
 	}
 	if len(inp.Calls) != 1 || inp.Calls[0] != "type-literal:" {
@@ -691,7 +691,7 @@ func TestScriptRunnerScannerFailureAndAdversarialStreams(t *testing.T) {
 	}
 	s.ctx = context.Background()
 	s.out = io.Discard
-	if err := s.execInput(5, []string{"type", "from script"}); err != nil {
+	if err := s.exec(5, []string{"type", "from script"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(inp.Calls) != 1 || inp.Calls[0] != "type-literal:from script" {
@@ -900,13 +900,13 @@ func TestWorkflowCommandLocalCancellationFails(t *testing.T) {
 
 func TestScriptLiteralWindowFlagPrefixIsData(t *testing.T) {
 	runner, input, _, _ := newScriptFixture(t)
-	if err := runner.run(strings.NewReader("input type '--window-example'\n")); err != nil {
+	if err := runner.run(strings.NewReader("type '--window-example'\n")); err != nil {
 		t.Fatal(err)
 	}
 	if len(input.Calls) != 1 || input.Calls[0] != "type-literal:--window-example" {
 		t.Fatalf("literal changed: %v", input.Calls)
 	}
-	if err := runner.run(strings.NewReader("input type 'text' --window 'Editor'\n")); err == nil {
+	if err := runner.run(strings.NewReader("type 'text' --window 'Editor'\n")); err == nil {
 		t.Fatal("unsupported workflow targeting accepted")
 	}
 	if len(input.Calls) != 1 {
@@ -920,7 +920,7 @@ func TestScriptLiteralStdinFlagDoesNotConsumeCommands(t *testing.T) {
 			s, inp, _, _ := newScriptFixture(t)
 			s.externalLifecycle = controlled
 			s.scriptFromStdin = !controlled
-			err := s.run(strings.NewReader("input type -- '--stdin'\ninput sendkeys -- '--stdin'\ninput type -- '--'\ninput type 'next command'\n"))
+			err := s.run(strings.NewReader("type -- '--stdin'\ninput sendkeys -- '--stdin'\ntype -- '--'\ntype 'next command'\n"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -980,7 +980,7 @@ func TestRunScriptReportsSessionCleanupFailure(t *testing.T) {
 	cmd := runCmd(func(context.Context) (*perfuncted.Session, error) {
 		return pftest.New(nil, inputter, nil, nil), nil
 	}, nil)
-	cmd.SetIn(strings.NewReader("input type text\n"))
+	cmd.SetIn(strings.NewReader("type text\n"))
 	cmd.SetArgs([]string{"-"})
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
@@ -995,7 +995,7 @@ func TestRunScriptReportsSessionCleanupFailure(t *testing.T) {
 func TestRunPreservesEscapedTrailingWhitespace(t *testing.T) {
 	for _, ending := range []string{"\n", "\r\n", ""} {
 		runner, keyboard, _, _ := newScriptFixture(t)
-		err := runner.run(strings.NewReader("input type hello\\ " + ending))
+		err := runner.run(strings.NewReader("type hello\\ " + ending))
 		if err != nil || !reflect.DeepEqual(keyboard.Calls, []string{"type-literal:hello "}) {
 			t.Errorf("line ending %q: calls=%q, err=%v", ending, keyboard.Calls, err)
 		}
@@ -1104,7 +1104,7 @@ func TestScriptExplicitPasteNeverFallsBackToTyping(t *testing.T) {
 		cmd := runCmd(func(context.Context) (*perfuncted.Session, error) {
 			return pftest.New(nil, in, nil, cb), nil
 		}, nil)
-		cmd.SetIn(strings.NewReader("input type 'literal'\ninput paste 'explicit café'\n"))
+		cmd.SetIn(strings.NewReader("type 'literal'\npaste 'explicit café'\n"))
 		cmd.SetArgs([]string{"-"})
 		cmd.SilenceUsage = true
 		cmd.SilenceErrors = true

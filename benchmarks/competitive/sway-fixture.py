@@ -538,7 +538,7 @@ if clipboard_write or case in ("clipboard read", "clipboard read primary", "clip
     set_selection(['--primary'], primary_text)
     add('clipboard read', {'pf': p('clipboard', 'get'),
                            'wl-paste': ['wl-paste', '--no-newline', '--type', 'text']})
-    add('clipboard read primary', {'pf': p('clipboard', 'get', '--primary'),
+    add('clipboard read primary', {'pf': p('selected-text'),
                                    'wl-paste': ['wl-paste', '--primary', '--no-newline', '--type', 'text']})
     add('clipboard read large', {'pf': p('clipboard', 'get'),
                                  'wl-paste': ['wl-paste', '--no-newline', '--type', 'text']})

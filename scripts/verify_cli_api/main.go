@@ -221,6 +221,20 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 		if base == "pf.md" || strings.HasPrefix(base, "pf_completion") || base == "pf_docs.md" {
 			continue
 		}
+		if base == "pf_type.md" {
+			if docs["input"] == nil {
+				docs["input"] = map[string]bool{}
+			}
+			docs["input"]["type"] = true
+			continue
+		}
+		if base == "pf_selected-text.md" {
+			if docs["clipboard"] == nil {
+				docs["clipboard"] = map[string]bool{}
+			}
+			docs["clipboard"]["get-primary"] = true
+			continue
+		}
 		m := re.FindStringSubmatch(base)
 		if m == nil {
 			// skip pf_input.md and other group pages
@@ -297,8 +311,7 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 	apiOnlyWhitelist := map[string]map[string]bool{
 		// Both profiles are selectable flags on existing move/drag-and-drop
 		// commands, not separate CLI subcommands.
-		"input":     {"MouseMoveSmooth": true, "DragAndDropSmooth": true, "TypePreservingClipboard": true}, // compatibility alias of Type
-		"clipboard": {"GetPrimary": true},                                                                  // top-level selected-text command
+		"input": {"MouseMoveSmooth": true, "DragAndDropSmooth": true}, // profiles are flags
 		"screen": {
 			"Capture":                   true,
 			"CaptureRegion":             true,

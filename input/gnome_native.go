@@ -274,11 +274,6 @@ func (b *GnomeNativeBackend) TypeLiteral(ctx context.Context, text string) error
 	return b.operation(ctx, func(ctx context.Context) error { return b.directText(ctx, text) })
 }
 
-// TypeLiteralPreservingClipboard is retained as an alias of TypeLiteral.
-func (b *GnomeNativeBackend) TypeLiteralPreservingClipboard(ctx context.Context, text string) error {
-	return b.TypeLiteral(ctx, text)
-}
-
 func validateGnomeDirectText(text string) error {
 	if !utf8.ValidString(text) {
 		return fmt.Errorf("input/gnome-native: text must be valid UTF-8")

@@ -161,8 +161,8 @@ Pause takes effect between script commands; a command already in progress may
 finish before status becomes paused. Stop cancels the run context and closes
 its Session so owned input cleanup can finish. Stop cannot undo application
 changes that already happened. Controlled runs require a script file, reject
-input type/sendkeys/paste --stdin and explicit key-down/key-up syntax; atomic key chords remain
-available. Use input type -- "--stdin" to type that literal flag. A crash can make the live state unavailable until the stale private
+type/paste or input sendkeys --stdin and explicit key-down/key-up syntax; atomic key chords remain
+available. Use type -- "--stdin" to type that literal flag. A crash can make the live state unavailable until the stale private
 control record is safely recovered by starting another run with the same ID.`,
 		Args: cobra.ExactArgs(1),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
@@ -386,7 +386,7 @@ func (s *scriptRunner) run(r io.Reader) (runErr error) {
 		return writePointerSteps(s.ctx, s.out, s.pointerSteps, input.PointerLocation, input.MouseMove, nil)
 	}
 	// Use a single buffered reader for script lines and any subsequent
-	// input type --stdin payload. A Scanner can prefetch the remaining stdin
+	// type --stdin payload. A Scanner can prefetch the remaining stdin
 	// into its private buffer, leaving io.ReadAll(s.in) with no bytes.
 	reader := bufio.NewReaderSize(r, bufio.MaxScanTokenSize)
 	if s.scriptFromStdin {
@@ -549,12 +549,14 @@ func (s *scriptRunner) exec(lineNo int, toks []string) error {
 	if len(toks) == 0 {
 		return nil
 	}
-	if toks[0] != "input" || len(toks) < 2 || (toks[1] != "type" && toks[1] != "sendkeys") {
+	if toks[0] != "type" && toks[0] != "paste" && (toks[0] != "input" || len(toks) < 2 || toks[1] != "sendkeys") {
 		s.pendingActivation = nil
 	}
 	switch toks[0] {
 	case "window":
 		return s.execWindow(lineNo, toks[1:])
+	case "type", "paste":
+		return s.execInputType(lineNo, toks)
 	case "input":
 		return s.execInput(lineNo, toks[1:])
 	case "screen":
@@ -783,7 +785,7 @@ func (s *scriptRunner) execInput(lineNo int, toks []string) error {
 		return fmt.Errorf("script line %d: missing input subcommand", lineNo)
 	}
 	switch toks[0] {
-	case "type", "sendkeys", "paste":
+	case "sendkeys":
 		return s.execInputType(lineNo, toks)
 	case "move", "click":
 		return s.execInputPointer(lineNo, toks)

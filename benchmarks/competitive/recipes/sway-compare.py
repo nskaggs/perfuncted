@@ -68,7 +68,7 @@ def results(mode,env):
     def focus_entry():
         time.sleep(.01)
     focus_entry()
-    add('literal text 35 chars',{'pf':p('input','type','--preserve-clipboard',payload),**({'xdotool fast':x('type','--delay','0',payload),'xdotool default':x('type',payload)} if mode=='X11' else {'wtype':w(payload)})},prep=lambda:(focus_entry(),reset_text()),verify=lambda b:wait_for(lambda:textnow()==payload,1),reps=10)
+    add('literal text 35 chars',{'pf':p('type',payload),**({'xdotool fast':x('type','--delay','0',payload),'xdotool default':x('type',payload)} if mode=='X11' else {'wtype':w(payload)})},prep=lambda:(focus_entry(),reset_text()),verify=lambda b:wait_for(lambda:textnow()==payload,1),reps=10)
     add('single key',{'pf':p('input','sendkeys','a'),**({'xdotool':x('key','--delay','0','a')} if mode=='X11' else {'wtype':w('-k','a')})},prep=lambda:(focus_entry(),reset_text()),verify=lambda b:wait_for(lambda:textnow()=='a',1))
     add('full PNG 1280x720',{'pf':p('screen','grab','--out',str(d/'pf.png')),**({'ImageMagick':['import','-window','root',str(d/'native.png')]} if mode=='X11' else {'grim':['grim',str(d/'native.png')]})},reps=8)
     rng=random.Random(42)

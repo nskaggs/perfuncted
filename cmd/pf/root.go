@@ -303,9 +303,13 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 			scoped.pointerInput = true
 			return openRequired(openPFFactory, &scoped, perfuncted.CapabilityInput)(ctx)
 		}
-		cmd := inputCmd(inputOpen, cfg, inputWindowOpen, inputOutputOpen, inputDialogOpen, inputObserverOpen, pointerOpen)
-		cmd.AddCommand(inputPasteCmd(openRequired(openPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityClipboard), cfg))
-		return cmd
+		return inputCmd(inputOpen, cfg, inputWindowOpen, inputOutputOpen, inputDialogOpen, inputObserverOpen, pointerOpen)
+	})
+	add("type", func() *cobra.Command {
+		return keyboardTextCmd(inputOpen, inputWindowOpen, inputCommandSync(cfg), false)
+	})
+	add("paste", func() *cobra.Command {
+		return inputPasteCmd(openRequired(openPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityClipboard), cfg)
 	})
 	if name, ok := strings.CutPrefix(group, "window "); ok {
 		root.AddCommand(windowCmdForOperation(windowOpen, cfg, name))

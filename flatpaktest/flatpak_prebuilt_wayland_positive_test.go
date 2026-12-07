@@ -259,7 +259,7 @@ func TestFlatpakPrebuiltWlrootsCapabilityAndEffects(t *testing.T) {
 		}
 		// The denied sandbox must not move focus to the real native target.
 		swayAwaitAcceptedFocus(t, env, decoy)
-		out, typErr, typCode := h.run(t, repo, "run", appID, "input", "type", "unauthorized_marker{enter}")
+		out, typErr, typCode := h.run(t, repo, "run", appID, "type", "unauthorized_marker{enter}")
 		if typCode == 0 || !strings.Contains(typErr, "no backend available for Wayland desktop") {
 			t.Fatalf("installed Flatpak falsely acknowledged unavailable Wayland keyboard: code=%d out=%q err=%q", typCode, out, typErr)
 		}
@@ -276,7 +276,7 @@ func TestFlatpakPrebuiltWlrootsCapabilityAndEffects(t *testing.T) {
 	}
 	swayAwaitAcceptedFocus(t, env, target)
 	const marker = "flatpak_wayland_verified"
-	stdout, stderr, code = h.run(t, repo, "run", appID, "input", "type", marker+"{enter}")
+	stdout, stderr, code = h.run(t, repo, "run", appID, "type", marker+"{enter}")
 	if code != 0 {
 		t.Fatalf("installed Flatpak did not type on Wayland: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}

@@ -69,22 +69,22 @@ func (cb *cliPrimaryClipboard) GetPrimary(context.Context) (string, error) {
 
 func TestClipboardCLIPrimaryDoesNotReadRegularClipboard(t *testing.T) {
 	cb := &cliPrimaryClipboard{Clipboard: pftest.Clipboard{Text: "regular"}, primary: "highlight π\n"}
-	cmd := clipboardCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, nil, cb), nil })
+	cmd := selectedTextCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, nil, cb), nil })
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"get", "--primary"})
+	cmd.SetArgs([]string{})
 	if err := cmd.Execute(); err != nil || out.String() != "highlight π\n" || cb.reads != 1 || cb.Text != "regular" {
 		t.Fatalf("primary output=%q reads=%d err=%v", out.String(), cb.reads, err)
 	}
 }
 func TestClipboardCLIPrimaryUnsupportedDoesNotFallback(t *testing.T) {
 	cb := &pftest.Clipboard{Text: "private"}
-	cmd := clipboardCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, nil, cb), nil })
+	cmd := selectedTextCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, nil, cb), nil })
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
-	cmd.SetArgs([]string{"get", "--primary"})
+	cmd.SetArgs([]string{})
 	if err := cmd.Execute(); !errors.Is(err, perfuncted.ErrUnsupported) || out.Len() != 0 {
 		t.Fatalf("unsupported primary leaked output=%q err=%v", out.String(), err)
 	}
@@ -126,7 +126,7 @@ func TestSelectedTextCommand(t *testing.T) {
 func TestExplicitPasteCommand(t *testing.T) {
 	in := &pftest.Inputter{}
 	cb := &pftest.Clipboard{Text: "existing"}
-	out, stderr, code := captureRunIO(t, []string{"input", "paste", "café {ctrl+s}"}, func(cfg *cliConfig) sessionOpener {
+	out, stderr, code := captureRunIO(t, []string{"paste", "café {ctrl+s}"}, func(cfg *cliConfig) sessionOpener {
 		if len(cfg.required) != 2 {
 			t.Fatalf("paste did not request input and clipboard: %v", cfg.required)
 		}
@@ -134,5 +134,33 @@ func TestExplicitPasteCommand(t *testing.T) {
 	})
 	if code != 0 || out != "" || stderr != "" || cb.Text != "café {ctrl+s}" || len(in.Calls) != 1 || in.Calls[0] != "type:{ctrl+v}" {
 		t.Fatalf("paste output=%q stderr=%q code=%d clipboard=%q input=%v", out, stderr, code, cb.Text, in.Calls)
+	}
+}
+
+func TestRemovedInputAliasesFailBeforeOpening(t *testing.T) {
+	out, stderr, code := captureRunIO(t, []string{"input"}, func(*cliConfig) sessionOpener {
+		return func(context.Context) (*perfuncted.Session, error) {
+			t.Fatal("input help opened a session")
+			return nil, nil
+		}
+	})
+	if code != 0 || stderr != "" || out == "" {
+		t.Fatalf("input help: code=%d output=%q stderr=%q", code, out, stderr)
+	}
+	for _, args := range [][]string{
+		{"input", "type", "hello"},
+		{"input", "paste", "hello"},
+		{"type", "--preserve-clipboard", "hello"},
+		{"clipboard", "get", "--primary"},
+	} {
+		out, _, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				t.Fatalf("removed command opened session: %v", args)
+				return nil, nil
+			}
+		})
+		if code == 0 || out != "" {
+			t.Fatalf("removed command accepted: %v, code=%d output=%q", args, code, out)
+		}
 	}
 }

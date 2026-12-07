@@ -194,7 +194,7 @@ manual_focus() {
 send_portal() {
   local flags=(--input-backend remote-desktop)
   if [[ "$mode" == "restore" ]]; then flags+=(--remember-input-permission); fi
-  flatpak run io.github.nskaggs.perfuncted "${flags[@]}" input type "$1"
+  flatpak run io.github.nskaggs.perfuncted "${flags[@]}" type "$1"
 }
 marker="perfuncted-portal-$(date -u +%Y%m%d%H%M%S)-$$"
 case "$mode" in

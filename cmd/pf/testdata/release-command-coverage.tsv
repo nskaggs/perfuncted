@@ -29,6 +29,7 @@ find wait-for-change	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcce
 find wait-for-no-change	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 find wait-for-visible-change	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 info	packaged-live:TestFlatpakBundleBuildInstallAndRun
+input	contract:TestRemovedInputAliasesFailBeforeOpening
 input click	x11:TestReleaseVisualAcceptanceX11
 input click-center	x11:TestReleaseVisualAcceptanceX11
 input click-screen	contract:TestScreenPixelsClickActualMappedCoordinates
@@ -44,7 +45,6 @@ input mousedown	x11:TestReleaseVisualAcceptanceX11
 input mouseup	x11:TestReleaseVisualAcceptanceX11
 input move	wayland-motion-and-x11-rejection:TestReleaseVisualAcceptanceWayland/TestReleaseVisualAcceptanceX11
 input move-relative	contract:TestRelativePointerCLISuccessAndFallbackToCompositor
-input paste	contract:TestExplicitPasteCommand
 input scroll down	x11:TestReleaseVisualAcceptanceX11
 input scroll left	x11:TestReleaseVisualAcceptanceX11
 input scroll right	x11:TestReleaseVisualAcceptanceX11
@@ -53,9 +53,9 @@ input select-file	contract:TestFileChooserRestoresClipboardAfterSuccessAndInputF
 input sendkeys	matrix:TestReleaseCLIWorkflowMatrix
 input state	x11-live-wayland-rejection:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 input sync	x11:TestReleaseVisualAcceptanceX11
-input type	matrix:TestReleaseCLIWorkflowMatrix
 launch	matrix:TestReleaseCLIWorkflowMatrix
 output list	packaged-live:TestFlatpakBundleBuildInstallAndRun
+paste	contract:TestExplicitPasteCommand
 run	matrix:TestReleaseCLIWorkflowMatrix
 screen get-all-pixels	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 screen get-multiple-pixels	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
@@ -80,6 +80,7 @@ session recover	headless-wayland:TestReleaseNamedSessions
 session start	headless-wayland:TestReleaseNamedSessions
 session stop	headless-wayland:TestReleaseNamedSessions
 session type	contract:TestInfoSessionAndDocsCommands
+type	matrix:TestReleaseCLIWorkflowMatrix
 version	contract:TestVersionCmd
 window activate	packaged-live:TestFlatpakBundleBuildInstallAndRun
 window activate-id	matrix:TestReleaseCLIWorkflowMatrix

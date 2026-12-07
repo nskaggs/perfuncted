@@ -133,17 +133,6 @@ func (b *state) TypeLiteral(ctx context.Context, text string) error {
 	})
 }
 
-// TypeLiteralPreservingClipboard dispatches only through clipboard-safe paths.
-func (b *state) TypeLiteralPreservingClipboard(ctx context.Context, text string) error {
-	if err := b.checkAvailable("keyboard"); err != nil {
-		return err
-	}
-	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(b.KeyboardPacing(), text))
-	defer cancel()
-	b.gate.Tracef("input", "type-literal-preserving-clipboard")
-	return b.singleInputAction(ctx, "type-literal-preserving-clipboard", "keyboard", time.Now(), func() error { return input.TypeLiteralPreservingClipboard(ctx, b.backend, text) })
-}
-
 // MouseMove moves the pointer to screen coordinates x and y.
 func (b *state) MouseMove(
 	ctx context.Context,

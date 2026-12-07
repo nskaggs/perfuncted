@@ -1135,20 +1135,10 @@ func TestTargetedSendKeysGuardsEachParsedAction(t *testing.T) {
 	})
 }
 
-func (b *windowInputSpy) TypeLiteralPreservingClipboard(_ context.Context, value string) error {
-	b.mu.Lock()
-	b.calls = append(b.calls, "preserved:"+value)
-	b.mu.Unlock()
-	if b.after != nil {
-		b.after()
-	}
-	return nil
-}
-
 func TestKeyboardStepAllowance(t *testing.T) {
 	delay := 20 * time.Millisecond
 	steps := []Step{
-		Type("ab"), TypePreservingClipboard("c"), SendKeys("{tab}"),
+		Type("ab"), Type("c"), SendKeys("{tab}"),
 		Key("a"), Hotkey("ctrl", "s"), Click(1, 2), Delay(time.Second),
 	}
 	want := 2 * delay * time.Duration(len("ab")+len("c")+len("{tab}")+len("a")+len("ctrl+s"))
@@ -1178,12 +1168,12 @@ func TestDoActivePreservesClipboardAndNeverActivates(t *testing.T) {
 		manager.windows[0].Active = false
 		manager.mu.Unlock()
 	}
-	err = w.DoActive(TypePreservingClipboard("literal {ctrl+s}"), TypePreservingClipboard("never"))
+	err = w.DoActive(Type("literal {ctrl+s}"), Type("never"))
 	var stepErr *StepError
 	if !errors.Is(err, ErrWindowFocusUnverified) || !errors.As(err, &stepErr) ||
 		stepErr.Index != 1 || stepErr.MayHaveDispatched ||
 		len(manager.actions) != 0 ||
-		!reflect.DeepEqual(backend.callsSnapshot(), []string{"preserved:literal {ctrl+s}"}) {
+		!reflect.DeepEqual(backend.callsSnapshot(), []string{"literal:literal {ctrl+s}"}) {
 		t.Fatalf("DoActive err=%v activations=%v input=%v", err, manager.actions, backend.callsSnapshot())
 	}
 }

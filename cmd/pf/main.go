@@ -66,7 +66,7 @@ func main() {
 // native Wayland selection ownership through this executable.
 func clipboardOwnerCommand(args []string) bool {
 	return len(args) >= 2 && (args[0] == "clipboard" && args[1] == "set" ||
-		args[0] == "input" && args[1] == "paste" || args[0] == "run")
+		args[0] == "paste" || args[0] == "run")
 }
 
 //nolint:gocyclo // Declarative exact-command dispatch predicates are independent routes, not nested protocol state.
@@ -75,6 +75,8 @@ func serialProtocolCommand(args []string) bool {
 		return false
 	}
 	switch args[0] {
+	case "type":
+		return exactWaylandKeyboardCommand(args)
 	case "input":
 		_, _, pointerAction := exactPointerAction(args)
 		return pointerAction || plainX11PointerQuery(args) || exactWaylandKeyboardCommand(args)
@@ -157,15 +159,11 @@ func exactNamedSessionMode(args []string) (outputMode, bool) {
 }
 
 func exactWaylandKeyboardCommand(args []string) bool {
-	if len(args) < 3 || args[0] != "input" ||
-		(os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("WAYLAND_SOCKET") == "") {
+	if os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("WAYLAND_SOCKET") == "" {
 		return false
 	}
-	if len(args) == 3 && (args[1] == "sendkeys" || args[1] == "type") {
-		return !strings.HasPrefix(args[2], "-")
-	}
-	return len(args) == 4 && args[1] == "type" &&
-		args[2] == "--preserve-clipboard" && !strings.HasPrefix(args[3], "-")
+	return len(args) == 2 && args[0] == "type" && !strings.HasPrefix(args[1], "-") ||
+		len(args) == 3 && args[0] == "input" && args[1] == "sendkeys" && !strings.HasPrefix(args[2], "-")
 }
 
 func plainX11Environment() bool {
@@ -546,8 +544,8 @@ func runDirectScriptCommands(ctx context.Context, args []string, openPFFactory c
 		text, err := readKeyboardText(nil, args[len(args)-1:], false)
 		if err == nil {
 			open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput)
-			keys := args[1] == "sendkeys"
-			err = runUntargetedKeyboardText(ctx, open, inputCommandSync(cfg), text, keys, !keys && len(args) == 4)
+			keys := args[0] == "input"
+			err = runUntargetedKeyboardText(ctx, open, inputCommandSync(cfg), text, keys)
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -661,12 +659,11 @@ func exactKWinActiveWindowInfo(args []string) bool {
 
 func exactClipboardGet(args []string) bool {
 	return len(args) == 1 && args[0] == "selected-text" ||
-		(len(args) == 2 || len(args) == 3 && args[2] == "--primary") &&
-			args[0] == "clipboard" && args[1] == "get"
+		len(args) == 2 && args[0] == "clipboard" && args[1] == "get"
 }
 
 func primarySelectionCommand(args []string) bool {
-	return len(args) == 1 && args[0] == "selected-text" || len(args) == 3 && args[2] == "--primary"
+	return len(args) == 1 && args[0] == "selected-text"
 }
 
 func exactWaylandClipboardSet(args []string) bool {
@@ -744,7 +741,7 @@ func exactCommandGroup(args []string) string {
 		}
 	}
 	switch args[0] {
-	case "screen", "input", "window", "desktop", "output", "find", "clipboard", "a11y", "session", "workflow", "run", "launch", "info":
+	case "screen", "input", "window", "desktop", "output", "find", "clipboard", "a11y", "session", "workflow", "run", "launch", "info", "type", "paste", "selected-text":
 		return args[0]
 	default:
 		return ""

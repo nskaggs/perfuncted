@@ -93,8 +93,8 @@ pf input sendkeys '{ctrl+l}'
 pf screen grab --out screenshot.png
 ```
 
-`pf input type` sends literal keyboard input without changing the clipboard.
-Use `pf input paste` to explicitly set the clipboard and paste text. If the
+`pf type` sends literal keyboard input without changing the clipboard.
+Use `pf paste` to explicitly set the clipboard and paste text. If the
 input backend cannot directly type a payload (for example Unicode on native
 GNOME), typing fails instead of silently pasting.
 
@@ -110,7 +110,7 @@ Run a sequence of commands from a regular file with `pf run task.pf`, or use
 | Capability | Example commands |
 | --- | --- |
 | Windows and virtual desktops | `pf window list`, `pf window activate-id`, `pf desktop list` |
-| Keyboard and pointer | `pf input type`, `pf input click-window`, `pf input move` |
+| Keyboard and pointer | `pf type`, `pf input click-window`, `pf input move` |
 | Screenshots and visual search | `pf screen grab`, `pf find image`, `pf find text` |
 | Accessibility | `pf a11y find`, `pf a11y click`, `pf a11y wait` |
 | Scripts and workflows | `pf run`, `pf workflow status` |

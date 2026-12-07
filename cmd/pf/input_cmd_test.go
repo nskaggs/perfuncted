@@ -275,7 +275,7 @@ func TestInputInvalidRuntimeArgumentsDoNotAcquireDesktopSession(t *testing.T) {
 		args []string
 	}{
 		{"invalid click delay", []string{"input", "click", "--delay", "nonsense"}},
-		{"missing typed text", []string{"input", "type"}},
+		{"missing typed text", []string{"type"}},
 		{"invalid center rectangle", []string{"input", "click-center", "--rect", "wrong"}},
 	}
 	for _, tc := range cases {
@@ -342,7 +342,7 @@ func TestSyntheticInputCommandsSurfaceBackendFailuresBeforeReportingSuccess(t *t
 		{"input", "double-click", "--x", "10", "--y", "20"},
 		{"input", "drag-and-drop", "--x1", "2", "--y1", "4", "--x2", "10", "--y2", "12"},
 		{"input", "click-center", "--rect", "10,20,30,40"},
-		{"input", "type", "text"}, {"input", "keydown", "ctrl"}, {"input", "keyup", "ctrl"},
+		{"type", "text"}, {"input", "keydown", "ctrl"}, {"input", "keyup", "ctrl"},
 		{"input", "mousedown", "--x", "10", "--y", "20"},
 		{"input", "mouseup", "--x", "10", "--y", "20"},
 		{"input", "location"}, {"input", "coordinate-space"}, {"input", "sync"},
@@ -399,7 +399,7 @@ func TestInputCommandsPropagateSessionAuthorizationFailure(t *testing.T) {
 		{"double click", []string{"input", "double-click", "--x", "12", "--y", "8"}},
 		{"drag", []string{"input", "drag-and-drop", "--x1", "1", "--y1", "2", "--x2", "30", "--y2", "40"}},
 		{"center", []string{"input", "click-center", "--rect", "0,0,10,10"}},
-		{"type", []string{"input", "type", "private payload"}},
+		{"type", []string{"type", "private payload"}},
 		{"keydown", []string{"input", "keydown", "shift"}},
 		{"keyup", []string{"input", "keyup", "shift"}},
 		{"mousedown", []string{"input", "mousedown", "--x", "12", "--y", "8"}},
@@ -886,13 +886,19 @@ func TestInputCLIRejectsMissingCapabilityAndFailedStdinWithoutAuthorization(t *t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opens := 0
-			cmd := inputCmd(func(context.Context) (*perfuncted.Session, error) {
+			open := func(context.Context) (*perfuncted.Session, error) {
 				opens++
 				return nil, errors.New("desktop authorization attempted")
-			}, nil)
+			}
+			cmd := inputCmd(open, nil)
+			args := tc.args
+			if args[0] == "type" {
+				cmd = keyboardTextCmd(open, nil, inputCommandSync(nil), false)
+				args = args[1:]
+			}
 			cmd.SilenceUsage = true
 			cmd.SilenceErrors = true
-			cmd.SetArgs(tc.args)
+			cmd.SetArgs(args)
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
 			if tc.input != nil {
@@ -1243,6 +1249,9 @@ func TestInputCommandsRejectPostMutationSynchronizationFailures(t *testing.T) {
 			errSync := errors.New("synthetic compositor barrier failed")
 			input := &inputSyncOnlyFailure{Inputter: &pftest.Inputter{}, syncFailure: errSync}
 			args := append([]string{"--sync", "input"}, tc.args...)
+			if tc.args[0] == "type" {
+				args = append([]string{"--sync"}, tc.args...)
+			}
 			out, stderr, exit := captureRunIO(t, args, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, input, nil, nil), nil }
 			})
@@ -1416,8 +1425,8 @@ func TestKeyboardCommandsTargetAndPreflight(t *testing.T) {
 				opened++
 				return pftest.New(nil, inp, mgr, nil), nil
 			}
-			root := inputCmd(open, nil, open)
-			root.SetArgs(tc.args)
+			root := keyboardTextCmd(open, open, inputCommandSync(nil), tc.args[0] == "sendkeys")
+			root.SetArgs(tc.args[1:])
 			root.SilenceErrors = true
 			root.SilenceUsage = true
 			err := root.ExecuteContext(context.Background())
@@ -1588,12 +1597,6 @@ func TestInputHotkeyStreamDropsQueuedEventsAfterCancellation(t *testing.T) {
 	}
 }
 
-type clipboardSafeCLIInput struct{ pftest.Inputter }
-
-func (b *clipboardSafeCLIInput) TypeLiteralPreservingClipboard(ctx context.Context, text string) error {
-	return b.TypeLiteral(ctx, text)
-}
-
 func TestClipboardSafeExpectedActiveIdentity(t *testing.T) {
 	const identity = `{"NativeID":"editor","PID":42,"AppID":"editor","Class":"Editor","Active":true}`
 	for _, tc := range []struct {
@@ -1607,11 +1610,11 @@ func TestClipboardSafeExpectedActiveIdentity(t *testing.T) {
 		{"other", window.Info{NativeID: "other", PID: 42, AppID: "editor", Class: "Editor", Active: true}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inp := &clipboardSafeCLIInput{}
+			inp := &pftest.Inputter{}
 			mgr := &pftest.Manager{Lists: [][]window.Info{{tc.info}}}
 			open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, inp, mgr, nil), nil }
-			root := inputCmd(open, nil, open)
-			root.SetArgs([]string{"type", "--preserve-clipboard", "--expect-active", identity, "literal {ctrl+s}"})
+			root := keyboardTextCmd(open, open, inputCommandSync(nil), false)
+			root.SetArgs([]string{"--expect-active", identity, "literal {ctrl+s}"})
 			root.SilenceErrors = true
 			root.SilenceUsage = true
 			err := root.ExecuteContext(context.Background())
@@ -1655,8 +1658,8 @@ func TestKeyboardDelayFlag(t *testing.T) {
 				}
 				return pftest.New(nil, inp, mgr, nil), nil
 			}
-			root := inputCmd(open, nil, open)
-			root.SetArgs(tc.args)
+			root := keyboardTextCmd(open, open, inputCommandSync(nil), tc.args[0] == "sendkeys")
+			root.SetArgs(tc.args[1:])
 			root.SilenceErrors, root.SilenceUsage = true, true
 			err := root.ExecuteContext(context.Background())
 			if (err == nil) != tc.valid || (opened == 1) != tc.valid {
@@ -1704,7 +1707,7 @@ func TestKeyboardDelayControlledX11(t *testing.T) {
 	}
 	run := func(ctx context.Context, args ...string) error {
 		root := newRootCmd(defaultOpenPFFactory)
-		root.SetArgs(append([]string{"input"}, args...))
+		root.SetArgs(args)
 		root.SilenceErrors, root.SilenceUsage = true, true
 		return root.ExecuteContext(ctx)
 	}

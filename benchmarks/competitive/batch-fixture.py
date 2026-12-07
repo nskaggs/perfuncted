@@ -339,8 +339,8 @@ source = source[:start] + """    clipboard_text = {
 
     for name, text in clipboard_text.items():
         selection = 'primary' if name.endswith('primary') else 'clipboard'
-        args = ['--primary'] if selection == 'primary' else []
-        add(name, {'pf':p('clipboard','get',*args), 'xclip':['xclip','-selection',selection,'-o']},
+        args = ['selected-text'] if selection == 'primary' else ['clipboard', 'get']
+        add(name, {'pf':p(*args), 'xclip':['xclip','-selection',selection,'-o']},
             prep=lambda selection=selection, text=text: set_clipboard(selection, text),
             reps=12 if name == 'clipboard read' else 8)
 """ + source[end:]

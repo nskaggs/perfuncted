@@ -30,7 +30,9 @@ func inputCommandGroup() *cobra.Command {
 	return &cobra.Command{
 		Use:   "input",
 		Short: "Mouse and keyboard injection",
-		Long:  "Mouse and keyboard injection. X11 XTEST and wlroots virtual keyboard input use zero artificial key delay by default. Use --delay on type or sendkeys to override pacing (0 to 1s); PF_X11_INPUT_DELAY and PF_WAYLAND_KEY_DELAY remain environment defaults. Other input backends and mouse hold intervals have independent timing policies.",
+		Long:  "Mouse and keyboard injection. X11 XTEST and wlroots virtual keyboard input use zero artificial key delay by default. Use --delay on pf type or pf input sendkeys to override pacing (0 to 1s); PF_X11_INPUT_DELAY and PF_WAYLAND_KEY_DELAY remain environment defaults. Other input backends and mouse hold intervals have independent timing policies.",
+		Args:  cobra.NoArgs,
+		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 }
 
@@ -844,7 +846,7 @@ func inputCmd(
 	cmd.AddCommand(selectFile)
 
 	cmd.AddCommand(move, click, doubleClick, drag, clickCenter,
-		keyboardTextCmd(openPF, openInputWindow, syncIf, false), keyboardTextCmd(openPF, openInputWindow, syncIf, true), keydown, keyup, mousedown, mouseup, location, coordinateSpace, scrollCmd(openPF, cfg))
+		keyboardTextCmd(openPF, openInputWindow, syncIf, true), keydown, keyup, mousedown, mouseup, location, coordinateSpace, scrollCmd(openPF, cfg))
 
 	sync := &cobra.Command{
 		Use:   "sync",
@@ -1092,7 +1094,7 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 		name, short = "sendkeys", "Send interpreted key sequences (e.g. {ctrl+s})"
 		// Targeted sequences are preflighted and guarded at parser-defined boundaries.
 	}
-	var stdin, preserveClipboard bool
+	var stdin bool
 	var delay time.Duration
 	var title, id, expectedActive string
 	cmd := &cobra.Command{
@@ -1114,7 +1116,7 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 				return err
 			}
 			if !targeted {
-				return runUntargetedKeyboardText(ctx, open, syncIf, text, keys, preserveClipboard)
+				return runUntargetedKeyboardText(ctx, open, syncIf, text, keys)
 			}
 			if keys {
 				if _, validationErr := input.AtomicKeySequences(ctx, text); validationErr != nil {
@@ -1131,9 +1133,9 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 			defer pf.Close()
 			var dispatchErr error
 			if expected != nil {
-				dispatchErr = dispatchExpectedActive(ctx, pf, *expected, text, preserveClipboard)
+				dispatchErr = dispatchExpectedActive(ctx, pf, *expected, text)
 			} else {
-				dispatchErr = dispatchKeyboardTextMode(ctx, pf, title, id, text, keys, preserveClipboard)
+				dispatchErr = dispatchKeyboardTextMode(ctx, pf, title, id, text, keys)
 			}
 			if dispatchErr != nil {
 				return dispatchErr
@@ -1144,8 +1146,6 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
 	cmd.Flags().DurationVar(&delay, "delay", 0, "keyboard pacing per key (X11 XTEST and wlroots, 0 to 1s; overrides environment default)")
 	if !keys {
-		cmd.Flags().BoolVar(&preserveClipboard, "preserve-clipboard", false, "compatibility alias; typing always preserves the clipboard")
-		_ = cmd.Flags().MarkHidden("preserve-clipboard")
 		cmd.Flags().StringVar(&expectedActive, "expect-active", "", "expected identity JSON from window active-info; never activate another window")
 	}
 	cmd.Flags().StringVar(&title, "window", "", "target an exact, unique window title")
@@ -1181,7 +1181,7 @@ func inputPasteCmd(open sessionOpener, cfg *cliConfig) *cobra.Command {
 	return cmd
 }
 
-func runUntargetedKeyboardText(ctx context.Context, open sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, text string, keys, preserveClipboard bool) error {
+func runUntargetedKeyboardText(ctx context.Context, open sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, text string, keys bool) error {
 	if keys {
 		if err := input.ValidateKeySequence(ctx, text); err != nil {
 			return err
@@ -1196,7 +1196,7 @@ func runUntargetedKeyboardText(ctx context.Context, open sessionOpener, syncIf f
 		return err
 	}
 	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
-	if err := dispatchKeyboardTextMode(ctx, pf, "", "", text, keys, preserveClipboard); err != nil {
+	if err := dispatchKeyboardTextMode(ctx, pf, "", "", text, keys); err != nil {
 		return err
 	}
 	return syncIf(ctx, pf)
@@ -1266,7 +1266,7 @@ func parseExpectedActive(raw string) (window.Info, error) {
 	return expected, nil
 }
 
-func dispatchExpectedActive(ctx context.Context, pf *perfuncted.Session, expected window.Info, text string, preserveClipboard bool) error {
+func dispatchExpectedActive(ctx context.Context, pf *perfuncted.Session, expected window.Info, text string) error {
 	active := true
 	target, err := pf.Windows().WithContext(ctx).Find(window.Match{Active: &active}) //nolint:contextcheck // The caller context is bound explicitly.
 	if err != nil {
@@ -1277,26 +1277,17 @@ func dispatchExpectedActive(ctx context.Context, pf *perfuncted.Session, expecte
 		return fmt.Errorf("expected active window changed: %w", perfuncted.ErrWindowIdentityChanged)
 	}
 	step := perfuncted.Type(text)
-	if preserveClipboard {
-		step = perfuncted.TypePreservingClipboard(text)
-	}
 	return target.WithContext(ctx).DoActive(step) //nolint:contextcheck // The caller context is bound explicitly.
 }
 
-func dispatchKeyboardTextMode(ctx context.Context, pf *perfuncted.Session, title, id, text string, keys, preserveClipboard bool) error {
+func dispatchKeyboardTextMode(ctx context.Context, pf *perfuncted.Session, title, id, text string, keys bool) error {
 	if title == "" && id == "" {
 		if keys {
 			return pf.Input().WithContext(ctx).SendKeys(text) //nolint:contextcheck // Scoped context is bound explicitly.
 		}
-		if preserveClipboard {
-			return pf.Input().WithContext(ctx).TypePreservingClipboard(text) //nolint:contextcheck // Scoped context is bound explicitly.
-		}
 		return pf.Input().WithContext(ctx).Type(text) //nolint:contextcheck // Scoped context is bound explicitly.
 	}
 	step := perfuncted.Type(text)
-	if preserveClipboard {
-		step = perfuncted.TypePreservingClipboard(text)
-	}
 	if keys {
 		step = perfuncted.SendKeys(text)
 	}

@@ -887,7 +887,7 @@ func TestSyntheticInputCommandsHaveRealSideEffects(t *testing.T) {
 		{"double click", []string{"input", "double-click", "--x", "17", "--y", "24"}, "mousedown"},
 		{"drag", []string{"input", "drag-and-drop", "--x1", "1", "--y1", "2", "--x2", "50", "--y2", "60"}, "move:50,60"},
 		{"center", []string{"input", "click-center", "--rect", "10,20,30,40"}, "click:20,30"},
-		{"type", []string{"input", "type", "literal text"}, "type-literal:literal text"},
+		{"type", []string{"type", "literal text"}, "type-literal:literal text"},
 		{"keydown", []string{"input", "keydown", "a"}, "down:a"},
 		{"keyup", []string{"input", "keyup", "a"}, "up:a"},
 		{"scroll up", []string{"input", "scroll", "up", "--clicks", "2"}, "scroll-up:2"},

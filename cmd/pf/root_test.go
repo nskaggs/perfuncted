@@ -489,9 +489,9 @@ func TestTypeLiteralUsesCanonicalPositionalArgument(t *testing.T) {
 			return nil, nil
 		}
 	})
-	literal := findCommandPath(root, "input", "type")
+	literal := findCommandPath(root, "type")
 	if literal == nil {
-		t.Fatal("input type-literal command is missing")
+		t.Fatal("type-literal command is missing")
 	}
 	if got, want := literal.Use, "type <text>"; got != want {
 		t.Fatalf("type-literal Use = %q, want %q", got, want)
@@ -504,7 +504,7 @@ func TestTypeLiteralUsesCanonicalPositionalArgument(t *testing.T) {
 	text := `literal {ctrl+s} {braces}`
 	stdout, stderr, code := captureRunIO(
 		t,
-		[]string{"input", "type", text},
+		[]string{"type", text},
 		func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, inp, nil, nil), nil
@@ -518,7 +518,7 @@ func TestTypeLiteralUsesCanonicalPositionalArgument(t *testing.T) {
 		t.Fatalf("typed literal = %q, want %q", got, text)
 	}
 
-	_, stderr, code = captureRunIO(t, []string{"input", "type", "--text", text}, func(*cliConfig) sessionOpener {
+	_, stderr, code = captureRunIO(t, []string{"type", "--text", text}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
 			t.Fatal("session opener called for removed --text flag")
 			return nil, nil
@@ -576,7 +576,7 @@ func TestRunSyncPropagatesToSupportedMutations(t *testing.T) {
 			script := filepath.Join(t.TempDir(), "script.pf")
 			if err := os.WriteFile(
 				script,
-				[]byte("input type hello\nwindow activate Terminal\n"),
+				[]byte("type hello\nwindow activate Terminal\n"),
 				0600,
 			); err != nil {
 				t.Fatal(err)
@@ -1167,9 +1167,9 @@ func TestScreenAndInputCliOnlyFeatures(t *testing.T) { //nolint:gocyclo // subte
 		}
 	})
 
-	t.Run("input type stdin", func(t *testing.T) {
+	t.Run("type stdin", func(t *testing.T) {
 		inp := &pftest.Inputter{}
-		stdout, stderr, code := captureRunIOWithStdin(t, "hello\n", []string{"input", "type", "--stdin"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIOWithStdin(t, "hello\n", []string{"type", "--stdin"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, inp, nil, nil), nil
 			}

@@ -334,11 +334,6 @@ func (b *UinputBackend) Type(ctx context.Context, s string) error {
 
 // TypeLiteral sends text literally, without interpreting key syntax.
 func (b *UinputBackend) TypeLiteral(ctx context.Context, s string) error {
-	return b.TypeLiteralPreservingClipboard(ctx, s)
-}
-
-// TypeLiteralPreservingClipboard emits keyboard input without accessing the clipboard.
-func (b *UinputBackend) TypeLiteralPreservingClipboard(ctx context.Context, s string) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
 		return b.typeText(ctx, s)
 	})

@@ -1136,11 +1136,6 @@ func (b *RemoteDesktopBackend) typeAction(action keySend, keycode uint32) error 
 
 // TypeLiteral sends unparsed UTF-8 text through the authorized EIS text interface.
 func (b *RemoteDesktopBackend) TypeLiteral(ctx context.Context, value string) error {
-	return b.TypeLiteralPreservingClipboard(ctx, value)
-}
-
-// TypeLiteralPreservingClipboard emits keyboard input without accessing the clipboard.
-func (b *RemoteDesktopBackend) TypeLiteralPreservingClipboard(ctx context.Context, value string) error {
 	if ctx == nil {
 		return errors.New("input/remote-desktop: nil operation context")
 	}

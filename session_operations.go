@@ -343,16 +343,6 @@ func (h InputBundle) Type(text string) (err error) {
 	return h.handle.TypeLiteral(ctx, text)
 }
 
-// TypePreservingClipboard sends literal text without changing the clipboard, or fails if unsupported.
-func (h InputBundle) TypePreservingClipboard(text string) (err error) {
-	ctx, finish, err := h.operationScope().begin(scopeShort, contextutil.KeyboardPacingAllowance(h.handle.KeyboardPacing(), text))
-	if err != nil {
-		return
-	}
-	defer finish(&err)
-	return h.handle.TypeLiteralPreservingClipboard(ctx, text)
-}
-
 // WithContext returns a copy bound to ctx without changing the original.
 func (h InputObservationBundle) WithContext(ctx context.Context) InputObservationBundle {
 	h.scope = h.scope.withContext(ctx)

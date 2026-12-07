@@ -55,7 +55,7 @@ commands	command:input click-window
 commands	command:input double-click
 commands	command:input drag-and-drop
 commands	command:input sendkeys
-commands	command:input type
+commands	command:type
 commands	command:input scroll down
 commands	command:input scroll left
 commands	command:input scroll right
@@ -86,7 +86,7 @@ commands	command:find wait-for
 commands	command:find wait-for-change
 commands	command:find wait-for-no-change
 commands	command:clipboard get#clipboard
-commands	command:clipboard get#primary
+commands	command:selected-text#primary
 commands	command:clipboard set
 commands	command:run
 workflow	command:workflow status

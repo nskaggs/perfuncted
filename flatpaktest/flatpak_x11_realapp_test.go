@@ -165,7 +165,7 @@ func testInstalledFlatpakRealX11Application(t *testing.T, h *harness, sourceRoot
 	if code != 0 {
 		t.Fatalf("packaged Flatpak did not deliver X11 click: %d %q %q", code, out, stderr)
 	}
-	out, stderr, code = h.run(t, sourceRoot, "run", "--socket=x11", appID, "input", "type", "p")
+	out, stderr, code = h.run(t, sourceRoot, "run", "--socket=x11", appID, "type", "p")
 	if code != 0 {
 		t.Fatalf("packaged Flatpak did not type into X11 app: %d %q %q", code, out, stderr)
 	}

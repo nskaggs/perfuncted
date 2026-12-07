@@ -11,16 +11,13 @@ func TestPreserveClipboardRejectsBeforeFallback(t *testing.T) {
 	// An uninitialised backend would panic if the fallback were dispatched.
 	gnome := &GnomeNativeBackend{}
 	for _, text := range []string{"café", "🌍", "a\x00b"} {
-		if err := TypeLiteralPreservingClipboard(ctx, gnome, text); !errors.Is(err, ErrNotSupported) {
+		if err := gnome.TypeLiteral(ctx, text); !errors.Is(err, ErrNotSupported) {
 			t.Fatalf("unsafe text was not rejected: %v", err)
 		}
 	}
-	if err := TypeLiteralPreservingClipboard(ctx, noopInputter{}, "text"); !errors.Is(err, ErrNotSupported) {
-		t.Fatalf("unknown backend: %v", err)
-	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := TypeLiteralPreservingClipboard(canceled, gnome, "x"); !errors.Is(err, context.Canceled) {
+	if err := gnome.TypeLiteral(canceled, "x"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled: %v", err)
 	}
 }
@@ -52,7 +49,7 @@ func TestPreserveClipboardGnomeDirectPath(t *testing.T) {
 	if len(bridge.text) != 1 || bridge.text[0] != "hello {ctrl+s}" || len(bridge.pasted) != 0 {
 		t.Fatal("literal path did not preserve clipboard")
 	}
-	for _, typeText := range []func(context.Context, string) error{backend.TypeLiteral, backend.TypeLiteralPreservingClipboard, backend.Type} {
+	for _, typeText := range []func(context.Context, string) error{backend.TypeLiteral, backend.Type} {
 		if err := typeText(context.Background(), "café"); !errors.Is(err, ErrNotSupported) || len(bridge.text) != 1 || len(bridge.pasted) != 0 {
 			t.Fatalf("unsupported text dispatched: %v", err)
 		}
@@ -60,7 +57,7 @@ func TestPreserveClipboardGnomeDirectPath(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	bridge.cancel = cancel
-	if err := TypeLiteralPreservingClipboard(ctx, backend, "cancelled"); !errors.Is(err, context.Canceled) || len(bridge.pasted) != 0 {
+	if err := backend.TypeLiteral(ctx, "cancelled"); !errors.Is(err, context.Canceled) || len(bridge.pasted) != 0 {
 		t.Fatalf("late cancellation: %v", err)
 	}
 }

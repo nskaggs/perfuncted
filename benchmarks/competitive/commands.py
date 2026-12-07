@@ -926,7 +926,7 @@ Gtk.main()
             op("input click-window",["--window-id",wid,"--x","100","--y","130"],event_count("up"),click_prep)
             op("input double-click",["--x","200","--y","230"],event_count("up",2),click_prep)
             op("input drag-and-drop",["--x1","200","--y1","230","--x2","300","--y2","250"],event_count("up"),click_prep)
-            op("input type",["--preserve-clipboard","Hello 123"],text_is("Hello 123"),prep_text)
+            op("type",["Hello 123"],text_is("Hello 123"),prep_text)
             op("input sendkeys",["Hello 123"],text_is("Hello 123"),prep_text)
             for direction in ["up","down","left","right"]:
                 op("input scroll "+direction,["--clicks","1"],event_count("scroll"),click_prep)
@@ -1285,10 +1285,10 @@ Gtk.main()
                 executable = shutil.which("xclip")
                 peer = ("xclip", [executable, "-selection", selection, "-out", "-target", "UTF8_STRING"],
                         verify, None) if executable else None
-                op("clipboard get", more, verify, prep, variant=selection, peer=peer)
+                op("selected-text" if selection == "primary" else "clipboard get", more, verify, prep, variant=selection, peer=peer)
 
             clipboard_get("clipboard",payload,[],lambda:clipboard_owner("clipboard",payload))
-            clipboard_get("primary",b"primary only",["--primary"],
+            clipboard_get("primary",b"primary only",[],
                           lambda:(clipboard_owner("clipboard",payload),clipboard_owner("primary",b"primary only")))
             op("clipboard set",["benchmark changed"],lambda b:require(clip_read()==b"benchmark changed","wrong selection"),
                lambda:clipboard_owner("clipboard",payload))
