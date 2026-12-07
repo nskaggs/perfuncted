@@ -41,6 +41,10 @@ verification. The prototype suite is for the pinned reference only.
 CLI comparisons require both binaries to expose the tested command and flags.
 For a binary built before the CLI simplification, use the harness from that
 revision for changed commands and retain those results with their revision.
+The X11 fixture uses XTEST, which does not attest the input coordinate
+space required by relative moves and physical or window-relative clicks.
+These modes are outside the X11 timing inventory. The KDE verification
+script and CLI contract tests cover compositor coordinates separately.
 
 For Go microbenchmarks and CI desktop regression checks:
 

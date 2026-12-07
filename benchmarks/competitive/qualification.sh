@@ -25,33 +25,30 @@ session-control	command:session stop
 session-control	command:session recover#published stale reservation
 commands	command:output list
 commands	command:window list
-commands	command:window active
+commands	command:window active#X11 title
 commands	command:window active#X11 structured identity
-commands	command:window find
+commands	command:window find#X11 matching inventory
 commands	command:window find#X11 unique title
 commands	command:window geometry#X11 verified frame
 commands	command:window exists
-commands	command:window wait
-commands	command:window activate
+commands	command:window wait#X11 presence
+commands	command:window activate#X11 exact title
 commands	command:window activate#X11 stable ID
 commands	command:window resize
 commands	command:window minimize#X11 window state
 commands	command:window maximize#X11 window state
 commands	command:window fullscreen#X11 window state
 commands	command:window unfullscreen#X11 window state
-commands	command:window close
+commands	command:window close#X11 title close
 commands	command:window close#X11 verified graceful close
 commands	command:window wait#X11 absence
 commands	command:launch
 commands	command:move
-commands	command:move#X11 relative delta
 commands	command:cursor
 commands	command:input state#X11 released modifier
 commands	command:input state#X11 held modifier
-commands	command:click
+commands	command:click#X11 pointer coordinates
 commands	command:click#X11 rectangle center
-commands	command:click#X11 physical pixels
-commands	command:click#X11 window coordinates
 commands	command:double-click
 commands	command:drag
 commands	command:key
@@ -65,14 +62,14 @@ commands	command:select-file#verified GTK file and restored clipboard
 commands	command:sync
 commands	command:screen resolution
 commands	command:screen pixels#X11 single point
-commands	command:screen pixels
+commands	command:screen pixels#X11 multiple points
 commands	command:screen pixels#X11 raw RGBA
 commands	command:screenshot#X11 desktop pixel parity
 commands	command:screenshot#X11 region pixel parity
-commands	command:screen hash
+commands	command:screen hash#X11 region
 commands	command:screen hash#X11 full desktop
 commands	command:wait predicate
-commands	command:wait stable
+commands	command:wait stable#X11 sample stability
 commands	command:wait stable#X11 initial hash
 commands	command:wait settle
 commands	command:screen watch#unchanged hash stream
@@ -99,7 +96,7 @@ a11y	command:a11y wait
 a11y	command:a11y text
 a11y	command:a11y action
 session-owner	command:session stop
-legacy-title	command:window active
+legacy-title	command:window active#X11 title
 startup-cold	command:output list
 startup-warm	command:output list
 lifecycle-24	command:window resize
@@ -107,7 +104,7 @@ lifecycle-24	command:window minimize#X11 window state
 lifecycle-24	command:window maximize#X11 window state
 lifecycle-24	command:window fullscreen#X11 window state
 lifecycle-24	command:window unfullscreen#X11 window state
-lifecycle-24	command:window close
+lifecycle-24	command:window close#X11 title close
 lifecycle-24	command:window close#X11 verified graceful close
 lifecycle-24	command:window wait#X11 absence
 lifecycle-24	command:launch

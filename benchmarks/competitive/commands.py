@@ -637,9 +637,9 @@ if not args.help_only and (selected is None or selected.difference(named_paths |
                         "the legacy STRING title must match the fixture")
             active_title = eq(title.encode())
             op("window active",[],active_title,
-               peer=("xdotool", [shutil.which("xdotool"), "getactivewindow", "getwindowname"], active_title, None))
+               peer=("xdotool", [shutil.which("xdotool"), "getactivewindow", "getwindowname"], active_title, None),variant="X11 title")
             op("window active",["--json"],contains(title.encode()),variant="X11 structured identity")
-            op("window find",["title="+title,"--json"],contains(title.encode()))
+            op("window find",["title="+title,"--json"],contains(title.encode()),variant="X11 matching inventory")
             op("window find",["title="+title,"--one"],contains(title.encode()),variant="X11 unique title")
             geometry_variant = "X11 verified frame"
             if selected_case("window geometry", geometry_variant):
@@ -667,7 +667,7 @@ if not args.help_only and (selected is None or selected.difference(named_paths |
 
                 op("window geometry",["--id",wid,"--json"],verify_frame,variant=geometry_variant)
             op("window exists",["--window",title],eq(b"true"))
-            op("window wait",["title="+title,"--timeout","1s"],contains(title.encode()))
+            op("window wait",["title="+title,"--timeout","1s"],contains(title.encode()),variant="X11 presence")
             if ("window", "activate") in paths and shutil.which("xmessage"):
                 focus_decoy = spawn(["xmessage", "-title", "PF Focus Decoy", "Focus before each attempt"], "focus-decoy.log")
                 decoy_match = "^PF Focus Decoy$"
@@ -690,7 +690,7 @@ if not args.help_only and (selected is None or selected.difference(named_paths |
 
                 op("window activate", ["--id", wid], verify_focus, reset_focus, variant="X11 stable ID",
                    peer=("xdotool", [xdotool, "windowactivate", "--sync", wid], verify_focus, None))
-                op("window activate", ["--window", title], verify_focus, reset_focus,
+                op("window activate", ["--window", title], verify_focus, reset_focus, variant="X11 exact title",
                    peer=("xdotool", [xdotool, "search", "--onlyvisible", "--name", "^"+re.escape(title)+"$",
                                      "windowactivate", "--sync", "%1"], verify_focus, None))
                 focus_decoy.terminate()
@@ -872,7 +872,7 @@ Gtk.main()
                 title_close_peer = ("wmctrl", [wmctrl, "-F", "-c", lifecycle_title],
                                     verify_graceful_close, None) if wmctrl else None
                 op("window close", ["--window",lifecycle_title], verify_graceful_close, prepare_graceful_close,
-                   peer=title_close_peer)
+                   peer=title_close_peer,variant="X11 title close")
                 close_peer = ("wmctrl", [wmctrl, lambda: ["-i", "-c", lifecycle_native_id]],
                               verify_graceful_close, None) if wmctrl else None
                 op("window close", lambda: ["window", "close", "--id", lifecycle_native_id, "--verify"],
@@ -885,7 +885,6 @@ Gtk.main()
                    clear_lifecycle)
                 clear_lifecycle()
                 checked(["xdotool","windowactivate","--sync",wid])
-            op("cursor",["--compositor"],lambda b:require(bool(b.strip()),"missing pointer coordinates"),variant="X11 compositor observation")
             op("desktop list",["--json"],lambda b:require(bool(json.loads(b)),"no desktops"))
             def verify_move(_):
                 wait_for(lambda:mousepos()==(200,230))
@@ -897,7 +896,6 @@ Gtk.main()
 
             op("move",["--x","200","--y","230"],verify_move,move_prep,
                peer=("xdotool", [shutil.which("xdotool"), "mousemove", "--sync", "200", "230"], verify_move, None))
-            op("move",["--dx","10","--dy","10"],lambda b:wait_for(lambda:mousepos()==(310,260)),move_prep,variant="X11 relative delta")
             op("cursor",[],eq(b"300,250"),move_prep,
                peer=("xdotool", [shutil.which("xdotool"), "getmouselocation", "--shell"], verify_peer_location, None))
             def verify_shift(payload, expected):
@@ -919,11 +917,8 @@ Gtk.main()
                        lambda: checked(["xdotool", "keydown", "Shift_L"]), variant="X11 held modifier")
                 finally:
                     release_shift()
-            op("cursor",["--space"],lambda b:require(bool(b.strip()),"missing coordinate space"),variant="X11 coordinate space")
-            op("click",["--x","200","--y","230"],event_count("up"),click_prep)
+            op("click",["--x","200","--y","230"],event_count("up"),click_prep,variant="X11 pointer coordinates")
             op("click",["--rect","190,220,210,240"],event_count("up"),click_prep,variant="X11 rectangle center")
-            op("click",["--screen","--x","200","--y","230"],event_count("up"),click_prep,variant="X11 physical pixels")
-            op("click",["--id",wid,"--x","100","--y","130"],event_count("up"),click_prep,variant="X11 window coordinates")
             op("double-click",["--x","200","--y","230"],event_count("up",2),click_prep)
             op("drag",["--x1","200","--y1","230","--x2","300","--y2","250"],event_count("up"),click_prep)
             op("type",["Hello 123"],text_is("Hello 123"),prep_text)
@@ -981,7 +976,7 @@ Gtk.main()
                 pixel_peer = ("ImageMagick", [image_magick, "-window", "root", "-crop", "1x1+10+10",
                                             "-depth", "8", "RGB:-"], verify_peer_pixel, None)
             op("screen pixels",["--points","10,10"],eq(b"10,10 R=18 G=52 B=86 A=255"),peer=pixel_peer,variant="X11 single point")
-            op("screen pixels",["--points","10,10;11,11"],contains(b"R=18 G=52 B=86"))
+            op("screen pixels",["--points","10,10;11,11"],contains(b"R=18 G=52 B=86"),variant="X11 multiple points")
             op("screen pixels",["--all"],lambda b:require(len(b)==1280*720*4 and b[(10*1280+10)*4:(10*1280+10)*4+4]==bytes([18,52,86,255]),"raw pixel size/value"),variant="X11 raw RGBA")
             def benchmark_png_capture(path, flags, width, height, crop=None):
                 variant = "X11 region pixel parity" if crop else "X11 desktop pixel parity"
@@ -1042,8 +1037,8 @@ Gtk.main()
             if any(tuple(case.split()) in paths for case in hash_cases) or selected_case("screen watch", "unchanged hash stream"):
                 h = solid_region_hash("123456")
                 initial = "0x" + h.decode()
-                op("screen hash",["--rect","0,0,20,20"],eq(h))
-                op("wait stable",["--rect","0,0,20,20","--poll","10ms","--stable","2"],eq(h))
+                op("screen hash",["--rect","0,0,20,20"],eq(h),variant="X11 region")
+                op("wait stable",["--rect","0,0,20,20","--poll","10ms","--stable","2"],eq(h),variant="X11 sample stability")
                 op("wait stable",["--rect","0,0,20,20","--poll","10ms","--stable","2","--initial",initial],eq(h),variant="X11 initial hash")
                 op("screen watch",["--rect","0,0,20,20","--poll","10ms","--duration","100ms"],contains(h),
                    variant="unchanged hash stream")
