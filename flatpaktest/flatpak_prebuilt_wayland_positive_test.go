@@ -192,7 +192,7 @@ func TestFlatpakPrebuiltWlrootsCapabilityAndEffects(t *testing.T) {
 	h.env = env
 
 	// Query canonical pf info on the actual installed Flatpak.
-	infoJSON, infoErr, infoCode := h.run(t, repo, "run", appID, "info", "--output=json")
+	infoJSON, infoErr, infoCode := h.run(t, repo, "run", appID, "info", "--json")
 	if infoCode != 0 {
 		t.Fatalf("installed Flatpak info failed: %d %q", infoCode, infoErr)
 	}
@@ -251,7 +251,7 @@ func TestFlatpakPrebuiltWlrootsCapabilityAndEffects(t *testing.T) {
 		t.Fatalf("invalid native Wayland window geometry: %+v", targetWindow.Rect)
 	}
 
-	stdout, stderr, code := h.run(t, repo, "run", appID, "input", "click",
+	stdout, stderr, code := h.run(t, repo, "run", appID, "click",
 		fmt.Sprintf("--x=%d", x), fmt.Sprintf("--y=%d", y))
 	if !infoReport.Capabilities["input"].Supported {
 		if code == 0 || !strings.Contains(stderr, "no backend available for Wayland desktop") {
@@ -290,7 +290,7 @@ func TestFlatpakPrebuiltWlrootsCapabilityAndEffects(t *testing.T) {
 	// Sway advertises zwlr_screencopy; the released Flatpak must also
 	// actually capture compositor pixels, not just claim screen capability.
 	pngBytes, captureErr, captureCode := h.run(t, repo, "run", appID,
-		"screen", "grab", "--rect", "0,0,64,48", "--out", "-")
+		"screenshot", "--rect", "0,0,64,48", "--out", "-")
 	if captureCode != 0 {
 		t.Fatalf("installed Flatpak could not capture native Wayland compositor: code=%d err=%q", captureCode, captureErr)
 	}

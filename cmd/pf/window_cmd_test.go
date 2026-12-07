@@ -47,13 +47,13 @@ func TestScreenPixelActionsRefuseMixedScaleMultiOutputMosaics(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			in := &coordinateTestInput{Inputter: &pftest.Inputter{}, space: input.CoordinateSpaceInfo{Kind: input.CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1}}
 			outs := &outputTestLister{outs: tc.outs}
-			_, stderr, code := captureRunIO(t, []string{"input", "click-screen", "--x", "700", "--y", "400"}, func(*cliConfig) sessionOpener {
+			_, stderr, code := captureRunIO(t, []string{"click", "--screen", "--x", "700", "--y", "400"}, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) {
 					return pftest.NewWithOutputs(nil, in, nil, outs, nil), nil
 				}
 			})
 			if code == 0 || len(in.Calls) != 0 {
-				t.Fatalf("unsupported output mosaic was accepted: code=%d stderr=%q calls=%v", code, stderr, in.Calls)
+				t.Fatalf("unknown flag: --output mosaic was accepted: code=%d stderr=%q calls=%v", code, stderr, in.Calls)
 			}
 		})
 	}
@@ -65,7 +65,7 @@ func TestScreenPixelActionFailsClosedAfterHotplugChangesTopology(t *testing.T) {
 		{Name: "first", Available: true, Geometry: output.Geometry{W: 1600, H: 900}, ResolutionW: 1920, ResolutionH: 1080, ScaleNumerator: 6, ScaleDenominator: 5},
 	}}
 	run := func() (string, int) {
-		_, stderr, code := captureRunIO(t, []string{"input", "click-screen", "--x", "960", "--y", "540"}, func(*cliConfig) sessionOpener {
+		_, stderr, code := captureRunIO(t, []string{"click", "--screen", "--x", "960", "--y", "540"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.NewWithOutputs(nil, in, nil, outs, nil), nil
 			}
@@ -166,16 +166,16 @@ func TestWindowCommandsReportRealActionRejectionWithoutFalseSuccess(t *testing.T
 		args   []string
 		action string
 	}{
-		{"activate", []string{"window", "activate", "Editor"}, "activate"},
-		{"activate-id", []string{"window", "activate-id", "private-id"}, "activate"},
-		{"move", []string{"window", "move", "--title", "Editor", "--x", "12", "--y", "23"}, "move"},
-		{"resize", []string{"window", "resize", "--title", "Editor", "--w", "101", "--h", "102"}, "resize"},
-		{"fullscreen", []string{"window", "fullscreen", "Editor"}, "fullscreen"},
-		{"unfullscreen", []string{"window", "unfullscreen", "Editor"}, "unfullscreen"},
-		{"close", []string{"window", "close", "Editor"}, "close"},
-		{"close-id", []string{"window", "close-id", "private-id"}, "close"},
-		{"minimize", []string{"window", "minimize", "Editor"}, "minimize"},
-		{"maximize", []string{"window", "maximize", "Editor"}, "maximize"},
+		{"activate", []string{"window", "activate", "--window-contains", "Editor"}, "activate"},
+		{"activate-id", []string{"window", "activate", "--id", "private-id"}, "activate"},
+		{"move", []string{"window", "move", "--window-contains", "Editor", "--x", "12", "--y", "23"}, "move"},
+		{"resize", []string{"window", "resize", "--window-contains", "Editor", "--w", "101", "--h", "102"}, "resize"},
+		{"fullscreen", []string{"window", "fullscreen", "--window-contains", "Editor"}, "fullscreen"},
+		{"unfullscreen", []string{"window", "unfullscreen", "--window-contains", "Editor"}, "unfullscreen"},
+		{"close", []string{"window", "close", "--window-contains", "Editor"}, "close"},
+		{"close-id", []string{"window", "close", "--id", "private-id"}, "close"},
+		{"minimize", []string{"window", "minimize", "--window-contains", "Editor"}, "minimize"},
+		{"maximize", []string{"window", "maximize", "--window-contains", "Editor"}, "maximize"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,15 +220,13 @@ func TestWindowCLIPropagatesOutputDisconnection(t *testing.T) {
 		failAt, expectedWrites int
 	}{
 		{"plain list", []string{"window", "list"}, 1, 1},
-		{"JSON list", []string{"window", "list", "--output=json"}, 1, 1},
+		{"JSON list", []string{"window", "list", "--json"}, 1, 1},
 		{"active title", []string{"window", "active"}, 1, 1},
-		{"geometry plain", []string{"window", "get-geometry", "Editor"}, 1, 1},
-		{"geometry JSON", []string{"window", "get-geometry", "Editor", "--output=json"}, 1, 1},
-		{"find by title first line", []string{"window", "find-by-title", "Editor"}, 1, 1},
-		{"find by title second line", []string{"window", "find-by-title", "Editor"}, 2, 2},
-		{"find by title third line", []string{"window", "find-by-title", "Editor"}, 3, 3},
-		{"activate by title", []string{"window", "activate", "Editor", "--verify=false"}, 1, 1},
-		{"activate by ID", []string{"window", "activate-id", "editor-id", "--verify=false"}, 1, 1},
+		{"geometry plain", []string{"window", "geometry", "--window-contains", "Editor"}, 1, 1},
+		{"geometry JSON", []string{"window", "geometry", "--window-contains", "Editor", "--json"}, 1, 1},
+		{"find by title first line", []string{"window", "find", "title:Editor", "--one"}, 1, 1},
+		{"activate by title", []string{"window", "activate", "--window-contains", "Editor", "--verify=false"}, 1, 1},
+		{"activate by ID", []string{"window", "activate", "--id", "editor-id", "--verify=false"}, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manager := &pftest.Manager{Lists: [][]window.Info{{info}}, Titles: []string{"Editor"}}
@@ -263,14 +261,14 @@ func TestWindowCLIInvalidLocalArgumentsDoNotOpenDesktopSession(t *testing.T) {
 	}{
 		{"unknown list output", []string{"window", "list", "--output", "toml"}},
 		{"invalid find match", []string{"window", "find", "unknown-field=value"}},
-		{"invalid wait-for match", []string{"window", "wait-for", "unknown-field=value"}},
-		{"invalid wait-close match", []string{"window", "wait-close", "unknown-field=value"}},
-		{"invalid wait-for poll", []string{"window", "wait-for", "title=Editor", "--poll", "wrong"}},
-		{"invalid wait-for timeout", []string{"window", "wait-for", "title=Editor", "--timeout", "wrong"}},
-		{"invalid wait-close poll", []string{"window", "wait-close", "title=Editor", "--poll", "wrong"}},
-		{"invalid wait-close timeout", []string{"window", "wait-close", "title=Editor", "--timeout", "wrong"}},
-		{"invalid move x", []string{"window", "move", "--title", "Editor", "--x", "wrong"}},
-		{"invalid move y", []string{"window", "move", "--title", "Editor", "--y", "wrong"}},
+		{"invalid wait-for match", []string{"window", "wait", "unknown-field=value"}},
+		{"invalid wait-close match", []string{"window", "wait", "--until", "absent", "unknown-field=value"}},
+		{"invalid wait-for poll", []string{"window", "wait", "title=Editor", "--poll", "wrong"}},
+		{"invalid wait-for timeout", []string{"window", "wait", "title=Editor", "--timeout", "wrong"}},
+		{"invalid wait-close poll", []string{"window", "wait", "--until", "absent", "title=Editor", "--poll", "wrong"}},
+		{"invalid wait-close timeout", []string{"window", "wait", "--until", "absent", "title=Editor", "--timeout", "wrong"}},
+		{"invalid move x", []string{"window", "move", "--window-contains", "Editor", "--x", "wrong"}},
+		{"invalid move y", []string{"window", "move", "--window-contains", "Editor", "--y", "wrong"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -302,29 +300,29 @@ func TestWindowExtendedCLIBehaviorsAndInvalidInputFailClosed(t *testing.T) {
 		ok       bool
 	}{
 		{"plain list", []string{"window", "list"}, []window.Info{info}, nil, "Editor - file.txt", true},
-		{"JSON list", []string{"window", "list", "--output=json"}, []window.Info{info}, nil, "\"NativeID\":\"id-editor\"", true},
+		{"JSON list", []string{"window", "list", "--json"}, []window.Info{info}, nil, "\"NativeID\":\"id-editor\"", true},
 		{"empty list", []string{"window", "list"}, nil, nil, "", true},
-		{"invalid output format", []string{"window", "list", "--output=csv"}, []window.Info{info}, nil, "unknown output format", false},
+		{"invalid output format", []string{"window", "list", "--output=csv"}, []window.Info{info}, nil, "unknown flag: --output", false},
 		{"active title", []string{"window", "active"}, []window.Info{info}, []string{"Editor - file.txt"}, "Editor - file.txt", true},
-		{"geometry plain", []string{"window", "get-geometry", "Editor"}, []window.Info{info}, nil, "12,21,652,501", true},
-		{"geometry JSON", []string{"window", "get-geometry", "Editor", "--output=json"}, []window.Info{info}, nil, "\"w\":640", true},
-		{"geometry wrong format", []string{"window", "get-geometry", "Editor", "--output=xml"}, []window.Info{info}, nil, "invalid --output", false},
-		{"find by title", []string{"window", "find-by-title", "Editor"}, []window.Info{info}, nil, "pid=445", true},
-		{"visible", []string{"window", "is-visible", "Editor"}, []window.Info{info}, nil, "true", true},
-		{"not visible", []string{"window", "is-visible", "Absent"}, []window.Info{info}, nil, "false", true},
-		{"unknown stable ID", []string{"window", "activate-id", "unknown"}, []window.Info{info}, nil, "not found", false},
-		{"activate by stable ID", []string{"window", "activate-id", "id-editor", "--verify=false"}, []window.Info{info}, nil, "activation requested", true},
-		{"close by stable ID", []string{"window", "close-id", "id-editor"}, []window.Info{info}, nil, "close requested", true},
-		{"close by title", []string{"window", "close", "Editor"}, []window.Info{info}, nil, "closed: Editor", true},
-		{"minimize by title", []string{"window", "minimize", "Editor"}, []window.Info{info}, nil, "minimized: Editor", true},
-		{"maximize by title", []string{"window", "maximize", "Editor"}, []window.Info{info}, nil, "maximized: Editor", true},
-		{"fullscreen by title", []string{"window", "fullscreen", "Editor"}, []window.Info{info}, nil, "fullscreen: Editor", true},
-		{"unfullscreen by title", []string{"window", "unfullscreen", "Editor"}, []window.Info{info}, nil, "unfullscreen: Editor", true},
-		{"resize invalid dimension", []string{"window", "resize", "--title=Editor", "--w=0", "--h=300"}, []window.Info{info}, nil, "invalid", false},
-		{"resize normal", []string{"window", "resize", "--title=Editor", "--w=320", "--h=240"}, []window.Info{info}, nil, "resized", true},
-		{"move preserve x", []string{"window", "move", "--title=Editor", "--x=keep", "--y=41"}, []window.Info{info}, nil, "12,41", true},
-		{"move preserve y", []string{"window", "move", "--title=Editor", "--x=-11", "--y=keep"}, []window.Info{info}, nil, "-11,21", true},
-		{"move bad x", []string{"window", "move", "--title=Editor", "--x=NaN", "--y=2"}, []window.Info{info}, nil, "invalid", false},
+		{"geometry plain", []string{"window", "geometry", "--window-contains", "Editor"}, []window.Info{info}, nil, "12,21,652,501", true},
+		{"geometry JSON", []string{"window", "geometry", "--window-contains", "Editor", "--json"}, []window.Info{info}, nil, "\"w\":640", true},
+		{"geometry wrong format", []string{"window", "geometry", "--window-contains", "Editor", "--output=xml"}, []window.Info{info}, nil, "unknown flag: --output", false},
+		{"find by title", []string{"window", "find", "title~=Editor", "--one"}, []window.Info{info}, nil, "pid=445", true},
+		{"visible", []string{"window", "exists", "--window-contains", "Editor"}, []window.Info{info}, nil, "true", true},
+		{"not visible", []string{"window", "exists", "--window-contains", "Absent"}, []window.Info{info}, nil, "false", true},
+		{"unknown stable ID", []string{"window", "activate", "--id", "unknown"}, []window.Info{info}, nil, "not found", false},
+		{"activate by stable ID", []string{"window", "activate", "--id", "id-editor", "--verify=false"}, []window.Info{info}, nil, "activation requested", true},
+		{"close by stable ID", []string{"window", "close", "--id", "id-editor"}, []window.Info{info}, nil, "close requested", true},
+		{"close by title", []string{"window", "close", "--window-contains", "Editor"}, []window.Info{info}, nil, "closed: Editor", true},
+		{"minimize by title", []string{"window", "minimize", "--window-contains", "Editor"}, []window.Info{info}, nil, "minimized: Editor", true},
+		{"maximize by title", []string{"window", "maximize", "--window-contains", "Editor"}, []window.Info{info}, nil, "maximized: Editor", true},
+		{"fullscreen by title", []string{"window", "fullscreen", "--window-contains", "Editor"}, []window.Info{info}, nil, "fullscreen: Editor", true},
+		{"unfullscreen by title", []string{"window", "unfullscreen", "--window-contains", "Editor"}, []window.Info{info}, nil, "unfullscreen: Editor", true},
+		{"resize invalid dimension", []string{"window", "resize", "--window-contains=Editor", "--w=0", "--h=300"}, []window.Info{info}, nil, "invalid", false},
+		{"resize normal", []string{"window", "resize", "--window-contains=Editor", "--w=320", "--h=240"}, []window.Info{info}, nil, "resized", true},
+		{"move preserve x", []string{"window", "move", "--window-contains=Editor", "--x=keep", "--y=41"}, []window.Info{info}, nil, "12,41", true},
+		{"move preserve y", []string{"window", "move", "--window-contains=Editor", "--x=-11", "--y=keep"}, []window.Info{info}, nil, "-11,21", true},
+		{"move bad x", []string{"window", "move", "--window-contains=Editor", "--x=NaN", "--y=2"}, []window.Info{info}, nil, "invalid", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -356,9 +354,9 @@ func TestWindowFindAndWaitCLISyntheticStateAndTimeouts(t *testing.T) {
 		{"find by title", []string{"window", "find", "title=Editor"}, []window.Info{{NativeID: "w-100", ID: 100, Title: "Editor", AppID: "org.editor", Active: true}}, "Editor", true},
 		{"find by ID", []string{"window", "find", "id=100"}, []window.Info{{NativeID: "w-100", ID: 100, Title: "Editor", AppID: "org.editor"}}, "Editor", true},
 		{"find missing", []string{"window", "find", "title=Missing"}, []window.Info{{NativeID: "w-100", Title: "Editor"}}, "not found", false},
-		{"wait existing", []string{"window", "wait-for", "title=Editor", "--poll", "1ms", "--timeout", "150ms"}, []window.Info{{NativeID: "w-100", Title: "Editor"}}, "Editor", true},
-		{"wait missing expires", []string{"window", "wait-for", "title=Missing", "--poll", "1ms", "--timeout", "20ms"}, nil, "deadline exceeded", false},
-		{"wait close missing is immediate", []string{"window", "wait-close", "title=Missing", "--poll", "1ms", "--timeout", "150ms"}, nil, "", true},
+		{"wait existing", []string{"window", "wait", "title=Editor", "--poll", "1ms", "--timeout", "150ms"}, []window.Info{{NativeID: "w-100", Title: "Editor"}}, "Editor", true},
+		{"wait missing expires", []string{"window", "wait", "title=Missing", "--poll", "1ms", "--timeout", "20ms"}, nil, "deadline exceeded", false},
+		{"wait close missing is immediate", []string{"window", "wait", "--until", "absent", "title=Missing", "--poll", "1ms", "--timeout", "150ms"}, nil, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr := &pftest.Manager{Lists: [][]window.Info{tc.matches}}
@@ -383,7 +381,7 @@ func TestWindowFindOneJSON(t *testing.T) {
 			matches = append(matches, window.Info{NativeID: fmt.Sprintf("editor-%d", i), Title: "Editor"})
 		}
 		mgr := &pftest.Manager{Lists: [][]window.Info{matches}}
-		out, stderr, code := captureRunIO(t, []string{"window", "find", "title=Editor", "--one", "--json"}, func(*cliConfig) sessionOpener {
+		out, stderr, code := captureRunIO(t, []string{"window", "find", "title:Editor", "--one", "--json"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, mgr, nil), nil }
 		})
 		if count != 1 {
@@ -443,11 +441,11 @@ func TestKDETileAndFloatCommandsPreserveLateFailures(t *testing.T) {
 		want          string
 		action        string
 	}{
-		{name: "tile authorization", args: []string{"window", "tile", "Editor", "--x=13", "--y=17"}, openerFailure: denied, want: denied.Error()},
-		{name: "float authorization", args: []string{"window", "float", "Editor"}, openerFailure: denied, want: denied.Error()},
-		{name: "tile missing target", args: []string{"window", "tile", "Missing", "--x=13", "--y=17"}, missing: true, want: "not found"},
-		{name: "tile verification read fails", args: []string{"window", "tile", "Editor", "--x=13", "--y=17"}, stale: true, want: "native window tiling not confirmed", action: "tile:uuid-a"},
-		{name: "float verification read fails", args: []string{"window", "float", "Editor"}, stale: true, want: "native window floating not confirmed", action: "float:uuid-a"},
+		{name: "tile authorization", args: []string{"window", "tile", "--window-contains", "Editor", "--x=13", "--y=17"}, openerFailure: denied, want: denied.Error()},
+		{name: "float authorization", args: []string{"window", "float", "--window-contains", "Editor"}, openerFailure: denied, want: denied.Error()},
+		{name: "tile missing target", args: []string{"window", "tile", "--window-contains", "Missing", "--x=13", "--y=17"}, missing: true, want: "not found"},
+		{name: "tile verification read fails", args: []string{"window", "tile", "--window-contains", "Editor", "--x=13", "--y=17"}, stale: true, want: "native window tiling not confirmed", action: "tile:uuid-a"},
+		{name: "float verification read fails", args: []string{"window", "float", "--window-contains", "Editor"}, stale: true, want: "native window floating not confirmed", action: "float:uuid-a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newKDEWindowState()
@@ -602,34 +600,34 @@ func TestWindowAndScreenCommandsPropagateDesktopAuthorizationDenial(t *testing.T
 		args []string
 	}{
 		{"window list", []string{"window", "list"}},
-		{"window list JSON", []string{"window", "list", "--output", "json"}},
-		{"window activate", []string{"window", "activate", "Editor"}},
-		{"window activate by id", []string{"window", "activate-id", "window-id"}},
+		{"window list JSON", []string{"window", "list", "--json"}},
+		{"window activate", []string{"window", "activate", "--window-contains", "Editor"}},
+		{"window activate by id", []string{"window", "activate", "--id", "window-id"}},
 		{"window active title", []string{"window", "active"}},
-		{"window move", []string{"window", "move", "--title", "Editor", "--x", "11", "--y", "20"}},
-		{"window resize", []string{"window", "resize", "--title", "Editor", "--w", "300", "--h", "200"}},
-		{"window fullscreen", []string{"window", "fullscreen", "Editor"}},
-		{"window unfullscreen", []string{"window", "unfullscreen", "Editor"}},
+		{"window move", []string{"window", "move", "--window-contains", "Editor", "--x", "11", "--y", "20"}},
+		{"window resize", []string{"window", "resize", "--window-contains", "Editor", "--w", "300", "--h", "200"}},
+		{"window fullscreen", []string{"window", "fullscreen", "--window-contains", "Editor"}},
+		{"window unfullscreen", []string{"window", "unfullscreen", "--window-contains", "Editor"}},
 		{"window find", []string{"window", "find", "title=Editor"}},
-		{"window wait", []string{"window", "wait-for", "title=Editor"}},
-		{"window wait close", []string{"window", "wait-close", "title=Editor"}},
-		{"window geometry", []string{"window", "get-geometry", "Editor"}},
-		{"window by title", []string{"window", "find-by-title", "Editor"}},
-		{"window visible", []string{"window", "is-visible", "Editor"}},
+		{"window wait", []string{"window", "wait", "title=Editor"}},
+		{"window wait close", []string{"window", "wait", "--until", "absent", "title=Editor"}},
+		{"window geometry", []string{"window", "geometry", "--window-contains", "Editor"}},
+		{"window by title", []string{"window", "find", "title:Editor", "--one"}},
+		{"window visible", []string{"window", "exists", "--window-contains", "Editor"}},
 		{"window watch", []string{"window", "watch"}},
-		{"window close", []string{"window", "close", "Editor"}},
-		{"window close id", []string{"window", "close-id", "window-id"}},
-		{"window minimize", []string{"window", "minimize", "Editor"}},
-		{"screen grab", []string{"screen", "grab", "--rect", "0,0,2,2"}},
+		{"window close", []string{"window", "close", "--window-contains", "Editor"}},
+		{"window close id", []string{"window", "close", "--id", "window-id"}},
+		{"window minimize", []string{"window", "minimize", "--window-contains", "Editor"}},
+		{"screenshot", []string{"screenshot", "--rect", "0,0,2,2"}},
 		{"screen hash", []string{"screen", "hash", "--rect", "0,0,2,2"}},
-		{"screen pixel", []string{"screen", "pixel", "--x", "1", "--y", "1"}},
-		{"screen all pixels", []string{"screen", "get-all-pixels"}},
-		{"screen grab region", []string{"screen", "grab-region", "--rect", "0,0,2,2"}},
+		{"screen pixel", []string{"screen", "pixels", "--points", "1,1"}},
+		{"screen all pixels", []string{"screen", "pixels", "--all"}},
+		{"screenshot region", []string{"screenshot", "--rect", "0,0,2,2"}},
 		{"screen watch", []string{"screen", "watch", "--duration", "1ms"}},
 		{"screen resolution", []string{"screen", "resolution"}},
-		{"screen wait predicate", []string{"screen", "wait-for-fn", "--timeout", "1ms"}},
-		{"screen wait settle", []string{"screen", "wait-for-settle", "--timeout", "1ms"}},
-		{"screen pixel batch", []string{"screen", "get-multiple-pixels", "--points", "1,2;3,4"}},
+		{"screen wait predicate", []string{"wait", "predicate", "--timeout", "1ms"}},
+		{"screen wait settle", []string{"wait", "settle", "--timeout", "1ms"}},
+		{"screen pixel batch", []string{"screen", "pixels", "--points", "1,2;3,4"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -663,8 +661,8 @@ func TestWindowWaitForZeroPollUsesSafeDefaultAndFindMissingRemainsError(t *testi
 		want      string
 		wantError bool
 	}{
-		{name: "zero interval", args: []string{"wait-for", "title=Editor", "--poll=0s", "--timeout=200ms"}, want: "Editor"},
-		{name: "find missing", args: []string{"find-by-title", "Missing"}, want: "not found", wantError: true},
+		{name: "zero interval", args: []string{"wait", "title=Editor", "--poll=0s", "--timeout=200ms"}, want: "Editor"},
+		{name: "find missing", args: []string{"find", "title:Missing", "--one"}, want: "not found", wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := windowCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, backend, nil), nil }, nil)
@@ -692,7 +690,7 @@ func TestScreenWatchZeroPollUsesBoundedDefault(t *testing.T) {
 	cmd := screenCmd(func(context.Context) (*perfuncted.Session, error) { opens++; return pftest.New(sc, nil, nil, nil), nil })
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"watch", "--rect=0,0,2,2", "--poll=0s", "--duration=15ms", "--output=json"})
+	cmd.SetArgs([]string{"watch", "--rect=0,0,2,2", "--poll=0s", "--duration=15ms", "--json"})
 	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(io.Discard)
@@ -724,8 +722,8 @@ func TestWindowCLIReportsVerifiedFocusOnlyAfterSelectedWindowBecomesActive(t *te
 		name string
 		args []string
 	}{
-		{"title", []string{"window", "activate", "Editor", "--verify-timeout=250ms", "--verify-poll=1ms"}},
-		{"stable ID", []string{"window", "activate-id", "editor", "--verify-timeout=250ms", "--verify-poll=1ms"}},
+		{"title", []string{"window", "activate", "--window-contains", "Editor", "--verify-timeout=250ms", "--verify-poll=1ms"}},
+		{"stable ID", []string{"window", "activate", "--id", "editor", "--verify-timeout=250ms", "--verify-poll=1ms"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inactive := window.Info{NativeID: "editor", Title: "Editor", Active: false}
@@ -749,7 +747,7 @@ func TestWindowCLIReportsVerifiedFocusOnlyAfterSelectedWindowBecomesActive(t *te
 func TestWindowCLIReportsVerifiedCloseOnlyAfterTargetDisappears(t *testing.T) {
 	info := window.Info{NativeID: "dialog", Title: "Save dialog"}
 	mgr := &pftest.Manager{Lists: [][]window.Info{{info}, {info}, {}}}
-	out, stderr, code := captureRunIO(t, []string{"window", "close-id", "dialog", "--verify", "--verify-timeout=250ms", "--verify-poll=1ms"}, func(*cliConfig) sessionOpener {
+	out, stderr, code := captureRunIO(t, []string{"window", "close", "--id", "dialog", "--verify", "--verify-timeout=250ms", "--verify-poll=1ms"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
 			return pftest.New(nil, nil, mgr, nil), nil
 		}
@@ -780,9 +778,9 @@ func TestWindowCommandsRejectStaleWindowInfoBeforeOutputOrMutation(t *testing.T)
 		args []string
 	}{
 		{"list matches", []string{"window", "find", "title:Editor"}},
-		{"move using existing position", []string{"window", "move", "--title", "Editor", "--x", "-", "--y", "13"}},
-		{"get geometry", []string{"window", "get-geometry", "Editor"}},
-		{"find title", []string{"window", "find-by-title", "Editor"}},
+		{"move using existing position", []string{"window", "move", "--window-contains", "Editor", "--x", "-", "--y", "13"}},
+		{"get geometry", []string{"window", "geometry", "--window-contains", "Editor"}},
+		{"find title", []string{"window", "find", "title:Editor", "--one"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manager := &disappearingInfoWindowManager{
@@ -820,24 +818,24 @@ func TestSyntheticWindowCommandsAcrossLifecycle(t *testing.T) {
 		activated string
 	}{
 		{"list plain", []string{"window", "list"}, "Editor", ""},
-		{"list json", []string{"window", "list", "--output", "json"}, `"Title":"Editor"`, ""},
+		{"list json", []string{"window", "list", "--json"}, `"Title":"Editor"`, ""},
 		{"active title", []string{"window", "active"}, "Editor", ""},
-		{"activate", []string{"window", "activate", "Editor"}, "activation verified", "desktop-window"},
-		{"move keep x", []string{"window", "move", "--title", "Editor", "--y", "350"}, "to 100,350", ""},
-		{"move keep y", []string{"window", "move", "--title", "Editor", "--x", "205"}, "to 205,200", ""},
-		{"resize", []string{"window", "resize", "--title", "Editor", "--w", "320", "--h", "180"}, "320x180", ""},
-		{"fullscreen", []string{"window", "fullscreen", "Editor"}, "fullscreen: Editor", ""},
-		{"unfullscreen", []string{"window", "unfullscreen", "Editor"}, "unfullscreen: Editor", ""},
-		{"get geometry", []string{"window", "get-geometry", "Editor"}, "100,200,740,680", ""},
-		{"get geometry json", []string{"window", "get-geometry", "Editor", "--output", "json"}, `"x":100`, ""},
-		{"find by title", []string{"window", "find-by-title", "Editor"}, "x=100 y=200", ""},
-		{"visible", []string{"window", "is-visible", "Editor"}, "true", ""},
-		{"not visible", []string{"window", "is-visible", "Absent"}, "false", ""},
-		{"close", []string{"window", "close", "Editor"}, "closed: Editor", ""},
-		{"minimize", []string{"window", "minimize", "Editor"}, "minimized: Editor", ""},
-		{"maximize", []string{"window", "maximize", "Editor"}, "maximized: Editor", ""},
-		{"activate stable ID", []string{"window", "activate-id", "desktop-window"}, "activation verified", "desktop-window"},
-		{"close stable ID", []string{"window", "close-id", "desktop-window"}, "close requested", ""},
+		{"activate", []string{"window", "activate", "--window-contains", "Editor"}, "activation verified", "desktop-window"},
+		{"move keep x", []string{"window", "move", "--window-contains", "Editor", "--y", "350"}, "to 100,350", ""},
+		{"move keep y", []string{"window", "move", "--window-contains", "Editor", "--x", "205"}, "to 205,200", ""},
+		{"resize", []string{"window", "resize", "--window-contains", "Editor", "--w", "320", "--h", "180"}, "320x180", ""},
+		{"fullscreen", []string{"window", "fullscreen", "--window-contains", "Editor"}, "fullscreen: Editor", ""},
+		{"unfullscreen", []string{"window", "unfullscreen", "--window-contains", "Editor"}, "unfullscreen: Editor", ""},
+		{"get geometry", []string{"window", "geometry", "--window-contains", "Editor"}, "100,200,740,680", ""},
+		{"get geometry json", []string{"window", "geometry", "--window-contains", "Editor", "--json"}, `"x":100`, ""},
+		{"find by title", []string{"window", "find", "title:Editor", "--one"}, "app_id=editor", ""},
+		{"visible", []string{"window", "exists", "--window-contains", "Editor"}, "true", ""},
+		{"not visible", []string{"window", "exists", "--window-contains", "Absent"}, "false", ""},
+		{"close", []string{"window", "close", "--window-contains", "Editor"}, "closed: Editor", ""},
+		{"minimize", []string{"window", "minimize", "--window-contains", "Editor"}, "minimized: Editor", ""},
+		{"maximize", []string{"window", "maximize", "--window-contains", "Editor"}, "maximized: Editor", ""},
+		{"activate stable ID", []string{"window", "activate", "--id", "desktop-window"}, "activation verified", "desktop-window"},
+		{"close stable ID", []string{"window", "close", "--id", "desktop-window"}, "close requested", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -857,12 +855,12 @@ func TestSyntheticWindowCommandsAcrossLifecycle(t *testing.T) {
 
 func TestSyntheticWindowCommandsFailClosedOnBackendErrors(t *testing.T) {
 	for _, cmd := range [][]string{
-		{"window", "list"}, {"window", "active"}, {"window", "activate", "Editor"},
-		{"window", "move", "--title", "Editor", "--x", "10", "--y", "20"},
-		{"window", "resize", "--title", "Editor"}, {"window", "fullscreen", "Editor"},
-		{"window", "unfullscreen", "Editor"}, {"window", "get-geometry", "Editor"},
-		{"window", "is-visible", "Editor"}, {"window", "close", "Editor"},
-		{"window", "minimize", "Editor"}, {"window", "maximize", "Editor"},
+		{"window", "list"}, {"window", "active"}, {"window", "activate", "--window-contains", "Editor"},
+		{"window", "move", "--window-contains", "Editor", "--x", "10", "--y", "20"},
+		{"window", "resize", "--window-contains", "Editor"}, {"window", "fullscreen", "--window-contains", "Editor"},
+		{"window", "unfullscreen", "--window-contains", "Editor"}, {"window", "geometry", "--window-contains", "Editor"},
+		{"window", "exists", "--window-contains", "Editor"}, {"window", "close", "--window-contains", "Editor"},
+		{"window", "minimize", "--window-contains", "Editor"}, {"window", "maximize", "--window-contains", "Editor"},
 	} {
 		t.Run(strings.Join(cmd, "_"), func(t *testing.T) {
 			mgr := &pftest.Manager{Err: errors.New("synthetic compositor disconnected")}
@@ -882,18 +880,18 @@ func TestSyntheticInputCommandsHaveRealSideEffects(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"move", []string{"input", "move", "--x", "17", "--y", "24"}, "move:17,24"},
-		{"click", []string{"input", "click", "--x", "17", "--y", "24", "--repeat", "3"}, "click:17,24"},
-		{"double click", []string{"input", "double-click", "--x", "17", "--y", "24"}, "mousedown"},
-		{"drag", []string{"input", "drag-and-drop", "--x1", "1", "--y1", "2", "--x2", "50", "--y2", "60"}, "move:50,60"},
-		{"center", []string{"input", "click-center", "--rect", "10,20,30,40"}, "click:20,30"},
+		{"move", []string{"move", "--x", "17", "--y", "24"}, "move:17,24"},
+		{"click", []string{"click", "--x", "17", "--y", "24", "--repeat", "3"}, "click:17,24"},
+		{"double click", []string{"double-click", "--x", "17", "--y", "24"}, "mousedown"},
+		{"drag", []string{"drag", "--x1", "1", "--y1", "2", "--x2", "50", "--y2", "60"}, "move:50,60"},
+		{"center", []string{"click", "--rect", "10,20,30,40"}, "click:20,30"},
 		{"type", []string{"type", "literal text"}, "type-literal:literal text"},
-		{"keydown", []string{"input", "keydown", "a"}, "down:a"},
-		{"keyup", []string{"input", "keyup", "a"}, "up:a"},
-		{"scroll up", []string{"input", "scroll", "up", "--clicks", "2"}, "scroll-up:2"},
-		{"scroll down", []string{"input", "scroll", "down", "--clicks", "2"}, "scroll-down:2"},
-		{"scroll left", []string{"input", "scroll", "left", "--clicks", "2"}, "scroll-left:2"},
-		{"scroll right", []string{"input", "scroll", "right", "--clicks", "2"}, "scroll-right:2"},
+		{"keydown", []string{"keydown", "a"}, "down:a"},
+		{"keyup", []string{"keyup", "a"}, "up:a"},
+		{"scroll up", []string{"scroll", "up", "--clicks", "2"}, "scroll-up:2"},
+		{"scroll down", []string{"scroll", "down", "--clicks", "2"}, "scroll-down:2"},
+		{"scroll left", []string{"scroll", "left", "--clicks", "2"}, "scroll-left:2"},
+		{"scroll right", []string{"scroll", "right", "--clicks", "2"}, "scroll-right:2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := &pftest.Inputter{}
@@ -951,10 +949,10 @@ func TestWindowReadCommandsRejectBackendFailuresWithoutResults(t *testing.T) {
 		args []string
 	}{
 		{"plain list", []string{"window", "list"}},
-		{"JSON list", []string{"window", "list", "--output=json"}},
+		{"JSON list", []string{"window", "list", "--json"}},
 		{"active title", []string{"window", "active"}},
-		{"activate by native id", []string{"window", "activate-id", "existing-id"}},
-		{"close by native id", []string{"window", "close-id", "existing-id"}},
+		{"activate by native id", []string{"window", "activate", "--id", "existing-id"}},
+		{"close by native id", []string{"window", "close", "--id", "existing-id"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opens := 0
@@ -1004,8 +1002,8 @@ func TestWindowIDCLICommandsWorkWithDuplicateTitles(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"activate-by-id", []string{"window", "activate-id", "uuid-two", "--verify=false"}, "activation requested"},
-		{"close-by-id", []string{"window", "close-id", "uuid-two"}, "close requested"},
+		{"activate-by-id", []string{"window", "activate", "--id", "uuid-two", "--verify=false"}, "activation requested"},
+		{"close-by-id", []string{"window", "close", "--id", "uuid-two"}, "close requested"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "uuid-one", Title: "Duplicate"}, {NativeID: "uuid-two", Title: "Duplicate"}}}}
@@ -1094,16 +1092,16 @@ func TestWindowMutationsDoNotAcknowledgeFailedSynchronization(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"activate by title", []string{"window", "activate", "Editor"}},
-		{"activate by id", []string{"window", "activate-id", "editor-id"}},
-		{"move", []string{"window", "move", "--title", "Editor", "--x", "23", "--y", "24"}},
-		{"resize", []string{"window", "resize", "--title", "Editor", "--w", "640", "--h", "480"}},
-		{"fullscreen", []string{"window", "fullscreen", "Editor"}},
-		{"unfullscreen", []string{"window", "unfullscreen", "Editor"}},
-		{"close by id", []string{"window", "close-id", "editor-id"}},
-		{"close by title", []string{"window", "close", "Editor"}},
-		{"minimize", []string{"window", "minimize", "Editor"}},
-		{"maximize", []string{"window", "maximize", "Editor"}},
+		{"activate by title", []string{"window", "activate", "--window-contains", "Editor"}},
+		{"activate by id", []string{"window", "activate", "--id", "editor-id"}},
+		{"move", []string{"window", "move", "--window-contains", "Editor", "--x", "23", "--y", "24"}},
+		{"resize", []string{"window", "resize", "--window-contains", "Editor", "--w", "640", "--h", "480"}},
+		{"fullscreen", []string{"window", "fullscreen", "--window-contains", "Editor"}},
+		{"unfullscreen", []string{"window", "unfullscreen", "--window-contains", "Editor"}},
+		{"close by id", []string{"window", "close", "--id", "editor-id"}},
+		{"close by title", []string{"window", "close", "--window-contains", "Editor"}},
+		{"minimize", []string{"window", "minimize", "--window-contains", "Editor"}},
+		{"maximize", []string{"window", "maximize", "--window-contains", "Editor"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			failure := errors.New("synthetic compositor sync barrier failed")
@@ -1132,7 +1130,7 @@ func TestWaitClosePropagatesCompositorQueryFailure(t *testing.T) {
 	}, nil)
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"wait-close", "title=Editor", "--poll=1ms", "--timeout=200ms"})
+	cmd.SetArgs([]string{"wait", "--until", "absent", "title=Editor", "--poll=1ms", "--timeout=200ms"})
 	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(io.Discard)
@@ -1151,7 +1149,7 @@ func TestMaximizePropagatesSessionAuthorizationFailure(t *testing.T) {
 	cmd := windowCmd(func(context.Context) (*perfuncted.Session, error) { opens++; return nil, denied }, nil)
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"maximize", "Editor"})
+	cmd.SetArgs([]string{"maximize", "--window-contains", "Editor"})
 	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(io.Discard)
@@ -1170,7 +1168,7 @@ func TestMaximizeMissingTargetRefusesMutation(t *testing.T) {
 	cmd := windowCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }, nil)
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"maximize", "Editor"})
+	cmd.SetArgs([]string{"maximize", "--window-contains", "Editor"})
 	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(io.Discard)
@@ -1196,7 +1194,7 @@ func TestWindowWatchCancellationDuringEnumerationExitsCleanly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	manager := &cancellingWatchManager{Manager: &pftest.Manager{}, cancel: cancel}
-	stdout, stderr, code := captureRunIOContext(ctx, t, []string{"window", "watch", "--output", "json"}, func(*cliConfig) sessionOpener {
+	stdout, stderr, code := captureRunIOContext(ctx, t, []string{"window", "watch", "--json"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
 			return pftest.New(nil, nil, manager, nil), nil
 		}
@@ -1218,7 +1216,7 @@ func TestWindowWatchEmitsOnlyChangedSnapshots(t *testing.T) {
 		}, nil)
 		var out bytes.Buffer
 		cmd.SetOut(&out)
-		cmd.SetArgs([]string{"watch", "--output", "json"})
+		cmd.SetArgs([]string{"watch", "--json"})
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		if err := cmd.ExecuteContext(ctx); err != nil {
@@ -1282,7 +1280,7 @@ func TestWindowWatchPropagatesBackendAndStreamFailures(t *testing.T) {
 			cmd.SetErr(io.Discard)
 			cmd.SilenceUsage = true
 			cmd.SilenceErrors = true
-			cmd.SetArgs([]string{"watch", "--output", tc.mode})
+			cmd.SetArgs(withTestJSON([]string{"watch"}, tc.mode))
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			err := cmd.ExecuteContext(ctx)
@@ -1326,7 +1324,7 @@ func (m *selectorRecordingManager) UnfullscreenByID(_ context.Context, id string
 }
 
 func TestWindowOptionalStableIDSelectors(t *testing.T) {
-	for _, name := range []string{"move", "resize", "minimize", "maximize", "fullscreen", "unfullscreen", "get-geometry"} {
+	for _, name := range []string{"move", "resize", "minimize", "maximize", "fullscreen", "unfullscreen", "geometry"} {
 		t.Run(name, func(t *testing.T) {
 			for _, tc := range []struct {
 				label, id string
@@ -1359,7 +1357,7 @@ func TestWindowOptionalStableIDSelectors(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if name == "get-geometry" {
+					if name == "geometry" {
 						if len(m.actions) != 0 || out.String() != "10,20,310,220\n" {
 							t.Fatalf("geometry out=%q actions=%v", out.String(), m.actions)
 						}
@@ -1376,10 +1374,10 @@ func TestWindowOptionalStableIDSelectors(t *testing.T) {
 }
 
 func TestWindowOptionalIDRejectsConflictsBeforeOpening(t *testing.T) {
-	for _, name := range []string{"move", "resize", "minimize", "maximize", "fullscreen", "unfullscreen", "get-geometry"} {
+	for _, name := range []string{"move", "resize", "minimize", "maximize", "fullscreen", "unfullscreen", "geometry"} {
 		title := []string{"Editor"}
 		if name == "move" || name == "resize" {
-			title = []string{"--title", "Editor"}
+			title = []string{"--window-contains", "Editor"}
 		}
 		for _, args := range [][]string{{name}, {name, "--id", ""}, append([]string{name, "--id", "target"}, title...)} {
 			t.Run(strings.Join(args, "/"), func(t *testing.T) {
@@ -1439,7 +1437,7 @@ func TestWindowOptionalIDDispatchFailureAndCancellation(t *testing.T) {
 
 func TestWindowOptionalIDGeometryJSONUsesReportedTitle(t *testing.T) {
 	m := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "target", Title: "Reported title", X: 10, Y: 20, W: 300, H: 200}}}}
-	out, stderr, code := captureRunIO(t, []string{"window", "get-geometry", "--id", "target", "--output", "json"}, func(*cliConfig) sessionOpener {
+	out, stderr, code := captureRunIO(t, []string{"window", "geometry", "--id", "target", "--json"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, m, nil), nil }
 	})
 	if code != 0 || !strings.Contains(out, `"title":"Reported title"`) || !strings.Contains(out, `"w":300`) {
@@ -1496,7 +1494,7 @@ func TestWaylandXTestInfoExplicitlyWarnsAboutNativeWindows(t *testing.T) {
 
 func TestClickWindowCLIRejectsMissingTargetBeforeOpening(t *testing.T) {
 	opened := false
-	_, _, code := captureRunIO(t, []string{"input", "click-window", "--x", "15", "--y", "20"}, func(*cliConfig) sessionOpener {
+	_, _, code := captureRunIO(t, []string{"click", "--id", "", "--x", "15", "--y", "20"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) { opened = true; return nil, nil }
 	})
 	if code == 0 || opened {
@@ -1508,7 +1506,7 @@ var _ = input.CoordinateSpaceLogical
 
 func TestActivateByTitleVerificationRejectsUnfocusedTarget(t *testing.T) {
 	m := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "one", Title: "Test Focus", Active: false}}}}
-	_, stderr, code := captureRunIO(t, []string{"window", "activate", "Test Focus", "--verify", "--verify-timeout", "150ms", "--verify-poll", "5ms"}, func(*cliConfig) sessionOpener {
+	_, stderr, code := captureRunIO(t, []string{"window", "activate", "--window-contains", "Test Focus", "--verify", "--verify-timeout", "150ms", "--verify-poll", "5ms"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, m, nil), nil }
 	})
 	if code == 0 || (!strings.Contains(stderr, "never reported active") && !strings.Contains(stderr, "context deadline exceeded")) {
@@ -1517,7 +1515,7 @@ func TestActivateByTitleVerificationRejectsUnfocusedTarget(t *testing.T) {
 }
 func TestCloseByIDVerificationRequiresWindowDisappearance(t *testing.T) {
 	m := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "one", Title: "Dialog"}}}}
-	_, stderr, code := captureRunIO(t, []string{"window", "close-id", "one", "--verify", "--verify-timeout", "150ms", "--verify-poll", "5ms"}, func(*cliConfig) sessionOpener {
+	_, stderr, code := captureRunIO(t, []string{"window", "close", "--id", "one", "--verify", "--verify-timeout", "150ms", "--verify-poll", "5ms"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, m, nil), nil }
 	})
 	if code == 0 || (!strings.Contains(stderr, "remains open") && !strings.Contains(stderr, "context deadline exceeded")) {
@@ -1527,7 +1525,7 @@ func TestCloseByIDVerificationRequiresWindowDisappearance(t *testing.T) {
 
 func TestActivateByIDVerificationConfirmsActualFocus(t *testing.T) {
 	m := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "id-one", Title: "Duplicate", Active: false}, {NativeID: "id-two", Title: "Duplicate", Active: false}}}}
-	_, stderr, code := captureRunIO(t, []string{"window", "activate-id", "id-two", "--verify", "--verify-timeout", "150ms", "--verify-poll", "5ms"}, func(*cliConfig) sessionOpener {
+	_, stderr, code := captureRunIO(t, []string{"window", "activate", "--id", "id-two", "--verify", "--verify-timeout", "150ms", "--verify-poll", "5ms"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, m, nil), nil }
 	})
 	if code == 0 || (!strings.Contains(stderr, "never reported active") && !strings.Contains(stderr, "context deadline exceeded")) {
@@ -1596,11 +1594,11 @@ func TestCanonicalWindowActionSelectors(t *testing.T) {
 		invalid bool
 	}{
 		{[]string{"window", "activate", "--window", "Editor", "--verify=false"}, "exact", false},
-		{[]string{"window", "activate", "--window-id", "other", "--verify=false"}, "other", false},
+		{[]string{"window", "activate", "--id", "other", "--verify=false"}, "other", false},
 		{[]string{"window", "activate", "--window-contains", "Other", "--verify=false"}, "other", false},
-		{[]string{"window", "activate", "Editor", "--verify=false"}, "", true},
-		{[]string{"window", "activate", "--window", "Editor", "--window-id", "other"}, "", true},
-		{[]string{"window", "close", "--window-id", "other"}, "", false},
+		{[]string{"window", "activate", "--window-contains", "Editor", "--verify=false"}, "", true},
+		{[]string{"window", "activate", "--window", "Editor", "--id", "other"}, "", true},
+		{[]string{"window", "close", "--id", "other"}, "", false},
 	} {
 		mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "exact", Title: "Editor"}, {NativeID: "other", Title: "Other Editor"}}}}
 		out, stderr, code := captureRunIO(t, tc.args, func(*cliConfig) sessionOpener {

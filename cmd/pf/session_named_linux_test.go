@@ -70,7 +70,7 @@ func TestNamedCommandsLifecycle(t *testing.T) {
 				var out bytes.Buffer
 				cmd.SetOut(&out)
 				cmd.SetErr(&out)
-				args := []string{op, "--output", mode}
+				args := withTestJSON([]string{op}, mode)
 				if op != "list" {
 					args = append(args, o.Record().Name)
 				}

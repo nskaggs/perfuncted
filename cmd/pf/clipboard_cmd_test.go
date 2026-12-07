@@ -137,7 +137,7 @@ func TestExplicitPasteCommand(t *testing.T) {
 	}
 }
 
-func TestRemovedInputAliasesFailBeforeOpening(t *testing.T) {
+func TestRemovedCLIFormsFailBeforeOpening(t *testing.T) {
 	out, stderr, code := captureRunIO(t, []string{"input"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
 			t.Fatal("input help opened a session")
@@ -150,6 +150,26 @@ func TestRemovedInputAliasesFailBeforeOpening(t *testing.T) {
 	for _, args := range [][]string{
 		{"input", "type", "hello"},
 		{"input", "paste", "hello"},
+		{"input", "sendkeys", "hello"},
+		{"input", "click-window", "--id", "42", "--x", "1", "--y", "2"},
+		{"input", "location"},
+		{"input", "coordinate-space"},
+		{"input", "sync"},
+		{"screen", "grab"},
+		{"screen", "grab-region"},
+		{"screen", "pixel", "--x", "1", "--y", "2"},
+		{"screen", "watch", "--output", "json"},
+		{"window", "activate-id", "42"},
+		{"window", "active-info"},
+		{"window", "cursor"},
+		{"window", "wait-close", "title=Editor"},
+		{"window", "move", "--title", "Editor", "--x", "2"},
+		{"window", "geometry", "--window-id", "42"},
+		{"window", "activate", "--window-title", "Editor"},
+		{"select-file", "--path", "file.txt"},
+		{"find", "text", "--query", "Save"},
+		{"find", "image", "--template", "button.png"},
+		{"a11y", "action", "--action", "press"},
 		{"type", "--preserve-clipboard", "hello"},
 		{"clipboard", "get", "--primary"},
 	} {

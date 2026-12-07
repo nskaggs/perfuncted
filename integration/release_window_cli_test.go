@@ -29,8 +29,8 @@ func certifyReleaseWindowCapture(t *testing.T, ctx context.Context, s *suite, bi
 	}
 	dir := t.TempDir()
 	metaPath := filepath.Join(dir, "metadata.json")
-	for _, selector := range [][]string{{"--window-id", info.StableID()}, {"--window-title", info.Title}} {
-		args := append([]string{"screen", "grab", "--out", "-", "--metadata", metaPath}, selector...)
+	for _, selector := range [][]string{{"--id", info.StableID()}, {"--window", info.Title}} {
+		args := append([]string{"screenshot", "--out", "-", "--metadata", metaPath}, selector...)
 		cmd := exec.CommandContext(ctx, binary, args...)
 		cmd.Env = s.rt.EnvList()
 		var stderr bytes.Buffer
@@ -59,7 +59,7 @@ func certifyReleaseWindowCapture(t *testing.T, ctx context.Context, s *suite, bi
 	if s.mode == displayHeadlessWayland || s.mode == displayNestedWayland {
 		output := filepath.Join(dir, "unsupported.png")
 		metadata := filepath.Join(dir, "unsupported.json")
-		cmd := exec.CommandContext(ctx, binary, "screen", "grab", "--window-id", info.StableID(), "--background", "--out", output, "--metadata", metadata)
+		cmd := exec.CommandContext(ctx, binary, "screenshot", "--id", info.StableID(), "--background", "--out", output, "--metadata", metadata)
 		cmd.Env = s.rt.EnvList()
 		if out, err := cmd.CombinedOutput(); err == nil {
 			t.Fatalf("Wayland background capture incorrectly succeeded: %s", out)

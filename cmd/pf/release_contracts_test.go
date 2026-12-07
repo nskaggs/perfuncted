@@ -23,7 +23,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// The ledger must cover every runnable command, specify a real test or
+// The ledger must cover every runnable leaf command, specify a real test or
 // mandatory native script, and never use an unmapped placeholder. A source
 // reference is not proof of an assertion; its strength is explicit.
 func TestReleaseCommandCoverageInventory(t *testing.T) {
@@ -55,7 +55,7 @@ func TestReleaseCommandCoverageInventory(t *testing.T) {
 		if cmd.Hidden || cmd.Name() == "help" {
 			return
 		}
-		if cmd.Runnable() {
+		if cmd.Runnable() && !cmd.HasSubCommands() {
 			path := strings.TrimPrefix(cmd.CommandPath(), "pf ")
 			status, ok := ledger[path]
 			if !ok {

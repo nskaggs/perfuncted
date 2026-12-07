@@ -124,7 +124,7 @@ source = replace(
 )
 if pointer_count != 100:
     for line in source.splitlines():
-        if "f.write_text(''.join(f'input move" in line or "xc=['xdotool']" in line:
+        if "f.write_text(''.join(f'move" in line or "xc=['xdotool']" in line:
             source = replace(source, line, line.replace("range(100)", f"range({pointer_count})"))
 if case_name in ("window geometry", "window geometry 25 clients"):
     if case_name.endswith("25 clients"):
@@ -252,7 +252,7 @@ query_end = source.index("    f=d/'windows.pf'", query_start)
 source = source[:query_start] + f"""    query_counts = {query_counts!r}
     for query_name, count in query_counts.items():
         queries = d / f'queries-{{count}}.pf'
-        queries.write_text('input location\\n' * count)
+        queries.write_text('cursor\\n' * count)
         query_args = {scope}
         add(query_name, {{'pf run' + (' --input-only' if query_args else ''): p('run', *query_args, str(queries)),
                          'xdotool chain': x(*(['getmouselocation'] * count))}},
@@ -262,7 +262,7 @@ if "100 moves and pointer queries single process" in selected_cases:
     source = replace(
         source, "    f=d/'windows.pf'",
         f"""    f=d/'move-queries.pf'
-    f.write_text(''.join(f'input move --x {{x}} --y {{y}}\\ninput location\\n' for x, y in expected_moves))
+    f.write_text(''.join(f'move --x {{x}} --y {{y}}\\ncursor\\n' for x, y in expected_moves))
     chain = [part for x, y in expected_moves for part in ('mousemove', str(x), str(y), 'getmouselocation')]
     add('100 moves and pointer queries single process',
         {{'pf run' + (' --input-only' if {scope} else ''): p('run', *{scope}, str(f)),
@@ -272,11 +272,11 @@ if "100 moves and pointer queries single process" in selected_cases:
 if "pointer location" in selected_cases:
     source = replace(
         source, "    f=d/'windows.pf'",
-        """    add('pointer location', {'pf': p('input', 'location'),
+        """    add('pointer location', {'pf': p('cursor'),
                              'xdotool': x('getmouselocation')}, prep=reset_pointer)
     f=d/'windows.pf'""",
     )
-source = replace(source, "window list --output json\\n", "window list\\n")
+source = replace(source, "window list --json\\n", "window list\\n")
 inventory_runs = {
     "1 window inventory single process": 1,
     "100 window inventories single process": 100,
@@ -362,7 +362,7 @@ if case_name.startswith("raw RGBA "):
     assert len(expected_pixels) == {w * h * 4}
     expected_sha256 = hashlib.sha256(expected_pixels).digest()
     del expected_pixels
-    add({case_name!r}, {{'pf': p('screen','get-all-pixels'), 'ImageMagick': native_capture}})
+    add({case_name!r}, {{'pf': p('screen','pixels','--all'), 'ImageMagick': native_capture}})
     rng=random.Random(42)""",
     )
     source = replace(
@@ -390,7 +390,7 @@ if case_name.startswith("full PNG "):
         return hashlib.sha256(rgb).digest()
 
     expected_pixels = pixels(expected_png)
-    add({case_name!r}, {{'pf': p('screen','grab','--out',str(candidate_png)),
+    add({case_name!r}, {{'pf': p('screenshot','--out',str(candidate_png)),
                       'ImageMagick': ['import','-window','root',str(native_png)]}}, reps=8)
     rng=random.Random(42)""",
     )

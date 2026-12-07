@@ -50,7 +50,7 @@ def results(mode,env):
         r=checked(x('getmouselocation','--shell'),env).decode().splitlines()
         return tuple(int(a.split('=')[1]) for a in r[:2])
     def prep_click():
-        checked(p('input','move','--x','200','--y','230'),env); time.sleep(.025)
+        checked(p('move','--x','200','--y','230'),env); time.sleep(.025)
     payload='the quick brown fox jumps over 12345'
     cases=[]
     def add(name,tools,prep=lambda:None,verify=lambda b:None, reps=12):
@@ -58,14 +58,14 @@ def results(mode,env):
     if mode!='X11': return
     payload='the quick brown fox jumps over 12345'
     f=d/'moves.pf'
-    f.write_text(''.join(f'input move --x {200+i%2*100} --y 230\n' for i in range(100)))
+    f.write_text(''.join(f'move --x {200+i%2*100} --y 230\n' for i in range(100)))
     xc=['xdotool']+sum([['mousemove',str(200+i%2*100),'230'] for i in range(100)],[])
     add('100 moves single process',{'pf run':p('run',str(f)),'xdotool chain':xc},verify=lambda b:wait_for(lambda:pointer()==(300,230),1),reps=12)
-    f=d/'queries.pf';f.write_text('input location\n'*100)
+    f=d/'queries.pf';f.write_text('cursor\n'*100)
     add('100 pointer queries single process',{'pf run':p('run',str(f)),'xdotool chain':x(*(['getmouselocation']*100))},reps=12)
-    f=d/'windows.pf';f.write_text('window list --output json\n'*100)
+    f=d/'windows.pf';f.write_text('window list --json\n'*100)
     add('100 window lists single process',{'pf run':p('run',str(f)),'xdotool chain':x(*(['search','--onlyvisible','--name','^PF Benchmark Fixture$']*100))},reps=8)
-    add('window geometry',{'pf':p('window','get-geometry','--id',wid),'xdotool':x('getwindowgeometry',wid)},reps=12)
+    add('window geometry',{'pf':p('window','geometry','--id',wid),'xdotool':x('getwindowgeometry',wid)},reps=12)
     add('window move',{'pf':p('window','move','--id',wid,'--x','160','--y','180'),'xdotool':x('windowmove',wid,'160','180'),'wmctrl':[wm,'-ir',hex(int(wid)),'-e','0,160,180,-1,-1']},prep=lambda:(checked(x('windowmove',wid,'100','100'),env),time.sleep(.025)),verify=lambda b:verify_event(b,'geometry'),reps=10)
     checked(['xclip','-selection','clipboard','-i'],env) if False else None
     r=s.Popen(['xclip','-selection','clipboard','-i'],env=env,stdin=s.PIPE,stdout=s.DEVNULL,stderr=s.DEVNULL);r.communicate(b'Perfuncted fixture clipboard 123')

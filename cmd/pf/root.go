@@ -200,32 +200,6 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 	}
-	var rootJSON bool
-	root.PersistentFlags().BoolVar(&rootJSON, "json", false, "request JSON on commands supporting JSON output")
-	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
-		if !root.PersistentFlags().Changed("json") {
-			return nil
-		}
-		if local := cmd.LocalNonPersistentFlags().Lookup("json"); local != nil {
-			if !rootJSON {
-				return nil
-			}
-			if local.Changed && local.Value.String() != "true" {
-				return fmt.Errorf("--json conflicts with --json=false")
-			}
-			return cmd.Flags().Set("json", "true")
-		}
-		if output := cmd.Flags().Lookup("output"); output != nil {
-			if !rootJSON {
-				return nil
-			}
-			if output.Changed && !strings.EqualFold(output.Value.String(), "json") {
-				return fmt.Errorf("--json conflicts with --output")
-			}
-			return cmd.Flags().Set("output", "json")
-		}
-		return fmt.Errorf("unknown flag: --json (unsupported for %s)", cmd.CommandPath())
-	}
 	root.PersistentFlags().BoolVar(&cfg.nested, "nested", false,
 		"start and target a new nested Wayland session")
 	root.PersistentFlags().BoolVar(&cfg.traceActions, "trace-actions", cfg.traceActions,
@@ -292,19 +266,23 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 	add("screen", func() *cobra.Command {
 		return screenCmd(screenOpen, openRequiredOptional(openPFFactory, cfg, perfuncted.CapabilityOutputs, perfuncted.CapabilityScreen), screenWindowOpen)
 	})
-	if group == "input location" {
-		input := inputCommandGroup()
-		input.AddCommand(inputLocationCmd(inputOpen, inputWindowOpen))
-		root.AddCommand(input)
-	}
-	add("input", func() *cobra.Command {
+	add("cursor", func() *cobra.Command { return inputLocationCmd(inputOpen, inputWindowOpen, windowOpen) })
+	if group == "key" {
+		root.AddCommand(keyboardTextCmd(inputOpen, inputWindowOpen, inputCommandSync(cfg), true))
+	} else if group != "cursor" && isInputCommandGroup(group) {
 		pointerOpen := func(ctx context.Context) (*perfuncted.Session, error) {
 			scoped := *cfg
 			scoped.pointerInput = true
 			return openRequired(openPFFactory, &scoped, perfuncted.CapabilityInput)(ctx)
 		}
-		return inputCmd(inputOpen, cfg, inputWindowOpen, inputOutputOpen, inputDialogOpen, inputObserverOpen, pointerOpen)
-	})
+		commands := inputCmd(inputOpen, cfg, inputWindowOpen, inputOutputOpen, inputDialogOpen, inputObserverOpen, pointerOpen)
+		for _, command := range commands.Commands() {
+			if command.Name() != "cursor" && (group == "" || group == command.Name()) {
+				commands.RemoveCommand(command)
+				root.AddCommand(command)
+			}
+		}
+	}
 	add("type", func() *cobra.Command {
 		return keyboardTextCmd(inputOpen, inputWindowOpen, inputCommandSync(cfg), false)
 	})
@@ -318,6 +296,8 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 	add("launch", func() *cobra.Command { return windowLaunchCmd(windowOpen, cfg, startWindowProcess) })
 	add("desktop", func() *cobra.Command { return desktopCmd(windowOpen) })
 	add("output", func() *cobra.Command { return outputCmd(outputOpen) })
+	add("screenshot", func() *cobra.Command { return screenshotCmd(screenOpen, screenWindowOpen) })
+	add("wait", func() *cobra.Command { return visualWaitCmd(screenOpen) })
 	add("find", func() *cobra.Command { return findCmd(screenOpen) })
 	add("run", func() *cobra.Command { return runCmd(allOpen, cfg, inputOpen) })
 	add("workflow", workflowCmd)
@@ -328,12 +308,37 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 	add("session", sessionCmd)
 	add("docs", func() *cobra.Command { return docsCmd(root) })
 	add("version", versionCmd)
+	requireKnownSubcommands(root)
 	return root
+}
+
+// Cobra shows help and succeeds for an unknown operand on a non-runnable
+// command group. Keep bare group help, but fail on removed or mistyped commands.
+func requireKnownSubcommands(parent *cobra.Command) {
+	for _, command := range parent.Commands() {
+		if !command.HasSubCommands() {
+			continue
+		}
+		if !command.Runnable() {
+			command.Args = cobra.NoArgs
+			command.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
+		}
+		requireKnownSubcommands(command)
+	}
 }
 
 func envBool(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func isInputCommandGroup(group string) bool {
+	switch group {
+	case "", "input", "key", "move", "click", "double-click", "drag", "scroll", "keydown", "keyup", "mousedown", "mouseup", "cursor", "select-file", "sync":
 		return true
 	default:
 		return false

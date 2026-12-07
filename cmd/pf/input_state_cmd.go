@@ -12,7 +12,7 @@ import (
 )
 
 func inputStateCmd(openObserver sessionOpener) *cobra.Command {
-	var keyName, lockName, buttonName, output string
+	var keyName, lockName, buttonName string
 	cmd := &cobra.Command{
 		Use:   "state",
 		Short: "Query one current key, lock, or mouse-button state",
@@ -26,9 +26,6 @@ separate from whether the Caps Lock key is held.`,
 		Example: "pf input state --key shift\npf input state --lock capslock\npf input state --button left",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if output != "json" {
-				return fmt.Errorf("unsupported output %q (use json)", output)
-			}
 			var kind, value string
 			for _, selector := range [...]struct{ kind, value string }{
 				{"key", keyName}, {"lock", lockName}, {"button", buttonName},
@@ -46,7 +43,6 @@ separate from whether the Caps Lock key is held.`,
 	cmd.Flags().StringVar(&keyName, "key", "", "named key or modifier to query")
 	cmd.Flags().StringVar(&lockName, "lock", "", "lock-key state to query (capslock, numlock, scrolllock)")
 	cmd.Flags().StringVar(&buttonName, "button", "", "mouse button to query (left, middle, right, button4, button5)")
-	cmd.Flags().StringVar(&output, "output", "json", "output format: json")
 	return cmd
 }
 

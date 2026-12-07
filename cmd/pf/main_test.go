@@ -108,7 +108,7 @@ func TestVersionFlagAndArgumentFormsKeepRootSemantics(t *testing.T) {
 		wantCode         int
 	}{
 		{name: "help", args: []string{"version", "--help"}, wantOutput: "Usage:", wantCode: 0},
-		{name: "root JSON unsupported", args: []string{"--json", "version"}, wantOutput: "unsupported for pf version", wantCode: 1},
+		{name: "root JSON unsupported", args: []string{"--json", "version"}, wantOutput: "unknown flag: --json", wantCode: 1},
 		{name: "extra argument", args: []string{"version", "extra"}, wantOutput: "unknown command \"extra\"", wantCode: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

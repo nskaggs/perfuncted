@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/nskaggs/perfuncted/main/scripts/ins
 To capture a covered window, use its exact ID from `pf window list`:
 
 ```sh
-pf screen grab --window-id "$WINDOW_ID" --background --out window.png --metadata window.json
+pf screenshot --id "$WINDOW_ID" --background --out window.png --metadata window.json
 ```
 
 The authorized KWin ScreenShot2 backend returns the window frame, including
@@ -83,14 +83,14 @@ With Dolphin open:
 
 ```sh
 pf window list
-pf window move --title Dolphin --x 120 --y 80
+pf window move --window Dolphin --x 120 --y 80
 pf window activate --window-contains Dolphin
-pf input move --x 420 --y 260
-pf input click --x 420 --y 260
+pf move --x 420 --y 260
+pf click --x 420 --y 260
 pf a11y find --app Dolphin --role button --name Back
 pf a11y click --app Dolphin --role button --name Back
-pf input sendkeys '{ctrl+l}'
-pf screen grab --out screenshot.png
+pf key '{ctrl+l}'
+pf screenshot --out screenshot.png
 ```
 
 `pf type` sends literal keyboard input without changing the clipboard.
@@ -102,16 +102,34 @@ GNOME), typing fails instead of silently pasting.
 text published by applications to the desktop primary selection, without
 changing the ordinary clipboard.
 
+A click without a mode uses the input backend’s pointer coordinates. Use
+`pf click --screen --x X --y Y` for physical screen pixels, `--id ID` or
+`--window TITLE` for window-relative coordinates, `--capture FILE` for image
+pixels from window screenshot metadata, or `--rect X0,Y0,X1,Y1` for a rectangle
+center. Use `pf move --dx DX --dy DY` for a relative move.
+
+`pf screenshot --out -` writes PNG bytes to stdout. On a native host the
+default file is `/tmp/pf-grab.png`. Flatpak defaults to stdout and needs a
+redirect or explicit path. `pf screen pixels --all` writes packed RGBA.
+Use `pf screen pixels --points "10,20;30,40" --json` for selected samples.
+
+Use `pf window active --json` for the active window’s structured identity.
+`pf window wait title=Editor --until absent` waits until every match disappears.
+`pf cursor --space` reports the input coordinate space, while
+`pf cursor --compositor` requires a position from the window compositor.
+
 Run a sequence of commands from a regular file with `pf run task.pf`, or use
-`pf run -` to read commands from standard input.
+`pf run -` to read commands from standard input. Give script window actions
+`--id`, `--window`, or `--window-contains` to select a target explicitly.
+`window select title=Editor` sets the target for subsequent actions without a selector.
 
 ## Capabilities
 
 | Capability | Example commands |
 | --- | --- |
-| Windows and virtual desktops | `pf window list`, `pf window activate-id`, `pf desktop list` |
-| Keyboard and pointer | `pf type`, `pf input click-window`, `pf input move` |
-| Screenshots and visual search | `pf screen grab`, `pf find image`, `pf find text` |
+| Windows and virtual desktops | `pf window list`, `pf window activate --id`, `pf desktop list` |
+| Keyboard and pointer | `pf type`, `pf click`, `pf move` |
+| Screenshots and visual search | `pf screenshot`, `pf find image`, `pf find text` |
 | Accessibility | `pf a11y find`, `pf a11y click`, `pf a11y wait` |
 | Scripts and workflows | `pf run`, `pf workflow status` |
 | Managed sessions | `pf session start`, `pf session check` |

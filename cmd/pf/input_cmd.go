@@ -30,24 +30,30 @@ func inputCommandGroup() *cobra.Command {
 	return &cobra.Command{
 		Use:   "input",
 		Short: "Mouse and keyboard injection",
-		Long:  "Mouse and keyboard injection. X11 XTEST and wlroots virtual keyboard input use zero artificial key delay by default. Use --delay on pf type or pf input sendkeys to override pacing (0 to 1s); PF_X11_INPUT_DELAY and PF_WAYLAND_KEY_DELAY remain environment defaults. Other input backends and mouse hold intervals have independent timing policies.",
+		Long:  "Mouse and keyboard injection. X11 XTEST and wlroots virtual keyboard input use zero artificial key delay by default. Use --delay on pf type or pf key to override pacing (0 to 1s); PF_X11_INPUT_DELAY and PF_WAYLAND_KEY_DELAY remain environment defaults. Other input backends and mouse hold intervals have independent timing policies.",
 		Args:  cobra.NoArgs,
 		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 }
 
-func inputLocationCmd(openPF, openInputWindow sessionOpener) *cobra.Command {
-	var locationOutput string
+func inputLocationCmd(openPF, openInputWindow, openWindow sessionOpener) *cobra.Command {
+	var locationOutputJSON, space, compositor bool
 	location := &cobra.Command{
-		Use:   "location",
-		Short: "Print current pointer location",
+		Use:   "cursor",
+		Short: "Inspect pointer location or input coordinate space",
 		Long:  "Print current pointer location as x,y or JSON. JSON reports fresh GNOME global logical coordinates (1:1) or X11 root framebuffer pixels (native 1:1, not monitor scaling). Signed coordinates and origin zero are valid. observedAt is the local observation receipt time, not an atomic guarantee for subsequent input. Portal/EIS, virtual pointer, uinput and unverified KDE routes return unsupported in JSON; plain output retains its existing fallback.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if locationOutput != "plain" && locationOutput != "json" {
-				return fmt.Errorf("invalid location output %q", locationOutput)
+			if (cmd.Flags().Changed("space") && (cmd.Flags().Changed("compositor") || cmd.Flags().Changed("json"))) || (cmd.Flags().Changed("compositor") && cmd.Flags().Changed("json")) {
+				return fmt.Errorf("--json, --space and --compositor are mutually exclusive")
 			}
-			if locationOutput == "plain" {
+			if space {
+				return writePointerCoordinateSpace(cmd, openPF)
+			}
+			if compositor {
+				return writeCompositorCursor(cmd, openWindow)
+			}
+			if !locationOutputJSON {
 				return locatePointer(cmd.Context(), openPF, openInputWindow, cmd.OutOrStdout())
 			}
 			pf, err := openPF(contextutil.WithPointerQueryStartup(cmd.Context()))
@@ -63,8 +69,23 @@ func inputLocationCmd(openPF, openInputWindow sessionOpener) *cobra.Command {
 		},
 	}
 
-	location.Flags().StringVar(&locationOutput, "output", "plain", "Output format: plain or json (authoritative input provider only)")
+	location.Flags().BoolVar(&space, "space", false, "report input backend coordinate space without querying the cursor")
+	location.Flags().BoolVar(&compositor, "compositor", false, "require cursor coordinates from the window compositor")
+	addJSONFlag(location, &locationOutputJSON)
 	return location
+}
+
+func writePointerCoordinateSpace(cmd *cobra.Command, openPF sessionOpener) error {
+	pf, err := openPF(cmd.Context())
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	info, err := pf.Input().WithContext(cmd.Context()).PointerCoordinateSpace()
+	if err != nil {
+		return err
+	}
+	return writeCLIOutput(cmd.OutOrStdout(), "kind=%s scaleX=%g scaleY=%g\n", info.Kind, info.ScaleX, info.ScaleY)
 }
 
 func locatePointer(ctx context.Context, openPF, openInputWindow sessionOpener, out io.Writer) error {
@@ -258,7 +279,8 @@ func inputCmd(
 	if len(inputWindowOpeners) > 4 {
 		openPointer = inputWindowOpeners[4]
 	}
-	cmd := inputCommandGroup()
+	cmd := &cobra.Command{Use: "pf"}
+	advanced := inputCommandGroup()
 	syncIf := inputCommandSync(cfg)
 
 	var mx, my, button int
@@ -282,11 +304,74 @@ func inputCmd(
 		c.Flags().Uint64Var(&motionSeed, "seed", 0, "variation seed")
 	}
 
+	var relX, relY int
+	var verifyRelative bool
+	moveBy := func(cmd *cobra.Command) error {
+		if openInputWindow == nil {
+			return fmt.Errorf("relative pointer movement requires window capability")
+		}
+		pf, err := openInputWindow(cmd.Context())
+		if err != nil {
+			return err
+		}
+		defer pf.Close()
+		space, err := pf.Input().WithContext(cmd.Context()).PointerCoordinateSpace()
+		if err != nil {
+			return err
+		}
+		// KWin cursorPos is compositor-logical; never add its values to
+		// physical framebuffer or unverified device coordinates.
+		if string(space.Kind) != "global-logical" || space.ScaleX != 1 || space.ScaleY != 1 {
+			return fmt.Errorf("cannot safely move relative to KWin cursor in pointer space %s with scale %g,%g", space.Kind, space.ScaleX, space.ScaleY)
+		}
+		x, y, err := pf.Input().WithContext(cmd.Context()).PointerLocation()
+		if err != nil && errors.Is(err, perfuncted.ErrUnsupported) {
+			x, y, err = pf.Windows().WithContext(cmd.Context()).CursorPosition()
+		}
+		if err != nil {
+			return err
+		}
+		maxInt := int(^uint(0) >> 1)
+		minInt := -maxInt - 1
+		if (relX > 0 && x > maxInt-relX) || (relX < 0 && x < minInt-relX) ||
+			(relY > 0 && y > maxInt-relY) || (relY < 0 && y < minInt-relY) {
+			return fmt.Errorf("relative movement overflows pointer coordinates")
+		}
+		destX, destY := x+relX, y+relY
+		if err := pf.Input().WithContext(cmd.Context()).MouseMove(destX, destY); err != nil {
+			return err
+		}
+		if err := syncIf(cmd.Context(), pf); err != nil {
+			return err
+		}
+		if verifyRelative {
+			verifiedX, verifiedY, readErr := pf.Windows().WithContext(cmd.Context()).CursorPosition()
+			if readErr != nil {
+				return fmt.Errorf("relative pointer position verification: %w", readErr)
+			}
+			if verifiedX != destX || verifiedY != destY {
+				return fmt.Errorf("relative pointer move unverified: requested %d,%d, observed %d,%d", destX, destY, verifiedX, verifiedY)
+			}
+		}
+		return writeCLIOutput(cmd.OutOrStdout(), "moved relative by %d,%d to %d,%d\n", relX, relY, destX, destY)
+	}
 	move := &cobra.Command{
 		Use:   "move",
-		Short: "Move mouse to absolute coordinates",
+		Short: "Move the pointer to coordinates or by a relative offset",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			flags := cmd.Flags()
+			if flags.Changed("dx") || flags.Changed("dy") {
+				for _, flag := range []string{"x", "y", "from-x", "from-y", "duration", "easing", "curve", "variation", "seed"} {
+					if flags.Changed(flag) {
+						return fmt.Errorf("--%s cannot be combined with relative movement", flag)
+					}
+				}
+				return moveBy(cmd)
+			}
+			if !flags.Changed("x") || !flags.Changed("y") || flags.Changed("verify") {
+				return fmt.Errorf("absolute movement requires --x and --y; --verify applies to relative movement")
+			}
 			opts, err := motionOpts()
 			if err != nil {
 				return err
@@ -321,71 +406,109 @@ func inputCmd(
 	}
 	move.Flags().IntVar(&mx, "x", 0, "x coordinate")
 	move.Flags().IntVar(&my, "y", 0, "y coordinate")
+	move.Flags().IntVar(&relX, "dx", 0, "horizontal delta in compositor-logical pixels")
+	move.Flags().IntVar(&relY, "dy", 0, "vertical delta in compositor-logical pixels")
+	move.Flags().BoolVar(&verifyRelative, "verify", true, "confirm compositor cursor reached the target")
 	addMotionFlags(move)
 	move.Flags().IntVar(&fromX, "from-x", 0, "explicit start x (required with from-y)")
 	move.Flags().IntVar(&fromY, "from-y", 0, "explicit start y (required with from-x)")
 
-	var relX, relY int
-	var verifyRelative bool
-	moveRelative := &cobra.Command{
-		Use:   "move-relative",
-		Short: "Move pointer relative to its compositor-reported position",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if openInputWindow == nil {
-				return fmt.Errorf("relative pointer movement requires window capability")
-			}
-			pf, err := openInputWindow(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			space, err := pf.Input().WithContext(cmd.Context()).PointerCoordinateSpace()
-			if err != nil {
-				return err
-			}
-			// KWin cursorPos is compositor-logical; never add its values to
-			// physical framebuffer or unverified device coordinates.
-			if string(space.Kind) != "global-logical" || space.ScaleX != 1 || space.ScaleY != 1 {
-				return fmt.Errorf("cannot safely move relative to KWin cursor in pointer space %s with scale %g,%g", space.Kind, space.ScaleX, space.ScaleY)
-			}
-			x, y, err := pf.Input().WithContext(cmd.Context()).PointerLocation()
-			if err != nil && errors.Is(err, perfuncted.ErrUnsupported) {
-				x, y, err = pf.Windows().WithContext(cmd.Context()).CursorPosition()
-			}
-			if err != nil {
-				return err
-			}
-			maxInt := int(^uint(0) >> 1)
-			minInt := -maxInt - 1
-			if (relX > 0 && x > maxInt-relX) || (relX < 0 && x < minInt-relX) ||
-				(relY > 0 && y > maxInt-relY) || (relY < 0 && y < minInt-relY) {
-				return fmt.Errorf("relative movement overflows pointer coordinates")
-			}
-			destX, destY := x+relX, y+relY
-			if err := pf.Input().WithContext(cmd.Context()).MouseMove(destX, destY); err != nil {
-				return err
-			}
-			if err := syncIf(cmd.Context(), pf); err != nil {
-				return err
-			}
-			if verifyRelative {
-				verifiedX, verifiedY, readErr := pf.Windows().WithContext(cmd.Context()).CursorPosition()
-				if readErr != nil {
-					return fmt.Errorf("relative pointer position verification: %w", readErr)
-				}
-				if verifiedX != destX || verifiedY != destY {
-					return fmt.Errorf("relative pointer move unverified: requested %d,%d, observed %d,%d", destX, destY, verifiedX, verifiedY)
-				}
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "moved relative by %d,%d to %d,%d\n", relX, relY, destX, destY)
-		},
+	var crRect, clickWindowCapture string
+	var clickPhysical bool
+	clickCenter := func(cmd *cobra.Command) error {
+		r, err := parseRect(crRect)
+		if err != nil {
+			return err
+		}
+		pf, err := openPF(cmd.Context())
+		if err != nil {
+			return err
+		}
+		defer pf.Close()
+		if err := pf.Input().WithContext(cmd.Context()).ClickCenter(r); err != nil {
+			return err
+		}
+		if err := syncIf(cmd.Context(), pf); err != nil {
+			return err
+		}
+		return writeCLIOutput(cmd.OutOrStdout(), "clicked center %d,%d\n", r.Min.X+r.Dx()/2, r.Min.Y+r.Dy()/2)
 	}
-	moveRelative.Flags().IntVar(&relX, "dx", 0, "horizontal delta in compositor-logical pixels")
-	moveRelative.Flags().IntVar(&relY, "dy", 0, "vertical delta in compositor-logical pixels")
-	moveRelative.Flags().BoolVar(&verifyRelative, "verify", true, "confirm compositor cursor reached the target")
-	cmd.AddCommand(moveRelative)
-
+	clickWindow := func(cmd *cobra.Command) error {
+		selection, resolve, err := canonicalWindowActionSelector(cmd)
+		if err != nil {
+			return err
+		}
+		if openInputWindow == nil {
+			return fmt.Errorf("window-relative click requires windows capability")
+		}
+		pf, err := openInputWindow(cmd.Context())
+		if err != nil {
+			return err
+		}
+		defer pf.Close()
+		target, err := resolve(cmd.Context(), pf.Windows(), selection)
+		if err != nil {
+			return err
+		}
+		info, err := target.WithContext(cmd.Context()).Info()
+		if err != nil {
+			return err
+		}
+		space, err := pf.Input().WithContext(cmd.Context()).PointerCoordinateSpace()
+		if err != nil {
+			return fmt.Errorf("cannot safely map window coordinates to current input backend: %w (use --input-backend remote-desktop on Wayland)", err)
+		}
+		px, py, err := windowRelativePoint(info, mx, my, space)
+		if err != nil {
+			return err
+		}
+		if err := pf.Input().WithContext(cmd.Context()).Click(px, py, button); err != nil {
+			return err
+		}
+		if err := syncIf(cmd.Context(), pf); err != nil {
+			return err
+		}
+		return writeCLIOutput(cmd.OutOrStdout(), "click event sent to window %s at %d,%d (backend %d,%d)\n", target.ID().String(), mx, my, px, py)
+	}
+	clickScreen := func(cmd *cobra.Command) error {
+		if mx < 0 || my < 0 {
+			return fmt.Errorf("screen coordinates must be non-negative")
+		}
+		if openInputOutput == nil {
+			return fmt.Errorf("physical screen click requires outputs capability")
+		}
+		pf, err := openInputOutput(cmd.Context())
+		if err != nil {
+			return err
+		}
+		defer pf.Close()
+		outs, err := pf.Outputs().WithContext(cmd.Context()).List()
+		if err != nil {
+			return err
+		}
+		lx, ly, err := screenshotPointToLogical(outs, mx, my)
+		if err != nil {
+			return err
+		}
+		space, err := pf.Input().WithContext(cmd.Context()).PointerCoordinateSpace()
+		if err != nil {
+			return fmt.Errorf("cannot map screenshot point to input backend: %w (use --input-backend remote-desktop on Wayland)", err)
+		}
+		fx, fy := math.Round(float64(lx)*space.ScaleX), math.Round(float64(ly)*space.ScaleY)
+		// float64(math.MaxInt) rounds up to 2^63 on 64-bit hosts.
+		// A value at that rounded limit already exceeds the largest int.
+		if fx >= float64(math.MaxInt) || fx < float64(math.MinInt) || fy >= float64(math.MaxInt) || fy < float64(math.MinInt) {
+			return fmt.Errorf("mapped screenshot point outside pointer range")
+		}
+		px, py := int(fx), int(fy)
+		if err := pf.Input().WithContext(cmd.Context()).Click(px, py, button); err != nil {
+			return err
+		}
+		if err := syncIf(cmd.Context(), pf); err != nil {
+			return err
+		}
+		return writeCLIOutput(cmd.OutOrStdout(), "click event sent at screenshot %d,%d -> input %d,%d\n", mx, my, px, py)
+	}
 	var clickRepeat int
 	var clickDelayFlag string
 	click := &cobra.Command{
@@ -393,6 +516,44 @@ func inputCmd(
 		Short: "Click a mouse button at coordinates",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			flags := cmd.Flags()
+			windowMode := flags.Changed("id") || flags.Changed("window") || flags.Changed("window-contains")
+			captureMode, rectMode := flags.Changed("capture"), flags.Changed("rect")
+			modes := 0
+			for _, selected := range []bool{windowMode, captureMode, rectMode, flags.Changed("screen")} {
+				if selected {
+					modes++
+				}
+			}
+			if modes > 1 {
+				return fmt.Errorf("choose one click coordinate space")
+			}
+			if modes != 0 && (flags.Changed("repeat") || flags.Changed("delay")) {
+				return fmt.Errorf("--repeat and --delay apply only to backend pointer coordinates")
+			}
+			if flags.Changed("screen") && !clickPhysical {
+				return fmt.Errorf("use --screen to select physical screen pixels")
+			}
+			if rectMode {
+				if flags.Changed("x") || flags.Changed("y") || flags.Changed("button") {
+					return fmt.Errorf("--rect requires a left click and cannot be combined with --x or --y")
+				}
+				return clickCenter(cmd)
+			}
+			if !flags.Changed("x") || !flags.Changed("y") {
+				return fmt.Errorf("click requires both --x and --y")
+			}
+			switch {
+			case windowMode:
+				return clickWindow(cmd)
+			case clickPhysical:
+				return clickScreen(cmd)
+			case captureMode:
+				if clickWindowCapture == "" {
+					return fmt.Errorf("--capture requires a metadata path")
+				}
+				return clickFromWindowCapture(cmd, openInputWindow, syncIf, clickWindowCapture, image.Pt(mx, my), button)
+			}
 			if clickRepeat < 0 {
 				return fmt.Errorf("click repeat count must not be negative")
 			}
@@ -437,6 +598,10 @@ func inputCmd(
 			return writeCLIOutput(cmd.OutOrStdout(), "clicked button %d at %d,%d\n", button, mx, my)
 		},
 	}
+	addCanonicalWindowActionFlags(click)
+	click.Flags().BoolVar(&clickPhysical, "screen", false, "use physical screen pixels")
+	click.Flags().StringVar(&crRect, "rect", "", "left-click the center of a rectangle in backend pointer coordinates")
+	click.Flags().StringVar(&clickWindowCapture, "capture", "", "use pixels and provenance from window screenshot metadata (native X11/XTEST)")
 	click.Flags().IntVar(&mx, "x", 0, "x coordinate")
 	click.Flags().IntVar(&my, "y", 0, "y coordinate")
 	click.Flags().IntVar(&button, "button", 1, "1=left 2=middle 3=right")
@@ -467,7 +632,7 @@ func inputCmd(
 
 	var x1, y1, x2, y2 int
 	drag := &cobra.Command{
-		Use:   "drag-and-drop",
+		Use:   "drag",
 		Short: "Drag from one coordinate to another (press, move, release)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -502,32 +667,6 @@ func inputCmd(
 	drag.Flags().IntVar(&x2, "x2", 0, "end x")
 	drag.Flags().IntVar(&y2, "y2", 0, "end y")
 	addMotionFlags(drag)
-
-	var crRect string
-	clickCenter := &cobra.Command{
-		Use:   "click-center",
-		Short: "Click the center of a rectangle",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			r, err := parseRect(crRect)
-			if err != nil {
-				return err
-			}
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			if err := pf.Input().WithContext(cmd.Context()).ClickCenter(r); err != nil {
-				return err
-			}
-			if err := syncIf(cmd.Context(), pf); err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "clicked center %d,%d\n", r.Min.X+r.Dx()/2, r.Min.Y+r.Dy()/2)
-		},
-	}
-	clickCenter.Flags().StringVar(&crRect, "rect", "0,0,100,100", "x0,y0,x1,y1")
 
 	keydown := &cobra.Command{
 		Use:   "keydown <key>",
@@ -635,154 +774,17 @@ func inputCmd(
 	mouseup.Flags().IntVar(&muy, "y", -1, "y coordinate (optional)")
 	mouseup.Flags().IntVar(&muButton, "button", 1, "button number")
 
-	location := inputLocationCmd(openPF, openInputWindow)
-	coordinateSpace := &cobra.Command{
-		Use:   "coordinate-space",
-		Short: "Print the pointer backend coordinate space",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			info, err := pf.Input().WithContext(cmd.Context()).PointerCoordinateSpace()
-			if err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "kind=%s scaleX=%g scaleY=%g\n", info.Kind, info.ScaleX, info.ScaleY)
-		},
-	}
+	location := inputLocationCmd(openPF, openInputWindow, openInputWindow)
 
-	var clickWindowID, clickWindowLegacyID, clickWindowCapture string
-	var clickWindowTitle string
-	var clickWindowX, clickWindowY, clickWindowButton int
-	clickWindow := &cobra.Command{
-		Use:   "click-window",
-		Short: "Click a window-relative point or a pixel from a window capture",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if cmd.Flags().Changed("capture") {
-				if cmd.Flags().Changed("id") || cmd.Flags().Changed("window-id") || cmd.Flags().Changed("title") {
-					return fmt.Errorf("--capture supplies the target; omit other window selectors")
-				}
-				if !cmd.Flags().Changed("x") || !cmd.Flags().Changed("y") {
-					return fmt.Errorf("--capture requires --x and --y image pixel coordinates")
-				}
-				return clickFromWindowCapture(cmd, openInputWindow, syncIf, clickWindowCapture, image.Pt(clickWindowX, clickWindowY), clickWindowButton)
-			}
-			id := clickWindowID
-			if cmd.Flags().Changed("id") {
-				if cmd.Flags().Changed("window-id") {
-					return fmt.Errorf("choose only one of --window-id and --id")
-				}
-				id = clickWindowLegacyID
-			}
-			if cmd.Flags().Changed("window-id") && strings.TrimSpace(id) == "" {
-				return fmt.Errorf("--window-id must be nonempty")
-			}
-			if (id == "") == (clickWindowTitle == "") {
-				return fmt.Errorf("specify exactly one of --window-id (or --id) and --title")
-			}
-			if openInputWindow == nil {
-				return fmt.Errorf("click-window requires windows capability")
-			}
-			pf, err := openInputWindow(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			var target *perfuncted.Window
-			if id != "" {
-				target, err = findWindowByStableID(cmd.Context(), pf.Windows(), id)
-			} else {
-				target, err = findWindowByTitle(cmd.Context(), pf.Windows(), clickWindowTitle)
-			}
-			if err != nil {
-				return err
-			}
-			info, err := target.WithContext(cmd.Context()).Info()
-			if err != nil {
-				return err
-			}
-			space, err := pf.Input().WithContext(cmd.Context()).PointerCoordinateSpace()
-			if err != nil {
-				return fmt.Errorf("cannot safely map window coordinates to current input backend: %w (use --input-backend remote-desktop on Wayland)", err)
-			}
-			px, py, err := windowRelativePoint(info, clickWindowX, clickWindowY, space)
-			if err != nil {
-				return err
-			}
-			if err := pf.Input().WithContext(cmd.Context()).Click(px, py, clickWindowButton); err != nil {
-				return err
-			}
-			if err := syncIf(cmd.Context(), pf); err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "click event sent to window %s at %d,%d (backend %d,%d)\n", target.ID().String(), clickWindowX, clickWindowY, px, py)
-		},
-	}
-	clickWindow.Flags().StringVar(&clickWindowID, "window-id", "", "stable ID from window discovery")
-	clickWindow.Flags().StringVar(&clickWindowLegacyID, "id", "", "alias for --window-id")
-	clickWindow.Flags().StringVar(&clickWindowTitle, "title", "", "unique window title substring")
-	clickWindow.Flags().StringVar(&clickWindowCapture, "capture", "", "use window capture JSON metadata and image pixel coordinates (native X11/XTEST)")
-	clickWindow.Flags().IntVar(&clickWindowX, "x", -1, "logical window-relative X (image pixel with --capture)")
-	clickWindow.Flags().IntVar(&clickWindowY, "y", -1, "logical window-relative Y (image pixel with --capture)")
-	clickWindow.Flags().IntVar(&clickWindowButton, "button", 1, "mouse button")
-	cmd.AddCommand(clickWindow)
-	var clickScreenX, clickScreenY, clickScreenButton int
-	clickScreen := &cobra.Command{Use: "click-screen", Short: "Click at physical screenshot pixels via authoritative output and backend coordinates", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		if clickScreenX < 0 || clickScreenY < 0 {
-			return fmt.Errorf("screen coordinates must be non-negative")
-		}
-		if openInputOutput == nil {
-			return fmt.Errorf("click-screen requires outputs capability")
-		}
-		pf, err := openInputOutput(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer pf.Close()
-		outs, err := pf.Outputs().WithContext(cmd.Context()).List()
-		if err != nil {
-			return err
-		}
-		lx, ly, err := screenshotPointToLogical(outs, clickScreenX, clickScreenY)
-		if err != nil {
-			return err
-		}
-		space, err := pf.Input().WithContext(cmd.Context()).PointerCoordinateSpace()
-		if err != nil {
-			return fmt.Errorf("cannot map screenshot point to input backend: %w (use --input-backend remote-desktop on Wayland)", err)
-		}
-		fx, fy := math.Round(float64(lx)*space.ScaleX), math.Round(float64(ly)*space.ScaleY)
-		// float64(math.MaxInt) rounds up to 2^63 on 64-bit hosts.
-		// A value at that rounded limit already exceeds the largest int.
-		if fx >= float64(math.MaxInt) || fx < float64(math.MinInt) || fy >= float64(math.MaxInt) || fy < float64(math.MinInt) {
-			return fmt.Errorf("mapped screenshot point outside pointer range")
-		}
-		px, py := int(fx), int(fy)
-		if err := pf.Input().WithContext(cmd.Context()).Click(px, py, clickScreenButton); err != nil {
-			return err
-		}
-		if err := syncIf(cmd.Context(), pf); err != nil {
-			return err
-		}
-		return writeCLIOutput(cmd.OutOrStdout(), "click event sent at screenshot %d,%d -> input %d,%d\n", clickScreenX, clickScreenY, px, py)
-	}}
-	clickScreen.Flags().IntVar(&clickScreenX, "x", -1, "physical screenshot X")
-	clickScreen.Flags().IntVar(&clickScreenY, "y", -1, "physical screenshot Y")
-	clickScreen.Flags().IntVar(&clickScreenButton, "button", 1, "mouse button")
-	cmd.AddCommand(clickScreen)
-
-	var fileTargetID, fileTargetTitle, filePath string
 	var confirmFile bool
-	selectFile := &cobra.Command{Use: "select-file", Short: "Select a local file in an existing native file picker, preserving clipboard", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		if (fileTargetID == "") == (fileTargetTitle == "") {
-			return fmt.Errorf("specify exactly one of --id or --title for the open file chooser")
+	selectFile := &cobra.Command{Use: "select-file <file>", Short: "Select a local file in an existing native file picker, preserving clipboard", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		selection, resolve, err := canonicalWindowActionSelector(cmd)
+		if err != nil {
+			return err
 		}
-		if !filepath.IsAbs(filePath) {
-			return fmt.Errorf("file path must be absolute")
+		filePath, err := filepath.Abs(args[0])
+		if err != nil {
+			return err
 		}
 		st, err := os.Stat(filePath)
 		if err != nil {
@@ -807,12 +809,7 @@ func inputCmd(
 		if status.Failure != nil && !typePath {
 			return status.Failure
 		}
-		var target *perfuncted.Window
-		if fileTargetID != "" {
-			target, err = resolveWindowID(cmd.Context(), pf.Windows(), fileTargetID, true)
-		} else {
-			target, err = findWindowByTitle(cmd.Context(), pf.Windows(), fileTargetTitle)
-		}
+		target, err := resolve(cmd.Context(), pf.Windows(), selection)
 		if err != nil {
 			return err
 		}
@@ -839,14 +836,12 @@ func inputCmd(
 		}
 		return writeCLIOutput(cmd.OutOrStdout(), "file chooser closed after selection: %s (not proof of cloud upload)\n", target.ID().String())
 	}}
-	selectFile.Flags().StringVar(&fileTargetID, "id", "", "stable window ID of open file chooser")
-	selectFile.Flags().StringVar(&fileTargetTitle, "title", "", "unique file chooser title")
-	selectFile.Flags().StringVar(&filePath, "path", "", "absolute path to existing file")
+	addCanonicalWindowActionFlags(selectFile)
 	selectFile.Flags().BoolVar(&confirmFile, "confirm", true, "press final Enter to accept selection")
 	cmd.AddCommand(selectFile)
 
-	cmd.AddCommand(move, click, doubleClick, drag, clickCenter,
-		keyboardTextCmd(openPF, openInputWindow, syncIf, true), keydown, keyup, mousedown, mouseup, location, coordinateSpace, scrollCmd(openPF, cfg))
+	cmd.AddCommand(move, click, doubleClick, drag,
+		keyboardTextCmd(openPF, openInputWindow, syncIf, true), keydown, keyup, mousedown, mouseup, location, scrollCmd(openPF, cfg))
 
 	sync := &cobra.Command{
 		Use:   "sync",
@@ -862,10 +857,11 @@ func inputCmd(
 		},
 	}
 	cmd.AddCommand(sync)
+	cmd.AddCommand(advanced)
 
 	if openInputObserver != nil {
-		cmd.AddCommand(inputStateCmd(openInputObserver))
-		cmd.AddCommand(inputHotkeyCmd(openInputObserver))
+		advanced.AddCommand(inputStateCmd(openInputObserver))
+		advanced.AddCommand(inputHotkeyCmd(openInputObserver))
 	}
 
 	return cmd
@@ -980,7 +976,7 @@ func scrollCmd(openPF sessionOpener, cfg *cliConfig) *cobra.Command {
 //nolint:gocyclo // Cobra command construction and streaming validation are collocated
 func inputHotkeyCmd(openObserver sessionOpener) *cobra.Command {
 	hotkey := &cobra.Command{Use: "hotkey", Short: "Observe authorized global shortcuts and mouse buttons"}
-	var combo, buttonName, event, output string
+	var combo, buttonName, event string
 	var reportRepeat bool
 	var timeout time.Duration
 	listen := &cobra.Command{
@@ -988,9 +984,6 @@ func inputHotkeyCmd(openObserver sessionOpener) *cobra.Command {
 		Short: "Listen for an authorized global shortcut or mouse-button event",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if output != "json" {
-				return fmt.Errorf("unsupported output %q (use json)", output)
-			}
 			button := 0
 			switch buttonName {
 			case "":
@@ -1030,7 +1023,6 @@ func inputHotkeyCmd(openObserver sessionOpener) *cobra.Command {
 	listen.Flags().StringVar(&buttonName, "button", "", "mouse button (left, middle, right; native X11 only)")
 	listen.Flags().StringVar(&event, "event", "press", "press, release, or both")
 	listen.Flags().BoolVar(&reportRepeat, "repeat", false, "report backend-attested repeat events when supported")
-	listen.Flags().StringVar(&output, "output", "json", "output format: json")
 	listen.Flags().DurationVar(&timeout, "timeout", 0, "maximum listening duration (0 means until interrupted)")
 	hotkey.AddCommand(listen)
 	return hotkey
@@ -1091,7 +1083,7 @@ func keyboardDelayContext(ctx context.Context, explicit bool, delay time.Duratio
 func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, keys bool) *cobra.Command {
 	name, short := "type", "Type literal text without changing the clipboard"
 	if keys {
-		name, short = "sendkeys", "Send interpreted key sequences (e.g. {ctrl+s})"
+		name, short = "key", "Send interpreted key sequences (e.g. {ctrl+s})"
 		// Targeted sequences are preflighted and guarded at parser-defined boundaries.
 	}
 	var stdin bool
@@ -1146,10 +1138,10 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
 	cmd.Flags().DurationVar(&delay, "delay", 0, "keyboard pacing per key (X11 XTEST and wlroots, 0 to 1s; overrides environment default)")
 	if !keys {
-		cmd.Flags().StringVar(&expectedActive, "expect-active", "", "expected identity JSON from window active-info; never activate another window")
+		cmd.Flags().StringVar(&expectedActive, "expect-active", "", "expected identity JSON from window active --json; never activate another window")
 	}
 	cmd.Flags().StringVar(&title, "window", "", "target an exact, unique window title")
-	cmd.Flags().StringVar(&id, "window-id", "", "target a unique stable window ID")
+	cmd.Flags().StringVar(&id, "id", "", "target a unique stable window ID")
 	return cmd
 }
 
@@ -1230,9 +1222,9 @@ func readKeyboardText(in io.Reader, args []string, stdin bool) (string, error) {
 }
 
 func keyboardTarget(cmd *cobra.Command, title, id string) (bool, error) {
-	byTitle, byID := cmd.Flags().Changed("window"), cmd.Flags().Changed("window-id")
+	byTitle, byID := cmd.Flags().Changed("window"), cmd.Flags().Changed("id")
 	if byTitle && byID || byTitle && strings.TrimSpace(title) == "" || byID && strings.TrimSpace(id) == "" {
-		return false, fmt.Errorf("choose one nonempty --window or --window-id")
+		return false, fmt.Errorf("choose one nonempty --window or --id")
 	}
 	return byTitle || byID, nil
 }

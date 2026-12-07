@@ -42,7 +42,7 @@ func runScreenWatchSmoke(t *testing.T, s *suite) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			args := []string{"screen", "watch", "--changes", "--output", "json", "--rect", "10,20,42,44", "--duration", "1s", "--poll", "100ms"}
+			args := []string{"screen", "watch", "--changes", "--json", "--rect", "10,20,42,44", "--duration", "1s", "--poll", "100ms"}
 			if includePixels {
 				args = append(args, "--include-pixels")
 			}

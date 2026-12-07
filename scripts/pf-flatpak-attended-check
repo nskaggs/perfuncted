@@ -62,7 +62,7 @@ if [[ "$mode" == "capture" || "$mode" == "capture-deny" || "$mode" == "capture-c
     # A denial is a failure only if the program returns nonzero AND no pixels
     # escape to stdout. The human tester must confirm the actual dialog was
     # denied/canceled rather than merely absent or broken.
-    if flatpak run io.github.nskaggs.perfuncted screen grab --rect=0,0,64,48 --out - > "$capture"; then
+    if flatpak run io.github.nskaggs.perfuncted screenshot --rect=0,0,64,48 --out - > "$capture"; then
       echo "FAIL: screenshot capture succeeded despite expected denial/cancellation." >&2
       exit 1
     fi
@@ -73,7 +73,7 @@ if [[ "$mode" == "capture" || "$mode" == "capture-deny" || "$mode" == "capture-c
     echo "PASS: screenshot command failed closed without returning pixels; confirm the portal request was denied or canceled as instructed."
     exit 0
   fi
-  if ! flatpak run io.github.nskaggs.perfuncted screen grab --rect=0,0,64,48 --out - > "$capture"; then
+  if ! flatpak run io.github.nskaggs.perfuncted screenshot --rect=0,0,64,48 --out - > "$capture"; then
     echo "FAIL: screenshot capture was denied or unavailable." >&2
     exit 1
   fi
@@ -185,7 +185,7 @@ esac
 echo "Session: $desktop / Wayland"
 echo "Target: a NEW, EMPTY temporary $editor document ($document)"
 flatpak run io.github.nskaggs.perfuncted version
-flatpak run io.github.nskaggs.perfuncted info --output=json > "$tmpdir/capabilities.json"
+flatpak run io.github.nskaggs.perfuncted info --json > "$tmpdir/capabilities.json"
 manual_focus() {
   echo "After Enter, focus the blank editor window within three seconds."
   read -r -p "Press Enter when ready to focus the editor: " _
@@ -209,7 +209,7 @@ case "$mode" in
     manual_focus
     flags=(--input-backend remote-desktop)
     if [[ "$mode" == "restore" ]]; then flags+=(--remember-input-permission); fi
-    flatpak run io.github.nskaggs.perfuncted "${flags[@]}" input click --x "$click_x" --y "$click_y"
+    flatpak run io.github.nskaggs.perfuncted "${flags[@]}" click --x "$click_x" --y "$click_y"
     send_portal "$marker"
     send_portal '{ctrl+s}'
     if [[ "$mode" == "restore" ]]; then
@@ -256,7 +256,7 @@ case "$mode" in
       echo "FAIL: GNOME native bridge did not discover the editor's visible window." >&2
       exit 1
     fi
-    flatpak run io.github.nskaggs.perfuncted window activate 'portal-document.txt' --verify
+    flatpak run io.github.nskaggs.perfuncted window activate --window 'portal-document.txt' --verify
     echo "PASS: GNOME host bridge enumerated and activated the native editor window."
     ;;
 esac

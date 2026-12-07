@@ -132,7 +132,7 @@ func runInstalledFlatpakWaylandCompositor(t *testing.T, h *harness, sourceRoot, 
 		}
 	})
 	t.Run("packaged compositor detection", func(t *testing.T) {
-		stdout, stderr, code := h.run(t, sourceRoot, "run", appID, "info", "--output=json")
+		stdout, stderr, code := h.run(t, sourceRoot, "run", appID, "info", "--json")
 		if code != 0 {
 			t.Fatalf("%s Flatpak info failed: code=%d stdout=%q stderr=%q", desktop, code, stdout, stderr)
 		}
@@ -159,7 +159,7 @@ func runInstalledFlatpakWaylandCompositor(t *testing.T, h *harness, sourceRoot, 
 		probeCtx, stop := context.WithTimeout(context.Background(), 15*time.Second)
 		defer stop()
 		cmd := exec.CommandContext(probeCtx, flatpakBinaryName, "run", appID,
-			"--input-backend", "remote-desktop", "input", "click", "--x=9", "--y=11")
+			"--input-backend", "remote-desktop", "click", "--x=9", "--y=11")
 		cmd.Env = h.env
 		cmd.Dir = sourceRoot
 		var out, diagnostics bytes.Buffer

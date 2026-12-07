@@ -32,8 +32,8 @@ register_cases sway 3 'single key' 'literal text 35 chars'
 register_cases sway 4 'clipboard set' 'clipboard set empty' 'clipboard set large' 'clipboard set large and replace during paste'
 register_cases sway 2 'full PNG 1280x720' 'full PNG 3840x2160' 'move pointer' 'move + click' \
     'clipboard read' 'clipboard read primary' 'clipboard read large' 'output list' 'output list 2 scaled displays' \
-    'output list 2 fractional displays' 'output list 2 Xwayland displays' 'window list 25 clients' 'window geometry 25 clients' 'window activate-id' 'window activate-id 25 clients' \
-    'window activate-id already focused' 'window close-id' 'active window title' 'active window title 25 clients' 'screen resolution 2 Xwayland displays'
+    'output list 2 fractional displays' 'output list 2 Xwayland displays' 'window list 25 clients' 'window geometry 25 clients' 'window activate --id' 'window activate --id 25 clients' \
+    'window activate --id already focused' 'window close --id' 'active window title' 'active window title 25 clients' 'screen resolution 2 Xwayland displays'
 if [[ $# == 1 && $1 == --list-cases ]]; then
     printf '%s\n' "${!focused_cases[@]}" | LC_ALL=C sort
     exit
@@ -100,7 +100,7 @@ elif (( ${#case_names[@]} > 1 )); then
         case "$selected_case" in
             'clipboard read'|'clipboard read primary'|'clipboard read large') group=clipboard;;
             'single key'|'literal text 35 chars') group=keyboard;;
-            'window activate-id'|'window activate-id already focused') group=focus;;
+            'window activate --id'|'window activate --id already focused') group=focus;;
             *) echo "Case cannot share a focused Sway run: $selected_case" >&2; exit 2;;
         esac
         if [[ -n $fixture_group && $group != "$fixture_group" ]]; then

@@ -68,7 +68,7 @@ func TestReleaseNamedSessions(t *testing.T) {
 		})
 		deadline := time.Now().Add(35 * time.Second)
 		for time.Now().Before(deadline) {
-			out, err := call("attach", o.name, "--output", "json")
+			out, err := call("attach", o.name, "--json")
 			if err == nil {
 				if err := json.Unmarshal(out, &o.attach); err != nil {
 					t.Fatalf("attach JSON: %v: %s", err, out)
@@ -102,7 +102,7 @@ func TestReleaseNamedSessions(t *testing.T) {
 	}
 	probe := func(o owner) {
 		t.Helper()
-		cmd := exec.CommandContext(ctx, binary, "screen", "grab", "--rect", "0,0,64,48", "--out", "-")
+		cmd := exec.CommandContext(ctx, binary, "screenshot", "--rect", "0,0,64,48", "--out", "-")
 		cmd.Env = runtimeFor(o).EnvList()
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -123,7 +123,7 @@ func TestReleaseNamedSessions(t *testing.T) {
 	probe(a)
 	probe(b)
 	for _, o := range []owner{a, b} {
-		out, err := call("inspect", o.name, "--output", "json")
+		out, err := call("inspect", o.name, "--json")
 		var observed reply
 		if err != nil || json.Unmarshal(out, &observed) != nil || observed.ID != o.attach.ID || observed.Name != o.name || observed.State != "ready" {
 			t.Fatalf("inspect %s: %s %v", o.name, out, err)
@@ -151,7 +151,7 @@ func TestReleaseNamedSessions(t *testing.T) {
 	clipboardSet(b, "owner-b-"+b.name)
 	clipboardCheck(a, "owner-a-"+a.name)
 	clipboardCheck(b, "owner-b-"+b.name)
-	listed, err := call("list", "--output", "json")
+	listed, err := call("list", "--json")
 	if err != nil {
 		t.Fatalf("session list: %v: %s", err, listed)
 	}
@@ -174,7 +174,7 @@ func TestReleaseNamedSessions(t *testing.T) {
 	if out, err := call("start", "--name", a.name); err == nil {
 		t.Fatalf("duplicate owner accepted: %s", out)
 	}
-	out, err := call("stop", a.name, "--output", "json")
+	out, err := call("stop", a.name, "--json")
 	var stopped reply
 	if err != nil {
 		t.Fatalf("stop: %v: %s", err, out)
@@ -195,7 +195,7 @@ func TestReleaseNamedSessions(t *testing.T) {
 	}
 	probe(b)
 	clipboardCheck(b, "owner-b-"+b.name)
-	out, err = call("stop", b.name, "--output", "json")
+	out, err = call("stop", b.name, "--json")
 	if err != nil {
 		t.Fatalf("stop surviving owner: %v: %s", err, out)
 	}

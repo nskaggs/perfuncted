@@ -26,65 +26,64 @@ session-control	command:session recover#published stale reservation
 commands	command:output list
 commands	command:window list
 commands	command:window active
-commands	command:window active-info
+commands	command:window active#X11 structured identity
 commands	command:window find
-commands	command:window find-by-title
-commands	command:window get-geometry#X11 verified frame
-commands	command:window is-visible
-commands	command:window wait-for
+commands	command:window find#X11 unique title
+commands	command:window geometry#X11 verified frame
+commands	command:window exists
+commands	command:window wait
 commands	command:window activate
-commands	command:window activate-id
+commands	command:window activate#X11 stable ID
 commands	command:window resize
 commands	command:window minimize#X11 window state
 commands	command:window maximize#X11 window state
 commands	command:window fullscreen#X11 window state
 commands	command:window unfullscreen#X11 window state
 commands	command:window close
-commands	command:window close-id#X11 verified graceful close
-commands	command:window wait-close
+commands	command:window close#X11 verified graceful close
+commands	command:window wait#X11 absence
 commands	command:launch
-commands	command:input move
-commands	command:input move-relative
-commands	command:input location
+commands	command:move
+commands	command:move#X11 relative delta
+commands	command:cursor
 commands	command:input state#X11 released modifier
 commands	command:input state#X11 held modifier
-commands	command:input click
-commands	command:input click-center
-commands	command:input click-screen
-commands	command:input click-window
-commands	command:input double-click
-commands	command:input drag-and-drop
-commands	command:input sendkeys
+commands	command:click
+commands	command:click#X11 rectangle center
+commands	command:click#X11 physical pixels
+commands	command:click#X11 window coordinates
+commands	command:double-click
+commands	command:drag
+commands	command:key
 commands	command:type
-commands	command:input scroll down
-commands	command:input scroll left
-commands	command:input scroll right
-commands	command:input scroll up
+commands	command:scroll down
+commands	command:scroll left
+commands	command:scroll right
+commands	command:scroll up
 commands	command:input hotkey listen#observed X11 shortcut
-commands	command:input select-file#verified GTK file and restored clipboard
-commands	command:input sync
+commands	command:select-file#verified GTK file and restored clipboard
+commands	command:sync
 commands	command:screen resolution
-commands	command:screen pixel
-commands	command:screen get-multiple-pixels
-commands	command:screen get-all-pixels
-commands	command:screen grab#X11 pixel parity
-commands	command:screen grab-region#X11 pixel parity
-commands	command:screen grab-full-hash
+commands	command:screen pixels#X11 single point
+commands	command:screen pixels
+commands	command:screen pixels#X11 raw RGBA
+commands	command:screenshot#X11 desktop pixel parity
+commands	command:screenshot#X11 region pixel parity
 commands	command:screen hash
-commands	command:screen wait-for-fn
-commands	command:screen wait-for-no-change
-commands	command:screen wait-for-no-change-from
-commands	command:screen wait-for-settle
+commands	command:screen hash#X11 full desktop
+commands	command:wait predicate
+commands	command:wait stable
+commands	command:wait stable#X11 initial hash
+commands	command:wait settle
 commands	command:screen watch#unchanged hash stream
 commands	command:screen watch#pixel stream
 commands	command:find color
 commands	command:find image
 ocr-sparse	command:find text#sparse OCR
 ocr-dense	command:find text#dense OCR
-commands	command:find scan-for
-commands	command:find wait-for
-commands	command:find wait-for-change
-commands	command:find wait-for-no-change
+commands	command:wait match
+commands	command:wait hash
+commands	command:wait change
 commands	command:clipboard get#clipboard
 commands	command:selected-text#primary
 commands	command:clipboard set
@@ -109,16 +108,16 @@ lifecycle-24	command:window maximize#X11 window state
 lifecycle-24	command:window fullscreen#X11 window state
 lifecycle-24	command:window unfullscreen#X11 window state
 lifecycle-24	command:window close
-lifecycle-24	command:window close-id#X11 verified graceful close
-lifecycle-24	command:window wait-close
+lifecycle-24	command:window close#X11 verified graceful close
+lifecycle-24	command:window wait#X11 absence
 lifecycle-24	command:launch
 a11y-background	command:a11y apps
 a11y-background	command:a11y tree
 a11y-background	command:a11y find#editor plus 0 extra controls in one of 25 AT-SPI providers
 a11y-background-controls	command:a11y tree
 a11y-background-controls	command:a11y find#editor plus 24 extra controls in one of 25 AT-SPI providers
-capture-1080	command:screen grab-region#X11 pixel parity
-capture-2160	command:screen grab-region#X11 pixel parity
+capture-1080	command:screenshot#X11 desktop pixel parity
+capture-2160	command:screenshot#X11 desktop pixel parity
 input-only	batch:1 moves single process
 input-only	batch:100 moves single process
 input-only	batch:1000 moves single process
@@ -216,7 +215,7 @@ for profile in "${profiles[@]}"; do
         options+=(--workload "$workload@verified")
         case $workload in
             'kwin:window-close'|'kwin:window-close-dispatch'|'kwin:portal-cancel') options+=(--workload "$workload@received") ;;
-            'sway:single key'|'sway:literal text 35 chars'|'sway:window close-id'|'sway:window activate-id'*|'command:find wait-for-change'|'command:screen watch#pixel stream'|'command:session start#named headless readiness and verified stop')
+            'sway:single key'|'sway:literal text 35 chars'|'sway:window close --id'|'sway:window activate --id'*|'command:wait change'|'command:screen watch#pixel stream'|'command:session start#named headless readiness and verified stop')
                 options+=(--workload "$workload@observed") ;;
         esac
     done < "$out/catalog.tsv"

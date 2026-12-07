@@ -64,7 +64,7 @@ func TestScreenWatchChanges(t *testing.T) {
 				n++
 				return img, nil
 			}}
-			out, stderr, code := captureRunIOContext(ctx, t, []string{"screen", "watch", "--changes", "--output", "json", "--rect", "10,20,30,40", "--poll", "1ms"}, func(*cliConfig) sessionOpener {
+			out, stderr, code := captureRunIOContext(ctx, t, []string{"screen", "watch", "--changes", "--json", "--rect", "10,20,30,40", "--poll", "1ms"}, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(sc, nil, nil, nil), nil }
 			})
 			if (code != 0) != tc.fail {
@@ -126,7 +126,7 @@ func TestScreenWatchLegacyHashCompatibility(t *testing.T) {
 			}}
 			args := []string{"screen", "watch", "--rect", "0,0,2,2", "--poll", "1ms"}
 			if mode == "json" {
-				args = append(args, "--output", "json")
+				args = append(args, "--json")
 			}
 			out, stderr, code := captureRunIOContext(ctx, t, args, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(sc, nil, nil, nil), nil }
@@ -163,9 +163,9 @@ func TestScreenWatchStopsAfterIncompleteOutput(t *testing.T) {
 		args []string
 	}{
 		{"hash text", nil},
-		{"hash JSON", []string{"--output", "json"}},
-		{"geometry JSON", []string{"--output", "json", "--changes"}},
-		{"pixels JSON", []string{"--output", "json", "--changes", "--include-pixels"}},
+		{"hash JSON", []string{"--json"}},
+		{"geometry JSON", []string{"--json", "--changes"}},
+		{"pixels JSON", []string{"--json", "--changes", "--include-pixels"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -197,7 +197,7 @@ func TestScreenWatchStopsAfterIncompleteOutput(t *testing.T) {
 
 func TestScreenWatchChangesNegativePoll(t *testing.T) {
 	opens := 0
-	_, stderr, code := captureRunIOContext(context.Background(), t, []string{"screen", "watch", "--changes", "--output", "json", "--poll=-1ms"}, func(*cliConfig) sessionOpener {
+	_, stderr, code := captureRunIOContext(context.Background(), t, []string{"screen", "watch", "--changes", "--json", "--poll=-1ms"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
 			opens++
 			t.Fatal("opened session for negative poll")
@@ -334,7 +334,7 @@ func TestScreenWatchPixelLimit(t *testing.T) {
 }
 
 func TestScreenWatchPixelOptions(t *testing.T) {
-	for _, extra := range [][]string{nil, {"--changes"}, {"--output", "json"}} {
+	for _, extra := range [][]string{nil, {"--changes"}, {"--json"}} {
 		args := append([]string{"screen", "watch", "--include-pixels"}, extra...)
 		_, stderr, code := captureRunIOContext(context.Background(), t, args, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) { t.Fatal("opened session"); return nil, nil }

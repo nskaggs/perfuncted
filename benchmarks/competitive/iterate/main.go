@@ -43,10 +43,10 @@ func (w workload) comparablePeerTiming() bool {
 	case "kwin":
 		return w.Case != "desktop-switch" && w.Case != "window-close"
 	case "sway":
-		return !strings.HasPrefix(w.Case, "window activate-id") && w.Case != "window close-id" &&
+		return !strings.HasPrefix(w.Case, "window activate --id") && w.Case != "window close --id" &&
 			!strings.HasPrefix(w.Case, "clipboard set")
 	case "command":
-		return w.Case != "window close-id"
+		return w.Case != "window close --id"
 	default:
 		return true
 	}
@@ -665,7 +665,7 @@ func focusedFixtureGroup(w workload) string {
 			return "sway-clipboard"
 		case "single key", "literal text 35 chars":
 			return "sway-keyboard"
-		case "window activate-id", "window activate-id already focused":
+		case "window activate --id", "window activate --id already focused":
 			return "sway-focus"
 		}
 	}
@@ -891,7 +891,7 @@ func (r runner) stage(cases []workload, phase string, reps int, gain, regress fl
 }
 
 func swayMissingIDPreflight(dir, workload string) (issue string, candidateFailed bool) {
-	if workload != "window close-id" && !strings.HasPrefix(workload, "window activate-id") {
+	if workload != "window close --id" && !strings.HasPrefix(workload, "window activate --id") {
 		return "", false
 	}
 	path := filepath.Join(dir, "sway", strings.ReplaceAll(workload, " ", "-")+"-missing-id.json")

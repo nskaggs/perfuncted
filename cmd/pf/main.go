@@ -75,16 +75,20 @@ func serialProtocolCommand(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "type":
+	case "type", "key":
 		return exactWaylandKeyboardCommand(args)
-	case "input":
+	case "move", "click", "cursor":
 		_, _, pointerAction := exactPointerAction(args)
-		return pointerAction || plainX11PointerQuery(args) || exactWaylandKeyboardCommand(args)
+		return pointerAction || plainX11PointerQuery(args)
 	case "output":
 		_, exact := exactOutputListFormat(args)
 		return exact
 	case "screen":
-		return exactScreenResolution(args) || plainX11VisualWait(args) || plainX11PNGGrab(args)
+		return exactScreenResolution(args)
+	case "wait":
+		return plainX11VisualWait(args)
+	case "screenshot":
+		return plainX11PNGGrab(args)
 	case "window":
 		return serialWindowCommand(args)
 	case "desktop":
@@ -93,7 +97,7 @@ func serialProtocolCommand(args []string) bool {
 		return exactClipboardGet(args)
 	case "find":
 		_, _, color := exactX11FindColor(args)
-		return color || plainX11VisualWait(args)
+		return color
 	case "run":
 		return exactX11InputOnlyScript(args)
 	case "session":
@@ -112,7 +116,7 @@ func serialWindowCommand(args []string) bool {
 }
 
 func plainX11PointerQuery(args []string) bool {
-	return len(args) == 2 && args[0] == "input" && args[1] == "location" && plainX11Environment()
+	return len(args) == 1 && args[0] == "cursor" && plainX11Environment()
 }
 
 func plainWorkflowStatus(args []string) bool {
@@ -150,9 +154,7 @@ func exactNamedSessionMode(args []string) (outputMode, bool) {
 	case 3:
 		return outputModePlain, true
 	case 4:
-		return outputModeJSON, args[3] == "--output=json"
-	case 5:
-		return outputModeJSON, args[3] == "--output" && args[4] == "json"
+		return outputModeJSON, args[3] == "--json"
 	default:
 		return outputModePlain, false
 	}
@@ -162,8 +164,7 @@ func exactWaylandKeyboardCommand(args []string) bool {
 	if os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("WAYLAND_SOCKET") == "" {
 		return false
 	}
-	return len(args) == 2 && args[0] == "type" && !strings.HasPrefix(args[1], "-") ||
-		len(args) == 3 && args[0] == "input" && args[1] == "sendkeys" && !strings.HasPrefix(args[2], "-")
+	return len(args) == 2 && (args[0] == "type" || args[0] == "key") && !strings.HasPrefix(args[1], "-")
 }
 
 func plainX11Environment() bool {
@@ -177,37 +178,30 @@ func exactX11InputOnlyScript(args []string) bool {
 
 func plainX11VisualWait(args []string) bool {
 	return len(args) >= 2 &&
-		(args[0] == "find" && args[1] == "wait-for-change" ||
-			args[0] == "screen" && args[1] == "wait-for-settle") &&
+		args[0] == "wait" && (args[1] == "change" || args[1] == "settle") &&
 		plainX11Environment()
 }
 
 func plainX11PNGGrab(args []string) bool {
-	if !plainX11Environment() || (len(args) != 4 && len(args) != 6) || args[0] != "screen" {
+	if !plainX11Environment() || len(args) == 0 || args[0] != "screenshot" {
 		return false
 	}
-	switch args[1] {
-	case "grab":
-		return len(args) == 4 && args[2] == "--out" && args[3] == "-"
-	case "grab-region":
-		return len(args) == 6 && args[2] == "--rect" && args[4] == "--out" && args[5] == "-"
-	default:
-		return false
-	}
+	return len(args) == 3 && args[1] == "--out" && args[2] == "-" ||
+		len(args) == 5 && args[1] == "--rect" && args[3] == "--out" && args[4] == "-"
 }
 
 func exactPointerAction(args []string) (int, int, bool) {
-	if len(args) != 6 || args[0] != "input" {
+	if len(args) != 5 {
 		return 0, 0, false
 	}
-	if args[1] == "move" {
+	if args[0] == "move" {
 		if !plainX11Environment() && !swayWaylandEnvironment() {
 			return 0, 0, false
 		}
-	} else if args[1] != "click" || !swayWaylandEnvironment() {
+	} else if args[0] != "click" || !swayWaylandEnvironment() {
 		return 0, 0, false
 	}
-	xFlag, xArg, yFlag, yArg := args[2], args[3], args[4], args[5]
+	xFlag, xArg, yFlag, yArg := args[1], args[2], args[3], args[4]
 	if xFlag == "--y" {
 		xFlag, xArg, yFlag, yArg = yFlag, yArg, xFlag, xArg
 	}
@@ -258,7 +252,7 @@ func runExactHostCommand(ctx context.Context, args []string) (bool, error) {
 		return runExactHostDesktop(ctx, args)
 	case "window":
 		return runExactHostWindow(ctx, args)
-	case "input":
+	case "cursor":
 		return runExactHostInput(ctx, args)
 	case "clipboard", "selected-text":
 		return runExactHostClipboard(ctx, args)
@@ -300,7 +294,7 @@ func runExactHostWindow(ctx context.Context, args []string) (bool, error) {
 	if exactNativeWindowGeometry(args) && exactKWinWindowID(args[3]) {
 		cfg := cliEnvironmentConfig()
 		if !cfg.traceActions && cfg.traceDelay == 0 {
-			return writeHostKWinGeometry(ctx, os.Stdout, args[3], len(args) == 6)
+			return writeHostKWinGeometry(ctx, os.Stdout, args[3], len(args) == 5)
 		}
 	}
 	if exactActiveWindowTitle(args) {
@@ -403,11 +397,8 @@ func runWithFactory(
 
 func fallbackCommandGroup(args []string) string {
 	group := exactCommandGroup(args)
-	if group == "input" && args[1] == "location" {
-		group = "input location"
-	}
 	if group == "window" {
-		if windowStateActionFor(args[1]).apply != nil || args[1] == "active" || args[1] == "activate-id" {
+		if windowStateActionFor(args[1]).apply != nil || args[1] == "active" || args[1] == "activate" {
 			group = "window " + args[1]
 		}
 	}
@@ -438,7 +429,7 @@ func runDirectInputCommands(ctx context.Context, args []string, openPFFactory cl
 	if x, y, direct := exactPointerAction(args); direct {
 		cfg := cliEnvironmentConfig()
 		onX11 := plainX11Environment()
-		click := args[1] == "click"
+		click := args[0] == "click"
 		if !cfg.traceActions && cfg.traceDelay == 0 {
 			if handled, err := runHostPointerAction(ctx, os.Stdout, x, y, onX11, click); handled {
 				if err != nil {
@@ -468,23 +459,23 @@ func runDirectWindowCommands(ctx context.Context, args []string, openPFFactory c
 	}
 	if exactNativeWindowGeometry(args) {
 		mode := outputModePlain
-		if len(args) == 6 {
+		if len(args) == 5 {
 			mode = outputModeJSON
 		}
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)
-		return true, reportDirectCommandError(writeWindowGeometry(ctx, open, os.Stdout, "", args[3], mode))
+		return true, reportDirectCommandError(writeWindowGeometry(ctx, open, os.Stdout, "", args[3], mode, nil))
 	}
 	if exactNativeActivateID(args) {
 		cfg := cliEnvironmentConfig()
 		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityWindows)
-		return true, reportDirectCommandError(activateSelectedWindow(ctx, os.Stdout, args[2], open, cfg, findWindowByStableID,
+		return true, reportDirectCommandError(activateSelectedWindow(ctx, os.Stdout, args[3], open, cfg, findWindowByStableID,
 			true, true, defaultActivationVerifyTimeout, defaultActivationVerifyPoll))
 	}
 	if exactNativeCloseID(args) {
 		cfg := cliEnvironmentConfig()
 		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityWindows)
-		return true, reportDirectCommandError(closeWindowByID(ctx, os.Stdout, args[2], open, cfg,
-			len(args) == 4, defaultCloseVerifyTimeout, defaultCloseVerifyPoll))
+		return true, reportDirectCommandError(closeWindowByID(ctx, os.Stdout, args[3], open, cfg,
+			len(args) == 5, defaultCloseVerifyTimeout, defaultCloseVerifyPoll))
 	}
 	return false, 0
 }
@@ -544,7 +535,7 @@ func runDirectScriptCommands(ctx context.Context, args []string, openPFFactory c
 		text, err := readKeyboardText(nil, args[len(args)-1:], false)
 		if err == nil {
 			open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput)
-			keys := args[0] == "input"
+			keys := args[0] == "key"
 			err = runUntargetedKeyboardText(ctx, open, inputCommandSync(cfg), text, keys)
 		}
 		if err != nil {
@@ -598,50 +589,19 @@ func exactListFormat(args []string, group string) (string, bool) {
 	if len(args) < 2 || args[0] != group || args[1] != "list" {
 		return "", false
 	}
-	format := "plain"
-	switch len(args) {
-	case 2:
-	case 3:
-		var ok bool
-		format, ok = strings.CutPrefix(args[2], "--output=")
-		if !ok {
-			return "", false
-		}
-	case 4:
-		if args[2] != "--output" {
-			return "", false
-		}
-		format = args[3]
+	switch {
+	case len(args) == 2:
+		return "plain", true
+	case len(args) == 3 && args[2] == "--json":
+		return "json", true
 	default:
 		return "", false
 	}
-	format = strings.ToLower(format)
-	return format, format == "plain" || format == "json"
 }
 
 func exactDesktopListFormat(args []string) string {
-	if len(args) < 2 || args[0] != "desktop" || args[1] != "list" {
-		return ""
-	}
-	var format string
-	switch len(args) {
-	case 2:
-		return "plain"
-	case 3:
-		var ok bool
-		format, ok = strings.CutPrefix(args[2], "--output=")
-		if !ok {
-			return ""
-		}
-	case 4:
-		if args[2] == "--output" {
-			format = args[3]
-		}
-	}
-	if format == "plain" || format == "json" {
-		return format
-	}
-	return ""
+	format, _ := exactListFormat(args, "desktop")
+	return format
 }
 
 func exactDesktopSwitch(args []string) bool {
@@ -653,7 +613,7 @@ func exactActiveWindowTitle(args []string) bool {
 }
 
 func exactKWinActiveWindowInfo(args []string) bool {
-	return len(args) == 2 && args[0] == "window" && args[1] == "active-info" &&
+	return len(args) == 3 && args[0] == "window" && args[1] == "active" && args[2] == "--json" &&
 		os.Getenv("WAYLAND_DISPLAY") != "" && strings.EqualFold(os.Getenv("XDG_CURRENT_DESKTOP"), "KDE")
 }
 
@@ -674,20 +634,20 @@ func exactWaylandClipboardSet(args []string) bool {
 }
 
 func exactNativeActivateID(args []string) bool {
-	return len(args) == 3 && exactNativeWindowID(args, "activate-id")
+	return len(args) == 4 && exactNativeWindowID(args, "activate")
 }
 
 func exactNativeCloseID(args []string) bool {
-	return (len(args) == 3 || len(args) == 4 && args[3] == "--verify") &&
-		exactNativeWindowID(args, "close-id")
+	return (len(args) == 4 || len(args) == 5 && args[4] == "--verify") &&
+		exactNativeWindowID(args, "close")
 }
 
 // Callers check the exact argument count before checking the ID and session hint.
 func exactNativeWindowID(args []string, operation string) bool {
-	if args[0] != "window" || args[1] != operation {
+	if args[0] != "window" || args[1] != operation || args[2] != "--id" {
 		return false
 	}
-	idText := args[2]
+	idText := args[3]
 	if exactKWinWindowID(idText) {
 		return true
 	}
@@ -704,8 +664,8 @@ func exactKWinWindowID(id string) bool {
 }
 
 func exactNativeWindowGeometry(args []string) bool {
-	if (len(args) != 4 && (len(args) != 6 || args[4] != "--output" || args[5] != "json")) ||
-		args[0] != "window" || args[1] != "get-geometry" || args[2] != "--id" {
+	if (len(args) != 4 && (len(args) != 5 || args[4] != "--json")) ||
+		args[0] != "window" || args[1] != "geometry" || args[2] != "--id" {
 		return false
 	}
 	id := args[3]
@@ -740,8 +700,11 @@ func exactCommandGroup(args []string) string {
 			return ""
 		}
 	}
+	if isInputCommandGroup(args[0]) {
+		return args[0]
+	}
 	switch args[0] {
-	case "screen", "input", "window", "desktop", "output", "find", "clipboard", "a11y", "session", "workflow", "run", "launch", "info", "type", "paste", "selected-text":
+	case "screen", "screenshot", "wait", "window", "desktop", "output", "find", "clipboard", "a11y", "session", "workflow", "run", "launch", "info", "type", "paste", "selected-text":
 		return args[0]
 	default:
 		return ""

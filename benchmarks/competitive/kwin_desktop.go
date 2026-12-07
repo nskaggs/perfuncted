@@ -145,8 +145,8 @@ func main() {
 		verified []float64
 		errors   int
 	}{
-		{name: "pf", argv: []string{os.Args[1], "desktop", "list", "--output", "json"}, decode: cliSnapshot},
-		{name: "reference", argv: []string{os.Args[2], "desktop", "list", "--output", "json"}, decode: cliSnapshot},
+		{name: "pf", argv: []string{os.Args[1], "desktop", "list", "--json"}, decode: cliSnapshot},
+		{name: "reference", argv: []string{os.Args[2], "desktop", "list", "--json"}, decode: cliSnapshot},
 		{name: "busctl", argv: getDesktops, decode: peerSnapshot},
 	}
 	if os.Args[2] == "-" || os.Getenv("PF_KWIN_BENCH_SINGLE_BUILD") == "true" {
@@ -363,7 +363,7 @@ func benchmarkWindow(candidate, reference, out string, reps int, workload string
 		}
 		byID := func(a, b window.Info) int { return strings.Compare(a.NativeID, b.NativeID) }
 		slices.SortFunc(windows, byID)
-		command = []string{"window", "list", "--output", "json"}
+		command = []string{"window", "list", "--json"}
 		verify = func(output []byte) error {
 			var actual []window.Info
 			if err := json.Unmarshal(output, &actual); err != nil {
@@ -386,9 +386,9 @@ func benchmarkWindow(candidate, reference, out string, reps int, workload string
 		}
 	}
 	if workload == "window-geometry" || workload == "window-bounds" {
-		command = []string{"window", "get-geometry", "--id", expected.NativeID, "--output", "json"}
+		command = []string{"window", "geometry", "--id", expected.NativeID, "--json"}
 		for _, binary := range []string{candidate, reference} {
-			_, err := run([]string{binary, "window", "get-geometry", "--id", "{00000000-0000-4000-8000-000000000001}"})
+			_, err := run([]string{binary, "window", "geometry", "--id", "{00000000-0000-4000-8000-000000000001}"})
 			if err == nil || !strings.Contains(err.Error(), window.ErrWindowNotFound.Error()) {
 				log.Fatalf("%s failed to reject a missing window: %v", binary, err)
 			}
@@ -619,8 +619,8 @@ func benchmarkWindowFocus(candidate, reference, out string, reps int, id string)
 		argv          []string
 		finish, focus []float64
 	}{
-		{name: "pf", receipt: "activation verified: " + id + "\n", argv: []string{candidate, "window", "activate-id", id}},
-		{name: "reference", receipt: "activation verified: " + id + "\n", argv: []string{reference, "window", "activate-id", id}},
+		{name: "pf", receipt: "activation verified: " + id + "\n", argv: []string{candidate, "window", "activate", "--id", id}},
+		{name: "reference", receipt: "activation verified: " + id + "\n", argv: []string{reference, "window", "activate", "--id", id}},
 		{name: "kdotool", argv: []string{peer, "windowactivate", id}},
 	}
 	if os.Getenv("PF_KWIN_BENCH_SINGLE_BUILD") == "true" {
@@ -815,7 +815,7 @@ func runWindowClose(binary, peer, fixture, path string, row map[string]any, veri
 	if id == "" {
 		return fmt.Errorf("KWin did not expose the fresh GTK window with PID %d", app.Process.Pid)
 	}
-	argv, receipt := []string{binary, "window", "close-id", id}, "close requested: "+id+"\n"
+	argv, receipt := []string{binary, "window", "close", "--id", id}, "close requested: "+id+"\n"
 	if binary == peer {
 		argv, receipt = []string{peer, "--quiet", "windowclose", id}, ""
 	} else if verify {

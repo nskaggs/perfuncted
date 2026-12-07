@@ -137,7 +137,7 @@ func testInstalledFlatpakRealX11Application(t *testing.T, h *harness, sourceRoot
 		t.Fatalf("installed Flatpak could not discover managed X11 window %q (XID=0x%x); EWMH clients=%q; code=%d list=%q stderr=%q wm=%q",
 			title, windowID, target.ewmhClients, code, list, stderr, wmOutput)
 	}
-	active, stderr, code := h.run(t, sourceRoot, "run", "--socket=x11", appID, "window", "activate", title, "--verify")
+	active, stderr, code := h.run(t, sourceRoot, "run", "--socket=x11", appID, "window", "activate", "--window-contains", title, "--verify")
 	if code != 0 || !strings.Contains(active, "verified") {
 		t.Fatalf("packaged Flatpak did not activate real X11 window: code=%d out=%q err=%q", code, active, stderr)
 	}
@@ -161,7 +161,7 @@ func testInstalledFlatpakRealX11Application(t *testing.T, h *harness, sourceRoot
 	if pos["WIDTH"] < 30 || pos["HEIGHT"] < 30 {
 		t.Fatalf("invalid X11 target size: %s", layout)
 	}
-	out, stderr, code := h.run(t, sourceRoot, "run", "--socket=x11", appID, "input", "click", fmt.Sprintf("--x=%d", x), fmt.Sprintf("--y=%d", y))
+	out, stderr, code := h.run(t, sourceRoot, "run", "--socket=x11", appID, "click", fmt.Sprintf("--x=%d", x), fmt.Sprintf("--y=%d", y))
 	if code != 0 {
 		t.Fatalf("packaged Flatpak did not deliver X11 click: %d %q %q", code, out, stderr)
 	}
@@ -177,7 +177,7 @@ func testInstalledFlatpakRealX11Application(t *testing.T, h *harness, sourceRoot
 		t.Fatalf("real X11 application did not receive click AND typing; events=%s", raw)
 	}
 	screenshot, stderr, code := h.run(t, sourceRoot, "run", "--socket=x11", appID,
-		"screen", "grab", "--rect", fmt.Sprintf("%d,%d,%d,%d", x-16, y-12, x+16, y+12), "--out", "-")
+		"screenshot", "--rect", fmt.Sprintf("%d,%d,%d,%d", x-16, y-12, x+16, y+12), "--out", "-")
 	if code != 0 {
 		t.Fatalf("real X11 app screenshot failed: %s", stderr)
 	}

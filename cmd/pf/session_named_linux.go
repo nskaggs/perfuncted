@@ -70,7 +70,7 @@ func namedCommandsWithRegistry(registry func() (*os.File, error)) []*cobra.Comma
 	commands := make([]*cobra.Command, 0, 5)
 	for _, op := range []string{"list", "inspect", "attach", "stop", "recover"} {
 		operation := op
-		var output string
+		var outputJSON bool
 		var printEnv bool
 
 		args := cobra.ExactArgs(1)
@@ -80,10 +80,7 @@ func namedCommandsWithRegistry(registry func() (*os.File, error)) []*cobra.Comma
 			use = operation
 		}
 		cmd := &cobra.Command{Use: use, Short: "Manage named foreground headless sessions: " + operation, Args: args, RunE: func(cmd *cobra.Command, args []string) error {
-			mode, err := parseOutputMode(output)
-			if err != nil {
-				return err
-			}
+			mode := cliOutputMode(outputJSON)
 			root, err := registry()
 			if err != nil {
 				return err
@@ -97,7 +94,7 @@ func namedCommandsWithRegistry(registry func() (*os.File, error)) []*cobra.Comma
 		if operation == "recover" {
 			cmd.Long = "Remove only known registry artifacts from a stale named reservation after obtaining its exclusive owner lock. Unpublished reservations may contain partial temporary metadata; published records must have a verified absent owner or a reused PID with a different valid start time. Unsafe or uncertain identities are refused. No process or desktop runtime is removed."
 		}
-		cmd.Flags().StringVar(&output, "output", "plain", "plain|json")
+		addJSONFlag(cmd, &outputJSON)
 
 		if operation == "attach" {
 			cmd.Flags().BoolVar(&printEnv, "print-env", false, "emit shell exports (also the plain-output default)")

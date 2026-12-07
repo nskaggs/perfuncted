@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"time"
 
@@ -58,7 +57,7 @@ func (o accessibilityCLIOptions) requireScope() error {
 		return fmt.Errorf("accessibility: --window-contains cannot be combined with another window selector")
 	}
 	if strings.TrimSpace(o.appName) == "" && o.pid == 0 && !o.hasWindowScope() {
-		return fmt.Errorf("accessibility: an explicit --app, --pid, --window, or --window-id scope is required")
+		return fmt.Errorf("accessibility: an explicit --app, --pid, --window, or --id scope is required")
 	}
 	return nil
 }
@@ -120,7 +119,7 @@ func (o accessibilityCLIOptions) managedWindowID(ctx context.Context, pf *perfun
 			return "", err
 		}
 		if managedWindowID != "" && managedWindow.ID().String() != managedWindowID {
-			return "", fmt.Errorf("accessibility: --window and --window-id identify different managed windows")
+			return "", fmt.Errorf("accessibility: --window and --id identify different managed windows")
 		}
 		managedWindowID = managedWindow.ID().String()
 	}
@@ -146,7 +145,7 @@ func (o accessibilityCLIOptions) locator(ctx context.Context, pf *perfuncted.Ses
 			return nil, err
 		}
 		if strings.TrimSpace(o.window) != "" && strings.TrimSpace(o.windowID) != "" && target.ID().String() != strings.TrimSpace(o.windowID) {
-			return nil, fmt.Errorf("accessibility: --window and --window-id identify different managed windows")
+			return nil, fmt.Errorf("accessibility: --window and --id identify different managed windows")
 		}
 		if strings.TrimSpace(o.appName) != "" || o.pid != 0 {
 			if _, err := pf.Accessibility().WithContext(ctx).FindApplication(accessibility.ApplicationFilter{ //nolint:contextcheck // Bound by WithContext.
@@ -315,7 +314,7 @@ func addScopeFlags(cmd *cobra.Command, opts *accessibilityCLIOptions) {
 	cmd.Flags().Int32Var(&opts.pid, "pid", 0, "exact application process ID")
 	cmd.Flags().StringVar(&opts.window, "window", "", "exact managed window title")
 	cmd.Flags().StringVar(&opts.windowContains, "window-contains", "", "unique managed window title substring")
-	cmd.Flags().StringVar(&opts.windowID, "window-id", "", "managed window ID")
+	cmd.Flags().StringVar(&opts.windowID, "id", "", "managed window ID")
 }
 
 func addSnapshotFlags(cmd *cobra.Command, opts *accessibilityCLIOptions) {
@@ -548,22 +547,10 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 
 	var pointJSON bool
 	var pointX, pointY int
-	atPoint := &cobra.Command{Use: "at-point [X Y]", Short: "Show the accessible object at screen coordinates", Args: func(_ *cobra.Command, args []string) error {
-		if len(args) == 0 {
-			return nil
+	atPoint := &cobra.Command{Use: "at-point", Short: "Show the accessible object at screen coordinates", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+		if !c.Flags().Changed("x") || !c.Flags().Changed("y") {
+			return fmt.Errorf("at-point requires --x and --y")
 		}
-		if len(args) != 2 {
-			return fmt.Errorf("at-point expects zero or two coordinates")
-		}
-		var err error
-		if pointX, err = strconv.Atoi(args[0]); err != nil {
-			return fmt.Errorf("at-point x: %w", err)
-		}
-		if pointY, err = strconv.Atoi(args[1]); err != nil {
-			return fmt.Errorf("at-point y: %w", err)
-		}
-		return nil
-	}, RunE: func(c *cobra.Command, _ []string) error {
 		// AT-SPI Component.GetAccessibleAtPoint takes signed 32-bit values.
 		// Reject unrepresentable values before requesting desktop access.
 		if int64(pointX) != int64(int32(pointX)) || int64(pointY) != int64(int32(pointY)) {
@@ -618,12 +605,11 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 	var actionOpts accessibilityCLIOptions
 	var actionQuery accessibility.Query
 	var actionAttributes []string
-	var actionName string
 	var actionExpectText string
 	var actionExpectState string
 	var actionTimeout time.Duration
 	action := &cobra.Command{
-		Use:   "action",
+		Use:   "action [name]",
 		Short: "Invoke one semantic AT-SPI action and optionally verify its result",
 		Long: `Invoke one uniquely resolved semantic AT-SPI action.
 
@@ -635,7 +621,11 @@ action. Without an expectation, the existing one-shot receipt is returned.
 Examples:
   pf a11y action --app Editor --role button --name Save --expect-text Saved --timeout 5s
   pf a11y action --app Editor --role button --name Save --expect-state changed --timeout 5s`,
-		Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+		Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
+			var actionName string
+			if len(args) == 1 {
+				actionName = args[0]
+			}
 			if err := actionOpts.requireScope(); err != nil {
 				return err
 			}
@@ -730,7 +720,6 @@ Examples:
 	addScopeFlags(action, &actionOpts)
 	addSnapshotFlags(action, &actionOpts)
 	addQueryFlags(action, &actionQuery, &actionAttributes)
-	action.Flags().StringVar(&actionName, "action", "", "exact action name; empty selects the provider's first action")
 	action.Flags().StringVar(&actionExpectText, "expect-text", "", "verify that accessible state exposes this text after the action")
 	action.Flags().StringVar(&actionExpectState, "expect-state", "", "verify an observable state transition; supported value: changed")
 	action.Flags().DurationVar(&actionTimeout, "timeout", 5*time.Second, "maximum time for a verified action (must be positive)")

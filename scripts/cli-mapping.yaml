@@ -55,13 +55,13 @@ input:
   ScrollUp:
     skip: true
   ObservePointer:
-    name: location
+    name: cursor
     skip: true
   PointerLocation:
-    name: location
+    name: cursor
     skip: true
   PointerCoordinateSpace:
-    name: coordinate-space
+    name: cursor
     skip: true
   Sync:
     skip: true
@@ -104,26 +104,15 @@ screen:
   Grab:
     skip: true
   GrabFullHash:
-    short: "Print the CRC32 hash of the full screen contents"
-    long: "Captures the full screen and prints the CRC32 pixel hash as a zero-padded\nhex integer. Useful as a quick change-detection probe without saving any files."
+    skip: true
   GrabRegionHash:
     skip: true
   Resolution:
     skip: true
   WaitForNoChange:
-    short: "Wait for a screen region to stop changing"
-    flags:
-      rect: "region to monitor as x0,y0,x1,y1 (required)"
-      stable: "number of stable samples required"
-      poll: "polling interval (e.g. 200ms)"
+    skip: true
   WaitForNoChangeFrom:
-    short: "Wait for a screen region to stop changing, starting from an initial hash"
-    flags:
-      rect: "region to monitor as x0,y0,x1,y1 (required)"
-      initial: "initial CRC32 hash (decimal or 0xhex)"
-      stable: "number of stable samples required"
-      poll: "polling interval (e.g. 200ms)"
-
+    skip: true
 window:
   ActiveTitle:
     skip: true

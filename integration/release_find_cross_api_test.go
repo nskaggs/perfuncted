@@ -45,7 +45,7 @@ func certifyReleaseFindCLIAndGoOCR(t *testing.T, ctx context.Context, s *suite, 
 		}
 		return string(out)
 	}
-	args := []string{"find", "image", "--template", path, "--rect", "40,180,110,210", "--confidence", "1"}
+	args := []string{"find", "image", path, "--rect", "40,180,110,210", "--confidence", "1"}
 	first := "match x=52 y=190 width=10 height=10 confidence=1.000000\n"
 	second := "match x=82 y=190 width=10 height=10 confidence=1.000000\n"
 	if got := run(args...); got != first {
@@ -68,7 +68,7 @@ func certifyReleaseFindCLIAndGoOCR(t *testing.T, ctx context.Context, s *suite, 
 		t.Fatalf("Go OCR result: %+v, %v", got, err)
 	}
 	var cli find.TextResult
-	if err := json.Unmarshal([]byte(run("find", "text", "--query", "HELLO", "--rect", "40,40,460,180", "--provider", "tesseract", "--output", "json")), &cli); err != nil {
+	if err := json.Unmarshal([]byte(run("find", "text", "HELLO", "--rect", "40,40,460,180", "--provider", "tesseract", "--json")), &cli); err != nil {
 		t.Fatal(err)
 	}
 	if len(cli.Matches) != 1 || got.Matches[0].Rect != cli.Matches[0].Rect || got.Matches[0].PixelRect != cli.Matches[0].PixelRect || got.Matches[0].Text != cli.Matches[0].Text {
@@ -78,7 +78,7 @@ func certifyReleaseFindCLIAndGoOCR(t *testing.T, ctx context.Context, s *suite, 
 	if err != nil || len(noMatch.Matches) != 0 {
 		t.Fatalf("OCR absence is not successful empty match: %+v %v", noMatch, err)
 	}
-	if got := strings.TrimSpace(run("find", "text", "--query", "NO SUCH WORD", "--rect", "40,40,460,180", "--provider", "tesseract")); got != "no match" {
+	if got := strings.TrimSpace(run("find", "text", "NO SUCH WORD", "--rect", "40,40,460,180", "--provider", "tesseract")); got != "no match" {
 		t.Fatalf("plain OCR absence: %q", got)
 	}
 	t.Logf("independent Go and CLI recognition agrees at %s", fmt.Sprint(cli.Matches[0].Rect))

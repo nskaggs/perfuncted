@@ -5,4 +5,4 @@ PF_BIN="${PF_BIN:-$(cd "$(dirname "$0")/.." && pwd)/pf}"
 "$PF_BIN" info
 "$PF_BIN" output list
 "$PF_BIN" window list
-"$PF_BIN" input coordinate-space || echo 'Pointer coordinate space unavailable; window-relative clicks must fail closed.'
+"$PF_BIN" cursor --space || echo 'Pointer coordinate space unavailable; window-relative clicks must fail closed.'

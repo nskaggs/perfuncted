@@ -54,23 +54,23 @@ def results(mode,env):
         r=checked(x('getmouselocation','--shell'),env).decode().splitlines()
         return tuple(int(a.split('=')[1]) for a in r[:2])
     def prep_click():
-        checked(p('input','move','--x','200','--y','230'),env); time.sleep(.025)
+        checked(p('move','--x','200','--y','230'),env); time.sleep(.025)
     payload='the quick brown fox jumps over 12345'
     cases=[]
     def add(name,tools,prep=lambda:None,verify=lambda b:None, reps=10):
         cases.append((name,tools,prep,verify,reps))
-    add('window list',{'pf':p('window','list','--output','json'),**({'wmctrl':[wm,'-l'],'xdotool':x('search','--onlyvisible','--name','.*')} if mode=='X11' else {'swaymsg':sw('-t','get_tree')})},verify=lambda b:None)
+    add('window list',{'pf':p('window','list','--json'),**({'wmctrl':[wm,'-l'],'xdotool':x('search','--onlyvisible','--name','.*')} if mode=='X11' else {'swaymsg':sw('-t','get_tree')})},verify=lambda b:None)
     add('active window title',{'pf':p('window','active'),**({'xdotool':x('getactivewindow','getwindowname')} if mode=='X11' else {})})
     if mode=='X11':
-        add('pointer query',{'pf':p('input','location'),'xdotool':x('getmouselocation')})
-    add('move pointer',{'pf':p('input','move','--x','200','--y','230'),**({'xdotool':x('mousemove','200','230')} if mode=='X11' else {'swaymsg':sw('seat seat0 cursor set 200 230')})},prep=lambda:checked(p('input','move','--x','300','--y','250'),env),verify=lambda b: wait_for(lambda: pointer()==(200,230),1) if mode=='X11' else verify_event(b,'move'))
-    add('move + click',{'pf':p('input','click','--x','200','--y','230'),**({'xdotool':x('mousemove','200','230','click','--delay','0','1')} if mode=='X11' else {'swaymsg':sw('seat seat0 cursor set 200 230; seat seat0 cursor press button1; seat seat0 cursor release button1')})},prep=lambda:checked(p('input','move','--x','300','--y','250'),env),verify=lambda b:verify_event(b,'up'))
+        add('pointer query',{'pf':p('cursor'),'xdotool':x('getmouselocation')})
+    add('move pointer',{'pf':p('move','--x','200','--y','230'),**({'xdotool':x('mousemove','200','230')} if mode=='X11' else {'swaymsg':sw('seat seat0 cursor set 200 230')})},prep=lambda:checked(p('move','--x','300','--y','250'),env),verify=lambda b: wait_for(lambda: pointer()==(200,230),1) if mode=='X11' else verify_event(b,'move'))
+    add('move + click',{'pf':p('click','--x','200','--y','230'),**({'xdotool':x('mousemove','200','230','click','--delay','0','1')} if mode=='X11' else {'swaymsg':sw('seat seat0 cursor set 200 230; seat seat0 cursor press button1; seat seat0 cursor release button1')})},prep=lambda:checked(p('move','--x','300','--y','250'),env),verify=lambda b:verify_event(b,'up'))
     def focus_entry():
         time.sleep(.01)
     focus_entry()
     add('literal text 35 chars',{'pf':p('type',payload),**({'xdotool fast':x('type','--delay','0',payload),'xdotool default':x('type',payload)} if mode=='X11' else {'wtype':w(payload)})},prep=lambda:(focus_entry(),reset_text()),verify=lambda b:wait_for(lambda:textnow()==payload,1),reps=10)
-    add('single key',{'pf':p('input','sendkeys','a'),**({'xdotool':x('key','--delay','0','a')} if mode=='X11' else {'wtype':w('-k','a')})},prep=lambda:(focus_entry(),reset_text()),verify=lambda b:wait_for(lambda:textnow()=='a',1))
-    add('full PNG 1280x720',{'pf':p('screen','grab','--out',str(d/'pf.png')),**({'ImageMagick':['import','-window','root',str(d/'native.png')]} if mode=='X11' else {'grim':['grim',str(d/'native.png')]})},reps=8)
+    add('single key',{'pf':p('key','a'),**({'xdotool':x('key','--delay','0','a')} if mode=='X11' else {'wtype':w('-k','a')})},prep=lambda:(focus_entry(),reset_text()),verify=lambda b:wait_for(lambda:textnow()=='a',1))
+    add('full PNG 1280x720',{'pf':p('screenshot','--out',str(d/'pf.png')),**({'ImageMagick':['import','-window','root',str(d/'native.png')]} if mode=='X11' else {'grim':['grim',str(d/'native.png')]})},reps=8)
     rng=random.Random(42)
     for name,tools,prep,verify,reps in cases:
         samples={k:[] for k in tools}; errors={k:[] for k in tools}

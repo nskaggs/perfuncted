@@ -36,7 +36,7 @@ func (l *outputTestLister) Close() error                                { return
 func TestScreenPixelsClickActualMappedCoordinates(t *testing.T) {
 	in := &coordinateTestInput{Inputter: &pftest.Inputter{}, space: input.CoordinateSpaceInfo{Kind: input.CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1}}
 	outs := &outputTestLister{outs: []output.Info{{Available: true, Geometry: output.Geometry{W: 1600, H: 900}, ResolutionW: 1920, ResolutionH: 1080}}}
-	out, errOut, code := captureRunIO(t, []string{"input", "click-screen", "--x", "1200", "--y", "600"}, func(*cliConfig) sessionOpener {
+	out, errOut, code := captureRunIO(t, []string{"click", "--screen", "--x", "1200", "--y", "600"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
 			return pftest.NewWithOutputs(nil, in, nil, outs, nil), nil
 		}
@@ -62,7 +62,7 @@ func TestScreenPixelsClickUsesRotatedOutputAxes(t *testing.T) {
 			return pftest.NewWithOutputs(nil, in, nil, outputs, nil), nil
 		}
 	}
-	out, stderr, code := captureRunIO(t, []string{"input", "click-screen", "--x", "540", "--y", "1440"}, open)
+	out, stderr, code := captureRunIO(t, []string{"click", "--screen", "--x", "540", "--y", "1440"}, open)
 	if code != 0 || !strings.Contains(out, "-> input 270,720") {
 		t.Fatalf("rotated screenshot click: code=%d stdout=%q stderr=%q", code, out, stderr)
 	}
@@ -70,7 +70,7 @@ func TestScreenPixelsClickUsesRotatedOutputAxes(t *testing.T) {
 		t.Fatalf("input backend received %q, expected a click at 270,720", calls)
 	}
 	in.Calls = nil
-	_, stderr, code = captureRunIO(t, []string{"input", "click-screen", "--x", "1080", "--y", "100"}, open)
+	_, stderr, code = captureRunIO(t, []string{"click", "--screen", "--x", "1080", "--y", "100"}, open)
 	if code == 0 || len(in.Calls) != 0 {
 		t.Fatalf("outside rotated screenshot: code=%d calls=%v stderr=%q", code, in.Calls, stderr)
 	}
@@ -79,7 +79,7 @@ func TestScreenPixelsClickUsesRotatedOutputAxes(t *testing.T) {
 func TestWindowRelativeClickTargetsStableIDOnly(t *testing.T) {
 	in := &coordinateTestInput{Inputter: &pftest.Inputter{}, space: input.CoordinateSpaceInfo{Kind: input.CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1}}
 	mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "a", Title: "Duplicate", X: 100, Y: 200, W: 600, H: 300}, {NativeID: "b", Title: "Duplicate", X: 300, Y: 400, W: 200, H: 200}}}}
-	out, errOut, code := captureRunIO(t, []string{"input", "click-window", "--id", "b", "--x", "20", "--y", "30"}, func(*cliConfig) sessionOpener {
+	out, errOut, code := captureRunIO(t, []string{"click", "--id", "b", "--x", "20", "--y", "30"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, mgr, nil), nil }
 	})
 	if code != 0 {
@@ -104,7 +104,7 @@ func TestFileChooserRestoresClipboardAfterSuccessAndInputFailure(t *testing.T) {
 			mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: true}}}}
 			chooserInput := chooserInputClosingAfter(in, mgr, 2)
 			cb := &pftest.Clipboard{Text: "prior clipboard"}
-			stdout, stderr, code := captureRunIO(t, []string{"input", "select-file", "--id", "dialog-1", "--path", file}, func(*cliConfig) sessionOpener {
+			stdout, stderr, code := captureRunIO(t, []string{"select-file", "--id", "dialog-1", file}, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, chooserInput, mgr, cb), nil }
 			})
 			if fail && code == 0 || !fail && code != 0 {
@@ -128,7 +128,7 @@ func TestFileChooserRefusesToTypeIntoUnfocusedWindow(t *testing.T) {
 	_ = os.WriteFile(file, []byte("test"), 0600)
 	in := &pftest.Inputter{}
 	mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "dialog-1", Title: "File Upload", AppID: "chooser", Active: false}}}}
-	_, _, code := captureRunIO(t, []string{"input", "select-file", "--id", "dialog-1", "--path", file}, func(*cliConfig) sessionOpener {
+	_, _, code := captureRunIO(t, []string{"select-file", "--id", "dialog-1", file}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
 			return pftest.New(nil, in, mgr, &pftest.Clipboard{Text: "original"}), nil
 		}
@@ -148,7 +148,7 @@ func TestScreenClickRejectsUntrustedBackendCoordinateMetadata(t *testing.T) {
 		t.Run(fmt.Sprint(space), func(t *testing.T) {
 			in := &coordinateTestInput{Inputter: &pftest.Inputter{}, space: space}
 			outs := &outputTestLister{outs: []output.Info{{Available: true, Geometry: output.Geometry{W: 1600, H: 900}, ResolutionW: 1920, ResolutionH: 1080}}}
-			_, stderr, code := captureRunIO(t, []string{"input", "click-screen", "--x", "600", "--y", "300"}, func(*cliConfig) sessionOpener {
+			_, stderr, code := captureRunIO(t, []string{"click", "--screen", "--x", "600", "--y", "300"}, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) {
 					return pftest.NewWithOutputs(nil, in, nil, outs, nil), nil
 				}
@@ -164,7 +164,7 @@ func TestScreenshotClickCommandRequiresOutputs(t *testing.T) {
 	root := newRootCmd(func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) { return nil, nil }
 	})
-	if findCommandPath(root, "input", "click-screen") == nil {
+	if click := findCommandPath(root, "click"); click == nil || click.Flags().Lookup("screen") == nil {
 		t.Fatal("missing screenshot-to-logical click command")
 	}
 }
@@ -174,7 +174,7 @@ func TestFileChooserCommandRequiresARealFileBeforeOpeningSession(t *testing.T) {
 		return func(context.Context) (*perfuncted.Session, error) { opened = true; return nil, nil }
 	}
 	for _, path := range []string{"relative.epub", filepath.Join(t.TempDir(), "missing.epub")} {
-		_, errOut, code := captureRunIO(t, []string{"input", "select-file", "--title", "File Upload", "--path", path}, factory)
+		_, errOut, code := captureRunIO(t, []string{"select-file", "--window-contains", "File Upload", path}, factory)
 		if code == 0 || opened {
 			t.Fatalf("path=%q code=%d opened=%v stderr=%q", path, code, opened, errOut)
 		}
@@ -193,11 +193,11 @@ func TestKDEDesktopCommandsReturnSessionOpenFailures(t *testing.T) {
 	for _, args := range [][]string{
 		{"desktop", "list"},
 		{"desktop", "switch", "desk-alpha"},
-		{"window", "active-info"},
-		{"window", "cursor"},
-		{"window", "set-desktop", "Editor", "desk-beta"},
-		{"window", "keep-above", "Editor", "on"},
-		{"window", "shade", "Editor", "on"},
+		{"window", "active", "--json"},
+		{"cursor", "--compositor"},
+		{"window", "set-desktop", "--window-contains", "Editor", "desk-beta"},
+		{"window", "keep-above", "--window-contains", "Editor", "on"},
+		{"window", "shade", "--window-contains", "Editor", "on"},
 	} {
 		t.Run(strings.Join(args, "-"), func(t *testing.T) {
 			_, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
@@ -249,7 +249,7 @@ func TestKDEActiveInfoRejectsMissingAndUnreadableActiveWindow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			manager := newKDEWindowState()
 			tc.prepare(manager)
-			_, stderr, code := runKDEWindowStateCLI(t, manager, "window", "active-info")
+			_, stderr, code := runKDEWindowStateCLI(t, manager, "window", "active", "--json")
 			if code == 0 || !strings.Contains(stderr, tc.want) {
 				t.Fatalf("active-info result code=%d stderr=%q, want %q", code, stderr, tc.want)
 			}
@@ -264,9 +264,9 @@ func TestKDEWindowCommandsDoNotClaimVerifiedMutationAfterReadFailure(t *testing.
 		want       string
 		wantAction string
 	}{
-		{"desktop assignment", []string{"window", "set-desktop", "Editor", "desk-two"}, "window desktop assignment verification", "desktop:uuid-a:desk-two"},
-		{"keep above", []string{"window", "keep-above", "Editor", "on"}, "keep-above verification", "above:uuid-a"},
-		{"shade", []string{"window", "shade", "Editor", "on"}, "shade verification", "shade:uuid-a"},
+		{"desktop assignment", []string{"window", "set-desktop", "--window-contains", "Editor", "desk-two"}, "window desktop assignment verification", "desktop:uuid-a:desk-two"},
+		{"keep above", []string{"window", "keep-above", "--window-contains", "Editor", "on"}, "keep-above verification", "above:uuid-a"},
+		{"shade", []string{"window", "shade", "--window-contains", "Editor", "on"}, "shade verification", "shade:uuid-a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manager := newKDEWindowState()
@@ -293,7 +293,7 @@ func TestKDEDesktopAssignmentWaitsForCompositorStateUntilCallerDeadline(t *testi
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	manager := &kdeDesktopMutationWithoutPublishedState{syntheticKDEWindowState: newKDEWindowState()}
-	_, stderr, code := captureRunIOContext(ctx, t, []string{"window", "set-desktop", "Editor", "desk-two"}, func(*cliConfig) sessionOpener {
+	_, stderr, code := captureRunIOContext(ctx, t, []string{"window", "set-desktop", "--window-contains", "Editor", "desk-two"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
 			return perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil), nil
 		}
@@ -308,9 +308,9 @@ func TestKDEDesktopAssignmentWaitsForCompositorStateUntilCallerDeadline(t *testi
 
 func TestKDEWindowCommandsRejectMissingTitlesBeforeMutation(t *testing.T) {
 	for _, args := range [][]string{
-		{"window", "set-desktop", "Missing", "desk-two"},
-		{"window", "keep-above", "Missing", "on"},
-		{"window", "shade", "Missing", "on"},
+		{"window", "set-desktop", "--window-contains", "Missing", "desk-two"},
+		{"window", "keep-above", "--window-contains", "Missing", "on"},
+		{"window", "shade", "--window-contains", "Missing", "on"},
 	} {
 		t.Run(strings.Join(args, "-"), func(t *testing.T) {
 			manager := newKDEWindowState()
@@ -332,8 +332,8 @@ func TestKDEWindowCommandsApplyOffStateAndPropagateOutputFailure(t *testing.T) {
 		wantOutput string
 		wantAction string
 	}{
-		{[]string{"window", "keep-below", "Editor", "off"}, "keep-below false: uuid-a", "below:uuid-a"},
-		{[]string{"window", "shade", "Editor", "off"}, "shade false: uuid-a", "shade:uuid-a"},
+		{[]string{"window", "keep-below", "--window-contains", "Editor", "off"}, "keep-below false: uuid-a", "below:uuid-a"},
+		{[]string{"window", "shade", "--window-contains", "Editor", "off"}, "shade false: uuid-a", "shade:uuid-a"},
 	} {
 		manager := newKDEWindowState()
 		out, stderr, code := runKDEWindowStateCLI(t, manager, tc.args...)
@@ -419,7 +419,7 @@ func TestKDEDesktopCLIListAndSwitchWithSyntheticBackend(t *testing.T) {
 		listCalls int
 	}{
 		{"list-plain", []string{"desktop", "list"}, "1\ttrue\tdesk-alpha\tWork", "desk-alpha", "", 1},
-		{"list-json", []string{"desktop", "list", "--output=json"}, `"id":"desk-alpha"`, "desk-alpha", "", 1},
+		{"list-json", []string{"desktop", "list", "--json"}, `"id":"desk-alpha"`, "desk-alpha", "", 1},
 		{"switch-verified", []string{"desktop", "switch", "desk-beta"}, "switched to desktop desk-beta", "desk-alpha", "desk-beta", 1},
 		{"switch-no-verification", []string{"desktop", "switch", "desk-beta", "--verify=false"}, "switched to desktop desk-beta", "desk-alpha", "desk-beta", 0},
 	}
@@ -444,7 +444,7 @@ func TestKDEDesktopCLIRejectsInvalidArgumentsAndBackendFailures(t *testing.T) {
 		want   string
 		setErr func(*syntheticKDEDesktopCLIManager)
 	}{
-		{"invalid-output", []string{"desktop", "list", "--output=xml"}, "unknown output format", nil},
+		{"invalid-output", []string{"desktop", "list", "--output=xml"}, "unknown flag: --output", nil},
 		{"blank-id", []string{"desktop", "switch", " "}, "desktop ID must not be blank", nil},
 		{"missing-id", []string{"desktop", "switch"}, "accepts 1 arg", nil},
 		{"missing-desktop", []string{"desktop", "switch", "desk-missing"}, "virtual desktop not found", nil},
@@ -498,12 +498,12 @@ func (m *syntheticKDEDesktopCLIManager) CursorPosition(ctx context.Context) (int
 
 func TestKDEWindowCursorCLIUsesCompositorReadAndPreservesBackendFailure(t *testing.T) {
 	m := &syntheticKDEDesktopCLIManager{}
-	out, stderr, code := runSyntheticKDEDesktopCLI(t, m, "window", "cursor")
+	out, stderr, code := runSyntheticKDEDesktopCLI(t, m, "cursor", "--compositor")
 	if code != 0 || out != "-120,540\n" {
 		t.Fatalf("cursor response code=%d out=%q stderr=%q", code, out, stderr)
 	}
 	m.cursorErr = errors.New("synthetic compositor read denied")
-	out, stderr, code = runSyntheticKDEDesktopCLI(t, m, "window", "cursor")
+	out, stderr, code = runSyntheticKDEDesktopCLI(t, m, "cursor", "--compositor")
 	if code == 0 || !strings.Contains(stderr, "synthetic compositor read denied") {
 		t.Fatalf("cursor failure code=%d out=%q stderr=%q", code, out, stderr)
 	}
@@ -609,13 +609,13 @@ func TestKDEWindowStateCommandsDispatchStableIDAndVerify(t *testing.T) {
 		want   string
 		action string
 	}{
-		{"active-info", []string{"window", "active-info"}, `"NativeID":"uuid-a"`, ""},
-		{"set-desktop", []string{"window", "set-desktop", "Editor", "desk-two"}, "moved window uuid-a to desktop desk-two", "desktop:uuid-a:desk-two"},
-		{"above", []string{"window", "keep-above", "Editor", "on"}, "keep-above true: uuid-a", "above:uuid-a"},
-		{"below", []string{"window", "keep-below", "Editor", "on"}, "keep-below true: uuid-a", "below:uuid-a"},
-		{"shade", []string{"window", "shade", "Editor", "on"}, "shade true: uuid-a", "shade:uuid-a"},
-		{"tile", []string{"window", "tile", "Editor", "--x=13", "--y=17"}, "tiled window uuid-a at 13,17", "tile:uuid-a"},
-		{"float", []string{"window", "float", "Editor"}, "floating window uuid-a", "float:uuid-a"},
+		{"active-info", []string{"window", "active", "--json"}, `"NativeID":"uuid-a"`, ""},
+		{"set-desktop", []string{"window", "set-desktop", "--window-contains", "Editor", "desk-two"}, "moved window uuid-a to desktop desk-two", "desktop:uuid-a:desk-two"},
+		{"above", []string{"window", "keep-above", "--window-contains", "Editor", "on"}, "keep-above true: uuid-a", "above:uuid-a"},
+		{"below", []string{"window", "keep-below", "--window-contains", "Editor", "on"}, "keep-below true: uuid-a", "below:uuid-a"},
+		{"shade", []string{"window", "shade", "--window-contains", "Editor", "on"}, "shade true: uuid-a", "shade:uuid-a"},
+		{"tile", []string{"window", "tile", "--window-contains", "Editor", "--x=13", "--y=17"}, "tiled window uuid-a at 13,17", "tile:uuid-a"},
+		{"float", []string{"window", "float", "--window-contains", "Editor"}, "floating window uuid-a", "float:uuid-a"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -634,19 +634,19 @@ func TestKDEWindowStateCommandFailuresDoNotClaimSuccess(t *testing.T) {
 		want string
 		fail bool
 	}{
-		{"blank-tile-title", []string{"window", "tile", " "}, "window title cannot be blank", false},
-		{"blank-float-title", []string{"window", "float", " "}, "window title cannot be blank", false},
-		{"bad-above", []string{"window", "keep-above", "Editor", "maybe"}, "state must be on or off", false},
-		{"bad-below", []string{"window", "keep-below", "Editor", "maybe"}, "state must be on or off", false},
-		{"bad-shade", []string{"window", "shade", "Editor", "maybe"}, "shade state must be on or off", false},
-		{"blank-desktop", []string{"window", "set-desktop", "Editor", " "}, "title and desktop ID must not be empty", false},
-		{"missing-window", []string{"window", "float", "Missing"}, "window", false},
-		{"backend-tile", []string{"window", "tile", "Editor", "--x=13", "--y=17"}, "synthetic mutation refused", true},
-		{"backend-float", []string{"window", "float", "Editor"}, "synthetic mutation refused", true},
-		{"backend-shade", []string{"window", "shade", "Editor", "on"}, "synthetic mutation refused", true},
-		{"backend-desktop", []string{"window", "set-desktop", "Editor", "desk-two"}, "synthetic mutation refused", true},
-		{"backend-above", []string{"window", "keep-above", "Editor", "on"}, "synthetic mutation refused", true},
-		{"backend-below", []string{"window", "keep-below", "Editor", "on"}, "synthetic mutation refused", true},
+		{"blank-tile-title", []string{"window", "tile", "--window-contains", " "}, "must be nonempty", false},
+		{"blank-float-title", []string{"window", "float", "--window-contains", " "}, "must be nonempty", false},
+		{"bad-above", []string{"window", "keep-above", "--window-contains", "Editor", "maybe"}, "state must be on or off", false},
+		{"bad-below", []string{"window", "keep-below", "--window-contains", "Editor", "maybe"}, "state must be on or off", false},
+		{"bad-shade", []string{"window", "shade", "--window-contains", "Editor", "maybe"}, "shade state must be on or off", false},
+		{"blank-desktop", []string{"window", "set-desktop", "--window-contains", "Editor", " "}, "desktop ID must not be empty", false},
+		{"missing-window", []string{"window", "float", "--window-contains", "Missing"}, "window", false},
+		{"backend-tile", []string{"window", "tile", "--window-contains", "Editor", "--x=13", "--y=17"}, "synthetic mutation refused", true},
+		{"backend-float", []string{"window", "float", "--window-contains", "Editor"}, "synthetic mutation refused", true},
+		{"backend-shade", []string{"window", "shade", "--window-contains", "Editor", "on"}, "synthetic mutation refused", true},
+		{"backend-desktop", []string{"window", "set-desktop", "--window-contains", "Editor", "desk-two"}, "synthetic mutation refused", true},
+		{"backend-above", []string{"window", "keep-above", "--window-contains", "Editor", "on"}, "synthetic mutation refused", true},
+		{"backend-below", []string{"window", "keep-below", "--window-contains", "Editor", "on"}, "synthetic mutation refused", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

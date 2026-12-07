@@ -20,6 +20,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
+type windowResolver func(context.Context, perfuncted.WindowBundle, string) (*perfuncted.Window, error)
+
 type windowOutputFormat string
 
 const (
@@ -126,58 +128,6 @@ func resolveWindowID(ctx context.Context, bundle perfuncted.WindowBundle, id str
 	return bundle.WithContext(ctx).ResolveID(id, unique) //nolint:contextcheck // The scoped handle already binds the caller context.
 }
 
-// windowSelectorArgs preserves the existing title syntax unless --id is
-// explicitly supplied. Conflicts and empty IDs fail before opening a session.
-func windowSelectorArgs(flagTitle bool) cobra.PositionalArgs {
-	return func(cmd *cobra.Command, args []string) error {
-		if flagTitle {
-			if err := cobra.NoArgs(cmd, args); err != nil {
-				return err
-			}
-		} else if !cmd.Flags().Changed("id") {
-			return cobra.ExactArgs(1)(cmd, args)
-		}
-		if !cmd.Flags().Changed("id") {
-			if !cmd.Flags().Changed("title") {
-				return fmt.Errorf("required flag(s) %q not set", "title")
-			}
-			return nil
-		}
-		if len(args) != 0 || (flagTitle && cmd.Flags().Changed("title")) {
-			return fmt.Errorf("%w: choose either a title or --id", window.ErrInvalidArgument)
-		}
-		id, err := cmd.Flags().GetString("id")
-		if err != nil {
-			return err
-		}
-		if id == "" {
-			return fmt.Errorf("%w: --id must be non-empty", window.ErrInvalidArgument)
-		}
-		return nil
-	}
-}
-
-func windowSelectionTitle(cmd *cobra.Command, args []string) string {
-	if cmd.Flags().Changed("id") {
-		return ""
-	}
-	return args[0]
-}
-
-func resolveWindowSelection(ctx context.Context, bundle perfuncted.WindowBundle, title, id string) (*perfuncted.Window, error) {
-	if id != "" {
-		return resolveWindowID(ctx, bundle, id, true)
-	}
-	return findWindowByTitle(ctx, bundle, title)
-}
-
-func windowSelectionLabel(title, id string) string {
-	if id != "" {
-		return id
-	}
-	return title
-}
-
 func windowIDDiscovery(ctx context.Context, id string) context.Context {
 	if exactSwayWindowID(id) {
 		return contextutil.WithSwayPeerStartup(ctx)
@@ -199,7 +149,7 @@ func activateSelectedWindow(
 	selection string,
 	openPF sessionOpener,
 	cfg *cliConfig,
-	find func(context.Context, perfuncted.WindowBundle, string) (*perfuncted.Window, error),
+	find windowResolver,
 	exactID bool,
 	verify bool,
 	verifyTimeout, verifyPoll time.Duration,
@@ -296,20 +246,22 @@ func syncWindowCommand(ctx context.Context, cfg *cliConfig, pf *perfuncted.Sessi
 
 func windowStateCmd(openPF sessionOpener, cfg *cliConfig, name string) *cobra.Command {
 	action := windowStateActionFor(name)
-	var id string
 	cmd := &cobra.Command{
-		Use:   name + " [title]",
+		Use:   name,
 		Short: action.description,
-		Args:  windowSelectorArgs(false),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			selection, resolve, err := canonicalWindowActionSelector(cmd)
+			if err != nil {
+				return err
+			}
 			ctx := cmd.Context()
 			pf, err := openPF(ctx)
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			title := windowSelectionTitle(cmd, args)
-			target, err := resolveWindowSelection(ctx, pf.Windows(), title, id)
+			target, err := resolve(ctx, pf.Windows(), selection)
 			if err != nil {
 				return err
 			}
@@ -319,22 +271,28 @@ func windowStateCmd(openPF sessionOpener, cfg *cliConfig, name string) *cobra.Co
 			if err := syncWindowCommand(ctx, cfg, pf); err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "%s: %s\n", action.receipt, windowSelectionLabel(title, id))
+			return writeCLIOutput(cmd.OutOrStdout(), "%s: %s\n", action.receipt, selection)
 		},
 	}
-	cmd.Flags().StringVar(&id, "id", "", "stable window ID from window list (instead of positional title)")
+	addCanonicalWindowActionFlags(cmd)
 	return cmd
 }
 
 func windowActiveTitleCmd(openPF sessionOpener) *cobra.Command {
-	return &cobra.Command{
+	var jsonOutput bool
+	command := &cobra.Command{
 		Use:   "active",
-		Short: "Print the title of the currently focused window",
+		Short: "Print the active window title or structured compositor identity",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if jsonOutput {
+				return writeActiveWindowInfo(cmd.Context(), openPF, cmd.OutOrStdout())
+			}
 			return writeActiveWindowTitle(cmd.Context(), openPF, cmd.OutOrStdout())
 		},
 	}
+	addJSONFlag(command, &jsonOutput)
+	return command
 }
 
 func writeActiveWindowTitle(ctx context.Context, openPF sessionOpener, out io.Writer) error {
@@ -399,16 +357,28 @@ const (
 	defaultActivationVerifyPoll    = 10 * time.Millisecond
 )
 
-func windowActivateIDCmd(openPF sessionOpener, cfg *cliConfig) *cobra.Command {
-	var verifyActivation bool
-	var activationVerifyTimeout, activationVerifyPoll time.Duration
-	activateID := &cobra.Command{Use: "activate-id <stable-id>", Short: "Activate a specific window even when titles are duplicated", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		return activateSelectedWindow(cmd.Context(), cmd.OutOrStdout(), args[0], openPF, cfg, findWindowByStableID, true, verifyActivation, activationVerifyTimeout, activationVerifyPoll)
-	}}
-	activateID.Flags().BoolVar(&verifyActivation, "verify", true, "wait for actual target focus confirmation")
-	activateID.Flags().DurationVar(&activationVerifyTimeout, "verify-timeout", defaultActivationVerifyTimeout, "maximum wait for target to become active")
-	activateID.Flags().DurationVar(&activationVerifyPoll, "verify-poll", defaultActivationVerifyPoll, "focus verification poll interval")
-	return activateID
+func windowActivateCmd(openPF sessionOpener, cfg *cliConfig) *cobra.Command {
+	var verifyTitle bool
+	var verifyTitleTimeout, verifyTitlePoll time.Duration
+	activate := &cobra.Command{
+		Use:   "activate",
+		Args:  cobra.NoArgs,
+		Short: "Bring a selected window to the foreground",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			selection, resolver, err := canonicalWindowActionSelector(cmd)
+			if err != nil {
+				return err
+			}
+			return activateSelectedWindow(cmd.Context(), cmd.OutOrStdout(), selection, openPF, cfg, resolver, cmd.Flags().Changed("id"), verifyTitle, verifyTitleTimeout, verifyTitlePoll)
+		},
+	}
+
+	addCanonicalWindowActionFlags(activate)
+	activate.Flags().BoolVar(&verifyTitle, "verify", true, "verify actual window focus")
+	activate.Flags().DurationVar(&verifyTitleTimeout, "verify-timeout", defaultActivationVerifyTimeout, "maximum time to verify focus")
+	activate.Flags().DurationVar(&verifyTitlePoll, "verify-poll", defaultActivationVerifyPoll, "verification polling interval")
+
+	return activate
 }
 
 func windowCmdForOperation(openPF sessionOpener, cfg *cliConfig, name string) *cobra.Command {
@@ -416,8 +386,8 @@ func windowCmdForOperation(openPF sessionOpener, cfg *cliConfig, name string) *c
 	switch name {
 	case "active":
 		cmd.AddCommand(windowActiveTitleCmd(openPF))
-	case "activate-id":
-		cmd.AddCommand(windowActivateIDCmd(openPF, cfg))
+	case "activate":
+		cmd.AddCommand(windowActivateCmd(openPF, cfg))
 	default:
 		cmd.AddCommand(windowStateCmd(openPF, cfg, name))
 	}
@@ -468,32 +438,18 @@ func windowCmd(
 		return syncWindowCommand(ctx, cfg, pf)
 	}
 
-	var verifyTitle bool
-	var verifyTitleTimeout, verifyTitlePoll time.Duration
-	activate := &cobra.Command{
-		Use:   "activate [pattern]",
-		Short: "Bring a selected window to the foreground",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			selection, resolver, err := canonicalWindowActionSelector(cmd, args)
-			if err != nil {
-				return err
-			}
-			return activateSelectedWindow(cmd.Context(), cmd.OutOrStdout(), selection, openPF, cfg, resolver, false, verifyTitle, verifyTitleTimeout, verifyTitlePoll)
-		},
-	}
+	activate := windowActivateCmd(openPF, cfg)
 
-	addCanonicalWindowActionFlags(activate)
-	activate.Flags().BoolVar(&verifyTitle, "verify", true, "verify actual window focus")
-	activate.Flags().DurationVar(&verifyTitleTimeout, "verify-timeout", 2*time.Second, "maximum time to verify focus")
-	activate.Flags().DurationVar(&verifyTitlePoll, "verify-poll", 10*time.Millisecond, "verification polling interval")
-
-	var mvTitle, mvID string
 	var mvX, mvY string
 	move := &cobra.Command{
 		Use:   "move",
 		Short: "Move a window to absolute screen coordinates",
-		Args:  windowSelectorArgs(true),
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			selection, resolve, err := canonicalWindowActionSelector(cmd)
+			if err != nil {
+				return err
+			}
 			x, keepX, err := parseOptionalIntToken(mvX)
 			if err != nil {
 				return err
@@ -507,7 +463,7 @@ func windowCmd(
 				return err
 			}
 			defer pf.Close()
-			target, err := resolveWindowSelection(cmd.Context(), pf.Windows(), mvTitle, mvID)
+			target, err := resolve(cmd.Context(), pf.Windows(), selection)
 			if err != nil {
 				return err
 			}
@@ -530,27 +486,29 @@ func windowCmd(
 			if err := syncIf(cmd.Context(), pf); err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "moved %q to %d,%d\n", windowSelectionLabel(mvTitle, mvID), x, y)
+			return writeCLIOutput(cmd.OutOrStdout(), "moved %q to %d,%d\n", selection, x, y)
 		},
 	}
-	move.Flags().StringVar(&mvTitle, "title", "", "unique case-insensitive title substring (required unless --id)")
 	move.Flags().StringVar(&mvX, "x", "keep", "x coordinate or keep")
 	move.Flags().StringVar(&mvY, "y", "keep", "y coordinate or keep")
-	move.Flags().StringVar(&mvID, "id", "", "stable window ID from window list (instead of --title)")
+	addCanonicalWindowActionFlags(move)
 
-	var rsTitle, rsID string
 	var rsW, rsH int
 	resize := &cobra.Command{
 		Use:   "resize",
 		Short: "Resize a window",
-		Args:  windowSelectorArgs(true),
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			selection, resolve, err := canonicalWindowActionSelector(cmd)
+			if err != nil {
+				return err
+			}
 			pf, err := openPF(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			target, err := resolveWindowSelection(cmd.Context(), pf.Windows(), rsTitle, rsID)
+			target, err := resolve(cmd.Context(), pf.Windows(), selection)
 			if err != nil {
 				return err
 			}
@@ -560,25 +518,24 @@ func windowCmd(
 			if err := syncIf(cmd.Context(), pf); err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "resized %q to %dx%d\n", windowSelectionLabel(rsTitle, rsID), rsW, rsH)
+			return writeCLIOutput(cmd.OutOrStdout(), "resized %q to %dx%d\n", selection, rsW, rsH)
 		},
 	}
-	resize.Flags().StringVar(&rsTitle, "title", "", "unique case-insensitive title substring (required unless --id)")
 	resize.Flags().IntVar(&rsW, "w", 800, "width in pixels")
 	resize.Flags().IntVar(&rsH, "h", 600, "height in pixels")
-	resize.Flags().StringVar(&rsID, "id", "", "stable window ID from window list (instead of --title)")
+	addCanonicalWindowActionFlags(resize)
 
-	listOutputFlag := string(windowOutputPlain)
+	var listOutputFlagJSON bool
 
 	list := &cobra.Command{
 		Use:   "list",
 		Short: "List windows",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return writeWindowInventory(cmd.Context(), openPF, cmd.OutOrStdout(), listOutputFlag)
+			return writeWindowInventory(cmd.Context(), openPF, cmd.OutOrStdout(), string(cliOutputMode(listOutputFlagJSON)))
 		},
 	}
-	list.Flags().StringVar(&listOutputFlag, "output", listOutputFlag, "plain|json")
+	addJSONFlag(list, &listOutputFlagJSON)
 
 	cmd.AddCommand(list, activate, windowActiveTitleCmd(openPF), move, resize,
 		windowStateCmd(openPF, cfg, "fullscreen"), windowStateCmd(openPF, cfg, "unfullscreen"))
@@ -635,11 +592,15 @@ func windowCmd(
 	find.Flags().BoolVar(&findOne, "one", false, "require exactly one match; in JSON mode emit one window object")
 	addJSONFlag(find, &findJSON)
 
+	var waitUntil string
 	waitFor := &cobra.Command{
-		Use:   "wait-for [match-spec ...]",
-		Short: "Wait until a matching window appears",
+		Use:   "wait [match-spec ...]",
+		Short: "Wait for a window to appear or all matches to disappear",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if waitUntil != "present" && waitUntil != "absent" {
+				return fmt.Errorf("--until must be present or absent")
+			}
 			match, err := parseWindowMatchArgs(args)
 			if err != nil {
 				return err
@@ -659,6 +620,9 @@ func windowCmd(
 				return err
 			}
 			defer pf.Close()
+			if waitUntil == "absent" {
+				return waitForWindowCloseMatch(ctx, pf, match, poll)
+			}
 			w, err := waitForWindowMatch(ctx, pf.Windows(), match, poll)
 			if err != nil {
 				return err
@@ -669,107 +633,47 @@ func windowCmd(
 	waitFor.Flags().StringVar(&waitForPollFlag, "poll", "100ms", "poll interval")
 	waitFor.Flags().StringVar(&waitForTimeoutFlag, "timeout", "5s", "timeout duration")
 
-	var waitClosePollFlag, waitCloseTimeoutFlag string
-	waitClose := &cobra.Command{
-		Use:   "wait-close [match-spec ...]",
-		Short: "Wait until matching windows disappear",
-		Args:  cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			match, err := parseWindowMatchArgs(args)
-			if err != nil {
-				return err
-			}
-			poll, err := parseDuration(waitClosePollFlag, 100*time.Millisecond)
-			if err != nil {
-				return err
-			}
-			timeout, err := parseDuration(waitCloseTimeoutFlag, 5*time.Second)
-			if err != nil {
-				return err
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
-			pf, err := openPF(ctx)
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			if err := waitForWindowCloseMatch(ctx, pf, match, poll); err != nil {
-				return err
-			}
-			return nil
-		},
-	}
-	waitClose.Flags().StringVar(&waitClosePollFlag, "poll", "100ms", "poll interval")
-	waitClose.Flags().StringVar(&waitCloseTimeoutFlag, "timeout", "5s", "timeout duration")
+	waitFor.Flags().StringVar(&waitUntil, "until", "present", "wait until present or absent")
 
-	var geomOutputFlag string
-	var getGeomID string
+	var geometryJSON bool
 	getGeom := &cobra.Command{
-		Use:   "get-geometry [title]",
+		Use:   "geometry",
 		Short: "Print reported window geometry",
-		Long:  "Select one window by unique case-insensitive title substring or --id. Plain output is x0,y0,x1,y1; JSON uses x,y,w,h in compositor-reported coordinates. For --id, JSON title is the reported window title.",
-		Args:  windowSelectorArgs(false),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			mode, err := parseOutputMode(geomOutputFlag)
+		Long:  "Plain output is x0,y0,x1,y1; JSON uses x,y,w,h in compositor-reported coordinates.",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			selection, resolve, err := canonicalWindowActionSelector(cmd)
 			if err != nil {
 				return err
 			}
-			return writeWindowGeometry(cmd.Context(), openPF, cmd.OutOrStdout(), windowSelectionTitle(cmd, args), getGeomID, mode)
+			var id, title string
+			if cmd.Flags().Changed("id") {
+				id = selection
+			} else {
+				title = selection
+			}
+			return writeWindowGeometry(cmd.Context(), openPF, cmd.OutOrStdout(), title, id, cliOutputMode(geometryJSON), resolve)
 		},
 	}
-	getGeom.Flags().StringVar(&geomOutputFlag, "output", "plain", "plain|json")
-	getGeom.Flags().StringVar(&getGeomID, "id", "", "stable window ID from window list (instead of positional title)")
-
-	// Manual wrappers for additional WindowBundle APIs
-	findByTitle := &cobra.Command{
-		Use:   "find-by-title <pattern>",
-		Short: "Find a window by title and print info",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			target, err := findWindowByTitle(
-				cmd.Context(),
-				pf.Windows(),
-				args[0],
-			)
-			if err != nil {
-				return err
-			}
-			info, err := target.WithContext(cmd.Context()).Info()
-			if err != nil {
-				return err
-			}
-			if err := writeCLIOutput(cmd.OutOrStdout(), "0x%x\t%s\n", info.ID, info.Title); err != nil {
-				return err
-			}
-			if err := writeCLIOutput(cmd.OutOrStdout(), "x=%d y=%d w=%d h=%d\n", info.X, info.Y, info.W, info.H); err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "pid=%d\n", info.PID)
-		},
-	}
+	addCanonicalWindowActionFlags(getGeom)
+	addJSONFlag(getGeom, &geometryJSON)
 
 	isVisible := &cobra.Command{
-		Use:   "is-visible <title>",
+		Use:   "exists",
 		Short: "Return whether a title identifies one discoverable window",
 		Long:  "Checks window discovery, not whether pixels are unobstructed, on screen, or unminimized. Multiple matching windows return an ambiguity error.",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			selection, resolve, err := canonicalWindowActionSelector(cmd)
+			if err != nil {
+				return err
+			}
 			pf, err := openPF(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			_, err = findWindowByTitle(
-				cmd.Context(),
-				pf.Windows(),
-				args[0],
-			)
+			_, err = resolve(cmd.Context(), pf.Windows(), selection)
 			switch {
 			case err == nil:
 				return writeCLIMessage(cmd.OutOrStdout(), "true")
@@ -781,16 +685,15 @@ func windowCmd(
 		},
 	}
 
-	watchOutputFlag := "plain"
+	addCanonicalWindowActionFlags(isVisible)
+
+	var watchOutputFlagJSON bool
 	watch := &cobra.Command{
 		Use:   "watch",
 		Short: "Stream window list changes",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode, err := parseOutputMode(watchOutputFlag)
-			if err != nil {
-				return err
-			}
+			mode := cliOutputMode(watchOutputFlagJSON)
 			pf, err := openPF(cmd.Context())
 			if err != nil {
 				return err
@@ -834,27 +737,23 @@ func windowCmd(
 			}
 		},
 	}
-	watch.Flags().StringVar(&watchOutputFlag, "output", "plain", "plain|json")
+	addJSONFlag(watch, &watchOutputFlagJSON)
 
 	var verifyClose bool
 	var verifyCloseTimeout, verifyClosePoll time.Duration
-	closeID := &cobra.Command{Use: "close-id <stable-id>", Short: "Close a specific window even when titles are duplicated", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		return closeWindowByID(cmd.Context(), cmd.OutOrStdout(), args[0], openPF, cfg, verifyClose, verifyCloseTimeout, verifyClosePoll)
-	}}
-	closeID.Flags().BoolVar(&verifyClose, "verify", false, "verify target window disappears")
-	closeID.Flags().DurationVar(&verifyCloseTimeout, "verify-timeout", defaultCloseVerifyTimeout, "maximum time to verify disappearance")
-	closeID.Flags().DurationVar(&verifyClosePoll, "verify-poll", defaultCloseVerifyPoll, "verification polling interval")
-
-	cmd.AddCommand(windowActivateIDCmd(openPF, cfg), closeID)
-	cmd.AddCommand(find, waitFor, waitClose, watch, findByTitle, getGeom, isVisible)
+	cmd.AddCommand(find, waitFor, watch, getGeom, isVisible)
 
 	closeWin := &cobra.Command{
-		Use:   "close [title]",
+		Use:   "close",
+		Args:  cobra.NoArgs,
 		Short: "Close a selected window",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			selection, resolver, err := canonicalWindowActionSelector(cmd, args)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			selection, resolver, err := canonicalWindowActionSelector(cmd)
 			if err != nil {
 				return err
+			}
+			if cmd.Flags().Changed("id") {
+				return closeWindowByID(cmd.Context(), cmd.OutOrStdout(), selection, openPF, cfg, verifyClose, verifyCloseTimeout, verifyClosePoll)
 			}
 			pf, err := openPF(cmd.Context())
 			if err != nil {
@@ -871,11 +770,20 @@ func windowCmd(
 			if err := syncIf(cmd.Context(), pf); err != nil {
 				return err
 			}
+			if verifyClose {
+				if err := waitWindowGone(cmd.Context(), target, verifyCloseTimeout, verifyClosePoll); err != nil {
+					return err
+				}
+				return writeCLIOutput(cmd.OutOrStdout(), "close verified: %s\n", selection)
+			}
 			return writeCLIOutput(cmd.OutOrStdout(), "closed: %s\n", selection)
 		},
 	}
 
 	addCanonicalWindowActionFlags(closeWin)
+	closeWin.Flags().BoolVar(&verifyClose, "verify", false, "verify target window disappears")
+	closeWin.Flags().DurationVar(&verifyCloseTimeout, "verify-timeout", defaultCloseVerifyTimeout, "maximum time to verify disappearance")
+	closeWin.Flags().DurationVar(&verifyClosePoll, "verify-poll", defaultCloseVerifyPoll, "verification polling interval")
 
 	cmd.AddCommand(closeWin, windowStateCmd(openPF, cfg, "minimize"), windowStateCmd(openPF, cfg, "maximize"))
 
@@ -977,7 +885,7 @@ func writeHostKWinGeometry(ctx context.Context, out io.Writer, id string, jsonOu
 }
 
 //nolint:gocyclo // Backend-specific snapshot selection and output-mode handling retain one identity-checked observation.
-func writeWindowGeometry(ctx context.Context, openPF sessionOpener, out io.Writer, title, id string, mode outputMode) error {
+func writeWindowGeometry(ctx context.Context, openPF sessionOpener, out io.Writer, title, id string, mode outputMode, resolve windowResolver) error {
 	startup := ctx
 	if id != "" && (mode != outputModeJSON || exactKWinWindowID(id)) {
 		startup = contextutil.WithKWinWindowCommandStartup(startup)
@@ -1015,7 +923,12 @@ func writeWindowGeometry(ctx context.Context, openPF sessionOpener, out io.Write
 		}
 		return writeWindowBounds(out, bounds.Min.X, bounds.Min.Y, bounds.Max.X, bounds.Max.Y)
 	}
-	target, err := resolveWindowSelection(lookup, windows, title, id)
+	var target *perfuncted.Window
+	if id == "" {
+		target, err = resolve(lookup, windows, title)
+	} else {
+		target, err = resolveWindowID(lookup, windows, id, true)
+	}
 	if err != nil {
 		return err
 	}

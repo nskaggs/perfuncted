@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/spf13/cobra"
 	"image"
 	"image/color"
 	"image/png"
@@ -43,7 +44,7 @@ func (w *screenCommandFailureWriter) Write(p []byte) (int, error) {
 
 func runScreenCommandWithCapture(t *testing.T, capture *pftest.Screenshotter, out io.Writer, args ...string) error {
 	t.Helper()
-	cmd := screenCmd(func(context.Context) (*perfuncted.Session, error) {
+	cmd := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
 		return pftest.New(capture, nil, nil, nil), nil
 	})
 	cmd.SilenceErrors = true
@@ -59,11 +60,11 @@ func TestScreenCommandsPreserveCaptureAndEncodingFailures(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"stdout grab", []string{"grab", "--out", "-"}},
-		{"file grab", []string{"grab", "--out", t.TempDir() + "/capture.png"}},
-		{"wait for predicate", []string{"wait-for-fn"}},
-		{"wait for settle", []string{"wait-for-settle"}},
-		{"multiple pixels", []string{"get-multiple-pixels", "--points", "0,0"}},
+		{"stdout grab", []string{"screenshot", "--out", "-"}},
+		{"file grab", []string{"screenshot", "--out", t.TempDir() + "/capture.png"}},
+		{"wait for predicate", []string{"wait", "predicate"}},
+		{"wait for settle", []string{"wait", "settle"}},
+		{"multiple pixels", []string{"screen", "pixels", "--points", "0,0"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := runScreenCommandWithCapture(t, &pftest.Screenshotter{Err: failure}, io.Discard, tc.args...)
@@ -128,7 +129,7 @@ func TestGetMultiplePixelsPreservesPlainAndJSONWriterFailures(t *testing.T) {
 				t,
 				&pftest.Screenshotter{Width: 1, Height: 1},
 				out,
-				"get-multiple-pixels", "--points", "0,0", "--output", tc.format,
+				withTestJSON([]string{"screen", "pixels", "--points", "0,0"}, tc.format)...,
 			)
 			if !errors.Is(err, failure) || out.writes != 1 {
 				t.Fatalf("screen output error=%v writes=%d, want one propagated write failure", err, out.writes)
@@ -144,7 +145,7 @@ func TestScreenWatchPropagatesBackendAndOutputFailures(t *testing.T) {
 			t,
 			&pftest.Screenshotter{Err: failure},
 			io.Discard,
-			"watch", "--poll", "1ms", "--duration", "1s",
+			"screen", "watch", "--poll", "1ms", "--duration", "1s",
 		)
 		if !errors.Is(err, failure) {
 			t.Fatalf("screen watch error = %v, want backend failure", err)
@@ -171,7 +172,7 @@ func TestScreenWatchPropagatesBackendAndOutputFailures(t *testing.T) {
 				t,
 				&pftest.Screenshotter{Frames: frames},
 				out,
-				"watch", "--poll", "1ms", "--duration", "1s", "--output", tc.format,
+				withTestJSON([]string{"screen", "watch", "--poll", "1ms", "--duration", "1s"}, tc.format)...,
 			)
 			if !errors.Is(err, failure) || out.writes != tc.failAt {
 				t.Fatalf("screen watch output error=%v writes=%d, want failure at write %d", err, out.writes, tc.failAt)
@@ -198,10 +199,10 @@ func TestPNGGrabRegionKeepsExistingFileWhenEncodingFails(t *testing.T) {
 	sc := &pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) {
 		return image.NewRGBA(image.Rectangle{}), nil
 	}}
-	cmd := screenCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(sc, nil, nil, nil), nil })
+	cmd := screenTestRoot(func(context.Context) (*perfuncted.Session, error) { return pftest.New(sc, nil, nil, nil), nil })
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
-	cmd.SetArgs([]string{"grab-region", "--rect", "0,0,2,2", "--out", target})
+	cmd.SetArgs([]string{"screenshot", "--rect", "0,0,2,2", "--out", target})
 	var out, errout bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&errout)
@@ -229,10 +230,10 @@ func TestPNGGrabRegionPublishesCompleteImageAfterSuccessfulEncoding(t *testing.T
 	frame.SetRGBA(1, 1, color.RGBA{R: 17, G: 28, B: 39, A: 255})
 	calls := 0
 	sc := &pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) { calls++; return frame, nil }}
-	cmd := screenCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(sc, nil, nil, nil), nil })
+	cmd := screenTestRoot(func(context.Context) (*perfuncted.Session, error) { return pftest.New(sc, nil, nil, nil), nil })
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
-	cmd.SetArgs([]string{"grab-region", "--rect", "0,0,2,2", "--out", target})
+	cmd.SetArgs([]string{"screenshot", "--rect", "0,0,2,2", "--out", target})
 	var output, diagnostics bytes.Buffer
 	cmd.SetOut(&output)
 	cmd.SetErr(&diagnostics)
@@ -242,7 +243,7 @@ func TestPNGGrabRegionPublishesCompleteImageAfterSuccessfulEncoding(t *testing.T
 	if calls != 1 {
 		t.Fatalf("file publication captured %d times", calls)
 	}
-	if output.Len() != 0 || !strings.Contains(diagnostics.String(), target) {
+	if strings.TrimSpace(output.String()) != target || diagnostics.Len() != 0 {
 		t.Fatalf("wrong CLI publication receipt: stdout=%q stderr=%q", output.String(), diagnostics.String())
 	}
 	f, err := os.Open(target)
@@ -278,12 +279,12 @@ func TestPNGScreenCaptureRejectsTruncatedProviderBufferBeforeOutput(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sc := &pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) { return tc.frame, nil }}
-			cmd := screenCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(sc, nil, nil, nil), nil })
+			cmd := screenTestRoot(func(context.Context) (*perfuncted.Session, error) { return pftest.New(sc, nil, nil, nil), nil })
 			cmd.SilenceErrors = true
 			cmd.SilenceUsage = true
 			var out bytes.Buffer
 			cmd.SetOut(&out)
-			cmd.SetArgs([]string{"grab-region", "--rect", "0,0,2,2", "--out", "-"})
+			cmd.SetArgs([]string{"screenshot", "--rect", "0,0,2,2", "--out", "-"})
 			err := cmd.ExecuteContext(context.Background())
 			if err == nil || !strings.Contains(err.Error(), "invalid") {
 				t.Fatalf("malformed PNG source accepted: %v", err)
@@ -340,26 +341,26 @@ func TestScreenInvalidLocalArgumentsNeverOpenDesktopSession(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"grab rectangle", []string{"screen", "grab", "--rect", "malformed"}},
+		{"grab rectangle", []string{"screenshot", "--rect", "malformed"}},
 		{"hash rectangle", []string{"screen", "hash", "--rect", "malformed"}},
-		{"grab region rectangle", []string{"screen", "grab-region", "--rect", "malformed"}},
+		{"grab region rectangle", []string{"screenshot", "--rect", "malformed"}},
 		{"watch rectangle", []string{"screen", "watch", "--rect", "malformed"}},
 		{"watch poll", []string{"screen", "watch", "--poll", "not-a-duration"}},
-		{"overflowing width", []string{"screen", "grab", "--rect", fmt.Sprintf("%d,0,%d,1", math.MinInt, math.MaxInt)}},
-		{"overflowing height", []string{"screen", "grab", "--rect", fmt.Sprintf("0,%d,1,%d", math.MinInt, math.MaxInt)}},
+		{"overflowing width", []string{"screenshot", "--rect", fmt.Sprintf("%d,0,%d,1", math.MinInt, math.MaxInt)}},
+		{"overflowing height", []string{"screenshot", "--rect", fmt.Sprintf("0,%d,1,%d", math.MinInt, math.MaxInt)}},
 		{"negative watch duration", []string{"screen", "watch", "--duration=-1s"}},
 		{"watch duration", []string{"screen", "watch", "--duration", "not-a-duration"}},
-		{"wait predicate rectangle", []string{"screen", "wait-for-fn", "--rect", "malformed"}},
-		{"wait predicate name", []string{"screen", "wait-for-fn", "--predicate", "unknown-predicate"}},
-		{"wait predicate poll", []string{"screen", "wait-for-fn", "--poll", "not-a-duration"}},
-		{"wait predicate timeout", []string{"screen", "wait-for-fn", "--timeout", "not-a-duration"}},
-		{"wait settle rectangle", []string{"screen", "wait-for-settle", "--rect", "malformed"}},
-		{"wait settle samples", []string{"screen", "wait-for-settle", "--stable", "invalid"}},
-		{"wait settle poll", []string{"screen", "wait-for-settle", "--poll", "not-a-duration"}},
-		{"wait settle timeout", []string{"screen", "wait-for-settle", "--timeout", "not-a-duration"}},
-		{"multiple pixels empty", []string{"screen", "get-multiple-pixels", "--points", ""}},
-		{"multiple pixels format", []string{"screen", "get-multiple-pixels", "--points", "1,2", "--output", "unknown"}},
-		{"multiple pixels coordinates", []string{"screen", "get-multiple-pixels", "--points", "one,two"}},
+		{"wait predicate rectangle", []string{"wait", "predicate", "--rect", "malformed"}},
+		{"wait predicate name", []string{"wait", "predicate", "--predicate", "unknown-predicate"}},
+		{"wait predicate poll", []string{"wait", "predicate", "--poll", "not-a-duration"}},
+		{"wait predicate timeout", []string{"wait", "predicate", "--timeout", "not-a-duration"}},
+		{"wait settle rectangle", []string{"wait", "settle", "--rect", "malformed"}},
+		{"wait settle samples", []string{"wait", "settle", "--stable", "invalid"}},
+		{"wait settle poll", []string{"wait", "settle", "--poll", "not-a-duration"}},
+		{"wait settle timeout", []string{"wait", "settle", "--timeout", "not-a-duration"}},
+		{"multiple pixels empty", []string{"screen", "pixels", "--points", ""}},
+		{"multiple pixels format", []string{"screen", "pixels", "--points", "1,2", "--output", "unknown"}},
+		{"multiple pixels coordinates", []string{"screen", "pixels", "--points", "one,two"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opens := 0
@@ -454,7 +455,7 @@ func TestScreenWatchCancellationDuringCaptureExitsCleanly(t *testing.T) {
 		return nil, ctx.Err()
 	}}
 	stdout, stderr, code := captureRunIOContext(ctx, t,
-		[]string{"screen", "watch", "--rect", "0,0,2,2", "--poll", "1ms", "--output", "json"},
+		[]string{"screen", "watch", "--rect", "0,0,2,2", "--poll", "1ms", "--json"},
 		func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(sc, nil, nil, nil), nil
@@ -474,10 +475,10 @@ func TestSyntheticScreenCaptureCommandsWriteRealImageAndPixels(t *testing.T) {
 		path bool
 	}{
 		{"region hash", []string{"screen", "hash", "--rect", "0,0,8,8"}, fmt.Sprintf("%08x", find.PixelHash(pixels, nil)), false},
-		{"pixel", []string{"screen", "pixel", "--x", "4", "--y", "3"}, "R=12 G=34 B=56", false},
+		{"pixel", []string{"screen", "pixels", "--points", "4,3"}, "R=12 G=34 B=56", false},
 		{"resolution", []string{"screen", "resolution"}, "8x8", false},
-		{"grab", []string{"screen", "grab", "--rect", "0,0,8,8"}, "", true},
-		{"grab region", []string{"screen", "grab-region", "--rect", "0,0,8,8"}, "", true},
+		{"screenshot", []string{"screenshot", "--rect", "0,0,8,8"}, "", true},
+		{"grab region", []string{"screenshot", "--rect", "0,0,8,8"}, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.path {
@@ -514,7 +515,7 @@ func TestSyntheticScreenCaptureCommandsWriteRealImageAndPixels(t *testing.T) {
 	}
 }
 func TestSyntheticScreenCommandsRejectCaptureFailures(t *testing.T) {
-	for _, args := range [][]string{{"screen", "hash"}, {"screen", "pixel"}, {"screen", "grab-region", "--rect", "0,0,8,8", "--out", "-"}, {"screen", "get-all-pixels"}, {"find", "color", "--color", "0c2238", "--rect", "0,0,8,8"}} {
+	for _, args := range [][]string{{"screen", "hash"}, {"screen", "pixels", "--points", "0,0"}, {"screenshot", "--rect", "0,0,8,8", "--out", "-"}, {"screen", "pixels", "--all"}, {"find", "color", "--color", "0c2238", "--rect", "0,0,8,8"}} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) {
@@ -536,9 +537,9 @@ func TestSyntheticFindCLIHashAndColorMatches(t *testing.T) {
 		want string
 	}{
 		{"find color", []string{"find", "color", "--color", "0c2238", "--rect", "0,0,8,8"}, "0,0"},
-		{"wait hash", []string{"find", "wait-for", "--rect", "0,0,8,8", "--hash", fmt.Sprintf("0x%x", hash), "--poll", "1ms", "--timeout", "150ms"}, fmt.Sprintf("%08x", hash)},
-		{"stable hash", []string{"find", "wait-for-no-change", "--rect", "0,0,8,8", "--stable", "2", "--poll", "1ms", "--timeout", "150ms"}, fmt.Sprintf("%08x", hash)},
-		{"multi rect scan", []string{"find", "scan-for", "--rects", "0,0,8,8", "--wants", fmt.Sprintf("0x%x", hash), "--poll", "1ms", "--timeout", "150ms"}, "match"},
+		{"wait hash", []string{"wait", "hash", "--rect", "0,0,8,8", "--hash", fmt.Sprintf("0x%x", hash), "--poll", "1ms", "--timeout", "150ms"}, fmt.Sprintf("%08x", hash)},
+		{"stable hash", []string{"wait", "stable", "--rect", "0,0,8,8", "--stable", "2", "--poll", "1ms", "--timeout", "150ms"}, fmt.Sprintf("%08x", hash)},
+		{"multi rect scan", []string{"wait", "match", "--rects", "0,0,8,8", "--wants", fmt.Sprintf("0x%x", hash), "--poll", "1ms", "--timeout", "150ms"}, "match"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, stderr, code := captureRunIO(t, tc.args, func(*cliConfig) sessionOpener {
@@ -564,13 +565,13 @@ func TestSyntheticScreenAndFindCommandsObserveActualFrameChanges(t *testing.T) {
 		want   string
 		images []image.Image
 	}{
-		{"find wait for change", []string{"find", "wait-for-change", "--rect", "0,0,8,8", "--initial", fmt.Sprintf("0x%x", initialHash), "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("%08x", changedHash), []image.Image{after}},
-		{"find change after capture", []string{"find", "wait-for-change", "--rect", "0,0,8,8", "--capture-initial", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("%08x", changedHash), []image.Image{before, after}},
-		{"find visible change", []string{"find", "wait-for-visible-change", "--rect", "0,0,8,8", "--stable", "1", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("%08x", changedHash), []image.Image{before, after}},
-		{"find stable after change", []string{"screen", "wait-for-settle", "--rect", "0,0,8,8", "--stable", "2", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("%08x", changedHash), []image.Image{before, after}},
-		{"nonempty predicate", []string{"screen", "wait-for-fn", "--rect", "0,0,8,8", "--predicate", "non-empty", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("%08x", changedHash), []image.Image{after}},
-		{"multiple pixels plain", []string{"screen", "get-multiple-pixels", "--points", "1,2;3,4"}, "R=20 G=30 B=40 A=255", []image.Image{after}},
-		{"multiple pixels JSON", []string{"screen", "get-multiple-pixels", "--points", "1,2;3,4", "--output", "json"}, `"x":1`, []image.Image{after}},
+		{"find wait for change", []string{"wait", "change", "--rect", "0,0,8,8", "--initial", fmt.Sprintf("0x%x", initialHash), "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("%08x", changedHash), []image.Image{after}},
+		{"find change after capture", []string{"wait", "change", "--rect", "0,0,8,8", "--capture-initial", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("%08x", changedHash), []image.Image{before, after}},
+		{"find visible change", []string{"wait", "visible-change", "--rect", "0,0,8,8", "--stable", "1", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("%08x", changedHash), []image.Image{before, after}},
+		{"find stable after change", []string{"wait", "settle", "--rect", "0,0,8,8", "--stable", "2", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("%08x", changedHash), []image.Image{before, after}},
+		{"nonempty predicate", []string{"wait", "predicate", "--rect", "0,0,8,8", "--predicate", "non-empty", "--poll", "1ms", "--timeout", "200ms"}, fmt.Sprintf("%08x", changedHash), []image.Image{after}},
+		{"multiple pixels plain", []string{"screen", "pixels", "--points", "1,2;3,4"}, "R=20 G=30 B=40 A=255", []image.Image{after}},
+		{"multiple pixels JSON", []string{"screen", "pixels", "--points", "1,2;3,4", "--json"}, `"x":1`, []image.Image{after}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, stderr, code := captureRunIO(t, tc.args, func(*cliConfig) sessionOpener {
@@ -587,19 +588,19 @@ func TestSyntheticScreenAndFindCommandsObserveActualFrameChanges(t *testing.T) {
 
 func TestSyntheticScreenAndFindRejectInvalidInputsBeforeAnyCapture(t *testing.T) {
 	cases := [][]string{
-		{"find", "wait-for", "--rect", "not-a-rect", "--hash", "0x1234"},
-		{"find", "wait-for", "--rect", "0,0,8,8", "--hash", "invalid"},
-		{"find", "wait-for-change", "--rect", "bad", "--initial", "0x12"},
-		{"find", "wait-for-change", "--rect", "0,0,8,8", "--initial", "invalid"},
-		{"find", "wait-for-no-change", "--rect", "bad"},
-		{"find", "scan-for", "--rects", "bad", "--wants", "0x1234"},
-		{"find", "scan-for", "--rects", "0,0,8,8", "--wants", "nothex"},
-		{"find", "scan-for", "--rects", "0,0,8,8;1,1,2,2", "--wants", "0x1234"},
+		{"wait", "hash", "--rect", "not-a-rect", "--hash", "0x1234"},
+		{"wait", "hash", "--rect", "0,0,8,8", "--hash", "invalid"},
+		{"wait", "change", "--rect", "bad", "--initial", "0x12"},
+		{"wait", "change", "--rect", "0,0,8,8", "--initial", "invalid"},
+		{"wait", "stable", "--rect", "bad"},
+		{"wait", "match", "--rects", "bad", "--wants", "0x1234"},
+		{"wait", "match", "--rects", "0,0,8,8", "--wants", "nothex"},
+		{"wait", "match", "--rects", "0,0,8,8;1,1,2,2", "--wants", "0x1234"},
 		{"find", "color", "--rect", "0,0,8,8", "--color", "not-hex"},
-		{"screen", "wait-for-fn", "--rect", "0,0,8,8", "--predicate", "invalid"},
-		{"screen", "wait-for-settle", "--rect", "0,0,8,8", "--stable", "not-a-count"},
-		{"screen", "get-multiple-pixels", "--points", "not-coordinates"},
-		{"screen", "get-multiple-pixels", "--points", "1,2", "--output", "garbage"},
+		{"wait", "predicate", "--rect", "0,0,8,8", "--predicate", "invalid"},
+		{"wait", "settle", "--rect", "0,0,8,8", "--stable", "not-a-count"},
+		{"screen", "pixels", "--points", "not-coordinates"},
+		{"screen", "pixels", "--points", "1,2", "--output", "garbage"},
 	}
 	for _, args := range cases {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
@@ -617,7 +618,7 @@ func TestSyntheticScreenAndFindRejectInvalidInputsBeforeAnyCapture(t *testing.T)
 			}
 			// Some invalid output-mode configurations are checked after collecting a
 			// valid sample; all other rejected forms must not reach the transport.
-			if calls != 0 && (len(args) <= 1 || args[1] != "get-multiple-pixels" || !strings.Contains(strings.Join(args, " "), "garbage")) {
+			if calls != 0 && (len(args) <= 1 || args[1] != "pixels" || !strings.Contains(strings.Join(args, " "), "garbage")) {
 				t.Fatalf("invalid argument reached screenshot transport %v: %d grabs", args, calls)
 			}
 		})
@@ -697,14 +698,14 @@ func TestScreenPredicateStillFindsVisiblePixelsWhenNotCanceled(t *testing.T) {
 
 func rawScreenshotCommand(t *testing.T, frame image.Image) ([]byte, error) {
 	t.Helper()
-	command := screenCmd(func(context.Context) (*perfuncted.Session, error) {
+	command := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
 		return pftest.New(&pftest.Screenshotter{Frames: []image.Image{frame}}, nil, nil, nil), nil
 	})
 	var output bytes.Buffer
 	command.SilenceUsage = true
 	command.SilenceErrors = true
 	command.SetOut(&output)
-	command.SetArgs([]string{"get-all-pixels"})
+	command.SetArgs([]string{"screen", "pixels", "--all"})
 	err := command.ExecuteContext(context.Background())
 	return bytes.Clone(output.Bytes()), err
 }
@@ -813,12 +814,12 @@ func TestScreenGrabBackgroundUsesTargetPixmapAndReportsOcclusion(t *testing.T) {
 				ScreenRect: image.Rect(10, 20, 30, 30), Visibility: screen.WindowPixmapOccluded}, nil
 		},
 	}
-	command := screenCmd(func(context.Context) (*perfuncted.Session, error) {
+	command := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
 		return pftest.New(backend, nil, mgr, nil), nil
 	})
 	command.SilenceErrors = true
 	command.SilenceUsage = true
-	command.SetArgs([]string{"grab", "--window-id", "42", "--background", "--out", "-"})
+	command.SetArgs([]string{"screenshot", "--id", "42", "--background", "--out", "-"})
 	var stdout, stderr bytes.Buffer
 	command.SetOut(&stdout)
 	command.SetErr(&stderr)
@@ -845,11 +846,11 @@ func TestScreenGrabSelectsWindowByStableIDTitleAndPID(t *testing.T) {
 		windows  []window.Info
 		wantRect image.Rectangle
 	}{
-		{name: "stable id disambiguates duplicate title", args: []string{"grab", "--window-id", "editor-two", "--out", "-"}, windows: []window.Info{first, second}, wantRect: image.Rect(50, 60, 70, 75)},
-		{name: "exact title", args: []string{"grab", "--window-title", "Editor", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
-		{name: "canonical exact title", args: []string{"grab", "--window", "editor", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
-		{name: "explicit substring", args: []string{"grab", "--window-contains", "dit", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
-		{name: "pid", args: []string{"grab", "--pid", "42", "--out", "-"}, windows: []window.Info{first, second}, wantRect: image.Rect(50, 60, 70, 75)},
+		{name: "stable id disambiguates duplicate title", args: []string{"screenshot", "--id", "editor-two", "--out", "-"}, windows: []window.Info{first, second}, wantRect: image.Rect(50, 60, 70, 75)},
+		{name: "exact title", args: []string{"screenshot", "--window", "Editor", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
+		{name: "canonical exact title", args: []string{"screenshot", "--window", "editor", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
+		{name: "explicit substring", args: []string{"screenshot", "--window-contains", "dit", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
+		{name: "pid", args: []string{"screenshot", "--pid", "42", "--out", "-"}, windows: []window.Info{first, second}, wantRect: image.Rect(50, 60, 70, 75)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			windows := tc.windows
@@ -861,7 +862,7 @@ func TestScreenGrabSelectsWindowByStableIDTitleAndPID(t *testing.T) {
 				grabs++
 				return image.NewRGBA(image.Rect(0, 0, requested.Dx(), requested.Dy())), nil
 			}}
-			command := screenCmd(func(context.Context) (*perfuncted.Session, error) {
+			command := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(sc, nil, mgr, nil), nil
 			})
 			command.SilenceErrors = true
@@ -905,12 +906,12 @@ func TestScreenGrabWindowWritesPNGAndSeparateMetadata(t *testing.T) {
 	sc := &pftest.Screenshotter{GrabFunc: func(_ context.Context, requested image.Rectangle) (image.Image, error) {
 		return image.NewRGBA(image.Rect(0, 0, requested.Dx(), requested.Dy())), nil
 	}}
-	command := screenCmd(func(context.Context) (*perfuncted.Session, error) {
+	command := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
 		return pftest.New(sc, nil, mgr, nil), nil
 	})
 	command.SilenceErrors = true
 	command.SilenceUsage = true
-	command.SetArgs([]string{"grab", "--window-title", "Editor", "--out", imagePath, "--metadata", metadataPath})
+	command.SetArgs([]string{"screenshot", "--window", "Editor", "--out", imagePath, "--metadata", metadataPath})
 	var stdout, stderr bytes.Buffer
 	command.SetOut(&stdout)
 	command.SetErr(&stderr)
@@ -954,23 +955,23 @@ func TestScreenGrabWindowRejectsAmbiguityAndSelectorConflictsBeforeCapture(t *te
 		args []string
 		list [][]window.Info
 	}{
-		{name: "duplicate exact title", args: []string{"grab", "--window-title", "Editor", "--out", "-"}, list: [][]window.Info{{
+		{name: "duplicate exact title", args: []string{"screenshot", "--window", "Editor", "--out", "-"}, list: [][]window.Info{{
 			{NativeID: "one", Title: "Editor", X: 1, Y: 2, W: 5, H: 5},
 			{NativeID: "two", Title: "Editor", X: 8, Y: 2, W: 5, H: 5},
 		}}},
-		{name: "PID with multiple windows", args: []string{"grab", "--pid", "42", "--out", "-"}, list: [][]window.Info{{
+		{name: "PID with multiple windows", args: []string{"screenshot", "--pid", "42", "--out", "-"}, list: [][]window.Info{{
 			{NativeID: "one", Title: "Editor", PID: 42, X: 1, Y: 2, W: 5, H: 5},
 			{NativeID: "two", Title: "Dialog", PID: 42, X: 8, Y: 2, W: 5, H: 5},
 		}}},
-		{name: "multiple selectors", args: []string{"grab", "--window-id", "one", "--pid", "42"}},
-		{name: "canonical selector conflict", args: []string{"grab", "--window", "Editor", "--window-title", "Editor"}},
-		{name: "empty canonical selector", args: []string{"grab", "--window", ""}},
-		{name: "empty substring selector", args: []string{"grab", "--window-contains", ""}},
-		{name: "window and rect", args: []string{"grab", "--window-id", "one", "--rect", "1,2,6,7"}},
-		{name: "background requires window selector", args: []string{"grab", "--background"}},
-		{name: "background selector cannot use rect", args: []string{"grab", "--window-id", "one", "--background", "--rect", "1,2,6,7"}},
-		{name: "metadata without selector", args: []string{"grab", "--metadata", "capture.json"}},
-		{name: "metadata stdout", args: []string{"grab", "--window-id", "one", "--metadata", "-"}},
+		{name: "multiple selectors", args: []string{"screenshot", "--id", "one", "--pid", "42"}},
+		{name: "canonical selector conflict", args: []string{"screenshot", "--window", "Editor", "--window-contains", "Editor"}},
+		{name: "empty canonical selector", args: []string{"screenshot", "--window", ""}},
+		{name: "empty substring selector", args: []string{"screenshot", "--window-contains", ""}},
+		{name: "window and rect", args: []string{"screenshot", "--id", "one", "--rect", "1,2,6,7"}},
+		{name: "background requires window selector", args: []string{"screenshot", "--background"}},
+		{name: "background selector cannot use rect", args: []string{"screenshot", "--id", "one", "--background", "--rect", "1,2,6,7"}},
+		{name: "metadata without selector", args: []string{"screenshot", "--metadata", "capture.json"}},
+		{name: "metadata stdout", args: []string{"screenshot", "--id", "one", "--metadata", "-"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opens, grabs := 0, 0
@@ -979,7 +980,7 @@ func TestScreenGrabWindowRejectsAmbiguityAndSelectorConflictsBeforeCapture(t *te
 				grabs++
 				return image.NewRGBA(image.Rect(0, 0, requested.Dx(), requested.Dy())), nil
 			}}
-			command := screenCmd(func(context.Context) (*perfuncted.Session, error) {
+			command := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
 				opens++
 				return pftest.New(sc, nil, mgr, nil), nil
 			})
@@ -1032,13 +1033,13 @@ func TestScreenGrabMetadataCannotOverwritePNG(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opens := 0
-			command := screenCmd(func(context.Context) (*perfuncted.Session, error) {
+			command := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
 				opens++
 				return nil, nil
 			})
 			command.SilenceErrors = true
 			command.SilenceUsage = true
-			command.SetArgs([]string{"grab", "--window-id", "id", "--out", tc.imagePath, "--metadata", tc.metadataPath})
+			command.SetArgs([]string{"screenshot", "--id", "id", "--out", tc.imagePath, "--metadata", tc.metadataPath})
 			var stdout, stderr bytes.Buffer
 			command.SetOut(&stdout)
 			command.SetErr(&stderr)
@@ -1131,7 +1132,7 @@ func TestScreenshotPixelNearFarEdgeNeverMapsOutsideLogicalOutput(t *testing.T) {
 }
 
 func TestGrabDefaultCapturesEntireDesktop(t *testing.T) {
-	for _, command := range []string{"grab", "grab-region"} {
+	for _, command := range []string{"screenshot"} {
 		for _, bounds := range []image.Rectangle{image.Rect(0, 0, 7, 3), image.Rect(-4, -2, 12, 8)} {
 			t.Run(command+" "+bounds.String(), func(t *testing.T) {
 				var got image.Rectangle
@@ -1215,4 +1216,14 @@ func BenchmarkScreenPredicateTransparentFrame(b *testing.B) {
 			})
 		}
 	}
+}
+
+func screenTestRoot(open sessionOpener, optional ...sessionOpener) *cobra.Command {
+	root := &cobra.Command{Use: "pf"}
+	windowOpen := open
+	if len(optional) > 1 {
+		windowOpen = optional[1]
+	}
+	root.AddCommand(screenCmd(open, optional...), screenshotCmd(open, windowOpen), visualWaitCmd(open))
+	return root
 }

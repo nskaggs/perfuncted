@@ -57,7 +57,7 @@ func TestAccessibilityWindowAndAppSelectorsUseCorrelatedApplicationIdentity(t *t
 				Application:     accessibility.Application{Node: accessibility.Node{ID: appID, Name: "Test App", Role: "application"}, PID: 123},
 				PID:             123, Generation: 1,
 			}}
-			args := append([]string{"a11y", "tree", "--window-id", "managed-window"}, tc.extra...)
+			args := append([]string{"a11y", "tree", "--id", "managed-window"}, tc.extra...)
 			out, stderr, exit := captureRunIO(t, args, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) {
 					mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "managed-window", Title: "Test window", PID: 123}}}}

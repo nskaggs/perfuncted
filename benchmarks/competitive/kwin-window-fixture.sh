@@ -29,7 +29,7 @@ Gtk.main()
 PY
     background=$!
     for i in {1..25}; do
-        if "$reference" window list --output json >"$out/background-windows.json" 2>"$out/perfuncted.err" &&
+        if "$reference" window list --json >"$out/background-windows.json" 2>"$out/perfuncted.err" &&
            jq -e --argjson count "$background_count" 'length == $count' "$out/background-windows.json" >/dev/null; then
             break
         fi
@@ -42,7 +42,7 @@ fixture="$(dirname "$0")/recipes/fixture-reset.py"
 workload=${PF_KWIN_BENCH_WINDOW_CASE:-active-window}
 if [[ $workload == window-close || $workload == window-close-dispatch ]]; then
     missing='{00000000-0000-4000-8000-000000000001}'
-    args=(window close-id "$missing")
+    args=(window close --id "$missing")
     if [[ $workload == window-close ]]; then args+=(--verify); fi
     for build in candidate reference; do
         if ! "${!build}" "${args[@]}" >"$out/close-missing-$build.out" 2>"$out/close-missing-$build.err" &&
@@ -56,7 +56,7 @@ if [[ $workload == window-close || $workload == window-close-dispatch ]]; then
         echo 'missing-ID close preflight failed' >&2; exit 1
     fi
     PF_KWIN_BENCH_CLOSE_FIXTURE="$fixture" "$runner" "$candidate" "$reference" "$reps" "$out" "$workload"
-    "$reference" window list --output json >"$out/final-windows.json"
+    "$reference" window list --json >"$out/final-windows.json"
     jq -e --argjson count "$background_count" 'length == $count' "$out/final-windows.json" >/dev/null
     exit
 fi
@@ -84,7 +84,7 @@ else
 fi
 app=$!
 for i in {1..25}; do
-    if "$reference" window active-info >"$out/expected-window.json" 2>"$out/perfuncted.err" &&
+    if "$reference" window active --json >"$out/expected-window.json" 2>"$out/perfuncted.err" &&
        jq -e '.Title == "PF Benchmark Fixture"' "$out/expected-window.json" >/dev/null; then break; fi
     [[ -e /proc/$app ]] || { tail -15 "$out/gtk.log"; exit 1; }
     sleep .08
@@ -99,7 +99,7 @@ jq -en --argjson pid "$app" --slurpfile pf "$out/expected-window.json" --slurpfi
    ([$k.x.data, $k.y.data, $k.width.data, $k.height.data] | map(trunc)))
 ' >/dev/null || { echo "KWin active window metadata differs ($out/kwin-window.json)" >&2; exit 1; }
 if [[ $workload == window-list ]]; then
-    "$reference" window list --output json >"$out/expected-windows.json"
+    "$reference" window list --json >"$out/expected-windows.json"
     jq -e --argjson count "$background_count" --argjson foreground "$app" --arg background "${background:-0}" '
         length == $count + 1 and ([.[].NativeID] | unique | length) == $count + 1 and
         ([.[] | select(.Active) | [.Title, .PID]] == [["PF Benchmark Fixture", $foreground]]) and
@@ -122,6 +122,6 @@ if [[ $workload == window-list ]]; then
 fi
 "$runner" "$candidate" "$reference" "$reps" "$out" "$workload"
 if (( background_count > 0 )); then
-    "$reference" window list --output json >"$out/final-windows.json"
+    "$reference" window list --json >"$out/final-windows.json"
     jq -e --argjson count "$((background_count + 1))" 'length == $count' "$out/final-windows.json" >/dev/null
 fi

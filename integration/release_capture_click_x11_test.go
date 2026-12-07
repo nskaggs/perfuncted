@@ -53,13 +53,13 @@ func certifyReleaseCaptureClickX11(t *testing.T, ctx context.Context, s *suite, 
 		return out
 	}
 	id := strconv.FormatUint(uint64(win), 10)
-	run("window", "wait-for", "id="+id, "--timeout", "5s")
-	run("window", "activate", "--window-id", id)
+	run("window", "wait", "id="+id, "--timeout", "5s")
+	run("window", "activate", "--id", id)
 	dir := t.TempDir()
 	metadata := filepath.Join(dir, "window.json")
 	capture := func() screen.WindowCapture {
 		t.Helper()
-		run("screen", "grab", "--window-id", id, "--out", filepath.Join(dir, "window.png"), "--metadata", metadata)
+		run("screenshot", "--id", id, "--out", filepath.Join(dir, "window.png"), "--metadata", metadata)
 		payload, err := os.ReadFile(metadata)
 		if err != nil {
 			t.Fatal(err)
@@ -90,7 +90,7 @@ func certifyReleaseCaptureClickX11(t *testing.T, ctx context.Context, s *suite, 
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	args := []string{"input", "click-window", "--capture", metadata, "--x", "20", "--y", "50"}
+	args := []string{"click", "--capture", metadata, "--x", "20", "--y", "50"}
 	pointerBefore, err := xproto.QueryPointer(conn, root.Root).Reply()
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +107,7 @@ func certifyReleaseCaptureClickX11(t *testing.T, ctx context.Context, s *suite, 
 	const x, y = 30, 40
 	// Derive the pixel from the independent X client geometry, not pf's
 	// coordinate conversion. The oracle below observes native button events.
-	click := []string{"input", "click-window", "--capture", metadata,
+	click := []string{"click", "--capture", metadata,
 		"--x", strconv.Itoa(int(origin.DstX) + x - next.ScreenRect.Min.X),
 		"--y", strconv.Itoa(int(origin.DstY) + y - next.ScreenRect.Min.Y)}
 	run(click...)

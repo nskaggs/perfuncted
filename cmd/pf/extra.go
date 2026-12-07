@@ -33,17 +33,17 @@ import (
 )
 
 func outputCmd(openPF sessionOpener) *cobra.Command {
-	var outputFormat string
+	var outputFormatJSON bool
 	cmd := &cobra.Command{Use: "output", Short: "Output discovery and metadata"}
 	list := &cobra.Command{
 		Use:   "list",
 		Short: "List outputs",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return listOutputs(cmd.Context(), openPF, cmd.OutOrStdout(), outputFormat)
+			return listOutputs(cmd.Context(), openPF, cmd.OutOrStdout(), string(cliOutputMode(outputFormatJSON)))
 		},
 	}
-	list.Flags().StringVar(&outputFormat, "output", "plain", "plain|json")
+	addJSONFlag(list, &outputFormatJSON)
 	cmd.AddCommand(list)
 	return cmd
 }
@@ -146,14 +146,14 @@ func runCmd(
 		Long: `Run CLI commands from a regular script file, or use '-' to read stdin.
 
 Scripted window moves preserve coordinates whose flags are omitted.
-Direct pointer operations support input move --x X --y Y and input click
+Direct pointer operations support move --x X --y Y and click
 --x X --y Y [--button 1]; both require explicit coordinates.
 
 Use --workflow-id to expose same-user pause, resume, stop, and status controls:
 
   pf run task.pf --workflow-id task-1
   pf workflow pause task-1
-  pf workflow status task-1 --output json
+  pf workflow status task-1 --json
   pf workflow resume task-1
   pf workflow stop task-1
 
@@ -161,7 +161,7 @@ Pause takes effect between script commands; a command already in progress may
 finish before status becomes paused. Stop cancels the run context and closes
 its Session so owned input cleanup can finish. Stop cannot undo application
 changes that already happened. Controlled runs require a script file, reject
-type/paste or input sendkeys --stdin and explicit key-down/key-up syntax; atomic key chords remain
+type/paste or key --stdin and explicit key-down/key-up syntax; atomic key chords remain
 available. Use type -- "--stdin" to type that literal flag. A crash can make the live state unavailable until the stale private
 control record is safely recovered by starting another run with the same ID.`,
 		Args: cobra.ExactArgs(1),
@@ -305,10 +305,7 @@ func countPointerQueries(script []byte) int {
 		if len(line) == 0 || line[0] == '#' {
 			continue
 		}
-		const command = "input"
-		if len(line) <= len(command) || !bytes.HasPrefix(line, []byte(command)) ||
-			(line[len(command)] != ' ' && line[len(command)] != '\t') ||
-			!bytes.Equal(bytes.TrimLeft(line[len(command):], " \t"), []byte("location")) {
+		if !bytes.Equal(line, []byte("cursor")) {
 			return 0
 		}
 		count++
@@ -327,12 +324,12 @@ func parsePlainPointerSteps(script []byte) (steps []pointerStep, hasQuery bool) 
 	for len(script) != 0 {
 		line, rest, _ := bytes.Cut(script, []byte("\n"))
 		script = rest
-		if bytes.Equal(line, []byte("input location")) {
+		if bytes.Equal(line, []byte("cursor")) {
 			steps = append(steps, pointerStep{query: true})
 			hasQuery = true
 			continue
 		}
-		coordinates, ok := bytes.CutPrefix(line, []byte("input move --x "))
+		coordinates, ok := bytes.CutPrefix(line, []byte("move --x "))
 		if !ok {
 			return nil, false
 		}
@@ -549,16 +546,23 @@ func (s *scriptRunner) exec(lineNo int, toks []string) error {
 	if len(toks) == 0 {
 		return nil
 	}
-	if toks[0] != "type" && toks[0] != "paste" && (toks[0] != "input" || len(toks) < 2 || toks[1] != "sendkeys") {
+	if toks[0] != "type" && toks[0] != "paste" && toks[0] != "key" {
 		s.pendingActivation = nil
 	}
 	switch toks[0] {
 	case "window":
 		return s.execWindow(lineNo, toks[1:])
-	case "type", "paste":
+	case "type", "paste", "key":
 		return s.execInputType(lineNo, toks)
-	case "input":
-		return s.execInput(lineNo, toks[1:])
+	case "move", "click":
+		return s.execInputPointer(lineNo, toks)
+	case "cursor":
+		if len(toks) != 1 {
+			return fmt.Errorf("script line %d: cursor takes no arguments", lineNo)
+		}
+		return s.writePointerLocation()
+	case "screenshot":
+		return s.grabScreen(toks[1:])
 	case "screen":
 		return s.execScreen(lineNo, toks[1:])
 	case "output":
@@ -612,11 +616,11 @@ func (s *scriptRunner) execWindow(
 		}
 		return s.runWindowAction(toks[0], target)
 	case "move":
-		title, x, y, err := parseWindowGeometryArgs(toks[1:], "--x", "--y")
+		selector, x, y, err := parseWindowGeometryArgs(toks[1:], "--x", "--y")
 		if err != nil {
 			return err
 		}
-		target, err := s.targetForTitle(title)
+		target, err := s.resolveScriptWindow(selector)
 		if err != nil {
 			return err
 		}
@@ -638,14 +642,14 @@ func (s *scriptRunner) execWindow(
 		}
 		return s.syncWindows()
 	case "resize":
-		title, w, h, err := parseWindowGeometryArgs(toks[1:], "--w", "--h")
+		selector, w, h, err := parseWindowGeometryArgs(toks[1:], "--w", "--h")
 		if err != nil {
 			return err
 		}
 		if w == nil || h == nil {
 			return fmt.Errorf("script line %d: window resize requires --w and --h", lineNo)
 		}
-		target, err := s.targetForTitle(title)
+		target, err := s.resolveScriptWindow(selector)
 		if err != nil {
 			return err
 		}
@@ -671,36 +675,22 @@ func (s *scriptRunner) execWindow(
 	}
 }
 
-func (s *scriptRunner) windowTarget(
-	args []string,
-) (*perfuncted.Window, error) {
-	if len(args) > 0 {
-		title := strings.Join(args, " ")
-		if strings.TrimSpace(title) == "" {
-			return nil, errors.New("explicit window title must not be blank")
-		}
-		return s.targetForTitle(title)
+func (s *scriptRunner) windowTarget(args []string) (*perfuncted.Window, error) {
+	selector, _, _, err := parseWindowGeometryArgs(args, "", "")
+	if err != nil {
+		return nil, err
 	}
-	if s.selectedWindow != nil {
-		return s.selectedWindow, nil
-	}
-	return nil, fmt.Errorf(
-		"window command requires a title or a prior window select",
-	)
+	return s.resolveScriptWindow(selector)
 }
 
-func (s *scriptRunner) targetForTitle(
-	title string,
-) (*perfuncted.Window, error) {
-	if title != "" {
-		return findWindowByTitle(s.ctx, s.pf.Windows(), title)
+func (s *scriptRunner) resolveScriptWindow(selector screenWindowSelector) (*perfuncted.Window, error) {
+	if selector.kind != "" {
+		return resolveScreenWindow(s.ctx, s.pf.Windows(), selector)
 	}
 	if s.selectedWindow != nil {
 		return s.selectedWindow, nil
 	}
-	return nil, fmt.Errorf(
-		"window command requires a title or a prior window select",
-	)
+	return nil, errors.New("window command requires a window selector or a prior window select")
 }
 
 func (s *scriptRunner) runWindowAction(
@@ -739,61 +729,44 @@ func (s *scriptRunner) runWindowAction(
 }
 
 // Move and resize use the same selector grammar with different axis flags.
-func parseWindowGeometryArgs(args []string, firstFlag, secondFlag string) (title string, first, second *int, err error) {
+func parseWindowGeometryArgs(args []string, firstFlag, secondFlag string) (selector screenWindowSelector, first, second *int, err error) {
 	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch arg {
-		case firstFlag, secondFlag:
+		flag, value, hasValue := strings.Cut(args[i], "=")
+		switch flag {
+		case "--id", "--window", "--window-contains":
+		default:
+			if flag == "" || (flag != firstFlag && flag != secondFlag) {
+				return selector, nil, nil, fmt.Errorf("unknown window option %q", flag)
+			}
+		}
+		if !hasValue {
 			i++
 			if i == len(args) {
-				return "", nil, nil, fmt.Errorf("%s requires a value", arg)
+				return selector, nil, nil, fmt.Errorf("%s requires a value", flag)
 			}
-			n, err := strconv.Atoi(args[i])
+			value = args[i]
+		}
+		if flag == firstFlag || flag == secondFlag {
+			n, err := strconv.Atoi(value)
 			if err != nil {
-				return "", nil, nil, err
+				return selector, nil, nil, err
 			}
-			if arg == firstFlag {
+			if flag == firstFlag {
 				first = &n
 			} else {
 				second = &n
 			}
 			continue
-		case "--title":
-			i++
-			if i == len(args) {
-				return "", nil, nil, errors.New("--title requires a value")
-			}
-			arg = args[i]
-		default:
-			if strings.HasPrefix(arg, "--") {
-				return "", nil, nil, fmt.Errorf("unknown window option %q", arg)
-			}
 		}
-		if strings.TrimSpace(arg) == "" {
-			return "", nil, nil, errors.New("explicit window title must not be blank")
+		if strings.TrimSpace(value) == "" {
+			return selector, nil, nil, fmt.Errorf("%s must be nonempty", flag)
 		}
-		if title != "" {
-			return "", nil, nil, errors.New("multiple window titles")
+		if selector.kind != "" {
+			return selector, nil, nil, errors.New("multiple window selectors")
 		}
-		title = arg
+		selector = screenWindowSelector{kind: flag[2:], title: value, id: value}
 	}
-	return title, first, second, nil
-}
-
-func (s *scriptRunner) execInput(lineNo int, toks []string) error {
-	if len(toks) == 0 {
-		return fmt.Errorf("script line %d: missing input subcommand", lineNo)
-	}
-	switch toks[0] {
-	case "sendkeys":
-		return s.execInputType(lineNo, toks)
-	case "move", "click":
-		return s.execInputPointer(lineNo, toks)
-	case "location":
-		return s.writePointerLocation()
-	default:
-		return fmt.Errorf("script line %d: unsupported input subcommand %q", lineNo, toks[0])
-	}
+	return selector, first, second, nil
 }
 
 func (s *scriptRunner) writePointerLocation() error {
@@ -837,7 +810,7 @@ func (s *scriptRunner) execInputPointer(lineNo int, toks []string) error {
 		case "--button":
 			bit = seenButton
 			if kind != "click" {
-				return fmt.Errorf("script line %d: --button requires input click", lineNo)
+				return fmt.Errorf("script line %d: --button requires click", lineNo)
 			}
 		default:
 			return fmt.Errorf("script line %d: unknown input %s option %q", lineNo, kind, arg)
@@ -897,7 +870,7 @@ func (s *scriptRunner) execInputType(lineNo int, toks []string) error {
 	if err != nil {
 		return fmt.Errorf("script line %d: input requires exactly one text argument or --stdin: %w", lineNo, err)
 	}
-	keys := toks[0] == "sendkeys"
+	keys := toks[0] == "key"
 	if keys && s.externalLifecycle {
 		if err := input.ValidateWorkflowKeySend(s.ctx, text); err != nil {
 			return fmt.Errorf("script line %d: workflow input is not safe for interruption: %w", lineNo, err)
@@ -945,8 +918,6 @@ func (s *scriptRunner) execScreen(lineNo int, toks []string) error {
 		return fmt.Errorf("script line %d: missing screen subcommand", lineNo)
 	}
 	switch toks[0] {
-	case "grab":
-		return s.grabScreen(toks[1:])
 	case "hash":
 		var rect image.Rectangle
 		for i := 1; i < len(toks); i++ {
@@ -995,7 +966,7 @@ func (s *scriptRunner) grabScreen(args []string) error {
 			}
 			out = args[i]
 		default:
-			return fmt.Errorf("unknown screen grab option %q", args[i])
+			return fmt.Errorf("unknown screenshot option %q", args[i])
 		}
 	}
 	screen := s.pf.Screen().WithContext(s.ctx)

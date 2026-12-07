@@ -106,10 +106,10 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 		}
 		// Exercise standalone literal typing before the editor's save-time
 		// newline normalization can move the caret to a new line.
-		run("", "type", "{enter}", "--window-id", target.ID().String())
+		run("", "type", "{enter}", "--id", target.ID().String())
 		outPath := filepath.Join(t.TempDir(), "captured.png")
 		script := filepath.Join(t.TempDir(), "workflow.pf")
-		lines := []string{"window select " + app.winMatch, "window activate", "type Script\\ ", "type Suffix", "input sendkeys {ctrl+s}", "screen grab --rect 10,20,42,44 --out " + outPath}
+		lines := []string{"window select " + app.winMatch, "window activate", "type Script\\ ", "type Suffix", "key {ctrl+s}", "screenshot --rect 10,20,42,44 --out " + outPath}
 		if err := os.WriteFile(script, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -130,7 +130,7 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 			CurrentStepPhase  string `json:"current_step_phase"`
 		}
 		var status workflowStatus
-		if err := json.Unmarshal(run("", "workflow", "status", id, "--output", "json"), &status); err != nil || status.ID != id || status.State != "completed" || status.LastCompletedStep != len(lines) {
+		if err := json.Unmarshal(run("", "workflow", "status", id, "--json"), &status); err != nil || status.ID != id || status.State != "completed" || status.LastCompletedStep != len(lines) {
 			t.Fatalf("terminal workflow receipt: %+v, %v", status, err)
 		}
 		want := "GoPrefix{enter}Script Suffix"
@@ -147,7 +147,7 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 		if err != nil || img.Bounds() != image.Rect(0, 0, 32, 24) {
 			t.Fatalf("script PNG: %v", err)
 		}
-		stream := run("screen grab --rect 10,20,42,44 --out -\n", "run", "-")
+		stream := run("screenshot --rect 10,20,42,44 --out -\n", "run", "-")
 		streamed, err := png.Decode(bytes.NewReader(stream))
 		if err != nil || streamed.Bounds() != img.Bounds() {
 			t.Fatalf("script PNG on stdout: %v", err)
@@ -160,7 +160,7 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 		if got := strings.TrimSpace(string(run("", "run", script, "--workflow-id", id))); len(got) != 8 {
 			t.Fatalf("script hash: %q", got)
 		}
-		if err := json.Unmarshal(run("", "workflow", "status", id, "--output", "json"), &status); err != nil || status.State != "completed" || status.LastCompletedStep != 1 {
+		if err := json.Unmarshal(run("", "workflow", "status", id, "--json"), &status); err != nil || status.State != "completed" || status.LastCompletedStep != 1 {
 			t.Fatalf("reused workflow: %+v, %v", status, err)
 		}
 		t.Run("window-capture-cli-provenance", func(t *testing.T) {
@@ -170,7 +170,7 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 		// output. The terminal receipt must attest the last completed step.
 		forbidden := filepath.Join(t.TempDir(), "must-not-exist.png")
 		for _, invalid := range []string{"invalid-release-command", "type 'unterminated"} {
-			lines = []string{"screen hash --rect 10,20,42,44", invalid, "screen grab --rect 10,20,42,44 --out " + forbidden}
+			lines = []string{"screen hash --rect 10,20,42,44", invalid, "screenshot --rect 10,20,42,44 --out " + forbidden}
 			if err := os.WriteFile(script, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -180,7 +180,7 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 				t.Fatalf("invalid script succeeded: %s", out)
 			}
 			var failed workflowStatus
-			if err := json.Unmarshal(run("", "workflow", "status", id, "--output", "json"), &failed); err != nil || failed.State != "failed" || failed.LastCompletedStep != 1 || failed.CurrentStep != 2 || failed.CurrentStepPhase != "failed" {
+			if err := json.Unmarshal(run("", "workflow", "status", id, "--json"), &failed); err != nil || failed.State != "failed" || failed.LastCompletedStep != 1 || failed.CurrentStep != 2 || failed.CurrentStepPhase != "failed" {
 				t.Fatalf("failed receipt: %+v, %v", failed, err)
 			}
 			if _, err := os.Stat(forbidden); !os.IsNotExist(err) {

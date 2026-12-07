@@ -96,7 +96,7 @@ func TestReleaseVisualAcceptanceX11(t *testing.T) {
 	})
 	binary := integrationCLIBinary(t)
 	t.Run("real-screen-ocr", func(t *testing.T) {
-		cmd := exec.CommandContext(ctx, binary, "find", "text", "--query", "HELLO", "--rect", "40,40,460,180", "--provider", "tesseract", "--output", "json")
+		cmd := exec.CommandContext(ctx, binary, "find", "text", "HELLO", "--rect", "40,40,460,180", "--provider", "tesseract", "--json")
 		cmd.Env = s.rt.EnvList()
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -145,7 +145,7 @@ func TestReleaseVisualAcceptanceX11(t *testing.T) {
 					_ = xtest.FakeInputChecked(conn, xproto.ButtonRelease, 1, xproto.TimeCurrentTime, root.Root, 0, 0, 0).Check()
 				}()
 			}
-			cmd := exec.CommandContext(ctx, binary, "input", "state", "--button", "left", "--output", "json")
+			cmd := exec.CommandContext(ctx, binary, "input", "state", "--button", "left", "--json")
 			cmd.Env = s.rt.EnvList()
 			out, err := cmd.Output()
 			if err != nil {
@@ -156,7 +156,7 @@ func TestReleaseVisualAcceptanceX11(t *testing.T) {
 				t.Fatalf("independently injected button: %+v, %v", got, err)
 			}
 		}
-		cmd := exec.CommandContext(ctx, binary, "input", "location", "--output", "json")
+		cmd := exec.CommandContext(ctx, binary, "cursor", "--json")
 		cmd.Env = s.rt.EnvList()
 		out, err := cmd.Output()
 		if err != nil {
@@ -189,7 +189,7 @@ func TestReleaseVisualAcceptanceX11(t *testing.T) {
 	t.Run("real-screen-delta", func(t *testing.T) {
 		watchCtx, stop := context.WithTimeout(ctx, 12*time.Second)
 		defer stop()
-		cmd := exec.CommandContext(watchCtx, binary, "screen", "watch", "--changes", "--include-pixels", "--output", "json", "--rect", "240,180,320,220", "--poll", "50ms")
+		cmd := exec.CommandContext(watchCtx, binary, "screen", "watch", "--changes", "--include-pixels", "--json", "--rect", "240,180,320,220", "--poll", "50ms")
 		cmd.Env = s.rt.EnvList()
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {

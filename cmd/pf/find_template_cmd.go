@@ -21,13 +21,13 @@ const (
 
 //nolint:gocyclo // Cobra validation and both output modes share a single command lifecycle.
 func findTemplateCmd(openPF sessionOpener) *cobra.Command {
-	var templatePath, rectFlag string
+	var rectFlag string
 	var confidence float64
 	var timeoutFlag string
 	var all bool
 	var maxResults int
 	cmd := &cobra.Command{
-		Use:   "image",
+		Use:   "image <file>",
 		Short: "Find fuzzy matches for a PNG template",
 		Long: `Search a screen region for a PNG template and print its desktop position and
 similarity score. The score is one minus the reference-alpha-weighted mean absolute
@@ -45,9 +45,10 @@ The limit bounds output and candidate retention, but the exact greedy ordering
 may require more than --max-results candidates in memory. In the worst allowed
 16-Mpixel capture, this can require up to 256 MiB of additional retained heap
 storage plus allocation overhead. The full search is scanned once.`,
-		Example: "pf find image --template button.png --rect 0,0,1280,720 --confidence 0.9\npf find image --template button.png --rect 0,0,1280,720 --confidence 0.9 --all --max-results 10",
-		Args:    cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Example: "pf find image button.png --rect 0,0,1280,720 --confidence 0.9\npf find image button.png --rect 0,0,1280,720 --confidence 0.9 --all --max-results 10",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			templatePath := args[0]
 			if all && (maxResults < 1 || maxResults > 64) {
 				return fmt.Errorf("--max-results must be in [1,64]")
 			}
@@ -104,13 +105,11 @@ storage plus allocation overhead. The full search is scanned once.`,
 			)
 		},
 	}
-	cmd.Flags().StringVar(&templatePath, "template", "", "PNG template image to find")
 	cmd.Flags().StringVar(&rectFlag, "rect", "", "search region as x0,y0,x1,y1")
 	cmd.Flags().Float64Var(&confidence, "confidence", 0.95, "minimum similarity score (0..1)")
 	cmd.Flags().BoolVar(&all, "all", false, "return non-overlapping matches in score order")
 	cmd.Flags().IntVar(&maxResults, "max-results", 64, "maximum matches with --all (1..64)")
 	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture and matching timeout")
-	_ = cmd.MarkFlagRequired("template")
 	_ = cmd.MarkFlagRequired("rect")
 	return cmd
 }

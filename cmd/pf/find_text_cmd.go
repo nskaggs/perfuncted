@@ -13,16 +13,17 @@ import (
 type textRecognizerFactory func(ctx context.Context, executable, language string) (find.OCRRecognizer, error)
 
 func findTextCmd(openPF sessionOpener, newRecognizer textRecognizerFactory) *cobra.Command {
-	var query, rectFlag, providerName, language, matchMode, output, timeoutFlag string
+	var rectFlag, providerName, language, matchMode, timeoutFlag string
+	var outputJSON bool
 	var maxResults int
 	cmd := &cobra.Command{
-		Use:   "text",
+		Use:   "text <text>",
 		Short: "Find rendered text using an explicitly selected local OCR provider",
 		Long: `Capture one authorized screen region and recognize its visible text with an
 explicitly selected local provider. Tesseract is optional and is never enabled
 implicitly. The provider runs locally without a shell, network fallback, or
 temporary screenshot files. Confidence is provider-specific, not a probability.
-No matching text returns an empty successful result. Use --output json for
+No matching text returns an empty successful result. Use --json for
 machine-readable matches with desktop and capture-pixel rectangles. Tesseract
 verifies the selected language pack before screen capture.
 
@@ -33,9 +34,10 @@ space separators; normalize-whitespace collapses Unicode whitespace without
 changing case; normalize applies both. JSON reports screen coordinates and
 image-pixel coordinates, the source rectangle and whether --max-results
 truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
-		Example: "pf find text --query 'Continue' --rect 0,0,1280,720 --provider tesseract\npf find text --query 'Invoice paid' --rect 0,0,1280,720 --provider tesseract --match normalize --output json",
-		Args:    cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Example: "pf find text 'Continue' --rect 0,0,1280,720 --provider tesseract\npf find text 'Invoice paid' --rect 0,0,1280,720 --provider tesseract --match normalize --json",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			query := args[0]
 			if providerName != "tesseract" {
 				return fmt.Errorf("unsupported OCR provider %q (supported: tesseract)", providerName)
 			}
@@ -49,9 +51,6 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			timeout, err := parseDuration(timeoutFlag, 5*time.Second)
 			if err != nil {
 				return err
-			}
-			if output != "plain" && output != "json" {
-				return fmt.Errorf("--output must be plain or json")
 			}
 			if maxResults < 1 || maxResults > 1024 {
 				return fmt.Errorf("--max-results must be in [1,1024]")
@@ -81,18 +80,16 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			if err != nil {
 				return err
 			}
-			return writeTextMatches(cmd.OutOrStdout(), output, result)
+			return writeTextMatches(cmd.OutOrStdout(), string(cliOutputMode(outputJSON)), result)
 		},
 	}
-	cmd.Flags().StringVar(&query, "query", "", "text phrase to find")
 	cmd.Flags().StringVar(&rectFlag, "rect", "", "capture region as x0,y0,x1,y1")
 	cmd.Flags().StringVar(&providerName, "provider", "", "explicit local OCR provider (tesseract)")
 	cmd.Flags().StringVar(&language, "language", "eng", "Tesseract language code or combination")
 	cmd.Flags().StringVar(&matchMode, "match", string(find.TextMatchExact), "exact|normalize-case|normalize-whitespace|normalize")
-	cmd.Flags().StringVar(&output, "output", "plain", "plain|json")
+	addJSONFlag(cmd, &outputJSON)
 	cmd.Flags().IntVar(&maxResults, "max-results", 256, "maximum matches to return (1..1024)")
 	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture and OCR timeout")
-	_ = cmd.MarkFlagRequired("query")
 	_ = cmd.MarkFlagRequired("rect")
 	_ = cmd.MarkFlagRequired("provider")
 	return cmd

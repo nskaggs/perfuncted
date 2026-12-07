@@ -30,11 +30,11 @@ func TestFindCommandsPropagateCaptureFailureWithoutPublishingHashes(t *testing.T
 		name string
 		args []string
 	}{
-		{"wait for", []string{"find", "wait-for", "--rect", "0,0,8,8", "--hash", "0x1234", "--poll", "1ms", "--timeout", "200ms"}},
-		{"wait for change", []string{"find", "wait-for-change", "--rect", "0,0,8,8", "--initial", "0x1234", "--poll", "1ms", "--timeout", "200ms"}},
-		{"wait for stable", []string{"find", "wait-for-no-change", "--rect", "0,0,8,8", "--stable", "2", "--poll", "1ms", "--timeout", "200ms"}},
-		{"scan for", []string{"find", "scan-for", "--rects", "0,0,8,8", "--wants", "0x1234", "--poll", "1ms", "--timeout", "200ms"}},
-		{"visible change initial", []string{"find", "wait-for-visible-change", "--rect", "0,0,8,8", "--poll", "1ms", "--timeout", "200ms"}},
+		{"wait for", []string{"wait", "hash", "--rect", "0,0,8,8", "--hash", "0x1234", "--poll", "1ms", "--timeout", "200ms"}},
+		{"wait for change", []string{"wait", "change", "--rect", "0,0,8,8", "--initial", "0x1234", "--poll", "1ms", "--timeout", "200ms"}},
+		{"wait for stable", []string{"wait", "stable", "--rect", "0,0,8,8", "--stable", "2", "--poll", "1ms", "--timeout", "200ms"}},
+		{"scan for", []string{"wait", "match", "--rects", "0,0,8,8", "--wants", "0x1234", "--poll", "1ms", "--timeout", "200ms"}},
+		{"visible change initial", []string{"wait", "visible-change", "--rect", "0,0,8,8", "--poll", "1ms", "--timeout", "200ms"}},
 		{"find color", []string{"find", "color", "--rect", "0,0,8,8", "--color", "0c2238"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,12 +56,12 @@ func TestFindCommandsPropagateCaptureFailureWithoutPublishingHashes(t *testing.T
 // screen reads, regardless of which find operation the caller selected.
 func TestFindCommandsRejectMalformedRectangleBeforeCapture(t *testing.T) {
 	for _, args := range [][]string{
-		{"find", "wait-for", "--hash", "0x1234", "--rect", "invalid"},
-		{"find", "wait-for-change", "--initial", "0x1234", "--rect", "invalid"},
-		{"find", "wait-for-no-change", "--rect", "invalid"},
-		{"find", "wait-for-visible-change", "--rect", "invalid"},
+		{"wait", "hash", "--hash", "0x1234", "--rect", "invalid"},
+		{"wait", "change", "--initial", "0x1234", "--rect", "invalid"},
+		{"wait", "stable", "--rect", "invalid"},
+		{"wait", "visible-change", "--rect", "invalid"},
 		{"find", "color", "--color", "0c2238", "--rect", "invalid"},
-		{"find", "scan-for", "--rects", "invalid", "--wants", "1234"},
+		{"wait", "match", "--rects", "invalid", "--wants", "1234"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			opens, frames := 0, 0
@@ -100,16 +100,16 @@ func TestFindCommandsRejectInvalidTimingBeforeScreenshot(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"wait hash invalid poll", []string{"find", "wait-for", "--hash", "0x12", "--poll", "invalid"}},
-		{"wait hash invalid timeout", []string{"find", "wait-for", "--hash", "0x12", "--timeout", "invalid"}},
-		{"wait change invalid poll", []string{"find", "wait-for-change", "--initial", "0x12", "--poll", "invalid"}},
-		{"wait change invalid timeout", []string{"find", "wait-for-change", "--initial", "0x12", "--timeout", "invalid"}},
-		{"stable wait invalid poll", []string{"find", "wait-for-no-change", "--poll", "invalid"}},
-		{"stable wait invalid timeout", []string{"find", "wait-for-no-change", "--timeout", "invalid"}},
-		{"scan invalid poll", []string{"find", "scan-for", "--rects", "0,0,8,8", "--wants", "0x12", "--poll", "invalid"}},
-		{"scan invalid timeout", []string{"find", "scan-for", "--rects", "0,0,8,8", "--wants", "0x12", "--timeout", "invalid"}},
-		{"visible wait invalid poll", []string{"find", "wait-for-visible-change", "--poll", "invalid"}},
-		{"visible wait invalid timeout", []string{"find", "wait-for-visible-change", "--timeout", "invalid"}},
+		{"wait hash invalid poll", []string{"wait", "hash", "--hash", "0x12", "--poll", "invalid"}},
+		{"wait hash invalid timeout", []string{"wait", "hash", "--hash", "0x12", "--timeout", "invalid"}},
+		{"wait change invalid poll", []string{"wait", "change", "--initial", "0x12", "--poll", "invalid"}},
+		{"wait change invalid timeout", []string{"wait", "change", "--initial", "0x12", "--timeout", "invalid"}},
+		{"stable wait invalid poll", []string{"wait", "stable", "--poll", "invalid"}},
+		{"stable wait invalid timeout", []string{"wait", "stable", "--timeout", "invalid"}},
+		{"scan invalid poll", []string{"wait", "match", "--rects", "0,0,8,8", "--wants", "0x12", "--poll", "invalid"}},
+		{"scan invalid timeout", []string{"wait", "match", "--rects", "0,0,8,8", "--wants", "0x12", "--timeout", "invalid"}},
+		{"visible wait invalid poll", []string{"wait", "visible-change", "--poll", "invalid"}},
+		{"visible wait invalid timeout", []string{"wait", "visible-change", "--timeout", "invalid"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opens, grabs := 0, 0
@@ -133,7 +133,7 @@ func TestFindCommandsRejectInvalidTimingBeforeScreenshot(t *testing.T) {
 // fallback. Failed initial capture must not proceed to poll or print a hash.
 func TestFindChangeCaptureInitialFailureDoesNotPretendToObserveChange(t *testing.T) {
 	frames := 0
-	stdout, stderr, exit := captureRunIO(t, []string{"find", "wait-for-change", "--capture-initial", "--rect", "0,0,8,8", "--poll", "1ms"}, func(*cliConfig) sessionOpener {
+	stdout, stderr, exit := captureRunIO(t, []string{"wait", "change", "--capture-initial", "--rect", "0,0,8,8", "--poll", "1ms"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
 			return pftest.New(&pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) { frames++; return nil, os.ErrPermission }}, nil, nil, nil), nil
 		}
@@ -151,12 +151,12 @@ func TestFindCommandsRejectFailedSessionOpenWithoutPublishingResults(t *testing.
 		name string
 		args []string
 	}{
-		{"wait for", []string{"find", "wait-for", "--hash", "0x12"}},
-		{"wait for change", []string{"find", "wait-for-change", "--initial", "0x12"}},
-		{"wait for change capture", []string{"find", "wait-for-change", "--capture-initial"}},
-		{"wait for no change", []string{"find", "wait-for-no-change"}},
-		{"scan for", []string{"find", "scan-for", "--rects", "0,0,8,8", "--wants", "0x12"}},
-		{"wait for visible change", []string{"find", "wait-for-visible-change"}},
+		{"wait for", []string{"wait", "hash", "--hash", "0x12"}},
+		{"wait for change", []string{"wait", "change", "--initial", "0x12"}},
+		{"wait for change capture", []string{"wait", "change", "--capture-initial"}},
+		{"wait for no change", []string{"wait", "stable"}},
+		{"scan for", []string{"wait", "match", "--rects", "0,0,8,8", "--wants", "0x12"}},
+		{"wait for visible change", []string{"wait", "visible-change"}},
 		{"color", []string{"find", "color", "--color", "0c2238", "--rect", "0,0,8,8"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -189,7 +189,7 @@ func TestFindVisibleChangeDoesNotPublishPartialHashAfterLateCaptureFailure(t *te
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reads := 0
-			stdout, stderr, exit := captureRunIO(t, []string{"find", "wait-for-visible-change", "--rect", "0,0,8,8", "--stable", tc.stable, "--poll", "1ms", "--timeout", "200ms"}, func(*cliConfig) sessionOpener {
+			stdout, stderr, exit := captureRunIO(t, []string{"wait", "visible-change", "--rect", "0,0,8,8", "--stable", tc.stable, "--poll", "1ms", "--timeout", "200ms"}, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) {
 					return pftest.New(&pftest.Screenshotter{GrabFunc: func(_ context.Context, _ image.Rectangle) (image.Image, error) {
 						reads++
@@ -219,7 +219,7 @@ func TestVisibleChangeCountsConsecutiveCaptures(t *testing.T) {
 		{3, []image.Image{before, transition, transition, after, after, after}},
 	} {
 		reads := 0
-		args := []string{"find", "wait-for-visible-change", "--rect", "0,0,8,8", "--poll", "1ms", "--stable", fmt.Sprint(tc.stable)}
+		args := []string{"wait", "visible-change", "--rect", "0,0,8,8", "--poll", "1ms", "--stable", fmt.Sprint(tc.stable)}
 		stdout, stderr, exit := captureRunIO(t, args, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(&pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) {
@@ -248,14 +248,14 @@ func TestFindImageAllCLI(t *testing.T) {
 	session := perfuncted.NewSessionForTesting(&verifiedTemplateTestScreenshotter{Screenshotter: &pftest.Screenshotter{Frames: []image.Image{src}}}, nil, nil, nil, nil)
 	t.Cleanup(func() { _ = session.Close() })
 	opens := 0
-	output, stderr, code := captureRunIO(t, []string{"find", "image", "--template", path, "--rect", "0,0,3,1", "--all", "--confidence", "1"}, templateCommandOpener(session, &opens))
+	output, stderr, code := captureRunIO(t, []string{"find", "image", path, "--rect", "0,0,3,1", "--all", "--confidence", "1"}, templateCommandOpener(session, &opens))
 	if code != 0 || opens != 1 || strings.Count(output, "match x=") != 2 || !strings.Contains(output, "match x=0") || !strings.Contains(output, "match x=2") {
 		t.Fatalf("code=%d opens=%d out=%q err=%q", code, opens, output, stderr)
 	}
 	for _, args := range [][]string{
-		{"find", "image", "--template", path, "--rect", "0,0,3,1", "--all", "--max-results", "0"},
-		{"find", "image", "--template", path, "--rect", "0,0,3,1", "--all", "--max-results", "65"},
-		{"find", "image", "--template", path, "--rect", "0,0,3,1", "--max-results", "2"},
+		{"find", "image", path, "--rect", "0,0,3,1", "--all", "--max-results", "0"},
+		{"find", "image", path, "--rect", "0,0,3,1", "--all", "--max-results", "65"},
+		{"find", "image", path, "--rect", "0,0,3,1", "--max-results", "2"},
 	} {
 		before := opens
 		out, _, code := captureRunIO(t, args, templateCommandOpener(session, &opens))
@@ -278,7 +278,7 @@ func TestFindImageAllCLIErrorPaths(t *testing.T) {
 	session := perfuncted.NewSessionForTesting(&verifiedTemplateTestScreenshotter{Screenshotter: &pftest.Screenshotter{Frames: []image.Image{frame}}}, nil, nil, nil, nil)
 	t.Cleanup(func() { _ = session.Close() })
 	for _, args := range [][]string{
-		{"find", "image", "--template", path, "--rect", "0,0,1,1", "--timeout", "invalid"},
+		{"find", "image", path, "--rect", "0,0,1,1", "--timeout", "invalid"},
 	} {
 		opens := 0
 		_, _, code := captureRunIO(t, args, templateCommandOpener(session, &opens))
@@ -289,19 +289,19 @@ func TestFindImageAllCLIErrorPaths(t *testing.T) {
 	noSession := func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) { return nil, os.ErrPermission }
 	}
-	_, _, code := captureRunIO(t, []string{"find", "image", "--template", path, "--rect", "0,0,1,1", "--all"}, noSession)
+	_, _, code := captureRunIO(t, []string{"find", "image", path, "--rect", "0,0,1,1", "--all"}, noSession)
 	if code == 0 {
 		t.Fatal("open error swallowed")
 	}
 	missing := perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil)
 	t.Cleanup(func() { _ = missing.Close() })
 	opens := 0
-	out, _, code := captureRunIO(t, []string{"find", "image", "--template", path, "--rect", "0,0,1,1", "--all"}, templateCommandOpener(missing, &opens))
+	out, _, code := captureRunIO(t, []string{"find", "image", path, "--rect", "0,0,1,1", "--all"}, templateCommandOpener(missing, &opens))
 	if code == 0 || out != "" {
 		t.Fatalf("all error code=%d out=%q", code, out)
 	}
 	cmd := findTemplateCmd(func(context.Context) (*perfuncted.Session, error) { return session, nil })
-	cmd.SetArgs([]string{"--template", path, "--rect", "0,0,1,1", "--all"})
+	cmd.SetArgs([]string{path, "--rect", "0,0,1,1", "--all"})
 	cmd.SetOut(templateFailWriter{})
 	cmd.SetErr(io.Discard)
 	if err := cmd.Execute(); !errors.Is(err, os.ErrClosed) {
@@ -364,7 +364,7 @@ func TestFindImageCommandLocatesPNGAndPrintsDesktopScore(t *testing.T) {
 	t.Cleanup(func() { _ = session.Close() })
 	calls := 0
 	out, stderr, code := captureRunIO(t, []string{
-		"find", "image", "--template", path, "--rect", "0,0,8,8", "--confidence", "0.95",
+		"find", "image", path, "--rect", "0,0,8,8", "--confidence", "0.95",
 	}, templateCommandOpener(session, &calls))
 	if code != 0 || calls != 1 || !strings.Contains(out, "match x=3 y=4 width=2 height=2 confidence=1.000000") {
 		t.Fatalf("find image failed: code=%d opens=%d stdout=%q stderr=%q", code, calls, out, stderr)
@@ -383,12 +383,12 @@ func TestFindImageCommandDecodesAndValidatesBeforeOpeningSession(t *testing.T) {
 		name string
 		args []string
 	}{
-		{name: "bad PNG", args: []string{"find", "image", "--template", invalidPath, "--rect", "0,0,8,8"}},
-		{name: "low confidence", args: []string{"find", "image", "--template", validPath, "--rect", "0,0,8,8", "--confidence", "-0.1"}},
-		{name: "high confidence", args: []string{"find", "image", "--template", validPath, "--rect", "0,0,8,8", "--confidence", "1.1"}},
-		{name: "NaN confidence", args: []string{"find", "image", "--template", validPath, "--rect", "0,0,8,8", "--confidence", "NaN"}},
-		{name: "infinite confidence", args: []string{"find", "image", "--template", validPath, "--rect", "0,0,8,8", "--confidence", "+Inf"}},
-		{name: "invalid rect", args: []string{"find", "image", "--template", validPath, "--rect", "bad"}},
+		{name: "bad PNG", args: []string{"find", "image", invalidPath, "--rect", "0,0,8,8"}},
+		{name: "low confidence", args: []string{"find", "image", validPath, "--rect", "0,0,8,8", "--confidence", "-0.1"}},
+		{name: "high confidence", args: []string{"find", "image", validPath, "--rect", "0,0,8,8", "--confidence", "1.1"}},
+		{name: "NaN confidence", args: []string{"find", "image", validPath, "--rect", "0,0,8,8", "--confidence", "NaN"}},
+		{name: "infinite confidence", args: []string{"find", "image", validPath, "--rect", "0,0,8,8", "--confidence", "+Inf"}},
+		{name: "invalid rect", args: []string{"find", "image", validPath, "--rect", "bad"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			session := perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil)
@@ -414,7 +414,7 @@ func TestFindImageCommandUsesSemiTransparentPNGMaskWeight(t *testing.T) {
 	t.Cleanup(func() { _ = session.Close() })
 	calls := 0
 	out, stderr, code := captureRunIO(t, []string{
-		"find", "image", "--template", path, "--rect", "0,0,2,1", "--confidence", "0.97",
+		"find", "image", path, "--rect", "0,0,2,1", "--confidence", "0.97",
 	}, templateCommandOpener(session, &calls))
 	wantScore := 1 - float64(128*50)/float64((255+128)*3*255)
 	wantScoreText := fmt.Sprintf("confidence=%.6f", wantScore)
@@ -440,7 +440,7 @@ func TestFindImageCommandRejectsOversizedPNGBeforeOpeningSession(t *testing.T) {
 	t.Cleanup(func() { _ = session.Close() })
 	calls := 0
 	out, stderr, code := captureRunIO(t, []string{
-		"find", "image", "--template", path, "--rect", "0,0,8,8",
+		"find", "image", path, "--rect", "0,0,8,8",
 	}, templateCommandOpener(session, &calls))
 	if code == 0 || calls != 0 || !strings.Contains(stderr, "exceeds") || strings.Contains(out, "match x=") {
 		t.Fatalf("oversized template was not rejected before session open: code=%d opens=%d stdout=%q stderr=%q", code, calls, out, stderr)
@@ -454,7 +454,7 @@ func TestFindImageCommandRejectsPNGPixelLimitBeforeOpeningSession(t *testing.T) 
 	t.Cleanup(func() { _ = session.Close() })
 	calls := 0
 	out, stderr, code := captureRunIO(t, []string{
-		"find", "image", "--template", path, "--rect", "0,0,8,8",
+		"find", "image", path, "--rect", "0,0,8,8",
 	}, templateCommandOpener(session, &calls))
 	if code == 0 || calls != 0 || !strings.Contains(stderr, "dimensions") || strings.Contains(out, "match x=") {
 		t.Fatalf("oversized PNG dimensions reached session open: code=%d opens=%d stdout=%q stderr=%q", code, calls, out, stderr)
@@ -469,7 +469,7 @@ func TestFindImageCommandPropagatesCaptureFailureWithoutCoordinates(t *testing.T
 	t.Cleanup(func() { _ = session.Close() })
 	calls := 0
 	out, stderr, code := captureRunIO(t, []string{
-		"find", "image", "--template", path, "--rect", "0,0,8,8",
+		"find", "image", path, "--rect", "0,0,8,8",
 	}, templateCommandOpener(session, &calls))
 	if code == 0 || calls != 1 || strings.Contains(out, "match x=") || !strings.Contains(stderr, "permission denied") {
 		t.Fatalf("capture failure was hidden: code=%d opens=%d stdout=%q stderr=%q", code, calls, out, stderr)
@@ -485,7 +485,7 @@ func TestFindImageCommandPreservesNotFoundError(t *testing.T) {
 	t.Cleanup(func() { _ = session.Close() })
 	calls := 0
 	out, stderr, code := captureRunIO(t, []string{
-		"find", "image", "--template", path, "--rect", "0,0,8,8", "--confidence", "0.99",
+		"find", "image", path, "--rect", "0,0,8,8", "--confidence", "0.99",
 	}, templateCommandOpener(session, &calls))
 	if code == 0 || calls != 1 || strings.Contains(out, "match x=") || !strings.Contains(stderr, find.ErrNotFound.Error()) {
 		t.Fatalf("missing template did not fail cleanly: code=%d opens=%d stdout=%q stderr=%q", code, calls, out, stderr)
@@ -520,7 +520,7 @@ func TestFindTextCLIJSONUsesExplicitProviderAndScreenCoordinates(t *testing.T) {
 	cmd := findTextCmd(open, factory)
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"--query", "Continue", "--rect", "0,0,4,2", "--provider", "tesseract", "--output", "json"})
+	cmd.SetArgs([]string{"Continue", "--rect", "0,0,4,2", "--provider", "tesseract", "--json"})
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	if err := cmd.Execute(); err != nil {
@@ -547,7 +547,7 @@ func TestFindTextCLIMissingProviderAndBadRequestsDoNotOpenSession(t *testing.T) 
 	cmd := findTextCmd(open, missing)
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"--query", "Continue", "--rect", "0,0,1,1", "--provider", "tesseract"})
+	cmd.SetArgs([]string{"Continue", "--rect", "0,0,1,1", "--provider", "tesseract"})
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	if err := cmd.Execute(); !errors.Is(err, find.ErrOCRProviderUnavailable) || openCalls != 0 || output.Len() != 0 {
@@ -559,7 +559,7 @@ func TestFindTextCLIMissingProviderAndBadRequestsDoNotOpenSession(t *testing.T) 
 	})
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"--query", "Continue", "--rect", "0,0,1,1", "--provider", "remote"})
+	cmd.SetArgs([]string{"Continue", "--rect", "0,0,1,1", "--provider", "remote"})
 	if err := cmd.Execute(); err == nil || openCalls != 0 {
 		t.Fatalf("unsupported provider err=%v open=%d", err, openCalls)
 	}
@@ -573,7 +573,7 @@ func TestFindTextCLIPlainNoMatchIsSuccess(t *testing.T) {
 	cmd := findTextCmd(func(context.Context) (*perfuncted.Session, error) { return session, nil }, func(context.Context, string, string) (find.OCRRecognizer, error) { return provider, nil })
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"--query", "missing", "--rect", "0,0,2,2", "--provider", "tesseract"})
+	cmd.SetArgs([]string{"missing", "--rect", "0,0,2,2", "--provider", "tesseract"})
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	if err := cmd.Execute(); err != nil || output.String() != "no match\n" {
@@ -592,7 +592,7 @@ func TestFindTextTimeoutIncludesLanguageProbe(t *testing.T) {
 		return nil, nil
 	}, defaultTextRecognizer)
 	cmd.SilenceUsage, cmd.SilenceErrors = true, true
-	cmd.SetArgs([]string{"--query", "word", "--rect", "0,0,1,1", "--provider", "tesseract", "--timeout", "50ms"})
+	cmd.SetArgs([]string{"word", "--rect", "0,0,1,1", "--provider", "tesseract", "--timeout", "50ms"})
 	started := time.Now()
 	if err := cmd.Execute(); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("probe timeout: %v", err)
@@ -604,11 +604,11 @@ func TestFindTextTimeoutIncludesLanguageProbe(t *testing.T) {
 
 func TestWaitCommandsBoundSessionStartup(t *testing.T) {
 	for _, args := range [][]string{
-		{"find", "wait-for", "--hash", "1"}, {"find", "wait-for-change", "--initial", "1"},
-		{"find", "wait-for-no-change"}, {"find", "wait-for-visible-change"},
-		{"find", "scan-for", "--rects", "0,0,2,2", "--wants", "1"},
-		{"screen", "wait-for-fn"}, {"screen", "wait-for-settle"},
-		{"window", "wait-for", "Editor"}, {"window", "wait-close", "Editor"},
+		{"wait", "hash", "--hash", "1"}, {"wait", "change", "--initial", "1"},
+		{"wait", "stable"}, {"wait", "visible-change"},
+		{"wait", "match", "--rects", "0,0,2,2", "--wants", "1"},
+		{"wait", "predicate"}, {"wait", "settle"},
+		{"window", "wait", "Editor"}, {"window", "wait", "--until", "absent", "Editor"},
 		{"screen", "watch", "--duration", "5s"},
 	} {
 		t.Run(strings.Join(args[:2], "/"), func(t *testing.T) {

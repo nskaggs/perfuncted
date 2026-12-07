@@ -48,9 +48,9 @@ func TestExplicitCLIRectangleRejectsEmptyAndReversedBounds(t *testing.T) {
 
 func TestInvalidExplicitScreenCropRejectedBeforeOpeningSession(t *testing.T) {
 	for _, args := range [][]string{
-		{"screen", "grab", "--rect", "1,1,1,1", "--out", filepath.Join(t.TempDir(), "private.png")},
+		{"screenshot", "--rect", "1,1,1,1", "--out", filepath.Join(t.TempDir(), "private.png")},
 		{"screen", "hash", "--rect", "8,7,5,9"},
-		{"screen", "grab-region", "--rect", "1,1,1,1", "--out", "-"},
+		{"screenshot", "--rect", "1,1,1,1", "--out", "-"},
 	} {
 		opened := false
 		_, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
@@ -88,10 +88,10 @@ func TestGrabExplicitStdoutIsOnlyPNGAndUsesCapturedPixels(t *testing.T) {
 	frame := image.NewRGBA(image.Rect(0, 0, 3, 2))
 	frame.SetRGBA(1, 1, color.RGBA{R: 13, G: 27, B: 49, A: 255})
 	screen := &pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) { return frame, nil }}
-	cmd := screenCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(screen, nil, nil, nil), nil })
+	cmd := screenTestRoot(func(context.Context) (*perfuncted.Session, error) { return pftest.New(screen, nil, nil, nil), nil })
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"grab", "--rect", "0,0,3,2", "--out", "-"})
+	cmd.SetArgs([]string{"screenshot", "--rect", "0,0,3,2", "--out", "-"})
 	var stdout, stderr bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)
@@ -120,9 +120,9 @@ func TestScreenBinaryCommandsRejectTerminalBeforeCapture(t *testing.T) {
 		t.Skipf("no private pseudo-terminal: %v", err)
 	}
 	defer tty.Close()
-	for _, args := range [][]string{{"grab", "--out", "-"}, {"grab-region"}, {"get-all-pixels"}} {
+	for _, args := range [][]string{{"screenshot", "--out", "-"}, {"screenshot", "--rect", "0,0,2,2", "--out", "-"}, {"screen", "pixels", "--all"}} {
 		t.Run(args[0], func(t *testing.T) {
-			cmd := screenCmd(func(context.Context) (*perfuncted.Session, error) {
+			cmd := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
 				t.Fatal("screen session opened for terminal output")
 				return nil, nil
 			})
@@ -163,7 +163,7 @@ func TestFlatpakSessionHintsDescribeSafeFirstUse(t *testing.T) {
 	if err := writeFlatpakSessionHints(&buf); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Flatpak", "screen grab --rect", "flatpak run io.github.nskaggs.perfuncted run -", "--filesystem=DIR:ro", "--input-backend remote-desktop"} {
+	for _, want := range []string{"Flatpak", "screenshot --rect", "flatpak run io.github.nskaggs.perfuncted run -", "--filesystem=DIR:ro", "--input-backend remote-desktop"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("sandbox hint does not explain %q: %s", want, buf.String())
 		}
@@ -371,7 +371,7 @@ func TestGeneratedCLIUsesCommandOutputWriter(t *testing.T) {
 			), nil
 		}
 	})
-	cmd.SetArgs([]string{"screen", "grab-full-hash"})
+	cmd.SetArgs([]string{"screen", "hash"})
 	cmd.SetOut(&out)
 
 	if err := cmd.ExecuteContext(context.Background()); err != nil {
@@ -401,13 +401,13 @@ func TestCLICommandTreeIncludesUniqueFeatures(t *testing.T) {
 
 	for _, path := range [][]string{
 		{"screen", "hash"},
-		{"screen", "grab-region"},
-		{"screen", "get-all-pixels"},
+		{"screenshot"},
+		{"screen", "pixels"},
 		{"screen", "watch"},
-		{"screen", "wait-for-no-change-from"},
-		{"find", "wait-for-visible-change"},
-		{"window", "get-geometry"},
-		{"window", "is-visible"},
+		{"wait", "stable"},
+		{"wait", "visible-change"},
+		{"window", "geometry"},
+		{"window", "exists"},
 		{"window", "watch"},
 		{"output", "list"},
 		{"run"},
@@ -461,7 +461,7 @@ func TestNoArgumentCommandsRejectUnexpectedPositionals(t *testing.T) {
 	}{
 		{name: "version", args: []string{"version", "extra"}},
 		{name: "screen resolution", args: []string{"screen", "resolution", "extra"}},
-		{name: "generated screen command", args: []string{"screen", "grab-full-hash", "extra"}},
+		{name: "generated screen command", args: []string{"screen", "hash", "extra"}},
 	}
 
 	for _, tt := range tests {
@@ -576,7 +576,7 @@ func TestRunSyncPropagatesToSupportedMutations(t *testing.T) {
 			script := filepath.Join(t.TempDir(), "script.pf")
 			if err := os.WriteFile(
 				script,
-				[]byte("type hello\nwindow activate Terminal\n"),
+				[]byte("type hello\nwindow activate --window-contains Terminal\n"),
 				0600,
 			); err != nil {
 				t.Fatal(err)
@@ -622,9 +622,9 @@ func TestScreenCommandFlagsDoNotBleedAcrossExecutions(t *testing.T) {
 	})
 	root.SetOut(new(bytes.Buffer))
 
-	root.SetArgs([]string{"screen", "grab", "--rect", "invalid"})
+	root.SetArgs([]string{"screenshot", "--rect", "invalid"})
 	if err := root.ExecuteContext(context.Background()); err == nil {
-		t.Fatal("screen grab with invalid rectangle succeeded")
+		t.Fatal("screenshot with invalid rectangle succeeded")
 	}
 
 	root.SetArgs([]string{"screen", "hash"})
@@ -643,14 +643,14 @@ func TestFindCommandFlagsDoNotBleedAcrossExecutions(t *testing.T) {
 	})
 	root.SetOut(new(bytes.Buffer))
 
-	root.SetArgs([]string{"find", "wait-for-no-change", "--rect", "invalid", "--stable", "1"})
+	root.SetArgs([]string{"wait", "stable", "--rect", "invalid", "--stable", "1"})
 	if err := root.ExecuteContext(context.Background()); err == nil {
-		t.Fatal("find wait-for-no-change with invalid rectangle succeeded")
+		t.Fatal("wait stable with invalid rectangle succeeded")
 	}
 
-	root.SetArgs([]string{"find", "wait-for", "--hash", fmt.Sprintf("0x%08x", want)})
+	root.SetArgs([]string{"wait", "hash", "--hash", fmt.Sprintf("0x%08x", want)})
 	if err := root.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("find wait-for after wait-for-no-change parse failure: %v", err)
+		t.Fatalf("wait hash after wait-for-no-change parse failure: %v", err)
 	}
 }
 
@@ -674,7 +674,7 @@ func TestRunWithFactoryCapturesStdout(t *testing.T) {
 }
 
 func TestRunWithFactoryReportsParseError(t *testing.T) {
-	stdout, stderr, code := captureRunIO(t, []string{"screen", "grab", "--rect", "bad", "--out", "/tmp/pf-test.png"}, func(*cliConfig) sessionOpener {
+	stdout, stderr, code := captureRunIO(t, []string{"screenshot", "--rect", "bad", "--out", "/tmp/pf-test.png"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
 			return pftest.New(&pftest.Screenshotter{Width: 8, Height: 8}, nil, nil, nil), nil
 		}
@@ -719,7 +719,7 @@ func TestCLIRequestsOnlyItsCapability(t *testing.T) {
 		},
 		{
 			name: "input",
-			args: []string{"input", "sync"},
+			args: []string{"sync"},
 			session: func() *perfuncted.Session {
 				return pftest.New(nil, &pftest.Inputter{}, nil, nil)
 			},
@@ -770,7 +770,7 @@ func TestCLIRequestsOnlyItsCapability(t *testing.T) {
 		},
 		{
 			name: "info",
-			args: []string{"info", "--output", "json"},
+			args: []string{"info", "--json"},
 			session: func() *perfuncted.Session {
 				return pftest.New(nil, nil, nil, nil)
 			},
@@ -833,7 +833,7 @@ func TestWindowCommands(t *testing.T) { //nolint:gocyclo
 			{ID: 7, Title: "Firefox", AppID: "firefox", PID: 42, Active: true},
 			{ID: 8, Title: "Terminal", AppID: "org.gnome.Terminal", PID: 99},
 		}}}
-		stdout, stderr, code := captureRunIO(t, []string{"window", "list", "--output", "plain"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"window", "list"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, nil, mgr, nil), nil
 			}
@@ -850,7 +850,7 @@ func TestWindowCommands(t *testing.T) { //nolint:gocyclo
 		mgr := &pftest.Manager{Lists: [][]window.Info{{
 			{ID: 7, Title: "Firefox", AppID: "firefox", PID: 42, Active: true},
 		}}}
-		stdout, stderr, code := captureRunIO(t, []string{"window", "list", "--output", "json"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"window", "list", "--json"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, nil, mgr, nil), nil
 			}
@@ -890,7 +890,7 @@ func TestWindowCommands(t *testing.T) { //nolint:gocyclo
 			{},
 			{{ID: 11, Title: "Firefox", AppID: "firefox", PID: 42}},
 		}}
-		stdout, stderr, code := captureRunIO(t, []string{"window", "wait-for", "title:Firefox", "--poll", "1ms", "--timeout", "1s"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"window", "wait", "title:Firefox", "--poll", "1ms", "--timeout", "1s"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, nil, mgr, nil), nil
 			}
@@ -908,7 +908,7 @@ func TestWindowCommands(t *testing.T) { //nolint:gocyclo
 			{{ID: 11, Title: "Firefox", AppID: "firefox", PID: 42}},
 			{},
 		}}
-		stdout, stderr, code := captureRunIO(t, []string{"window", "wait-close", "title:Firefox", "--poll", "1ms", "--timeout", "1s"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"window", "wait", "--until", "absent", "title:Firefox", "--poll", "1ms", "--timeout", "1s"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, nil, mgr, nil), nil
 			}
@@ -928,7 +928,7 @@ func TestWindowCommands(t *testing.T) { //nolint:gocyclo
 		}}
 		// Zero poll deliberately falls back to a 100ms cadence. The test
 		// validates that fallback, not a 250ms wall-clock scheduling budget.
-		stdout, stderr, code := captureRunIO(t, []string{"window", "wait-close", "title:Firefox", "--poll", "0s", "--timeout", "2s"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"window", "wait", "--until", "absent", "title:Firefox", "--poll", "0s", "--timeout", "2s"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, nil, mgr, nil), nil
 			}
@@ -948,7 +948,7 @@ func TestScreenAndInputCommands(t *testing.T) { //nolint:gocyclo
 		img.Set(10, 20, color.RGBA{R: 1, G: 2, B: 3, A: 4})
 		img.Set(12, 22, color.RGBA{R: 10, G: 20, B: 30, A: 255})
 
-		stdout, stderr, code := captureRunIO(t, []string{"screen", "get-multiple-pixels", "--points", "10,20;12,22", "--output", "json"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"screen", "pixels", "--points", "10,20;12,22", "--json"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(&pftest.Screenshotter{Frames: []image.Image{img}, ZeroOrigin: true}, nil, nil, nil), nil
 			}
@@ -977,7 +977,7 @@ func TestScreenAndInputCommands(t *testing.T) { //nolint:gocyclo
 			pftest.SolidImage(2, 2, color.RGBA{}),
 			pftest.SolidImage(2, 2, color.RGBA{R: 255, A: 255}),
 		}}
-		stdout, stderr, code := captureRunIO(t, []string{"screen", "wait-for-fn", "--rect", "0,0,2,2", "--predicate", "non-empty", "--poll", "1ms", "--timeout", "50ms"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"wait", "predicate", "--rect", "0,0,2,2", "--predicate", "non-empty", "--poll", "1ms", "--timeout", "50ms"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(sc, nil, nil, nil), nil
 			}
@@ -991,7 +991,7 @@ func TestScreenAndInputCommands(t *testing.T) { //nolint:gocyclo
 	})
 
 	t.Run("scan-for empty", func(t *testing.T) {
-		stdout, stderr, code := captureRunIO(t, []string{"find", "scan-for", "--rects", "", "--wants", ""}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"wait", "match", "--rects", "", "--wants", ""}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(&pftest.Screenshotter{Width: 2, Height: 2}, nil, nil, nil), nil
 			}
@@ -1010,7 +1010,7 @@ func TestScreenAndInputCommands(t *testing.T) { //nolint:gocyclo
 			pftest.SolidImage(2, 2, color.RGBA{G: 255, A: 255}),
 			pftest.SolidImage(2, 2, color.RGBA{G: 255, A: 255}),
 		}}
-		stdout, stderr, code := captureRunIO(t, []string{"screen", "wait-for-settle", "--rect", "0,0,2,2", "--stable", "2", "--poll", "1ms", "--timeout", "50ms"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"wait", "settle", "--rect", "0,0,2,2", "--stable", "2", "--poll", "1ms", "--timeout", "50ms"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(sc, nil, nil, nil), nil
 			}
@@ -1027,7 +1027,7 @@ func TestScreenAndInputCommands(t *testing.T) { //nolint:gocyclo
 		frame := pftest.SolidImage(2, 2, color.RGBA{B: 255, A: 255})
 		want := find.PixelHash(frame, nil)
 		sc := &pftest.Screenshotter{Frames: []image.Image{frame}}
-		stdout, stderr, code := captureRunIO(t, []string{"screen", "wait-for-no-change-from", "--rect", "0,0,2,2", "--initial", "0x" + strconv.FormatUint(uint64(want), 16), "--stable", "1", "--poll", "1ms"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"wait", "stable", "--rect", "0,0,2,2", "--initial", "0x" + strconv.FormatUint(uint64(want), 16), "--stable", "1", "--poll", "1ms"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(sc, nil, nil, nil), nil
 			}
@@ -1041,7 +1041,7 @@ func TestScreenAndInputCommands(t *testing.T) { //nolint:gocyclo
 	})
 
 	t.Run("input sync", func(t *testing.T) {
-		stdout, stderr, code := captureRunIO(t, []string{"input", "sync"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"sync"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, &pftest.Inputter{}, nil, nil), nil
 			}
@@ -1074,7 +1074,7 @@ func TestScreenHashAndWatch(t *testing.T) {
 	t.Run("watch json stable", func(t *testing.T) {
 		imgA := pftest.SolidImage(2, 2, color.RGBA{R: 4, G: 5, B: 6, A: 255})
 		imgB := pftest.SolidImage(2, 2, color.RGBA{R: 9, G: 8, B: 7, A: 255})
-		stdout, stderr, code := captureRunIO(t, []string{"screen", "watch", "--rect", "0,0,2,2", "--poll", "1ms", "--duration", "20ms", "--output", "json"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"screen", "watch", "--rect", "0,0,2,2", "--poll", "1ms", "--duration", "20ms", "--json"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(&pftest.Screenshotter{Frames: []image.Image{imgA, imgA, imgB}}, nil, nil, nil), nil
 			}
@@ -1091,7 +1091,7 @@ func TestScreenHashAndWatch(t *testing.T) {
 		img := pftest.SolidImage(2, 2, color.RGBA{R: 4, G: 5, B: 6, A: 255})
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
-		stdout, stderr, code := captureRunIOContext(ctx, t, []string{"screen", "watch", "--rect", "0,0,2,2", "--poll", "1ms", "--output", "json"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIOContext(ctx, t, []string{"screen", "watch", "--rect", "0,0,2,2", "--poll", "1ms", "--json"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(&pftest.Screenshotter{Frames: []image.Image{img}}, nil, nil, nil), nil
 			}
@@ -1113,7 +1113,7 @@ func TestScreenHashAndWatch(t *testing.T) {
 		if code == 0 {
 			t.Fatalf("exit code = 0, want non-zero; stdout=%q stderr=%q", stdout, stderr)
 		}
-		if !strings.Contains(stderr, "invalid --output") {
+		if !strings.Contains(stderr, "unknown flag: --output") {
 			t.Fatalf("stderr = %q, want invalid output error", stderr)
 		}
 	})
@@ -1124,7 +1124,7 @@ func TestScreenAndInputCliOnlyFeatures(t *testing.T) { //nolint:gocyclo // subte
 		frame := image.NewRGBA(image.Rect(10, 20, 14, 24))
 		want := color.RGBA{R: 11, G: 22, B: 33, A: 255}
 		frame.SetRGBA(12, 22, want)
-		stdout, stderr, code := captureRunIO(t, []string{"screen", "grab-region", "--rect", "11,21,13,23", "--out", "-"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"screenshot", "--rect", "11,21,13,23", "--out", "-"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(&pftest.Screenshotter{Frames: []image.Image{frame}, ZeroOrigin: true}, nil, nil, nil), nil
 			}
@@ -1154,7 +1154,7 @@ func TestScreenAndInputCliOnlyFeatures(t *testing.T) { //nolint:gocyclo // subte
 		frame := image.NewRGBA(image.Rect(0, 0, 2, 1))
 		frame.SetRGBA(0, 0, color.RGBA{R: 1, G: 2, B: 3, A: 4})
 		frame.SetRGBA(1, 0, color.RGBA{R: 5, G: 6, B: 7, A: 8})
-		stdout, stderr, code := captureRunIO(t, []string{"screen", "get-all-pixels"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"screen", "pixels", "--all"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(&pftest.Screenshotter{Frames: []image.Image{frame}}, nil, nil, nil), nil
 			}
@@ -1187,7 +1187,7 @@ func TestScreenAndInputCliOnlyFeatures(t *testing.T) { //nolint:gocyclo // subte
 
 	t.Run("click repeat", func(t *testing.T) {
 		inp := &pftest.Inputter{}
-		stdout, stderr, code := captureRunIO(t, []string{"input", "click", "--x", "7", "--y", "9", "--button", "2", "--repeat", "3", "--delay", "1ms"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"click", "--x", "7", "--y", "9", "--button", "2", "--repeat", "3", "--delay", "1ms"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, inp, nil, nil), nil
 			}
@@ -1208,7 +1208,7 @@ func TestScreenAndInputCliOnlyFeatures(t *testing.T) { //nolint:gocyclo // subte
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		stdout, stderr, code := captureRunIOContext(ctx, t, []string{
-			"input", "click", "--repeat", "3", "--delay", "1s",
+			"click", "--repeat", "3", "--delay", "1s", "--x", "0", "--y", "0",
 		}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, cancelAfterClickInput{inp, cancel}, nil, nil), nil
@@ -1241,7 +1241,7 @@ func TestDiagnosticsDoNotExposeSensitiveEnvironment(t *testing.T) {
 	}{
 		{
 			name: "info json",
-			args: []string{"info", "--output", "json"},
+			args: []string{"info", "--json"},
 			want: `"environment"`,
 		},
 		{
@@ -1283,7 +1283,7 @@ func TestDiagnosticsDoNotExposeSensitiveEnvironment(t *testing.T) {
 func TestFindWaitForVisibleChange(t *testing.T) {
 	initial := pftest.SolidImage(2, 2, color.RGBA{A: 255})
 	changed := pftest.SolidImage(2, 2, color.RGBA{R: 200, G: 20, B: 10, A: 255})
-	stdout, stderr, code := captureRunIO(t, []string{"find", "wait-for-visible-change", "--rect", "0,0,2,2", "--poll", "1ms", "--timeout", "50ms"}, func(*cliConfig) sessionOpener {
+	stdout, stderr, code := captureRunIO(t, []string{"wait", "visible-change", "--rect", "0,0,2,2", "--poll", "1ms", "--timeout", "50ms"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
 			return pftest.New(&pftest.Screenshotter{Frames: []image.Image{initial, changed}}, nil, nil, nil), nil
 		}
@@ -1300,7 +1300,7 @@ func TestWindowGeometryAndVisibility(t *testing.T) {
 	mgr := &pftest.Manager{Lists: [][]window.Info{{{ID: 7, Title: "Firefox", AppID: "firefox", X: 10, Y: 20, W: 100, H: 200}}}}
 
 	t.Run("geometry", func(t *testing.T) {
-		stdout, stderr, code := captureRunIO(t, []string{"window", "get-geometry", "Firefox"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"window", "geometry", "--window-contains", "Firefox"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, nil, mgr, nil), nil
 			}
@@ -1314,7 +1314,7 @@ func TestWindowGeometryAndVisibility(t *testing.T) {
 	})
 
 	t.Run("visible", func(t *testing.T) {
-		stdout, stderr, code := captureRunIO(t, []string{"window", "is-visible", "Firefox"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"window", "exists", "--window-contains", "Firefox"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, nil, mgr, nil), nil
 			}
@@ -1328,7 +1328,7 @@ func TestWindowGeometryAndVisibility(t *testing.T) {
 	})
 
 	t.Run("not-found", func(t *testing.T) {
-		stdout, stderr, code := captureRunIO(t, []string{"window", "is-visible", "Terminal"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"window", "exists", "--window-contains", "Terminal"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, nil, mgr, nil), nil
 			}
@@ -1342,7 +1342,7 @@ func TestWindowGeometryAndVisibility(t *testing.T) {
 	})
 
 	t.Run("backend error", func(t *testing.T) {
-		stdout, stderr, code := captureRunIO(t, []string{"window", "is-visible", "Firefox"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"window", "exists", "--window-contains", "Firefox"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, nil, &pftest.Manager{Err: errors.New("boom")}, nil), nil
 			}
@@ -1364,7 +1364,7 @@ func TestWindowWatchAndOutputValidation(t *testing.T) {
 		}}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		stdout, stderr, code := captureRunIOContext(ctx, t, []string{"window", "watch", "--output", "json"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIOContext(ctx, t, []string{"window", "watch", "--json"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, nil, mgr, nil), nil
 			}
@@ -1386,13 +1386,13 @@ func TestWindowWatchAndOutputValidation(t *testing.T) {
 		if code == 0 {
 			t.Fatalf("exit code = 0, want non-zero; stdout=%q stderr=%q", stdout, stderr)
 		}
-		if !strings.Contains(stderr, "invalid --output") {
+		if !strings.Contains(stderr, "unknown flag: --output") {
 			t.Fatalf("stderr = %q, want invalid output error", stderr)
 		}
 	})
 
 	t.Run("geometry invalid output", func(t *testing.T) {
-		stdout, stderr, code := captureRunIO(t, []string{"window", "get-geometry", "Firefox", "--output", "bogus"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"window", "geometry", "--window-contains", "Firefox", "--output", "bogus"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				mgr := &pftest.Manager{Lists: [][]window.Info{{{ID: 7, Title: "Firefox", AppID: "firefox", X: 10, Y: 20, W: 100, H: 200}}}}
 				return pftest.New(nil, nil, mgr, nil), nil
@@ -1401,7 +1401,7 @@ func TestWindowWatchAndOutputValidation(t *testing.T) {
 		if code == 0 {
 			t.Fatalf("exit code = 0, want non-zero; stdout=%q stderr=%q", stdout, stderr)
 		}
-		if !strings.Contains(stderr, "invalid --output") {
+		if !strings.Contains(stderr, "unknown flag: --output") {
 			t.Fatalf("stderr = %q, want invalid output error", stderr)
 		}
 	})
@@ -1427,7 +1427,7 @@ func TestOutputListInfoAndRun(t *testing.T) { //nolint:gocyclo
 			ResolutionH: 1080,
 			Scale:       2,
 		}}}
-		stdout, stderr, code := captureRunIO(t, []string{"output", "list", "--output", "json"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"output", "list", "--json"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.NewWithOutputs(
 					nil,
@@ -1466,13 +1466,13 @@ func TestOutputListInfoAndRun(t *testing.T) { //nolint:gocyclo
 		if code == 0 {
 			t.Fatalf("exit code = 0, want non-zero; stdout=%q stderr=%q", stdout, stderr)
 		}
-		if !strings.Contains(stderr, "unknown output format") {
+		if !strings.Contains(stderr, "unknown flag: --output") {
 			t.Fatalf("stderr = %q, want unknown output format", stderr)
 		}
 	})
 
 	t.Run("info json", func(t *testing.T) {
-		stdout, stderr, code := captureRunIO(t, []string{"info", "--output", "json"}, func(*cliConfig) sessionOpener {
+		stdout, stderr, code := captureRunIO(t, []string{"info", "--json"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return nil, nil
 			}
@@ -1577,7 +1577,7 @@ func TestInfoSessionAndDocsCommands(t *testing.T) { //nolint:gocyclo // subtests
 		if code == 0 {
 			t.Fatalf("exit code = 0, want non-zero; stdout=%q stderr=%q", stdout, stderr)
 		}
-		if !strings.Contains(stderr, "invalid --output") {
+		if !strings.Contains(stderr, "unknown flag: --output") {
 			t.Fatalf("stderr = %q, want invalid output error", stderr)
 		}
 	})
@@ -1837,7 +1837,7 @@ func (w *interruptedPNGOutput) Write(p []byte) (int, error) {
 }
 
 func TestScreenPNGStdoutRejectsShortWritesAndCancellation(t *testing.T) {
-	for _, args := range [][]string{{"grab", "--out", "-"}, {"grab-region", "--out", "-"}} {
+	for _, args := range [][]string{{"screenshot", "--out", "-"}, {"screenshot", "--rect", "0,0,2,2", "--out", "-"}} {
 		for _, canceled := range []bool{false, true} {
 			t.Run(args[0]+"/"+strconv.FormatBool(canceled), func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
@@ -1849,7 +1849,7 @@ func TestScreenPNGStdoutRejectsShortWritesAndCancellation(t *testing.T) {
 					want = context.Canceled
 				}
 				frame := image.NewRGBA(image.Rect(0, 0, 2, 2))
-				cmd := screenCmd(func(context.Context) (*perfuncted.Session, error) {
+				cmd := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
 					return pftest.New(&pftest.Screenshotter{Frames: []image.Image{frame}}, nil, nil, nil), nil
 				})
 				cmd.SetOut(out)
@@ -1886,22 +1886,10 @@ func TestGetAllPixelsReportsShortOutputWrite(t *testing.T) {
 		return pftest.New(&pftest.Screenshotter{Frames: []image.Image{frame}}, nil, nil, nil), nil
 	})
 	cmd.SetOut(out)
-	cmd.SetArgs([]string{"get-all-pixels"})
+	cmd.SetArgs([]string{"pixels", "--all"})
 
 	if err := cmd.Execute(); !errors.Is(err, io.ErrShortWrite) {
 		t.Fatalf("get-all-pixels error = %v, want io.ErrShortWrite", err)
-	}
-}
-
-func TestGeneratedHashReportsShortOutputWrite(t *testing.T) {
-	out := &shortOutputWriter{max: 1}
-	cmd := autogenScreenCommands(func(context.Context) (*perfuncted.Session, error) {
-		return pftest.New(&pftest.Screenshotter{Width: 2, Height: 1}, nil, nil, nil), nil
-	})[0]
-	cmd.SetOut(out)
-
-	if err := cmd.Execute(); !errors.Is(err, io.ErrShortWrite) {
-		t.Fatalf("generated hash error = %v, want io.ErrShortWrite", err)
 	}
 }
 
@@ -1942,7 +1930,7 @@ func TestCLIRejectsIncompletePlainAndJSONRecords(t *testing.T) {
 				return pftest.New(nil, nil, manager, nil), nil
 			}, nil)
 			cmd.SetOut(out)
-			cmd.SetArgs([]string{"list", "--output", mode})
+			cmd.SetArgs(withTestJSON([]string{"list"}, mode))
 			cmd.SilenceUsage, cmd.SilenceErrors = true, true
 			if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, io.ErrShortWrite) || out.writes != 1 {
 				t.Fatalf("truncated %s output returned %v after %d writes", mode, err, out.writes)
@@ -1970,15 +1958,15 @@ func TestInputMoveReportsShortOutputWrite(t *testing.T) {
 		return pftest.New(nil, &pftest.Inputter{}, nil, nil), nil
 	}, nil)
 	cmd.SetOut(out)
-	cmd.SetArgs([]string{"move"})
+	cmd.SetArgs([]string{"move", "--x", "0", "--y", "0"})
 
 	if err := cmd.Execute(); !errors.Is(err, io.ErrShortWrite) {
-		t.Fatalf("input move error = %v, want io.ErrShortWrite", err)
+		t.Fatalf("move error = %v, want io.ErrShortWrite", err)
 	}
 }
 
 func TestInputCoordinateSpaceReportsBackendContract(t *testing.T) {
-	stdout, stderr, code := captureRunIO(t, []string{"input", "coordinate-space"}, func(*cliConfig) sessionOpener {
+	stdout, stderr, code := captureRunIO(t, []string{"cursor", "--space"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
 			return pftest.New(nil, &pftest.Inputter{}, nil, nil), nil
 		}
@@ -1995,14 +1983,14 @@ func TestFindWaitForReportsShortOutputWrite(t *testing.T) {
 	frame := pftest.SolidImage(1, 1, color.RGBA{A: 255})
 	want := find.PixelHash(frame, nil)
 	out := &shortOutputWriter{max: 1}
-	cmd := findCmd(func(context.Context) (*perfuncted.Session, error) {
+	cmd := visualWaitCmd(func(context.Context) (*perfuncted.Session, error) {
 		return pftest.New(&pftest.Screenshotter{Frames: []image.Image{frame}}, nil, nil, nil), nil
 	})
 	cmd.SetOut(out)
-	cmd.SetArgs([]string{"wait-for", "--rect", "0,0,1,1", "--hash", fmt.Sprintf("%08x", want)})
+	cmd.SetArgs([]string{"hash", "--rect", "0,0,1,1", "--hash", fmt.Sprintf("%08x", want)})
 
 	if err := cmd.Execute(); !errors.Is(err, io.ErrShortWrite) {
-		t.Fatalf("find wait-for error = %v, want io.ErrShortWrite", err)
+		t.Fatalf("wait hash error = %v, want io.ErrShortWrite", err)
 	}
 }
 
@@ -2014,7 +2002,7 @@ func TestOutputListPlainReportsShortOutputWrite(t *testing.T) {
 		}}}, nil), nil
 	})
 	cmd.SetOut(out)
-	cmd.SetArgs([]string{"list", "--output", "plain"})
+	cmd.SetArgs([]string{"list"})
 
 	if err := cmd.Execute(); !errors.Is(err, io.ErrShortWrite) {
 		t.Fatalf("output list error = %v, want io.ErrShortWrite", err)
@@ -2036,12 +2024,12 @@ func TestRunInputLocationReportsShortOutputWrite(t *testing.T) {
 	cmd := runCmd(func(context.Context) (*perfuncted.Session, error) {
 		return pftest.New(nil, &pftest.Inputter{}, nil, nil), nil
 	}, nil)
-	cmd.SetIn(strings.NewReader("input location\n"))
+	cmd.SetIn(strings.NewReader("cursor\n"))
 	cmd.SetOut(out)
 	cmd.SetArgs([]string{"-"})
 
 	if err := cmd.Execute(); !errors.Is(err, io.ErrShortWrite) {
-		t.Fatalf("run input location error = %v, want io.ErrShortWrite", err)
+		t.Fatalf("run cursor error = %v, want io.ErrShortWrite", err)
 	}
 }
 
@@ -2079,11 +2067,11 @@ func TestCanonicalRootJSONFlag(t *testing.T) {
 		args []string
 		ok   bool
 	}{
-		{[]string{"--json", "window", "list"}, true},
+
 		{[]string{"window", "list", "--json"}, true},
-		{[]string{"--json", "window", "list", "--output", "json"}, true},
-		{[]string{"--json", "window", "list", "--output", "plain"}, false},
-		{[]string{"--json", "screen", "grab", "--out", "-"}, false},
+
+		{[]string{"--json", "window", "list"}, false},
+		{[]string{"--json", "screenshot", "--out", "-"}, false},
 	} {
 		opens := 0
 		out, stderr, code := captureRunIO(t, tc.args, func(*cliConfig) sessionOpener {
@@ -2100,4 +2088,11 @@ func TestCanonicalRootJSONFlag(t *testing.T) {
 			t.Fatalf("invalid format: %v out=%q err=%q code=%d opens=%d", tc.args, out, stderr, code, opens)
 		}
 	}
+}
+
+func withTestJSON(args []string, format string) []string {
+	if format == "json" {
+		return append(args, "--json")
+	}
+	return args
 }

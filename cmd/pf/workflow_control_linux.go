@@ -29,16 +29,13 @@ These controls do not reverse operations already delivered to the desktop and
 do not provide a global hotkey or process supervisor.`,
 	}
 	for _, operation := range []string{"status", "pause", "resume", "stop"} {
-		var output string
+		var outputJSON bool
 		short := operation + " an active workflow"
 		if operation == "status" {
 			short = "show the status of an active workflow"
 		}
 		cmd := &cobra.Command{Use: operation + " ID", Short: short, Args: cobra.ExactArgs(1), Example: "  pf workflow " + operation + " task-1", RunE: func(cmd *cobra.Command, args []string) error {
-			mode, err := parseOutputMode(output)
-			if err != nil {
-				return err
-			}
+			mode := cliOutputMode(outputJSON)
 			root, err := sessionregistry.WorkflowRegistry()
 			if err != nil {
 				return err
@@ -61,7 +58,7 @@ do not provide a global hotkey or process supervisor.`,
 			}
 			return nil
 		}}
-		cmd.Flags().StringVar(&output, "output", "plain", "plain|json")
+		addJSONFlag(cmd, &outputJSON)
 		group.AddCommand(cmd)
 	}
 	return group

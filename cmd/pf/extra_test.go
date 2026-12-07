@@ -82,7 +82,7 @@ func TestInfoCancellationAfterOpenWritesNoReport(t *testing.T) {
 	cmd.SetOut(&stdout)
 	cmd.SetErr(io.Discard)
 	cmd.SilenceUsage = true
-	cmd.SetArgs([]string{"--output", "json"})
+	cmd.SetArgs([]string{"--json"})
 	if err := cmd.ExecuteContext(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("info returned %v after cancellation", err)
 	}
@@ -101,9 +101,9 @@ func TestScriptRunnerUnmatchedAndMalformedCommandBoundaries(t *testing.T) {
 	}{
 		{"find unmatched", func(s *scriptRunner) error { return s.execWindow(4, []string{"find", "title=DoesNotExist"}) }, "not found"},
 		{"duplicate move title", func(s *scriptRunner) error {
-			_, _, _, err := parseWindowGeometryArgs([]string{"Editor", "Another"}, "--x", "--y")
+			_, _, _, err := parseWindowGeometryArgs([]string{"--window", "Editor", "--id", "Another"}, "--x", "--y")
 			return err
-		}, "multiple window titles"},
+		}, "multiple window selectors"},
 		{"missing screen subcommand", func(s *scriptRunner) error { return s.execScreen(9, nil) }, "missing screen subcommand"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -135,7 +135,7 @@ func TestScriptLiteralInputPreservesQuotedBackslashesEndToEnd(t *testing.T) {
 func TestRunScriptStdinPassesUnconsumedBytesToInputType(t *testing.T) {
 	inputter := &pftest.Inputter{}
 	cmd := runCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, inputter, nil, nil), nil }, nil)
-	cmd.SetIn(strings.NewReader("input sendkeys --stdin\nconfidential payload\nsecond line\n"))
+	cmd.SetIn(strings.NewReader("key --stdin\nconfidential payload\nsecond line\n"))
 	cmd.SetArgs([]string{"-"})
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
@@ -152,8 +152,8 @@ func TestRunScriptStdinPassesUnconsumedBytesToInputType(t *testing.T) {
 // unexpectedly authoritative and can publish a screenshot to another path.
 func TestScriptCommandsRejectUnknownOptionsBeforeSideEffects(t *testing.T) {
 	for _, tc := range []struct{ name, script string }{
-		{"window move", "window move --title Editor --x 20 --y 30 --z 90"},
-		{"window resize", "window resize --title Editor --w 300 --h 200 --depth 90"},
+		{"window move", "window move --window-contains Editor --x 20 --y 30 --z 90"},
+		{"window resize", "window resize --window-contains Editor --w 300 --h 200 --depth 90"},
 		{"screen hash", "screen hash --rect 0,0,2,2 --region 1,1,1,1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -163,10 +163,10 @@ func TestScriptCommandsRejectUnknownOptionsBeforeSideEffects(t *testing.T) {
 			}
 		})
 	}
-	t.Run("screen grab", func(t *testing.T) {
+	t.Run("screenshot", func(t *testing.T) {
 		s, _, _, _ := newScriptFixture(t)
 		dest := filepath.Join(t.TempDir(), "capture.png")
-		err := s.run(strings.NewReader("screen grab --rect 0,0,2,2 --out '" + dest + "' --output typo\n"))
+		err := s.run(strings.NewReader("screenshot --rect 0,0,2,2 --out '" + dest + "' --output typo\n"))
 		if err == nil || !strings.Contains(err.Error(), "unknown") {
 			t.Fatalf("unknown screen capture option accepted: %v", err)
 		}
@@ -185,16 +185,16 @@ func TestScriptScreenCommandsUseFullCaptureWhenRegionIsOmitted(t *testing.T) {
 		}
 		return frame, nil
 	}}
-	for _, command := range []string{"hash", "grab --out -"} {
+	for _, command := range []string{"screen hash", "screenshot --out -"} {
 		t.Run(command, func(t *testing.T) {
 			session := pftest.New(backend, nil, nil, nil)
 			defer session.Close()
 			var out bytes.Buffer
 			runner := &scriptRunner{ctx: t.Context(), pf: session, out: &out}
-			if err := runner.run(strings.NewReader("screen " + command + "\n")); err != nil {
+			if err := runner.run(strings.NewReader(command + "\n")); err != nil {
 				t.Fatal(err)
 			}
-			if command == "hash" {
+			if command == "screen hash" {
 				want := fmt.Sprintf("%08x\n", crc32.ChecksumIEEE(frame.Pix))
 				if got := out.String(); got != want {
 					t.Fatalf("hash = %q, want %q", got, want)
@@ -221,7 +221,7 @@ func TestScriptWindowTargetSelectionRequiresExplicitOrPriorSelection(t *testing.
 		resolve func() (*perfuncted.Window, error)
 	}{
 		{name: "no arguments use prior selection", resolve: func() (*perfuncted.Window, error) { return runner.windowTarget(nil) }},
-		{name: "empty title uses prior selection", resolve: func() (*perfuncted.Window, error) { return runner.targetForTitle("") }},
+		{name: "empty title uses prior selection", resolve: func() (*perfuncted.Window, error) { return runner.resolveScriptWindow(screenWindowSelector{}) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := tc.resolve()
@@ -237,11 +237,11 @@ func TestScriptWindowTargetSelectionRequiresExplicitOrPriorSelection(t *testing.
 		resolve func() (*perfuncted.Window, error)
 	}{
 		{name: "no arguments", resolve: func() (*perfuncted.Window, error) { return runner.windowTarget(nil) }},
-		{name: "empty title", resolve: func() (*perfuncted.Window, error) { return runner.targetForTitle("") }},
+		{name: "empty title", resolve: func() (*perfuncted.Window, error) { return runner.resolveScriptWindow(screenWindowSelector{}) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := tc.resolve()
-			if got != nil || err == nil || !strings.Contains(err.Error(), "requires a title or a prior window select") {
+			if got != nil || err == nil || !strings.Contains(err.Error(), "requires a window selector or a prior window select") {
 				t.Fatalf("missing selection = %p, %v; want explicit error", got, err)
 			}
 		})
@@ -264,7 +264,7 @@ func TestScriptRunnerBackendFailureStopsFollowingInput(t *testing.T) {
 		{"window listing", "window list", func(_ *testing.T, _ *scriptRunner, _ *pftest.Inputter, m *pftest.Manager) { m.Err = failure }},
 		{"window active title", "window active", func(_ *testing.T, _ *scriptRunner, _ *pftest.Inputter, m *pftest.Manager) { m.Err = failure }},
 		{"window find", "window find title=Editor", func(_ *testing.T, _ *scriptRunner, _ *pftest.Inputter, m *pftest.Manager) { m.Err = failure }},
-		{"window activate", "window activate Editor", func(_ *testing.T, _ *scriptRunner, _ *pftest.Inputter, m *pftest.Manager) { m.Err = failure }},
+		{"window activate", "window activate --window-contains Editor", func(_ *testing.T, _ *scriptRunner, _ *pftest.Inputter, m *pftest.Manager) { m.Err = failure }},
 		{"window move", "window move --x 10 --y 20", func(t *testing.T, s *scriptRunner, _ *pftest.Inputter, m *pftest.Manager) {
 			if err := s.execWindow(1, []string{"select", "title=Editor"}); err != nil {
 				t.Fatal(err)
@@ -277,14 +277,14 @@ func TestScriptRunnerBackendFailureStopsFollowingInput(t *testing.T) {
 			}
 			m.Err = failure
 		}},
-		{"type", "input sendkeys private", func(_ *testing.T, _ *scriptRunner, i *pftest.Inputter, _ *pftest.Manager) { i.Err = failure }},
-		{"input sendkeys literal", "type private", func(_ *testing.T, _ *scriptRunner, i *pftest.Inputter, _ *pftest.Manager) { i.Err = failure }},
-		{"pointer location", "input location", func(_ *testing.T, _ *scriptRunner, i *pftest.Inputter, _ *pftest.Manager) { i.Err = failure }},
+		{"type", "key private", func(_ *testing.T, _ *scriptRunner, i *pftest.Inputter, _ *pftest.Manager) { i.Err = failure }},
+		{"key literal", "type private", func(_ *testing.T, _ *scriptRunner, i *pftest.Inputter, _ *pftest.Manager) { i.Err = failure }},
+		{"pointer location", "cursor", func(_ *testing.T, _ *scriptRunner, i *pftest.Inputter, _ *pftest.Manager) { i.Err = failure }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner, inputter, manager, _ := newScriptFixture(t)
 			tc.prepare(t, runner, inputter, manager)
-			err := runner.run(strings.NewReader(tc.script + "\ninput sendkeys should-not-run\n"))
+			err := runner.run(strings.NewReader(tc.script + "\nkey should-not-run\n"))
 			if !errors.Is(err, failure) {
 				t.Fatalf("script continued after backend failure: %v", err)
 			}
@@ -304,7 +304,7 @@ func TestScriptRunnerScreenAndOutputFailuresPreventFollowingInput(t *testing.T) 
 		screenFailure bool
 	}{
 		{"screen hash", "screen hash --rect 0,0,3,3", true},
-		{"screen grab", "screen grab --rect 0,0,3,3 --out /not-a-real-place/perfuncted.png", true},
+		{"screenshot", "screenshot --rect 0,0,3,3 --out /not-a-real-place/perfuncted.png", true},
 		{"output list", "output list", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -317,7 +317,7 @@ func TestScriptRunnerScreenAndOutputFailuresPreventFollowingInput(t *testing.T) 
 			session := pftest.NewWithOutputs(sc, inp, &pftest.Manager{}, out, nil)
 			defer session.Close()
 			runner := &scriptRunner{ctx: context.Background(), out: &strings.Builder{}, pf: session}
-			err := runner.run(strings.NewReader(tc.script + "\ninput sendkeys should-not-run\n"))
+			err := runner.run(strings.NewReader(tc.script + "\nkey should-not-run\n"))
 			if !errors.Is(err, failure) {
 				t.Fatalf("failed backend allowed script to continue: %v", err)
 			}
@@ -350,7 +350,7 @@ func TestRunCLIRejectsBadScriptFilesBeforeSessionOpening(t *testing.T) {
 			opens := 0
 			cmd := runCmd(func(context.Context) (*perfuncted.Session, error) { opens++; return nil, failure }, nil)
 			cmd.SetArgs([]string{tc.path})
-			cmd.SetIn(strings.NewReader("input sendkeys unauthorized\n"))
+			cmd.SetIn(strings.NewReader("key unauthorized\n"))
 			cmd.SilenceUsage = true
 			cmd.SilenceErrors = true
 			err := cmd.Execute()
@@ -391,7 +391,7 @@ func TestOutputCLIRefusesBackendAndWriterFailures(t *testing.T) {
 			})
 			args := []string{"list"}
 			if tc.writerError {
-				args = append(args, "--output", "json")
+				args = append(args, "--json")
 				cmd.SetOut(scriptBrokenWriter{})
 			}
 			cmd.SetArgs(args)
@@ -444,23 +444,23 @@ func TestScriptRunnerExercisesWindowInputScreenAndOutput(t *testing.T) {
 	script := strings.Join([]string{
 		"# comments and blank lines must be ignored",
 		"",
-		"input sendkeys 'hello world'",
+		"key 'hello world'",
 		"type 'literal {enter}'",
-		"input location",
+		"cursor",
 		"window list",
 		"window active",
 		"window find title=Editor",
 		"window select title=Editor",
 		"window activate",
-		"window move --title Editor --x 12 --y 34",
-		"window resize --title Editor --w 120 --h 80",
-		"window minimize Editor",
-		"window maximize Editor",
-		"window fullscreen Editor",
-		"window unfullscreen Editor",
-		"window restore Editor",
+		"window move --window-contains Editor --x 12 --y 34",
+		"window resize --window-contains Editor --w 120 --h 80",
+		"window minimize --window-contains Editor",
+		"window maximize --window-contains Editor",
+		"window fullscreen --window-contains Editor",
+		"window unfullscreen --window-contains Editor",
+		"window restore --window-contains Editor",
 		"screen hash --rect 0,0,3,3",
-		"screen grab --rect 0,0,3,3 --out '" + destination + "'",
+		"screenshot --rect 0,0,3,3 --out '" + destination + "'",
 		"output list",
 	}, "\n")
 	if err := s.run(strings.NewReader(script)); err != nil {
@@ -489,16 +489,16 @@ func TestScriptRunnerErrorsStopBeforeSideEffects(t *testing.T) {
 		script  string
 		message string
 	}{
-		{"unclosed quote", "input sendkeys 'oops", "unterminated quote"},
-		{"escape at end", "input sendkeys foo\\", "trailing escape"},
+		{"unclosed quote", "key 'oops", "unterminated quote"},
+		{"escape at end", "key foo\\", "trailing escape"},
 		{"unknown group", "evil command", "unknown command"},
-		{"missing input", "input", "missing input"},
-		{"unknown input", "input execute", "unsupported input"},
+		{"missing input", "input", "unknown command"},
+		{"unknown input", "input execute", "unknown command"},
 		{"missing window", "window", "missing window"},
 		{"unknown window", "window execute", "unsupported window"},
-		{"missing target", "window maximize", "requires a title"},
-		{"bad move", "window move --title Editor --x nan", "invalid syntax"},
-		{"bad resize", "window resize --title Editor --w nan", "invalid syntax"},
+		{"missing target", "window maximize", "requires a window selector"},
+		{"bad move", "window move --window-contains Editor --x nan", "invalid syntax"},
+		{"bad resize", "window resize --window-contains Editor --w nan", "invalid syntax"},
 		{"bad geometry", "screen hash --rect not-a-rectangle", "must be"},
 		{"missing rect", "screen hash --rect", "requires a value"},
 		{"missing output", "output hash", "unsupported output"},
@@ -523,7 +523,7 @@ func TestScriptRunnerStoppedOnCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	s.ctx = ctx
-	if err := s.run(strings.NewReader("input sendkeys forbidden")); !errors.Is(err, context.Canceled) {
+	if err := s.run(strings.NewReader("key forbidden")); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled script: %v", err)
 	}
 	if len(inp.Calls) > 0 {
@@ -567,36 +567,36 @@ func TestScriptWindowMovePreservesOmittedAxes(t *testing.T) {
 }
 
 func TestScriptRunnerValidatesMoveResizeOptions(t *testing.T) {
-	for _, args := range [][]string{{"--title"}, {"--x"}, {"--y"}, {"--x", "x"}, {"--y", "x"}} {
+	for _, args := range [][]string{{"--window-contains"}, {"--x"}, {"--y"}, {"--x", "x"}, {"--y", "x"}} {
 		if _, _, _, err := parseWindowGeometryArgs(args, "--x", "--y"); err == nil {
 			t.Fatalf("accepted invalid move args %v", args)
 		}
 	}
-	for _, args := range [][]string{{"--title"}, {"--w"}, {"--h"}, {"--w", "x"}, {"--h", "x"}} {
+	for _, args := range [][]string{{"--window-contains"}, {"--w"}, {"--h"}, {"--w", "x"}, {"--h", "x"}} {
 		if _, _, _, err := parseWindowGeometryArgs(args, "--w", "--h"); err == nil {
 			t.Fatalf("accepted invalid resize args %v", args)
 		}
 	}
-	title, x, y, err := parseWindowGeometryArgs([]string{"--title", "Editor", "--x", "-30", "--y", "22"}, "--x", "--y")
-	if err != nil || title != "Editor" || x == nil || y == nil || *x != -30 || *y != 22 {
-		t.Fatalf("move options parsed incorrectly for %q: %v", title, err)
+	title, x, y, err := parseWindowGeometryArgs([]string{"--window-contains", "Editor", "--x", "-30", "--y", "22"}, "--x", "--y")
+	if err != nil || title.title != "Editor" || x == nil || y == nil || *x != -30 || *y != 22 {
+		t.Fatalf("move options parsed incorrectly for %+v: %v", title, err)
 	}
-	title, w, h, err := parseWindowGeometryArgs([]string{"Editor", "--w", "200", "--h", "100"}, "--w", "--h")
-	if err != nil || title != "Editor" || w == nil || h == nil || *w != 200 || *h != 100 {
-		t.Fatalf("resize options parsed incorrectly for %q: %v", title, err)
+	title, w, h, err := parseWindowGeometryArgs([]string{"--window", "Editor", "--w", "200", "--h", "100"}, "--w", "--h")
+	if err != nil || title.title != "Editor" || w == nil || h == nil || *w != 200 || *h != 100 {
+		t.Fatalf("resize options parsed incorrectly for %+v: %v", title, err)
 	}
 }
 
 func TestScriptRunnerScreenCaptureFallbackAndInputStdin(t *testing.T) {
 	s, inp, _, _ := newScriptFixture(t)
-	if err := s.execInput(1, []string{"sendkeys", "--stdin"}); err != nil {
+	if err := s.exec(1, []string{"key", "--stdin"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(inp.Calls) != 1 || inp.Calls[0] != "type:stdin payload" {
 		t.Fatalf("stdin mismatch: %v", inp.Calls)
 	}
-	if err := s.execScreen(2, []string{"grab", "--rect", "0,0,2,2", "--out"}); err == nil {
-		t.Fatal("screen grab without out path was accepted")
+	if err := s.exec(2, []string{"screenshot", "--rect", "0,0,2,2", "--out"}); err == nil {
+		t.Fatal("screenshot without out path was accepted")
 	}
 	if err := s.exec(3, []string{"type", "a", "b"}); err == nil {
 		t.Fatal("literal input accepted multiple arguments")
@@ -627,20 +627,20 @@ func TestScriptRunnerFailClosedCommandAndOutputBoundaries(t *testing.T) {
 	s, inp, _, output := newScriptFixture(t)
 	for _, tc := range []struct{ script, want string }{
 		{"window select", "requires a match spec"},
-		{"window move --title", "requires a value"},
+		{"window move --window-contains", "requires a value"},
 		{"window move --x", "requires a value"},
 		{"window move --y", "requires a value"},
-		{"window resize --title", "requires a value"},
+		{"window resize --window-contains", "requires a value"},
 		{"window resize --w", "requires a value"},
 		{"window resize --h", "requires a value"},
-		{"screen grab --rect", "requires a value"},
-		{"screen grab --out", "requires a value"},
+		{"screenshot --rect", "requires a value"},
+		{"screenshot --out", "requires a value"},
 		{"screen hash --rect", "requires a value"},
 		{"screen unknown", "unsupported screen"},
 		{"type", "requires exactly one"},
 		{"output unknown", "unsupported output"},
-		{"window move --title Missing --x 1 --y 2", "not found"},
-		{"window resize --title Missing --w 1 --h 2", "not found"},
+		{"window move --window-contains Missing --x 1 --y 2", "not found"},
+		{"window resize --window-contains Missing --w 1 --h 2", "not found"},
 	} {
 		if err := s.run(strings.NewReader(tc.script + "\n")); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("invalid command %q returned %v (want %q)", tc.script, err, tc.want)
@@ -652,7 +652,7 @@ func TestScriptRunnerFailClosedCommandAndOutputBoundaries(t *testing.T) {
 	if err := s.runWindowAction("invalid", nil); err == nil || !strings.Contains(err.Error(), "unknown window action") {
 		t.Fatalf("unknown action accepted: %v", err)
 	}
-	if err := s.execWindow(1, []string{"activate"}); err == nil || !strings.Contains(err.Error(), "requires a title") {
+	if err := s.execWindow(1, []string{"activate"}); err == nil || !strings.Contains(err.Error(), "requires a window selector") {
 		t.Fatalf("unselected window action accepted: %v", err)
 	}
 	if err := s.run(strings.NewReader("type ''\n")); err != nil {
@@ -676,11 +676,11 @@ func TestScriptRunnerScannerFailureAndAdversarialStreams(t *testing.T) {
 		t.Fatal("scanner failure produced input events")
 	}
 	s.in = scriptBrokenReader{}
-	if err := s.execInput(1, []string{"sendkeys", "--stdin"}); err == nil || !strings.Contains(err.Error(), "synthetic stdin failure") {
+	if err := s.exec(1, []string{"key", "--stdin"}); err == nil || !strings.Contains(err.Error(), "synthetic stdin failure") {
 		t.Fatalf("stdin I/O error lost: %v", err)
 	}
 	s.out = scriptBrokenWriter{}
-	if err := s.execInput(2, []string{"location"}); err == nil || !strings.Contains(err.Error(), "synthetic output failure") {
+	if err := s.exec(2, []string{"cursor"}); err == nil || !strings.Contains(err.Error(), "synthetic output failure") {
 		t.Fatalf("script location writer failure lost: %v", err)
 	}
 	if err := s.execOutput(3, []string{"list"}); err == nil || !strings.Contains(err.Error(), "synthetic output failure") {
@@ -717,7 +717,7 @@ func TestScriptRunPropagatesSourceReadFailure(t *testing.T) {
 // coordinates are rejected before any capture destination can be created.
 func TestScriptRunnerMultiwordInputAndInvalidGrabPath(t *testing.T) {
 	runner, backend, _, _ := newScriptFixture(t)
-	if err := runner.run(strings.NewReader("input sendkeys \"alpha beta gamma\"\n")); err != nil {
+	if err := runner.run(strings.NewReader("key \"alpha beta gamma\"\n")); err != nil {
 		t.Fatal(err)
 	}
 	if len(backend.Calls) != 1 || backend.Calls[0] != "type:alpha beta gamma" {
@@ -805,7 +805,7 @@ func TestWorkflowRunnerLifecycle(t *testing.T) {
 			defer session.Close()
 			runner := &scriptRunner{ctx: parent, lifecycle: w, out: io.Discard, pf: session}
 			done := make(chan error, 1)
-			go func() { done <- runner.run(strings.NewReader("input sendkeys first\ninput sendkeys second\n")) }()
+			go func() { done <- runner.run(strings.NewReader("key first\nkey second\n")) }()
 			if got := workflowReceive(t, inp.entered); got != "first" {
 				t.Fatal(got)
 			}
@@ -920,7 +920,7 @@ func TestScriptLiteralStdinFlagDoesNotConsumeCommands(t *testing.T) {
 			s, inp, _, _ := newScriptFixture(t)
 			s.externalLifecycle = controlled
 			s.scriptFromStdin = !controlled
-			err := s.run(strings.NewReader("type -- '--stdin'\ninput sendkeys -- '--stdin'\ntype -- '--'\ntype 'next command'\n"))
+			err := s.run(strings.NewReader("type -- '--stdin'\nkey -- '--stdin'\ntype -- '--'\ntype 'next command'\n"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -941,7 +941,7 @@ func TestOutputFormatBelongsToItsCommand(t *testing.T) {
 	var jsonOutput, plainOutput bytes.Buffer
 	jsonCommand.SetOut(&jsonOutput)
 	plainCommand.SetOut(&plainOutput)
-	jsonCommand.SetArgs([]string{"list", "--output", "json"})
+	jsonCommand.SetArgs([]string{"list", "--json"})
 	plainCommand.SetArgs([]string{"list"})
 	if err := jsonCommand.Execute(); err != nil {
 		t.Fatal(err)
@@ -962,7 +962,7 @@ func TestOutputInvalidFormatDoesNotOpenSession(t *testing.T) {
 	cmd.SetArgs([]string{"list", "--output", "csv"})
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "unknown output format") {
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "unknown flag: --output") {
 		t.Fatalf("invalid output format returned %v", err)
 	}
 }
@@ -1003,9 +1003,9 @@ func TestRunPreservesEscapedTrailingWhitespace(t *testing.T) {
 }
 
 func TestScriptWindowRejectsExplicitEmptyOrConflictingTitle(t *testing.T) {
-	for _, action := range []string{`window select ""`, `window activate ""`, `window move --title "" --x 3`,
-		`window resize "" --w 10 --h 20`, `window move First --title Editor --x 3`,
-		`window resize --title First --title Editor --w 10 --h 20`} {
+	for _, action := range []string{`window select ""`, `window activate ""`, `window move --window-contains "" --x 3`,
+		`window resize "" --w 10 --h 20`, `window move First --window-contains Editor --x 3`,
+		`window resize --window-contains First --window-contains Editor --w 10 --h 20`} {
 		t.Run(action, func(t *testing.T) {
 			runner, _, manager, _ := newScriptFixture(t)
 			err := runner.run(strings.NewReader("window select title=Editor\n" + action))
@@ -1019,7 +1019,7 @@ func TestScriptWindowRejectsExplicitEmptyOrConflictingTitle(t *testing.T) {
 func TestScriptScreenGrabWritesPNGToStdout(t *testing.T) {
 	t.Chdir(t.TempDir())
 	runner, _, _, output := newScriptFixture(t)
-	if err := runner.run(strings.NewReader("screen grab --rect 0,0,2,3 --out -")); err != nil {
+	if err := runner.run(strings.NewReader("screenshot --rect 0,0,2,3 --out -")); err != nil {
 		t.Fatal(err)
 	}
 	img, err := png.Decode(bytes.NewReader(output.Bytes()))
@@ -1051,12 +1051,12 @@ func TestRunRejectsExplicitEmptyWorkflowIDBeforeStartup(t *testing.T) {
 func TestScriptPointerActionsAndValidation(t *testing.T) {
 	s, inp, _, _ := newScriptFixture(t)
 	for _, bad := range []string{
-		"input move --x 10",
-		"input click --x 10 --y 20 --button 4",
-		"input move --x 10 --x 11 --y 20",
-		"input move --x nope --y 20",
-		"input move --x 10 --y 20 --button 1",
-		"input click --x 10 --y 20 --oops",
+		"move --x 10",
+		"click --x 10 --y 20 --button 4",
+		"move --x 10 --x 11 --y 20",
+		"move --x nope --y 20",
+		"move --x 10 --y 20 --button 1",
+		"click --x 10 --y 20 --oops",
 	} {
 		if err := s.run(strings.NewReader(bad + "\n")); err == nil {
 			t.Errorf("accepted invalid pointer action %q", bad)
@@ -1065,7 +1065,7 @@ func TestScriptPointerActionsAndValidation(t *testing.T) {
 	if len(inp.Calls) != 0 {
 		t.Fatalf("invalid actions dispatched: %v", inp.Calls)
 	}
-	if err := s.run(strings.NewReader("input move --x 10 --y 20\ninput click --x 11 --y 21 --button 2\n")); err != nil {
+	if err := s.run(strings.NewReader("move --x 10 --y 20\nclick --x 11 --y 21 --button 2\n")); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"move:10,20", "click:11,21"}; !reflect.DeepEqual(inp.Calls, want) {
@@ -1076,7 +1076,7 @@ func TestScriptPointerActionsAndValidation(t *testing.T) {
 func TestRunInputOnlySelectsScopedOpener(t *testing.T) {
 	failure := errors.New("synthetic input-only session failure")
 	path := filepath.Join(t.TempDir(), "input.pf")
-	if err := os.WriteFile(path, []byte("input move --x 1 --y 2\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("move --x 1 --y 2\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	full, scoped := 0, 0

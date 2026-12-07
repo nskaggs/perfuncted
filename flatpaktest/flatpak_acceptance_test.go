@@ -49,17 +49,17 @@ func testInstalledFlatpakCLI(t *testing.T, h *harness, sourceRoot, testRoot stri
 		}
 	})
 	t.Run("machine-readable info", func(t *testing.T) {
-		out, _ := run(t, appID, "info", "--output=json")
+		out, _ := run(t, appID, "info", "--json")
 		var report map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(out), &report); err != nil {
-			t.Fatalf("info --output=json must return pure JSON: %v; output=%q", err, out)
+			t.Fatalf("info --json must return pure JSON: %v; output=%q", err, out)
 		}
 		if len(report["capabilities"]) == 0 {
 			t.Fatalf("info JSON missing capabilities: %q", out)
 		}
 	})
 	t.Run("info capabilities and diagnostics without display", func(t *testing.T) {
-		raw, _ := run(t, appID, "info", "--output=json")
+		raw, _ := run(t, appID, "info", "--json")
 		var report struct {
 			Compositor   string `json:"compositor"`
 			Capabilities map[string]struct {
@@ -86,7 +86,7 @@ func testInstalledFlatpakCLI(t *testing.T, h *harness, sourceRoot, testRoot stri
 		if !strings.Contains(out, "XDG_RUNTIME_DIR") {
 			t.Fatalf("session check missing environment diagnosis: %q", out)
 		}
-		for _, want := range []string{"Flatpak CLI Notes", "screen grab --rect", "flatpak run io.github.nskaggs.perfuncted run -", "--filesystem=DIR:ro"} {
+		for _, want := range []string{"Flatpak CLI Notes", "screenshot --rect", "flatpak run io.github.nskaggs.perfuncted run -", "--filesystem=DIR:ro"} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("packaged first-run diagnostics missing %q: %q", want, out)
 			}
@@ -142,7 +142,7 @@ func testInstalledFlatpakCLI(t *testing.T, h *harness, sourceRoot, testRoot stri
 		h.env = setEnv(h.env, "XDG_SESSION_TYPE", "x11")
 		defer func() { h.env = origEnv }()
 		t.Run("actual X11 info reports working capabilities", func(t *testing.T) {
-			raw, _ := run(t, "--socket=x11", appID, "info", "--output=json")
+			raw, _ := run(t, "--socket=x11", appID, "info", "--json")
 			var report struct {
 				Compositor   string `json:"compositor"`
 				Capabilities map[string]struct {
@@ -166,7 +166,7 @@ func testInstalledFlatpakCLI(t *testing.T, h *harness, sourceRoot, testRoot stri
 		if !strings.Contains(out, "1024") || !strings.Contains(out, "768") {
 			t.Fatalf("packaged X11 screen resolution incorrect: %q", out)
 		}
-		out, _ = run(t, "--socket=x11", appID, "screen", "grab-region", "--rect=0,0,64,48", "--out=-")
+		out, _ = run(t, "--socket=x11", appID, "screenshot", "--rect=0,0,64,48", "--out=-")
 		info, err := png.DecodeConfig(bytes.NewReader([]byte(out)))
 		if err != nil || info.Width != 64 || info.Height != 48 {
 			t.Fatalf("packaged screenshot invalid: image=%+v err=%v output-bytes=%d", info, err, len(out))
@@ -175,7 +175,7 @@ func testInstalledFlatpakCLI(t *testing.T, h *harness, sourceRoot, testRoot stri
 		if !regexp.MustCompile("^[0-9a-fA-F]{8}\\n$").MatchString(out) {
 			t.Fatalf("packaged screenshot hash malformed: %q", out)
 		}
-		run(t, "--socket=x11", appID, "input", "click", "--x=14", "--y=25")
+		run(t, "--socket=x11", appID, "click", "--x=14", "--y=25")
 		run(t, "--socket=x11", appID, "output", "list")
 		t.Run("real GUI window, click, type and screenshot", func(t *testing.T) {
 			testInstalledFlatpakRealX11Application(t, h, sourceRoot, testRoot)

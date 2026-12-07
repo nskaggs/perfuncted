@@ -73,7 +73,7 @@ func TestReleaseVisualAcceptanceWayland(t *testing.T) {
 	binary := integrationCLIBinary(t)
 	t.Run("real-screen-ocr", func(t *testing.T) {
 		region := image.Rect(40, 40, 460, 180)
-		cmd := exec.CommandContext(ctx, binary, "find", "text", "--query", "HELLO", "--rect", "40,40,460,180", "--provider", "tesseract", "--output", "json")
+		cmd := exec.CommandContext(ctx, binary, "find", "text", "HELLO", "--rect", "40,40,460,180", "--provider", "tesseract", "--json")
 		cmd.Env = s.rt.EnvList()
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -98,7 +98,7 @@ func TestReleaseVisualAcceptanceWayland(t *testing.T) {
 		certifyWaylandMotion(t, ctx, s, binary)
 	})
 	t.Run("unsupported-global-observation", func(t *testing.T) {
-		for _, args := range [][]string{{"input", "location", "--output", "json"}, {"input", "state", "--button", "left"}, {"input", "hotkey", "listen", "--button", "left", "--timeout", "500ms"}} {
+		for _, args := range [][]string{{"cursor", "--json"}, {"input", "state", "--button", "left"}, {"input", "hotkey", "listen", "--button", "left", "--timeout", "500ms"}} {
 			cmd := exec.CommandContext(ctx, binary, args...)
 			cmd.Env = s.rt.EnvList()
 			var diagnostic bytes.Buffer
@@ -124,7 +124,7 @@ func TestReleaseVisualAcceptanceWayland(t *testing.T) {
 		}
 		t.Cleanup(func() { configure("normal", "1") })
 		configure("90", "1.6")
-		cmd := exec.CommandContext(ctx, binary, "output", "list", "--output", "json")
+		cmd := exec.CommandContext(ctx, binary, "output", "list", "--json")
 		cmd.Env = s.rt.EnvList()
 		data, err := cmd.Output()
 		if err != nil {
@@ -224,7 +224,7 @@ func certifyWaylandStream(t *testing.T, ctx context.Context, s *suite, binary st
 	region := image.Rect(240, 180, 320, 220)
 	watchCtx, stop := context.WithTimeout(ctx, 15*time.Second)
 	defer stop()
-	cmd := exec.CommandContext(watchCtx, binary, "screen", "watch", "--changes", "--include-pixels", "--output", "json", "--rect", "240,180,320,220", "--poll", "50ms")
+	cmd := exec.CommandContext(watchCtx, binary, "screen", "watch", "--changes", "--include-pixels", "--json", "--rect", "240,180,320,220", "--poll", "50ms")
 	cmd.Env = s.rt.EnvList()
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
@@ -364,14 +364,14 @@ func certifyWaylandMotion(t *testing.T, ctx context.Context, s *suite, binary st
 	}
 	verifyReleaseMotion(t, log.Name(), offset, start.Sub(origin), true)
 	offset = releaseLogSize(t, log.Name())
-	cli := exec.CommandContext(ctx, binary, "input", "move", "--from-x", strconv.Itoa(start.X), "--from-y", strconv.Itoa(start.Y), "--x", strconv.Itoa(end.X), "--y", strconv.Itoa(end.Y), "--duration", "450ms", "--easing", "ease-in-out", "--curve", "0.2", "--variation", "2", "--seed", "42")
+	cli := exec.CommandContext(ctx, binary, "move", "--from-x", strconv.Itoa(start.X), "--from-y", strconv.Itoa(start.Y), "--x", strconv.Itoa(end.X), "--y", strconv.Itoa(end.Y), "--duration", "450ms", "--easing", "ease-in-out", "--curve", "0.2", "--variation", "2", "--seed", "42")
 	cli.Env = s.rt.EnvList()
 	if out, err := cli.CombinedOutput(); err != nil {
 		t.Fatalf("CLI timed move: %v: %s", err, out)
 	}
 	verifyReleaseMotion(t, log.Name(), offset, end.Sub(origin), false)
 	offset = releaseLogSize(t, log.Name())
-	cli = exec.CommandContext(ctx, binary, "input", "drag-and-drop", "--x1", strconv.Itoa(end.X), "--y1", strconv.Itoa(end.Y), "--x2", strconv.Itoa(start.X), "--y2", strconv.Itoa(start.Y), "--duration", "450ms")
+	cli = exec.CommandContext(ctx, binary, "drag", "--x1", strconv.Itoa(end.X), "--y1", strconv.Itoa(end.Y), "--x2", strconv.Itoa(start.X), "--y2", strconv.Itoa(start.Y), "--duration", "450ms")
 	cli.Env = s.rt.EnvList()
 	if out, err := cli.CombinedOutput(); err != nil {
 		t.Fatalf("CLI timed drag: %v: %s", err, out)

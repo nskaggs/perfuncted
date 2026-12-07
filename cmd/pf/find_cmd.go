@@ -35,15 +35,15 @@ func writeFindColor(ctx context.Context, openPF sessionOpener, out io.Writer, re
 }
 
 //nolint:gocyclo // Independent Cobra subcommands and their validation closures are counted together by this heuristic.
-func findCmd(
+func visualWaitCmd(
 	openPF sessionOpener,
 ) *cobra.Command {
-	cmd := &cobra.Command{Use: "find", Short: "Pixel scanning and wait utilities"}
+	cmd := &cobra.Command{Use: "wait", Short: "Wait for a visual condition"}
 
 	var waitForRectFlag, waitForHashFlag, waitForPollFlag, waitForTimeoutFlag string
 
 	waitFor := &cobra.Command{
-		Use:   "wait-for",
+		Use:   "hash",
 		Short: "Wait until a region's pixel hash equals the provided hash",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -86,7 +86,7 @@ func findCmd(
 	var waitForChangeRectFlag, waitForChangeHashFlag, waitForChangePollFlag, waitForChangeTimeoutFlag string
 	var waitForChangeCaptureInitial bool
 	waitForChange := &cobra.Command{
-		Use:   "wait-for-change",
+		Use:   "change",
 		Short: "Wait until a region's pixel hash changes from an initial value",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -138,13 +138,14 @@ func findCmd(
 
 	var waitForNoChangeRectFlag, waitForNoChangePollFlag, waitForNoChangeTimeoutFlag string
 	var waitForNoChangeStableCount int
+	var stableInitial string
 	waitForNoChange := &cobra.Command{
-		Use:   "wait-for-no-change",
+		Use:   "stable",
 		Short: "Wait until a region's pixel hash is stable for N consecutive samples",
 		Args:  cobra.NoArgs,
 		Long: `Polls a screen region until its pixel hash is unchanged for --stable consecutive
-samples. Pairs with wait-for-change: use wait-for-change to detect when something
-starts (e.g. navigation begins), then wait-for-no-change to detect when it finishes.`,
+samples. Pairs with wait change: use wait change to detect when something
+starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			r, err := parseRect(waitForNoChangeRectFlag)
 			if err != nil {
@@ -158,6 +159,14 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 			if err != nil {
 				return err
 			}
+			var initial uint32
+			fromInitial := cmd.Flags().Changed("initial")
+			if fromInitial {
+				initial, err = parseHash(stableInitial)
+				if err != nil {
+					return err
+				}
+			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
 			pf, err := openPF(ctx)
@@ -165,17 +174,20 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 				return err
 			}
 			defer pf.Close()
-			h, err := pf.Screen().WithContext(ctx).WaitForNoChange(
-				r,
-				waitForNoChangeStableCount,
-				poll,
-			)
+			var h uint32
+			bundle := pf.Screen().WithContext(ctx)
+			if fromInitial {
+				h, err = bundle.WaitForNoChangeFrom(r, initial, waitForNoChangeStableCount, poll)
+			} else {
+				h, err = bundle.WaitForNoChange(r, waitForNoChangeStableCount, poll)
+			}
 			if err != nil {
 				return err
 			}
 			return writeCLIOutput(cmd.OutOrStdout(), "%08x\n", h)
 		},
 	}
+	waitForNoChange.Flags().StringVar(&stableInitial, "initial", "", "initial hash (decimal or 0xhex)")
 	waitForNoChange.Flags().StringVar(&waitForNoChangeRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
 	waitForNoChange.Flags().IntVar(&waitForNoChangeStableCount, "stable", 5,
 		"consecutive identical samples required")
@@ -184,7 +196,7 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 
 	var scanForRectsFlag, scanForWantsFlag, scanForPollFlag, scanForTimeoutFlag string
 	scanFor := &cobra.Command{
-		Use:   "scan-for",
+		Use:   "match",
 		Short: "Scan multiple regions until one matches its expected hash",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -237,7 +249,7 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 	var vfRect, vfPoll, vfTimeout string
 	var vfStable int
 	waitForVisibleChange := &cobra.Command{
-		Use:   "wait-for-visible-change",
+		Use:   "visible-change",
 		Short: "Wait until a region's visible content changes (useful for animations/loads)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -282,6 +294,13 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 	waitForVisibleChange.Flags().StringVar(&vfTimeout, "timeout", "5s", "timeout duration")
 	waitForVisibleChange.Flags().IntVar(&vfStable, "stable", 3, "consecutive identical samples required")
 
+	cmd.AddCommand(waitForVisibleChange)
+	cmd.AddCommand(screenWaitCommands(openPF)...)
+	return cmd
+}
+
+func findCmd(openPF sessionOpener) *cobra.Command {
+	cmd := &cobra.Command{Use: "find", Short: "Locate rendered text, images, and colors"}
 	var colorRectFlag, colorTargetFlag string
 	var colorTolerance int
 	findColor := &cobra.Command{
@@ -298,6 +317,6 @@ starts (e.g. navigation begins), then wait-for-no-change to detect when it finis
 	_ = findColor.MarkFlagRequired("color")
 	_ = findColor.MarkFlagRequired("rect")
 
-	cmd.AddCommand(findColor, waitForVisibleChange, findTemplateCmd(openPF), findTextCmd(openPF, defaultTextRecognizer))
+	cmd.AddCommand(findColor, findTemplateCmd(openPF), findTextCmd(openPF, defaultTextRecognizer))
 	return cmd
 }

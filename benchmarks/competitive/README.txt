@@ -38,6 +38,9 @@ Compare only equivalent workloads and verify correctness before interpreting
 timings. The optional uinput suite requires passwordless sudo and uses an
 exclusively grabbed virtual device. It is not equivalent to application-level
 verification. The prototype suite is for the pinned reference only.
+CLI comparisons require both binaries to expose the tested command and flags.
+For a binary built before the CLI simplification, use the harness from that
+revision for changed commands and retain those results with their revision.
 
 For Go microbenchmarks and CI desktop regression checks:
 

@@ -64,17 +64,6 @@ const (
 	outputModeJSON  outputMode = "json"
 )
 
-func parseOutputMode(raw string) (outputMode, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", string(outputModePlain):
-		return outputModePlain, nil
-	case string(outputModeJSON):
-		return outputModeJSON, nil
-	default:
-		return "", fmt.Errorf("invalid --output %q: want plain or json", raw)
-	}
-}
-
 // parseDecimalOrPrefixedID treats bare numeric strings as decimal, even if
 // padded with zeroes. Explicit base prefixes remain supported for X11 handles.
 func parseDecimalOrPrefixedID(s string, bits int) (uint64, error) {
@@ -261,4 +250,11 @@ func parseOptionalIntToken(raw string) (value int, unchanged bool, err error) {
 		}
 		return v, false, nil
 	}
+}
+
+func cliOutputMode(jsonOutput bool) outputMode {
+	if jsonOutput {
+		return outputModeJSON
+	}
+	return outputModePlain
 }

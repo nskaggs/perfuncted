@@ -67,7 +67,7 @@ test -S "$runtime/$WAYLAND_DISPLAY"
 foot --app-id=pf-kde-acceptance --title=pf-kde-acceptance -e sh -c 'sleep 90' > "$workdir/foot.log" 2>&1 &
 foot_pid=$!
 
-state() { "$PF_BIN" window list --output=json > "$workdir/windows.json" 2> "$workdir/error"; }
+state() { "$PF_BIN" window list --json > "$workdir/windows.json" 2> "$workdir/error"; }
 expect_state() {
   local key=$1 want=$2
   for _ in $(seq 1 60); do
@@ -87,7 +87,7 @@ assert len(matches)==1 and matches[0].get(sys.argv[2])==expected
 
 expect_state Title pf-kde-acceptance
 if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
-  if PF_SCREEN_BACKEND=kwin-shot2 "$workdir/unregistered-pf" screen grab --window-title pf-kde-acceptance --background \
+  if PF_SCREEN_BACKEND=kwin-shot2 "$workdir/unregistered-pf" screenshot --window pf-kde-acceptance --background \
       --out "$workdir/unauthorized.png" 2> "$workdir/error"; then
     echo "Unregistered binary captured a restricted KWin frame" >&2
     exit 1
@@ -96,7 +96,7 @@ if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
   test ! -e "$workdir/unauthorized.png"
   echo "PASS: unregistered binary refused without publishing pixels"
 fi
-"$PF_BIN" info --output=json > "$workdir/info.json"
+"$PF_BIN" info --json > "$workdir/info.json"
 python3 -c '
 import json,sys
 r=json.load(open(sys.argv[1]))
@@ -104,63 +104,63 @@ assert "KDE" in r["compositor"] and "Wayland" in r["compositor"]
 assert r["capabilities"]["windows"]["supported"]
 ' "$workdir/info.json"
 if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
-  PF_SCREEN_BACKEND=kwin-shot2 "$PF_BIN" info --output=json > "$workdir/kwin-info.json"
+  PF_SCREEN_BACKEND=kwin-shot2 "$PF_BIN" info --json > "$workdir/kwin-info.json"
   python3 -c 'import json,sys;s=json.load(open(sys.argv[1]))["capabilities"]["screen"];assert s["supported"] and "background-capture" in s["operations"], s' "$workdir/kwin-info.json"
 fi
 echo "PASS: genuine KDE Wayland window discovery and capabilities"
 
-"$PF_BIN" window minimize pf-kde-acceptance
+"$PF_BIN" window minimize --window pf-kde-acceptance
 expect_state Minimized true
-"$PF_BIN" window activate pf-kde-acceptance --verify --verify-timeout 5s
+"$PF_BIN" window activate --window pf-kde-acceptance --verify --verify-timeout 5s
 expect_state Active true
 expect_state Minimized false
 echo "PASS: true minimize, restore and verified focus"
 
-"$PF_BIN" window keep-below pf-kde-acceptance on
+"$PF_BIN" window keep-below --window pf-kde-acceptance on
 expect_state KeepBelow true
-"$PF_BIN" window keep-below pf-kde-acceptance off
+"$PF_BIN" window keep-below --window pf-kde-acceptance off
 expect_state KeepBelow false
-"$PF_BIN" window keep-above pf-kde-acceptance on
+"$PF_BIN" window keep-above --window pf-kde-acceptance on
 expect_state KeepAbove true
-"$PF_BIN" window keep-above pf-kde-acceptance off
+"$PF_BIN" window keep-above --window pf-kde-acceptance off
 expect_state KeepAbove false
-"$PF_BIN" window fullscreen pf-kde-acceptance
+"$PF_BIN" window fullscreen --window pf-kde-acceptance
 expect_state Fullscreen true
-"$PF_BIN" window unfullscreen pf-kde-acceptance
+"$PF_BIN" window unfullscreen --window pf-kde-acceptance
 expect_state Fullscreen false
 echo "PASS: keep-above/below, fullscreen and unfullscreen"
 
 if python3 -c 'import json,sys;w=json.load(open(sys.argv[1]))[0];assert not w["Shadeable"]' "$workdir/windows.json"; then
-  if "$PF_BIN" window shade pf-kde-acceptance on > "$workdir/shade-out" 2> "$workdir/shade-err"; then
+  if "$PF_BIN" window shade --window pf-kde-acceptance on > "$workdir/shade-out" 2> "$workdir/shade-err"; then
     echo "Disallowed native Wayland shading falsely succeeded" >&2; exit 1
   fi
   grep -q 'not shadeable' "$workdir/shade-err"
 else
-  "$PF_BIN" window shade pf-kde-acceptance on
+  "$PF_BIN" window shade --window pf-kde-acceptance on
   expect_state Shaded true
-  "$PF_BIN" window shade pf-kde-acceptance off
+  "$PF_BIN" window shade --window pf-kde-acceptance off
   expect_state Shaded false
 fi
 echo "PASS: shadeability correctly enforced"
 
 # Demonstrate native custom tiling and undo against the real compositor. A
 # geometry-only emulation must never count as a successful tile assignment.
-"$PF_BIN" window tile pf-kde-acceptance --x 256 --y 256
+"$PF_BIN" window tile --window pf-kde-acceptance --x 256 --y 256
 expect_state Tiled true
-"$PF_BIN" window float pf-kde-acceptance
+"$PF_BIN" window float --window pf-kde-acceptance
 expect_state Tiled false
 echo "PASS: real KWin custom tile assignment and floating restore"
 
-"$PF_BIN" desktop list --output=json > "$workdir/desktops.json"
+"$PF_BIN" desktop list --json > "$workdir/desktops.json"
 busctl --user call org.kde.KWin /VirtualDesktopManager org.kde.KWin.VirtualDesktopManager createDesktop us 1 "PF Acceptance"
-"$PF_BIN" desktop list --output=json > "$workdir/desktops.json"
+"$PF_BIN" desktop list --json > "$workdir/desktops.json"
 new_id=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));ids=[x["id"] for x in d if x["name"]=="PF Acceptance"];assert len(ids)==1;print(ids[0])' "$workdir/desktops.json")
-"$PF_BIN" window set-desktop pf-kde-acceptance "$new_id"
+"$PF_BIN" window set-desktop --window pf-kde-acceptance "$new_id"
 expect_state DesktopIDs "$new_id"
 "$PF_BIN" desktop switch "$new_id"
-"$PF_BIN" desktop list --output=json > "$workdir/desktops.json"
+"$PF_BIN" desktop list --json > "$workdir/desktops.json"
 python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));assert any(x["id"]==sys.argv[2] and x["current"] for x in d)' "$workdir/desktops.json" "$new_id"
-"$PF_BIN" window activate pf-kde-acceptance --verify --verify-timeout 5s
+"$PF_BIN" window activate --window pf-kde-acceptance --verify --verify-timeout 5s
 echo "PASS: virtual desktop creation, assignment, switch and focus"
 
 # Invalid desktop IDs must fail without changing the current desktop or the
@@ -169,21 +169,21 @@ bad_id=perfuncted-nonexistent-desktop-uuid
 if "$PF_BIN" desktop switch "$bad_id" > "$workdir/bad-switch" 2> "$workdir/bad-switch-err"; then
   echo "Unknown desktop falsely accepted" >&2; exit 1
 fi
-if "$PF_BIN" window set-desktop pf-kde-acceptance "$bad_id" > "$workdir/bad-assign" 2> "$workdir/bad-assign-err"; then
+if "$PF_BIN" window set-desktop --window pf-kde-acceptance "$bad_id" > "$workdir/bad-assign" 2> "$workdir/bad-assign-err"; then
   echo "Window moved to unknown desktop" >&2; exit 1
 fi
 expect_state DesktopIDs "$new_id"
-"$PF_BIN" desktop list --output=json > "$workdir/desktops.json"
+"$PF_BIN" desktop list --json > "$workdir/desktops.json"
 python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));assert any(x["id"]==sys.argv[2] and x["current"] for x in d)' "$workdir/desktops.json" "$new_id"
 echo "PASS: invalid desktop IDs cannot alter window placement or active desktop"
 
-cursor=$("$PF_BIN" window cursor)
+cursor=$("$PF_BIN" cursor --compositor)
 [[ "$cursor" =~ ^-?[0-9]+,-?[0-9]+$ ]] || exit 1
 if python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["capabilities"]["input"]["supported"]' "$workdir/info.json" 2>/dev/null; then
-  input_cursor=$("$PF_BIN" input location)
-  [[ "$cursor" == "$input_cursor" ]] || { echo "KWin cursor vs input location mismatch" >&2; exit 1; }
-  if "$PF_BIN" input move-relative --dx 6 --dy 4 > "$workdir/move-out" 2> "$workdir/move-err"; then
-    [[ "$cursor" != "$("$PF_BIN" window cursor)" ]] || { echo "Unverified pointer motion falsely succeeded" >&2; exit 1; }
+  input_cursor=$("$PF_BIN" cursor)
+  [[ "$cursor" == "$input_cursor" ]] || { echo "KWin cursor vs cursor mismatch" >&2; exit 1; }
+  if "$PF_BIN" move --dx 6 --dy 4 > "$workdir/move-out" 2> "$workdir/move-err"; then
+    [[ "$cursor" != "$("$PF_BIN" cursor --compositor)" ]] || { echo "Unverified pointer motion falsely succeeded" >&2; exit 1; }
   fi
 fi
 echo "PASS: compositor-backed cursor reading and verified-only relative input"
@@ -207,7 +207,7 @@ if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
     python3 -c 'import json,sys; print(next(w["NativeID"] for w in json.load(open(sys.argv[1])) if w["Active"]))' "$workdir/windows.json"
   )
   screen_grab() {
-    PF_SCREEN_BACKEND=kwin-shot2 "$PF_BIN" screen grab --window-id "$target" "$@" 2> "$workdir/error"
+    PF_SCREEN_BACKEND=kwin-shot2 "$PF_BIN" screenshot --id "$target" "$@" 2> "$workdir/error"
   }
   screen_grab --background --out "$workdir/uncovered.png"
   foot --app-id=pf-capture-cover --title=pf-capture-cover --fullscreen \
@@ -215,11 +215,11 @@ if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
   cover_pid=$!
   expect_state Active false
   cp "$workdir/windows.json" "$workdir/before.json"
-  cursor=$("$PF_BIN" window cursor)
+  cursor=$("$PF_BIN" cursor --compositor)
   screen_grab --out "$workdir/desktop.png"
   screen_grab --background --out "$workdir/covered.png" --metadata "$workdir/covered.json"
   state
-  [[ "$cursor" == "$("$PF_BIN" window cursor)" ]]
+  [[ "$cursor" == "$("$PF_BIN" cursor --compositor)" ]]
   screen_grab --out "$workdir/desktop-after.png"
   python3 - "$workdir" "$target" <<'PYTEST'
 import json, pathlib, sys
@@ -252,7 +252,7 @@ assert observed_state(d / "before.json") == observed_state(d / "windows.json")
 PYTEST
   echo "PASS: fully occluded KWin target pixels and provenance with unchanged focus, cursor, and window state"
 
-  "$PF_BIN" window unfullscreen pf-kde-acceptance
+  "$PF_BIN" window unfullscreen --window pf-kde-acceptance
   expect_state Fullscreen false
   expect_state Active false
   screen_grab --background --out "$workdir/decorated.png" --metadata "$workdir/decorated.json"
@@ -274,7 +274,7 @@ with Image.open(d / "decorated.png") as frame:
 PYTEST
   echo "PASS: covered decorated target maps to its full KWin frame"
 
-  "$PF_BIN" window minimize pf-kde-acceptance
+  "$PF_BIN" window minimize --window pf-kde-acceptance
   expect_state Minimized true
   if screen_grab --background --out "$workdir/minimized.png"; then
     echo "Background capture of minimized window falsely succeeded" >&2

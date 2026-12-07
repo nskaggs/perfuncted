@@ -109,7 +109,7 @@ func TestInfoAndSessionTypeCLIExposeSyntheticSessionWithoutDesktop(t *testing.T)
 	info := infoCmd(open)
 	var out bytes.Buffer
 	info.SetOut(&out)
-	info.SetArgs([]string{"--output", "json"})
+	info.SetArgs([]string{"--json"})
 	if err := info.Execute(); err != nil {
 		t.Fatalf("synthetic info JSON: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestInfoRedactsRoutingInCapabilityFailuresAndAbsoluteDisplay(t *testing.T) 
 				return perfuncted.Open(perfuncted.WithStartupContext(ctx), perfuncted.WithTarget(target),
 					perfuncted.Optional(perfuncted.CapabilityWindows))
 			})
-			cmd.SetArgs([]string{"--output", mode})
+			cmd.SetArgs(withTestJSON(nil, mode))
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			if err := cmd.ExecuteContext(t.Context()); err != nil {

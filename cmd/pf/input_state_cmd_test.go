@@ -30,7 +30,7 @@ func TestInputStateCLIValidatesBeforeOpeningSession(t *testing.T) {
 		{"invalid key", []string{"--key", "not-a-key"}, "unsupported key"},
 		{"invalid lock", []string{"--lock", "compose"}, "unsupported lock state"},
 		{"invalid button", []string{"--button", "wheel"}, "invalid mouse button"},
-		{"invalid output", []string{"--key", "shift", "--output", "text"}, "unsupported output"},
+		{"invalid output", []string{"--key", "shift", "--output", "text"}, "unknown flag: --output"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

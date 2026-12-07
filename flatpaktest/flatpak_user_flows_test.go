@@ -50,7 +50,7 @@ func testSingleBundleQuickstart(t *testing.T, sessionAddress, sourceRoot, testRo
 			t.Fatalf("flatpak run ... version exit=%d err=%q", code, stderr)
 		}
 		assertVersionOutput(t, stdout)
-		info, stderr, code := fresh.run(t, download, "run", appID, "info", "--output=json")
+		info, stderr, code := fresh.run(t, download, "run", appID, "info", "--json")
 		if code != 0 || !bytes.Contains([]byte(info), []byte(`"capabilities"`)) {
 			t.Fatalf("flatpak run ... info exit=%d out=%q err=%q", code, info, stderr)
 		}
@@ -70,7 +70,7 @@ func testSingleBundleQuickstart(t *testing.T, sessionAddress, sourceRoot, testRo
 		fresh.env = setEnv(fresh.env, "XDG_SESSION_TYPE", "x11")
 		defer func() { fresh.env = original }()
 
-		stdout, stderr, code := fresh.run(t, download, "run", appID, "screen", "grab", "--rect", "0,0,64,48")
+		stdout, stderr, code := fresh.run(t, download, "run", appID, "screenshot", "--rect", "0,0,64,48")
 		if code != 0 {
 			t.Fatalf("Flatpak stdout screenshot exit=%d err=%q", code, stderr)
 		}
@@ -117,13 +117,13 @@ func testSingleBundleQuickstart(t *testing.T, sessionAddress, sourceRoot, testRo
 		// The read-only grant doesn't allow writing back to the source dir.
 		target := filepath.Join(download, "visible.png")
 		_, _, code = fresh.run(t, download, "run", "--filesystem="+download+":ro", appID,
-			"screen", "grab", "--rect", "0,0,64,48", "--out", target)
+			"screenshot", "--rect", "0,0,64,48", "--out", target)
 		if code == 0 {
 			t.Fatal("Flatpak wrote PNG into read-only host filesystem")
 		}
 		// Explicit read/write grant applies to one invocation and one folder.
 		_, stderr, code = fresh.run(t, download, "run", "--filesystem="+download,
-			appID, "screen", "grab", "--rect", "0,0,64,48", "--out", target)
+			appID, "screenshot", "--rect", "0,0,64,48", "--out", target)
 		if code != 0 {
 			t.Fatalf("Flatpak per-run writable PNG failed: %s", stderr)
 		}

@@ -104,7 +104,7 @@ func measure(messages <-chan *dbus.Message, portal, binary, png string) (map[str
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, binary, "screen", "grab", "--out", png)
+	cmd := exec.CommandContext(ctx, binary, "screenshot", "--out", png)
 	cmd.Stderr = &stderr
 	started := time.Now()
 	if err := cmd.Start(); err != nil {

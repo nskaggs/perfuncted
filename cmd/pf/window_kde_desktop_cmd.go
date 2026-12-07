@@ -19,13 +19,13 @@ import (
 //nolint:gocyclo // Registration of independent desktop subcommands contributes branches to the command factory.
 func desktopCmd(openPF sessionOpener) *cobra.Command {
 	root := &cobra.Command{Use: "desktop", Short: "Inspect and change compositor virtual desktops"}
-	format := "plain"
+	var formatJSON bool
 	list := &cobra.Command{Use: "list", Short: "List virtual desktops with their stable IDs", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return writeDesktopInventory(cmd.Context(), openPF, cmd.OutOrStdout(), format)
+			return writeDesktopInventory(cmd.Context(), openPF, cmd.OutOrStdout(), string(cliOutputMode(formatJSON)))
 		},
 	}
-	list.Flags().StringVar(&format, "output", "plain", "plain|json")
+	addJSONFlag(list, &formatJSON)
 	var verify bool
 	switchTo := &cobra.Command{Use: "switch <desktop-id>", Short: "Switch to a virtual desktop by stable ID",
 		Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -218,45 +218,43 @@ func writeActiveWindowInfo(ctx context.Context, openPF sessionOpener, out io.Wri
 	return newCLIJSONEncoder(out).Encode(info)
 }
 
+func writeCompositorCursor(cmd *cobra.Command, openPF sessionOpener) error {
+	pf, err := openPF(cmd.Context())
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	x, y, err := pf.Windows().WithContext(cmd.Context()).CursorPosition()
+	if err != nil {
+		return err
+	}
+	return writeCLIOutput(cmd.OutOrStdout(), "%d,%d\n", x, y)
+}
+
 //nolint:gocyclo // Each GUI subcommand has independent validation and explicit fail-closed capability handling.
 func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
-	state := &cobra.Command{Use: "active-info", Short: "Show compositor state of the active window as JSON", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return writeActiveWindowInfo(cmd.Context(), openPF, cmd.OutOrStdout())
-		},
-	}
-	cursor := &cobra.Command{Use: "cursor", Short: "Query actual compositor cursor coordinates", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			x, y, err := pf.Windows().WithContext(cmd.Context()).CursorPosition()
-			if err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "%d,%d\n", x, y)
-		},
-	}
 	var verifySet bool
-	setDesktop := &cobra.Command{Use: "set-desktop <window-title> <desktop-id>",
+	setDesktop := &cobra.Command{Use: "set-desktop <desktop-id>",
 		Short: "Move a window to an existing virtual desktop",
-		Args:  cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
-			if strings.TrimSpace(args[0]) == "" || strings.TrimSpace(args[1]) == "" {
-				return fmt.Errorf("title and desktop ID must not be empty")
+		Args:  cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(args[0]) == "" {
+				return fmt.Errorf("desktop ID must not be empty")
+			}
+			selection, resolve, err := canonicalWindowActionSelector(cmd)
+			if err != nil {
+				return err
 			}
 			pf, err := openPF(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			handle, err := findWindowByTitle(cmd.Context(), pf.Windows(), args[0])
+			handle, err := resolve(cmd.Context(), pf.Windows(), selection)
 			if err != nil {
 				return err
 			}
 			id := handle.ID().String()
-			if moveErr := pf.Windows().WithContext(cmd.Context()).SetWindowDesktopByID(id, args[1]); moveErr != nil {
+			if moveErr := pf.Windows().WithContext(cmd.Context()).SetWindowDesktopByID(id, args[0]); moveErr != nil {
 				return moveErr
 			}
 			if verifySet {
@@ -266,7 +264,7 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 						return false, lookupErr
 					}
 					for _, d := range strings.Split(info.DesktopIDs, ",") {
-						if d == args[1] {
+						if d == args[0] {
 							return true, nil
 						}
 					}
@@ -276,9 +274,10 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 					return fmt.Errorf("window desktop assignment verification: %w", err)
 				}
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "moved window %s to desktop %s\n", id, args[1])
+			return writeCLIOutput(cmd.OutOrStdout(), "moved window %s to desktop %s\n", id, args[0])
 		},
 	}
+	addCanonicalWindowActionFlags(setDesktop)
 	setDesktop.Flags().BoolVar(&verifySet, "verify", true, "verify assigned window desktop")
 
 	newStacking := func(above bool) *cobra.Command {
@@ -287,10 +286,10 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 			label = "keep-above"
 		}
 		var verify bool
-		c := &cobra.Command{Use: label + " <window-title> <on|off>", Short: "Change KWin window stacking state",
-			Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+		c := &cobra.Command{Use: label + " <on|off>", Short: "Change KWin window stacking state",
+			Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 				var on bool
-				switch strings.ToLower(args[1]) {
+				switch strings.ToLower(args[0]) {
 				case "on":
 					on = true
 				case "off":
@@ -298,12 +297,16 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 				default:
 					return fmt.Errorf("state must be on or off")
 				}
+				selection, resolve, err := canonicalWindowActionSelector(cmd)
+				if err != nil {
+					return err
+				}
 				pf, err := openPF(cmd.Context())
 				if err != nil {
 					return err
 				}
 				defer pf.Close()
-				handle, err := findWindowByTitle(cmd.Context(), pf.Windows(), args[0])
+				handle, err := resolve(cmd.Context(), pf.Windows(), selection)
 				if err != nil {
 					return err
 				}
@@ -334,13 +337,14 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 				return writeCLIOutput(cmd.OutOrStdout(), "%s %s: %s\n", label, strconv.FormatBool(on), id)
 			},
 		}
+		addCanonicalWindowActionFlags(c)
 		c.Flags().BoolVar(&verify, "verify", true, "verify updated stacking state")
 		return c
 	}
-	shade := &cobra.Command{Use: "shade <window-title> <on|off>", Short: "Toggle true KWin titlebar shading where supported",
-		Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+	shade := &cobra.Command{Use: "shade <on|off>", Short: "Toggle true KWin titlebar shading where supported",
+		Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			var on bool
-			switch strings.ToLower(args[1]) {
+			switch strings.ToLower(args[0]) {
 			case "on":
 				on = true
 			case "off":
@@ -348,12 +352,16 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 			default:
 				return fmt.Errorf("shade state must be on or off")
 			}
+			selection, resolve, err := canonicalWindowActionSelector(cmd)
+			if err != nil {
+				return err
+			}
 			pf, err := openPF(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			target, err := findWindowByTitle(cmd.Context(), pf.Windows(), args[0])
+			target, err := resolve(cmd.Context(), pf.Windows(), selection)
 			if err != nil {
 				return err
 			}
@@ -373,25 +381,27 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 			return writeCLIOutput(cmd.OutOrStdout(), "shade %t: %s\n", on, id)
 		},
 	}
-	return append([]*cobra.Command{state, cursor, setDesktop, newStacking(true), newStacking(false), shade}, kdeTileCommands(openPF)...)
+	addCanonicalWindowActionFlags(shade)
+	return append([]*cobra.Command{setDesktop, newStacking(true), newStacking(false), shade}, kdeTileCommands(openPF)...)
 }
 
 func kdeTileCommands(openPF sessionOpener) []*cobra.Command {
 	var x, y int
 	tile := &cobra.Command{
-		Use:   "tile <window-title>",
+		Use:   "tile",
 		Short: "Place a window in an existing KWin custom tile at a compositor-logical point",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if strings.TrimSpace(args[0]) == "" {
-				return fmt.Errorf("window title cannot be blank")
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			selection, resolve, err := canonicalWindowActionSelector(cmd)
+			if err != nil {
+				return err
 			}
 			pf, err := openPF(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			handle, err := findWindowByTitle(cmd.Context(), pf.Windows(), args[0])
+			handle, err := resolve(cmd.Context(), pf.Windows(), selection)
 			if err != nil {
 				return err
 			}
@@ -412,22 +422,24 @@ func kdeTileCommands(openPF sessionOpener) []*cobra.Command {
 			return writeCLIOutput(cmd.OutOrStdout(), "tiled window %s at %d,%d\n", id, x, y)
 		},
 	}
+	addCanonicalWindowActionFlags(tile)
 	tile.Flags().IntVar(&x, "x", 0, "global logical X within desired native tile")
 	tile.Flags().IntVar(&y, "y", 0, "global logical Y within desired native tile")
 	float := &cobra.Command{
-		Use:   "float <window-title>",
+		Use:   "float",
 		Short: "Remove a window from native KWin tiling, restoring floating behavior",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if strings.TrimSpace(args[0]) == "" {
-				return fmt.Errorf("window title cannot be blank")
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			selection, resolve, err := canonicalWindowActionSelector(cmd)
+			if err != nil {
+				return err
 			}
 			pf, err := openPF(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			handle, err := findWindowByTitle(cmd.Context(), pf.Windows(), args[0])
+			handle, err := resolve(cmd.Context(), pf.Windows(), selection)
 			if err != nil {
 				return err
 			}
@@ -448,6 +460,7 @@ func kdeTileCommands(openPF sessionOpener) []*cobra.Command {
 			return writeCLIOutput(cmd.OutOrStdout(), "floating window %s\n", id)
 		},
 	}
+	addCanonicalWindowActionFlags(float)
 	return []*cobra.Command{tile, float}
 }
 

@@ -204,14 +204,14 @@ func TestBinaryStatic(t *testing.T) {
 	})
 
 	t.Run("info_json_valid", func(t *testing.T) {
-		// pf info --output json should always produce valid JSON, even without a display.
-		stdout, stderr, code := run(t, bin, "info", "--output", "json")
+		// pf info --json should always produce valid JSON, even without a display.
+		stdout, stderr, code := run(t, bin, "info", "--json")
 		if code != 0 {
-			t.Fatalf("info --output json exit code = %d, want 0\nstdout=%q\nstderr=%q", code, stdout, stderr)
+			t.Fatalf("info --json exit code = %d, want 0\nstdout=%q\nstderr=%q", code, stdout, stderr)
 		}
 		var report map[string]any
 		if err := json.Unmarshal([]byte(stdout), &report); err != nil {
-			t.Fatalf("info --output json produced invalid JSON: %v\nstdout=%q", err, stdout)
+			t.Fatalf("info --json produced invalid JSON: %v\nstdout=%q", err, stdout)
 		}
 		// Validate top-level keys are present.
 		for _, key := range []string{"compositor", "environment", "probes", "capabilities"} {
@@ -368,22 +368,22 @@ func TestBinaryLive(t *testing.T) {
 		t.Logf("screen resolution: %dx%d", w, h)
 	})
 
-	// ── screen grab ─────────────────────────────────────────────────────────
+	// ── screenshot ─────────────────────────────────────────────────────────
 
 	t.Run("screen_grab", func(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "smoke.png")
-		stdout, stderr, code := runLive(t, "screen", "grab", "--rect", "0,0,200,200", "--out", out)
+		stdout, stderr, code := runLive(t, "screenshot", "--rect", "0,0,200,200", "--out", out)
 		if code != 0 {
-			t.Fatalf("screen grab exit code = %d, want 0\nstdout=%q\nstderr=%q", code, stdout, stderr)
+			t.Fatalf("screenshot exit code = %d, want 0\nstdout=%q\nstderr=%q", code, stdout, stderr)
 		}
 		info, err := os.Stat(out)
 		if err != nil {
-			t.Fatalf("screen grab output file missing: %v", err)
+			t.Fatalf("screenshot output file missing: %v", err)
 		}
 		if info.Size() == 0 {
-			t.Fatal("screen grab output file is empty")
+			t.Fatal("screenshot output file is empty")
 		}
-		t.Logf("screen grab: %s (%d bytes)", out, info.Size())
+		t.Logf("screenshot: %s (%d bytes)", out, info.Size())
 	})
 
 	// ── screen hash ─────────────────────────────────────────────────────────
@@ -404,36 +404,36 @@ func TestBinaryLive(t *testing.T) {
 	// ── screen pixel ────────────────────────────────────────────────────────
 
 	t.Run("screen_pixel", func(t *testing.T) {
-		stdout, stderr, code := runLive(t, "screen", "pixel", "--x", "0", "--y", "0")
+		stdout, stderr, code := runLive(t, "screen", "pixels", "--points", "0,0")
 		if code != 0 {
 			t.Fatalf("screen pixel exit code = %d, want 0\nstdout=%q\nstderr=%q", code, stdout, stderr)
 		}
-		if !strings.HasPrefix(stdout, "R=") {
+		if !strings.HasPrefix(stdout, "0,0 R=") {
 			t.Fatalf("screen pixel output unexpected: %q", stdout)
 		}
 		t.Logf("screen pixel(0,0): %s", strings.TrimSpace(stdout))
 	})
 
-	// ── screen grab-region to stdout ─────────────────────────────────────────
+	// ── screenshot to stdout ─────────────────────────────────────────
 
 	t.Run("screen_grab_region_stdout", func(t *testing.T) {
-		stdout, stderr, code := runLive(t, "screen", "grab-region", "--rect", "0,0,100,100", "--out", "-")
+		stdout, stderr, code := runLive(t, "screenshot", "--rect", "0,0,100,100", "--out", "-")
 		if code != 0 {
-			t.Fatalf("screen grab-region exit code = %d, want 0\nstdout=%q\nstderr=%q", code, stdout, stderr)
+			t.Fatalf("screenshot exit code = %d, want 0\nstdout=%q\nstderr=%q", code, stdout, stderr)
 		}
 		// PNG magic bytes: 0x89 0x50 0x4E 0x47
 		if len(stdout) < 4 || stdout[0] != 0x89 || stdout[1] != 0x50 || stdout[2] != 0x4E || stdout[3] != 0x47 {
-			t.Fatalf("screen grab-region stdout is not a PNG (len=%d)", len(stdout))
+			t.Fatalf("screenshot stdout is not a PNG (len=%d)", len(stdout))
 		}
-		t.Logf("screen grab-region: %d bytes PNG on stdout", len(stdout))
+		t.Logf("screenshot: %d bytes PNG on stdout", len(stdout))
 	})
 
 	// ── info (live — compositor is now known) ────────────────────────────────
 
 	t.Run("info_json_has_compositor", func(t *testing.T) {
-		stdout, stderr, code := runLive(t, "info", "--output", "json")
+		stdout, stderr, code := runLive(t, "info", "--json")
 		if code != 0 {
-			t.Fatalf("info --output json exit code = %d, want 0\nstdout=%q\nstderr=%q", code, stdout, stderr)
+			t.Fatalf("info --json exit code = %d, want 0\nstdout=%q\nstderr=%q", code, stdout, stderr)
 		}
 		var report map[string]any
 		if err := json.Unmarshal([]byte(stdout), &report); err != nil {
@@ -474,20 +474,20 @@ func TestBinaryLive(t *testing.T) {
 	// return "unsupported" — that is a valid capability gap, not a binary bug.
 
 	t.Run("input_location", func(t *testing.T) {
-		stdout, stderr, code := runLive(t, "input", "location")
+		stdout, stderr, code := runLive(t, "cursor")
 		if code != 0 {
 			// wl-virtual (headless Wayland) does not support pointer location.
 			// Accept this as a known capability gap.
 			lowerStderr := strings.ToLower(stderr)
 			if strings.Contains(lowerStderr, "unsupported") || strings.Contains(lowerStderr, "not supported on this backend") {
-				t.Skipf("input location unsupported by backend (headless): %s", strings.TrimSpace(stderr))
+				t.Skipf("cursor unsupported by backend (headless): %s", strings.TrimSpace(stderr))
 			}
-			t.Fatalf("input location exit code = %d, want 0\nstdout=%q\nstderr=%q", code, stdout, stderr)
+			t.Fatalf("cursor exit code = %d, want 0\nstdout=%q\nstderr=%q", code, stdout, stderr)
 		}
 		stdout = strings.TrimSpace(stdout)
 		parts := strings.SplitN(stdout, ",", 2)
 		if len(parts) != 2 {
-			t.Fatalf("input location output %q does not match x,y format", stdout)
+			t.Fatalf("cursor output %q does not match x,y format", stdout)
 		}
 		t.Logf("pointer location: %s", stdout)
 	})
@@ -497,7 +497,7 @@ func TestBinaryLive(t *testing.T) {
 	// command succeeds and produces well-formed output.
 
 	t.Run("window_list", func(t *testing.T) {
-		stdout, stderr, code := runLive(t, "window", "list", "--output", "json")
+		stdout, stderr, code := runLive(t, "window", "list", "--json")
 		if code != 0 {
 			t.Fatalf("window list exit code = %d, want 0\nstdout=%q\nstderr=%q", code, stdout, stderr)
 		}

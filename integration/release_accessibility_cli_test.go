@@ -38,7 +38,7 @@ func certifyReleaseAccessibilityCLI(t *testing.T, s *suite) {
 		}
 		return out
 	}
-	scope := []string{"--window-id", info.NativeID, "--json", "--allow-sensitive", "--max-depth", "20", "--max-nodes", "1000"}
+	scope := []string{"--id", info.NativeID, "--json", "--allow-sensitive", "--max-depth", "20", "--max-nodes", "1000"}
 	selector := append(append([]string{}, scope...), "--role", editable.Role, "--state", "focused")
 	call := func(op string, flags []string, extra ...string) []byte {
 		args := append([]string{"a11y", op}, flags...)
@@ -128,10 +128,10 @@ func certifyReleaseAccessibilityCLI(t *testing.T, s *suite) {
 		t.Fatalf("live Save candidates: %+v %v", candidates, err)
 	}
 	if len(candidates) == 1 {
-		call("action", actionSelector, "--action", action.Name)
+		call("action", actionSelector, action.Name)
 	} else {
 		args := append([]string{"a11y", "action"}, actionSelector...)
-		args = append(args, "--action", action.Name)
+		args = append(args, action.Name)
 		cmd := exec.CommandContext(ctx, binary, args...)
 		cmd.Env = s.rt.EnvList()
 		var diagnostic bytes.Buffer

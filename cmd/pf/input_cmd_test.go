@@ -34,8 +34,8 @@ func TestInputButtonCommandsPropagateBackendRejection(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"press", []string{"input", "mousedown", "--button", "1"}, "mousedown"},
-		{"release", []string{"input", "mouseup", "--button", "1"}, "mouseup"},
+		{"press", []string{"mousedown", "--button", "1"}, "mousedown"},
+		{"release", []string{"mouseup", "--button", "1"}, "mouseup"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := &pftest.Inputter{Err: denied}
@@ -75,7 +75,7 @@ func TestRelativePointerMoveRejectsUnverifiedCoordinateSpaceBeforeInput(t *testi
 	var out, stderr bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&stderr)
-	cmd.SetArgs([]string{"move-relative", "--dx", "3", "--dy", "4"})
+	cmd.SetArgs([]string{"move", "--dx", "3", "--dy", "4"})
 	if err := cmd.ExecuteContext(context.Background()); err == nil {
 		t.Fatal("unverified coordinate-space move accepted")
 	}
@@ -130,7 +130,7 @@ func TestClickScreenPropagatesDiscoveryInjectionAndSyncFailures(t *testing.T) {
 			cmd := inputCmd(opener, &cliConfig{sync: true}, nil, opener)
 			cmd.SilenceUsage = true
 			cmd.SilenceErrors = true
-			cmd.SetArgs([]string{"click-screen", "--x", "12", "--y", "34"})
+			cmd.SetArgs([]string{"click", "--screen", "--x", "12", "--y", "34"})
 			var stdout bytes.Buffer
 			cmd.SetOut(&stdout)
 			cmd.SetErr(io.Discard)
@@ -155,8 +155,8 @@ func (i *coverageTitleClickInput) PointerCoordinateSpace(context.Context) (input
 	return i.space, i.spaceErr
 }
 
-func TestInputClickWindowCanonicalIDAlias(t *testing.T) {
-	for _, flag := range []string{"--window-id", "--id"} {
+func TestInputClickWindowCanonicalID(t *testing.T) {
+	for _, flag := range []string{"--id"} {
 		t.Run(flag, func(t *testing.T) {
 			target := window.Info{NativeID: "editor-window", Title: "Editor", X: 100, Y: 200, W: 400, H: 300}
 			in := &coverageTitleClickInput{
@@ -164,7 +164,7 @@ func TestInputClickWindowCanonicalIDAlias(t *testing.T) {
 				space:    input.CoordinateSpaceInfo{Kind: input.CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1},
 			}
 			mgr := &pftest.Manager{Lists: [][]window.Info{{target}, {target}}}
-			out, stderr, code := captureRunIO(t, []string{"input", "click-window", flag, target.NativeID, "--x", "20", "--y", "30"}, func(*cliConfig) sessionOpener {
+			out, stderr, code := captureRunIO(t, []string{"click", flag, target.NativeID, "--x", "20", "--y", "30"}, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, mgr, nil), nil }
 			})
 			if code != 0 || !strings.Contains(strings.Join(in.Calls, ","), "click:120,230") {
@@ -225,7 +225,7 @@ func TestInputClickWindowTitleRequiresOneCurrentTargetAndSafeDispatch(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			in := &coverageTitleClickInput{Inputter: &pftest.Inputter{Err: tc.inputErr}, space: space, spaceErr: tc.spaceErr}
 			manager := &pftest.Manager{Lists: tc.lists}
-			stdout, stderr, code := captureRunIO(t, []string{"input", "click-window", "--title", "Editor", "--x", "20", "--y", "30"}, func(*cliConfig) sessionOpener {
+			stdout, stderr, code := captureRunIO(t, []string{"click", "--window-contains", "Editor", "--x", "20", "--y", "30"}, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) {
 					return pftest.New(nil, in, manager, nil), nil
 				}
@@ -274,9 +274,9 @@ func TestInputInvalidRuntimeArgumentsDoNotAcquireDesktopSession(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"invalid click delay", []string{"input", "click", "--delay", "nonsense"}},
+		{"invalid click delay", []string{"click", "--x", "0", "--y", "0", "--delay", "nonsense"}},
 		{"missing typed text", []string{"type"}},
-		{"invalid center rectangle", []string{"input", "click-center", "--rect", "wrong"}},
+		{"invalid center rectangle", []string{"click", "--rect", "wrong"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -303,16 +303,16 @@ func TestSyntheticInputExtendedCommandsAndClipboardIndependentCalls(t *testing.T
 		want   []string
 		output string
 	}{
-		{"mousedown no coordinates", []string{"input", "mousedown", "--button", "2"}, []string{"mousedown"}, "mousedown button 2"},
-		{"mousedown with coordinates", []string{"input", "mousedown", "--x", "9", "--y", "27"}, []string{"move:9,27", "mousedown"}, "mousedown button 1"},
-		{"mouseup no coordinates", []string{"input", "mouseup", "--button", "3"}, []string{"mouseup"}, "mouseup button 3"},
-		{"mouseup with coordinates", []string{"input", "mouseup", "--x", "11", "--y", "15"}, []string{"move:11,15", "mouseup"}, "mouseup button 1"},
-		{"location", []string{"input", "location"}, nil, "0,0"},
-		{"coordinate space", []string{"input", "coordinate-space"}, nil, "kind=global-logical"},
-		{"sync", []string{"input", "sync"}, nil, ""},
-		{"repeat defaults one", []string{"input", "click", "--repeat", "0"}, []string{"click:0,0"}, "clicked button 1"},
-		{"repeat three", []string{"input", "click", "--repeat", "3"}, []string{"click:0,0", "click:0,0", "click:0,0"}, "clicked button 1"},
-		{"drag", []string{"input", "drag-and-drop", "--x1", "2", "--y1", "4", "--x2", "10", "--y2", "12"}, []string{"move:2,4", "mousedown", "move:10,12", "mouseup"}, "dragged 2,4 to 10,12"},
+		{"mousedown no coordinates", []string{"mousedown", "--button", "2"}, []string{"mousedown"}, "mousedown button 2"},
+		{"mousedown with coordinates", []string{"mousedown", "--x", "9", "--y", "27"}, []string{"move:9,27", "mousedown"}, "mousedown button 1"},
+		{"mouseup no coordinates", []string{"mouseup", "--button", "3"}, []string{"mouseup"}, "mouseup button 3"},
+		{"mouseup with coordinates", []string{"mouseup", "--x", "11", "--y", "15"}, []string{"move:11,15", "mouseup"}, "mouseup button 1"},
+		{"cursor", []string{"cursor"}, nil, "0,0"},
+		{"coordinate space", []string{"cursor", "--space"}, nil, "kind=global-logical"},
+		{"sync", []string{"sync"}, nil, ""},
+		{"repeat defaults one", []string{"click", "--x", "0", "--y", "0", "--repeat", "0"}, []string{"click:0,0"}, "clicked button 1"},
+		{"repeat three", []string{"click", "--x", "0", "--y", "0", "--repeat", "3"}, []string{"click:0,0", "click:0,0", "click:0,0"}, "clicked button 1"},
+		{"drag", []string{"drag", "--x1", "2", "--y1", "4", "--x2", "10", "--y2", "12"}, []string{"move:2,4", "mousedown", "move:10,12", "mouseup"}, "dragged 2,4 to 10,12"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := &pftest.Inputter{}
@@ -337,17 +337,17 @@ func TestSyntheticInputExtendedCommandsAndClipboardIndependentCalls(t *testing.T
 func TestSyntheticInputCommandsSurfaceBackendFailuresBeforeReportingSuccess(t *testing.T) {
 	failure := errors.New("synthetic keyboard/pointer backend disconnected")
 	commands := [][]string{
-		{"input", "move", "--x", "10", "--y", "20"},
-		{"input", "click", "--x", "10", "--y", "20", "--repeat", "3"},
-		{"input", "double-click", "--x", "10", "--y", "20"},
-		{"input", "drag-and-drop", "--x1", "2", "--y1", "4", "--x2", "10", "--y2", "12"},
-		{"input", "click-center", "--rect", "10,20,30,40"},
-		{"type", "text"}, {"input", "keydown", "ctrl"}, {"input", "keyup", "ctrl"},
-		{"input", "mousedown", "--x", "10", "--y", "20"},
-		{"input", "mouseup", "--x", "10", "--y", "20"},
-		{"input", "location"}, {"input", "coordinate-space"}, {"input", "sync"},
-		{"input", "scroll", "up"}, {"input", "scroll", "down"},
-		{"input", "scroll", "left"}, {"input", "scroll", "right"},
+		{"move", "--x", "10", "--y", "20"},
+		{"click", "--x", "10", "--y", "20", "--repeat", "3"},
+		{"double-click", "--x", "10", "--y", "20"},
+		{"drag", "--x1", "2", "--y1", "4", "--x2", "10", "--y2", "12"},
+		{"click", "--rect", "10,20,30,40"},
+		{"type", "text"}, {"keydown", "ctrl"}, {"keyup", "ctrl"},
+		{"mousedown", "--x", "10", "--y", "20"},
+		{"mouseup", "--x", "10", "--y", "20"},
+		{"cursor"}, {"cursor", "--space"}, {"sync"},
+		{"scroll", "up"}, {"scroll", "down"},
+		{"scroll", "left"}, {"scroll", "right"},
 	}
 	for _, args := range commands {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
@@ -364,11 +364,11 @@ func TestSyntheticInputCommandsSurfaceBackendFailuresBeforeReportingSuccess(t *t
 
 func TestSyntheticInputInvalidSyntaxCannotDispatchOrOpenAnUnavailableSession(t *testing.T) {
 	for _, args := range [][]string{
-		{"input", "move", "unexpected"},
-		{"input", "keydown"}, {"input", "keyup", "one", "two"},
-		{"input", "mousedown", "unexpected"},
-		{"input", "click-window"}, {"input", "click-screen", "--x", "-1", "--y", "5"},
-		{"input", "select-file", "--title", "Dialog", "--path", "relative-path"},
+		{"move", "unexpected"},
+		{"keydown"}, {"keyup", "one", "two"},
+		{"mousedown", "unexpected"},
+		{"click"}, {"click", "--screen", "--x", "-1", "--y", "5"},
+		{"select-file", "--window-contains", "Dialog", "relative-path"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			opened := 0
@@ -394,25 +394,25 @@ func TestInputCommandsPropagateSessionAuthorizationFailure(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"move", []string{"input", "move", "--x", "12", "--y", "8"}},
-		{"click", []string{"input", "click", "--x", "12", "--y", "8", "--repeat", "3"}},
-		{"double click", []string{"input", "double-click", "--x", "12", "--y", "8"}},
-		{"drag", []string{"input", "drag-and-drop", "--x1", "1", "--y1", "2", "--x2", "30", "--y2", "40"}},
-		{"center", []string{"input", "click-center", "--rect", "0,0,10,10"}},
+		{"move", []string{"move", "--x", "12", "--y", "8"}},
+		{"click", []string{"click", "--x", "12", "--y", "8", "--repeat", "3"}},
+		{"double click", []string{"double-click", "--x", "12", "--y", "8"}},
+		{"drag", []string{"drag", "--x1", "1", "--y1", "2", "--x2", "30", "--y2", "40"}},
+		{"center", []string{"click", "--rect", "0,0,10,10"}},
 		{"type", []string{"type", "private payload"}},
-		{"keydown", []string{"input", "keydown", "shift"}},
-		{"keyup", []string{"input", "keyup", "shift"}},
-		{"mousedown", []string{"input", "mousedown", "--x", "12", "--y", "8"}},
-		{"mouseup", []string{"input", "mouseup", "--x", "12", "--y", "8"}},
-		{"location", []string{"input", "location"}},
-		{"coordinate space", []string{"input", "coordinate-space"}},
-		{"scroll up", []string{"input", "scroll", "up", "--clicks", "2"}},
-		{"scroll down", []string{"input", "scroll", "down", "--clicks", "2"}},
-		{"scroll left", []string{"input", "scroll", "left", "--clicks", "2"}},
-		{"scroll right", []string{"input", "scroll", "right", "--clicks", "2"}},
-		{"sync", []string{"input", "sync"}},
-		{"window click", []string{"input", "click-window", "--id", "synthetic-window", "--x", "1", "--y", "2"}},
-		{"screen click", []string{"input", "click-screen", "--x", "1", "--y", "2"}},
+		{"keydown", []string{"keydown", "shift"}},
+		{"keyup", []string{"keyup", "shift"}},
+		{"mousedown", []string{"mousedown", "--x", "12", "--y", "8"}},
+		{"mouseup", []string{"mouseup", "--x", "12", "--y", "8"}},
+		{"cursor", []string{"cursor"}},
+		{"coordinate space", []string{"cursor", "--space"}},
+		{"scroll up", []string{"scroll", "up", "--clicks", "2"}},
+		{"scroll down", []string{"scroll", "down", "--clicks", "2"}},
+		{"scroll left", []string{"scroll", "left", "--clicks", "2"}},
+		{"scroll right", []string{"scroll", "right", "--clicks", "2"}},
+		{"sync", []string{"sync"}},
+		{"window click", []string{"click", "--id", "synthetic-window", "--x", "1", "--y", "2"}},
+		{"screen click", []string{"click", "--screen", "--x", "1", "--y", "2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opens := 0
@@ -445,11 +445,11 @@ func TestInputCLIRejectsPartialMouseCoordinatesAndNegativeClickRepeatsBeforeAuth
 		name string
 		args []string
 	}{
-		{"mouse down only x", []string{"input", "mousedown", "--x", "15"}},
-		{"mouse down only y", []string{"input", "mousedown", "--y", "25"}},
-		{"mouse up only x", []string{"input", "mouseup", "--x", "15"}},
-		{"mouse up only y", []string{"input", "mouseup", "--y", "25"}},
-		{"negative click repeat", []string{"input", "click", "--repeat", "-2"}},
+		{"mouse down only x", []string{"mousedown", "--x", "15"}},
+		{"mouse down only y", []string{"mousedown", "--y", "25"}},
+		{"mouse up only x", []string{"mouseup", "--x", "15"}},
+		{"mouse up only y", []string{"mouseup", "--y", "25"}},
+		{"negative click repeat", []string{"click", "--x", "0", "--y", "0", "--repeat", "-2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opened := 0
@@ -481,7 +481,7 @@ func TestClickScreenRefusesCoordinatesAtRoundedIntMaximumBeforeInjection(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			in := &coordinateTestInput{Inputter: &pftest.Inputter{}, space: input.CoordinateSpaceInfo{Kind: input.CoordinateSpacePhysical, ScaleX: tc.scaleX, ScaleY: tc.scaleY}}
 			outs := &outputTestLister{outs: []output.Info{{Available: true, Geometry: output.Geometry{W: 100, H: 100}, ResolutionW: 100, ResolutionH: 100}}}
-			out, stderr, exit := captureRunIO(t, []string{"input", "click-screen", "--x=1", "--y=1"}, func(*cliConfig) sessionOpener {
+			out, stderr, exit := captureRunIO(t, []string{"click", "--screen", "--x=1", "--y=1"}, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) {
 					return pftest.NewWithOutputs(nil, in, nil, outs, nil), nil
 				}
@@ -500,7 +500,7 @@ func TestInputHotkeyCLIValidatesBeforeOpeningSession(t *testing.T) {
 		want string
 	}{
 		{"missing", nil, "choose exactly one"},
-		{"bad output", []string{"--combo", "F8", "--output", "text"}, "unsupported output"},
+		{"bad output", []string{"--combo", "F8", "--output", "text"}, "unknown flag: --output"},
 		{"bad button", []string{"--button", "wheel"}, "invalid mouse button"},
 		{"both filters", []string{"--button", "left", "--combo", "F8"}, "choose exactly one"},
 		{"bad chord", []string{"--combo", "Ctrl+"}, "unsupported key"},
@@ -790,15 +790,15 @@ func TestInputLocationFallsBackToWindowCursorWhenInjectionBackendCannotReportIt(
 	)
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"location"})
+	cmd.SetArgs([]string{"cursor"})
 	cmd.SetOut(&stdout)
 	cmd.SetErr(io.Discard)
 
 	if err := cmd.Execute(); err != nil {
-		t.Fatalf("input location failed with a window cursor backend available: %v", err)
+		t.Fatalf("cursor failed with a window cursor backend available: %v", err)
 	}
 	if got := stdout.String(); got != "73,118\n" {
-		t.Fatalf("input location output = %q, want %q", got, "73,118\n")
+		t.Fatalf("cursor output = %q, want %q", got, "73,118\n")
 	}
 	if windowManager.closeCalls != 1 {
 		t.Fatalf("fallback window session closed %d times, want once", windowManager.closeCalls)
@@ -814,7 +814,7 @@ func TestInputLocationJSONDoesNotFallback(t *testing.T) {
 	})
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"location", "--output", "json"})
+	cmd.SetArgs([]string{"cursor", "--json"})
 	cmd.SetOut(&stdout)
 	cmd.SetErr(io.Discard)
 	if err := cmd.Execute(); !errors.Is(err, perfuncted.ErrUnsupported) || stdout.Len() != 0 {
@@ -843,7 +843,7 @@ func TestInputLocationJSONObservation(t *testing.T) {
 	cmd := inputCmd(func(context.Context) (*perfuncted.Session, error) { return s, nil }, nil, func(context.Context) (*perfuncted.Session, error) { t.Fatal("unexpected fallback"); return nil, nil })
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"location", "--output", "json"})
+	cmd.SetArgs([]string{"cursor", "--json"})
 	cmd.SetOut(&stdout)
 	cmd.SetErr(io.Discard)
 	if err := cmd.Execute(); err != nil {
@@ -878,10 +878,10 @@ func TestInputCLIRejectsMissingCapabilityAndFailedStdinWithoutAuthorization(t *t
 		input io.Reader
 		want  string
 	}{
-		{"relative pointer needs window", []string{"move-relative"}, nil, "requires window capability"},
-		{"window click needs window", []string{"click-window", "--title", "Editor"}, nil, "requires windows capability"},
-		{"screenshot click needs outputs", []string{"click-screen", "--x", "0", "--y", "0"}, nil, "requires outputs capability"},
-		{"file selection needs dialog", []string{"select-file", "--title", "Open", "--path", file}, nil, "requires window and clipboard capabilities"},
+		{"relative pointer needs window", []string{"move", "--dx", "0", "--dy", "0"}, nil, "requires window capability"},
+		{"window click needs window", []string{"click", "--window-contains", "Editor", "--x", "0", "--y", "0"}, nil, "requires windows capability"},
+		{"screenshot click needs outputs", []string{"click", "--screen", "--x", "0", "--y", "0"}, nil, "requires outputs capability"},
+		{"file selection needs dialog", []string{"select-file", "--window-contains", "Open", file}, nil, "requires window and clipboard capabilities"},
 		{"failed stdin read", []string{"type", "--stdin"}, failedInputReader{}, "synthetic stdin read failure"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -939,7 +939,7 @@ func TestRelativePointerCLIPropagatesLateMovementAndSyncFailures(t *testing.T) {
 				i.Inputter.Err = failure
 			}
 			opens := 0
-			args := []string{"input", "move-relative", "--dx=7", "--dy=-3", "--verify=false"}
+			args := []string{"move", "--dx=7", "--dy=-3", "--verify=false"}
 			if tc.sync {
 				args = append([]string{"--sync"}, args...)
 			}
@@ -976,7 +976,7 @@ func TestRelativePointerRequiresWindowOpenerBeforeAuthorization(t *testing.T) {
 	}, nil)
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"move-relative", "--dx=7"})
+	cmd.SetArgs([]string{"move", "--dx=7", "--dy=0"})
 	var stdout, stderr bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)
@@ -1050,7 +1050,7 @@ func TestRelativePointerCLISuccessAndFallbackToCompositor(t *testing.T) {
 			if tc.fallback {
 				i.locationErr = input.ErrNotSupported
 			}
-			args := []string{"input", "move-relative", "--dx=13", "--dy=-7"}
+			args := []string{"move", "--dx=13", "--dy=-7"}
 			if !tc.verify {
 				args = append(args, "--verify=false")
 			}
@@ -1069,17 +1069,17 @@ func TestRelativePointerCLIRejectsUnsafeCoordinatesBeforeInput(t *testing.T) {
 		modify func(*relativePointerInput, *relativePointerWindow)
 		want   string
 	}{
-		{"positive-overflow", []string{"input", "move-relative", "--dx=2", "--verify=false"}, math.MaxInt - 1, 0, nil, "overflows"},
-		{"negative-overflow", []string{"input", "move-relative", "--dx=-2", "--verify=false"}, math.MinInt + 1, 0, nil, "overflows"},
-		{"y-overflow", []string{"input", "move-relative", "--dy=2", "--verify=false"}, 0, math.MaxInt - 1, nil, "overflows"},
-		{"untrusted-scale", []string{"input", "move-relative", "--dx=2"}, 0, 0, func(i *relativePointerInput, _ *relativePointerWindow) { i.space.ScaleX = 1.25 }, "logical pointer coordinate scale"},
-		{"coordinate-space-failure", []string{"input", "move-relative", "--dx=2"}, 0, 0, func(i *relativePointerInput, _ *relativePointerWindow) {
+		{"positive-overflow", []string{"move", "--dx=2", "--verify=false"}, math.MaxInt - 1, 0, nil, "overflows"},
+		{"negative-overflow", []string{"move", "--dx=-2", "--verify=false"}, math.MinInt + 1, 0, nil, "overflows"},
+		{"y-overflow", []string{"move", "--dy=2", "--verify=false"}, 0, math.MaxInt - 1, nil, "overflows"},
+		{"untrusted-scale", []string{"move", "--dx=2"}, 0, 0, func(i *relativePointerInput, _ *relativePointerWindow) { i.space.ScaleX = 1.25 }, "logical pointer coordinate scale"},
+		{"coordinate-space-failure", []string{"move", "--dx=2"}, 0, 0, func(i *relativePointerInput, _ *relativePointerWindow) {
 			i.spaceErr = errors.New("synthetic coordinate space failure")
 		}, "synthetic coordinate space failure"},
-		{"location-failure", []string{"input", "move-relative", "--dx=2"}, 0, 0, func(i *relativePointerInput, _ *relativePointerWindow) {
+		{"location-failure", []string{"move", "--dx=2"}, 0, 0, func(i *relativePointerInput, _ *relativePointerWindow) {
 			i.locationErr = errors.New("synthetic cursor query failed")
 		}, "synthetic cursor query failed"},
-		{"compositor-failure", []string{"input", "move-relative", "--dx=2"}, 0, 0, func(i *relativePointerInput, w *relativePointerWindow) {
+		{"compositor-failure", []string{"move", "--dx=2"}, 0, 0, func(i *relativePointerInput, w *relativePointerWindow) {
 			i.locationErr = input.ErrNotSupported
 			w.cursorErr = errors.New("synthetic compositor error")
 		}, "synthetic compositor error"},
@@ -1110,7 +1110,7 @@ func TestRelativePointerCLIRequiresFreshCompositorVerification(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			i, w := newRelativePointerBackend(100, 200)
 			tc.configure(w)
-			out, stderr, code := runRelativePointerCLI(t, i, w, "input", "move-relative", "--dx=7", "--dy=9")
+			out, stderr, code := runRelativePointerCLI(t, i, w, "move", "--dx=7", "--dy=9")
 			if code == 0 || !strings.Contains(stderr, tc.want) || len(i.Calls) != 1 || i.Calls[0] != "move:107,209" {
 				t.Fatalf("unverified cursor move: code=%d out=%q stderr=%q calls=%v", code, out, stderr, i.Calls)
 			}
@@ -1120,14 +1120,14 @@ func TestRelativePointerCLIRequiresFreshCompositorVerification(t *testing.T) {
 
 func TestInputSmoothCLIRejectsInvalidFlagsBeforeSession(t *testing.T) {
 	for _, args := range [][]string{
-		{"move", "--x=5", "--duration=-1s"},
-		{"move", "--x=5", "--duration=11s"},
-		{"move", "--x=5", "--duration=20ms", "--easing=nope"},
-		{"move", "--x=5", "--duration=20ms", "--curve=NaN"},
-		{"move", "--x=5", "--duration=20ms", "--variation=17"},
-		{"move", "--x=5", "--duration=20ms", "--from-x=1"},
-		{"drag-and-drop", "--duration=20ms", "--easing=nope"},
-		{"drag-and-drop", "--duration=10ms", "--curve=0.8"},
+		{"move", "--x=5", "--y=0", "--duration=-1s"},
+		{"move", "--x=5", "--y=0", "--duration=11s"},
+		{"move", "--x=5", "--y=0", "--duration=20ms", "--easing=nope"},
+		{"move", "--x=5", "--y=0", "--duration=20ms", "--curve=NaN"},
+		{"move", "--x=5", "--y=0", "--duration=20ms", "--variation=17"},
+		{"move", "--x=5", "--y=0", "--duration=20ms", "--from-x=1"},
+		{"drag", "--duration=20ms", "--easing=nope"},
+		{"drag", "--duration=10ms", "--curve=0.8"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			opens := 0
@@ -1160,7 +1160,7 @@ func TestInputSmoothCLIEmitsSingleOutcome(t *testing.T) {
 	}{
 		{"immediate", []string{"move", "--x=7", "--y=9"}, "move:7,9", "moved to 7,9", false},
 		{"smooth-explicit", []string{"move", "--from-x=1", "--from-y=2", "--x=70", "--y=90", "--duration=40ms", "--easing=ease-in-out", "--seed=3", "--variation=2"}, "move:70,90", "moved to 70,90", false},
-		{"smooth-drag", []string{"drag-and-drop", "--x1=1", "--y1=2", "--x2=70", "--y2=90", "--duration=40ms", "--curve=0.2"}, "mouseup", "dragged 1,2 to 70,90", true},
+		{"smooth-drag", []string{"drag", "--x1=1", "--y1=2", "--x2=70", "--y2=90", "--duration=40ms", "--curve=0.2"}, "mouseup", "dragged 1,2 to 70,90", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := &pftest.Inputter{}
@@ -1233,8 +1233,8 @@ func TestInputCommandsRejectPostMutationSynchronizationFailures(t *testing.T) {
 		{"move", []string{"move", "--x", "5", "--y", "9"}, "move:5,9"},
 		{"click", []string{"click", "--x", "4", "--y", "8"}, "click:4,8"},
 		{"double click", []string{"double-click"}, "mousedown"},
-		{"drag", []string{"drag-and-drop", "--x1", "1", "--y1", "2", "--x2", "7", "--y2", "8"}, "move:1,2"},
-		{"center", []string{"click-center", "--rect", "0,0,10,10"}, "click:5,5"},
+		{"drag", []string{"drag", "--x1", "1", "--y1", "2", "--x2", "7", "--y2", "8"}, "move:1,2"},
+		{"center", []string{"click", "--rect", "0,0,10,10"}, "click:5,5"},
 		{"type", []string{"type", "hello"}, "type-literal:hello"},
 		{"keydown", []string{"keydown", "ctrl"}, "down:ctrl"},
 		{"keyup", []string{"keyup", "ctrl"}, "up:ctrl"},
@@ -1248,10 +1248,7 @@ func TestInputCommandsRejectPostMutationSynchronizationFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			errSync := errors.New("synthetic compositor barrier failed")
 			input := &inputSyncOnlyFailure{Inputter: &pftest.Inputter{}, syncFailure: errSync}
-			args := append([]string{"--sync", "input"}, tc.args...)
-			if tc.args[0] == "type" {
-				args = append([]string{"--sync"}, tc.args...)
-			}
+			args := append([]string{"--sync"}, tc.args...)
 			out, stderr, exit := captureRunIO(t, args, func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, input, nil, nil), nil }
 			})
@@ -1302,7 +1299,7 @@ func TestClickWindowRejectsFailedSynchronizationWithoutSuccessOutput(t *testing.
 	manager := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "editor", Title: "Editor", X: 10, Y: 20, W: 100, H: 100}}}}
 	opener := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, manager, nil), nil }
 	cmd := inputCmd(opener, &cliConfig{sync: true}, opener)
-	cmd.SetArgs([]string{"click-window", "--id", "editor", "--x", "3", "--y", "5"})
+	cmd.SetArgs([]string{"click", "--id", "editor", "--x", "3", "--y", "5"})
 	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(io.Discard)
@@ -1335,7 +1332,7 @@ func TestFilePickerStopsOnMissingTargetOrFailedActivation(t *testing.T) {
 			cb := &pftest.Clipboard{Text: "previous clipboard"}
 			opener := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, tc.manager, cb), nil }
 			cmd := inputCmd(opener, nil, nil, nil, opener)
-			cmd.SetArgs([]string{"select-file", "--title", "File Upload", "--path", destination})
+			cmd.SetArgs([]string{"select-file", "--window-contains", "File Upload", destination})
 			var stdout bytes.Buffer
 			cmd.SetOut(&stdout)
 			cmd.SetErr(io.Discard)
@@ -1357,7 +1354,7 @@ func TestRelativePointerMovePropagatesSecondaryOpenerFailure(t *testing.T) {
 	openCalls := 0
 	opener := func(context.Context) (*perfuncted.Session, error) { openCalls++; return nil, failure }
 	cmd := inputCmd(nil, nil, opener)
-	cmd.SetArgs([]string{"move-relative", "--dx", "4", "--dy", "5"})
+	cmd.SetArgs([]string{"move", "--dx", "4", "--dy", "5"})
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	cmd.SilenceUsage = true
@@ -1407,14 +1404,14 @@ func TestKeyboardCommandsTargetAndPreflight(t *testing.T) {
 		opened  bool
 	}{
 		{[]string{"type", "{enter}", "--window", "Editor"}, []window.Info{{NativeID: "editor", Title: "Editor", AppID: "editor", Active: true}}, "type-literal:{enter}", true, true},
-		{[]string{"sendkeys", "{ctrl+s}{enter}", "--window-id", "editor"}, []window.Info{{NativeID: "editor", Title: "Editor", AppID: "editor", Active: true}}, "type:{ctrl+s}", true, true},
+		{[]string{"key", "{ctrl+s}{enter}", "--id", "editor"}, []window.Info{{NativeID: "editor", Title: "Editor", AppID: "editor", Active: true}}, "type:{ctrl+s}", true, true},
 		{[]string{"type", "abc", "--window", "Editor"}, []window.Info{{NativeID: "a", Title: "Editor", AppID: "editor"}, {NativeID: "b", Title: "Editor", AppID: "editor"}}, "", false, true},
-		{[]string{"type", "abc", "--window-id", "a"}, []window.Info{{NativeID: "a", Title: "Editor", AppID: "editor"}, {NativeID: "a", Title: "Duplicate", AppID: "editor"}}, "", false, true},
+		{[]string{"type", "abc", "--id", "a"}, []window.Info{{NativeID: "a", Title: "Editor", AppID: "editor"}, {NativeID: "a", Title: "Duplicate", AppID: "editor"}}, "", false, true},
 		{[]string{"type", "abc", "--window", " "}, nil, "", false, false},
-		{[]string{"type", "abc", "--window", "Editor", "--window-id", "a"}, nil, "", false, false},
+		{[]string{"type", "abc", "--window", "Editor", "--id", "a"}, nil, "", false, false},
 		{[]string{"type", "abc", "--stdin"}, nil, "", false, false},
-		{[]string{"sendkeys", "{ctrl+s}{bad-key}", "--window", "Editor"}, nil, "", false, false},
-		{[]string{"sendkeys", "{ctrl down}", "--window", "Editor"}, nil, "", false, false},
+		{[]string{"key", "{ctrl+s}{bad-key}", "--window", "Editor"}, nil, "", false, false},
+		{[]string{"key", "{ctrl down}", "--window", "Editor"}, nil, "", false, false},
 		{[]string{"type", "{enter}"}, nil, "type-literal:{enter}", true, true},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -1425,7 +1422,7 @@ func TestKeyboardCommandsTargetAndPreflight(t *testing.T) {
 				opened++
 				return pftest.New(nil, inp, mgr, nil), nil
 			}
-			root := keyboardTextCmd(open, open, inputCommandSync(nil), tc.args[0] == "sendkeys")
+			root := keyboardTextCmd(open, open, inputCommandSync(nil), tc.args[0] == "key")
 			root.SetArgs(tc.args[1:])
 			root.SilenceErrors = true
 			root.SilenceUsage = true
@@ -1532,7 +1529,7 @@ func TestGuardedFileChooserDoesNotDispatchToAnotherWindow(t *testing.T) {
 			}
 			opener := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, mgr, clipboard), nil }
 			cmd := inputCmd(opener, nil, nil, nil, opener)
-			cmd.SetArgs([]string{"select-file", "--id", "chooser", "--path", file})
+			cmd.SetArgs([]string{"select-file", "--id", "chooser", file})
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
 			cmd.SilenceErrors = true
@@ -1570,7 +1567,7 @@ func TestFileChooserCapturesClipboardAfterFinalFocusObservation(t *testing.T) {
 	in := chooserInputClosingAfter(&pftest.Inputter{}, mgr.Manager, 1)
 	opener := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, mgr, cb), nil }
 	cmd := inputCmd(opener, nil, nil, nil, opener)
-	cmd.SetArgs([]string{"select-file", "--id", "chooser", "--path", file})
+	cmd.SetArgs([]string{"select-file", "--id", "chooser", file})
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	cmd.SilenceErrors = true
@@ -1640,10 +1637,10 @@ func TestKeyboardDelayFlag(t *testing.T) {
 	}{
 		{[]string{"type", "hello"}, 0, false, true},
 		{[]string{"type", "--delay", "0", "hello"}, 0, true, true},
-		{[]string{"sendkeys", "--delay", "20ms", "{enter}"}, 20 * time.Millisecond, true, true},
+		{[]string{"key", "--delay", "20ms", "{enter}"}, 20 * time.Millisecond, true, true},
 		{[]string{"type", "--delay", "30ms", "--window", "Editor", "hello"}, 30 * time.Millisecond, true, true},
 		{[]string{"type", "--delay", "-1ms", "hello"}, 0, false, false},
-		{[]string{"sendkeys", "--delay", "1001ms", "{enter}"}, 0, false, false},
+		{[]string{"key", "--delay", "1001ms", "{enter}"}, 0, false, false},
 		{[]string{"type", "--delay", "slow", "hello"}, 0, false, false},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -1658,7 +1655,7 @@ func TestKeyboardDelayFlag(t *testing.T) {
 				}
 				return pftest.New(nil, inp, mgr, nil), nil
 			}
-			root := keyboardTextCmd(open, open, inputCommandSync(nil), tc.args[0] == "sendkeys")
+			root := keyboardTextCmd(open, open, inputCommandSync(nil), tc.args[0] == "key")
 			root.SetArgs(tc.args[1:])
 			root.SilenceErrors, root.SilenceUsage = true, true
 			err := root.ExecuteContext(context.Background())

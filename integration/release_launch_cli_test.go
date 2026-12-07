@@ -54,7 +54,7 @@ func certifyReleaseLaunch(ctx context.Context, t *testing.T, s *suite, binary st
 		t.Cleanup(func() {
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(cleanupCtx, binary, "window", "close-id", got.ID)
+			cmd := exec.CommandContext(cleanupCtx, binary, "window", "close", "--id", got.ID)
 			cmd.Env = environment
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Errorf("close launched fixture %s: %v %s", got.ID, err, out)
@@ -74,7 +74,7 @@ func certifyReleaseLaunch(ctx context.Context, t *testing.T, s *suite, binary st
 		t.Fatal("launch reused old window ID")
 	}
 	var rows []window.Info
-	if err := json.Unmarshal(run("window", "list", "--output", "json"), &rows); err != nil {
+	if err := json.Unmarshal(run("window", "list", "--json"), &rows); err != nil {
 		t.Fatal(err)
 	}
 	actual := map[string]window.Info{}
@@ -90,7 +90,7 @@ func certifyReleaseLaunch(ctx context.Context, t *testing.T, s *suite, binary st
 		t.Fatalf("new window geometry/focus not observed: %+v", current)
 	}
 	// A separate command consumes the returned stable ID.
-	run("window", "get-geometry", "--id", second.ID)
+	run("window", "geometry", "--id", second.ID)
 }
 
 // The fixture is a standalone local Linux process. A zombie has already

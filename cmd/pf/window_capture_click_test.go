@@ -23,7 +23,7 @@ func TestClickWindowCaptureRejectsUnsupportedMetadataBeforeOpening(t *testing.T)
 			t.Fatal(err)
 		}
 		opens := 0
-		args := []string{"input", "click-window", "--capture", path, "--x", "0", "--y", "0"}
+		args := []string{"click", "--capture", path, "--x", "0", "--y", "0"}
 		out, _, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				opens++

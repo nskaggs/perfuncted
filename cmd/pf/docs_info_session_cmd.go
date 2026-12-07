@@ -89,16 +89,13 @@ func writeVersion(out io.Writer) error {
 func infoCmd(
 	openPF sessionOpener,
 ) *cobra.Command {
-	var outputFlag string
+	var outputFlagJSON bool
 	cmd := &cobra.Command{
 		Use:   "info",
 		Short: "Display resolved capabilities for this environment",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode, err := parseOutputMode(outputFlag)
-			if err != nil {
-				return err
-			}
+			mode := cliOutputMode(outputFlagJSON)
 			session, err := openPF(cmd.Context())
 			if err != nil {
 				return err
@@ -116,7 +113,7 @@ func infoCmd(
 			return writeInfoPlain(cmd.OutOrStdout(), session, report)
 		},
 	}
-	cmd.Flags().StringVar(&outputFlag, "output", "plain", "plain|json")
+	addJSONFlag(cmd, &outputFlagJSON)
 	return cmd
 }
 
@@ -297,11 +294,11 @@ func writeFlatpakSessionHints(out io.Writer) error {
 	for _, line := range []string{
 		"\n── Flatpak CLI Notes ──────────────────────────────",
 		"  Flatpak's /tmp is private. Redirect screenshots to host stdout:",
-		"    flatpak run io.github.nskaggs.perfuncted screen grab --rect 0,0,640,480 > screenshot.png",
+		"    flatpak run io.github.nskaggs.perfuncted screenshot --rect 0,0,640,480 --out - > screenshot.png",
 		"  Pipe scripts: cat task.pf | flatpak run io.github.nskaggs.perfuncted run -",
 		"  Read-only host path: flatpak run --filesystem=DIR:ro io.github.nskaggs.perfuncted run SCRIPT",
-		"  Writable host path: flatpak run --filesystem=DIR io.github.nskaggs.perfuncted screen grab --out FILE",
-		"  Capabilities: flatpak run io.github.nskaggs.perfuncted info --output=json",
+		"  Writable host path: flatpak run --filesystem=DIR io.github.nskaggs.perfuncted screenshot --out FILE",
+		"  Capabilities: flatpak run io.github.nskaggs.perfuncted info --json",
 		"  Wayland input authorization: --input-backend remote-desktop (user consent)",
 	} {
 		if err := writeCLIMessage(out, line); err != nil {

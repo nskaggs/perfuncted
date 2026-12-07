@@ -17,9 +17,9 @@ case = cases[0]
 pointer_case = case in ("move pointer", "move + click")
 keyboard_cases = ("single key", "literal text 35 chars")
 keyboard_case = any(name in keyboard_cases for name in cases)
-focus_case = case.startswith("window activate-id")
-focus_background = 23 if case == "window activate-id 25 clients" else 0
-close_case = case == "window close-id"
+focus_case = case.startswith("window activate --id")
+focus_background = 23 if case == "window activate --id 25 clients" else 0
+close_case = case == "window close --id"
 x11_resolution_case = case == "screen resolution 2 Xwayland displays"
 xrandr_case = case == "output list 2 Xwayland displays" or x11_resolution_case
 clipboard_write = case.startswith("clipboard set")
@@ -170,7 +170,7 @@ Gtk.main()
         assert len(events) == 1 and events[0].isdigit(), events
         return int(events[0])
 
-    add('window close-id', {'pf': p('window', 'close-id', '{close_id}', '--verify'),
+    add('window close --id', {'pf': p('window', 'close', '--id', '{close_id}', '--verify'),
                             'swaymsg': sw('-r', '[con_id={close_id}] kill')},
         prep=prepare_close, verify=verify_close)
 
@@ -250,7 +250,7 @@ if focus_case:
     # Run focus changes first so no already-focused setup event can precede
     # a measured focus change in the observer's queue.
     for focus_name in FOCUS_CASES:
-        add(focus_name, {'pf': p('window', 'activate-id', '{focus_id}'),
+        add(focus_name, {'pf': p('window', 'activate', '--id', '{focus_id}'),
                          'swaymsg': sw('-r', f'[con_id={target}] focus')},
             prep=reset_focus, verify=verify_focus)
 
@@ -258,7 +258,7 @@ if focus_case:
     )
 if multi_window:
     list_case = """
-    add('window list 25 clients', {'pf': p('window', 'list', '--output', 'json'),
+    add('window list 25 clients', {'pf': p('window', 'list', '--json'),
                                   'swaymsg': sw('-t', 'get_tree', '-r')})
 """ if case == "window list 25 clients" else ""
     geometry_workload = """
@@ -266,11 +266,11 @@ if multi_window:
                               if row[0] == 'PF Benchmark Fixture')
     title, _, _, x_pos, y_pos, width, height, _, _ = target_row
     assert (x_pos, y_pos) == (100, 100) and width > 0 and height > 0, target_row
-    geometry_args = ['window', 'get-geometry', '--id']
+    geometry_args = ['window', 'geometry', '--id']
     missing = max(expected_clients) + 1
     for binary in (p()[0], str(d/'pf-reference')):
         if pathlib.Path(binary).exists():
-            result = run([binary, *geometry_args, str(missing), '--output', 'json'], env)
+            result = run([binary, *geometry_args, str(missing), '--json'], env)
             assert result.returncode == 1 and not result.stdout and b'not found' in result.stderr, result
 
     def verify_window_geometry(tool, output):
@@ -281,7 +281,7 @@ if multi_window:
             assert result == dict(title=title, geometry=dict(x=x_pos, y=y_pos, w=width, h=height)), result
 
     add('window geometry 25 clients',
-        {'pf': p(*geometry_args, str(target), '--output', 'json'), 'swaymsg': sw('-t', 'get_tree', '-r')})
+        {'pf': p(*geometry_args, str(target), '--json'), 'swaymsg': sw('-t', 'get_tree', '-r')})
 """ if geometry_case else ""
     source = replace(
         source, "    rng=random.Random(42)",
@@ -381,12 +381,12 @@ if xrandr_case:
             rows = xrandr_outputs(output)
         assert rows == expected, (tool, rows, expected)
 
-    add('output list 2 Xwayland displays', {'pf': p('output', 'list', '--output', 'json'),
+    add('output list 2 Xwayland displays', {'pf': p('output', 'list', '--json'),
                                            'xrandr': ['xrandr', '--current', '--query']})
 
     rng=random.Random(42)""")
     if x11_resolution_case:
-        source = replace(source, """    add('output list 2 Xwayland displays', {'pf': p('output', 'list', '--output', 'json'),
+        source = replace(source, """    add('output list 2 Xwayland displays', {'pf': p('output', 'list', '--json'),
                                            'xrandr': ['xrandr', '--current', '--query']})""", """    env['LC_ALL'] = 'C'
 
     def verify_root_resolution(tool, output):
@@ -414,7 +414,7 @@ elif case.startswith("output list"):
         )
     source = replace(
         source, "    rng=random.Random(42)",
-        """    add(""" + case_name + """, {'pf': p('output', 'list', '--output', 'json'),
+        """    add(""" + case_name + """, {'pf': p('output', 'list', '--json'),
                         'swaymsg': sw('-t', 'get_outputs', '-r')})
 
     def verify_outputs(tool, output):
@@ -463,7 +463,7 @@ if pointer_case:
     processes.append(fixture_pointer)
     def move_fixture_pointer(x, y, wait=True):
         before = len(ev())
-        fixture_pointer.stdin.write(f'input move --x {x} --y {y}\\n'.encode())
+        fixture_pointer.stdin.write(f'move --x {x} --y {y}\\n'.encode())
         fixture_pointer.stdin.flush()
         if wait:
             expected = ['move', x - 100, y - 100]
@@ -504,12 +504,12 @@ if pointer_case:
     )
     source = replace(
         source,
-        "prep=lambda:checked(p('input','move','--x','300','--y','250'),env),verify=lambda b:verify_event(b,'up'))",
+        "prep=lambda:checked(p('move','--x','300','--y','250'),env),verify=lambda b:verify_event(b,'up'))",
         "prep=prepare_pointer,verify=lambda b:verify_pointer(b, True))",
     )
     source = replace(
         source,
-        "prep=lambda:checked(p('input','move','--x','300','--y','250'),env),verify=lambda b: wait_for(lambda: pointer()==(200,230),1) if mode=='X11' else verify_event(b,'move'))",
+        "prep=lambda:checked(p('move','--x','300','--y','250'),env),verify=lambda b: wait_for(lambda: pointer()==(200,230),1) if mode=='X11' else verify_event(b,'move'))",
         "prep=prepare_pointer,verify=lambda b:verify_pointer(b, False))",
     )
 if clipboard_write or case in ("clipboard read", "clipboard read primary", "clipboard read large"):
@@ -611,7 +611,7 @@ source = replace(
     source,
     "        if name not in ('literal text 35 chars','single key','full PNG 1280x720'):continue",
     f"""        if name not in {tuple(cases)!r}: continue
-        already_focused = name == 'window activate-id already focused'
+        already_focused = name == 'window activate --id already focused'
         clipboard_large = None
         if name == 'clipboard read large':
             clipboard_large = clipboard_text * 160000
@@ -628,9 +628,9 @@ source = replace(
             if os.environ.get('PF_SWAY_BENCH_SCREEN') == 'true':
                 tools = {{'pf': tools['pf']}}
             tools['pf reference'] = [str(reference), *tools['pf'][1:]]
-        if (name.startswith('window activate-id') or name == 'window close-id'):
+        if (name.startswith('window activate --id') or name == 'window close --id'):
             missing_id = str(2**63 - 1)
-            is_activation = name.startswith('window activate-id')
+            is_activation = name.startswith('window activate --id')
             placeholder = '{{focus_id}}' if is_activation else '{{close_id}}'
             if is_activation:
                 initial_focus = reset_focus()
@@ -695,9 +695,9 @@ source = replace(
                     if name.startswith('full PNG'):
                         screenshot_path = pathlib.Path(argv[-1])
                         screenshot_path.unlink(missing_ok=True)
-                    if name == 'window close-id':
+                    if name == 'window close --id':
                         argv = [part.replace('{close_id}', close_id) for part in argv]
-                    if name.startswith('window activate-id'):
+                    if name.startswith('window activate --id'):
                         argv = [part.replace('{focus_id}', str(target)) for part in argv]
                     host_before = host_pressure()
                     usage_before = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -730,14 +730,14 @@ source = replace(
                     if name == 'window geometry 25 clients':
                         verify_window_geometry(tool, r.stdout)
                         output_bytes = len(r.stdout)
-                    if name.startswith('window activate-id'):
+                    if name.startswith('window activate --id'):
                         if tool.startswith('pf'):
                             assert r.stdout.strip() == f'activation verified: {target}'.encode(), r.stdout
                         else:
                             assert json.loads(r.stdout) == [{'success': True}], r.stdout
                         if not already_focused:
                             assert t <= verified_at <= time.perf_counter_ns(), 'invalid focus event timestamp'
-                    if name == 'window close-id':
+                    if name == 'window close --id':
                         if tool.startswith('pf'):
                             assert r.stdout.strip() == f'close verified: {close_id}'.encode(), r.stdout
                         else:
@@ -746,7 +746,7 @@ source = replace(
                     if name in ('single key', 'literal text 35 chars'):
                         assert t <= verified_at <= time.perf_counter_ns(), 'invalid text event timestamp'
                         observed = (verified_at - t) / 1e6
-                    elif verified_at is not None and (name.startswith('clipboard set') or name.startswith('window activate-id') or name in ('move pointer', 'move + click', 'window close-id')):
+                    elif verified_at is not None and (name.startswith('clipboard set') or name.startswith('window activate --id') or name in ('move pointer', 'move + click', 'window close --id')):
                         observed = (verified_at - t) / 1e6""",
 )
 if title_case:

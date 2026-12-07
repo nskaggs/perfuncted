@@ -158,9 +158,7 @@ func main() { //nolint:gocyclo // The generator keeps signature selection and co
 	fmt.Fprintln(outBuf, "package main")
 	fmt.Fprintln(outBuf, "")
 
-	imports := map[string]bool{
-		"github.com/spf13/cobra": true,
-	}
+	imports := map[string]bool{}
 	// We'll populate imports as we discover uses.
 
 	generated := map[string][]generatedCommand{}
@@ -574,6 +572,7 @@ func main() { //nolint:gocyclo // The generator keeps signature selection and co
 				fmt.Fprintf(&sb, "\t%s.Flags().StringVar(&%s_%s, \"%s\", \"\", \"output path\")\n", cmdVar, cmdVar, outFlag, outFlag)
 			}
 
+			imports["github.com/spf13/cobra"] = true
 			generated[grp] = append(generated[grp], generatedCommand{block: sb.String(), cmdVar: cmdVar})
 		}
 	}
@@ -584,12 +583,14 @@ func main() { //nolint:gocyclo // The generator keeps signature selection and co
 		impList = append(impList, k)
 	}
 	slices.Sort(impList)
-	fmt.Fprintln(outBuf, "import (")
-	for _, imp := range impList {
-		fmt.Fprintf(outBuf, "\t\"%s\"\n", imp)
+	if len(impList) > 0 {
+		fmt.Fprintln(outBuf, "import (")
+		for _, imp := range impList {
+			fmt.Fprintf(outBuf, "\t\"%s\"\n", imp)
+		}
+		fmt.Fprintln(outBuf, ")")
+		fmt.Fprintln(outBuf, "")
 	}
-	fmt.Fprintln(outBuf, ")")
-	fmt.Fprintln(outBuf, "")
 
 	// Emit autogen functions
 	for _, grp := range []string{"screen", "input", "window", "clipboard"} {

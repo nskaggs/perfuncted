@@ -126,14 +126,14 @@ func certifyReleaseX11InputCommands(t *testing.T, ctx context.Context, s *suite,
 			t.Fatalf("native events for %v: %q, want %q", args, got, want)
 		}
 	}
-	assertButtons(1, 1, "input", "click", "--x", "150", "--y", "150")
-	assertButtons(1, 1, "input", "click-center", "--rect", "140,140,160,160")
-	assertButtons(1, 2, "input", "double-click", "--x", "150", "--y", "150")
+	assertButtons(1, 1, "click", "--x", "150", "--y", "150")
+	assertButtons(1, 1, "click", "--rect", "140,140,160,160")
+	assertButtons(1, 2, "double-click", "--x", "150", "--y", "150")
 	for _, test := range []struct {
 		direction string
 		button    byte
 	}{{"up", 4}, {"down", 5}, {"left", 6}, {"right", 7}} {
-		assertButtons(test.button, 2, "input", "scroll", test.direction, "--clicks", "2")
+		assertButtons(test.button, 2, "scroll", test.direction, "--clicks", "2")
 	}
-	run("input", "sync")
+	run("sync")
 }

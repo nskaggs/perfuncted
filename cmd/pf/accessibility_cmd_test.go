@@ -464,7 +464,7 @@ func TestAccessibilityCLIVerificationFlagsValidateBeforeOpeningSession(t *testin
 
 func TestAccessibilityCLIWindowOnlyScopeUsesCanonicalResolver(t *testing.T) {
 	for _, scope := range [][]string{
-		{"--window-id", "managed-window"},
+		{"--id", "managed-window"},
 		{"--window", "Test window"},
 	} {
 		scope := scope
@@ -493,7 +493,7 @@ func TestAccessibilityCLIScopeSessionRequiresWindowsOnlyForWindowSelectors(t *te
 			return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, cliAutomationFake{}), nil
 		}
 	}
-	_, _, code := captureRunIO(t, []string{"a11y", "tree", "--window-id", "managed-window"}, factory)
+	_, _, code := captureRunIO(t, []string{"a11y", "tree", "--id", "managed-window"}, factory)
 	if code != 0 || len(requests) != 1 || !slices.Equal(requests[0], []perfuncted.Capability{perfuncted.CapabilityAccessibility, perfuncted.CapabilityWindows}) {
 		t.Fatalf("window selector requests=%v code=%d, want Accessibility+Windows", requests, code)
 	}
@@ -604,7 +604,6 @@ func TestAccessibilityCLICommandsJSON(t *testing.T) {
 		{name: "find", args: []string{"a11y", "find", "--app", "Test", "--json", "--role", "button", "--name", "Save"}, want: "Save"},
 		{name: "focused", args: []string{"a11y", "focused", "--json"}, want: "focused"},
 		{name: "at point", args: []string{"a11y", "at-point", "--json", "--x", "10", "--y", "20"}, want: "point"},
-		{name: "at point positional", args: []string{"a11y", "at-point", "--json", "10", "20"}, want: "point"},
 		{name: "events", args: []string{"a11y", "events"}, want: ""},
 	}
 	for _, tt := range tests {
@@ -725,15 +724,15 @@ func TestAccessibilityCLIValidCommandsPropagateAuthorizationDenial(t *testing.T)
 		{"tree scoped", []string{"tree", "--app", "Editor"}, false},
 		{"find scoped", []string{"find", "--app", "Editor", "--name", "Save"}, false},
 		{"focused", []string{"focused"}, false},
-		{"at point default", []string{"at-point"}, false},
-		{"at point coordinates", []string{"at-point", "14", "18"}, false},
+		{"at point default", []string{"at-point", "--x=0", "--y=0"}, false},
+		{"at point coordinates", []string{"at-point", "--x=14", "--y=18"}, false},
 		{"events", []string{"events", "--buffer", "2"}, false},
 		{"semantic action", []string{"action", "--app", "Editor", "--role", "button"}, false},
 		{"semantic focus", []string{"focus", "--app", "Editor", "--role", "textbox"}, false},
 		{"semantic text", []string{"text", "--app", "Editor", "--role", "entry", "--value", "new"}, false},
 		{"raw focus", []string{"raw", "--op", "focus", "--bus", "org.test.App", "--path", "/node", "--generation", "1"}, false},
 		{"raw reopen", []string{"raw", "--op", "reopen"}, false},
-		{"window scoped tree", []string{"tree", "--window-id", "123"}, true},
+		{"window scoped tree", []string{"tree", "--id", "123"}, true},
 		{"window scoped action", []string{"action", "--window", "Editor", "--role", "button"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -772,9 +771,10 @@ func TestAccessibilityAtPointRejectsMalformedCoordinatesBeforeOpeningSession(t *
 		args []string
 		want string
 	}{
-		{"one coordinate", []string{"1"}, "expects zero or two coordinates"},
-		{"invalid x", []string{"left", "2"}, "at-point x"},
-		{"invalid y", []string{"1", "down"}, "at-point y"},
+		{"one coordinate", []string{"--x=1"}, "requires --x and --y"},
+		{"retired positional operands", []string{"1", "2"}, "unknown command"},
+		{"invalid x", []string{"--x=left", "--y=2"}, "--x"},
+		{"invalid y", []string{"--x=1", "--y=down"}, "--y"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opens := 0
@@ -794,7 +794,7 @@ func TestAccessibilityAtPointRejectsMalformedCoordinatesBeforeOpeningSession(t *
 
 func TestAccessibilityWindowTitleAndIDConflictFailsBeforeATSPICorrelation(t *testing.T) {
 	opens := 0
-	args := []string{"a11y", "tree", "--window", "Editor", "--window-id", "different-id"}
+	args := []string{"a11y", "tree", "--window", "Editor", "--id", "different-id"}
 	out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
 			opens++
@@ -888,7 +888,7 @@ func TestAccessibilityNegativePIDFailsBeforeOpeningSession(t *testing.T) {
 	for _, args := range [][]string{
 		{"a11y", "tree", "--pid=-1"},
 		{"a11y", "find", "--pid=-50"},
-		{"a11y", "action", "--pid=-2", "--action", "press"},
+		{"a11y", "action", "--pid=-2", "press"},
 		{"a11y", "focus", "--pid=-3"},
 		{"a11y", "text", "--pid=-4"},
 	} {
@@ -939,10 +939,8 @@ func TestAccessibilityNegativeSnapshotBoundsFailBeforeSession(t *testing.T) {
 
 func TestAccessibilityAtPointRejectsOutOfRangeCoordinatesBeforeOpen(t *testing.T) {
 	cases := [][]string{
-		{"a11y", "at-point", "2147483648", "0"},
-		{"a11y", "at-point", "--", "0", "-2147483649"},
-		{"a11y", "at-point", "--x=2147483648"},
-		{"a11y", "at-point", "--y=-2147483649"},
+		{"a11y", "at-point", "--x=2147483648", "--y=0"},
+		{"a11y", "at-point", "--x=0", "--y=-2147483649"},
 	}
 	for _, args := range cases {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -963,8 +961,8 @@ func TestAccessibilityAtPointRejectsOutOfRangeCoordinatesBeforeOpen(t *testing.T
 func TestAccessibilityAtPointAcceptsSigned32BitBoundaryCoordinates(t *testing.T) {
 	for _, args := range [][]string{
 		{"a11y", "at-point", "--x=2147483647", "--y=-2147483648"},
-		{"a11y", "at-point", "--", "-2147483648", "2147483647"},
-		{"a11y", "at-point"},
+		{"a11y", "at-point", "--x=-2147483648", "--y=2147483647"},
+		{"a11y", "at-point", "--x=0", "--y=0"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			opened := 0
@@ -1067,7 +1065,7 @@ func TestAccessibilitySemanticCommandsRequireScopeBeforeOpeningSession(t *testin
 	}{
 		{"tree", []string{"a11y", "tree"}},
 		{"find", []string{"a11y", "find", "--name", "Save"}},
-		{"action", []string{"a11y", "action", "--role", "button", "--action", "press"}},
+		{"action", []string{"a11y", "action", "--role", "button", "press"}},
 		{"focus", []string{"a11y", "focus", "--role", "textbox"}},
 		{"text", []string{"a11y", "text", "--role", "entry", "--value", "confidential"}},
 		{"empty app scope", []string{"a11y", "tree", "--app", "   "}},
@@ -1315,7 +1313,7 @@ func TestAccessibilityReadCommandsReturnProviderFailuresWithoutResults(t *testin
 		{"tree application resolution", []string{"a11y", "tree", "--app", "Editor"}},
 		{"find application resolution", []string{"a11y", "find", "--app", "Editor", "--role", "button"}},
 		{"focused", []string{"a11y", "focused"}},
-		{"at point", []string{"a11y", "at-point", "10", "20"}},
+		{"at point", []string{"a11y", "at-point", "--x=10", "--y=20"}},
 		{"events", []string{"a11y", "events"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1823,7 +1821,7 @@ func TestAccessibilityCanonicalSemanticPreflight(t *testing.T) {
 	for _, args := range [][]string{
 		{"a11y", "click", "--app", "Test"},
 		{"a11y", "fill", "--app", "Test", "--name", "Name"},
-		{"a11y", "click", "--window", "Editor", "--window-id", "editor", "--name", "Save"},
+		{"a11y", "click", "--window", "Editor", "--id", "editor", "--name", "Save"},
 		{"a11y", "click", "--app", "Test", "--name", "Save", "--expect-text="},
 		{"a11y", "click", "--app", "Test", "--name-exact=", "--role", "button"},
 		{"a11y", "click", "--app", "Test", "--role", "button", "--attribute", "automation-id"},

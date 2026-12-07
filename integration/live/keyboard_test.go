@@ -41,7 +41,7 @@ func TestLiveFirefoxKeyboardRegression(t *testing.T) {
 	active := func() win {
 		t.Helper()
 		var w win
-		if e := json.Unmarshal([]byte(run("window", "active-info")), &w); e != nil {
+		if e := json.Unmarshal([]byte(run("window", "active", "--json")), &w); e != nil {
 			t.Fatal(e)
 		}
 		return w
@@ -60,7 +60,7 @@ func TestLiveFirefoxKeyboardRegression(t *testing.T) {
 	if out, e := exec.CommandContext(ctx, "firefox", "--new-window", location).CombinedOutput(); e != nil {
 		t.Fatalf("Firefox fixture: %v %s", e, out)
 	}
-	run("window", "wait-for", token, "--timeout", "8s")
+	run("window", "wait", token, "--timeout", "8s")
 	w := active()
 	if w.NativeID == "" || !strings.HasPrefix(w.Title, token) || w.NativeID == prior {
 		t.Fatal("fixture identity not established")
@@ -69,7 +69,7 @@ func TestLiveFirefoxKeyboardRegression(t *testing.T) {
 	defer func() {
 		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = exec.CommandContext(c, bin, "window", "close-id", id).Run()
+		_ = exec.CommandContext(c, bin, "window", "close", "--id", id).Run()
 	}()
 	guard := func() {
 		t.Helper()

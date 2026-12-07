@@ -80,7 +80,7 @@ selected = set(requested) if requested else None
 if args.matched_session_owner and (selected != {("session", "stop")} or args.help_only):
     parser.error("--matched-session-owner requires only the live session stop case")
 if args.x11_capture_size and (args.help_only or not requested or any(
-        path not in (("screen", "grab"), ("screen", "grab-region")) or variants != {"X11 pixel parity"}
+        path != ("screenshot",) or variants != {"X11 desktop pixel parity"}
         for path, variants in requested.items())):
     parser.error("--x11-capture-size requires selected X11 pixel parity PNG captures")
 x11_size = args.x11_capture_size or "1280x720"
@@ -377,7 +377,7 @@ if not args.help_only and named_paths.intersection(paths) and all(
                     ready = time.perf_counter_ns()
                     def control(operation):
                         return json.loads(sp.check_output(
-                            [cmd[0], "session", operation, label, "--output", "json"],
+                            [cmd[0], "session", operation, label, "--json"],
                             env=runtime, timeout=timeout))
                     attached = control("attach")
                     require(attached["name"] == label and attached["state"] == "ready",
@@ -440,7 +440,7 @@ if not args.help_only and named_paths.intersection(paths) and all(
                 return sp.run(cmd, env=runtime, capture_output=True, timeout=limit), None
 
             def args_for(operation):
-                return ["session", operation, attached["name"], "--output", "json"]
+                return ["session", operation, attached["name"], "--json"]
 
             try:
                 if ("session", "inspect") in paths:
@@ -502,7 +502,7 @@ if not args.help_only and recover_path in paths:
                     raise AssertionError("recovered reservation still exists")
 
             try:
-                benchmark(recover_path, lambda: [*recover_path, label, "--output", "json"],
+                benchmark(recover_path, lambda: [*recover_path, label, "--json"],
                           "operation", verify, prepare, variant="published stale reservation")
             finally:
                 for label in sorted(remaining):
@@ -557,7 +557,7 @@ if not args.help_only and (selected is None or selected.difference(named_paths |
             spawn(["openbox"], "openbox.log")
             time.sleep(.3)
             checked(["xsetroot","-solid","#123456"])
-            if any(path in paths for path in (("screen", "grab"), ("screen", "grab-region"))):
+            if ("screenshot",) in paths:
                 # Keep the focused GTK entry static across pixel-parity trials.
                 settings = Path(env["XDG_CONFIG_HOME"])/"gtk-3.0"/"settings.ini"
                 settings.parent.mkdir(parents=True, exist_ok=True)
@@ -625,8 +625,8 @@ if not args.help_only and (selected is None or selected.difference(named_paths |
 
             xrandr = shutil.which("xrandr")
             output_peer = ("xrandr", [xrandr, "--current", "--query"], verify_xrandr_outputs, None) if xrandr else None
-            op("output list", ["--output", "json"], verify_x11_outputs, peer=output_peer)
-            op("window list",["--output","json"],contains(title.encode()))
+            op("output list", ["--json"], verify_x11_outputs, peer=output_peer)
+            op("window list",["--json"],contains(title.encode()))
             if args.legacy_x11_title:
                 checked(["xprop", "-id", wid, "-remove", "_NET_WM_NAME"])
                 checked(["xprop", "-id", wid, "-f", "WM_NAME", "8s", "-set", "WM_NAME", title])
@@ -638,11 +638,11 @@ if not args.help_only and (selected is None or selected.difference(named_paths |
             active_title = eq(title.encode())
             op("window active",[],active_title,
                peer=("xdotool", [shutil.which("xdotool"), "getactivewindow", "getwindowname"], active_title, None))
-            op("window active-info",[],contains(title.encode()))
+            op("window active",["--json"],contains(title.encode()),variant="X11 structured identity")
             op("window find",["title="+title,"--json"],contains(title.encode()))
-            op("window find-by-title",[title],contains(title.encode()))
+            op("window find",["title="+title,"--one"],contains(title.encode()),variant="X11 unique title")
             geometry_variant = "X11 verified frame"
-            if selected_case("window get-geometry", geometry_variant):
+            if selected_case("window geometry", geometry_variant):
                 client = checked(["xwininfo", "-id", wid])
                 extents = checked(["xprop", "-id", wid, "_NET_FRAME_EXTENTS"])
                 (out/"frame-client.xwininfo").write_bytes(client)
@@ -665,10 +665,10 @@ if not args.help_only and (selected is None or selected.difference(named_paths |
                     require(json.loads(payload) == dict(title=title, geometry=expected_frame),
                             f"unexpected X11 frame: {payload[:200]!r}")
 
-                op("window get-geometry",["--id",wid,"--output","json"],verify_frame,variant=geometry_variant)
-            op("window is-visible",[title],lambda b:require(bool(b.strip()),"missing visibility result"))
-            op("window wait-for",["title="+title,"--timeout","1s"],contains(title.encode()))
-            if {("window", "activate"), ("window", "activate-id")}.intersection(paths) and shutil.which("xmessage"):
+                op("window geometry",["--id",wid,"--json"],verify_frame,variant=geometry_variant)
+            op("window exists",["--window",title],eq(b"true"))
+            op("window wait",["title="+title,"--timeout","1s"],contains(title.encode()))
+            if ("window", "activate") in paths and shutil.which("xmessage"):
                 focus_decoy = spawn(["xmessage", "-title", "PF Focus Decoy", "Focus before each attempt"], "focus-decoy.log")
                 decoy_match = "^PF Focus Decoy$"
 
@@ -688,7 +688,7 @@ if not args.help_only and (selected is None or selected.difference(named_paths |
                 def verify_focus(_):
                     require(active_id() == wid.encode(), "focus did not reach the target")
 
-                op("window activate-id", [wid], verify_focus, reset_focus,
+                op("window activate", ["--id", wid], verify_focus, reset_focus, variant="X11 stable ID",
                    peer=("xdotool", [xdotool, "windowactivate", "--sync", wid], verify_focus, None))
                 op("window activate", ["--window", title], verify_focus, reset_focus,
                    peer=("xdotool", [xdotool, "search", "--onlyvisible", "--name", "^"+re.escape(title)+"$",
@@ -697,7 +697,7 @@ if not args.help_only and (selected is None or selected.difference(named_paths |
                 focus_decoy.wait(timeout=2)
             lifecycle_paths = {("window", name) for name in (
                 "resize", "minimize", "maximize", "fullscreen", "unfullscreen",
-                "close", "close-id", "wait-close",
+                "close", "wait",
             )} | {("launch",)}
             if lifecycle_paths.intersection(paths) and all(shutil.which(tool) for tool in ("xmessage", "xprop")):
                 if args.lifecycle_background:
@@ -792,7 +792,7 @@ Gtk.main()
 
                 def prep_fullscreen():
                     prepare_lifecycle()
-                    checked([binaries["reference"] if "reference" in binaries else binaries["candidate"],
+                    checked([binaries["candidate"],
                              "window","fullscreen","--id",lifecycle_id()])
                     states(b"_NET_WM_STATE_FULLSCREEN")(None)
 
@@ -832,7 +832,7 @@ Gtk.main()
                             "missing verified close receipt")
                     return verify_graceful_close(stdout)
 
-                op("window resize",["--title",lifecycle_title,"--w","440","--h","310"],
+                op("window resize",["--window",lifecycle_title,"--w","440","--h","310"],
                    verify_resize,prepare_lifecycle)
                 minimize = states(b"_NET_WM_STATE_HIDDEN")
                 maximize = states(b"_NET_WM_STATE_MAXIMIZED_VERT", b"_NET_WM_STATE_MAXIMIZED_HORZ")
@@ -846,7 +846,7 @@ Gtk.main()
                     if executable is not None:
                         checked([executable, "-i", "-r", lifecycle_native_id, "-b", "remove,fullscreen"])
                     else:
-                        reset = binaries.get("reference", binaries["candidate"])
+                        reset = binaries["candidate"]
                         checked([reset, "window", "unfullscreen", "--id", lifecycle_native_id])
                     unfullscreen(None)
 
@@ -856,37 +856,37 @@ Gtk.main()
                         return None
                     return "wmctrl", [executable, "-F", "-r", lifecycle_title, "-b", change], verify, None
 
-                op("window minimize",[lifecycle_title],minimize,prepare_lifecycle,variant="X11 window state",
+                op("window minimize",["--window",lifecycle_title],minimize,prepare_lifecycle,variant="X11 window state",
                    peer=("xdotool", [shutil.which("xdotool"), "search", "--name", lifecycle_match,
                                      "windowminimize", "%1"], minimize, None))
-                op("window maximize",[lifecycle_title],
+                op("window maximize",["--window",lifecycle_title],
                    maximize,prepare_lifecycle,variant="X11 window state",
                    peer=wmctrl_state("add,maximized_vert,maximized_horz", maximize))
-                op("window fullscreen",[lifecycle_title],fullscreen,prepare_fullscreen_target,
+                op("window fullscreen",["--window",lifecycle_title],fullscreen,prepare_fullscreen_target,
                    variant="X11 window state",
                    peer=wmctrl_state("add,fullscreen", fullscreen))
-                op("window unfullscreen",[lifecycle_title],unfullscreen,prep_fullscreen,
+                op("window unfullscreen",["--window",lifecycle_title],unfullscreen,prep_fullscreen,
                    variant="X11 window state",
                    peer=wmctrl_state("remove,fullscreen", unfullscreen))
                 wmctrl = shutil.which("wmctrl")
                 title_close_peer = ("wmctrl", [wmctrl, "-F", "-c", lifecycle_title],
                                     verify_graceful_close, None) if wmctrl else None
-                op("window close", [lifecycle_title], verify_graceful_close, prepare_graceful_close,
+                op("window close", ["--window",lifecycle_title], verify_graceful_close, prepare_graceful_close,
                    peer=title_close_peer)
                 close_peer = ("wmctrl", [wmctrl, lambda: ["-i", "-c", lifecycle_native_id]],
                               verify_graceful_close, None) if wmctrl else None
-                op("window close-id", lambda: ["window", "close-id", lifecycle_native_id, "--verify"],
+                op("window close", lambda: ["window", "close", "--id", lifecycle_native_id, "--verify"],
                    verify_pf_close, prepare_graceful_close,
                    variant="X11 verified graceful close", peer=close_peer)
-                op("window wait-close",["title="+lifecycle_title,"--poll","10ms","--timeout","1s"],
-                   lifecycle_gone,prep_wait_close)
+                op("window wait",["--until","absent","title="+lifecycle_title,"--poll","10ms","--timeout","1s"],
+                   lifecycle_gone,prep_wait_close,variant="X11 absence")
                 op("launch",["--match","title="+json.dumps(lifecycle_title),"--timeout","3s","--",*fixture_command],
                    lambda b:require(b.strip()==lifecycle_id().encode(),"launched window ID differs"),
                    clear_lifecycle)
                 clear_lifecycle()
                 checked(["xdotool","windowactivate","--sync",wid])
-            op("window cursor",[],lambda b:require(bool(b.strip()),"missing pointer coordinates"))
-            op("desktop list",["--output","json"],lambda b:require(bool(json.loads(b)),"no desktops"))
+            op("cursor",["--compositor"],lambda b:require(bool(b.strip()),"missing pointer coordinates"),variant="X11 compositor observation")
+            op("desktop list",["--json"],lambda b:require(bool(json.loads(b)),"no desktops"))
             def verify_move(_):
                 wait_for(lambda:mousepos()==(200,230))
 
@@ -895,10 +895,10 @@ Gtk.main()
                 require(coordinates == [(b"X", b"300"), (b"Y", b"250")],
                         f"unexpected xdotool pointer location: {coordinates}")
 
-            op("input move",["--x","200","--y","230"],verify_move,move_prep,
+            op("move",["--x","200","--y","230"],verify_move,move_prep,
                peer=("xdotool", [shutil.which("xdotool"), "mousemove", "--sync", "200", "230"], verify_move, None))
-            op("input move-relative",["--dx","10","--dy","10"],lambda b:wait_for(lambda:mousepos()==(310,260)),move_prep)
-            op("input location",[],eq(b"300,250"),move_prep,
+            op("move",["--dx","10","--dy","10"],lambda b:wait_for(lambda:mousepos()==(310,260)),move_prep,variant="X11 relative delta")
+            op("cursor",[],eq(b"300,250"),move_prep,
                peer=("xdotool", [shutil.which("xdotool"), "getmouselocation", "--shell"], verify_peer_location, None))
             def verify_shift(payload, expected):
                 observation = json.loads(payload)
@@ -919,18 +919,18 @@ Gtk.main()
                        lambda: checked(["xdotool", "keydown", "Shift_L"]), variant="X11 held modifier")
                 finally:
                     release_shift()
-            op("input coordinate-space",[],lambda b:require(bool(b.strip()),"missing coordinate space"))
-            op("input click",["--x","200","--y","230"],event_count("up"),click_prep)
-            op("input click-center",["--rect","190,220,210,240"],event_count("up"),click_prep)
-            op("input click-screen",["--x","200","--y","230"],event_count("up"),click_prep)
-            op("input click-window",["--window-id",wid,"--x","100","--y","130"],event_count("up"),click_prep)
-            op("input double-click",["--x","200","--y","230"],event_count("up",2),click_prep)
-            op("input drag-and-drop",["--x1","200","--y1","230","--x2","300","--y2","250"],event_count("up"),click_prep)
+            op("cursor",["--space"],lambda b:require(bool(b.strip()),"missing coordinate space"),variant="X11 coordinate space")
+            op("click",["--x","200","--y","230"],event_count("up"),click_prep)
+            op("click",["--rect","190,220,210,240"],event_count("up"),click_prep,variant="X11 rectangle center")
+            op("click",["--screen","--x","200","--y","230"],event_count("up"),click_prep,variant="X11 physical pixels")
+            op("click",["--id",wid,"--x","100","--y","130"],event_count("up"),click_prep,variant="X11 window coordinates")
+            op("double-click",["--x","200","--y","230"],event_count("up",2),click_prep)
+            op("drag",["--x1","200","--y1","230","--x2","300","--y2","250"],event_count("up"),click_prep)
             op("type",["Hello 123"],text_is("Hello 123"),prep_text)
-            op("input sendkeys",["Hello 123"],text_is("Hello 123"),prep_text)
+            op("key",["Hello 123"],text_is("Hello 123"),prep_text)
             for direction in ["up","down","left","right"]:
-                op("input scroll "+direction,["--clicks","1"],event_count("scroll"),click_prep)
-            op("input sync",[],lambda b:require(mousepos()==(300,250),"pointer changed"),move_prep)
+                op("scroll "+direction,["--clicks","1"],event_count("scroll"),click_prep)
+            op("sync",[],lambda b:require(mousepos()==(300,250),"pointer changed"),move_prep)
             if ("input", "hotkey", "listen") in paths:
                 def collect_shortcut(cmd, timeout):
                     with sp.Popen(cmd, env=env, stdout=sp.PIPE, stderr=sp.PIPE) as listener:
@@ -980,11 +980,11 @@ Gtk.main()
 
                 pixel_peer = ("ImageMagick", [image_magick, "-window", "root", "-crop", "1x1+10+10",
                                             "-depth", "8", "RGB:-"], verify_peer_pixel, None)
-            op("screen pixel",["--x","10","--y","10"],eq(b"R=18 G=52 B=86"),peer=pixel_peer)
-            op("screen get-multiple-pixels",["--points","10,10;11,11"],contains(b"R=18 G=52 B=86"))
-            op("screen get-all-pixels",[],lambda b:require(len(b)==1280*720*4 and b[(10*1280+10)*4:(10*1280+10)*4+4]==bytes([18,52,86,255]),"raw pixel size/value"))
+            op("screen pixels",["--points","10,10"],eq(b"10,10 R=18 G=52 B=86 A=255"),peer=pixel_peer,variant="X11 single point")
+            op("screen pixels",["--points","10,10;11,11"],contains(b"R=18 G=52 B=86"))
+            op("screen pixels",["--all"],lambda b:require(len(b)==1280*720*4 and b[(10*1280+10)*4:(10*1280+10)*4+4]==bytes([18,52,86,255]),"raw pixel size/value"),variant="X11 raw RGBA")
             def benchmark_png_capture(path, flags, width, height, crop=None):
-                variant = "X11 pixel parity"
+                variant = "X11 region pixel parity" if crop else "X11 desktop pixel parity"
                 if not selected_case(path, variant):
                     return
                 import gi
@@ -1029,31 +1029,28 @@ Gtk.main()
                 if expected is not None:
                     op(path, flags, verify_capture, variant=variant, peer=peer)
 
-            op("screen grab",["--out","-"],png(1280,720))
-            op("screen grab-region",["--rect","0,0,20,20","--out","-"],png(20,20))
-            benchmark_png_capture("screen grab", ["--out","-"], x11_width, x11_height)
-            benchmark_png_capture("screen grab-region", ["--rect","0,0,20,20","--out","-"],
+            op("screenshot",["--out","-"],png(x11_width,x11_height),variant="X11 desktop PNG")
+            op("screenshot",["--rect","0,0,20,20","--out","-"],png(20,20),variant="X11 region PNG")
+            benchmark_png_capture("screenshot", ["--out","-"], x11_width, x11_height)
+            benchmark_png_capture("screenshot", ["--rect","0,0,20,20","--out","-"],
                                   20, 20, "20x20+0+0")
-            op("screen grab-full-hash",[],recthash)
-            op("screen wait-for-fn",["--rect","0,0,20,20","--predicate","opaque","--timeout","1s"],recthash)
+            op("screen hash",[],recthash,variant="X11 full desktop")
+            op("wait predicate",["--rect","0,0,20,20","--predicate","opaque","--timeout","1s"],recthash)
             def solid_region_hash(color):
                 return f"{zlib.crc32(bytes.fromhex(color + 'ff') * (20 * 20)):08x}".encode()
-            hash_cases = ("screen hash", "screen wait-for-no-change", "screen wait-for-no-change-from",
-                          "screen wait-for-settle", "find wait-for", "find wait-for-change",
-                          "find wait-for-no-change", "find scan-for")
-            if any(selected_case(case) for case in hash_cases) or selected_case("screen watch", "unchanged hash stream"):
+            hash_cases = ("screen hash", "wait stable", "wait settle", "wait hash", "wait change", "wait match")
+            if any(tuple(case.split()) in paths for case in hash_cases) or selected_case("screen watch", "unchanged hash stream"):
                 h = solid_region_hash("123456")
                 initial = "0x" + h.decode()
                 op("screen hash",["--rect","0,0,20,20"],eq(h))
-                op("screen wait-for-no-change",["--rect","0,0,20,20","--poll","10ms","--stable","2"],eq(h))
-                op("screen wait-for-no-change-from",["--rect","0,0,20,20","--poll","10ms","--stable","2","--initial",initial],eq(h))
+                op("wait stable",["--rect","0,0,20,20","--poll","10ms","--stable","2"],eq(h))
+                op("wait stable",["--rect","0,0,20,20","--poll","10ms","--stable","2","--initial",initial],eq(h),variant="X11 initial hash")
                 op("screen watch",["--rect","0,0,20,20","--poll","10ms","--duration","100ms"],contains(h),
                    variant="unchanged hash stream")
-                op("find wait-for",["--rect","0,0,20,20","--hash",initial,"--timeout","1s"],eq(h))
-                op("find wait-for-no-change",["--rect","0,0,20,20","--poll","10ms","--stable","2","--timeout","1s"],eq(h))
-                op("find scan-for",["--rects","0,0,20,20","--wants",initial,"--timeout","1s"],contains(h))
-            settle = selected_case("screen wait-for-settle")
-            wait_for_change = selected_case("find wait-for-change")
+                op("wait hash",["--rect","0,0,20,20","--hash",initial,"--timeout","1s"],eq(h))
+                op("wait match",["--rects","0,0,20,20","--wants",initial,"--timeout","1s"],contains(h))
+            settle = selected_case("wait settle")
+            wait_for_change = selected_case("wait change")
             watch_pixels = selected_case("screen watch", "pixel stream")
             if settle or wait_for_change or watch_pixels:
                 last_stimulus = None
@@ -1074,10 +1071,10 @@ Gtk.main()
                     )
 
                 if settle:
-                    op("screen wait-for-settle",["--rect","0,0,20,20","--poll","10ms","--stable","2","--timeout","1s"],
+                    op("wait settle",["--rect","0,0,20,20","--poll","10ms","--stable","2","--timeout","1s"],
                        eq(changed_hash),start_background_change)
                 if wait_for_change:
-                    op("find wait-for-change",["--rect","0,0,20,20","--initial",initial,"--poll","10ms","--timeout","1s"],
+                    op("wait change",["--rect","0,0,20,20","--initial",initial,"--poll","10ms","--timeout","1s"],
                        eq(changed_hash),start_background_change)
                 if watch_pixels:
                     import gi
@@ -1112,7 +1109,7 @@ Gtk.main()
                                     "decoded watch pixels differ from the fixture")
 
                     op("screen watch",["--rect","0,0,20,20","--poll","10ms","--duration","180ms",
-                                       "--changes","--output","json","--include-pixels"],
+                                       "--changes","--json","--include-pixels"],
                        verify_watch_pixels,start_background_change,variant="pixel stream")
                 restore_background()
             op("find color",["--color","123456","--rect","0,0,20,20"],eq(b"0,0"))
@@ -1125,7 +1122,7 @@ Gtk.main()
                 image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 10, 10)
                 image.fill(0x123456ff)
                 image.savev(str(template), "png", [], [])
-                op("find image",["--template",str(template),"--rect","0,0,20,20","--confidence","1"],
+                op("find image",[str(template),"--rect","0,0,20,20","--confidence","1"],
                    eq(b"match x=0 y=0 width=10 height=10 confidence=1.000000"))
             if ("find", "text") in paths and shutil.which("tesseract"):
                 ocr_fixture = """import gi, sys
@@ -1219,8 +1216,8 @@ Gtk.main()
                              for path in (image_magick, tesseract)}
                     (out/"ocr-peer-tools.json").write_text(json.dumps(tools, indent=2)+"\n")
 
-                benchmark(("find", "text"), ["find", "text", "--query", "Invoice paid", "--rect", "0,0,1280,720",
-                          "--provider", "tesseract", "--output", "json"], "operation", verify_ocr,
+                benchmark(("find", "text"), ["find", "text", "Invoice paid", "--rect", "0,0,1280,720",
+                          "--provider", "tesseract", "--json"], "operation", verify_ocr,
                           variant=f"{args.ocr_layout} OCR", peer=peer)
                 ocr.terminate()
                 ocr.wait(timeout=2)
@@ -1234,7 +1231,7 @@ Gtk.main()
                 p.communicate(data,timeout=2)
             def clip_read(selection="clipboard"):
                 return checked(["xclip","-selection",selection,"-o"])
-            if ("input", "select-file") in paths:
+            if ("select-file",) in paths:
                 chooser_title = "PF Benchmark File Picker"
                 chooser_file = Path(temp)/"selection {café} %20.txt"
                 chooser_file.write_text("fixture target")
@@ -1265,7 +1262,7 @@ Gtk.main()
                     wait_for(lambda:chooser_ready.is_file() and len(chooser_ids()) == 1)
                     chooser_id = chooser_ids()[0]
                     checked(["xdotool","windowactivate","--sync",chooser_id])
-                    return ["input","select-file","--id",chooser_id,"--path",str(chooser_file)]
+                    return ["select-file","--id",chooser_id,str(chooser_file)]
 
                 def verify_chooser(_):
                     wait_for(lambda:chooser_result.is_file())
@@ -1274,7 +1271,7 @@ Gtk.main()
                     require(not chooser_ids(), "chooser is still visible")
                     require(clip_read() == payload, "clipboard was not restored")
 
-                op("input select-file", chooser_args, verify_chooser, prepare_chooser,
+                op("select-file", chooser_args, verify_chooser, prepare_chooser,
                    timeout=5, variant="verified GTK file and restored clipboard")
                 stop_chooser()
                 checked(["xdotool","windowactivate","--sync",wid])
@@ -1293,19 +1290,19 @@ Gtk.main()
             op("clipboard set",["benchmark changed"],lambda b:require(clip_read()==b"benchmark changed","wrong selection"),
                lambda:clipboard_owner("clipboard",payload))
             script=out/"moves.pf"
-            script.write_text("input move --x 200 --y 230\ninput move --x 300 --y 250\ninput location\n")
+            script.write_text("move --x 200 --y 230\nmove --x 300 --y 250\ncursor\n")
             op("run",[str(script)],contains(b"300,250"),click_prep)
             workflow_ops = ("status", "pause", "resume", "stop")
             def benchmark_workflow_controls():
-                owner_binary = binaries.get("reference", binaries["candidate"])
+                owner_binary = binaries["candidate"]
                 workflow_id = "pf-bench-" + Path(temp).name.removeprefix("pf-command-")
                 workflow_owner = None
                 location = b"200,230\n"
                 workflow_script = out/"controlled.pf"
-                workflow_script.write_text("input location\ninput sendkeys F8\ninput location\n")
+                workflow_script.write_text("cursor\nkey F8\ncursor\n")
 
                 def workflow_call(operation):
-                    return call([owner_binary, "workflow", operation, workflow_id, "--output", "json"], timeout=3)
+                    return call([owner_binary, "workflow", operation, workflow_id, "--json"], timeout=3)
 
                 def workflow_status():
                     result = workflow_call("status")
@@ -1386,7 +1383,7 @@ Gtk.main()
                 }
                 try:
                     for operation, verify in workflow_results.items():
-                        op(f"workflow {operation}", [workflow_id, "--output", "json"], verify,
+                        op(f"workflow {operation}", [workflow_id, "--json"], verify,
                            lambda operation=operation: setup_workflow(operation))
                 finally:
                     finish_workflow()
@@ -1543,7 +1540,7 @@ Gtk.main()
                 op("a11y wait",app_scope+editor+["--timeout","1s"],contains(b"Benchmark editor"))
                 op("a11y text",app_scope+editor+["--value","Updated content"],
                    verify_a11y_event("text Updated content"),reset_editor)
-                op("a11y action",app_scope+apply_button+["--action","click"],verify_a11y_event("apply"))
+                op("a11y action",app_scope+apply_button+["click"],verify_a11y_event("apply"))
         finally:
             for p in reversed(children):
                 if p.poll() is None: p.terminate()
