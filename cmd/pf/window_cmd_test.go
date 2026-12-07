@@ -778,7 +778,7 @@ func TestWindowCommandsRejectStaleWindowInfoBeforeOutputOrMutation(t *testing.T)
 		args []string
 	}{
 		{"list matches", []string{"window", "find", "title:Editor"}},
-		{"move using existing position", []string{"window", "move", "--window-contains", "Editor", "--x", "-", "--y", "13"}},
+		{"move using existing position", []string{"window", "move", "--window-contains", "Editor", "--y", "13"}},
 		{"get geometry", []string{"window", "geometry", "--window-contains", "Editor"}},
 		{"find title", []string{"window", "find", "title:Editor", "--one"}},
 	} {
@@ -1351,6 +1351,17 @@ func (m *selectorRecordingManager) UnfullscreenByID(_ context.Context, id string
 	return m.record("unfullscreen", id)
 }
 
+func windowSelectorTestArgs(name string) []string {
+	switch name {
+	case "move":
+		return []string{name, "--x", "11", "--y", "12"}
+	case "resize":
+		return []string{name, "--w", "101", "--h", "102"}
+	default:
+		return []string{name}
+	}
+}
+
 func TestWindowOptionalStableIDSelectors(t *testing.T) {
 	for _, name := range []string{"move", "resize", "minimize", "maximize", "fullscreen", "unfullscreen", "geometry"} {
 		t.Run(name, func(t *testing.T) {
@@ -1374,7 +1385,7 @@ func TestWindowOptionalStableIDSelectors(t *testing.T) {
 					var out bytes.Buffer
 					cmd.SetOut(&out)
 					cmd.SetErr(io.Discard)
-					cmd.SetArgs([]string{name, "--id", tc.id})
+					cmd.SetArgs(append(windowSelectorTestArgs(name), "--id", tc.id))
 					err := cmd.ExecuteContext(context.Background())
 					if tc.wantErr != nil {
 						if !errors.Is(err, tc.wantErr) || len(m.actions) != 0 || out.Len() != 0 {
@@ -1403,11 +1414,8 @@ func TestWindowOptionalStableIDSelectors(t *testing.T) {
 
 func TestWindowOptionalIDRejectsConflictsBeforeOpening(t *testing.T) {
 	for _, name := range []string{"move", "resize", "minimize", "maximize", "fullscreen", "unfullscreen", "geometry"} {
-		title := []string{"Editor"}
-		if name == "move" || name == "resize" {
-			title = []string{"--window-contains", "Editor"}
-		}
-		for _, args := range [][]string{{name}, {name, "--id", ""}, append([]string{name, "--id", "target"}, title...)} {
+		for _, selector := range [][]string{nil, {"--id", ""}, {"--id", "target", "--window-contains", "Editor"}} {
+			args := append(windowSelectorTestArgs(name), selector...)
 			t.Run(strings.Join(args, "/"), func(t *testing.T) {
 				opens := 0
 				cmd := windowCmd(func(context.Context) (*perfuncted.Session, error) {
@@ -1434,7 +1442,7 @@ func TestWindowOptionalIDDispatchFailureAndCancellation(t *testing.T) {
 				failure := errors.New("provider denied")
 				m := &selectorRecordingManager{Manager: &pftest.Manager{Lists: [][]window.Info{{{NativeID: "target", Title: "Editor", W: 300, H: 200}}}}, failure: failure}
 				cmd := windowCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, m, nil), nil }, nil)
-				cmd.SetArgs([]string{name, "--id", "target"})
+				cmd.SetArgs(append(windowSelectorTestArgs(name), "--id", "target"))
 				cmd.SilenceUsage = true
 				cmd.SilenceErrors = true
 				var out bytes.Buffer

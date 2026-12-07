@@ -1038,7 +1038,8 @@ func TestOutputFormatBelongsToItsCommand(t *testing.T) {
 	if err := plainCommand.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(jsonOutput.String(), "{") || !strings.HasPrefix(plainOutput.String(), "display\t") {
+	var inventory []output.Info
+	if err := json.Unmarshal(jsonOutput.Bytes(), &inventory); err != nil || len(inventory) != 1 || inventory[0].Name != "display" || !strings.HasPrefix(plainOutput.String(), "display\t") {
 		t.Fatalf("json output = %q, plain output = %q", &jsonOutput, &plainOutput)
 	}
 }
