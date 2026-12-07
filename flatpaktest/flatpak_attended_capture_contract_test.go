@@ -26,7 +26,20 @@ func TestAttendedScreenshotValidationAcceptsValidPNGAndRejectsInvalidData(t *tes
 		t.Fatal(err)
 	}
 	for name, content := range map[string]string{
-		"flatpak": "#!/bin/sh\nif [ \"$1\" = info ]; then exit 0; fi\nif [ \"$1\" = run ] && [ \"$2\" = io.github.nskaggs.perfuncted ]; then\n  shift 2\n  if [ \"$1\" = screen ] && [ \"$2\" = grab ]; then\n    cat \"$PF_CAPTURE_FIXTURE\"\n    exit \"$PF_CAPTURE_EXIT\"\n  fi\nfi\nexit 2\n",
+		"flatpak": `#!/bin/sh
+if [ "$#" -eq 2 ] && [ "$1" = info ] && [ "$2" = io.github.nskaggs.perfuncted ]; then
+  exit 0
+fi
+if [ "$#" -eq 6 ] && [ "$1" = run ] && [ "$2" = io.github.nskaggs.perfuncted ] &&
+   [ "$3" = screenshot ] && [ "$4" = --rect=0,0,64,48 ] &&
+   [ "$5" = --out ] && [ "$6" = - ]; then
+  printf 'capture\n' >> "$PF_CAPTURE_CALLS" || exit 2
+  cat "$PF_CAPTURE_FIXTURE" || exit 2
+  exit "$PF_CAPTURE_EXIT"
+fi
+printf 'unexpected Flatpak invocation: %s\n' "$*" >&2
+exit 2
+`,
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(content), 0700); err != nil {
 			t.Fatal(err)
@@ -84,6 +97,7 @@ func TestAttendedScreenshotValidationAcceptsValidPNGAndRejectsInvalidData(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runtime := filepath.Join(root, strings.ReplaceAll(tc.name, " ", "-"))
+			calls := runtime + ".calls"
 			if err := os.Mkdir(runtime, 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -92,8 +106,14 @@ func TestAttendedScreenshotValidationAcceptsValidPNGAndRejectsInvalidData(t *tes
 			path := filepath.Join(mustRepoRoot(t), "scripts", "pf-flatpak-attended-check")
 			cmd := exec.Command("script", "-q", "-e", "-c", "bash "+path+" "+tc.mode, "/dev/null")
 			cmd.Stdin = strings.NewReader("\n")
-			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "PF_CAPTURE_FIXTURE="+tc.fixture, "PF_CAPTURE_EXIT="+tc.exit, "XDG_CURRENT_DESKTOP=KDE", "XDG_SESSION_TYPE=wayland", "WAYLAND_DISPLAY=wayland-fake", "XDG_RUNTIME_DIR="+runtime)
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "PF_CAPTURE_FIXTURE="+tc.fixture, "PF_CAPTURE_EXIT="+tc.exit, "PF_CAPTURE_CALLS="+calls, "XDG_CURRENT_DESKTOP=KDE", "XDG_SESSION_TYPE=wayland", "WAYLAND_DISPLAY=wayland-fake", "XDG_RUNTIME_DIR="+runtime)
 			out, err := cmd.CombinedOutput()
+			// Even expected denial must exercise the real screenshot grammar,
+			// not merely fail because the fake rejected an unexpected command.
+			callLog, callErr := os.ReadFile(calls)
+			if callErr != nil || string(callLog) != "capture\n" {
+				t.Fatalf("expected exactly one canonical screenshot invocation: calls=%q err=%v output=%s", callLog, callErr, out)
+			}
 			if (err == nil) != tc.wantSuccess {
 				t.Fatalf("validator success=%v expected=%v output=%s", err == nil, tc.wantSuccess, out)
 			}
