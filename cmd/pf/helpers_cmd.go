@@ -15,6 +15,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/spf13/pflag"
 )
 
 // readCLIRegularFile checks the opened file, then bounds the read even if
@@ -235,4 +236,25 @@ func cliOutputMode(jsonOutput bool) outputMode {
 		return outputModeJSON
 	}
 	return outputModePlain
+}
+
+// decimalGeometryValue parses user-facing geometry as decimal, including
+// leading zeros. The built-in pflag int parser otherwise interprets padding
+// as octal, while script coordinates use strconv.Atoi.
+type decimalGeometryValue int
+
+func (v *decimalGeometryValue) String() string { return strconv.Itoa(int(*v)) }
+func (*decimalGeometryValue) Type() string     { return "int" }
+func (v *decimalGeometryValue) Set(raw string) error {
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return fmt.Errorf("must be a decimal integer: %w", err)
+	}
+	*v = decimalGeometryValue(n)
+	return nil
+}
+
+func decimalIntVar(flags *pflag.FlagSet, target *int, name string, value int, usage string) {
+	*target = value
+	flags.Var((*decimalGeometryValue)(target), name, usage)
 }

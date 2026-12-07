@@ -568,8 +568,8 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 		return accessibilityOutput(c.OutOrStdout(), pointJSON, value)
 	}}
 	addJSONFlag(atPoint, &pointJSON)
-	atPoint.Flags().IntVar(&pointX, "x", 0, "screen x coordinate")
-	atPoint.Flags().IntVar(&pointY, "y", 0, "screen y coordinate")
+	decimalIntVar(atPoint.Flags(), &pointX, "x", 0, "screen x coordinate")
+	decimalIntVar(atPoint.Flags(), &pointY, "y", 0, "screen y coordinate")
 
 	var eventBuffer int
 	events := &cobra.Command{Use: "events", Short: "Stream bounded AT-SPI invalidation events", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
@@ -858,10 +858,10 @@ Examples:
 	raw.Flags().StringVar(&rawActionName, "action-name", "", "exact AT-SPI action name")
 	raw.Flags().StringVar(&rawAlignment, "alignment", "anywhere", "alignment for scroll")
 	raw.Flags().StringVar(&rawCoord, "coordinate-space", "screen", "coordinate space: screen, window, or parent")
-	raw.Flags().IntVar(&rawX, "x", 0, "x coordinate")
-	raw.Flags().IntVar(&rawY, "y", 0, "y coordinate")
-	raw.Flags().IntVar(&rawWidth, "width", 0, "component width")
-	raw.Flags().IntVar(&rawHeight, "height", 0, "component height")
+	decimalIntVar(raw.Flags(), &rawX, "x", 0, "x coordinate")
+	decimalIntVar(raw.Flags(), &rawY, "y", 0, "y coordinate")
+	decimalIntVar(raw.Flags(), &rawWidth, "width", 0, "component width")
+	decimalIntVar(raw.Flags(), &rawHeight, "height", 0, "component height")
 	raw.Flags().Float64Var(&rawValue, "value", 0, "new current value")
 	raw.Flags().StringVar(&rawText, "text", "", "replacement text")
 	raw.Flags().StringVar(&rawRangeText, "range-text", "", "range replacement text")

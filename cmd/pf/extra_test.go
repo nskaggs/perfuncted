@@ -1156,7 +1156,7 @@ func TestScriptPointerActionsAndValidation(t *testing.T) {
 	if len(inp.Calls) != 0 {
 		t.Fatalf("invalid actions dispatched: %v", inp.Calls)
 	}
-	if err := s.run(strings.NewReader("move --x 10 --y 20\nclick --x 11 --y 21 --button 2\n")); err != nil {
+	if err := s.run(strings.NewReader("move --x 010 --y 020\nclick --x 011 --y 021 --button 02\n")); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"move:10,20", "click:11,21"}; !reflect.DeepEqual(inp.Calls, want) {

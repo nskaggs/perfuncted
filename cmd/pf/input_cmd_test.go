@@ -305,8 +305,11 @@ func TestSyntheticInputExtendedCommandsAndClipboardIndependentCalls(t *testing.T
 	}{
 		{"mousedown no coordinates", []string{"mousedown", "--button", "2"}, []string{"mousedown"}, "mousedown button 2"},
 		{"mousedown with coordinates", []string{"mousedown", "--x", "9", "--y", "27"}, []string{"move:9,27", "mousedown"}, "mousedown button 1"},
+		{"mousedown explicit signed coordinate", []string{"mousedown", "--x=-1", "--y=-1"}, []string{"move:-1,-1", "mousedown"}, "mousedown button 1 at -1,-1"},
 		{"mouseup no coordinates", []string{"mouseup", "--button", "3"}, []string{"mouseup"}, "mouseup button 3"},
 		{"mouseup with coordinates", []string{"mouseup", "--x", "11", "--y", "15"}, []string{"move:11,15", "mouseup"}, "mouseup button 1"},
+		{"mouseup explicit signed coordinate", []string{"mouseup", "--x=-1", "--y=-1"}, []string{"move:-1,-1", "mouseup"}, "mouseup button 1 at -1,-1"},
+		{"decimal padded coordinates", []string{"move", "--x", "010", "--y", "008"}, []string{"move:10,8"}, "moved to 10,8"},
 		{"cursor", []string{"cursor"}, nil, "0,0"},
 		{"coordinate space", []string{"cursor", "--space"}, nil, "kind=global-logical"},
 		{"sync", []string{"sync"}, nil, ""},
@@ -446,6 +449,9 @@ func TestInputCLIRejectsPartialMouseCoordinatesAndNegativeClickRepeatsBeforeAuth
 		args []string
 	}{
 		{"mouse down only x", []string{"mousedown", "--x", "15"}},
+		{"mouse down only sentinel x", []string{"mousedown", "--x=-1"}},
+		{"mouse up only sentinel y", []string{"mouseup", "--y=-1"}},
+		{"hex coordinate", []string{"move", "--x=0x10", "--y=20"}},
 		{"mouse down only y", []string{"mousedown", "--y", "25"}},
 		{"mouse up only x", []string{"mouseup", "--x", "15"}},
 		{"mouse up only y", []string{"mouseup", "--y", "25"}},
@@ -1812,5 +1818,24 @@ func drainPacedKeyEvents(t *testing.T, observer *xgb.Conn) (presses, releases in
 		case xproto.KeyReleaseEvent:
 			releases++
 		}
+	}
+}
+
+func TestExactPointerActionUsesDecimalCoordinates(t *testing.T) {
+	t.Setenv("DISPLAY", ":99")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("WAYLAND_SOCKET", "")
+	t.Setenv("XDG_SESSION_TYPE", "x11")
+	for _, args := range [][]string{
+		{"move", "--x", "010", "--y", "008"},
+		{"move", "--y", "008", "--x", "010"},
+	} {
+		x, y, exact := exactPointerAction(args)
+		if !exact || x != 10 || y != 8 {
+			t.Fatalf("%v: got %d,%d exact=%v", args, x, y, exact)
+		}
+	}
+	if _, _, exact := exactPointerAction([]string{"move", "--x", "0x10", "--y", "8"}); exact {
+		t.Fatal("hex coordinates must use normal argument rejection, not direct dispatch")
 	}
 }

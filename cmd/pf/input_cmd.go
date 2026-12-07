@@ -404,14 +404,14 @@ func inputCmd(
 			return writeCLIOutput(cmd.OutOrStdout(), "moved to %d,%d\n", mx, my)
 		},
 	}
-	move.Flags().IntVar(&mx, "x", 0, "x coordinate")
-	move.Flags().IntVar(&my, "y", 0, "y coordinate")
-	move.Flags().IntVar(&relX, "dx", 0, "horizontal delta in compositor-logical pixels")
-	move.Flags().IntVar(&relY, "dy", 0, "vertical delta in compositor-logical pixels")
+	decimalIntVar(move.Flags(), &mx, "x", 0, "x coordinate")
+	decimalIntVar(move.Flags(), &my, "y", 0, "y coordinate")
+	decimalIntVar(move.Flags(), &relX, "dx", 0, "horizontal delta in compositor-logical pixels")
+	decimalIntVar(move.Flags(), &relY, "dy", 0, "vertical delta in compositor-logical pixels")
 	move.Flags().BoolVar(&verifyRelative, "verify", true, "confirm compositor cursor reached the target")
 	addMotionFlags(move)
-	move.Flags().IntVar(&fromX, "from-x", 0, "explicit start x (required with from-y)")
-	move.Flags().IntVar(&fromY, "from-y", 0, "explicit start y (required with from-x)")
+	decimalIntVar(move.Flags(), &fromX, "from-x", 0, "explicit start x (required with from-y)")
+	decimalIntVar(move.Flags(), &fromY, "from-y", 0, "explicit start y (required with from-x)")
 
 	var crRect, clickWindowCapture string
 	var clickPhysical bool
@@ -602,9 +602,9 @@ func inputCmd(
 	click.Flags().BoolVar(&clickPhysical, "screen", false, "use physical screen pixels")
 	click.Flags().StringVar(&crRect, "rect", "", "left-click the center of a rectangle in backend pointer coordinates")
 	click.Flags().StringVar(&clickWindowCapture, "capture", "", "use pixels and provenance from window screenshot metadata (native X11/XTEST)")
-	click.Flags().IntVar(&mx, "x", 0, "x coordinate")
-	click.Flags().IntVar(&my, "y", 0, "y coordinate")
-	click.Flags().IntVar(&button, "button", 1, "1=left 2=middle 3=right")
+	decimalIntVar(click.Flags(), &mx, "x", 0, "x coordinate")
+	decimalIntVar(click.Flags(), &my, "y", 0, "y coordinate")
+	decimalIntVar(click.Flags(), &button, "button", 1, "1=left 2=middle 3=right")
 	click.Flags().IntVar(&clickRepeat, "repeat", 1, "repeat count")
 	click.Flags().StringVar(&clickDelayFlag, "delay", "0", "delay between clicks")
 
@@ -627,8 +627,8 @@ func inputCmd(
 			return writeCLIOutput(cmd.OutOrStdout(), "double-clicked at %d,%d\n", mx, my)
 		},
 	}
-	doubleClick.Flags().IntVar(&mx, "x", 0, "x coordinate")
-	doubleClick.Flags().IntVar(&my, "y", 0, "y coordinate")
+	decimalIntVar(doubleClick.Flags(), &mx, "x", 0, "x coordinate")
+	decimalIntVar(doubleClick.Flags(), &my, "y", 0, "y coordinate")
 	_ = doubleClick.MarkFlagRequired("x")
 	_ = doubleClick.MarkFlagRequired("y")
 
@@ -664,10 +664,10 @@ func inputCmd(
 			return writeCLIOutput(cmd.OutOrStdout(), "dragged %d,%d to %d,%d\n", x1, y1, x2, y2)
 		},
 	}
-	drag.Flags().IntVar(&x1, "x1", 0, "start x")
-	drag.Flags().IntVar(&y1, "y1", 0, "start y")
-	drag.Flags().IntVar(&x2, "x2", 0, "end x")
-	drag.Flags().IntVar(&y2, "y2", 0, "end y")
+	decimalIntVar(drag.Flags(), &x1, "x1", 0, "start x")
+	decimalIntVar(drag.Flags(), &y1, "y1", 0, "start y")
+	decimalIntVar(drag.Flags(), &x2, "x2", 0, "end x")
+	decimalIntVar(drag.Flags(), &y2, "y2", 0, "end y")
 	_ = drag.MarkFlagRequired("x1")
 	_ = drag.MarkFlagRequired("y1")
 	_ = drag.MarkFlagRequired("x2")
@@ -721,7 +721,8 @@ func inputCmd(
 		Short: "Press a mouse button (optional coords)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if (mdx == -1) != (mdy == -1) {
+			hasPosition := cmd.Flags().Changed("x")
+			if hasPosition != cmd.Flags().Changed("y") {
 				return fmt.Errorf("mousedown requires both --x and --y, or neither")
 			}
 			pf, err := openPF(cmd.Context())
@@ -729,7 +730,7 @@ func inputCmd(
 				return err
 			}
 			defer pf.Close()
-			if mdx != -1 && mdy != -1 {
+			if hasPosition {
 				if err := pf.Input().WithContext(cmd.Context()).MouseMove(mdx, mdy); err != nil {
 					return err
 				}
@@ -740,12 +741,15 @@ func inputCmd(
 			if err := syncIf(cmd.Context(), pf); err != nil {
 				return err
 			}
+			if !hasPosition {
+				return writeCLIOutput(cmd.OutOrStdout(), "mousedown button %d\n", mdButton)
+			}
 			return writeCLIOutput(cmd.OutOrStdout(), "mousedown button %d at %d,%d\n", mdButton, mdx, mdy)
 		},
 	}
-	mousedown.Flags().IntVar(&mdx, "x", -1, "x coordinate (optional)")
-	mousedown.Flags().IntVar(&mdy, "y", -1, "y coordinate (optional)")
-	mousedown.Flags().IntVar(&mdButton, "button", 1, "button number")
+	decimalIntVar(mousedown.Flags(), &mdx, "x", 0, "x coordinate (optional)")
+	decimalIntVar(mousedown.Flags(), &mdy, "y", 0, "y coordinate (optional)")
+	decimalIntVar(mousedown.Flags(), &mdButton, "button", 1, "button number")
 
 	var mux, muy, muButton int
 	//nolint:dupl // Symmetric press/release commands preserve the same validation and output UX.
@@ -754,7 +758,8 @@ func inputCmd(
 		Short: "Release a mouse button (optional coords)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if (mux == -1) != (muy == -1) {
+			hasPosition := cmd.Flags().Changed("x")
+			if hasPosition != cmd.Flags().Changed("y") {
 				return fmt.Errorf("mouseup requires both --x and --y, or neither")
 			}
 			pf, err := openPF(cmd.Context())
@@ -762,7 +767,7 @@ func inputCmd(
 				return err
 			}
 			defer pf.Close()
-			if mux != -1 && muy != -1 {
+			if hasPosition {
 				if err := pf.Input().WithContext(cmd.Context()).MouseMove(mux, muy); err != nil {
 					return err
 				}
@@ -773,12 +778,15 @@ func inputCmd(
 			if err := syncIf(cmd.Context(), pf); err != nil {
 				return err
 			}
+			if !hasPosition {
+				return writeCLIOutput(cmd.OutOrStdout(), "mouseup button %d\n", muButton)
+			}
 			return writeCLIOutput(cmd.OutOrStdout(), "mouseup button %d at %d,%d\n", muButton, mux, muy)
 		},
 	}
-	mouseup.Flags().IntVar(&mux, "x", -1, "x coordinate (optional)")
-	mouseup.Flags().IntVar(&muy, "y", -1, "y coordinate (optional)")
-	mouseup.Flags().IntVar(&muButton, "button", 1, "button number")
+	decimalIntVar(mouseup.Flags(), &mux, "x", 0, "x coordinate (optional)")
+	decimalIntVar(mouseup.Flags(), &muy, "y", 0, "y coordinate (optional)")
+	decimalIntVar(mouseup.Flags(), &muButton, "button", 1, "button number")
 
 	location := inputLocationCmd(openPF, openInputWindow, openInputWindow)
 

@@ -208,9 +208,9 @@ func exactPointerAction(args []string) (int, int, bool) {
 	if xFlag != "--x" || yFlag != "--y" {
 		return 0, 0, false
 	}
-	x, xErr := strconv.ParseInt(xArg, 0, strconv.IntSize)
-	y, yErr := strconv.ParseInt(yArg, 0, strconv.IntSize)
-	return int(x), int(y), xErr == nil && yErr == nil
+	x, xErr := strconv.Atoi(xArg)
+	y, yErr := strconv.Atoi(yArg)
+	return x, y, xErr == nil && yErr == nil
 }
 
 func swayWaylandEnvironment() bool {

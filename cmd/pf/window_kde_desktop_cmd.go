@@ -423,8 +423,8 @@ func kdeTileCommands(openPF sessionOpener) []*cobra.Command {
 		},
 	}
 	addCanonicalWindowActionFlags(tile)
-	tile.Flags().IntVar(&x, "x", 0, "global logical X within desired native tile")
-	tile.Flags().IntVar(&y, "y", 0, "global logical Y within desired native tile")
+	decimalIntVar(tile.Flags(), &x, "x", 0, "global logical X within desired native tile")
+	decimalIntVar(tile.Flags(), &y, "y", 0, "global logical Y within desired native tile")
 	float := &cobra.Command{
 		Use:   "float",
 		Short: "Remove a window from native KWin tiling, restoring floating behavior",
