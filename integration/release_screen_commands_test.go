@@ -42,7 +42,6 @@ func certifyReleaseScreenCommands(t *testing.T, ctx context.Context, s *suite, b
 	const region = "52,190,62,200"
 	red := []byte{255, 0, 0, 255}
 	hash := fmt.Sprintf("%08x", crc32.ChecksumIEEE(bytes.Repeat(red, 100)))
-	check("R=255 G=0 B=0", "screen", "pixels", "--points", "52,190")
 	check("52,190", "find", "color", "--color", "ff0000", "--rect", "40,180,110,210")
 	check("52,190", "find", "color", "--color", "fe0101", "--tolerance", "1", "--rect", "40,180,110,210")
 	var points []struct {

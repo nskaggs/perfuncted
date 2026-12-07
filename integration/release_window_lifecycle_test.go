@@ -35,7 +35,7 @@ func certifyReleaseWindowLifecycle(t *testing.T, ctx context.Context, s *suite, 
 		}
 		return strings.TrimSpace(string(out))
 	}
-	for _, args := range [][]string{{"window", "find", info.Title}, {"window", "find", "title=" + info.Title, "--one"}, {"window", "wait", info.Title, "--timeout", "3s"}} {
+	for _, args := range [][]string{{"window", "find", "title=" + info.Title}, {"window", "find", "title=" + info.Title, "--one"}, {"window", "wait", "title=" + info.Title, "--timeout", "3s"}} {
 		if got := run(args...); !strings.Contains(got, info.Title) {
 			t.Fatalf("window discovery %v: %q", args, got)
 		}
@@ -90,7 +90,7 @@ func certifyReleaseWindowLifecycle(t *testing.T, ctx context.Context, s *suite, 
 			break
 		}
 	}
-	run("window", "wait", "--until", "absent", info.Title, "--timeout", "3s")
+	run("window", "wait", "--until", "absent", "title="+info.Title, "--timeout", "3s")
 	if got := run("window", "exists", "--window", info.Title); got != "false" {
 		t.Fatalf("closed editor still visible: %q", got)
 	}

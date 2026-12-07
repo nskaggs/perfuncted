@@ -145,7 +145,7 @@ func TestReleaseVisualAcceptanceX11(t *testing.T) {
 					_ = xtest.FakeInputChecked(conn, xproto.ButtonRelease, 1, xproto.TimeCurrentTime, root.Root, 0, 0, 0).Check()
 				}()
 			}
-			cmd := exec.CommandContext(ctx, binary, "input", "state", "--button", "left", "--json")
+			cmd := exec.CommandContext(ctx, binary, "input", "state", "--button", "left")
 			cmd.Env = s.rt.EnvList()
 			out, err := cmd.Output()
 			if err != nil {

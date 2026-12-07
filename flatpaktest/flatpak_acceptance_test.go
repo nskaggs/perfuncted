@@ -32,14 +32,14 @@ func testInstalledFlatpakCLI(t *testing.T, h *harness, sourceRoot, testRoot stri
 	}
 	t.Run("help and command discovery", func(t *testing.T) {
 		out, _ := run(t, appID, "--help")
-		for _, cmd := range []string{"a11y", "clipboard", "completion", "docs", "find", "info", "input", "output", "run", "screen", "session", "window"} {
+		for _, cmd := range []string{"a11y", "clipboard", "completion", "docs", "find", "info", "input", "output", "run", "screen", "screenshot", "session", "window"} {
 			if !strings.Contains(out, cmd+" ") {
 				t.Errorf("packaged CLI help missing %s: %s", cmd, out)
 			}
 		}
-		out, _ = run(t, appID, "screen", "--help")
-		if !strings.Contains(out, "grab-region") {
-			t.Fatalf("packaged screen help missing grab-region: %q", out)
+		out, _ = run(t, appID, "screenshot", "--help")
+		if !strings.Contains(out, "--rect") {
+			t.Fatalf("packaged screenshot help missing --rect: %q", out)
 		}
 	})
 	t.Run("argument error code", func(t *testing.T) {

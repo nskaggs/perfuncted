@@ -62,7 +62,7 @@ func certifyReleaseX11InputCommands(t *testing.T, ctx context.Context, s *suite,
 		if pressed {
 			command = "keydown"
 		}
-		run("input", command, "f8")
+		run(command, "f8")
 		state, err := xproto.QueryKeymap(conn).Reply()
 		if err != nil || state == nil {
 			t.Fatalf("native key state: %v", err)
@@ -76,7 +76,7 @@ func certifyReleaseX11InputCommands(t *testing.T, ctx context.Context, s *suite,
 		if pressed {
 			command = "mousedown"
 		}
-		run("input", command, "--button", "1", "--x", "150", "--y", "150")
+		run(command, "--button", "1", "--x", "150", "--y", "150")
 		state, err := xproto.QueryPointer(conn, root).Reply()
 		if err != nil || state == nil {
 			t.Fatalf("native button state: %v", err)
