@@ -251,3 +251,10 @@ func decimalIntVar(flags *pflag.FlagSet, target *int, name string, value int, us
 	*target = value
 	flags.Var((*decimalGeometryValue)(target), name, usage)
 }
+
+func validateCLIButton(button int) error {
+	if button < 1 || button > 3 {
+		return fmt.Errorf("unsupported mouse button %d (only 1=left,2=middle,3=right supported)", button)
+	}
+	return nil
+}

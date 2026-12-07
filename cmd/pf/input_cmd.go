@@ -556,6 +556,9 @@ func inputCmd(
 			if !flags.Changed("x") || !flags.Changed("y") {
 				return fmt.Errorf("click requires both --x and --y")
 			}
+			if err := validateCLIButton(button); err != nil {
+				return err
+			}
 			switch {
 			case windowMode:
 				return clickWindow(cmd)
@@ -567,8 +570,8 @@ func inputCmd(
 				}
 				return clickFromWindowCapture(cmd, openInputWindow, syncIf, clickWindowCapture, image.Pt(mx, my), button)
 			}
-			if clickRepeat < 0 {
-				return fmt.Errorf("click repeat count must not be negative")
+			if clickRepeat < 1 {
+				return fmt.Errorf("click repeat count must be positive")
 			}
 			// Reject invalid timings before opening a potentially
 			// authorization-prompting desktop input session.
@@ -576,15 +579,15 @@ func inputCmd(
 			if err != nil {
 				return err
 			}
+			if delay < 0 {
+				return fmt.Errorf("--delay must be non-negative")
+			}
 			pf, err := openPointer(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
 			repeat := clickRepeat
-			if repeat <= 0 {
-				repeat = 1
-			}
 			var timer *time.Timer
 			if delay > 0 && repeat > 1 {
 				timer = time.NewTimer(delay)
@@ -618,8 +621,8 @@ func inputCmd(
 	decimalIntVar(click.Flags(), &mx, "x", 0, "x coordinate")
 	decimalIntVar(click.Flags(), &my, "y", 0, "y coordinate")
 	decimalIntVar(click.Flags(), &button, "button", 1, "1=left 2=middle 3=right")
-	click.Flags().IntVar(&clickRepeat, "repeat", 1, "repeat count")
-	click.Flags().StringVar(&clickDelayFlag, "delay", "0", "delay between clicks")
+	click.Flags().IntVar(&clickRepeat, "repeat", 1, "positive repeat count")
+	click.Flags().StringVar(&clickDelayFlag, "delay", "0", "non-negative delay between clicks")
 
 	doubleClick := &cobra.Command{
 		Use:   "double-click",
@@ -738,6 +741,9 @@ func inputCmd(
 			if hasPosition != cmd.Flags().Changed("y") {
 				return fmt.Errorf("mousedown requires both --x and --y, or neither")
 			}
+			if err := validateCLIButton(mdButton); err != nil {
+				return err
+			}
 			pf, err := openPF(cmd.Context())
 			if err != nil {
 				return err
@@ -774,6 +780,9 @@ func inputCmd(
 			hasPosition := cmd.Flags().Changed("x")
 			if hasPosition != cmd.Flags().Changed("y") {
 				return fmt.Errorf("mouseup requires both --x and --y, or neither")
+			}
+			if err := validateCLIButton(muButton); err != nil {
+				return err
 			}
 			pf, err := openPF(cmd.Context())
 			if err != nil {
@@ -1011,6 +1020,9 @@ func inputHotkeyCmd(openObserver sessionOpener) *cobra.Command {
 		Short: "Listen for an authorized global shortcut or mouse-button event",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if timeout < 0 {
+				return fmt.Errorf("--timeout must be non-negative")
+			}
 			button := 0
 			switch buttonName {
 			case "":

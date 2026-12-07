@@ -313,7 +313,7 @@ func TestSyntheticInputExtendedCommandsAndClipboardIndependentCalls(t *testing.T
 		{"cursor", []string{"cursor"}, nil, "0,0"},
 		{"coordinate space", []string{"cursor", "--space"}, nil, "kind=global-logical"},
 		{"sync", []string{"sync"}, nil, ""},
-		{"repeat defaults one", []string{"click", "--x", "0", "--y", "0", "--repeat", "0"}, []string{"click:0,0"}, "clicked button 1"},
+		{"repeat defaults one", []string{"click", "--x", "0", "--y", "0"}, []string{"click:0,0"}, "clicked button 1"},
 		{"repeat three", []string{"click", "--x", "0", "--y", "0", "--repeat", "3"}, []string{"click:0,0", "click:0,0", "click:0,0"}, "clicked button 1"},
 		{"drag from explicit origin", []string{"drag", "--x1", "0", "--y1", "0", "--x2", "10", "--y2", "12"}, []string{"move:0,0", "mousedown", "move:10,12", "mouseup"}, "dragged 0,0 to 10,12"},
 	} {
@@ -464,6 +464,11 @@ func TestInputCLIRejectsPartialMouseCoordinatesAndNegativeClickRepeatsBeforeAuth
 		{"drag missing x2", []string{"drag", "--x1=0", "--y1=0", "--y2=7"}},
 		{"drag missing y2", []string{"drag", "--x1=0", "--y1=0", "--x2=5"}},
 		{"negative click repeat", []string{"click", "--x", "0", "--y", "0", "--repeat", "-2"}},
+		{"zero click repeat", []string{"click", "--x", "0", "--y", "0", "--repeat", "0"}},
+		{"negative click delay", []string{"click", "--x", "0", "--y", "0", "--repeat", "2", "--delay", "-1ms"}},
+		{"invalid click button", []string{"click", "--x", "0", "--y", "0", "--button", "4"}},
+		{"invalid mouse down button with coordinates", []string{"mousedown", "--x", "0", "--y", "0", "--button", "4"}},
+		{"invalid mouse up button with coordinates", []string{"mouseup", "--x", "0", "--y", "0", "--button", "0"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opened := 0
@@ -520,6 +525,7 @@ func TestInputHotkeyCLIValidatesBeforeOpeningSession(t *testing.T) {
 		{"bad chord", []string{"--combo", "Ctrl+"}, "unsupported key"},
 		{"bad event", []string{"--combo", "F8", "--event", "held"}, "unsupported transition"},
 		{"malformed flag", []string{"--combo", "F8", "--timeout", "bad"}, "invalid argument"},
+		{"negative timeout", []string{"--combo", "F8", "--timeout", "-1s"}, "non-negative"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
