@@ -83,7 +83,7 @@ func certifyReleaseCaptureClickX11(t *testing.T, ctx context.Context, s *suite, 
 		return origin
 	}
 	origin := clientOrigin()
-	run("window", "move", "--id", id, "--x", strconv.Itoa(before.ScreenRect.Min.X+220), "--y", "keep")
+	run("window", "move", "--id", id, "--x", strconv.Itoa(before.ScreenRect.Min.X+220))
 	for deadline := time.Now().Add(3 * time.Second); clientOrigin().DstX == origin.DstX; {
 		if time.Now().After(deadline) {
 			t.Fatal("native window did not move")
