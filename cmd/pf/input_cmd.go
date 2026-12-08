@@ -639,7 +639,7 @@ func inputCmd(
 			if validationErr := validateMotionFlags(cmd, opts); validationErr != nil {
 				return validationErr
 			}
-			pf, err := openPF(cmd.Context())
+			pf, err := openPointer(cmd.Context())
 			if err != nil {
 				return err
 			}
