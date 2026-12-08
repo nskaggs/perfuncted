@@ -29,6 +29,8 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | KWin | Get a window's frame bounds by ID | 5.45 | busctl 3.80 | 3 |
 | KWin | Read the active window's title with three clients | 7.97 | kdotool 6.15 | 3 |
 | KWin | List window metadata with three clients | 9.26 | kdotool running an inventory script 7.03 | 3 |
+| KWin | Activate a window by ID, through verified focus | 9.23 | kdotool 10.02 | 3 |
+| KWin | Request a graceful close by ID | 8.39 | kdotool 6.22 | 3 |
 | KWin | List virtual desktops and identify the current one | 6.13 | busctl 3.96 | 5 |
 | KWin | Switch virtual desktops | 5.82 | busctl 3.43 | 5 |
 | KWin | Full 1024 × 768 PNG with a static dialog | 68.62 | Spectacle 425.10 | 3 |
@@ -38,6 +40,8 @@ The suite checked window IDs, pointer coordinates, clipboard bytes, application 
 The KWin capture used ScreenShot2 authorization inside the test session. Spectacle ran in background mode with notifications suppressed. After one warmup per tool, each pair matched on 786,429 of 786,432 decoded pixels. At the three differing pixels, the RGB channels differed by at most one level out of 255 and alpha matched.
 
 The focus and desktop switch fixtures verified the final state for both commands. For Sway focus, Perfuncted validates the window before issuing the command and observes focus before returning. For the KWin switch, the Perfuncted CLI resolves the selector and confirms the transition. From invocation through the fixture's independent verification, the KWin switch medians were 9.70 ms for Perfuncted and 6.94 ms for busctl. The KWin queries include Perfuncted's Wayland compositor identification. For the Sway clipboard read, Perfuncted buffers the complete selection and checks its size before writing to standard output. The wl-paste command streams the selection.
+
+The KWin focus test includes GTK observing focus and the command returning. For graceful close, the fixture measured 35.32 ms for Perfuncted and 32.78 ms for kdotool from invocation through independently verified window disappearance. With Perfuncted's explicit `--verify`, those medians were 36.84 ms and 32.58 ms in a separate run. The close requests were sent to newly created GTK clients that exited normally on both arms.
 
 Most measurements used code at `51d9c1ef`. The X11 wait result uses the client-list event change in `73f9f5b7`. A separate paired run showed a reduction from 71.44 ms to 7.86 ms in time from window mapping to a verified result across 11 confirmation pairs. The wait checks the predicate again on each event hint and still polls for changes outside the client list.
 
