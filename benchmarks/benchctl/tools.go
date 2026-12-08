@@ -48,6 +48,8 @@ func toolPath(name string) string {
 	// A missing pin cannot silently fall back to PATH.
 	return "/nonexistent/pf-benchctl-unpinned/" + name
 }
+
+//nolint:gocyclo // Path resolution and the clean Go environment are checked independently.
 func verifyLegacyTools() error {
 	if tools.Path == "" {
 		return errors.New("missing legacy tool PATH contract")

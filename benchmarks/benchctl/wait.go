@@ -15,6 +15,7 @@ import (
 
 const waitTitle = "pf-benchctl-wait"
 
+//nolint:gocyclo // The timed child, map stimulus and independent result checks have distinct failure boundaries.
 func sampleWindowWait(ctx context.Context, f fixture, tool, bin string) error {
 	conn, root, err := native(ctx, f)
 	if err != nil {
@@ -57,14 +58,14 @@ func sampleWindowWait(ctx context.Context, f fixture, tool, bin string) error {
 	}
 	done := make(chan result, 1)
 	go func() {
-		err := cmd.Wait()
-		done <- result{at: time.Now(), err: err}
+		waitErr := cmd.Wait()
+		done <- result{at: time.Now(), err: waitErr}
 	}()
 	timer := time.NewTimer(35 * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case early := <-done:
-		return failure("verification", fmt.Errorf("wait completed before map: %v %s", early.err, stderr.String()))
+		return failure("verification", fmt.Errorf("wait completed before map: %w %s", early.err, stderr.String()))
 	case <-timer.C:
 	}
 	mapped := time.Now()
@@ -77,7 +78,7 @@ func sampleWindowWait(ctx context.Context, f fixture, tool, bin string) error {
 		return failure("setup", err)
 	}
 	if exit.err != nil || !exit.at.After(mapped) {
-		return failure("verification", fmt.Errorf("wait failed after map: %v %s", exit.err, stderr.String()))
+		return failure("verification", fmt.Errorf("wait failed after map: %w %s", exit.err, stderr.String()))
 	}
 	got := strings.TrimSpace(stdout.String())
 	if tool == "pf" {

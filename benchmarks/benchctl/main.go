@@ -42,8 +42,9 @@ type receipt struct {
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	if err := dispatch(ctx, os.Args[1:]); err != nil {
+	err := dispatch(ctx, os.Args[1:])
+	cancel()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -116,7 +117,7 @@ func readFixture(dir string) (fixture, error) {
 	if e != nil {
 		return f, e
 	}
-	if e = json.Unmarshal(b, &f); e != nil {
+	if e := json.Unmarshal(b, &f); e != nil {
 		return f, e
 	}
 	if f.Window == 0 || f.Distractor == 0 || f.Window == f.Distractor {
@@ -124,6 +125,8 @@ func readFixture(dir string) (fixture, error) {
 	}
 	return f, cleanEnv(dir, f.Display)
 }
+
+//nolint:gocyclo // Start, reset and stop each prove their own fixture postcondition.
 func hook(ctx context.Context, action, dir string) error {
 	if !filepath.IsAbs(dir) {
 		return errors.New("fixture directory must be absolute")
@@ -172,7 +175,7 @@ func hook(ctx context.Context, action, dir string) error {
 		if e == nil && strings.Contains(s, "ActiveState=failed") {
 			return nil
 		}
-		return fmt.Errorf("fixture not proved stopped: %v; %v; %s", stopErr, e, s)
+		return fmt.Errorf("fixture not proved stopped: %w; %w; %s", stopErr, e, s)
 	default:
 		return errors.New("unknown fixture action")
 	}
@@ -190,6 +193,8 @@ func createAuthority(dir string) error {
 	}
 	return os.WriteFile(filepath.Join(dir, "Xauthority"), buf.Bytes(), 0600)
 }
+
+//nolint:gocyclo // The fixture owns both processes, readiness and cleanup in a single ordered lifetime.
 func serve(ctx context.Context, dir, owner string) error {
 	if !ownerAlive(owner) {
 		return errors.New("fixture owner exited")
@@ -241,8 +246,8 @@ func serve(ctx context.Context, dir, owner string) error {
 		return e
 	}
 	display := ":" + strings.TrimSpace(line)
-	if e = cleanEnv(dir, display); e != nil {
-		return e
+	if envErr := cleanEnv(dir, display); envErr != nil {
+		return envErr
 	}
 	readyCtx, readyCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer readyCancel()
@@ -254,15 +259,15 @@ func serve(ctx context.Context, dir, owner string) error {
 		}
 		select {
 		case <-readyCtx.Done():
-			return fmt.Errorf("X server readiness: %w", readyCtx.Err())
+			return fmt.Errorf("X11 server readiness: %w", readyCtx.Err())
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
 	wm := exec.CommandContext(ctx, toolPath("openbox"), "--sm-disable")
 	wm.Stdout = os.Stderr
 	wm.Stderr = os.Stderr
-	if e = wm.Start(); e != nil {
-		return e
+	if startErr := wm.Start(); startErr != nil {
+		return startErr
 	}
 	defer func() { _ = wm.Process.Kill(); _ = wm.Wait() }()
 	wmCtx, wmCancel := context.WithTimeout(ctx, 10*time.Second)
@@ -271,9 +276,9 @@ func serve(ctx context.Context, dir, owner string) error {
 		c, err := xgb.NewConnDisplayContext(wmCtx, display)
 		if err == nil {
 			root := xproto.Setup(c).DefaultScreen(c).Root
-			ids, e := rootIDs(c, root, "_NET_SUPPORTING_WM_CHECK")
+			ids, probeErr := rootIDs(c, root, "_NET_SUPPORTING_WM_CHECK")
 			c.Close()
-			if e == nil && len(ids) == 1 && ids[0] != 0 {
+			if probeErr == nil && len(ids) == 1 && ids[0] != 0 {
 				break
 			}
 		}
@@ -293,28 +298,28 @@ func serve(ctx context.Context, dir, owner string) error {
 	if err != nil {
 		return err
 	}
-	if err = xproto.CreateWindowChecked(conn, screen.RootDepth, win, screen.Root, 50, 50, 320, 180, 0, xproto.WindowClassInputOutput, screen.RootVisual, xproto.CwBackPixel, []uint32{screen.WhitePixel}).Check(); err != nil {
-		return err
+	if createErr := xproto.CreateWindowChecked(conn, screen.RootDepth, win, screen.Root, 50, 50, 320, 180, 0, xproto.WindowClassInputOutput, screen.RootVisual, xproto.CwBackPixel, []uint32{screen.WhitePixel}).Check(); createErr != nil {
+		return createErr
 	}
-	if err = xproto.ChangePropertyChecked(conn, xproto.PropModeReplace, win, xproto.AtomWmName, xproto.AtomString, 8, uint32(len(title)), []byte(title)).Check(); err != nil {
-		return err
+	if nameErr := xproto.ChangePropertyChecked(conn, xproto.PropModeReplace, win, xproto.AtomWmName, xproto.AtomString, 8, uint32(len(title)), []byte(title)).Check(); nameErr != nil {
+		return nameErr
 	}
-	if err = xproto.MapWindowChecked(conn, win).Check(); err != nil {
-		return err
+	if mapErr := xproto.MapWindowChecked(conn, win).Check(); mapErr != nil {
+		return mapErr
 	}
 	distractor, err := xproto.NewWindowId(conn)
 	if err != nil {
 		return err
 	}
-	if err = xproto.CreateWindowChecked(conn, screen.RootDepth, distractor, screen.Root, 400, 50, 320, 180, 0, xproto.WindowClassInputOutput, screen.RootVisual, xproto.CwBackPixel, []uint32{screen.WhitePixel}).Check(); err != nil {
-		return err
+	if createErr := xproto.CreateWindowChecked(conn, screen.RootDepth, distractor, screen.Root, 400, 50, 320, 180, 0, xproto.WindowClassInputOutput, screen.RootVisual, xproto.CwBackPixel, []uint32{screen.WhitePixel}).Check(); createErr != nil {
+		return createErr
 	}
 	label := title + "-other"
-	if err = xproto.ChangePropertyChecked(conn, xproto.PropModeReplace, distractor, xproto.AtomWmName, xproto.AtomString, 8, uint32(len(label)), []byte(label)).Check(); err != nil {
-		return err
+	if nameErr := xproto.ChangePropertyChecked(conn, xproto.PropModeReplace, distractor, xproto.AtomWmName, xproto.AtomString, 8, uint32(len(label)), []byte(label)).Check(); nameErr != nil {
+		return nameErr
 	}
-	if err = xproto.MapWindowChecked(conn, distractor).Check(); err != nil {
-		return err
+	if mapErr := xproto.MapWindowChecked(conn, distractor).Check(); mapErr != nil {
+		return mapErr
 	}
 	f := fixture{Display: display, Window: uint32(win), Distractor: uint32(distractor)}
 	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -332,7 +337,7 @@ func serve(ctx context.Context, dir, owner string) error {
 		}
 		select {
 		case <-startup.Done():
-			return fmt.Errorf("managed window readiness: %w: %v", startup.Err(), last)
+			return fmt.Errorf("managed window readiness: %w: %w", startup.Err(), last)
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
@@ -341,10 +346,10 @@ func serve(ctx context.Context, dir, owner string) error {
 		return e
 	}
 	tmp := filepath.Join(dir, "ready.tmp")
-	if e = os.WriteFile(tmp, b, 0600); e != nil {
+	if e := os.WriteFile(tmp, b, 0600); e != nil {
 		return e
 	}
-	if e = os.Rename(tmp, filepath.Join(dir, "ready.json")); e != nil {
+	if e := os.Rename(tmp, filepath.Join(dir, "ready.json")); e != nil {
 		return e
 	}
 	<-ctx.Done()
@@ -360,11 +365,11 @@ func native(ctx context.Context, f fixture) (*xgb.Conn, xproto.Window, error) {
 func rootIDs(c *xgb.Conn, root xproto.Window, name string) ([]uint32, error) {
 	a, e := xproto.InternAtom(c, true, uint16(len(name)), name).Reply()
 	if e != nil || a == nil || a.Atom == 0 {
-		return nil, fmt.Errorf("missing atom %s: %v", name, e)
+		return nil, fmt.Errorf("missing atom %s: %w", name, e)
 	}
 	p, e := xproto.GetProperty(c, false, root, a.Atom, xproto.AtomWindow, 0, 1024).Reply()
 	if e != nil || p == nil || p.Format != 32 || p.BytesAfter != 0 || len(p.Value)%4 != 0 {
-		return nil, fmt.Errorf("invalid property %s: %v", name, e)
+		return nil, fmt.Errorf("invalid property %s: %w", name, e)
 	}
 	ids := make([]uint32, len(p.Value)/4)
 	for i := range ids {
@@ -380,18 +385,18 @@ func verifyState(ctx context.Context, f fixture, x, y int) error {
 	defer c.Close()
 	ids, e := rootIDs(c, root, "_NET_ACTIVE_WINDOW")
 	if e != nil || len(ids) != 1 || ids[0] != f.Window {
-		return fmt.Errorf("fixture focus not verified: %v %v", ids, e)
+		return fmt.Errorf("fixture focus not verified: %v %w", ids, e)
 	}
 	ids, e = rootIDs(c, root, "_NET_CLIENT_LIST")
 	if e != nil || !sameIDs(ids, []uint32{f.Window, f.Distractor}) {
-		return fmt.Errorf("fixture inventory not verified: %v %v", ids, e)
+		return fmt.Errorf("fixture inventory not verified: %v %w", ids, e)
 	}
 	return verifyPointer(c, root, x, y)
 }
 func verifyPointer(c *xgb.Conn, root xproto.Window, x, y int) error {
 	p, e := xproto.QueryPointer(c, root).Reply()
 	if e != nil || p == nil || int(p.RootX) != x || int(p.RootY) != y || p.Mask&0x1f00 != 0 {
-		return fmt.Errorf("pointer/reset not verified: %v %v", p, e)
+		return fmt.Errorf("pointer/reset not verified: %v %w", p, e)
 	}
 	return nil
 }
@@ -401,6 +406,7 @@ type windowResult struct {
 	Title string
 }
 
+//nolint:gocyclo // The workload and peer dispatch entries are independent.
 func sample(ctx context.Context, bin, workload string) error {
 	f, e := readFixture(os.Getenv("BENCHCTL_FIXTURE_DIR"))
 	if e != nil {
@@ -484,6 +490,8 @@ func sample(ctx context.Context, bin, workload string) error {
 	verified := float64(time.Since(start)) / float64(time.Millisecond)
 	return emit(receipt{OK: true, Value: &wall, Diagnostics: map[string]float64{"command_cpu_ms": cpu, "verified_ms": verified}})
 }
+
+//nolint:gocyclo // Each workload checks a different output contract.
 func verifyOutput(ctx context.Context, f fixture, tool, workload string, out []byte) error {
 	s := strings.TrimSpace(string(out))
 	match := func(w windowResult) bool { return w.ID == uint64(f.Window) && w.Title == title }

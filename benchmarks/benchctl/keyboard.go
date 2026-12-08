@@ -20,15 +20,15 @@ func sampleX11Keyboard(ctx context.Context, f fixture, workload, tool, bin strin
 	}
 	defer conn.Close()
 	target := xproto.Window(f.Window)
-	if err := xproto.ChangeWindowAttributesChecked(conn, target, xproto.CwEventMask,
-		[]uint32{xproto.EventMaskKeyPress | xproto.EventMaskKeyRelease}).Check(); err != nil {
-		return failure("setup", err)
+	if selectErr := xproto.ChangeWindowAttributesChecked(conn, target, xproto.CwEventMask,
+		[]uint32{xproto.EventMaskKeyPress | xproto.EventMaskKeyRelease}).Check(); selectErr != nil {
+		return failure("setup", selectErr)
 	}
 	setup := xproto.Setup(conn)
 	mapping, err := xproto.GetKeyboardMapping(conn, setup.MinKeycode,
 		byte(setup.MaxKeycode-setup.MinKeycode+1)).Reply()
 	if err != nil || mapping == nil || mapping.KeysymsPerKeycode == 0 {
-		return failure("setup", fmt.Errorf("cannot obtain X11 keymap: %v", err))
+		return failure("setup", fmt.Errorf("cannot obtain X11 keymap: %w", err))
 	}
 	symbols := make(map[xproto.Keycode]xproto.Keysym)
 	width := int(mapping.KeysymsPerKeycode)
@@ -52,27 +52,34 @@ func sampleX11Keyboard(ctx context.Context, f fixture, workload, tool, bin strin
 	if err != nil {
 		return failure("verification", err)
 	}
+	if verifyErr := verifyKeyboardInput(conn, root, target, payload, symbols); verifyErr != nil {
+		return failure("verification", verifyErr)
+	}
+	verified := float64(time.Since(start)) / float64(time.Millisecond)
+	return emit(receipt{OK: true, Value: &elapsed, Diagnostics: map[string]float64{"verified_ms": verified}})
+}
+
+func verifyKeyboardInput(conn *xgb.Conn, root, target xproto.Window, payload string, symbols map[xproto.Keycode]xproto.Keysym) error {
 	// Fence the independent observer before inspecting its event queue.
 	if _, err := xproto.QueryPointer(conn, root).Reply(); err != nil {
-		return failure("verification", err)
+		return err
 	}
 	for _, character := range payload {
 		event, err := nextKeyboardEvent(conn)
 		press, ok := event.(xproto.KeyPressEvent)
 		if err != nil || !ok || press.Event != target || press.State != 0 || symbols[press.Detail] != xproto.Keysym(character) {
-			return failure("verification", fmt.Errorf("invalid press for %q: %v %v", character, event, err))
+			return fmt.Errorf("invalid press for %q: %v %w", character, event, err)
 		}
 		event, err = nextKeyboardEvent(conn)
 		release, ok := event.(xproto.KeyReleaseEvent)
 		if err != nil || !ok || release.Event != target || release.Detail != press.Detail {
-			return failure("verification", fmt.Errorf("invalid release for %q: %v %v", character, event, err))
+			return fmt.Errorf("invalid release for %q: %v %w", character, event, err)
 		}
 	}
 	if event, err := nextKeyboardEvent(conn); event != nil || err != nil {
-		return failure("verification", fmt.Errorf("unexpected additional key event: %v %v", event, err))
+		return fmt.Errorf("unexpected additional key event: %v %w", event, err)
 	}
-	verified := float64(time.Since(start)) / float64(time.Millisecond)
-	return emit(receipt{OK: true, Value: &elapsed, Diagnostics: map[string]float64{"verified_ms": verified}})
+	return nil
 }
 
 func nextKeyboardEvent(conn *xgb.Conn) (xgb.Event, xgb.Error) {

@@ -28,6 +28,8 @@ type goContract struct {
 
 // Resolve automatic toolchain selection only at initialization, then invoke
 // that exact toolchain with a clean, explicit build environment thereafter.
+//
+//nolint:gocyclo // Each toolchain identity check rejects missing or changed build inputs.
 func resolveGoContract(ctx context.Context, repo, launcher string) (goContract, error) {
 	cmd := exec.CommandContext(ctx, launcher, "env", "GOROOT")
 	cmd.Dir = repo
@@ -66,8 +68,8 @@ func resolveGoContract(ctx context.Context, repo, launcher string) (goContract, 
 	}
 	for _, name := range []string{"VERSION", "go.env"} {
 		p := filepath.Join(root, name)
-		if _, err := os.Stat(p); err != nil {
-			return goContract{}, err
+		if _, statErr := os.Stat(p); statErr != nil {
+			return goContract{}, statErr
 		}
 		g.Pins = append(g.Pins, p)
 	}

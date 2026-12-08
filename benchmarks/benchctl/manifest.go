@@ -21,6 +21,7 @@ func resolvedTool(name string) (string, error) {
 	return filepath.EvalSymlinks(p)
 }
 
+//nolint:gocyclo // The profiles pin different tools, source inputs and fixture contracts.
 func manifest(ctx context.Context, args []string) error {
 	if len(args) < 2 {
 		return errors.New("manifest MODE REPO [CASES...]")
@@ -79,9 +80,9 @@ func manifest(ctx context.Context, args []string) error {
 		c["fixture_command"] = []string{self, "hook"}
 		c["resource_locks"] = []string{"desktop"}
 		for _, t := range []string{"Xvfb", "openbox", "xdotool", "systemctl", "systemd-run"} {
-			p, e := resolvedTool(t)
-			if e != nil {
-				return e
+			p, resolveErr := resolvedTool(t)
+			if resolveErr != nil {
+				return resolveErr
 			}
 			pins = append(pins, p)
 			toolPaths[t] = p
@@ -116,9 +117,9 @@ func manifest(ctx context.Context, args []string) error {
 		c["command"] = []string{self, "legacy"}
 		c["resource_locks"] = []string{"desktop"}
 		cmd := exec.CommandContext(ctx, "git", "-C", repo, "ls-files", "-z", "--", "benchmarks/competitive")
-		out, e := cmd.Output()
-		if e != nil {
-			return e
+		out, outputErr := cmd.Output()
+		if outputErr != nil {
+			return outputErr
 		}
 		for _, p := range strings.Split(string(out), "\x00") {
 			if filepath.Ext(p) == ".md" || filepath.Base(p) == "README.txt" {
@@ -133,29 +134,29 @@ func manifest(ctx context.Context, args []string) error {
 			return errors.New("go profile requires PACKAGE BENCHMARK VERIFY_TEST ITERATIONS")
 		}
 		pkg, bench, test := cases[0], cases[1], cases[2]
-		n, e := strconv.Atoi(cases[3])
-		if e != nil || n < 1 {
+		n, parseErr := strconv.Atoi(cases[3])
+		if parseErr != nil || n < 1 {
 			return errors.New("invalid iterations")
 		}
 		cmd := goBuild.command(ctx, "list", "-f", "{{.Dir}}", pkg)
 		cmd.Dir = repo
-		out, e := cmd.Output()
-		if e != nil {
-			return e
+		out, outputErr := cmd.Output()
+		if outputErr != nil {
+			return outputErr
 		}
 		dir := strings.TrimSpace(string(out))
-		rel, e := filepath.Rel(repo, dir)
-		if e != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		rel, relErr := filepath.Rel(repo, dir)
+		if relErr != nil || rel == ".." || strings.HasPrefix(rel, "../") {
 			return errors.New("benchmark package outside repository")
 		}
-		tests, e := filepath.Glob(filepath.Join(dir, "*_test.go"))
-		if e != nil || len(tests) == 0 {
+		tests, globErr := filepath.Glob(filepath.Join(dir, "*_test.go"))
+		if globErr != nil || len(tests) == 0 {
 			return errors.New("benchmark package has no tests")
 		}
 		pins = append(pins, tests...)
 		td := filepath.Join(dir, "testdata")
-		if _, e := os.Stat(td); e == nil {
-			if e = filepath.WalkDir(td, func(p string, d os.DirEntry, e error) error {
+		if _, statErr := os.Stat(td); statErr == nil {
+			if walkErr := filepath.WalkDir(td, func(p string, d os.DirEntry, e error) error {
 				if e != nil {
 					return e
 				}
@@ -163,8 +164,8 @@ func manifest(ctx context.Context, args []string) error {
 					pins = append(pins, p)
 				}
 				return nil
-			}); e != nil {
-				return e
+			}); walkErr != nil {
+				return walkErr
 			}
 		}
 		c["build"] = goBuild.build(envPath, "test", "-c", "-o", "{output}", pkg)

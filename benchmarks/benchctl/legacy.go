@@ -27,6 +27,7 @@ type legacyRow struct {
 	Observed     *float64 `json:"observed_ms"`
 }
 
+//nolint:gocyclo // Isolated desktop fixtures and Go benchmarks retain distinct input contracts.
 func legacy(ctx context.Context, bin, workload string) error {
 	if err := verifyLegacyTools(); err != nil {
 		return failure("setup", err)
@@ -150,6 +151,7 @@ func swayPeer(name string) string {
 	}
 }
 
+//nolint:gocyclo // Peer validation, fixture execution and receipt decoding fail independently.
 func focusedLegacy(ctx context.Context, bin, family, name string) error {
 	dir := os.Getenv("BENCHCTL_EVIDENCE_DIR")
 	if !filepath.IsAbs(dir) || strings.TrimSpace(name) == "" {
@@ -190,8 +192,11 @@ func focusedLegacy(ctx context.Context, bin, family, name string) error {
 		fixtureBin, rowTool, searchPath = tools.FixturePF, label, peerDir+":"+tools.Path
 	}
 	out := filepath.Join(dir, "focused")
-	args := []string{"benchmarks/competitive/run.sh", "--binary", fixtureBin, "--suite", family, "--case", name, "--reps", "1", "--compact", "--reuse-executables", "--out", out}
-	cmd := exec.CommandContext(ctx, toolPath("bash"), append(args, referenceArgs...)...)
+	fixtureArgs := [...]string{"benchmarks/competitive/run.sh", "--binary", fixtureBin, "--suite", family, "--case", name, "--reps", "1", "--compact", "--reuse-executables", "--out", out}
+	args := make([]string, 0, len(fixtureArgs)+len(referenceArgs))
+	args = append(args, fixtureArgs[:]...)
+	args = append(args, referenceArgs...)
+	cmd := exec.CommandContext(ctx, toolPath("bash"), args...)
 	cmd.Env = append(cmd.Environ(), "PATH="+searchPath, "PF_SWAY_BENCH_SCREEN="+swayScreen)
 	log, e := os.Create(filepath.Join(dir, "fixture.log"))
 	if e != nil {
