@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/pftest"
 )
 
@@ -134,6 +135,26 @@ func TestExplicitPasteCommand(t *testing.T) {
 	})
 	if code != 0 || out != "" || stderr != "" || cb.Text != "café {ctrl+s}" || len(in.Calls) != 1 || in.Calls[0] != "type:{ctrl+v}" {
 		t.Fatalf("paste output=%q stderr=%q code=%d clipboard=%q input=%v", out, stderr, code, cb.Text, in.Calls)
+	}
+}
+
+func TestPasteCLIUsesNativeOwnerWithGlobalFlagBeforeCommand(t *testing.T) {
+	ctx := context.WithValue(context.Background(), processExitContextKey{}, true)
+	in := &pftest.Inputter{}
+	cb := &pftest.Clipboard{}
+	code := runWithFactory(ctx, []string{"--input-backend", "remote-desktop", "paste", "café"}, func(cfg *cliConfig) sessionOpener {
+		if cfg.inputBackend != "remote-desktop" {
+			t.Fatalf("input backend = %q", cfg.inputBackend)
+		}
+		return func(ctx context.Context) (*perfuncted.Session, error) {
+			if contextutil.ClipboardOwnerExecutable(ctx) == "" {
+				t.Fatal("paste opened without the native clipboard owner")
+			}
+			return pftest.New(nil, in, nil, cb), nil
+		}
+	})
+	if code != 0 || cb.Text != "café" || len(in.Calls) != 1 || in.Calls[0] != "type:{ctrl+v}" {
+		t.Fatalf("paste code=%d clipboard=%q input=%v", code, cb.Text, in.Calls)
 	}
 }
 

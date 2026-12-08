@@ -49,11 +49,6 @@ func main() {
 		runtime.GOMAXPROCS(1)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	if clipboardOwnerCommand(args) {
-		if path, err := os.Executable(); err == nil {
-			ctx = contextutil.WithClipboardOwnerExecutable(ctx, path)
-		}
-	}
 	// The first signal requests cleanup. Restore normal signal handling so a
 	// stalled operation (for example a stdin read) can still be terminated.
 	context.AfterFunc(ctx, stop)
@@ -62,11 +57,14 @@ func main() {
 	os.Exit(run(context.WithValue(ctx, processExitContextKey{}, true), args))
 }
 
-// The explicit clipboard-writing commands (including scripts) can serve
-// native Wayland selection ownership through this executable.
-func clipboardOwnerCommand(args []string) bool {
-	return len(args) >= 2 && (args[0] == "clipboard" && args[1] == "set" ||
-		args[0] == "paste" || args[0] == "run")
+// Clipboard-writing commands can serve a Wayland selection through the CLI.
+func withCLIClipboardOwner(ctx context.Context) context.Context {
+	if ctx.Value(processExitContextKey{}) == true {
+		if path, err := os.Executable(); err == nil {
+			return contextutil.WithClipboardOwnerExecutable(ctx, path)
+		}
+	}
+	return ctx
 }
 
 //nolint:gocyclo // Declarative exact-command dispatch predicates are independent routes, not nested protocol state.

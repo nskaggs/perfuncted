@@ -210,6 +210,7 @@ func runScript(
 	openPF sessionOpener, cfg *cliConfig, workflowID string, inputOnly bool,
 	inputOnlyOpen ...sessionOpener,
 ) error {
+	ctx = withCLIClipboardOwner(ctx)
 	var r io.Reader
 	pointerQueries := 0
 	var pointerSteps []pointerStep
