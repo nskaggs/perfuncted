@@ -9,7 +9,6 @@
 *.md
 !/README.md
 !/CONTRIBUTING.md
-!/benchmarks/competitive/performance.md
 !/third_party/xgb/README.md
 !/internal/third_party/xgb/LOCAL_CHANGES.md
 /docs-cli/
@@ -44,14 +43,10 @@ coverage*.out
 /plans/
 /evidence/
 
-# Local benchmark archives and Python bytecode
-/benchmarks/competitive/historical/
-/benchmarks/competitive/__pycache__/
+# Local benchmarks and evidence
+/benchmarks/
 
 # Local benchmark results (never commit raw measurements)
-/benchmarks/desktop-baseline.txt
-/benchmarks/performance-*.txt
-/benchmarks/performance-*.md
 /benchmark-results/
 /benchmarks.txt
 /focused-benchmarks.txt
