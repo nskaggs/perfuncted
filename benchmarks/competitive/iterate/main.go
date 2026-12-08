@@ -274,8 +274,6 @@ type report struct {
 	Regress             float64           `json:"regression_margin_percent"`
 	SharedHost          bool              `json:"shared_host,omitempty"`
 	MaxCPUPressureDelta *float64          `json:"max_cpu_pressure_delta_pct,omitempty"`
-	ScreenOptions       *screenOptions    `json:"screen_options,omitempty"`
-	ScreenEvidence      string            `json:"screen_evidence,omitempty"`
 }
 
 func main() {
@@ -285,9 +283,6 @@ func main() {
 		case "build":
 			os.Args = append(os.Args[:1], os.Args[2:]...)
 			action = runBuild
-		case "scorecard":
-			os.Args = append(os.Args[:1], os.Args[2:]...)
-			action = runScorecard
 		case "qualification":
 			os.Args = append(os.Args[:1], os.Args[2:]...)
 			action = reportQualification
@@ -320,32 +315,25 @@ func benchmarkBuild(path string) *exec.Cmd {
 }
 
 type runOptions struct {
-	cases, gainCases selection
-	r                runner
-	gain, regress    float64
-	screen, confirm  int
-	measure          bool
-	screenReceipt    string
+	cases         selection
+	r             runner
+	gain, regress float64
+	screen        int
 }
 
 func parseRunOptions() (runOptions, error) {
 	var opts runOptions
 	flag.Var(&opts.cases, "workload", "repeat SUITE:CASE[#VARIANT][@command|cpu|observed|received|verified]")
-	flag.Var(&opts.gainCases, "gain-workload", "repeat selected workloads that can trigger promotion; others guard against regressions")
 	flag.Var(&opts.r.commandOptions, "command-arg", "repeat a commands.py fixture option such as --a11y-background=24")
 	flag.StringVar(&opts.r.out, "out", "", "new evidence directory")
 	flag.StringVar(&opts.r.reference, "reference", "", "required previous Perfuncted executable")
 	flag.StringVar(&opts.r.candidate, "candidate", "", "optional prebuilt Perfuncted executable")
 	flag.StringVar(&opts.r.artifacts, "artifacts", "", "shared content-addressed executable directory on the evidence filesystem")
-	flag.StringVar(&opts.screenReceipt, "screen-evidence", "", "confirm an eligible retained screen-only decision")
-	flag.BoolVar(&opts.measure, "measure", false, "collect an unconditional measured stage without a promotion verdict")
 	flag.BoolVar(&opts.r.singleBuild, "single-build", false, "time the candidate once per trial, using an identical reference only for fixture setup")
 	flag.BoolVar(&opts.r.inputOnly, "batch-input-only", false, "use the existing input-only workload option for batch cases")
 	flag.BoolVar(&opts.r.sharedHost, "shared-host", false, "measure child CPU and command latency together; both guard promotion")
 	flag.Float64Var(&opts.r.maxCPUPressureDelta, "max-cpu-pressure-delta-pct", -1, "optional maximum pre-trial host CPU PSI difference in percentage points; -1 disables gate")
-	flag.IntVar(&opts.screen, "screen", 7, "measured trials per tool and workload during screening")
-	flag.IntVar(&opts.confirm, "confirm", 31, "fresh trials per tool and workload for promising changes; 0 screens only")
-	flag.Float64Var(&opts.gain, "gain-percent", 0, "optional minimum reduction in paired latency")
+	flag.IntVar(&opts.screen, "trials", 7, "measured trials per tool and workload")
 	flag.Float64Var(&opts.regress, "regression-percent", 5, "largest acceptable paired latency increase")
 	flag.Parse()
 	err := opts.validate()
@@ -355,9 +343,7 @@ func parseRunOptions() (runOptions, error) {
 func (opts *runOptions) normalizeCases(cases selection) selection {
 	if opts.r.sharedHost {
 		cases = withWorkGuards(cases)
-		if opts.measure {
-			cases = withMetricCompanions(cases, "verified")
-		}
+		cases = withMetricCompanions(cases, "verified")
 		explicit := false
 		flag.Visit(func(f *flag.Flag) {
 			if f.Name == "max-cpu-pressure-delta-pct" {
@@ -371,47 +357,32 @@ func (opts *runOptions) normalizeCases(cases selection) selection {
 	return cases
 }
 
-func validateTrialOptions(screen, confirm int, gain, regress float64, measure bool) error {
-	if screen < 3 || screen > 200 || (!measure && (confirm < 0 || confirm > 200 || (confirm != 0 && confirm <= screen))) ||
-		!(gain >= 0 && gain < 100) || !(regress > 0 && regress < 100) {
-		return errors.New("use 3–200 screen trials, more confirmation trials (or 0), a gain from 0 to under 100%, and a regression margin between 0 and 100%")
+func validateTrialOptions(trials int, regress float64) error {
+	if trials < 3 || trials > 200 || !(regress > 0 && regress < 100) {
+		return errors.New("use 3–200 trials and a regression margin between 0 and 100%")
 	}
 	return nil
 }
 
 func (opts *runOptions) validate() error {
-	r, cases, gainCases := &opts.r, opts.cases, opts.gainCases
-	measure, screenReceipt := opts.measure, opts.screenReceipt
-	confirm := opts.confirm
-	r.stopUnrankableKeyboardPeers = !measure
-	if flag.NArg() != 0 || len(cases) == 0 || r.out == "" || r.reference == "" {
+	r := &opts.r
+	if flag.NArg() != 0 || len(opts.cases) == 0 || r.out == "" || r.reference == "" {
 		flag.Usage()
 		return errors.New("provide an output directory, a reference binary and at least one workload")
 	}
-	if screenReceipt != "" && (measure || confirm == 0 || r.candidate == "") {
-		return errors.New("--screen-evidence requires a prebuilt candidate and fresh confirmation trials")
+	if r.singleBuild && r.candidate == "" {
+		return errors.New("--single-build requires a prebuilt candidate identical to the reference")
 	}
-	if measure && len(gainCases) != 0 {
-		return errors.New("gain workloads are only used for candidate decisions")
-	}
-	if r.singleBuild && (!measure || r.candidate == "") {
-		return errors.New("--single-build requires --measure and a prebuilt candidate identical to the reference")
-	}
-	return opts.validateSelection(cases, gainCases)
+	return opts.validateSelection(opts.cases)
 }
 
-func (opts *runOptions) validateSelection(cases, gainCases selection) error {
+func (opts *runOptions) validateSelection(cases selection) error {
 	r := &opts.r
 	cases = opts.normalizeCases(cases)
 	if r.maxCPUPressureDelta < -1 || r.maxCPUPressureDelta > 100 || math.IsNaN(r.maxCPUPressureDelta) {
 		return errors.New("invalid CPU pressure delta")
 	}
-	for _, target := range gainCases {
-		if !slices.Contains(cases, target) {
-			return fmt.Errorf("gain workload %s must also be selected with --workload", target)
-		}
-	}
-	if err := validateTrialOptions(opts.screen, opts.confirm, opts.gain, opts.regress, opts.measure); err != nil {
+	if err := validateTrialOptions(opts.screen, opts.regress); err != nil {
 		return err
 	}
 	opts.cases = cases
@@ -420,8 +391,7 @@ func (opts *runOptions) validateSelection(cases, gainCases selection) error {
 
 func (opts *runOptions) initializeReport() (report, error) {
 	r := &opts.r
-	cases, gainCases, gain, regress := opts.cases, opts.gainCases, opts.gain, opts.regress
-	measure, confirm, screenReceipt := opts.measure, opts.confirm, opts.screenReceipt
+	cases, gain, regress := opts.cases, opts.gain, opts.regress
 	var err error
 	if r.out, err = filepath.Abs(r.out); err != nil {
 		return report{}, err
@@ -437,10 +407,7 @@ func (opts *runOptions) initializeReport() (report, error) {
 		return report{}, fmt.Errorf("create new evidence directory: %w", err)
 	}
 	result := report{Verdict: "inconclusive", Revision: strings.TrimSpace(string(rev)),
-		Binaries: make(map[string]string), Fixture: fixtureSettings(cases), Gain: gain, GainCases: gainCases, Regress: regress, SharedHost: r.sharedHost}
-	if !measure && (confirm == 0 || screenReceipt != "") {
-		result.ScreenOptions = &screenOptions{InputOnly: r.inputOnly, CommandArgs: r.commandOptions}
-	}
+		Binaries: make(map[string]string), Fixture: fixtureSettings(cases), Gain: gain, Regress: regress, SharedHost: r.sharedHost}
 	if r.maxCPUPressureDelta >= 0 {
 		result.MaxCPUPressureDelta = &r.maxCPUPressureDelta
 	}
@@ -504,50 +471,6 @@ func (opts runOptions) measureReport(result *report) {
 	}
 }
 
-func (opts runOptions) screenReport(result *report) error {
-	r, cases, screen, gain, regress := opts.r, opts.cases, opts.screen, opts.gain, opts.regress
-	screenReceipt := opts.screenReceipt
-	if screenReceipt != "" {
-		if err := reuseScreen(screenReceipt, result, cases, screen); err != nil {
-			result.Reason = err.Error()
-			return errors.Join(err, saveReport(r.out, *result))
-		}
-	} else {
-		result.Screen = r.stage(cases, "screen", screen, gain, regress)
-	}
-	return opts.decideScreen(result)
-}
-
-func (opts runOptions) decideScreen(result *report) error {
-	r, cases, confirm, gain, regress, gainCases := opts.r, opts.cases, opts.confirm, opts.gain, opts.regress, opts.gainCases
-	failed, reason := defects(result.Screen)
-	index := regressionIndex(result.Screen)
-	switch {
-	case failed || reason != "":
-		result.Reason = reason
-		if failed {
-			result.Verdict = "reject"
-		}
-	case index >= 0:
-		result.Verdict = "reject"
-		result.Reason = "screen found a regression in " + result.Screen[index].Workload.String()
-	case !slices.ContainsFunc(result.Screen, func(row comparison) bool {
-		return gainCases.includes(row.Workload) && row.Delta < -gain
-	}):
-		result.Reason = "screen found no qualifying gain in the targeted workloads"
-	case confirm == 0:
-		result.Reason = screenOnlyReason
-	default:
-		result.Reason = "screen found a promising gain; confirmation pending"
-		if err := saveReport(r.out, *result); err != nil {
-			return err
-		}
-		result.Confirm = r.stage(cases, "confirm", confirm, gain, regress)
-		result.Verdict, result.Reason = decide(result.Confirm, gainCases)
-	}
-	return nil
-}
-
 func run() error {
 	opts, err := parseRunOptions()
 	if err != nil {
@@ -557,7 +480,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	r, cases, measure, screenReceipt := &opts.r, opts.cases, opts.measure, opts.screenReceipt
+	r, cases := &opts.r, opts.cases
 	if err := r.prepare(cases); err != nil {
 		result.Reason = err.Error()
 		if writeErr := saveReport(r.out, result); writeErr != nil {
@@ -572,22 +495,8 @@ func run() error {
 	if r.singleBuild && result.Binaries["candidate"] != result.Binaries["reference"] {
 		return errors.New("--single-build requires identical candidate and reference executables")
 	}
-	if !measure && screenReceipt == "" && result.Binaries["candidate"] == result.Binaries["reference"] {
-		// Sampling an identical executable pair cannot establish a source
-		// improvement. Retain both identities without starting any fixtures.
-		result.Reason = "candidate executable matches the reference byte for byte"
-		if err := saveReport(r.out, result); err != nil {
-			return err
-		}
-		fmt.Printf("%s | %s | evidence %s\n", result.Verdict, result.Reason, r.out)
-		return nil
-	}
 	r.recordKWinSettings(&result)
-	if measure {
-		opts.measureReport(&result)
-	} else if err := opts.screenReport(&result); err != nil {
-		return err
-	}
+	opts.measureReport(&result)
 	return r.finishReport(result)
 }
 
@@ -1430,52 +1339,6 @@ func signTail(total, support int) float64 {
 		term *= float64(total-i) / float64(i+1)
 	}
 	return min(1, sum)
-}
-
-func defects(rows []comparison) (bool, string) {
-	for _, row := range rows {
-		if row.Failed {
-			return true, row.Workload.String() + " " + row.Issue
-		}
-	}
-	for _, row := range rows {
-		if row.Issue != "" {
-			return false, row.Workload.String() + " " + row.Issue
-		}
-	}
-	return false, ""
-}
-
-func regressionIndex(rows []comparison) int {
-	proof := 0.05 / float64(len(rows))
-	return slices.IndexFunc(rows, func(row comparison) bool { return row.RegressionP <= proof })
-}
-
-func decide(rows []comparison, gainCases selection) (string, string) {
-	if failed, reason := defects(rows); failed {
-		return "reject", reason
-	} else if reason != "" {
-		return "inconclusive", reason
-	}
-	if index := regressionIndex(rows); index >= 0 {
-		return "reject", rows[index].Workload.String() + " exceeded the regression margin"
-	}
-	// Correct gain claims across the predeclared targets. Non-regression
-	// must hold on every workload, so each guard uses the full 5% threshold.
-	targets := len(gainCases)
-	if targets == 0 {
-		targets = len(rows)
-	}
-	proof := 0.05 / float64(targets)
-	if !slices.ContainsFunc(rows, func(row comparison) bool {
-		return gainCases.includes(row.Workload) && row.GainP <= proof
-	}) {
-		return "inconclusive", "confirmation did not establish a qualifying gain"
-	}
-	if index := slices.IndexFunc(rows, func(row comparison) bool { return row.GuardP > 0.05 }); index >= 0 {
-		return "inconclusive", "confirmation could not rule out a regression in " + rows[index].Workload.String()
-	}
-	return "accept", "confirmed a gain with all selected workloads inside the regression margin"
 }
 
 func printComparison(row comparison) {

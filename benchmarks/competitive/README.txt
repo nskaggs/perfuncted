@@ -27,9 +27,7 @@ Compare a candidate with another Perfuncted binary built using identical flags:
     CGO_ENABLED=0 go build -ldflags='-s -w' -o /tmp/pf-candidate ./cmd/pf
     benchmarks/competitive/run.sh --binary /tmp/pf-candidate --reference /path/to/reference/pf --suite batch --case '100 moves single process'
 
-Screen and confirm focused changes (the reference is an existing binary):
-
-    benchmarks/competitive/iterate.sh --reference /path/to/reference/pf --out /tmp/pf-comparison --workload 'command:a11y apps'
+Screen and confirm focused changes with Benchctl (see ../benchctl/README.md).
 
 For the complete qualification catalog and full checkpoint comparison:
 

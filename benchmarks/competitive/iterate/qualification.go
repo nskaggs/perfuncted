@@ -41,7 +41,7 @@ func reportQualification() error {
 	catalog := flag.String("catalog", "", "expected current catalog TSV")
 	flag.Parse()
 	if flag.NArg() == 0 {
-		return errors.New("usage: iterate.sh qualification QUALIFICATION_ROOT [PROFILE_RUN_ROOT ...]")
+		return errors.New("usage: go run ./benchmarks/competitive/iterate qualification QUALIFICATION_ROOT [PROFILE_RUN_ROOT ...]")
 	}
 	q := qualificationReport{results: make(map[qualificationCase]*qualificationResult)}
 	for _, root := range flag.Args() {

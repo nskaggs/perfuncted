@@ -28,8 +28,9 @@ const title = "pf-benchctl-target"
 const targetX, targetY = 250, 200
 
 type fixture struct {
-	Display string
-	Window  uint32
+	Distractor uint32
+	Display    string
+	Window     uint32
 }
 type receipt struct {
 	OK          bool               `json:"ok"`
@@ -50,6 +51,12 @@ func main() {
 func emit(r receipt) error                 { return json.NewEncoder(os.Stdout).Encode(r) }
 func failure(kind string, err error) error { return emit(receipt{Failure: kind, Message: err.Error()}) }
 func dispatch(ctx context.Context, args []string) error {
+	if len(args) > 2 && args[0] == "tools" {
+		if err := loadTools(args[1]); err != nil {
+			return err
+		}
+		args = args[2:]
+	}
 	if len(args) > 0 && args[0] == "manifest" {
 		return manifest(ctx, args[1:])
 	}
@@ -112,7 +119,7 @@ func readFixture(dir string) (fixture, error) {
 	if e = json.Unmarshal(b, &f); e != nil {
 		return f, e
 	}
-	if f.Window == 0 {
+	if f.Window == 0 || f.Distractor == 0 || f.Window == f.Distractor {
 		return f, errors.New("missing fixture window")
 	}
 	return f, cleanEnv(dir, f.Display)
@@ -131,7 +138,7 @@ func hook(ctx context.Context, action, dir string) error {
 		if e != nil {
 			return e
 		}
-		_, e = run(ctx, "systemd-run", "--user", "--quiet", "--collect", "--unit="+unit(dir), "--property=RuntimeMaxSec=1800", "--property=TimeoutStopSec=5s", "--property=KillMode=control-group", "--property=StandardOutput=append:"+filepath.Join(dir, "server.log"), "--property=StandardError=append:"+filepath.Join(dir, "server.log"), self, "serve", dir, owner)
+		_, e = run(ctx, toolPath("systemd-run"), "--user", "--quiet", "--collect", "--unit="+unit(dir), "--property=RuntimeMaxSec=1800", "--property=TimeoutStopSec=5s", "--property=KillMode=control-group", "--property=StandardOutput=append:"+filepath.Join(dir, "server.log"), "--property=StandardError=append:"+filepath.Join(dir, "server.log"), self, "tools", toolsJSON, "serve", dir, owner)
 		if e != nil {
 			return e
 		}
@@ -151,13 +158,13 @@ func hook(ctx context.Context, action, dir string) error {
 		if e != nil {
 			return e
 		}
-		if _, e = run(ctx, "xdotool", "windowactivate", "--sync", strconv.FormatUint(uint64(f.Window), 10), "mousemove", "40", "40"); e != nil {
+		if _, e = run(ctx, toolPath("xdotool"), "windowactivate", "--sync", strconv.FormatUint(uint64(f.Window), 10), "mousemove", "40", "40"); e != nil {
 			return e
 		}
 		return verifyState(ctx, f, 40, 40)
 	case "stop":
-		_, stopErr := run(ctx, "systemctl", "--user", "stop", unit(dir))
-		b, e := run(ctx, "systemctl", "--user", "show", "--property=LoadState", "--property=ActiveState", unit(dir))
+		_, stopErr := run(ctx, toolPath("systemctl"), "--user", "stop", unit(dir))
+		b, e := run(ctx, toolPath("systemctl"), "--user", "show", "--property=LoadState", "--property=ActiveState", unit(dir))
 		s := string(b)
 		if strings.Contains(s, "ActiveState=inactive") && (strings.Contains(s, "LoadState=not-found") || e == nil) {
 			return nil
@@ -219,7 +226,7 @@ func serve(ctx context.Context, dir, owner string) error {
 		return e
 	}
 	defer r.Close()
-	x := exec.CommandContext(ctx, "Xvfb", "-displayfd", "3", "-auth", filepath.Join(dir, "Xauthority"), "-nolisten", "tcp", "-noreset", "-screen", "0", "1280x720x24")
+	x := exec.CommandContext(ctx, toolPath("Xvfb"), "-displayfd", "3", "-auth", filepath.Join(dir, "Xauthority"), "-nolisten", "tcp", "-noreset", "-screen", "0", "1280x720x24")
 	x.ExtraFiles = []*os.File{w}
 	x.Stdout = os.Stderr
 	x.Stderr = os.Stderr
@@ -251,7 +258,7 @@ func serve(ctx context.Context, dir, owner string) error {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	wm := exec.CommandContext(ctx, "openbox", "--sm-disable")
+	wm := exec.CommandContext(ctx, toolPath("openbox"), "--sm-disable")
 	wm.Stdout = os.Stderr
 	wm.Stderr = os.Stderr
 	if e = wm.Start(); e != nil {
@@ -295,13 +302,27 @@ func serve(ctx context.Context, dir, owner string) error {
 	if err = xproto.MapWindowChecked(conn, win).Check(); err != nil {
 		return err
 	}
-	f := fixture{display, uint32(win)}
+	distractor, err := xproto.NewWindowId(conn)
+	if err != nil {
+		return err
+	}
+	if err = xproto.CreateWindowChecked(conn, screen.RootDepth, distractor, screen.Root, 400, 50, 320, 180, 0, xproto.WindowClassInputOutput, screen.RootVisual, xproto.CwBackPixel, []uint32{screen.WhitePixel}).Check(); err != nil {
+		return err
+	}
+	label := title + "-other"
+	if err = xproto.ChangePropertyChecked(conn, xproto.PropModeReplace, distractor, xproto.AtomWmName, xproto.AtomString, 8, uint32(len(label)), []byte(label)).Check(); err != nil {
+		return err
+	}
+	if err = xproto.MapWindowChecked(conn, distractor).Check(); err != nil {
+		return err
+	}
+	f := fixture{Display: display, Window: uint32(win), Distractor: uint32(distractor)}
 	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var last error
 	for {
 		attempt, done := context.WithTimeout(startup, time.Second)
-		_, last = run(attempt, "xdotool", "windowactivate", strconv.FormatUint(uint64(win), 10), "mousemove", "40", "40")
+		_, last = run(attempt, toolPath("xdotool"), "windowactivate", strconv.FormatUint(uint64(win), 10), "mousemove", "40", "40")
 		if last == nil {
 			last = verifyState(attempt, f, 40, 40)
 		}
@@ -362,7 +383,7 @@ func verifyState(ctx context.Context, f fixture, x, y int) error {
 		return fmt.Errorf("fixture focus not verified: %v %v", ids, e)
 	}
 	ids, e = rootIDs(c, root, "_NET_CLIENT_LIST")
-	if e != nil || len(ids) != 1 || ids[0] != f.Window {
+	if e != nil || !sameIDs(ids, []uint32{f.Window, f.Distractor}) {
 		return fmt.Errorf("fixture inventory not verified: %v %v", ids, e)
 	}
 	return verifyPointer(c, root, x, y)
@@ -392,6 +413,9 @@ func sample(ctx context.Context, bin, workload string) error {
 	if tool == "" || tool == "reference" {
 		tool = "pf"
 	}
+	if err := verifyTool(ctx, tool, bin); err != nil {
+		return failure("setup", err)
+	}
 	var args []string
 	switch tool {
 	case "pf":
@@ -399,7 +423,11 @@ func sample(ctx context.Context, bin, workload string) error {
 		case "active-title":
 			args = []string{"window", "active"}
 		case "window-find":
-			args = []string{"window", "find", title, "--one", "--json"}
+			args = []string{"window", "find", "title=" + title, "--one", "--json"}
+		case "window-find-substring":
+			args = []string{"window", "find", "title~=" + title + "-oth", "--one", "--json"}
+		case "window-find-ambiguous":
+			args = []string{"window", "find", "title~=" + title, "--json"}
 		case "window-list":
 			args = []string{"window", "list", "--json"}
 		case "pointer-query":
@@ -419,11 +447,11 @@ func sample(ctx context.Context, bin, workload string) error {
 			args = []string{"getmouselocation", "--shell"}
 		case "pointer-move":
 			args = []string{"mousemove", strconv.Itoa(targetX), strconv.Itoa(targetY)}
+		case "window-find-substring":
+			args = []string{"search", "--onlyvisible", "--name", title + "-oth"}
+		case "window-find-ambiguous":
+			args = []string{"search", "--onlyvisible", "--name", title}
 		case "window-list":
-			b, e := run(ctx, bin, "--version")
-			if e != nil || !strings.Contains(string(b), "xdotool") {
-				return failure("setup", fmt.Errorf("xdotool identity not verified: %v", e))
-			}
 			return failure("unsupported", errors.New("xdotool has no equivalent full managed-window inventory with identity and metadata"))
 		default:
 			return failure("setup", errors.New("unknown workload"))
@@ -464,9 +492,37 @@ func verifyOutput(ctx context.Context, f fixture, tool, workload string, out []b
 		} else if s != strconv.FormatUint(uint64(f.Window), 10) {
 			return fmt.Errorf("wrong search result %q", s)
 		}
+	case "window-find-substring":
+		if tool == "pf" {
+			var w windowResult
+			if json.Unmarshal(out, &w) != nil || w.ID != uint64(f.Distractor) || w.Title != title+"-other" {
+				return fmt.Errorf("wrong substring result %q", s)
+			}
+		} else if s != strconv.FormatUint(uint64(f.Distractor), 10) {
+			return fmt.Errorf("wrong substring result %q", s)
+		}
+	case "window-find-ambiguous":
+		if tool == "pf" {
+			var ws []windowResult
+			if json.Unmarshal(out, &ws) != nil || !inventoryMatches(ws, f) {
+				return fmt.Errorf("wrong ambiguous match set %q", s)
+			}
+		} else {
+			var ids []uint32
+			for _, v := range strings.Fields(s) {
+				id, e := strconv.ParseUint(v, 10, 32)
+				if e != nil {
+					return e
+				}
+				ids = append(ids, uint32(id))
+			}
+			if !sameIDs(ids, []uint32{f.Window, f.Distractor}) {
+				return fmt.Errorf("wrong ambiguous match set %q", s)
+			}
+		}
 	case "window-list":
 		var ws []windowResult
-		if json.Unmarshal(out, &ws) != nil || len(ws) != 1 || !match(ws[0]) {
+		if json.Unmarshal(out, &ws) != nil || !inventoryMatches(ws, f) {
 			return fmt.Errorf("wrong inventory %q", s)
 		}
 	case "pointer-query":
@@ -512,4 +568,33 @@ func ownerAlive(identity string) bool {
 	}
 	f := strings.Fields(string(raw[i+1:]))
 	return len(f) >= 20 && f[0] != "Z" && f[0] != "X" && f[19] == start
+}
+
+func sameIDs(a, b []uint32) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := map[uint32]int{}
+	for _, v := range a {
+		seen[v]++
+	}
+	for _, v := range b {
+		seen[v]--
+	}
+	for _, n := range seen {
+		if n != 0 {
+			return false
+		}
+	}
+	return true
+}
+func inventoryMatches(ws []windowResult, f fixture) bool {
+	if len(ws) != 2 {
+		return false
+	}
+	got := map[uint64]string{}
+	for _, w := range ws {
+		got[w.ID] = w.Title
+	}
+	return got[uint64(f.Window)] == title && got[uint64(f.Distractor)] == title+"-other"
 }

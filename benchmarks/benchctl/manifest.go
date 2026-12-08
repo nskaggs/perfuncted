@@ -52,12 +52,13 @@ func manifest(ctx context.Context, args []string) error {
 			sources = append(sources, ent.Name())
 		}
 	}
-	pins := []string{goPath, filepath.Join(repo, "benchmarks/benchctl/main.go"), filepath.Join(repo, "benchmarks/benchctl/legacy.go"), filepath.Join(repo, "benchmarks/benchctl/manifest.go")}
+	pins := []string{goPath, filepath.Join(repo, "benchmarks/benchctl/main.go"), filepath.Join(repo, "benchmarks/benchctl/legacy.go"), filepath.Join(repo, "benchmarks/benchctl/manifest.go"), filepath.Join(repo, "benchmarks/benchctl/tools.go")}
 	c := map[string]any{"cwd": repo, "build": []string{envPath, "CGO_ENABLED=0", goPath, "build", "-trimpath", "-ldflags=-s -w", "-o", "{output}", "./cmd/pf"}, "source_paths": sources, "screen": 3, "confirm": 11, "timeout_seconds": 35, "regression_percent": 5}
 	var workloads []map[string]any
+	toolPaths := map[string]string{}
 	switch mode {
 	case "desktop":
-		allowed := []string{"active-title", "window-find", "window-list", "pointer-query", "pointer-move"}
+		allowed := []string{"active-title", "window-find", "window-find-substring", "window-find-ambiguous", "window-list", "pointer-query", "pointer-move"}
 		if len(cases) == 0 {
 			cases = allowed
 		}
@@ -76,6 +77,7 @@ func manifest(ctx context.Context, args []string) error {
 				return e
 			}
 			pins = append(pins, p)
+			toolPaths[t] = p
 		}
 	case "legacy":
 		if len(cases) == 0 {
@@ -103,6 +105,7 @@ func manifest(ctx context.Context, args []string) error {
 		for _, t := range []string{"python3", "bash", "git", "Xvfb", "openbox", "xdotool", "sway", "swaymsg", "wtype", "grim", "wmctrl", "xclip", "xsel"} {
 			if p, e := resolvedTool(t); e == nil {
 				pins = append(pins, p)
+				toolPaths[t] = p
 			}
 		}
 	case "go":
@@ -153,6 +156,27 @@ func manifest(ctx context.Context, args []string) error {
 		}
 	default:
 		return errors.New("mode must be desktop, legacy or go")
+	}
+	if mode != "go" {
+		if mode == "legacy" {
+			for _, t := range []string{"python3", "bash"} {
+				p, e := resolvedTool(t)
+				if e != nil {
+					return e
+				}
+				toolPaths[t] = p
+				pins = append(pins, p)
+			}
+		}
+		raw, e := json.Marshal(toolContract{Paths: toolPaths, Path: os.Getenv("PATH")})
+		if e != nil {
+			return e
+		}
+		for _, key := range []string{"command", "fixture_command"} {
+			if a, ok := c[key].([]string); ok {
+				c[key] = append([]string{a[0], "tools", string(raw)}, a[1:]...)
+			}
+		}
 	}
 	slices.Sort(pins)
 	pins = slices.Compact(pins)

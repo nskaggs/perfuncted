@@ -28,6 +28,12 @@ type legacyRow struct {
 }
 
 func legacy(ctx context.Context, bin, workload string) error {
+	if err := verifyLegacyTools(); err != nil {
+		return failure("setup", err)
+	}
+	if err := verifyTool(ctx, "pf", bin); err != nil {
+		return failure("setup", err)
+	}
 	family, name, found := strings.Cut(workload, ":")
 	if found && (family == "batch" || family == "sway") {
 		return focusedLegacy(ctx, bin, family, name)
@@ -44,7 +50,7 @@ func legacy(ctx context.Context, bin, workload string) error {
 		return failure("setup", errors.New("missing evidence directory or workload"))
 	}
 	out := filepath.Join(dir, "command")
-	cmd := exec.CommandContext(ctx, "/usr/bin/python3", "benchmarks/competitive/commands.py", "--binary", bin, "--single-build", "--out", out, "--reps", "1", "--operation-only", "--compact", "--record-failures", "--case", workload)
+	cmd := exec.CommandContext(ctx, toolPath("python3"), "benchmarks/competitive/commands.py", "--binary", bin, "--single-build", "--out", out, "--reps", "1", "--operation-only", "--compact", "--record-failures", "--case", workload)
 	log, e := os.Create(filepath.Join(dir, "fixture.log"))
 	if e != nil {
 		return failure("setup", e)
@@ -137,7 +143,7 @@ func focusedLegacy(ctx context.Context, bin, family, name string) error {
 		return failure("setup", errors.New("missing evidence directory or workload"))
 	}
 	out := filepath.Join(dir, "focused")
-	cmd := exec.CommandContext(ctx, "/bin/bash", "benchmarks/competitive/run.sh", "--binary", bin, "--suite", family, "--case", name, "--reps", "1", "--compact", "--reuse-executables", "--out", out)
+	cmd := exec.CommandContext(ctx, toolPath("bash"), "benchmarks/competitive/run.sh", "--binary", bin, "--suite", family, "--case", name, "--reps", "1", "--compact", "--reuse-executables", "--out", out)
 	log, e := os.Create(filepath.Join(dir, "fixture.log"))
 	if e != nil {
 		return failure("setup", e)

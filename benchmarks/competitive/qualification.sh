@@ -222,8 +222,8 @@ for profile in "${profiles[@]}"; do
     fi
     if PF_KWIN_BENCH_BACKGROUND_WINDOWS=$background "$runner" \
         --out "$out/$profile" --candidate "$candidate" --reference "$baseline" \
-        --artifacts "$PWD/evidence/competitive-champion/artifacts" --measure --shared-host \
-        --screen "$reps" "${options[@]}" > "$out/$profile.log" 2>&1; then
+        --artifacts "$PWD/evidence/competitive-champion/artifacts" --shared-host \
+        --trials "$reps" "${options[@]}" > "$out/$profile.log" 2>&1; then
         printf '%s\t%s\n' "$profile" "$(tail -n 1 "$out/$profile.log")" | tee -a "$out/status.tsv"
     else
         printf '%s\trunner failed; see %s\n' "$profile" "$out/$profile.log" | tee -a "$out/status.tsv"
