@@ -23,7 +23,7 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | Sway | Read geometry by ID with 25 clients | 4.09 | swaymsg 3.46 | 3 |
 | Sway | Move and deliver a left click | 4.15 | swaymsg 2.69 | 3 |
 | Sway | Deliver a 60-pixel upward scroll to a Wayland client | 5.94 | Native virtual pointer 6.01 | 3 |
-| Sway | Read 4,160,000 clipboard bytes | 12.35 | wl-paste 8.63 | 5 |
+| Sway | Read 4,160,000 clipboard bytes | 12.43 | wl-paste 8.52 | 5 |
 | Sway | Deliver one key to a GTK entry | 7.29 | wtype 11.03 | 3 |
 | Sway | Type 35 characters into a GTK entry | 7.32 | wtype with 5 ms lead-in 172.89 | 3 |
 | Sway | Full 1280 × 720 PNG | 30.25 | grim 59.11 | 3 |
@@ -35,6 +35,8 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | KWin | List window metadata with three clients | 9.26 | kdotool running an inventory script 7.03 | 3 |
 | KWin | Read a short Unicode clipboard selection | 9.91 | wl-paste 8.57 | 3 |
 | KWin | Read 4,160,000 clipboard bytes | 13.42 | wl-paste 11.01 | 3 |
+| KWin | Deliver one upward wheel notch after portal approval | 33.37 | libei 32.20 | 3 |
+| KWin | Deliver an absolute drag after portal approval | 46.99 | libei 49.70 | 3 |
 | KWin | Activate a window by ID, through verified focus | 9.23 | kdotool 10.02 | 3 |
 | KWin | Request a graceful close by ID | 8.39 | kdotool 6.22 | 3 |
 | KWin | List virtual desktops and identify the current one | 6.13 | busctl 3.96 | 5 |
@@ -81,7 +83,9 @@ A separate KWin test started with a different selection, published short Unicode
 
 In an isolated KWin session, each input command requested fresh Remote Desktop portal approval. The paste timer started when the fixture clicked Approve and ended after both command exit and GTK receiving the full Unicode text. Using Perfuncted's native clipboard owner with global flags before `paste` in `aa11cced` reduced the median from 70.46 ms to 53.72 ms across 11 paired trials. In a fresh three-pair comparison, Perfuncted took 47.97 ms and the peer took 45.87 ms. The peer used wl-copy, verified the exact bytes with wl-paste, and sent Ctrl+V through the portal's D-Bus keyboard API. A separate named-key check verified the exact resulting text for both paths. The three named-key pairs varied in which tool finished first.
 
-The same isolated KWin setup verified an absolute click, an upward scroll, and a direct drag through EIS. The drag checks required the starting coordinates, press, held motion to the destination, and release in GTK. Perfuncted waits for the EIS compositor acknowledgment before completing the drag, which keeps the short-lived CLI session open long enough to deliver its final frame. The verified drag median was 41.19 ms from portal approval through GTK release and command exit, across three trials. This is a Perfuncted-only result.
+The KWin scroll comparison timed from fresh portal approval through command exit and GTK receiving one upward wheel notch. Both Perfuncted and the native libei sender delivered the same discrete notch, 15-pixel axis displacement, and frame to the target Wayland client.
+
+The same isolated KWin setup verified an absolute click and compared direct drag through EIS. Both drag commands were timed from portal approval through GTK release and command exit. The fixture checked the exact starting coordinates, press, held motion to the destination, and release. Both clients waited for EIS compositor acknowledgments around the drag. An earlier Perfuncted-only run measured 41.19 ms across three trials.
 
 In a separate library benchmark, 100 absolute pointer moves took 9.37 ms after authorization and session setup, down from 10.74 ms across 11 paired trials. Each move still waited for its EIS acknowledgment. GTK verified the final coordinates in every trial.
 
