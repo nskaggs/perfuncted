@@ -1,0 +1,162 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+func resolvedTool(name string) (string, error) {
+	p, e := exec.LookPath(name)
+	if e != nil {
+		return "", e
+	}
+	return filepath.EvalSymlinks(p)
+}
+
+func manifest(ctx context.Context, args []string) error {
+	if len(args) < 2 {
+		return errors.New("manifest MODE REPO [CASES...]")
+	}
+	mode, repo := args[0], args[1]
+	cases := args[2:]
+	if !filepath.IsAbs(repo) {
+		return errors.New("repository must be absolute")
+	}
+	self, e := os.Executable()
+	if e != nil {
+		return e
+	}
+	goPath, e := resolvedTool("go")
+	if e != nil {
+		return e
+	}
+	envPath, e := resolvedTool("env")
+	if e != nil {
+		return e
+	}
+	sources := []string{"go.mod", "go.sum", "cmd", "internal", "accessibility", "clipboard", "find", "input", "output", "poll", "screen", "transport", "window", "pftest", "configs", "third_party"}
+	entries, e := os.ReadDir(repo)
+	if e != nil {
+		return e
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() && strings.HasSuffix(ent.Name(), ".go") {
+			sources = append(sources, ent.Name())
+		}
+	}
+	pins := []string{goPath, filepath.Join(repo, "benchmarks/benchctl/main.go"), filepath.Join(repo, "benchmarks/benchctl/legacy.go"), filepath.Join(repo, "benchmarks/benchctl/manifest.go")}
+	c := map[string]any{"cwd": repo, "build": []string{envPath, "CGO_ENABLED=0", goPath, "build", "-trimpath", "-ldflags=-s -w", "-o", "{output}", "./cmd/pf"}, "source_paths": sources, "screen": 3, "confirm": 11, "timeout_seconds": 35, "regression_percent": 5}
+	var workloads []map[string]any
+	switch mode {
+	case "desktop":
+		allowed := []string{"active-title", "window-find", "window-list", "pointer-query", "pointer-move"}
+		if len(cases) == 0 {
+			cases = allowed
+		}
+		for _, w := range cases {
+			if !slices.Contains(allowed, w) {
+				return fmt.Errorf("unknown desktop case %q", w)
+			}
+			workloads = append(workloads, map[string]any{"name": w, "unit": "ms", "gain": true})
+		}
+		c["command"] = []string{self, "sample"}
+		c["fixture_command"] = []string{self, "hook"}
+		c["resource_locks"] = []string{"desktop"}
+		for _, t := range []string{"Xvfb", "openbox", "xdotool", "systemctl", "systemd-run"} {
+			p, e := resolvedTool(t)
+			if e != nil {
+				return e
+			}
+			pins = append(pins, p)
+		}
+	case "legacy":
+		if len(cases) == 0 {
+			return errors.New("provide exact command:, batch: or sway: cases")
+		}
+		for _, w := range cases {
+			f, n, ok := strings.Cut(w, ":")
+			if !ok || n == "" || !slices.Contains([]string{"command", "batch", "sway"}, f) {
+				return fmt.Errorf("invalid focused case %q", w)
+			}
+			workloads = append(workloads, map[string]any{"name": w, "unit": "ms", "gain": true})
+		}
+		c["command"] = []string{self, "legacy"}
+		c["resource_locks"] = []string{"desktop"}
+		cmd := exec.CommandContext(ctx, "git", "-C", repo, "ls-files", "-z", "--", "benchmarks/competitive")
+		out, e := cmd.Output()
+		if e != nil {
+			return e
+		}
+		for _, p := range strings.Split(string(out), "\x00") {
+			if p != "" && !strings.Contains(p, "/iterate/") {
+				pins = append(pins, filepath.Join(repo, p))
+			}
+		}
+		for _, t := range []string{"python3", "bash", "git", "Xvfb", "openbox", "xdotool", "sway", "swaymsg", "wtype", "grim", "wmctrl", "xclip", "xsel"} {
+			if p, e := resolvedTool(t); e == nil {
+				pins = append(pins, p)
+			}
+		}
+	case "go":
+		if len(cases) != 4 {
+			return errors.New("go profile requires PACKAGE BENCHMARK VERIFY_TEST ITERATIONS")
+		}
+		pkg, bench, test := cases[0], cases[1], cases[2]
+		n, e := strconv.Atoi(cases[3])
+		if e != nil || n < 1 {
+			return errors.New("invalid iterations")
+		}
+		cmd := exec.CommandContext(ctx, goPath, "list", "-f", "{{.Dir}}", pkg)
+		cmd.Dir = repo
+		out, e := cmd.Output()
+		if e != nil {
+			return e
+		}
+		dir := strings.TrimSpace(string(out))
+		rel, e := filepath.Rel(repo, dir)
+		if e != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+			return errors.New("benchmark package outside repository")
+		}
+		tests, e := filepath.Glob(filepath.Join(dir, "*_test.go"))
+		if e != nil || len(tests) == 0 {
+			return errors.New("benchmark package has no tests")
+		}
+		pins = append(pins, tests...)
+		td := filepath.Join(dir, "testdata")
+		if _, e := os.Stat(td); e == nil {
+			if e = filepath.WalkDir(td, func(p string, d os.DirEntry, e error) error {
+				if e != nil {
+					return e
+				}
+				if d.Type().IsRegular() {
+					pins = append(pins, p)
+				}
+				return nil
+			}); e != nil {
+				return e
+			}
+		}
+		c["build"] = []string{envPath, "CGO_ENABLED=0", goPath, "test", "-c", "-o", "{output}", pkg}
+		c["go_benchmarks"] = map[string]any{"go": map[string]any{"benchmark": bench, "iterations": n, "cpu": 1, "verify": []string{test}}}
+		workloads = []map[string]any{
+			{"name": "time", "group": "go", "go_metric": "ns/op", "unit": "ns/op", "gain": true},
+			{"name": "bytes", "group": "go", "go_metric": "B/op", "unit": "B/op", "mode": "absolute", "margin": 0},
+			{"name": "allocations", "group": "go", "go_metric": "allocs/op", "unit": "allocs/op", "mode": "absolute", "margin": 0},
+		}
+	default:
+		return errors.New("mode must be desktop, legacy or go")
+	}
+	slices.Sort(pins)
+	pins = slices.Compact(pins)
+	c["pin_files"] = pins
+	c["workloads"] = workloads
+	return json.NewEncoder(os.Stdout).Encode(c)
+}

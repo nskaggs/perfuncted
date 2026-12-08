@@ -1,0 +1,208 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+type legacyRow struct {
+	Binary       string
+	Command      string
+	Variant      *string
+	Iteration    int
+	Warmup       bool
+	OK           bool
+	Error        string
+	FailurePhase string   `json:"failure_phase"`
+	Duration     *float64 `json:"duration_ms"`
+	CPU          *float64 `json:"cpu_ms"`
+	Verified     *float64 `json:"verified_ms"`
+	Observed     *float64 `json:"observed_ms"`
+}
+
+func legacy(ctx context.Context, bin, workload string) error {
+	family, name, found := strings.Cut(workload, ":")
+	if found && (family == "batch" || family == "sway") {
+		return focusedLegacy(ctx, bin, family, name)
+	}
+	if found && family == "command" {
+		workload = name
+	}
+	if label := os.Getenv("BENCHCTL_TOOL"); label != "" && label != "pf" && label != "reference" {
+		return failure("setup", errors.New("legacy command fixture only measures Perfuncted binaries"))
+	}
+	name, variant, explicit := strings.Cut(workload, "#")
+	dir := os.Getenv("BENCHCTL_EVIDENCE_DIR")
+	if !filepath.IsAbs(dir) || strings.TrimSpace(name) == "" {
+		return failure("setup", errors.New("missing evidence directory or workload"))
+	}
+	out := filepath.Join(dir, "command")
+	cmd := exec.CommandContext(ctx, "/usr/bin/python3", "benchmarks/competitive/commands.py", "--binary", bin, "--single-build", "--out", out, "--reps", "1", "--operation-only", "--compact", "--record-failures", "--case", workload)
+	log, e := os.Create(filepath.Join(dir, "fixture.log"))
+	if e != nil {
+		return failure("setup", e)
+	}
+	cmd.Stdout = log
+	cmd.Stderr = log
+	e = cmd.Run()
+	_ = log.Close()
+	if e != nil {
+		return failure("setup", fmt.Errorf("legacy fixture: %w", e))
+	}
+	f, e := os.Open(filepath.Join(out, "trials.jsonl"))
+	if e != nil {
+		return failure("setup", e)
+	}
+	defer f.Close()
+	var rows []legacyRow
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 4096), 1<<20)
+	for sc.Scan() {
+		var r legacyRow
+		if e = json.Unmarshal(sc.Bytes(), &r); e != nil {
+			return failure("setup", e)
+		}
+		if r.Binary != "candidate" || r.Command != name {
+			continue
+		}
+		if explicit && (r.Variant == nil || *r.Variant != variant) {
+			continue
+		}
+		rows = append(rows, r)
+	}
+	if e = sc.Err(); e != nil {
+		return failure("setup", e)
+	}
+	if len(rows) != 2 {
+		return failure("setup", fmt.Errorf("expected one warmup and one measured row, got %d; select an exact variant", len(rows)))
+	}
+	var measured *legacyRow
+	warmups := 0
+	for i := range rows {
+		r := &rows[i]
+		if !r.OK {
+			kind := "verification"
+			if r.FailurePhase == "setup" {
+				kind = "setup"
+			}
+			return failure(kind, errors.New(r.Error))
+		}
+		if r.Warmup && r.Iteration == 0 {
+			warmups++
+			continue
+		}
+		if r.Warmup || r.Iteration != 1 || measured != nil {
+			return failure("setup", errors.New("unexpected trial identity"))
+		}
+		measured = r
+	}
+	if warmups != 1 || measured == nil || measured.Duration == nil || *measured.Duration <= 0 {
+		return failure("setup", errors.New("missing verified duration"))
+	}
+	d := map[string]float64{}
+	for k, v := range map[string]*float64{"command_cpu_ms": measured.CPU, "verified_ms": measured.Verified, "observed_ms": measured.Observed} {
+		if v != nil {
+			d[k] = *v
+		}
+	}
+	return emit(receipt{OK: true, Value: measured.Duration, Diagnostics: d})
+}
+
+type focusedRow struct {
+	Tool         string
+	Test         string
+	Iteration    int
+	Warmup       bool
+	Error        json.RawMessage
+	FailurePhase string   `json:"failure_phase"`
+	Duration     *float64 `json:"command_ms"`
+	CPU          *float64 `json:"cpu_ms"`
+	Verified     *float64 `json:"verified_ms"`
+	Observed     *float64 `json:"observed_ms"`
+}
+
+func focusedLegacy(ctx context.Context, bin, family, name string) error {
+	if label := os.Getenv("BENCHCTL_TOOL"); label != "" && label != "pf" && label != "reference" {
+		return failure("setup", errors.New("focused fixture only measures Perfuncted binaries"))
+	}
+	dir := os.Getenv("BENCHCTL_EVIDENCE_DIR")
+	if !filepath.IsAbs(dir) || strings.TrimSpace(name) == "" {
+		return failure("setup", errors.New("missing evidence directory or workload"))
+	}
+	out := filepath.Join(dir, "focused")
+	cmd := exec.CommandContext(ctx, "/bin/bash", "benchmarks/competitive/run.sh", "--binary", bin, "--suite", family, "--case", name, "--reps", "1", "--compact", "--reuse-executables", "--out", out)
+	log, e := os.Create(filepath.Join(dir, "fixture.log"))
+	if e != nil {
+		return failure("setup", e)
+	}
+	cmd.Stdout = log
+	cmd.Stderr = log
+	e = cmd.Run()
+	_ = log.Close()
+	if e != nil {
+		return failure("setup", fmt.Errorf("focused fixture: %w", e))
+	}
+	file, e := os.Open(filepath.Join(out, family, "attempts.jsonl"))
+	if e != nil {
+		return failure("setup", e)
+	}
+	defer file.Close()
+	var rows []focusedRow
+	sc := bufio.NewScanner(file)
+	sc.Buffer(make([]byte, 4096), 1<<20)
+	for sc.Scan() {
+		var r focusedRow
+		if e = json.Unmarshal(sc.Bytes(), &r); e != nil {
+			return failure("setup", e)
+		}
+		if r.Tool == "pf" && r.Test == name {
+			rows = append(rows, r)
+		}
+	}
+	if e = sc.Err(); e != nil {
+		return failure("setup", e)
+	}
+	if len(rows) != 2 {
+		return failure("setup", fmt.Errorf("expected one warmup and measured pf row, got %d", len(rows)))
+	}
+	var measured *focusedRow
+	warmups := 0
+	for i := range rows {
+		r := &rows[i]
+		if len(r.Error) == 0 {
+			return failure("setup", errors.New("missing explicit outcome"))
+		}
+		if string(r.Error) != "null" && string(r.Error) != "\"\"" {
+			kind := "verification"
+			if r.FailurePhase == "setup" {
+				kind = "setup"
+			}
+			return failure(kind, fmt.Errorf("fixture trial: %s", r.Error))
+		}
+		if r.Warmup && r.Iteration == 0 {
+			warmups++
+			continue
+		}
+		if r.Warmup || r.Iteration != 1 || measured != nil {
+			return failure("setup", errors.New("unexpected trial identity"))
+		}
+		measured = r
+	}
+	if warmups != 1 || measured == nil || measured.Duration == nil || *measured.Duration <= 0 || measured.Verified == nil || *measured.Verified <= 0 {
+		return failure("setup", errors.New("missing verified measurement"))
+	}
+	d := map[string]float64{"verified_ms": *measured.Verified}
+	for k, v := range map[string]*float64{"command_cpu_ms": measured.CPU, "observed_ms": measured.Observed} {
+		if v != nil {
+			d[k] = *v
+		}
+	}
+	return emit(receipt{OK: true, Value: measured.Duration, Diagnostics: d})
+}

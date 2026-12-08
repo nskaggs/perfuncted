@@ -7,6 +7,10 @@ clipboard, screenshots, accessibility, and CLI/session overhead in isolated
 desktop fixtures. Timings are command completion latency; observable effects
 are verified separately. Only verified comparable trials support conclusions.
 
+For focused internal optimization, use benchmarks/benchctl/init.sh and Benchctl.
+See benchmarks/benchctl/README.md. The existing suites below retain their
+public competitive and extended qualification coverage.
+
 Requirements: Linux, Git, the Go version in go.mod, Bash, Python 3 with
 GI/GTK3, and the desktop tools for the selected suite (Xvfb, Openbox, xdotool,
 xclip, wmctrl, ImageMagick, Sway, grim, wtype). KDE qualification also needs
