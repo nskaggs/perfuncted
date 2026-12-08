@@ -55,7 +55,7 @@ jobs:
       - name: Measure desktop benchmarks against a fixed same-runner reference
         timeout-minutes: 15
         shell: bash
-        run: bash benchmarks/desktop.sh .
+        run: bash scripts/desktop-ci.sh .
       - name: Compare desktop benchmark distributions
         shell: bash
         run: |
