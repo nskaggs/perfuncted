@@ -9,6 +9,7 @@
 *.md
 !/README.md
 !/CONTRIBUTING.md
+!/benchmarks/competitive/performance.md
 !/third_party/xgb/README.md
 !/internal/third_party/xgb/LOCAL_CHANGES.md
 /docs-cli/

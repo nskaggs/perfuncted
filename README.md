@@ -181,6 +181,7 @@ See the [Go API reference](https://pkg.go.dev/github.com/nskaggs/perfuncted/v2).
 
 Use `pf --help` and `pf <command> --help` for command options.
 Generate the complete CLI reference with `pf docs`.
+See the [performance report](benchmarks/competitive/performance.md) for verified X11 and Wayland comparisons.
 
 ## Contributing
 
