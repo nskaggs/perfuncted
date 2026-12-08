@@ -50,6 +50,8 @@ The X11 click row uses the direct click route in `95bf46d7`. The fixture observe
 
 The direct X11 drag fixture observed the press, a motion event with the button held, and the release at the destination. The X11 wheel benchmark verified all 32 press and release pairs against an unpaced xdotool invocation. Checking both halves in one round trip per step in `17cf062c` reduced the wheel median from 6.85 ms to 5.49 ms across 11 confirmation pairs.
 
-The X11 paste test used Perfuncted at `28560b07`. The peer wrote the selection with xclip, read the exact bytes back to verify availability, then dispatched the shortcut with xdotool. Timing through command return and independently observed entry contents was 19.44 ms for Perfuncted and 30.83 ms for the peer. On Sway, Perfuncted pasted the full text into GTK. The wl-copy and wtype combination failed to insert the payload in the same fixture, even when wl-paste could read back the selection.
+The X11 paste test used Perfuncted at `28560b07`. The peer wrote the selection with xclip, read the exact bytes back to verify availability, then dispatched the shortcut with xdotool. Timing through command return and independently observed entry contents was 19.44 ms for Perfuncted and 30.83 ms for the peer.
+
+On Sway, reusing Perfuncted’s native clipboard owner for explicit paste reduced the median command time from 27.64 ms to 11.30 ms across 11 verified pairs. Timing through command return and GTK receiving the full Unicode payload went from 41.64 ms to 20.55 ms. The wl-copy and wtype combination failed to insert the payload in the same fixture, even when wl-paste could read back the selection.
 
 These are small, workload-specific samples. See the [competitive fixture guide](README.txt) and [Benchctl guide](../benchctl/README.md) to reproduce the comparisons.

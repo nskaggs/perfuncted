@@ -1161,7 +1161,7 @@ func inputPasteCmd(open sessionOpener, cfg *cliConfig) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			pf, err := open(ctx)
+			pf, err := open(contextutil.WithClipboardCommandStartup(ctx))
 			if err != nil {
 				return err
 			}
