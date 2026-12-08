@@ -11,6 +11,7 @@ From the repository root, with the current Benchctl on PATH:
     benchctl try --state /tmp/pf-campaign --build --label "reduce pointer round trips" --promote
     benchctl status --state /tmp/pf-campaign
     benchctl compare --state /tmp/pf-campaign --reference-label pf --peer xdotool=/usr/bin/xdotool --trials 11
+    benchctl opportunities --report /tmp/pf-campaign/runs/compare-ID/comparison.json
 
 Supply --baseline FILE immediately after the state path to retain an
 existing reference binary rather than build the current source. Use a new
@@ -28,6 +29,19 @@ this is a capability difference, not a timing. Window discovery compares
 the verified exact target ID or complete matching ID set, not identical output schemas.
 The xdotool protocol requires the manifest-pinned executable and the verified
 3.20160805.1 capability contract; other versions fail closed.
+
+For Sway peer comparisons, supply a retained Perfuncted executable for
+fixture setup and select cases for a single peer:
+
+    benchmarks/benchctl/init.sh /tmp/pf-sway-peer --baseline /path/to/pf sway 'window activate --id 25 clients'
+    benchctl compare --state /tmp/pf-sway-peer --reference-label pf --peer swaymsg=/usr/bin/swaymsg --trials 5
+
+The Sway profile reuses the isolated Sway fixture and its verification.
+It accepts swaymsg for focus, close, pointer and selected inventory cases,
+wl-paste for clipboard reads, and grim for full PNG captures. The main
+metric is command latency, gated on successful fixture verification.
+Verified, observed, and CPU durations are retained when the fixture
+provides them. The pinned setup build stays fixed across candidate changes.
 
 For other existing focused fixtures, use explicit case selections:
 

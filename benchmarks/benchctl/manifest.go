@@ -60,6 +60,7 @@ func manifest(ctx context.Context, args []string) error {
 	c := map[string]any{"cwd": repo, "build": goBuild.build(envPath, "build", "-trimpath", "-ldflags=-s -w", "-o", "{output}", "./cmd/pf"), "source_paths": sources, "screen": 3, "confirm": 11, "timeout_seconds": 35, "regression_percent": 5}
 	var workloads []map[string]any
 	toolPaths := map[string]string{}
+	var fixturePF string
 	switch mode {
 	case "desktop":
 		allowed := []string{"active-title", "window-find", "window-find-substring", "window-find-ambiguous", "window-list", "pointer-query", "pointer-move"}
@@ -83,11 +84,27 @@ func manifest(ctx context.Context, args []string) error {
 			pins = append(pins, p)
 			toolPaths[t] = p
 		}
-	case "legacy":
+	case "legacy", "sway":
+		if mode == "sway" {
+			if len(cases) < 2 || !filepath.IsAbs(cases[0]) {
+				return errors.New("sway profile requires a fixture Perfuncted executable and at least one case")
+			}
+			fixturePF, cases = cases[0], cases[1:]
+			if err := verifyTool(ctx, "pf", fixturePF); err != nil {
+				return err
+			}
+			pins = append(pins, fixturePF)
+		}
 		if len(cases) == 0 {
 			return errors.New("provide exact command:, batch: or sway: cases")
 		}
 		for _, w := range cases {
+			if mode == "sway" {
+				if swayPeer(w) == "" {
+					return fmt.Errorf("no verified Sway peer for %q", w)
+				}
+				w = "sway:" + w
+			}
 			f, n, ok := strings.Cut(w, ":")
 			if !ok || n == "" || !slices.Contains([]string{"command", "batch", "sway"}, f) {
 				return fmt.Errorf("invalid focused case %q", w)
@@ -153,11 +170,11 @@ func manifest(ctx context.Context, args []string) error {
 			{"name": "allocations", "group": "go", "go_metric": "allocs/op", "unit": "allocs/op", "mode": "absolute", "margin": 0},
 		}
 	default:
-		return errors.New("mode must be desktop, legacy or go")
+		return errors.New("mode must be desktop, legacy, sway or go")
 	}
 	if mode != "go" {
-		contract := toolContract{Paths: toolPaths, Path: os.Getenv("PATH")}
-		if mode == "legacy" {
+		contract := toolContract{Paths: toolPaths, Path: os.Getenv("PATH"), FixturePF: fixturePF}
+		if mode == "legacy" || mode == "sway" {
 			contract.Path = filepath.Dir(goBuild.Path) + ":/usr/bin:/bin"
 			contract.Paths, e = legacyToolPaths(contract.Path)
 			if e != nil {

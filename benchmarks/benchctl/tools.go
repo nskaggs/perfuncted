@@ -15,9 +15,10 @@ import (
 )
 
 type toolContract struct {
-	Paths map[string]string
-	Path  string
-	GoEnv []string
+	Paths     map[string]string
+	Path      string
+	GoEnv     []string
+	FixturePF string `json:",omitempty"`
 }
 
 var tools toolContract
@@ -32,6 +33,9 @@ func loadTools(raw string) error {
 		if name == "" || (p != "" && !filepath.IsAbs(p)) {
 			return fmt.Errorf("invalid tool contract: %s", name)
 		}
+	}
+	if c.FixturePF != "" && !filepath.IsAbs(c.FixturePF) {
+		return errors.New("fixture Perfuncted executable must be absolute")
 	}
 	tools = c
 	toolsJSON = raw
@@ -94,6 +98,22 @@ func fileSHA(path string) ([32]byte, error) {
 	copy(result[:], h.Sum(nil))
 	return result, nil
 }
+
+func verifyPinnedPeer(label, bin string) error {
+	got, err := fileSHA(bin)
+	if err != nil {
+		return err
+	}
+	want, err := fileSHA(toolPath(label))
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("%s artifact does not match pinned executable", label)
+	}
+	return nil
+}
+
 func verifyTool(ctx context.Context, label, bin string) error {
 	switch label {
 	case "pf":
@@ -102,13 +122,8 @@ func verifyTool(ctx context.Context, label, bin string) error {
 			return errors.New("artifact is not a Perfuncted executable")
 		}
 	case "xdotool":
-		a, e := fileSHA(bin)
-		if e != nil {
-			return e
-		}
-		b, e := fileSHA(toolPath("xdotool"))
-		if e != nil || a != b {
-			return errors.New("xdotool artifact does not match pinned executable")
+		if err := verifyPinnedPeer("xdotool", bin); err != nil {
+			return err
 		}
 		// The unsupported contract is specific to this authenticated version.
 		out, e := exec.CommandContext(ctx, bin, "--version").Output()

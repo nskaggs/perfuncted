@@ -31,12 +31,12 @@ func legacy(ctx context.Context, bin, workload string) error {
 	if err := verifyLegacyTools(); err != nil {
 		return failure("setup", err)
 	}
-	if err := verifyTool(ctx, "pf", bin); err != nil {
-		return failure("setup", err)
-	}
 	family, name, found := strings.Cut(workload, ":")
 	if found && (family == "batch" || family == "sway") {
 		return focusedLegacy(ctx, bin, family, name)
+	}
+	if err := verifyTool(ctx, "pf", bin); err != nil {
+		return failure("setup", err)
 	}
 	if found && family == "command" {
 		workload = name
@@ -134,16 +134,65 @@ type focusedRow struct {
 	Observed     *float64 `json:"observed_ms"`
 }
 
-func focusedLegacy(ctx context.Context, bin, family, name string) error {
-	if label := os.Getenv("BENCHCTL_TOOL"); label != "" && label != "pf" && label != "reference" {
-		return failure("setup", errors.New("focused fixture only measures Perfuncted binaries"))
+func swayPeer(name string) string {
+	switch name {
+	case "window activate --id", "window activate --id already focused", "window activate --id 25 clients",
+		"window close --id", "window geometry 25 clients", "window list 25 clients",
+		"active window title", "active window title 25 clients", "move pointer", "move + click",
+		"output list", "output list 2 scaled displays", "output list 2 fractional displays":
+		return "swaymsg"
+	case "clipboard read", "clipboard read primary", "clipboard read large":
+		return "wl-paste"
+	case "full PNG 1280x720", "full PNG 3840x2160":
+		return "grim"
+	default:
+		return ""
 	}
+}
+
+func focusedLegacy(ctx context.Context, bin, family, name string) error {
 	dir := os.Getenv("BENCHCTL_EVIDENCE_DIR")
 	if !filepath.IsAbs(dir) || strings.TrimSpace(name) == "" {
 		return failure("setup", errors.New("missing evidence directory or workload"))
 	}
+	label := os.Getenv("BENCHCTL_TOOL")
+	primary := label == "" || label == "pf" || label == "reference"
+	fixtureBin, rowTool, searchPath := bin, "pf", tools.Path
+	var referenceArgs []string
+	swayScreen := "false"
+	if primary {
+		if err := verifyTool(ctx, "pf", bin); err != nil {
+			return failure("setup", err)
+		}
+		if family == "sway" && tools.FixturePF != "" {
+			// Keep setup fixed as the champion changes. The recipe runs its
+			// setup with --binary and accepts another command via --reference.
+			fixtureBin, rowTool = tools.FixturePF, "pf reference"
+			referenceArgs = []string{"--reference", bin}
+			swayScreen = "true"
+		}
+	} else {
+		if family != "sway" || tools.FixturePF == "" || swayPeer(name) != label {
+			return failure("setup", fmt.Errorf("no verified %s comparison for %s:%s", label, family, name))
+		}
+		if err := verifyPinnedPeer(label, bin); err != nil {
+			return failure("setup", err)
+		}
+		// The recipe resolves peer commands by name. Put only the authenticated
+		// retained binary on its search path, including for the timed invocation.
+		peerDir := filepath.Join(dir, "peer")
+		if err := os.Mkdir(peerDir, 0700); err != nil {
+			return failure("setup", err)
+		}
+		if err := os.Symlink(bin, filepath.Join(peerDir, label)); err != nil {
+			return failure("setup", err)
+		}
+		fixtureBin, rowTool, searchPath = tools.FixturePF, label, peerDir+":"+tools.Path
+	}
 	out := filepath.Join(dir, "focused")
-	cmd := exec.CommandContext(ctx, toolPath("bash"), "benchmarks/competitive/run.sh", "--binary", bin, "--suite", family, "--case", name, "--reps", "1", "--compact", "--reuse-executables", "--out", out)
+	args := []string{"benchmarks/competitive/run.sh", "--binary", fixtureBin, "--suite", family, "--case", name, "--reps", "1", "--compact", "--reuse-executables", "--out", out}
+	cmd := exec.CommandContext(ctx, toolPath("bash"), append(args, referenceArgs...)...)
+	cmd.Env = append(cmd.Environ(), "PATH="+searchPath, "PF_SWAY_BENCH_SCREEN="+swayScreen)
 	log, e := os.Create(filepath.Join(dir, "fixture.log"))
 	if e != nil {
 		return failure("setup", e)
@@ -168,7 +217,7 @@ func focusedLegacy(ctx context.Context, bin, family, name string) error {
 		if e = json.Unmarshal(sc.Bytes(), &r); e != nil {
 			return failure("setup", e)
 		}
-		if r.Tool == "pf" && r.Test == name {
+		if r.Tool == rowTool && r.Test == name {
 			rows = append(rows, r)
 		}
 	}
@@ -176,7 +225,7 @@ func focusedLegacy(ctx context.Context, bin, family, name string) error {
 		return failure("setup", e)
 	}
 	if len(rows) != 2 {
-		return failure("setup", fmt.Errorf("expected one warmup and measured pf row, got %d", len(rows)))
+		return failure("setup", fmt.Errorf("expected one warmup and one measured %s row, got %d", rowTool, len(rows)))
 	}
 	var measured *focusedRow
 	warmups := 0
