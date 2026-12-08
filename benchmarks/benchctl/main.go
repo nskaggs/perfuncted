@@ -425,8 +425,8 @@ func sample(ctx context.Context, bin, workload string) error {
 	if workload == "window-wait-appear" {
 		return sampleWindowWait(ctx, f, tool, bin)
 	}
-	if workload == "pointer-click" {
-		return samplePointerClick(ctx, f, tool, bin)
+	if workload == "pointer-click" || workload == "pointer-scroll" || workload == "pointer-scroll-batch" {
+		return samplePointerButton(ctx, f, workload, tool, bin)
 	}
 	if workload == "keyboard-key" || workload == "keyboard-type" {
 		return sampleX11Keyboard(ctx, f, workload, tool, bin)

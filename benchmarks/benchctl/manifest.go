@@ -71,7 +71,8 @@ func manifest(ctx context.Context, args []string) error {
 			cases = allowed
 		}
 		for _, w := range cases {
-			if w != "window-wait-appear" && w != "pointer-click" && w != "keyboard-key" && w != "keyboard-type" && !slices.Contains(allowed, w) {
+			extra := []string{"window-wait-appear", "pointer-click", "pointer-scroll", "pointer-scroll-batch", "keyboard-key", "keyboard-type"}
+			if !slices.Contains(allowed, w) && !slices.Contains(extra, w) {
 				return fmt.Errorf("unknown desktop case %q", w)
 			}
 			workloads = append(workloads, map[string]any{"name": w, "unit": "ms", "gain": true})

@@ -1361,6 +1361,9 @@ func TestXTestScrollCompensatesForUncertainWheelPress(t *testing.T) { //nolint:g
 					t.Fatalf("lost press, cleanup or cancellation failure: %v", err)
 				}
 				want := []xtestEvent{{eventType: xproto.ButtonPress, detail: direction.button}, {eventType: xproto.ButtonRelease, detail: direction.button}}
+				if tc.releaseFails {
+					want = append(want, xtestEvent{eventType: xproto.ButtonRelease, detail: direction.button})
+				}
 				if !sameXTestEvents(*events, want) {
 					t.Fatalf("wheel failure injected %#v, want %#v", *events, want)
 				}

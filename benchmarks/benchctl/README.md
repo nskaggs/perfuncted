@@ -27,7 +27,9 @@ window-find-ambiguous, window-list, pointer-query,
 pointer-move. Select window-wait-appear explicitly to measure time from
 mapping a new managed window to returning its independently verified ID.
 Select pointer-click explicitly to verify a left-button press and release
-at the same point inside a known X11 client.
+at the same point inside a known X11 client. Select pointer-scroll or
+pointer-scroll-batch to verify 1 or 32 wheel-up steps with the pointer
+already inside that client.
 Select keyboard-key or keyboard-type explicitly to verify balanced key
 presses and releases in order on the focused X11 client.
 The xdotool adapter has no equivalent full window inventory;

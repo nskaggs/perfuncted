@@ -912,15 +912,19 @@ func (b *XTestBackend) typeTextRune(ctx context.Context, ch rune, scratch []xpro
 }
 
 func (b *XTestBackend) unpacedTextTap(ctx context.Context, conn *x11.XgbConnection, kc xproto.Keycode) error {
-	// Queue both halves before checking them. Waiting between
-	// them would cost a second round trip for an unpaced tap.
-	press := conn.FakeInputChecked(xproto.KeyPress, byte(kc), xproto.TimeCurrentTime, b.root, 0, 0, 0)
-	release := conn.FakeInputChecked(xproto.KeyRelease, byte(kc), xproto.TimeCurrentTime, b.root, 0, 0, 0)
-	conn.Sync()
-	if releaseErr := release.Check(); releaseErr != nil {
-		return errors.Join(press.Check(), releaseErr, b.keyUpKC(kc), ctx.Err())
+	pressErr, releaseErr := b.checkedTap(conn, xproto.KeyPress, xproto.KeyRelease, byte(kc))
+	if releaseErr != nil {
+		return errors.Join(pressErr, releaseErr, b.keyUpKC(kc), ctx.Err())
 	}
-	return errors.Join(press.Check(), ctx.Err())
+	return errors.Join(pressErr, ctx.Err())
+}
+
+func (b *XTestBackend) checkedTap(conn x11.Connection, pressType, releaseType, detail byte) (error, error) {
+	// Keep both halves checked, using one round trip for an unpaced tap.
+	press := conn.FakeInputChecked(pressType, detail, xproto.TimeCurrentTime, b.root, 0, 0, 0)
+	release := conn.FakeInputChecked(releaseType, detail, xproto.TimeCurrentTime, b.root, 0, 0, 0)
+	conn.Sync()
+	return press.Check(), release.Check()
 }
 
 func (b *XTestBackend) keyDownKC(kc xproto.Keycode) error {
@@ -1267,10 +1271,8 @@ func (b *XTestBackend) scroll(ctx context.Context, button, clicks int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := b.pressMouseButton(ctx, button); err != nil {
-			return err
-		}
-		if err := b.mouseButton(ctx, xproto.ButtonRelease, button); err != nil {
+		pressErr, releaseErr := b.checkedTap(b.conn, xproto.ButtonPress, xproto.ButtonRelease, byte(button))
+		if releaseErr != nil {
 			// The press may already have reached the server. A failed release
 			// must not silently strand a held wheel button, even when the
 			// caller's context was canceled during the operation. Retry cleanup
@@ -1278,7 +1280,10 @@ func (b *XTestBackend) scroll(ctx context.Context, button, clicks int) error {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
 			cleanupErr := b.mouseButton(cleanupCtx, xproto.ButtonRelease, button)
 			cancel()
-			return errors.Join(err, cleanupErr)
+			return errors.Join(pressErr, releaseErr, cleanupErr)
+		}
+		if pressErr != nil {
+			return pressErr
 		}
 	}
 	return nil
