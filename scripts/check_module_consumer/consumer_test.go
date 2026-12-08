@@ -25,6 +25,11 @@ func TestPublishedModuleConsumer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	revision, err := exec.CommandContext(t.Context(), "git", "-C", root, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatalf("resolve module source revision: %v", err)
+	}
+	commit := strings.TrimSpace(string(revision))
 	tmp := t.TempDir()
 	const path = "github.com/nskaggs/perfuncted/v2"
 	// Each invocation uses a different synthetic prerelease to avoid reusing a
@@ -44,18 +49,18 @@ func TestPublishedModuleConsumer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Use Go's module zip rules, not a local replace: nested modules and
-	// excluded paths must be treated exactly as they are in published zips.
+	// Package the committed source with the same module zip rules Go uses
+	// for Git revisions. The checkout can also contain benchmark artifacts.
 	archive, err := os.Create(filepath.Join(proxy, version+".zip"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	zipErr := zip.CreateFromDir(archive, module.Version{Path: path, Version: version}, root)
+	zipErr := zip.CreateFromVCS(archive, module.Version{Path: path, Version: version}, root, commit, "")
 	closeErr := archive.Close()
 	if zipErr != nil || closeErr != nil {
 		t.Fatalf("create module archive: %v; close: %v", zipErr, closeErr)
 	}
-	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	mod, err := exec.CommandContext(t.Context(), "git", "-C", root, "show", commit+":go.mod").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
