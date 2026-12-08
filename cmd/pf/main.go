@@ -79,7 +79,8 @@ func serialProtocolCommand(args []string) bool {
 		return exactWaylandKeyboardCommand(args)
 	case "move", "click", "cursor":
 		_, _, pointerAction := exactPointerAction(args)
-		return pointerAction || plainX11PointerQuery(args)
+		_, _, x11Click := exactX11PointerClick(args)
+		return pointerAction || x11Click || plainX11PointerQuery(args)
 	case "output":
 		_, exact := exactOutputListFormat(args)
 		return exact
@@ -201,6 +202,17 @@ func exactPointerAction(args []string) (int, int, bool) {
 	} else if args[0] != "click" || !swayWaylandEnvironment() {
 		return 0, 0, false
 	}
+	return pointerActionCoordinates(args)
+}
+
+func exactX11PointerClick(args []string) (int, int, bool) {
+	if len(args) != 5 || args[0] != "click" || !plainX11Environment() || os.Getenv("PF_FORCE_INPUT") == "uinput" {
+		return 0, 0, false
+	}
+	return pointerActionCoordinates(args)
+}
+
+func pointerActionCoordinates(args []string) (int, int, bool) {
 	xFlag, xArg, yFlag, yArg := args[1], args[2], args[3], args[4]
 	if xFlag == "--y" {
 		xFlag, xArg, yFlag, yArg = yFlag, yArg, xFlag, xArg
@@ -252,7 +264,7 @@ func runExactHostCommand(ctx context.Context, args []string) (bool, error) {
 		return runExactHostDesktop(ctx, args)
 	case "window":
 		return runExactHostWindow(ctx, args)
-	case "cursor":
+	case "cursor", "click":
 		return runExactHostInput(ctx, args)
 	case "clipboard":
 		return runExactHostClipboard(ctx, args)
@@ -308,6 +320,12 @@ func runExactHostWindow(ctx context.Context, args []string) (bool, error) {
 }
 
 func runExactHostInput(ctx context.Context, args []string) (bool, error) {
+	if x, y, exact := exactX11PointerClick(args); exact {
+		cfg := cliEnvironmentConfig()
+		if !cfg.traceActions && cfg.traceDelay == 0 {
+			return runHostPointerAction(ctx, os.Stdout, x, y, true, true)
+		}
+	}
 	if plainX11PointerQuery(args) {
 		cfg := cliEnvironmentConfig()
 		if !cfg.traceActions && cfg.traceDelay == 0 {

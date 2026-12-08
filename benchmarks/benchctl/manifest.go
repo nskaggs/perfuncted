@@ -64,12 +64,12 @@ func manifest(ctx context.Context, args []string) error {
 	switch mode {
 	case "desktop":
 		allowed := []string{"active-title", "window-find", "window-find-substring", "window-find-ambiguous", "window-list", "pointer-query", "pointer-move"}
-		pins = append(pins, filepath.Join(repo, "benchmarks/benchctl/wait.go"))
+		pins = append(pins, filepath.Join(repo, "benchmarks/benchctl/wait.go"), filepath.Join(repo, "benchmarks/benchctl/click.go"))
 		if len(cases) == 0 {
 			cases = allowed
 		}
 		for _, w := range cases {
-			if w != "window-wait-appear" && !slices.Contains(allowed, w) {
+			if w != "window-wait-appear" && w != "pointer-click" && !slices.Contains(allowed, w) {
 				return fmt.Errorf("unknown desktop case %q", w)
 			}
 			workloads = append(workloads, map[string]any{"name": w, "unit": "ms", "gain": true})
@@ -120,6 +120,9 @@ func manifest(ctx context.Context, args []string) error {
 			return e
 		}
 		for _, p := range strings.Split(string(out), "\x00") {
+			if filepath.Ext(p) == ".md" || filepath.Base(p) == "README.txt" {
+				continue
+			}
 			if p != "" && !strings.Contains(p, "/iterate/") {
 				pins = append(pins, filepath.Join(repo, p))
 			}

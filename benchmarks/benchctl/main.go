@@ -419,6 +419,9 @@ func sample(ctx context.Context, bin, workload string) error {
 	if workload == "window-wait-appear" {
 		return sampleWindowWait(ctx, f, tool, bin)
 	}
+	if workload == "pointer-click" {
+		return samplePointerClick(ctx, f, tool, bin)
+	}
 	var args []string
 	switch tool {
 	case "pf":

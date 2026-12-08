@@ -171,7 +171,7 @@ func writePointerLocation(ctx context.Context, openInputWindow sessionOpener, ou
 //nolint:gocyclo // Fast-path eligibility, backend fallback and pointer mutation/cleanup must retain their ordered boundaries.
 func runHostPointerAction(ctx context.Context, out io.Writer, x, y int, onX11, click bool) (bool, error) {
 	start := ctx
-	if onX11 {
+	if onX11 && !click {
 		start = contextutil.WithPointerMoveStartup(ctx)
 	}
 	startup, stop := context.WithTimeout(start, perfuncted.DefaultTimeoutPolicy.Startup)
@@ -197,6 +197,11 @@ func runHostPointerAction(ctx context.Context, out io.Writer, x, y int, onX11, c
 	if onX11 {
 		if x11, ok := backend.(*input.XTestBackend); ok {
 			perform = x11.MouseMove
+			if click {
+				perform = func(ctx context.Context, x, y int) error {
+					return x11.MouseClick(ctx, x, y, 1)
+				}
+			}
 		}
 	} else if wayland, ok := backend.(interface {
 		MouseMoveAndFlush(context.Context, int, int) error
