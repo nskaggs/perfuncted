@@ -70,8 +70,8 @@ func manifest(ctx context.Context, args []string) error {
 		if len(cases) == 0 {
 			cases = allowed
 		}
+		extra := []string{"window-wait-appear", "pointer-click", "pointer-scroll", "pointer-scroll-batch", "pointer-drag", "keyboard-key", "keyboard-type"}
 		for _, w := range cases {
-			extra := []string{"window-wait-appear", "pointer-click", "pointer-scroll", "pointer-scroll-batch", "keyboard-key", "keyboard-type"}
 			if !slices.Contains(allowed, w) && !slices.Contains(extra, w) {
 				return fmt.Errorf("unknown desktop case %q", w)
 			}

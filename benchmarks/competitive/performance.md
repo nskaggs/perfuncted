@@ -9,7 +9,9 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | X11 | Query pointer position | 2.92 | xdotool 2.34 | 5 |
 | X11 | Wait for a newly visible window | 5.17 | xdotool 501.98 | 5 |
 | X11 | Move and deliver a left click | 2.90 | xdotool 2.51 | 5 |
+| X11 | Drag with one direct movement | 3.31 | xdotool chained 2.41 | 5 |
 | X11 | Move the pointer 100 times in one process | 7.73 | xdotool chained 10.11 | 3 |
+| X11 | Deliver 32 wheel-up steps in one command | 5.61 | xdotool 4.76 | 5 |
 | X11 | Deliver one key to the focused client | 3.09 | xdotool 2.63 | 5 |
 | X11 | Type 35 characters into the focused client | 5.48 | xdotool 9.32 | 5 |
 | X11 | Read a large clipboard selection | 6.52 | xclip 8.71 | 5 |
@@ -40,5 +42,7 @@ The focus and desktop switch fixtures verified the final state for both commands
 Most measurements used code at `51d9c1ef`. The X11 wait result uses the client-list event change in `73f9f5b7`. A separate paired run showed a reduction from 71.44 ms to 7.86 ms in time from window mapping to a verified result across 11 confirmation pairs. The wait checks the predicate again on each event hint and still polls for changes outside the client list.
 
 The X11 click row uses the direct click route in `95bf46d7`. The fixture observed the position and both button events in the target client. Command latency fell from 3.72 ms to 3.12 ms in an 11-pair confirmation run. The X11 keyboard rows use the direct keyboard route in `47c8f9ab`. The fixture checked each key press and release in order on the focused window. The separate typing confirmation run reduced the median from 5.52 ms to 4.99 ms over 11 pairs. The xdotool click and keyboard runs used zero configured event delay.
+
+The direct X11 drag fixture observed the press, a motion event with the button held, and the release at the destination. The X11 wheel benchmark verified all 32 press and release pairs against an unpaced xdotool invocation. Checking both halves in one round trip per step in `17cf062c` reduced the wheel median from 6.85 ms to 5.49 ms across 11 confirmation pairs.
 
 These are small, workload-specific samples. See the [competitive fixture guide](README.txt) and [Benchctl guide](../benchctl/README.md) to reproduce the comparisons.
