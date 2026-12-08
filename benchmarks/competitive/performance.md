@@ -30,6 +30,8 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | KWin | Get a window's frame bounds by ID | 5.45 | busctl 3.80 | 3 |
 | KWin | Read the active window's title with three clients | 7.97 | kdotool 6.15 | 3 |
 | KWin | List window metadata with three clients | 9.26 | kdotool running an inventory script 7.03 | 3 |
+| KWin | Read a short Unicode clipboard selection | 9.91 | wl-paste 8.57 | 3 |
+| KWin | Read 4,160,000 clipboard bytes | 13.42 | wl-paste 11.01 | 3 |
 | KWin | Activate a window by ID, through verified focus | 9.23 | kdotool 10.02 | 3 |
 | KWin | Request a graceful close by ID | 8.39 | kdotool 6.22 | 3 |
 | KWin | List virtual desktops and identify the current one | 6.13 | busctl 3.96 | 5 |
@@ -53,5 +55,7 @@ The direct X11 drag fixture observed the press, a motion event with the button h
 The X11 paste test used Perfuncted at `28560b07`. The peer wrote the selection with xclip, read the exact bytes back to verify availability, then dispatched the shortcut with xdotool. Timing through command return and independently observed entry contents was 19.44 ms for Perfuncted and 30.83 ms for the peer.
 
 On Sway, reusing Perfuncted’s native clipboard owner for explicit paste reduced the median command time from 27.64 ms to 11.30 ms across 11 verified pairs. Timing through command return and GTK receiving the full Unicode payload went from 41.64 ms to 20.55 ms. The wl-copy and wtype combination failed to insert the payload in the same fixture, even when wl-paste could read back the selection.
+
+For the KWin clipboard tests, wl-copy published the same UTF-8 selection before each timed read. The fixture checked the selection before the timer and compared all output bytes after the command returned. As on Sway, Perfuncted checks the complete bounded transfer before writing output.
 
 These are small, workload-specific samples. See the [competitive fixture guide](README.txt) and [Benchctl guide](../benchctl/README.md) to reproduce the comparisons.
