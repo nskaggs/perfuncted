@@ -21,8 +21,11 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | KWin | Get a window's frame bounds by ID | 5.45 | busctl 3.80 | 3 |
 | KWin | List virtual desktops and identify the current one | 6.13 | busctl 3.96 | 5 |
 | KWin | Switch virtual desktops | 5.82 | busctl 3.43 | 5 |
+| KWin | Full 1024 × 768 PNG with a static dialog | 68.62 | Spectacle 425.10 | 3 |
 
 The suite checked window IDs, pointer coordinates, clipboard bytes, application input, or decoded screenshot pixels as appropriate. The pointer batch checked the final position. PNG encoding settings and output sizes can differ. For Sway typing, wtype without the keymap lead-in dropped characters in the fixture. The table uses the wtype invocation that delivered the complete string in every measured trial.
+
+The KWin capture used ScreenShot2 authorization inside the test session. Spectacle ran in background mode with notifications suppressed. After one warmup per tool, each pair matched on 786,429 of 786,432 decoded pixels. At the three differing pixels, the RGB channels differed by at most one level out of 255 and alpha matched.
 
 The focus and desktop switch fixtures verified the final state for both commands. For Sway focus, Perfuncted validates the window before issuing the command and observes focus before returning. For the KWin switch, the Perfuncted CLI resolves the selector and confirms the transition. From invocation through the fixture's independent verification, the KWin switch medians were 9.70 ms for Perfuncted and 6.94 ms for busctl. The KWin queries include Perfuncted's Wayland compositor identification. For the Sway clipboard read, Perfuncted buffers the complete selection and checks its size before writing to standard output. The wl-paste command streams the selection.
 
