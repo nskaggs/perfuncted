@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"image"
@@ -189,6 +190,50 @@ func TestKWinShotPrivateBusDenialNeverReturnsPixels(t *testing.T) {
 	b, err := NewKWinShotBackendForBusContext(context.Background(), addr)
 	if b != nil || err == nil {
 		t.Fatalf("KWin authorization denied but capture opened: backend=%v err=%v", b, err)
+	}
+}
+
+func TestKWinShotStartupHashIsOnlyReusedByItsFirstMatchingRequest(t *testing.T) {
+	addr, provider := startSyntheticKWinBus(t, true)
+	rect := image.Rect(0, 0, 2, 2)
+	ctx := contextutil.WithScreenHashStartup(context.Background(), rect)
+	b, err := NewKWinShotBackendForBusContext(ctx, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	read := func(callCtx context.Context, wantCaptures int) uint32 {
+		t.Helper()
+		hash, err := b.GrabRegionHash(callCtx, rect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		provider.mu.Lock()
+		defer provider.mu.Unlock()
+		if got := len(provider.captures); got != wantCaptures {
+			t.Fatalf("capture count %d, want %d", got, wantCaptures)
+		}
+		return hash
+	}
+	expected := read(contextutil.WithScreenHashStartup(context.Background(), rect), 2)
+	if hash := read(ctx, 2); hash != expected {
+		t.Fatalf("startup hash %x, want %x", hash, expected)
+	}
+	read(ctx, 3)
+}
+
+func TestKWinShotStartupHashOutsideWorkspaceDoesNotFailAuthorization(t *testing.T) {
+	addr, _ := startSyntheticKWinBus(t, true)
+	rect := image.Rect(3, 3, 4, 4)
+	ctx := contextutil.WithScreenHashStartup(context.Background(), rect)
+	b, err := NewKWinShotBackendForBusContext(ctx, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if hash, err := b.GrabRegionHash(ctx, rect); hash != 0 || err == nil || !strings.Contains(err.Error(), "outside captured workspace") {
+		t.Fatalf("out-of-bounds hash %x, err %v", hash, err)
 	}
 }
 func TestKWinShotPrivateBusMissingServiceAndCancellationFailClosed(t *testing.T) {

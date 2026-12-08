@@ -4,6 +4,7 @@ package contextutil
 import (
 	"context"
 	"errors"
+	"image"
 	"io"
 	"sync/atomic"
 	"time"
@@ -247,6 +248,19 @@ func WithScreenResolutionStartup(ctx context.Context) context.Context {
 
 func ScreenResolutionStartup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(screenResolutionStartupKey{}) == true
+}
+
+type screenHashStartupKey struct{}
+
+// WithScreenHashStartup identifies the first hash request of a CLI operation.
+func WithScreenHashStartup(ctx context.Context, region image.Rectangle) context.Context {
+	return context.WithValue(Default(ctx), screenHashStartupKey{}, &region)
+}
+
+// ScreenHashStartup returns the region and identity of that request.
+func ScreenHashStartup(ctx context.Context) *image.Rectangle {
+	request, _ := Default(ctx).Value(screenHashStartupKey{}).(*image.Rectangle)
+	return request
 }
 
 type inputStateStartupKey struct{}

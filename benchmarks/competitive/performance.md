@@ -18,6 +18,7 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | X11 | Paste Unicode text into a GTK entry | 8.05 | xclip and xdotool 14.01 | 3 |
 | X11 | Full 1920 × 1080 PNG | 71.67 | ImageMagick 253.23 | 3 |
 | X11 | Full 3840 × 2160 PNG | 254.61 | ImageMagick 880.44 | 3 |
+| X11 | Wait for an 8 × 8 pixel transition | 3.45 | X11 GetImage loop 3.07 | 5 |
 | Sway | Activate a window by ID with 25 clients | 4.67 | swaymsg 1.69 | 5 |
 | Sway | Read geometry by ID with 25 clients | 4.09 | swaymsg 3.46 | 3 |
 | Sway | Move and deliver a left click | 4.15 | swaymsg 2.69 | 3 |
@@ -26,6 +27,7 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | Sway | Type 35 characters into a GTK entry | 7.32 | wtype with 5 ms lead-in 172.89 | 3 |
 | Sway | Full 1280 × 720 PNG | 30.25 | grim 59.11 | 3 |
 | Sway | Full 3840 × 2160 PNG | 163.49 | grim 417.24 | 3 |
+| Sway | Wait for an 8 × 8 pixel transition | 23.66 | grim loop 24.72 | 5 |
 | KWin | Get a window's title and frame geometry by ID | 5.60 | busctl 3.73 | 5 |
 | KWin | Get a window's frame bounds by ID | 5.45 | busctl 3.80 | 3 |
 | KWin | Read the active window's title with three clients | 7.97 | kdotool 6.15 | 3 |
@@ -37,10 +39,15 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | KWin | List virtual desktops and identify the current one | 6.13 | busctl 3.96 | 5 |
 | KWin | Switch virtual desktops | 5.82 | busctl 3.43 | 5 |
 | KWin | Full 1024 × 768 PNG with a static dialog | 68.62 | Spectacle 425.10 | 3 |
+| KWin | Hash an in-bounds 8 × 8 region | 16.09 | ScreenShot2 CaptureArea 8.89 | 5 |
 
 The suite checked window IDs, pointer coordinates, clipboard bytes, application input, or decoded screenshot pixels as appropriate. The pointer batch checked the final position. PNG encoding settings and output sizes can differ. For Sway typing, wtype without the keymap lead-in dropped characters in the fixture. The table uses the wtype invocation that delivered the complete string in every measured trial.
 
 The KWin capture used ScreenShot2 authorization inside the test session. Spectacle ran in background mode with notifications suppressed. After one warmup per tool, each pair matched on 786,429 of 786,432 decoded pixels. At the three differing pixels, the RGB channels differed by at most one level out of 255 and alpha matched.
+
+The X11 and Sway visual-wait timers start immediately before launching the waiter and requesting the same solid-color change. Both tools check the same 8 × 8 region at 10 ms intervals and return the same verified pixel hash. The X11 peer uses the core GetImage request. The Sway peer decodes a region captured by grim at each sample.
+
+KWin region hashing fell from 26.90 ms to 16.35 ms across 11 verified pairs by using the requested capture to verify authorization. The separate five-pair native comparison verified the same in-bounds pixels and hash. The native area method also returns pixels for fully off-screen regions. Perfuncted uses the physical workspace capture to preserve its crop coordinates, edge padding and out-of-bounds errors.
 
 The focus and desktop switch fixtures verified the final state for both commands. For Sway focus, Perfuncted validates the window before issuing the command and observes focus before returning. For the KWin switch, the Perfuncted CLI resolves the selector and confirms the transition. From invocation through the fixture's independent verification, the KWin switch medians were 9.70 ms for Perfuncted and 6.94 ms for busctl. The KWin queries include Perfuncted's Wayland compositor identification. For the Sway clipboard read, Perfuncted buffers the complete selection and checks its size before writing to standard output. The wl-paste command streams the selection.
 

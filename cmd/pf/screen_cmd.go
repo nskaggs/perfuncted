@@ -278,12 +278,13 @@ func screenCmd(
 					return err
 				}
 			}
-			pf, err := openPF(cmd.Context())
+			ctx := contextutil.WithScreenHashStartup(cmd.Context(), r)
+			pf, err := openPF(ctx)
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			h, err := pf.Screen().WithContext(cmd.Context()).GrabRegionHash(r)
+			h, err := pf.Screen().WithContext(ctx).GrabRegionHash(r)
 			if err != nil {
 				return err
 			}

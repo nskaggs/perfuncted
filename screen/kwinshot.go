@@ -17,6 +17,7 @@ import (
 	"image"
 	"io"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -45,6 +46,12 @@ type kwinShotTransport interface {
 type KWinShotBackend struct {
 	transport kwinShotTransport
 	owner     string
+	firstHash atomic.Pointer[kwinStartupHash]
+}
+
+type kwinStartupHash struct {
+	request *image.Rectangle
+	hash    uint32
 }
 
 // CanonicalHashing reports that KWin hashes are computed from Grab pixels.
@@ -129,6 +136,15 @@ func NewKWinShotBackendForBusContext(ctx context.Context, addr string) (*KWinSho
 		// A target capture must stay bound to this compositor instance.
 		windowCapture: conn.Object(owner, kwinShotPath),
 	}}
+	if request := contextutil.ScreenHashStartup(ctx); request != nil {
+		// A successful requested capture also proves workspace authorization.
+		// If it fails, keep the normal probe so a bad region does not make
+		// this backend unavailable or select a different backend.
+		if hash, err := b.GrabRegionHash(ctx, *request); err == nil {
+			b.firstHash.Store(&kwinStartupHash{request: request, hash: hash})
+			return b, nil
+		}
+	}
 	// The probe uses the same native workspace method as CaptureArea. Keep
 	// just one decoded pixel on the raw path while validating the whole reply.
 	if _, err := b.Grab(ctx, image.Rect(0, 0, 1, 1)); err != nil {
@@ -180,6 +196,19 @@ func (b *KWinShotBackend) GrabFullHash(ctx context.Context) (uint32, error) {
 func (b *KWinShotBackend) GrabRegionHash(ctx context.Context, rect image.Rectangle) (uint32, error) {
 	if rect != (image.Rectangle{}) && rect.Empty() {
 		return 0, fmt.Errorf("screen/kwin: invalid empty capture region %v", rect)
+	}
+	ctx = contextutil.Default(ctx)
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if b != nil {
+		if first := b.firstHash.Load(); first != nil && first.request == contextutil.ScreenHashStartup(ctx) &&
+			rect == *first.request && b.firstHash.CompareAndSwap(first, nil) {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+			return first.hash, nil
+		}
 	}
 	img, err := b.Grab(ctx, rect)
 	if err != nil {
@@ -660,6 +689,7 @@ func (b *KWinShotBackend) Close() error {
 	if b == nil || b.transport == nil {
 		return nil
 	}
+	b.firstHash.Store(nil)
 	if t, ok := b.transport.(*kwinDBusTransport); ok && t.conn != nil {
 		return t.conn.Close()
 	}
