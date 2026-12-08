@@ -343,6 +343,21 @@ func (s WindowBundle) ListInfo(match window.Match, includeGeometry bool) ([]wind
 	if err != nil {
 		return nil, err
 	}
+	if backend, ok := s.state.backend().(*window.KWinScriptManager); ok && len(handles) > 1 {
+		// Share one fresh KWin observation while retaining the identity of
+		// every handle returned by discovery.
+		discovered := make([]window.Info, len(handles))
+		ids := make([]string, len(handles))
+		for i, handle := range handles {
+			discovered[i] = handle.CachedInfo()
+			ids[i] = discovered[i].StableID()
+		}
+		return s.refreshWindowList(
+			func(context.Context) ([]window.Info, error) { return discovered, nil },
+			func(ctx context.Context) ([]window.Info, error) { return backend.ListByIDs(ctx, ids) },
+			includeGeometry,
+		)
+	}
 	infos := make([]window.Info, 0, len(handles))
 	for _, handle := range handles {
 		info, err := handle.Info()

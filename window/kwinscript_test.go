@@ -728,6 +728,29 @@ func TestSyntheticKWinScriptListTitleAndCleanup(t *testing.T) {
 	}
 }
 
+func TestSyntheticKWinScriptListByIDsUsesOneAuthenticatedRead(t *testing.T) {
+	manager, provider := newSyntheticKWinManager(t)
+	provider.mu.Lock()
+	provider.listOverride = `[{"id":"17","pid":123},{"id":"7","pid":456}]`
+	provider.mu.Unlock()
+
+	wins, err := manager.ListByIDs(t.Context(), []string{"7", "17", "missing"})
+	if err != nil || len(wins) != 2 || wins[0].NativeID != "17" || wins[1].NativeID != "7" ||
+		wins[0].KWinOwner == "" || wins[0].KWinOwner != wins[1].KWinOwner {
+		t.Fatalf("selected snapshot = %v, %v", wins, err)
+	}
+	provider.mu.Lock()
+	loads, starts, unloads, script := provider.loadCount, provider.startCount, provider.unloadCount, provider.loadedScript
+	provider.mu.Unlock()
+	if loads != 1 || starts != 1 || unloads != 1 ||
+		!strings.Contains(script, `var target = {"#17":true,"#7":true,"#missing":true};`) {
+		t.Fatalf("expected one selected snapshot, got %d/%d/%d", loads, starts, unloads)
+	}
+	if wins, err := manager.ListByIDs(t.Context(), []string{"7"}); err == nil || wins != nil {
+		t.Fatalf("accepted an unrequested window: %v, %v", wins, err)
+	}
+}
+
 func TestSyntheticKWinScriptActionsUseStableID(t *testing.T) {
 	manager, provider := newSyntheticKWinManager(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

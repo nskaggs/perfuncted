@@ -1115,11 +1115,14 @@ func BenchmarkFind_MatchByAppID(b *testing.B) {
 	}
 	wins[19].AppID = "org.target.app"
 	m := &fakeManager{wins: wins}
-	match := Match{AppID: "org.target.app"}
+	match := CompileMatch(Match{AppID: "org.target.app"})
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		_, _ = FindByTitle(context.Background(), m, match.TitleContains)
+		got, err := find(context.Background(), m, match, "org.target.app")
+		if err != nil || got.ID != wins[19].ID {
+			b.Fatalf("app ID lookup = %v, %v", got, err)
+		}
 	}
 }
 

@@ -20,6 +20,32 @@ type windowFullscreenFailureManager struct {
 	actionErr error
 }
 
+func TestWindowListRefreshRejectsChangedKWinIdentity(t *testing.T) {
+	first := window.Info{NativeID: "first", PID: 101, KWinOwner: ":1.1"}
+	second := window.Info{NativeID: "second", PID: 102, KWinOwner: ":1.1"}
+	session := newSessionForTesting(nil, nil, newHandleWindowManager(first, second), nil, nil)
+	defer session.Close()
+	bundle := (&Session{core: session}).Windows().WithContext(t.Context())
+	discover := func(context.Context) ([]window.Info, error) {
+		return []window.Info{first, second}, nil
+	}
+	read := func(context.Context) ([]window.Info, error) {
+		return []window.Info{second, first}, nil
+	}
+	wins, err := bundle.refreshWindowList(discover, read, true)
+	if err != nil || !reflect.DeepEqual(wins, []window.Info{first, second}) {
+		t.Fatalf("refresh in discovery order = %v, %v", wins, err)
+	}
+	replacement := second
+	replacement.KWinOwner = ":1.2"
+	read = func(context.Context) ([]window.Info, error) {
+		return []window.Info{replacement, first}, nil
+	}
+	if wins, err := bundle.refreshWindowList(discover, read, true); !errors.Is(err, ErrWindowIdentityChanged) || wins != nil {
+		t.Fatalf("refresh with a changed owner = %v, %v", wins, err)
+	}
+}
+
 func (m *windowFullscreenFailureManager) FullscreenByID(ctx context.Context, id string) error {
 	if m.actionErr != nil {
 		return m.actionErr

@@ -503,7 +503,7 @@ func (k *KWinScriptManager) ListActive(ctx context.Context) ([]Info, error) {
 
 func (k *KWinScriptManager) list(ctx context.Context, activeOnly bool) ([]Info, error) {
 	ctx = contextutil.Default(ctx)
-	infos, err := k.windowSnapshot(ctx, activeOnly, "", false)
+	infos, err := k.windowSnapshot(ctx, activeOnly, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -516,29 +516,59 @@ func (k *KWinScriptManager) list(ctx context.Context, activeOnly bool) ([]Info, 
 	return infos, nil
 }
 
+// ListByIDs reports the requested normal windows still present in a single
+// compositor snapshot, in compositor order.
+func (k *KWinScriptManager) ListByIDs(ctx context.Context, ids []string) ([]Info, error) {
+	ctx = contextutil.Default(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	selected := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		// Prefix IDs so every key is an ordinary JavaScript object member.
+		selected["#"+id] = true
+	}
+	infos, err := k.windowSnapshot(ctx, false, selected, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, info := range infos {
+		if !selected["#"+info.NativeID] {
+			return nil, fmt.Errorf("window/kwinscript: unexpected window %q in selected snapshot", info.NativeID)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return infos, nil
+}
+
 // IterateWindows returns an iterator over all top-level windows.
 func (k *KWinScriptManager) IterateWindows(ctx context.Context) iter.Seq2[Info, error] {
 	return k.iterateWindows(ctx, false, "", false)
 }
 
-func (k *KWinScriptManager) windowSnapshot(ctx context.Context, activeOnly bool, nativeID string, activate bool) ([]Info, error) {
+func (k *KWinScriptManager) windowSnapshot(ctx context.Context, activeOnly bool, selector any, activateID string) ([]Info, error) {
 	var owner string
 	data, err := k.runScriptWithOwner(ctx, &owner, nil, func(destination, iface string) string {
 		// JSON quoting is also valid JavaScript string syntax.
-		selector, _ := json.Marshal(nativeID)
+		target, _ := json.Marshal(selector)
 		action, retainWindow := "", ""
-		if activate {
+		if activateID != "" {
 			retainWindow = "selected = w;"
 			action = fmt.Sprintf(kwinActivateSelectedWindow, strconv.IntSize-1, kwinActivateWindow, kwinScriptErrorPrefix)
 		}
-		return fmt.Sprintf(kwinWindowSnapshot, selector, activeOnly, retainWindow, action, destination, iface)
+		return fmt.Sprintf(kwinWindowSnapshot, target, activeOnly, retainWindow, action, destination, iface)
 	})
 
 	if err != nil {
 		return nil, err
 	}
-	if activate && strings.HasPrefix(data, kwinScriptErrorPrefix) {
-		return nil, kwinActionResultByID(nativeID, data)
+	if activateID != "" && strings.HasPrefix(data, kwinScriptErrorPrefix) {
+		return nil, kwinActionResultByID(activateID, data)
 	}
 	infos, err := parseKWinWindowList(data)
 	if err != nil {
@@ -553,7 +583,11 @@ func (k *KWinScriptManager) windowSnapshot(ctx context.Context, activeOnly bool,
 func (k *KWinScriptManager) iterateWindows(ctx context.Context, activeOnly bool, nativeID string, activate bool) iter.Seq2[Info, error] {
 	return func(yield func(Info, error) bool) {
 		ctx = contextutil.Default(ctx)
-		infos, err := k.windowSnapshot(ctx, activeOnly, nativeID, activate)
+		var activateID string
+		if activate {
+			activateID = nativeID
+		}
+		infos, err := k.windowSnapshot(ctx, activeOnly, nativeID, activateID)
 		if err != nil {
 			yield(Info{}, err)
 			return
@@ -587,7 +621,7 @@ for (var i = 0; i < wins.length; i++) {
     var w = wins[i];
     if (w.normalWindow) {
         var id = String((typeof w.internalId !== 'undefined') ? w.internalId : w.windowId);
-        if (target && id !== target) continue;
+        if (target && (typeof target === 'string' ? id !== target : !Object.prototype.hasOwnProperty.call(target, '#' + id))) continue;
         var active = id === focusID;
         if (%t && !active) continue;
         var g = w.frameGeometry;
