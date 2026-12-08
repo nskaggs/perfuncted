@@ -17,6 +17,7 @@ import (
 type toolContract struct {
 	Paths map[string]string
 	Path  string
+	GoEnv []string
 }
 
 var tools toolContract
@@ -28,7 +29,7 @@ func loadTools(raw string) error {
 		return err
 	}
 	for name, p := range c.Paths {
-		if name == "" || !filepath.IsAbs(p) {
+		if name == "" || (p != "" && !filepath.IsAbs(p)) {
 			return fmt.Errorf("invalid tool contract: %s", name)
 		}
 	}
@@ -52,10 +53,31 @@ func verifyLegacyTools() error {
 	}
 	for name, want := range tools.Paths {
 		got, err := resolvedTool(name)
+		if want == "" && errors.Is(err, exec.ErrNotFound) {
+			continue
+		}
 		if err != nil || got != want {
 			return fmt.Errorf("legacy tool resolution changed: %s", name)
 		}
 	}
+	for _, setting := range os.Environ() {
+		name, _, _ := strings.Cut(setting, "=")
+		if strings.HasPrefix(name, "GO") || name == "CGO_ENABLED" {
+			_ = os.Unsetenv(name)
+		}
+	}
+	for _, setting := range tools.GoEnv {
+		name, value, ok := strings.Cut(setting, "=")
+		if !ok {
+			return errors.New("invalid pinned Go environment")
+		}
+		if strings.HasPrefix(name, "GO") || name == "CGO_ENABLED" {
+			if err := os.Setenv(name, value); err != nil {
+				return err
+			}
+		}
+	}
+	_ = os.Setenv("PF_BENCHCTL_PINNED_TOOLS", "1")
 	return nil
 }
 func fileSHA(path string) ([32]byte, error) {

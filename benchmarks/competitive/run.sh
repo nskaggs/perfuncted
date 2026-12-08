@@ -154,7 +154,9 @@ if [[ $compact == 0 ]]; then echo "Results: $out"; fi
 src="$here/recipes"
 export LC_ALL=C
 # GTK fixtures must use the distro Python with GI bindings.
-export PATH="/usr/bin:/bin:$PATH"
+if [[ ${PF_BENCHCTL_PINNED_TOOLS:-} != 1 ]]; then
+    export PATH="/usr/bin:/bin:$PATH"
+fi
 py=/usr/bin/python3
 need() { for tool in "$@"; do command -v "$tool" >/dev/null || { echo "Missing dependency: $tool" >&2; exit 2; }; done; }
 need "$py" git timeout
@@ -201,6 +203,10 @@ resolve() {
     if command -v "$tool" >/dev/null; then
         ln -s "$(command -v "$tool")" "$out/deps/usr/bin/$tool"
     else
+        if [[ ${PF_BENCHCTL_PINNED_TOOLS:-} == 1 ]]; then
+            echo "Missing pinned dependency: $tool; initialize a new campaign after installing it" >&2
+            exit 2
+        fi
         need apt-get dpkg-deb
         (
             cd "$out/deps"

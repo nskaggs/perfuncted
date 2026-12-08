@@ -50,3 +50,11 @@ The manifest gates ns/op with allocation and byte-count nonregression.
 Keep the existing public competitive and CI regression entry points for
 full cross-compositor reports and KWin/portal-specific qualification.
 Do not run those extended suites automatically for a focused change.
+
+Campaign initialization resolves the effective Go toolchain once, pins its
+driver, compiler/linker/assembler and other tool binaries, and uses an
+explicit clean build environment with automatic toolchain selection disabled.
+The legacy fixture contract also records available and absent executable
+dependencies under its fixed PATH; it refuses to download dependencies
+during a measured trial. Reinitialize after changing the toolchain or
+installing/upgrading a fixture dependency.

@@ -42,6 +42,10 @@ func manifest(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
+	goBuild, e := resolveGoContract(ctx, repo, goPath)
+	if e != nil {
+		return e
+	}
 	sources := []string{"go.mod", "go.sum", "cmd", "internal", "accessibility", "clipboard", "find", "input", "output", "poll", "screen", "transport", "window", "pftest", "configs", "third_party"}
 	entries, e := os.ReadDir(repo)
 	if e != nil {
@@ -52,8 +56,8 @@ func manifest(ctx context.Context, args []string) error {
 			sources = append(sources, ent.Name())
 		}
 	}
-	pins := []string{goPath, filepath.Join(repo, "benchmarks/benchctl/main.go"), filepath.Join(repo, "benchmarks/benchctl/legacy.go"), filepath.Join(repo, "benchmarks/benchctl/manifest.go"), filepath.Join(repo, "benchmarks/benchctl/tools.go")}
-	c := map[string]any{"cwd": repo, "build": []string{envPath, "CGO_ENABLED=0", goPath, "build", "-trimpath", "-ldflags=-s -w", "-o", "{output}", "./cmd/pf"}, "source_paths": sources, "screen": 3, "confirm": 11, "timeout_seconds": 35, "regression_percent": 5}
+	pins := append([]string{envPath, filepath.Join(repo, "benchmarks/benchctl/main.go"), filepath.Join(repo, "benchmarks/benchctl/legacy.go"), filepath.Join(repo, "benchmarks/benchctl/manifest.go"), filepath.Join(repo, "benchmarks/benchctl/tools.go"), filepath.Join(repo, "benchmarks/benchctl/provenance.go")}, goBuild.Pins...)
+	c := map[string]any{"cwd": repo, "build": goBuild.build(envPath, "build", "-trimpath", "-ldflags=-s -w", "-o", "{output}", "./cmd/pf"), "source_paths": sources, "screen": 3, "confirm": 11, "timeout_seconds": 35, "regression_percent": 5}
 	var workloads []map[string]any
 	toolPaths := map[string]string{}
 	switch mode {
@@ -102,12 +106,6 @@ func manifest(ctx context.Context, args []string) error {
 				pins = append(pins, filepath.Join(repo, p))
 			}
 		}
-		for _, t := range []string{"python3", "bash", "git", "Xvfb", "openbox", "xdotool", "sway", "swaymsg", "wtype", "grim", "wmctrl", "xclip", "xsel"} {
-			if p, e := resolvedTool(t); e == nil {
-				pins = append(pins, p)
-				toolPaths[t] = p
-			}
-		}
 	case "go":
 		if len(cases) != 4 {
 			return errors.New("go profile requires PACKAGE BENCHMARK VERIFY_TEST ITERATIONS")
@@ -117,7 +115,7 @@ func manifest(ctx context.Context, args []string) error {
 		if e != nil || n < 1 {
 			return errors.New("invalid iterations")
 		}
-		cmd := exec.CommandContext(ctx, goPath, "list", "-f", "{{.Dir}}", pkg)
+		cmd := goBuild.command(ctx, "list", "-f", "{{.Dir}}", pkg)
 		cmd.Dir = repo
 		out, e := cmd.Output()
 		if e != nil {
@@ -147,7 +145,7 @@ func manifest(ctx context.Context, args []string) error {
 				return e
 			}
 		}
-		c["build"] = []string{envPath, "CGO_ENABLED=0", goPath, "test", "-c", "-o", "{output}", pkg}
+		c["build"] = goBuild.build(envPath, "test", "-c", "-o", "{output}", pkg)
 		c["go_benchmarks"] = map[string]any{"go": map[string]any{"benchmark": bench, "iterations": n, "cpu": 1, "verify": []string{test}}}
 		workloads = []map[string]any{
 			{"name": "time", "group": "go", "go_metric": "ns/op", "unit": "ns/op", "gain": true},
@@ -158,17 +156,25 @@ func manifest(ctx context.Context, args []string) error {
 		return errors.New("mode must be desktop, legacy or go")
 	}
 	if mode != "go" {
+		contract := toolContract{Paths: toolPaths, Path: os.Getenv("PATH")}
 		if mode == "legacy" {
-			for _, t := range []string{"python3", "bash"} {
-				p, e := resolvedTool(t)
-				if e != nil {
-					return e
+			contract.Path = filepath.Dir(goBuild.Path) + ":/usr/bin:/bin"
+			contract.Paths, e = legacyToolPaths(contract.Path)
+			if e != nil {
+				return e
+			}
+			contract.GoEnv = goBuild.Env
+			for _, p := range contract.Paths {
+				if p != "" {
+					pins = append(pins, p)
 				}
-				toolPaths[t] = p
-				pins = append(pins, p)
+			}
+			python, e := filepath.EvalSymlinks("/usr/bin/python3")
+			if e != nil || python != contract.Paths["python3"] {
+				return errors.New("fixture Python differs from pinned distro Python")
 			}
 		}
-		raw, e := json.Marshal(toolContract{Paths: toolPaths, Path: os.Getenv("PATH")})
+		raw, e := json.Marshal(contract)
 		if e != nil {
 			return e
 		}
