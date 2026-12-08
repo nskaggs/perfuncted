@@ -24,7 +24,9 @@ with a verified reset before every invocation. The service is stopped
 and its owner identity monitored; it never targets the user's desktop.
 Available cases: active-title, window-find, window-find-substring,
 window-find-ambiguous, window-list, pointer-query,
-pointer-move. The xdotool adapter has no equivalent full window inventory;
+pointer-move. Select window-wait-appear explicitly to measure time from
+mapping a new managed window to returning its independently verified ID.
+The xdotool adapter has no equivalent full window inventory;
 this is a capability difference, not a timing. Window discovery compares
 the verified exact target ID or complete matching ID set, not identical output schemas.
 The xdotool protocol requires the manifest-pinned executable and the verified

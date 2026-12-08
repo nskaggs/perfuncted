@@ -48,6 +48,8 @@ type X11Backend struct {
 	geometryOnly                bool
 	titleReader                 *xgb.SerialReader
 	titleGate                   chan struct{}
+	windowChangesOnce           sync.Once
+	windowChanges               <-chan struct{}
 
 	// lifecycleMu protects closed, active, and activeDone. It is never held
 	// while an X11 operation or connection close runs.
@@ -950,6 +952,33 @@ func (b *X11Backend) serialActiveTitle(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return title, nil
+}
+
+// WindowChanges supplies invalidation hints when the EWMH client list changes.
+// The caller still verifies the condition and polls for changes to properties
+// that do not update the client list.
+func (b *X11Backend) WindowChanges() <-chan struct{} {
+	if b == nil || b.atomNetClientList == 0 {
+		return nil
+	}
+	conn, ok := b.conn.(*x11.XgbConnection)
+	if !ok {
+		return nil
+	}
+	b.windowChangesOnce.Do(func() {
+		changes := make(chan struct{}, 1)
+		b.windowChanges = changes
+		go func() {
+			defer close(changes)
+			conn.WatchWindowList(b.root, b.atomNetClientList, func() {
+				select {
+				case changes <- struct{}{}:
+				default:
+				}
+			})
+		}()
+	})
+	return b.windowChanges
 }
 
 // Close closes the X11 connection.

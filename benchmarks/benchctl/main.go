@@ -416,6 +416,9 @@ func sample(ctx context.Context, bin, workload string) error {
 	if err := verifyTool(ctx, tool, bin); err != nil {
 		return failure("setup", err)
 	}
+	if workload == "window-wait-appear" {
+		return sampleWindowWait(ctx, f, tool, bin)
+	}
 	var args []string
 	switch tool {
 	case "pf":

@@ -101,6 +101,29 @@ func (c *XgbConnection) Sync() {
 	c.conn.Sync()
 }
 
+// WatchWindowList dispatches coalescible hints from the window manager's root
+// property until the connection closes. This connection must own its events.
+func (c *XgbConnection) WatchWindowList(root xproto.Window, property xproto.Atom, changed func()) {
+	err := xproto.ChangeWindowAttributesChecked(c.conn, root, xproto.CwEventMask,
+		[]uint32{xproto.EventMaskPropertyChange}).Check()
+	if err != nil {
+		return
+	}
+	// Recheck after registration in case the client list changed during
+	// the first observation, before the server enabled this event mask.
+	changed()
+	for {
+		event, protocolErr := c.conn.WaitForEvent()
+		if event == nil && protocolErr == nil {
+			return
+		}
+		if change, ok := event.(xproto.PropertyNotifyEvent); ok &&
+			change.Window == root && change.Atom == property {
+			changed()
+		}
+	}
+}
+
 func (c *XgbConnection) DefaultScreen() *xproto.ScreenInfo {
 	roots := c.Setup().Roots
 	index := c.conn.DefaultScreen

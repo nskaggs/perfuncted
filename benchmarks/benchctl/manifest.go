@@ -64,11 +64,12 @@ func manifest(ctx context.Context, args []string) error {
 	switch mode {
 	case "desktop":
 		allowed := []string{"active-title", "window-find", "window-find-substring", "window-find-ambiguous", "window-list", "pointer-query", "pointer-move"}
+		pins = append(pins, filepath.Join(repo, "benchmarks/benchctl/wait.go"))
 		if len(cases) == 0 {
 			cases = allowed
 		}
 		for _, w := range cases {
-			if !slices.Contains(allowed, w) {
+			if w != "window-wait-appear" && !slices.Contains(allowed, w) {
 				return fmt.Errorf("unknown desktop case %q", w)
 			}
 			workloads = append(workloads, map[string]any{"name": w, "unit": "ms", "gain": true})
