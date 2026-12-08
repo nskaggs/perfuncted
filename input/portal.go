@@ -423,6 +423,11 @@ type remoteDesktopCommand struct {
 
 type remoteStateError struct{ err error }
 
+type remoteDesktopSync struct {
+	id   uint64
+	done chan struct{}
+}
+
 // RemoteDesktopBackend forwards operations only through the EIS connection
 // authorized for this session. A single command owner serializes complete
 // operation frames without holding locks across socket I/O.
@@ -436,6 +441,7 @@ type RemoteDesktopBackend struct {
 	closeDone    chan struct{}
 	closeStarted atomic.Bool
 	revokedState atomic.Pointer[remoteStateError]
+	pendingSync  atomic.Pointer[remoteDesktopSync]
 	closeErr     error
 	heldKeys     map[uint32]bool
 	buttons      map[uint32]bool
@@ -694,6 +700,7 @@ func (b *RemoteDesktopBackend) watchLifecycle() {
 				_ = b.revoke(errors.New("EIS session ended"))
 				return
 			}
+			b.completeMotionSync(message)
 		case <-b.sender.client.done:
 			if b.closeStarted.Load() {
 				return
@@ -710,6 +717,50 @@ func (b *RemoteDesktopBackend) watchLifecycle() {
 			return
 		}
 	}
+}
+
+func (b *RemoteDesktopBackend) completeMotionSync(message eiMessage) {
+	pending := b.pendingSync.Load()
+	if pending == nil || message.object != pending.id || !b.pendingSync.CompareAndSwap(pending, nil) {
+		return
+	}
+	if !validEISSyncDone(message) {
+		_ = b.revoke(errors.New("invalid EIS motion synchronization callback"))
+		return
+	}
+	close(pending.done)
+}
+
+// FlushMotionRequests waits for EIS to handle prior requests before a drag
+// advances or its session closes.
+func (b *RemoteDesktopBackend) FlushMotionRequests(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("input/remote-desktop: nil operation context")
+	}
+	ctx, cancel := context.WithTimeout(ctx, remoteOperationTimeout)
+	defer cancel()
+	return b.submit(ctx, func() error {
+		id := b.sender.client.nextClientObjectID()
+		if id == 0 {
+			return errors.New("input/eis: client callback object namespace exhausted")
+		}
+		pending := &remoteDesktopSync{id: id, done: make(chan struct{})}
+		b.pendingSync.Store(pending)
+		defer b.pendingSync.CompareAndSwap(pending, nil)
+		if err := b.write(eiRequest(b.sender.connection, 0, append(eiU64(id), eiU32(1)...))); err != nil { //nolint:contextcheck // A failed send revokes the portal session with independent teardown.
+			return err
+		}
+		select {
+		case <-pending.done:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-b.revoked:
+			return b.stateError()
+		case <-b.stop:
+			return ErrRemoteDesktopUnavailable
+		}
+	})
 }
 
 func (b *RemoteDesktopBackend) isSelectedDevicePaused(message eiMessage) bool {

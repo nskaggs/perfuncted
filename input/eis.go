@@ -479,7 +479,7 @@ seatComplete:
 		if message.object == callbackID {
 			// ei_callback.done is the only event on the client-owned
 			// callback. Reject unexpected opcodes and extended frames.
-			if message.opcode != 0 || len(message.body) != 8 || binary.NativeEndian.Uint64(message.body) != 0 {
+			if !validEISSyncDone(message) {
 				return nil, errors.New("input/eis: invalid device setup callback")
 			}
 			break
@@ -850,6 +850,10 @@ func (c *eiClient) nextClientObjectID() uint64 {
 			return id
 		}
 	}
+}
+
+func validEISSyncDone(message eiMessage) bool {
+	return message.opcode == 0 && len(message.body) == 8 && binary.NativeEndian.Uint64(message.body) == 0
 }
 
 func monotonicMicroseconds(clockGettime func(int32, *unix.Timespec) error) (uint64, error) {

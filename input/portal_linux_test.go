@@ -23,6 +23,61 @@ import (
 
 var errSyntheticEISClock = errors.New("synthetic monotonic clock failure")
 
+func TestRemoteDesktopMotionFenceRejectsStaleAndMalformedCallbacks(t *testing.T) {
+	conn, peer := unixConnectionPair(t)
+	defer peer.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	if err := peer.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	sender := &eiSender{client: newEIClient(conn), connection: eiServerIDFloor + 1}
+	b := newRemoteDesktopBackend(sender, &portalSession{signals: make(chan *dbus.Signal)})
+	defer b.Close()
+	start := func(ctx context.Context) (uint64, <-chan error) {
+		t.Helper()
+		result := make(chan error, 1)
+		go func() { result <- b.FlushMotionRequests(ctx) }()
+		request, err := readSyntheticEISFrame(peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if request.object != sender.connection || request.opcode != 0 || len(request.body) != 12 ||
+			binary.NativeEndian.Uint32(request.body[8:]) != 1 {
+			t.Fatalf("unexpected EIS sync request: %+v", request)
+		}
+		return binary.NativeEndian.Uint64(request.body), result
+	}
+	reply := func(id uint64, value uint64) {
+		t.Helper()
+		if _, err := peer.Write(eiRequest(id, 0, eiU64(value))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	id, done := start(ctx)
+	reply(id, 0)
+	if err := <-done; err != nil {
+		t.Fatalf("matching callback: %v", err)
+	}
+	canceled, stop := context.WithCancel(ctx)
+	stale, done := start(canceled)
+	stop()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled fence: %v", err)
+	}
+	current, done := start(ctx)
+	if current <= stale || stale <= id {
+		t.Fatalf("callback IDs were reused: %d, %d, %d", id, stale, current)
+	}
+	reply(stale, 0)
+	reply(current, 1)
+	if err := <-done; !errors.Is(err, ErrRemoteDesktopRevoked) {
+		t.Fatalf("stale or malformed callback completed the fence: %v", err)
+	}
+}
+
 type portalEISClockFault struct {
 	calls  atomic.Int32
 	failAt atomic.Int32
