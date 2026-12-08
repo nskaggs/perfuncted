@@ -118,26 +118,20 @@ func newWaylandListerContext(ctx context.Context, sock string, oneShot bool) (*W
 			l.xdgManager = manager
 			break
 		}
-		if !oneShot {
-			if err := s.Display.RoundTripContext(ctx); err != nil {
-				return err
-			}
-		}
 		if l.xdgManager != nil {
 			for _, out := range l.outputs {
 				if err := l.bindXDGOutputRequest(ctx, out, batch); err != nil {
 					return err
 				}
 			}
-			if !oneShot {
-				return s.Display.RoundTripContext(ctx)
-			}
 		}
 		if oneShot {
 			// List synchronizes these bindings before returning output data.
 			return s.Ctx.WriteMsgContext(ctx, requests, nil)
 		}
-		return nil
+		// The registry binds precede the xdg-output requests on this socket.
+		// One sync receives both sets of initial events before returning.
+		return s.Display.RoundTripContext(ctx)
 	})
 	if initErr != nil {
 		return nil, fmt.Errorf("output/wayland: initialize: %w", errors.Join(initErr, l.close(ctx)))
