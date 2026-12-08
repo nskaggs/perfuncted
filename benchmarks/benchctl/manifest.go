@@ -65,11 +65,12 @@ func manifest(ctx context.Context, args []string) error {
 	case "desktop":
 		allowed := []string{"active-title", "window-find", "window-find-substring", "window-find-ambiguous", "window-list", "pointer-query", "pointer-move"}
 		pins = append(pins, filepath.Join(repo, "benchmarks/benchctl/wait.go"), filepath.Join(repo, "benchmarks/benchctl/click.go"))
+		pins = append(pins, filepath.Join(repo, "benchmarks/benchctl/keyboard.go"))
 		if len(cases) == 0 {
 			cases = allowed
 		}
 		for _, w := range cases {
-			if w != "window-wait-appear" && w != "pointer-click" && !slices.Contains(allowed, w) {
+			if w != "window-wait-appear" && w != "pointer-click" && w != "keyboard-key" && w != "keyboard-type" && !slices.Contains(allowed, w) {
 				return fmt.Errorf("unknown desktop case %q", w)
 			}
 			workloads = append(workloads, map[string]any{"name": w, "unit": "ms", "gain": true})

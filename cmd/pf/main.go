@@ -76,7 +76,7 @@ func serialProtocolCommand(args []string) bool {
 	}
 	switch args[0] {
 	case "type", "key":
-		return exactWaylandKeyboardCommand(args)
+		return exactKeyboardCommand(args)
 	case "move", "click", "cursor":
 		_, _, pointerAction := exactPointerAction(args)
 		_, _, x11Click := exactX11PointerClick(args)
@@ -161,11 +161,10 @@ func exactNamedSessionMode(args []string) (outputMode, bool) {
 	}
 }
 
-func exactWaylandKeyboardCommand(args []string) bool {
-	if os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("WAYLAND_SOCKET") == "" {
-		return false
-	}
-	return len(args) == 2 && (args[0] == "type" || args[0] == "key") && !strings.HasPrefix(args[1], "-")
+func exactKeyboardCommand(args []string) bool {
+	return len(args) == 2 && (args[0] == "type" || args[0] == "key") &&
+		!strings.HasPrefix(args[1], "-") &&
+		(os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "" || os.Getenv("WAYLAND_SOCKET") != "")
 }
 
 func plainX11Environment() bool {
@@ -548,7 +547,7 @@ func runDirectScriptCommands(ctx context.Context, args []string, openPFFactory c
 		inputOpen := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput)
 		return true, reportDirectCommandError(runScript(ctx, args[len(args)-1], os.Stdin, os.Stdout, openAllOptional(openPFFactory, cfg), cfg, "", inputOnlyScript, inputOpen))
 	}
-	if exactWaylandKeyboardCommand(args) {
+	if exactKeyboardCommand(args) {
 		cfg := cliEnvironmentConfig()
 		text, err := readKeyboardText(nil, args[len(args)-1:], false)
 		if err == nil {

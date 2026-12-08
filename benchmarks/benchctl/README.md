@@ -28,6 +28,8 @@ pointer-move. Select window-wait-appear explicitly to measure time from
 mapping a new managed window to returning its independently verified ID.
 Select pointer-click explicitly to verify a left-button press and release
 at the same point inside a known X11 client.
+Select keyboard-key or keyboard-type explicitly to verify balanced key
+presses and releases in order on the focused X11 client.
 The xdotool adapter has no equivalent full window inventory;
 this is a capability difference, not a timing. Window discovery compares
 the verified exact target ID or complete matching ID set, not identical output schemas.

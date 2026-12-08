@@ -422,6 +422,9 @@ func sample(ctx context.Context, bin, workload string) error {
 	if workload == "pointer-click" {
 		return samplePointerClick(ctx, f, tool, bin)
 	}
+	if workload == "keyboard-key" || workload == "keyboard-type" {
+		return sampleX11Keyboard(ctx, f, workload, tool, bin)
+	}
 	var args []string
 	switch tool {
 	case "pf":
