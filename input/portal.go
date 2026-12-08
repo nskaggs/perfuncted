@@ -739,28 +739,30 @@ func (b *RemoteDesktopBackend) FlushMotionRequests(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, remoteOperationTimeout)
 	defer cancel()
-	return b.submit(ctx, func() error {
-		id := b.sender.client.nextClientObjectID()
-		if id == 0 {
-			return errors.New("input/eis: client callback object namespace exhausted")
-		}
-		pending := &remoteDesktopSync{id: id, done: make(chan struct{})}
-		b.pendingSync.Store(pending)
-		defer b.pendingSync.CompareAndSwap(pending, nil)
-		if err := b.write(eiRequest(b.sender.connection, 0, append(eiU64(id), eiU32(1)...))); err != nil { //nolint:contextcheck // A failed send revokes the portal session with independent teardown.
-			return err
-		}
-		select {
-		case <-pending.done:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-b.revoked:
-			return b.stateError()
-		case <-b.stop:
-			return ErrRemoteDesktopUnavailable
-		}
-	})
+	return b.submit(ctx, func() error { return b.waitMotionSync(ctx) })
+}
+
+func (b *RemoteDesktopBackend) waitMotionSync(ctx context.Context) error {
+	id := b.sender.client.nextClientObjectID()
+	if id == 0 {
+		return errors.New("input/eis: client callback object namespace exhausted")
+	}
+	pending := &remoteDesktopSync{id: id, done: make(chan struct{})}
+	b.pendingSync.Store(pending)
+	defer b.pendingSync.CompareAndSwap(pending, nil)
+	if err := b.write(eiRequest(b.sender.connection, 0, append(eiU64(id), eiU32(1)...))); err != nil { //nolint:contextcheck // A failed send revokes the portal session with independent teardown.
+		return err
+	}
+	select {
+	case <-pending.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-b.revoked:
+		return b.stateError()
+	case <-b.stop:
+		return ErrRemoteDesktopUnavailable
+	}
 }
 
 func (b *RemoteDesktopBackend) isSelectedDevicePaused(message eiMessage) bool {
@@ -1239,19 +1241,37 @@ func (b *RemoteDesktopBackend) validatePointerRegion(x, y int) error {
 
 // MouseMove moves the pointer to an absolute position.
 func (b *RemoteDesktopBackend) MouseMove(ctx context.Context, x, y int) error {
+	return b.move(ctx, x, y, false)
+}
+
+// MouseMoveAndFlush dispatches a move and waits for its EIS acknowledgment
+// under one serialized command.
+func (b *RemoteDesktopBackend) MouseMoveAndFlush(ctx context.Context, x, y int) error {
+	return b.move(ctx, x, y, true)
+}
+
+func (b *RemoteDesktopBackend) move(ctx context.Context, x, y int, flush bool) error {
 	if err := b.ValidatePointerTarget(ctx, x, y); err != nil {
 		return err
+	}
+	if flush {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, remoteOperationTimeout)
+		defer cancel()
 	}
 	return b.submit(ctx, func() error { //nolint:contextcheck // command cancellation interrupts EIS writes; revocation owns independent teardown.
 		frame, err := eiPointerFrame(b.sender, x, y)
 		if err != nil {
 			return err
 		}
-		writeErr := b.write(frame) //nolint:contextcheck // a failed send revokes the portal session outside the operation context.
-		if writeErr == nil {
-			b.pointerX, b.pointerY, b.hasPointer = x, y, true
+		if err := b.write(frame); err != nil { //nolint:contextcheck // a failed send revokes the portal session outside the operation context.
+			return err
 		}
-		return writeErr
+		b.pointerX, b.pointerY, b.hasPointer = x, y, true
+		if flush {
+			return b.waitMotionSync(ctx)
+		}
+		return nil
 	})
 }
 

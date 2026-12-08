@@ -69,4 +69,6 @@ In an isolated KWin session, each input command requested fresh Remote Desktop p
 
 The same isolated KWin setup verified an absolute click, an upward scroll, and a direct drag through EIS. The drag checks required the starting coordinates, press, held motion to the destination, and release in GTK. Perfuncted waits for the EIS compositor acknowledgment before completing the drag, which keeps the short-lived CLI session open long enough to deliver its final frame. The verified drag median was 41.19 ms from portal approval through GTK release and command exit, across three trials. This is a Perfuncted-only result.
 
+In a separate library benchmark, 100 absolute pointer moves took 9.37 ms after authorization and session setup, down from 10.74 ms across 11 paired trials. Each move still waited for its EIS acknowledgment. GTK verified the final coordinates in every trial.
+
 These are small, workload-specific samples. See the [competitive fixture guide](README.txt) and [Benchctl guide](../benchctl/README.md) to reproduce the comparisons.
