@@ -8,6 +8,7 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | X11 | Query pointer position | 2.92 | xdotool 2.34 | 5 |
 | X11 | Wait for a newly visible window | 5.17 | xdotool 501.98 | 5 |
 | X11 | Move the pointer 100 times in one process | 7.73 | xdotool chained 10.11 | 3 |
+| X11 | Read a large clipboard selection | 6.52 | xclip 8.71 | 5 |
 | X11 | Full 1920 × 1080 PNG | 71.67 | ImageMagick 253.23 | 3 |
 | X11 | Full 3840 × 2160 PNG | 254.61 | ImageMagick 880.44 | 3 |
 | Sway | Activate a window by ID with 25 clients | 4.67 | swaymsg 1.69 | 5 |
@@ -16,7 +17,7 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | Sway | Type 35 characters into a GTK entry | 7.32 | wtype with 5 ms lead-in 172.89 | 3 |
 | Sway | Full 1280 × 720 PNG | 30.25 | grim 59.11 | 3 |
 | Sway | Full 3840 × 2160 PNG | 163.49 | grim 417.24 | 3 |
-| KWin | Get a window's ID, title, and frame geometry | 5.60 | busctl 3.73 | 5 |
+| KWin | Get a window's title and frame geometry by ID | 5.60 | busctl 3.73 | 5 |
 | KWin | Get a window's frame bounds by ID | 5.45 | busctl 3.80 | 3 |
 | KWin | List virtual desktops and identify the current one | 6.13 | busctl 3.96 | 5 |
 | KWin | Switch virtual desktops | 5.82 | busctl 3.43 | 5 |
