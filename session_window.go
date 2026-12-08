@@ -344,20 +344,7 @@ func (s WindowBundle) ListInfo(match window.Match, includeGeometry bool) ([]wind
 		return nil, err
 	}
 	if len(handles) > 1 {
-		var read func(context.Context) ([]window.Info, error)
-		switch backend := s.state.backend().(type) {
-		case *window.KWinScriptManager:
-			read = func(ctx context.Context) ([]window.Info, error) {
-				ids := make([]string, len(handles))
-				for i, handle := range handles {
-					ids[i] = handle.ID().String()
-				}
-				return backend.ListByIDs(ctx, ids)
-			}
-		case *window.SwayManager:
-			read = backend.List
-		}
-		if read != nil {
+		if read := s.matchedWindowReader(handles); read != nil {
 			// Share one fresh observation while retaining the identity of
 			// every handle returned by discovery.
 			discover := func(context.Context) ([]window.Info, error) {
@@ -382,6 +369,23 @@ func (s WindowBundle) ListInfo(match window.Match, includeGeometry bool) ([]wind
 		infos = append(infos, info)
 	}
 	return infos, nil
+}
+
+func (s WindowBundle) matchedWindowReader(handles []*Window) func(context.Context) ([]window.Info, error) {
+	switch backend := s.state.backend().(type) {
+	case *window.KWinScriptManager:
+		return func(ctx context.Context) ([]window.Info, error) {
+			ids := make([]string, len(handles))
+			for i, handle := range handles {
+				ids[i] = handle.ID().String()
+			}
+			return backend.ListByIDs(ctx, ids)
+		}
+	case *window.SwayManager:
+		return backend.List
+	default:
+		return nil
+	}
 }
 
 func (s WindowBundle) refreshWindowList(discover, read func(context.Context) ([]window.Info, error), includeGeometry bool) (_ []window.Info, err error) {
