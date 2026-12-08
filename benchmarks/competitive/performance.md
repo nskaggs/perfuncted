@@ -5,13 +5,19 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | Desktop | Workload | Perfuncted | Peer | Samples per tool |
 | --- | --- | ---: | --- | ---: |
 | X11 | Find a managed window by exact title | 4.35 | xdotool 16.21 | 5 |
+| X11 | Read geometry by ID with 25 clients | 2.58 | xdotool 2.55 | 3 |
 | X11 | Query pointer position | 2.92 | xdotool 2.34 | 5 |
 | X11 | Wait for a newly visible window | 5.17 | xdotool 501.98 | 5 |
+| X11 | Move and deliver a left click | 2.90 | xdotool 2.51 | 5 |
 | X11 | Move the pointer 100 times in one process | 7.73 | xdotool chained 10.11 | 3 |
+| X11 | Deliver one key to the focused client | 3.09 | xdotool 2.63 | 5 |
+| X11 | Type 35 characters into the focused client | 5.48 | xdotool 9.32 | 5 |
 | X11 | Read a large clipboard selection | 6.52 | xclip 8.71 | 5 |
 | X11 | Full 1920 × 1080 PNG | 71.67 | ImageMagick 253.23 | 3 |
 | X11 | Full 3840 × 2160 PNG | 254.61 | ImageMagick 880.44 | 3 |
 | Sway | Activate a window by ID with 25 clients | 4.67 | swaymsg 1.69 | 5 |
+| Sway | Read geometry by ID with 25 clients | 4.09 | swaymsg 3.46 | 3 |
+| Sway | Move and deliver a left click | 4.15 | swaymsg 2.69 | 3 |
 | Sway | Read 4,160,000 clipboard bytes | 12.35 | wl-paste 8.63 | 5 |
 | Sway | Deliver one key to a GTK entry | 7.29 | wtype 11.03 | 3 |
 | Sway | Type 35 characters into a GTK entry | 7.32 | wtype with 5 ms lead-in 172.89 | 3 |
@@ -19,6 +25,8 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | Sway | Full 3840 × 2160 PNG | 163.49 | grim 417.24 | 3 |
 | KWin | Get a window's title and frame geometry by ID | 5.60 | busctl 3.73 | 5 |
 | KWin | Get a window's frame bounds by ID | 5.45 | busctl 3.80 | 3 |
+| KWin | Read the active window's title with three clients | 7.97 | kdotool 6.15 | 3 |
+| KWin | List window metadata with three clients | 9.26 | kdotool running an inventory script 7.03 | 3 |
 | KWin | List virtual desktops and identify the current one | 6.13 | busctl 3.96 | 5 |
 | KWin | Switch virtual desktops | 5.82 | busctl 3.43 | 5 |
 | KWin | Full 1024 × 768 PNG with a static dialog | 68.62 | Spectacle 425.10 | 3 |
@@ -30,5 +38,7 @@ The KWin capture used ScreenShot2 authorization inside the test session. Spectac
 The focus and desktop switch fixtures verified the final state for both commands. For Sway focus, Perfuncted validates the window before issuing the command and observes focus before returning. For the KWin switch, the Perfuncted CLI resolves the selector and confirms the transition. From invocation through the fixture's independent verification, the KWin switch medians were 9.70 ms for Perfuncted and 6.94 ms for busctl. The KWin queries include Perfuncted's Wayland compositor identification. For the Sway clipboard read, Perfuncted buffers the complete selection and checks its size before writing to standard output. The wl-paste command streams the selection.
 
 Most measurements used code at `51d9c1ef`. The X11 wait result uses the client-list event change in `73f9f5b7`. A separate paired run showed a reduction from 71.44 ms to 7.86 ms in time from window mapping to a verified result across 11 confirmation pairs. The wait checks the predicate again on each event hint and still polls for changes outside the client list.
+
+The X11 click row uses the direct click route in `95bf46d7`. The fixture observed the position and both button events in the target client. Command latency fell from 3.72 ms to 3.12 ms in an 11-pair confirmation run. The X11 keyboard rows use the direct keyboard route in `47c8f9ab`. The fixture checked each key press and release in order on the focused window. The separate typing confirmation run reduced the median from 5.52 ms to 4.99 ms over 11 pairs. The xdotool click and keyboard runs used zero configured event delay.
 
 These are small, workload-specific samples. See the [competitive fixture guide](README.txt) and [Benchctl guide](../benchctl/README.md) to reproduce the comparisons.
