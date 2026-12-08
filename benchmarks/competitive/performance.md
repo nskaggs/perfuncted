@@ -22,6 +22,7 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | Sway | Activate a window by ID with 25 clients | 4.67 | swaymsg 1.69 | 5 |
 | Sway | Read geometry by ID with 25 clients | 4.09 | swaymsg 3.46 | 3 |
 | Sway | Move and deliver a left click | 4.15 | swaymsg 2.69 | 3 |
+| Sway | Deliver a 60-pixel upward scroll to a Wayland client | 5.94 | Native virtual pointer 6.01 | 3 |
 | Sway | Read 4,160,000 clipboard bytes | 12.35 | wl-paste 8.63 | 5 |
 | Sway | Deliver one key to a GTK entry | 7.29 | wtype 11.03 | 3 |
 | Sway | Type 35 characters into a GTK entry | 7.32 | wtype with 5 ms lead-in 172.89 | 3 |
@@ -39,12 +40,13 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | KWin | List virtual desktops and identify the current one | 6.13 | busctl 3.96 | 5 |
 | KWin | Switch virtual desktops | 5.82 | busctl 3.43 | 5 |
 | KWin | Full 1024 × 768 PNG with a static dialog | 68.62 | Spectacle 425.10 | 3 |
+| KWin | Full 3840 × 2160 PNG with a static dialog | 408.55 | Spectacle 933.82 | 3 |
 | KWin | Hash an in-bounds 8 × 8 region | 16.09 | ScreenShot2 CaptureArea 8.89 | 5 |
 | KWin | Wait for an in-bounds 8 × 8 pixel transition | 16.45 | ScreenShot2 CaptureArea loop 8.46 | 5 |
 
 The suite checked window IDs, pointer coordinates, clipboard bytes, application input, or decoded screenshot pixels as appropriate. The pointer batch checked the final position. PNG encoding settings and output sizes can differ. For Sway typing, wtype without the keymap lead-in dropped characters in the fixture. The table uses the wtype invocation that delivered the complete string in every measured trial.
 
-The KWin capture used ScreenShot2 authorization inside the test session. Spectacle ran in background mode with notifications suppressed. After one warmup per tool, each pair matched on 786,429 of 786,432 decoded pixels. At the three differing pixels, the RGB channels differed by at most one level out of 255 and alpha matched.
+The KWin captures used ScreenShot2 authorization inside the test session. Spectacle ran in background mode with notifications suppressed. After one warmup per tool, each pair matched on 786,429 of 786,432 decoded pixels at 1024 × 768 and 8,294,396 of 8,294,400 at 3840 × 2160. At the differing pixels, the RGB channels differed by at most one level out of 255 and alpha matched.
 
 The X11 and Sway visual-wait timers start immediately before launching the waiter and requesting the same solid-color change. Both tools check the same 8 × 8 region at 10 ms intervals and return the same verified pixel hash. The X11 peer uses the core GetImage request. The Sway peer decodes a region captured by grim at each sample.
 
@@ -71,6 +73,8 @@ The X11 paste test used Perfuncted at `28560b07`. The peer wrote the selection w
 On Sway, reusing Perfuncted’s native clipboard owner for explicit paste reduced the median command time from 27.64 ms to 11.30 ms across 11 verified pairs. Timing through command return and GTK receiving the full Unicode payload went from 41.64 ms to 20.55 ms. The wl-copy and wtype combination failed to insert the payload in the same fixture, even when wl-paste could read back the selection.
 
 On Sway, pointer-only startup in `96f016f0` reduced direct drag command latency from 7.86 ms to 5.64 ms across 11 pairs. GTK observed the press, motion while held, and release at the destination. The equivalent swaymsg sequence delivered both button events but omitted the held motion, so it has no comparable timing here. The X11 table uses a fresh comparison of the same Perfuncted change against xdotool.
+
+Reusing pointer-only startup for `pf scroll up --clicks 4` reduced the median from 8.62 ms to 6.57 ms across 11 verified pairs on Sway. Both Perfuncted and the native peer send a continuous 60-pixel vertical axis event. Timing includes command completion and delivery of the axis event and its frame to the target Wayland client.
 
 For the KWin clipboard tests, wl-copy published the same UTF-8 selection before each timed read. The fixture checked the selection before the timer and compared all output bytes after the command returned. As on Sway, Perfuncted checks the complete bounded transfer before writing output.
 A separate KWin test started with a different selection, published short Unicode text, and read it back with an independent wl-paste process. Timing through verified readback was 22.94 ms for Perfuncted and 19.62 ms for wl-copy across three pairs. Perfuncted also reads the selection back before its command returns to verify that the new owner is serving the requested bytes. The 64 KiB test had large delays in both command execution and the separate consumer, so the short-text result is the only publication timing reported here.

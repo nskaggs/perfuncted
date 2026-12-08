@@ -855,7 +855,7 @@ func inputCmd(
 	advanced.AddCommand(selectFile, keydown, keyup, mousedown, mouseup)
 
 	cmd.AddCommand(move, click, drag,
-		keyboardTextCmd(openPF, openInputWindow, syncIf, true), location, scrollCmd(openPF, cfg))
+		keyboardTextCmd(openPF, openInputWindow, syncIf, true), location, scrollCmd(openPointer, cfg))
 
 	cmd.AddCommand(advanced)
 
