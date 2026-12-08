@@ -40,6 +40,7 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | KWin | Switch virtual desktops | 5.82 | busctl 3.43 | 5 |
 | KWin | Full 1024 × 768 PNG with a static dialog | 68.62 | Spectacle 425.10 | 3 |
 | KWin | Hash an in-bounds 8 × 8 region | 16.09 | ScreenShot2 CaptureArea 8.89 | 5 |
+| KWin | Wait for an in-bounds 8 × 8 pixel transition | 16.45 | ScreenShot2 CaptureArea loop 8.46 | 5 |
 
 The suite checked window IDs, pointer coordinates, clipboard bytes, application input, or decoded screenshot pixels as appropriate. The pointer batch checked the final position. PNG encoding settings and output sizes can differ. For Sway typing, wtype without the keymap lead-in dropped characters in the fixture. The table uses the wtype invocation that delivered the complete string in every measured trial.
 
@@ -48,6 +49,8 @@ The KWin capture used ScreenShot2 authorization inside the test session. Spectac
 The X11 and Sway visual-wait timers start immediately before launching the waiter and requesting the same solid-color change. Both tools check the same 8 × 8 region at 10 ms intervals and return the same verified pixel hash. The X11 peer uses the core GetImage request. The Sway peer decodes a region captured by grim at each sample.
 
 KWin region hashing fell from 26.90 ms to 16.35 ms across 11 verified pairs by using the requested capture to verify authorization. The separate five-pair native comparison verified the same in-bounds pixels and hash. The native area method also returns pixels for fully off-screen regions. Perfuncted uses the physical workspace capture to preserve its crop coordinates, edge padding and out-of-bounds errors.
+
+The KWin visual wait uses the same first capture for authorization and the first hash observation. That reduced the median from 25.17 ms to 16.46 ms across 11 verified pairs. The fixture switched between two virtual desktops and checked byte-exact crop parity in both scenes. A separate five-pair native workspace comparison measured 16.27 ms for Perfuncted and 17.80 ms for the native workspace loop. The area peer transfers only the requested rectangle, which accounts for the smaller in-bounds result.
 
 The focus and desktop switch fixtures verified the final state for both commands. For Sway focus, Perfuncted validates the window before issuing the command and observes focus before returning. For the KWin switch, the Perfuncted CLI resolves the selector and confirms the transition. From invocation through the fixture's independent verification, the KWin switch medians were 9.70 ms for Perfuncted and 6.94 ms for busctl. The KWin queries include Perfuncted's Wayland compositor identification. For the Sway clipboard read, Perfuncted buffers the complete selection and checks its size before writing to standard output. The wl-paste command streams the selection.
 
