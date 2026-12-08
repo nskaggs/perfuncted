@@ -15,6 +15,7 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | X11 | Deliver one key to the focused client | 3.09 | xdotool 2.63 | 5 |
 | X11 | Type 35 characters into the focused client | 5.48 | xdotool 9.32 | 5 |
 | X11 | Read a large clipboard selection | 6.52 | xclip 8.71 | 5 |
+| X11 | Paste Unicode text into a GTK entry | 8.05 | xclip and xdotool 14.01 | 3 |
 | X11 | Full 1920 × 1080 PNG | 71.67 | ImageMagick 253.23 | 3 |
 | X11 | Full 3840 × 2160 PNG | 254.61 | ImageMagick 880.44 | 3 |
 | Sway | Activate a window by ID with 25 clients | 4.67 | swaymsg 1.69 | 5 |
@@ -48,5 +49,7 @@ Most measurements used code at `51d9c1ef`. The X11 wait result uses the client-l
 The X11 click row uses the direct click route in `95bf46d7`. The fixture observed the position and both button events in the target client. Command latency fell from 3.72 ms to 3.12 ms in an 11-pair confirmation run. The X11 keyboard rows use the direct keyboard route in `47c8f9ab`. The fixture checked each key press and release in order on the focused window. The separate typing confirmation run reduced the median from 5.52 ms to 4.99 ms over 11 pairs. The xdotool click and keyboard runs used zero configured event delay.
 
 The direct X11 drag fixture observed the press, a motion event with the button held, and the release at the destination. The X11 wheel benchmark verified all 32 press and release pairs against an unpaced xdotool invocation. Checking both halves in one round trip per step in `17cf062c` reduced the wheel median from 6.85 ms to 5.49 ms across 11 confirmation pairs.
+
+The X11 paste test used Perfuncted at `28560b07`. The peer wrote the selection with xclip, read the exact bytes back to verify availability, then dispatched the shortcut with xdotool. Timing through command return and independently observed entry contents was 19.44 ms for Perfuncted and 30.83 ms for the peer. On Sway, Perfuncted pasted the full text into GTK. The wl-copy and wtype combination failed to insert the payload in the same fixture, even when wl-paste could read back the selection.
 
 These are small, workload-specific samples. See the [competitive fixture guide](README.txt) and [Benchctl guide](../benchctl/README.md) to reproduce the comparisons.

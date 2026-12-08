@@ -430,6 +430,10 @@ func sample(ctx context.Context, bin, workload string) error {
 		return samplePointerButton(ctx, f, workload, tool, bin)
 	case "keyboard-key", "keyboard-type":
 		return sampleX11Keyboard(ctx, f, workload, tool, bin)
+	case "clipboard-paste":
+		return samplePaste(ctx, func(ctx context.Context, payload string) error {
+			return dispatchX11Paste(ctx, tool, bin, payload)
+		}, focusX11Paste)
 	}
 	var args []string
 	switch tool {

@@ -33,6 +33,10 @@ already inside that client. Select pointer-drag to verify a press,
 a direct move while the button is held, and release at the destination.
 Select keyboard-key or keyboard-type explicitly to verify balanced key
 presses and releases in order on the focused X11 client.
+Select clipboard-paste to verify Unicode text in a newly focused GTK entry.
+The xdotool arm sets the clipboard with xclip and reads back the exact
+selection before dispatching the shortcut. This case requires xclip and
+the system Python with GTK 3 bindings for the existing GTK fixture.
 The xdotool adapter has no equivalent full window inventory;
 this is a capability difference, not a timing. Window discovery compares
 the verified exact target ID or complete matching ID set, not identical output schemas.

@@ -70,7 +70,7 @@ func manifest(ctx context.Context, args []string) error {
 		if len(cases) == 0 {
 			cases = allowed
 		}
-		extra := []string{"window-wait-appear", "pointer-click", "pointer-scroll", "pointer-scroll-batch", "pointer-drag", "keyboard-key", "keyboard-type"}
+		extra := []string{"window-wait-appear", "pointer-click", "pointer-scroll", "pointer-scroll-batch", "pointer-drag", "keyboard-key", "keyboard-type", "clipboard-paste"}
 		for _, w := range cases {
 			if !slices.Contains(allowed, w) && !slices.Contains(extra, w) {
 				return fmt.Errorf("unknown desktop case %q", w)
@@ -80,7 +80,13 @@ func manifest(ctx context.Context, args []string) error {
 		c["command"] = []string{self, "sample"}
 		c["fixture_command"] = []string{self, "hook"}
 		c["resource_locks"] = []string{"desktop"}
-		for _, t := range []string{"Xvfb", "openbox", "xdotool", "systemctl", "systemd-run"} {
+		required := []string{"Xvfb", "openbox", "xdotool", "systemctl", "systemd-run"}
+		if slices.Contains(cases, "clipboard-paste") {
+			required = append(required, "xclip", "python3")
+			pins = append(pins, filepath.Join(repo, "benchmarks/competitive/recipes/fixture-reset.py"))
+		}
+		pins = append(pins, filepath.Join(repo, "benchmarks/benchctl/paste.go"))
+		for _, t := range required {
 			p, resolveErr := resolvedTool(t)
 			if resolveErr != nil {
 				return resolveErr
