@@ -9,7 +9,7 @@ These measurements compare specific operations in isolated Xvfb/Openbox, Sway, a
 | X11 | Query pointer position | 2.92 | xdotool 2.34 | 5 |
 | X11 | Wait for a newly visible window | 5.17 | xdotool 501.98 | 5 |
 | X11 | Move and deliver a left click | 2.90 | xdotool 2.51 | 5 |
-| X11 | Drag with one direct movement | 3.31 | xdotool chained 2.41 | 5 |
+| X11 | Drag with one direct movement | 3.77 | xdotool chained 3.21 | 3 |
 | X11 | Move the pointer 100 times in one process | 7.73 | xdotool chained 10.11 | 3 |
 | X11 | Deliver 32 wheel-up steps in one command | 5.61 | xdotool 4.76 | 5 |
 | X11 | Deliver one key to the focused client | 3.09 | xdotool 2.63 | 5 |
@@ -55,6 +55,8 @@ The direct X11 drag fixture observed the press, a motion event with the button h
 The X11 paste test used Perfuncted at `28560b07`. The peer wrote the selection with xclip, read the exact bytes back to verify availability, then dispatched the shortcut with xdotool. Timing through command return and independently observed entry contents was 19.44 ms for Perfuncted and 30.83 ms for the peer.
 
 On Sway, reusing Perfuncted’s native clipboard owner for explicit paste reduced the median command time from 27.64 ms to 11.30 ms across 11 verified pairs. Timing through command return and GTK receiving the full Unicode payload went from 41.64 ms to 20.55 ms. The wl-copy and wtype combination failed to insert the payload in the same fixture, even when wl-paste could read back the selection.
+
+On Sway, pointer-only startup in `96f016f0` reduced direct drag command latency from 7.86 ms to 5.64 ms across 11 pairs. GTK observed the press, motion while held, and release at the destination. The equivalent swaymsg sequence delivered both button events but omitted the held motion, so it has no comparable timing here. The X11 table uses a fresh comparison of the same Perfuncted change against xdotool.
 
 For the KWin clipboard tests, wl-copy published the same UTF-8 selection before each timed read. The fixture checked the selection before the timer and compared all output bytes after the command returned. As on Sway, Perfuncted checks the complete bounded transfer before writing output.
 
