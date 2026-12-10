@@ -52,7 +52,9 @@ func clipboardSelectionCmd(openPF sessionOpener) *cobra.Command {
 }
 
 func setClipboardSelection(ctx context.Context, openPF sessionOpener, value string) error {
-	pf, err := openPF(contextutil.WithClipboardCommandStartup(withCLIClipboardOwner(ctx)))
+	startup := contextutil.WithClipboardCommandStartup(withCLIClipboardOwner(ctx))
+	startup = contextutil.WithClipboardSetStartup(startup, value)
+	pf, err := openPF(startup)
 	if err != nil {
 		return err
 	}

@@ -236,6 +236,58 @@ func TestKWinShotStartupHashOutsideWorkspaceDoesNotFailAuthorization(t *testing.
 		t.Fatalf("out-of-bounds hash %x, err %v", hash, err)
 	}
 }
+
+func TestKWinShotStartupGrabOnlyServesFirstMatchingRequest(t *testing.T) {
+	addr, provider := startSyntheticKWinBus(t, true)
+	rect := image.Rect(0, 0, 2, 2)
+	ctx := contextutil.WithScreenGrabStartup(context.Background(), rect)
+	b, err := NewKWinShotBackendForBusContext(ctx, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	read := func(callCtx context.Context, region image.Rectangle, wantCaptures int) {
+		t.Helper()
+		frame, err := b.Grab(callCtx, region)
+		if err != nil || frame.Bounds().Size() != region.Size() {
+			t.Fatalf("Grab(%v) = %v, %v", region, frame, err)
+		}
+		if got := color.NRGBAModel.Convert(frame.At(0, 0)); got != (color.NRGBA{R: 11, G: 22, B: 33, A: 255}) {
+			t.Fatalf("unexpected captured pixel: %v", got)
+		}
+		provider.mu.Lock()
+		defer provider.mu.Unlock()
+		if got := len(provider.captures); got != wantCaptures {
+			t.Fatalf("capture count %d, want %d", got, wantCaptures)
+		}
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if frame, err := b.Grab(canceled, rect); frame != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Grab = %v, %v", frame, err)
+	}
+	read(contextutil.WithScreenGrabStartup(context.Background(), rect), rect, 2)
+	read(ctx, image.Rect(0, 0, 1, 1), 3)
+	read(ctx, rect, 3)
+	read(ctx, rect, 4)
+}
+
+func TestKWinShotStartupGrabOutsideWorkspaceDoesNotFailAuthorization(t *testing.T) {
+	addr, _ := startSyntheticKWinBus(t, true)
+	rect := image.Rect(3, 3, 4, 4)
+	ctx := contextutil.WithScreenGrabStartup(context.Background(), rect)
+	b, err := NewKWinShotBackendForBusContext(ctx, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if frame, err := b.Grab(ctx, rect); frame != nil || err == nil || !strings.Contains(err.Error(), "outside captured workspace") {
+		t.Fatalf("out-of-bounds frame %v, err %v", frame, err)
+	}
+}
+
 func TestKWinShotPrivateBusMissingServiceAndCancellationFailClosed(t *testing.T) {
 	addr, _ := startSyntheticKWinBus(t, false)
 	if b, err := NewKWinShotBackendForBusContext(context.Background(), addr); b != nil || err == nil {

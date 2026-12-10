@@ -23,6 +23,8 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
+	"github.com/nskaggs/perfuncted/v2/internal/wl"
+	"github.com/nskaggs/perfuncted/v2/output"
 	"golang.org/x/sys/unix"
 )
 
@@ -47,6 +49,12 @@ type KWinShotBackend struct {
 	transport kwinShotTransport
 	owner     string
 	firstHash atomic.Pointer[kwinStartupHash]
+	firstGrab atomic.Pointer[kwinStartupGrab]
+}
+
+type kwinStartupGrab struct {
+	request *image.Rectangle
+	frame   image.Image
 }
 
 type kwinStartupHash struct {
@@ -104,6 +112,9 @@ type kwinDBusTransport struct {
 	conn          *dbus.Conn
 	kwin          dbus.BusObject
 	windowCapture dbus.BusObject
+	startupArea   *kwinAreaCheck // only set until the constructor finishes
+	waitArea      *kwinAreaCheck
+	waitRequest   *image.Rectangle
 }
 
 // NewKWinShotBackendForBus opens a KWin screenshot backend on the session bus
@@ -115,6 +126,12 @@ func NewKWinShotBackendForBus(addr string) (*KWinShotBackend, error) {
 // NewKWinShotBackendForBusContext verifies KWin screenshot authorization on
 // the session bus while honoring ctx during connection and probe capture.
 func NewKWinShotBackendForBusContext(ctx context.Context, addr string) (*KWinShotBackend, error) {
+	return newKWinShotBackendContext(ctx, addr, nil)
+}
+
+// newKWinShotBackendContext takes ownership of registry.
+func newKWinShotBackendContext(ctx context.Context, addr string, registry *wl.Session) (*KWinShotBackend, error) {
+	defer func() { _ = registry.Close() }()
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -122,6 +139,33 @@ func NewKWinShotBackendForBusContext(ctx context.Context, addr string) (*KWinSho
 	if addr == "" {
 		return nil, fmt.Errorf("screen/kwin: D-Bus session unset")
 	}
+	grabRequest := contextutil.ScreenGrabStartup(ctx)
+	hashRequest := contextutil.ScreenHashStartup(ctx)
+	if areaRequest := kwinStartupArea(grabRequest, hashRequest); registry != nil && areaRequest != nil {
+		monitorCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		topology := beginKWinAreaCheck(monitorCtx, registry, *areaRequest)
+		backend, err := finishKWinShotBackend(ctx, addr, grabRequest, hashRequest, topology)
+		if err == nil && backend.transport.(*kwinDBusTransport).waitArea != nil {
+			registry = nil // The retained monitor now owns the connection.
+		}
+		return backend, err
+	}
+	return finishKWinShotBackend(ctx, addr, grabRequest, hashRequest, nil)
+}
+
+func kwinStartupArea(grabRequest, hashRequest *image.Rectangle) *image.Rectangle {
+	request := grabRequest
+	if request == nil {
+		request = hashRequest
+	}
+	if request == nil || request.Empty() || validateKWinRect(*request) != nil {
+		return nil
+	}
+	return request
+}
+
+func finishKWinShotBackend(ctx context.Context, addr string, grabRequest, hashRequest *image.Rectangle, topology <-chan kwinAreaCheck) (*KWinShotBackend, error) {
 	conn, err := dbusutil.SessionBusAddressContext(ctx, addr)
 	if err != nil {
 		return nil, fmt.Errorf("screen/kwin: D-Bus session: %w", err)
@@ -130,16 +174,35 @@ func NewKWinShotBackendForBusContext(ctx context.Context, addr string) (*KWinSho
 	if err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, kwinShotDest).Store(&owner); err != nil {
 		return nil, errors.Join(fmt.Errorf("screen/kwin: resolve compositor owner: %w", err), conn.Close())
 	}
-	b := &KWinShotBackend{owner: owner, transport: &kwinDBusTransport{
+	transport := &kwinDBusTransport{
 		conn: conn,
 		kwin: conn.Object(kwinShotDest, kwinShotPath),
 		// A target capture must stay bound to this compositor instance.
 		windowCapture: conn.Object(owner, kwinShotPath),
-	}}
-	if request := contextutil.ScreenHashStartup(ctx); request != nil {
-		// A successful requested capture also proves workspace authorization.
-		// If it fails, keep the normal probe so a bad region does not make
-		// this backend unavailable or select a different backend.
+	}
+	b := &KWinShotBackend{owner: owner, transport: transport}
+	select {
+	case check := <-topology:
+		transport.startupArea = &check
+		defer func() {
+			transport.startupArea = nil
+			if transport.waitArea == nil {
+				_ = check.monitor.Close()
+			}
+		}()
+	default:
+		// Optional topology discovery must not delay the workspace fallback.
+	}
+	// A successful requested capture also proves workspace authorization.
+	// Keep the normal probe when the requested capture fails so a bad
+	// region cannot change backend selection.
+	if request := grabRequest; request != nil {
+		if frame, err := b.Grab(ctx, *request); err == nil {
+			b.firstGrab.Store(&kwinStartupGrab{request: request, frame: frame})
+			return b, nil
+		}
+	}
+	if request := hashRequest; request != nil {
 		if hash, err := b.GrabRegionHash(ctx, *request); err == nil {
 			b.firstHash.Store(&kwinStartupHash{request: request, hash: hash})
 			return b, nil
@@ -170,6 +233,13 @@ func (b *KWinShotBackend) Grab(ctx context.Context, rect image.Rectangle) (image
 	}
 	if b == nil || b.transport == nil {
 		return nil, fmt.Errorf("screen/kwin: backend not initialised")
+	}
+	if first := b.firstGrab.Load(); first != nil && rect == *first.request &&
+		first.request == contextutil.ScreenGrabStartup(ctx) && b.firstGrab.CompareAndSwap(first, nil) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return first.frame, nil
 	}
 	var img image.Image
 	var err error
@@ -209,6 +279,12 @@ func (b *KWinShotBackend) GrabRegionHash(ctx context.Context, rect image.Rectang
 			}
 			return first.hash, nil
 		}
+		if t, ok := b.transport.(*kwinDBusTransport); ok && t.waitArea != nil &&
+			t.waitRequest == contextutil.ScreenHashStartup(ctx) && rect == t.waitArea.rect {
+			if frame := t.captureWaitArea(ctx); frame != nil {
+				return capturedPixelHash(ctx, frame)
+			}
+		}
 	}
 	img, err := b.Grab(ctx, rect)
 	if err != nil {
@@ -224,9 +300,116 @@ func (t *kwinDBusTransport) CaptureArea(ctx context.Context, rect image.Rectangl
 	if err := validateKWinRect(rect); err != nil {
 		return nil, err
 	}
-	// Preserve native workspace capture, but carry the ROI to the decoder so
-	// raw frames do not need a full decoded image just to return a small crop.
+	if check := t.startupArea; check != nil && check.rect == rect {
+		t.startupArea = nil
+		captureCtx, cancel := context.WithTimeout(contextutil.Default(ctx), kwinPipeDrainTimeout)
+		defer cancel()
+		if img := t.captureAlignedArea(captureCtx, *check); img != nil {
+			if request := contextutil.ScreenHashStartup(ctx); contextutil.ScreenHashWaitStartup(ctx) &&
+				request != nil && *request == rect {
+				t.waitArea, t.waitRequest = check, request
+			}
+			return img, nil
+		}
+		ctx = captureCtx
+	}
+	// Carry the ROI into the workspace decoder to preserve clipping and
+	// avoid decoding pixels outside the requested crop.
 	return t.capturePixels(ctx, kwinShotIface+".CaptureWorkspace", image.Rectangle{}, rect)
+}
+
+func (t *kwinDBusTransport) captureWaitArea(ctx context.Context) image.Image {
+	ctx, cancel := context.WithTimeout(ctx, kwinPipeDrainTimeout)
+	defer cancel()
+	check := *t.waitArea
+	current, err := check.monitor.Snapshot(ctx)
+	if err != nil || current != check.initial {
+		return nil
+	}
+	return t.captureAlignedArea(ctx, check)
+}
+
+type kwinAreaCheck struct {
+	monitor *output.WaylandCaptureMonitor
+	initial output.WaylandCaptureGeometry
+	rect    image.Rectangle
+	aligned image.Rectangle
+}
+
+func beginKWinAreaCheck(ctx context.Context, registry *wl.Session, rect image.Rectangle) <-chan kwinAreaCheck {
+	result := make(chan kwinAreaCheck)
+	go func() {
+		monitor, err := output.NewWaylandCaptureMonitor(ctx, registry)
+		if err != nil {
+			return
+		}
+		initial, err := monitor.Snapshot(ctx)
+		visible := rect.Intersect(initial.Bounds)
+		// KWin rasterizes some odd-origin viewports differently from the
+		// workspace. Expand the viewport to even edges before cropping.
+		aligned := image.Rect(visible.Min.X&^1, visible.Min.Y&^1, (visible.Max.X+1)&^1, (visible.Max.Y+1)&^1)
+		if initial.Scale125 {
+			// Ten physical pixels map to eight logical pixels, so both
+			// viewport grids retain the workspace's sampling alignment.
+			const grid = 10
+			aligned = image.Rect(visible.Min.X/grid*grid, visible.Min.Y/grid*grid,
+				int((int64(visible.Max.X)+grid-1)/grid*grid), int((int64(visible.Max.Y)+grid-1)/grid*grid))
+		}
+		if err == nil && !visible.Empty() && aligned.In(initial.Bounds) {
+			select {
+			case result <- kwinAreaCheck{monitor: monitor, initial: initial, rect: rect, aligned: aligned}:
+				return
+			case <-ctx.Done():
+			}
+		}
+		_ = monitor.Close()
+	}()
+	return result
+}
+
+func (t *kwinDBusTransport) captureAlignedArea(ctx context.Context, check kwinAreaCheck) image.Image {
+	peer, err := check.monitor.PeerPID()
+	if err != nil {
+		return nil
+	}
+	var ownerPID uint32
+	if err := t.conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetConnectionUnixProcessID", 0, t.windowCapture.Destination()).Store(&ownerPID); err != nil || ownerPID != peer {
+		return nil
+	}
+	var version dbus.Variant
+	if err := t.windowCapture.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, kwinShotIface, "Version").Store(&version); err != nil || version.Value() != uint32(5) {
+		return nil
+	}
+	frame := image.Rectangle{Max: check.aligned.Size()}
+	region := check.rect.Sub(check.aligned.Min)
+	viewport := check.aligned
+	scale := float64(1)
+	if check.initial.Scale125 {
+		scale = 1.25
+		viewport = image.Rect(viewport.Min.X/5*4, viewport.Min.Y/5*4, viewport.Max.X/5*4, viewport.Max.Y/5*4)
+	}
+	img, err := t.capturePipe(ctx, t.windowCapture, kwinShotIface+".CaptureArea",
+		map[string]dbus.Variant{"native-resolution": dbus.MakeVariant(true)},
+		func(ctx context.Context, r *os.File, results map[string]dbus.Variant) (image.Image, error) {
+			if results["type"].Value() != "raw" || results["scale"].Value() != scale ||
+				results["width"].Value() != uint32(frame.Dx()) || results["height"].Value() != uint32(frame.Dy()) {
+				return nil, fmt.Errorf("screen/kwin: incompatible native area frame")
+			}
+			readCtx, release, err := prepareKWinPipeRead(ctx, r)
+			if err != nil {
+				return nil, err
+			}
+			defer release()
+			return decodeKWinRawPixelsStream(readCtx, bufio.NewReader(r), frame, results, region)
+		}, int32(viewport.Min.X), int32(viewport.Min.Y), uint32(viewport.Dx()), uint32(viewport.Dy()))
+	if err != nil {
+		return nil
+	}
+	final, err := check.monitor.Snapshot(ctx)
+	if err != nil || check.initial != final || ctx.Err() != nil {
+		return nil
+	}
+	return img
 }
 
 func validateKWinRect(rect image.Rectangle) error {
@@ -537,7 +720,7 @@ func kwinRawDecodeBounds(full, region image.Rectangle) (image.Rectangle, error) 
 	if _, _, ok := captureCropDimensions(region); !ok {
 		return image.Rectangle{}, fmt.Errorf("screen/kwin: crop dimensions exceed screenshot limits")
 	}
-	return full, nil
+	return region.Intersect(full), nil
 }
 
 func readKWinPixelRows(ctx context.Context, reader io.Reader, img *image.NRGBA, decoded image.Rectangle, layout kwinRawPixelLayout, consumed *uint64) error {
@@ -684,13 +867,17 @@ func (b *KWinShotBackend) Resolution() (int, int, error) {
 	return bounds.Dx(), bounds.Dy(), nil
 }
 
-// Close closes the D-Bus connection held by the backend.
+// Close releases the backend's D-Bus connection and any retained output monitor.
 func (b *KWinShotBackend) Close() error {
 	if b == nil || b.transport == nil {
 		return nil
 	}
 	b.firstHash.Store(nil)
+	b.firstGrab.Store(nil)
 	if t, ok := b.transport.(*kwinDBusTransport); ok && t.conn != nil {
+		if t.waitArea != nil {
+			return errors.Join(t.waitArea.monitor.Close(), t.conn.Close())
+		}
 		return t.conn.Close()
 	}
 	return nil

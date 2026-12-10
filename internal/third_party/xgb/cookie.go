@@ -10,12 +10,13 @@ import (
 // 'cookie' is most frequently used by embedding it into a more specific
 // kind of cookie, i.e., 'GetInputFocusCookie'.
 type Cookie struct {
-	conn      *Conn
-	batch     *checkedReplySlot
-	Sequence  uint16
-	replyChan chan []byte
-	errorChan chan error
-	pingChan  chan bool
+	conn               *Conn
+	batch              *checkedReplySlot
+	Sequence           uint16
+	enableDirectWrites bool
+	replyChan          chan []byte
+	errorChan          chan error
+	pingChan           chan bool
 }
 
 // NewCookie creates a new cookie with the correct channels initialized

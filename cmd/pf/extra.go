@@ -286,7 +286,7 @@ func runScript(
 		// Serial X11 scripts benefit from limiting Go execution
 		// to one CPU, reducing scheduler work between requests.
 		runtime.GOMAXPROCS(1)
-		if ctx.Value(processExitContextKey{}) != true {
+		if !contextutil.ProcessExit(ctx) {
 			defer runtime.SetDefaultGOMAXPROCS()
 		}
 	}
@@ -450,7 +450,7 @@ func runHostPointerScript(ctx context.Context, out io.Writer, count int, steps [
 	}
 	if os.Getenv("GOMAXPROCS") == "" && runtime.GOMAXPROCS(0) != 1 {
 		runtime.GOMAXPROCS(1)
-		if ctx.Value(processExitContextKey{}) != true {
+		if !contextutil.ProcessExit(ctx) {
 			defer runtime.SetDefaultGOMAXPROCS()
 		}
 	}

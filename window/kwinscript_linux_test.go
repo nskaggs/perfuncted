@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"github.com/godbus/dbus/v5"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -15,11 +15,109 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/godbus/dbus/v5"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/env"
+	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 )
 
 func BenchmarkKWinMoveAction(b *testing.B) {
 	for b.Loop() {
 		_ = kwinMoveAction(100, 200)
+	}
+}
+
+func TestKWinStartupPinsCompositorOwner(t *testing.T) {
+	_, provider := newSyntheticKWinManager(t)
+	path := filepath.Join(testutil.ShortSocketDir(t), "wayland")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	ctx := context.Background()
+	foreignSocket := strings.TrimPrefix(provider.busAddress, "unix:path=")
+	if manager := openKWinPeer(ctx, provider.busAddress, foreignSocket); manager != nil {
+		_ = manager.Close()
+		t.Fatal("accepted a socket owned by the D-Bus daemon instead of the compositor")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if manager := openKWinPeer(canceled, provider.busAddress, path); manager != nil {
+		_ = manager.Close()
+		t.Fatal("canceled probe authenticated a compositor owner")
+	}
+
+	startup, stopStartup := context.WithTimeout(ctx, time.Second)
+	defer stopStartup()
+	backend, err := OpenRuntimeContext(contextutil.WithKWinWindowReadStartup(startup), env.FromEnviron([]string{
+		"WAYLAND_DISPLAY=" + path,
+		"XDG_CURRENT_DESKTOP=KDE",
+		"DBUS_SESSION_BUS_ADDRESS=" + provider.busAddress,
+	}))
+	if err != nil {
+		t.Fatalf("open KWin inventory backend: %v", err)
+	}
+	defer backend.Close()
+	manager, ok := backend.(*KWinScriptManager)
+	if !ok {
+		t.Fatalf("inventory backend = %T, want *KWinScriptManager", backend)
+	}
+	if want := provider.conn.Names()[0]; manager.serviceDestination() != want {
+		t.Fatalf("desktop destination = %q, want %q", manager.serviceDestination(), want)
+	}
+	if reply, err := provider.conn.ReleaseName(kwinScriptSvc); err != nil || reply != dbus.ReleaseNameReplyReleased {
+		t.Fatalf("release compositor well-known name: %v, %v", reply, err)
+	}
+	if err := manager.Sync(ctx); err != nil {
+		t.Fatalf("legacy introspection lost the authenticated unique owner: %v", err)
+	}
+	const id = "{79b0315b-113d-4666-91cb-416fcaac5c9c}"
+	const incomplete = "{79b0315b-113d-4666-91cb-416fcaac5c9d}"
+	err = provider.conn.ExportMethodTable(map[string]any{
+		"getWindowInfo": func(requested string) (map[string]dbus.Variant, *dbus.Error) {
+			if requested != id && requested != incomplete {
+				return nil, dbus.MakeFailedError(errors.New("unexpected window ID"))
+			}
+			fields := map[string]dbus.Variant{
+				"uuid": dbus.MakeVariant(requested), "caption": dbus.MakeVariant("Authenticated"),
+				"type": dbus.MakeVariant(int32(0)), "x": dbus.MakeVariant(int32(-2)),
+				"y": dbus.MakeVariant(int32(3)), "width": dbus.MakeVariant(int32(30)),
+				"height": dbus.MakeVariant(int32(40)),
+				"pid":    dbus.MakeVariant(int32(42)), "resourceName": dbus.MakeVariant("editor"),
+			}
+			if requested == id {
+				fields["resourceClass"] = dbus.MakeVariant("Editor")
+			}
+			return fields, nil
+		},
+	}, "/KWin", kwinScriptSvc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := manager.GeometryInfoByID(ctx, id)
+	if err != nil || info.NativeID != id || info.Title != "Authenticated" ||
+		info.X != -2 || info.Y != 3 || info.W != 30 || info.H != 40 {
+		t.Fatalf("authenticated geometry = %+v, %v", info, err)
+	}
+	owner := provider.conn.Names()[0]
+	info, err = manager.GeometryMutationInfoByID(ctx, id)
+	if err != nil || info.NativeID != id || info.PID != 42 || info.AppID != "editor" ||
+		info.Class != "Editor" || info.KWinOwner != owner {
+		t.Fatalf("authenticated mutation identity = %+v, %v", info, err)
+	}
+	provider.mu.Lock()
+	provider.listOverride = `[{"id":"` + incomplete + `","title":"Script snapshot","app_id":"other","class":"Other","pid":50}]`
+	provider.mu.Unlock()
+	info, err = manager.GeometryMutationInfoByID(ctx, incomplete)
+	if err != nil || info.NativeID != incomplete || info.PID != 50 || info.AppID != "other" ||
+		info.Class != "Other" || info.KWinOwner != owner {
+		t.Fatalf("script fallback identity = %+v, %v", info, err)
+	}
+	if _, err := manager.GeometryMutationInfoByID(canceled, id); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled mutation identity lookup returned %v", err)
 	}
 }
 

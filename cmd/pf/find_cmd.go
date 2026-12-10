@@ -64,7 +64,7 @@ func visualWaitCmd(
 			if err != nil {
 				return err
 			}
-			ctx, cancel := context.WithTimeout(contextutil.WithScreenHashStartup(cmd.Context(), r), timeout)
+			ctx, cancel := context.WithTimeout(contextutil.WithScreenHashWaitStartup(cmd.Context(), r), timeout)
 			defer cancel()
 			pf, err := openPF(ctx)
 			if err != nil {

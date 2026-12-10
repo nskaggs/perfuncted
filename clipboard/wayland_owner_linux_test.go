@@ -4,14 +4,74 @@ package clipboard
 
 import (
 	"bytes"
+	"context"
 	"io"
+	"net"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"golang.org/x/sys/unix"
 )
+
+func TestPreparedWaylandOwnerRequiresConnectionPermission(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		permission []byte
+	}{
+		{name: "caller closes the gate"},
+		{name: "publish byte cannot authorize connection", permission: []byte{clipboardOwnerPublish}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			socket := filepath.Join(testutil.ShortSocketDir(t), "wayland")
+			listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			input, err := waylandInput("staged text")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer input.Close()
+			fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parent := os.NewFile(uintptr(fds[0]), "clipboard-owner-parent")
+			defer parent.Close()
+			child := os.NewFile(uintptr(fds[1]), "clipboard-owner-child")
+			defer child.Close()
+			if len(test.permission) != 0 {
+				if _, err := parent.Write(test.permission); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := parent.Close(); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if err := ServePreparedWaylandOwner(ctx, socket, input, child); err == nil {
+				t.Fatal("owner accepted the invalid connection permission")
+			}
+			if err := listener.SetDeadline(time.Now().Add(10 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := listener.AcceptUnix()
+			if err == nil {
+				_ = conn.Close()
+				t.Fatal("owner connected before receiving permission")
+			}
+			if timeout, ok := err.(net.Error); !ok || !timeout.Timeout() {
+				t.Fatal(err)
+			}
+		})
+	}
+}
 
 func TestWaylandOwnerDrainsAcceptedTransferAfterReplacement(t *testing.T) {
 	var fds [2]int

@@ -34,6 +34,9 @@ type waylandOutput struct {
 	scaleInferred  bool
 	mu             sync.RWMutex
 	info           Info
+	revision       uint64
+	transform      uint32
+	hasTransform   bool
 }
 
 // WaylandLister lists outputs through the wl_output protocol.
@@ -83,6 +86,10 @@ func newWaylandListerContext(ctx context.Context, sock string, oneShot bool) (*W
 	if err != nil {
 		return nil, fmt.Errorf("output/wayland: connect: %w", err)
 	}
+	return initWaylandLister(ctx, s, oneShot)
+}
+
+func initWaylandLister(ctx context.Context, s *wl.Session, oneShot bool) (*WaylandLister, error) {
 	stopCtx, stopCancel := context.WithCancel(context.Background())
 	l := &WaylandLister{session: s, ownsSocket: oneShot, stopCtx: stopCtx, stopCancel: stopCancel}
 
@@ -95,35 +102,8 @@ func newWaylandListerContext(ctx context.Context, sock string, oneShot bool) (*W
 			batch = &requests
 		}
 		globals := s.AppendGlobalsSnapshot(registry[:0])
-		for _, ev := range appendOutputGlobals(selected[:0], globals) {
-			out := newWaylandOutput(ev)
-			if err := l.bindOutputRequest(ctx, out, ev, batch); err != nil {
-				return err
-			}
-			l.outputs = append(l.outputs, out)
-		}
-		if len(l.outputs) == 0 {
-			return capability.Unsupported("output", "wayland", "no wl_output globals advertised")
-		}
-		for _, ev := range globals {
-			if ev.Interface != "zxdg_output_manager_v1" {
-				continue
-			}
-			manager := &wl.RawProxy{}
-			s.Ctx.Register(manager)
-			if err := l.bindGlobal(ctx, ev.Name, ev.Interface, minUint32(ev.Version, 3), manager.ID(), batch); err != nil {
-				wl.Unregister(s.Ctx, manager)
-				return fmt.Errorf("output/wayland: bind xdg-output manager: %w", err)
-			}
-			l.xdgManager = manager
-			break
-		}
-		if l.xdgManager != nil {
-			for _, out := range l.outputs {
-				if err := l.bindXDGOutputRequest(ctx, out, batch); err != nil {
-					return err
-				}
-			}
+		if err := l.bindInitialOutputs(ctx, globals, selected[:0], batch); err != nil {
+			return err
 		}
 		if oneShot {
 			// List synchronizes these bindings before returning output data.
@@ -137,6 +117,38 @@ func newWaylandListerContext(ctx context.Context, sock string, oneShot bool) (*W
 		return nil, fmt.Errorf("output/wayland: initialize: %w", errors.Join(initErr, l.close(ctx)))
 	}
 	return l, nil
+}
+
+func (l *WaylandLister) bindInitialOutputs(ctx context.Context, globals, selected []wl.GlobalEvent, batch *[]byte) error {
+	for _, ev := range appendOutputGlobals(selected, globals) {
+		out := newWaylandOutput(ev)
+		if err := l.bindOutputRequest(ctx, out, ev, batch); err != nil {
+			return err
+		}
+		l.outputs = append(l.outputs, out)
+	}
+	if len(l.outputs) == 0 {
+		return capability.Unsupported("output", "wayland", "no wl_output globals advertised")
+	}
+	for _, ev := range globals {
+		if ev.Interface != "zxdg_output_manager_v1" {
+			continue
+		}
+		manager := &wl.RawProxy{}
+		l.session.Ctx.Register(manager)
+		if err := l.bindGlobal(ctx, ev.Name, ev.Interface, minUint32(ev.Version, 3), manager.ID(), batch); err != nil {
+			wl.Unregister(l.session.Ctx, manager)
+			return fmt.Errorf("output/wayland: bind xdg-output manager: %w", err)
+		}
+		l.xdgManager = manager
+		for _, out := range l.outputs {
+			if err := l.bindXDGOutputRequest(ctx, out, batch); err != nil {
+				return err
+			}
+		}
+		break
+	}
+	return nil
 }
 
 func newWaylandOutput(ev wl.GlobalEvent) *waylandOutput {
@@ -219,6 +231,7 @@ func (o *waylandOutput) updateProxy(proxy *wl.RawProxy) { //nolint:gocyclo
 	proxy.OnEvent = func(opcode uint32, _ int, data []byte) {
 		o.mu.Lock()
 		defer o.mu.Unlock()
+		o.revision++
 
 		switch opcode {
 		case 0: // geometry
@@ -243,6 +256,8 @@ func (o *waylandOutput) updateProxy(proxy *wl.RawProxy) { //nolint:gocyclo
 					// Quarter turns (including flipped variants) exchange the mode axes.
 					transform := wl.Uint32(data[next:])
 					if transform <= 7 {
+						o.transform = transform
+						o.hasTransform = true
 						swapsAxes := transform%2 != 0
 						if o.info.SwapsAxes != swapsAxes {
 							o.invalidateInferredScaleLocked()
@@ -299,6 +314,7 @@ func (o *waylandOutput) updateXDGProxy(proxy *wl.RawProxy) {
 	proxy.OnEvent = func(opcode uint32, _ int, data []byte) {
 		o.mu.Lock()
 		defer o.mu.Unlock()
+		o.revision++
 
 		switch opcode {
 		case 0: // logical_position

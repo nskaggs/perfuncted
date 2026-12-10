@@ -48,8 +48,9 @@ type X11Backend struct {
 	geometryOnly                bool
 	titleReader                 *xgb.SerialReader
 	titleGate                   chan struct{}
-	windowChangesOnce           sync.Once
+	rootChangesOnce             sync.Once
 	windowChanges               <-chan struct{}
+	focusChanges                <-chan struct{}
 
 	// lifecycleMu protects closed, active, and activeDone. It is never held
 	// while an X11 operation or connection close runs.
@@ -329,6 +330,10 @@ func (b *X11Backend) windowGeometryWithSource(win xproto.Window) (int, int, int,
 func (b *X11Backend) readWindowGeometry(win xproto.Window, cookie x11.GetGeometryCookie) (int, int, int, int, bool) {
 	translation := b.conn.TranslateCoordinates(win, b.root, 0, 0)
 	decoration := b.requestDecoration(win)
+	return b.readWindowGeometryReplies(win, cookie, translation, decoration, nil)
+}
+
+func (b *X11Backend) readWindowGeometryReplies(win xproto.Window, cookie x11.GetGeometryCookie, translation x11.TranslateCoordinatesCookie, decoration, extents x11.GetPropertyCookie) (int, int, int, int, bool) {
 	geo, err := cookie.Reply()
 	if err != nil || geo == nil {
 		return 0, 0, 0, 0, false
@@ -341,7 +346,10 @@ func (b *X11Backend) readWindowGeometry(win xproto.Window, cookie x11.GetGeometr
 
 	var left, right, top, bottom int
 	if readWindowHasDecoration(decoration) {
-		left, right, top, bottom = b.readWindowFrameExtents(win, int(geo.Width), int(geo.Height))
+		if extents == nil {
+			extents = b.requestWindowFrameExtents(win)
+		}
+		left, right, top, bottom = readWindowFrameExtents(extents, int(geo.Width), int(geo.Height))
 	}
 	return int(trans.DstX) - left, int(trans.DstY) - top,
 		int(geo.Width) + left + right, int(geo.Height) + top + bottom, trans.SameScreen
@@ -357,8 +365,15 @@ func (b *X11Backend) windowFrameExtents(win xproto.Window, width, height int) (l
 }
 
 func (b *X11Backend) readWindowFrameExtents(win xproto.Window, width, height int) (left, right, top, bottom int) {
-	reply, err := b.conn.GetProperty(false, win, b.atomNetFrameExtent,
-		xproto.AtomCardinal, 0, 4).Reply()
+	return readWindowFrameExtents(b.requestWindowFrameExtents(win), width, height)
+}
+
+func (b *X11Backend) requestWindowFrameExtents(win xproto.Window) x11.GetPropertyCookie {
+	return b.conn.GetProperty(false, win, b.atomNetFrameExtent, xproto.AtomCardinal, 0, 4)
+}
+
+func readWindowFrameExtents(cookie x11.GetPropertyCookie, width, height int) (left, right, top, bottom int) {
+	reply, err := cookie.Reply()
 	if err != nil || reply == nil || reply.Format != 32 || reply.BytesAfter != 0 || len(reply.Value) != 16 {
 		return 0, 0, 0, 0
 	}
@@ -428,7 +443,7 @@ func (b *X11Backend) ListByTitle(ctx context.Context, substr string) ([]Info, er
 
 func (b *X11Backend) list(ctx context.Context, detail x11WindowDetail, titleMatch *Matcher) ([]Info, error) {
 	var out []Info
-	for win, err := range b.iterateWindows(ctx, detail, titleMatch) {
+	for win, err := range b.iterateWindows(ctx, detail, titleMatch, true) {
 		if err != nil {
 			return nil, err
 		}
@@ -439,11 +454,11 @@ func (b *X11Backend) list(ctx context.Context, detail x11WindowDetail, titleMatc
 
 // IterateWindows returns an iterator over all top-level windows.
 func (b *X11Backend) IterateWindows(ctx context.Context) iter.Seq2[Info, error] {
-	return b.iterateWindows(ctx, x11WindowFull, nil)
+	return b.iterateWindows(ctx, x11WindowFull, nil, false)
 }
 
 //nolint:gocyclo // Paged client enumeration and batched metadata replies preserve one cancellation-aware iterator.
-func (b *X11Backend) iterateWindows(ctx context.Context, detail x11WindowDetail, titleMatch *Matcher) iter.Seq2[Info, error] {
+func (b *X11Backend) iterateWindows(ctx context.Context, detail x11WindowDetail, titleMatch *Matcher, eager bool) iter.Seq2[Info, error] {
 	return func(yield func(Info, error) bool) {
 		ctx = contextutil.Default(ctx)
 		if err := ctx.Err(); err != nil {
@@ -476,6 +491,12 @@ func (b *X11Backend) iterateWindows(ctx context.Context, detail x11WindowDetail,
 		if detail == x11WindowMetadata && len(ids) > 1 {
 			b.iterateWindowMetadata(ctx, ids, activeWindow, yield)
 			return
+		}
+		if eager && detail == x11WindowFull && titleMatch == nil && len(ids) > 1 {
+			if conn, ok := b.conn.(*x11.XgbConnection); ok {
+				b.iterateFullWindowList(ctx, conn, ids, activeWindow, yield)
+				return
+			}
 		}
 
 		var titles map[xproto.Window]string
@@ -511,6 +532,85 @@ func (b *X11Backend) iterateWindows(ctx context.Context, detail x11WindowDetail,
 			}
 		}
 	}
+}
+
+func (b *X11Backend) iterateFullWindowList(ctx context.Context, conn *x11.XgbConnection, ids []xproto.Window, active xproto.Window, yield func(Info, error) bool) {
+	properties := [6]xproto.PropertyRead{
+		{Property: b.atomNetWMState, Type: xproto.AtomAtom, Length: 64},
+		{Property: xproto.AtomWmClass, Type: xproto.AtomString, Length: 1024},
+		{Property: b.atomNetWMName, Type: b.atomUTF8String, Length: 1024},
+		{Property: b.atomNetWMPID, Type: xproto.AtomCardinal, Length: 1},
+		{Property: b.atomMotifWMHints, Type: b.atomMotifWMHints, Length: 5},
+		{Property: b.atomNetFrameExtent, Type: xproto.AtomCardinal, Length: 4},
+	}
+	var reads [xproto.WindowReadBatchLimit]xproto.WindowRead
+	var replies [xproto.WindowReadBatchLimit]xproto.WindowReadCookies
+	for group := range slices.Chunk(ids, len(reads)) {
+		if err := ctx.Err(); err != nil {
+			yield(Info{}, fmt.Errorf("window/x11: iterate canceled: %w", err))
+			return
+		}
+		for i, id := range group {
+			reads[i] = xproto.WindowRead{Window: id, Properties: properties}
+		}
+		conn.ReadWindowBatch(b.root, reads[:len(group)], replies[:len(group)])
+		titles, err := readX11BatchTitles(ctx, conn, group, replies[:len(group)])
+		if err != nil {
+			yield(Info{}, fmt.Errorf("window/x11: iterate canceled: %w", err))
+			return
+		}
+		for i, id := range group {
+			if err := ctx.Err(); err != nil {
+				yield(Info{}, fmt.Errorf("window/x11: iterate canceled: %w", err))
+				return
+			}
+			reply := &replies[i]
+			request := x11WindowInfoRequest{
+				geometry: reply.Geometry, translation: reply.Translation, state: reply.Properties[0],
+				class: reply.Properties[1], pid: reply.Properties[3],
+				decoration: reply.Properties[4], extents: reply.Properties[5],
+			}
+			info := b.readWindowInfo(id, active, request, &titles[i])
+			if err := ctx.Err(); err != nil {
+				yield(Info{}, fmt.Errorf("window/x11: iterate canceled: %w", err))
+				return
+			}
+			if !yield(info, nil) {
+				return
+			}
+		}
+	}
+}
+
+func readX11BatchTitles(ctx context.Context, conn *x11.XgbConnection, ids []xproto.Window, replies []xproto.WindowReadCookies) ([xproto.WindowReadBatchLimit]string, error) {
+	var titles [xproto.WindowReadBatchLimit]string
+	var missing [xproto.WindowReadBatchLimit]int
+	var reads [xproto.WindowReadBatchLimit]xproto.PropertyRead
+	var fallback [xproto.WindowReadBatchLimit]x11.GetPropertyCookie
+	count := 0
+	for i, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return titles, err
+		}
+		reply, err := replies[i].Properties[2].Reply()
+		titles[i] = decodeTitle(reply, err, true)
+		if titles[i] == "" {
+			missing[count] = i
+			reads[count] = xproto.PropertyRead{Window: id, Property: xproto.AtomWmName, Type: xproto.AtomString, Length: 1024}
+			count++
+		}
+	}
+	if count != 0 && ctx.Err() == nil {
+		conn.GetProperties(reads[:count], fallback[:count])
+		for i, cookie := range fallback[:count] {
+			if err := ctx.Err(); err != nil {
+				return titles, err
+			}
+			reply, err := cookie.Reply()
+			titles[missing[i]] = decodeTitle(reply, err, false)
+		}
+	}
+	return titles, ctx.Err()
 }
 
 func (b *X11Backend) iterateWindowMetadata(ctx context.Context, ids []xproto.Window, active xproto.Window, yield func(Info, error) bool) {
@@ -815,6 +915,8 @@ func (b *X11Backend) windowInfo(id, activeWindow xproto.Window, includeGeometry,
 
 type x11WindowInfoRequest struct {
 	geometry                 x11.GetGeometryCookie
+	translation              x11.TranslateCoordinatesCookie
+	decoration, extents      x11.GetPropertyCookie
 	state, class, title, pid x11.GetPropertyCookie
 }
 
@@ -838,7 +940,9 @@ func (b *X11Backend) requestWindowInfo(id xproto.Window, includeGeometry, includ
 
 func (b *X11Backend) readWindowInfo(id, activeWindow xproto.Window, request x11WindowInfoRequest, knownTitle *string) Info {
 	var x, y, w, h int
-	if request.geometry != nil {
+	if request.translation != nil {
+		x, y, w, h, _ = b.readWindowGeometryReplies(id, request.geometry, request.translation, request.decoration, request.extents)
+	} else if request.geometry != nil {
 		x, y, w, h, _ = b.readWindowGeometry(id, request.geometry)
 	}
 	var minimized, maximized, fullscreen bool
@@ -961,24 +1065,53 @@ func (b *X11Backend) WindowChanges() <-chan struct{} {
 	if b == nil || b.atomNetClientList == 0 {
 		return nil
 	}
-	conn, ok := b.conn.(*x11.XgbConnection)
-	if !ok {
+	b.watchRootChanges()
+	return b.windowChanges
+}
+
+// FocusChanges supplies invalidation hints when the active window changes.
+// Read the current focus and client identity before reporting success.
+func (b *X11Backend) FocusChanges() <-chan struct{} {
+	if b == nil || b.atomNetActiveWindow == 0 {
 		return nil
 	}
-	b.windowChangesOnce.Do(func() {
-		changes := make(chan struct{}, 1)
-		b.windowChanges = changes
+	b.watchRootChanges()
+	return b.focusChanges
+}
+
+func (b *X11Backend) watchRootChanges() {
+	conn, ok := b.conn.(*x11.XgbConnection)
+	if !ok {
+		return
+	}
+	b.rootChangesOnce.Do(func() {
+		windows := make(chan struct{}, 1)
+		focus := make(chan struct{}, 1)
+		b.windowChanges, b.focusChanges = windows, focus
+		notify := func(ch chan<- struct{}) {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
 		go func() {
-			defer close(changes)
-			conn.WatchWindowList(b.root, b.atomNetClientList, func() {
-				select {
-				case changes <- struct{}{}:
-				default:
+			defer close(windows)
+			defer close(focus)
+			conn.WatchRootProperties(b.root, func() {
+				// Recheck after admission in case the first observation ran
+				// before the server subscribed us to property changes.
+				notify(windows)
+				notify(focus)
+			}, func(property xproto.Atom) {
+				switch property {
+				case b.atomNetClientList:
+					notify(windows)
+				case b.atomNetActiveWindow:
+					notify(focus)
 				}
 			})
 		}()
 	})
-	return b.windowChanges
 }
 
 // Close closes the X11 connection.

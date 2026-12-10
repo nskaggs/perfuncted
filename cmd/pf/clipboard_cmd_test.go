@@ -139,7 +139,7 @@ func TestExplicitPasteCommand(t *testing.T) {
 }
 
 func TestPasteCLIUsesNativeOwnerWithGlobalFlagBeforeCommand(t *testing.T) {
-	ctx := context.WithValue(context.Background(), processExitContextKey{}, true)
+	ctx := contextutil.WithProcessExit(context.Background())
 	in := &pftest.Inputter{}
 	cb := &pftest.Clipboard{}
 	code := runWithFactory(ctx, []string{"--input-backend", "remote-desktop", "paste", "café"}, func(cfg *cliConfig) sessionOpener {

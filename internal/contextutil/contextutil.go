@@ -82,6 +82,18 @@ type readerFunc func([]byte) (int, error)
 
 func (read readerFunc) Read(p []byte) (int, error) { return read(p) }
 
+type processExitKey struct{}
+
+// WithProcessExit marks an operation whose process exits after cleanup.
+func WithProcessExit(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), processExitKey{}, true)
+}
+
+// ProcessExit reports whether cleanup is followed by process exit.
+func ProcessExit(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(processExitKey{}) == true
+}
+
 // noninteractiveStartupKey carries only a restriction on implicit backend
 // acquisition. It cannot grant access to a provider or alter operation policy.
 type noninteractiveStartupKey struct{}
@@ -120,6 +132,17 @@ func WithSwayActivationObservation(ctx context.Context) context.Context {
 
 func SwayActivationObservation(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(swayActivationObservationKey{}) == true
+}
+
+type swayCloseVerificationDeadlineKey struct{}
+
+func WithSwayCloseVerificationDeadline(ctx context.Context, deadline time.Time) context.Context {
+	return context.WithValue(Default(ctx), swayCloseVerificationDeadlineKey{}, deadline)
+}
+
+func SwayCloseVerificationDeadline(ctx context.Context) (time.Time, bool) {
+	deadline, ok := Default(ctx).Value(swayCloseVerificationDeadlineKey{}).(time.Time)
+	return deadline, ok
 }
 
 // WithVirtualDesktopStartup scopes window startup to a virtual desktop command.
@@ -193,6 +216,16 @@ func KeyboardCommandStartup(ctx context.Context) bool {
 }
 
 type clipboardOwnerExecutableKey struct{}
+type clipboardSetStartupKey struct{}
+
+func WithClipboardSetStartup(ctx context.Context, value string) context.Context {
+	return context.WithValue(Default(ctx), clipboardSetStartupKey{}, value)
+}
+
+func ClipboardSetStartup(ctx context.Context) (string, bool) {
+	value, ok := Default(ctx).Value(clipboardSetStartupKey{}).(string)
+	return value, ok
+}
 
 // WithClipboardOwnerExecutable identifies the CLI executable that can serve
 // Wayland clipboard data after its parent command returns.
@@ -263,6 +296,31 @@ func ScreenHashStartup(ctx context.Context) *image.Rectangle {
 	return request
 }
 
+type screenHashWaitKey struct{}
+
+// WithScreenHashWaitStartup identifies a CLI wait that resamples one region.
+func WithScreenHashWaitStartup(ctx context.Context, region image.Rectangle) context.Context {
+	return context.WithValue(WithScreenHashStartup(ctx, region), screenHashWaitKey{}, true)
+}
+
+// ScreenHashWaitStartup reports whether the startup hash belongs to a wait.
+func ScreenHashWaitStartup(ctx context.Context) bool {
+	return Default(ctx).Value(screenHashWaitKey{}) == true
+}
+
+type screenGrabStartupKey struct{}
+
+// WithScreenGrabStartup identifies the first capture of a CLI operation.
+func WithScreenGrabStartup(ctx context.Context, region image.Rectangle) context.Context {
+	return context.WithValue(Default(ctx), screenGrabStartupKey{}, &region)
+}
+
+// ScreenGrabStartup returns the region and identity of that request.
+func ScreenGrabStartup(ctx context.Context) *image.Rectangle {
+	request, _ := Default(ctx).Value(screenGrabStartupKey{}).(*image.Rectangle)
+	return request
+}
+
 type inputStateStartupKey struct{}
 
 // WithInputStateStartup marks a CLI session opened for one input state query.
@@ -319,6 +377,27 @@ func WithKWinWindowCommandStartup(ctx context.Context) context.Context {
 
 func KWinWindowCommandStartup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(kwinWindowCommandStartupKey{}) == true
+}
+
+type kwinWindowReadStartupKey struct{}
+
+// WithKWinWindowReadStartup enables startup by authenticating the KWin Wayland peer.
+func WithKWinWindowReadStartup(ctx context.Context) context.Context {
+	return context.WithValue(WithKWinWindowCommandStartup(ctx), kwinWindowReadStartupKey{}, true)
+}
+
+func KWinWindowReadStartup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(kwinWindowReadStartupKey{}) == true
+}
+
+type kwinGeometryMutationKey struct{}
+
+func WithKWinGeometryMutation(ctx context.Context) context.Context {
+	return context.WithValue(WithKWinWindowReadStartup(ctx), kwinGeometryMutationKey{}, true)
+}
+
+func KWinGeometryMutation(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(kwinGeometryMutationKey{}) == true
 }
 
 type x11GeometryLookupKey struct{}

@@ -220,6 +220,17 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Manager, error) { 
 			return manager, nil
 		}
 	}
+	if (contextutil.VirtualDesktopStartup(ctx) || contextutil.KWinWindowReadStartup(ctx)) &&
+		rt.Get("WAYLAND_SOCKET") == "" && strings.EqualFold(rt.Get("XDG_CURRENT_DESKTOP"), "KDE") {
+		if socket, addr := rt.SocketPath(), rt.Get("DBUS_SESSION_BUS_ADDRESS"); socket != "" && addr != "" {
+			if manager := openKWinPeer(ctx, addr, socket); manager != nil {
+				return manager, nil
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+	}
 	// A KDE session hint can start a private bus handshake while Wayland
 	// identifies the compositor. Only the registry-selected backend can
 	// proceed with an operation, including in a nested Wayland session.
@@ -416,4 +427,22 @@ func checkForeignToplevel(globals map[string]bool) probe.Result {
 	}
 	r.Reason = "no foreign-toplevel protocol advertised"
 	return r
+}
+
+// OpenKWinGeometryRuntimeContext opens the backend for a one-shot KWin
+// geometry query. Use the normal discovery path if the socket and D-Bus
+// service cannot be authenticated as the same compositor.
+func OpenKWinGeometryRuntimeContext(ctx context.Context, rt env.Runtime) (Manager, error) {
+	ctx = contextutil.Default(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if rt.Get("WAYLAND_SOCKET") == "" && strings.EqualFold(rt.Get("XDG_CURRENT_DESKTOP"), "KDE") {
+		if socket, addr := rt.SocketPath(), rt.Get("DBUS_SESSION_BUS_ADDRESS"); socket != "" && addr != "" {
+			if manager := openKWinPeer(ctx, addr, socket); manager != nil {
+				return manager, nil
+			}
+		}
+	}
+	return OpenRuntimeContext(contextutil.WithKWinWindowCommandStartup(ctx), rt)
 }

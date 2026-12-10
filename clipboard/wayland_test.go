@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/nskaggs/perfuncted/v2/internal/executil"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +13,45 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/nskaggs/perfuncted/v2/internal/executil"
+	"github.com/nskaggs/perfuncted/v2/internal/testutil"
+	"github.com/nskaggs/perfuncted/v2/internal/wl"
 )
+
+func TestBoundClipboardObserverRejectsReplacedSocket(t *testing.T) {
+	dir := testutil.ShortSocketDir(t)
+	path := filepath.Join(dir, "wayland-test")
+	listen := func() *net.UnixListener {
+		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		return listener
+	}
+	old := listen()
+	old.SetUnlinkOnClose(false)
+	identity, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer := boundClipboardObserver{
+		session: &wl.Session{Sock: path},
+		device:  &waylandClipboardDevice{},
+		socket:  identity,
+	}
+	if !observer.valid() {
+		t.Fatal("observer rejected its original socket")
+	}
+	if err := os.Rename(path, filepath.Join(dir, "retired")); err != nil {
+		t.Fatal(err)
+	}
+	listen()
+	if observer.valid() {
+		t.Fatal("observer accepted the replacement socket")
+	}
+}
 
 func TestWaylandReadinessContextHonorsCallerDeadline(t *testing.T) {
 	deadline := time.Now().Add(time.Minute)

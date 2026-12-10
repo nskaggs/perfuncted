@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 )
 
 const (
@@ -106,7 +108,7 @@ func (k *KWinScriptManager) desktopProperties(ctx context.Context) ([]DesktopInf
 	if k == nil || k.conn == nil {
 		return nil, fmt.Errorf("window/kwinscript: backend not initialised")
 	}
-	obj := k.conn.Object(kwinScriptSvc, kwinDesktopPath)
+	obj := k.conn.Object(k.serviceDestination(), kwinDesktopPath)
 	reply := obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.GetAll", 0,
 		kwinDesktopIface)
 	if canceled := ctx.Err(); canceled != nil {
@@ -229,7 +231,7 @@ func (k *KWinScriptManager) switchDesktopProperty(ctx context.Context, id string
 		}
 	}
 
-	obj := k.conn.Object(kwinScriptSvc, kwinDesktopPath)
+	obj := k.conn.Object(k.serviceDestination(), kwinDesktopPath)
 	set := obj.GoWithContext(ctx, "org.freedesktop.DBus.Properties.Set", 0, nil,
 		kwinDesktopIface, "current", dbus.MakeVariant(id))
 	var observation *dbus.Call
@@ -435,4 +437,69 @@ if (w.tile) { throw new Error('KWin did not release the tile'); }`)
 		return err
 	}
 	return kwinActionResultByID(id, result)
+}
+
+// openKWinPeer identifies KWin without a registry exchange when the
+// Wayland socket and D-Bus owner belong to the same process. The caller uses
+// registry discovery when the bounded probe cannot establish that identity.
+func openKWinPeer(ctx context.Context, addr, socket string) *KWinScriptManager {
+	ctx, cancel := dbusutil.ProbeContext(ctx)
+	defer cancel()
+
+	type identity struct {
+		pid, uid uint32
+	}
+	peer := make(chan identity, 1)
+	go func() {
+		display, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		if err != nil {
+			peer <- identity{}
+			return
+		}
+		defer display.Close()
+		cred, ok := swaySocketPeer(display)
+		if !ok {
+			peer <- identity{}
+			return
+		}
+		peer <- identity{uint32(cred.Pid), cred.Uid}
+	}()
+
+	manager, err := openKWinScriptManager(ctx, addr, true)
+	if err != nil {
+		return nil
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			_ = manager.Close()
+		}
+	}()
+	display := <-peer
+	if display.pid == 0 {
+		return nil
+	}
+	bus := manager.conn.BusObject()
+	var owner string
+	if bus.CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, kwinScriptSvc).Store(&owner) != nil ||
+		!strings.HasPrefix(owner, ":") {
+		return nil
+	}
+	var credentials map[string]dbus.Variant
+	if bus.CallWithContext(ctx, "org.freedesktop.DBus.GetConnectionCredentials", 0, owner).Store(&credentials) != nil {
+		return nil
+	}
+	if credentials["ProcessID"].Value() != display.pid || credentials["UnixUserID"].Value() != display.uid || ctx.Err() != nil {
+		return nil
+	}
+	manager.desktopOwner = owner
+	keep = true
+	return manager
+}
+
+func (k *KWinScriptManager) serviceDestination() string {
+	if k.desktopOwner != "" {
+		return k.desktopOwner
+	}
+	return kwinScriptSvc
 }

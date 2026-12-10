@@ -325,6 +325,9 @@ func (s WindowBundle) GeometryByID(id string) (_ image.Rectangle, err error) {
 // metadata in discovery order. A missing or replaced window fails the read.
 // Geometry is omitted when includeGeometry is false.
 func (s WindowBundle) ListInfo(match window.Match, includeGeometry bool) ([]window.Info, error) {
+	if backend, ok := s.state.backend().(*window.KWinScriptManager); ok {
+		return s.refreshKWinWindowSelection(backend, match, includeGeometry)
+	}
 	if match == (window.Match{}) {
 		switch backend := s.state.backend().(type) {
 		case *window.X11Backend:
@@ -335,8 +338,6 @@ func (s WindowBundle) ListInfo(match window.Match, includeGeometry bool) ([]wind
 			return s.refreshWindowList(backend.ListIdentities, read, includeGeometry)
 		case *window.SwayManager:
 			return s.refreshWindowList(backend.InitialWindowList, backend.List, includeGeometry)
-		case *window.KWinScriptManager:
-			return s.refreshWindowList(backend.List, backend.List, includeGeometry)
 		}
 	}
 	handles, err := s.List(match)
@@ -344,7 +345,7 @@ func (s WindowBundle) ListInfo(match window.Match, includeGeometry bool) ([]wind
 		return nil, err
 	}
 	if len(handles) > 1 {
-		if read := s.matchedWindowReader(handles); read != nil {
+		if backend, ok := s.state.backend().(*window.SwayManager); ok {
 			// Share one fresh observation while retaining the identity of
 			// every handle returned by discovery.
 			discover := func(context.Context) ([]window.Info, error) {
@@ -354,7 +355,7 @@ func (s WindowBundle) ListInfo(match window.Match, includeGeometry bool) ([]wind
 				}
 				return discovered, nil
 			}
-			return s.refreshWindowList(discover, read, includeGeometry)
+			return s.refreshWindowList(discover, backend.List, includeGeometry)
 		}
 	}
 	infos := make([]window.Info, 0, len(handles))
@@ -371,21 +372,42 @@ func (s WindowBundle) ListInfo(match window.Match, includeGeometry bool) ([]wind
 	return infos, nil
 }
 
-func (s WindowBundle) matchedWindowReader(handles []*Window) func(context.Context) ([]window.Info, error) {
-	switch backend := s.state.backend().(type) {
-	case *window.KWinScriptManager:
-		return func(ctx context.Context) ([]window.Info, error) {
-			ids := make([]string, len(handles))
-			for i, handle := range handles {
-				ids[i] = handle.ID().String()
-			}
-			return backend.ListByIDs(ctx, ids)
-		}
-	case *window.SwayManager:
-		return backend.List
-	default:
-		return nil
+func (s WindowBundle) refreshKWinWindowSelection(backend *window.KWinScriptManager, match window.Match, includeGeometry bool) (_ []window.Info, err error) {
+	if err := match.Validate(); err != nil {
+		return nil, errors.Join(ErrInvalidArgument, err)
 	}
+	ctx, finish, err := s.operationScope().begin(scopeMedium, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer finish(&err)
+	if err := s.state.checkAvailable("discover"); err != nil {
+		return nil, err
+	}
+	ctx, cancel := (bundleAdmission{&s.state.bundleBase}).BackendContext(ctx)
+	defer cancel()
+	discovered := make([]window.Info, 0)
+	activeOnly := match.Active != nil && *match.Active
+	current, readErr := backend.RefreshWindowSelection(ctx, activeOnly, func(infos []window.Info) ([]string, error) {
+		if err := s.windowSnapshotError(ctx, "discover", nil); err != nil {
+			return nil, err
+		}
+		ids := make([]string, 0, len(infos))
+		for _, info := range infos {
+			if match.Matches(info) {
+				discovered = append(discovered, info)
+				ids = append(ids, info.StableID())
+			}
+		}
+		if len(ids) != 0 {
+			return ids, s.state.checkAvailable("info")
+		}
+		return ids, nil
+	})
+	if err := s.windowSnapshotError(ctx, "info", readErr); err != nil {
+		return nil, err
+	}
+	return s.reconcileWindowSnapshots(ctx, discovered, current, includeGeometry)
 }
 
 func (s WindowBundle) refreshWindowList(discover, read func(context.Context) ([]window.Info, error), includeGeometry bool) (_ []window.Info, err error) {
@@ -416,6 +438,10 @@ func (s WindowBundle) refreshWindowList(discover, read func(context.Context) ([]
 	if snapshotErr385 := s.windowSnapshotError(ctx, "info", err); snapshotErr385 != nil {
 		return nil, snapshotErr385
 	}
+	return s.reconcileWindowSnapshots(ctx, discovered, current, includeGeometry)
+}
+
+func (s WindowBundle) reconcileWindowSnapshots(ctx context.Context, discovered, current []window.Info, includeGeometry bool) ([]window.Info, error) {
 	byID := make(map[string]window.Info, len(current))
 	for _, info := range current {
 		byID[info.StableID()] = info
@@ -484,7 +510,9 @@ func (s WindowBundle) ResolveID(id string, unique bool) (_ *Window, err error) {
 		// inventory resolution for callers passing numeric IDs.
 		if numberErr != nil {
 			readClient = backend.InfoByID
-			if contextutil.KWinGeometryInfo(ctx) {
+			if contextutil.KWinGeometryMutation(ctx) {
+				readClient = backend.GeometryMutationInfoByID
+			} else if contextutil.KWinGeometryInfo(ctx) {
 				readClient = backend.GeometryInfoByID
 			}
 		}
@@ -734,6 +762,15 @@ func (w *Window) WaitActive(options ...WaitOption) (err error) {
 }
 
 func (w *windowState) waitActive(ctx context.Context, poll time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var changes <-chan struct{}
+	if contextutil.X11ActivationLookup(ctx) {
+		if x11, ok := w.id.session.windows.backend().(*window.X11Backend); ok {
+			changes = x11.FocusChanges()
+		}
+	}
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 	for {
@@ -750,6 +787,10 @@ func (w *windowState) waitActive(ctx context.Context, poll time.Duration) error 
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case _, open := <-changes:
+			if !open {
+				changes = nil
+			}
 		case <-ticker.C:
 		}
 	}

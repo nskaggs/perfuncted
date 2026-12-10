@@ -1,0 +1,45 @@
+diff --git a/source/xgb.go b/final/xgb.go
+--- a/source/xgb.go
++++ b/final/xgb.go
+@@ -1054,7 +1054,7 @@
+ 
+ // ReadInlinePointer performs one core pointer query on an idle inline
+ // connection. Other requests retain the checked dispatcher.
+-func (c *Conn) ReadInlinePointer(root uint32) (x, y int, same, used bool, err error) {
++func (c *Conn) ReadInlinePointer(ctx context.Context, root uint32) (x, y int, same, used bool, err error) {
+ 	if c.inlineReader == nil {
+ 		return 0, 0, false, false, nil
+ 	}
+@@ -1066,6 +1066,20 @@
+ 	if len(c.cookieChan) != 0 {
+ 		return 0, 0, false, false, nil
+ 	}
++	if err := ctx.Err(); err != nil {
++		return 0, 0, false, true, err
++	}
++	// Cancellation during a checked frame leaves the stream
++	// unsynchronized. Retire it rather than let the next request use it.
++	stop := context.AfterFunc(ctx, c.Abort)
++	defer func() {
++		if !stop() {
++			c.Abort()
++		}
++		if cause := context.Cause(ctx); cause != nil {
++			x, y, same, err = 0, 0, false, cause
++		}
++	}()
+ 	var request [8]byte
+ 	request[0] = 38
+ 	Put16(request[2:], 2)
+diff --git a/source/mixed_writes_test.go b/final/mixed_writes_test.go
+--- a/source/mixed_writes_test.go
++++ b/final/mixed_writes_test.go
+@@ -210,7 +210,7 @@
+ 				_, err := server.Write(packet[:])
+ 				result <- err
+ 			}()
+-			x, y, same, used, err := c.ReadInlinePointer(0x4321)
++			x, y, same, used, err := c.ReadInlinePointer(t.Context(), 0x4321)
+ 			if !used {
+ 				t.Fatal("qualified serial path refused")
+ 			}

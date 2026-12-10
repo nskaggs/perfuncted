@@ -1,0 +1,516 @@
+diff --git a/source/xgb.go b/final/xgb.go
+index d24a17f2..55eed1c3 100644
+--- a/source/xgb.go
++++ b/final/xgb.go
+@@ -58,14 +58,16 @@ type Conn struct {
+ 	setupResourceIdBase uint32
+ 	setupResourceIdMask uint32
+ 
+-	eventChan    chan eventOrError
+-	replyOnly    bool
+-	directWrites atomic.Bool
+-	closeStarted atomic.Bool
+-	writerMu     sync.Mutex
+-	writesDone   bool // protected by writerMu
+-	cookieChan   chan *Cookie
+-	xidChan      chan xid
++	eventChan       chan eventOrError
++	replyOnly       bool
++	inlineResponses bool
++	inlineReader    *bufio.Reader
++	directWrites    atomic.Bool
++	closeStarted    atomic.Bool
++	writerMu        sync.Mutex
++	writesDone      bool // protected by writerMu
++	cookieChan      chan *Cookie
++	xidChan         chan xid
+ 	// The writer goroutine and direct writes assign sequences in wire order.
+ 	sequence uint16
+ 	reqChan  chan *request
+@@ -141,24 +143,29 @@ func NewConnDisplayContext(ctx context.Context, display string) (*Conn, error) {
+ // NewConnDisplaySetupContext bounds the X11 dial and handshake with ctx.
+ // After setup, the caller owns the connection and its cancellation policy.
+ func NewConnDisplaySetupContext(ctx context.Context, display string) (*Conn, error) {
+-	return newConnDisplaySetupContext(ctx, display, false)
++	return newConnDisplaySetupContext(ctx, display, false, false)
+ }
+ 
+ // NewConnDisplayReplyOnlyContext opens a connection for checked requests only.
+ // It ignores unsolicited events and errors, and must not be used for event
+ // observation or unchecked requests.
+ func NewConnDisplayReplyOnlyContext(ctx context.Context, display string) (*Conn, error) {
+-	return newConnDisplaySetupContext(ctx, display, true)
++	return newConnDisplaySetupContext(ctx, display, true, false)
+ }
+ 
+-func newConnDisplaySetupContext(ctx context.Context, display string, replyOnly bool) (*Conn, error) {
++// NewConnDisplayInlineContext opens a private checked connection whose caller drains replies.
++func NewConnDisplayInlineContext(ctx context.Context, display string) (*Conn, error) {
++	return newConnDisplaySetupContext(ctx, display, true, true)
++}
++
++func newConnDisplaySetupContext(ctx context.Context, display string, replyOnly, inlineResponses bool) (*Conn, error) {
+ 	if ctx == nil {
+ 		return nil, errors.New("xgb: nil connection context")
+ 	}
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+-	c := &Conn{replyOnly: replyOnly}
++	c := &Conn{replyOnly: replyOnly, inlineResponses: inlineResponses}
+ 	setupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+ 	defer cancel()
+ 	if err := c.connectContext(setupCtx, display); err != nil {
+@@ -203,6 +210,9 @@ func (c *Conn) Abort() {
+ 		if c.conn != nil {
+ 			_ = c.conn.Close()
+ 		}
++		if c.inlineReader != nil {
++			go c.closeInline(false)
++		}
+ 	})
+ }
+ 
+@@ -318,6 +328,10 @@ func postNewConn(c *Conn) (*Conn, error) {
+ 	c.aborted = make(chan struct{})
+ 
+ 	go c.generateXIds()
++	if c.inlineResponses {
++		c.inlineReader = bufio.NewReader(c.conn)
++		return c, nil
++	}
+ 	go c.sendRequests()
+ 	go c.readResponses()
+ 
+@@ -327,7 +341,13 @@ func postNewConn(c *Conn) (*Conn, error) {
+ // Close gracefully closes the connection to the X server.
+ // When everything is cleaned up, the WaitForEvent method will return (nil, nil)
+ func (c *Conn) Close() {
+-	c.closeStarted.Store(true)
++	if c.inlineReader != nil {
++		if c.closeStarted.Swap(true) {
++			return
++		}
++	} else {
++		c.closeStarted.Store(true)
++	}
+ 	// A graceful close owns connection shutdown from this point onward. Stop
+ 	// the lifetime callback so a later context cancellation cannot abort an
+ 	// already-closing connection and report an expected socket EOF as an error.
+@@ -339,6 +359,10 @@ func (c *Conn) Close() {
+ 		c.Abort()
+ 		return
+ 	}
++	if c.inlineReader != nil {
++		go c.closeInline(true)
++		return
++	}
+ 	select {
+ 	case c.reqChan <- nil:
+ 	case <-c.doneSend:
+@@ -545,6 +569,10 @@ func (c *Conn) NewRequest(buf []byte, cookie *Cookie) {
+ // matches the reply against the checked cookie. Callers serialize dependent
+ // requests as with NewRequest.
+ func (c *Conn) WriteCheckedRequest(buf []byte, cookie *Cookie) {
++	if c.inlineReader != nil {
++		c.submitInline(&request{buf: buf, cookie: cookie})
++		return
++	}
+ 	if !c.directWrites.Load() {
+ 		cookie.enableDirectWrites = true
+ 		c.NewRequest(buf, cookie)
+@@ -578,6 +606,10 @@ func (c *Conn) NewRequestBatch(buf []byte, cookies []*Cookie) {
+ }
+ 
+ func (c *Conn) submitRequest(req *request) {
++	if c.inlineReader != nil {
++		c.submitInline(req)
++		return
++	}
+ 	req.seq = make(chan struct{})
+ 	select {
+ 	case c.reqChan <- req:
+@@ -678,6 +710,9 @@ func (c *Conn) noop() error {
+ 	if err := c.writeBuffer(c.getInputFocusRequest()); err != nil {
+ 		return err
+ 	}
++	if c.inlineReader != nil && !c.readUntil(c.inlineReader, &cookie.Sequence) {
++		return io.ErrUnexpectedEOF
++	}
+ 	cookie.Reply() // wait for the buffer to clear
+ 	return nil
+ }
+@@ -723,7 +758,10 @@ func (c *Conn) readResponses() {
+ 	defer c.conn.Close()
+ 	defer close(c.doneRead)
+ 
+-	reader := bufio.NewReader(c.conn)
++	c.readUntil(bufio.NewReader(c.conn), nil)
++}
++
++func (c *Conn) readUntil(reader *bufio.Reader, until *uint16) bool {
+ 	var (
+ 		err        Error
+ 		seq        uint16
+@@ -740,16 +778,16 @@ func (c *Conn) readResponses() {
+ 			select {
+ 			case <-c.doneSend:
+ 				// gracefully closing
+-				return
++				return false
+ 			case <-c.aborted:
+-				return
++				return false
+ 			default:
+ 			}
+ 			Logger.Printf("A read error is unrecoverable: %s", headerErr)
+ 			if !c.sendReadEvent(headerErr) {
+-				return
++				return false
+ 			}
+-			return
++			return false
+ 		}
+ 		// The buffered header is only borrowed. Allocate the complete
+ 		// frame once so reply/error/event consumers own it after this read.
+@@ -767,7 +805,7 @@ func (c *Conn) readResponses() {
+ 			if sizeErr != nil {
+ 				Logger.Printf("A read error is unrecoverable: %s", sizeErr)
+ 				c.sendReadEvent(sizeErr)
+-				return
++				return false
+ 			}
+ 			frameSize += int(units) * 4
+ 		}
+@@ -776,7 +814,7 @@ func (c *Conn) readResponses() {
+ 			readErr = fmt.Errorf("xgb: truncated %s payload: %w", kind, readErr)
+ 			Logger.Printf("A read error is unrecoverable: %s", readErr)
+ 			c.sendReadEvent(readErr)
+-			return
++			return false
+ 		}
+ 		switch buf[0] {
+ 		case 0: // This is an error
+@@ -810,7 +848,7 @@ func (c *Conn) readResponses() {
+ 				continue
+ 			}
+ 			if !c.sendReadEvent(newEventFun(buf)) {
+-				return
++				return false
+ 			}
+ 			continue
+ 		}
+@@ -833,7 +871,7 @@ func (c *Conn) readResponses() {
+ 				}
+ 				cookie = next
+ 			case <-c.aborted:
+-				return
++				return false
+ 			}
+ 			// This is the cookie we're looking for. Process and break.
+ 			if cookie.Sequence == seq {
+@@ -851,7 +889,7 @@ func (c *Conn) readResponses() {
+ 						cookie.errorChan <- err
+ 					} else { // asynchronous processing
+ 						if !c.sendReadEvent(err) {
+-							return
++							return false
+ 						}
+ 						// if this is an unchecked reply, ping the cookie too
+ 						if cookie.pingChan != nil {
+@@ -889,6 +927,9 @@ func (c *Conn) readResponses() {
+ 				// so we can't do anything with them except let them pass by.
+ 			}
+ 		}
++		if until != nil && seq == *until {
++			return true
++		}
+ 	}
+ }
+ 
+@@ -968,3 +1009,110 @@ func variableFrameUnits(header []byte, maxPayload uint32, kind string) (uint32,
+ 	}
+ 	return units, nil
+ }
++
++// Inline connections let the submitting caller drain
++// the existing checked dispatcher up through the last reply of its request.
++func (c *Conn) submitInline(req *request) {
++	c.writerMu.Lock()
++	defer c.writerMu.Unlock()
++	if c.writesDone || c.closeStarted.Load() {
++		return
++	}
++	if err := c.writeRequest(req); err != nil {
++		c.finishInline()
++		return
++	}
++	last := req.cookie
++	if len(req.batch) != 0 {
++		last = req.batch[len(req.batch)-1]
++	}
++	if (last.replyChan != nil || last.batch != nil) && !c.readUntil(c.inlineReader, &last.Sequence) {
++		c.finishInline()
++	}
++}
++
++func (c *Conn) closeInline(graceful bool) {
++	c.writerMu.Lock()
++	defer c.writerMu.Unlock()
++	if c.writesDone {
++		return
++	}
++	if graceful {
++		_ = c.noop()
++	}
++	c.finishInline()
++}
++
++func (c *Conn) finishInline() {
++	c.writesDone = true
++	c.Abort()
++	close(c.doneRead)
++	close(c.doneSend)
++	close(c.eventChan)
++	close(c.cookieChan)
++}
++
++// ReadInlinePointer performs one core pointer query on an idle inline
++// connection. Other requests retain the checked dispatcher.
++func (c *Conn) ReadInlinePointer(root uint32) (x, y int, same, used bool, err error) {
++	if c.inlineReader == nil {
++		return 0, 0, false, false, nil
++	}
++	c.writerMu.Lock()
++	defer c.writerMu.Unlock()
++	if c.writesDone || c.closeStarted.Load() {
++		return 0, 0, false, true, io.EOF
++	}
++	if len(c.cookieChan) != 0 {
++		return 0, 0, false, false, nil
++	}
++	var request [8]byte
++	request[0] = 38
++	Put16(request[2:], 2)
++	Put32(request[4:], root)
++	sequence := c.newSequenceId()
++	if err := c.writeBuffer(request[:]); err != nil {
++		c.finishInline()
++		return 0, 0, false, true, err
++	}
++	for {
++		h, err := c.inlineReader.Peek(32)
++		if err != nil {
++			c.finishInline()
++			return 0, 0, false, true, err
++		}
++		kind, seq := h[0], Get16(h[2:])
++		switch kind {
++		case 1:
++			if seq != sequence || Get32(h[4:]) != 0 {
++				c.finishInline()
++				return 0, 0, false, true, fmt.Errorf("xgb: unexpected pointer reply")
++			}
++			x, y, same := int(int16(Get16(h[16:]))), int(int16(Get16(h[18:]))), h[1] == 1
++			_, _ = c.inlineReader.Discard(32)
++			return x, y, same, true, nil
++		case 0:
++			if seq != sequence || c.errorDecoder(int(h[1])) == nil {
++				c.finishInline()
++				return 0, 0, false, true, fmt.Errorf("xgb: unexpected pointer error")
++			}
++			err := c.errorDecoder(int(h[1]))(h)
++			_, _ = c.inlineReader.Discard(32)
++			return 0, 0, false, true, err
++		default:
++			size := 32
++			if kind&127 == 35 {
++				units, err := variableFrameUnits(h, maxGenericEventPayload, "GenericEvent")
++				if err != nil {
++					c.finishInline()
++					return 0, 0, false, true, err
++				}
++				size += int(units) * 4
++			}
++			if _, err := c.inlineReader.Discard(size); err != nil {
++				c.finishInline()
++				return 0, 0, false, true, err
++			}
++		}
++	}
++}
+diff --git a/source/mixed_writes_test.go b/final/mixed_writes_test.go
+index 8ca5f34c..acd03022 100644
+--- a/source/mixed_writes_test.go
++++ b/final/mixed_writes_test.go
+@@ -1,6 +1,7 @@
+ package xgb
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"io"
+ 	"net"
+@@ -9,12 +10,18 @@ import (
+ )
+ 
+ func TestMixedWritesPreserveSequenceAndCloseFence(t *testing.T) {
++	t.Run("queued", func(t *testing.T) { testMixedWritesPreserveSequenceAndCloseFence(t, false) })
++	t.Run("inline", func(t *testing.T) { testMixedWritesPreserveSequenceAndCloseFence(t, true) })
++}
++
++func testMixedWritesPreserveSequenceAndCloseFence(t *testing.T, inline bool) {
++	t.Helper()
+ 	client, server := net.Pipe()
+ 	defer server.Close()
+ 	if err := server.SetDeadline(time.Now().Add(time.Second)); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	conn, err := postNewConn(&Conn{conn: client, setupResourceIdMask: 0x3ffff})
++	conn, err := postNewConn(&Conn{conn: client, replyOnly: inline, inlineResponses: inline, setupResourceIdMask: 0x3ffff})
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+@@ -82,3 +89,142 @@ func TestMixedWritesPreserveSequenceAndCloseFence(t *testing.T) {
+ 		t.Fatalf("request after close: %v", err)
+ 	}
+ }
++
++func TestReplyOnlyAbortReleasesIdleConnection(t *testing.T) {
++	left, right := net.Pipe()
++	defer right.Close()
++	c, err := postNewConn(&Conn{conn: left, replyOnly: true, inlineResponses: true, setupResourceIdMask: 0x3ffff})
++	if err != nil {
++		t.Fatal(err)
++	}
++	c.Abort()
++	waitAbortDone(t, c)
++}
++
++func TestReplyOnlyCloseReturnsWhileFencePending(t *testing.T) {
++	left, right := net.Pipe()
++	defer right.Close()
++	if err := right.SetDeadline(time.Now().Add(time.Second)); err != nil {
++		t.Fatal(err)
++	}
++	c, err := postNewConn(&Conn{conn: left, replyOnly: true, inlineResponses: true, setupResourceIdMask: 0x3ffff})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer c.Abort()
++	closed := make(chan struct{})
++	go func() { c.Close(); close(closed) }()
++	var fence [4]byte
++	if _, err := io.ReadFull(right, fence[:]); err != nil || fence[0] != 43 {
++		t.Fatalf("graceful close fence %v: %v", fence, err)
++	}
++	select {
++	case <-closed:
++	case <-time.After(100 * time.Millisecond):
++		t.Fatal("Close blocked on the unfinished server reply")
++	}
++	var reply [32]byte
++	reply[0] = 1
++	Put16(reply[2:], 1)
++	if _, err := right.Write(reply[:]); err != nil {
++		t.Fatal(err)
++	}
++	waitAbortDone(t, c)
++}
++
++func TestReplyOnlyBoundAbortInterruptsStalledRead(t *testing.T) {
++	left, right := net.Pipe()
++	defer right.Close()
++	if err := right.SetDeadline(time.Now().Add(time.Second)); err != nil {
++		t.Fatal(err)
++	}
++	c, err := postNewConn(&Conn{conn: left, replyOnly: true, inlineResponses: true, setupResourceIdMask: 0x3ffff})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer c.Abort()
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	c.bindAbortContext(ctx)
++	done := make(chan error, 1)
++	go func() {
++		cookie := c.NewCookie(true, true)
++		c.NewRequest([]byte{43, 0, 1, 0}, cookie)
++		_, err := cookie.Reply()
++		done <- err
++	}()
++	var req [4]byte
++	if _, err := io.ReadFull(right, req[:]); err != nil {
++		t.Fatal(err)
++	}
++	cancel()
++	select {
++	case err := <-done:
++		if !errors.Is(err, io.EOF) {
++			t.Fatalf("pending reply returned %v", err)
++		}
++	case <-time.After(time.Second):
++		t.Fatal("cancellation did not interrupt the reply")
++	}
++	waitAbortDone(t, c)
++}
++
++func TestInlineQueryPointerSequenceAndClosure(t *testing.T) {
++	for _, malformed := range []bool{false, true} {
++		name := "wrap-with-generic-event"
++		if malformed {
++			name = "unexpected-sequence"
++		}
++		t.Run(name, func(t *testing.T) {
++			client, server := net.Pipe()
++			defer server.Close()
++			if err := server.SetDeadline(time.Now().Add(time.Second)); err != nil {
++				t.Fatal(err)
++			}
++			c, err := postNewConn(&Conn{conn: client, replyOnly: true, inlineResponses: true, setupResourceIdMask: 0x3ffff, sequence: 65535})
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer c.Abort()
++			result := make(chan error, 1)
++			go func() {
++				var request [8]byte
++				if _, err := io.ReadFull(server, request[:]); err != nil {
++					result <- err
++					return
++				}
++				if request[0] != 38 || Get16(request[2:]) != 2 || Get32(request[4:]) != 0x4321 {
++					result <- errors.New("invalid QueryPointer request")
++					return
++				}
++				var packet [72]byte
++				packet[0] = 35 | 128
++				Put32(packet[4:], 2)
++				packet[40], packet[41] = 1, 1
++				if malformed {
++					Put16(packet[42:], 1)
++				}
++				negative := int16(-37)
++				Put16(packet[56:], uint16(negative))
++				Put16(packet[58:], 198)
++				_, err := server.Write(packet[:])
++				result <- err
++			}()
++			x, y, same, used, err := c.ReadInlinePointer(0x4321)
++			if !used {
++				t.Fatal("qualified serial path refused")
++			}
++			if malformed {
++				if err == nil || x != 0 || y != 0 || same {
++					t.Fatalf("unexpected reply produced a position: (%d,%d), same %t, %v", x, y, same, err)
++				}
++				waitAbortDone(t, c)
++			} else if err != nil || x != -37 || y != 198 || !same {
++				t.Fatalf("wrong position (%d,%d), same %t, %v", x, y, same, err)
++			}
++			if err := <-result; err != nil {
++				t.Fatal(err)
++			}
++		})
++	}
++}

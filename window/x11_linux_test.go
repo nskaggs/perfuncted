@@ -547,6 +547,68 @@ func TestX11FrameExtentsRejectOutOfRangeDecorationValues(t *testing.T) {
 	}
 }
 
+func TestX11RootPropertyNotificationsDistinguishFocusAndInventory(t *testing.T) {
+	privateAuth := filepath.Join(t.TempDir(), "isolated-auth")
+	if err := os.WriteFile(privateAuth, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XAUTHORITY", privateAuth)
+	display, stop, err := x11test.StartXvfb()
+	if err != nil {
+		t.Skipf("disposable Xvfb display unavailable: %v", err)
+	}
+	t.Cleanup(stop)
+	raw, err := xgb.NewConnDisplay(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	backend, err := NewX11Backend(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	windows, focus := backend.WindowChanges(), backend.FocusChanges()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	expectHint := func(hints <-chan struct{}) {
+		t.Helper()
+		select {
+		case _, open := <-hints:
+			if !open {
+				t.Fatal("notification source closed before delivering its hint")
+			}
+		case <-ctx.Done():
+			t.Fatal("did not receive the root notification")
+		}
+	}
+	expectHint(windows)
+	expectHint(focus)
+
+	change := func(property xproto.Atom) {
+		t.Helper()
+		if err := xproto.ChangePropertyChecked(raw, xproto.PropModeReplace, backend.root, property,
+			xproto.AtomWindow, 32, 1, []byte{1, 0, 0, 0}).Check(); err != nil {
+			t.Fatalf("set property %d: %v", property, err)
+		}
+	}
+	change(backend.atomNetWMName)
+	change(backend.atomNetActiveWindow)
+	expectHint(focus)
+	select {
+	case <-windows:
+		t.Fatal("active or unrelated property woke the inventory observer")
+	default:
+	}
+	change(backend.atomNetClientList)
+	expectHint(windows)
+	select {
+	case <-focus:
+		t.Fatal("client membership property woke the focus observer")
+	default:
+	}
+}
+
 func TestX11ManagerHeadlessEWMHDiscoveryGeometryAndActions(t *testing.T) {
 	privateAuth := filepath.Join(t.TempDir(), "isolated-auth")
 	if err := os.WriteFile(privateAuth, nil, 0600); err != nil {

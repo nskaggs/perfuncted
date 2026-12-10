@@ -64,6 +64,11 @@ func OpenReplyOnlyWithSetup(ctx context.Context, displayName string, setup func(
 	return openWithSetup(ctx, displayName, setup, xgb.NewConnDisplayReplyOnlyContext)
 }
 
+// OpenInlineWithSetup opens a private X11 connection with caller-side checked replies.
+func OpenInlineWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error) (*XgbConnection, error) {
+	return openWithSetup(ctx, displayName, setup, xgb.NewConnDisplayInlineContext)
+}
+
 func openWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error, open func(context.Context, string) (*xgb.Conn, error)) (*XgbConnection, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -101,25 +106,22 @@ func (c *XgbConnection) Sync() {
 	c.conn.Sync()
 }
 
-// WatchWindowList dispatches coalescible hints from the window manager's root
-// property until the connection closes. This connection must own its events.
-func (c *XgbConnection) WatchWindowList(root xproto.Window, property xproto.Atom, changed func()) {
+// WatchRootProperties dispatches root property changes until the connection
+// closes. This connection must own its events.
+func (c *XgbConnection) WatchRootProperties(root xproto.Window, registered func(), changed func(xproto.Atom)) {
 	err := xproto.ChangeWindowAttributesChecked(c.conn, root, xproto.CwEventMask,
 		[]uint32{xproto.EventMaskPropertyChange}).Check()
 	if err != nil {
 		return
 	}
-	// Recheck after registration in case the client list changed during
-	// the first observation, before the server enabled this event mask.
-	changed()
+	registered()
 	for {
 		event, protocolErr := c.conn.WaitForEvent()
 		if event == nil && protocolErr == nil {
 			return
 		}
-		if change, ok := event.(xproto.PropertyNotifyEvent); ok &&
-			change.Window == root && change.Atom == property {
-			changed()
+		if change, ok := event.(xproto.PropertyNotifyEvent); ok && change.Window == root {
+			changed(change.Atom)
 		}
 	}
 }
@@ -250,6 +252,10 @@ func (c *XgbConnection) GetProperties(reads []xproto.PropertyRead, dst []GetProp
 	for i, cookie := range cookies[:len(reads)] {
 		dst[i] = NewXProtoGetPropertyCookie(cookie)
 	}
+}
+
+func (c *XgbConnection) ReadWindowBatch(root xproto.Window, reads []xproto.WindowRead, dst []xproto.WindowReadCookies) {
+	xproto.ReadWindowBatch(c.conn, root, reads, dst)
 }
 
 func (c *XgbConnection) GetGeometry(Drawable xproto.Drawable) GetGeometryCookie {
@@ -421,4 +427,13 @@ func (c *XgbConnection) FakeInputChecked(eventType byte, detail byte, time uint3
 
 func (c *XgbConnection) InitXTest() error {
 	return xtest.Init(c.conn)
+}
+
+// QueryPointerCallerWrite reads the cursor on the existing checked connection.
+func (c *XgbConnection) QueryPointerCallerWrite(window xproto.Window) QueryPointerCookie {
+	return NewXProtoQueryPointerCookie(xproto.QueryPointerCallerWrite(c.conn, window))
+}
+
+func (c *XgbConnection) ReadInlinePointer(ctx context.Context, root xproto.Window) (int, int, bool, bool, error) {
+	return c.conn.ReadInlinePointer(ctx, uint32(root))
 }

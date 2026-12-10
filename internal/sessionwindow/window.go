@@ -472,6 +472,24 @@ func (w *Target) mutateMatchingKWin(ctx context.Context, operation string, apply
 	return nil
 }
 
+func (w *Target) mutateMatchingSwayGeometry(ctx context.Context, operation string, x, y int, apply func(context.Context, string, int, int, func(window.Info) error) error) error {
+	ctx, cancel := w.owner.gate.BackendContext(ctx)
+	defer cancel()
+	err := apply(ctx, w.native, x, y, func(info window.Info) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := w.owner.gate.EnsureOpen(); err != nil {
+			return err
+		}
+		if !SameIdentity(info, w.initial) {
+			return ErrIdentityChanged
+		}
+		return nil
+	})
+	return w.owner.mutationResult(ctx, operation, err)
+}
+
 // Move positions the window at x and y. Negative coordinates are valid for a
 // monitor left of or above the primary one; a coordinate no backend can carry
 // is rejected with ErrInvalidArgument.
@@ -482,6 +500,14 @@ func (w *Target) Move(ctx context.Context, x int, y int) error {
 	}
 	if err := window.ValidatePosition(x, y); err != nil {
 		return w.owner.gate.OperationError("move", err)
+	}
+	if kwin, ok := backend.(*window.KWinScriptManager); ok {
+		return w.mutateMatchingKWin(ctx, "move", func(ctx context.Context, expected window.Info) (bool, error) {
+			return kwin.MoveMatchingWindow(ctx, expected, x, y)
+		})
+	}
+	if sway, ok := backend.(*window.SwayManager); ok {
+		return w.mutateMatchingSwayGeometry(ctx, "move", x, y, sway.MoveWindowIf)
 	}
 	return w.mutate(ctx, backend, "move", func(ctx context.Context) error {
 		return backend.MoveByID(ctx, w.native, x, y)
@@ -503,6 +529,14 @@ func (w *Target) Resize(
 	}
 	if err := window.ValidateSize(width, height); err != nil {
 		return w.owner.gate.OperationError("resize", err)
+	}
+	if kwin, ok := backend.(*window.KWinScriptManager); ok {
+		return w.mutateMatchingKWin(ctx, "resize", func(ctx context.Context, expected window.Info) (bool, error) {
+			return kwin.ResizeMatchingWindow(ctx, expected, width, height)
+		})
+	}
+	if sway, ok := backend.(*window.SwayManager); ok {
+		return w.mutateMatchingSwayGeometry(ctx, "resize", width, height, sway.ResizeWindowIf)
 	}
 	return w.mutate(ctx, backend, "resize", func(ctx context.Context) error {
 		return backend.ResizeByID(ctx, w.native, width, height)

@@ -22,9 +22,10 @@ type Session struct {
 	Display  *Display
 	Registry *Registry
 
-	ref       *sessionRef
-	globalsMu sync.RWMutex
-	globals   []GlobalEvent
+	ref             *sessionRef
+	globalsMu       sync.RWMutex
+	globals         []GlobalEvent
+	globalsRevision uint64
 	// Only the opening goroutine can see the registry until its first sync.
 	registryStarting bool
 	closeMu          sync.Mutex
@@ -172,7 +173,7 @@ func openSession(cancel context.Context, sock string, receiveFDs bool, keep func
 	// the registry events can be delivered as soon as the compositor answers.
 	var request [24]byte
 	putRegistryRequest(request[:12], r.ID())
-	if err := ctx.syncPrivateRegistry(cancel, &request); err != nil {
+	if err := ctx.syncUnpublished(cancel, request[:12]); err != nil {
 		_ = ctx.Close()
 		return nil, fmt.Errorf("wl: registry round-trip: %w", err)
 	}
@@ -185,9 +186,16 @@ func openSession(cancel context.Context, sock string, receiveFDs bool, keep func
 	return canonical, nil
 }
 
-// syncPrivateRegistry is the first round trip on an unpublished connection.
-// Startup cancellation can close that connection directly.
-func (ctx *Context) syncPrivateRegistry(cancel context.Context, request *[24]byte) (err error) {
+// RoundTripUnpublished synchronizes a connection with a single protocol user.
+// The caller must exclusively own all I/O, and cancellation closes the socket.
+func (s *Session) RoundTripUnpublished(cancel context.Context, requests []byte) error {
+	if s.ref != nil {
+		return fmt.Errorf("wl: exclusive round trip requires an uncached connection")
+	}
+	return s.Ctx.syncUnpublished(cancel, requests)
+}
+
+func (ctx *Context) syncUnpublished(cancel context.Context, requests []byte) (err error) {
 	if cancelErr := cancel.Err(); cancelErr != nil {
 		return cancelErr
 	}
@@ -196,9 +204,11 @@ func (ctx *Context) syncPrivateRegistry(cancel context.Context, request *[24]byt
 	cb.SetDoneHandler(func() { done = true })
 	ctx.Register(cb)
 	defer ctx.Unregister(cb)
-	PutUint32(request[12:], 1) // wl_display
-	PutUint32(request[16:], 12<<16)
-	PutUint32(request[20:], cb.ID())
+	var syncRequest [12]byte
+	PutUint32(syncRequest[:], 1) // wl_display
+	PutUint32(syncRequest[4:], 12<<16)
+	PutUint32(syncRequest[8:], cb.ID())
+	request := append(requests, syncRequest[:]...)
 
 	stop := context.AfterFunc(cancel, func() { _ = ctx.Close() })
 	defer func() {
@@ -207,7 +217,7 @@ func (ctx *Context) syncPrivateRegistry(cancel context.Context, request *[24]byt
 			err = canceled
 		}
 	}()
-	n, err := ctx.conn.Write(request[:])
+	n, err := ctx.conn.Write(request)
 	if err != nil {
 		return err
 	}
@@ -261,6 +271,17 @@ func (s *Session) AppendGlobalsSnapshot(dst []GlobalEvent) []GlobalEvent {
 	return append(dst, canonical.globals...)
 }
 
+// GlobalsRevision changes when a tracked global is advertised or removed.
+func (s *Session) GlobalsRevision() uint64 {
+	canonical := s.canonical()
+	if canonical == nil {
+		return 0
+	}
+	canonical.globalsMu.RLock()
+	defer canonical.globalsMu.RUnlock()
+	return canonical.globalsRevision
+}
+
 func (s *Session) canonical() *Session {
 	if s == nil {
 		return nil
@@ -280,6 +301,7 @@ func (s *Session) addGlobal(ev GlobalEvent) {
 		canonical.globalsMu.Lock()
 		defer canonical.globalsMu.Unlock()
 	}
+	canonical.globalsRevision++
 	for i, existing := range canonical.globals {
 		if existing.Name == ev.Name {
 			canonical.globals[i] = ev
@@ -307,6 +329,8 @@ func (s *Session) removeGlobal(name uint32) {
 	for _, ev := range canonical.globals {
 		if ev.Name != name {
 			remaining = append(remaining, ev)
+		} else {
+			canonical.globalsRevision++
 		}
 	}
 	canonical.globals = remaining

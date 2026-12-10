@@ -1665,3 +1665,95 @@ func TestWindowMatchArgsPreserveLiteralQuotesInTitle(t *testing.T) {
 		}
 	}
 }
+
+type resizeRecordingManager struct {
+	pftest.Manager
+	id            string
+	width, height int
+}
+
+func (m *resizeRecordingManager) ResizeByID(_ context.Context, id string, width, height int) error {
+	m.id, m.width, m.height = id, width, height
+	return nil
+}
+
+func TestExactX11ResizeRetainsStableSelection(t *testing.T) {
+	t.Setenv("DISPLAY", ":15")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("WAYLAND_SOCKET", "")
+	for _, tc := range []struct {
+		name, id string
+	}{
+		{"matching ID", "42"},
+		{"missing ID", "44"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := &resizeRecordingManager{Manager: pftest.Manager{Lists: [][]window.Info{{
+				{NativeID: "41", Title: "Editor"}, {NativeID: "42", Title: "Editor"},
+			}}}}
+			args := []string{"window", "resize", "--id", tc.id, "--w", "0500", "--h", "350"}
+			if _, _, exact := exactWindowResize(args); !exact {
+				t.Fatal("expected the direct X11 resize route")
+			}
+			out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					return pftest.New(nil, nil, mgr, nil), nil
+				}
+			})
+			if tc.id == "44" {
+				if code == 0 || mgr.id != "" || out != "" {
+					t.Fatalf("missing ID request dispatched: code=%d out=%q err=%q target=%q", code, out, stderr, mgr.id)
+				}
+				return
+			}
+			if code != 0 || mgr.id != tc.id || mgr.width != 500 || mgr.height != 350 || out != "resized \"42\" to 500x350\n" {
+				t.Fatalf("code=%d out=%q err=%q resize=%q %dx%d", code, out, stderr, mgr.id, mgr.width, mgr.height)
+			}
+		})
+	}
+}
+
+type moveRecordingManager struct {
+	pftest.Manager
+	move window.Info
+}
+
+func (m *moveRecordingManager) MoveByID(_ context.Context, id string, x, y int) error {
+	m.move = window.Info{NativeID: id, X: x, Y: y}
+	return nil
+}
+
+func TestExactX11MoveRetainsIdentityAndOptionalAxes(t *testing.T) {
+	t.Setenv("DISPLAY", ":15")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("WAYLAND_SOCKET", "")
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		exact bool
+		want  window.Info
+	}{
+		{"exact axes", []string{"--id", "42", "--x", "-4", "--y", "080"}, true, window.Info{NativeID: "42", X: -4, Y: 80}},
+		{"one axis", []string{"--id", "42", "--x", "-4"}, false, window.Info{NativeID: "42", X: -4, Y: 37}},
+		{"missing ID", []string{"--id", "44", "--x", "-4", "--y", "080"}, true, window.Info{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := &moveRecordingManager{Manager: pftest.Manager{Lists: [][]window.Info{{
+				{NativeID: "41", Title: "Editor"}, {NativeID: "42", Title: "Editor", X: 11, Y: 37},
+			}}}}
+			args := append([]string{"window", "move"}, tc.args...)
+			if _, _, exact := exactWindowMove(args); exact != tc.exact {
+				t.Fatalf("direct dispatch = %v, want %v", exact, tc.exact)
+			}
+			out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					return pftest.New(nil, nil, mgr, nil), nil
+				}
+			})
+			if mgr.move.NativeID != tc.want.NativeID || mgr.move.X != tc.want.X || mgr.move.Y != tc.want.Y ||
+				(code == 0) != (tc.want.NativeID != "") {
+				t.Fatalf("code=%d out=%q err=%q move=%+v, want %+v", code, out, stderr, mgr.move, tc.want)
+			}
+		})
+	}
+}

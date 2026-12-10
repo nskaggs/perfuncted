@@ -1,0 +1,371 @@
+diff --git a/source/cookie.go b/final/cookie.go
+index 652cd0ba..ea1543af 100644
+--- a/source/cookie.go
++++ b/final/cookie.go
+@@ -10,12 +10,13 @@ import (
+ // 'cookie' is most frequently used by embedding it into a more specific
+ // kind of cookie, i.e., 'GetInputFocusCookie'.
+ type Cookie struct {
+-	conn      *Conn
+-	batch     *checkedReplySlot
+-	Sequence  uint16
+-	replyChan chan []byte
+-	errorChan chan error
+-	pingChan  chan bool
++	conn               *Conn
++	batch              *checkedReplySlot
++	Sequence           uint16
++	enableDirectWrites bool
++	replyChan          chan []byte
++	errorChan          chan error
++	pingChan           chan bool
+ }
+ 
+ // NewCookie creates a new cookie with the correct channels initialized
+diff --git a/source/mixed_writes_test.go b/final/mixed_writes_test.go
+new file mode 100644
+index 00000000..8ca5f34c
+--- /dev/null
++++ b/final/mixed_writes_test.go
+@@ -0,0 +1,84 @@
++package xgb
++
++import (
++	"errors"
++	"io"
++	"net"
++	"testing"
++	"time"
++)
++
++func TestMixedWritesPreserveSequenceAndCloseFence(t *testing.T) {
++	client, server := net.Pipe()
++	defer server.Close()
++	if err := server.SetDeadline(time.Now().Add(time.Second)); err != nil {
++		t.Fatal(err)
++	}
++	conn, err := postNewConn(&Conn{conn: client, setupResourceIdMask: 0x3ffff})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer conn.Abort()
++	serverResult := make(chan error, 1)
++	go func() {
++		for index, opcode := range []byte{43, 38, 38, 43, 43} {
++			var request [4]byte
++			if _, err := io.ReadFull(server, request[:]); err != nil {
++				serverResult <- err
++				return
++			}
++			if request[0] != opcode {
++				serverResult <- errors.New("request arrived out of order")
++				return
++			}
++			if opcode == 38 {
++				var root [4]byte
++				if _, err := io.ReadFull(server, root[:]); err != nil {
++					serverResult <- err
++					return
++				}
++			}
++			var reply [32]byte
++			reply[0] = 1
++			if opcode == 38 {
++				reply[1] = 1
++			}
++			Put16(reply[2:], uint16(index+1))
++			if _, err := server.Write(reply[:]); err != nil {
++				serverResult <- err
++				return
++			}
++		}
++		serverResult <- nil
++	}()
++	first := conn.NewCookie(true, true)
++	conn.NewRequest([]byte{43, 0, 1, 0}, first)
++	if reply, err := first.Reply(); err != nil || Get16(reply[2:]) != 1 {
++		t.Fatalf("queued reply %v: %v", reply, err)
++	}
++	second := conn.NewCookie(true, true)
++	conn.WriteCheckedRequest([]byte{38, 0, 2, 0, 0, 0, 0, 0}, second)
++	if reply, err := second.Reply(); err != nil || Get16(reply[2:]) != 2 {
++		t.Fatalf("activation reply %v: %v", reply, err)
++	}
++	third := conn.NewCookie(true, true)
++	conn.WriteCheckedRequest([]byte{38, 0, 2, 0, 0, 0, 0, 0}, third)
++	if reply, err := third.Reply(); err != nil || Get16(reply[2:]) != 3 {
++		t.Fatalf("direct reply %v: %v", reply, err)
++	}
++	fourth := conn.NewCookie(true, true)
++	conn.NewRequest([]byte{43, 0, 1, 0}, fourth)
++	if reply, err := fourth.Reply(); err != nil || Get16(reply[2:]) != 4 {
++		t.Fatalf("queued reply after activation %v: %v", reply, err)
++	}
++	conn.Close()
++	if err := <-serverResult; err != nil {
++		t.Fatal(err)
++	}
++	waitAbortDone(t, conn)
++	late := conn.NewCookie(true, true)
++	conn.WriteCheckedRequest([]byte{38, 0, 2, 0, 0, 0, 0, 0}, late)
++	if _, err := late.Reply(); !errors.Is(err, io.EOF) {
++		t.Fatalf("request after close: %v", err)
++	}
++}
+diff --git a/source/xgb.go b/final/xgb.go
+index ac7837ae..d24a17f2 100644
+--- a/source/xgb.go
++++ b/final/xgb.go
+@@ -10,6 +10,7 @@ import (
+ 	"net"
+ 	"os"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ )
+ 
+@@ -57,11 +58,15 @@ type Conn struct {
+ 	setupResourceIdBase uint32
+ 	setupResourceIdMask uint32
+ 
+-	eventChan  chan eventOrError
+-	replyOnly  bool
+-	cookieChan chan *Cookie
+-	xidChan    chan xid
+-	// Only sendRequests and its synchronous noop helper assign sequences.
++	eventChan    chan eventOrError
++	replyOnly    bool
++	directWrites atomic.Bool
++	closeStarted atomic.Bool
++	writerMu     sync.Mutex
++	writesDone   bool // protected by writerMu
++	cookieChan   chan *Cookie
++	xidChan      chan xid
++	// The writer goroutine and direct writes assign sequences in wire order.
+ 	sequence uint16
+ 	reqChan  chan *request
+ 	doneSend chan struct{}
+@@ -322,6 +327,7 @@ func postNewConn(c *Conn) (*Conn, error) {
+ // Close gracefully closes the connection to the X server.
+ // When everything is cleaned up, the WaitForEvent method will return (nil, nil)
+ func (c *Conn) Close() {
++	c.closeStarted.Store(true)
+ 	// A graceful close owns connection shutdown from this point onward. Stop
+ 	// the lifetime callback so a later context cancellation cannot abort an
+ 	// already-closing connection and report an expected socket EOF as an error.
+@@ -534,6 +540,34 @@ func (c *Conn) NewRequest(buf []byte, cookie *Cookie) {
+ 	c.submitRequest(&request{buf: buf, cookie: cookie})
+ }
+ 
++// WriteCheckedRequest sends a checked request on the caller after its first
++// use activates direct writes in queue order. The same response reader still
++// matches the reply against the checked cookie. Callers serialize dependent
++// requests as with NewRequest.
++func (c *Conn) WriteCheckedRequest(buf []byte, cookie *Cookie) {
++	if !c.directWrites.Load() {
++		cookie.enableDirectWrites = true
++		c.NewRequest(buf, cookie)
++		return
++	}
++	c.writerMu.Lock()
++	defer c.writerMu.Unlock()
++	if c.writesDone || c.closeStarted.Load() {
++		return
++	}
++	select {
++	case <-c.doneRead:
++		return
++	case <-c.aborted:
++		return
++	default:
++	}
++	if c.writeRequest(&request{buf: buf, cookie: cookie}) != nil {
++		c.writesDone = true
++		c.Abort()
++	}
++}
++
+ // NewRequestBatch sends contiguous requests in one write. Each request has
+ // its own cookie in wire order. Keep one queue slot free for synchronization.
+ func (c *Conn) NewRequestBatch(buf []byte, cookies []*Cookie) {
+@@ -560,55 +594,74 @@ func (c *Conn) submitRequest(req *request) {
+ 	}
+ }
+ 
+-// sendRequests is run as a single goroutine that takes requests and writes
+-// the bytes to the wire and adds the cookie to the cookie queue.
+-// It is meant to be run as its own goroutine.
+-func (c *Conn) sendRequests() {
+-	defer close(c.cookieChan)
+-	defer c.conn.Close()
+-	defer close(c.doneSend)
++func (c *Conn) finishSending() {
++	if c.directWrites.Load() {
++		c.writerMu.Lock()
++		defer c.writerMu.Unlock()
++		c.writesDone = true
++	}
++	close(c.doneSend)
++	_ = c.conn.Close()
++	close(c.cookieChan)
++}
+ 
++func (c *Conn) writeRequest(req *request) error {
++	count := len(req.batch)
++	if req.cookie != nil {
++		count++
++	}
++	if len(c.cookieChan)+count >= cap(c.cookieChan) {
++		if err := c.noop(); err != nil {
++			return err
++		}
++	}
++	if req.cookie != nil {
++		req.cookie.Sequence = c.newSequenceId()
++		c.cookieChan <- req.cookie
++	}
++	for _, cookie := range req.batch {
++		cookie.Sequence = c.newSequenceId()
++		c.cookieChan <- cookie
++	}
++	return c.writeBuffer(req.buf)
++}
++
++func (c *Conn) sendRequests() {
++	defer c.finishSending()
+ 	for {
+ 		select {
+ 		case req := <-c.reqChan:
+-			if req == nil {
+-				// a request by c.Close() to gracefully exit
+-				// Flush the response reading goroutine.
+-				if err := c.noop(); err != nil {
+-					c.conn.Close()
+-					<-c.doneRead
+-				}
+-				return
++			direct := c.directWrites.Load()
++			if direct {
++				c.writerMu.Lock()
+ 			}
+-			// ho there! if the cookie channel is nearly full, force a round
+-			// trip to clear out the cookie buffer.
+-			// Note that we circumvent the request channel, because we're *in*
+-			// the request channel.
+-			count := len(req.batch)
+-			if req.cookie != nil {
+-				count++
++			var err error
++			if req == nil {
++				err = c.noop()
++			} else {
++				err = c.writeRequest(req)
+ 			}
+-			if len(c.cookieChan)+count >= cap(c.cookieChan) {
+-				if err := c.noop(); err != nil {
+-					// Shut everything down.
+-					c.conn.Close()
+-					<-c.doneRead
+-					return
++			if direct {
++				// Closing fences the last request once both writers are
++				// excluded. Never admit another direct request after it.
++				if req == nil || err != nil {
++					c.writesDone = true
+ 				}
++				c.writerMu.Unlock()
+ 			}
+-			if req.cookie != nil {
+-				req.cookie.Sequence = c.newSequenceId()
+-				c.cookieChan <- req.cookie
+-			}
+-			for _, cookie := range req.batch {
+-				cookie.Sequence = c.newSequenceId()
+-				c.cookieChan <- cookie
+-			}
+-			if err := c.writeBuffer(req.buf); err != nil {
+-				c.conn.Close()
++			if err != nil {
++				_ = c.conn.Close()
+ 				<-c.doneRead
+ 				return
+ 			}
++			if req == nil {
++				return
++			}
++			if !direct && req.cookie != nil && req.cookie.enableDirectWrites {
++				// Only this goroutine can enable direct writes. Publish
++				// after the request is fully queued and written.
++				c.directWrites.Store(true)
++			}
+ 			close(req.seq)
+ 		case <-c.doneRead:
+ 			return
+diff --git a/source/xproto/pointer.go b/final/xproto/pointer.go
+new file mode 100644
+index 00000000..416c7317
+--- /dev/null
++++ b/final/xproto/pointer.go
+@@ -0,0 +1,10 @@
++package xproto
++
++import "github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
++
++// QueryPointerCallerWrite submits a checked pointer query from the caller.
++func QueryPointerCallerWrite(c *xgb.Conn, Window Window) QueryPointerCookie {
++	cookie := c.NewCookie(true, true)
++	c.WriteCheckedRequest(queryPointerRequest(c, Window), cookie)
++	return QueryPointerCookie{cookie}
++}
+diff --git a/source/xproto/window_batch.go b/final/xproto/window_batch.go
+new file mode 100644
+index 00000000..30455f4c
+--- /dev/null
++++ b/final/xproto/window_batch.go
+@@ -0,0 +1,46 @@
++package xproto
++
++import "github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
++
++// WindowReadBatchLimit bounds pending replies for one full inventory group.
++const WindowReadBatchLimit = 6
++
++type WindowRead struct {
++	Window     Window
++	Properties [6]PropertyRead
++}
++
++type WindowReadCookies struct {
++	Geometry    GetGeometryCookie
++	Translation TranslateCoordinatesCookie
++	Properties  [6]GetPropertyCookie
++}
++
++// ReadWindowBatch sends checked geometry, translation and property requests
++// together, preserving the caller's record and property order.
++func ReadWindowBatch(c *xgb.Conn, root Window, reads []WindowRead, dst []WindowReadCookies) {
++	const properties = 6
++	const recordSize = 8 + 16 + properties*getPropertyRequestSize
++	var storage [WindowReadBatchLimit * (2 + properties)]*xgb.Cookie
++	cookies := storage[:len(reads)*(2+properties)]
++	c.NewCheckedReplyBatch(cookies)
++	wire := make([]byte, len(reads)*recordSize)
++	for i, read := range reads {
++		record := wire[i*recordSize:]
++		record[0] = 14 // GetGeometry
++		xgb.Put16(record[2:], 2)
++		xgb.Put32(record[4:], uint32(read.Window))
++		record[8] = 40 // TranslateCoordinates
++		xgb.Put16(record[10:], 4)
++		xgb.Put32(record[12:], uint32(read.Window))
++		xgb.Put32(record[16:], uint32(root))
++		base := i * (2 + properties)
++		dst[i].Geometry = GetGeometryCookie{cookies[base]}
++		dst[i].Translation = TranslateCoordinatesCookie{cookies[base+1]}
++		for j, prop := range read.Properties {
++			encodeGetPropertyRequest(record[24+j*getPropertyRequestSize:], false, read.Window, prop.Property, prop.Type, 0, prop.Length)
++			dst[i].Properties[j] = GetPropertyCookie{cookies[base+2+j]}
++		}
++	}
++	c.NewRequestBatch(wire, cookies)
++}

@@ -197,16 +197,21 @@ func (c *waylandClipboard) read(ctx context.Context, primary bool) (string, bool
 	}
 	// Only the canonical UTF-8 representation and its text aliases take the
 	// direct path. Let the helper handle other MIME formats and hints.
+	value, err := readWaylandClipboardOffer(ctx, s, offer.ID(), readLargeWaylandClipboardText)
+	return value, true, err
+}
+
+func readWaylandClipboardOffer(ctx context.Context, s *wl.Session, id uint32, readLarge func(*os.File, []byte) (string, error)) (string, error) {
 	var value string
-	err = receiveWaylandClipboard(ctx, s, offer.ID(), func(reader *os.File) error {
+	err := receiveWaylandClipboard(ctx, s, id, func(reader *os.File) error {
 		var readErr error
-		value, readErr = readWaylandClipboardText(reader)
+		value, readErr = readWaylandClipboardText(reader, readLarge)
 		return readErr
 	})
 	if err != nil {
-		return "", true, fmt.Errorf("clipboard get: %w", err)
+		return "", fmt.Errorf("clipboard get: %w", err)
 	}
-	return value, true, nil
+	return value, nil
 }
 
 func (d *waylandClipboardDevice) textOffer() *waylandClipboardOffer {
@@ -279,7 +284,7 @@ func receiveWaylandClipboard(ctx context.Context, s *wl.Session, id uint32, read
 	return err
 }
 
-func readWaylandClipboardText(reader *os.File) (string, error) {
+func readWaylandClipboardText(reader *os.File, readLarge func(*os.File, []byte) (string, error)) (string, error) {
 	var first [4096]byte
 	n, err := io.ReadFull(reader, first[:])
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
@@ -288,7 +293,9 @@ func readWaylandClipboardText(reader *os.File) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	const mediumCapacity = 64 << 10
+	// Look one byte past 64 KiB before committing to the maximum-sized
+	// allocation. An offer of exactly 64 KiB stays in this buffer.
+	const mediumCapacity = (64 << 10) + 1
 	value := make([]byte, mediumCapacity)
 	prefixLen := copy(value, first[:n])
 	n, err = io.ReadFull(reader, value[prefixLen:])
@@ -300,7 +307,7 @@ func readWaylandClipboardText(reader *os.File) (string, error) {
 				_, _ = unix.FcntlInt(fd, unix.F_SETPIPE_SZ, 1<<20)
 			})
 		}
-		return readLargeWaylandClipboardText(reader, value)
+		return readLarge(reader, value)
 	}
 	if err != io.EOF && err != io.ErrUnexpectedEOF {
 		return "", err
@@ -312,14 +319,38 @@ func readLargeWaylandClipboardText(reader *os.File, prefix []byte) (string, erro
 	// Read directly into the final buffer. The extra byte detects overflow
 	// while still distinguishing a selection exactly at the limit from EOF.
 	data := make([]byte, maxExternalClipboardBytes+1)
-	prefixLen := copy(data, prefix)
-	n, err := io.ReadFull(reader, data[prefixLen:])
-	if prefixLen+n > maxExternalClipboardBytes {
-		return "", executil.ErrOutputLimit
-	}
-	if err != io.EOF && err != io.ErrUnexpectedEOF {
+	n, err := fillWaylandClipboardBuffer(reader, data, prefix)
+	if err != nil {
 		return "", err
 	}
 	// This function owns data exclusively and never writes to it again.
-	return unsafe.String(unsafe.SliceData(data), prefixLen+n), nil
+	return unsafe.String(unsafe.SliceData(data), n), nil
+}
+
+// readMappedWaylandClipboardText reserves bounded staging space without
+// charging the full selection limit to the heap of a resident library caller.
+// The returned string owns a copy of just the bytes that arrived.
+func readMappedWaylandClipboardText(reader *os.File, prefix []byte) (string, error) {
+	data, err := unix.Mmap(-1, 0, maxExternalClipboardBytes+1, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
+	if err != nil {
+		return readLargeWaylandClipboardText(reader, prefix)
+	}
+	defer unix.Munmap(data)
+	n, err := fillWaylandClipboardBuffer(reader, data, prefix)
+	if err != nil {
+		return "", err
+	}
+	return string(data[:n]), nil
+}
+
+func fillWaylandClipboardBuffer(reader *os.File, data, prefix []byte) (int, error) {
+	prefixLen := copy(data, prefix)
+	n, err := io.ReadFull(reader, data[prefixLen:])
+	if prefixLen+n > maxExternalClipboardBytes {
+		return 0, executil.ErrOutputLimit
+	}
+	if err != io.EOF && err != io.ErrUnexpectedEOF {
+		return 0, err
+	}
+	return prefixLen + n, nil
 }

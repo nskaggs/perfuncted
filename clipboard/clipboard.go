@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -77,11 +78,35 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 	sock := rt.SocketPath()
 
 	inspect := compositor.InspectRuntimeContext
-	owned := contextutil.ClipboardCommandStartup(ctx) && rt.Get("WAYLAND_SOCKET") == ""
+	commandStartup := contextutil.ClipboardCommandStartup(ctx)
+	commandOwned := commandStartup && rt.Get("WAYLAND_SOCKET") == ""
+	// Retain the discovery connection for native selection operations when
+	// it belongs to this backend. Inherited Wayland sockets stay shared.
+	owned := sock != "" && rt.Get("WAYLAND_SOCKET") == ""
 	if owned {
 		inspect = func(ctx context.Context, rt env.Runtime) (compositor.Session, *wl.Session, error) {
 			return compositor.InspectOwnedRuntimeGlobalsContext(ctx, rt, clipboardRegistryInterface)
 		}
+	}
+	var pending chan *preparedClipboardOwner
+	if text, ok := contextutil.ClipboardSetStartup(ctx); ok && commandOwned && sock != "" &&
+		contextutil.ClipboardOwnerExecutable(ctx) != "" && len(text) <= maxExternalClipboardBytes && utf8.ValidString(text) {
+		ownerResult := make(chan *preparedClipboardOwner, 1)
+		pending = ownerResult
+		go func() {
+			ownerResult <- prepareClipboardOwner(ctx, rt, sock, text)
+		}()
+		defer func() {
+			if pending != nil {
+				if owner := <-pending; owner != nil {
+					owner.stop()
+				}
+			}
+		}()
+	}
+	var observerSocketInfo os.FileInfo
+	if owned && !commandStartup {
+		observerSocketInfo, _ = os.Stat(sock)
 	}
 	compositorKind, registry, err := inspect(ctx, rt)
 	if registry != nil {
@@ -126,12 +151,28 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 					// wl-copy first.
 					setCmd: []string{copyPath, "--foreground"},
 				}
-				helper.setHelperRuntime(rt, owned)
+				helper.setHelperRuntime(rt, commandOwned)
 				if owned && registry != nil {
-					helper.wayland = newWaylandClipboard(registry)
-					if helper.wayland != nil {
+					if observer := newWaylandClipboard(registry); observer != nil {
+						helper.wayland.Store(observer)
+						helper.nativeWaylandReads = commandStartup
 						helper.nativeOwnerExecutable = contextutil.ClipboardOwnerExecutable(ctx)
-						helper.nativeOwnerSocket = registry.Sock
+						helper.waylandSocket = registry.Sock
+						helper.observerSocketInfo = observerSocketInfo
+						// KWin benefits from keeping the bound data device alive
+						// between library writes.
+						helper.retainWriteObserver = compositorKind == compositor.KDE
+						if pending != nil {
+							owner := <-pending
+							pending = nil
+							if owner != nil {
+								if registry.Sock != sock || !owner.allowConnection(ctx) {
+									owner.stop()
+								} else {
+									helper.prepared.Store(owner)
+								}
+							}
+						}
 						registry = nil
 					}
 				}
@@ -163,7 +204,7 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 				x11Authority: rt.Get("XAUTHORITY"),
 				x11Home:      rt.Get("HOME"),
 			}
-			helper.setHelperRuntime(rt, owned)
+			helper.setHelperRuntime(rt, commandOwned)
 			return helper, nil
 		}
 	}
@@ -211,12 +252,85 @@ type extCmdClipboard struct {
 	x11Display            string
 	x11Authority          string
 	x11Home               string
-	wayland               *waylandClipboard
+	wayland               atomic.Pointer[waylandClipboard]
+	nativeWaylandReads    bool
 	nativeOwnerExecutable string
-	nativeOwnerSocket     string
+	waylandSocket         string
+	prepared              atomic.Pointer[preparedClipboardOwner]
+	observerSocketInfo    os.FileInfo
+	boundObserver         atomic.Pointer[boundClipboardObserver]
+	retainWriteObserver   bool
+}
+
+type boundClipboardObserver struct {
+	session          *wl.Session
+	device           *waylandClipboardDevice
+	socket           os.FileInfo
+	registryRevision uint64
+}
+
+func (o *boundClipboardObserver) valid() bool {
+	if o.socket == nil || o.device.finished || o.device.invalid || o.session.GlobalsRevision() != o.registryRevision {
+		return false
+	}
+	current, err := os.Stat(o.session.Sock)
+	return err == nil && os.SameFile(o.socket, current)
+}
+
+func (c *extCmdClipboard) putBoundObserver(observer *boundClipboardObserver) {
+	// Retire the connection before its bounded offer table fills. An observer
+	// never retains an unbounded queue of previous selections.
+	if len(observer.device.offers) >= 16 || c.wayland.Load() == nil || !c.boundObserver.CompareAndSwap(nil, observer) {
+		_ = observer.session.Close()
+		return
+	}
+	if c.wayland.Load() == nil && c.boundObserver.CompareAndSwap(observer, nil) {
+		_ = observer.session.Close()
+	}
 }
 
 const maxExternalClipboardBytes = 16 << 20
+
+type preparedClipboardOwner struct {
+	cmd   *exec.Cmd
+	done  <-chan struct{}
+	ready *os.File
+	text  string
+}
+
+func (o *preparedClipboardOwner) allowConnection(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	_, err := o.ready.Write([]byte{clipboardOwnerConnect})
+	return err == nil
+}
+
+func (o *preparedClipboardOwner) stop() {
+	_ = o.ready.Close()
+	stopWaylandOwner(o.cmd, o.done)
+}
+
+func prepareClipboardOwner(ctx context.Context, rt env.Runtime, sock, text string) *preparedClipboardOwner {
+	input, err := waylandInput(text)
+	if err != nil {
+		return nil
+	}
+	defer input.Close()
+	if ctx.Err() != nil {
+		return nil
+	}
+	helper := &extCmdClipboard{
+		nativeOwnerExecutable: contextutil.ClipboardOwnerExecutable(ctx),
+		waylandSocket:         sock,
+	}
+	helper.setHelperRuntime(rt, true)
+	cmd, done, ready := helper.startNativeWaylandOwner(ctx, input, func() {}, true)
+	if ready == nil {
+		return nil
+	}
+	return &preparedClipboardOwner{cmd: cmd, done: done, ready: ready, text: text}
+}
 
 func (c *extCmdClipboard) setHelperRuntime(rt env.Runtime, owned bool) {
 	// Native one-command reads normally never start a helper. Retain the
@@ -265,12 +379,17 @@ func (c *extCmdClipboard) GetPrimary(ctx context.Context) (string, error) {
 
 func (c *extCmdClipboard) getSelection(ctx context.Context, args []string, primary bool) (string, error) {
 	ctx = contextutil.Default(ctx)
-	if c.wayland != nil && ctx.Err() == nil {
-		value, handled, err := c.wayland.read(ctx, primary)
+	if observer := c.wayland.Load(); c.nativeWaylandReads && observer != nil && ctx.Err() == nil {
+		value, handled, err := observer.read(ctx, primary)
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("clipboard get: %w", ctx.Err())
 		}
 		if handled {
+			return value, err
+		}
+	}
+	if !primary && !c.nativeWaylandReads && c.observerSocketInfo != nil && ctx.Err() == nil {
+		if value, handled, err := c.readBoundSelection(ctx); handled {
 			return value, err
 		}
 	}
@@ -363,14 +482,34 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("clipboard set: %w", err)
 	}
-	input, err := waylandInput(text)
-	if err != nil {
-		return err
+	prepared := c.prepared.Swap(nil)
+	if prepared != nil {
+		select {
+		case <-prepared.done:
+			prepared.stop()
+			prepared = nil
+		default:
+			if prepared.text != text {
+				prepared.stop()
+				prepared = nil
+			}
+		}
 	}
-	defer input.Close()
-	// The owner intentionally outlives the setup context. Before detaching
-	// it, recheck cancellation after input staging to avoid spawning an
-	// unauthorized clipboard owner for a request that already ended.
+	defer func() {
+		if prepared != nil {
+			prepared.stop()
+		}
+	}()
+	var input *os.File
+	var err error
+	if prepared == nil {
+		input, err = waylandInput(text)
+		if err != nil {
+			return err
+		}
+		defer input.Close()
+	}
+	// The owner outlives setup. Recheck cancellation before proceeding.
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("clipboard set: %w", ctxErr)
 	}
@@ -396,25 +535,39 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 			stopWaylandOwner(cmd, done)
 		}
 	}()
-	if mime == waylandClipboardUTF8 && c.nativeOwnerExecutable != "" {
+	if prepared != nil {
+		cmd, done, ownerReady = prepared.cmd, prepared.done, prepared.ready
+		prepared = nil
+		go func() {
+			select {
+			case <-done:
+				readyCancel()
+			case <-readyCtx.Done():
+			}
+		}()
+	} else if mime == waylandClipboardUTF8 && c.nativeOwnerExecutable != "" {
 		// Prepare the owner while the observer binds. The owner waits for
 		// permission to publish so the observer cannot miss the update.
-		cmd, done, ownerReady = c.startNativeWaylandOwner(readyCtx, input, readyCancel)
-		if ownerReady != nil {
-			defer ownerReady.Close()
-		}
+		cmd, done, ownerReady = c.startNativeWaylandOwner(readyCtx, input, readyCancel, false)
+	}
+	if ownerReady != nil {
+		defer ownerReady.Close()
 	}
 	var observeWrite func(context.Context, string) bool
-	if c.wayland != nil {
-		if session := c.wayland.session.Swap(nil); session != nil {
-			defer session.Close()
-			device, deviceErr := c.wayland.openDevice(readyCtx, session, false)
-			if deviceErr == nil && !device.finished && !device.invalid {
-				initial := device.updates
-				observeWrite = func(ctx context.Context, want string) bool {
-					return device.waitForWrite(ctx, session, initial, want)
-				}
+	if observer := c.openSelectionObserver(readyCtx, c.retainWriteObserver); observer != nil {
+		var observedNatively bool
+		defer func() {
+			if retained && observedNatively && observer.socket != nil {
+				c.putBoundObserver(observer)
+			} else {
+				_ = observer.session.Close()
 			}
+		}()
+		initial := observer.device.updates
+		observeWrite = func(ctx context.Context, want string) bool {
+			observedNatively = observer.device.waitForWrite(ctx, observer.session, initial, want) &&
+				(observer.socket == nil || observer.valid())
+			return observedNatively
 		}
 	}
 	if readyErr420 := readyCtx.Err(); readyErr420 != nil {
@@ -423,14 +576,16 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 	if cmd == nil {
 		cmd, done, err = c.startWaylandOwner(ctx, input, readyCancel, mime)
 	}
-	_ = input.Close()
+	if input != nil {
+		_ = input.Close()
+	}
 	if err != nil {
 		return err
 	}
 	var observed bool
 	if ownerReady != nil {
 		stop := context.AfterFunc(readyCtx, func() { _ = ownerReady.Close() })
-		if _, err := ownerReady.Write([]byte{1}); err != nil {
+		if _, err := ownerReady.Write([]byte{clipboardOwnerPublish}); err != nil {
 			stop()
 			return fmt.Errorf("clipboard set: release native owner: %w", errors.Join(readyCtx.Err(), err))
 		}
@@ -494,6 +649,107 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 	return nil
 }
 
+func (c *extCmdClipboard) readBoundSelection(ctx context.Context) (string, bool, error) {
+	ctx, cancel := contextutil.WithTimeoutFallback(ctx, 10*time.Second)
+	defer cancel()
+	observer := c.openSelectionObserver(ctx, true)
+	if observer == nil {
+		return "", false, nil
+	}
+	retain := false
+	defer func() {
+		if retain {
+			c.putBoundObserver(observer)
+		} else {
+			_ = observer.session.Close()
+		}
+	}()
+	offer := observer.device.textOffer()
+	if observer.socket == nil || offer == nil {
+		return "", false, nil
+	}
+	updates := observer.device.updates
+	value, err := readWaylandClipboardOffer(ctx, observer.session, offer.ID(), readMappedWaylandClipboardText)
+	if err != nil {
+		return "", true, err
+	}
+	if c.wayland.Load() == nil || observer.device.updates != updates || !observer.valid() {
+		return "", false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", true, fmt.Errorf("clipboard get: %w", err)
+	}
+	retain = true
+	return value, true, nil
+}
+
+func (c *extCmdClipboard) openSelectionObserver(ctx context.Context, reusable bool) *boundClipboardObserver {
+	var socket os.FileInfo
+	if reusable {
+		socket = c.observerSocketInfo
+	}
+	if socket != nil {
+		if cached := c.takeBoundObserver(ctx); cached != nil {
+			return cached
+		}
+	}
+	observer, session := c.takeObserverSession(ctx)
+	if session == nil {
+		return nil
+	}
+	var revision uint64
+	if socket != nil {
+		revision = session.GlobalsRevision()
+	}
+	device, err := observer.openDevice(ctx, session, false)
+	if err != nil || device.finished || device.invalid {
+		_ = session.Close()
+		return nil
+	}
+	bound := &boundClipboardObserver{session: session, device: device, socket: socket, registryRevision: revision}
+	if !bound.valid() {
+		bound.socket = nil
+	}
+	return bound
+}
+
+func (c *extCmdClipboard) takeBoundObserver(ctx context.Context) *boundClipboardObserver {
+	if cached := c.boundObserver.Swap(nil); cached != nil {
+		// Drain pending selection and registry events before taking the
+		// snapshot for a read or establishing the baseline for a write.
+		if cached.valid() && cached.session.Display.RoundTripContext(ctx) == nil && cached.valid() {
+			return cached
+		}
+		_ = cached.session.Close()
+	}
+	return nil
+}
+
+func (c *extCmdClipboard) takeObserverSession(ctx context.Context) (*waylandClipboard, *wl.Session) {
+	observer := c.wayland.Load()
+	if observer == nil {
+		return nil, nil
+	}
+	if session := observer.session.Swap(nil); session != nil {
+		return observer, session
+	}
+	if c.nativeWaylandReads {
+		return nil, nil
+	}
+	// A long-lived handle needs a fresh registry and selection snapshot
+	// before observing the selection again. Close revokes access to it.
+	session, err := wl.NewOwnedFilteredSessionContext(ctx, c.waylandSocket, clipboardRegistryInterface)
+	if err != nil {
+		return nil, nil
+	}
+	fresh := newWaylandClipboard(session)
+	if fresh == nil || c.wayland.Load() != observer {
+		_ = session.Close()
+		return nil, nil
+	}
+	return fresh, session
+}
+
 func waylandReadinessContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	ctx = contextutil.Default(ctx)
 	if _, ok := ctx.Deadline(); ok {
@@ -535,7 +791,7 @@ func (c *extCmdClipboard) startWaylandOwner(ctx context.Context, input *os.File,
 	return cmd, reapWaylandOwner(cmd, cancelReadiness), nil
 }
 
-func (c *extCmdClipboard) startNativeWaylandOwner(ctx context.Context, input *os.File, cancelReadiness context.CancelFunc) (*exec.Cmd, <-chan struct{}, *os.File) {
+func (c *extCmdClipboard) startNativeWaylandOwner(ctx context.Context, input *os.File, cancelReadiness context.CancelFunc, prepare bool) (*exec.Cmd, <-chan struct{}, *os.File) {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, nil
@@ -543,7 +799,11 @@ func (c *extCmdClipboard) startNativeWaylandOwner(ctx context.Context, input *os
 	parent := os.NewFile(uintptr(fds[0]), "clipboard-owner-parent")
 	child := os.NewFile(uintptr(fds[1]), "clipboard-owner-child")
 	defer child.Close()
-	cmd := executil.CommandContext(context.WithoutCancel(ctx), c.nativeOwnerExecutable, WaylandOwnerCommand, c.nativeOwnerSocket)
+	args := []string{WaylandOwnerCommand, c.waylandSocket}
+	if prepare {
+		args = append(args, "--prepare")
+	}
+	cmd := executil.CommandContext(context.WithoutCancel(ctx), c.nativeOwnerExecutable, args...)
 	cmd.Env = c.helperEnvironment()
 	ownerEnv := cmd.Environ()
 	if !slices.ContainsFunc(ownerEnv, func(entry string) bool { return strings.HasPrefix(entry, "GOMAXPROCS=") }) {
@@ -668,9 +928,18 @@ func (c *extCmdClipboard) waitWaylandContent(ctx context.Context, want string) e
 }
 
 func (c *extCmdClipboard) Close() error {
-	if c != nil && c.wayland != nil {
-		if session := c.wayland.session.Swap(nil); session != nil {
-			return session.Close()
+	if c != nil {
+		observer := c.wayland.Swap(nil)
+		if cached := c.boundObserver.Swap(nil); cached != nil {
+			_ = cached.session.Close()
+		}
+		if owner := c.prepared.Swap(nil); owner != nil {
+			owner.stop()
+		}
+		if observer != nil {
+			if session := observer.session.Swap(nil); session != nil {
+				return session.Close()
+			}
 		}
 	}
 	return nil

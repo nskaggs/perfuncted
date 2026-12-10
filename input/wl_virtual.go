@@ -21,6 +21,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	oplife "github.com/nskaggs/perfuncted/v2/internal/operation"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
+	"github.com/nskaggs/perfuncted/v2/output"
 )
 
 var _ Inputter = (*WlVirtualBackend)(nil)
@@ -44,6 +45,7 @@ type WlVirtualBackend struct {
 	kbd          *wlKeyboard
 	pointerOnly  bool
 	keyboardOnly bool
+	layout       *output.WaylandPointerLayout
 
 	// extentMu guards the output geometry below. The wl_output event handler
 	// runs on the shared session's dispatch goroutine while input operations
@@ -136,7 +138,7 @@ func NewWlVirtualBackendContext(cancel context.Context, sock string) (*WlVirtual
 }
 
 func virtualPointerGlobal(iface string) bool {
-	return iface == "zwlr_virtual_pointer_manager_v1" || iface == "wl_output"
+	return iface == "zwlr_virtual_pointer_manager_v1" || iface == "wl_output" || iface == "zxdg_output_manager_v1"
 }
 
 func newWlVirtualForSocket(cancel context.Context, sock string, pointerOnly bool) (*WlVirtualBackend, error) {
@@ -169,8 +171,11 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 	var ptrMgrID, ptrMgrVer uint32
 	var kbdMgrID, kbdMgrVer uint32
 	var outID, outVer, seatID uint32
+	var hasLogicalLayout bool
+	var outputs int
 
-	for _, ev := range s.GlobalsSnapshot() {
+	globals := s.GlobalsSnapshot()
+	for _, ev := range globals {
 		switch ev.Interface {
 		case "zwlr_virtual_pointer_manager_v1":
 			if ptrMgrID == 0 {
@@ -187,10 +192,13 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 				seatID = ev.Name
 			}
 		case "wl_output":
+			outputs++
 			if outID == 0 {
 				outID = ev.Name
 				outVer = ev.Version
 			}
+		case "zxdg_output_manager_v1":
+			hasLogicalLayout = ev.Version > 0
 		}
 	}
 
@@ -210,7 +218,7 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 	// Bind virtual pointer manager.
 	registry := s.Registry
 	wlctx := s.Ctx
-	initErr := wl.WithOperationContext(cancel, wlctx, func() error {
+	setup := func() error {
 		if b.keyboardOnly {
 			if err := b.initKeyboard(cancel, s, kbdMgrID, kbdMgrVer, seatID, false); err != nil {
 				return err
@@ -239,10 +247,16 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 		}
 
 		// Bind wl_output to read dimensions.
-		outProxy := &wl.RawProxy{}
-		wlctx.Register(outProxy)
 		outputBound := false
-		if outID != 0 {
+		if pointerOnly && outputs > 1 && hasLogicalLayout {
+			var err error
+			requests, b.layout, err = output.AppendWaylandPointerLayout(cancel, s, globals, requests)
+			if err != nil {
+				return err
+			}
+		} else if outID != 0 {
+			outProxy := &wl.RawProxy{}
+			wlctx.Register(outProxy)
 			if bindErr := bind(
 				cancel, outID, "wl_output",
 				wlOutputBindVersion(outVer),
@@ -278,7 +292,7 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 		wl.PutUint32(buf[12:], b.ptr.ID())
 		if pointerOnly {
 			// Receive the current mode and scale before authorizing a target.
-			if err := s.Display.RoundTripAfter(cancel, append(requests, buf[:]...), nil); err != nil {
+			if err := s.RoundTripUnpublished(cancel, append(requests, buf[:]...)); err != nil {
 				return fmt.Errorf("input/wl-virtual: output round-trip: %w", err)
 			}
 			return nil
@@ -290,7 +304,14 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 		// The keyboard warmup round-trip also receives the output's initial
 		// mode and scale. The output bind precedes it on this connection.
 		return b.initKeyboard(cancel, s, kbdMgrID, kbdMgrVer, seatID, outputBound)
-	})
+	}
+	var initErr error
+	if pointerOnly {
+		// The private pointer connection is not published until setup succeeds.
+		initErr = setup()
+	} else {
+		initErr = wl.WithOperationContext(cancel, wlctx, setup)
+	}
 	if initErr != nil {
 		_ = s.Close()
 		return nil, initErr
@@ -350,6 +371,11 @@ func (b *WlVirtualBackend) withOperation(ctx context.Context, fn func(wl.Ctx, co
 	}
 
 	wlctx := b.session.Display.Context()
+	if b.pointerOnly {
+		// All activity on this private connection passes through the
+		// backend's operation gate above.
+		return fn(wlctx, opCtx)
+	}
 	return wl.WithOperationContext(opCtx, wlctx, func() error {
 		return fn(wlctx, opCtx)
 	})
@@ -381,30 +407,33 @@ func (b *WlVirtualBackend) ValidatePointerTarget(ctx context.Context, x, y int) 
 	if err := b.checkOpen(); err != nil {
 		return err
 	}
-	_, _, err := b.pointerMotionExtent(x, y)
+	_, _, _, _, err := b.pointerMotion(x, y)
 	return err
 }
 
-func (b *WlVirtualBackend) pointerMotionExtent(x, y int) (uint32, uint32, error) {
+func (b *WlVirtualBackend) pointerMotion(x, y int) (uint32, uint32, uint32, uint32, error) {
 	if b.ptr == nil || b.ptr.ID() == 0 {
-		return 0, 0, unsupportedError("input/wl-virtual", "virtual pointer device unavailable")
+		return 0, 0, 0, 0, unsupportedError("input/wl-virtual", "virtual pointer device unavailable")
+	}
+	if b.layout != nil {
+		return b.layout.Map(x, y)
 	}
 	if x < 0 || y < 0 {
-		return 0, 0, fmt.Errorf("input/wl-virtual: absolute coordinates must be non-negative, got (%d,%d)", x, y)
+		return 0, 0, 0, 0, fmt.Errorf("input/wl-virtual: absolute coordinates must be non-negative, got (%d,%d)", x, y)
 	}
 	if uint64(x) > uint64(^uint32(0)) || uint64(y) > uint64(^uint32(0)) {
-		return 0, 0, fmt.Errorf("input/wl-virtual: absolute coordinates exceed uint32 range, got (%d,%d)", x, y)
+		return 0, 0, 0, 0, fmt.Errorf("input/wl-virtual: absolute coordinates exceed uint32 range, got (%d,%d)", x, y)
 	}
 	outW, outH := b.outputExtent()
 	// Absolute motion requires the compositor's real logical output extent.
 	// Guessing a nominal desktop size silently sends the wrong coordinates.
 	if outW == 0 || outH == 0 {
-		return 0, 0, fmt.Errorf("input/wl-virtual: output extent unavailable: %w", ErrNotSupported)
+		return 0, 0, 0, 0, fmt.Errorf("input/wl-virtual: output extent unavailable: %w", ErrNotSupported)
 	}
 	if uint64(x) > uint64(outW) || uint64(y) > uint64(outH) {
-		return 0, 0, fmt.Errorf("input/wl-virtual: absolute coordinates exceed output extent, got (%d,%d) for %dx%d", x, y, outW, outH)
+		return 0, 0, 0, 0, fmt.Errorf("input/wl-virtual: absolute coordinates exceed output extent, got (%d,%d) for %dx%d", x, y, outW, outH)
 	}
-	return outW, outH, nil
+	return uint32(x), uint32(y), outW, outH, nil
 }
 
 func (b *WlVirtualBackend) mouseMoveEvent(cancel context.Context, ctx wl.Ctx, x, y int) error {
@@ -425,7 +454,7 @@ func (b *WlVirtualBackend) mouseMoveEvent(cancel context.Context, ctx wl.Ctx, x,
 }
 
 func (b *WlVirtualBackend) encodeAbsoluteMove(buf []byte, x, y int) error {
-	outW, outH, err := b.pointerMotionExtent(x, y)
+	localX, localY, outW, outH, err := b.pointerMotion(x, y)
 	if err != nil {
 		return err
 	}
@@ -433,8 +462,8 @@ func (b *WlVirtualBackend) encodeAbsoluteMove(buf []byte, x, y int) error {
 	wl.PutUint32(buf[4:], 28<<16|1) // size=28, opcode=1 (motion_absolute)
 	wl.PutUint32(buf[8:], b.now())
 	// motion_absolute uses unsigned pixel coordinates, not wl_fixed_t.
-	wl.PutUint32(buf[12:], uint32(x))
-	wl.PutUint32(buf[16:], uint32(y))
+	wl.PutUint32(buf[12:], localX)
+	wl.PutUint32(buf[16:], localY)
 	wl.PutUint32(buf[20:], outW)
 	wl.PutUint32(buf[24:], outH)
 	return nil

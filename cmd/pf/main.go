@@ -23,14 +23,20 @@ var (
 	builtBy = "unknown"
 )
 
-// processExitContextKey marks commands whose caller exits after cleanup.
-type processExitContextKey struct{}
-
 func main() {
 	args := os.Args[1:]
-	if len(args) == 2 && args[0] == clipboard.WaylandOwnerCommand {
+	if len(args) >= 2 && args[0] == clipboard.WaylandOwnerCommand {
 		ready := os.NewFile(3, "clipboard-owner-ready")
-		if err := clipboard.ServeWaylandOwner(context.Background(), args[1], os.Stdin, ready); err != nil {
+		var err error
+		switch {
+		case len(args) == 2:
+			err = clipboard.ServeWaylandOwner(context.Background(), args[1], os.Stdin, ready)
+		case len(args) == 3 && args[2] == "--prepare":
+			err = clipboard.ServePreparedWaylandOwner(context.Background(), args[1], os.Stdin, ready)
+		default:
+			os.Exit(1)
+		}
+		if err != nil {
 			os.Exit(1)
 		}
 		return
@@ -54,12 +60,12 @@ func main() {
 	context.AfterFunc(ctx, stop)
 	// run owns command cleanup. Process exit releases the signal handler
 	// after it returns, without waiting for the signal dispatcher again.
-	os.Exit(run(context.WithValue(ctx, processExitContextKey{}, true), args))
+	os.Exit(run(contextutil.WithProcessExit(ctx), args))
 }
 
 // Clipboard-writing commands can serve a Wayland selection through the CLI.
 func withCLIClipboardOwner(ctx context.Context) context.Context {
-	if ctx.Value(processExitContextKey{}) == true {
+	if contextutil.ProcessExit(ctx) {
 		if path, err := os.Executable(); err == nil {
 			return contextutil.WithClipboardOwnerExecutable(ctx, path)
 		}
@@ -79,6 +85,9 @@ func serialProtocolCommand(args []string) bool {
 		_, _, pointerAction := exactPointerAction(args)
 		_, _, x11Click := exactX11PointerClick(args)
 		return pointerAction || x11Click || plainX11PointerQuery(args)
+	case "scroll":
+		_, exact := exactX11Scroll(args)
+		return exact
 	case "output":
 		_, exact := exactOutputListFormat(args)
 		return exact
@@ -109,8 +118,10 @@ func serialProtocolCommand(args []string) bool {
 }
 
 func serialWindowCommand(args []string) bool {
-	_, list := exactWaylandWindowListFormat(args)
-	return list || exactActiveWindowTitle(args) || exactNativeWindowGeometry(args) ||
+	_, _, move := exactWindowMove(args)
+	_, _, resize := exactWindowResize(args)
+	_, list := exactWindowListFormat(args)
+	return move || resize || list || exactWindowFind(args) || exactActiveWindowTitle(args) || exactNativeWindowGeometry(args) ||
 		exactKWinActiveWindowInfo(args) || exactNativeActivateID(args) || exactNativeCloseID(args)
 }
 
@@ -220,6 +231,17 @@ func pointerActionCoordinates(args []string) (int, int, bool) {
 	x, xErr := strconv.Atoi(xArg)
 	y, yErr := strconv.Atoi(yArg)
 	return x, y, xErr == nil && yErr == nil
+}
+
+func exactX11Scroll(args []string) (int, bool) {
+	if (len(args) != 2 && len(args) != 4) || args[0] != "scroll" || scrollOperation(args[1]) == nil || !plainX11Environment() {
+		return 0, false
+	}
+	if len(args) == 2 {
+		return 3, true
+	}
+	count, err := strconv.ParseInt(args[3], 0, strconv.IntSize)
+	return int(count), args[2] == "--clicks" && err == nil
 }
 
 func swayWaylandEnvironment() bool {
@@ -429,6 +451,12 @@ func reportDirectCommandError(err error) int {
 }
 
 func runDirectInputCommands(ctx context.Context, args []string, openPFFactory cliOpenFactory) (bool, int) {
+	if clicks, exact := exactX11Scroll(args); exact {
+		cfg := cliEnvironmentConfig()
+		cfg.pointerInput = true
+		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput)
+		return true, reportDirectCommandError(scrollPointer(ctx, open, os.Stdout, cfg, args[1], clicks))
+	}
 	if kind := exactInputStateKind(args); kind != "" {
 		cfg := cliEnvironmentConfig()
 		cfg.inputBackend = "auto"
@@ -468,9 +496,35 @@ func runDirectInputCommands(ctx context.Context, args []string, openPFFactory cl
 }
 
 func runDirectWindowCommands(ctx context.Context, args []string, openPFFactory cliOpenFactory) (bool, int) {
-	if format, direct := exactWaylandWindowListFormat(args); direct {
+	if x, y, exact := exactWindowMove(args); exact {
+		cfg := cliEnvironmentConfig()
+		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityWindows)
+		lookup := contextutil.WithX11ActivationLookup(ctx)
+		if exactSwayWindowID(args[3]) {
+			lookup = windowIDDiscovery(ctx, args[3])
+		} else if exactKWinWindowID(args[3]) {
+			lookup = contextutil.WithKWinGeometryMutation(ctx)
+		}
+		return true, reportDirectCommandError(moveSelectedWindow(lookup, os.Stdout, args[3], resolveUniqueWindowID, open, cfg, x, y, false, false))
+	}
+	if width, height, exact := exactWindowResize(args); exact {
+		cfg := cliEnvironmentConfig()
+		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityWindows)
+		lookup := contextutil.WithX11GeometryLookup(ctx)
+		if exactSwayWindowID(args[3]) {
+			lookup = windowIDDiscovery(ctx, args[3])
+		} else if exactKWinWindowID(args[3]) {
+			lookup = contextutil.WithKWinGeometryMutation(ctx)
+		}
+		return true, reportDirectCommandError(resizeSelectedWindow(lookup, os.Stdout, args[3], resolveUniqueWindowID, open, cfg, width, height))
+	}
+	if format, direct := exactWindowListFormat(args); direct {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)
 		return true, reportDirectCommandError(writeWindowInventory(ctx, open, os.Stdout, format))
+	}
+	if exactWindowFind(args) {
+		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)
+		return true, reportDirectCommandError(findAndWriteWindows(ctx, open, os.Stdout, args[2:3], false, len(args) == 4))
 	}
 	if exactNativeWindowGeometry(args) {
 		mode := outputModePlain
@@ -594,10 +648,15 @@ func exactScreenResolution(args []string) bool {
 	return len(args) == 2 && args[0] == "screen" && args[1] == "resolution"
 }
 
-func exactWaylandWindowListFormat(args []string) (string, bool) {
+func exactWindowListFormat(args []string) (string, bool) {
 	format, exact := exactListFormat(args, "window")
-	return format, exact && os.Getenv("WAYLAND_DISPLAY") != "" &&
-		(os.Getenv("SWAYSOCK") != "" || strings.EqualFold(os.Getenv("XDG_CURRENT_DESKTOP"), "KDE"))
+	return format, exact && (plainX11Environment() || os.Getenv("WAYLAND_DISPLAY") != "" &&
+		(os.Getenv("SWAYSOCK") != "" || strings.EqualFold(os.Getenv("XDG_CURRENT_DESKTOP"), "KDE")))
+}
+
+func exactWindowFind(args []string) bool {
+	return (len(args) == 3 || len(args) == 4 && args[3] == "--json") &&
+		args[0] == "window" && args[1] == "find" && !strings.HasPrefix(args[2], "-")
 }
 
 func exactListFormat(args []string, group string) (string, bool) {
@@ -723,4 +782,29 @@ func exactCommandGroup(args []string) string {
 	default:
 		return ""
 	}
+}
+
+func exactWindowMove(args []string) (int, int, bool) {
+	return exactWindowCoordinates(args, "move", "--x", "--y")
+}
+
+func exactWindowResize(args []string) (int, int, bool) {
+	width, height, exact := exactWindowCoordinates(args, "resize", "--w", "--h")
+	return width, height, exact && width > 0 && height > 0
+}
+
+func exactWindowCoordinates(args []string, operation, first, second string) (int, int, bool) {
+	if len(args) != 8 || args[0] != "window" || args[1] != operation || args[2] != "--id" ||
+		args[4] != first || args[6] != second {
+		return 0, 0, false
+	}
+	id := args[3]
+	if !exactKWinWindowID(id) && !exactSwayWindowID(id) && !(plainX11Environment() && canonicalX11WindowID(id)) {
+		return 0, 0, false
+	}
+	var x, y decimalGeometryValue
+	if x.Set(args[5]) != nil || y.Set(args[7]) != nil {
+		return 0, 0, false
+	}
+	return int(x), int(y), true
 }

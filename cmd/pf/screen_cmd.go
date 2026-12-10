@@ -676,11 +676,14 @@ goes to stderr.`,
 					return outputErr
 				}
 			}
+			ctx := cmd.Context()
 			captureOpen := openPF
 			if hasWindowSelector {
 				captureOpen = windowOpen
+			} else {
+				ctx = contextutil.WithScreenGrabStartup(ctx, r)
 			}
-			pf, err := captureOpen(cmd.Context())
+			pf, err := captureOpen(ctx)
 			if err != nil {
 				return err
 			}
@@ -688,7 +691,7 @@ goes to stderr.`,
 			if hasWindowSelector {
 				return writeWindowScreenshot(cmd, pf, selector, out, grabMetadataFlag, grabBackgroundFlag, inFlatpak)
 			}
-			return writeRegionScreenshot(cmd, pf, r, out, inFlatpak)
+			return writeRegionScreenshot(ctx, cmd, pf, r, out, inFlatpak)
 		},
 	}
 	grab.Flags().StringVar(&grabRectFlag, "rect", "", "x0,y0,x1,y1 (default: entire desktop)")
@@ -703,14 +706,14 @@ goes to stderr.`,
 	return grab
 }
 
-func writeRegionScreenshot(cmd *cobra.Command, pf *perfuncted.Session, rect image.Rectangle, out string, inFlatpak bool) error {
-	bundle := pf.Screen().WithContext(cmd.Context())
+func writeRegionScreenshot(ctx context.Context, cmd *cobra.Command, pf *perfuncted.Session, rect image.Rectangle, out string, inFlatpak bool) error {
+	bundle := pf.Screen().WithContext(ctx)
 	if out == "-" {
 		img, err := bundle.Grab(rect)
 		if err != nil {
 			return err
 		}
-		return captureutil.EncodePNG(cmd.Context(), cmd.OutOrStdout(), img)
+		return captureutil.EncodePNG(ctx, cmd.OutOrStdout(), img)
 	}
 	if err := bundle.CaptureRegion(rect, out); err != nil {
 		return err

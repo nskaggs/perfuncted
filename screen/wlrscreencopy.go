@@ -28,6 +28,7 @@ var (
 	// deadline. Active captures remain governed by their caller context.
 	defaultWlrCacheTTL = 5 * time.Minute
 	errWlrClosed       = errors.New("screen/wlr: backend is closed")
+	errWlrRegionFrame  = errors.New("screen/wlr: regional frame does not match stable output geometry")
 )
 
 // bufInfo describes the raw buffer provided by the compositor (format, dims).
@@ -82,8 +83,9 @@ type WlrScreencopyBackend struct {
 	needsReconnect bool
 
 	// Output dimensions and scale from the current connection. Zero is unknown.
-	scale  uint32
-	pW, pH int // physical dimensions from mode event
+	scale           uint32
+	pW, pH          int // physical dimensions from mode event
+	normalTransform bool
 
 	// cached proxies
 	shm      *wl.Shm
@@ -347,6 +349,9 @@ func (b *WlrScreencopyBackend) setupProxies(operationCtx context.Context, ctx *w
 // applyOutputEvent updates the observed screencopy output geometry.
 func (b *WlrScreencopyBackend) applyOutputEvent(opcode uint32, data []byte) {
 	switch opcode {
+	case 0: // geometry
+		b.normalTransform = wlrNormalOutputTransform(data)
+		b.desktop.version++
 	case 1: // mode: flags, width, height, refresh
 		// Mode advertisements include inactive resolutions. Only a current
 		// mode with positive signed protocol dimensions can update the
@@ -354,6 +359,7 @@ func (b *WlrScreencopyBackend) applyOutputEvent(opcode uint32, data []byte) {
 		if mode, ok := wl.DecodeOutputMode(data); ok && mode.Flags&wl.OutputModeCurrent != 0 && int32(mode.Width) > 0 && int32(mode.Height) > 0 {
 			b.pW = int(mode.Width)
 			b.pH = int(mode.Height)
+			b.desktop.version++
 		}
 	case 2: // done: an output update may change its transform without changing its size
 		b.desktop.version++
@@ -362,6 +368,7 @@ func (b *WlrScreencopyBackend) applyOutputEvent(opcode uint32, data []byte) {
 			scale := int32(wl.Uint32(data[0:4]))
 			if scale > 0 {
 				b.scale = uint32(scale)
+				b.desktop.version++
 			}
 		}
 	}
@@ -406,7 +413,16 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 			return fmt.Errorf("screen/wlr: required screencopy protocol proxies unavailable")
 		}
 		var geometryVersion uint64
-		if geometry != nil {
+		region := image.Rectangle{}
+		verifyDesktop := geometry != nil && geometry.region.Empty()
+		if geometry != nil && !verifyDesktop {
+			var err error
+			region, geometryVersion, err = b.prepareCaptureRegion(operationCtx, wlctx, geometry.region)
+			if err != nil {
+				return err
+			}
+			geometry.region = region
+		} else if verifyDesktop {
 			var err error
 			geometryVersion, err = b.prepareOutputGeometry(operationCtx, wlctx, geometry.singleOutput)
 			if err != nil {
@@ -433,8 +449,16 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 			wl.Unregister(wlctx, frameProxy)
 		}()
 
-		if err := wlSendCaptureOutput(operationCtx, wlctx, b.mgrProxy.ID(), 1, b.output.ID(), frameProxy.ID()); err != nil {
-			return fmt.Errorf("screen/wlr: capture_output: %w", err)
+		var requestErr error
+		if region.Empty() {
+			requestErr = wlSendCaptureOutput(operationCtx, wlctx, b.mgrProxy.ID(), 1, b.output.ID(), frameProxy.ID())
+		} else {
+			requestErr = sendWaylandRequest(operationCtx, wlctx, b.mgrProxy.ID(), 1, wlUint32Payload(
+				frameProxy.ID(), 1, b.output.ID(), uint32(region.Min.X), uint32(region.Min.Y),
+				uint32(region.Dx()), uint32(region.Dy())))
+		}
+		if requestErr != nil {
+			return fmt.Errorf("screen/wlr: capture_output: %w", requestErr)
 		}
 		frameCreated = true
 
@@ -473,6 +497,9 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 		}
 		if failed || ready {
 			return fmt.Errorf("screen/wlr: compositor sent frame.ready before copy")
+		}
+		if !region.Empty() && (bi.width != uint32(region.Dx()) || bi.height != uint32(region.Dy())) {
+			return errWlrRegionFrame
 		}
 
 		size, err := captureBufferSize(bi.width, bi.height, bi.stride)
@@ -527,7 +554,14 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 		if failed {
 			return fmt.Errorf("screen/wlr: compositor signalled frame failed after copy")
 		}
-		if geometry != nil {
+		if !region.Empty() {
+			if err := wlctx.RoundTripContext(operationCtx); err != nil {
+				return fmt.Errorf("screen/wlr: verify regional output geometry: %w", err)
+			}
+			if geometryVersion != b.desktop.version || yInverted {
+				return errWlrRegionFrame
+			}
+		} else if verifyDesktop {
 			if err := wlctx.RoundTripContext(operationCtx); err != nil {
 				return fmt.Errorf("screen/wlr: verify output geometry: %w", err)
 			}
@@ -548,7 +582,17 @@ func (b *WlrScreencopyBackend) Grab(ctx context.Context, rect image.Rectangle) (
 		return nil, fmt.Errorf("screen/wlr: invalid empty capture region %v", rect)
 	}
 	var outImg image.Image
-	if err := b.captureFrame(ctx, func(pixels []byte, bi bufInfo) error {
+	var geometry *wlrCaptureGeometry
+	if !rect.Empty() {
+		geometry = &wlrCaptureGeometry{region: rect}
+	}
+	decode := func(pixels []byte, bi bufInfo) error {
+		if geometry != nil && !geometry.region.Empty() {
+			crop := decodeBGRA(pixels, int(bi.width), int(bi.height), int(bi.stride))
+			crop.Rect = geometry.region
+			outImg = crop
+			return nil
+		}
 		if rect.Dx() <= 0 || rect.Dy() <= 0 {
 			outImg = decodeBGRA(pixels, int(bi.width), int(bi.height), int(bi.stride))
 			return nil
@@ -560,7 +604,13 @@ func (b *WlrScreencopyBackend) Grab(ctx context.Context, rect image.Rectangle) (
 		phys := logicalRectToPhysical(rect, scale)
 		outImg = decodeBGRARect(pixels, int(bi.width), int(bi.height), int(bi.stride), phys)
 		return nil
-	}); err != nil {
+	}
+	err := b.captureOutput(ctx, geometry, decode)
+	if errors.Is(err, errWlrRegionFrame) {
+		geometry = nil
+		err = b.captureFrame(ctx, decode)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return requireCapturedImage("wlr", outImg)
@@ -629,7 +679,13 @@ func (b *WlrScreencopyBackend) GrabRegionHash(ctx context.Context, rect image.Re
 		return b.GrabFullHash(ctx)
 	}
 	var hash uint32
-	if err := b.captureFrame(ctx, func(pixels []byte, bi bufInfo) error {
+	geometry := &wlrCaptureGeometry{region: rect}
+	hashFrame := func(pixels []byte, bi bufInfo) error {
+		if geometry != nil && !geometry.region.Empty() {
+			var err error
+			hash, err = find.PixelHashBGRA(pixels, int(bi.width), int(bi.height), int(bi.stride), image.Rectangle{})
+			return err
+		}
 		fullW := int(bi.width)
 		fullH := int(bi.height)
 		scale := int(b.scale)
@@ -645,7 +701,13 @@ func (b *WlrScreencopyBackend) GrabRegionHash(ctx context.Context, rect image.Re
 		}
 		hash, err = find.PixelHashBGRA(pixels, fullW, fullH, int(bi.stride), r)
 		return err
-	}); err != nil {
+	}
+	err := b.captureOutput(ctx, geometry, hashFrame)
+	if errors.Is(err, errWlrRegionFrame) {
+		geometry = nil
+		err = b.captureFrame(ctx, hashFrame)
+	}
+	if err != nil {
 		return 0, err
 	}
 	return hash, nil
@@ -727,6 +789,7 @@ func (b *WlrScreencopyBackend) retireConnection() {
 	b.mgrProxy = nil
 	b.desktop = wlrDesktopGeometry{}
 	b.pW, b.pH, b.scale = 0, 0, 0
+	b.normalTransform = false
 }
 
 // releaseCaptureBuffer requires ctxMu and retires the mmap and its descriptor.

@@ -17,13 +17,26 @@ import (
 // WaylandOwnerCommand is the CLI's private subprocess operation.
 const WaylandOwnerCommand = "__wayland-clipboard-owner"
 
+const (
+	clipboardOwnerPublish = 1
+	clipboardOwnerConnect = 2
+)
+
 var clipboardTextTypes = []string{waylandClipboardUTF8, "text/plain", "UTF8_STRING", "STRING", "TEXT"}
 
 // ServeWaylandOwner owns the selection until the compositor cancels it. The
 // parent passes private, seekable input and a separate readiness descriptor.
-//
-//nolint:gocyclo // Owner handshake, input-file validation and selection publication share one connection lifetime.
 func ServeWaylandOwner(ctx context.Context, socket string, input, ready *os.File) error {
+	return serveWaylandOwner(ctx, socket, input, ready, false)
+}
+
+// ServePreparedWaylandOwner stages input, then awaits approval to connect.
+func ServePreparedWaylandOwner(ctx context.Context, socket string, input, ready *os.File) error {
+	return serveWaylandOwner(ctx, socket, input, ready, true)
+}
+
+//nolint:gocyclo // Owner handshake, input-file validation and selection publication share one connection lifetime.
+func serveWaylandOwner(ctx context.Context, socket string, input, ready *os.File, prepare bool) error {
 	status, err := ready.Stat()
 	if err != nil || status.Mode()&(os.ModeNamedPipe|os.ModeSocket) == 0 {
 		return errors.New("clipboard owner: readiness descriptor required")
@@ -47,6 +60,14 @@ func ServeWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 	}
 	setup, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	if prepare {
+		if status.Mode()&os.ModeSocket == 0 {
+			return errors.New("clipboard owner: readiness socket required")
+		}
+		if err := waitForClipboardOwnerPermission(setup, ready, clipboardOwnerConnect); err != nil {
+			return err
+		}
+	}
 	s, err := wl.NewOwnedFDSessionContext(setup, socket)
 	if err != nil {
 		return err
@@ -81,16 +102,8 @@ func ServeWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 	}
 	requests = appendClipboardRequest(requests, device.ID(), 0, source.ID()) // set_selection
 	if status.Mode()&os.ModeSocket != 0 {
-		deadline, _ := setup.Deadline()
-		if err := ready.SetReadDeadline(deadline); err != nil {
+		if err := waitForClipboardOwnerPermission(setup, ready, clipboardOwnerPublish); err != nil {
 			return err
-		}
-		stop := context.AfterFunc(setup, func() { _ = ready.Close() })
-		var publish [1]byte
-		_, err := io.ReadFull(ready, publish[:])
-		stop()
-		if err != nil || publish[0] != 1 {
-			return errors.New("clipboard owner: selection publication was canceled")
 		}
 	}
 	if err := s.Display.RoundTripAfter(setup, requests, nil); err != nil {
@@ -113,6 +126,20 @@ func ServeWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 		}
 	}
 	return device.err
+}
+
+func waitForClipboardOwnerPermission(ctx context.Context, ready *os.File, allow byte) error {
+	deadline, _ := ctx.Deadline()
+	if err := ready.SetReadDeadline(deadline); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = ready.Close() })
+	defer stop()
+	var received [1]byte
+	if _, err := io.ReadFull(ready, received[:]); err != nil || received[0] != allow {
+		return errors.New("clipboard owner: permission was canceled")
+	}
+	return ctx.Err()
 }
 
 func appendClipboardRequest(dst []byte, object, opcode, value uint32) []byte {

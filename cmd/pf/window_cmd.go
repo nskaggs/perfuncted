@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -158,7 +159,9 @@ func activateSelectedWindow(
 		return fmt.Errorf("activation verification requires positive durations")
 	}
 	var discovery context.Context
-	if exactID {
+	if exactID && exactKWinWindowID(selection) {
+		discovery = contextutil.WithKWinWindowReadStartup(contextutil.WithWindowDiscoveryStartup(ctx))
+	} else if exactID {
 		discovery = windowIDDiscovery(ctx, selection)
 	} else {
 		discovery = contextutil.WithWindowDiscoveryStartup(ctx)
@@ -400,7 +403,7 @@ func writeWindowInventory(ctx context.Context, openPF sessionOpener, out io.Writ
 	if format != string(windowOutputPlain) && format != string(windowOutputJSON) {
 		return fmt.Errorf("unknown output format %q", outputFormat)
 	}
-	startup := contextutil.WithKWinWindowCommandStartup(contextutil.WithSwayPeerStartup(ctx))
+	startup := contextutil.WithKWinWindowReadStartup(contextutil.WithSwayPeerStartup(ctx))
 	pf, err := openPF(startup)
 	if err != nil {
 		return err
@@ -429,6 +432,24 @@ func writeWindowInventory(ctx context.Context, openPF sessionOpener, out io.Writ
 		wins = []window.Info{}
 	}
 	return newCLIJSONEncoder(out).Encode(wins)
+}
+
+func findAndWriteWindows(ctx context.Context, open sessionOpener, out io.Writer, args []string, one, jsonOutput bool) error {
+	match, err := parseWindowMatchArgs(args)
+	if err != nil {
+		return err
+	}
+	if swayWaylandEnvironment() {
+		ctx = contextutil.WithSwayPeerStartup(ctx)
+	} else if os.Getenv("WAYLAND_DISPLAY") != "" && strings.EqualFold(os.Getenv("XDG_CURRENT_DESKTOP"), "KDE") {
+		ctx = contextutil.WithKWinWindowReadStartup(ctx)
+	}
+	pf, err := open(ctx)
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	return writeWindowFind(ctx, pf.Windows(), out, match, one, jsonOutput)
 }
 
 func writeWindowFind(ctx context.Context, bundle perfuncted.WindowBundle, out io.Writer, match window.Match, one, jsonOutput bool) error {
@@ -485,36 +506,7 @@ func windowCmd(
 			if err != nil {
 				return err
 			}
-			x, y := mvX, mvY
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			target, err := resolve(cmd.Context(), pf.Windows(), selection)
-			if err != nil {
-				return err
-			}
-			target = target.WithContext(cmd.Context())
-			if keepX || keepY {
-				info, err := target.Info()
-				if err != nil {
-					return err
-				}
-				if keepX {
-					x = info.X
-				}
-				if keepY {
-					y = info.Y
-				}
-			}
-			if err := target.Move(x, y); err != nil {
-				return err
-			}
-			if err := syncIf(cmd.Context(), pf); err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "moved %q to %d,%d\n", selection, x, y)
+			return moveSelectedWindow(cmd.Context(), cmd.OutOrStdout(), selection, resolve, openPF, cfg, mvX, mvY, keepX, keepY)
 		},
 	}
 	move.Flags().Var((*decimalGeometryValue)(&mvX), "x", "decimal x coordinate; omit to keep current x")
@@ -531,22 +523,7 @@ func windowCmd(
 			if err != nil {
 				return err
 			}
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			target, err := resolve(cmd.Context(), pf.Windows(), selection)
-			if err != nil {
-				return err
-			}
-			if err := target.WithContext(cmd.Context()).Resize(rsW, rsH); err != nil {
-				return err
-			}
-			if err := syncIf(cmd.Context(), pf); err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "resized %q to %dx%d\n", selection, rsW, rsH)
+			return resizeSelectedWindow(cmd.Context(), cmd.OutOrStdout(), selection, resolve, openPF, cfg, rsW, rsH)
 		},
 	}
 	resize.Flags().Var((*decimalGeometryValue)(&rsW), "w", "decimal width in pixels")
@@ -578,16 +555,7 @@ func windowCmd(
 		Short: "Find matching windows, or require exactly one with --one",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			match, err := parseWindowMatchArgs(args)
-			if err != nil {
-				return err
-			}
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			return writeWindowFind(cmd.Context(), pf.Windows(), cmd.OutOrStdout(), match, findOne, findJSON)
+			return findAndWriteWindows(cmd.Context(), openPF, cmd.OutOrStdout(), args, findOne, findJSON)
 		},
 	}
 	find.Flags().BoolVar(&findOne, "one", false, "require exactly one match; in JSON mode emit one window object")
@@ -838,8 +806,8 @@ const (
 func writeHostKWinGeometry(ctx context.Context, out io.Writer, id string, jsonOutput bool) (bool, error) {
 	ctx = contextutil.Default(ctx)
 	policy := perfuncted.DefaultTimeoutPolicy
-	startup, cancel := context.WithTimeout(contextutil.WithKWinWindowCommandStartup(ctx), policy.Startup)
-	backend, err := window.OpenRuntimeContext(startup, env.Current())
+	startup, cancel := context.WithTimeout(ctx, policy.Startup)
+	backend, err := window.OpenKWinGeometryRuntimeContext(startup, env.Current())
 	startupErr := contextutil.ErrorWithCause(startup)
 	cancel()
 	if backend != nil {
@@ -986,13 +954,17 @@ func closeWindowByID(ctx context.Context, out io.Writer, id string, openPF sessi
 		return err
 	}
 	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
-	windows := pf.Windows().WithContext(discovery)
 	var target *perfuncted.Window
 	var closed bool
+	var observationDeadline time.Time
 	if verify && verifyTimeout == defaultCloseVerifyTimeout && verifyPoll == defaultCloseVerifyPoll && (cfg == nil || !cfg.sync) {
-		target, closed, err = windows.CloseIDObserved(id) //nolint:contextcheck // The scoped handle already binds the caller context.
+		if pf.Capability(perfuncted.CapabilityWindows).Backend == "*window.SwayManager" {
+			observationDeadline = time.Now().Add(verifyTimeout)
+			discovery = contextutil.WithSwayCloseVerificationDeadline(discovery, observationDeadline)
+		}
+		target, closed, err = pf.Windows().WithContext(discovery).CloseIDObserved(id) //nolint:contextcheck // The scoped handle already binds the caller context.
 	} else {
-		target, err = windows.CloseID(id) //nolint:contextcheck // The scoped handle already binds the caller context.
+		target, err = pf.Windows().WithContext(discovery).CloseID(id) //nolint:contextcheck // The scoped handle already binds the caller context.
 	}
 	if err != nil {
 		return err
@@ -1006,6 +978,11 @@ func closeWindowByID(ctx context.Context, out io.Writer, id string, openPF sessi
 				return err
 			}
 		} else {
+			if !observationDeadline.IsZero() {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, observationDeadline)
+				defer cancel()
+			}
 			if err := waitWindowGone(ctx, target, verifyTimeout, verifyPoll); err != nil {
 				return err
 			}
@@ -1033,3 +1010,58 @@ func waitWindowGone(ctx context.Context, target *perfuncted.Window, timeout, pol
 }
 
 var errWindowNotGone = errors.New("window disappearance not verified")
+
+func resolveUniqueWindowID(ctx context.Context, bundle perfuncted.WindowBundle, id string) (*perfuncted.Window, error) {
+	return resolveWindowID(ctx, bundle, id, true)
+}
+
+func resizeSelectedWindow(ctx context.Context, out io.Writer, selection string, resolve windowResolver, openPF sessionOpener, cfg *cliConfig, width, height int) error {
+	pf, err := openPF(ctx)
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	target, err := resolve(ctx, pf.Windows(), selection)
+	if err != nil {
+		return err
+	}
+	if err := target.WithContext(ctx).Resize(width, height); err != nil {
+		return err
+	}
+	if err := syncWindowCommand(ctx, cfg, pf); err != nil {
+		return err
+	}
+	return writeCLIOutput(out, "resized %q to %dx%d\n", selection, width, height)
+}
+
+func moveSelectedWindow(ctx context.Context, out io.Writer, selection string, resolve windowResolver, openPF sessionOpener, cfg *cliConfig, x, y int, keepX, keepY bool) error {
+	pf, err := openPF(ctx)
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	target, err := resolve(ctx, pf.Windows(), selection)
+	if err != nil {
+		return err
+	}
+	target = target.WithContext(ctx)
+	if keepX || keepY {
+		info, err := target.Info()
+		if err != nil {
+			return err
+		}
+		if keepX {
+			x = info.X
+		}
+		if keepY {
+			y = info.Y
+		}
+	}
+	if err := target.Move(x, y); err != nil {
+		return err
+	}
+	if err := syncWindowCommand(ctx, cfg, pf); err != nil {
+		return err
+	}
+	return writeCLIOutput(out, "moved %q to %d,%d\n", selection, x, y)
+}

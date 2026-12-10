@@ -871,103 +871,54 @@ func inputCmd(
 
 func scrollCmd(openPF sessionOpener, cfg *cliConfig) *cobra.Command {
 	cmd := &cobra.Command{Use: "scroll", Short: "Scroll the mouse wheel"}
-	syncIf := func(ctx context.Context, pf *perfuncted.Session) error {
-		if cfg != nil && cfg.sync {
-			return pf.Input().WithContext(ctx).Sync() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+	for _, direction := range []string{"up", "down", "left", "right"} {
+		var clicks int
+		step := &cobra.Command{
+			Use:   direction,
+			Short: "Scroll " + direction + " by N clicks",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				return scrollPointer(cmd.Context(), openPF, cmd.OutOrStdout(), cfg, direction, clicks)
+			},
 		}
+		step.Flags().IntVar(&clicks, "clicks", 3, "number of scroll clicks")
+		cmd.AddCommand(step)
+	}
+	return cmd
+}
+
+func scrollOperation(direction string) func(perfuncted.InputBundle, int) error {
+	switch direction {
+	case "up":
+		return perfuncted.InputBundle.ScrollUp
+	case "down":
+		return perfuncted.InputBundle.ScrollDown
+	case "left":
+		return perfuncted.InputBundle.ScrollLeft
+	case "right":
+		return perfuncted.InputBundle.ScrollRight
+	default:
 		return nil
 	}
+}
 
-	var clicks int
-
-	up := &cobra.Command{
-		Use:   "up",
-		Short: "Scroll up by N clicks",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			if err := pf.Input().WithContext(cmd.Context()).ScrollUp(clicks); err != nil {
-				return err
-			}
-			if err := syncIf(cmd.Context(), pf); err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "scrolled up %d\n", clicks)
-		},
+func scrollPointer(ctx context.Context, openPF sessionOpener, out io.Writer, cfg *cliConfig, direction string, clicks int) error {
+	scroll := scrollOperation(direction)
+	pf, err := openPF(ctx)
+	if err != nil {
+		return err
 	}
-	up.Flags().IntVar(&clicks, "clicks", 3, "number of scroll clicks")
-
-	down := &cobra.Command{
-		Use:   "down",
-		Short: "Scroll down by N clicks",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			if err := pf.Input().WithContext(cmd.Context()).ScrollDown(clicks); err != nil {
-				return err
-			}
-			if err := syncIf(cmd.Context(), pf); err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "scrolled down %d\n", clicks)
-		},
+	defer pf.Close()
+	input := pf.Input().WithContext(ctx)
+	if err := scroll(input, clicks); err != nil {
+		return err
 	}
-	down.Flags().IntVar(&clicks, "clicks", 3, "number of scroll clicks")
-
-	cmd.AddCommand(up, down)
-
-	left := &cobra.Command{
-		Use:   "left",
-		Short: "Scroll left by N clicks",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			if err := pf.Input().WithContext(cmd.Context()).ScrollLeft(clicks); err != nil {
-				return err
-			}
-			if err := syncIf(cmd.Context(), pf); err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "scrolled left %d\n", clicks)
-		},
+	if cfg != nil && cfg.sync {
+		if err := input.Sync(); err != nil {
+			return err
+		}
 	}
-	left.Flags().IntVar(&clicks, "clicks", 3, "number of scroll clicks")
-
-	right := &cobra.Command{
-		Use:   "right",
-		Short: "Scroll right by N clicks",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			pf, err := openPF(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			if err := pf.Input().WithContext(cmd.Context()).ScrollRight(clicks); err != nil {
-				return err
-			}
-			if err := syncIf(cmd.Context(), pf); err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "scrolled right %d\n", clicks)
-		},
-	}
-	right.Flags().IntVar(&clicks, "clicks", 3, "number of scroll clicks")
-
-	cmd.AddCommand(left, right)
-	return cmd
+	return writeCLIOutput(out, "scrolled %s %d\n", direction, clicks)
 }
 
 // inputHotkeyCmd observes only explicitly requested global shortcuts or

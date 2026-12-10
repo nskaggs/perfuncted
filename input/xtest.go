@@ -93,9 +93,13 @@ func newXTestBackendContext(ctx context.Context, displayName string) (*XTestBack
 		return nil, err
 	}
 	var root xproto.Window
-	conn, err := x11.OpenWithSetup(ctx, displayName, func(conn *x11.XgbConnection) error {
-		screen := conn.DefaultScreen()
-		if screen == nil {
+	open := x11.OpenInlineWithSetup
+	if contextutil.ProcessExit(ctx) {
+		open = x11.OpenWithSetup
+	}
+	conn, err := open(ctx, displayName, func(conn *x11.XgbConnection) error {
+		screen, ok := conn.DefaultRootGeometry()
+		if !ok || screen.Root == 0 {
 			return errors.New("missing default screen")
 		}
 		root = screen.Root
@@ -1298,7 +1302,7 @@ func (b *XTestBackend) PointerLocation(ctx context.Context) (int, int, error) {
 			return err
 		}
 		var err error
-		x, y, _, err = b.queryPointer(ctx)
+		x, y, _, err = b.queryPointer(ctx, true)
 		if errors.Is(err, errEmptyPointerReply) {
 			return err
 		}
@@ -1315,7 +1319,7 @@ func (b *XTestBackend) PointerLocation(ctx context.Context) (int, int, error) {
 	return x, y, nil
 }
 
-func (b *XTestBackend) queryPointer(ctx context.Context) (int, int, bool, error) {
+func (b *XTestBackend) queryPointer(ctx context.Context, callerWrite bool) (int, int, bool, error) {
 	if b.serialPointer != nil {
 		x, y, sameScreen, err := b.serialPointer.Read(ctx)
 		if err != nil {
@@ -1326,7 +1330,16 @@ func (b *XTestBackend) queryPointer(ctx context.Context) (int, int, bool, error)
 	if b.conn == nil {
 		return 0, 0, false, errors.New("pointer query connection is unavailable")
 	}
-	reply, err := b.conn.QueryPointer(b.root).Reply()
+	var cookie x11.QueryPointerCookie
+	if connection, ok := b.conn.(*x11.XgbConnection); callerWrite && ok {
+		if x, y, same, used, err := connection.ReadInlinePointer(ctx, b.root); used {
+			return x, y, same, err
+		}
+		cookie = connection.QueryPointerCallerWrite(b.root)
+	} else {
+		cookie = b.conn.QueryPointer(b.root)
+	}
+	reply, err := cookie.Reply()
 	if err != nil {
 		return 0, 0, false, err
 	}
@@ -1410,7 +1423,7 @@ func preferKeycodeLevel(candidate, existing keycodeLevel) bool {
 func (b *XTestBackend) ObservePointer(ctx context.Context) (PointerObservation, error) {
 	var result PointerObservation
 	err := b.withQueryOperation(ctx, func(ctx context.Context) error {
-		x, y, sameScreen, err := b.queryPointer(ctx)
+		x, y, sameScreen, err := b.queryPointer(ctx, true)
 		if errors.Is(err, errEmptyPointerReply) {
 			return unsupportedError("input/xtest", "pointer observation on this root")
 		}

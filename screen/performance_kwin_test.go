@@ -184,11 +184,14 @@ func TestPerformanceKWinROIValidatesWholeRawFrameAndOwnsPixels(t *testing.T) {
 	region := image.Rect(0, 0, 2, 2)
 	// The ROI is complete; the last byte outside it is absent. This must still
 	// reject the compositor frame rather than accept a plausible small crop.
-	if got, err := decodeKWinPixelsStream(t.Context(), bytes.NewReader(data[:len(data)-1]), image.Rectangle{}, metadata, region); err == nil || got != nil {
-		t.Fatalf("accepted incomplete full frame: %v %v", got, err)
-	}
-	if got, err := decodeKWinPixelsStream(t.Context(), bytes.NewReader(append(bytes.Clone(data), 0)), image.Rectangle{}, metadata, region); err == nil || got != nil {
-		t.Fatalf("accepted trailing data after a full frame: %v %v", got, err)
+	trailing := append(bytes.Clone(data), 0)
+	for _, crop := range []image.Rectangle{region, image.Rect(-1, 0, 2, 2)} {
+		if got, err := decodeKWinPixelsStream(t.Context(), bytes.NewReader(data[:len(data)-1]), image.Rectangle{}, metadata, crop); err == nil || got != nil {
+			t.Fatalf("crop %v accepted incomplete full frame: %v %v", crop, got, err)
+		}
+		if got, err := decodeKWinPixelsStream(t.Context(), bytes.NewReader(trailing), image.Rectangle{}, metadata, crop); err == nil || got != nil {
+			t.Fatalf("crop %v accepted trailing data after a full frame: %v %v", crop, got, err)
+		}
 	}
 	badStride := make(map[string]dbus.Variant)
 	for k, v := range metadata {

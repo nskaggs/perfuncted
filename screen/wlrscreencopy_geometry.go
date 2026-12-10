@@ -2,6 +2,7 @@ package screen
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 
@@ -90,6 +91,50 @@ func (b *WlrScreencopyBackend) prepareOutputGeometry(ctx context.Context, conn *
 type wlrCaptureGeometry struct {
 	outputRect   image.Rectangle
 	singleOutput bool
+	region       image.Rectangle
+}
+
+func wlrNormalOutputTransform(data []byte) bool {
+	// Skip x, y, physical width/height and subpixel, then the padded make and
+	// model strings. The only remaining argument is the output transform.
+	if len(data) < 20 {
+		return false
+	}
+	data = data[20:]
+	for range 2 {
+		if len(data) < 4 {
+			return false
+		}
+		n := uint64(wl.Uint32(data))
+		data = data[4:]
+		padded := (n + 3) &^ 3
+		if padded > uint64(len(data)) || n == 0 || data[n-1] != 0 {
+			return false
+		}
+		data = data[padded:]
+	}
+	return len(data) == 4 && wl.Uint32(data) == 0
+}
+
+// prepareCaptureRegion admits only an in-bounds crop on an untransformed,
+// scale-one output. The full-frame path retains its existing clipping and
+// mapping for other layouts.
+func (b *WlrScreencopyBackend) prepareCaptureRegion(ctx context.Context, conn *wl.Context, rect image.Rectangle) (image.Rectangle, uint64, error) {
+	if b.desktop.manager == 0 || b.scale != 1 || !b.normalTransform || !rect.In(image.Rect(0, 0, b.pW, b.pH)) {
+		return image.Rectangle{}, 0, nil
+	}
+	version, err := b.prepareOutputGeometry(ctx, conn, false)
+	if errors.Is(err, capability.ErrUnsupported) {
+		return image.Rectangle{}, 0, nil
+	}
+	if err != nil {
+		return image.Rectangle{}, 0, err
+	}
+	if b.desktop.manager == 0 || b.scale != 1 || !b.normalTransform || b.desktop.size != image.Pt(b.pW, b.pH) ||
+		!rect.In(image.Rect(0, 0, b.pW, b.pH)) || rect.Size() == b.desktop.size {
+		return image.Rectangle{}, 0, nil
+	}
+	return rect, version, nil
 }
 
 func (g *wlrDesktopGeometry) captureRectangle(version uint64, buffer bufInfo, yInverted bool) (image.Rectangle, error) {

@@ -132,6 +132,28 @@ func (ctx *Context) ensureOpen() error {
 	return net.ErrClosed
 }
 
+// PeerPID reports the process that opened this Unix Wayland socket.
+func (ctx *Context) PeerPID() (uint32, error) {
+	raw, err := ctx.conn.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var cred *syscall.Ucred
+	var credErr error
+	if err := raw.Control(func(fd uintptr) {
+		cred, credErr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+	}); err != nil {
+		return 0, err
+	}
+	if credErr != nil {
+		return 0, credErr
+	}
+	if cred == nil || cred.Pid <= 0 {
+		return 0, errors.New("wl: no compositor peer PID")
+	}
+	return uint32(cred.Pid), nil
+}
+
 func (ctx *Context) checkOpen(cancel context.Context) error {
 	if err := ctx.ensureOpen(); err != nil {
 		return err

@@ -19,6 +19,9 @@
     "012-serial-pointer-move-observation.patch",
     "012a-reply-only-connections.patch",
     "013-group-core-decoder-registration.patch",
-    "014-use-static-core-decoders.patch"
+    "014-use-static-core-decoders.patch",
+    "015-local-inventory-and-pointer-transport.patch",
+    "016-check-private-input-replies-inline.patch",
+    "017-bound-inline-pointer-replies.patch"
   ]
 }

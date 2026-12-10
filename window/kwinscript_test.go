@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
@@ -543,6 +544,7 @@ type syntheticKWinScriptService struct {
 	plugin                  string
 	response                string
 	listOverride            string // test-only synthetic provider reply for multi-window iteration
+	refreshSelection        func(string) string
 	actionOverride          string // test-only script action reply
 	loadCount               int
 	startCount              int
@@ -635,6 +637,7 @@ func (s *syntheticKWinScriptService) Start() *dbus.Error {
 	s.mu.Lock()
 	destination, iface := s.callbackDestination, s.callbackInterface
 	response, skip, failStart := s.response, s.noCallback, s.failStart
+	refreshSelection := s.refreshSelection
 	closeClientConn := s.closeClientConnOnStart
 	s.startCount++
 	s.mu.Unlock()
@@ -646,7 +649,17 @@ func (s *syntheticKWinScriptService) Start() *dbus.Error {
 		return nil
 	}
 	if !skip {
-		go func() { _ = s.conn.Object(destination, "/").Call(iface+".ReportWindows", 0, response).Err }()
+		go func() {
+			callback := s.conn.Object(destination, "/")
+			if refreshSelection != nil {
+				var ids string
+				if err := callback.Call(iface+".SelectWindows", 0, response).Store(&ids); err != nil {
+					return
+				}
+				response = refreshSelection(ids)
+			}
+			_ = callback.Call(iface+".ReportWindows", 0, response).Err
+		}()
 	}
 	return nil
 }
@@ -703,6 +716,81 @@ func newSyntheticKWinManager(t *testing.T) (*KWinScriptManager, *syntheticKWinSc
 	}
 	t.Cleanup(func() { _ = manager.Close() })
 	return manager, provider
+}
+
+func TestSyntheticKWinScriptRefreshWindowSelection(t *testing.T) {
+	manager, provider := newSyntheticKWinManager(t)
+	provider.mu.Lock()
+	provider.refreshSelection = func(ids string) string {
+		if ids != `{"#7":true}` {
+			return `[{"id":"unexpected"}]`
+		}
+		return `[{"id":"7","title":"Updated","app_id":"editor","class":"Editor","pid":33}]`
+	}
+	provider.mu.Unlock()
+	wins, err := manager.RefreshWindowSelection(t.Context(), false, func(infos []Info) ([]string, error) {
+		if len(infos) != 1 || infos[0].Title != "Editor" || infos[0].KWinOwner != provider.conn.Names()[0] {
+			return nil, fmt.Errorf("unexpected discovery: %+v", infos)
+		}
+		return []string{infos[0].NativeID}, nil
+	})
+	if err != nil || len(wins) != 1 || wins[0].Title != "Updated" || wins[0].KWinOwner != provider.conn.Names()[0] {
+		t.Fatalf("unexpected refreshed windows: %+v, error: %v", wins, err)
+	}
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	if provider.loadCount != 1 || provider.startCount != 1 || provider.unloadCount != 1 {
+		t.Fatalf("expected one script lifetime, got load=%d start=%d unload=%d", provider.loadCount, provider.startCount, provider.unloadCount)
+	}
+}
+
+func TestKWinScriptSelectionChecksSenderAndPhase(t *testing.T) {
+	receiver := &pfReceiver{
+		ch:    make(chan string, 1),
+		owner: ":1.1",
+		selection: &kwinScriptSelection{choose: func(_, _ string) (string, error) {
+			return `{"#7":true}`, nil
+		}},
+	}
+	if _, err := receiver.SelectWindows(":1.2", "[]"); err == nil {
+		t.Fatal("discovery accepted a different D-Bus sender")
+	}
+	if err := receiver.ReportWindows(":1.1", "[]"); err == nil {
+		t.Fatal("refresh was accepted before discovery")
+	}
+	if _, err := receiver.SelectWindows(":1.1", "[]"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := receiver.SelectWindows(":1.1", "[]"); err == nil {
+		t.Fatal("duplicate discovery was accepted")
+	}
+	if err := receiver.ReportWindows(":1.2", "[]"); err == nil {
+		t.Fatal("refresh accepted a different D-Bus sender")
+	}
+	if err := receiver.ReportWindows(":1.1", "[]"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSyntheticKWinScriptCanceledSelectionUnloads(t *testing.T) {
+	manager, provider := newSyntheticKWinManager(t)
+	provider.mu.Lock()
+	provider.refreshSelection = func(string) string { return "[]" }
+	provider.mu.Unlock()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	wins, err := manager.RefreshWindowSelection(ctx, false, func([]Info) ([]string, error) {
+		cancel()
+		return []string{"7"}, nil
+	})
+	if !errors.Is(err, context.Canceled) || wins != nil {
+		t.Fatalf("canceled selection returned %+v, %v", wins, err)
+	}
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	if provider.loadCount != 1 || provider.unloadCount != 1 || provider.plugin != provider.unloadedPlugin {
+		t.Fatalf("canceled selection did not unload its script: %d loads, %d unloads", provider.loadCount, provider.unloadCount)
+	}
 }
 
 func TestSyntheticKWinScriptListTitleAndCleanup(t *testing.T) {
@@ -889,6 +977,12 @@ func TestSyntheticKWinCloseReturnsAuthenticatedOwner(t *testing.T) {
 	}{
 		{"activate", manager.ActivateMatchingWindow},
 		{"close", manager.CloseMatchingWindow},
+		{"move", func(ctx context.Context, expected Info) (bool, error) {
+			return manager.MoveMatchingWindow(ctx, expected, 120, 180)
+		}},
+		{"resize", func(ctx context.Context, expected Info) (bool, error) {
+			return manager.ResizeMatchingWindow(ctx, expected, 400, 300)
+		}},
 	} {
 		matched, err := op.run(ctx, closed)
 		if matched || err != nil {
@@ -900,5 +994,39 @@ func TestSyntheticKWinCloseReturnsAuthenticatedOwner(t *testing.T) {
 	next.mu.Unlock()
 	if afterLoads != beforeLoads {
 		t.Fatalf("stale handles loaded %d mutation scripts on replacement compositor", afterLoads-beforeLoads)
+	}
+}
+
+func TestSyntheticKWinGeometryChecksIdentityBeforeMutation(t *testing.T) {
+	manager, provider := newSyntheticKWinManager(t)
+	expected := Info{NativeID: "7", PID: 33, AppID: "editor", Class: "Editor", KWinOwner: provider.conn.Names()[0]}
+	provider.mu.Lock()
+	provider.actionOverride = kwinScriptIdentityChangedResult
+	provider.mu.Unlock()
+	for _, tc := range []struct {
+		name, action string
+		run          func() (bool, error)
+	}{
+		{"move", "w.frameGeometry = {x: 120, y: 180,", func() (bool, error) {
+			return manager.MoveMatchingWindow(t.Context(), expected, 120, 180)
+		}},
+		{"resize", "width: 400, height: 300", func() (bool, error) {
+			return manager.ResizeMatchingWindow(t.Context(), expected, 400, 300)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if matched, err := tc.run(); matched || err != nil {
+				t.Fatalf("changed identity acknowledged: matched=%v err=%v", matched, err)
+			}
+			provider.mu.Lock()
+			script := provider.loadedScript
+			provider.mu.Unlock()
+			check := strings.Index(script, `(Number(w.pid) || 0) !== 33 || String(w.resourceName || '') !== "editor"`)
+			class := strings.Index(script, `String(w.resourceClass || '') !== "Editor"`)
+			mutation := strings.Index(script, tc.action)
+			if check < 0 || class <= check || mutation <= class {
+				t.Fatal("the stable identity validation must precede the frame change")
+			}
+		})
 	}
 }

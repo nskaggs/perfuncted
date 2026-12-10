@@ -125,11 +125,28 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Screenshotter, err
 		}
 		return openScreenBackends(ctx, nil, x11)
 	}
-	kind, err := compositor.DetectRuntimeContext(ctx, rt)
+	var kind compositor.Session
+	var registry *wl.Session
+	var err error
+	if kwinStartupArea(contextutil.ScreenGrabStartup(ctx), contextutil.ScreenHashStartup(ctx)) != nil &&
+		(selected == "kwin-shot2" || selected == "" && strings.EqualFold(rt.Get("XDG_CURRENT_DESKTOP"), "KDE")) {
+		kind, registry, err = compositor.InspectOwnedRuntimeGlobalsContext(ctx, rt, func(iface string) bool {
+			return iface == "wl_output" || iface == "zxdg_output_manager_v1"
+		})
+		if registry != nil {
+			defer func() { _ = registry.Close() }()
+		}
+	} else {
+		kind, err = compositor.DetectRuntimeContext(ctx, rt)
+	}
 	if err != nil {
 		return nil, err
 	}
-	kwin := func() (Screenshotter, error) { return NewKWinShotBackendForBusContext(ctx, bus) }
+	kwin := func() (Screenshotter, error) {
+		owned := registry
+		registry = nil
+		return newKWinShotBackendContext(ctx, bus, owned)
+	}
 	if selected != "" {
 		return openExplicitScreenBackend(ctx, selected, kind == compositor.KDE, kwin)
 	}

@@ -1135,6 +1135,11 @@ func swaySingleSeatFocused(body []byte, id uint64) bool {
 
 // MoveByID positions the window identified by id.
 func (m *SwayManager) MoveByID(ctx context.Context, id string, x, y int) error {
+	return m.MoveWindowIf(ctx, id, x, y, nil)
+}
+
+// MoveWindowIf verifies a current target before changing its geometry.
+func (m *SwayManager) MoveWindowIf(ctx context.Context, id string, x, y int, validate func(Info) error) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1145,19 +1150,16 @@ func (m *SwayManager) MoveByID(ctx context.Context, id string, x, y int) error {
 	if x < -2147483648 || x > 2147483647 || y < -2147483648 || y > 2147483647 {
 		return fmt.Errorf("window/sway: invalid move coordinates (%d,%d): %w", x, y, ErrInvalidArgument)
 	}
-	ctx = contextutil.Default(ctx)
-	numeric, err := m.findByID(ctx, id)
-	if err != nil {
-		return err
-	}
-	if err := m.swayCmd(ctx, fmt.Sprintf("[con_id=%d] floating enable", int64(numeric))); err != nil {
-		return err
-	}
-	return m.swayCmd(ctx, "[con_id="+strconv.FormatInt(int64(numeric), 10)+"] move position "+strconv.Itoa(x)+" "+strconv.Itoa(y))
+	return m.changeFloatingGeometry(ctx, id, "move position "+strconv.Itoa(x)+" "+strconv.Itoa(y), validate)
 }
 
 // ResizeByID resizes the window identified by id.
 func (m *SwayManager) ResizeByID(ctx context.Context, id string, width, height int) error {
+	return m.ResizeWindowIf(ctx, id, width, height, nil)
+}
+
+// ResizeWindowIf verifies a current target before changing its geometry.
+func (m *SwayManager) ResizeWindowIf(ctx context.Context, id string, width, height int, validate func(Info) error) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1168,14 +1170,24 @@ func (m *SwayManager) ResizeByID(ctx context.Context, id string, width, height i
 	if width <= 0 || height <= 0 || width > 2147483647 || height > 2147483647 {
 		return fmt.Errorf("window/sway: invalid resize dimensions %dx%d", width, height)
 	}
-	numeric, err := m.findByID(ctx, id)
+	return m.changeFloatingGeometry(ctx, id, "resize set "+strconv.Itoa(width)+" "+strconv.Itoa(height), validate)
+}
+
+func (m *SwayManager) changeFloatingGeometry(ctx context.Context, id string, command string, validate func(Info) error) error {
+	info, err := m.InfoByID(ctx, id)
 	if err != nil {
 		return err
 	}
-	if err := m.swayCmd(ctx, fmt.Sprintf("[con_id=%d] floating enable", int64(numeric))); err != nil {
+	if validate != nil {
+		if err := validate(info); err != nil {
+			return err
+		}
+	}
+	selector := "[con_id=" + strconv.FormatUint(info.ID, 10) + "] "
+	if err := m.swayCmd(ctx, selector+"floating enable"); err != nil {
 		return err
 	}
-	return m.swayCmd(ctx, "[con_id="+strconv.FormatInt(int64(numeric), 10)+"] resize set "+strconv.Itoa(width)+" "+strconv.Itoa(height))
+	return m.swayCmd(ctx, selector+command)
 }
 
 // CloseWindowByID closes the window identified by id.
@@ -1303,8 +1315,16 @@ func requestSwayCloseObservation(ctx context.Context, conn net.Conn, id uint64) 
 				return nil, err
 			}
 			acknowledged = true
-			if err := conn.SetReadDeadline(earliestSwayDeadline(deadline, time.Now().Add(5*time.Millisecond))); err != nil {
-				return nil, err
+			if subscribed && !observed {
+				now := time.Now()
+				eventDeadline := now.Add(5 * time.Millisecond)
+				if verifyBy, ok := contextutil.SwayCloseVerificationDeadline(ctx); ok {
+					// Reuse the subscription for clients that complete their close asynchronously.
+					eventDeadline = earliestSwayDeadline(verifyBy, now.Add(50*time.Millisecond))
+				}
+				if err := conn.SetReadDeadline(earliestSwayDeadline(deadline, eventDeadline)); err != nil {
+					return nil, err
+				}
 			}
 		case swayEventWindow:
 			var event struct {

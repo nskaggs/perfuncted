@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"io"
@@ -84,6 +85,53 @@ func TestSwayWindowActionsUseSingleRealIPCCommandSequence(t *testing.T) {
 				t.Fatalf("action failed: err=%v server=%v calls=%q want=%q", err, serverErr, commands, tc.want)
 			}
 		})
+	}
+}
+
+type swayCloseDeadlineConn struct {
+	net.Conn
+	readDeadline time.Time
+}
+
+func (c *swayCloseDeadlineConn) SetReadDeadline(deadline time.Time) error {
+	c.readDeadline = deadline
+	return c.Conn.SetReadDeadline(deadline)
+}
+
+func TestSwayCloseObservationFallsBackAtVerificationDeadline(t *testing.T) {
+	pipe, peer := net.Pipe()
+	client := &swayCloseDeadlineConn{Conn: pipe}
+	defer client.Close()
+	defer peer.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	verifyBy := time.Now().Add(-time.Millisecond)
+	ctx = contextutil.WithSwayCloseVerificationDeadline(ctx, verifyBy)
+	peerResult := make(chan error, 1)
+	go func() {
+		for _, want := range []uint32{swayMsgSubscribe, swayMsgRunCommand} {
+			got, _, err := readSwayMessage(peer)
+			if err != nil || got != want {
+				peerResult <- fmt.Errorf("close request type got %d, want %d: %v", got, want, err)
+				_ = peer.Close()
+				return
+			}
+		}
+		err := writeSwayMessage(peer, swayMsgSubscribe, `{"success":true}`)
+		if err == nil {
+			err = writeSwayMessage(peer, swayMsgRunCommand, `[{"success":true}]`)
+		}
+		peerResult <- err
+	}()
+	reply, err := requestSwayCloseObservation(ctx, client, 42)
+	if err != nil || reply != nil {
+		t.Fatalf("expected fallback after acknowledging close, got %q, %v", reply, err)
+	}
+	if !client.readDeadline.Equal(verifyBy) {
+		t.Fatalf("observation deadline got %v, want %v", client.readDeadline, verifyBy)
+	}
+	if err := <-peerResult; err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -2562,5 +2610,39 @@ func TestSwayFindsUntitledWindowsByApplicationIdentity(t *testing.T) {
 	}
 	if title, err := manager.ActiveTitle(ctx); title != "" || err != nil {
 		t.Fatalf("untitled focused window = %q, %v", title, err)
+	}
+}
+
+func TestSwayGeometryRequiresIdentityAndFloatingAcknowledgement(t *testing.T) {
+	rejected := errors.New("identity changed")
+	for _, operation := range []string{"move", "resize"} {
+		for _, identityMatches := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/identity_matches=%t", operation, identityMatches), func(t *testing.T) {
+				manager, finish := newSyntheticSwayCommands(t, syntheticSwayWindowTree, `[{"success":false,"error":"floating denied"}]`)
+				wantCommands := []string{"GET_TREE"}
+				verify := func(info Info) error {
+					if info.ID != 42 {
+						t.Errorf("identity callback got window %d, want 42", info.ID)
+					}
+					if !identityMatches {
+						return rejected
+					}
+					return nil
+				}
+				var err error
+				if operation == "move" {
+					err = manager.MoveWindowIf(t.Context(), "42", 10, 20, verify)
+				} else {
+					err = manager.ResizeWindowIf(t.Context(), "42", 400, 300, verify)
+				}
+				if identityMatches {
+					wantCommands = append(wantCommands, "[con_id=42] floating enable")
+				}
+				commands, serverErr := finish()
+				if err == nil || errors.Is(err, rejected) == identityMatches || serverErr != nil || !slices.Equal(commands, wantCommands) {
+					t.Fatalf("error=%v commands=%v, want %v, server=%v", err, commands, wantCommands, serverErr)
+				}
+			})
+		}
 	}
 }
