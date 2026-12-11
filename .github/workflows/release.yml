@@ -10,8 +10,12 @@ on:
       - '!v*-pre*'
       - '!v*-dev*'
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   quality:
@@ -21,6 +25,11 @@ jobs:
   release:
     needs: quality
     runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -71,6 +80,19 @@ jobs:
           test -s "$RUNNER_TEMP/perfuncted.flatpak"
           sha256sum "$RUNNER_TEMP/perfuncted.flatpak"
 
+      - name: Refuse to overwrite a published release
+        if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft == false) | .tag_name')
+          if grep -Fxq -- "$GITHUB_REF_NAME" <<< "$releases"; then
+            echo "Release $GITHUB_REF_NAME is already published; create a new version." >&2
+            exit 1
+          fi
+
       - name: Run GoReleaser
         if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
         uses: goreleaser/goreleaser-action@v7
@@ -80,6 +102,48 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Collect provenance subjects
+        if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
+        run: |
+          bash scripts/stage_release_provenance.sh "${GITHUB_REF_NAME}" dist \
+            "$RUNNER_TEMP/perfuncted.flatpak" "$RUNNER_TEMP/perfuncted-provenance"
+
+      - name: Attest release artifacts
+        if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/perfuncted-provenance/subjects.sha256
+
+      - name: Verify signed provenance before publication
+        if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          cd "$RUNNER_TEMP/perfuncted-provenance"
+          for subject in $(awk '{print $2}' subjects.sha256); do
+            gh attestation verify "$subject" --repo "$GITHUB_REPOSITORY" \
+              --bundle "$BUNDLE" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" --source-digest "$commit" --deny-self-hosted-runners \
+              --format json | jq -e --arg id "$GITHUB_REPOSITORY_ID" \
+                --arg subject "$subject" \
+                'any(.[]; .verificationResult.signature.certificate.sourceRepositoryIdentifier == $id
+                  and any(.verificationResult.statement.subject[]; .name == $subject))' >/dev/null
+          done
+          cp "$BUNDLE" perfuncted-attestation.json
+
+      - name: Attach provenance to draft
+        if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)" = true
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            "$RUNNER_TEMP/perfuncted-provenance/perfuncted-attestation.json" --clobber
 
       - name: Attach Flatpak bundle to release
         if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
@@ -105,3 +169,23 @@ jobs:
               -q .body)
           fi
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes "$NOTES"
+
+      - name: Verify uploaded assets and publish
+        if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)" = true
+          subjects="$RUNNER_TEMP/perfuncted-provenance"
+          downloaded=$(mktemp -d)
+          trap 'rm -rf -- "$downloaded"' EXIT
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir "$downloaded" \
+            --pattern 'perfuncted_*.tar.gz' --pattern checksums.txt --pattern perfuncted.flatpak \
+            --pattern perfuncted-attestation.json
+          for asset in "perfuncted_${GITHUB_REF_NAME#v}_linux_amd64.tar.gz" \
+            "perfuncted_${GITHUB_REF_NAME#v}_linux_arm64.tar.gz" checksums.txt \
+            perfuncted.flatpak perfuncted-attestation.json; do
+            cmp "$subjects/$asset" "$downloaded/$asset"
+          done
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest

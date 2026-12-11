@@ -229,3 +229,15 @@ Use an annotated tag for curated release notes. The tag message supplies the
 release body; lightweight tags use GitHub-generated notes. Lead with the
 user-visible result, group related changes, and keep validation factual.
 The comparison link supplies the full commit list.
+
+### Release provenance
+
+Official stable releases are produced by the tagged GitHub Actions release
+workflow, not by locally uploading a binary. The workflow builds and tests the
+release, keeps it in draft, generates GitHub/Sigstore build attestations for
+the archives, the exact native binaries they contain, the checksum file and
+the Flatpak bundle, then verifies provenance and uploaded bytes before
+publication. Published release assets must not be replaced; use a new version
+to correct a release. Enable immutable releases in repository settings after
+the draft-first workflow is deployed. No new verifier is required to install
+or run the CLI.
