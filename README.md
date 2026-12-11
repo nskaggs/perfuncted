@@ -24,11 +24,18 @@ curl -fsSL https://raw.githubusercontent.com/nskaggs/perfuncted/main/scripts/ins
 Available for x86-64 and ARM64. The installer verifies the release and installs
 `pf` to `~/.local/bin`. Rerun it to update.
 
-Native DEB, RPM, and Arch packages for x86-64 and ARM64 are available in
+Starting with the next release, find native DEB, RPM, and Arch packages for x86-64 and ARM64 in
 [GitHub Releases](https://github.com/nskaggs/perfuncted/releases).
 Install and upgrade them using your distribution’s package manager.
 
-Go and Flatpak installations are also available. See the
+For Flatpak, download `perfuncted.flatpak` from GitHub Releases:
+
+```sh
+flatpak install --user ./perfuncted.flatpak
+flatpak run io.github.nskaggs.perfuncted info
+```
+
+Go installations are also available. See the
 [installation guide](https://perfuncted.com/#install) and
 [GitHub Releases](https://github.com/nskaggs/perfuncted/releases).
 
