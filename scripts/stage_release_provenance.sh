@@ -17,6 +17,13 @@ for arch in amd64 arm64; do
   tar -xOzf "$out/$archive" pf > "$out/pf-linux-$arch"
   test -s "$out/pf-linux-$arch"
 done
+for asset in "perfuncted_${version}_amd64.deb" "perfuncted_${version}_arm64.deb" \
+  "perfuncted-${version}-1.x86_64.rpm" "perfuncted-${version}-1.aarch64.rpm" \
+  "perfuncted-${version}-1-x86_64.pkg.tar.zst" "perfuncted-${version}-1-aarch64.pkg.tar.zst" \
+  "perfuncted-${version}.tar.gz"; do
+  cp -- "$dist/$asset" "$out/$asset"
+  test -s "$out/$asset"
+done
 cp -- "$dist/checksums.txt" "$out/checksums.txt"
 cp -- "$flatpak" "$out/perfuncted.flatpak"
 test -s "$out/checksums.txt"
@@ -25,5 +32,8 @@ test -s "$out/perfuncted.flatpak"
   cd "$out"
   sha256sum "perfuncted_${version}_linux_amd64.tar.gz" \
     "perfuncted_${version}_linux_arm64.tar.gz" pf-linux-amd64 pf-linux-arm64 \
-    checksums.txt perfuncted.flatpak > subjects.sha256
+    "perfuncted_${version}_amd64.deb" "perfuncted_${version}_arm64.deb" \
+    "perfuncted-${version}-1.x86_64.rpm" "perfuncted-${version}-1.aarch64.rpm" \
+    "perfuncted-${version}-1-x86_64.pkg.tar.zst" "perfuncted-${version}-1-aarch64.pkg.tar.zst" \
+    "perfuncted-${version}.tar.gz" checksums.txt perfuncted.flatpak > subjects.sha256
 )

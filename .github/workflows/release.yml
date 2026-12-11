@@ -98,7 +98,7 @@ jobs:
         uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
-          version: '~> v2'
+          version: 'v2.20.6'
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -181,10 +181,15 @@ jobs:
           downloaded=$(mktemp -d)
           trap 'rm -rf -- "$downloaded"' EXIT
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir "$downloaded" \
-            --pattern 'perfuncted_*.tar.gz' --pattern checksums.txt --pattern perfuncted.flatpak \
+            --pattern 'perfuncted*.tar.gz' --pattern 'perfuncted*.deb' --pattern 'perfuncted*.rpm' \
+            --pattern 'perfuncted*.pkg.tar.zst' --pattern checksums.txt --pattern perfuncted.flatpak \
             --pattern perfuncted-attestation.json
           for asset in "perfuncted_${GITHUB_REF_NAME#v}_linux_amd64.tar.gz" \
-            "perfuncted_${GITHUB_REF_NAME#v}_linux_arm64.tar.gz" checksums.txt \
+            "perfuncted_${GITHUB_REF_NAME#v}_linux_arm64.tar.gz" \
+            "perfuncted_${GITHUB_REF_NAME#v}_amd64.deb" "perfuncted_${GITHUB_REF_NAME#v}_arm64.deb" \
+            "perfuncted-${GITHUB_REF_NAME#v}-1.x86_64.rpm" "perfuncted-${GITHUB_REF_NAME#v}-1.aarch64.rpm" \
+            "perfuncted-${GITHUB_REF_NAME#v}-1-x86_64.pkg.tar.zst" "perfuncted-${GITHUB_REF_NAME#v}-1-aarch64.pkg.tar.zst" \
+            "perfuncted-${GITHUB_REF_NAME#v}.tar.gz" checksums.txt \
             perfuncted.flatpak perfuncted-attestation.json; do
             cmp "$subjects/$asset" "$downloaded/$asset"
           done

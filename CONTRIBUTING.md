@@ -235,7 +235,8 @@ The comparison link supplies the full commit list.
 Official stable releases are produced by the tagged GitHub Actions release
 workflow, not by locally uploading a binary. The workflow builds and tests the
 release, keeps it in draft, generates GitHub/Sigstore build attestations for
-the archives, the exact native binaries they contain, the checksum file and
+the archives, the exact native binaries they contain, the DEB, RPM and Arch
+packages, the source archive, the checksum file and
 the Flatpak bundle, then verifies provenance and uploaded bytes before
 publication. Published release assets must not be replaced; use a new version
 to correct a release. Enable immutable releases in repository settings after

@@ -38,10 +38,20 @@ func makeReleaseArchive(t *testing.T, path, body string) {
 }
 
 func TestStageReleaseProvenance(t *testing.T) {
-	for _, missing := range []string{"", "arm64", "flatpak"} {
+	for _, missing := range []string{"", "arm64", "flatpak", "deb", "rpm", "arch", "source"} {
 		t.Run("missing-"+missing, func(t *testing.T) {
 			dir := t.TempDir()
 			assets := map[string]string{"checksums.txt": "fixture", "perfuncted.flatpak": "flatpak bytes"}
+			packages := map[string]string{"perfuncted_2.3.0_amd64.deb": "deb", "perfuncted_2.3.0_arm64.deb": "deb", "perfuncted-2.3.0-1.x86_64.rpm": "rpm", "perfuncted-2.3.0-1.aarch64.rpm": "rpm", "perfuncted-2.3.0-1-x86_64.pkg.tar.zst": "arch", "perfuncted-2.3.0-1-aarch64.pkg.tar.zst": "arch", "perfuncted-2.3.0.tar.gz": "source"}
+			for name, kind := range packages {
+				if kind == missing {
+					continue
+				}
+				assets[name] = name + " fixture"
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(assets[name]), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, arch := range []string{"amd64", "arm64"} {
 				if arch == missing {
 					continue
