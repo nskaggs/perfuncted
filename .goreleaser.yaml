@@ -54,3 +54,69 @@ changelog:
       - "^docs:"
       - "^test:"
       - "^chore:"
+
+nfpms:
+  - id: native-linux
+    package_name: perfuncted
+    ids: [pf]
+    formats: [deb, rpm]
+    file_name_template: "{{ .ConventionalFileName }}"
+    homepage: https://perfuncted.com
+    maintainer: "Perfuncted <nskaggs@users.noreply.github.com>"
+    description: Desktop automation for X11 and Wayland
+    license: Apache-2.0
+    bindir: /usr/bin
+    section: utils
+    priority: optional
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/perfuncted/copyright
+        packager: deb
+        file_info:
+          mode: 0644
+      - src: LICENSE
+        dst: /usr/share/licenses/perfuncted/LICENSE
+        packager: rpm
+        type: license
+        file_info:
+          mode: 0644
+
+source:
+  enabled: true
+  name_template: "{{ .ProjectName }}-{{ .Version }}"
+  prefix_template: "{{ .ProjectName }}-{{ .Version }}/"
+
+aur_sources:
+  - name: perfuncted
+    homepage: https://perfuncted.com
+    description: Desktop automation for X11 and Wayland
+    license: Apache-2.0
+    maintainers: ["Perfuncted <nskaggs at users.noreply.github.com>"]
+    arches: [x86_64]
+    conflicts: [perfuncted-bin, perfuncted-git]
+    makedepends: [go]
+    depends: [glibc]
+    optdepends:
+      - "at-spi2-core: accessibility integration"
+      - "xdg-desktop-portal: desktop portal integration"
+      - "tesseract: optical character recognition"
+      - "tesseract-data-eng: English optical character recognition"
+      - "xorg-server-xvfb: virtual X11 sessions"
+    private_key: '{{ index .Env "AUR_KEY" }}'
+    git_url: ssh://aur@aur.archlinux.org/perfuncted.git
+    skip_upload: '{{ if index .Env "AUR_KEY" }}auto{{ else }}true{{ end }}'
+    git_ssh_command: 'ssh -i "{{ .KeyPath }}" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="{{ .Env.AUR_KNOWN_HOSTS }}" -F /dev/null'
+    prepare: |
+      cd "perfuncted-{{ .Version }}"
+      export GOTOOLCHAIN=local GOWORK=off GOPATH="$srcdir/go"
+      go mod download -modcacherw
+    build: |
+      cd "perfuncted-{{ .Version }}"
+      export GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=0
+      export GOPATH="$srcdir/go" GOCACHE="$srcdir/go-cache" GOPROXY=off
+      go build -buildmode=pie -trimpath -mod=readonly -modcacherw -ldflags "-X main.version=$pkgver -X main.commit={{ .FullCommit }} -X main.builtBy=aur" -o pf ./cmd/pf
+      ./pf version | grep -Fx "pf $pkgver"
+      ./pf --help >/dev/null
+    package: |
+      cd "perfuncted-{{ .Version }}"
+      install -Dm755 pf "$pkgdir/usr/bin/pf"

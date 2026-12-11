@@ -76,10 +76,12 @@ jobs:
         uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
-          version: '~> v2'
+          version: 'v2.20.6'
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AUR_KEY: ${{ secrets.AUR_KEY }}
+          AUR_KNOWN_HOSTS: ${{ github.workspace }}/.github/aur_known_hosts
 
       - name: Attach Flatpak bundle to release
         if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
