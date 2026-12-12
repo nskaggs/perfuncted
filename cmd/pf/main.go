@@ -96,8 +96,13 @@ func serialProtocolCommand(args []string) bool {
 		return false
 	}
 	switch args[0] {
+	case "input":
+		return exactInputStateKind(args) != "" && plainX11Environment()
 	case "type", "key":
 		return exactKeyboardCommand(args)
+	case "drag":
+		_, exact := exactX11Drag(args)
+		return exact
 	case "move", "click", "cursor":
 		_, _, pointerAction := exactPointerAction(args)
 		_, _, x11Click := exactX11PointerClick(args)
@@ -112,7 +117,8 @@ func serialProtocolCommand(args []string) bool {
 		return exact
 	case "screen":
 		_, hash := exactScreenHash(args)
-		return exactScreenResolution(args) || hash && plainX11Environment()
+		_, _, points := exactScreenPoints(args)
+		return exactScreenResolution(args) || (hash || points && os.Getenv("PF_SCREEN_BACKEND") == "") && plainX11Environment()
 	case "wait":
 		return plainX11VisualWait(args)
 	case "screenshot":
@@ -428,6 +434,10 @@ func runExactHostScreen(ctx context.Context, args []string) (bool, error) {
 	if rect, exact := exactScreenHash(args); exact {
 		return true, writeX11ScreenHash(ctx, os.Stdout, os.Getenv("DISPLAY"), rect)
 	}
+	if points, asJSON, exact := exactScreenPoints(args); exact {
+		open := openRequired(defaultOpenPFFactory, cfg, perfuncted.CapabilityScreen)
+		return true, writePointSamples(ctx, open, os.Stdout, points, asJSON)
+	}
 	return false, nil
 }
 
@@ -515,6 +525,12 @@ func reportDirectCommandError(err error) int {
 }
 
 func runDirectInputCommands(ctx context.Context, args []string, openPFFactory cliOpenFactory) (bool, int) {
+	if drag, exact := exactX11Drag(args); exact {
+		cfg := cliEnvironmentConfig()
+		cfg.pointerInput = true
+		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput)
+		return true, reportDirectCommandError(drag.run(ctx, open, os.Stdout, cfg))
+	}
 	if clicks, exact := exactX11Scroll(args); exact {
 		cfg := cliEnvironmentConfig()
 		cfg.pointerInput = true
@@ -559,27 +575,33 @@ func runDirectInputCommands(ctx context.Context, args []string, openPFFactory cl
 	return false, 0
 }
 
+func geometryChangeLookup(ctx context.Context, id string, cfg *cliConfig, resize bool) context.Context {
+	if exactSwayWindowID(id) {
+		return windowIDDiscovery(ctx, id)
+	}
+	if exactKWinWindowID(id) {
+		return contextutil.WithKWinMutationIdentity(ctx)
+	}
+	if !cfg.traceActions && cfg.traceDelay == 0 && !cfg.sync && !cfg.nested {
+		return contextutil.WithX11GeometryChange(ctx)
+	}
+	if resize {
+		return contextutil.WithX11GeometryLookup(ctx)
+	}
+	return contextutil.WithX11ActivationLookup(ctx)
+}
+
 func runDirectWindowCommands(ctx context.Context, args []string, openPFFactory cliOpenFactory) (bool, int) {
 	if x, y, exact := exactWindowMove(args); exact {
 		cfg := cliEnvironmentConfig()
 		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityWindows)
-		lookup := contextutil.WithX11ActivationLookup(ctx)
-		if exactSwayWindowID(args[3]) {
-			lookup = windowIDDiscovery(ctx, args[3])
-		} else if exactKWinWindowID(args[3]) {
-			lookup = contextutil.WithKWinMutationIdentity(ctx)
-		}
+		lookup := geometryChangeLookup(ctx, args[3], cfg, false)
 		return true, reportDirectCommandError(moveSelectedWindow(lookup, os.Stdout, args[3], resolveUniqueWindowID, open, cfg, x, y, false, false))
 	}
 	if width, height, exact := exactWindowResize(args); exact {
 		cfg := cliEnvironmentConfig()
 		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityWindows)
-		lookup := contextutil.WithX11GeometryLookup(ctx)
-		if exactSwayWindowID(args[3]) {
-			lookup = windowIDDiscovery(ctx, args[3])
-		} else if exactKWinWindowID(args[3]) {
-			lookup = contextutil.WithKWinMutationIdentity(ctx)
-		}
+		lookup := geometryChangeLookup(ctx, args[3], cfg, true)
 		return true, reportDirectCommandError(resizeSelectedWindow(lookup, os.Stdout, args[3], resolveUniqueWindowID, open, cfg, width, height))
 	}
 	if format, direct := exactWindowListFormat(args); direct {
@@ -601,6 +623,9 @@ func runDirectWindowCommands(ctx context.Context, args []string, openPFFactory c
 	if exactNativeActivateID(args) {
 		cfg := cliEnvironmentConfig()
 		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityWindows)
+		if plainX11Environment() && canonicalX11WindowID(args[3]) && !cfg.traceActions && cfg.traceDelay == 0 && !cfg.sync && !cfg.nested {
+			ctx = contextutil.WithX11ActivationStartup(ctx)
+		}
 		return true, reportDirectCommandError(activateSelectedWindow(ctx, os.Stdout, args[3], open, cfg, findWindowByStableID,
 			true, true, defaultActivationVerifyTimeout, defaultActivationVerifyPoll))
 	}
@@ -715,6 +740,23 @@ func exactOutputListFormat(args []string) (string, bool) {
 
 func exactScreenResolution(args []string) bool {
 	return len(args) == 2 && args[0] == "screen" && args[1] == "resolution"
+}
+
+func exactScreenPoints(args []string) (points string, asJSON, exact bool) {
+	if len(args) < 4 || len(args) > 5 || args[0] != "screen" || args[1] != "pixels" {
+		return "", false, false
+	}
+	switch {
+	case len(args) == 4 && args[2] == "--points":
+		points = args[3]
+	case len(args) == 5 && args[2] == "--json" && args[3] == "--points":
+		points, asJSON = args[4], true
+	case len(args) == 5 && args[2] == "--points" && args[4] == "--json":
+		points, asJSON = args[3], true
+	default:
+		return "", false, false
+	}
+	return points, asJSON, points != "" && !strings.HasPrefix(points, "-")
 }
 
 func exactScreenHash(args []string) (string, bool) {

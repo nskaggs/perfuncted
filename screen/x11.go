@@ -13,6 +13,7 @@ import (
 	"image/color"
 	"io"
 	"net"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
@@ -194,11 +195,26 @@ func (b *X11Backend) GrabFullHash(ctx context.Context) (uint32, error) {
 // GrabRegionHash returns a fast CRC32 hash for the specified rect. It uses
 // XGetImage on the requested rectangle to avoid an intermediate image decode.
 func (b *X11Backend) GrabRegionHash(ctx context.Context, rect image.Rectangle) (uint32, error) {
-	pixels, _, err := b.grabRootPixels(ctx, rect, nil)
+	var hash uint32
+	pixels, _, err := b.readRootPixels(ctx, rect, func(size int, payload io.Reader) error {
+		sum := crc32.NewIEEE()
+		n, err := io.Copy(sum, payload)
+		if err != nil {
+			return err
+		}
+		if n != int64(size) {
+			return io.ErrUnexpectedEOF
+		}
+		hash = sum.Sum32()
+		return nil
+	})
 	if err != nil {
 		return 0, err
 	}
-	return crc32.ChecksumIEEE(pixels), nil
+	if pixels != nil {
+		hash = crc32.ChecksumIEEE(pixels)
+	}
+	return hash, nil
 }
 
 // GrabCanonicalHash hashes the opaque RGBA pixels returned by Grab while
@@ -206,7 +222,7 @@ func (b *X11Backend) GrabRegionHash(ctx context.Context, rect image.Rectangle) (
 func (b *X11Backend) GrabCanonicalHash(ctx context.Context, rect image.Rectangle) (uint32, error) {
 	var hash uint32
 	pixels, _, err := b.readRootPixels(ctx, rect, func(size int, payload io.Reader) error {
-		buffer := make([]byte, min(size, 128<<10))
+		buffer := make([]byte, x11ImageChunkSize(size))
 		for size > 0 {
 			chunk := buffer[:min(size, len(buffer))]
 			if _, err := io.ReadFull(payload, chunk); err != nil {
@@ -245,7 +261,7 @@ func OpenX11RootHash(ctx context.Context, display string) (*X11RootHash, error) 
 
 func openX11RootCapture(ctx context.Context, display string) (*X11Backend, error) {
 	b := &X11Backend{}
-	conn, err := x11.OpenInlineWithSetup(ctx, display, func(conn *x11.XgbConnection) error {
+	conn, err := x11.OpenInlineRootWithSetup(ctx, display, func(conn *x11.XgbConnection) error {
 		if err := b.initRoot(conn); err != nil {
 			return err
 		}
@@ -341,11 +357,12 @@ func newX11BackendContext(ctx context.Context, displayName string) (*X11Backend,
 }
 
 func (b *X11Backend) initRoot(conn *x11.XgbConnection) error {
-	b.screen = conn.DefaultScreen()
-	if b.screen == nil {
+	root, ok := conn.DefaultRootGeometry()
+	if !ok {
 		return errors.New("missing default screen")
 	}
-	b.root = b.screen.Root
+	b.screen = &xproto.ScreenInfo{Root: root.Root, WidthInPixels: root.Width, HeightInPixels: root.Height, RootDepth: root.Depth}
+	b.root = root.Root
 	return nil
 }
 
@@ -354,37 +371,76 @@ func (b *X11Backend) initRoot(conn *x11.XgbConnection) error {
 // the actual composited framebuffer is captured rather than the bare root pixmap.
 func (b *X11Backend) Grab(ctx context.Context, rect image.Rectangle) (image.Image, error) {
 	ctx = contextutil.Default(ctx)
-	pixels, size, err := b.grabRootPixels(ctx, rect, contextutil.ScreenWatchCaptureBuffer(ctx))
+	return b.grabRGBA(ctx, rect, contextutil.ScreenWatchCaptureBuffer(ctx))
+}
+
+const (
+	x11ConversionChunkBytes = 512 << 10
+	x11PipelineMinBytes     = 4 * x11ConversionChunkBytes
+)
+
+func (b *X11Backend) grabRGBA(ctx context.Context, rect image.Rectangle, buffer *[]byte) (image.Image, error) {
+	// Small captures can use the owned reply directly. An omitted rectangle
+	// is resolved to the current root dimensions inside readRootPixels.
+	var rgba []byte
+	var visit func(int, io.Reader) error
+	if buffer != nil || rect == (image.Rectangle{}) || rect.Dx()*rect.Dy() >= x11PipelineMinBytes/4 {
+		visit = func(size int, payload io.Reader) error {
+			if buffer != nil && cap(*buffer) >= size {
+				rgba = (*buffer)[:size]
+			} else {
+				rgba = make([]byte, size)
+			}
+			return readX11RGBA(payload, rgba)
+		}
+	}
+	pixels, size, err := b.readRootPixels(ctx, rect, visit)
 	if err != nil {
 		return nil, err
 	}
-	return x11RGBA(pixels, size), nil
-}
-
-func x11RGBA(pixels []byte, size image.Point) *image.RGBA {
-	// The validated XGetImage payload belongs to this reply. Convert it in
-	// place and transfer its storage to the resulting image.
-	convertPackedBGRA(pixels, pixels)
-	return &image.RGBA{Pix: pixels, Stride: size.X * 4, Rect: image.Rectangle{Max: size}}
-}
-
-func (b *X11Backend) grabRootPixels(ctx context.Context, rect image.Rectangle, buffer *[]byte) ([]byte, image.Point, error) {
-	if buffer == nil {
-		return b.readRootPixels(ctx, rect, nil)
+	if pixels != nil {
+		convertPackedBGRA(pixels, pixels)
+		rgba = pixels
+	} else if buffer != nil {
+		*buffer = rgba
 	}
-	pixels, size, err := b.readRootPixels(ctx, rect, func(size int, payload io.Reader) error {
-		if cap(*buffer) < size {
-			*buffer = make([]byte, size)
-		} else {
-			*buffer = (*buffer)[:size]
+	return &image.RGBA{Pix: rgba, Stride: size.X * 4, Rect: image.Rectangle{Max: size}}, nil
+}
+
+// readX11RGBA converts complete chunks while the next part of the same
+// checked XGetImage reply is arriving. Each chunk owns disjoint pixels.
+func readX11RGBA(payload io.Reader, pixels []byte) error {
+	if len(pixels) < x11PipelineMinBytes || runtime.GOMAXPROCS(0) == 1 {
+		if _, err := io.ReadFull(payload, pixels); err != nil {
+			return err
 		}
-		_, err := io.ReadFull(payload, *buffer)
-		return err
-	})
-	if err == nil && pixels == nil {
-		pixels = *buffer
+		convertPackedBGRA(pixels, pixels)
+		return nil
 	}
-	return pixels, size, err
+
+	ready := make(chan []byte, 2)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for chunk := range ready {
+			convertPackedBGRA(chunk, chunk)
+		}
+	}()
+	// A short reply must also stop conversion before the caller can reuse
+	// the watch buffer.
+	defer func() {
+		close(ready)
+		<-done
+	}()
+	for len(pixels) > 0 {
+		chunk := pixels[:min(len(pixels), x11ConversionChunkBytes)]
+		if _, err := io.ReadFull(payload, chunk); err != nil {
+			return err
+		}
+		ready <- chunk
+		pixels = pixels[len(chunk):]
+	}
+	return nil
 }
 
 // readRootPixels returns an owned reply, or visits the checked payload in place
@@ -457,15 +513,27 @@ func (b *X11Backend) readRootPixels(ctx context.Context, rect image.Rectangle, v
 
 // GrabVerified checks the live root geometry on both sides of the capture.
 func (b *X11Backend) GrabVerified(ctx context.Context, rect image.Rectangle) (find.VerifiedTemplateCapture, error) {
-	var result find.VerifiedTemplateCapture
-	err := b.withVerifiedRootPixels(ctx, rect, func(pixels []byte, size image.Point) error {
-		result = find.VerifiedTemplateCapture{Image: x11RGBA(pixels, size), DesktopRect: rect, PixelScale: 1}
-		return nil
-	})
+	ctx = contextutil.Default(ctx)
+	var img image.Image
+	err := b.verifyRootCapture(ctx, rect, func() (err error) {
+		img, err = b.grabRGBA(ctx, rect, nil)
+		return err
+	}, nil)
 	if err != nil {
 		return find.VerifiedTemplateCapture{}, err
 	}
-	return result, nil
+	return find.VerifiedTemplateCapture{Image: img, DesktopRect: rect, PixelScale: 1}, nil
+}
+
+const x11SmallChunkBytes = 32 << 10
+
+// A shorter working set suffices for small images. For larger frames
+// amortize socket reads over more pixels.
+func x11ImageChunkSize(size int) int {
+	if size <= 1<<20 {
+		return min(size, x11SmallChunkBytes)
+	}
+	return 128 << 10
 }
 
 // SampleVerifiedPixels reads desktop points in order from one verified root capture.
@@ -477,7 +545,13 @@ func (b *X11Backend) SampleVerifiedPixels(ctx context.Context, rect image.Rectan
 	}
 	// A sparse sample spread across a large area still needs one image
 	// reply, but only the sampled offsets need to survive the read.
-	if b != nil && len(points) > 0 && len(points) <= 64 && rect.Dx()*rect.Dy() >= 1<<20 && validateX11Rect(rect) == nil {
+	minPixels := 1 << 20
+	if b != nil && b.privateCaptureConn != nil {
+		// The private reader streams small replies too. Use it once the
+		// image would take at least twice the space of one sample buffer.
+		minPixels = 2 * x11SmallChunkBytes / 4
+	}
+	if b != nil && len(points) > 0 && len(points) <= 64 && rect.Dx()*rect.Dy() >= minPixels && validateX11Rect(rect) == nil {
 		if conn, ok := b.conn.(*x11.XgbConnection); ok {
 			return b.sampleWideX11Pixels(ctx, conn, rect, points)
 		}
@@ -524,7 +598,7 @@ func (b *X11Backend) sampleWideX11Pixels(ctx context.Context, conn *x11.XgbConne
 			if err := validateX11PixelLayout(depth, size, rect.Dx(), rect.Dy()); err != nil {
 				return err
 			}
-			buffer := make([]byte, 128<<10)
+			buffer := make([]byte, x11ImageChunkSize(size))
 			at := 0
 			var pixel [4]byte
 			for _, offset := range offsets {
@@ -644,7 +718,7 @@ func (b *X11Backend) withVerifiedRootPixels(ctx context.Context, rect image.Rect
 	var pixels []byte
 	var size image.Point
 	return b.verifyRootCapture(ctx, rect, func() (err error) {
-		pixels, size, err = b.grabRootPixels(ctx, rect, nil)
+		pixels, size, err = b.readRootPixels(ctx, rect, nil)
 		return err
 	}, func() error { return use(pixels, size) })
 }

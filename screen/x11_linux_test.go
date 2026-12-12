@@ -14,6 +14,7 @@ import (
 	"hash/crc32"
 	"image"
 	"image/color"
+	"image/draw"
 	"net"
 	"os"
 	"path/filepath"
@@ -224,6 +225,8 @@ func TestX11HeadlessServerScreenCaptureAndCanonicalRegionHashes(t *testing.T) {
 	if err != nil || full.Bounds() != image.Rect(0, 0, 1024, 768) {
 		t.Fatalf("full capture=%v %v", full.Bounds(), err)
 	}
+	checkX11StreamedSamples(t, display, full)
+	checkX11RawHash(t, display, b)
 	if _, err := b.Grab(ctx, image.Rect(32769, 0, 32770, 1)); err == nil {
 		t.Fatal("unrepresentable region accepted")
 	}
@@ -1056,5 +1059,59 @@ func TestX11RejectsTrailingPixelBytesBeforeDecodingOrHashing(t *testing.T) {
 	}
 	if hash, err := backend.GrabRegionHash(t.Context(), region); hash != 0 || err == nil || !strings.Contains(err.Error(), "trailing pixel bytes") {
 		t.Errorf("oversized pixel reply returned hash=%08x err=%v", hash, err)
+	}
+}
+
+func checkX11StreamedSamples(t *testing.T, display string, full image.Image) {
+	t.Helper()
+	backend, err := openX11RootCapture(t.Context(), display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	// Include the last pixel of one chunk and the first pixel of the
+	// next one, out of order with a duplicate and a nonzero origin.
+	rect := image.Rect(5, 7, 261, 263)
+	points := []image.Point{{260, 262}, {5, 39}, {260, 38}, {5, 7}, {5, 39}}
+	got, err := backend.SampleVerifiedPixels(t.Context(), rect, points)
+	if err != nil || len(got) != len(points) {
+		t.Fatalf("private X11 samples: %v, %v", got, err)
+	}
+	for i, p := range points {
+		if want := color.RGBAModel.Convert(full.At(p.X, p.Y)); got[i] != want {
+			t.Fatalf("pixel %v = %v, want %v", p, got[i], want)
+		}
+	}
+
+	// Check both chunk sizes and an incomplete last chunk.
+	// Alpha must remain opaque.
+	for _, region := range []image.Rectangle{rect, full.Bounds(), image.Rect(10, 12, 179, 119)} {
+		ref := image.NewRGBA(image.Rectangle{Max: region.Size()})
+		draw.Draw(ref, ref.Bounds(), full, region.Min, draw.Src)
+		sum, err := backend.GrabCanonicalHash(t.Context(), region)
+		if want := crc32.ChecksumIEEE(ref.Pix); err != nil || sum != want {
+			t.Fatalf("canonical hash %v: got %08x, want %08x: %v", region, sum, want, err)
+		}
+	}
+}
+
+func checkX11RawHash(t *testing.T, display string, backend *X11Backend) {
+	t.Helper()
+	conn, err := xgb.NewConnDisplay(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	root := xproto.Drawable(xproto.Setup(conn).DefaultScreen(conn).Root)
+	for _, size := range []image.Point{{256, 128}, {511, 512}, {513, 512}} {
+		wire, err := xproto.GetImage(conn, xproto.ImageFormatZPixmap, root, 3, 5, uint16(size.X), uint16(size.Y), ^uint32(0)).Reply()
+		if err != nil || wire == nil {
+			t.Fatalf("raw %v: %v", size, err)
+		}
+		rect := image.Rectangle{Max: size}.Add(image.Pt(3, 5))
+		got, err := backend.GrabRegionHash(t.Context(), rect)
+		if want := crc32.ChecksumIEEE(wire.Data); err != nil || got != want {
+			t.Fatalf("raw hash %v: got %08x, want %08x: %v", size, got, want, err)
+		}
 	}
 }

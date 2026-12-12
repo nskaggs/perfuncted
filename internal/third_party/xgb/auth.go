@@ -2,11 +2,11 @@ package xgb
 
 /*
 auth.go contains functions to facilitate the parsing of .Xauthority files.
-
-It is largely unmodified from the original XGB package that I forked.
 */
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -15,15 +15,13 @@ import (
 	"os"
 )
 
+const authorityFieldLimit = 256
+
 // readAuthority reads the X authority file for the DISPLAY.
 // If hostname == "" or hostname == "localhost",
 // then use the system's hostname (as returned by os.Hostname) instead.
 func readAuthority(hostname, display string) (
 	name string, data []byte, err error) {
-
-	// b is a scratch buffer to use and should be at least 256 bytes long
-	// (i.e. it should be able to hold a hostname).
-	b := make([]byte, 256)
 
 	// As per /usr/include/X11/Xauth.h.
 	const familyLocal = 256
@@ -46,45 +44,50 @@ func readAuthority(hostname, display string) (
 		fname = home + "/.Xauthority"
 	}
 
-	r, err := os.Open(fname)
+	file, err := os.Open(fname)
 	if err != nil {
 		return "", nil, err
 	}
-	defer r.Close()
-
+	defer file.Close()
+	// One field fits in the reader, including the largest permitted hostname.
+	r := bufio.NewReaderSize(file, authorityFieldLimit)
 	for {
-		var family uint16
-		if err := binary.Read(r, binary.BigEndian, &family); err != nil {
-			return "", nil, err
-		}
-
-		addr, err := getString(r, b)
+		family, err := authorityWord(r)
 		if err != nil {
 			return "", nil, err
 		}
 
-		disp, err := getString(r, b)
+		addr, err := peekAuthorityField(r)
 		if err != nil {
 			return "", nil, err
 		}
+		addrmatch := family == familyWild || (family == familyLocal && string(addr) == hostname)
+		_, _ = r.Discard(len(addr))
 
-		name0, err := getString(r, b)
+		disp, err := peekAuthorityField(r)
 		if err != nil {
 			return "", nil, err
 		}
+		match := addrmatch && (len(disp) == 0 || string(disp) == display)
+		_, _ = r.Discard(len(disp))
 
-		data0, err := getBytes(r, b)
+		protocol, err := peekAuthorityField(r)
 		if err != nil {
 			return "", nil, err
 		}
-
-		addrmatch := (family == familyWild) ||
-			(family == familyLocal && addr == hostname)
-		dispmatch := (disp == "") || (disp == display)
-
-		if addrmatch && dispmatch {
-			return name0, data0, nil
+		if match {
+			name = string(protocol)
 		}
+		_, _ = r.Discard(len(protocol))
+
+		cookie, err := peekAuthorityField(r)
+		if err != nil {
+			return "", nil, err
+		}
+		if match {
+			return name, bytes.Clone(cookie), nil
+		}
+		_, _ = r.Discard(len(cookie))
 	}
 }
 
@@ -108,24 +111,34 @@ func readAuthorityFromCookieHex(cookieHex string) (name string, data []byte, err
 	return "MIT-MAGIC-COOKIE-1", authData, nil
 }
 
-func getBytes(r io.Reader, b []byte) ([]byte, error) {
-	var n uint16
-	if err := binary.Read(r, binary.BigEndian, &n); err != nil {
-		return nil, err
-	} else if n > uint16(len(b)) {
-		return nil, errors.New("bytes too long for buffer")
+func authorityWord(r *bufio.Reader) (uint16, error) {
+	b, err := peekAuthorityBytes(r, 2)
+	if err != nil {
+		return 0, err
 	}
-
-	if _, err := io.ReadFull(r, b[0:n]); err != nil {
-		return nil, err
-	}
-	return b[0:n], nil
+	n := binary.BigEndian.Uint16(b)
+	_, _ = r.Discard(2)
+	return n, nil
 }
 
-func getString(r io.Reader, b []byte) (string, error) {
-	b, err := getBytes(r, b)
+// peekAuthorityField consumes the length. The caller must discard the
+// returned bytes after using them and before reading the next field.
+// Successful peeks guarantee that Discard can consume the full field.
+func peekAuthorityField(r *bufio.Reader) ([]byte, error) {
+	n, err := authorityWord(r)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return string(b), nil
+	if n > authorityFieldLimit {
+		return nil, errors.New("bytes too long for buffer")
+	}
+	return peekAuthorityBytes(r, int(n))
+}
+
+func peekAuthorityBytes(r *bufio.Reader, n int) ([]byte, error) {
+	b, err := r.Peek(n)
+	if err == io.EOF && len(b) > 0 {
+		err = io.ErrUnexpectedEOF
+	}
+	return b, err
 }

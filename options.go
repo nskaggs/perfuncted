@@ -58,18 +58,42 @@ const (
 	CapabilityAccessibility Capability = "accessibility"
 )
 
-var allCapabilities = []Capability{
-	CapabilityScreen,
-	CapabilityInput,
-	CapabilityInputObservation,
-	CapabilityWindows,
-	CapabilityOutputs,
-	CapabilityClipboard,
-	CapabilityAccessibility,
+// Capability order is also the storage order for opening a session.
+const (
+	screenIndex = iota
+	inputIndex
+	observationIndex
+	windowsIndex
+	outputsIndex
+	clipboardIndex
+	accessibilityIndex
+)
+
+var allCapabilities = [...]Capability{
+	screenIndex:        CapabilityScreen,
+	inputIndex:         CapabilityInput,
+	observationIndex:   CapabilityInputObservation,
+	windowsIndex:       CapabilityWindows,
+	outputsIndex:       CapabilityOutputs,
+	clipboardIndex:     CapabilityClipboard,
+	accessibilityIndex: CapabilityAccessibility,
+}
+
+type capabilityRequest uint8
+type capabilityRequests [len(allCapabilities)]capabilityRequest
+
+const (
+	unrequested capabilityRequest = iota
+	capabilityOptional
+	capabilityRequired
+)
+
+func capabilityIndex(cap Capability) int {
+	return slices.Index(allCapabilities[:], cap)
 }
 
 func validCapability(cap Capability) bool {
-	return slices.Contains(allCapabilities, cap)
+	return capabilityIndex(cap) >= 0
 }
 
 func capabilityOperations(cap Capability) []string {
@@ -276,8 +300,7 @@ type openConfig struct {
 	capabilitiesSelected bool
 	implicitCapabilities bool
 
-	required map[Capability]struct{}
-	optional map[Capability]struct{}
+	requests capabilityRequests
 
 	trace        bool
 	traceDelay   time.Duration
@@ -367,15 +390,12 @@ func WithRemoteDesktopInput(options input.RemoteDesktopOptions) Option {
 		if cfg.portalInput != nil {
 			return fmt.Errorf("perfuncted: %w: RemoteDesktop input options may be set once", ErrInvalidArgument)
 		}
-		if _, optional := cfg.optional[CapabilityInput]; optional {
+		if cfg.requests[inputIndex] == capabilityOptional {
 			return fmt.Errorf("perfuncted: %w: portal input cannot be optional", ErrInvalidArgument)
 		}
 		copy := options
 		cfg.portalInput = &copy
-		if cfg.required == nil {
-			cfg.required = make(map[Capability]struct{})
-		}
-		cfg.required[CapabilityInput] = struct{}{}
+		cfg.requests[inputIndex] = capabilityRequired
 		cfg.capabilitiesSelected = true
 		return nil
 	}
@@ -402,41 +422,29 @@ func selectManagedTarget(kind TargetKind, sessionConfig SessionConfig) Option {
 // Require requests capabilities that must open successfully. It copies the
 // requested capabilities when the option is created.
 func Require(capabilities ...Capability) Option {
-	return requestCapabilities(true, capabilities)
+	return requestCapabilities(capabilityRequired, capabilities)
 }
 
 // Optional requests capabilities whose failures remain inspectable through
 // Capability and Capabilities. It copies the requested capabilities when the
 // option is created.
 func Optional(capabilities ...Capability) Option {
-	return requestCapabilities(false, capabilities)
+	return requestCapabilities(capabilityOptional, capabilities)
 }
 
-func requestCapabilities(required bool, capabilities []Capability) Option {
+func requestCapabilities(request capabilityRequest, capabilities []Capability) Option {
 	capabilities = slices.Clone(capabilities)
 	return func(cfg *openConfig) error {
 		cfg.capabilitiesSelected = true
 		for _, cap := range capabilities {
-			if !validCapability(cap) {
+			i := capabilityIndex(cap)
+			if i < 0 {
 				return fmt.Errorf("perfuncted: %w: unknown capability %q", ErrInvalidArgument, cap)
 			}
-			if required {
-				if _, ok := cfg.optional[cap]; ok {
-					return fmt.Errorf("perfuncted: %w: capability %q cannot be both required and optional", ErrInvalidArgument, cap)
-				}
-				if cfg.required == nil {
-					cfg.required = make(map[Capability]struct{})
-				}
-				cfg.required[cap] = struct{}{}
-				continue
-			}
-			if _, ok := cfg.required[cap]; ok {
+			if old := cfg.requests[i]; old != unrequested && old != request {
 				return fmt.Errorf("perfuncted: %w: capability %q cannot be both required and optional", ErrInvalidArgument, cap)
 			}
-			if cfg.optional == nil {
-				cfg.optional = make(map[Capability]struct{})
-			}
-			cfg.optional[cap] = struct{}{}
+			cfg.requests[i] = request
 		}
 		return nil
 	}

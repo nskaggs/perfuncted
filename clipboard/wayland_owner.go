@@ -310,16 +310,16 @@ func (d *clipboardOwnerDevice) onEvent(opcode uint32, _ int, data []byte) {
 
 type clipboardOwnerSource struct {
 	wl.RawProxy
-	data        []byte
-	transfers   chan struct{}
-	active      sync.WaitGroup
-	shared      *sync.WaitGroup
-	canceled    bool
-	probePipe   atomic.Pointer[clipboardPipeIdentity]
-	probeServed bool
+	data          []byte
+	transfers     chan struct{}
+	active        sync.WaitGroup
+	shared        *sync.WaitGroup
+	canceled      bool
+	probeIdentity atomic.Pointer[clipboardProbeIdentity]
+	probeServed   bool
 }
 
-type clipboardPipeIdentity struct {
+type clipboardProbeIdentity struct {
 	device uint64
 	inode  uint64
 }
@@ -333,6 +333,28 @@ func (s *clipboardOwnerSource) drainTransfers() {
 
 func (s *clipboardOwnerSource) EventHasFD(opcode uint32) bool { return opcode == 0 }
 
+// startProbe attempts one nonblocking write only for the verifier's own
+// descriptor. Small pipe writes are atomic. A large stream can accept
+// data while the verifier finishes dispatching the sync reply. A partial
+// write leaves exactly the unwritten suffix for the bounded writer.
+func (s *clipboardOwnerSource) startProbe(fd int) (remaining []byte, complete bool) {
+	probe := s.probeIdentity.Load()
+	if probe == nil {
+		return s.data, false
+	}
+	var received unix.Stat_t
+	if unix.Fstat(fd, &received) != nil || received.Ino != probe.inode || received.Dev != probe.device {
+		return s.data, false
+	}
+	s.probeServed = true
+	s.probeIdentity.Store(nil)
+	n, err := unix.Write(fd, s.data)
+	if n > 0 {
+		return s.data[n:], n == len(s.data)
+	}
+	return s.data, err == nil && len(s.data) == 0
+}
+
 func (s *clipboardOwnerSource) onEvent(opcode uint32, fd int, data []byte) {
 	if opcode != 0 { // cancelled or invalid source event
 		s.canceled = true
@@ -344,23 +366,11 @@ func (s *clipboardOwnerSource) onEvent(opcode uint32, fd int, data []byte) {
 	}
 	select {
 	case s.transfers <- struct{}{}:
-		if probe := s.probePipe.Load(); probe != nil {
-			var received unix.Stat_t
-			if unix.Fstat(fd, &received) == nil && received.Ino == probe.inode && received.Dev == probe.device {
-				s.probeServed = true
-				s.probePipe.Store(nil)
-				// This is the verifier's own nonblocking pipe. Writes
-				// up to Linux PIPE_BUF fit atomically or return without
-				// writing. The verifier still checks all bytes and EOF.
-				if len(s.data) <= 4096 {
-					n, err := unix.Write(fd, s.data)
-					if n > 0 || err == nil {
-						_ = unix.Close(fd)
-						<-s.transfers
-						return
-					}
-				}
-			}
+		payload, complete := s.startProbe(fd)
+		if complete {
+			_ = unix.Close(fd)
+			<-s.transfers
+			return
 		}
 		active := &s.active
 		if s.shared != nil {
@@ -375,7 +385,7 @@ func (s *clipboardOwnerSource) onEvent(opcode uint32, fd int, data []byte) {
 			if err := out.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
 				return
 			}
-			_, _ = out.Write(s.data)
+			_, _ = out.Write(payload)
 		})
 	default:
 		_ = unix.Close(fd)

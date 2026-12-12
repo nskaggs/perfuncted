@@ -13,6 +13,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/clipboard"
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/output"
 	"github.com/nskaggs/perfuncted/v2/screen"
 	"github.com/nskaggs/perfuncted/v2/window"
@@ -86,15 +87,15 @@ func TestAdversarialCapabilityOperationsMatchBackend(t *testing.T) {
 func syntheticSupportedBundle() *bundleBase {
 	bundle := &bundleBase{
 		capability: CapabilityInput,
-		session: &sessionCore{ctx: context.Background(), capabilities: map[Capability]CapabilityStatus{
-			CapabilityInput: {
+		session: &sessionCore{ctx: context.Background(), capabilities: capabilityTable{
+			inputIndex: {
 				Capability: CapabilityInput, Available: true, Backend: "*input.WlVirtualBackend",
 				Operations:  []string{"keyboard", "click", "pointer", "scroll", "sync", "pointer-location", "pointer-coordinate-space"},
 				Diagnostics: []string{"wayland", "keyboard active", "pointer active"},
 			},
 		}},
 	}
-	bundle.cacheOperations(bundle.session.capabilities[CapabilityInput].Operations)
+	bundle.cacheOperations(bundle.session.capabilities[inputIndex].Operations)
 	return bundle
 }
 
@@ -141,9 +142,9 @@ func TestBundleCapabilityLookupRetainsPublicSnapshotIsolation(t *testing.T) {
 func TestSessionStaticOperationContractRemainsFixed(t *testing.T) {
 	b := syntheticSupportedBundle()
 	b.session.capabilitiesMu.Lock()
-	status := b.session.capabilities[CapabilityInput]
+	status := b.session.capabilities[inputIndex]
 	status.Operations = []string{"different-operation"}
-	b.session.capabilities[CapabilityInput] = status
+	b.session.capabilities[inputIndex] = status
 	b.session.capabilitiesMu.Unlock()
 	if err := b.checkAvailable("keyboard", true); err != nil {
 		t.Fatalf("cached keyboard support unexpectedly disappeared: %v", err)
@@ -163,7 +164,7 @@ func TestAccessibilityOperationSupportRemainsDynamic(t *testing.T) {
 	b := syntheticSupportedBundle()
 	b.capability = CapabilityAccessibility
 	b.cacheOperations([]string{"find"}) // must be ignored for dynamic accessibility
-	b.session.capabilities[CapabilityAccessibility] = CapabilityStatus{
+	b.session.capabilities[accessibilityIndex] = CapabilityStatus{
 		Capability: CapabilityAccessibility,
 		Operations: []string{"find"},
 		Available:  true,
@@ -172,9 +173,9 @@ func TestAccessibilityOperationSupportRemainsDynamic(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.session.capabilitiesMu.Lock()
-	status := b.session.capabilities[CapabilityAccessibility]
+	status := b.session.capabilities[accessibilityIndex]
 	status.Operations = []string{"snapshot"}
-	b.session.capabilities[CapabilityAccessibility] = status
+	b.session.capabilities[accessibilityIndex] = status
 	b.session.capabilitiesMu.Unlock()
 	if err := b.checkAvailable("find", true); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("stale accessibility support was used: %v", err)
@@ -632,5 +633,79 @@ func TestClipboardSetRejectsAuthorityLoss(t *testing.T) {
 				t.Fatalf("mode %s returned %v; backend calls %d, want %d", mode, err, backend.calls, calls)
 			}
 		})
+	}
+}
+
+func TestRepeatedMediumOperationsKeepSeparateDeadlines(t *testing.T) {
+	owner, closeOwner := context.WithCancel(t.Context())
+	defer closeOwner()
+	batch, release := contextutil.WithRepeatedOperations(t.Context())
+	defer release()
+	scope := operationScope{ctx: batch, explicit: true, core: &sessionCore{ctx: owner}}
+	first, finish, err := scope.begin(scopeMedium, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(&err)
+	if first.Err() != context.Canceled || batch.Err() != nil || err != nil {
+		t.Fatal("finishing a command must cancel only that command")
+	}
+	second, end, err := scope.begin(scopeMedium, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end(&err)
+	if _, ok := second.Deadline(); !ok || second.Err() != nil || second == first {
+		t.Fatal("second command did not receive its own active deadline")
+	}
+	closeOwner()
+	select {
+	case <-second.Done():
+		if !errors.Is(context.Cause(second), ErrSessionClosed) {
+			t.Fatalf("unexpected cause %v", context.Cause(second))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("session close did not reach the active command")
+	}
+	if _, _, err := scope.begin(scopeMedium, 0); !errors.Is(err, ErrSessionClosed) {
+		t.Fatalf("closed session admitted a later command, err=%v", err)
+	}
+}
+
+func TestCapabilitySnapshotKeepsIndependentSlices(t *testing.T) {
+	s := &sessionCore{capabilities: capabilityTable{
+		inputIndex:   {Capability: CapabilityInput, Available: true, Operations: []string{"keyboard"}, Diagnostics: []string{"ready"}},
+		windowsIndex: {Capability: CapabilityWindows, Operations: []string{"move"}, Diagnostics: []string{}},
+	}}
+	all := s.Capabilities()
+	order := []Capability{CapabilityScreen, CapabilityInput, CapabilityInputObservation, CapabilityWindows, CapabilityOutputs, CapabilityClipboard, CapabilityAccessibility}
+	if len(all) != len(order) {
+		t.Fatalf("got %d capability statuses", len(all))
+	}
+	for i, key := range order {
+		if all[i].Capability != key || s.Capability(key).Capability != key {
+			t.Fatalf("incorrect capability at %d", i)
+		}
+	}
+	inputStatus := &all[inputIndex]
+	inputStatus.Operations = append(inputStatus.Operations, "click")
+	if inputStatus.Diagnostics[0] != "ready" {
+		t.Fatal("appending an operation changed diagnostics")
+	}
+	inputStatus.Diagnostics = append(inputStatus.Diagnostics, "updated")
+	if all[windowsIndex].Operations[0] != "move" {
+		t.Fatal("appending diagnostics changed another capability")
+	}
+	inputStatus.Operations[0] = "changed"
+	inputStatus.Diagnostics[0] = "changed"
+	again := s.Capabilities()[inputIndex]
+	if !slices.Equal(again.Operations, []string{"keyboard"}) || !slices.Equal(again.Diagnostics, []string{"ready"}) {
+		t.Fatal("snapshot retained caller mutations")
+	}
+	if all[windowsIndex].Diagnostics == nil || all[screenIndex].Diagnostics != nil {
+		t.Fatal("snapshot lost nil versus empty distinction")
+	}
+	if s.Has("unknown") || s.Capability("unknown").Capability != "unknown" {
+		t.Fatal("unknown capability acquired a valid entry")
 	}
 }

@@ -626,7 +626,7 @@ func inputCmd(
 	click.Flags().IntVar(&clickRepeat, "repeat", 1, "positive repeat count")
 	click.Flags().StringVar(&clickDelayFlag, "delay", "0", "non-negative delay between clicks")
 
-	var x1, y1, x2, y2 int
+	var gesture pointerDrag
 	drag := &cobra.Command{
 		Use:   "drag",
 		Short: "Drag from one coordinate to another (press, move, release)",
@@ -639,29 +639,14 @@ func inputCmd(
 			if validationErr := validateMotionFlags(cmd, opts); validationErr != nil {
 				return validationErr
 			}
-			pf, err := openPointer(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			if opts.Duration == 0 {
-				err = pf.Input().WithContext(cmd.Context()).DragAndDrop(x1, y1, x2, y2)
-			} else {
-				err = pf.Input().WithContext(cmd.Context()).DragAndDropSmooth(image.Point{X: x1, Y: y1}, image.Point{X: x2, Y: y2}, opts)
-			}
-			if err != nil {
-				return err
-			}
-			if err := syncIf(cmd.Context(), pf); err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "dragged %d,%d to %d,%d\n", x1, y1, x2, y2)
+			gesture.motion = opts
+			return gesture.run(cmd.Context(), openPointer, cmd.OutOrStdout(), cfg)
 		},
 	}
-	decimalIntVar(drag.Flags(), &x1, "x1", 0, "start x")
-	decimalIntVar(drag.Flags(), &y1, "y1", 0, "start y")
-	decimalIntVar(drag.Flags(), &x2, "x2", 0, "end x")
-	decimalIntVar(drag.Flags(), &y2, "y2", 0, "end y")
+	decimalIntVar(drag.Flags(), &gesture.x1, "x1", 0, "start x")
+	decimalIntVar(drag.Flags(), &gesture.y1, "y1", 0, "start y")
+	decimalIntVar(drag.Flags(), &gesture.x2, "x2", 0, "end x")
+	decimalIntVar(drag.Flags(), &gesture.y2, "y2", 0, "end y")
 	_ = drag.MarkFlagRequired("x1")
 	_ = drag.MarkFlagRequired("y1")
 	_ = drag.MarkFlagRequired("x2")
@@ -1401,4 +1386,63 @@ func restoreChooserClipboard(ctx context.Context, pf *perfuncted.Session, path, 
 		return fmt.Errorf("restore clipboard: %w", err)
 	}
 	return nil
+}
+
+type pointerDrag struct {
+	x1, y1, x2, y2 int
+	motion         input.MotionOptions
+}
+
+// Only plain coordinate pairs take the short path. Leave motion options,
+// repeated flags and invalid arguments to the regular command parser.
+func exactX11Drag(args []string) (pointerDrag, bool) {
+	var d pointerDrag
+	if len(args) != 9 || args[0] != "drag" || !plainX11Environment() {
+		return d, false
+	}
+	seen := 0
+	for i := 1; i < len(args); i += 2 {
+		var coord *int
+		switch args[i] {
+		case "--x1":
+			coord = &d.x1
+			seen |= 1
+		case "--y1":
+			coord = &d.y1
+			seen |= 2
+		case "--x2":
+			coord = &d.x2
+			seen |= 4
+		case "--y2":
+			coord = &d.y2
+			seen |= 8
+		default:
+			return d, false
+		}
+		if err := (*decimalGeometryValue)(coord).Set(args[i+1]); err != nil {
+			return d, false
+		}
+	}
+	return d, seen == 15
+}
+
+func (d pointerDrag) run(ctx context.Context, open sessionOpener, out io.Writer, cfg *cliConfig) error {
+	pf, err := open(ctx)
+	if err != nil {
+		return err
+	}
+	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	scoped := pf.Input().WithContext(ctx)
+	if d.motion.Duration == 0 {
+		err = scoped.DragAndDrop(d.x1, d.y1, d.x2, d.y2) //nolint:contextcheck // The scoped handle already binds the caller context.
+	} else {
+		err = scoped.DragAndDropSmooth(image.Pt(d.x1, d.y1), image.Pt(d.x2, d.y2), d.motion) //nolint:contextcheck // The scoped handle already binds the caller context.
+	}
+	if err != nil {
+		return err
+	}
+	if err := inputCommandSync(cfg)(ctx, pf); err != nil {
+		return err
+	}
+	return writeCLIOutput(out, "dragged %d,%d to %d,%d\n", d.x1, d.y1, d.x2, d.y2)
 }

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -69,6 +70,7 @@ type wlKeyboard struct {
 	keyDelay      time.Duration     // optional hold/inter-key pacing, fixed at creation
 	held          map[string]uint32 // non-modifier held keys: canonical name → keycode
 	warmupPending bool
+	startupSeat   atomic.Uint32
 	// lastKeymap caches the most recently uploaded keymap text to avoid
 	// re-uploading identical keymaps repeatedly.
 	// lastMu protects lastKeymap.
@@ -83,7 +85,24 @@ func newWlKeyboard(cancel context.Context, ctx *wl.Context, registry *wl.Registr
 	if err != nil {
 		return nil, err
 	}
+	k := &wlKeyboard{ctx: ctx, held: make(map[string]uint32), keyDelay: delay}
+	k.warmupPending = contextutil.KeyboardCommandStartup(cancel)
 	seat := &wl.RawProxy{}
+	if k.warmupPending {
+		// The initial capabilities event from this bind precedes any
+		// update caused by creating our virtual keyboard. Once the seat
+		// reports no keyboard, keep the settling delay for this command.
+		seat.OnEvent = func(opcode uint32, _ int, data []byte) {
+			const keyboardCapability = 1 << 1
+			if opcode == 0 && len(data) == 4 {
+				if wl.Uint32(data)&keyboardCapability == 0 {
+					k.startupSeat.Store(startupSeatWithoutKeyboard)
+				} else {
+					k.startupSeat.CompareAndSwap(startupSeatUnknown, startupSeatWithKeyboard)
+				}
+			}
+		}
+	}
 	ctx.Register(seat)
 	if err := registry.BindContext(cancel, seatID, "wl_seat", 1, seat.ID()); err != nil {
 		return nil, fmt.Errorf("bind wl_seat: %w", err)
@@ -95,7 +114,6 @@ func newWlKeyboard(cancel context.Context, ctx *wl.Context, registry *wl.Registr
 		return nil, fmt.Errorf("bind virtual keyboard manager: %w", err)
 	}
 
-	k := &wlKeyboard{ctx: ctx, held: make(map[string]uint32), keyDelay: delay}
 	k.kbd = &wl.RawProxy{}
 	ctx.Register(k.kbd)
 
@@ -111,8 +129,7 @@ func newWlKeyboard(cancel context.Context, ctx *wl.Context, registry *wl.Registr
 
 	// Prime the compositor seat. Some headless compositors drop the first key
 	// event if the seat's keyboard state has not been initialised yet.
-	if contextutil.KeyboardCommandStartup(cancel) {
-		k.warmupPending = true
+	if k.warmupPending {
 		return k, nil
 	}
 	if err := k.warmupContext(cancel); err != nil {
@@ -122,6 +139,12 @@ func newWlKeyboard(cancel context.Context, ctx *wl.Context, registry *wl.Registr
 }
 
 var errKeyboardWarmupSync = errors.New("keyboard warmup round-trip")
+
+const (
+	startupSeatUnknown uint32 = iota
+	startupSeatWithoutKeyboard
+	startupSeatWithKeyboard
+)
 
 func (k *wlKeyboard) warmupContext(ctx context.Context) error {
 	return k.warmupWithKeymap(ctx, xkbModsOnly())
@@ -142,10 +165,12 @@ func (k *wlKeyboard) warmupWithKeymap(ctx context.Context, keymap string) error 
 		if err := wire.RoundTripContext(ctx); err != nil {
 			return errors.Join(fmt.Errorf("%w: %w", errKeyboardWarmupSync, err), ctx.Err(), k.cleanupSendKey(ctx, kcShift))
 		}
-		// The display reply covers compositor processing. Give focused
-		// clients time to receive the initial keyboard state as well.
-		if err := sleepContext(ctx, 2*time.Millisecond); err != nil {
-			return errors.Join(err, ctx.Err(), k.cleanupSendKey(ctx, kcShift))
+		// The display reply covers compositor processing. Give clients
+		// time to attach if the seat did not already have a keyboard.
+		if !k.warmupPending || k.startupSeat.Load() != startupSeatWithKeyboard {
+			if err := sleepContext(ctx, 2*time.Millisecond); err != nil {
+				return errors.Join(err, ctx.Err(), k.cleanupSendKey(ctx, kcShift))
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {

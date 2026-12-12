@@ -80,18 +80,28 @@ type checkedReplySlot struct {
 	err    error
 }
 
-// NewCheckedReplyBatch prepares checked reply cookies that share one
-// completion signal. Replies and protocol errors still belong to each cookie.
-func (c *Conn) NewCheckedReplyBatch(cookies []*Cookie) {
-	group := &checkedReplyGroup{done: make(chan struct{}), remaining: len(cookies)}
-	slots := make([]checkedReplySlot, len(cookies))
+// CheckedReplyBatch owns one slot per request. Queue the embedded cookies
+// directly so the writer needs no duplicate slice of pointers.
+type CheckedReplyBatch struct {
+	slots []checkedReplySlot
+}
+
+// Cookie returns the checked cookie at the given wire position.
+func (b CheckedReplyBatch) Cookie(i int) *Cookie {
+	return &b.slots[i].cookie
+}
+
+// NewCheckedReplyBatch prepares cookies with a shared completion signal.
+// Replies and protocol errors still belong to each cookie.
+func (c *Conn) NewCheckedReplyBatch(count int) CheckedReplyBatch {
+	group := &checkedReplyGroup{done: make(chan struct{}), remaining: count}
+	slots := make([]checkedReplySlot, count)
 	for i := range slots {
 		slot := &slots[i]
 		slot.group = group
-		slot.cookie.conn = c
-		slot.cookie.batch = slot
-		cookies[i] = &slot.cookie
+		slot.cookie = Cookie{conn: c, batch: slot}
 	}
+	return CheckedReplyBatch{slots: slots}
 }
 
 // InlineReply is a completed checked reply with an owned wire frame.
@@ -104,15 +114,24 @@ type InlineReply struct {
 const InlineReadLimit = 6
 
 type inlineReadBatch struct {
-	wire    [128]byte
-	group   checkedReplyGroup
-	slots   [InlineReadLimit]checkedReplySlot
-	cookies [InlineReadLimit]*Cookie
+	wire  [128]byte
+	group checkedReplyGroup
+	slots [InlineReadLimit]checkedReplySlot
 }
 
 // ReadInlineBatch runs a checked batch using connection-owned completion
 // slots. Responses are drained and transferred before releasing the writer.
 func (c *Conn) ReadInlineBatch(wire []byte, replies []InlineReply) bool {
+	return c.readInlineBatch(wire, replies, false)
+}
+
+// ReadInlineBatchAfterVoid uses the checked reads to fence the first request.
+// The first completion belongs to the void and can carry its own error.
+func (c *Conn) ReadInlineBatchAfterVoid(wire []byte, replies []InlineReply) bool {
+	return len(replies) > 1 && c.readInlineBatch(wire, replies, true)
+}
+
+func (c *Conn) readInlineBatch(wire []byte, replies []InlineReply, firstVoid bool) bool {
 	if !c.IsInline() || len(replies) == 0 || len(replies) > InlineReadLimit {
 		return false
 	}
@@ -124,16 +143,16 @@ func (c *Conn) ReadInlineBatch(wire []byte, replies []InlineReply) bool {
 			slot := &batch.slots[i]
 			slot.group = &batch.group
 			slot.cookie = Cookie{conn: c, batch: slot}
-			batch.cookies[i] = &slot.cookie
 		}
 		c.inlineReads = batch
 	}
 	batch := c.inlineReads
+	batch.slots[0].void = firstVoid
 	batch.group.remaining = len(replies)
 	// Keep transient request builders off the heap when the socket writes.
 	// The writer lock owns the buffer until the checked exchange finishes.
 	requestBytes := append(batch.wire[:0], wire...)
-	c.submitInlineLocked(&request{buf: requestBytes, batch: batch.cookies[:len(replies)]})
+	c.submitInlineLocked(&request{buf: requestBytes, batch: batch.slots[:len(replies)]})
 	complete := batch.group.remaining == 0
 	if !complete && !c.writesDone && !c.closeStarted.Load() {
 		c.finishInline()

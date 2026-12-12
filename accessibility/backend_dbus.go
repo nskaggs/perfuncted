@@ -122,8 +122,8 @@ func openRuntime(ctx context.Context, rt env.Runtime, generation uint64) (Backen
 	backend := &dbusBackend{
 		runtime: rt, session: session, access: access, generation: generation,
 		cache:      make(map[string]cachedSnapshot),
-		cacheItems: make(map[NodeID]cacheItem), cacheApps: make(map[string]bool),
-		incarnations: make(map[objectIdentity]uint64), parents: make(map[objectIdentity]objectIdentity),
+		cacheItems: make(providerCacheItems), cacheApps: make(map[string]bool),
+		incarnations: make(map[objectIdentity]uint64), parents: make(map[string]map[string]objectIdentity),
 		toolkits:    make(map[string]string),
 		subscribers: make(map[uint64]*eventSubscriber),
 	}
@@ -150,11 +150,10 @@ type dbusBackend struct {
 	disconnected        bool
 	closed              bool
 	cache               map[string]cachedSnapshot
-	// cacheItems is the optional upstream AT-SPI cache. It is keyed by the
-	// complete object reference, so objects from different application buses
-	// cannot collide. The local snapshot cache remains a short-lived response
-	// optimization; cacheItems is refreshed by Cache.GetItems and signals.
-	cacheItems map[NodeID]cacheItem
+	// cacheItems holds the optional AT-SPI cache. A complete provider refresh
+	// replaces only that provider's entries. Each entry retains its object
+	// generation and incarnation for handle validation.
+	cacheItems providerCacheItems
 	// cacheChildrenIndex is a lazy, sorted child lookup derived from cacheItems,
 	// and cacheChildrenIndexGen is the cache generation it was built from. The
 	// index is keyed only by bus name and object path, so without the generation a
@@ -164,10 +163,11 @@ type dbusBackend struct {
 	cacheChildrenIndexGen uint64
 	cacheApps             map[string]bool
 	// incarnations prevent a reused object path from reviving IDs issued for a
-	// removed object. parents records the latest observed ancestry for subtree
-	// revocation; cacheItems supplies ancestry only when no direct edge is known.
+	// removed object. parents groups observed ancestry by the child's bus.
+	// Parent identities retain their own bus for embedded foreign objects.
 	incarnations             map[objectIdentity]uint64
-	parents                  map[objectIdentity]objectIdentity
+	parents                  map[string]map[string]objectIdentity
+	parentCount              int
 	parentTrackingIncomplete bool
 	toolkits                 map[string]string
 	eventsMu                 sync.Mutex
@@ -213,6 +213,7 @@ func (b *dbusBackend) Invalidate(_ NodeID) {
 	b.cacheChildrenIndex = nil
 	b.cacheChildrenIndexGen = 0
 	b.incarnations, b.parents = nil, nil
+	b.parentCount = 0
 	b.parentTrackingIncomplete = false
 	b.mu.Unlock()
 }
@@ -221,14 +222,15 @@ func (b *dbusBackend) incarnationLocked(id objectIdentity) uint64 {
 	if b.incarnations == nil {
 		b.incarnations = make(map[objectIdentity]uint64)
 	}
-	if b.incarnations[id] == 0 {
-		if len(b.incarnations) >= maxTrackedObjects {
-			b.parentTrackingIncomplete = true
-			return 1
-		}
-		b.incarnations[id] = 1
+	if current := b.incarnations[id]; current != 0 {
+		return current
 	}
-	return b.incarnations[id]
+	if len(b.incarnations) >= maxTrackedObjects {
+		b.parentTrackingIncomplete = true
+		return 1
+	}
+	b.incarnations[id] = 1
+	return 1
 }
 
 func (b *dbusBackend) nodeIDLocked(ref objectRef) NodeID {
@@ -259,13 +261,29 @@ func (b *dbusBackend) recordParentLocked(child, parent cacheObjectRef) {
 		b.incarnations = make(map[objectIdentity]uint64)
 	}
 	if b.parents == nil {
-		b.parents = make(map[objectIdentity]objectIdentity)
+		b.parents = make(map[string]map[string]objectIdentity)
 	}
-	if _, exists := b.parents[childIdentity]; !exists && len(b.parents) >= maxTrackedObjects {
-		b.parentTrackingIncomplete = true
-		return
+	provider := b.parents[childIdentity.busName]
+	previous, exists := provider[childIdentity.objectPath]
+	if !exists {
+		if b.parentCount >= maxTrackedObjects {
+			b.parentTrackingIncomplete = true
+			return
+		}
+		if provider == nil {
+			provider = make(map[string]objectIdentity)
+			b.parents[childIdentity.busName] = provider
+		}
+		b.parentCount++
 	}
-	b.parents[childIdentity] = parentIdentity
+	if previous != parentIdentity {
+		if cache := b.cacheItems[childIdentity.busName]; cache.ancestryVerified {
+			cache.ancestryVerified = false
+			cache.localChildCounts = nil
+			b.cacheItems[childIdentity.busName] = cache
+		}
+	}
+	provider[childIdentity.objectPath] = parentIdentity
 }
 
 func effectiveIncarnation(id NodeID) uint64 {
@@ -299,18 +317,34 @@ func (b *dbusBackend) revokeObjectLocked(root objectIdentity) bool {
 	if !b.canTrackRevokedObjectsLocked(removed) {
 		return false
 	}
-	b.detachForeignParentEdgesLocked(removed)
-	b.adjustCachedChildrenForRevocationLocked(removed)
+	b.detachForeignParentEdgesLocked(root.busName, removed)
+	cacheIDs := b.prepareCacheRevocationLocked(root.busName, removed)
+	cache := b.cacheItems[root.busName]
 	for identity := range removed {
 		current := b.incarnationLocked(identity)
 		b.incarnations[identity] = current + 1
-		delete(b.parents, identity)
-	}
-	for id := range b.cacheItems {
-		identity := objectIdentity{busName: id.BusName, objectPath: id.ObjectPath}
-		if _, ok := removed[identity]; ok {
-			delete(b.cacheItems, id)
+		provider := b.parents[identity.busName]
+		if parent, exists := provider[identity.objectPath]; exists {
+			if cache.localChildCounts != nil && parent.busName == root.busName {
+				if count := cache.localChildCounts[parent.objectPath]; count > 1 {
+					cache.localChildCounts[parent.objectPath] = count - 1
+				} else {
+					delete(cache.localChildCounts, parent.objectPath)
+				}
+			}
+			delete(provider, identity.objectPath)
+			b.parentCount--
+			if len(provider) == 0 {
+				delete(b.parents, identity.busName)
+			}
 		}
+	}
+	provider := cache.items
+	for _, id := range cacheIDs {
+		delete(provider, id)
+	}
+	if len(provider) == 0 {
+		delete(b.cacheItems, root.busName)
 	}
 	b.cacheChildrenIndex = nil
 	b.cacheChildrenIndexGen = 0
@@ -319,6 +353,20 @@ func (b *dbusBackend) revokeObjectLocked(root objectIdentity) bool {
 }
 
 func (b *dbusBackend) removedObjectTreeLocked(root objectIdentity) map[objectIdentity]struct{} {
+	removed := map[objectIdentity]struct{}{root: {}}
+	parents := b.parents[root.busName]
+	cache := b.cacheItems[root.busName]
+	cached := cache.items
+	if cache.ancestryVerified {
+		cached = nil
+	}
+	if cache.localChildCounts != nil {
+		if cache.localChildCounts[root.objectPath] == 0 {
+			return removed
+		}
+	} else if !hasLocalChild(root, parents, cached) {
+		return removed
+	}
 	// Descendants on a different bus keep their handles. Index only paths
 	// in the affected application, with one shared backing array for edges.
 	type childLink struct {
@@ -333,16 +381,15 @@ func (b *dbusBackend) removedObjectTreeLocked(root objectIdentity) map[objectIde
 			children[parent.objectPath] = len(links) - 1
 		}
 	}
-	for child, parent := range b.parents {
-		add(child, parent)
+	for path, parent := range parents {
+		add(objectIdentity{busName: root.busName, objectPath: path}, parent)
 	}
-	for _, item := range b.cacheItems {
-		child := objectIdentity{busName: item.Object.BusName, objectPath: string(item.Object.ObjectPath)}
-		if _, observed := b.parents[child]; !observed {
+	for _, item := range cached {
+		child := objectIdentity{busName: root.busName, objectPath: string(item.Object.ObjectPath)}
+		if _, observed := parents[child.objectPath]; !observed {
 			add(child, cacheParentIdentity(item.Parent))
 		}
 	}
-	removed := map[objectIdentity]struct{}{root: {}}
 	queue := []string{root.objectPath}
 	for i := 0; i < len(queue); i++ {
 		for link := children[queue[i]]; link != 0; link = links[link].next {
@@ -357,23 +404,52 @@ func (b *dbusBackend) removedObjectTreeLocked(root objectIdentity) map[objectIde
 	return removed
 }
 
-func (b *dbusBackend) detachForeignParentEdgesLocked(removed map[objectIdentity]struct{}) {
-	affectedApplications := make(map[string]struct{})
-	for child, parent := range b.parents {
-		if child.busName == parent.busName {
-			continue
-		}
-		if _, parentRemoved := removed[parent]; parentRemoved {
-			delete(b.parents, child)
-			affectedApplications[child.busName] = struct{}{}
+func hasLocalChild(root objectIdentity, parents map[string]objectIdentity, cached map[NodeID]cacheItem) bool {
+	for _, parent := range parents {
+		if parent == root {
+			return true
 		}
 	}
-	for id, item := range b.cacheItems {
-		child := objectIdentity{busName: id.BusName, objectPath: id.ObjectPath}
-		parent := cacheParentIdentity(item.Parent)
-		if child.busName != parent.busName {
+	for _, item := range cached {
+		if item.Parent.BusName == root.busName && string(item.Parent.ObjectPath) == root.objectPath {
+			if _, observed := parents[string(item.Object.ObjectPath)]; !observed {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (b *dbusBackend) detachForeignParentEdgesLocked(owner string, removed map[objectIdentity]struct{}) {
+	affectedApplications := make(map[string]struct{})
+	for bus, provider := range b.parents {
+		if bus == owner {
+			continue
+		}
+		for path, parent := range provider {
+			if parent.busName != owner {
+				continue
+			}
 			if _, parentRemoved := removed[parent]; parentRemoved {
-				affectedApplications[child.busName] = struct{}{}
+				delete(provider, path)
+				b.parentCount--
+				affectedApplications[bus] = struct{}{}
+			}
+		}
+		if len(provider) == 0 {
+			delete(b.parents, bus)
+		}
+	}
+	for bus, provider := range b.cacheItems {
+		if bus == owner || provider.ancestryVerified {
+			continue
+		}
+		for _, item := range provider.items {
+			if item.Parent.BusName == owner {
+				if _, parentRemoved := removed[cacheParentIdentity(item.Parent)]; parentRemoved {
+					affectedApplications[bus] = struct{}{}
+					break
+				}
 			}
 		}
 	}
@@ -394,28 +470,54 @@ func (b *dbusBackend) canTrackRevokedObjectsLocked(removed map[objectIdentity]st
 	return len(b.incarnations)+newIncarnations <= maxTrackedObjects
 }
 
-func (b *dbusBackend) adjustCachedChildrenForRevocationLocked(removed map[objectIdentity]struct{}) {
+// prepareCacheRevocationLocked checks cached ancestry, adjusts surviving
+// parents, and records the cache keys that revocation must delete.
+func (b *dbusBackend) prepareCacheRevocationLocked(owner string, removed map[objectIdentity]struct{}) []NodeID {
 	// Recorded parents are already indexed. Keep a separate entry only for
 	// a child whose ancestry comes from the cache alone.
 	cacheParents := make(map[objectIdentity]objectIdentity)
-	for id, item := range b.cacheItems {
-		child := objectIdentity{busName: id.BusName, objectPath: id.ObjectPath}
-		parent := cacheParentIdentity(item.Parent)
-		observed, known := b.parents[child]
-		if !known {
-			observed, known = cacheParents[child]
-		}
-		if known {
-			if observed != parent {
-				b.invalidateCacheApplicationLocked(child.busName)
+	var cacheIDs []NodeID
+	for bus, provider := range b.cacheItems {
+		if provider.ancestryVerified {
+			if bus == owner {
+				for child := range removed {
+					id := NodeID{BusName: bus, ObjectPath: child.objectPath, Generation: b.generation, Incarnation: b.incarnations[child]}
+					if _, exists := provider.items[id]; exists {
+						cacheIDs = append(cacheIDs, id)
+					}
+				}
 			}
 			continue
 		}
-		cacheParents[child] = parent
+		parents := b.parents[bus]
+		for id, item := range provider.items {
+			child := objectIdentity{busName: bus, objectPath: id.ObjectPath}
+			if _, revoked := removed[child]; revoked {
+				cacheIDs = append(cacheIDs, id)
+			}
+			parent := cacheParentIdentity(item.Parent)
+			observed, known := parents[id.ObjectPath]
+			if !known {
+				observed, known = cacheParents[child]
+			}
+			if known {
+				if observed != parent {
+					b.invalidateCacheApplicationLocked(bus)
+					break
+				}
+				continue
+			}
+			cacheParents[child] = parent
+		}
 	}
+	b.adjustRevokedChildCountsLocked(removed, cacheParents)
+	return cacheIDs
+}
+
+func (b *dbusBackend) adjustRevokedChildCountsLocked(removed map[objectIdentity]struct{}, cacheParents map[objectIdentity]objectIdentity) {
 	removedChildrenByParent := make(map[objectIdentity]int)
 	for child := range removed {
-		parent, known := b.parents[child]
+		parent, known := b.parents[child.busName][child.objectPath]
 		if !known {
 			parent, known = cacheParents[child]
 		}
@@ -440,11 +542,9 @@ func (b *dbusBackend) invalidateCacheApplicationLocked(busName string) {
 	if b.cacheApps != nil {
 		b.cacheApps[busName] = false
 	}
-	for id := range b.cacheItems {
-		if id.BusName == busName {
-			delete(b.cacheItems, id)
-		}
-	}
+	// Revocation can invalidate a provider while iterating its cache.
+	clear(b.cacheItems[busName].items)
+	delete(b.cacheItems, busName)
 	b.cache = nil
 }
 

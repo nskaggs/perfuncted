@@ -1,7 +1,6 @@
 package perfuncted
 
 import (
-	"context"
 	"fmt"
 	"io"
 
@@ -43,15 +42,11 @@ func newSessionForTesting(
 	}
 
 	session := &sessionCore{
-		capabilities: make(
-			map[Capability]CapabilityStatus,
-			len(allCapabilities),
-		),
 		closeDone:  make(chan struct{}),
 		env:        env.FromEnviron([]string{}),
 		targetKind: TargetExplicit,
 	}
-	session.ctx, session.cancel = context.WithCancel(context.Background())
+	session.initLifetime()
 	// Test sessions retain a bounded action history without writing to the
 	// caller's output. This makes opt-in failure bundles useful by default.
 	session.tracer = diagnostic.NewTracer(io.Discard, nil, 0)
@@ -77,7 +72,7 @@ func newSessionForTesting(
 		CapabilityClipboard:     clipboardBackend,
 		CapabilityAccessibility: accessibilityImpl,
 	}
-	for _, capability := range allCapabilities {
+	for i, capability := range allCapabilities[:] {
 		backend := backends[capability]
 		available := !util.IsNil(backend)
 		status := CapabilityStatus{
@@ -91,7 +86,7 @@ func newSessionForTesting(
 			status.Operations = supportedOperations(capability, backend)
 			status.Diagnostics = backendDiagnostics(backend)
 		}
-		session.capabilities[capability] = status
+		session.capabilities[i] = status
 	}
 	session.cacheResolvedBundleOperations()
 	return session

@@ -219,6 +219,13 @@ func (m *MockConnection) Setup() *xproto.SetupInfo {
 	}
 	return &xproto.SetupInfo{MinKeycode: 8, MaxKeycode: 255}
 }
+func (m *MockConnection) KeyboardRange() (xproto.Keycode, xproto.Keycode, bool) {
+	setup := m.Setup()
+	if setup == nil {
+		return 0, 0, false
+	}
+	return setup.MinKeycode, setup.MaxKeycode, true
+}
 func (m *MockConnection) InitRandR() error {
 	if m.InitRandRFunc != nil {
 		return m.InitRandRFunc()
@@ -382,4 +389,10 @@ func NewMockGetGeometryCookie(rep *xproto.GetGeometryReply) GetGeometryCookie {
 
 func NewMockTranslateCoordinatesCookie(rep *xproto.TranslateCoordinatesReply) TranslateCoordinatesCookie {
 	return &MockTranslateCoordinatesCookie{reply: rep}
+}
+
+func (m *MockConnection) SendClientMessage32(destination, window xproto.Window, eventMask uint32, messageType xproto.Atom, data [5]uint32) error {
+	var request [44]byte
+	encodeClientMessage32(request[:], destination, window, eventMask, messageType, data)
+	return m.SendEventChecked(false, destination, eventMask, string(request[12:])).Check()
 }

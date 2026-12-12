@@ -846,17 +846,17 @@ func TestReadWindowCandidateUsesCurrentCacheMetadata(t *testing.T) {
 	child := NodeID{BusName: root.BusName, ObjectPath: "/console", Generation: root.Generation}
 	backend := &dbusBackend{
 		generation: root.Generation,
-		cacheItems: make(map[NodeID]cacheItem),
+		cacheItems: make(providerCacheItems),
 		cacheApps:  map[string]bool{root.BusName: true},
 	}
-	backend.cacheItems[child] = cacheItem{
+	backend.cacheItems.put(child, cacheItem{
 		Object:      cacheObjectRef{BusName: child.BusName, ObjectPath: dbus.ObjectPath(child.ObjectPath)},
 		Parent:      cacheObjectRef{BusName: root.BusName, ObjectPath: dbus.ObjectPath(root.ObjectPath)},
 		Name:        "Parent process Browser Console",
 		Description: "Firefox",
 		Role:        23,
 		States:      []uint32{(1 << 8) | (1 << 11) | (1 << 25) | (1 << 30)},
-	}
+	})
 
 	node, err := backend.readWindowCandidate(context.Background(), child, root)
 	if err != nil {

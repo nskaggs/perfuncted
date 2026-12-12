@@ -148,3 +148,29 @@ func TestScopedCommandTreePreservesGroupHelp(t *testing.T) {
 		})
 	}
 }
+
+func TestExactScreenPoints(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		json bool
+	}{
+		{"screen pixels --points 2,3;4,5", false},
+		{"screen pixels --points 2,3;4,5 --json", true},
+		{"screen pixels --json --points 2,3;4,5", true},
+	} {
+		raw, asJSON, exact := exactScreenPoints(strings.Fields(tc.line))
+		if !exact || raw != "2,3;4,5" || asJSON != tc.json {
+			t.Errorf("%s: got %q json=%t exact=%t", tc.line, raw, asJSON, exact)
+		}
+	}
+	for _, line := range []string{
+		"screen pixels --all", "screen pixels --points --help", "screen pixels --points",
+		"screen pixels --points 1,2 --all", "screen pixels --points 1,2 --trace-actions",
+		"screen pixels --points 1,2 extra", "screen pixels --points 1,2 --points 3,4",
+		"screen pixels --json --points -1,2", "screen hash --points 1,2",
+	} {
+		if _, _, exact := exactScreenPoints(strings.Fields(line)); exact {
+			t.Errorf("%s must use command parser", line)
+		}
+	}
+}

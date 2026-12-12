@@ -50,6 +50,7 @@ type Conn struct {
 	DisplayNumber int
 	DefaultScreen int
 	SetupBytes    []byte
+	RootHeader    *[40]byte // Only for connections retaining the selected screen header.
 
 	setupResourceIdBase uint32
 	setupResourceIdMask uint32
@@ -57,11 +58,12 @@ type Conn struct {
 	eventChan       chan eventOrError
 	eventOnce       sync.Once
 	propertyVersion atomic.Pointer[PropertyVersion]
+	pendingPayloads atomic.Int32
 	replyOnly       bool
 	inlineResponses bool
+	RootKeycodes    [2]byte // Min and max keycodes when RootHeader is retained.
 	inlineReader    *bufio.Reader
 	inlineEvents    []eventOrError   // protected by writerMu; used only by a serial event reader.
-	inlineFence     *inlineVoidFence // protected by writerMu
 	inlineReads     *inlineReadBatch // protected by writerMu
 	directWrites    atomic.Bool
 	closeStarted    atomic.Bool
@@ -105,6 +107,7 @@ type PropertyVersion struct {
 	window     uint32
 	properties []uint32
 	version    atomic.Uint64
+	notify     chan struct{}
 }
 
 // Current returns the number of matching server events processed so far.
@@ -118,6 +121,27 @@ func (c *Conn) TrackProperties(window uint32, properties ...uint32) *PropertyVer
 	version := &PropertyVersion{window: window, properties: properties}
 	c.propertyVersion.Store(version)
 	return version
+}
+
+// NotifyProperty coalesces invalidations for one private checked connection.
+// Install once before issuing the operation, in place of TrackProperties.
+// The reader owns the channel and never waits for the consumer.
+func (c *Conn) NotifyProperty(window, property uint32) <-chan struct{} {
+	if !c.replyOnly || c.inlineResponses {
+		return nil
+	}
+	changes := make(chan struct{}, 1)
+	version := &PropertyVersion{window: window, properties: []uint32{property}, notify: changes}
+	if !c.propertyVersion.CompareAndSwap(nil, version) {
+		return nil
+	}
+	// The reader closes doneRead before loading the channel for shutdown.
+	select {
+	case <-c.doneRead:
+		return nil
+	default:
+		return changes
+	}
 }
 
 // NewConn creates a new connection instance. It initializes locks, data
@@ -167,25 +191,30 @@ func NewConnDisplayContext(ctx context.Context, display string) (*Conn, error) {
 // NewConnDisplaySetupContext bounds the X11 dial and handshake with ctx.
 // After setup, the caller owns the connection and its cancellation policy.
 func NewConnDisplaySetupContext(ctx context.Context, display string) (*Conn, error) {
-	return newConnDisplaySetupContext(ctx, display, false, false)
+	return newConnDisplaySetupContext(ctx, display, &Conn{})
 }
 
-// NewConnDisplayReplyOnlyContext opens a connection for checked requests only.
-// It ignores unsolicited events and errors, and must not be used for event
-// observation or unchecked requests.
-func NewConnDisplayReplyOnlyContext(ctx context.Context, display string) (*Conn, error) {
-	return newConnDisplaySetupContext(ctx, display, true, false)
+// NewConnDisplayReplyOnlyRootContext keeps only the selected screen header
+// for checked connections that never use xproto.Setup.
+func NewConnDisplayReplyOnlyRootContext(ctx context.Context, display string) (*Conn, error) {
+	return newConnDisplaySetupContext(ctx, display, &Conn{replyOnly: true, RootHeader: new([40]byte)})
 }
 
 // NewConnDisplayInlineContext opens a private checked connection whose caller drains replies.
 func NewConnDisplayInlineContext(ctx context.Context, display string) (*Conn, error) {
-	return newConnDisplaySetupContext(ctx, display, true, true)
+	return newConnDisplaySetupContext(ctx, display, &Conn{replyOnly: true, inlineResponses: true})
+}
+
+// NewConnDisplayInlineRootContext retains the default screen header and keycode bounds instead
+// of SetupBytes. Only for private reply clients that never call xproto.Setup.
+func NewConnDisplayInlineRootContext(ctx context.Context, display string) (*Conn, error) {
+	return newConnDisplaySetupContext(ctx, display, &Conn{inlineResponses: true, replyOnly: true, RootHeader: new([40]byte)})
 }
 
 // NewConnDisplayInlineEventContext opens a private serial connection for
 // a requestor which alternates checked replies and native events.
 func NewConnDisplayInlineEventContext(ctx context.Context, display string) (*Conn, error) {
-	conn, err := newConnDisplaySetupContext(ctx, display, false, true)
+	conn, err := newConnDisplaySetupContext(ctx, display, &Conn{inlineResponses: true})
 	if err != nil {
 		return nil, err
 	}
@@ -193,14 +222,13 @@ func NewConnDisplayInlineEventContext(ctx context.Context, display string) (*Con
 	return conn, nil
 }
 
-func newConnDisplaySetupContext(ctx context.Context, display string, replyOnly, inlineResponses bool) (*Conn, error) {
+func newConnDisplaySetupContext(ctx context.Context, display string, c *Conn) (*Conn, error) {
 	if ctx == nil {
 		return nil, errors.New("xgb: nil connection context")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	c := &Conn{replyOnly: replyOnly, inlineResponses: inlineResponses}
 	setupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := c.connectContext(setupCtx, display); err != nil {
@@ -364,13 +392,21 @@ func postNewConn(c *Conn) (*Conn, error) {
 	if c.inlineResponses {
 		if !c.replyOnly {
 			c.inlineReader = bufio.NewReaderSize(c.conn, 1024)
-		} else {
+		} else if c.inlineReader == nil {
 			c.inlineReader = bufio.NewReader(c.conn)
 		}
 		return c, nil
 	}
+	// Transfer the setup reader, including any buffered frames, before
+	// publishing the connection to the request and response goroutines.
+	reader := c.inlineReader
+	c.inlineReader = nil
 	go c.sendRequests()
-	go c.readResponses()
+	if reader != nil {
+		go c.readResponsesFrom(reader)
+	} else {
+		go c.readResponses()
+	}
 
 	return c, nil
 }
@@ -526,7 +562,7 @@ func (c *Conn) newSequenceId() uint16 {
 type request struct {
 	buf    []byte
 	cookie *Cookie
-	batch  []*Cookie
+	batch  []checkedReplySlot
 
 	// seq is closed when the request (cookie) has been sequenced by the Conn.
 	seq chan struct{}
@@ -559,13 +595,21 @@ func (c *Conn) NewRequest(buf []byte, cookie *Cookie) {
 // matches the reply against the checked cookie. Callers serialize dependent
 // requests as with NewRequest.
 func (c *Conn) WriteCheckedRequest(buf []byte, cookie *Cookie) {
+	c.writeChecked(buf, cookie, nil)
+}
+
+// The queue writer activates direct writes only after sending the first
+// checked request or batch. All later writes share its sequencing lock.
+func (c *Conn) writeChecked(buf []byte, cookie *Cookie, batch []checkedReplySlot) {
 	if c.inlineReader != nil {
-		c.submitInline(&request{buf: buf, cookie: cookie})
+		c.submitInline(&request{buf: buf, cookie: cookie, batch: batch})
 		return
 	}
 	if !c.directWrites.Load() {
-		cookie.enableDirectWrites = true
-		c.NewRequest(buf, cookie)
+		if cookie != nil {
+			cookie.enableDirectWrites = true
+		}
+		c.submitRequest(&request{buf: buf, cookie: cookie, batch: batch})
 		return
 	}
 	c.writerMu.Lock()
@@ -580,7 +624,7 @@ func (c *Conn) WriteCheckedRequest(buf []byte, cookie *Cookie) {
 		return
 	default:
 	}
-	if c.writeRequest(&request{buf: buf, cookie: cookie}) != nil {
+	if c.writeRequest(&request{buf: buf, cookie: cookie, batch: batch}) != nil {
 		c.writesDone = true
 		c.Abort()
 	}
@@ -588,11 +632,11 @@ func (c *Conn) WriteCheckedRequest(buf []byte, cookie *Cookie) {
 
 // NewRequestBatch sends contiguous requests in one write. Each request has
 // its own cookie in wire order. Keep one queue slot free for synchronization.
-func (c *Conn) NewRequestBatch(buf []byte, cookies []*Cookie) {
-	if len(cookies) == 0 || len(cookies) >= cap(c.cookieChan) {
+func (c *Conn) NewRequestBatch(buf []byte, batch CheckedReplyBatch) {
+	if len(batch.slots) == 0 || len(batch.slots) >= cap(c.cookieChan) {
 		panic("xgb: invalid request batch size")
 	}
-	c.submitRequest(&request{buf: buf, batch: cookies})
+	c.writeChecked(buf, nil, batch.slots)
 }
 
 // ReplyPayloadVisitor consumes a checked reply on the connection's reader.
@@ -602,11 +646,14 @@ type ReplyPayloadVisitor func(header []byte, payload io.Reader) error
 // ReadReplyPayload sends a request and visits its checked reply. Large
 // payloads are streamed, with unread bytes drained before the next frame.
 func (c *Conn) ReadReplyPayload(request []byte, visit ReplyPayloadVisitor) error {
-	var cookies [1]*Cookie
-	c.NewCheckedReplyBatch(cookies[:])
-	cookies[0].visitPayload = visit
-	c.NewRequest(request, cookies[0])
-	_, err := cookies[0].Reply()
+	if c.inlineReader == nil {
+		c.pendingPayloads.Add(1)
+		defer c.pendingPayloads.Add(-1)
+	}
+	cookie := c.NewCheckedReplyBatch(1).Cookie(0)
+	cookie.visitPayload = visit
+	c.NewRequest(request, cookie)
+	_, err := cookie.Reply()
 	return err
 }
 
@@ -656,7 +703,8 @@ func (c *Conn) writeRequest(req *request) error {
 		req.cookie.Sequence = c.newSequenceId()
 		c.cookieChan <- req.cookie
 	}
-	for _, cookie := range req.batch {
+	for i := range req.batch {
+		cookie := &req.batch[i].cookie
 		cookie.Sequence = c.newSequenceId()
 		c.cookieChan <- cookie
 	}
@@ -694,7 +742,7 @@ func (c *Conn) sendRequests() {
 			if req == nil {
 				return
 			}
-			if !direct && req.cookie != nil && req.cookie.enableDirectWrites {
+			if !direct && (len(req.batch) != 0 || req.cookie != nil && req.cookie.enableDirectWrites) {
 				// Only this goroutine can enable direct writes. Publish
 				// after the request is fully queued and written.
 				c.directWrites.Store(true)
@@ -715,7 +763,7 @@ func (c *Conn) noop() error {
 	if err := c.writeBuffer(c.getInputFocusRequest()); err != nil {
 		return err
 	}
-	if c.inlineReader != nil && !c.readUntil(c.inlineReader, &cookie.Sequence, false) {
+	if c.inlineReader != nil && !c.readUntil(c.inlineReader, cookie, false) {
 		return io.ErrUnexpectedEOF
 	}
 	cookie.Reply() // wait for the buffer to clear
@@ -772,6 +820,9 @@ func (c *Conn) eventQueue() chan eventOrError {
 }
 
 func (c *Conn) closeEvents() {
+	if p := c.propertyVersion.Load(); p != nil && p.notify != nil {
+		close(p.notify)
+	}
 	// Claim initialization on an unused queue without allocating it. Later
 	// readers see nil, which represents a closed queue with no pending events.
 	c.eventOnce.Do(func() {})
@@ -790,14 +841,18 @@ func (c *Conn) closeEvents() {
 // channel. (It is an error if no such cookie exists in this case.)
 // Finally, cookies that came "before" this reply are always cleaned up.
 func (c *Conn) readResponses() {
+	c.readResponsesFrom(bufio.NewReader(c.conn))
+}
+
+func (c *Conn) readResponsesFrom(reader *bufio.Reader) {
 	defer c.closeEvents()
 	defer c.conn.Close()
 	defer close(c.doneRead)
 
-	c.readUntil(bufio.NewReader(c.conn), nil, false)
+	c.readUntil(reader, nil, false)
 }
 
-func (c *Conn) readUntil(reader *bufio.Reader, until *uint16, untilEvent bool) bool {
+func (c *Conn) readUntil(reader *bufio.Reader, until *Cookie, untilEvent bool) bool {
 	for {
 		if untilEvent && len(c.inlineEvents) != 0 {
 			return true
@@ -826,11 +881,20 @@ func (c *Conn) readUntil(reader *bufio.Reader, until *uint16, untilEvent bool) b
 		frameSize := 32
 		kind := ""
 		var maxPayload uint32
+		wireType := header[0]
 		switch {
-		case header[0] == 1:
+		case wireType == 1:
 			kind, maxPayload = "reply", maxReplyPayload
-		case header[0]&127 == 35:
+		case wireType&127 == 35:
 			kind, maxPayload = "GenericEvent", maxGenericEventPayload
+		case c.replyOnly && wireType > 1:
+			// This fixed-size event is already buffered. Checked requests
+			// only need to see native changes to the tracked properties.
+			if wireType == 28 {
+				c.observePropertyChange(header)
+			}
+			_, _ = reader.Discard(32)
+			continue
 		}
 		if kind != "" {
 			units, sizeErr := variableFrameUnits(header, maxPayload, kind)
@@ -844,10 +908,15 @@ func (c *Conn) readUntil(reader *bufio.Reader, until *uint16, untilEvent bool) b
 		var err Error
 		var seq uint16
 		var replyBytes []byte
-		// Large replies can use a checked cookie that consumes the payload
-		// directly. Resolve that cookie before allocating the frame.
-		deferredReply := header[0] == 1 && frameSize >= 1<<20
-		wireType := header[0]
+		// Resolve large replies before allocating the frame. On a private
+		// reply-only connection we also know which smaller replies have
+		// a consumer ready to read the payload from the socket buffer.
+		stream := until != nil && until.visitPayload != nil && c.replyOnly && Get16(header[2:]) == until.Sequence
+		// A shared reader identifies the actual consumer only after matching
+		// the cookie. While a large payload is pending, defer frame allocation
+		// until then. Other cookies still receive their full owned frame.
+		shared := frameSize >= 128<<10 && c.pendingPayloads.Load() > 0
+		deferredReply := header[0] == 1 && (frameSize >= 1<<20 || stream || shared)
 		var buf []byte
 		if deferredReply {
 			seq = Get16(header[2:])
@@ -880,17 +949,8 @@ func (c *Conn) readUntil(reader *bufio.Reader, until *uint16, untilEvent bool) b
 				replyBytes = buf
 			}
 		default: // This is an event
-			const propertyNotify = 28
-			if wireType == propertyNotify {
-				if tracked := c.propertyVersion.Load(); tracked != nil && Get32(buf[4:]) == tracked.window {
-					property := Get32(buf[8:])
-					for _, atom := range tracked.properties {
-						if atom == property {
-							tracked.version.Add(1)
-							break
-						}
-					}
-				}
+			if wireType == 28 {
+				c.observePropertyChange(buf)
 			}
 			// Use the constructor function for this event (like for errors,
 			// and is also auto generated) by looking it up by the event number.
@@ -1007,7 +1067,7 @@ func (c *Conn) readUntil(reader *bufio.Reader, until *uint16, untilEvent bool) b
 				// so we can't do anything with them except let them pass by.
 			}
 		}
-		if until != nil && seq == *until {
+		if until != nil && seq == until.Sequence {
 			return true
 		}
 	}
@@ -1017,6 +1077,26 @@ func readResponseFrame(reader io.Reader, size int) ([]byte, error) {
 	frame := make([]byte, size)
 	_, err := io.ReadFull(reader, frame)
 	return frame, err
+}
+
+func (c *Conn) observePropertyChange(header []byte) {
+	tracked := c.propertyVersion.Load()
+	if tracked == nil || Get32(header[4:]) != tracked.window {
+		return
+	}
+	property := Get32(header[8:])
+	for _, atom := range tracked.properties {
+		if atom == property {
+			tracked.version.Add(1)
+			if tracked.notify != nil {
+				select {
+				case tracked.notify <- struct{}{}:
+				default:
+				}
+			}
+			return
+		}
+	}
 }
 
 func (c *Conn) reportTruncatedFrame(kind string, err error) {
@@ -1171,9 +1251,9 @@ func (c *Conn) submitInlineLocked(req *request) {
 	}
 	last := req.cookie
 	if len(req.batch) != 0 {
-		last = req.batch[len(req.batch)-1]
+		last = &req.batch[len(req.batch)-1].cookie
 	}
-	if (last.replyChan != nil || last.batch != nil) && !c.readUntil(c.inlineReader, &last.Sequence, false) {
+	if (last.replyChan != nil || last.batch != nil) && !c.readUntil(c.inlineReader, last, false) {
 		c.finishInline()
 	}
 }

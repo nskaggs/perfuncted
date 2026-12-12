@@ -12,6 +12,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+	"github.com/nskaggs/perfuncted/v2/internal/x11"
 )
 
 type x11Observer struct {
@@ -28,7 +29,7 @@ func openX11Observer(ctx context.Context, display string) (*x11Observer, error) 
 		return nil, err
 	}
 	retain := contextutil.InputStateStartup(ctx)
-	conn, _, err := openXI2ConnectionFor(ctx, display, retain)
+	conn, _, err := openXI2ConnectionFor(ctx, display, xi2StateQuery)
 	if err != nil {
 		return nil, err
 	}
@@ -76,25 +77,33 @@ func (b *x11Observer) Close() error {
 	return nil
 }
 
+type xi2ConnectionMode uint8
+
+const (
+	xi2Stream xi2ConnectionMode = iota
+	xi2StateQuery
+)
+
 func openXI2Connection(ctx context.Context, display string) (*xgb.Conn, byte, error) {
-	return openXI2ConnectionFor(ctx, display, false)
+	return openXI2ConnectionFor(ctx, display, xi2Stream)
 }
 
 //nolint:gocyclo // stateful X11 extension negotiation includes independent failure boundaries
-func openXI2ConnectionFor(ctx context.Context, display string, stateStartup bool) (*xgb.Conn, byte, error) {
+func openXI2ConnectionFor(ctx context.Context, display string, mode xi2ConnectionMode) (*xgb.Conn, byte, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, 0, ctxErr
 	}
-	open := xgb.NewConnDisplayContext
-	if stateStartup {
-		open = xgb.NewConnDisplayReplyOnlyContext
+	open := xgb.NewConnDisplayInlineEventContext
+	if mode == xi2StateQuery {
+		// Probes and state queries consume only checked replies on a private connection.
+		open = xgb.NewConnDisplayInlineRootContext
 	}
 	c, err := open(ctx, display)
 	if err != nil {
 		return nil, 0, classifyXI2ConnectionError(err)
 	}
-	if stateStartup {
-		// Keep negotiation cancellable. The first state query supplies its
+	if mode != xi2Stream {
+		// Keep negotiation cancellable. The state query supplies its
 		// own deadline once the startup context has been released.
 		stop := context.AfterFunc(ctx, c.Abort)
 		defer stop()
@@ -108,8 +117,7 @@ func openXI2ConnectionFor(ctx context.Context, display string, stateStartup bool
 	}
 	// XWAYLAND is an explicit protocol identity extension. The peer-process
 	// check above additionally rejects older Xwayland lacking this extension.
-	waylandQuery := xproto.QueryExtension(c, uint16(len("XWAYLAND")), "XWAYLAND")
-	inputQuery := xproto.QueryExtension(c, uint16(len("XInputExtension")), "XInputExtension")
+	waylandQuery, inputQuery := xproto.QueryExtensionPair(c, "XWAYLAND", "XInputExtension")
 	wayland, err := waylandQuery.Reply()
 	if err != nil {
 		return fail(fmt.Errorf("%w: XWAYLAND verification: %w", ErrObservationUnavailable, err))
@@ -214,12 +222,11 @@ func (b *x11Observer) Listen(ctx context.Context, filter ObservationFilter) (Obs
 	if err != nil {
 		return nil, err
 	}
-	setup := xproto.Setup(conn)
-	if len(setup.Roots) == 0 || conn.DefaultScreen < 0 || conn.DefaultScreen >= len(setup.Roots) {
+	screen, ok := x11.DefaultRootGeometry(conn)
+	if !ok {
 		conn.Abort()
 		return nil, ErrObservationUnavailable
 	}
-	root := setup.DefaultScreen(conn).Root
 	const (
 		topologyEvents  = (1 << 1) | (1 << 11)
 		rawKeyEvents    = (1 << 13) | (1 << 14)
@@ -243,7 +250,7 @@ func (b *x11Observer) Listen(ctx context.Context, filter ObservationFilter) (Obs
 		conn.Abort()
 		return nil, ctxErr
 	}
-	if selectErr := selectXI2(conn, opcode, root, mask); selectErr != nil {
+	if selectErr := selectXI2(conn, opcode, screen.Root, mask); selectErr != nil {
 		conn.Abort()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -432,10 +439,9 @@ func keysymForKey(token string) (uint32, error) {
 
 //nolint:gocyclo // validates full keycode/modifier mapping before admission
 func loadXI2ChordMap(c *xgb.Conn, combo string) (*xi2ChordMap, error) {
-	setup := xproto.Setup(c)
-	first, last := setup.MinKeycode, setup.MaxKeycode
-	if last < first {
-		return nil, ErrObservationUnsupported
+	first, last, err := x11KeycodeBounds(c)
+	if err != nil {
+		return nil, err
 	}
 	reply, err := xproto.GetKeyboardMapping(c, first, byte(int(last)-int(first)+1)).Reply()
 	if err != nil {

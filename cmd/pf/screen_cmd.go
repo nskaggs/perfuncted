@@ -842,55 +842,58 @@ write packed 8-bit RGBA with premultiplied alpha to stdout.`,
 				}
 				return writeAllPixels(cmd, openPF)
 			}
-			points, err := parsePoints(multiPointsFlag)
-			if err != nil {
-				return err
-			}
-			if len(points) == 0 {
-				return fmt.Errorf("--points must contain at least one x,y pair")
-			}
-			ctx := cmd.Context()
-			ctx = contextutil.WithScreenPointsStartup(ctx)
-			if bounds, boundsErr := captureutil.PointsBounds(points); boundsErr == nil {
-				ctx = contextutil.WithScreenGrabStartup(ctx, bounds)
-			}
-			pf, err := openPF(ctx)
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			cols, err := pf.Screen().WithContext(ctx).GetMultiplePixels(points)
-			if err != nil {
-				return err
-			}
-			type sample struct {
-				X int   `json:"x"`
-				Y int   `json:"y"`
-				R uint8 `json:"r"`
-				G uint8 `json:"g"`
-				B uint8 `json:"b"`
-				A uint8 `json:"a"`
-			}
-			out := make([]sample, len(points))
-			for i, p := range points {
-				c := cols[i]
-				out[i] = sample{X: p.X, Y: p.Y, R: c.R, G: c.G, B: c.B, A: c.A}
-			}
-			if jsonOutput {
-				return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(out)
-			}
-			for _, sample := range out {
-				if err := writeCLIOutput(cmd.OutOrStdout(), "%d,%d R=%d G=%d B=%d A=%d\n", sample.X, sample.Y, sample.R, sample.G, sample.B, sample.A); err != nil {
-					return err
-				}
-			}
-			return nil
+			return writePointSamples(cmd.Context(), openPF, cmd.OutOrStdout(), multiPointsFlag, jsonOutput)
 		},
 	}
 	getMultiplePixels.Flags().StringVar(&multiPointsFlag, "points", "", "semicolon-separated x,y pairs")
 	getMultiplePixels.Flags().BoolVar(&all, "all", false, "write raw RGBA for the entire screen")
 	addJSONFlag(getMultiplePixels, &jsonOutput)
 	return getMultiplePixels
+}
+
+func writePointSamples(ctx context.Context, openPF sessionOpener, out io.Writer, multiPointsFlag string, jsonOutput bool) error {
+	points, err := parsePoints(multiPointsFlag)
+	if err != nil {
+		return err
+	}
+	if len(points) == 0 {
+		return fmt.Errorf("--points must contain at least one x,y pair")
+	}
+	ctx = contextutil.WithScreenPointsStartup(ctx)
+	if bounds, boundsErr := captureutil.PointsBounds(points); boundsErr == nil {
+		ctx = contextutil.WithScreenGrabStartup(ctx, bounds)
+	}
+	pf, err := openPF(ctx)
+	if err != nil {
+		return err
+	}
+	defer pf.Close()                                                    //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	cols, err := pf.Screen().WithContext(ctx).GetMultiplePixels(points) //nolint:contextcheck // The scoped handle already binds the caller context.
+	if err != nil {
+		return err
+	}
+	type sample struct {
+		X int   `json:"x"`
+		Y int   `json:"y"`
+		R uint8 `json:"r"`
+		G uint8 `json:"g"`
+		B uint8 `json:"b"`
+		A uint8 `json:"a"`
+	}
+	samples := make([]sample, len(points))
+	for i, p := range points {
+		c := cols[i]
+		samples[i] = sample{X: p.X, Y: p.Y, R: c.R, G: c.G, B: c.B, A: c.A}
+	}
+	if jsonOutput {
+		return newCLIJSONEncoder(out).Encode(samples)
+	}
+	for _, sample := range samples {
+		if err := writeCLIOutput(out, "%d,%d R=%d G=%d B=%d A=%d\n", sample.X, sample.Y, sample.R, sample.G, sample.B, sample.A); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func writeAllPixels(cmd *cobra.Command, openPF sessionOpener) error {

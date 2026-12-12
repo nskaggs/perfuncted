@@ -114,19 +114,13 @@ func encodePackedRGBPNG(ctx context.Context, dst io.Writer, width, height, strid
 }
 
 func predictPaeth(left, up, upperLeft byte) byte {
-	predicted := int(left) + int(up) - int(upperLeft)
-	leftDiff := absPNGDelta(predicted - int(left))
-	upDiff := absPNGDelta(predicted - int(up))
-	cornerDiff := absPNGDelta(predicted - int(upperLeft))
-	if leftDiff <= min(upDiff, cornerDiff) {
-		return left
-	}
-	if upDiff <= cornerDiff {
-		return up
-	}
-	return upperLeft
-}
-
-func absPNGDelta(delta int) int {
-	return max(delta, -delta)
+	lo, hi := min(left, up), max(left, up)
+	// Fold the midpoints between the three predictors into one threshold.
+	// The inclusive bounds preserve Paeth's preference for left and up
+	// over upper left when their distances tie.
+	threshold := 3*int32(upperLeft) - int32(left) - int32(up)
+	// A negative difference supplies all bits of the selected predictor.
+	below := byte((int32(hi) - threshold - 1) >> 31)
+	above := byte((threshold - int32(lo) - 1) >> 31)
+	return lo&below | hi&above | upperLeft&^(below|above)
 }

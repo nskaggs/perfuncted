@@ -1,0 +1,35 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -57,6 +57,7 @@
+ 	eventChan       chan eventOrError
+ 	eventOnce       sync.Once
+ 	propertyVersion atomic.Pointer[PropertyVersion]
++	pendingPayloads atomic.Int32
+ 	replyOnly       bool
+ 	inlineResponses bool
+ 	inlineReader    *bufio.Reader
+@@ -602,6 +603,10 @@
+ // ReadReplyPayload sends a request and visits its checked reply. Large
+ // payloads are streamed, with unread bytes drained before the next frame.
+ func (c *Conn) ReadReplyPayload(request []byte, visit ReplyPayloadVisitor) error {
++	if c.inlineReader == nil {
++		c.pendingPayloads.Add(1)
++		defer c.pendingPayloads.Add(-1)
++	}
+ 	var cookies [1]*Cookie
+ 	c.NewCheckedReplyBatch(cookies[:])
+ 	cookies[0].visitPayload = visit
+@@ -857,7 +862,11 @@
+ 		// reply-only connection we also know which smaller replies have
+ 		// a consumer ready to read the payload from the socket buffer.
+ 		stream := until != nil && until.visitPayload != nil && c.replyOnly && Get16(header[2:]) == until.Sequence
+-		deferredReply := header[0] == 1 && (frameSize >= 1<<20 || stream)
++		// A shared reader identifies the actual consumer only after matching
++		// the cookie. While a large payload is pending, defer frame allocation
++		// until then. Other cookies still receive their full owned frame.
++		shared := frameSize >= 128<<10 && c.pendingPayloads.Load() > 0
++		deferredReply := header[0] == 1 && (frameSize >= 1<<20 || stream || shared)
+ 		var buf []byte
+ 		if deferredReply {
+ 			seq = Get16(header[2:])

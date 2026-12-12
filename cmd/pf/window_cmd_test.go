@@ -20,6 +20,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/input"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/output"
 	"github.com/nskaggs/perfuncted/v2/pftest"
 	"github.com/nskaggs/perfuncted/v2/window"
@@ -1755,5 +1756,23 @@ func TestExactX11MoveRetainsIdentityAndOptionalAxes(t *testing.T) {
 				t.Fatalf("code=%d out=%q err=%q move=%+v, want %+v", code, out, stderr, mgr.move, tc.want)
 			}
 		})
+	}
+}
+
+func TestExactGeometryChangeUsesPrivateX11ConnectionOnlyWhenUnobserved(t *testing.T) {
+	t.Setenv("DISPLAY", ":15")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("WAYLAND_SOCKET", "")
+	for _, resize := range []bool{false, true} {
+		ctx := geometryChangeLookup(t.Context(), "42", &cliConfig{}, resize)
+		if !contextutil.X11GeometryChange(ctx) || !contextutil.X11ActivationLookup(ctx) || contextutil.X11GeometryScript(ctx) {
+			t.Fatalf("missing single-change identity scope for resize=%t", resize)
+		}
+		for _, cfg := range []*cliConfig{{traceActions: true}, {traceDelay: time.Millisecond}, {sync: true}, {nested: true}} {
+			ctx = geometryChangeLookup(t.Context(), "42", cfg, resize)
+			if contextutil.X11GeometryChange(ctx) || contextutil.X11GeometryLookup(ctx) != resize || contextutil.X11ActivationLookup(ctx) == resize {
+				t.Fatalf("unexpected scope for resize=%t, config=%+v", resize, cfg)
+			}
+		}
 	}
 }

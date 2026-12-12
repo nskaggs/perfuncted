@@ -189,19 +189,6 @@ func (c *XProtoSendEventCookie) Check() error {
 	return c.cookie.Check()
 }
 
-// XProtoMapWindowCookie encapsulates xproto.MapWindowCookie
-type XProtoMapWindowCookie struct {
-	cookie xproto.MapWindowCookie
-}
-
-func NewXProtoMapWindowCookie(c xproto.MapWindowCookie) *XProtoMapWindowCookie {
-	return &XProtoMapWindowCookie{cookie: c}
-}
-
-func (c *XProtoMapWindowCookie) Check() error {
-	return c.cookie.Check()
-}
-
 // XProtoConfigureWindowCookie encapsulates xproto.ConfigureWindowCookie
 type XProtoConfigureWindowCookie struct {
 	cookie xproto.ConfigureWindowCookie

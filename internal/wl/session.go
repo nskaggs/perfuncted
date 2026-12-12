@@ -170,12 +170,18 @@ func openSession(cancel context.Context, sock string, receiveFDs bool, interface
 	d := NewDisplay(ctx)
 	r := &Registry{trackedInterfaces: interfaces}
 	ctx.Register(r)
+	// An unfiltered registry normally advertises dozens of interfaces.
+	// A filtered client typically tracks just a manager and a few globals.
+	capacity := 32
+	if interfaces != nil {
+		capacity = 4
+	}
 	canonical := &Session{
 		Sock:             sock,
 		Ctx:              ctx,
 		Display:          d,
 		Registry:         r,
-		globals:          make([]GlobalEvent, 0),
+		globals:          make([]GlobalEvent, 0, capacity),
 		registryStarting: true,
 	}
 	r.SetGlobalHandler(canonical.addGlobal)
@@ -197,6 +203,28 @@ func openSession(cancel context.Context, sock string, receiveFDs bool, interface
 	return canonical, nil
 }
 
+// WriteUnpublished sends a batch on an exclusively owned connection.
+// On any failure the caller must discard the connection. Cancellation
+// closes the socket, including while a write is blocked.
+func (s *Session) WriteUnpublished(cancel context.Context, requests []byte) error {
+	if s.ref != nil {
+		return fmt.Errorf("wl: exclusive write requires an uncached connection")
+	}
+	if err := s.Ctx.checkOpen(cancel); err != nil {
+		return err
+	}
+	stop := s.Ctx.interruptUnpublished(cancel)
+	n, err := s.Ctx.conn.Write(requests)
+	stop()
+	if canceled := cancel.Err(); canceled != nil {
+		return canceled
+	}
+	if err == nil && n != len(requests) {
+		return io.ErrShortWrite
+	}
+	return err
+}
+
 // RoundTripUnpublished synchronizes a connection with a single protocol user.
 // The caller must exclusively own all I/O, and cancellation closes the socket.
 func (s *Session) RoundTripUnpublished(cancel context.Context, requests, rights []byte) error {
@@ -204,6 +232,16 @@ func (s *Session) RoundTripUnpublished(cancel context.Context, requests, rights 
 		return fmt.Errorf("wl: exclusive round trip requires an uncached connection")
 	}
 	return s.Ctx.syncUnpublished(cancel, requests, rights, nil)
+}
+
+// Abort interrupts an exclusive protocol operation on cancellation.
+func (ctx *Context) Abort() { _ = ctx.Close() }
+
+func (ctx *Context) interruptUnpublished(cancel context.Context) func() bool {
+	if contextutil.BindSerialOperationAbort(cancel, ctx) {
+		return func() bool { return true }
+	}
+	return context.AfterFunc(cancel, ctx.Abort)
 }
 
 func (ctx *Context) syncUnpublished(cancel context.Context, requests, rights []byte, afterRequest func() error) (err error) {
@@ -221,7 +259,7 @@ func (ctx *Context) syncUnpublished(cancel context.Context, requests, rights []b
 	requests = append(requests, syncRequest[:]...)
 	request := requests
 
-	stop := context.AfterFunc(cancel, func() { _ = ctx.Close() })
+	stop := ctx.interruptUnpublished(cancel)
 	defer func() {
 		stop()
 		if canceled := cancel.Err(); canceled != nil {

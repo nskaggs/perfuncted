@@ -1266,3 +1266,73 @@ func TestScriptPasteRevalidatesFocusAfterClipboardPublication(t *testing.T) {
 		})
 	}
 }
+
+func TestPlainOutputBufferResetsAtCommandBoundaries(t *testing.T) {
+	var buf plainOutputBuffer
+	var out bytes.Buffer
+	long := strings.Repeat("x", 8192)
+	row := output.Info{Name: "B", Backend: "wayland", Scale: 1}
+	rows := []output.Info{{Name: long, Backend: "wayland", Scale: 1}, row}
+	const fields = "\twayland\t0,0,0,0\tscale=1\tresolution=0x0\n"
+	for _, inventory := range [][]output.Info{rows, nil, {row}} {
+		if err := buf.write(&out, inventory, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out.String() != long+fields+"B"+fields+"B"+fields {
+		t.Fatal("plain output changed across flush or command boundary")
+	}
+	if string(buf) != "B"+fields {
+		t.Fatalf("retained output %q", buf)
+	}
+	if err := buf.write(&shortOutputWriter{max: 1}, rows, true); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("short flush error = %v", err)
+	}
+	if len(buf) != 0 {
+		t.Fatal("retained a failed write")
+	}
+	if err := buf.write(cliFailedWriter{err: io.ErrClosedPipe}, rows[1:], true); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("final write error = %v", err)
+	}
+}
+
+func TestOutputListJSONHandlesEmptyAndEscapedInventories(t *testing.T) {
+	var out bytes.Buffer
+	if err := writeOutputList(&out, "json", nil); err != nil || out.String() != "[]\n" {
+		t.Fatalf("empty inventory = %q, err = %v", out.String(), err)
+	}
+	out.Reset()
+	want := []output.Info{
+		{Name: "A", Description: strings.Repeat("\x01\n<&>\"", 512), SwapsAxes: true},
+		{Name: "B", Reason: "unavailable", Geometry: output.Geometry{X: -2048}},
+	}
+	if err := writeOutputList(&out, "json", want); err != nil {
+		t.Fatal(err)
+	}
+	var got []output.Info
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("escaped inventory failed to round trip, err = %v", err)
+	}
+	if err := writeOutputList(&shortOutputWriter{max: 64}, "json", want); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("truncated output error = %v", err)
+	}
+}
+
+func TestPlainOutputBufferFlushesBeforeGrowingForOrdinaryRows(t *testing.T) {
+	var buf plainOutputBuffer
+	rows := make([]output.Info, 64)
+	for i := range rows {
+		rows[i] = output.Info{Name: "DP-1", Backend: "wayland", ScaleNumerator: 5, ScaleDenominator: 4}
+	}
+	out := &shortOutputWriter{max: 2048}
+	if err := buf.write(out, rows, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(buf) != 0 {
+		t.Fatal("retained an incomplete inventory")
+	}
+	const row = "DP-1\twayland\t0,0,0,0\tscale=5/4\tresolution=0x0\n"
+	if got := out.buf.String(); got != strings.Repeat(row, len(rows)) {
+		t.Fatal("a flush changed the output inventory")
+	}
+}

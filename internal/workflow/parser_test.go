@@ -49,7 +49,7 @@ func TestSplitShellPreservesEmptyQuotedArgs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := SplitShell(tt.line)
+			got, err := SplitShell(tt.line, nil)
 			if err != nil {
 				t.Fatalf("SplitShell(%q) error = %v", tt.line, err)
 			}
@@ -61,11 +61,15 @@ func TestSplitShellPreservesEmptyQuotedArgs(t *testing.T) {
 }
 
 func TestScriptRunnerQuotingPreservesEmptyAndEscapedArguments(t *testing.T) {
+	var scratch [8]string
 	for _, tc := range []struct {
 		input string
 		want  []string
 		bad   bool
 	}{
+		{`window find a b c d e f "g h" i`, []string{"window", "find", "a", "b", "c", "d", "e", "f", "g h", "i"}, false},
+		{`paste -- "one"suffix`, []string{"paste", "--", "onesuffix"}, false},
+		{`type "two\" words"`, []string{"type", `two" words`}, false},
 		{"type 'two words'", []string{"type", "two words"}, false},
 		{`type ""`, []string{"type", ""}, false},
 		{`type hello\ world`, []string{"type", "hello world"}, false},
@@ -74,7 +78,7 @@ func TestScriptRunnerQuotingPreservesEmptyAndEscapedArguments(t *testing.T) {
 		{`type "unterminated`, nil, true},
 		{`type trailing\`, nil, true},
 	} {
-		got, err := SplitShell(tc.input)
+		got, err := SplitShell(tc.input, scratch[:])
 		if (err != nil) != tc.bad || (!tc.bad && !reflect.DeepEqual(got, tc.want)) {
 			t.Errorf("SplitShell(%q)=%#v,%v; want %#v error=%v", tc.input, got, err, tc.want, tc.bad)
 		}
@@ -95,7 +99,7 @@ func TestScriptSingleQuotedBackslashesRemainLiteral(t *testing.T) {
 		{"literal trailing slash", `type 'tail\'`, []string{"type", `tail\`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := SplitShell(tc.line)
+			got, err := SplitShell(tc.line, nil)
 			if err != nil || !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("SplitShell(%q) = %#v, %v; want %#v", tc.line, got, err, tc.want)
 			}
@@ -137,5 +141,45 @@ func TestWorkflowStatusIdentifiesMalformedStep(t *testing.T) {
 	got := w.Status()
 	if !reflect.DeepEqual(lines, []int{2}) || got.State != Failed || got.LastCompletedStep != 1 || got.CurrentStep != 2 || got.CurrentStepPhase != "failed" {
 		t.Fatalf("dispatch=%v status=%+v", lines, got)
+	}
+}
+
+func TestSnapshotMatchesScriptReader(t *testing.T) {
+	for _, script := range []string{
+		"", "\u2003# ignored\r\n\toutput list \r\n\npaste -- a\\ ",
+		"first\nbad 'quote\nlast", "first\nlast\r",
+		"first\n#" + strings.Repeat(" ", bufio.MaxScanTokenSize-2) + "\nlast",
+		"first\n#" + strings.Repeat(" ", bufio.MaxScanTokenSize-1) + "\nlast",
+		"first\n" + strings.Repeat("x", bufio.MaxScanTokenSize),
+	} {
+		type command struct {
+			line int
+			args []string
+		}
+		run := func(snapshot bool) ([]command, Status, string) {
+			life := New(t.Context(), "fixture")
+			var commands []command
+			dispatch := func(line int, args []string) error {
+				commands = append(commands, command{line, append([]string(nil), args...)})
+				return nil
+			}
+			var err error
+			if snapshot {
+				err = RunSnapshot([]byte(script), life, dispatch)
+			} else {
+				err = Run(bufio.NewReaderSize(strings.NewReader(script), bufio.MaxScanTokenSize), life, dispatch)
+			}
+			msg := ""
+			if err != nil {
+				msg = err.Error()
+			}
+			_ = life.Finish(err)
+			return commands, life.Status(), msg
+		}
+		want, status, msg := run(false)
+		got, actual, failure := run(true)
+		if !reflect.DeepEqual(got, want) || actual != status || failure != msg {
+			t.Errorf("snapshot of %d bytes differs from stream, got %+v %q, want %+v %q", len(script), actual, failure, status, msg)
+		}
 	}
 }

@@ -10,11 +10,12 @@ import (
 )
 
 func TestMixedWritesPreserveSequenceAndCloseFence(t *testing.T) {
-	t.Run("queued", func(t *testing.T) { testMixedWritesPreserveSequenceAndCloseFence(t, false) })
-	t.Run("inline", func(t *testing.T) { testMixedWritesPreserveSequenceAndCloseFence(t, true) })
+	t.Run("queued", func(t *testing.T) { testMixedWritesPreserveSequenceAndCloseFence(t, false, false) })
+	t.Run("inline", func(t *testing.T) { testMixedWritesPreserveSequenceAndCloseFence(t, true, false) })
+	t.Run("batch", func(t *testing.T) { testMixedWritesPreserveSequenceAndCloseFence(t, false, true) })
 }
 
-func testMixedWritesPreserveSequenceAndCloseFence(t *testing.T, inline bool) {
+func testMixedWritesPreserveSequenceAndCloseFence(t *testing.T, inline, batch bool) {
 	t.Helper()
 	client, server := net.Pipe()
 	defer server.Close()
@@ -63,15 +64,25 @@ func testMixedWritesPreserveSequenceAndCloseFence(t *testing.T, inline bool) {
 	if reply, err := first.Reply(); err != nil || Get16(reply[2:]) != 1 {
 		t.Fatalf("queued reply %v: %v", reply, err)
 	}
-	second := conn.NewCookie(true, true)
-	conn.WriteCheckedRequest([]byte{38, 0, 2, 0, 0, 0, 0, 0}, second)
-	if reply, err := second.Reply(); err != nil || Get16(reply[2:]) != 2 {
-		t.Fatalf("activation reply %v: %v", reply, err)
-	}
-	third := conn.NewCookie(true, true)
-	conn.WriteCheckedRequest([]byte{38, 0, 2, 0, 0, 0, 0, 0}, third)
-	if reply, err := third.Reply(); err != nil || Get16(reply[2:]) != 3 {
-		t.Fatalf("direct reply %v: %v", reply, err)
+	if batch {
+		pair := conn.NewCheckedReplyBatch(2)
+		conn.NewRequestBatch([]byte{38, 0, 2, 0, 0, 0, 0, 0, 38, 0, 2, 0, 0, 0, 0, 0}, pair)
+		for i := 1; i >= 0; i-- {
+			if reply, err := pair.Cookie(i).Reply(); err != nil || len(reply) < 4 || Get16(reply[2:]) != uint16(i+2) {
+				t.Fatalf("batch reply %d: %v, %v", i, reply, err)
+			}
+		}
+	} else {
+		second := conn.NewCookie(true, true)
+		conn.WriteCheckedRequest([]byte{38, 0, 2, 0, 0, 0, 0, 0}, second)
+		if reply, err := second.Reply(); err != nil || Get16(reply[2:]) != 2 {
+			t.Fatalf("activation reply %v: %v", reply, err)
+		}
+		third := conn.NewCookie(true, true)
+		conn.WriteCheckedRequest([]byte{38, 0, 2, 0, 0, 0, 0, 0}, third)
+		if reply, err := third.Reply(); err != nil || Get16(reply[2:]) != 3 {
+			t.Fatalf("direct reply %v: %v", reply, err)
+		}
 	}
 	fourth := conn.NewCookie(true, true)
 	conn.NewRequest([]byte{43, 0, 1, 0}, fourth)
@@ -226,5 +237,49 @@ func TestInlineQueryPointerSequenceAndClosure(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestCheckedPropertyNotifications(t *testing.T) {
+	c := &Conn{replyOnly: true, doneRead: make(chan struct{})}
+	changes := c.NotifyProperty(7, 9)
+	if changes == nil || c.NotifyProperty(7, 10) != nil {
+		t.Fatal("expected one exclusive notification channel")
+	}
+	notify := func(window, atom uint32) {
+		header := [32]byte{28}
+		Put32(header[4:], window)
+		Put32(header[8:], atom)
+		c.observePropertyChange(header[:])
+	}
+	notify(6, 9)
+	notify(7, 10)
+	select {
+	case <-changes:
+		t.Fatal("unrelated property invalidated focus")
+	default:
+	}
+	notify(7, 9)
+	notify(7, 9)
+	select {
+	case <-changes:
+	default:
+		t.Fatal("missing focus notification")
+	}
+	close(c.doneRead)
+	c.closeEvents()
+	select {
+	case _, ok := <-changes:
+		if ok {
+			t.Fatal("duplicate notification")
+		}
+	default:
+		t.Fatal("reader left notification channel open")
+	}
+	closed := &Conn{replyOnly: true, doneRead: make(chan struct{})}
+	close(closed.doneRead)
+	closed.closeEvents()
+	if closed.NotifyProperty(7, 9) != nil {
+		t.Fatal("registered after reader exit")
 	}
 }

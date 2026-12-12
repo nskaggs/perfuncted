@@ -110,3 +110,75 @@ func TestRuntimeCurrentAndManagedEnvironOnlyExposeExpectedSession(t *testing.T) 
 		}
 	}
 }
+
+func TestHostSnapshotKeepsRoutingAndOrderedChildEnvironment(t *testing.T) {
+	for k, v := range map[string]string{
+		"DISPLAY":                  ":24",
+		"WAYLAND_DISPLAY":          "wayland-2",
+		"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/session-test",
+		"XDG_RUNTIME_DIR":          "/run/session-test",
+		"PF_SNAPSHOT":              "one=two",
+		"PF_SNAPSHOT0":             "other",
+		"PF_SNAPSHOT-":             "",
+	} {
+		t.Setenv(k, v)
+	}
+	current := Current()
+	want := FromEnviron(os.Environ())
+	for _, key := range []string{"DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "PF_SNAPSHOT"} {
+		t.Setenv(key, "changed")
+		if current.Get(key) != want.Get(key) {
+			t.Fatalf("%s changed after capture", key)
+		}
+	}
+	if !current.Has("PF_SNAPSHOT-") || current.Has("PF_SNAPSHOT=one") {
+		t.Fatal("empty value or embedded equals misinterpreted")
+	}
+	child := current.With("PF_SNAPSHOT", "child").Without("PF_SNAPSHOT0")
+	if child.Get("PF_SNAPSHOT") != "child" || child.Has("PF_SNAPSHOT0") {
+		t.Fatal("child overlay failed")
+	}
+	out := current.EnvList()
+	if !reflect.DeepEqual(out, want.EnvList()) {
+		t.Fatal("host export differs from the sorted capture")
+	}
+	out[0] = "changed"
+	if !reflect.DeepEqual(current.EnvList(), want.EnvList()) {
+		t.Fatal("export altered the snapshot")
+	}
+}
+
+func TestRoutedEnvOverridesOnlyAuthoritativeKeys(t *testing.T) {
+	base := []string{"X=first", "MALFORMED", "DISPLAY=:7", "STALE=1", "A=", "X=last=2", "BUS=wrong"}
+	saved := append([]string(nil), base...)
+	captured := FromEnviron([]string{"BUS=", "DISPLAY=:3", "KEEP=private"})
+	keys := []string{"DISPLAY", "STALE", "BUS"}
+	got := captured.RoutedEnv(base, keys)
+	want := []string{"A=", "X=last=2", "DISPLAY=:3", "BUS="}
+	if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(base, saved) {
+		t.Fatalf("routed environment = %q, base = %q", got, base)
+	}
+	if empty := (Runtime{}).RoutedEnv([]string{}, keys); empty == nil || len(empty) != 0 {
+		t.Fatal("empty environment must not inherit parent variables")
+	}
+}
+
+func TestExecEnvIsAnIndependentSnapshot(t *testing.T) {
+	if (Runtime{}).ExecEnv() == nil {
+		t.Fatal("an empty child environment would inherit the host")
+	}
+	want := []string{"Z=", "A=one=two"}
+	host := Runtime{host: &hostSnapshot{entries: []string{"Z=", "A=one=two"}}}
+	child := host.ExecEnv()
+	if !reflect.DeepEqual(child, want) {
+		t.Fatalf("child environment changed captured entries: %v", child)
+	}
+	child[0] = "Z=changed"
+	if !reflect.DeepEqual(host.ExecEnv(), want) {
+		t.Fatal("child modified the host snapshot")
+	}
+	routed := host.Without("Z")
+	if got := routed.ExecEnv(); !reflect.DeepEqual(got, want[1:]) {
+		t.Fatalf("child inherited a removed key: %v", got)
+	}
+}

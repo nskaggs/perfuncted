@@ -3,6 +3,7 @@ package output
 import (
 	"context"
 	"errors"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/randr"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 	"github.com/nskaggs/perfuncted/v2/internal/x11"
@@ -729,5 +730,42 @@ func TestX11ListerRefreshesStaleRandRTopology(t *testing.T) {
 				t.Fatalf("refreshed outputs: %+v, %v", outs, err)
 			}
 		})
+	}
+}
+
+func TestX11SerialInventoryDropsInactiveRows(t *testing.T) {
+	active := true
+	conn := &x11.MockConnection{
+		GetOutputInfoFunc: func(id randr.Output, _ xproto.Timestamp) x11.RandROutputInfoCookie {
+			if id == 2 && !active {
+				return x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionDisconnected}, nil)
+			}
+			name := []byte("A")
+			if id == 2 {
+				name = []byte("B")
+			}
+			return x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionConnected, Crtc: 20, Name: name}, nil)
+		},
+		GetCrtcInfoFunc: func(randr.Crtc, xproto.Timestamp) x11.RandRCrtcInfoCookie {
+			return x11.NewMockRandRCrtcInfoCookie(&x11.RandRCrtcInfo{Width: 1280, Height: 720}, nil)
+		},
+	}
+	var buf contextutil.OutputRows[Info]
+	ctx := contextutil.WithOutputListBuffer(t.Context(), &buf)
+	resources := &x11.RandRResources{Outputs: []randr.Output{2, 1}}
+	l := &X11Lister{conn: conn, randrAvailable: true}
+	owned, err := l.listRandROutputs(ctx, nil, resources)
+	if err != nil || len(owned) != 2 || buf.Rows != nil {
+		t.Fatalf("ordinary inventory = %+v, buffer = %+v, err = %v", owned, buf, err)
+	}
+	l.oneShot = true
+	first, err := l.listRandROutputs(ctx, nil, resources)
+	if err != nil || len(first) != 2 || first[1].Name != "B" {
+		t.Fatalf("initial inventory = %+v, err = %v", first, err)
+	}
+	active = false
+	next, err := l.listRandROutputs(ctx, nil, resources)
+	if err != nil || len(next) != 1 || next[0].Name != "A" || &first[0] != &next[0] || first[1] != (Info{}) || owned[1].Name != "B" {
+		t.Fatalf("after disconnect = %+v, retained = %+v, err = %v", next, first, err)
 	}
 }

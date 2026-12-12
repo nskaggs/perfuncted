@@ -107,7 +107,7 @@ func BenchmarkCacheLeafRemoval(b *testing.B) {
 				backend.prepareEventTransition(signal, event)
 				backend.applyCacheAddLocked(leaf)
 			}
-			if len(backend.cacheItems) != len(items) || backend.cacheItems[items[0].nodeIDAt(1)].ChildCount != int32(size) {
+			if countTestCacheItems(backend.cacheItems) != len(items) || testCacheItem(backend.cacheItems, items[0].nodeIDAt(1)).ChildCount != int32(size) {
 				b.Fatal("add/remove cycle changed the size of the complete tree")
 			}
 		})

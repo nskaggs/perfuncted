@@ -9,19 +9,12 @@ import (
 	"time"
 )
 
-func newIsolatedOptionConfig() *openConfig {
-	return &openConfig{
-		required: make(map[Capability]struct{}),
-		optional: make(map[Capability]struct{}),
-	}
-}
-
 // Supplying a second desktop target must never silently replace the caller's
 // already-selected target and its authoritative environment snapshot.
 func TestExplicitTargetSelectionRejectsReplacement(t *testing.T) {
 	original := EnvironmentTarget([]string{"XDG_SESSION_TYPE=wayland", "WAYLAND_DISPLAY=owned-socket"})
 	replacement := EnvironmentTarget([]string{"XDG_SESSION_TYPE=x11", "DISPLAY=:999"})
-	cfg := newIsolatedOptionConfig()
+	cfg := new(openConfig)
 	if err := WithTarget(original)(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -36,17 +29,14 @@ func TestExplicitTargetSelectionRejectsReplacement(t *testing.T) {
 // Capability policy conflicts and unknown capability identifiers must be
 // rejected instead of mutating already accepted requirements.
 func TestRequiredCapabilityAdmissionRejectsConflictsAndUnknownIdentifiers(t *testing.T) {
-	cfg := newIsolatedOptionConfig()
+	cfg := new(openConfig)
 	if err := Optional(CapabilityClipboard)(cfg); err != nil {
 		t.Fatal(err)
 	}
 	if err := Require(CapabilityClipboard)(cfg); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("required capability overwrote optional policy: %v", err)
 	}
-	if _, ok := cfg.required[CapabilityClipboard]; ok {
-		t.Fatal("conflicted capability became required")
-	}
-	if _, ok := cfg.optional[CapabilityClipboard]; !ok {
+	if cfg.requests[clipboardIndex] != capabilityOptional {
 		t.Fatal("conflicted capability lost optional policy")
 	}
 	for _, action := range []Option{Require("unknown-provider-capability"), Optional("unknown-provider-capability")} {
@@ -54,8 +44,8 @@ func TestRequiredCapabilityAdmissionRejectsConflictsAndUnknownIdentifiers(t *tes
 			t.Fatalf("unknown provider capability accepted: %v", err)
 		}
 	}
-	if len(cfg.required) != 0 || len(cfg.optional) != 1 {
-		t.Fatalf("rejected capability mutated policy: required=%+v optional=%+v", cfg.required, cfg.optional)
+	if cfg.requests != (capabilityRequests{clipboardIndex: capabilityOptional}) {
+		t.Fatalf("rejected capability mutated policy: %v", cfg.requests)
 	}
 }
 
@@ -172,7 +162,7 @@ func TestStartupWaitAttemptsUsesConfiguredPolicy(t *testing.T) {
 func TestManagedResolutionValidation(t *testing.T) {
 	for _, selectTarget := range []func(...SessionConfig) Option{WithHeadless, WithNested} {
 		for _, size := range []image.Point{{X: -1, Y: 2}, {X: 8}, {Y: 8}} {
-			cfg := newIsolatedOptionConfig()
+			cfg := new(openConfig)
 			if err := selectTarget(SessionConfig{Resolution: size})(cfg); !errors.Is(err, ErrInvalidArgument) || cfg.selected {
 				t.Errorf("resolution %v: selected=%v, err=%v", size, cfg.selected, err)
 			}
@@ -195,16 +185,16 @@ func TestCapabilityOptionsKeepTheirOriginalSelection(t *testing.T) {
 		{"optional", optionalWindows, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config := newIsolatedOptionConfig()
+			config := new(openConfig)
 			if err := tc.option(config); err != nil {
 				t.Fatal(err)
 			}
-			want, other := config.optional, config.required
+			request := capabilityOptional
 			if tc.required {
-				want, other = config.required, config.optional
+				request = capabilityRequired
 			}
-			if _, requested := want[CapabilityWindows]; !requested || len(want) != 1 || len(other) != 0 {
-				t.Fatalf("caller mutation changed capability policy: required=%v optional=%v", config.required, config.optional)
+			if config.requests != (capabilityRequests{windowsIndex: request}) {
+				t.Fatalf("caller mutation changed capability policy: %v", config.requests)
 			}
 		})
 	}

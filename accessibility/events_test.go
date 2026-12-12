@@ -547,7 +547,7 @@ func TestATSPIMalformedLifecycleSignalsInvalidateHandlesWithoutAffectingLiveDesk
 		{"defunct unknown state", "org.a11y.atspi.Event.Object:StateChanged", []any{"defunct", "untrusted", int32(0), dbus.MakeVariant(""), map[string]dbus.Variant{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := &dbusBackend{generation: 7, cacheItems: map[NodeID]cacheItem{{BusName: "org.example.App", ObjectPath: "/node", Generation: 7, Incarnation: 1}: {Name: "live"}}, cacheApps: map[string]bool{"org.example.App": true}}
+			b := &dbusBackend{generation: 7, cacheItems: testProviderCacheItems(map[NodeID]cacheItem{{BusName: "org.example.App", ObjectPath: "/node", Generation: 7, Incarnation: 1}: {Name: "live"}}), cacheApps: map[string]bool{"org.example.App": true}}
 			sig := &dbus.Signal{Name: tc.signal, Sender: "org.example.App", Path: dbus.ObjectPath("/node"), Body: tc.body}
 			b.transitionObjectHandlesLocked(sig)
 			if b.generation != 8 || b.cacheItems != nil || b.cacheApps != nil {
@@ -567,9 +567,9 @@ func TestATSPINonRemovalSignalsCannotRevokeOtherNodes(t *testing.T) {
 		{"other state", "org.a11y.atspi.Event.Object:StateChanged", []any{"enabled", int32(1), int32(0), dbus.MakeVariant(""), map[string]dbus.Variant{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := &dbusBackend{generation: 7, cacheItems: map[NodeID]cacheItem{{BusName: "org.example.App", ObjectPath: "/node", Generation: 7, Incarnation: 1}: {Name: "live"}}}
+			b := &dbusBackend{generation: 7, cacheItems: testProviderCacheItems(map[NodeID]cacheItem{{BusName: "org.example.App", ObjectPath: "/node", Generation: 7, Incarnation: 1}: {Name: "live"}})}
 			b.transitionObjectHandlesLocked(&dbus.Signal{Name: tc.signal, Sender: "org.example.App", Path: dbus.ObjectPath("/node"), Body: tc.body})
-			if b.generation != 7 || len(b.cacheItems) != 1 {
+			if b.generation != 7 || countTestCacheItems(b.cacheItems) != 1 {
 				t.Fatalf("non-removal event %s revoked valid node", tc.name)
 			}
 		})
@@ -1571,7 +1571,7 @@ func TestUntrustedDestroySignalInvalidatesAllCachedHandles(t *testing.T) {
 		{Name: "org.a11y.atspi.Event.Window:Destroy", Sender: "org.test.Application", Path: ""},
 		{Name: "org.a11y.atspi.Event.Window:Destroy", Sender: "", Path: "/node"},
 	} {
-		b := &dbusBackend{generation: 3, cacheItems: map[NodeID]cacheItem{{BusName: "org.test.Application", ObjectPath: "/other", Generation: 3}: {Name: "protected"}}, cacheApps: map[string]bool{"org.test.Application": true}}
+		b := &dbusBackend{generation: 3, cacheItems: testProviderCacheItems(map[NodeID]cacheItem{{BusName: "org.test.Application", ObjectPath: "/other", Generation: 3}: {Name: "protected"}}), cacheApps: map[string]bool{"org.test.Application": true}}
 		b.transitionObjectHandlesLocked(sig)
 		if b.generation != 4 || b.cacheItems != nil || b.cacheApps != nil {
 			t.Fatalf("unknown destroyed object left handles fresh: generation=%d items=%v apps=%v", b.generation, b.cacheItems, b.cacheApps)

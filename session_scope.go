@@ -49,7 +49,7 @@ func (s operationScope) begin(class operationClass, extra time.Duration) (contex
 	}
 	parent := contextutil.Default(s.ctx)
 	var sharedLifetime bool
-	if (class == scopeShort || class == scopeMedium && contextutil.X11GeometryScript(parent)) &&
+	if (class == scopeShort || class == scopeMedium) &&
 		s.core != nil && s.core.ctx != nil {
 		parent, sharedLifetime = contextutil.RepeatedOperationParent(parent, s.core.ctx, ErrSessionClosed, func(ctx context.Context) context.Context {
 			return context.WithValue(ctx, scopeDeadlineKey{}, true)
@@ -62,7 +62,9 @@ func (s operationScope) begin(class operationClass, extra time.Duration) (contex
 		return parent, func(*error) {}, nil
 	}
 	duration := s.duration(class, extra)
-	if sharedLifetime {
+	// Repeated operations may share the session cancellation binding. Only
+	// short operations and serial geometry or inventory scripts may reuse a timer.
+	if sharedLifetime && (class == scopeShort || contextutil.X11GeometryScript(s.ctx) || contextutil.OutputListStartup(s.ctx)) {
 		if ctx, disarm, ok := contextutil.StartSerialOperationDeadline(s.ctx, parent, duration); ok {
 			return ctx, func(err *error) {
 				disarm()
@@ -70,14 +72,21 @@ func (s operationScope) begin(class operationClass, extra time.Duration) (contex
 			}, nil
 		}
 	}
+	// Without a caller context, the session itself is the cancellation parent.
+	// A separate revocation hook is needed only when joining two lifetimes.
+	bind := !sharedLifetime && s.core != nil && s.core.ctx != nil && class != scopeCleanup && class != scopeDiagnostic
+	if bind && s.ctx == nil {
+		parent = s.core.ctx
+		bind = false
+	}
 	ctx, cancel := context.WithTimeout(parent, duration)
 	// Composite waits retain bounded individual backend attempts.
 	if s.ownsBackendDeadline(class, sharedLifetime) {
 		ctx = context.WithValue(ctx, scopeDeadlineKey{}, true)
 	}
 	var stop func() bool
-	if !sharedLifetime {
-		ctx, cancel, stop = s.bindLifetime(ctx, cancel, class)
+	if bind {
+		ctx, cancel, stop = s.bindLifetime(ctx, cancel)
 	}
 	return ctx, func(err *error) {
 		joinScopeCause(ctx, err)
@@ -128,19 +137,13 @@ func (s operationScope) duration(class operationClass, extra time.Duration) time
 	return duration
 }
 
-func (s operationScope) bindLifetime(ctx context.Context, cancel context.CancelFunc, class operationClass) (context.Context, context.CancelFunc, func() bool) {
-	stop := func() bool { return false }
-	if s.core != nil && s.core.ctx != nil && class != scopeCleanup && class != scopeDiagnostic {
-		var revoke context.CancelCauseFunc
-		ctx, revoke = context.WithCancelCause(ctx)
-		stop = context.AfterFunc(s.core.ctx, func() { revoke(ErrSessionClosed) })
-		if s.core.ctx.Err() != nil {
-			revoke(ErrSessionClosed)
-		}
-		old := cancel
-		cancel = func() { revoke(context.Canceled); old() }
+func (s operationScope) bindLifetime(ctx context.Context, cancel context.CancelFunc) (context.Context, context.CancelFunc, func() bool) {
+	ctx, revoke := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(s.core.ctx, func() { revoke(ErrSessionClosed) })
+	if s.core.ctx.Err() != nil {
+		revoke(ErrSessionClosed)
 	}
-	return ctx, cancel, stop
+	return ctx, func() { revoke(context.Canceled); cancel() }, stop
 }
 
 func (s *Session) operationScope() operationScope {

@@ -724,13 +724,13 @@ func (b *dbusBackend) prepareEventTransition(sig *dbus.Signal, event Event) (Eve
 	b.transitionObjectHandlesLocked(sig)
 	b.cache, b.toolkits = nil, nil
 	b.cacheChildrenIndex = nil
-	if cacheSignal {
-		// Revocation retires affected rows and leaves the surviving keys
-		// canonical. A generation change clears the object cache entirely.
+	if cacheSignal && !atspiSignal(sig.Name, cacheIface, "RemoveAccessible") {
 		b.applyCacheSignalLocked(sig)
-	} else {
+	} else if !cacheSignal {
 		b.cacheItems, b.cacheApps = nil, nil
 	}
+	// RemoveAccessible is already complete: the handle transition either
+	// retired every matching cache key or cleared the cache with the epoch.
 	event.Node = b.nodeIDLocked(objectRef{BusName: event.Node.BusName, ObjectPath: dbus.ObjectPath(event.Node.ObjectPath)})
 	return event, true
 }
@@ -802,6 +802,7 @@ func (b *dbusBackend) invalidateAllHandlesLocked() {
 	b.cache, b.cacheItems, b.cacheApps, b.toolkits = nil, nil, nil, nil
 	b.cacheChildrenIndex = nil
 	b.incarnations, b.parents = nil, nil
+	b.parentCount = 0
 	b.parentTrackingIncomplete = false
 }
 
@@ -918,7 +919,7 @@ func (b *dbusBackend) recordCacheRemovalObservationLocked(change *observationCha
 	}
 	change.node = objectIdentity{busName: ref.BusName, objectPath: string(ref.ObjectPath)}
 	id := b.nodeIDLocked(objectRef(ref))
-	if item, exists := b.cacheItems[id]; exists {
+	if item, exists := b.cacheItems.get(id); exists {
 		change.parent = cacheParentIdentity(item.Parent)
 	}
 }

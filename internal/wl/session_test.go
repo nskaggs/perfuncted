@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"io"
 	"net"
@@ -2044,4 +2045,65 @@ func TestListGlobalsBoundsWedgedSocket(t *testing.T) {
 	}
 
 	_ = os.Remove(sock)
+}
+
+func TestUnpublishedRoundTripsCancelOnSecondSerialOperation(t *testing.T) {
+	sock := testutil.ShortSocketPath(t, "wayland.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	c, err := ConnectContext(t.Context(), sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	peer, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if err := peer.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	parent, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	batch, release := contextutil.WithSerialOperationDeadlines(parent)
+	defer release()
+	s := &Session{Ctx: c}
+	for i := range 2 {
+		ctx, disarm, ok := contextutil.StartSerialOperationDeadline(batch, parent, time.Second)
+		if !ok {
+			t.Fatal("missing serial deadline")
+		}
+		done := make(chan error, 1)
+		go func() { done <- s.RoundTripUnpublished(ctx, nil, nil) }()
+		var request [12]byte
+		if _, err := io.ReadFull(peer, request[:]); err != nil {
+			t.Fatal(err)
+		}
+		var want error
+		if i == 0 {
+			var event [8]byte
+			copy(event[:4], request[8:])
+			PutUint32(event[4:], 8<<16)
+			if _, err := peer.Write(event[:]); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			cancel()
+			want = context.Canceled
+		}
+		select {
+		case got := <-done:
+			disarm()
+			if !errors.Is(got, want) {
+				t.Fatalf("operation %d: got %v, want %v", i, got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("operation %d hung", i)
+		}
+	}
 }

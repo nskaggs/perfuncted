@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 	"time"
@@ -37,6 +38,52 @@ type cacheItem struct {
 	Role        uint32
 	Description string
 	States      []uint32
+}
+
+type providerCache struct {
+	items map[NodeID]cacheItem
+	// Complete publication proves one current row per path and records each
+	// non-null cached parent in the observed ancestry map.
+	ancestryVerified bool
+	localChildCounts map[string]int
+}
+
+type providerCacheItems map[string]providerCache
+
+func (items providerCacheItems) get(id NodeID) (cacheItem, bool) {
+	item, exists := items[id.BusName].items[id]
+	return item, exists
+}
+
+func (items providerCacheItems) put(id NodeID, item cacheItem) {
+	provider := items[id.BusName]
+	if provider.items == nil {
+		provider.items = make(map[NodeID]cacheItem)
+	}
+	provider.items[id] = item
+	provider.ancestryVerified = false
+	provider.localChildCounts = nil
+	items[id.BusName] = provider
+}
+
+func (items providerCacheItems) remove(id NodeID) {
+	provider := items[id.BusName].items
+	delete(provider, id)
+	if len(provider) == 0 {
+		delete(items, id.BusName)
+	}
+}
+
+func (items providerCacheItems) all() iter.Seq2[NodeID, cacheItem] {
+	return func(yield func(NodeID, cacheItem) bool) {
+		for _, provider := range items {
+			for id, item := range provider.items {
+				if !yield(id, item) {
+					return
+				}
+			}
+		}
+	}
 }
 
 func (item cacheItem) nodeID() NodeID {
@@ -162,7 +209,7 @@ func (b *dbusBackend) buildCacheChildrenIndexLocked(generation uint64) map[objec
 	}
 	ranges := make(map[objectIdentity]childRange)
 	childCount := 0
-	for id, item := range b.cacheItems {
+	for id, item := range b.cacheItems.all() {
 		if id.Generation != generation {
 			continue
 		}
@@ -179,7 +226,7 @@ func (b *dbusBackend) buildCacheChildrenIndexLocked(generation uint64) map[objec
 		ranges[parent] = childRange{start: next}
 		next += span.length
 	}
-	for id, item := range b.cacheItems {
+	for id, item := range b.cacheItems.all() {
 		if id.Generation != generation {
 			continue
 		}
@@ -265,17 +312,31 @@ func (b *dbusBackend) publishLoadedCache(busName string, items []cacheItem, expe
 }
 
 func validateLoadedCacheItems(busName string, items []cacheItem) error {
-	index := make(map[cacheObjectRef]int, len(items))
+	// Every object in the response belongs to the named provider. Index
+	// paths alone, and cross the index only for that provider's parents.
+	index := make(map[dbus.ObjectPath]int, len(items))
+	var checkedApplication, checkedParent cacheObjectRef
+	var checkedApplicationValid, checkedParentValid bool
 	for i, item := range items {
+		if !checkedApplicationValid || checkedApplication != item.Application {
+			checkedApplication, checkedApplicationValid = item.Application, validCacheObjectRef(item.Application)
+		}
+		if !checkedParentValid || checkedParent != item.Parent {
+			checkedParent, checkedParentValid = item.Parent, validCacheParentRef(item.Parent)
+		}
 		if item.Object.BusName != busName || item.Application.BusName != busName ||
-			!validCacheObjectRef(item.Object) || !validCacheObjectRef(item.Application) || !validCacheParentRef(item.Parent) {
+			!validCacheObjectRef(item.Object) || !checkedApplicationValid || !checkedParentValid {
 			return fmt.Errorf("accessibility: cache get items for %s returned foreign or malformed identity", busName)
 		}
-		if _, duplicate := index[item.Object]; duplicate {
+		if _, duplicate := index[item.Object.ObjectPath]; duplicate {
 			return fmt.Errorf("accessibility: cache get items for %s returned duplicate object identity %s", busName, item.Object.ObjectPath)
 		}
-		index[item.Object] = i
+		index[item.Object.ObjectPath] = i
 	}
+	return validateCacheParentChains(busName, items, index)
+}
+
+func validateCacheParentChains(busName string, items []cacheItem, index map[dbus.ObjectPath]int) error {
 	// Each parent chain gets a distinct nonzero mark. Encountering a mark
 	// from this traversal proves a cycle. Earlier marks are checked chains.
 	visited := make([]int, len(items))
@@ -292,7 +353,11 @@ func validateLoadedCacheItems(busName string, items []cacheItem) error {
 				break
 			}
 			visited[current] = mark
-			parent, exists := index[items[current].Parent]
+			ref := items[current].Parent
+			if ref.BusName != busName {
+				break
+			}
+			parent, exists := index[ref.ObjectPath]
 			if !exists {
 				break
 			}
@@ -305,24 +370,58 @@ func validateLoadedCacheItems(busName string, items []cacheItem) error {
 func (b *dbusBackend) replaceCompleteCacheLocked(busName string, items []cacheItem) {
 	b.cacheChildrenIndex = nil
 	if b.cacheItems == nil {
-		b.cacheItems = make(map[NodeID]cacheItem)
+		b.cacheItems = make(providerCacheItems)
 	}
-	for id := range b.cacheItems {
-		if id.BusName == busName {
-			delete(b.cacheItems, id)
-		}
+	delete(b.cacheItems, busName)
+	provider := make(map[NodeID]cacheItem, len(items))
+	b.parentCount -= len(b.parents[busName])
+	delete(b.parents, busName)
+	remaining := maxTrackedObjects - b.parentCount
+	var parents map[string]objectIdentity
+	var localChildren map[string]int
+	if len(items) >= 64 && !b.parentTrackingIncomplete {
+		// Small providers can scan their observed ancestry cheaply.
+		localChildren = make(map[string]int)
 	}
-	for child := range b.parents {
-		if child.busName == busName {
-			delete(b.parents, child)
-		}
-	}
+	// The complete response already passed identity and duplicate checks.
+	// Build its provider edges directly without looking up each child again.
 	for _, item := range items {
-		id := b.nodeIDLocked(objectRef{BusName: item.Object.BusName, ObjectPath: item.Object.ObjectPath})
+		id := b.nodeIDLocked(objectRef(item.Object))
 		if id.valid() {
-			b.cacheItems[id] = item
-			b.recordParentLocked(item.Object, item.Parent)
+			provider[id] = item
+			parent := cacheParentIdentity(item.Parent)
+			if parent.valid() {
+				if len(parents) >= remaining {
+					b.parentTrackingIncomplete = true
+					continue
+				}
+				if parents == nil {
+					parents = make(map[string]objectIdentity, min(remaining, len(items)))
+				}
+				parents[id.ObjectPath] = parent
+				if localChildren != nil && parent.busName == busName {
+					localChildren[parent.objectPath]++
+				}
+			}
 		}
+	}
+	b.installProviderCacheLocked(busName, provider, parents, localChildren)
+}
+
+func (b *dbusBackend) installProviderCacheLocked(busName string, provider map[NodeID]cacheItem, parents map[string]objectIdentity, localChildren map[string]int) {
+	if len(parents) != 0 {
+		if b.parents == nil {
+			b.parents = make(map[string]map[string]objectIdentity)
+		}
+		b.parents[busName] = parents
+		b.parentCount += len(parents)
+	}
+	if len(provider) != 0 {
+		cache := providerCache{items: provider, ancestryVerified: !b.parentTrackingIncomplete}
+		if cache.ancestryVerified {
+			cache.localChildCounts = localChildren
+		}
+		b.cacheItems[busName] = cache
 	}
 	if b.cacheApps == nil {
 		b.cacheApps = make(map[string]bool)
@@ -342,7 +441,7 @@ func (b *dbusBackend) applyCacheSignal(sig *dbus.Signal) {
 func (b *dbusBackend) applyCacheSignalLocked(sig *dbus.Signal) {
 	b.cacheChildrenIndex = nil
 	if b.cacheItems == nil {
-		b.cacheItems = make(map[NodeID]cacheItem)
+		b.cacheItems = make(providerCacheItems)
 	}
 	switch {
 	case atspiSignal(sig.Name, cacheIface, "AddAccessible"):
@@ -366,7 +465,7 @@ func (b *dbusBackend) applyCacheSignalLocked(sig *dbus.Signal) {
 func (b *dbusBackend) applyCacheAddLocked(item cacheItem) {
 	id := b.nodeIDLocked(objectRef{BusName: item.Object.BusName, ObjectPath: item.Object.ObjectPath})
 	if b.cacheApps[item.Object.BusName] {
-		old, exists := b.cacheItems[id]
+		old, exists := b.cacheItems.get(id)
 		if exists && old.Parent != item.Parent {
 			b.adjustCachedChildCountLocked(old.Parent, -1)
 		}
@@ -374,15 +473,16 @@ func (b *dbusBackend) applyCacheAddLocked(item cacheItem) {
 			b.adjustCachedChildCountLocked(item.Parent, 1)
 		}
 	}
-	b.cacheItems[id] = item
+	b.cacheItems.put(id, item)
 	b.recordParentLocked(item.Object, item.Parent)
 }
 
 func (b *dbusBackend) applyCacheRemoveLocked(ref cacheObjectRef) {
 	var parent cacheObjectRef
 	removedCurrent := false
-	for id, item := range b.cacheItems {
-		if id.BusName == ref.BusName && id.ObjectPath == string(ref.ObjectPath) {
+	provider := b.cacheItems[ref.BusName].items
+	for id, item := range provider {
+		if id.ObjectPath == string(ref.ObjectPath) {
 			// Cache entries can retain obsolete generations or incarnations.
 			// Retire every matching entry, but count one removal only for
 			// the current child identity, never once per historical entry.
@@ -390,8 +490,11 @@ func (b *dbusBackend) applyCacheRemoveLocked(ref cacheObjectRef) {
 				parent = item.Parent
 				removedCurrent = true
 			}
-			delete(b.cacheItems, id)
+			delete(provider, id)
 		}
+	}
+	if len(provider) == 0 {
+		delete(b.cacheItems, ref.BusName)
 	}
 	if removedCurrent {
 		b.adjustCachedChildCountLocked(parent, -1)
@@ -403,20 +506,21 @@ func (b *dbusBackend) adjustCachedChildCountLocked(parent cacheObjectRef, delta 
 		return
 	}
 	parentID := b.nodeIDLocked(objectRef(parent))
-	item, ok := b.cacheItems[parentID]
+	provider := b.cacheItems[parentID.BusName].items
+	item, ok := provider[parentID]
 	if !ok || item.ChildCount < 0 {
 		b.cacheApps[parent.BusName] = false
-		delete(b.cacheItems, parentID)
+		b.cacheItems.remove(parentID)
 		return
 	}
 	updated := int64(item.ChildCount) + delta
 	if updated < 0 || updated > 1<<31-1 {
 		b.cacheApps[parent.BusName] = false
-		delete(b.cacheItems, parentID)
+		b.cacheItems.remove(parentID)
 		return
 	}
 	item.ChildCount = int32(updated)
-	b.cacheItems[parentID] = item
+	provider[parentID] = item
 }
 
 func (b *dbusBackend) cachedItem(id NodeID) (cacheItem, bool) {
@@ -432,9 +536,10 @@ func (b *dbusBackend) cachedItem(id NodeID) (cacheItem, bool) {
 	if key.Incarnation == 0 {
 		key.Incarnation = 1
 	}
-	item, ok := b.cacheItems[key]
+	provider := b.cacheItems[id.BusName].items
+	item, ok := provider[key]
 	if !ok && id.Incarnation == 0 {
-		item, ok = b.cacheItems[id]
+		item, ok = provider[id]
 	}
 	b.mu.RUnlock()
 	return item, ok

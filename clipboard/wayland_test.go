@@ -17,6 +17,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/executil"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
+	"golang.org/x/sys/unix"
 )
 
 func TestBoundClipboardObserverRejectsReplacedSocket(t *testing.T) {
@@ -735,5 +736,201 @@ printf 'requested selection'
 	defer cancel()
 	if err := backend.waitWaylandContent(ctx, "requested selection"); err != nil {
 		t.Fatalf("the wrong selection kept the readiness probe blocked: %v", err)
+	}
+}
+
+func TestWaylandRepeatReadUsesLengthOnlyAsHint(t *testing.T) {
+	device := &waylandClipboardDevice{selectionEvent: 1}
+	observer := &boundClipboardObserver{device: device}
+	read := func(text string) string {
+		t.Helper()
+		f, err := waylandInput(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		transfer := waylandRead{observer: observer}
+		got, err := transfer.readText(f)
+		if err != nil || got != text {
+			t.Fatalf("last size %d, want %d bytes, got %d: %v", device.lastSize, len(text), len(got), err)
+		}
+		device.lastSize = len(got)
+		return got
+	}
+	initial := read("retained π")
+	// Grow both within a block and across its boundary. The first byte
+	// past the prediction and any following bytes belong to this read.
+	for _, size := range []int{8192, 96 << 10} {
+		before := strings.Repeat("A", size)
+		kept := read(before)
+		read(before + "!")
+		read(before + "two")
+		read(before + strings.Repeat("b", 4096) + "π\n")
+		if kept != before {
+			t.Fatal("a later transfer overwrote a retained selection")
+		}
+	}
+	for _, n := range []int{4096, 4096, 4097, 32 << 10, 64 << 10, 64<<10 + 1, 65535, 8192, 0, 17} {
+		read(strings.Repeat("x", n))
+	}
+	if initial != "retained π" || !bytes.Equal(observer.prefix, make([]byte, len(observer.prefix))) {
+		t.Fatal("returned text changed or observer retained selection bytes")
+	}
+	device.Dispatch(1, -1, make([]byte, 4))
+	if device.lastSize != 0 {
+		t.Fatal("size hint survived selection removal")
+	}
+}
+
+func TestWaylandClipboardStreamRequiresEOF(t *testing.T) {
+	for _, test := range []struct {
+		previous int
+		cancel   bool
+	}{{0, false}, {0, true}, {96 << 10, false}, {96 << 10, true}, {64<<10 + 1, false}} {
+		cancelRead := test.cancel
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		done := make(chan error, 1)
+		want := strings.Repeat("x", 65535) + "π\n"
+		receive := func(_ context.Context, _ []byte, rights []byte) error {
+			msgs, err := syscall.ParseSocketControlMessage(rights)
+			if err != nil {
+				return err
+			}
+			fds, err := syscall.ParseUnixRights(&msgs[0])
+			if err != nil {
+				return err
+			}
+			// The receiver closes its copy after the protocol fence.
+			fd, err := unix.FcntlInt(uintptr(fds[0]), unix.F_DUPFD_CLOEXEC, 0)
+			if err != nil {
+				return err
+			}
+			go func() {
+				writer := os.NewFile(uintptr(fd), "offer")
+				defer writer.Close()
+				for _, part := range []string{want[:1], want[1:4096], want[4096:65536], want[65536:]} {
+					if _, err := writer.WriteString(part); err != nil {
+						done <- err
+						return
+					}
+				}
+				if cancelRead {
+					cancel()
+				}
+				done <- nil
+			}()
+			return nil
+		}
+		var transfer waylandRead
+		if test.previous != 0 {
+			transfer.observer = &boundClipboardObserver{device: &waylandClipboardDevice{lastSize: test.previous}}
+		}
+		got, err := transfer.readOffer(ctx, receive, 42, waylandClipboardUTF8)
+		cancel()
+		if cancelRead {
+			if got != "" || !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled read after %d bytes returned %d bytes, error %v", test.previous, len(got), err)
+			}
+		} else if err != nil || got != want {
+			t.Fatalf("fragmented read after %d bytes returned %d bytes, error %v", test.previous, len(got), err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestWaylandCommandPipeKeepsPagesAfterUnmap(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	// Match the blocking descriptor inherited by a pipeline command.
+	_ = writer.Fd()
+	transfer := waylandRead{out: writer}
+	if !transfer.mapCommandResult() || !transfer.pipe {
+		t.Fatal("blocking output pipe did not get a private mapping")
+	}
+	want := strings.Repeat("buffered line π\n", 80000) + "last\n"
+	transfer.size = copy(transfer.pages, want)
+	done := make(chan error, 1)
+	go func() {
+		writeErr := transfer.writePages()
+		unmapErr := unix.Munmap(transfer.pages)
+		done <- errors.Join(writeErr, unmapErr, writer.Close())
+	}()
+	got, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Fatalf("changed output across pipe transfers, got %d bytes", len(got))
+	}
+}
+
+func TestWaylandCommandPagesRejectOverflow(t *testing.T) {
+	prefix := []byte("first")
+	for _, suffix := range []string{"last", "last!"} {
+		input, err := waylandInput(suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		transfer := waylandRead{pages: make([]byte, len("firstlast"))}
+		err = transfer.fill(input, prefix)
+		input.Close()
+		if suffix == "last" {
+			if err != nil || transfer.size != len(transfer.pages) || string(transfer.pages) != "firstlast" {
+				t.Fatalf("exact fit: %d bytes, %v", transfer.size, err)
+			}
+		} else if !errors.Is(err, executil.ErrOutputLimit) || transfer.size != 0 {
+			t.Fatalf("overflow: %d bytes, %v", transfer.size, err)
+		}
+	}
+}
+
+func TestWaylandCommandRedirectedSelection(t *testing.T) {
+	for _, size := range []int{64 << 10, 64<<10 + 1, 1<<20 + 7} {
+		want := strings.Repeat("a", size-1) + "\n"
+		in, err := waylandInput(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "selection")
+		out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+		if err != nil {
+			in.Close()
+			t.Fatal(err)
+		}
+		if _, err := out.WriteString("prefix"); err != nil {
+			in.Close()
+			out.Close()
+			t.Fatal(err)
+		}
+		transfer := waylandRead{out: out}
+		text, err := transfer.readText(in)
+		if transfer.pipe || (transfer.pages != nil) != (size > 64<<10) {
+			t.Errorf("unexpected output storage for %d bytes", size)
+		}
+		in.Close()
+		if transfer.pages != nil {
+			if err == nil {
+				err = transfer.writePages()
+			}
+			err = errors.Join(err, unix.Munmap(transfer.pages))
+		} else if err == nil {
+			_, err = out.WriteString(text)
+		}
+		if err := errors.Join(err, out.Close()); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != "prefix"+want {
+			t.Fatalf("redirected %d bytes: got %d, %v", size, len(got), err)
+		}
 	}
 }

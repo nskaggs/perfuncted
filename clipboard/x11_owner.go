@@ -12,6 +12,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/executil"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+	"github.com/nskaggs/perfuncted/v2/internal/x11"
 )
 
 // X11OwnerCommand identifies the CLI's private selection owner subprocess.
@@ -133,9 +134,10 @@ func ServeX11ClipboardOwner(control *os.File) error {
 func createX11Owner(conn *xgb.Conn, size int) (xproto.Window, [3]xproto.Atom, error) {
 	names := [...]string{"CLIPBOARD", "TARGETS", "UTF8_STRING"}
 	var atoms [len(names)]xproto.Atom
-	setup := xproto.Setup(conn)
-	screen := setup.DefaultScreen(conn)
-	if screen == nil || 24+xgb.Pad(size) > int(setup.MaximumRequestLength)*4 {
+	// The validated setup header gives the server request limit in four-byte units.
+	setup := conn.SetupBytes
+	screen, ok := x11.ReadRootGeometry(setup, conn.DefaultScreen)
+	if !ok || 24+xgb.Pad(size) > int(xgb.Get16(setup[26:]))*4 {
 		return 0, atoms, errors.New("clipboard X11: payload exceeds direct property request limit")
 	}
 	id, err := xproto.NewWindowId(conn)

@@ -2564,22 +2564,19 @@ func TestRemoteDesktopInputIsRequiredAndNeverFallsBack(t *testing.T) {
 }
 
 func TestRemoteDesktopInputRejectsOptionalAndDuplicateConfiguration(t *testing.T) {
-	newConfig := func() openConfig {
-		return openConfig{required: make(map[Capability]struct{}), optional: make(map[Capability]struct{})}
-	}
 	options := input.RemoteDesktopOptions{}
-	cfg := newConfig()
+	var cfg openConfig
 	if err := Optional(CapabilityInput)(&cfg); err != nil {
 		t.Fatalf("mark input optional: %v", err)
 	}
 	if err := WithRemoteDesktopInput(options)(&cfg); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("optional portal input error = %v, want ErrInvalidArgument", err)
 	}
-	cfg = newConfig()
+	cfg = openConfig{}
 	if err := WithRemoteDesktopInput(options)(&cfg); err != nil {
 		t.Fatalf("configure portal input: %v", err)
 	}
-	if _, required := cfg.required[CapabilityInput]; !required {
+	if cfg.requests[inputIndex] != capabilityRequired {
 		t.Fatal("portal input did not become required")
 	}
 	if err := WithRemoteDesktopInput(options)(&cfg); !errors.Is(err, ErrInvalidArgument) {

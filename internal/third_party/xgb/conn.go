@@ -8,6 +8,7 @@ This code is largely unmodified from the original XGB package that I forked.
 */
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -133,12 +134,20 @@ func (c *Conn) postConnect(cookieHex string) error {
 		return err
 	}
 
-	head := make([]byte, 8)
-	if _, err = io.ReadFull(c.conn, head[0:8]); err != nil {
+	var head []byte
+	var input io.Reader = c.conn
+	if c.RootHeader != nil {
+		c.inlineReader = bufio.NewReaderSize(c.conn, 2048)
+		input = c.inlineReader
+		head = c.RootHeader[:8]
+	} else {
+		head = make([]byte, 8)
+	}
+	if _, err = io.ReadFull(input, head); err != nil {
 		return err
 	}
 	code := head[0]
-	reasonLen := head[1]
+	reasonLen := int(head[1])
 	major := Get16(head[2:])
 	minor := Get16(head[4:])
 	dataLen := Get16(head[6:])
@@ -147,13 +156,22 @@ func (c *Conn) postConnect(cookieHex string) error {
 		return fmt.Errorf("x protocol version mismatch: %d.%d", major, minor)
 	}
 
+	if c.RootHeader != nil && code != 0 {
+		if code != 1 {
+			return errors.New("xgb: missing default screen")
+		}
+		return c.readRootSetup(int(dataLen) * 4)
+	}
 	buf = make([]byte, int(dataLen)*4+8, int(dataLen)*4+8)
 	copy(buf, head)
-	if _, err = io.ReadFull(c.conn, buf[8:]); err != nil {
+	if _, err = io.ReadFull(input, buf[8:]); err != nil {
 		return err
 	}
 
 	if code == 0 {
+		if reasonLen > len(buf)-8 {
+			return io.ErrUnexpectedEOF
+		}
 		reason := buf[8 : 8+reasonLen]
 		return fmt.Errorf("x protocol authentication refused: %s",
 			string(reason))
@@ -250,4 +268,54 @@ func (c *Conn) dialContext(ctx context.Context, display string) error {
 		return errors.New("cannot connect to " + display0 + ": " + err.Error())
 	}
 	return nil
+}
+
+// readRootSetup uses the inline reply reader for the variable-length setup
+// body. Keep keycode bounds before reading the selected screen header.
+func (c *Conn) readRootSetup(remaining int) error {
+	const screenSize = 40
+	r := c.inlineReader
+	take := func(n int, retain bool) error {
+		if n > remaining {
+			return io.ErrUnexpectedEOF
+		}
+		remaining -= n
+		if retain {
+			_, err := io.ReadFull(r, c.RootHeader[:n])
+			return err
+		}
+		_, err := r.Discard(n)
+		return err
+	}
+	// The eight-byte setup prefix was consumed before selecting this path.
+	h := c.RootHeader
+	if err := take(32, true); err != nil {
+		return err
+	}
+	c.setupResourceIdBase = Get32(h[4:])
+	c.setupResourceIdMask = Get32(h[8:])
+	c.RootKeycodes = [2]byte{h[26], h[27]}
+	if c.DefaultScreen < 0 || c.DefaultScreen >= int(h[20]) {
+		return errors.New("xgb: missing default screen")
+	}
+	if err := take(Pad(int(Get16(h[16:])))+8*int(h[21]), false); err != nil {
+		return err
+	}
+	for i := 0; i < c.DefaultScreen; i++ {
+		if err := take(screenSize, true); err != nil {
+			return err
+		}
+		for range int(h[39]) {
+			if err := take(8, true); err != nil {
+				return err
+			}
+			if err := take(24*int(Get16(h[2:])), false); err != nil {
+				return err
+			}
+		}
+	}
+	if err := take(screenSize, true); err != nil {
+		return err
+	}
+	return take(remaining, false)
 }

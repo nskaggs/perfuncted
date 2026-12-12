@@ -21,7 +21,7 @@ type Connection interface {
 	Close()
 	Sync()
 	DefaultScreen() *xproto.ScreenInfo
-	Setup() *xproto.SetupInfo
+	KeyboardRange() (xproto.Keycode, xproto.Keycode, bool)
 	InitRandR() error
 	GetScreenResourcesCurrent(Window xproto.Window) RandRScreenResourcesCookie
 	GetOutputInfo(Output randr.Output, ConfigTimestamp xproto.Timestamp) RandROutputInfoCookie
@@ -36,6 +36,7 @@ type Connection interface {
 	GetWindowAttributes(Window xproto.Window) GetWindowAttributesCookie
 	QueryPointer(Window xproto.Window) QueryPointerCookie
 	SendEventChecked(Propagate bool, Destination xproto.Window, EventMask uint32, Event string) SendEventCookie
+	SendClientMessage32(destination, window xproto.Window, eventMask uint32, messageType xproto.Atom, data [5]uint32) error
 	MapWindowChecked(Window xproto.Window) MapWindowCookie
 	ConfigureWindowChecked(Window xproto.Window, ValueMask uint16, ValueList []uint32) ConfigureWindowCookie
 	NewID() (uint32, error)
@@ -61,14 +62,19 @@ func OpenWithSetup(ctx context.Context, displayName string, setup func(*XgbConne
 	return openWithSetup(ctx, displayName, setup, xgb.NewConnDisplaySetupContext)
 }
 
-// OpenReplyOnlyWithSetup opens a private X11 connection for checked replies.
-func OpenReplyOnlyWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error) (*XgbConnection, error) {
-	return openWithSetup(ctx, displayName, setup, xgb.NewConnDisplayReplyOnlyContext)
+// OpenReplyOnlyRootWithSetup opens a checked connection for root-only clients.
+func OpenReplyOnlyRootWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error) (*XgbConnection, error) {
+	return openWithSetup(ctx, displayName, setup, xgb.NewConnDisplayReplyOnlyRootContext)
 }
 
 // OpenInlineWithSetup opens a private X11 connection with caller-side checked replies.
 func OpenInlineWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error) (*XgbConnection, error) {
 	return openWithSetup(ctx, displayName, setup, xgb.NewConnDisplayInlineContext)
+}
+
+// OpenInlineRootWithSetup opens a private connection for clients needing only root geometry.
+func OpenInlineRootWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error) (*XgbConnection, error) {
+	return openWithSetup(ctx, displayName, setup, xgb.NewConnDisplayInlineRootContext)
 }
 
 func openWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error, open func(context.Context, string) (*xgb.Conn, error)) (*XgbConnection, error) {
@@ -118,8 +124,27 @@ func (c *XgbConnection) TrackProperties(root xproto.Window, properties ...xproto
 
 // SelectRootProperties fences registration before a caller trusts notifications.
 func (c *XgbConnection) SelectRootProperties(root xproto.Window) error {
-	return xproto.ChangeWindowAttributesChecked(c.conn, root, xproto.CwEventMask,
-		[]uint32{xproto.EventMaskPropertyChange}).Check()
+	return c.selectRootEvents(root).Check()
+}
+
+func (c *XgbConnection) selectRootEvents(root xproto.Window) xproto.ChangeWindowAttributesCookie {
+	return xproto.ChangeWindowAttributesChecked(c.conn, root, xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange})
+}
+
+// ActivationAtoms fences event selection with the atom replies. The caller
+// checks current focus after requesting activation, so earlier notifications
+// are unnecessary. A refused selection leaves timed verification available.
+func (c *XgbConnection) ActivationAtoms(root xproto.Window, list, pid, active *xproto.Atom) (<-chan struct{}, error) {
+	selection := c.selectRootEvents(root)
+	var ids [3]xproto.Atom
+	if err := c.InternAtoms([]string{"_NET_CLIENT_LIST", "_NET_WM_PID", "_NET_ACTIVE_WINDOW"}, ids[:]); err != nil {
+		return nil, err
+	}
+	*list, *pid, *active = ids[0], ids[1], ids[2]
+	if selection.Check() != nil {
+		return nil, nil
+	}
+	return c.conn.NotifyProperty(uint32(root), uint32(*active)), nil
 }
 
 // WatchRootProperties dispatches root property changes until the connection
@@ -153,9 +178,35 @@ func (c *XgbConnection) Setup() *xproto.SetupInfo {
 	return xproto.Setup(c.conn)
 }
 
+// KeyboardRange reads only the fixed keycode fields from the setup reply.
+func (c *XgbConnection) KeyboardRange() (xproto.Keycode, xproto.Keycode, bool) {
+	return KeyboardRange(c.conn)
+}
+
+// KeyboardRange reads the bounds from a full or selected-screen setup.
+func KeyboardRange(conn *xgb.Conn) (xproto.Keycode, xproto.Keycode, bool) {
+	if conn.RootHeader != nil {
+		bounds := conn.RootKeycodes
+		return xproto.Keycode(bounds[0]), xproto.Keycode(bounds[1]), true
+	}
+	setup := conn.SetupBytes
+	if len(setup) < 40 || setup[0] != 1 {
+		return 0, 0, false
+	}
+	return xproto.Keycode(setup[34]), xproto.Keycode(setup[35]), true
+}
+
 // DefaultRootGeometry reads the setup fields needed for root-window queries.
 func (c *XgbConnection) DefaultRootGeometry() (RootGeometry, bool) {
-	return ReadRootGeometry(c.conn.SetupBytes, c.conn.DefaultScreen)
+	return DefaultRootGeometry(c.conn)
+}
+
+// DefaultRootGeometry returns the selected root for either setup representation.
+func DefaultRootGeometry(conn *xgb.Conn) (RootGeometry, bool) {
+	if h := conn.RootHeader; h != nil {
+		return rootGeometryFromHeader(h[:]), true
+	}
+	return ReadRootGeometry(conn.SetupBytes, conn.DefaultScreen)
 }
 
 func (c *XgbConnection) InitRandR() error {
@@ -182,10 +233,9 @@ func (c *XgbConnection) GetRandRRootSnapshot(root xproto.Window) (RandRScreenRes
 	requests[8], requests[9] = opcode, 31 // GetOutputPrimary
 	xgb.Put16(requests[10:], 2)
 	xgb.Put32(requests[12:], uint32(root))
-	var cookies [2]*xgb.Cookie
-	c.conn.NewCheckedReplyBatch(cookies[:])
-	c.conn.NewRequestBatch(requests[:], cookies[:])
-	return inventoryResourcesCookie{cookies[0]}, randr.GetOutputPrimaryCookie{Cookie: cookies[1]}
+	cookies := c.conn.NewCheckedReplyBatch(2)
+	c.conn.NewRequestBatch(requests[:], cookies)
+	return inventoryResourcesCookie{cookies.Cookie(0)}, randr.GetOutputPrimaryCookie{Cookie: cookies.Cookie(1)}
 }
 
 func (c *XgbConnection) GetOutputInfo(Output randr.Output, ConfigTimestamp xproto.Timestamp) RandROutputInfoCookie {
@@ -197,14 +247,14 @@ const randrDetailLimit = 32
 // RandRDetails keeps a checked batch in resource order. An empty batch
 // leaves the caller to read valid output and controller IDs individually.
 type RandRDetails struct {
-	cookies     [randrDetailLimit]*xgb.Cookie
+	cookies     xgb.CheckedReplyBatch
 	outputCount int
 	controllers []randr.Crtc
 }
 
 func (r *RandRDetails) Output(index int) RandROutputInfoCookie {
 	if uint(index) < uint(r.outputCount) {
-		return inventoryOutputCookie{r.cookies[index]}
+		return inventoryOutputCookie{r.cookies.Cookie(index)}
 	}
 	return nil
 }
@@ -212,7 +262,7 @@ func (r *RandRDetails) Output(index int) RandROutputInfoCookie {
 func (r *RandRDetails) Controller(id randr.Crtc) RandRCrtcInfoCookie {
 	if r != nil {
 		if i := slices.Index(r.controllers, id); i >= 0 {
-			return inventoryCrtcCookie{r.cookies[r.outputCount+i]}
+			return inventoryCrtcCookie{r.cookies.Cookie(r.outputCount + i)}
 		}
 	}
 	return nil
@@ -255,9 +305,8 @@ func (c *XgbConnection) GetRandRDetails(resources *RandRResources, dst *RandRDet
 		}
 		appendRequest(20, uint32(id))
 	}
-	cookies := dst.cookies[:count]
-	c.conn.NewCheckedReplyBatch(cookies)
-	c.conn.NewRequestBatch(requests, cookies)
+	dst.cookies = c.conn.NewCheckedReplyBatch(count)
+	c.conn.NewRequestBatch(requests, dst.cookies)
 	dst.outputCount = len(resources.Outputs)
 	dst.controllers = resources.Crtcs
 }
@@ -275,9 +324,24 @@ func (c *XgbConnection) InternAtom(OnlyIfExists bool, NameLen uint16, Name strin
 	return NewXProtoInternAtomCookie(cookie)
 }
 
-// InternAtoms issues at most 32 checked intern requests in one write.
-func (c *XgbConnection) InternAtoms(names []string, dst []xproto.InternAtomCookie) {
-	xproto.InternAtomBatch(c.conn, names, dst)
+// InternAtoms resolves up to 32 names in one checked batch.
+func (c *XgbConnection) InternAtoms(names []string, dst []xproto.Atom) error {
+	if used, err := xproto.InternAtomsInline(c.conn, names, dst); used {
+		return err
+	}
+	var replies [32]xproto.InternAtomCookie
+	xproto.InternAtomBatch(c.conn, names, replies[:len(names)])
+	for i, name := range names {
+		rep, err := replies[i].Reply()
+		if err != nil {
+			return fmt.Errorf("intern atom %q: %w", name, err)
+		}
+		if rep == nil {
+			return fmt.Errorf("intern atom %q returned no reply", name)
+		}
+		dst[i] = rep.Atom
+	}
+	return nil
 }
 
 func (c *XgbConnection) GetProperty(Delete bool, Window xproto.Window, Property, Type xproto.Atom, LongOffset, LongLength uint32) GetPropertyCookie {
@@ -474,7 +538,18 @@ func (c *XgbConnection) SendEventChecked(Propagate bool, Destination xproto.Wind
 // SendClientMessage32 sends a checked 32-bit client message to a window and
 // waits for the same server fence as a checked SendEvent.
 func (c *XgbConnection) SendClientMessage32(destination, window xproto.Window, eventMask uint32, messageType xproto.Atom, data [5]uint32) error {
-	var request [48]byte            // 44 bytes for SendEvent and four for its fence
+	var request [48]byte // 44 bytes for SendEvent and four for its fence
+	encodeClientMessage32(request[:44], destination, window, eventMask, messageType, data)
+	return c.conn.CheckVoidRequest(request[:44])
+}
+
+func (c *XgbConnection) SendClientMessage32AndRead(destination, window xproto.Window, eventMask uint32, messageType xproto.Atom, data [5]uint32, reads []xproto.PropertyRead, dst []xproto.CompletedProperty) (bool, error) {
+	var request [44]byte
+	encodeClientMessage32(request[:], destination, window, eventMask, messageType, data)
+	return xproto.SendEventAndReadInlineProperties(c.conn, request, reads, dst)
+}
+
+func encodeClientMessage32(request []byte, destination, window xproto.Window, eventMask uint32, messageType xproto.Atom, data [5]uint32) {
 	request[0], request[2] = 25, 11 // SendEvent and request size in four-byte units
 	xgb.Put32(request[4:], uint32(destination))
 	xgb.Put32(request[8:], eventMask)
@@ -484,15 +559,24 @@ func (c *XgbConnection) SendClientMessage32(destination, window xproto.Window, e
 	for i, value := range data {
 		xgb.Put32(request[24+4*i:], value)
 	}
-	return c.conn.CheckVoidRequest(request[:44])
 }
 
-func (c *XgbConnection) MapWindowChecked(Window xproto.Window) MapWindowCookie {
-	cookie := xproto.MapWindowChecked(c.conn, Window)
-	return NewXProtoMapWindowCookie(cookie)
+// MapWindowChecked sends MapWindow and its server fence in one write.
+func (c *XgbConnection) MapWindowChecked(window xproto.Window) MapWindowCookie {
+	var request [12]byte
+	request[0], request[2] = 8, 2 // MapWindow, two four-byte units
+	xgb.Put32(request[4:], uint32(window))
+	return completedMutation{c.conn.CheckVoidRequest(request[:8])}
 }
+
+type completedMutation struct{ err error }
+
+func (r completedMutation) Check() error { return r.err }
 
 func (c *XgbConnection) ConfigureWindowChecked(Window xproto.Window, ValueMask uint16, ValueList []uint32) ConfigureWindowCookie {
+	if c.conn.IsInline() {
+		return completedMutation{xproto.CheckConfigureWindow(c.conn, Window, ValueMask, ValueList)}
+	}
 	cookie := xproto.ConfigureWindowChecked(c.conn, Window, ValueMask, ValueList)
 	return NewXProtoConfigureWindowCookie(cookie)
 }
@@ -552,4 +636,12 @@ func (c *XgbConnection) QueryPointerCallerWrite(window xproto.Window) QueryPoint
 
 func (c *XgbConnection) ReadInlinePointer(ctx context.Context, root xproto.Window) (int, int, bool, bool, error) {
 	return c.conn.ReadInlinePointer(ctx, uint32(root))
+}
+
+// InternAtomPair submits both requests together and leaves each checked
+// result to the caller for ordered cancellation and error handling.
+func (c *XgbConnection) InternAtomPair(first, second string) (InternAtomCookie, InternAtomCookie) {
+	var pair [2]xproto.InternAtomCookie
+	xproto.InternAtomBatch(c.conn, []string{first, second}, pair[:])
+	return pair[0], pair[1]
 }

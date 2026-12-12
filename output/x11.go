@@ -36,7 +36,7 @@ func NewX11ListerContext(ctx context.Context, display string) (*X11Lister, error
 	oneShot := resolutionOnly || contextutil.OutputListStartup(ctx)
 	open := x11.OpenWithSetup
 	if oneShot {
-		open = x11.OpenReplyOnlyWithSetup
+		open = x11.OpenReplyOnlyRootWithSetup
 	}
 	var randrAvailable bool
 	conn, err := open(ctx, display, func(conn *x11.XgbConnection) error {
@@ -198,15 +198,25 @@ func randrStatusError(status byte) error {
 	}
 }
 
-func (l *X11Lister) listRandROutputs(ctx context.Context, primaryCookie x11.RandROutputPrimaryCookie, resources *x11.RandRResources) ([]Info, error) {
-	primary := randr.Output(0)
-	if primaryCookie != nil {
-		if reply, primaryErr := primaryCookie.Reply(); primaryErr == nil && reply != nil {
-			primary = reply.Output
+func randrPrimary(cookie x11.RandROutputPrimaryCookie) randr.Output {
+	if cookie != nil {
+		if reply, err := cookie.Reply(); err == nil && reply != nil {
+			return reply.Output
 		}
 	}
+	return 0
+}
 
-	outputs := make([]Info, 0, len(resources.Outputs))
+func (l *X11Lister) listRandROutputs(ctx context.Context, primaryCookie x11.RandROutputPrimaryCookie, resources *x11.RandRResources) ([]Info, error) {
+	primary := randrPrimary(primaryCookie)
+
+	var buffer *[]Info
+	if l.oneShot {
+		if rows := contextutil.OutputListBuffer[Info](ctx); rows != nil {
+			buffer = &rows.Rows
+		}
+	}
+	outputs := inventoryRows(buffer, len(resources.Outputs))[:0]
 	var seen map[randr.Output]struct{}
 	controllers := make(map[randr.Crtc]*x11.RandRCrtcInfo)
 	var details x11.RandRDetails

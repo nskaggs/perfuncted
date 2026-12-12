@@ -232,19 +232,25 @@ func TestMockXI2ExtensionVersionAndCancellationFailures(t *testing.T) {
 		{"cancel-version", mockX11Options{cancelOn: "XIQueryVersion"}, context.Canceled},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			tc.config.cancel = cancel
-			display := startMockXI2Server(t, tc.config)
-			conn, _, err := openXI2Connection(ctx, display)
-			if conn != nil {
-				conn.Abort()
-			}
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("expected %v, got %v", tc.want, err)
-			}
-		})
+		for _, mode := range []struct {
+			name string
+			kind xi2ConnectionMode
+		}{{"stream", xi2Stream}, {"query", xi2StateQuery}} {
+			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				config := tc.config
+				config.cancel = cancel
+				display := startMockXI2Server(t, config)
+				conn, _, err := openXI2ConnectionFor(ctx, display, mode.kind)
+				if conn != nil {
+					conn.Abort()
+				}
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("expected %v, got %v", tc.want, err)
+				}
+			})
+		}
 	}
 }
 
@@ -1521,5 +1527,30 @@ func TestXI2ReadDiscardsSuccessfulEventAfterCancellation(t *testing.T) {
 	})
 	if event != nil || ok || !errors.Is(sub.Err(), context.Canceled) {
 		t.Fatalf("canceled read returned event=%T ok=%v err=%v", event, ok, sub.Err())
+	}
+}
+
+func TestX11KeycodeBounds(t *testing.T) {
+	root := &xgb.Conn{RootHeader: new([40]byte), RootKeycodes: [2]byte{8, 255}}
+	if first, last, err := x11KeycodeBounds(root); err != nil || first != 8 || last != 255 {
+		t.Fatalf("selected screen bounds %d..%d, err %v", first, last, err)
+	}
+	setup := make([]byte, 40)
+	setup[0], setup[34], setup[35] = 1, 8, 255
+	if first, last, err := x11KeycodeBounds(&xgb.Conn{SetupBytes: setup}); err != nil || first != 8 || last != 255 {
+		t.Fatalf("bounds %d..%d, err %v", first, last, err)
+	}
+	for _, invalid := range [][]byte{nil, setup[:39], make([]byte, 40)} {
+		if _, _, err := x11KeycodeBounds(&xgb.Conn{SetupBytes: invalid}); !errors.Is(err, ErrObservationUnavailable) {
+			t.Fatalf("invalid setup: %v", err)
+		}
+	}
+	setup[34] = 0
+	if _, _, err := x11KeycodeBounds(&xgb.Conn{SetupBytes: setup}); !errors.Is(err, ErrObservationUnavailable) {
+		t.Fatalf("wrapped count: %v", err)
+	}
+	setup[34], setup[35] = 255, 8
+	if _, _, err := x11KeycodeBounds(&xgb.Conn{SetupBytes: setup}); !errors.Is(err, ErrObservationUnsupported) {
+		t.Fatalf("reversed bounds: %v", err)
 	}
 }

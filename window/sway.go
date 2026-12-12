@@ -103,9 +103,10 @@ type SwayManager struct {
 }
 
 type swayTreeScratch struct {
-	body    []byte
-	decoded []byte
-	root    swayNode
+	body       []byte
+	decoded    []byte
+	root       swayNode
+	lastWindow *swayNode
 }
 
 const swayTreeScratchLimit = 256 << 10
@@ -405,7 +406,13 @@ func (m *SwayManager) exchangeConnection(ctx context.Context, retire bool, reque
 
 // List returns all visible windows (leaf containers) in the sway tree.
 func (m *SwayManager) List(ctx context.Context) ([]Info, error) {
-	return collectSwayWindows(m.IterateWindows(ctx))
+	ctx = contextutil.Default(ctx)
+	tree, err := m.readWindowTree(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer m.releaseWindowTree(tree)
+	return collectSwayWindows(ctx, &tree.root)
 }
 
 // InitialWindowList returns the scoped CLI's startup discovery once. Callers
@@ -413,9 +420,7 @@ func (m *SwayManager) List(ctx context.Context) ([]Info, error) {
 func (m *SwayManager) InitialWindowList(ctx context.Context) ([]Info, error) {
 	ctx = contextutil.Default(ctx)
 	if tree := m.initialTree.Swap(nil); tree != nil {
-		return collectSwayWindows(func(yield func(Info, error) bool) {
-			iterateSwayWindows(ctx, tree, yield)
-		})
+		return collectSwayWindows(ctx, tree)
 	}
 	return m.List(ctx)
 }
@@ -435,13 +440,15 @@ func (m *SwayManager) InitialWindowByID(ctx context.Context, id uint64) (Info, e
 	return FindByID(ctx, m, id)
 }
 
-func collectSwayWindows(windows iter.Seq2[Info, error]) ([]Info, error) {
-	var out []Info
-	for win, err := range windows {
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, win)
+func collectSwayWindows(ctx context.Context, root *swayNode) ([]Info, error) {
+	count, err := validateSwayWindows(ctx, root)
+	if err != nil || count == 0 {
+		return nil, err
+	}
+	out := make([]Info, 0, count)
+	err = walkSwayWindows(ctx, root, func(info Info) bool { out = append(out, info); return true })
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -456,8 +463,49 @@ func (m *SwayManager) IterateWindows(ctx context.Context) iter.Seq2[Info, error]
 			return
 		}
 		defer m.releaseWindowTree(tree)
-		iterateSwayWindows(ctx, &tree.root, yield)
+		if _, err = validateSwayWindows(ctx, &tree.root); err == nil {
+			err = walkSwayWindows(ctx, &tree.root, func(info Info) bool { return yield(info, nil) })
+		}
+		if err != nil {
+			yield(Info{}, err)
+		}
 	}
+}
+
+func (m *SwayManager) findWindowInCurrentTree(ctx context.Context, id uint64) (Info, error) {
+	ctx = contextutil.Default(ctx)
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return Info{}, err
+	}
+	tree, err := m.readWindowTree(ctx)
+	if err != nil {
+		if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
+			return Info{}, ctxErr
+		}
+		return Info{}, err
+	}
+	defer m.releaseWindowTree(tree)
+
+	// A remembered match was checked for duplicates across the entire tree.
+	// A fresh reply with any different byte clears it before decoding.
+	node := tree.lastWindow
+	var duplicateID int64
+	if node == nil || uint64(node.ID) != id {
+		node, duplicateID, _ = inspectSwayWindowIDs(&tree.root, id)
+	}
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return Info{}, err
+	}
+	if duplicateID != 0 {
+		return Info{}, fmt.Errorf("window/sway: duplicate window identity %d", duplicateID)
+	}
+	if node != nil {
+		if len(tree.decoded) != 0 {
+			tree.lastWindow = node
+		}
+		return node.windowInfo(), nil
+	}
+	return Info{}, fmt.Errorf("window matching %q not found: %w", fmt.Sprintf("id=%d", id), ErrWindowNotFound)
 }
 
 func (m *SwayManager) readWindowTree(ctx context.Context) (*swayTreeScratch, error) {
@@ -486,6 +534,7 @@ func (m *SwayManager) readWindowTree(ctx context.Context) (*swayTreeScratch, err
 		if bytes.Equal(raw, scratch.decoded) {
 			return scratch, nil
 		}
+		scratch.lastWindow = nil
 		resetSwayTree(&scratch.root)
 	}
 	if err := decodeSwayTree(raw, &scratch.root); err != nil {
@@ -517,27 +566,29 @@ func (m *SwayManager) releaseWindowTree(scratch *swayTreeScratch) {
 	}
 }
 
-func iterateSwayWindows(ctx context.Context, root *swayNode, yield func(Info, error) bool) {
-	if duplicateID := duplicateSwayWindowID(root); duplicateID != 0 {
-		yield(Info{}, fmt.Errorf("window/sway: duplicate window identity %d", duplicateID))
-		return
+// Validate every identity before publishing the first window. The count lets
+// list callers reserve exactly the space needed for this frame.
+func validateSwayWindows(ctx context.Context, root *swayNode) (int, error) {
+	_, duplicateID, count := inspectSwayWindowIDs(root, 0)
+	if duplicateID != 0 {
+		return 0, fmt.Errorf("window/sway: duplicate window identity %d", duplicateID)
 	}
 	if err := ctx.Err(); err != nil {
-		yield(Info{}, fmt.Errorf("window/sway: iterate canceled: %w", err))
-		return
+		return 0, fmt.Errorf("window/sway: iterate canceled: %w", err)
 	}
-	_ = walkTree(root, func(n *swayNode) bool {
-		if err := ctx.Err(); err != nil {
-			yield(Info{}, fmt.Errorf("window/sway: iterate canceled: %w", err))
+	return count, nil
+}
+
+func walkSwayWindows(ctx context.Context, root *swayNode, yield func(Info) bool) error {
+	var err error
+	walkTree(root, func(n *swayNode) bool {
+		if cause := ctx.Err(); cause != nil {
+			err = fmt.Errorf("window/sway: iterate canceled: %w", cause)
 			return false
 		}
-		if n.isWindow() {
-			if !yield(n.windowInfo(), nil) {
-				return false
-			}
-		}
-		return true
+		return !n.isWindow() || yield(n.windowInfo())
 	})
+	return err
 }
 
 func (n *swayNode) windowInfo() Info {
@@ -597,7 +648,7 @@ func resetSwayTree(root *swayNode) {
 }
 
 func swayWindowInTree(ctx context.Context, tree *swayNode, id uint64) (Info, error) {
-	match, duplicateID := inspectSwayWindowIDs(tree, id)
+	match, duplicateID, _ := inspectSwayWindowIDs(tree, id)
 	if duplicateID != 0 {
 		return Info{}, fmt.Errorf("window/sway: duplicate window identity %d", duplicateID)
 	}
@@ -619,16 +670,9 @@ func validateSwayTreeRoot(root swayNode) error {
 	return nil
 }
 
-// duplicateSwayWindowID validates all actionable handles before the iterator
-// emits anything. Compositor tree corruption must not create ambiguous IDs.
-func duplicateSwayWindowID(root *swayNode) int64 {
-	_, duplicateID := inspectSwayWindowIDs(root, 0)
-	return duplicateID
-}
-
 // inspectSwayWindowIDs finds the requested node while validating every window
 // identity, including those following the match.
-func inspectSwayWindowIDs(root *swayNode, id uint64) (*swayNode, int64) {
+func inspectSwayWindowIDs(root *swayNode, id uint64) (*swayNode, int64, int) {
 	var inline [32]int64
 	seen := inline[:0]
 	var overflow map[int64]struct{}
@@ -664,7 +708,7 @@ func inspectSwayWindowIDs(root *swayNode, id uint64) (*swayNode, int64) {
 		}
 		return true
 	})
-	return match, duplicateID
+	return match, duplicateID, max(len(seen), len(overflow))
 }
 
 // walkTree performs a pre-order traversal of the sway tree and calls fn for each node.

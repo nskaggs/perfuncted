@@ -5,10 +5,11 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
-// RootGeometry is the root window and pixel size of a setup screen.
+// RootGeometry is the root window, pixel size and depth of a setup screen.
 type RootGeometry struct {
 	Root          xproto.Window
 	Width, Height uint16
+	Depth         byte
 }
 
 // ReadRootGeometry reads one screen from a successful X11 setup reply without
@@ -33,11 +34,7 @@ func ReadRootGeometry(setup []byte, screen int) (RootGeometry, bool) {
 		}
 		header := setup[offset : offset+screenHeader]
 		if index == screen {
-			return RootGeometry{
-				Root:   xproto.Window(xgb.Get32(header)),
-				Width:  xgb.Get16(header[20:]),
-				Height: xgb.Get16(header[22:]),
-			}, true
+			return rootGeometryFromHeader(header), true
 		}
 		offset += screenHeader
 		for range int(header[39]) {
@@ -46,5 +43,14 @@ func ReadRootGeometry(setup []byte, screen int) (RootGeometry, bool) {
 			}
 			offset += depthHeader + int(xgb.Get16(setup[offset+2:]))*visual
 		}
+	}
+}
+
+func rootGeometryFromHeader(header []byte) RootGeometry {
+	return RootGeometry{
+		Root:   xproto.Window(xgb.Get32(header)),
+		Width:  xgb.Get16(header[20:]),
+		Height: xgb.Get16(header[22:]),
+		Depth:  header[38],
 	}
 }

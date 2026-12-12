@@ -328,7 +328,7 @@ func newOptionalATSPINode(t *testing.T) (*dbusBackend, NodeID, *optionalATSPINod
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	b := &dbusBackend{generation: 1, access: client, cache: make(map[string]cachedSnapshot), cacheItems: make(map[NodeID]cacheItem), incarnations: make(map[objectIdentity]uint64), parents: make(map[objectIdentity]objectIdentity), toolkits: make(map[string]string)}
+	b := &dbusBackend{generation: 1, access: client, cache: make(map[string]cachedSnapshot), cacheItems: make(providerCacheItems), incarnations: make(map[objectIdentity]uint64), parents: make(map[string]map[string]objectIdentity), toolkits: make(map[string]string)}
 	return b, b.refID(objectRef{BusName: registryName, ObjectPath: path}), provider
 }
 func TestPrivateATSPIOptionalMetadataNumericConversionAndRelations(t *testing.T) {

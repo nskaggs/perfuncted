@@ -1542,20 +1542,20 @@ func TestAccessibilityParentCacheRejectsStaleAndForeignHandles(t *testing.T) {
 	child := NodeID{BusName: "org.example.App", ObjectPath: "/parent/child", Generation: 4}
 	b.recordObjectParent(child, parent)
 	identity := objectIdentity{busName: child.BusName, objectPath: child.ObjectPath}
-	if p, ok := b.parents[identity]; !ok || p.objectPath != parent.ObjectPath {
+	if p, ok := b.parents[identity.busName][identity.objectPath]; !ok || p.objectPath != parent.ObjectPath {
 		t.Fatalf("parent relation not cached: %+v", b.parents)
 	}
 	b.recordObjectParent(NodeID{BusName: child.BusName, ObjectPath: "/invalid", Generation: 3}, parent)
 	b.recordObjectParent(child, NodeID{})
-	if len(b.parents) != 1 {
+	if b.parentCount != 1 {
 		t.Fatalf("stale/invalid node altered ancestry tracking: %+v", b.parents)
 	}
 	b.Invalidate(parent)
-	if len(b.parents) != 0 {
+	if b.parentCount != 0 {
 		t.Fatalf("cached parents survived epoch change: %+v", b.parents)
 	}
 	b.recordObjectParent(child, parent)
-	if len(b.parents) != 0 {
+	if b.parentCount != 0 {
 		t.Fatalf("stale parent handles restored old ancestry: %+v", b.parents)
 	}
 }

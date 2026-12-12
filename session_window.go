@@ -528,10 +528,14 @@ func (s WindowBundle) ResolveID(id string, unique bool) (_ *Window, err error) {
 			}
 		}
 	case *window.SwayManager:
-		if contextutil.WindowDiscoveryStartup(ctx) && numberErr == nil && number > 0 &&
-			number <= math.MaxInt64 && id == strconv.FormatUint(number, 10) {
+		// Sway exposes one positive numeric ID per window. Its direct
+		// lookup checks the full tree for duplicates, including aliases.
+		if numberErr == nil && number > 0 && number <= math.MaxInt64 {
 			readClient = func(ctx context.Context, _ string) (window.Info, error) {
-				return backend.InitialWindowByID(ctx, number)
+				if contextutil.WindowDiscoveryStartup(ctx) {
+					return backend.InitialWindowByID(ctx, number)
+				}
+				return window.FindByID(ctx, backend, number)
 			}
 		}
 	}
@@ -662,6 +666,44 @@ func (s WindowBundle) WithKWinCloseScript(ctx context.Context) (context.Context,
 		}
 	}
 	return ctx, nil
+}
+
+// WithKWinActionScript scopes serial KWin state changes and closes to one authenticated
+// script. Finish the workflow before closing the session.
+func (s WindowBundle) WithKWinActionScript(ctx context.Context) (context.Context, func() error) {
+	if s.state != nil {
+		if backend, ok := s.state.backend().(*window.KWinScriptManager); ok {
+			return backend.WithActionScript(ctx)
+		}
+	}
+	return ctx, nil
+}
+
+// KWinActionScriptByID applies an exact-ID action within a KWin window
+// script. It reports false when the workflow cannot handle the request.
+func (s WindowBundle) KWinActionScriptByID(id, action string) (handled bool, err error) {
+	if s.state == nil {
+		return false, ErrNilSession
+	}
+	backend, ok := s.state.backend().(*window.KWinScriptManager)
+	if !ok {
+		return false, nil
+	}
+	ctx, finish, err := s.operationScope().begin(scopeMedium, 0)
+	if err != nil {
+		return false, err
+	}
+	defer finish(&err)
+	if availabilityErr := s.state.checkAvailable(action); availabilityErr != nil {
+		return false, availabilityErr
+	}
+	ctx, cancel := (bundleAdmission{&s.state.bundleBase}).BackendContext(ctx)
+	defer cancel()
+	handled, err = backend.ActionScriptByID(ctx, id, action)
+	if errors.Is(err, ErrWindowNotFound) {
+		return handled, fmt.Errorf("window id %q: %w", id, err)
+	}
+	return handled, s.windowSnapshotError(ctx, action, err)
 }
 
 // CloseID resolves a window ID and requests a graceful close, returning the

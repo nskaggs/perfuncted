@@ -62,7 +62,7 @@ type sessionCore struct {
 	env             env.Runtime
 	tracer          *diagnostic.Tracer
 	infra           *sessionInfra
-	capabilities    map[Capability]CapabilityStatus
+	capabilities    capabilityTable
 	capabilitiesMu  sync.RWMutex
 
 	ctx    context.Context //nolint:containedctx // session owns this context
@@ -82,6 +82,12 @@ type sessionCore struct {
 	waitAccessibilityOnce sync.Once
 	hubMu                 sync.RWMutex
 	hub                   *invalidationHub
+}
+
+func (s *sessionCore) initLifetime() {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	s.ctx = ctx
+	s.cancel = func() { cancel(ErrSessionClosed) }
 }
 
 // Open creates a new Session, resolving backends and optionally starting
@@ -129,19 +135,15 @@ func openConfiguredSession(ctx context.Context, cfg openConfig) (*sessionCore, e
 		pointerInput:    cfg.pointerInput,
 		timeoutInput:    timeoutInput,
 		hasTimeoutInput: true,
-		capabilities:    make(map[Capability]CapabilityStatus, len(allCapabilities)),
 		closeDone:       make(chan struct{}),
 	}
-	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.initLifetime()
 
 	if cfg.trace {
 		s.tracer = diagnostic.NewTracer(cfg.traceOut, cfg.logger, cfg.traceDelay)
 	}
 
-	wantAccessibility := false
-	_, wantAccessibilityOptional := cfg.optional[CapabilityAccessibility]
-	_, wantAccessibilityRequired := cfg.required[CapabilityAccessibility]
-	wantAccessibility = wantAccessibilityOptional || wantAccessibilityRequired
+	wantAccessibility := cfg.requests[accessibilityIndex] != unrequested
 	if err := s.resolveRuntime(ctx, cfg.target, wantAccessibility); err != nil {
 		s.cancel()
 		return nil, err
@@ -232,21 +234,20 @@ func (s *sessionCore) initializeCapabilities(ctx context.Context, cfg openConfig
 	s.clipboard = newClipboardState(&s.clipboardAdmission, nil)
 	s.accessibility = newAccessibilityState(s.bundleBase(CapabilityAccessibility), newAccessibilityBackendOwner(s))
 
-	for _, capability := range allCapabilities {
-		_, required := cfg.required[capability]
-		_, optional := cfg.optional[capability]
-		s.capabilities[capability] = CapabilityStatus{
+	for i, capability := range allCapabilities[:] {
+		request := cfg.requests[i]
+		s.capabilities[i] = CapabilityStatus{
 			Capability: capability,
-			Requested:  required || optional,
-			Required:   required,
+			Requested:  request != unrequested,
+			Required:   request == capabilityRequired,
 		}
 	}
 
-	for _, capability := range allCapabilities {
+	for i, capability := range allCapabilities[:] {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		status := s.capabilities[capability]
+		status := s.capabilities[i]
 		if !status.Requested {
 			continue
 		}
@@ -272,7 +273,7 @@ func (s *sessionCore) initializeCapabilities(ctx context.Context, cfg openConfig
 			status.Operations = supportedOperations(capability, backend)
 			status.Diagnostics = backendDiagnostics(backend)
 		}
-		s.capabilities[capability] = status
+		s.capabilities[i] = status
 		if err != nil && status.Required {
 			return &CapabilityError{
 				Capability: capability,
@@ -310,18 +311,14 @@ func backendDiagnostics(backend any) []string {
 // cacheResolvedBundleOperations binds immutable backend support to the
 // per-capability facades before the session becomes visible to callers.
 func (s *sessionCore) cacheResolvedBundleOperations() {
-	for _, bundle := range []*bundleBase{
-		&s.screen.bundleBase,
-		&s.inputAdmission,
-		&s.windows.bundleBase,
-		&s.outputAdmission,
-		&s.clipboardAdmission,
-	} {
-		bundle.cacheOperations(s.capabilities[bundle.capability].Operations)
-	}
+	s.screen.cacheOperations(s.capabilities[screenIndex].Operations)
+	s.inputAdmission.cacheOperations(s.capabilities[inputIndex].Operations)
+	s.windows.cacheOperations(s.capabilities[windowsIndex].Operations)
+	s.outputAdmission.cacheOperations(s.capabilities[outputsIndex].Operations)
+	s.clipboardAdmission.cacheOperations(s.capabilities[clipboardIndex].Operations)
 	// The testing constructor predates the optional observation facade.
 	if s.inputObservation != nil {
-		s.observationAdmission.cacheOperations(s.capabilities[CapabilityInputObservation].Operations)
+		s.observationAdmission.cacheOperations(s.capabilities[observationIndex].Operations)
 	}
 }
 
@@ -514,15 +511,18 @@ func (s *sessionCore) close() error {
 	return errors.Join(errs...)
 }
 
+type capabilityTable [len(allCapabilities)]CapabilityStatus
+
 // Has reports whether the session provides the given capability.
 func (s *sessionCore) Has(cap Capability) bool {
-	if s == nil || s.isClosed() {
+	i := capabilityIndex(cap)
+	if s == nil || i < 0 || s.isClosed() {
 		return false
 	}
 	s.capabilitiesMu.RLock()
-	status, ok := s.capabilities[cap]
+	available := s.capabilities[i].Available
 	s.capabilitiesMu.RUnlock()
-	return ok && status.Available
+	return available
 }
 
 // Capability returns the immutable resolution status for cap.
@@ -533,20 +533,49 @@ func (s *sessionCore) Capability(cap Capability) CapabilityStatus {
 			Failure:    ErrNilSession,
 		}
 	}
-	s.capabilitiesMu.RLock()
-	status, ok := s.capabilities[cap]
-	s.capabilitiesMu.RUnlock()
-	if !ok {
+	i := capabilityIndex(cap)
+	if i < 0 {
 		return CapabilityStatus{Capability: cap}
 	}
+	s.capabilitiesMu.RLock()
+	status := s.capabilities[i]
+	s.capabilitiesMu.RUnlock()
+	status.Capability = cap
 	return status.clone()
 }
 
 // Capabilities returns every capability's immutable resolution status.
 func (s *sessionCore) Capabilities() []CapabilityStatus {
-	statuses := make([]CapabilityStatus, 0, len(allCapabilities))
-	for _, capability := range allCapabilities {
-		statuses = append(statuses, s.Capability(capability))
+	statuses := make([]CapabilityStatus, len(allCapabilities))
+	if s != nil {
+		s.capabilitiesMu.RLock()
+		copy(statuses, s.capabilities[:])
+		s.capabilitiesMu.RUnlock()
+	}
+	var count int
+	for i, cap := range allCapabilities[:] {
+		status := &statuses[i]
+		status.Capability = cap
+		if s == nil {
+			status.Failure = ErrNilSession
+		}
+		count += len(status.Operations) + len(status.Diagnostics)
+	}
+	// Limit each view to its own length so appending cannot change a sibling.
+	values := make([]string, count)
+	clone := func(src []string) []string {
+		if src == nil {
+			return nil
+		}
+		n := copy(values, src)
+		dst := values[:n:n]
+		values = values[n:]
+		return dst
+	}
+	for i := range statuses {
+		status := &statuses[i]
+		status.Operations = clone(status.Operations)
+		status.Diagnostics = clone(status.Diagnostics)
 	}
 	return statuses
 }
@@ -725,9 +754,13 @@ func closeFailedBackend(backend any, openErr error) {
 }
 
 func (s *sessionCore) supportsCapabilityOperation(c Capability, operation string) bool {
+	i := capabilityIndex(c)
+	if i < 0 {
+		return false
+	}
 	s.capabilitiesMu.RLock()
 	defer s.capabilitiesMu.RUnlock()
-	return s.capabilities[c].Supports(operation)
+	return s.capabilities[i].Supports(operation)
 }
 
 // Session is the lifecycle authority for a privately owned desktop session.
@@ -764,11 +797,8 @@ func Open(opts ...Option) (*Session, error) {
 	}
 	if !cfg.capabilitiesSelected {
 		cfg.implicitCapabilities = true
-		if cfg.optional == nil {
-			cfg.optional = make(map[Capability]struct{}, 5)
-		}
-		for _, cap := range []Capability{CapabilityInput, CapabilityScreen, CapabilityWindows, CapabilityOutputs, CapabilityClipboard} {
-			cfg.optional[cap] = struct{}{}
+		for _, i := range [...]int{inputIndex, screenIndex, windowsIndex, outputsIndex, clipboardIndex} {
+			cfg.requests[i] = capabilityOptional
 		}
 	}
 	parent := contextutil.Default(cfg.startupContext)
@@ -1191,10 +1221,10 @@ func (a accessibilityAdmission) MarkUnavailable(cause error) {
 	s := a.session
 	s.capabilitiesMu.Lock()
 	defer s.capabilitiesMu.Unlock()
-	status := s.capabilities[CapabilityAccessibility]
+	status := s.capabilities[accessibilityIndex]
 	status.Available = false
 	status.Failure = errors.Join(ErrUnavailable, cause)
-	s.capabilities[CapabilityAccessibility] = status
+	s.capabilities[accessibilityIndex] = status
 }
 func (a accessibilityAdmission) DescribeBackend(backend accessibility.Backend) sessionaccessibility.Status {
 	return sessionaccessibility.Status{Backend: fmt.Sprintf("%T", backend), Operations: slices.Clone(supportedOperations(CapabilityAccessibility, backend)), Diagnostics: backendDiagnostics(backend)}
@@ -1203,13 +1233,13 @@ func (a accessibilityAdmission) PublishStatus(dynamic sessionaccessibility.Statu
 	s := a.session
 	s.capabilitiesMu.Lock()
 	defer s.capabilitiesMu.Unlock()
-	status := s.capabilities[CapabilityAccessibility]
+	status := s.capabilities[accessibilityIndex]
 	status.Available = true
 	status.Failure = nil
 	status.Backend = dynamic.Backend
 	status.Operations = dynamic.Operations
 	status.Diagnostics = dynamic.Diagnostics
-	s.capabilities[CapabilityAccessibility] = status
+	s.capabilities[accessibilityIndex] = status
 }
 
 // ScreenBundle is a non-owning session-bound screen handle.

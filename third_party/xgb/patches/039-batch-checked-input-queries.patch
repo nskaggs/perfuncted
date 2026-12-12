@@ -1,0 +1,52 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -194,13 +194,6 @@
+ 	return newConnDisplaySetupContext(ctx, display, &Conn{})
+ }
+
+-// NewConnDisplayReplyOnlyContext opens a connection for checked requests only.
+-// It ignores unsolicited events and errors, and must not be used for event
+-// observation or unchecked requests.
+-func NewConnDisplayReplyOnlyContext(ctx context.Context, display string) (*Conn, error) {
+-	return newConnDisplaySetupContext(ctx, display, &Conn{replyOnly: true})
+-}
+-
+ // NewConnDisplayReplyOnlyRootContext keeps only the selected screen header
+ // for checked connections that never use xproto.Setup.
+ func NewConnDisplayReplyOnlyRootContext(ctx context.Context, display string) (*Conn, error) {
+diff --git a/xgb/xproto/serial.go b/xgb/xproto/serial.go
+--- a/xgb/xproto/serial.go
++++ b/xgb/xproto/serial.go
+@@ -63,3 +63,31 @@
+ 	}
+ 	return requests
+ }
++
++// QueryExtensionPair sends both checked queries in one exchange, even when
++// the caller drains replies. Each result retains its own protocol error.
++func QueryExtensionPair(c *xgb.Conn, first, second string) (QueryExtensionCookie, QueryExtensionCookie) {
++	wire := queryExtensionRequest(c, uint16(len(first)), first)
++	wire = append(wire, queryExtensionRequest(c, uint16(len(second)), second)...)
++	replies := c.NewCheckedReplyBatch(2)
++	c.NewRequestBatch(wire, replies)
++	return QueryExtensionCookie{replies.Cookie(0)}, QueryExtensionCookie{replies.Cookie(1)}
++}
++
++// QueryKeyboardState reads the current mapping and key bitmap in wire order.
++func QueryKeyboardState(c *xgb.Conn, first Keycode, count byte) (GetKeyboardMappingCookie, QueryKeymapCookie) {
++	wire := append(getKeyboardMappingRequest(c, first, count), queryKeymapRequest(c)...)
++	replies := c.NewCheckedReplyBatch(2)
++	c.NewRequestBatch(wire, replies)
++	return GetKeyboardMappingCookie{replies.Cookie(0)}, QueryKeymapCookie{replies.Cookie(1)}
++}
++
++// QueryLockState reads the keyboard and modifier mappings followed by the
++// current modifier mask. Callers check each result in request order.
++func QueryLockState(c *xgb.Conn, first Keycode, count byte, root Window) (GetKeyboardMappingCookie, GetModifierMappingCookie, QueryPointerCookie) {
++	wire := append(getKeyboardMappingRequest(c, first, count), getModifierMappingRequest(c)...)
++	wire = append(wire, queryPointerRequest(c, root)...)
++	replies := c.NewCheckedReplyBatch(3)
++	c.NewRequestBatch(wire, replies)
++	return GetKeyboardMappingCookie{replies.Cookie(0)}, GetModifierMappingCookie{replies.Cookie(1)}, QueryPointerCookie{replies.Cookie(2)}
++}

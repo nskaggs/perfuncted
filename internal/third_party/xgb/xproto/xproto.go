@@ -7595,36 +7595,30 @@ func (cook ConfigureWindowCookie) Check() error {
 	return cook.Cookie.Check()
 }
 
+// CheckConfigureWindow sends the configuration and its checked server fence together.
+func CheckConfigureWindow(c *xgb.Conn, window Window, mask uint16, values []uint32) error {
+	var request [12 + 16*4 + 4]byte
+	size := 12 + 4*xgb.PopCount(int(mask))
+	encodeConfigureWindowRequest(request[:size], window, mask, values)
+	return c.CheckVoidRequest(request[:size])
+}
+
 // Write request to wire for ConfigureWindow
 // configureWindowRequest writes a ConfigureWindow request to a byte slice.
 func configureWindowRequest(c *xgb.Conn, Window Window, ValueMask uint16, ValueList []uint32) []byte {
-	size := xgb.Pad((12 + xgb.Pad((4 * xgb.PopCount(int(ValueMask))))))
-	b := 0
-	buf := make([]byte, size)
-
-	buf[b] = 12 // request opcode
-	b += 1
-
-	b += 1 // padding
-
-	xgb.Put16(buf[b:], uint16(size/4)) // write request size in 4-byte units
-	b += 2
-
-	xgb.Put32(buf[b:], uint32(Window))
-	b += 4
-
-	xgb.Put16(buf[b:], ValueMask)
-	b += 2
-
-	b += 2 // padding
-
-	for i := 0; i < xgb.PopCount(int(ValueMask)); i++ {
-		xgb.Put32(buf[b:], ValueList[i])
-		b += 4
-	}
-	b = xgb.Pad(b)
-
+	buf := make([]byte, 12+4*xgb.PopCount(int(ValueMask)))
+	encodeConfigureWindowRequest(buf, Window, ValueMask, ValueList)
 	return buf
+}
+
+func encodeConfigureWindowRequest(buf []byte, window Window, mask uint16, values []uint32) {
+	buf[0] = 12 // ConfigureWindow
+	xgb.Put16(buf[2:], uint16(len(buf)/4))
+	xgb.Put32(buf[4:], uint32(window))
+	xgb.Put16(buf[8:], mask)
+	for i := range (len(buf) - 12) / 4 {
+		xgb.Put32(buf[12+4*i:], values[i])
+	}
 }
 
 // ConvertSelectionCookie is a cookie used only for ConvertSelection requests.

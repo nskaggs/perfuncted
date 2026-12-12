@@ -296,6 +296,29 @@ func OutputListStartup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(outputListStartupKey{}) == true
 }
 
+type outputListBufferKey struct{}
+
+// OutputRows stores the last inventory consumed by a serial script. Only an
+// exact match with the previous inventory may set Unchanged.
+type OutputRows[T any] struct {
+	Rows      []T
+	Unchanged bool
+}
+
+// WithOutputListBuffer lends rows to serial inventories. Each result is
+// consumed in full before the next list may overwrite its storage.
+func WithOutputListBuffer[T any](ctx context.Context, rows *OutputRows[T]) context.Context {
+	return context.WithValue(ctx, outputListBufferKey{}, rows)
+}
+
+func OutputListBuffer[T any](ctx context.Context) *OutputRows[T] {
+	if ctx == nil {
+		return nil
+	}
+	rows, _ := ctx.Value(outputListBufferKey{}).(*OutputRows[T])
+	return rows
+}
+
 type screenResolutionStartupKey struct{}
 
 // WithScreenResolutionStartup marks a CLI session that only reads dimensions.
@@ -354,6 +377,19 @@ func WithScreenGrabStartup(ctx context.Context, region image.Rectangle) context.
 // ScreenGrabStartup returns the region and identity of that request.
 func ScreenGrabStartup(ctx context.Context) *image.Rectangle {
 	request, _ := Default(ctx).Value(screenGrabStartupKey{}).(*image.Rectangle)
+	return request
+}
+
+type screenVerifiedGrabStartupKey struct{}
+
+// WithScreenVerifiedGrabStartup identifies a CLI's first geometry-checked capture.
+func WithScreenVerifiedGrabStartup(ctx context.Context, region image.Rectangle) context.Context {
+	return context.WithValue(Default(ctx), screenVerifiedGrabStartupKey{}, &region)
+}
+
+// ScreenVerifiedGrabStartup returns the region and identity of that request.
+func ScreenVerifiedGrabStartup(ctx context.Context) *image.Rectangle {
+	request, _ := Default(ctx).Value(screenVerifiedGrabStartupKey{}).(*image.Rectangle)
 	return request
 }
 
@@ -485,6 +521,18 @@ func X11GeometryLookup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(x11GeometryLookupKey{}) == true
 }
 
+type x11ActivationStartupKey struct{}
+
+// WithX11ActivationStartup scopes a private connection to a single verified
+// activation by canonical X11 ID. It needs only identity and focus state.
+func WithX11ActivationStartup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), x11ActivationStartupKey{}, true)
+}
+
+func X11ActivationStartup(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(x11ActivationStartupKey{}) == true
+}
+
 type x11ActivationLookupKey struct{}
 
 // WithX11ActivationLookup marks a one-shot command whose handle only needs
@@ -495,6 +543,18 @@ func WithX11ActivationLookup(ctx context.Context) context.Context {
 
 func X11ActivationLookup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(x11ActivationLookupKey{}) == true
+}
+
+type x11GeometryChangeKey struct{}
+
+// WithX11GeometryChange scopes a private connection to one checked move
+// or resize. No later operation needs root property notifications.
+func WithX11GeometryChange(ctx context.Context) context.Context {
+	return context.WithValue(WithX11ActivationLookup(ctx), x11GeometryChangeKey{}, true)
+}
+
+func X11GeometryChange(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(x11GeometryChangeKey{}) == true
 }
 
 type x11GeometryScriptKey struct{}

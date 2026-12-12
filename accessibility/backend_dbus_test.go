@@ -526,7 +526,7 @@ func TestCacheItemsProvideDeterministicChildrenAndSignals(t *testing.T) {
 	second := cacheItem{Object: cacheObjectRef{BusName: root.BusName, ObjectPath: "/second"}, Application: application, Parent: cacheObjectRef{BusName: root.BusName, ObjectPath: "/root"}, Index: 0}
 	backend := &dbusBackend{
 		generation: 1,
-		cacheItems: map[NodeID]cacheItem{rootItem.nodeIDAt(1): rootItem, first.nodeIDAt(1): first, second.nodeIDAt(1): second},
+		cacheItems: testProviderCacheItems(map[NodeID]cacheItem{rootItem.nodeIDAt(1): rootItem, first.nodeIDAt(1): first, second.nodeIDAt(1): second}),
 		cacheApps:  map[string]bool{root.BusName: true},
 	}
 	children := backend.cachedChildren(root)
@@ -537,7 +537,7 @@ func TestCacheItemsProvideDeterministicChildrenAndSignals(t *testing.T) {
 	if got := len(backend.cachedChildren(root)); got != 1 {
 		t.Fatalf("children after remove = %d, want 1", got)
 	}
-	if got := backend.cacheItems[rootItem.nodeIDAt(1)].ChildCount; got != 1 {
+	if got := testCacheItem(backend.cacheItems, rootItem.nodeIDAt(1)).ChildCount; got != 1 {
 		t.Fatalf("cached child count after remove = %d, want 1", got)
 	}
 	added := cacheItem{Object: cacheObjectRef{BusName: root.BusName, ObjectPath: "/third"}, Application: application, Parent: cacheObjectRef{BusName: root.BusName, ObjectPath: "/root"}, Index: 0}
@@ -545,7 +545,7 @@ func TestCacheItemsProvideDeterministicChildrenAndSignals(t *testing.T) {
 	if got := len(backend.cachedChildren(root)); got != 2 {
 		t.Fatalf("children after add = %d, want 2", got)
 	}
-	if got := backend.cacheItems[rootItem.nodeIDAt(1)].ChildCount; got != 2 {
+	if got := testCacheItem(backend.cacheItems, rootItem.nodeIDAt(1)).ChildCount; got != 2 {
 		t.Fatalf("cached child count after add = %d, want 2", got)
 	}
 }
@@ -558,7 +558,7 @@ func TestCompleteCacheReplacementRefreshesChildren(t *testing.T) {
 	oldChild := cacheItem{Object: cacheObjectRef{BusName: busName, ObjectPath: "/old"}, Application: application, Parent: cacheObjectRef{BusName: busName, ObjectPath: "/root"}}
 	backend := &dbusBackend{
 		generation: 1,
-		cacheItems: map[NodeID]cacheItem{rootItem.nodeIDAt(1): rootItem, oldChild.nodeIDAt(1): oldChild},
+		cacheItems: testProviderCacheItems(map[NodeID]cacheItem{rootItem.nodeIDAt(1): rootItem, oldChild.nodeIDAt(1): oldChild}),
 		cacheApps:  map[string]bool{busName: true},
 	}
 	if got := backend.cachedChildren(root); len(got) != 1 || got[0].ObjectPath != "/old" {
@@ -591,23 +591,23 @@ func TestCacheAddReparentAdjustsBothParentChildCounts(t *testing.T) {
 	}
 	backend := &dbusBackend{
 		generation: generation,
-		cacheItems: map[NodeID]cacheItem{
+		cacheItems: testProviderCacheItems(map[NodeID]cacheItem{
 			oldParent.nodeIDAt(generation): oldParent,
 			newParent.nodeIDAt(generation): newParent,
 			child.nodeIDAt(generation):     child,
-		},
+		}),
 		cacheApps: map[string]bool{"org.test": true},
 	}
 	updated := child
 	updated.Parent = newParent.Object
 	backend.prepareEvent(&dbus.Signal{Name: cacheIface + ":AddAccessible", Sender: "org.test", Body: []any{updated}}, Event{Kind: cacheIface + ":AddAccessible"})
-	if got := backend.cacheItems[oldParent.nodeIDAt(generation)].ChildCount; got != 0 {
+	if got := testCacheItem(backend.cacheItems, oldParent.nodeIDAt(generation)).ChildCount; got != 0 {
 		t.Fatalf("old parent child count = %d, want 0", got)
 	}
-	if got := backend.cacheItems[newParent.nodeIDAt(generation)].ChildCount; got != 1 {
+	if got := testCacheItem(backend.cacheItems, newParent.nodeIDAt(generation)).ChildCount; got != 1 {
 		t.Fatalf("new parent child count = %d, want 1", got)
 	}
-	if got := backend.parents[objectIdentity{busName: "org.test", objectPath: "/child"}]; got != (objectIdentity{busName: "org.test", objectPath: "/new_parent"}) {
+	if got := backend.parents["org.test"]["/child"]; got != (objectIdentity{busName: "org.test", objectPath: "/new_parent"}) {
 		t.Fatalf("recorded child parent = %+v, want /new_parent", got)
 	}
 }
@@ -625,17 +625,17 @@ func TestCacheChildCountUncertaintyInvalidatesApplicationCache(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			ref := cacheObjectRef{BusName: "org.test", ObjectPath: dbus.ObjectPath("/parent")}
-			backend := &dbusBackend{generation: 5, cacheItems: make(map[NodeID]cacheItem), cacheApps: map[string]bool{"org.test": true}}
+			backend := &dbusBackend{generation: 5, cacheItems: make(providerCacheItems), cacheApps: map[string]bool{"org.test": true}}
 			if test.item != nil {
 				item := *test.item
 				item.Object, item.Parent = ref, ref
-				backend.cacheItems[item.nodeIDAt(5)] = item
+				backend.cacheItems.put(item.nodeIDAt(5), item)
 			}
 			backend.adjustCachedChildCountLocked(ref, test.delta)
 			if backend.cacheApps["org.test"] {
 				t.Fatal("application cache remained complete after uncertain child count")
 			}
-			if _, ok := backend.cacheItems[NodeID{BusName: ref.BusName, ObjectPath: string(ref.ObjectPath), Generation: 5, Incarnation: 1}]; ok {
+			if _, ok := backend.cacheItems.get(NodeID{BusName: ref.BusName, ObjectPath: string(ref.ObjectPath), Generation: 5, Incarnation: 1}); ok {
 				t.Fatal("uncertain parent remained in the application cache")
 			}
 		})
@@ -663,7 +663,7 @@ func TestCacheReparentDoesNotRevokeMovedChildOrAdvanceBackendEpoch(t *testing.T)
 	oldID, newID, childID := oldParent.nodeIDAt(generation), newParent.nodeIDAt(generation), child.nodeIDAt(generation)
 	backend := &dbusBackend{
 		generation: generation,
-		cacheItems: map[NodeID]cacheItem{app.nodeIDAt(generation): app, oldID: oldParent, newID: newParent, childID: child},
+		cacheItems: testProviderCacheItems(map[NodeID]cacheItem{app.nodeIDAt(generation): app, oldID: oldParent, newID: newParent, childID: child}),
 		cacheApps:  map[string]bool{"org.test": true},
 		incarnations: map[objectIdentity]uint64{
 			{busName: "org.test", objectPath: "/app"}:        1,
@@ -671,11 +671,14 @@ func TestCacheReparentDoesNotRevokeMovedChildOrAdvanceBackendEpoch(t *testing.T)
 			{busName: "org.test", objectPath: "/new_parent"}: 1,
 			{busName: "org.test", objectPath: "/child"}:      1,
 		},
-		parents: map[objectIdentity]objectIdentity{
-			{busName: "org.test", objectPath: "/old_parent"}: {busName: "org.test", objectPath: "/app"},
-			{busName: "org.test", objectPath: "/new_parent"}: {busName: "org.test", objectPath: "/app"},
-			{busName: "org.test", objectPath: "/child"}:      {busName: "org.test", objectPath: "/new_parent"},
+		parents: map[string]map[string]objectIdentity{
+			"org.test": {
+				"/old_parent": {busName: "org.test", objectPath: "/app"},
+				"/new_parent": {busName: "org.test", objectPath: "/app"},
+				"/child":      {busName: "org.test", objectPath: "/new_parent"},
+			},
 		},
+		parentCount: 3,
 	}
 	backend.prepareEvent(&dbus.Signal{
 		Name: cacheIface + ":RemoveAccessible", Sender: "org.test",
@@ -693,7 +696,7 @@ func TestCacheReparentDoesNotRevokeMovedChildOrAdvanceBackendEpoch(t *testing.T)
 	if backend.cacheApps["org.test"] {
 		t.Fatal("cache remained complete after cached and observed ancestry disagreed")
 	}
-	if _, ok := backend.cacheItems[childID]; ok {
+	if _, ok := backend.cacheItems.get(childID); ok {
 		t.Fatal("uncertain application cache retained child topology")
 	}
 }
@@ -707,7 +710,7 @@ func TestFreshChildrenBypassATSPICacheItems(t *testing.T) {
 	}
 	backend := &dbusBackend{
 		generation: 1,
-		cacheItems: map[NodeID]cacheItem{child: item},
+		cacheItems: testProviderCacheItems(map[NodeID]cacheItem{child: item}),
 		cacheApps:  map[string]bool{root.BusName: true},
 	}
 	if children, err := backend.children(context.Background(), root); err != nil || len(children) != 1 {
@@ -1459,7 +1462,7 @@ func TestEventFanoutConcurrentSubscribersStayRaceFree(t *testing.T) {
 }
 
 func TestCacheSignalMutationDoesNotPerformSecondGenerationTransition(t *testing.T) {
-	backend := &dbusBackend{generation: 5, cacheItems: make(map[NodeID]cacheItem)}
+	backend := &dbusBackend{generation: 5, cacheItems: make(providerCacheItems)}
 	item := cacheItem{Object: cacheObjectRef{BusName: "org.test", ObjectPath: "/node"}, Application: cacheObjectRef{BusName: "org.test", ObjectPath: "/app"}, Parent: cacheObjectRef{BusName: "org.test", ObjectPath: "/parent"}}
 	backend.applyCacheSignal(&dbus.Signal{Name: cacheIface + ":AddAccessible", Sender: "org.test", Body: []any{item}})
 	if got := backend.Generation(); got != 5 {
@@ -1498,7 +1501,7 @@ func TestCompleteCacheLoadPromotesDeltaAndKeepsAuthoritativeSiblings(t *testing.
 		Index:       1,
 	}
 	backend.prepareEvent(&dbus.Signal{Name: cacheIface + ".AddAccessible", Sender: root.BusName, Body: []any{newItem}}, Event{Kind: cacheIface + ".AddAccessible"})
-	if _, exists := backend.cacheItems[backend.nodeIDLocked(objectRef(newItem.Object))]; !exists {
+	if _, exists := backend.cacheItems.get(backend.nodeIDLocked(objectRef(newItem.Object))); !exists {
 		t.Fatal("wire AddAccessible did not update the cache")
 	}
 	if backend.cacheApps[root.BusName] {
@@ -1541,7 +1544,7 @@ func TestCacheAddDuringGetItemsCannotPromotePartialCache(t *testing.T) {
 }
 
 func TestPreparedEventUsesPostInvalidationGeneration(t *testing.T) {
-	backend := &dbusBackend{generation: 5, cacheItems: make(map[NodeID]cacheItem), cacheApps: map[string]bool{"org.test": true}}
+	backend := &dbusBackend{generation: 5, cacheItems: make(providerCacheItems), cacheApps: map[string]bool{"org.test": true}}
 	item := cacheItem{
 		Object:      cacheObjectRef{BusName: "org.test", ObjectPath: "/node"},
 		Application: cacheObjectRef{BusName: "org.test", ObjectPath: "/app"},
@@ -1563,7 +1566,7 @@ func TestPreparedEventUsesPostInvalidationGeneration(t *testing.T) {
 func TestCoalescedSignalStillTransitionsBackend(t *testing.T) {
 	backend := &dbusBackend{
 		generation: 5,
-		cacheItems: map[NodeID]cacheItem{},
+		cacheItems: testProviderCacheItems(map[NodeID]cacheItem{}),
 		cacheApps:  map[string]bool{"org.test": true},
 	}
 	base := time.Now()
@@ -1608,7 +1611,7 @@ func TestCoalescedSignalStillTransitionsBackend(t *testing.T) {
 }
 
 func TestCoalescedCacheSignalAppliesDelta(t *testing.T) {
-	backend := &dbusBackend{generation: 5, cacheItems: make(map[NodeID]cacheItem)}
+	backend := &dbusBackend{generation: 5, cacheItems: make(providerCacheItems)}
 	item := cacheItem{
 		Object:      cacheObjectRef{BusName: "org.test", ObjectPath: "/node"},
 		Application: cacheObjectRef{BusName: "org.test", ObjectPath: "/app"},
@@ -1642,7 +1645,7 @@ func TestCacheSignalTransitionPreservesAddAndRemoveState(t *testing.T) {
 	}
 	backend := &dbusBackend{
 		generation: 5,
-		cacheItems: map[NodeID]cacheItem{parent.nodeIDAt(5): parent},
+		cacheItems: testProviderCacheItems(map[NodeID]cacheItem{parent.nodeIDAt(5): parent}),
 		cacheApps:  map[string]bool{"org.test": true},
 	}
 	item := cacheItem{
@@ -1673,7 +1676,7 @@ func TestCacheSignalTransitionPreservesAddAndRemoveState(t *testing.T) {
 	if !backend.cacheApps["org.test"] {
 		t.Fatal("cache application registration was lost during signal invalidation")
 	}
-	if got := backend.cacheItems[parent.nodeIDAt(5)].ChildCount; got != 0 {
+	if got := testCacheItem(backend.cacheItems, parent.nodeIDAt(5)).ChildCount; got != 0 {
 		t.Fatalf("parent cached child count after add and remove = %d, want 0", got)
 	}
 }
@@ -1683,7 +1686,7 @@ func TestFreshSnapshotChecksCacheAddTopologyAgainstParent(t *testing.T) {
 	child := NodeID{BusName: "org.test", ObjectPath: "/window/new", Generation: 5}
 	otherWindowChild := NodeID{BusName: "org.test", ObjectPath: "/other_window/new", Generation: 5}
 	parent := cacheObjectRef{BusName: root.BusName, ObjectPath: dbus.ObjectPath(root.ObjectPath)}
-	backend := &dbusBackend{generation: 5, cacheItems: make(map[NodeID]cacheItem)}
+	backend := &dbusBackend{generation: 5, cacheItems: make(providerCacheItems)}
 	add := func(objectPath string, parent cacheObjectRef) {
 		t.Helper()
 		item := cacheItem{
@@ -1711,7 +1714,7 @@ func TestFreshSnapshotChecksCacheAddTopologyAgainstParent(t *testing.T) {
 		t.Fatalf("cached snapshot with concurrent cache addition = %v, want ErrObservationChanged", err)
 	}
 
-	outsideBackend := &dbusBackend{generation: 5, cacheItems: make(map[NodeID]cacheItem)}
+	outsideBackend := &dbusBackend{generation: 5, cacheItems: make(providerCacheItems)}
 	addOutside := cacheItem{
 		Object:      cacheObjectRef{BusName: "org.other", ObjectPath: dbus.ObjectPath(otherWindowChild.ObjectPath)},
 		Application: cacheObjectRef{BusName: "org.other", ObjectPath: dbus.ObjectPath("/other_app")},
@@ -1881,9 +1884,12 @@ func TestChildrenChangedRemovalStalesTargetBeforeAction(t *testing.T) {
 	descendant := NodeID{BusName: "org.test", ObjectPath: "/descendant", Generation: 5}
 	backend := &dbusBackend{
 		generation: 5,
-		parents: map[objectIdentity]objectIdentity{
-			{busName: descendant.BusName, objectPath: descendant.ObjectPath}: {busName: child.BusName, objectPath: child.ObjectPath},
+		parents: map[string]map[string]objectIdentity{
+			descendant.BusName: {
+				descendant.ObjectPath: {busName: child.BusName, objectPath: child.ObjectPath},
+			},
 		},
+		parentCount: 1,
 	}
 	signal := &dbus.Signal{
 		Name:   "org.a11y.atspi.Event.Object.ChildrenChanged",
@@ -2162,7 +2168,7 @@ func TestCacheSignalWirePayloadRetainsParentIdentity(t *testing.T) {
 func TestMalformedCacheSignalForcesCacheReload(t *testing.T) {
 	backend := &dbusBackend{
 		generation: 5,
-		cacheItems: map[NodeID]cacheItem{{BusName: "org.test", ObjectPath: "/node", Generation: 5}: {}},
+		cacheItems: testProviderCacheItems(map[NodeID]cacheItem{{BusName: "org.test", ObjectPath: "/node", Generation: 5}: {}}),
 		cacheApps:  map[string]bool{"org.test": true},
 	}
 	backend.applyCacheSignal(&dbus.Signal{Name: cacheIface + ":AddAccessible", Body: []any{"unexpected-wire-shape"}})
@@ -2228,16 +2234,16 @@ func TestNullParentCacheAdditionIsKnownObservation(t *testing.T) {
 	}
 	backend := &dbusBackend{
 		generation: 5,
-		cacheItems: make(map[NodeID]cacheItem),
+		cacheItems: make(providerCacheItems),
 		cacheApps:  map[string]bool{"org.test": true},
-		parents:    make(map[objectIdentity]objectIdentity),
+		parents:    make(map[string]map[string]objectIdentity),
 	}
 	sig := &dbus.Signal{Name: cacheIface + ":AddAccessible", Sender: "org.test", Body: []any{item}}
 	backend.prepareEvent(sig, Event{Kind: sig.Name, Node: NodeID{BusName: "org.test", ObjectPath: "/application", Generation: 5}})
 	if len(backend.observationHistory) != 1 || backend.observationHistory[0].unknown {
 		t.Fatalf("null-parent cache addition observation = %+v, want a known event", backend.observationHistory)
 	}
-	if got, ok := backend.cacheItems[item.nodeIDAt(5)]; !ok || got.Parent != item.Parent {
+	if got, ok := backend.cacheItems.get(item.nodeIDAt(5)); !ok || got.Parent != item.Parent {
 		t.Fatalf("null-parent cache item = %+v, present %t; want original parent reference", got, ok)
 	}
 }
@@ -2261,18 +2267,21 @@ func TestSubtreeRevocationDoesNotCrossApplicationParentEdge(t *testing.T) {
 			}
 			localID := NodeID{BusName: localChild.busName, ObjectPath: localChild.objectPath, Generation: generation, Incarnation: 1}
 			foreignID := NodeID{BusName: foreignChild.busName, ObjectPath: foreignChild.objectPath, Generation: generation, Incarnation: 1}
-			parents := map[objectIdentity]objectIdentity{localChild: root}
+			parents := map[string]map[string]objectIdentity{localChild.busName: {localChild.objectPath: root}}
+			parentCount := 1
 			if useObservedParent {
-				parents[foreignChild] = root
+				parents[foreignChild.busName] = map[string]objectIdentity{foreignChild.objectPath: root}
+				parentCount++
 			}
 			backend := &dbusBackend{
 				generation: generation,
-				cacheItems: map[NodeID]cacheItem{childItem.nodeIDAt(generation): childItem},
+				cacheItems: testProviderCacheItems(map[NodeID]cacheItem{childItem.nodeIDAt(generation): childItem}),
 				cacheApps:  map[string]bool{root.busName: true, foreignChild.busName: true},
 				incarnations: map[objectIdentity]uint64{
 					root: 1, localChild: 1, foreignChild: 1,
 				},
-				parents: parents,
+				parents:     parents,
+				parentCount: parentCount,
 			}
 
 			if !backend.revokeObjectLocked(root) {
@@ -2287,13 +2296,13 @@ func TestSubtreeRevocationDoesNotCrossApplicationParentEdge(t *testing.T) {
 			if err := backend.validateHandle(foreignID); err != nil {
 				t.Fatalf("foreign child was revoked with embedded parent: %v", err)
 			}
-			if _, ok := backend.parents[foreignChild]; ok {
+			if _, ok := backend.parents[foreignChild.busName][foreignChild.objectPath]; ok {
 				t.Fatal("foreign child retained an edge to the removed parent identity")
 			}
 			if backend.cacheApps[foreignChild.busName] {
 				t.Fatal("foreign child's application cache remained complete after its parent was removed")
 			}
-			if _, ok := backend.cacheItems[foreignID]; ok {
+			if _, ok := backend.cacheItems.get(foreignID); ok {
 				t.Fatal("foreign child's cache row retained the removed parent reference")
 			}
 			reusedRootID := backend.nodeIDLocked(objectRef{BusName: root.busName, ObjectPath: dbus.ObjectPath(root.objectPath)})
@@ -2307,15 +2316,15 @@ func TestSubtreeRevocationDoesNotCrossApplicationParentEdge(t *testing.T) {
 func TestNonCacheEventDiscardsPreviousGenerationCacheMetadata(t *testing.T) {
 	backend := &dbusBackend{
 		generation: 5,
-		cacheItems: map[NodeID]cacheItem{},
+		cacheItems: testProviderCacheItems(map[NodeID]cacheItem{}),
 		cacheApps:  map[string]bool{"org.test": true},
 	}
 	oldID := NodeID{BusName: "org.test", ObjectPath: "/node", Generation: 5}
-	backend.cacheItems[oldID] = cacheItem{
+	backend.cacheItems.put(oldID, cacheItem{
 		Object: cacheObjectRef{BusName: oldID.BusName, ObjectPath: dbus.ObjectPath(oldID.ObjectPath)},
 		Name:   "old name",
 		States: []uint32{1},
-	}
+	})
 	if _, ok := backend.cachedItem(oldID); !ok {
 		t.Fatal("fixture cache item was not available")
 	}
@@ -2335,9 +2344,9 @@ func TestCacheSignalAndExplicitInvalidationKeepOneCacheEpoch(t *testing.T) {
 	oldID := NodeID{BusName: "org.test", ObjectPath: "/old", Generation: 10}
 	backend := &dbusBackend{
 		generation: 10,
-		cacheItems: map[NodeID]cacheItem{
+		cacheItems: testProviderCacheItems(map[NodeID]cacheItem{
 			oldID: {Object: cacheObjectRef{BusName: oldID.BusName, ObjectPath: dbus.ObjectPath(oldID.ObjectPath)}, Name: "old"},
-		},
+		}),
 		cacheApps: map[string]bool{"org.test": true},
 	}
 	added := cacheItem{Object: cacheObjectRef{BusName: "org.test", ObjectPath: "/new"}}
@@ -2366,7 +2375,7 @@ func TestCacheSignalAndExplicitInvalidationKeepOneCacheEpoch(t *testing.T) {
 	if backend.generation != 11 {
 		t.Fatalf("generation = %d, want explicit invalidation to advance the handle epoch once", backend.generation)
 	}
-	for id, item := range backend.cacheItems {
+	for id, item := range backend.cacheItems.all() {
 		if id.Generation != backend.generation {
 			t.Fatalf("cache key handle epoch = %d, owner epoch = %d", id.Generation, backend.generation)
 		}
@@ -2548,7 +2557,7 @@ func TestCachedChildrenRebuildsWhenTheGenerationAdvances(t *testing.T) {
 
 	backend := &dbusBackend{
 		generation: 1,
-		cacheItems: map[NodeID]cacheItem{rootItem.nodeIDAt(1): rootItem, oldChild.nodeIDAt(1): oldChild},
+		cacheItems: testProviderCacheItems(map[NodeID]cacheItem{rootItem.nodeIDAt(1): rootItem, oldChild.nodeIDAt(1): oldChild}),
 		cacheApps:  map[string]bool{busName: true},
 	}
 
@@ -2562,10 +2571,10 @@ func TestCachedChildrenRebuildsWhenTheGenerationAdvances(t *testing.T) {
 	newChild := cacheItem{Object: cacheObjectRef{BusName: busName, ObjectPath: "/new"}, Application: application, Parent: cacheObjectRef{BusName: busName, ObjectPath: "/root"}}
 	backend.mu.Lock()
 	backend.generation = 2
-	backend.cacheItems = map[NodeID]cacheItem{
+	backend.cacheItems = testProviderCacheItems(map[NodeID]cacheItem{
 		rootItem.nodeIDAt(2): rootItem,
 		newChild.nodeIDAt(2): newChild,
-	}
+	})
 	stillCached := backend.cacheChildrenIndex != nil
 	backend.mu.Unlock()
 	if !stillCached {
@@ -2929,10 +2938,10 @@ func newGenerationChangingApplication(t *testing.T, property string) (*dbusBacke
 		generation:   1,
 		access:       client,
 		cache:        make(map[string]cachedSnapshot),
-		cacheItems:   make(map[NodeID]cacheItem),
+		cacheItems:   make(providerCacheItems),
 		cacheApps:    make(map[string]bool),
 		incarnations: make(map[objectIdentity]uint64),
-		parents:      make(map[objectIdentity]objectIdentity),
+		parents:      make(map[string]map[string]objectIdentity),
 		toolkits:     make(map[string]string),
 	}
 	liveBackend.Store(backend)
@@ -3136,10 +3145,10 @@ func TestApplicationsDiscardsCacheResponseFromStaleGeneration(t *testing.T) {
 		generation:   1,
 		access:       client,
 		cache:        make(map[string]cachedSnapshot),
-		cacheItems:   make(map[NodeID]cacheItem),
+		cacheItems:   make(providerCacheItems),
 		cacheApps:    make(map[string]bool),
 		incarnations: make(map[objectIdentity]uint64),
-		parents:      make(map[objectIdentity]objectIdentity),
+		parents:      make(map[string]map[string]objectIdentity),
 		toolkits:     make(map[string]string),
 	}
 	liveBackend.Store(backend)
@@ -3385,9 +3394,9 @@ func newSyntheticATSPIBackendWithFrameSetup(t *testing.T, protected bool, setup 
 	backend := &dbusBackend{
 		generation: 1, access: client,
 		cache:        make(map[string]cachedSnapshot),
-		cacheItems:   make(map[NodeID]cacheItem),
+		cacheItems:   make(providerCacheItems),
 		incarnations: make(map[objectIdentity]uint64),
-		parents:      make(map[objectIdentity]objectIdentity),
+		parents:      make(map[string]map[string]objectIdentity),
 		toolkits:     make(map[string]string),
 	}
 	target := WindowTarget{ID: "window-7", PID: int32(os.Getpid()), Title: "Editor", Bounds: Rect{X: 10, Y: 15, Width: 900, Height: 700}, Active: true}
@@ -3656,20 +3665,21 @@ func TestAccessibilityParentTrackingFailClosedAtCapacity(t *testing.T) {
 	b := &dbusBackend{generation: 1}
 	b.recordParentLocked(child, parent)
 	id := objectIdentity{busName: child.BusName, objectPath: string(child.ObjectPath)}
-	if b.parents[id] != (objectIdentity{busName: parent.BusName, objectPath: string(parent.ObjectPath)}) {
+	if b.parents[id.busName][id.objectPath] != (objectIdentity{busName: parent.BusName, objectPath: string(parent.ObjectPath)}) {
 		t.Fatalf("first parent never tracked: %+v", b.parents)
 	}
 	if b.incarnations == nil {
 		t.Fatal("parent-tracking did not initialize incarnation map")
 	}
-	for i := 0; i < maxTrackedObjects; i++ {
-		b.parents[objectIdentity{busName: "org.test.Application", objectPath: fmt.Sprintf("/overflow/%d", i)}] = objectIdentity{busName: "org.test.Application", objectPath: "/root"}
+	for i := 0; b.parentCount < maxTrackedObjects; i++ {
+		b.parents["org.test.Application"][fmt.Sprintf("/overflow/%d", i)] = objectIdentity{busName: "org.test.Application", objectPath: "/root"}
+		b.parentCount++
 	}
 	b.recordParentLocked(cacheObjectRef{BusName: "org.test.Application", ObjectPath: "/late"}, parent)
 	if !b.parentTrackingIncomplete {
 		t.Fatal("oversized parent graph remained authoritative")
 	}
-	if _, ok := b.parents[objectIdentity{busName: "org.test.Application", objectPath: "/late"}]; ok {
+	if _, ok := b.parents["org.test.Application"]["/late"]; ok {
 		t.Fatal("unbounded graph inserted untracked parent")
 	}
 	before := b.generation

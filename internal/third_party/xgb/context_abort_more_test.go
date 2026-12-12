@@ -1,7 +1,10 @@
 package xgb
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -158,5 +161,99 @@ func TestHandshakeContextCancelImmediatelyAfterSetup(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("fake X server blocked")
+	}
+}
+
+func TestInlineRootSetupDrainsOnlyDeclaredFrame(t *testing.T) {
+	// Start at the fixed body following the eight-byte setup prefix.
+	const first = 32 + 4 + 8
+	const second = first + 40 + 8 + 2*24
+	body := make([]byte, second+40+8192)
+	Put32(body[4:], 0x1000000)
+	Put32(body[8:], 0x3ffff)
+	Put16(body[16:], 3)
+	body[20], body[21] = 2, 1
+	body[26], body[27] = 8, 255
+	body[first+39] = 1
+	Put16(body[first+40+2:], 2)
+	Put32(body[second:], 173)
+	Put16(body[second+20:], 1280)
+	Put16(body[second+22:], 960)
+	body[second+38] = 24
+
+	open := func(data []byte) *Conn {
+		return &Conn{DefaultScreen: 1, RootHeader: new([40]byte),
+			inlineReader: bufio.NewReaderSize(bytes.NewReader(data), 128)}
+	}
+	c := open(append(body, 89))
+	if err := c.readRootSetup(len(body)); err != nil {
+		t.Fatal(err)
+	}
+	if c.RootKeycodes != [2]byte{8, 255} {
+		t.Fatalf("keycodes overwritten by root header: %v", c.RootKeycodes)
+	}
+	if !bytes.Equal(c.RootHeader[:], body[second:second+40]) ||
+		c.setupResourceIdBase != 0x1000000 || c.setupResourceIdMask != 0x3ffff {
+		t.Fatal("incorrect screen or resource IDs")
+	}
+	if next, err := c.inlineReader.ReadByte(); err != nil || next != 89 {
+		t.Fatalf("following frame byte = %d, %v", next, err)
+	}
+	for _, size := range []int{31, first - 1, first + 39, first + 47, second - 1, second + 39} {
+		if err := open(body).readRootSetup(size); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("declared length %d: %v", size, err)
+		}
+	}
+	if err := open(body[:len(body)-1]).readRootSetup(len(body)); err == nil {
+		t.Fatal("accepted truncated visual tail")
+	}
+}
+
+func TestBufferedAuthorityRecords(t *testing.T) {
+	path := t.TempDir() + "/Xauthority"
+	t.Setenv("XAUTHORITY", path)
+	record := func(family uint16, addr, display, protocol, cookie string) string {
+		b := binary.BigEndian.AppendUint16(nil, family)
+		for _, field := range []string{addr, display, protocol, cookie} {
+			b = binary.BigEndian.AppendUint16(b, uint16(len(field)))
+			b = append(b, field...)
+		}
+		return string(b)
+	}
+	read := func(records string) (string, []byte, error) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(records), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return readAuthority("host", "23")
+	}
+	full := strings.Repeat("x", 256)
+	skip := record(256, full, "23", "other", "skip") + record(256, "host", "24", full, "skip") + record(0, "host", "23", "other", "skip")
+	exact := record(256, "host", "23", "exact", "first")
+	wild := record(65535, "elsewhere", "", "wild", full)
+	for _, tc := range []struct{ records, name, cookie string }{
+		{skip + exact + wild, "exact", "first"},
+		{skip + wild + exact, "wild", full},
+		{record(256, "host", "", "local", "") + exact, "local", ""},
+	} {
+		name, data, err := read(tc.records)
+		if err != nil || name != tc.name || string(data) != tc.cookie {
+			t.Fatalf("want %q with %d bytes, got %q with %d bytes, err=%v", tc.name, len(tc.cookie), name, len(data), err)
+		}
+	}
+	for _, tc := range []struct {
+		records string
+		want    error
+	}{
+		{skip, io.EOF},
+		{skip + "\x01", io.ErrUnexpectedEOF},
+		{exact[:len(exact)-1], io.ErrUnexpectedEOF},
+	} {
+		if _, _, err := read(tc.records); !errors.Is(err, tc.want) {
+			t.Fatalf("read error %v, want %v", err, tc.want)
+		}
+	}
+	if _, _, err := read(record(256, "other", "24", "other", full+"x") + exact); err == nil || err.Error() != "bytes too long for buffer" {
+		t.Fatalf("oversize skipped field: %v", err)
 	}
 }

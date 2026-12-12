@@ -35,7 +35,7 @@ func verifyOwnerSelection(ctx context.Context, session *wl.Session, publisher, o
 	if err != nil {
 		return err
 	}
-	source.probePipe.Store(nil)
+	source.probeIdentity.Store(nil)
 	source.probeServed = false
 	check, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -95,13 +95,19 @@ func observeOwnerContents(ctx context.Context, socket string, pid uint32, source
 }
 
 func checkOwnerTransfer(ctx context.Context, session *wl.Session, offer uint32, source *clipboardOwnerSource) bool {
+	// Keep atomic writes on a pipe. Above Linux PIPE_BUF the stream can
+	// accept a larger first write while the verifier dispatches the fence.
+	open := os.Pipe
+	if len(source.data) > 4096 {
+		open = openClipboardStream
+	}
 	var matched bool
-	err := receiveWaylandClipboardWithPipe(ctx, session.RoundTripUnpublished, offer, waylandClipboardUTF8, func(writer *os.File) error {
+	err := receiveWaylandClipboardData(ctx, session.RoundTripUnpublished, offer, waylandClipboardUTF8, open, func(writer *os.File) error {
 		var info unix.Stat_t
 		if err := unix.Fstat(int(writer.Fd()), &info); err != nil {
 			return err
 		}
-		source.probePipe.Store(&clipboardPipeIdentity{device: info.Dev, inode: info.Ino})
+		source.probeIdentity.Store(&clipboardProbeIdentity{device: info.Dev, inode: info.Ino})
 		return nil
 	}, func(reader *os.File) error {
 		matched = waylandClipboardMatches(reader, source.data)
@@ -136,8 +142,7 @@ func TryVerifiedWaylandOwner(ctx context.Context, rt env.Runtime, text string) (
 	if _, pasteLookupErr := executil.LookPath("wl-paste"); pasteLookupErr != nil {
 		return false, nil
 	}
-	owner := &extCmdClipboard{nativeOwnerExecutable: executable, waylandSocket: socket}
-	owner.setHelperRuntime(rt, true)
+	owner := &extCmdClipboard{nativeOwnerExecutable: executable, waylandSocket: socket, env: rt.ExecEnv()}
 	command, done, ready := owner.startNativeWaylandOwner(ctx, nil, func() {}, "--verify")
 	if ready == nil {
 		return false, nil

@@ -8,6 +8,8 @@ import (
 	"image"
 	"strings"
 
+	"github.com/godbus/dbus/v5"
+
 	"github.com/nskaggs/perfuncted/v2/internal/compositor"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
@@ -135,8 +137,17 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Screenshotter, err
 	var err error
 	grab := contextutil.ScreenGrabStartup(ctx)
 	kwinArea := kwinStartupArea(grab, contextutil.ScreenHashStartup(ctx))
+	if request := contextutil.ScreenVerifiedGrabStartup(ctx); request != nil && rt.Get("WAYLAND_SOCKET") == "" {
+		kwinArea = kwinStartupArea(request, nil)
+	}
 	kwinDiscovery := kwinArea != nil &&
 		(selected == "kwin-shot2" || selected == "" && strings.EqualFold(rt.Get("XDG_CURRENT_DESKTOP"), "KDE"))
+	var kwinConnection <-chan *dbus.Conn
+	if kwinDiscovery && bus != "" {
+		var cancel context.CancelFunc
+		kwinConnection, cancel = beginKWinShotConnection(ctx, bus)
+		defer cancel()
+	}
 	switch {
 	case kwinDiscovery:
 		kind, registry, err = compositor.InspectOwnedRuntimeGlobalsContext(ctx, rt, "wl_output", "zxdg_output_manager_v1")
@@ -161,7 +172,11 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Screenshotter, err
 	kwin := func() (Screenshotter, error) {
 		owned := registry
 		registry = nil
-		return newKWinShotBackendContext(ctx, bus, owned)
+		geometrySocket := socket
+		if rt.Get("WAYLAND_SOCKET") != "" {
+			geometrySocket = ""
+		}
+		return newKWinShotBackendContext(ctx, bus, geometrySocket, owned, kwinConnection)
 	}
 	if selected != "" {
 		return openExplicitScreenBackend(ctx, selected, kind == compositor.KDE, kwin)

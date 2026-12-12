@@ -1850,3 +1850,28 @@ func TestExactPointerActionUsesDecimalCoordinates(t *testing.T) {
 		t.Fatal("hex coordinates must use normal argument rejection, not direct dispatch")
 	}
 }
+
+func TestExactX11DragCoordinates(t *testing.T) {
+	t.Setenv("DISPLAY", ":99")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("WAYLAND_SOCKET", "")
+	args := []string{"drag", "--y2", "008", "--x1", "-10", "--y1", "010", "--x2", "+42"}
+	d, ok := exactX11Drag(args)
+	if !ok || d.x1 != -10 || d.y1 != 10 || d.x2 != 42 || d.y2 != 8 {
+		t.Fatalf("coordinates %+v, exact %v", d, ok)
+	}
+	for _, invalid := range [][]string{
+		args[:7], append(append([]string{}, args...), "--duration", "1s"),
+		{"drag", "--x1", "0", "--x1", "1", "--x2", "2", "--y2", "3"},
+		{"drag", "--x1", "0x10", "--y1", "1", "--x2", "2", "--y2", "3"},
+		{"drag", "--x1", "0", "--y1", "1", "--x2", "2", "--duration", "3"},
+	} {
+		if _, ok := exactX11Drag(invalid); ok {
+			t.Fatalf("unexpected direct dispatch %v", invalid)
+		}
+	}
+	t.Setenv("WAYLAND_DISPLAY", "wayland-1")
+	if _, ok := exactX11Drag(args); ok {
+		t.Fatal("mixed session used X11 dispatch")
+	}
+}

@@ -64,8 +64,8 @@ func TestPerformanceCacheAddMatchesOriginalTransitions(t *testing.T) {
 			assertPerformanceCacheState(t, got, want)
 			for path, count := range map[string]int32{"/left": step.left, "/right": step.right} {
 				id := NodeID{BusName: bus, ObjectPath: path, Generation: 7, Incarnation: 1}
-				if got.cacheItems[id].ChildCount != count {
-					t.Fatalf("%s children = %d, want %d", path, got.cacheItems[id].ChildCount, count)
+				if testCacheItem(got.cacheItems, id).ChildCount != count {
+					t.Fatalf("%s children = %d, want %d", path, testCacheItem(got.cacheItems, id).ChildCount, count)
 				}
 			}
 			if i >= 3 {
@@ -99,12 +99,18 @@ func TestPerformanceCacheAddMatchesOriginalTransitions(t *testing.T) {
 func TestCacheRevocationChecksConflictingAncestryOfSurvivors(t *testing.T) {
 	const bus = "org.test.EventPerformance"
 	backend := performanceCacheEventFixture(t)
-	backend.parents[objectIdentity{busName: bus, objectPath: "/left"}] = objectIdentity{busName: bus, objectPath: "/right"}
+	// Observe the conflicting edge through the same path as live discovery.
+	child := cacheObjectRef{BusName: bus, ObjectPath: "/left"}
+	parent := cacheObjectRef{BusName: bus, ObjectPath: "/right"}
+	backend.recordParentLocked(child, parent)
+	if !backend.cacheApps[bus] || backend.parents[bus]["/left"] != cacheParentIdentity(parent) || backend.cacheItems[bus].ancestryVerified {
+		t.Fatal("changed parent must invalidate the ancestry proof before revocation")
+	}
 
 	if !backend.revokeObjectLocked(objectIdentity{busName: bus, objectPath: "/child"}) {
 		t.Fatal("revocation unexpectedly required a generation reset")
 	}
-	if backend.cacheApps[bus] || len(backend.cacheItems) != 0 {
+	if backend.cacheApps[bus] || countTestCacheItems(backend.cacheItems) != 0 {
 		t.Fatal("revocation kept an authoritative cache with conflicting parent information")
 	}
 }
@@ -112,7 +118,8 @@ func TestCacheRevocationChecksConflictingAncestryOfSurvivors(t *testing.T) {
 func assertPerformanceCacheState(t *testing.T, got, want *dbusBackend) {
 	t.Helper()
 	if got.generation != want.generation || got.cacheRevision != want.cacheRevision || got.observationRevision != want.observationRevision ||
-		got.observationFloor != want.observationFloor || got.parentTrackingIncomplete != want.parentTrackingIncomplete {
+		got.observationFloor != want.observationFloor || got.parentTrackingIncomplete != want.parentTrackingIncomplete ||
+		got.parentCount != want.parentCount {
 		t.Fatal("event counters or identity tracking changed")
 	}
 	for _, pair := range [][2]any{
@@ -124,7 +131,7 @@ func assertPerformanceCacheState(t *testing.T, got, want *dbusBackend) {
 			t.Fatalf("cache state differs: got %#v, want %#v", pair[0], pair[1])
 		}
 	}
-	for id, item := range got.cacheItems {
+	for id, item := range got.cacheItems.all() {
 		if id != got.nodeIDLocked(objectRef(item.Object)) {
 			t.Fatalf("noncanonical stored identity: %+v", id)
 		}
@@ -158,10 +165,10 @@ func referencePerformanceCacheTransition(b *dbusBackend, sig *dbus.Signal, event
 	b.cacheChildrenIndex = nil
 	if cacheSignal {
 		if items != nil {
-			rekeyed := make(map[NodeID]cacheItem, len(items))
-			for _, item := range items {
+			rekeyed := make(providerCacheItems)
+			for _, item := range items.all() {
 				ref := objectRef{BusName: item.Object.BusName, ObjectPath: item.Object.ObjectPath}
-				rekeyed[b.nodeIDLocked(ref)] = item
+				rekeyed.put(b.nodeIDLocked(ref), item)
 			}
 			items = rekeyed
 		}

@@ -29,6 +29,7 @@ import (
 	diagnostic "github.com/nskaggs/perfuncted/v2/internal/diagnostic"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/probe"
+	"github.com/nskaggs/perfuncted/v2/internal/sessionwindow"
 	"github.com/nskaggs/perfuncted/v2/internal/workflow"
 	"github.com/nskaggs/perfuncted/v2/output"
 	"github.com/nskaggs/perfuncted/v2/window"
@@ -70,10 +71,17 @@ func listOutputs(ctx context.Context, openPF sessionOpener, out io.Writer, forma
 func writeOutputList(out io.Writer, format string, outs []output.Info) error {
 	switch format {
 	case "plain":
-		return writePlainOutputs(out, outs, false)
+		return new(plainOutputBuffer).write(out, outs, false)
 	case "json":
-		var inline [512]byte
-		doc := append(inline[:0], '[')
+		// Budget for field names, punctuation and ordinary numeric values.
+		// Escaped strings and larger numbers can still grow the document.
+		size := 3
+		for i := range outs {
+			o := &outs[i]
+			size += 288 + len(o.Name) + len(o.Backend) + len(o.Description) + len(o.Make) + len(o.Model) + len(o.Reason)
+		}
+		doc := make([]byte, 1, size)
+		doc[0] = '['
 		for i, o := range outs {
 			if i != 0 {
 				doc = append(doc, ',')
@@ -87,19 +95,30 @@ func writeOutputList(out io.Writer, format string, outs []output.Info) error {
 }
 
 type scriptRunner struct {
-	pointerQueries    int
-	pointerSteps      []pointerStep
-	lifecycle         *workflow.Lifecycle
-	externalLifecycle bool
-	ctx               context.Context //nolint:containedctx // runner owns command context
-	in                io.Reader
-	out               io.Writer
-	pf                *perfuncted.Session
-	selectedWindow    *perfuncted.Window
-	pendingActivation *perfuncted.Window
-	sync              bool
-	scriptFromStdin   bool
-	kwinCloseWorkflow bool
+	pointerQueries     int
+	pointerSteps       []pointerStep
+	lifecycle          *workflow.Lifecycle
+	externalLifecycle  bool
+	ctx                context.Context //nolint:containedctx // runner owns command context
+	in                 io.Reader
+	out                io.Writer
+	pf                 *perfuncted.Session
+	selectedWindow     *perfuncted.Window
+	pendingActivation  *perfuncted.Window
+	sync               bool
+	scriptFromStdin    bool
+	snapshot           []byte
+	outputLines        plainOutputBuffer
+	kwinActionWorkflow bool
+	x11MoveLookahead   *window.X11MoveLookahead
+	x11MoveLines       []x11MoveLine
+}
+
+type x11MoveLine struct {
+	// These indices refer to the bounded regular-file snapshot.
+	line         uint32
+	previousMove uint32
+	id           string
 }
 
 func scriptFileSize(f *os.File) (int64, error) {
@@ -218,10 +237,12 @@ func runScript(
 ) error {
 	ctx = contextutil.WithClipboardOwnerReuse(withCLIClipboardOwner(ctx))
 	var r io.Reader
+	var snapshot []byte
 	pointerQueries := 0
 	var pointerSteps []pointerStep
 	var queriesWithMoves bool
 	var startup scriptStartup
+	var x11MoveLines []x11MoveLine
 	if path == "-" {
 		r = in
 	} else {
@@ -247,9 +268,9 @@ func runScript(
 			}
 			reader := bufio.NewReaderSize(f, bufferSize)
 			script, err := reader.Peek(reader.Size())
-			if errors.Is(err, bufio.ErrBufferFull) && bufferSize < bufio.MaxScanTokenSize {
-				// The file grew after Stat. Retain the bytes already read and
-				// allow the same bounded classification as for a larger file.
+			if err == nil && reader.Size() < bufio.MaxScanTokenSize {
+				// A full peek at size+1 succeeds when the file has grown.
+				// Replay the prefix into the usual bounded classification window.
 				reader = bufio.NewReaderSize(reader, bufio.MaxScanTokenSize)
 				script, err = reader.Peek(reader.Size())
 			}
@@ -263,13 +284,13 @@ func runScript(
 					}
 				}
 				if scopedStartup {
-					startup = classifyScriptStartup(script, scoped)
+					startup, x11MoveLines = classifyScriptStartup(script, scoped)
 					if len(script) >= bufio.MaxScanTokenSize && startup != x11GeometryScript {
 						startup = generalScript
 					}
 					if startup != generalScript {
 						// Run the complete file that was classified, without reopening it.
-						r = bytes.NewReader(script)
+						snapshot = script
 					}
 				}
 			}
@@ -304,7 +325,7 @@ func runScript(
 		opener = scoped.input
 	} else {
 		switch startup {
-		case kwinStateScript, kwinCloseScript:
+		case kwinStateScript, kwinActionWorkflow:
 			opener = scoped.window
 			runCtx = contextutil.WithKWinMutationIdentity(runCtx)
 		case swayStateScript:
@@ -316,6 +337,7 @@ func runScript(
 		case outputListScript:
 			opener = scoped.output
 			runCtx = contextutil.WithOutputListStartup(runCtx)
+			runCtx = contextutil.WithOutputListBuffer(runCtx, new(contextutil.OutputRows[output.Info]))
 		case pasteScript:
 			opener = scoped.paste
 		}
@@ -328,6 +350,10 @@ func runScript(
 	}
 	if len(pointerSteps) != 0 {
 		runCtx = contextutil.WithPointerMoveStartup(runCtx)
+	}
+	// Each action waits for an authenticated callback before the next can start.
+	if startup == kwinActionWorkflow && lifecycle == nil && contextutil.ProcessExit(ctx) && os.Getenv("GOMAXPROCS") == "" {
+		runtime.GOMAXPROCS(1)
 	}
 	pf, err := opener(runCtx)
 	if err != nil {
@@ -345,26 +371,28 @@ func runScript(
 			defer runtime.SetDefaultGOMAXPROCS()
 		}
 	}
-	var finishCloseScript func() error
-	if startup == kwinCloseScript {
-		runCtx, finishCloseScript = pf.Windows().WithKWinCloseScript(runCtx)
+	var finishWindowWorkflow func() error
+	if startup == kwinActionWorkflow {
+		runCtx, finishWindowWorkflow = pf.Windows().WithKWinActionScript(runCtx)
 	}
 	sr := &scriptRunner{
-		lifecycle:         lifecycle,
-		externalLifecycle: lifecycle != nil,
-		ctx:               runCtx,
-		in:                in,
-		out:               out,
-		pf:                pf,
-		pointerQueries:    pointerQueries,
-		pointerSteps:      pointerSteps,
-		sync:              cfg != nil && cfg.sync,
-		scriptFromStdin:   path == "-",
-		kwinCloseWorkflow: finishCloseScript != nil,
+		lifecycle:          lifecycle,
+		externalLifecycle:  lifecycle != nil,
+		ctx:                runCtx,
+		in:                 in,
+		out:                out,
+		pf:                 pf,
+		pointerQueries:     pointerQueries,
+		pointerSteps:       pointerSteps,
+		sync:               cfg != nil && cfg.sync,
+		scriptFromStdin:    path == "-",
+		snapshot:           snapshot,
+		kwinActionWorkflow: startup == kwinActionWorkflow && finishWindowWorkflow != nil,
+		x11MoveLines:       x11MoveLines,
 	}
 	runErr := sr.run(r)
-	if finishCloseScript != nil {
-		runErr = errors.Join(runErr, finishCloseScript())
+	if finishWindowWorkflow != nil {
+		runErr = errors.Join(runErr, finishWindowWorkflow())
 	}
 	runErr = errors.Join(runErr, pf.Close())
 	if lifecycle != nil {
@@ -379,7 +407,7 @@ type scriptStartup uint8
 const (
 	generalScript scriptStartup = iota
 	kwinStateScript
-	kwinCloseScript
+	kwinActionWorkflow
 	swayStateScript
 	x11GeometryScript
 	outputListScript
@@ -389,51 +417,60 @@ const (
 // classifyScriptStartup scopes scripts that use one capability and share its
 // startup policy across all commands.
 //
-//nolint:gocyclo // Script capability selection is an ordered classification of exact syntax, not independent dispatch.
-func classifyScriptStartup(script []byte, scoped scriptOpeners) scriptStartup {
+//nolint:gocyclo // Startup classification follows the ordered script syntax and records adjacent X11 moves.
+func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, []x11MoveLine) {
 	windowState := scoped.window != nil && os.Getenv("WAYLAND_DISPLAY") != "" &&
 		(os.Getenv("SWAYSOCK") != "" || strings.EqualFold(os.Getenv("XDG_CURRENT_DESKTOP"), "KDE"))
 	x11Geometry := scoped.window != nil && plainX11Environment()
 	paste := scoped.paste != nil && os.Getenv("WAYLAND_DISPLAY") != "" && os.Getenv("SWAYSOCK") != ""
 	startup := generalScript
-	kwinCloses := 0
-	kwinOther := false
-	for len(script) != 0 {
+	kwinActions := 0
+	var moves []x11MoveLine
+	var previousMove uint32
+	for lineNo := 1; len(script) != 0; lineNo++ {
 		line, rest, _ := bytes.Cut(script, []byte("\n"))
 		script = rest
-		line = bytes.TrimLeftFunc(bytes.TrimSuffix(line, []byte("\r")), unicode.IsSpace)
-		if len(line) == 0 || line[0] == '#' {
+		lineLength := len(line)
+		line = workflow.CommandText(line)
+		if line == nil {
+			if lineLength >= bufio.MaxScanTokenSize {
+				previousMove = 0
+			}
 			continue
 		}
 		commandStartup := generalScript
+		var moveID string
 		switch {
 		case scoped.output != nil && bytes.Equal(bytes.TrimRightFunc(line, unicode.IsSpace), []byte("output list")):
 			commandStartup = outputListScript
 		case paste && startup == generalScript && bytes.HasPrefix(line, []byte("paste")):
 			commandStartup = pasteCommandStartup(line)
 		case windowState || x11Geometry && bytes.HasPrefix(line, []byte("window")):
-			commandStartup = windowCommandStartup(line, x11Geometry)
+			commandStartup, moveID = windowCommandStartup(line, x11Geometry)
 		}
-		switch commandStartup {
-		case kwinCloseScript:
-			kwinCloses++
-			commandStartup = kwinStateScript
-		case kwinStateScript:
-			kwinOther = true
+		if moveID != "" && lineLength < bufio.MaxScanTokenSize {
+			moves = append(moves, x11MoveLine{line: uint32(lineNo), previousMove: previousMove, id: moveID})
+			previousMove = uint32(lineNo)
+		} else {
+			previousMove = 0
+		}
+		if commandStartup == kwinStateScript {
+			kwinActions++
 		}
 		if commandStartup == generalScript || (startup != generalScript && startup != commandStartup) {
-			return generalScript
+			return generalScript, nil
 		}
 		startup = commandStartup
 	}
-	if startup == kwinStateScript && kwinCloses > 1 && !kwinOther {
-		return kwinCloseScript
+	if startup == kwinStateScript && kwinActions > 1 {
+		return kwinActionWorkflow, nil
 	}
-	return startup
+	return startup, moves
 }
 
 func pasteCommandStartup(line []byte) scriptStartup {
-	tokens, err := workflow.SplitShell(string(line))
+	var fields [8]string
+	tokens, err := workflow.SplitShell(string(line), fields[:])
 	if err != nil || len(tokens) < 2 || tokens[0] != "paste" {
 		return generalScript
 	}
@@ -444,10 +481,11 @@ func pasteCommandStartup(line []byte) scriptStartup {
 	return generalScript
 }
 
-func windowCommandStartup(line []byte, x11Geometry bool) scriptStartup {
-	tokens, err := workflow.SplitShell(string(line))
+func windowCommandStartup(line []byte, x11Geometry bool) (scriptStartup, string) {
+	var fields [8]string
+	tokens, err := workflow.SplitShell(string(line), fields[:])
 	if err != nil || len(tokens) < 3 || tokens[0] != "window" {
-		return generalScript
+		return generalScript, ""
 	}
 	if x11Geometry {
 		return x11GeometryCommandStartup(tokens[1], tokens[2:])
@@ -455,25 +493,22 @@ func windowCommandStartup(line []byte, x11Geometry bool) scriptStartup {
 	switch tokens[1] {
 	case "close", "minimize", "maximize", "fullscreen", "unfullscreen", "restore":
 	default:
-		return generalScript
+		return generalScript, ""
 	}
 	selector, _, _, err := parseWindowGeometryArgs(tokens[2:], "", "")
 	if err != nil || selector.kind != "id" {
-		return generalScript
+		return generalScript, ""
 	}
 	if exactKWinWindowID(selector.id) {
-		if tokens[1] == "close" {
-			return kwinCloseScript
-		}
-		return kwinStateScript
+		return kwinStateScript, ""
 	}
 	if (tokens[1] == "fullscreen" || tokens[1] == "unfullscreen") && exactSwayWindowID(selector.id) {
-		return swayStateScript
+		return swayStateScript, ""
 	}
-	return generalScript
+	return generalScript, ""
 }
 
-func x11GeometryCommandStartup(action string, args []string) scriptStartup {
+func x11GeometryCommandStartup(action string, args []string) (scriptStartup, string) {
 	var first, second string
 	switch action {
 	case "move":
@@ -481,13 +516,16 @@ func x11GeometryCommandStartup(action string, args []string) scriptStartup {
 	case "resize":
 		first, second = "--w", "--h"
 	default:
-		return generalScript
+		return generalScript, ""
 	}
 	selector, a, b, err := parseWindowGeometryArgs(args, first, second)
 	if err == nil && a != nil && b != nil && selector.kind == "id" && canonicalX11WindowID(selector.id) {
-		return x11GeometryScript
+		if action == "move" && window.ValidatePosition(*a, *b) == nil {
+			return x11GeometryScript, selector.id
+		}
+		return x11GeometryScript, ""
 	}
-	return generalScript
+	return generalScript, ""
 }
 
 // countPointerQueries recognizes complete scripts containing only pointer
@@ -559,7 +597,13 @@ func (s *scriptRunner) run(r io.Reader) (runErr error) {
 		s.ctx = originalCtx
 		s.lifecycle = nil
 	}()
-	if privateLifecycle && (contextutil.X11GeometryScript(s.ctx) ||
+	// Install lookahead before the serial scope. Deadline reuse requires
+	// the exact batch context so derived operations keep their own lifetime.
+	if len(s.x11MoveLines) > 1 {
+		s.x11MoveLookahead = new(window.X11MoveLookahead)
+		s.ctx = window.WithX11MoveLookahead(s.ctx, s.x11MoveLookahead)
+	}
+	if privateLifecycle && (contextutil.X11GeometryScript(s.ctx) || contextutil.OutputListStartup(s.ctx) ||
 		(s.pointerQueries > 1 || len(s.pointerSteps) > 1) && plainX11Environment() &&
 			s.pf.Capability(perfuncted.CapabilityInput).Backend == "*input.XTestBackend") {
 		ctx, release := contextutil.WithSerialOperationDeadlines(s.ctx)
@@ -580,16 +624,13 @@ func (s *scriptRunner) run(r io.Reader) (runErr error) {
 		input := s.pf.Input().WithContext(s.ctx)
 		return writePointerSteps(s.ctx, s.out, s.pointerSteps, input.PointerLocation, input.MouseMove, nil)
 	}
+	if s.snapshot != nil {
+		return workflow.RunSnapshot(s.snapshot, lifecycle, s.exec)
+	}
 	// Use a single buffered reader for script lines and any subsequent
 	// type --stdin payload. A Scanner can prefetch the remaining stdin
 	// into its private buffer, leaving io.ReadAll(s.in) with no bytes.
-	bufferSize := bufio.MaxScanTokenSize
-	if snapshot, ok := r.(*bytes.Reader); ok {
-		// The whole classified file is already frozen, so the longest
-		// possible line is bounded by these remaining bytes.
-		bufferSize = min(snapshot.Len()+1, bufferSize)
-	}
-	reader := bufio.NewReaderSize(r, bufferSize)
+	reader := bufio.NewReaderSize(r, bufio.MaxScanTokenSize)
 	if s.scriptFromStdin {
 		s.in = reader
 	}
@@ -820,17 +861,21 @@ func (s *scriptRunner) execWindow(
 		}
 		return writeCLIMessage(s.out, t)
 	case "activate", "close", "minimize", "maximize", "fullscreen", "unfullscreen", "restore":
-		if toks[0] == "close" && s.kwinCloseWorkflow {
+		if s.kwinActionWorkflow && toks[0] != "activate" {
 			selector, _, _, err := parseWindowGeometryArgs(toks[1:], "", "")
 			if err != nil {
 				return err
 			}
 			if selector.kind == "id" && exactKWinWindowID(selector.id) {
-				if _, err := s.pf.Windows().WithContext(s.ctx).CloseID(selector.id); err != nil {
+				handled, err := s.pf.Windows().WithContext(s.ctx).KWinActionScriptByID(selector.id, toks[0])
+				if err != nil {
 					return err
 				}
-				return s.syncWindows()
+				if handled {
+					return s.syncWindows()
+				}
 			}
+			return s.runSelectedWindowAction(toks[0], selector)
 		}
 		target, err := s.windowTarget(toks[1:])
 		if err != nil {
@@ -845,15 +890,18 @@ func (s *scriptRunner) execWindow(
 		if x == nil && y == nil {
 			return fmt.Errorf("script line %d: window move requires --x or --y", lineNo)
 		}
+		if s.x11MoveLookahead != nil {
+			s.x11MoveLookahead.SetNext(s.nextMoveID(lineNo))
+		}
 		target, err := s.resolveScriptGeometryWindow(selector, x != nil && y != nil)
 		if err != nil {
 			return err
 		}
 		target = target.WithContext(s.ctx)
 		if x == nil || y == nil {
-			info, err := target.Info()
-			if err != nil {
-				return err
+			info, infoErr := target.Info()
+			if infoErr != nil {
+				return infoErr
 			}
 			if x == nil {
 				x = &info.X
@@ -862,7 +910,16 @@ func (s *scriptRunner) execWindow(
 				y = &info.Y
 			}
 		}
-		if err := target.Move(*x, *y); err != nil {
+		err = target.Move(*x, *y)
+		if s.x11MoveLookahead != nil && s.x11MoveLookahead.Used() && errors.Is(err, sessionwindow.ErrIdentityChanged) {
+			// The early read became stale before admission. Repeat both
+			// checks only after an explicit pre-mutation identity failure.
+			target, err = s.resolveScriptGeometryWindow(selector, true)
+			if err == nil {
+				err = target.WithContext(s.ctx).Move(*x, *y)
+			}
+		}
+		if err != nil {
 			return err
 		}
 		return s.syncWindows()
@@ -887,6 +944,16 @@ func (s *scriptRunner) execWindow(
 	default:
 		return fmt.Errorf("script line %d: unsupported window subcommand %q", lineNo, toks[0])
 	}
+}
+
+func (s *scriptRunner) nextMoveID(line int) string {
+	for len(s.x11MoveLines) != 0 && int(s.x11MoveLines[0].line) <= line {
+		s.x11MoveLines = s.x11MoveLines[1:]
+	}
+	if len(s.x11MoveLines) != 0 && int(s.x11MoveLines[0].previousMove) == line {
+		return s.x11MoveLines[0].id
+	}
+	return ""
 }
 
 func (s *scriptRunner) findWindows(lineNo int, args []string) error {
@@ -915,6 +982,14 @@ func (s *scriptRunner) windowTarget(args []string) (*perfuncted.Window, error) {
 	return s.resolveScriptWindow(selector)
 }
 
+func (s *scriptRunner) runSelectedWindowAction(action string, selector screenWindowSelector) error {
+	target, err := s.resolveScriptWindow(selector)
+	if err != nil {
+		return err
+	}
+	return s.runWindowAction(action, target)
+}
+
 func (s *scriptRunner) resolveScriptWindow(selector screenWindowSelector) (*perfuncted.Window, error) {
 	if selector.kind != "" {
 		return resolveScreenWindow(s.ctx, s.pf.Windows(), selector)
@@ -926,15 +1001,12 @@ func (s *scriptRunner) resolveScriptWindow(selector screenWindowSelector) (*perf
 }
 
 func (s *scriptRunner) resolveScriptGeometryWindow(selector screenWindowSelector, bothAxes bool) (*perfuncted.Window, error) {
-	if bothAxes && selector.kind == "id" && canonicalX11WindowID(selector.id) &&
+	if bothAxes && selector.kind == "id" && !contextutil.X11ActivationLookup(s.ctx) &&
+		canonicalX11WindowID(selector.id) &&
 		s.pf.Capability(perfuncted.CapabilityWindows).Backend == "*window.X11Backend" {
 		// Absolute geometry commands only use the handle's checked identity.
 		// The mutation still obtains its own fresh identity and frame evidence.
-		ctx := s.ctx
-		if !contextutil.X11ActivationLookup(ctx) {
-			ctx = contextutil.WithX11ActivationLookup(ctx)
-		}
-		return resolveScreenWindow(ctx, s.pf.Windows(), selector)
+		return resolveScreenWindow(contextutil.WithX11ActivationLookup(s.ctx), s.pf.Windows(), selector)
 	}
 	return s.resolveScriptWindow(selector)
 }
@@ -1252,11 +1324,19 @@ func (s *scriptRunner) execOutput(lineNo int, toks []string) error {
 	if len(toks) != 1 {
 		return fmt.Errorf("script line %d: output list takes no arguments", lineNo)
 	}
+	rows := contextutil.OutputListBuffer[output.Info](s.ctx)
+	if rows != nil {
+		rows.Unchanged = false
+	}
 	wins, err := s.pf.Outputs().WithContext(s.ctx).List()
 	if err != nil {
 		return err
 	}
-	return writePlainOutputs(s.out, wins, true)
+	if rows != nil && rows.Unchanged && len(s.outputLines) > 0 {
+		_, err = (completeCLIWriter{s.out}).Write(s.outputLines)
+		return err
+	}
+	return s.outputLines.write(s.out, wins, true)
 }
 
 func (s *scriptRunner) execInfo(lineNo int, toks []string) error {

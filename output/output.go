@@ -187,3 +187,22 @@ func (l *X11Lister) SupportedOperations() []string { return capability.Operation
 
 // SupportedOperations returns the operations supported by the Wayland lister.
 func (l *WaylandLister) SupportedOperations() []string { return capability.Operations("outputs") }
+
+// inventoryRows gives public snapshots independent storage. A private serial
+// script can reuse its previous inventory, including space for inactive heads.
+func inventoryRows(buffer *[]Info, count int) []Info {
+	if buffer == nil {
+		return make([]Info, count)
+	}
+	rows := *buffer
+	if rows == nil || cap(rows) < count {
+		rows = make([]Info, count)
+	} else {
+		// A RandR reply can include disconnected outputs or be retried
+		// after a topology change. Only active rows will be populated.
+		clear(rows)
+		rows = rows[:count]
+	}
+	*buffer = rows
+	return rows
+}

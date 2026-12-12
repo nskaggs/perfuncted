@@ -20,6 +20,7 @@ type WaylandCaptureGeometry struct {
 	Bounds           image.Rectangle
 	id               uint32
 	Scale125         bool
+	IntegerScale     int
 	outputRevision   uint64
 	registryRevision uint64
 }
@@ -69,8 +70,12 @@ func (l *WaylandLister) captureGeometry() WaylandCaptureGeometry {
 		Bounds: image.Rect(0, 0, g.W, g.H),
 		id:     o.globalID, outputRevision: o.revision, registryRevision: l.session.GlobalsRevision(),
 	}
-	if info.ScaleNumerator == 1 && info.ScaleDenominator == 1 &&
-		info.ResolutionW == g.W && info.ResolutionH == g.H {
+	scale := info.ScaleNumerator
+	if scale > 0 && info.ScaleDenominator == 1 &&
+		int64(info.ResolutionW) == int64(g.W)*int64(scale) &&
+		int64(info.ResolutionH) == int64(g.H)*int64(scale) {
+		geometry.Bounds.Max = image.Pt(info.ResolutionW, info.ResolutionH)
+		geometry.IntegerScale = scale
 		return geometry
 	}
 	if info.ScaleNumerator != 5 || info.ScaleDenominator != 4 ||

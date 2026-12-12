@@ -64,7 +64,7 @@ type XTestBackend struct {
 
 type keycodeLevel struct {
 	keycode xproto.Keycode
-	level   int
+	level   uint8
 }
 
 // serialPointerLifetime owns shutdown for a scoped X11 pointer
@@ -93,11 +93,7 @@ func newXTestBackendContext(ctx context.Context, displayName string) (*XTestBack
 		return nil, err
 	}
 	var root xproto.Window
-	open := x11.OpenInlineWithSetup
-	if contextutil.ProcessExit(ctx) {
-		open = x11.OpenWithSetup
-	}
-	conn, err := open(ctx, displayName, func(conn *x11.XgbConnection) error {
+	conn, err := x11.OpenInlineRootWithSetup(ctx, displayName, func(conn *x11.XgbConnection) error {
 		screen, ok := conn.DefaultRootGeometry()
 		if !ok || screen.Root == 0 {
 			return errors.New("missing default screen")
@@ -401,7 +397,7 @@ func (b *XTestBackend) keycodeAndLevel(sym xproto.Keysym) (xproto.Keycode, int, 
 	if !ok {
 		return 0, 0, fmt.Errorf("input/xtest: keysym 0x%x not found in keymap", sym)
 	}
-	return kl.keycode, kl.level, nil
+	return kl.keycode, int(kl.level), nil
 }
 
 func (b *XTestBackend) ensureKeymap() (map[xproto.Keysym]keycodeLevel, error) {
@@ -410,15 +406,14 @@ func (b *XTestBackend) ensureKeymap() (map[xproto.Keysym]keycodeLevel, error) {
 	if b.keymap != nil {
 		return b.keymap, nil
 	}
-	setup := b.conn.Setup()
-	if setup == nil {
+	first, last, ok := b.conn.KeyboardRange()
+	if !ok {
 		return nil, errors.New("input/xtest: missing X11 keyboard setup")
 	}
-	if setup.MaxKeycode < setup.MinKeycode {
-		return nil, fmt.Errorf("input/xtest: invalid keyboard keycode range %d..%d", setup.MinKeycode, setup.MaxKeycode)
+	if last < first || int(last)-int(first) >= 255 {
+		return nil, fmt.Errorf("input/xtest: invalid keyboard keycode range %d..%d", first, last)
 	}
-	first := setup.MinKeycode
-	count := byte(setup.MaxKeycode - setup.MinKeycode + 1)
+	count := byte(int(last) - int(first) + 1)
 	km, err := b.conn.GetKeyboardMapping(first, count).Reply()
 	if err != nil {
 		// Deliberately not cached. The mapping is re-read on the next call so a
@@ -433,15 +428,17 @@ func (b *XTestBackend) ensureKeymap() (map[xproto.Keysym]keycodeLevel, error) {
 	if kpk <= 0 {
 		return nil, fmt.Errorf("input/xtest: invalid keyboard mapping: keysyms_per_keycode=%d", kpk)
 	}
-	min := int(setup.MinKeycode)
-	m := make(map[xproto.Keysym]keycodeLevel, len(km.Keysyms))
+	base := int(first)
+	// Empty slots and repeated groups do not add entries. Allow a base
+	// and shifted symbol per key initially, growing for richer layouts.
+	m := make(map[xproto.Keysym]keycodeLevel, min(len(km.Keysyms), int(count)*2))
 	for i, s := range km.Keysyms {
 		if s == 0 {
 			continue
 		}
 		candidate := keycodeLevel{
-			keycode: xproto.Keycode(min + i/kpk),
-			level:   i % kpk,
+			keycode: xproto.Keycode(base + i/kpk),
+			level:   uint8(i % kpk),
 		}
 		// A keysym can appear at several levels and groups. Keeping whichever came
 		// first reported a character as untypable when its first occurrence sits at a

@@ -93,8 +93,8 @@ func setupObservationTestSession(backend input.Observer) *sessionCore {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &sessionCore{
 		ctx: ctx, cancel: cancel,
-		capabilities: map[Capability]CapabilityStatus{
-			CapabilityInputObservation: {Capability: CapabilityInputObservation, Available: true, Operations: []string{"listen-hotkey", "listen-button"}},
+		capabilities: capabilityTable{
+			observationIndex: {Capability: CapabilityInputObservation, Available: true, Operations: []string{"listen-hotkey", "listen-button"}},
 		},
 	}
 	s.observationAdmission = s.bundleBase(CapabilityInputObservation)
@@ -103,7 +103,7 @@ func setupObservationTestSession(backend input.Observer) *sessionCore {
 	return s
 }
 func (s *sessionCore) cacheResolvedBundleOperationsForTest() {
-	s.observationAdmission.cacheOperations(s.capabilities[CapabilityInputObservation].Operations)
+	s.observationAdmission.cacheOperations(s.capabilities[observationIndex].Operations)
 }
 
 type fakeStateObservationBackend struct {
@@ -132,7 +132,7 @@ func (f *fakeStateObservationBackend) MouseButtonState(ctx context.Context, butt
 func setupStateObservationTestSession(backend input.Observer) *sessionCore {
 	session := setupObservationTestSession(backend)
 	ops := []string{"query-key-state", "query-lock-state", "query-button-state"}
-	session.capabilities[CapabilityInputObservation] = CapabilityStatus{
+	session.capabilities[observationIndex] = CapabilityStatus{
 		Capability: CapabilityInputObservation, Available: true, Operations: ops,
 	}
 	session.observationAdmission.cacheOperations(ops)
@@ -183,7 +183,7 @@ func TestInputObservationBundleValidationAndErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = sub.Close()
-	session.capabilities[CapabilityInputObservation] = CapabilityStatus{Capability: CapabilityInputObservation, Operations: []string{"listen-hotkey"}}
+	session.capabilities[observationIndex] = CapabilityStatus{Capability: CapabilityInputObservation, Operations: []string{"listen-hotkey"}}
 	session.observationAdmission.cacheOperations([]string{"listen-hotkey"})
 	if _, err := session.inputObservation.Listen(context.Background(), input.ObservationFilter{Button: 1}); !errors.Is(err, ErrUnsupported) {
 		t.Fatal(err)
@@ -732,8 +732,8 @@ func TestObservePointerContract(t *testing.T) {
 func benchmarkInputReceiptBundle() *inputState {
 	s := &sessionCore{
 		ctx: context.Background(),
-		capabilities: map[Capability]CapabilityStatus{
-			CapabilityInput: {
+		capabilities: capabilityTable{
+			inputIndex: {
 				Capability:  CapabilityInput,
 				Available:   true,
 				Backend:     "*input.WlVirtualBackend",

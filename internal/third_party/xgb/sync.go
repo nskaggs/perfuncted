@@ -1,7 +1,5 @@
 package xgb
 
-import "io"
-
 // Sync sends a round trip request and waits for the response.
 // This forces all pending cookies to be dealt with.
 // You actually shouldn't need to use this like you might with Xlib. Namely,
@@ -16,58 +14,23 @@ func (c *Conn) Sync() {
 // CheckVoidRequest sends a void request followed by its GetInputFocus fence
 // in the same write, then returns the checked request or fence error.
 func (c *Conn) CheckVoidRequest(buf []byte) error {
-	if c.inlineReader != nil {
-		return c.checkInlineVoidRequest(buf)
+	// Inline clients already have checked slots and wire storage for
+	// their reads. The last reply fences the preceding void request.
+	var replies [2]InlineReply
+	wire := append(buf, c.getInputFocusRequest()...)
+	if c.ReadInlineBatchAfterVoid(wire, replies[:]) {
+		if replies[0].Err != nil {
+			return replies[0].Err
+		}
+		return replies[1].Err
 	}
-	var cookies [2]*Cookie
-	c.NewCheckedReplyBatch(cookies[:])
-	cookies[0].batch.void = true
-	c.NewRequestBatch(append(buf, c.getInputFocusRequest()...), cookies[:])
-	if _, err := cookies[0].Reply(); err != nil {
+	batch := c.NewCheckedReplyBatch(2)
+	batch.slots[0].void = true
+	c.NewRequestBatch(wire, batch)
+	if _, err := batch.Cookie(0).Reply(); err != nil {
 		return err
 	}
-	_, err := cookies[1].Reply()
-	return err
-}
-
-// The inline reader drains the fence before returning. Keep the slots on
-// the connection so successive checked mutations need no per-call channels.
-type inlineVoidFence struct {
-	group   checkedReplyGroup
-	slots   [2]checkedReplySlot
-	cookies [2]*Cookie
-}
-
-func (c *Conn) checkInlineVoidRequest(buf []byte) error {
-	c.writerMu.Lock()
-	defer c.writerMu.Unlock()
-	if c.writesDone || c.closeStarted.Load() {
-		return io.EOF
-	}
-	if c.inlineFence == nil {
-		fence := new(inlineVoidFence)
-		for i := range fence.slots {
-			slot := &fence.slots[i]
-			slot.group = &fence.group
-			slot.cookie = Cookie{conn: c, batch: slot}
-			fence.cookies[i] = &slot.cookie
-		}
-		fence.slots[0].void = true
-		c.inlineFence = fence
-	}
-	fence := c.inlineFence
-	fence.group.remaining = len(fence.slots)
-	c.submitInlineLocked(&request{buf: append(buf, c.getInputFocusRequest()...), batch: fence.cookies[:]})
-	if fence.group.remaining != 0 {
-		return io.EOF
-	}
-	err := fence.slots[0].err
-	if err == nil {
-		err = fence.slots[1].err
-	}
-	for i := range fence.slots {
-		fence.slots[i].reply, fence.slots[i].err = nil, nil
-	}
+	_, err := batch.Cookie(1).Reply()
 	return err
 }
 

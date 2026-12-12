@@ -1,0 +1,54 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -715,7 +715,7 @@
+ 	if err := c.writeBuffer(c.getInputFocusRequest()); err != nil {
+ 		return err
+ 	}
+-	if c.inlineReader != nil && !c.readUntil(c.inlineReader, &cookie.Sequence, false) {
++	if c.inlineReader != nil && !c.readUntil(c.inlineReader, cookie, false) {
+ 		return io.ErrUnexpectedEOF
+ 	}
+ 	cookie.Reply() // wait for the buffer to clear
+@@ -797,7 +797,7 @@
+ 	c.readUntil(bufio.NewReader(c.conn), nil, false)
+ }
+
+-func (c *Conn) readUntil(reader *bufio.Reader, until *uint16, untilEvent bool) bool {
++func (c *Conn) readUntil(reader *bufio.Reader, until *Cookie, untilEvent bool) bool {
+ 	for {
+ 		if untilEvent && len(c.inlineEvents) != 0 {
+ 			return true
+@@ -853,9 +853,11 @@
+ 		var err Error
+ 		var seq uint16
+ 		var replyBytes []byte
+-		// Large replies can use a checked cookie that consumes the payload
+-		// directly. Resolve that cookie before allocating the frame.
+-		deferredReply := header[0] == 1 && frameSize >= 1<<20
++		// Resolve large replies before allocating the frame. On a private
++		// reply-only connection we also know which smaller replies have
++		// a consumer ready to read the payload from the socket buffer.
++		stream := until != nil && until.visitPayload != nil && c.replyOnly && Get16(header[2:]) == until.Sequence
++		deferredReply := header[0] == 1 && (frameSize >= 1<<20 || stream)
+ 		var buf []byte
+ 		if deferredReply {
+ 			seq = Get16(header[2:])
+@@ -1006,7 +1008,7 @@
+ 				// so we can't do anything with them except let them pass by.
+ 			}
+ 		}
+-		if until != nil && seq == *until {
++		if until != nil && seq == until.Sequence {
+ 			return true
+ 		}
+ 	}
+@@ -1186,7 +1188,7 @@
+ 	if len(req.batch) != 0 {
+ 		last = req.batch[len(req.batch)-1]
+ 	}
+-	if (last.replyChan != nil || last.batch != nil) && !c.readUntil(c.inlineReader, &last.Sequence, false) {
++	if (last.replyChan != nil || last.batch != nil) && !c.readUntil(c.inlineReader, last, false) {
+ 		c.finishInline()
+ 	}
+ }

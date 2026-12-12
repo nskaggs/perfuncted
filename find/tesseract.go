@@ -17,6 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/executil"
 )
@@ -240,15 +241,25 @@ func encodeTesseractInput(ctx context.Context, img image.Image) ([]byte, int, in
 	}
 	width, height := img.Bounds().Dx(), img.Bounds().Dy()
 	input := executil.BoundedBuffer{Limit: maxOCRPNGBytes}
+	dst := contextutil.Writer(ctx, &input)
 	// The PNG is used once over a local pipe. Keep the faster lossless encode
 	// for frames whose 16-bit RGBA pixels and PNG framing fit the input budget.
 	encoder := png.Encoder{CompressionLevel: png.DefaultCompression}
+	var err error
+	var encoded bool
 	if width*height <= maxOCRPNGBytes/10 {
 		encoder.CompressionLevel = png.BestSpeed
+		encoded, err = capture.TryEncodeFastPNG(ctx, dst, img)
 	}
-	if err := encoder.Encode(contextutil.Writer(ctx, &input), img); err != nil {
+	if err == nil && !encoded {
+		err = encoder.Encode(dst, img)
+	}
+	if err != nil {
 		if input.Overflowed() {
 			return nil, 0, 0, fmt.Errorf("find: Tesseract input PNG exceeded %d bytes: %w", maxOCRPNGBytes, ErrInvalidFrame)
+		}
+		if errors.Is(err, ctx.Err()) {
+			err = contextutil.ErrorWithCause(ctx)
 		}
 		return nil, 0, 0, fmt.Errorf("find: encode Tesseract input PNG: %w", err)
 	}

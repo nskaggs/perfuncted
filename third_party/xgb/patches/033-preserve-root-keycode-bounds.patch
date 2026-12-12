@@ -1,0 +1,61 @@
+diff --git a/xgb/conn.go b/xgb/conn.go
+--- a/xgb/conn.go
++++ b/xgb/conn.go
+@@ -271,7 +271,7 @@
+ }
+
+ // readRootSetup uses the inline reply reader for the variable-length setup
+-// body. The selected screen's fixed header is the only data retained.
++// body. Keep keycode bounds before reading the selected screen header.
+ func (c *Conn) readRootSetup(remaining int) error {
+ 	const screenSize = 40
+ 	r := c.inlineReader
+@@ -294,6 +294,7 @@
+ 	}
+ 	c.setupResourceIdBase = Get32(h[4:])
+ 	c.setupResourceIdMask = Get32(h[8:])
++	c.RootKeycodes = [2]byte{h[26], h[27]}
+ 	if c.DefaultScreen < 0 || c.DefaultScreen >= int(h[20]) {
+ 		return errors.New("xgb: missing default screen")
+ 	}
+diff --git a/xgb/context_abort_more_test.go b/xgb/context_abort_more_test.go
+--- a/xgb/context_abort_more_test.go
++++ b/xgb/context_abort_more_test.go
+@@ -172,6 +172,7 @@
+ 	Put32(body[8:], 0x3ffff)
+ 	Put16(body[16:], 3)
+ 	body[20], body[21] = 2, 1
++	body[26], body[27] = 8, 255
+ 	body[first+39] = 1
+ 	Put16(body[first+40+2:], 2)
+ 	Put32(body[second:], 173)
+@@ -187,6 +188,9 @@
+ 	if err := c.readRootSetup(len(body)); err != nil {
+ 		t.Fatal(err)
+ 	}
++	if c.RootKeycodes != [2]byte{8, 255} {
++		t.Fatalf("keycodes overwritten by root header: %v", c.RootKeycodes)
++	}
+ 	if !bytes.Equal(c.RootHeader[:], body[second:second+40]) ||
+ 		c.setupResourceIdBase != 0x1000000 || c.setupResourceIdMask != 0x3ffff {
+ 		t.Fatal("incorrect screen or resource IDs")
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -61,6 +61,7 @@
+ 	pendingPayloads atomic.Int32
+ 	replyOnly       bool
+ 	inlineResponses bool
++	RootKeycodes    [2]byte // Min and max keycodes when RootHeader is retained.
+ 	inlineReader    *bufio.Reader
+ 	inlineEvents    []eventOrError   // protected by writerMu; used only by a serial event reader.
+ 	inlineFence     *inlineVoidFence // protected by writerMu
+@@ -184,7 +185,7 @@
+ 	return newConnDisplaySetupContext(ctx, display, &Conn{replyOnly: true, inlineResponses: true})
+ }
+
+-// NewConnDisplayInlineRootContext retains the default screen header instead
++// NewConnDisplayInlineRootContext retains the default screen header and keycode bounds instead
+ // of SetupBytes. Only for private reply clients that never call xproto.Setup.
+ func NewConnDisplayInlineRootContext(ctx context.Context, display string) (*Conn, error) {
+ 	return newConnDisplaySetupContext(ctx, display, &Conn{inlineResponses: true, replyOnly: true, RootHeader: new([40]byte)})

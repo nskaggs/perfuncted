@@ -9,6 +9,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/spf13/cobra"
 )
 
@@ -73,6 +74,7 @@ storage plus allocation overhead. The full search is scanned once.`,
 
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
+			ctx = contextutil.WithScreenVerifiedGrabStartup(ctx, rect)
 			pf, err := openPF(ctx)
 			if err != nil {
 				return err

@@ -1,0 +1,16 @@
+diff --git a/xgb/xproto/property_batch.go b/xgb/xproto/property_batch.go
+--- a/xgb/xproto/property_batch.go
++++ b/xgb/xproto/property_batch.go
+@@ -147,11 +147,11 @@
+ 	wire := make([]byte, size)
+ 	var storage [32]*xgb.Cookie
+ 	cookies := storage[:len(names)]
++	c.NewCheckedReplyBatch(cookies)
+ 	remaining := wire
+ 	for i, name := range names {
+ 		n := encodeInternAtomRequest(remaining, false, uint16(len(name)), name)
+ 		remaining = remaining[n:]
+-		cookies[i] = c.NewCookie(true, true)
+ 		dst[i] = InternAtomCookie{cookies[i]}
+ 	}
+ 	c.NewRequestBatch(wire, cookies)

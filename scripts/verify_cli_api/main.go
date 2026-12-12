@@ -327,6 +327,9 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 			// Commands resolve stable IDs as part of a larger operation.
 			"ResolveID":           true,
 			"WithKWinCloseScript": true, // Composed by pf run; not a standalone operation.
+			// pf run binds one authenticated workflow for exact-ID window actions.
+			"WithKWinActionScript": true,
+			"KWinActionScriptByID": true,
 		},
 	}
 

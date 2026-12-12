@@ -679,6 +679,13 @@ func (s *state) FindText(ctx context.Context, rect image.Rectangle, query string
 	}
 	verified, ok := s.backend.(find.VerifiedTemplateScreenshotter)
 	if !ok {
+		if source, available := s.backend.(interface {
+			RecognitionCapture() find.VerifiedTemplateScreenshotter
+		}); available {
+			verified = source.RecognitionCapture()
+		}
+	}
+	if verified == nil {
 		return find.TextResult{}, fmt.Errorf("screen: OCR requires backend-verified capture geometry: %w", find.ErrOCRGeometry)
 	}
 	s.traceAction("find-text rect=%s", rect)

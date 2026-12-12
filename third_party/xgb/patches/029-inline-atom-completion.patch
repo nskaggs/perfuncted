@@ -1,0 +1,64 @@
+diff --git a/xgb/xproto/serial.go b/xgb/xproto/serial.go
+--- a/xgb/xproto/serial.go
++++ b/xgb/xproto/serial.go
+@@ -2,22 +2,14 @@
+
+ import (
+ 	"context"
++	"fmt"
+
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
+ )
+
+ // InternAtomsSerial interns names into caller-owned storage in one checked batch.
+ func InternAtomsSerial(ctx context.Context, reader *xgb.SerialReader, names []string, atoms []Atom) error {
+-	size := 0
+-	for _, name := range names {
+-		size += 8 + xgb.Pad(len(name))
+-	}
+-	requests := make([]byte, size)
+-	remaining := requests
+-	for _, name := range names {
+-		remaining = remaining[encodeInternAtomRequest(remaining, false, uint16(len(name)), name):]
+-	}
+-	return reader.ReadFixedBatch(ctx, requests, len(names), func(i int, reply []byte) {
++	return reader.ReadFixedBatch(ctx, internAtomRequests(names), len(names), func(i int, reply []byte) {
+ 		atoms[i] = Atom(xgb.Get32(reply[8:]))
+ 	})
+ }
+@@ -39,3 +31,35 @@
+ 	}
+ 	return decoded, nil
+ }
++
++// InternAtomsInline uses the connection's checked reply slots for short
++// startup batches. False means no request was submitted.
++func InternAtomsInline(c *xgb.Conn, names []string, atoms []Atom) (bool, error) {
++	if !c.IsInline() || len(names) > xgb.InlineReadLimit {
++		return false, nil
++	}
++	var replies [xgb.InlineReadLimit]xgb.InlineReply
++	if !c.ReadInlineBatch(internAtomRequests(names), replies[:len(names)]) {
++		return false, nil
++	}
++	for i, name := range names {
++		if err := replies[i].Err; err != nil {
++			return true, fmt.Errorf("intern atom %q: %w", name, err)
++		}
++		atoms[i] = Atom(xgb.Get32(replies[i].Frame[8:]))
++	}
++	return true, nil
++}
++
++func internAtomRequests(names []string) []byte {
++	size := 0
++	for _, name := range names {
++		size += 8 + xgb.Pad(len(name))
++	}
++	requests := make([]byte, size)
++	remaining := requests
++	for _, name := range names {
++		remaining = remaining[encodeInternAtomRequest(remaining, false, uint16(len(name)), name):]
++	}
++	return requests
++}

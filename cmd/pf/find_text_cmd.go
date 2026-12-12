@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/spf13/cobra"
 )
 
@@ -71,6 +72,7 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			if validationErr := find.ValidateTextOptions(query, options); validationErr != nil {
 				return validationErr
 			}
+			ctx = contextutil.WithScreenVerifiedGrabStartup(ctx, rect)
 			pf, err := openPF(ctx)
 			if err != nil {
 				return err

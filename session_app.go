@@ -12,7 +12,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/nskaggs/perfuncted/v2/internal/env"
 	sessionruntime "github.com/nskaggs/perfuncted/v2/internal/runtime"
 	"github.com/nskaggs/perfuncted/v2/window"
 
@@ -95,8 +94,7 @@ func (s *sessionCore) Launch(
 	if command.Env == nil {
 		execCommand.Env = s.env.EnvList()
 	} else {
-		base := env.FromEnviron(command.Env).Without(sessionRoutingKeys...)
-		execCommand.Env = env.Merge(base.EnvList(), s.routingEnvironment()...)
+		execCommand.Env = s.env.RoutedEnv(command.Env, sessionRoutingKeys)
 	}
 	execCommand.Env = slices.DeleteFunc(execCommand.Env, func(entry string) bool {
 		return strings.HasPrefix(entry, "WAYLAND_SOCKET=")
@@ -148,16 +146,6 @@ func resolveApplicationExecutable(command Command) (string, error) {
 		name = cwd + separator + name
 	}
 	return exec.LookPath(name)
-}
-
-func (s *sessionCore) routingEnvironment() []string {
-	overlays := make([]string, 0, len(sessionRoutingKeys))
-	for _, key := range sessionRoutingKeys {
-		if val, ok := s.env.Lookup(key); ok {
-			overlays = append(overlays, key+"="+val)
-		}
-	}
-	return overlays
 }
 
 func (a *applicationState) reap() {

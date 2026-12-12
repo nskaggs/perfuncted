@@ -3,6 +3,7 @@ package wl
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -875,8 +876,8 @@ func (c *roundTripCallback) Dispatch(opcode uint32, _ int, _ []byte) {
 
 // GlobalEvent carries the data of a wl_registry.global event.
 type GlobalEvent struct {
-	Name      uint32
 	Interface string
+	Name      uint32
 	Version   uint32
 }
 
@@ -916,7 +917,7 @@ func (r *Registry) Dispatch(opcode uint32, _ int, data []byte) {
 		// The trailing NUL is the only terminator. An empty, embedded-NUL,
 		// or invalid UTF-8 name is not a bindable interface identity.
 		name := data[stringStart : stringStart+slen-1]
-		if len(name) == 0 || strings.IndexByte(string(name), 0) >= 0 || !utf8.Valid(name) {
+		if len(name) == 0 || bytes.IndexByte(name, 0) >= 0 || !utf8.Valid(name) {
 			return
 		}
 		extra := (4 - slen%4) % 4

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"slices"
 
 	"github.com/nskaggs/perfuncted/v2"
@@ -168,20 +169,37 @@ func writeHostClipboardSelection(ctx context.Context, out io.Writer, primary boo
 	}
 	query, cancelQuery := context.WithTimeout(ctx, policy.Medium)
 	defer cancelQuery()
+	if stdout, isFile := out.(*os.File); isFile {
+		if native, ok := backend.(interface {
+			WriteWaylandSelection(context.Context, bool, *os.File) (bool, error, error)
+		}); ok {
+			handled, readErr, writeErr := native.WriteWaylandSelection(query, primary, stdout)
+			if handled {
+				if readErr != nil {
+					return clipboardReadError(operation, readErr)
+				}
+				return writeErr
+			}
+		}
+	}
 	value, err := read(query)
 	if queryErr := contextutil.ErrorWithCause(query); queryErr != nil {
 		return queryErr
 	}
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return err
-		}
-		if errors.Is(err, clipboard.ErrPrimaryUnsupported) {
-			err = errors.Join(perfuncted.ErrUnsupported, err)
-		}
-		return &perfuncted.OperationError{Capability: perfuncted.CapabilityClipboard, Operation: operation, Err: err}
+		return clipboardReadError(operation, err)
 	}
 	return writeClipboardText(out, value)
+}
+
+func clipboardReadError(operation string, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if errors.Is(err, clipboard.ErrPrimaryUnsupported) {
+		err = errors.Join(perfuncted.ErrUnsupported, err)
+	}
+	return &perfuncted.OperationError{Capability: perfuncted.CapabilityClipboard, Operation: operation, Err: err}
 }
 
 func writeClipboardText(out io.Writer, value string) error {

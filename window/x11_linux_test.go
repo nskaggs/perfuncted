@@ -2297,3 +2297,75 @@ func TestX11RootGeometryRequiresRootTranslation(t *testing.T) {
 		}
 	}
 }
+
+func TestX11CloseRetriesFailedAtomsAndReusesOnlyThePair(t *testing.T) {
+	b, conn := newStubX11Backend(t, false, "")
+	refused := errors.New("protocol lookup failed")
+	var lookups, sent int
+	conn.InternAtomFunc = func(_ bool, _ uint16, name string) x11.InternAtomCookie {
+		lookups++
+		if name == "WM_PROTOCOLS" && lookups == 2 {
+			return failingX11AtomCookie{err: refused}
+		}
+		return cancelAwareAtomReply{}
+	}
+	conn.SendEventCheckedFunc = func(propagate bool, dest xproto.Window, mask uint32, wire string) x11.SendEventCookie {
+		sent++
+		message, ok := xproto.ClientMessageEventNew([]byte(wire)).(xproto.ClientMessageEvent)
+		if !ok || propagate || mask != 0 || dest != xproto.Window(49+sent) || message.Window != dest ||
+			message.Type != 42 || message.Format != 32 || !slices.Equal(message.Data.Data32, []uint32{42, 0, 0, 0, 0}) {
+			t.Fatalf("unexpected close request for %d: %+v", dest, message)
+		}
+		return &x11.MockCheckCookie{}
+	}
+	ctx := context.Background()
+	if err := b.CloseWindowByID(ctx, "50"); !errors.Is(err, refused) || sent != 0 {
+		t.Fatalf("failed lookup returned %v, sent %d events", err, sent)
+	}
+	for _, id := range []string{"50", "51"} {
+		if err := b.CloseWindowByID(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if lookups != 4 || sent != 2 {
+		t.Fatalf("lookups=%d events=%d", lookups, sent)
+	}
+}
+
+func TestX11MinimizeCachesOnlySuccessfulChangeStateLookup(t *testing.T) {
+	b, conn := newStubX11Backend(t, false, "")
+	refused := errors.New("atom unavailable")
+	var lookups, sent int
+	conn.InternAtomFunc = func(onlyExisting bool, length uint16, name string) x11.InternAtomCookie {
+		lookups++
+		if onlyExisting || int(length) != len(name) || name != "WM_CHANGE_STATE" {
+			t.Fatalf("unexpected atom request for %q", name)
+		}
+		if lookups == 1 {
+			return failingX11AtomCookie{err: refused}
+		}
+		return cancelAwareAtomReply{}
+	}
+	conn.SendEventCheckedFunc = func(propagate bool, dest xproto.Window, mask uint32, wire string) x11.SendEventCookie {
+		sent++
+		event, ok := xproto.ClientMessageEventNew([]byte(wire)).(xproto.ClientMessageEvent)
+		if !ok || propagate || dest != b.root || mask != xproto.EventMaskSubstructureRedirect|xproto.EventMaskSubstructureNotify ||
+			event.Format != 32 || event.Window != xproto.Window(49+sent) || event.Type != 42 ||
+			!slices.Equal(event.Data.Data32, []uint32{3, 0, 0, 0, 0}) {
+			t.Fatalf("unexpected minimize event %+v", event)
+		}
+		return &x11.MockCheckCookie{}
+	}
+	ctx := context.Background()
+	if err := b.MinimizeByID(ctx, "50"); !errors.Is(err, refused) || sent != 0 {
+		t.Fatalf("failed lookup returned %v, sent %d events", err, sent)
+	}
+	for _, id := range []string{"50", "51"} {
+		if err := b.MinimizeByID(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if lookups != 2 || sent != 2 {
+		t.Fatalf("lookups=%d events=%d", lookups, sent)
+	}
+}

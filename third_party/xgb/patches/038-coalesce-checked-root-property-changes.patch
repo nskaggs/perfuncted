@@ -1,0 +1,170 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -50,7 +50,7 @@
+ 	DisplayNumber int
+ 	DefaultScreen int
+ 	SetupBytes    []byte
+-	RootHeader    *[40]byte // Only for connections opened with NewConnDisplayInlineRootContext.
++	RootHeader    *[40]byte // Only for connections retaining the selected screen header.
+
+ 	setupResourceIdBase uint32
+ 	setupResourceIdMask uint32
+@@ -107,6 +107,7 @@
+ 	window     uint32
+ 	properties []uint32
+ 	version    atomic.Uint64
++	notify     chan struct{}
+ }
+
+ // Current returns the number of matching server events processed so far.
+@@ -122,6 +123,27 @@
+ 	return version
+ }
+
++// NotifyProperty coalesces invalidations for one private checked connection.
++// Install once before issuing the operation, in place of TrackProperties.
++// The reader owns the channel and never waits for the consumer.
++func (c *Conn) NotifyProperty(window, property uint32) <-chan struct{} {
++	if !c.replyOnly || c.inlineResponses {
++		return nil
++	}
++	changes := make(chan struct{}, 1)
++	version := &PropertyVersion{window: window, properties: []uint32{property}, notify: changes}
++	if !c.propertyVersion.CompareAndSwap(nil, version) {
++		return nil
++	}
++	// The reader closes doneRead before loading the channel for shutdown.
++	select {
++	case <-c.doneRead:
++		return nil
++	default:
++		return changes
++	}
++}
++
+ // NewConn creates a new connection instance. It initializes locks, data
+ // structures, and performs the initial handshake. (The code for the handshake
+ // has been relegated to conn.go.)
+@@ -179,6 +201,12 @@
+ 	return newConnDisplaySetupContext(ctx, display, &Conn{replyOnly: true})
+ }
+
++// NewConnDisplayReplyOnlyRootContext keeps only the selected screen header
++// for checked connections that never use xproto.Setup.
++func NewConnDisplayReplyOnlyRootContext(ctx context.Context, display string) (*Conn, error) {
++	return newConnDisplaySetupContext(ctx, display, &Conn{replyOnly: true, RootHeader: new([40]byte)})
++}
++
+ // NewConnDisplayInlineContext opens a private checked connection whose caller drains replies.
+ func NewConnDisplayInlineContext(ctx context.Context, display string) (*Conn, error) {
+ 	return newConnDisplaySetupContext(ctx, display, &Conn{replyOnly: true, inlineResponses: true})
+@@ -376,8 +404,16 @@
+ 		}
+ 		return c, nil
+ 	}
++	// Transfer the setup reader, including any buffered frames, before
++	// publishing the connection to the request and response goroutines.
++	reader := c.inlineReader
++	c.inlineReader = nil
+ 	go c.sendRequests()
+-	go c.readResponses()
++	if reader != nil {
++		go c.readResponsesFrom(reader)
++	} else {
++		go c.readResponses()
++	}
+
+ 	return c, nil
+ }
+@@ -791,6 +827,9 @@
+ }
+
+ func (c *Conn) closeEvents() {
++	if p := c.propertyVersion.Load(); p != nil && p.notify != nil {
++		close(p.notify)
++	}
+ 	// Claim initialization on an unused queue without allocating it. Later
+ 	// readers see nil, which represents a closed queue with no pending events.
+ 	c.eventOnce.Do(func() {})
+@@ -809,11 +848,15 @@
+ // channel. (It is an error if no such cookie exists in this case.)
+ // Finally, cookies that came "before" this reply are always cleaned up.
+ func (c *Conn) readResponses() {
++	c.readResponsesFrom(bufio.NewReader(c.conn))
++}
++
++func (c *Conn) readResponsesFrom(reader *bufio.Reader) {
+ 	defer c.closeEvents()
+ 	defer c.conn.Close()
+ 	defer close(c.doneRead)
+
+-	c.readUntil(bufio.NewReader(c.conn), nil, false)
++	c.readUntil(reader, nil, false)
+ }
+
+ func (c *Conn) readUntil(reader *bufio.Reader, until *Cookie, untilEvent bool) bool {
+@@ -1052,6 +1095,12 @@
+ 	for _, atom := range tracked.properties {
+ 		if atom == property {
+ 			tracked.version.Add(1)
++			if tracked.notify != nil {
++				select {
++				case tracked.notify <- struct{}{}:
++				default:
++				}
++			}
+ 			return
+ 		}
+ 	}
+diff --git a/xgb/mixed_writes_test.go b/xgb/mixed_writes_test.go
+--- a/xgb/mixed_writes_test.go
++++ b/xgb/mixed_writes_test.go
+@@ -239,3 +239,47 @@
+ 		})
+ 	}
+ }
++
++func TestCheckedPropertyNotifications(t *testing.T) {
++	c := &Conn{replyOnly: true, doneRead: make(chan struct{})}
++	changes := c.NotifyProperty(7, 9)
++	if changes == nil || c.NotifyProperty(7, 10) != nil {
++		t.Fatal("expected one exclusive notification channel")
++	}
++	notify := func(window, atom uint32) {
++		header := [32]byte{28}
++		Put32(header[4:], window)
++		Put32(header[8:], atom)
++		c.observePropertyChange(header[:])
++	}
++	notify(6, 9)
++	notify(7, 10)
++	select {
++	case <-changes:
++		t.Fatal("unrelated property invalidated focus")
++	default:
++	}
++	notify(7, 9)
++	notify(7, 9)
++	select {
++	case <-changes:
++	default:
++		t.Fatal("missing focus notification")
++	}
++	close(c.doneRead)
++	c.closeEvents()
++	select {
++	case _, ok := <-changes:
++		if ok {
++			t.Fatal("duplicate notification")
++		}
++	default:
++		t.Fatal("reader left notification channel open")
++	}
++	closed := &Conn{replyOnly: true, doneRead: make(chan struct{})}
++	close(closed.doneRead)
++	closed.closeEvents()
++	if closed.NotifyProperty(7, 9) != nil {
++		t.Fatal("registered after reader exit")
++	}
++}

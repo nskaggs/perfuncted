@@ -45,9 +45,12 @@ type X11Backend struct {
 	atomNetMoveResize           xproto.Atom
 	atomMotifWMHints            xproto.Atom
 	atomUTF8String              xproto.Atom
+	closeAtoms                  atomic.Pointer[x11CloseAtoms]
 	activeTitleOnly             bool
 	geometryOnly                bool
 	inlineGeometry              bool
+	singleChange                bool
+	atomChangeState             atomic.Uint32
 	title                       *x11ActiveTitle
 	rootChangesOnce             sync.Once
 	clientListVersion           atomic.Pointer[xgb.PropertyVersion]
@@ -56,6 +59,7 @@ type X11Backend struct {
 	windowChanges               <-chan struct{}
 	focusChanges                <-chan struct{}
 	clientListWasUnset          atomic.Bool // predicts which requests to send, never supplies membership
+	activationOnly              bool
 
 	// lifecycleMu protects closed, active, and activeDone. It is never held
 	// while an X11 operation or connection close runs.
@@ -103,8 +107,10 @@ func newX11BackendContext(ctx context.Context, displayName string) (*X11Backend,
 	b := &X11Backend{
 		activeTitleOnly: contextutil.ActiveTitleStartup(ctx),
 		geometryOnly:    contextutil.X11GeometryLookup(ctx),
-		inlineGeometry:  contextutil.X11GeometryScript(ctx),
+		singleChange:    contextutil.X11GeometryChange(ctx),
+		activationOnly:  contextutil.X11ActivationStartup(ctx),
 	}
+	b.inlineGeometry = b.singleChange || contextutil.X11GeometryScript(ctx)
 	if b.activeTitleOnly && displayName != "" {
 		reader, err := openX11ActiveTitle(ctx, displayName)
 		if err == nil {
@@ -115,8 +121,11 @@ func newX11BackendContext(ctx context.Context, displayName string) (*X11Backend,
 		}
 	}
 	open := x11.OpenWithSetup
+	if b.activationOnly {
+		open = x11.OpenReplyOnlyRootWithSetup
+	}
 	if b.inlineGeometry {
-		open = x11.OpenInlineWithSetup
+		open = x11.OpenInlineRootWithSetup
 	}
 	conn, err := open(ctx, displayName, b.initialize)
 	if err != nil {
@@ -153,11 +162,21 @@ func openX11ActiveTitle(ctx context.Context, display string) (*X11Backend, error
 }
 
 func (b *X11Backend) initialize(conn *x11.XgbConnection) error {
-	screen := conn.DefaultScreen()
-	if screen == nil {
+	screen, ok := conn.DefaultRootGeometry()
+	if !ok {
 		return errors.New("missing default screen")
 	}
 	b.root = screen.Root
+	if b.activationOnly {
+		// Verified ID activation reads membership, PID, WM_CLASS and focus.
+		// WM_CLASS is a predefined atom.
+		changes, err := conn.ActivationAtoms(b.root, &b.atomNetClientList, &b.atomNetWMPID, &b.atomNetActiveWindow)
+		if err != nil {
+			return err
+		}
+		b.focusChanges = changes
+		return nil
+	}
 
 	atoms := [...]struct {
 		name string
@@ -170,37 +189,36 @@ func (b *X11Backend) initialize(conn *x11.XgbConnection) error {
 		{"_NET_FRAME_EXTENTS", &b.atomNetFrameExtent},
 		{"_NET_WM_PID", &b.atomNetWMPID},
 		{"_MOTIF_WM_HINTS", &b.atomMotifWMHints},
+		{"_NET_SUPPORTED", &b.atomNetSupported},
+		{"_NET_MOVERESIZE_WINDOW", &b.atomNetMoveResize},
 		{"_NET_WM_STATE", &b.atomNetWMState},
 		{"_NET_WM_STATE_HIDDEN", &b.atomNetWMStateHidden},
 		{"_NET_WM_STATE_MAXIMIZED_VERT", &b.atomNetWMStateMaximizedVert},
 		{"_NET_WM_STATE_MAXIMIZED_HORZ", &b.atomNetWMStateMaximizedHorz},
 		{"_NET_WM_STATE_FULLSCREEN", &b.atomNetWMStateFullscreen},
-		{"_NET_SUPPORTED", &b.atomNetSupported},
-		{"_NET_MOVERESIZE_WINDOW", &b.atomNetMoveResize},
 	}
 	requested := atoms[:]
-	if b.activeTitleOnly {
+	switch {
+	case b.activeTitleOnly:
 		requested = atoms[:3]
-	} else if b.geometryOnly {
+	case b.geometryOnly:
 		// Frame and identity reads use only the six atoms after the
 		// active-window atom. They do not read focus or state.
 		requested = atoms[1:7]
+	case b.singleChange:
+		// Membership, decoration, PID and managed movement policy.
+		requested = atoms[3:9]
 	}
 	var names [len(atoms)]string
-	var replies [len(atoms)]xproto.InternAtomCookie
+	var replies [len(atoms)]xproto.Atom
 	for i, atom := range requested {
 		names[i] = atom.name
 	}
-	conn.InternAtoms(names[:len(requested)], replies[:len(requested)])
+	if err := conn.InternAtoms(names[:len(requested)], replies[:len(requested)]); err != nil {
+		return err
+	}
 	for i, atom := range requested {
-		rep, err := replies[i].Reply()
-		if err != nil {
-			return fmt.Errorf("intern atom %q: %w", atom.name, err)
-		}
-		if rep == nil {
-			return fmt.Errorf("intern atom %q returned no reply", atom.name)
-		}
-		*atom.dest = rep.Atom
+		*atom.dest = replies[i]
 	}
 	return nil
 }
@@ -1188,6 +1206,8 @@ func (b *X11Backend) readWindowInfo(id, activeWindow xproto.Window, request x11W
 	}
 }
 
+const x11ManagerMask = xproto.EventMaskSubstructureRedirect | xproto.EventMaskSubstructureNotify
+
 func (b *X11Backend) setWMState(win xproto.Window, action uint32, atoms ...xproto.Atom) error {
 	var data [5]uint32
 	data[0] = action
@@ -1195,14 +1215,7 @@ func (b *X11Backend) setWMState(win xproto.Window, action uint32, atoms ...xprot
 		data[i+1] = uint32(atoms[i])
 	}
 	data[4] = 1
-	return b.conn.SendEventChecked(false, b.root,
-		xproto.EventMaskSubstructureRedirect|xproto.EventMaskSubstructureNotify,
-		string(xproto.ClientMessageEvent{
-			Format: 32,
-			Window: win,
-			Type:   b.atomNetWMState,
-			Data:   xproto.ClientMessageDataUnionData32New(data[:]),
-		}.Bytes())).Check()
+	return b.conn.SendClientMessage32(b.root, win, x11ManagerMask, b.atomNetWMState, data)
 }
 
 // x11MutationResult reports late cancellation even when a checked X11
@@ -1293,6 +1306,9 @@ func (b *X11Backend) FocusChanges() <-chan struct{} {
 }
 
 func (b *X11Backend) watchRootChanges() {
+	if b.activationOnly {
+		return
+	}
 	conn, ok := b.conn.(*x11.XgbConnection)
 	if !ok {
 		return
@@ -1466,15 +1482,8 @@ func (b *X11Backend) ActivateByID(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	data := []uint32{1, uint32(xproto.TimeCurrentTime), 0, 0, 0}
-	return x11MutationResult(ctx, "activate", b.conn.SendEventChecked(false, b.root,
-		xproto.EventMaskSubstructureRedirect|xproto.EventMaskSubstructureNotify,
-		string(xproto.ClientMessageEvent{
-			Format: 32,
-			Window: win,
-			Type:   b.atomNetActiveWindow,
-			Data:   xproto.ClientMessageDataUnionData32New(data),
-		}.Bytes())).Check())
+	data := [5]uint32{1, uint32(xproto.TimeCurrentTime)}
+	return x11MutationResult(ctx, "activate", b.conn.SendClientMessage32(b.root, win, x11ManagerMask, b.atomNetActiveWindow, data))
 }
 
 // MoveByID positions the outer frame of the window identified by id when
@@ -1522,6 +1531,7 @@ func (b *X11Backend) moveByID(ctx context.Context, id string, x, y int, validate
 	}
 	var geometry x11.GetGeometryCookie
 	var supported x11.GetPropertyCookie
+	var inlinePolicy [1]xproto.CompletedProperty
 	var frame [2]x11.GetPropertyCookie
 	readPolicy := b.atomNetSupported != 0 && b.atomNetMoveResize != 0
 	var policyVersion *xgb.PropertyVersion
@@ -1542,7 +1552,7 @@ func (b *X11Backend) moveByID(ctx context.Context, id string, x, y int, validate
 		if readPolicy {
 			reads = []xproto.PropertyRead{{Window: b.root, Property: b.atomNetSupported, Type: xproto.AtomAtom, Length: 1024}}
 		}
-		geometry, err = b.checkGeometryTarget(ctx, win, validate, reads, replies[:])
+		geometry, err = b.checkGeometryTarget(ctx, win, validate, reads, replies[:], inlinePolicy[:])
 		if err != nil {
 			return err
 		}
@@ -1563,9 +1573,9 @@ func (b *X11Backend) moveByID(ctx context.Context, id string, x, y int, validate
 			geometry = conn.GetGeometryAndProperties(xproto.Drawable(win), reads[:count], replies[:count])
 			frame = [2]x11.GetPropertyCookie{replies[0], replies[1]}
 			supported = replies[2]
-		} else if ok && b.inlineGeometry && readPolicy {
-			// A paginated lookup reaches this path after its fresh identity
-			// check. Read geometry and the managed-move policy together.
+		} else if ok && readPolicy {
+			// Direct moves and paginated identity checks both need fresh
+			// geometry and managed-move policy. Request them together.
 			reads := [1]xproto.PropertyRead{{Window: b.root, Property: b.atomNetSupported, Type: xproto.AtomAtom, Length: 1024}}
 			var replies [1]x11.GetPropertyCookie
 			geometry = conn.GetGeometryAndProperties(xproto.Drawable(win), reads[:], replies[:])
@@ -1609,11 +1619,11 @@ func (b *X11Backend) moveByID(ctx context.Context, id string, x, y int, validate
 }
 
 //nolint:gocyclo // Geometry mutation admission couples checked replies, identity and membership evidence without extra protocol round trips.
-func (b *X11Backend) checkGeometryTarget(ctx context.Context, win xproto.Window, validate func(Info) error, extra []xproto.PropertyRead, dst []x11.GetPropertyCookie) (x11.GetGeometryCookie, error) {
+func (b *X11Backend) checkGeometryTarget(ctx context.Context, win xproto.Window, validate func(Info) error, extra []xproto.PropertyRead, dst []x11.GetPropertyCookie, inlineExtra []xproto.CompletedProperty) (x11.GetGeometryCookie, error) {
 	var first x11.GetPropertyCookie
 	var geometry x11.GetGeometryCookie
 	var identity x11IdentityRequest
-	var completed [3]xproto.CompletedProperty
+	var completed [5]xproto.CompletedProperty
 	var inline bool
 	var inlinePage *xproto.CompletedProperty
 	version := b.clientListVersion.Load()
@@ -1631,7 +1641,7 @@ func (b *X11Backend) checkGeometryTarget(ctx context.Context, win xproto.Window,
 		count := 3 + copy(reads[3:], extra)
 		var inlineGeometry xproto.CompletedGeometry
 		if b.hasCachedClient(win, version, started) {
-			inlineRead := count == 3 && conn.ReadInlineProperties(xproto.Drawable(win), reads[1:3], completed[:2], &inlineGeometry)
+			inlineRead := conn.ReadInlineProperties(xproto.Drawable(win), reads[1:count], completed[:count-1], &inlineGeometry)
 			var reply *xproto.GetGeometryReply
 			var err error
 			if inlineRead {
@@ -1649,20 +1659,22 @@ func (b *X11Backend) checkGeometryTarget(ctx context.Context, win xproto.Window,
 				var info Info
 				if inlineRead {
 					info = x11CompletedIdentity(win, &completed[0], &completed[1])
+					setGeometryProperties(dst, inlineExtra, completed[2:count-1])
 				} else {
 					checkedIdentity := x11IdentityRequest{pid: replies[1], class: replies[2]}
 					info = checkedIdentity.read(win)
+					copy(dst, replies[3:count])
 				}
 				if err := validate(info); err != nil {
 					return nil, err
 				}
-				copy(dst, replies[3:count])
 				return x11ReceivedGeometry{reply: reply}, nil
 			}
 		}
-		inline = count == len(completed) && conn.ReadInlineProperties(xproto.Drawable(win), reads[:count], completed[:], &inlineGeometry)
+		inline = conn.ReadInlineProperties(xproto.Drawable(win), reads[:count], completed[:count], &inlineGeometry)
 		if inline {
 			inlinePage, geometry = &completed[0], inlineGeometry
+			setGeometryProperties(dst, inlineExtra, completed[3:count])
 		} else {
 			geometry = conn.GetGeometryAndProperties(xproto.Drawable(win), reads[:count], replies[:count])
 			first = replies[0]
@@ -1727,7 +1739,17 @@ func (b *X11Backend) checkGeometryTarget(ctx context.Context, win xproto.Window,
 	return geometry, nil
 }
 
+func setGeometryProperties(dst []x11.GetPropertyCookie, storage, properties []xproto.CompletedProperty) {
+	copy(storage, properties)
+	for i := range properties {
+		dst[i] = &storage[i]
+	}
+}
+
 func (b *X11Backend) trackInlineRootChanges() {
+	if b.singleChange {
+		return
+	}
 	// Later checked replies drain preceding property changes on this
 	// connection. The serial script needs no event consumer.
 	b.rootChangesOnce.Do(func() {
@@ -1779,22 +1801,116 @@ func (b *X11Backend) geometryFrameExtents(win xproto.Window, geo *xproto.GetGeom
 	return 0, 0, 0, 0
 }
 
+type x11MoveLookaheadKey struct{}
+
+// X11MoveLookahead holds one speculative identity in a private serial file
+// workflow. The next move still checks its own current identity and geometry.
+type X11MoveLookahead struct {
+	next       xproto.Window
+	prefetched xproto.Window
+	backend    *X11Backend
+	version    uint64
+	info       Info
+	used       bool
+}
+
+// WithX11MoveLookahead shares lookahead between commands in a private file.
+// Only the serial runner may read or modify the supplied state.
+func WithX11MoveLookahead(ctx context.Context, lookahead *X11MoveLookahead) context.Context {
+	return context.WithValue(ctx, x11MoveLookaheadKey{}, lookahead)
+}
+
+// SetNext selects the next move target and clears the previous usage result.
+func (l *X11MoveLookahead) SetNext(id string) {
+	l.next, _ = x11WindowID(id)
+	l.used = false
+}
+
+// Used reports whether the current move consumed a prefetched identity.
+func (l *X11MoveLookahead) Used() bool { return l.used }
+
+func (l *X11MoveLookahead) take(b *X11Backend, win xproto.Window) (Info, bool) {
+	prefetched := l.prefetched
+	l.prefetched = 0
+	version := b.clientListVersion.Load()
+	if l.backend != b || prefetched != win || version == nil || version.Current() != l.version {
+		return Info{}, false
+	}
+	l.used = true
+	return l.info, true
+}
+
+func (b *X11Backend) fenceMoveAndReadNext(ctx context.Context, conn *x11.XgbConnection, win xproto.Window, mask uint32, data [5]uint32) (bool, error) {
+	l, _ := ctx.Value(x11MoveLookaheadKey{}).(*X11MoveLookahead)
+	if l == nil || l.next == 0 {
+		return false, nil
+	}
+	l.prefetched = 0
+	version := b.clientListVersion.Load()
+	if version == nil {
+		return false, nil
+	}
+	started := version.Current()
+	next := l.next
+	if b.clientListWasUnset.Load() {
+		return false, nil
+	}
+	reads := [3]xproto.PropertyRead{
+		{Window: next, Property: b.atomNetWMPID, Type: xproto.AtomCardinal, Length: 1},
+		{Window: next, Property: xproto.AtomWmClass, Type: xproto.AtomString, Length: 1024},
+	}
+	count := 2
+	if !b.hasCachedClient(next, version, started) {
+		// Preserve the ordinary order: membership precedes both reads.
+		reads[1], reads[2] = reads[0], reads[1]
+		reads[0] = xproto.PropertyRead{Window: b.root, Property: b.atomNetClientList, Type: xproto.AtomWindow, Length: checkedClientListFirstPage}
+		count = 3
+	}
+	var completed [3]xproto.CompletedProperty
+	// The current move is sent now. The following checked replies fence its
+	// completion and can only supply an initial identity for the next step.
+	handled, err := conn.SendClientMessage32AndRead(b.root, win, mask, b.atomNetMoveResize, data, reads[:count], completed[:count])
+	if !handled || err != nil || version.Current() != started || ctx.Err() != nil {
+		return handled, err
+	}
+	if count == 3 && !x11ClientPageContains(&completed[0], next) {
+		return true, nil
+	}
+	class, classErr := completed[count-1].Reply()
+	if classErr == nil && class != nil {
+		pid, _ := completed[count-2].Reply()
+		appID, className := decodeWindowClass(class)
+		l.prefetched, l.backend, l.version = next, b, started
+		l.info = x11IdentityInfo(next, appID, className, decodeWindowPID(pid))
+	}
+	return true, nil
+}
+
+func x11ClientPageContains(completed *xproto.CompletedProperty, win xproto.Window) bool {
+	reply, err := completed.Reply()
+	if err != nil || reply == nil || reply.Format != 32 || reply.Type != xproto.AtomWindow || reply.BytesAfter != 0 || len(reply.Value)%4 != 0 {
+		return false
+	}
+	page := reply.Value
+	for len(page) != 0 {
+		if xproto.Window(binary.LittleEndian.Uint32(page)) == win {
+			return true
+		}
+		page = page[4:]
+	}
+	return false
+}
+
 func (b *X11Backend) moveManagedWindow(ctx context.Context, win xproto.Window, x, y int) error {
 	// Select NorthWest gravity, supply x and y, and identify the sender as a pager.
 	const flags = uint32(xproto.GravityNorthWest) | 1<<8 | 1<<9 | 2<<12
-	const eventMask = xproto.EventMaskSubstructureRedirect | xproto.EventMaskSubstructureNotify
+	data := [5]uint32{flags, uint32(x), uint32(y)}
 	if conn, ok := b.conn.(*x11.XgbConnection); b.inlineGeometry && ok {
-		return x11MutationResult(ctx, "move", conn.SendClientMessage32(b.root, win, eventMask, b.atomNetMoveResize,
-			[5]uint32{flags, uint32(x), uint32(y)}))
+		if handled, err := b.fenceMoveAndReadNext(ctx, conn, win, x11ManagerMask, data); handled {
+			return x11MutationResult(ctx, "move", err)
+		}
 	}
-	message := xproto.ClientMessageEvent{
-		Format: 32,
-		Window: win,
-		Type:   b.atomNetMoveResize,
-		Data:   xproto.ClientMessageDataUnionData32New([]uint32{flags, uint32(x), uint32(y), 0, 0}),
-	}
-	return x11MutationResult(ctx, "move", b.conn.SendEventChecked(false, b.root,
-		eventMask, string(message.Bytes())).Check())
+	return x11MutationResult(ctx, "move", b.conn.SendClientMessage32(b.root, win, x11ManagerMask, b.atomNetMoveResize, data))
 }
 
 // ResizeByID resizes the outer frame of the window identified by id when
@@ -1838,7 +1954,8 @@ func (b *X11Backend) resizeByID(ctx context.Context, id string, w, h int, valida
 			{Window: win, Property: b.atomMotifWMHints, Type: b.atomMotifWMHints, Length: 5},
 			{Window: win, Property: b.atomNetFrameExtent, Type: xproto.AtomCardinal, Length: 4},
 		}
-		geometry, err = b.checkGeometryTarget(ctx, win, validate, reads[:], frame[:])
+		var inlineFrame [len(frame)]xproto.CompletedProperty
+		geometry, err = b.checkGeometryTarget(ctx, win, validate, reads[:], frame[:], inlineFrame[:])
 		if err != nil {
 			return err
 		}
@@ -1877,47 +1994,65 @@ func (b *X11Backend) CloseWindowByID(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	atoms := b.closeAtoms.Load()
+	if atoms == nil {
+		atoms, err = b.loadCloseAtoms(ctx)
+		if err != nil {
+			return err
+		}
+		// Atoms are stable for this connection. Only publish a complete
+		// pair, never a per-window identifier.
+		b.closeAtoms.Store(atoms)
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("window/x11: close canceled: %w", err)
+	}
+	data := [5]uint32{uint32(atoms.deleteWindow), uint32(xproto.TimeCurrentTime)}
+	return x11MutationResult(ctx, "close", b.conn.SendClientMessage32(win, win, 0, atoms.protocols, data))
+}
+
+type x11CloseAtoms struct{ deleteWindow, protocols xproto.Atom }
+
+func (b *X11Backend) loadCloseAtoms(ctx context.Context) (*x11CloseAtoms, error) {
 	const wmDeleteWindow = "WM_DELETE_WINDOW"
 	const wmProtocols = "WM_PROTOCOLS"
-	deleteCookie := b.conn.InternAtom(false, uint16(len(wmDeleteWindow)), wmDeleteWindow)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("window/x11: close canceled: %w", ctxErr)
+	var deleteCookie, protocolsCookie x11.InternAtomCookie
+	if conn, ok := b.conn.(*x11.XgbConnection); ok {
+		deleteCookie, protocolsCookie = conn.InternAtomPair(wmDeleteWindow, wmProtocols)
+	} else {
+		deleteCookie = b.conn.InternAtom(false, uint16(len(wmDeleteWindow)), wmDeleteWindow)
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("window/x11: close canceled: %w", err)
+		}
+		protocolsCookie = b.conn.InternAtom(false, uint16(len(wmProtocols)), wmProtocols)
 	}
-	protocolsCookie := b.conn.InternAtom(false, uint16(len(wmProtocols)), wmProtocols)
 	delAtom, err := deleteCookie.Reply()
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("window/x11: close canceled: %w", ctxErr)
+		return nil, fmt.Errorf("window/x11: close canceled: %w", ctxErr)
 	}
 	if err != nil {
-		return fmt.Errorf("window/x11: intern WM_DELETE_WINDOW: %w", err)
+		return nil, fmt.Errorf("window/x11: intern WM_DELETE_WINDOW: %w", err)
 	}
 	if delAtom == nil {
-		return fmt.Errorf("window/x11: intern WM_DELETE_WINDOW: nil atom reply")
+		return nil, fmt.Errorf("window/x11: intern WM_DELETE_WINDOW: nil atom reply")
 	}
 	if delAtom.Atom == xproto.AtomNone {
-		return fmt.Errorf("window/x11: intern WM_DELETE_WINDOW: invalid zero atom")
+		return nil, fmt.Errorf("window/x11: intern WM_DELETE_WINDOW: invalid zero atom")
 	}
 	protoAtom, err := protocolsCookie.Reply()
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("window/x11: close canceled: %w", ctxErr)
+		return nil, fmt.Errorf("window/x11: close canceled: %w", ctxErr)
 	}
 	if err != nil {
-		return fmt.Errorf("window/x11: intern WM_PROTOCOLS: %w", err)
+		return nil, fmt.Errorf("window/x11: intern WM_PROTOCOLS: %w", err)
 	}
 	if protoAtom == nil {
-		return fmt.Errorf("window/x11: intern WM_PROTOCOLS: nil atom reply")
+		return nil, fmt.Errorf("window/x11: intern WM_PROTOCOLS: nil atom reply")
 	}
 	if protoAtom.Atom == xproto.AtomNone {
-		return fmt.Errorf("window/x11: intern WM_PROTOCOLS: invalid zero atom")
+		return nil, fmt.Errorf("window/x11: intern WM_PROTOCOLS: invalid zero atom")
 	}
-	data := [5]uint32{uint32(delAtom.Atom), uint32(xproto.TimeCurrentTime), 0, 0, 0}
-	return x11MutationResult(ctx, "close", b.conn.SendEventChecked(false, win, 0,
-		string(xproto.ClientMessageEvent{
-			Format: 32,
-			Window: win,
-			Type:   protoAtom.Atom,
-			Data:   xproto.ClientMessageDataUnionData32New(data[:]),
-		}.Bytes())).Check())
+	return &x11CloseAtoms{deleteWindow: delAtom.Atom, protocols: protoAtom.Atom}, nil
 }
 
 // MinimizeByID minimizes the window identified by id.
@@ -1934,29 +2069,29 @@ func (b *X11Backend) MinimizeByID(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	const wmChangeState = "WM_CHANGE_STATE"
-	csAtom, err := b.conn.InternAtom(false, uint16(len(wmChangeState)), wmChangeState).Reply()
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("window/x11: minimize canceled: %w", ctxErr)
+	atom := xproto.Atom(b.atomChangeState.Load())
+	if atom == xproto.AtomNone {
+		const wmChangeState = "WM_CHANGE_STATE"
+		csAtom, err := b.conn.InternAtom(false, uint16(len(wmChangeState)), wmChangeState).Reply()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("window/x11: minimize canceled: %w", ctxErr)
+		}
+		if err != nil {
+			return fmt.Errorf("window/x11: intern WM_CHANGE_STATE: %w", err)
+		}
+		if csAtom == nil {
+			return fmt.Errorf("window/x11: intern WM_CHANGE_STATE: nil atom reply")
+		}
+		if csAtom.Atom == xproto.AtomNone {
+			return fmt.Errorf("window/x11: intern WM_CHANGE_STATE: invalid zero atom")
+		}
+		atom = csAtom.Atom
+		b.atomChangeState.Store(uint32(atom))
 	}
-	if err != nil {
-		return fmt.Errorf("window/x11: intern WM_CHANGE_STATE: %w", err)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("window/x11: minimize canceled: %w", err)
 	}
-	if csAtom == nil {
-		return fmt.Errorf("window/x11: intern WM_CHANGE_STATE: nil atom reply")
-	}
-	if csAtom.Atom == xproto.AtomNone {
-		return fmt.Errorf("window/x11: intern WM_CHANGE_STATE: invalid zero atom")
-	}
-	data := [5]uint32{3, 0, 0, 0, 0}
-	return x11MutationResult(ctx, "minimize", b.conn.SendEventChecked(false, b.root,
-		xproto.EventMaskSubstructureRedirect|xproto.EventMaskSubstructureNotify,
-		string(xproto.ClientMessageEvent{
-			Format: 32,
-			Window: win,
-			Type:   csAtom.Atom,
-			Data:   xproto.ClientMessageDataUnionData32New(data[:]),
-		}.Bytes())).Check())
+	return x11MutationResult(ctx, "minimize", b.conn.SendClientMessage32(b.root, win, x11ManagerMask, atom, [5]uint32{3}))
 }
 
 // MaximizeByID maximizes the window identified by id.
@@ -2159,6 +2294,16 @@ func (b *X11Backend) infoByID(ctx context.Context, id string, detail x11WindowDe
 	win, err := x11WindowID(id)
 	if err != nil {
 		return Info{}, err
+	}
+	if b.inlineGeometry && detail == x11WindowIdentity {
+		if l, _ := ctx.Value(x11MoveLookaheadKey{}).(*X11MoveLookahead); l != nil {
+			if info, ok := l.take(b, win); ok {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return Info{}, ctxErr
+				}
+				return info, nil
+			}
+		}
 	}
 	var first x11.GetPropertyCookie
 	var focus x11.GetPropertyCookie

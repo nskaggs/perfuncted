@@ -5,6 +5,8 @@ package x11
 import (
 	"bufio"
 	"encoding/binary"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,10 +90,17 @@ func TestXgbRealHeadlessDisplayReadAndMutationProtocol(t *testing.T) {
 		t.Fatalf("unable to connect to dedicated Xvfb display: %v", err)
 	}
 	defer c.Close()
+	checkInlineReplies(t, display, c)
 	setup := c.Setup()
 	screen := c.DefaultScreen()
 	if setup == nil || screen == nil || screen.WidthInPixels != 640 || screen.HeightInPixels != 480 {
 		t.Fatalf("invalid Xvfb root geometry %+v", screen)
+	}
+	if first, last, valid := c.KeyboardRange(); !valid || first != setup.MinKeycode || last != setup.MaxKeycode {
+		t.Fatalf("keyboard range %d..%d differs from setup %d..%d", first, last, setup.MinKeycode, setup.MaxKeycode)
+	}
+	if root, valid := c.DefaultRootGeometry(); !valid || root.Root != screen.Root || root.Width != screen.WidthInPixels || root.Height != screen.HeightInPixels || root.Depth != screen.RootDepth {
+		t.Fatalf("compact root differs from X11 setup: %+v", root)
 	}
 	c.Sync()
 	if _, lintShadow88 := c.GetGeometry(xproto.Drawable(screen.Root)).Reply(); lintShadow88 != nil {
@@ -116,6 +125,9 @@ func TestXgbRealHeadlessDisplayReadAndMutationProtocol(t *testing.T) {
 	}
 	if lintShadow108 := xproto.CreateWindowChecked(c.conn, screen.RootDepth, xproto.Window(winID), screen.Root, 10, 10, 100, 75, 0, xproto.WindowClassInputOutput, screen.RootVisual, 0, nil).Check(); lintShadow108 != nil {
 		t.Fatalf("create private test window: %v", lintShadow108)
+	}
+	if err := c.MapWindowChecked(0).Check(); err == nil {
+		t.Fatal("MapWindow accepted a missing window")
 	}
 	if lintShadow111 := c.MapWindowChecked(xproto.Window(winID)).Check(); lintShadow111 != nil {
 		t.Fatalf("map test window: %v", lintShadow111)
@@ -217,5 +229,114 @@ func TestXgbRealHeadlessDisplayReadAndMutationProtocol(t *testing.T) {
 	// test cleanup. No host display is used or even consulted.
 	if got := os.Getenv("DISPLAY"); got == display {
 		t.Fatalf("test unexpectedly inherited its private display from the host: %q", got)
+	}
+}
+
+// Exercise the six checked slots, the larger batch path, and subsequent
+// slot reuse and image framing on an independent connection.
+func checkInlineReplies(t *testing.T, display string, oracle *XgbConnection) {
+	t.Helper()
+	rootOnly, openErr := OpenInlineRootWithSetup(t.Context(), display, func(c *XgbConnection) error {
+		got, ok := c.DefaultRootGeometry()
+		want, valid := oracle.DefaultRootGeometry()
+		if !ok || !valid || got != want || c.conn.SetupBytes != nil {
+			t.Errorf("root-only setup = %+v, expected %+v", got, want)
+		}
+		_, err := c.GetGeometry(xproto.Drawable(got.Root)).Reply()
+		return err
+	})
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	rootOnly.Close()
+	inline, err := OpenInlineWithSetup(t.Context(), display, func(*XgbConnection) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inline.Close()
+	checkInlineConfigure(t, inline, oracle)
+	names := [...]string{"_NET_CLIENT_LIST", "_NET_FRAME_EXTENTS", "_NET_WM_PID", "_MOTIF_WM_HINTS", "_NET_SUPPORTED", "_NET_MOVERESIZE_WINDOW", "_NET_WM_STATE"}
+	for _, batch := range [][]string{names[:6], names[:], names[3:]} {
+		var got [len(names)]xproto.Atom
+		if resolveErr := inline.InternAtoms(batch, got[:len(batch)]); resolveErr != nil {
+			t.Fatal(resolveErr)
+		}
+		for i, name := range batch {
+			reply, readErr := oracle.InternAtom(true, uint16(len(name)), name).Reply()
+			if readErr != nil || reply == nil || got[i] == 0 || reply.Atom != got[i] {
+				t.Fatalf("atom %q in batch of %d = %d, server returned %+v (%v)", name, len(batch), got[i], reply, readErr)
+			}
+		}
+	}
+
+	// An early return from the image visitor must still drain the frame.
+	root := xproto.Drawable(oracle.DefaultScreen().Root)
+	rejected := errors.New("rejected image")
+	for _, tc := range []struct {
+		conn          *XgbConnection
+		width, height uint16
+	}{
+		{inline, 128, 64},
+		{oracle, 256, 128},
+		{oracle, 511, 479},
+	} {
+		err = tc.conn.ReadImagePayload(root, 0, 0, tc.width, tc.height, func(_ byte, size int, payload io.Reader) error {
+			if size != int(tc.width)*int(tc.height)*4 {
+				t.Errorf("image payload size = %d", size)
+			}
+			var first [4]byte
+			if _, readErr := io.ReadFull(payload, first[:]); readErr != nil {
+				return readErr
+			}
+			return rejected
+		})
+		if !errors.Is(err, rejected) {
+			t.Fatalf("image visitor error = %v", err)
+		}
+		if geo, readErr := tc.conn.GetGeometry(root).Reply(); readErr != nil || geo == nil || geo.Width != 640 || geo.Height != 480 {
+			t.Fatalf("geometry after rejected image = %+v, %v", geo, readErr)
+		}
+	}
+}
+
+// Reuse the first checked slot for both void requests and ordinary replies.
+func checkInlineConfigure(t *testing.T, inline, oracle *XgbConnection) {
+	t.Helper()
+	id, err := xproto.NewWindowId(oracle.conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	screen := oracle.DefaultScreen()
+	if createErr := xproto.CreateWindowChecked(oracle.conn, screen.RootDepth, id, screen.Root,
+		13, 17, 80, 70, 0, xproto.WindowClassInputOutput, screen.RootVisual, 0, nil).Check(); createErr != nil {
+		t.Fatal(createErr)
+	}
+	const size = xproto.ConfigWindowWidth | xproto.ConfigWindowHeight
+	rejected := inline.ConfigureWindowChecked(id, size, []uint32{0, 110})
+	if checkErr := rejected.Check(); checkErr == nil {
+		t.Fatal("zero width accepted")
+	} else if _, ok := errors.AsType[xproto.ValueError](checkErr); !ok {
+		t.Fatalf("invalid size returned %T, want BadValue", checkErr)
+	}
+	var geo xproto.CompletedGeometry
+	if !inline.ReadInlineProperties(xproto.Drawable(id), nil, nil, &geo) {
+		t.Fatal("missing inline geometry")
+	}
+	if got, readErr := geo.Reply(); readErr != nil || got == nil || got.Width != 80 || got.Height != 70 {
+		t.Fatalf("geometry after rejected configuration = %+v, %v", got, readErr)
+	}
+	if resizeErr := inline.ConfigureWindowChecked(id, size, []uint32{140, 110}).Check(); resizeErr != nil {
+		t.Fatal(resizeErr)
+	}
+	if got, readErr := oracle.GetGeometry(xproto.Drawable(id)).Reply(); readErr != nil || got == nil || got.Width != 140 || got.Height != 110 {
+		t.Fatalf("independent geometry after checked resize = %+v, %v", got, readErr)
+	}
+	if destroyErr := xproto.DestroyWindowChecked(oracle.conn, id).Check(); destroyErr != nil {
+		t.Fatal(destroyErr)
+	}
+	if checkErr := inline.ConfigureWindowChecked(id, size, []uint32{75, 60}).Check(); checkErr == nil {
+		t.Fatal("destroyed window accepted")
+	} else if _, ok := errors.AsType[xproto.WindowError](checkErr); !ok {
+		t.Fatalf("destroyed window returned %T, want BadWindow", checkErr)
 	}
 }

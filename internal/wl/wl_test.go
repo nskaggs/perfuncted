@@ -1275,6 +1275,17 @@ blocked:
 }
 
 func TestWaylandPartialWriteRetiresCorruptedStream(t *testing.T) {
+	t.Run("shared", func(t *testing.T) {
+		checkPartialWaylandWrite(t, func(ctx context.Context, c *Context, frame []byte) error { return c.WriteMsgContext(ctx, frame, nil) })
+	})
+	t.Run("exclusive", func(t *testing.T) {
+		checkPartialWaylandWrite(t, func(ctx context.Context, c *Context, frame []byte) error {
+			return (&Session{Ctx: c}).WriteUnpublished(ctx, frame)
+		})
+	})
+}
+
+func checkPartialWaylandWrite(t *testing.T, write func(context.Context, *Context, []byte) error) {
 	socket := testutil.ShortSocketPath(t, "partial-write")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
@@ -1304,7 +1315,7 @@ func TestWaylandPartialWriteRetiresCorruptedStream(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	written := make(chan error, 1)
-	go func() { written <- client.WriteMsgContext(ctx, frame, nil) }()
+	go func() { written <- write(ctx, client, frame) }()
 	// Reading one byte proves a prefix reached the peer. With the small
 	// socket buffer, the full frame cannot arrive until the peer drains it.
 	var first [1]byte
@@ -1321,7 +1332,7 @@ func TestWaylandPartialWriteRetiresCorruptedStream(t *testing.T) {
 		t.Fatal("partial write did not stop on cancellation")
 	}
 	if err := client.ensureOpen(); !errors.Is(err, net.ErrClosed) {
-		t.Fatalf("shared transport remained usable after a partial send: %v", err)
+		t.Fatalf("transport remained usable after a partial send: %v", err)
 	}
 	if n, err := io.Copy(io.Discard, peer); err != nil || n >= int64(len(frame)-1) {
 		t.Fatalf("partial frame retained a live stream: remaining bytes=%d err=%v", n, err)

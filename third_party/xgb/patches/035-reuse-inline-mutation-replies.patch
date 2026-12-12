@@ -1,0 +1,153 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -64,7 +64,6 @@
+ 	RootKeycodes    [2]byte // Min and max keycodes when RootHeader is retained.
+ 	inlineReader    *bufio.Reader
+ 	inlineEvents    []eventOrError   // protected by writerMu; used only by a serial event reader.
+-	inlineFence     *inlineVoidFence // protected by writerMu
+ 	inlineReads     *inlineReadBatch // protected by writerMu
+ 	directWrites    atomic.Bool
+ 	closeStarted    atomic.Bool
+diff --git a/xgb/sync.go b/xgb/sync.go
+--- a/xgb/sync.go
++++ b/xgb/sync.go
+@@ -1,7 +1,5 @@
+ package xgb
+
+-import "io"
+-
+ // Sync sends a round trip request and waits for the response.
+ // This forces all pending cookies to be dealt with.
+ // You actually shouldn't need to use this like you might with Xlib. Namely,
+@@ -16,13 +14,20 @@
+ // CheckVoidRequest sends a void request followed by its GetInputFocus fence
+ // in the same write, then returns the checked request or fence error.
+ func (c *Conn) CheckVoidRequest(buf []byte) error {
+-	if c.inlineReader != nil {
+-		return c.checkInlineVoidRequest(buf)
++	// Inline clients already have checked slots and wire storage for
++	// their reads. The last reply fences the preceding void request.
++	var replies [2]InlineReply
++	wire := append(buf, c.getInputFocusRequest()...)
++	if c.ReadInlineBatchAfterVoid(wire, replies[:]) {
++		if replies[0].Err != nil {
++			return replies[0].Err
++		}
++		return replies[1].Err
+ 	}
+ 	var cookies [2]*Cookie
+ 	c.NewCheckedReplyBatch(cookies[:])
+ 	cookies[0].batch.void = true
+-	c.NewRequestBatch(append(buf, c.getInputFocusRequest()...), cookies[:])
++	c.NewRequestBatch(wire, cookies[:])
+ 	if _, err := cookies[0].Reply(); err != nil {
+ 		return err
+ 	}
+@@ -30,47 +35,6 @@
+ 	return err
+ }
+
+-// The inline reader drains the fence before returning. Keep the slots on
+-// the connection so successive checked mutations need no per-call channels.
+-type inlineVoidFence struct {
+-	group   checkedReplyGroup
+-	slots   [2]checkedReplySlot
+-	cookies [2]*Cookie
+-}
+-
+-func (c *Conn) checkInlineVoidRequest(buf []byte) error {
+-	c.writerMu.Lock()
+-	defer c.writerMu.Unlock()
+-	if c.writesDone || c.closeStarted.Load() {
+-		return io.EOF
+-	}
+-	if c.inlineFence == nil {
+-		fence := new(inlineVoidFence)
+-		for i := range fence.slots {
+-			slot := &fence.slots[i]
+-			slot.group = &fence.group
+-			slot.cookie = Cookie{conn: c, batch: slot}
+-			fence.cookies[i] = &slot.cookie
+-		}
+-		fence.slots[0].void = true
+-		c.inlineFence = fence
+-	}
+-	fence := c.inlineFence
+-	fence.group.remaining = len(fence.slots)
+-	c.submitInlineLocked(&request{buf: append(buf, c.getInputFocusRequest()...), batch: fence.cookies[:]})
+-	if fence.group.remaining != 0 {
+-		return io.EOF
+-	}
+-	err := fence.slots[0].err
+-	if err == nil {
+-		err = fence.slots[1].err
+-	}
+-	for i := range fence.slots {
+-		fence.slots[i].reply, fence.slots[i].err = nil, nil
+-	}
+-	return err
+-}
+-
+ // getInputFocusRequest writes the raw bytes to a buffer.
+ // It is duplicated from xproto/xproto.go.
+ func (c *Conn) getInputFocusRequest() []byte {
+diff --git a/xgb/xproto/xproto.go b/xgb/xproto/xproto.go
+--- a/xgb/xproto/xproto.go
++++ b/xgb/xproto/xproto.go
+@@ -7595,36 +7595,30 @@
+ 	return cook.Cookie.Check()
+ }
+
++// CheckConfigureWindow sends the configuration and its checked server fence together.
++func CheckConfigureWindow(c *xgb.Conn, window Window, mask uint16, values []uint32) error {
++	var request [12 + 16*4 + 4]byte
++	size := 12 + 4*xgb.PopCount(int(mask))
++	encodeConfigureWindowRequest(request[:size], window, mask, values)
++	return c.CheckVoidRequest(request[:size])
++}
++
+ // Write request to wire for ConfigureWindow
+ // configureWindowRequest writes a ConfigureWindow request to a byte slice.
+ func configureWindowRequest(c *xgb.Conn, Window Window, ValueMask uint16, ValueList []uint32) []byte {
+-	size := xgb.Pad((12 + xgb.Pad((4 * xgb.PopCount(int(ValueMask))))))
+-	b := 0
+-	buf := make([]byte, size)
+-
+-	buf[b] = 12 // request opcode
+-	b += 1
+-
+-	b += 1 // padding
+-
+-	xgb.Put16(buf[b:], uint16(size/4)) // write request size in 4-byte units
+-	b += 2
+-
+-	xgb.Put32(buf[b:], uint32(Window))
+-	b += 4
+-
+-	xgb.Put16(buf[b:], ValueMask)
+-	b += 2
+-
+-	b += 2 // padding
++	buf := make([]byte, 12+4*xgb.PopCount(int(ValueMask)))
++	encodeConfigureWindowRequest(buf, Window, ValueMask, ValueList)
++	return buf
++}
+
+-	for i := 0; i < xgb.PopCount(int(ValueMask)); i++ {
+-		xgb.Put32(buf[b:], ValueList[i])
+-		b += 4
++func encodeConfigureWindowRequest(buf []byte, window Window, mask uint16, values []uint32) {
++	buf[0] = 12 // ConfigureWindow
++	xgb.Put16(buf[2:], uint16(len(buf)/4))
++	xgb.Put32(buf[4:], uint32(window))
++	xgb.Put16(buf[8:], mask)
++	for i := range (len(buf) - 12) / 4 {
++		xgb.Put32(buf[12+4*i:], values[i])
+ 	}
+-	b = xgb.Pad(b)
+-
+-	return buf
+ }
+
+ // ConvertSelectionCookie is a cookie used only for ConvertSelection requests.

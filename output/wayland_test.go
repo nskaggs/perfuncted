@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"io"
@@ -67,15 +68,11 @@ func TestWaylandCloseReportsAllDestructorTransportErrorsAndUnregisters(t *testin
 	}
 	defer server.Close()
 
-	outputProxy := &wl.RawProxy{}
-	connection.Register(outputProxy)
-	xdgProxy := &wl.RawProxy{}
-	connection.Register(xdgProxy)
 	manager := &wl.RawProxy{}
 	connection.Register(manager)
 	out := newWaylandOutput(wl.GlobalEvent{Name: 7, Interface: "wl_output", Version: 4})
-	out.proxy = outputProxy
-	out.xdgProxy = xdgProxy
+	connection.Register(out)
+	connection.Register((*xdgOutput)(out))
 	lister := &WaylandLister{
 		session:    &wl.Session{Ctx: connection},
 		outputs:    []*waylandOutput{out},
@@ -100,7 +97,7 @@ func TestWaylandCloseReportsAllDestructorTransportErrorsAndUnregisters(t *testin
 	if got := countJoinedError(closeErr, syscall.EPIPE); got != 3 {
 		t.Fatalf("lister close reported %d broken-pipe destructor errors, want output, XDG output, and manager: %v", got, closeErr)
 	}
-	for _, proxy := range []*wl.RawProxy{outputProxy, xdgProxy, manager} {
+	for _, proxy := range []wl.Proxy{out, (*xdgOutput)(out), manager} {
 		id := proxy.ID()
 		replacement := &wl.RawProxy{}
 		connection.SetProxy(id, replacement)
@@ -114,9 +111,8 @@ func TestWaylandCloseBoundsWaitingForSharedTransportAndUnregisters(t *testing.T)
 	_, lister := newWaylandOutputCleanupFixture(t)
 	connection := lister.session.Ctx
 	out := newWaylandOutput(wl.GlobalEvent{Name: 7, Interface: "wl_output", Version: 4})
-	out.proxy, out.xdgProxy = &wl.RawProxy{}, &wl.RawProxy{}
 	lister.outputs = []*waylandOutput{out}
-	owned := []*wl.RawProxy{out.proxy, out.xdgProxy, lister.xdgManager}
+	owned := []wl.Proxy{out, (*xdgOutput)(out), lister.xdgManager}
 	for _, proxy := range owned {
 		connection.Register(proxy)
 	}
@@ -217,31 +213,28 @@ func TestWaylandTopologyChangesDoNotReaddDuplicateGlobalIDs(t *testing.T) {
 func TestWaylandEmptyOutputNamesPreserveStableIdentity(t *testing.T) {
 	out := newWaylandOutput(wl.GlobalEvent{Name: 23, Interface: "wl_output", Version: 4})
 	lister := &WaylandLister{outputs: []*waylandOutput{out}}
-	fallback := lister.snapshotOutputs()[0].Name
+	fallback := lister.snapshotOutputs(nil)[0].Name
 	if fallback != "wl-output-23" {
 		t.Fatalf("missing generated output identity: %q", fallback)
 	}
-	protocol := &wl.RawProxy{}
-	out.updateProxy(protocol)
-	protocol.OnEvent(4, -1, wlStringData(""))
+	out.Dispatch(4, -1, wlStringData(""))
 	if out.info.Name != fallback {
 		t.Fatalf("empty wl_output name overwrote fallback: %q", out.info.Name)
 	}
-	protocol.OnEvent(4, -1, wlStringData("DP-1"))
+	out.Dispatch(4, -1, wlStringData("DP-1"))
 	if out.info.Name != "DP-1" {
 		t.Fatalf("valid output name lost: %q", out.info.Name)
 	}
-	protocol.OnEvent(4, -1, wlStringData(""))
+	out.Dispatch(4, -1, wlStringData(""))
 	if out.info.Name != "DP-1" {
 		t.Fatalf("empty wl_output name erased valid name: %q", out.info.Name)
 	}
-	xdg := &wl.RawProxy{}
-	out.updateXDGProxy(xdg)
-	xdg.OnEvent(3, -1, wlStringData(""))
+	xdg := (*xdgOutput)(out)
+	xdg.Dispatch(3, -1, wlStringData(""))
 	if out.info.Name != "DP-1" {
 		t.Fatalf("empty xdg_output name erased valid name: %q", out.info.Name)
 	}
-	xdg.OnEvent(3, -1, wlStringData("HDMI-A-1"))
+	xdg.Dispatch(3, -1, wlStringData("HDMI-A-1"))
 	if out.info.Name != "HDMI-A-1" {
 		t.Fatalf("valid xdg name was not applied: %q", out.info.Name)
 	}
@@ -266,8 +259,8 @@ func TestWaylandBindAddedOutputsRejectsCanceledRegistryBindWithoutPublishing(t *
 	if len(errs) != 1 || !errors.Is(errs[0], context.Canceled) {
 		t.Fatalf("canceled registry bind errors = %v, want context.Canceled", errs)
 	}
-	if len(lister.outputs) != 0 || output.proxy != nil || xdgCalls != 0 {
-		t.Fatalf("failed registry bind published output/proxy or invoked XDG: outputs=%d proxy=%v xdgCalls=%d", len(lister.outputs), output.proxy, xdgCalls)
+	if len(lister.outputs) != 0 || output.wireID != 0 || xdgCalls != 0 {
+		t.Fatalf("failed registry bind published output/proxy or invoked XDG: outputs=%d proxy=%v xdgCalls=%d", len(lister.outputs), output.wireID, xdgCalls)
 	}
 }
 
@@ -373,8 +366,8 @@ func TestWaylandFailedXDGEnrichmentCleansUpAfterCancellation(t *testing.T) {
 			if _, err := io.ReadFull(server, header[:]); err != nil {
 				t.Fatalf("read wl_output release after canceled XDG enrichment: %v", err)
 			}
-			if gotSender, gotOpcode := wl.Uint32(header[:4]), wl.Uint32(header[4:8])&0xffff; gotSender != output.proxy.ID() || gotOpcode != 0 {
-				t.Fatalf("cleanup request sender/opcode = %d/%d, want output proxy %d release", gotSender, gotOpcode, output.proxy.ID())
+			if gotSender, gotOpcode := wl.Uint32(header[:4]), wl.Uint32(header[4:8])&0xffff; gotSender != output.ID() || gotOpcode != 0 {
+				t.Fatalf("cleanup request sender/opcode = %d/%d, want output proxy %d release", gotSender, gotOpcode, output.ID())
 			}
 		})
 	}
@@ -384,12 +377,10 @@ func TestWaylandFailedXDGEnrichmentCleansUpAfterCancellation(t *testing.T) {
 // latter arrives, an output must not invent a capturable logical resolution.
 func TestWaylandOutputKeepsUnknownDimensionsUntilValidPhysicalMode(t *testing.T) {
 	out := newWaylandOutput(wl.GlobalEvent{Name: 13, Interface: "wl_output", Version: 4})
-	physical := &wl.RawProxy{}
-	out.updateProxy(physical)
 	var position [20]byte
 	wl.PutUint32(position[:4], 0xffffffec) // -20 in wl_output geometry
 	wl.PutUint32(position[4:8], 35)
-	physical.Dispatch(0, -1, position[:])
+	out.Dispatch(0, -1, position[:])
 	if out.info.Geometry.X != -20 || out.info.Geometry.Y != 35 || out.info.Geometry.W != 0 || out.info.Geometry.H != 0 {
 		t.Fatalf("unmeasured output incorrectly advertised geometry: %+v", out.info.Geometry)
 	}
@@ -416,7 +407,7 @@ func TestWaylandClosedListerRejectsTopologyReconciliationWithoutMutation(t *test
 	if err := l.reconcileTopology(context.Background()); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("retired lister accepted topology reconciliation: %v", err)
 	}
-	outputs := l.snapshotOutputs()
+	outputs := l.snapshotOutputs(nil)
 	if len(outputs) != 1 || outputs[0].Name != "prior-private-display" {
 		t.Fatalf("closed lister lost its preexisting metadata: %+v", outputs)
 	}
@@ -443,8 +434,8 @@ func TestWaylandUnavailableListerRejectsObservationAndClosesSafely(t *testing.T)
 	if err == nil || len(outputs) != 0 {
 		t.Fatalf("uninitialized lister reported outputs: %+v err=%v", outputs, err)
 	}
-	if err := sendWaylandDestructor(context.Background(), nil, nil); err != nil {
-		t.Fatalf("nil output proxy required live connection: %v", err)
+	if err := sendWaylandDestructor(context.Background(), nil, 0); err != nil {
+		t.Fatalf("unbound output required live connection: %v", err)
 	}
 }
 
@@ -683,14 +674,12 @@ func TestWaylandListerRejectsCancellationAfterSessionSynchronization(t *testing.
 // update must not replace the last verified geometry with impossible bounds.
 func TestWaylandOutputIgnoresInvalidCurrentModeDimensions(t *testing.T) {
 	out := newWaylandOutput(wl.GlobalEvent{Name: 11, Interface: "wl_output", Version: 4})
-	proxy := &wl.RawProxy{}
-	out.updateProxy(proxy)
 	mode := make([]byte, 16)
 	wl.PutUint32(mode[:4], wl.OutputModeCurrent)
 	wl.PutUint32(mode[4:8], 1920)
 	wl.PutUint32(mode[8:12], 1080)
 	wl.PutUint32(mode[12:16], 60000)
-	proxy.OnEvent(1, 0, mode)
+	out.Dispatch(1, 0, mode)
 	if out.info.ResolutionW != 1920 || out.info.ResolutionH != 1080 || out.info.Geometry.W != 1920 {
 		t.Fatalf("valid physical mode not initialized %+v", out.info)
 	}
@@ -707,7 +696,7 @@ func TestWaylandOutputIgnoresInvalidCurrentModeDimensions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			wl.PutUint32(mode[4:8], tc.width)
 			wl.PutUint32(mode[8:12], tc.height)
-			proxy.OnEvent(1, 0, mode)
+			out.Dispatch(1, 0, mode)
 			if out.info.ResolutionW != 1920 || out.info.ResolutionH != 1080 || out.info.Geometry.W != 1920 || out.info.Geometry.H != 1080 {
 				t.Fatalf("malformed current mode replaced valid resolution: %+v", out.info)
 			}
@@ -936,7 +925,7 @@ func TestWaylandOptionalXDGBindingSkipsAbsentTopology(t *testing.T) {
 			if err := tc.lister.bindXDGOutput(context.Background(), tc.output); err != nil {
 				t.Fatalf("missing optional XDG topology should be skipped: %v", err)
 			}
-			if tc.output != nil && tc.output.xdgProxy != nil {
+			if tc.output != nil && tc.output.xdgID != 0 {
 				t.Fatal("missing optional XDG topology registered a proxy")
 			}
 		})
@@ -959,12 +948,10 @@ func TestWaylandGeometryTreatsNegativePhysicalMillimetersAsUnavailable(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := newWaylandOutput(wl.GlobalEvent{Name: 12, Interface: "wl_output", Version: 4})
-			proxy := &wl.RawProxy{}
-			out.updateProxy(proxy)
 			wire := make([]byte, 20)
 			wl.PutUint32(wire[8:12], uint32(tc.width))
 			wl.PutUint32(wire[12:16], uint32(tc.height))
-			proxy.OnEvent(0, 0, wire)
+			out.Dispatch(0, 0, wire)
 			if out.info.PhysicalW != tc.wantW || out.info.PhysicalH != tc.wantH {
 				t.Fatalf("compositor physical millimeters (%d,%d) became (%d,%d); want (%d,%d)", tc.width, tc.height, out.info.PhysicalW, out.info.PhysicalH, tc.wantW, tc.wantH)
 			}
@@ -991,13 +978,9 @@ func TestWaylandRetiredOutputsReleaseProxiesAfterCallerCancellation(t *testing.T
 	defer peer.Close()
 	makeOutput := func(global uint32, version uint32, withXDG bool) *waylandOutput {
 		out := newWaylandOutput(wl.GlobalEvent{Name: global, Interface: "wl_output", Version: version})
-		proxy := &wl.RawProxy{}
-		connection.Register(proxy)
-		out.proxy = proxy
+		connection.Register(out)
 		if withXDG {
-			xdg := &wl.RawProxy{}
-			connection.Register(xdg)
-			out.xdgProxy = xdg
+			connection.Register((*xdgOutput)(out))
 		}
 		return out
 	}
@@ -1013,7 +996,7 @@ func TestWaylandRetiredOutputsReleaseProxiesAfterCallerCancellation(t *testing.T
 	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	for _, proxy := range []*wl.RawProxy{first.xdgProxy, first.proxy} {
+	for _, proxy := range []wl.Proxy{(*xdgOutput)(first), first} {
 		var wire [8]byte
 		if _, err := io.ReadFull(peer, wire[:]); err != nil {
 			t.Fatalf("no destructor for output proxy %d: %v", proxy.ID(), err)
@@ -1024,7 +1007,7 @@ func TestWaylandRetiredOutputsReleaseProxiesAfterCallerCancellation(t *testing.T
 	}
 	// Even a wl_output version without a destructor must relinquish its
 	// client registration when retired.
-	for _, proxy := range []*wl.RawProxy{first.proxy, first.xdgProxy, second.proxy} {
+	for _, proxy := range []wl.Proxy{first, (*xdgOutput)(first), second} {
 		if proxy.ID() == 0 {
 			t.Fatal("test proxy had no registered identity")
 		}
@@ -1051,22 +1034,20 @@ func TestWaylandOutputXDGLogicalGeometryEventMatrix(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := newWaylandOutput(wl.GlobalEvent{Name: 14, Interface: "wl_output", Version: 4})
-			phys, xdg := &wl.RawProxy{}, &wl.RawProxy{}
-			out.updateProxy(phys)
-			out.updateXDGProxy(xdg)
+			xdg := (*xdgOutput)(out)
 			mode := make([]byte, 16)
 			wl.PutUint32(mode[:4], wl.OutputModeCurrent)
 			wl.PutUint32(mode[4:8], tc.physicalW)
 			wl.PutUint32(mode[8:12], tc.physicalH)
-			phys.OnEvent(1, 0, mode)
+			out.Dispatch(1, 0, mode)
 			pos := make([]byte, 8)
 			wl.PutUint32(pos[:4], uint32(100))
 			wl.PutUint32(pos[4:8], uint32(200))
-			xdg.OnEvent(0, 0, pos)
+			xdg.Dispatch(0, 0, pos)
 			sz := make([]byte, 8)
 			wl.PutUint32(sz[:4], uint32(tc.logicalW))
 			wl.PutUint32(sz[4:8], uint32(tc.logicalH))
-			xdg.OnEvent(1, 0, sz)
+			xdg.Dispatch(1, 0, sz)
 			i := out.info
 			if i.Geometry.X != 100 || i.Geometry.Y != 200 || i.Geometry.W != tc.wantW || i.Geometry.H != tc.wantH || i.ScaleNumerator != tc.wantN || i.ScaleDenominator != tc.wantD || i.Scale != tc.wantScale {
 				t.Fatalf("xdg scale mismatch for %dx%d / %dx%d: %+v", tc.physicalW, tc.physicalH, tc.logicalW, tc.logicalH, i)
@@ -1077,12 +1058,12 @@ func TestWaylandOutputXDGLogicalGeometryEventMatrix(t *testing.T) {
 					wl.PutUint32(invalid[:4], 0)
 					wl.PutUint32(invalid[4:8], 50)
 				}
-				xdg.OnEvent(1, 0, invalid)
+				xdg.Dispatch(1, 0, invalid)
 				if out.info.Geometry != before.Geometry || out.info.Scale != before.Scale {
 					t.Fatal("invalid XDG size corrupted prior geometry")
 				}
 			}
-			phys.OnEvent(3, 0, []byte{0, 0, 0})
+			out.Dispatch(3, 0, []byte{0, 0, 0})
 			if out.info.Scale != before.Scale {
 				t.Fatal("invalid wl_output scale corrupted prior scale")
 			}
@@ -1091,26 +1072,24 @@ func TestWaylandOutputXDGLogicalGeometryEventMatrix(t *testing.T) {
 }
 func TestWaylandOutputRejectsMalformedXDGPositionAndPreservesPhysicalFallback(t *testing.T) {
 	out := newWaylandOutput(wl.GlobalEvent{Name: 18, Interface: "wl_output", Version: 4})
-	p, x := &wl.RawProxy{}, &wl.RawProxy{}
-	out.updateProxy(p)
-	out.updateXDGProxy(x)
+	x := (*xdgOutput)(out)
 	geometry := make([]byte, 20)
 	wl.PutUint32(geometry[:4], uint32(5))
 	wl.PutUint32(geometry[4:8], uint32(10))
-	p.OnEvent(0, 0, geometry)
+	out.Dispatch(0, 0, geometry)
 	mode := make([]byte, 16)
 	wl.PutUint32(mode[:4], wl.OutputModeCurrent)
 	wl.PutUint32(mode[4:8], 1920)
 	wl.PutUint32(mode[8:12], 1080)
-	p.OnEvent(1, 0, mode)
+	out.Dispatch(1, 0, mode)
 	scale := make([]byte, 4)
 	wl.PutUint32(scale, 2)
-	p.OnEvent(3, 0, scale)
+	out.Dispatch(3, 0, scale)
 	if got := out.info.Geometry; got.X != 5 || got.Y != 10 || got.W != 960 || got.H != 540 {
 		t.Fatalf("fallback geometry not scaled: %+v", got)
 	}
 	for _, bad := range [][]byte{nil, {0, 0, 0, 0}} {
-		x.OnEvent(0, 0, bad)
+		x.Dispatch(0, 0, bad)
 		if out.info.Geometry.X != 5 || out.info.Geometry.Y != 10 {
 			t.Fatal("invalid logical position replaced physical coordinates")
 		}
@@ -1118,12 +1097,12 @@ func TestWaylandOutputRejectsMalformedXDGPositionAndPreservesPhysicalFallback(t 
 	pos := make([]byte, 8)
 	wl.PutUint32(pos[:4], uint32(45))
 	wl.PutUint32(pos[4:8], uint32(30))
-	x.OnEvent(0, 0, pos)
+	x.Dispatch(0, 0, pos)
 	if out.info.Geometry.X != 45 || out.info.Geometry.Y != 30 {
 		t.Fatalf("logical position not used %+v", out.info)
 	}
-	x.OnEvent(3, 0, wlStringData("DP-test"))
-	x.OnEvent(4, 0, wlStringData("Synthetic Display"))
+	x.Dispatch(3, 0, wlStringData("DP-test"))
+	x.Dispatch(4, 0, wlStringData("Synthetic Display"))
 	if out.info.Name != "DP-test" || out.info.Description != "Synthetic Display" {
 		t.Fatalf("xdg name/description not propagated %+v", out.info)
 	}
@@ -1186,18 +1165,16 @@ func TestWaylandSignedOutputScaleRejectsNegativeProtocolValues(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := newWaylandOutput(wl.GlobalEvent{Name: 7, Interface: "wl_output", Version: 4})
-			proxy := &wl.RawProxy{}
-			out.updateProxy(proxy)
 			mode := make([]byte, 16)
 			wl.PutUint32(mode[0:4], wl.OutputModeCurrent)
 			wl.PutUint32(mode[4:8], 1920)
 			wl.PutUint32(mode[8:12], 1080)
-			proxy.OnEvent(1, 0, mode)
+			out.Dispatch(1, 0, mode)
 			scale := make([]byte, 4)
 			wl.PutUint32(scale, 2)
-			proxy.OnEvent(3, 0, scale)
+			out.Dispatch(3, 0, scale)
 			wl.PutUint32(scale, tc.value)
-			proxy.OnEvent(3, 0, scale)
+			out.Dispatch(3, 0, scale)
 			got := out.info
 			if got.Scale != 2 || got.ScaleNumerator != 2 || got.ScaleDenominator != 1 || got.Geometry.W != 960 || got.Geometry.H != 540 {
 				t.Fatalf("negative signed scale %08x corrupted live output: %+v", tc.value, got)
@@ -1888,8 +1865,6 @@ func TestWaylandOutputEventParsing(t *testing.T) { //nolint:gocyclo // covers ea
 	out := &waylandOutput{
 		info: Info{Name: "fallback-name", Backend: "wayland", Scale: 1, Available: true},
 	}
-	proxy := &wl.RawProxy{}
-	out.updateProxy(proxy)
 
 	geometry := make([]byte, 20)
 	wl.PutUint32(geometry[0:4], ^uint32(9))
@@ -1898,20 +1873,20 @@ func TestWaylandOutputEventParsing(t *testing.T) { //nolint:gocyclo // covers ea
 	wl.PutUint32(geometry[12:16], 340)
 	geometry = appendWlStringData(geometry, "Acme")
 	geometry = appendWlStringData(geometry, "Panel 4K")
-	proxy.OnEvent(0, 0, geometry)
+	out.Dispatch(0, 0, geometry)
 
 	mode := make([]byte, 16)
 	wl.PutUint32(mode[0:4], 1)
 	wl.PutUint32(mode[4:8], 3840)
 	wl.PutUint32(mode[8:12], 2160)
-	proxy.OnEvent(1, 0, mode)
+	out.Dispatch(1, 0, mode)
 
 	scale := make([]byte, 4)
 	wl.PutUint32(scale, 2)
-	proxy.OnEvent(3, 0, scale)
+	out.Dispatch(3, 0, scale)
 
-	proxy.OnEvent(4, 0, wlStringData("DP-1"))
-	proxy.OnEvent(5, 0, wlStringData("Acme Panel 4K"))
+	out.Dispatch(4, 0, wlStringData("DP-1"))
+	out.Dispatch(5, 0, wlStringData("Acme Panel 4K"))
 
 	if out.info.Geometry.X != -10 || out.info.Geometry.Y != 20 {
 		t.Fatalf("geometry origin = %+v, want -10,20", out.info.Geometry)
@@ -1954,23 +1929,20 @@ func TestWaylandXDgOutputProvidesRotatedLogicalGeometry(t *testing.T) {
 	t.Parallel()
 
 	out := newWaylandOutput(wl.GlobalEvent{Name: 4, Version: 4})
-	wlProxy := &wl.RawProxy{}
-	out.updateProxy(wlProxy)
 	mode := make([]byte, 16)
 	wl.PutUint32(mode[0:4], 1)
 	wl.PutUint32(mode[4:8], 1920)
 	wl.PutUint32(mode[8:12], 1080)
-	wlProxy.OnEvent(1, 0, mode)
+	out.Dispatch(1, 0, mode)
 	scale := make([]byte, 4)
 	wl.PutUint32(scale, 2)
-	wlProxy.OnEvent(3, 0, scale)
+	out.Dispatch(3, 0, scale)
 
-	xdgProxy := &wl.RawProxy{}
-	out.updateXDGProxy(xdgProxy)
+	xdgProxy := (*xdgOutput)(out)
 	logicalSize := make([]byte, 8)
 	wl.PutUint32(logicalSize[0:4], 540)
 	wl.PutUint32(logicalSize[4:8], 960)
-	xdgProxy.OnEvent(1, 0, logicalSize)
+	xdgProxy.Dispatch(1, 0, logicalSize)
 
 	if out.info.Geometry != (Geometry{W: 540, H: 960}) {
 		t.Fatalf("rotated geometry = %+v, want 540x960", out.info.Geometry)
@@ -1984,24 +1956,21 @@ func TestWaylandXDgOutputProvidesFractionalScaleAndLogicalGeometry(t *testing.T)
 	t.Parallel()
 
 	out := newWaylandOutput(wl.GlobalEvent{Name: 4, Version: 4})
-	wlProxy := &wl.RawProxy{}
-	out.updateProxy(wlProxy)
 	mode := make([]byte, 16)
 	wl.PutUint32(mode[0:4], 1)
 	wl.PutUint32(mode[4:8], 2560)
 	wl.PutUint32(mode[8:12], 1440)
-	wlProxy.OnEvent(1, 0, mode)
+	out.Dispatch(1, 0, mode)
 
-	xdgProxy := &wl.RawProxy{}
-	out.updateXDGProxy(xdgProxy)
+	xdgProxy := (*xdgOutput)(out)
 	position := make([]byte, 8)
 	wl.PutUint32(position[0:4], ^uint32(1535))
 	wl.PutUint32(position[4:8], 10)
-	xdgProxy.OnEvent(0, 0, position)
+	xdgProxy.Dispatch(0, 0, position)
 	logicalSize := make([]byte, 8)
 	wl.PutUint32(logicalSize[0:4], 2048)
 	wl.PutUint32(logicalSize[4:8], 1152)
-	xdgProxy.OnEvent(1, 0, logicalSize)
+	xdgProxy.Dispatch(1, 0, logicalSize)
 
 	if out.info.Geometry != (Geometry{X: -1536, Y: 10, W: 2048, H: 1152}) {
 		t.Fatalf("logical geometry = %+v, want -1536,10 2048x1152", out.info.Geometry)
@@ -2013,13 +1982,13 @@ func TestWaylandXDgOutputProvidesFractionalScaleAndLogicalGeometry(t *testing.T)
 	// A changed mode can invalidate the old ratio before a corresponding
 	// logical size arrives. Exporting the old ratio would misplace points.
 	wl.PutUint32(mode[4:8], 1920)
-	wlProxy.OnEvent(1, 0, mode)
+	out.Dispatch(1, 0, mode)
 	if out.info.Scale != 0 || out.info.ScaleNumerator != 0 || out.info.ScaleDenominator != 0 {
 		t.Fatalf("inconsistent mode and logical size still reported a scale: %+v", out.info)
 	}
 	wl.PutUint32(logicalSize[0:4], 1280)
 	wl.PutUint32(logicalSize[4:8], 960)
-	xdgProxy.OnEvent(1, 0, logicalSize)
+	xdgProxy.Dispatch(1, 0, logicalSize)
 	if out.info.Scale != 0 || out.info.ScaleNumerator != 3 || out.info.ScaleDenominator != 2 {
 		t.Fatalf("expected fresh 3:2 scale after logical size updated: %+v", out.info)
 	}
@@ -2038,18 +2007,16 @@ func TestWaylandOutputEventParsingIgnoresMalformedEvents(t *testing.T) {
 			Scale:       1,
 		},
 	}
-	proxy := &wl.RawProxy{}
-	out.updateProxy(proxy)
 
-	proxy.OnEvent(0, 0, []byte{1, 2, 3})
-	proxy.OnEvent(1, 0, []byte{1, 2, 3})
-	proxy.OnEvent(3, 0, []byte{1, 2, 3})
-	proxy.OnEvent(4, 0, []byte{1, 2, 3})
-	proxy.OnEvent(5, 0, []byte{1, 2, 3})
+	out.Dispatch(0, 0, []byte{1, 2, 3})
+	out.Dispatch(1, 0, []byte{1, 2, 3})
+	out.Dispatch(3, 0, []byte{1, 2, 3})
+	out.Dispatch(4, 0, []byte{1, 2, 3})
+	out.Dispatch(5, 0, []byte{1, 2, 3})
 	largeLength := make([]byte, 4)
 	wl.PutUint32(largeLength, ^uint32(0))
-	proxy.OnEvent(4, 0, largeLength)
-	proxy.OnEvent(5, 0, largeLength)
+	out.Dispatch(4, 0, largeLength)
+	out.Dispatch(5, 0, largeLength)
 
 	if out.info.Name != "before" {
 		t.Fatalf("name changed to %q after malformed event", out.info.Name)
@@ -2117,7 +2084,7 @@ func BenchmarkWaylandOutputSnapshot(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				if got := lister.snapshotOutputs(); len(got) != count || got[0].Name != "DP-1" {
+				if got := lister.snapshotOutputs(nil); len(got) != count || got[0].Name != "DP-1" {
 					b.Fatalf("unexpected snapshot: %+v", got)
 				}
 			}
@@ -2129,8 +2096,6 @@ func TestWaylandOutputSnapshotSynchronizesWithEvents(t *testing.T) {
 	out := &waylandOutput{
 		info: Info{Name: "DP-1", Backend: "wayland", Scale: 1},
 	}
-	proxy := &wl.RawProxy{}
-	out.updateProxy(proxy)
 	lister := &WaylandLister{session: &wl.Session{}, outputs: []*waylandOutput{out}}
 
 	geometryA := make([]byte, 20)
@@ -2153,7 +2118,7 @@ func TestWaylandOutputSnapshotSynchronizesWithEvents(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			proxy.OnEvent(0, 0, geometryA)
+			out.Dispatch(0, 0, geometryA)
 		}()
 		go func() {
 			defer wg.Done()
@@ -2175,7 +2140,7 @@ func TestWaylandOutputSnapshotSynchronizesWithEvents(t *testing.T) {
 	// Exercise a second complete event shape after the concurrent snapshots;
 	// this also verifies the callback remains usable after contention.
 	wg.Wait()
-	proxy.OnEvent(0, 0, geometryB)
+	out.Dispatch(0, 0, geometryB)
 	got, err := lister.List(context.Background())
 	if err != nil {
 		t.Fatalf("List returned an error: %v", err)
@@ -2204,12 +2169,12 @@ func TestWaylandTopologyReconcileSkipsDuplicateAndNilEntriesWhilePreservingSnaps
 		nil,
 		{globalID: 2, info: Info{Name: "DP-2", Backend: "wayland", Available: true}},
 	}}
-	prior := l.snapshotOutputs()
+	prior := l.snapshotOutputs(nil)
 	if len(prior) != 2 || prior[0].Name != "DP-2" || prior[1].Name != "eDP-7" {
 		t.Fatalf("initial outputs not sorted or nil entries leaked: %+v", prior)
 	}
 	prior[0].Name = "mutated outside snapshot"
-	if got := l.snapshotOutputs(); got[0].Name != "DP-2" {
+	if got := l.snapshotOutputs(nil); got[0].Name != "DP-2" {
 		t.Fatalf("caller modified shared output state: %+v", got)
 	}
 	globals := []wl.GlobalEvent{
@@ -2223,7 +2188,7 @@ func TestWaylandTopologyReconcileSkipsDuplicateAndNilEntriesWhilePreservingSnaps
 	if len(desired) != 2 || len(added) != 1 || added[0].globalID != 10 || len(removed) != 1 || removed[0].globalID != 7 {
 		t.Fatalf("topology failed to reconcile announcements desired=%v added=%+v removed=%+v", desired, added, removed)
 	}
-	if remain := l.snapshotOutputs(); len(remain) != 2 || remain[0].Name != "DP-2" || remain[1].Name != "eDP-7" {
+	if remain := l.snapshotOutputs(nil); len(remain) != 2 || remain[0].Name != "DP-2" || remain[1].Name != "eDP-7" {
 		t.Fatalf("planning changed the last published topology: %+v", remain)
 	}
 	if err := l.releaseOutput(context.Background(), removed[0]); err != nil {
@@ -2276,17 +2241,15 @@ func TestWaylandOutputRejectsEmbeddedNULInAdvertisedNames(t *testing.T) {
 			out := newWaylandOutput(wl.GlobalEvent{Name: 6, Interface: "wl_output", Version: 4})
 			out.info.Name = "Original-Display"
 			out.info.Description = "Original-Description"
-			proxy := &wl.RawProxy{}
+			var proxy wl.Proxy = out
 			if tc.xdg {
-				out.updateXDGProxy(proxy)
-			} else {
-				out.updateProxy(proxy)
+				proxy = (*xdgOutput)(out)
 			}
 			malformed := wlStringData("Trusted\x00Forged")
 			if got, _, ok := readWlString(malformed, 0); ok {
 				t.Fatalf("embedded-NUL wire string accepted as %q", got)
 			}
-			proxy.OnEvent(tc.opcode, 0, malformed)
+			proxy.Dispatch(tc.opcode, 0, malformed)
 			if out.info.Name != "Original-Display" || out.info.Description != "Original-Description" {
 				t.Fatalf("untrusted name changed output metadata: %+v", out.info)
 			}
@@ -2307,14 +2270,12 @@ func TestWaylandOutputRejectsInvalidUTF8NameWithoutLosingLastGoodValue(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := newWaylandOutput(wl.GlobalEvent{Name: 21, Interface: "wl_output", Version: 4})
-			p := &wl.RawProxy{}
+			var p wl.Proxy = out
 			if tc.xdg {
-				out.updateXDGProxy(p)
-			} else {
-				out.updateProxy(p)
+				p = (*xdgOutput)(out)
 			}
 			good := wlStringData("Display-é-日本")
-			p.OnEvent(tc.opcode, 0, good)
+			p.Dispatch(tc.opcode, 0, good)
 			if out.info.Name != "Display-é-日本" {
 				t.Fatalf("valid UTF-8 output name rejected: %q", out.info.Name)
 			}
@@ -2325,7 +2286,7 @@ func TestWaylandOutputRejectsInvalidUTF8NameWithoutLosingLastGoodValue(t *testin
 			if _, _, ok := readWlString(wire, 0); ok {
 				t.Fatal("malformed UTF-8 accepted")
 			}
-			p.OnEvent(tc.opcode, 0, wire)
+			p.Dispatch(tc.opcode, 0, wire)
 			if out.info.Name != "Display-é-日本" {
 				t.Fatalf("invalid UTF-8 replaced last safe output name: %q", out.info.Name)
 			}
@@ -2527,11 +2488,8 @@ func TestWaylandXDGOutputBindSendsActualRequestAndTracksLogicalGeometry(t *testi
 	}
 	manager := &wl.RawProxy{}
 	ctx.Register(manager)
-	physical := &wl.RawProxy{}
-	ctx.Register(physical)
 	out := newWaylandOutput(wl.GlobalEvent{Name: 7, Interface: "wl_output", Version: 3})
-	out.proxy = physical
-	out.updateProxy(physical)
+	ctx.Register(out)
 	lister := &WaylandLister{session: &wl.Session{Ctx: ctx}, xdgManager: manager}
 	if err := lister.bindXDGOutput(context.Background(), out); err != nil {
 		t.Fatalf("xdg-output bind: %v", err)
@@ -2543,7 +2501,7 @@ func TestWaylandXDGOutputBindSendsActualRequestAndTracksLogicalGeometry(t *testi
 	if _, err := io.ReadFull(server, wire[:]); err != nil {
 		t.Fatal(err)
 	}
-	if wl.Uint32(wire[0:4]) != manager.ID() || wl.Uint32(wire[4:8]) != 16<<16|1 || wl.Uint32(wire[8:12]) != out.xdgProxy.ID() || wl.Uint32(wire[12:16]) != physical.ID() {
+	if wl.Uint32(wire[0:4]) != manager.ID() || wl.Uint32(wire[4:8]) != 16<<16|1 || wl.Uint32(wire[8:12]) != out.xdgID || wl.Uint32(wire[12:16]) != out.ID() {
 		t.Fatalf("unexpected get_xdg_output wire request: %x", wire)
 	}
 	// The registered callback updates the output through the same object
@@ -2552,8 +2510,8 @@ func TestWaylandXDGOutputBindSendsActualRequestAndTracksLogicalGeometry(t *testi
 	wl.PutUint32(mode[0:4], 1)
 	wl.PutUint32(mode[4:8], 2560)
 	wl.PutUint32(mode[8:12], 1440)
-	physical.OnEvent(1, 0, mode)
-	if out.xdgProxy == nil {
+	out.Dispatch(1, 0, mode)
+	if out.xdgID == 0 || out.xdgID == out.ID() {
 		t.Fatal("bind did not install output listener")
 	}
 	pos := make([]byte, 8)
@@ -2562,8 +2520,8 @@ func TestWaylandXDGOutputBindSendsActualRequestAndTracksLogicalGeometry(t *testi
 	size := make([]byte, 8)
 	wl.PutUint32(size[0:4], uint32(2048))
 	wl.PutUint32(size[4:8], uint32(1152))
-	out.xdgProxy.OnEvent(0, 0, pos)
-	out.xdgProxy.OnEvent(1, 0, size)
+	(*xdgOutput)(out).Dispatch(0, 0, pos)
+	(*xdgOutput)(out).Dispatch(1, 0, size)
 	if out.info.Geometry.X != 120 || out.info.Geometry.Y != 30 || out.info.Geometry.W != 2048 || out.info.Geometry.H != 1152 || out.info.ScaleNumerator != 5 || out.info.ScaleDenominator != 4 {
 		t.Fatalf("xdg-output logical geometry not reflected: %+v", out.info)
 	}
@@ -2596,17 +2554,15 @@ func TestWaylandXDGOutputBindFailsClosedWhenCanceled(t *testing.T) {
 	}
 	manager := &wl.RawProxy{}
 	wlctx.Register(manager)
-	physical := &wl.RawProxy{}
-	wlctx.Register(physical)
 	out := newWaylandOutput(wl.GlobalEvent{Name: 8, Interface: "wl_output", Version: 2})
-	out.proxy = physical
+	wlctx.Register(out)
 	lister := &WaylandLister{session: &wl.Session{Ctx: wlctx}, xdgManager: manager}
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := lister.bindXDGOutput(canceled, out); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled XDG bind accepted: %v", err)
 	}
-	if out.xdgProxy != nil {
+	if out.xdgID != 0 {
 		t.Fatal("failed bind published an unusable output proxy")
 	}
 }
@@ -2615,19 +2571,17 @@ func TestWaylandXDGOutputBindFailsClosedWhenCanceled(t *testing.T) {
 // erase previously confirmed geometry when the compositor is reconfiguring.
 func TestWaylandOutputRejectsZeroScaleWithoutLosingConfirmedGeometry(t *testing.T) {
 	out := newWaylandOutput(wl.GlobalEvent{Name: 25, Interface: "wl_output", Version: 4})
-	proxy := &wl.RawProxy{}
-	out.updateProxy(proxy)
 	mode := make([]byte, 16)
 	wl.PutUint32(mode[:4], wl.OutputModeCurrent)
 	wl.PutUint32(mode[4:8], 2560)
 	wl.PutUint32(mode[8:12], 1440)
-	proxy.OnEvent(1, 0, mode)
+	out.Dispatch(1, 0, mode)
 	scale := make([]byte, 4)
 	wl.PutUint32(scale, 2)
-	proxy.OnEvent(3, 0, scale)
+	out.Dispatch(3, 0, scale)
 	before := out.info
 	wl.PutUint32(scale, 0)
-	proxy.OnEvent(3, 0, scale)
+	out.Dispatch(3, 0, scale)
 	after := out.info
 	if after.Scale != before.Scale || after.ScaleNumerator != before.ScaleNumerator ||
 		after.ScaleDenominator != before.ScaleDenominator || after.Geometry != before.Geometry {
@@ -2637,15 +2591,13 @@ func TestWaylandOutputRejectsZeroScaleWithoutLosingConfirmedGeometry(t *testing.
 
 func TestWaylandTransformsUpdateLogicalGeometryAndScale(t *testing.T) {
 	out := newWaylandOutput(wl.GlobalEvent{Name: 1, Version: 4})
-	p, xdg := &wl.RawProxy{}, &wl.RawProxy{}
-	out.updateProxy(p)
-	out.updateXDGProxy(xdg)
+	xdg := (*xdgOutput)(out)
 	mode := appendUint32(appendUint32(appendUint32(appendUint32(nil, wl.OutputModeCurrent), 1920), 1080), 60000)
-	p.OnEvent(1, 0, mode)
-	p.OnEvent(3, 0, appendUint32(nil, 2))
+	out.Dispatch(1, 0, mode)
+	out.Dispatch(3, 0, appendUint32(nil, 2))
 	geometry := appendWlStringData(appendWlStringData(make([]byte, 20), "Panel"), "Display")
 	for _, transform := range []uint32{1, 2, 3, 0, 5, 6, 7, 4} {
-		p.OnEvent(0, 0, appendUint32(geometry, transform))
+		out.Dispatch(0, 0, appendUint32(geometry, transform))
 		want := Geometry{W: 960, H: 540}
 		if transform%2 == 1 {
 			want.W, want.H = want.H, want.W
@@ -2658,8 +2610,8 @@ func TestWaylandTransformsUpdateLogicalGeometryAndScale(t *testing.T) {
 			t.Errorf("transform %d geometry %+v, want %+v", transform, out.info.Geometry, want)
 		}
 	}
-	xdg.OnEvent(1, 0, appendUint32(appendUint32(nil, 720), 1280))
-	p.OnEvent(0, 0, appendUint32(geometry, 1))
+	xdg.Dispatch(1, 0, appendUint32(appendUint32(nil, 720), 1280))
+	out.Dispatch(0, 0, appendUint32(geometry, 1))
 	if out.info.ScaleNumerator != 3 || out.info.ScaleDenominator != 2 || out.info.Scale != 0 {
 		t.Fatalf("rotated fractional scale: %+v", out.info)
 	}
@@ -2667,10 +2619,8 @@ func TestWaylandTransformsUpdateLogicalGeometryAndScale(t *testing.T) {
 
 func TestWaylandTopologyRetainsUnreleasedOutputsWhenAdmissionIsCanceled(t *testing.T) {
 	conn := &wl.Context{}
-	proxy := &wl.RawProxy{}
-	conn.Register(proxy)
 	out := newWaylandOutput(wl.GlobalEvent{Name: 11, Interface: "wl_output", Version: 4})
-	out.proxy = proxy
+	conn.Register(out)
 	lister := &WaylandLister{
 		session: &wl.Session{Ctx: conn, Registry: &wl.Registry{}, Display: wl.NewDisplay(conn)},
 		outputs: []*waylandOutput{out},
@@ -2688,5 +2638,60 @@ func TestWaylandTopologyRetainsUnreleasedOutputsWhenAdmissionIsCanceled(t *testi
 	}
 	if len(lister.outputs) != 0 {
 		t.Fatal("retry did not remove the disconnected output")
+	}
+}
+
+func TestWaylandSnapshotBorrowedRowsFollowTopology(t *testing.T) {
+	one := &waylandOutput{globalID: 1, info: Info{Name: "A", Scale: 2}}
+	two := &waylandOutput{globalID: 2, info: Info{Name: "B"}}
+	l := &WaylandLister{outputs: []*waylandOutput{two, nil, one}}
+	owned := l.snapshotOutputs(nil)
+	var buf contextutil.OutputRows[Info]
+	first := l.snapshotOutputs(&buf)
+	if len(first) != 2 || first[0] != one.info || first[1] != two.info {
+		t.Fatalf("initial rows = %+v", first)
+	}
+	if buf.Unchanged {
+		t.Fatal("first inventory reported unchanged")
+	}
+	if same := l.snapshotOutputs(&buf); !buf.Unchanged || &same[0] != &first[0] {
+		t.Fatal("matching inventory did not reuse the rows")
+	}
+	two.info.Geometry.X = -239
+	if changed := l.snapshotOutputs(&buf); buf.Unchanged || changed[1].Geometry.X != -239 || owned[1].Geometry.X != 0 {
+		t.Fatal("same-count geometry change not reflected independently")
+	}
+	two.info.Geometry.X = 0
+	l.outputs = []*waylandOutput{one}
+	one.info = Info{Name: "C"}
+	next := l.snapshotOutputs(&buf)
+	if len(next) != 1 || &next[0] != &first[0] || next[0] != one.info || first[1] != (Info{}) {
+		t.Fatalf("rows after removal = %+v", first)
+	}
+	l.outputs = nil
+	if empty := l.snapshotOutputs(&buf); empty == nil || len(empty) != 0 || first[0] != (Info{}) {
+		t.Fatalf("empty inventory = %#v, previous rows = %+v", empty, first)
+	}
+	l.outputs = []*waylandOutput{two, one}
+	if got := l.snapshotOutputs(&buf); len(got) != 2 || got[0] != one.info || got[1] != two.info {
+		t.Fatalf("restored inventory = %+v", got)
+	}
+	if len(owned) != 2 || owned[0] != (Info{Name: "A", Scale: 2}) || owned[1] != two.info {
+		t.Fatalf("owned inventory changed = %+v", owned)
+	}
+}
+
+func TestWaylandTopologyPreservesPublishedEntriesDuringRemoval(t *testing.T) {
+	one := &waylandOutput{globalID: 1}
+	two := &waylandOutput{globalID: 2}
+	l := &WaylandLister{outputs: []*waylandOutput{one, two}}
+	previous := l.outputs
+	l.retainOutputs(map[uint32]wl.GlobalEvent{2: {Name: 2}, 3: {Name: 3}})
+	l.outputs = append(l.outputs, &waylandOutput{globalID: 3})
+	if previous[0] != one || previous[1] != two {
+		t.Fatal("hotplug changed the topology of an in-flight snapshot")
+	}
+	if len(l.outputs) != 2 || l.outputs[0] != two || l.outputs[1].globalID != 3 {
+		t.Fatal("unexpected topology after hotplug")
 	}
 }

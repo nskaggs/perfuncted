@@ -33,6 +33,18 @@ type VerifiedTemplateScreenshotter interface {
 	GrabVerified(ctx context.Context, rect image.Rectangle) (VerifiedTemplateCapture, error)
 }
 
+func templateCapture(sc Screenshotter) VerifiedTemplateScreenshotter {
+	if verified, ok := sc.(VerifiedTemplateScreenshotter); ok {
+		return verified
+	}
+	if source, ok := sc.(interface {
+		RecognitionCapture() VerifiedTemplateScreenshotter
+	}); ok {
+		return source.RecognitionCapture()
+	}
+	return nil
+}
+
 // TemplateMatch is the best match of a reference image within a screenshot.
 // Rect is in the search area's desktop coordinate space, not screenshot pixel
 // coordinates. Confidence ranges from 0 (maximal color difference) to 1
@@ -72,8 +84,8 @@ func MatchTemplate(
 	if err := validateTemplateInputs(searchArea, reference, minConfidence); err != nil {
 		return TemplateMatch{}, err
 	}
-	verified, ok := sc.(VerifiedTemplateScreenshotter)
-	if !ok {
+	verified := templateCapture(sc)
+	if verified == nil {
 		return TemplateMatch{}, fmt.Errorf("%w: backend %T does not attest captured desktop bounds", ErrUnverifiedCaptureGeometry, sc)
 	}
 	capture, err := verified.GrabVerified(ctx, searchArea)
@@ -170,8 +182,8 @@ func MatchTemplates(ctx context.Context, sc Screenshotter, area image.Rectangle,
 	if err := validateTemplateInputs(area, reference, minConfidence); err != nil {
 		return nil, err
 	}
-	verified, ok := sc.(VerifiedTemplateScreenshotter)
-	if !ok {
+	verified := templateCapture(sc)
+	if verified == nil {
 		return nil, fmt.Errorf("%w: backend %T does not attest captured desktop bounds", ErrUnverifiedCaptureGeometry, sc)
 	}
 	capture, err := verified.GrabVerified(ctx, area)

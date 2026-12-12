@@ -13,11 +13,32 @@ import (
 	"github.com/nskaggs/perfuncted/v2/output"
 )
 
-func writePlainOutputs(out io.Writer, outputs []output.Info, script bool) error {
-	var storage [1536]byte
-	lines := storage[:0]
+// A non-empty buffer contains one complete, successfully written inventory.
+// Larger inventories flush complete rows and retain only the scratch space.
+type plainOutputBuffer []byte
+
+func (storage *plainOutputBuffer) write(out io.Writer, outputs []output.Info, script bool) error {
+	if *storage == nil {
+		size := 1536
+		if script {
+			size = 2048
+		}
+		*storage = make(plainOutputBuffer, 0, size)
+	}
+	*storage = (*storage)[:0]
+	lines := *storage
+	complete := true
 	writer := completeCLIWriter{out}
 	for _, info := range outputs {
+		// Allow for eight signed decimal fields and all delimiters and labels.
+		// Flush complete rows before the next one would grow the buffer.
+		if len(lines) > 0 && cap(lines)-len(lines) < 200+len(info.Name)+len(info.Backend) {
+			if _, err := writer.Write(lines); err != nil {
+				return err
+			}
+			lines = lines[:0]
+			complete = false
+		}
 		lines = append(lines, info.Name...)
 		lines = append(lines, '\t')
 		lines = append(lines, info.Backend...)
@@ -38,15 +59,19 @@ func writePlainOutputs(out io.Writer, outputs []output.Info, script bool) error 
 			lines = appendOutputScale(append(lines, "\tscale="...), info)
 		}
 		lines = append(lines, '\n')
-		if len(lines) >= len(storage) {
+		if len(lines) >= cap(*storage) {
 			if _, err := writer.Write(lines); err != nil {
 				return err
 			}
 			lines = lines[:0]
+			complete = false
 		}
 	}
 	if len(lines) != 0 {
 		_, err := writer.Write(lines)
+		if err == nil && complete {
+			*storage = lines
+		}
 		return err
 	}
 	return nil
@@ -71,7 +96,8 @@ func listHostOutputs(ctx context.Context, out io.Writer, format string) error {
 		return err
 	}
 	policy := perfuncted.DefaultTimeoutPolicy
-	startup, stopStartup := context.WithTimeout(contextutil.WithOutputListStartup(ctx), policy.Startup)
+	ctx = contextutil.WithOutputListStartup(ctx)
+	startup, stopStartup := context.WithTimeout(ctx, policy.Startup)
 	// Output discovery uses only display routing, and never launches a helper.
 	rt := env.CurrentFor("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "WAYLAND_SOCKET")
 	lister, err := output.OpenRuntimeContext(startup, rt)

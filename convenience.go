@@ -18,7 +18,7 @@ import (
 // default. Explicit optional input remains optional. Startup uses the selected
 // target's startup timeout. Wayland authorization may be requested at startup.
 func openDefault(opts ...Option) (*sessionCore, error) {
-	cfg := openConfig{required: make(map[Capability]struct{}), optional: make(map[Capability]struct{}), target: targetSelection{kind: TargetHost}}
+	cfg := openConfig{target: targetSelection{kind: TargetHost}}
 	for _, opt := range opts {
 		if opt != nil {
 			if err := opt(&cfg); err != nil {
@@ -26,10 +26,8 @@ func openDefault(opts ...Option) (*sessionCore, error) {
 			}
 		}
 	}
-	if _, required := cfg.required[CapabilityInput]; !required {
-		if _, optional := cfg.optional[CapabilityInput]; !optional {
-			cfg.required[CapabilityInput] = struct{}{}
-		}
+	if cfg.requests[inputIndex] == unrequested {
+		cfg.requests[inputIndex] = capabilityRequired
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.target.config.Timeouts.WithDefaults().Startup)
 	defer cancel()

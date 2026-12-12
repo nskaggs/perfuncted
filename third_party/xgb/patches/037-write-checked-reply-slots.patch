@@ -1,0 +1,442 @@
+diff --git a/xgb/cookie.go b/xgb/cookie.go
+--- a/xgb/cookie.go
++++ b/xgb/cookie.go
+@@ -80,18 +80,28 @@
+ 	err    error
+ }
+
+-// NewCheckedReplyBatch prepares checked reply cookies that share one
+-// completion signal. Replies and protocol errors still belong to each cookie.
+-func (c *Conn) NewCheckedReplyBatch(cookies []*Cookie) {
+-	group := &checkedReplyGroup{done: make(chan struct{}), remaining: len(cookies)}
+-	slots := make([]checkedReplySlot, len(cookies))
++// CheckedReplyBatch owns one slot per request. Queue the embedded cookies
++// directly so the writer needs no duplicate slice of pointers.
++type CheckedReplyBatch struct {
++	slots []checkedReplySlot
++}
++
++// Cookie returns the checked cookie at the given wire position.
++func (b CheckedReplyBatch) Cookie(i int) *Cookie {
++	return &b.slots[i].cookie
++}
++
++// NewCheckedReplyBatch prepares cookies with a shared completion signal.
++// Replies and protocol errors still belong to each cookie.
++func (c *Conn) NewCheckedReplyBatch(count int) CheckedReplyBatch {
++	group := &checkedReplyGroup{done: make(chan struct{}), remaining: count}
++	slots := make([]checkedReplySlot, count)
+ 	for i := range slots {
+ 		slot := &slots[i]
+ 		slot.group = group
+-		slot.cookie.conn = c
+-		slot.cookie.batch = slot
+-		cookies[i] = &slot.cookie
++		slot.cookie = Cookie{conn: c, batch: slot}
+ 	}
++	return CheckedReplyBatch{slots: slots}
+ }
+
+ // InlineReply is a completed checked reply with an owned wire frame.
+@@ -104,10 +114,9 @@
+ const InlineReadLimit = 6
+
+ type inlineReadBatch struct {
+-	wire    [128]byte
+-	group   checkedReplyGroup
+-	slots   [InlineReadLimit]checkedReplySlot
+-	cookies [InlineReadLimit]*Cookie
++	wire  [128]byte
++	group checkedReplyGroup
++	slots [InlineReadLimit]checkedReplySlot
+ }
+
+ // ReadInlineBatch runs a checked batch using connection-owned completion
+@@ -134,7 +143,6 @@
+ 			slot := &batch.slots[i]
+ 			slot.group = &batch.group
+ 			slot.cookie = Cookie{conn: c, batch: slot}
+-			batch.cookies[i] = &slot.cookie
+ 		}
+ 		c.inlineReads = batch
+ 	}
+@@ -144,7 +152,7 @@
+ 	// Keep transient request builders off the heap when the socket writes.
+ 	// The writer lock owns the buffer until the checked exchange finishes.
+ 	requestBytes := append(batch.wire[:0], wire...)
+-	c.submitInlineLocked(&request{buf: requestBytes, batch: batch.cookies[:len(replies)]})
++	c.submitInlineLocked(&request{buf: requestBytes, batch: batch.slots[:len(replies)]})
+ 	complete := batch.group.remaining == 0
+ 	if !complete && !c.writesDone && !c.closeStarted.Load() {
+ 		c.finishInline()
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -533,7 +533,7 @@
+ type request struct {
+ 	buf    []byte
+ 	cookie *Cookie
+-	batch  []*Cookie
++	batch  []checkedReplySlot
+
+ 	// seq is closed when the request (cookie) has been sequenced by the Conn.
+ 	seq chan struct{}
+@@ -566,13 +566,21 @@
+ // matches the reply against the checked cookie. Callers serialize dependent
+ // requests as with NewRequest.
+ func (c *Conn) WriteCheckedRequest(buf []byte, cookie *Cookie) {
++	c.writeChecked(buf, cookie, nil)
++}
++
++// The queue writer activates direct writes only after sending the first
++// checked request or batch. All later writes share its sequencing lock.
++func (c *Conn) writeChecked(buf []byte, cookie *Cookie, batch []checkedReplySlot) {
+ 	if c.inlineReader != nil {
+-		c.submitInline(&request{buf: buf, cookie: cookie})
++		c.submitInline(&request{buf: buf, cookie: cookie, batch: batch})
+ 		return
+ 	}
+ 	if !c.directWrites.Load() {
+-		cookie.enableDirectWrites = true
+-		c.NewRequest(buf, cookie)
++		if cookie != nil {
++			cookie.enableDirectWrites = true
++		}
++		c.submitRequest(&request{buf: buf, cookie: cookie, batch: batch})
+ 		return
+ 	}
+ 	c.writerMu.Lock()
+@@ -587,7 +595,7 @@
+ 		return
+ 	default:
+ 	}
+-	if c.writeRequest(&request{buf: buf, cookie: cookie}) != nil {
++	if c.writeRequest(&request{buf: buf, cookie: cookie, batch: batch}) != nil {
+ 		c.writesDone = true
+ 		c.Abort()
+ 	}
+@@ -595,11 +603,11 @@
+
+ // NewRequestBatch sends contiguous requests in one write. Each request has
+ // its own cookie in wire order. Keep one queue slot free for synchronization.
+-func (c *Conn) NewRequestBatch(buf []byte, cookies []*Cookie) {
+-	if len(cookies) == 0 || len(cookies) >= cap(c.cookieChan) {
++func (c *Conn) NewRequestBatch(buf []byte, batch CheckedReplyBatch) {
++	if len(batch.slots) == 0 || len(batch.slots) >= cap(c.cookieChan) {
+ 		panic("xgb: invalid request batch size")
+ 	}
+-	c.submitRequest(&request{buf: buf, batch: cookies})
++	c.writeChecked(buf, nil, batch.slots)
+ }
+
+ // ReplyPayloadVisitor consumes a checked reply on the connection's reader.
+@@ -613,11 +621,10 @@
+ 		c.pendingPayloads.Add(1)
+ 		defer c.pendingPayloads.Add(-1)
+ 	}
+-	var cookies [1]*Cookie
+-	c.NewCheckedReplyBatch(cookies[:])
+-	cookies[0].visitPayload = visit
+-	c.NewRequest(request, cookies[0])
+-	_, err := cookies[0].Reply()
++	cookie := c.NewCheckedReplyBatch(1).Cookie(0)
++	cookie.visitPayload = visit
++	c.NewRequest(request, cookie)
++	_, err := cookie.Reply()
+ 	return err
+ }
+
+@@ -667,7 +674,8 @@
+ 		req.cookie.Sequence = c.newSequenceId()
+ 		c.cookieChan <- req.cookie
+ 	}
+-	for _, cookie := range req.batch {
++	for i := range req.batch {
++		cookie := &req.batch[i].cookie
+ 		cookie.Sequence = c.newSequenceId()
+ 		c.cookieChan <- cookie
+ 	}
+@@ -705,7 +713,7 @@
+ 			if req == nil {
+ 				return
+ 			}
+-			if !direct && req.cookie != nil && req.cookie.enableDirectWrites {
++			if !direct && (len(req.batch) != 0 || req.cookie != nil && req.cookie.enableDirectWrites) {
+ 				// Only this goroutine can enable direct writes. Publish
+ 				// after the request is fully queued and written.
+ 				c.directWrites.Store(true)
+@@ -1201,7 +1209,7 @@
+ 	}
+ 	last := req.cookie
+ 	if len(req.batch) != 0 {
+-		last = req.batch[len(req.batch)-1]
++		last = &req.batch[len(req.batch)-1].cookie
+ 	}
+ 	if (last.replyChan != nil || last.batch != nil) && !c.readUntil(c.inlineReader, last, false) {
+ 		c.finishInline()
+diff --git a/xgb/sync.go b/xgb/sync.go
+--- a/xgb/sync.go
++++ b/xgb/sync.go
+@@ -24,14 +24,13 @@
+ 		}
+ 		return replies[1].Err
+ 	}
+-	var cookies [2]*Cookie
+-	c.NewCheckedReplyBatch(cookies[:])
+-	cookies[0].batch.void = true
+-	c.NewRequestBatch(wire, cookies[:])
+-	if _, err := cookies[0].Reply(); err != nil {
++	batch := c.NewCheckedReplyBatch(2)
++	batch.slots[0].void = true
++	c.NewRequestBatch(wire, batch)
++	if _, err := batch.Cookie(0).Reply(); err != nil {
+ 		return err
+ 	}
+-	_, err := cookies[1].Reply()
++	_, err := batch.Cookie(1).Reply()
+ 	return err
+ }
+
+diff --git a/xgb/xproto/property_batch.go b/xgb/xproto/property_batch.go
+--- a/xgb/xproto/property_batch.go
++++ b/xgb/xproto/property_batch.go
+@@ -16,25 +16,21 @@
+ 	if len(reads) == 0 {
+ 		return
+ 	}
+-	var storage [PropertyReadBatchLimit]*xgb.Cookie
+ 	wire := make([]byte, len(reads)*getPropertyRequestSize)
+-	cookies := storage[:len(reads)]
+-	c.NewCheckedReplyBatch(cookies)
++	cookies := checkedBatch(c, len(reads), PropertyReadBatchLimit)
+ 	encodePropertyReads(wire, reads, dst, cookies)
+ 	c.NewRequestBatch(wire, cookies)
+ }
+
+ // GetGeometryAndProperties sends checked property reads followed by a geometry read.
+ func GetGeometryAndProperties(c *xgb.Conn, drawable Drawable, reads []PropertyRead, dst []GetPropertyCookie) GetGeometryCookie {
+-	var storage [PropertyReadBatchLimit + 1]*xgb.Cookie
+ 	propertyBytes := len(reads) * getPropertyRequestSize
+ 	wire := make([]byte, propertyBytes+8)
+-	cookies := storage[:len(reads)+1]
+-	c.NewCheckedReplyBatch(cookies)
++	cookies := checkedBatch(c, len(reads)+1, PropertyReadBatchLimit+1)
+ 	encodePropertyReads(wire, reads, dst, cookies)
+ 	encodeGeometryRead(wire[propertyBytes:], drawable)
+ 	c.NewRequestBatch(wire, cookies)
+-	return GetGeometryCookie{cookies[len(reads)]}
++	return GetGeometryCookie{cookies.Cookie(len(reads))}
+ }
+
+ // CompletedProperty stores a checked result and owns the reply frame through
+@@ -127,10 +123,10 @@
+ 	xgb.Put32(record[4:], uint32(drawable))
+ }
+
+-func encodePropertyReads(wire []byte, reads []PropertyRead, dst []GetPropertyCookie, cookies []*xgb.Cookie) {
++func encodePropertyReads(wire []byte, reads []PropertyRead, dst []GetPropertyCookie, cookies xgb.CheckedReplyBatch) {
+ 	for i, read := range reads {
+ 		encodeGetPropertyRequest(wire[i*getPropertyRequestSize:], false, read.Window, read.Property, read.Type, 0, read.Length)
+-		dst[i] = GetPropertyCookie{cookies[i]}
++		dst[i] = GetPropertyCookie{cookies.Cookie(i)}
+ 	}
+ }
+
+@@ -145,14 +141,19 @@
+ 		size += 8 + xgb.Pad(len(name))
+ 	}
+ 	wire := make([]byte, size)
+-	var storage [32]*xgb.Cookie
+-	cookies := storage[:len(names)]
+-	c.NewCheckedReplyBatch(cookies)
++	cookies := checkedBatch(c, len(names), 32)
+ 	remaining := wire
+ 	for i, name := range names {
+ 		n := encodeInternAtomRequest(remaining, false, uint16(len(name)), name)
+ 		remaining = remaining[n:]
+-		dst[i] = InternAtomCookie{cookies[i]}
++		dst[i] = InternAtomCookie{cookies.Cookie(i)}
+ 	}
+ 	c.NewRequestBatch(wire, cookies)
+ }
++
++func checkedBatch(c *xgb.Conn, count, limit int) xgb.CheckedReplyBatch {
++	if count > limit {
++		panic("xproto: reply batch exceeds request limit")
++	}
++	return c.NewCheckedReplyBatch(count)
++}
+diff --git a/xgb/xproto/window_batch.go b/xgb/xproto/window_batch.go
+--- a/xgb/xproto/window_batch.go
++++ b/xgb/xproto/window_batch.go
+@@ -26,13 +26,11 @@
+ // ReadWindowAttributes sends checked attribute requests in input order.
+ func ReadWindowAttributes(c *xgb.Conn, windows []Window, dst []GetWindowAttributesCookie) {
+ 	const recordSize = 8
+-	var storage [WindowAttributesBatchLimit]*xgb.Cookie
+-	cookies := storage[:len(windows)]
+-	c.NewCheckedReplyBatch(cookies)
++	cookies := checkedBatch(c, len(windows), WindowAttributesBatchLimit)
+ 	wire := make([]byte, len(windows)*recordSize)
+ 	for i, window := range windows {
+ 		encodeWindowAttributes(wire[i*recordSize:], window)
+-		dst[i] = GetWindowAttributesCookie{cookies[i]}
++		dst[i] = GetWindowAttributesCookie{cookies.Cookie(i)}
+ 	}
+ 	c.NewRequestBatch(wire, cookies)
+ }
+@@ -60,8 +58,7 @@
+ // ReadRootMembership sends the advisory list followed by the fallback tree
+ // and target attributes. Only use the latter replies if the list is absent.
+ func ReadRootMembership(c *xgb.Conn, root, target Window, clientList Atom, limit uint32) (GetPropertyCookie, QueryTreeCookie, GetWindowAttributesCookie) {
+-	var cookies [3]*xgb.Cookie
+-	c.NewCheckedReplyBatch(cookies[:])
++	cookies := c.NewCheckedReplyBatch(3)
+ 	wire := make([]byte, getPropertyRequestSize+16)
+ 	encodeGetPropertyRequest(wire, false, root, clientList, AtomWindow, 0, limit)
+ 	tree := wire[getPropertyRequestSize:]
+@@ -69,8 +66,8 @@
+ 	xgb.Put16(tree[2:], 2)
+ 	xgb.Put32(tree[4:], uint32(root))
+ 	encodeWindowAttributes(tree[8:], target)
+-	c.NewRequestBatch(wire, cookies[:])
+-	return GetPropertyCookie{cookies[0]}, QueryTreeCookie{cookies[1]}, GetWindowAttributesCookie{cookies[2]}
++	c.NewRequestBatch(wire, cookies)
++	return GetPropertyCookie{cookies.Cookie(0)}, QueryTreeCookie{cookies.Cookie(1)}, GetWindowAttributesCookie{cookies.Cookie(2)}
+ }
+
+ // WindowBoundsBatchLimit bounds three checked reads per selected window.
+@@ -85,9 +82,7 @@
+ // ReadWindowBounds sends attributes, geometry and translation in stack order.
+ func ReadWindowBounds(c *xgb.Conn, root Window, windows []Window, dst []WindowBoundsCookies) {
+ 	const recordSize = 32
+-	var storage [WindowBoundsBatchLimit * 3]*xgb.Cookie
+-	cookies := storage[:len(windows)*3]
+-	c.NewCheckedReplyBatch(cookies)
++	cookies := checkedBatch(c, len(windows)*3, WindowBoundsBatchLimit*3)
+ 	wire := make([]byte, len(windows)*recordSize)
+ 	for i, window := range windows {
+ 		record := wire[i*recordSize:]
+@@ -95,9 +90,9 @@
+ 		encodeWindowGeometryAndTranslation(record[8:], window, root)
+ 		base := i * 3
+ 		dst[i] = WindowBoundsCookies{
+-			Attributes:  GetWindowAttributesCookie{cookies[base]},
+-			Geometry:    GetGeometryCookie{cookies[base+1]},
+-			Translation: TranslateCoordinatesCookie{cookies[base+2]},
++			Attributes:  GetWindowAttributesCookie{cookies.Cookie(base)},
++			Geometry:    GetGeometryCookie{cookies.Cookie(base + 1)},
++			Translation: TranslateCoordinatesCookie{cookies.Cookie(base + 2)},
+ 		}
+ 	}
+ 	c.NewRequestBatch(wire, cookies)
+@@ -108,19 +103,17 @@
+ func ReadWindowBatch(c *xgb.Conn, root Window, reads []WindowRead, dst []WindowReadCookies) {
+ 	const properties = 6
+ 	const recordSize = 8 + 16 + properties*getPropertyRequestSize
+-	var storage [WindowReadBatchLimit * (2 + properties)]*xgb.Cookie
+-	cookies := storage[:len(reads)*(2+properties)]
+-	c.NewCheckedReplyBatch(cookies)
++	cookies := checkedBatch(c, len(reads)*(2+properties), WindowReadBatchLimit*(2+properties))
+ 	wire := make([]byte, len(reads)*recordSize)
+ 	for i, read := range reads {
+ 		record := wire[i*recordSize:]
+ 		encodeWindowGeometryAndTranslation(record, read.Window, root)
+ 		base := i * (2 + properties)
+-		dst[i].Geometry = GetGeometryCookie{cookies[base]}
+-		dst[i].Translation = TranslateCoordinatesCookie{cookies[base+1]}
++		dst[i].Geometry = GetGeometryCookie{cookies.Cookie(base)}
++		dst[i].Translation = TranslateCoordinatesCookie{cookies.Cookie(base + 1)}
+ 		for j, prop := range read.Properties {
+ 			encodeGetPropertyRequest(record[24+j*getPropertyRequestSize:], false, read.Window, prop.Property, prop.Type, 0, prop.Length)
+-			dst[i].Properties[j] = GetPropertyCookie{cookies[base+2+j]}
++			dst[i].Properties[j] = GetPropertyCookie{cookies.Cookie(base + 2 + j)}
+ 		}
+ 	}
+ 	c.NewRequestBatch(wire, cookies)
+@@ -130,25 +123,24 @@
+ // client's geometry and properties. All replies use checked request cookies.
+ func ReadWindowSnapshot(c *xgb.Conn, root Window, roots [2]PropertyRead, read WindowRead) ([2]GetPropertyCookie, WindowReadCookies) {
+ 	const geometryBytes = 24
+-	var cookies [2 + 2 + 6]*xgb.Cookie
+-	c.NewCheckedReplyBatch(cookies[:])
++	cookies := c.NewCheckedReplyBatch(2 + 2 + 6)
+ 	wire := make([]byte, geometryBytes+(len(roots)+len(read.Properties))*getPropertyRequestSize)
+ 	var rootReplies [len(roots)]GetPropertyCookie
+ 	for i, property := range roots {
+ 		encodeGetPropertyRequest(wire[i*getPropertyRequestSize:], false, root, property.Property, property.Type, 0, property.Length)
+-		rootReplies[i] = GetPropertyCookie{cookies[i]}
++		rootReplies[i] = GetPropertyCookie{cookies.Cookie(i)}
+ 	}
+ 	record := wire[len(roots)*getPropertyRequestSize:]
+ 	encodeWindowGeometryAndTranslation(record, read.Window, root)
+ 	result := WindowReadCookies{
+-		Geometry:    GetGeometryCookie{cookies[len(roots)]},
+-		Translation: TranslateCoordinatesCookie{cookies[len(roots)+1]},
++		Geometry:    GetGeometryCookie{cookies.Cookie(len(roots))},
++		Translation: TranslateCoordinatesCookie{cookies.Cookie(len(roots) + 1)},
+ 	}
+ 	for i, property := range read.Properties {
+ 		encodeGetPropertyRequest(record[geometryBytes+i*getPropertyRequestSize:], false, read.Window, property.Property, property.Type, 0, property.Length)
+-		result.Properties[i] = GetPropertyCookie{cookies[len(roots)+2+i]}
++		result.Properties[i] = GetPropertyCookie{cookies.Cookie(len(roots) + 2 + i)}
+ 	}
+-	c.NewRequestBatch(wire, cookies[:])
++	c.NewRequestBatch(wire, cookies)
+ 	return rootReplies, result
+ }
+
+diff --git a/xgb/mixed_writes_test.go b/xgb/mixed_writes_test.go
+--- a/xgb/mixed_writes_test.go
++++ b/xgb/mixed_writes_test.go
+@@ -10,11 +10,12 @@
+ )
+
+ func TestMixedWritesPreserveSequenceAndCloseFence(t *testing.T) {
+-	t.Run("queued", func(t *testing.T) { testMixedWritesPreserveSequenceAndCloseFence(t, false) })
+-	t.Run("inline", func(t *testing.T) { testMixedWritesPreserveSequenceAndCloseFence(t, true) })
++	t.Run("queued", func(t *testing.T) { testMixedWritesPreserveSequenceAndCloseFence(t, false, false) })
++	t.Run("inline", func(t *testing.T) { testMixedWritesPreserveSequenceAndCloseFence(t, true, false) })
++	t.Run("batch", func(t *testing.T) { testMixedWritesPreserveSequenceAndCloseFence(t, false, true) })
+ }
+
+-func testMixedWritesPreserveSequenceAndCloseFence(t *testing.T, inline bool) {
++func testMixedWritesPreserveSequenceAndCloseFence(t *testing.T, inline, batch bool) {
+ 	t.Helper()
+ 	client, server := net.Pipe()
+ 	defer server.Close()
+@@ -63,15 +64,25 @@
+ 	if reply, err := first.Reply(); err != nil || Get16(reply[2:]) != 1 {
+ 		t.Fatalf("queued reply %v: %v", reply, err)
+ 	}
+-	second := conn.NewCookie(true, true)
+-	conn.WriteCheckedRequest([]byte{38, 0, 2, 0, 0, 0, 0, 0}, second)
+-	if reply, err := second.Reply(); err != nil || Get16(reply[2:]) != 2 {
+-		t.Fatalf("activation reply %v: %v", reply, err)
+-	}
+-	third := conn.NewCookie(true, true)
+-	conn.WriteCheckedRequest([]byte{38, 0, 2, 0, 0, 0, 0, 0}, third)
+-	if reply, err := third.Reply(); err != nil || Get16(reply[2:]) != 3 {
+-		t.Fatalf("direct reply %v: %v", reply, err)
++	if batch {
++		pair := conn.NewCheckedReplyBatch(2)
++		conn.NewRequestBatch([]byte{38, 0, 2, 0, 0, 0, 0, 0, 38, 0, 2, 0, 0, 0, 0, 0}, pair)
++		for i := 1; i >= 0; i-- {
++			if reply, err := pair.Cookie(i).Reply(); err != nil || len(reply) < 4 || Get16(reply[2:]) != uint16(i+2) {
++				t.Fatalf("batch reply %d: %v, %v", i, reply, err)
++			}
++		}
++	} else {
++		second := conn.NewCookie(true, true)
++		conn.WriteCheckedRequest([]byte{38, 0, 2, 0, 0, 0, 0, 0}, second)
++		if reply, err := second.Reply(); err != nil || Get16(reply[2:]) != 2 {
++			t.Fatalf("activation reply %v: %v", reply, err)
++		}
++		third := conn.NewCookie(true, true)
++		conn.WriteCheckedRequest([]byte{38, 0, 2, 0, 0, 0, 0, 0}, third)
++		if reply, err := third.Reply(); err != nil || Get16(reply[2:]) != 3 {
++			t.Fatalf("direct reply %v: %v", reply, err)
++		}
+ 	}
+ 	fourth := conn.NewCookie(true, true)
+ 	conn.NewRequest([]byte{43, 0, 1, 0}, fourth)

@@ -58,7 +58,7 @@ func (b *dbusBackend) actionNodePath(root NodeID, baseline Node, limit int) ([]N
 		if id == root {
 			break
 		}
-		parent := b.parents[objectIdentity{busName: id.BusName, objectPath: id.ObjectPath}]
+		parent := b.parents[id.BusName][id.ObjectPath]
 		id = NodeID{BusName: parent.busName, ObjectPath: parent.objectPath, Generation: root.Generation, Incarnation: b.incarnations[parent]}
 		if id.Incarnation == 0 {
 			id.Incarnation = 1

@@ -223,7 +223,11 @@ func TestInputStateX11ControlledIntegration(t *testing.T) {
 	}
 	keycode := func(symbol xproto.Keysym) byte {
 		t.Helper()
-		keyboard, err := readX11KeyboardMap(injector)
+		keys, err := stateKeycodeRange(injector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keyboard, err := keys.read(xproto.GetKeyboardMapping(injector, keys.first, keys.count))
 		if err != nil {
 			t.Fatalf("read keyboard mapping: %v", err)
 		}
@@ -294,5 +298,17 @@ func TestInputStateX11ControlledIntegration(t *testing.T) {
 	inject(xproto.ButtonRelease, 1)
 	if got, err := reader.MouseButtonState(ctx, 1); err != nil || got.State != StateReleased {
 		t.Fatalf("released left button = %+v, %v", got, err)
+	}
+}
+
+func TestStateKeyboardMapRejectsInvalidSetupBeforeRequest(t *testing.T) {
+	for _, tc := range []struct{ length, status, first, last byte }{
+		{39, 1, 8, 255}, {40, 0, 8, 255}, {40, 1, 21, 20}, {40, 1, 0, 255},
+	} {
+		setup := make([]byte, tc.length)
+		setup[0], setup[34], setup[35] = tc.status, tc.first, tc.last
+		if _, err := stateKeycodeRange(&xgb.Conn{SetupBytes: setup}); !errors.Is(err, ErrObservationUnavailable) {
+			t.Fatalf("setup %+v returned %v", tc, err)
+		}
 	}
 }

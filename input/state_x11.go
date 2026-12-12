@@ -9,6 +9,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+	"github.com/nskaggs/perfuncted/v2/internal/x11"
 )
 
 func (b *x11Observer) stateConnection(ctx context.Context) (*xgb.Conn, func(), error) {
@@ -31,7 +32,7 @@ func (b *x11Observer) stateConnection(ctx context.Context) (*xgb.Conn, func(), e
 			return nil, nil, err
 		}
 		var err error
-		conn, _, err = openXI2Connection(ctx, b.display)
+		conn, _, err = openXI2ConnectionFor(ctx, b.display, xi2StateQuery)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -112,13 +113,12 @@ func (b *x11Observer) KeyState(ctx context.Context, name string) (StateObservati
 		return StateObservation{}, err
 	}
 	defer closeConn()
-	mapping, err := requestX11KeyboardMap(conn)
+	keys, err := stateKeycodeRange(conn)
 	if err != nil {
 		return StateObservation{}, b.stateQueryError(ctx, err)
 	}
-	// Send the bitmap request while the keyboard mapping reply is in flight.
-	bitmap := xproto.QueryKeymap(conn)
-	keyboard, err := mapping.reply()
+	mapping, bitmap := xproto.QueryKeyboardState(conn, keys.first, keys.count)
+	keyboard, err := keys.read(mapping)
 	if err != nil {
 		return StateObservation{}, b.stateQueryError(ctx, err)
 	}
@@ -167,15 +167,24 @@ func (b *x11Observer) LockState(ctx context.Context, name string) (StateObservat
 		return StateObservation{}, err
 	}
 	defer closeConn()
-	mask, err := x11LockModifierMask(conn, canonical, keysym)
+	keys, err := stateKeycodeRange(conn)
 	if err != nil {
 		return StateObservation{}, b.stateQueryError(ctx, err)
 	}
-	setup := xproto.Setup(conn)
-	if setup == nil || len(setup.Roots) == 0 || conn.DefaultScreen < 0 || conn.DefaultScreen >= len(setup.Roots) {
+	screen, ok := x11.DefaultRootGeometry(conn)
+	if !ok {
 		return StateObservation{}, ErrObservationUnavailable
 	}
-	reply, err := xproto.QueryPointer(conn, setup.DefaultScreen(conn).Root).Reply()
+	mapping, modifiers, pointer := xproto.QueryLockState(conn, keys.first, keys.count, screen.Root)
+	keyboard, err := keys.read(mapping)
+	if err != nil {
+		return StateObservation{}, b.stateQueryError(ctx, err)
+	}
+	mask, err := x11LockModifierMask(keyboard, modifiers, canonical, keysym)
+	if err != nil {
+		return StateObservation{}, b.stateQueryError(ctx, err)
+	}
+	reply, err := pointer.Reply()
 	if err != nil {
 		return StateObservation{}, b.stateQueryError(ctx, err)
 	}
@@ -195,13 +204,9 @@ func (b *x11Observer) LockState(ctx context.Context, name string) (StateObservat
 	}, nil
 }
 
-func x11LockModifierMask(conn *xgb.Conn, name string, keysym xproto.Keysym) (uint16, error) {
+func x11LockModifierMask(keyboard x11KeyboardMap, modifiers xproto.GetModifierMappingCookie, name string, keysym xproto.Keysym) (uint16, error) {
 	// Resolve all lock symbols from the same keyboard mapping reply. A
 	// layout change must not mix old and new keycode assignments.
-	keyboard, err := readX11KeyboardMap(conn)
-	if err != nil {
-		return 0, err
-	}
 	requested := keyboard.keycodes([]xproto.Keysym{keysym})
 	if len(requested) == 0 {
 		return 0, ErrObservationUnsupported
@@ -220,7 +225,7 @@ func x11LockModifierMask(conn *xgb.Conn, name string, keysym xproto.Keysym) (uin
 		}
 	}
 
-	mapping, err := xproto.GetModifierMapping(conn).Reply()
+	mapping, err := modifiers.Reply()
 	if err != nil {
 		return 0, err
 	}
@@ -279,11 +284,11 @@ func (b *x11Observer) MouseButtonState(ctx context.Context, button int) (StateOb
 		return StateObservation{}, err
 	}
 	defer closeConn()
-	setup := xproto.Setup(conn)
-	if setup == nil || len(setup.Roots) == 0 || conn.DefaultScreen < 0 || conn.DefaultScreen >= len(setup.Roots) {
+	screen, ok := x11.DefaultRootGeometry(conn)
+	if !ok {
 		return StateObservation{}, ErrObservationUnavailable
 	}
-	reply, err := xproto.QueryPointer(conn, setup.DefaultScreen(conn).Root).Reply()
+	reply, err := xproto.QueryPointer(conn, screen.Root).Reply()
 	if err != nil {
 		return StateObservation{}, b.stateQueryError(ctx, err)
 	}
@@ -310,37 +315,35 @@ type x11KeyboardMap struct {
 	symbols []xproto.Keysym
 }
 
-type x11KeyboardMapRequest struct {
-	first  xproto.Keycode
-	count  int
-	cookie xproto.GetKeyboardMappingCookie
+func x11KeycodeBounds(conn *xgb.Conn) (xproto.Keycode, xproto.Keycode, error) {
+	first, last, ok := x11.KeyboardRange(conn)
+	if !ok {
+		return 0, 0, ErrObservationUnavailable
+	}
+	if last < first {
+		return 0, 0, ErrObservationUnsupported
+	}
+	if int(last)-int(first)+1 > 255 {
+		return 0, 0, ErrObservationUnavailable
+	}
+	return first, last, nil
 }
 
-func readX11KeyboardMap(conn *xgb.Conn) (x11KeyboardMap, error) {
-	request, err := requestX11KeyboardMap(conn)
+type x11KeycodeRange struct {
+	first xproto.Keycode
+	count byte
+}
+
+func stateKeycodeRange(conn *xgb.Conn) (x11KeycodeRange, error) {
+	first, last, err := x11KeycodeBounds(conn)
 	if err != nil {
-		return x11KeyboardMap{}, err
+		return x11KeycodeRange{}, ErrObservationUnavailable
 	}
-	return request.reply()
+	return x11KeycodeRange{first: first, count: byte(int(last) - int(first) + 1)}, nil
 }
 
-func requestX11KeyboardMap(conn *xgb.Conn) (x11KeyboardMapRequest, error) {
-	setup := xproto.Setup(conn)
-	if setup == nil || setup.MaxKeycode < setup.MinKeycode {
-		return x11KeyboardMapRequest{}, ErrObservationUnavailable
-	}
-	count := int(setup.MaxKeycode) - int(setup.MinKeycode) + 1
-	if count > 255 {
-		return x11KeyboardMapRequest{}, ErrObservationUnavailable
-	}
-	return x11KeyboardMapRequest{
-		first: setup.MinKeycode, count: count,
-		cookie: xproto.GetKeyboardMapping(conn, setup.MinKeycode, byte(count)),
-	}, nil
-}
-
-func (request x11KeyboardMapRequest) reply() (x11KeyboardMap, error) {
-	reply, err := request.cookie.Reply()
+func (keys x11KeycodeRange) read(cookie xproto.GetKeyboardMappingCookie) (x11KeyboardMap, error) {
+	reply, err := cookie.Reply()
 	if err != nil {
 		return x11KeyboardMap{}, err
 	}
@@ -348,10 +351,10 @@ func (request x11KeyboardMapRequest) reply() (x11KeyboardMap, error) {
 		return x11KeyboardMap{}, ErrObservationUnavailable
 	}
 	stride := int(reply.KeysymsPerKeycode)
-	if request.count*stride != len(reply.Keysyms) {
+	if int(keys.count)*stride != len(reply.Keysyms) {
 		return x11KeyboardMap{}, ErrObservationUnavailable
 	}
-	return x11KeyboardMap{first: request.first, stride: stride, symbols: reply.Keysyms}, nil
+	return x11KeyboardMap{first: keys.first, stride: stride, symbols: reply.Keysyms}, nil
 }
 
 func (m x11KeyboardMap) keycodes(symbols []xproto.Keysym) []xproto.Keycode {

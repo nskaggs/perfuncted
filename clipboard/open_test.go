@@ -6,6 +6,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/executil"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"io"
 	"net"
@@ -589,5 +590,21 @@ func TestClipboardOpenRuntimeUnreachableAndNoTools(t *testing.T) {
 func TestNewGnomeNativeClipboardForRuntimeRequiresSession(t *testing.T) {
 	if _, err := NewGnomeNativeClipboardForRuntime(env.FromEnviron(nil)); err == nil {
 		t.Fatal("NewGnomeNativeClipboardForRuntime succeeded without a session bus")
+	}
+}
+
+// A missing screen or an over-limit property must fail before reserving an
+// owner window or sending any request on the connection.
+func TestX11OwnerRequiresScreenAndPropertyCapacity(t *testing.T) {
+	setup := make([]byte, 80)
+	setup[0], setup[28] = 1, 1
+	xgb.Put16(setup[26:], 7) // 24-byte header plus four bytes of property data.
+	for _, tc := range []struct{ length, screen, size int }{
+		{26, 0, 1}, {79, 0, 1}, {80, 1, 1}, {80, 0, 5},
+	} {
+		conn := &xgb.Conn{SetupBytes: setup[:tc.length], DefaultScreen: tc.screen}
+		if id, _, err := createX11Owner(conn, tc.size); err == nil || id != 0 {
+			t.Fatalf("accepted owner %+v: id=%d, err=%v", tc, id, err)
+		}
 	}
 }

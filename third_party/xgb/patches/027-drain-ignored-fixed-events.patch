@@ -1,0 +1,76 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+index 18603804051bc6fe657ff8c8de465f682bdf6ac0..38171e63c8c91dd95a4f71d81994b1a47db4d1ed 100644
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -826,11 +826,20 @@ func (c *Conn) readUntil(reader *bufio.Reader, until *uint16, untilEvent bool) b
+ 		frameSize := 32
+ 		kind := ""
+ 		var maxPayload uint32
++		wireType := header[0]
+ 		switch {
+-		case header[0] == 1:
++		case wireType == 1:
+ 			kind, maxPayload = "reply", maxReplyPayload
+-		case header[0]&127 == 35:
++		case wireType&127 == 35:
+ 			kind, maxPayload = "GenericEvent", maxGenericEventPayload
++		case c.replyOnly && wireType > 1:
++			// This fixed-size event is already buffered. Checked requests
++			// only need to see native changes to the tracked properties.
++			if wireType == 28 {
++				c.observePropertyChange(header)
++			}
++			_, _ = reader.Discard(32)
++			continue
+ 		}
+ 		if kind != "" {
+ 			units, sizeErr := variableFrameUnits(header, maxPayload, kind)
+@@ -847,7 +856,6 @@ func (c *Conn) readUntil(reader *bufio.Reader, until *uint16, untilEvent bool) b
+ 		// Large replies can use a checked cookie that consumes the payload
+ 		// directly. Resolve that cookie before allocating the frame.
+ 		deferredReply := header[0] == 1 && frameSize >= 1<<20
+-		wireType := header[0]
+ 		var buf []byte
+ 		if deferredReply {
+ 			seq = Get16(header[2:])
+@@ -880,17 +888,8 @@ func (c *Conn) readUntil(reader *bufio.Reader, until *uint16, untilEvent bool) b
+ 				replyBytes = buf
+ 			}
+ 		default: // This is an event
+-			const propertyNotify = 28
+-			if wireType == propertyNotify {
+-				if tracked := c.propertyVersion.Load(); tracked != nil && Get32(buf[4:]) == tracked.window {
+-					property := Get32(buf[8:])
+-					for _, atom := range tracked.properties {
+-						if atom == property {
+-							tracked.version.Add(1)
+-							break
+-						}
+-					}
+-				}
++			if wireType == 28 {
++				c.observePropertyChange(buf)
+ 			}
+ 			// Use the constructor function for this event (like for errors,
+ 			// and is also auto generated) by looking it up by the event number.
+@@ -1019,6 +1018,20 @@ func readResponseFrame(reader io.Reader, size int) ([]byte, error) {
+ 	return frame, err
+ }
+
++func (c *Conn) observePropertyChange(header []byte) {
++	tracked := c.propertyVersion.Load()
++	if tracked == nil || Get32(header[4:]) != tracked.window {
++		return
++	}
++	property := Get32(header[8:])
++	for _, atom := range tracked.properties {
++		if atom == property {
++			tracked.version.Add(1)
++			return
++		}
++	}
++}
++
+ func (c *Conn) reportTruncatedFrame(kind string, err error) {
+ 	err = fmt.Errorf("xgb: truncated %s payload: %w", kind, err)
+ 	Logger.Printf("A read error is unrecoverable: %s", err)

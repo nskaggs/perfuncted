@@ -134,12 +134,12 @@ func finishKWinWindowOpen(ctx context.Context, addr string, pending <-chan kwinO
 
 // pfReceiver is the temporary D-Bus object that KWin scripts call back into.
 type pfReceiver struct {
-	ch          chan string
-	once        sync.Once
-	owner       string
-	selection   *kwinScriptSelection
-	close       *kwinCloseObservation
-	closeScript *kwinCloseScript
+	ch        chan string
+	once      sync.Once
+	owner     string
+	selection *kwinScriptSelection
+	close     *kwinCloseObservation
+	workflow  *kwinWorkflow
 }
 
 type kwinCloseObservation struct {
@@ -255,21 +255,30 @@ type kwinScriptOptions struct {
 	expectedOwner    *string
 	selection        *kwinScriptSelection
 	closeObservation *kwinCloseObservation
-	closeScript      *kwinCloseScript
+	workflow         *kwinWorkflow
 }
 
 //nolint:gocyclo // The script transaction owns load, start, replies, cancellation and bounded unload ordering.
 func (k *KWinScriptManager) runScriptTransaction(ctx context.Context, options kwinScriptOptions, buildJS func(destination, iface string) string) (result string, resultErr error) {
 	ctx = contextutil.Default(ctx)
-	startup := ctx //nolint:contextcheck // A reusable close script intentionally uses the startup context established by its owning workflow.
-	if options.closeScript != nil {
-		startup = options.closeScript.startup
+	startup := ctx //nolint:contextcheck // The owning workflow supplies the startup context for this reusable script.
+	if options.workflow != nil {
+		startup = options.workflow.startup
 	}
 	if err := startup.Err(); err != nil {
 		return "", err
 	}
 	if k == nil || k.conn == nil {
 		return "", fmt.Errorf("window/kwinscript: backend not initialised")
+	}
+	if options.workflow == nil {
+		if active, ok := ctx.Value(kwinWorkflowKey{}).(*kwinWorkflow); ok && active.actions && active.manager == k && active.startup != nil {
+			// A scripted lookup, such as fallback after a missing native ID,
+			// needs the compositor to finish the outstanding workflow callback.
+			if err := active.finish(); err != nil {
+				return "", err
+			}
+		}
 	}
 	var unload *dbus.Call
 	var cancelUnload context.CancelFunc
@@ -291,16 +300,20 @@ func (k *KWinScriptManager) runScriptTransaction(ctx context.Context, options kw
 	suffix = strconv.AppendUint(suffix, atomic.AddUint64(&kwinScriptSequence, 1), 10)
 	iface := "org.kde.pflist" + string(suffix)
 
-	var owner string
-	if err := k.conn.BusObject().CallWithContext(startup, "org.freedesktop.DBus.GetNameOwner", 0, k.serviceDestination()).Store(&owner); err != nil {
-		return "", fmt.Errorf("window/kwinscript: resolve compositor owner: %w", err)
+	// A peer-authenticated manager already targets a unique bus name.
+	// Keep every call and callback bound to that same connection.
+	owner := k.desktopOwner
+	if owner == "" {
+		if err := k.conn.BusObject().CallWithContext(startup, "org.freedesktop.DBus.GetNameOwner", 0, kwinScriptSvc).Store(&owner); err != nil {
+			return "", fmt.Errorf("window/kwinscript: resolve compositor owner: %w", err)
+		}
 	}
 	// A handle must not mutate a replacement compositor, even if it reports
 	// identical window metadata. All subsequent calls target this unique owner.
 	if options.expectedOwner != nil && *options.expectedOwner != owner {
 		return kwinScriptIdentityChangedResult, nil
 	}
-	recv := &pfReceiver{ch: make(chan string, 1), owner: owner, selection: options.selection, close: options.closeObservation, closeScript: options.closeScript}
+	recv := &pfReceiver{ch: make(chan string, 1), owner: owner, selection: options.selection, close: options.closeObservation, workflow: options.workflow}
 	methods := map[string]any{"ReportWindows": recv.ReportWindows}
 	if options.selection != nil {
 		methods["SelectWindows"] = recv.SelectWindows
@@ -308,8 +321,12 @@ func (k *KWinScriptManager) runScriptTransaction(ctx context.Context, options kw
 	if options.closeObservation != nil {
 		methods["ReportWindowClosed"] = recv.ReportWindowClosed
 	}
-	if options.closeScript != nil {
-		methods["NextClose"] = recv.NextClose
+	if options.workflow != nil {
+		method := "NextClose"
+		if options.workflow.actions {
+			method = "NextWindowAction"
+		}
+		methods[method] = recv.nextWindowAction
 	}
 	err := k.conn.ExportMethodTable(methods, "/", iface)
 	if err != nil {
@@ -355,10 +372,10 @@ func (k *KWinScriptManager) runScriptTransaction(ctx context.Context, options kw
 		return "", err
 	}
 
-	if options.closeScript != nil {
-		close(options.closeScript.ready)
+	if options.workflow != nil {
+		close(options.workflow.ready)
 		select {
-		case <-options.closeScript.finished:
+		case <-options.workflow.finished:
 			resultErr = ctx.Err()
 		case <-ctx.Done():
 			resultErr = ctx.Err()
@@ -845,12 +862,15 @@ func (k *KWinScriptManager) iterateWindows(ctx context.Context, activeOnly bool,
 	}
 }
 
-const kwinWindowSnapshot = `
+const kwinWindowSnapshotStart = `
 var target = %s;
-` + kwinWindowSnapshotRows + `
-%s
+` + kwinWindowSnapshotRows + "\n"
+
+const kwinWindowSnapshotReport = `
 callDBus(%q, '/', %q, 'ReportWindows', result || JSON.stringify(rows));
 `
+
+const kwinWindowSnapshot = kwinWindowSnapshotStart + "%s" + kwinWindowSnapshotReport
 
 const kwinWindowSelection = `
 function snapshot(target, activeOnly) {
@@ -1116,6 +1136,17 @@ func (k *KWinScriptManager) ResizeMatchingWindow(ctx context.Context, expected I
 func (k *KWinScriptManager) runMatchingWindowAction(ctx context.Context, expected Info, action string) (bool, error) {
 	const changed = kwinScriptIdentityChangedResult
 	id := expected.StableID()
+	ctx = contextutil.Default(ctx)
+	if workflow, ok := ctx.Value(kwinWorkflowKey{}).(*kwinWorkflow); ok && workflow.actions && !workflow.stopped() {
+		if action := workflowStateAction(action); action != 0 {
+			result, err := workflow.changeState(ctx, k, expected, action)
+			if err != nil || result == changed {
+				return false, err
+			}
+			err = kwinActionResultByID(id, result)
+			return err == nil, err
+		}
+	}
 	selector, _ := json.Marshal(id)
 	appID, _ := json.Marshal(expected.AppID)
 	class, _ := json.Marshal(expected.Class)
@@ -1359,7 +1390,7 @@ func (k *KWinScriptManager) ActivateWindowByID(ctx context.Context, id string) (
 // the same script, returning its identity for subsequent verification.
 func (k *KWinScriptManager) RequestCloseByID(ctx context.Context, id string) (Info, error) {
 	ctx = contextutil.Default(ctx)
-	if script, ok := ctx.Value(kwinCloseScriptKey{}).(*kwinCloseScript); ok && k != nil && k.desktopOwner != "" {
+	if script, ok := ctx.Value(kwinWorkflowKey{}).(*kwinWorkflow); ok && !script.actions && k != nil && k.desktopOwner != "" {
 		data, err := script.request(ctx, k, id)
 		if err != nil {
 			return Info{}, err
@@ -1401,6 +1432,10 @@ const kwinObserveCloseSelectedWindow = `
             if (watching) result = %q + JSON.stringify(rows);
 `
 
+const kwinCloseSnapshot = kwinWindowSnapshotStart + kwinCloseSelectedWindow + kwinWindowSnapshotReport
+const kwinObservedCloseSnapshot = kwinWindowSnapshotStart + kwinSelectedWindowGuard +
+	kwinObserveCloseSelectedWindow + kwinSelectedWindowResult + kwinWindowSnapshotReport
+
 func (k *KWinScriptManager) requestClose(ctx context.Context, id string, observation *kwinCloseObservation) (Info, bool, error) {
 	if id == "" {
 		return Info{}, false, ErrWindowNotFound
@@ -1409,13 +1444,12 @@ func (k *KWinScriptManager) requestClose(ctx context.Context, id string, observa
 	var owner string
 	data, err := k.runScriptTransaction(ctx, kwinScriptOptions{snapshotOwner: &owner, closeObservation: observation}, func(destination, iface string) string {
 		selector, _ := json.Marshal(id)
-		closeAction := fmt.Sprintf(kwinCloseSelectedWindow, strconv.IntSize-1, kwinScriptErrorPrefix)
 		if observation != nil {
-			closeAction = fmt.Sprintf(kwinSelectedWindowGuard, strconv.IntSize-1) +
-				fmt.Sprintf(kwinObserveCloseSelectedWindow, destination, iface, kwinObservingClose) +
-				fmt.Sprintf(kwinSelectedWindowResult, kwinScriptErrorPrefix)
+			return fmt.Sprintf(kwinObservedCloseSnapshot,
+				selector, "false", "selected = w;", strconv.IntSize-1, destination, iface, kwinObservingClose, kwinScriptErrorPrefix, destination, iface)
 		}
-		return fmt.Sprintf(kwinWindowSnapshot, selector, "false", "selected = w;", closeAction, destination, iface)
+		return fmt.Sprintf(kwinCloseSnapshot,
+			selector, "false", "selected = w;", strconv.IntSize-1, kwinScriptErrorPrefix, destination, iface)
 	})
 	if err != nil {
 		return Info{}, false, err

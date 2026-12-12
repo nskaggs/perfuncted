@@ -26,13 +26,11 @@ const WindowAttributesBatchLimit = 96
 // ReadWindowAttributes sends checked attribute requests in input order.
 func ReadWindowAttributes(c *xgb.Conn, windows []Window, dst []GetWindowAttributesCookie) {
 	const recordSize = 8
-	var storage [WindowAttributesBatchLimit]*xgb.Cookie
-	cookies := storage[:len(windows)]
-	c.NewCheckedReplyBatch(cookies)
+	cookies := checkedBatch(c, len(windows), WindowAttributesBatchLimit)
 	wire := make([]byte, len(windows)*recordSize)
 	for i, window := range windows {
 		encodeWindowAttributes(wire[i*recordSize:], window)
-		dst[i] = GetWindowAttributesCookie{cookies[i]}
+		dst[i] = GetWindowAttributesCookie{cookies.Cookie(i)}
 	}
 	c.NewRequestBatch(wire, cookies)
 }
@@ -60,8 +58,7 @@ func (cook GetWindowAttributesCookie) IsMappedClient() (bool, error) {
 // ReadRootMembership sends the advisory list followed by the fallback tree
 // and target attributes. Only use the latter replies if the list is absent.
 func ReadRootMembership(c *xgb.Conn, root, target Window, clientList Atom, limit uint32) (GetPropertyCookie, QueryTreeCookie, GetWindowAttributesCookie) {
-	var cookies [3]*xgb.Cookie
-	c.NewCheckedReplyBatch(cookies[:])
+	cookies := c.NewCheckedReplyBatch(3)
 	wire := make([]byte, getPropertyRequestSize+16)
 	encodeGetPropertyRequest(wire, false, root, clientList, AtomWindow, 0, limit)
 	tree := wire[getPropertyRequestSize:]
@@ -69,8 +66,8 @@ func ReadRootMembership(c *xgb.Conn, root, target Window, clientList Atom, limit
 	xgb.Put16(tree[2:], 2)
 	xgb.Put32(tree[4:], uint32(root))
 	encodeWindowAttributes(tree[8:], target)
-	c.NewRequestBatch(wire, cookies[:])
-	return GetPropertyCookie{cookies[0]}, QueryTreeCookie{cookies[1]}, GetWindowAttributesCookie{cookies[2]}
+	c.NewRequestBatch(wire, cookies)
+	return GetPropertyCookie{cookies.Cookie(0)}, QueryTreeCookie{cookies.Cookie(1)}, GetWindowAttributesCookie{cookies.Cookie(2)}
 }
 
 // WindowBoundsBatchLimit bounds three checked reads per selected window.
@@ -85,9 +82,7 @@ type WindowBoundsCookies struct {
 // ReadWindowBounds sends attributes, geometry and translation in stack order.
 func ReadWindowBounds(c *xgb.Conn, root Window, windows []Window, dst []WindowBoundsCookies) {
 	const recordSize = 32
-	var storage [WindowBoundsBatchLimit * 3]*xgb.Cookie
-	cookies := storage[:len(windows)*3]
-	c.NewCheckedReplyBatch(cookies)
+	cookies := checkedBatch(c, len(windows)*3, WindowBoundsBatchLimit*3)
 	wire := make([]byte, len(windows)*recordSize)
 	for i, window := range windows {
 		record := wire[i*recordSize:]
@@ -95,9 +90,9 @@ func ReadWindowBounds(c *xgb.Conn, root Window, windows []Window, dst []WindowBo
 		encodeWindowGeometryAndTranslation(record[8:], window, root)
 		base := i * 3
 		dst[i] = WindowBoundsCookies{
-			Attributes:  GetWindowAttributesCookie{cookies[base]},
-			Geometry:    GetGeometryCookie{cookies[base+1]},
-			Translation: TranslateCoordinatesCookie{cookies[base+2]},
+			Attributes:  GetWindowAttributesCookie{cookies.Cookie(base)},
+			Geometry:    GetGeometryCookie{cookies.Cookie(base + 1)},
+			Translation: TranslateCoordinatesCookie{cookies.Cookie(base + 2)},
 		}
 	}
 	c.NewRequestBatch(wire, cookies)
@@ -108,19 +103,17 @@ func ReadWindowBounds(c *xgb.Conn, root Window, windows []Window, dst []WindowBo
 func ReadWindowBatch(c *xgb.Conn, root Window, reads []WindowRead, dst []WindowReadCookies) {
 	const properties = 6
 	const recordSize = 8 + 16 + properties*getPropertyRequestSize
-	var storage [WindowReadBatchLimit * (2 + properties)]*xgb.Cookie
-	cookies := storage[:len(reads)*(2+properties)]
-	c.NewCheckedReplyBatch(cookies)
+	cookies := checkedBatch(c, len(reads)*(2+properties), WindowReadBatchLimit*(2+properties))
 	wire := make([]byte, len(reads)*recordSize)
 	for i, read := range reads {
 		record := wire[i*recordSize:]
 		encodeWindowGeometryAndTranslation(record, read.Window, root)
 		base := i * (2 + properties)
-		dst[i].Geometry = GetGeometryCookie{cookies[base]}
-		dst[i].Translation = TranslateCoordinatesCookie{cookies[base+1]}
+		dst[i].Geometry = GetGeometryCookie{cookies.Cookie(base)}
+		dst[i].Translation = TranslateCoordinatesCookie{cookies.Cookie(base + 1)}
 		for j, prop := range read.Properties {
 			encodeGetPropertyRequest(record[24+j*getPropertyRequestSize:], false, read.Window, prop.Property, prop.Type, 0, prop.Length)
-			dst[i].Properties[j] = GetPropertyCookie{cookies[base+2+j]}
+			dst[i].Properties[j] = GetPropertyCookie{cookies.Cookie(base + 2 + j)}
 		}
 	}
 	c.NewRequestBatch(wire, cookies)
@@ -130,25 +123,24 @@ func ReadWindowBatch(c *xgb.Conn, root Window, reads []WindowRead, dst []WindowR
 // client's geometry and properties. All replies use checked request cookies.
 func ReadWindowSnapshot(c *xgb.Conn, root Window, roots [2]PropertyRead, read WindowRead) ([2]GetPropertyCookie, WindowReadCookies) {
 	const geometryBytes = 24
-	var cookies [2 + 2 + 6]*xgb.Cookie
-	c.NewCheckedReplyBatch(cookies[:])
+	cookies := c.NewCheckedReplyBatch(2 + 2 + 6)
 	wire := make([]byte, geometryBytes+(len(roots)+len(read.Properties))*getPropertyRequestSize)
 	var rootReplies [len(roots)]GetPropertyCookie
 	for i, property := range roots {
 		encodeGetPropertyRequest(wire[i*getPropertyRequestSize:], false, root, property.Property, property.Type, 0, property.Length)
-		rootReplies[i] = GetPropertyCookie{cookies[i]}
+		rootReplies[i] = GetPropertyCookie{cookies.Cookie(i)}
 	}
 	record := wire[len(roots)*getPropertyRequestSize:]
 	encodeWindowGeometryAndTranslation(record, read.Window, root)
 	result := WindowReadCookies{
-		Geometry:    GetGeometryCookie{cookies[len(roots)]},
-		Translation: TranslateCoordinatesCookie{cookies[len(roots)+1]},
+		Geometry:    GetGeometryCookie{cookies.Cookie(len(roots))},
+		Translation: TranslateCoordinatesCookie{cookies.Cookie(len(roots) + 1)},
 	}
 	for i, property := range read.Properties {
 		encodeGetPropertyRequest(record[geometryBytes+i*getPropertyRequestSize:], false, read.Window, property.Property, property.Type, 0, property.Length)
-		result.Properties[i] = GetPropertyCookie{cookies[len(roots)+2+i]}
+		result.Properties[i] = GetPropertyCookie{cookies.Cookie(len(roots) + 2 + i)}
 	}
-	c.NewRequestBatch(wire, cookies[:])
+	c.NewRequestBatch(wire, cookies)
 	return rootReplies, result
 }
 

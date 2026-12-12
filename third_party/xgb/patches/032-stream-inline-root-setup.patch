@@ -1,0 +1,241 @@
+diff --git a/xgb/conn.go b/xgb/conn.go
+--- a/xgb/conn.go
++++ b/xgb/conn.go
+@@ -8,6 +8,7 @@
+ */
+
+ import (
++	"bufio"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -133,12 +134,20 @@
+ 		return err
+ 	}
+
+-	head := make([]byte, 8)
+-	if _, err = io.ReadFull(c.conn, head[0:8]); err != nil {
++	var head []byte
++	var input io.Reader = c.conn
++	if c.RootHeader != nil {
++		c.inlineReader = bufio.NewReaderSize(c.conn, 2048)
++		input = c.inlineReader
++		head = c.RootHeader[:8]
++	} else {
++		head = make([]byte, 8)
++	}
++	if _, err = io.ReadFull(input, head); err != nil {
+ 		return err
+ 	}
+ 	code := head[0]
+-	reasonLen := head[1]
++	reasonLen := int(head[1])
+ 	major := Get16(head[2:])
+ 	minor := Get16(head[4:])
+ 	dataLen := Get16(head[6:])
+@@ -147,13 +156,22 @@
+ 		return fmt.Errorf("x protocol version mismatch: %d.%d", major, minor)
+ 	}
+
++	if c.RootHeader != nil && code != 0 {
++		if code != 1 {
++			return errors.New("xgb: missing default screen")
++		}
++		return c.readRootSetup(int(dataLen) * 4)
++	}
+ 	buf = make([]byte, int(dataLen)*4+8, int(dataLen)*4+8)
+ 	copy(buf, head)
+-	if _, err = io.ReadFull(c.conn, buf[8:]); err != nil {
++	if _, err = io.ReadFull(input, buf[8:]); err != nil {
+ 		return err
+ 	}
+
+ 	if code == 0 {
++		if reasonLen > len(buf)-8 {
++			return io.ErrUnexpectedEOF
++		}
+ 		reason := buf[8 : 8+reasonLen]
+ 		return fmt.Errorf("x protocol authentication refused: %s",
+ 			string(reason))
+@@ -251,3 +269,52 @@
+ 	}
+ 	return nil
+ }
++
++// readRootSetup uses the inline reply reader for the variable-length setup
++// body. The selected screen's fixed header is the only data retained.
++func (c *Conn) readRootSetup(remaining int) error {
++	const screenSize = 40
++	r := c.inlineReader
++	take := func(n int, retain bool) error {
++		if n > remaining {
++			return io.ErrUnexpectedEOF
++		}
++		remaining -= n
++		if retain {
++			_, err := io.ReadFull(r, c.RootHeader[:n])
++			return err
++		}
++		_, err := r.Discard(n)
++		return err
++	}
++	// The eight-byte setup prefix was consumed before selecting this path.
++	h := c.RootHeader
++	if err := take(32, true); err != nil {
++		return err
++	}
++	c.setupResourceIdBase = Get32(h[4:])
++	c.setupResourceIdMask = Get32(h[8:])
++	if c.DefaultScreen < 0 || c.DefaultScreen >= int(h[20]) {
++		return errors.New("xgb: missing default screen")
++	}
++	if err := take(Pad(int(Get16(h[16:])))+8*int(h[21]), false); err != nil {
++		return err
++	}
++	for i := 0; i < c.DefaultScreen; i++ {
++		if err := take(screenSize, true); err != nil {
++			return err
++		}
++		for range int(h[39]) {
++			if err := take(8, true); err != nil {
++				return err
++			}
++			if err := take(24*int(Get16(h[2:])), false); err != nil {
++				return err
++			}
++		}
++	}
++	if err := take(screenSize, true); err != nil {
++		return err
++	}
++	return take(remaining, false)
++}
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -50,6 +50,7 @@
+ 	DisplayNumber int
+ 	DefaultScreen int
+ 	SetupBytes    []byte
++	RootHeader    *[40]byte // Only for connections opened with NewConnDisplayInlineRootContext.
+
+ 	setupResourceIdBase uint32
+ 	setupResourceIdMask uint32
+@@ -168,25 +169,31 @@
+ // NewConnDisplaySetupContext bounds the X11 dial and handshake with ctx.
+ // After setup, the caller owns the connection and its cancellation policy.
+ func NewConnDisplaySetupContext(ctx context.Context, display string) (*Conn, error) {
+-	return newConnDisplaySetupContext(ctx, display, false, false)
++	return newConnDisplaySetupContext(ctx, display, &Conn{})
+ }
+
+ // NewConnDisplayReplyOnlyContext opens a connection for checked requests only.
+ // It ignores unsolicited events and errors, and must not be used for event
+ // observation or unchecked requests.
+ func NewConnDisplayReplyOnlyContext(ctx context.Context, display string) (*Conn, error) {
+-	return newConnDisplaySetupContext(ctx, display, true, false)
++	return newConnDisplaySetupContext(ctx, display, &Conn{replyOnly: true})
+ }
+
+ // NewConnDisplayInlineContext opens a private checked connection whose caller drains replies.
+ func NewConnDisplayInlineContext(ctx context.Context, display string) (*Conn, error) {
+-	return newConnDisplaySetupContext(ctx, display, true, true)
++	return newConnDisplaySetupContext(ctx, display, &Conn{replyOnly: true, inlineResponses: true})
++}
++
++// NewConnDisplayInlineRootContext retains the default screen header instead
++// of SetupBytes. Only for private reply clients that never call xproto.Setup.
++func NewConnDisplayInlineRootContext(ctx context.Context, display string) (*Conn, error) {
++	return newConnDisplaySetupContext(ctx, display, &Conn{inlineResponses: true, replyOnly: true, RootHeader: new([40]byte)})
+ }
+
+ // NewConnDisplayInlineEventContext opens a private serial connection for
+ // a requestor which alternates checked replies and native events.
+ func NewConnDisplayInlineEventContext(ctx context.Context, display string) (*Conn, error) {
+-	conn, err := newConnDisplaySetupContext(ctx, display, false, true)
++	conn, err := newConnDisplaySetupContext(ctx, display, &Conn{inlineResponses: true})
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -194,14 +201,13 @@
+ 	return conn, nil
+ }
+
+-func newConnDisplaySetupContext(ctx context.Context, display string, replyOnly, inlineResponses bool) (*Conn, error) {
++func newConnDisplaySetupContext(ctx context.Context, display string, c *Conn) (*Conn, error) {
+ 	if ctx == nil {
+ 		return nil, errors.New("xgb: nil connection context")
+ 	}
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+-	c := &Conn{replyOnly: replyOnly, inlineResponses: inlineResponses}
+ 	setupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+ 	defer cancel()
+ 	if err := c.connectContext(setupCtx, display); err != nil {
+@@ -365,7 +371,7 @@
+ 	if c.inlineResponses {
+ 		if !c.replyOnly {
+ 			c.inlineReader = bufio.NewReaderSize(c.conn, 1024)
+-		} else {
++		} else if c.inlineReader == nil {
+ 			c.inlineReader = bufio.NewReader(c.conn)
+ 		}
+ 		return c, nil
+diff --git a/xgb/context_abort_more_test.go b/xgb/context_abort_more_test.go
+--- a/xgb/context_abort_more_test.go
++++ b/xgb/context_abort_more_test.go
+@@ -1,6 +1,8 @@
+ package xgb
+
+ import (
++	"bufio"
++	"bytes"
+ 	"context"
+ 	"errors"
+ 	"io"
+@@ -160,3 +162,44 @@
+ 		t.Fatal("fake X server blocked")
+ 	}
+ }
++
++func TestInlineRootSetupDrainsOnlyDeclaredFrame(t *testing.T) {
++	// Start at the fixed body following the eight-byte setup prefix.
++	const first = 32 + 4 + 8
++	const second = first + 40 + 8 + 2*24
++	body := make([]byte, second+40+8192)
++	Put32(body[4:], 0x1000000)
++	Put32(body[8:], 0x3ffff)
++	Put16(body[16:], 3)
++	body[20], body[21] = 2, 1
++	body[first+39] = 1
++	Put16(body[first+40+2:], 2)
++	Put32(body[second:], 173)
++	Put16(body[second+20:], 1280)
++	Put16(body[second+22:], 960)
++	body[second+38] = 24
++
++	open := func(data []byte) *Conn {
++		return &Conn{DefaultScreen: 1, RootHeader: new([40]byte),
++			inlineReader: bufio.NewReaderSize(bytes.NewReader(data), 128)}
++	}
++	c := open(append(body, 89))
++	if err := c.readRootSetup(len(body)); err != nil {
++		t.Fatal(err)
++	}
++	if !bytes.Equal(c.RootHeader[:], body[second:second+40]) ||
++		c.setupResourceIdBase != 0x1000000 || c.setupResourceIdMask != 0x3ffff {
++		t.Fatal("incorrect screen or resource IDs")
++	}
++	if next, err := c.inlineReader.ReadByte(); err != nil || next != 89 {
++		t.Fatalf("following frame byte = %d, %v", next, err)
++	}
++	for _, size := range []int{31, first - 1, first + 39, first + 47, second - 1, second + 39} {
++		if err := open(body).readRootSetup(size); !errors.Is(err, io.ErrUnexpectedEOF) {
++			t.Errorf("declared length %d: %v", size, err)
++		}
++	}
++	if err := open(body[:len(body)-1]).readRootSetup(len(body)); err == nil {
++		t.Fatal("accepted truncated visual tail")
++	}
++}

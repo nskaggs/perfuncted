@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -268,6 +269,7 @@ type extCmdClipboard struct {
 }
 
 type boundClipboardObserver struct {
+	prefix           []byte
 	session          *wl.Session
 	device           *waylandClipboardDevice
 	socket           os.FileInfo
@@ -394,7 +396,7 @@ func (c *extCmdClipboard) GetPrimary(ctx context.Context) (string, error) {
 func (c *extCmdClipboard) getSelection(ctx context.Context, args []string, primary bool) (string, error) {
 	ctx = contextutil.Default(ctx)
 	if observer := c.wayland.Load(); c.nativeWaylandReads && observer != nil && ctx.Err() == nil {
-		value, handled, err := observer.read(ctx, primary)
+		value, handled, err := observer.read(ctx, primary, &waylandRead{})
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("clipboard get: %w", ctx.Err())
 		}
@@ -485,6 +487,41 @@ func (c *extCmdClipboard) Set(ctx context.Context, text string) error {
 	return nil
 }
 
+// validClipboardText divides large values at rune boundaries so the parent
+// can validate them before submitting a frame to the reusable owner. Each
+// span must be valid on its own, including any stray continuation bytes.
+func validClipboardText(text string) bool {
+	const (
+		minSpan    = 256 << 10
+		maxWorkers = 4
+	)
+	// Go already scans ASCII a word at a time. Keep that path when
+	// the prefix is entirely ASCII, even if later bytes are not.
+	if len(text) < 2*minSpan || strings.IndexFunc(text[:1024], func(r rune) bool { return r >= utf8.RuneSelf }) < 0 {
+		return utf8.ValidString(text)
+	}
+	workers := min(runtime.GOMAXPROCS(0), maxWorkers, len(text)/minSpan)
+	if workers == 1 {
+		return utf8.ValidString(text)
+	}
+
+	var group sync.WaitGroup
+	var valid [maxWorkers]bool
+	for i := range workers - 1 {
+		end := len(text) / (workers - i)
+		limit := min(len(text), end+utf8.UTFMax-1)
+		for end < limit && !utf8.RuneStart(text[end]) {
+			end++
+		}
+		part := text[:end]
+		text = text[end:]
+		group.Go(func() { valid[i] = utf8.ValidString(part) })
+	}
+	valid[workers-1] = utf8.ValidString(text)
+	group.Wait()
+	return !slices.Contains(valid[:workers], false)
+}
+
 // setWayland starts a foreground clipboard owner and returns after the
 // compositor advertises the selection. wl-copy cannot exit until its selection
 // is replaced or the process is stopped, while the caller cannot send the
@@ -496,7 +533,7 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("clipboard set: %w", err)
 	}
-	if c.reuseWaylandOwner && c.nativeOwnerExecutable != "" && c.observerSocketInfo != nil && utf8.ValidString(text) {
+	if c.reuseWaylandOwner && c.nativeOwnerExecutable != "" && c.observerSocketInfo != nil && validClipboardText(text) {
 		if handled, err := c.setWithReusableWaylandOwner(ctx, text); handled {
 			return err
 		}
@@ -689,7 +726,8 @@ func (c *extCmdClipboard) readBoundSelection(ctx context.Context, primary bool) 
 		return "", false, nil
 	}
 	updates := observer.device.updates
-	value, err := readWaylandClipboardOffer(ctx, observer.session.RoundTripUnpublished, offer.ID(), mime, readMappedWaylandClipboardText)
+	transfer := waylandRead{observer: observer}
+	value, err := transfer.readOffer(ctx, observer.session.RoundTripUnpublished, offer.ID(), mime)
 	if err != nil {
 		return "", true, err
 	}
@@ -699,6 +737,7 @@ func (c *extCmdClipboard) readBoundSelection(ctx context.Context, primary bool) 
 	if err := ctx.Err(); err != nil {
 		return "", true, fmt.Errorf("clipboard get: %w", err)
 	}
+	observer.device.lastSize = len(value)
 	retain = true
 	return value, true, nil
 }
@@ -830,12 +869,18 @@ func startNativeClipboardOwner(ctx context.Context, executable string, args, env
 	defer child.Close()
 	cmd := executil.CommandContext(context.WithoutCancel(ctx), executable, args...)
 	cmd.Env = environment
-	ownerEnv := cmd.Environ()
+	// Start validates and deduplicates the environment. Check the original
+	// snapshot for an explicit CPU limit without preparing it twice.
+	ownerEnv := environment
+	if ownerEnv == nil {
+		ownerEnv = os.Environ()
+	}
 	if !slices.ContainsFunc(ownerEnv, func(entry string) bool { return strings.HasPrefix(entry, "GOMAXPROCS=") }) {
 		// The owner spends most of its lifetime waiting on the compositor.
 		// Set the default before exec so runtime initialization uses it too.
-		ownerEnv = append(ownerEnv, "GOMAXPROCS=1")
-		cmd.Env = ownerEnv
+		cmd.Env = make([]string, len(ownerEnv)+1)
+		copy(cmd.Env, ownerEnv)
+		cmd.Env[len(ownerEnv)] = "GOMAXPROCS=1"
 	}
 	if input != nil {
 		cmd.Stdin = input

@@ -16,25 +16,21 @@ func GetPropertyBatch(c *xgb.Conn, reads []PropertyRead, dst []GetPropertyCookie
 	if len(reads) == 0 {
 		return
 	}
-	var storage [PropertyReadBatchLimit]*xgb.Cookie
 	wire := make([]byte, len(reads)*getPropertyRequestSize)
-	cookies := storage[:len(reads)]
-	c.NewCheckedReplyBatch(cookies)
+	cookies := checkedBatch(c, len(reads), PropertyReadBatchLimit)
 	encodePropertyReads(wire, reads, dst, cookies)
 	c.NewRequestBatch(wire, cookies)
 }
 
 // GetGeometryAndProperties sends checked property reads followed by a geometry read.
 func GetGeometryAndProperties(c *xgb.Conn, drawable Drawable, reads []PropertyRead, dst []GetPropertyCookie) GetGeometryCookie {
-	var storage [PropertyReadBatchLimit + 1]*xgb.Cookie
 	propertyBytes := len(reads) * getPropertyRequestSize
 	wire := make([]byte, propertyBytes+8)
-	cookies := storage[:len(reads)+1]
-	c.NewCheckedReplyBatch(cookies)
+	cookies := checkedBatch(c, len(reads)+1, PropertyReadBatchLimit+1)
 	encodePropertyReads(wire, reads, dst, cookies)
 	encodeGeometryRead(wire[propertyBytes:], drawable)
 	c.NewRequestBatch(wire, cookies)
-	return GetGeometryCookie{cookies[len(reads)]}
+	return GetGeometryCookie{cookies.Cookie(len(reads))}
 }
 
 // CompletedProperty stores a checked result and owns the reply frame through
@@ -83,7 +79,35 @@ func ReadInlineProperties(c *xgb.Conn, reads []PropertyRead, dst []CompletedProp
 	if !c.ReadInlineBatch(request[:size], replies[:count]) {
 		return false
 	}
-	for i := range reads {
+	completeProperties(dst[:len(reads)], replies[:len(reads)])
+	if geometry != nil {
+		*geometry = CompletedGeometry(replies[len(reads)])
+	}
+	return true
+}
+
+// SendEventAndReadInlineProperties fences a checked SendEvent with a bounded
+// batch of checked property replies. Read errors belong to their own replies.
+func SendEventAndReadInlineProperties(c *xgb.Conn, event [44]byte, reads []PropertyRead, dst []CompletedProperty) (bool, error) {
+	const limit = 3
+	if len(reads) == 0 || len(reads) > limit {
+		return false, nil
+	}
+	var request [44 + limit*getPropertyRequestSize]byte
+	copy(request[:], event[:])
+	for i, read := range reads {
+		encodeGetPropertyRequest(request[44+i*getPropertyRequestSize:], false, read.Window, read.Property, read.Type, 0, read.Length)
+	}
+	var replies [limit + 1]xgb.InlineReply
+	if !c.ReadInlineBatchAfterVoid(request[:44+len(reads)*getPropertyRequestSize], replies[:1+len(reads)]) {
+		return false, nil
+	}
+	completeProperties(dst[:len(reads)], replies[1:1+len(reads)])
+	return true, replies[0].Err
+}
+
+func completeProperties(dst []CompletedProperty, replies []xgb.InlineReply) {
+	for i := range dst {
 		var result CompletedProperty
 		result.err = replies[i].Err
 		if result.err == nil {
@@ -91,10 +115,6 @@ func ReadInlineProperties(c *xgb.Conn, reads []PropertyRead, dst []CompletedProp
 		}
 		dst[i] = result
 	}
-	if geometry != nil {
-		*geometry = CompletedGeometry(replies[len(reads)])
-	}
-	return true
 }
 
 func encodeGeometryRead(record []byte, drawable Drawable) {
@@ -103,10 +123,10 @@ func encodeGeometryRead(record []byte, drawable Drawable) {
 	xgb.Put32(record[4:], uint32(drawable))
 }
 
-func encodePropertyReads(wire []byte, reads []PropertyRead, dst []GetPropertyCookie, cookies []*xgb.Cookie) {
+func encodePropertyReads(wire []byte, reads []PropertyRead, dst []GetPropertyCookie, cookies xgb.CheckedReplyBatch) {
 	for i, read := range reads {
 		encodeGetPropertyRequest(wire[i*getPropertyRequestSize:], false, read.Window, read.Property, read.Type, 0, read.Length)
-		dst[i] = GetPropertyCookie{cookies[i]}
+		dst[i] = GetPropertyCookie{cookies.Cookie(i)}
 	}
 }
 
@@ -121,14 +141,19 @@ func InternAtomBatch(c *xgb.Conn, names []string, dst []InternAtomCookie) {
 		size += 8 + xgb.Pad(len(name))
 	}
 	wire := make([]byte, size)
-	var storage [32]*xgb.Cookie
-	cookies := storage[:len(names)]
+	cookies := checkedBatch(c, len(names), 32)
 	remaining := wire
 	for i, name := range names {
 		n := encodeInternAtomRequest(remaining, false, uint16(len(name)), name)
 		remaining = remaining[n:]
-		cookies[i] = c.NewCookie(true, true)
-		dst[i] = InternAtomCookie{cookies[i]}
+		dst[i] = InternAtomCookie{cookies.Cookie(i)}
 	}
 	c.NewRequestBatch(wire, cookies)
+}
+
+func checkedBatch(c *xgb.Conn, count, limit int) xgb.CheckedReplyBatch {
+	if count > limit {
+		panic("xproto: reply batch exceeds request limit")
+	}
+	return c.NewCheckedReplyBatch(count)
 }

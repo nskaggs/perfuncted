@@ -1033,6 +1033,7 @@ func TestXTestKeyboardSetupFailsClosedOnMissingOrInvertedKeycodeRange(t *testing
 	}{
 		{"missing", nil},
 		{"inverted", &xproto.SetupInfo{MinKeycode: 12, MaxKeycode: 8}},
+		{"wrapped count", &xproto.SetupInfo{MinKeycode: 0, MaxKeycode: 255}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, events := newTestXTestBackend(t, 1, []xproto.Keysym{0x61}, nil)
@@ -2263,7 +2264,7 @@ func TestEnsureKeymapPrefersATypableLevelForARepeatedKeysym(t *testing.T) {
 	if got.level > maxTypableLevel {
 		t.Fatalf("keysym 'a' resolved to level %d, which cannot be expressed; a typable occurrence existed", got.level)
 	}
-	if _, err := b.levelModifiers(got.level); err != nil {
+	if _, err := b.levelModifiers(int(got.level)); err != nil {
 		t.Fatalf("the resolved level %d is not expressible: %v", got.level, err)
 	}
 	if _, _, err := b.keycodeAndLevel('a'); err != nil {

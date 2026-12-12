@@ -658,8 +658,8 @@ func TestSnapshotRejectsGenerationInvalidatedDuringCacheLoad(t *testing.T) {
 	if len(snapshot.Nodes) != 0 || snapshot.Root.Name != "" {
 		t.Fatalf("snapshot exposed retired cache data: %+v", snapshot)
 	}
-	if len(backend.cache) != 0 || len(backend.cacheItems) != 0 || len(backend.cacheApps) != 0 {
-		t.Fatalf("generation change retained local or provider cache state: snapshots=%d items=%d apps=%d", len(backend.cache), len(backend.cacheItems), len(backend.cacheApps))
+	if len(backend.cache) != 0 || countTestCacheItems(backend.cacheItems) != 0 || len(backend.cacheApps) != 0 {
+		t.Fatalf("generation change retained local or provider cache state: snapshots=%d items=%d apps=%d", len(backend.cache), countTestCacheItems(backend.cacheItems), len(backend.cacheApps))
 	}
 	provider.mu.Lock()
 	calls := provider.calls

@@ -53,6 +53,9 @@ func FindByTitle(ctx context.Context, m Manager, substr string) (Info, error) {
 
 // FindByID returns the window with the given stable ID.
 func FindByID(ctx context.Context, m Manager, id uint64) (Info, error) {
+	if sway, ok := m.(*SwayManager); ok && sway != nil {
+		return sway.findWindowInCurrentTree(ctx, id)
+	}
 	return find(ctx, m, CompileMatch(Match{ID: &id}), fmt.Sprintf("id=%d", id))
 }
 

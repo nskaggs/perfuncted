@@ -31,6 +31,19 @@
     "023-prefetch-root-membership.patch",
     "024-track-server-property-notifications.patch",
     "025-prefetch-exact-root-child.patch",
-    "026-reconcile-checked-reply-performance.patch"
+    "026-reconcile-checked-reply-performance.patch",
+    "027-drain-ignored-fixed-events.patch",
+    "028-fence-checked-move-with-property-reads.patch",
+    "029-inline-atom-completion.patch",
+    "030-stream-private-image-replies.patch",
+    "031-defer-shared-image-frame-allocation.patch",
+    "032-stream-inline-root-setup.patch",
+    "033-preserve-root-keycode-bounds.patch",
+    "034-buffer-authority-records.patch",
+    "035-reuse-inline-mutation-replies.patch",
+    "036-share-checked-intern-atom-completion.patch",
+    "037-write-checked-reply-slots.patch",
+    "038-coalesce-checked-root-property-changes.patch",
+    "039-batch-checked-input-queries.patch"
   ]
 }
