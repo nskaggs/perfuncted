@@ -2,9 +2,11 @@ package screen
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -29,6 +31,7 @@ var (
 	defaultWlrCacheTTL = 5 * time.Minute
 	errWlrClosed       = errors.New("screen/wlr: backend is closed")
 	errWlrRegionFrame  = errors.New("screen/wlr: regional frame does not match stable output geometry")
+	errWlrRegionSize   = errors.New("screen/wlr: scaled regional buffer has unexpected dimensions")
 )
 
 // bufInfo describes the raw buffer provided by the compositor (format, dims).
@@ -93,10 +96,12 @@ type WlrScreencopyBackend struct {
 	mgrProxy *wlRawProxy
 	desktop  wlrDesktopGeometry
 
-	// pooled shared-memory mmap to avoid creating/munmapping on every capture
-	cachedBuf []byte
-	cachedFd  *os.File
-	cachedBI  bufInfo
+	// Shared memory and its pool are reused while ctx and the frame layout
+	// stay the same.
+	cachedPool *wl.ShmPool
+	cachedBuf  []byte
+	cachedFd   *os.File
+	cachedBI   bufInfo
 }
 
 // NewWlrScreencopyBackendWithConnector constructs a backend with an injectable
@@ -241,6 +246,9 @@ func (b *WlrScreencopyBackend) withWlrContextContext(ctx context.Context, fn fun
 	}
 	if fnErr != nil {
 		b.retireConnection()
+		// An interrupted copy can still be writing through the server's
+		// descriptor. Do not give its storage to the next connection.
+		b.releaseCaptureBuffer()
 		return fnErr
 	}
 	b.lastUsed = time.Now()
@@ -422,17 +430,21 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 				return err
 			}
 			geometry.region = region
+			geometry.regionScale = 1
 		} else if verifyDesktop {
 			var err error
 			geometryVersion, err = b.prepareOutputGeometry(operationCtx, wlctx, geometry.singleOutput)
 			if err != nil {
 				return err
 			}
+			if !geometry.verifiedRegion.Empty() {
+				region, geometry.regionScale = b.directDesktopRegion(geometry.verifiedRegion)
+				geometry.region = region
+			}
 		}
 		frameProxy := &wlRawProxy{}
 		wlctx.Register(frameProxy)
 		var frameCreated bool
-		var pool *wl.ShmPool
 		var buf *wl.Buffer
 		defer func() { //nolint:contextcheck // cleanup intentionally uses an independent bounded context.
 			if frameCreated {
@@ -441,10 +453,6 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 			if buf != nil {
 				_ = buf.DestroyContext(cleanupContext())
 				wl.Unregister(wlctx, buf)
-			}
-			if pool != nil {
-				_ = pool.DestroyContext(cleanupContext())
-				wl.Unregister(wlctx, pool)
 			}
 			wl.Unregister(wlctx, frameProxy)
 		}()
@@ -498,7 +506,10 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 		if failed || ready {
 			return fmt.Errorf("screen/wlr: compositor sent frame.ready before copy")
 		}
-		if !region.Empty() && (bi.width != uint32(region.Dx()) || bi.height != uint32(region.Dy())) {
+		if !region.Empty() && (bi.width != uint32(region.Dx())*geometry.regionScale || bi.height != uint32(region.Dy())*geometry.regionScale) {
+			if geometry.regionScale > 1 {
+				return errWlrRegionSize
+			}
 			return errWlrRegionFrame
 		}
 
@@ -512,6 +523,13 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 		if b.cachedBuf != nil && b.cachedBI == bi && len(b.cachedBuf) >= size {
 			pixels = b.cachedBuf[:size]
 		} else {
+			if b.cachedPool != nil {
+				if err := b.cachedPool.DestroyContext(operationCtx); err != nil {
+					return fmt.Errorf("screen/wlr: destroy previous pool: %w", err)
+				}
+				wl.Unregister(wlctx, b.cachedPool)
+				b.cachedPool = nil
+			}
 			b.releaseCaptureBuffer()
 			f, createErr := shmutil.CreateFile(int64(size))
 			if createErr != nil {
@@ -528,12 +546,15 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 			pixels = b.cachedBuf[:size]
 		}
 
-		pool, createPoolErr := b.shm.CreatePoolContext(operationCtx, int(b.cachedFd.Fd()), int32(size))
-		if createPoolErr != nil {
-			return fmt.Errorf("screen/wlr: create_pool: %w", createPoolErr)
+		if b.cachedPool == nil {
+			pool, err := b.shm.CreatePoolContext(operationCtx, int(b.cachedFd.Fd()), int32(size))
+			if err != nil {
+				return fmt.Errorf("screen/wlr: create_pool: %w", err)
+			}
+			b.cachedPool = pool
 		}
 
-		buf, createBufferErr := pool.CreateBufferContext(operationCtx, 0, int32(bi.width), int32(bi.height), int32(bi.stride), bi.format)
+		buf, createBufferErr := b.cachedPool.CreateBufferContext(operationCtx, 0, int32(bi.width), int32(bi.height), int32(bi.stride), bi.format)
 		if createBufferErr != nil {
 			return fmt.Errorf("screen/wlr: create_buffer: %w", createBufferErr)
 		}
@@ -586,15 +607,16 @@ func (b *WlrScreencopyBackend) Grab(ctx context.Context, rect image.Rectangle) (
 	if !rect.Empty() {
 		geometry = &wlrCaptureGeometry{region: rect}
 	}
+	buffer := contextutil.ScreenWatchCaptureBuffer(ctx)
 	decode := func(pixels []byte, bi bufInfo) error {
 		if geometry != nil && !geometry.region.Empty() {
-			crop := decodeBGRA(pixels, int(bi.width), int(bi.height), int(bi.stride))
+			crop := decodeBGRAInto(pixels, int(bi.width), int(bi.height), int(bi.stride), buffer)
 			crop.Rect = geometry.region
 			outImg = crop
 			return nil
 		}
 		if rect.Dx() <= 0 || rect.Dy() <= 0 {
-			outImg = decodeBGRA(pixels, int(bi.width), int(bi.height), int(bi.stride))
+			outImg = decodeBGRAInto(pixels, int(bi.width), int(bi.height), int(bi.stride), buffer)
 			return nil
 		}
 		scale := int(b.scale)
@@ -602,7 +624,7 @@ func (b *WlrScreencopyBackend) Grab(ctx context.Context, rect image.Rectangle) (
 			scale = 1
 		}
 		phys := logicalRectToPhysical(rect, scale)
-		outImg = decodeBGRARect(pixels, int(bi.width), int(bi.height), int(bi.stride), phys)
+		outImg = decodeBGRARectInto(pixels, int(bi.width), int(bi.height), int(bi.stride), phys, buffer)
 		return nil
 	}
 	err := b.captureOutput(ctx, geometry, decode)
@@ -619,13 +641,138 @@ func (b *WlrScreencopyBackend) Grab(ctx context.Context, rect image.Rectangle) (
 // GrabVerified maps a desktop rectangle into the selected output's frame using
 // stable compositor geometry. The frame must have exact integer pixel scale.
 func (b *WlrScreencopyBackend) GrabVerified(ctx context.Context, rect image.Rectangle) (find.VerifiedTemplateCapture, error) {
-	if b == nil || rect.Empty() {
-		return find.VerifiedTemplateCapture{}, fmt.Errorf("%w: empty Wlr capture region", find.ErrUnverifiedCaptureGeometry)
-	}
 	var scale uint32
-	var outImg image.Image
+	var outImg *image.RGBA
 	var geometry wlrCaptureGeometry
-	if err := b.captureOutput(ctx, &geometry, func(pixels []byte, bi bufInfo) error {
+	err := b.withVerifiedPixels(ctx, rect, &geometry, func(pixels []byte, bi bufInfo, physical image.Rectangle, pixelScale uint32) error {
+		scale = pixelScale
+		outImg = decodeBGRARect(pixels, int(bi.width), int(bi.height), int(bi.stride), physical)
+		if outImg.Bounds().Size() != physical.Size() {
+			return fmt.Errorf("%w: Wlr pixel crop does not cover %v", find.ErrUnverifiedCaptureGeometry, physical)
+		}
+		return nil
+	})
+	if err != nil {
+		return find.VerifiedTemplateCapture{}, err
+	}
+	// Regional frames begin at zero. Preserve the output-local pixel bounds
+	// that the same crop would have in a full output frame.
+	if !geometry.region.Empty() {
+		outImg.Rect = outImg.Rect.Add(geometry.region.Min.Mul(int(scale)))
+	}
+	img, err := requireCapturedImage("wlr", outImg)
+	if err != nil {
+		return find.VerifiedTemplateCapture{}, err
+	}
+	return find.VerifiedTemplateCapture{Image: img, DesktopRect: rect, PixelScale: int(scale)}, nil
+}
+
+// SampleVerifiedPixels reads desktop points in order from one verified output frame.
+func (b *WlrScreencopyBackend) SampleVerifiedPixels(ctx context.Context, rect image.Rectangle, points []image.Point) ([]color.RGBA, error) {
+	ctx = contextutil.Default(ctx)
+	out := make([]color.RGBA, len(points))
+	err := b.withVerifiedPixels(ctx, rect, &wlrCaptureGeometry{}, func(pixels []byte, bi bufInfo, physical image.Rectangle, scale uint32) error {
+		stride := int(bi.stride)
+		for i, point := range points {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !point.In(rect) {
+				return fmt.Errorf("%w: Wlr point %v is outside capture region %v", find.ErrUnverifiedCaptureGeometry, point, rect)
+			}
+			x := physical.Min.X + (point.X-rect.Min.X)*int(scale)
+			y := physical.Min.Y + (point.Y-rect.Min.Y)*int(scale)
+			offset := y*stride + x*4
+			out[i] = color.RGBA{R: pixels[offset+2], G: pixels[offset+1], B: pixels[offset], A: 255}
+		}
+		return ctx.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// FindExactColor searches the verified frame without converting or copying its pixels.
+func (b *WlrScreencopyBackend) FindExactColor(ctx context.Context, rect image.Rectangle, target color.RGBA) (image.Point, bool, error) {
+	ctx = contextutil.Default(ctx)
+	var point image.Point
+	var found bool
+	want := uint32(target.R)<<16 | uint32(target.G)<<8 | uint32(target.B)
+	err := b.withVerifiedPixels(ctx, rect, &wlrCaptureGeometry{}, func(pixels []byte, bi bufInfo, physical image.Rectangle, scale uint32) error {
+		size, geometryErr := captureBufferSize(bi.width, bi.height, bi.stride)
+		if geometryErr != nil || size != len(pixels) {
+			return fmt.Errorf("%w: inconsistent Wlr buffer geometry", find.ErrInvalidFrame)
+		}
+		stride := int(bi.stride)
+		for y := physical.Min.Y; y < physical.Max.Y; y++ {
+			row := pixels[y*stride+physical.Min.X*4 : y*stride+physical.Max.X*4]
+			const bytesPerCheck = 128 * 4
+			for start := 0; start < len(row); start += bytesPerCheck {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				chunk := row[start:min(start+bytesPerCheck, len(row))]
+				for off := 0; off < len(chunk); off += 4 {
+					if binary.LittleEndian.Uint32(chunk[off:off+4])&0xffffff == want {
+						point = rect.Min.Add(image.Pt((start+off)/4/int(scale), (y-physical.Min.Y)/int(scale)))
+						found = true
+						return ctx.Err()
+					}
+				}
+			}
+		}
+		return ctx.Err()
+	})
+	if err != nil {
+		return image.Point{}, false, err
+	}
+	return point, found, nil
+}
+
+// FindTolerantColor searches the verified frame for the first RGB match within tolerance.
+func (b *WlrScreencopyBackend) FindTolerantColor(ctx context.Context, rect image.Rectangle, target color.RGBA, tolerance int) (image.Point, bool, error) {
+	ctx = contextutil.Default(ctx)
+	search, err := newBGRAColorRange(target, tolerance)
+	if err != nil {
+		return image.Point{}, false, err
+	}
+	var point image.Point
+	var found bool
+	err = b.withVerifiedPixels(ctx, rect, &wlrCaptureGeometry{}, func(pixels []byte, bi bufInfo, physical image.Rectangle, scale uint32) error {
+		size, geometryErr := captureBufferSize(bi.width, bi.height, bi.stride)
+		if geometryErr != nil || size != len(pixels) {
+			return fmt.Errorf("%w: inconsistent Wlr buffer geometry", find.ErrInvalidFrame)
+		}
+		stride := int(bi.stride)
+		for y := physical.Min.Y; y < physical.Max.Y; y++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			row := pixels[y*stride+physical.Min.X*4 : y*stride+physical.Max.X*4]
+			if offset := search.firstMatch(ctx, row); offset >= 0 {
+				point = rect.Min.Add(image.Pt(offset/4/int(scale), (y-physical.Min.Y)/int(scale)))
+				found = true
+				return ctx.Err()
+			}
+		}
+		return ctx.Err()
+	})
+	if err != nil {
+		return image.Point{}, false, err
+	}
+	return point, found, nil
+}
+
+func (b *WlrScreencopyBackend) withVerifiedPixels(ctx context.Context, rect image.Rectangle, geometry *wlrCaptureGeometry, use func([]byte, bufInfo, image.Rectangle, uint32) error) error {
+	if b == nil || rect.Empty() {
+		return fmt.Errorf("%w: empty Wlr capture region", find.ErrUnverifiedCaptureGeometry)
+	}
+	geometry.verifiedRegion = rect
+	decode := func(pixels []byte, bi bufInfo) error {
+		if !geometry.region.Empty() {
+			return use(pixels, bi, image.Rect(0, 0, int(bi.width), int(bi.height)), geometry.regionScale)
+		}
 		if !rect.In(geometry.outputRect) {
 			return fmt.Errorf("%w: desktop capture region %v is outside selected output %v", find.ErrUnverifiedCaptureGeometry, rect, geometry.outputRect)
 		}
@@ -633,25 +780,25 @@ func (b *WlrScreencopyBackend) GrabVerified(ctx context.Context, rect image.Rect
 		if bi.width%logicalWidth != 0 {
 			return fmt.Errorf("%w: Wlr frame has a fractional output scale", find.ErrUnverifiedCaptureGeometry)
 		}
-		scale = bi.width / logicalWidth
+		scale := bi.width / logicalWidth
 		local := rect.Sub(geometry.outputRect.Min)
 		physical, err := verifiedPhysicalRect(local, scale, int(bi.width), int(bi.height))
 		if err != nil {
 			return err
 		}
-		outImg = decodeBGRARect(pixels, int(bi.width), int(bi.height), int(bi.stride), physical)
-		if outImg.Bounds().Dx() != physical.Dx() || outImg.Bounds().Dy() != physical.Dy() {
-			return fmt.Errorf("%w: Wlr pixel crop does not cover %v", find.ErrUnverifiedCaptureGeometry, physical)
-		}
-		return nil
-	}); err != nil {
-		return find.VerifiedTemplateCapture{}, err
+		return use(pixels, bi, physical, scale)
 	}
-	img, err := requireCapturedImage("wlr", outImg)
-	if err != nil {
-		return find.VerifiedTemplateCapture{}, err
+	err := b.captureOutput(ctx, geometry, decode)
+	if errors.Is(err, errWlrRegionSize) {
+		// No regional pixels were read. Verify a fresh full frame under the
+		// same caller context on compositors that cannot provide this crop.
+		*geometry = wlrCaptureGeometry{}
+		err = b.captureOutput(ctx, geometry, decode)
 	}
-	return find.VerifiedTemplateCapture{Image: img, DesktopRect: rect, PixelScale: int(scale)}, nil
+	if errors.Is(err, errWlrRegionFrame) {
+		return fmt.Errorf("%w: %w", find.ErrUnverifiedCaptureGeometry, err)
+	}
+	return err
 }
 
 // GrabFullHash returns a pixel hash of the full output in the canonical
@@ -785,6 +932,7 @@ func (b *WlrScreencopyBackend) retireConnection() {
 		b.ctx = nil
 	}
 	b.shm = nil
+	b.cachedPool = nil
 	b.output = nil
 	b.mgrProxy = nil
 	b.desktop = wlrDesktopGeometry{}
@@ -824,6 +972,11 @@ func NewWlrScreencopyBackendForSocketContext(ctx context.Context, sock string) (
 	if err != nil {
 		return nil, fmt.Errorf("screen/wlr: %w", err)
 	}
+	defer s.Close()
+	return wlrScreencopyFromRegistry(sock, s)
+}
+
+func wlrScreencopyFromRegistry(sock string, s *wl.Session) (*WlrScreencopyBackend, error) {
 	hasScreencopy := false
 	for _, ev := range s.GlobalsSnapshot() {
 		if ev.Interface == "zwlr_screencopy_manager_v1" {
@@ -832,10 +985,8 @@ func NewWlrScreencopyBackendForSocketContext(ctx context.Context, sock string) (
 		}
 	}
 	if !hasScreencopy {
-		_ = s.Close()
 		return nil, fmt.Errorf("screen/wlr: compositor does not advertise zwlr_screencopy_manager_v1")
 	}
-	_ = s.Close()
 	return newWlrScreencopyBackendWithContextConnector(sock, wl.ConnectContext, defaultWlrCacheTTL), nil
 }
 

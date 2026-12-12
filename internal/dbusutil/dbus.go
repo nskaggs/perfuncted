@@ -7,7 +7,6 @@ package dbusutil
 import (
 	"context"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -140,9 +139,9 @@ func HasServiceContext(ctx context.Context, conn *dbus.Conn, name string) (bool,
 	if conn == nil {
 		return false, nil
 	}
-	var names []string
-	if err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.ListNames", 0).Store(&names); err != nil {
+	var present bool
+	if err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0, name).Store(&present); err != nil {
 		return false, err
 	}
-	return slices.Contains(names, name), nil
+	return present, nil
 }

@@ -12,6 +12,7 @@ import (
 type Cookie struct {
 	conn               *Conn
 	batch              *checkedReplySlot
+	visitPayload       ReplyPayloadVisitor
 	Sequence           uint16
 	enableDirectWrites bool
 	replyChan          chan []byte
@@ -74,6 +75,7 @@ type checkedReplyGroup struct {
 type checkedReplySlot struct {
 	cookie Cookie
 	group  *checkedReplyGroup
+	void   bool
 	reply  []byte
 	err    error
 }
@@ -92,11 +94,67 @@ func (c *Conn) NewCheckedReplyBatch(cookies []*Cookie) {
 	}
 }
 
+// InlineReply is a completed checked reply with an owned wire frame.
+type InlineReply struct {
+	Frame []byte
+	Err   error
+}
+
+// InlineReadLimit bounds the connection-owned slots for a short checked batch.
+const InlineReadLimit = 6
+
+type inlineReadBatch struct {
+	wire    [128]byte
+	group   checkedReplyGroup
+	slots   [InlineReadLimit]checkedReplySlot
+	cookies [InlineReadLimit]*Cookie
+}
+
+// ReadInlineBatch runs a checked batch using connection-owned completion
+// slots. Responses are drained and transferred before releasing the writer.
+func (c *Conn) ReadInlineBatch(wire []byte, replies []InlineReply) bool {
+	if !c.IsInline() || len(replies) == 0 || len(replies) > InlineReadLimit {
+		return false
+	}
+	c.writerMu.Lock()
+	defer c.writerMu.Unlock()
+	if c.inlineReads == nil {
+		batch := new(inlineReadBatch)
+		for i := range batch.slots {
+			slot := &batch.slots[i]
+			slot.group = &batch.group
+			slot.cookie = Cookie{conn: c, batch: slot}
+			batch.cookies[i] = &slot.cookie
+		}
+		c.inlineReads = batch
+	}
+	batch := c.inlineReads
+	batch.group.remaining = len(replies)
+	// Keep transient request builders off the heap when the socket writes.
+	// The writer lock owns the buffer until the checked exchange finishes.
+	requestBytes := append(batch.wire[:0], wire...)
+	c.submitInlineLocked(&request{buf: requestBytes, batch: batch.cookies[:len(replies)]})
+	complete := batch.group.remaining == 0
+	if !complete && !c.writesDone && !c.closeStarted.Load() {
+		c.finishInline()
+	}
+	for i := range replies {
+		slot := &batch.slots[i]
+		if complete {
+			replies[i] = InlineReply{Frame: slot.reply, Err: slot.err}
+		} else {
+			replies[i] = InlineReply{Err: io.EOF}
+		}
+		slot.reply, slot.err = nil, nil
+	}
+	return true
+}
+
 // complete runs on the connection's response reader.
 func (s *checkedReplySlot) complete(reply []byte, err error) {
 	s.reply, s.err = reply, err
 	s.group.remaining--
-	if s.group.remaining == 0 {
+	if s.group.remaining == 0 && s.group.done != nil {
 		close(s.group.done)
 	}
 }

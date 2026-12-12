@@ -448,7 +448,7 @@ func TestMatchTemplatesInImageCancelsBeforeReturningBoundedResults(t *testing.T)
 	// scanner ran. Setup and scan may add or remove checks independently.
 	scanning := false
 	ctx := &templateCheckContext{Context: context.Background(), check: func() bool {
-		if templateCheckWithin("scanTemplateExcluding") {
+		if templateCheckWithin("collectExactTemplateMatches") {
 			scanning = true
 			return false
 		}

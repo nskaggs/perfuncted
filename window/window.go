@@ -343,7 +343,10 @@ func ProbeRuntime(rt env.Runtime) []probe.Result {
 
 // ProbeRuntimeContext bounds availability checks by ctx.
 func ProbeRuntimeContext(ctx context.Context, rt env.Runtime) []probe.Result {
-	kind, err := compositor.DetectRuntimeContext(ctx, rt)
+	kind, registry, err := compositor.InspectRuntimeContext(ctx, rt)
+	if registry != nil {
+		defer registry.Close()
+	}
 	if err != nil {
 		return nil
 	}

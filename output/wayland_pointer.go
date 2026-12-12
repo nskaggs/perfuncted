@@ -24,7 +24,7 @@ func AppendWaylandPointerLayout(ctx context.Context, session *wl.Session, global
 		revision: session.GlobalsRevision(),
 	}
 	var selected [4]wl.GlobalEvent
-	if err := layout.lister.bindInitialOutputs(ctx, globals, selected[:0], &requests); err != nil {
+	if err := layout.lister.bindInitialOutputs(ctx, globals, appendOutputGlobals(selected[:0], globals), &requests); err != nil {
 		return nil, nil, err
 	}
 	return requests, layout, nil
@@ -49,7 +49,7 @@ func (l *WaylandPointerLayout) Map(x, y int) (localX, localY, width, height uint
 	hit := false
 	for i, o := range outputs {
 		g := o.info.Geometry
-		if !o.info.Available || !o.hasLogicalPos || !o.hasLogicalSize {
+		if !o.info.Available || o.logicalGeometry != completeLogicalGeometry {
 			return 0, 0, 0, 0, fmt.Errorf("Wayland logical output geometry unavailable")
 		}
 		x0, y0 := int64(g.X), int64(g.Y)

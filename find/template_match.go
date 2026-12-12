@@ -2,6 +2,7 @@ package find
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -275,6 +276,31 @@ func prepareTemplateImages(
 	return source, needle, geometry, nil
 }
 
+// prioritizeTemplateContrast visits high-contrast pixels before padding for
+// small templates. When the first reference pixel resembles the source
+// background, these pixels can exhaust the loss budget sooner. Sample order
+// cannot change the total loss, which is a sum of nonnegative integers.
+func prioritizeTemplateContrast(source *image.NRGBA, samples []templateSample) {
+	if len(samples) > 1024 {
+		return
+	}
+	first := samples[0]
+	pixel := source.Pix[first.offset : first.offset+3]
+	if abs(int(pixel[0])-int(first.r))+abs(int(pixel[1])-int(first.g))+abs(int(pixel[2])-int(first.b)) > 48 {
+		return
+	}
+	next := 0
+	for i, sample := range samples {
+		distance := abs(int(sample.r)-int(first.r)) +
+			abs(int(sample.g)-int(first.g)) +
+			abs(int(sample.b)-int(first.b))
+		if uint64(distance)*sample.weight >= 128*255 {
+			samples[next], samples[i] = sample, samples[next]
+			next++
+		}
+	}
+}
+
 // templateGeometryFor verifies that a screenshot represents the requested
 // desktop search area before any coordinates can be returned to a caller.
 //
@@ -385,13 +411,26 @@ func scanTemplate(
 	geometry templateGeometry,
 	minConfidence float64,
 ) (TemplateMatch, error) {
+	if minConfidence == 1 {
+		prioritizeTemplateContrast(source, samples)
+		matches, err := collectExactTemplateMatches(ctx, source, samples, geometry, 1)
+		if err != nil {
+			return TemplateMatch{}, err
+		}
+		if len(matches) == 0 {
+			return TemplateMatch{}, fmt.Errorf("%w: template confidence below %.4f", ErrNotFound, minConfidence)
+		}
+		return matches[0], nil
+	}
 	return scanTemplateExcluding(ctx, source, samples, weightSum, geometry, minConfidence, nil)
 }
 
 //nolint:gocyclo // Scan loop must check cancellation, scoring and non-overlap in one shared scanner.
 func scanTemplateExcluding(ctx context.Context, source *image.NRGBA, samples []templateSample, weightSum uint64, geometry templateGeometry, minConfidence float64, excluded []TemplateMatch) (TemplateMatch, error) {
+	prioritizeTemplateContrast(source, samples)
 	maxDiff := float64(weightSum) * 3 * 255
 	bestConfidence := minConfidence
+	budget := templatePruneBudget(bestConfidence, maxDiff)
 	found := false
 	var bestRect image.Rectangle
 	const cancelStride = 128
@@ -419,10 +458,6 @@ func scanTemplateExcluding(ctx context.Context, source *image.NRGBA, samples []t
 				}
 			}
 			start := y*source.Stride + x*4
-			// Floating-point multiplication can round the exact integer loss
-			// budget slightly below its mathematical value. Round the prune
-			// budget upward, then apply the precise confidence check below.
-			budget := math.Ceil((1 - bestConfidence) * maxDiff)
 			diff, rejected, err := templateCandidateDiff(ctx, source.Pix, start, samples, budget)
 			if err != nil {
 				return TemplateMatch{}, err
@@ -435,6 +470,7 @@ func scanTemplateExcluding(ctx context.Context, source *image.NRGBA, samples []t
 				continue
 			}
 			bestConfidence, found = confidence, true
+			budget = templatePruneBudget(bestConfidence, maxDiff)
 			bestRect = templateScreenRect(x, y, geometry)
 			if confidence == 1 {
 				if err := contextErr(ctx); err != nil {
@@ -453,7 +489,14 @@ func scanTemplateExcluding(ctx context.Context, source *image.NRGBA, samples []t
 	return TemplateMatch{Rect: bestRect, Confidence: bestConfidence}, nil
 }
 
-func templateCandidateDiff(ctx context.Context, pixels []byte, start int, samples []templateSample, budget float64) (uint64, bool, error) {
+// Round upward before pruning and check the exact confidence of surviving
+// placements. The template pixel cap keeps every possible diff below 2^53,
+// so integer comparison against this rounded budget gives the same result.
+func templatePruneBudget(confidence, maxDiff float64) uint64 {
+	return uint64(math.Ceil((1 - confidence) * maxDiff))
+}
+
+func templateCandidateDiff(ctx context.Context, pixels []byte, start int, samples []templateSample, budget uint64) (uint64, bool, error) {
 	if len(samples) <= 1024 {
 		diff, rejected := templateCandidateDiffShort(pixels, start, samples, budget)
 		return diff, rejected, nil
@@ -469,7 +512,7 @@ func templateCandidateDiff(ctx context.Context, pixels []byte, start int, sample
 		diff += sample.weight * uint64(abs(int(pixels[p])-int(sample.r))+
 			abs(int(pixels[p+1])-int(sample.g))+
 			abs(int(pixels[p+2])-int(sample.b)))
-		if float64(diff) > budget {
+		if diff > budget {
 			return 0, true, nil
 		}
 	}
@@ -479,14 +522,16 @@ func templateCandidateDiff(ctx context.Context, pixels []byte, start int, sample
 // The scanner checks cancellation before each placement. The original inner
 // loop also checks only after its first 1024 samples, so small references can
 // use a loop without a redundant per-pixel branch.
-func templateCandidateDiffShort(pixels []byte, start int, samples []templateSample, budget float64) (uint64, bool) {
+func templateCandidateDiffShort(pixels []byte, start int, samples []templateSample, budget uint64) (uint64, bool) {
 	var diff uint64
 	for _, sample := range samples {
 		p := start + sample.offset
-		diff += sample.weight * uint64(abs(int(pixels[p])-int(sample.r))+
-			abs(int(pixels[p+1])-int(sample.g))+
-			abs(int(pixels[p+2])-int(sample.b)))
-		if float64(diff) > budget {
+		rgb := pixels[p : p+3]
+		dr := int(rgb[0]) - int(sample.r)
+		dg := int(rgb[1]) - int(sample.g)
+		db := int(rgb[2]) - int(sample.b)
+		diff += sample.weight * uint64(max(dr, -dr)+max(dg, -dg)+max(db, -db))
+		if diff > budget {
 			return 0, true
 		}
 	}
@@ -554,6 +599,17 @@ func packedTemplateImage(ctx context.Context, img image.Image) (*image.NRGBA, er
 	if packed, ok := img.(*image.NRGBA); ok {
 		return packed, nil
 	}
+	if packed, ok := img.(*image.RGBA); ok {
+		opaque, err := opaqueTemplateRGBA(ctx, packed)
+		if err != nil {
+			return nil, err
+		}
+		if opaque {
+			// Premultiplied and straight RGB are identical at full opacity.
+			return &image.NRGBA{Pix: packed.Pix, Stride: packed.Stride, Rect: packed.Rect}, nil
+		}
+		return convertTemplateRGBA(ctx, packed)
+	}
 	bounds := img.Bounds()
 	// Rebase potentially nonzero image bounds to a compact zero-origin frame.
 	compact := image.Rect(0, 0, bounds.Dx(), bounds.Dy())
@@ -577,4 +633,68 @@ func packedTemplateImage(ctx context.Context, img image.Image) (*image.NRGBA, er
 		return nil, err
 	}
 	return out, nil
+}
+
+// Work in packed pixels rather than invoking the generic image/draw path
+// for each RGBA64At and SetRGBA64 call.
+func convertTemplateRGBA(ctx context.Context, img *image.RGBA) (*image.NRGBA, error) {
+	const chunkBytes = 1024 * 4
+	out := image.NewNRGBA(img.Rect)
+	for y := 0; y < out.Rect.Dy(); y++ {
+		source := img.Pix[y*img.Stride : y*img.Stride+out.Stride]
+		dest := out.Pix[y*out.Stride : (y+1)*out.Stride]
+		for len(source) != 0 {
+			if err := contextErr(ctx); err != nil {
+				return nil, err
+			}
+			n := min(len(source), chunkBytes)
+			chunk := dest[:n]
+			copy(chunk, source[:n])
+			for len(chunk) >= 4 {
+				a := uint32(chunk[3])
+				// SetRGBA64 keeps the RGB bytes at both alpha endpoints.
+				if a != 0 && a != 255 {
+					// Match the rounding of NRGBA.SetRGBA64. The repeated
+					// byte used by RGBA64At cancels between color and alpha.
+					chunk[0] = uint8((uint32(chunk[0]) * 0xffff / a) >> 8)
+					chunk[1] = uint8((uint32(chunk[1]) * 0xffff / a) >> 8)
+					chunk[2] = uint8((uint32(chunk[2]) * 0xffff / a) >> 8)
+				}
+				chunk = chunk[4:]
+			}
+			source, dest = source[n:], dest[n:]
+		}
+	}
+	if err := contextErr(ctx); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func opaqueTemplateRGBA(ctx context.Context, img *image.RGBA) (bool, error) {
+	const chunkBytes = 1024 * 4
+	const alphaPair = 0xff000000ff000000
+	rowBytes := img.Rect.Dx() * 4
+	for y := 0; y < img.Rect.Dy(); y++ {
+		offset := y * img.Stride
+		row := img.Pix[offset : offset+rowBytes]
+		for len(row) != 0 {
+			if err := contextErr(ctx); err != nil {
+				return false, err
+			}
+			n := min(len(row), chunkBytes)
+			chunk := row[:n]
+			for len(chunk) >= 8 {
+				if binary.LittleEndian.Uint64(chunk)&alphaPair != alphaPair {
+					return false, nil
+				}
+				chunk = chunk[8:]
+			}
+			if len(chunk) != 0 && chunk[3] != 255 {
+				return false, nil
+			}
+			row = row[n:]
+		}
+	}
+	return true, contextErr(ctx)
 }

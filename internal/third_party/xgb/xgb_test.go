@@ -95,8 +95,12 @@ func TestConnOnNonBlockingDummyXServer(t *testing.T) {
 		}
 	}
 	checkClosed := func(c *Conn) error {
+		queue := c.eventQueue()
+		if queue == nil {
+			return nil
+		}
 		select {
-		case eoe, ok := <-c.eventChan:
+		case eoe, ok := <-queue:
 			if ok {
 				return fmt.Errorf("(*Conn).eventChan should be closed, but is not and returns %v", eoe)
 			}

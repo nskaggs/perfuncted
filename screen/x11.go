@@ -5,11 +5,15 @@ package screen
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"image"
+	"image/color"
+	"io"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -91,7 +95,21 @@ func (b *X11Backend) CaptureWindowPixmap(ctx context.Context, stableID string) (
 	}
 	width, height := int(geometry.Width), int(geometry.Height)
 
-	data, err := b.readTargetPixmap(windowID, geometry)
+	frame, released, err := b.requestTargetPixmap(windowID, geometry)
+	if err != nil {
+		return WindowPixmapCapture{}, err
+	}
+	defer func() { _ = released.Check() }()
+
+	// These observations follow GetImage on the wire. The replies also
+	// fence release of the temporary pixmap without a separate round trip.
+	childTree := tree.QueryTree(windowID)
+	rootTree := tree.QueryTree(b.root)
+	var active x11.GetPropertyCookie
+	if b.activeAtom != xproto.AtomNone {
+		active = b.conn.GetProperty(false, b.root, b.activeAtom, xproto.AtomWindow, 0, 1)
+	}
+	data, err := readTargetPixmap(frame, geometry)
 	if err != nil {
 		return WindowPixmapCapture{}, err
 	}
@@ -99,11 +117,11 @@ func (b *X11Backend) CaptureWindowPixmap(ctx context.Context, stableID string) (
 	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return WindowPixmapCapture{}, fmt.Errorf("screen/x11: background capture canceled: %w", err)
 	}
-	visibility := b.windowPixmapVisibility(ctx, tree, windowID, rootRect)
+	visibility := b.windowPixmapVisibility(ctx, tree, windowID, rootRect, childTree, rootTree)
 	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return WindowPixmapCapture{}, fmt.Errorf("screen/x11: background capture canceled: %w", err)
 	}
-	foreground, foregroundKnown := b.windowIsForeground(windowID)
+	foreground, foregroundKnown := readPixmapForeground(active, windowID)
 	img := decodeBGRA(data, width, height, width*4)
 	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return WindowPixmapCapture{}, fmt.Errorf("screen/x11: background capture canceled: %w", err)
@@ -117,34 +135,38 @@ func (b *X11Backend) CaptureWindowPixmap(ctx context.Context, stableID string) (
 	}, nil
 }
 
-func (b *X11Backend) windowIsForeground(target xproto.Window) (bool, bool) {
-	if b.activeAtom == xproto.AtomNone {
+func readPixmapForeground(active x11.GetPropertyCookie, target xproto.Window) (bool, bool) {
+	if active == nil {
 		return false, false
 	}
-	reply, err := b.conn.GetProperty(false, b.root, b.activeAtom, xproto.AtomWindow, 0, 1).Reply()
+	reply, err := active.Reply()
 	if err != nil || reply == nil || reply.Format != 32 || reply.BytesAfter != 0 || len(reply.Value) != 4 {
 		return false, false
 	}
-	active := xproto.Window(uint32(reply.Value[0]) | uint32(reply.Value[1])<<8 |
+	focused := xproto.Window(uint32(reply.Value[0]) | uint32(reply.Value[1])<<8 |
 		uint32(reply.Value[2])<<16 | uint32(reply.Value[3])<<24)
-	return active == target, true
+	return focused == target, true
 }
 
-func (b *X11Backend) windowPixmapVisibility(ctx context.Context, tree windowTreeConnection, target xproto.Window, targetRect image.Rectangle) WindowPixmapVisibility {
+func (b *X11Backend) windowPixmapVisibility(ctx context.Context, tree windowTreeConnection, target xproto.Window, targetRect image.Rectangle, childTree, rootTree x11.QueryTreeCookie) WindowPixmapVisibility {
 	rootBounds := image.Rect(0, 0, int(b.screen.WidthInPixels), int(b.screen.HeightInPixels))
 	if !targetRect.In(rootBounds) {
 		return WindowPixmapUnknown
 	}
-	rootChild, ok := b.rootChildForPixmap(ctx, tree, target)
+	rootChild, ok := b.rootChildForPixmap(ctx, tree, target, childTree)
 	if !ok {
 		return WindowPixmapUnknown
 	}
-	rootTree, err := tree.QueryTree(b.root).Reply()
-	if err != nil || rootTree == nil {
+	if rootChild != target {
+		// An ancestor had to be discovered after the initial root request.
+		rootTree = tree.QueryTree(b.root)
+	}
+	stack, err := rootTree.Reply()
+	if err != nil || stack == nil {
 		return WindowPixmapUnknown
 	}
 	index := -1
-	for i, child := range rootTree.Children {
+	for i, child := range stack.Children {
 		if child == rootChild {
 			index = i
 			break
@@ -153,7 +175,7 @@ func (b *X11Backend) windowPixmapVisibility(ctx context.Context, tree windowTree
 	if index < 0 {
 		return WindowPixmapUnknown
 	}
-	return b.siblingPixmapVisibility(ctx, tree, rootTree.Children[index+1:], targetRect)
+	return b.siblingPixmapVisibility(ctx, tree, stack.Children[index+1:], targetRect)
 }
 
 func unsupportedPixmap(reason string, cause error) error {
@@ -172,11 +194,84 @@ func (b *X11Backend) GrabFullHash(ctx context.Context) (uint32, error) {
 // GrabRegionHash returns a fast CRC32 hash for the specified rect. It uses
 // XGetImage on the requested rectangle to avoid an intermediate image decode.
 func (b *X11Backend) GrabRegionHash(ctx context.Context, rect image.Rectangle) (uint32, error) {
-	pixels, _, err := b.grabRootPixels(ctx, rect)
+	pixels, _, err := b.grabRootPixels(ctx, rect, nil)
 	if err != nil {
 		return 0, err
 	}
 	return crc32.ChecksumIEEE(pixels), nil
+}
+
+// GrabCanonicalHash hashes the opaque RGBA pixels returned by Grab while
+// consuming the X11 image in bounded chunks.
+func (b *X11Backend) GrabCanonicalHash(ctx context.Context, rect image.Rectangle) (uint32, error) {
+	var hash uint32
+	pixels, _, err := b.readRootPixels(ctx, rect, func(size int, payload io.Reader) error {
+		buffer := make([]byte, min(size, 128<<10))
+		for size > 0 {
+			chunk := buffer[:min(size, len(buffer))]
+			if _, err := io.ReadFull(payload, chunk); err != nil {
+				return err
+			}
+			convertPackedBGRA(chunk, chunk)
+			hash = crc32.Update(hash, crc32.IEEETable, chunk)
+			size -= len(chunk)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if pixels != nil {
+		convertPackedBGRA(pixels, pixels)
+		hash = crc32.ChecksumIEEE(pixels)
+	}
+	return hash, nil
+}
+
+// X11RootHash owns a private X11 connection for root checksums.
+type X11RootHash struct {
+	backend *X11Backend
+	conn    *x11.XgbConnection
+}
+
+// OpenX11RootHash opens a private, checked X11 connection for a root checksum.
+func OpenX11RootHash(ctx context.Context, display string) (*X11RootHash, error) {
+	b, err := openX11RootCapture(ctx, display)
+	if err != nil {
+		return nil, err
+	}
+	return &X11RootHash{backend: b, conn: b.privateCaptureConn}, nil
+}
+
+func openX11RootCapture(ctx context.Context, display string) (*X11Backend, error) {
+	b := &X11Backend{}
+	conn, err := x11.OpenInlineWithSetup(ctx, display, func(conn *x11.XgbConnection) error {
+		if err := b.initRoot(conn); err != nil {
+			return err
+		}
+		b.hasComposite = conn.InitComposite() == nil
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("screen/x11: %w", err)
+	}
+	b.conn = conn
+	b.privateCaptureConn = conn
+	return b, nil
+}
+
+// Hash captures and hashes the region. Canceling an in-flight request closes
+// the private connection to interrupt a blocked server reply.
+func (h *X11RootHash) Hash(ctx context.Context, rect image.Rectangle) (uint32, error) {
+	ctx = contextutil.Default(ctx)
+	stop := context.AfterFunc(ctx, h.conn.Abort)
+	defer stop()
+	return h.backend.GrabCanonicalHash(ctx, rect)
+}
+
+// Close releases the private connection.
+func (h *X11RootHash) Close() error {
+	return h.backend.Close()
 }
 
 func (b *X11Backend) compositeDrawableForRoot() (xproto.Drawable, func()) {
@@ -202,11 +297,12 @@ func (b *X11Backend) compositeDrawableForRoot() (xproto.Drawable, func()) {
 // On Wayland, only X11/XWayland window content is visible through this path;
 // native Wayland surfaces require Wayland capture protocols or portals.
 type X11Backend struct {
-	conn         x11.Connection
-	root         xproto.Window
-	screen       *xproto.ScreenInfo
-	hasComposite bool
-	activeAtom   xproto.Atom
+	conn               x11.Connection
+	root               xproto.Window
+	screen             *xproto.ScreenInfo
+	hasComposite       bool
+	activeAtom         xproto.Atom
+	privateCaptureConn *x11.XgbConnection
 
 	lifecycleMu sync.Mutex
 	closed      bool
@@ -224,11 +320,9 @@ func NewX11Backend(displayName string) (*X11Backend, error) {
 func newX11BackendContext(ctx context.Context, displayName string) (*X11Backend, error) {
 	b := &X11Backend{}
 	conn, err := x11.OpenWithSetup(ctx, displayName, func(conn *x11.XgbConnection) error {
-		b.screen = conn.DefaultScreen()
-		if b.screen == nil {
-			return errors.New("missing default screen")
+		if err := b.initRoot(conn); err != nil {
+			return err
 		}
-		b.root = b.screen.Root
 		// These two requests are independent. Queue the atom lookup so its
 		// reply can arrive while Composite discovery is in flight.
 		const activeWindowAtom = "_NET_ACTIVE_WINDOW"
@@ -246,21 +340,56 @@ func newX11BackendContext(ctx context.Context, displayName string) (*X11Backend,
 	return b, nil
 }
 
+func (b *X11Backend) initRoot(conn *x11.XgbConnection) error {
+	b.screen = conn.DefaultScreen()
+	if b.screen == nil {
+		return errors.New("missing default screen")
+	}
+	b.root = b.screen.Root
+	return nil
+}
+
 // Grab captures the pixels inside rect.
 // On composited displays it snapshots the root via NameWindowPixmap so that
 // the actual composited framebuffer is captured rather than the bare root pixmap.
 func (b *X11Backend) Grab(ctx context.Context, rect image.Rectangle) (image.Image, error) {
-	pixels, size, err := b.grabRootPixels(ctx, rect)
+	ctx = contextutil.Default(ctx)
+	pixels, size, err := b.grabRootPixels(ctx, rect, contextutil.ScreenWatchCaptureBuffer(ctx))
 	if err != nil {
 		return nil, err
 	}
+	return x11RGBA(pixels, size), nil
+}
+
+func x11RGBA(pixels []byte, size image.Point) *image.RGBA {
 	// The validated XGetImage payload belongs to this reply. Convert it in
 	// place and transfer its storage to the resulting image.
 	convertPackedBGRA(pixels, pixels)
-	return &image.RGBA{Pix: pixels, Stride: size.X * 4, Rect: image.Rectangle{Max: size}}, nil
+	return &image.RGBA{Pix: pixels, Stride: size.X * 4, Rect: image.Rectangle{Max: size}}
 }
 
-func (b *X11Backend) grabRootPixels(ctx context.Context, rect image.Rectangle) ([]byte, image.Point, error) {
+func (b *X11Backend) grabRootPixels(ctx context.Context, rect image.Rectangle, buffer *[]byte) ([]byte, image.Point, error) {
+	if buffer == nil {
+		return b.readRootPixels(ctx, rect, nil)
+	}
+	pixels, size, err := b.readRootPixels(ctx, rect, func(size int, payload io.Reader) error {
+		if cap(*buffer) < size {
+			*buffer = make([]byte, size)
+		} else {
+			*buffer = (*buffer)[:size]
+		}
+		_, err := io.ReadFull(payload, *buffer)
+		return err
+	})
+	if err == nil && pixels == nil {
+		pixels = *buffer
+	}
+	return pixels, size, err
+}
+
+// readRootPixels returns an owned reply, or visits the checked payload in place
+// when the native X11 transport and a consumer are available.
+func (b *X11Backend) readRootPixels(ctx context.Context, rect image.Rectangle, visit func(int, io.Reader) error) ([]byte, image.Point, error) {
 	ctx = contextutil.Default(ctx)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, image.Point{}, fmt.Errorf("screen/x11: capture canceled: %w", ctxErr)
@@ -289,6 +418,21 @@ func (b *X11Backend) grabRootPixels(ctx context.Context, rect image.Rectangle) (
 	y := int16(rect.Min.Y)
 	w := uint16(rect.Dx())
 	h := uint16(rect.Dy())
+	if conn, ok := b.conn.(*x11.XgbConnection); visit != nil && ok {
+		err := conn.ReadImagePayload(drawable, x, y, w, h, func(depth byte, size int, payload io.Reader) error {
+			if err := validateX11PixelLayout(depth, size, int(w), int(h)); err != nil {
+				return err
+			}
+			return visit(size, payload)
+		})
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, image.Point{}, fmt.Errorf("screen/x11: capture canceled: %w", ctxErr)
+		}
+		if err != nil {
+			return nil, image.Point{}, fmt.Errorf("screen/x11: XGetImage: %w", err)
+		}
+		return nil, rect.Size(), nil
+	}
 	planeMask := uint32(0xffffffff)
 
 	reply, err := b.conn.GetImage(xproto.ImageFormatZPixmap,
@@ -311,38 +455,230 @@ func (b *X11Backend) grabRootPixels(ctx context.Context, rect image.Rectangle) (
 
 // GrabVerified checks the live root geometry on both sides of the capture.
 func (b *X11Backend) GrabVerified(ctx context.Context, rect image.Rectangle) (find.VerifiedTemplateCapture, error) {
+	var result find.VerifiedTemplateCapture
+	err := b.withVerifiedRootPixels(ctx, rect, func(pixels []byte, size image.Point) error {
+		result = find.VerifiedTemplateCapture{Image: x11RGBA(pixels, size), DesktopRect: rect, PixelScale: 1}
+		return nil
+	})
+	if err != nil {
+		return find.VerifiedTemplateCapture{}, err
+	}
+	return result, nil
+}
+
+// SampleVerifiedPixels reads desktop points in order from one verified root capture.
+func (b *X11Backend) SampleVerifiedPixels(ctx context.Context, rect image.Rectangle, points []image.Point) ([]color.RGBA, error) {
 	ctx = contextutil.Default(ctx)
+	if b != nil && b.privateCaptureConn != nil {
+		stop := context.AfterFunc(ctx, b.privateCaptureConn.Abort)
+		defer stop()
+	}
+	// A sparse sample spread across a large area still needs one image
+	// reply, but only the sampled offsets need to survive the read.
+	if b != nil && len(points) > 0 && len(points) <= 64 && rect.Dx()*rect.Dy() >= 1<<20 && validateX11Rect(rect) == nil {
+		if conn, ok := b.conn.(*x11.XgbConnection); ok {
+			return b.sampleWideX11Pixels(ctx, conn, rect, points)
+		}
+	}
+	out := make([]color.RGBA, len(points))
+	err := b.withVerifiedRootPixels(ctx, rect, func(pixels []byte, size image.Point) error {
+		for i, point := range points {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !point.In(rect) {
+				return fmt.Errorf("%w: X11 point %v is outside capture region %v", find.ErrUnverifiedCaptureGeometry, point, rect)
+			}
+			offset := ((point.Y-rect.Min.Y)*size.X + point.X - rect.Min.X) * 4
+			out[i] = color.RGBA{R: pixels[offset+2], G: pixels[offset+1], B: pixels[offset], A: 255}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (b *X11Backend) sampleWideX11Pixels(ctx context.Context, conn *x11.XgbConnection, rect image.Rectangle, points []image.Point) ([]color.RGBA, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type sampleOffset struct{ at, index int }
+	var storage [64]sampleOffset
+	offsets := storage[:len(points)]
+	for i, point := range points {
+		if !point.In(rect) {
+			return nil, fmt.Errorf("%w: X11 point %v is outside capture region %v", find.ErrUnverifiedCaptureGeometry, point, rect)
+		}
+		offsets[i] = sampleOffset{((point.Y-rect.Min.Y)*rect.Dx() + point.X - rect.Min.X) * 4, i}
+	}
+	slices.SortFunc(offsets, func(a, b sampleOffset) int { return a.at - b.at })
+	out := make([]color.RGBA, len(points))
+	err := b.verifyRootCapture(ctx, rect, func() error {
+		drawable, free := b.compositeDrawableForRoot()
+		defer free()
+		err := conn.ReadImagePayload(drawable, int16(rect.Min.X), int16(rect.Min.Y), uint16(rect.Dx()), uint16(rect.Dy()), func(depth byte, size int, payload io.Reader) error {
+			if err := validateX11PixelLayout(depth, size, rect.Dx(), rect.Dy()); err != nil {
+				return err
+			}
+			buffer := make([]byte, 128<<10)
+			at := 0
+			var pixel [4]byte
+			for _, offset := range offsets {
+				if offset.at != at-4 {
+					if err := discardX11Pixels(payload, buffer, offset.at-at); err != nil {
+						return err
+					}
+					if _, err := io.ReadFull(payload, pixel[:]); err != nil {
+						return err
+					}
+					at = offset.at + 4
+				}
+				out[offset.index] = color.RGBA{R: pixel[2], G: pixel[1], B: pixel[0], A: 255}
+			}
+			return discardX11Pixels(payload, buffer, size-at)
+		})
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("screen/x11: capture canceled: %w", ctxErr)
+		}
+		if err != nil {
+			return fmt.Errorf("screen/x11: XGetImage: %w", err)
+		}
+		return nil
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func discardX11Pixels(payload io.Reader, buffer []byte, count int) error {
+	for count > 0 {
+		step := min(count, len(buffer))
+		if _, err := io.ReadFull(payload, buffer[:step]); err != nil {
+			return err
+		}
+		count -= step
+	}
+	return nil
+}
+
+// FindExactColor returns the first exact RGB match in a verified desktop region.
+func (b *X11Backend) FindExactColor(ctx context.Context, rect image.Rectangle, target color.RGBA) (image.Point, bool, error) {
+	ctx = contextutil.Default(ctx)
+	var point image.Point
+	found := false
+	err := b.withVerifiedRootPixels(ctx, rect, func(pixels []byte, size image.Point) error {
+		want := uint32(target.R)<<16 | uint32(target.G)<<8 | uint32(target.B)
+		const bytesPerCheck = 128 * 4
+		for start := 0; start < len(pixels); start += bytesPerCheck {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			chunk := pixels[start:min(start+bytesPerCheck, len(pixels))]
+			if off := firstExactBGRAPair(chunk, want); off >= 0 {
+				index := (start + off) / 4
+				point = rect.Min.Add(image.Pt(index%size.X, index/size.X))
+				found = true
+				return nil
+			}
+		}
+		return ctx.Err()
+	})
+	if err != nil {
+		return image.Point{}, false, err
+	}
+	return point, found, nil
+}
+
+func firstExactBGRAPair(pixels []byte, want uint32) int {
+	const rgbMask uint64 = 0x00ffffff_00ffffff
+	const overflow uint64 = 1 << 24
+	const overflowBits = overflow<<32 | overflow
+	pair := uint64(want)<<32 | uint64(want)
+	for i := 0; i+8 <= len(pixels); i += 8 {
+		differences := (binary.LittleEndian.Uint64(pixels[i:i+8]) ^ pair) & rgbMask
+		// Each nonzero RGB difference overflows into its own alpha byte.
+		matches := ^(differences + rgbMask) & overflowBits
+		if matches != 0 {
+			if matches&overflow != 0 {
+				return i
+			}
+			return i + 4
+		}
+	}
+	if len(pixels)%8 == 4 && binary.LittleEndian.Uint32(pixels[len(pixels)-4:])&0xffffff == want {
+		return len(pixels) - 4
+	}
+	return -1
+}
+
+// FindTolerantColor returns the first RGB match within tolerance in a verified region.
+func (b *X11Backend) FindTolerantColor(ctx context.Context, rect image.Rectangle, target color.RGBA, tolerance int) (image.Point, bool, error) {
+	ctx = contextutil.Default(ctx)
+	search, err := newBGRAColorRange(target, tolerance)
+	if err != nil {
+		return image.Point{}, false, err
+	}
+	var point image.Point
+	found := false
+	err = b.withVerifiedRootPixels(ctx, rect, func(pixels []byte, size image.Point) error {
+		if offset := search.firstMatch(ctx, pixels); offset >= 0 {
+			index := offset / 4
+			point = rect.Min.Add(image.Pt(index%size.X, index/size.X))
+			found = true
+		}
+		return ctx.Err()
+	})
+	if err != nil {
+		return image.Point{}, false, err
+	}
+	return point, found, nil
+}
+
+func (b *X11Backend) withVerifiedRootPixels(ctx context.Context, rect image.Rectangle, use func([]byte, image.Point) error) error {
+	ctx = contextutil.Default(ctx)
+	var pixels []byte
+	var size image.Point
+	return b.verifyRootCapture(ctx, rect, func() (err error) {
+		pixels, size, err = b.grabRootPixels(ctx, rect, nil)
+		return err
+	}, func() error { return use(pixels, size) })
+}
+
+func (b *X11Backend) verifyRootCapture(ctx context.Context, rect image.Rectangle, capture, use func() error) error {
 	if b == nil || b.screen == nil || rect.Empty() {
-		return find.VerifiedTemplateCapture{}, fmt.Errorf("%w: invalid X11 screen or empty region %v", find.ErrUnverifiedCaptureGeometry, rect)
+		return fmt.Errorf("%w: invalid X11 screen or empty region %v", find.ErrUnverifiedCaptureGeometry, rect)
 	}
 	finish, err := b.beginOperation()
 	if err != nil {
-		return find.VerifiedTemplateCapture{}, err
+		return err
 	}
 	defer finish()
 	before, err := b.rootRect(ctx)
 	if err != nil {
-		return find.VerifiedTemplateCapture{}, err
+		return err
 	}
 	if !rect.In(before) {
-		return find.VerifiedTemplateCapture{}, fmt.Errorf("%w: X11 region %v is outside screen bounds", find.ErrUnverifiedCaptureGeometry, rect)
+		return fmt.Errorf("%w: X11 region %v is outside screen bounds", find.ErrUnverifiedCaptureGeometry, rect)
 	}
-	img, err := b.Grab(ctx, rect)
-	if err != nil {
-		return find.VerifiedTemplateCapture{}, err
+	if err := capture(); err != nil {
+		return err
 	}
 	after, err := b.rootRect(ctx)
 	if err != nil {
-		return find.VerifiedTemplateCapture{}, err
+		return err
 	}
 	if before != after {
-		return find.VerifiedTemplateCapture{}, fmt.Errorf("%w: X11 root geometry changed from %v to %v", find.ErrUnverifiedCaptureGeometry, before, after)
+		return fmt.Errorf("%w: X11 root geometry changed from %v to %v", find.ErrUnverifiedCaptureGeometry, before, after)
 	}
-	bounds := img.Bounds()
-	if bounds.Dx() != rect.Dx() || bounds.Dy() != rect.Dy() {
-		return find.VerifiedTemplateCapture{}, fmt.Errorf("%w: X11 returned %v for requested region %v", find.ErrUnverifiedCaptureGeometry, bounds, rect)
+	if use != nil {
+		if err := use(); err != nil {
+			return err
+		}
 	}
-	return find.VerifiedTemplateCapture{Image: img, DesktopRect: rect, PixelScale: 1}, nil
+	return ctx.Err()
 }
 
 // Resolution returns the screen dimensions from the X11 screen info.
@@ -407,20 +743,24 @@ func (b *X11Backend) beginOperation() (func(), error) {
 }
 
 func validateX11PixelBuffer(reply *xproto.GetImageReply, w, h int) error {
+	return validateX11PixelLayout(reply.Depth, len(reply.Data), w, h)
+}
+
+func validateX11PixelLayout(depth byte, size int, w, h int) error {
 	if w <= 0 || h <= 0 {
 		return fmt.Errorf("screen/x11: invalid pixel dimensions %dx%d", w, h)
 	}
 	// The decoder expects eight bits per color channel. A depth-30
 	// screen can still use four bytes per pixel with a different layout.
-	if reply.Depth != 24 && reply.Depth != 32 {
-		return capability.Unsupported("screen", "x11", fmt.Sprintf("unsupported color depth %d", reply.Depth))
+	if depth != 24 && depth != 32 {
+		return capability.Unsupported("screen", "x11", fmt.Sprintf("unsupported color depth %d", depth))
 	}
 	expected := uint64(w) * uint64(h) * 4
-	if expected > uint64(len(reply.Data)) {
-		return fmt.Errorf("screen/x11: short pixel buffer: got %d bytes, want %d", len(reply.Data), expected)
+	if expected > uint64(size) {
+		return fmt.Errorf("screen/x11: short pixel buffer: got %d bytes, want %d", size, expected)
 	}
-	if expected < uint64(len(reply.Data)) {
-		return fmt.Errorf("screen/x11: trailing pixel bytes: got %d bytes, want %d", len(reply.Data), expected)
+	if expected < uint64(size) {
+		return fmt.Errorf("screen/x11: trailing pixel bytes: got %d bytes, want %d", size, expected)
 	}
 	return nil
 }
@@ -442,16 +782,42 @@ func validateX11Rect(rect image.Rectangle) error {
 	return nil
 }
 
+type pixmapWindowBounds struct {
+	attributes  x11.GetWindowAttributesCookie
+	geometry    x11.GetGeometryCookie
+	translation x11.TranslateCoordinatesCookie
+}
+
+func (b *X11Backend) requestPixmapBounds(tree windowTreeConnection, windows []xproto.Window, replies []pixmapWindowBounds) {
+	if conn, ok := b.conn.(*x11.XgbConnection); ok {
+		var cookies [xproto.WindowBoundsBatchLimit]xproto.WindowBoundsCookies
+		conn.ReadWindowBounds(b.root, windows, cookies[:len(windows)])
+		for i, cookie := range cookies[:len(windows)] {
+			replies[i] = pixmapWindowBounds{cookie.Attributes, cookie.Geometry, cookie.Translation}
+		}
+		return
+	}
+	for i, id := range windows {
+		replies[i] = pixmapWindowBounds{
+			attributes:  tree.GetWindowAttributes(id),
+			geometry:    b.conn.GetGeometry(xproto.Drawable(id)),
+			translation: b.conn.TranslateCoordinates(id, b.root, 0, 0),
+		}
+	}
+}
+
 func (b *X11Backend) targetPixmapGeometry(tree windowTreeConnection, windowID xproto.Window) (*xproto.GetGeometryReply, image.Rectangle, error) {
-	attrs, err := tree.GetWindowAttributes(windowID).Reply()
+	var reply [1]pixmapWindowBounds
+	b.requestPixmapBounds(tree, []xproto.Window{windowID}, reply[:])
+	attrs, err := reply[0].attributes.Reply()
 	if err != nil || attrs == nil || attrs.MapState != xproto.MapStateViewable {
 		return nil, image.Rectangle{}, errors.Join(ErrBackgroundWindowCaptureUnsupported, ErrBackgroundWindowUnmapped, unsupportedPixmap("target window is not mapped and viewable", err))
 	}
-	geometry, err := b.conn.GetGeometry(xproto.Drawable(windowID)).Reply()
+	geometry, err := reply[0].geometry.Reply()
 	if err != nil || geometry == nil || geometry.Width == 0 || geometry.Height == 0 || geometry.Depth != b.screen.RootDepth {
 		return nil, image.Rectangle{}, unsupportedPixmap("target window geometry is unavailable or incompatible", err)
 	}
-	translated, err := b.conn.TranslateCoordinates(windowID, b.root, 0, 0).Reply()
+	translated, err := reply[0].translation.Reply()
 	if err != nil || translated == nil || !translated.SameScreen {
 		return nil, image.Rectangle{}, unsupportedPixmap("target window root coordinates are unavailable", err)
 	}
@@ -463,24 +829,32 @@ func (b *X11Backend) targetPixmapGeometry(tree windowTreeConnection, windowID xp
 	return geometry, rootRect, nil
 }
 
-func (b *X11Backend) readTargetPixmap(windowID xproto.Window, geometry *xproto.GetGeometryReply) ([]byte, error) {
+func (b *X11Backend) requestTargetPixmap(windowID xproto.Window, geometry *xproto.GetGeometryReply) (x11.GetImageCookie, x11.FreePixmapCookie, error) {
 	if !validCaptureDimensions(uint64(geometry.Width), uint64(geometry.Height)) {
-		return nil, fmt.Errorf("screen/x11: background capture size %dx%d exceeds pixel budget: %w", geometry.Width, geometry.Height, ErrBackgroundWindowCaptureUnsupported)
+		return nil, nil, fmt.Errorf("screen/x11: background capture size %dx%d exceeds pixel budget: %w", geometry.Width, geometry.Height, ErrBackgroundWindowCaptureUnsupported)
 	}
 	pixmapID, err := b.conn.NewID()
 	if err != nil {
-		return nil, fmt.Errorf("screen/x11: allocate target pixmap: %w", err)
+		return nil, nil, fmt.Errorf("screen/x11: allocate target pixmap: %w", err)
 	}
 	pixmap := xproto.Pixmap(pixmapID)
-	if nameErr := b.conn.NameWindowPixmap(windowID, pixmap).Check(); nameErr != nil {
-		return nil, unsupportedPixmap("target has no already-redirected Composite pixmap", nameErr)
-	}
-	defer func() { _ = b.conn.FreePixmap(pixmap).Check() }()
+	named := b.conn.NameWindowPixmap(windowID, pixmap)
+	// The X server handles the requests in order. The geometry reply also
+	// fences naming the pixmap, while its checked request can report an error.
 	pixmapGeometry, err := b.conn.GetGeometry(xproto.Drawable(pixmap)).Reply()
-	if err != nil || pixmapGeometry == nil || pixmapGeometry.Width != geometry.Width || pixmapGeometry.Height != geometry.Height || pixmapGeometry.Depth != geometry.Depth {
-		return nil, unsupportedPixmap("target pixmap geometry changed or is incompatible", err)
+	if nameErr := named.Check(); nameErr != nil {
+		return nil, nil, unsupportedPixmap("target has no already-redirected Composite pixmap", nameErr)
 	}
-	reply, err := b.conn.GetImage(xproto.ImageFormatZPixmap, xproto.Drawable(pixmap), 0, 0, geometry.Width, geometry.Height, 0xffffffff).Reply()
+	if err != nil || pixmapGeometry == nil || pixmapGeometry.Width != geometry.Width || pixmapGeometry.Height != geometry.Height || pixmapGeometry.Depth != geometry.Depth {
+		_ = b.conn.FreePixmap(pixmap).Check()
+		return nil, nil, unsupportedPixmap("target pixmap geometry changed or is incompatible", err)
+	}
+	frame := b.conn.GetImage(xproto.ImageFormatZPixmap, xproto.Drawable(pixmap), 0, 0, geometry.Width, geometry.Height, 0xffffffff)
+	return frame, b.conn.FreePixmap(pixmap), nil
+}
+
+func readTargetPixmap(frame x11.GetImageCookie, geometry *xproto.GetGeometryReply) ([]byte, error) {
+	reply, err := frame.Reply()
 	if err != nil || reply == nil || reply.Depth != geometry.Depth {
 		if err == nil {
 			err = fmt.Errorf("unexpected image depth")
@@ -493,13 +867,13 @@ func (b *X11Backend) readTargetPixmap(windowID xproto.Window, geometry *xproto.G
 	return reply.Data, nil
 }
 
-func (b *X11Backend) rootChildForPixmap(ctx context.Context, tree windowTreeConnection, target xproto.Window) (xproto.Window, bool) {
+func (b *X11Backend) rootChildForPixmap(ctx context.Context, tree windowTreeConnection, target xproto.Window, query x11.QueryTreeCookie) (xproto.Window, bool) {
 	rootChild := target
 	for depth := 0; depth < 64; depth++ {
 		if ctx.Err() != nil {
 			return 0, false
 		}
-		reply, err := tree.QueryTree(rootChild).Reply()
+		reply, err := query.Reply()
 		if err != nil || reply == nil || reply.Parent == xproto.WindowNone {
 			return 0, false
 		}
@@ -507,34 +881,45 @@ func (b *X11Backend) rootChildForPixmap(ctx context.Context, tree windowTreeConn
 			return rootChild, true
 		}
 		rootChild = reply.Parent
+		query = tree.QueryTree(rootChild)
 	}
 	return 0, false
 }
 
 func (b *X11Backend) siblingPixmapVisibility(ctx context.Context, tree windowTreeConnection, siblings []xproto.Window, targetRect image.Rectangle) WindowPixmapVisibility {
-	for _, sibling := range siblings {
+	const batchSize = xproto.WindowBoundsBatchLimit
+	for len(siblings) > 0 {
 		if ctx.Err() != nil {
 			return WindowPixmapUnknown
 		}
-		attrs, err := tree.GetWindowAttributes(sibling).Reply()
-		if err != nil || attrs == nil {
-			return WindowPixmapUnknown
+		count := min(batchSize, len(siblings))
+		var replies [batchSize]pixmapWindowBounds
+		b.requestPixmapBounds(tree, siblings[:count], replies[:count])
+		for _, reply := range replies[:count] {
+			if ctx.Err() != nil {
+				return WindowPixmapUnknown
+			}
+			attrs, err := reply.attributes.Reply()
+			if err != nil || attrs == nil {
+				return WindowPixmapUnknown
+			}
+			if attrs.MapState != xproto.MapStateViewable {
+				continue
+			}
+			size, err := reply.geometry.Reply()
+			if err != nil || size == nil || size.Width == 0 || size.Height == 0 {
+				return WindowPixmapUnknown
+			}
+			translated, err := reply.translation.Reply()
+			if err != nil || translated == nil || !translated.SameScreen {
+				return WindowPixmapUnknown
+			}
+			x, y := int(translated.DstX), int(translated.DstY)
+			if image.Rect(x, y, x+int(size.Width), y+int(size.Height)).Overlaps(targetRect) {
+				return WindowPixmapOccluded
+			}
 		}
-		if attrs.MapState != xproto.MapStateViewable {
-			continue
-		}
-		geometry, err := b.conn.GetGeometry(xproto.Drawable(sibling)).Reply()
-		if err != nil || geometry == nil || geometry.Width == 0 || geometry.Height == 0 {
-			return WindowPixmapUnknown
-		}
-		translated, err := b.conn.TranslateCoordinates(sibling, b.root, 0, 0).Reply()
-		if err != nil || translated == nil || !translated.SameScreen {
-			return WindowPixmapUnknown
-		}
-		siblingRect := image.Rect(int(translated.DstX), int(translated.DstY), int(translated.DstX)+int(geometry.Width), int(translated.DstY)+int(geometry.Height))
-		if !siblingRect.Intersect(targetRect).Empty() {
-			return WindowPixmapOccluded
-		}
+		siblings = siblings[count:]
 	}
 	return WindowPixmapUnobscured
 }

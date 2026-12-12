@@ -1,10 +1,11 @@
 package accessibility
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,19 +72,22 @@ func (b *dbusBackend) childrenWithCache(ctx context.Context, id NodeID, allowCac
 			return cached, nil
 		}
 	}
-	expected := id.Generation
 	obj, err := b.object(id)
 	if err != nil {
 		return nil, err
 	}
+	return b.finishChildren(id, obj.CallWithContext(ctx, accessibleIface+".GetChildren", 0))
+}
+
+func (b *dbusBackend) finishChildren(id NodeID, call *dbus.Call) ([]objectRef, error) {
 	var refs []objectRef
-	if err := obj.CallWithContext(ctx, accessibleIface+".GetChildren", 0).Store(&refs); err != nil {
+	if err := call.Store(&refs); err != nil {
 		if isDisconnectedDBusError(err) {
 			return nil, fmt.Errorf("accessibility: children %s: %w: %w", id.ObjectPath, ErrDisconnected, err)
 		}
 		return nil, fmt.Errorf("accessibility: children %s: %w", id.ObjectPath, err)
 	}
-	if err := b.generationError(expected); err != nil {
+	if err := b.generationError(id.Generation); err != nil {
 		return nil, err
 	}
 	if err := b.validateHandle(id); err != nil {
@@ -153,28 +157,55 @@ func (b *dbusBackend) buildCacheChildrenIndexLocked(generation uint64) map[objec
 		index int32
 		ref   objectRef
 	}
-	byParent := make(map[objectIdentity][]indexedChild)
+	type childRange struct {
+		start, length int
+	}
+	ranges := make(map[objectIdentity]childRange)
+	childCount := 0
 	for id, item := range b.cacheItems {
 		if id.Generation != generation {
 			continue
 		}
 		parent := objectIdentity{busName: item.Parent.BusName, objectPath: string(item.Parent.ObjectPath)}
-		byParent[parent] = append(byParent[parent], indexedChild{
+		span := ranges[parent]
+		span.length++
+		ranges[parent] = span
+		childCount++
+	}
+	// Count each parent first so its children occupy one exact contiguous range.
+	children := make([]indexedChild, childCount)
+	next := 0
+	for parent, span := range ranges {
+		ranges[parent] = childRange{start: next}
+		next += span.length
+	}
+	for id, item := range b.cacheItems {
+		if id.Generation != generation {
+			continue
+		}
+		parent := objectIdentity{busName: item.Parent.BusName, objectPath: string(item.Parent.ObjectPath)}
+		span := ranges[parent]
+		children[span.start+span.length] = indexedChild{
 			index: item.Index,
 			ref:   objectRef{BusName: item.Object.BusName, ObjectPath: item.Object.ObjectPath},
-		})
+		}
+		span.length++
+		ranges[parent] = span
 	}
-	index := make(map[objectIdentity][]objectRef, len(byParent))
-	for parent, children := range byParent {
-		sort.SliceStable(children, func(i, j int) bool {
-			if children[i].index != children[j].index {
-				return children[i].index < children[j].index
+	allRefs := make([]objectRef, childCount)
+	index := make(map[objectIdentity][]objectRef, len(ranges))
+	for parent, span := range ranges {
+		end := span.start + span.length
+		ordered := children[span.start:end]
+		slices.SortStableFunc(ordered, func(a, b indexedChild) int {
+			if order := cmp.Compare(a.index, b.index); order != 0 {
+				return order
 			}
-			return children[i].ref.ObjectPath < children[j].ref.ObjectPath
+			return cmp.Compare(a.ref.ObjectPath, b.ref.ObjectPath)
 		})
-		refs := make([]objectRef, len(children))
-		for i := range children {
-			refs[i] = children[i].ref
+		refs := allRefs[span.start:end:end]
+		for i := range ordered {
+			refs[i] = ordered[i].ref
 		}
 		index[parent] = refs
 	}
@@ -205,7 +236,7 @@ func (b *dbusBackend) loadCache(ctx context.Context, busName string) error { //n
 	}
 	var items []cacheItem
 	call := access.Object(busName, cachePath).CallWithContext(ctx, cacheIface+".GetItems", 0)
-	if err := call.Store(&items); err != nil {
+	if err := decodeLoadedCache(call, &items); err != nil {
 		return fmt.Errorf("accessibility: cache get items for %s: %w", busName, err)
 	}
 	if err := b.generationError(expected); err != nil {
@@ -234,39 +265,38 @@ func (b *dbusBackend) publishLoadedCache(busName string, items []cacheItem, expe
 }
 
 func validateLoadedCacheItems(busName string, items []cacheItem) error {
-	parents := make(map[cacheObjectRef]cacheObjectRef, len(items))
-	for _, item := range items {
-		if !validCacheObjectRef(item.Object) || !validCacheObjectRef(item.Application) || !validCacheParentRef(item.Parent) ||
-			item.Object.BusName != busName || item.Application.BusName != busName {
+	index := make(map[cacheObjectRef]int, len(items))
+	for i, item := range items {
+		if item.Object.BusName != busName || item.Application.BusName != busName ||
+			!validCacheObjectRef(item.Object) || !validCacheObjectRef(item.Application) || !validCacheParentRef(item.Parent) {
 			return fmt.Errorf("accessibility: cache get items for %s returned foreign or malformed identity", busName)
 		}
-		if _, duplicate := parents[item.Object]; duplicate {
+		if _, duplicate := index[item.Object]; duplicate {
 			return fmt.Errorf("accessibility: cache get items for %s returned duplicate object identity %s", busName, item.Object.ObjectPath)
 		}
-		parents[item.Object] = item.Parent
+		index[item.Object] = i
 	}
-	// A malformed provider snapshot may claim its own object (or an
-	// ancestor) as a parent. Detect cycles before publishing any cached
-	// ancestry. Parent identities outside this app are terminal edges.
-	visited := make(map[cacheObjectRef]bool, len(parents))
-	for start := range parents {
-		if visited[start] {
+	// Each parent chain gets a distinct nonzero mark. Encountering a mark
+	// from this traversal proves a cycle. Earlier marks are checked chains.
+	visited := make([]int, len(items))
+	for start := range items {
+		if visited[start] != 0 {
 			continue
 		}
-		path := make(map[cacheObjectRef]struct{})
-		for node := start; ; {
-			if _, cycle := path[node]; cycle {
-				return fmt.Errorf("accessibility: cache get items for %s returned cyclic parent identity %s", busName, node.ObjectPath)
+		mark := start + 1
+		for current := start; ; {
+			if visited[current] == mark {
+				return fmt.Errorf("accessibility: cache get items for %s returned cyclic parent identity %s", busName, items[current].Object.ObjectPath)
 			}
-			parent, exists := parents[node]
-			if !exists || visited[node] {
+			if visited[current] != 0 {
 				break
 			}
-			path[node] = struct{}{}
-			node = parent
-		}
-		for node := range path {
-			visited[node] = true
+			visited[current] = mark
+			parent, exists := index[items[current].Parent]
+			if !exists {
+				break
+			}
+			current = parent
 		}
 	}
 	return nil
@@ -408,4 +438,55 @@ func (b *dbusBackend) cachedItem(id NodeID) (cacheItem, bool) {
 	}
 	b.mu.RUnlock()
 	return item, ok
+}
+
+func decodeLoadedCache(call *dbus.Call, out *[]cacheItem) error {
+	if call.Err != nil {
+		return call.Err
+	}
+	if len(call.Body) != 1 {
+		return errors.New("invalid AT-SPI cache response body")
+	}
+	rows, ok := call.Body[0].([][]any)
+	if !ok {
+		return errors.New("invalid AT-SPI cache response array")
+	}
+	items := make([]cacheItem, len(rows))
+	for i, row := range rows {
+		if len(row) != 10 || !decodeLoadedCacheItem(row, &items[i]) {
+			return fmt.Errorf("invalid AT-SPI cache row %d", i)
+		}
+	}
+	*out = items
+	return nil
+}
+
+func decodeLoadedCacheItem(row []any, item *cacheItem) bool {
+	var ok [10]bool
+	item.Object, ok[0] = decodeLoadedCacheRef(row[0])
+	item.Application, ok[1] = decodeLoadedCacheRef(row[1])
+	item.Parent, ok[2] = decodeLoadedCacheRef(row[2])
+	item.Index, ok[3] = row[3].(int32)
+	item.ChildCount, ok[4] = row[4].(int32)
+	item.Interfaces, ok[5] = row[5].([]string)
+	item.Name, ok[6] = row[6].(string)
+	item.Role, ok[7] = row[7].(uint32)
+	item.Description, ok[8] = row[8].(string)
+	item.States, ok[9] = row[9].([]uint32)
+	for _, valid := range ok {
+		if !valid {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeLoadedCacheRef(v any) (cacheObjectRef, bool) {
+	fields, ok := v.([]any)
+	if !ok || len(fields) != 2 {
+		return cacheObjectRef{}, false
+	}
+	bus, busOK := fields[0].(string)
+	path, pathOK := fields[1].(dbus.ObjectPath)
+	return cacheObjectRef{BusName: bus, ObjectPath: path}, busOK && pathOK
 }

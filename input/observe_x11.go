@@ -220,10 +220,16 @@ func (b *x11Observer) Listen(ctx context.Context, filter ObservationFilter) (Obs
 		return nil, ErrObservationUnavailable
 	}
 	root := setup.DefaultScreen(conn).Root
-	mask := uint32((1 << 1) | (1 << 11) | (1 << 13) | (1 << 14) | (1 << 15) | (1 << 16))
+	const (
+		topologyEvents  = (1 << 1) | (1 << 11)
+		rawKeyEvents    = (1 << 13) | (1 << 14)
+		rawButtonEvents = (1 << 15) | (1 << 16)
+	)
+	mask := uint32(topologyEvents | rawButtonEvents)
 	// A keyboard mapping must be resolved before registering a chord.
 	var keymap *xi2ChordMap
 	if normalized.Combo != "" {
+		mask = topologyEvents | rawKeyEvents
 		keymap, err = loadXI2ChordMap(conn, normalized.Combo)
 		if err != nil {
 			conn.Abort()

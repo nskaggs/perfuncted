@@ -70,7 +70,7 @@ func TestScriptFileStatFailure(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateScriptFile(file); !errors.Is(err, os.ErrClosed) {
+	if _, err := scriptFileSize(file); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("closed script stat error=%v", err)
 	}
 }

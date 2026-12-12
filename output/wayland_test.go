@@ -216,9 +216,10 @@ func TestWaylandTopologyChangesDoNotReaddDuplicateGlobalIDs(t *testing.T) {
 // must not erase the unique registry-based fallback or a previous valid name.
 func TestWaylandEmptyOutputNamesPreserveStableIdentity(t *testing.T) {
 	out := newWaylandOutput(wl.GlobalEvent{Name: 23, Interface: "wl_output", Version: 4})
-	fallback := out.info.Name
-	if fallback == "" {
-		t.Fatal("missing generated output identity")
+	lister := &WaylandLister{outputs: []*waylandOutput{out}}
+	fallback := lister.snapshotOutputs()[0].Name
+	if fallback != "wl-output-23" {
+		t.Fatalf("missing generated output identity: %q", fallback)
 	}
 	protocol := &wl.RawProxy{}
 	out.updateProxy(protocol)
@@ -383,13 +384,17 @@ func TestWaylandFailedXDGEnrichmentCleansUpAfterCancellation(t *testing.T) {
 // latter arrives, an output must not invent a capturable logical resolution.
 func TestWaylandOutputKeepsUnknownDimensionsUntilValidPhysicalMode(t *testing.T) {
 	out := newWaylandOutput(wl.GlobalEvent{Name: 13, Interface: "wl_output", Version: 4})
-	out.baseX, out.baseY = -20, 35
-	out.recomputeGeometryLocked()
+	physical := &wl.RawProxy{}
+	out.updateProxy(physical)
+	var position [20]byte
+	wl.PutUint32(position[:4], 0xffffffec) // -20 in wl_output geometry
+	wl.PutUint32(position[4:8], 35)
+	physical.Dispatch(0, -1, position[:])
 	if out.info.Geometry.X != -20 || out.info.Geometry.Y != 35 || out.info.Geometry.W != 0 || out.info.Geometry.H != 0 {
 		t.Fatalf("unmeasured output incorrectly advertised geometry: %+v", out.info.Geometry)
 	}
-	out.hasLogicalSize = true
-	out.logicalW, out.logicalH = 1280, 720
+	out.logicalGeometry |= logicalSize
+	out.info.Geometry.W, out.info.Geometry.H = 1280, 720
 	out.updateLogicalScaleLocked()
 	if out.info.Scale != 1 || out.info.ScaleNumerator != 1 || out.info.ScaleDenominator != 1 {
 		t.Fatalf("unknown physical mode supplied invented scale: %+v", out.info)
@@ -1128,20 +1133,20 @@ func TestWaylandOutputRejectsMalformedXDGPositionAndPreservesPhysicalFallback(t 
 // scale on both axes before replacing the previously known scale metadata.
 func TestWaylandLogicalScaleRejectsInconsistentAxes(t *testing.T) {
 	out := newWaylandOutput(wl.GlobalEvent{Name: 21, Interface: "wl_output", Version: 4})
-	out.hasLogicalSize = true
-	out.logicalW, out.logicalH = 1280, 720
+	out.logicalGeometry |= logicalSize
+	out.info.Geometry.W, out.info.Geometry.H = 1280, 720
 	out.info.ResolutionW, out.info.ResolutionH = 1920, 1080
 	out.updateLogicalScaleLocked()
 	if out.info.ScaleNumerator != 3 || out.info.ScaleDenominator != 2 || out.info.Scale != 0 {
 		t.Fatalf("expected fractional 3/2 initial scale, got %+v", out.info)
 	}
 	// A compositor may deliver a new width before the matching height.
-	out.logicalW, out.logicalH = 1000, 720
+	out.info.Geometry.W, out.info.Geometry.H = 1000, 720
 	out.updateLogicalScaleLocked()
 	if out.info.ScaleNumerator != 3 || out.info.ScaleDenominator != 2 || out.info.Scale != 0 {
 		t.Fatalf("inconsistent axes overwrote last consistent scale: %+v", out.info)
 	}
-	out.logicalW, out.logicalH = 960, 540
+	out.info.Geometry.W, out.info.Geometry.H = 960, 540
 	out.updateLogicalScaleLocked()
 	if out.info.Scale != 2 || out.info.ScaleNumerator != 2 || out.info.ScaleDenominator != 1 {
 		t.Fatalf("consistent integral scale was not adopted: %+v", out.info)

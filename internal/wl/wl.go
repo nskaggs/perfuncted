@@ -98,15 +98,17 @@ func (p *RawProxy) Dispatch(opcode uint32, fd int, data []byte) {
 
 // Context is a Wayland client connection and object registry.
 type Context struct {
-	conn    *net.UnixConn
-	objects map[uint32]Proxy
-	nextID  uint32
+	conn           *net.UnixConn
+	objects        map[uint32]Proxy
+	denseObjects   []Proxy
+	initialObjects [2]Proxy // Client IDs 2 and 3 normally hold the registry and its first fence.
+	nextID         uint32
+	unpublished    roundTripCallback // Used only by the exclusive protocol reader.
 
 	// The dispatch gate owns frame progress across interrupted reads.
 	reader      *bufio.Reader
 	incomingFDs *fdReader
 	buf         []byte
-	inlineBody  [256]byte
 	header      [8]byte
 	headerRead  int
 	bodyRead    int
@@ -183,13 +185,9 @@ func ConnectContext(cancel context.Context, addr string) (*Context, error) {
 		return nil, fmt.Errorf("wl: Unix dial returned %T", conn)
 	}
 	ctx := &Context{
-		conn:    unixConn,
-		objects: make(map[uint32]Proxy),
-		nextID:  1,
+		conn:   unixConn,
+		nextID: 1,
 	}
-	// Registry, output and callback messages usually fit inline. Keep
-	// growing the receive buffer for larger protocol messages as needed.
-	ctx.buf = ctx.inlineBody[:]
 	return ctx, nil
 }
 
@@ -197,9 +195,6 @@ func ConnectContext(cancel context.Context, addr string) (*Context, error) {
 func (ctx *Context) Register(p Proxy) {
 	ctx.objectsMu.Lock()
 	defer ctx.objectsMu.Unlock()
-	if ctx.objects == nil {
-		ctx.objects = make(map[uint32]Proxy)
-	}
 	// A malformed compositor new_id may occupy an ID in the client-side
 	// allocation sequence. Never overwrite an existing live protocol proxy.
 	for {
@@ -207,13 +202,13 @@ func (ctx *Context) Register(p Proxy) {
 		if ctx.nextID == 0 {
 			continue
 		}
-		if _, occupied := ctx.objects[ctx.nextID]; !occupied {
+		if ctx.object(ctx.nextID) == nil {
 			break
 		}
 	}
 	p.SetID(ctx.nextID)
 	p.SetCtx(ctx)
-	ctx.objects[ctx.nextID] = p
+	ctx.storeObject(ctx.nextID, p)
 }
 
 // SetProxy registers p with a specific compositor-assigned ID.
@@ -224,23 +219,69 @@ func (ctx *Context) SetProxy(id uint32, p Proxy) {
 	if id == 0 {
 		return
 	}
-	if _, occupied := ctx.objects[id]; occupied {
+	if ctx.object(id) != nil {
 		// Server-created objects cannot revoke existing connection objects.
 		return
 	}
-	if ctx.objects == nil {
-		ctx.objects = make(map[uint32]Proxy)
-	}
 	p.SetID(id)
 	p.SetCtx(ctx)
-	ctx.objects[id] = p
+	ctx.storeObject(id, p)
+}
+
+// ReserveClientObjects reserves a bounded prefix for a batch of sequential
+// client-created objects. Sparse compositor IDs still use the map.
+func (ctx *Context) ReserveClientObjects(count int) {
+	const limit = 64
+	ctx.objectsMu.Lock()
+	defer ctx.objectsMu.Unlock()
+	if count <= 0 || ctx.nextID >= limit || len(ctx.denseObjects) != 0 {
+		return
+	}
+	size := min(int(ctx.nextID)+1+min(count, limit), limit)
+	ctx.denseObjects = make([]Proxy, size)
+	for id, proxy := range ctx.objects {
+		if id < uint32(size) {
+			ctx.denseObjects[id] = proxy
+			delete(ctx.objects, id)
+		}
+	}
+	if len(ctx.objects) == 0 {
+		ctx.objects = nil
+	}
+}
+
+// Both helpers require objectsMu. Sparse IDs and IDs beyond a reserved prefix
+// use the map.
+func (ctx *Context) object(id uint32) Proxy {
+	if id == 2 || id == 3 {
+		return ctx.initialObjects[id-2]
+	}
+	if id < uint32(len(ctx.denseObjects)) {
+		return ctx.denseObjects[id]
+	}
+	return ctx.objects[id]
+}
+
+func (ctx *Context) storeObject(id uint32, proxy Proxy) {
+	if id == 2 || id == 3 {
+		ctx.initialObjects[id-2] = proxy
+	} else if id < uint32(len(ctx.denseObjects)) {
+		ctx.denseObjects[id] = proxy
+	} else if proxy == nil {
+		delete(ctx.objects, id)
+	} else {
+		if ctx.objects == nil {
+			ctx.objects = make(map[uint32]Proxy)
+		}
+		ctx.objects[id] = proxy
+	}
 }
 
 func (ctx *Context) unregister(id uint32, expected Proxy) {
 	ctx.objectsMu.Lock()
 	defer ctx.objectsMu.Unlock()
-	if current, ok := ctx.objects[id]; ok && current == expected {
-		delete(ctx.objects, id)
+	if ctx.object(id) == expected {
+		ctx.storeObject(id, nil)
 	}
 }
 
@@ -423,10 +464,19 @@ func (ctx *Context) dispatch() error {
 	}
 	size := int(wireSize) - 8
 	var data []byte
-	if size > 0 && ctx.bodyRead == 0 && size <= ctx.reader.Buffered() {
-		// A burst of small events is usually already in the socket buffer.
+	if size > 0 && size <= ctx.reader.Size() {
+		// Keep even a fragmented small frame in the socket buffer.
 		// Borrow this frame through dispatch, which consumes data synchronously.
-		data, _ = ctx.reader.Peek(size)
+		data, err = ctx.reader.Peek(size)
+		if err != nil {
+			if err == io.EOF && len(data) > ctx.bodyRead {
+				err = io.ErrUnexpectedEOF
+			}
+			// Peek leaves partial bytes buffered. Remember how many this
+			// attempt read so EOF after a retry keeps its previous meaning.
+			ctx.bodyRead = len(data)
+			return fmt.Errorf("wl: %w", err)
+		}
 		data = data[:size:size]
 		defer func() {
 			// Peek proved this frame is already buffered; dispatch consumes it synchronously.
@@ -445,9 +495,9 @@ func (ctx *Context) dispatch() error {
 	}
 	ctx.headerRead, ctx.bodyRead = 0, 0
 	ctx.objectsMu.RLock()
-	p, ok := ctx.objects[senderID]
+	p := ctx.object(senderID)
 	ctx.objectsMu.RUnlock()
-	if ok {
+	if p != nil {
 		fd := -1
 		if proxy, ok := p.(interface{ EventHasFD(uint32) bool }); ok && proxy.EventHasFD(opcode) {
 			if ctx.incomingFDs == nil {
@@ -468,11 +518,17 @@ func (ctx *Context) dispatch() error {
 // other users of a reference-counted session; callers decide whether a failed
 // operation should discard it.
 func (ctx *Context) DispatchContext(cancel context.Context) error { //nolint:contextcheck // cancel is the caller-owned context used to interrupt socket I/O.
-	return ctx.dispatchContext(cancel, nil)
+	return ctx.dispatchContext(cancel, nil, nil)
+}
+
+// DispatchUntilContext dispatches through the first event satisfying done.
+// A single read gate and cancellation watcher cover the entire sequence.
+func (ctx *Context) DispatchUntilContext(cancel context.Context, done func() bool) error {
+	return ctx.dispatchContext(cancel, nil, done)
 }
 
 //nolint:contextcheck // The low-level dispatch API intentionally normalizes a nil caller context.
-func (ctx *Context) dispatchContext(cancel context.Context, done <-chan struct{}) error {
+func (ctx *Context) dispatchContext(cancel context.Context, callback *roundTripCallback, done func() bool) error {
 	if cancel == nil {
 		cancel = context.Background() //nolint:contextcheck // nil is intentionally normalized for this low-level API.
 	}
@@ -495,30 +551,20 @@ func (ctx *Context) dispatchContext(cancel context.Context, done <-chan struct{}
 	if err := ctx.checkOpen(cancel); err != nil {
 		return err
 	}
-	if done == nil {
-		return ctx.dispatchWithCancellation(cancel)
-	}
-	return ctx.dispatchThrough(cancel, done)
-}
-
-func (ctx *Context) dispatchWithCancellation(cancel context.Context) error {
-	return ctx.dispatchThrough(cancel, nil)
+	return ctx.dispatchThrough(cancel, callback, done)
 }
 
 // dispatchThrough owns the socket read deadline until one message or a
-// round-trip callback has been dispatched.
-func (ctx *Context) dispatchThrough(cancel context.Context, done <-chan struct{}) error {
+// requested completion has been dispatched.
+func (ctx *Context) dispatchThrough(cancel context.Context, callback *roundTripCallback, done func() bool) error {
 	finish := interruptSocketIO(cancel, ctx.conn.SetReadDeadline)
 	var err error
-dispatch:
 	for {
-		select {
-		case <-done:
-			break dispatch
-		default:
+		if (callback != nil && callback.done) || (done != nil && done()) {
+			break
 		}
 		err = ctx.dispatch()
-		if err != nil || done == nil || cancel.Err() != nil {
+		if err != nil || (callback == nil && done == nil) || cancel.Err() != nil {
 			break
 		}
 	}
@@ -793,11 +839,9 @@ func (ctx *Context) roundTripAfter(cancel context.Context, prefix, rights []byte
 		return err
 	}
 
-	cb := &Callback{}
+	cb := &roundTripCallback{}
 	ctx.Register(cb)
 	defer ctx.unregister(cb.ID(), cb)
-	done := make(chan struct{}, 1)
-	cb.SetDoneHandler(func() { done <- struct{}{} })
 	var buf [12]byte
 	PutUint32(buf[0:], 1)
 	PutUint32(buf[4:], 12<<16)
@@ -809,7 +853,24 @@ func (ctx *Context) roundTripAfter(cancel context.Context, prefix, rights []byte
 	if err := ctx.WriteMsgContext(cancel, request, rights); err != nil {
 		return err
 	}
-	return ctx.dispatchContext(cancel, done)
+	return ctx.dispatchContext(cancel, cb, nil)
+}
+
+// A round trip observes done under the dispatch gate, the same gate held by
+// the reader that dispatches this callback.
+type roundTripCallback struct {
+	id   uint32
+	done bool
+}
+
+func (c *roundTripCallback) ID() uint32      { return c.id }
+func (c *roundTripCallback) SetID(id uint32) { c.id = id }
+func (*roundTripCallback) SetCtx(Ctx)        {}
+
+func (c *roundTripCallback) Dispatch(opcode uint32, _ int, _ []byte) {
+	if opcode == 0 {
+		c.done = true
+	}
 }
 
 // ── Registry ──────────────────────────────────────────────────────────────────
@@ -826,6 +887,7 @@ type Registry struct {
 	BaseProxy
 	globalHandler       func(GlobalEvent)
 	globalRemoveHandler func(uint32)
+	trackedInterfaces   []string
 }
 
 // SetGlobalHandler registers f to receive wl_registry.global events.
@@ -863,7 +925,6 @@ func (r *Registry) Dispatch(opcode uint32, _ int, data []byte) {
 		if extra > remaining-slen {
 			return
 		}
-		ev.Interface = string(name)
 		padded := slen + extra
 		off := stringStart + padded
 		if off+4 > len(data) {
@@ -873,6 +934,21 @@ func (r *Registry) Dispatch(opcode uint32, _ int, data []byte) {
 		if ev.Version == 0 {
 			return
 		}
+		if r.trackedInterfaces != nil {
+			for _, iface := range r.trackedInterfaces {
+				if string(name) == iface {
+					ev.Interface = iface
+					r.globalHandler(ev)
+					return
+				}
+			}
+			// A global ID can be announced again for an untracked interface.
+			if r.globalRemoveHandler != nil {
+				r.globalRemoveHandler(ev.Name)
+			}
+			return
+		}
+		ev.Interface = string(name)
 		r.globalHandler(ev)
 	case 1:
 		if r.globalRemoveHandler != nil && len(data) >= 4 {
@@ -1072,8 +1148,11 @@ func ListGlobalsContext(ctx context.Context, sock string) map[string]bool {
 		return nil
 	}
 	defer s.Close()
-	globals := make(map[string]bool)
-	for _, ev := range s.GlobalsSnapshot() {
+	canonical := s.canonical()
+	canonical.globalsMu.RLock()
+	defer canonical.globalsMu.RUnlock()
+	globals := make(map[string]bool, len(canonical.globals))
+	for _, ev := range canonical.globals {
 		globals[ev.Interface] = true
 	}
 	return globals

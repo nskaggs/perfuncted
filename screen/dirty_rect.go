@@ -34,42 +34,64 @@ func DirtyRects(before, after image.Image, maxRects int) (rects []image.Rectangl
 	if a.bounds != b.bounds || a.straight != b.straight {
 		return nil, true, nil
 	}
-	// Only rectangles ending at the preceding row can be extended. A map
-	// indexed by horizontal span avoids quadratic searches and is bounded by
-	// the same limit as the result.
-	type span struct{ lo, hi int }
-	prev := make(map[span]int)
-	next := make(map[span]int)
+	// Each row yields spans in left-to-right order. Walk the preceding row's
+	// rectangle indexes in the same order to find extensions in one pass.
+	var prev, next []int
 	w, h := a.bounds.Dx(), a.bounds.Dy()
 	for y := 0; y < h; y++ {
 		ar := a.pix[y*a.stride : y*a.stride+w*4]
 		br := b.pix[y*b.stride : y*b.stride+w*4]
-		clear(next)
+		next = next[:0]
 		if bytes.Equal(ar, br) {
 			prev, next = next, prev
 			continue
 		}
 		startScan, endScan := dirtyRowScanBounds(ar, br)
+		preceding := 0
+		// Use two packed pixels at a time once a run extends past one pixel.
 		for x := startScan; x < endScan; {
 			if equalDirtyPixel(ar, br, x) {
 				x++
+				if x < endScan && equalDirtyPixel(ar, br, x) {
+					x++
+					for x+1 < endScan && dirtyPixelPairDifference(ar, br, x) == 0 {
+						x += 2
+					}
+				}
 				continue
 			}
 			start := x
-			for x < endScan && !equalDirtyPixel(ar, br, x) {
+			x++
+			if x < endScan && !equalDirtyPixel(ar, br, x) {
 				x++
+				for x+1 < endScan {
+					diff := dirtyPixelPairDifference(ar, br, x)
+					if uint32(diff) == 0 || diff>>32 == 0 {
+						break
+					}
+					x += 2
+				}
+				if x < endScan && !equalDirtyPixel(ar, br, x) {
+					x++
+				}
 			}
-			s := span{start, x}
-			if i, ok := prev[s]; ok {
-				rects[i].Max.Y++
-				next[s] = i
-				continue
+			left, right := a.bounds.Min.X+start, a.bounds.Min.X+x
+			for preceding < len(prev) && rects[prev[preceding]].Min.X < left {
+				preceding++
+			}
+			if preceding < len(prev) {
+				i := prev[preceding]
+				if rects[i].Min.X == left && rects[i].Max.X == right {
+					rects[i].Max.Y++
+					next = append(next, i)
+					continue
+				}
 			}
 			if len(rects) == maxRects {
 				return nil, true, nil
 			}
-			next[s] = len(rects)
-			rects = append(rects, image.Rect(a.bounds.Min.X+start, a.bounds.Min.Y+y, a.bounds.Min.X+x, a.bounds.Min.Y+y+1))
+			next = append(next, len(rects))
+			rects = append(rects, image.Rect(left, a.bounds.Min.Y+y, right, a.bounds.Min.Y+y+1))
 		}
 		prev, next = next, prev
 	}
@@ -93,6 +115,11 @@ func dirtyRowScanBounds(a, b []byte) (int, int) {
 func equalDirtyPixel(a, b []byte, x int) bool {
 	i := x * 4
 	return binary.LittleEndian.Uint32(a[i:]) == binary.LittleEndian.Uint32(b[i:])
+}
+
+func dirtyPixelPairDifference(a, b []byte, x int) uint64 {
+	i := x * 4
+	return binary.LittleEndian.Uint64(a[i:]) ^ binary.LittleEndian.Uint64(b[i:])
 }
 
 type dirtyFrameView struct {

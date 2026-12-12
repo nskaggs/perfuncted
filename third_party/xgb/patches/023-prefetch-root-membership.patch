@@ -1,0 +1,61 @@
+diff --git a/xgb/xproto/window_batch.go b/xgb/xproto/window_batch.go
+index 498aed87..0bce4479 100644
+--- a/xgb/xproto/window_batch.go
++++ b/xgb/xproto/window_batch.go
+@@ -1,6 +1,10 @@
+ package xproto
+ 
+-import "github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
++import (
++	"errors"
++
++	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
++)
+ 
+ // WindowReadBatchLimit bounds pending replies for one full inventory group.
+ const WindowReadBatchLimit = 6
+@@ -17,7 +21,7 @@ type WindowReadCookies struct {
+ }
+ 
+ // WindowAttributesBatchLimit bounds the pending replies of a root-child scan.
+-const WindowAttributesBatchLimit = 32
++const WindowAttributesBatchLimit = 96
+ 
+ // ReadWindowAttributes sends checked attribute requests in input order.
+ func ReadWindowAttributes(c *xgb.Conn, windows []Window, dst []GetWindowAttributesCookie) {
+@@ -39,6 +43,35 @@ func encodeWindowAttributes(record []byte, window Window) {
+ 	xgb.Put32(record[4:], uint32(window))
+ }
+ 
++// IsMappedClient reads only the eligibility fields of a checked attributes reply.
++func (cook GetWindowAttributesCookie) IsMappedClient() (bool, error) {
++	reply, err := cook.Cookie.Reply()
++	if err != nil {
++		return false, err
++	}
++	// The fixed-size core reply includes 12 bytes after the 32-byte header.
++	if len(reply) < 44 {
++		return false, errors.New("missing or truncated client window attributes")
++	}
++	return xgb.Get16(reply[12:14]) == WindowClassInputOutput &&
++		reply[26] == MapStateViewable && reply[27] != 1, nil
++}
++
++// ReadRootMembership sends the advisory membership property before the
++// root-tree query. The caller uses the tree only if the property is absent.
++func ReadRootMembership(c *xgb.Conn, root Window, clientList Atom, limit uint32) (GetPropertyCookie, QueryTreeCookie) {
++	var cookies [2]*xgb.Cookie
++	c.NewCheckedReplyBatch(cookies[:])
++	wire := make([]byte, getPropertyRequestSize+8)
++	encodeGetPropertyRequest(wire, false, root, clientList, AtomWindow, 0, limit)
++	tree := wire[getPropertyRequestSize:]
++	tree[0] = 15 // QueryTree
++	xgb.Put16(tree[2:], 2)
++	xgb.Put32(tree[4:], uint32(root))
++	c.NewRequestBatch(wire, cookies[:])
++	return GetPropertyCookie{cookies[0]}, QueryTreeCookie{cookies[1]}
++}
++
+ // WindowBoundsBatchLimit bounds three checked reads per selected window.
+ const WindowBoundsBatchLimit = 8
+ 

@@ -75,20 +75,27 @@ func InspectOwnedRuntimeContext(ctx context.Context, rt env.Runtime) (Session, *
 
 // InspectOwnedRuntimeGlobalsContext retains compositor identification globals
 // and the additional interfaces needed by the backend taking the connection.
-func InspectOwnedRuntimeGlobalsContext(ctx context.Context, rt env.Runtime, keep func(string) bool) (Session, *wl.Session, error) {
+func InspectOwnedRuntimeGlobalsContext(ctx context.Context, rt env.Runtime, interfaces ...string) (Session, *wl.Session, error) {
 	return inspectRuntimeContext(ctx, rt, func(ctx context.Context, rt env.Runtime) (Session, *wl.Session) {
 		return probeGlobals(ctx, rt, func(ctx context.Context, sock string) (*wl.Session, error) {
-			return wl.NewOwnedFilteredSessionContext(ctx, sock, func(iface string) bool {
-				return compositorInterface(iface) != Unknown || (keep != nil && keep(iface))
-			})
+			return wl.NewOwnedFilteredSessionContext(ctx, sock, RegistryInterfaces(interfaces...)...)
 		})
 	})
+}
+
+// RegistryInterfaces combines compositor identification and backend interfaces.
+func RegistryInterfaces(interfaces ...string) []string {
+	tracked := make([]string, 0, len(compositorInterfaces)+len(interfaces))
+	for _, entry := range compositorInterfaces {
+		tracked = append(tracked, entry.name)
+	}
+	return append(tracked, interfaces...)
 }
 
 // DetectOwnedRuntimeContext uses a private registry that keeps only the
 // interfaces needed for compositor identification.
 func DetectOwnedRuntimeContext(ctx context.Context, rt env.Runtime) (Session, error) {
-	kind, registry, err := InspectOwnedRuntimeGlobalsContext(ctx, rt, nil)
+	kind, registry, err := InspectOwnedRuntimeGlobalsContext(ctx, rt)
 	if registry != nil {
 		_ = registry.Close()
 	}
@@ -193,48 +200,51 @@ func probeGlobals(ctx context.Context, rt env.Runtime, open func(context.Context
 	if err != nil {
 		return 0, nil
 	}
+	return ClassifyRegistry(s), s
+}
 
-	var hasWlroots, hasKDE, hasGNOME bool
-	for _, ev := range s.GlobalsSnapshot() {
+// ClassifyRegistry identifies the compositor from the connected registry.
+func ClassifyRegistry(s *wl.Session) Session {
+	var kind Session
+	s.VisitGlobals(func(ev wl.GlobalEvent) bool {
 		switch compositorInterface(ev.Interface) {
 		case Wlroots:
-			hasWlroots = true
+			kind = Wlroots
+			return false
 		case KDE:
-			hasKDE = true
+			kind = KDE
 		case GNOME:
-			hasGNOME = true
+			if kind == Unknown {
+				kind = GNOME
+			}
 		}
-	}
+		return true
+	})
+	return kind
+}
 
-	// Return priority based on collected globals.
-	switch {
-	case hasWlroots:
-		return Wlroots, s
-	case hasKDE:
-		return KDE, s
-	case hasGNOME:
-		return GNOME, s
-	default:
-		return Unknown, s
-	}
+var compositorInterfaces = [...]struct {
+	name string
+	kind Session
+}{
+	{"zwlr_screencopy_manager_v1", Wlroots},
+	{"zwlr_foreign_toplevel_manager_v1", Wlroots},
+	{"zwlr_virtual_keyboard_manager_v1", Wlroots},
+	{"zwlr_virtual_pointer_manager_v1", Wlroots},
+	// The KDE decoration interfaces that Sway also advertises do not identify KWin.
+	{"org_kde_plasma_shell", KDE},
+	{"kde_plasma_shell", KDE},
+	{"gtk_shell1", GNOME},
+	{"gtk_surface1", GNOME},
 }
 
 func compositorInterface(iface string) Session {
-	switch iface {
-	case "zwlr_screencopy_manager_v1",
-		"zwlr_foreign_toplevel_manager_v1",
-		"zwlr_virtual_keyboard_manager_v1",
-		"zwlr_virtual_pointer_manager_v1":
-		return Wlroots
-	case "org_kde_plasma_shell", "kde_plasma_shell":
-		// Sway also advertises KDE decoration interfaces. Those shared
-		// interfaces alone do not identify KWin.
-		return KDE
-	case "gtk_shell1", "gtk_surface1":
-		return GNOME
-	default:
-		return Unknown
+	for _, entry := range compositorInterfaces {
+		if iface == entry.name {
+			return entry.kind
+		}
 	}
+	return Unknown
 }
 
 func kwinOnBus(ctx context.Context, addr string) bool {

@@ -298,6 +298,28 @@ func (k *KWinScriptManager) switchDesktopProperty(ctx context.Context, id string
 	return true, nil
 }
 
+// DesktopAssignmentInfoByID reads the authenticated compositor's assigned desktops.
+func (k *KWinScriptManager) DesktopAssignmentInfoByID(ctx context.Context, id string) (Info, error) {
+	ctx = contextutil.Default(ctx)
+	if k != nil && k.conn != nil && k.desktopOwner != "" && len(id) == 38 && id[0] == '{' && id[37] == '}' {
+		fields, err := k.nativeWindowInfo(ctx, id)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Info{}, ctxErr
+		}
+		if err == nil && fields != nil {
+			info, hasIdentity := k.nativeWindowIdentity(id, fields)
+			desktops, hasDesktops := fields["desktops"].Value().([]string)
+			if hasIdentity && hasDesktops && !slices.ContainsFunc(desktops, func(desktop string) bool {
+				return desktop == "" || strings.ContainsRune(desktop, ',')
+			}) {
+				info.DesktopIDs = strings.Join(desktops, ",")
+				return info, nil
+			}
+		}
+	}
+	return k.InfoByID(ctx, id)
+}
+
 // SetWindowDesktopByID places a window on exactly one existing virtual desktop.
 func (k *KWinScriptManager) SetWindowDesktopByID(ctx context.Context, windowID, desktopID string) error {
 	if strings.TrimSpace(windowID) == "" || strings.TrimSpace(desktopID) == "" {

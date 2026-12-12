@@ -1,6 +1,7 @@
 package wl
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"fmt"
@@ -85,7 +86,7 @@ func NewSessionContext(cancel context.Context, sock string) (*Session, error) {
 	}
 	sessionCacheMu.Unlock()
 
-	canonical, err := openSession(cancel, sock, false, nil)
+	canonical, err := openSession(cancel, sock, false, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +120,7 @@ func NewSessionContext(cancel context.Context, sock string) (*Session, error) {
 func NewOwnedSessionContext(ctx context.Context, sock string) (*Session, error) {
 	setupCtx, cancelSetup := sessionSetupContext(ctx)
 	defer cancelSetup()
-	return openSession(setupCtx, sock, false, nil)
+	return openSession(setupCtx, sock, false, nil, nil)
 }
 
 // NewOwnedFDSessionContext opens a private Wayland connection that can
@@ -127,18 +128,28 @@ func NewOwnedSessionContext(ctx context.Context, sock string) (*Session, error) 
 func NewOwnedFDSessionContext(ctx context.Context, sock string) (*Session, error) {
 	setupCtx, cancelSetup := sessionSetupContext(ctx)
 	defer cancelSetup()
-	return openSession(setupCtx, sock, true, nil)
+	return openSession(setupCtx, sock, true, nil, nil)
 }
 
-// NewOwnedFilteredSessionContext tracks only globals accepted by keep.
-// The private caller must only bind interfaces tracked by that filter.
-func NewOwnedFilteredSessionContext(ctx context.Context, sock string, keep func(string) bool) (*Session, error) {
+// NewOwnedFilteredFDSessionContext accepts descriptors and tracks only the
+// listed interfaces on a private connection.
+// When supplied, afterRegistryRequest runs after the first write and must
+// finish before registry events are dispatched.
+func NewOwnedFilteredFDSessionContext(ctx context.Context, sock string, afterRegistryRequest func() error, interfaces ...string) (*Session, error) {
 	setupCtx, cancelSetup := sessionSetupContext(ctx)
 	defer cancelSetup()
-	return openSession(setupCtx, sock, false, keep)
+	return openSession(setupCtx, sock, true, interfaces, afterRegistryRequest)
 }
 
-func openSession(cancel context.Context, sock string, receiveFDs bool, keep func(string) bool) (*Session, error) {
+// NewOwnedFilteredSessionContext tracks only the listed interfaces.
+// The private caller must only bind interfaces tracked by that filter.
+func NewOwnedFilteredSessionContext(ctx context.Context, sock string, interfaces ...string) (*Session, error) {
+	setupCtx, cancelSetup := sessionSetupContext(ctx)
+	defer cancelSetup()
+	return openSession(setupCtx, sock, false, interfaces, nil)
+}
+
+func openSession(cancel context.Context, sock string, receiveFDs bool, interfaces []string, afterRegistryRequest func() error) (*Session, error) {
 	ctx, err := ConnectContext(cancel, sock)
 	if err != nil {
 		return nil, fmt.Errorf("wl: connect: %w", err)
@@ -146,8 +157,18 @@ func openSession(cancel context.Context, sock string, receiveFDs bool, keep func
 	if receiveFDs {
 		ctx.incomingFDs = &fdReader{conn: ctx.conn}
 	}
+	if interfaces != nil {
+		// Filtered clients bind a small set of control objects. Larger
+		// messages still use the dispatcher's exact, resumable body read.
+		const filteredReadBufferSize = 2048
+		var wire io.Reader = ctx.conn
+		if ctx.incomingFDs != nil {
+			wire = ctx.incomingFDs
+		}
+		ctx.reader = bufio.NewReaderSize(wire, filteredReadBufferSize)
+	}
 	d := NewDisplay(ctx)
-	r := &Registry{}
+	r := &Registry{trackedInterfaces: interfaces}
 	ctx.Register(r)
 	canonical := &Session{
 		Sock:             sock,
@@ -157,23 +178,13 @@ func openSession(cancel context.Context, sock string, receiveFDs bool, keep func
 		globals:          make([]GlobalEvent, 0),
 		registryStarting: true,
 	}
-	if keep == nil {
-		r.SetGlobalHandler(canonical.addGlobal)
-	} else {
-		r.SetGlobalHandler(func(event GlobalEvent) {
-			if keep(event.Interface) {
-				canonical.addGlobal(event)
-			} else {
-				canonical.removeGlobal(event.Name)
-			}
-		})
-	}
+	r.SetGlobalHandler(canonical.addGlobal)
 	r.SetGlobalRemoveHandler(canonical.removeGlobal)
 	// Send get_registry and its sync in one write. Install handlers first so
 	// the registry events can be delivered as soon as the compositor answers.
 	var request [24]byte
 	putRegistryRequest(request[:12], r.ID())
-	if err := ctx.syncUnpublished(cancel, request[:12]); err != nil {
+	if err := ctx.syncUnpublished(cancel, request[:12], nil, afterRegistryRequest); err != nil {
 		_ = ctx.Close()
 		return nil, fmt.Errorf("wl: registry round-trip: %w", err)
 	}
@@ -188,20 +199,19 @@ func openSession(cancel context.Context, sock string, receiveFDs bool, keep func
 
 // RoundTripUnpublished synchronizes a connection with a single protocol user.
 // The caller must exclusively own all I/O, and cancellation closes the socket.
-func (s *Session) RoundTripUnpublished(cancel context.Context, requests []byte) error {
+func (s *Session) RoundTripUnpublished(cancel context.Context, requests, rights []byte) error {
 	if s.ref != nil {
 		return fmt.Errorf("wl: exclusive round trip requires an uncached connection")
 	}
-	return s.Ctx.syncUnpublished(cancel, requests)
+	return s.Ctx.syncUnpublished(cancel, requests, rights, nil)
 }
 
-func (ctx *Context) syncUnpublished(cancel context.Context, requests []byte) (err error) {
+func (ctx *Context) syncUnpublished(cancel context.Context, requests, rights []byte, afterRequest func() error) (err error) {
 	if cancelErr := cancel.Err(); cancelErr != nil {
 		return cancelErr
 	}
-	cb := &Callback{}
-	done := false
-	cb.SetDoneHandler(func() { done = true })
+	cb := &ctx.unpublished
+	cb.done = false
 	ctx.Register(cb)
 	defer ctx.Unregister(cb)
 	var syncRequest [12]byte
@@ -217,14 +227,28 @@ func (ctx *Context) syncUnpublished(cancel context.Context, requests []byte) (er
 			err = canceled
 		}
 	}()
-	n, err := ctx.conn.Write(request)
+	if len(rights) == 0 {
+		var n int
+		n, err = ctx.conn.Write(request)
+		if err == nil && n != len(request) {
+			err = io.ErrShortWrite
+		}
+	} else {
+		var n, sentRights int
+		n, sentRights, err = ctx.conn.WriteMsgUnix(request, rights, nil)
+		if err == nil && (n != len(request) || sentRights != len(rights)) {
+			err = io.ErrShortWrite
+		}
+	}
 	if err != nil {
 		return err
 	}
-	if n != len(request) {
-		return io.ErrShortWrite
+	if afterRequest != nil {
+		if err := afterRequest(); err != nil {
+			return err
+		}
 	}
-	for !done {
+	for !cb.done {
 		if err := ctx.dispatch(); err != nil {
 			return err
 		}
@@ -262,13 +286,29 @@ func (s *Session) GlobalsSnapshot() []GlobalEvent {
 
 // AppendGlobalsSnapshot appends an independent registry snapshot to dst.
 func (s *Session) AppendGlobalsSnapshot(dst []GlobalEvent) []GlobalEvent {
+	globals, _ := s.AppendGlobalsSnapshotWithRevision(dst)
+	return globals
+}
+
+// AppendGlobalsSnapshotWithRevision adds one event per global name, in ascending
+// name order, and returns the revision of the same snapshot.
+// With interface names, only matching globals are copied.
+func (s *Session) AppendGlobalsSnapshotWithRevision(dst []GlobalEvent, interfaces ...string) ([]GlobalEvent, uint64) {
 	canonical := s.canonical()
 	if canonical == nil {
-		return dst
+		return dst, 0
 	}
 	canonical.globalsMu.RLock()
 	defer canonical.globalsMu.RUnlock()
-	return append(dst, canonical.globals...)
+	if len(interfaces) != 0 {
+		for _, ev := range canonical.globals {
+			if slices.Contains(interfaces, ev.Interface) {
+				dst = append(dst, ev)
+			}
+		}
+		return dst, canonical.globalsRevision
+	}
+	return append(dst, canonical.globals...), canonical.globalsRevision
 }
 
 // GlobalsRevision changes when a tracked global is advertised or removed.
@@ -302,15 +342,17 @@ func (s *Session) addGlobal(ev GlobalEvent) {
 		defer canonical.globalsMu.Unlock()
 	}
 	canonical.globalsRevision++
-	for i, existing := range canonical.globals {
-		if existing.Name == ev.Name {
-			canonical.globals[i] = ev
-			sortGlobals(canonical.globals)
-			return
-		}
+	globals := canonical.globals
+	if n := len(globals); n == 0 || ev.Name > globals[n-1].Name {
+		canonical.globals = append(globals, ev)
+		return
 	}
-	canonical.globals = append(canonical.globals, ev)
-	sortGlobals(canonical.globals)
+	i, found := slices.BinarySearchFunc(globals, ev.Name, compareGlobalName)
+	if found {
+		globals[i] = ev
+		return
+	}
+	canonical.globals = slices.Insert(globals, i, ev)
 }
 
 func (s *Session) removeGlobal(name uint32) {
@@ -325,27 +367,15 @@ func (s *Session) removeGlobal(name uint32) {
 	if n := len(canonical.globals); n == 0 || name > canonical.globals[n-1].Name {
 		return
 	}
-	remaining := canonical.globals[:0]
-	for _, ev := range canonical.globals {
-		if ev.Name != name {
-			remaining = append(remaining, ev)
-		} else {
-			canonical.globalsRevision++
-		}
+	i, found := slices.BinarySearchFunc(canonical.globals, name, compareGlobalName)
+	if found {
+		canonical.globals = slices.Delete(canonical.globals, i, i+1)
+		canonical.globalsRevision++
 	}
-	canonical.globals = remaining
 }
 
-func sortGlobals(globals []GlobalEvent) {
-	slices.SortFunc(globals, func(a, b GlobalEvent) int {
-		if c := cmp.Compare(a.Name, b.Name); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a.Interface, b.Interface); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Version, b.Version)
-	})
+func compareGlobalName(ev GlobalEvent, name uint32) int {
+	return cmp.Compare(ev.Name, name)
 }
 
 // Sync performs a synchronous wl_display.sync, pumping events until the
@@ -375,6 +405,9 @@ func (s *Session) isClosed() bool {
 	defer s.closeMu.Unlock()
 	return s.closeDone
 }
+
+// OwnsConnection reports whether closing this handle closes its transport.
+func (s *Session) OwnsConnection() bool { return s.ref == nil }
 
 // Close closes an owned connection or releases one reference to a cached
 // connection. The last cached reference closes the connection.
@@ -411,4 +444,21 @@ func (s *Session) Close() error {
 	}
 	sessionCacheMu.Unlock()
 	return nil
+}
+
+// VisitGlobals visits current globals in registry name order until visit returns
+
+// false. The callback must not call back into the session.
+func (s *Session) VisitGlobals(visit func(GlobalEvent) bool) {
+	canonical := s.canonical()
+	if canonical == nil {
+		return
+	}
+	canonical.globalsMu.RLock()
+	defer canonical.globalsMu.RUnlock()
+	for _, ev := range canonical.globals {
+		if !visit(ev) {
+			return
+		}
+	}
 }

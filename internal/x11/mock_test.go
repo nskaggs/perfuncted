@@ -101,7 +101,7 @@ func TestMockConnectionOverridesPreserveAllProtocolArgumentsAndErrors(t *testing
 			if w != 22 {
 				t.Fatalf("resources window %d", w)
 			}
-			return NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{ConfigTimestamp: 5}, nil)
+			return NewMockRandRScreenResourcesCookie(&RandRResources{ConfigTimestamp: 5}, nil)
 		},
 		GetOutputInfoFunc: func(o randr.Output, tm xproto.Timestamp) RandROutputInfoCookie {
 			if o != 12 || tm != 5 {

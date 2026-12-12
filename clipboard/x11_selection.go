@@ -7,35 +7,35 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unsafe"
 
 	"github.com/nskaggs/perfuncted/v2/internal/executil"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+	"github.com/nskaggs/perfuncted/v2/internal/x11"
 )
 
-// readX11Selection claims only UTF8_STRING conversions. After conversion is
-// requested, only an explicit refusal permits a second request via the helper.
+// readX11Selection prefers UTF8_STRING and retries an explicit refusal with the
+// same UTF8_STRING/STRING order as the xclip reader.
 //
 //nolint:gocyclo // Selection negotiation owns one temporary X11 requestor and its cleanup across the conversion handshake.
 func readX11Selection(ctx context.Context, display string, primary bool) (value string, accepted bool, err error) {
-	conn, err := xgb.NewConnDisplayContext(ctx, display)
+	conn, err := xgb.NewConnDisplayInlineEventContext(ctx, display)
 	if err != nil {
 		return "", false, err
 	}
 	defer conn.Abort()
 
-	setup := xproto.Setup(conn)
-	if conn.DefaultScreen < 0 || conn.DefaultScreen >= len(setup.Roots) {
+	screen, ok := x11.ReadRootGeometry(conn.SetupBytes, conn.DefaultScreen)
+	if !ok {
 		return "", false, errors.New("clipboard X11: missing default screen")
 	}
-	root := setup.Roots[conn.DefaultScreen].Root
 	id, err := conn.NewId()
 	if err != nil {
 		return "", false, err
 	}
 	requestor := xproto.Window(id)
-	create := xproto.CreateWindowChecked(conn, 0, requestor, root, 0, 0, 1, 1, 0,
-		xproto.WindowClassInputOnly, 0, xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange})
+	create := createX11SelectionRequestor(conn, screen.Root, requestor)
 	utf8 := xproto.InternAtom(conn, false, 11, "UTF8_STRING")
 	incremental := xproto.InternAtom(conn, false, 4, "INCR")
 	selection := xproto.Atom(xproto.AtomPrimary)
@@ -61,10 +61,46 @@ func readX11Selection(ctx context.Context, display string, primary bool) (value 
 		return "", false, err
 	}
 
+	value, accepted, err = requestX11Selection(conn, requestor, selection, target.Atom, incr.Atom)
+	if accepted || err != nil {
+		return value, accepted, err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+
+	// The helper retry previously opened a fresh requestor. Keep that
+	// boundary so a late response to the first request cannot satisfy it.
+	retryID, err := conn.NewId()
+	if err != nil {
+		return "", false, err
+	}
+	retry := xproto.Window(retryID)
+	if err := createX11SelectionRequestor(conn, screen.Root, retry).Check(); err != nil {
+		return "", false, err
+	}
+	for _, requested := range [...]xproto.Atom{target.Atom, xproto.AtomString} {
+		if err := ctx.Err(); err != nil {
+			return "", false, err
+		}
+		value, accepted, err := requestX11Selection(conn, retry, selection, requested, incr.Atom)
+		if accepted || err != nil {
+			return value, accepted, err
+		}
+	}
+	return "", false, nil
+}
+
+func createX11SelectionRequestor(conn *xgb.Conn, root, requestor xproto.Window) xproto.CreateWindowCookie {
+	return xproto.CreateWindowChecked(conn, 0, requestor, root, 0, 0, 1, 1, 0,
+		xproto.WindowClassInputOnly, 0, xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange})
+}
+
+func requestX11Selection(conn *xgb.Conn, requestor xproto.Window, selection, target, incr xproto.Atom) (string, bool, error) {
 	// The requestor is private to this transfer, so a predefined atom
 	// suffices as its property name without allocating another server atom.
 	const property = xproto.AtomString
-	xproto.ConvertSelection(conn, requestor, selection, target.Atom, property, xproto.TimeCurrentTime)
+	xproto.ConvertSelection(conn, requestor, selection, target, property, xproto.TimeCurrentTime)
 	for {
 		event, err := conn.WaitForEvent()
 		if err != nil {
@@ -74,14 +110,14 @@ func readX11Selection(ctx context.Context, display string, primary bool) (value 
 			return "", true, io.EOF
 		}
 		notify, ok := event.(xproto.SelectionNotifyEvent)
-		if !ok || notify.Requestor != requestor || notify.Selection != selection || notify.Target != target.Atom {
+		if !ok || notify.Requestor != requestor || notify.Selection != selection || notify.Target != target {
 			continue
 		}
 		switch notify.Property {
 		case xproto.AtomNone:
 			return "", false, nil
 		case property:
-			value, err := readX11SelectionProperty(conn, requestor, property, target.Atom, incr.Atom)
+			value, err := readX11SelectionProperty(conn, requestor, property, target, incr)
 			return value, true, err
 		default:
 			return "", true, errors.New("clipboard X11: unexpected selection property")
@@ -134,6 +170,10 @@ func readX11SelectionProperty(conn *xgb.Conn, requestor xproto.Window, property,
 		if reply.Type != target || reply.Format != 8 {
 			return "", errors.New("clipboard X11: unexpected selection chunk format")
 		}
+		const streamChunk = (1 << 20) - 32 // The wire header counts toward the streaming threshold.
+		if count == 1 && len(pending[0]) >= streamChunk && len(reply.Value) >= streamChunk {
+			return readLargeX11Selection(conn, requestor, property, target, pending[0], reply.Value, int(lowerBound))
+		}
 		last := len(reply.Value) == 0
 		received += len(reply.Value)
 		if count > 0 && (last || count == len(pending)) {
@@ -143,6 +183,12 @@ func readX11SelectionProperty(conn *xgb.Conn, requestor xproto.Window, property,
 			size := received
 			if !last {
 				size = max(size, int(lowerBound))
+				// Once the transfer has consumed half the limit without a
+				// useful size hint, reserve the remaining bounded capacity.
+				// Another growth would copy the entire accumulated value.
+				if size == received && received >= maxExternalClipboardBytes/2 {
+					size = maxExternalClipboardBytes
+				}
 			}
 			text.Grow(size)
 			for i := range count {
@@ -180,4 +226,72 @@ func getX11SelectionProperty(conn *xgb.Conn, requestor xproto.Window, property x
 
 func x11SelectionTooLarge() error {
 	return fmt.Errorf("clipboard selection exceeds %d bytes: %w", maxExternalClipboardBytes, executil.ErrOutputLimit)
+}
+
+//nolint:gocyclo // Selection event matching, payload bounds and incremental storage are one receive state machine.
+func readLargeX11Selection(conn *xgb.Conn, requestor xproto.Window, property, target xproto.Atom, first, second []byte, hint int) (string, error) {
+	received := len(first) + len(second)
+	// Reserve for another two full chunks and a small tail. Larger transfers
+	// need at most one more growth, up to the existing selection limit.
+	reserve := min(maxExternalClipboardBytes, max(hint, 2*received+(64<<10)))
+	var data []byte
+	for {
+		event, err := conn.WaitForEvent()
+		if err != nil {
+			return "", err
+		}
+		if event == nil {
+			return "", io.EOF
+		}
+		notify, ok := event.(xproto.PropertyNotifyEvent)
+		if !ok || notify.Window != requestor || notify.Atom != property || notify.State != xproto.PropertyNewValue {
+			continue
+		}
+
+		var last bool
+		remaining := maxExternalClipboardBytes - received
+		chunkErr := xproto.VisitDeletedProperty(conn, requestor, property, uint32((remaining+3)/4), func(header []byte, payload io.Reader) error {
+			count := uint64(xgb.Get32(header[16:]))
+			wireSize := uint64(xgb.Get32(header[4:])) * 4
+			if header[1] != 8 || xproto.Atom(xgb.Get32(header[8:])) != target || count > wireSize {
+				return errors.New("clipboard X11: unexpected selection chunk format")
+			}
+			if xgb.Get32(header[12:]) != 0 || count > uint64(remaining) {
+				return x11SelectionTooLarge()
+			}
+			if count == 0 {
+				last = true
+				return nil
+			}
+			total := received + int(count)
+			if total > cap(data) {
+				next := make([]byte, received, max(reserve, total))
+				if data == nil {
+					copy(next, first)
+					copy(next[len(first):], second)
+					first, second = nil, nil
+				} else {
+					copy(next, data)
+				}
+				data = next
+				reserve = maxExternalClipboardBytes
+			}
+			data = data[:total]
+			_, err := io.ReadFull(payload, data[received:])
+			return err
+		})
+		if chunkErr != nil {
+			return "", chunkErr
+		}
+		if last {
+			if data == nil {
+				data = append(make([]byte, 0, received), first...)
+				data = append(data, second...)
+			}
+			// The frames and growable storage belong to this request. The
+			// returned string leaves no writer to the backing memory.
+			return unsafe.String(unsafe.SliceData(data), len(data)), nil
+		}
+		received = len(data)
+	}
 }

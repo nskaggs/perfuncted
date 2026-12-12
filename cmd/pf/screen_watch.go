@@ -6,12 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"image"
 	"image/png"
 	"io"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/screen"
 )
@@ -30,6 +30,9 @@ type watchChangeFrame struct {
 
 func watchScreenChanges(ctx context.Context, out io.Writer, rect image.Rectangle, poll time.Duration, capture func(context.Context, image.Rectangle) (screen.Capture, error), includePixels bool) error {
 	enc := newCLIJSONEncoder(out)
+	if includePixels {
+		ctx = contextutil.WithBorrowedScreenWatchFrame(ctx)
+	}
 	err := screen.ObserveChanges(ctx, poll, includePixels, func(ctx context.Context) (screen.Capture, error) { return capture(ctx, rect) }, func(f screen.ChangeFrame) error {
 		frame := watchChangeFrame{FrameID: f.FrameID, GeometryVersion: f.GeometryVersion, BaseFrameID: f.BaseFrameID, Timestamp: f.Timestamp, ScreenRect: f.ScreenRect, ImageBounds: f.ImageBounds, DirtyRects: f.DirtyRects, FullFrame: f.FullFrame}
 		if !includePixels {
@@ -66,6 +69,9 @@ func onlyWatchCancellation(err, canceled error) bool {
 }
 
 const watchPixelFrameLimit = 16 << 20
+const watchFastPNGMinPixels = 1 << 18
+
+var errWatchPixelFrameLimit = errors.New("screen watch: pixel frame exceeds size limit")
 
 type watchPixelPayload struct {
 	Encoding        string          `json:"encoding"`
@@ -86,7 +92,7 @@ type watchPNGWriter struct {
 
 func (w *watchPNGWriter) Write(p []byte) (int, error) {
 	if len(p) > w.limit-w.buf.Len() {
-		return 0, fmt.Errorf("screen watch: pixel frame exceeds size limit")
+		return 0, errWatchPixelFrameLimit
 	}
 	return w.buf.Write(p)
 }
@@ -99,19 +105,53 @@ func (p *watchPNGBufferPool) Get() *png.EncoderBuffer       { return p.buffer }
 func (p *watchPNGBufferPool) Put(buffer *png.EncoderBuffer) { p.buffer = buffer }
 
 func writeWatchPixelCrops(ctx context.Context, out io.Writer, frame watchChangeFrame, crops []image.Image, limit int) error {
+	data, usedFast, err := encodeWatchPixelCrops(ctx, frame, crops, limit, true)
+	// Try the original compression when the faster encoding cannot fit.
+	if usedFast && errors.Is(err, errWatchPixelFrameLimit) {
+		data, _, err = encodeWatchPixelCrops(ctx, frame, crops, limit, false)
+	}
+	if err != nil {
+		return err
+	}
+	if cancelErr := ctx.Err(); cancelErr != nil {
+		return cancelErr
+	}
+	_, err = (completeCLIWriter{out}).Write(append(data, '\n'))
+	return err
+}
+
+func encodeWatchPixelCrops(ctx context.Context, frame watchChangeFrame, crops []image.Image, limit int, allowFast bool) ([]byte, bool, error) {
 	bounds := frame.ImageBounds
 	remaining := limit
+	usedFast := false
 	// Reuse compression workspace across crops within one record.
 	// The workspace can retain a crop, so let it go between records.
 	encoder := png.Encoder{BufferPool: &watchPNGBufferPool{}}
 	for _, crop := range crops {
 		if cancelErr := ctx.Err(); cancelErr != nil {
-			return cancelErr
+			return nil, usedFast, cancelErr
 		}
 		r := crop.Bounds()
+		encoder.CompressionLevel = png.DefaultCompression
+		pixels := r.Dx() * r.Dy()
+		if allowFast && pixels >= watchFastPNGMinPixels {
+			encoder.CompressionLevel = png.BestSpeed
+			usedFast = true
+		}
 		w := watchPNGWriter{limit: remaining / 4 * 3}
-		if err := encoder.Encode(contextutil.Writer(ctx, &w), crop); err != nil {
-			return err
+		dst := contextutil.Writer(ctx, &w)
+		handled := false
+		if allowFast && pixels >= watchFastPNGMinPixels {
+			var err error
+			handled, err = capture.TryEncodeFastPNG(ctx, dst, crop)
+			if err != nil {
+				return nil, usedFast, err
+			}
+		}
+		if !handled {
+			if err := encoder.Encode(dst, crop); err != nil {
+				return nil, usedFast, err
+			}
 		}
 		remaining -= base64.StdEncoding.EncodedLen(w.buf.Len())
 		frame.Pixels = append(frame.Pixels, watchPixelPayload{
@@ -124,15 +164,10 @@ func writeWatchPixelCrops(ctx context.Context, out io.Writer, frame watchChangeF
 	// rectangle count; marshal once and check the exact wire length.
 	data, err := json.Marshal(frame)
 	if err != nil {
-		return err
+		return nil, usedFast, err
 	}
 	if len(data) >= limit {
-		return fmt.Errorf("screen watch: pixel frame exceeds size limit")
+		return nil, usedFast, errWatchPixelFrameLimit
 	}
-	if cancelErr := ctx.Err(); cancelErr != nil {
-		return cancelErr
-	}
-	data = append(data, '\n')
-	_, err = (completeCLIWriter{out}).Write(data)
-	return err
+	return data, usedFast, nil
 }

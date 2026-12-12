@@ -304,7 +304,7 @@ func (t *kwinDBusTransport) CaptureArea(ctx context.Context, rect image.Rectangl
 		t.startupArea = nil
 		captureCtx, cancel := context.WithTimeout(contextutil.Default(ctx), kwinPipeDrainTimeout)
 		defer cancel()
-		if img := t.captureAlignedArea(captureCtx, *check); img != nil {
+		if img := t.captureAlignedArea(captureCtx, check); img != nil {
 			if request := contextutil.ScreenHashStartup(ctx); contextutil.ScreenHashWaitStartup(ctx) &&
 				request != nil && *request == rect {
 				t.waitArea, t.waitRequest = check, request
@@ -326,14 +326,15 @@ func (t *kwinDBusTransport) captureWaitArea(ctx context.Context) image.Image {
 	if err != nil || current != check.initial {
 		return nil
 	}
-	return t.captureAlignedArea(ctx, check)
+	return t.captureAlignedArea(ctx, &check)
 }
 
 type kwinAreaCheck struct {
-	monitor *output.WaylandCaptureMonitor
-	initial output.WaylandCaptureGeometry
-	rect    image.Rectangle
-	aligned image.Rectangle
+	monitor     *output.WaylandCaptureMonitor
+	initial     output.WaylandCaptureGeometry
+	rect        image.Rectangle
+	aligned     image.Rectangle
+	peerChecked bool
 }
 
 func beginKWinAreaCheck(ctx context.Context, registry *wl.Session, rect image.Rectangle) <-chan kwinAreaCheck {
@@ -367,14 +368,19 @@ func beginKWinAreaCheck(ctx context.Context, registry *wl.Session, rect image.Re
 	return result
 }
 
-func (t *kwinDBusTransport) captureAlignedArea(ctx context.Context, check kwinAreaCheck) image.Image {
-	peer, err := check.monitor.PeerPID()
-	if err != nil {
-		return nil
-	}
-	var ownerPID uint32
-	if err := t.conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetConnectionUnixProcessID", 0, t.windowCapture.Destination()).Store(&ownerPID); err != nil || ownerPID != peer {
-		return nil
+func (t *kwinDBusTransport) captureAlignedArea(ctx context.Context, check *kwinAreaCheck) image.Image {
+	if !check.peerChecked {
+		peer, err := check.monitor.PeerPID()
+		if err != nil {
+			return nil
+		}
+		var ownerPID uint32
+		if err := t.conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetConnectionUnixProcessID", 0, t.windowCapture.Destination()).Store(&ownerPID); err != nil || ownerPID != peer {
+			return nil
+		}
+		// This monitor keeps the same Wayland socket, and windowCapture
+		// keeps the same unique D-Bus destination for the transport's life.
+		check.peerChecked = true
 	}
 	var version dbus.Variant
 	if err := t.windowCapture.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, kwinShotIface, "Version").Store(&version); err != nil || version.Value() != uint32(5) {
@@ -408,6 +414,15 @@ func (t *kwinDBusTransport) captureAlignedArea(ctx context.Context, check kwinAr
 	final, err := check.monitor.Snapshot(ctx)
 	if err != nil || check.initial != final || ctx.Err() != nil {
 		return nil
+	}
+	if check.rect.In(check.initial.Bounds) {
+		// An aligned in-bounds crop has the same pixels as the workspace
+		// crop. Keep its workspace coordinates when used as a stream frame.
+		crop, ok := img.(*image.NRGBA)
+		if !ok || crop.Bounds().Size() != check.rect.Size() {
+			return nil
+		}
+		crop.Rect = check.rect
 	}
 	return img
 }

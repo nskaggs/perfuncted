@@ -270,7 +270,7 @@ func TestHasServiceOnClosedAuthenticatedBusReturnsError(t *testing.T) {
 	var connErr error
 	var conn *dbus.Conn
 	// Use the actual authenticated D-Bus connection rather than a mock method
-	// result; failed ListNames calls must return errors rather than false success.
+	// result; a failed bus call must return an error.
 	for ctx.Err() == nil {
 		c, e := ConnectContext(ctx, address)
 		connErr = e

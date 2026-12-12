@@ -42,23 +42,28 @@ func (m *WaylandCaptureMonitor) PeerPID() (uint32, error) {
 // Snapshot synchronizes with the compositor. An empty result means the
 // current output arrangement cannot establish physical crop geometry.
 func (m *WaylandCaptureMonitor) Snapshot(ctx context.Context) (WaylandCaptureGeometry, error) {
-	l := m.lister
-	if _, err := l.List(ctx); err != nil {
+	var geometry WaylandCaptureGeometry
+	err := m.lister.withCurrentOutputs(ctx, func() { geometry = m.lister.captureGeometry() })
+	if err != nil {
 		return WaylandCaptureGeometry{}, err
 	}
+	return geometry, nil
+}
+
+func (l *WaylandLister) captureGeometry() WaylandCaptureGeometry {
 	l.outputsMu.RLock()
 	defer l.outputsMu.RUnlock()
 	if len(l.outputs) != 1 {
-		return WaylandCaptureGeometry{}, nil
+		return WaylandCaptureGeometry{}
 	}
 	o := l.outputs[0]
 	o.mu.RLock()
 	defer o.mu.RUnlock()
 	info := o.info
 	g := info.Geometry
-	if !info.Available || !o.hasTransform || o.transform != 0 ||
-		!o.hasLogicalPos || !o.hasLogicalSize || g.X != 0 || g.Y != 0 {
-		return WaylandCaptureGeometry{}, nil
+	if !info.Available || !o.normalTransform ||
+		o.logicalGeometry != completeLogicalGeometry || g.X != 0 || g.Y != 0 {
+		return WaylandCaptureGeometry{}
 	}
 	geometry := WaylandCaptureGeometry{
 		Bounds: image.Rect(0, 0, g.W, g.H),
@@ -66,15 +71,15 @@ func (m *WaylandCaptureMonitor) Snapshot(ctx context.Context) (WaylandCaptureGeo
 	}
 	if info.ScaleNumerator == 1 && info.ScaleDenominator == 1 &&
 		info.ResolutionW == g.W && info.ResolutionH == g.H {
-		return geometry, nil
+		return geometry
 	}
 	if info.ScaleNumerator != 5 || info.ScaleDenominator != 4 ||
 		int64(info.ResolutionW)*4 != int64(g.W)*5 || int64(info.ResolutionH)*4 != int64(g.H)*5 {
-		return WaylandCaptureGeometry{}, nil
+		return WaylandCaptureGeometry{}
 	}
 	geometry.Bounds.Max = image.Pt(info.ResolutionW, info.ResolutionH)
 	geometry.Scale125 = true
-	return geometry, nil
+	return geometry
 }
 
 // Close releases the monitor's private Wayland connection.

@@ -56,10 +56,8 @@ func (b *ExtCaptureBackend) applyOutputEvent(opcode uint32, data []byte) {
 	b.scaleVersion++
 }
 
-// ExtCaptureBackend captures screen regions through an external capture process
-// reached over the accessibility bus. It exists because some compositors expose no
-// in-process capture path, so the pixels come from a helper this backend owns and
-// must shut down.
+// ExtCaptureBackend captures an output through the Wayland image-copy
+// protocol. It owns the capture session and its shared-memory buffers.
 type ExtCaptureBackend struct {
 	// operations owns admission, active cancellation, and close results.
 	// The owned Wayland connection serializes access to capture state.
@@ -82,9 +80,10 @@ type ExtCaptureBackend struct {
 	constraints    extSessionConstraints
 
 	// pooled shared-memory mmap to avoid creating/munmapping on every capture
-	cachedBuf []byte
-	cachedFd  *os.File
-	cachedBI  bufInfo
+	cachedBuf   []byte
+	cachedFd    *os.File
+	cachedBI    bufInfo
+	cachedProxy *wl.Buffer
 }
 
 type extSessionInfo struct {
@@ -161,7 +160,7 @@ func NewExtCaptureBackendForSocket(sock string) (*ExtCaptureBackend, error) { //
 
 // NewExtCaptureBackendForSocketContext initializes the image-copy protocol
 // while honoring ctx during connection and protocol setup.
-func NewExtCaptureBackendForSocketContext(cancel context.Context, sock string) (*ExtCaptureBackend, error) { //nolint:gocyclo
+func NewExtCaptureBackendForSocketContext(cancel context.Context, sock string) (*ExtCaptureBackend, error) {
 	cancel = contextutil.Default(cancel)
 	if err := cancel.Err(); err != nil {
 		return nil, err
@@ -169,15 +168,22 @@ func NewExtCaptureBackendForSocketContext(cancel context.Context, sock string) (
 	if sock == "" {
 		return nil, fmt.Errorf("screen/ext: WAYLAND_DISPLAY not set")
 	}
-	s, err := wl.NewOwnedSessionContext(cancel, sock)
+	s, err := wl.NewOwnedFilteredSessionContext(cancel, sock,
+		"wl_output", "wl_shm", "ext_image_copy_capture_manager_v1", "ext_output_image_capture_source_manager_v1")
 	if err != nil {
 		return nil, fmt.Errorf("screen/ext: %w", err)
 	}
+	return newExtCaptureBackend(cancel, s)
+}
+
+func newExtCaptureBackend(cancel context.Context, s *wl.Session) (*ExtCaptureBackend, error) { //nolint:gocyclo
 	ctx := s.Ctx
 	registry := s.Registry
 	b := &ExtCaptureBackend{session: s}
+	var registryScratch [8]wl.GlobalEvent
+	globals := s.AppendGlobalsSnapshot(registryScratch[:0])
 
-	for _, ev := range s.GlobalsSnapshot() {
+	for _, ev := range globals {
 		switch ev.Interface {
 		case "ext_image_copy_capture_manager_v1":
 			if b.mgrID == 0 {
@@ -192,7 +198,7 @@ func NewExtCaptureBackendForSocketContext(cancel context.Context, sock string) (
 		}
 	}
 	initErr := wl.WithOperationContext(cancel, ctx, func() error {
-		for _, ev := range s.GlobalsSnapshot() {
+		for _, ev := range globals {
 			if ev.Interface != "wl_output" {
 				continue
 			}
@@ -214,7 +220,7 @@ func NewExtCaptureBackendForSocketContext(cancel context.Context, sock string) (
 			}
 			break
 		}
-		for _, ev := range s.GlobalsSnapshot() {
+		for _, ev := range globals {
 			if ev.Interface != "wl_shm" {
 				continue
 			}
@@ -414,11 +420,11 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 	// The constructor publishes all protocol objects together. A partial or
 	// disconnected backend must fail closed instead of dereferencing an absent
 	// session, shared-memory manager, or capture session proxy.
-	if b.session == nil || b.session.Display == nil || b.shm == nil || b.sessProxy == nil {
+	if b.session == nil || b.session.Ctx == nil || b.shm == nil || b.sessProxy == nil {
 		return fmt.Errorf("screen/ext: backend is not initialised")
 	}
 
-	wlctx := b.session.Display.Context()
+	wlctx := b.session.Ctx
 	return wl.WithOperationContext(captureCtx, wlctx, func() error { //nolint:contextcheck // this helper serializes an existing operation context.
 		var cleanupCtx context.Context
 		var cleanupCancel context.CancelFunc
@@ -469,14 +475,13 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 			pixels = b.cachedBuf[:size]
 		} else {
 			// Tear down any existing cached mapping.
-			if b.cachedBuf != nil {
-				_ = syscall.Munmap(b.cachedBuf)
-				b.cachedBuf = nil
+			if b.cachedProxy != nil {
+				if err := b.cachedProxy.DestroyContext(captureCtx); err != nil {
+					return fmt.Errorf("screen/ext: retire buffer: %w", err)
+				}
+				b.cachedProxy = nil
 			}
-			if b.cachedFd != nil {
-				_ = b.cachedFd.Close()
-				b.cachedFd = nil
-			}
+			b.releaseCaptureMapping()
 			f, createErr := shmutil.CreateFile(int64(size))
 			if createErr != nil {
 				return fmt.Errorf("screen/ext: shm file: %w", createErr)
@@ -488,49 +493,47 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 			}
 			b.cachedFd = f
 			b.cachedBuf = px
-			b.cachedBI = bufInfo{format: si.format, width: si.width, height: si.height, stride: stride}
+			b.cachedBI = wantedBI
 			pixels = b.cachedBuf[:size]
 		}
 
-		pool, err := b.shm.CreatePoolContext(captureCtx, int(b.cachedFd.Fd()), int32(size))
-		if err != nil {
-			return fmt.Errorf("screen/ext: create_pool: %w", err)
+		// The protocol permits reuse only after ready; it does not send
+		// wl_buffer.release. Keep sending full damage for every grab.
+		if b.cachedProxy == nil {
+			pool, err := b.shm.CreatePoolContext(captureCtx, int(b.cachedFd.Fd()), int32(size))
+			if err != nil {
+				return fmt.Errorf("screen/ext: create_pool: %w", err)
+			}
+			defer func() { //nolint:contextcheck // cleanup intentionally uses an independent bounded context.
+				_ = pool.DestroyContext(cleanupContext())
+				wl.Unregister(wlctx, pool)
+			}()
+			b.cachedProxy, err = pool.CreateBufferContext(captureCtx, 0, int32(si.width), int32(si.height), int32(stride), si.format)
+			if err != nil {
+				return fmt.Errorf("screen/ext: create_buffer: %w", err)
+			}
 		}
-		defer func() { //nolint:contextcheck // cleanup intentionally uses an independent bounded context.
-			_ = pool.DestroyContext(cleanupContext())
-			wl.Unregister(wlctx, pool)
-		}()
-
-		wlbuf, err := pool.CreateBufferContext(captureCtx, 0, int32(si.width), int32(si.height), int32(stride), si.format)
-		if err != nil {
-			return fmt.Errorf("screen/ext: create_buffer: %w", err)
-		}
-		defer func() { //nolint:contextcheck // cleanup intentionally uses an independent bounded context.
-			_ = wlbuf.DestroyContext(cleanupContext())
-			wl.Unregister(wlctx, wlbuf)
+		var ready bool
+		defer func() { //nolint:contextcheck // do not reuse storage still in flight.
+			if !ready {
+				_ = b.cachedProxy.DestroyContext(cleanupContext())
+				wl.Unregister(wlctx, b.cachedProxy)
+				b.cachedProxy = nil
+				b.releaseCaptureMapping()
+			}
 		}()
 
 		// create_frame(new_id) — session opcode 0.
 		frameProxy := &wlRawProxy{}
+		var frameSubmitted bool
 		wlctx.Register(frameProxy)
 		defer func() { //nolint:contextcheck // cleanup intentionally uses an independent bounded context.
-			_ = sendWaylandRequest(cleanupContext(), wlctx, frameProxy.ID(), 0, nil)
+			if frameSubmitted {
+				_ = sendWaylandRequest(cleanupContext(), wlctx, frameProxy.ID(), 0, nil)
+			}
 			wl.Unregister(wlctx, frameProxy)
 		}()
-		if err := sendExtCreateFrame(captureCtx, wlctx, b.sessProxy.ID(), frameProxy.ID()); err != nil {
-			return fmt.Errorf("screen/ext: create_frame: %w", err)
-		}
-
-		// attach_buffer(buffer) — frame opcode 1.
-		if err := sendExtAttachBuffer(captureCtx, wlctx, frameProxy.ID(), wlbuf.ID()); err != nil {
-			return fmt.Errorf("screen/ext: attach_buffer: %w", err)
-		}
-		if err := sendExtDamageBuffer(captureCtx, wlctx, frameProxy.ID(), int32(si.width), int32(si.height)); err != nil {
-			return fmt.Errorf("screen/ext: damage_buffer: %w", err)
-		}
-
-		// capture — frame opcode 3.
-		var ready, failed, normalTransform bool
+		var failed, normalTransform bool
 		var transformCount int
 		frameProxy.dispatchFn = func(opcode uint32, _ int, data []byte) {
 			switch opcode {
@@ -538,22 +541,21 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 				transformCount++
 				normalTransform = len(data) == 4 && wl.Uint32(data) == 0
 			case 3: // ready
-				ready = true
+				ready = len(data) == 0
+				failed = !ready
 			case 4: // failed
 				failed = true
 			}
 		}
-		if err := sendExtCapture(captureCtx, wlctx, frameProxy.ID()); err != nil {
-			return fmt.Errorf("screen/ext: capture: %w", err)
+		if err := sendExtFrame(captureCtx, wlctx, b.sessProxy.ID(), frameProxy.ID(), b.cachedProxy.ID(), si.width, si.height); err != nil {
+			return fmt.Errorf("screen/ext: submit capture frame: %w", err)
 		}
 
-		for !ready && !failed && !b.constraints.stopped {
-			if err := captureCtx.Err(); err != nil {
-				return err
-			}
-			if err := wl.DispatchContext(captureCtx, wlctx); err != nil {
-				return fmt.Errorf("screen/ext: dispatch: %w", err)
-			}
+		frameSubmitted = true
+		if err := wlctx.DispatchUntilContext(captureCtx, func() bool {
+			return ready || failed || b.constraints.stopped
+		}); err != nil {
+			return fmt.Errorf("screen/ext: dispatch: %w", err)
 		}
 		if b.constraints.stopped {
 			return fmt.Errorf("screen/ext: capture session stopped")
@@ -580,6 +582,18 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 	})
 }
 
+func (b *ExtCaptureBackend) releaseCaptureMapping() {
+	if b.cachedBuf != nil {
+		_ = syscall.Munmap(b.cachedBuf)
+		b.cachedBuf = nil
+	}
+	if b.cachedFd != nil {
+		_ = b.cachedFd.Close()
+		b.cachedFd = nil
+	}
+	b.cachedBI = bufInfo{}
+}
+
 // beginCapture admits a capture and returns a context that Close can cancel.
 // Admission is recorded before grabInternal takes mu, so Close cannot observe
 // an operation as absent and then race with it acquiring the resource lock.
@@ -597,14 +611,8 @@ func (b *ExtCaptureBackend) Close() error {
 	}
 	return b.operations.Close(func() error {
 		// Close runs this only after all admitted capture operations finish.
-		if b.cachedBuf != nil {
-			_ = syscall.Munmap(b.cachedBuf)
-			b.cachedBuf = nil
-		}
-		if b.cachedFd != nil {
-			_ = b.cachedFd.Close()
-			b.cachedFd = nil
-		}
+		b.cachedProxy = nil
+		b.releaseCaptureMapping()
 		if b.session != nil {
 			return b.session.Close()
 		}
@@ -633,20 +641,26 @@ func sendExtCreateSession(cancel context.Context, ctx wl.Ctx, managerID, session
 	return sendWaylandRequest(cancel, ctx, managerID, 0, wlUint32Payload(sessionID, sourceID, 0))
 }
 
-func sendExtCreateFrame(cancel context.Context, ctx wl.Ctx, sessionID, frameID uint32) error {
-	return sendWaylandRequest(cancel, ctx, sessionID, 0, wlUint32Payload(frameID))
-}
-
-func sendExtAttachBuffer(cancel context.Context, ctx wl.Ctx, frameID, bufferID uint32) error {
-	return sendWaylandRequest(cancel, ctx, frameID, 1, wlUint32Payload(bufferID))
-}
-
-func sendExtDamageBuffer(cancel context.Context, ctx wl.Ctx, frameID uint32, width, height int32) error {
-	return sendWaylandRequest(cancel, ctx, frameID, 2, wlInt32Payload(0, 0, width, height))
-}
-
-func sendExtCapture(cancel context.Context, ctx wl.Ctx, frameID uint32) error {
-	return sendWaylandRequest(cancel, ctx, frameID, 3, nil)
+// sendExtFrame creates and submits the frame in one ordered stream write.
+func sendExtFrame(cancel context.Context, ctx wl.Ctx, sessionID, frameID, bufferID, width, height uint32) error {
+	var buf [12 + 12 + 24 + 8]byte
+	// session.create_frame(new_id)
+	wl.PutUint32(buf[0:], sessionID)
+	wl.PutUint32(buf[4:], 12<<16)
+	wl.PutUint32(buf[8:], frameID)
+	// frame.attach_buffer(buffer)
+	wl.PutUint32(buf[12:], frameID)
+	wl.PutUint32(buf[16:], 12<<16|1)
+	wl.PutUint32(buf[20:], bufferID)
+	// frame.damage_buffer(0, 0, width, height)
+	wl.PutUint32(buf[24:], frameID)
+	wl.PutUint32(buf[28:], 24<<16|2)
+	wl.PutUint32(buf[40:], width)
+	wl.PutUint32(buf[44:], height)
+	// frame.capture()
+	wl.PutUint32(buf[48:], frameID)
+	wl.PutUint32(buf[52:], 8<<16|3)
+	return ctx.WriteMsgContext(cancel, buf[:], nil)
 }
 
 func sendWaylandRequest(cancel context.Context, ctx wl.Ctx, senderID, opcode uint32, payload []byte) error {
@@ -662,14 +676,6 @@ func wlUint32Payload(values ...uint32) []byte {
 	buf := make([]byte, 4*len(values))
 	for i, value := range values {
 		wl.PutUint32(buf[i*4:], value)
-	}
-	return buf
-}
-
-func wlInt32Payload(values ...int32) []byte {
-	buf := make([]byte, 4*len(values))
-	for i, value := range values {
-		wl.PutUint32(buf[i*4:], uint32(value))
 	}
 	return buf
 }

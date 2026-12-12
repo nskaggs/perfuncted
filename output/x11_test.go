@@ -34,7 +34,7 @@ func TestX11ListerCancellationAtProtocolBoundariesDiscardsSnapshot(t *testing.T)
 			},
 			GetScreenResourcesCurrentFunc: func(xproto.Window) x11.RandRScreenResourcesCookie {
 				resourceCalls++
-				return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{}, nil)
+				return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{}, nil)
 			},
 		}
 		outputs, err := (&X11Lister{conn: conn, randrAvailable: true}).List(ctx)
@@ -53,7 +53,7 @@ func TestX11ListerCancellationAtProtocolBoundariesDiscardsSnapshot(t *testing.T)
 			},
 			GetScreenResourcesCurrentFunc: func(xproto.Window) x11.RandRScreenResourcesCookie {
 				cancel()
-				return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{
+				return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{
 					Outputs: []randr.Output{10},
 				}, nil)
 			},
@@ -77,7 +77,7 @@ func TestX11ListerCancellationAtProtocolBoundariesDiscardsSnapshot(t *testing.T)
 				return &xproto.ScreenInfo{Root: 99, WidthInPixels: 1920, HeightInPixels: 1080}
 			},
 			GetScreenResourcesCurrentFunc: func(xproto.Window) x11.RandRScreenResourcesCookie {
-				return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{
+				return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{
 					Outputs: []randr.Output{10},
 				}, nil)
 			},
@@ -87,7 +87,7 @@ func TestX11ListerCancellationAtProtocolBoundariesDiscardsSnapshot(t *testing.T)
 			},
 			GetOutputInfoFunc: func(randr.Output, xproto.Timestamp) x11.RandROutputInfoCookie {
 				outputInfoCalls++
-				return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionDisconnected}, nil)
+				return x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionDisconnected}, nil)
 			},
 		}
 		outputs, err := (&X11Lister{conn: conn, randrAvailable: true}).List(ctx)
@@ -104,18 +104,18 @@ func TestX11ListerCancellationAtProtocolBoundariesDiscardsSnapshot(t *testing.T)
 				return &xproto.ScreenInfo{Root: 99, WidthInPixels: 1920, HeightInPixels: 1080}
 			},
 			GetScreenResourcesCurrentFunc: func(xproto.Window) x11.RandRScreenResourcesCookie {
-				return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{
+				return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{
 					Outputs: []randr.Output{10}, ConfigTimestamp: 17,
 				}, nil)
 			},
 			GetOutputInfoFunc: func(randr.Output, xproto.Timestamp) x11.RandROutputInfoCookie {
-				return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{
+				return x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{
 					Connection: randr.ConnectionConnected, Crtc: 20, Name: []byte("DP-1"),
 				}, nil)
 			},
 			GetCrtcInfoFunc: func(randr.Crtc, xproto.Timestamp) x11.RandRCrtcInfoCookie {
 				cancel()
-				return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Width: 1920, Height: 1080}, nil)
+				return x11.NewMockRandRCrtcInfoCookie(&x11.RandRCrtcInfo{Width: 1920, Height: 1080}, nil)
 			},
 		}
 		outputs, err := (&X11Lister{conn: conn, randrAvailable: true}).List(ctx)
@@ -132,7 +132,7 @@ func TestX11ListerPropagatesRandROutputFailureWithoutRootFallback(t *testing.T) 
 			return &xproto.ScreenInfo{Root: 99, WidthInPixels: 1920, HeightInPixels: 1080}
 		},
 		GetScreenResourcesCurrentFunc: func(xproto.Window) x11.RandRScreenResourcesCookie {
-			return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{
+			return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{
 				Outputs: []randr.Output{10},
 			}, nil)
 		},
@@ -149,12 +149,12 @@ func TestX11ListerPropagatesRandROutputFailureWithoutRootFallback(t *testing.T) 
 func TestX11ListerOrdersDuplicateOutputNamesByGeometry(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		crtc map[randr.Crtc]*randr.GetCrtcInfoReply
+		crtc map[randr.Crtc]*x11.RandRCrtcInfo
 		want []Geometry
 	}{
 		{
 			name: "horizontal position",
-			crtc: map[randr.Crtc]*randr.GetCrtcInfoReply{
+			crtc: map[randr.Crtc]*x11.RandRCrtcInfo{
 				100: {X: 1920, Width: 1920, Height: 1080},
 				200: {X: 0, Width: 1920, Height: 1080},
 			},
@@ -162,7 +162,7 @@ func TestX11ListerOrdersDuplicateOutputNamesByGeometry(t *testing.T) {
 		},
 		{
 			name: "vertical position after equal horizontal position",
-			crtc: map[randr.Crtc]*randr.GetCrtcInfoReply{
+			crtc: map[randr.Crtc]*x11.RandRCrtcInfo{
 				100: {Y: 1080, Width: 1920, Height: 1080},
 				200: {Y: 0, Width: 1920, Height: 1080},
 			},
@@ -175,14 +175,14 @@ func TestX11ListerOrdersDuplicateOutputNamesByGeometry(t *testing.T) {
 					return &xproto.ScreenInfo{Root: 99, WidthInPixels: 3840, HeightInPixels: 2160}
 				},
 				GetScreenResourcesCurrentFunc: func(xproto.Window) x11.RandRScreenResourcesCookie {
-					return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{
+					return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{
 						ConfigTimestamp: 7,
 						Outputs:         []randr.Output{10, 20},
 					}, nil)
 				},
 				GetOutputInfoFunc: func(id randr.Output, _ xproto.Timestamp) x11.RandROutputInfoCookie {
 					crtc := map[randr.Output]randr.Crtc{10: 100, 20: 200}[id]
-					return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{
+					return x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{
 						Connection: randr.ConnectionConnected,
 						Crtc:       crtc,
 						Name:       []byte("DUP-1"),
@@ -218,17 +218,17 @@ func TestX11ListerDeduplicatesRepeatedRandROutputIDs(t *testing.T) {
 			return &xproto.ScreenInfo{Root: 99, WidthInPixels: 1920, HeightInPixels: 1080}
 		},
 		GetScreenResourcesCurrentFunc: func(xproto.Window) x11.RandRScreenResourcesCookie {
-			return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{ConfigTimestamp: 7, Outputs: []randr.Output{20, 20}}, nil)
+			return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{ConfigTimestamp: 7, Outputs: []randr.Output{20, 20}}, nil)
 		},
 		GetOutputInfoFunc: func(id randr.Output, _ xproto.Timestamp) x11.RandROutputInfoCookie {
 			queries++
 			if id != 20 {
 				t.Fatalf("unexpected output %d", id)
 			}
-			return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionConnected, Crtc: 200, Name: []byte("DP-1")}, nil)
+			return x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionConnected, Crtc: 200, Name: []byte("DP-1")}, nil)
 		},
 		GetCrtcInfoFunc: func(randr.Crtc, xproto.Timestamp) x11.RandRCrtcInfoCookie {
-			return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Width: 1920, Height: 1080}, nil)
+			return x11.NewMockRandRCrtcInfoCookie(&x11.RandRCrtcInfo{Width: 1920, Height: 1080}, nil)
 		},
 	}
 	lister := &X11Lister{conn: conn, randrAvailable: true}
@@ -246,21 +246,21 @@ func TestX11ListerSharesCRTCGeometryWithinOneSnapshot(t *testing.T) {
 			return &xproto.ScreenInfo{Root: 1, WidthInPixels: 1920, HeightInPixels: 1080}
 		},
 		GetScreenResourcesCurrentFunc: func(xproto.Window) x11.RandRScreenResourcesCookie {
-			return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{ConfigTimestamp: 12, Outputs: []randr.Output{10, 11}}, nil)
+			return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{ConfigTimestamp: 12, Outputs: []randr.Output{10, 11}}, nil)
 		},
 		GetOutputInfoFunc: func(id randr.Output, _ xproto.Timestamp) x11.RandROutputInfoCookie {
 			name := "DP-1"
 			if id == 11 {
 				name = "HDMI-1"
 			}
-			return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionConnected, Crtc: 20, Name: []byte(name)}, nil)
+			return x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionConnected, Crtc: 20, Name: []byte(name)}, nil)
 		},
 		GetCrtcInfoFunc: func(id randr.Crtc, timestamp xproto.Timestamp) x11.RandRCrtcInfoCookie {
 			if id != 20 || timestamp != 12 {
 				t.Fatalf("unexpected CRTC request: %d, %d", id, timestamp)
 			}
 			queries++
-			return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Width: width, Height: 768}, nil)
+			return x11.NewMockRandRCrtcInfoCookie(&x11.RandRCrtcInfo{Width: width, Height: 768}, nil)
 		},
 	}
 	lister := &X11Lister{conn: conn, randrAvailable: true}
@@ -292,7 +292,7 @@ func TestX11ListerRejectsZeroSizedRootGeometry(t *testing.T) {
 			}}
 			if tc.randr {
 				conn.GetScreenResourcesCurrentFunc = func(xproto.Window) x11.RandRScreenResourcesCookie {
-					return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{}, nil)
+					return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{}, nil)
 				}
 			}
 			lister := &X11Lister{conn: conn, randrAvailable: tc.randr}
@@ -326,7 +326,7 @@ func TestX11OutputListStopsBeforeNextRandRRequestAfterCancellation(t *testing.T)
 			return &xproto.ScreenInfo{Root: 42, WidthInPixels: 1920, HeightInPixels: 1080}
 		},
 		GetScreenResourcesCurrentFunc: func(xproto.Window) x11.RandRScreenResourcesCookie {
-			return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{Outputs: []randr.Output{10, 20}}, nil)
+			return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{Outputs: []randr.Output{10, 20}}, nil)
 		},
 		GetOutputInfoFunc: func(id randr.Output, _ xproto.Timestamp) x11.RandROutputInfoCookie {
 			if id == 20 {
@@ -335,11 +335,11 @@ func TestX11OutputListStopsBeforeNextRandRRequestAfterCancellation(t *testing.T)
 			if id == 10 {
 				cancel()
 			}
-			return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionConnected, Crtc: 10, Name: []byte("DP-1")}, nil)
+			return x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionConnected, Crtc: 10, Name: []byte("DP-1")}, nil)
 		},
 		GetCrtcInfoFunc: func(randr.Crtc, xproto.Timestamp) x11.RandRCrtcInfoCookie {
 			t.Error("requested CRTC after cancellation")
-			return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Width: 1920, Height: 1080}, nil)
+			return x11.NewMockRandRCrtcInfoCookie(&x11.RandRCrtcInfo{Width: 1920, Height: 1080}, nil)
 		},
 	}}
 	got, err := lister.List(ctx)
@@ -365,13 +365,13 @@ func TestX11RandROutputNamesRejectMalformedWireStrings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := &x11.MockConnection{
 				GetOutputInfoFunc: func(randr.Output, xproto.Timestamp) x11.RandROutputInfoCookie {
-					return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionConnected, Crtc: 7, Name: tc.wire}, nil)
+					return x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionConnected, Crtc: 7, Name: tc.wire}, nil)
 				},
 				GetCrtcInfoFunc: func(randr.Crtc, xproto.Timestamp) x11.RandRCrtcInfoCookie {
-					return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Width: 1920, Height: 1080}, nil)
+					return x11.NewMockRandRCrtcInfoCookie(&x11.RandRCrtcInfo{Width: 1920, Height: 1080}, nil)
 				},
 			}
-			info, active, err := (&X11Lister{conn: conn}).randrOutput(context.Background(), 23, 19, 0, make(map[randr.Crtc]*randr.GetCrtcInfoReply))
+			info, active, err := (&X11Lister{conn: conn}).randrOutput(context.Background(), 23, 19, 0, make(map[randr.Crtc]*x11.RandRCrtcInfo))
 			if err != nil || !active || info.Name != tc.want || !utf8.ValidString(info.Name) {
 				t.Fatalf("output name %q (active=%v err=%v), want %q", info.Name, active, err, tc.want)
 			}
@@ -391,15 +391,15 @@ func TestX11RandROutputAdversarialReplyMatrix(t *testing.T) {
 		{name: "missing output cookie", wantError: "no cookie"},
 		{name: "output reply failure", info: x11.NewMockRandROutputInfoCookie(nil, wireErr), wantError: "private RandR transport failed"},
 		{name: "missing output reply", info: x11.NewMockRandROutputInfoCookie(nil, nil), wantError: "no reply"},
-		{name: "output status failed", info: x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Status: randr.SetConfigFailed}, nil), wantError: "configuration status"},
-		{name: "CRTC status failed", info: x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Crtc: 7}, nil), crtc: x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Status: randr.SetConfigFailed}, nil), wantError: "configuration status"},
-		{name: "disconnected output", info: x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionDisconnected, Crtc: 7}, nil), wantInactive: true},
-		{name: "connected but no CRTC", info: x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionConnected}, nil), wantInactive: true},
-		{name: "missing CRTC cookie", info: x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionConnected, Crtc: 7}, nil), wantError: "no cookie"},
-		{name: "CRTC reply error", info: x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionConnected, Crtc: 7}, nil), crtc: x11.NewMockRandRCrtcInfoCookie(nil, wireErr), wantError: "private RandR transport failed"},
-		{name: "CRTC reply missing", info: x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionConnected, Crtc: 7}, nil), crtc: x11.NewMockRandRCrtcInfoCookie(nil, nil), wantInactive: true},
-		{name: "zero CRTC width", info: x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionConnected, Crtc: 7}, nil), crtc: x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Height: 1080}, nil), wantInactive: true},
-		{name: "zero CRTC height", info: x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionConnected, Crtc: 7}, nil), crtc: x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Width: 1920}, nil), wantInactive: true},
+		{name: "output status failed", info: x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Status: randr.SetConfigFailed}, nil), wantError: "configuration status"},
+		{name: "CRTC status failed", info: x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Crtc: 7}, nil), crtc: x11.NewMockRandRCrtcInfoCookie(&x11.RandRCrtcInfo{Status: randr.SetConfigFailed}, nil), wantError: "configuration status"},
+		{name: "disconnected output", info: x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionDisconnected, Crtc: 7}, nil), wantInactive: true},
+		{name: "connected but no CRTC", info: x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionConnected}, nil), wantInactive: true},
+		{name: "missing CRTC cookie", info: x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionConnected, Crtc: 7}, nil), wantError: "no cookie"},
+		{name: "CRTC reply error", info: x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionConnected, Crtc: 7}, nil), crtc: x11.NewMockRandRCrtcInfoCookie(nil, wireErr), wantError: "private RandR transport failed"},
+		{name: "CRTC reply missing", info: x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionConnected, Crtc: 7}, nil), crtc: x11.NewMockRandRCrtcInfoCookie(nil, nil), wantInactive: true},
+		{name: "zero CRTC width", info: x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionConnected, Crtc: 7}, nil), crtc: x11.NewMockRandRCrtcInfoCookie(&x11.RandRCrtcInfo{Height: 1080}, nil), wantInactive: true},
+		{name: "zero CRTC height", info: x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionConnected, Crtc: 7}, nil), crtc: x11.NewMockRandRCrtcInfoCookie(&x11.RandRCrtcInfo{Width: 1920}, nil), wantInactive: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -417,7 +417,7 @@ func TestX11RandROutputAdversarialReplyMatrix(t *testing.T) {
 					return tc.crtc
 				},
 			}
-			out, active, err := (&X11Lister{conn: conn}).randrOutput(context.Background(), 23, 19, 23, make(map[randr.Crtc]*randr.GetCrtcInfoReply))
+			out, active, err := (&X11Lister{conn: conn}).randrOutput(context.Background(), 23, 19, 23, make(map[randr.Crtc]*x11.RandRCrtcInfo))
 			if tc.wantError != "" {
 				if active || err == nil || !strings.Contains(err.Error(), tc.wantError) {
 					t.Fatalf("reply error: out=%+v active=%v err=%v", out, active, err)
@@ -504,14 +504,14 @@ func TestX11ListerRejectsClosureDuringList(t *testing.T) {
 				if stage == "RandR resources" {
 					return x11.NewMockRandRScreenResourcesCookie(nil, io.EOF)
 				}
-				return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{Outputs: []randr.Output{10}}, nil)
+				return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{Outputs: []randr.Output{10}}, nil)
 			}
 			conn.GetOutputInfoFunc = func(randr.Output, xproto.Timestamp) x11.RandROutputInfoCookie {
-				return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Crtc: 20, Connection: randr.ConnectionConnected}, nil)
+				return x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Crtc: 20, Connection: randr.ConnectionConnected}, nil)
 			}
 			conn.GetCrtcInfoFunc = func(randr.Crtc, xproto.Timestamp) x11.RandRCrtcInfoCookie {
 				closeAt("CRTC geometry")
-				return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Width: 800, Height: 600}, nil)
+				return x11.NewMockRandRCrtcInfoCookie(&x11.RandRCrtcInfo{Width: 800, Height: 600}, nil)
 			}
 			got, err := lister.List(t.Context())
 			if !errors.Is(err, net.ErrClosed) || len(got) != 0 {
@@ -530,7 +530,7 @@ func TestX11ListerListsActiveRandROutputs(t *testing.T) { //nolint:gocyclo // ta
 			if window != 99 {
 				t.Fatalf("resources window = %d, want root 99", window)
 			}
-			return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{
+			return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{
 				ConfigTimestamp: 17,
 				Outputs:         []randr.Output{20, 10, 30},
 			}, nil)
@@ -545,7 +545,7 @@ func TestX11ListerListsActiveRandROutputs(t *testing.T) { //nolint:gocyclo // ta
 			if timestamp != 17 {
 				t.Fatalf("output %d timestamp = %d, want 17", id, timestamp)
 			}
-			infos := map[randr.Output]*randr.GetOutputInfoReply{
+			infos := map[randr.Output]*x11.RandROutputInfo{
 				10: {Connection: randr.ConnectionConnected, Crtc: 100, MmWidth: 600, MmHeight: 340, Name: []byte("DP-2\x00")},
 				20: {Connection: randr.ConnectionConnected, Crtc: 200, MmWidth: 700, MmHeight: 400, Name: []byte("DP-1\x00")},
 				30: {Connection: randr.ConnectionDisconnected, Name: []byte("HDMI-3\x00")},
@@ -556,7 +556,7 @@ func TestX11ListerListsActiveRandROutputs(t *testing.T) { //nolint:gocyclo // ta
 			if timestamp != 17 {
 				t.Fatalf("CRTC %d timestamp = %d, want 17", id, timestamp)
 			}
-			infos := map[randr.Crtc]*randr.GetCrtcInfoReply{
+			infos := map[randr.Crtc]*x11.RandRCrtcInfo{
 				100: {X: 1920, Y: 0, Width: 1920, Height: 1080},
 				200: {X: 0, Y: 0, Width: 1920, Height: 1080},
 			}
@@ -630,10 +630,10 @@ func TestX11ListerFallsBackToRootWhenNoActiveOutputs(t *testing.T) {
 			return &xproto.ScreenInfo{Root: 99, WidthInPixels: 2560, HeightInPixels: 1440}
 		},
 		GetScreenResourcesCurrentFunc: func(xproto.Window) x11.RandRScreenResourcesCookie {
-			return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{Outputs: []randr.Output{10}}, nil)
+			return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{Outputs: []randr.Output{10}}, nil)
 		},
 		GetOutputInfoFunc: func(randr.Output, xproto.Timestamp) x11.RandROutputInfoCookie {
-			return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionDisconnected}, nil)
+			return x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionDisconnected}, nil)
 		},
 	}}
 
@@ -665,17 +665,17 @@ func TestX11ListerIgnoresInvalidZeroRandROutputID(t *testing.T) {
 					return &xproto.ScreenInfo{Root: 99, WidthInPixels: 1920, HeightInPixels: 1080}
 				},
 				GetScreenResourcesCurrentFunc: func(xproto.Window) x11.RandRScreenResourcesCookie {
-					return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{ConfigTimestamp: 17, Outputs: tc.ids}, nil)
+					return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{ConfigTimestamp: 17, Outputs: tc.ids}, nil)
 				},
 				GetOutputInfoFunc: func(id randr.Output, _ xproto.Timestamp) x11.RandROutputInfoCookie {
 					calls++
 					if id == 0 {
 						t.Fatalf("invalid output ID 0 queried")
 					}
-					return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Connection: randr.ConnectionConnected, Crtc: 200, Name: []byte("DP-1")}, nil)
+					return x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Connection: randr.ConnectionConnected, Crtc: 200, Name: []byte("DP-1")}, nil)
 				},
 				GetCrtcInfoFunc: func(randr.Crtc, xproto.Timestamp) x11.RandRCrtcInfoCookie {
-					return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Width: 1920, Height: 1080}, nil)
+					return x11.NewMockRandRCrtcInfoCookie(&x11.RandRCrtcInfo{Width: 1920, Height: 1080}, nil)
 				},
 			}
 			lister := &X11Lister{conn: conn, randrAvailable: true}
@@ -702,19 +702,19 @@ func TestX11ListerRefreshesStaleRandRTopology(t *testing.T) {
 				},
 				GetScreenResourcesCurrentFunc: func(xproto.Window) x11.RandRScreenResourcesCookie {
 					reads++
-					return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{ConfigTimestamp: xproto.Timestamp(reads), Outputs: []randr.Output{2}}, nil)
+					return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{ConfigTimestamp: xproto.Timestamp(reads), Outputs: []randr.Output{2}}, nil)
 				},
 				GetOutputInfoFunc: func(_ randr.Output, ts xproto.Timestamp) x11.RandROutputInfoCookie {
 					if tc.staleOutput && ts == 1 {
-						return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Status: randr.SetConfigInvalidConfigTime}, nil)
+						return x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Status: randr.SetConfigInvalidConfigTime}, nil)
 					}
-					return x11.NewMockRandROutputInfoCookie(&randr.GetOutputInfoReply{Crtc: 3, Name: []byte("panel")}, nil)
+					return x11.NewMockRandROutputInfoCookie(&x11.RandROutputInfo{Crtc: 3, Name: []byte("panel")}, nil)
 				},
 				GetCrtcInfoFunc: func(_ randr.Crtc, ts xproto.Timestamp) x11.RandRCrtcInfoCookie {
 					if ts == 1 || tc.alwaysStale {
-						return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Status: randr.SetConfigInvalidConfigTime}, nil)
+						return x11.NewMockRandRCrtcInfoCookie(&x11.RandRCrtcInfo{Status: randr.SetConfigInvalidConfigTime}, nil)
 					}
-					return x11.NewMockRandRCrtcInfoCookie(&randr.GetCrtcInfoReply{Width: 800, Height: 600}, nil)
+					return x11.NewMockRandRCrtcInfoCookie(&x11.RandRCrtcInfo{Width: 800, Height: 600}, nil)
 				},
 			}
 			outs, err := (&X11Lister{conn: conn, randrAvailable: true}).List(context.Background())

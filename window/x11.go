@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -46,11 +47,15 @@ type X11Backend struct {
 	atomUTF8String              xproto.Atom
 	activeTitleOnly             bool
 	geometryOnly                bool
-	titleReader                 *xgb.SerialReader
-	titleGate                   chan struct{}
+	inlineGeometry              bool
+	title                       *x11ActiveTitle
 	rootChangesOnce             sync.Once
+	clientListVersion           atomic.Pointer[xgb.PropertyVersion]
+	inlineMovePolicy            atomic.Uint64 // positive policy, encoded as root generation + 1
+	cachedClientMembership      atomic.Pointer[x11CachedClientMembership]
 	windowChanges               <-chan struct{}
 	focusChanges                <-chan struct{}
+	clientListWasUnset          atomic.Bool // predicts which requests to send, never supplies membership
 
 	// lifecycleMu protects closed, active, and activeDone. It is never held
 	// while an X11 operation or connection close runs.
@@ -59,6 +64,33 @@ type X11Backend struct {
 	active      int
 	activeDone  chan struct{}
 	closeOnce   sync.Once
+}
+
+type x11ActiveTitle struct {
+	reader  *xgb.SerialReader
+	gate    chan struct{}
+	request xproto.SerialPropertyRequest
+}
+
+type x11CachedClientMembership struct {
+	// Positive results from complete checked lists. Current requests still
+	// acquire fresh identity data and fence the property generation.
+	windows [8]xproto.Window
+	members []xproto.Window
+	version uint64
+	next    int
+}
+
+type x11ClientMembership struct {
+	found, present, singlePage, dense bool
+}
+
+type x11ReceivedGeometry struct {
+	reply *xproto.GetGeometryReply
+}
+
+func (g x11ReceivedGeometry) Reply() (*xproto.GetGeometryReply, error) {
+	return g.reply, nil
 }
 
 // NewX11Backend connects to the X11 display and interns the EWMH atoms needed
@@ -71,6 +103,7 @@ func newX11BackendContext(ctx context.Context, displayName string) (*X11Backend,
 	b := &X11Backend{
 		activeTitleOnly: contextutil.ActiveTitleStartup(ctx),
 		geometryOnly:    contextutil.X11GeometryLookup(ctx),
+		inlineGeometry:  contextutil.X11GeometryScript(ctx),
 	}
 	if b.activeTitleOnly && displayName != "" {
 		reader, err := openX11ActiveTitle(ctx, displayName)
@@ -81,7 +114,11 @@ func newX11BackendContext(ctx context.Context, displayName string) (*X11Backend,
 			return nil, ctx.Err()
 		}
 	}
-	conn, err := x11.OpenWithSetup(ctx, displayName, b.initialize)
+	open := x11.OpenWithSetup
+	if b.inlineGeometry {
+		open = x11.OpenInlineWithSetup
+	}
+	conn, err := open(ctx, displayName, b.initialize)
 	if err != nil {
 		return nil, fmt.Errorf("window/x11: %w", err)
 	}
@@ -96,12 +133,14 @@ func openX11ActiveTitle(ctx context.Context, display string) (*X11Backend, error
 	if err != nil {
 		return nil, fmt.Errorf("window/x11: connect to display %q: %w", display, err)
 	}
+	reader.ReservePayloadReplyStorage(512)
 	screen, ok := x11.ReadRootGeometry(reader.SetupBytes(), reader.DefaultScreen())
 	if !ok {
 		_ = reader.Close()
 		return nil, fmt.Errorf("window/x11: missing default screen")
 	}
-	atoms, err := xproto.InternAtomsSerial(setup, reader, []string{"_NET_ACTIVE_WINDOW", "_NET_WM_NAME", "UTF8_STRING"})
+	var atoms [3]xproto.Atom
+	err = xproto.InternAtomsSerial(setup, reader, []string{"_NET_ACTIVE_WINDOW", "_NET_WM_NAME", "UTF8_STRING"}, atoms[:])
 	if err != nil {
 		_ = reader.Close()
 		return nil, fmt.Errorf("window/x11: initialize title atoms: %w", err)
@@ -109,7 +148,7 @@ func openX11ActiveTitle(ctx context.Context, display string) (*X11Backend, error
 	return &X11Backend{
 		root: screen.Root, atomNetActiveWindow: atoms[0],
 		atomNetWMName: atoms[1], atomUTF8String: atoms[2],
-		activeTitleOnly: true, titleReader: reader, titleGate: make(chan struct{}, 1),
+		activeTitleOnly: true, title: &x11ActiveTitle{reader: reader, gate: make(chan struct{}, 1)},
 	}, nil
 }
 
@@ -248,16 +287,19 @@ func decodeTitle(rep *xproto.GetPropertyReply, err error, unicode bool) string {
 		}
 		return ""
 	}
-	runes := make([]rune, len(rep.Value))
-	for i, value := range rep.Value {
-		runes[i] = rune(value)
-	}
-	return string(runes)
+	return decodeX11Latin1(rep.Value, false)
 }
 
 func readWindowPID(cookie x11.GetPropertyCookie) int32 {
 	rep, err := cookie.Reply()
-	if err != nil || rep == nil || rep.Format != 32 || rep.BytesAfter != 0 || len(rep.Value) != 4 {
+	if err != nil {
+		return 0
+	}
+	return decodeWindowPID(rep)
+}
+
+func decodeWindowPID(rep *xproto.GetPropertyReply) int32 {
+	if rep == nil || rep.Format != 32 || rep.BytesAfter != 0 || len(rep.Value) != 4 {
 		return 0
 	}
 	pid := int32(uint32(rep.Value[0]) | uint32(rep.Value[1])<<8 |
@@ -275,21 +317,57 @@ func (b *X11Backend) windowClass(win xproto.Window) (string, string) {
 
 func readWindowClass(cookie x11.GetPropertyCookie) (string, string) {
 	rep, err := cookie.Reply()
-	if err != nil || rep == nil || rep.Format != 8 || rep.BytesAfter != 0 || len(rep.Value) < 2 ||
-		rep.Value[len(rep.Value)-1] != 0 || bytes.Count(rep.Value, []byte{0}) != 2 {
+	if err != nil {
+		return "", ""
+	}
+	return decodeWindowClass(rep)
+}
+
+func decodeWindowClass(rep *xproto.GetPropertyReply) (string, string) {
+	if rep == nil || rep.Format != 8 || rep.BytesAfter != 0 || len(rep.Value) < 2 || rep.Value[len(rep.Value)-1] != 0 {
+		return "", ""
+	}
+	value := rep.Value[:len(rep.Value)-1]
+	separator := bytes.IndexByte(value, 0)
+	if separator < 0 || bytes.IndexByte(value[separator+1:], 0) >= 0 {
 		return "", ""
 	}
 	// ICCCM WM_CLASS is precisely two NUL-terminated Latin-1 strings:
-	// res_name and res_class. Decode each byte before exposing UTF-8 text.
-	separator := bytes.IndexByte(rep.Value, 0)
-	decodeLatin1 := func(data []byte) string {
-		runes := make([]rune, len(data))
-		for i, value := range data {
-			runes[i] = rune(value)
-		}
-		return strings.TrimSpace(string(runes))
+	// res_name and res_class.
+	// Keep compact ASCII pairs in one owned string. Larger properties
+	// keep independent storage so one field cannot retain the other.
+	if len(value) <= 128 && slices.IndexFunc(value, func(b byte) bool { return b >= utf8.RuneSelf }) < 0 {
+		text := string(value)
+		return strings.TrimSpace(text[:separator]), strings.TrimSpace(text[separator+1:])
 	}
-	return decodeLatin1(rep.Value[:separator]), decodeLatin1(rep.Value[separator+1 : len(rep.Value)-1])
+	return decodeX11Latin1(value[:separator], true), decodeX11Latin1(value[separator+1:], true)
+}
+
+func decodeX11Latin1(data []byte, trimSpace bool) string {
+	for i, value := range data {
+		if value >= utf8.RuneSelf {
+			var text strings.Builder
+			size := len(data) + 1
+			for _, suffix := range data[i+1:] {
+				if suffix >= utf8.RuneSelf {
+					size++
+				}
+			}
+			text.Grow(size)
+			_, _ = text.Write(data[:i])
+			for _, value := range data[i:] {
+				_, _ = text.WriteRune(rune(value))
+			}
+			if trimSpace {
+				return strings.TrimSpace(text.String())
+			}
+			return text.String()
+		}
+	}
+	if trimSpace {
+		data = bytes.TrimSpace(data)
+	}
+	return string(data)
 }
 
 // windowHasDecoration checks if the window declared it has decoration at the WM level. Some windows are still
@@ -396,11 +474,10 @@ func (b *X11Backend) RootGeometryByID(ctx context.Context, id string) (image.Rec
 	if err := ctx.Err(); err != nil {
 		return image.Rectangle{}, err
 	}
-	finish, err := b.beginOperation()
-	if err != nil {
+	if err := b.beginOperation(); err != nil {
 		return image.Rectangle{}, err
 	}
-	defer finish()
+	defer b.endOperation()
 	win, err := x11WindowID(id)
 	if err != nil {
 		return image.Rectangle{}, err
@@ -465,12 +542,11 @@ func (b *X11Backend) iterateWindows(ctx context.Context, detail x11WindowDetail,
 			yield(Info{}, fmt.Errorf("window/x11: iterate canceled: %w", err))
 			return
 		}
-		finish, err := b.beginOperation()
-		if err != nil {
+		if err := b.beginOperation(); err != nil {
 			yield(Info{}, err)
 			return
 		}
-		defer finish()
+		defer b.endOperation()
 		ids, activeWindow, present, err := b.clientWindowIDs(ctx, detail == x11WindowMetadata)
 		if err != nil {
 			yield(Info{}, err)
@@ -534,8 +610,8 @@ func (b *X11Backend) iterateWindows(ctx context.Context, detail x11WindowDetail,
 	}
 }
 
-func (b *X11Backend) iterateFullWindowList(ctx context.Context, conn *x11.XgbConnection, ids []xproto.Window, active xproto.Window, yield func(Info, error) bool) {
-	properties := [6]xproto.PropertyRead{
+func (b *X11Backend) fullWindowProperties() [6]xproto.PropertyRead {
+	return [6]xproto.PropertyRead{
 		{Property: b.atomNetWMState, Type: xproto.AtomAtom, Length: 64},
 		{Property: xproto.AtomWmClass, Type: xproto.AtomString, Length: 1024},
 		{Property: b.atomNetWMName, Type: b.atomUTF8String, Length: 1024},
@@ -543,6 +619,10 @@ func (b *X11Backend) iterateFullWindowList(ctx context.Context, conn *x11.XgbCon
 		{Property: b.atomMotifWMHints, Type: b.atomMotifWMHints, Length: 5},
 		{Property: b.atomNetFrameExtent, Type: xproto.AtomCardinal, Length: 4},
 	}
+}
+
+func (b *X11Backend) iterateFullWindowList(ctx context.Context, conn *x11.XgbConnection, ids []xproto.Window, active xproto.Window, yield func(Info, error) bool) {
+	properties := b.fullWindowProperties()
 	var reads [xproto.WindowReadBatchLimit]xproto.WindowRead
 	var replies [xproto.WindowReadBatchLimit]xproto.WindowReadCookies
 	for group := range slices.Chunk(ids, len(reads)) {
@@ -579,6 +659,19 @@ func (b *X11Backend) iterateFullWindowList(ctx context.Context, conn *x11.XgbCon
 				return
 			}
 		}
+	}
+}
+
+func (b *X11Backend) requestFullWindowSnapshot(conn *x11.XgbConnection, win xproto.Window) (x11.GetPropertyCookie, x11.GetPropertyCookie, x11WindowInfoRequest) {
+	rootReads := [...]xproto.PropertyRead{
+		{Property: b.atomNetClientList, Type: xproto.AtomWindow, Length: 1024},
+		{Property: b.atomNetActiveWindow, Type: xproto.AtomWindow, Length: 1},
+	}
+	rootReplies, reply := conn.ReadWindowSnapshot(b.root, rootReads, xproto.WindowRead{Window: win, Properties: b.fullWindowProperties()})
+	return rootReplies[0], rootReplies[1], x11WindowInfoRequest{
+		geometry: reply.Geometry, translation: reply.Translation, state: reply.Properties[0],
+		class: reply.Properties[1], title: reply.Properties[2], pid: reply.Properties[3],
+		decoration: reply.Properties[4], extents: reply.Properties[5],
 	}
 }
 
@@ -728,6 +821,15 @@ func (b *X11Backend) matchingClientTitles(ctx context.Context, ids []xproto.Wind
 
 const maxClientWindows = 1 << 20
 
+// A checked mutation can reuse its prefetched identity when the complete
+// membership list fits in the first reply. Request up to 8 KiB there;
+// ordinary inventory and subsequent pages retain the standard chunk size.
+const checkedClientListFirstPage = 2048
+const denseClientListBytes = 4096
+
+// Bound the extra storage retained by a serial script for a validated paginated list.
+const maxCachedClientWindows = 4096
+
 // clientWindowIDs returns the ordered and deduplicated enumeration snapshot.
 // When requested, read focus immediately after the initial membership request.
 func (b *X11Backend) clientWindowIDs(ctx context.Context, readFocus bool) ([]xproto.Window, xproto.Window, bool, error) {
@@ -742,7 +844,7 @@ func (b *X11Backend) clientWindowIDs(ctx context.Context, readFocus bool) ([]xpr
 	pages := 0
 	var ids []xproto.Window
 	seen := make(map[xproto.Window]struct{})
-	present, err := b.visitClientList(ctx, first, func(page []byte) {
+	present, err := b.visitClientList(ctx, first, nil, func(page []byte, _ uint32) {
 		pages++
 		for len(page) != 0 {
 			id := xproto.Window(binary.LittleEndian.Uint32(page))
@@ -761,7 +863,12 @@ func (b *X11Backend) clientWindowIDs(ctx context.Context, readFocus bool) ([]xpr
 		return nil, 0, false, err
 	}
 	if !present {
-		ids, present, err = b.rootClientWindows(ctx)
+		present, err = b.scanRootClients(ctx, nil, func(child xproto.Window) {
+			ids = append(ids, child)
+		})
+		if err != nil {
+			return nil, 0, false, err
+		}
 	}
 	var active xproto.Window
 	if readFocus && present && err == nil {
@@ -774,25 +881,94 @@ func (b *X11Backend) clientWindowIDs(ctx context.Context, readFocus bool) ([]xpr
 	return ids, active, present, err
 }
 
-// containsClientWindow checks membership without storing unrelated EWMH IDs.
+// containsClientWindow checks every page and can retain a complete bounded list.
 // Single-page membership allows the caller to use a prefetched identity.
-func (b *X11Backend) containsClientWindow(ctx context.Context, target xproto.Window, first x11.GetPropertyCookie) (found, present, singlePage bool, err error) {
+func (b *X11Backend) containsClientWindow(ctx context.Context, target xproto.Window, first x11.GetPropertyCookie, inlinePage *xproto.CompletedProperty, members *[]xproto.Window) (x11ClientMembership, error) {
+	var tree x11.QueryTreeCookie
+	var attributes xproto.GetWindowAttributesCookie
+	conn, native := b.conn.(*x11.XgbConnection)
+	if native && first == nil && inlinePage == nil && b.clientListWasUnset.Load() {
+		if err := ctx.Err(); err != nil {
+			return x11ClientMembership{}, fmt.Errorf("window/x11: iterate canceled: %w", err)
+		}
+		property, fallback, targetAttributes := conn.ReadRootMembership(b.root, target, b.atomNetClientList, checkedClientListFirstPage)
+		first, tree, attributes = property, fallback, targetAttributes
+	}
 	pages := 0
-	present, err = b.visitClientList(ctx, first, func(page []byte) {
+	var membership x11ClientMembership
+	present, err := b.visitClientList(ctx, first, inlinePage, func(page []byte, remaining uint32) {
 		pages++
-		for !found && len(page) != 0 {
-			found = xproto.Window(binary.LittleEndian.Uint32(page)) == target
+		membership.dense = membership.dense || len(page) > denseClientListBytes
+		if members != nil {
+			small := remaining == 0 && len(page) >= 4*8 && len(page) <= 4*64
+			boundedPagination := membership.dense && remaining != 0 && len(page)+int(remaining) <= 4*maxCachedClientWindows
+			if pages == 1 && (small || boundedPagination) {
+				*members = make([]xproto.Window, 0, (len(page)+int(remaining))/4)
+			}
+			if *members != nil {
+				for offset := 0; offset < len(page); offset += 4 {
+					*members = append(*members, xproto.Window(binary.LittleEndian.Uint32(page[offset:])))
+				}
+			}
+		}
+		for !membership.found && len(page) != 0 {
+			membership.found = xproto.Window(binary.LittleEndian.Uint32(page)) == target
 			page = page[4:]
 		}
 	})
 	if err != nil {
-		return false, false, false, err
+		return x11ClientMembership{}, err
+	}
+	if b.clientListWasUnset.Load() == present {
+		b.clientListWasUnset.Store(!present)
 	}
 	if !present {
-		ids, fallbackPresent, err := b.rootClientWindows(ctx)
-		return slices.Contains(ids, target), fallbackPresent, false, err
+		if native {
+			found, err := b.containsRootClient(ctx, conn, target, tree, attributes)
+			return x11ClientMembership{found: found, present: found}, err
+		}
+		present, err = b.scanRootClients(ctx, nil, func(child xproto.Window) {
+			membership.found = membership.found || child == target
+		})
+		return x11ClientMembership{found: membership.found && err == nil, present: present}, err
 	}
-	return found, true, pages == 1, nil
+	membership.present, membership.singlePage = true, pages == 1
+	return membership, nil
+}
+
+// Exact lookup needs the selected root child's eligibility. Inventory still
+// inspects every child in stacking order.
+func (b *X11Backend) containsRootClient(ctx context.Context, conn *x11.XgbConnection, target xproto.Window, tree x11.QueryTreeCookie, attributes xproto.GetWindowAttributesCookie) (bool, error) {
+	if tree == nil {
+		tree = b.conn.QueryTree(b.root)
+	}
+	root, err := tree.Reply()
+	if err != nil {
+		return false, err
+	}
+	if root == nil || len(root.Children) > maxClientWindows {
+		return false, fmt.Errorf("window/x11: invalid root window tree")
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if !slices.Contains(root.Children, target) {
+		return false, nil
+	}
+	if attributes.Cookie == nil {
+		var cookies [1]xproto.GetWindowAttributesCookie
+		conn.ReadWindowAttributes([]xproto.Window{target}, cookies[:])
+		attributes = cookies[0]
+	}
+	eligible, err := attributes.IsMappedClient()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, ctxErr
+	}
+	var gone xproto.WindowError
+	if errors.As(err, &gone) {
+		return false, nil
+	}
+	return eligible, err
 }
 
 // visitClientList validates every page of a present EWMH client list. An unset
@@ -800,7 +976,7 @@ func (b *X11Backend) containsClientWindow(ctx context.Context, target xproto.Win
 // Callers must hold an operation admission while reading the snapshot.
 //
 //nolint:gocyclo // Protocol pagination retains every malformed-input and cancellation check.
-func (b *X11Backend) visitClientList(ctx context.Context, first x11.GetPropertyCookie, visit func([]byte)) (bool, error) {
+func (b *X11Backend) visitClientList(ctx context.Context, first x11.GetPropertyCookie, inlinePage *xproto.CompletedProperty, visit func([]byte, uint32)) (bool, error) {
 	// GetProperty length and offset are 4-byte units. A window manager
 	// may expose more than the initial chunk; BytesAfter must be consumed
 	// before returning a complete snapshot to callers.
@@ -810,11 +986,16 @@ func (b *X11Backend) visitClientList(ctx context.Context, first x11.GetPropertyC
 		if err := ctx.Err(); err != nil {
 			return false, fmt.Errorf("window/x11: iterate canceled: %w", err)
 		}
-		cookie := first
-		if offset != 0 || cookie == nil {
-			cookie = b.requestClientList(offset)
+		var rep *xproto.GetPropertyReply
+		var err error
+		switch {
+		case offset == 0 && inlinePage != nil:
+			rep, err = inlinePage.Reply()
+		case offset == 0 && first != nil:
+			rep, err = first.Reply()
+		default:
+			rep, err = b.requestClientList(offset).Reply()
 		}
-		rep, err := cookie.Reply()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return false, fmt.Errorf("window/x11: iterate canceled: %w", ctxErr)
 		}
@@ -856,7 +1037,7 @@ func (b *X11Backend) visitClientList(ctx context.Context, first x11.GetPropertyC
 			return false, fmt.Errorf("window/x11: inconsistent _NET_CLIENT_LIST remaining bytes")
 		}
 		priorBytesAfter = rep.BytesAfter
-		visit(rep.Value)
+		visit(rep.Value, rep.BytesAfter)
 		if rep.BytesAfter == 0 {
 			break
 		}
@@ -877,35 +1058,64 @@ func (b *X11Backend) requestClientList(offset uint32) x11.GetPropertyCookie {
 // Non-reparenting compositors can publish focus without an EWMH client list.
 // Inspect direct, mapped client windows only. Keep inactive clients in the
 // snapshot so a focus change cannot be mistaken for a closed dialog.
-func (b *X11Backend) rootClientWindows(ctx context.Context) ([]xproto.Window, bool, error) {
-	tree, err := b.conn.QueryTree(b.root).Reply()
+func (b *X11Backend) scanRootClients(ctx context.Context, request x11.QueryTreeCookie, visit func(xproto.Window)) (bool, error) {
+	if request == nil {
+		request = b.conn.QueryTree(b.root)
+	}
+	tree, err := request.Reply()
 	if err != nil {
-		return nil, false, err
+		return false, err
 	}
 	if tree == nil || len(tree.Children) > maxClientWindows {
-		return nil, false, fmt.Errorf("window/x11: invalid root window tree")
+		return false, fmt.Errorf("window/x11: invalid root window tree")
 	}
-	var ids []xproto.Window
-	for _, child := range tree.Children {
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
+	var present bool
+	conn, native := b.conn.(*x11.XgbConnection)
+	var requests [xproto.WindowAttributesBatchLimit]xproto.GetWindowAttributesCookie
+	groupSize := 1
+	if native {
+		groupSize = len(requests)
+	}
+	for group := range slices.Chunk(tree.Children, groupSize) {
+		batch := len(group) > 1
+		if batch {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			conn.ReadWindowAttributes(group, requests[:len(group)])
 		}
-		attrs, err := b.conn.GetWindowAttributes(child).Reply()
-		var gone xproto.WindowError
-		if errors.As(err, &gone) {
-			continue
-		}
-		if err != nil {
-			return nil, false, err
-		}
-		if attrs == nil {
-			return nil, false, fmt.Errorf("window/x11: missing client window attributes")
-		}
-		if attrs.Class == xproto.WindowClassInputOutput && !attrs.OverrideRedirect && attrs.MapState == xproto.MapStateViewable {
-			ids = append(ids, child)
+		for i, child := range group {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			var eligible bool
+			var err error
+			if batch {
+				eligible, err = requests[i].IsMappedClient()
+			} else {
+				attrs, readErr := b.conn.GetWindowAttributes(child).Reply()
+				err = readErr
+				if err == nil && attrs == nil {
+					return false, fmt.Errorf("window/x11: missing client window attributes")
+				}
+				if attrs != nil {
+					eligible = attrs.Class == xproto.WindowClassInputOutput && !attrs.OverrideRedirect && attrs.MapState == xproto.MapStateViewable
+				}
+			}
+			var gone xproto.WindowError
+			if errors.As(err, &gone) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			if eligible {
+				present = true
+				visit(child)
+			}
 		}
 	}
-	return ids, len(ids) > 0, nil
+	return present, nil
 }
 
 func (b *X11Backend) windowInfo(id, activeWindow xproto.Window, includeGeometry, includeState bool, knownTitle *string) Info {
@@ -1006,12 +1216,11 @@ func (b *X11Backend) ActiveTitle(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("window/x11: active title canceled: %w", err)
 	}
-	finish, err := b.beginOperation()
-	if err != nil {
+	if err := b.beginOperation(); err != nil {
 		return "", err
 	}
-	defer finish()
-	if b.titleReader != nil {
+	defer b.endOperation()
+	if b.title != nil {
 		return b.serialActiveTitle(ctx)
 	}
 	id, err := b.activeWindow()
@@ -1033,24 +1242,24 @@ func (b *X11Backend) ActiveTitle(ctx context.Context) (string, error) {
 
 func (b *X11Backend) serialActiveTitle(ctx context.Context) (string, error) {
 	select {
-	case b.titleGate <- struct{}{}:
-		defer func() { <-b.titleGate }()
+	case b.title.gate <- struct{}{}:
+		defer func() { <-b.title.gate }()
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
-	rep, err := xproto.GetPropertySerial(ctx, b.titleReader, b.root, b.atomNetActiveWindow, xproto.AtomWindow, 1)
+	rep, err := b.title.request.Read(ctx, b.title.reader, b.root, b.atomNetActiveWindow, xproto.AtomWindow, 1)
 	if err != nil {
 		return "", fmt.Errorf("window/x11: get _NET_ACTIVE_WINDOW: %w", err)
 	}
-	id := decodeActiveWindow(rep)
+	id := decodeActiveWindow(&rep)
 	if id == 0 {
 		return "", ctx.Err()
 	}
-	rep, err = xproto.GetPropertySerial(ctx, b.titleReader, id, b.atomNetWMName, b.atomUTF8String, 1024)
-	title := decodeTitle(rep, err, true)
+	rep, err = b.title.request.Read(ctx, b.title.reader, id, b.atomNetWMName, b.atomUTF8String, 1024)
+	title := decodeTitle(&rep, err, true)
 	if title == "" && ctx.Err() == nil {
-		rep, err = xproto.GetPropertySerial(ctx, b.titleReader, id, xproto.AtomWmName, xproto.AtomString, 1024)
-		title = decodeTitle(rep, err, false)
+		rep, err = b.title.request.Read(ctx, b.title.reader, id, xproto.AtomWmName, xproto.AtomString, 1024)
+		title = decodeTitle(&rep, err, false)
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -1097,7 +1306,9 @@ func (b *X11Backend) watchRootChanges() {
 		go func() {
 			defer close(windows)
 			defer close(focus)
+			version := conn.TrackProperties(b.root, b.atomNetClientList)
 			conn.WatchRootProperties(b.root, func() {
+				b.clientListVersion.Store(version)
 				// Recheck after admission in case the first observation ran
 				// before the server subscribed us to property changes.
 				notify(windows)
@@ -1122,6 +1333,9 @@ func (b *X11Backend) Close() error {
 	b.closeOnce.Do(func() {
 		b.lifecycleMu.Lock()
 		b.closed = true
+		if b.active != 0 {
+			b.activeDone = make(chan struct{})
+		}
 		activeDone := b.activeDone
 		conn := b.conn
 		b.lifecycleMu.Unlock()
@@ -1131,8 +1345,8 @@ func (b *X11Backend) Close() error {
 		if conn != nil {
 			conn.Close()
 		}
-		if b.titleReader != nil {
-			_ = b.titleReader.Close()
+		if b.title != nil {
+			_ = b.title.reader.Close()
 		}
 		if activeDone != nil {
 			<-activeDone
@@ -1141,30 +1355,36 @@ func (b *X11Backend) Close() error {
 	return nil
 }
 
-func (b *X11Backend) beginOperation() (func(), error) {
+func (b *X11Backend) beginOperation() error {
 	if b == nil {
-		return nil, fmt.Errorf("window/x11: backend is nil")
+		return fmt.Errorf("window/x11: backend is nil")
 	}
 
 	b.lifecycleMu.Lock()
 	defer b.lifecycleMu.Unlock()
 	if b.closed {
-		return nil, fmt.Errorf("window/x11: backend is closed: %w", net.ErrClosed)
-	}
-	if b.active == 0 {
-		b.activeDone = make(chan struct{})
+		return fmt.Errorf("window/x11: backend is closed: %w", net.ErrClosed)
 	}
 	b.active++
+	return nil
+}
 
-	return sync.OnceFunc(func() {
-		b.lifecycleMu.Lock()
-		b.active--
-		if b.active == 0 {
-			close(b.activeDone)
-			b.activeDone = nil
-		}
-		b.lifecycleMu.Unlock()
-	}), nil
+func (b *X11Backend) endOperation() {
+	b.lifecycleMu.Lock()
+	defer b.lifecycleMu.Unlock()
+	b.active--
+	if b.active == 0 && b.activeDone != nil {
+		close(b.activeDone)
+		b.activeDone = nil
+	}
+}
+
+func (b *X11Backend) interruptInlineOperation(ctx context.Context) func() bool {
+	conn := b.conn.(*x11.XgbConnection)
+	if contextutil.BindSerialOperationAbort(ctx, conn) {
+		return func() bool { return true }
+	}
+	return context.AfterFunc(ctx, conn.Abort)
 }
 
 // Sync flushes pending X11 requests.
@@ -1173,11 +1393,13 @@ func (b *X11Backend) Sync(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("window/x11: sync canceled: %w", err)
 	}
-	finish, err := b.beginOperation()
-	if err != nil {
+	if err := b.beginOperation(); err != nil {
 		return err
 	}
-	defer finish()
+	defer b.endOperation()
+	if b.inlineGeometry {
+		defer b.interruptInlineOperation(ctx)()
+	}
 	b.conn.Sync()
 	// A transport round trip can complete after the caller withdrew the
 	// request. Do not acknowledge a canceled synchronization as success.
@@ -1229,11 +1451,10 @@ func (b *X11Backend) ActivateByID(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("window/x11: activate canceled: %w", err)
 	}
-	finish, err := b.beginOperation()
-	if err != nil {
+	if err := b.beginOperation(); err != nil {
 		return err
 	}
-	defer finish()
+	defer b.endOperation()
 	win, err := x11WindowID(id)
 	if err != nil {
 		return err
@@ -1251,9 +1472,17 @@ func (b *X11Backend) ActivateByID(ctx context.Context, id string) error {
 
 // MoveByID positions the outer frame of the window identified by id when
 // the window manager reports valid decoration extents.
-//
-//nolint:gocyclo // Coordinate validation, geometry observation and mutation retain the ordered X11 window request boundary.
 func (b *X11Backend) MoveByID(ctx context.Context, id string, x, y int) error {
+	return b.moveByID(ctx, id, x, y, nil)
+}
+
+// MoveWindowIf checks the current client identity before moving its frame.
+func (b *X11Backend) MoveWindowIf(ctx context.Context, id string, x, y int, validate func(Info) error) error {
+	return b.moveByID(ctx, id, x, y, validate)
+}
+
+//nolint:gocyclo // Coordinate validation, geometry observation and mutation retain the ordered X11 window request boundary.
+func (b *X11Backend) moveByID(ctx context.Context, id string, x, y int, validate func(Info) error) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("window/x11: move canceled: %w", err)
@@ -1262,31 +1491,103 @@ func (b *X11Backend) MoveByID(ctx context.Context, id string, x, y int) error {
 	// Conversion to uint32 without bounds checks silently wraps oversized
 	// host integers and can move windows somewhere the caller did not ask.
 	if x < -32768 || x > 32767 || y < -32768 || y > 32767 {
+		if validate != nil {
+			info, err := b.IdentityByID(ctx, id)
+			if err != nil {
+				return err
+			}
+			if err := validate(info); err != nil {
+				return err
+			}
+		}
 		return fmt.Errorf("window/x11: position %d,%d exceeds signed X11 coordinate range", x, y)
 	}
-	finish, err := b.beginOperation()
-	if err != nil {
+	if err := b.beginOperation(); err != nil {
 		return err
 	}
-	defer finish()
+	defer b.endOperation()
+	if b.inlineGeometry {
+		defer b.interruptInlineOperation(ctx)()
+	}
 	win, err := x11WindowID(id)
 	if err != nil {
 		return err
 	}
-	geometry := b.conn.GetGeometry(xproto.Drawable(win))
+	var geometry x11.GetGeometryCookie
 	var supported x11.GetPropertyCookie
-	if b.atomNetSupported != 0 && b.atomNetMoveResize != 0 {
-		supported = b.conn.GetProperty(false, b.root, b.atomNetSupported, xproto.AtomAtom, 0, 1024)
+	var frame [2]x11.GetPropertyCookie
+	readPolicy := b.atomNetSupported != 0 && b.atomNetMoveResize != 0
+	var policyVersion *xgb.PropertyVersion
+	var started uint64
+	var cachedPolicy bool
+	if readPolicy && b.inlineGeometry && validate != nil {
+		b.trackInlineRootChanges()
+		policyVersion = b.clientListVersion.Load()
+		if policyVersion != nil {
+			started = policyVersion.Current()
+			cachedPolicy = started+1 != 0 && b.inlineMovePolicy.Load() == started+1
+			readPolicy = !cachedPolicy
+		}
+	}
+	if validate != nil {
+		var reads []xproto.PropertyRead
+		var replies [1]x11.GetPropertyCookie
+		if readPolicy {
+			reads = []xproto.PropertyRead{{Window: b.root, Property: b.atomNetSupported, Type: xproto.AtomAtom, Length: 1024}}
+		}
+		geometry, err = b.checkGeometryTarget(ctx, win, validate, reads, replies[:])
+		if err != nil {
+			return err
+		}
+		supported = replies[0]
+	}
+	if geometry == nil {
+		if conn, ok := b.conn.(*x11.XgbConnection); ok && b.clientListWasUnset.Load() {
+			reads := [3]xproto.PropertyRead{
+				{Window: win, Property: b.atomMotifWMHints, Type: b.atomMotifWMHints, Length: 5},
+				{Window: win, Property: b.atomNetFrameExtent, Type: xproto.AtomCardinal, Length: 4},
+				{Window: b.root, Property: b.atomNetSupported, Type: xproto.AtomAtom, Length: 1024},
+			}
+			count := 2
+			if readPolicy {
+				count++
+			}
+			var replies [len(reads)]x11.GetPropertyCookie
+			geometry = conn.GetGeometryAndProperties(xproto.Drawable(win), reads[:count], replies[:count])
+			frame = [2]x11.GetPropertyCookie{replies[0], replies[1]}
+			supported = replies[2]
+		} else if ok && b.inlineGeometry && readPolicy {
+			// A paginated lookup reaches this path after its fresh identity
+			// check. Read geometry and the managed-move policy together.
+			reads := [1]xproto.PropertyRead{{Window: b.root, Property: b.atomNetSupported, Type: xproto.AtomAtom, Length: 1024}}
+			var replies [1]x11.GetPropertyCookie
+			geometry = conn.GetGeometryAndProperties(xproto.Drawable(win), reads[:], replies[:])
+			supported = replies[0]
+		} else {
+			geometry = b.conn.GetGeometry(xproto.Drawable(win))
+			if readPolicy {
+				supported = b.conn.GetProperty(false, b.root, b.atomNetSupported, xproto.AtomAtom, 0, 1024)
+			}
+		}
 	}
 	if geo, readErr := geometry.Reply(); readErr == nil && geo != nil {
-		if supported != nil && hasWindowManagerHint(supported, b.atomNetMoveResize) {
+		// The checked geometry reply drains preceding root changes before
+		// a cached positive policy can be used for this move.
+		if cachedPolicy && policyVersion.Current() != started {
+			cachedPolicy = false
+			supported = b.conn.GetProperty(false, b.root, b.atomNetSupported, xproto.AtomAtom, 0, 1024)
+		}
+		if cachedPolicy || supported != nil && hasWindowManagerHint(supported, b.atomNetMoveResize) {
+			if !cachedPolicy && policyVersion != nil && policyVersion.Current() == started {
+				b.inlineMovePolicy.Store(started + 1)
+			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr
 			}
 			return b.moveManagedWindow(ctx, win, x, y)
 		}
 		// The ConfigureWindow fallback uses the client position.
-		left, _, top, _ := b.windowFrameExtents(win, int(geo.Width), int(geo.Height))
+		left, _, top, _ := b.geometryFrameExtents(win, geo, frame)
 		x, y = x+left, y+top
 		if x < -32768 || x > 32767 || y < -32768 || y > 32767 {
 			return fmt.Errorf("window/x11: decorated client position %d,%d exceeds signed X11 coordinate range", x, y)
@@ -1298,6 +1599,148 @@ func (b *X11Backend) MoveByID(ctx context.Context, id string, x, y int) error {
 	return x11MutationResult(ctx, "move", b.conn.ConfigureWindowChecked(win,
 		xproto.ConfigWindowX|xproto.ConfigWindowY,
 		[]uint32{uint32(x), uint32(y)}).Check())
+}
+
+func (b *X11Backend) checkGeometryTarget(ctx context.Context, win xproto.Window, validate func(Info) error, extra []xproto.PropertyRead, dst []x11.GetPropertyCookie) (x11.GetGeometryCookie, error) {
+	var first x11.GetPropertyCookie
+	var geometry x11.GetGeometryCookie
+	var identity x11IdentityRequest
+	var completed [3]xproto.CompletedProperty
+	var inline bool
+	var inlinePage *xproto.CompletedProperty
+	version := b.clientListVersion.Load()
+	var started uint64
+	if version != nil {
+		started = version.Current()
+	}
+	if conn, ok := b.conn.(*x11.XgbConnection); ok && (len(extra) != 0 || b.inlineGeometry) && !b.clientListWasUnset.Load() {
+		reads := [5]xproto.PropertyRead{
+			{Window: b.root, Property: b.atomNetClientList, Type: xproto.AtomWindow, Length: checkedClientListFirstPage},
+			{Window: win, Property: b.atomNetWMPID, Type: xproto.AtomCardinal, Length: 1},
+			{Window: win, Property: xproto.AtomWmClass, Type: xproto.AtomString, Length: 1024},
+		}
+		var replies [len(reads)]x11.GetPropertyCookie
+		count := 3 + copy(reads[3:], extra)
+		var inlineGeometry xproto.CompletedGeometry
+		if b.hasCachedClient(win, version, started) {
+			inline := count == 3 && conn.ReadInlineProperties(xproto.Drawable(win), reads[1:3], completed[:2], &inlineGeometry)
+			var reply *xproto.GetGeometryReply
+			var err error
+			if inline {
+				reply, err = inlineGeometry.Reply()
+			} else {
+				geometry = conn.GetGeometryAndProperties(xproto.Drawable(win), reads[1:count], replies[1:count])
+				reply, err = geometry.Reply()
+			}
+			// This checked batch completes after the response reader has
+			// consumed any earlier PropertyNotify for the selected root.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			if err == nil && reply != nil && version.Current() == started {
+				var info Info
+				if inline {
+					info = x11CompletedIdentity(win, &completed[0], &completed[1])
+				} else {
+					identity := x11IdentityRequest{pid: replies[1], class: replies[2]}
+					info = identity.read(win)
+				}
+				if err := validate(info); err != nil {
+					return nil, err
+				}
+				copy(dst, replies[3:count])
+				return x11ReceivedGeometry{reply: reply}, nil
+			}
+		}
+		inline = count == len(completed) && conn.ReadInlineProperties(xproto.Drawable(win), reads[:count], completed[:], &inlineGeometry)
+		if inline {
+			inlinePage, geometry = &completed[0], inlineGeometry
+		} else {
+			geometry = conn.GetGeometryAndProperties(xproto.Drawable(win), reads[:count], replies[:count])
+			first = replies[0]
+			copy(dst, replies[3:count])
+			identity = x11IdentityRequest{pid: replies[1], class: replies[2]}
+		}
+	}
+	var members []xproto.Window
+	var capture *[]xproto.Window
+	prefetched := first != nil || inlinePage != nil
+	if prefetched && b.inlineGeometry && version != nil && version.Current() == started {
+		capture = &members
+	}
+	membership, err := b.containsClientWindow(ctx, win, first, inlinePage, capture)
+	if err != nil {
+		return nil, err
+	}
+	if !membership.found {
+		return nil, ErrWindowNotFound
+	}
+	if !membership.singlePage || !prefetched {
+		// Pagination and root fallback need fresh metadata after completing
+		// the full membership read.
+		identity = b.requestConfirmedWindowIdentity(win)
+		geometry = nil
+		inline = false
+		clear(dst)
+	}
+	var info Info
+	if inline {
+		info = x11CompletedIdentity(win, &completed[1], &completed[2])
+	} else {
+		info = identity.read(win)
+	}
+	if err := validate(info); err != nil {
+		return nil, err
+	}
+	// Inline pagination also ends with checked identity replies on this
+	// connection. They drain property notifications before caching membership.
+	if (membership.dense || members != nil) && (membership.singlePage || b.inlineGeometry) && prefetched {
+		if version == nil {
+			if b.inlineGeometry {
+				b.trackInlineRootChanges()
+			} else {
+				b.watchRootChanges()
+			}
+		} else if version.Current() == started {
+			member := &x11CachedClientMembership{version: started}
+			if members != nil {
+				slices.Sort(members)
+				member.members = members
+			} else {
+				if current := b.cachedClientMembership.Load(); b.inlineGeometry && current != nil && current.version == started {
+					*member = *current
+				}
+				member.windows[member.next] = win
+				member.next = (member.next + 1) % len(member.windows)
+			}
+			b.cachedClientMembership.Store(member)
+		}
+	}
+	return geometry, nil
+}
+
+func (b *X11Backend) trackInlineRootChanges() {
+	// Later checked replies drain preceding property changes on this
+	// connection. The serial script needs no event consumer.
+	b.rootChangesOnce.Do(func() {
+		conn := b.conn.(*x11.XgbConnection)
+		version := conn.TrackProperties(b.root, b.atomNetClientList, b.atomNetSupported)
+		if conn.SelectRootProperties(b.root) == nil {
+			b.clientListVersion.Store(version)
+		}
+	})
+}
+
+func (b *X11Backend) hasCachedClient(win xproto.Window, version *xgb.PropertyVersion, started uint64) bool {
+	member := b.cachedClientMembership.Load()
+	if version == nil || member == nil || member.version != started {
+		return false
+	}
+	if member.members != nil {
+		_, found := slices.BinarySearch(member.members, win)
+		return found
+	}
+	return slices.Contains(member.windows[:], win)
 }
 
 func hasWindowManagerHint(cookie x11.GetPropertyCookie, hint xproto.Atom) bool {
@@ -1314,9 +1757,26 @@ func hasWindowManagerHint(cookie x11.GetPropertyCookie, hint xproto.Atom) bool {
 	return false
 }
 
+func (b *X11Backend) geometryFrameExtents(win xproto.Window, geo *xproto.GetGeometryReply, frame [2]x11.GetPropertyCookie) (left, right, top, bottom int) {
+	width, height := int(geo.Width), int(geo.Height)
+	if frame[0] == nil {
+		return b.windowFrameExtents(win, width, height)
+	}
+	if readWindowHasDecoration(frame[0]) {
+		return readWindowFrameExtents(frame[1], width, height)
+	}
+	return 0, 0, 0, 0
+}
+
 func (b *X11Backend) moveManagedWindow(ctx context.Context, win xproto.Window, x, y int) error {
 	// Select NorthWest gravity, supply x and y, and identify the sender as a pager.
 	const flags = uint32(xproto.GravityNorthWest) | 1<<8 | 1<<9 | 2<<12
+	const eventMask = xproto.EventMaskSubstructureRedirect | xproto.EventMaskSubstructureNotify
+	if b.inlineGeometry {
+		conn := b.conn.(*x11.XgbConnection)
+		return x11MutationResult(ctx, "move", conn.SendClientMessage32(b.root, win, eventMask, b.atomNetMoveResize,
+			[5]uint32{flags, uint32(x), uint32(y)}))
+	}
 	message := xproto.ClientMessageEvent{
 		Format: 32,
 		Window: win,
@@ -1324,12 +1784,21 @@ func (b *X11Backend) moveManagedWindow(ctx context.Context, win xproto.Window, x
 		Data:   xproto.ClientMessageDataUnionData32New([]uint32{flags, uint32(x), uint32(y), 0, 0}),
 	}
 	return x11MutationResult(ctx, "move", b.conn.SendEventChecked(false, b.root,
-		xproto.EventMaskSubstructureRedirect|xproto.EventMaskSubstructureNotify, string(message.Bytes())).Check())
+		eventMask, string(message.Bytes())).Check())
 }
 
 // ResizeByID resizes the outer frame of the window identified by id when
 // the window manager reports valid decoration extents.
 func (b *X11Backend) ResizeByID(ctx context.Context, id string, w, h int) error {
+	return b.resizeByID(ctx, id, w, h, nil)
+}
+
+// ResizeWindowIf validates the current identity before resizing the outer frame.
+func (b *X11Backend) ResizeWindowIf(ctx context.Context, id string, w, h int, validate func(Info) error) error {
+	return b.resizeByID(ctx, id, w, h, validate)
+}
+
+func (b *X11Backend) resizeByID(ctx context.Context, id string, w, h int, validate func(Info) error) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("window/x11: resize canceled: %w", err)
@@ -1340,19 +1809,36 @@ func (b *X11Backend) ResizeByID(ctx context.Context, id string, w, h int) error 
 	if w <= 0 || h <= 0 || w > 65535 || h > 65535 {
 		return fmt.Errorf("window/x11: invalid resize dimensions %dx%d", w, h)
 	}
-	finish, err := b.beginOperation()
-	if err != nil {
+	if err := b.beginOperation(); err != nil {
 		return err
 	}
-	defer finish()
+	defer b.endOperation()
+	if b.inlineGeometry {
+		defer b.interruptInlineOperation(ctx)()
+	}
 	win, err := x11WindowID(id)
 	if err != nil {
 		return err
 	}
+	var geometry x11.GetGeometryCookie
+	var frame [2]x11.GetPropertyCookie
+	if validate != nil {
+		reads := [...]xproto.PropertyRead{
+			{Window: win, Property: b.atomMotifWMHints, Type: b.atomMotifWMHints, Length: 5},
+			{Window: win, Property: b.atomNetFrameExtent, Type: xproto.AtomCardinal, Length: 4},
+		}
+		geometry, err = b.checkGeometryTarget(ctx, win, validate, reads[:], frame[:])
+		if err != nil {
+			return err
+		}
+	}
+	if geometry == nil {
+		geometry = b.conn.GetGeometry(xproto.Drawable(win))
+	}
 	// ConfigureWindow takes client dimensions, while Info reports the frame.
 	// Use the same decoration evidence as Info to preserve that contract.
-	if geo, readErr := b.conn.GetGeometry(xproto.Drawable(win)).Reply(); readErr == nil && geo != nil {
-		left, right, top, bottom := b.windowFrameExtents(win, int(geo.Width), int(geo.Height))
+	if geo, readErr := geometry.Reply(); readErr == nil && geo != nil {
+		left, right, top, bottom := b.geometryFrameExtents(win, geo, frame)
 		w, h = w-left-right, h-top-bottom
 		if w <= 0 || h <= 0 {
 			return fmt.Errorf("window/x11: requested frame is smaller than its decorations: %w", ErrInvalidArgument)
@@ -1372,11 +1858,10 @@ func (b *X11Backend) CloseWindowByID(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("window/x11: close canceled: %w", err)
 	}
-	finish, err := b.beginOperation()
-	if err != nil {
+	if err := b.beginOperation(); err != nil {
 		return err
 	}
-	defer finish()
+	defer b.endOperation()
 	win, err := x11WindowID(id)
 	if err != nil {
 		return err
@@ -1430,11 +1915,10 @@ func (b *X11Backend) MinimizeByID(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("window/x11: minimize canceled: %w", err)
 	}
-	finish, err := b.beginOperation()
-	if err != nil {
+	if err := b.beginOperation(); err != nil {
 		return err
 	}
-	defer finish()
+	defer b.endOperation()
 	win, err := x11WindowID(id)
 	if err != nil {
 		return err
@@ -1470,11 +1954,10 @@ func (b *X11Backend) MaximizeByID(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("window/x11: maximize canceled: %w", err)
 	}
-	finish, err := b.beginOperation()
-	if err != nil {
+	if err := b.beginOperation(); err != nil {
 		return err
 	}
-	defer finish()
+	defer b.endOperation()
 	win, err := x11WindowID(id)
 	if err != nil {
 		return err
@@ -1488,11 +1971,10 @@ func (b *X11Backend) FullscreenByID(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("window/x11: fullscreen canceled: %w", err)
 	}
-	finish, err := b.beginOperation()
-	if err != nil {
+	if err := b.beginOperation(); err != nil {
 		return err
 	}
-	defer finish()
+	defer b.endOperation()
 	win, err := x11WindowID(id)
 	if err != nil {
 		return err
@@ -1506,11 +1988,10 @@ func (b *X11Backend) UnfullscreenByID(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("window/x11: unfullscreen canceled: %w", err)
 	}
-	finish, err := b.beginOperation()
-	if err != nil {
+	if err := b.beginOperation(); err != nil {
 		return err
 	}
-	defer finish()
+	defer b.endOperation()
 	win, err := x11WindowID(id)
 	if err != nil {
 		return err
@@ -1524,11 +2005,10 @@ func (b *X11Backend) RestoreByID(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("window/x11: restore canceled: %w", err)
 	}
-	finish, err := b.beginOperation()
-	if err != nil {
+	if err := b.beginOperation(); err != nil {
 		return err
 	}
-	defer finish()
+	defer b.endOperation()
 	win, err := x11WindowID(id)
 	if err != nil {
 		return err
@@ -1575,10 +2055,6 @@ func (b *X11Backend) FocusIdentityByID(ctx context.Context, id string) (Info, er
 	return b.infoByID(ctx, id, x11WindowFocusIdentity)
 }
 
-func (b *X11Backend) windowIdentity(id xproto.Window) Info {
-	return b.requestWindowIdentity(id).read(id)
-}
-
 type x11IdentityRequest struct {
 	pid, class x11.GetPropertyCookie
 }
@@ -1590,15 +2066,45 @@ func (b *X11Backend) requestWindowIdentity(id xproto.Window) x11IdentityRequest 
 	}
 }
 
+// Read identity only after the complete membership snapshot when it could
+// not be reused from a checked single-page EWMH batch.
+func (b *X11Backend) requestConfirmedWindowIdentity(id xproto.Window) x11IdentityRequest {
+	if conn, ok := b.conn.(*x11.XgbConnection); ok {
+		reads := [2]xproto.PropertyRead{
+			{Window: id, Property: b.atomNetWMPID, Type: xproto.AtomCardinal, Length: 1},
+			{Window: id, Property: xproto.AtomWmClass, Type: xproto.AtomString, Length: 1024},
+		}
+		var replies [len(reads)]x11.GetPropertyCookie
+		conn.GetProperties(reads[:], replies[:])
+		return x11IdentityRequest{pid: replies[0], class: replies[1]}
+	}
+	return b.requestWindowIdentity(id)
+}
+
 func (r x11IdentityRequest) read(id xproto.Window) Info {
 	appID, class := readWindowClass(r.class)
+	return r.info(id, appID, class)
+}
+
+func (r x11IdentityRequest) info(id xproto.Window, appID, class string) Info {
+	return x11IdentityInfo(id, appID, class, readWindowPID(r.pid))
+}
+
+func x11IdentityInfo(id xproto.Window, appID, class string, pid int32) Info {
 	return Info{
 		ID:       uint64(id),
 		NativeID: strconv.FormatUint(uint64(id), 10),
 		AppID:    appID,
 		Class:    class,
-		PID:      readWindowPID(r.pid),
+		PID:      pid,
 	}
+}
+
+func x11CompletedIdentity(id xproto.Window, pid, class *xproto.CompletedProperty) Info {
+	pidReply, _ := pid.Reply()
+	classReply, _ := class.Reply()
+	appID, className := decodeWindowClass(classReply)
+	return x11IdentityInfo(id, appID, className, decodeWindowPID(pidReply))
 }
 
 // CheckClientID checks the same EWMH membership as InfoByID without reading
@@ -1608,20 +2114,19 @@ func (b *X11Backend) CheckClientID(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("window/x11: info canceled: %w", err)
 	}
-	finish, err := b.beginOperation()
-	if err != nil {
+	if err := b.beginOperation(); err != nil {
 		return err
 	}
-	defer finish()
+	defer b.endOperation()
 	win, err := x11WindowID(id)
 	if err != nil {
 		return err
 	}
-	found, _, _, err := b.containsClientWindow(ctx, win, nil)
+	membership, err := b.containsClientWindow(ctx, win, nil, nil, nil)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("window/x11: info canceled: %w", ctxErr)
 	}
-	if err == nil && !found {
+	if err == nil && !membership.found {
 		return ErrWindowNotFound
 	}
 	return err
@@ -1633,11 +2138,13 @@ func (b *X11Backend) infoByID(ctx context.Context, id string, detail x11WindowDe
 	if err := ctx.Err(); err != nil {
 		return Info{}, fmt.Errorf("window/x11: info canceled: %w", err)
 	}
-	finish, err := b.beginOperation()
-	if err != nil {
+	if err := b.beginOperation(); err != nil {
 		return Info{}, err
 	}
-	defer finish()
+	defer b.endOperation()
+	if b.inlineGeometry {
+		defer b.interruptInlineOperation(ctx)()
+	}
 	win, err := x11WindowID(id)
 	if err != nil {
 		return Info{}, err
@@ -1646,68 +2153,105 @@ func (b *X11Backend) infoByID(ctx context.Context, id string, detail x11WindowDe
 	var focus x11.GetPropertyCookie
 	var identity x11IdentityRequest
 	var snapshot x11WindowInfoRequest
-	if conn, ok := b.conn.(*x11.XgbConnection); ok &&
-		(detail == x11WindowIdentity || detail == x11WindowFocusIdentity || detail == x11WindowFull) {
+	var completed [3]xproto.CompletedProperty
+	var inlineIdentity bool
+	var inlinePage *xproto.CompletedProperty
+	if conn, ok := b.conn.(*x11.XgbConnection); ok && (detail == x11WindowFull ||
+		!b.clientListWasUnset.Load() && (detail == x11WindowIdentity || detail == x11WindowFocusIdentity)) {
 		if ctxErr1500 := ctx.Err(); ctxErr1500 != nil {
 			return Info{}, fmt.Errorf("window/x11: info canceled: %w", ctxErr1500)
 		}
-		reads := [...]xproto.PropertyRead{
-			{Window: b.root, Property: b.atomNetClientList, Type: xproto.AtomWindow, Length: 1024},
-			{Window: win, Property: b.atomNetWMPID, Type: xproto.AtomCardinal, Length: 1},
-			{Window: win, Property: xproto.AtomWmClass, Type: xproto.AtomString, Length: 1024},
-			{Window: b.root, Property: b.atomNetActiveWindow, Type: xproto.AtomWindow, Length: 1},
-			{Window: win, Property: b.atomNetWMState, Type: xproto.AtomAtom, Length: 64},
-			{Window: win, Property: b.atomNetWMName, Type: b.atomUTF8String, Length: 1024},
-		}
-		var replies [len(reads)]x11.GetPropertyCookie
-		count := len(reads)
-		switch detail {
-		case x11WindowIdentity:
-			count = 3
-		case x11WindowFocusIdentity:
-			count = 4
-		}
-		conn.GetProperties(reads[:count], replies[:count])
-		first = replies[0]
-		identity = x11IdentityRequest{pid: replies[1], class: replies[2]}
-		if detail != x11WindowIdentity {
-			focus = replies[3]
-		}
 		if detail == x11WindowFull {
-			snapshot = x11WindowInfoRequest{
-				geometry: b.conn.GetGeometry(xproto.Drawable(win)),
-				pid:      replies[1], class: replies[2], state: replies[4], title: replies[5],
+			first, focus, snapshot = b.requestFullWindowSnapshot(conn, win)
+		} else {
+			reads := [...]xproto.PropertyRead{
+				{Window: b.root, Property: b.atomNetClientList, Type: xproto.AtomWindow, Length: checkedClientListFirstPage},
+				{Window: win, Property: b.atomNetWMPID, Type: xproto.AtomCardinal, Length: 1},
+				{Window: win, Property: xproto.AtomWmClass, Type: xproto.AtomString, Length: 1024},
+				{Window: b.root, Property: b.atomNetActiveWindow, Type: xproto.AtomWindow, Length: 1},
+			}
+			var replies [len(reads)]x11.GetPropertyCookie
+			count := 3
+			if detail == x11WindowFocusIdentity {
+				count = 4
+			}
+			if detail == x11WindowIdentity {
+				version := b.clientListVersion.Load()
+				if version != nil {
+					started := version.Current()
+					if b.hasCachedClient(win, version, started) {
+						inline := conn.ReadInlineProperties(0, reads[1:count], completed[:count-1], nil)
+						var class *xproto.GetPropertyReply
+						var readErr error
+						if inline {
+							class, readErr = completed[1].Reply()
+						} else {
+							conn.GetProperties(reads[1:count], replies[1:count])
+							class, readErr = replies[2].Reply()
+						}
+						if ctxErr := ctx.Err(); ctxErr != nil {
+							return Info{}, fmt.Errorf("window/x11: info canceled: %w", ctxErr)
+						}
+						if readErr == nil && class != nil && version.Current() == started {
+							appID, className := decodeWindowClass(class)
+							var info Info
+							if inline {
+								pid, _ := completed[0].Reply()
+								info = x11IdentityInfo(win, appID, className, decodeWindowPID(pid))
+							} else {
+								info = (x11IdentityRequest{pid: replies[1]}).info(win, appID, className)
+							}
+							if ctxErr := ctx.Err(); ctxErr != nil {
+								return Info{}, fmt.Errorf("window/x11: info canceled: %w", ctxErr)
+							}
+							return info, nil
+						}
+					}
+				}
+			}
+			inlineIdentity = detail == x11WindowIdentity && conn.ReadInlineProperties(0, reads[:count], completed[:], nil)
+			if inlineIdentity {
+				inlinePage = &completed[0]
+			} else {
+				conn.GetProperties(reads[:count], replies[:count])
+				first = replies[0]
+				identity = x11IdentityRequest{pid: replies[1], class: replies[2]}
+				focus = replies[3]
 			}
 		}
 	}
-	found, present, singlePage, err := b.containsClientWindow(ctx, win, first)
+	membership, err := b.containsClientWindow(ctx, win, first, inlinePage, nil)
 	if err != nil {
 		return Info{}, err
 	}
-	if present {
+	if membership.present {
 		var activeWindow xproto.Window
 		if detail == x11WindowFull || detail == x11WindowFocusIdentity {
 			// Preserve the active-window read even for an empty present list.
-			if singlePage && focus != nil {
+			if membership.singlePage && focus != nil {
 				activeWindow, _ = readActiveWindow(focus)
 			} else {
 				activeWindow, _ = b.activeWindow()
 			}
 		}
-		if found {
+		if membership.found {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return Info{}, fmt.Errorf("window/x11: iterate canceled: %w", ctxErr)
 			}
 			var info Info
 			switch {
 			case detail == x11WindowIdentity || detail == x11WindowFocusIdentity:
-				if singlePage && first != nil {
-					info = identity.read(win)
+				if membership.singlePage && (first != nil || inlinePage != nil) {
+					if inlineIdentity {
+						info = x11CompletedIdentity(win, &completed[1], &completed[2])
+					} else {
+						info = identity.read(win)
+					}
 				} else {
-					info = b.windowIdentity(win)
+					info = b.requestConfirmedWindowIdentity(win).read(win)
 				}
 				info.Active = win == activeWindow
-			case singlePage && snapshot.geometry != nil:
+			case membership.singlePage && snapshot.geometry != nil:
 				info = b.readWindowInfo(win, activeWindow, snapshot, nil)
 			default:
 				info = b.windowInfo(win, activeWindow, true, detail == x11WindowFull, nil)

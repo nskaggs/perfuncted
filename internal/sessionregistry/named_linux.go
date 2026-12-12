@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -383,18 +384,19 @@ func (o *Owner) handle(ctx context.Context, c *net.UnixConn, env map[string]stri
 }
 
 func (o *Owner) controlOperation(line []byte) (string, bool) {
-	// Owner IDs are hexadecimal, so the standard stop request can be
-	// matched in full without decoding JSON. Keep the strict decoder for
-	// other requests and encodings.
-	operation := "stop"
-	if !bytes.Equal(line, []byte(`{"ID":"`+o.record.ID+`","Operation":"stop"}`+"\n")) {
-		var req namedRequest
-		if decodeControlObject(line, &req) != nil || req.ID != o.record.ID {
-			return "", false
-		}
-		operation = req.Operation
+	// Owner IDs are hexadecimal. Match the entire canonical request,
+	// including its terminator, before using the strict decoder.
+	switch string(line) {
+	case `{"ID":"` + o.record.ID + `","Operation":"inspect"}` + "\n":
+		return "inspect", true
+	case `{"ID":"` + o.record.ID + `","Operation":"stop"}` + "\n":
+		return "stop", true
 	}
-	return operation, true
+	var req namedRequest
+	if decodeControlObject(line, &req) != nil || req.ID != o.record.ID {
+		return "", false
+	}
+	return req.Operation, true
 }
 
 // readControlFrame admits one complete, newline-delimited control frame.
@@ -677,6 +679,9 @@ func exchangeNamedRequest(ctx context.Context, c *net.UnixConn, rec Record, name
 	}
 	// The authenticated record has a hexadecimal ID and a validated name.
 	// Match the entire canonical acknowledgment, including its terminator.
+	if operation == "inspect" && bytes.Equal(line, []byte(`{"id":"`+rec.ID+`","name":"`+name+`","state":"ready"}`+"\n")) {
+		return Reply{ID: rec.ID, Name: name, State: "ready"}, ctx.Err()
+	}
 	if operation == "stop" && bytes.Equal(line, []byte(`{"id":"`+rec.ID+`","name":"`+name+`","state":"stopped"}`+"\n")) {
 		return Reply{ID: rec.ID, Name: name, State: "stopped"}, ctx.Err()
 	}
@@ -723,29 +728,53 @@ func List(ctx context.Context, root *os.File) ([]Reply, error) {
 	if err != nil {
 		return nil, err
 	}
-	replies := []Reply{}
-	for _, name := range names {
-		if !ValidName(name) {
-			continue
+	if len(names) <= 4 {
+		replies := make([]Reply, 0, len(names))
+		for _, name := range names {
+			if ValidName(name) {
+				replies = append(replies, inspectNamedSession(ctx, dir, name))
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
 		}
-		reply, callErr := Call(ctx, dir, name, "inspect")
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if callErr != nil {
-			state := "unavailable"
-			if errors.Is(callErr, errNamedStale) {
-				state = "stale"
-			}
-			reply = Reply{Name: name, State: state}
-		}
-		replies = append(replies, reply)
+		return replies, nil
 	}
-
+	// Each read authenticates its own endpoint. Bound in-flight connections
+	// and retain directory order by giving each read its final result slot.
+	names = slices.DeleteFunc(names, func(name string) bool { return !ValidName(name) })
+	replies := make([]Reply, len(names))
+	const parallel = 8
+	for start := 0; start < len(names); start += parallel {
+		var group sync.WaitGroup
+		for i := start; i < min(start+parallel, len(names)); i++ {
+			group.Go(func() {
+				replies[i] = inspectNamedSession(ctx, dir, names[i])
+			})
+		}
+		group.Wait()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return replies, nil
+}
+
+func inspectNamedSession(ctx context.Context, dir *os.File, name string) Reply {
+	reply, err := Call(ctx, dir, name, "inspect")
+	if err == nil {
+		return reply
+	}
+	if errors.Is(err, errNamedStale) {
+		return Reply{Name: name, State: "stale"}
+	}
+	return Reply{Name: name, State: "unavailable"}
 }
 
 // ValidName checks the existing registry name grammar.

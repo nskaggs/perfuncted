@@ -145,6 +145,19 @@ func SwayCloseVerificationDeadline(ctx context.Context) (time.Time, bool) {
 	return deadline, ok
 }
 
+type kwinCloseVerificationStartKey struct{}
+
+// WithKWinCloseVerificationStart supplies the verification deadline after KWin
+// acknowledges the request, so the caller and backend share one time budget.
+func WithKWinCloseVerificationStart(ctx context.Context, start func() time.Time) context.Context {
+	return context.WithValue(Default(ctx), kwinCloseVerificationStartKey{}, start)
+}
+
+func KWinCloseVerificationStart(ctx context.Context) func() time.Time {
+	start, _ := Default(ctx).Value(kwinCloseVerificationStartKey{}).(func() time.Time)
+	return start
+}
+
 // WithVirtualDesktopStartup scopes window startup to a virtual desktop command.
 func WithVirtualDesktopStartup(ctx context.Context) context.Context {
 	return context.WithValue(Default(ctx), virtualDesktopStartupKey{}, true)
@@ -217,6 +230,17 @@ func KeyboardCommandStartup(ctx context.Context) bool {
 
 type clipboardOwnerExecutableKey struct{}
 type clipboardSetStartupKey struct{}
+type clipboardOwnerReuseKey struct{}
+
+// WithClipboardOwnerReuse keeps a native Wayland publisher available across
+// the sequential clipboard operations of one script.
+func WithClipboardOwnerReuse(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), clipboardOwnerReuseKey{}, true)
+}
+
+func ClipboardOwnerReuse(ctx context.Context) bool {
+	return Default(ctx).Value(clipboardOwnerReuseKey{}) == true
+}
 
 func WithClipboardSetStartup(ctx context.Context, value string) context.Context {
 	return context.WithValue(Default(ctx), clipboardSetStartupKey{}, value)
@@ -283,6 +307,18 @@ func ScreenResolutionStartup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(screenResolutionStartupKey{}) == true
 }
 
+type screenPointsStartupKey struct{}
+
+// WithScreenPointsStartup identifies a CLI session scoped to checked point sampling.
+func WithScreenPointsStartup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), screenPointsStartupKey{}, true)
+}
+
+// ScreenPointsStartup reports whether the session needs only point sampling.
+func ScreenPointsStartup(ctx context.Context) bool {
+	return Default(ctx).Value(screenPointsStartupKey{}) == true
+}
+
 type screenHashStartupKey struct{}
 
 // WithScreenHashStartup identifies the first hash request of a CLI operation.
@@ -319,6 +355,31 @@ func WithScreenGrabStartup(ctx context.Context, region image.Rectangle) context.
 func ScreenGrabStartup(ctx context.Context) *image.Rectangle {
 	request, _ := Default(ctx).Value(screenGrabStartupKey{}).(*image.Rectangle)
 	return request
+}
+
+type borrowedScreenWatchFrameKey struct{}
+
+// WithBorrowedScreenWatchFrame allows a synchronous encoder to read a full
+// capture. The consumer must neither mutate the pixels nor retain the image.
+func WithBorrowedScreenWatchFrame(ctx context.Context) context.Context {
+	return context.WithValue(ctx, borrowedScreenWatchFrameKey{}, true)
+}
+
+func BorrowedScreenWatchFrame(ctx context.Context) bool {
+	return ctx.Value(borrowedScreenWatchFrameKey{}) == true
+}
+
+type screenWatchCaptureBufferKey struct{}
+
+// WithScreenWatchCaptureBuffer lends an exclusive buffer for one root
+// capture. The caller retains it until both comparison and encoding finish.
+func WithScreenWatchCaptureBuffer(ctx context.Context, buffer *[]byte) context.Context {
+	return context.WithValue(ctx, screenWatchCaptureBufferKey{}, buffer)
+}
+
+func ScreenWatchCaptureBuffer(ctx context.Context) *[]byte {
+	buffer, _ := ctx.Value(screenWatchCaptureBufferKey{}).(*[]byte)
+	return buffer
 }
 
 type inputStateStartupKey struct{}
@@ -390,14 +451,26 @@ func KWinWindowReadStartup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(kwinWindowReadStartupKey{}) == true
 }
 
-type kwinGeometryMutationKey struct{}
+type kwinInventorySnapshotKey struct{}
 
-func WithKWinGeometryMutation(ctx context.Context) context.Context {
-	return context.WithValue(WithKWinWindowReadStartup(ctx), kwinGeometryMutationKey{}, true)
+// WithKWinInventorySnapshot requests the CLI inventory from one atomic KWin observation.
+func WithKWinInventorySnapshot(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), kwinInventorySnapshotKey{}, true)
 }
 
-func KWinGeometryMutation(ctx context.Context) bool {
-	return ctx != nil && ctx.Value(kwinGeometryMutationKey{}) == true
+// KWinInventorySnapshot reports whether the caller uses an atomic inventory.
+func KWinInventorySnapshot(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(kwinInventorySnapshotKey{}) == true
+}
+
+type kwinMutationIdentityKey struct{}
+
+func WithKWinMutationIdentity(ctx context.Context) context.Context {
+	return context.WithValue(WithKWinWindowReadStartup(ctx), kwinMutationIdentityKey{}, true)
+}
+
+func KWinMutationIdentity(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(kwinMutationIdentityKey{}) == true
 }
 
 type x11GeometryLookupKey struct{}
@@ -424,6 +497,18 @@ func X11ActivationLookup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(x11ActivationLookupKey{}) == true
 }
 
+type x11GeometryScriptKey struct{}
+
+// WithX11GeometryScript marks a completely classified, serial workflow of
+// checked geometry operations. Movement requires the window manager atoms.
+func WithX11GeometryScript(ctx context.Context) context.Context {
+	return context.WithValue(WithX11ActivationLookup(ctx), x11GeometryScriptKey{}, true)
+}
+
+func X11GeometryScript(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(x11GeometryScriptKey{}) == true
+}
+
 type kwinGeometryInfoKey struct{}
 
 // WithKWinGeometryInfo scopes an ID lookup to its caption and frame geometry.
@@ -433,6 +518,28 @@ func WithKWinGeometryInfo(ctx context.Context) context.Context {
 
 func KWinGeometryInfo(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(kwinGeometryInfoKey{}) == true
+}
+
+type kwinStackingInfoKey struct{}
+
+// WithKWinStackingInfo limits the next window refresh to identity and stacking.
+func WithKWinStackingInfo(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), kwinStackingInfoKey{}, true)
+}
+
+func KWinStackingInfo(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(kwinStackingInfoKey{}) == true
+}
+
+type kwinDesktopAssignmentInfoKey struct{}
+
+// WithKWinDesktopAssignmentInfo limits the refresh to identity and assigned desktops.
+func WithKWinDesktopAssignmentInfo(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), kwinDesktopAssignmentInfoKey{}, true)
+}
+
+func KWinDesktopAssignmentInfo(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(kwinDesktopAssignmentInfoKey{}) == true
 }
 
 type desktopSwitchObservationKey struct{}

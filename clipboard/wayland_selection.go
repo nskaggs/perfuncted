@@ -18,7 +18,10 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 )
 
-const waylandClipboardUTF8 = "text/plain;charset=utf-8"
+const (
+	waylandClipboardUTF8  = "text/plain;charset=utf-8"
+	waylandClipboardPlain = "text/plain"
+)
 
 type waylandClipboard struct {
 	session atomic.Pointer[wl.Session]
@@ -30,8 +33,14 @@ type waylandClipboard struct {
 // interface and seat can serve the one-shot command. Both protocols use the same
 // wire layout for these requests and events.
 func newWaylandClipboard(session *wl.Session) *waylandClipboard {
+
+	var registry [8]wl.GlobalEvent
+	return initWaylandClipboard(session, session.AppendGlobalsSnapshot(registry[:0]))
+}
+
+func initWaylandClipboard(session *wl.Session, globals []wl.GlobalEvent) *waylandClipboard {
 	var seat, ext, wlr wl.GlobalEvent
-	for _, global := range session.GlobalsSnapshot() {
+	for _, global := range globals {
 		switch global.Interface {
 		case "wl_seat":
 			if seat.Interface != "" {
@@ -63,9 +72,18 @@ func newWaylandClipboard(session *wl.Session) *waylandClipboard {
 }
 
 type waylandClipboardOffer struct {
-	wl.RawProxy
-	utf8      bool
-	otherType bool
+	wl.BaseProxy
+	device        *waylandClipboardDevice
+	utf8          bool
+	plain         bool
+	otherType     bool
+	alternateType bool
+}
+
+func (o *waylandClipboardOffer) Dispatch(opcode uint32, _ int, data []byte) {
+	if opcode != 0 || !o.recordType(data) {
+		o.device.invalid = true
+	}
 }
 
 func (o *waylandClipboardOffer) recordType(data []byte) bool {
@@ -79,7 +97,11 @@ func (o *waylandClipboardOffer) recordType(data []byte) bool {
 	switch string(data[4 : 3+n]) {
 	case waylandClipboardUTF8:
 		o.utf8 = true
-	case "text/plain", "UTF8_STRING", "STRING", "TEXT":
+	case waylandClipboardPlain:
+		o.plain = true
+	case "UTF8_STRING", "STRING", "TEXT":
+	case "text/html", "text/rtf", "application/rtf", "image/png":
+		o.alternateType = true
 	default:
 		o.otherType = true
 	}
@@ -87,8 +109,9 @@ func (o *waylandClipboardOffer) recordType(data []byte) bool {
 }
 
 type waylandClipboardDevice struct {
-	wl.RawProxy
-	offers         map[uint32]*waylandClipboardOffer
+	wl.BaseProxy
+	firstOffers    [2]*waylandClipboardOffer
+	offers         []*waylandClipboardOffer
 	selectionEvent uint32
 	selected       uint32
 	updates        uint64
@@ -96,7 +119,7 @@ type waylandClipboardDevice struct {
 	invalid        bool
 }
 
-func (d *waylandClipboardDevice) onEvent(opcode uint32, _ int, data []byte) {
+func (d *waylandClipboardDevice) Dispatch(opcode uint32, _ int, data []byte) {
 	if opcode == 2 { // finished
 		d.finished = true
 		return
@@ -114,18 +137,13 @@ func (d *waylandClipboardDevice) onEvent(opcode uint32, _ int, data []byte) {
 			d.invalid = true
 			return
 		}
-		offer := &waylandClipboardOffer{}
-		offer.OnEvent = func(opcode uint32, _ int, data []byte) {
-			if opcode != 0 || !offer.recordType(data) {
-				d.invalid = true
-			}
-		}
+		offer := &waylandClipboardOffer{device: d}
 		d.Ctx().SetProxy(id, offer)
 		if offer.ID() != id {
 			d.invalid = true
 			return
 		}
-		d.offers[id] = offer
+		d.offers = append(d.offers, offer)
 	case 1, 3: // selection, primary_selection
 		if opcode == d.selectionEvent {
 			d.selected = id
@@ -137,13 +155,13 @@ func (d *waylandClipboardDevice) onEvent(opcode uint32, _ int, data []byte) {
 }
 
 func (c *waylandClipboard) openDevice(ctx context.Context, s *wl.Session, primary bool) (*waylandClipboardDevice, error) {
-	device := &waylandClipboardDevice{offers: make(map[uint32]*waylandClipboardOffer), selectionEvent: 1}
+	device := &waylandClipboardDevice{selectionEvent: 1}
+	device.offers = device.firstOffers[:0]
 	if primary {
 		device.selectionEvent = 3
 	}
-	device.OnEvent = device.onEvent
 	var storage [128]byte
-	requests, _, err := c.appendDeviceRequests(storage[:0], s, &device.RawProxy)
+	requests, _, err := c.appendDeviceRequests(storage[:0], s, device)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +171,7 @@ func (c *waylandClipboard) openDevice(ctx context.Context, s *wl.Session, primar
 	return device, nil
 }
 
-func (c *waylandClipboard) appendDeviceRequests(requests []byte, s *wl.Session, device *wl.RawProxy) ([]byte, *wl.RawProxy, error) {
+func (c *waylandClipboard) appendDeviceRequests(requests []byte, s *wl.Session, device wl.Proxy, observers ...wl.Proxy) ([]byte, *wl.RawProxy, error) {
 	seat := &wl.RawProxy{}
 	manager := &wl.RawProxy{}
 	s.Ctx.Register(seat)
@@ -172,7 +190,13 @@ func (c *waylandClipboard) appendDeviceRequests(requests []byte, s *wl.Session, 
 	wl.PutUint32(request[4:8], 16<<16|1) // get_data_device
 	wl.PutUint32(request[8:12], device.ID())
 	wl.PutUint32(request[12:], seat.ID())
-	return append(requests, request[:]...), manager, nil
+	requests = append(requests, request[:]...)
+	for _, observer := range observers {
+		s.Ctx.Register(observer)
+		wl.PutUint32(request[8:12], observer.ID())
+		requests = append(requests, request[:]...)
+	}
+	return requests, manager, nil
 }
 
 func (c *waylandClipboard) read(ctx context.Context, primary bool) (string, bool, error) {
@@ -191,19 +215,18 @@ func (c *waylandClipboard) read(ctx context.Context, primary bool) (string, bool
 		return "", true, errors.New("clipboard get: invalid Wayland data offer")
 	}
 
-	offer := device.textOffer()
-	if offer == nil {
+	offer := device.selectedOffer()
+	mime := offer.readMIME()
+	if mime == "" {
 		return "", false, nil
 	}
-	// Only the canonical UTF-8 representation and its text aliases take the
-	// direct path. Let the helper handle other MIME formats and hints.
-	value, err := readWaylandClipboardOffer(ctx, s, offer.ID(), readLargeWaylandClipboardText)
+	value, err := readWaylandClipboardOffer(ctx, s.Display.RoundTripAfter, offer.ID(), mime, readLargeWaylandClipboardText)
 	return value, true, err
 }
 
-func readWaylandClipboardOffer(ctx context.Context, s *wl.Session, id uint32, readLarge func(*os.File, []byte) (string, error)) (string, error) {
+func readWaylandClipboardOffer(ctx context.Context, receive func(context.Context, []byte, []byte) error, id uint32, mime string, readLarge func(*os.File, []byte) (string, error)) (string, error) {
 	var value string
-	err := receiveWaylandClipboard(ctx, s, id, func(reader *os.File) error {
+	err := receiveWaylandClipboardWithPipe(ctx, receive, id, mime, nil, func(reader *os.File) error {
 		var readErr error
 		value, readErr = readWaylandClipboardText(reader, readLarge)
 		return readErr
@@ -214,12 +237,35 @@ func readWaylandClipboardOffer(ctx context.Context, s *wl.Session, id uint32, re
 	return value, nil
 }
 
-func (d *waylandClipboardDevice) textOffer() *waylandClipboardOffer {
-	offer := d.offers[d.selected]
-	if d.finished || d.invalid || offer == nil || !offer.utf8 || offer.otherType {
+func (d *waylandClipboardDevice) selectedOffer() *waylandClipboardOffer {
+	if d.finished || d.invalid || d.selected == 0 {
 		return nil
 	}
-	return offer
+	for i := len(d.offers) - 1; i >= 0; i-- {
+		offer := d.offers[i]
+		if offer.ID() == d.selected {
+			if offer.otherType {
+				return nil
+			}
+			return offer
+		}
+	}
+	return nil
+}
+
+// readMIME follows wl-paste's text precedence for a pipe. Unknown MIME
+// types and hints are excluded by selectedOffer.
+func (o *waylandClipboardOffer) readMIME() string {
+	if o == nil {
+		return ""
+	}
+	if o.utf8 {
+		return waylandClipboardUTF8
+	}
+	if o.plain {
+		return waylandClipboardPlain
+	}
+	return ""
 }
 
 func (d *waylandClipboardDevice) waitForWrite(ctx context.Context, session *wl.Session, initial uint64, want string) bool {
@@ -228,49 +274,59 @@ func (d *waylandClipboardDevice) waitForWrite(ctx context.Context, session *wl.S
 			return false
 		}
 	}
-	offer := d.textOffer()
-	if offer == nil {
+	offer := d.selectedOffer()
+	if offer == nil || !offer.utf8 || offer.alternateType {
 		return false
 	}
 	updates := d.updates
 	var match bool
-	err := receiveWaylandClipboard(ctx, session, offer.ID(), func(reader *os.File) error {
+	err := receiveWaylandClipboard(ctx, session, offer.ID(), waylandClipboardUTF8, func(reader *os.File) error {
 		match = waylandClipboardMatches(reader, want)
 		return nil
 	})
 	return err == nil && match && d.updates == updates && !d.finished && !d.invalid
 }
 
-func waylandClipboardMatches(reader io.Reader, want string) bool {
+func waylandClipboardMatches[T string | []byte](reader *os.File, want T) bool {
 	var chunk [8192]byte
 	for {
 		n, err := reader.Read(chunk[:])
-		if n > len(want) || string(chunk[:n]) != want[:n] {
+		if n > len(want) || string(chunk[:n]) != string(want[:n]) {
 			return false
 		}
 		want = want[n:]
 		if err != nil {
-			return err == io.EOF && want == ""
+			return err == io.EOF && len(want) == 0
 		}
 	}
 }
 
-func receiveWaylandClipboard(ctx context.Context, s *wl.Session, id uint32, read func(*os.File) error) error {
+func receiveWaylandClipboard(ctx context.Context, s *wl.Session, id uint32, mime string, read func(*os.File) error) error {
+	return receiveWaylandClipboardWithPipe(ctx, s.Display.RoundTripAfter, id, mime, nil, read)
+}
+
+func receiveWaylandClipboardWithPipe(ctx context.Context, receive func(context.Context, []byte, []byte) error, id uint32, mime string, bindWriter func(*os.File) error, read func(*os.File) error) error {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return err
 	}
 	defer reader.Close()
 	defer writer.Close()
+	if bindWriter != nil {
+		if err := bindWriter(writer); err != nil {
+			return err
+		}
+	}
 
-	const mimeSize = len(waylandClipboardUTF8) + 1
-	const size = 12 + (mimeSize+3)&^3
-	var request [size + 12]byte // room for the appended display sync request
+	const maxRequest = 12 + (len(waylandClipboardUTF8)+4)&^3
+	mimeSize := len(mime) + 1
+	size := 12 + (mimeSize+3)&^3
+	var request [maxRequest + 12]byte // room for the appended display sync request
 	wl.PutUint32(request[:4], id)
 	wl.PutUint32(request[4:8], uint32(size)<<16) // receive
 	wl.PutUint32(request[8:12], uint32(mimeSize))
-	copy(request[12:], waylandClipboardUTF8)
-	if tripErr := s.Display.RoundTripAfter(ctx, request[:size], syscall.UnixRights(int(writer.Fd()))); tripErr != nil {
+	copy(request[12:], mime)
+	if tripErr := receive(ctx, request[:size], syscall.UnixRights(int(writer.Fd()))); tripErr != nil {
 		return tripErr
 	}
 	_ = writer.Close()

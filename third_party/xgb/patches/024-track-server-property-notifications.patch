@@ -1,0 +1,53 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+index 4711eac8..d661333b 100644
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -56,6 +56,7 @@ type Conn struct {
+ 
+ 	eventChan       chan eventOrError
+ 	eventOnce       sync.Once
++	propertyVersion atomic.Pointer[PropertyVersion]
+ 	replyOnly       bool
+ 	inlineResponses bool
+ 	inlineReader    *bufio.Reader
+@@ -95,6 +96,26 @@ type Conn struct {
+ 	idRangeFunc   func(*Conn) (uint32, uint32, error)
+ }
+ 
++// PropertyVersion records server notifications in wire order, before the
++// reader publishes any subsequent checked reply.
++type PropertyVersion struct {
++	window, property uint32
++	version          atomic.Uint64
++}
++
++// Current returns the number of matching server events processed so far.
++func (v *PropertyVersion) Current() uint64 {
++	return v.version.Load()
++}
++
++// TrackProperty records notifications alongside normal event delivery.
++// The connection owner establishes and checks the associated event selection.
++func (c *Conn) TrackProperty(window, property uint32) *PropertyVersion {
++	version := &PropertyVersion{window: window, property: property}
++	c.propertyVersion.Store(version)
++	return version
++}
++
+ // NewConn creates a new connection instance. It initializes locks, data
+ // structures, and performs the initial handshake. (The code for the handshake
+ // has been relegated to conn.go.)
+@@ -828,6 +849,13 @@ func (c *Conn) readUntil(reader *bufio.Reader, until *uint16) bool {
+ 				replyBytes = buf
+ 			}
+ 		default: // This is an event
++			const propertyNotify = 28
++			if wireType == propertyNotify {
++				if property := c.propertyVersion.Load(); property != nil &&
++					Get32(buf[4:]) == property.window && Get32(buf[8:]) == property.property {
++					property.version.Add(1)
++				}
++			}
+ 			// Use the constructor function for this event (like for errors,
+ 			// and is also auto generated) by looking it up by the event number.
+ 			// Note that we AND the event number with 127 so that we ignore

@@ -23,6 +23,7 @@ func writeFindColor(ctx context.Context, openPF sessionOpener, out io.Writer, re
 	if tolerance < 0 || tolerance > 255 {
 		return fmt.Errorf("invalid --tolerance %d (want 0..255)", tolerance)
 	}
+	ctx = contextutil.WithScreenGrabStartup(ctx, r)
 	pf, err := openPF(ctx)
 	if err != nil {
 		return err
@@ -107,7 +108,7 @@ func visualWaitCmd(
 					return err
 				}
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			ctx, cancel := context.WithTimeout(contextutil.WithScreenHashWaitStartup(cmd.Context(), r), timeout)
 			defer cancel()
 			pf, err := openPF(ctx)
 			if err != nil {
@@ -169,7 +170,7 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 					return err
 				}
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			ctx, cancel := context.WithTimeout(contextutil.WithScreenHashWaitStartup(cmd.Context(), r), timeout)
 			defer cancel()
 			pf, err := openPF(ctx)
 			if err != nil {

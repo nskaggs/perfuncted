@@ -2,6 +2,7 @@ package find
 
 import (
 	"context"
+	"encoding/binary"
 	"image"
 	"math"
 )
@@ -127,11 +128,17 @@ func templateRetentionLimit(g templateGeometry, maxResults int) int {
 }
 
 func collectTemplateMatches(ctx context.Context, source *image.NRGBA, samples []templateSample, weightSum uint64, g templateGeometry, minConfidence float64, maxResults int) ([]TemplateMatch, error) {
+	prioritizeTemplateContrast(source, samples)
+	if minConfidence == 1 {
+		return collectExactTemplateMatches(ctx, source, samples, g, maxResults)
+	}
 	columns := g.sourceW - g.referenceW + 1
 	rows := g.sourceH - g.referenceH + 1
 	limit := templateRetentionLimit(g, maxResults)
 	var heap templateRankHeap
 	maxDiff := float64(weightSum) * 3 * 255
+	budget := templatePruneBudget(minConfidence, maxDiff)
+	floor := -1.0
 	const cancelStride = 128
 scan:
 	for y := 0; y < rows; y++ {
@@ -144,14 +151,6 @@ scan:
 					return nil, err
 				}
 			}
-			floor := minConfidence
-			if len(heap) == limit {
-				floor = max(floor, heap[0].confidence)
-			}
-			// Reuse the same alpha-weighted SAD and upward-rounded prune budget as
-			// the best-only path. The final floating-point confidence check preserves
-			// score ties and exact threshold boundaries.
-			budget := math.Ceil((1 - floor) * maxDiff)
 			diff, rejected, err := templateCandidateDiff(ctx, source.Pix, y*source.Stride+x*4, samples, budget)
 			if err != nil {
 				return nil, err
@@ -164,9 +163,15 @@ scan:
 				continue
 			}
 			heap = heap.pushTop(templateRank{confidence: confidence, index: uint32(y*columns + x)}, limit)
-			// Later perfect ties lose on scan order.
-			if len(heap) == limit && heap[0].confidence == 1 {
-				break scan
+			if len(heap) == limit && heap[0].confidence > floor {
+				floor = heap[0].confidence
+				if floor == 1 {
+					break scan
+				}
+				// The stored score came from an integer loss. The bounded
+				// denominator keeps the round-trip error below half a unit.
+				// Later ties lose, so require a strictly smaller loss.
+				budget = uint64(math.Round((1-floor)*maxDiff)) - 1
 			}
 		}
 	}
@@ -177,6 +182,140 @@ scan:
 		return nil, err
 	}
 	return extractTemplateMatches(ctx, heap, g, columns, maxResults)
+}
+
+// Equal perfect scores rank in scan order, so exact matches can apply greedy
+// suppression during the scan. No later candidate can displace a result.
+//
+//nolint:gocyclo // Anchor skips, cancellation and overlap suppression share the ordered scan.
+func collectExactTemplateMatches(ctx context.Context, source *image.NRGBA, samples []templateSample, g templateGeometry, maxResults int) ([]TemplateMatch, error) {
+	columns := g.sourceW - g.referenceW + 1
+	rows := g.sourceH - g.referenceH + 1
+	scale := g.sourceW / g.screenW
+	anchor := samples[0]
+	want := uint32(anchor.r) | uint32(anchor.g)<<8 | uint32(anchor.b)<<16
+	verify := samples[1:]
+	secondOffset, secondRGB := anchor.offset, want
+	if len(verify) != 0 {
+		second := verify[0]
+		secondOffset = second.offset
+		secondRGB = uint32(second.r) | uint32(second.g)<<8 | uint32(second.b)<<16
+		verify = verify[1:]
+	}
+	matches := []TemplateMatch{}
+scan:
+	for y := 0; y < rows; y++ {
+		base := y * source.Stride
+		start := base + anchor.offset
+		row := source.Pix[start : start+4*columns]
+		nextCheck := 0
+	candidate:
+		for x := 0; x < columns; x++ {
+			if x >= nextCheck {
+				if err := contextErr(ctx); err != nil {
+					return nil, err
+				}
+				nextCheck = x + 128
+			}
+			if binary.LittleEndian.Uint32(row[4*x:])&0xffffff != want {
+				end := min(columns, nextCheck)
+				delta := nextTemplateAnchor(row[4*(x+1):4*end], want)
+				if delta < 0 {
+					x = end - 1
+					continue
+				}
+				x += 1 + delta
+			}
+			offset := base + 4*x
+			if binary.LittleEndian.Uint32(source.Pix[offset+secondOffset:])&0xffffff != secondRGB {
+				continue
+			}
+			if len(verify) <= 1024 {
+				if !equalTemplatePixelBlock(source.Pix, offset, verify) {
+					continue
+				}
+			} else {
+				equal, err := equalTemplatePixels(ctx, source.Pix, offset, verify)
+				if err != nil {
+					return nil, err
+				}
+				if !equal {
+					continue
+				}
+			}
+			rect := templateScreenRect(x, y, g)
+			for _, earlier := range matches {
+				if rect.Overlaps(earlier.Rect) {
+					// All intervening placements on this row overlap that
+					// match too. Resume at its logical right edge.
+					x = (earlier.Rect.Max.X-g.searchArea.Min.X)*scale - 1
+					continue candidate
+				}
+			}
+			if len(matches) == 0 {
+				matches = make([]TemplateMatch, 0, maxResults)
+			}
+			matches = append(matches, TemplateMatch{Rect: rect, Confidence: 1})
+			if len(matches) == maxResults {
+				break scan
+			}
+			x = (rect.Max.X-g.searchArea.Min.X)*scale - 1
+		}
+	}
+	if err := contextErr(ctx); err != nil {
+		return nil, err
+	}
+	return matches, nil
+}
+
+// nextTemplateAnchor skips nonmatching pixel pairs within one cancellation
+// interval. The two aligned RGB values ignore their respective alpha bytes.
+func nextTemplateAnchor(row []byte, want uint32) int {
+	pair := uint64(want) | uint64(want)<<32
+	offset := 0
+	for len(row) >= 8 {
+		diff := binary.LittleEndian.Uint64(row) ^ pair
+		if uint32(diff)&0xffffff == 0 {
+			return offset
+		}
+		if uint32(diff>>32)&0xffffff == 0 {
+			return offset + 1
+		}
+		offset += 2
+		row = row[8:]
+	}
+	if len(row) == 4 && binary.LittleEndian.Uint32(row)&0xffffff == want {
+		return offset
+	}
+	return -1
+}
+
+func equalTemplatePixels(ctx context.Context, pixels []byte, start int, samples []templateSample) (bool, error) {
+	// Every sample has positive template alpha. At confidence one, any
+	// difference in RGB rejects the placement regardless of its weight.
+	for len(samples) > 0 {
+		count := min(len(samples), 1024)
+		if !equalTemplatePixelBlock(pixels, start, samples[:count]) {
+			return false, nil
+		}
+		samples = samples[count:]
+		if len(samples) > 0 {
+			if err := contextErr(ctx); err != nil {
+				return false, err
+			}
+		}
+	}
+	return true, nil
+}
+
+func equalTemplatePixelBlock(pixels []byte, start int, samples []templateSample) bool {
+	for _, sample := range samples {
+		want := uint32(sample.r) | uint32(sample.g)<<8 | uint32(sample.b)<<16
+		if binary.LittleEndian.Uint32(pixels[start+sample.offset:])&0xffffff != want {
+			return false
+		}
+	}
+	return true
 }
 
 // extractTemplateMatches consumes retained placements in exact priority order,

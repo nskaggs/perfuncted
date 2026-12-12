@@ -1,0 +1,202 @@
+diff --git a/xgb/cookie.go b/xgb/cookie.go
+index ea1543af..22c3b763 100644
+--- a/xgb/cookie.go
++++ b/xgb/cookie.go
+@@ -12,6 +12,7 @@ import (
+ type Cookie struct {
+ 	conn               *Conn
+ 	batch              *checkedReplySlot
++	visitPayload       ReplyPayloadVisitor
+ 	Sequence           uint16
+ 	enableDirectWrites bool
+ 	replyChan          chan []byte
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+index 77427176..9d4d417d 100644
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -2,6 +2,7 @@ package xgb
+ 
+ import (
+ 	"bufio"
++	"bytes"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -605,6 +606,21 @@ func (c *Conn) NewRequestBatch(buf []byte, cookies []*Cookie) {
+ 	c.submitRequest(&request{buf: buf, batch: cookies})
+ }
+ 
++// ReplyPayloadVisitor consumes a checked reply on the connection's reader.
++// It must not use the connection or retain the header or payload reader.
++type ReplyPayloadVisitor func(header []byte, payload io.Reader) error
++
++// ReadReplyPayload sends a request and visits its checked reply. Large
++// payloads are streamed, with unread bytes drained before the next frame.
++func (c *Conn) ReadReplyPayload(request []byte, visit ReplyPayloadVisitor) error {
++	var cookies [1]*Cookie
++	c.NewCheckedReplyBatch(cookies[:])
++	cookies[0].visitPayload = visit
++	c.NewRequest(request, cookies[0])
++	_, err := cookies[0].Reply()
++	return err
++}
++
+ func (c *Conn) submitRequest(req *request) {
+ 	if c.inlineReader != nil {
+ 		c.submitInline(req)
+@@ -762,15 +778,8 @@ func (c *Conn) readResponses() {
+ }
+ 
+ func (c *Conn) readUntil(reader *bufio.Reader, until *uint16) bool {
+-	var (
+-		err        Error
+-		seq        uint16
+-		replyBytes []byte
+-	)
+-
+ 	for {
+ 		header, headerErr := reader.Peek(32)
+-		err, seq = nil, 0
+ 		if headerErr != nil {
+ 			if headerErr == io.EOF && len(header) != 0 {
+ 				headerErr = io.ErrUnexpectedEOF
+@@ -809,14 +818,25 @@ func (c *Conn) readUntil(reader *bufio.Reader, until *uint16) bool {
+ 			}
+ 			frameSize += int(units) * 4
+ 		}
+-		buf := make([]byte, frameSize)
+-		if _, readErr := io.ReadFull(reader, buf); readErr != nil {
+-			readErr = fmt.Errorf("xgb: truncated %s payload: %w", kind, readErr)
+-			Logger.Printf("A read error is unrecoverable: %s", readErr)
+-			c.sendReadEvent(readErr)
+-			return false
++		var err Error
++		var seq uint16
++		var replyBytes []byte
++		// Large replies can use a checked cookie that consumes the payload
++		// directly. Resolve that cookie before allocating the frame.
++		deferredReply := header[0] == 1 && frameSize >= 1<<20
++		wireType := header[0]
++		var buf []byte
++		if deferredReply {
++			seq = Get16(header[2:])
++		} else {
++			var readErr error
++			buf, readErr = readResponseFrame(reader, frameSize)
++			if readErr != nil {
++				c.reportTruncatedFrame(kind, readErr)
++				return false
++			}
+ 		}
+-		switch buf[0] {
++		switch wireType {
+ 		case 0: // This is an error
+ 			// Use the constructor function for this error (that is auto
+ 			// generated) by looking it up by the error number.
+@@ -832,8 +852,10 @@ func (c *Conn) readUntil(reader *bufio.Reader, until *uint16) bool {
+ 			// This error is either sent to the event channel or a specific
+ 			// cookie's error channel below.
+ 		case 1: // This is a reply
+-			seq = Get16(buf[2:])
+-			replyBytes = buf
++			if !deferredReply {
++				seq = Get16(buf[2:])
++				replyBytes = buf
++			}
+ 		default: // This is an event
+ 			// Use the constructor function for this event (like for errors,
+ 			// and is also auto generated) by looking it up by the event number.
+@@ -867,6 +889,9 @@ func (c *Conn) readUntil(reader *bufio.Reader, until *uint16) bool {
+ 			select {
+ 			case next, ok := <-c.cookieChan:
+ 				if !ok {
++					if deferredReply {
++						return false
++					}
+ 					break cookieLoop
+ 				}
+ 				cookie = next
+@@ -875,6 +900,24 @@ func (c *Conn) readUntil(reader *bufio.Reader, until *uint16) bool {
+ 			}
+ 			// This is the cookie we're looking for. Process and break.
+ 			if cookie.Sequence == seq {
++				if cookie.visitPayload != nil && err == nil {
++					visitErr, readErr := visitResponsePayload(reader, replyBytes, frameSize, cookie.visitPayload)
++					cookie.batch.complete(nil, visitErr)
++					if readErr != nil {
++						c.reportTruncatedFrame("reply", readErr)
++						return false
++					}
++					break
++				}
++				if deferredReply {
++					var readErr error
++					replyBytes, readErr = readResponseFrame(reader, frameSize)
++					if readErr != nil {
++						c.reportTruncatedFrame("reply", readErr)
++						return false
++					}
++					deferredReply = false
++				}
+ 				if cookie.batch != nil {
+ 					if err != nil {
+ 						cookie.batch.complete(nil, err)
+@@ -933,6 +976,38 @@ func (c *Conn) readUntil(reader *bufio.Reader, until *uint16) bool {
+ 	}
+ }
+ 
++func readResponseFrame(reader io.Reader, size int) ([]byte, error) {
++	frame := make([]byte, size)
++	_, err := io.ReadFull(reader, frame)
++	return frame, err
++}
++
++func (c *Conn) reportTruncatedFrame(kind string, err error) {
++	err = fmt.Errorf("xgb: truncated %s payload: %w", kind, err)
++	Logger.Printf("A read error is unrecoverable: %s", err)
++	c.sendReadEvent(err)
++}
++
++func visitResponsePayload(reader *bufio.Reader, frame []byte, frameSize int, visit ReplyPayloadVisitor) (resultErr, readErr error) {
++	if frame != nil {
++		return visit(frame[:32], bytes.NewReader(frame[32:])), nil
++	}
++	var header [32]byte
++	if _, err := io.ReadFull(reader, header[:]); err != nil {
++		return err, err
++	}
++	payload := &io.LimitedReader{R: reader, N: int64(frameSize - len(header))}
++	resultErr = visit(header[:], payload)
++	if payload.N != 0 {
++		// A rejected reply still occupies its declared space on the wire.
++		_, readErr = io.CopyN(io.Discard, payload, payload.N)
++		if resultErr == nil {
++			resultErr = readErr
++		}
++	}
++	return resultErr, readErr
++}
++
+ // processEventOrError takes an eventOrError, type switches on it,
+ // and returns it in Go idiomatic style.
+ func processEventOrError(everr eventOrError) (Event, Error) {
+diff --git a/xgb/xproto/image_payload.go b/xgb/xproto/image_payload.go
+new file mode 100644
+index 00000000..ce1857fd
+--- /dev/null
++++ b/xgb/xproto/image_payload.go
+@@ -0,0 +1,14 @@
++package xproto
++
++import (
++	"io"
++
++	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
++)
++
++// GetImagePayload sends a checked GetImage without materializing the image.
++func GetImagePayload(c *xgb.Conn, format byte, drawable Drawable, x, y int16, width, height uint16, mask uint32, visit func(depth byte, size int, payload io.Reader) error) error {
++	return c.ReadReplyPayload(getImageRequest(c, format, drawable, x, y, width, height, mask), func(header []byte, payload io.Reader) error {
++		return visit(header[1], int(xgb.Get32(header[4:]))*4, payload)
++	})
++}

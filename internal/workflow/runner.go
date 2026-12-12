@@ -69,11 +69,9 @@ func RunRepeated(lifecycle *Lifecycle, count int, command func() error) error {
 }
 
 func runStep(lifecycle *Lifecycle, step int, run func() error) error {
-	lifecycle.BeginStep(step, "waiting")
-	if err := lifecycle.Checkpoint(); err != nil {
+	if err := lifecycle.checkpoint(step); err != nil {
 		return err
 	}
-	lifecycle.BeginStep(step, "running")
 	if err := run(); err != nil {
 		lifecycle.BeginStep(step, "failed")
 		return err
@@ -95,63 +93,82 @@ func SplitShell(s string) ([]string, error) {
 }
 
 func splitQuotedShell(s string) ([]string, error) {
-	var out []string
-	var cur strings.Builder
-	inQuote := byte(0)
-	escaped := false
-	tokenStarted := false
-	emit := func() {
-		if tokenStarted {
-			out = append(out, cur.String())
-			cur.Reset()
-			tokenStarted = false
+	fields := make([]string, 0, 4)
+	for s != "" {
+		s = strings.TrimLeft(s, " \t")
+		if s == "" {
+			break
 		}
+		field, consumed, err := readShellField(s)
+		if err != nil {
+			return nil, err
+		}
+		fields = append(fields, field)
+		s = s[consumed:]
 	}
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if escaped {
-			tokenStarted = true
-			cur.WriteByte(ch)
-			escaped = false
-			continue
+	return fields, nil
+}
+
+// A field made of one literal span can share the input string, as unquoted
+// fields do. Only concatenated spans need to copy their bytes.
+func readShellField(s string) (string, int, error) {
+	var joined strings.Builder
+	var first string
+	appendSpan := func(part string) {
+		if part == "" {
+			return
 		}
-		switch ch {
-		case '\\':
-			tokenStarted = true
-			if inQuote == '\'' {
-				cur.WriteByte(ch)
-			} else {
-				escaped = true
-			}
-		case '\'', '"':
-			tokenStarted = true
-			if inQuote == 0 {
-				inQuote = ch
-				continue
-			}
-			if inQuote == ch {
-				inQuote = 0
-				continue
-			}
-			cur.WriteByte(ch)
+		if first == "" {
+			first = part
+			return
+		}
+		if joined.Len() == 0 {
+			joined.Grow(len(first) + len(part))
+			joined.WriteString(first)
+		}
+		joined.WriteString(part)
+	}
+	start, end := 0, 0
+	inDoubleQuote := false
+scan:
+	for end < len(s) {
+		switch s[end] {
 		case ' ', '\t':
-			if inQuote != 0 {
-				tokenStarted = true
-				cur.WriteByte(ch)
-				continue
+			if !inDoubleQuote {
+				break scan
 			}
-			emit()
-		default:
-			tokenStarted = true
-			cur.WriteByte(ch)
+		case '\\':
+			appendSpan(s[start:end])
+			end++
+			if end == len(s) {
+				return "", 0, fmt.Errorf("trailing escape")
+			}
+			start = end
+		case '"':
+			appendSpan(s[start:end])
+			start = end + 1
+			inDoubleQuote = !inDoubleQuote
+		case '\'':
+			if !inDoubleQuote {
+				appendSpan(s[start:end])
+				start = end + 1
+				closing := strings.IndexByte(s[start:], '\'')
+				if closing < 0 {
+					return "", 0, fmt.Errorf("unterminated quote")
+				}
+				end = start + closing
+				appendSpan(s[start:end])
+				start = end + 1
+			}
 		}
+		end++
 	}
-	if escaped {
-		return nil, fmt.Errorf("trailing escape")
+	if inDoubleQuote {
+		return "", 0, fmt.Errorf("unterminated quote")
 	}
-	if inQuote != 0 {
-		return nil, fmt.Errorf("unterminated quote")
+	appendSpan(s[start:end])
+	if joined.Len() != 0 {
+		return joined.String(), end, nil
 	}
-	emit()
-	return out, nil
+	return first, end, nil
 }

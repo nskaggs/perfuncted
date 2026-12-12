@@ -24,6 +24,10 @@ type state struct {
 	gate    Admission
 }
 
+type verifiedPixelSampler interface {
+	SampleVerifiedPixels(context.Context, image.Rectangle, []image.Point) ([]color.RGBA, error)
+}
+
 // traceAction shadows the promoted bundleBase method so a nil bundle is handled
 // before it is dereferenced.
 //
@@ -220,14 +224,16 @@ func (s *state) GetMultiplePixels(
 		return nil, err
 	}
 	s.traceAction("get-multiple-pixels count=%d", len(points))
-	out := make([]color.RGBA, len(points))
 	if len(points) == 0 {
-		return out, nil
+		return []color.RGBA{}, nil
 	}
 
-	bounds, err := pointsBounds(points)
+	bounds, err := capture.PointsBounds(points)
 	if err != nil {
 		return nil, s.gate.OperationError("pixel", err)
+	}
+	if sampler, ok := s.backend.(verifiedPixelSampler); ok {
+		return s.sampleVerifiedPixels(ctx, sampler, bounds, points)
 	}
 	img, err := s.grab(ctx, bounds, true)
 	if err != nil {
@@ -239,6 +245,7 @@ func (s *state) GetMultiplePixels(
 	if err != nil {
 		return nil, s.gate.OperationError("pixel", err)
 	}
+	out := make([]color.RGBA, len(points))
 	for i, point := range points {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -273,6 +280,26 @@ func (s *state) GetMultiplePixels(
 	}
 	if err := s.gate.EnsureOpen(); err != nil {
 		return nil, err
+	}
+	return out, nil
+}
+
+func (s *state) sampleVerifiedPixels(ctx context.Context, sampler verifiedPixelSampler, rect image.Rectangle, points []image.Point) ([]color.RGBA, error) {
+	if err := s.checkAvailable("capture"); err != nil {
+		return nil, err
+	}
+	s.traceAction("grab rect=%s", rect)
+	ctx, cancel := s.gate.BackendContext(ctx)
+	defer cancel()
+	out, err := sampler.SampleVerifiedPixels(ctx, rect, points)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if openErr := s.gate.EnsureOpen(); openErr != nil {
+		return nil, openErr
+	}
+	if err != nil {
+		return nil, s.gate.OperationError("capture", err)
 	}
 	return out, nil
 }
@@ -374,29 +401,6 @@ func (s *state) WaitForSettle(
 		return 0, errors.Join(openErr, err)
 	}
 	return stableHash, s.gate.OperationError("wait-stable", err)
-}
-
-// pointsBounds returns the smallest region containing every point, which is the
-// region that has to be captured to read them all from one image.
-func pointsBounds(points []image.Point) (image.Rectangle, error) {
-	for _, point := range points {
-		if point.X == math.MaxInt || point.Y == math.MaxInt {
-			return image.Rectangle{}, fmt.Errorf(
-				"screen: pixel coordinate overflows capture bounds: %v", point,
-			)
-		}
-	}
-	minX, minY := points[0].X, points[0].Y
-	maxX, maxY := minX, minY
-	for _, point := range points[1:] {
-		minX = min(minX, point.X)
-		minY = min(minY, point.Y)
-		maxX = max(maxX, point.X)
-		maxY = max(maxY, point.Y)
-	}
-	// The points are pixels to read, so the region has to include the last one
-	// even though a rectangle's maximum is exclusive.
-	return image.Rect(minX, minY, maxX+1, maxY+1), nil
 }
 
 type capturePointMapping struct {

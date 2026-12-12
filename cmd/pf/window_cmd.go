@@ -259,6 +259,13 @@ func windowStateCmd(openPF sessionOpener, cfg *cliConfig, name string) *cobra.Co
 				return err
 			}
 			ctx := cmd.Context()
+			if cmd.Flags().Changed("id") {
+				if exactKWinWindowID(selection) {
+					ctx = contextutil.WithKWinMutationIdentity(ctx)
+				} else if (name == "fullscreen" || name == "unfullscreen") && exactSwayWindowID(selection) {
+					ctx = windowIDDiscovery(ctx, selection)
+				}
+			}
 			pf, err := openPF(ctx)
 			if err != nil {
 				return err
@@ -409,19 +416,8 @@ func writeWindowInventory(ctx context.Context, openPF sessionOpener, out io.Writ
 		return err
 	}
 	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
-	bundle := pf.Windows().WithContext(ctx)
-	var wins []window.Info
-	if pf.Capability(perfuncted.CapabilityWindows).Backend == "*window.KWinScriptManager" {
-		// KWin selects clients and their metadata in one compositor callback.
-		var handles []*perfuncted.Window
-		handles, err = bundle.List(window.Match{}) //nolint:contextcheck // The scoped handle already binds the caller context.
-		wins = make([]window.Info, len(handles))
-		for i, handle := range handles {
-			wins[i] = handle.CachedInfo()
-		}
-	} else {
-		wins, err = bundle.ListInfo(window.Match{}, format == string(windowOutputJSON)) //nolint:contextcheck // The scoped handle already binds the caller context.
-	}
+	bundle := pf.Windows().WithContext(contextutil.WithKWinInventorySnapshot(ctx))
+	wins, err := bundle.ListInfo(window.Match{}, format == string(windowOutputJSON)) //nolint:contextcheck // The scoped handle already binds the caller context.
 	if err != nil {
 		return err
 	}
@@ -949,6 +945,9 @@ func encodeWindowGeometry(out io.Writer, title string, info window.Info) error {
 
 func closeWindowByID(ctx context.Context, out io.Writer, id string, openPF sessionOpener, cfg *cliConfig, verify bool, verifyTimeout, verifyPoll time.Duration) error {
 	discovery := windowIDDiscovery(ctx, id)
+	if contextutil.KWinWindowCommandStartup(discovery) {
+		discovery = contextutil.WithKWinWindowReadStartup(discovery)
+	}
 	pf, err := openPF(discovery)
 	if err != nil {
 		return err
@@ -958,9 +957,15 @@ func closeWindowByID(ctx context.Context, out io.Writer, id string, openPF sessi
 	var closed bool
 	var observationDeadline time.Time
 	if verify && verifyTimeout == defaultCloseVerifyTimeout && verifyPoll == defaultCloseVerifyPoll && (cfg == nil || !cfg.sync) {
-		if pf.Capability(perfuncted.CapabilityWindows).Backend == "*window.SwayManager" {
+		switch pf.Capability(perfuncted.CapabilityWindows).Backend {
+		case "*window.SwayManager":
 			observationDeadline = time.Now().Add(verifyTimeout)
 			discovery = contextutil.WithSwayCloseVerificationDeadline(discovery, observationDeadline)
+		case "*window.KWinScriptManager":
+			discovery = contextutil.WithKWinCloseVerificationStart(discovery, func() time.Time {
+				observationDeadline = time.Now().Add(verifyTimeout)
+				return observationDeadline
+			})
 		}
 		target, closed, err = pf.Windows().WithContext(discovery).CloseIDObserved(id) //nolint:contextcheck // The scoped handle already binds the caller context.
 	} else {

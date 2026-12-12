@@ -3,10 +3,29 @@ package capture
 
 import (
 	"fmt"
-	"github.com/nskaggs/perfuncted/v2/internal/util"
 	"image"
+	"math"
 	"math/bits"
+
+	"github.com/nskaggs/perfuncted/v2/internal/util"
 )
+
+// PointsBounds returns the smallest region containing every requested pixel.
+func PointsBounds(points []image.Point) (image.Rectangle, error) {
+	if len(points) == 0 {
+		return image.Rectangle{}, nil
+	}
+	minimum, maximum := points[0], points[0]
+	for _, point := range points {
+		if point.X == math.MaxInt || point.Y == math.MaxInt {
+			return image.Rectangle{}, fmt.Errorf("screen: pixel coordinate overflows capture bounds: %v", point)
+		}
+		minimum = image.Pt(min(minimum.X, point.X), min(minimum.Y, point.Y))
+		maximum = image.Pt(max(maximum.X, point.X), max(maximum.Y, point.Y))
+	}
+	// A rectangle excludes its maximum edge. Include the last requested pixel.
+	return image.Rectangle{Min: minimum, Max: maximum.Add(image.Pt(1, 1))}, nil
+}
 
 // ValidateImageLayout rejects malformed built-in packed image buffers
 // before passing them to pixel accessors or PNG encoding. A remote capture

@@ -988,7 +988,7 @@ func (b *XTestBackend) MouseMove(ctx context.Context, x, y int) error {
 // false, the caller can perform the two ordinary operations separately.
 func (b *XTestBackend) TryMoveAndReadPointer(ctx context.Context, x, y int) (rootX, rootY int, handled bool, err error) {
 	if b == nil || b.scopedPointer == nil || !b.scopedPointer.move || !b.scopedPointer.query ||
-		!contextutil.ReusesPointerDeadline(ctx) {
+		!contextutil.ReusesSerialOperationDeadline(ctx) {
 		return 0, 0, false, nil
 	}
 	err = b.withScopedPointer(ctx, func(ctx context.Context) error {

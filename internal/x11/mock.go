@@ -110,44 +110,44 @@ func NewMockGetImageCookie(reply *xproto.GetImageReply, err error) GetImageCooki
 }
 
 type MockRandRScreenResourcesCookie struct {
-	reply *randr.GetScreenResourcesCurrentReply
+	reply *RandRResources
 	err   error
 }
 
 // NewMockRandRScreenResourcesCookie returns a RandR resources reply for tests.
-func NewMockRandRScreenResourcesCookie(reply *randr.GetScreenResourcesCurrentReply, err error) RandRScreenResourcesCookie {
+func NewMockRandRScreenResourcesCookie(reply *RandRResources, err error) RandRScreenResourcesCookie {
 	return &MockRandRScreenResourcesCookie{reply: reply, err: err}
 }
 
-func (m *MockRandRScreenResourcesCookie) Reply() (*randr.GetScreenResourcesCurrentReply, error) {
+func (m *MockRandRScreenResourcesCookie) Reply() (*RandRResources, error) {
 	return m.reply, m.err
 }
 
 type MockRandROutputInfoCookie struct {
-	reply *randr.GetOutputInfoReply
+	reply *RandROutputInfo
 	err   error
 }
 
 // NewMockRandROutputInfoCookie returns a RandR output-info reply for tests.
-func NewMockRandROutputInfoCookie(reply *randr.GetOutputInfoReply, err error) RandROutputInfoCookie {
+func NewMockRandROutputInfoCookie(reply *RandROutputInfo, err error) RandROutputInfoCookie {
 	return &MockRandROutputInfoCookie{reply: reply, err: err}
 }
 
-func (m *MockRandROutputInfoCookie) Reply() (*randr.GetOutputInfoReply, error) {
+func (m *MockRandROutputInfoCookie) Reply() (*RandROutputInfo, error) {
 	return m.reply, m.err
 }
 
 type MockRandRCrtcInfoCookie struct {
-	reply *randr.GetCrtcInfoReply
+	reply *RandRCrtcInfo
 	err   error
 }
 
 // NewMockRandRCrtcInfoCookie returns a RandR CRTC-info reply for tests.
-func NewMockRandRCrtcInfoCookie(reply *randr.GetCrtcInfoReply, err error) RandRCrtcInfoCookie {
+func NewMockRandRCrtcInfoCookie(reply *RandRCrtcInfo, err error) RandRCrtcInfoCookie {
 	return &MockRandRCrtcInfoCookie{reply: reply, err: err}
 }
 
-func (m *MockRandRCrtcInfoCookie) Reply() (*randr.GetCrtcInfoReply, error) {
+func (m *MockRandRCrtcInfoCookie) Reply() (*RandRCrtcInfo, error) {
 	return m.reply, m.err
 }
 

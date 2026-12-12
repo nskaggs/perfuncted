@@ -1,0 +1,45 @@
+diff --git a/xgb/xproto/window_batch.go b/xgb/xproto/window_batch.go
+index 946ec53e..498aed87 100644
+--- a/xgb/xproto/window_batch.go
++++ b/xgb/xproto/window_batch.go
+@@ -16,6 +16,29 @@ type WindowReadCookies struct {
+ 	Properties  [6]GetPropertyCookie
+ }
+ 
++// WindowAttributesBatchLimit bounds the pending replies of a root-child scan.
++const WindowAttributesBatchLimit = 32
++
++// ReadWindowAttributes sends checked attribute requests in input order.
++func ReadWindowAttributes(c *xgb.Conn, windows []Window, dst []GetWindowAttributesCookie) {
++	const recordSize = 8
++	var storage [WindowAttributesBatchLimit]*xgb.Cookie
++	cookies := storage[:len(windows)]
++	c.NewCheckedReplyBatch(cookies)
++	wire := make([]byte, len(windows)*recordSize)
++	for i, window := range windows {
++		encodeWindowAttributes(wire[i*recordSize:], window)
++		dst[i] = GetWindowAttributesCookie{cookies[i]}
++	}
++	c.NewRequestBatch(wire, cookies)
++}
++
++func encodeWindowAttributes(record []byte, window Window) {
++	record[0] = 3 // GetWindowAttributes
++	xgb.Put16(record[2:], 2)
++	xgb.Put32(record[4:], uint32(window))
++}
++
+ // WindowBoundsBatchLimit bounds three checked reads per selected window.
+ const WindowBoundsBatchLimit = 8
+ 
+@@ -34,9 +57,7 @@ func ReadWindowBounds(c *xgb.Conn, root Window, windows []Window, dst []WindowBo
+ 	wire := make([]byte, len(windows)*recordSize)
+ 	for i, window := range windows {
+ 		record := wire[i*recordSize:]
+-		record[0] = 3 // GetWindowAttributes
+-		xgb.Put16(record[2:], 2)
+-		xgb.Put32(record[4:], uint32(window))
++		encodeWindowAttributes(record, window)
+ 		encodeWindowGeometryAndTranslation(record[8:], window, root)
+ 		base := i * 3
+ 		dst[i] = WindowBoundsCookies{

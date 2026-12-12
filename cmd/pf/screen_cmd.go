@@ -93,6 +93,41 @@ func writeX11ScreenResolution(ctx context.Context, out io.Writer, display string
 	return writeCLIOutput(out, "%dx%d\n", w, h)
 }
 
+func writeX11ScreenHash(ctx context.Context, out io.Writer, display, region string) error {
+	var rect image.Rectangle
+	if region != "" {
+		var err error
+		rect, err = parseRect(region)
+		if err != nil {
+			return err
+		}
+	}
+	policy := perfuncted.DefaultTimeoutPolicy
+	startup, stopStartup := context.WithTimeout(ctx, policy.Startup)
+	backend, err := screen.OpenX11RootHash(startup, display)
+	startupErr := contextutil.ErrorWithCause(startup)
+	stopStartup()
+	if backend != nil {
+		defer backend.Close()
+	}
+	if startupErr != nil {
+		return startupErr
+	}
+	if err != nil {
+		return &perfuncted.CapabilityError{Capability: perfuncted.CapabilityScreen, Operation: "open", Err: errors.Join(perfuncted.ErrUnavailable, err)}
+	}
+	query, stopQuery := context.WithTimeout(ctx, policy.Medium)
+	defer stopQuery()
+	hash, err := backend.Hash(query, rect)
+	if ctxErr := contextutil.ErrorWithCause(query); ctxErr != nil {
+		return ctxErr
+	}
+	if err != nil {
+		return &perfuncted.OperationError{Capability: perfuncted.CapabilityScreen, Operation: "hash", Err: err}
+	}
+	return writeCLIOutput(out, "0x%08x\n", hash)
+}
+
 func writeScreenResolution(ctx context.Context, openPF sessionOpener, out io.Writer) error {
 	pf, err := openPF(contextutil.WithScreenResolutionStartup(ctx))
 	if err != nil {
@@ -368,6 +403,14 @@ Runs until --duration expires or Ctrl+C.`,
 			if ctx.Err() != nil {
 				return nil
 			}
+			if !hasWindow {
+				switch {
+				case !watchChanges:
+					ctx = contextutil.WithScreenHashWaitStartup(ctx, r)
+				case !r.Empty():
+					ctx = contextutil.WithScreenGrabStartup(ctx, r)
+				}
+			}
 			watchOpen := openPF
 			if hasWindow && len(optionalOpeners) > 1 {
 				watchOpen = optionalOpeners[1]
@@ -386,11 +429,17 @@ Runs until --duration expires or Ctrl+C.`,
 				}
 			}
 			if watchChanges {
+				// Dirty comparison holds the current and previous frames.
+				// Give each one separate storage for the life of that frame.
+				var buffers [2][]byte
+				nextBuffer := 0
 				return watchScreenChanges(ctx, cmd.OutOrStdout(), r, poll, func(ctx context.Context, r image.Rectangle) (screen.Capture, error) {
 					if target != nil {
 						capture, err := pf.Screen().WithContext(ctx).CaptureWindow(target) //nolint:contextcheck // Bound by WithContext.
 						return capture.Capture, err
 					}
+					ctx = contextutil.WithScreenWatchCaptureBuffer(ctx, &buffers[nextBuffer])
+					nextBuffer ^= 1
 					if r == (image.Rectangle{}) {
 						return pf.Screen().WithContext(ctx).Capture() //nolint:contextcheck // Bound by WithContext.
 					}
@@ -800,12 +849,17 @@ write packed 8-bit RGBA with premultiplied alpha to stdout.`,
 			if len(points) == 0 {
 				return fmt.Errorf("--points must contain at least one x,y pair")
 			}
-			pf, err := openPF(cmd.Context())
+			ctx := cmd.Context()
+			ctx = contextutil.WithScreenPointsStartup(ctx)
+			if bounds, boundsErr := captureutil.PointsBounds(points); boundsErr == nil {
+				ctx = contextutil.WithScreenGrabStartup(ctx, bounds)
+			}
+			pf, err := openPF(ctx)
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			cols, err := pf.Screen().WithContext(cmd.Context()).GetMultiplePixels(points)
+			cols, err := pf.Screen().WithContext(ctx).GetMultiplePixels(points)
 			if err != nil {
 				return err
 			}
@@ -843,16 +897,17 @@ func writeAllPixels(cmd *cobra.Command, openPF sessionOpener) error {
 	if err := refuseBinaryTerminal(cmd.OutOrStdout()); err != nil {
 		return err
 	}
-	pf, err := openPF(cmd.Context())
+	ctx := contextutil.WithScreenGrabStartup(cmd.Context(), image.Rectangle{})
+	pf, err := openPF(ctx)
 	if err != nil {
 		return err
 	}
 	defer pf.Close()
-	img, err := pf.Screen().WithContext(cmd.Context()).Grab()
+	img, err := pf.Screen().WithContext(ctx).Grab()
 	if err != nil {
 		return err
 	}
-	return writePackedRGBAPixels(cmd.Context(), cmd.OutOrStdout(), img)
+	return writePackedRGBAPixels(ctx, cmd.OutOrStdout(), img)
 }
 
 func screenWaitCommands(openPF sessionOpener) []*cobra.Command {
@@ -883,6 +938,7 @@ Neither predicate requires every pixel to match.`,
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
+			ctx = contextutil.WithScreenGrabStartup(ctx, r)
 			pf, err := openPF(ctx)
 			if err != nil {
 				return err

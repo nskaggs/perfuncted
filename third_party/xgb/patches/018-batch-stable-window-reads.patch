@@ -1,0 +1,135 @@
+diff --git a/xgb/xproto/property_batch.go b/xgb/xproto/property_batch.go
+index 92e83625..02879e45 100644
+--- a/xgb/xproto/property_batch.go
++++ b/xgb/xproto/property_batch.go
+@@ -20,11 +20,31 @@ func GetPropertyBatch(c *xgb.Conn, reads []PropertyRead, dst []GetPropertyCookie
+ 	wire := make([]byte, len(reads)*getPropertyRequestSize)
+ 	cookies := storage[:len(reads)]
+ 	c.NewCheckedReplyBatch(cookies)
++	encodePropertyReads(wire, reads, dst, cookies)
++	c.NewRequestBatch(wire, cookies)
++}
++
++// GetGeometryAndProperties sends checked property reads followed by a geometry read.
++func GetGeometryAndProperties(c *xgb.Conn, drawable Drawable, reads []PropertyRead, dst []GetPropertyCookie) GetGeometryCookie {
++	var storage [PropertyReadBatchLimit + 1]*xgb.Cookie
++	propertyBytes := len(reads) * getPropertyRequestSize
++	wire := make([]byte, propertyBytes+8)
++	cookies := storage[:len(reads)+1]
++	c.NewCheckedReplyBatch(cookies)
++	encodePropertyReads(wire, reads, dst, cookies)
++	record := wire[propertyBytes:]
++	record[0] = 14 // GetGeometry
++	xgb.Put16(record[2:], 2)
++	xgb.Put32(record[4:], uint32(drawable))
++	c.NewRequestBatch(wire, cookies)
++	return GetGeometryCookie{cookies[len(reads)]}
++}
++
++func encodePropertyReads(wire []byte, reads []PropertyRead, dst []GetPropertyCookie, cookies []*xgb.Cookie) {
+ 	for i, read := range reads {
+ 		encodeGetPropertyRequest(wire[i*getPropertyRequestSize:], false, read.Window, read.Property, read.Type, 0, read.Length)
+ 		dst[i] = GetPropertyCookie{cookies[i]}
+ 	}
+-	c.NewRequestBatch(wire, cookies)
+ }
+ 
+ // InternAtomBatch issues checked intern requests together, creating missing
+diff --git a/xgb/xproto/window_batch.go b/xgb/xproto/window_batch.go
+index 30455f4c..946ec53e 100644
+--- a/xgb/xproto/window_batch.go
++++ b/xgb/xproto/window_batch.go
+@@ -16,6 +16,38 @@ type WindowReadCookies struct {
+ 	Properties  [6]GetPropertyCookie
+ }
+ 
++// WindowBoundsBatchLimit bounds three checked reads per selected window.
++const WindowBoundsBatchLimit = 8
++
++type WindowBoundsCookies struct {
++	Attributes  GetWindowAttributesCookie
++	Geometry    GetGeometryCookie
++	Translation TranslateCoordinatesCookie
++}
++
++// ReadWindowBounds sends attributes, geometry and translation in stack order.
++func ReadWindowBounds(c *xgb.Conn, root Window, windows []Window, dst []WindowBoundsCookies) {
++	const recordSize = 32
++	var storage [WindowBoundsBatchLimit * 3]*xgb.Cookie
++	cookies := storage[:len(windows)*3]
++	c.NewCheckedReplyBatch(cookies)
++	wire := make([]byte, len(windows)*recordSize)
++	for i, window := range windows {
++		record := wire[i*recordSize:]
++		record[0] = 3 // GetWindowAttributes
++		xgb.Put16(record[2:], 2)
++		xgb.Put32(record[4:], uint32(window))
++		encodeWindowGeometryAndTranslation(record[8:], window, root)
++		base := i * 3
++		dst[i] = WindowBoundsCookies{
++			Attributes:  GetWindowAttributesCookie{cookies[base]},
++			Geometry:    GetGeometryCookie{cookies[base+1]},
++			Translation: TranslateCoordinatesCookie{cookies[base+2]},
++		}
++	}
++	c.NewRequestBatch(wire, cookies)
++}
++
+ // ReadWindowBatch sends checked geometry, translation and property requests
+ // together, preserving the caller's record and property order.
+ func ReadWindowBatch(c *xgb.Conn, root Window, reads []WindowRead, dst []WindowReadCookies) {
+@@ -27,13 +59,7 @@ func ReadWindowBatch(c *xgb.Conn, root Window, reads []WindowRead, dst []WindowR
+ 	wire := make([]byte, len(reads)*recordSize)
+ 	for i, read := range reads {
+ 		record := wire[i*recordSize:]
+-		record[0] = 14 // GetGeometry
+-		xgb.Put16(record[2:], 2)
+-		xgb.Put32(record[4:], uint32(read.Window))
+-		record[8] = 40 // TranslateCoordinates
+-		xgb.Put16(record[10:], 4)
+-		xgb.Put32(record[12:], uint32(read.Window))
+-		xgb.Put32(record[16:], uint32(root))
++		encodeWindowGeometryAndTranslation(record, read.Window, root)
+ 		base := i * (2 + properties)
+ 		dst[i].Geometry = GetGeometryCookie{cookies[base]}
+ 		dst[i].Translation = TranslateCoordinatesCookie{cookies[base+1]}
+@@ -44,3 +70,39 @@ func ReadWindowBatch(c *xgb.Conn, root Window, reads []WindowRead, dst []WindowR
+ 	}
+ 	c.NewRequestBatch(wire, cookies)
+ }
++
++// ReadWindowSnapshot sends the root membership and focus reads with a single
++// client's geometry and properties. All replies use checked request cookies.
++func ReadWindowSnapshot(c *xgb.Conn, root Window, roots [2]PropertyRead, read WindowRead) ([2]GetPropertyCookie, WindowReadCookies) {
++	const geometryBytes = 24
++	var cookies [2 + 2 + 6]*xgb.Cookie
++	c.NewCheckedReplyBatch(cookies[:])
++	wire := make([]byte, geometryBytes+(len(roots)+len(read.Properties))*getPropertyRequestSize)
++	var rootReplies [len(roots)]GetPropertyCookie
++	for i, property := range roots {
++		encodeGetPropertyRequest(wire[i*getPropertyRequestSize:], false, root, property.Property, property.Type, 0, property.Length)
++		rootReplies[i] = GetPropertyCookie{cookies[i]}
++	}
++	record := wire[len(roots)*getPropertyRequestSize:]
++	encodeWindowGeometryAndTranslation(record, read.Window, root)
++	result := WindowReadCookies{
++		Geometry:    GetGeometryCookie{cookies[len(roots)]},
++		Translation: TranslateCoordinatesCookie{cookies[len(roots)+1]},
++	}
++	for i, property := range read.Properties {
++		encodeGetPropertyRequest(record[geometryBytes+i*getPropertyRequestSize:], false, read.Window, property.Property, property.Type, 0, property.Length)
++		result.Properties[i] = GetPropertyCookie{cookies[len(roots)+2+i]}
++	}
++	c.NewRequestBatch(wire, cookies[:])
++	return rootReplies, result
++}
++
++func encodeWindowGeometryAndTranslation(record []byte, window, root Window) {
++	record[0] = 14 // GetGeometry
++	xgb.Put16(record[2:], 2)
++	xgb.Put32(record[4:], uint32(window))
++	record[8] = 40 // TranslateCoordinates
++	xgb.Put16(record[10:], 4)
++	xgb.Put32(record[12:], uint32(window))
++	xgb.Put32(record[16:], uint32(root))
++}

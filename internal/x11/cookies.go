@@ -8,15 +8,15 @@ import (
 )
 
 type RandRScreenResourcesCookie interface {
-	Reply() (*randr.GetScreenResourcesCurrentReply, error)
+	Reply() (*RandRResources, error)
 }
 
 type RandROutputInfoCookie interface {
-	Reply() (*randr.GetOutputInfoReply, error)
+	Reply() (*RandROutputInfo, error)
 }
 
 type RandRCrtcInfoCookie interface {
-	Reply() (*randr.GetCrtcInfoReply, error)
+	Reply() (*RandRCrtcInfo, error)
 }
 
 type RandROutputPrimaryCookie interface {

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/godbus/dbus/v5"
 )
 
 func (b *dbusBackend) Snapshot(ctx context.Context, root NodeID, opts SnapshotOptions) (Snapshot, error) { //nolint:gocyclo // bounded retry, cache, traversal, and publication are one transaction.
@@ -61,13 +63,17 @@ func (b *dbusBackend) Snapshot(ctx context.Context, root NodeID, opts SnapshotOp
 			return snapshot, nil
 		}
 		b.mu.RUnlock()
+		initialNodes := min(opts.MaxNodes, 1024)
+		if opts.Fresh {
+			initialNodes = min(initialNodes, 16)
+		}
 		walker := snapshotWalker{
 			backend: b,
 			opts:    opts,
 			snapshot: Snapshot{
-				Nodes: make([]Node, 0, min(opts.MaxNodes, 1024)),
+				Nodes: make([]Node, 0, initialNodes),
 			},
-			seen: make(map[NodeID]struct{}, min(opts.MaxNodes, 1024)),
+			seen: make(map[NodeID]struct{}, initialNodes),
 		}
 		rootNode, err := walker.walk(ctx, root, NodeID{}, 0)
 		if errors.Is(err, ErrStaleGeneration) || errors.Is(walker.err, ErrStaleGeneration) {
@@ -99,15 +105,25 @@ func (b *dbusBackend) Snapshot(ctx context.Context, root NodeID, opts SnapshotOp
 			}
 			return Snapshot{}, observationErr
 		}
-		bounded, err := boundSnapshotResponse(walker.snapshot, opts.MaxTotalBytes)
-		if err != nil {
-			return Snapshot{}, err
+		// Fresh nodes own their decoded fields. Cache publication below
+		// still copies them before handing the response to the caller.
+		// Keep large walks on the indexed sizing path.
+		result := walker.snapshot
+		if len(result.Nodes) > 0 {
+			result.Root = result.Nodes[0]
 		}
-		walker.snapshot = bounded
+		if opts.Fresh && len(result.Nodes) > 0 && len(result.Nodes) <= 32 && snapshotJSONSize(result) <= opts.MaxTotalBytes {
+			result.Nodes = result.Nodes[:len(result.Nodes):len(result.Nodes)]
+		} else {
+			result, err = boundSnapshotResponse(result, opts.MaxTotalBytes)
+			if err != nil {
+				return Snapshot{}, err
+			}
+		}
 		if err := ctx.Err(); err != nil {
 			return Snapshot{}, err
 		}
-		if err := b.publishSnapshot(key, expectedGeneration, expectedObservation, root, opts.Fresh, walker.snapshot); err != nil {
+		if err := b.publishSnapshot(key, expectedGeneration, expectedObservation, root, opts.Fresh, result); err != nil {
 			if requestedRoot == (NodeID{}) && errors.Is(err, ErrStaleGeneration) {
 				continue
 			}
@@ -119,7 +135,7 @@ func (b *dbusBackend) Snapshot(ctx context.Context, root NodeID, opts SnapshotOp
 		if err := ctx.Err(); err != nil {
 			return Snapshot{}, err
 		}
-		return walker.snapshot, nil
+		return result, nil
 	}
 	return Snapshot{}, fmt.Errorf("%w: bounded retry exhausted", ErrStaleGeneration)
 }
@@ -1149,39 +1165,43 @@ var jsonPlainByteSize = [256]uint8{
 }
 
 func jsonStringSize(value string) int {
-	n := 2
+	// The original byte count covers unescaped ASCII and valid UTF-8.
+	// Only add the bytes needed by JSON escaping or invalid UTF-8 repair.
+	n := addJSONSize(len(value), 2)
 	for i := 0; i < len(value); {
-		if plain := jsonPlainByteSize[value[i]]; plain != 0 {
-			n += int(plain)
+		for i+4 <= len(value) {
+			block := value[i : i+4]
+			if jsonPlainByteSize[block[0]]&jsonPlainByteSize[block[1]]&
+				jsonPlainByteSize[block[2]]&jsonPlainByteSize[block[3]] == 0 {
+				break
+			}
+			i += 4
+		}
+		if i == len(value) {
+			break
+		}
+		if jsonPlainByteSize[value[i]] != 0 {
 			i++
 			continue
 		}
 		switch value[i] {
-		case '"', '\\':
-			n = addJSONSize(n, 2)
-			i++
-		case '\b', '\f', '\n', '\r', '\t':
-			n = addJSONSize(n, 2)
+		case '"', '\\', '\b', '\f', '\n', '\r', '\t':
+			n = addJSONSize(n, 1)
 			i++
 		case '<', '>', '&':
-			n = addJSONSize(n, 6)
+			n = addJSONSize(n, 5)
 			i++
 		default:
 			if value[i] < 0x20 {
-				n = addJSONSize(n, 6)
+				n = addJSONSize(n, 5)
 				i++
 				continue
 			}
 			r, size := utf8.DecodeRuneInString(value[i:])
 			if r == utf8.RuneError && size == 1 {
-				n = addJSONSize(n, 3)
-				i++
-				continue
-			}
-			if r == '\u2028' || r == '\u2029' {
-				n = addJSONSize(n, 6)
-			} else {
-				n = addJSONSize(n, size)
+				n = addJSONSize(n, 2)
+			} else if r == '\u2028' || r == '\u2029' {
+				n = addJSONSize(n, 6-size)
 			}
 			i += size
 		}
@@ -1277,7 +1297,18 @@ type freshSnapshotBackend interface {
 	childrenFresh(context.Context, NodeID) ([]objectRef, error)
 }
 
-func (w *snapshotWalker) walk(ctx context.Context, id, parent NodeID, depth int) (Node, error) { //nolint:gocyclo // one node visit commits bounds, cache policy, and subtree completeness together.
+func (w *snapshotWalker) walk(ctx context.Context, id, parent NodeID, depth int) (Node, error) {
+	var pending snapshotChildrenRead
+	if w.opts.Fresh {
+		// Retire pending metadata if traversal exits before the next sibling.
+		walkCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		return w.walkNode(walkCtx, id, parent, depth, &pending)
+	}
+	return w.walkNode(ctx, id, parent, depth, &pending)
+}
+
+func (w *snapshotWalker) walkNode(ctx context.Context, id, parent NodeID, depth int, pending *snapshotChildrenRead) (Node, error) { //nolint:gocyclo // one node visit commits bounds, cache policy, and subtree completeness together.
 	if err := ctx.Err(); err != nil {
 		return Node{}, err
 	}
@@ -1299,7 +1330,10 @@ func (w *snapshotWalker) walk(ctx context.Context, id, parent NodeID, depth int)
 	var node Node
 	var err error
 	if w.opts.Fresh {
-		if fresh, ok := w.backend.(freshSnapshotBackend); ok {
+		if backend, ok := w.backend.(*dbusBackend); ok {
+			pending.options, pending.depth = &w.opts, depth
+			node, err = backend.readNodeWithCache(ctx, id, parent, w.opts.MaxTextBytes, w.opts.AllowSensitive, false, pending)
+		} else if fresh, ok := w.backend.(freshSnapshotBackend); ok {
 			node, err = fresh.readNodeFresh(ctx, id, parent, w.opts.MaxTextBytes, w.opts.AllowSensitive)
 		} else {
 			node, err = w.backend.readNode(ctx, id, parent, w.opts.MaxTextBytes, w.opts.AllowSensitive)
@@ -1322,7 +1356,7 @@ func (w *snapshotWalker) walk(ctx context.Context, id, parent NodeID, depth int)
 	if node.ChildCount > 0 {
 		if w.opts.skipRole(node.Role) {
 			w.markTruncated(fmt.Sprintf("subtree below role %q was skipped", node.Role))
-		} else if err := w.walkChildren(ctx, &node, id, depth); err != nil {
+		} else if err := w.walkChildren(ctx, &node, id, depth, pending.call); err != nil {
 			return Node{}, err
 		}
 	}
@@ -1343,10 +1377,12 @@ func (o SnapshotOptions) skipRole(role string) bool {
 	return false
 }
 
-func (w *snapshotWalker) walkChildren(ctx context.Context, node *Node, id NodeID, depth int) error {
+func (w *snapshotWalker) walkChildren(ctx context.Context, node *Node, id NodeID, depth int, pending *dbus.Call) error {
 	var children []objectRef
 	var err error
-	if w.opts.Fresh {
+	if pending != nil {
+		children, err = w.backend.(*dbusBackend).finishChildren(id, <-pending.Done)
+	} else if w.opts.Fresh {
 		if fresh, ok := w.backend.(freshSnapshotBackend); ok {
 			children, err = fresh.childrenFresh(ctx, id)
 		} else {
@@ -1367,13 +1403,26 @@ func (w *snapshotWalker) walkChildren(ctx context.Context, node *Node, id NodeID
 	if len(children) != node.ChildCount {
 		w.markTruncated(fmt.Sprintf("child count mismatch for %s: reported %d, returned %d", id.ObjectPath, node.ChildCount, len(children)))
 	}
-	for _, childRef := range children {
+	var prefetched prefetchedNodeMetadata
+	for i, childRef := range children {
 		if len(w.snapshot.Nodes) >= w.opts.MaxNodes {
 			w.markTruncated(fmt.Sprintf("max nodes %d", w.opts.MaxNodes))
 			return nil
 		}
 		childID := w.backend.refID(childRef)
-		child, childErr := w.walk(ctx, childID, id, depth+1)
+		var next snapshotChildrenRead
+		if childID == prefetched.id {
+			next.metadata = prefetched.reads
+		}
+		if w.opts.Fresh && depth < w.opts.MaxDepth && w.opts.MaxNodes-len(w.snapshot.Nodes) >= 2 && i+1 < len(children) {
+			following := children[i+1]
+			if following != childRef {
+				next.next = following
+				next.seen = w.seen
+			}
+		}
+		child, childErr := w.walkNode(ctx, childID, id, depth+1, &next)
+		prefetched = next.following
 		if childErr != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -1430,17 +1479,23 @@ func FilterSnapshotSelector(snapshot Snapshot, selector Selector) []Node {
 	ancestors := normalizedAncestors(selector.Ancestors)
 
 	var matches []*Node
-	var byID map[NodeID]*Node
+	var byID selectorNodeIndex
 	var labelsFor map[NodeID][]NodeID
+	start := 0
 	if selector.Label != "" || len(ancestors) > 0 {
-		byID = make(map[NodeID]*Node, len(snapshot.Nodes))
+		// A relationship constraint can only narrow the set of direct
+		// matches. Avoid indexing the tree when there is no candidate.
+		for start < len(snapshot.Nodes) && !matchesSelectorNode(&snapshot.Nodes[start], selector) {
+			start++
+		}
+		if start == len(snapshot.Nodes) {
+			return []Node{}
+		}
+		byID = newSelectorNodeIndex(snapshot.Nodes)
 		if selector.Label != "" {
 			labelsFor = make(map[NodeID][]NodeID, len(snapshot.Nodes)/2)
-		}
-		for i := range snapshot.Nodes {
-			node := &snapshot.Nodes[i]
-			byID[node.ID] = node
-			if labelsFor != nil {
+			for i := range snapshot.Nodes {
+				node := &snapshot.Nodes[i]
 				for _, target := range node.Relations["label-for"] {
 					labelsFor[target] = append(labelsFor[target], node.ID)
 				}
@@ -1451,9 +1506,9 @@ func FilterSnapshotSelector(snapshot Snapshot, selector Selector) []Node {
 	if len(ancestors) > 0 {
 		visited = make(map[NodeID]struct{}, min(len(snapshot.Nodes), 16))
 	}
-	for i := range snapshot.Nodes {
+	for i := start; i < len(snapshot.Nodes); i++ {
 		node := &snapshot.Nodes[i]
-		if !matchesSelectorNode(*node, selector) || !matchesLabel(byID, labelsFor, *node, selector.Label) || !matchesNormalizedAncestors(byID, *node, ancestors, visited) {
+		if !matchesSelectorNode(node, selector) || !matchesLabel(byID, labelsFor, node, selector.Label) || !matchesNormalizedAncestors(byID, node, ancestors, visited) {
 			continue
 		}
 		matches = append(matches, node)
@@ -1464,6 +1519,53 @@ func FilterSnapshotSelector(snapshot Snapshot, selector Selector) []Node {
 		result[i] = *node
 	}
 	return result
+}
+
+// Most accessible object paths appear once in the snapshot. Compare the full
+// ID at lookup so a path never resolves to another provider or incarnation.
+type selectorNodeIndex struct {
+	paths      map[string]*Node
+	collisions map[NodeID]*Node
+}
+
+func newSelectorNodeIndex(nodes []Node) selectorNodeIndex {
+	root := nodes[0].ID
+	for i := range nodes {
+		id := &nodes[i].ID
+		if id.BusName != root.BusName || id.Generation != root.Generation {
+			// Whole-desktop observations frequently repeat object paths on
+			// several providers. Use full keys directly for those snapshots.
+			index := selectorNodeIndex{collisions: make(map[NodeID]*Node, len(nodes))}
+			for i := range nodes {
+				index.collisions[nodes[i].ID] = &nodes[i]
+			}
+			return index
+		}
+	}
+	index := selectorNodeIndex{paths: make(map[string]*Node, len(nodes))}
+	for i := range nodes {
+		index.add(&nodes[i])
+	}
+	return index
+}
+
+func (index *selectorNodeIndex) add(node *Node) {
+	path := node.ID.ObjectPath
+	if existing := index.paths[path]; existing == nil || existing.ID == node.ID {
+		index.paths[path] = node
+		return
+	}
+	if index.collisions == nil {
+		index.collisions = make(map[NodeID]*Node)
+	}
+	index.collisions[node.ID] = node
+}
+
+func (index selectorNodeIndex) lookup(id NodeID) *Node {
+	if node := index.paths[id.ObjectPath]; node != nil && node.ID == id {
+		return node
+	}
+	return index.collisions[id]
 }
 
 // ValidateSemanticSnapshot rejects observations that cannot prove the target
@@ -1612,7 +1714,7 @@ func isOptionalWarning(warning string) bool {
 
 // matchesSelectorNode receives normalized substring fields; exact fields retain
 // their original Unicode EqualFold semantics.
-func matchesSelectorNode(node Node, selector Selector) bool {
+func matchesSelectorNode(node *Node, selector Selector) bool {
 	if want := selector.NameExact; want != "" && !strings.EqualFold(node.Name, want) {
 		return false
 	}
@@ -1632,7 +1734,7 @@ func matchesSelectorNode(node Node, selector Selector) bool {
 }
 
 // matchesLabel receives the label normalized once for this filter invocation.
-func matchesLabel(byID map[NodeID]*Node, labelsFor map[NodeID][]NodeID, node Node, want string) bool {
+func matchesLabel(byID selectorNodeIndex, labelsFor map[NodeID][]NodeID, node *Node, want string) bool {
 	if want == "" {
 		return true
 	}
@@ -1640,7 +1742,7 @@ func matchesLabel(byID map[NodeID]*Node, labelsFor map[NodeID][]NodeID, node Nod
 		if id == node.ID {
 			continue
 		}
-		if label, ok := byID[id]; ok && labelMatches(*label, want) {
+		if label := byID.lookup(id); label != nil && labelMatches(label, want) {
 			return true
 		}
 	}
@@ -1648,14 +1750,14 @@ func matchesLabel(byID map[NodeID]*Node, labelsFor map[NodeID][]NodeID, node Nod
 		if labelID == node.ID {
 			continue
 		}
-		if label, ok := byID[labelID]; ok && labelMatches(*label, want) {
+		if label := byID.lookup(labelID); label != nil && labelMatches(label, want) {
 			return true
 		}
 	}
 	return false
 }
 
-func labelMatches(label Node, want string) bool {
+func labelMatches(label *Node, want string) bool {
 	return containsLowered(label.Name, want) || containsLowered(label.Text, want)
 }
 
@@ -1694,10 +1796,10 @@ func normalizedAncestors(requested []AncestorSelector) []AncestorSelector {
 }
 
 func matchesAncestors(byID map[NodeID]*Node, node Node, requested []AncestorSelector) bool {
-	return matchesNormalizedAncestors(byID, node, normalizedAncestors(requested), make(map[NodeID]struct{}, min(len(byID), 16)))
+	return matchesNormalizedAncestors(selectorNodeIndex{collisions: byID}, &node, normalizedAncestors(requested), make(map[NodeID]struct{}, min(len(byID), 16)))
 }
 
-func matchesNormalizedAncestors(byID map[NodeID]*Node, node Node, requested []AncestorSelector, visited map[NodeID]struct{}) bool {
+func matchesNormalizedAncestors(byID selectorNodeIndex, node *Node, requested []AncestorSelector, visited map[NodeID]struct{}) bool {
 	if len(requested) == 0 {
 		return true
 	}
@@ -1708,18 +1810,19 @@ func matchesNormalizedAncestors(byID map[NodeID]*Node, node Node, requested []An
 	// A target is not its own ancestor, even when the provider reports a
 	// self-parent or a longer cycle that eventually returns to this node.
 	visited[node.ID] = struct{}{}
+	maxSteps := len(byID.paths) + len(byID.collisions)
 	for _, constraint := range requested {
 		found := false
-		for steps := 0; parent.valid() && steps < len(byID); steps++ {
+		for steps := 0; parent.valid() && steps < maxSteps; steps++ {
 			if _, seen := visited[parent]; seen {
 				return false
 			}
 			visited[parent] = struct{}{}
-			ancestor, ok := byID[parent]
-			if !ok {
+			ancestor := byID.lookup(parent)
+			if ancestor == nil {
 				return false
 			}
-			if matchesSelectorNode(*ancestor, Selector{Role: constraint.Role, Name: constraint.Name}) {
+			if matchesSelectorNode(ancestor, Selector{Role: constraint.Role, Name: constraint.Name}) {
 				parent = ancestor.Parent
 				found = true
 				break

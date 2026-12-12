@@ -1,0 +1,31 @@
+diff --git a/xgb/xgb/xproto/window_batch.go b/xproto/window_batch.go
+index 0bce4479..43d498c7 100644
+--- a/xgb/xproto/window_batch.go
++++ b/xgb/xproto/window_batch.go
+@@ -57,19 +57,20 @@ func (cook GetWindowAttributesCookie) IsMappedClient() (bool, error) {
+ 		reply[26] == MapStateViewable && reply[27] != 1, nil
+ }
+ 
+-// ReadRootMembership sends the advisory membership property before the
+-// root-tree query. The caller uses the tree only if the property is absent.
+-func ReadRootMembership(c *xgb.Conn, root Window, clientList Atom, limit uint32) (GetPropertyCookie, QueryTreeCookie) {
+-	var cookies [2]*xgb.Cookie
++// ReadRootMembership sends the advisory list followed by the fallback tree
++// and target attributes. Only use the latter replies if the list is absent.
++func ReadRootMembership(c *xgb.Conn, root, target Window, clientList Atom, limit uint32) (GetPropertyCookie, QueryTreeCookie, GetWindowAttributesCookie) {
++	var cookies [3]*xgb.Cookie
+ 	c.NewCheckedReplyBatch(cookies[:])
+-	wire := make([]byte, getPropertyRequestSize+8)
++	wire := make([]byte, getPropertyRequestSize+16)
+ 	encodeGetPropertyRequest(wire, false, root, clientList, AtomWindow, 0, limit)
+ 	tree := wire[getPropertyRequestSize:]
+ 	tree[0] = 15 // QueryTree
+ 	xgb.Put16(tree[2:], 2)
+ 	xgb.Put32(tree[4:], uint32(root))
++	encodeWindowAttributes(tree[8:], target)
+ 	c.NewRequestBatch(wire, cookies[:])
+-	return GetPropertyCookie{cookies[0]}, QueryTreeCookie{cookies[1]}
++	return GetPropertyCookie{cookies[0]}, QueryTreeCookie{cookies[1]}, GetWindowAttributesCookie{cookies[2]}
+ }
+ 
+ // WindowBoundsBatchLimit bounds three checked reads per selected window.

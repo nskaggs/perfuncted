@@ -717,16 +717,41 @@ func (b *dbusBackend) readApplication(ctx context.Context, ref objectRef, pid in
 		return Application{}, err
 	}
 	id := b.refID(ref)
+	// Process and toolkit metadata are independent of the node's content
+	// reads. Keep both observations private until the node is validated.
+	app := Application{PID: pid}
+	identityReady := make(chan struct{})
+	go func() {
+		defer close(identityReady)
+		const applicationIface = "org.a11y.atspi.Application"
+		object, err := b.object(id)
+		var name, version *dbus.Call
+		if err == nil {
+			name = object.GoWithContext(ctx, propertiesIface+".Get", 0, nil, applicationIface, "ToolkitName")
+			version = object.GoWithContext(ctx, propertiesIface+".Get", 0, nil, applicationIface, "ToolkitVersion")
+		}
+		if app.PID == 0 {
+			app.PID, _ = b.connectionPID(ctx, ref.BusName)
+		}
+		if name != nil {
+			var value dbus.Variant
+			if err := storeNodeCall(<-name.Done, &value); err == nil {
+				_ = decodeNodeProperty(value, applicationIface, "ToolkitName", &app.ToolkitName)
+			}
+			if err := storeNodeCall(<-version.Done, &value); err == nil {
+				_ = decodeNodeProperty(value, applicationIface, "ToolkitVersion", &app.ToolkitVersion)
+			}
+		}
+	}()
 	node, err := b.readNode(ctx, id, NodeID{}, defaultMaxText, false)
+	<-identityReady
 	if err != nil {
 		return Application{}, err
 	}
-	if pid == 0 {
-		pid, _ = b.connectionPID(ctx, ref.BusName)
+	if err := b.validateHandle(id); err != nil {
+		return Application{}, err
 	}
-	app := Application{Node: node, PID: pid}
-	_ = b.property(ctx, id, "org.a11y.atspi.Application", "ToolkitName", &app.ToolkitName)
-	_ = b.property(ctx, id, "org.a11y.atspi.Application", "ToolkitVersion", &app.ToolkitVersion)
+	app.Node = node
 	return app, nil
 }
 

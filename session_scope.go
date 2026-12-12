@@ -47,7 +47,8 @@ func (s operationScope) begin(class operationClass, extra time.Duration) (contex
 	}
 	parent := contextutil.Default(s.ctx)
 	var sharedLifetime bool
-	if class == scopeShort && s.core != nil && s.core.ctx != nil {
+	if (class == scopeShort || class == scopeMedium && contextutil.X11GeometryScript(parent)) &&
+		s.core != nil && s.core.ctx != nil {
 		parent, sharedLifetime = contextutil.RepeatedOperationParent(parent, s.core.ctx, ErrSessionClosed, func(ctx context.Context) context.Context {
 			return context.WithValue(ctx, scopeDeadlineKey{}, true)
 		})
@@ -60,7 +61,7 @@ func (s operationScope) begin(class operationClass, extra time.Duration) (contex
 	}
 	duration := s.duration(class, extra)
 	if sharedLifetime {
-		if ctx, disarm, ok := contextutil.StartRepeatedPointerDeadline(s.ctx, parent, duration); ok {
+		if ctx, disarm, ok := contextutil.StartSerialOperationDeadline(s.ctx, parent, duration); ok {
 			return ctx, func(err *error) {
 				disarm()
 				joinScopeCause(ctx, err)

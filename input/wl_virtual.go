@@ -137,9 +137,7 @@ func NewWlVirtualBackendContext(cancel context.Context, sock string) (*WlVirtual
 	return newWlVirtualForSocket(cancel, sock, false)
 }
 
-func virtualPointerGlobal(iface string) bool {
-	return iface == "zwlr_virtual_pointer_manager_v1" || iface == "wl_output" || iface == "zxdg_output_manager_v1"
-}
+var virtualPointerGlobals = [...]string{"zwlr_virtual_pointer_manager_v1", "wl_output", "zxdg_output_manager_v1"}
 
 func newWlVirtualForSocket(cancel context.Context, sock string, pointerOnly bool) (*WlVirtualBackend, error) {
 	cancel = contextutil.Default(cancel)
@@ -150,7 +148,7 @@ func newWlVirtualForSocket(cancel context.Context, sock string, pointerOnly bool
 	open := wl.NewOwnedSessionContext
 	if pointerOnly {
 		open = func(ctx context.Context, sock string) (*wl.Session, error) {
-			return wl.NewOwnedFilteredSessionContext(ctx, sock, virtualPointerGlobal)
+			return wl.NewOwnedFilteredSessionContext(ctx, sock, virtualPointerGlobals[:]...)
 		}
 	}
 	s, err := open(cancel, sock)
@@ -292,7 +290,7 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 		wl.PutUint32(buf[12:], b.ptr.ID())
 		if pointerOnly {
 			// Receive the current mode and scale before authorizing a target.
-			if err := s.RoundTripUnpublished(cancel, append(requests, buf[:]...)); err != nil {
+			if err := s.RoundTripUnpublished(cancel, append(requests, buf[:]...), nil); err != nil {
 				return fmt.Errorf("input/wl-virtual: output round-trip: %w", err)
 			}
 			return nil

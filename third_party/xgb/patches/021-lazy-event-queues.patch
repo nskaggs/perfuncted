@@ -1,0 +1,124 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+index 387047ea..4711eac8 100644
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -55,6 +55,7 @@ type Conn struct {
+ 	setupResourceIdMask uint32
+ 
+ 	eventChan       chan eventOrError
++	eventOnce       sync.Once
+ 	replyOnly       bool
+ 	inlineResponses bool
+ 	inlineReader    *bufio.Reader
+@@ -313,14 +314,13 @@ func (c *Conn) eventDecoder(code int) NewEventFun {
+ func postNewConn(c *Conn) (*Conn, error) {
+ 	c.Extensions = make(map[string]byte)
+ 
+-	cookieCapacity, requestCapacity, eventCapacity := cookieBuffer, reqBuffer, eventBuffer
++	cookieCapacity, requestCapacity := cookieBuffer, reqBuffer
+ 	if c.replyOnly {
+-		cookieCapacity, requestCapacity, eventCapacity = 64, 1, 0
++		cookieCapacity, requestCapacity = 64, 1
+ 	}
+ 	c.cookieChan = make(chan *Cookie, cookieCapacity)
+ 	c.xidMax = c.setupResourceIdMask
+ 	c.reqChan = make(chan *request, requestCapacity)
+-	c.eventChan = make(chan eventOrError, eventCapacity)
+ 	c.doneSend = make(chan struct{})
+ 	c.doneRead = make(chan struct{})
+ 	c.aborted = make(chan struct{})
+@@ -702,13 +702,35 @@ func (c *Conn) sendReadEvent(ev eventOrError) bool {
+ 		return true
+ 	}
+ 	select {
+-	case c.eventChan <- ev:
++	case c.eventQueue() <- ev:
+ 		return true
+ 	case <-c.aborted:
+ 		return false
+ 	}
+ }
+ 
++func (c *Conn) eventQueue() chan eventOrError {
++	c.eventOnce.Do(func() {
++		if c.eventChan == nil {
++			capacity := eventBuffer
++			if c.replyOnly {
++				capacity = 0
++			}
++			c.eventChan = make(chan eventOrError, capacity)
++		}
++	})
++	return c.eventChan
++}
++
++func (c *Conn) closeEvents() {
++	// Claim initialization on an unused queue without allocating it. Later
++	// readers see nil, which represents a closed queue with no pending events.
++	c.eventOnce.Do(func() {})
++	if c.eventChan != nil {
++		close(c.eventChan)
++	}
++}
++
+ // readResponses is a goroutine that reads events, errors and
+ // replies off the wire.
+ // When an event is read, it is always added to the event channel.
+@@ -719,7 +741,7 @@ func (c *Conn) sendReadEvent(ev eventOrError) bool {
+ // channel. (It is an error if no such cookie exists in this case.)
+ // Finally, cookies that came "before" this reply are always cleaned up.
+ func (c *Conn) readResponses() {
+-	defer close(c.eventChan)
++	defer c.closeEvents()
+ 	defer c.conn.Close()
+ 	defer close(c.doneRead)
+ 
+@@ -984,7 +1006,11 @@ func processEventOrError(everr eventOrError) (Event, Error) {
+ //
+ // If both the event and error are nil, then the connection has been closed.
+ func (c *Conn) WaitForEvent() (Event, Error) {
+-	return processEventOrError(<-c.eventChan)
++	queue := c.eventQueue()
++	if queue == nil {
++		return nil, nil
++	}
++	return processEventOrError(<-queue)
+ }
+ 
+ // PollForEvent returns the next event from the server if one is available in
+@@ -993,7 +1019,7 @@ func (c *Conn) WaitForEvent() (Event, Error) {
+ // is empty.
+ func (c *Conn) PollForEvent() (Event, Error) {
+ 	select {
+-	case everr := <-c.eventChan:
++	case everr := <-c.eventQueue():
+ 		return processEventOrError(everr)
+ 	default:
+ 		return nil, nil
+@@ -1072,7 +1098,7 @@ func (c *Conn) finishInline() {
+ 	c.Abort()
+ 	close(c.doneRead)
+ 	close(c.doneSend)
+-	close(c.eventChan)
++	c.closeEvents()
+ 	close(c.cookieChan)
+ }
+ 
+diff --git a/xgb/xgb_test.go b/xgb/xgb_test.go
+index 9c895423..a42c4559 100644
+--- a/xgb/xgb_test.go
++++ b/xgb/xgb_test.go
+@@ -95,8 +95,12 @@ func TestConnOnNonBlockingDummyXServer(t *testing.T) {
+ 		}
+ 	}
+ 	checkClosed := func(c *Conn) error {
++		queue := c.eventQueue()
++		if queue == nil {
++			return nil
++		}
+ 		select {
+-		case eoe, ok := <-c.eventChan:
++		case eoe, ok := <-queue:
+ 			if ok {
+ 				return fmt.Errorf("(*Conn).eventChan should be closed, but is not and returns %v", eoe)
+ 			}

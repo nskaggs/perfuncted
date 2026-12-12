@@ -1,0 +1,155 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+index 9d4d417d..387047ea 100644
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -28,11 +28,6 @@ const (
+ 	// buffer fills, a round trip request is made to clear the buffer.
+ 	cookieBuffer = 1000
+ 
+-	// xidBuffer represents the queue size of the xid channel.
+-	// I don't think this value matters much, since xid generation is not
+-	// that expensive.
+-	xidBuffer = 5
+-
+ 	// reqBuffer represents the queue size of the number of requests that
+ 	// can be made until new ones block. This value seems OK.
+ 	reqBuffer = 100
+@@ -68,7 +63,9 @@ type Conn struct {
+ 	writerMu        sync.Mutex
+ 	writesDone      bool // protected by writerMu
+ 	cookieChan      chan *Cookie
+-	xidChan         chan xid
++	xidMu           sync.Mutex
++	xidLast         uint32
++	xidMax          uint32
+ 	// The writer goroutine and direct writes assign sequences in wire order.
+ 	sequence uint16
+ 	reqChan  chan *request
+@@ -321,14 +318,13 @@ func postNewConn(c *Conn) (*Conn, error) {
+ 		cookieCapacity, requestCapacity, eventCapacity = 64, 1, 0
+ 	}
+ 	c.cookieChan = make(chan *Cookie, cookieCapacity)
+-	c.xidChan = make(chan xid, xidBuffer)
++	c.xidMax = c.setupResourceIdMask
+ 	c.reqChan = make(chan *request, requestCapacity)
+ 	c.eventChan = make(chan eventOrError, eventCapacity)
+ 	c.doneSend = make(chan struct{})
+ 	c.doneRead = make(chan struct{})
+ 	c.aborted = make(chan struct{})
+ 
+-	go c.generateXIds()
+ 	if c.inlineResponses {
+ 		c.inlineReader = bufio.NewReader(c.conn)
+ 		return c, nil
+@@ -430,31 +426,13 @@ type eventOrError interface{}
+ // a new pixmap id, use xproto.NewPixmapId. And so on.
+ // Returns (0, io.EOF) when the connection is closed.
+ func (c *Conn) NewId() (uint32, error) {
+-	xid, ok := <-c.xidChan
+-	if !ok {
++	c.xidMu.Lock()
++	defer c.xidMu.Unlock()
++	select {
++	case <-c.doneSend:
+ 		return 0, io.EOF
++	default:
+ 	}
+-	if xid.err != nil {
+-		return 0, xid.err
+-	}
+-	return xid.id, nil
+-}
+-
+-// xid encapsulates a resource identifier being sent over the Conn.xidChan
+-// channel. If no new resource id can be generated, id is set to 0 and a
+-// non-nil error is set in xid.err.
+-type xid struct {
+-	id  uint32
+-	err error
+-}
+-
+-// generateXids sends new Ids down the channel for NewId to use.
+-// generateXids should be run in its own goroutine.
+-// This needs to be updated to use the XC Misc extension once we run out of
+-// new ids.
+-// Thanks to libxcb/src/xcb_xid.c. This code is greatly inspired by it.
+-func (c *Conn) generateXIds() {
+-	defer close(c.xidChan)
+ 
+ 	// This requires some explanation. From the horse's mouth:
+ 	// "The resource-id-mask contains a single contiguous set of bits (at least
+@@ -473,55 +451,26 @@ func (c *Conn) generateXIds() {
+ 	// And we use that value to increment the last resource id to get a new one.
+ 	// (And then, of course, we OR it with resource-id-base.)
+ 	inc := c.setupResourceIdMask & -c.setupResourceIdMask
+-	max := c.setupResourceIdMask
+-	last := uint32(0)
+-	for {
+-		id := xid{}
+-		if last >= max-inc+1 {
+-			c.idRangeFuncMu.RLock()
+-			rangeFunc := c.idRangeFunc
+-			c.idRangeFuncMu.RUnlock()
+-
+-			if rangeFunc == nil {
+-				id = xid{
+-					id:  0,
+-					err: errors.New("there are no more available resource identifiers, and no re-use configured"),
+-				}
+-			} else {
+-				start, count, err := rangeFunc(c)
+-				if count == 0 && err == nil {
+-					err = errors.New("error getting ID re-use, none returned")
+-				}
+-				if err != nil {
+-					id = xid{
+-						id:  0,
+-						err: errors.New("error getting ID re-use: " + err.Error()),
+-					}
+-				} else {
+-					last = start
+-					max = start + (count-1)*inc
+-
+-					id = xid{
+-						id:  last | c.setupResourceIdBase,
+-						err: nil,
+-					}
+-				}
+-			}
+-		} else {
+-			last += inc
+-			id = xid{
+-				id:  last | c.setupResourceIdBase,
+-				err: nil,
+-			}
+-		}
+-
+-		select {
+-		case c.xidChan <- id:
+-		case <-c.doneSend:
+-			// c.sendRequests is down and since this id is used by requests, we don't need this goroutine running anymore.
+-			return
+-		}
++	if c.xidLast < c.xidMax-inc+1 {
++		c.xidLast += inc
++		return c.xidLast | c.setupResourceIdBase, nil
++	}
++	c.idRangeFuncMu.RLock()
++	rangeFunc := c.idRangeFunc
++	c.idRangeFuncMu.RUnlock()
++	if rangeFunc == nil {
++		return 0, errors.New("there are no more available resource identifiers, and no re-use configured")
++	}
++	start, count, err := rangeFunc(c)
++	if count == 0 && err == nil {
++		err = errors.New("error getting ID re-use, none returned")
++	}
++	if err != nil {
++		return 0, fmt.Errorf("error getting ID re-use: %s", err)
+ 	}
++	c.xidLast = start
++	c.xidMax = start + (count-1)*inc
++	return start | c.setupResourceIdBase, nil
+ }
+ 
+ // newSequenceId assigns the next X11 sequence on the request writer.

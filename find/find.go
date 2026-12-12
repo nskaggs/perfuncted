@@ -433,23 +433,32 @@ func poll(ctx context.Context, pollDur time.Duration, onCancel uint32, fn func(a
 
 // selectedHashBackend resolves canonical support once per wait. The public
 // GrabHash fallback remains responsible for custom hashers and other backends.
-func selectedHashBackend(sc Screenshotter, newHash Hasher) CanonicalHashScreenshotter {
+func selectedHashBackend(sc Screenshotter, newHash Hasher) func(context.Context, image.Rectangle) (uint32, error) {
 	if newHash != nil {
 		return nil
+	}
+	// A backend with a native checksum can provide the canonical RGBA hash
+	// separately without changing the value returned by its native API.
+	if fast, ok := sc.(interface {
+		GrabCanonicalHash(context.Context, image.Rectangle) (uint32, error)
+	}); ok {
+		return fast.GrabCanonicalHash
 	}
 	fast, ok := sc.(CanonicalHashScreenshotter)
 	if !ok || !fast.CanonicalHashing() {
 		return nil
 	}
-	return fast
-}
-
-func readCaptureHash(ctx context.Context, sc Screenshotter, fast CanonicalHashScreenshotter, rect image.Rectangle, newHash Hasher) (uint32, error) {
-	if fast != nil {
+	return func(ctx context.Context, rect image.Rectangle) (uint32, error) {
 		if rect.Empty() {
 			return fast.GrabFullHash(ctx)
 		}
 		return fast.GrabRegionHash(ctx, rect)
+	}
+}
+
+func readCaptureHash(ctx context.Context, sc Screenshotter, fast func(context.Context, image.Rectangle) (uint32, error), rect image.Rectangle, newHash Hasher) (uint32, error) {
+	if fast != nil {
+		return fast(ctx, rect)
 	}
 	return grabImageHash(ctx, sc, rect, newHash)
 }
@@ -568,8 +577,8 @@ func canonicalHashProbe(
 	if newHash != nil {
 		return nil
 	}
-	fast, ok := sc.(CanonicalHashScreenshotter)
-	if !ok || !fast.CanonicalHashing() {
+	fast := selectedHashBackend(sc, newHash)
+	if fast == nil {
 		return nil
 	}
 	// An empty rectangle has no pixels to hash, and GrabHash reads it as a request
@@ -583,7 +592,7 @@ func canonicalHashProbe(
 	return func(int) (bool, uint32, error) {
 		// The backend is already known to provide canonical hashes. Avoid
 		// repeating availability, type and marker checks on every visual poll.
-		h, err := fast.GrabRegionHash(ctx, rect)
+		h, err := fast(ctx, rect)
 		if err != nil {
 			return false, 0, err
 		}
@@ -1261,6 +1270,26 @@ func FindColor(ctx context.Context, sc Screenshotter, rect image.Rectangle, targ
 	if tolerance < 0 || tolerance > 255 {
 		return image.Point{}, fmt.Errorf("find: invalid tolerance %d (want 0..255)", tolerance)
 	}
+	if native, ok := sc.(interface {
+		FindExactColor(context.Context, image.Rectangle, color.RGBA) (image.Point, bool, error)
+	}); ok && tolerance == 0 && !rect.Empty() {
+		p, found, err := native.FindExactColor(ctx, rect, target)
+		if err != nil {
+			return image.Point{}, fmt.Errorf("find: find-color: %w", err)
+		}
+		return checkedColorResult(ctx, p, found, target, tolerance)
+	}
+	if tolerance > 0 && !rect.Empty() {
+		if native, ok := sc.(interface {
+			FindTolerantColor(context.Context, image.Rectangle, color.RGBA, int) (image.Point, bool, error)
+		}); ok {
+			p, found, err := native.FindTolerantColor(ctx, rect, target, tolerance)
+			if err != nil {
+				return image.Point{}, fmt.Errorf("find: find-color: %w", err)
+			}
+			return checkedColorResult(ctx, p, found, target, tolerance)
+		}
+	}
 	img, scanBounds, scale, err := grabPixelRegion(ctx, sc, rect)
 	if err != nil {
 		return image.Point{}, fmt.Errorf("find: find-color: %w", err)
@@ -1269,14 +1298,18 @@ func FindColor(ctx context.Context, sc Screenshotter, rect image.Rectangle, targ
 		return image.Point{}, err
 	}
 	p, ok := pixelFoundInBounds(ctx, img, scanBounds, image.Rectangle{}, target, tolerance)
+	if ok && !rect.Empty() {
+		offset := p.Sub(scanBounds.Min)
+		p = rect.Min.Add(image.Pt(offset.X/scale, offset.Y/scale))
+	}
+	return checkedColorResult(ctx, p, ok, target, tolerance)
+}
+
+func checkedColorResult(ctx context.Context, p image.Point, found bool, target color.RGBA, tolerance int) (image.Point, error) {
 	if err := contextErr(ctx); err != nil {
 		return image.Point{}, err
 	}
-	if ok {
-		if !rect.Empty() {
-			offset := p.Sub(scanBounds.Min)
-			p = rect.Min.Add(image.Pt(offset.X/scale, offset.Y/scale))
-		}
+	if found {
 		return p, nil
 	}
 	return image.Point{}, fmt.Errorf("%w: colour #%02x%02x%02x (tolerance=%d)", ErrNotFound, target.R, target.G, target.B, tolerance)

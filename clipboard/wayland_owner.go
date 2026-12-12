@@ -2,14 +2,17 @@ package clipboard
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
+	"github.com/nskaggs/perfuncted/v2/internal/compositor"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"golang.org/x/sys/unix"
 )
@@ -18,49 +21,81 @@ import (
 const WaylandOwnerCommand = "__wayland-clipboard-owner"
 
 const (
-	clipboardOwnerPublish = 1
-	clipboardOwnerConnect = 2
+	clipboardOwnerPublish     = 1
+	clipboardOwnerConnect     = 2
+	clipboardOwnerUnsupported = 3
 )
+
+// A verified owner's connect frame carries the opcode and a little-endian length.
+const verifiedOwnerInputHeaderSize = 1 + 4
 
 var clipboardTextTypes = []string{waylandClipboardUTF8, "text/plain", "UTF8_STRING", "STRING", "TEXT"}
 
 // ServeWaylandOwner owns the selection until the compositor cancels it. The
 // parent passes private, seekable input and a separate readiness descriptor.
 func ServeWaylandOwner(ctx context.Context, socket string, input, ready *os.File) error {
-	return serveWaylandOwner(ctx, socket, input, ready, false)
+	return serveWaylandOwner(ctx, socket, input, ready, false, false)
 }
 
 // ServePreparedWaylandOwner stages input, then awaits approval to connect.
 func ServePreparedWaylandOwner(ctx context.Context, socket string, input, ready *os.File) error {
-	return serveWaylandOwner(ctx, socket, input, ready, true)
+	return serveWaylandOwner(ctx, socket, input, ready, true, false)
+}
+
+// ServeVerifiedWaylandOwner receives a bounded input over the private control
+// socket and verifies its own clipboard transfer before acknowledging publication.
+func ServeVerifiedWaylandOwner(ctx context.Context, socket string, ready *os.File) error {
+	return serveWaylandOwner(ctx, socket, nil, ready, true, true)
 }
 
 //nolint:gocyclo // Owner handshake, input-file validation and selection publication share one connection lifetime.
-func serveWaylandOwner(ctx context.Context, socket string, input, ready *os.File, prepare bool) error {
+func serveWaylandOwner(ctx context.Context, socket string, input, ready *os.File, prepare, verify bool) error {
 	status, err := ready.Stat()
 	if err != nil || status.Mode()&(os.ModeNamedPipe|os.ModeSocket) == 0 {
 		return errors.New("clipboard owner: readiness descriptor required")
 	}
 	defer ready.Close()
-	info, err := input.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > maxExternalClipboardBytes {
-		return errors.New("clipboard owner: invalid input file")
-	}
-	// The private file is complete before the owner starts. Reserve one extra
-	// byte to detect growth without reallocating while reading the payload.
-	data := make([]byte, int(info.Size())+1)
-	n, err := io.ReadFull(input, data)
-	_ = input.Close()
-	if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return errors.New("clipboard owner: invalid input file")
-	}
-	data = data[:n]
-	if !utf8.Valid(data) {
-		return errors.New("clipboard owner: invalid UTF-8 input")
+	var data []byte
+	if !verify {
+		data, err = readWaylandOwnerFile(input)
+		if err != nil {
+			return err
+		}
 	}
 	setup, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if prepare {
+	var stopReady func() bool
+	if status.Mode()&os.ModeSocket != 0 {
+		deadline, _ := setup.Deadline()
+		if err := ready.SetReadDeadline(deadline); err != nil {
+			return err
+		}
+		stopReady = context.AfterFunc(setup, func() { _ = ready.Close() })
+		defer stopReady()
+	}
+	var afterRegistryRequest func() error
+	if verify {
+		if status.Mode()&os.ModeSocket == 0 {
+			return errors.New("clipboard owner: readiness socket required")
+		}
+		size, err := readVerifiedOwnerInputSize(ready)
+		if err != nil {
+			return err
+		}
+		readBody := func() error {
+			var bodyErr error
+			data, bodyErr = readVerifiedOwnerBody(setup, ready, size)
+			return bodyErr
+		}
+		// The connect header authorizes a registry query. For larger
+		// transfers, let the compositor assemble its reply while the input
+		// streams. Admission and publication still require the exact body.
+		if size > 64<<10 {
+			afterRegistryRequest = readBody
+		} else if err := readBody(); err != nil {
+			return err
+		}
+	} else if prepare {
 		if status.Mode()&os.ModeSocket == 0 {
 			return errors.New("clipboard owner: readiness socket required")
 		}
@@ -68,12 +103,27 @@ func serveWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 			return err
 		}
 	}
-	s, err := wl.NewOwnedFDSessionContext(setup, socket)
+	var s *wl.Session
+	if verify {
+		s, err = openVerifiedOwnerSession(setup, socket, afterRegistryRequest)
+	} else {
+		s, err = wl.NewOwnedFDSessionContext(setup, socket)
+	}
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 	clipboard := newWaylandClipboard(s)
+	if verify {
+		kind := compositor.ClassifyRegistry(s)
+		if clipboard == nil || (kind != compositor.KDE && kind != compositor.Wlroots) {
+			_, err = ready.Write([]byte{clipboardOwnerUnsupported})
+			return err
+		}
+		if _, err := ready.Write([]byte{clipboardOwnerPublish}); err != nil {
+			return err
+		}
+	}
 	if clipboard == nil {
 		return errors.New("clipboard owner: unsupported seat or data control protocol")
 	}
@@ -91,22 +141,20 @@ func serveWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 	defer source.drainTransfers()
 	source.OnEvent = source.onEvent
 	s.Ctx.Register(source)
-	requests = appendClipboardRequest(requests, manager.ID(), 0, source.ID()) // create_data_source
-	for _, mime := range clipboardTextTypes {
-		size := (len(mime) + 4) &^ 3
-		requests = appendClipboardRequest(requests, source.ID(), 0, uint32(len(mime)+1)) // offer
-		wl.PutUint32(requests[len(requests)-8:], uint32(12+size)<<16)
-		start := len(requests)
-		requests = append(requests, make([]byte, size)...)
-		copy(requests[start:], mime)
-	}
-	requests = appendClipboardRequest(requests, device.ID(), 0, source.ID()) // set_selection
+	requests = appendClipboardPublish(requests, manager.ID(), device.ID(), source.ID())
 	if status.Mode()&os.ModeSocket != 0 {
 		if err := waitForClipboardOwnerPermission(setup, ready, clipboardOwnerPublish); err != nil {
 			return err
 		}
 	}
-	if err := s.Display.RoundTripAfter(setup, requests, nil); err != nil {
+	if verify {
+		// Setup still has exclusive ownership of this connection. A failed
+		// fence must retire it before the owner can acknowledge publication.
+		err = s.RoundTripUnpublished(setup, requests, nil)
+	} else {
+		err = s.Display.RoundTripAfter(setup, requests, nil)
+	}
+	if err != nil {
 		return err
 	}
 	if device.err != nil {
@@ -115,8 +163,18 @@ func serveWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 	if source.canceled {
 		return errors.New("clipboard owner: selection was replaced during setup")
 	}
+	if verify {
+		// Data control can report the published offer on this device.
+		// Verification still proves the transfer came from this source.
+		if err := verifyOwnerSelection(setup, s, device, device, source); err != nil {
+			return err
+		}
+	}
 	if _, err := ready.Write([]byte{1}); err != nil {
 		return err
+	}
+	if stopReady != nil {
+		stopReady()
 	}
 	_ = ready.Close()
 	cancel()
@@ -128,13 +186,54 @@ func serveWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 	return device.err
 }
 
-func waitForClipboardOwnerPermission(ctx context.Context, ready *os.File, allow byte) error {
-	deadline, _ := ctx.Deadline()
-	if err := ready.SetReadDeadline(deadline); err != nil {
-		return err
+func readVerifiedOwnerInputSize(ready *os.File) (uint32, error) {
+	var header [verifiedOwnerInputHeaderSize]byte
+	if _, err := io.ReadFull(ready, header[:]); err != nil || header[0] != clipboardOwnerConnect {
+		return 0, errors.New("clipboard owner: connect permission was canceled")
 	}
-	stop := context.AfterFunc(ctx, func() { _ = ready.Close() })
-	defer stop()
+	size := binary.LittleEndian.Uint32(header[1:])
+	if size > maxExternalClipboardBytes {
+		return 0, errors.New("clipboard owner: invalid input length")
+	}
+	return size, nil
+}
+
+func readVerifiedOwnerBody(ctx context.Context, ready *os.File, size uint32) ([]byte, error) {
+	data := make([]byte, size)
+	if _, err := io.ReadFull(ready, data); err != nil {
+		return nil, err
+	}
+	if !utf8.Valid(data) {
+		return nil, errors.New("clipboard owner: invalid UTF-8 input")
+	}
+	return data, ctx.Err()
+}
+
+func readWaylandOwnerFile(input *os.File) ([]byte, error) {
+	info, err := input.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > maxExternalClipboardBytes {
+		return nil, errors.New("clipboard owner: invalid input file")
+	}
+	// Reserve one extra byte to detect growth while reading the complete file.
+	data := make([]byte, int(info.Size())+1)
+	n, err := io.ReadFull(input, data)
+	_ = input.Close()
+	if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, errors.New("clipboard owner: invalid input file")
+	}
+	data = data[:n]
+	if !utf8.Valid(data) {
+		return nil, errors.New("clipboard owner: invalid UTF-8 input")
+	}
+	return data, nil
+}
+
+func openVerifiedOwnerSession(ctx context.Context, socket string, afterRegistryRequest func() error) (*wl.Session, error) {
+	interfaces := compositor.RegistryInterfaces(clipboardRegistryInterfaces[:]...)
+	return wl.NewOwnedFilteredFDSessionContext(ctx, socket, afterRegistryRequest, interfaces...)
+}
+
+func waitForClipboardOwnerPermission(ctx context.Context, ready *os.File, allow byte) error {
 	var received [1]byte
 	if _, err := io.ReadFull(ready, received[:]); err != nil || received[0] != allow {
 		return errors.New("clipboard owner: permission was canceled")
@@ -150,11 +249,25 @@ func appendClipboardRequest(dst []byte, object, opcode, value uint32) []byte {
 	return append(dst, request[:]...)
 }
 
+func appendClipboardPublish(dst []byte, manager, device, source uint32) []byte {
+	dst = appendClipboardRequest(dst, manager, 0, source) // create_data_source
+	for _, mime := range clipboardTextTypes {
+		size := (len(mime) + 4) &^ 3
+		dst = appendClipboardRequest(dst, source, 0, uint32(len(mime)+1)) // offer
+		wl.PutUint32(dst[len(dst)-8:], uint32(12+size)<<16)
+		start := len(dst)
+		dst = append(dst, make([]byte, size)...)
+		copy(dst[start:], mime)
+	}
+	return appendClipboardRequest(dst, device, 0, source) // set_selection
+}
+
 type clipboardOwnerDevice struct {
 	wl.RawProxy
 	context   context.Context //nolint:containedctx // Protocol event callbacks share the owner lifetime.
 	announced uint32
 	selected  [2]uint32
+	revision  uint64
 	err       error
 }
 
@@ -189,15 +302,26 @@ func (d *clipboardOwnerDevice) onEvent(opcode uint32, _ int, data []byte) {
 		d.err = d.Ctx().WriteMsgContext(ctx, request[:], nil)
 	}
 	d.selected[index] = id
+	if index == 0 {
+		d.revision++
+	}
 	d.announced = 0
 }
 
 type clipboardOwnerSource struct {
 	wl.RawProxy
-	data      []byte
-	transfers chan struct{}
-	active    sync.WaitGroup
-	canceled  bool
+	data        []byte
+	transfers   chan struct{}
+	active      sync.WaitGroup
+	shared      *sync.WaitGroup
+	canceled    bool
+	probePipe   atomic.Pointer[clipboardPipeIdentity]
+	probeServed bool
+}
+
+type clipboardPipeIdentity struct {
+	device uint64
+	inode  uint64
 }
 
 // drainTransfers is called after the last dispatch (including setup errors).
@@ -220,7 +344,29 @@ func (s *clipboardOwnerSource) onEvent(opcode uint32, fd int, data []byte) {
 	}
 	select {
 	case s.transfers <- struct{}{}:
-		s.active.Go(func() {
+		if probe := s.probePipe.Load(); probe != nil {
+			var received unix.Stat_t
+			if unix.Fstat(fd, &received) == nil && uint64(received.Ino) == probe.inode && uint64(received.Dev) == probe.device {
+				s.probeServed = true
+				s.probePipe.Store(nil)
+				// This is the verifier's own nonblocking pipe. Writes
+				// up to Linux PIPE_BUF fit atomically or return without
+				// writing. The verifier still checks all bytes and EOF.
+				if len(s.data) <= 4096 {
+					n, err := unix.Write(fd, s.data)
+					if n > 0 || err == nil {
+						_ = unix.Close(fd)
+						<-s.transfers
+						return
+					}
+				}
+			}
+		}
+		active := &s.active
+		if s.shared != nil {
+			active = s.shared
+		}
+		active.Go(func() {
 			defer func() { <-s.transfers }()
 			out := os.NewFile(uintptr(fd), "clipboard-request")
 			defer out.Close()

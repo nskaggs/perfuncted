@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"image/color"
 	"image/draw"
 	"math/bits"
 
@@ -53,6 +54,10 @@ func capturedPixelHash(ctx context.Context, img image.Image) (uint32, error) {
 // This function is used by multiple backends (wlrscreencopy, extcapture, x11)
 // that all receive BGRA frames from the compositor or X server.
 func decodeBGRA(data []byte, w, h, stride int) *image.RGBA {
+	return decodeBGRAInto(data, w, h, stride, nil)
+}
+
+func decodeBGRAInto(data []byte, w, h, stride int, buffer *[]byte) *image.RGBA {
 	if len(data) == 0 || w <= 0 || h <= 0 || stride <= 0 {
 		return image.NewRGBA(image.Rect(0, 0, 0, 0))
 	}
@@ -60,10 +65,13 @@ func decodeBGRA(data []byte, w, h, stride int) *image.RGBA {
 	if !ok || stride < rowBytes || h > int(^uint(0)>>1)/rowBytes {
 		return image.NewRGBA(image.Rect(0, 0, 0, 0))
 	}
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	img := checkoutRGBA(image.Rect(0, 0, w, h), rowBytes, buffer)
 	if stride == rowBytes && len(data) >= len(img.Pix) {
 		convertPackedBGRA(img.Pix, data[:len(img.Pix)])
 		return img
+	}
+	if buffer != nil {
+		clear(img.Pix)
 	}
 	for row := 0; row < h; row++ {
 		if row > int(^uint(0)>>1)/stride {
@@ -87,6 +95,10 @@ func decodeBGRA(data []byte, w, h, stride int) *image.RGBA {
 // image. This avoids allocating and decoding the entire screen when only a
 // small region is needed.
 func decodeBGRARect(data []byte, w, h, stride int, rect image.Rectangle) *image.RGBA {
+	return decodeBGRARectInto(data, w, h, stride, rect, nil)
+}
+
+func decodeBGRARectInto(data []byte, w, h, stride int, rect image.Rectangle, buffer *[]byte) *image.RGBA {
 	if len(data) == 0 || w <= 0 || h <= 0 || stride <= 0 {
 		return image.NewRGBA(image.Rect(0, 0, 0, 0))
 	}
@@ -102,7 +114,10 @@ func decodeBGRARect(data []byte, w, h, stride int, rect image.Rectangle) *image.
 	if !ok || r.Dy() > int(^uint(0)>>1)/rowBytes {
 		return image.NewRGBA(image.Rect(0, 0, 0, 0))
 	}
-	out := image.NewRGBA(r)
+	out := checkoutRGBA(r, rowBytes, buffer)
+	if buffer != nil && r.Max.Y > len(data)/stride {
+		clear(out.Pix)
+	}
 	xOffset := r.Min.X * 4
 	for y := 0; y < r.Dy(); y++ {
 		row := r.Min.Y + y
@@ -121,6 +136,17 @@ func decodeBGRARect(data []byte, w, h, stride int, rect image.Rectangle) *image.
 		copyBGRA(out.Pix[dstOff:dstOff+rowBytes], data[srcStart:srcEnd])
 	}
 	return out
+}
+
+func checkoutRGBA(rect image.Rectangle, rowBytes int, buffer *[]byte) *image.RGBA {
+	if buffer == nil {
+		return image.NewRGBA(rect)
+	}
+	size := rowBytes * rect.Dy()
+	if cap(*buffer) < size {
+		*buffer = make([]byte, size)
+	}
+	return &image.RGBA{Pix: (*buffer)[:size:size], Stride: rowBytes, Rect: rect}
 }
 
 func safePixelRowBytes(width int) (int, bool) {
@@ -163,6 +189,45 @@ func convertPackedBGRA(dst, src []byte) {
 // Reverse BGRA, shift away its old alpha, and make the pixel opaque.
 func opaqueRGBA(bgra uint32) uint32 {
 	return bits.ReverseBytes32(bgra)>>8 | 0xff000000
+}
+
+type bgraColorRange struct {
+	low, width color.RGBA
+}
+
+func newBGRAColorRange(target color.RGBA, tolerance int) (bgraColorRange, error) {
+	if tolerance < 0 || tolerance > 255 {
+		return bgraColorRange{}, fmt.Errorf("screen: color tolerance %d is outside 0..255", tolerance)
+	}
+	limits := func(channel uint8) (uint8, uint8) {
+		low := max(0, int(channel)-tolerance)
+		high := min(255, int(channel)+tolerance)
+		return uint8(low), uint8(high - low)
+	}
+	var search bgraColorRange
+	search.low.R, search.width.R = limits(target.R)
+	search.low.G, search.width.G = limits(target.G)
+	search.low.B, search.width.B = limits(target.B)
+	return search, nil
+}
+
+// firstMatch returns the byte offset of the first matching pixel in a validated BGRA span.
+func (s bgraColorRange) firstMatch(ctx context.Context, pixels []byte) int {
+	const bytesPerCheck = 128 * 4
+	for start := 0; start < len(pixels); start += bytesPerCheck {
+		if ctx.Err() != nil {
+			return -1
+		}
+		chunk := pixels[start:min(start+bytesPerCheck, len(pixels))]
+		for off := 0; off+3 < len(chunk); off += 4 {
+			pixel := chunk[off : off+4]
+			// Byte subtraction wraps values below the lower bound above its width.
+			if pixel[0]-s.low.B <= s.width.B && pixel[1]-s.low.G <= s.width.G && pixel[2]-s.low.R <= s.width.R {
+				return start + off
+			}
+		}
+	}
+	return -1
 }
 
 // cropRGBA extracts the sub-rectangle rect from a full-screen RGBA image,

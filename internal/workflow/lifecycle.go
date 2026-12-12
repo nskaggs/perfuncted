@@ -175,18 +175,28 @@ func (w *Lifecycle) Stop() bool {
 
 // Checkpoint waits for permission to dispatch the next step.
 func (w *Lifecycle) Checkpoint() error {
+	return w.checkpoint(0)
+}
+
+func (w *Lifecycle) checkpoint(step int) error {
+	w.mu.Lock()
+	if step != 0 {
+		w.currentStep = step
+		w.currentStepPhase = "waiting"
+	}
 	for {
-		w.mu.Lock()
 		if err := contextutil.ErrorWithCause(w.ctx); err != nil {
 			w.mu.Unlock()
 			return err
 		}
 		switch w.state {
-		case Running:
-			w.mu.Unlock()
-			return nil
-		case Resuming:
-			w.transition(Running)
+		case Running, Resuming:
+			if w.state == Resuming {
+				w.transition(Running)
+			}
+			if step != 0 {
+				w.currentStepPhase = "running"
+			}
 			w.mu.Unlock()
 			return nil
 		case Pausing:
@@ -196,6 +206,7 @@ func (w *Lifecycle) Checkpoint() error {
 		w.mu.Unlock()
 		select {
 		case <-changed:
+			w.mu.Lock()
 		case <-w.ctx.Done():
 			return contextutil.ErrorWithCause(w.ctx)
 		}

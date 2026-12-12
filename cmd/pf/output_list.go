@@ -13,6 +13,56 @@ import (
 	"github.com/nskaggs/perfuncted/v2/output"
 )
 
+func writePlainOutputs(out io.Writer, outputs []output.Info, script bool) error {
+	var storage [1536]byte
+	lines := storage[:0]
+	writer := completeCLIWriter{out}
+	for _, info := range outputs {
+		lines = append(lines, info.Name...)
+		lines = append(lines, '\t')
+		lines = append(lines, info.Backend...)
+		lines = append(lines, '\t')
+		if !script {
+			lines = append(lines, "geometry="...)
+		}
+		lines = strconv.AppendInt(lines, int64(info.Geometry.X), 10)
+		lines = strconv.AppendInt(append(lines, ','), int64(info.Geometry.Y), 10)
+		lines = strconv.AppendInt(append(lines, ','), int64(info.Geometry.W), 10)
+		lines = strconv.AppendInt(append(lines, ','), int64(info.Geometry.H), 10)
+		if script {
+			lines = appendOutputScale(append(lines, "\tscale="...), info)
+		}
+		lines = strconv.AppendInt(append(lines, "\tresolution="...), int64(info.ResolutionW), 10)
+		lines = strconv.AppendInt(append(lines, 'x'), int64(info.ResolutionH), 10)
+		if !script {
+			lines = appendOutputScale(append(lines, "\tscale="...), info)
+		}
+		lines = append(lines, '\n')
+		if len(lines) >= len(storage) {
+			if _, err := writer.Write(lines); err != nil {
+				return err
+			}
+			lines = lines[:0]
+		}
+	}
+	if len(lines) != 0 {
+		_, err := writer.Write(lines)
+		return err
+	}
+	return nil
+}
+
+func appendOutputScale(dst []byte, info output.Info) []byte {
+	if info.Scale != 0 {
+		return strconv.AppendInt(dst, int64(info.Scale), 10)
+	}
+	if info.ScaleNumerator > 0 && info.ScaleDenominator > 0 {
+		dst = strconv.AppendInt(dst, int64(info.ScaleNumerator), 10)
+		return strconv.AppendInt(append(dst, '/'), int64(info.ScaleDenominator), 10)
+	}
+	return append(dst, "unknown"...)
+}
+
 // listHostOutputs owns a backend for the duration of an exact host query.
 // The command tree still supplies a session when tracing or options need one.
 func listHostOutputs(ctx context.Context, out io.Writer, format string) error {

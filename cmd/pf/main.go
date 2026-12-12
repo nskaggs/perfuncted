@@ -25,6 +25,12 @@ var (
 
 func main() {
 	args := os.Args[1:]
+	if len(args) == 1 && args[0] == clipboard.X11OwnerCommand {
+		if err := clipboard.ServeX11ClipboardOwner(os.NewFile(3, "x11-owner")); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(args) >= 2 && args[0] == clipboard.WaylandOwnerCommand {
 		ready := os.NewFile(3, "clipboard-owner-ready")
 		var err error
@@ -33,6 +39,12 @@ func main() {
 			err = clipboard.ServeWaylandOwner(context.Background(), args[1], os.Stdin, ready)
 		case len(args) == 3 && args[2] == "--prepare":
 			err = clipboard.ServePreparedWaylandOwner(context.Background(), args[1], os.Stdin, ready)
+		case len(args) == 3 && args[2] == "--verify":
+			err = clipboard.ServeVerifiedWaylandOwner(context.Background(), args[1], ready)
+		case len(args) == 3 && args[2] == "--reuse":
+			err = clipboard.ServeReusableWaylandOwner(context.Background(), args[1], ready)
+		case len(args) == 3 && args[2] == "--reuse-verified":
+			err = clipboard.ServeVerifiedReusableWaylandOwner(context.Background(), args[1], ready)
 		default:
 			os.Exit(1)
 		}
@@ -88,11 +100,14 @@ func serialProtocolCommand(args []string) bool {
 	case "scroll":
 		_, exact := exactX11Scroll(args)
 		return exact
+	case "a11y":
+		return exactAccessibilityApps(args)
 	case "output":
 		_, exact := exactOutputListFormat(args)
 		return exact
 	case "screen":
-		return exactScreenResolution(args)
+		_, hash := exactScreenHash(args)
+		return exactScreenResolution(args) || hash && plainX11Environment()
 	case "wait":
 		return plainX11VisualWait(args)
 	case "screenshot":
@@ -104,7 +119,7 @@ func serialProtocolCommand(args []string) bool {
 	case "clipboard":
 		return exactClipboardGet(args)
 	case "find":
-		_, _, color := exactX11FindColor(args)
+		_, _, _, color := directX11FindColor(args)
 		return color
 	case "run":
 		return exactX11InputOnlyScript(args)
@@ -261,6 +276,19 @@ func exactX11FindColor(args []string) (rect, target string, exact bool) {
 	return "", "", false
 }
 
+func directX11FindColor(args []string) (rect, target string, tolerance int, ok bool) {
+	if len(args) == 7 && args[5] == "--tolerance" {
+		value, err := strconv.ParseInt(args[6], 0, strconv.IntSize)
+		if err != nil {
+			return "", "", 0, false
+		}
+		tolerance = int(value)
+		args = args[:5]
+	}
+	rect, target, ok = exactX11FindColor(args)
+	return rect, target, tolerance, ok
+}
+
 func run(ctx context.Context, args []string) int {
 	if handled, err := runExactHostCommand(ctx, args); handled {
 		if err != nil {
@@ -357,6 +385,20 @@ func runExactHostInput(ctx context.Context, args []string) (bool, error) {
 }
 
 func runExactHostClipboard(ctx context.Context, args []string) (bool, error) {
+	if exactWaylandClipboardSet(args) {
+		cfg := cliEnvironmentConfig()
+		if !cfg.traceActions && cfg.traceDelay == 0 {
+			if handled, err := setHostWaylandClipboard(ctx, args[len(args)-1]); handled {
+				return true, err
+			}
+		}
+	}
+	if exactClipboardSet(args) && plainX11Environment() {
+		cfg := cliEnvironmentConfig()
+		if !cfg.traceActions && cfg.traceDelay == 0 {
+			return true, setHostX11Clipboard(ctx, args[len(args)-1])
+		}
+	}
 	if exactClipboardGet(args) {
 		cfg := cliEnvironmentConfig()
 		if !cfg.traceActions && cfg.traceDelay == 0 {
@@ -368,13 +410,19 @@ func runExactHostClipboard(ctx context.Context, args []string) (bool, error) {
 }
 
 func runExactHostScreen(ctx context.Context, args []string) (bool, error) {
-	if exactScreenResolution(args) && plainX11Environment() && os.Getenv("PF_SCREEN_BACKEND") == "" {
-		cfg := cliEnvironmentConfig()
-		if !cfg.traceActions && cfg.traceDelay == 0 {
-			return true, writeX11ScreenResolution(ctx, os.Stdout, os.Getenv("DISPLAY"))
-		}
+	if !plainX11Environment() || os.Getenv("PF_SCREEN_BACKEND") != "" {
+		return false, nil
 	}
-
+	cfg := cliEnvironmentConfig()
+	if cfg.traceActions || cfg.traceDelay != 0 {
+		return false, nil
+	}
+	if exactScreenResolution(args) {
+		return true, writeX11ScreenResolution(ctx, os.Stdout, os.Getenv("DISPLAY"))
+	}
+	if rect, exact := exactScreenHash(args); exact {
+		return true, writeX11ScreenHash(ctx, os.Stdout, os.Getenv("DISPLAY"), rect)
+	}
 	return false, nil
 }
 
@@ -401,6 +449,12 @@ func runWithFactory(
 		return 0
 	}
 	ctx = contextutil.Default(ctx)
+	if exactAccessibilityApps(args) {
+		cfg := cliEnvironmentConfig()
+		cfg.inputBackend = "auto"
+		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityAccessibility)
+		return reportDirectCommandError(listAccessibleApplications(ctx, open, os.Stdout, len(args) == 3))
+	}
 	if handled, code := runDirectInputCommands(ctx, args, openPFFactory); handled {
 		return code
 	}
@@ -430,6 +484,11 @@ func runWithFactory(
 		return 1
 	}
 	return 0
+}
+
+func exactAccessibilityApps(args []string) bool {
+	return (len(args) == 2 || len(args) == 3 && args[2] == "--json") &&
+		args[0] == "a11y" && args[1] == "apps"
 }
 
 func fallbackCommandGroup(args []string) string {
@@ -503,7 +562,7 @@ func runDirectWindowCommands(ctx context.Context, args []string, openPFFactory c
 		if exactSwayWindowID(args[3]) {
 			lookup = windowIDDiscovery(ctx, args[3])
 		} else if exactKWinWindowID(args[3]) {
-			lookup = contextutil.WithKWinGeometryMutation(ctx)
+			lookup = contextutil.WithKWinMutationIdentity(ctx)
 		}
 		return true, reportDirectCommandError(moveSelectedWindow(lookup, os.Stdout, args[3], resolveUniqueWindowID, open, cfg, x, y, false, false))
 	}
@@ -514,7 +573,7 @@ func runDirectWindowCommands(ctx context.Context, args []string, openPFFactory c
 		if exactSwayWindowID(args[3]) {
 			lookup = windowIDDiscovery(ctx, args[3])
 		} else if exactKWinWindowID(args[3]) {
-			lookup = contextutil.WithKWinGeometryMutation(ctx)
+			lookup = contextutil.WithKWinMutationIdentity(ctx)
 		}
 		return true, reportDirectCommandError(resizeSelectedWindow(lookup, os.Stdout, args[3], resolveUniqueWindowID, open, cfg, width, height))
 	}
@@ -582,9 +641,9 @@ func runDirectDesktopCommands(ctx context.Context, args []string, openPFFactory 
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)
 		return true, reportDirectCommandError(switchVirtualDesktop(ctx, open, os.Stdout, args[2], true))
 	}
-	if rect, target, exact := exactX11FindColor(args); exact {
+	if rect, target, tolerance, exact := directX11FindColor(args); exact {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityScreen)
-		return true, reportDirectCommandError(writeFindColor(ctx, open, os.Stdout, rect, target, 0))
+		return true, reportDirectCommandError(writeFindColor(ctx, open, os.Stdout, rect, target, tolerance))
 	}
 	return false, 0
 }
@@ -592,12 +651,17 @@ func runDirectDesktopCommands(ctx context.Context, args []string, openPFFactory 
 func runDirectScriptCommands(ctx context.Context, args []string, openPFFactory cliOpenFactory) (bool, int) {
 	inputOnlyScript := exactX11InputOnlyScript(args)
 	if inputOnlyScript || len(args) == 2 && args[0] == "run" && args[1] != "" &&
-		!strings.HasPrefix(args[1], "-") && plainX11Environment() {
+		!strings.HasPrefix(args[1], "-") && (plainX11Environment() || os.Getenv("WAYLAND_DISPLAY") != "" || os.Getenv("WAYLAND_SOCKET") != "") {
 		cfg := cliEnvironmentConfig()
 		cfg.inputBackend = "auto"
 		cfg.directPointerScript = !cfg.traceActions && cfg.traceDelay == 0
-		inputOpen := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput)
-		return true, reportDirectCommandError(runScript(ctx, args[len(args)-1], os.Stdin, os.Stdout, openAllOptional(openPFFactory, cfg), cfg, "", inputOnlyScript, inputOpen))
+		scoped := scriptOpeners{
+			input:  openRequired(openPFFactory, cfg, perfuncted.CapabilityInput),
+			window: openOptional(openPFFactory, cfg, perfuncted.CapabilityWindows),
+			output: openOptional(openPFFactory, cfg, perfuncted.CapabilityOutputs),
+			paste:  openOptional(openPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityClipboard),
+		}
+		return true, reportDirectCommandError(runScript(ctx, args[len(args)-1], os.Stdin, os.Stdout, openAllOptional(openPFFactory, cfg), cfg, "", inputOnlyScript, scoped))
 	}
 	if exactKeyboardCommand(args) {
 		cfg := cliEnvironmentConfig()
@@ -646,6 +710,16 @@ func exactOutputListFormat(args []string) (string, bool) {
 
 func exactScreenResolution(args []string) bool {
 	return len(args) == 2 && args[0] == "screen" && args[1] == "resolution"
+}
+
+func exactScreenHash(args []string) (string, bool) {
+	if len(args) < 2 || args[0] != "screen" || args[1] != "hash" {
+		return "", false
+	}
+	if len(args) == 4 && args[2] == "--rect" && !strings.HasPrefix(args[3], "-") && args[3] != "" {
+		return args[3], true
+	}
+	return "", len(args) == 2
 }
 
 func exactWindowListFormat(args []string) (string, bool) {
@@ -700,7 +774,11 @@ func primarySelectionCommand(args []string) bool {
 }
 
 func exactWaylandClipboardSet(args []string) bool {
-	if len(args) < 3 || args[0] != "clipboard" || args[1] != "set" || os.Getenv("WAYLAND_DISPLAY") == "" {
+	return os.Getenv("WAYLAND_DISPLAY") != "" && exactClipboardSet(args)
+}
+
+func exactClipboardSet(args []string) bool {
+	if len(args) < 3 || args[0] != "clipboard" || args[1] != "set" {
 		return false
 	}
 	return len(args) == 3 && !strings.HasPrefix(args[2], "-") || len(args) == 4 && args[2] == "--"

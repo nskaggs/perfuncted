@@ -123,22 +123,36 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Screenshotter, err
 		if contextutil.ScreenResolutionStartup(ctx) {
 			return openX11Resolution(ctx, display)
 		}
+		if contextutil.ScreenPointsStartup(ctx) {
+			x11 = func() (Screenshotter, error) { return openX11RootCapture(ctx, display) }
+		}
 		return openScreenBackends(ctx, nil, x11)
 	}
 	var kind compositor.Session
 	var registry *wl.Session
 	var err error
-	if kwinStartupArea(contextutil.ScreenGrabStartup(ctx), contextutil.ScreenHashStartup(ctx)) != nil &&
-		(selected == "kwin-shot2" || selected == "" && strings.EqualFold(rt.Get("XDG_CURRENT_DESKTOP"), "KDE")) {
-		kind, registry, err = compositor.InspectOwnedRuntimeGlobalsContext(ctx, rt, func(iface string) bool {
-			return iface == "wl_output" || iface == "zxdg_output_manager_v1"
-		})
-		if registry != nil {
-			defer func() { _ = registry.Close() }()
+	grab := contextutil.ScreenGrabStartup(ctx)
+	kwinArea := kwinStartupArea(grab, contextutil.ScreenHashStartup(ctx))
+	kwinDiscovery := kwinArea != nil &&
+		(selected == "kwin-shot2" || selected == "" && strings.EqualFold(rt.Get("XDG_CURRENT_DESKTOP"), "KDE"))
+	switch {
+	case kwinDiscovery:
+		kind, registry, err = compositor.InspectOwnedRuntimeGlobalsContext(ctx, rt, "wl_output", "zxdg_output_manager_v1")
+	case selected == "" && socket != "" && rt.Get("WAYLAND_SOCKET") == "" && grab != nil:
+		kind, registry, err = compositor.InspectOwnedRuntimeGlobalsContext(ctx, rt,
+			"wl_output", "wl_shm", "ext_image_copy_capture_manager_v1", "ext_output_image_capture_source_manager_v1")
+		if kind != compositor.Wlroots && kind != compositor.Unknown && registry != nil {
+			_ = registry.Close()
+			registry = nil
 		}
-	} else {
+	default:
 		kind, err = compositor.DetectRuntimeContext(ctx, rt)
 	}
+	defer func() {
+		if registry != nil {
+			_ = registry.Close()
+		}
+	}()
 	if err != nil {
 		return nil, err
 	}
@@ -151,8 +165,20 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Screenshotter, err
 		return openExplicitScreenBackend(ctx, selected, kind == compositor.KDE, kwin)
 	}
 
-	wlr := func() (Screenshotter, error) { return NewWlrScreencopyBackendForSocketContext(ctx, socket) }
-	ext := func() (Screenshotter, error) { return NewExtCaptureBackendForSocketContext(ctx, socket) }
+	wlr := func() (Screenshotter, error) {
+		if !kwinDiscovery && registry != nil {
+			return wlrScreencopyFromRegistry(socket, registry)
+		}
+		return NewWlrScreencopyBackendForSocketContext(ctx, socket)
+	}
+	ext := func() (Screenshotter, error) {
+		if !kwinDiscovery && registry != nil {
+			owned := registry
+			registry = nil
+			return newExtCaptureBackend(ctx, owned)
+		}
+		return NewExtCaptureBackendForSocketContext(ctx, socket)
+	}
 	portal := func() (Screenshotter, error) { return NewPortalDBusBackendForBusContext(ctx, bus) }
 	switch kind {
 	case compositor.KDE:
@@ -222,7 +248,10 @@ func ProbeRuntime(rt env.Runtime) []probe.Result {
 
 // ProbeRuntimeContext bounds availability checks by ctx.
 func ProbeRuntimeContext(ctx context.Context, rt env.Runtime) []probe.Result {
-	kind, err := compositor.DetectRuntimeContext(ctx, rt)
+	kind, registry, err := compositor.InspectRuntimeContext(ctx, rt)
+	if registry != nil {
+		defer registry.Close()
+	}
 	if err != nil {
 		return nil
 	}

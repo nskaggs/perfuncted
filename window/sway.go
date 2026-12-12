@@ -1,6 +1,7 @@
 package window
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -77,6 +78,7 @@ var _ Manager = (*SwayManager)(nil)
 type SwayManager struct {
 	sock        string
 	initialTree atomic.Pointer[swayNode]
+	treeScratch atomic.Pointer[swayTreeScratch]
 	// gate admits one IPC round-trip at a time and protects conn. Admission is a
 	// channel rather than a mutex because a query holds the gate across a socket
 	// round-trip: with a mutex a caller whose deadline passed while another query
@@ -99,6 +101,14 @@ type SwayManager struct {
 	closed         atomic.Bool
 	eventCloseOnce sync.Once
 }
+
+type swayTreeScratch struct {
+	body    []byte
+	decoded []byte
+	root    swayNode
+}
+
+const swayTreeScratchLimit = 256 << 10
 
 // admit takes the IPC gate, reporting the context error if ctx ends before the
 // gate is free. The returned release func must be called once admission is done.
@@ -202,6 +212,10 @@ func swayQueryDeadline(ctx context.Context) time.Time {
 }
 
 func swayQueryConn(ctx context.Context, conn net.Conn, msgType uint32, payload string) ([]byte, error) {
+	return swayQueryInto(ctx, conn, msgType, payload, nil)
+}
+
+func swayQueryInto(ctx context.Context, conn net.Conn, msgType uint32, payload string, buffer []byte) ([]byte, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -222,7 +236,7 @@ func swayQueryConn(ctx context.Context, conn net.Conn, msgType uint32, payload s
 		}
 		return nil, err
 	}
-	body, err := readSwayResponse(conn, msgType)
+	body, err := readSwayResponseInto(conn, msgType, buffer)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -279,7 +293,15 @@ func readSwayHeader(conn net.Conn) (uint32, uint32, error) {
 }
 
 func readSwayBody(conn net.Conn, bodyLen uint32) ([]byte, error) {
-	body := make([]byte, bodyLen)
+	return readSwayBodyInto(conn, bodyLen, nil)
+}
+
+func readSwayBodyInto(conn net.Conn, bodyLen uint32, body []byte) ([]byte, error) {
+	if body == nil || cap(body) < int(bodyLen) {
+		body = make([]byte, bodyLen)
+	} else {
+		body = body[:bodyLen]
+	}
 	if _, err := io.ReadFull(conn, body); err != nil {
 		return nil, err
 	}
@@ -299,6 +321,10 @@ func readSwayMessage(conn net.Conn) (uint32, []byte, error) {
 }
 
 func readSwayResponse(conn net.Conn, expectedType uint32) ([]byte, error) {
+	return readSwayResponseInto(conn, expectedType, nil)
+}
+
+func readSwayResponseInto(conn net.Conn, expectedType uint32, buffer []byte) ([]byte, error) {
 	messageType, bodyLen, err := readSwayHeader(conn)
 	if err != nil {
 		return nil, err
@@ -306,7 +332,7 @@ func readSwayResponse(conn net.Conn, expectedType uint32) ([]byte, error) {
 	if messageType != expectedType {
 		return nil, fmt.Errorf("unexpected response type %d (want %d)", messageType, expectedType)
 	}
-	return readSwayBody(conn, bodyLen)
+	return readSwayBodyInto(conn, bodyLen, buffer)
 }
 
 func (m *SwayManager) query(ctx context.Context, msgType uint32, payload string) ([]byte, error) {
@@ -424,21 +450,70 @@ func collectSwayWindows(windows iter.Seq2[Info, error]) ([]Info, error) {
 func (m *SwayManager) IterateWindows(ctx context.Context) iter.Seq2[Info, error] {
 	return func(yield func(Info, error) bool) {
 		ctx = contextutil.Default(ctx)
-		raw, err := m.query(ctx, swayMsgGetTree, "")
-		if err != nil {
-			yield(Info{}, fmt.Errorf("window/sway: get_tree: %w", err))
-			return
-		}
-		if ctxErr430 := ctx.Err(); ctxErr430 != nil {
-			yield(Info{}, fmt.Errorf("window/sway: iterate canceled: %w", ctxErr430))
-			return
-		}
-		root, err := parseSwayTree(raw)
+		tree, err := m.readWindowTree(ctx)
 		if err != nil {
 			yield(Info{}, err)
 			return
 		}
-		iterateSwayWindows(ctx, root, yield)
+		defer m.releaseWindowTree(tree)
+		iterateSwayWindows(ctx, &tree.root, yield)
+	}
+}
+
+func (m *SwayManager) readWindowTree(ctx context.Context) (*swayTreeScratch, error) {
+	var scratch *swayTreeScratch
+	if m != nil {
+		scratch = m.treeScratch.Swap(nil)
+	}
+	if scratch == nil {
+		scratch = new(swayTreeScratch)
+	}
+	raw, err := m.exchange(ctx, func(ctx context.Context, conn net.Conn) ([]byte, error) {
+		return swayInterruptibleExchange(ctx, conn, func() ([]byte, error) {
+			return swayQueryInto(ctx, conn, swayMsgGetTree, "", scratch.body)
+		})
+	})
+	if err != nil {
+		return nil, fmt.Errorf("window/sway: get_tree: %w", err)
+	}
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return nil, err
+	}
+	scratch.body = raw
+	// Always obtain a fresh, complete IPC response. Reuse the exclusive
+	// decoded tree only when every byte matches its previous response.
+	if len(scratch.decoded) != 0 {
+		if bytes.Equal(raw, scratch.decoded) {
+			return scratch, nil
+		}
+		resetSwayTree(&scratch.root)
+	}
+	if err := decodeSwayTree(raw, &scratch.root); err != nil {
+		return nil, err
+	}
+	if cap(raw) <= swayTreeScratchLimit/2 {
+		// Keep receiving into the same buffer when the tree changes.
+		if cap(scratch.decoded) < len(raw) {
+			scratch.decoded = make([]byte, len(raw))
+		} else {
+			scratch.decoded = scratch.decoded[:len(raw)]
+		}
+		copy(scratch.decoded, raw)
+	} else {
+		scratch.decoded = nil
+	}
+	return scratch, nil
+}
+
+func (m *SwayManager) releaseWindowTree(scratch *swayTreeScratch) {
+	if cap(scratch.body) > swayTreeScratchLimit || m.closed.Load() {
+		return
+	}
+	if len(scratch.decoded) == 0 {
+		resetSwayTree(&scratch.root)
+	}
+	if m.treeScratch.CompareAndSwap(nil, scratch) && m.closed.Load() {
+		m.treeScratch.CompareAndSwap(scratch, nil)
 	}
 }
 
@@ -619,18 +694,12 @@ func (m *SwayManager) ActiveTitle(ctx context.Context) (string, error) {
 			return activeSwayTitle(ctx, initial)
 		}
 	}
-	raw, err := m.query(ctx, swayMsgGetTree, "")
-	if err != nil {
-		return "", fmt.Errorf("window/sway: get_tree: %w", err)
-	}
-	if ctxErr624 := contextutil.ErrorWithCause(ctx); ctxErr624 != nil {
-		return "", ctxErr624
-	}
-	root, err := parseSwayTree(raw)
+	tree, err := m.readWindowTree(ctx)
 	if err != nil {
 		return "", err
 	}
-	return activeSwayTitle(ctx, root)
+	defer m.releaseWindowTree(tree)
+	return activeSwayTitle(ctx, &tree.root)
 }
 
 func activeSwayTitle(ctx context.Context, root *swayNode) (string, error) {
@@ -691,6 +760,7 @@ func (m *SwayManager) Close() error {
 	}
 	m.signalClosed()
 	m.initialTree.Store(nil)
+	m.treeScratch.Store(nil)
 	m.interruptActiveQuery()
 	// Shutdown has no caller deadline to honor, so admission cannot be abandoned
 	// and does not report an error: the in-flight query was already interrupted
@@ -1390,28 +1460,31 @@ func (m *SwayManager) MaximizeByID(_ context.Context, _ string) error {
 
 // FullscreenByID enables fullscreen mode for the window identified by id.
 func (m *SwayManager) FullscreenByID(ctx context.Context, id string) error {
-	ctx = contextutil.Default(ctx)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	numeric, err := m.findByID(ctx, id)
-	if err != nil {
-		return err
-	}
-	return m.swayCmd(ctx, fmt.Sprintf("[con_id=%d] fullscreen enable", int64(numeric)))
+	return m.SetFullscreenIf(ctx, id, true, nil)
 }
 
 // UnfullscreenByID disables fullscreen mode for the window identified by id.
 func (m *SwayManager) UnfullscreenByID(ctx context.Context, id string) error {
+	return m.SetFullscreenIf(ctx, id, false, nil)
+}
+
+// SetFullscreenIf verifies a current target before changing its fullscreen state.
+func (m *SwayManager) SetFullscreenIf(ctx context.Context, id string, enabled bool, validate func(Info) error) error {
 	ctx = contextutil.Default(ctx)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	numeric, err := m.findByID(ctx, id)
+	info, err := m.InfoByID(ctx, id)
 	if err != nil {
 		return err
 	}
-	return m.swayCmd(ctx, fmt.Sprintf("[con_id=%d] fullscreen disable", int64(numeric)))
+	if validate != nil {
+		if err := validate(info); err != nil {
+			return err
+		}
+	}
+	mode := "disable"
+	if enabled {
+		mode = "enable"
+	}
+	return m.swayCmd(ctx, "[con_id="+strconv.FormatUint(info.ID, 10)+"] fullscreen "+mode)
 }
 
 // RestoreByID reports that Sway does not expose a separate restore operation.

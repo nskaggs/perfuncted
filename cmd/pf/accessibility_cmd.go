@@ -376,6 +376,19 @@ func openAccessibilityScopeSession(ctx context.Context, openPF, openWindowPF ses
 	return openAccessibilitySession(ctx, openPF)
 }
 
+func listAccessibleApplications(ctx context.Context, open sessionOpener, out io.Writer, jsonOutput bool) error {
+	pf, err := openAccessibilitySession(ctx, open)
+	if err != nil {
+		return err
+	}
+	defer pf.Close()
+	applications, err := pf.Accessibility().WithContext(ctx).Applications()
+	if err != nil {
+		return err
+	}
+	return accessibilityOutput(out, jsonOutput, applications)
+}
+
 func (o accessibilityCLIOptions) hasWindowScope() bool {
 	return strings.TrimSpace(o.window) != "" || strings.TrimSpace(o.windowID) != "" || strings.TrimSpace(o.windowContains) != ""
 }
@@ -385,16 +398,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 
 	var appsJSON bool
 	apps := &cobra.Command{Use: "apps", Short: "List registered accessible applications", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
-		pf, err := openAccessibilitySession(c.Context(), openPF)
-		if err != nil {
-			return err
-		}
-		defer pf.Close()
-		value, err := pf.Accessibility().WithContext(c.Context()).Applications()
-		if err != nil {
-			return err
-		}
-		return accessibilityOutput(c.OutOrStdout(), appsJSON, value)
+		return listAccessibleApplications(c.Context(), openPF, c.OutOrStdout(), appsJSON)
 	}}
 	addJSONFlag(apps, &appsJSON)
 

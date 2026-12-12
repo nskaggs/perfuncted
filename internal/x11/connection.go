@@ -3,6 +3,8 @@ package x11
 import (
 	"context"
 	"fmt"
+	"io"
+	"slices"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
@@ -106,12 +108,24 @@ func (c *XgbConnection) Sync() {
 	c.conn.Sync()
 }
 
+func (c *XgbConnection) TrackProperties(root xproto.Window, properties ...xproto.Atom) *xgb.PropertyVersion {
+	atoms := make([]uint32, len(properties))
+	for i, atom := range properties {
+		atoms[i] = uint32(atom)
+	}
+	return c.conn.TrackProperties(uint32(root), atoms...)
+}
+
+// SelectRootProperties fences registration before a caller trusts notifications.
+func (c *XgbConnection) SelectRootProperties(root xproto.Window) error {
+	return xproto.ChangeWindowAttributesChecked(c.conn, root, xproto.CwEventMask,
+		[]uint32{xproto.EventMaskPropertyChange}).Check()
+}
+
 // WatchRootProperties dispatches root property changes until the connection
 // closes. This connection must own its events.
 func (c *XgbConnection) WatchRootProperties(root xproto.Window, registered func(), changed func(xproto.Atom)) {
-	err := xproto.ChangeWindowAttributesChecked(c.conn, root, xproto.CwEventMask,
-		[]uint32{xproto.EventMaskPropertyChange}).Check()
-	if err != nil {
+	if c.SelectRootProperties(root) != nil {
 		return
 	}
 	registered()
@@ -149,7 +163,7 @@ func (c *XgbConnection) InitRandR() error {
 }
 
 func (c *XgbConnection) GetScreenResourcesCurrent(Window xproto.Window) RandRScreenResourcesCookie {
-	return randr.GetScreenResourcesCurrent(c.conn, Window)
+	return inventoryResourcesCookie{randr.GetScreenResourcesCurrent(c.conn, Window).Cookie}
 }
 
 // GetRandRRootSnapshot sends the two independent RandR root requests in one
@@ -168,62 +182,88 @@ func (c *XgbConnection) GetRandRRootSnapshot(root xproto.Window) (RandRScreenRes
 	requests[8], requests[9] = opcode, 31 // GetOutputPrimary
 	xgb.Put16(requests[10:], 2)
 	xgb.Put32(requests[12:], uint32(root))
-	resources := c.conn.NewCookie(true, true)
-	primary := c.conn.NewCookie(true, true)
-	c.conn.NewRequestBatch(requests[:], []*xgb.Cookie{resources, primary})
-	return randr.GetScreenResourcesCurrentCookie{Cookie: resources}, randr.GetOutputPrimaryCookie{Cookie: primary}
+	var cookies [2]*xgb.Cookie
+	c.conn.NewCheckedReplyBatch(cookies[:])
+	c.conn.NewRequestBatch(requests[:], cookies[:])
+	return inventoryResourcesCookie{cookies[0]}, randr.GetOutputPrimaryCookie{Cookie: cookies[1]}
 }
 
 func (c *XgbConnection) GetOutputInfo(Output randr.Output, ConfigTimestamp xproto.Timestamp) RandROutputInfoCookie {
-	return randr.GetOutputInfo(c.conn, Output, ConfigTimestamp)
+	return inventoryOutputCookie{randr.GetOutputInfo(c.conn, Output, ConfigTimestamp).Cookie}
 }
 
-// GetRandRDetails sends output and controller reads from a resource snapshot
-// together. Callers consume only controller replies referenced by an output.
-func (c *XgbConnection) GetRandRDetails(resources *randr.GetScreenResourcesCurrentReply) (map[randr.Output]RandROutputInfoCookie, map[randr.Crtc]RandRCrtcInfoCookie) {
+const randrDetailLimit = 32
+
+// RandRDetails keeps a checked batch in resource order. An empty batch
+// leaves the caller to read valid output and controller IDs individually.
+type RandRDetails struct {
+	cookies     [randrDetailLimit]*xgb.Cookie
+	outputCount int
+	controllers []randr.Crtc
+}
+
+func (r *RandRDetails) Output(index int) RandROutputInfoCookie {
+	if uint(index) < uint(r.outputCount) {
+		return inventoryOutputCookie{r.cookies[index]}
+	}
+	return nil
+}
+
+func (r *RandRDetails) Controller(id randr.Crtc) RandRCrtcInfoCookie {
+	if r != nil {
+		if i := slices.Index(r.controllers, id); i >= 0 {
+			return inventoryCrtcCookie{r.cookies[r.outputCount+i]}
+		}
+	}
+	return nil
+}
+
+// GetRandRDetails sends one group of checked reads using the same
+// configuration timestamp. dst must be empty.
+func (c *XgbConnection) GetRandRDetails(resources *RandRResources, dst *RandRDetails) {
 	count := len(resources.Outputs) + len(resources.Crtcs)
-	if len(resources.Outputs) < 2 || count > 32 {
-		return nil, nil
+	if len(resources.Outputs) < 2 || count > randrDetailLimit {
+		return
 	}
 	c.conn.ExtLock.RLock()
 	opcode, available := c.conn.Extensions["RANDR"]
 	c.conn.ExtLock.RUnlock()
 	if !available {
-		return nil, nil
+		return
 	}
-	requests := make([]byte, 0, 12*count)
-	cookies := make([]*xgb.Cookie, 0, count)
-	appendRequest := func(minor byte, id uint32) *xgb.Cookie {
-		var request [12]byte
+	requests := make([]byte, 12*count)
+	offset := 0
+	appendRequest := func(minor byte, id uint32) {
+		request := requests[offset:]
 		request[0], request[1] = opcode, minor
 		xgb.Put16(request[2:], 3)
 		xgb.Put32(request[4:], id)
 		xgb.Put32(request[8:], uint32(resources.ConfigTimestamp))
-		requests = append(requests, request[:]...)
-		cookie := c.conn.NewCookie(true, true)
-		cookies = append(cookies, cookie)
-		return cookie
+		offset += 12
 	}
-	outputs := make(map[randr.Output]RandROutputInfoCookie, len(resources.Outputs))
-	for _, id := range resources.Outputs {
-		if id != 0 && outputs[id] == nil {
-			outputs[id] = randr.GetOutputInfoCookie{Cookie: appendRequest(9, uint32(id))}
+	// A malformed resource list takes the individually validated path,
+	// which already handles empty entries and repeated output IDs.
+	for i, id := range resources.Outputs {
+		if id == 0 || slices.Contains(resources.Outputs[:i], id) {
+			return
 		}
+		appendRequest(9, uint32(id))
 	}
-	controllers := make(map[randr.Crtc]RandRCrtcInfoCookie, len(resources.Crtcs))
-	for _, id := range resources.Crtcs {
-		if id != 0 && controllers[id] == nil {
-			controllers[id] = randr.GetCrtcInfoCookie{Cookie: appendRequest(20, uint32(id))}
+	for i, id := range resources.Crtcs {
+		if id == 0 || slices.Contains(resources.Crtcs[:i], id) {
+			return
 		}
+		appendRequest(20, uint32(id))
 	}
-	if len(cookies) != 0 {
-		c.conn.NewRequestBatch(requests, cookies)
-	}
-	return outputs, controllers
+	cookies := dst.cookies[:count]
+	c.conn.NewCheckedReplyBatch(cookies)
+	c.conn.NewRequestBatch(requests, cookies)
+	dst.outputCount = len(resources.Outputs)
+	dst.controllers = resources.Crtcs
 }
 
 func (c *XgbConnection) GetCrtcInfo(Crtc randr.Crtc, ConfigTimestamp xproto.Timestamp) RandRCrtcInfoCookie {
-	return randr.GetCrtcInfo(c.conn, Crtc, ConfigTimestamp)
+	return inventoryCrtcCookie{randr.GetCrtcInfo(c.conn, Crtc, ConfigTimestamp).Cookie}
 }
 
 func (c *XgbConnection) GetOutputPrimary(Window xproto.Window) RandROutputPrimaryCookie {
@@ -247,6 +287,9 @@ func (c *XgbConnection) GetProperty(Delete bool, Window xproto.Window, Property,
 
 // GetProperties issues one bounded batch of checked reads and fills dst in request order.
 func (c *XgbConnection) GetProperties(reads []xproto.PropertyRead, dst []GetPropertyCookie) {
+	if c.conn.IsInline() && c.readInlineProperties(reads, dst, 0, nil) {
+		return
+	}
 	var cookies [xproto.PropertyReadBatchLimit]xproto.GetPropertyCookie
 	xproto.GetPropertyBatch(c.conn, reads, cookies[:len(reads)])
 	for i, cookie := range cookies[:len(reads)] {
@@ -254,8 +297,50 @@ func (c *XgbConnection) GetProperties(reads []xproto.PropertyRead, dst []GetProp
 	}
 }
 
+// GetGeometryAndProperties issues checked property and geometry reads together.
+func (c *XgbConnection) GetGeometryAndProperties(drawable xproto.Drawable, reads []xproto.PropertyRead, dst []GetPropertyCookie) GetGeometryCookie {
+	var complete xproto.CompletedGeometry
+	if c.conn.IsInline() && c.readInlineProperties(reads, dst, drawable, &complete) {
+		return complete
+	}
+	var cookies [xproto.PropertyReadBatchLimit]xproto.GetPropertyCookie
+	geometry := xproto.GetGeometryAndProperties(c.conn, drawable, reads, cookies[:len(reads)])
+	for i, cookie := range cookies[:len(reads)] {
+		dst[i] = NewXProtoGetPropertyCookie(cookie)
+	}
+	return NewXProtoGetGeometryCookie(geometry)
+}
+
+// ReadInlineProperties fills caller-owned property and optional geometry
+// results. False means the caller must use the ordinary request path.
+func (c *XgbConnection) ReadInlineProperties(drawable xproto.Drawable, reads []xproto.PropertyRead, dst []xproto.CompletedProperty, geometry *xproto.CompletedGeometry) bool {
+	return c.conn.IsInline() && xproto.ReadInlineProperties(c.conn, reads, dst, drawable, geometry)
+}
+
+func (c *XgbConnection) readInlineProperties(reads []xproto.PropertyRead, dst []GetPropertyCookie, drawable xproto.Drawable, geometry *xproto.CompletedGeometry) bool {
+	if len(reads) > xproto.InlinePropertyReadLimit {
+		return false
+	}
+	replies := make([]xproto.CompletedProperty, len(reads))
+	if !xproto.ReadInlineProperties(c.conn, reads, replies, drawable, geometry) {
+		return false
+	}
+	for i := range reads {
+		dst[i] = &replies[i]
+	}
+	return true
+}
+
 func (c *XgbConnection) ReadWindowBatch(root xproto.Window, reads []xproto.WindowRead, dst []xproto.WindowReadCookies) {
 	xproto.ReadWindowBatch(c.conn, root, reads, dst)
+}
+
+func (c *XgbConnection) ReadWindowSnapshot(root xproto.Window, roots [2]xproto.PropertyRead, read xproto.WindowRead) ([2]xproto.GetPropertyCookie, xproto.WindowReadCookies) {
+	return xproto.ReadWindowSnapshot(c.conn, root, roots, read)
+}
+
+func (c *XgbConnection) ReadWindowBounds(root xproto.Window, windows []xproto.Window, dst []xproto.WindowBoundsCookies) {
+	xproto.ReadWindowBounds(c.conn, root, windows, dst)
 }
 
 func (c *XgbConnection) GetGeometry(Drawable xproto.Drawable) GetGeometryCookie {
@@ -269,8 +354,18 @@ func (c *XgbConnection) QueryTree(Window xproto.Window) QueryTreeCookie {
 	return NewXProtoQueryTreeCookie(xproto.QueryTree(c.conn, Window))
 }
 
+// ReadRootMembership obtains the advisory property followed by its fallback.
+func (c *XgbConnection) ReadRootMembership(root, target xproto.Window, clientList xproto.Atom, limit uint32) (xproto.GetPropertyCookie, xproto.QueryTreeCookie, xproto.GetWindowAttributesCookie) {
+	return xproto.ReadRootMembership(c.conn, root, target, clientList, limit)
+}
+
 func (c *XgbConnection) GetWindowAttributes(Window xproto.Window) GetWindowAttributesCookie {
 	return NewXProtoGetWindowAttributesCookie(xproto.GetWindowAttributes(c.conn, Window))
+}
+
+// ReadWindowAttributes fills dst with checked attribute reads in input order.
+func (c *XgbConnection) ReadWindowAttributes(windows []xproto.Window, dst []xproto.GetWindowAttributesCookie) {
+	xproto.ReadWindowAttributes(c.conn, windows, dst)
 }
 
 func (c *XgbConnection) TranslateCoordinates(SrcWindow, DstWindow xproto.Window, SrcX, SrcY int16) TranslateCoordinatesCookie {
@@ -320,7 +415,7 @@ func OpenSerialPointer(ctx context.Context, display string, expectedRoot xproto.
 // Read queries the pointer and reports whether it is on this root.
 func (q *SerialPointer) Read(ctx context.Context) (x, y int, sameScreen bool, err error) {
 	var reply []byte
-	if contextutil.ReusesPointerDeadline(ctx) {
+	if contextutil.ReusesSerialOperationDeadline(ctx) {
 		reply, err = q.reader.ReadRepeatedReply(ctx, q.request[:])
 	} else {
 		reply, err = q.reader.ReadReply(ctx, q.request[:])
@@ -376,6 +471,22 @@ func (c *XgbConnection) SendEventChecked(Propagate bool, Destination xproto.Wind
 	return NewXProtoSendEventCookie(cookie)
 }
 
+// SendClientMessage32 sends a checked 32-bit client message to a window and
+// waits for the same server fence as a checked SendEvent.
+func (c *XgbConnection) SendClientMessage32(destination, window xproto.Window, eventMask uint32, messageType xproto.Atom, data [5]uint32) error {
+	var request [48]byte            // 44 bytes for SendEvent and four for its fence
+	request[0], request[2] = 25, 11 // SendEvent and request size in four-byte units
+	xgb.Put32(request[4:], uint32(destination))
+	xgb.Put32(request[8:], eventMask)
+	request[12], request[13] = 33, 32 // ClientMessage, 32-bit format
+	xgb.Put32(request[16:], uint32(window))
+	xgb.Put32(request[20:], uint32(messageType))
+	for i, value := range data {
+		xgb.Put32(request[24+4*i:], value)
+	}
+	return c.conn.CheckVoidRequest(request[:44])
+}
+
 func (c *XgbConnection) MapWindowChecked(Window xproto.Window) MapWindowCookie {
 	cookie := xproto.MapWindowChecked(c.conn, Window)
 	return NewXProtoMapWindowCookie(cookie)
@@ -393,6 +504,11 @@ func (c *XgbConnection) NewID() (uint32, error) {
 func (c *XgbConnection) GetImage(Format byte, Drawable xproto.Drawable, X, Y int16, Width, Height uint16, PlaneMask uint32) GetImageCookie {
 	cookie := xproto.GetImage(c.conn, Format, Drawable, X, Y, Width, Height, PlaneMask)
 	return NewXProtoGetImageCookie(cookie)
+}
+
+// ReadImagePayload reads a checked ZPixmap reply through a bounded reader.
+func (c *XgbConnection) ReadImagePayload(drawable xproto.Drawable, x, y int16, width, height uint16, visit func(byte, int, io.Reader) error) error {
+	return xproto.GetImagePayload(c.conn, xproto.ImageFormatZPixmap, drawable, x, y, width, height, 0xffffffff, visit)
 }
 
 func (c *XgbConnection) FreePixmap(Pixmap xproto.Pixmap) FreePixmapCookie {

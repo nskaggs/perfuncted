@@ -1213,7 +1213,7 @@ func TestActionMetadataUsesGetActionsAndGetNameConsistently(t *testing.T) {
 
 	calls = nil
 	var node Node
-	backend.readNodeOptional(context.Background(), id, []string{actionIface}, &node)
+	backend.readNodeOptional(context.Background(), id, []string{actionIface}, &node, nodeOptionalReads{})
 	if len(node.Actions) != 1 || node.Actions[0] != want {
 		t.Fatalf("snapshot action = %+v, want %+v", node.Actions, []Action{want})
 	}

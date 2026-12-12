@@ -326,6 +326,9 @@ func (s WindowBundle) GeometryByID(id string) (_ image.Rectangle, err error) {
 // Geometry is omitted when includeGeometry is false.
 func (s WindowBundle) ListInfo(match window.Match, includeGeometry bool) ([]window.Info, error) {
 	if backend, ok := s.state.backend().(*window.KWinScriptManager); ok {
+		if match == (window.Match{}) && contextutil.KWinInventorySnapshot(s.scope.ctx) {
+			return s.refreshWindowList(backend.List, nil, includeGeometry)
+		}
 		return s.refreshKWinWindowSelection(backend, match, includeGeometry)
 	}
 	if match == (window.Match{}) {
@@ -428,6 +431,14 @@ func (s WindowBundle) refreshWindowList(discover, read func(context.Context) ([]
 	if len(discovered) == 0 {
 		return []window.Info{}, nil
 	}
+	if read == nil {
+		if !includeGeometry {
+			for i := range discovered {
+				discovered[i].X, discovered[i].Y, discovered[i].W, discovered[i].H = 0, 0, 0, 0
+			}
+		}
+		return discovered, s.windowSnapshotError(ctx, "discover", nil)
+	}
 	if availableErr378 := s.state.checkAvailable("info"); availableErr378 != nil {
 		return nil, availableErr378
 	}
@@ -510,7 +521,7 @@ func (s WindowBundle) ResolveID(id string, unique bool) (_ *Window, err error) {
 		// inventory resolution for callers passing numeric IDs.
 		if numberErr != nil {
 			readClient = backend.InfoByID
-			if contextutil.KWinGeometryMutation(ctx) {
+			if contextutil.KWinMutationIdentity(ctx) {
 				readClient = backend.GeometryMutationInfoByID
 			} else if contextutil.KWinGeometryInfo(ctx) {
 				readClient = backend.GeometryInfoByID
@@ -642,6 +653,17 @@ func (s WindowBundle) ActivateID(id string) (_ *Window, focused bool, err error)
 	return target, false, nil
 }
 
+// WithKWinCloseScript scopes exact-ID close requests to one authenticated KWin
+// script. A nil finish function indicates the current backend cannot reuse it.
+func (s WindowBundle) WithKWinCloseScript(ctx context.Context) (context.Context, func() error) {
+	if s.state != nil {
+		if backend, ok := s.state.backend().(*window.KWinScriptManager); ok {
+			return backend.WithCloseScript(ctx)
+		}
+	}
+	return ctx, nil
+}
+
 // CloseID resolves a window ID and requests a graceful close, returning the
 // selected handle for callers that want to wait for disappearance.
 func (s WindowBundle) CloseID(id string) (*Window, error) {
@@ -650,7 +672,7 @@ func (s WindowBundle) CloseID(id string) (*Window, error) {
 }
 
 // CloseIDObserved requests a graceful close and reports whether the backend
-// immediately verified disappearance. The handle can wait for slower closes.
+// verified disappearance during the request. The handle can wait for slower closes.
 func (s WindowBundle) CloseIDObserved(id string) (*Window, bool, error) {
 	return s.closeID(id, true)
 }
@@ -665,7 +687,11 @@ func (s WindowBundle) closeID(id string, observe bool) (_ *Window, closed bool, 
 	switch backend := s.state.backend().(type) {
 	case *window.KWinScriptManager:
 		if len(id) == 38 && id[0] == '{' && id[37] == '}' {
-			requestClose = backend.RequestCloseByID
+			if observe {
+				requestObserved = backend.RequestAndObserveCloseByID
+			} else {
+				requestClose = backend.RequestCloseByID
+			}
 		}
 	case *window.SwayManager:
 		native, parseErr := strconv.ParseInt(id, 10, 64)

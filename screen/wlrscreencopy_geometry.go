@@ -8,6 +8,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 )
 
@@ -89,9 +90,32 @@ func (b *WlrScreencopyBackend) prepareOutputGeometry(ctx context.Context, conn *
 }
 
 type wlrCaptureGeometry struct {
-	outputRect   image.Rectangle
-	singleOutput bool
-	region       image.Rectangle
+	outputRect     image.Rectangle
+	singleOutput   bool
+	region         image.Rectangle
+	regionScale    uint32
+	verifiedRegion image.Rectangle
+}
+
+// directDesktopRegion runs after the xdg-output geometry round trip. The
+// untransformed output must have an exact integer logical-to-mode scale.
+func (b *WlrScreencopyBackend) directDesktopRegion(rect image.Rectangle) (image.Rectangle, uint32) {
+	g := &b.desktop
+	if g.manager == 0 || b.scale == 0 || !b.normalTransform ||
+		int64(g.size.X)*int64(b.scale) != int64(b.pW) || int64(g.size.Y)*int64(b.scale) != int64(b.pH) {
+		return image.Rectangle{}, 0
+	}
+	// Use the same overflow and containment checks as the verified full frame.
+	desktop, err := g.captureRectangle(g.version, bufInfo{width: uint32(b.pW), height: uint32(b.pH)}, false)
+	if err != nil || !rect.In(desktop) || rect == desktop {
+		return image.Rectangle{}, 0
+	}
+	// A near-full scaled crop saves little copying and uses different buffer
+	// dimensions. Keep the full-frame path unless a crop can save substantial work.
+	if b.scale > 1 && int64(rect.Dx())*int64(rect.Dy()) > int64(g.size.X)*int64(g.size.Y)/2 {
+		return image.Rectangle{}, 0
+	}
+	return rect.Sub(desktop.Min), b.scale
 }
 
 func wlrNormalOutputTransform(data []byte) bool {
@@ -156,8 +180,9 @@ func (g *wlrDesktopGeometry) captureRectangle(version uint64, buffer bufInfo, yI
 func (b *WlrScreencopyBackend) CaptureDesktop(ctx context.Context) (Capture, error) {
 	var result Capture
 	geometry := wlrCaptureGeometry{singleOutput: true}
+	buffer := contextutil.ScreenWatchCaptureBuffer(ctx)
 	err := b.captureOutput(ctx, &geometry, func(pixels []byte, bi bufInfo) error {
-		result.Image = decodeBGRA(pixels, int(bi.width), int(bi.height), int(bi.stride))
+		result.Image = decodeBGRAInto(pixels, int(bi.width), int(bi.height), int(bi.stride), buffer)
 		return nil
 	})
 	if err != nil {

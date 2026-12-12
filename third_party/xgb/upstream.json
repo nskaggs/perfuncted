@@ -22,6 +22,14 @@
     "014-use-static-core-decoders.patch",
     "015-local-inventory-and-pointer-transport.patch",
     "016-check-private-input-replies-inline.patch",
-    "017-bound-inline-pointer-replies.patch"
+    "017-bound-inline-pointer-replies.patch",
+    "018-batch-stable-window-reads.patch",
+    "019-stream-checked-reply-payloads.patch",
+    "020-on-demand-resource-ids.patch",
+    "021-lazy-event-queues.patch",
+    "022-batch-root-child-attributes.patch",
+    "023-prefetch-root-membership.patch",
+    "024-track-server-property-notifications.patch",
+    "025-prefetch-exact-root-child.patch"
   ]
 }

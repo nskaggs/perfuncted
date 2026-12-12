@@ -3,7 +3,9 @@ package output
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/compositor"
@@ -105,13 +107,19 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Lister, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if wl.SocketReachable(sock) {
-			oneShot := contextutil.OutputListStartup(ctx) && rt.Get("WAYLAND_SOCKET") == ""
+		oneShot := contextutil.OutputListStartup(ctx) && rt.Get("WAYLAND_SOCKET") == ""
+		if oneShot || wl.SocketReachable(sock) {
 			lister, err := newWaylandListerContext(ctx, sock, oneShot)
-			if err != nil {
+			if err == nil {
+				return lister, nil
+			}
+			// A connected Unix stream already proves the socket exists.
+			// Check the path after a failed dial to preserve the X11 fallback
+			// for absent/non-socket paths and errors for failed live sockets.
+			var dialErr *net.OpError
+			if !oneShot || !errors.As(err, &dialErr) || dialErr.Op != "dial" || wl.SocketReachable(sock) {
 				return nil, err
 			}
-			return lister, nil
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err

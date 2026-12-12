@@ -422,7 +422,7 @@ func TestScriptRunnerRejectsInvalidMatchWithoutDesktopEffect(t *testing.T) {
 	if err := runner.exec(1, nil); err != nil {
 		t.Fatalf("empty script command should be a no-op: %v", err)
 	}
-	if got := outputScaleString(output.Info{Scale: 2}); got != "2" {
+	if got := string(appendOutputScale(nil, output.Info{Scale: 2})); got != "2" {
 		t.Fatalf("integer output scale=%q", got)
 	}
 }

@@ -268,7 +268,7 @@ func openRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32, p
 	inspect := compositor.InspectOwnedRuntimeContext
 	if pointerOnly {
 		inspect = func(ctx context.Context, rt env.Runtime) (compositor.Session, *wl.Session, error) {
-			return compositor.InspectOwnedRuntimeGlobalsContext(ctx, rt, virtualPointerGlobal)
+			return compositor.InspectOwnedRuntimeGlobalsContext(ctx, rt, virtualPointerGlobals[:]...)
 		}
 	}
 	compositorKind, registry, detectErr := inspect(ctx, rt)
@@ -414,7 +414,10 @@ func ProbeRuntime(rt env.Runtime) []probe.Result {
 // ProbeRuntimeContext bounds availability checks by ctx.
 func ProbeRuntimeContext(ctx context.Context, rt env.Runtime) []probe.Result {
 	var results []probe.Result
-	kind, err := compositor.DetectRuntimeContext(ctx, rt)
+	kind, registry, err := compositor.InspectRuntimeContext(ctx, rt)
+	if registry != nil {
+		defer registry.Close()
+	}
 	if err != nil {
 		return nil
 	}

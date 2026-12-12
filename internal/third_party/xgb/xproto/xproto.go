@@ -9908,6 +9908,13 @@ func (cook GetPropertyCookie) Reply() (*GetPropertyReply, error) {
 // getPropertyReply reads a byte slice into a GetPropertyReply value.
 func getPropertyReply(buf []byte) (*GetPropertyReply, error) {
 	v := new(GetPropertyReply)
+	if err := decodePropertyReply(buf, v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func decodePropertyReply(buf []byte, v *GetPropertyReply) error {
 	b := 1 // skip reply determinant
 
 	v.Format = buf[b]
@@ -9933,20 +9940,20 @@ func getPropertyReply(buf []byte) (*GetPropertyReply, error) {
 	switch v.Format {
 	case 0:
 		if v.ValueLen != 0 {
-			return nil, fmt.Errorf("X11 GetProperty: nonempty value without a format")
+			return fmt.Errorf("X11 GetProperty: nonempty value without a format")
 		}
 	case 8, 16, 32:
 	default:
-		return nil, fmt.Errorf("X11 GetProperty: invalid format %d", v.Format)
+		return fmt.Errorf("X11 GetProperty: invalid format %d", v.Format)
 	}
 	length := uint64(v.ValueLen) * uint64(v.Format/8)
 	if length > uint64(len(buf)-b) {
-		return nil, fmt.Errorf("X11 GetProperty: property value exceeds reply length")
+		return fmt.Errorf("X11 GetProperty: property value exceeds reply length")
 	}
 	// Each reply owns its frame. Limit capacity so appending cannot alter padding.
 	end := b + int(length)
 	v.Value = buf[b:end:end]
-	return v, nil
+	return nil
 }
 
 // Write request to wire for GetProperty

@@ -406,7 +406,7 @@ func TestWaylandOwnerCleanupReapsSyntheticSelectionOwner(t *testing.T) {
 				_ = cmd.Process.Kill()
 				<-done
 			}
-			stopWaylandOwner(cmd, done)
+			stopClipboardOwner(cmd, done)
 			select {
 			case <-done:
 			case <-time.After(2 * time.Second):
@@ -420,8 +420,8 @@ func TestWaylandOwnerCleanupReapsSyntheticSelectionOwner(t *testing.T) {
 			}
 		})
 	}
-	stopWaylandOwner(nil, nil)
-	stopWaylandOwner(&exec.Cmd{}, nil)
+	stopClipboardOwner(nil, nil)
+	stopClipboardOwner(&exec.Cmd{}, nil)
 }
 
 func TestWaylandClipboardInputIsPrivateAndComplete(t *testing.T) {

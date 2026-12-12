@@ -399,7 +399,7 @@ func TestX11OutputListRejectsCancellationAfterEmptyRandRQuery(t *testing.T) {
 			return &xproto.ScreenInfo{Root: 42, WidthInPixels: 1920, HeightInPixels: 1080}
 		},
 		GetScreenResourcesCurrentFunc: func(xproto.Window) x11.RandRScreenResourcesCookie {
-			return x11.NewMockRandRScreenResourcesCookie(&randr.GetScreenResourcesCurrentReply{}, nil)
+			return x11.NewMockRandRScreenResourcesCookie(&x11.RandRResources{}, nil)
 		},
 		GetOutputPrimaryFunc: func(xproto.Window) x11.RandROutputPrimaryCookie {
 			primaryQueried = true

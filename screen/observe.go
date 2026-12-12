@@ -36,6 +36,7 @@ func ObserveChanges(ctx context.Context, poll time.Duration, includePixels bool,
 	}
 	var previous Capture
 	var id, version uint64
+	borrowFrame := includePixels && contextutil.BorrowedScreenWatchFrame(ctx)
 	timer := time.NewTimer(poll)
 	timer.Stop()
 	defer timer.Stop()
@@ -47,7 +48,7 @@ func ObserveChanges(ctx context.Context, poll time.Duration, includePixels bool,
 		if cancelErr := contextutil.ErrorWithCause(ctx); cancelErr != nil {
 			return cancelErr
 		}
-		frame, changed, err := changeFrame(previous, current, id, version, includePixels)
+		frame, changed, err := changeFrame(previous, current, id, version, includePixels, borrowFrame)
 		if err != nil {
 			return err
 		}
@@ -71,7 +72,7 @@ func ObserveChanges(ctx context.Context, poll time.Duration, includePixels bool,
 	return contextutil.ErrorWithCause(ctx)
 }
 
-func changeFrame(previous, current Capture, id, version uint64, includePixels bool) (ChangeFrame, bool, error) {
+func changeFrame(previous, current Capture, id, version uint64, includePixels, borrowFrame bool) (ChangeFrame, bool, error) {
 	view, err := dirtyFrame(current.Image)
 	if err != nil {
 		return ChangeFrame{}, false, err
@@ -107,7 +108,7 @@ func changeFrame(previous, current Capture, id, version uint64, includePixels bo
 		}
 	}
 	if includePixels {
-		frame.Pixels, err = ownedChangeCrops(current.Image, dirty)
+		frame.Pixels, err = changeCrops(current.Image, dirty, borrowFrame)
 		if err != nil {
 			return ChangeFrame{}, false, err
 		}
@@ -115,12 +116,15 @@ func changeFrame(previous, current Capture, id, version uint64, includePixels bo
 	return frame, true, nil
 }
 
-func ownedChangeCrops(source image.Image, dirty []image.Rectangle) ([]image.Image, error) {
+func changeCrops(source image.Image, dirty []image.Rectangle, borrowFrame bool) ([]image.Image, error) {
 	// Bound owned crop allocations before copying. The CLI also bounds the
 	// serialized record at the encoding boundary.
 	bounds := source.Bounds()
 	if bounds.Dx() > 16384 || bounds.Dy() > 16384 || bounds.Dx() > (16<<20)/bounds.Dy() {
 		return nil, fmt.Errorf("screen watch: pixel frame exceeds dimension limit")
+	}
+	if borrowFrame && len(dirty) == 1 && dirty[0] == bounds {
+		return []image.Image{source}, nil
 	}
 	pixels := make([]image.Image, 0, len(dirty))
 	for _, r := range dirty {

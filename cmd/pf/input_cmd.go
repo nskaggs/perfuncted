@@ -1259,7 +1259,7 @@ func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfun
 	if err := in.SendKeys("{ctrl+l}"); err != nil {
 		return err
 	}
-	if err := settledChooserFocus(ctx, target); err != nil {
+	if err := settledChooserFocus(ctx, target, chooserSettleDelay); err != nil {
 		return err
 	}
 	if err := in.SendKeys("{ctrl+a}"); err != nil {
@@ -1332,22 +1332,31 @@ func selectFileGuarded(ctx context.Context, pf *perfuncted.Session, target *perf
 }
 
 func finishChooser(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, confirm bool) error {
-	if err := sendChooserEnter(ctx, pf, target, false); err != nil {
+	if err := sendChooserEnter(ctx, pf, target, chooserSettleDelay, false); err != nil {
 		return err
 	}
 	if confirm {
-		if err := sendChooserEnter(ctx, pf, target, true); err != nil {
+		// The first Return may close the chooser. Observe its disappearance
+		// while it settles, and leave the second Return timing unchanged.
+		secondEnter := time.Now().Add(chooserSettleDelay)
+		early := target.WithContext(ctx).WithTimeout(chooserSettleDelay)
+		if err := early.WaitClosed(perfuncted.WaitEvery(chooserSettleDelay)); err == nil {
+			return ctx.Err()
+		}
+		if err := sendChooserEnter(ctx, pf, target, time.Until(secondEnter), true); err != nil {
 			return err
 		}
 	}
 	return waitWindowGone(ctx, target, 10*time.Second, 75*time.Millisecond)
 }
 
+const chooserSettleDelay = 250 * time.Millisecond
+
 // GTK can process a pasted location and resolve it after input dispatch has
 // returned. Give each stage time to settle before rechecking focus and sending
 // Return. The window still has to close before selection is reported.
-func settledChooserFocus(ctx context.Context, target *perfuncted.Window) error {
-	timer := time.NewTimer(250 * time.Millisecond)
+func settledChooserFocus(ctx context.Context, target *perfuncted.Window, delay time.Duration) error {
+	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -1357,8 +1366,8 @@ func settledChooserFocus(ctx context.Context, target *perfuncted.Window) error {
 	return checkChooserFocus(ctx, target)
 }
 
-func sendChooserEnter(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, allowClosed bool) error {
-	err := settledChooserFocus(ctx, target)
+func sendChooserEnter(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, delay time.Duration, allowClosed bool) error {
+	err := settledChooserFocus(ctx, target, delay)
 	if allowClosed && errors.Is(err, perfuncted.ErrWindowNotFound) {
 		// The first Return may have accepted the selection on its own.
 		return nil

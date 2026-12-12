@@ -1,6 +1,7 @@
 package wl
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net"
 	"sync"
@@ -13,35 +14,43 @@ const maxIncomingFDs = 32
 // A descriptor can arrive with any byte in the stream. Keep descriptors in
 // delivery order until a proxy consumes the matching event argument.
 type fdReader struct {
-	conn   *net.UnixConn
-	mu     sync.Mutex
-	closed bool
-	queued []int
+	conn *net.UnixConn
+	// Reads are serialized by the connection dispatch gate. Socket close
+	// interrupts reads without accessing this scratch buffer.
+	controls [unix.SizeofCmsghdr + maxIncomingFDs*4 + 8]byte
+	mu       sync.Mutex
+	closed   bool
+	queued   []int
 }
 
 func (r *fdReader) Read(buf []byte) (int, error) {
-	oob := make([]byte, unix.CmsgSpace(maxIncomingFDs*4))
+	oob := r.controls[:unix.CmsgSpace(maxIncomingFDs*4)]
 	n, controlLen, flags, _, err := r.conn.ReadMsgUnix(buf, oob)
 	if err != nil || controlLen == 0 {
-		return n, err
-	}
-	controls, err := unix.ParseSocketControlMessage(oob[:controlLen])
-	if err != nil {
-		return n, fmt.Errorf("wl: read descriptor controls: %w", err)
+		// ReadMsgUnix can report -1 on interruption. io.Reader counts
+		// bytes transferred, and bufio rejects a negative count.
+		return max(n, 0), err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, control := range controls {
-		if control.Header.Level != unix.SOL_SOCKET || control.Header.Type != unix.SCM_RIGHTS {
+	controls := oob[:controlLen]
+	start := len(r.queued)
+	for len(controls) >= unix.CmsgLen(0) {
+		header, data, rest, err := unix.ParseOneSocketControlMessage(controls)
+		if err != nil {
+			closeFDs(r.queued[start:])
+			r.queued = r.queued[:start]
+			return n, fmt.Errorf("wl: read descriptor controls: %w", err)
+		}
+		controls = rest
+		if header.Level != unix.SOL_SOCKET || header.Type != unix.SCM_RIGHTS {
 			continue
 		}
-		fds, err := unix.ParseUnixRights(&control)
-		if err != nil {
-			closeFDs(r.queued)
-			r.queued = nil
-			return n, fmt.Errorf("wl: decode descriptors: %w", err)
+		// The kernel delivers SCM_RIGHTS as native signed 32-bit descriptors.
+		for len(data) >= 4 {
+			r.queued = append(r.queued, int(int32(binary.NativeEndian.Uint32(data))))
+			data = data[4:]
 		}
-		r.queued = append(r.queued, fds...)
 	}
 	if r.closed || flags&unix.MSG_CTRUNC != 0 || len(r.queued) > maxIncomingFDs {
 		closeFDs(r.queued)
@@ -61,7 +70,8 @@ func (r *fdReader) pop() int {
 		return -1
 	}
 	fd := r.queued[0]
-	r.queued = r.queued[1:]
+	copy(r.queued, r.queued[1:])
+	r.queued = r.queued[:len(r.queued)-1]
 	return fd
 }
 

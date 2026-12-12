@@ -139,6 +139,10 @@ func (b *dbusBackend) actionMetadata(ctx context.Context, id NodeID) ([]Action, 
 			return nil, normalizeMutationError(actionIface, "GetActions", err)
 		}
 	}
+	return convertActionMetadata(wire), nil
+}
+
+func convertActionMetadata(wire []actionMetadataWire) []Action {
 	actions := make([]Action, len(wire))
 	for i, action := range wire {
 		actions[i] = Action{
@@ -148,7 +152,7 @@ func (b *dbusBackend) actionMetadata(ctx context.Context, id NodeID) ([]Action, 
 			KeyBinding:    action.KeyBinding,
 		}
 	}
-	return actions, nil
+	return actions
 }
 
 func (b *dbusBackend) actionName(ctx context.Context, id NodeID, index int32) (string, error) {
@@ -206,19 +210,30 @@ func (b *dbusBackend) InvokeActionByName(ctx context.Context, id NodeID, name st
 	}
 	var chosen Action
 	found := false
-	for _, action := range actions {
-		machineName, nameErr := b.actionName(ctx, id, action.Index)
+	readCtx := ctx
+	if len(actions) > 1 && b.callOverride == nil {
+		var cancel context.CancelFunc
+		readCtx, cancel = context.WithCancel(ctx)
+		defer cancel()
+	}
+	b.visitActionNames(readCtx, id, actions, func(action *Action, machineName string, nameErr error) bool {
 		if nameErr != nil {
-			return Action{}, fmt.Errorf("accessibility: retrieve machine-readable action name at index %d: %w", action.Index, nameErr)
+			err = fmt.Errorf("accessibility: retrieve machine-readable action name at index %d: %w", action.Index, nameErr)
+			return false
 		}
-		action.Name = machineName
 		if strings.EqualFold(strings.TrimSpace(machineName), want) {
 			if found {
-				return Action{}, fmt.Errorf("%w: action %q", ErrAmbiguous, want)
+				err = fmt.Errorf("%w: action %q", ErrAmbiguous, want)
+				return false
 			}
-			chosen = action
+			chosen = *action
+			chosen.Name = machineName
 			found = true
 		}
+		return true
+	})
+	if err != nil {
+		return Action{}, err
 	}
 	if !found {
 		return Action{}, ErrNotFound

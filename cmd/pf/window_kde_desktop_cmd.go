@@ -244,12 +244,16 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			pf, err := openPF(cmd.Context())
+			lookup := cmd.Context()
+			if cmd.Flags().Changed("id") && exactKWinWindowID(selection) {
+				lookup = contextutil.WithKWinMutationIdentity(lookup)
+			}
+			pf, err := openPF(lookup)
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			handle, err := resolve(cmd.Context(), pf.Windows(), selection)
+			handle, err := resolve(lookup, pf.Windows(), selection)
 			if err != nil {
 				return err
 			}
@@ -259,7 +263,7 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 			}
 			if verifySet {
 				err = waitForKWinState(cmd.Context(), func(ctx context.Context) (bool, error) {
-					info, lookupErr := handle.WithContext(ctx).Info() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+					info, lookupErr := handle.WithContext(contextutil.WithKWinDesktopAssignmentInfo(ctx)).Info() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
 					if lookupErr != nil {
 						return false, lookupErr
 					}
@@ -301,12 +305,16 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 				if err != nil {
 					return err
 				}
-				pf, err := openPF(cmd.Context())
+				lookup := cmd.Context()
+				if cmd.Flags().Changed("id") && exactKWinWindowID(selection) {
+					lookup = contextutil.WithKWinMutationIdentity(lookup)
+				}
+				pf, err := openPF(lookup)
 				if err != nil {
 					return err
 				}
 				defer pf.Close()
-				handle, err := resolve(cmd.Context(), pf.Windows(), selection)
+				handle, err := resolve(lookup, pf.Windows(), selection)
 				if err != nil {
 					return err
 				}
@@ -321,7 +329,7 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 				}
 				if verify {
 					err = waitForKWinState(cmd.Context(), func(ctx context.Context) (bool, error) {
-						info, lookupErr := handle.WithContext(ctx).Info() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+						info, lookupErr := handle.WithContext(contextutil.WithKWinStackingInfo(ctx)).Info() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
 						if lookupErr != nil {
 							return false, lookupErr
 						}

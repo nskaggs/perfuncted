@@ -384,6 +384,12 @@ func (w *Target) readCurrentInfo(ctx context.Context, backend window.IDManager, 
 	if x11, ok := backend.(*window.X11Backend); ok && contextutil.X11GeometryLookup(ctx) {
 		return w.readAndValidateIdentity(ctx, x11.GeometryInfoByID, operation)
 	}
+	if kwin, ok := backend.(*window.KWinScriptManager); ok && contextutil.KWinStackingInfo(ctx) {
+		return w.readAndValidateIdentity(ctx, kwin.StackingInfoByID, operation)
+	}
+	if kwin, ok := backend.(*window.KWinScriptManager); ok && contextutil.KWinDesktopAssignmentInfo(ctx) {
+		return w.readAndValidateIdentity(ctx, kwin.DesktopAssignmentInfoByID, operation)
+	}
 	return w.readAndValidateIdentity(ctx, backend.InfoByID, operation)
 }
 
@@ -472,7 +478,7 @@ func (w *Target) mutateMatchingKWin(ctx context.Context, operation string, apply
 	return nil
 }
 
-func (w *Target) mutateMatchingSwayGeometry(ctx context.Context, operation string, x, y int, apply func(context.Context, string, int, int, func(window.Info) error) error) error {
+func (w *Target) mutateMatchingGeometry(ctx context.Context, operation string, x, y int, apply func(context.Context, string, int, int, func(window.Info) error) error) error {
 	ctx, cancel := w.owner.gate.BackendContext(ctx)
 	defer cancel()
 	err := apply(ctx, w.native, x, y, func(info window.Info) error {
@@ -507,7 +513,10 @@ func (w *Target) Move(ctx context.Context, x int, y int) error {
 		})
 	}
 	if sway, ok := backend.(*window.SwayManager); ok {
-		return w.mutateMatchingSwayGeometry(ctx, "move", x, y, sway.MoveWindowIf)
+		return w.mutateMatchingGeometry(ctx, "move", x, y, sway.MoveWindowIf)
+	}
+	if x11, ok := backend.(*window.X11Backend); ok {
+		return w.mutateMatchingGeometry(ctx, "move", x, y, x11.MoveWindowIf)
 	}
 	return w.mutate(ctx, backend, "move", func(ctx context.Context) error {
 		return backend.MoveByID(ctx, w.native, x, y)
@@ -536,7 +545,10 @@ func (w *Target) Resize(
 		})
 	}
 	if sway, ok := backend.(*window.SwayManager); ok {
-		return w.mutateMatchingSwayGeometry(ctx, "resize", width, height, sway.ResizeWindowIf)
+		return w.mutateMatchingGeometry(ctx, "resize", width, height, sway.ResizeWindowIf)
+	}
+	if x11, ok := backend.(*window.X11Backend); ok {
+		return w.mutateMatchingGeometry(ctx, "resize", width, height, x11.ResizeWindowIf)
 	}
 	return w.mutate(ctx, backend, "resize", func(ctx context.Context) error {
 		return backend.ResizeByID(ctx, w.native, width, height)
@@ -577,6 +589,9 @@ func (w *Target) Minimize(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if kwin, ok := backend.(*window.KWinScriptManager); ok {
+		return w.mutateMatchingKWin(ctx, "minimize", kwin.MinimizeMatchingWindow)
+	}
 	return w.mutate(ctx, backend, "minimize", func(ctx context.Context) error {
 		return backend.MinimizeByID(ctx, w.native)
 	})
@@ -588,6 +603,9 @@ func (w *Target) Maximize(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if kwin, ok := backend.(*window.KWinScriptManager); ok {
+		return w.mutateMatchingKWin(ctx, "maximize", kwin.MaximizeMatchingWindow)
+	}
 	return w.mutate(ctx, backend, "maximize", func(ctx context.Context) error {
 		return backend.MaximizeByID(ctx, w.native)
 	})
@@ -595,22 +613,45 @@ func (w *Target) Maximize(ctx context.Context) error {
 
 // Fullscreen makes the window occupy the screen.
 func (w *Target) Fullscreen(ctx context.Context) error {
-	backend, err := w.backend("fullscreen")
-	if err != nil {
-		return err
-	}
-	return w.mutate(ctx, backend, "fullscreen", func(ctx context.Context) error {
-		return backend.FullscreenByID(ctx, w.native)
-	})
+	return w.setFullscreen(ctx, true)
 }
 
 // Unfullscreen restores the window from fullscreen mode.
 func (w *Target) Unfullscreen(ctx context.Context) error {
+	return w.setFullscreen(ctx, false)
+}
+
+func (w *Target) setFullscreen(ctx context.Context, enabled bool) error {
 	backend, err := w.backend("fullscreen")
 	if err != nil {
 		return err
 	}
+	if kwin, ok := backend.(*window.KWinScriptManager); ok {
+		return w.mutateMatchingKWin(ctx, "fullscreen", func(ctx context.Context, expected window.Info) (bool, error) {
+			return kwin.SetMatchingWindowFullscreen(ctx, expected, enabled)
+		})
+	}
+	if sway, ok := backend.(*window.SwayManager); ok {
+		ctx, cancel := w.owner.gate.BackendContext(ctx)
+		defer cancel()
+		err := sway.SetFullscreenIf(ctx, w.native, enabled, func(info window.Info) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := w.owner.gate.EnsureOpen(); err != nil {
+				return err
+			}
+			if !SameIdentity(info, w.initial) {
+				return ErrIdentityChanged
+			}
+			return nil
+		})
+		return w.owner.mutationResult(ctx, "fullscreen", err)
+	}
 	return w.mutate(ctx, backend, "fullscreen", func(ctx context.Context) error {
+		if enabled {
+			return backend.FullscreenByID(ctx, w.native)
+		}
 		return backend.UnfullscreenByID(ctx, w.native)
 	})
 }
@@ -620,6 +661,9 @@ func (w *Target) Restore(ctx context.Context) error {
 	backend, err := w.backend("restore")
 	if err != nil {
 		return err
+	}
+	if kwin, ok := backend.(*window.KWinScriptManager); ok {
+		return w.mutateMatchingKWin(ctx, "restore", kwin.RestoreMatchingWindow)
 	}
 	return w.mutate(ctx, backend, "restore", func(ctx context.Context) error {
 		return backend.RestoreByID(ctx, w.native)

@@ -1438,19 +1438,13 @@ func TestExtCaptureProtocolOpcodes(t *testing.T) {
 	if err := sendExtCreateSession(context.Background(), ctx, 11, 21, 31); err != nil {
 		t.Fatalf("sendExtCreateSession: %v", err)
 	}
-	if err := sendExtCreateFrame(context.Background(), ctx, 12, 22); err != nil {
-		t.Fatalf("sendExtCreateFrame: %v", err)
+	if err := sendExtFrame(context.Background(), ctx, 12, 22, 23, 640, 480); err != nil {
+		t.Fatalf("sendExtFrame: %v", err)
 	}
-	if err := sendExtAttachBuffer(context.Background(), ctx, 13, 23); err != nil {
-		t.Fatalf("sendExtAttachBuffer: %v", err)
+	if len(ctx.msgs) != 3 || len(ctx.msgs[2]) != 56 {
+		t.Fatalf("expected one 56-byte write for the four frame requests")
 	}
-	if err := sendExtDamageBuffer(context.Background(), ctx, 14, 640, 480); err != nil {
-		t.Fatalf("sendExtDamageBuffer: %v", err)
-	}
-	if err := sendExtCapture(context.Background(), ctx, 15); err != nil {
-		t.Fatalf("sendExtCapture: %v", err)
-	}
-
+	frame := ctx.msgs[2]
 	tests := []struct {
 		name      string
 		msg       []byte
@@ -1460,10 +1454,10 @@ func TestExtCaptureProtocolOpcodes(t *testing.T) {
 	}{
 		{"create source", ctx.msgs[0], 10, 0, []uint32{20, 30}},
 		{"create session", ctx.msgs[1], 11, 0, []uint32{21, 31, 0}},
-		{"create frame", ctx.msgs[2], 12, 0, []uint32{22}},
-		{"attach buffer", ctx.msgs[3], 13, 1, []uint32{23}},
-		{"damage buffer", ctx.msgs[4], 14, 2, []uint32{0, 0, 640, 480}},
-		{"capture", ctx.msgs[5], 15, 3, nil},
+		{"create frame", frame[:12], 12, 0, []uint32{22}},
+		{"attach buffer", frame[12:24], 22, 1, []uint32{23}},
+		{"damage buffer", frame[24:48], 22, 2, []uint32{0, 0, 640, 480}},
+		{"capture", frame[48:], 22, 3, nil},
 	}
 
 	for _, tc := range tests {

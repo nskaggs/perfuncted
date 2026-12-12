@@ -299,7 +299,14 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 	add("screenshot", func() *cobra.Command { return screenshotCmd(screenOpen, screenWindowOpen) })
 	add("wait", func() *cobra.Command { return visualWaitCmd(screenOpen) })
 	add("find", func() *cobra.Command { return findCmd(screenOpen) })
-	add("run", func() *cobra.Command { return runCmd(allOpen, cfg, inputOpen) })
+	add("run", func() *cobra.Command {
+		return runCmd(allOpen, cfg, scriptOpeners{
+			input:  inputOpen,
+			window: openOptional(openPFFactory, cfg, perfuncted.CapabilityWindows),
+			output: openOptional(openPFFactory, cfg, perfuncted.CapabilityOutputs),
+			paste:  openOptional(openPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityClipboard),
+		})
+	})
 	add("workflow", workflowCmd)
 	add("clipboard", func() *cobra.Command { return clipboardCmd(clipboardOpen) })
 	add("a11y", func() *cobra.Command { return accessibilityCmd(accessibilityOpen, accessibilityWindowOpen) })

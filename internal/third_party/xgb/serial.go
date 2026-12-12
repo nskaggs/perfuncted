@@ -15,6 +15,7 @@ type SerialReader struct {
 	interrupt    func()
 	repeatedDone <-chan struct{}
 	frame        [32]byte
+	replyStorage []byte
 }
 
 // OpenSerialReader uses the usual XGB display and authority handshake.
@@ -31,6 +32,10 @@ func OpenSerialReader(ctx context.Context, display string) (*SerialReader, error
 	socket, interrupt := serialTransport(c.conn)
 	return &SerialReader{conn: c, socket: socket, interrupt: interrupt}, nil
 }
+
+// ReservePayloadReplyStorage makes the private reader reuse owned frame bytes
+// for small payload-bearing replies. Call only before the first request.
+func (r *SerialReader) ReservePayloadReplyStorage(size int) { r.replyStorage = make([]byte, size) }
 
 func (r *SerialReader) DefaultScreen() int { return r.conn.DefaultScreen }
 func (r *SerialReader) SetupBytes() []byte { return r.conn.SetupBytes }
@@ -80,6 +85,7 @@ func (r *SerialReader) repeatedRoundTrip(ctx context.Context, request []byte, ch
 }
 
 // ReadPayloadReply accepts up to maxBytes of data after the 32-byte header.
+// Its bytes are valid until the next request.
 func (r *SerialReader) ReadPayloadReply(ctx context.Context, request []byte, maxBytes int) ([]byte, error) {
 	if maxBytes < 0 {
 		return nil, fmt.Errorf("xgb: invalid reply payload limit")
@@ -158,7 +164,13 @@ func (r *SerialReader) readFrame(sequence uint16, checkedVoid bool, maxBytes int
 				return nil, fmt.Errorf("xgb: reply payload exceeds %d bytes", maxBytes)
 			}
 			if size != 0 {
-				full := make([]byte, len(frame)+int(size))
+				length := len(frame) + int(size)
+				var full []byte
+				if length <= len(r.replyStorage) {
+					full = r.replyStorage[:length]
+				} else {
+					full = make([]byte, length)
+				}
 				copy(full, frame)
 				_, err := io.ReadFull(r.socket, full[len(frame):])
 				return full, err

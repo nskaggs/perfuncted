@@ -1440,8 +1440,10 @@ func TestRealSyntheticWaylandSessionCacheRefcountsGlobalChangesAndContextCancell
 	}
 }
 func TestWaylandGlobalsSortStableUnderConcurrentIndependentSnapshots(t *testing.T) {
-	s := &Session{globals: []GlobalEvent{{Name: 5, Interface: "wl_output", Version: 3}, {Name: 5, Interface: "wl_output", Version: 2}, {Name: 1, Interface: "wl_seat", Version: 1}}}
-	sortGlobals(s.globals)
+	s := &Session{}
+	s.addGlobal(GlobalEvent{Name: 5, Interface: "wl_output", Version: 2})
+	s.addGlobal(GlobalEvent{Name: 8, Interface: "wl_output", Version: 3})
+	s.addGlobal(GlobalEvent{Name: 1, Interface: "wl_seat", Version: 1})
 	var wg sync.WaitGroup
 	for i := 0; i < 12; i++ {
 		wg.Add(1)
@@ -1459,11 +1461,8 @@ func TestWaylandGlobalsSortStableUnderConcurrentIndependentSnapshots(t *testing.
 	wg.Wait()
 }
 
-// An untrusted compositor may advertise different interfaces or versions
-// under the same numeric global name. Sort the observed snapshot with all
-// tie-breakers so diagnostics and consumers do not depend on event arrival
-// order, while retaining conflicting declarations for inspection.
-func TestWaylandRegistryOrderingIsDeterministicForConflictingGlobalNames(t *testing.T) {
+// The latest advertisement replaces the previous interface and version.
+func TestWaylandRegistryOrderSurvivesReplacement(t *testing.T) {
 	observations := []GlobalEvent{
 		{Name: 12, Interface: "wl_seat", Version: 3},
 		{Name: 12, Interface: "wl_output", Version: 4},
@@ -1473,14 +1472,14 @@ func TestWaylandRegistryOrderingIsDeterministicForConflictingGlobalNames(t *test
 	}
 	want := []GlobalEvent{
 		{Name: 4, Interface: "wl_output", Version: 1},
-		{Name: 12, Interface: "wl_output", Version: 2},
-		{Name: 12, Interface: "wl_output", Version: 4},
-		{Name: 12, Interface: "wl_seat", Version: 3},
 		{Name: 12, Interface: "wp_viewporter", Version: 1},
 	}
-	sortGlobals(observations)
-	if !reflect.DeepEqual(observations, want) {
-		t.Fatalf("conflicting compositor declarations sorted incorrectly: got=%+v want=%+v", observations, want)
+	s := &Session{}
+	for _, observation := range observations {
+		s.addGlobal(observation)
+	}
+	if got := s.GlobalsSnapshot(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected ordered registry after replacements: got=%+v want=%+v", got, want)
 	}
 }
 

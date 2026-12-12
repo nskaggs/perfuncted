@@ -186,7 +186,7 @@ func TestContextSetProxyRejectsDuplicateOrNullObjectIdentities(t *testing.T) {
 	replacement := &RawProxy{}
 	ctx.SetProxy(previous.ID(), replacement)
 	ctx.objectsMu.RLock()
-	retained := ctx.objects[previous.ID()]
+	retained := ctx.object(previous.ID())
 	ctx.objectsMu.RUnlock()
 	if retained != previous {
 		t.Fatalf("existing live proxy %d replaced by compositor-assigned new_id", previous.ID())
@@ -197,7 +197,7 @@ func TestContextSetProxyRejectsDuplicateOrNullObjectIdentities(t *testing.T) {
 	zero := &RawProxy{}
 	ctx.SetProxy(0, zero)
 	ctx.objectsMu.RLock()
-	_, registered := ctx.objects[0]
+	registered := ctx.object(0) != nil
 	ctx.objectsMu.RUnlock()
 	if registered || zero.ID() != 0 {
 		t.Fatal("reserved zero object identity registered")
@@ -214,7 +214,7 @@ func TestContextRegisterSkipsExistingCompositorAssignedIdentity(t *testing.T) {
 	next := &RawProxy{}
 	ctx.Register(next)
 	ctx.objectsMu.RLock()
-	retained := ctx.objects[2]
+	retained := ctx.object(2)
 	ctx.objectsMu.RUnlock()
 	if retained != prior || next.ID() == 2 {
 		t.Fatalf("client allocation clobbered server object 2: retained=%v next=%d", retained == prior, next.ID())
@@ -244,18 +244,18 @@ func TestWaylandRegistryWraparoundPreservesExistingProxyIdentities(t *testing.T)
 	}
 	intruder := &RawProxy{}
 	ctx.SetProxy(high.ID(), intruder)
-	if ctx.objects[high.ID()] != high || intruder.Ctx() != nil {
+	if ctx.object(high.ID()) != high || intruder.Ctx() != nil {
 		t.Fatal("server-assigned ID replaced existing live proxy")
 	}
 	ctx.Unregister(intruder)
-	if ctx.objects[high.ID()] != high {
+	if ctx.object(high.ID()) != high {
 		t.Fatal("unregistered unowned proxy evicted existing object")
 	}
 	ctx.Unregister(high)
-	if _, found := ctx.objects[math.MaxUint32]; found {
+	if ctx.object(math.MaxUint32) != nil {
 		t.Fatal("destroyed proxy survived unregister")
 	}
-	if ctx.objects[low.ID()] != low || ctx.objects[occupied.ID()] != occupied || ctx.objects[next.ID()] != next {
+	if ctx.object(low.ID()) != low || ctx.object(occupied.ID()) != occupied || ctx.object(next.ID()) != next {
 		t.Fatal("registration or unregistration corrupted unrelated objects")
 	}
 }
@@ -265,7 +265,7 @@ func TestWaylandRegistryWraparoundPreservesExistingProxyIdentities(t *testing.T)
 func TestWaylandRegistryIgnoresStaleTeardownAndZeroIDs(t *testing.T) {
 	ctx := &Context{}
 	ctx.SetProxy(0, &RawProxy{})
-	if len(ctx.objects) != 0 {
+	if ctx.object(0) != nil {
 		t.Fatal("server registered reserved object ID zero")
 	}
 	var nilCtx *Context
@@ -279,11 +279,11 @@ func TestWaylandRegistryIgnoresStaleTeardownAndZeroIDs(t *testing.T) {
 	ctx.Unregister(old)
 	ctx.SetProxy(9, newer)
 	ctx.Unregister(old)
-	if ctx.objects[9] != newer {
+	if ctx.object(9) != newer {
 		t.Fatal("stale teardown evicted replacement object")
 	}
 	ctx.Unregister(newer)
-	if _, exists := ctx.objects[9]; exists {
+	if ctx.object(9) != nil {
 		t.Fatal("replacement teardown did not retire object")
 	}
 }
@@ -304,7 +304,7 @@ func TestShmCreatePoolRejectsInvalidParametersBeforeRegistration(t *testing.T) {
 			shm.SetCtx(ctx)
 			shm.SetID(12)
 			pool, err := shm.CreatePoolContext(context.Background(), tc.fd, tc.size)
-			if err == nil || pool != nil || len(ctx.objects) != 0 || ctx.nextID != 1 {
+			if err == nil || pool != nil || objectCount(ctx) != 0 || ctx.nextID != 1 {
 				t.Fatalf("invalid pool accepted or registered: pool=%p err=%v registry=%v nextID=%d", pool, err, ctx.objects, ctx.nextID)
 			}
 		})
@@ -327,7 +327,7 @@ func TestShmCreateBufferRejectsInvalidGeometryBeforeRegistration(t *testing.T) {
 			pool.SetCtx(ctx)
 			pool.SetID(14)
 			buf, err := pool.CreateBufferContext(context.Background(), tc.offset, tc.width, tc.height, tc.stride, 0)
-			if err == nil || buf != nil || len(ctx.objects) != 0 || ctx.nextID != 1 {
+			if err == nil || buf != nil || objectCount(ctx) != 0 || ctx.nextID != 1 {
 				t.Fatalf("invalid buffer accepted or registered: buf=%p err=%v registry=%v nextID=%d", buf, err, ctx.objects, ctx.nextID)
 			}
 		})
@@ -528,8 +528,8 @@ func TestWaylandRegistryAndSHMExchangeRealWireAndFileDescriptors(t *testing.T) {
 	if _, lintShadow81 := input.Write(content); lintShadow81 != nil {
 		t.Fatal(lintShadow81)
 	}
-	before := len(ctx.objects)
-	if pool, lintShadow85 := shm.CreatePoolContext(canceled, int(input.Fd()), 4096); !errors.Is(lintShadow85, context.Canceled) || pool != nil || len(ctx.objects) != before {
+	before := objectCount(ctx)
+	if pool, lintShadow85 := shm.CreatePoolContext(canceled, int(input.Fd()), 4096); !errors.Is(lintShadow85, context.Canceled) || pool != nil || objectCount(ctx) != before {
 		t.Fatalf("canceled shared memory bind mutated registry: %v, %p", lintShadow85, pool)
 	}
 	pool, err := shm.CreatePool(int(input.Fd()), 4096)
@@ -562,8 +562,8 @@ func TestWaylandRegistryAndSHMExchangeRealWireAndFileDescriptors(t *testing.T) {
 			t.Fatalf("passed FD does not own source pixel bytes: %q %v", got, lintShadow114)
 		}
 	}()
-	before = len(ctx.objects)
-	if buf, lintShadow119 := pool.CreateBufferContext(canceled, 8, 64, 32, 256, 875713112); !errors.Is(lintShadow119, context.Canceled) || buf != nil || len(ctx.objects) != before {
+	before = objectCount(ctx)
+	if buf, lintShadow119 := pool.CreateBufferContext(canceled, 8, 64, 32, 256, 875713112); !errors.Is(lintShadow119, context.Canceled) || buf != nil || objectCount(ctx) != before {
 		t.Fatalf("canceled SHM buffer bind mutated registry: %v, %p", lintShadow119, buf)
 	}
 	buffer, err := pool.CreateBuffer(8, 64, 32, 256, 875713112)
@@ -577,7 +577,7 @@ func TestWaylandRegistryAndSHMExchangeRealWireAndFileDescriptors(t *testing.T) {
 	if err := buffer.DestroyContext(canceled); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled buffer destroy: %v", err)
 	}
-	if _, ok := ctx.objects[buffer.ID()]; !ok {
+	if ctx.object(buffer.ID()) == nil {
 		t.Fatal("canceled destruction incorrectly dropped live buffer")
 	}
 	if err := buffer.Destroy(); err != nil {
@@ -587,13 +587,13 @@ func TestWaylandRegistryAndSHMExchangeRealWireAndFileDescriptors(t *testing.T) {
 	if len(msg) != 8 || Uint32(msg[:4]) != buffer.ID() {
 		t.Fatalf("buffer destroy wrong object: %x", msg)
 	}
-	if _, ok := ctx.objects[buffer.ID()]; ok {
+	if ctx.object(buffer.ID()) != nil {
 		t.Fatal("destroyed buffer not unregistered")
 	}
 	if err := pool.DestroyContext(canceled); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled pool destruction: %v", err)
 	}
-	if _, ok := ctx.objects[pool.ID()]; !ok {
+	if ctx.object(pool.ID()) == nil {
 		t.Fatal("canceled pool destruction dropped active pool")
 	}
 	if err := pool.Destroy(); err != nil {
@@ -603,7 +603,7 @@ func TestWaylandRegistryAndSHMExchangeRealWireAndFileDescriptors(t *testing.T) {
 	if len(msg) != 8 || Uint32(msg[:4]) != pool.ID() || Uint32(msg[4:8])&0xffff != 1 {
 		t.Fatalf("pool destroy wrong wire request: %x", msg)
 	}
-	if _, ok := ctx.objects[pool.ID()]; ok {
+	if ctx.object(pool.ID()) != nil {
 		t.Fatal("destroyed pool not unregistered")
 	}
 	// Direct dispatch wrapper drives an actual callback over the socket.
@@ -827,6 +827,19 @@ func TestBaseProxy_Ctx(t *testing.T) {
 	}
 }
 
+// objectCount requires objectsMu if concurrent operations can change the registry.
+func objectCount(ctx *Context) int {
+	count := len(ctx.objects)
+	for _, table := range [][]Proxy{ctx.initialObjects[:], ctx.denseObjects} {
+		for _, proxy := range table {
+			if proxy != nil {
+				count++
+			}
+		}
+	}
+	return count
+}
+
 func TestShmObjectsUnregisterAfterDestroy(t *testing.T) {
 	ctx := &Context{}
 	shm := &Shm{}
@@ -840,20 +853,20 @@ func TestShmObjectsUnregisterAfterDestroy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBuffer: %v", err)
 	}
-	if got := len(ctx.objects); got != 2 {
+	if got := objectCount(ctx); got != 2 {
 		t.Fatalf("registered SHM objects = %d, want 2", got)
 	}
 
 	if err := buf.Destroy(); err != nil {
 		t.Fatalf("Buffer.Destroy: %v", err)
 	}
-	if got := len(ctx.objects); got != 1 {
+	if got := objectCount(ctx); got != 1 {
 		t.Fatalf("registered objects after buffer destroy = %d, want 1", got)
 	}
 	if err := pool.Destroy(); err != nil {
 		t.Fatalf("ShmPool.Destroy: %v", err)
 	}
-	if got := len(ctx.objects); got != 0 {
+	if got := objectCount(ctx); got != 0 {
 		t.Fatalf("registered objects after pool destroy = %d, want 0", got)
 	}
 }
@@ -1700,7 +1713,7 @@ func TestContextRegisterConcurrent(t *testing.T) {
 	wg.Wait()
 
 	ctx.objectsMu.RLock()
-	got := len(ctx.objects)
+	got := objectCount(ctx)
 	ctx.objectsMu.RUnlock()
 	if got != count {
 		t.Fatalf("registered proxy count = %d, want %d", got, count)
@@ -1718,8 +1731,8 @@ func TestContextWithOperationAllowsReentrantStateChanges(t *testing.T) {
 	}
 	ctx.objectsMu.RLock()
 	defer ctx.objectsMu.RUnlock()
-	if len(ctx.objects) != 2 {
-		t.Fatalf("object count = %d, want 2", len(ctx.objects))
+	if objectCount(ctx) != 2 {
+		t.Fatalf("object count = %d, want 2", objectCount(ctx))
 	}
 }
 
@@ -1799,7 +1812,7 @@ func TestContextRoundTripUnregistersCallbacks(t *testing.T) {
 
 	ctx.objectsMu.RLock()
 	defer ctx.objectsMu.RUnlock()
-	if got := len(ctx.objects); got != 0 {
+	if got := objectCount(ctx); got != 0 {
 		t.Fatalf("object count after round trips = %d, want 0", got)
 	}
 }
@@ -1818,7 +1831,7 @@ func TestDisplayCreationUnregistersProxyAfterCanceledWrite(t *testing.T) {
 	}
 	ctx.objectsMu.RLock()
 	defer ctx.objectsMu.RUnlock()
-	if got := len(ctx.objects); got != 0 {
+	if got := objectCount(ctx); got != 0 {
 		t.Fatalf("registered objects after canceled creation = %d, want 0", got)
 	}
 }

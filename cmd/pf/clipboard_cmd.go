@@ -81,25 +81,81 @@ func writeClipboardSelection(ctx context.Context, openPF sessionOpener, out io.W
 	return writeClipboardText(out, value)
 }
 
-func writeHostClipboardSelection(ctx context.Context, out io.Writer, primary bool) error {
-	ctx = contextutil.Default(ctx)
+func openHostClipboard(ctx context.Context, policy perfuncted.TimeoutPolicy) (clipboard.Clipboard, error) {
 	if err := contextutil.ErrorWithCause(ctx); err != nil {
-		return err
+		return nil, err
 	}
-	policy := perfuncted.DefaultTimeoutPolicy
 	startup, cancelStartup := context.WithTimeout(contextutil.WithClipboardCommandStartup(ctx), policy.Startup)
 	backend, err := clipboard.OpenRuntimeContext(startup, env.Current())
 	startupErr := contextutil.ErrorWithCause(startup)
 	cancelStartup()
-	if backend != nil {
-		defer backend.Close()
-	}
 	if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
-		return ctxErr
+		if backend != nil {
+			_ = backend.Close()
+		}
+		return nil, ctxErr
 	}
 	if err = errors.Join(err, startupErr); err != nil {
-		return &perfuncted.CapabilityError{Capability: perfuncted.CapabilityClipboard, Operation: "open", Err: errors.Join(perfuncted.ErrUnavailable, err)}
+		if backend != nil {
+			_ = backend.Close()
+		}
+		return nil, &perfuncted.CapabilityError{Capability: perfuncted.CapabilityClipboard, Operation: "open", Err: errors.Join(perfuncted.ErrUnavailable, err)}
 	}
+	return backend, nil
+}
+
+func setHostX11Clipboard(ctx context.Context, value string) error {
+	ctx = contextutil.Default(ctx)
+	policy := perfuncted.DefaultTimeoutPolicy
+	if executable := contextutil.ClipboardOwnerExecutable(withCLIClipboardOwner(ctx)); executable != "" {
+		writeCtx, cancel := context.WithTimeout(ctx, policy.Medium)
+		handled, err := clipboard.TryX11ClipboardOwner(writeCtx, executable, value)
+		cancel()
+		if handled {
+			if err != nil {
+				return &perfuncted.OperationError{Capability: perfuncted.CapabilityClipboard, Operation: "set", Err: err}
+			}
+			return nil
+		}
+	}
+	backend, err := openHostClipboard(ctx, policy)
+	if err != nil {
+		return err
+	}
+	defer backend.Close()
+	writeCtx, cancelWrite := context.WithTimeout(ctx, policy.Medium)
+	defer cancelWrite()
+	if ctxErr := contextutil.ErrorWithCause(writeCtx); ctxErr != nil {
+		return ctxErr
+	}
+	if err = backend.Set(writeCtx, value); err != nil {
+		err = &perfuncted.OperationError{Capability: perfuncted.CapabilityClipboard, Operation: "set", Err: err}
+	}
+	if ctxErr := contextutil.ErrorWithCause(writeCtx); ctxErr != nil {
+		return errors.Join(ctxErr, err)
+	}
+	return err
+}
+
+func setHostWaylandClipboard(ctx context.Context, value string) (bool, error) {
+	policy := perfuncted.DefaultTimeoutPolicy
+	writeCtx, cancel := context.WithTimeout(withCLIClipboardOwner(ctx), min(policy.Startup, policy.Medium))
+	defer cancel()
+	handled, err := clipboard.TryVerifiedWaylandOwner(writeCtx, env.Current(), value)
+	if !handled || err == nil {
+		return handled, err
+	}
+	return true, &perfuncted.OperationError{Capability: perfuncted.CapabilityClipboard, Operation: "set", Err: err}
+}
+
+func writeHostClipboardSelection(ctx context.Context, out io.Writer, primary bool) error {
+	ctx = contextutil.Default(ctx)
+	policy := perfuncted.DefaultTimeoutPolicy
+	backend, err := openHostClipboard(ctx, policy)
+	if err != nil {
+		return err
+	}
+	defer backend.Close()
 	operation, read := "get", backend.Get
 	if primary {
 		operation = "get-primary"
