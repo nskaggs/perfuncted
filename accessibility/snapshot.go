@@ -75,7 +75,7 @@ func (b *dbusBackend) Snapshot(ctx context.Context, root NodeID, opts SnapshotOp
 			},
 			seen: make(map[NodeID]struct{}, initialNodes),
 		}
-		rootNode, err := walker.walk(ctx, root, NodeID{}, 0)
+		rootNode, err := walker.walk(ctx, root)
 		if errors.Is(err, ErrStaleGeneration) || errors.Is(walker.err, ErrStaleGeneration) {
 			if requestedRoot == (NodeID{}) {
 				continue
@@ -1297,15 +1297,15 @@ type freshSnapshotBackend interface {
 	childrenFresh(context.Context, NodeID) ([]objectRef, error)
 }
 
-func (w *snapshotWalker) walk(ctx context.Context, id, parent NodeID, depth int) (Node, error) {
+func (w *snapshotWalker) walk(ctx context.Context, id NodeID) (Node, error) {
 	var pending snapshotChildrenRead
 	if w.opts.Fresh {
 		// Retire pending metadata if traversal exits before the next sibling.
 		walkCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		return w.walkNode(walkCtx, id, parent, depth, &pending)
+		return w.walkNode(walkCtx, id, NodeID{}, 0, &pending)
 	}
-	return w.walkNode(ctx, id, parent, depth, &pending)
+	return w.walkNode(ctx, id, NodeID{}, 0, &pending)
 }
 
 func (w *snapshotWalker) walkNode(ctx context.Context, id, parent NodeID, depth int, pending *snapshotChildrenRead) (Node, error) { //nolint:gocyclo // one node visit commits bounds, cache policy, and subtree completeness together.
@@ -1377,20 +1377,28 @@ func (o SnapshotOptions) skipRole(role string) bool {
 	return false
 }
 
-func (w *snapshotWalker) walkChildren(ctx context.Context, node *Node, id NodeID, depth int, pending *dbus.Call) error {
-	var children []objectRef
-	var err error
+func (w *snapshotWalker) snapshotChildren(ctx context.Context, id NodeID, pending *dbus.Call) ([]objectRef, error) {
 	if pending != nil {
-		children, err = w.backend.(*dbusBackend).finishChildren(id, <-pending.Done)
-	} else if w.opts.Fresh {
-		if fresh, ok := w.backend.(freshSnapshotBackend); ok {
-			children, err = fresh.childrenFresh(ctx, id)
-		} else {
-			children, err = w.backend.children(ctx, id)
+		backend, ok := w.backend.(*dbusBackend)
+		if !ok {
+			return nil, fmt.Errorf("accessibility: pending children require D-Bus backend")
 		}
-	} else {
-		children, err = w.backend.children(ctx, id)
+		return backend.finishChildren(id, <-pending.Done)
 	}
+	if w.opts.Fresh {
+		if fresh, ok := w.backend.(freshSnapshotBackend); ok {
+			return fresh.childrenFresh(ctx, id)
+		}
+	}
+	return w.backend.children(ctx, id)
+}
+
+func (w *snapshotWalker) canPrefetchSibling(depth, index, count int) bool {
+	return w.opts.Fresh && depth < w.opts.MaxDepth && w.opts.MaxNodes-len(w.snapshot.Nodes) >= 2 && index+1 < count
+}
+
+func (w *snapshotWalker) walkChildren(ctx context.Context, node *Node, id NodeID, depth int, pending *dbus.Call) error {
+	children, err := w.snapshotChildren(ctx, id, pending)
 	if err != nil {
 		if errors.Is(err, ErrStaleGeneration) {
 			w.err = err
@@ -1414,7 +1422,7 @@ func (w *snapshotWalker) walkChildren(ctx context.Context, node *Node, id NodeID
 		if childID == prefetched.id {
 			next.metadata = prefetched.reads
 		}
-		if w.opts.Fresh && depth < w.opts.MaxDepth && w.opts.MaxNodes-len(w.snapshot.Nodes) >= 2 && i+1 < len(children) {
+		if w.canPrefetchSibling(depth, i, len(children)) {
 			following := children[i+1]
 			if following != childRef {
 				next.next = following

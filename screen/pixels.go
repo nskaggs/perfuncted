@@ -98,6 +98,7 @@ func decodeBGRARect(data []byte, w, h, stride int, rect image.Rectangle) *image.
 	return decodeBGRARectInto(data, w, h, stride, rect, nil)
 }
 
+//nolint:gocyclo // Keep packed decoding, bounds and scratch-buffer reuse together on the measured hot path.
 func decodeBGRARectInto(data []byte, w, h, stride int, rect image.Rectangle, buffer *[]byte) *image.RGBA {
 	if len(data) == 0 || w <= 0 || h <= 0 || stride <= 0 {
 		return image.NewRGBA(image.Rect(0, 0, 0, 0))

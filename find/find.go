@@ -1259,6 +1259,8 @@ func packedBufferSize(bounds image.Rectangle, stride int) (int, bool) {
 // target. A backend that verifies capture geometry maps the match into desktop
 // coordinates. With an empty rect the result uses the full image's coordinates.
 // Tolerance is applied per channel: |r-r'| ≤ tol && |g-g'| ≤ tol && |b-b'| ≤ tol.
+//
+//nolint:gocyclo // Keep the exact and tolerance scan paths with bounds validation in the measured search routine.
 func FindColor(ctx context.Context, sc Screenshotter, rect image.Rectangle, target color.RGBA, tolerance int) (image.Point, error) { //nolint:revive // exported API name is intentional
 	ctx = contextutil.Default(ctx)
 	if err := checkAvailable(sc); err != nil {

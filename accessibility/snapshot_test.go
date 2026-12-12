@@ -2351,7 +2351,7 @@ func newSyntheticTreeWalker(opts SnapshotOptions) *snapshotWalker {
 	return &snapshotWalker{backend: r, opts: opts, snapshot: Snapshot{Nodes: make([]Node, 0)}, seen: make(map[NodeID]struct{})}
 }
 func runSyntheticWalk(w *snapshotWalker) (Node, error) {
-	return w.walk(context.Background(), NodeID{BusName: "org.synthetic.App", ObjectPath: "/root", Generation: 7}, NodeID{}, 0)
+	return w.walk(context.Background(), NodeID{BusName: "org.synthetic.App", ObjectPath: "/root", Generation: 7})
 }
 
 type snapshotReaderWithoutFreshMethods struct{ reader *syntheticTreeReader }
@@ -2381,7 +2381,7 @@ func TestSnapshotWalkerRejectsEntryAtNodeLimit(t *testing.T) {
 	w := newSyntheticTreeWalker(SnapshotOptions{MaxNodes: 1, MaxDepth: 8})
 	id := NodeID{BusName: "org.synthetic.App", ObjectPath: "/root", Generation: 7}
 	w.snapshot.Nodes = []Node{{ID: id}}
-	if _, err := w.walk(context.Background(), id, NodeID{}, 0); err == nil || !w.snapshot.Truncated {
+	if _, err := w.walk(context.Background(), id); err == nil || !w.snapshot.Truncated {
 		t.Fatalf("walker accepted a node beyond its bound: err=%v snapshot=%+v", err, w.snapshot)
 	}
 }
@@ -2393,7 +2393,7 @@ func TestSnapshotWalkerPropagatesCancellationAfterProviderRead(t *testing.T) {
 	defer cancel()
 	reader.afterRead = cancel
 	id := NodeID{BusName: "org.synthetic.App", ObjectPath: "/root", Generation: 7}
-	if _, err := w.walk(ctx, id, NodeID{}, 0); !errors.Is(err, context.Canceled) {
+	if _, err := w.walk(ctx, id); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation during provider response was hidden: %v", err)
 	}
 	if len(w.snapshot.Nodes) != 1 {
@@ -2408,7 +2408,7 @@ func TestSnapshotWalkerPropagatesCancellationAtChildBoundary(t *testing.T) {
 	defer cancel()
 	reader.beforeRef = cancel
 	id := NodeID{BusName: "org.synthetic.App", ObjectPath: "/root", Generation: 7}
-	if _, err := w.walk(ctx, id, NodeID{}, 0); !errors.Is(err, context.Canceled) {
+	if _, err := w.walk(ctx, id); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation before child read was hidden: %v", err)
 	}
 	if len(w.snapshot.Nodes) != 1 {
@@ -2542,7 +2542,7 @@ func TestSnapshotWalkerRejectsCanceledReadsBeforeAnyBackendWork(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	id := NodeID{BusName: "org.synthetic.App", ObjectPath: "/root", Generation: 7}
-	if _, err := w.walk(ctx, id, NodeID{}, 0); !errors.Is(err, context.Canceled) {
+	if _, err := w.walk(ctx, id); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled snapshot walked: %v", err)
 	}
 	reader, ok := w.backend.(*syntheticTreeReader)

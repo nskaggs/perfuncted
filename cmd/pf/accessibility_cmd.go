@@ -381,8 +381,8 @@ func listAccessibleApplications(ctx context.Context, open sessionOpener, out io.
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
-	applications, err := pf.Accessibility().WithContext(ctx).Applications()
+	defer pf.Close()                                                        //nolint:contextcheck // Session cleanup must complete after caller cancellation.
+	applications, err := pf.Accessibility().WithContext(ctx).Applications() //nolint:contextcheck // WithContext(ctx) already binds the caller context to the bundle.
 	if err != nil {
 		return err
 	}

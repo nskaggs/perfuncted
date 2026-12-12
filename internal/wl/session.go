@@ -218,7 +218,8 @@ func (ctx *Context) syncUnpublished(cancel context.Context, requests, rights []b
 	PutUint32(syncRequest[:], 1) // wl_display
 	PutUint32(syncRequest[4:], 12<<16)
 	PutUint32(syncRequest[8:], cb.ID())
-	request := append(requests, syncRequest[:]...)
+	requests = append(requests, syncRequest[:]...)
+	request := requests
 
 	stop := context.AfterFunc(cancel, func() { _ = ctx.Close() })
 	defer func() {
@@ -344,7 +345,8 @@ func (s *Session) addGlobal(ev GlobalEvent) {
 	canonical.globalsRevision++
 	globals := canonical.globals
 	if n := len(globals); n == 0 || ev.Name > globals[n-1].Name {
-		canonical.globals = append(globals, ev)
+		globals = append(globals, ev)
+		canonical.globals = globals
 		return
 	}
 	i, found := slices.BinarySearchFunc(globals, ev.Name, compareGlobalName)

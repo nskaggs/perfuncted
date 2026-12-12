@@ -67,8 +67,8 @@ func serveWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 	var stopReady func() bool
 	if status.Mode()&os.ModeSocket != 0 {
 		deadline, _ := setup.Deadline()
-		if err := ready.SetReadDeadline(deadline); err != nil {
-			return err
+		if deadlineErr := ready.SetReadDeadline(deadline); deadlineErr != nil {
+			return deadlineErr
 		}
 		stopReady = context.AfterFunc(setup, func() { _ = ready.Close() })
 		defer stopReady()
@@ -78,9 +78,9 @@ func serveWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 		if status.Mode()&os.ModeSocket == 0 {
 			return errors.New("clipboard owner: readiness socket required")
 		}
-		size, err := readVerifiedOwnerInputSize(ready)
-		if err != nil {
-			return err
+		size, sizeErr := readVerifiedOwnerInputSize(ready)
+		if sizeErr != nil {
+			return sizeErr
 		}
 		readBody := func() error {
 			var bodyErr error
@@ -92,15 +92,15 @@ func serveWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 		// streams. Admission and publication still require the exact body.
 		if size > 64<<10 {
 			afterRegistryRequest = readBody
-		} else if err := readBody(); err != nil {
-			return err
+		} else if readErr := readBody(); readErr != nil {
+			return readErr
 		}
 	} else if prepare {
 		if status.Mode()&os.ModeSocket == 0 {
 			return errors.New("clipboard owner: readiness socket required")
 		}
-		if err := waitForClipboardOwnerPermission(setup, ready, clipboardOwnerConnect); err != nil {
-			return err
+		if connectErr := waitForClipboardOwnerPermission(setup, ready, clipboardOwnerConnect); connectErr != nil {
+			return connectErr
 		}
 	}
 	var s *wl.Session
@@ -120,8 +120,8 @@ func serveWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 			_, err = ready.Write([]byte{clipboardOwnerUnsupported})
 			return err
 		}
-		if _, err := ready.Write([]byte{clipboardOwnerPublish}); err != nil {
-			return err
+		if _, writeErr := ready.Write([]byte{clipboardOwnerPublish}); writeErr != nil {
+			return writeErr
 		}
 	}
 	if clipboard == nil {
@@ -143,8 +143,8 @@ func serveWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 	s.Ctx.Register(source)
 	requests = appendClipboardPublish(requests, manager.ID(), device.ID(), source.ID())
 	if status.Mode()&os.ModeSocket != 0 {
-		if err := waitForClipboardOwnerPermission(setup, ready, clipboardOwnerPublish); err != nil {
-			return err
+		if publishErr := waitForClipboardOwnerPermission(setup, ready, clipboardOwnerPublish); publishErr != nil {
+			return publishErr
 		}
 	}
 	if verify {
@@ -241,25 +241,25 @@ func waitForClipboardOwnerPermission(ctx context.Context, ready *os.File, allow 
 	return ctx.Err()
 }
 
-func appendClipboardRequest(dst []byte, object, opcode, value uint32) []byte {
+func appendClipboardRequest(dst []byte, object, value uint32) []byte {
 	var request [12]byte
 	wl.PutUint32(request[:4], object)
-	wl.PutUint32(request[4:8], 12<<16|opcode)
+	wl.PutUint32(request[4:8], 12<<16)
 	wl.PutUint32(request[8:], value)
 	return append(dst, request[:]...)
 }
 
 func appendClipboardPublish(dst []byte, manager, device, source uint32) []byte {
-	dst = appendClipboardRequest(dst, manager, 0, source) // create_data_source
+	dst = appendClipboardRequest(dst, manager, source) // create_data_source
 	for _, mime := range clipboardTextTypes {
 		size := (len(mime) + 4) &^ 3
-		dst = appendClipboardRequest(dst, source, 0, uint32(len(mime)+1)) // offer
+		dst = appendClipboardRequest(dst, source, uint32(len(mime)+1)) // offer
 		wl.PutUint32(dst[len(dst)-8:], uint32(12+size)<<16)
 		start := len(dst)
 		dst = append(dst, make([]byte, size)...)
 		copy(dst[start:], mime)
 	}
-	return appendClipboardRequest(dst, device, 0, source) // set_selection
+	return appendClipboardRequest(dst, device, source) // set_selection
 }
 
 type clipboardOwnerDevice struct {
@@ -346,7 +346,7 @@ func (s *clipboardOwnerSource) onEvent(opcode uint32, fd int, data []byte) {
 	case s.transfers <- struct{}{}:
 		if probe := s.probePipe.Load(); probe != nil {
 			var received unix.Stat_t
-			if unix.Fstat(fd, &received) == nil && uint64(received.Ino) == probe.inode && uint64(received.Dev) == probe.device {
+			if unix.Fstat(fd, &received) == nil && received.Ino == probe.inode && received.Dev == probe.device {
 				s.probeServed = true
 				s.probePipe.Store(nil)
 				// This is the verifier's own nonblocking pipe. Writes

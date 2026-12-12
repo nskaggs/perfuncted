@@ -93,6 +93,8 @@ func OpenRuntime(rt env.Runtime) (Lister, error) {
 
 // OpenRuntimeContext opens the output backend for rt while honoring ctx during
 // context-aware transport setup.
+//
+//nolint:gocyclo // Backend routing keeps explicit selection and fallback ordering together.
 func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Lister, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {

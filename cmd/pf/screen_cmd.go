@@ -758,13 +758,13 @@ goes to stderr.`,
 func writeRegionScreenshot(ctx context.Context, cmd *cobra.Command, pf *perfuncted.Session, rect image.Rectangle, out string, inFlatpak bool) error {
 	bundle := pf.Screen().WithContext(ctx)
 	if out == "-" {
-		img, err := bundle.Grab(rect)
+		img, err := bundle.Grab(rect) //nolint:contextcheck // The screen bundle already carries ctx.
 		if err != nil {
 			return err
 		}
 		return captureutil.EncodePNG(ctx, cmd.OutOrStdout(), img)
 	}
-	if err := bundle.CaptureRegion(rect, out); err != nil {
+	if err := bundle.CaptureRegion(rect, out); err != nil { //nolint:contextcheck // The screen bundle already carries ctx.
 		return err
 	}
 	return writeScreenshotFileResult(cmd, out, inFlatpak)

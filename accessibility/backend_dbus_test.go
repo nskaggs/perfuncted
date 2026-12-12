@@ -777,7 +777,7 @@ func TestSnapshotWalkerBoundsDepthNodesAndCycles(t *testing.T) {
 		generation: root.Generation,
 	}
 	walker := snapshotWalker{backend: fake, opts: SnapshotOptions{MaxDepth: 1, MaxNodes: 10, MaxTextBytes: 10}, snapshot: Snapshot{}, seen: map[NodeID]struct{}{}}
-	if _, err := walker.walk(context.Background(), root, NodeID{}, 0); err != nil {
+	if _, err := walker.walk(context.Background(), root); err != nil {
 		t.Fatalf("walk = %v", err)
 	}
 	if len(walker.snapshot.Nodes) != 2 || !walker.snapshot.Truncated {
@@ -792,7 +792,7 @@ func TestSnapshotWalkerRecordsChildReadWarnings(t *testing.T) {
 	root := NodeID{BusName: "b", ObjectPath: "/root", Generation: 1}
 	fake := walkerFake{nodes: map[NodeID]Node{root: {ID: root, ChildCount: 1}}, child: map[NodeID][]objectRef{root: {{BusName: "b", ObjectPath: "/missing"}}}, generation: root.Generation}
 	walker := snapshotWalker{backend: fake, opts: SnapshotOptions{MaxDepth: 4, MaxNodes: 4, MaxTextBytes: 10}, snapshot: Snapshot{}, seen: map[NodeID]struct{}{}}
-	if _, err := walker.walk(context.Background(), root, NodeID{}, 0); err != nil {
+	if _, err := walker.walk(context.Background(), root); err != nil {
 		t.Fatalf("walk = %v", err)
 	}
 	if len(walker.snapshot.Warnings) != 1 {
@@ -812,7 +812,7 @@ func TestSnapshotWalkerRejectsShortChildListAsIncomplete(t *testing.T) {
 		generation: root.Generation,
 	}
 	walker := snapshotWalker{backend: fake, opts: SnapshotOptions{MaxDepth: 4, MaxNodes: 4, MaxTextBytes: 32}, snapshot: Snapshot{}, seen: map[NodeID]struct{}{}}
-	if _, err := walker.walk(context.Background(), root, NodeID{}, 0); err != nil {
+	if _, err := walker.walk(context.Background(), root); err != nil {
 		t.Fatalf("walk = %v", err)
 	}
 	if !walker.snapshot.Truncated {
@@ -847,7 +847,7 @@ func TestSnapshotWalkerSkipsConfiguredRoleSubtree(t *testing.T) {
 		snapshot: Snapshot{},
 		seen:     map[NodeID]struct{}{},
 	}
-	if _, err := walker.walk(context.Background(), root, NodeID{}, 0); err != nil {
+	if _, err := walker.walk(context.Background(), root); err != nil {
 		t.Fatalf("walk = %v", err)
 	}
 	if len(walker.snapshot.Nodes) != 3 {
@@ -868,7 +868,7 @@ func TestSnapshotWalkerHonorsCancellation(t *testing.T) {
 	cancel()
 	root := NodeID{BusName: "b", ObjectPath: "/root", Generation: 1}
 	walker := snapshotWalker{backend: walkerFake{nodes: map[NodeID]Node{root: {ID: root}}, generation: root.Generation}, opts: SnapshotOptions{MaxDepth: 1, MaxNodes: 1, MaxTextBytes: 1}, snapshot: Snapshot{}, seen: map[NodeID]struct{}{}}
-	if _, err := walker.walk(ctx, root, NodeID{}, 0); !errors.Is(err, context.Canceled) {
+	if _, err := walker.walk(ctx, root); !errors.Is(err, context.Canceled) {
 		t.Fatalf("walk error = %v", err)
 	}
 }
@@ -887,7 +887,7 @@ func TestSnapshotWalkerTagsChildrenWithCurrentGeneration(t *testing.T) {
 				generation: generation,
 			}
 			walker := snapshotWalker{backend: fake, opts: SnapshotOptions{MaxDepth: 4, MaxNodes: 4, MaxTextBytes: 32}, snapshot: Snapshot{}, seen: map[NodeID]struct{}{}}
-			if _, err := walker.walk(context.Background(), root, NodeID{}, 0); err != nil {
+			if _, err := walker.walk(context.Background(), root); err != nil {
 				t.Fatalf("walk = %v", err)
 			}
 			if len(walker.snapshot.Nodes) != 2 || len(walker.snapshot.Nodes[0].Children) != 1 {

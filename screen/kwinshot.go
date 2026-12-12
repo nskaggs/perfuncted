@@ -146,8 +146,11 @@ func newKWinShotBackendContext(ctx context.Context, addr string, registry *wl.Se
 		defer cancel()
 		topology := beginKWinAreaCheck(monitorCtx, registry, *areaRequest)
 		backend, err := finishKWinShotBackend(ctx, addr, grabRequest, hashRequest, topology)
-		if err == nil && backend.transport.(*kwinDBusTransport).waitArea != nil {
-			registry = nil // The retained monitor now owns the connection.
+		if err == nil {
+			transport, ok := backend.transport.(*kwinDBusTransport)
+			if ok && transport.waitArea != nil {
+				registry = nil // The retained monitor now owns the connection.
+			}
 		}
 		return backend, err
 	}
@@ -184,7 +187,7 @@ func finishKWinShotBackend(ctx context.Context, addr string, grabRequest, hashRe
 	select {
 	case check := <-topology:
 		transport.startupArea = &check
-		defer func() {
+		defer func() { //nolint:contextcheck // Close the unused monitor even if the discovery context is canceled.
 			transport.startupArea = nil
 			if transport.waitArea == nil {
 				_ = check.monitor.Close()
@@ -263,6 +266,8 @@ func (b *KWinShotBackend) GrabFullHash(ctx context.Context) (uint32, error) {
 }
 
 // GrabRegionHash computes the canonical CRC32 fingerprint of captured pixels.
+//
+//nolint:gocyclo // One capture operation owns the fast hash and fallback paths.
 func (b *KWinShotBackend) GrabRegionHash(ctx context.Context, rect image.Rectangle) (uint32, error) {
 	if rect != (image.Rectangle{}) && rect.Empty() {
 		return 0, fmt.Errorf("screen/kwin: invalid empty capture region %v", rect)
@@ -363,11 +368,12 @@ func beginKWinAreaCheck(ctx context.Context, registry *wl.Session, rect image.Re
 			case <-ctx.Done():
 			}
 		}
-		_ = monitor.Close()
+		_ = monitor.Close() //nolint:contextcheck // The monitor must be closed even when its caller has canceled.
 	}()
 	return result
 }
 
+//nolint:gocyclo // The aligned capture must preserve the topology, peer identity and capture validation sequence.
 func (t *kwinDBusTransport) captureAlignedArea(ctx context.Context, check *kwinAreaCheck) image.Image {
 	if !check.peerChecked {
 		peer, err := check.monitor.PeerPID()

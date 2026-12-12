@@ -390,6 +390,7 @@ func (c *extCmdClipboard) GetPrimary(ctx context.Context) (string, error) {
 	return c.getSelection(ctx, c.primaryCmd, true)
 }
 
+//nolint:gocyclo // Selection routing preserves backend availability, bounded reads and fallback order.
 func (c *extCmdClipboard) getSelection(ctx context.Context, args []string, primary bool) (string, error) {
 	ctx = contextutil.Default(ctx)
 	if observer := c.wayland.Load(); c.nativeWaylandReads && observer != nil && ctx.Err() == nil {

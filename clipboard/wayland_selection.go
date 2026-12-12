@@ -313,8 +313,8 @@ func receiveWaylandClipboardWithPipe(ctx context.Context, receive func(context.C
 	defer reader.Close()
 	defer writer.Close()
 	if bindWriter != nil {
-		if err := bindWriter(writer); err != nil {
-			return err
+		if bindErr := bindWriter(writer); bindErr != nil {
+			return bindErr
 		}
 	}
 
@@ -386,12 +386,17 @@ func readLargeWaylandClipboardText(reader *os.File, prefix []byte) (string, erro
 // readMappedWaylandClipboardText reserves bounded staging space without
 // charging the full selection limit to the heap of a resident library caller.
 // The returned string owns a copy of just the bytes that arrived.
-func readMappedWaylandClipboardText(reader *os.File, prefix []byte) (string, error) {
+func readMappedWaylandClipboardText(reader *os.File, prefix []byte) (text string, resultErr error) {
 	data, err := unix.Mmap(-1, 0, maxExternalClipboardBytes+1, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
 	if err != nil {
 		return readLargeWaylandClipboardText(reader, prefix)
 	}
-	defer unix.Munmap(data)
+	defer func() {
+		if unmapErr := unix.Munmap(data); unmapErr != nil {
+			text = ""
+			resultErr = errors.Join(resultErr, unmapErr)
+		}
+	}()
 	n, err := fillWaylandClipboardBuffer(reader, data, prefix)
 	if err != nil {
 		return "", err

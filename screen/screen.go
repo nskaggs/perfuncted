@@ -111,6 +111,8 @@ func OpenRuntime(rt env.Runtime) (Screenshotter, error) { //nolint:gocyclo
 
 // OpenRuntimeContext opens the screenshot backend for rt while honoring ctx
 // during context-aware transport setup.
+//
+//nolint:gocyclo // Backend routing and transfer of registry ownership must preserve the explicit fallback order.
 func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Screenshotter, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -288,7 +290,7 @@ func checkKWinShot(ctx context.Context, rt env.Runtime, kind compositor.Session)
 		r.Reason = "native capture probe failed: " + err.Error()
 		return r
 	}
-	b.Close()
+	b.Close() //nolint:contextcheck // The probe owns the backend and must close it even after timeout.
 	r.Available = true
 	r.Reason = "org.kde.KWin on session bus"
 	return r

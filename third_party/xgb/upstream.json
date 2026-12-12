@@ -30,6 +30,7 @@
     "022-batch-root-child-attributes.patch",
     "023-prefetch-root-membership.patch",
     "024-track-server-property-notifications.patch",
-    "025-prefetch-exact-root-child.patch"
+    "025-prefetch-exact-root-child.patch",
+    "026-reconcile-checked-reply-performance.patch"
   ]
 }

@@ -261,7 +261,7 @@ type kwinScriptOptions struct {
 //nolint:gocyclo // The script transaction owns load, start, replies, cancellation and bounded unload ordering.
 func (k *KWinScriptManager) runScriptTransaction(ctx context.Context, options kwinScriptOptions, buildJS func(destination, iface string) string) (result string, resultErr error) {
 	ctx = contextutil.Default(ctx)
-	startup := ctx
+	startup := ctx //nolint:contextcheck // A reusable close script intentionally uses the startup context established by its owning workflow.
 	if options.closeScript != nil {
 		startup = options.closeScript.startup
 	}
@@ -484,6 +484,7 @@ type kwinWindowRow struct {
 	KWinFrameCaptureEligible bool    `json:"frame_capture_eligible"`
 }
 
+//nolint:gocyclo // Validate each decoded window field before returning a complete inventory.
 func parseKWinWindowList(data string) ([]Info, error) {
 	encoded := []byte(data)
 	var rows []kwinWindowRow
@@ -746,8 +747,8 @@ func (k *KWinScriptManager) RefreshWindowSelection(ctx context.Context, activeOn
 		}
 		if len(ids) != 0 {
 			var currentOwner string
-			if err := k.conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, kwinScriptSvc).Store(&currentOwner); err != nil {
-				return "", fmt.Errorf("window/kwinscript: resolve compositor owner: %w", err)
+			if ownerErr := k.conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, kwinScriptSvc).Store(&currentOwner); ownerErr != nil {
+				return "", fmt.Errorf("window/kwinscript: resolve compositor owner: %w", ownerErr)
 			}
 			if currentOwner != owner {
 				return "", fmt.Errorf("window/kwinscript: compositor owner changed during discovery")

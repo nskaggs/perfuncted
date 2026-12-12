@@ -215,6 +215,8 @@ func (s *state) GetPixel(
 }
 
 // GetMultiplePixels returns pixels at points in the same order.
+//
+//nolint:gocyclo // Point sampling shares one capture and preserves input order and cancellation.
 func (s *state) GetMultiplePixels(
 	ctx context.Context,
 	points []image.Point,

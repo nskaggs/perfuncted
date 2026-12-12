@@ -263,13 +263,14 @@ func (ctx *Context) object(id uint32) Proxy {
 }
 
 func (ctx *Context) storeObject(id uint32, proxy Proxy) {
-	if id == 2 || id == 3 {
+	switch {
+	case id == 2 || id == 3:
 		ctx.initialObjects[id-2] = proxy
-	} else if id < uint32(len(ctx.denseObjects)) {
+	case id < uint32(len(ctx.denseObjects)):
 		ctx.denseObjects[id] = proxy
-	} else if proxy == nil {
+	case proxy == nil:
 		delete(ctx.objects, id)
-	} else {
+	default:
 		if ctx.objects == nil {
 			ctx.objects = make(map[uint32]Proxy)
 		}
@@ -559,10 +560,7 @@ func (ctx *Context) dispatchContext(cancel context.Context, callback *roundTripC
 func (ctx *Context) dispatchThrough(cancel context.Context, callback *roundTripCallback, done func() bool) error {
 	finish := interruptSocketIO(cancel, ctx.conn.SetReadDeadline)
 	var err error
-	for {
-		if (callback != nil && callback.done) || (done != nil && done()) {
-			break
-		}
+	for (callback == nil || !callback.done) && (done == nil || !done()) {
 		err = ctx.dispatch()
 		if err != nil || (callback == nil && done == nil) || cancel.Err() != nil {
 			break

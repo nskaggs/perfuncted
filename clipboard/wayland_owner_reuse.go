@@ -39,6 +39,7 @@ func (o *reusableWaylandOwner) extendLease(deadline time.Time) {
 	})
 }
 
+//nolint:gocyclo // The publication transaction couples owner identity, observer proof, fallback verification and retirement.
 func (c *extCmdClipboard) setWithReusableWaylandOwner(ctx context.Context, text string) (bool, error) {
 	socket, err := os.Stat(c.waylandSocket)
 	if err != nil || !os.SameFile(c.observerSocketInfo, socket) {
@@ -102,17 +103,17 @@ func (c *extCmdClipboard) setWithReusableWaylandOwner(ctx context.Context, text 
 		}()
 		initial = observer.device.updates
 	}
-	if err := ready.Err(); err != nil {
-		return true, fmt.Errorf("clipboard set: %w", err)
+	if readyErr := ready.Err(); readyErr != nil {
+		return true, fmt.Errorf("clipboard set: %w", readyErr)
 	}
 	submitted, err = owner.publish(ready, text)
 	if err != nil {
 		return true, fmt.Errorf("clipboard set: reusable native owner: %w", err)
 	}
-	if observer != nil && !(observer.device.waitForWrite(ready, observer.session, initial, text) &&
-		(observer.socket == nil || observer.valid())) {
-		if err := c.waitWaylandContent(ready, text); err != nil {
-			return true, fmt.Errorf("clipboard set: reusable native owner selection was not verified: %w", err)
+	if observer != nil && (!observer.device.waitForWrite(ready, observer.session, initial, text) ||
+		(observer.socket != nil && !observer.valid())) {
+		if verifyErr := c.waitWaylandContent(ready, text); verifyErr != nil {
+			return true, fmt.Errorf("clipboard set: reusable native owner selection was not verified: %w", verifyErr)
 		}
 		// Helper verification cannot renew the failed native observer.
 		observer.socket = nil
@@ -204,6 +205,7 @@ func ServeVerifiedReusableWaylandOwner(ctx context.Context, socket string, contr
 	return serveReusableWaylandOwner(ctx, socket, control, true)
 }
 
+//nolint:gocyclo // The protocol loop keeps admission, cancellation and publication ordering in one owner lifetime.
 func serveReusableWaylandOwner(ctx context.Context, socket string, control *os.File, verify bool) error {
 	defer control.Close()
 	status, err := control.Stat()
@@ -275,7 +277,7 @@ func serveReusableWaylandOwner(ctx context.Context, socket string, control *os.F
 			server.pending = nil
 			// Verification dispatches source and observer events on this same
 			// connection, so start it after the sync callback has returned.
-			server.publish(request.ctx, request.payload, request.result)
+			server.publish(request.ctx, request.payload, request.result) //nolint:contextcheck // The pending request carries its authenticated caller context; it must not inherit the reusable server lifetime.
 		}
 	}
 	return device.err
@@ -292,7 +294,7 @@ func (o *reusableOwnerServer) readControl(ctx context.Context, control *os.File)
 		if err != nil {
 			return
 		}
-		if err := control.SetReadDeadline(time.Time{}); err != nil {
+		if deadlineErr := control.SetReadDeadline(time.Time{}); deadlineErr != nil {
 			return
 		}
 		result := make(chan bool, 1)
@@ -356,7 +358,7 @@ func (o *reusableOwnerServer) enqueue(ctx context.Context, requests []byte, done
 		done()
 	})
 	o.session.Ctx.Register(callback)
-	requests = appendClipboardRequest(requests, 1, 0, callback.ID()) // wl_display.sync
+	requests = appendClipboardRequest(requests, 1, callback.ID()) // wl_display.sync
 	if err := o.session.Ctx.WriteMsgContext(ctx, requests, nil); err != nil {
 		o.session.Ctx.Unregister(callback)
 		return err
@@ -370,7 +372,7 @@ func (o *reusableOwnerServer) publish(ctx context.Context, payload []byte, resul
 		return
 	}
 	source := &clipboardOwnerSource{data: payload, transfers: o.slots, shared: &o.active}
-	source.OnEvent = func(opcode uint32, fd int, data []byte) {
+	source.OnEvent = func(opcode uint32, fd int, data []byte) { //nolint:contextcheck // A source-retirement event belongs to the device lifetime, not the already completed publication request.
 		source.onEvent(opcode, fd, data)
 		if source.canceled {
 			var request [8]byte

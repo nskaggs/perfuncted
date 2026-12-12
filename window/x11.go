@@ -883,6 +883,8 @@ func (b *X11Backend) clientWindowIDs(ctx context.Context, readFocus bool) ([]xpr
 
 // containsClientWindow checks every page and can retain a complete bounded list.
 // Single-page membership allows the caller to use a prefetched identity.
+//
+//nolint:gocyclo // Membership checking preserves the ordered EWMH, cached and root-tree evidence paths.
 func (b *X11Backend) containsClientWindow(ctx context.Context, target xproto.Window, first x11.GetPropertyCookie, inlinePage *xproto.CompletedProperty, members *[]xproto.Window) (x11ClientMembership, error) {
 	var tree x11.QueryTreeCookie
 	var attributes xproto.GetWindowAttributesCookie
@@ -924,8 +926,8 @@ func (b *X11Backend) containsClientWindow(ctx context.Context, target xproto.Win
 	}
 	if !present {
 		if native {
-			found, err := b.containsRootClient(ctx, conn, target, tree, attributes)
-			return x11ClientMembership{found: found, present: found}, err
+			found, membershipErr := b.containsRootClient(ctx, conn, target, tree, attributes)
+			return x11ClientMembership{found: found, present: found}, membershipErr
 		}
 		present, err = b.scanRootClients(ctx, nil, func(child xproto.Window) {
 			membership.found = membership.found || child == target
@@ -949,8 +951,8 @@ func (b *X11Backend) containsRootClient(ctx context.Context, conn *x11.XgbConnec
 	if root == nil || len(root.Children) > maxClientWindows {
 		return false, fmt.Errorf("window/x11: invalid root window tree")
 	}
-	if err := ctx.Err(); err != nil {
-		return false, err
+	if cancelErr := ctx.Err(); cancelErr != nil {
+		return false, cancelErr
 	}
 	if !slices.Contains(root.Children, target) {
 		return false, nil
@@ -1058,6 +1060,8 @@ func (b *X11Backend) requestClientList(offset uint32) x11.GetPropertyCookie {
 // Non-reparenting compositors can publish focus without an EWMH client list.
 // Inspect direct, mapped client windows only. Keep inactive clients in the
 // snapshot so a focus change cannot be mistaken for a closed dialog.
+//
+//nolint:gocyclo // Tree traversal preserves bounded request batches, cancellation and completeness.
 func (b *X11Backend) scanRootClients(ctx context.Context, request x11.QueryTreeCookie, visit func(xproto.Window)) (bool, error) {
 	if request == nil {
 		request = b.conn.QueryTree(b.root)
@@ -1380,7 +1384,10 @@ func (b *X11Backend) endOperation() {
 }
 
 func (b *X11Backend) interruptInlineOperation(ctx context.Context) func() bool {
-	conn := b.conn.(*x11.XgbConnection)
+	conn, ok := b.conn.(*x11.XgbConnection)
+	if !ok {
+		return func() bool { return false }
+	}
 	if contextutil.BindSerialOperationAbort(ctx, conn) {
 		return func() bool { return true }
 	}
@@ -1601,6 +1608,7 @@ func (b *X11Backend) moveByID(ctx context.Context, id string, x, y int, validate
 		[]uint32{uint32(x), uint32(y)}).Check())
 }
 
+//nolint:gocyclo // Geometry mutation admission couples checked replies, identity and membership evidence without extra protocol round trips.
 func (b *X11Backend) checkGeometryTarget(ctx context.Context, win xproto.Window, validate func(Info) error, extra []xproto.PropertyRead, dst []x11.GetPropertyCookie) (x11.GetGeometryCookie, error) {
 	var first x11.GetPropertyCookie
 	var geometry x11.GetGeometryCookie
@@ -1623,10 +1631,10 @@ func (b *X11Backend) checkGeometryTarget(ctx context.Context, win xproto.Window,
 		count := 3 + copy(reads[3:], extra)
 		var inlineGeometry xproto.CompletedGeometry
 		if b.hasCachedClient(win, version, started) {
-			inline := count == 3 && conn.ReadInlineProperties(xproto.Drawable(win), reads[1:3], completed[:2], &inlineGeometry)
+			inlineRead := count == 3 && conn.ReadInlineProperties(xproto.Drawable(win), reads[1:3], completed[:2], &inlineGeometry)
 			var reply *xproto.GetGeometryReply
 			var err error
-			if inline {
+			if inlineRead {
 				reply, err = inlineGeometry.Reply()
 			} else {
 				geometry = conn.GetGeometryAndProperties(xproto.Drawable(win), reads[1:count], replies[1:count])
@@ -1639,11 +1647,11 @@ func (b *X11Backend) checkGeometryTarget(ctx context.Context, win xproto.Window,
 			}
 			if err == nil && reply != nil && version.Current() == started {
 				var info Info
-				if inline {
+				if inlineRead {
 					info = x11CompletedIdentity(win, &completed[0], &completed[1])
 				} else {
-					identity := x11IdentityRequest{pid: replies[1], class: replies[2]}
-					info = identity.read(win)
+					checkedIdentity := x11IdentityRequest{pid: replies[1], class: replies[2]}
+					info = checkedIdentity.read(win)
 				}
 				if err := validate(info); err != nil {
 					return nil, err
@@ -1723,7 +1731,10 @@ func (b *X11Backend) trackInlineRootChanges() {
 	// Later checked replies drain preceding property changes on this
 	// connection. The serial script needs no event consumer.
 	b.rootChangesOnce.Do(func() {
-		conn := b.conn.(*x11.XgbConnection)
+		conn, ok := b.conn.(*x11.XgbConnection)
+		if !ok {
+			return
+		}
 		version := conn.TrackProperties(b.root, b.atomNetClientList, b.atomNetSupported)
 		if conn.SelectRootProperties(b.root) == nil {
 			b.clientListVersion.Store(version)
@@ -1772,8 +1783,7 @@ func (b *X11Backend) moveManagedWindow(ctx context.Context, win xproto.Window, x
 	// Select NorthWest gravity, supply x and y, and identify the sender as a pager.
 	const flags = uint32(xproto.GravityNorthWest) | 1<<8 | 1<<9 | 2<<12
 	const eventMask = xproto.EventMaskSubstructureRedirect | xproto.EventMaskSubstructureNotify
-	if b.inlineGeometry {
-		conn := b.conn.(*x11.XgbConnection)
+	if conn, ok := b.conn.(*x11.XgbConnection); b.inlineGeometry && ok {
 		return x11MutationResult(ctx, "move", conn.SendClientMessage32(b.root, win, eventMask, b.atomNetMoveResize,
 			[5]uint32{flags, uint32(x), uint32(y)}))
 	}
@@ -1798,6 +1808,7 @@ func (b *X11Backend) ResizeWindowIf(ctx context.Context, id string, w, h int, va
 	return b.resizeByID(ctx, id, w, h, validate)
 }
 
+//nolint:gocyclo // Resize preserves size validation, geometry evidence and backend mutation ordering.
 func (b *X11Backend) resizeByID(ctx context.Context, id string, w, h int, validate func(Info) error) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {

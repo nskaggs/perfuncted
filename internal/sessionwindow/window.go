@@ -499,6 +499,8 @@ func (w *Target) mutateMatchingGeometry(ctx context.Context, operation string, x
 // Move positions the window at x and y. Negative coordinates are valid for a
 // monitor left of or above the primary one; a coordinate no backend can carry
 // is rejected with ErrInvalidArgument.
+//
+//nolint:dupl // Keep position validation distinct from size validation before selecting the native mutation.
 func (w *Target) Move(ctx context.Context, x int, y int) error {
 	backend, err := w.backend("move")
 	if err != nil {
@@ -527,6 +529,8 @@ func (w *Target) Move(ctx context.Context, x int, y int) error {
 // positive and within the geometry range every backend can represent; anything
 // else is rejected with ErrInvalidArgument rather than sent to a compositor that
 // would truncate it.
+//
+//nolint:dupl // Keep size validation distinct from position validation before selecting the native mutation.
 func (w *Target) Resize(
 	ctx context.Context,
 	width int,
@@ -632,10 +636,10 @@ func (w *Target) setFullscreen(ctx context.Context, enabled bool) error {
 		})
 	}
 	if sway, ok := backend.(*window.SwayManager); ok {
-		ctx, cancel := w.owner.gate.BackendContext(ctx)
+		backendCtx, cancel := w.owner.gate.BackendContext(ctx)
 		defer cancel()
-		err := sway.SetFullscreenIf(ctx, w.native, enabled, func(info window.Info) error {
-			if err := ctx.Err(); err != nil {
+		err := sway.SetFullscreenIf(backendCtx, w.native, enabled, func(info window.Info) error {
+			if err := backendCtx.Err(); err != nil {
 				return err
 			}
 			if err := w.owner.gate.EnsureOpen(); err != nil {
@@ -646,7 +650,7 @@ func (w *Target) setFullscreen(ctx context.Context, enabled bool) error {
 			}
 			return nil
 		})
-		return w.owner.mutationResult(ctx, "fullscreen", err)
+		return w.owner.mutationResult(backendCtx, "fullscreen", err)
 	}
 	return w.mutate(ctx, backend, "fullscreen", func(ctx context.Context) error {
 		if enabled {

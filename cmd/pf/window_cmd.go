@@ -159,11 +159,12 @@ func activateSelectedWindow(
 		return fmt.Errorf("activation verification requires positive durations")
 	}
 	var discovery context.Context
-	if exactID && exactKWinWindowID(selection) {
+	switch {
+	case exactID && exactKWinWindowID(selection):
 		discovery = contextutil.WithKWinWindowReadStartup(contextutil.WithWindowDiscoveryStartup(ctx))
-	} else if exactID {
+	case exactID:
 		discovery = windowIDDiscovery(ctx, selection)
-	} else {
+	default:
 		discovery = contextutil.WithWindowDiscoveryStartup(ctx)
 	}
 	session, err := openPF(discovery)
@@ -444,7 +445,7 @@ func findAndWriteWindows(ctx context.Context, open sessionOpener, out io.Writer,
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
+	defer pf.Close() //nolint:contextcheck // Session cleanup must complete after caller cancellation.
 	return writeWindowFind(ctx, pf.Windows(), out, match, one, jsonOutput)
 }
 
@@ -943,6 +944,7 @@ func encodeWindowGeometry(out io.Writer, title string, info window.Info) error {
 	return err
 }
 
+//nolint:gocyclo // Close verification has backend-specific admission and completion branches that share cleanup.
 func closeWindowByID(ctx context.Context, out io.Writer, id string, openPF sessionOpener, cfg *cliConfig, verify bool, verifyTimeout, verifyPoll time.Duration) error {
 	discovery := windowIDDiscovery(ctx, id)
 	if contextutil.KWinWindowCommandStartup(discovery) {
@@ -1025,12 +1027,12 @@ func resizeSelectedWindow(ctx context.Context, out io.Writer, selection string, 
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
+	defer pf.Close() //nolint:contextcheck // Session cleanup must complete after caller cancellation.
 	target, err := resolve(ctx, pf.Windows(), selection)
 	if err != nil {
 		return err
 	}
-	if err := target.WithContext(ctx).Resize(width, height); err != nil {
+	if err := target.WithContext(ctx).Resize(width, height); err != nil { //nolint:contextcheck // WithContext(ctx) binds the caller context to this window.
 		return err
 	}
 	if err := syncWindowCommand(ctx, cfg, pf); err != nil {
@@ -1044,14 +1046,14 @@ func moveSelectedWindow(ctx context.Context, out io.Writer, selection string, re
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
+	defer pf.Close() //nolint:contextcheck // Session cleanup must complete after caller cancellation.
 	target, err := resolve(ctx, pf.Windows(), selection)
 	if err != nil {
 		return err
 	}
 	target = target.WithContext(ctx)
 	if keepX || keepY {
-		info, err := target.Info()
+		info, err := target.Info() //nolint:contextcheck // The window handle was scoped with WithContext(ctx) above.
 		if err != nil {
 			return err
 		}
@@ -1062,7 +1064,7 @@ func moveSelectedWindow(ctx context.Context, out io.Writer, selection string, re
 			y = info.Y
 		}
 	}
-	if err := target.Move(x, y); err != nil {
+	if err := target.Move(x, y); err != nil { //nolint:contextcheck // The window handle was scoped with WithContext(ctx) above.
 		return err
 	}
 	if err := syncWindowCommand(ctx, cfg, pf); err != nil {

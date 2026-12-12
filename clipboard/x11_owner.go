@@ -96,8 +96,8 @@ func ServeX11ClipboardOwner(control *os.File) error {
 	setupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	deadline, _ := setupCtx.Deadline()
-	if err := control.SetDeadline(deadline); err != nil {
-		return err
+	if deadlineErr := control.SetDeadline(deadline); deadlineErr != nil {
+		return deadlineErr
 	}
 	payload, err := readClipboardOwnerFrame(control, x11DirectOwnerBytes)
 	if err != nil {

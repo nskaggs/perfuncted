@@ -746,8 +746,8 @@ func (b *WlrScreencopyBackend) FindTolerantColor(ctx context.Context, rect image
 		}
 		stride := int(bi.stride)
 		for y := physical.Min.Y; y < physical.Max.Y; y++ {
-			if err := ctx.Err(); err != nil {
-				return err
+			if cancelErr := ctx.Err(); cancelErr != nil {
+				return cancelErr
 			}
 			row := pixels[y*stride+physical.Min.X*4 : y*stride+physical.Max.X*4]
 			if offset := search.firstMatch(ctx, row); offset >= 0 {

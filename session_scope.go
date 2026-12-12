@@ -41,6 +41,8 @@ func (s operationScope) withContext(ctx context.Context) operationScope {
 	return s
 }
 func (s operationScope) withTimeout(d time.Duration) operationScope { s.timeout = d; return s }
+
+//nolint:gocyclo // Operation admission, deadline ownership and completion cleanup share the same lifetime.
 func (s operationScope) begin(class operationClass, extra time.Duration) (context.Context, func(*error), error) {
 	if s.explicit && s.ctx == nil || s.timeout < 0 {
 		return nil, nil, ErrInvalidArgument

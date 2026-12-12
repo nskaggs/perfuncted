@@ -389,6 +389,8 @@ func (b *X11Backend) grabRootPixels(ctx context.Context, rect image.Rectangle, b
 
 // readRootPixels returns an owned reply, or visits the checked payload in place
 // when the native X11 transport and a consumer are available.
+//
+//nolint:gocyclo // Root capture validates wire layout and cancellation while preserving streaming and fallback paths.
 func (b *X11Backend) readRootPixels(ctx context.Context, rect image.Rectangle, visit func(int, io.Reader) error) ([]byte, image.Point, error) {
 	ctx = contextutil.Default(ctx)
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -419,17 +421,17 @@ func (b *X11Backend) readRootPixels(ctx context.Context, rect image.Rectangle, v
 	w := uint16(rect.Dx())
 	h := uint16(rect.Dy())
 	if conn, ok := b.conn.(*x11.XgbConnection); visit != nil && ok {
-		err := conn.ReadImagePayload(drawable, x, y, w, h, func(depth byte, size int, payload io.Reader) error {
-			if err := validateX11PixelLayout(depth, size, int(w), int(h)); err != nil {
-				return err
+		readErr := conn.ReadImagePayload(drawable, x, y, w, h, func(depth byte, size int, payload io.Reader) error {
+			if layoutErr := validateX11PixelLayout(depth, size, int(w), int(h)); layoutErr != nil {
+				return layoutErr
 			}
 			return visit(size, payload)
 		})
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, image.Point{}, fmt.Errorf("screen/x11: capture canceled: %w", ctxErr)
 		}
-		if err != nil {
-			return nil, image.Point{}, fmt.Errorf("screen/x11: XGetImage: %w", err)
+		if readErr != nil {
+			return nil, image.Point{}, fmt.Errorf("screen/x11: XGetImage: %w", readErr)
 		}
 		return nil, rect.Size(), nil
 	}
@@ -663,8 +665,8 @@ func (b *X11Backend) verifyRootCapture(ctx context.Context, rect image.Rectangle
 	if !rect.In(before) {
 		return fmt.Errorf("%w: X11 region %v is outside screen bounds", find.ErrUnverifiedCaptureGeometry, rect)
 	}
-	if err := capture(); err != nil {
-		return err
+	if captureErr := capture(); captureErr != nil {
+		return captureErr
 	}
 	after, err := b.rootRect(ctx)
 	if err != nil {
@@ -886,6 +888,7 @@ func (b *X11Backend) rootChildForPixmap(ctx context.Context, tree windowTreeConn
 	return 0, false
 }
 
+//nolint:gocyclo // Visibility depends on ordered sibling geometry, stacking and cancellation observations.
 func (b *X11Backend) siblingPixmapVisibility(ctx context.Context, tree windowTreeConnection, siblings []xproto.Window, targetRect image.Rectangle) WindowPixmapVisibility {
 	const batchSize = xproto.WindowBoundsBatchLimit
 	for len(siblings) > 0 {

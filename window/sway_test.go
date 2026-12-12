@@ -112,7 +112,7 @@ func TestSwayCloseObservationFallsBackAtVerificationDeadline(t *testing.T) {
 		for _, want := range []uint32{swayMsgSubscribe, swayMsgRunCommand} {
 			got, _, err := readSwayMessage(peer)
 			if err != nil || got != want {
-				peerResult <- fmt.Errorf("close request type got %d, want %d: %v", got, want, err)
+				peerResult <- fmt.Errorf("close request type got %d, want %d: %w", got, want, err)
 				_ = peer.Close()
 				return
 			}

@@ -12,6 +12,8 @@ import (
 
 // TryEncodeFastPNG encodes large, opaque packed frames. It returns false
 // without writing when the caller should use the general encoder.
+//
+//nolint:gocyclo // Image layout and encoding choices share one validated fast path.
 func TryEncodeFastPNG(ctx context.Context, dst io.Writer, img image.Image) (bool, error) {
 	bounds := img.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()

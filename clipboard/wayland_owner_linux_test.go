@@ -5,6 +5,7 @@ package clipboard
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -66,7 +67,8 @@ func TestPreparedWaylandOwnerRequiresConnectionPermission(t *testing.T) {
 				_ = conn.Close()
 				t.Fatal("owner connected before receiving permission")
 			}
-			if timeout, ok := err.(net.Error); !ok || !timeout.Timeout() {
+			var timeout net.Error
+			if !errors.As(err, &timeout) || !timeout.Timeout() {
 				t.Fatal(err)
 			}
 		})

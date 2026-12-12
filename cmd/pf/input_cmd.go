@@ -908,13 +908,13 @@ func scrollPointer(ctx context.Context, openPF sessionOpener, out io.Writer, cfg
 	if err != nil {
 		return err
 	}
-	defer pf.Close()
+	defer pf.Close() //nolint:contextcheck // Session cleanup must complete after caller cancellation.
 	input := pf.Input().WithContext(ctx)
 	if err := scroll(input, clicks); err != nil {
 		return err
 	}
 	if cfg != nil && cfg.sync {
-		if err := input.Sync(); err != nil {
+		if err := input.Sync(); err != nil { //nolint:contextcheck // The input bundle was scoped with WithContext(ctx) above.
 			return err
 		}
 	}
@@ -1340,7 +1340,7 @@ func finishChooser(ctx context.Context, pf *perfuncted.Session, target *perfunct
 		// while it settles, and leave the second Return timing unchanged.
 		secondEnter := time.Now().Add(chooserSettleDelay)
 		early := target.WithContext(ctx).WithTimeout(chooserSettleDelay)
-		if err := early.WaitClosed(perfuncted.WaitEvery(chooserSettleDelay)); err == nil {
+		if err := early.WaitClosed(perfuncted.WaitEvery(chooserSettleDelay)); err == nil { //nolint:contextcheck // The early window handle carries the caller context and its bounded settling deadline.
 			return ctx.Err()
 		}
 		if err := sendChooserEnter(ctx, pf, target, time.Until(secondEnter), true); err != nil {

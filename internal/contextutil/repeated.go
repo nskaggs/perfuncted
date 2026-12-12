@@ -88,7 +88,7 @@ func BindSerialOperationAbort(ctx context.Context, target interface{ Abort() }) 
 	defer d.mu.Unlock()
 	if d.abortTarget == nil {
 		d.abortTarget = target
-		d.stopAbort = context.AfterFunc(d.Context, target.Abort)
+		d.stopAbort = context.AfterFunc(d.Context, target.Abort) //nolint:contextcheck // Register the abort callback against the shared serial-operation deadline itself.
 	}
 	return d.abortTarget == target
 }

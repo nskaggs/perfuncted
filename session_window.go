@@ -376,8 +376,8 @@ func (s WindowBundle) ListInfo(match window.Match, includeGeometry bool) ([]wind
 }
 
 func (s WindowBundle) refreshKWinWindowSelection(backend *window.KWinScriptManager, match window.Match, includeGeometry bool) (_ []window.Info, err error) {
-	if err := match.Validate(); err != nil {
-		return nil, errors.Join(ErrInvalidArgument, err)
+	if validateErr := match.Validate(); validateErr != nil {
+		return nil, errors.Join(ErrInvalidArgument, validateErr)
 	}
 	ctx, finish, err := s.operationScope().begin(scopeMedium, 0)
 	if err != nil {

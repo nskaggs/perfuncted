@@ -54,19 +54,19 @@ func readX11Selection(ctx context.Context, display string, primary bool) (value 
 	if err != nil {
 		return "", false, err
 	}
-	if err := create.Check(); err != nil {
-		return "", false, err
+	if createErr := create.Check(); createErr != nil {
+		return "", false, createErr
 	}
-	if err := ctx.Err(); err != nil {
-		return "", false, err
+	if cancelErr := ctx.Err(); cancelErr != nil {
+		return "", false, cancelErr
 	}
 
 	value, accepted, err = requestX11Selection(conn, requestor, selection, target.Atom, incr.Atom)
 	if accepted || err != nil {
 		return value, accepted, err
 	}
-	if err := ctx.Err(); err != nil {
-		return "", false, err
+	if selectionErr := ctx.Err(); selectionErr != nil {
+		return "", false, selectionErr
 	}
 
 	// The helper retry previously opened a fresh requestor. Keep that

@@ -43,14 +43,14 @@ func (l *WaylandPointerLayout) Map(x, y int) (localX, localY, width, height uint
 		}
 	}()
 	if l.lister.session.GlobalsRevision() != l.revision {
-		return 0, 0, 0, 0, fmt.Errorf("Wayland output topology changed")
+		return 0, 0, 0, 0, fmt.Errorf("wayland output topology changed")
 	}
 	var left, top, right, bottom int64
 	hit := false
 	for i, o := range outputs {
 		g := o.info.Geometry
 		if !o.info.Available || o.logicalGeometry != completeLogicalGeometry {
-			return 0, 0, 0, 0, fmt.Errorf("Wayland logical output geometry unavailable")
+			return 0, 0, 0, 0, fmt.Errorf("wayland logical output geometry unavailable")
 		}
 		x0, y0 := int64(g.X), int64(g.Y)
 		x1, y1 := x0+int64(g.W), y0+int64(g.H)

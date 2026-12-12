@@ -19,6 +19,8 @@ import (
 // Verify the actual source, even when the previous selection contained the
 // same bytes. A different device may see the new offer on the same connection.
 // If it cannot, use an independent connection without publishing again.
+//
+//nolint:gocyclo // The selection proof is one ordered protocol transaction, including peer identity and byte equality.
 func verifyOwnerSelection(ctx context.Context, session *wl.Session, publisher, observer *clipboardOwnerDevice, source *clipboardOwnerSource) error {
 	id, revision := observer.selected[0], observer.revision
 	if id != 0 && observer.err == nil && checkOwnerTransfer(ctx, session, id, source) &&
@@ -72,7 +74,7 @@ func observeOwnerContents(ctx context.Context, socket string, pid uint32, source
 		return false
 	}
 	defer session.Close()
-	if peer, err := session.Ctx.PeerPID(); err != nil || peer != pid {
+	if peer, peerErr := session.Ctx.PeerPID(); peerErr != nil || peer != pid {
 		return false
 	}
 	selection := newWaylandClipboard(session)
@@ -99,7 +101,7 @@ func checkOwnerTransfer(ctx context.Context, session *wl.Session, offer uint32, 
 		if err := unix.Fstat(int(writer.Fd()), &info); err != nil {
 			return err
 		}
-		source.probePipe.Store(&clipboardPipeIdentity{device: uint64(info.Dev), inode: uint64(info.Ino)})
+		source.probePipe.Store(&clipboardPipeIdentity{device: info.Dev, inode: info.Ino})
 		return nil
 	}, func(reader *os.File) error {
 		matched = waylandClipboardMatches(reader, source.data)
@@ -111,6 +113,8 @@ func checkOwnerTransfer(ctx context.Context, session *wl.Session, offer uint32, 
 // TryVerifiedWaylandOwner handles an exact CLI Set once the authenticated
 // compositor registry admits the fast path. Before authorizing publication
 // the caller can still use the regular clipboard backend.
+//
+//nolint:gocyclo // The owner handshake must preserve readiness, publication permission and cleanup order.
 func TryVerifiedWaylandOwner(ctx context.Context, rt env.Runtime, text string) (handled bool, result error) {
 	socket := rt.SocketPath()
 	executable := contextutil.ClipboardOwnerExecutable(ctx)
@@ -126,10 +130,10 @@ func TryVerifiedWaylandOwner(ctx context.Context, rt env.Runtime, text string) (
 	if err != nil || identity.Mode()&os.ModeSocket == 0 {
 		return false, nil
 	}
-	if _, err := executil.LookPath("wl-copy"); err != nil {
+	if _, copyLookupErr := executil.LookPath("wl-copy"); copyLookupErr != nil {
 		return false, nil
 	}
-	if _, err := executil.LookPath("wl-paste"); err != nil {
+	if _, pasteLookupErr := executil.LookPath("wl-paste"); pasteLookupErr != nil {
 		return false, nil
 	}
 	owner := &extCmdClipboard{nativeOwnerExecutable: executable, waylandSocket: socket}
@@ -141,8 +145,8 @@ func TryVerifiedWaylandOwner(ctx context.Context, rt env.Runtime, text string) (
 	retain := false
 	defer func() {
 		_ = ready.Close()
-		if err := ctx.Err(); err != nil {
-			handled, result = true, errors.Join(result, err)
+		if cancelErr := ctx.Err(); cancelErr != nil {
+			handled, result = true, errors.Join(result, cancelErr)
 			retain = false
 		}
 		if !retain {
@@ -158,14 +162,14 @@ func TryVerifiedWaylandOwner(ctx context.Context, rt env.Runtime, text string) (
 	}
 	stop := context.AfterFunc(check, func() { _ = ready.Close() })
 	defer stop()
-	if err := check.Err(); err != nil {
-		return true, err
+	if checkErr := check.Err(); checkErr != nil {
+		return true, checkErr
 	}
-	if err := sendVerifiedOwnerInput(ready, text); err != nil {
+	if inputErr := sendVerifiedOwnerInput(ready, text); inputErr != nil {
 		return false, nil
 	}
 	var response [1]byte
-	if _, err := io.ReadFull(ready, response[:]); err != nil || response[0] != clipboardOwnerPublish {
+	if _, responseErr := io.ReadFull(ready, response[:]); responseErr != nil || response[0] != clipboardOwnerPublish {
 		return false, nil
 	}
 	current, err := os.Stat(socket)
@@ -175,11 +179,11 @@ func TryVerifiedWaylandOwner(ctx context.Context, rt env.Runtime, text string) (
 
 	// From this point the owner may have mutated the selection. An uncertain
 	// confirmation is an error and never triggers an additional publication.
-	if _, err := ready.Write([]byte{clipboardOwnerPublish}); err != nil {
-		return true, errors.Join(errors.New("clipboard set: authorize native owner"), check.Err(), err)
+	if _, publishErr := ready.Write([]byte{clipboardOwnerPublish}); publishErr != nil {
+		return true, errors.Join(errors.New("clipboard set: authorize native owner"), check.Err(), publishErr)
 	}
-	if _, err := io.ReadFull(ready, response[:]); err != nil || response[0] != 1 {
-		return true, errors.Join(errors.New("clipboard set: native owner did not verify selection"), check.Err(), err)
+	if _, ackErr := io.ReadFull(ready, response[:]); ackErr != nil || response[0] != 1 {
+		return true, errors.Join(errors.New("clipboard set: native owner did not verify selection"), check.Err(), ackErr)
 	}
 	current, err = os.Stat(socket)
 	if err != nil || !os.SameFile(identity, current) {

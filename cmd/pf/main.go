@@ -32,25 +32,7 @@ func main() {
 		return
 	}
 	if len(args) >= 2 && args[0] == clipboard.WaylandOwnerCommand {
-		ready := os.NewFile(3, "clipboard-owner-ready")
-		var err error
-		switch {
-		case len(args) == 2:
-			err = clipboard.ServeWaylandOwner(context.Background(), args[1], os.Stdin, ready)
-		case len(args) == 3 && args[2] == "--prepare":
-			err = clipboard.ServePreparedWaylandOwner(context.Background(), args[1], os.Stdin, ready)
-		case len(args) == 3 && args[2] == "--verify":
-			err = clipboard.ServeVerifiedWaylandOwner(context.Background(), args[1], ready)
-		case len(args) == 3 && args[2] == "--reuse":
-			err = clipboard.ServeReusableWaylandOwner(context.Background(), args[1], ready)
-		case len(args) == 3 && args[2] == "--reuse-verified":
-			err = clipboard.ServeVerifiedReusableWaylandOwner(context.Background(), args[1], ready)
-		default:
-			os.Exit(1)
-		}
-		if err != nil {
-			os.Exit(1)
-		}
+		serveWaylandClipboardOwner(args)
 		return
 	}
 	// The version probe owns no session or operation to clean up on a signal.
@@ -73,6 +55,29 @@ func main() {
 	// run owns command cleanup. Process exit releases the signal handler
 	// after it returns, without waiting for the signal dispatcher again.
 	os.Exit(run(contextutil.WithProcessExit(ctx), args))
+}
+
+// serveWaylandClipboardOwner selects the internal authenticated owner mode.
+func serveWaylandClipboardOwner(args []string) {
+	ready := os.NewFile(3, "clipboard-owner-ready")
+	var err error
+	switch {
+	case len(args) == 2:
+		err = clipboard.ServeWaylandOwner(context.Background(), args[1], os.Stdin, ready)
+	case len(args) == 3 && args[2] == "--prepare":
+		err = clipboard.ServePreparedWaylandOwner(context.Background(), args[1], os.Stdin, ready)
+	case len(args) == 3 && args[2] == "--verify":
+		err = clipboard.ServeVerifiedWaylandOwner(context.Background(), args[1], ready)
+	case len(args) == 3 && args[2] == "--reuse":
+		err = clipboard.ServeReusableWaylandOwner(context.Background(), args[1], ready)
+	case len(args) == 3 && args[2] == "--reuse-verified":
+		err = clipboard.ServeVerifiedReusableWaylandOwner(context.Background(), args[1], ready)
+	default:
+		os.Exit(1)
+	}
+	if err != nil {
+		os.Exit(1)
+	}
 }
 
 // Clipboard-writing commands can serve a Wayland selection through the CLI.
@@ -877,7 +882,7 @@ func exactWindowCoordinates(args []string, operation, first, second string) (int
 		return 0, 0, false
 	}
 	id := args[3]
-	if !exactKWinWindowID(id) && !exactSwayWindowID(id) && !(plainX11Environment() && canonicalX11WindowID(id)) {
+	if !exactKWinWindowID(id) && !exactSwayWindowID(id) && (!plainX11Environment() || !canonicalX11WindowID(id)) {
 		return 0, 0, false
 	}
 	var x, y decimalGeometryValue

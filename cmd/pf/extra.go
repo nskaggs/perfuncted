@@ -388,6 +388,8 @@ const (
 
 // classifyScriptStartup scopes scripts that use one capability and share its
 // startup policy across all commands.
+//
+//nolint:gocyclo // Script capability selection is an ordered classification of exact syntax, not independent dispatch.
 func classifyScriptStartup(script []byte, scoped scriptOpeners) scriptStartup {
 	windowState := scoped.window != nil && os.Getenv("WAYLAND_DISPLAY") != "" &&
 		(os.Getenv("SWAYSOCK") != "" || strings.EqualFold(os.Getenv("XDG_CURRENT_DESKTOP"), "KDE"))
@@ -412,10 +414,11 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) scriptStartup {
 		case windowState || x11Geometry && bytes.HasPrefix(line, []byte("window")):
 			commandStartup = windowCommandStartup(line, x11Geometry)
 		}
-		if commandStartup == kwinCloseScript {
+		switch commandStartup {
+		case kwinCloseScript:
 			kwinCloses++
 			commandStartup = kwinStateScript
-		} else if commandStartup == kwinStateScript {
+		case kwinStateScript:
 			kwinOther = true
 		}
 		if commandStartup == generalScript || (startup != generalScript && startup != commandStartup) {
@@ -540,6 +543,7 @@ func parsePlainPointerSteps(script []byte) (steps []pointerStep, hasQuery bool) 
 	return steps, hasQuery
 }
 
+//nolint:gocyclo // The script loop preserves cancellation, workflow checkpoints and command completion ordering.
 func (s *scriptRunner) run(r io.Reader) (runErr error) {
 	originalCtx := s.ctx
 	privateLifecycle := s.lifecycle == nil

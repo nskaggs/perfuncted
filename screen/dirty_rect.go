@@ -19,6 +19,8 @@ import (
 // (including alpha and hidden color bytes), ignores row padding, and uses
 // auxiliary storage bounded by maxRects. Callers must not mutate either image
 // during comparison.
+//
+//nolint:gocyclo // Keep the packed pixel scan and bounded rectangle coalescing in the measured hot loop.
 func DirtyRects(before, after image.Image, maxRects int) (rects []image.Rectangle, resync bool, err error) {
 	if maxRects <= 0 {
 		return nil, false, fmt.Errorf("screen: invalid dirty rectangle limit")
