@@ -389,7 +389,7 @@ func TestDispatchReportsReadFailureAfterLocalClose(t *testing.T) {
 	defer cancel()
 	observed := &dispatchWatcherContext{Context: ctx, observed: make(chan struct{})}
 	result := make(chan error, 1)
-	go func() { result <- client.dispatchWithCancellation(observed) }()
+	go func() { result <- client.dispatchThrough(observed, nil, nil) }()
 	select {
 	case <-observed.observed:
 	case <-time.After(time.Second):

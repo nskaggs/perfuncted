@@ -1174,10 +1174,10 @@ func TestRunInputOnlySelectsScopedOpener(t *testing.T) {
 	cmd := runCmd(func(context.Context) (*perfuncted.Session, error) {
 		full++
 		return nil, failure
-	}, nil, func(context.Context) (*perfuncted.Session, error) {
+	}, nil, scriptOpeners{input: func(context.Context) (*perfuncted.Session, error) {
 		scoped++
 		return nil, failure
-	})
+	}})
 	cmd.SetArgs([]string{"--input-only", path})
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, failure) || full != 0 || scoped != 1 {

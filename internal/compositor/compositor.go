@@ -205,7 +205,7 @@ func probeGlobals(ctx context.Context, rt env.Runtime, open func(context.Context
 
 // ClassifyRegistry identifies the compositor from the connected registry.
 func ClassifyRegistry(s *wl.Session) Session {
-	var kind Session
+	kind := Unknown
 	s.VisitGlobals(func(ev wl.GlobalEvent) bool {
 		switch compositorInterface(ev.Interface) {
 		case Wlroots:

@@ -974,7 +974,19 @@ func (l *WaylandLister) releaseBindings(ctx context.Context, outputs []*waylandO
 	admitted := false
 	err := wl.WithOperationContext(cleanupCtx, l.session.Ctx, func() error {
 		admitted = true
-		return releaseWaylandOutputBatch(cleanupCtx, l.session.Ctx, outputs, manager)
+		var errs []error
+		for _, out := range outputs {
+			if err := l.releaseOutput(cleanupCtx, out); err != nil && !errors.Is(err, net.ErrClosed) {
+				errs = append(errs, err)
+			}
+		}
+		if manager != nil {
+			if err := sendWaylandDestructor(cleanupCtx, l.session.Ctx, manager); err != nil && !errors.Is(err, net.ErrClosed) {
+				errs = append(errs, err)
+			}
+			wl.Unregister(l.session.Ctx, manager)
+		}
+		return errors.Join(errs...)
 	})
 	if !admitted {
 		// A sibling may still own the connection. Drop this lister's

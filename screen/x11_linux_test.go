@@ -891,7 +891,7 @@ func TestX11CaptureRejectsOversizedFramesBeforeGetImage(t *testing.T) {
 	if _, err := backend.GrabFullHash(t.Context()); err == nil || !strings.Contains(err.Error(), "capture size") {
 		t.Errorf("oversized root hash: %v", err)
 	}
-	if _, err := backend.readTargetPixmap(7, geometry); err == nil || !strings.Contains(err.Error(), "capture size") {
+	if _, _, err := backend.requestTargetPixmap(7, geometry); err == nil || !strings.Contains(err.Error(), "capture size") {
 		t.Errorf("oversized background pixmap: %v", err)
 	}
 	if calls != 0 {

@@ -325,7 +325,8 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 			"CursorPosition": true, // Exposed on top-level cursor --compositor.
 			"Restore":        true,
 			// Commands resolve stable IDs as part of a larger operation.
-			"ResolveID": true,
+			"ResolveID":           true,
+			"WithKWinCloseScript": true, // Composed by pf run; not a standalone operation.
 		},
 	}
 
