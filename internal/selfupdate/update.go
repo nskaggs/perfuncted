@@ -393,12 +393,12 @@ func download(ctx context.Context, client *http.Client, url, dir string, limit i
 // The entire archive must be authenticated before this is called. Never
 // unpack paths or links; only copy the one bounded regular pf member.
 func extractBinary(ctx context.Context, src io.Reader, dst io.Writer) error {
-	gz, err := gzip.NewReader(contextReader{ctx, src})
+	gz, err := gzip.NewReader(contextReader(ctx, src))
 	if err != nil {
 		return err
 	}
 	defer gz.Close()
-	bounded := &io.LimitedReader{R: contextReader{ctx, gz}, N: maxArchiveContents + 1}
+	bounded := &io.LimitedReader{R: contextReader(ctx, gz), N: maxArchiveContents + 1}
 	reader := tar.NewReader(bounded)
 	found := false
 	for {

@@ -11,16 +11,17 @@ import (
 	"time"
 )
 
-type contextReader struct {
-	ctx context.Context
-	src io.Reader
-}
+type readerFunc func([]byte) (int, error)
 
-func (r contextReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return r.src.Read(p)
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+func contextReader(ctx context.Context, src io.Reader) io.Reader {
+	return readerFunc(func(p []byte) (int, error) {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		return src.Read(p)
+	})
 }
 
 const maxProbeOutput = 64 << 10
