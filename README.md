@@ -24,9 +24,17 @@ curl -fsSL https://raw.githubusercontent.com/nskaggs/perfuncted/main/scripts/ins
 Available for x86-64 and ARM64. The installer verifies the release and installs
 `pf` to `~/.local/bin`. Rerun it to update.
 
-Starting with the next release, find native DEB, RPM, and Arch packages for x86-64 and ARM64 in
-[GitHub Releases](https://github.com/nskaggs/perfuncted/releases).
-Install and upgrade them using your distribution’s package manager.
+Official standalone releases beginning with v2.3.0 support explicit updates:
+
+```sh
+pf update --check    # Check for a newer stable release
+pf update            # Verify and install the latest stable release
+```
+
+Self-updating is limited to user-owned official binaries at `~/.local/bin/pf`.
+Updates authenticate the official GitHub release archive before replacing the
+executable. There are no automatic update checks, timers, or background services.
+For other installation methods, upgrade using the original method.
 
 For Flatpak, download `perfuncted.flatpak` from GitHub Releases:
 

@@ -60,6 +60,7 @@ session start	headless-wayland:TestReleaseNamedSessions
 session stop	headless-wayland:TestReleaseNamedSessions
 session type	contract:TestInfoSessionAndDocsCommands
 type	matrix:TestReleaseCLIWorkflowMatrix
+update	contract:TestExplicitUpdateCommand
 version	contract:TestVersionCmd
 wait change	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 wait hash	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland

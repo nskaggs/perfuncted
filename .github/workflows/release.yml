@@ -41,17 +41,15 @@ jobs:
         with:
           go-version: '1.27.5'
 
-      - name: Detect prerelease tag
+      - name: Validate stable release tag
         id: prerelease
+        shell: bash
         run: |
-          case "${{ github.ref_name }}" in
-            *-rc*|*-alpha*|*-beta*|*-pre*|*-dev*)
-              echo "prerelease=true" >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              echo "prerelease=false" >> "$GITHUB_OUTPUT"
-              ;;
-          esac
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test "$GITHUB_REF" = "refs/tags/$GITHUB_REF_NAME"
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
+          echo "prerelease=false" >> "$GITHUB_OUTPUT"
 
       - name: Record release commit and completed gates
         run: |
@@ -99,7 +97,7 @@ jobs:
         with:
           distribution: goreleaser
           version: 'v2.20.6'
-          args: release --clean
+          args: release --clean --skip=nfpm
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -150,7 +148,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${{ github.ref_name }}" "$RUNNER_TEMP/perfuncted.flatpak" --clobber
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/perfuncted.flatpak" --clobber
 
       - name: Set GitHub release notes
         if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
@@ -181,16 +179,25 @@ jobs:
           downloaded=$(mktemp -d)
           trap 'rm -rf -- "$downloaded"' EXIT
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir "$downloaded" \
-            --pattern 'perfuncted*.tar.gz' --pattern 'perfuncted*.deb' --pattern 'perfuncted*.rpm' \
-            --pattern 'perfuncted*.pkg.tar.zst' --pattern checksums.txt --pattern perfuncted.flatpak \
-            --pattern perfuncted-attestation.json
-          for asset in "perfuncted_${GITHUB_REF_NAME#v}_linux_amd64.tar.gz" \
-            "perfuncted_${GITHUB_REF_NAME#v}_linux_arm64.tar.gz" \
-            "perfuncted_${GITHUB_REF_NAME#v}_amd64.deb" "perfuncted_${GITHUB_REF_NAME#v}_arm64.deb" \
-            "perfuncted-${GITHUB_REF_NAME#v}-1.x86_64.rpm" "perfuncted-${GITHUB_REF_NAME#v}-1.aarch64.rpm" \
-            "perfuncted-${GITHUB_REF_NAME#v}-1-x86_64.pkg.tar.zst" "perfuncted-${GITHUB_REF_NAME#v}-1-aarch64.pkg.tar.zst" \
-            "perfuncted-${GITHUB_REF_NAME#v}.tar.gz" checksums.txt \
-            perfuncted.flatpak perfuncted-attestation.json; do
+            --pattern '*'
+          assets=("perfuncted_${GITHUB_REF_NAME#v}_linux_amd64.tar.gz"
+            "perfuncted_${GITHUB_REF_NAME#v}_linux_arm64.tar.gz"
+            "perfuncted-${GITHUB_REF_NAME#v}.tar.gz" checksums.txt
+            perfuncted.flatpak perfuncted-attestation.json)
+          # Refuse unexpected assets, including leftovers in a retried draft.
+          diff -u <(printf '%s\n' "${assets[@]}" | LC_ALL=C sort) \
+            <(find "$downloaded" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+          for asset in "${assets[@]}"; do
             cmp "$subjects/$asset" "$downloaded/$asset"
           done
+          # Test the actual uploaded bundle with the verifier embedded in pf.
+          for arch in amd64 arm64; do
+            PF_RELEASE_ARTIFACT="$downloaded/perfuncted_${GITHUB_REF_NAME#v}_linux_${arch}.tar.gz" \
+              PF_RELEASE_ATTESTATION="$downloaded/perfuncted-attestation.json" \
+              PF_RELEASE_TAG="$GITHUB_REF_NAME" \
+              GOWORK=off CGO_ENABLED=0 go test -tags=pf_release_updater ./internal/selfupdate -run '^TestReleaseProvenance$' -count=1
+          done
+          # Reconfirm the remote tag still resolves to the attested checkout.
+          git fetch --no-tags origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$(git rev-parse HEAD)"
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest

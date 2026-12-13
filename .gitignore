@@ -56,3 +56,6 @@ coverage*.out
 /desktop-window-current.txt
 /desktop-benchstat.txt
 /benchmark-environment.txt
+
+# Generated release-only provenance verifier blobs
+/internal/selfupdate/build/

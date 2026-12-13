@@ -235,10 +235,11 @@ The comparison link supplies the full commit list.
 Official stable releases are produced by the tagged GitHub Actions release
 workflow, not by locally uploading a binary. The workflow builds and tests the
 release, keeps it in draft, generates GitHub/Sigstore build attestations for
-the archives, the exact native binaries they contain, the DEB, RPM and Arch
-packages, the source archive, the checksum file and
-the Flatpak bundle, then verifies provenance and uploaded bytes before
-publication. Published release assets must not be replaced; use a new version
+the archives, the exact native binaries they contain, the source archive,
+the checksum file and the Flatpak bundle, then verifies provenance and uploaded
+bytes before publication. The DEB, RPM and Arch definitions remain available in
+the GoReleaser configuration, but official releases skip nFPM. The embedded
+updater verifier is tested against both signed archives before publishing. Published release assets must not be replaced; use a new version
 to correct a release. Enable immutable releases in repository settings after
-the draft-first workflow is deployed. No new verifier is required to install
-or run the CLI.
+the draft-first workflow is deployed. The official standalone CLI embeds its verifier, used only for explicit
+updates. No separate installed verifier or background service is required.

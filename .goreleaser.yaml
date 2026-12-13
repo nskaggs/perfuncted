@@ -3,6 +3,7 @@ project_name: perfuncted
 
 before:
   hooks:
+    - sh scripts/build_update_verifier.sh
     - go generate ./...
     - go mod tidy
     - go run ./scripts/gen_cli
@@ -13,6 +14,8 @@ builds:
   - id: pf
     main: ./cmd/pf
     binary: pf
+    tags:
+      - pf_release_updater
     env:
       - CGO_ENABLED=0
     goos:
@@ -55,6 +58,8 @@ changelog:
       - "^test:"
       - "^chore:"
 
+# Retained for future distribution repositories. Official releases explicitly
+# skip the nFPM pipe; these definitions remain available for local packaging.
 nfpms:
   - id: native-linux
     package_name: perfuncted

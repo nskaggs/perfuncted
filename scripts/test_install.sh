@@ -133,11 +133,29 @@ cmp -s "$tmp/bin/pf" "$tmp/previous" || fail "version mismatch replaced executab
 printf 'PASS: mismatched binary preserves previous executable\n'
 
 make_fixture
-mkdir -p "$tmp/home with spaces"
+mkdir -p -m 0755 "$tmp/home with spaces"
 env PATH="$tmp/mockbin:$PATH" TEST_RELEASE_ROOT="$tmp/releases" \
   HOME="$tmp/home with spaces" PF_VERSION=v1.3.1 sh "$installer" >"$tmp/stdout"
 check_version "$tmp/home with spaces/.local/bin"
 printf 'PASS: default user-local installation with spaces in HOME\n'
+
+# An explicit update and a default-path installer must not replace each
+# other's executable. The shared lock remains in place across installations.
+default_bin="$tmp/home with spaces/.local/bin"
+cp "$default_bin/pf" "$tmp/previous-default"
+(
+  flock -n 9
+  assert_failure 'default installer respects updater lock' env PATH="$tmp/mockbin:$PATH" TEST_RELEASE_ROOT="$tmp/releases" \
+    HOME="$tmp/home with spaces" PF_VERSION=v1.3.1 sh "$installer"
+  grep -Fq 'another Perfuncted update or installation is running' "$tmp/stderr" || fail "missing lock diagnostic"
+) 9>>"$default_bin/pf.update.lock"
+cmp -s "$default_bin/pf" "$tmp/previous-default" || fail "locked installer replaced executable"
+mv "$default_bin/pf.update.lock" "$default_bin/saved-lock"
+ln -s "$default_bin/saved-lock" "$default_bin/pf.update.lock"
+assert_failure 'default installer refuses symlink lock' env PATH="$tmp/mockbin:$PATH" TEST_RELEASE_ROOT="$tmp/releases" \
+  HOME="$tmp/home with spaces" PF_VERSION=v1.3.1 sh "$installer"
+rm "$default_bin/pf.update.lock"
+mv "$default_bin/saved-lock" "$default_bin/pf.update.lock"
 
 assert_failure 'relative installation path' run_installer env PF_VERSION=v1.3.1 PF_INSTALL_DIR=relative
 mkdir -p "$tmp/is-a-dir/pf"

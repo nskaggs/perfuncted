@@ -38,47 +38,54 @@ func makeReleaseArchive(t *testing.T, path, body string) {
 }
 
 func TestStageReleaseProvenance(t *testing.T) {
-	for _, missing := range []string{"", "arm64", "flatpak", "deb", "rpm", "arch", "source"} {
-		t.Run("missing-"+missing, func(t *testing.T) {
+	for _, problem := range []string{"", "arm64", "flatpak", "source", "checksums", "tampered", "deb", "rpm", "arch"} {
+		t.Run("problem-"+problem, func(t *testing.T) {
 			dir := t.TempDir()
-			assets := map[string]string{"checksums.txt": "fixture", "perfuncted.flatpak": "flatpak bytes"}
-			packages := map[string]string{"perfuncted_2.3.0_amd64.deb": "deb", "perfuncted_2.3.0_arm64.deb": "deb", "perfuncted-2.3.0-1.x86_64.rpm": "rpm", "perfuncted-2.3.0-1.aarch64.rpm": "rpm", "perfuncted-2.3.0-1-x86_64.pkg.tar.zst": "arch", "perfuncted-2.3.0-1-aarch64.pkg.tar.zst": "arch", "perfuncted-2.3.0.tar.gz": "source"}
-			for name, kind := range packages {
-				if kind == missing {
-					continue
-				}
-				assets[name] = name + " fixture"
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(assets[name]), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
+			const source = "perfuncted-2.3.0.tar.gz"
+			assets := map[string]string{source: "source bytes", "perfuncted.flatpak": "flatpak bytes"}
+			var checksums strings.Builder
 			for _, arch := range []string{"amd64", "arm64"} {
-				if arch == missing {
-					continue
-				}
-				path := filepath.Join(dir, "perfuncted_2.3.0_linux_"+arch+".tar.gz")
+				name := "perfuncted_2.3.0_linux_" + arch + ".tar.gz"
+				path := filepath.Join(dir, name)
 				makeReleaseArchive(t, path, arch+" binary")
 				data, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
 				}
-				assets[filepath.Base(path)] = string(data)
+				assets[name] = string(data)
 				assets["pf-linux-"+arch] = arch + " binary"
+				fmt.Fprintf(&checksums, "%x  %s\n", sha256.Sum256(data), name)
+				if arch == problem {
+					if err = os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
-			for _, asset := range []string{"checksums.txt", "perfuncted.flatpak"} {
-				if missing == "flatpak" && asset == "perfuncted.flatpak" {
+			fmt.Fprintf(&checksums, "%x  %s\n", sha256.Sum256([]byte(assets[source])), source)
+			assets["checksums.txt"] = checksums.String()
+			for _, name := range []string{source, "checksums.txt", "perfuncted.flatpak"} {
+				if (problem == "source" && name == source) || (problem == "flatpak" && name == "perfuncted.flatpak") || (problem == "checksums" && name == "checksums.txt") {
 					continue
 				}
-				if err := os.WriteFile(filepath.Join(dir, asset), []byte(assets[asset]), 0600); err != nil {
+				body := assets[name]
+				if problem == "tampered" && name == source {
+					body = "changed source"
+				}
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if ext := map[string]string{"deb": ".deb", "rpm": ".rpm", "arch": ".pkg.tar.zst"}[problem]; ext != "" {
+				if err := os.WriteFile(filepath.Join(dir, "unexpected"+ext), []byte("package"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
 			out := filepath.Join(dir, "subjects")
 			cmd := exec.CommandContext(t.Context(), "bash", "stage_release_provenance.sh", "v2.3.0", dir, filepath.Join(dir, "perfuncted.flatpak"), out)
 			output, err := cmd.CombinedOutput()
-			if missing != "" {
+			if problem != "" {
 				if err == nil {
-					t.Fatalf("accepted missing %s: %s", missing, output)
+					t.Fatalf("accepted %s: %s", problem, output)
 				}
 				if _, err = os.Stat(filepath.Join(out, "subjects.sha256")); !os.IsNotExist(err) {
 					t.Fatalf("published incomplete manifest: %v", err)

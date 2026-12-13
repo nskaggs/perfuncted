@@ -329,6 +329,7 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 	add("session", sessionCmd)
 	add("docs", func() *cobra.Command { return docsCmd(root) })
 	add("version", versionCmd)
+	add("update", updateCmd)
 	requireKnownSubcommands(root)
 	return root
 }

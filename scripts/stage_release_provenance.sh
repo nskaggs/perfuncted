@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Prepare a stable, explicit manifest of existing release artifacts and the
-# exact executables contained in the native archives. No new runtime features.
+# Stage the exact release assets and native executables for one attestation.
 set -euo pipefail
 if [[ $# != 4 || ! "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "Usage: $0 vMAJOR.MINOR.PATCH DIST FLATPAK NEW_OUTPUT_DIR" >&2
@@ -10,6 +9,13 @@ version=${1#v}
 dist=$2
 flatpak=$3
 out=$4
+# Native packaging definitions remain available, but don't publish these formats.
+shopt -s nullglob
+packages=("$dist"/*.deb "$dist"/*.rpm "$dist"/*.pkg.tar.zst)
+if (( ${#packages[@]} )); then
+  echo "Unexpected native packages in release staging" >&2
+  exit 1
+fi
 mkdir -- "$out"
 for arch in amd64 arm64; do
   archive="perfuncted_${version}_linux_${arch}.tar.gz"
@@ -17,23 +23,17 @@ for arch in amd64 arm64; do
   tar -xOzf "$out/$archive" pf > "$out/pf-linux-$arch"
   test -s "$out/pf-linux-$arch"
 done
-for asset in "perfuncted_${version}_amd64.deb" "perfuncted_${version}_arm64.deb" \
-  "perfuncted-${version}-1.x86_64.rpm" "perfuncted-${version}-1.aarch64.rpm" \
-  "perfuncted-${version}-1-x86_64.pkg.tar.zst" "perfuncted-${version}-1-aarch64.pkg.tar.zst" \
-  "perfuncted-${version}.tar.gz"; do
-  cp -- "$dist/$asset" "$out/$asset"
-  test -s "$out/$asset"
-done
+source="perfuncted-${version}.tar.gz"
+cp -- "$dist/$source" "$out/$source"
 cp -- "$dist/checksums.txt" "$out/checksums.txt"
 cp -- "$flatpak" "$out/perfuncted.flatpak"
+test -s "$out/$source"
 test -s "$out/checksums.txt"
 test -s "$out/perfuncted.flatpak"
 (
   cd "$out"
+  sha256sum --check --strict checksums.txt
   sha256sum "perfuncted_${version}_linux_amd64.tar.gz" \
     "perfuncted_${version}_linux_arm64.tar.gz" pf-linux-amd64 pf-linux-arm64 \
-    "perfuncted_${version}_amd64.deb" "perfuncted_${version}_arm64.deb" \
-    "perfuncted-${version}-1.x86_64.rpm" "perfuncted-${version}-1.aarch64.rpm" \
-    "perfuncted-${version}-1-x86_64.pkg.tar.zst" "perfuncted-${version}-1-aarch64.pkg.tar.zst" \
-    "perfuncted-${version}.tar.gz" checksums.txt perfuncted.flatpak > subjects.sha256
+    "$source" checksums.txt perfuncted.flatpak > subjects.sha256
 )

@@ -26,6 +26,14 @@ jobs:
         run: go test -tags=integration ./flatpaktest -run '^TestFlatpakVendorMatchesModuleGraph$' -count=1
       - name: Run deterministic quality gates
         run: just quality
+      - name: Verify standalone updater verifier
+        working-directory: tools/pf-attest
+        env:
+          GOWORK: "off"
+        run: |
+          go test ./...
+          go vet ./...
+          govulncheck ./...
       - name: Test native CLI installer (offline fixtures)
         run: bash scripts/test_install.sh
       - name: Test desktop dependency installer (offline fixtures)

@@ -176,9 +176,29 @@ else
 fi
 [ "$actual" = "$expected" ] || die "SHA-256 checksum mismatch for $asset"
 
-mkdir -p -- "$install_dir" || die "cannot create $install_dir"
+(umask 022; mkdir -p -- "$install_dir") || die "cannot create $install_dir"
 [ -d "$install_dir" ] && [ -w "$install_dir" ] || die "cannot write to $install_dir"
 [ ! -d "$install_dir/pf" ] || die "$install_dir/pf is a directory"
+
+# The explicit updater and the installer share a nonblocking lock for
+# the standard standalone installation. Do not truncate or follow lock links.
+if [ -n "${HOME:-}" ] && [ "$(readlink -f -- "$install_dir")" = "$(readlink -f -- "$HOME/.local/bin")" ]; then
+  command -v flock >/dev/null 2>&1 || die 'flock is required for the default standalone installation'
+  [ "$(readlink -f -- "$install_dir")" = "$HOME/.local/bin" ] || die 'refusing symlinked default installation directory'
+  dir_mode=$(stat -c %a -- "$install_dir") || die 'cannot inspect installation directory'
+  [ "$(stat -c %u -- "$install_dir")" = "$(id -u)" ] && [ "$((0$dir_mode & 022))" -eq 0 ] \
+    || die 'unsafe default installation directory permissions'
+  update_lock="$install_dir/pf.update.lock"
+  [ ! -L "$update_lock" ] || die 'refusing symlink update lock'
+  if [ ! -e "$update_lock" ]; then
+    (umask 077; set -C; : > "$update_lock") 2>/dev/null || :
+  fi
+  [ ! -L "$update_lock" ] && [ -f "$update_lock" ] \
+    && [ "$(stat -c '%u:%h:%a' -- "$update_lock")" = "$(id -u):1:600" ] \
+    || die 'unsafe update lock'
+  exec 9>>"$update_lock"
+  flock -n 9 || die 'another Perfuncted update or installation is running'
+fi
 
 # On KDE, offer the one-time capability grant; unattended installs must opt in.
 case ${PF_KWIN_CAPTURE:-ask} in
