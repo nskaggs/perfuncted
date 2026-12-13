@@ -11,8 +11,8 @@ on:
       - '!v*-dev*'
 
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  group: perfuncted-stable-releases
+  queue: max
 
 permissions:
   contents: read
@@ -99,6 +99,7 @@ jobs:
           version: 'v2.20.6'
           args: release --clean --skip=nfpm
         env:
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Collect provenance subjects
@@ -168,6 +169,11 @@ jobs:
           fi
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes "$NOTES"
 
+      - name: Install ARM64 release smoke emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user
+
       - name: Verify uploaded assets and publish
         if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
         env:
@@ -192,12 +198,18 @@ jobs:
           done
           # Test the actual uploaded bundle with the verifier embedded in pf.
           for arch in amd64 arm64; do
+            emulator=''
+            if [ "$arch" = arm64 ]; then emulator=$(command -v qemu-aarch64); fi
             PF_RELEASE_ARTIFACT="$downloaded/perfuncted_${GITHUB_REF_NAME#v}_linux_${arch}.tar.gz" \
               PF_RELEASE_ATTESTATION="$downloaded/perfuncted-attestation.json" \
-              PF_RELEASE_TAG="$GITHUB_REF_NAME" \
+              PF_RELEASE_TAG="$GITHUB_REF_NAME" PF_RELEASE_COMMIT="$(git rev-parse HEAD)" \
+              PF_RELEASE_ARCH="$arch" PF_RELEASE_EMULATOR="$emulator" \
               GOWORK=off CGO_ENABLED=0 go test -tags=pf_release_updater ./internal/selfupdate -run '^TestReleaseProvenance$' -count=1
           done
           # Reconfirm the remote tag still resolves to the attested checkout.
           git fetch --no-tags origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
           test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$(git rev-parse HEAD)"
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+          promote=$(printf '%s\n' "$published" | bash scripts/release_channel.sh "$GITHUB_REF_NAME")
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$promote"

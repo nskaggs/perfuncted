@@ -8,20 +8,23 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // The trusted verifier is embedded in official release binaries and only
 // extracted on an actual update, avoiding Sigstore initialization on the CLI
 // hot path. It is never downloaded from the release being verified.
-func verifyProvenance(ctx context.Context, path, tag, asset string, digest []byte) error {
-	if embeddedVerifier == "" {
+func verifyProvenance(ctx context.Context, path, tag, source, asset string, digest []byte) error {
+	return verifyWith(ctx, embeddedVerifier, "", path, tag, source, asset, digest)
+}
+
+// emulator is only supplied by release acceptance tests for the other CPU.
+func verifyWith(ctx context.Context, verifier, emulator, path, tag, source, asset string, digest []byte) error {
+	if verifier == "" {
 		return errors.New("this build does not contain the standalone release verifier")
 	}
-	reader, err := gzip.NewReader(strings.NewReader(embeddedVerifier))
+	reader, err := gzip.NewReader(strings.NewReader(verifier))
 	if err != nil {
 		return err
 	}
@@ -41,11 +44,14 @@ func verifyProvenance(ctx context.Context, path, tag, asset string, digest []byt
 	if closeErr := helper.Close(); closeErr != nil {
 		return closeErr
 	}
-	command := exec.CommandContext(ctx, helper.Name(), path, tag, asset, hex.EncodeToString(digest))
-	command.WaitDelay = 2 * time.Second
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("embedded verifier: %w: %s", err, output)
+	name := helper.Name()
+	args := []string{path, tag, source, asset, hex.EncodeToString(digest)}
+	if emulator != "" {
+		args = append([]string{name}, args...)
+		name = emulator
+	}
+	if _, runErr := runProbe(ctx, name, args...); runErr != nil {
+		return fmt.Errorf("embedded verifier: %w", runErr)
 	}
 	return nil
 }

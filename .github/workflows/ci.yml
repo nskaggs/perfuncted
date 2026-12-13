@@ -254,14 +254,26 @@ jobs:
         uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
-          version: '~> v2'
-          args: build --snapshot --clean --single-target
+          version: 'v2.20.6'
+          args: release --snapshot --clean --skip=publish,nfpm
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Run Release Smoke Tests
         run: |
-          BIN=$(find dist/ -name 'pf' -type f | head -1)
-          echo "Testing binary: $BIN"
+          set -euo pipefail
+          shopt -s nullglob
+          archives=(dist/perfuncted_*_linux_amd64.tar.gz)
+          test "${#archives[@]}" = 1
+          version=$(basename "${archives[0]}" | sed -E 's/^perfuncted_(.*)_linux_amd64\.tar\.gz$/\1/')
+          bash scripts/verify_release_checksums.sh "$version" dist
+          PF_SNAPSHOT_DIR="$PWD/dist" PF_SNAPSHOT_VERSION="$version" \
+            go test -tags=pf_release_updater ./internal/selfupdate -run '^TestSnapshotArchives$' -count=1
+          BIN=$(mktemp)
+          trap 'rm -f "$BIN"' EXIT
+          tar -xOzf "${archives[0]}" pf > "$BIN"
+          chmod 755 "$BIN"
+          "$BIN" update --help
+          if "$BIN" update --auto; then exit 1; fi
           just test-release-binary "$BIN"
       - name: Install published native release and verify version
         env:

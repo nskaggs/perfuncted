@@ -13,6 +13,7 @@ Usage: sh install.sh [--help]
 Environment:
   PF_VERSION       Release tag to install; defaults to latest stable
   PF_INSTALL_DIR   Destination directory; defaults to $HOME/.local/bin
+  PF_VERIFY        checksum (default) or attestation (requires a trusted gh)
   PF_KWIN_CAPTURE  yes/no/ask (default ask on KDE Wayland; unattended no)
 
 Rerun the installer to upgrade. It does not modify shell profiles or use sudo.
@@ -100,6 +101,12 @@ case ${PF_KWIN_CAPTURE:-ask} in yes|no|ask) ;; *) die "PF_KWIN_CAPTURE must be y
 if [ "${PF_KWIN_CAPTURE:-ask}" = yes ]; then
   command -v kbuildsycoca6 >/dev/null || die "KDE application registry unavailable (kbuildsycoca6); no installation attempted"
 fi
+verify_mode=${PF_VERIFY:-checksum}
+case "$verify_mode" in
+  checksum) ;;
+  attestation) command -v gh >/dev/null 2>&1 || die 'strict attestation verification requires a trusted gh installation' ;;
+  *) die 'PF_VERIFY must be checksum or attestation' ;;
+esac
 [ "$(uname -s)" = Linux ] || die "only Linux releases are available"
 case "$(uname -m)" in
   x86_64|amd64) arch=amd64 ;;
@@ -153,7 +160,7 @@ case $version in
   v*) ;;
   *) version=v$version ;;
 esac
-printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+printf '%s\n' "$version" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' \
   || die "invalid stable release version: $version"
 
 asset=perfuncted_${version#v}_linux_${arch}.tar.gz
@@ -176,19 +183,92 @@ else
 fi
 [ "$actual" = "$expected" ] || die "SHA-256 checksum mismatch for $asset"
 
-(umask 022; mkdir -p -- "$install_dir") || die "cannot create $install_dir"
-[ -d "$install_dir" ] && [ -w "$install_dir" ] || die "cannot write to $install_dir"
-[ ! -d "$install_dir/pf" ] || die "$install_dir/pf is a directory"
 
-# The explicit updater and the installer share a nonblocking lock for
-# the standard standalone installation. Do not truncate or follow lock links.
-if [ -n "${HOME:-}" ] && [ "$(readlink -f -- "$install_dir")" = "$(readlink -f -- "$HOME/.local/bin")" ]; then
+# The default HTTPS/checksum path stays compatible with historical releases
+# and does not require another CLI. A trusted gh installation can independently
+# authenticate the first pf binary; strict mode never falls back to checksums.
+case "$verify_mode" in
+  attestation)
+    download "$release_url/perfuncted-attestation.json" "$workdir/perfuncted-attestation.json" \
+      || die "cannot download signed attestation for $version"
+    policy=$(printf 'any(.[]; .verificationResult.signature.certificate.sourceRepositoryIdentifier == "1170275346" and .verificationResult.signature.certificate.sourceRepositoryURI == "https://github.com/nskaggs/perfuncted" and .verificationResult.signature.certificate.runnerEnvironment == "github-hosted" and any(.verificationResult.statement.subject[]; .name == "%s" and .digest.sha256 == "%s"))' "$asset" "$actual")
+    source=$(gh api --hostname github.com -H 'Accept: application/vnd.github.sha' "repos/nskaggs/perfuncted/commits/$version") \
+      || die 'cannot resolve the release source commit'
+    printf '%s\n' "$source" | grep -Eq '^[0-9a-f]{40}$' || die 'invalid release source commit'
+    verified=$(gh attestation verify "$workdir/$asset" --hostname github.com \
+      --repo nskaggs/perfuncted --bundle "$workdir/perfuncted-attestation.json" \
+      --cert-identity "https://github.com/nskaggs/perfuncted/.github/workflows/release.yml@refs/tags/$version" \
+      --cert-oidc-issuer https://token.actions.githubusercontent.com \
+      --source-ref "refs/tags/$version" --source-digest "$source" --deny-self-hosted-runners \
+      --predicate-type https://slsa.dev/provenance/v1 --format json --jq "$policy") \
+      || die 'signed release attestation verification failed'
+    [ "$verified" = true ] || die 'signed release attestation does not match the expected identity and artifact'
+    printf '%s\n' 'Verified SHA-256 and signed build provenance.' >&2
+    ;;
+  checksum)
+    printf '%s\n' 'Verified SHA-256 over HTTPS (no signed provenance check; set PF_VERIFY=attestation for strict verification).' >&2
+    ;;
+esac
+
+# Resolve the standard destination lexically first (including trailing HOME
+# slashes), then reject symlinked or untrusted ancestors. Custom destinations
+# keep the caller's umask and installation ownership policy.
+standard=no
+default_dir=''
+if [ -n "${HOME:-}" ]; then
+  default_dir=$(realpath -ms -- "$HOME/.local/bin") || die 'cannot normalize default destination'
+  install_lex=$(realpath -ms -- "$install_dir") || die 'cannot normalize destination'
+  if [ "$install_lex" = "$default_dir" ] || [ "$(realpath -m -- "$install_dir")" = "$(realpath -m -- "$default_dir")" ]; then
+    standard=yes
+    [ "$(realpath -m -- "$install_dir")" = "$default_dir" ] || die 'refusing symlinked default installation directory'
+    (umask 022; mkdir -p -- "$default_dir") || die "cannot create $default_dir"
+  fi
+fi
+if [ "$standard" = no ]; then
+  mkdir -p -- "$install_dir" || die "cannot create $install_dir"
+fi
+[ -d "$install_dir" ] && [ -w "$install_dir" ] || die "cannot write to $install_dir"
+
+validate_default_directory() (
+  [ "$(readlink -f -- "$install_dir")" = "$default_dir" ] || die 'default installation directory changed or is symlinked'
+  uid=$(id -u)
+  ancestor="$default_dir"
+  while :; do
+    [ -d "$ancestor" ] && [ ! -L "$ancestor" ] || die "unsafe installation ancestor $ancestor"
+    owner=$(stat -c %u -- "$ancestor") || die "cannot inspect $ancestor"
+    mode=$(stat -c %a -- "$ancestor") || die "cannot inspect $ancestor"
+    if [ "$ancestor" = "$default_dir" ]; then
+      [ "$owner" = "$uid" ] && [ "$((0$mode & 022))" -eq 0 ] || die 'unsafe default installation directory permissions'
+    else
+      { [ "$owner" = 0 ] || [ "$owner" = "$uid" ]; } || die "unsafe installation ancestor $ancestor"
+      { [ "$((0$mode & 022))" -eq 0 ] || [ "$((0$mode & 01000))" -ne 0 ]; } || die "unsafe installation ancestor $ancestor"
+    fi
+    [ "$ancestor" != / ] || break
+    ancestor=$(dirname -- "$ancestor")
+  done
+)
+if [ "$standard" = yes ]; then
+  validate_default_directory || exit 1
+fi
+
+# Pin the destination for the entire lock/stage/publish transaction. A rename
+# of the original directory cannot redirect these operations to another one.
+exec 8<"$install_dir" || die 'cannot open installation directory'
+pinned_dir="/proc/$$/fd/8"
+dir_identity=$(stat -Lc '%d:%i' -- "$pinned_dir") || die 'cannot identify installation directory'
+check_destination() {
+  [ "$(stat -Lc '%d:%i' -- "$install_dir")" = "$dir_identity" ] || die 'installation directory changed; retry installation'
+  if [ "$standard" = yes ]; then
+    validate_default_directory || exit 1
+  fi
+}
+check_destination
+[ ! -d "$pinned_dir/pf" ] || die "$install_dir/pf is a directory"
+
+# Share the standalone updater's lock, relative to the held directory.
+if [ "$standard" = yes ]; then
   command -v flock >/dev/null 2>&1 || die 'flock is required for the default standalone installation'
-  [ "$(readlink -f -- "$install_dir")" = "$HOME/.local/bin" ] || die 'refusing symlinked default installation directory'
-  dir_mode=$(stat -c %a -- "$install_dir") || die 'cannot inspect installation directory'
-  [ "$(stat -c %u -- "$install_dir")" = "$(id -u)" ] && [ "$((0$dir_mode & 022))" -eq 0 ] \
-    || die 'unsafe default installation directory permissions'
-  update_lock="$install_dir/pf.update.lock"
+  update_lock="$pinned_dir/pf.update.lock"
   [ ! -L "$update_lock" ] || die 'refusing symlink update lock'
   if [ ! -e "$update_lock" ]; then
     (umask 077; set -C; : > "$update_lock") 2>/dev/null || :
@@ -198,6 +278,18 @@ if [ -n "${HOME:-}" ] && [ "$(readlink -f -- "$install_dir")" = "$(readlink -f -
     || die 'unsafe update lock'
   exec 9>>"$update_lock"
   flock -n 9 || die 'another Perfuncted update or installation is running'
+  check_destination
+  # An implicit latest install must not undo a concurrent upgrade. Explicit
+  # PF_VERSION selection remains the supported way to install an older release.
+  if [ -z "${PF_VERSION:-}" ] && [ -f "$pinned_dir/pf" ] && [ ! -L "$pinned_dir/pf" ] && [ -x "$pinned_dir/pf" ] \
+    && [ "$(stat -c %u -- "$pinned_dir/pf")" = "$(id -u)" ]; then
+    current=$(timeout 5 "$pinned_dir/pf" version 2>/dev/null | head -c 512 | sed -n '1s/^pf //p')
+    if printf '%s\n' "$current" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' \
+      && [ "v$current" != "$version" ] \
+      && [ "$(printf '%s\n%s\n' "v$current" "$version" | LC_ALL=C sort -V | tail -1)" = "v$current" ]; then
+      die "refusing implicit downgrade from v$current to $version; set PF_VERSION explicitly to select an older release"
+    fi
+  fi
 fi
 
 # On KDE, offer the one-time capability grant; unattended installs must opt in.
@@ -224,7 +316,7 @@ fi
 
 # Extract only the executable, not arbitrary paths from the archive. Stage on the
 # destination filesystem, then atomically replace the previous installation.
-staged=$(mktemp "$install_dir/.pf.XXXXXXXX") || die "cannot stage executable"
+staged=$(mktemp "$pinned_dir/.pf.XXXXXXXX") || die "cannot stage executable"
 tar -xOzf "$workdir/$asset" pf > "$staged" || die "archive does not contain pf"
 chmod 755 "$staged" || die "cannot make pf executable"
 "$staged" version > "$workdir/version.txt" || die "downloaded pf cannot run"
@@ -238,7 +330,8 @@ if [ "$kwin_register" = yes ]; then
   [ -w "${kwin_entry%/*}" ] || die 'cannot write to the KWin desktop entry directory'
 fi
 # Publish to the exact entry even if a directory appeared after validation.
-mv -fT -- "$staged" "$install_dir/pf" || die "cannot install pf"
+check_destination
+mv -fT -- "$staged" "$pinned_dir/pf" || die "cannot install pf"
 staged=''
 
 printf 'Installed pf %s to %s/pf\n' "${version#v}" "$install_dir"

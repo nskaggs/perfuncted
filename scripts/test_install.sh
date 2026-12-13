@@ -38,6 +38,10 @@ case "$url" in
     [ "${TEST_CURL_FAIL:-}" != checksums ] || exit 22
     cp "$TEST_RELEASE_ROOT/checksums.txt" "$out"
     ;;
+  https://github.com/nskaggs/perfuncted/releases/download/*/perfuncted-attestation.json)
+    [ "${TEST_CURL_FAIL:-}" != attestation ] || exit 22
+    printf '%s\n' 'fixture bundle' > "$out"
+    ;;
   https://github.com/nskaggs/perfuncted/releases/download/*/perfuncted_*.tar.gz)
     [ "${TEST_CURL_FAIL:-}" != archive ] || exit 22
     cp "$TEST_RELEASE_ROOT/${url##*/}" "$out"
@@ -46,7 +50,28 @@ case "$url" in
 esac
 EOF
 
-chmod 755 "$tmp/mockbin/uname" "$tmp/mockbin/curl"
+cat > "$tmp/mockbin/gh" <<'MOCK'
+#!/bin/sh
+case "$1" in
+  api)
+    [ "${TEST_GH_FAIL:-}" != source ] || exit 1
+    printf '%s\n' 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    ;;
+  attestation)
+    [ "${TEST_GH_FAIL:-}" != signature ] || exit 1
+    [ "$2" = verify ] && [ -f "$3" ] || exit 2
+    shift 3
+    args="$*"
+    case "$args" in *'--source-digest aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'*) ;; *) exit 2;; esac
+    case "$args" in *'--cert-identity https://github.com/nskaggs/perfuncted/.github/workflows/release.yml@refs/tags/v1.3.1'*) ;; *) exit 2;; esac
+    case "$args" in *'--deny-self-hosted-runners'*) ;; *) exit 2;; esac
+    case "$args" in *'1170275346'*'perfuncted_1.3.1_linux_amd64.tar.gz'*) ;; *) exit 2;; esac
+    if [ "${TEST_GH_FAIL:-}" = policy ]; then echo false; else echo true; fi
+    ;;
+  *) exit 2 ;;
+esac
+MOCK
+chmod 755 "$tmp/mockbin/uname" "$tmp/mockbin/curl" "$tmp/mockbin/gh"
 
 make_fixture() {
   local arch fixture_bin archive
@@ -109,7 +134,16 @@ run_installer env PF_VERSION=v1.3.1 TEST_UNAME_M=aarch64 >"$tmp/stdout"
 grep -q '# fixture architecture: arm64' "$tmp/bin/pf" || fail "arm64 selection"
 printf 'PASS: arm64 selection\n'
 
+run_installer env PF_VERSION=v1.3.1 PF_VERIFY=attestation >"$tmp/stdout" 2>"$tmp/stderr"
+grep -Fq 'Verified SHA-256 and signed build provenance' "$tmp/stderr" || fail 'missing provenance confirmation'
+check_version "$tmp/bin"
 cp "$tmp/bin/pf" "$tmp/previous"
+assert_failure 'invalid verification mode' run_installer env PF_VERIFY=invalid
+assert_failure 'strict missing bundle' run_installer env PF_VERIFY=attestation PF_VERSION=v1.3.1 TEST_CURL_FAIL=attestation
+assert_failure 'strict missing source commit' run_installer env PF_VERIFY=attestation PF_VERSION=v1.3.1 TEST_GH_FAIL=source
+assert_failure 'strict signature failure' run_installer env PF_VERIFY=attestation PF_VERSION=v1.3.1 TEST_GH_FAIL=signature
+assert_failure 'strict identity policy failure' run_installer env PF_VERIFY=attestation PF_VERSION=v1.3.1 TEST_GH_FAIL=policy
+cmp -s "$tmp/bin/pf" "$tmp/previous" || fail 'failed attestation changed installed executable'
 assert_failure 'unsupported OS' run_installer env PF_VERSION=v1.3.1 TEST_UNAME_S=Darwin
 assert_failure 'unsupported architecture' run_installer env PF_VERSION=v1.3.1 TEST_UNAME_M=riscv64
 assert_failure 'invalid version' run_installer env PF_VERSION='v1.3.1/../../bad'
@@ -138,6 +172,21 @@ env PATH="$tmp/mockbin:$PATH" TEST_RELEASE_ROOT="$tmp/releases" \
   HOME="$tmp/home with spaces" PF_VERSION=v1.3.1 sh "$installer" >"$tmp/stdout"
 check_version "$tmp/home with spaces/.local/bin"
 printf 'PASS: default user-local installation with spaces in HOME\n'
+env PATH="$tmp/mockbin:$PATH" TEST_RELEASE_ROOT="$tmp/releases" \
+  HOME="$tmp/home with spaces///" PF_VERSION=v1.3.1 sh "$installer" >"$tmp/stdout"
+check_version "$tmp/home with spaces/.local/bin"
+printf 'PASS: trailing slashes in HOME\n'
+default_home="$tmp/home with spaces"
+default_pf="$default_home/.local/bin/pf"
+printf '#!/bin/sh\nprintf "pf 2.0.0\\n"\n' > "$default_pf"
+assert_failure 'implicit downgrade rejected under installer lock' env -u PF_VERSION PATH="$tmp/mockbin:$PATH" TEST_RELEASE_ROOT="$tmp/releases" HOME="$default_home" sh "$installer"
+grep -Fq 'refusing implicit downgrade' "$tmp/stderr" || fail 'missing downgrade diagnostic'
+[ "$("$default_pf" version)" = 'pf 2.0.0' ] || fail 'implicit downgrade replaced newer binary'
+env PATH="$tmp/mockbin:$PATH" TEST_RELEASE_ROOT="$tmp/releases" HOME="$default_home" PF_VERSION=v1.3.1 sh "$installer" >"$tmp/stdout"
+check_version "$default_home/.local/bin"
+chmod 0777 "$default_home"
+assert_failure 'untrusted writable ancestor' env PATH="$tmp/mockbin:$PATH" TEST_RELEASE_ROOT="$tmp/releases" HOME="$default_home" PF_VERSION=v1.3.1 sh "$installer"
+chmod 0755 "$default_home"
 
 # An explicit update and a default-path installer must not replace each
 # other's executable. The shared lock remains in place across installations.

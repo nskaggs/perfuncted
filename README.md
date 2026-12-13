@@ -21,8 +21,17 @@ accessibility and scripting together in `pf`.
 curl -fsSL https://raw.githubusercontent.com/nskaggs/perfuncted/main/scripts/install.sh | sh
 ```
 
-Available for x86-64 and ARM64. The installer verifies the release and installs
-`pf` to `~/.local/bin`. Rerun it to update.
+Available for x86-64 and ARM64. The default installer checks SHA-256 over HTTPS
+and installs `pf` to `~/.local/bin`. For an independently authenticated first
+installation, use a trusted installation of GitHub CLI (`gh`) and run the
+installer from a reviewed or trusted copy of the script:
+
+```sh
+PF_VERIFY=attestation sh install.sh
+```
+
+Strict mode requires a signed release attestation (v2.3.0 and later) and fails
+without installing if verification fails. It never falls back to checksums.
 
 Official standalone releases beginning with v2.3.0 support explicit updates:
 

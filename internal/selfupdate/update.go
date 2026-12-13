@@ -6,13 +6,13 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -25,6 +25,7 @@ import (
 const repository = "nskaggs/perfuncted"
 const repoURL = "https://github.com/" + repository
 const releaseAPI = "https://api.github.com/repos/" + repository + "/releases/latest"
+const commitAPI = "https://api.github.com/repos/" + repository + "/commits/"
 const attestationName = "perfuncted-attestation.json"
 const maxBinary = 100 << 20
 const maxArchiveContents = maxBinary + (4 << 20)
@@ -115,6 +116,9 @@ func get(ctx context.Context, client *http.Client, url string, dst io.Writer, li
 	req.Header.Set("Accept", "application/octet-stream")
 	if req.URL.Host == "api.github.com" {
 		req.Header.Set("Accept", "application/vnd.github+json")
+		if strings.HasPrefix(req.URL.String(), commitAPI) {
+			req.Header.Set("Accept", "application/vnd.github.sha")
+		}
 	}
 	req.Header.Set("User-Agent", "perfuncted-updater")
 	resp, err := client.Do(req)
@@ -239,12 +243,7 @@ func safeTarget(target string) error {
 	return safeTargetAt(dir, target)
 }
 
-func lock(target string) (*os.File, error) {
-	dir, err := openInstallDir(target)
-	if err != nil {
-		return nil, err
-	}
-	defer dir.Close()
+func lockAt(dir *os.File, target string) (*os.File, error) {
 	fd, err := unix.Openat(int(dir.Fd()), filepath.Base(target)+".update.lock", unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
 	if err != nil {
 		return nil, err
@@ -278,15 +277,20 @@ func Run(ctx context.Context, out io.Writer, current, builtBy string, check bool
 	if err != nil {
 		return err
 	}
-	l, err := lock(target)
+	dir, err := openInstallDir(target)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	l, err := lockAt(dir, target)
 	if err != nil {
 		return err
 	}
 	defer l.Close()
-	if targetErr := runningTarget(target); targetErr != nil {
+	if targetErr := runningTargetAt(dir, target); targetErr != nil {
 		return targetErr
 	}
-	return updateLatest(ctx, out, httpClient(), current, target)
+	return updateLatest(ctx, out, httpClient(), current, target, dir)
 }
 
 func checkLatest(ctx context.Context, out io.Writer, client *http.Client, current string) error {
@@ -305,7 +309,24 @@ func checkLatest(ctx context.Context, out io.Writer, client *http.Client, curren
 	return err
 }
 
-func updateLatest(ctx context.Context, out io.Writer, client *http.Client, current, target string) error {
+// Resolve the stable tag independently of the downloaded release assets.
+func sourceCommit(ctx context.Context, client *http.Client, tag string) (string, error) {
+	if !stableVersion(tag) {
+		return "", errors.New("invalid release tag")
+	}
+	var body strings.Builder
+	if err := get(ctx, client, commitAPI+tag, &body, 128); err != nil {
+		return "", err
+	}
+	sha := strings.TrimSpace(body.String())
+	decoded, err := hex.DecodeString(sha)
+	if err != nil || len(decoded) != 20 || strings.ToLower(sha) != sha {
+		return "", errors.New("invalid release source commit")
+	}
+	return sha, nil
+}
+
+func updateLatest(ctx context.Context, out io.Writer, client *http.Client, current, target string, dir *os.File) error {
 	r, err := latest(ctx, client)
 	if err != nil {
 		return err
@@ -318,32 +339,35 @@ func updateLatest(ctx context.Context, out io.Writer, client *http.Client, curre
 	if err != nil {
 		return err
 	}
-	if installErr := install(ctx, client, target, r.Tag, asset, verifyProvenance, runningTarget); installErr != nil {
+	source, err := sourceCommit(ctx, client, r.Tag)
+	if err != nil {
+		return fmt.Errorf("resolve release source commit: %w", err)
+	}
+	if installErr := install(ctx, client, dir, target, r.Tag, source, asset, verifyProvenance, runningTargetAt); installErr != nil {
 		return installErr
 	}
 	_, err = fmt.Fprintf(out, "Updated pf from %s to %s (verified provenance)\n", current, r.Tag)
 	return err
 }
 
-func runningTarget(target string) error {
-	if err := safeTarget(target); err != nil {
+func runningTargetAt(dir *os.File, target string) error {
+	if err := safeTargetAt(dir, target); err != nil {
 		return err
 	}
-	current, err := os.Stat("/proc/self/exe")
-	if err != nil {
+	var current, installed unix.Stat_t
+	if err := unix.Stat("/proc/self/exe", &current); err != nil {
 		return err
 	}
-	installed, err := os.Stat(target)
-	if err != nil {
+	if err := unix.Fstatat(int(dir.Fd()), filepath.Base(target), &installed, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return err
 	}
-	if !os.SameFile(current, installed) {
+	if current.Dev != installed.Dev || current.Ino != installed.Ino {
 		return errors.New("installed executable changed; rerun pf update")
 	}
 	return nil
 }
 
-type provenanceVerifier func(context.Context, string, string, string, []byte) error
+type provenanceVerifier func(context.Context, string, string, string, string, []byte) error
 
 type downloadedAsset struct {
 	file   *os.File
@@ -368,13 +392,13 @@ func download(ctx context.Context, client *http.Client, url, dir string, limit i
 
 // The entire archive must be authenticated before this is called. Never
 // unpack paths or links; only copy the one bounded regular pf member.
-func extractBinary(src io.Reader, dst io.Writer) error {
-	gz, err := gzip.NewReader(src)
+func extractBinary(ctx context.Context, src io.Reader, dst io.Writer) error {
+	gz, err := gzip.NewReader(contextReader{ctx, src})
 	if err != nil {
 		return err
 	}
 	defer gz.Close()
-	bounded := &io.LimitedReader{R: gz, N: maxArchiveContents + 1}
+	bounded := &io.LimitedReader{R: contextReader{ctx, gz}, N: maxArchiveContents + 1}
 	reader := tar.NewReader(bounded)
 	found := false
 	for {
@@ -422,8 +446,11 @@ func prepareExecutable(ctx context.Context, src io.Reader, dir, tag string) (str
 			_ = os.Remove(stage.Name())
 		}
 	}()
-	if extractErr := extractBinary(src, stage); extractErr != nil {
+	if extractErr := extractBinary(ctx, src, stage); extractErr != nil {
 		return "", extractErr
+	}
+	if cancelErr := ctx.Err(); cancelErr != nil {
+		return "", cancelErr
 	}
 	if chmodErr := stage.Chmod(0755); chmodErr != nil {
 		return "", chmodErr
@@ -434,9 +461,7 @@ func prepareExecutable(ctx context.Context, src io.Reader, dir, tag string) (str
 	if closeErr := stage.Close(); closeErr != nil {
 		return "", closeErr
 	}
-	command := exec.CommandContext(ctx, stage.Name(), "version")
-	command.WaitDelay = 2 * time.Second
-	output, err := command.Output()
+	output, err := runProbe(ctx, stage.Name(), "version")
 	if err != nil {
 		return "", fmt.Errorf("verified release cannot run: %w", err)
 	}
@@ -447,13 +472,8 @@ func prepareExecutable(ctx context.Context, src io.Reader, dir, tag string) (str
 	return stage.Name(), nil
 }
 
-func install(ctx context.Context, client *http.Client, target, tag, asset string, verify provenanceVerifier, validateTarget func(string) error) error {
+func install(ctx context.Context, client *http.Client, dir *os.File, target, tag, source, asset string, verify provenanceVerifier, validateTarget func(*os.File, string) error) error {
 	base := repoURL + "/releases/download/" + tag + "/"
-	dir, err := openInstallDir(target)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
 	if targetErr := safeTargetAt(dir, target); targetErr != nil {
 		return targetErr
 	}
@@ -478,7 +498,7 @@ func install(ctx context.Context, client *http.Client, target, tag, asset string
 	defer bundle.file.Close()
 	// Extract from the exact open file whose bytes were hashed, never reopen
 	// the archive pathname after signature verification.
-	if err = verify(ctx, bundle.file.Name(), tag, asset, archive.digest[:]); err != nil {
+	if err = verify(ctx, bundle.file.Name(), tag, source, asset, archive.digest[:]); err != nil {
 		return fmt.Errorf("attestation verification failed: %w", err)
 	}
 	if _, err = archive.file.Seek(0, io.SeekStart); err != nil {
@@ -492,8 +512,8 @@ func install(ctx context.Context, client *http.Client, target, tag, asset string
 }
 
 // Revalidate the pinned directory and executable immediately before replacement.
-func publishExecutable(ctx context.Context, dir *os.File, pinned, stage, target string, validateTarget func(string) error) error {
-	if targetErr := validateTarget(target); targetErr != nil {
+func publishExecutable(ctx context.Context, dir *os.File, pinned, stage, target string, validateTarget func(*os.File, string) error) error {
+	if targetErr := validateTarget(dir, target); targetErr != nil {
 		return targetErr
 	}
 	currentDir, err := openInstallDir(target)

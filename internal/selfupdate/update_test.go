@@ -141,7 +141,7 @@ func TestCheckOnlyAndNoDowngrade(t *testing.T) {
 		}
 		if latestTag != "v3.0.0" {
 			out.Reset()
-			if err := updateLatest(t.Context(), &out, client, current, filepath.Join(t.TempDir(), "pf")); err != nil || calls != 2 {
+			if err := updateLatest(t.Context(), &out, client, current, filepath.Join(t.TempDir(), "pf"), nil); err != nil || calls != 2 {
 				t.Fatalf("attempted non-upgrade %s: %v", latestTag, err)
 			}
 		}
@@ -195,7 +195,7 @@ func TestArchiveExtraction(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			err := extractBinary(bytes.NewReader(archiveFixture(t, tc.members...)), &out)
+			err := extractBinary(t.Context(), bytes.NewReader(archiveFixture(t, tc.members...)), &out)
 			if (err == nil) != tc.ok || (tc.ok && out.String() != "binary") {
 				t.Fatalf("extract: %v %q", err, out.String())
 			}
@@ -244,10 +244,10 @@ func TestVerifiedUpdateReplacement(t *testing.T) {
 					return nil, nil
 				}
 			})}
-			verify := func(_ context.Context, proof, actualTag, name string, digest []byte) error {
+			verify := func(_ context.Context, proof, actualTag, source, name string, digest []byte) error {
 				verified = true
 				body, readErr := os.ReadFile(proof)
-				if readErr != nil || string(body) != "fixture attestation" || actualTag != tag || name != asset || !bytes.Equal(digest, want[:]) {
+				if readErr != nil || string(body) != "fixture attestation" || actualTag != tag || source != strings.Repeat("a", 40) || name != asset || !bytes.Equal(digest, want[:]) {
 					t.Fatalf("wrong verification input: %s %s %v", actualTag, name, readErr)
 				}
 				// No candidate has executable permissions before verification.
@@ -281,7 +281,7 @@ func TestVerifiedUpdateReplacement(t *testing.T) {
 				}
 				return nil
 			}
-			validate := func(path string) error {
+			validate := func(held *os.File, path string) error {
 				if path != target || !verified {
 					t.Fatal("replacement validation was premature")
 				}
@@ -291,9 +291,14 @@ func TestVerifiedUpdateReplacement(t *testing.T) {
 				if tc.cancel {
 					cancel()
 				}
-				return safeTarget(path)
+				return safeTargetAt(held, path)
 			}
-			err := install(ctx, client, target, tag, asset, verify, validate)
+			held, openErr := openInstallDir(target)
+			if openErr != nil {
+				t.Fatal(openErr)
+			}
+			defer held.Close()
+			err := install(ctx, client, held, target, tag, strings.Repeat("a", 40), asset, verify, validate)
 			success := tc.name == "success" || tc.name == "replaced archive path"
 			if !verified || (err == nil) != success {
 				t.Fatalf("install: %v verified=%v", err, verified)
@@ -338,12 +343,17 @@ func TestUnsafeTargetAndConcurrentLock(t *testing.T) {
 	if err := safeTarget(target); err != nil {
 		t.Fatal(err)
 	}
-	l, err := lock(target)
+	held, err := openInstallDir(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	l, err := lockAt(held, target)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	if second, secondErr := lock(target); secondErr == nil {
+	if second, secondErr := lockAt(held, target); secondErr == nil {
 		_ = second.Close()
 		t.Fatal("second update acquired an existing lock")
 	}

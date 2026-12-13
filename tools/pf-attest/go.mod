@@ -2,7 +2,10 @@ module github.com/nskaggs/perfuncted/pf-attest
 
 go 1.27.5
 
-require github.com/sigstore/sigstore-go v1.4.1
+require (
+	github.com/in-toto/attestation v1.2.0
+	github.com/sigstore/sigstore-go v1.4.1
+)
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
@@ -39,7 +42,6 @@ require (
 	github.com/google/go-containerregistry v0.22.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.33.0 // indirect
-	github.com/in-toto/attestation v1.2.0 // indirect
 	github.com/in-toto/in-toto-golang v0.11.0 // indirect
 	github.com/oklog/ulid/v2 v2.1.2 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect

@@ -5,10 +5,11 @@ before:
   hooks:
     - sh scripts/build_update_verifier.sh
     - go generate ./...
-    - go mod tidy
+    - go mod tidy -diff
     - go run ./scripts/gen_cli
     - go test -short ./...
     - go run ./scripts/verify_cli_api
+    - git diff --exit-code HEAD --
 
 builds:
   - id: pf
@@ -41,14 +42,6 @@ checksum:
 
 snapshot:
   version_template: "{{ incpatch .Version }}-next"
-
-brews:
-  - name: pf
-    description: "Screen automation CLI for perfuncted"
-    homepage: "https://github.com/nskaggs/perfuncted"
-    directory: Formula
-    install: |
-      bin.install "pf"
 
 changelog:
   sort: asc

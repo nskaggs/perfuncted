@@ -38,7 +38,7 @@ func makeReleaseArchive(t *testing.T, path, body string) {
 }
 
 func TestStageReleaseProvenance(t *testing.T) {
-	for _, problem := range []string{"", "arm64", "flatpak", "source", "checksums", "tampered", "deb", "rpm", "arch"} {
+	for _, problem := range []string{"", "arm64", "flatpak", "source", "checksums", "missing-checksum", "duplicate-checksum", "tampered", "deb", "rpm", "arch"} {
 		t.Run("problem-"+problem, func(t *testing.T) {
 			dir := t.TempDir()
 			const source = "perfuncted-2.3.0.tar.gz"
@@ -54,7 +54,12 @@ func TestStageReleaseProvenance(t *testing.T) {
 				}
 				assets[name] = string(data)
 				assets["pf-linux-"+arch] = arch + " binary"
-				fmt.Fprintf(&checksums, "%x  %s\n", sha256.Sum256(data), name)
+				if problem != "missing-checksum" || arch != "amd64" {
+					fmt.Fprintf(&checksums, "%x  %s\n", sha256.Sum256(data), name)
+				}
+				if problem == "duplicate-checksum" && arch == "amd64" {
+					fmt.Fprintf(&checksums, "%x  %s\n", sha256.Sum256(data), name)
+				}
 				if arch == problem {
 					if err = os.Remove(path); err != nil {
 						t.Fatal(err)

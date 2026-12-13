@@ -9,6 +9,7 @@ version=${1#v}
 dist=$2
 flatpak=$3
 out=$4
+checker=$(cd -- "$(dirname -- "$0")" && pwd)/verify_release_checksums.sh
 # Native packaging definitions remain available, but don't publish these formats.
 shopt -s nullglob
 packages=("$dist"/*.deb "$dist"/*.rpm "$dist"/*.pkg.tar.zst)
@@ -32,7 +33,7 @@ test -s "$out/checksums.txt"
 test -s "$out/perfuncted.flatpak"
 (
   cd "$out"
-  sha256sum --check --strict checksums.txt
+  bash "$checker" "$version" .
   sha256sum "perfuncted_${version}_linux_amd64.tar.gz" \
     "perfuncted_${version}_linux_arm64.tar.gz" pf-linux-amd64 pf-linux-arm64 \
     "$source" checksums.txt perfuncted.flatpak > subjects.sha256
