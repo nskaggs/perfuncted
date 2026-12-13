@@ -77,7 +77,7 @@ func TestPublishedModuleConsumer(t *testing.T) {
 	if err := os.Mkdir(consumer, 0700); err != nil {
 		t.Fatal(err)
 	}
-	write(filepath.Join(consumer, "go.mod"), []byte("module example.invalid/perfuncted-consumer\n\ngo 1.27.4\n\nrequire "+path+" "+version+"\n"))
+	write(filepath.Join(consumer, "go.mod"), []byte("module example.invalid/perfuncted-consumer\n\ngo 1.27.5\n\nrequire "+path+" "+version+"\n"))
 	// Compile the caller's targeting and observation journey against the
 	// archive. Imports alone would miss a change in public method signatures.
 	write(filepath.Join(consumer, "consumer.go"), []byte(`package consumer

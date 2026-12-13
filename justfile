@@ -7,7 +7,7 @@
 # and disable the workspace overlay for equivalent module resolution.
 set positional-arguments
 
-export GOTOOLCHAIN := "go1.27.4"
+export GOTOOLCHAIN := "go1.27.5"
 export GOWORK := "off"
 
 # Append Go-installed quality tools without overriding existing PATH entries.
