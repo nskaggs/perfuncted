@@ -10,9 +10,23 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
+var extension = xgb.Extension{Name: "RANDR",
+	Events: []xgb.EventDecoder{
+		{Offset: 1, New: NotifyEventNew},
+		{Offset: 0, New: ScreenChangeNotifyEventNew},
+	},
+
+	Errors: []xgb.ErrorDecoder{
+		{Offset: 1, New: BadCrtcErrorNew},
+		{Offset: 2, New: BadModeErrorNew},
+		{Offset: 0, New: BadOutputErrorNew},
+		{Offset: 3, New: BadProviderErrorNew},
+	},
+}
+
 // Init must be called before using the RANDR extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 5, "RANDR").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -20,13 +34,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named RANDR could be found on on the server.")
 	}
 
-	c.RegisterExtension("RANDR", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["RANDR"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["RANDR"] = make(map[int]xgb.NewErrorFun)
 }
 
 // BadBadCrtc is the error number for a BadBadCrtc.
@@ -71,10 +80,6 @@ func (err BadCrtcError) Error() string {
 	return "BadBadCrtc {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["RANDR"][1] = BadCrtcErrorNew
-}
-
 // BadBadMode is the error number for a BadBadMode.
 const BadBadMode = 2
 
@@ -115,10 +120,6 @@ func (err BadModeError) Error() string {
 	fieldVals = append(fieldVals, "NiceName: "+err.NiceName)
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", err.Sequence))
 	return "BadBadMode {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["RANDR"][2] = BadModeErrorNew
 }
 
 // BadBadOutput is the error number for a BadBadOutput.
@@ -163,10 +164,6 @@ func (err BadOutputError) Error() string {
 	return "BadBadOutput {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["RANDR"][0] = BadOutputErrorNew
-}
-
 // BadBadProvider is the error number for a BadBadProvider.
 const BadBadProvider = 3
 
@@ -207,10 +204,6 @@ func (err BadProviderError) Error() string {
 	fieldVals = append(fieldVals, "NiceName: "+err.NiceName)
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", err.Sequence))
 	return "BadBadProvider {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["RANDR"][3] = BadProviderErrorNew
 }
 
 const (
@@ -797,10 +790,6 @@ func (v NotifyEvent) String() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", v.Sequence))
 	fieldVals = append(fieldVals, xgb.Sprintf("SubCode: %d", v.SubCode))
 	return "Notify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtEventFuncs["RANDR"][1] = NotifyEventNew
 }
 
 // NotifyDataUnion is a represention of the NotifyDataUnion union type.
@@ -1861,10 +1850,6 @@ func (v ScreenChangeNotifyEvent) String() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("Mwidth: %d", v.Mwidth))
 	fieldVals = append(fieldVals, xgb.Sprintf("Mheight: %d", v.Mheight))
 	return "ScreenChangeNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtEventFuncs["RANDR"][0] = ScreenChangeNotifyEventNew
 }
 
 type ScreenSize struct {

@@ -1,0 +1,67 @@
+diff --git a/xgb/conn.go b/xgb/conn.go
+--- a/xgb/conn.go
++++ b/xgb/conn.go
+@@ -8,7 +8,6 @@
+ */
+
+ import (
+-	"bufio"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -137,7 +136,7 @@
+ 	var head []byte
+ 	var input io.Reader = c.conn
+ 	if c.RootHeader != nil {
+-		c.inlineReader = bufio.NewReaderSize(c.conn, 2048)
++		c.inlineReader = takeRootReader(c.conn)
+ 		input = c.inlineReader
+ 		head = c.RootHeader[:8]
+ 	} else {
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -849,12 +849,34 @@
+ 	c.readResponsesFrom(bufio.NewReader(c.conn))
+ }
+
++// A root-only connection reads setup and replies through one buffer.
++// Keep at most one idle reader, with no socket or pending frames.
++const rootReaderSize = 2048
++
++var idleRootReader atomic.Pointer[bufio.Reader]
++
++func takeRootReader(conn net.Conn) *bufio.Reader {
++	if r := idleRootReader.Swap(nil); r != nil {
++		r.Reset(conn)
++		return r
++	}
++	return bufio.NewReaderSize(conn, rootReaderSize)
++}
++
++func releaseRootReader(r *bufio.Reader) {
++	if r.Size() == rootReaderSize {
++		r.Reset(nil)
++		idleRootReader.CompareAndSwap(nil, r)
++	}
++}
++
+ func (c *Conn) readResponsesFrom(reader *bufio.Reader) {
+ 	defer c.closeEvents()
+ 	defer c.conn.Close()
+ 	defer close(c.doneRead)
+
+ 	c.readUntil(reader, nil, false)
++	releaseRootReader(reader)
+ }
+
+ func (c *Conn) readUntil(reader *bufio.Reader, until *Cookie, untilEvent bool) bool {
+@@ -1277,6 +1299,8 @@
+
+ func (c *Conn) finishInline() {
+ 	c.writesDone = true
++	// writerMu protects the last read. Subsequent submissions see writesDone.
++	releaseRootReader(c.inlineReader)
+ 	c.Abort()
+ 	close(c.doneRead)
+ 	close(c.doneSend)

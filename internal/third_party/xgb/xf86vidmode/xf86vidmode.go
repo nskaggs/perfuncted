@@ -9,9 +9,21 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
+var extension = xgb.Extension{Name: "XFree86-VidModeExtension",
+	Errors: []xgb.ErrorDecoder{
+		{Offset: 0, New: BadClockErrorNew},
+		{Offset: 1, New: BadHTimingsErrorNew},
+		{Offset: 2, New: BadVTimingsErrorNew},
+		{Offset: 5, New: ClientNotLocalErrorNew},
+		{Offset: 4, New: ExtensionDisabledErrorNew},
+		{Offset: 3, New: ModeUnsuitableErrorNew},
+		{Offset: 6, New: ZoomLockedErrorNew},
+	},
+}
+
 // Init must be called before using the XFree86-VidModeExtension extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 24, "XFree86-VidModeExtension").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -19,13 +31,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named XFree86-VidModeExtension could be found on on the server.")
 	}
 
-	c.RegisterExtension("XFree86-VidModeExtension", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["XFree86-VidModeExtension"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"] = make(map[int]xgb.NewErrorFun)
 }
 
 // BadBadClock is the error number for a BadBadClock.
@@ -70,10 +77,6 @@ func (err BadClockError) Error() string {
 	return "BadBadClock {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"][0] = BadClockErrorNew
-}
-
 // BadBadHTimings is the error number for a BadBadHTimings.
 const BadBadHTimings = 1
 
@@ -114,10 +117,6 @@ func (err BadHTimingsError) Error() string {
 	fieldVals = append(fieldVals, "NiceName: "+err.NiceName)
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", err.Sequence))
 	return "BadBadHTimings {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"][1] = BadHTimingsErrorNew
 }
 
 // BadBadVTimings is the error number for a BadBadVTimings.
@@ -162,10 +161,6 @@ func (err BadVTimingsError) Error() string {
 	return "BadBadVTimings {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"][2] = BadVTimingsErrorNew
-}
-
 // BadClientNotLocal is the error number for a BadClientNotLocal.
 const BadClientNotLocal = 5
 
@@ -206,10 +201,6 @@ func (err ClientNotLocalError) Error() string {
 	fieldVals = append(fieldVals, "NiceName: "+err.NiceName)
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", err.Sequence))
 	return "BadClientNotLocal {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"][5] = ClientNotLocalErrorNew
 }
 
 const (
@@ -258,10 +249,6 @@ func (err ExtensionDisabledError) Error() string {
 	fieldVals = append(fieldVals, "NiceName: "+err.NiceName)
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", err.Sequence))
 	return "BadExtensionDisabled {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"][4] = ExtensionDisabledErrorNew
 }
 
 const (
@@ -456,10 +443,6 @@ func (err ModeUnsuitableError) Error() string {
 	return "BadModeUnsuitable {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"][3] = ModeUnsuitableErrorNew
-}
-
 const (
 	PermissionRead  = 1
 	PermissionWrite = 2
@@ -507,10 +490,6 @@ func (err ZoomLockedError) Error() string {
 	fieldVals = append(fieldVals, "NiceName: "+err.NiceName)
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", err.Sequence))
 	return "BadZoomLocked {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"][6] = ZoomLockedErrorNew
 }
 
 // Skipping definition for base type 'Bool'

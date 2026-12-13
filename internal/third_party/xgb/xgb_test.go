@@ -281,3 +281,35 @@ func TestSetIDRangeFuncRace(t *testing.T) {
 		wg.Done()
 	}()
 }
+
+func TestConnectionDecoderRegistrationOrder(t *testing.T) {
+	c := &Conn{Extensions: make(map[string]byte)}
+	first := &Extension{Name: "first",
+		Events: []EventDecoder{{Offset: 1, New: func([]byte) Event { return dXSEvent{} }}},
+		Errors: []ErrorDecoder{{Offset: -1, New: func([]byte) Error { return dXSError{1} }}},
+	}
+	second := &Extension{Name: "second",
+		Errors: []ErrorDecoder{{Offset: 0, New: func([]byte) Error { return dXSError{2} }}},
+	}
+	for range 3 {
+		c.RegisterExtension(first, 130, 80, 151)
+		if got := c.errorDecoder(150)(nil).SequenceId(); got != 1 {
+			t.Fatalf("signed offset decoded with %d", got)
+		}
+		c.RegisterExtension(second, 131, 0, 150)
+		if got := c.errorDecoder(150)(nil).SequenceId(); got != 2 {
+			t.Fatalf("overlapping error decoded with %d", got)
+		}
+		if c.eventDecoder(81) == nil || c.eventDecoder(80) != nil {
+			t.Fatal("incorrect event offset after error-only registration")
+		}
+	}
+	head := c.decoders.Load()
+	if head == nil || head.next == nil || head.next.next != nil {
+		t.Fatal("reinitialization should retain exactly two registrations")
+	}
+	c.RegisterExtension(first, 130, 80, 151)
+	if head.ext != second || head.next.ext != first || head.next.next != nil {
+		t.Fatal("reinitialization changed a previously published decoder chain")
+	}
+}

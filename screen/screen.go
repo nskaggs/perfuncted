@@ -111,6 +111,9 @@ func OpenRuntime(rt env.Runtime) (Screenshotter, error) { //nolint:gocyclo
 	return OpenRuntimeContext(context.Background(), rt)
 }
 
+var kwinAreaFilter = compositor.RegistryFilter{Additional: []string{"wl_output", "zxdg_output_manager_v1"}}
+var grabFilter = compositor.RegistryFilter{Additional: []string{"wl_output", "wl_shm", "ext_image_copy_capture_manager_v1", "ext_output_image_capture_source_manager_v1"}}
+
 // OpenRuntimeContext opens the screenshot backend for rt while honoring ctx
 // during context-aware transport setup.
 //
@@ -150,10 +153,9 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Screenshotter, err
 	}
 	switch {
 	case kwinDiscovery:
-		kind, registry, err = compositor.InspectOwnedRuntimeGlobalsContext(ctx, rt, "wl_output", "zxdg_output_manager_v1")
+		kind, registry, err = kwinAreaFilter.InspectOwnedRuntimeContext(ctx, rt)
 	case selected == "" && socket != "" && rt.Get("WAYLAND_SOCKET") == "" && grab != nil:
-		kind, registry, err = compositor.InspectOwnedRuntimeGlobalsContext(ctx, rt,
-			"wl_output", "wl_shm", "ext_image_copy_capture_manager_v1", "ext_output_image_capture_source_manager_v1")
+		kind, registry, err = grabFilter.InspectOwnedRuntimeContext(ctx, rt)
 		if kind != compositor.Wlroots && kind != compositor.Unknown && registry != nil {
 			_ = registry.Close()
 			registry = nil

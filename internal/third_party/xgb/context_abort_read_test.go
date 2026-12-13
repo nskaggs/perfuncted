@@ -92,7 +92,9 @@ func TestAbortReadResponsesAsyncErrorBackpressure(t *testing.T) {
 	defer right.Close()
 	c := &Conn{conn: left, eventChan: make(chan eventOrError, 1), cookieChan: make(chan *Cookie, 1), aborted: make(chan struct{}), doneRead: make(chan struct{}), doneSend: make(chan struct{})}
 	c.eventChan <- io.EOF
-	c.cookieChan <- &Cookie{Sequence: 1, pingChan: make(chan bool, 1)}
+	cookie := c.NewCookie(false, true)
+	cookie.Sequence = 1
+	c.cookieChan <- cookie
 	done := make(chan struct{})
 	go func() { c.readResponses(); close(done) }()
 	errFrame := make([]byte, 32)

@@ -1,6 +1,8 @@
 package xgb
 
 import (
+	"context"
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -18,10 +20,11 @@ func TestGenericEventThenReplyKeepsCookieAligned(t *testing.T) {
 		}
 	}()
 	left, right := net.Pipe()
-	cookie := &Cookie{Sequence: 1, replyChan: make(chan []byte, 1), errorChan: make(chan error, 1)}
 	cookies := make(chan *Cookie, 1)
-	cookies <- cookie
 	conn := &Conn{conn: left, eventChan: make(chan eventOrError, 4), cookieChan: cookies, doneSend: make(chan struct{}), doneRead: make(chan struct{})}
+	cookie := conn.NewCookie(true, true)
+	cookie.Sequence = 1
+	cookies <- cookie
 	go conn.readResponses()
 	reply := make([]byte, 32)
 	reply[0] = 1
@@ -41,13 +44,15 @@ func TestGenericEventThenReplyKeepsCookieAligned(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("event timeout")
 	}
-	select {
-	case got := <-cookie.replyChan:
-		if len(got) != 36 || got[0] != 1 || Get16(got[2:4]) != 1 || Get32(got[32:36]) != 0x08070605 {
-			t.Fatalf("reply misaligned: %x", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("reply timeout")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	result, _ := cookie.result.take(ctx.Done(), true)
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	got := result.reply
+	if len(got) != 36 || got[0] != 1 || Get16(got[2:4]) != 1 || Get32(got[32:36]) != 0x08070605 {
+		t.Fatalf("reply misaligned: %x", got)
 	}
 }
 
@@ -76,5 +81,23 @@ func TestReplyReadStopsAtOversizedHeader(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("oversized header waited for a payload")
+	}
+}
+
+func TestDeliveredReplySurvivesShutdownOnce(t *testing.T) {
+	c := &Conn{doneRead: make(chan struct{})}
+	ck := c.NewCookie(true, true)
+	copyOfCookie := *ck
+	ck.result.deliver(cookieResult{reply: []byte{1, 2}})
+	close(c.doneRead)
+	got, err := copyOfCookie.Reply()
+	if err != nil || len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Fatalf("delivered reply = %v, %v", got, err)
+	}
+	if ck.result.value.reply != nil {
+		t.Fatal("consumed frame still retained")
+	}
+	if got, err := ck.Reply(); err != io.EOF || got != nil {
+		t.Fatalf("second reply = %v, %v", got, err)
 	}
 }

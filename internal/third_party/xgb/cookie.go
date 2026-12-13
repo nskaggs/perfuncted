@@ -3,6 +3,8 @@ package xgb
 import (
 	"errors"
 	"io"
+	"sync"
+	"sync/atomic"
 )
 
 // Cookie is the internal representation of a cookie, where one is generated
@@ -12,70 +14,117 @@ import (
 type Cookie struct {
 	conn               *Conn
 	batch              *checkedReplySlot
-	visitPayload       ReplyPayloadVisitor
+	result             *cookieCompletion
 	Sequence           uint16
 	enableDirectWrites bool
-	replyChan          chan []byte
-	errorChan          chan error
-	pingChan           chan bool
+	checked            bool
+	expectsReply       bool
 }
 
-// NewCookie creates a new cookie with the correct channels initialized
-// depending upon the values of 'checked' and 'reply'. Together, there are
-// four different kinds of cookies. (See more detailed comments in the
-// function for more info on those.)
-// Note that a sequence number is not set until just before the request
-// corresponding to this cookie is sent over the wire.
-//
-// Unless you're building requests from bytes by hand, this method should
-// not be used.
+// A single request can complete with a reply, a checked error, or an
+// acknowledgement. A buffered result lets the reader continue immediately.
+type cookieResult struct {
+	reply []byte
+	err   error
+}
+
+// A reply often arrives before the caller asks for it. In that case the
+// cookie stores the result directly and never needs a wakeup channel.
+type cookieCompletion struct {
+	cookie Cookie
+	mu     sync.Mutex
+	ready  bool
+	wake   chan struct{}
+	value  cookieResult
+}
+
+func (s *cookieCompletion) deliver(value cookieResult) {
+	s.mu.Lock()
+	s.value = value
+	if s.wake == nil {
+		s.ready = true
+	} else {
+		s.wake <- struct{}{}
+	}
+	s.mu.Unlock()
+}
+
+// Exactly one caller takes the value, either by clearing ready under mu
+// or by receiving the single wake token. Release the payload and any
+// protocol error even if the caller keeps the cookie.
+func (s *cookieCompletion) consume() cookieResult {
+	result := s.value
+	s.value = cookieResult{}
+	return result
+}
+
+func (s *cookieCompletion) take(done <-chan struct{}, wait bool) (cookieResult, bool) {
+	s.mu.Lock()
+	if s.ready {
+		s.ready = false
+		s.mu.Unlock()
+		return s.consume(), true
+	}
+	if !wait {
+		s.mu.Unlock()
+		return cookieResult{}, false
+	}
+	if s.wake == nil {
+		s.wake = make(chan struct{}, 1)
+	}
+	wake := s.wake
+	s.mu.Unlock()
+	select {
+	case <-wake:
+		return s.consume(), true
+	case <-done:
+		// A delivered reply takes precedence over subsequent shutdown.
+		select {
+		case <-wake:
+			return s.consume(), true
+		default:
+		}
+		return cookieResult{err: io.EOF}, true
+	}
+}
+
+// NewCookie creates the completion state for one request. An unchecked
+// request without a reply only reports errors on the event queue.
 func (c *Conn) NewCookie(checked, reply bool) *Cookie {
-	cookie := &Cookie{
-		conn:      c,
-		Sequence:  0, // we add the sequence id just before sending a request
-		replyChan: nil,
-		errorChan: nil,
-		pingChan:  nil,
+	if !checked && !reply {
+		return &Cookie{conn: c}
 	}
-
-	// There are four different kinds of cookies:
-	// Checked requests with replies get a reply channel and an error channel.
-	// Unchecked requests with replies get a reply channel and a ping channel.
-	// Checked requests w/o replies get a ping channel and an error channel.
-	// Unchecked requests w/o replies get no channels.
-	// The reply channel is used to send reply data.
-	// The error channel is used to send error data.
-	// The ping channel is used when one of the 'reply' or 'error' channels
-	// is missing but the other is present. The ping channel is way to force
-	// the blocking to stop and basically say "the error has been received
-	// in the main event loop" (when the ping channel is coupled with a reply
-	// channel) or "the request you made that has no reply was successful"
-	// (when the ping channel is coupled with an error channel).
-	if checked {
-		cookie.errorChan = make(chan error, 1)
-		if !reply {
-			cookie.pingChan = make(chan bool, 1)
-		}
-	}
-	if reply {
-		cookie.replyChan = make(chan []byte, 1)
-		if !checked {
-			cookie.pingChan = make(chan bool, 1)
-		}
-	}
-
-	return cookie
+	s := &cookieCompletion{}
+	s.cookie = Cookie{conn: c, checked: checked, expectsReply: reply, result: s}
+	return &s.cookie
 }
 
 type checkedReplyGroup struct {
-	done      chan struct{}
-	remaining int // owned by the response reader after the batch is submitted
+	visitPayload ReplyPayloadVisitor // Only for a single streamed reply.
+	signal       atomic.Pointer[batchSignal]
+	remaining    int // owned by the response reader after the batch is submitted
+}
+
+type batchSignal struct{ done chan struct{} }
+
+// The address marks a completed group. No channel is needed when the
+// reply reader finishes before any caller waits.
+var completedBatch batchSignal
+
+func (g *checkedReplyGroup) completion() *batchSignal {
+	if p := g.signal.Load(); p != nil {
+		return p
+	}
+	p := &batchSignal{done: make(chan struct{})}
+	if g.signal.CompareAndSwap(nil, p) {
+		return p
+	}
+	return g.signal.Load()
 }
 
 type checkedReplySlot struct {
 	cookie Cookie
 	group  *checkedReplyGroup
-	void   bool
 	reply  []byte
 	err    error
 }
@@ -94,77 +143,94 @@ func (b CheckedReplyBatch) Cookie(i int) *Cookie {
 // NewCheckedReplyBatch prepares cookies with a shared completion signal.
 // Replies and protocol errors still belong to each cookie.
 func (c *Conn) NewCheckedReplyBatch(count int) CheckedReplyBatch {
-	group := &checkedReplyGroup{done: make(chan struct{}), remaining: count}
+	group := &checkedReplyGroup{remaining: count}
 	slots := make([]checkedReplySlot, count)
 	for i := range slots {
 		slot := &slots[i]
 		slot.group = group
-		slot.cookie = Cookie{conn: c, batch: slot}
+		slot.cookie = Cookie{conn: c, batch: slot, checked: true, expectsReply: true}
 	}
 	return CheckedReplyBatch{slots: slots}
 }
 
 // InlineReply is a completed checked reply with an owned wire frame.
 type InlineReply struct {
-	Frame []byte
-	Err   error
+	Header  [32]byte
+	Payload []byte
+	Err     error
 }
 
-// InlineReadLimit bounds the connection-owned slots for a short checked batch.
+// InlineReadLimit bounds the number of replies for a short checked batch.
 const InlineReadLimit = 6
 
+// The inline writer exclusively owns the socket through the last reply.
+// An idle connection needs only the next sequence and caller's results.
 type inlineReadBatch struct {
-	wire  [128]byte
-	group checkedReplyGroup
-	slots [InlineReadLimit]checkedReplySlot
+	next    uint16
+	voids   int
+	replies []InlineReply
 }
 
-// ReadInlineBatch runs a checked batch using connection-owned completion
-// slots. Responses are drained and transferred before releasing the writer.
+// A successful void emits no reply. The next checked response fences it.
+// Only its own error can occupy its sequence number.
+func (b *inlineReadBatch) take(seq uint16, isError bool) *InlineReply {
+	for b.voids > 0 {
+		b.voids--
+		if seq == b.next {
+			if !isError {
+				return nil
+			}
+			break
+		}
+		b.replies[0] = InlineReply{}
+		b.replies = b.replies[1:]
+		b.next++
+	}
+	if seq != b.next {
+		return nil
+	}
+	result := &b.replies[0]
+	b.next++
+	b.replies = b.replies[1:]
+	return result
+}
+
+// ReadInlineBatch runs a checked batch on an idle inline connection.
+// False leaves the requests unsubmitted for the regular dispatcher.
 func (c *Conn) ReadInlineBatch(wire []byte, replies []InlineReply) bool {
-	return c.readInlineBatch(wire, replies, false)
+	return c.readInlineBatch(wire, replies, 0)
 }
 
 // ReadInlineBatchAfterVoid uses the checked reads to fence the first request.
 // The first completion belongs to the void and can carry its own error.
 func (c *Conn) ReadInlineBatchAfterVoid(wire []byte, replies []InlineReply) bool {
-	return len(replies) > 1 && c.readInlineBatch(wire, replies, true)
+	return len(replies) > 1 && c.readInlineBatch(wire, replies, 1)
 }
 
-func (c *Conn) readInlineBatch(wire []byte, replies []InlineReply, firstVoid bool) bool {
+func (c *Conn) readInlineBatch(wire []byte, replies []InlineReply, voids int) bool {
 	if !c.IsInline() || len(replies) == 0 || len(replies) > InlineReadLimit {
 		return false
 	}
 	c.writerMu.Lock()
 	defer c.writerMu.Unlock()
-	if c.inlineReads == nil {
-		batch := new(inlineReadBatch)
-		for i := range batch.slots {
-			slot := &batch.slots[i]
-			slot.group = &batch.group
-			slot.cookie = Cookie{conn: c, batch: slot}
-		}
-		c.inlineReads = batch
+	// Previously queued requests still need the cookie dispatcher.
+	if len(c.cookieChan) != 0 {
+		return false
 	}
-	batch := c.inlineReads
-	batch.slots[0].void = firstVoid
-	batch.group.remaining = len(replies)
-	// Keep transient request builders off the heap when the socket writes.
-	// The writer lock owns the buffer until the checked exchange finishes.
-	requestBytes := append(batch.wire[:0], wire...)
-	c.submitInlineLocked(&request{buf: requestBytes, batch: batch.slots[:len(replies)]})
-	complete := batch.group.remaining == 0
-	if !complete && !c.writesDone && !c.closeStarted.Load() {
+	clear(replies[:voids])
+	if !c.writesDone && !c.closeStarted.Load() {
+		if c.exchangeInline(wire, replies, voids) {
+			return true
+		}
 		c.finishInline()
 	}
+	// Never expose partial success after a lost fence or broken stream.
 	for i := range replies {
-		slot := &batch.slots[i]
-		if complete {
-			replies[i] = InlineReply{Frame: slot.reply, Err: slot.err}
-		} else {
-			replies[i] = InlineReply{Err: io.EOF}
+		if i < voids && replies[i].Err != nil {
+			replies[i] = InlineReply{Err: errors.Join(replies[i].Err, io.EOF)}
+			continue
 		}
-		slot.reply, slot.err = nil, nil
+		replies[i] = InlineReply{Err: io.EOF}
 	}
 	return true
 }
@@ -173,128 +239,63 @@ func (c *Conn) readInlineBatch(wire []byte, replies []InlineReply, firstVoid boo
 func (s *checkedReplySlot) complete(reply []byte, err error) {
 	s.reply, s.err = reply, err
 	s.group.remaining--
-	if s.group.remaining == 0 && s.group.done != nil {
-		close(s.group.done)
-	}
-}
-
-// Reply detects whether this is a checked or unchecked cookie, and calls
-// 'replyChecked' or 'replyUnchecked' appropriately.
-//
-// Unless you're building requests from bytes by hand, this method should
-// not be used.
-func (c Cookie) Reply() ([]byte, error) {
-	if c.batch != nil {
-		select {
-		case <-c.batch.group.done:
-			return c.batch.reply, c.batch.err
-		case <-c.conn.doneRead:
-			return nil, io.EOF
+	if s.group.remaining == 0 {
+		if p := s.group.signal.Swap(&completedBatch); p != nil {
+			close(p.done)
 		}
 	}
-	// checked
-	if c.errorChan != nil {
-		return c.replyChecked()
-	}
-	return c.replyUnchecked()
 }
 
-// replyChecked waits for a response on either the replyChan or errorChan
-// channels. If the former arrives, the bytes are returned with a nil error.
-// If the latter arrives, no bytes are returned (nil) and the error received
-// is returned.
-// Returns (nil, io.EOF) when the connection is closed.
-//
-// Unless you're building requests from bytes by hand, this method should
-// not be used.
-func (c Cookie) replyChecked() ([]byte, error) {
-	if c.replyChan == nil {
-		return nil, errors.New("Cannot call 'replyChecked' on a cookie that " +
-			"is not expecting a *reply* or an error.")
+// Reply returns the checked result. An unchecked protocol error is delivered
+// to the event queue first and leaves the caller with a nil reply and error.
+func (c Cookie) Reply() ([]byte, error) {
+	if c.batch != nil {
+		p := c.batch.group.completion()
+		if p == &completedBatch {
+			return c.batch.reply, c.batch.err
+		}
+		select {
+		case <-p.done:
+			return c.batch.reply, c.batch.err
+		case <-c.conn.doneRead:
+			// Preserve a complete batch even if the reader closed immediately after it.
+			if c.batch.group.signal.Load() != &completedBatch {
+				return nil, io.EOF
+			}
+			return c.batch.reply, c.batch.err
+		}
 	}
-	if c.errorChan == nil {
-		return nil, errors.New("Cannot call 'replyChecked' on a cookie that " +
-			"is not expecting a reply or an *error*.")
+	if !c.expectsReply {
+		if c.checked {
+			return nil, errors.New("Cannot call 'replyChecked' on a cookie that is not expecting a *reply* or an error.")
+		}
+		return nil, errors.New("Cannot call 'replyUnchecked' on a cookie that is not expecting a *reply*.")
 	}
-
-	select {
-	case reply := <-c.replyChan:
-		return reply, nil
-	case err := <-c.errorChan:
-		return nil, err
-	case <-c.conn.doneRead:
-		// c.conn.readResponses is no more, there will be no replys or errors
-		return nil, io.EOF
-	}
+	result, _ := c.result.take(c.conn.doneRead, true)
+	return result.reply, result.err
 }
 
-// replyUnchecked waits for a response on either the replyChan or pingChan
-// channels. If the former arrives, the bytes are returned with a nil error.
-// If the latter arrives, no bytes are returned (nil) and a nil error
-// is returned. (In the latter case, the corresponding error can be retrieved
-// from (Wait|Poll)ForEvent asynchronously.)
-// Returns (nil, io.EOF) when the connection is closed.
-// In all honesty, you *probably* don't want to use this method.
-//
-// Unless you're building requests from bytes by hand, this method should
-// not be used.
-func (c Cookie) replyUnchecked() ([]byte, error) {
-	if c.replyChan == nil {
-		return nil, errors.New("Cannot call 'replyUnchecked' on a cookie " +
-			"that is not expecting a *reply*.")
-	}
-
-	select {
-	case reply := <-c.replyChan:
-		return reply, nil
-	case <-c.pingChan:
-		return nil, nil
-	case <-c.conn.doneRead:
-		// c.conn.readResponses is no more, there will be no replys or pings
-		return nil, io.EOF
-	}
-}
-
-// Check is used for checked requests that have no replies. It is a mechanism
-// by which to report "success" or "error" in a synchronous fashion. (Therefore,
-// unchecked requests without replies cannot use this method.)
-// If the request causes an error, it is sent to this cookie's errorChan.
-// If the request was successful, there is no response from the server.
-// Thus, pingChan is sent a value when the *next* reply is read.
-// If no more replies are being processed, we force a round trip request with
-// GetInputFocus.
-// Returns io.EOF error when the connection is closed.
-//
-// Unless you're building requests from bytes by hand, this method should
-// not be used.
+// Check waits for a checked void request. A subsequent response proves
+// success. Force a round trip if no such response has been processed yet.
 func (c Cookie) Check() error {
-	if c.replyChan != nil || c.batch != nil {
-		return errors.New("Cannot call 'Check' on a cookie that is " +
-			"expecting a *reply*. Use 'Reply' instead.")
+	if c.expectsReply || c.batch != nil {
+		return errors.New("Cannot call 'Check' on a cookie that is expecting a *reply*. Use 'Reply' instead.")
 	}
-	if c.errorChan == nil {
-		return errors.New("Cannot call 'Check' on a cookie that is " +
-			"not expecting a possible *error*.")
+	if !c.checked {
+		return errors.New("Cannot call 'Check' on a cookie that is not expecting a possible *error*.")
 	}
-
-	// First do a quick non-blocking check to see if we've been pinged.
-	select {
-	case err := <-c.errorChan:
-		return err
-	case <-c.pingChan:
-		return nil
-	default:
+	if result, ok := c.result.take(c.conn.doneRead, false); ok {
+		return result.err
 	}
-
-	// Now force a round trip and try again, but block this time.
 	c.conn.Sync()
-	select {
-	case err := <-c.errorChan:
-		return err
-	case <-c.pingChan:
-		return nil
-	case <-c.conn.doneRead:
-		// c.conn.readResponses is no more, there will be no errors or pings
-		return io.EOF
-	}
+	result, _ := c.result.take(c.conn.doneRead, true)
+	return result.err
+}
+
+// exchangeInline runs with the writer lock held and no queued cookies.
+// Both a request batch and the final shutdown barrier use this path.
+func (c *Conn) exchangeInline(wire []byte, replies []InlineReply, voids int) bool {
+	batch := inlineReadBatch{next: c.sequence + 1, voids: voids, replies: replies}
+	c.sequence += uint16(len(replies))
+	return c.writeBuffer(wire) == nil && c.readUntil(c.inlineReader, nil, false, &batch)
 }

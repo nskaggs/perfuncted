@@ -115,6 +115,7 @@ func TestHostSnapshotKeepsRoutingAndOrderedChildEnvironment(t *testing.T) {
 	for k, v := range map[string]string{
 		"DISPLAY":                  ":24",
 		"WAYLAND_DISPLAY":          "wayland-2",
+		"WAYLAND_SOCKET":           "21",
 		"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/session-test",
 		"XDG_RUNTIME_DIR":          "/run/session-test",
 		"PF_SNAPSHOT":              "one=two",
@@ -123,9 +124,13 @@ func TestHostSnapshotKeepsRoutingAndOrderedChildEnvironment(t *testing.T) {
 	} {
 		t.Setenv(k, v)
 	}
+	t.Setenv("DISPLAY_OVERRIDE", ":99")
+	t.Setenv("WAYLAND_DISPLAY_EXTRA", "other")
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS_SUFFIX", "other")
+	t.Setenv("XDG_RUNTIME_DIRECTORY", "other")
 	current := Current()
 	want := FromEnviron(os.Environ())
-	for _, key := range []string{"DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "PF_SNAPSHOT"} {
+	for _, key := range []string{"DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "PF_SNAPSHOT"} {
 		t.Setenv(key, "changed")
 		if current.Get(key) != want.Get(key) {
 			t.Fatalf("%s changed after capture", key)
@@ -180,5 +185,49 @@ func TestExecEnvIsAnIndependentSnapshot(t *testing.T) {
 	routed := host.Without("Z")
 	if got := routed.ExecEnv(); !reflect.DeepEqual(got, want[1:]) {
 		t.Fatalf("child inherited a removed key: %v", got)
+	}
+}
+
+func TestExecEnvWithDefaultPreservesSnapshot(t *testing.T) {
+	entries := []string{"Z=", "A=one=two"}
+	for _, rt := range []Runtime{{host: &hostSnapshot{entries: entries}}, FromEnviron(entries)} {
+		original := rt.ExecEnv()
+		for _, key := range []string{"Z", "A"} {
+			if got := rt.ExecEnvWithDefault(key, "other"); !reflect.DeepEqual(got, original) {
+				t.Fatalf("default replaced %q in %v", key, got)
+			}
+		}
+		child := rt.ExecEnvWithDefault("B", "three")
+		want := append([]string(nil), original...)
+		want = append(want, "B=three")
+		if !reflect.DeepEqual(child, want) {
+			t.Fatalf("child got %v, want %v", child, want)
+		}
+		child[0] = "Z=changed"
+		if !reflect.DeepEqual(rt.ExecEnv(), original) {
+			t.Fatal("child changed snapshot")
+		}
+	}
+}
+
+func TestCurrentDisplayKeepsOnlyCapturedRouting(t *testing.T) {
+	t.Setenv("DISPLAY", ":9")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-7")
+	t.Setenv("WAYLAND_SOCKET", "")
+	t.Setenv("XDG_RUNTIME_DIR", "/run/user/19")
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "other")
+	rt := CurrentDisplay()
+	t.Setenv("WAYLAND_SOCKET", "33")
+	want := []string{"DISPLAY=:9", "WAYLAND_DISPLAY=wayland-7", "WAYLAND_SOCKET=", "XDG_RUNTIME_DIR=/run/user/19"}
+	if v, ok := rt.Lookup("WAYLAND_SOCKET"); !ok || v != "" || rt.Has("DBUS_SESSION_BUS_ADDRESS") {
+		t.Fatal("display snapshot lost its scope or an explicitly empty value")
+	}
+	child := rt.ExecEnvWithDefault("WAYLAND_SOCKET", "12")
+	if !reflect.DeepEqual(child, want) {
+		t.Fatalf("child environment = %v, want %v", child, want)
+	}
+	child[0] = "DISPLAY=:99"
+	if rt.Without("WAYLAND_SOCKET").Has("WAYLAND_SOCKET") || !reflect.DeepEqual(rt.EnvList(), want) {
+		t.Fatal("child or derived environment mutated the snapshot")
 	}
 }

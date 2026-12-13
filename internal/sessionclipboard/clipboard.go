@@ -17,11 +17,18 @@ type Owner struct {
 }
 
 func New(gate capability.Admission, backend clipboard.Clipboard) *Owner {
-	return &Owner{backend: backend, gate: gate, writes: make(chan struct{}, 1)}
+	owner := &Owner{gate: gate}
+	owner.Install(backend)
+	return owner
 }
 
 // Install is used only during unpublished session construction.
-func (o *Owner) Install(backend clipboard.Clipboard) { o.backend = backend }
+func (o *Owner) Install(backend clipboard.Clipboard) {
+	o.backend = backend
+	if backend != nil && o.writes == nil {
+		o.writes = make(chan struct{}, 1)
+	}
+}
 func (o *Owner) CheckAvailable(operation string) error {
 	if o == nil || o.gate == nil {
 		return capability.ErrNilSession

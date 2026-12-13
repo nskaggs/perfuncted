@@ -41,19 +41,37 @@ type inventoryCrtcCookie struct{ *xgb.Cookie }
 
 var errRandRInventoryReply = errors.New("malformed RandR inventory reply")
 
+type inventoryReply[T any] struct {
+	value *T
+	err   error
+}
+
+func (r *inventoryReply[T]) Reply() (*T, error) { return r.value, r.err }
+
 func (c inventoryResourcesCookie) Reply() (*RandRResources, error) {
-	buf, err := c.Cookie.Reply()
+	return decodeRandRResources(inventoryFrame(c.Cookie))
+}
+
+func inventoryFrame(cookie *xgb.Cookie) ([]byte, []byte, error) {
+	buf, err := cookie.Reply()
 	if err != nil || buf == nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(buf) < 32 {
-		return nil, errRandRInventoryReply
+		return nil, nil, errRandRInventoryReply
+	}
+	return buf[:32], buf[32:], nil
+}
+
+func decodeRandRResources(buf, payload []byte, err error) (*RandRResources, error) {
+	if err != nil || buf == nil {
+		return nil, err
 	}
 	crtcs := int(xgb.Get16(buf[16:]))
 	outputs := int(xgb.Get16(buf[18:]))
 	modes := int(xgb.Get16(buf[20:]))
 	names := int(xgb.Get16(buf[22:]))
-	if 32+4*(crtcs+outputs)+32*modes+xgb.Pad(names) != len(buf) {
+	if 4*(crtcs+outputs)+32*modes+xgb.Pad(names) != len(payload) {
 		return nil, errRandRInventoryReply
 	}
 	r := &RandRResources{
@@ -61,51 +79,93 @@ func (c inventoryResourcesCookie) Reply() (*RandRResources, error) {
 		Crtcs:           make([]randr.Crtc, crtcs),
 		Outputs:         make([]randr.Output, outputs),
 	}
-	offset := 32
+	offset := 0
 	for i := range r.Crtcs {
-		r.Crtcs[i] = randr.Crtc(xgb.Get32(buf[offset:]))
+		r.Crtcs[i] = randr.Crtc(xgb.Get32(payload[offset:]))
 		offset += 4
 	}
 	for i := range r.Outputs {
-		r.Outputs[i] = randr.Output(xgb.Get32(buf[offset:]))
+		r.Outputs[i] = randr.Output(xgb.Get32(payload[offset:]))
 		offset += 4
 	}
 	return r, nil
 }
 
 func (c inventoryOutputCookie) Reply() (*RandROutputInfo, error) {
-	buf, err := c.Cookie.Reply()
+	return decodeOutputInfo(inventoryFrame(c.Cookie))
+}
+
+func decodeOutputInfo(buf, payload []byte, err error) (*RandROutputInfo, error) {
 	if err != nil || buf == nil {
 		return nil, err
 	}
-	if len(buf) < 36 {
+	if len(payload) < 4 {
 		return nil, errRandRInventoryReply
 	}
 	crtcs := int(xgb.Get16(buf[26:]))
 	modes := int(xgb.Get16(buf[28:]))
-	clones := int(xgb.Get16(buf[32:]))
-	names := int(xgb.Get16(buf[34:]))
-	start := 36 + 4*(crtcs+modes+clones)
-	if start+xgb.Pad(names) != len(buf) {
+	clones := int(xgb.Get16(payload))
+	names := int(xgb.Get16(payload[2:]))
+	start := 4 + 4*(crtcs+modes+clones)
+	if start+xgb.Pad(names) != len(payload) {
 		return nil, errRandRInventoryReply
 	}
 	return &RandROutputInfo{
 		Status: buf[1], Crtc: randr.Crtc(xgb.Get32(buf[12:])),
 		MmWidth: xgb.Get32(buf[16:]), MmHeight: xgb.Get32(buf[20:]),
-		Connection: buf[24], Name: buf[start : start+names : start+names],
+		Connection: buf[24], Name: payload[start : start+names : start+names],
 	}, nil
 }
 
 func (c inventoryCrtcCookie) Reply() (*RandRCrtcInfo, error) {
-	buf, err := c.Cookie.Reply()
+	return decodeCrtcInfo(inventoryFrame(c.Cookie))
+}
+
+func decodeCrtcInfo(buf, payload []byte, err error) (*RandRCrtcInfo, error) {
 	if err != nil || buf == nil {
 		return nil, err
 	}
-	if len(buf) < 32 || 32+4*(int(xgb.Get16(buf[28:]))+int(xgb.Get16(buf[30:]))) != len(buf) {
+	if 4*(int(xgb.Get16(buf[28:]))+int(xgb.Get16(buf[30:]))) != len(payload) {
 		return nil, errRandRInventoryReply
 	}
 	return &RandRCrtcInfo{
 		Status: buf[1], X: int16(xgb.Get16(buf[12:])), Y: int16(xgb.Get16(buf[14:])),
 		Width: xgb.Get16(buf[16:]), Height: xgb.Get16(buf[18:]),
 	}, nil
+}
+
+// Private batches finish on the requesting goroutine. Preserve each
+// checked result independently, including a failed primary query.
+func decodeRandRRoot(replies *[2]xgb.InlineReply) (RandRScreenResourcesCookie, RandROutputPrimaryCookie) {
+	resources := new(inventoryReply[RandRResources])
+	resources.value, resources.err = decodeRandRResources(replies[0].Header[:], replies[0].Payload, replies[0].Err)
+	primary := &inventoryReply[randr.GetOutputPrimaryReply]{err: replies[1].Err}
+	if primary.err == nil {
+		b := replies[1].Header[:]
+		primary.value = &randr.GetOutputPrimaryReply{
+			Sequence: xgb.Get16(b[2:]), Length: xgb.Get32(b[4:]),
+			Output: randr.Output(xgb.Get32(b[8:])),
+		}
+	}
+	return resources, primary
+}
+
+// Only short, validated batches reach this path. The name slices keep
+// their payloads alive without retaining a batch of reply headers.
+func (r *RandRDetails) readInline(conn *xgb.Conn, requests []byte) bool {
+	var frames [xgb.InlineReadLimit]xgb.InlineReply
+	if !conn.ReadInlineBatch(requests, frames[:r.outputCount+len(r.controllers)]) {
+		return false
+	}
+	r.outputs = make([]inventoryReply[RandROutputInfo], r.outputCount)
+	for i := range r.outputs {
+		f := &frames[i]
+		r.outputs[i].value, r.outputs[i].err = decodeOutputInfo(f.Header[:], f.Payload, f.Err)
+	}
+	r.crtcs = make([]inventoryReply[RandRCrtcInfo], len(r.controllers))
+	for i := range r.crtcs {
+		f := &frames[r.outputCount+i]
+		r.crtcs[i].value, r.crtcs[i].err = decodeCrtcInfo(f.Header[:], f.Payload, f.Err)
+	}
+	return true
 }

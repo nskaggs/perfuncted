@@ -1,0 +1,12 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -941,7 +941,7 @@
+
+ // A root-only connection reads setup and replies through one buffer.
+ // Keep at most one idle reader, with no socket or pending frames.
+-const rootReaderSize = 512
++const rootReaderSize = 256
+
+ var idleRootReader atomic.Pointer[bufio.Reader]
+

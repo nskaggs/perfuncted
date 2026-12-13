@@ -1,6 +1,8 @@
 package wl
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -1098,7 +1100,7 @@ func TestSessionHandshakeRejectsDisconnectedCompositorWithoutCaching(t *testing.
 // round-trip, and a zero-value transport cannot block on a network operation.
 func TestUnconnectedWaylandProtocolDispatchAndDisplayRoundTripAreInert(t *testing.T) {
 	var transport Context
-	if err := transport.dispatch(); err != nil {
+	if err := transport.Dispatch(); err != nil {
 		t.Fatalf("unconnected dispatch: %v", err)
 	}
 	var display *Display
@@ -1961,7 +1963,7 @@ func TestUncachedWaylandSessionClosesItsLiveSocket(t *testing.T) {
 	if err := session.Close(); err != nil {
 		t.Fatalf("uncached session close: %v", err)
 	}
-	if !ctx.closed.Load() {
+	if !ctx.conn.closed.Load() {
 		t.Fatal("uncached Wayland connection remains open")
 	}
 	if err := session.Close(); err != nil {
@@ -2074,7 +2076,7 @@ func TestUnpublishedRoundTripsCancelOnSecondSerialOperation(t *testing.T) {
 	defer release()
 	s := &Session{Ctx: c}
 	for i := range 2 {
-		ctx, disarm, ok := contextutil.StartSerialOperationDeadline(batch, parent, time.Second)
+		ctx, op, ok := contextutil.StartSerialOperationDeadline(batch, time.Second)
 		if !ok {
 			t.Fatal("missing serial deadline")
 		}
@@ -2098,12 +2100,240 @@ func TestUnpublishedRoundTripsCancelOnSecondSerialOperation(t *testing.T) {
 		}
 		select {
 		case got := <-done:
-			disarm()
+			op.Finish(nil)
 			if !errors.Is(got, want) {
 				t.Fatalf("operation %d: got %v, want %v", i, got, want)
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatalf("operation %d hung", i)
 		}
+	}
+}
+
+func TestBufferedRegistryDispatchLeavesNextFrameIntact(t *testing.T) {
+	frame := func(sender uint32, payload []byte) []byte {
+		header := make([]byte, 8, 8+len(payload))
+		PutUint32(header, sender)
+		PutUint32(header[4:], uint32(len(payload)+8)<<16)
+		return append(header, payload...)
+	}
+	first := frame(2, registryGlobalData(40, "wl_output", 4))
+	next := frame(2, registryGlobalData(41, "wl_output", 3))
+	for _, tc := range []struct {
+		name   string
+		suffix []byte
+	}{
+		{"partial header", next[:5]},
+		{"partial body", next[:len(next)-1]},
+		{"different sender", frame(3, make([]byte, 4))},
+		{"invalid size", frame(2, make([]byte, 3))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := &Registry{trackedInterfaces: []string{"wl_output"}}
+			reg.SetID(2)
+			var got []GlobalEvent
+			reg.SetGlobalHandler(func(ev GlobalEvent) { got = append(got, ev) })
+			wire := append(bytes.Clone(first), tc.suffix...)
+			reader := bufio.NewReader(bytes.NewReader(wire))
+			if _, err := reader.Peek(len(wire)); err != nil {
+				t.Fatal(err)
+			}
+			session := &Session{Registry: reg}
+			session.dispatchBuffered(reader)
+			if len(got) != 1 || got[0] != (GlobalEvent{Name: 40, Interface: "wl_output", Version: 4}) {
+				t.Fatalf("unexpected registry events %v", got)
+			}
+			if tail, err := io.ReadAll(reader); err != nil || !bytes.Equal(tail, tc.suffix) {
+				t.Fatalf("remaining bytes %x, want %x, err %v", tail, tc.suffix, err)
+			}
+		})
+	}
+}
+
+func TestBufferedFilteredRegistryReusedIDs(t *testing.T) {
+	reg := &Registry{trackedInterfaces: []string{"wl_output"}}
+	reg.SetID(2)
+	s := &Session{Registry: reg, registryStarting: true}
+	reg.SetGlobalHandler(s.addGlobal)
+	reg.SetGlobalRemoveHandler(s.removeGlobal)
+
+	var wire []byte
+	announce := func(id uint32, name string, version uint32) {
+		data := registryGlobalData(id, name, version)
+		var header [8]byte
+		PutUint32(header[:], reg.ID())
+		PutUint32(header[4:], uint32(len(data)+8)<<16)
+		wire = append(wire, header[:]...)
+		wire = append(wire, data...)
+	}
+	announce(40, "wl_output", 4)
+	announce(41, "wl_output", 3)
+	announce(42, "wl_seat", 2)
+	announce(43, "wl_outpuX", 1) // Same length and first byte.
+	announce(40, "wl_seat", 2)   // Removes the previously tracked ID.
+	announce(41, "wl_seat", 0)   // Invalid replacements must leave 41 intact.
+	announce(41, "\xff", 1)
+	announce(41, "x\x00y", 1)
+	announce(42, "wl_output", 2)
+	reader := bufio.NewReader(bytes.NewReader(wire))
+	if _, err := reader.Peek(len(wire)); err != nil {
+		t.Fatal(err)
+	}
+	s.dispatchBuffered(reader)
+	want := []GlobalEvent{{Interface: "wl_output", Name: 41, Version: 3}, {Interface: "wl_output", Name: 42, Version: 2}}
+	if !reflect.DeepEqual(s.globals, want) || s.globalsRevision != 4 || reader.Buffered() != 0 {
+		t.Fatalf("globals %+v, revision %d, buffered %d", s.globals, s.globalsRevision, reader.Buffered())
+	}
+}
+
+func TestUnpublishedOperationReleasesBeforeReuseAndInterruptsFinalTransfer(t *testing.T) {
+	client, _ := newShutdownTestConnection(t)
+	first, cancelFirst := context.WithCancel(t.Context())
+	defer cancelFirst()
+	op := BeginUnpublished(first)
+	client.interruptUnpublished(op)()
+	if !op.Stop() {
+		t.Fatal("live operation lost its connection")
+	}
+	cancelFirst()
+
+	second, cancelSecond := context.WithCancel(t.Context())
+	defer cancelSecond()
+	next := BeginUnpublished(second)
+	for range 2 {
+		stop := client.interruptUnpublished(next)
+		if !stop() || client.conn.closed.Load() {
+			t.Fatal("round trip retired a live connection")
+		}
+	}
+	interrupted := make(chan struct{})
+	if !next.InterruptTransfer(func() { close(interrupted) }) {
+		t.Fatal("missing transfer binding")
+	}
+	cancelSecond()
+	select {
+	case <-interrupted:
+		if next.Stop() || !client.conn.closed.Load() {
+			t.Fatal("interrupted transfer left a reusable connection")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("transfer did not observe cancellation")
+	}
+}
+
+// A single socket read can include events for the next operation. Stop at
+// the callback, or earlier if an event handler cancels the current read.
+func TestReadSyncLeavesBufferedTail(t *testing.T) {
+	for _, interrupt := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		c := &Context{nextID: 1}
+		calls := 0
+		p := &RawProxy{OnEvent: func(_ uint32, fd int, body []byte) {
+			if fd != -1 || body != nil {
+				t.Fatalf("unexpected event fd=%d body=%v", fd, body)
+			}
+			calls++
+			if interrupt && calls == 2 {
+				cancel()
+			}
+		}}
+		cb := &roundTripCallback{}
+		c.Register(p)
+		c.Register(cb)
+		var wire []byte
+		for _, id := range []uint32{p.ID(), p.ID(), p.ID(), cb.ID(), p.ID()} {
+			wire = put32(wire, id)
+			if id == cb.ID() {
+				wire = put32(wire, 12<<16)
+				wire = put32(wire, 1)
+			} else {
+				wire = put32(wire, 8<<16)
+			}
+		}
+		r := bufio.NewReader(bytes.NewReader(wire))
+		err := c.readSync(ctx, r, cb)
+		cancel()
+		remaining, readErr := io.ReadAll(r)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		wantCalls, offset := 3, 36
+		var wantErr error
+		if interrupt {
+			wantCalls, offset, wantErr = 2, 16, context.Canceled
+		}
+		if !errors.Is(err, wantErr) || calls != wantCalls || cb.done == interrupt || !bytes.Equal(remaining, wire[offset:]) {
+			t.Fatalf("interrupt=%t calls=%d done=%t remaining=%x err=%v", interrupt, calls, cb.done, remaining, err)
+		}
+	}
+}
+
+func TestRegistryStreamPreservesReadAhead(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	reg := &Registry{trackedInterfaces: []string{"wl_output"}}
+	reg.SetID(2)
+	session := &Session{Registry: reg, registryStarting: true}
+	reg.SetGlobalHandler(session.addGlobal)
+	data := registryGlobalData(40, "wl_output", 4)
+	header := make([]byte, 8, 8+len(data))
+	PutUint32(header, reg.ID())
+	PutUint32(header[4:], uint32(len(data)+8)<<16)
+	// The sync and a later message must remain ordered, even when the
+	// first read brings in more bytes than fit in the control buffer.
+	tail := make([]byte, 12+filteredReadBufferSize+8)
+	PutUint32(tail, 3)
+	PutUint32(tail[4:], 12<<16)
+	PutUint32(tail[12:], 4)
+	PutUint32(tail[16:], uint32(len(tail)-12)<<16)
+	tail[len(tail)-1] = 0x5a
+	wire := append(append(header, data...), tail...)
+	if _, err = w.Write(wire); err != nil {
+		_ = w.Close()
+		t.Fatal(err)
+	}
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stream := &registryStream{conn: &displaySocket{File: r}, initial: session}
+	got, err := io.ReadAll(bufio.NewReaderSize(stream, filteredReadBufferSize))
+	if err != nil || !bytes.Equal(got, tail) {
+		t.Fatalf("unread bytes = %d, want %d, err = %v", len(got), len(tail), err)
+	}
+	if len(session.globals) != 1 || session.globals[0].Name != 40 || stream.initial != nil || stream.tail != nil {
+		t.Fatalf("unfinished registry read, globals = %v", session.globals)
+	}
+}
+
+func TestCompactReaderLimitsEachEventToItsBody(t *testing.T) {
+	ctx := &Context{filtered: true, compact: true}
+	var sizes []int
+	target := &RawProxy{OnEvent: func(_ uint32, _ int, data []byte) {
+		if len(data) != cap(data) {
+			t.Fatalf("exposed %d bytes after a %d-byte event", cap(data)-len(data), len(data))
+		}
+		sizes = append(sizes, len(data))
+	}}
+	ctx.Register(target)
+	want := []int{compactReadBufferSize * 2, compactReadBufferSize + 4, compactReadBufferSize}
+	var wire []byte
+	for _, n := range want {
+		frame := make([]byte, n+8)
+		PutUint32(frame, target.ID())
+		PutUint32(frame[4:], uint32(n+8)<<16)
+		wire = append(wire, frame...)
+	}
+	reader := bufio.NewReaderSize(bytes.NewReader(wire), compactReadBufferSize)
+	for range want {
+		if err := ctx.dispatch(reader); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(sizes, want) {
+		t.Fatalf("event sizes %v, want %v", sizes, want)
 	}
 }

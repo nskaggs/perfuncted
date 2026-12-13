@@ -187,10 +187,8 @@ func (b *XTestBackend) withQueryOperation(ctx context.Context, fn func(context.C
 	defer finish()
 
 	gate := b.operationGateChannel()
-	select {
-	case <-opCtx.Done():
-		return opCtx.Err()
-	case <-gate:
+	if err := contextutil.TakeGate(opCtx, gate); err != nil {
+		return err
 	}
 	defer func() { gate <- struct{}{} }()
 	if err := opCtx.Err(); err != nil {
@@ -482,7 +480,7 @@ func (b *XTestBackend) KeyDown(ctx context.Context, key string) error {
 		if b.modifierHeld(kc) {
 			return fmt.Errorf("input/xtest: modifier keycode %d is already held", kc)
 		}
-		if err := b.conn.FakeInputChecked(xproto.KeyPress, byte(kc), xproto.TimeCurrentTime, b.root, 0, 0, 0).Check(); err != nil {
+		if err := b.keyDownKC(kc); err != nil {
 			// The X server may have applied the press despite a failed
 			// acknowledgement. Do not retain ownership of a failed hold.
 			return errors.Join(err, ctx.Err(), b.keyUpKC(kc))
@@ -502,7 +500,7 @@ func (b *XTestBackend) KeyUp(ctx context.Context, key string) error {
 		if err := b.rejectUnheldModifier(kc); err != nil {
 			return err
 		}
-		if err := b.conn.FakeInputChecked(xproto.KeyRelease, byte(kc), xproto.TimeCurrentTime, b.root, 0, 0, 0).Check(); err != nil {
+		if err := b.keyUpKC(kc); err != nil {
 			return err
 		}
 		b.markModifierReleased(kc)
@@ -680,21 +678,8 @@ func (b *XTestBackend) typeAction(ctx context.Context, a keySend) (err error) { 
 		}
 		b.markModifierHeld(kc)
 	default:
-		if err := b.keyDownKC(kc); err != nil {
-			// A failed XTEST request can still reach the server. Release
-			// the possibly pressed key and retain cleanup and cancellation.
-			return errors.Join(err, ctx.Err(), b.keyUpKC(kc))
-		}
-		if err := sleepContext(ctx, b.delay); err != nil {
-			if upErr := b.keyUpKC(kc); upErr != nil {
-				return errors.Join(err, upErr)
-			}
+		if err := b.tapKey(ctx, kc); err != nil {
 			return err
-		}
-		if err := b.keyUpKC(kc); err != nil {
-			// A failed acknowledgement may mean the server never saw
-			// the release. Retry once before unwinding modifiers.
-			return errors.Join(err, b.keyUpKC(kc))
 		}
 	}
 
@@ -858,10 +843,8 @@ func (b *XTestBackend) typeTextRune(ctx context.Context, ch rune, scratch []xpro
 	if err != nil {
 		return fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err)
 	}
-	if level == 0 && b.delay == 0 {
-		if conn, ok := b.conn.(*x11.XgbConnection); ok {
-			return b.unpacedTextTap(ctx, conn, kc)
-		}
+	if level == 0 {
+		return b.tapKey(ctx, kc)
 	}
 	required, err := b.levelModifiersInto(scratch, level)
 	if err != nil {
@@ -895,32 +878,45 @@ func (b *XTestBackend) typeTextRune(ctx context.Context, ch rune, scratch []xpro
 			err = releaseApplied(err)
 		}
 	}()
+	return b.tapKey(ctx, kc)
+}
+
+// tapKey always releases before the caller unwinds temporary modifiers.
+// Without keyboard pacing the release can accompany the press on the wire.
+func (b *XTestBackend) tapKey(ctx context.Context, kc xproto.Keycode) error {
+	if err := contextOutcome(ctx); err != nil {
+		return err
+	}
+	if b.delay == 0 {
+		if conn, ok := b.conn.(*x11.XgbConnection); ok {
+			press, release := b.checkedTap(conn, xproto.KeyPress, xproto.KeyRelease, byte(kc))
+			if release != nil {
+				return errors.Join(press, release, b.keyUpKC(kc), contextOutcome(ctx))
+			}
+			return errors.Join(press, contextOutcome(ctx))
+		}
+	}
 	if err := b.keyDownKC(kc); err != nil {
-		// The server may have accepted the key-down before reporting
-		// failure. Release the key before unwinding temporary modifiers.
-		return releaseApplied(errors.Join(err, ctx.Err(), b.keyUpKC(kc)))
+		return errors.Join(err, ctx.Err(), b.keyUpKC(kc))
 	}
 	if err := sleepContext(ctx, b.delay); err != nil {
 		if upErr := b.keyUpKC(kc); upErr != nil {
-			return releaseApplied(errors.Join(err, upErr))
+			return errors.Join(err, upErr)
 		}
-		return releaseApplied(err)
+		return err
 	}
 	if err := b.keyUpKC(kc); err != nil {
-		return releaseApplied(errors.Join(err, b.keyUpKC(kc)))
+		return errors.Join(err, b.keyUpKC(kc))
 	}
 	return nil
 }
 
-func (b *XTestBackend) unpacedTextTap(ctx context.Context, conn *x11.XgbConnection, kc xproto.Keycode) error {
-	pressErr, releaseErr := b.checkedTap(conn, xproto.KeyPress, xproto.KeyRelease, byte(kc))
-	if releaseErr != nil {
-		return errors.Join(pressErr, releaseErr, b.keyUpKC(kc), ctx.Err())
-	}
-	return errors.Join(pressErr, ctx.Err())
-}
-
 func (b *XTestBackend) checkedTap(conn x11.Connection, pressType, releaseType, detail byte) (error, error) {
+	if real, ok := conn.(*x11.XgbConnection); ok {
+		if used, press, release := real.TryInputTapChecked(b.root, pressType, releaseType, detail); used {
+			return press, release
+		}
+	}
 	// Keep both halves checked, using one round trip for an unpaced tap.
 	press := conn.FakeInputChecked(pressType, detail, xproto.TimeCurrentTime, b.root, 0, 0, 0)
 	release := conn.FakeInputChecked(releaseType, detail, xproto.TimeCurrentTime, b.root, 0, 0, 0)
@@ -929,11 +925,11 @@ func (b *XTestBackend) checkedTap(conn x11.Connection, pressType, releaseType, d
 }
 
 func (b *XTestBackend) keyDownKC(kc xproto.Keycode) error {
-	return b.conn.FakeInputChecked(xproto.KeyPress, byte(kc), xproto.TimeCurrentTime, b.root, 0, 0, 0).Check()
+	return b.sendEvent(xproto.KeyPress, byte(kc), 0, 0)
 }
 
 func (b *XTestBackend) keyUpKC(kc xproto.Keycode) error {
-	return b.conn.FakeInputChecked(xproto.KeyRelease, byte(kc), xproto.TimeCurrentTime, b.root, 0, 0, 0).Check()
+	return b.sendEvent(xproto.KeyRelease, byte(kc), 0, 0)
 }
 
 // ValidatePointerTarget checks whether the XTEST wire format can represent
@@ -1033,8 +1029,14 @@ func (b *XTestBackend) mouseMove(ctx context.Context, x, y int, allowSerial bool
 			return err
 		}
 	}
-	return b.conn.FakeInputChecked(xproto.MotionNotify, 0,
-		xproto.TimeCurrentTime, b.root, int16(x), int16(y), 0).Check()
+	return b.sendEvent(xproto.MotionNotify, 0, int16(x), int16(y))
+}
+
+func (b *XTestBackend) sendEvent(eventType, detail byte, x, y int16) error {
+	if conn, ok := b.conn.(*x11.XgbConnection); ok {
+		return conn.SendInputChecked(b.root, eventType, detail, x, y)
+	}
+	return b.conn.FakeInputChecked(eventType, detail, xproto.TimeCurrentTime, b.root, x, y, 0).Check()
 }
 
 // MouseClick moves to x and y and clicks button.
@@ -1148,12 +1150,15 @@ func (b *XTestBackend) reachesWindow(ctx context.Context, target xproto.Window, 
 }
 
 func (b *XTestBackend) pressAndRelease(ctx context.Context, button int) error {
-	if err := b.pressMouseButton(ctx, button); err != nil {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return err
 	}
-	// Compatibility pacing applies only to keyboard events. Release the
-	// mouse button even if cancellation arrived after the checked press.
-	return errors.Join(contextOutcome(ctx), b.dispatchMouseButton(xproto.ButtonRelease, button))
+	// Once admitted a click must release even if its press is canceled.
+	press, release := b.checkedTap(b.conn, xproto.ButtonPress, xproto.ButtonRelease, byte(button))
+	if press != nil {
+		return errors.Join(press, contextutil.ErrorWithCause(ctx), release)
+	}
+	return errors.Join(press, contextOutcome(ctx), release)
 }
 
 // MouseDown presses button.
@@ -1191,8 +1196,7 @@ func (b *XTestBackend) mouseButton(ctx context.Context, eventType byte, button i
 }
 
 func (b *XTestBackend) dispatchMouseButton(eventType byte, button int) error {
-	return b.conn.FakeInputChecked(eventType, byte(button),
-		xproto.TimeCurrentTime, b.root, 0, 0, 0).Check()
+	return b.sendEvent(eventType, byte(button), 0, 0)
 }
 
 // MouseUp releases button.

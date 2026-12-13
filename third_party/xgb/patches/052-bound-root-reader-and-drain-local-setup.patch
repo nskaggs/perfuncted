@@ -1,0 +1,106 @@
+diff --git a/xgb/conn.go b/xgb/conn.go
+--- a/xgb/conn.go
++++ b/xgb/conn.go
+@@ -294,6 +294,15 @@
+ 			_, err := io.ReadFull(r, c.RootHeader[:n])
+ 			return err
+ 		}
++		if socket, ok := c.conn.(*net.UnixConn); ok && n-r.Buffered() >= r.Size() {
++			// Drain only the declared setup bytes. Once the reader is
++			// empty, large visual lists can bypass its small buffer.
++			drained, err := r.Discard(r.Buffered())
++			if err != nil {
++				return err
++			}
++			return skipLocalVisuals(socket, n-drained)
++		}
+ 		_, err := r.Discard(n)
+ 		return err
+ 	}
+@@ -329,3 +338,16 @@
+ 	}
+ 	return take(remaining, false)
+ }
++
++// The concrete socket keeps this temporary storage on the caller's stack.
++func skipLocalVisuals(socket *net.UnixConn, n int) error {
++	var buf [4096]byte
++	for n > 0 {
++		read, err := socket.Read(buf[:min(n, len(buf))])
++		n -= read
++		if err != nil && n > 0 {
++			return err
++		}
++	}
++	return nil
++}
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -924,7 +924,7 @@
+
+ // A root-only connection reads setup and replies through one buffer.
+ // Keep at most one idle reader, with no socket or pending frames.
+-const rootReaderSize = 2048
++const rootReaderSize = 512
+
+ var idleRootReader atomic.Pointer[bufio.Reader]
+
+diff --git a/xgb/context_abort_more_test.go b/xgb/context_abort_more_test.go
+--- a/xgb/context_abort_more_test.go
++++ b/xgb/context_abort_more_test.go
+@@ -310,6 +310,11 @@
+ }
+
+ func TestSerialSetupReadAhead(t *testing.T) {
++	checkSerialReadAhead(t, 80)
++	checkSerialReadAhead(t, 80+24*512)
++}
++
++func checkSerialReadAhead(t *testing.T, setup int) {
+ 	t.Setenv("XAUTHORITY", os.DevNull)
+ 	display := t.TempDir() + "/X:71"
+ 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: display, Net: "unix"})
+@@ -329,7 +334,7 @@
+ 			return
+ 		}
+ 		defer peer.Close()
+-		result <- sendSetupAndSplitEvent(peer, deadline)
++		result <- sendSetupAndSplitEvent(peer, deadline, setup)
+ 	}()
+ 	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+ 	defer cancel()
+@@ -350,7 +355,7 @@
+ 	}
+ }
+
+-func sendSetupAndSplitEvent(peer net.Conn, deadline time.Time) error {
++func sendSetupAndSplitEvent(peer net.Conn, deadline time.Time, setup int) error {
+ 	if err := peer.SetDeadline(deadline); err != nil {
+ 		return err
+ 	}
+@@ -358,17 +363,18 @@
+ 	if _, err := io.ReadFull(peer, request[:]); err != nil {
+ 		return err
+ 	}
+-	var wire [80 + 32 + 32]byte
+-	wire[0], wire[2], wire[6], wire[28] = 1, 11, 18, 1
++	wire := make([]byte, setup+32+32)
++	wire[0], wire[2], wire[28] = 1, 11, 1
++	Put16(wire[6:], uint16((setup-8)/4))
+ 	Put32(wire[40:], 173)
+-	wire[80] = 34 // MappingNotify
+-	wire[112], wire[114] = 1, 1
+-	if _, err := peer.Write(wire[:85]); err != nil {
++	wire[setup] = 34 // MappingNotify
++	wire[setup+32], wire[setup+34] = 1, 1
++	if _, err := peer.Write(wire[:setup+5]); err != nil {
+ 		return err
+ 	}
+ 	if _, err := io.ReadFull(peer, request[:4]); err != nil {
+ 		return err
+ 	}
+-	_, err := peer.Write(wire[85:])
++	_, err := peer.Write(wire[setup+5:])
+ 	return err
+ }

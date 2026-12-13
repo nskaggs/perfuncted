@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	diagnostic "github.com/nskaggs/perfuncted/v2/internal/diagnostic"
 	"github.com/nskaggs/perfuncted/v2/internal/workflow"
 	"github.com/nskaggs/perfuncted/v2/output"
@@ -21,6 +22,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -642,12 +644,16 @@ func TestScriptRunnerValidatesMoveResizeOptions(t *testing.T) {
 		}
 	}
 	title, x, y, err := parseWindowGeometryArgs([]string{"--window-contains", "Editor", "--x", "-30", "--y", "22"}, "--x", "--y")
-	if err != nil || title.title != "Editor" || x == nil || y == nil || *x != -30 || *y != 22 {
+	if err != nil || title.title != "Editor" || !x.set || !y.set || x.value != -30 || y.value != 22 {
 		t.Fatalf("move options parsed incorrectly for %+v: %v", title, err)
 	}
 	title, w, h, err := parseWindowGeometryArgs([]string{"--window", "Editor", "--w", "010", "--h", "008"}, "--w", "--h")
-	if err != nil || title.title != "Editor" || w == nil || h == nil || *w != 10 || *h != 8 {
+	if err != nil || title.title != "Editor" || !w.set || !h.set || w.value != 10 || h.value != 8 {
 		t.Fatalf("resize options parsed incorrectly for %+v: %v", title, err)
+	}
+	_, x, y, err = parseWindowGeometryArgs([]string{"--x", "55", "--x=0"}, "--x", "--y")
+	if err != nil || !x.set || x.value != 0 || y.set {
+		t.Fatalf("partial move --x=0 parsed as %+v, %+v, %v", x, y, err)
 	}
 }
 
@@ -1267,6 +1273,41 @@ func TestScriptPasteRevalidatesFocusAfterClipboardPublication(t *testing.T) {
 	}
 }
 
+func TestDisplaySetupLimitsAndErrorPriority(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		x11                   bool
+		parent, startup, want time.Duration
+		backendTimeout        bool
+	}{
+		{"direct X11", true, time.Minute, time.Minute, 5 * time.Second, true},
+		{"display discovery", false, time.Minute, 10 * time.Second, 10 * time.Second, false},
+		{"shorter startup", true, time.Minute, 2 * time.Second, 2 * time.Second, false},
+		{"shorter caller", true, time.Second, time.Minute, time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				callerErr := errors.New("caller expired")
+				parent, cancel := context.WithTimeoutCause(t.Context(), tc.parent, callerErr)
+				defer cancel()
+				serial, release := contextutil.WithSerialOperationDeadlines(parent)
+				defer release()
+				start := time.Now()
+				setup, op, capped := startDisplaySetup(serial, tc.startup, tc.x11)
+				<-setup.Done()
+				op.Finish(nil)
+				if got := time.Since(start); got != tc.want {
+					t.Fatalf("setup duration %v, want %v", got, tc.want)
+				}
+				err := displayOpenError(parent, setup, capped, perfuncted.CapabilityOutputs, context.DeadlineExceeded)
+				if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, perfuncted.ErrUnavailable) != tc.backendTimeout || errors.Is(err, callerErr) != (tc.parent == tc.want) {
+					t.Fatalf("setup returned %v", err)
+				}
+			})
+		})
+	}
+}
+
 func TestPlainOutputBufferResetsAtCommandBoundaries(t *testing.T) {
 	var buf plainOutputBuffer
 	var out bytes.Buffer
@@ -1334,5 +1375,34 @@ func TestPlainOutputBufferFlushesBeforeGrowingForOrdinaryRows(t *testing.T) {
 	const row = "DP-1\twayland\t0,0,0,0\tscale=5/4\tresolution=0x0\n"
 	if got := out.buf.String(); got != strings.Repeat(row, len(rows)) {
 		t.Fatal("a flush changed the output inventory")
+	}
+}
+
+func TestScriptGeometryHintsFollowAdjacentCommands(t *testing.T) {
+	t.Setenv("DISPLAY", ":1")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("WAYLAND_SOCKET", "")
+	scoped := scriptOpeners{window: func(context.Context) (*perfuncted.Session, error) {
+		t.Fatal("classification opened a session")
+		return nil, nil
+	}}
+	const script = "window resize --id=12 --w 330 --h 180\n" +
+		"# keep the next move adjacent\n\n" +
+		"window move --id=34 --x 10 --y 15\n" +
+		"window resize --id=56 --w 400 --h 220\n" +
+		"window resize --id=78 --w 0 --h 120\n" +
+		"window move --id=90 --x 5 --y 7\n"
+	startup, hints := classifyScriptStartup([]byte(script), scoped)
+	if startup != x11GeometryScript {
+		t.Fatalf("unexpected script scope %v", startup)
+	}
+	runner := scriptRunner{x11GeometryHints: hints}
+	for _, step := range []struct {
+		line int
+		want string
+	}{{1, "34"}, {4, "56"}, {5, ""}, {6, ""}, {7, ""}} {
+		if got := runner.nextGeometryID(step.line); got != step.want {
+			t.Fatalf("next target after line %d = %q, want %q", step.line, got, step.want)
+		}
 	}
 }

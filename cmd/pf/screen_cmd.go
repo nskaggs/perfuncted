@@ -78,7 +78,7 @@ func writeX11ScreenResolution(ctx context.Context, out io.Writer, display string
 	stopQuery()
 	if err == nil && queryErr == nil {
 		if w, h, ok := singleAvailablePixelSize(outs); ok {
-			return writeCLIOutput(out, "%dx%d\n", w, h)
+			return writeResolution(out, w, h)
 		}
 	}
 	resolution, stopResolution := context.WithTimeout(ctx, policy.Medium)
@@ -90,7 +90,7 @@ func writeX11ScreenResolution(ctx context.Context, out io.Writer, display string
 	if err != nil {
 		return &perfuncted.OperationError{Capability: perfuncted.CapabilityScreen, Operation: "resolution", Err: err}
 	}
-	return writeCLIOutput(out, "%dx%d\n", w, h)
+	return writeResolution(out, w, h)
 }
 
 func writeX11ScreenHash(ctx context.Context, out io.Writer, display, region string) error {
@@ -135,13 +135,13 @@ func writeScreenResolution(ctx context.Context, openPF sessionOpener, out io.Wri
 	}
 	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 	if w, h, ok := singleOutputPhysicalResolution(ctx, pf.Outputs()); ok {
-		return writeCLIOutput(out, "%dx%d\n", w, h)
+		return writeResolution(out, w, h)
 	}
 	w, h, err := pf.Screen().WithContext(ctx).Resolution() //nolint:contextcheck // The scoped handle already binds the caller context.
 	if err != nil {
 		return err
 	}
-	return writeCLIOutput(out, "%dx%d\n", w, h)
+	return writeResolution(out, w, h)
 }
 
 type screenWindowSelector struct {
@@ -1006,4 +1006,9 @@ uses a no-op action so it still works as a pure readiness probe.`,
 	waitForSettle.Flags().StringVar(&settleTimeoutFlag, "timeout", "5s", "timeout duration")
 
 	return []*cobra.Command{waitForFn, waitForSettle}
+}
+
+func writeResolution(out io.Writer, w, h int) error {
+	var line [42]byte
+	return writeCLIPair(out, line[:0], w, 'x', h)
 }

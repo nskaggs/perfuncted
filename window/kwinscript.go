@@ -37,6 +37,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
+	"github.com/nskaggs/perfuncted/v2/internal/jsonutil"
 )
 
 var _ Manager = (*KWinScriptManager)(nil)
@@ -162,17 +163,62 @@ func (r *pfReceiver) ReportWindowClosed(sender dbus.Sender, id string) *dbus.Err
 	return nil
 }
 
-func (o *kwinCloseObservation) verify(ctx context.Context) {
-	// Allow a short event-driven check. If KWin omits a removal event, the
-	// caller can still verify the original identity within the same budget.
-	deadline := o.start()
-	wait := min(time.Until(deadline), 50*time.Millisecond)
-	verify, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
+// The removal report remains authoritative within the original verification
+// budget, including when it arrives during an independent liveness check.
+func (o *kwinCloseObservation) waitRemoval(ctx context.Context, timer *time.Timer, deadline time.Time) bool {
 	select {
-	case <-verify.Done():
+	case <-ctx.Done():
+		return true
+	case <-timer.C:
+		return false
 	case <-o.removed:
-		o.verified = verify.Err() == nil
+		o.verified = ctx.Err() == nil && time.Now().Before(deadline)
+		return true
+	}
+}
+
+func (o *kwinCloseObservation) verify(ctx context.Context, k *KWinScriptManager, done chan *dbus.Call) {
+	const grace = 50 * time.Millisecond
+	deadline := o.start()
+	start := time.Now()
+	timer := time.NewTimer(min(deadline.Sub(start), grace))
+	defer timer.Stop()
+	if o.waitRemoval(ctx, timer, deadline) || k.desktopOwner == "" {
+		return
+	}
+	// Keep listening only while the pinned compositor confirms the same
+	// normal window. Leave time for independent verification on every exit.
+	if outer, ok := ctx.Deadline(); ok && outer.Before(deadline) {
+		deadline = outer
+	}
+	// Until the observation ends, each liveness query targets the same
+	// compositor and UUID. Give every send its own serial and reply.
+	query := dbus.Message{
+		Type: dbus.TypeMethodCall,
+		Headers: map[dbus.HeaderField]dbus.Variant{
+			dbus.FieldDestination: dbus.MakeVariant(k.desktopOwner),
+			dbus.FieldPath:        dbus.MakeVariant(dbus.ObjectPath("/KWin")),
+			dbus.FieldInterface:   dbus.MakeVariant("org.kde.KWin"),
+			dbus.FieldMember:      dbus.MakeVariant("getWindowInfo"),
+			dbus.FieldSignature:   dbus.MakeVariant(dbus.SignatureOf(o.id)),
+		},
+		Body: []any{o.id},
+	}
+	for ctx.Err() == nil && time.Until(deadline) > 2*grace {
+		probe, cancel := context.WithTimeout(ctx, grace)
+		msg := query
+		reply := <-k.conn.SendWithContext(probe, &msg, done).Done
+		fields, err := kwinWindowReply(probe, o.id, reply)
+		cancel()
+		if err != nil || fields == nil || time.Until(deadline) <= 2*grace {
+			return
+		}
+		// A compositor can omit the signal. Limit the added delay to a
+		// small fraction of elapsed time, capped at the initial grace period.
+		timer.Reset(min(time.Since(start)/11, grace))
+		if o.waitRemoval(ctx, timer, deadline) {
+			return
+		}
 	}
 }
 
@@ -220,13 +266,13 @@ func (r *pfReceiver) ReportWindows(sender dbus.Sender, data string) *dbus.Error 
 	return nil
 }
 
-func writeKWinScript(buildJS func() string) (string, error) {
+func writeKWinScript(writeJS func(*os.File) (int, error)) (string, error) {
 	f, err := os.CreateTemp("", "pf-kwin-*.js")
 	if err != nil {
 		return "", fmt.Errorf("window/kwinscript: temp file: %w", err)
 	}
 	path := f.Name()
-	if _, err := f.WriteString(buildJS()); err != nil {
+	if _, err := writeJS(f); err != nil {
 		return "", errors.Join(
 			fmt.Errorf("window/kwinscript: write temp file: %w", err),
 			f.Close(),
@@ -247,7 +293,9 @@ func (k *KWinScriptManager) runScript(ctx context.Context, buildJS func(destinat
 }
 
 func (k *KWinScriptManager) runScriptWithOwner(ctx context.Context, snapshotOwner, expectedOwner *string, buildJS func(destination, iface string) string) (string, error) {
-	return k.runScriptTransaction(ctx, kwinScriptOptions{snapshotOwner: snapshotOwner, expectedOwner: expectedOwner}, buildJS)
+	return k.runScriptTransaction(ctx, kwinScriptOptions{snapshotOwner: snapshotOwner, expectedOwner: expectedOwner}, func(f *os.File, destination, iface string) (int, error) {
+		return f.WriteString(buildJS(destination, iface))
+	})
 }
 
 type kwinScriptOptions struct {
@@ -259,7 +307,7 @@ type kwinScriptOptions struct {
 }
 
 //nolint:gocyclo // The script transaction owns load, start, replies, cancellation and bounded unload ordering.
-func (k *KWinScriptManager) runScriptTransaction(ctx context.Context, options kwinScriptOptions, buildJS func(destination, iface string) string) (result string, resultErr error) {
+func (k *KWinScriptManager) runScriptTransaction(ctx context.Context, options kwinScriptOptions, writeJS func(f *os.File, destination, iface string) (int, error)) (result string, resultErr error) {
 	ctx = contextutil.Default(ctx)
 	startup := ctx //nolint:contextcheck // The owning workflow supplies the startup context for this reusable script.
 	if options.workflow != nil {
@@ -313,8 +361,12 @@ func (k *KWinScriptManager) runScriptTransaction(ctx context.Context, options kw
 	if options.expectedOwner != nil && *options.expectedOwner != owner {
 		return kwinScriptIdentityChangedResult, nil
 	}
-	recv := &pfReceiver{ch: make(chan string, 1), owner: owner, selection: options.selection, close: options.closeObservation, workflow: options.workflow}
-	methods := map[string]any{"ReportWindows": recv.ReportWindows}
+	recv := &pfReceiver{owner: owner, selection: options.selection, close: options.closeObservation, workflow: options.workflow}
+	methods := make(map[string]any)
+	if options.workflow == nil {
+		recv.ch = make(chan string, 1)
+		methods["ReportWindows"] = recv.ReportWindows
+	}
 	if options.selection != nil {
 		methods["SelectWindows"] = recv.SelectWindows
 	}
@@ -333,12 +385,12 @@ func (k *KWinScriptManager) runScriptTransaction(ctx context.Context, options kw
 		return "", fmt.Errorf("window/kwinscript: Export: %w", err)
 	}
 	defer func() {
-		if exportErr := k.conn.Export(nil, "/", iface); exportErr != nil {
+		if exportErr := k.conn.ExportMethodTable(nil, "/", iface); exportErr != nil {
 			resultErr = errors.Join(resultErr, fmt.Errorf("window/kwinscript: unexport callback: %w", exportErr))
 		}
 	}()
 
-	scriptPath, err := writeKWinScript(func() string { return buildJS(destination, iface) })
+	scriptPath, err := writeKWinScript(func(f *os.File) (int, error) { return writeJS(f, destination, iface) })
 	if err != nil {
 		return "", err
 	}
@@ -387,9 +439,11 @@ func (k *KWinScriptManager) runScriptTransaction(ctx context.Context, options kw
 	}
 	if resultErr == nil {
 		if options.closeObservation != nil {
+			// CallWithContext has consumed the load reply. Liveness probes
+			// and the final unload are sequential and use distinct serials.
 			if snapshot, observing := strings.CutPrefix(result, kwinObservingClose); observing {
 				result = snapshot
-				options.closeObservation.verify(ctx)
+				options.closeObservation.verify(ctx, k, load.Done)
 			}
 		}
 		if options.snapshotOwner != nil {
@@ -397,7 +451,7 @@ func (k *KWinScriptManager) runScriptTransaction(ctx context.Context, options kw
 		}
 		// The callback confirms KWin has read the file and run the script.
 		// Remove the local file and callback while the bus processes unload.
-		unload, cancelUnload = startKWinScriptUnload(ctx, scr, plugin)
+		unload, cancelUnload = startKWinScriptUnload(ctx, scr, plugin, load.Done)
 		if options.selection != nil {
 			resultErr = options.selection.err
 		}
@@ -431,9 +485,9 @@ func (k *KWinScriptManager) startScript(ctx context.Context, scripting dbus.BusO
 
 // startKWinScriptUnload transfers ownership of cancellation to the caller,
 // which waits for the asynchronous reply after removing local resources.
-func startKWinScriptUnload(ctx context.Context, scripting dbus.BusObject, plugin string) (*dbus.Call, context.CancelFunc) {
+func startKWinScriptUnload(ctx context.Context, scripting dbus.BusObject, plugin string, replies chan *dbus.Call) (*dbus.Call, context.CancelFunc) {
 	unloadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	return scripting.GoWithContext(unloadCtx, kwinScriptIface+".unloadScript", 0, nil, plugin), cancel
+	return scripting.GoWithContext(unloadCtx, kwinScriptIface+".unloadScript", 0, replies, plugin), cancel
 }
 
 func unloadKWinScript(ctx context.Context, scripting dbus.BusObject, plugin string, loadErr error) error {
@@ -501,15 +555,21 @@ type kwinWindowRow struct {
 	KWinFrameCaptureEligible bool    `json:"frame_capture_eligible"`
 }
 
-//nolint:gocyclo // Validate each decoded window field before returning a complete inventory.
 func parseKWinWindowList(data string) ([]Info, error) {
-	encoded := []byte(data)
-	var rows []kwinWindowRow
-	// Full snapshots carry the same fields for every window. Use a bounded
-	// size estimate to avoid repeated slice growth when decoding a dense list.
-	if capacity := min(len(data)/384, 64); capacity >= 8 {
-		rows = make([]kwinWindowRow, 0, capacity)
+	return parseKWinWindowListInto(data, nil)
+}
+
+func parseKWinWindowListInto(data string, dst []Info) ([]Info, error) {
+	// Bound the initial estimate even for full inventories with long captions.
+	capacity := min(len(data)/240, 64)
+	if len(data) <= kwinSnapshotViewLimit {
+		return decodeKWinRows(data, capacity, dst)
 	}
+	return parseKWinJSON(data, make([]kwinWindowRow, 0, capacity))
+}
+
+func parseKWinJSON(data string, rows []kwinWindowRow) ([]Info, error) {
+	encoded := []byte(data)
 	if err := json.Unmarshal(encoded, &rows); err != nil {
 		return nil, fmt.Errorf("window/kwinscript: parse window list: %w", err)
 	}
@@ -533,8 +593,17 @@ func parseKWinWindowList(data string) ([]Info, error) {
 			}
 		}
 	}
-	infos := make([]Info, 0, len(rows))
-	seenIDs := make(map[string]struct{}, len(rows))
+	return validateKWinWindowRows(rows, nil, nil)
+}
+
+func validateKWinWindowRows(rows []kwinWindowRow, seenIDs map[string]struct{}, dst []Info) ([]Info, error) {
+	infos := dst[:0]
+	if infos == nil || cap(infos) < len(rows) {
+		infos = make([]Info, 0, len(rows))
+	}
+	if seenIDs == nil {
+		seenIDs = make(map[string]struct{}, len(rows))
+	}
 	activeCount := 0
 	for _, row := range rows {
 		if row.PID < 0 {
@@ -642,6 +711,10 @@ func parseKWinWindowRow(row kwinWindowRow) (Info, error) {
 
 func (k *KWinScriptManager) nativeWindowInfo(ctx context.Context, id string) (map[string]dbus.Variant, error) {
 	reply := k.conn.Object(k.serviceDestination(), "/KWin").CallWithContext(ctx, "org.kde.KWin.getWindowInfo", 0, id)
+	return kwinWindowReply(ctx, id, reply)
+}
+
+func kwinWindowReply(ctx context.Context, id string, reply *dbus.Call) (map[string]dbus.Variant, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -779,8 +852,8 @@ func (k *KWinScriptManager) RefreshWindowSelection(ctx context.Context, activeOn
 		return string(encoded), err
 	}}
 	var owner string
-	data, err := k.runScriptTransaction(ctx, kwinScriptOptions{snapshotOwner: &owner, selection: selection}, func(destination, iface string) string {
-		return fmt.Sprintf(kwinWindowSelection, "activeOnly", "", destination, iface, activeOnly, destination, iface)
+	data, err := k.runScriptTransaction(ctx, kwinScriptOptions{snapshotOwner: &owner, selection: selection}, func(f *os.File, destination, iface string) (int, error) {
+		return fmt.Fprintf(f, kwinWindowSelection, "activeOnly", "", destination, iface, activeOnly, destination, iface)
 	})
 	if err != nil {
 		return nil, err
@@ -809,6 +882,9 @@ func (k *KWinScriptManager) IterateWindows(ctx context.Context) iter.Seq2[Info, 
 func (k *KWinScriptManager) windowSnapshot(ctx context.Context, activeOnly bool, selector any, activateID string) ([]Info, error) {
 	var owner string
 	data, err := k.runScriptWithOwner(ctx, &owner, nil, func(destination, iface string) string {
+		if selector == "" && activateID == "" {
+			return fmt.Sprintf(kwinInventory, strconv.FormatBool(activeOnly), "", destination, iface)
+		}
 		// JSON quoting is also valid JavaScript string syntax.
 		target, _ := json.Marshal(selector)
 		action, retainWindow := "", ""
@@ -872,6 +948,10 @@ callDBus(%q, '/', %q, 'ReportWindows', result || JSON.stringify(rows));
 
 const kwinWindowSnapshot = kwinWindowSnapshotStart + "%s" + kwinWindowSnapshotReport
 
+// A full inventory never needs the selector or the action dispatch.
+const kwinInventory = kwinWindowLoop + kwinWindowDetails + kwinWindowSnapshotReport
+const kwinWindowSnapshotRows = kwinWindowLoop + kwinWindowFilter + kwinWindowDetails
+
 const kwinWindowSelection = `
 function snapshot(target, activeOnly) {
     ` + kwinWindowSnapshotRows + `
@@ -883,41 +963,63 @@ callDBus(%q, '/', %q, 'SelectWindows', snapshot(null, %t), function(selection) {
 });
 `
 
-const kwinWindowSnapshotRows = `
+// False flags decode to their zero value. Omit them from the internal
+// JSON reply without changing which compositor properties we inspect.
+const kwinWindowLoop = `
 var desktop = workspace.currentDesktop;
-var activity = workspace.currentActivity;
+var activity = workspace.currentActivity;` + kwinWindowIteration
+
+const kwinWindowIteration = `
 var listFunc = (typeof workspace.windowList === "function") ? workspace.windowList : workspace.clientList;
 var wins = listFunc();
 var focus = (typeof workspace.activeWindow !== 'undefined') ? workspace.activeWindow : workspace.activeClient;
 var focusID = focus ? String((typeof focus.internalId !== 'undefined') ? focus.internalId : focus.windowId) : null;
 var rows = [];
-var selected, result;
+var selected, result, omitted;
 for (var i = 0; i < wins.length; i++) {
     var w = wins[i];
     if (w.normalWindow) {
         var id = String((typeof w.internalId !== 'undefined') ? w.internalId : w.windowId);
+`
+
+const kwinWindowFilter = `
         if (target && (typeof target === 'string' ? id !== target : !Object.prototype.hasOwnProperty.call(target, '#' + id))) continue;
+`
+
+const kwinWindowDetails = kwinWindowMatch + kwinWindowFields
+
+const kwinWindowMatch = `
         var active = id === focusID;
         if (%s && !active) continue;
         var g = w.frameGeometry;
-        %s
-        var desktops = [];
-        if (w.desktops) {
-            for (var di = 0; di < w.desktops.length; di++) {
-                desktops.push(String(w.desktops[di].id));
+        %s`
+
+const kwinWindowFields = kwinWindowMembership + kwinWindowIdentity + kwinWindowState + kwinWindowEnd
+
+const kwinWindowMembership = `
+        var desktops = [], memberships = w.desktops;
+        if (memberships) {
+            for (var di = 0; di < memberships.length; di++) {
+                desktops.push(String(memberships[di].id));
             }
-        }
+        }`
+
+const kwinWindowIdentity = `
         rows.push({id: id, title: String(w.caption || ''), app_id: String(w.resourceName || ''),
             class: String(w.resourceClass || ''), pid: Number(w.pid) || 0, active: active,
-            x: Number(g.x), y: Number(g.y), width: Number(g.width), height: Number(g.height),
-            minimized: !!w.minimized, maximized: Number(w.maximizeMode) === 3, fullscreen: !!w.fullScreen,
-            keep_above: !!w.keepAbove, keep_below: !!w.keepBelow, shaded: !!w.shade, shadeable: !!w.shadeable,
-            on_all_desktops: !!w.onAllDesktops, desktop_ids: desktops.join(','), tiled: !!w.tile,
+            x: Number(g.x), y: Number(g.y), width: Number(g.width), height: Number(g.height)`
+
+const kwinWindowState = `,
+            minimized: !!w.minimized || omitted, maximized: Number(w.maximizeMode) === 3 || omitted, fullscreen: !!w.fullScreen || omitted,
+            keep_above: !!w.keepAbove || omitted, keep_below: !!w.keepBelow || omitted, shaded: !!w.shade || omitted, shadeable: !!w.shadeable || omitted,
+            on_all_desktops: !!w.onAllDesktops || omitted, desktop_ids: desktops.join(','), tiled: !!w.tile || omitted,
             frame_capture_eligible: w.managed === true && w.hidden === false &&
                 w.deleted === false && w.shade !== true && !w.popupWindow &&
                 w.excludeFromCapture !== true && !!desktop && typeof desktop.id !== 'undefined' &&
                 (w.onAllDesktops || desktops.indexOf(String(desktop.id)) !== -1) &&
-                w.activities && (w.activities.length === 0 || w.activities.indexOf(activity) !== -1)});
+                w.activities && (w.activities.length === 0 || w.activities.indexOf(activity) !== -1)`
+
+const kwinWindowEnd = `});
     }
 }
 `
@@ -934,10 +1036,14 @@ const kwinActivateWindow = `w.minimized = false;
 
 // The checks before mutation mirror the PID and frame validation in
 // parseKWinWindowList. The script must reject an invalid row before acting.
-const kwinSelectedWindowGuard = `
+const kwinSelectedWindowGuard = kwinSelectedWindowLimit + kwinSelectedWindowChecks
+
+const kwinSelectedWindowLimit = `
 if (rows.length === 1) {
     var row = rows[0];
-    var limit = Math.pow(2, %d);
+    var limit = Math.pow(2, %d);`
+
+const kwinSelectedWindowChecks = `
     function validCoordinate(n) { return isFinite(n) && n >= -limit && n < limit; }
     if (Number.isInteger(row.pid) && row.pid >= 0 && row.pid <= 2147483647 &&
         validCoordinate(row.x) && validCoordinate(row.y) &&
@@ -960,7 +1066,8 @@ const kwinActivateSelectedWindow = kwinSelectedWindowGuard + `            %s
             row.active = !!current && String((typeof current.internalId !== 'undefined') ? current.internalId : current.windowId) === row.id;
             row.minimized = !!selected.minimized;` + kwinSelectedWindowResult
 
-const kwinCloseSelectedWindow = kwinSelectedWindowGuard + `            w.closeWindow();` + kwinSelectedWindowResult
+const kwinCloseAction = `            w.closeWindow();`
+const kwinCloseSelectedWindow = kwinSelectedWindowGuard + kwinCloseAction + kwinSelectedWindowResult
 
 // ActiveTitle returns the caption of the currently focused window.
 func (k *KWinScriptManager) ActiveTitle(ctx context.Context) (string, error) {
@@ -1422,19 +1529,19 @@ const kwinObserveCloseSelectedWindow = `
                             var candidate = remaining[index];
                             var nativeID = typeof candidate.internalId !== "undefined" ? candidate.internalId : candidate.windowId;
                             if (String(nativeID) === watchedID) return;
-                        }
-                        callDBus(%q, '/', %q, 'ReportWindowClosed', watchedID);
+                        }`
+
+const kwinReportClose = `
+                        callDBus(%q, '/', %q, 'ReportWindowClosed', watchedID);`
+
+const kwinObserveResult = `
                     }
                 });
                 watching = true;
             } catch (e) {}
             w.closeWindow();
-            if (watching) result = %q + JSON.stringify(rows);
+            if (watching) result = "` + kwinObservingClose + `" + JSON.stringify(rows);
 `
-
-const kwinCloseSnapshot = kwinWindowSnapshotStart + kwinCloseSelectedWindow + kwinWindowSnapshotReport
-const kwinObservedCloseSnapshot = kwinWindowSnapshotStart + kwinSelectedWindowGuard +
-	kwinObserveCloseSelectedWindow + kwinSelectedWindowResult + kwinWindowSnapshotReport
 
 func (k *KWinScriptManager) requestClose(ctx context.Context, id string, observation *kwinCloseObservation) (Info, bool, error) {
 	if id == "" {
@@ -1442,14 +1549,34 @@ func (k *KWinScriptManager) requestClose(ctx context.Context, id string, observa
 	}
 	ctx = contextutil.Default(ctx)
 	var owner string
-	data, err := k.runScriptTransaction(ctx, kwinScriptOptions{snapshotOwner: &owner, closeObservation: observation}, func(destination, iface string) string {
-		selector, _ := json.Marshal(id)
-		if observation != nil {
-			return fmt.Sprintf(kwinObservedCloseSnapshot,
-				selector, "false", "selected = w;", strconv.IntSize-1, destination, iface, kwinObservingClose, kwinScriptErrorPrefix, destination, iface)
+	data, err := k.runScriptTransaction(ctx, kwinScriptOptions{snapshotOwner: &owner, closeObservation: observation}, func(f *os.File, destination, iface string) (int, error) {
+		loop, fields := kwinWindowLoop, kwinWindowFields
+		// The CLI uses the selected identity for any follow-up verification.
+		// Keep the complete pre-close guards but skip desktop and state reads.
+		if contextutil.ProcessExit(ctx) && (observation != nil || contextutil.KWinMutationIdentity(ctx)) {
+			loop, fields = kwinWindowIteration, kwinWindowIdentity+kwinWindowEnd
 		}
-		return fmt.Sprintf(kwinCloseSnapshot,
-			selector, "false", "selected = w;", strconv.IntSize-1, kwinScriptErrorPrefix, destination, iface)
+		// Stage the common case in a single buffer. Long selectors grow normally.
+		var inline [4096]byte
+		source := append(inline[:0], "\nvar target = "...)
+		source = jsonutil.AppendString(source, id)
+		source = append(source, ";\n"...)
+		source = append(source, loop...)
+		source = append(source, kwinWindowFilter...)
+		source = fmt.Appendf(source, kwinWindowMatch, "false", "selected = w;")
+		source = append(source, fields...)
+		source = fmt.Appendf(source, "\n"+kwinSelectedWindowLimit, strconv.IntSize-1)
+		source = append(source, kwinSelectedWindowChecks...)
+		if observation != nil {
+			source = append(source, kwinObserveCloseSelectedWindow...)
+			source = fmt.Appendf(source, kwinReportClose, destination, iface)
+			source = append(source, kwinObserveResult...)
+		} else {
+			source = append(source, kwinCloseAction...)
+		}
+		source = fmt.Appendf(source, kwinSelectedWindowResult, kwinScriptErrorPrefix)
+		source = fmt.Appendf(source, kwinWindowSnapshotReport, destination, iface)
+		return f.Write(source)
 	})
 	if err != nil {
 		return Info{}, false, err
@@ -1462,7 +1589,8 @@ func parseKWinCloseSnapshot(ctx context.Context, id, owner, data string) (Info, 
 	if strings.HasPrefix(data, kwinScriptErrorPrefix) {
 		return Info{}, kwinActionResultByID(id, data)
 	}
-	infos, err := parseKWinWindowList(data)
+	var row [1]Info
+	infos, err := parseKWinWindowListInto(data, row[:0])
 	if err != nil {
 		return Info{}, err
 	}

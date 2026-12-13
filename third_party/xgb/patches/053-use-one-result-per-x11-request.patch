@@ -1,0 +1,398 @@
+diff --git a/xgb/cookie.go b/xgb/cookie.go
+--- a/xgb/cookie.go
++++ b/xgb/cookie.go
+@@ -12,70 +12,39 @@
+ type Cookie struct {
+ 	conn               *Conn
+ 	batch              *checkedReplySlot
+-	visitPayload       ReplyPayloadVisitor
++	result             chan cookieResult
+ 	Sequence           uint16
+ 	enableDirectWrites bool
+-	replyChan          chan []byte
+-	errorChan          chan error
+-	pingChan           chan bool
++	checked            bool
++	expectsReply       bool
+ }
+
+-// NewCookie creates a new cookie with the correct channels initialized
+-// depending upon the values of 'checked' and 'reply'. Together, there are
+-// four different kinds of cookies. (See more detailed comments in the
+-// function for more info on those.)
+-// Note that a sequence number is not set until just before the request
+-// corresponding to this cookie is sent over the wire.
+-//
+-// Unless you're building requests from bytes by hand, this method should
+-// not be used.
++// A single request can complete with a reply, a checked error, or an
++// acknowledgement. A buffered result lets the reader continue immediately.
++type cookieResult struct {
++	reply []byte
++	err   error
++}
++
++// NewCookie creates the completion state for one request. An unchecked
++// request without a reply only reports errors on the event queue.
+ func (c *Conn) NewCookie(checked, reply bool) *Cookie {
+-	cookie := &Cookie{
+-		conn:      c,
+-		Sequence:  0, // we add the sequence id just before sending a request
+-		replyChan: nil,
+-		errorChan: nil,
+-		pingChan:  nil,
+-	}
+-
+-	// There are four different kinds of cookies:
+-	// Checked requests with replies get a reply channel and an error channel.
+-	// Unchecked requests with replies get a reply channel and a ping channel.
+-	// Checked requests w/o replies get a ping channel and an error channel.
+-	// Unchecked requests w/o replies get no channels.
+-	// The reply channel is used to send reply data.
+-	// The error channel is used to send error data.
+-	// The ping channel is used when one of the 'reply' or 'error' channels
+-	// is missing but the other is present. The ping channel is way to force
+-	// the blocking to stop and basically say "the error has been received
+-	// in the main event loop" (when the ping channel is coupled with a reply
+-	// channel) or "the request you made that has no reply was successful"
+-	// (when the ping channel is coupled with an error channel).
+-	if checked {
+-		cookie.errorChan = make(chan error, 1)
+-		if !reply {
+-			cookie.pingChan = make(chan bool, 1)
+-		}
+-	}
+-	if reply {
+-		cookie.replyChan = make(chan []byte, 1)
+-		if !checked {
+-			cookie.pingChan = make(chan bool, 1)
+-		}
++	cookie := &Cookie{conn: c, checked: checked, expectsReply: reply}
++	if checked || reply {
++		cookie.result = make(chan cookieResult, 1)
+ 	}
+-
+ 	return cookie
+ }
+
+ type checkedReplyGroup struct {
+-	done      chan struct{}
+-	remaining int // owned by the response reader after the batch is submitted
++	visitPayload ReplyPayloadVisitor // Only for a single streamed reply.
++	done         chan struct{}
++	remaining    int // owned by the response reader after the batch is submitted
+ }
+
+ type checkedReplySlot struct {
+ 	cookie Cookie
+ 	group  *checkedReplyGroup
+-	void   bool
+ 	reply  []byte
+ 	err    error
+ }
+@@ -99,7 +68,7 @@
+ 	for i := range slots {
+ 		slot := &slots[i]
+ 		slot.group = group
+-		slot.cookie = Cookie{conn: c, batch: slot}
++		slot.cookie = Cookie{conn: c, batch: slot, checked: true, expectsReply: true}
+ 	}
+ 	return CheckedReplyBatch{slots: slots}
+ }
+@@ -190,11 +159,8 @@
+ 	}
+ }
+
+-// Reply detects whether this is a checked or unchecked cookie, and calls
+-// 'replyChecked' or 'replyUnchecked' appropriately.
+-//
+-// Unless you're building requests from bytes by hand, this method should
+-// not be used.
++// Reply returns the checked result. An unchecked protocol error is delivered
++// to the event queue first and leaves the caller with a nil reply and error.
+ func (c Cookie) Reply() ([]byte, error) {
+ 	if c.batch != nil {
+ 		select {
+@@ -204,109 +170,39 @@
+ 			return nil, io.EOF
+ 		}
+ 	}
+-	// checked
+-	if c.errorChan != nil {
+-		return c.replyChecked()
+-	}
+-	return c.replyUnchecked()
+-}
+-
+-// replyChecked waits for a response on either the replyChan or errorChan
+-// channels. If the former arrives, the bytes are returned with a nil error.
+-// If the latter arrives, no bytes are returned (nil) and the error received
+-// is returned.
+-// Returns (nil, io.EOF) when the connection is closed.
+-//
+-// Unless you're building requests from bytes by hand, this method should
+-// not be used.
+-func (c Cookie) replyChecked() ([]byte, error) {
+-	if c.replyChan == nil {
+-		return nil, errors.New("Cannot call 'replyChecked' on a cookie that " +
+-			"is not expecting a *reply* or an error.")
+-	}
+-	if c.errorChan == nil {
+-		return nil, errors.New("Cannot call 'replyChecked' on a cookie that " +
+-			"is not expecting a reply or an *error*.")
+-	}
+-
+-	select {
+-	case reply := <-c.replyChan:
+-		return reply, nil
+-	case err := <-c.errorChan:
+-		return nil, err
+-	case <-c.conn.doneRead:
+-		// c.conn.readResponses is no more, there will be no replys or errors
+-		return nil, io.EOF
+-	}
+-}
+-
+-// replyUnchecked waits for a response on either the replyChan or pingChan
+-// channels. If the former arrives, the bytes are returned with a nil error.
+-// If the latter arrives, no bytes are returned (nil) and a nil error
+-// is returned. (In the latter case, the corresponding error can be retrieved
+-// from (Wait|Poll)ForEvent asynchronously.)
+-// Returns (nil, io.EOF) when the connection is closed.
+-// In all honesty, you *probably* don't want to use this method.
+-//
+-// Unless you're building requests from bytes by hand, this method should
+-// not be used.
+-func (c Cookie) replyUnchecked() ([]byte, error) {
+-	if c.replyChan == nil {
+-		return nil, errors.New("Cannot call 'replyUnchecked' on a cookie " +
+-			"that is not expecting a *reply*.")
++	if !c.expectsReply {
++		if c.checked {
++			return nil, errors.New("Cannot call 'replyChecked' on a cookie that is not expecting a *reply* or an error.")
++		}
++		return nil, errors.New("Cannot call 'replyUnchecked' on a cookie that is not expecting a *reply*.")
+ 	}
+-
+ 	select {
+-	case reply := <-c.replyChan:
+-		return reply, nil
+-	case <-c.pingChan:
+-		return nil, nil
++	case result := <-c.result:
++		return result.reply, result.err
+ 	case <-c.conn.doneRead:
+-		// c.conn.readResponses is no more, there will be no replys or pings
+ 		return nil, io.EOF
+ 	}
+ }
+
+-// Check is used for checked requests that have no replies. It is a mechanism
+-// by which to report "success" or "error" in a synchronous fashion. (Therefore,
+-// unchecked requests without replies cannot use this method.)
+-// If the request causes an error, it is sent to this cookie's errorChan.
+-// If the request was successful, there is no response from the server.
+-// Thus, pingChan is sent a value when the *next* reply is read.
+-// If no more replies are being processed, we force a round trip request with
+-// GetInputFocus.
+-// Returns io.EOF error when the connection is closed.
+-//
+-// Unless you're building requests from bytes by hand, this method should
+-// not be used.
++// Check waits for a checked void request. A subsequent response proves
++// success. Force a round trip if no such response has been processed yet.
+ func (c Cookie) Check() error {
+-	if c.replyChan != nil || c.batch != nil {
+-		return errors.New("Cannot call 'Check' on a cookie that is " +
+-			"expecting a *reply*. Use 'Reply' instead.")
++	if c.expectsReply || c.batch != nil {
++		return errors.New("Cannot call 'Check' on a cookie that is expecting a *reply*. Use 'Reply' instead.")
+ 	}
+-	if c.errorChan == nil {
+-		return errors.New("Cannot call 'Check' on a cookie that is " +
+-			"not expecting a possible *error*.")
++	if !c.checked {
++		return errors.New("Cannot call 'Check' on a cookie that is not expecting a possible *error*.")
+ 	}
+-
+-	// First do a quick non-blocking check to see if we've been pinged.
+ 	select {
+-	case err := <-c.errorChan:
+-		return err
+-	case <-c.pingChan:
+-		return nil
++	case result := <-c.result:
++		return result.err
+ 	default:
+ 	}
+-
+-	// Now force a round trip and try again, but block this time.
+ 	c.conn.Sync()
+ 	select {
+-	case err := <-c.errorChan:
+-		return err
+-	case <-c.pingChan:
+-		return nil
++	case result := <-c.result:
++		return result.err
+ 	case <-c.conn.doneRead:
+-		// c.conn.readResponses is no more, there will be no errors or pings
+ 		return io.EOF
+ 	}
+ }
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -716,7 +716,7 @@
+ 		defer c.pendingPayloads.Add(-1)
+ 	}
+ 	cookie := c.NewCheckedReplyBatch(1).Cookie(0)
+-	cookie.visitPayload = visit
++	cookie.batch.group.visitPayload = visit
+ 	c.NewRequest(request, cookie)
+ 	_, err := cookie.Reply()
+ 	return err
+@@ -1021,7 +1021,7 @@
+ 		// Resolve large replies before allocating the frame. On a private
+ 		// reply-only connection we also know which smaller replies have
+ 		// a consumer ready to read the payload from the socket buffer.
+-		stream := until != nil && until.visitPayload != nil && c.replyOnly && Get16(header[2:]) == until.Sequence
++		stream := until != nil && until.batch != nil && until.batch.group.visitPayload != nil && c.replyOnly && Get16(header[2:]) == until.Sequence
+ 		// A shared reader identifies the actual consumer only after matching
+ 		// the cookie. While a large payload is pending, defer frame allocation
+ 		// until then. Other cookies still receive their full owned frame.
+@@ -1105,8 +1105,8 @@
+ 			}
+ 			// This is the cookie we're looking for. Process and break.
+ 			if cookie.Sequence == seq {
+-				if cookie.visitPayload != nil && err == nil {
+-					visitErr, readErr := visitResponsePayload(reader, replyBytes, frameSize, cookie.visitPayload)
++				if cookie.batch != nil && cookie.batch.group.visitPayload != nil && err == nil {
++					visitErr, readErr := visitResponsePayload(reader, replyBytes, frameSize, cookie.batch.group.visitPayload)
+ 					cookie.batch.complete(nil, visitErr)
+ 					if readErr != nil {
+ 						c.reportTruncatedFrame("reply", readErr)
+@@ -1133,46 +1133,46 @@
+ 				}
+ 				if err != nil { // this is an error to a request
+ 					// synchronous processing
+-					if cookie.errorChan != nil {
+-						cookie.errorChan <- err
++					if cookie.checked {
++						cookie.result <- cookieResult{err: err}
+ 					} else { // asynchronous processing
+ 						if !c.sendReadEvent(err) {
+ 							return false
+ 						}
+-						// if this is an unchecked reply, ping the cookie too
+-						if cookie.pingChan != nil {
+-							cookie.pingChan <- true
++						// if this is an unchecked reply, complete the cookie too
++						if cookie.expectsReply {
++							cookie.result <- cookieResult{}
+ 						}
+ 					}
+ 				} else { // this is a reply
+-					if cookie.replyChan == nil {
++					if !cookie.expectsReply {
+ 						Logger.Printf("Reply with sequence id %d does not "+
+ 							"have a cookie with a valid reply channel.", seq)
+ 						continue
+ 					} else {
+-						cookie.replyChan <- replyBytes
++						cookie.result <- cookieResult{reply: replyBytes}
+ 					}
+ 				}
+ 				break
+ 			}
+
+ 			switch {
+-			case cookie.batch != nil && cookie.batch.void:
++			case cookie.batch != nil && !cookie.expectsReply:
+ 				cookie.batch.complete(nil, nil)
+ 			// Checked requests with replies
+-			case cookie.batch != nil || (cookie.replyChan != nil && cookie.errorChan != nil):
++			case cookie.checked && cookie.expectsReply:
+ 				Logger.Printf("Found cookie with sequence id %d that is "+
+ 					"expecting a reply but will never get it. Currently "+
+ 					"on sequence number %d", cookie.Sequence, seq)
+ 			// Unchecked requests with replies
+-			case cookie.replyChan != nil && cookie.pingChan != nil:
++			case cookie.expectsReply:
+ 				Logger.Printf("Found cookie with sequence id %d that is "+
+ 					"expecting a reply (and not an error) but will never "+
+ 					"get it. Currently on sequence number %d",
+ 					cookie.Sequence, seq)
+ 			// Checked requests without replies
+-			case cookie.pingChan != nil && cookie.errorChan != nil:
+-				cookie.pingChan <- true
++			case cookie.checked:
++				cookie.result <- cookieResult{}
+ 				// Unchecked requests without replies don't have any channels,
+ 				// so we can't do anything with them except let them pass by.
+ 			}
+@@ -1407,7 +1407,7 @@
+ 	if len(req.batch) != 0 {
+ 		last = &req.batch[len(req.batch)-1].cookie
+ 	}
+-	if (last.replyChan != nil || last.batch != nil) && !c.readUntil(c.inlineReader, last, false, nil) {
++	if (last.expectsReply || last.batch != nil) && !c.readUntil(c.inlineReader, last, false, nil) {
+ 		c.finishInline()
+ 	}
+ }
+diff --git a/xgb/sync.go b/xgb/sync.go
+--- a/xgb/sync.go
++++ b/xgb/sync.go
+@@ -25,7 +25,7 @@
+ 		return replies[1].Err
+ 	}
+ 	batch := c.NewCheckedReplyBatch(2)
+-	batch.slots[0].void = true
++	batch.Cookie(0).expectsReply = false
+ 	c.NewRequestBatch(wire, batch)
+ 	if _, err := batch.Cookie(0).Reply(); err != nil {
+ 		return err
+diff --git a/xgb/context_abort_read_test.go b/xgb/context_abort_read_test.go
+--- a/xgb/context_abort_read_test.go
++++ b/xgb/context_abort_read_test.go
+@@ -92,7 +92,9 @@
+ 	defer right.Close()
+ 	c := &Conn{conn: left, eventChan: make(chan eventOrError, 1), cookieChan: make(chan *Cookie, 1), aborted: make(chan struct{}), doneRead: make(chan struct{}), doneSend: make(chan struct{})}
+ 	c.eventChan <- io.EOF
+-	c.cookieChan <- &Cookie{Sequence: 1, pingChan: make(chan bool, 1)}
++	cookie := c.NewCookie(false, true)
++	cookie.Sequence = 1
++	c.cookieChan <- cookie
+ 	done := make(chan struct{})
+ 	go func() { c.readResponses(); close(done) }()
+ 	errFrame := make([]byte, 32)
+diff --git a/xgb/generic_event_reply_test.go b/xgb/generic_event_reply_test.go
+--- a/xgb/generic_event_reply_test.go
++++ b/xgb/generic_event_reply_test.go
+@@ -18,10 +18,11 @@
+ 		}
+ 	}()
+ 	left, right := net.Pipe()
+-	cookie := &Cookie{Sequence: 1, replyChan: make(chan []byte, 1), errorChan: make(chan error, 1)}
+ 	cookies := make(chan *Cookie, 1)
+-	cookies <- cookie
+ 	conn := &Conn{conn: left, eventChan: make(chan eventOrError, 4), cookieChan: cookies, doneSend: make(chan struct{}), doneRead: make(chan struct{})}
++	cookie := conn.NewCookie(true, true)
++	cookie.Sequence = 1
++	cookies <- cookie
+ 	go conn.readResponses()
+ 	reply := make([]byte, 32)
+ 	reply[0] = 1
+@@ -42,7 +43,11 @@
+ 		t.Fatal("event timeout")
+ 	}
+ 	select {
+-	case got := <-cookie.replyChan:
++	case result := <-cookie.result:
++		if result.err != nil {
++			t.Fatal(result.err)
++		}
++		got := result.reply
+ 		if len(got) != 36 || got[0] != 1 || Get16(got[2:4]) != 1 || Get32(got[32:36]) != 0x08070605 {
+ 			t.Fatalf("reply misaligned: %x", got)
+ 		}

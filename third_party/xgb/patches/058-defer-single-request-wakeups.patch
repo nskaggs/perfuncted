@@ -1,0 +1,260 @@
+diff --git a/xgb/cookie.go b/xgb/cookie.go
+--- a/xgb/cookie.go
++++ b/xgb/cookie.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"errors"
+ 	"io"
++	"sync"
+ )
+
+ // Cookie is the internal representation of a cookie, where one is generated
+@@ -12,7 +13,7 @@
+ type Cookie struct {
+ 	conn               *Conn
+ 	batch              *checkedReplySlot
+-	result             chan cookieResult
++	result             *cookieCompletion
+ 	Sequence           uint16
+ 	enableDirectWrites bool
+ 	checked            bool
+@@ -26,14 +27,75 @@
+ 	err   error
+ }
+
++// A reply often arrives before the caller asks for it. In that case the
++// cookie stores the result directly and never needs a wakeup channel.
++type cookieCompletion struct {
++	cookie Cookie
++	mu     sync.Mutex
++	ready  bool
++	wake   chan struct{}
++	value  cookieResult
++}
++
++func (s *cookieCompletion) deliver(value cookieResult) {
++	s.mu.Lock()
++	s.value = value
++	if s.wake == nil {
++		s.ready = true
++	} else {
++		s.wake <- struct{}{}
++	}
++	s.mu.Unlock()
++}
++
++// Exactly one caller takes the value, either by clearing ready under mu
++// or by receiving the single wake token. Release the payload and any
++// protocol error even if the caller keeps the cookie.
++func (s *cookieCompletion) consume() cookieResult {
++	result := s.value
++	s.value = cookieResult{}
++	return result
++}
++
++func (s *cookieCompletion) take(done <-chan struct{}, wait bool) (cookieResult, bool) {
++	s.mu.Lock()
++	if s.ready {
++		s.ready = false
++		s.mu.Unlock()
++		return s.consume(), true
++	}
++	if !wait {
++		s.mu.Unlock()
++		return cookieResult{}, false
++	}
++	if s.wake == nil {
++		s.wake = make(chan struct{}, 1)
++	}
++	wake := s.wake
++	s.mu.Unlock()
++	select {
++	case <-wake:
++		return s.consume(), true
++	case <-done:
++		// A delivered reply takes precedence over subsequent shutdown.
++		select {
++		case <-wake:
++			return s.consume(), true
++		default:
++		}
++		return cookieResult{err: io.EOF}, true
++	}
++}
++
+ // NewCookie creates the completion state for one request. An unchecked
+ // request without a reply only reports errors on the event queue.
+ func (c *Conn) NewCookie(checked, reply bool) *Cookie {
+-	cookie := &Cookie{conn: c, checked: checked, expectsReply: reply}
+-	if checked || reply {
+-		cookie.result = make(chan cookieResult, 1)
++	if !checked && !reply {
++		return &Cookie{conn: c}
+ 	}
+-	return cookie
++	s := &cookieCompletion{}
++	s.cookie = Cookie{conn: c, checked: checked, expectsReply: reply, result: s}
++	return &s.cookie
+ }
+
+ type checkedReplyGroup struct {
+@@ -181,12 +243,8 @@
+ 		}
+ 		return nil, errors.New("Cannot call 'replyUnchecked' on a cookie that is not expecting a *reply*.")
+ 	}
+-	select {
+-	case result := <-c.result:
+-		return result.reply, result.err
+-	case <-c.conn.doneRead:
+-		return nil, io.EOF
+-	}
++	result, _ := c.result.take(c.conn.doneRead, true)
++	return result.reply, result.err
+ }
+
+ // Check waits for a checked void request. A subsequent response proves
+@@ -198,18 +256,12 @@
+ 	if !c.checked {
+ 		return errors.New("Cannot call 'Check' on a cookie that is not expecting a possible *error*.")
+ 	}
+-	select {
+-	case result := <-c.result:
++	if result, ok := c.result.take(c.conn.doneRead, false); ok {
+ 		return result.err
+-	default:
+ 	}
+ 	c.conn.Sync()
+-	select {
+-	case result := <-c.result:
+-		return result.err
+-	case <-c.conn.doneRead:
+-		return io.EOF
+-	}
++	result, _ := c.result.take(c.conn.doneRead, true)
++	return result.err
+ }
+
+ // exchangeInline runs with the writer lock held and no queued cookies.
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -639,6 +639,12 @@
+ // In all likelihood, you should be able to copy and paste with some minor
+ // edits the generated code for the request you want to issue.
+ func (c *Conn) NewRequest(buf []byte, cookie *Cookie) {
++	// Keep the inline request on the caller stack. Only the asynchronous
++	// writer queue needs to retain a pointer to the submitted request.
++	if c.inlineReader != nil {
++		c.submitInline(&request{buf: buf, cookie: cookie})
++		return
++	}
+ 	c.submitRequest(&request{buf: buf, cookie: cookie})
+ }
+
+@@ -714,10 +720,6 @@
+ }
+
+ func (c *Conn) submitRequest(req *request) {
+-	if c.inlineReader != nil {
+-		c.submitInline(req)
+-		return
+-	}
+ 	req.seq = make(chan struct{})
+ 	select {
+ 	case c.reqChan <- req:
+@@ -1141,14 +1143,14 @@
+ 				if err != nil { // this is an error to a request
+ 					// synchronous processing
+ 					if cookie.checked {
+-						cookie.result <- cookieResult{err: err}
++						cookie.result.deliver(cookieResult{err: err})
+ 					} else { // asynchronous processing
+ 						if !c.sendReadEvent(err) {
+ 							return false
+ 						}
+ 						// if this is an unchecked reply, complete the cookie too
+ 						if cookie.expectsReply {
+-							cookie.result <- cookieResult{}
++							cookie.result.deliver(cookieResult{})
+ 						}
+ 					}
+ 				} else { // this is a reply
+@@ -1157,7 +1159,7 @@
+ 							"have a cookie with a valid reply channel.", seq)
+ 						continue
+ 					} else {
+-						cookie.result <- cookieResult{reply: replyBytes}
++						cookie.result.deliver(cookieResult{reply: replyBytes})
+ 					}
+ 				}
+ 				break
+@@ -1179,7 +1181,7 @@
+ 					cookie.Sequence, seq)
+ 			// Checked requests without replies
+ 			case cookie.checked:
+-				cookie.result <- cookieResult{}
++				cookie.result.deliver(cookieResult{})
+ 				// Unchecked requests without replies don't have any channels,
+ 				// so we can't do anything with them except let them pass by.
+ 			}
+diff --git a/xgb/generic_event_reply_test.go b/xgb/generic_event_reply_test.go
+--- a/xgb/generic_event_reply_test.go
++++ b/xgb/generic_event_reply_test.go
+@@ -1,6 +1,8 @@
+ package xgb
+
+ import (
++	"context"
++	"io"
+ 	"net"
+ 	"strings"
+ 	"testing"
+@@ -42,17 +44,15 @@
+ 	case <-time.After(time.Second):
+ 		t.Fatal("event timeout")
+ 	}
+-	select {
+-	case result := <-cookie.result:
+-		if result.err != nil {
+-			t.Fatal(result.err)
+-		}
+-		got := result.reply
+-		if len(got) != 36 || got[0] != 1 || Get16(got[2:4]) != 1 || Get32(got[32:36]) != 0x08070605 {
+-			t.Fatalf("reply misaligned: %x", got)
+-		}
+-	case <-time.After(time.Second):
+-		t.Fatal("reply timeout")
++	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
++	defer cancel()
++	result, _ := cookie.result.take(ctx.Done(), true)
++	if result.err != nil {
++		t.Fatal(result.err)
++	}
++	got := result.reply
++	if len(got) != 36 || got[0] != 1 || Get16(got[2:4]) != 1 || Get32(got[32:36]) != 0x08070605 {
++		t.Fatalf("reply misaligned: %x", got)
+ 	}
+ }
+
+@@ -83,3 +83,21 @@
+ 		t.Fatal("oversized header waited for a payload")
+ 	}
+ }
++
++func TestDeliveredReplySurvivesShutdownOnce(t *testing.T) {
++	c := &Conn{doneRead: make(chan struct{})}
++	ck := c.NewCookie(true, true)
++	copyOfCookie := *ck
++	ck.result.deliver(cookieResult{reply: []byte{1, 2}})
++	close(c.doneRead)
++	got, err := copyOfCookie.Reply()
++	if err != nil || len(got) != 2 || got[0] != 1 || got[1] != 2 {
++		t.Fatalf("delivered reply = %v, %v", got, err)
++	}
++	if ck.result.value.reply != nil {
++		t.Fatal("consumed frame still retained")
++	}
++	if got, err := ck.Reply(); err != io.EOF || got != nil {
++		t.Fatalf("second reply = %v, %v", got, err)
++	}
++}

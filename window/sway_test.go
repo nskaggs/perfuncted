@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
@@ -390,7 +391,9 @@ func TestSwayBeginQueryAfterCloseDoesNotInstallCancellation(t *testing.T) {
 	m := &SwayManager{}
 	_, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	m.signalClosed()
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if m.beginQuery(cancel) {
 		t.Fatal("closed manager admitted active query")
 	}
@@ -892,7 +895,7 @@ func TestSwayQueryCancelableContextReusesPersistentConn(t *testing.T) {
 	defer cancel()
 
 	m := &SwayManager{sock: "ignored", conn: persistent}
-	body, err := m.query(ctx, swayMsgGetTree, "")
+	body, err := m.query(ctx, swayMsgGetTree)
 	if err != nil {
 		t.Fatalf("query error = %v", err)
 	}
@@ -1094,7 +1097,7 @@ func TestSwayQueryDialFailureDoesNotPublishTransportOrLoseCancellation(t *testin
 				return newSuccessSwayConn([]byte(`{"id":1,"type":"root"}`)), nil
 			}
 			manager := &SwayManager{sock: "synthetic.sock"}
-			data, err := manager.query(ctx, swayMsgGetTree, "")
+			data, err := manager.query(ctx, swayMsgGetTree)
 			if len(data) != 0 || !errors.Is(err, tc.want) {
 				t.Fatalf("failed dial returned %q, %v; want %v", data, err, tc.want)
 			}
@@ -1104,7 +1107,7 @@ func TestSwayQueryDialFailureDoesNotPublishTransportOrLoseCancellation(t *testin
 			if got := calls; got != 1 {
 				t.Fatalf("failed dial attempted %d connections", got)
 			}
-			data, err = manager.query(context.Background(), swayMsgGetTree, "")
+			data, err = manager.query(context.Background(), swayMsgGetTree)
 			if err != nil || string(data) != `{"id":1,"type":"root"}` {
 				t.Fatalf("failed query blocked subsequent recovered connection: %q %v", data, err)
 			}
@@ -1373,7 +1376,7 @@ func TestSwayGateWaiterRefusesClosedManagerWithoutDial(t *testing.T) {
 	}
 	m.closed.Store(true)
 	hold()
-	_, err = m.query(context.Background(), swayMsgGetTree, "")
+	_, err = m.query(context.Background(), swayMsgGetTree)
 	if !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("closed manager admitted a transport query: %v", err)
 	}
@@ -1535,10 +1538,10 @@ func TestSwayManagerRetiresConnectionAfterMalformedResponse(t *testing.T) {
 	defer manager.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if _, err := manager.query(ctx, swayMsgGetTree, ""); err == nil {
+	if _, err := manager.query(ctx, swayMsgGetTree); err == nil {
 		t.Fatal("accepted wrong response type")
 	}
-	raw, err := manager.query(ctx, swayMsgGetTree, "")
+	raw, err := manager.query(ctx, swayMsgGetTree)
 	if err != nil || string(raw) != `{ "id": 1, "type": "root" }` {
 		t.Fatalf("new connection not used: %q %v", raw, err)
 	}
@@ -2643,6 +2646,80 @@ func TestSwayGeometryRequiresIdentityAndFloatingAcknowledgement(t *testing.T) {
 					t.Fatalf("error=%v commands=%v, want %v, server=%v", err, commands, wantCommands, serverErr)
 				}
 			})
+		}
+	}
+}
+
+// A retained query has no dial to cancel. Closing the manager must still
+// interrupt a partial reply before another caller can reuse the socket.
+func TestSwayCloseInterruptsRetainedCommand(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	m := &SwayManager{conn: client}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := server.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- m.ActivateByID(ctx, "42") }()
+	kind, cmd, err := readSwayMessage(server)
+	if err != nil || kind != swayMsgRunCommand || string(cmd) != "[con_id=42] focus" {
+		t.Fatalf("command %d %q (%v)", kind, cmd, err)
+	}
+	if _, err := server.Write([]byte("i3-")); err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan error, 2)
+	for range 2 {
+		go func() { closed <- m.Close() }()
+	}
+	for range 2 {
+		if err := <-closed; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := <-done; !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("pending command returned %v", err)
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("query needed caller cancellation to return: %v", err)
+	}
+}
+
+func TestSwaySnapshotMatchesLegacyFieldsAndOwnsStrings(t *testing.T) {
+	const mixed = `{"id":1,"type":"root","name":"Main","properties":{"unused":[{"n":42}]},
+ "nodes":[{"id":7,"name":"café \"A\"","app_id":"editor","pid":12,"window":null,
+ "type":"con","focused":true,"fullscreen_mode":1,"rect":{"x":-1,"y":0,"width":50,"height":70}},
+ {"id":11,"type":"con","name":"shell","window":4294967295,"window_properties":{"class":"Term","instance":"term"}}]}`
+	for _, raw := range []string{mixed, syntheticSwayWindowTree,
+		`{"ID":1,"type":"root","no\u0064es":[{"id":4,"type":"con","name":"A"}]}`,
+		`{"id":1,"type":"root","nodes":[{"name":"first","id":7}],"nodes":[{"name":"second"}]}`,
+		`{"id":1,"type":"root","name":"a","name":null,"rect":{"x":4},"rect":{"width":3}}`,
+	} {
+		data := []byte(raw)
+		var want, got swayNode
+		if err := json.Unmarshal(data, &want); err != nil {
+			t.Fatal(err)
+		}
+		if err := decodeSwayTree(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		clear(data)
+		if _, err := parseSwayTree([]byte(syntheticSwayWindowTree)); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("decoded %+v, want %+v", got, want)
+		}
+	}
+	for _, raw := range []string{mixed + "{}", mixed[:len(mixed)-1],
+		`{"id":1,"type":"root","window":4294967296}`,
+		`{"id":1,"type":"root","extras":{"broken":}}`,
+	} {
+		if _, err := parseSwayTree([]byte(raw)); err == nil {
+			t.Fatalf("accepted invalid GET_TREE %s", raw)
 		}
 	}
 }

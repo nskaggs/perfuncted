@@ -24,7 +24,8 @@ func AppendWaylandPointerLayout(ctx context.Context, session *wl.Session, global
 		revision: session.GlobalsRevision(),
 	}
 	var selected [4]wl.GlobalEvent
-	if err := layout.lister.bindInitialOutputs(ctx, globals, appendOutputGlobals(selected[:0], globals), &requests); err != nil {
+	requests, err := layout.lister.bindInitialOutputs(ctx, globals, appendOutputGlobals(selected[:0], globals), requests)
+	if err != nil {
 		return nil, nil, err
 	}
 	return requests, layout, nil
@@ -35,11 +36,11 @@ func AppendWaylandPointerLayout(ctx context.Context, session *wl.Session, global
 func (l *WaylandPointerLayout) Map(x, y int) (localX, localY, width, height uint32, err error) {
 	outputs := l.lister.outputs
 	for _, o := range outputs {
-		o.mu.RLock()
+		o.mu.Lock()
 	}
 	defer func() {
 		for i := len(outputs) - 1; i >= 0; i-- {
-			outputs[i].mu.RUnlock()
+			outputs[i].mu.Unlock()
 		}
 	}()
 	if l.lister.session.GlobalsRevision() != l.revision {

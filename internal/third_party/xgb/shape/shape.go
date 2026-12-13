@@ -9,9 +9,15 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
+var extension = xgb.Extension{Name: "SHAPE",
+	Events: []xgb.EventDecoder{
+		{Offset: 0, New: NotifyEventNew},
+	},
+}
+
 // Init must be called before using the SHAPE extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 5, "SHAPE").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -19,13 +25,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named SHAPE could be found on on the server.")
 	}
 
-	c.RegisterExtension("SHAPE", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["SHAPE"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["SHAPE"] = make(map[int]xgb.NewErrorFun)
 }
 
 type Kind byte
@@ -151,10 +152,6 @@ func (v NotifyEvent) String() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("ServerTime: %d", v.ServerTime))
 	fieldVals = append(fieldVals, xgb.Sprintf("Shaped: %t", v.Shaped))
 	return "Notify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtEventFuncs["SHAPE"][0] = NotifyEventNew
 }
 
 type Op byte

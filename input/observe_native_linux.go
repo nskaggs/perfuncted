@@ -2,57 +2,51 @@ package input
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 )
 
-// nativeX11Peer accepts only a local, identifiable Xorg-family server.
-// XDG_SESSION_TYPE alone is not sufficient: XWayland can inherit misleading
-// environment variables. Unknown peers are rejected rather than guessed.
-// This does not establish physical-versus-synthetic event provenance.
-//
-//nolint:gocyclo // Fail-closed local-Xorg peer, credentials and display validation
-func nativeX11Peer(display string) error {
+// validateNativeX11Display accepts only canonical local X11 display names.
+func validateNativeX11Display(display string) error {
 	if !strings.HasPrefix(display, ":") {
 		return ErrObservationUnsupported
 	}
-	parts := strings.Split(strings.TrimPrefix(display, ":"), ".")
-	if len(parts) > 2 {
-		return ErrObservationUnsupported
-	}
-	if len(parts) == 2 {
-		screen, screenErr := strconv.Atoi(parts[1])
-		if screenErr != nil || screen < 0 || strconv.Itoa(screen) != parts[1] {
+	number, screenText, hasScreen := strings.Cut(display[1:], ".")
+	if hasScreen {
+		screen, err := strconv.Atoi(screenText)
+		if err != nil || screen < 0 || strconv.Itoa(screen) != screenText {
 			return ErrObservationUnsupported
 		}
 	}
-	number := parts[0]
 	n, err := strconv.Atoi(number)
 	if err != nil || n < 0 || n > 65535 || strconv.Itoa(n) != number {
 		return ErrObservationUnsupported
 	}
-	dialer := net.Dialer{Timeout: time.Second}
-	conn, err := dialer.Dial("unix", fmt.Sprintf("/tmp/.X11-unix/X%d", n))
-	if err != nil {
-		return fmt.Errorf("%w: X11 peer: %w", ErrObservationUnavailable, err)
-	}
-	defer conn.Close()
+	return nil
+}
+
+// XWayland may inherit a misleading environment. Require a known Xorg-family
+// peer on the actual query socket. This does not establish event provenance.
+func checkNativeX11Peer(conn io.ReadWriteCloser) error {
 	return verifyNativeX11PeerConn(conn, os.Readlink)
 }
 
 // verifyNativeX11PeerConn isolates Unix-only socket authority from the
 // display parser and permits deterministic non-Unix test inputs.
-func verifyNativeX11PeerConn(conn net.Conn, readlink func(string) (string, error)) error {
-	unix, ok := conn.(*net.UnixConn)
-	if !ok {
+func verifyNativeX11PeerConn(conn io.ReadWriteCloser, readlink func(string) (string, error)) error {
+	switch socket := conn.(type) {
+	case *os.File:
+		return verifyNativeX11PeerSocket(socket, readlink)
+	case *net.UnixConn:
+		return verifyNativeX11PeerSocket(socket, readlink)
+	default:
 		return ErrObservationUnsupported
 	}
-	return verifyNativeX11PeerSocket(unix, readlink)
 }
 
 type x11RawSocket interface {
@@ -78,7 +72,7 @@ func verifyNativeX11PeerRaw(raw syscall.RawConn, readlink func(string) (string, 
 	if credErr := checkNativeX11Cred(cred, syscallErr); credErr != nil {
 		return credErr
 	}
-	exe, err := readlink(fmt.Sprintf("/proc/%d/exe", cred.Pid))
+	exe, err := readlink("/proc/" + strconv.Itoa(int(cred.Pid)) + "/exe")
 	if err != nil {
 		return ErrObservationUnsupported
 	}

@@ -1,0 +1,108 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -26,7 +26,8 @@
+ 	// point in time. The size of the buffer is really only important when
+ 	// there are many requests without replies made in sequence. Once the
+ 	// buffer fills, a round trip request is made to clear the buffer.
+-	cookieBuffer = 1000
++	cookieBuffer         = 1000
++	inlineCookieCapacity = 64
+
+ 	// reqBuffer represents the queue size of the number of requests that
+ 	// can be made until new ones block. This value seems OK.
+@@ -387,6 +388,10 @@
+ 	if c.replyOnly || c.inlineResponses {
+ 		cookieCapacity, requestCapacity = 64, 1
+ 	}
++	if c.inlineResponses {
++		// A checked inline batch drains before the next writer enters.
++		cookieCapacity = InlineReadLimit + 1
++	}
+ 	c.cookieChan = make(chan *Cookie, cookieCapacity)
+ 	c.xidMax = c.setupResourceIdMask
+ 	c.doneRead = make(chan struct{})
+@@ -641,7 +646,11 @@
+ // NewRequestBatch sends contiguous requests in one write. Each request has
+ // its own cookie in wire order. Keep one queue slot free for synchronization.
+ func (c *Conn) NewRequestBatch(buf []byte, batch CheckedReplyBatch) {
+-	if len(batch.slots) == 0 || len(batch.slots) >= cap(c.cookieChan) {
++	capacity := inlineCookieCapacity
++	if !c.inlineResponses {
++		capacity = cap(c.cookieChan)
++	}
++	if len(batch.slots) == 0 || len(batch.slots) >= capacity {
+ 		panic("xgb: invalid request batch size")
+ 	}
+ 	c.writeChecked(buf, nil, batch.slots)
+@@ -702,6 +711,15 @@
+ 	if req.cookie != nil {
+ 		count++
+ 	}
++	// Only the inline writer consumes this queue, under writerMu. Grow it
++	// before a wider batch or pending voids would force an earlier fence.
++	if c.inlineResponses && cap(c.cookieChan) < inlineCookieCapacity && len(c.cookieChan)+count >= cap(c.cookieChan) {
++		larger := make(chan *Cookie, inlineCookieCapacity)
++		for len(c.cookieChan) > 0 {
++			larger <- <-c.cookieChan
++		}
++		c.cookieChan = larger
++	}
+ 	if len(c.cookieChan)+count >= cap(c.cookieChan) {
+ 		if err := c.noop(); err != nil {
+ 			return err
+diff --git a/xgb/mixed_writes_test.go b/xgb/mixed_writes_test.go
+--- a/xgb/mixed_writes_test.go
++++ b/xgb/mixed_writes_test.go
+@@ -283,3 +283,51 @@
+ 		t.Fatal("registered after reader exit")
+ 	}
+ }
++
++func TestInlineWideBatchPreservesPendingVoid(t *testing.T) {
++	client, server := net.Pipe()
++	defer server.Close()
++	if err := server.SetDeadline(time.Now().Add(time.Second)); err != nil {
++		t.Fatal(err)
++	}
++	c, err := postNewConn(&Conn{conn: client, inlineResponses: true, replyOnly: true})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer c.Abort()
++
++	// The pending void and batch still fit without a synchronization request.
++	const count = 62
++	go func() {
++		var wire [(count + 1) * 4]byte
++		if _, err := io.ReadFull(server, wire[:]); err != nil || wire[0] != 127 {
++			server.Close()
++			return
++		}
++		for i := range count {
++			var reply [32]byte
++			reply[0] = 1
++			Put16(reply[2:], uint16(i+2))
++			if _, err := server.Write(reply[:]); err != nil {
++				return
++			}
++		}
++	}()
++	pending := c.NewCookie(true, false)
++	c.NewRequest([]byte{127, 0, 1, 0}, pending)
++	var requests [count * 4]byte
++	for i := range count {
++		copy(requests[i*4:], []byte{43, 0, 1, 0})
++	}
++	batch := c.NewCheckedReplyBatch(count)
++	c.NewRequestBatch(requests[:], batch)
++	for i := count - 1; i >= 0; i-- {
++		reply, err := batch.Cookie(i).Reply()
++		if err != nil || len(reply) != 32 || Get16(reply[2:]) != uint16(i+2) {
++			t.Fatalf("batch reply %d: %v, %v", i, reply, err)
++		}
++	}
++	if err := pending.Check(); err != nil {
++		t.Fatalf("pending void: %v", err)
++	}
++}

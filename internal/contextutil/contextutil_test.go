@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -152,5 +153,138 @@ func TestKeyboardPacingAllowance(t *testing.T) {
 	const maxDuration = time.Duration(1<<63 - 1)
 	if got := AddTimeoutAllowance(maxDuration-time.Second, 2*time.Second); got != maxDuration {
 		t.Fatalf("overflow allowance %v", got)
+	}
+}
+
+func TestSerialOperationFinishPreservesClosureAndBackendError(t *testing.T) {
+	owner, closeOwner := context.WithCancel(t.Context())
+	defer closeOwner()
+	original, release := WithSerialOperationDeadlines(t.Context())
+	defer release()
+	closed := errors.New("session closed")
+	decorate := func(ctx context.Context) context.Context { return ctx }
+	if _, ok := RepeatedOperationParent(original, owner, closed, decorate); !ok {
+		t.Fatal("missing session binding")
+	}
+	first, op, ok := StartSerialOperationDeadline(original, time.Hour)
+	if !ok {
+		t.Fatal("missing initial deadline")
+	}
+	op.Finish(nil)
+	if _, armed := first.Deadline(); armed || first.Err() != nil {
+		t.Fatal("finished operation left its deadline armed or revoked the batch")
+	}
+	second, op, ok := StartSerialOperationDeadline(original, time.Hour)
+	if !ok {
+		t.Fatal("missing next deadline")
+	}
+	closeOwner()
+	select {
+	case <-second.Done():
+	case <-time.After(time.Second):
+		t.Fatal("owner cancellation did not interrupt the operation")
+	}
+	backend := errors.New("backend failure")
+	result := backend
+	op.Finish(&result)
+	if !errors.Is(result, backend) || !errors.Is(result, closed) || !errors.Is(result, context.Canceled) {
+		t.Fatalf("incomplete operation error: %v", result)
+	}
+}
+
+func TestSerialReleaseUnlinksStandaloneDeadline(t *testing.T) {
+	batch, release := WithSerialOperationDeadlines(t.Context())
+	defer release()
+	ctx, op, ok := StartSerialOperationDeadline(batch, time.Hour)
+	if !ok {
+		t.Fatal("missing standalone deadline")
+	}
+	op.Finish(nil)
+	release()
+	if !errors.Is(ctx.Err(), context.Canceled) || t.Context().Err() != nil {
+		t.Fatal("release must cancel only the private lifetime")
+	}
+}
+
+type serialTransport struct{ aborted bool }
+
+func (s *serialTransport) Abort() { s.aborted = true }
+
+func TestSerialCancellationInterruptsOnlyCurrentTransfer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		parent, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		batch, release := WithSerialOperationDeadlines(parent)
+		defer release()
+		ctx, op, _ := StartSerialOperationDeadline(batch, time.Hour)
+		var transport serialTransport
+		var previous, current bool
+		if BindSerialTransfer(ctx, func() {}) {
+			t.Fatal("no transport to interrupt")
+		}
+		if !BindSerialOperationAbort(ctx, &transport) || !BindSerialTransfer(ctx, func() { previous = true }) {
+			t.Fatal("missing initial binding")
+		}
+		op.Finish(nil)
+		ctx, op, _ = StartSerialOperationDeadline(batch, time.Hour)
+		defer op.Finish(nil)
+		if !BindSerialTransfer(ctx, func() { current = true }) || BindSerialTransfer(ctx, func() {}) {
+			t.Fatal("expected exactly one active transfer")
+		}
+		cancel()
+		synctest.Wait()
+		if !transport.aborted || previous || !current {
+			t.Fatalf("aborted=%t previous=%t current=%t", transport.aborted, previous, current)
+		}
+	})
+}
+
+func TestSerialExpiryInterruptsTransportOnce(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			parent, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			batch, release := WithSerialOperationDeadlines(parent)
+			defer release()
+			ctx, op, _ := StartSerialOperationDeadline(batch, time.Second)
+			defer op.Finish(nil)
+			if late {
+				<-ctx.Done()
+			}
+			var transport serialTransport
+			if !BindSerialOperationAbort(ctx, &transport) {
+				t.Fatal("missing transport binding")
+			}
+			<-ctx.Done()
+			synctest.Wait()
+			if !errors.Is(ctx.Err(), context.DeadlineExceeded) || !transport.aborted || parent.Err() != nil {
+				t.Fatalf("late binding %v: operation %v, aborted %v, parent %v", late, ctx.Err(), transport.aborted, parent.Err())
+			}
+			transport.aborted = false
+			cancel()
+			synctest.Wait()
+			if transport.aborted {
+				t.Fatal("parent repeated the deadline interrupt")
+			}
+		})
+	}
+}
+
+func TestX11LookupScopesRemainAdditive(t *testing.T) {
+	base := t.Context()
+	activation := WithX11ActivationLookup(base)
+	change := WithX11GeometryChange(base)
+	script := WithX11GeometryScript(base)
+	if X11ActivationLookup(base) || X11GeometryChange(activation) || X11GeometryScript(activation) {
+		t.Fatal("activation must not imply geometry changes")
+	}
+	if !X11ActivationLookup(change) || !X11ActivationLookup(script) || X11GeometryChange(script) || X11GeometryScript(change) {
+		t.Fatal("geometry scopes imply activation independently")
+	}
+	for _, ctx := range []context.Context{WithX11GeometryScript(change), WithX11GeometryChange(script)} {
+		nested := WithX11ActivationLookup(ctx)
+		if !X11ActivationLookup(nested) || !X11GeometryChange(nested) || !X11GeometryScript(nested) {
+			t.Fatal("nested scope lost a lookup requirement")
+		}
 	}
 }

@@ -26,7 +26,7 @@ func readX11Selection(ctx context.Context, display string, primary bool) (value 
 	}
 	defer conn.Abort()
 
-	screen, ok := x11.ReadRootGeometry(conn.SetupBytes, conn.DefaultScreen)
+	screen, ok := x11.DefaultRootGeometry(conn)
 	if !ok {
 		return "", false, errors.New("clipboard X11: missing default screen")
 	}
@@ -35,33 +35,21 @@ func readX11Selection(ctx context.Context, display string, primary bool) (value 
 		return "", false, err
 	}
 	requestor := xproto.Window(id)
-	create := createX11SelectionRequestor(conn, screen.Root, requestor)
-	utf8 := xproto.InternAtom(conn, false, 11, "UTF8_STRING")
-	incremental := xproto.InternAtom(conn, false, 4, "INCR")
-	selection := xproto.Atom(xproto.AtomPrimary)
-	if !primary {
-		reply, atomErr := xproto.InternAtom(conn, false, 9, "CLIPBOARD").Reply()
-		if atomErr != nil {
-			return "", false, atomErr
-		}
-		selection = reply.Atom
+	names := []string{"UTF8_STRING", "INCR", "CLIPBOARD"}
+	if primary {
+		names = names[:2]
 	}
-	target, err := utf8.Reply()
-	if err != nil {
-		return "", false, err
-	}
-	incr, err := incremental.Reply()
-	if err != nil {
-		return "", false, err
-	}
-	if createErr := create.Check(); createErr != nil {
+	var atoms [3]xproto.Atom
+	atoms[2] = xproto.AtomPrimary
+	if createErr := xproto.CreatePropertyWindow(conn, requestor, screen.Root, names, atoms[:len(names)]); createErr != nil {
 		return "", false, createErr
 	}
+	target, incr, selection := atoms[0], atoms[1], atoms[2]
 	if cancelErr := ctx.Err(); cancelErr != nil {
 		return "", false, cancelErr
 	}
 
-	value, accepted, err = requestX11Selection(conn, requestor, selection, target.Atom, incr.Atom)
+	value, accepted, err = requestX11Selection(conn, requestor, selection, target, incr)
 	if accepted || err != nil {
 		return value, accepted, err
 	}
@@ -76,24 +64,19 @@ func readX11Selection(ctx context.Context, display string, primary bool) (value 
 		return "", false, err
 	}
 	retry := xproto.Window(retryID)
-	if err := createX11SelectionRequestor(conn, screen.Root, retry).Check(); err != nil {
+	if err := xproto.CreatePropertyWindow(conn, retry, screen.Root, nil, nil); err != nil {
 		return "", false, err
 	}
-	for _, requested := range [...]xproto.Atom{target.Atom, xproto.AtomString} {
+	for _, requested := range [...]xproto.Atom{target, xproto.AtomString} {
 		if err := ctx.Err(); err != nil {
 			return "", false, err
 		}
-		value, accepted, err := requestX11Selection(conn, retry, selection, requested, incr.Atom)
+		value, accepted, err := requestX11Selection(conn, retry, selection, requested, incr)
 		if accepted || err != nil {
 			return value, accepted, err
 		}
 	}
 	return "", false, nil
-}
-
-func createX11SelectionRequestor(conn *xgb.Conn, root, requestor xproto.Window) xproto.CreateWindowCookie {
-	return xproto.CreateWindowChecked(conn, 0, requestor, root, 0, 0, 1, 1, 0,
-		xproto.WindowClassInputOnly, 0, xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange})
 }
 
 func requestX11Selection(conn *xgb.Conn, requestor xproto.Window, selection, target, incr xproto.Atom) (string, bool, error) {
@@ -132,6 +115,12 @@ func readX11SelectionProperty(conn *xgb.Conn, requestor xproto.Window, property,
 		return "", err
 	}
 	if reply.Type == target && reply.Format == 8 {
+		// A normal GetProperty reply owns the entire frame, including a 32-byte
+		// header and up to three padding bytes. Transfer ownership only for
+		// substantial values with no excess payload. No writer retains the frame.
+		if n := len(reply.Value); n >= 4096 && reply.Length == uint32((n+3)/4) {
+			return unsafe.String(unsafe.SliceData(reply.Value), n), nil
+		}
 		return string(reply.Value), nil
 	}
 	if reply.Type != incr || reply.Format != 32 || (len(reply.Value) != 0 && len(reply.Value) != 4) {

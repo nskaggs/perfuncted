@@ -41,7 +41,7 @@ func (id WindowID) String() string {
 // operations. The target owns its own cache; no public wrapper is retained.
 type windowState struct {
 	id WindowID
-	*sessionwindow.Target
+	sessionwindow.Target
 }
 
 func (w *windowState) ID() WindowID {
@@ -69,25 +69,18 @@ func (w *windowState) target() *sessionwindow.Target {
 	if w == nil {
 		return nil
 	}
-	return w.Target
+	return &w.Target
 }
 func (b *windowBundleState) List(ctx context.Context, match window.Match) ([]*windowState, error) {
 	if b == nil {
 		return nil, ErrNilSession
 	}
-	targets, err := b.owner.Discover(ctx, match)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]*windowState, 0, len(targets))
-	for _, target := range targets {
-		result = append(result, &windowState{id: WindowID{session: b.session, native: target.Native()}, Target: target})
-	}
-	return result, nil
+	return sessionwindow.Discover(ctx, b.owner, match, b.window)
 }
 func (b *windowBundleState) window(info window.Info) *windowState {
-	target := b.owner.Target(info)
-	return &windowState{id: WindowID{session: b.session, native: target.Native()}, Target: target}
+	w := &windowState{Target: b.owner.Target(info)}
+	w.id = WindowID{session: b.session, native: w.Native()}
+	return w
 }
 
 // WaitClosed waits until the authoritative backend no longer reports w.
@@ -269,15 +262,12 @@ func (s WindowBundle) listContext(
 	ctx context.Context,
 	match window.Match,
 ) ([]*Window, error) {
-	values, err := s.state.List(ctx, match)
-	if values == nil {
-		return nil, err
+	if s.state == nil {
+		return nil, ErrNilSession
 	}
-	result := make([]*Window, len(values))
-	for i, v := range values {
-		result[i] = wrapWindow(v, s.scope)
-	}
-	return result, err
+	return sessionwindow.Discover(ctx, s.state.owner, match, func(info window.Info) *Window {
+		return wrapWindow(s.state.window(info), s.scope)
+	})
 }
 
 // GeometryByID reports the frame bounds of a uniquely identified window in
@@ -287,11 +277,11 @@ func (s WindowBundle) GeometryByID(id string) (_ image.Rectangle, err error) {
 	// still go through the resolver, which also supports numeric aliases.
 	if backend, ok := s.state.backend().(*window.KWinScriptManager); ok &&
 		len(id) == 38 && id[0] == '{' && id[37] == '}' {
-		ctx, finish, beginErr := s.operationScope().begin(scopeMedium, 0)
+		ctx, op, beginErr := s.operationScope().begin(scopeMedium, 0)
 		if beginErr != nil {
 			return image.Rectangle{}, beginErr
 		}
-		defer finish(&err)
+		defer op.Finish(&err)
 		if availableErr := s.state.checkAvailable("discover"); availableErr != nil {
 			return image.Rectangle{}, availableErr
 		}
@@ -379,11 +369,11 @@ func (s WindowBundle) refreshKWinWindowSelection(backend *window.KWinScriptManag
 	if validateErr := match.Validate(); validateErr != nil {
 		return nil, errors.Join(ErrInvalidArgument, validateErr)
 	}
-	ctx, finish, err := s.operationScope().begin(scopeMedium, 0)
+	ctx, op, err := s.operationScope().begin(scopeMedium, 0)
 	if err != nil {
 		return nil, err
 	}
-	defer finish(&err)
+	defer op.Finish(&err)
 	if err := s.state.checkAvailable("discover"); err != nil {
 		return nil, err
 	}
@@ -414,11 +404,11 @@ func (s WindowBundle) refreshKWinWindowSelection(backend *window.KWinScriptManag
 }
 
 func (s WindowBundle) refreshWindowList(discover, read func(context.Context) ([]window.Info, error), includeGeometry bool) (_ []window.Info, err error) {
-	ctx, finish, err := s.operationScope().begin(scopeMedium, 0)
+	ctx, op, err := s.operationScope().begin(scopeMedium, 0)
 	if err != nil {
 		return nil, err
 	}
-	defer finish(&err)
+	defer op.Finish(&err)
 	if availableErr366 := s.state.checkAvailable("discover"); availableErr366 != nil {
 		return nil, availableErr366
 	}
@@ -494,11 +484,11 @@ func (s WindowBundle) ResolveID(id string, unique bool) (_ *Window, err error) {
 	if id == "" {
 		return nil, fmt.Errorf("window ID must be non-empty: %w", window.ErrInvalidArgument)
 	}
-	ctx, finish, err := s.operationScope().begin(scopeMedium, 0)
+	ctx, op, err := s.operationScope().begin(scopeMedium, 0)
 	if err != nil {
 		return nil, err
 	}
-	defer finish(&err)
+	defer op.Finish(&err)
 
 	base := 10
 	if len(id) >= 2 && id[0] == '0' && strings.ContainsRune("xXoObB", rune(id[1])) {
@@ -630,11 +620,11 @@ func (s WindowBundle) ActivateID(id string) (_ *Window, focused bool, err error)
 		}
 	}
 	if requestActivate != nil {
-		ctx, finish, beginErr := s.operationScope().begin(scopeMedium, 0)
+		ctx, op, beginErr := s.operationScope().begin(scopeMedium, 0)
 		if beginErr != nil {
 			return nil, false, beginErr
 		}
-		defer finish(&err)
+		defer op.Finish(&err)
 		if availableErr560 := s.state.checkAvailable("activate"); availableErr560 != nil {
 			return nil, false, availableErr560
 		}
@@ -689,11 +679,11 @@ func (s WindowBundle) KWinActionScriptByID(id, action string) (handled bool, err
 	if !ok {
 		return false, nil
 	}
-	ctx, finish, err := s.operationScope().begin(scopeMedium, 0)
+	ctx, op, err := s.operationScope().begin(scopeMedium, 0)
 	if err != nil {
 		return false, err
 	}
-	defer finish(&err)
+	defer op.Finish(&err)
 	if availabilityErr := s.state.checkAvailable(action); availabilityErr != nil {
 		return false, availabilityErr
 	}
@@ -746,11 +736,11 @@ func (s WindowBundle) closeID(id string, observe bool) (_ *Window, closed bool, 
 		}
 	}
 	if requestClose != nil || requestObserved != nil {
-		ctx, finish, beginErr := s.operationScope().begin(scopeMedium, 0)
+		ctx, op, beginErr := s.operationScope().begin(scopeMedium, 0)
 		if beginErr != nil {
 			return nil, false, beginErr
 		}
-		defer finish(&err)
+		defer op.Finish(&err)
 		if availableErr622 := s.state.checkAvailable("close"); availableErr622 != nil {
 			return nil, false, availableErr622
 		}
@@ -813,11 +803,11 @@ func (w *Window) WaitActive(options ...WaitOption) (err error) {
 	if w == nil || w.state == nil || w.state.id.session == nil {
 		return ErrNilSession
 	}
-	ctx, finish, err := w.operationScope().begin(scopeShort, 0)
+	ctx, op, err := w.operationScope().begin(scopeShort, 0)
 	if err != nil {
 		return err
 	}
-	defer finish(&err)
+	defer op.Finish(&err)
 	config := waitConfig{interval: w.state.id.session.Timeouts().Poll}
 	for _, option := range options {
 		if option != nil {

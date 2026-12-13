@@ -1,0 +1,33 @@
+diff --git a/xgb/conn.go b/xgb/conn.go
+--- a/xgb/conn.go
++++ b/xgb/conn.go
+@@ -251,17 +251,24 @@
+ 	}
+
+ 	// Connect to server
+-	if len(socket) != 0 {
+-		c.conn, err = (&net.Dialer{}).DialContext(ctx, "unix", socket+":"+c.display)
+-	} else if len(c.host) != 0 && c.host != "unix" {
++	if socket == "" && c.host != "" && c.host != "unix" {
+ 		if protocol == "" {
+ 			protocol = "tcp"
+ 		}
+ 		c.conn, err = (&net.Dialer{}).DialContext(ctx, protocol,
+ 			c.host+":"+strconv.Itoa(6000+c.DisplayNumber))
+ 	} else {
+-		c.host = ""
+-		c.conn, err = (&net.Dialer{}).DialContext(ctx, "unix", "/tmp/.X11-unix/X"+c.display)
++		if socket != "" {
++			socket += ":" + c.display
++		} else {
++			c.host = ""
++			socket = "/tmp/.X11-unix/X" + c.display
++		}
++		var local *net.UnixConn
++		local, err = (&net.Dialer{}).DialUnix(ctx, "unix", nil, &net.UnixAddr{Name: socket, Net: "unix"})
++		if err == nil {
++			c.conn = local
++		}
+ 	}
+
+ 	if err != nil {

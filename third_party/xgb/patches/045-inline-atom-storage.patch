@@ -1,0 +1,54 @@
+diff --git a/xgb/cookie.go b/xgb/cookie.go
+--- a/xgb/cookie.go
++++ b/xgb/cookie.go
+@@ -114,7 +114,8 @@
+ const InlineReadLimit = 6
+
+ type inlineReadBatch struct {
+-	wire  [128]byte
++	// Allow eight header bytes and 24 padded name bytes per startup atom.
++	wire  [InlineReadLimit * 32]byte
+ 	group checkedReplyGroup
+ 	slots [InlineReadLimit]checkedReplySlot
+ }
+diff --git a/xgb/xproto/serial.go b/xgb/xproto/serial.go
+--- a/xgb/xproto/serial.go
++++ b/xgb/xproto/serial.go
+@@ -9,7 +9,7 @@
+
+ // InternAtomsSerial interns names into caller-owned storage in one checked batch.
+ func InternAtomsSerial(ctx context.Context, reader *xgb.SerialReader, names []string, atoms []Atom) error {
+-	return reader.ReadFixedBatch(ctx, internAtomRequests(names), len(names), func(i int, reply []byte) {
++	return reader.ReadFixedBatch(ctx, internAtomRequests(nil, names), len(names), func(i int, reply []byte) {
+ 		atoms[i] = Atom(xgb.Get32(reply[8:]))
+ 	})
+ }
+@@ -39,7 +39,8 @@
+ 		return false, nil
+ 	}
+ 	var replies [xgb.InlineReadLimit]xgb.InlineReply
+-	if !c.ReadInlineBatch(internAtomRequests(names), replies[:len(names)]) {
++	var storage [xgb.InlineReadLimit * 32]byte
++	if !c.ReadInlineBatch(internAtomRequests(storage[:], names), replies[:len(names)]) {
+ 		return false, nil
+ 	}
+ 	for i, name := range names {
+@@ -51,12 +52,16 @@
+ 	return true, nil
+ }
+
+-func internAtomRequests(names []string) []byte {
++func internAtomRequests(requests []byte, names []string) []byte {
+ 	size := 0
+ 	for _, name := range names {
+ 		size += 8 + xgb.Pad(len(name))
+ 	}
+-	requests := make([]byte, size)
++	if len(requests) < size {
++		requests = make([]byte, size)
++	} else {
++		requests = requests[:size]
++	}
+ 	remaining := requests
+ 	for _, name := range names {
+ 		remaining = remaining[encodeInternAtomRequest(remaining, false, uint16(len(name)), name):]

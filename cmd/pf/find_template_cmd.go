@@ -44,7 +44,7 @@ candidates are greedily suppressed by earlier matches. Each match uses the
 same output line format as best-match mode. No matches prints no lines.
 The limit bounds output and candidate retention, but the exact greedy ordering
 may require more than --max-results candidates in memory. In the worst allowed
-16-Mpixel capture, this can require up to 256 MiB of additional retained heap
+16-Mpixel capture, this can require up to 128 MiB of additional retained heap
 storage plus allocation overhead. The full search is scanned once.`,
 		Example: "pf find image button.png --rect 0,0,1280,720 --confidence 0.9\npf find image button.png --rect 0,0,1280,720 --confidence 0.9 --all --max-results 10",
 		Args:    cobra.ExactArgs(1),

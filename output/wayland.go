@@ -18,16 +18,50 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 )
 
+type waylandGeometry struct{ X, Y, W, H int32 }
+
+// Keep signed wire dimensions on the live proxy. Only a public snapshot
+// needs the backend label and a reason for an unavailable mode.
+type waylandInfo struct {
+	Name, Make, Model, Description          string
+	Geometry                                waylandGeometry
+	ResolutionW, ResolutionH                int32
+	PhysicalW, PhysicalH                    int32
+	Scale, ScaleNumerator, ScaleDenominator int32
+	SwapsAxes, Available                    bool
+}
+
+func (w *waylandInfo) snapshot() Info {
+	i := Info{
+		Name: w.Name, Backend: "wayland", Geometry: Geometry{X: int(w.Geometry.X), Y: int(w.Geometry.Y), W: int(w.Geometry.W), H: int(w.Geometry.H)},
+		ResolutionW: int(w.ResolutionW), ResolutionH: int(w.ResolutionH),
+		SwapsAxes: w.SwapsAxes, Scale: int(w.Scale), ScaleNumerator: int(w.ScaleNumerator), ScaleDenominator: int(w.ScaleDenominator),
+		PhysicalW: int(w.PhysicalW), PhysicalH: int(w.PhysicalH),
+		Make: w.Make, Model: w.Model, Description: w.Description, Available: w.Available,
+	}
+	if !w.Available {
+		i.Reason = "no current mode reported"
+	}
+	return i
+}
+
+func (w *waylandInfo) ScreenPixelSize() (int, int) {
+	if w.SwapsAxes {
+		return int(w.ResolutionH), int(w.ResolutionW)
+	}
+	return int(w.ResolutionW), int(w.ResolutionH)
+}
+
 type waylandOutput struct {
-	info            Info
+	info            waylandInfo
 	revision        uint64
 	wireID, xdgID   uint32
-	mu              sync.RWMutex
+	mu              sync.Mutex
 	globalID        uint32
 	logicalGeometry uint8
 	scaleInferred   bool
 	normalTransform bool
-	canRelease      bool
+	version         uint8
 }
 
 const (
@@ -53,6 +87,8 @@ type WaylandLister struct {
 	closeErr         error
 }
 
+var inventoryFilter = wl.RegistryFilter{Interfaces: []string{"wl_output", "zxdg_output_manager_v1"}}
+
 // NewWaylandLister connects to the Wayland socket and discovers outputs.
 func NewWaylandLister(sock string) (*WaylandLister, error) {
 	return NewWaylandListerContext(context.Background(), sock)
@@ -75,9 +111,7 @@ func newWaylandListerContext(ctx context.Context, sock string, oneShot bool) (*W
 	}
 	open := wl.NewSessionContext
 	if oneShot {
-		open = func(ctx context.Context, sock string) (*wl.Session, error) {
-			return wl.NewOwnedFilteredSessionContext(ctx, sock, "wl_output", "zxdg_output_manager_v1")
-		}
+		open = inventoryFilter.OpenContext
 	}
 	s, err := open(ctx, sock)
 	if err != nil {
@@ -86,6 +120,7 @@ func newWaylandListerContext(ctx context.Context, sock string, oneShot bool) (*W
 	return initWaylandLister(ctx, s, oneShot)
 }
 
+//nolint:gocyclo // Binding and initial synchronization share one checked protocol transaction.
 func initWaylandLister(ctx context.Context, s *wl.Session, oneShot bool) (*WaylandLister, error) {
 	l := &WaylandLister{session: s, ownsSocket: oneShot}
 	if !oneShot || !s.OwnsConnection() {
@@ -96,19 +131,33 @@ func initWaylandLister(ctx context.Context, s *wl.Session, oneShot bool) (*Wayla
 	bind := func() error {
 		var registry [16]wl.GlobalEvent
 		globals, revision := s.AppendGlobalsSnapshotWithRevision(registry[:0], "wl_output", "zxdg_output_manager_v1")
-		if oneShot && len(globals) >= 8 {
-			// Each advertised head may use both a wl_output and an xdg_output.
-			s.Ctx.ReserveClientObjects(2*len(globals) + 2)
+		count, hasManager := outputBindingCounts(globals)
+		if count > 0 {
+			// Reserve one proxy per head, the initial sync, and, when
+			// advertised, the manager and one xdg-output per head.
+			objects := count + 1
+			if hasManager {
+				objects *= 2
+			}
+			if !exclusive {
+				objects = 2*len(globals) + 2
+			}
+			s.Ctx.ReserveClientObjects(objects)
+			l.outputs = make([]*waylandOutput, 0, count)
 		}
-		requests := make([]byte, 0, initialOutputRequestSize(globals))
-		if len(globals) > 4 {
-			l.outputs = make([]*waylandOutput, 0, len(globals))
+		// One wl_output bind plus an optional xdg-output per head, and the manager.
+		var storage [len(registry)*(outputBindSize+xdgRequestSize) + managerBindSize]byte
+		var overflow *[]byte
+		requests := storage[:0]
+		if count > len(registry) {
+			overflow = largeOutputBindings(count, hasManager)
+			requests = *overflow
 		}
-		if err := l.bindInitialOutputs(ctx, globals, globals, &requests); err != nil {
+		requests, err := l.bindInitialOutputs(ctx, globals, globals, requests)
+		if err != nil {
 			l.discardUnsentInitialBindings()
 			return err
 		}
-		var err error
 		if exclusive {
 			err = s.WriteUnpublished(ctx, requests)
 		} else {
@@ -117,6 +166,9 @@ func initWaylandLister(ctx context.Context, s *wl.Session, oneShot bool) (*Wayla
 		if err != nil {
 			l.discardUnsentInitialBindings()
 			return err
+		}
+		if overflow != nil && cap(*overflow) <= 4096 {
+			idleOutputBindings.CompareAndSwap(nil, overflow)
 		}
 		l.topologyRevision, l.topologyKnown = revision, true
 		if oneShot {
@@ -152,13 +204,17 @@ func (l *WaylandLister) discardUnsentInitialBindings() {
 	}
 }
 
-func initialOutputRequestSize(globals []wl.GlobalEvent) int {
-	// Reserve one wire buffer for the registered heads and their optional xdg objects.
-	const (
-		outputBind  = 24 + (len("wl_output")+4)&^3
-		managerBind = 24 + (len("zxdg_output_manager_v1")+4)&^3
-		getXDG      = 16
-	)
+// A larger inventory can reuse one heap buffer after its synchronous write.
+// It contains only protocol names and IDs and always has zero length.
+var idleOutputBindings atomic.Pointer[[]byte]
+
+const (
+	outputBindSize  = 24 + (len("wl_output")+4)&^3
+	managerBindSize = 24 + (len("zxdg_output_manager_v1")+4)&^3
+	xdgRequestSize  = 16
+)
+
+func outputBindingCounts(globals []wl.GlobalEvent) (int, bool) {
 	var count int
 	var hasManager bool
 	for _, ev := range globals {
@@ -167,26 +223,41 @@ func initialOutputRequestSize(globals []wl.GlobalEvent) int {
 		}
 		hasManager = hasManager || ev.Interface == "zxdg_output_manager_v1"
 	}
-	size := count * outputBind
-	if hasManager && count != 0 {
-		size += managerBind + count*getXDG
-	}
-	return size
+	return count, hasManager
 }
 
-func (l *WaylandLister) bindInitialOutputs(ctx context.Context, globals, uniqueOutputs []wl.GlobalEvent, batch *[]byte) error {
+func largeOutputBindings(count int, hasManager bool) *[]byte {
+	size := count * outputBindSize
+	if hasManager && count != 0 {
+		size += managerBindSize + count*xdgRequestSize
+	}
+	buffer := idleOutputBindings.Swap(nil)
+	if buffer == nil {
+		buffer = new([]byte)
+	}
+	if cap(*buffer) < size {
+		*buffer = make([]byte, 0, size)
+	}
+	return buffer
+}
+
+func (l *WaylandLister) bindInitialOutputs(ctx context.Context, globals, uniqueOutputs []wl.GlobalEvent, batch []byte) ([]byte, error) {
+	if batch == nil {
+		batch = []byte{}
+	}
+	var err error
 	for _, ev := range uniqueOutputs {
 		if !validOutputGlobal(ev) {
 			continue
 		}
 		out := newWaylandOutput(ev)
-		if err := l.bindOutputRequest(ctx, out, ev, batch); err != nil {
-			return err
+		if batch, err = l.bindOutputRequest(ctx, out, batch); err != nil {
+			return nil, err
 		}
 		l.outputs = append(l.outputs, out)
 	}
 	if len(l.outputs) == 0 {
-		return capability.Unsupported("output", "wayland", "no wl_output globals advertised")
+		return nil, capability.Unsupported("output", "wayland", "no wl_output globals advertised")
 	}
 	for _, ev := range globals {
 		if ev.Interface != "zxdg_output_manager_v1" {
@@ -194,69 +265,60 @@ func (l *WaylandLister) bindInitialOutputs(ctx context.Context, globals, uniqueO
 		}
 		manager := &wl.RawProxy{}
 		l.session.Ctx.Register(manager)
-		if err := l.bindGlobal(ctx, ev.Name, ev.Interface, minUint32(ev.Version, 3), manager.ID(), batch); err != nil {
+		if batch, err = l.bindGlobal(ctx, ev.Name, ev.Interface, min(ev.Version, 3), manager.ID(), batch); err != nil {
 			wl.Unregister(l.session.Ctx, manager)
-			return fmt.Errorf("output/wayland: bind xdg-output manager: %w", err)
+			return nil, fmt.Errorf("output/wayland: bind xdg-output manager: %w", err)
 		}
 		l.xdgManager = manager
 		for _, out := range l.outputs {
-			if err := l.bindXDGOutputRequest(ctx, out, batch); err != nil {
-				return err
+			if batch, err = l.bindXDGOutputRequest(ctx, out, batch); err != nil {
+				return nil, err
 			}
 		}
 		break
 	}
-	return nil
+	return batch, nil
 }
 
 func newWaylandOutput(ev wl.GlobalEvent) *waylandOutput {
 	return &waylandOutput{
-		globalID:   ev.Name,
-		canRelease: ev.Version >= 3,
-		info: Info{
-			Backend:          "wayland",
+		globalID: ev.Name,
+		version:  uint8(min(ev.Version, 4)),
+		info: waylandInfo{
 			Scale:            1,
 			ScaleNumerator:   1,
 			ScaleDenominator: 1,
-			Reason:           "no current mode reported",
 		},
 	}
 }
 
-func (l *WaylandLister) bindOutput(ctx context.Context, out *waylandOutput, ev wl.GlobalEvent) error {
-	return l.bindOutputRequest(ctx, out, ev, nil)
-}
-
-func (l *WaylandLister) bindOutputRequest(ctx context.Context, out *waylandOutput, ev wl.GlobalEvent, batch *[]byte) error {
+func (l *WaylandLister) bindOutputRequest(ctx context.Context, out *waylandOutput, batch []byte) ([]byte, error) {
 	l.session.Ctx.Register(out)
-	version := minUint32(ev.Version, 4)
-	if err := l.bindGlobal(ctx, ev.Name, "wl_output", version, out.ID(), batch); err != nil {
+	requests, err := l.bindGlobal(ctx, out.globalID, "wl_output", uint32(out.version), out.ID(), batch)
+	if err != nil {
 		wl.Unregister(l.session.Ctx, out)
 		out.wireID = 0
-		return fmt.Errorf("output/wayland: bind wl_output: %w", err)
+		return batch, fmt.Errorf("output/wayland: bind wl_output: %w", err)
 	}
-	out.canRelease = version >= 3
-	return nil
+	return requests, nil
 }
 
-func (l *WaylandLister) bindGlobal(ctx context.Context, name uint32, iface string, version, id uint32, batch *[]byte) error {
+// A nil batch means send immediately. Otherwise return the extended batch.
+func (l *WaylandLister) bindGlobal(ctx context.Context, name uint32, iface string, version, id uint32, batch []byte) ([]byte, error) {
 	if batch == nil {
-		return l.session.Registry.BindContext(ctx, name, iface, version, id)
+		return nil, l.session.Registry.BindContext(ctx, name, iface, version, id)
 	}
-	requests, err := l.session.Registry.AppendBindRequest(*batch, name, iface, version, id)
-	if err == nil {
-		*batch = requests
-	}
-	return err
+	return l.session.Registry.AppendBindRequest(batch, name, iface, version, id)
 }
 
 func (l *WaylandLister) bindXDGOutput(ctx context.Context, out *waylandOutput) error {
-	return l.bindXDGOutputRequest(ctx, out, nil)
+	_, err := l.bindXDGOutputRequest(ctx, out, nil)
+	return err
 }
 
-func (l *WaylandLister) bindXDGOutputRequest(ctx context.Context, out *waylandOutput, batch *[]byte) error {
+func (l *WaylandLister) bindXDGOutputRequest(ctx context.Context, out *waylandOutput, batch []byte) ([]byte, error) {
 	if l.xdgManager == nil || out == nil || out.wireID == 0 {
-		return nil
+		return batch, nil
 	}
 	proxy := (*xdgOutput)(out)
 	l.session.Ctx.Register(proxy)
@@ -266,13 +328,13 @@ func (l *WaylandLister) bindXDGOutputRequest(ctx context.Context, out *waylandOu
 	buf = appendUint32(buf, proxy.ID())
 	buf = appendUint32(buf, out.wireID)
 	if batch != nil {
-		*batch = append(*batch, buf...)
+		batch = append(batch, buf...)
 	} else if err := l.session.Ctx.WriteMsgContext(ctx, buf, nil); err != nil {
 		wl.Unregister(l.session.Ctx, proxy)
 		out.xdgID = 0
-		return fmt.Errorf("output/wayland: bind xdg output: %w", err)
+		return batch, fmt.Errorf("output/wayland: bind xdg output: %w", err)
 	}
-	return nil
+	return batch, nil
 }
 
 func appendUint32(buf []byte, value uint32) []byte {
@@ -304,14 +366,14 @@ func (o *waylandOutput) Dispatch(opcode uint32, _ int, data []byte) { //nolint:g
 			return
 		}
 		if o.logicalGeometry&logicalPosition == 0 {
-			o.info.Geometry.X = int(int32(wl.Uint32(data[0:4])))
-			o.info.Geometry.Y = int(int32(wl.Uint32(data[4:8])))
+			o.info.Geometry.X = int32(wl.Uint32(data[0:4]))
+			o.info.Geometry.Y = int32(wl.Uint32(data[4:8]))
 		}
 		// Negative physical dimensions are explicitly unspecified by the
 		// protocol. Our public API represents unknown measurements as
 		// zero, not as an impossible negative panel size.
-		o.info.PhysicalW = maxInt(0, int(int32(wl.Uint32(data[8:12]))))
-		o.info.PhysicalH = maxInt(0, int(int32(wl.Uint32(data[12:16]))))
+		o.info.PhysicalW = max(0, int32(wl.Uint32(data[8:12])))
+		o.info.PhysicalH = max(0, int32(wl.Uint32(data[12:16])))
 		if make, model, next, ok := readWlStrings(data, 20); ok {
 			o.info.Make = make
 			o.info.Model = model
@@ -334,14 +396,13 @@ func (o *waylandOutput) Dispatch(opcode uint32, _ int, data []byte) { //nolint:g
 		// Reject bogus zero/negative values before they replace the last
 		// confirmed physical resolution or propagate into capture bounds.
 		if mode, ok := wl.DecodeOutputMode(data); ok && mode.Flags&wl.OutputModeCurrent != 0 && int32(mode.Width) > 0 && int32(mode.Height) > 0 {
-			width, height := int(mode.Width), int(mode.Height)
+			width, height := int32(mode.Width), int32(mode.Height)
 			if o.info.ResolutionW != width || o.info.ResolutionH != height {
 				o.invalidateInferredScaleLocked()
 			}
 			o.info.ResolutionW = width
 			o.info.ResolutionH = height
 			o.info.Available = true
-			o.info.Reason = ""
 			o.recomputeGeometryLocked()
 		}
 	case 3: // scale
@@ -350,7 +411,7 @@ func (o *waylandOutput) Dispatch(opcode uint32, _ int, data []byte) { //nolint:g
 			// negative value as invalid rather than a huge scale that
 			// collapses logical geometry to 1x1. Keep the last
 			// confirmed scale when an event is malformed.
-			scale := int(int32(wl.Uint32(data[0:4])))
+			scale := int32(wl.Uint32(data[0:4]))
 			if scale <= 0 {
 				return
 			}
@@ -361,11 +422,11 @@ func (o *waylandOutput) Dispatch(opcode uint32, _ int, data []byte) { //nolint:g
 			o.recomputeGeometryLocked()
 		}
 	case 4: // name
-		if name, _, ok := readWlStringReusing(data, 0, o.info.Name); ok && name != "" {
+		if name, _, ok := readWlStringReusing(data, 0, cmp.Or(o.info.Name, o.info.Description)); ok && name != "" {
 			o.info.Name = name
 		}
 	case 5: // description
-		if desc, _, ok := readWlStringReusing(data, 0, o.info.Description); ok {
+		if desc, _, ok := readWlStringReusing(data, 0, cmp.Or(o.info.Description, o.info.Name)); ok {
 			o.info.Description = desc
 		}
 	}
@@ -382,15 +443,15 @@ func (x *xdgOutput) Dispatch(opcode uint32, _ int, data []byte) {
 		if len(data) < 8 {
 			return
 		}
-		o.info.Geometry.X = int(int32(wl.Uint32(data[0:4])))
-		o.info.Geometry.Y = int(int32(wl.Uint32(data[4:8])))
+		o.info.Geometry.X = int32(wl.Uint32(data[0:4]))
+		o.info.Geometry.Y = int32(wl.Uint32(data[4:8]))
 		o.logicalGeometry |= logicalPosition
 	case 1: // logical_size
 		if len(data) < 8 {
 			return
 		}
-		w := int(int32(wl.Uint32(data[0:4])))
-		h := int(int32(wl.Uint32(data[4:8])))
+		w := int32(wl.Uint32(data[0:4]))
+		h := int32(wl.Uint32(data[4:8]))
 		if w <= 0 || h <= 0 {
 			return
 		}
@@ -399,11 +460,11 @@ func (x *xdgOutput) Dispatch(opcode uint32, _ int, data []byte) {
 		o.logicalGeometry |= logicalSize
 		o.recomputeGeometryLocked()
 	case 3: // name
-		if name, _, ok := readWlStringReusing(data, 0, o.info.Name); ok && name != "" {
+		if name, _, ok := readWlStringReusing(data, 0, cmp.Or(o.info.Name, o.info.Description)); ok && name != "" {
 			o.info.Name = name
 		}
 	case 4: // description
-		if desc, _, ok := readWlStringReusing(data, 0, o.info.Description); ok {
+		if desc, _, ok := readWlStringReusing(data, 0, cmp.Or(o.info.Description, o.info.Name)); ok {
 			o.info.Description = desc
 		}
 	}
@@ -417,14 +478,16 @@ func (o *waylandOutput) recomputeGeometryLocked() {
 	if o.info.ResolutionW == 0 || o.info.ResolutionH == 0 {
 		return
 	}
-	scale := maxInt(1, o.info.Scale)
+	scale := maxInt(1, int(o.info.Scale))
 	w, h := o.info.ScreenPixelSize()
-	o.info.Geometry.W = ceilDiv(w, scale)
-	o.info.Geometry.H = ceilDiv(h, scale)
+	o.info.Geometry.W = int32(ceilDiv(w, scale))
+	o.info.Geometry.H = int32(ceilDiv(h, scale))
 }
 
+// Each reduced component is bounded by its positive int32 input. Keep
+// the aspect-ratio products wide even for the largest wire dimensions.
 func (o *waylandOutput) updateLogicalScaleLocked() {
-	width, height := o.info.Geometry.W, o.info.Geometry.H
+	width, height := int(o.info.Geometry.W), int(o.info.Geometry.H)
 	if o.logicalGeometry&logicalSize == 0 || width <= 0 || height <= 0 || o.info.ResolutionW <= 0 || o.info.ResolutionH <= 0 {
 		return
 	}
@@ -436,11 +499,11 @@ func (o *waylandOutput) updateLogicalScaleLocked() {
 	if physicalW%width != 0 || physicalH%height != 0 {
 		numerator, denominator := reducedRatio(physicalW, width)
 		o.info.Scale = 0
-		o.info.ScaleNumerator = numerator
-		o.info.ScaleDenominator = denominator
+		o.info.ScaleNumerator = int32(numerator)
+		o.info.ScaleDenominator = int32(denominator)
 		return
 	}
-	scale := physicalW / width
+	scale := int32(physicalW / width)
 	o.info.Scale = scale
 	o.info.ScaleNumerator = scale
 	o.info.ScaleDenominator = 1
@@ -508,7 +571,7 @@ func readWlStrings(data []byte, off int) (first, second string, end int, ok bool
 	if !ok {
 		return "", "", off, false
 	}
-	b, end, ok := readWlString(data, next)
+	b, end, ok := readWlStringReusing(data, next, a)
 	if !ok {
 		return a, "", next, false
 	}
@@ -575,7 +638,7 @@ func (l *WaylandLister) syncOutputs(ctx context.Context) error {
 // withCurrentOutputs fences pending events and checks lifecycle cancellation
 // around the caller's snapshot of the synchronized state.
 //
-//nolint:gocyclo // This protocol boundary explicitly handles distinct safety and error cases.
+//nolint:gocyclo,contextcheck // This protocol boundary checks distinct errors; only a background/TODO caller can use the lister lifetime directly.
 func (l *WaylandLister) withCurrentOutputs(ctx context.Context, snapshot func()) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -594,13 +657,19 @@ func (l *WaylandLister) withCurrentOutputs(ctx context.Context, snapshot func())
 		if err := l.stopCtx.Err(); err != nil {
 			return fmt.Errorf("output/wayland: list canceled: %w", err)
 		}
-		operationCtx, cancel := context.WithCancel(ctx)
-		stop := context.AfterFunc(l.stopCtx, cancel) //nolint:contextcheck // derived context is canceled by lister lifecycle.
-		defer func() {
-			stop()
-			cancel()
-		}()
-		ctx = operationCtx
+		// A caller without a deadline, values, or cancellation can use the
+		// lister lifetime directly. Close still interrupts a blocked sync.
+		if ctx == context.Background() || ctx == context.TODO() {
+			ctx = l.stopCtx
+		} else {
+			operationCtx, cancel := context.WithCancel(ctx)
+			stop := context.AfterFunc(l.stopCtx, cancel) //nolint:contextcheck // derived context is canceled by lister lifecycle.
+			defer func() {
+				stop()
+				cancel()
+			}()
+			ctx = operationCtx
+		}
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("output/wayland: list canceled: %w", err)
 		}
@@ -649,14 +718,15 @@ func (l *WaylandLister) reconcileTopology(ctx context.Context) error {
 	if l.topologyKnown && l.session.GlobalsRevision() == l.topologyRevision {
 		return nil
 	}
-	var registry [4]wl.GlobalEvent
+	var registry [16]wl.GlobalEvent
 	globals, revision := l.session.AppendGlobalsSnapshotWithRevision(registry[:0], "wl_output")
 	globals = slices.DeleteFunc(globals, func(ev wl.GlobalEvent) bool { return !validOutputGlobal(ev) })
 	if l.matchesOutputTopology(globals) {
 		l.topologyRevision, l.topologyKnown = revision, true
 		return nil
 	}
-	desired, added, removed := l.topologyChanges(globals)
+	var incoming, departing [8]*waylandOutput
+	retained, added, removed := l.topologyChanges(globals, incoming[:0], departing[:0])
 	if len(added) == 0 && len(removed) == 0 {
 		l.topologyRevision, l.topologyKnown = revision, true
 		return nil
@@ -664,9 +734,9 @@ func (l *WaylandLister) reconcileTopology(ctx context.Context) error {
 	err := wl.WithOperationContext(ctx, l.session.Ctx, func() error {
 		// Keep removed proxies owned until the serialized operation is
 		// admitted. Cancellation before this point leaves them for the retry.
-		l.retainOutputs(desired)
+		l.retainOutputs(retained)
 		errs := l.releaseRemovedOutputs(ctx, removed)
-		errs = append(errs, l.bindAddedOutputs(ctx, added, desired)...)
+		errs = append(errs, l.bindAddedOutputs(ctx, added)...)
 		if len(added) > 0 {
 			if err := l.session.Display.RoundTripContext(ctx); err != nil {
 				errs = append(errs, fmt.Errorf("output/wayland: synchronize new output: %w", err))
@@ -683,18 +753,9 @@ func (l *WaylandLister) reconcileTopology(ctx context.Context) error {
 // Existing snapshots may keep reading the published slice after dropping
 // outputsMu. Appending bindings only adds entries, but removal must build
 // a new slice. Reserve space for the new bindings in the same revision.
-func (l *WaylandLister) retainOutputs(desired map[uint32]wl.GlobalEvent) {
+func (l *WaylandLister) retainOutputs(retained []*waylandOutput) {
 	l.outputsMu.Lock()
 	defer l.outputsMu.Unlock()
-	retained := make([]*waylandOutput, 0, len(desired))
-	for _, out := range l.outputs {
-		if out == nil {
-			continue
-		}
-		if _, keep := desired[out.globalID]; keep {
-			retained = append(retained, out)
-		}
-	}
 	l.outputs = retained
 }
 
@@ -712,47 +773,42 @@ func (l *WaylandLister) matchesOutputTopology(globals []wl.GlobalEvent) bool {
 	return true
 }
 
-func (l *WaylandLister) topologyChanges(globals []wl.GlobalEvent) (map[uint32]wl.GlobalEvent, []*waylandOutput, []*waylandOutput) {
-	desired := make(map[uint32]wl.GlobalEvent, len(globals))
-	for _, ev := range globals {
-		if _, duplicate := desired[ev.Name]; !duplicate {
-			desired[ev.Name] = ev
-		}
-	}
-
+// The session supplies a private snapshot ordered by registry name. Mark
+// existing bindings in that scratch space, preserving the order and identity
+// of the published proxies even when a new ID sorts ahead of an old one.
+func (l *WaylandLister) topologyChanges(globals []wl.GlobalEvent, added, removed []*waylandOutput) ([]*waylandOutput, []*waylandOutput, []*waylandOutput) {
+	globals = slices.CompactFunc(globals, func(a, b wl.GlobalEvent) bool { return a.Name == b.Name })
+	retained := make([]*waylandOutput, 0, len(globals))
 	l.outputsMu.RLock()
 	defer l.outputsMu.RUnlock()
-	seen := make(map[uint32]struct{}, len(globals))
-	var removed []*waylandOutput
 	for _, out := range l.outputs {
 		if out == nil {
 			continue
 		}
-		if _, keep := desired[out.globalID]; keep {
-			seen[out.globalID] = struct{}{}
+		i, ok := slices.BinarySearchFunc(globals, out.globalID, func(ev wl.GlobalEvent, id uint32) int { return cmp.Compare(ev.Name, id) })
+		if ok {
+			retained = append(retained, out)
+			globals[i].Version = 0
 		} else {
 			removed = append(removed, out)
 		}
 	}
-	var added []*waylandOutput
 	for _, ev := range globals {
-		if _, alreadyPresent := seen[ev.Name]; alreadyPresent {
-			continue
+		if ev.Version != 0 {
+			added = append(added, newWaylandOutput(ev))
 		}
-		seen[ev.Name] = struct{}{}
-		added = append(added, newWaylandOutput(ev))
 	}
-	return desired, added, removed
+	return retained, added, removed
 }
 
-func (l *WaylandLister) bindAddedOutputs(ctx context.Context, added []*waylandOutput, desired map[uint32]wl.GlobalEvent) []error {
+func (l *WaylandLister) bindAddedOutputs(ctx context.Context, added []*waylandOutput) []error {
 	if len(added) > 1 {
-		return l.bindAddedOutputBatch(ctx, added, desired)
+		return l.bindAddedOutputBatch(ctx, added)
 	}
-	return l.bindAddedOutputsWith(ctx, added, desired, l.bindXDGOutput)
+	return l.bindAddedOutputsWith(ctx, added, l.bindXDGOutput)
 }
 
-func (l *WaylandLister) bindAddedOutputBatch(ctx context.Context, added []*waylandOutput, desired map[uint32]wl.GlobalEvent) []error {
+func (l *WaylandLister) bindAddedOutputBatch(ctx context.Context, added []*waylandOutput) []error {
 	var storage [384]byte
 	var ready [8]*waylandOutput
 	requests := storage[:0]
@@ -760,11 +816,12 @@ func (l *WaylandLister) bindAddedOutputBatch(ctx context.Context, added []*wayla
 	var errs []error
 	for _, out := range added {
 		start := len(requests)
-		if err := l.bindOutputRequest(ctx, out, desired[out.globalID], &requests); err != nil {
+		var err error
+		if requests, err = l.bindOutputRequest(ctx, out, requests); err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if err := l.bindXDGOutputRequest(ctx, out, &requests); err != nil {
+		if requests, err = l.bindXDGOutputRequest(ctx, out, requests); err != nil {
 			requests = requests[:start]
 			unregisterOutputProxies(l.session.Ctx, out)
 			errs = append(errs, err)
@@ -789,10 +846,10 @@ func (l *WaylandLister) bindAddedOutputBatch(ctx context.Context, added []*wayla
 	return errs
 }
 
-func (l *WaylandLister) bindAddedOutputsWith(ctx context.Context, added []*waylandOutput, desired map[uint32]wl.GlobalEvent, bindXDGOutput func(context.Context, *waylandOutput) error) []error {
+func (l *WaylandLister) bindAddedOutputsWith(ctx context.Context, added []*waylandOutput, bindXDGOutput func(context.Context, *waylandOutput) error) []error {
 	var errs []error
 	for _, out := range added {
-		if err := l.bindOutput(ctx, out, desired[out.globalID]); err != nil {
+		if _, err := l.bindOutputRequest(ctx, out, nil); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -849,7 +906,7 @@ func releaseWaylandOutputBatch(ctx context.Context, connection *wl.Context, remo
 			continue
 		}
 		requests = appendWaylandDestructor(requests, out.xdgID)
-		if out.canRelease {
+		if out.version >= 3 {
 			requests = appendWaylandDestructor(requests, out.wireID)
 		}
 	}
@@ -884,7 +941,7 @@ func (l *WaylandLister) releaseOutput(ctx context.Context, out *waylandOutput) e
 		}
 	}
 	if out.wireID != 0 {
-		if out.canRelease {
+		if out.version >= 3 {
 			if releaseErr := sendWaylandDestructor(ctx, l.session.Ctx, out.wireID); releaseErr != nil {
 				err = errors.Join(err, releaseErr)
 			}
@@ -951,17 +1008,18 @@ func (l *WaylandLister) snapshotOutputs(buffer *contextutil.OutputRows[Info]) []
 		infos = make([]Info, len(outputs))
 	}
 	for _, output := range outputs {
-		output.mu.RLock()
+		output.mu.Lock()
 	}
 	for i, output := range outputs {
-		if same && infos[i] == output.info {
+		info := output.info.snapshot()
+		if same && infos[i] == info {
 			continue
 		}
 		same = false
-		infos[i] = output.info
+		infos[i] = info
 	}
 	for i := len(outputs) - 1; i >= 0; i-- {
-		outputs[i].mu.RUnlock()
+		outputs[i].mu.Unlock()
 	}
 	fillOutputNames(outputs, infos)
 	if buffer != nil {
@@ -1066,13 +1124,6 @@ func (l *WaylandLister) releaseBindings(ctx context.Context, outputs []*waylandO
 		}
 	}
 	return err
-}
-
-func minUint32(a, b uint32) uint32 {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 func maxInt(a, b int) int {

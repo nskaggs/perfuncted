@@ -1,0 +1,59 @@
+diff --git a/xgb/serial.go b/xgb/serial.go
+--- a/xgb/serial.go
++++ b/xgb/serial.go
+@@ -14,7 +14,7 @@
+ 	socket       io.ReadWriteCloser
+ 	interrupt    func()
+ 	repeatedDone <-chan struct{}
+-	frame        [32]byte
++	frame        [36]byte
+ 	replyStorage []byte
+ }
+
+@@ -46,10 +46,6 @@
+ 	return &SerialReader{conn: c, socket: socket, interrupt: interrupt}, nil
+ }
+
+-// ReservePayloadReplyStorage makes the private reader reuse owned frame bytes
+-// for small payload-bearing replies. Call only before the first request.
+-func (r *SerialReader) ReservePayloadReplyStorage(size int) { r.replyStorage = make([]byte, size) }
+-
+ // RootWindow returns the selected screen root from the authenticated setup.
+ func (r *SerialReader) RootWindow() uint32 { return Get32(r.conn.RootHeader[:]) }
+ func (r *SerialReader) Close() error       { return r.socket.Close() }
+@@ -156,7 +152,10 @@
+
+ func (r *SerialReader) readFrame(sequence uint16, checkedVoid bool, maxBytes int) ([]byte, error) {
+ 	for {
+-		frame := r.frame[:]
++		frame := r.replyStorage
++		if frame == nil {
++			frame = r.frame[:32]
++		}
+ 		if _, err := io.ReadFull(r.socket, frame); err != nil {
+ 			return nil, err
+ 		}
+@@ -178,13 +177,17 @@
+ 			}
+ 			if size != 0 {
+ 				length := len(frame) + int(size)
+-				var full []byte
+-				if length <= len(r.replyStorage) {
+-					full = r.replyStorage[:length]
+-				} else {
+-					full = make([]byte, length)
++				// Keep one-word properties in the header buffer. Reuse
++				// larger frames up to a 1024-word property on this stream.
++				if length > cap(frame) {
++					full := make([]byte, length)
++					copy(full, frame)
++					frame = full[:32]
++					if length <= 32+4096 {
++						r.replyStorage = frame
++					}
+ 				}
+-				copy(full, frame)
++				full := frame[:length]
+ 				_, err := io.ReadFull(r.socket, full[len(frame):])
+ 				return full, err
+ 			}

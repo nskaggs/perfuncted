@@ -2531,10 +2531,14 @@ func (f testFacade) Applications(ctx context.Context) ([]accessibility.Applicati
 	return f.owner.Applications(ctx)
 }
 func newAccessibilityBackendOwner(s *sessionCore) *Owner {
-	if s == nil {
-		return New(nil)
+	var session Admission
+	if s != nil {
+		session = s
 	}
-	return New(s)
+	owner := New(session)
+	// Several fixtures inject generations and subscriptions without Install.
+	owner.initTracking()
+	return owner
 }
 func newSessionForTesting(_, _, _, _, _ any, backends ...accessibility.Backend) *sessionCore {
 	s := &sessionCore{capabilities: make(map[string]CapabilityStatus)}

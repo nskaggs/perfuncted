@@ -232,6 +232,8 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32) (
 	return openRuntimeContext(ctx, rt, maxX, maxY, false)
 }
 
+var pointerFilter = compositor.RegistryFilter{Additional: virtualPointerGlobals.Interfaces}
+
 // OpenPointerRuntimeContext opens input for pointer operations and skips
 // creating a Wayland virtual keyboard when the compositor supports it.
 func OpenPointerRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32) (Inputter, error) {
@@ -267,9 +269,7 @@ func openRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32, p
 	// both wlroots-only virtual protocols and host-level uinput permissions.
 	inspect := compositor.InspectOwnedRuntimeContext
 	if pointerOnly {
-		inspect = func(ctx context.Context, rt env.Runtime) (compositor.Session, *wl.Session, error) {
-			return compositor.InspectOwnedRuntimeGlobalsContext(ctx, rt, virtualPointerGlobals[:]...)
-		}
+		inspect = pointerFilter.InspectOwnedRuntimeContext
 	}
 	compositorKind, registry, detectErr := inspect(ctx, rt)
 	defer func() {

@@ -1776,3 +1776,39 @@ func TestExactGeometryChangeUsesPrivateX11ConnectionOnlyWhenUnobserved(t *testin
 		}
 	}
 }
+
+func TestHostX11GeometryCommandScope(t *testing.T) {
+	t.Setenv("DISPLAY", ":15")
+	for _, name := range []string{"WAYLAND_DISPLAY", "WAYLAND_SOCKET", "PF_TRACE_ACTIONS", "PF_TRACE_DELAY"} {
+		t.Setenv(name, "")
+	}
+	move := strings.Fields("window move --id 42 --x -15 --y 20")
+	resize := strings.Fields("window resize --id 42 --w 240 --h 180")
+	if x, y, ok := exactHostX11Geometry(move); !ok || x != -15 || y != 20 {
+		t.Fatalf("unexpected move %d,%d (%t)", x, y, ok)
+	}
+	if w, h, ok := exactHostX11Geometry(resize); !ok || w != 240 || h != 180 {
+		t.Fatalf("unexpected resize %dx%d (%t)", w, h, ok)
+	}
+	for _, command := range []string{
+		"window resize --id 42 --w 0 --h 90",
+		"window move --id 042 --x 1 --y 2",
+		"window move --id 42 --x 2",
+		"window resize --id 42 --w 12 --h 30 --sync",
+		"window move --title Browser --x 2 --y 3",
+	} {
+		if _, _, ok := exactHostX11Geometry(strings.Fields(command)); ok {
+			t.Errorf("unexpected direct command %q", command)
+		}
+	}
+	for _, v := range [][2]string{{"PF_TRACE_ACTIONS", "true"}, {"PF_TRACE_DELAY", "1ms"}, {"WAYLAND_DISPLAY", "wayland-0"}, {"WAYLAND_SOCKET", "4"}, {"DISPLAY", ""}} {
+		t.Run(v[0], func(t *testing.T) {
+			t.Setenv(v[0], v[1])
+			for _, args := range [][]string{move, resize} {
+				if _, _, ok := exactHostX11Geometry(args); ok {
+					t.Errorf("unexpected direct command %q", args)
+				}
+			}
+		})
+	}
+}

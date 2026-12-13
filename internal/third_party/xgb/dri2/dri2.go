@@ -9,9 +9,16 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
+var extension = xgb.Extension{Name: "DRI2",
+	Events: []xgb.EventDecoder{
+		{Offset: 0, New: BufferSwapCompleteEventNew},
+		{Offset: 1, New: InvalidateBuffersEventNew},
+	},
+}
+
 // Init must be called before using the DRI2 extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 4, "DRI2").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -19,13 +26,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named DRI2 could be found on on the server.")
 	}
 
-	c.RegisterExtension("DRI2", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["DRI2"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["DRI2"] = make(map[int]xgb.NewErrorFun)
 }
 
 type AttachFormat struct {
@@ -208,10 +210,6 @@ func (v BufferSwapCompleteEvent) String() string {
 	return "BufferSwapComplete {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtEventFuncs["DRI2"][0] = BufferSwapCompleteEventNew
-}
-
 type DRI2Buffer struct {
 	Attachment uint32
 	Name       uint32
@@ -355,10 +353,6 @@ func (v InvalidateBuffersEvent) String() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", v.Sequence))
 	fieldVals = append(fieldVals, xgb.Sprintf("Drawable: %d", v.Drawable))
 	return "InvalidateBuffers {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtEventFuncs["DRI2"][1] = InvalidateBuffersEventNew
 }
 
 // Skipping definition for base type 'Bool'

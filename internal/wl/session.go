@@ -1,7 +1,7 @@
 package wl
 
 import (
-	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 )
@@ -123,33 +124,30 @@ func NewOwnedSessionContext(ctx context.Context, sock string) (*Session, error) 
 	return openSession(setupCtx, sock, false, nil, nil)
 }
 
-// NewOwnedFDSessionContext opens a private Wayland connection that can
-// receive descriptor arguments from explicitly registered event handlers.
-func NewOwnedFDSessionContext(ctx context.Context, sock string) (*Session, error) {
-	setupCtx, cancelSetup := sessionSetupContext(ctx)
-	defer cancelSetup()
-	return openSession(setupCtx, sock, true, nil, nil)
+// RegistryFilter selects the interfaces a private session can bind.
+// Set Interfaces before first use. Connections only share the immutable
+// names and a bounded allocation hint, never live globals or revisions.
+type RegistryFilter struct {
+	Interfaces []string
+	capacity   atomic.Uint32
 }
 
-// NewOwnedFilteredFDSessionContext accepts descriptors and tracks only the
-// listed interfaces on a private connection.
-// When supplied, afterRegistryRequest runs after the first write and must
-// finish before registry events are dispatched.
-func NewOwnedFilteredFDSessionContext(ctx context.Context, sock string, afterRegistryRequest func() error, interfaces ...string) (*Session, error) {
+// OpenContext discovers globals on a new private connection.
+func (f *RegistryFilter) OpenContext(ctx context.Context, sock string) (*Session, error) {
 	setupCtx, cancelSetup := sessionSetupContext(ctx)
 	defer cancelSetup()
-	return openSession(setupCtx, sock, true, interfaces, afterRegistryRequest)
+	return openSession(setupCtx, sock, false, f, nil)
 }
 
-// NewOwnedFilteredSessionContext tracks only the listed interfaces.
-// The private caller must only bind interfaces tracked by that filter.
-func NewOwnedFilteredSessionContext(ctx context.Context, sock string, interfaces ...string) (*Session, error) {
+// OpenFDContext accepts descriptors. The optional callback runs after the
+// registry request is sent and before any registry events are dispatched.
+func (f *RegistryFilter) OpenFDContext(ctx context.Context, sock string, afterRegistryRequest func() error) (*Session, error) {
 	setupCtx, cancelSetup := sessionSetupContext(ctx)
 	defer cancelSetup()
-	return openSession(setupCtx, sock, false, interfaces, nil)
+	return openSession(setupCtx, sock, true, f, afterRegistryRequest)
 }
 
-func openSession(cancel context.Context, sock string, receiveFDs bool, interfaces []string, afterRegistryRequest func() error) (*Session, error) {
+func openSession(cancel context.Context, sock string, receiveFDs bool, filter *RegistryFilter, afterRegistryRequest func() error) (*Session, error) {
 	ctx, err := ConnectContext(cancel, sock)
 	if err != nil {
 		return nil, fmt.Errorf("wl: connect: %w", err)
@@ -157,25 +155,24 @@ func openSession(cancel context.Context, sock string, receiveFDs bool, interface
 	if receiveFDs {
 		ctx.incomingFDs = &fdReader{conn: ctx.conn}
 	}
-	if interfaces != nil {
+	var interfaces []string
+	capacity := 32
+	if filter != nil && filter.Interfaces != nil {
+		interfaces = filter.Interfaces
+		capacity = int(filter.capacity.Load())
+		if capacity == 0 {
+			capacity = 4
+		}
 		// Filtered clients bind a small set of control objects. Larger
 		// messages still use the dispatcher's exact, resumable body read.
-		const filteredReadBufferSize = 2048
-		var wire io.Reader = ctx.conn
-		if ctx.incomingFDs != nil {
-			wire = ctx.incomingFDs
-		}
-		ctx.reader = bufio.NewReaderSize(wire, filteredReadBufferSize)
+		ctx.filtered = true
+		// The registry burst has its own scratch space. Keep a larger
+		// reader for connections expecting per-output event batches.
+		ctx.compact = !receiveFDs && !slices.Contains(interfaces, "wl_output")
 	}
 	d := NewDisplay(ctx)
 	r := &Registry{trackedInterfaces: interfaces}
 	ctx.Register(r)
-	// An unfiltered registry normally advertises dozens of interfaces.
-	// A filtered client typically tracks just a manager and a few globals.
-	capacity := 32
-	if interfaces != nil {
-		capacity = 4
-	}
 	canonical := &Session{
 		Sock:             sock,
 		Ctx:              ctx,
@@ -190,7 +187,13 @@ func openSession(cancel context.Context, sock string, receiveFDs bool, interface
 	// the registry events can be delivered as soon as the compositor answers.
 	var request [24]byte
 	putRegistryRequest(request[:12], r.ID())
-	if err := ctx.syncUnpublished(cancel, request[:12], nil, afterRegistryRequest); err != nil {
+	// Batch initial advertisements only for filtered control connections.
+	// Shared registries and descriptor readers use regular dispatch.
+	var initial *Session
+	if ctx.filtered && !receiveFDs {
+		initial = canonical
+	}
+	if err := ctx.syncUnpublished(cancel, request[:12], nil, afterRegistryRequest, initial); err != nil {
 		_ = ctx.Close()
 		return nil, fmt.Errorf("wl: registry round-trip: %w", err)
 	}
@@ -199,6 +202,14 @@ func openSession(cancel context.Context, sock string, receiveFDs bool, interface
 		return nil, err
 	}
 	canonical.registryStarting = false
+	if interfaces != nil {
+		// A previous inventory can save slice growth. Cap this hint only,
+		// leaving the current registry free to grow to any size.
+		count := uint32(min(len(canonical.globals), 64))
+		if int(count) != capacity {
+			filter.capacity.Store(count)
+		}
+	}
 
 	return canonical, nil
 }
@@ -231,20 +242,68 @@ func (s *Session) RoundTripUnpublished(cancel context.Context, requests, rights 
 	if s.ref != nil {
 		return fmt.Errorf("wl: exclusive round trip requires an uncached connection")
 	}
-	return s.Ctx.syncUnpublished(cancel, requests, rights, nil)
+	return s.Ctx.syncUnpublished(cancel, requests, rights, nil, nil)
 }
 
 // Abort interrupts an exclusive protocol operation on cancellation.
 func (ctx *Context) Abort() { _ = ctx.Close() }
 
+// UnpublishedOperation shares a cancellation binding across consecutive
+// round trips on one exclusively held connection. Stop must be called before
+// returning the connection to its cache. Use the operation serially.
+type UnpublishedOperation struct {
+	transfer        atomic.Pointer[func()]
+	context.Context //nolint:containedctx // Implements context.Context for one exclusive operation.
+	target          *Context
+	stop            func() bool
+}
+
+// BeginUnpublished keeps the caller's deadline across all round trips.
+func BeginUnpublished(ctx context.Context) *UnpublishedOperation {
+	return &UnpublishedOperation{Context: ctx}
+}
+
+// Stop releases the binding. A canceled operation cannot reuse its connection.
+func (op *UnpublishedOperation) Stop() bool {
+	return op.stop == nil || op.stop()
+}
+
+func (op *UnpublishedOperation) abort() {
+	op.target.Abort()
+	if interrupt := op.transfer.Load(); interrupt != nil {
+		(*interrupt)()
+	}
+}
+
+// InterruptTransfer binds the final data transfer to the existing abort
+// handler. Check cancellation again after binding, before blocking on data.
+// If no round trip has run, the caller must register its own handler.
+func (op *UnpublishedOperation) InterruptTransfer(interrupt func()) bool {
+	if op.stop == nil {
+		return false
+	}
+	op.transfer.Store(&interrupt)
+	return true
+}
+
 func (ctx *Context) interruptUnpublished(cancel context.Context) func() bool {
+	if op, ok := cancel.(*UnpublishedOperation); ok {
+		// A replacement session after a failed refresh uses its own binding.
+		if op.target == nil {
+			op.target = ctx
+			op.stop = context.AfterFunc(cancel, op.abort)
+		}
+		if op.target == ctx {
+			return func() bool { return true }
+		}
+	}
 	if contextutil.BindSerialOperationAbort(cancel, ctx) {
 		return func() bool { return true }
 	}
 	return context.AfterFunc(cancel, ctx.Abort)
 }
 
-func (ctx *Context) syncUnpublished(cancel context.Context, requests, rights []byte, afterRequest func() error) (err error) {
+func (ctx *Context) syncUnpublished(cancel context.Context, requests, rights []byte, afterRequest func() error, initial *Session) (err error) {
 	if cancelErr := cancel.Err(); cancelErr != nil {
 		return cancelErr
 	}
@@ -256,8 +315,10 @@ func (ctx *Context) syncUnpublished(cancel context.Context, requests, rights []b
 	PutUint32(syncRequest[:], 1) // wl_display
 	PutUint32(syncRequest[4:], 12<<16)
 	PutUint32(syncRequest[8:], cb.ID())
-	requests = append(requests, syncRequest[:]...)
-	request := requests
+	request := syncRequest[:]
+	if len(requests) != 0 {
+		request = append(requests, request...)
+	}
 
 	stop := ctx.interruptUnpublished(cancel)
 	defer func() {
@@ -274,7 +335,7 @@ func (ctx *Context) syncUnpublished(cancel context.Context, requests, rights []b
 		}
 	} else {
 		var n, sentRights int
-		n, sentRights, err = ctx.conn.WriteMsgUnix(request, rights, nil)
+		n, sentRights, err = ctx.conn.writeRights(request, rights)
 		if err == nil && (n != len(request) || sentRights != len(rights)) {
 			err = io.ErrShortWrite
 		}
@@ -287,12 +348,71 @@ func (ctx *Context) syncUnpublished(cancel context.Context, requests, rights []b
 			return err
 		}
 	}
+	return ctx.readUnpublishedSync(cancel, initial)
+}
+
+func (ctx *Context) readUnpublishedSync(cancel context.Context, initial *Session) error {
+	cb := &ctx.unpublished
+	slot := ctx.takeReader()
+	reader := &slot.Reader
+	defer ctx.reader.Store(slot)
+	if initial == nil {
+		return ctx.readSync(cancel, reader, cb)
+	}
+	slot.registry = registryStream{conn: ctx.conn, initial: initial}
+	reader.Reset(&slot.registry)
 	for !cb.done {
-		if err := ctx.dispatch(); err != nil {
+		if err := ctx.dispatch(reader); err != nil {
 			return err
+		}
+		if !cb.done {
+			initial.dispatchBuffered(reader)
 		}
 	}
 	return nil
+}
+
+// registryStream reads the initial burst into temporary storage. The regular
+// reader keeps any incomplete frame, sync callback and later events.
+type registryStream struct {
+	conn    *displaySocket
+	initial *Session
+	tail    []byte
+}
+
+func (r *registryStream) Read(dst []byte) (int, error) {
+	if r.initial != nil {
+		return r.start(dst)
+	}
+	if len(r.tail) != 0 {
+		n := copy(dst, r.tail)
+		r.tail = r.tail[n:]
+		if len(r.tail) == 0 {
+			r.tail = nil
+		}
+		return n, nil
+	}
+	return r.conn.Read(dst)
+}
+
+// The first read has no descriptor queue or earlier frames. Only an
+// unusually large suffix needs storage beyond the regular reader.
+func (r *registryStream) start(dst []byte) (int, error) {
+	var burst [4096]byte
+	n, err := r.conn.Read(burst[:])
+	if err != nil {
+		return 0, err
+	}
+	tail := r.initial.registryPrefix(burst[:n])
+	r.initial = nil
+	if len(tail) == 0 {
+		return r.conn.Read(dst)
+	}
+	n = copy(dst, tail)
+	if n < len(tail) {
+		r.tail = bytes.Clone(tail[n:])
+	}
+	return n, nil
 }
 
 func sessionSetupContext(ctx context.Context) (context.Context, context.CancelFunc) {

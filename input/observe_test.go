@@ -33,6 +33,7 @@ type mockX11Options struct {
 	onAction      func(string)
 	mapReplies    int
 	selectError   byte
+	queryError    string
 	disconnectOn  string
 	cancelOn      string
 	cancel        context.CancelFunc
@@ -165,6 +166,9 @@ func startMockXI2Server(t *testing.T, options mockX11Options) string {
 			case "GetInputFocus":
 				reply[1] = 1
 			}
+			if options.queryError == action {
+				reply[0], reply[1] = 0, 10
+			}
 			if _, err := connection.Write(reply); err != nil {
 				return
 			}
@@ -224,6 +228,10 @@ func TestMockXI2ExtensionVersionAndCancellationFailures(t *testing.T) {
 		{"xwayland", mockX11Options{xwayland: true}, ErrObservationUnsupported},
 		{"no-xi", mockX11Options{noXI: true}, ErrObservationUnsupported},
 		{"old-version", mockX11Options{version: 1}, ErrObservationUnsupported},
+		{"error-wayland", mockX11Options{queryError: "XWAYLAND"}, ErrObservationUnavailable},
+		{"error-xi", mockX11Options{queryError: "XInputExtension"}, ErrObservationUnavailable},
+		{"error-version", mockX11Options{queryError: "XIQueryVersion"}, ErrObservationUnavailable},
+		{"xwayland-before-xi-error", mockX11Options{xwayland: true, queryError: "XInputExtension"}, ErrObservationUnsupported},
 		{"disconnect-wayland", mockX11Options{disconnectOn: "XWAYLAND"}, ErrObservationUnavailable},
 		{"disconnect-xi", mockX11Options{disconnectOn: "XInputExtension"}, ErrObservationUnavailable},
 		{"disconnect-version", mockX11Options{disconnectOn: "XIQueryVersion"}, ErrObservationUnavailable},
@@ -242,7 +250,7 @@ func TestMockXI2ExtensionVersionAndCancellationFailures(t *testing.T) {
 				config := tc.config
 				config.cancel = cancel
 				display := startMockXI2Server(t, config)
-				conn, _, err := openXI2ConnectionFor(ctx, display, mode.kind)
+				conn, _, err := openXI2ConnectionFor(ctx, display, mode.kind, nil)
 				if conn != nil {
 					conn.Abort()
 				}

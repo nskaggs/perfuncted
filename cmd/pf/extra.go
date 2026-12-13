@@ -71,6 +71,9 @@ func listOutputs(ctx context.Context, openPF sessionOpener, out io.Writer, forma
 func writeOutputList(out io.Writer, format string, outs []output.Info) error {
 	switch format {
 	case "plain":
+		if file, ok := out.(*os.File); ok {
+			return writePlainOutputFile(file, outs)
+		}
 		return new(plainOutputBuffer).write(out, outs, false)
 	case "json":
 		// Budget for field names, punctuation and ordinary numeric values.
@@ -80,45 +83,53 @@ func writeOutputList(out io.Writer, format string, outs []output.Info) error {
 			o := &outs[i]
 			size += 288 + len(o.Name) + len(o.Backend) + len(o.Description) + len(o.Make) + len(o.Model) + len(o.Reason)
 		}
-		doc := make([]byte, 1, size)
-		doc[0] = '['
-		for i, o := range outs {
-			if i != 0 {
-				doc = append(doc, ',')
-			}
-			doc = appendOutputJSON(doc, o)
+		// A file write consumes the document synchronously. Keep small
+		// inventories on the stack and let escaping grow them as needed.
+		if file, ok := out.(*os.File); ok && size <= 4096 {
+			var buf [4096]byte
+			_, err := file.Write(appendOutputListJSON(buf[:0], outs))
+			return err
 		}
-		_, err := (completeCLIWriter{out}).Write(append(doc, ']', '\n'))
+		_, err := (completeCLIWriter{out}).Write(appendOutputListJSON(make([]byte, 0, size), outs))
 		return err
 	}
 	return nil
 }
 
-type scriptRunner struct {
-	pointerQueries     int
-	pointerSteps       []pointerStep
-	lifecycle          *workflow.Lifecycle
-	externalLifecycle  bool
-	ctx                context.Context //nolint:containedctx // runner owns command context
-	in                 io.Reader
-	out                io.Writer
-	pf                 *perfuncted.Session
-	selectedWindow     *perfuncted.Window
-	pendingActivation  *perfuncted.Window
-	sync               bool
-	scriptFromStdin    bool
-	snapshot           []byte
-	outputLines        plainOutputBuffer
-	kwinActionWorkflow bool
-	x11MoveLookahead   *window.X11MoveLookahead
-	x11MoveLines       []x11MoveLine
+func appendOutputListJSON(doc []byte, outs []output.Info) []byte {
+	doc = append(doc, '[')
+	for i := range outs {
+		if i != 0 {
+			doc = append(doc, ',')
+		}
+		doc = appendOutputJSON(doc, &outs[i])
+	}
+	return append(doc, ']', '\n')
 }
 
-type x11MoveLine struct {
-	// These indices refer to the bounded regular-file snapshot.
-	line         uint32
-	previousMove uint32
-	id           string
+type scriptRunner struct {
+	pointerQueries       int
+	pointerSteps         []pointerStep
+	lifecycle            *workflow.Lifecycle
+	externalLifecycle    bool
+	ctx                  context.Context //nolint:containedctx // runner owns command context
+	in                   io.Reader
+	out                  io.Writer
+	pf                   *perfuncted.Session
+	selectedWindow       *perfuncted.Window
+	pendingActivation    *perfuncted.Window
+	sync                 bool
+	scriptFromStdin      bool
+	snapshot             []byte
+	outputLines          plainOutputBuffer
+	kwinActionWorkflow   bool
+	x11GeometryLookahead *window.X11MoveLookahead
+	x11GeometryHints     []x11GeometryHint
+}
+
+type x11GeometryHint struct {
+	after uint32 // The preceding operation in the bounded file snapshot.
+	id    string
 }
 
 func scriptFileSize(f *os.File) (int64, error) {
@@ -242,7 +253,7 @@ func runScript(
 	var pointerSteps []pointerStep
 	var queriesWithMoves bool
 	var startup scriptStartup
-	var x11MoveLines []x11MoveLine
+	var x11GeometryHints []x11GeometryHint
 	if path == "-" {
 		r = in
 	} else {
@@ -284,7 +295,7 @@ func runScript(
 					}
 				}
 				if scopedStartup {
-					startup, x11MoveLines = classifyScriptStartup(script, scoped)
+					startup, x11GeometryHints = classifyScriptStartup(script, scoped)
 					if len(script) >= bufio.MaxScanTokenSize && startup != x11GeometryScript {
 						startup = generalScript
 					}
@@ -388,7 +399,7 @@ func runScript(
 		scriptFromStdin:    path == "-",
 		snapshot:           snapshot,
 		kwinActionWorkflow: startup == kwinActionWorkflow && finishWindowWorkflow != nil,
-		x11MoveLines:       x11MoveLines,
+		x11GeometryHints:   x11GeometryHints,
 	}
 	runErr := sr.run(r)
 	if finishWindowWorkflow != nil {
@@ -417,16 +428,16 @@ const (
 // classifyScriptStartup scopes scripts that use one capability and share its
 // startup policy across all commands.
 //
-//nolint:gocyclo // Startup classification follows the ordered script syntax and records adjacent X11 moves.
-func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, []x11MoveLine) {
+//nolint:gocyclo // Startup classification follows the ordered script syntax and records adjacent X11 geometry changes.
+func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, []x11GeometryHint) {
 	windowState := scoped.window != nil && os.Getenv("WAYLAND_DISPLAY") != "" &&
 		(os.Getenv("SWAYSOCK") != "" || strings.EqualFold(os.Getenv("XDG_CURRENT_DESKTOP"), "KDE"))
 	x11Geometry := scoped.window != nil && plainX11Environment()
 	paste := scoped.paste != nil && os.Getenv("WAYLAND_DISPLAY") != "" && os.Getenv("SWAYSOCK") != ""
 	startup := generalScript
 	kwinActions := 0
-	var moves []x11MoveLine
-	var previousMove uint32
+	var geometryHints []x11GeometryHint
+	var previousGeometry uint32
 	for lineNo := 1; len(script) != 0; lineNo++ {
 		line, rest, _ := bytes.Cut(script, []byte("\n"))
 		script = rest
@@ -434,25 +445,32 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 		line = workflow.CommandText(line)
 		if line == nil {
 			if lineLength >= bufio.MaxScanTokenSize {
-				previousMove = 0
+				previousGeometry = 0
 			}
 			continue
 		}
 		commandStartup := generalScript
-		var moveID string
+		var geometryID string
 		switch {
 		case scoped.output != nil && bytes.Equal(bytes.TrimRightFunc(line, unicode.IsSpace), []byte("output list")):
 			commandStartup = outputListScript
 		case paste && startup == generalScript && bytes.HasPrefix(line, []byte("paste")):
 			commandStartup = pasteCommandStartup(line)
 		case windowState || x11Geometry && bytes.HasPrefix(line, []byte("window")):
-			commandStartup, moveID = windowCommandStartup(line, x11Geometry)
+			commandStartup, geometryID = windowCommandStartup(line, x11Geometry)
 		}
-		if moveID != "" && lineLength < bufio.MaxScanTokenSize {
-			moves = append(moves, x11MoveLine{line: uint32(lineNo), previousMove: previousMove, id: moveID})
-			previousMove = uint32(lineNo)
+		if geometryID != "" && lineLength < bufio.MaxScanTokenSize {
+			if previousGeometry != 0 {
+				if geometryHints == nil {
+					// Reserve only after a real pair. The count is a capacity
+					// hint for the remainder of this bounded file snapshot.
+					geometryHints = make([]x11GeometryHint, 0, 1+bytes.Count(script, []byte("window ")))
+				}
+				geometryHints = append(geometryHints, x11GeometryHint{after: previousGeometry, id: geometryID})
+			}
+			previousGeometry = uint32(lineNo)
 		} else {
-			previousMove = 0
+			previousGeometry = 0
 		}
 		if commandStartup == kwinStateScript {
 			kwinActions++
@@ -465,7 +483,7 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 	if startup == kwinStateScript && kwinActions > 1 {
 		return kwinActionWorkflow, nil
 	}
-	return startup, moves
+	return startup, geometryHints
 }
 
 func pasteCommandStartup(line []byte) scriptStartup {
@@ -519,8 +537,9 @@ func x11GeometryCommandStartup(action string, args []string) (scriptStartup, str
 		return generalScript, ""
 	}
 	selector, a, b, err := parseWindowGeometryArgs(args, first, second)
-	if err == nil && a != nil && b != nil && selector.kind == "id" && canonicalX11WindowID(selector.id) {
-		if action == "move" && window.ValidatePosition(*a, *b) == nil {
+	if err == nil && a.set && b.set && selector.kind == "id" && canonicalX11WindowID(selector.id) {
+		if action == "move" && window.ValidatePosition(a.value, b.value) == nil ||
+			action == "resize" && window.ValidateSize(a.value, b.value) == nil {
 			return x11GeometryScript, selector.id
 		}
 		return x11GeometryScript, ""
@@ -599,9 +618,9 @@ func (s *scriptRunner) run(r io.Reader) (runErr error) {
 	}()
 	// Install lookahead before the serial scope. Deadline reuse requires
 	// the exact batch context so derived operations keep their own lifetime.
-	if len(s.x11MoveLines) > 1 {
-		s.x11MoveLookahead = new(window.X11MoveLookahead)
-		s.ctx = window.WithX11MoveLookahead(s.ctx, s.x11MoveLookahead)
+	if len(s.x11GeometryHints) != 0 {
+		s.x11GeometryLookahead = new(window.X11MoveLookahead)
+		s.ctx = window.WithX11MoveLookahead(s.ctx, s.x11GeometryLookahead)
 	}
 	if privateLifecycle && (contextutil.X11GeometryScript(s.ctx) || contextutil.OutputListStartup(s.ctx) ||
 		(s.pointerQueries > 1 || len(s.pointerSteps) > 1) && plainX11Environment() &&
@@ -682,13 +701,11 @@ func runHostPointerScript(ctx context.Context, out io.Writer, count int, steps [
 			defer runtime.SetDefaultGOMAXPROCS()
 		}
 	}
-	parent, cancel := context.WithCancel(ctx)
-	defer cancel()
-	repeated, release := contextutil.WithSerialOperationDeadlines(parent)
+	repeated, release := contextutil.WithSerialOperationDeadlines(ctx)
 	defer release()
 	read := func() (int, int, error) {
-		query, disarm, _ := contextutil.StartSerialOperationDeadline(repeated, parent, policy.Short)
-		defer disarm()
+		query, op, _ := contextutil.StartSerialOperationDeadline(repeated, policy.Short)
+		defer op.Finish(nil)
 		x, y, err := x11.PointerLocation(query)
 		if cause := contextutil.ErrorWithCause(query); cause != nil {
 			return 0, 0, cause
@@ -706,8 +723,8 @@ func runHostPointerScript(ctx context.Context, out io.Writer, count int, steps [
 		return true, writePointerQueries(ctx, out, count, read)
 	}
 	move := func(x, y int) error {
-		query, disarm, _ := contextutil.StartSerialOperationDeadline(repeated, parent, policy.Short)
-		defer disarm()
+		query, op, _ := contextutil.StartSerialOperationDeadline(repeated, policy.Short)
+		defer op.Finish(nil)
 		err := x11.MouseMove(query, x, y)
 		if cause := contextutil.ErrorWithCause(query); cause != nil {
 			return cause
@@ -718,8 +735,8 @@ func runHostPointerScript(ctx context.Context, out io.Writer, count int, steps [
 		return nil
 	}
 	moveAndRead := func(x, y int) (int, int, bool, error) {
-		query, disarm, _ := contextutil.StartSerialOperationDeadline(repeated, parent, policy.Short)
-		defer disarm()
+		query, op, _ := contextutil.StartSerialOperationDeadline(repeated, policy.Short)
+		defer op.Finish(nil)
 		rootX, rootY, handled, err := x11.TryMoveAndReadPointer(query, x, y)
 		if !handled {
 			return 0, 0, false, nil
@@ -887,36 +904,36 @@ func (s *scriptRunner) execWindow(
 		if err != nil {
 			return err
 		}
-		if x == nil && y == nil {
+		if !x.set && !y.set {
 			return fmt.Errorf("script line %d: window move requires --x or --y", lineNo)
 		}
-		if s.x11MoveLookahead != nil {
-			s.x11MoveLookahead.SetNext(s.nextMoveID(lineNo))
+		if s.x11GeometryLookahead != nil {
+			s.x11GeometryLookahead.SetNext(s.nextGeometryID(lineNo))
 		}
-		target, err := s.resolveScriptGeometryWindow(selector, x != nil && y != nil)
+		target, err := s.resolveScriptGeometryWindow(selector, x.set && y.set)
 		if err != nil {
 			return err
 		}
 		target = target.WithContext(s.ctx)
-		if x == nil || y == nil {
+		if !x.set || !y.set {
 			info, infoErr := target.Info()
 			if infoErr != nil {
 				return infoErr
 			}
-			if x == nil {
-				x = &info.X
+			if !x.set {
+				x.value = info.X
 			}
-			if y == nil {
-				y = &info.Y
+			if !y.set {
+				y.value = info.Y
 			}
 		}
-		err = target.Move(*x, *y)
-		if s.x11MoveLookahead != nil && s.x11MoveLookahead.Used() && errors.Is(err, sessionwindow.ErrIdentityChanged) {
+		err = target.Move(x.value, y.value)
+		if s.x11GeometryLookahead != nil && s.x11GeometryLookahead.Used() && errors.Is(err, sessionwindow.ErrIdentityChanged) {
 			// The early read became stale before admission. Repeat both
 			// checks only after an explicit pre-mutation identity failure.
 			target, err = s.resolveScriptGeometryWindow(selector, true)
 			if err == nil {
-				err = target.WithContext(s.ctx).Move(*x, *y)
+				err = target.WithContext(s.ctx).Move(x.value, y.value)
 			}
 		}
 		if err != nil {
@@ -928,14 +945,24 @@ func (s *scriptRunner) execWindow(
 		if err != nil {
 			return err
 		}
-		if w == nil || h == nil {
+		if !w.set || !h.set {
 			return fmt.Errorf("script line %d: window resize requires --w and --h", lineNo)
+		}
+		if s.x11GeometryLookahead != nil {
+			s.x11GeometryLookahead.SetNext(s.nextGeometryID(lineNo))
 		}
 		target, err := s.resolveScriptGeometryWindow(selector, true)
 		if err != nil {
 			return err
 		}
-		if err := target.WithContext(s.ctx).Resize(*w, *h); err != nil {
+		err = target.WithContext(s.ctx).Resize(w.value, h.value)
+		if s.x11GeometryLookahead != nil && s.x11GeometryLookahead.Used() && errors.Is(err, sessionwindow.ErrIdentityChanged) {
+			target, err = s.resolveScriptGeometryWindow(selector, true)
+			if err == nil {
+				err = target.WithContext(s.ctx).Resize(w.value, h.value)
+			}
+		}
+		if err != nil {
 			return err
 		}
 		return s.syncWindows()
@@ -946,12 +973,12 @@ func (s *scriptRunner) execWindow(
 	}
 }
 
-func (s *scriptRunner) nextMoveID(line int) string {
-	for len(s.x11MoveLines) != 0 && int(s.x11MoveLines[0].line) <= line {
-		s.x11MoveLines = s.x11MoveLines[1:]
+func (s *scriptRunner) nextGeometryID(line int) string {
+	for len(s.x11GeometryHints) != 0 && int(s.x11GeometryHints[0].after) < line {
+		s.x11GeometryHints = s.x11GeometryHints[1:]
 	}
-	if len(s.x11MoveLines) != 0 && int(s.x11MoveLines[0].previousMove) == line {
-		return s.x11MoveLines[0].id
+	if len(s.x11GeometryHints) != 0 && int(s.x11GeometryHints[0].after) == line {
+		return s.x11GeometryHints[0].id
 	}
 	return ""
 }
@@ -1046,41 +1073,46 @@ func (s *scriptRunner) runWindowAction(
 	return nil
 }
 
+type geometryAxis struct {
+	value int
+	set   bool
+}
+
 // Move and resize use the same selector grammar with different axis flags.
-func parseWindowGeometryArgs(args []string, firstFlag, secondFlag string) (selector screenWindowSelector, first, second *int, err error) {
+func parseWindowGeometryArgs(args []string, firstFlag, secondFlag string) (selector screenWindowSelector, first, second geometryAxis, err error) {
 	for i := 0; i < len(args); i++ {
 		flag, value, hasValue := strings.Cut(args[i], "=")
 		switch flag {
 		case "--id", "--window", "--window-contains":
 		default:
 			if flag == "" || (flag != firstFlag && flag != secondFlag) {
-				return selector, nil, nil, fmt.Errorf("unknown window option %q", flag)
+				return selector, geometryAxis{}, geometryAxis{}, fmt.Errorf("unknown window option %q", flag)
 			}
 		}
 		if !hasValue {
 			i++
 			if i == len(args) {
-				return selector, nil, nil, fmt.Errorf("%s requires a value", flag)
+				return selector, geometryAxis{}, geometryAxis{}, fmt.Errorf("%s requires a value", flag)
 			}
 			value = args[i]
 		}
 		if flag == firstFlag || flag == secondFlag {
 			n, err := strconv.Atoi(value)
 			if err != nil {
-				return selector, nil, nil, err
+				return selector, geometryAxis{}, geometryAxis{}, err
 			}
 			if flag == firstFlag {
-				first = &n
+				first = geometryAxis{value: n, set: true}
 			} else {
-				second = &n
+				second = geometryAxis{value: n, set: true}
 			}
 			continue
 		}
 		if strings.TrimSpace(value) == "" {
-			return selector, nil, nil, fmt.Errorf("%s must be nonempty", flag)
+			return selector, geometryAxis{}, geometryAxis{}, fmt.Errorf("%s must be nonempty", flag)
 		}
 		if selector.kind != "" {
-			return selector, nil, nil, errors.New("multiple window selectors")
+			return selector, geometryAxis{}, geometryAxis{}, errors.New("multiple window selectors")
 		}
 		selector = screenWindowSelector{kind: flag[2:], title: value, id: value}
 	}
@@ -1097,8 +1129,7 @@ func (s *scriptRunner) writePointerLocation() error {
 }
 
 func writePointerCoordinates(out io.Writer, line []byte, x, y int) error {
-	output := strconv.AppendInt(line, int64(x), 10)
-	output = strconv.AppendInt(append(output, ','), int64(y), 10)
+	output := appendCLIPair(line, x, ',', y)
 	_, err := (completeCLIWriter{out}).Write(append(output, '\n'))
 	return err
 }

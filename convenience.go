@@ -192,23 +192,23 @@ func keyboardStepAllowance(delay time.Duration, steps []Step) time.Duration {
 }
 
 // operationContext resolves a whole batch's deadline.
-func (s *Session) operationContext(steps ...Step) (context.Context, func(*error), error) {
+func (s *Session) operationContext(steps ...Step) (context.Context, contextutil.OperationCompletion, error) {
 	if s == nil || s.core == nil {
-		return nil, nil, ErrNilSession
+		return nil, contextutil.OperationCompletion{}, ErrNilSession
 	}
 	if err := s.core.ensureOpen(); err != nil {
-		return nil, nil, err
+		return nil, contextutil.OperationCompletion{}, err
 	}
 	return s.operationScope().begin(scopeBatch, keyboardStepAllowance(s.core.input.Handle().KeyboardPacing(), steps))
 }
 
 // Do executes steps after a single shared capability preflight.
 func (s *Session) Do(steps ...Step) (result error) {
-	ctx, cleanup, err := s.operationContext(steps...)
+	ctx, op, err := s.operationContext(steps...)
 	if err != nil {
 		return err
 	}
-	defer cleanup(&result)
+	defer op.Finish(&result)
 	if err = s.core.preflightSteps(ctx, steps); err != nil {
 		return errors.Join(s.core.ensureOpen(), err)
 	}
@@ -360,11 +360,11 @@ func (t *WindowTarget) Do(steps ...Step) (result error) {
 	if t == nil || t.view == nil || t.view.core == nil {
 		return ErrNilSession
 	}
-	ctx, cleanup, err := t.view.operationContext(steps...)
+	ctx, op, err := t.view.operationContext(steps...)
 	if err != nil {
 		return err
 	}
-	defer cleanup(&result)
+	defer op.Finish(&result)
 	s := t.view.core
 	if strings.TrimSpace(t.title) == "" {
 		return fmt.Errorf("window target: empty title: %w", ErrInvalidArgument)
@@ -399,11 +399,11 @@ func (w *Window) do(activate bool, steps ...Step) (result error) {
 	}
 	s := w.state.id.session
 	view := &Session{core: s, scope: w.scope}
-	ctx, finish, err := view.operationContext(steps...)
+	ctx, op, err := view.operationContext(steps...)
 	if err != nil {
 		return err
 	}
-	defer finish(&result)
+	defer op.Finish(&result)
 	if preflightErr := s.preflightWindowSteps(ctx, steps); preflightErr != nil {
 		return preflightErr
 	}

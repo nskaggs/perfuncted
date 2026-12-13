@@ -1,0 +1,118 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -64,8 +64,7 @@
+ 	inlineResponses bool
+ 	RootKeycodes    [2]byte // Min and max keycodes when RootHeader is retained.
+ 	inlineReader    *bufio.Reader
+-	inlineEvents    []eventOrError              // protected by writerMu; used only by a serial event reader.
+-	inlineWire      *[InlineReadLimit * 32]byte // protected by writerMu
++	inlineEvents    []eventOrError // protected by writerMu; used only by a serial event reader.
+ 	directWrites    atomic.Bool
+ 	closeStarted    atomic.Bool
+ 	writerMu        sync.Mutex
+@@ -786,7 +785,8 @@
+ 		cookie.Sequence = c.newSequenceId()
+ 		c.cookieChan <- cookie
+ 	}
+-	return c.writeBuffer(req.buf)
++	n, err := c.conn.Write(req.buf)
++	return checkWriteSize(len(req.buf), n, err)
+ }
+
+ func (c *Conn) sendRequests() {
+@@ -848,10 +848,25 @@
+ 	return nil
+ }
+
+-// writeBuffer is a convenience function for writing a byte slice to the wire.
++// writeBuffer sends a stack-built setup, inline request, or fence
++// synchronously. Only custom transports need a copy to keep the
++// caller's storage local across the interface call.
+ func (c *Conn) writeBuffer(buf []byte) error {
+-	n, err := c.conn.Write(buf)
+-	if err == nil && n != len(buf) {
++	var n int
++	var err error
++	switch socket := c.conn.(type) {
++	case *net.UnixConn:
++		n, err = socket.Write(buf)
++	case *net.TCPConn:
++		n, err = socket.Write(buf)
++	default:
++		n, err = c.conn.Write(bytes.Clone(buf))
++	}
++	return checkWriteSize(len(buf), n, err)
++}
++
++func checkWriteSize(size, n int, err error) error {
++	if err == nil && n != size {
+ 		err = io.ErrShortWrite
+ 	}
+ 	if err != nil {
+diff --git a/xgb/cookie.go b/xgb/cookie.go
+--- a/xgb/cookie.go
++++ b/xgb/cookie.go
+@@ -212,11 +212,5 @@
+ func (c *Conn) exchangeInline(wire []byte, replies []InlineReply, firstVoid bool) bool {
+ 	batch := inlineReadBatch{next: c.sequence + 1, void: firstVoid, replies: replies}
+ 	c.sequence += uint16(len(replies))
+-	// Keep request builders on the stack. Reuse the storage for groups
+-	// of up to six atoms with 24-byte padded names.
+-	if c.inlineWire == nil {
+-		c.inlineWire = new([InlineReadLimit * 32]byte)
+-	}
+-	request := append(c.inlineWire[:0], wire...)
+-	return c.writeBuffer(request) == nil && c.readUntil(c.inlineReader, nil, false, &batch)
++	return c.writeBuffer(wire) == nil && c.readUntil(c.inlineReader, nil, false, &batch)
+ }
+diff --git a/xgb/conn.go b/xgb/conn.go
+--- a/xgb/conn.go
++++ b/xgb/conn.go
+@@ -133,7 +133,7 @@
+ 	Put16(buf[10:], 0)
+ 	copy(buf[12:], []byte(authName))
+ 	copy(buf[12+Pad(len(authName)):], authData)
+-	if _, err = c.conn.Write(buf); err != nil {
++	if err = c.writeBuffer(buf); err != nil {
+ 		return err
+ 	}
+
+@@ -165,17 +165,17 @@
+ 		}
+ 		return c.readRootSetup(int(dataLen) * 4)
+ 	}
+-	buf = make([]byte, int(dataLen)*4+8, int(dataLen)*4+8)
+-	copy(buf, head)
+-	if _, err = io.ReadFull(input, buf[8:]); err != nil {
++	reply := make([]byte, int(dataLen)*4+8)
++	copy(reply, head)
++	if _, err = io.ReadFull(input, reply[8:]); err != nil {
+ 		return err
+ 	}
+
+ 	if code == 0 {
+-		if reasonLen > len(buf)-8 {
++		if reasonLen > len(reply)-8 {
+ 			return io.ErrUnexpectedEOF
+ 		}
+-		reason := buf[8 : 8+reasonLen]
++		reason := reply[8 : 8+reasonLen]
+ 		return fmt.Errorf("x protocol authentication refused: %s",
+ 			string(reason))
+ 	}
+@@ -183,11 +183,11 @@
+ 	// Unfortunately, it isn't really feasible to read the setup bytes here,
+ 	// since the code to do so is in a different package.
+ 	// Users must call 'xproto.Setup(X)' to get the setup info.
+-	c.SetupBytes = buf
++	c.SetupBytes = reply
+
+ 	// But also read stuff that we *need* to get started.
+-	c.setupResourceIdBase = Get32(buf[12:])
+-	c.setupResourceIdMask = Get32(buf[16:])
++	c.setupResourceIdBase = Get32(reply[12:])
++	c.setupResourceIdMask = Get32(reply[16:])
+
+ 	return nil
+ }

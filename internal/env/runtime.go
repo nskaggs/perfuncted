@@ -10,13 +10,33 @@ import (
 )
 
 type hostSnapshot struct {
-	display, wayland, bus, dir string
-	entries                    []string
-	once                       sync.Once
-	sorted                     []string
+	display, wayland, bus, dir                string
+	socket                                    string
+	entries                                   []string // nil for a display-only snapshot
+	once                                      sync.Once
+	hasDisplay, hasWayland, hasDir, hasSocket bool
+	sorted                                    *[]string
 }
 
 func (h *hostSnapshot) prepare() {
+	if h.entries == nil {
+		// The optional socket descriptor sorts between the display and runtime dir.
+		entries := make([]string, 0, 4)
+		if h.hasDisplay {
+			entries = append(entries, "DISPLAY="+h.display)
+		}
+		if h.hasWayland {
+			entries = append(entries, "WAYLAND_DISPLAY="+h.wayland)
+		}
+		if h.hasSocket {
+			entries = append(entries, "WAYLAND_SOCKET="+h.socket)
+		}
+		if h.hasDir {
+			entries = append(entries, "XDG_RUNTIME_DIR="+h.dir)
+		}
+		h.sorted = &entries
+		return
+	}
 	// Compare keys only. Sorting complete entries would put A- before A.
 	type item struct{ key, entry string }
 	items := make([]item, 0, len(h.entries))
@@ -26,10 +46,11 @@ func (h *hostSnapshot) prepare() {
 		}
 	}
 	slices.SortFunc(items, func(a, b item) int { return strings.Compare(a.key, b.key) })
-	h.sorted = make([]string, len(items))
+	sorted := make([]string, len(items))
 	for i, kv := range items {
-		h.sorted[i] = kv.entry
+		sorted[i] = kv.entry
 	}
+	h.sorted = &sorted
 }
 
 // Runtime is a snapshot of the environment used to route automation requests
@@ -43,37 +64,56 @@ type Runtime struct {
 func Current() Runtime {
 	// os.Environ returns a private snapshot with unique keys. Avoid building
 	// a map for the few routing lookups needed by most desktop commands.
-	// Decode the four public session properties from the same snapshot.
+	// Decode the common session routing properties from the same snapshot.
 	// Other backend settings are normally read only during startup.
 	host := &hostSnapshot{entries: os.Environ()}
 	for _, kv := range host.entries {
-		key, value, ok := strings.Cut(kv, "=")
-		if !ok {
+		if len(kv) == 0 {
 			continue
 		}
-		switch key {
-		case "DISPLAY":
-			host.display = value
-		case "WAYLAND_DISPLAY":
-			host.wayland = value
-		case "DBUS_SESSION_BUS_ADDRESS":
-			host.bus = value
-		case "XDG_RUNTIME_DIR":
-			host.dir = value
+		switch kv[0] {
+		case 'D':
+			if v, ok := strings.CutPrefix(kv, "DISPLAY="); ok {
+				host.display = v
+			} else if v, ok := strings.CutPrefix(kv, "DBUS_SESSION_BUS_ADDRESS="); ok {
+				host.bus = v
+			}
+		case 'W':
+			if v, ok := strings.CutPrefix(kv, "WAYLAND_DISPLAY="); ok {
+				host.wayland = v
+			} else if v, ok := strings.CutPrefix(kv, "WAYLAND_SOCKET="); ok {
+				host.socket = v
+			}
+		case 'X':
+			if v, ok := strings.CutPrefix(kv, "XDG_RUNTIME_DIR="); ok {
+				host.dir = v
+			}
 		}
 	}
 	return Runtime{host: host}
 }
 
-// CurrentFor captures only the host variables needed by a read-only backend.
-func CurrentFor(keys ...string) Runtime {
-	vars := make(map[string]string, len(keys))
-	for _, key := range keys {
-		if value, ok := os.LookupEnv(key); ok {
-			vars[key] = value
-		}
+// CurrentDisplay captures only the four variables used for display routing.
+// Save their values directly. Empty entries still belong to a child snapshot.
+func CurrentDisplay() Runtime {
+	h := &hostSnapshot{}
+	h.readDisplay()
+	return Runtime{host: h}
+}
+
+func (h *hostSnapshot) readDisplay() {
+	h.display, h.hasDisplay = os.LookupEnv("DISPLAY")
+	h.wayland, h.hasWayland = os.LookupEnv("WAYLAND_DISPLAY")
+	h.socket, h.hasSocket = os.LookupEnv("WAYLAND_SOCKET")
+	h.dir, h.hasDir = os.LookupEnv("XDG_RUNTIME_DIR")
+}
+
+func (h *hostSnapshot) environment() []string {
+	if h.entries != nil {
+		return h.entries
 	}
-	return Runtime{vars: vars}
+	h.once.Do(h.prepare)
+	return *h.sorted
 }
 
 // FromEnviron parses env vars in KEY=VALUE form into a Runtime snapshot.
@@ -97,6 +137,8 @@ func (r Runtime) Get(key string) string {
 		return r.host.display
 	case "WAYLAND_DISPLAY":
 		return r.host.wayland
+	case "WAYLAND_SOCKET":
+		return r.host.socket
 	case "DBUS_SESSION_BUS_ADDRESS":
 		return r.host.bus
 	case "XDG_RUNTIME_DIR":
@@ -111,6 +153,19 @@ func (r Runtime) Lookup(key string) (string, bool) {
 	if r.host == nil {
 		v, ok := r.vars[key]
 		return v, ok
+	}
+	if r.host.entries == nil {
+		switch key {
+		case "DISPLAY":
+			return r.host.display, r.host.hasDisplay
+		case "WAYLAND_DISPLAY":
+			return r.host.wayland, r.host.hasWayland
+		case "WAYLAND_SOCKET":
+			return r.host.socket, r.host.hasSocket
+		case "XDG_RUNTIME_DIR":
+			return r.host.dir, r.host.hasDir
+		}
+		return "", false
 	}
 	if !strings.Contains(key, "=") {
 		for _, entry := range r.host.entries {
@@ -186,9 +241,26 @@ func (r Runtime) WithAccessibilityBus(addr string) Runtime {
 // the captured host order when the launcher does not need sorted keys.
 func (r Runtime) ExecEnv() []string {
 	if r.host != nil {
-		return slices.Clone(r.host.entries)
+		return slices.Clone(r.host.environment())
 	}
 	return r.EnvList()
+}
+
+// ExecEnvWithDefault captures a private child environment and supplies one
+// missing setting. An explicitly empty value is preserved.
+func (r Runtime) ExecEnvWithDefault(key, value string) []string {
+	if r.Has(key) {
+		return r.ExecEnv()
+	}
+	var out []string
+	if r.host != nil {
+		entries := r.host.environment()
+		out = make([]string, len(entries), len(entries)+1)
+		copy(out, entries)
+	} else {
+		out = r.appendVars(make([]string, 0, len(r.vars)+1))
+	}
+	return append(out, key+"="+value)
 }
 
 // EnvList returns the runtime as a deterministic env slice suitable for
@@ -196,7 +268,7 @@ func (r Runtime) ExecEnv() []string {
 func (r Runtime) EnvList() []string {
 	if r.host != nil {
 		r.host.once.Do(r.host.prepare)
-		return slices.Clone(r.host.sorted)
+		return slices.Clone(*r.host.sorted)
 	}
 	return r.appendVars(make([]string, 0, len(r.vars)))
 }
@@ -243,7 +315,7 @@ func (r Runtime) SocketPath() string {
 
 func (r Runtime) clone() Runtime {
 	if r.host != nil {
-		return FromEnviron(r.host.entries)
+		return FromEnviron(r.host.environment())
 	}
 	out := Runtime{vars: make(map[string]string, len(r.vars))}
 	for key, value := range r.vars {

@@ -202,9 +202,9 @@ func TestWaylandOutputGlobalsDoNotDuplicateOneRegistryObject(t *testing.T) {
 func TestWaylandTopologyChangesDoNotReaddDuplicateGlobalIDs(t *testing.T) {
 	l := &WaylandLister{}
 	globals := []wl.GlobalEvent{{Name: 4, Interface: "wl_output", Version: 4}, {Name: 4, Interface: "wl_output", Version: 4}}
-	desired, added, removed := l.topologyChanges(globals)
-	if len(desired) != 1 || len(added) != 1 || len(removed) != 0 {
-		t.Fatalf("duplicate global causes duplicate physical output: desired=%d added=%d removed=%d", len(desired), len(added), len(removed))
+	retained, added, removed := l.topologyChanges(globals, nil, nil)
+	if len(retained) != 0 || len(added) != 1 || len(removed) != 0 {
+		t.Fatalf("duplicate global causes duplicate physical output: retained=%d added=%d removed=%d", len(retained), len(added), len(removed))
 	}
 }
 
@@ -252,7 +252,7 @@ func TestWaylandBindAddedOutputsRejectsCanceledRegistryBindWithoutPublishing(t *
 	event := wl.GlobalEvent{Name: 55, Interface: "wl_output", Version: 4}
 	output := newWaylandOutput(event)
 	xdgCalls := 0
-	errs := lister.bindAddedOutputsWith(ctx, []*waylandOutput{output}, map[uint32]wl.GlobalEvent{55: event}, func(context.Context, *waylandOutput) error {
+	errs := lister.bindAddedOutputsWith(ctx, []*waylandOutput{output}, func(context.Context, *waylandOutput) error {
 		xdgCalls++
 		return nil
 	})
@@ -322,7 +322,7 @@ func TestWaylandFailedXDGEnrichmentCleansUpAfterCancellation(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			bindErr := errors.New("synthetic XDG output enrichment failure")
-			errs := lister.bindAddedOutputsWith(ctx, []*waylandOutput{output}, map[uint32]wl.GlobalEvent{event.Name: event}, func(context.Context, *waylandOutput) error {
+			errs := lister.bindAddedOutputsWith(ctx, []*waylandOutput{output}, func(context.Context, *waylandOutput) error {
 				if tc.disconnectCompositor {
 					if err := server.Close(); err != nil {
 						t.Errorf("disconnect synthetic compositor: %v", err)
@@ -630,9 +630,9 @@ func TestWaylandOutputRegistryIgnoresInvalidGlobalIdentityAndVersion(t *testing.
 		t.Fatalf("invalid registry outputs accepted: %+v", filtered)
 	}
 	l := &WaylandLister{}
-	desired, added, removed := l.topologyChanges(filtered)
-	if len(desired) != 1 || len(added) != 1 || len(removed) != 0 || added[0].globalID != 13 {
-		t.Fatalf("invalid output topology accepted: desired=%v added=%v removed=%v", desired, added, removed)
+	retained, added, removed := l.topologyChanges(filtered, nil, nil)
+	if len(retained) != 0 || len(added) != 1 || len(removed) != 0 || added[0].globalID != 13 {
+		t.Fatalf("invalid output topology accepted: retained=%v added=%v removed=%v", retained, added, removed)
 	}
 }
 
@@ -659,7 +659,7 @@ func TestWaylandListerRejectsCancellationAfterSessionSynchronization(t *testing.
 	ctx := &cancelOutputContextAfterAdmission{Context: base, cancel: cancel}
 	l := &WaylandLister{
 		session: &wl.Session{},
-		outputs: []*waylandOutput{{globalID: 7, info: Info{Name: "private-display", Available: true}}},
+		outputs: []*waylandOutput{{globalID: 7, info: waylandInfo{Name: "private-display", Available: true}}},
 	}
 	outputs, err := l.List(ctx)
 	if !errors.Is(err, context.Canceled) || len(outputs) != 0 {
@@ -910,7 +910,7 @@ func serveUnusableWaylandCompositor(listener net.Listener, globals []unusableWay
 // binding. No protocol operation should be attempted for an absent manager,
 // absent output, or an output whose wl_output proxy was already removed.
 func TestWaylandOptionalXDGBindingSkipsAbsentTopology(t *testing.T) {
-	output := &waylandOutput{info: Info{Name: "survivor", Backend: "wayland"}}
+	output := &waylandOutput{info: waylandInfo{Name: "survivor"}}
 	manager := &wl.RawProxy{}
 	for _, tc := range []struct {
 		name   string
@@ -952,7 +952,7 @@ func TestWaylandGeometryTreatsNegativePhysicalMillimetersAsUnavailable(t *testin
 			wl.PutUint32(wire[8:12], uint32(tc.width))
 			wl.PutUint32(wire[12:16], uint32(tc.height))
 			out.Dispatch(0, 0, wire)
-			if out.info.PhysicalW != tc.wantW || out.info.PhysicalH != tc.wantH {
+			if got := out.info.snapshot(); got.PhysicalW != tc.wantW || got.PhysicalH != tc.wantH {
 				t.Fatalf("compositor physical millimeters (%d,%d) became (%d,%d); want (%d,%d)", tc.width, tc.height, out.info.PhysicalW, out.info.PhysicalH, tc.wantW, tc.wantH)
 			}
 		})
@@ -1020,6 +1020,7 @@ func TestWaylandRetiredOutputsReleaseProxiesAfterCallerCancellation(t *testing.T
 }
 
 func TestWaylandOutputXDGLogicalGeometryEventMatrix(t *testing.T) {
+	const maxDimension = 1<<31 - 1
 	for _, tc := range []struct {
 		name                                  string
 		physicalW, physicalH                  uint32
@@ -1027,6 +1028,8 @@ func TestWaylandOutputXDGLogicalGeometryEventMatrix(t *testing.T) {
 		wantN, wantD, wantScale, wantW, wantH int
 	}{
 		{"fractional five quarters", 2560, 1440, 2048, 1152, 5, 4, 0, 2048, 1152},
+		{"largest integer", maxDimension, maxDimension, 1, 1, maxDimension, 1, maxDimension, 1, 1},
+		{"adjacent large dimensions", maxDimension, maxDimension, maxDimension - 1, maxDimension - 1, maxDimension, maxDimension - 1, 0, maxDimension - 1, maxDimension - 1},
 		{"fractional three halves", 1920, 1080, 1280, 720, 3, 2, 0, 1280, 720},
 		{"integer double", 3840, 2160, 1920, 1080, 2, 1, 2, 1920, 1080},
 		{"integer one", 1920, 1080, 1920, 1080, 1, 1, 1, 1920, 1080},
@@ -1048,11 +1051,11 @@ func TestWaylandOutputXDGLogicalGeometryEventMatrix(t *testing.T) {
 			wl.PutUint32(sz[:4], uint32(tc.logicalW))
 			wl.PutUint32(sz[4:8], uint32(tc.logicalH))
 			xdg.Dispatch(1, 0, sz)
-			i := out.info
+			i := out.info.snapshot()
 			if i.Geometry.X != 100 || i.Geometry.Y != 200 || i.Geometry.W != tc.wantW || i.Geometry.H != tc.wantH || i.ScaleNumerator != tc.wantN || i.ScaleDenominator != tc.wantD || i.Scale != tc.wantScale {
 				t.Fatalf("xdg scale mismatch for %dx%d / %dx%d: %+v", tc.physicalW, tc.physicalH, tc.logicalW, tc.logicalH, i)
 			}
-			before := i
+			before := out.info
 			for _, invalid := range [][]byte{nil, {1, 2, 3}, make([]byte, 8)} {
 				if len(invalid) == 8 {
 					wl.PutUint32(invalid[:4], 0)
@@ -1189,7 +1192,7 @@ func TestWaylandListerCanceledObservationWithholdsCachedOutputs(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	l := &WaylandLister{session: &wl.Session{}, outputs: []*waylandOutput{
-		{globalID: 7, info: Info{Name: "previous-private-display", Backend: "wayland", Available: true}},
+		{globalID: 7, info: waylandInfo{Name: "previous-private-display", Available: true}},
 	}}
 	outputs, err := l.List(ctx)
 	if outputs != nil || !errors.Is(err, context.Canceled) {
@@ -1204,7 +1207,7 @@ func TestWaylandListerLifecycleStopWithholdsCachedOutputs(t *testing.T) {
 	stopCtx, stop := context.WithCancel(context.Background())
 	stop()
 	l := &WaylandLister{session: &wl.Session{}, stopCtx: stopCtx, outputs: []*waylandOutput{
-		{globalID: 7, info: Info{Name: "stale-output", Backend: "wayland", Available: true}},
+		{globalID: 7, info: waylandInfo{Name: "stale-output", Available: true}},
 	}}
 	outputs, err := l.List(context.Background())
 	if outputs != nil || !errors.Is(err, context.Canceled) {
@@ -1248,8 +1251,8 @@ func TestWaylandListerWithholdsSnapshotWhenCanceledDuringPublication(t *testing.
 			}
 			lister := &WaylandLister{
 				session: &wl.Session{},
-				outputs: []*waylandOutput{{globalID: 7, info: Info{
-					Name: "display-must-not-be-published", Backend: "wayland", Available: true,
+				outputs: []*waylandOutput{{globalID: 7, info: waylandInfo{
+					Name: "display-must-not-be-published", Available: true,
 				}}},
 			}
 
@@ -1284,9 +1287,8 @@ func TestWaylandLister_DoesNotKeepOutputAfterXDGBindFailure(t *testing.T) {
 		xdgManager: manager,
 	}
 	added := []*waylandOutput{newWaylandOutput(wl.GlobalEvent{Name: 7, Interface: "wl_output", Version: 4})}
-	desired := map[uint32]wl.GlobalEvent{7: {Name: 7, Interface: "wl_output", Version: 4}}
 
-	errs := lister.bindAddedOutputsWith(context.Background(), added, desired, func(context.Context, *waylandOutput) error {
+	errs := lister.bindAddedOutputsWith(context.Background(), added, func(context.Context, *waylandOutput) error {
 		return errors.New("simulated xdg bind failure")
 	})
 	if len(errs) == 0 {
@@ -1338,7 +1340,7 @@ func TestWaylandListerListCancelsBlockedRoundTrip(t *testing.T) {
 			Ctx:     waylandCtx,
 			Display: wl.NewDisplay(waylandCtx),
 		},
-		outputs: []*waylandOutput{{info: Info{Name: "test", Backend: "wayland"}}},
+		outputs: []*waylandOutput{{info: waylandInfo{Name: "test"}}},
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1371,7 +1373,7 @@ func TestWaylandListerListCancelsBlockedRoundTrip(t *testing.T) {
 func TestWaylandListerRejectsListAfterClose(t *testing.T) {
 	lister := &WaylandLister{
 		session: &wl.Session{},
-		outputs: []*waylandOutput{{info: Info{Name: "test", Backend: "wayland"}}},
+		outputs: []*waylandOutput{{info: waylandInfo{Name: "test"}}},
 	}
 	if err := lister.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -1863,7 +1865,7 @@ func TestWaylandOutputEventParsing(t *testing.T) { //nolint:gocyclo // covers ea
 	t.Parallel()
 
 	out := &waylandOutput{
-		info: Info{Name: "fallback-name", Backend: "wayland", Scale: 1, Available: true},
+		info: waylandInfo{Name: "fallback-name", Scale: 1, Available: true},
 	}
 
 	geometry := make([]byte, 20)
@@ -1944,7 +1946,7 @@ func TestWaylandXDgOutputProvidesRotatedLogicalGeometry(t *testing.T) {
 	wl.PutUint32(logicalSize[4:8], 960)
 	xdgProxy.Dispatch(1, 0, logicalSize)
 
-	if out.info.Geometry != (Geometry{W: 540, H: 960}) {
+	if out.info.snapshot().Geometry != (Geometry{W: 540, H: 960}) {
 		t.Fatalf("rotated geometry = %+v, want 540x960", out.info.Geometry)
 	}
 	if out.info.Scale != 2 {
@@ -1972,7 +1974,7 @@ func TestWaylandXDgOutputProvidesFractionalScaleAndLogicalGeometry(t *testing.T)
 	wl.PutUint32(logicalSize[4:8], 1152)
 	xdgProxy.Dispatch(1, 0, logicalSize)
 
-	if out.info.Geometry != (Geometry{X: -1536, Y: 10, W: 2048, H: 1152}) {
+	if out.info.snapshot().Geometry != (Geometry{X: -1536, Y: 10, W: 2048, H: 1152}) {
 		t.Fatalf("logical geometry = %+v, want -1536,10 2048x1152", out.info.Geometry)
 	}
 	if out.info.Scale != 0 || out.info.ScaleNumerator != 5 || out.info.ScaleDenominator != 4 {
@@ -1998,10 +2000,10 @@ func TestWaylandOutputEventParsingIgnoresMalformedEvents(t *testing.T) {
 	t.Parallel()
 
 	out := &waylandOutput{
-		info: Info{
+		info: waylandInfo{
 			Name:        "before",
 			Description: "description before",
-			Geometry:    Geometry{X: 1, Y: 2, W: 3, H: 4},
+			Geometry:    waylandGeometry{X: 1, Y: 2, W: 3, H: 4},
 			ResolutionW: 3,
 			ResolutionH: 4,
 			Scale:       1,
@@ -2024,7 +2026,7 @@ func TestWaylandOutputEventParsingIgnoresMalformedEvents(t *testing.T) {
 	if out.info.Description != "description before" {
 		t.Fatalf("description changed to %q after malformed event", out.info.Description)
 	}
-	if out.info.Geometry != (Geometry{X: 1, Y: 2, W: 3, H: 4}) {
+	if out.info.snapshot().Geometry != (Geometry{X: 1, Y: 2, W: 3, H: 4}) {
 		t.Fatalf("geometry changed to %+v after malformed event", out.info.Geometry)
 	}
 }
@@ -2053,8 +2055,8 @@ func TestWaylandListerSnapshotOutputsIsDeterministic(t *testing.T) {
 	lister := &WaylandLister{
 		session: &wl.Session{},
 		outputs: []*waylandOutput{
-			{globalID: 12, info: Info{Name: "DP-2", Backend: "wayland"}},
-			{globalID: 4, info: Info{Name: "DP-1", Backend: "wayland"}},
+			{globalID: 12, info: waylandInfo{Name: "DP-2"}},
+			{globalID: 4, info: waylandInfo{Name: "DP-1"}},
 		},
 	}
 
@@ -2079,7 +2081,7 @@ func BenchmarkWaylandOutputSnapshot(b *testing.B) {
 			for i := range count {
 				lister.outputs = append(lister.outputs, &waylandOutput{
 					globalID: uint32(count - i),
-					info:     Info{Name: fmt.Sprintf("DP-%d", count-i), Backend: "wayland", Geometry: Geometry{W: 1920, H: 1080}, Available: true},
+					info:     waylandInfo{Name: fmt.Sprintf("DP-%d", count-i), Geometry: waylandGeometry{W: 1920, H: 1080}, Available: true},
 				})
 			}
 			b.ReportAllocs()
@@ -2094,7 +2096,7 @@ func BenchmarkWaylandOutputSnapshot(b *testing.B) {
 
 func TestWaylandOutputSnapshotSynchronizesWithEvents(t *testing.T) {
 	out := &waylandOutput{
-		info: Info{Name: "DP-1", Backend: "wayland", Scale: 1},
+		info: waylandInfo{Name: "DP-1", Scale: 1},
 	}
 	lister := &WaylandLister{session: &wl.Session{}, outputs: []*waylandOutput{out}}
 
@@ -2165,9 +2167,9 @@ func isCompleteOutputGeometrySnapshot(info Info) bool {
 
 func TestWaylandTopologyReconcileSkipsDuplicateAndNilEntriesWhilePreservingSnapshots(t *testing.T) {
 	l := &WaylandLister{outputs: []*waylandOutput{
-		{globalID: 7, info: Info{Name: "eDP-7", Backend: "wayland", Available: true}},
+		{globalID: 7, info: waylandInfo{Name: "eDP-7", Available: true}},
 		nil,
-		{globalID: 2, info: Info{Name: "DP-2", Backend: "wayland", Available: true}},
+		{globalID: 2, info: waylandInfo{Name: "DP-2", Available: true}},
 	}}
 	prior := l.snapshotOutputs(nil)
 	if len(prior) != 2 || prior[0].Name != "DP-2" || prior[1].Name != "eDP-7" {
@@ -2184,9 +2186,9 @@ func TestWaylandTopologyReconcileSkipsDuplicateAndNilEntriesWhilePreservingSnaps
 		{Name: 10, Interface: "wl_output", Version: 2},
 		{Name: 99, Interface: "wl_seat", Version: 4},
 	}
-	desired, added, removed := l.topologyChanges(outputGlobals(globals))
-	if len(desired) != 2 || len(added) != 1 || added[0].globalID != 10 || len(removed) != 1 || removed[0].globalID != 7 {
-		t.Fatalf("topology failed to reconcile announcements desired=%v added=%+v removed=%+v", desired, added, removed)
+	retained, added, removed := l.topologyChanges(outputGlobals(globals), nil, nil)
+	if len(retained) != 1 || retained[0] != l.outputs[2] || len(added) != 1 || added[0].globalID != 10 || added[0].version != 3 || len(removed) != 1 || removed[0].globalID != 7 {
+		t.Fatalf("topology failed to reconcile announcements retained=%v added=%+v removed=%+v", retained, added, removed)
 	}
 	if remain := l.snapshotOutputs(nil); len(remain) != 2 || remain[0].Name != "DP-2" || remain[1].Name != "eDP-7" {
 		t.Fatalf("planning changed the last published topology: %+v", remain)
@@ -2602,11 +2604,11 @@ func TestWaylandTransformsUpdateLogicalGeometryAndScale(t *testing.T) {
 		if transform%2 == 1 {
 			want.W, want.H = want.H, want.W
 		}
-		width, height := out.info.ScreenPixelSize()
+		width, height := out.info.snapshot().ScreenPixelSize()
 		if width != 2*want.W || height != 2*want.H || out.info.ResolutionW != 1920 || out.info.ResolutionH != 1080 {
 			t.Errorf("transform %d screenshot=%dx%d native=%dx%d, want screenshot=%dx%d native=1920x1080", transform, width, height, out.info.ResolutionW, out.info.ResolutionH, 2*want.W, 2*want.H)
 		}
-		if out.info.Geometry != want {
+		if out.info.snapshot().Geometry != want {
 			t.Errorf("transform %d geometry %+v, want %+v", transform, out.info.Geometry, want)
 		}
 	}
@@ -2642,13 +2644,16 @@ func TestWaylandTopologyRetainsUnreleasedOutputsWhenAdmissionIsCanceled(t *testi
 }
 
 func TestWaylandSnapshotBorrowedRowsFollowTopology(t *testing.T) {
-	one := &waylandOutput{globalID: 1, info: Info{Name: "A", Scale: 2}}
-	two := &waylandOutput{globalID: 2, info: Info{Name: "B"}}
+	a := Info{Name: "A", Backend: "wayland", Scale: 2, Reason: "no current mode reported"}
+	b := Info{Name: "B", Backend: "wayland", Reason: "no current mode reported"}
+	c := Info{Name: "C", Backend: "wayland", Reason: "no current mode reported"}
+	one := &waylandOutput{globalID: 1, info: waylandInfo{Name: "A", Scale: 2}}
+	two := &waylandOutput{globalID: 2, info: waylandInfo{Name: "B"}}
 	l := &WaylandLister{outputs: []*waylandOutput{two, nil, one}}
 	owned := l.snapshotOutputs(nil)
 	var buf contextutil.OutputRows[Info]
 	first := l.snapshotOutputs(&buf)
-	if len(first) != 2 || first[0] != one.info || first[1] != two.info {
+	if len(first) != 2 || first[0] != a || first[1] != b {
 		t.Fatalf("initial rows = %+v", first)
 	}
 	if buf.Unchanged {
@@ -2663,9 +2668,9 @@ func TestWaylandSnapshotBorrowedRowsFollowTopology(t *testing.T) {
 	}
 	two.info.Geometry.X = 0
 	l.outputs = []*waylandOutput{one}
-	one.info = Info{Name: "C"}
+	one.info = waylandInfo{Name: "C"}
 	next := l.snapshotOutputs(&buf)
-	if len(next) != 1 || &next[0] != &first[0] || next[0] != one.info || first[1] != (Info{}) {
+	if len(next) != 1 || &next[0] != &first[0] || next[0] != c || first[1] != (Info{}) {
 		t.Fatalf("rows after removal = %+v", first)
 	}
 	l.outputs = nil
@@ -2673,10 +2678,10 @@ func TestWaylandSnapshotBorrowedRowsFollowTopology(t *testing.T) {
 		t.Fatalf("empty inventory = %#v, previous rows = %+v", empty, first)
 	}
 	l.outputs = []*waylandOutput{two, one}
-	if got := l.snapshotOutputs(&buf); len(got) != 2 || got[0] != one.info || got[1] != two.info {
+	if got := l.snapshotOutputs(&buf); len(got) != 2 || got[0] != c || got[1] != b {
 		t.Fatalf("restored inventory = %+v", got)
 	}
-	if len(owned) != 2 || owned[0] != (Info{Name: "A", Scale: 2}) || owned[1] != two.info {
+	if len(owned) != 2 || owned[0] != a || owned[1] != b {
 		t.Fatalf("owned inventory changed = %+v", owned)
 	}
 }
@@ -2686,12 +2691,60 @@ func TestWaylandTopologyPreservesPublishedEntriesDuringRemoval(t *testing.T) {
 	two := &waylandOutput{globalID: 2}
 	l := &WaylandLister{outputs: []*waylandOutput{one, two}}
 	previous := l.outputs
-	l.retainOutputs(map[uint32]wl.GlobalEvent{2: {Name: 2}, 3: {Name: 3}})
-	l.outputs = append(l.outputs, &waylandOutput{globalID: 3})
+	retained, added, _ := l.topologyChanges([]wl.GlobalEvent{{Name: 2, Version: 4, Interface: "wl_output"}, {Name: 3, Version: 4, Interface: "wl_output"}}, nil, nil)
+	l.retainOutputs(retained)
+	l.outputs = append(l.outputs, added...)
 	if previous[0] != one || previous[1] != two {
 		t.Fatal("hotplug changed the topology of an in-flight snapshot")
 	}
 	if len(l.outputs) != 2 || l.outputs[0] != two || l.outputs[1].globalID != 3 {
 		t.Fatal("unexpected topology after hotplug")
+	}
+}
+
+func TestMatchingWaylandOutputLabelsCanChangeIndependently(t *testing.T) {
+	const name = "Monitor α"
+	out := newWaylandOutput(wl.GlobalEvent{Name: 14, Interface: "wl_output", Version: 4})
+	xdg := (*xdgOutput)(out)
+	label := wlStringData(name)
+	xdg.Dispatch(4, -1, label)
+	out.Dispatch(4, -1, label)
+	clear(label)
+	if out.info.Name != name || out.info.Description != name {
+		t.Fatalf("labels changed with the receive buffer: %+v", out.info)
+	}
+	out.Dispatch(5, -1, wlStringData("Wide"))
+	xdg.Dispatch(3, -1, wlStringData("DP-4"))
+	if out.info.Name != "DP-4" || out.info.Description != "Wide" {
+		t.Fatalf("distinct labels lost: %+v", out.info)
+	}
+}
+
+func TestWaylandSnapshotWireDimensions(t *testing.T) {
+	out := newWaylandOutput(wl.GlobalEvent{Name: 41, Interface: "wl_output", Version: 4})
+	l := &WaylandLister{outputs: []*waylandOutput{out}}
+	geometry := make([]byte, 20)
+	wl.PutUint32(geometry, 1<<31)
+	wl.PutUint32(geometry[8:], 1<<31-1)
+	wl.PutUint32(geometry[12:], 1<<31)
+	out.Dispatch(0, 0, geometry)
+	before := l.snapshotOutputs(nil)
+	mode := make([]byte, 16)
+	wl.PutUint32(mode, wl.OutputModeCurrent)
+	wl.PutUint32(mode[4:], 1<<31-1)
+	wl.PutUint32(mode[8:], 720)
+	out.Dispatch(1, 0, mode)
+	after := l.snapshotOutputs(nil)
+	want := Info{Name: "wl-output-41", Backend: "wayland", Scale: 1, ScaleNumerator: 1, ScaleDenominator: 1,
+		Geometry: Geometry{X: -1 << 31}, PhysicalW: 1<<31 - 1, Reason: "no current mode reported"}
+	if len(before) != 1 || before[0] != want {
+		t.Fatalf("unavailable snapshot = %+v, want %+v", before, want)
+	}
+	want.Available = true
+	want.Reason = ""
+	want.ResolutionW, want.ResolutionH = 1<<31-1, 720
+	want.Geometry.W, want.Geometry.H = want.ResolutionW, want.ResolutionH
+	if len(after) != 1 || after[0] != want {
+		t.Fatalf("current snapshot = %+v, want %+v", after, want)
 	}
 }

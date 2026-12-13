@@ -36,7 +36,7 @@ func NewX11ListerContext(ctx context.Context, display string) (*X11Lister, error
 	oneShot := resolutionOnly || contextutil.OutputListStartup(ctx)
 	open := x11.OpenWithSetup
 	if oneShot {
-		open = x11.OpenReplyOnlyRootWithSetup
+		open = x11.OpenInlineRootWithSetup
 	}
 	var randrAvailable bool
 	conn, err := open(ctx, display, func(conn *x11.XgbConnection) error {
@@ -82,6 +82,8 @@ func (l *X11Lister) RootResolution(ctx context.Context) (int, int, error) {
 }
 
 // List returns the active connected RandR outputs in deterministic order.
+//
+//nolint:gocyclo // Keep the checked root fallback, cancellation, and RandR snapshot sequence explicit.
 func (l *X11Lister) List(ctx context.Context) ([]Info, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -107,6 +109,12 @@ func (l *X11Lister) List(ctx context.Context) ([]Info, error) {
 	}
 	if !l.randrAvailable {
 		return []Info{rootOutput(screen)}, nil
+	}
+	// The private reader waits for replies on this goroutine. Interrupt a
+	// blocked read on cancellation, sharing the binding across serial lists.
+	if conn, ok := l.conn.(*x11.XgbConnection); ok && l.oneShot && !contextutil.BindSerialOperationAbort(ctx, conn) {
+		stop := context.AfterFunc(ctx, conn.Abort)
+		defer stop()
 	}
 	outputs, err := l.currentRandROutputs(ctx, screen.Root)
 	if err != nil {

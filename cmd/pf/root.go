@@ -5,11 +5,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +37,27 @@ type sessionOpener func(context.Context) (*perfuncted.Session, error)
 
 type cliOpenFactory func(*cliConfig) sessionOpener
 
+// Coordinate and dimension messages are single writes, even with a prefix.
+func appendCLIPair(line []byte, a int, separator byte, b int) []byte {
+	line = strconv.AppendInt(line, int64(a), 10)
+	return strconv.AppendInt(append(line, separator), int64(b), 10)
+}
+
+func writeCLIPair(out io.Writer, line []byte, a int, separator byte, b int) error {
+	line = append(appendCLIPair(line, a, separator, b), '\n')
+	return writeCLILine(out, line)
+}
+
+func writeCLILine(out io.Writer, line []byte) error {
+	// File.Write reports short writes itself and does not retain the buffer.
+	if f, ok := out.(*os.File); ok {
+		_, err := f.Write(line)
+		return err
+	}
+	_, err := (completeCLIWriter{out}).Write(bytes.Clone(line))
+	return err
+}
+
 func writeCLIOutput(w io.Writer, format string, args ...any) error {
 	_, err := fmt.Fprintf(completeCLIWriter{w}, format, args...)
 	return err
@@ -47,20 +70,6 @@ func writeCLIMessage(w io.Writer, args ...any) error {
 
 func newCLIJSONEncoder(w io.Writer) *json.Encoder {
 	return json.NewEncoder(completeCLIWriter{w})
-}
-
-func appendCLIJSONString(dst []byte, value string) []byte {
-	for i := 0; i < len(value); i++ {
-		ch := value[i]
-		if ch < ' ' || ch >= 0x80 || ch == '"' || ch == '\\' || ch == '<' || ch == '>' || ch == '&' {
-			// Marshal handles escaping and invalid UTF-8 for plain strings.
-			encoded, _ := json.Marshal(value)
-			return append(dst, encoded...)
-		}
-	}
-	dst = append(dst, '"')
-	dst = append(dst, value...)
-	return append(dst, '"')
 }
 
 // Command output must report incomplete records as a write failure.
@@ -76,7 +85,8 @@ func (w completeCLIWriter) Write(data []byte) (int, error) {
 
 func defaultOpenPFFactory(cfg *cliConfig) sessionOpener {
 	return func(ctx context.Context) (*perfuncted.Session, error) {
-		var opts []perfuncted.Option
+		opts := make([]perfuncted.Option, 0, 10)
+		opts = append(opts, perfuncted.WithStartupContext(ctx), perfuncted.Optional())
 		if cfg.nested {
 			opts = append(opts, perfuncted.WithNested(perfuncted.SessionConfig{}))
 		}
@@ -116,7 +126,7 @@ func defaultOpenPFFactory(cfg *cliConfig) sessionOpener {
 		default:
 			return nil, fmt.Errorf("unknown --input-backend %q (supported: auto, remote-desktop)", cfg.inputBackend)
 		}
-		return perfuncted.Open(append([]perfuncted.Option{perfuncted.WithStartupContext(ctx), perfuncted.Optional()}, opts...)...) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+		return perfuncted.Open(opts...) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
 	}
 }
 
@@ -176,20 +186,25 @@ func newRootCmd(openPFFactory cliOpenFactory) *cobra.Command {
 	return newRootCmdForGroup(openPFFactory, "")
 }
 
+// Keep the configuration local when an exact command only checks tracing.
+func cliEnvironmentConfig() *cliConfig {
+	actions, delay := traceEnvironment()
+	return &cliConfig{traceActions: actions, traceDelay: delay}
+}
+
+func traceEnvironment() (bool, time.Duration) {
+	actions := envBool(os.Getenv("PF_TRACE_ACTIONS"))
+	if raw := os.Getenv("PF_TRACE_DELAY"); raw != "" {
+		if delay, err := time.ParseDuration(raw); err == nil && delay > 0 {
+			return actions, delay
+		}
+	}
+	return actions, 0
+}
+
 // newRootCmdForGroup builds the same command tree for the selected exact
 // command path without allocating unrelated command flags. Discovery,
 // help, completion, documentation and ambiguous invocations use the full tree.
-func cliEnvironmentConfig() *cliConfig {
-	cfg := &cliConfig{}
-	if envBool(os.Getenv("PF_TRACE_ACTIONS")) {
-		cfg.traceActions = true
-	}
-	if d, err := time.ParseDuration(os.Getenv("PF_TRACE_DELAY")); err == nil && d > 0 {
-		cfg.traceDelay = d
-	}
-	return cfg
-}
-
 func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Command {
 	cfg := cliEnvironmentConfig()
 

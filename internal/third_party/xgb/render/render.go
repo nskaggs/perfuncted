@@ -9,9 +9,19 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
+var extension = xgb.Extension{Name: "RENDER",
+	Errors: []xgb.ErrorDecoder{
+		{Offset: 4, New: GlyphErrorNew},
+		{Offset: 3, New: GlyphSetErrorNew},
+		{Offset: 0, New: PictFormatErrorNew},
+		{Offset: 2, New: PictOpErrorNew},
+		{Offset: 1, New: PictureErrorNew},
+	},
+}
+
 // Init must be called before using the RENDER extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 6, "RENDER").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -19,13 +29,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named RENDER could be found on on the server.")
 	}
 
-	c.RegisterExtension("RENDER", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["RENDER"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["RENDER"] = make(map[int]xgb.NewErrorFun)
 }
 
 type Animcursorelt struct {
@@ -308,10 +313,6 @@ func (err GlyphError) Error() string {
 	return "BadGlyph {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["RENDER"][4] = GlyphErrorNew
-}
-
 // BadGlyphSet is the error number for a BadGlyphSet.
 const BadGlyphSet = 3
 
@@ -352,10 +353,6 @@ func (err GlyphSetError) Error() string {
 	fieldVals = append(fieldVals, "NiceName: "+err.NiceName)
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", err.Sequence))
 	return "BadGlyphSet {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["RENDER"][3] = GlyphSetErrorNew
 }
 
 type Glyphinfo struct {
@@ -627,10 +624,6 @@ func (err PictFormatError) Error() string {
 	return "BadPictFormat {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["RENDER"][0] = PictFormatErrorNew
-}
-
 const (
 	PictOpClear               = 0
 	PictOpSrc                 = 1
@@ -727,10 +720,6 @@ func (err PictOpError) Error() string {
 	fieldVals = append(fieldVals, "NiceName: "+err.NiceName)
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", err.Sequence))
 	return "BadPictOp {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["RENDER"][2] = PictOpErrorNew
 }
 
 const (
@@ -1029,10 +1018,6 @@ func (err PictureError) Error() string {
 	fieldVals = append(fieldVals, "NiceName: "+err.NiceName)
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", err.Sequence))
 	return "BadPicture {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["RENDER"][1] = PictureErrorNew
 }
 
 const (

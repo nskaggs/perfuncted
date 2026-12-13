@@ -9,9 +9,15 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
+var extension = xgb.Extension{Name: "MIT-SCREEN-SAVER",
+	Events: []xgb.EventDecoder{
+		{Offset: 0, New: NotifyEventNew},
+	},
+}
+
 // Init must be called before using the MIT-SCREEN-SAVER extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 16, "MIT-SCREEN-SAVER").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -19,13 +25,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named MIT-SCREEN-SAVER could be found on on the server.")
 	}
 
-	c.RegisterExtension("MIT-SCREEN-SAVER", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["MIT-SCREEN-SAVER"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["MIT-SCREEN-SAVER"] = make(map[int]xgb.NewErrorFun)
 }
 
 const (
@@ -144,10 +145,6 @@ func (v NotifyEvent) String() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("Kind: %d", v.Kind))
 	fieldVals = append(fieldVals, xgb.Sprintf("Forced: %t", v.Forced))
 	return "Notify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtEventFuncs["MIT-SCREEN-SAVER"][0] = NotifyEventNew
 }
 
 const (

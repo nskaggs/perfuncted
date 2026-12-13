@@ -161,3 +161,50 @@ func TestTrackerCanceledBeginAndEmptyClose(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTrackerReleaseAfterSlotReuse(t *testing.T) {
+	var owner Tracker
+	begin := func() (context.Context, func()) {
+		t.Helper()
+		ctx, finish, err := owner.Begin(t.Context(), errors.New("closed"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(finish)
+		return ctx, finish
+	}
+	_, first := begin()
+	other, releaseOther := begin()
+	first()
+	replacement, finish := begin()
+	first()
+	if other.Err() != nil || replacement.Err() != nil {
+		t.Fatal("old release canceled another operation")
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- owner.Close(nil) }()
+	for _, ctx := range []context.Context{other, replacement} {
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatal("close lost an active operation")
+		}
+	}
+	releaseOther()
+	first()
+	select {
+	case err := <-done:
+		t.Fatalf("close returned before the replacement drained: %v", err)
+	default:
+	}
+	finish()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("close did not finish")
+	}
+}

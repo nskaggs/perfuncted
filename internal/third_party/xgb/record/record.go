@@ -9,9 +9,15 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
+var extension = xgb.Extension{Name: "RECORD",
+	Errors: []xgb.ErrorDecoder{
+		{Offset: 0, New: BadContextErrorNew},
+	},
+}
+
 // Init must be called before using the RECORD extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 6, "RECORD").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -19,13 +25,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named RECORD could be found on on the server.")
 	}
 
-	c.RegisterExtension("RECORD", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["RECORD"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["RECORD"] = make(map[int]xgb.NewErrorFun)
 }
 
 // BadBadContext is the error number for a BadBadContext.
@@ -73,10 +74,6 @@ func (err BadContextError) Error() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", err.Sequence))
 	fieldVals = append(fieldVals, xgb.Sprintf("InvalidRecord: %d", err.InvalidRecord))
 	return "BadBadContext {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["RECORD"][0] = BadContextErrorNew
 }
 
 type ClientInfo struct {

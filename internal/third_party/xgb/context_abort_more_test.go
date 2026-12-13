@@ -56,7 +56,7 @@ func TestHandshakeContextSuccessAndAuthenticationFailure(t *testing.T) {
 			conn := &Conn{conn: left}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			err := conn.handshakeContext(ctx)
+			err := conn.handshakeContext(ctx, nil, nil)
 			if tt.want == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -122,7 +122,7 @@ func TestHandshakeContextCanceledBeforeConnection(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	c := &Conn{conn: a}
-	if err := c.handshakeContext(ctx); !errors.Is(err, context.Canceled) {
+	if err := c.handshakeContext(ctx, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
@@ -151,7 +151,7 @@ func TestHandshakeContextCancelImmediatelyAfterSetup(t *testing.T) {
 	go func() { finished <- fakeXServerSetup(right, 1, nil) }()
 	wrapped := &cancelAfterSetupRead{Conn: left, cancel: cancel}
 	c := &Conn{conn: wrapped}
-	if err := c.handshakeContext(ctx); !errors.Is(err, context.Canceled) {
+	if err := c.handshakeContext(ctx, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("late setup cancellation: %v", err)
 	}
 	select {
@@ -172,6 +172,7 @@ func TestInlineRootSetupDrainsOnlyDeclaredFrame(t *testing.T) {
 	Put32(body[4:], 0x1000000)
 	Put32(body[8:], 0x3ffff)
 	Put16(body[16:], 3)
+	Put16(body[18:], 4095)
 	body[20], body[21] = 2, 1
 	body[26], body[27] = 8, 255
 	body[first+39] = 1
@@ -188,6 +189,9 @@ func TestInlineRootSetupDrainsOnlyDeclaredFrame(t *testing.T) {
 	c := open(append(body, 89))
 	if err := c.readRootSetup(len(body)); err != nil {
 		t.Fatal(err)
+	}
+	if got := c.MaximumRequestLength(); got != 4095 {
+		t.Fatalf("request limit overwritten by root header: %d", got)
 	}
 	if c.RootKeycodes != [2]byte{8, 255} {
 		t.Fatalf("keycodes overwritten by root header: %v", c.RootKeycodes)
@@ -225,14 +229,19 @@ func TestBufferedAuthorityRecords(t *testing.T) {
 		if err := os.WriteFile(path, []byte(records), 0600); err != nil {
 			t.Fatal(err)
 		}
-		return readAuthority("host", "23")
+		return readAuthority("host", "23", make([]byte, 0, 16))
 	}
 	full := strings.Repeat("x", 256)
 	skip := record(256, full, "23", "other", "skip") + record(256, "host", "24", full, "skip") + record(0, "host", "23", "other", "skip")
 	exact := record(256, "host", "23", "exact", "first")
 	wild := record(65535, "elsewhere", "", "wild", full)
+	// Put a record boundary one byte before a refill. Both a complete
+	// family word and a truncated one must preserve their usual meaning.
+	edge := record(0, full, full, full, full[:245])
 	for _, tc := range []struct{ records, name, cookie string }{
 		{skip + exact + wild, "exact", "first"},
+		{edge + exact, "exact", "first"},
+		{edge + wild, "wild", full},
 		{skip + wild + exact, "wild", full},
 		{record(256, "host", "", "local", "") + exact, "local", ""},
 	} {
@@ -247,6 +256,7 @@ func TestBufferedAuthorityRecords(t *testing.T) {
 	}{
 		{skip, io.EOF},
 		{skip + "\x01", io.ErrUnexpectedEOF},
+		{edge + "\x01", io.ErrUnexpectedEOF},
 		{exact[:len(exact)-1], io.ErrUnexpectedEOF},
 	} {
 		if _, _, err := read(tc.records); !errors.Is(err, tc.want) {
@@ -256,4 +266,250 @@ func TestBufferedAuthorityRecords(t *testing.T) {
 	if _, _, err := read(record(256, "other", "24", "other", full+"x") + exact); err == nil || err.Error() != "bytes too long for buffer" {
 		t.Fatalf("oversize skipped field: %v", err)
 	}
+}
+
+func TestInlineCloseBeforeEventDrain(t *testing.T) {
+	socket, server := net.Pipe()
+	defer socket.Close()
+	if err := server.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := postNewConn(&Conn{conn: socket, inlineResponses: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Abort()
+
+	// A caller draining after Close must not hold the writer lock while
+	// waiting for the final checked request to be sent.
+	done := make(chan error, 1)
+	go func() {
+		defer server.Close()
+		var request [4]byte
+		if _, err := io.ReadFull(server, request[:]); err != nil {
+			done <- err
+			return
+		}
+		if request[0] != 43 || Get16(request[2:]) != 1 {
+			done <- errors.New("expected final GetInputFocus")
+			return
+		}
+		var reply [32]byte
+		reply[0] = 1
+		Put16(reply[2:], 1)
+		_, err := server.Write(reply[:])
+		done <- err
+	}()
+
+	c.Close()
+	if event, xerr := c.WaitForEvent(); event != nil || xerr != nil {
+		t.Fatalf("event after close = %v, %v", event, xerr)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.NewId(); !errors.Is(err, io.EOF) {
+		t.Fatalf("NewId after close = %v", err)
+	}
+}
+
+func TestSerialSetupReadAhead(t *testing.T) {
+	checkSetupReadAhead(t, 80, false)
+	checkSetupReadAhead(t, 80, true)
+	checkSetupReadAhead(t, 80+24*512, false)
+	checkSetupReadAhead(t, 80+24*512, true)
+}
+
+func checkSetupReadAhead(t *testing.T, setup int, inline bool) {
+	t.Setenv("XAUTHORITY", os.DevNull)
+	display := t.TempDir() + "/X:71"
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: display, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	if err := l.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		peer, err := l.AcceptUnix()
+		if err != nil {
+			result <- err
+			return
+		}
+		defer peer.Close()
+		err = sendSetupAndSplitEvent(peer, deadline, setup)
+		if err == nil && !inline {
+			// Cancel only after the next request arrives. Keep the peer open
+			// so only the reader can end the blocked exchange.
+			var request [4]byte
+			if _, err = io.ReadFull(peer, request[:]); err == nil {
+				cancel()
+				if _, err = peer.Read(request[:]); err == io.EOF {
+					err = nil
+				} else if err == nil {
+					err = errors.New("request after cancellation")
+				}
+			}
+		}
+		result <- err
+	}()
+	if inline {
+		c, err := NewConnDisplayInlineRootContext(ctx, display, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Abort()
+		stop := context.AfterFunc(ctx, c.Abort)
+		defer stop()
+		if root := Get32(c.RootHeader[:]); root != 173 {
+			t.Fatalf("unexpected root %d", root)
+		}
+		var replies [1]InlineReply
+		if !c.ReadInlineBatch([]byte{43, 0, 1, 0}, replies[:]) || replies[0].Err != nil || Get16(replies[0].Header[2:]) != 1 {
+			t.Fatalf("unexpected inline reply %+v", replies[0])
+		}
+	} else {
+		r, err := OpenSerialReader(ctx, display)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if r.RootWindow() != 173 {
+			t.Fatalf("unexpected root %d", r.RootWindow())
+		}
+		reply, err := r.ReadReply(ctx, []byte{43, 0, 1, 0})
+		if err != nil || len(reply) != 32 || Get16(reply[2:]) != 1 {
+			t.Fatalf("unexpected reply %x, %v", reply, err)
+		}
+		if _, err := r.ReadReply(ctx, []byte{43, 0, 1, 0}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled serial reply returned %v", err)
+		}
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sendSetupAndSplitEvent(peer net.Conn, deadline time.Time, setup int) error {
+	if err := peer.SetDeadline(deadline); err != nil {
+		return err
+	}
+	var request [12]byte
+	if _, err := io.ReadFull(peer, request[:]); err != nil {
+		return err
+	}
+	wire := make([]byte, setup+32+32)
+	wire[0], wire[2], wire[28] = 1, 11, 1
+	Put16(wire[6:], uint16((setup-8)/4))
+	Put32(wire[40:], 173)
+	wire[setup] = 34 // MappingNotify
+	wire[setup+32], wire[setup+34] = 1, 1
+	if _, err := peer.Write(wire[:setup+5]); err != nil {
+		return err
+	}
+	if _, err := io.ReadFull(peer, request[:4]); err != nil {
+		return err
+	}
+	_, err := peer.Write(wire[setup+5:])
+	return err
+}
+
+func TestInlineEventRetainsSetupReadAhead(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	prefix := []byte{34, 0, 0, 0, 1} // first five bytes of MappingNotify
+	reader := bufio.NewReader(bytes.NewReader(prefix))
+	if _, err := reader.Peek(len(prefix)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := postNewConn(&Conn{conn: client, inlineResponses: true, inlineReader: reader})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Abort()
+	if c.inlineReader.Buffered() != len(prefix) {
+		t.Fatal("lost partial event buffered alongside setup")
+	}
+	if got, err := c.inlineReader.Peek(len(prefix)); err != nil || !bytes.Equal(got, prefix) {
+		t.Fatalf("buffered event prefix = %x, %v", got, err)
+	}
+}
+
+func TestHandshakeCancelDuringBackendInitialization(t *testing.T) {
+	t.Run("local", func(t *testing.T) { checkInitCancellation(t, nil) })
+	t.Run("declined", func(t *testing.T) { checkInitCancellation(t, func(context.Context, func()) bool { return false }) })
+	t.Run("bound", func(t *testing.T) {
+		registered := false
+		checkInitCancellation(t, func(ctx context.Context, interrupt func()) bool {
+			registered = true
+			context.AfterFunc(ctx, interrupt)
+			return true
+		})
+		if !registered {
+			t.Fatal("backend interrupt was not registered")
+		}
+	})
+}
+
+func checkInitCancellation(t *testing.T, bind AbortBinder) {
+	t.Helper()
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	result := make(chan error, 1)
+	go func() { result <- fakeXServerSetup(right, 1, nil) }()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	c := &Conn{conn: left, inlineResponses: true, replyOnly: true}
+	initialized := false
+	err := c.handshakeContext(ctx, bind, func(conn *Conn) error {
+		initialized = true
+		cancel()
+		select {
+		case <-conn.doneRead:
+		case <-time.After(time.Second):
+			t.Fatal("setup cancellation did not abort the initialized connection")
+		}
+		return nil
+	})
+	if !initialized || !errors.Is(err, context.Canceled) {
+		t.Fatalf("initialized=%v, err=%v", initialized, err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	waitAbortDone(t, c)
+}
+
+func TestInlineEventRejectsReplyWithoutCookie(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	var reply [32]byte
+	reply[0] = 1
+	Put16(reply[2:], 1)
+	reader := bufio.NewReader(bytes.NewReader(reply[:]))
+	c, err := postNewConn(&Conn{conn: client, inlineResponses: true, inlineReader: reader})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Abort()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if event, xerr := c.WaitForEvent(); event != nil || xerr != nil {
+			t.Errorf("unexpected event or error: %v, %v", event, xerr)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("inline reader waited for a cookie with no writer")
+	}
+	waitAbortDone(t, c)
 }

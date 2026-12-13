@@ -1,0 +1,131 @@
+diff --git a/xgb/conn.go b/xgb/conn.go
+--- a/xgb/conn.go
++++ b/xgb/conn.go
+@@ -41,14 +41,34 @@
+
+ // connectContext keeps the original authentication/setup implementation but
+ // interrupts the setup socket on cancellation or a fixed deadline.
+-func (c *Conn) connectContext(ctx context.Context, display string, bind AbortBinder, initBackend func(*Conn) error) error {
++func (c *Conn) connectContext(ctx context.Context, display string, check PeerCheck, bind AbortBinder, initBackend func(*Conn) error) error {
+ 	// Keep the caller's setup bound when it is already at least as strict.
+ 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
+ 		var cancel context.CancelFunc
+ 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+ 		defer cancel()
+ 	}
+-	if err := c.dialContext(ctx, display); err != nil {
++	dialCtx := ctx
++	if check != nil {
++		// Bound the local identity probe independently of the setup deadline.
++		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > time.Second {
++			var cancel context.CancelFunc
++			dialCtx, cancel = context.WithTimeout(ctx, time.Second)
++			defer cancel()
++		}
++	}
++	if err := c.dialContext(dialCtx, display); err != nil {
++		return err
++	}
++	// A peer check must run on this socket before sending X11 setup data.
++	if check != nil {
++		if err := check(c.conn); err != nil {
++			_ = c.conn.Close()
++			return err
++		}
++	}
++	if err := ctx.Err(); err != nil {
++		_ = c.conn.Close()
+ 		return err
+ 	}
+ 	return c.handshakeContext(ctx, bind, initBackend)
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -181,7 +181,7 @@
+ // handshake, bounded to five seconds, and ties its lifetime to ctx. The
+ // existing NewConnDisplay constructor remains unchanged.
+ func NewConnDisplayContext(ctx context.Context, display string) (*Conn, error) {
+-	conn, err := newConnDisplaySetupContext(ctx, display, &Conn{})
++	conn, err := newConnDisplaySetupContext(ctx, display, &Conn{}, nil)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -192,7 +192,7 @@
+ // NewConnDisplayRootSetupContext retains the selected screen for event clients
+ // that manage cancellation after setup and never use xproto.Setup.
+ func NewConnDisplayRootSetupContext(ctx context.Context, display string) (*Conn, error) {
+-	return newConnDisplaySetupContext(ctx, display, &Conn{RootHeader: new([40]byte)})
++	return newConnDisplaySetupContext(ctx, display, &Conn{RootHeader: new([40]byte)}, nil)
+ }
+
+ // BackendMode selects the setup data and response handling required by a backend.
+@@ -233,20 +233,24 @@
+ 	default:
+ 		return errors.New("xgb: invalid backend mode")
+ 	}
+-	return c.connectContext(ctx, display, bind, initialize)
++	return c.connectContext(ctx, display, nil, bind, initialize)
+ }
+
++// PeerCheck verifies the connected peer before the first setup byte is sent.
++// Returning an error closes the socket without authenticating.
++type PeerCheck func(io.ReadWriteCloser) error
++
+ // NewConnDisplayInlineRootContext retains the default screen header and keycode bounds instead
+ // of SetupBytes. Only for private reply clients that never call xproto.Setup.
+-func NewConnDisplayInlineRootContext(ctx context.Context, display string) (*Conn, error) {
+-	return newConnDisplaySetupContext(ctx, display, &Conn{inlineResponses: true, replyOnly: true, RootHeader: new([40]byte)})
++func NewConnDisplayInlineRootContext(ctx context.Context, display string, check PeerCheck) (*Conn, error) {
++	return newConnDisplaySetupContext(ctx, display, &Conn{inlineResponses: true, replyOnly: true, RootHeader: new([40]byte)}, check)
+ }
+
+ // NewConnDisplayInlineEventContext opens a private serial connection for
+ // a requestor alternating checked replies and events. It retains the selected
+ // screen header instead of SetupBytes.
+ func NewConnDisplayInlineEventContext(ctx context.Context, display string) (*Conn, error) {
+-	conn, err := newConnDisplaySetupContext(ctx, display, &Conn{inlineResponses: true, RootHeader: new([40]byte)})
++	conn, err := newConnDisplaySetupContext(ctx, display, &Conn{inlineResponses: true, RootHeader: new([40]byte)}, nil)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -254,14 +258,14 @@
+ 	return conn, nil
+ }
+
+-func newConnDisplaySetupContext(ctx context.Context, display string, c *Conn) (*Conn, error) {
++func newConnDisplaySetupContext(ctx context.Context, display string, c *Conn, check PeerCheck) (*Conn, error) {
+ 	if ctx == nil {
+ 		return nil, errors.New("xgb: nil connection context")
+ 	}
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+-	if err := c.connectContext(ctx, display, nil, nil); err != nil {
++	if err := c.connectContext(ctx, display, check, nil, nil); err != nil {
+ 		return nil, err
+ 	}
+ 	// postNewConn only initializes internal channels and goroutines; its
+diff --git a/xgb/serial.go b/xgb/serial.go
+--- a/xgb/serial.go
++++ b/xgb/serial.go
+@@ -25,7 +25,7 @@
+ 	// Use the same private stream as other inline root readers. No XGB
+ 	// request or response goroutines will share this socket.
+ 	c := &Conn{inlineResponses: true, RootHeader: new([40]byte)}
+-	if err := c.connectContext(ctx, display, nil, nil); err != nil {
++	if err := c.connectContext(ctx, display, nil, nil, nil); err != nil {
+ 		return nil, err
+ 	}
+ 	socket, interrupt := serialTransport(c.conn)
+diff --git a/xgb/context_abort_more_test.go b/xgb/context_abort_more_test.go
+--- a/xgb/context_abort_more_test.go
++++ b/xgb/context_abort_more_test.go
+@@ -359,7 +359,7 @@
+ 		result <- err
+ 	}()
+ 	if inline {
+-		c, err := NewConnDisplayInlineRootContext(ctx, display)
++		c, err := NewConnDisplayInlineRootContext(ctx, display, nil)
+ 		if err != nil {
+ 			t.Fatal(err)
+ 		}

@@ -312,3 +312,38 @@ func TestStateKeyboardMapRejectsInvalidSetupBeforeRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestStateKeyboardMappingAlignedMatches(t *testing.T) {
+	keys := x11KeycodeRange{first: 253, count: 3}
+	var raw [32 + 6*4]byte
+	raw[0], raw[1] = 1, 2
+	xgb.Put32(raw[4:], 6)
+	// The first match starts at byte one. It straddles two keysyms and
+	// overlaps the first real match, at byte four in the same keycode.
+	copy(raw[32:], []byte{0, 1, 1, 1, 1, 1, 1, 1})
+	xgb.Put32(raw[52:], 0x01010101)
+	keyboard, err := keys.decode(raw[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes := keyboard.keycodes([]xproto.Keysym{0x01010101})
+	if len(codes) != 2 || codes[0] != 253 || codes[1] != 255 {
+		t.Fatalf("aligned matches: %v", codes)
+	}
+	for _, end := range []int{0, 1, 31, 32, len(raw) - 1} {
+		if _, err := keys.decode(raw[:end]); !errors.Is(err, ErrObservationUnavailable) {
+			t.Fatalf("truncation at %d: %v", end, err)
+		}
+	}
+	for _, stride := range []byte{0, 1, 3} {
+		raw[1] = stride
+		if _, err := keys.decode(raw[:]); !errors.Is(err, ErrObservationUnavailable) {
+			t.Fatalf("stride %d: %v", stride, err)
+		}
+	}
+	raw[1] = 2
+	xgb.Put32(raw[4:], 5)
+	if _, err := keys.decode(raw[:]); !errors.Is(err, ErrObservationUnavailable) {
+		t.Fatalf("inconsistent length: %v", err)
+	}
+}

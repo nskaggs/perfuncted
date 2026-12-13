@@ -11,8 +11,9 @@ import (
 // Context represents the protocol we're converting to Go, and a writer
 // buffer to write the Go source to.
 type Context struct {
-	protocol *Protocol
-	out      *bytes.Buffer
+	protocol       *Protocol
+	out            *bytes.Buffer
+	events, errors bytes.Buffer
 }
 
 func newContext() *Context {
@@ -49,7 +50,7 @@ func (c *Context) Morph(xmlBytes []byte) {
 
 	// Translate XML types to nice types
 	c.protocol = parsedXml.Translate(nil)
-	
+
 	// For backwards compatibility we patch the type of the send_event field of
 	// PutImage to be byte
 	if c.protocol.Name == "shm" {
@@ -62,7 +63,7 @@ func (c *Context) Morph(xmlBytes []byte) {
 				if !ok || field.xmlName != "send_event" {
 					continue
 				}
-				field.Type = &Base{ srcName: "byte", xmlName: "CARD8", size: newFixedSize(1, true) }
+				field.Type = &Base{srcName: "byte", xmlName: "CARD8", size: newFixedSize(1, true)}
 			}
 		}
 	}
@@ -104,8 +105,7 @@ func (c *Context) Morph(xmlBytes []byte) {
 		c.Putln("// Init must be called before using the %s extension.",
 			xname)
 		c.Putln("func Init(c *xgb.Conn) error {")
-		c.Putln("reply, err := xproto.QueryExtension(c, %d, \"%s\").Reply()",
-			len(xname), xname)
+		c.Putln("reply, err := xproto.LookupExtension(c, extension.Name)")
 		c.Putln("switch {")
 		c.Putln("case err != nil:")
 		c.Putln("return err")
@@ -114,18 +114,8 @@ func (c *Context) Morph(xmlBytes []byte) {
 			"on the server.\")", xname)
 		c.Putln("}")
 		c.Putln("")
-		c.Putln("c.RegisterExtension(\"%s\", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)", xname)
+		c.Putln("c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)")
 		c.Putln("return nil")
-		c.Putln("}")
-		c.Putln("")
-
-		// Make sure newExtEventFuncs["EXT_NAME"] map is initialized.
-		// Same deal for newExtErrorFuncs["EXT_NAME"]
-		c.Putln("func init() {")
-		c.Putln("xgb.NewExtEventFuncs[\"%s\"] = make(map[int]xgb.NewEventFun)",
-			xname)
-		c.Putln("xgb.NewExtErrorFuncs[\"%s\"] = make(map[int]xgb.NewErrorFun)",
-			xname)
 		c.Putln("}")
 		c.Putln("")
 	} else {
@@ -154,5 +144,16 @@ func (c *Context) Morph(xmlBytes []byte) {
 	}
 	for _, req := range c.protocol.Requests {
 		req.Define(c)
+	}
+
+	if c.protocol.isExt() {
+		c.Putln("var extension = xgb.Extension{Name: %q,", c.protocol.ExtXName)
+		if c.events.Len() != 0 {
+			c.Putln("Events: []xgb.EventDecoder{%s},", c.events.String())
+		}
+		if c.errors.Len() != 0 {
+			c.Putln("Errors: []xgb.ErrorDecoder{%s},", c.errors.String())
+		}
+		c.Putln("}")
 	}
 }

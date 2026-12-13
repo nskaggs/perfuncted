@@ -1,10 +1,10 @@
 package input
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
@@ -28,11 +28,8 @@ func (b *x11Observer) stateConnection(ctx context.Context) (*xgb.Conn, func(), e
 	b.stateStartup = nil
 	b.mu.Unlock()
 	if conn == nil {
-		if err := nativeX11Peer(b.display); err != nil {
-			return nil, nil, err
-		}
 		var err error
-		conn, _, err = openXI2ConnectionFor(ctx, b.display, xi2StateQuery)
+		conn, err = openX11State(ctx, b.display)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -312,7 +309,7 @@ func (b *x11Observer) MouseButtonState(ctx context.Context, button int) (StateOb
 type x11KeyboardMap struct {
 	first   xproto.Keycode
 	stride  int
-	symbols []xproto.Keysym
+	symbols []byte
 }
 
 func x11KeycodeBounds(conn *xgb.Conn) (xproto.Keycode, xproto.Keycode, error) {
@@ -343,25 +340,44 @@ func stateKeycodeRange(conn *xgb.Conn) (x11KeycodeRange, error) {
 }
 
 func (keys x11KeycodeRange) read(cookie xproto.GetKeyboardMappingCookie) (x11KeyboardMap, error) {
-	reply, err := cookie.Reply()
+	raw, err := cookie.Cookie.Reply()
 	if err != nil {
 		return x11KeyboardMap{}, err
 	}
-	if reply == nil || reply.KeysymsPerKeycode == 0 {
+	return keys.decode(raw)
+}
+
+// Inspect keysyms directly in the checked GetKeyboardMapping reply. Validate
+// both the wire length in four-byte units and the expected row count before use.
+func (keys x11KeycodeRange) decode(raw []byte) (x11KeyboardMap, error) {
+	if len(raw) < 32 || raw[1] == 0 {
 		return x11KeyboardMap{}, ErrObservationUnavailable
 	}
-	stride := int(reply.KeysymsPerKeycode)
-	if int(keys.count)*stride != len(reply.Keysyms) {
+	stride := int(raw[1])
+	count := int(keys.count) * stride
+	if len(raw) != 32+4*count || xgb.Get32(raw[4:]) != uint32(count) {
 		return x11KeyboardMap{}, ErrObservationUnavailable
 	}
-	return x11KeyboardMap{first: keys.first, stride: stride, symbols: reply.Keysyms}, nil
+	return x11KeyboardMap{first: keys.first, stride: stride * 4, symbols: raw[32:]}, nil
 }
 
 func (m x11KeyboardMap) keycodes(symbols []xproto.Keysym) []xproto.Keycode {
 	codes := make([]xproto.Keycode, 0, len(symbols))
-	for offset, symbol := range m.symbols {
-		if slices.Contains(symbols, symbol) {
-			codes = append(codes, m.first+xproto.Keycode(offset/m.stride))
+	for _, symbol := range symbols {
+		var needle [4]byte
+		xgb.Put32(needle[:], uint32(symbol))
+		for start := 0; start < len(m.symbols); {
+			i := bytes.Index(m.symbols[start:], needle[:])
+			if i < 0 {
+				break
+			}
+			offset := start + i
+			// A byte match can straddle two keysyms. Resume at the next
+			// aligned word in that case, keeping overlapping matches.
+			start = (offset &^ 3) + 4
+			if offset%4 == 0 {
+				codes = append(codes, m.first+xproto.Keycode(offset/m.stride))
+			}
 		}
 	}
 	return codes

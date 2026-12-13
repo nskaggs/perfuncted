@@ -1095,22 +1095,22 @@ func (l *AccessibilityLocator) Click() (accessibility.ActionReceipt, error) { re
 
 // Invoke invokes the unique control's named action, without a postcondition.
 func (l *AccessibilityLocator) Invoke(name string) (receipt accessibility.ActionReceipt, err error) {
-	ctx, finish, err := l.operationScope().begin(scopeBatch, 0)
+	ctx, op, err := l.operationScope().begin(scopeBatch, 0)
 	if err != nil {
 		return
 	}
-	defer finish(&err)
+	defer op.Finish(&err)
 	receipt, _, err = l.invokeActionContext(ctx, name, false, nil)
 	return
 }
 
 // Fill replaces editable text once, returning dispatch evidence.
 func (l *AccessibilityLocator) Fill(value string) (receipt accessibility.ActionReceipt, err error) {
-	ctx, finish, err := l.operationScope().begin(scopeBatch, 0)
+	ctx, op, err := l.operationScope().begin(scopeBatch, 0)
 	if err != nil {
 		return
 	}
-	defer finish(&err)
+	defer op.Finish(&err)
 	receipt, _, err = l.fillContext(ctx, value, false, nil)
 	return
 }

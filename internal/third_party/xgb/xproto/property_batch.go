@@ -53,10 +53,27 @@ func (r CompletedGeometry) Reply() (*GetGeometryReply, error) {
 	if r.Err != nil {
 		return nil, r.Err
 	}
-	return getGeometryReply(r.Frame), nil
+	return getGeometryReply(r.Header[:]), nil
 }
 
 const InlinePropertyReadLimit = xgb.InlineReadLimit - 1
+
+// ReadPropertyPage reads one checked slice of a property. Offset and
+// length are in four-byte units. Only the idle, inline caller owns both
+// directions of the connection and can consume its reply immediately.
+func ReadPropertyPage(c *xgb.Conn, read PropertyRead, offset uint32) (*GetPropertyReply, error) {
+	if c.IsInline() {
+		var request [getPropertyRequestSize]byte
+		encodeGetPropertyRequest(request[:], false, read.Window, read.Property, read.Type, offset, read.Length)
+		var replies [1]xgb.InlineReply
+		if c.ReadInlineBatch(request[:], replies[:]) {
+			var result [1]CompletedProperty
+			completeProperties(result[:], replies[:])
+			return result[0].Reply()
+		}
+	}
+	return GetProperty(c, false, read.Window, read.Property, read.Type, offset, read.Length).Reply()
+}
 
 // ReadInlineProperties attempts a short batch on the synchronous connection.
 // A non-nil geometry requests the drawable's geometry after the properties.
@@ -89,17 +106,29 @@ func ReadInlineProperties(c *xgb.Conn, reads []PropertyRead, dst []CompletedProp
 // SendEventAndReadInlineProperties fences a checked SendEvent with a bounded
 // batch of checked property replies. Read errors belong to their own replies.
 func SendEventAndReadInlineProperties(c *xgb.Conn, event [44]byte, reads []PropertyRead, dst []CompletedProperty) (bool, error) {
+	return mutateAndReadInlineProperties(c, event[:], reads, dst)
+}
+
+// ResizeAndReadInlineProperties fences a checked client size change with
+// independent property replies, preserving the ConfigureWindow error.
+func ResizeAndReadInlineProperties(c *xgb.Conn, window Window, width, height uint32, reads []PropertyRead, dst []CompletedProperty) (bool, error) {
+	var request [20]byte
+	encodeConfigureWindowRequest(request[:], window, ConfigWindowWidth|ConfigWindowHeight, []uint32{width, height})
+	return mutateAndReadInlineProperties(c, request[:], reads, dst)
+}
+
+func mutateAndReadInlineProperties(c *xgb.Conn, mutation []byte, reads []PropertyRead, dst []CompletedProperty) (bool, error) {
 	const limit = 3
 	if len(reads) == 0 || len(reads) > limit {
 		return false, nil
 	}
 	var request [44 + limit*getPropertyRequestSize]byte
-	copy(request[:], event[:])
+	n := copy(request[:], mutation)
 	for i, read := range reads {
-		encodeGetPropertyRequest(request[44+i*getPropertyRequestSize:], false, read.Window, read.Property, read.Type, 0, read.Length)
+		encodeGetPropertyRequest(request[n+i*getPropertyRequestSize:], false, read.Window, read.Property, read.Type, 0, read.Length)
 	}
 	var replies [limit + 1]xgb.InlineReply
-	if !c.ReadInlineBatchAfterVoid(request[:44+len(reads)*getPropertyRequestSize], replies[:1+len(reads)]) {
+	if !c.ReadInlineBatchAfterVoid(request[:n+len(reads)*getPropertyRequestSize], replies[:1+len(reads)]) {
 		return false, nil
 	}
 	completeProperties(dst[:len(reads)], replies[1:1+len(reads)])
@@ -111,7 +140,7 @@ func completeProperties(dst []CompletedProperty, replies []xgb.InlineReply) {
 		var result CompletedProperty
 		result.err = replies[i].Err
 		if result.err == nil {
-			result.err = decodePropertyReply(replies[i].Frame, &result.reply)
+			result.err = decodePropertyReply(replies[i].Header[:], replies[i].Payload, &result.reply)
 		}
 		dst[i] = result
 	}

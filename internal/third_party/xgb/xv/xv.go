@@ -10,9 +10,22 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
+var extension = xgb.Extension{Name: "XVideo",
+	Events: []xgb.EventDecoder{
+		{Offset: 1, New: PortNotifyEventNew},
+		{Offset: 0, New: VideoNotifyEventNew},
+	},
+
+	Errors: []xgb.ErrorDecoder{
+		{Offset: 2, New: BadControlErrorNew},
+		{Offset: 1, New: BadEncodingErrorNew},
+		{Offset: 0, New: BadPortErrorNew},
+	},
+}
+
 // Init must be called before using the XVideo extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 6, "XVideo").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -20,13 +33,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named XVideo could be found on on the server.")
 	}
 
-	c.RegisterExtension("XVideo", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["XVideo"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["XVideo"] = make(map[int]xgb.NewErrorFun)
 }
 
 type AdaptorInfo struct {
@@ -280,10 +288,6 @@ func (err BadControlError) Error() string {
 	return "BadBadControl {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["XVideo"][2] = BadControlErrorNew
-}
-
 // BadBadEncoding is the error number for a BadBadEncoding.
 const BadBadEncoding = 1
 
@@ -326,10 +330,6 @@ func (err BadEncodingError) Error() string {
 	return "BadBadEncoding {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["XVideo"][1] = BadEncodingErrorNew
-}
-
 // BadBadPort is the error number for a BadBadPort.
 const BadBadPort = 0
 
@@ -370,10 +370,6 @@ func (err BadPortError) Error() string {
 	fieldVals = append(fieldVals, "NiceName: "+err.NiceName)
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", err.Sequence))
 	return "BadBadPort {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["XVideo"][0] = BadPortErrorNew
 }
 
 type Encoding uint32
@@ -1011,10 +1007,6 @@ func (v PortNotifyEvent) String() string {
 	return "PortNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtEventFuncs["XVideo"][1] = PortNotifyEventNew
-}
-
 type Rational struct {
 	Numerator   int32
 	Denominator int32
@@ -1158,10 +1150,6 @@ func (v VideoNotifyEvent) String() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("Drawable: %d", v.Drawable))
 	fieldVals = append(fieldVals, xgb.Sprintf("Port: %d", v.Port))
 	return "VideoNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtEventFuncs["XVideo"][0] = VideoNotifyEventNew
 }
 
 const (

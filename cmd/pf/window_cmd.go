@@ -17,6 +17,8 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
+	"github.com/nskaggs/perfuncted/v2/internal/jsonutil"
+	"github.com/nskaggs/perfuncted/v2/internal/sessionwindow"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 )
@@ -800,11 +802,16 @@ const (
 	defaultCloseVerifyPoll    = 2 * time.Millisecond
 )
 
-func writeHostKWinGeometry(ctx context.Context, out io.Writer, id string, jsonOutput bool) (bool, error) {
+func runHostKWinWindow(ctx context.Context, out io.Writer, action, id string, jsonOutput bool) (bool, error) {
 	ctx = contextutil.Default(ctx)
 	policy := perfuncted.DefaultTimeoutPolicy
+	open := window.OpenKWinGeometryRuntimeContext
+	if action == "close" {
+		ctx = contextutil.WithKWinMutationIdentity(contextutil.WithWindowDiscoveryStartup(ctx))
+		open = window.OpenRuntimeContext
+	}
 	startup, cancel := context.WithTimeout(ctx, policy.Startup)
-	backend, err := window.OpenKWinGeometryRuntimeContext(startup, env.Current())
+	backend, err := open(startup, env.Current())
 	startupErr := contextutil.ErrorWithCause(startup)
 	cancel()
 	if backend != nil {
@@ -823,6 +830,9 @@ func writeHostKWinGeometry(ctx context.Context, out io.Writer, id string, jsonOu
 	}
 	query, stop := context.WithTimeout(ctx, policy.Medium)
 	defer stop()
+	if action == "close" {
+		return true, requestHostKWinClose(query, out, id, kwin)
+	}
 	var emit func() error
 	if jsonOutput {
 		var info window.Info
@@ -939,7 +949,7 @@ func encodeWindowGeometry(out io.Writer, title string, info window.Info) error {
 	line = strconv.AppendInt(append(line, `,"w":`...), int64(info.W), 10)
 	line = strconv.AppendInt(append(line, `,"x":`...), int64(info.X), 10)
 	line = strconv.AppendInt(append(line, `,"y":`...), int64(info.Y), 10)
-	line = appendCLIJSONString(append(line, `},"title":`...), title)
+	line = jsonutil.AppendString(append(line, `},"title":`...), title)
 	_, err := (completeCLIWriter{out}).Write(append(line, '}', '\n'))
 	return err
 }
@@ -1028,6 +1038,11 @@ func resizeSelectedWindow(ctx context.Context, out io.Writer, selection string, 
 		return err
 	}
 	defer pf.Close() //nolint:contextcheck // Session cleanup must complete after caller cancellation.
+	if contextutil.X11GeometryChange(ctx) {
+		var release func()
+		ctx, release = contextutil.WithSerialOperationDeadlines(ctx)
+		defer release()
+	}
 	target, err := resolve(ctx, pf.Windows(), selection)
 	if err != nil {
 		return err
@@ -1038,7 +1053,7 @@ func resizeSelectedWindow(ctx context.Context, out io.Writer, selection string, 
 	if err := syncWindowCommand(ctx, cfg, pf); err != nil {
 		return err
 	}
-	return writeCLIOutput(out, "resized %q to %dx%d\n", selection, width, height)
+	return writeWindowChange(out, "resize", selection, width, height)
 }
 
 func moveSelectedWindow(ctx context.Context, out io.Writer, selection string, resolve windowResolver, openPF sessionOpener, cfg *cliConfig, x, y int, keepX, keepY bool) error {
@@ -1047,6 +1062,11 @@ func moveSelectedWindow(ctx context.Context, out io.Writer, selection string, re
 		return err
 	}
 	defer pf.Close() //nolint:contextcheck // Session cleanup must complete after caller cancellation.
+	if contextutil.X11GeometryChange(ctx) {
+		var release func()
+		ctx, release = contextutil.WithSerialOperationDeadlines(ctx)
+		defer release()
+	}
 	target, err := resolve(ctx, pf.Windows(), selection)
 	if err != nil {
 		return err
@@ -1070,5 +1090,147 @@ func moveSelectedWindow(ctx context.Context, out io.Writer, selection string, re
 	if err := syncWindowCommand(ctx, cfg, pf); err != nil {
 		return err
 	}
-	return writeCLIOutput(out, "moved %q to %d,%d\n", selection, x, y)
+	return writeWindowChange(out, "move", selection, x, y)
+}
+
+func exactHostX11Geometry(args []string) (int, int, bool) {
+	if len(args) != 8 || !plainX11Environment() {
+		return 0, 0, false
+	}
+	a, b, ok := exactWindowMove(args)
+	if !ok {
+		a, b, ok = exactWindowResize(args)
+	}
+	if !ok {
+		return 0, 0, false
+	}
+	cfg := cliEnvironmentConfig()
+	return a, b, !cfg.traceActions && cfg.traceDelay == 0
+}
+
+// runHostX11Geometry owns a private backend for one command. Each phase
+// has its normal budget. Only the original display is needed to open X11.
+func runHostX11Geometry(ctx context.Context, out io.Writer, action, id string, a, b int) (bool, error) {
+	rt := env.CurrentDisplay()
+	if rt.Display() == "" || rt.Get("WAYLAND_DISPLAY") != "" || rt.Get("WAYLAND_SOCKET") != "" {
+		return false, nil
+	}
+	serial, release := contextutil.WithSerialOperationDeadlines(contextutil.WithX11GeometryChange(ctx))
+	defer release()
+	startup, op, capped := startDisplaySetup(serial, perfuncted.DefaultTimeoutPolicy.Startup, true)
+	backend, err := window.OpenRuntimeContext(startup, rt)
+	if backend != nil {
+		defer backend.Close()
+	}
+	op.Finish(nil)
+	if openErr := displayOpenError(ctx, startup, capped, perfuncted.CapabilityWindows, err); openErr != nil {
+		return true, openErr
+	}
+	x11, ok := backend.(*window.X11Backend)
+	if !ok {
+		return false, nil
+	}
+	gate := x11CommandGate{backend: x11}
+	if err := gate.changeGeometry(serial, action, id, a, b); err != nil {
+		return true, err
+	}
+	return true, writeWindowChange(out, action, id, a, b)
+}
+
+// The backend is open for this entire synchronous operation. Its ordinary
+// target handle revalidates the identity immediately before mutation.
+type x11CommandGate struct{ backend *window.X11Backend }
+
+func (g x11CommandGate) changeGeometry(ctx context.Context, action, id string, a, b int) error {
+	owner := sessionwindow.New(g, g.backend)
+	if err := owner.CheckAvailable("discover"); err != nil {
+		return err
+	}
+	timeout := perfuncted.DefaultTimeoutPolicy.Medium
+	query, op, _ := contextutil.StartSerialOperationDeadline(ctx, timeout)
+	info, err := g.backend.IdentityByID(query, id)
+	if queryErr := query.Err(); queryErr != nil {
+		err = queryErr
+	}
+	op.Finish(&err)
+	if errors.Is(err, window.ErrWindowNotFound) {
+		return fmt.Errorf("window id %q: %w", id, perfuncted.ErrWindowNotFound)
+	}
+	if err != nil {
+		return g.OperationError("discover", err)
+	}
+	target := owner.Target(info)
+	apply, op, _ := contextutil.StartSerialOperationDeadline(ctx, timeout)
+	if err = contextutil.ErrorWithCause(apply); err == nil {
+		if action == "resize" {
+			err = target.Resize(apply, a, b)
+		} else {
+			err = target.Move(apply, a, b)
+		}
+	}
+	op.Finish(&err)
+	return err
+}
+
+func (g x11CommandGate) CheckBackend(operation string, backend any) error {
+	if backend != g.backend || !slices.Contains(g.backend.SupportedOperations(), operation) {
+		return &perfuncted.CapabilityError{Capability: perfuncted.CapabilityWindows, Operation: operation, Err: perfuncted.ErrUnsupported}
+	}
+	return nil
+}
+
+func (x11CommandGate) EnsureOpen() error { return nil }
+
+// The query and the mutation already carry independent deadlines.
+func (x11CommandGate) BackendContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return ctx, func() {}
+}
+
+func (x11CommandGate) OperationError(action string, err error) error {
+	return hostWindowOperationError(action, err)
+}
+
+func hostWindowOperationError(action string, err error) error {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if errors.Is(err, window.ErrInvalidArgument) {
+		err = errors.Join(perfuncted.ErrInvalidArgument, err)
+	}
+	if errors.Is(err, window.ErrNotSupported) {
+		err = errors.Join(perfuncted.ErrUnsupported, err)
+	}
+	return &perfuncted.OperationError{Capability: perfuncted.CapabilityWindows, Operation: action, Err: err}
+}
+
+// requestHostKWinClose handles an explicit, request-only CLI close. Verified
+// closes keep the session and handle alive for the removal observation.
+func requestHostKWinClose(ctx context.Context, out io.Writer, id string, kwin *window.KWinScriptManager) error {
+	if !slices.Contains(kwin.SupportedOperations(), "close") {
+		return &perfuncted.CapabilityError{Capability: perfuncted.CapabilityWindows, Operation: "close", Err: perfuncted.ErrUnsupported}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := kwin.RequestCloseByID(ctx, id)
+	if cause := contextutil.ErrorWithCause(ctx); cause != nil {
+		return cause
+	}
+	if errors.Is(err, window.ErrWindowNotFound) {
+		err = fmt.Errorf("window id %q: %w", id, err)
+	}
+	if err != nil {
+		return hostWindowOperationError("close", err)
+	}
+	return writeCLIOutput(out, "close requested: %s\n", id)
+}
+
+func writeWindowChange(out io.Writer, action, id string, a, b int) error {
+	var buf [80]byte
+	verb, separator := "moved ", byte(',')
+	if action == "resize" {
+		verb, separator = "resized ", 'x'
+	}
+	line := strconv.AppendQuote(append(buf[:0], verb...), id)
+	return writeCLIPair(out, append(line, " to "...), a, separator, b)
 }

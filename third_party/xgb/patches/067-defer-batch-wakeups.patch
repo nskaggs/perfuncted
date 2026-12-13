@@ -1,0 +1,131 @@
+diff --git a/xgb/cookie.go b/xgb/cookie.go
+--- a/xgb/cookie.go
++++ b/xgb/cookie.go
+@@ -4,6 +4,7 @@
+ 	"errors"
+ 	"io"
+ 	"sync"
++	"sync/atomic"
+ )
+
+ // Cookie is the internal representation of a cookie, where one is generated
+@@ -100,10 +101,27 @@
+
+ type checkedReplyGroup struct {
+ 	visitPayload ReplyPayloadVisitor // Only for a single streamed reply.
+-	done         chan struct{}
++	signal       atomic.Pointer[batchSignal]
+ 	remaining    int // owned by the response reader after the batch is submitted
+ }
+
++type batchSignal struct{ done chan struct{} }
++
++// The address marks a completed group. No channel is needed when the
++// reply reader finishes before any caller waits.
++var completedBatch batchSignal
++
++func (g *checkedReplyGroup) completion() *batchSignal {
++	if p := g.signal.Load(); p != nil {
++		return p
++	}
++	p := &batchSignal{done: make(chan struct{})}
++	if g.signal.CompareAndSwap(nil, p) {
++		return p
++	}
++	return g.signal.Load()
++}
++
+ type checkedReplySlot struct {
+ 	cookie Cookie
+ 	group  *checkedReplyGroup
+@@ -125,7 +143,7 @@
+ // NewCheckedReplyBatch prepares cookies with a shared completion signal.
+ // Replies and protocol errors still belong to each cookie.
+ func (c *Conn) NewCheckedReplyBatch(count int) CheckedReplyBatch {
+-	group := &checkedReplyGroup{done: make(chan struct{}), remaining: count}
++	group := &checkedReplyGroup{remaining: count}
+ 	slots := make([]checkedReplySlot, count)
+ 	for i := range slots {
+ 		slot := &slots[i]
+@@ -221,8 +239,10 @@
+ func (s *checkedReplySlot) complete(reply []byte, err error) {
+ 	s.reply, s.err = reply, err
+ 	s.group.remaining--
+-	if s.group.remaining == 0 && s.group.done != nil {
+-		close(s.group.done)
++	if s.group.remaining == 0 {
++		if p := s.group.signal.Swap(&completedBatch); p != nil {
++			close(p.done)
++		}
+ 	}
+ }
+
+@@ -230,11 +250,19 @@
+ // to the event queue first and leaves the caller with a nil reply and error.
+ func (c Cookie) Reply() ([]byte, error) {
+ 	if c.batch != nil {
++		p := c.batch.group.completion()
++		if p == &completedBatch {
++			return c.batch.reply, c.batch.err
++		}
+ 		select {
+-		case <-c.batch.group.done:
++		case <-p.done:
+ 			return c.batch.reply, c.batch.err
+ 		case <-c.conn.doneRead:
+-			return nil, io.EOF
++			// Preserve a complete batch even if the reader closed immediately after it.
++			if c.batch.group.signal.Load() != &completedBatch {
++				return nil, io.EOF
++			}
++			return c.batch.reply, c.batch.err
+ 		}
+ 	}
+ 	if !c.expectsReply {
+diff --git a/xgb/mixed_writes_test.go b/xgb/mixed_writes_test.go
+--- a/xgb/mixed_writes_test.go
++++ b/xgb/mixed_writes_test.go
+@@ -6,6 +6,7 @@
+ 	"io"
+ 	"net"
+ 	"testing"
++	"testing/synctest"
+ 	"time"
+ )
+
+@@ -438,3 +439,35 @@
+ 		t.Fatalf("partial fence: used %v errors %v and %v", used, first, second)
+ 	}
+ }
++
++func TestCheckedBatchReadersAtDisconnect(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		c := &Conn{doneRead: make(chan struct{})}
++		batch := c.NewCheckedReplyBatch(2)
++		partial := c.NewCheckedReplyBatch(2)
++		rejected := errors.New("rejected")
++		batch.slots[0].complete([]byte{42}, nil)
++		partial.slots[0].complete([]byte{42}, nil)
++		verify := func() {
++			if data, err := batch.Cookie(0).Reply(); err != nil || len(data) != 1 || data[0] != 42 {
++				t.Errorf("completed reply: %v, %v", data, err)
++			}
++			if data, err := batch.Cookie(1).Reply(); !errors.Is(err, rejected) || data != nil {
++				t.Errorf("checked error: %v, %v", data, err)
++			}
++			if data, err := partial.Cookie(0).Reply(); !errors.Is(err, io.EOF) || data != nil {
++				t.Errorf("incomplete group: %v, %v", data, err)
++			}
++		}
++		done := make(chan struct{}, 2)
++		for range 2 {
++			go func() { verify(); done <- struct{}{} }()
++		}
++		synctest.Wait()
++		batch.slots[1].complete(nil, rejected)
++		close(c.doneRead)
++		<-done
++		<-done
++		verify()
++	})
++}

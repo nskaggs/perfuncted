@@ -4,52 +4,47 @@ import (
 	"context"
 	"encoding/binary"
 	"image"
-	"math"
 )
 
-// templateRank stores a position as a compact linear offset into the candidate
-// grid. Equal floating-point confidence scores rank by the original y/x scan
-// order. The capture size limit ensures positions fit in uint32.
-type templateRank struct {
-	confidence float64
-	index      uint32
+// A row-major position in a 16-Mpixel capture fits in 24 bits.
+// Even a fully opaque 2-Mpixel template loses at most 2^21 * 255 * 765
+// units. That fits in 39 bits and consecutive losses give distinct float64
+// confidence values. Lower loss wins, then earlier position.
+const templateIndexBits = 24
+
+type templateRank uint64
+
+func rankTemplate(loss uint64, index int) templateRank {
+	return templateRank(loss<<templateIndexBits | uint64(index))
 }
 
-// betterTemplateRank implements descending confidence and ascending y/x.
-func betterTemplateRank(a, b templateRank) bool {
-	if a.confidence != b.confidence {
-		return a.confidence > b.confidence
-	}
-	return a.index < b.index
-}
+func (r templateRank) loss() uint64 { return uint64(r) >> templateIndexBits }
+func (r templateRank) index() int   { return int(r & (1<<templateIndexBits - 1)) }
 
-// templateRankHeap retains the best N placements with its WORST element at
-// the root. Consequently a new placement can be rejected in O(1), or admitted
-// in O(log N), without retaining every qualifying pixel.
+// templateRankHeap collects a bounded prefix. Build the worst-first heap once
+// the prefix fills, when replacements first need its worst retained score.
 type templateRankHeap []templateRank
 
-func (h templateRankHeap) pushTop(candidate templateRank, limit int) templateRankHeap {
+func (h templateRankHeap) pushTop(ctx context.Context, candidate templateRank, limit int) (templateRankHeap, error) {
 	if len(h) == limit {
-		if !betterTemplateRank(candidate, h[0]) {
-			return h
+		if candidate >= h[0] {
+			return h, nil
 		}
 		h[0] = candidate
 		h.down(0, false)
-		return h
+		return h, nil
 	}
-	if h == nil {
-		h = make(templateRankHeap, 0, min(limit, 4096))
+	if len(h) == cap(h) {
+		// Grow toward the overlap bound without retaining extra placements.
+		next := make(templateRankHeap, len(h), min(limit, max(4096, 2*cap(h))))
+		copy(next, h)
+		h = next
 	}
 	h = append(h, candidate)
-	for i := len(h) - 1; i > 0; {
-		parent := (i - 1) / 2
-		if !betterTemplateRank(h[parent], h[i]) {
-			break
-		}
-		h[parent], h[i] = h[i], h[parent]
-		i = parent
+	if len(h) == limit {
+		return h, h.build(ctx, false)
 	}
-	return h
+	return h, nil
 }
 
 // down works for the worst-first retention heap and the best-first extraction
@@ -62,13 +57,13 @@ func (h templateRankHeap) down(i int, bestFirst bool) {
 		}
 		child := left
 		if right := left + 1; right < len(h) {
-			if (bestFirst && betterTemplateRank(h[right], h[left])) ||
-				(!bestFirst && betterTemplateRank(h[left], h[right])) {
+			if (bestFirst && h[right] < h[left]) ||
+				(!bestFirst && h[left] < h[right]) {
 				child = right
 			}
 		}
-		if (bestFirst && !betterTemplateRank(h[child], h[i])) ||
-			(!bestFirst && !betterTemplateRank(h[i], h[child])) {
+		if (bestFirst && h[child] >= h[i]) ||
+			(!bestFirst && h[i] >= h[child]) {
 			return
 		}
 		h[i], h[child] = h[child], h[i]
@@ -76,14 +71,14 @@ func (h templateRankHeap) down(i int, bestFirst bool) {
 	}
 }
 
-func (h templateRankHeap) buildBestFirst(ctx context.Context) error {
+func (h templateRankHeap) build(ctx context.Context, bestFirst bool) error {
 	for i := len(h)/2 - 1; i >= 0; i-- {
 		if i%1024 == 0 {
 			if err := contextErr(ctx); err != nil {
 				return err
 			}
 		}
-		h.down(i, true)
+		h.down(i, bestFirst)
 	}
 	return contextErr(ctx)
 }
@@ -135,10 +130,11 @@ func collectTemplateMatches(ctx context.Context, source *image.NRGBA, samples []
 	columns := g.sourceW - g.referenceW + 1
 	rows := g.sourceH - g.referenceH + 1
 	limit := templateRetentionLimit(g, maxResults)
-	var heap templateRankHeap
+	// Sparse matches can stay on the stack through final suppression.
+	var initial [64]templateRank
+	heap := templateRankHeap(initial[:0:min(limit, len(initial))])
 	maxDiff := float64(weightSum) * 3 * 255
 	budget := templatePruneBudget(minConfidence, maxDiff)
-	floor := -1.0
 	const cancelStride = 128
 scan:
 	for y := 0; y < rows; y++ {
@@ -162,26 +158,24 @@ scan:
 			if confidence < minConfidence {
 				continue
 			}
-			heap = heap.pushTop(templateRank{confidence: confidence, index: uint32(y*columns + x)}, limit)
-			if len(heap) == limit && heap[0].confidence > floor {
-				floor = heap[0].confidence
-				if floor == 1 {
+			heap, err = heap.pushTop(ctx, rankTemplate(diff, y*columns+x), limit)
+			if err != nil {
+				return nil, err
+			}
+			if len(heap) == limit {
+				worst := heap[0].loss()
+				if worst == 0 {
 					break scan
 				}
-				// The stored score came from an integer loss. The bounded
-				// denominator keeps the round-trip error below half a unit.
-				// Later ties lose, so require a strictly smaller loss.
-				budget = uint64(math.Round((1-floor)*maxDiff)) - 1
+				// Later ties lose, so only a smaller loss can enter the heap.
+				budget = worst - 1
 			}
 		}
 	}
 	if err := contextErr(ctx); err != nil {
 		return nil, err
 	}
-	if err := heap.buildBestFirst(ctx); err != nil {
-		return nil, err
-	}
-	return extractTemplateMatches(ctx, heap, g, columns, maxResults)
+	return extractTemplateMatches(ctx, heap, g, columns, maxResults, maxDiff)
 }
 
 // Equal perfect scores rank in scan order, so exact matches can apply greedy
@@ -320,7 +314,10 @@ func equalTemplatePixelBlock(pixels []byte, start int, samples []templateSample)
 
 // extractTemplateMatches consumes retained placements in exact priority order,
 // applying the same greedy overlap policy as repeated best-match scans.
-func extractTemplateMatches(ctx context.Context, heap templateRankHeap, g templateGeometry, columns, maxResults int) ([]TemplateMatch, error) {
+func extractTemplateMatches(ctx context.Context, heap templateRankHeap, g templateGeometry, columns, maxResults int, maxDiff float64) ([]TemplateMatch, error) {
+	if err := heap.build(ctx, true); err != nil {
+		return nil, err
+	}
 	matches := make([]TemplateMatch, 0, min(maxResults, len(heap)))
 	for len(heap) > 0 && len(matches) < maxResults {
 		if err := contextErr(ctx); err != nil {
@@ -328,7 +325,8 @@ func extractTemplateMatches(ctx context.Context, heap templateRankHeap, g templa
 		}
 		var candidate templateRank
 		candidate, heap = heap.popBest()
-		x, y := int(candidate.index)%columns, int(candidate.index)/columns
+		index := candidate.index()
+		x, y := index%columns, index/columns
 		rect := templateScreenRect(x, y, g)
 		overlaps := false
 		for _, earlier := range matches {
@@ -338,7 +336,7 @@ func extractTemplateMatches(ctx context.Context, heap templateRankHeap, g templa
 			}
 		}
 		if !overlaps {
-			matches = append(matches, TemplateMatch{Rect: rect, Confidence: candidate.confidence})
+			matches = append(matches, TemplateMatch{Rect: rect, Confidence: 1 - float64(candidate.loss())/maxDiff})
 		}
 	}
 	if err := contextErr(ctx); err != nil {

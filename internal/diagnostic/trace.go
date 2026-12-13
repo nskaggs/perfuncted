@@ -39,7 +39,18 @@ func (t *Tracer) Tracef(action, format string, args ...any) {
 		msg.WriteByte(' ')
 		fmt.Fprintf(&msg, format, args...)
 	}
-	text := strings.TrimSpace(msg.String())
+	t.emit(action, strings.TrimSpace(msg.String()))
+}
+
+// TraceOperation records a literal operation name without formatting arguments.
+func (t *Tracer) TraceOperation(action, operation string) {
+	if t == nil || (t.w == nil && t.logger == nil) {
+		return
+	}
+	t.emit(action, strings.TrimSpace(action+" "+operation))
+}
+
+func (t *Tracer) emit(action, text string) {
 
 	t.outputMu.Lock()
 	t.historyMu.Lock()

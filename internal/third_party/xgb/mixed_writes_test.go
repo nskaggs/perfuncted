@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -282,4 +283,191 @@ func TestCheckedPropertyNotifications(t *testing.T) {
 	if closed.NotifyProperty(7, 9) != nil {
 		t.Fatal("registered after reader exit")
 	}
+}
+
+func TestInlineWideBatchPreservesPendingVoid(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	if err := server.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := postNewConn(&Conn{conn: client, inlineResponses: true, replyOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Abort()
+
+	// The pending void and batch still fit without a synchronization request.
+	const count = 62
+	go func() {
+		var wire [(count + 1) * 4]byte
+		if _, err := io.ReadFull(server, wire[:]); err != nil || wire[0] != 127 {
+			server.Close()
+			return
+		}
+		for i := range count {
+			var reply [32]byte
+			reply[0] = 1
+			Put16(reply[2:], uint16(i+2))
+			if _, err := server.Write(reply[:]); err != nil {
+				return
+			}
+		}
+	}()
+	pending := c.NewCookie(true, false)
+	c.NewRequest([]byte{127, 0, 1, 0}, pending)
+	var requests [count * 4]byte
+	for i := range count {
+		copy(requests[i*4:], []byte{43, 0, 1, 0})
+	}
+	batch := c.NewCheckedReplyBatch(count)
+	c.NewRequestBatch(requests[:], batch)
+	for i := count - 1; i >= 0; i-- {
+		reply, err := batch.Cookie(i).Reply()
+		if err != nil || len(reply) != 32 || Get16(reply[2:]) != uint16(i+2) {
+			t.Fatalf("batch reply %d: %v, %v", i, reply, err)
+		}
+	}
+	if err := pending.Check(); err != nil {
+		t.Fatalf("pending void: %v", err)
+	}
+}
+
+func TestInlineVoidAcrossSequenceWrap(t *testing.T) {
+	for _, mode := range []string{"complete", "missing", "partial", "unexpected-void-reply"} {
+		t.Run(mode, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer server.Close()
+			if err := server.SetDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			c, err := postNewConn(&Conn{conn: client, inlineResponses: true, replyOnly: true, sequence: 65534})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Abort()
+			version := c.TrackProperties(42, 88)
+			go func() {
+				defer server.Close()
+				var request [12]byte
+				if _, err := io.ReadFull(server, request[:]); err != nil {
+					return
+				}
+				// A property change may arrive between the void and its fence.
+				var packet [96]byte
+				packet[0] = 28
+				Put32(packet[4:], 42)
+				Put32(packet[8:], 88)
+				packet[32], packet[64] = 1, 1
+				Put16(packet[66:], 1)
+				wire := packet[:]
+				switch mode {
+				case "missing":
+					wire = append(packet[:32], packet[64:]...)
+				case "partial":
+					wire = packet[:95]
+				case "unexpected-void-reply":
+					Put16(packet[34:], 65535)
+				}
+				_, _ = server.Write(wire)
+			}()
+			var results [3]InlineReply
+			if !c.ReadInlineBatchAfterVoid([]byte{127, 0, 1, 0, 43, 0, 1, 0, 43, 0, 1, 0}, results[:]) || version.Current() != 1 {
+				t.Fatal("missing checked batch or property change")
+			}
+			for i, result := range results {
+				if mode != "complete" {
+					if !errors.Is(result.Err, io.EOF) {
+						t.Fatalf("partial result at %d, error %v", i, result.Err)
+					}
+					continue
+				}
+				if result.Err != nil || i > 0 && (result.Header[0] != 1 || Get16(result.Header[2:]) != uint16(i-1)) {
+					t.Fatalf("reply %d = %+v", i, result)
+				}
+			}
+		})
+	}
+}
+
+func TestInlineVoidPairSequence(t *testing.T) {
+	for mask := 0; mask < 4; mask++ {
+		var results [3]InlineReply
+		batch := inlineReadBatch{next: 65535, voids: 2, replies: results[:]}
+		for i, seq := range []uint16{65535, 0} {
+			if mask&(1<<i) != 0 && batch.take(seq, true) != &results[i] {
+				t.Fatalf("error mask %d assigned to wrong request at %d", mask, i)
+			}
+		}
+		if batch.take(1, false) != &results[2] || len(batch.replies) != 0 {
+			t.Fatalf("fence lost after error mask %d", mask)
+		}
+	}
+	for _, seq := range []uint16{65534, 65535, 0, 2} {
+		var results [3]InlineReply
+		batch := inlineReadBatch{next: 65535, voids: 2, replies: results[:]}
+		if batch.take(seq, false) != nil {
+			t.Fatalf("accepted invalid fence at %d", seq)
+		}
+	}
+}
+
+func TestInlineVoidPairNeedsCompleteFence(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	if err := server.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := postNewConn(&Conn{conn: client, inlineResponses: true, replyOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Abort()
+	go func() {
+		defer server.Close()
+		var requests [12]byte
+		if _, err := io.ReadFull(server, requests[:]); err != nil {
+			return
+		}
+		var reply [31]byte
+		reply[0] = 1
+		Put16(reply[2:], 3)
+		_, _ = server.Write(reply[:])
+	}()
+	first, second, used := c.TryCheckVoidPair([]byte{127, 0, 1, 0, 127, 0, 1, 0})
+	if !used || !errors.Is(first, io.EOF) || !errors.Is(second, io.EOF) {
+		t.Fatalf("partial fence: used %v errors %v and %v", used, first, second)
+	}
+}
+
+func TestCheckedBatchReadersAtDisconnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &Conn{doneRead: make(chan struct{})}
+		batch := c.NewCheckedReplyBatch(2)
+		partial := c.NewCheckedReplyBatch(2)
+		rejected := errors.New("rejected")
+		batch.slots[0].complete([]byte{42}, nil)
+		partial.slots[0].complete([]byte{42}, nil)
+		verify := func() {
+			if data, err := batch.Cookie(0).Reply(); err != nil || len(data) != 1 || data[0] != 42 {
+				t.Errorf("completed reply: %v, %v", data, err)
+			}
+			if data, err := batch.Cookie(1).Reply(); !errors.Is(err, rejected) || data != nil {
+				t.Errorf("checked error: %v, %v", data, err)
+			}
+			if data, err := partial.Cookie(0).Reply(); !errors.Is(err, io.EOF) || data != nil {
+				t.Errorf("incomplete group: %v, %v", data, err)
+			}
+		}
+		done := make(chan struct{}, 2)
+		for range 2 {
+			go func() { verify(); done <- struct{}{} }()
+		}
+		synctest.Wait()
+		batch.slots[1].complete(nil, rejected)
+		close(c.doneRead)
+		<-done
+		<-done
+		verify()
+	})
 }

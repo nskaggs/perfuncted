@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
@@ -15,6 +16,27 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"golang.org/x/sys/unix"
 )
+
+// Publish and verify under the same interrupt as the private setup.
+// Detach it before handing the live connection back to the owner.
+func publishVerifiedOwner(op *wl.UnpublishedOperation, session *wl.Session, requests []byte, publisher, observer *clipboardOwnerDevice, source *clipboardOwnerSource) (err error) {
+	defer func() {
+		op.Stop()
+		if canceled := op.Err(); canceled != nil {
+			err = canceled
+		}
+	}()
+	if err := session.RoundTripUnpublished(op, requests, nil); err != nil {
+		return err
+	}
+	if publisher.err != nil {
+		return publisher.err
+	}
+	if source.canceled {
+		return errors.New("clipboard owner: selection was replaced during setup")
+	}
+	return verifyOwnerSelection(op, session, publisher, observer, source)
+}
 
 // Verify the actual source, even when the previous selection contained the
 // same bytes. A different device may see the new offer on the same connection.
@@ -69,7 +91,7 @@ func verifyOwnerSelection(ctx context.Context, session *wl.Session, publisher, o
 }
 
 func observeOwnerContents(ctx context.Context, socket string, pid uint32, source *clipboardOwnerSource) bool {
-	session, err := wl.NewOwnedFilteredSessionContext(ctx, socket, clipboardRegistryInterfaces[:]...)
+	session, err := clipboardGlobals.OpenContext(ctx, socket)
 	if err != nil {
 		return false
 	}
@@ -97,23 +119,18 @@ func observeOwnerContents(ctx context.Context, socket string, pid uint32, source
 func checkOwnerTransfer(ctx context.Context, session *wl.Session, offer uint32, source *clipboardOwnerSource) bool {
 	// Keep atomic writes on a pipe. Above Linux PIPE_BUF the stream can
 	// accept a larger first write while the verifier dispatches the fence.
-	open := os.Pipe
+	open := openClipboardPipe
 	if len(source.data) > 4096 {
 		open = openClipboardStream
 	}
-	var matched bool
-	err := receiveWaylandClipboardData(ctx, session.RoundTripUnpublished, offer, waylandClipboardUTF8, open, func(writer *os.File) error {
+	return matchClipboardOffer(ctx, session, offer, open, func(writer int) error {
 		var info unix.Stat_t
-		if err := unix.Fstat(int(writer.Fd()), &info); err != nil {
+		if err := unix.Fstat(writer, &info); err != nil {
 			return err
 		}
 		source.probeIdentity.Store(&clipboardProbeIdentity{device: info.Dev, inode: info.Ino})
 		return nil
-	}, func(reader *os.File) error {
-		matched = waylandClipboardMatches(reader, source.data)
-		return nil
-	})
-	return err == nil && matched
+	}, source.data)
 }
 
 // TryVerifiedWaylandOwner handles an exact CLI Set once the authenticated
@@ -132,8 +149,8 @@ func TryVerifiedWaylandOwner(ctx context.Context, rt env.Runtime, text string) (
 	if err := ctx.Err(); err != nil {
 		return true, err
 	}
-	identity, err := os.Stat(socket)
-	if err != nil || identity.Mode()&os.ModeSocket == 0 {
+	identity := wl.IdentifySocket(socket)
+	if identity == nil {
 		return false, nil
 	}
 	if _, copyLookupErr := executil.LookPath("wl-copy"); copyLookupErr != nil {
@@ -142,8 +159,8 @@ func TryVerifiedWaylandOwner(ctx context.Context, rt env.Runtime, text string) (
 	if _, pasteLookupErr := executil.LookPath("wl-paste"); pasteLookupErr != nil {
 		return false, nil
 	}
-	owner := &extCmdClipboard{nativeOwnerExecutable: executable, waylandSocket: socket, env: rt.ExecEnv()}
-	command, done, ready := owner.startNativeWaylandOwner(ctx, nil, func() {}, "--verify")
+	args := []string{executable, WaylandOwnerCommand, socket, "--verify"}
+	process, ready := startNativeClipboardOwner(args, rt.ExecEnvWithDefault("GOMAXPROCS", "1"), nil)
 	if ready == nil {
 		return false, nil
 	}
@@ -154,12 +171,11 @@ func TryVerifiedWaylandOwner(ctx context.Context, rt env.Runtime, text string) (
 			handled, result = true, errors.Join(result, cancelErr)
 			retain = false
 		}
-		if !retain {
-			stopClipboardOwner(command, done)
-		}
+		finishDirectOwner(ctx, process, retain)
 	}()
 
-	check, cancel := waylandReadinessContext(ctx)
+	// Direct publication has no child reaper to cancel a separate wait.
+	check, cancel := contextutil.WithTimeoutFallback(ctx, time.Second)
 	defer cancel()
 	deadline, _ := check.Deadline()
 	if ready.SetDeadline(deadline) != nil {
@@ -177,8 +193,7 @@ func TryVerifiedWaylandOwner(ctx context.Context, rt env.Runtime, text string) (
 	if _, responseErr := io.ReadFull(ready, response[:]); responseErr != nil || response[0] != clipboardOwnerPublish {
 		return false, nil
 	}
-	current, err := os.Stat(socket)
-	if err != nil || !os.SameFile(identity, current) || check.Err() != nil {
+	if !identity.Matches(socket) || check.Err() != nil {
 		return false, nil
 	}
 
@@ -190,14 +205,11 @@ func TryVerifiedWaylandOwner(ctx context.Context, rt env.Runtime, text string) (
 	if _, ackErr := io.ReadFull(ready, response[:]); ackErr != nil || response[0] != 1 {
 		return true, errors.Join(errors.New("clipboard set: native owner did not verify selection"), check.Err(), ackErr)
 	}
-	current, err = os.Stat(socket)
-	if err != nil || !os.SameFile(identity, current) {
+	if !identity.Matches(socket) {
 		return true, errors.New("clipboard set: compositor socket changed")
 	}
-	select {
-	case <-done:
+	if !directOwnerAlive(process) {
 		return true, errors.New("clipboard set: owner exited during publication")
-	default:
 	}
 	if err := check.Err(); err != nil {
 		return true, err

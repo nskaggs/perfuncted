@@ -327,6 +327,9 @@ func (w *Target) Title() string {
 	}
 	w.mu.RLock()
 	defer w.mu.RUnlock()
+	if w.snapshot == nil {
+		return w.initial.Title
+	}
 	return w.snapshot.Title
 }
 
@@ -341,7 +344,10 @@ func (w *Target) CachedInfo() window.Info {
 	}
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	return w.snapshot
+	if w.snapshot == nil {
+		return w.initial
+	}
+	return *w.snapshot
 }
 
 // Info refreshes and returns authoritative window state.
@@ -357,7 +363,12 @@ func (w *Target) Info(ctx context.Context) (window.Info, error) {
 		return window.Info{}, err
 	}
 	w.mu.Lock()
-	w.snapshot = info
+	if w.snapshot != nil {
+		*w.snapshot = info
+	} else if info != w.initial {
+		w.snapshot = new(window.Info)
+		*w.snapshot = info
+	}
 	w.mu.Unlock()
 	return info, nil
 }
@@ -397,7 +408,7 @@ func (w *Target) readAndValidateIdentity(ctx context.Context, read func(context.
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return window.Info{}, ctxErr
 	}
-	info, err := read(ctx, w.native)
+	info, err := read(ctx, w.initial.NativeID)
 	// A backend may acknowledge a read after caller cancellation. Do not
 	// expose private window data or mutate the cached handle in that case.
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -412,7 +423,7 @@ func (w *Target) readAndValidateIdentity(ctx context.Context, read func(context.
 	if !SameIdentity(info, w.initial) {
 		return window.Info{}, ErrIdentityChanged
 	}
-	info.NativeID = w.native
+	info.NativeID = w.initial.NativeID
 	return info, nil
 }
 
@@ -461,7 +472,7 @@ func (w *Target) Activate(ctx context.Context) error {
 		return w.mutateMatchingKWin(ctx, "activate", kwin.ActivateMatchingWindow)
 	}
 	return w.mutate(ctx, backend, "activate", func(ctx context.Context) error {
-		return backend.ActivateByID(ctx, w.native)
+		return backend.ActivateByID(ctx, w.initial.NativeID)
 	})
 }
 
@@ -478,10 +489,16 @@ func (w *Target) mutateMatchingKWin(ctx context.Context, operation string, apply
 	return nil
 }
 
-func (w *Target) mutateMatchingGeometry(ctx context.Context, operation string, x, y int, apply func(context.Context, string, int, int, func(window.Info) error) error) error {
+func (w *Target) mutateMatchingGeometry(ctx context.Context, operation string, apply func(context.Context) error) error {
 	ctx, cancel := w.owner.gate.BackendContext(ctx)
 	defer cancel()
-	err := apply(ctx, w.native, x, y, func(info window.Info) error {
+	return w.owner.mutationResult(ctx, operation, apply(ctx))
+}
+
+// Bind validation at the concrete call site. Neither backend retains the
+// callback or the target after the checked mutation returns.
+func (w *Target) geometryValidator(ctx context.Context) func(window.Info) error {
+	return func(info window.Info) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -492,8 +509,7 @@ func (w *Target) mutateMatchingGeometry(ctx context.Context, operation string, x
 			return ErrIdentityChanged
 		}
 		return nil
-	})
-	return w.owner.mutationResult(ctx, operation, err)
+	}
 }
 
 // Move positions the window at x and y. Negative coordinates are valid for a
@@ -515,13 +531,17 @@ func (w *Target) Move(ctx context.Context, x int, y int) error {
 		})
 	}
 	if sway, ok := backend.(*window.SwayManager); ok {
-		return w.mutateMatchingGeometry(ctx, "move", x, y, sway.MoveWindowIf)
+		return w.mutateMatchingGeometry(ctx, "move", func(ctx context.Context) error {
+			return sway.MoveWindowIf(ctx, w.initial.NativeID, x, y, w.geometryValidator(ctx))
+		})
 	}
 	if x11, ok := backend.(*window.X11Backend); ok {
-		return w.mutateMatchingGeometry(ctx, "move", x, y, x11.MoveWindowIf)
+		return w.mutateMatchingGeometry(ctx, "move", func(ctx context.Context) error {
+			return x11.MoveWindowIf(ctx, w.initial.NativeID, x, y, w.geometryValidator(ctx))
+		})
 	}
 	return w.mutate(ctx, backend, "move", func(ctx context.Context) error {
-		return backend.MoveByID(ctx, w.native, x, y)
+		return backend.MoveByID(ctx, w.initial.NativeID, x, y)
 	})
 }
 
@@ -549,13 +569,17 @@ func (w *Target) Resize(
 		})
 	}
 	if sway, ok := backend.(*window.SwayManager); ok {
-		return w.mutateMatchingGeometry(ctx, "resize", width, height, sway.ResizeWindowIf)
+		return w.mutateMatchingGeometry(ctx, "resize", func(ctx context.Context) error {
+			return sway.ResizeWindowIf(ctx, w.initial.NativeID, width, height, w.geometryValidator(ctx))
+		})
 	}
 	if x11, ok := backend.(*window.X11Backend); ok {
-		return w.mutateMatchingGeometry(ctx, "resize", width, height, x11.ResizeWindowIf)
+		return w.mutateMatchingGeometry(ctx, "resize", func(ctx context.Context) error {
+			return x11.ResizeWindowIf(ctx, w.initial.NativeID, width, height, w.geometryValidator(ctx))
+		})
 	}
 	return w.mutate(ctx, backend, "resize", func(ctx context.Context) error {
-		return backend.ResizeByID(ctx, w.native, width, height)
+		return backend.ResizeByID(ctx, w.initial.NativeID, width, height)
 	})
 }
 
@@ -571,7 +595,7 @@ func (w *Target) Close(ctx context.Context) error {
 	if sway, ok := backend.(*window.SwayManager); ok {
 		backendCtx522, cancel := w.owner.gate.BackendContext(ctx)
 		defer cancel()
-		err := sway.CloseWindowIf(backendCtx522, w.native, func(info window.Info) error {
+		err := sway.CloseWindowIf(backendCtx522, w.initial.NativeID, func(info window.Info) error {
 			if err := w.owner.gate.EnsureOpen(); err != nil {
 				return err
 			}
@@ -583,7 +607,7 @@ func (w *Target) Close(ctx context.Context) error {
 		return w.owner.mutationResult(backendCtx522, "close", err)
 	}
 	return w.mutate(ctx, backend, "close", func(ctx context.Context) error {
-		return backend.CloseWindowByID(ctx, w.native)
+		return backend.CloseWindowByID(ctx, w.initial.NativeID)
 	})
 }
 
@@ -597,7 +621,7 @@ func (w *Target) Minimize(ctx context.Context) error {
 		return w.mutateMatchingKWin(ctx, "minimize", kwin.MinimizeMatchingWindow)
 	}
 	return w.mutate(ctx, backend, "minimize", func(ctx context.Context) error {
-		return backend.MinimizeByID(ctx, w.native)
+		return backend.MinimizeByID(ctx, w.initial.NativeID)
 	})
 }
 
@@ -611,7 +635,7 @@ func (w *Target) Maximize(ctx context.Context) error {
 		return w.mutateMatchingKWin(ctx, "maximize", kwin.MaximizeMatchingWindow)
 	}
 	return w.mutate(ctx, backend, "maximize", func(ctx context.Context) error {
-		return backend.MaximizeByID(ctx, w.native)
+		return backend.MaximizeByID(ctx, w.initial.NativeID)
 	})
 }
 
@@ -638,7 +662,7 @@ func (w *Target) setFullscreen(ctx context.Context, enabled bool) error {
 	if sway, ok := backend.(*window.SwayManager); ok {
 		backendCtx, cancel := w.owner.gate.BackendContext(ctx)
 		defer cancel()
-		err := sway.SetFullscreenIf(backendCtx, w.native, enabled, func(info window.Info) error {
+		err := sway.SetFullscreenIf(backendCtx, w.initial.NativeID, enabled, func(info window.Info) error {
 			if err := backendCtx.Err(); err != nil {
 				return err
 			}
@@ -654,9 +678,9 @@ func (w *Target) setFullscreen(ctx context.Context, enabled bool) error {
 	}
 	return w.mutate(ctx, backend, "fullscreen", func(ctx context.Context) error {
 		if enabled {
-			return backend.FullscreenByID(ctx, w.native)
+			return backend.FullscreenByID(ctx, w.initial.NativeID)
 		}
-		return backend.UnfullscreenByID(ctx, w.native)
+		return backend.UnfullscreenByID(ctx, w.initial.NativeID)
 	})
 }
 
@@ -670,7 +694,7 @@ func (w *Target) Restore(ctx context.Context) error {
 		return w.mutateMatchingKWin(ctx, "restore", kwin.RestoreMatchingWindow)
 	}
 	return w.mutate(ctx, backend, "restore", func(ctx context.Context) error {
-		return backend.RestoreByID(ctx, w.native)
+		return backend.RestoreByID(ctx, w.initial.NativeID)
 	})
 }
 
@@ -710,16 +734,15 @@ func (o *Owner) CheckAvailable(op string) error {
 // session-identity proof used when coordinating other capabilities.
 type Target struct {
 	owner    *ownerState
-	native   string
 	mu       sync.RWMutex
 	initial  window.Info
-	snapshot window.Info
+	snapshot *window.Info // Allocated on the first refresh that changes the discovery snapshot.
 }
 
-func (o *Owner) Target(info window.Info) *Target {
-	native := info.StableID()
-	info.NativeID = native
-	return &Target{owner: o.ownerState, native: native, initial: info, snapshot: info}
+// Target returns a fresh value for embedding in a handle. Never copy it after first use.
+func (o *Owner) Target(info window.Info) Target {
+	info.NativeID = info.StableID()
+	return Target{owner: o.ownerState, initial: info}
 }
 
 func (o *Owner) discoveryLister(ctx context.Context, match window.Match) func(context.Context) ([]window.Info, error) {
@@ -740,7 +763,9 @@ func (o *Owner) discoveryLister(ctx context.Context, match window.Match) func(co
 	return list
 }
 
-func (o *Owner) Discover(ctx context.Context, match window.Match) ([]*Target, error) {
+// Discover binds matches directly to the caller's handle type. The result is
+// released to the caller only after the final context and session checks.
+func Discover[T any](ctx context.Context, o *Owner, match window.Match, bind func(window.Info) T) ([]T, error) {
 	if err := match.Validate(); err != nil {
 		return nil, errors.Join(capability.ErrInvalidArgument, err)
 	}
@@ -760,10 +785,23 @@ func (o *Owner) Discover(ctx context.Context, match window.Match) ([]*Target, er
 	if err != nil {
 		return nil, o.gate.OperationError("discover", err)
 	}
-	targets := make([]*Target, 0, len(infos))
-	for _, info := range infos {
-		if match.Matches(info) {
-			targets = append(targets, o.Target(info))
+	// Only unfiltered discovery knows the exact number of handles up front.
+	// A narrow selection should not keep the full inventory's capacity.
+	targets := []T{}
+	if match == (window.Match{}) {
+		targets = make([]T, len(infos))
+		for i := range infos {
+			targets[i] = bind(infos[i])
+		}
+	} else {
+		matches := match.Matches
+		if match.TitleContains != "" && len(infos) > 1 {
+			matches = window.CompileMatch(match).Matches
+		}
+		for i := range infos {
+			if matches(infos[i]) {
+				targets = append(targets, bind(infos[i]))
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -778,7 +816,7 @@ func (w *Target) Native() string {
 	if w == nil {
 		return ""
 	}
-	return w.native
+	return w.initial.NativeID
 }
 
 // InitialInfo returns the immutable discovery evidence for this handle.

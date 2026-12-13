@@ -1,0 +1,35 @@
+diff --git a/xgb/xproto/serial.go b/xgb/xproto/serial.go
+--- a/xgb/xproto/serial.go
++++ b/xgb/xproto/serial.go
+@@ -96,3 +96,31 @@
+ 	c.NewRequestBatch(wire, replies)
+ 	return GetKeyboardMappingCookie{replies.Cookie(0)}, GetModifierMappingCookie{replies.Cookie(1)}, QueryPointerCookie{replies.Cookie(2)}
+ }
++
++// CreatePropertyWindow creates a private input-only window with property
++// notifications. On an idle inline connection the atom replies also fence
++// creation. A retry that already has its atoms needs a standalone fence.
++func CreatePropertyWindow(c *xgb.Conn, wid, parent Window, names []string, atoms []Atom) error {
++	if len(names) >= xgb.InlineReadLimit || len(atoms) != len(names) {
++		return fmt.Errorf("invalid property window atom batch")
++	}
++	wire := createWindowRequest(c, 0, wid, parent, 0, 0, 1, 1, 0, WindowClassInputOnly, 0, CwEventMask, []uint32{EventMaskPropertyChange})
++	if len(names) == 0 {
++		cookie := c.NewCookie(true, false)
++		c.NewRequest(wire, cookie)
++		return cookie.Check()
++	}
++	var storage [96]byte
++	wire = append(wire, internAtomRequests(storage[:], names)...)
++	var replies [xgb.InlineReadLimit]xgb.InlineReply
++	if !c.ReadInlineBatchAfterVoid(wire, replies[:1+len(names)]) {
++		return fmt.Errorf("property window requires an idle inline connection")
++	}
++	for i := range names {
++		if err := replies[i+1].Err; err != nil {
++			return err
++		}
++		atoms[i] = Atom(xgb.Get32(replies[i+1].Header[8:]))
++	}
++	return replies[0].Err
++}

@@ -78,6 +78,19 @@ func TestPreparedWaylandOwnerRequiresConnectionPermission(t *testing.T) {
 func TestWaylandOwnerDrainsAcceptedTransferAfterReplacement(t *testing.T) {
 	t.Run("external", func(t *testing.T) { checkOwnerDrain(t, false) })
 	t.Run("partial probe", func(t *testing.T) { checkOwnerDrain(t, true) })
+	t.Run("partial stream", func(t *testing.T) {
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader := os.NewFile(uintptr(fds[0]), "clipboard-reader")
+		defer reader.Close()
+		if err := unix.SetsockoptInt(fds[1], unix.SOL_SOCKET, unix.SO_SNDBUF, 4096); err != nil {
+			_ = unix.Close(fds[1])
+			t.Fatal(err)
+		}
+		checkAcceptedTransfer(t, reader, fds[1], waylandClipboardMedium, false)
+	})
 }
 
 func checkOwnerDrain(t *testing.T, probe bool) {
@@ -92,12 +105,17 @@ func checkOwnerDrain(t *testing.T, probe bool) {
 		_ = unix.Close(fds[1])
 		t.Fatal(err)
 	}
+	checkAcceptedTransfer(t, reader, fds[1], capacity, probe)
+}
+
+func checkAcceptedTransfer(t *testing.T, reader *os.File, writer, capacity int, probe bool) {
+	t.Helper()
 	data := bytes.Repeat([]byte("clipboard contents\n"), max(capacity, waylandClipboardMedium)/8+1)
 	source := &clipboardOwnerSource{data: data, transfers: make(chan struct{}, 32)}
 	if probe {
 		var info unix.Stat_t
-		if statErr := unix.Fstat(fds[1], &info); statErr != nil {
-			_ = unix.Close(fds[1])
+		if statErr := unix.Fstat(writer, &info); statErr != nil {
+			_ = unix.Close(writer)
 			t.Fatal(statErr)
 		}
 		source.probeIdentity.Store(&clipboardProbeIdentity{device: info.Dev, inode: info.Ino})
@@ -106,7 +124,7 @@ func checkOwnerDrain(t *testing.T, probe bool) {
 	request := make([]byte, 4+(len(mime)+3)&^3)
 	wl.PutUint32(request[:4], uint32(len(mime)))
 	copy(request[4:], mime)
-	source.onEvent(0, fds[1], request) // ownership of the write fd transfers here
+	source.Dispatch(0, writer, request) // ownership of the write fd transfers here
 
 	if source.probeServed != probe || source.probeIdentity.Load() != nil {
 		t.Fatalf("probe correlation: served=%v, want %v", source.probeServed, probe)
@@ -120,7 +138,7 @@ func checkOwnerDrain(t *testing.T, probe bool) {
 	if _, err := io.ReadFull(reader, first[:]); err != nil {
 		t.Fatal(err)
 	}
-	source.onEvent(1, -1, nil)
+	source.Dispatch(1, -1, nil)
 
 	var late [2]int
 	if err := unix.Pipe2(late[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
@@ -128,7 +146,7 @@ func checkOwnerDrain(t *testing.T, probe bool) {
 	}
 	lateReader := os.NewFile(uintptr(late[0]), "late-clipboard-reader")
 	defer lateReader.Close()
-	source.onEvent(0, late[1], request)
+	source.Dispatch(0, late[1], request)
 	if err := lateReader.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -157,5 +175,61 @@ func checkOwnerDrain(t *testing.T, probe bool) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("owner did not finish after the accepted transfer")
+	}
+}
+
+func TestWaylandOwnerMappingRequiresImmutableInput(t *testing.T) {
+	fd, err := unix.MemfdCreate("clipboard", unix.MFD_ALLOW_SEALING|unix.MFD_CLOEXEC)
+	if err != nil {
+		t.Skipf("no sealable memory file: %v", err)
+	}
+	f := os.NewFile(uintptr(fd), "clipboard")
+	defer f.Close()
+	if err = f.Truncate(mappedOwnerMinimum); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.WriteAt([]byte("ok"), 0); err != nil {
+		t.Fatal(err)
+	}
+	reject := func(size int64) {
+		t.Helper()
+		if data := mapOwnerInput(f, size); data != nil {
+			_ = unix.Munmap(data)
+			t.Fatal("mapped untrusted input")
+		}
+	}
+	reject(mappedOwnerMinimum)
+	for _, seal := range []int{unix.F_SEAL_SHRINK, unix.F_SEAL_GROW, unix.F_SEAL_WRITE} {
+		if _, err = unix.FcntlInt(f.Fd(), unix.F_ADD_SEALS, seal); err != nil {
+			t.Fatal(err)
+		}
+		if seal != unix.F_SEAL_WRITE {
+			reject(mappedOwnerMinimum)
+		}
+	}
+	reject(mappedOwnerMinimum + 1)
+	if _, err = f.Seek(1, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	reject(mappedOwnerMinimum)
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	copyFD, err := unix.Dup(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate := os.NewFile(uintptr(copyFD), "duplicate")
+	defer duplicate.Close()
+	data, mapped, err := readWaylandOwnerFile(f)
+	if err != nil || !mapped {
+		t.Fatalf("sealed input: mapped=%v err=%v", mapped, err)
+	}
+	defer func() { _ = unix.Munmap(data) }()
+	if off, seekErr := duplicate.Seek(0, io.SeekCurrent); seekErr != nil || off != mappedOwnerMinimum {
+		t.Fatalf("owner offset: %d, %v", off, seekErr)
+	}
+	if len(data) != mappedOwnerMinimum || string(data[:2]) != "ok" {
+		t.Fatal("input changed after closing descriptor")
 	}
 }

@@ -47,16 +47,14 @@ func (e *Event) Define(c *Context) {
 	c.Putln("}")
 	c.Putln("")
 
-	// Let's the XGB event loop read this event.
-	c.Putln("func init() {")
 	if c.protocol.isExt() {
-		c.Putln("xgb.NewExtEventFuncs[\"%s\"][%d] = %sNew",
-			c.protocol.ExtXName, e.Number, e.EvType())
+		fmt.Fprintf(&c.events, "{Offset: %d, New: %sNew},\n", e.Number, e.EvType())
 	} else {
+		c.Putln("func init() {")
 		c.Putln("xgb.NewEventFuncs[%d] = %sNew", e.Number, e.EvType())
+		c.Putln("}")
+		c.Putln("")
 	}
-	c.Putln("}")
-	c.Putln("")
 }
 
 func (e *Event) Read(c *Context) {
@@ -137,16 +135,14 @@ func (e *EventCopy) Define(c *Context) {
 	c.Putln("}")
 	c.Putln("")
 
-	// Let's the XGB event loop read this event.
-	c.Putln("func init() {")
 	if c.protocol.isExt() {
-		c.Putln("xgb.NewExtEventFuncs[\"%s\"][%d] = %sNew",
-			c.protocol.ExtXName, e.Number, e.EvType())
+		fmt.Fprintf(&c.events, "{Offset: %d, New: %sNew},\n", e.Number, e.EvType())
 	} else {
+		c.Putln("func init() {")
 		c.Putln("xgb.NewEventFuncs[%d] = %sNew", e.Number, e.EvType())
+		c.Putln("}")
+		c.Putln("")
 	}
-	c.Putln("}")
-	c.Putln("")
 }
 
 func (e *EventCopy) Read(c *Context) {

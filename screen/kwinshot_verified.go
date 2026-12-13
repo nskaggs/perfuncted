@@ -13,6 +13,8 @@ import (
 	"github.com/nskaggs/perfuncted/v2/output"
 )
 
+var kwinOutputGlobals = wl.RegistryFilter{Interfaces: kwinAreaFilter.Additional}
+
 type kwinRecognitionCapture struct{ backend *KWinShotBackend }
 
 // RecognitionCapture provides exact desktop captures on one untransformed
@@ -45,7 +47,7 @@ func (c kwinRecognitionCapture) GrabVerified(ctx context.Context, rect image.Rec
 	if !ok || transport.conn == nil {
 		return find.VerifiedTemplateCapture{}, fmt.Errorf("screen/kwin: no native capture connection: %w", find.ErrUnverifiedCaptureGeometry)
 	}
-	registry, err := wl.NewOwnedFilteredSessionContext(ctx, b.socket, "wl_output", "zxdg_output_manager_v1")
+	registry, err := kwinOutputGlobals.OpenContext(ctx, b.socket)
 	if err != nil {
 		return find.VerifiedTemplateCapture{}, fmt.Errorf("screen/kwin: topology source: %w: %w", find.ErrUnverifiedCaptureGeometry, err)
 	}

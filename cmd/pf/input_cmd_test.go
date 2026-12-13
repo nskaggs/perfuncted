@@ -1875,3 +1875,59 @@ func TestExactX11DragCoordinates(t *testing.T) {
 		t.Fatal("mixed session used X11 dispatch")
 	}
 }
+
+func TestHostGestureRequiresPlainX11Command(t *testing.T) {
+	t.Setenv("DISPLAY", ":99")
+	for _, key := range []string{"WAYLAND_DISPLAY", "WAYLAND_SOCKET", "PF_TRACE_ACTIONS", "PF_TRACE_DELAY", "PF_FORCE_INPUT"} {
+		t.Setenv(key, "")
+	}
+	// A canceled caller exercises command admission without opening a display.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, args := range [][]string{
+		{"drag", "--x1", "1", "--y1", "2", "--x2", "3", "--y2", "4"},
+		{"scroll", "right"},
+	} {
+		if handled, err := runHostGesture(ctx, io.Discard, args); !handled || !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled %q returned %v, %v", args, handled, err)
+		}
+		for key, value := range map[string]string{
+			"PF_TRACE_ACTIONS": "1", "PF_TRACE_DELAY": "1ms", "PF_FORCE_INPUT": "uinput",
+			"WAYLAND_DISPLAY": "wayland-1", "WAYLAND_SOCKET": "3",
+		} {
+			t.Setenv(key, value)
+			if handled, err := runHostGesture(ctx, io.Discard, args); handled || err != nil {
+				t.Fatalf("%s must leave %q to the session, got %v, %v", key, args, handled, err)
+			}
+			t.Setenv(key, "")
+		}
+	}
+}
+
+func TestKeyboardTextStdinBoundaries(t *testing.T) {
+	// Split a code point across the first two blocks and finish exactly at the limit.
+	exact := strings.Repeat("a", 512) + "界" + strings.Repeat("b", maxKeyboardTextBytes-516) + "\n"
+	if got, err := readKeyboardText(strings.NewReader(exact), nil, true); err != nil || got != exact {
+		t.Fatalf("exact input: got %d bytes, err=%v", len(got), err)
+	}
+	broken := io.MultiReader(strings.NewReader(exact[:513]), failedInputReader{})
+	if _, err := readKeyboardText(broken, nil, true); err == nil || !strings.Contains(err.Error(), "synthetic stdin read failure") {
+		t.Fatalf("error after a partial read: %v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), "stdin")
+	if err := os.WriteFile(path, []byte(exact), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err = f.Seek(512, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if got, readErr := readKeyboardText(f, nil, true); readErr != nil || got != exact[512:] {
+		t.Fatalf("positioned file: got %d bytes, err=%v", len(got), readErr)
+	}
+}

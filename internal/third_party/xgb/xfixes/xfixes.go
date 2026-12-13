@@ -11,9 +11,20 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
+var extension = xgb.Extension{Name: "XFIXES",
+	Events: []xgb.EventDecoder{
+		{Offset: 1, New: CursorNotifyEventNew},
+		{Offset: 0, New: SelectionNotifyEventNew},
+	},
+
+	Errors: []xgb.ErrorDecoder{
+		{Offset: 0, New: BadRegionErrorNew},
+	},
+}
+
 // Init must be called before using the XFIXES extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 6, "XFIXES").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -21,13 +32,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named XFIXES could be found on on the server.")
 	}
 
-	c.RegisterExtension("XFIXES", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["XFIXES"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["XFIXES"] = make(map[int]xgb.NewErrorFun)
 }
 
 // BadBadRegion is the error number for a BadBadRegion.
@@ -70,10 +76,6 @@ func (err BadRegionError) Error() string {
 	fieldVals = append(fieldVals, "NiceName: "+err.NiceName)
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", err.Sequence))
 	return "BadBadRegion {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["XFIXES"][0] = BadRegionErrorNew
 }
 
 type Barrier uint32
@@ -187,10 +189,6 @@ func (v CursorNotifyEvent) String() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("Timestamp: %d", v.Timestamp))
 	fieldVals = append(fieldVals, xgb.Sprintf("Name: %d", v.Name))
 	return "CursorNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtEventFuncs["XFIXES"][1] = CursorNotifyEventNew
 }
 
 const (
@@ -339,10 +337,6 @@ func (v SelectionNotifyEvent) String() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("Timestamp: %d", v.Timestamp))
 	fieldVals = append(fieldVals, xgb.Sprintf("SelectionTimestamp: %d", v.SelectionTimestamp))
 	return "SelectionNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtEventFuncs["XFIXES"][0] = SelectionNotifyEventNew
 }
 
 // Skipping definition for base type 'Bool'

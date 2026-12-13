@@ -24,12 +24,9 @@ type x11Observer struct {
 	stateStartup  *xgb.Conn
 }
 
-func openX11Observer(ctx context.Context, display string) (*x11Observer, error) {
-	if err := nativeX11Peer(display); err != nil {
-		return nil, err
-	}
+func openX11Observer(ctx context.Context, display string) (Observer, error) {
 	retain := contextutil.InputStateStartup(ctx)
-	conn, _, err := openXI2ConnectionFor(ctx, display, xi2StateQuery)
+	conn, err := openX11State(ctx, display)
 	if err != nil {
 		return nil, err
 	}
@@ -84,21 +81,30 @@ const (
 	xi2StateQuery
 )
 
+func openX11State(ctx context.Context, display string) (*xgb.Conn, error) {
+	if err := validateNativeX11Display(display); err != nil {
+		return nil, err
+	}
+	conn, _, err := openXI2ConnectionFor(ctx, display, xi2StateQuery, checkNativeX11Peer)
+	return conn, err
+}
+
 func openXI2Connection(ctx context.Context, display string) (*xgb.Conn, byte, error) {
-	return openXI2ConnectionFor(ctx, display, xi2Stream)
+	return openXI2ConnectionFor(ctx, display, xi2Stream, nil)
 }
 
 //nolint:gocyclo // stateful X11 extension negotiation includes independent failure boundaries
-func openXI2ConnectionFor(ctx context.Context, display string, mode xi2ConnectionMode) (*xgb.Conn, byte, error) {
+func openXI2ConnectionFor(ctx context.Context, display string, mode xi2ConnectionMode, check xgb.PeerCheck) (*xgb.Conn, byte, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, 0, ctxErr
 	}
-	open := xgb.NewConnDisplayInlineEventContext
+	var c *xgb.Conn
+	var err error
 	if mode == xi2StateQuery {
-		// Probes and state queries consume only checked replies on a private connection.
-		open = xgb.NewConnDisplayInlineRootContext
+		c, err = xgb.NewConnDisplayInlineRootContext(ctx, display, check)
+	} else {
+		c, err = xgb.NewConnDisplayInlineEventContext(ctx, display)
 	}
-	c, err := open(ctx, display)
 	if err != nil {
 		return nil, 0, classifyXI2ConnectionError(err)
 	}
@@ -117,15 +123,13 @@ func openXI2ConnectionFor(ctx context.Context, display string, mode xi2Connectio
 	}
 	// XWAYLAND is an explicit protocol identity extension. The peer-process
 	// check above additionally rejects older Xwayland lacking this extension.
-	waylandQuery, inputQuery := xproto.QueryExtensionPair(c, "XWAYLAND", "XInputExtension")
-	wayland, err := waylandQuery.Reply()
-	if err != nil {
+	wayland, extension, err := xproto.QueryExtensionPair(c, "XWAYLAND", "XInputExtension")
+	if wayland == nil {
 		return fail(fmt.Errorf("%w: XWAYLAND verification: %w", ErrObservationUnavailable, err))
 	}
 	if extensionErr := validateNativeX11Extension(wayland); extensionErr != nil {
 		return fail(extensionErr)
 	}
-	extension, err := inputQuery.Reply()
 	if err != nil {
 		return fail(fmt.Errorf("%w: XI2 query: %w", ErrObservationUnavailable, err))
 	}
@@ -133,18 +137,20 @@ func openXI2ConnectionFor(ctx context.Context, display string, mode xi2Connectio
 		return fail(ErrObservationUnsupported)
 	}
 	opcode := extension.MajorOpcode
-	query := make([]byte, 8)
+	var query [8]byte
 	query[0], query[1] = opcode, 47
 	xgb.Put16(query[2:4], 2)
 	xgb.Put16(query[4:6], 2)
 	xgb.Put16(query[6:8], 1)
-	ck := c.NewCookie(true, true)
-	c.NewRequest(query, ck)
-	reply, err := ck.Reply()
+	var version [1]xgb.InlineReply
+	if !c.ReadInlineBatch(query[:], version[:]) {
+		return fail(ErrObservationUnavailable)
+	}
+	err = version[0].Err
 	if err != nil {
 		return fail(fmt.Errorf("%w: XI2 version request: %w", ErrObservationUnavailable, err))
 	}
-	if len(reply) < 12 || xgb.Get16(reply[8:10]) < 2 {
+	if xgb.Get16(version[0].Header[8:10]) < 2 {
 		return fail(ErrObservationUnsupported)
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -168,8 +174,8 @@ func validateNativeX11Extension(reply *xproto.QueryExtensionReply) error {
 // Only an explicit X11 protocol authentication refusal is reported as
 // permission-denied; connectivity and ambiguous server failures are unavailable.
 func classifyXI2ConnectionError(err error) error {
-	if err == nil {
-		return nil
+	if err == nil || errors.Is(err, ErrObservationUnsupported) || errors.Is(err, ErrObservationUnavailable) {
+		return err
 	}
 	if strings.Contains(err.Error(), "x protocol authentication refused") {
 		return fmt.Errorf("%w: x11 authentication: %w", ErrObservationDenied, err)

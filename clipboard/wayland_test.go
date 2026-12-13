@@ -33,10 +33,7 @@ func TestBoundClipboardObserverRejectsReplacedSocket(t *testing.T) {
 	}
 	old := listen()
 	old.SetUnlinkOnClose(false)
-	identity, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	identity := wl.IdentifySocket(path)
 	observer := boundClipboardObserver{
 		session: &wl.Session{Sock: path},
 		device:  &waylandClipboardDevice{},
@@ -407,7 +404,7 @@ func TestWaylandOwnerCleanupReapsSyntheticSelectionOwner(t *testing.T) {
 				_ = cmd.Process.Kill()
 				<-done
 			}
-			stopClipboardOwner(cmd, done)
+			stopClipboardOwner(cmd.Process, done)
 			select {
 			case <-done:
 			case <-time.After(2 * time.Second):
@@ -422,7 +419,6 @@ func TestWaylandOwnerCleanupReapsSyntheticSelectionOwner(t *testing.T) {
 		})
 	}
 	stopClipboardOwner(nil, nil)
-	stopClipboardOwner(&exec.Cmd{}, nil)
 }
 
 func TestWaylandClipboardInputIsPrivateAndComplete(t *testing.T) {
@@ -739,6 +735,56 @@ printf 'requested selection'
 	}
 }
 
+func TestWaylandObserverTracksSelectionsIndependently(t *testing.T) {
+	d := &waylandClipboardDevice{}
+	d.selectPrimary(false)
+	announce := func(event, id uint32) {
+		var data [4]byte
+		wl.PutUint32(data[:], id)
+		d.Dispatch(event, -1, data[:])
+	}
+	const regular, primary, next = 0xff000010, 0xff000011, 0xff000012
+	announce(1, regular)
+	for _, n := range []int{96 << 10, 128, 96 << 10, 64} {
+		d.active.recordSize(n)
+	}
+	want := selectionHistory{id: regular, lastSize: 64, largeSize: 96 << 10, changes: alternatingChanges, repeatedLarge: true, sawIntermediate: true}
+	if d.active != want {
+		t.Fatalf("clipboard history before primary announcement = %+v, want %+v", d.active, want)
+	}
+	updates := d.updates
+	announce(3, primary)
+	if d.active != want || d.updates != updates {
+		t.Fatal("primary offer disrupted the active clipboard transfer")
+	}
+
+	d.selectPrimary(true)
+	if d.active != (selectionHistory{id: primary}) {
+		t.Fatal("primary inherited clipboard state")
+	}
+	for _, n := range []int{1, 96 << 10, 8192} {
+		d.active.recordSize(n)
+	}
+	d.selectPrimary(false)
+	if d.active != want {
+		t.Fatal("unchanged clipboard lost its offer or size hint")
+	}
+
+	announce(3, next)
+	d.selectPrimary(true)
+	if d.active != (selectionHistory{id: next}) {
+		t.Fatal("replacement primary offer inherited a stale size hint")
+	}
+	announce(1, 0)
+	if d.active.id != next {
+		t.Fatal("clearing the clipboard cleared the primary selection")
+	}
+	d.selectPrimary(false)
+	if d.active != (selectionHistory{}) {
+		t.Fatal("clipboard removal was lost while reading the primary selection")
+	}
+}
+
 func TestWaylandRepeatReadUsesLengthOnlyAsHint(t *testing.T) {
 	device := &waylandClipboardDevice{selectionEvent: 1}
 	observer := &boundClipboardObserver{device: device}
@@ -752,15 +798,15 @@ func TestWaylandRepeatReadUsesLengthOnlyAsHint(t *testing.T) {
 		transfer := waylandRead{observer: observer}
 		got, err := transfer.readText(f)
 		if err != nil || got != text {
-			t.Fatalf("last size %d, want %d bytes, got %d: %v", device.lastSize, len(text), len(got), err)
+			t.Fatalf("last size %d, want %d bytes, got %d: %v", device.active.lastSize, len(text), len(got), err)
 		}
-		device.lastSize = len(got)
+		device.active.recordSize(len(got))
 		return got
 	}
 	initial := read("retained π")
 	// Grow both within a block and across its boundary. The first byte
 	// past the prediction and any following bytes belong to this read.
-	for _, size := range []int{8192, 96 << 10} {
+	for _, size := range []int{8192, 48 << 10, 64 << 10, 96 << 10} {
 		before := strings.Repeat("A", size)
 		kept := read(before)
 		read(before + "!")
@@ -770,28 +816,49 @@ func TestWaylandRepeatReadUsesLengthOnlyAsHint(t *testing.T) {
 			t.Fatal("a later transfer overwrote a retained selection")
 		}
 	}
-	for _, n := range []int{4096, 4096, 4097, 32 << 10, 64 << 10, 64<<10 + 1, 65535, 8192, 0, 17} {
+	for _, n := range []int{4095, 4096, 4096, 17, 4097, 3, 8192, 1, 8193, 0, 32767, 0, 32768, 0, 32769, 32 << 10, 64 << 10, 64<<10 + 1, 65535, 8192, 0, 17} {
 		read(strings.Repeat("x", n))
 	}
-	if initial != "retained π" || !bytes.Equal(observer.prefix, make([]byte, len(observer.prefix))) {
-		t.Fatal("returned text changed or observer retained selection bytes")
+	for _, n := range []int{128, 1 << 20, 53, 96 << 10, 17, 96 << 10, 96 << 10} {
+		read(strings.Repeat("z", n))
+	}
+	if device.active.changes != 0 {
+		t.Fatal("a repeated large reply did not break alternation")
+	}
+	// An occasional smaller reply can still exceed the medium buffer.
+	// Read through EOF on both sides of the alternating prefix boundary.
+	for _, size := range []int{alternatingPrefix - 1, alternatingPrefix, alternatingPrefix + 1} {
+		for _, n := range []int{7, 1 << 20, 27, 1 << 20, 4095, size, 9, 1 << 20} {
+			read(strings.Repeat("b", n))
+		}
+	}
+	if initial != "retained π" {
+		t.Fatal("returned text changed after a later read")
 	}
 	device.Dispatch(1, -1, make([]byte, 4))
-	if device.lastSize != 0 {
+	if device.active != (selectionHistory{}) {
 		t.Fatal("size hint survived selection removal")
 	}
 }
 
 func TestWaylandClipboardStreamRequiresEOF(t *testing.T) {
 	for _, test := range []struct {
-		previous int
+		previous int // -1 for a one-shot read, 0 for a new observed offer
 		cancel   bool
-	}{{0, false}, {0, true}, {96 << 10, false}, {96 << 10, true}, {64<<10 + 1, false}} {
+	}{{-1, false}, {-1, true}, {0, false}, {0, true}, {1, false}, {4095, true}, {48 << 10, false}, {48 << 10, true}, {96 << 10, false}, {96 << 10, true}, {64<<10 + 1, false}} {
 		cancelRead := test.cancel
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		done := make(chan error, 1)
 		want := strings.Repeat("x", 65535) + "π\n"
-		receive := func(_ context.Context, _ []byte, rights []byte) error {
+		receive := func(_ context.Context, id uint32, mime string, writer int) error {
+			var request clipboardRequest
+			frame, rights := request.encode(id, mime, writer)
+			if wl.Uint32(frame) != 42 || wl.Uint32(frame[4:]) != uint32(len(frame))<<16 || wl.Uint32(frame[8:]) != uint32(len(waylandClipboardUTF8)+1) || !bytes.HasPrefix(frame[12:], []byte(waylandClipboardUTF8+"\x00")) {
+				t.Fatalf("unexpected receive request %x", frame)
+			}
+			if !bytes.Equal(rights, syscall.UnixRights(writer)) {
+				t.Fatalf("unexpected control message %x", rights)
+			}
 			msgs, err := syscall.ParseSocketControlMessage(rights)
 			if err != nil {
 				return err
@@ -822,8 +889,8 @@ func TestWaylandClipboardStreamRequiresEOF(t *testing.T) {
 			return nil
 		}
 		var transfer waylandRead
-		if test.previous != 0 {
-			transfer.observer = &boundClipboardObserver{device: &waylandClipboardDevice{lastSize: test.previous}}
+		if test.previous >= 0 {
+			transfer.observer = &boundClipboardObserver{device: &waylandClipboardDevice{active: selectionHistory{lastSize: uint32(test.previous)}}}
 		}
 		got, err := transfer.readOffer(ctx, receive, 42, waylandClipboardUTF8)
 		cancel()
@@ -850,14 +917,14 @@ func TestWaylandCommandPipeKeepsPagesAfterUnmap(t *testing.T) {
 	// Match the blocking descriptor inherited by a pipeline command.
 	_ = writer.Fd()
 	transfer := waylandRead{out: writer}
-	if !transfer.mapCommandResult() || !transfer.pipe {
+	if !transfer.mapCommandResult(nil) || !transfer.pipe {
 		t.Fatal("blocking output pipe did not get a private mapping")
 	}
 	want := strings.Repeat("buffered line π\n", 80000) + "last\n"
 	transfer.size = copy(transfer.pages, want)
 	done := make(chan error, 1)
 	go func() {
-		writeErr := transfer.writePages()
+		writeErr := transfer.writeBuffered()
 		unmapErr := unix.Munmap(transfer.pages)
 		done <- errors.Join(writeErr, unmapErr, writer.Close())
 	}()
@@ -894,7 +961,7 @@ func TestWaylandCommandPagesRejectOverflow(t *testing.T) {
 }
 
 func TestWaylandCommandRedirectedSelection(t *testing.T) {
-	for _, size := range []int{64 << 10, 64<<10 + 1, 1<<20 + 7} {
+	for _, size := range []int{1, 4095, 4096, 4097, 8192, 48 << 10, 64 << 10, 64<<10 + 1, 1<<20 + 7} {
 		want := strings.Repeat("a", size-1) + "\n"
 		in, err := waylandInput(want)
 		if err != nil {
@@ -911,19 +978,25 @@ func TestWaylandCommandRedirectedSelection(t *testing.T) {
 			out.Close()
 			t.Fatal(err)
 		}
-		transfer := waylandRead{out: out}
+		var prefix [4097]byte
+		transfer := waylandRead{out: out, prefix: prefix[:]}
 		text, err := transfer.readText(in)
+		if size < len(prefix) && (text != "" || transfer.size != size) {
+			t.Errorf("short selection was not retained in the command buffer: size %d, staged %d", size, transfer.size)
+		}
 		if transfer.pipe || (transfer.pages != nil) != (size > 64<<10) {
 			t.Errorf("unexpected output storage for %d bytes", size)
 		}
 		in.Close()
-		if transfer.pages != nil {
-			if err == nil {
-				err = transfer.writePages()
+		if err == nil {
+			if transfer.pages != nil || transfer.size > 0 {
+				err = transfer.writeBuffered()
+			} else {
+				_, err = out.WriteString(text)
 			}
+		}
+		if transfer.pages != nil {
 			err = errors.Join(err, unix.Munmap(transfer.pages))
-		} else if err == nil {
-			_, err = out.WriteString(text)
 		}
 		if err := errors.Join(err, out.Close()); err != nil {
 			t.Fatal(err)
@@ -932,5 +1005,146 @@ func TestWaylandCommandRedirectedSelection(t *testing.T) {
 		if err != nil || string(got) != "prefix"+want {
 			t.Fatalf("redirected %d bytes: got %d, %v", size, len(got), err)
 		}
+	}
+}
+
+func TestWaylandTextAlongsideAlternateFormats(t *testing.T) {
+	for _, alt := range []string{
+		"text/markdown", "text/html;charset=utf-8", "text/html;charset=UTF-8",
+		"text/csv", "text/tab-separated-values", "image/jpeg", "image/bmp",
+	} {
+		t.Run(alt, func(t *testing.T) {
+			d := &waylandClipboardDevice{active: selectionHistory{id: 0xff000001}}
+			offer := &waylandClipboardOffer{device: d}
+			offer.SetID(d.active.id)
+			d.offers = append(d.offers, offer)
+			add := func(mime string) {
+				t.Helper()
+				data := make([]byte, 4+(len(mime)+4)&^3)
+				wl.PutUint32(data, uint32(len(mime)+1))
+				copy(data[4:], mime)
+				offer.Dispatch(0, -1, data)
+				if d.invalid {
+					t.Fatal("valid offer marked invalid")
+				}
+			}
+			add(alt)
+			if !offer.alternateType || d.selectedOffer().readMIME() != "" {
+				t.Fatal("alternate alone cannot provide plain text")
+			}
+			add(waylandClipboardPlain)
+			if d.selectedOffer().readMIME() != waylandClipboardPlain {
+				t.Fatal("plain text was ignored")
+			}
+			add(waylandClipboardUTF8)
+			if d.selectedOffer().readMIME() != waylandClipboardUTF8 || !offer.alternateType {
+				t.Fatal("expected UTF-8 text and a mixed offer")
+			}
+			add("x-kde-passwordManagerHint")
+			if d.selectedOffer() != nil {
+				t.Fatal("sensitive hint must retain helper handling")
+			}
+		})
+	}
+}
+
+func TestSupersededWaylandClipboardOffers(t *testing.T) {
+	d := &waylandClipboardDevice{selectionEvent: 1}
+	d.SetCtx(&wl.Context{})
+	d.offers = d.firstOffers[:0]
+	event := func(opcode, id uint32) {
+		t.Helper()
+		var data [4]byte
+		wl.PutUint32(data[:], id)
+		d.Dispatch(opcode, -1, data[:])
+		if d.invalid {
+			t.Fatalf("rejected opcode %d for offer %#x", opcode, id)
+		}
+	}
+	const old = 0xff000000
+	event(0, old)
+	event(1, old)
+	event(0, old+1)
+	event(3, old+1)
+	event(0, old+2)
+	event(1, old+2)
+	event(0, old+3) // No selection event yet.
+	event(1, old+2) // Repeating the same selection keeps that offer live.
+	if !d.offers[0].superseded || d.offers[1].superseded || d.offers[2].superseded || d.offers[3].superseded {
+		t.Fatal("incorrect superseded offers after regular selection changed")
+	}
+	d.selectPrimary(true)
+	event(3, old+3)
+	if !d.offers[1].superseded || d.offers[2].superseded || d.offers[3].superseded {
+		t.Fatal("incorrect superseded offers after primary selection changed")
+	}
+	if offer := d.selectedOffer(); offer == nil || offer.ID() != old+3 {
+		t.Fatal("new primary offer lost")
+	}
+	event(1, 0)
+	if !d.offers[2].superseded || d.offers[3].superseded {
+		t.Fatal("clearing regular affected primary")
+	}
+}
+
+// A fragmented short offer must retain the prefix until the producer
+// closes its copy of the descriptor, even at the previous selection size.
+func TestClipboardPrefixNeedsEOF(t *testing.T) {
+	for name, open := range map[string]clipboardOpener{"pipe": openClipboardPipe, "socket": openMediumClipboardStream} {
+		t.Run(name, func(t *testing.T) {
+			reader, writer, err := open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = unix.Close(reader) }()
+			producer := os.NewFile(uintptr(writer), "producer")
+			defer producer.Close()
+			if _, err := producer.WriteString("a"); err != nil {
+				t.Fatal(err)
+			}
+			var first [2]byte
+			n, err := readAvailableClipboard(t.Context(), reader, first[:])
+			if err != nil || n != 1 || first[0] != 'a' {
+				t.Fatalf("prefix = %q, %d, %v", first, n, err)
+			}
+			if _, err := producer.WriteString("b"); err != nil {
+				t.Fatal(err)
+			}
+			if err := producer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			n, err = readAvailableClipboard(t.Context(), reader, first[n:])
+			if err != nil || n != 1 || string(first[:]) != "ab" {
+				t.Fatalf("full buffer = %q, %d, %v", first, n, err)
+			}
+			if n, err = readAvailableClipboard(t.Context(), reader, first[:]); !errors.Is(err, io.EOF) || n != 0 {
+				t.Fatalf("after close = %d, %v", n, err)
+			}
+		})
+	}
+}
+
+func TestWaylandClipboardOfferReuseClearsPriorSelection(t *testing.T) {
+	d := &waylandClipboardDevice{selectionEvent: 1}
+	d.SetCtx(&wl.Context{})
+	const id = 0xff000000
+	var data [4]byte
+	wl.PutUint32(data[:], id)
+	// Start with a slot left by a successful destroy and unregister.
+	old := &waylandClipboardOffer{device: d, utf8: true, plain: true, otherType: true, alternateType: true, superseded: true}
+	d.Ctx().SetProxy(id, old)
+	wl.Unregister(d.Ctx(), old)
+	d.firstOffers[0] = old
+	d.offers = d.firstOffers[:0]
+	d.Dispatch(0, -1, data[:])
+	d.Dispatch(1, -1, data[:])
+	offer := d.selectedOffer()
+	if d.invalid || offer != old || offer.device != d || offer.superseded || offer.alternateType || offer.readMIME() != "" {
+		t.Fatal("reissued offer retained MIME or selection state")
+	}
+	// An in-use ID cannot be issued again, even if storage is available.
+	d.Dispatch(0, -1, data[:])
+	if !d.invalid || len(d.offers) != 1 || d.offers[0] != offer {
+		t.Fatal("duplicate ID replaced the live offer")
 	}
 }

@@ -535,38 +535,56 @@ func X11ActivationStartup(ctx context.Context) bool {
 
 type x11ActivationLookupKey struct{}
 
+// Geometry workflows also need activation lookup. Store their additional
+// requirements on the same context node, preserving any enclosing scope.
+type x11LookupFlags uint8
+
+const (
+	lookupActivation x11LookupFlags = 1 << iota
+	lookupGeometryChange
+	lookupGeometryScript
+)
+
+func x11Lookup(ctx context.Context) x11LookupFlags {
+	if ctx == nil {
+		return 0
+	}
+	f, _ := ctx.Value(x11ActivationLookupKey{}).(x11LookupFlags)
+	return f
+}
+
+func withX11Lookup(ctx context.Context, extra x11LookupFlags) context.Context {
+	return context.WithValue(Default(ctx), x11ActivationLookupKey{}, x11Lookup(ctx)|lookupActivation|extra)
+}
+
 // WithX11ActivationLookup marks a one-shot command whose handle only needs
 // native identity and focus state.
 func WithX11ActivationLookup(ctx context.Context) context.Context {
-	return context.WithValue(Default(ctx), x11ActivationLookupKey{}, true)
+	return withX11Lookup(ctx, 0)
 }
 
 func X11ActivationLookup(ctx context.Context) bool {
-	return ctx != nil && ctx.Value(x11ActivationLookupKey{}) == true
+	return x11Lookup(ctx)&lookupActivation != 0
 }
-
-type x11GeometryChangeKey struct{}
 
 // WithX11GeometryChange scopes a private connection to one checked move
 // or resize. No later operation needs root property notifications.
 func WithX11GeometryChange(ctx context.Context) context.Context {
-	return context.WithValue(WithX11ActivationLookup(ctx), x11GeometryChangeKey{}, true)
+	return withX11Lookup(ctx, lookupGeometryChange)
 }
 
 func X11GeometryChange(ctx context.Context) bool {
-	return ctx != nil && ctx.Value(x11GeometryChangeKey{}) == true
+	return x11Lookup(ctx)&lookupGeometryChange != 0
 }
-
-type x11GeometryScriptKey struct{}
 
 // WithX11GeometryScript marks a completely classified, serial workflow of
 // checked geometry operations. Movement requires the window manager atoms.
 func WithX11GeometryScript(ctx context.Context) context.Context {
-	return context.WithValue(WithX11ActivationLookup(ctx), x11GeometryScriptKey{}, true)
+	return withX11Lookup(ctx, lookupGeometryScript)
 }
 
 func X11GeometryScript(ctx context.Context) bool {
-	return ctx != nil && ctx.Value(x11GeometryScriptKey{}) == true
+	return x11Lookup(ctx)&lookupGeometryScript != 0
 }
 
 type kwinGeometryInfoKey struct{}
@@ -637,4 +655,21 @@ func CheckPasteDispatch(ctx context.Context) error {
 		return guard(ctx)
 	}
 	return nil
+}
+
+// TakeGate waits for the token or cancellation. Callers must recheck ctx
+// after taking the token, since cancellation can race either receive.
+func TakeGate(ctx context.Context, gate <-chan struct{}) error {
+	// Avoid creating the context's Done channel for uncontended calls.
+	select {
+	case <-gate:
+		return nil
+	default:
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-gate:
+		return nil
+	}
 }

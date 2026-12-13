@@ -42,7 +42,6 @@ func newSessionForTesting(
 	}
 
 	session := &sessionCore{
-		closeDone:  make(chan struct{}),
 		env:        env.FromEnviron([]string{}),
 		targetKind: TargetExplicit,
 	}

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -468,24 +468,11 @@ func openKWinPeer(ctx context.Context, addr, socket string) *KWinScriptManager {
 	ctx, cancel := dbusutil.ProbeContext(ctx)
 	defer cancel()
 
-	type identity struct {
-		pid, uid uint32
+	displayFD, display, ok := openDisplayPeer(ctx, socket)
+	if !ok {
+		return nil
 	}
-	peer := make(chan identity, 1)
-	go func() {
-		display, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
-		if err != nil {
-			peer <- identity{}
-			return
-		}
-		defer display.Close()
-		cred, ok := swaySocketPeer(display)
-		if !ok {
-			peer <- identity{}
-			return
-		}
-		peer <- identity{uint32(cred.Pid), cred.Uid}
-	}()
+	defer func() { _ = unix.Close(displayFD) }()
 
 	manager, err := openKWinScriptManager(ctx, addr, true)
 	if err != nil {
@@ -497,21 +484,21 @@ func openKWinPeer(ctx context.Context, addr, socket string) *KWinScriptManager {
 			_ = manager.Close()
 		}
 	}()
-	display := <-peer
-	if display.pid == 0 {
-		return nil
-	}
 	bus := manager.conn.BusObject()
-	var owner string
-	if bus.CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, kwinScriptSvc).Store(&owner) != nil ||
-		!strings.HasPrefix(owner, ":") {
+	ownerReply := bus.CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, kwinScriptSvc)
+	if ownerReply.Err != nil || len(ownerReply.Body) != 1 {
 		return nil
 	}
-	var credentials map[string]dbus.Variant
-	if bus.CallWithContext(ctx, "org.freedesktop.DBus.GetConnectionCredentials", 0, owner).Store(&credentials) != nil {
+	owner, ok := ownerReply.Body[0].(string)
+	if !ok || !strings.HasPrefix(owner, ":") {
 		return nil
 	}
-	if credentials["ProcessID"].Value() != display.pid || credentials["UnixUserID"].Value() != display.uid || ctx.Err() != nil {
+	reply := bus.CallWithContext(ctx, "org.freedesktop.DBus.GetConnectionCredentials", 0, owner)
+	if reply.Err != nil || len(reply.Body) != 1 {
+		return nil
+	}
+	credentials, ok := reply.Body[0].(map[string]dbus.Variant)
+	if !ok || credentials["ProcessID"].Value() != uint32(display.Pid) || credentials["UnixUserID"].Value() != display.Uid || ctx.Err() != nil {
 		return nil
 	}
 	manager.desktopOwner = owner

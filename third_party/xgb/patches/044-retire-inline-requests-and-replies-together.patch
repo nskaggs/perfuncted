@@ -1,0 +1,103 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -389,12 +389,13 @@
+ 	}
+ 	c.cookieChan = make(chan *Cookie, cookieCapacity)
+ 	c.xidMax = c.setupResourceIdMask
+-	c.reqChan = make(chan *request, requestCapacity)
+-	c.doneSend = make(chan struct{})
+ 	c.doneRead = make(chan struct{})
+ 	c.aborted = make(chan struct{})
+
+ 	if c.inlineResponses {
++		// The caller owns both directions under writerMu. They retire
++		// together, without a queue or a separate sender goroutine.
++		c.doneSend = c.doneRead
+ 		if !c.replyOnly {
+ 			c.inlineReader = bufio.NewReaderSize(c.conn, 1024)
+ 		} else if c.inlineReader == nil {
+@@ -402,6 +403,8 @@
+ 		}
+ 		return c, nil
+ 	}
++	c.reqChan = make(chan *request, requestCapacity)
++	c.doneSend = make(chan struct{})
+ 	// Transfer the setup reader, including any buffered frames, before
+ 	// publishing the connection to the request and response goroutines.
+ 	reader := c.inlineReader
+@@ -1181,6 +1184,14 @@
+ func (c *Conn) WaitForEvent() (Event, Error) {
+ 	if c.inlineReader != nil && !c.replyOnly {
+ 		c.writerMu.Lock()
++		// A serial caller draining events after Close must let the closer
++		// issue its final request and read its reply. Already queued events
++		// can be returned without waiting for that exchange.
++		if !c.writesDone && len(c.inlineEvents) == 0 && c.closeStarted.Load() {
++			c.writerMu.Unlock()
++			<-c.doneRead
++			c.writerMu.Lock()
++		}
+ 		defer c.writerMu.Unlock()
+ 		if !c.writesDone && !c.readUntil(c.inlineReader, nil, true) {
+ 			c.finishInline()
+@@ -1303,7 +1314,6 @@
+ 	releaseRootReader(c.inlineReader)
+ 	c.Abort()
+ 	close(c.doneRead)
+-	close(c.doneSend)
+ 	c.closeEvents()
+ 	close(c.cookieChan)
+ }
+diff --git a/xgb/context_abort_more_test.go b/xgb/context_abort_more_test.go
+--- a/xgb/context_abort_more_test.go
++++ b/xgb/context_abort_more_test.go
+@@ -257,3 +257,48 @@
+ 		t.Fatalf("oversize skipped field: %v", err)
+ 	}
+ }
++
++func TestInlineCloseBeforeEventDrain(t *testing.T) {
++	socket, server := net.Pipe()
++	defer socket.Close()
++	if err := server.SetDeadline(time.Now().Add(time.Second)); err != nil {
++		t.Fatal(err)
++	}
++	c, err := postNewConn(&Conn{conn: socket, inlineResponses: true})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer c.Abort()
++
++	// A caller draining after Close must not hold the writer lock while
++	// waiting for the final checked request to be sent.
++	done := make(chan error, 1)
++	go func() {
++		defer server.Close()
++		var request [4]byte
++		if _, err := io.ReadFull(server, request[:]); err != nil {
++			done <- err
++			return
++		}
++		if request[0] != 43 || Get16(request[2:]) != 1 {
++			done <- errors.New("expected final GetInputFocus")
++			return
++		}
++		var reply [32]byte
++		reply[0] = 1
++		Put16(reply[2:], 1)
++		_, err := server.Write(reply[:])
++		done <- err
++	}()
++
++	c.Close()
++	if event, xerr := c.WaitForEvent(); event != nil || xerr != nil {
++		t.Fatalf("event after close = %v, %v", event, xerr)
++	}
++	if err := <-done; err != nil {
++		t.Fatal(err)
++	}
++	if _, err := c.NewId(); !errors.Is(err, io.EOF) {
++		t.Fatalf("NewId after close = %v", err)
++	}
++}

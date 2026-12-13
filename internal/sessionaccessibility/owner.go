@@ -69,11 +69,15 @@ type accessibilityEventBindingWaiter struct {
 }
 
 func New(session Admission) *Owner {
-	return &Owner{
-		session:     session,
-		generations: make(map[*accessibilityBackendGeneration]struct{}),
-		eventSubs:   make(map[*accessibilityEventSubscription]struct{}),
-		eventLimits: make(map[*accessibilityEventSubscription]string),
+	return &Owner{session: session}
+}
+
+// Allocate tracking only when the owner acquires its first backend.
+func (o *Owner) initTracking() {
+	if o.generations == nil {
+		o.generations = make(map[*accessibilityBackendGeneration]struct{})
+		o.eventSubs = make(map[*accessibilityEventSubscription]struct{})
+		o.eventLimits = make(map[*accessibilityEventSubscription]string)
 	}
 }
 
@@ -106,6 +110,7 @@ func (o *Owner) Install(backend accessibility.Backend) {
 		_ = backend.Close()
 		return
 	}
+	o.initTracking()
 	gen := newAccessibilityBackendGeneration(backend)
 	o.current = gen
 	o.generations[gen] = struct{}{}
@@ -295,8 +300,14 @@ func (o *Owner) Close() error {
 		return err
 	}
 	o.closed = true
-	o.closeDone = make(chan struct{})
 	o.current = nil
+	if len(o.generations) == 0 {
+		o.closeErr = o.closeErrors
+		err := o.closeErr
+		o.mu.Unlock()
+		return err
+	}
+	o.closeDone = make(chan struct{})
 	gens := make([]*accessibilityBackendGeneration, 0, len(o.generations))
 	holds := make([]*accessibilityBackendLease, 0, len(o.generations))
 	for gen := range o.generations {

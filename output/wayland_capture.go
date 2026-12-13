@@ -58,9 +58,9 @@ func (l *WaylandLister) captureGeometry() WaylandCaptureGeometry {
 		return WaylandCaptureGeometry{}
 	}
 	o := l.outputs[0]
-	o.mu.RLock()
-	defer o.mu.RUnlock()
-	info := o.info
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	info := o.info.snapshot()
 	g := info.Geometry
 	if !info.Available || !o.normalTransform ||
 		o.logicalGeometry != completeLogicalGeometry || g.X != 0 || g.Y != 0 {

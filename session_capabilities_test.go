@@ -642,19 +642,19 @@ func TestRepeatedMediumOperationsKeepSeparateDeadlines(t *testing.T) {
 	batch, release := contextutil.WithRepeatedOperations(t.Context())
 	defer release()
 	scope := operationScope{ctx: batch, explicit: true, core: &sessionCore{ctx: owner}}
-	first, finish, err := scope.begin(scopeMedium, 0)
+	first, op, err := scope.begin(scopeMedium, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	finish(&err)
+	op.Finish(&err)
 	if first.Err() != context.Canceled || batch.Err() != nil || err != nil {
 		t.Fatal("finishing a command must cancel only that command")
 	}
-	second, end, err := scope.begin(scopeMedium, 0)
+	second, next, err := scope.begin(scopeMedium, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer end(&err)
+	defer next.Finish(&err)
 	if _, ok := second.Deadline(); !ok || second.Err() != nil || second == first {
 		t.Fatal("second command did not receive its own active deadline")
 	}

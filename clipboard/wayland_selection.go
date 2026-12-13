@@ -2,6 +2,7 @@ package clipboard
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -19,9 +20,11 @@ import (
 )
 
 const (
-	waylandClipboardUTF8   = "text/plain;charset=utf-8"
-	waylandClipboardPlain  = "text/plain"
-	waylandClipboardMedium = 64 << 10
+	waylandClipboardUTF8       = "text/plain;charset=utf-8"
+	waylandClipboardPlain      = "text/plain"
+	waylandClipboardSmall      = 8 << 10
+	waylandClipboardMedium     = 64 << 10
+	waylandClipboardSendBuffer = 1 << 20
 )
 
 type waylandClipboard struct {
@@ -73,13 +76,19 @@ func initWaylandClipboard(session *wl.Session, globals []wl.GlobalEvent) *waylan
 }
 
 type waylandClipboardOffer struct {
-	wl.BaseProxy
 	device        *waylandClipboardDevice
+	wireID        uint32
 	utf8          bool
 	plain         bool
 	otherType     bool
 	alternateType bool
+	superseded    bool
 }
+
+// Offers belong to a device, which owns their context and unregisters them.
+func (o *waylandClipboardOffer) ID() uint32      { return o.wireID }
+func (o *waylandClipboardOffer) SetID(id uint32) { o.wireID = id }
+func (*waylandClipboardOffer) SetCtx(wl.Ctx)     {}
 
 func (o *waylandClipboardOffer) Dispatch(opcode uint32, _ int, data []byte) {
 	if opcode != 0 || !o.recordType(data) {
@@ -101,7 +110,9 @@ func (o *waylandClipboardOffer) recordType(data []byte) bool {
 	case waylandClipboardPlain:
 		o.plain = true
 	case "UTF8_STRING", "STRING", "TEXT":
-	case "text/html", "text/rtf", "application/rtf", "image/png",
+	case "text/html", "text/html;charset=utf-8", "text/html;charset=UTF-8",
+		"text/markdown", "text/csv", "text/tab-separated-values", "text/rtf", "application/rtf",
+		"image/png", "image/jpeg", "image/bmp",
 		"text/uri-list", "x-special/gnome-copied-files", "application/x-kde-cutselection", "application/x-qt-image":
 		o.alternateType = true
 	default:
@@ -110,14 +121,78 @@ func (o *waylandClipboardOffer) recordType(data []byte) bool {
 	return true
 }
 
+// Keep transfer hints with their offer, separately for regular and primary.
+type selectionHistory struct {
+	id uint32
+	// Both lengths are bounded by the 16 MiB clipboard read limit.
+	lastSize, largeSize uint32
+	changes             uint8
+	repeatedLarge       bool
+	sawIntermediate     bool
+}
+
+// Four alternating replies establish two short/large pairs. The next
+// transfer needs room for a large write but may return only a few bytes.
+const alternatingChanges = 3
+
+// Probe up to twice the medium size before reserving a larger result.
+// Keep the scratch buffer small enough for a single stack allocation.
+const alternatingPrefix = 2 * waylandClipboardMedium
+
+// predictedLarge returns a size estimate and whether the reader should
+// confirm it with a bounded prefix before allocating the result.
+func (h selectionHistory) predictedLarge(n, pending int) (size int, probe bool) {
+	// Reserve more than one send buffer only if the last two large
+	// replies agreed.
+	if h.changes != alternatingChanges || h.largeSize > waylandClipboardSendBuffer && !h.repeatedLarge {
+		return 0, false
+	}
+	if pending > waylandClipboardMedium-n {
+		// A large reply is already queued. Avoid staging it unless
+		// this sequence has also included intermediate replies.
+		return int(h.largeSize), h.sawIntermediate && h.largeSize > alternatingPrefix && pending <= alternatingPrefix-n
+	}
+	// The queue may hold only the first write. After a short reply,
+	// check for another large one before giving up the estimate.
+	if h.lastSize <= waylandClipboardMedium && h.largeSize > alternatingPrefix {
+		return int(h.largeSize), true
+	}
+	return 0, false
+}
+
+func (h *selectionHistory) recordSize(n int) {
+	if h.lastSize != 0 && (h.lastSize > waylandClipboardMedium) != (n > waylandClipboardMedium) {
+		h.changes = min(h.changes+1, alternatingChanges)
+	} else {
+		h.changes = 0
+		h.sawIntermediate = false
+	}
+	h.lastSize = uint32(n)
+	if n <= waylandClipboardMedium {
+		return
+	}
+	if n < alternatingPrefix {
+		h.sawIntermediate = true
+		// Keep a repeated prediction for one more transfer when a
+		// single intermediate reply interrupts an alternating pair.
+		if h.changes == alternatingChanges && h.repeatedLarge &&
+			h.largeSize > alternatingPrefix && h.largeSize <= waylandClipboardSendBuffer {
+			h.repeatedLarge = false
+			return
+		}
+	}
+	h.repeatedLarge = h.largeSize == uint32(n)
+	h.largeSize = uint32(n)
+}
+
 type waylandClipboardDevice struct {
 	wl.BaseProxy
 	firstOffers    [2]*waylandClipboardOffer
 	offers         []*waylandClipboardOffer
-	selectionEvent uint32
-	selected       uint32
+	active, other  selectionHistory
 	updates        uint64
-	lastSize       int
+	initial        [2]waylandClipboardOffer
+	selectionEvent uint32
 	finished       bool
 	invalid        bool
 }
@@ -140,7 +215,7 @@ func (d *waylandClipboardDevice) Dispatch(opcode uint32, _ int, data []byte) {
 			d.invalid = true
 			return
 		}
-		offer := &waylandClipboardOffer{device: d}
+		offer := d.newOffer()
 		d.Ctx().SetProxy(id, offer)
 		if offer.ID() != id {
 			d.invalid = true
@@ -148,28 +223,98 @@ func (d *waylandClipboardDevice) Dispatch(opcode uint32, _ int, data []byte) {
 		}
 		d.offers = append(d.offers, offer)
 	case 1, 3: // selection, primary_selection
+		previous := d.other.id
 		if opcode == d.selectionEvent {
-			d.selected = id
+			previous = d.active.id
+		}
+		if previous != 0 && previous != id {
+			for i := len(d.offers) - 1; i >= 0; i-- {
+				if d.offers[i].ID() == previous {
+					d.offers[i].superseded = true
+					break
+				}
+			}
+		}
+		if opcode == d.selectionEvent {
+			d.active = selectionHistory{id: id}
 			d.updates++
-			d.lastSize = 0
+		} else {
+			d.other = selectionHistory{id: id}
 		}
 	default:
 		d.invalid = true
 	}
 }
 
-func (c *waylandClipboard) openDevice(ctx context.Context, s *wl.Session, primary bool) (*waylandClipboardDevice, error) {
-	device := &waylandClipboardDevice{selectionEvent: 1}
-	device.offers = device.firstOffers[:0]
-	if primary {
-		device.selectionEvent = 3
+// The private device has one reader. Slots beyond the live list are either
+// unused or unregistered by refresh. Reset all MIME and selection state
+// before assigning a new wire ID, including one reused by the server.
+func (d *waylandClipboardDevice) newOffer() *waylandClipboardOffer {
+	if n := len(d.offers); n < cap(d.offers) {
+		if offer := d.offers[:n+1][n]; offer != nil {
+			*offer = waylandClipboardOffer{device: d}
+			return offer
+		}
 	}
+	return &waylandClipboardOffer{device: d}
+}
+
+// Retire superseded server offers with the next refresh fence. Leave both
+// selections, and any offers awaiting a selection event, on the device.
+// A failed refresh always discards the entire private connection.
+func (d *waylandClipboardDevice) refresh(ctx context.Context, s *wl.Session) error {
+	if len(d.offers) < 6 {
+		return s.RoundTripUnpublished(ctx, nil, nil)
+	}
+	var storage [16*8 + 12]byte
+	requests := storage[:0]
+	live := 0
+	for i, offer := range d.offers {
+		id := offer.ID()
+		if !offer.superseded || id == d.active.id || id == d.other.id {
+			d.offers[live], d.offers[i] = offer, d.offers[live]
+			live++
+			continue
+		}
+		var destroy [8]byte
+		wl.PutUint32(destroy[:4], id)
+		wl.PutUint32(destroy[4:], 8<<16|1)
+		requests = append(requests, destroy[:]...)
+		wl.Unregister(d.Ctx(), offer)
+	}
+	d.offers = d.offers[:live]
+	return s.RoundTripUnpublished(ctx, requests, nil)
+}
+
+// An idle data device has seen offers for both selections. Keep their
+// IDs and transfer hints separate. Only the current selection advances
+// the change counter used to validate an in-flight transfer.
+func (d *waylandClipboardDevice) selectPrimary(primary bool) {
+	event := uint32(1)
+	if primary {
+		event = 3
+	}
+	if d.selectionEvent != event {
+		d.selectionEvent = event
+		d.active, d.other = d.other, d.active
+	}
+}
+
+// The device is bound before its private session can be returned or
+// cached. A canceled bind always retires the connection.
+func (c *waylandClipboard) openDevice(ctx context.Context, s *wl.Session, primary bool) (*waylandClipboardDevice, error) {
+	device := &waylandClipboardDevice{}
+	for i := range device.initial {
+		device.firstOffers[i] = &device.initial[i]
+	}
+	device.offers = device.firstOffers[:0]
+	device.selectPrimary(primary)
 	var storage [128]byte
 	requests, _, err := c.appendDeviceRequests(storage[:0], s, device)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.Display.RoundTripAfter(ctx, requests, nil); err != nil {
+	if err := s.RoundTripUnpublished(ctx, requests, nil); err != nil {
 		return nil, err
 	}
 	return device, nil
@@ -203,6 +348,7 @@ func (c *waylandClipboard) appendDeviceRequests(requests []byte, s *wl.Session, 
 	return requests, manager, nil
 }
 
+//nolint:contextcheck // BeginUnpublished wraps the caller's timeout context for exclusive I/O.
 func (c *waylandClipboard) read(ctx context.Context, primary bool, transfer *waylandRead) (string, bool, error) {
 	s := c.session.Swap(nil)
 	if s == nil {
@@ -211,6 +357,14 @@ func (c *waylandClipboard) read(ctx context.Context, primary bool, transfer *way
 	defer s.Close()
 	ctx, cancel := contextutil.WithTimeoutFallback(ctx, 10*time.Second)
 	defer cancel()
+	if !contextutil.ReusesSerialOperationDeadline(ctx) {
+		op := wl.BeginUnpublished(ctx)
+		defer op.Stop()
+		ctx = op
+	}
+	// The private read binds a seat, manager and device, then fences
+	// the offer and the transfer separately.
+	s.Ctx.ReserveClientObjects(5)
 	device, err := c.openDevice(ctx, s, primary)
 	if err != nil {
 		return "", false, err
@@ -224,17 +378,28 @@ func (c *waylandClipboard) read(ctx context.Context, primary bool, transfer *way
 	if mime == "" {
 		return "", false, nil
 	}
-	value, err := transfer.readOffer(ctx, s.Display.RoundTripAfter, offer.ID(), mime)
+	value, err := transfer.readOffer(ctx, receiveClipboardOffer(s), offer.ID(), mime)
 	return value, true, err
 }
 
-func (t *waylandRead) readOffer(ctx context.Context, receive func(context.Context, []byte, []byte) error, id uint32, mime string) (string, error) {
+func (t *waylandRead) readOffer(ctx context.Context, receive clipboardReceiver, id uint32, mime string) (string, error) {
 	var value string
 	open := openClipboardStream
-	if t.observer != nil {
-		open = clipboardTransfer(t.observer.device.lastSize)
+	if t.observer != nil && t.observer.device.active.changes < alternatingChanges {
+		size := int(t.observer.device.active.lastSize)
+		open = clipboardTransfer(size)
+		if size == 0 || size > waylandClipboardSmall && size <= waylandClipboardMedium {
+			open = openMediumClipboardStream
+		}
+		if size < 4096 {
+			v, err := t.readShortOffer(ctx, receive, id, mime, open)
+			if err != nil {
+				return "", fmt.Errorf("clipboard get: %w", err)
+			}
+			return v, nil
+		}
 	}
-	err := receiveWaylandClipboardData(ctx, receive, id, mime, open, nil, func(reader *os.File) error {
+	err := receiveClipboardRequest(ctx, receive, id, mime, open, nil, nil, func(reader *os.File, _ int) error {
 		var readErr error
 		value, readErr = t.readText(reader)
 		return readErr
@@ -245,13 +410,28 @@ func (t *waylandRead) readOffer(ctx context.Context, receive func(context.Contex
 	return value, nil
 }
 
+func (t *waylandRead) readShortOffer(ctx context.Context, receive clipboardReceiver, id uint32, mime string, open clipboardOpener) (string, error) {
+	var first [waylandClipboardSmall + 1]byte
+	var value string
+	err := receiveClipboardRequest(ctx, receive, id, mime, open, nil, first[:], func(reader *os.File, n int) error {
+		if reader == nil {
+			value = string(first[:n])
+			return nil
+		}
+		var readErr error
+		value, readErr = t.readInitial(reader, first[:], n)
+		return readErr
+	})
+	return value, err
+}
+
 func (d *waylandClipboardDevice) selectedOffer() *waylandClipboardOffer {
-	if d.finished || d.invalid || d.selected == 0 {
+	if d.finished || d.invalid || d.active.id == 0 {
 		return nil
 	}
 	for i := len(d.offers) - 1; i >= 0; i-- {
 		offer := d.offers[i]
-		if offer.ID() == d.selected {
+		if offer.ID() == d.active.id {
 			if offer.otherType {
 				return nil
 			}
@@ -277,28 +457,60 @@ func (o *waylandClipboardOffer) readMIME() string {
 }
 
 func (d *waylandClipboardDevice) waitForWrite(ctx context.Context, session *wl.Session, initial uint64, want string) bool {
-	for d.updates == initial && !d.finished && !d.invalid {
-		if err := session.Ctx.DispatchContext(ctx); err != nil {
-			return false
-		}
+	// The observer has exclusive use of this connection until the write is verified.
+	if err := session.Ctx.DispatchUntilContext(ctx, func() bool {
+		return d.updates != initial || d.finished || d.invalid
+	}); err != nil {
+		return false
 	}
 	offer := d.selectedOffer()
 	if offer == nil || !offer.utf8 || offer.alternateType {
 		return false
 	}
 	updates := d.updates
-	var match bool
-	err := receiveWaylandClipboardData(ctx, session.Display.RoundTripAfter, offer.ID(), waylandClipboardUTF8, clipboardTransfer(len(want)), nil, func(reader *os.File) error {
-		match = waylandClipboardMatches(reader, want)
+	return matchClipboardOffer(ctx, session, offer.ID(), clipboardTransfer(len(want)), nil, want) && d.updates == updates && !d.finished && !d.invalid
+}
+
+func matchClipboardOffer[T string | []byte](ctx context.Context, session *wl.Session, id uint32, open clipboardOpener, bind func(int) error, want T) bool {
+	var first [4097]byte
+	var prefix []byte
+	if len(want) < len(first) {
+		prefix = first[:len(want)+1]
+	}
+	var matched bool
+	err := receiveClipboardRequest(ctx, receiveClipboardOffer(session), id, waylandClipboardUTF8, open, bind, prefix, func(reader *os.File, n int) error {
+		if n > len(want) || string(first[:n]) != string(want[:n]) {
+			return nil
+		}
+		if reader == nil {
+			matched = n == len(want)
+		} else {
+			matched = waylandClipboardMatches(reader, want[n:])
+		}
 		return nil
 	})
-	return err == nil && match && d.updates == updates && !d.finished && !d.invalid
+	return err == nil && matched
 }
 
 func waylandClipboardMatches[T string | []byte](reader *os.File, want T) bool {
-	var chunk [8192]byte
+	if len(want) > waylandClipboardMedium {
+		return matchLargeClipboardStream(reader, want)
+	}
+	var chunk [waylandClipboardSmall]byte
+	return matchClipboardStream(reader, want, chunk[:])
+}
+
+// Keep the larger stack frame off the common small-selection path.
+//
+//go:noinline
+func matchLargeClipboardStream[T string | []byte](reader *os.File, want T) bool {
+	var chunk [waylandClipboardMedium]byte
+	return matchClipboardStream(reader, want, chunk[:])
+}
+
+func matchClipboardStream[T string | []byte](reader *os.File, want T, chunk []byte) bool {
 	for {
-		n, err := reader.Read(chunk[:])
+		n, err := reader.Read(chunk)
 		if n > len(want) || string(chunk[:n]) != string(want[:n]) {
 			return false
 		}
@@ -309,90 +521,214 @@ func waylandClipboardMatches[T string | []byte](reader *os.File, want T) bool {
 	}
 }
 
+// Pass a blocking write descriptor to the producer via SCM_RIGHTS.
+// Only the reader needs Go's poller for cancellation while waiting for EOF.
+func openClipboardPipe() (int, int, error) {
+	var fds [2]int
+	if err := unix.Pipe2(fds[:], unix.O_CLOEXEC); err != nil {
+		return -1, -1, os.NewSyscallError("pipe2", err)
+	}
+	if err := unix.SetNonblock(fds[0], true); err != nil {
+		_ = unix.Close(fds[0])
+		_ = unix.Close(fds[1])
+		return -1, -1, os.NewSyscallError("fcntl", err)
+	}
+	return fds[0], fds[1], nil
+}
+
 // A known or previously observed large transfer benefits from the socket
 // send buffer. The reader must still verify the entire stream through EOF.
-func clipboardTransfer(size int) func() (*os.File, *os.File, error) {
+func clipboardTransfer(size int) clipboardOpener {
 	if size > waylandClipboardMedium {
 		return openClipboardStream
 	}
-	return os.Pipe
+	return openClipboardPipe
 }
 
 // Give a blocking producer room to run ahead even when the per-user pipe
 // budget is tight. The sender only needs a blocking write end.
-func openClipboardStream() (*os.File, *os.File, error) {
-	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		return os.Pipe()
-	}
-	if unix.SetsockoptInt(fds[1], unix.SOL_SOCKET, unix.SO_SNDBUF, 1<<20) != nil ||
-		unix.Shutdown(fds[0], unix.SHUT_WR) != nil {
-		_ = unix.Close(fds[0])
-		_ = unix.Close(fds[1])
-		return os.Pipe()
-	}
-	return os.NewFile(uintptr(fds[0]), "clipboard reader"), os.NewFile(uintptr(fds[1]), "clipboard writer"), nil
+func openClipboardStream() (int, int, error) {
+	return openClipboardSocket(false)
 }
 
-func receiveWaylandClipboardData(ctx context.Context, receive func(context.Context, []byte, []byte) error, id uint32, mime string, open func() (*os.File, *os.File, error), bindWriter func(*os.File) error, read func(*os.File) error) error {
-	reader, writer, err := open()
+// On new and medium offers the default socket buffer lets the writer
+// run ahead. Keep the reader pollable while waiting for the final EOF.
+func openMediumClipboardStream() (int, int, error) {
+	return openClipboardSocket(true)
+}
+
+func openClipboardSocket(pollable bool) (int, int, error) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return openClipboardPipe()
+	}
+	if !pollable && unix.SetsockoptInt(fds[1], unix.SOL_SOCKET, unix.SO_SNDBUF, waylandClipboardSendBuffer) != nil ||
+		unix.Shutdown(fds[0], unix.SHUT_WR) != nil ||
+		pollable && unix.SetNonblock(fds[0], true) != nil {
+		_ = unix.Close(fds[0])
+		_ = unix.Close(fds[1])
+		return openClipboardPipe()
+	}
+	return fds[0], fds[1], nil
+}
+
+type clipboardReceiver func(ctx context.Context, id uint32, mime string, writer int) error
+
+func receiveClipboardOffer(session *wl.Session) clipboardReceiver {
+	return func(ctx context.Context, id uint32, mime string, writer int) error {
+		var request clipboardRequest
+		frame, rights := request.encode(id, mime, writer)
+		return session.RoundTripUnpublished(ctx, frame, rights)
+	}
+}
+
+// Start each stack-local control message from the native one-descriptor layout.
+var clipboardRights = syscall.UnixRights(0)
+
+// One fresh request per transfer keeps both slices local to the synchronous
+// round trip. Reserve the longest offered text MIME plus a display sync.
+type clipboardRequest struct {
+	control [unix.SizeofCmsghdr + 8]byte
+	frame   [12 + (len(waylandClipboardUTF8)+4)&^3 + 12]byte
+}
+
+type clipboardOpener func() (int, int, error)
+
+// A producer may have completed a short transfer before the compositor's
+// reply. Only nonblocking readers can take this path. Return the consumed
+// length and require EOF before treating the prefix as the whole selection.
+func readAvailableClipboard(ctx context.Context, fd int, buf []byte) (int, error) {
+	n := 0
+	for n < len(buf) && ctx.Err() == nil {
+		count, err := unix.Read(fd, buf[n:])
+		switch err {
+		case unix.EINTR:
+			continue
+		case unix.EAGAIN:
+			return n, nil
+		case nil:
+			if count == 0 {
+				return n, io.EOF
+			}
+			n += count
+		default:
+			return n, os.NewSyscallError("read", err)
+		}
+	}
+	return n, ctx.Err()
+}
+
+// read gets a nil file only after EOF. If a producer is still writing,
+// attach the usual cancellation handler before reading the remaining bytes.
+func receiveClipboardRequest(ctx context.Context, receive clipboardReceiver, id uint32, mime string, open clipboardOpener, bindWriter func(int) error, prefix []byte, read func(*os.File, int) error) error {
+	fd, writer, err := open()
 	if err != nil {
 		return err
 	}
-	defer reader.Close()
-	defer writer.Close()
-	if bindWriter != nil {
-		if bindErr := bindWriter(writer); bindErr != nil {
-			return bindErr
+	// Until the pollable file takes ownership, also close the read end if
+	// dispatch unwinds while delivering the checked reply.
+	defer func() {
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
+	}()
+	if sendErr := sendClipboardRequest(ctx, receive, id, mime, writer, bindWriter); sendErr != nil {
+		return sendErr
+	}
+	var n int
+	if len(prefix) != 0 {
+		n, err = readAvailableClipboard(ctx, fd, prefix)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				err = read(nil, n)
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			return err
 		}
 	}
+	reader := os.NewFile(uintptr(fd), "clipboard reader")
+	fd = -1
+	defer reader.Close()
+	return readClipboardTail(ctx, reader, n, read)
+}
 
-	const maxRequest = 12 + (len(waylandClipboardUTF8)+4)&^3
-	mimeSize := len(mime) + 1
-	size := 12 + (mimeSize+3)&^3
-	var request [maxRequest + 12]byte // room for the appended display sync request
-	wl.PutUint32(request[:4], id)
-	wl.PutUint32(request[4:8], uint32(size)<<16) // receive
-	wl.PutUint32(request[8:12], uint32(mimeSize))
-	copy(request[12:], mime)
-	if tripErr := receive(ctx, request[:size], syscall.UnixRights(int(writer.Fd()))); tripErr != nil {
-		return tripErr
-	}
-	_ = writer.Close()
-
-	stop := context.AfterFunc(ctx, func() {
+func readClipboardTail(ctx context.Context, reader *os.File, n int, read func(*os.File, int) error) error {
+	interrupt := func() {
 		// A blocking socket read needs shutdown to wake up. Closing the
 		// reader interrupts a pollable pipe, for which shutdown is a no-op.
 		if raw, connErr := reader.SyscallConn(); connErr == nil {
 			_ = raw.Control(func(fd uintptr) { _ = unix.Shutdown(int(fd), unix.SHUT_RD) })
 		}
 		_ = reader.Close()
-	})
-	defer stop()
-	err = read(reader)
+	}
+	if op, ok := ctx.(*wl.UnpublishedOperation); ok && op.InterruptTransfer(interrupt) || contextutil.BindSerialTransfer(ctx, interrupt) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	} else {
+		stop := context.AfterFunc(ctx, interrupt)
+		defer stop()
+	}
+	err := read(reader, n)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	return err
 }
 
+// Release the local write descriptor exactly once before attempting any
+// read, including when verification or the checked transfer request fails.
+func sendClipboardRequest(ctx context.Context, receive clipboardReceiver, id uint32, mime string, writer int, bindWriter func(int) error) error {
+	defer func() { _ = unix.Close(writer) }()
+	if bindWriter != nil {
+		if bindErr := bindWriter(writer); bindErr != nil {
+			return bindErr
+		}
+	}
+
+	return receive(ctx, id, mime, writer)
+}
+
+func (r *clipboardRequest) encode(id uint32, mime string, writer int) ([]byte, []byte) {
+	mimeSize := len(mime) + 1
+	size := 12 + (mimeSize+3)&^3
+	request := r.frame[:size]
+	wl.PutUint32(request[:4], id)
+	wl.PutUint32(request[4:8], uint32(size)<<16) // receive
+	wl.PutUint32(request[8:12], uint32(mimeSize))
+	copy(request[12:], mime)
+	rights := r.control[:len(clipboardRights)]
+	copy(rights, clipboardRights)
+	binary.NativeEndian.PutUint32(rights[syscall.CmsgLen(0):], uint32(writer))
+	return request, rights
+}
+
 // The same source may serve different contents on each request. Allocate
-// once for the last size, but require EOF before publishing any bytes.
-func readSizedWaylandClipboardText(reader *os.File, size int) (string, error) {
-	// Leave room for small edits within the current block. Keep aligned
-	// requests at their original size, including the exact transfer limit.
+// once for the predicted size, but require EOF before publishing any bytes.
+func readSizedWaylandClipboardText(reader *os.File, size int, prefix []byte) (string, error) {
+	// Reserve a trailing byte for edits on medium selections. Round up
+	// within this tier, keeping larger aligned requests at their size.
 	block := 512
 	if size > waylandClipboardMedium {
 		block = 4096
 		coalesceClipboardReads(reader)
+	} else if size > waylandClipboardMedium/2 && size < waylandClipboardMedium {
+		size++
 	}
 	size = min((size+block-1)&^(block-1), maxExternalClipboardBytes)
 	data := make([]byte, size)
 	first := 4096
-	if size > waylandClipboardMedium {
+	if size > waylandClipboardSmall {
 		first = size
 	}
-	n, err := io.ReadFull(reader, data[:first])
+	offset := len(prefix)
+	if offset > 0 {
+		copy(data, prefix)
+	}
+	n, err := io.ReadFull(reader, data[offset:first])
+	n += offset
 	if err == nil && n < len(data) {
 		more, e := io.ReadFull(reader, data[n:])
 		n += more
@@ -419,50 +755,149 @@ func readSizedWaylandClipboardText(reader *os.File, size int) (string, error) {
 }
 
 func (t *waylandRead) readText(reader *os.File) (string, error) {
-	observer := t.observer
-	const prefixSize = 4096
-	// Keep the existing two-stage reads when the predicted size would
-	// save less than half of the medium buffer. Larger selections would
-	// otherwise need a separate mapping and a copy of the full result.
-	if observer != nil {
-		size := observer.device.lastSize
-		if size >= prefixSize && (size <= waylandClipboardMedium/2 || size > waylandClipboardMedium) {
-			return readSizedWaylandClipboardText(reader, size)
+	// A previous length can size the owned result, never delimit the transfer.
+	if t.observer != nil {
+		size := int(t.observer.device.active.lastSize)
+		if size < 4096 || t.observer.device.active.changes == alternatingChanges {
+			return t.readNewSelection(reader)
 		}
+		return readSizedWaylandClipboardText(reader, size, nil)
 	}
-	var first []byte
-	if observer == nil {
-		first = make([]byte, prefixSize)
-	} else {
-		if observer.prefix == nil {
-			observer.prefix = make([]byte, prefixSize)
-		}
-		first = observer.prefix
-		defer clear(first)
+	if t.prefix != nil {
+		return t.readPrefix(reader, t.prefix, 0, 0)
 	}
-	// A concrete file read lets the one-shot prefix stay on the stack.
-	// Treat a short read as data, including across fragmented writes.
-	n := 0
-	for n < len(first) {
-		count, err := reader.Read(first[n:])
-		n += count
-		if err == io.EOF {
+	return t.readPrefix(reader, make([]byte, 4096), 0, 0)
+}
+
+func (t *waylandRead) readNewSelection(reader *os.File) (string, error) {
+	// Keep a small selection on the stack until EOF confirms its size.
+	var first [waylandClipboardSmall + 1]byte
+	return t.readInitial(reader, first[:], 0)
+}
+
+func (t *waylandRead) readInitial(reader *os.File, first []byte, n int) (string, error) {
+	if n == 0 {
+		var err error
+		n, err = reader.Read(first)
+		if errors.Is(err, io.EOF) {
 			return string(first[:n]), nil
 		}
 		if err != nil {
 			return "", err
 		}
 	}
-	value := make([]byte, waylandClipboardMedium+1)
-	prefixLen := copy(value, first[:n])
-	n, err := io.ReadFull(reader, value[prefixLen:])
-	if err == nil {
-		return t.readLarge(reader, value)
+	if n == len(first) {
+		hint := t.observer.device.active
+		// When the expected large reply fits the prefix budget, size
+		// the result directly even if only the first write has arrived.
+		if hint.changes == alternatingChanges && hint.lastSize <= waylandClipboardMedium && hint.largeSize <= alternatingPrefix {
+			return readSizedWaylandClipboardText(reader, int(hint.largeSize), first)
+		}
+		pending := queuedClipboardBytes(reader)
+		if size, probe := hint.predictedLarge(n, pending); size != 0 {
+			if probe {
+				return t.readAlternating(reader, first, size)
+			}
+			return readSizedWaylandClipboardText(reader, size, first)
+		}
+		if pending > waylandClipboardMedium-n {
+			return t.readLarge(reader, first)
+		}
+		if pending >= 0 && pending <= waylandClipboardMedium/2-n {
+			return t.readSelectionTail(reader, first)
+		}
 	}
-	if err != io.EOF && err != io.ErrUnexpectedEOF {
+	return t.readPrefix(reader, first, n, 0)
+}
+
+// A queue snapshot need not include the entire selection. Keep the next
+// block on the stack so a slow writer can't cause a second allocation.
+func (t *waylandRead) readSelectionTail(reader *os.File, first []byte) (string, error) {
+	var prefix [waylandClipboardMedium/2 + 1]byte
+	return t.readPrefix(reader, prefix[:], copy(prefix[:], first), 0)
+}
+
+// A shorter reply can cross the medium boundary too. Keep it on the
+// stack until EOF or until we know a larger allocation is warranted.
+func (t *waylandRead) readAlternating(reader *os.File, first []byte, size int) (string, error) {
+	var prefix [alternatingPrefix]byte
+	return t.readPrefix(reader, prefix[:], copy(prefix[:], first), size)
+}
+
+// readClipboardBlock fills dst across fragmented writes. Only the source
+// closing its descriptor establishes the end of the selection.
+func readClipboardBlock(reader *os.File, dst []byte) (int, error) {
+	n := 0
+	for n < len(dst) {
+		count, err := reader.Read(dst[n:])
+		n += count
+		if err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+func (t *waylandRead) readPrefix(reader *os.File, first []byte, n, prediction int) (string, error) {
+	m, err := readClipboardBlock(reader, first[n:])
+	n += m
+	if errors.Is(err, io.EOF) {
+		if t.prefix != nil {
+			t.size = n
+			return "", nil
+		}
+		return string(first[:n]), nil
+	}
+	if err != nil {
 		return "", err
 	}
-	return unsafe.String(unsafe.SliceData(value), prefixLen+n), nil
+	if prediction > 0 {
+		return readSizedWaylandClipboardText(reader, prediction, first)
+	}
+	const limit = waylandClipboardMedium + 1
+	size := limit
+	if t.observer == nil {
+		// A fresh stream has no previous length. Use the queue as a size
+		// hint, with one extra byte to distinguish a full read from EOF.
+		pending := queuedClipboardBytes(reader)
+		if pending > waylandClipboardMedium-n {
+			return t.readLarge(reader, first)
+		}
+		if pending >= 0 {
+			size = n + pending + 1
+		}
+	}
+	for {
+		value := make([]byte, size)
+		prefixLen := copy(value, first)
+		count, err := io.ReadFull(reader, value[prefixLen:])
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return unsafe.String(unsafe.SliceData(value), prefixLen+count), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if size == limit {
+			return t.readLarge(reader, value)
+		}
+		// More data arrived. Grow once to the regular medium buffer.
+		first, size = value, limit
+	}
+}
+
+func queuedClipboardBytes(reader *os.File) int {
+	raw, err := reader.SyscallConn()
+	if err != nil {
+		return -1
+	}
+	var pending int
+	controlErr := raw.Control(func(fd uintptr) {
+		pending, err = unix.IoctlGetInt(int(fd), unix.TIOCINQ)
+	})
+	if controlErr != nil || err != nil {
+		return -1
+	}
+	return pending
 }
 
 func coalesceClipboardReads(reader *os.File) {
@@ -483,63 +918,45 @@ func (t *waylandRead) readLarge(reader *os.File, value []byte) (string, error) {
 	if t.observer != nil {
 		return readMappedWaylandClipboardText(reader, value)
 	}
-	if t.out != nil && t.mapCommandResult() {
+	if t.out != nil && t.mapCommandResult(reader) {
 		return "", t.fill(reader, value)
 	}
 	return readLargeWaylandClipboardText(reader, value)
 }
 
 func readLargeWaylandClipboardText(reader *os.File, parts ...[]byte) (string, error) {
-	// Read directly into the final buffer. The extra byte detects overflow
-	// while still distinguishing a selection exactly at the limit from EOF.
-	data := make([]byte, maxExternalClipboardBytes+1)
-	n, err := fillWaylandClipboardBuffer(reader, data, parts...)
-	if err != nil {
+	transfer := waylandRead{pages: make([]byte, maxExternalClipboardBytes)}
+	if err := transfer.fill(reader, parts...); err != nil {
 		return "", err
 	}
-	// This function owns data exclusively and never writes to it again.
-	return unsafe.String(unsafe.SliceData(data), n), nil
+	// This function owns the buffer exclusively and never writes to it again.
+	return unsafe.String(unsafe.SliceData(transfer.pages), transfer.size), nil
 }
 
 // readMappedWaylandClipboardText reserves bounded staging space without
 // charging the full selection limit to the heap of a resident library caller.
 // The returned string owns a copy of just the bytes that arrived.
 func readMappedWaylandClipboardText(reader *os.File, parts ...[]byte) (text string, resultErr error) {
-	data, err := unix.Mmap(-1, 0, maxExternalClipboardBytes+1, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
-	if err != nil {
+	var transfer waylandRead
+	if !transfer.mapPages(nil) {
 		return readLargeWaylandClipboardText(reader, parts...)
 	}
 	defer func() {
-		if unmapErr := unix.Munmap(data); unmapErr != nil {
+		if unmapErr := unix.Munmap(transfer.pages); unmapErr != nil {
 			text = ""
 			resultErr = errors.Join(resultErr, unmapErr)
 		}
 	}()
-	n, err := fillWaylandClipboardBuffer(reader, data, parts...)
-	if err != nil {
+	if err := transfer.fill(reader, parts...); err != nil {
 		return "", err
 	}
-	return string(data[:n]), nil
-}
-
-func fillWaylandClipboardBuffer(reader *os.File, data []byte, parts ...[]byte) (int, error) {
-	prefixLen := 0
-	for _, part := range parts {
-		prefixLen += copy(data[prefixLen:], part)
-	}
-	n, err := io.ReadFull(reader, data[prefixLen:])
-	if prefixLen+n > maxExternalClipboardBytes {
-		return 0, executil.ErrOutputLimit
-	}
-	if err != io.EOF && err != io.ErrUnexpectedEOF {
-		return 0, err
-	}
-	return prefixLen + n, nil
+	return string(transfer.pages[:transfer.size]), nil
 }
 
 // Only the one-shot command may borrow a mapping. The public string API
 // and resident observers always receive their own immutable result.
 type waylandRead struct {
+	prefix   []byte
 	observer *boundClipboardObserver
 	out      *os.File
 	pages    []byte
@@ -557,7 +974,10 @@ func (c *extCmdClipboard) WriteWaylandSelection(ctx context.Context, primary boo
 	if device == nil {
 		return false, nil, nil
 	}
-	t := waylandRead{out: out}
+	// Stage short output here until the transfer and its cancellation check
+	// have both succeeded. One extra byte distinguishes a full 4 KiB read.
+	var prefix [4097]byte
+	t := waylandRead{out: out, prefix: prefix[:]}
 	defer func() {
 		if t.pages != nil {
 			_ = unix.Munmap(t.pages)
@@ -570,8 +990,8 @@ func (c *extCmdClipboard) WriteWaylandSelection(ctx context.Context, primary boo
 	if !handled || err != nil {
 		return handled, err, nil
 	}
-	if t.pages != nil {
-		return true, nil, t.writePages()
+	if t.pages != nil || t.size > 0 {
+		return true, nil, t.writeBuffered()
 	}
 	n, err := out.WriteString(text)
 	if err == nil && n != len(text) {
@@ -580,7 +1000,7 @@ func (c *extCmdClipboard) WriteWaylandSelection(ctx context.Context, primary boo
 	return true, nil, err
 }
 
-func (t *waylandRead) mapCommandResult() bool {
+func (t *waylandRead) mapCommandResult(reader *os.File) bool {
 	raw, err := t.out.SyscallConn()
 	if err != nil {
 		return false
@@ -598,36 +1018,57 @@ func (t *waylandRead) mapCommandResult() bool {
 	if err != nil {
 		return false
 	}
-	// A power-of-two extent allows huge-page alignment. Keep the prefix
-	// on ordinary pages to avoid charging small selections for a full page.
+	return t.mapPages(reader)
+}
+
+func (t *waylandRead) mapPages(reader *os.File) bool {
+	// A power-of-two extent allows huge-page alignment.
 	data, err := unix.Mmap(-1, 0, maxExternalClipboardBytes, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
 	if err != nil {
 		return false
 	}
-	_ = unix.Madvise(data[2<<20:], unix.MADV_HUGEPAGE)
+	// Leave the first 2 MiB on ordinary pages for small selections.
+	// A command with at least 1.25 MiB queued can use the
+	// same huge-page hint across the whole mapping, including its prefix.
+	start := 2 << 20
+	if reader != nil && queuedClipboardBytes(reader) >= 1280<<10 {
+		start = 0
+	}
+	_ = unix.Madvise(data[start:], unix.MADV_HUGEPAGE)
 	t.pages = data
 	return true
 }
 
-func (t *waylandRead) fill(reader *os.File, prefix []byte) error {
-	n := copy(t.pages, prefix)
-	m, err := io.ReadFull(reader, t.pages[n:])
+func (t *waylandRead) fill(reader *os.File, parts ...[]byte) error {
+	n := 0
+	for _, part := range parts {
+		if len(part) > len(t.pages)-n {
+			return executil.ErrOutputLimit
+		}
+		n += copy(t.pages[n:], part)
+	}
+	m, err := readClipboardBlock(reader, t.pages[n:])
 	if err == nil {
 		// An exact fit is valid only once the source closes its descriptor.
 		var extra [1]byte
-		if _, err = io.ReadFull(reader, extra[:]); err == nil {
+		var count int
+		if count, err = readClipboardBlock(reader, extra[:]); count != 0 {
 			return executil.ErrOutputLimit
 		}
 	}
-	if err != io.EOF && err != io.ErrUnexpectedEOF {
+	if !errors.Is(err, io.EOF) {
 		return err
 	}
 	t.size = n + m
 	return nil
 }
 
-func (t *waylandRead) writePages() error {
-	remaining := t.pages[:t.size]
+func (t *waylandRead) writeBuffered() error {
+	remaining := t.pages
+	if remaining == nil {
+		remaining = t.prefix
+	}
+	remaining = remaining[:t.size]
 	if t.pipe && t.size > 1<<20 {
 		var err error
 		remaining, err = spliceClipboardPages(t.out, remaining)

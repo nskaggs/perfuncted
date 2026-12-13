@@ -9,9 +9,11 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
+var extension = xgb.Extension{Name: "XTEST"}
+
 // Init must be called before using the XTEST extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 5, "XTEST").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -19,13 +21,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named XTEST could be found on on the server.")
 	}
 
-	c.RegisterExtension("XTEST", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["XTEST"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["XTEST"] = make(map[int]xgb.NewErrorFun)
 }
 
 const (

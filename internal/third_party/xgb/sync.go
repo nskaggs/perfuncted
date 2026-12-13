@@ -1,5 +1,7 @@
 package xgb
 
+import "errors"
+
 // Sync sends a round trip request and waits for the response.
 // This forces all pending cookies to be dealt with.
 // You actually shouldn't need to use this like you might with Xlib. Namely,
@@ -14,8 +16,8 @@ func (c *Conn) Sync() {
 // CheckVoidRequest sends a void request followed by its GetInputFocus fence
 // in the same write, then returns the checked request or fence error.
 func (c *Conn) CheckVoidRequest(buf []byte) error {
-	// Inline clients already have checked slots and wire storage for
-	// their reads. The last reply fences the preceding void request.
+	// Inline clients reuse the wire buffer for both requests.
+	// The last reply fences the preceding void request.
 	var replies [2]InlineReply
 	wire := append(buf, c.getInputFocusRequest()...)
 	if c.ReadInlineBatchAfterVoid(wire, replies[:]) {
@@ -25,7 +27,7 @@ func (c *Conn) CheckVoidRequest(buf []byte) error {
 		return replies[1].Err
 	}
 	batch := c.NewCheckedReplyBatch(2)
-	batch.slots[0].void = true
+	batch.Cookie(0).expectsReply = false
 	c.NewRequestBatch(wire, batch)
 	if _, err := batch.Cookie(0).Reply(); err != nil {
 		return err
@@ -49,4 +51,18 @@ func (c *Conn) getInputFocusRequest() []byte {
 	b += 2
 
 	return buf
+}
+
+// TryCheckVoidPair fences two adjacent checked requests in one write. A false
+// result leaves both requests unsubmitted for the ordinary cookie dispatcher.
+func (c *Conn) TryCheckVoidPair(buf []byte) (first, second error, used bool) {
+	var replies [3]InlineReply
+	if !c.readInlineBatch(append(buf, c.getInputFocusRequest()...), replies[:], 2) {
+		return nil, nil, false
+	}
+	second = replies[1].Err
+	if err := replies[2].Err; err != nil {
+		second = errors.Join(second, err)
+	}
+	return replies[0].Err, second, true
 }

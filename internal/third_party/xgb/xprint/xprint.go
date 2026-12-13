@@ -9,9 +9,21 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
+var extension = xgb.Extension{Name: "XpExtension",
+	Events: []xgb.EventDecoder{
+		{Offset: 1, New: AttributNotifyEventNew},
+		{Offset: 0, New: NotifyEventNew},
+	},
+
+	Errors: []xgb.ErrorDecoder{
+		{Offset: 0, New: BadContextErrorNew},
+		{Offset: 1, New: BadSequenceErrorNew},
+	},
+}
+
 // Init must be called before using the XpExtension extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 11, "XpExtension").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -19,13 +31,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named XpExtension could be found on on the server.")
 	}
 
-	c.RegisterExtension("XpExtension", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["XpExtension"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["XpExtension"] = make(map[int]xgb.NewErrorFun)
 }
 
 const (
@@ -100,10 +107,6 @@ func (v AttributNotifyEvent) String() string {
 	return "AttributNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtEventFuncs["XpExtension"][1] = AttributNotifyEventNew
-}
-
 // BadBadContext is the error number for a BadBadContext.
 const BadBadContext = 0
 
@@ -146,10 +149,6 @@ func (err BadContextError) Error() string {
 	return "BadBadContext {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["XpExtension"][0] = BadContextErrorNew
-}
-
 // BadBadSequence is the error number for a BadBadSequence.
 const BadBadSequence = 1
 
@@ -190,10 +189,6 @@ func (err BadSequenceError) Error() string {
 	fieldVals = append(fieldVals, "NiceName: "+err.NiceName)
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", err.Sequence))
 	return "BadBadSequence {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["XpExtension"][1] = BadSequenceErrorNew
 }
 
 const (
@@ -292,10 +287,6 @@ func (v NotifyEvent) String() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("Context: %d", v.Context))
 	fieldVals = append(fieldVals, xgb.Sprintf("Cancel: %t", v.Cancel))
 	return "Notify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtEventFuncs["XpExtension"][0] = NotifyEventNew
 }
 
 type Pcontext uint32

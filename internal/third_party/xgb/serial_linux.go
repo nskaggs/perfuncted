@@ -1,28 +1,54 @@
 package xgb
 
 import (
+	"context"
 	"io"
-	"net"
+	"os"
+	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/nskaggs/perfuncted/v2/internal/unixstream"
 )
 
-// A local fixed-reply stream can wait for X11 directly on the calling
-// thread. Shutdown wakes blocking reads and writes when the request ends.
-func serialTransport(conn net.Conn) (io.ReadWriteCloser, func()) {
-	if local, ok := conn.(*net.UnixConn); ok {
-		file, err := local.File()
+// A local fixed-reply stream can wait for X11 on the calling thread.
+// Only the serial reader owns the socket after the pollable handshake.
+func serialTransport(conn io.ReadWriteCloser) (io.ReadWriteCloser, func()) {
+	if file, ok := conn.(*os.File); ok {
+		raw, err := file.SyscallConn()
 		if err == nil {
-			raw, err := file.SyscallConn()
-			if err == nil {
-				_ = local.Close()
-				_ = file.Fd() // Switch this privately owned socket to blocking I/O.
-				return file, func() {
-					_ = raw.Control(func(fd uintptr) { _ = unix.Shutdown(int(fd), unix.SHUT_RDWR) })
-				}
+			var blocking bool
+			if raw.Control(func(fd uintptr) {
+				blocking = unix.SetNonblock(int(fd), false) == nil
+			}) == nil && blocking {
+				s := &serialSocket{file, raw}
+				return s, s.interrupt
 			}
-			_ = file.Close()
 		}
 	}
 	return conn, func() { _ = conn.Close() }
+}
+
+type serialSocket struct {
+	*os.File
+	raw syscall.RawConn
+}
+
+func (s *serialSocket) interrupt() {
+	_ = s.raw.Control(func(fd uintptr) { _ = unix.Shutdown(int(fd), unix.SHUT_RDWR) })
+}
+
+func (s *serialSocket) Close() error {
+	// File.Close can wait for an in-flight operation on a descriptor
+	// originally opened for nonblocking I/O. Always wake it first.
+	s.interrupt()
+	return s.File.Close()
+}
+
+func dialLocalRoot(ctx context.Context, name string) (displayTransport, error) {
+	stream, err := unixstream.Dial(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return stream, nil
 }

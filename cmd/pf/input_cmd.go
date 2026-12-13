@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -22,6 +23,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
+	"github.com/nskaggs/perfuncted/v2/internal/sessioninput"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 )
@@ -100,7 +102,7 @@ func locatePointer(ctx context.Context, openPF, openInputWindow sessionOpener, o
 
 func hostX11InputRuntime() env.Runtime {
 	// The uinput fallback also uses display routing to resolve its bounds.
-	return env.CurrentFor("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "WAYLAND_SOCKET")
+	return env.CurrentDisplay()
 }
 
 func locateHostPointer(ctx context.Context, openInputWindow sessionOpener, out io.Writer) error {
@@ -162,7 +164,8 @@ func writePointerLocation(ctx context.Context, openInputWindow sessionOpener, ou
 	if err != nil {
 		return err
 	}
-	return writeCLIOutput(out, "%d,%d\n", x, y)
+	var line [42]byte
+	return writeCLIPair(out, line[:0], x, ',', y)
 }
 
 // runHostPointerAction uses the selected backend when it confirms delivery.
@@ -223,24 +226,17 @@ func runHostPointerAction(ctx context.Context, out io.Writer, x, y int, onX11, c
 	if cause := contextutil.ErrorWithCause(query); cause != nil {
 		return true, cause
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return true, err
-	}
 	if err != nil {
 		operation := "pointer"
 		if click {
 			operation = "click"
 		}
-		var unsupported capability.UnsupportedError
-		if errors.Is(err, input.ErrNotSupported) || errors.As(err, &unsupported) {
-			err = errors.Join(perfuncted.ErrUnsupported, err)
-		}
-		return true, &perfuncted.OperationError{Capability: perfuncted.CapabilityInput, Operation: operation, Err: err}
+		return true, hostInputOperationError(operation, err)
 	}
 	if click {
-		return true, writeCLIOutput(out, "clicked button %d at %d,%d\n", 1, x, y)
+		return true, writePointerClick(out, 1, x, y)
 	}
-	return true, writeCLIOutput(out, "moved to %d,%d\n", x, y)
+	return true, writePointerMove(out, x, y)
 }
 
 func movePointerDirect(ctx context.Context, openPF sessionOpener, out io.Writer, cfg *cliConfig, x, y int) error {
@@ -257,7 +253,7 @@ func movePointerDirect(ctx context.Context, openPF sessionOpener, out io.Writer,
 			return err
 		}
 	}
-	return writeCLIOutput(out, "moved to %d,%d\n", x, y)
+	return writePointerMove(out, x, y)
 }
 
 //nolint:gocyclo // Cobra command assembly is intentionally centralized
@@ -419,7 +415,7 @@ func inputCmd(
 			if err := syncIf(cmd.Context(), pf); err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "moved to %d,%d\n", mx, my)
+			return writePointerMove(cmd.OutOrStdout(), mx, my)
 		},
 	}
 	decimalIntVar(move.Flags(), &mx, "x", 0, "x coordinate")
@@ -613,7 +609,7 @@ func inputCmd(
 			if err := syncIf(cmd.Context(), pf); err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "clicked button %d at %d,%d\n", button, mx, my)
+			return writePointerClick(cmd.OutOrStdout(), button, mx, my)
 		},
 	}
 	addCanonicalWindowActionFlags(click)
@@ -872,23 +868,35 @@ func scrollCmd(openPF sessionOpener, cfg *cliConfig) *cobra.Command {
 	return cmd
 }
 
-func scrollOperation(direction string) func(perfuncted.InputBundle, int) error {
+type scrollActions struct {
+	scoped func(perfuncted.InputBundle, int) error
+	host   func(*sessioninput.Owner, context.Context, int) error
+}
+
+func scrollOperation(direction string) scrollActions {
 	switch direction {
 	case "up":
-		return perfuncted.InputBundle.ScrollUp
+		return scrollActions{perfuncted.InputBundle.ScrollUp, (*sessioninput.Owner).ScrollUp}
 	case "down":
-		return perfuncted.InputBundle.ScrollDown
+		return scrollActions{perfuncted.InputBundle.ScrollDown, (*sessioninput.Owner).ScrollDown}
 	case "left":
-		return perfuncted.InputBundle.ScrollLeft
+		return scrollActions{perfuncted.InputBundle.ScrollLeft, (*sessioninput.Owner).ScrollLeft}
 	case "right":
-		return perfuncted.InputBundle.ScrollRight
+		return scrollActions{perfuncted.InputBundle.ScrollRight, (*sessioninput.Owner).ScrollRight}
 	default:
-		return nil
+		return scrollActions{}
 	}
 }
 
+func writeScroll(out io.Writer, direction string, clicks int) error {
+	var buf [40]byte
+	line := append(append(buf[:0], "scrolled "...), direction...)
+	line = strconv.AppendInt(append(line, ' '), int64(clicks), 10)
+	return writeCLILine(out, append(line, '\n'))
+}
+
 func scrollPointer(ctx context.Context, openPF sessionOpener, out io.Writer, cfg *cliConfig, direction string, clicks int) error {
-	scroll := scrollOperation(direction)
+	scroll := scrollOperation(direction).scoped
 	pf, err := openPF(ctx)
 	if err != nil {
 		return err
@@ -903,7 +911,7 @@ func scrollPointer(ctx context.Context, openPF sessionOpener, out io.Writer, cfg
 			return err
 		}
 	}
-	return writeCLIOutput(out, "scrolled %s %d\n", direction, clicks)
+	return writeScroll(out, direction, clicks)
 }
 
 // inputHotkeyCmd observes only explicitly requested global shortcuts or
@@ -1135,17 +1143,69 @@ func runUntargetedKeyboardText(ctx context.Context, open sessionOpener, syncIf f
 
 const maxKeyboardTextBytes = 4 * 1024 * 1024
 
+// keyboardStdin reads one byte past the limit to distinguish an exact fit
+// from excess input. A regular file's size is only a capacity hint; stdin
+// can be positioned mid-file, grow during the read, or report a stale size.
+func keyboardStdin(in io.Reader) (string, error) {
+	if f, ok := in.(*os.File); ok {
+		if info, err := f.Stat(); err == nil && info.Mode().IsRegular() && info.Size() > 4096 && info.Size() <= maxKeyboardTextBytes {
+			var text strings.Builder
+			text.Grow(int(info.Size()))
+			_, copyErr := io.Copy(&text, io.LimitReader(in, maxKeyboardTextBytes+1))
+			if copyErr != nil {
+				return "", copyErr
+			}
+			return text.String(), nil
+		}
+	}
+	return keyboardStream(in)
+}
+
+// Stream into progressively larger blocks, then copy directly into the
+// final string once the byte count is known.
+func keyboardStream(in io.Reader) (string, error) {
+	var blocks [][]byte
+	size, total := 513, 0
+	for total <= maxKeyboardTextBytes {
+		buf := make([]byte, min(size, maxKeyboardTextBytes+1-total))
+		var n int
+		var err error
+		for n < len(buf) && err == nil {
+			var count int
+			count, err = in.Read(buf[n:])
+			n += count
+		}
+		if err != nil && err != io.EOF { //nolint:errorlint // Only bare EOF means a successful end of input for io.Reader.
+			return "", err
+		}
+		blocks = append(blocks, buf[:n])
+		total += n
+		if err != nil {
+			break
+		}
+		// Include one byte past each power of two to detect EOF without
+		// reserving a larger block for an exact fit.
+		size = min(total-1, 512<<10)
+	}
+	var text strings.Builder
+	text.Grow(total)
+	for _, block := range blocks {
+		_, _ = text.Write(block)
+	}
+	return text.String(), nil
+}
+
 func readKeyboardText(in io.Reader, args []string, stdin bool) (string, error) {
 	var text string
 	switch {
 	case stdin && len(args) != 0:
 		return "", fmt.Errorf("choose either text or --stdin")
 	case stdin:
-		b, err := io.ReadAll(io.LimitReader(in, maxKeyboardTextBytes+1))
+		var err error
+		text, err = keyboardStdin(in)
 		if err != nil {
 			return "", err
 		}
-		text = string(b)
 	case len(args) == 1:
 		text = args[0]
 	default:
@@ -1444,5 +1504,115 @@ func (d pointerDrag) run(ctx context.Context, open sessionOpener, out io.Writer,
 	if err := inputCommandSync(cfg)(ctx, pf); err != nil {
 		return err
 	}
-	return writeCLIOutput(out, "dragged %d,%d to %d,%d\n", d.x1, d.y1, d.x2, d.y2)
+	return d.write(out)
+}
+
+func (d pointerDrag) write(out io.Writer) error {
+	var buf [96]byte
+	line := appendCLIPair(append(buf[:0], "dragged "...), d.x1, ',', d.y1)
+	return writeCLIPair(out, append(line, " to "...), d.x2, ',', d.y2)
+}
+
+func writePointerMove(out io.Writer, x, y int) error {
+	var line [52]byte
+	return writeCLIPair(out, append(line[:0], "moved to "...), x, ',', y)
+}
+
+func writePointerClick(out io.Writer, button, x, y int) error {
+	var line [80]byte
+	prefix := strconv.AppendInt(append(line[:0], "clicked button "...), int64(button), 10)
+	return writeCLIPair(out, append(prefix, " at "...), x, ',', y)
+}
+
+// Only untraced, single-command X11 gestures enter this path. Keep the
+// usual backend admission, coordinate validation and button cleanup.
+func runHostGesture(ctx context.Context, out io.Writer, args []string) (bool, error) {
+	drag, dragging := exactX11Drag(args)
+	clicks, scrolling := exactX11Scroll(args)
+	if !dragging && !scrolling {
+		return false, nil
+	}
+	cfg := cliEnvironmentConfig()
+	if cfg.traceActions || cfg.traceDelay != 0 || os.Getenv("PF_FORCE_INPUT") != "" {
+		return false, nil
+	}
+	rt := hostX11InputRuntime()
+	if rt.Display() == "" || rt.Get("WAYLAND_DISPLAY") != "" || rt.Get("WAYLAND_SOCKET") != "" {
+		return false, nil
+	}
+	serial, release := contextutil.WithSerialOperationDeadlines(ctx)
+	defer release()
+	startup, op, _ := contextutil.StartSerialOperationDeadline(serial, perfuncted.DefaultTimeoutPolicy.Startup)
+	backend, err := input.OpenPointerRuntimeContext(startup, rt, 0, 0)
+	if backend != nil {
+		defer backend.Close()
+	}
+	cause := contextutil.ErrorWithCause(startup)
+	op.Finish(&err)
+	if cause != nil {
+		return true, cause
+	}
+	if err != nil {
+		return true, &perfuncted.CapabilityError{Capability: perfuncted.CapabilityInput, Operation: "open", Err: errors.Join(perfuncted.ErrUnavailable, err)}
+	}
+	var direction string
+	if scrolling {
+		direction = args[1]
+	}
+	gate := x11GestureGate{backend}
+	return true, gate.apply(serial, out, drag, direction, clicks)
+}
+
+func (g x11GestureGate) apply(ctx context.Context, out io.Writer, drag pointerDrag, direction string, clicks int) error {
+	owner := sessioninput.New(g, g.backend)
+	var err error
+	query, op, _ := contextutil.StartSerialOperationDeadline(ctx, perfuncted.DefaultTimeoutPolicy.Short)
+	if direction == "" {
+		err = owner.DragAndDrop(query, drag.x1, drag.y1, drag.x2, drag.y2)
+	} else {
+		err = scrollOperation(direction).host(owner, query, clicks)
+	}
+	if err == nil {
+		err = contextutil.ErrorWithCause(query)
+	}
+	op.Finish(&err)
+	if err != nil {
+		return err
+	}
+	if direction == "" {
+		return drag.write(out)
+	}
+	return writeScroll(out, direction, clicks)
+}
+
+// The caller owns the backend until the action returns, and supplies
+// the deadline for the single untimed gesture.
+type x11GestureGate struct{ backend input.Inputter }
+
+func (g x11GestureGate) CheckBackend(action string, backend any) error {
+	reporter, ok := g.backend.(interface{ SupportedOperations() []string })
+	if backend != g.backend || !ok || !slices.Contains(reporter.SupportedOperations(), action) {
+		return &perfuncted.CapabilityError{Capability: perfuncted.CapabilityInput, Operation: action, Err: perfuncted.ErrUnsupported}
+	}
+	return nil
+}
+func (x11GestureGate) EnsureOpen() error { return nil }
+func (x11GestureGate) InputContext(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	return ctx, func() {}
+}
+func (x11GestureGate) Tracef(string, string, ...any) {}
+func (g x11GestureGate) Mechanism() string           { return fmt.Sprintf("%T", g.backend) }
+func (x11GestureGate) OperationError(operation string, err error) error {
+	return hostInputOperationError(operation, err)
+}
+
+func hostInputOperationError(operation string, err error) error {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	var unsupported capability.UnsupportedError
+	if errors.Is(err, input.ErrNotSupported) || errors.As(err, &unsupported) {
+		err = errors.Join(perfuncted.ErrUnsupported, err)
+	}
+	return &perfuncted.OperationError{Capability: perfuncted.CapabilityInput, Operation: operation, Err: err}
 }

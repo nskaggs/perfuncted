@@ -185,9 +185,9 @@ func TestContextSetProxyRejectsDuplicateOrNullObjectIdentities(t *testing.T) {
 	ctx.Register(previous)
 	replacement := &RawProxy{}
 	ctx.SetProxy(previous.ID(), replacement)
-	ctx.objectsMu.RLock()
+	ctx.objectsMu.Lock()
 	retained := ctx.object(previous.ID())
-	ctx.objectsMu.RUnlock()
+	ctx.objectsMu.Unlock()
 	if retained != previous {
 		t.Fatalf("existing live proxy %d replaced by compositor-assigned new_id", previous.ID())
 	}
@@ -196,9 +196,9 @@ func TestContextSetProxyRejectsDuplicateOrNullObjectIdentities(t *testing.T) {
 	}
 	zero := &RawProxy{}
 	ctx.SetProxy(0, zero)
-	ctx.objectsMu.RLock()
+	ctx.objectsMu.Lock()
 	registered := ctx.object(0) != nil
-	ctx.objectsMu.RUnlock()
+	ctx.objectsMu.Unlock()
 	if registered || zero.ID() != 0 {
 		t.Fatal("reserved zero object identity registered")
 	}
@@ -213,9 +213,9 @@ func TestContextRegisterSkipsExistingCompositorAssignedIdentity(t *testing.T) {
 	ctx.SetProxy(2, prior)
 	next := &RawProxy{}
 	ctx.Register(next)
-	ctx.objectsMu.RLock()
+	ctx.objectsMu.Lock()
 	retained := ctx.object(2)
-	ctx.objectsMu.RUnlock()
+	ctx.objectsMu.Unlock()
 	if retained != prior || next.ID() == 2 {
 		t.Fatalf("client allocation clobbered server object 2: retained=%v next=%d", retained == prior, next.ID())
 	}
@@ -355,6 +355,61 @@ func newShutdownTestConnection(t *testing.T) (*Context, *net.UnixConn) {
 	return client, peer
 }
 
+func TestDescriptorReaderResumesAfterTimeout(t *testing.T) {
+	client, peer := newShutdownTestConnection(t)
+	reader := &fdReader{conn: client.conn}
+	defer reader.close()
+	if err := client.conn.SetReadDeadline(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var b [1]byte
+	if n, err := reader.Read(b[:]); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("expired read = %d, %v", n, err)
+	}
+	if err := client.conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	if _, _, err := peer.WriteMsgUnix([]byte{42}, unix.UnixRights(int(w.Fd())), nil); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := reader.Read(b[:]); err != nil || n != 1 || b[0] != 42 {
+		t.Fatalf("resumed read = %d, %v, %v", n, b, err)
+	}
+	checkReceivedDescriptor(t, reader.pop())
+	if err := peer.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := reader.Read(b[:]); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("final read = %d, %v", n, err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Read(b[:]); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("descriptor read after close returned %v", err)
+	}
+	if _, err := client.PeerPID(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("peer query after close returned %v", err)
+	}
+}
+
+func checkReceivedDescriptor(t *testing.T, fd int) {
+	t.Helper()
+	if fd < 0 {
+		t.Fatal("missing descriptor")
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil || flags&unix.FD_CLOEXEC == 0 {
+		t.Fatalf("descriptor flags = %d, %v", flags, err)
+	}
+}
+
 func TestRoundTripRejectsPeerThatCannotReceiveSyncAndUnregistersCallback(t *testing.T) {
 	client, peer := newShutdownTestConnection(t)
 	if err := peer.CloseRead(); err != nil {
@@ -364,9 +419,9 @@ func TestRoundTripRejectsPeerThatCannotReceiveSyncAndUnregistersCallback(t *test
 	if !errors.Is(err, syscall.EPIPE) {
 		t.Fatalf("round trip to closed peer read side = %v, want EPIPE", err)
 	}
-	client.objectsMu.RLock()
+	client.objectsMu.Lock()
 	remaining := len(client.objects)
-	client.objectsMu.RUnlock()
+	client.objectsMu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("failed sync retained %d callback objects", remaining)
 	}
@@ -1171,7 +1226,17 @@ func TestContextDispatchResumesInterruptedFrame(t *testing.T) {
 	}
 }
 
-func waitForWaylandPrefixRead(t *testing.T, conn *net.UnixConn) {
+func setDisplayWriteBuffer(conn *displaySocket, size int) error {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var setErr error
+	err = raw.Control(func(fd uintptr) { setErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_SNDBUF, size) })
+	return errors.Join(err, setErr)
+}
+
+func waitForWaylandPrefixRead(t *testing.T, conn *displaySocket) {
 	t.Helper()
 	raw, err := conn.SyscallConn()
 	if err != nil {
@@ -1274,7 +1339,53 @@ blocked:
 	<-serverDone
 }
 
+// The peer drains a frame larger than the send buffer while the writer
+// retains the write gate across the entire request.
+func TestSharedWriteContinuesAfterShortSend(t *testing.T) {
+	client, peer := newShutdownTestConnection(t)
+	if err := setDisplayWriteBuffer(client.conn, 1024); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	if err := peer.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	frame := make([]byte, 256<<10)
+	for i := range frame {
+		frame[i] = byte(i ^ (i >> 8))
+	}
+	done := make(chan error, 1)
+	go func() { done <- client.WriteMsgContext(ctx, frame, nil) }()
+	got := make([]byte, len(frame))
+	if _, err := io.ReadFull(peer, got); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, frame) {
+		t.Fatal("partial send duplicated or skipped bytes")
+	}
+}
+
 func TestWaylandPartialWriteRetiresCorruptedStream(t *testing.T) {
+	t.Run("bounded", func(t *testing.T) {
+		checkPartialWaylandWrite(t, func(ctx context.Context, c *Context, frame []byte) error {
+			return WriteMsgTimeout(ctx, c, frame, 5*time.Second)
+		})
+	})
+	t.Run("shared with rights", func(t *testing.T) {
+		file, err := os.Open(os.DevNull)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		checkPartialWaylandWrite(t, func(ctx context.Context, c *Context, frame []byte) error {
+			return c.WriteMsgContext(ctx, frame, unix.UnixRights(int(file.Fd())))
+		})
+	})
 	t.Run("shared", func(t *testing.T) {
 		checkPartialWaylandWrite(t, func(ctx context.Context, c *Context, frame []byte) error { return c.WriteMsgContext(ctx, frame, nil) })
 	})
@@ -1297,7 +1408,7 @@ func checkPartialWaylandWrite(t *testing.T, write func(context.Context, *Context
 		t.Fatal(err)
 	}
 	defer client.Close()
-	if err := client.conn.SetWriteBuffer(1024); err != nil {
+	if err := setDisplayWriteBuffer(client.conn, 1024); err != nil {
 		t.Fatal(err)
 	}
 	peer, err := listener.AcceptUnix()
@@ -1609,8 +1720,10 @@ func TestContextWriteMsgContextCancelsQueuedWrite(t *testing.T) {
 	defer ctx.Close()
 	<-accepted
 
-	gate := ctx.writeGateChannel()
-	<-gate
+	gate := &ctx.writeGate
+	if err := gate.acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	observedCtx := &operationAdmissionObservedContext{Context: cancelCtx, selectReady: make(chan struct{})}
 	writeDone := make(chan error, 1)
@@ -1629,27 +1742,27 @@ func TestContextWriteMsgContextCancelsQueuedWrite(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("queued write did not unblock after cancellation")
 	}
-	gate <- struct{}{}
+	gate.release()
 	<-serverDone
 }
 
 func TestContextDispatchContextCancelsQueuedAdmission(t *testing.T) {
 	testContextQueuedAdmissionCancellation(t,
-		func(ctx *Context) chan struct{} { return ctx.dispatchGateChannel() },
+		func(ctx *Context) *protocolGate { return &ctx.dispatchGate },
 		func(ctx *Context, cancel context.Context) error { return ctx.DispatchContext(cancel) },
 	)
 }
 
 func TestContextRoundTripContextCancelsQueuedAdmission(t *testing.T) {
 	testContextQueuedAdmissionCancellation(t,
-		func(ctx *Context) chan struct{} { return ctx.roundTripGateChannel() },
+		func(ctx *Context) *protocolGate { return &ctx.roundTripGate },
 		func(ctx *Context, cancel context.Context) error { return ctx.RoundTripContext(cancel) },
 	)
 }
 
 func testContextQueuedAdmissionCancellation(
 	t *testing.T,
-	gateFunc func(*Context) chan struct{},
+	gateFunc func(*Context) *protocolGate,
 	operation func(*Context, context.Context) error,
 ) {
 	t.Helper()
@@ -1679,7 +1792,9 @@ func testContextQueuedAdmissionCancellation(
 	<-accepted
 
 	gate := gateFunc(ctx)
-	<-gate
+	if err := gate.acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	observedCtx := &operationAdmissionObservedContext{Context: cancelCtx, selectReady: make(chan struct{})}
 	operationDone := make(chan error, 1)
@@ -1698,7 +1813,7 @@ func testContextQueuedAdmissionCancellation(
 	case <-time.After(time.Second):
 		t.Fatal("queued operation did not unblock after cancellation")
 	}
-	gate <- struct{}{}
+	gate.release()
 	<-serverDone
 }
 
@@ -1723,9 +1838,9 @@ func TestContextRegisterConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 
-	ctx.objectsMu.RLock()
+	ctx.objectsMu.Lock()
 	got := objectCount(ctx)
-	ctx.objectsMu.RUnlock()
+	ctx.objectsMu.Unlock()
 	if got != count {
 		t.Fatalf("registered proxy count = %d, want %d", got, count)
 	}
@@ -1740,8 +1855,8 @@ func TestContextWithOperationAllowsReentrantStateChanges(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("WithOperation: %v", err)
 	}
-	ctx.objectsMu.RLock()
-	defer ctx.objectsMu.RUnlock()
+	ctx.objectsMu.Lock()
+	defer ctx.objectsMu.Unlock()
 	if objectCount(ctx) != 2 {
 		t.Fatalf("object count = %d, want 2", objectCount(ctx))
 	}
@@ -1821,8 +1936,8 @@ func TestContextRoundTripUnregistersCallbacks(t *testing.T) {
 	}
 	<-serverDone
 
-	ctx.objectsMu.RLock()
-	defer ctx.objectsMu.RUnlock()
+	ctx.objectsMu.Lock()
+	defer ctx.objectsMu.Unlock()
 	if got := objectCount(ctx); got != 0 {
 		t.Fatalf("object count after round trips = %d, want 0", got)
 	}
@@ -1840,8 +1955,8 @@ func TestDisplayCreationUnregistersProxyAfterCanceledWrite(t *testing.T) {
 	if callback, err := display.SyncContext(canceled); !errors.Is(err, context.Canceled) || callback != nil {
 		t.Fatalf("SyncContext() = (%v, %v), want (nil, context.Canceled)", callback, err)
 	}
-	ctx.objectsMu.RLock()
-	defer ctx.objectsMu.RUnlock()
+	ctx.objectsMu.Lock()
+	defer ctx.objectsMu.Unlock()
 	if got := objectCount(ctx); got != 0 {
 		t.Fatalf("registered objects after canceled creation = %d, want 0", got)
 	}
@@ -1871,5 +1986,73 @@ func TestRegistry_BindMessageLayout(t *testing.T) {
 	}
 	if sizeOpcode&0xffff != 0 {
 		t.Errorf("opcode = %d, want 0", sizeOpcode&0xffff)
+	}
+}
+
+func TestDispatchPredicatePanicReleasesReadDeadline(t *testing.T) {
+	client, peer := newShutdownTestConnection(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	received := 0
+	proxy := &RawProxy{OnEvent: func(uint32, int, []byte) { received++ }}
+	client.Register(proxy)
+	var event [8]byte
+	PutUint32(event[:4], proxy.ID())
+	PutUint32(event[4:], 8<<16)
+	for i := range 32 {
+		call, stop := context.WithCancel(ctx)
+		marker := errors.New("predicate failed")
+		var caught any
+		func() {
+			defer func() { caught = recover() }()
+			_ = client.DispatchUntilContext(call, func() bool {
+				if i%2 == 0 {
+					stop()
+				}
+				panic(marker)
+			})
+		}()
+		stop()
+		if caught != marker { //nolint:errorlint // Recovery must preserve the exact panic value.
+			t.Fatalf("dispatch panic = %v, want %v", caught, marker)
+		}
+		if _, err := peer.Write(event[:]); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.DispatchContext(ctx); err != nil || received != i+1 {
+			t.Fatalf("dispatch after panic %d: received %d, error %v", i, received, err)
+		}
+	}
+}
+
+func TestReservedClientTableSeparatesCompositorIDs(t *testing.T) {
+	const server = 0xff000000
+	ctx := &Context{nextID: 1}
+	live := make(map[uint32]*RawProxy)
+	for _, id := range []uint32{1, 2, 3, 4, server, server + 1, server + 2, math.MaxUint32} {
+		live[id] = &RawProxy{}
+		ctx.SetProxy(id, live[id])
+	}
+	ctx.ReserveClientObjects(5)
+	if ctx.object(0) != nil {
+		t.Fatal("a compositor object occupied reserved ID zero")
+	}
+	for id, p := range live {
+		ctx.SetProxy(id, &RawProxy{})
+		if ctx.object(id) != p {
+			t.Fatalf("lost object %d after reservation", id)
+		}
+	}
+	next := &RawProxy{}
+	ctx.Register(next)
+	if next.ID() != 5 {
+		t.Fatalf("client ID = %d, want 5", next.ID())
+	}
+	ctx.Unregister(live[server])
+	replacement := &RawProxy{}
+	ctx.SetProxy(server, replacement)
+	ctx.Unregister(live[server])
+	if ctx.object(server) != replacement || ctx.object(2) != live[2] || ctx.object(3) != live[3] || ctx.object(server+1) != live[server+1] {
+		t.Fatal("stale unregister disturbed a neighboring object")
 	}
 }

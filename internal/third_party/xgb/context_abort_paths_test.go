@@ -19,7 +19,7 @@ func TestContextConnectionAdditionalFailurePaths(t *testing.T) {
 		_ = left.Close()
 		defer right.Close()
 		c := &Conn{conn: left}
-		if err := c.handshakeContext(context.Background()); err == nil {
+		if err := c.handshakeContext(context.Background(), nil, nil); err == nil {
 			t.Fatal("closed pipe accepted")
 		}
 	})
@@ -28,7 +28,7 @@ func TestContextConnectionAdditionalFailurePaths(t *testing.T) {
 		defer left.Close()
 		defer right.Close()
 		c := &Conn{conn: timeoutHandshakeConn{Conn: left}}
-		if err := c.handshakeContext(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		if err := c.handshakeContext(context.Background(), nil, nil); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal(err)
 		}
 	})

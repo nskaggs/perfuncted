@@ -1,0 +1,185 @@
+diff --git a/xgb/cookie.go b/xgb/cookie.go
+--- a/xgb/cookie.go
++++ b/xgb/cookie.go
+@@ -87,24 +87,24 @@
+ // An idle connection needs only the next sequence and caller's results.
+ type inlineReadBatch struct {
+ 	next    uint16
+-	void    bool
++	voids   int
+ 	replies []InlineReply
+ }
+
+ // A successful void emits no reply. The next checked response fences it.
+ // Only its own error can occupy its sequence number.
+ func (b *inlineReadBatch) take(seq uint16, isError bool) *InlineReply {
+-	if b.void {
+-		b.void = false
++	for b.voids > 0 {
++		b.voids--
+ 		if seq == b.next {
+ 			if !isError {
+ 				return nil
+ 			}
+-		} else {
+-			b.replies[0] = InlineReply{}
+-			b.replies = b.replies[1:]
+-			b.next++
++			break
+ 		}
++		b.replies[0] = InlineReply{}
++		b.replies = b.replies[1:]
++		b.next++
+ 	}
+ 	if seq != b.next {
+ 		return nil
+@@ -118,16 +118,16 @@
+ // ReadInlineBatch runs a checked batch on an idle inline connection.
+ // False leaves the requests unsubmitted for the regular dispatcher.
+ func (c *Conn) ReadInlineBatch(wire []byte, replies []InlineReply) bool {
+-	return c.readInlineBatch(wire, replies, false)
++	return c.readInlineBatch(wire, replies, 0)
+ }
+
+ // ReadInlineBatchAfterVoid uses the checked reads to fence the first request.
+ // The first completion belongs to the void and can carry its own error.
+ func (c *Conn) ReadInlineBatchAfterVoid(wire []byte, replies []InlineReply) bool {
+-	return len(replies) > 1 && c.readInlineBatch(wire, replies, true)
++	return len(replies) > 1 && c.readInlineBatch(wire, replies, 1)
+ }
+
+-func (c *Conn) readInlineBatch(wire []byte, replies []InlineReply, firstVoid bool) bool {
++func (c *Conn) readInlineBatch(wire []byte, replies []InlineReply, voids int) bool {
+ 	if !c.IsInline() || len(replies) == 0 || len(replies) > InlineReadLimit {
+ 		return false
+ 	}
+@@ -137,14 +137,19 @@
+ 	if len(c.cookieChan) != 0 {
+ 		return false
+ 	}
++	clear(replies[:voids])
+ 	if !c.writesDone && !c.closeStarted.Load() {
+-		if c.exchangeInline(wire, replies, firstVoid) {
++		if c.exchangeInline(wire, replies, voids) {
+ 			return true
+ 		}
+ 		c.finishInline()
+ 	}
+ 	// Never expose partial success after a lost fence or broken stream.
+ 	for i := range replies {
++		if i < voids && replies[i].Err != nil {
++			replies[i] = InlineReply{Err: errors.Join(replies[i].Err, io.EOF)}
++			continue
++		}
+ 		replies[i] = InlineReply{Err: io.EOF}
+ 	}
+ 	return true
+@@ -209,8 +214,8 @@
+
+ // exchangeInline runs with the writer lock held and no queued cookies.
+ // Both a request batch and the final shutdown barrier use this path.
+-func (c *Conn) exchangeInline(wire []byte, replies []InlineReply, firstVoid bool) bool {
+-	batch := inlineReadBatch{next: c.sequence + 1, void: firstVoid, replies: replies}
++func (c *Conn) exchangeInline(wire []byte, replies []InlineReply, voids int) bool {
++	batch := inlineReadBatch{next: c.sequence + 1, voids: voids, replies: replies}
+ 	c.sequence += uint16(len(replies))
+ 	return c.writeBuffer(wire) == nil && c.readUntil(c.inlineReader, nil, false, &batch)
+ }
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -1428,7 +1428,7 @@
+ 	if graceful {
+ 		if len(c.cookieChan) == 0 {
+ 			var fence [1]InlineReply
+-			c.exchangeInline(c.getInputFocusRequest(), fence[:], false)
++			c.exchangeInline(c.getInputFocusRequest(), fence[:], 0)
+ 		} else {
+ 			_ = c.noop()
+ 		}
+diff --git a/xgb/sync.go b/xgb/sync.go
+--- a/xgb/sync.go
++++ b/xgb/sync.go
+@@ -1,5 +1,7 @@
+ package xgb
+
++import "errors"
++
+ // Sync sends a round trip request and waits for the response.
+ // This forces all pending cookies to be dealt with.
+ // You actually shouldn't need to use this like you might with Xlib. Namely,
+@@ -50,3 +52,17 @@
+
+ 	return buf
+ }
++
++// TryCheckVoidPair fences two adjacent checked requests in one write. A false
++// result leaves both requests unsubmitted for the ordinary cookie dispatcher.
++func (c *Conn) TryCheckVoidPair(buf []byte) (first, second error, used bool) {
++	var replies [3]InlineReply
++	if !c.readInlineBatch(append(buf, c.getInputFocusRequest()...), replies[:], 2) {
++		return nil, nil, false
++	}
++	second = replies[1].Err
++	if err := replies[2].Err; err != nil {
++		second = errors.Join(second, err)
++	}
++	return replies[0].Err, second, true
++}
+diff --git a/xgb/mixed_writes_test.go b/xgb/mixed_writes_test.go
+--- a/xgb/mixed_writes_test.go
++++ b/xgb/mixed_writes_test.go
+@@ -388,3 +388,53 @@
+ 		})
+ 	}
+ }
++
++func TestInlineVoidPairSequence(t *testing.T) {
++	for mask := 0; mask < 4; mask++ {
++		var results [3]InlineReply
++		batch := inlineReadBatch{next: 65535, voids: 2, replies: results[:]}
++		for i, seq := range []uint16{65535, 0} {
++			if mask&(1<<i) != 0 && batch.take(seq, true) != &results[i] {
++				t.Fatalf("error mask %d assigned to wrong request at %d", mask, i)
++			}
++		}
++		if batch.take(1, false) != &results[2] || len(batch.replies) != 0 {
++			t.Fatalf("fence lost after error mask %d", mask)
++		}
++	}
++	for _, seq := range []uint16{65534, 65535, 0, 2} {
++		var results [3]InlineReply
++		batch := inlineReadBatch{next: 65535, voids: 2, replies: results[:]}
++		if batch.take(seq, false) != nil {
++			t.Fatalf("accepted invalid fence at %d", seq)
++		}
++	}
++}
++
++func TestInlineVoidPairNeedsCompleteFence(t *testing.T) {
++	client, server := net.Pipe()
++	defer server.Close()
++	if err := server.SetDeadline(time.Now().Add(time.Second)); err != nil {
++		t.Fatal(err)
++	}
++	c, err := postNewConn(&Conn{conn: client, inlineResponses: true, replyOnly: true})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer c.Abort()
++	go func() {
++		defer server.Close()
++		var requests [12]byte
++		if _, err := io.ReadFull(server, requests[:]); err != nil {
++			return
++		}
++		var reply [31]byte
++		reply[0] = 1
++		Put16(reply[2:], 3)
++		_, _ = server.Write(reply[:])
++	}()
++	first, second, used := c.TryCheckVoidPair([]byte{127, 0, 1, 0, 127, 0, 1, 0})
++	if !used || !errors.Is(first, io.EOF) || !errors.Is(second, io.EOF) {
++		t.Fatalf("partial fence: used %v errors %v and %v", used, first, second)
++	}
++}

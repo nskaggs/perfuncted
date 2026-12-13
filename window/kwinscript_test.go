@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/godbus/dbus/v5"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"math"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -275,6 +277,86 @@ func TestKWinMutationsDoNotStageScriptsAfterRequestCancellation(t *testing.T) {
 	}
 }
 
+func TestKWinSnapshotStringsSurviveLaterReplies(t *testing.T) {
+	first := `[{"id":"{first}","title":"editor \u03c0\n\uD83D\uDE03","class":"東京","x":-1.5,"width":300,"pid":7,"active":true,"desktop_ids":"one,two"}]`
+	want := kwinWindowRow{
+		ID: "{first}", Title: "editor π\n😃", Class: "東京", X: -1.5, Width: 300,
+		PID: 7, Active: true, DesktopIDs: "one,two",
+	}
+	for _, size := range []int{len(first), kwinSnapshotViewLimit, kwinSnapshotViewLimit + 1} {
+		data := first + strings.Repeat(" ", size-len(first))
+		rows, err := parseKWinWindowList(data)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("reply of size %d returned %d rows, %v", size, len(rows), err)
+		}
+		if _, err := parseKWinWindowList(`[{"id":"{second}","title":"updated","class":"browser"}]`); err != nil {
+			t.Fatal(err)
+		}
+		expected, err := parseKWinWindowRow(want)
+		if err != nil || rows[0] != expected {
+			t.Fatalf("reply of size %d produced %+v, want %+v (%v)", size, rows[0], expected, err)
+		}
+	}
+}
+
+func TestKWinSnapshotStorageAfterDenseReply(t *testing.T) {
+	var rows [24]string
+	for i := range rows {
+		rows[i] = fmt.Sprintf(`{"id":"{%d}","pid":%d,"title":"%s","x":%d}`, i, i+1, strings.Repeat("a", 96), i)
+	}
+	data := "[" + strings.Join(rows[:], ",") + "]"
+	first, err := parseKWinWindowList(data)
+	if err != nil || len(first) != len(rows) {
+		t.Fatalf("first inventory: %d rows, %v", len(first), err)
+	}
+	duplicate := strings.TrimSuffix(data, "]") + "," + rows[0] + "]"
+	if got, err := parseKWinWindowList(duplicate); err == nil || got != nil {
+		t.Fatalf("repeated ID returned %+v, %v", got, err)
+	}
+	rows[0] = `{"id":"{0}","title":"updated"}`
+	next, err := parseKWinWindowList("[" + strings.Join(rows[:], ",") + "]")
+	if err != nil || len(next) != len(rows) || next[0].PID != 0 || next[0].Title != "updated" {
+		t.Fatalf("next inventory: %+v, %v", next, err)
+	}
+	if first[0].Title != strings.Repeat("a", 96) || first[0].PID != 1 {
+		t.Fatalf("previous row changed: %+v", first[0])
+	}
+}
+
+func TestKWinSnapshotScalarSyntax(t *testing.T) {
+	// Compare with the full decoder even when a field could be converted
+	// by strconv but is not valid JSON.
+	for _, member := range []string{
+		`"x":-0.125`, `"x":1e2`, `"x":+1`, `"x":01`, `"x":0x20`, `"x":.5`, `"x":5.`,
+		`"pid":00`, `"pid":-0`, `"pid":2147483648`, `"active":true,`,
+		`"title":" },:]\"\\, "`, `"title":"bad\q"`, `"title":"truncated\"`,
+		"\"title\":\"line\nbreak\"", "\"class\":\"\xff\"", `"\u0078":17`,
+		`"active":false,"active":true`, `"x":0,"x":null`, `"x":1 "y":2`,
+	} {
+		data := "[\n { \"id\" : \"one\", " + member + " }\n]"
+		want, wantErr := parseKWinJSON(data, nil)
+		got, err := parseKWinWindowList(data)
+		if (err == nil) != (wantErr == nil) || !slices.Equal(got, want) {
+			t.Errorf("snapshot %q returned %+v (%v), want %+v (%v)", data, got, err, want, wantErr)
+		}
+	}
+}
+
+func TestKWinSnapshotRequiresCompleteReply(t *testing.T) {
+	row := `{"id":"one","pid":5,"active":true}`
+	for _, data := range []string{"[" + row, "[" + row + "] []", "[" + row + `,{"id":"two","x":null}]`} {
+		if got, err := parseKWinWindowList(data); err == nil || got != nil {
+			t.Fatalf("partial or invalid inventory returned %+v, error %v", got, err)
+		}
+	}
+	// An unknown field on a later row requires the standard decoder.
+	data := "[" + row + `,{"id":"two","extra":{},"title":"` + strings.Repeat("a", 2048) + `"}]`
+	got, err := parseKWinWindowList(data)
+	if err != nil || len(got) != 2 || !got[0].Active || got[1].NativeID != "two" || got[1].Active || got[1].PID != 0 {
+		t.Fatalf("unexpected extended inventory %+v, %v", got, err)
+	}
+}
+
 func TestKWinWindowParserRejectsExplicitNullGeometry(t *testing.T) {
 	for _, field := range []string{"x", "y", "width", "height"} {
 		t.Run(field, func(t *testing.T) {
@@ -385,9 +467,9 @@ func TestKWinScriptTransportRejectsUnusableTemporaryDirectory(t *testing.T) {
 	}
 	t.Setenv("TMPDIR", notDirectory)
 	called := false
-	path, err := writeKWinScript(func() string {
+	path, err := writeKWinScript(func(f *os.File) (int, error) {
 		called = true
-		return "callDBus('untrusted');"
+		return f.WriteString("callDBus('untrusted');")
 	})
 	if err == nil || !strings.Contains(err.Error(), "temp file") || path != "" {
 		t.Fatalf("unusable temp storage returned path %q, err %v", path, err)
@@ -406,7 +488,7 @@ func TestKWinScriptTransportRejectsUnusableTemporaryDirectory(t *testing.T) {
 func TestKWinScriptTransportWritesPrivateExactContent(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	want := `callDBus(':1.42', '/', 'org.kde.pflist123_456', 'ReportWindows', 'sample');`
-	path, err := writeKWinScript(func() string { return want })
+	path, err := writeKWinScript(func(f *os.File) (int, error) { return f.WriteString(want) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1026,6 +1108,83 @@ func TestSyntheticKWinGeometryChecksIdentityBeforeMutation(t *testing.T) {
 			mutation := strings.Index(script, tc.action)
 			if check < 0 || class <= check || mutation <= class {
 				t.Fatal("the stable identity validation must precede the frame change")
+			}
+		})
+	}
+}
+
+func TestObservedKWinCloseAfterInitialGrace(t *testing.T) {
+	const id = "{79b0315b-113d-4666-91cb-416fcaac5c9c}"
+	manager, provider := newSyntheticKWinManager(t)
+	manager.desktopOwner = provider.conn.Names()[0]
+	provider.mu.Lock()
+	provider.listOverride = kwinObservingClose + `[{"id":"` + id + `","pid":33}]`
+	provider.mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	// Deliver removal during the first live lookup. The original script must
+	// still be listening and the reply itself must describe the correct ID.
+	err := provider.conn.ExportMethodTable(map[string]any{
+		"getWindowInfo": func(requested string) (map[string]dbus.Variant, *dbus.Error) {
+			provider.mu.Lock()
+			dest, iface := provider.callbackDestination, provider.callbackInterface
+			provider.mu.Unlock()
+			callback := provider.conn.Object(dest, "/")
+			if callErr := callback.CallWithContext(ctx, iface+".ReportWindowClosed", 0, requested).Err; callErr != nil {
+				return nil, dbus.MakeFailedError(callErr)
+			}
+			return map[string]dbus.Variant{"uuid": dbus.MakeVariant(requested), "type": dbus.MakeVariant(int32(0))}, nil
+		},
+	}, "/KWin", "org.kde.KWin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := contextutil.WithKWinCloseVerificationStart(ctx, func() time.Time { return time.Now().Add(time.Second) })
+	info, verified, err := manager.RequestAndObserveCloseByID(observed, id)
+	if err != nil || !verified || info.StableID() != id || info.PID != 33 {
+		t.Fatalf("late removal = %+v, %t, %v", info, verified, err)
+	}
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	if provider.loadCount != 1 || provider.unloadCount != 1 {
+		t.Fatalf("close loaded %d scripts and unloaded %d", provider.loadCount, provider.unloadCount)
+	}
+}
+
+func TestObservedKWinCloseKeepsIdentityAndVerification(t *testing.T) {
+	manager, provider := newSyntheticKWinManager(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	observed := contextutil.WithKWinCloseVerificationStart(ctx, time.Now)
+	for _, tc := range []struct {
+		name      string
+		ctx       context.Context
+		compact   bool
+		observing bool
+	}{
+		{"library", observed, false, true},
+		{"request only", contextutil.WithProcessExit(ctx), false, false},
+		{"identity without exit", contextutil.WithKWinMutationIdentity(ctx), false, false},
+		{"CLI request", contextutil.WithKWinMutationIdentity(contextutil.WithProcessExit(ctx)), true, false},
+		{"verified CLI", contextutil.WithProcessExit(observed), true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info, verified, err := manager.RequestAndObserveCloseByID(tc.ctx, "7")
+			if err != nil || verified || info.StableID() != "7" || info.PID != 33 || info.KWinOwner == "" {
+				t.Fatalf("close without removal event = %+v, %t, %v", info, verified, err)
+			}
+			provider.mu.Lock()
+			script := provider.loadedScript
+			provider.mu.Unlock()
+			if !strings.Contains(script, kwinWindowIdentity) || !strings.Contains(script, kwinSelectedWindowChecks) || !strings.Contains(script, kwinCloseAction) {
+				t.Fatal("missing target identity, validation or close request")
+			}
+			if strings.Contains(script, kwinWindowLoop) == tc.compact || strings.Contains(script, kwinWindowMembership) == tc.compact ||
+				strings.Contains(script, kwinWindowState) == tc.compact {
+				t.Fatal("incorrect inventory fields for close")
+			}
+			if strings.Contains(script, "ReportWindowClosed") != tc.observing || strings.Contains(script, "workspace.windowRemoved") != tc.observing {
+				t.Fatal("incorrect observation hooks for close")
 			}
 		})
 	}

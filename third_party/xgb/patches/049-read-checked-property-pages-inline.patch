@@ -1,0 +1,27 @@
+diff --git a/xgb/xproto/property_batch.go b/xgb/xproto/property_batch.go
+--- a/xgb/xproto/property_batch.go
++++ b/xgb/xproto/property_batch.go
+@@ -58,6 +58,23 @@
+
+ const InlinePropertyReadLimit = xgb.InlineReadLimit - 1
+
++// ReadPropertyPage reads one checked slice of a property. Offset and
++// length are in four-byte units. Only the idle, inline caller owns both
++// directions of the connection and can consume its reply immediately.
++func ReadPropertyPage(c *xgb.Conn, read PropertyRead, offset uint32) (*GetPropertyReply, error) {
++	if c.IsInline() {
++		var request [getPropertyRequestSize]byte
++		encodeGetPropertyRequest(request[:], false, read.Window, read.Property, read.Type, offset, read.Length)
++		var replies [1]xgb.InlineReply
++		if c.ReadInlineBatch(request[:], replies[:]) {
++			var result [1]CompletedProperty
++			completeProperties(result[:], replies[:])
++			return result[0].Reply()
++		}
++	}
++	return GetProperty(c, false, read.Window, read.Property, read.Type, offset, read.Length).Reply()
++}
++
+ // ReadInlineProperties attempts a short batch on the synchronous connection.
+ // A non-nil geometry requests the drawable's geometry after the properties.
+ func ReadInlineProperties(c *xgb.Conn, reads []PropertyRead, dst []CompletedProperty, drawable Drawable, geometry *CompletedGeometry) bool {

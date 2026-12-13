@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,7 +56,7 @@ type kwinWorkflow struct {
 	startup  context.Context //nolint:containedctx // Checked startup uses the first command's deadline.
 	manager  *KWinScriptManager
 	actions  bool
-	requests chan *kwinWorkflowRequest
+	requests chan kwinWorkflowRequest
 	ready    chan struct{}
 	finished chan struct{}
 	done     chan struct{}
@@ -63,7 +64,7 @@ type kwinWorkflow struct {
 	stop     sync.Once
 
 	mu     sync.Mutex
-	active *kwinWorkflowRequest
+	active chan<- string
 }
 
 // WithCloseScript lets a serial close workflow reuse one authenticated script.
@@ -86,7 +87,7 @@ func (k *KWinScriptManager) withWindowWorkflow(ctx context.Context, actions bool
 		ctx:      ctx,
 		manager:  k,
 		actions:  actions,
-		requests: make(chan *kwinWorkflowRequest),
+		requests: make(chan kwinWorkflowRequest),
 		ready:    make(chan struct{}),
 		finished: make(chan struct{}),
 		done:     make(chan struct{}),
@@ -123,7 +124,7 @@ func (s *kwinWorkflow) request(ctx context.Context, manager *KWinScriptManager, 
 		s.startup = ctx
 		go s.run()
 	}
-	request := &kwinWorkflowRequest{ctx: ctx, value: value, reply: make(chan string, 1)}
+	request := kwinWorkflowRequest{ctx: ctx, value: value, reply: make(chan string, 1)}
 	select {
 	case s.requests <- request:
 	case <-ctx.Done():
@@ -144,9 +145,9 @@ func (s *kwinWorkflow) request(ctx context.Context, manager *KWinScriptManager, 
 func (s *kwinWorkflow) run() {
 	defer close(s.done)
 	owner := s.manager.desktopOwner
-	result, err := s.manager.runScriptTransaction(s.ctx, kwinScriptOptions{expectedOwner: &owner, workflow: s}, func(destination, iface string) string {
+	result, err := s.manager.runScriptTransaction(s.ctx, kwinScriptOptions{expectedOwner: &owner, workflow: s}, func(f *os.File, destination, iface string) (int, error) {
 		if s.actions {
-			return fmt.Sprintf(kwinActionWorkflowScript, destination, iface, strconv.IntSize-1, kwinScriptIdentityChangedResult, kwinScriptFoundResult,
+			return fmt.Fprintf(f, kwinActionWorkflowScript, destination, iface, strconv.IntSize-1, kwinScriptIdentityChangedResult, kwinScriptFoundResult,
 				kwinStateMinimize, kwinMinimizeAction,
 				kwinStateMaximize, kwinMaximizeAction,
 				kwinStateFullscreen, kwinFullscreenAction(true),
@@ -154,7 +155,7 @@ func (s *kwinWorkflow) run() {
 				kwinStateRestore, kwinRestoreAction,
 				kwinActionClose, kwinScriptErrorPrefix)
 		}
-		return fmt.Sprintf(kwinCloseWorkflowScript, destination, iface, "false", "selected = w;",
+		return fmt.Fprintf(f, kwinCloseWorkflowScript, destination, iface, "false", "selected = w;",
 			strconv.IntSize-1, kwinScriptErrorPrefix, kwinScriptErrorPrefix)
 	})
 	if result == kwinScriptIdentityChangedResult {
@@ -181,7 +182,7 @@ func (r *pfReceiver) nextWindowAction(sender dbus.Sender, result string) (string
 		return "", nil
 	}
 	if s.active != nil {
-		s.active.reply <- result
+		s.active <- result
 		s.active = nil
 	}
 	select {
@@ -189,7 +190,7 @@ func (r *pfReceiver) nextWindowAction(sender dbus.Sender, result string) (string
 		if request.ctx.Err() != nil {
 			return "", nil
 		}
-		s.active = request
+		s.active = request.reply
 		return request.value, nil
 	case <-s.finished:
 		return "", nil
@@ -266,7 +267,31 @@ func (k *KWinScriptManager) ActionScriptByID(ctx context.Context, id, action str
 	return true, kwinActionResultByID(id, result)
 }
 
-const kwinActionWorkflowScript = kwinFindUniqueNormalWindow + `
+// Only the native UUID is immutable for the lifetime of a window. Recheck
+// membership, type and uniqueness for each action, even on a cache hit.
+const kwinActionWorkflowScript = `
+var nativeIDs = typeof WeakMap === 'function' ? new WeakMap() : null;
+function findWindow(target) {
+    var wins = (typeof workspace.windowList === 'function') ? workspace.windowList() : workspace.clientList();
+    var w = null;
+    for (var i = 0, n = wins.length; i < n; i++) {
+        var candidate = wins[i];
+        var id = nativeIDs ? nativeIDs.get(candidate) : undefined;
+        if (typeof id === 'undefined') {
+            var internal = candidate.internalId;
+            if (typeof internal === 'undefined') {
+                id = String(candidate.windowId);
+            } else {
+                id = String(internal);
+                if (nativeIDs) nativeIDs.set(candidate, id);
+            }
+        }
+        if (id !== target || !candidate.normalWindow) continue;
+        if (w) throw new Error('duplicate window identity');
+        w = candidate;
+    }
+    return w;
+}
 function advance(prior) {
     callDBus(%q, '/', %q, 'NextWindowAction', prior, function(message) {
         if (!message) return;

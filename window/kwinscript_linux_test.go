@@ -169,8 +169,8 @@ func TestKWinScriptStagingFailureRemovesPrivateFile(t *testing.T) {
 				t.Errorf("restore file size limit: %v", err)
 			}
 		}()
-		path, err := writeKWinScript(func() string {
-			return "callDBus('org.kde.private', '/', 'org.kde.private', 'ReportWindows', 'private');"
+		path, err := writeKWinScript(func(f *os.File) (int, error) {
+			return f.WriteString("callDBus('org.kde.private', '/', 'org.kde.private', 'ReportWindows', 'private');")
 		})
 		if path != "" || !errors.Is(err, syscall.EFBIG) || !strings.Contains(err.Error(), "write temp file") {
 			t.Fatalf("quota failure returned path %q, err %v", path, err)

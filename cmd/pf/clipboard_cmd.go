@@ -82,14 +82,12 @@ func writeClipboardSelection(ctx context.Context, openPF sessionOpener, out io.W
 	return writeClipboardText(out, value)
 }
 
-func openHostClipboard(ctx context.Context, policy perfuncted.TimeoutPolicy) (clipboard.Clipboard, error) {
+func openHostClipboard(ctx, startup context.Context) (clipboard.Clipboard, error) {
 	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return nil, err
 	}
-	startup, cancelStartup := context.WithTimeout(contextutil.WithClipboardCommandStartup(ctx), policy.Startup)
 	backend, err := clipboard.OpenRuntimeContext(startup, env.Current())
 	startupErr := contextutil.ErrorWithCause(startup)
-	cancelStartup()
 	if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
 		if backend != nil {
 			_ = backend.Close()
@@ -119,7 +117,9 @@ func setHostX11Clipboard(ctx context.Context, value string) error {
 			return nil
 		}
 	}
-	backend, err := openHostClipboard(ctx, policy)
+	startup, stopStartup := context.WithTimeout(contextutil.WithClipboardCommandStartup(ctx), policy.Startup)
+	backend, err := openHostClipboard(ctx, startup)
+	stopStartup()
 	if err != nil {
 		return err
 	}
@@ -152,7 +152,13 @@ func setHostWaylandClipboard(ctx context.Context, value string) (bool, error) {
 func writeHostClipboardSelection(ctx context.Context, out io.Writer, primary bool) error {
 	ctx = contextutil.Default(ctx)
 	policy := perfuncted.DefaultTimeoutPolicy
-	backend, err := openHostClipboard(ctx, policy)
+	// Discovery and selection transfer share the private command lifetime.
+	// Each stage still has its own timeout and completion checks.
+	serial, release := contextutil.WithSerialOperationDeadlines(contextutil.WithClipboardCommandStartup(ctx))
+	defer release()
+	startup, op, _ := contextutil.StartSerialOperationDeadline(serial, policy.Startup)
+	backend, err := openHostClipboard(ctx, startup)
+	op.Finish(nil)
 	if err != nil {
 		return err
 	}
@@ -167,8 +173,8 @@ func writeHostClipboardSelection(ctx context.Context, out io.Writer, primary boo
 		}
 		read = reader.GetPrimary
 	}
-	query, cancelQuery := context.WithTimeout(ctx, policy.Medium)
-	defer cancelQuery()
+	query, op, _ := contextutil.StartSerialOperationDeadline(serial, policy.Medium)
+	defer op.Finish(nil)
 	if stdout, isFile := out.(*os.File); isFile {
 		if native, ok := backend.(interface {
 			WriteWaylandSelection(context.Context, bool, *os.File) (bool, error, error)

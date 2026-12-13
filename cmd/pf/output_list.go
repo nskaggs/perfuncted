@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"strconv"
+	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
+	"github.com/nskaggs/perfuncted/v2/internal/jsonutil"
+	"github.com/nskaggs/perfuncted/v2/internal/x11"
 	"github.com/nskaggs/perfuncted/v2/output"
 )
 
@@ -17,9 +21,24 @@ import (
 // Larger inventories flush complete rows and retain only the scratch space.
 type plainOutputBuffer []byte
 
+const plainOutputSize = 1536
+
+// A direct file write finishes using the scratch bytes before returning.
+func writePlainOutputFile(file *os.File, outputs []output.Info) error {
+	var scratch [plainOutputSize]byte
+	lines := scratch[:0]
+	for len(outputs) > 0 {
+		lines, outputs = appendOutputRows(lines[:0], outputs, false, len(scratch))
+		if _, err := file.Write(lines); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (storage *plainOutputBuffer) write(out io.Writer, outputs []output.Info, script bool) error {
 	if *storage == nil {
-		size := 1536
+		size := plainOutputSize
 		if script {
 			size = 2048
 		}
@@ -29,15 +48,27 @@ func (storage *plainOutputBuffer) write(out io.Writer, outputs []output.Info, sc
 	lines := *storage
 	complete := true
 	writer := completeCLIWriter{out}
-	for _, info := range outputs {
+	for len(outputs) > 0 {
+		lines, outputs = appendOutputRows(lines[:0], outputs, script, cap(*storage))
+		if _, err := writer.Write(lines); err != nil {
+			return err
+		}
+		if complete && len(outputs) == 0 && len(lines) < cap(*storage) {
+			*storage = lines
+		}
+		complete = false
+	}
+	return nil
+}
+
+// Return a batch of complete rows and the inventory still to be written.
+// Even a row larger than the normal buffer is emitted in one piece.
+func appendOutputRows(lines []byte, outputs []output.Info, script bool, limit int) ([]byte, []output.Info) {
+	for i, info := range outputs {
 		// Allow for eight signed decimal fields and all delimiters and labels.
 		// Flush complete rows before the next one would grow the buffer.
 		if len(lines) > 0 && cap(lines)-len(lines) < 200+len(info.Name)+len(info.Backend) {
-			if _, err := writer.Write(lines); err != nil {
-				return err
-			}
-			lines = lines[:0]
-			complete = false
+			return lines, outputs[i:]
 		}
 		lines = append(lines, info.Name...)
 		lines = append(lines, '\t')
@@ -59,22 +90,11 @@ func (storage *plainOutputBuffer) write(out io.Writer, outputs []output.Info, sc
 			lines = appendOutputScale(append(lines, "\tscale="...), info)
 		}
 		lines = append(lines, '\n')
-		if len(lines) >= cap(*storage) {
-			if _, err := writer.Write(lines); err != nil {
-				return err
-			}
-			lines = lines[:0]
-			complete = false
+		if len(lines) >= limit {
+			return lines, outputs[i+1:]
 		}
 	}
-	if len(lines) != 0 {
-		_, err := writer.Write(lines)
-		if err == nil && complete {
-			*storage = lines
-		}
-		return err
-	}
-	return nil
+	return lines, nil
 }
 
 func appendOutputScale(dst []byte, info output.Info) []byte {
@@ -88,6 +108,31 @@ func appendOutputScale(dst []byte, info output.Info) []byte {
 	return append(dst, "unknown"...)
 }
 
+// Direct X11 connections already have a five-second setup ceiling. Enforce
+// it with the serial command timer, leaving earlier caller deadlines intact.
+func startDisplaySetup(serial context.Context, budget time.Duration, directX11 bool) (context.Context, contextutil.OperationCompletion, bool) {
+	capped := directX11 && budget > x11.SetupTimeout
+	if capped {
+		budget = x11.SetupTimeout
+	}
+	startup, op, _ := contextutil.StartSerialOperationDeadline(serial, budget)
+	return startup, op, capped
+}
+
+func displayOpenError(parent, startup context.Context, capped bool, capability perfuncted.Capability, err error) error {
+	if cause := contextutil.ErrorWithCause(startup); cause != nil {
+		// Preserve caller cancellation and command expiry. A timeout
+		// reported by the X11 connector remains a backend open error.
+		if !capped || parent.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+			return cause
+		}
+	}
+	if err != nil {
+		return &perfuncted.CapabilityError{Capability: capability, Operation: "open", Err: errors.Join(perfuncted.ErrUnavailable, err)}
+	}
+	return nil
+}
+
 // listHostOutputs owns a backend for the duration of an exact host query.
 // The command tree still supplies a session when tracing or options need one.
 func listHostOutputs(ctx context.Context, out io.Writer, format string) error {
@@ -97,27 +142,24 @@ func listHostOutputs(ctx context.Context, out io.Writer, format string) error {
 	}
 	policy := perfuncted.DefaultTimeoutPolicy
 	ctx = contextutil.WithOutputListStartup(ctx)
-	startup, stopStartup := context.WithTimeout(ctx, policy.Startup)
+	// Discovery and list are serialized on a private lister. Keep separate
+	// time budgets and share the cancellation binding across both fences.
+	serial, release := contextutil.WithSerialOperationDeadlines(ctx)
+	defer release()
 	// Output discovery uses only display routing, and never launches a helper.
-	rt := env.CurrentFor("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "WAYLAND_SOCKET")
+	rt := env.CurrentDisplay()
+	directX11 := rt.Display() != "" && rt.Get("WAYLAND_DISPLAY") == "" && rt.Get("WAYLAND_SOCKET") == ""
+	startup, op, capped := startDisplaySetup(serial, policy.Startup, directX11)
 	lister, err := output.OpenRuntimeContext(startup, rt)
-	startupErr := contextutil.ErrorWithCause(startup)
-	stopStartup()
+	op.Finish(nil)
 	if lister != nil {
 		defer lister.Close()
 	}
-	if startupErr != nil {
-		return startupErr
+	if openErr := displayOpenError(ctx, startup, capped, perfuncted.CapabilityOutputs, err); openErr != nil {
+		return openErr
 	}
-	if err != nil {
-		return &perfuncted.CapabilityError{
-			Capability: perfuncted.CapabilityOutputs,
-			Operation:  "open",
-			Err:        errors.Join(perfuncted.ErrUnavailable, err),
-		}
-	}
-	query, stopQuery := context.WithTimeout(ctx, policy.Medium)
-	defer stopQuery()
+	query, op, _ := contextutil.StartSerialOperationDeadline(serial, policy.Medium)
+	defer op.Finish(nil)
 	outs, err := lister.List(query)
 	if queryErr := contextutil.ErrorWithCause(query); queryErr != nil {
 		return queryErr
@@ -140,21 +182,21 @@ func listHostOutputs(ctx context.Context, out io.Writer, format string) error {
 }
 
 // appendOutputJSON emits the complete CLI record in its existing field order.
-func appendOutputJSON(dst []byte, o output.Info) []byte {
+func appendOutputJSON(dst []byte, o *output.Info) []byte {
 	dst = strconv.AppendBool(append(dst, `{"available":`...), o.Available)
-	dst = appendCLIJSONString(append(dst, `,"backend":`...), o.Backend)
-	dst = appendCLIJSONString(append(dst, `,"description":`...), o.Description)
+	dst = jsonutil.AppendString(append(dst, `,"backend":`...), o.Backend)
+	dst = jsonutil.AppendString(append(dst, `,"description":`...), o.Description)
 	dst = strconv.AppendInt(append(dst, `,"geometry":{"x":`...), int64(o.Geometry.X), 10)
 	dst = strconv.AppendInt(append(dst, `,"y":`...), int64(o.Geometry.Y), 10)
 	dst = strconv.AppendInt(append(dst, `,"w":`...), int64(o.Geometry.W), 10)
 	dst = strconv.AppendInt(append(dst, `,"h":`...), int64(o.Geometry.H), 10)
-	dst = appendCLIJSONString(append(dst, `},"make":`...), o.Make)
-	dst = appendCLIJSONString(append(dst, `,"model":`...), o.Model)
-	dst = appendCLIJSONString(append(dst, `,"name":`...), o.Name)
+	dst = jsonutil.AppendString(append(dst, `},"make":`...), o.Make)
+	dst = jsonutil.AppendString(append(dst, `,"model":`...), o.Model)
+	dst = jsonutil.AppendString(append(dst, `,"name":`...), o.Name)
 	dst = strconv.AppendInt(append(dst, `,"physical_h":`...), int64(o.PhysicalH), 10)
 	dst = strconv.AppendInt(append(dst, `,"physical_w":`...), int64(o.PhysicalW), 10)
 	dst = strconv.AppendBool(append(dst, `,"primary":`...), o.Primary)
-	dst = appendCLIJSONString(append(dst, `,"reason":`...), o.Reason)
+	dst = jsonutil.AppendString(append(dst, `,"reason":`...), o.Reason)
 	dst = strconv.AppendInt(append(dst, `,"resolution_h":`...), int64(o.ResolutionH), 10)
 	dst = strconv.AppendInt(append(dst, `,"resolution_w":`...), int64(o.ResolutionW), 10)
 	dst = strconv.AppendInt(append(dst, `,"scale":`...), int64(o.Scale), 10)

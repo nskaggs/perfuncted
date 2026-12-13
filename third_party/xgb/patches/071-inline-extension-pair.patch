@@ -1,0 +1,34 @@
+diff --git a/xgb/xproto/serial.go b/xgb/xproto/serial.go
+--- a/xgb/xproto/serial.go
++++ b/xgb/xproto/serial.go
+@@ -69,14 +69,24 @@
+ 	return requests
+ }
+
+-// QueryExtensionPair sends both checked queries in one exchange, even when
+-// the caller drains replies. Each result retains its own protocol error.
+-func QueryExtensionPair(c *xgb.Conn, first, second string) (QueryExtensionCookie, QueryExtensionCookie) {
++// QueryExtensionPair checks both names on a fresh inline connection.
++// If only the second query fails, preserve the first result so callers
++// can apply the first protocol's policy before reporting that error.
++func QueryExtensionPair(c *xgb.Conn, first, second string) (*QueryExtensionReply, *QueryExtensionReply, error) {
+ 	wire := queryExtensionRequest(c, uint16(len(first)), first)
+ 	wire = append(wire, queryExtensionRequest(c, uint16(len(second)), second)...)
+-	replies := c.NewCheckedReplyBatch(2)
+-	c.NewRequestBatch(wire, replies)
+-	return QueryExtensionCookie{replies.Cookie(0)}, QueryExtensionCookie{replies.Cookie(1)}
++	var replies [2]xgb.InlineReply
++	if !c.ReadInlineBatch(wire, replies[:]) {
++		return nil, nil, fmt.Errorf("xproto: extension pair requires an idle inline connection")
++	}
++	if err := replies[0].Err; err != nil {
++		return nil, nil, err
++	}
++	info := queryExtensionReply(replies[0].Header[:])
++	if err := replies[1].Err; err != nil {
++		return info, nil, err
++	}
++	return info, queryExtensionReply(replies[1].Header[:]), nil
+ }
+
+ // QueryKeyboardState reads the current mapping and key bitmap in wire order.

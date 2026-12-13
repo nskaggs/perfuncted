@@ -1,0 +1,120 @@
+diff --git a/xgb/conn.go b/xgb/conn.go
+--- a/xgb/conn.go
++++ b/xgb/conn.go
+@@ -37,6 +37,12 @@
+ // connectContext keeps the original authentication/setup implementation but
+ // interrupts the setup socket on cancellation or a fixed deadline.
+ func (c *Conn) connectContext(ctx context.Context, display string) error {
++	// Keep the caller's setup bound when it is already at least as strict.
++	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
++		var cancel context.CancelFunc
++		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
++		defer cancel()
++	}
+ 	if err := c.dialContext(ctx, display); err != nil {
+ 		return err
+ 	}
+diff --git a/xgb/serial.go b/xgb/serial.go
+--- a/xgb/serial.go
++++ b/xgb/serial.go
+@@ -4,7 +4,6 @@
+ 	"context"
+ 	"fmt"
+ 	"io"
+-	"time"
+ )
+
+ // SerialReader owns a private X11 connection for sequential requests.
+@@ -23,10 +22,8 @@
+ 	if display == "" {
+ 		return nil, fmt.Errorf("xgb: serial reader requires an explicit display")
+ 	}
+-	setup, cancel := context.WithTimeout(ctx, 5*time.Second)
+-	defer cancel()
+ 	c := &Conn{RootHeader: new([40]byte)}
+-	if err := c.connectContext(setup, display); err != nil {
++	if err := c.connectContext(ctx, display); err != nil {
+ 		return nil, err
+ 	}
+ 	socket, interrupt := serialTransport(c.conn)
+@@ -93,13 +90,37 @@
+ 	return reply, err
+ }
+
+-// ReadPayloadReply accepts up to maxBytes of data after the 32-byte header.
+-// Its bytes are valid until the next request.
+-func (r *SerialReader) ReadPayloadReply(ctx context.Context, request []byte, maxBytes int) ([]byte, error) {
++// PayloadReader shares the interrupt for a sequence of dependent property
++// requests. Use one context throughout. Finish before releasing the stream.
++type PayloadReader struct {
++	reader *SerialReader
++	stop   func() bool
++}
++
++func (r *SerialReader) BeginPayloads(ctx context.Context) PayloadReader {
++	return PayloadReader{r, context.AfterFunc(ctx, r.interrupt)}
++}
++
++func (p PayloadReader) Finish() {
++	if !p.stop() {
++		_ = p.reader.Close()
++	}
++}
++
++// ReadPayloadReply accepts up to maxBytes after the header, borrowed until
++// the next request on this stream.
++func (p PayloadReader) ReadPayloadReply(ctx context.Context, request []byte, maxBytes int) ([]byte, error) {
+ 	if maxBytes < 0 {
+ 		return nil, fmt.Errorf("xgb: invalid reply payload limit")
+ 	}
+-	return r.roundTrip(ctx, request, false, maxBytes)
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
++	reply, err := p.reader.readReply(request, false, maxBytes)
++	if canceled := ctx.Err(); canceled != nil {
++		return nil, canceled
++	}
++	return reply, err
+ }
+
+ // CheckVoid checks one request by sending a GetInputFocus barrier after it.
+diff --git a/xgb/xproto/serial.go b/xgb/xproto/serial.go
+--- a/xgb/xproto/serial.go
++++ b/xgb/xproto/serial.go
+@@ -19,7 +19,7 @@
+
+ // Read reads a property with the same bounds as the request.
+ // The value borrows the private reader’s frame until its next request.
+-func (request *SerialPropertyRequest) Read(ctx context.Context, reader *xgb.SerialReader, win Window, property, atomType Atom, words uint16) (GetPropertyReply, error) {
++func (request *SerialPropertyRequest) Read(ctx context.Context, reader xgb.PayloadReader, win Window, property, atomType Atom, words uint16) (GetPropertyReply, error) {
+ 	encodeGetPropertyRequest(request[:], false, win, property, atomType, 0, uint32(words))
+ 	reply, err := reader.ReadPayloadReply(ctx, request[:], int(words)*4)
+ 	if err != nil {
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -12,7 +12,6 @@
+ 	"os"
+ 	"sync"
+ 	"sync/atomic"
+-	"time"
+ )
+
+ var (
+@@ -228,14 +227,7 @@
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+-	// Keep the caller's setup bound when it is already at least as strict.
+-	setupCtx := ctx
+-	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
+-		var cancel context.CancelFunc
+-		setupCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
+-		defer cancel()
+-	}
+-	if err := c.connectContext(setupCtx, display); err != nil {
++	if err := c.connectContext(ctx, display); err != nil {
+ 		return nil, err
+ 	}
+ 	// postNewConn only initializes internal channels and goroutines; its

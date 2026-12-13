@@ -1,0 +1,1823 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -95,8 +95,7 @@
+ 	// not be used. It is exported for use in the extension sub-packages.
+ 	Extensions map[string]byte
+
+-	extensionEvents map[int]NewEventFun
+-	extensionErrors map[int]NewErrorFun
++	decoders atomic.Pointer[extensionCodes]
+
+ 	idRangeFuncMu sync.RWMutex
+ 	idRangeFunc   func(*Conn) (uint32, uint32, error)
+@@ -335,26 +334,63 @@
+ 	return postNewConn(c)
+ }
+
+-// RegisterExtension installs the server-assigned opcode and event/error bases
+-// on this connection. Other X servers can assign different bases.
+-func (c *Conn) RegisterExtension(name string, opcode, firstEvent, firstError byte) {
++// Extension holds immutable decoder tables with signed protocol offsets.
++// The generated extension packages share them across connections.
++type Extension struct {
++	Name   string
++	Events []EventDecoder
++	Errors []ErrorDecoder
++}
++
++// EventDecoder associates a relative event number with its constructor.
++type EventDecoder struct {
++	Offset int
++	New    NewEventFun
++}
++
++// ErrorDecoder preserves signed offsets, including the GLX generic error.
++type ErrorDecoder struct {
++	Offset int
++	New    NewErrorFun
++}
++
++type extensionCodes struct {
++	ext                    *Extension
++	firstEvent, firstError byte
++	next                   *extensionCodes
++}
++
++// RegisterExtension installs only this server's opcode and decoder bases.
++func (c *Conn) RegisterExtension(ext *Extension, opcode, firstEvent, firstError byte) {
+ 	c.ExtLock.Lock()
+ 	defer c.ExtLock.Unlock()
+-	c.Extensions[name] = opcode
+-	events := NewExtEventFuncs[name]
+-	if len(events) != 0 && c.extensionEvents == nil {
+-		c.extensionEvents = make(map[int]NewEventFun, len(events))
+-	}
+-	for offset, constructor := range events {
+-		c.extensionEvents[int(firstEvent)+offset] = constructor
+-	}
+-	errs := NewExtErrorFuncs[name]
+-	if len(errs) != 0 && c.extensionErrors == nil {
+-		c.extensionErrors = make(map[int]NewErrorFun, len(errs))
++	c.Extensions[ext.Name] = opcode
++	if len(ext.Events) == 0 && len(ext.Errors) == 0 {
++		return
++	}
++	// Readers can keep using the prior immutable chain. Newer registrations
++	// take precedence when protocol numbers overlap.
++	head := c.decoders.Load()
++	if head != nil && head.ext == ext && head.firstEvent == firstEvent && head.firstError == firstError {
++		return
++	}
++	c.decoders.Store(&extensionCodes{ext, firstEvent, firstError, head.without(ext, firstEvent, firstError)})
++}
++
++// Reinitializing an extension must not grow the chain. Only copy a prefix
++// when the same registration is moving to the front.
++func (d *extensionCodes) without(ext *Extension, firstEvent, firstError byte) *extensionCodes {
++	if d == nil {
++		return nil
+ 	}
+-	for offset, constructor := range errs {
+-		c.extensionErrors[int(firstError)+offset] = constructor
++	if d.ext == ext && d.firstEvent == firstEvent && d.firstError == firstError {
++		return d.next
+ 	}
++	next := d.next.without(ext, firstEvent, firstError)
++	if next == d.next {
++		return d
++	}
++	return &extensionCodes{d.ext, d.firstEvent, d.firstError, next}
+ }
+
+ var (
+@@ -370,30 +406,34 @@
+ }
+
+ func (c *Conn) errorDecoder(code int) NewErrorFun {
+-	c.ExtLock.RLock()
+-	constructor := c.extensionErrors[code]
+-	c.ExtLock.RUnlock()
+-	if constructor == nil {
+-		var override bool
+-		constructor, override = NewErrorFuncs[code]
+-		if !override && uint(code) < uint(len(coreErrors)) {
+-			constructor = coreErrors[code]
++	for d := c.decoders.Load(); d != nil; d = d.next {
++		offset := code - int(d.firstError)
++		for _, entry := range d.ext.Errors {
++			if entry.Offset == offset {
++				return entry.New
++			}
+ 		}
+ 	}
++	constructor, override := NewErrorFuncs[code]
++	if !override && uint(code) < uint(len(coreErrors)) {
++		constructor = coreErrors[code]
++	}
+ 	return constructor
+ }
+
+ func (c *Conn) eventDecoder(code int) NewEventFun {
+-	c.ExtLock.RLock()
+-	constructor := c.extensionEvents[code]
+-	c.ExtLock.RUnlock()
+-	if constructor == nil {
+-		var override bool
+-		constructor, override = NewEventFuncs[code]
+-		if !override && uint(code) < uint(len(coreEvents)) {
+-			constructor = coreEvents[code]
++	for d := c.decoders.Load(); d != nil; d = d.next {
++		offset := code - int(d.firstEvent)
++		for _, entry := range d.ext.Events {
++			if entry.Offset == offset {
++				return entry.New
++			}
+ 		}
+ 	}
++	constructor, override := NewEventFuncs[code]
++	if !override && uint(code) < uint(len(coreEvents)) {
++		constructor = coreEvents[code]
++	}
+ 	return constructor
+ }
+
+@@ -495,10 +535,6 @@
+ // NewEventFuncs adds or overrides constructors by core event number.
+ var NewEventFuncs = make(map[int]NewEventFun)
+
+-// NewExtEventFuncs stores event constructors keyed by their extension and
+-// relative event number. Extension packages populate it during Go initialization.
+-var NewExtEventFuncs = make(map[string]map[int]NewEventFun)
+-
+ // Error is an interface that can contain any of the errors returned by
+ // the server. Use a type assertion switch to extract the Error structs.
+ type Error interface {
+@@ -514,10 +550,6 @@
+ // NewErrorFuncs adds or overrides constructors by core error number.
+ var NewErrorFuncs = make(map[int]NewErrorFun)
+
+-// NewExtErrorFuncs stores error constructors keyed by their extension and
+-// relative error number. Extension packages populate it during Go initialization.
+-var NewExtErrorFuncs = make(map[string]map[int]NewErrorFun)
+-
+ // eventOrError corresponds to values that can be either an event or an
+ // error.
+ type eventOrError interface{}
+diff --git a/xgb/bigreq/bigreq.go b/xgb/bigreq/bigreq.go
+--- a/xgb/bigreq/bigreq.go
++++ b/xgb/bigreq/bigreq.go
+@@ -9,6 +9,8 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "BIG-REQUESTS"}
++
+ // Init must be called before using the BIG-REQUESTS extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 12, "BIG-REQUESTS").Reply()
+@@ -19,15 +21,10 @@
+ 		return xgb.Errorf("No extension named BIG-REQUESTS could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("BIG-REQUESTS", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["BIG-REQUESTS"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["BIG-REQUESTS"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ // Skipping definition for base type 'Bool'
+
+ // Skipping definition for base type 'Byte'
+diff --git a/xgb/composite/composite.go b/xgb/composite/composite.go
+--- a/xgb/composite/composite.go
++++ b/xgb/composite/composite.go
+@@ -10,6 +10,8 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "Composite"}
++
+ // Init must be called before using the Composite extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 9, "Composite").Reply()
+@@ -20,15 +22,10 @@
+ 		return xgb.Errorf("No extension named Composite could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("Composite", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["Composite"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["Composite"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ const (
+ 	RedirectAutomatic = 0
+ 	RedirectManual    = 1
+diff --git a/xgb/damage/damage.go b/xgb/damage/damage.go
+--- a/xgb/damage/damage.go
++++ b/xgb/damage/damage.go
+@@ -10,6 +10,16 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "DAMAGE",
++	Events: []xgb.EventDecoder{
++		{Offset: 0, New: NotifyEventNew},
++	},
++
++	Errors: []xgb.ErrorDecoder{
++		{Offset: 0, New: BadDamageErrorNew},
++	},
++}
++
+ // Init must be called before using the DAMAGE extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 6, "DAMAGE").Reply()
+@@ -20,15 +30,10 @@
+ 		return xgb.Errorf("No extension named DAMAGE could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("DAMAGE", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["DAMAGE"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["DAMAGE"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ // BadBadDamage is the error number for a BadBadDamage.
+ const BadBadDamage = 0
+
+@@ -71,10 +76,6 @@
+ 	return "BadBadDamage {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["DAMAGE"][0] = BadDamageErrorNew
+-}
+-
+ type Damage uint32
+
+ func NewDamageId(c *xgb.Conn) (Damage, error) {
+@@ -183,10 +184,6 @@
+ 	return "Notify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["DAMAGE"][0] = NotifyEventNew
+-}
+-
+ const (
+ 	ReportLevelRawRectangles   = 0
+ 	ReportLevelDeltaRectangles = 1
+diff --git a/xgb/dpms/dpms.go b/xgb/dpms/dpms.go
+--- a/xgb/dpms/dpms.go
++++ b/xgb/dpms/dpms.go
+@@ -9,6 +9,8 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "DPMS"}
++
+ // Init must be called before using the DPMS extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 4, "DPMS").Reply()
+@@ -19,15 +21,10 @@
+ 		return xgb.Errorf("No extension named DPMS could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("DPMS", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["DPMS"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["DPMS"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ const (
+ 	DPMSModeOn      = 0
+ 	DPMSModeStandby = 1
+diff --git a/xgb/dri2/dri2.go b/xgb/dri2/dri2.go
+--- a/xgb/dri2/dri2.go
++++ b/xgb/dri2/dri2.go
+@@ -9,6 +9,13 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "DRI2",
++	Events: []xgb.EventDecoder{
++		{Offset: 0, New: BufferSwapCompleteEventNew},
++		{Offset: 1, New: InvalidateBuffersEventNew},
++	},
++}
++
+ // Init must be called before using the DRI2 extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 4, "DRI2").Reply()
+@@ -19,15 +26,10 @@
+ 		return xgb.Errorf("No extension named DRI2 could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("DRI2", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["DRI2"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["DRI2"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ type AttachFormat struct {
+ 	Attachment uint32
+ 	Format     uint32
+@@ -208,10 +210,6 @@
+ 	return "BufferSwapComplete {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["DRI2"][0] = BufferSwapCompleteEventNew
+-}
+-
+ type DRI2Buffer struct {
+ 	Attachment uint32
+ 	Name       uint32
+@@ -357,10 +355,6 @@
+ 	return "InvalidateBuffers {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["DRI2"][1] = InvalidateBuffersEventNew
+-}
+-
+ // Skipping definition for base type 'Bool'
+
+ // Skipping definition for base type 'Byte'
+diff --git a/xgb/ge/ge.go b/xgb/ge/ge.go
+--- a/xgb/ge/ge.go
++++ b/xgb/ge/ge.go
+@@ -9,6 +9,8 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "Generic Event Extension"}
++
+ // Init must be called before using the Generic Event Extension extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 23, "Generic Event Extension").Reply()
+@@ -19,15 +21,10 @@
+ 		return xgb.Errorf("No extension named Generic Event Extension could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("Generic Event Extension", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["Generic Event Extension"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["Generic Event Extension"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ // Skipping definition for base type 'Bool'
+
+ // Skipping definition for base type 'Byte'
+diff --git a/xgb/glx/glx.go b/xgb/glx/glx.go
+--- a/xgb/glx/glx.go
++++ b/xgb/glx/glx.go
+@@ -9,6 +9,31 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "GLX",
++	Events: []xgb.EventDecoder{
++		{Offset: 1, New: BufferSwapCompleteEventNew},
++		{Offset: 0, New: PbufferClobberEventNew},
++	},
++
++	Errors: []xgb.ErrorDecoder{
++		{Offset: 0, New: BadContextErrorNew},
++		{Offset: 1, New: BadContextStateErrorNew},
++		{Offset: 4, New: BadContextTagErrorNew},
++		{Offset: 11, New: BadCurrentDrawableErrorNew},
++		{Offset: 5, New: BadCurrentWindowErrorNew},
++		{Offset: 2, New: BadDrawableErrorNew},
++		{Offset: 9, New: BadFBConfigErrorNew},
++		{Offset: 7, New: BadLargeRequestErrorNew},
++		{Offset: 10, New: BadPbufferErrorNew},
++		{Offset: 3, New: BadPixmapErrorNew},
++		{Offset: 6, New: BadRenderRequestErrorNew},
++		{Offset: 12, New: BadWindowErrorNew},
++		{Offset: 13, New: GLXBadProfileARBErrorNew},
++		{Offset: -1, New: GenericErrorNew},
++		{Offset: 8, New: UnsupportedPrivateRequestErrorNew},
++	},
++}
++
+ // Init must be called before using the GLX extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 3, "GLX").Reply()
+@@ -19,15 +44,10 @@
+ 		return xgb.Errorf("No extension named GLX could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("GLX", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["GLX"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["GLX"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ // BadBadContext is the error number for a BadBadContext.
+ const BadBadContext = 0
+
+@@ -62,10 +82,6 @@
+ 	return "BadBadContext {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["GLX"][0] = BadContextErrorNew
+-}
+-
+ // BadBadContextState is the error number for a BadBadContextState.
+ const BadBadContextState = 1
+
+@@ -100,10 +116,6 @@
+ 	return "BadBadContextState {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["GLX"][1] = BadContextStateErrorNew
+-}
+-
+ // BadBadContextTag is the error number for a BadBadContextTag.
+ const BadBadContextTag = 4
+
+@@ -138,10 +150,6 @@
+ 	return "BadBadContextTag {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["GLX"][4] = BadContextTagErrorNew
+-}
+-
+ // BadBadCurrentDrawable is the error number for a BadBadCurrentDrawable.
+ const BadBadCurrentDrawable = 11
+
+@@ -176,10 +184,6 @@
+ 	return "BadBadCurrentDrawable {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["GLX"][11] = BadCurrentDrawableErrorNew
+-}
+-
+ // BadBadCurrentWindow is the error number for a BadBadCurrentWindow.
+ const BadBadCurrentWindow = 5
+
+@@ -214,10 +218,6 @@
+ 	return "BadBadCurrentWindow {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["GLX"][5] = BadCurrentWindowErrorNew
+-}
+-
+ // BadBadDrawable is the error number for a BadBadDrawable.
+ const BadBadDrawable = 2
+
+@@ -252,10 +252,6 @@
+ 	return "BadBadDrawable {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["GLX"][2] = BadDrawableErrorNew
+-}
+-
+ // BadBadFBConfig is the error number for a BadBadFBConfig.
+ const BadBadFBConfig = 9
+
+@@ -290,10 +286,6 @@
+ 	return "BadBadFBConfig {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["GLX"][9] = BadFBConfigErrorNew
+-}
+-
+ // BadBadLargeRequest is the error number for a BadBadLargeRequest.
+ const BadBadLargeRequest = 7
+
+@@ -328,10 +320,6 @@
+ 	return "BadBadLargeRequest {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["GLX"][7] = BadLargeRequestErrorNew
+-}
+-
+ // BadBadPbuffer is the error number for a BadBadPbuffer.
+ const BadBadPbuffer = 10
+
+@@ -366,10 +354,6 @@
+ 	return "BadBadPbuffer {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["GLX"][10] = BadPbufferErrorNew
+-}
+-
+ // BadBadPixmap is the error number for a BadBadPixmap.
+ const BadBadPixmap = 3
+
+@@ -404,10 +388,6 @@
+ 	return "BadBadPixmap {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["GLX"][3] = BadPixmapErrorNew
+-}
+-
+ // BadBadRenderRequest is the error number for a BadBadRenderRequest.
+ const BadBadRenderRequest = 6
+
+@@ -442,10 +422,6 @@
+ 	return "BadBadRenderRequest {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["GLX"][6] = BadRenderRequestErrorNew
+-}
+-
+ // BadBadWindow is the error number for a BadBadWindow.
+ const BadBadWindow = 12
+
+@@ -480,10 +456,6 @@
+ 	return "BadBadWindow {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["GLX"][12] = BadWindowErrorNew
+-}
+-
+ type Bool32 uint32
+
+ // BufferSwapComplete is the event number for a BufferSwapCompleteEvent.
+@@ -598,10 +570,6 @@
+ 	return "BufferSwapComplete {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["GLX"][1] = BufferSwapCompleteEventNew
+-}
+-
+ type Context uint32
+
+ func NewContextId(c *xgb.Conn) (Context, error) {
+@@ -672,10 +640,6 @@
+ 	return "BadGLXBadProfileARB {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["GLX"][13] = GLXBadProfileARBErrorNew
+-}
+-
+ const (
+ 	GcGlCurrentBit        = 1
+ 	GcGlPointBit          = 2
+@@ -760,10 +724,6 @@
+ 	return "BadGeneric {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["GLX"][-1] = GenericErrorNew
+-}
+-
+ const (
+ 	PbcdtWindow  = 32793
+ 	PbcdtPbuffer = 32794
+@@ -920,10 +880,6 @@
+ 	return "PbufferClobber {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["GLX"][0] = PbufferClobberEventNew
+-}
+-
+ type Pixmap uint32
+
+ func NewPixmapId(c *xgb.Conn) (Pixmap, error) {
+@@ -974,10 +930,6 @@
+ 	return "BadUnsupportedPrivateRequest {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["GLX"][8] = UnsupportedPrivateRequestErrorNew
+-}
+-
+ type Window uint32
+
+ func NewWindowId(c *xgb.Conn) (Window, error) {
+diff --git a/xgb/randr/randr.go b/xgb/randr/randr.go
+--- a/xgb/randr/randr.go
++++ b/xgb/randr/randr.go
+@@ -10,6 +10,20 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "RANDR",
++	Events: []xgb.EventDecoder{
++		{Offset: 1, New: NotifyEventNew},
++		{Offset: 0, New: ScreenChangeNotifyEventNew},
++	},
++
++	Errors: []xgb.ErrorDecoder{
++		{Offset: 1, New: BadCrtcErrorNew},
++		{Offset: 2, New: BadModeErrorNew},
++		{Offset: 0, New: BadOutputErrorNew},
++		{Offset: 3, New: BadProviderErrorNew},
++	},
++}
++
+ // Init must be called before using the RANDR extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 5, "RANDR").Reply()
+@@ -20,15 +34,10 @@
+ 		return xgb.Errorf("No extension named RANDR could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("RANDR", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["RANDR"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["RANDR"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ // BadBadCrtc is the error number for a BadBadCrtc.
+ const BadBadCrtc = 1
+
+@@ -71,10 +80,6 @@
+ 	return "BadBadCrtc {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["RANDR"][1] = BadCrtcErrorNew
+-}
+-
+ // BadBadMode is the error number for a BadBadMode.
+ const BadBadMode = 2
+
+@@ -117,10 +122,6 @@
+ 	return "BadBadMode {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["RANDR"][2] = BadModeErrorNew
+-}
+-
+ // BadBadOutput is the error number for a BadBadOutput.
+ const BadBadOutput = 0
+
+@@ -163,10 +164,6 @@
+ 	return "BadBadOutput {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["RANDR"][0] = BadOutputErrorNew
+-}
+-
+ // BadBadProvider is the error number for a BadBadProvider.
+ const BadBadProvider = 3
+
+@@ -209,10 +206,6 @@
+ 	return "BadBadProvider {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["RANDR"][3] = BadProviderErrorNew
+-}
+-
+ const (
+ 	ConnectionConnected    = 0
+ 	ConnectionDisconnected = 1
+@@ -799,10 +792,6 @@
+ 	return "Notify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["RANDR"][1] = NotifyEventNew
+-}
+-
+ // NotifyDataUnion is a represention of the NotifyDataUnion union type.
+ // Note that to *create* a Union, you should *never* create
+ // this struct directly (unless you know what you're doing).
+@@ -1863,10 +1852,6 @@
+ 	return "ScreenChangeNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["RANDR"][0] = ScreenChangeNotifyEventNew
+-}
+-
+ type ScreenSize struct {
+ 	Width   uint16
+ 	Height  uint16
+diff --git a/xgb/record/record.go b/xgb/record/record.go
+--- a/xgb/record/record.go
++++ b/xgb/record/record.go
+@@ -9,6 +9,12 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "RECORD",
++	Errors: []xgb.ErrorDecoder{
++		{Offset: 0, New: BadContextErrorNew},
++	},
++}
++
+ // Init must be called before using the RECORD extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 6, "RECORD").Reply()
+@@ -19,15 +25,10 @@
+ 		return xgb.Errorf("No extension named RECORD could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("RECORD", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["RECORD"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["RECORD"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ // BadBadContext is the error number for a BadBadContext.
+ const BadBadContext = 0
+
+@@ -75,10 +76,6 @@
+ 	return "BadBadContext {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["RECORD"][0] = BadContextErrorNew
+-}
+-
+ type ClientInfo struct {
+ 	ClientResource ClientSpec
+ 	NumRanges      uint32
+diff --git a/xgb/render/render.go b/xgb/render/render.go
+--- a/xgb/render/render.go
++++ b/xgb/render/render.go
+@@ -9,6 +9,16 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "RENDER",
++	Errors: []xgb.ErrorDecoder{
++		{Offset: 4, New: GlyphErrorNew},
++		{Offset: 3, New: GlyphSetErrorNew},
++		{Offset: 0, New: PictFormatErrorNew},
++		{Offset: 2, New: PictOpErrorNew},
++		{Offset: 1, New: PictureErrorNew},
++	},
++}
++
+ // Init must be called before using the RENDER extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 6, "RENDER").Reply()
+@@ -19,15 +29,10 @@
+ 		return xgb.Errorf("No extension named RENDER could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("RENDER", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["RENDER"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["RENDER"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ type Animcursorelt struct {
+ 	Cursor xproto.Cursor
+ 	Delay  uint32
+@@ -308,10 +313,6 @@
+ 	return "BadGlyph {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["RENDER"][4] = GlyphErrorNew
+-}
+-
+ // BadGlyphSet is the error number for a BadGlyphSet.
+ const BadGlyphSet = 3
+
+@@ -354,10 +355,6 @@
+ 	return "BadGlyphSet {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["RENDER"][3] = GlyphSetErrorNew
+-}
+-
+ type Glyphinfo struct {
+ 	Width  uint16
+ 	Height uint16
+@@ -627,10 +624,6 @@
+ 	return "BadPictFormat {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["RENDER"][0] = PictFormatErrorNew
+-}
+-
+ const (
+ 	PictOpClear               = 0
+ 	PictOpSrc                 = 1
+@@ -729,10 +722,6 @@
+ 	return "BadPictOp {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["RENDER"][2] = PictOpErrorNew
+-}
+-
+ const (
+ 	PictTypeIndexed = 0
+ 	PictTypeDirect  = 1
+@@ -1031,10 +1020,6 @@
+ 	return "BadPicture {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["RENDER"][1] = PictureErrorNew
+-}
+-
+ const (
+ 	PictureNone = 0
+ )
+diff --git a/xgb/res/res.go b/xgb/res/res.go
+--- a/xgb/res/res.go
++++ b/xgb/res/res.go
+@@ -9,6 +9,8 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "X-Resource"}
++
+ // Init must be called before using the X-Resource extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 10, "X-Resource").Reply()
+@@ -19,15 +21,10 @@
+ 		return xgb.Errorf("No extension named X-Resource could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("X-Resource", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["X-Resource"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["X-Resource"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ type Client struct {
+ 	ResourceBase uint32
+ 	ResourceMask uint32
+diff --git a/xgb/screensaver/screensaver.go b/xgb/screensaver/screensaver.go
+--- a/xgb/screensaver/screensaver.go
++++ b/xgb/screensaver/screensaver.go
+@@ -9,6 +9,12 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "MIT-SCREEN-SAVER",
++	Events: []xgb.EventDecoder{
++		{Offset: 0, New: NotifyEventNew},
++	},
++}
++
+ // Init must be called before using the MIT-SCREEN-SAVER extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 16, "MIT-SCREEN-SAVER").Reply()
+@@ -19,15 +25,10 @@
+ 		return xgb.Errorf("No extension named MIT-SCREEN-SAVER could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("MIT-SCREEN-SAVER", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["MIT-SCREEN-SAVER"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["MIT-SCREEN-SAVER"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ const (
+ 	EventNotifyMask = 1
+ 	EventCycleMask  = 2
+@@ -146,10 +147,6 @@
+ 	return "Notify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["MIT-SCREEN-SAVER"][0] = NotifyEventNew
+-}
+-
+ const (
+ 	StateOff      = 0
+ 	StateOn       = 1
+diff --git a/xgb/shape/shape.go b/xgb/shape/shape.go
+--- a/xgb/shape/shape.go
++++ b/xgb/shape/shape.go
+@@ -9,6 +9,12 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "SHAPE",
++	Events: []xgb.EventDecoder{
++		{Offset: 0, New: NotifyEventNew},
++	},
++}
++
+ // Init must be called before using the SHAPE extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 5, "SHAPE").Reply()
+@@ -19,15 +25,10 @@
+ 		return xgb.Errorf("No extension named SHAPE could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("SHAPE", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["SHAPE"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["SHAPE"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ type Kind byte
+
+ // Notify is the event number for a NotifyEvent.
+@@ -153,10 +154,6 @@
+ 	return "Notify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["SHAPE"][0] = NotifyEventNew
+-}
+-
+ type Op byte
+
+ const (
+diff --git a/xgb/shm/shm.go b/xgb/shm/shm.go
+--- a/xgb/shm/shm.go
++++ b/xgb/shm/shm.go
+@@ -9,6 +9,16 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "MIT-SHM",
++	Events: []xgb.EventDecoder{
++		{Offset: 0, New: CompletionEventNew},
++	},
++
++	Errors: []xgb.ErrorDecoder{
++		{Offset: 0, New: BadSegErrorNew},
++	},
++}
++
+ // Init must be called before using the MIT-SHM extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 7, "MIT-SHM").Reply()
+@@ -19,15 +29,10 @@
+ 		return xgb.Errorf("No extension named MIT-SHM could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("MIT-SHM", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["MIT-SHM"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["MIT-SHM"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ // BadBadSeg is the error number for a BadBadSeg.
+ const BadBadSeg = 0
+
+@@ -62,10 +67,6 @@
+ 	return "BadBadSeg {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["MIT-SHM"][0] = BadSegErrorNew
+-}
+-
+ // Completion is the event number for a CompletionEvent.
+ const Completion = 0
+
+@@ -162,10 +163,6 @@
+ 	return "Completion {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["MIT-SHM"][0] = CompletionEventNew
+-}
+-
+ type Seg uint32
+
+ func NewSegId(c *xgb.Conn) (Seg, error) {
+diff --git a/xgb/xcmisc/xcmisc.go b/xgb/xcmisc/xcmisc.go
+--- a/xgb/xcmisc/xcmisc.go
++++ b/xgb/xcmisc/xcmisc.go
+@@ -9,6 +9,8 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "XC-MISC"}
++
+ // Init must be called before using the XC-MISC extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 7, "XC-MISC").Reply()
+@@ -19,15 +21,10 @@
+ 		return xgb.Errorf("No extension named XC-MISC could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("XC-MISC", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XC-MISC"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["XC-MISC"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ // Skipping definition for base type 'Bool'
+
+ // Skipping definition for base type 'Byte'
+diff --git a/xgb/xevie/xevie.go b/xgb/xevie/xevie.go
+--- a/xgb/xevie/xevie.go
++++ b/xgb/xevie/xevie.go
+@@ -9,6 +9,8 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "XEVIE"}
++
+ // Init must be called before using the XEVIE extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 5, "XEVIE").Reply()
+@@ -19,15 +21,10 @@
+ 		return xgb.Errorf("No extension named XEVIE could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("XEVIE", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XEVIE"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["XEVIE"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ const (
+ 	DatatypeUnmodified = 0
+ 	DatatypeModified   = 1
+diff --git a/xgb/xf86dri/xf86dri.go b/xgb/xf86dri/xf86dri.go
+--- a/xgb/xf86dri/xf86dri.go
++++ b/xgb/xf86dri/xf86dri.go
+@@ -9,6 +9,8 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "XFree86-DRI"}
++
+ // Init must be called before using the XFree86-DRI extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 11, "XFree86-DRI").Reply()
+@@ -19,15 +21,10 @@
+ 		return xgb.Errorf("No extension named XFree86-DRI could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("XFree86-DRI", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XFree86-DRI"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["XFree86-DRI"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ type DrmClipRect struct {
+ 	X1 int16
+ 	Y1 int16
+diff --git a/xgb/xf86vidmode/xf86vidmode.go b/xgb/xf86vidmode/xf86vidmode.go
+--- a/xgb/xf86vidmode/xf86vidmode.go
++++ b/xgb/xf86vidmode/xf86vidmode.go
+@@ -9,6 +9,18 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "XFree86-VidModeExtension",
++	Errors: []xgb.ErrorDecoder{
++		{Offset: 0, New: BadClockErrorNew},
++		{Offset: 1, New: BadHTimingsErrorNew},
++		{Offset: 2, New: BadVTimingsErrorNew},
++		{Offset: 5, New: ClientNotLocalErrorNew},
++		{Offset: 4, New: ExtensionDisabledErrorNew},
++		{Offset: 3, New: ModeUnsuitableErrorNew},
++		{Offset: 6, New: ZoomLockedErrorNew},
++	},
++}
++
+ // Init must be called before using the XFree86-VidModeExtension extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 24, "XFree86-VidModeExtension").Reply()
+@@ -19,15 +31,10 @@
+ 		return xgb.Errorf("No extension named XFree86-VidModeExtension could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("XFree86-VidModeExtension", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XFree86-VidModeExtension"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ // BadBadClock is the error number for a BadBadClock.
+ const BadBadClock = 0
+
+@@ -70,10 +77,6 @@
+ 	return "BadBadClock {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"][0] = BadClockErrorNew
+-}
+-
+ // BadBadHTimings is the error number for a BadBadHTimings.
+ const BadBadHTimings = 1
+
+@@ -116,10 +119,6 @@
+ 	return "BadBadHTimings {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"][1] = BadHTimingsErrorNew
+-}
+-
+ // BadBadVTimings is the error number for a BadBadVTimings.
+ const BadBadVTimings = 2
+
+@@ -162,10 +161,6 @@
+ 	return "BadBadVTimings {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"][2] = BadVTimingsErrorNew
+-}
+-
+ // BadClientNotLocal is the error number for a BadClientNotLocal.
+ const BadClientNotLocal = 5
+
+@@ -208,10 +203,6 @@
+ 	return "BadClientNotLocal {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"][5] = ClientNotLocalErrorNew
+-}
+-
+ const (
+ 	ClockFlagProgramable = 1
+ )
+@@ -260,10 +251,6 @@
+ 	return "BadExtensionDisabled {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"][4] = ExtensionDisabledErrorNew
+-}
+-
+ const (
+ 	ModeFlagPositiveHsync = 1
+ 	ModeFlagNegativeHsync = 2
+@@ -456,10 +443,6 @@
+ 	return "BadModeUnsuitable {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"][3] = ModeUnsuitableErrorNew
+-}
+-
+ const (
+ 	PermissionRead  = 1
+ 	PermissionWrite = 2
+@@ -509,10 +492,6 @@
+ 	return "BadZoomLocked {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["XFree86-VidModeExtension"][6] = ZoomLockedErrorNew
+-}
+-
+ // Skipping definition for base type 'Bool'
+
+ // Skipping definition for base type 'Byte'
+diff --git a/xgb/xfixes/xfixes.go b/xgb/xfixes/xfixes.go
+--- a/xgb/xfixes/xfixes.go
++++ b/xgb/xfixes/xfixes.go
+@@ -11,6 +11,17 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "XFIXES",
++	Events: []xgb.EventDecoder{
++		{Offset: 1, New: CursorNotifyEventNew},
++		{Offset: 0, New: SelectionNotifyEventNew},
++	},
++
++	Errors: []xgb.ErrorDecoder{
++		{Offset: 0, New: BadRegionErrorNew},
++	},
++}
++
+ // Init must be called before using the XFIXES extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 6, "XFIXES").Reply()
+@@ -21,15 +32,10 @@
+ 		return xgb.Errorf("No extension named XFIXES could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("XFIXES", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XFIXES"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["XFIXES"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ // BadBadRegion is the error number for a BadBadRegion.
+ const BadBadRegion = 0
+
+@@ -72,10 +78,6 @@
+ 	return "BadBadRegion {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["XFIXES"][0] = BadRegionErrorNew
+-}
+-
+ type Barrier uint32
+
+ func NewBarrierId(c *xgb.Conn) (Barrier, error) {
+@@ -189,10 +191,6 @@
+ 	return "CursorNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XFIXES"][1] = CursorNotifyEventNew
+-}
+-
+ const (
+ 	CursorNotifyDisplayCursor = 0
+ )
+@@ -341,10 +339,6 @@
+ 	return "SelectionNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XFIXES"][0] = SelectionNotifyEventNew
+-}
+-
+ // Skipping definition for base type 'Bool'
+
+ // Skipping definition for base type 'Byte'
+diff --git a/xgb/xgbgen/context.go b/xgb/xgbgen/context.go
+--- a/xgb/xgbgen/context.go
++++ b/xgb/xgbgen/context.go
+@@ -11,8 +11,9 @@
+ // Context represents the protocol we're converting to Go, and a writer
+ // buffer to write the Go source to.
+ type Context struct {
+-	protocol *Protocol
+-	out      *bytes.Buffer
++	protocol       *Protocol
++	out            *bytes.Buffer
++	events, errors bytes.Buffer
+ }
+
+ func newContext() *Context {
+@@ -49,7 +50,7 @@
+
+ 	// Translate XML types to nice types
+ 	c.protocol = parsedXml.Translate(nil)
+-	
++
+ 	// For backwards compatibility we patch the type of the send_event field of
+ 	// PutImage to be byte
+ 	if c.protocol.Name == "shm" {
+@@ -62,7 +63,7 @@
+ 				if !ok || field.xmlName != "send_event" {
+ 					continue
+ 				}
+-				field.Type = &Base{ srcName: "byte", xmlName: "CARD8", size: newFixedSize(1, true) }
++				field.Type = &Base{srcName: "byte", xmlName: "CARD8", size: newFixedSize(1, true)}
+ 			}
+ 		}
+ 	}
+@@ -114,20 +115,10 @@
+ 			"on the server.\")", xname)
+ 		c.Putln("}")
+ 		c.Putln("")
+-		c.Putln("c.RegisterExtension(\"%s\", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)", xname)
++		c.Putln("c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)")
+ 		c.Putln("return nil")
+ 		c.Putln("}")
+ 		c.Putln("")
+-
+-		// Make sure newExtEventFuncs["EXT_NAME"] map is initialized.
+-		// Same deal for newExtErrorFuncs["EXT_NAME"]
+-		c.Putln("func init() {")
+-		c.Putln("xgb.NewExtEventFuncs[\"%s\"] = make(map[int]xgb.NewEventFun)",
+-			xname)
+-		c.Putln("xgb.NewExtErrorFuncs[\"%s\"] = make(map[int]xgb.NewErrorFun)",
+-			xname)
+-		c.Putln("}")
+-		c.Putln("")
+ 	} else {
+ 		// In the xproto package, we must provide a Setup function that uses
+ 		// SetupBytes in xgb.Conn to return a SetupInfo structure.
+@@ -155,4 +146,15 @@
+ 	for _, req := range c.protocol.Requests {
+ 		req.Define(c)
+ 	}
++
++	if c.protocol.isExt() {
++		c.Putln("var extension = xgb.Extension{Name: %q,", c.protocol.ExtXName)
++		if c.events.Len() != 0 {
++			c.Putln("Events: []xgb.EventDecoder{%s},", c.events.String())
++		}
++		if c.errors.Len() != 0 {
++			c.Putln("Errors: []xgb.ErrorDecoder{%s},", c.errors.String())
++		}
++		c.Putln("}")
++	}
+ }
+diff --git a/xgb/xgbgen/go_error.go b/xgb/xgbgen/go_error.go
+--- a/xgb/xgbgen/go_error.go
++++ b/xgb/xgbgen/go_error.go
+@@ -25,16 +25,14 @@
+ 	// Makes sure this error type implements the xgb.Error interface.
+ 	e.ImplementsError(c)
+
+-	// Let's the XGB event loop read this error.
+-	c.Putln("func init() {")
+ 	if c.protocol.isExt() {
+-		c.Putln("xgb.NewExtErrorFuncs[\"%s\"][%d] = %sNew",
+-			c.protocol.ExtXName, e.Number, e.ErrType())
++		fmt.Fprintf(&c.errors, "{Offset: %d, New: %sNew},\n", e.Number, e.ErrType())
+ 	} else {
++		c.Putln("func init() {")
+ 		c.Putln("xgb.NewErrorFuncs[%d] = %sNew", e.Number, e.ErrType())
++		c.Putln("}")
++		c.Putln("")
+ 	}
+-	c.Putln("}")
+-	c.Putln("")
+ }
+
+ func (e *Error) Read(c *Context) {
+@@ -101,16 +99,14 @@
+ 	// Makes sure this error type implements the xgb.Error interface.
+ 	e.ImplementsError(c)
+
+-	// Let's the XGB know how to read this error.
+-	c.Putln("func init() {")
+ 	if c.protocol.isExt() {
+-		c.Putln("xgb.NewExtErrorFuncs[\"%s\"][%d] = %sNew",
+-			c.protocol.ExtXName, e.Number, e.ErrType())
++		fmt.Fprintf(&c.errors, "{Offset: %d, New: %sNew},\n", e.Number, e.ErrType())
+ 	} else {
++		c.Putln("func init() {")
+ 		c.Putln("xgb.NewErrorFuncs[%d] = %sNew", e.Number, e.ErrType())
++		c.Putln("}")
++		c.Putln("")
+ 	}
+-	c.Putln("}")
+-	c.Putln("")
+ }
+
+ func (e *ErrorCopy) Read(c *Context) {
+diff --git a/xgb/xgbgen/go_event.go b/xgb/xgbgen/go_event.go
+--- a/xgb/xgbgen/go_event.go
++++ b/xgb/xgbgen/go_event.go
+@@ -47,16 +47,14 @@
+ 	c.Putln("}")
+ 	c.Putln("")
+
+-	// Let's the XGB event loop read this event.
+-	c.Putln("func init() {")
+ 	if c.protocol.isExt() {
+-		c.Putln("xgb.NewExtEventFuncs[\"%s\"][%d] = %sNew",
+-			c.protocol.ExtXName, e.Number, e.EvType())
++		fmt.Fprintf(&c.events, "{Offset: %d, New: %sNew},\n", e.Number, e.EvType())
+ 	} else {
++		c.Putln("func init() {")
+ 		c.Putln("xgb.NewEventFuncs[%d] = %sNew", e.Number, e.EvType())
++		c.Putln("}")
++		c.Putln("")
+ 	}
+-	c.Putln("}")
+-	c.Putln("")
+ }
+
+ func (e *Event) Read(c *Context) {
+@@ -137,16 +135,14 @@
+ 	c.Putln("}")
+ 	c.Putln("")
+
+-	// Let's the XGB event loop read this event.
+-	c.Putln("func init() {")
+ 	if c.protocol.isExt() {
+-		c.Putln("xgb.NewExtEventFuncs[\"%s\"][%d] = %sNew",
+-			c.protocol.ExtXName, e.Number, e.EvType())
++		fmt.Fprintf(&c.events, "{Offset: %d, New: %sNew},\n", e.Number, e.EvType())
+ 	} else {
++		c.Putln("func init() {")
+ 		c.Putln("xgb.NewEventFuncs[%d] = %sNew", e.Number, e.EvType())
++		c.Putln("}")
++		c.Putln("")
+ 	}
+-	c.Putln("}")
+-	c.Putln("")
+ }
+
+ func (e *EventCopy) Read(c *Context) {
+diff --git a/xgb/xinerama/xinerama.go b/xgb/xinerama/xinerama.go
+--- a/xgb/xinerama/xinerama.go
++++ b/xgb/xinerama/xinerama.go
+@@ -9,6 +9,8 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "XINERAMA"}
++
+ // Init must be called before using the XINERAMA extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 8, "XINERAMA").Reply()
+@@ -19,15 +21,10 @@
+ 		return xgb.Errorf("No extension named XINERAMA could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("XINERAMA", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XINERAMA"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["XINERAMA"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ type ScreenInfo struct {
+ 	XOrg   int16
+ 	YOrg   int16
+diff --git a/xgb/xprint/xprint.go b/xgb/xprint/xprint.go
+--- a/xgb/xprint/xprint.go
++++ b/xgb/xprint/xprint.go
+@@ -9,6 +9,18 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "XpExtension",
++	Events: []xgb.EventDecoder{
++		{Offset: 1, New: AttributNotifyEventNew},
++		{Offset: 0, New: NotifyEventNew},
++	},
++
++	Errors: []xgb.ErrorDecoder{
++		{Offset: 0, New: BadContextErrorNew},
++		{Offset: 1, New: BadSequenceErrorNew},
++	},
++}
++
+ // Init must be called before using the XpExtension extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 11, "XpExtension").Reply()
+@@ -19,15 +31,10 @@
+ 		return xgb.Errorf("No extension named XpExtension could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("XpExtension", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XpExtension"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["XpExtension"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ const (
+ 	AttrJobAttr     = 1
+ 	AttrDocAttr     = 2
+@@ -100,10 +107,6 @@
+ 	return "AttributNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XpExtension"][1] = AttributNotifyEventNew
+-}
+-
+ // BadBadContext is the error number for a BadBadContext.
+ const BadBadContext = 0
+
+@@ -146,10 +149,6 @@
+ 	return "BadBadContext {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["XpExtension"][0] = BadContextErrorNew
+-}
+-
+ // BadBadSequence is the error number for a BadBadSequence.
+ const BadBadSequence = 1
+
+@@ -192,10 +191,6 @@
+ 	return "BadBadSequence {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["XpExtension"][1] = BadSequenceErrorNew
+-}
+-
+ const (
+ 	DetailStartJobNotify  = 1
+ 	DetailEndJobNotify    = 2
+@@ -294,10 +289,6 @@
+ 	return "Notify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XpExtension"][0] = NotifyEventNew
+-}
+-
+ type Pcontext uint32
+
+ func NewPcontextId(c *xgb.Conn) (Pcontext, error) {
+diff --git a/xgb/xselinux/xselinux.go b/xgb/xselinux/xselinux.go
+--- a/xgb/xselinux/xselinux.go
++++ b/xgb/xselinux/xselinux.go
+@@ -9,6 +9,8 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "SELinux"}
++
+ // Init must be called before using the SELinux extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 7, "SELinux").Reply()
+@@ -19,15 +21,10 @@
+ 		return xgb.Errorf("No extension named SELinux could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("SELinux", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["SELinux"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["SELinux"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ type ListItem struct {
+ 	Name             xproto.Atom
+ 	ObjectContextLen uint32
+diff --git a/xgb/xtest/xtest.go b/xgb/xtest/xtest.go
+--- a/xgb/xtest/xtest.go
++++ b/xgb/xtest/xtest.go
+@@ -9,6 +9,8 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "XTEST"}
++
+ // Init must be called before using the XTEST extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 5, "XTEST").Reply()
+@@ -19,15 +21,10 @@
+ 		return xgb.Errorf("No extension named XTEST could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("XTEST", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XTEST"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["XTEST"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ const (
+ 	CursorNone    = 0
+ 	CursorCurrent = 1
+diff --git a/xgb/xv/xv.go b/xgb/xv/xv.go
+--- a/xgb/xv/xv.go
++++ b/xgb/xv/xv.go
+@@ -10,6 +10,19 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+ )
+
++var extension = xgb.Extension{Name: "XVideo",
++	Events: []xgb.EventDecoder{
++		{Offset: 1, New: PortNotifyEventNew},
++		{Offset: 0, New: VideoNotifyEventNew},
++	},
++
++	Errors: []xgb.ErrorDecoder{
++		{Offset: 2, New: BadControlErrorNew},
++		{Offset: 1, New: BadEncodingErrorNew},
++		{Offset: 0, New: BadPortErrorNew},
++	},
++}
++
+ // Init must be called before using the XVideo extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 6, "XVideo").Reply()
+@@ -20,15 +33,10 @@
+ 		return xgb.Errorf("No extension named XVideo could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("XVideo", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XVideo"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["XVideo"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ type AdaptorInfo struct {
+ 	BaseId     Port
+ 	NameSize   uint16
+@@ -280,10 +288,6 @@
+ 	return "BadBadControl {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["XVideo"][2] = BadControlErrorNew
+-}
+-
+ // BadBadEncoding is the error number for a BadBadEncoding.
+ const BadBadEncoding = 1
+
+@@ -326,10 +330,6 @@
+ 	return "BadBadEncoding {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["XVideo"][1] = BadEncodingErrorNew
+-}
+-
+ // BadBadPort is the error number for a BadBadPort.
+ const BadBadPort = 0
+
+@@ -372,10 +372,6 @@
+ 	return "BadBadPort {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtErrorFuncs["XVideo"][0] = BadPortErrorNew
+-}
+-
+ type Encoding uint32
+
+ func NewEncodingId(c *xgb.Conn) (Encoding, error) {
+@@ -1011,10 +1007,6 @@
+ 	return "PortNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XVideo"][1] = PortNotifyEventNew
+-}
+-
+ type Rational struct {
+ 	Numerator   int32
+ 	Denominator int32
+@@ -1160,10 +1152,6 @@
+ 	return "VideoNotify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XVideo"][0] = VideoNotifyEventNew
+-}
+-
+ const (
+ 	VideoNotifyReasonStarted   = 0
+ 	VideoNotifyReasonStopped   = 1
+diff --git a/xgb/xvmc/xvmc.go b/xgb/xvmc/xvmc.go
+--- a/xgb/xvmc/xvmc.go
++++ b/xgb/xvmc/xvmc.go
+@@ -10,6 +10,8 @@
+ 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xv"
+ )
+
++var extension = xgb.Extension{Name: "XVideo-MotionCompensation"}
++
+ // Init must be called before using the XVideo-MotionCompensation extension.
+ func Init(c *xgb.Conn) error {
+ 	reply, err := xproto.QueryExtension(c, 25, "XVideo-MotionCompensation").Reply()
+@@ -20,15 +22,10 @@
+ 		return xgb.Errorf("No extension named XVideo-MotionCompensation could be found on on the server.")
+ 	}
+
+-	c.RegisterExtension("XVideo-MotionCompensation", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
++	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+ 	return nil
+ }
+
+-func init() {
+-	xgb.NewExtEventFuncs["XVideo-MotionCompensation"] = make(map[int]xgb.NewEventFun)
+-	xgb.NewExtErrorFuncs["XVideo-MotionCompensation"] = make(map[int]xgb.NewErrorFun)
+-}
+-
+ type Context uint32
+
+ func NewContextId(c *xgb.Conn) (Context, error) {
+diff --git a/xgb/xgb_test.go b/xgb/xgb_test.go
+--- a/xgb/xgb_test.go
++++ b/xgb/xgb_test.go
+@@ -281,3 +281,35 @@
+ 		wg.Done()
+ 	}()
+ }
++
++func TestConnectionDecoderRegistrationOrder(t *testing.T) {
++	c := &Conn{Extensions: make(map[string]byte)}
++	first := &Extension{Name: "first",
++		Events: []EventDecoder{{Offset: 1, New: func([]byte) Event { return dXSEvent{} }}},
++		Errors: []ErrorDecoder{{Offset: -1, New: func([]byte) Error { return dXSError{1} }}},
++	}
++	second := &Extension{Name: "second",
++		Errors: []ErrorDecoder{{Offset: 0, New: func([]byte) Error { return dXSError{2} }}},
++	}
++	for range 3 {
++		c.RegisterExtension(first, 130, 80, 151)
++		if got := c.errorDecoder(150)(nil).SequenceId(); got != 1 {
++			t.Fatalf("signed offset decoded with %d", got)
++		}
++		c.RegisterExtension(second, 131, 0, 150)
++		if got := c.errorDecoder(150)(nil).SequenceId(); got != 2 {
++			t.Fatalf("overlapping error decoded with %d", got)
++		}
++		if c.eventDecoder(81) == nil || c.eventDecoder(80) != nil {
++			t.Fatal("incorrect event offset after error-only registration")
++		}
++	}
++	head := c.decoders.Load()
++	if head == nil || head.next == nil || head.next.next != nil {
++		t.Fatal("reinitialization should retain exactly two registrations")
++	}
++	c.RegisterExtension(first, 130, 80, 151)
++	if head.ext != second || head.next.ext != first || head.next.next != nil {
++		t.Fatal("reinitialization changed a previously published decoder chain")
++	}
++}

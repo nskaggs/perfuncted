@@ -25,16 +25,14 @@ func (e *Error) Define(c *Context) {
 	// Makes sure this error type implements the xgb.Error interface.
 	e.ImplementsError(c)
 
-	// Let's the XGB event loop read this error.
-	c.Putln("func init() {")
 	if c.protocol.isExt() {
-		c.Putln("xgb.NewExtErrorFuncs[\"%s\"][%d] = %sNew",
-			c.protocol.ExtXName, e.Number, e.ErrType())
+		fmt.Fprintf(&c.errors, "{Offset: %d, New: %sNew},\n", e.Number, e.ErrType())
 	} else {
+		c.Putln("func init() {")
 		c.Putln("xgb.NewErrorFuncs[%d] = %sNew", e.Number, e.ErrType())
+		c.Putln("}")
+		c.Putln("")
 	}
-	c.Putln("}")
-	c.Putln("")
 }
 
 func (e *Error) Read(c *Context) {
@@ -101,16 +99,14 @@ func (e *ErrorCopy) Define(c *Context) {
 	// Makes sure this error type implements the xgb.Error interface.
 	e.ImplementsError(c)
 
-	// Let's the XGB know how to read this error.
-	c.Putln("func init() {")
 	if c.protocol.isExt() {
-		c.Putln("xgb.NewExtErrorFuncs[\"%s\"][%d] = %sNew",
-			c.protocol.ExtXName, e.Number, e.ErrType())
+		fmt.Fprintf(&c.errors, "{Offset: %d, New: %sNew},\n", e.Number, e.ErrType())
 	} else {
+		c.Putln("func init() {")
 		c.Putln("xgb.NewErrorFuncs[%d] = %sNew", e.Number, e.ErrType())
+		c.Putln("}")
+		c.Putln("")
 	}
-	c.Putln("}")
-	c.Putln("")
 }
 
 func (e *ErrorCopy) Read(c *Context) {

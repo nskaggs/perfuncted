@@ -44,7 +44,7 @@ func TestOwnerDiscoveryKeepsIdentityAndSuppressesRevokedResults(t *testing.T) {
 	backend := &discoveryBackend{}
 	owner := New(gate, nil)
 	owner.Install(backend)
-	targets, err := owner.Discover(ctx, window.Match{})
+	targets, err := Discover(ctx, owner, window.Match{}, owner.Target)
 	if err != nil || len(targets) != 2 {
 		t.Fatalf("discovery=%v err=%v", targets, err)
 	}
@@ -57,7 +57,7 @@ func TestOwnerDiscoveryKeepsIdentityAndSuppressesRevokedResults(t *testing.T) {
 		t.Fatal("metadata copy redirected target")
 	}
 	backend.after = func() { gate.closed = true }
-	targets, err = owner.Discover(ctx, window.Match{})
+	targets, err = Discover(ctx, owner, window.Match{}, owner.Target)
 	if len(targets) != 0 || !errors.Is(err, capability.ErrSessionClosed) || backend.reads != 2 {
 		t.Fatalf("revoked discovery=%v err=%v reads=%d", targets, err, backend.reads)
 	}

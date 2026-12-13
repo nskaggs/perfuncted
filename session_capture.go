@@ -361,11 +361,11 @@ func (w *Window) ClickCaptured(capture screen.WindowCapture, pixel image.Point, 
 	}
 	s := w.state.id.session
 	view := &Session{core: s, scope: w.scope}
-	ctx, finish, err := view.operationContext()
+	ctx, op, err := view.operationContext()
 	if err != nil {
 		return err
 	}
-	defer finish(&result)
+	defer op.Finish(&result)
 	mapping := capture.InputMapping
 	if mapping == nil || !s.nativeX11Windows() || mapping.Display != s.X11Display() {
 		return fmt.Errorf("perfuncted: capture click requires native X11 metadata from this display: %w", ErrUnsupported)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"time"
 )
 
 // SerialReader owns a private X11 connection for sequential requests.
@@ -14,7 +13,7 @@ type SerialReader struct {
 	socket       io.ReadWriteCloser
 	interrupt    func()
 	repeatedDone <-chan struct{}
-	frame        [32]byte
+	frame        [36]byte
 	replyStorage []byte
 }
 
@@ -23,22 +22,31 @@ func OpenSerialReader(ctx context.Context, display string) (*SerialReader, error
 	if display == "" {
 		return nil, fmt.Errorf("xgb: serial reader requires an explicit display")
 	}
-	setup, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	c := &Conn{}
-	if err := c.connectContext(setup, display); err != nil {
+	// Use the same private stream as other inline root readers. No XGB
+	// request or response goroutines will share this socket.
+	c := &Conn{inlineResponses: true, RootHeader: new([40]byte)}
+	if err := c.connectContext(ctx, display, nil, nil, nil); err != nil {
 		return nil, err
 	}
 	socket, interrupt := serialTransport(c.conn)
+	// Setup may have read the start of an event. Drain that prefix before
+	// reading subsequent frames directly from the serial transport.
+	reader := c.inlineReader
+	c.inlineReader = nil
+	if n := reader.Buffered(); n > 0 {
+		socket = struct {
+			io.Reader
+			io.Writer
+			io.Closer
+		}{io.MultiReader(io.LimitReader(reader, int64(n)), socket), socket, socket}
+	} else {
+		releaseRootReader(reader)
+	}
 	return &SerialReader{conn: c, socket: socket, interrupt: interrupt}, nil
 }
 
-// ReservePayloadReplyStorage makes the private reader reuse owned frame bytes
-// for small payload-bearing replies. Call only before the first request.
-func (r *SerialReader) ReservePayloadReplyStorage(size int) { r.replyStorage = make([]byte, size) }
-
-func (r *SerialReader) DefaultScreen() int { return r.conn.DefaultScreen }
-func (r *SerialReader) SetupBytes() []byte { return r.conn.SetupBytes }
+// RootWindow returns the selected screen root from the authenticated setup.
+func (r *SerialReader) RootWindow() uint32 { return Get32(r.conn.RootHeader[:]) }
 func (r *SerialReader) Close() error       { return r.socket.Close() }
 
 // Interrupt wakes a pending request and renders this private stream unusable.
@@ -84,13 +92,37 @@ func (r *SerialReader) repeatedRoundTrip(ctx context.Context, request []byte, ch
 	return reply, err
 }
 
-// ReadPayloadReply accepts up to maxBytes of data after the 32-byte header.
-// Its bytes are valid until the next request.
-func (r *SerialReader) ReadPayloadReply(ctx context.Context, request []byte, maxBytes int) ([]byte, error) {
+// PayloadReader shares the interrupt for a sequence of dependent property
+// requests. Use one context throughout. Finish before releasing the stream.
+type PayloadReader struct {
+	reader *SerialReader
+	stop   func() bool
+}
+
+func (r *SerialReader) BeginPayloads(ctx context.Context) PayloadReader {
+	return PayloadReader{r, context.AfterFunc(ctx, r.interrupt)}
+}
+
+func (p PayloadReader) Finish() {
+	if !p.stop() {
+		_ = p.reader.Close()
+	}
+}
+
+// ReadPayloadReply accepts up to maxBytes after the header, borrowed until
+// the next request on this stream.
+func (p PayloadReader) ReadPayloadReply(ctx context.Context, request []byte, maxBytes int) ([]byte, error) {
 	if maxBytes < 0 {
 		return nil, fmt.Errorf("xgb: invalid reply payload limit")
 	}
-	return r.roundTrip(ctx, request, false, maxBytes)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	reply, err := p.reader.readReply(request, false, maxBytes)
+	if canceled := ctx.Err(); canceled != nil {
+		return nil, canceled
+	}
+	return reply, err
 }
 
 // CheckVoid checks one request by sending a GetInputFocus barrier after it.
@@ -143,7 +175,10 @@ func (r *SerialReader) write(request []byte) error {
 
 func (r *SerialReader) readFrame(sequence uint16, checkedVoid bool, maxBytes int) ([]byte, error) {
 	for {
-		frame := r.frame[:]
+		frame := r.replyStorage
+		if frame == nil {
+			frame = r.frame[:32]
+		}
 		if _, err := io.ReadFull(r.socket, frame); err != nil {
 			return nil, err
 		}
@@ -165,13 +200,17 @@ func (r *SerialReader) readFrame(sequence uint16, checkedVoid bool, maxBytes int
 			}
 			if size != 0 {
 				length := len(frame) + int(size)
-				var full []byte
-				if length <= len(r.replyStorage) {
-					full = r.replyStorage[:length]
-				} else {
-					full = make([]byte, length)
+				// Keep one-word properties in the header buffer. Reuse
+				// larger frames up to a 1024-word property on this stream.
+				if length > cap(frame) {
+					full := make([]byte, length)
+					copy(full, frame)
+					frame = full[:32]
+					if length <= 32+4096 {
+						r.replyStorage = frame
+					}
 				}
-				copy(full, frame)
+				full := frame[:length]
 				_, err := io.ReadFull(r.socket, full[len(frame):])
 				return full, err
 			}

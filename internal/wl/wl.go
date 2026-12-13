@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +20,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/pathutil"
+	"github.com/nskaggs/perfuncted/v2/internal/unixstream"
 )
 
 var le = binary.LittleEndian
@@ -99,37 +100,37 @@ func (p *RawProxy) Dispatch(opcode uint32, fd int, data []byte) {
 
 // Context is a Wayland client connection and object registry.
 type Context struct {
-	conn           *net.UnixConn
+	conn           *displaySocket
 	objects        map[uint32]Proxy
 	denseObjects   []Proxy
 	initialObjects [2]Proxy // Client IDs 2 and 3 normally hold the registry and its first fence.
 	nextID         uint32
 	unpublished    roundTripCallback // Used only by the exclusive protocol reader.
+	filtered       bool              // Filtered control connections use a smaller read buffer.
+	compact        bool              // No descriptor queue or per-output event burst.
 
 	// The dispatch gate owns frame progress across interrupted reads.
-	reader      *bufio.Reader
+	reader      atomic.Pointer[protocolReader]
 	incomingFDs *fdReader
 	buf         []byte
 	header      [8]byte
 	headerRead  int
 	bodyRead    int
 
-	objectsMu         sync.RWMutex
-	closed            atomic.Bool
-	closeOnce         sync.Once
-	closeErr          error
-	writeGateOnce     sync.Once
-	writeGate         chan struct{}
-	dispatchGateOnce  sync.Once
-	dispatchGate      chan struct{}
-	roundTripGateOnce sync.Once
-	roundTripGate     chan struct{}
-	operationGateOnce sync.Once
-	operationGate     chan struct{}
+	objectsMu      sync.Mutex
+	closeOnce      sync.Once
+	closeErr       error
+	readInterrupt  socketInterrupt
+	writeInterrupt socketInterrupt
+
+	writeGate     protocolGate
+	dispatchGate  protocolGate
+	roundTripGate protocolGate
+	operationGate protocolGate
 }
 
 func (ctx *Context) ensureOpen() error {
-	if ctx == nil || ctx.conn == nil || !ctx.closed.Load() {
+	if ctx == nil || ctx.conn == nil || !ctx.conn.closed.Load() {
 		return nil
 	}
 	return net.ErrClosed
@@ -139,14 +140,14 @@ func (ctx *Context) ensureOpen() error {
 func (ctx *Context) PeerPID() (uint32, error) {
 	raw, err := ctx.conn.SyscallConn()
 	if err != nil {
-		return 0, err
+		return 0, ctx.conn.opError("raw-control", err)
 	}
 	var cred *syscall.Ucred
 	var credErr error
 	if err := raw.Control(func(fd uintptr) {
 		cred, credErr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
 	}); err != nil {
-		return 0, err
+		return 0, ctx.conn.opError("raw-control", err)
 	}
 	if credErr != nil {
 		return 0, credErr
@@ -176,17 +177,12 @@ func ConnectContext(cancel context.Context, addr string) (*Context, error) {
 	if err := cancel.Err(); err != nil {
 		return nil, err
 	}
-	conn, err := (&net.Dialer{}).DialContext(cancel, "unix", addr)
+	stream, err := unixstream.Dial(cancel, addr)
 	if err != nil {
 		return nil, err
 	}
-	unixConn, ok := conn.(*net.UnixConn)
-	if !ok {
-		_ = conn.Close()
-		return nil, fmt.Errorf("wl: Unix dial returned %T", conn)
-	}
 	ctx := &Context{
-		conn:   unixConn,
+		conn:   &displaySocket{File: stream},
 		nextID: 1,
 	}
 	return ctx, nil
@@ -238,11 +234,11 @@ func (ctx *Context) ReserveClientObjects(count int) {
 	if count <= 0 || ctx.nextID >= limit || len(ctx.denseObjects) != 0 {
 		return
 	}
-	size := min(int(ctx.nextID)+1+min(count, limit), limit)
+	size := max(2, min(int(ctx.nextID)+1+min(count, limit), limit)-2)
 	ctx.denseObjects = make([]Proxy, size)
 	for id, proxy := range ctx.objects {
-		if id < uint32(size) {
-			ctx.denseObjects[id] = proxy
+		if slot := denseObjectSlot(id); slot < uint32(size) {
+			ctx.denseObjects[slot] = proxy
 			delete(ctx.objects, id)
 		}
 	}
@@ -251,24 +247,38 @@ func (ctx *Context) ReserveClientObjects(count int) {
 	}
 }
 
+// Client IDs 2 and 3 already live in initialObjects. Reserve slots 0 and
+// 1 for the first two compositor objects (often data offers), followed by
+// client ID 4 onward. Unsigned subtraction leaves IDs 0 and 1 out of range.
+func denseObjectSlot(id uint32) uint32 {
+	const serverBase = 0xff000000
+	if id-serverBase < 2 {
+		return id - serverBase
+	}
+	return id - 2
+}
+
 // Both helpers require objectsMu. Sparse IDs and IDs beyond a reserved prefix
 // use the map.
 func (ctx *Context) object(id uint32) Proxy {
 	if id == 2 || id == 3 {
 		return ctx.initialObjects[id-2]
 	}
-	if id < uint32(len(ctx.denseObjects)) {
-		return ctx.denseObjects[id]
+	if slot := denseObjectSlot(id); slot < uint32(len(ctx.denseObjects)) {
+		return ctx.denseObjects[slot]
 	}
 	return ctx.objects[id]
 }
 
 func (ctx *Context) storeObject(id uint32, proxy Proxy) {
-	switch {
-	case id == 2 || id == 3:
+	if id == 2 || id == 3 {
 		ctx.initialObjects[id-2] = proxy
-	case id < uint32(len(ctx.denseObjects)):
-		ctx.denseObjects[id] = proxy
+		return
+	}
+	slot := denseObjectSlot(id)
+	switch {
+	case slot < uint32(len(ctx.denseObjects)):
+		ctx.denseObjects[slot] = proxy
 	case proxy == nil:
 		delete(ctx.objects, id)
 	default:
@@ -309,6 +319,41 @@ func (ctx *Context) WriteMsg(data, oob []byte) error {
 	return ctx.WriteMsgContext(context.Background(), data, oob)
 }
 
+// WriteMsgTimeout sends a descriptor-free request with a bounded lifetime.
+// An uncontended send needs no timer. Contention and backpressure share
+// the original deadline, including any time spent on the initial send.
+func WriteMsgTimeout(parent context.Context, target Ctx, data []byte, limit time.Duration) error {
+	deadline := time.Now().Add(limit)
+	ctx, ok := target.(*Context)
+	if !ok || ctx == nil || ctx.conn == nil || !ctx.writeGate.state.CompareAndSwap(nil, &singleHolder) {
+		timed, stop := context.WithDeadline(parent, deadline)
+		defer stop()
+		return target.WriteMsgContext(timed, data, nil)
+	}
+	defer ctx.writeGate.release()
+	if err := ctx.checkOpen(parent); err != nil {
+		return err
+	}
+	if !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	n, err := ctx.conn.send(data, nil, false)
+	if err != nil || n == len(data) {
+		return finishWriteResult(parent.Err(), n, 0, err, nil, len(data), 0)
+	}
+	// Keep the gate through any remaining bytes. An interrupted prefix
+	// makes the connection unusable even if no further bytes were written.
+	timed, stop := context.WithDeadline(parent, deadline)
+	defer stop()
+	if err = ctx.checkOpen(timed); err == nil {
+		err = ctx.writeLocked(timed, data[n:], nil)
+	}
+	if n != 0 && err != nil {
+		return errors.Join(err, ctx.Close())
+	}
+	return err
+}
+
 // WriteMsgContext sends a raw Wayland message and interrupts a blocked Unix
 // socket write when cancel is done. The write lock covers both the write and
 // deadline restoration, so cancellation cannot leak a deadline into a later
@@ -327,16 +372,18 @@ func (ctx *Context) WriteMsgContext(cancel context.Context, data, oob []byte) er
 		return err
 	}
 
-	select {
-	case <-cancel.Done():
-		return cancel.Err()
-	case <-ctx.writeGateChannel():
+	if err := ctx.writeGate.acquire(cancel); err != nil {
+		return err
 	}
-	defer func() { ctx.writeGateChannel() <- struct{}{} }()
+	defer ctx.writeGate.release()
 	if err := ctx.checkOpen(cancel); err != nil {
 		return err
 	}
 
+	return ctx.writeLocked(cancel, data, oob)
+}
+
+func (ctx *Context) writeLocked(cancel context.Context, data, oob []byte) error {
 	n, oobn, err, resetErr := ctx.writeMsgUnixContext(cancel, data, oob)
 	result := finishWriteResult(cancel.Err(), n, oobn, err, resetErr, len(data), len(oob))
 	// A partial request or descriptor transfer cannot be rolled back on this
@@ -385,45 +432,129 @@ func finishWriteResult(cancelErr error, n, oobn int, writeErr, resetErr error, d
 	return nil
 }
 
-// writeMsgUnixContext performs one write while a cancellation watcher can
-// interrupt a blocked Unix socket write without closing the shared connection.
+// Arm a deadline callback only when the socket may block. The write gate
+// covers both attempts. Once a send transfers rights, never send them again.
 func (ctx *Context) writeMsgUnixContext(cancel context.Context, data, oob []byte) (n, oobn int, err, resetErr error) {
-	finish := interruptSocketIO(cancel, ctx.conn.SetWriteDeadline)
-	if len(oob) == 0 {
-		n, err = ctx.conn.Write(data)
-	} else {
-		n, oobn, err = ctx.conn.WriteMsgUnix(data, oob, nil)
+	if len(data) != 0 && cancel.Done() != nil {
+		n, err = ctx.conn.send(data, oob, false)
+		if err != nil {
+			return 0, 0, err, nil
+		}
+		if n == len(data) || n > 0 && len(oob) != 0 {
+			return n, len(oob), nil, nil
+		}
+		if cancelErr := cancel.Err(); cancelErr != nil {
+			return n, 0, cancelErr, nil
+		}
 	}
-	resetErr = finish()
+	stop := ctx.writeInterrupt.start(cancel, ctx.conn, false)
+	if len(oob) == 0 {
+		var tail int
+		tail, err = ctx.conn.Write(data[n:])
+		n += tail
+	} else {
+		n, oobn, err = ctx.conn.writeRights(data, oob)
+	}
+	resetErr = ctx.writeInterrupt.finish(stop, ctx.conn.SetWriteDeadline)
 	return n, oobn, err, resetErr
 }
 
-// interruptSocketIO sets a socket deadline only when the caller cancels.
-// Finish clears that deadline while the read or write gate still owns that
-// direction of the connection and prevents a late callback from setting it.
-func interruptSocketIO(ctx context.Context, setDeadline func(time.Time) error) func() error {
+// The read and write gates each own one watcher. On cancellation wait for
+// that direction's callback before clearing the deadline and releasing the
+// gate. Successful requests only need to detach the callback.
+type socketInterrupt struct {
+	interrupt func()
+	done      chan struct{}
+}
+
+func (i *socketInterrupt) start(ctx context.Context, conn *displaySocket, read bool) func() bool {
 	if ctx.Done() == nil {
-		return func() error { return nil }
+		return nil
 	}
-	var state struct {
-		sync.Mutex
-		finished bool
+	if i.interrupt == nil {
+		i.done = make(chan struct{}, 1)
+		i.interrupt = func() {
+			if read {
+				_ = conn.SetReadDeadline(time.Now())
+			} else {
+				_ = conn.SetWriteDeadline(time.Now())
+			}
+			i.done <- struct{}{}
+		}
 	}
-	stop := context.AfterFunc(ctx, func() {
-		state.Lock()
-		defer state.Unlock()
-		if !state.finished {
-			_ = setDeadline(time.Now())
+	return context.AfterFunc(ctx, i.interrupt)
+}
+
+func (i *socketInterrupt) finish(stop func() bool, reset func(time.Time) error) error {
+	if stop == nil || stop() {
+		return nil
+	}
+	<-i.done
+	return reset(time.Time{})
+}
+
+// Retain at most one idle reader per wire buffer size. A closed connection
+// never shares read-ahead or its descriptor queue with the next session.
+const (
+	filteredReadBufferSize = 1536
+	compactReadBufferSize  = 512
+	// Filtered descriptor receivers use separate descriptors for large payloads.
+	filteredFDReadBufferSize = 1024
+	defaultReadBufferSize    = 4096
+)
+
+// Keep the registry reader with the wire buffer. Both are private to the
+// current reader until recycleReader detaches the socket and unread data.
+type protocolReader struct {
+	bufio.Reader
+	registry registryStream
+}
+
+var compactReader, filteredReader, filteredFDReader, fullReader atomic.Pointer[protocolReader]
+
+// The dispatch gate or an unpublished session serializes reads. Remove the
+// reader from the connection while in use so a concurrent Close can only
+// recycle an idle reader. A reader in use at close can be garbage collected.
+func (ctx *Context) takeReader() *protocolReader {
+	if reader := ctx.reader.Swap(nil); reader != nil {
+		return reader
+	}
+	var wire io.Reader = ctx.conn
+	if ctx.incomingFDs != nil {
+		wire = ctx.incomingFDs
+	}
+	slot, size := &fullReader, defaultReadBufferSize
+	if ctx.filtered {
+		slot, size = &filteredReader, filteredReadBufferSize
+		if ctx.incomingFDs != nil {
+			slot, size = &filteredFDReader, filteredFDReadBufferSize
+		} else if ctx.compact {
+			slot, size = &compactReader, compactReadBufferSize
 		}
-	})
-	return func() error {
-		if stop() {
-			return nil
-		}
-		state.Lock()
-		defer state.Unlock()
-		state.finished = true
-		return setDeadline(time.Time{})
+	}
+	if reader := slot.Load(); reader != nil && slot.CompareAndSwap(reader, nil) {
+		reader.Reset(wire)
+		return reader
+	}
+	return &protocolReader{Reader: *bufio.NewReaderSize(wire, size)}
+}
+
+func (ctx *Context) recycleReader() {
+	reader := ctx.reader.Swap(nil)
+	if reader == nil {
+		return
+	}
+	reader.Reset(nil)
+	reader.registry = registryStream{}
+	switch reader.Size() {
+	case compactReadBufferSize:
+		compactReader.CompareAndSwap(nil, reader)
+	case filteredFDReadBufferSize:
+		filteredFDReader.CompareAndSwap(nil, reader)
+	case filteredReadBufferSize:
+		filteredReader.CompareAndSwap(nil, reader)
+	default:
+		fullReader.CompareAndSwap(nil, reader)
 	}
 }
 
@@ -434,24 +565,8 @@ func (ctx *Context) Dispatch() error {
 }
 
 // dispatch reads and dispatches exactly one Wayland message.
-//
-//nolint:gocyclo // Wayland frame validation, buffered reads, descriptor handling and synchronous dispatch form one wire state machine.
-func (ctx *Context) dispatch() error {
-	// If the underlying connection is nil (tests may construct zero-value Contexts),
-	// treat dispatch as a no-op rather than panicking.
-	if ctx == nil || ctx.conn == nil {
-		return nil
-	}
-	if ctx.reader == nil {
-		// A registry reply usually contains several events in one burst.
-		// Keep that burst buffered across per-message Dispatch calls.
-		var wire io.Reader = ctx.conn
-		if ctx.incomingFDs != nil {
-			wire = ctx.incomingFDs
-		}
-		ctx.reader = bufio.NewReader(wire)
-	}
-	n, err := io.ReadFull(ctx.reader, ctx.header[ctx.headerRead:])
+func (ctx *Context) dispatch(reader *bufio.Reader) error {
+	n, err := io.ReadFull(reader, ctx.header[ctx.headerRead:])
 	ctx.headerRead += n
 	if err != nil {
 		return fmt.Errorf("wl: %w", err)
@@ -466,10 +581,10 @@ func (ctx *Context) dispatch() error {
 	}
 	size := int(wireSize) - 8
 	var data []byte
-	if size > 0 && size <= ctx.reader.Size() {
+	if size > 0 && size <= reader.Size() {
 		// Keep even a fragmented small frame in the socket buffer.
 		// Borrow this frame through dispatch, which consumes data synchronously.
-		data, err = ctx.reader.Peek(size)
+		data, err = reader.Peek(size)
 		if err != nil {
 			if err == io.EOF && len(data) > ctx.bodyRead {
 				err = io.ErrUnexpectedEOF
@@ -482,23 +597,75 @@ func (ctx *Context) dispatch() error {
 		data = data[:size:size]
 		defer func() {
 			// Peek proved this frame is already buffered; dispatch consumes it synchronously.
-			_, _ = ctx.reader.Discard(size)
+			_, _ = reader.Discard(size)
 		}()
 	} else if size > 0 {
 		if size > len(ctx.buf) {
 			ctx.buf = make([]byte, size)
 		}
-		data = ctx.buf[:size]
-		n, err := io.ReadFull(ctx.reader, data[ctx.bodyRead:])
+		data = ctx.buf[:size:size]
+		n, err := io.ReadFull(reader, data[ctx.bodyRead:])
 		ctx.bodyRead += n
 		if err != nil {
 			return fmt.Errorf("wl: %w", err)
 		}
 	}
 	ctx.headerRead, ctx.bodyRead = 0, 0
-	ctx.objectsMu.RLock()
+	return ctx.deliver(senderID, opcode, data)
+}
+
+// readSync uses the resumable reader for the first message of each read,
+// then consumes complete buffered events up to the requested callback.
+func (ctx *Context) readSync(cancel context.Context, reader *bufio.Reader, callback *roundTripCallback) error {
+	for !callback.done {
+		if err := ctx.dispatch(reader); err != nil {
+			return err
+		}
+		if !callback.done && reader.Buffered() >= 8 {
+			if err := ctx.drainSync(cancel, reader, callback); err != nil {
+				return err
+			}
+		}
+		if err := cancel.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Drain whole buffered events through the sync callback. Leave fragmented
+// or invalid frames to the resumable reader and never consume the event
+// following the callback, even when it arrived in the same socket read.
+func (ctx *Context) drainSync(cancel context.Context, reader *bufio.Reader, callback *roundTripCallback) error {
+	n := reader.Buffered()
+	frames, _ := reader.Peek(n)
+	defer func() { _, _ = reader.Discard(n - len(frames)) }()
+	for len(frames) >= 8 && !callback.done {
+		word := Uint32(frames[4:])
+		size := int(word >> 16)
+		if size < 8 || size%4 != 0 || size > len(frames) {
+			break
+		}
+		if err := cancel.Err(); err != nil {
+			return err
+		}
+		id := Uint32(frames)
+		var data []byte
+		if size > 8 {
+			data = frames[8:size:size]
+		}
+		frames = frames[size:]
+		if err := ctx.deliver(id, word&0xffff, data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (ctx *Context) deliver(senderID, opcode uint32, data []byte) error {
+	ctx.objectsMu.Lock()
 	p := ctx.object(senderID)
-	ctx.objectsMu.RUnlock()
+	ctx.objectsMu.Unlock()
 	if p != nil {
 		fd := -1
 		if proxy, ok := p.(interface{ EventHasFD(uint32) bool }); ok && proxy.EventHasFD(opcode) {
@@ -543,47 +710,66 @@ func (ctx *Context) dispatchContext(cancel context.Context, callback *roundTripC
 	if err := ctx.ensureOpen(); err != nil {
 		return err
 	}
-	gate := ctx.dispatchGateChannel()
-	select {
-	case <-cancel.Done():
-		return cancel.Err()
-	case <-gate:
+	if err := ctx.dispatchGate.acquire(cancel); err != nil {
+		return err
 	}
-	defer func() { gate <- struct{}{} }()
+	defer ctx.dispatchGate.release()
 	if err := ctx.checkOpen(cancel); err != nil {
 		return err
 	}
 	return ctx.dispatchThrough(cancel, callback, done)
 }
 
+// bufferedFrame reports whether dispatch can finish without a socket
+// read. Interrupted headers and bodies always resume with cancellation
+// armed, even if the remaining bytes happen to be buffered.
+func (ctx *Context) bufferedFrame(reader *bufio.Reader) bool {
+	if ctx.headerRead != 0 || reader.Buffered() < 8 {
+		return false
+	}
+	header, _ := reader.Peek(8)
+	return int(Uint32(header[4:])>>16) <= reader.Buffered()
+}
+
 // dispatchThrough owns the socket read deadline until one message or a
 // requested completion has been dispatched.
-func (ctx *Context) dispatchThrough(cancel context.Context, callback *roundTripCallback, done func() bool) error {
-	finish := interruptSocketIO(cancel, ctx.conn.SetReadDeadline)
-	var err error
-	for (callback == nil || !callback.done) && (done == nil || !done()) {
-		err = ctx.dispatch()
-		if err != nil || (callback == nil && done == nil) || cancel.Err() != nil {
+func (ctx *Context) dispatchThrough(cancel context.Context, callback *roundTripCallback, done func() bool) (err error) {
+	slot := ctx.takeReader()
+	reader := &slot.Reader
+	var stop func() bool
+	if callback != nil || done != nil || !ctx.bufferedFrame(reader) {
+		stop = ctx.readInterrupt.start(cancel, ctx.conn, true)
+	}
+	// A caller-supplied dispatch predicate can panic. Always detach its
+	// callback before reusing this reader and its cancellation signal.
+	defer func() {
+		resetErr := ctx.readInterrupt.finish(stop, ctx.conn.SetReadDeadline)
+		ctx.reader.Store(slot)
+		if cancelErr := cancel.Err(); cancelErr != nil {
+			err = cancelErr
+		}
+		if resetErr != nil {
+			cause := fmt.Errorf("wl: reset read deadline: %w", resetErr)
+			if err == nil {
+				err = cause
+			} else {
+				err = errors.Join(err, cause)
+			}
+		}
+		if err == nil {
+			err = ctx.ensureOpen()
+		}
+	}()
+	if callback != nil {
+		return ctx.readSync(cancel, reader, callback)
+	}
+	for done == nil || !done() {
+		err = ctx.dispatch(reader)
+		if err != nil || done == nil || cancel.Err() != nil {
 			break
 		}
 	}
-	resetErr := finish()
-	if cancelErr := cancel.Err(); cancelErr != nil {
-		if resetErr != nil {
-			return errors.Join(cancelErr, fmt.Errorf("wl: reset read deadline: %w", resetErr))
-		}
-		return cancelErr
-	}
-	if err != nil && resetErr != nil {
-		return errors.Join(err, fmt.Errorf("wl: reset read deadline: %w", resetErr))
-	}
-	if resetErr != nil {
-		return fmt.Errorf("wl: reset read deadline: %w", resetErr)
-	}
-	if err != nil {
-		return err
-	}
-	return ctx.ensureOpen()
+	return err
 }
 
 // Close marks the context closed and closes the Wayland socket connection.
@@ -595,12 +781,10 @@ func (ctx *Context) Close() error {
 		return nil
 	}
 	ctx.closeOnce.Do(func() {
-		// Mark the context before closing the socket so operations queued after
-		// shutdown cannot start using the connection. Closing the socket itself
-		// is deliberately not serialized behind an I/O gate: net.Conn.Close is
-		// what interrupts an already-blocked read or write.
-		ctx.closed.Store(true)
+		// Closing the socket wakes blocked reads and writes. Never take
+		// an I/O gate here, since an interrupted caller may hold it.
 		ctx.closeErr = ctx.conn.Close()
+		ctx.recycleReader()
 		if ctx.incomingFDs != nil {
 			ctx.incomingFDs.close()
 		}
@@ -614,36 +798,51 @@ func (ctx *Context) WithOperation(fn func() error) error {
 	return ctx.WithOperationContext(context.Background(), fn)
 }
 
-func (ctx *Context) dispatchGateChannel() chan struct{} {
-	ctx.dispatchGateOnce.Do(func() {
-		ctx.dispatchGate = make(chan struct{}, 1)
-		ctx.dispatchGate <- struct{}{}
-	})
-	return ctx.dispatchGate
+// A gate starts idle (nil), then has either a single holder or a permanent
+// token channel. Only contention needs a queue for cancelable waits.
+// All callers recheck cancellation and connection closure after admission.
+type protocolGate struct {
+	state atomic.Pointer[chan struct{}]
 }
 
-func (ctx *Context) roundTripGateChannel() chan struct{} {
-	ctx.roundTripGateOnce.Do(func() {
-		ctx.roundTripGate = make(chan struct{}, 1)
-		ctx.roundTripGate <- struct{}{}
-	})
-	return ctx.roundTripGate
+var singleHolder chan struct{} // Only its address is used.
+
+func (g *protocolGate) acquire(ctx context.Context) error {
+	for {
+		state := g.state.Load()
+		if state == nil {
+			if g.state.CompareAndSwap(nil, &singleHolder) {
+				return nil
+			}
+			continue
+		}
+		if state == &singleHolder {
+			// The current holder will pass the first token on release.
+			queue := make(chan struct{}, 1)
+			if !g.state.CompareAndSwap(state, &queue) {
+				continue
+			}
+			state = &queue
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-*state:
+			return nil
+		}
+	}
 }
 
-func (ctx *Context) operationGateChannel() chan struct{} {
-	ctx.operationGateOnce.Do(func() {
-		ctx.operationGate = make(chan struct{}, 1)
-		ctx.operationGate <- struct{}{}
-	})
-	return ctx.operationGate
-}
-
-func (ctx *Context) writeGateChannel() chan struct{} {
-	ctx.writeGateOnce.Do(func() {
-		ctx.writeGate = make(chan struct{}, 1)
-		ctx.writeGate <- struct{}{}
-	})
-	return ctx.writeGate
+func (g *protocolGate) release() {
+	state := g.state.Load()
+	if state == &singleHolder {
+		if g.state.CompareAndSwap(state, nil) {
+			return
+		}
+		// Only the transition to a permanent queue can win this race.
+		state = g.state.Load()
+	}
+	*state <- struct{}{}
 }
 
 // WithOperationContext serializes a complete logical operation and allows a
@@ -659,13 +858,10 @@ func (ctx *Context) WithOperationContext(cancel context.Context, fn func() error
 	if err := ctx.ensureOpen(); err != nil {
 		return err
 	}
-	gate := ctx.operationGateChannel()
-	select {
-	case <-cancel.Done():
-		return cancel.Err()
-	case <-gate:
+	if err := ctx.operationGate.acquire(cancel); err != nil {
+		return err
 	}
-	defer func() { gate <- struct{}{} }()
+	defer ctx.operationGate.release()
 	if err := ctx.checkOpen(cancel); err != nil {
 		return err
 	}
@@ -827,13 +1023,10 @@ func (ctx *Context) roundTripAfter(cancel context.Context, prefix, rights []byte
 	if err := ctx.ensureOpen(); err != nil {
 		return err
 	}
-	gate := ctx.roundTripGateChannel()
-	select {
-	case <-cancel.Done():
-		return cancel.Err()
-	case <-gate:
+	if err := ctx.roundTripGate.acquire(cancel); err != nil {
+		return err
 	}
-	defer func() { gate <- struct{}{} }()
+	defer ctx.roundTripGate.release()
 	if err := ctx.checkOpen(cancel); err != nil {
 		return err
 	}
@@ -1125,10 +1318,42 @@ func (b *Buffer) DestroyContext(cancel context.Context) error {
 	return nil
 }
 
+// SocketIdentity holds the device and inode of a Wayland socket.
+type SocketIdentity struct {
+	device, inode uint64
+}
+
+func statSocket(path string) (SocketIdentity, bool) {
+	var info syscall.Stat_t
+	err := pathutil.Stat(path, &info)
+	for err != nil && errors.Is(err, syscall.EINTR) {
+		err = pathutil.Stat(path, &info)
+	}
+	if err != nil || info.Mode&syscall.S_IFMT != syscall.S_IFSOCK {
+		return SocketIdentity{}, false
+	}
+	return SocketIdentity{device: info.Dev, inode: info.Ino}, true
+}
+
+// IdentifySocket follows symbolic links and returns nil for missing or non-socket paths.
+func IdentifySocket(path string) *SocketIdentity {
+	id, ok := statSocket(path)
+	if !ok {
+		return nil
+	}
+	return &id
+}
+
+// Matches rechecks the current socket without allocating an os.FileInfo.
+func (id *SocketIdentity) Matches(path string) bool {
+	current, ok := statSocket(path)
+	return ok && id != nil && *id == current
+}
+
 // SocketReachable checks whether sock is an existing Wayland socket.
 func SocketReachable(sock string) bool {
-	info, err := os.Stat(sock)
-	return err == nil && info.Mode()&os.ModeSocket != 0
+	_, ok := statSocket(sock)
+	return ok
 }
 
 // ListGlobals connects to sock, enumerates all advertised globals, and returns
@@ -1185,4 +1410,60 @@ func DecodeOutputMode(data []byte) (OutputMode, bool) {
 		Height:  Uint32(data[8:12]),
 		Refresh: Uint32(data[12:16]),
 	}, true
+}
+
+// globalNameBit uses the wire length (including the NUL) and first byte.
+// Collisions go through the full interface comparison in Dispatch.
+func globalNameBit(size int, first byte) uint64 {
+	return 1 << ((size ^ int(first)) & 63)
+}
+
+func (r *Registry) interfaceMask() uint64 {
+	var mask uint64
+	for _, name := range r.trackedInterfaces {
+		if name != "" {
+			mask |= globalNameBit(len(name)+1, name[0])
+		}
+	}
+	return mask
+}
+
+// dispatchBuffered consumes complete registry events during the initial sync
+// of a private filtered session. Leave other senders, split frames, malformed
+// sizes and the sync callback to the ordinary dispatcher.
+func (s *Session) dispatchBuffered(reader *bufio.Reader) {
+	n := reader.Buffered()
+	if n < 8 {
+		return
+	}
+	frames, _ := reader.Peek(n)
+	rest := s.registryPrefix(frames)
+	_, _ = reader.Discard(n - len(rest))
+}
+
+// registryPrefix dispatches only complete advertisements and returns the
+// untouched suffix for the regular frame decoder.
+func (s *Session) registryPrefix(frames []byte) []byte {
+	r := s.Registry
+	mask := r.interfaceMask()
+	for len(frames) >= 8 && Uint32(frames) == r.ID() {
+		word := Uint32(frames[4:])
+		size := int(word >> 16)
+		if size < 8 || size%4 != 0 || size > len(frames) {
+			break
+		}
+		opcode := word & 0xffff
+		data := frames[8:size:size]
+		frames = frames[size:]
+		// An unrelated global above the sorted snapshot's largest ID cannot
+		// affect it. Older IDs need validation even for a filter miss since
+		// a valid replacement must remove the previously tracked global.
+		if opcode == 0 && len(data) > 8 && mask&globalNameBit(int(Uint32(data[4:])), data[8]) == 0 {
+			if count := len(s.globals); count == 0 || Uint32(data) > s.globals[count-1].Name {
+				continue
+			}
+		}
+		r.Dispatch(opcode, -1, data)
+	}
+	return frames
 }

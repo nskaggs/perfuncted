@@ -1,0 +1,281 @@
+diff --git a/xgb/conn.go b/xgb/conn.go
+--- a/xgb/conn.go
++++ b/xgb/conn.go
+@@ -41,7 +41,7 @@
+
+ // connectContext keeps the original authentication/setup implementation but
+ // interrupts the setup socket on cancellation or a fixed deadline.
+-func (c *Conn) connectContext(ctx context.Context, display string) error {
++func (c *Conn) connectContext(ctx context.Context, display string, initBackend func(*Conn) error) error {
+ 	// Keep the caller's setup bound when it is already at least as strict.
+ 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
+ 		var cancel context.CancelFunc
+@@ -51,37 +51,55 @@
+ 	if err := c.dialContext(ctx, display); err != nil {
+ 		return err
+ 	}
+-	return c.handshakeContext(ctx)
++	return c.handshakeContext(ctx, initBackend)
+ }
+
+-// handshakeContext runs the bounded setup over an already established socket.
+-func (c *Conn) handshakeContext(ctx context.Context) error {
+-	stop := context.AfterFunc(ctx, func() { _ = c.conn.Close() })
++func (c *Conn) interruptSetup() {
++	if c.backendReady.Load() {
++		c.Abort()
++	} else {
++		_ = c.conn.Close()
++	}
++}
++
++func (c *Conn) handshakeContext(ctx context.Context, initBackend func(*Conn) error) error {
++	// Before postNewConn publishes the queues only the socket can be closed.
++	// Keep the same cancellation registration through backend initialization.
++	stop := context.AfterFunc(ctx, c.interruptSetup)
++	err := c.handshake(ctx)
++	if err == nil && initBackend != nil {
++		if _, err = postNewConn(c); err == nil {
++			c.backendReady.Store(true)
++			if ctx.Err() == nil {
++				err = initBackend(c)
++			}
++		}
++	}
++	stop()
++	if canceled := ctx.Err(); canceled != nil {
++		err = canceled
++	}
++	if err != nil {
++		c.interruptSetup()
++	}
++	return err
++}
++
++func (c *Conn) handshake(ctx context.Context) error {
+ 	deadline, _ := ctx.Deadline()
+ 	if err := c.conn.SetDeadline(deadline); err != nil {
+-		stop()
+-		_ = c.conn.Close()
+ 		return err
+ 	}
+ 	err := c.postConnect("")
+-	stop()
+ 	_ = c.conn.SetDeadline(time.Time{})
+ 	if err != nil {
+-		_ = c.conn.Close()
+-		if ctxErr := ctx.Err(); ctxErr != nil {
+-			return ctxErr
+-		}
+ 		var timedOut net.Error
+ 		if errors.As(err, &timedOut) && timedOut.Timeout() {
+ 			return context.DeadlineExceeded
+ 		}
+ 		return err
+ 	}
+-	if ctxErr := ctx.Err(); ctxErr != nil {
+-		_ = c.conn.Close()
+-		return ctxErr
+-	}
+-	return nil
++	return ctx.Err()
+ }
+
+ // connect init from to the net.Conn,
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -57,6 +57,7 @@
+
+ 	eventChan       chan eventOrError
+ 	eventOnce       sync.Once
++	backendReady    atomic.Bool // Published after the backend can use Abort.
+ 	propertyVersion atomic.Pointer[PropertyVersion]
+ 	pendingPayloads atomic.Int32
+ 	replyOnly       bool
+@@ -179,7 +180,7 @@
+ // handshake, bounded to five seconds, and ties its lifetime to ctx. The
+ // existing NewConnDisplay constructor remains unchanged.
+ func NewConnDisplayContext(ctx context.Context, display string) (*Conn, error) {
+-	conn, err := NewConnDisplaySetupContext(ctx, display)
++	conn, err := newConnDisplaySetupContext(ctx, display, &Conn{})
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -187,27 +188,45 @@
+ 	return conn, nil
+ }
+
+-// NewConnDisplaySetupContext bounds the X11 dial and handshake with ctx.
+-// After setup, the caller owns the connection and its cancellation policy.
+-func NewConnDisplaySetupContext(ctx context.Context, display string) (*Conn, error) {
+-	return newConnDisplaySetupContext(ctx, display, &Conn{})
+-}
+-
+ // NewConnDisplayRootSetupContext retains the selected screen for event clients
+ // that manage cancellation after setup and never use xproto.Setup.
+ func NewConnDisplayRootSetupContext(ctx context.Context, display string) (*Conn, error) {
+ 	return newConnDisplaySetupContext(ctx, display, &Conn{RootHeader: new([40]byte)})
+ }
+
+-// NewConnDisplayReplyOnlyRootContext keeps only the selected screen header
+-// for checked connections that never use xproto.Setup.
+-func NewConnDisplayReplyOnlyRootContext(ctx context.Context, display string) (*Conn, error) {
+-	return newConnDisplaySetupContext(ctx, display, &Conn{replyOnly: true, RootHeader: new([40]byte)})
+-}
++// BackendMode selects the setup data and response handling required by a backend.
++type BackendMode uint8
+
+-// NewConnDisplayInlineContext opens a private checked connection whose caller drains replies.
+-func NewConnDisplayInlineContext(ctx context.Context, display string) (*Conn, error) {
+-	return newConnDisplaySetupContext(ctx, display, &Conn{replyOnly: true, inlineResponses: true})
++const (
++	FullBackend BackendMode = iota
++	ReplyOnlyRootBackend
++	InlineBackend
++	InlineRootBackend
++)
++
++// InitDisplay uses one cancellation registration for authentication and the
++// supplied backend initializer. On success the backend owns the connection.
++func InitDisplay(ctx context.Context, display string, mode BackendMode, initialize func(*Conn) error) error {
++	if ctx == nil || initialize == nil {
++		return errors.New("xgb: missing backend context or initializer")
++	}
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	var c *Conn
++	switch mode {
++	case FullBackend:
++		c = &Conn{}
++	case ReplyOnlyRootBackend:
++		c = &Conn{replyOnly: true, RootHeader: new([40]byte)}
++	case InlineBackend:
++		c = &Conn{replyOnly: true, inlineResponses: true}
++	case InlineRootBackend:
++		c = &Conn{replyOnly: true, inlineResponses: true, RootHeader: new([40]byte)}
++	default:
++		return errors.New("xgb: invalid backend mode")
++	}
++	return c.connectContext(ctx, display, initialize)
+ }
+
+ // NewConnDisplayInlineRootContext retains the default screen header and keycode bounds instead
+@@ -235,7 +254,7 @@
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+-	if err := c.connectContext(ctx, display); err != nil {
++	if err := c.connectContext(ctx, display, nil); err != nil {
+ 		return nil, err
+ 	}
+ 	// postNewConn only initializes internal channels and goroutines; its
+diff --git a/xgb/serial.go b/xgb/serial.go
+--- a/xgb/serial.go
++++ b/xgb/serial.go
+@@ -25,7 +25,7 @@
+ 	// Use the same private stream as other inline root readers. No XGB
+ 	// request or response goroutines will share this socket.
+ 	c := &Conn{inlineResponses: true, RootHeader: new([40]byte)}
+-	if err := c.connectContext(ctx, display); err != nil {
++	if err := c.connectContext(ctx, display, nil); err != nil {
+ 		return nil, err
+ 	}
+ 	socket, interrupt := serialTransport(c.conn)
+diff --git a/xgb/context_abort_test.go b/xgb/context_abort_test.go
+--- a/xgb/context_abort_test.go
++++ b/xgb/context_abort_test.go
+@@ -46,7 +46,7 @@
+ 			}
+ 			c := &Conn{conn: left}
+ 			done := make(chan error, 1)
+-			go func() { done <- c.handshakeContext(ctx) }()
++			go func() { done <- c.handshakeContext(ctx, nil) }()
+ 			select {
+ 			case err := <-done:
+ 				if !errors.Is(err, context.DeadlineExceeded) {
+diff --git a/xgb/context_abort_more_test.go b/xgb/context_abort_more_test.go
+--- a/xgb/context_abort_more_test.go
++++ b/xgb/context_abort_more_test.go
+@@ -56,7 +56,7 @@
+ 			conn := &Conn{conn: left}
+ 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+ 			defer cancel()
+-			err := conn.handshakeContext(ctx)
++			err := conn.handshakeContext(ctx, nil)
+ 			if tt.want == "" {
+ 				if err != nil {
+ 					t.Fatal(err)
+@@ -122,7 +122,7 @@
+ 	ctx, cancel := context.WithCancel(context.Background())
+ 	cancel()
+ 	c := &Conn{conn: a}
+-	if err := c.handshakeContext(ctx); !errors.Is(err, context.Canceled) {
++	if err := c.handshakeContext(ctx, nil); !errors.Is(err, context.Canceled) {
+ 		t.Fatal(err)
+ 	}
+ }
+@@ -151,7 +151,7 @@
+ 	go func() { finished <- fakeXServerSetup(right, 1, nil) }()
+ 	wrapped := &cancelAfterSetupRead{Conn: left, cancel: cancel}
+ 	c := &Conn{conn: wrapped}
+-	if err := c.handshakeContext(ctx); !errors.Is(err, context.Canceled) {
++	if err := c.handshakeContext(ctx, nil); !errors.Is(err, context.Canceled) {
+ 		t.Fatalf("late setup cancellation: %v", err)
+ 	}
+ 	select {
+@@ -440,3 +440,32 @@
+ 		t.Fatalf("buffered event prefix = %x, %v", got, err)
+ 	}
+ }
++
++func TestHandshakeCancelDuringBackendInitialization(t *testing.T) {
++	left, right := net.Pipe()
++	defer left.Close()
++	defer right.Close()
++	result := make(chan error, 1)
++	go func() { result <- fakeXServerSetup(right, 1, nil) }()
++	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
++	defer cancel()
++	c := &Conn{conn: left, inlineResponses: true, replyOnly: true}
++	initialized := false
++	err := c.handshakeContext(ctx, func(conn *Conn) error {
++		initialized = true
++		cancel()
++		select {
++		case <-conn.aborted:
++		case <-time.After(time.Second):
++			t.Fatal("setup cancellation did not abort the initialized connection")
++		}
++		return nil
++	})
++	if !initialized || !errors.Is(err, context.Canceled) {
++		t.Fatalf("initialized=%v, err=%v", initialized, err)
++	}
++	if err := <-result; err != nil {
++		t.Fatal(err)
++	}
++	waitAbortDone(t, c)
++}
+diff --git a/xgb/context_abort_paths_test.go b/xgb/context_abort_paths_test.go
+--- a/xgb/context_abort_paths_test.go
++++ b/xgb/context_abort_paths_test.go
+@@ -19,7 +19,7 @@
+ 		_ = left.Close()
+ 		defer right.Close()
+ 		c := &Conn{conn: left}
+-		if err := c.handshakeContext(context.Background()); err == nil {
++		if err := c.handshakeContext(context.Background(), nil); err == nil {
+ 			t.Fatal("closed pipe accepted")
+ 		}
+ 	})
+@@ -28,7 +28,7 @@
+ 		defer left.Close()
+ 		defer right.Close()
+ 		c := &Conn{conn: timeoutHandshakeConn{Conn: left}}
+-		if err := c.handshakeContext(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
++		if err := c.handshakeContext(context.Background(), nil); !errors.Is(err, context.DeadlineExceeded) {
+ 			t.Fatal(err)
+ 		}
+ 	})

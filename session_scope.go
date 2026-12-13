@@ -43,9 +43,9 @@ func (s operationScope) withContext(ctx context.Context) operationScope {
 func (s operationScope) withTimeout(d time.Duration) operationScope { s.timeout = d; return s }
 
 //nolint:gocyclo // Operation admission, deadline ownership and completion cleanup share the same lifetime.
-func (s operationScope) begin(class operationClass, extra time.Duration) (context.Context, func(*error), error) {
+func (s operationScope) begin(class operationClass, extra time.Duration) (context.Context, contextutil.OperationCompletion, error) {
 	if s.explicit && s.ctx == nil || s.timeout < 0 {
-		return nil, nil, ErrInvalidArgument
+		return nil, contextutil.OperationCompletion{}, ErrInvalidArgument
 	}
 	parent := contextutil.Default(s.ctx)
 	var sharedLifetime bool
@@ -56,20 +56,17 @@ func (s operationScope) begin(class operationClass, extra time.Duration) (contex
 		})
 	}
 	if err := contextutil.ErrorWithCause(parent); err != nil {
-		return nil, nil, err
+		return nil, contextutil.OperationCompletion{}, err
 	}
 	if class == scopeStream {
-		return parent, func(*error) {}, nil
+		return parent, contextutil.OperationCompletion{}, nil
 	}
 	duration := s.duration(class, extra)
 	// Repeated operations may share the session cancellation binding. Only
-	// short operations and serial geometry or inventory scripts may reuse a timer.
-	if sharedLifetime && (class == scopeShort || contextutil.X11GeometryScript(s.ctx) || contextutil.OutputListStartup(s.ctx)) {
-		if ctx, disarm, ok := contextutil.StartSerialOperationDeadline(s.ctx, parent, duration); ok {
-			return ctx, func(err *error) {
-				disarm()
-				joinScopeCause(ctx, err)
-			}, nil
+	// short operations, serial geometry changes and output lists may reuse a timer.
+	if sharedLifetime && (class == scopeShort || contextutil.X11GeometryScript(s.ctx) || contextutil.X11GeometryChange(s.ctx) || contextutil.OutputListStartup(s.ctx)) {
+		if ctx, finish, ok := contextutil.StartSerialOperationDeadline(s.ctx, duration); ok {
+			return ctx, finish, nil
 		}
 	}
 	// Without a caller context, the session itself is the cancellation parent.
@@ -88,13 +85,7 @@ func (s operationScope) begin(class operationClass, extra time.Duration) (contex
 	if bind {
 		ctx, cancel, stop = s.bindLifetime(ctx, cancel)
 	}
-	return ctx, func(err *error) {
-		joinScopeCause(ctx, err)
-		if stop != nil {
-			stop()
-		}
-		cancel()
-	}, nil
+	return ctx, contextutil.NewOperationCompletion(ctx, cancel, stop), nil
 }
 
 func (s operationScope) ownsBackendDeadline(class operationClass, sharedLifetime bool) bool {
@@ -102,13 +93,6 @@ func (s operationScope) ownsBackendDeadline(class operationClass, sharedLifetime
 		(class != scopeBatch || s.timeout > 0)
 }
 
-func joinScopeCause(ctx context.Context, err *error) {
-	if *err != nil {
-		if cause := contextutil.ErrorWithCause(ctx); cause != nil && !errors.Is(*err, cause) {
-			*err = errors.Join(*err, cause)
-		}
-	}
-}
 func (s operationScope) duration(class operationClass, extra time.Duration) time.Duration {
 	policy := DefaultTimeoutPolicy
 	if s.core != nil {

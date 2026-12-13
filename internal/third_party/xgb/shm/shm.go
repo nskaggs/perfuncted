@@ -9,9 +9,19 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
+var extension = xgb.Extension{Name: "MIT-SHM",
+	Events: []xgb.EventDecoder{
+		{Offset: 0, New: CompletionEventNew},
+	},
+
+	Errors: []xgb.ErrorDecoder{
+		{Offset: 0, New: BadSegErrorNew},
+	},
+}
+
 // Init must be called before using the MIT-SHM extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 7, "MIT-SHM").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -19,13 +29,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named MIT-SHM could be found on on the server.")
 	}
 
-	c.RegisterExtension("MIT-SHM", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["MIT-SHM"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["MIT-SHM"] = make(map[int]xgb.NewErrorFun)
 }
 
 // BadBadSeg is the error number for a BadBadSeg.
@@ -60,10 +65,6 @@ func (err BadSegError) Error() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("MinorOpcode: %d", err.MinorOpcode))
 	fieldVals = append(fieldVals, xgb.Sprintf("MajorOpcode: %d", err.MajorOpcode))
 	return "BadBadSeg {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["MIT-SHM"][0] = BadSegErrorNew
 }
 
 // Completion is the event number for a CompletionEvent.
@@ -160,10 +161,6 @@ func (v CompletionEvent) String() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("Shmseg: %d", v.Shmseg))
 	fieldVals = append(fieldVals, xgb.Sprintf("Offset: %d", v.Offset))
 	return "Completion {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtEventFuncs["MIT-SHM"][0] = CompletionEventNew
 }
 
 type Seg uint32

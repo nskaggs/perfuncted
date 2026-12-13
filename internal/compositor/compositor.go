@@ -9,6 +9,7 @@ package compositor
 import (
 	"context"
 	"strings"
+	"sync"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
@@ -73,29 +74,43 @@ func InspectOwnedRuntimeContext(ctx context.Context, rt env.Runtime) (Session, *
 	})
 }
 
-// InspectOwnedRuntimeGlobalsContext retains compositor identification globals
-// and the additional interfaces needed by the backend taking the connection.
-func InspectOwnedRuntimeGlobalsContext(ctx context.Context, rt env.Runtime, interfaces ...string) (Session, *wl.Session, error) {
+// RegistryFilter retains the interface names needed for compositor identification
+// and a backend's own globals. The names are shared by independent sessions.
+// Set Additional before first use and leave its contents unchanged.
+type RegistryFilter struct {
+	Additional []string
+	once       sync.Once
+	filter     wl.RegistryFilter
+}
+
+// Globals returns the private filter including compositor identification.
+func (f *RegistryFilter) Globals() *wl.RegistryFilter {
+	f.once.Do(func() {
+		names := make([]string, 0, len(compositorInterfaces)+len(f.Additional))
+		for _, entry := range compositorInterfaces {
+			names = append(names, entry.name)
+		}
+		names = append(names, f.Additional...)
+		f.filter.Interfaces = names
+	})
+	return &f.filter
+}
+
+// InspectOwnedRuntimeContext identifies the compositor on a private filtered connection.
+func (f *RegistryFilter) InspectOwnedRuntimeContext(ctx context.Context, rt env.Runtime) (Session, *wl.Session, error) {
 	return inspectRuntimeContext(ctx, rt, func(ctx context.Context, rt env.Runtime) (Session, *wl.Session) {
 		return probeGlobals(ctx, rt, func(ctx context.Context, sock string) (*wl.Session, error) {
-			return wl.NewOwnedFilteredSessionContext(ctx, sock, RegistryInterfaces(interfaces...)...)
+			return f.Globals().OpenContext(ctx, sock)
 		})
 	})
 }
 
-// RegistryInterfaces combines compositor identification and backend interfaces.
-func RegistryInterfaces(interfaces ...string) []string {
-	tracked := make([]string, 0, len(compositorInterfaces)+len(interfaces))
-	for _, entry := range compositorInterfaces {
-		tracked = append(tracked, entry.name)
-	}
-	return append(tracked, interfaces...)
-}
+var detectionFilter RegistryFilter
 
 // DetectOwnedRuntimeContext uses a private registry that keeps only the
 // interfaces needed for compositor identification.
 func DetectOwnedRuntimeContext(ctx context.Context, rt env.Runtime) (Session, error) {
-	kind, registry, err := InspectOwnedRuntimeGlobalsContext(ctx, rt)
+	kind, registry, err := detectionFilter.InspectOwnedRuntimeContext(ctx, rt)
 	if registry != nil {
 		_ = registry.Close()
 	}

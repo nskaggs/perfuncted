@@ -26,6 +26,8 @@ import (
 
 var _ Inputter = (*WlVirtualBackend)(nil)
 
+var errWlVirtualBackendClosed = errors.New("input/wl-virtual: backend is closed")
+
 // Button codes (Linux input event codes)
 const (
 	btnLeft   = 0x110
@@ -137,7 +139,7 @@ func NewWlVirtualBackendContext(cancel context.Context, sock string) (*WlVirtual
 	return newWlVirtualForSocket(cancel, sock, false)
 }
 
-var virtualPointerGlobals = [...]string{"zwlr_virtual_pointer_manager_v1", "wl_output", "zxdg_output_manager_v1"}
+var virtualPointerGlobals = wl.RegistryFilter{Interfaces: []string{"zwlr_virtual_pointer_manager_v1", "wl_output", "zxdg_output_manager_v1"}}
 
 func newWlVirtualForSocket(cancel context.Context, sock string, pointerOnly bool) (*WlVirtualBackend, error) {
 	cancel = contextutil.Default(cancel)
@@ -147,9 +149,7 @@ func newWlVirtualForSocket(cancel context.Context, sock string, pointerOnly bool
 	// Disconnecting the device connection releases both virtual devices.
 	open := wl.NewOwnedSessionContext
 	if pointerOnly {
-		open = func(ctx context.Context, sock string) (*wl.Session, error) {
-			return wl.NewOwnedFilteredSessionContext(ctx, sock, virtualPointerGlobals[:]...)
-		}
+		open = virtualPointerGlobals.OpenContext
 	}
 	s, err := open(cancel, sock)
 	if err != nil {
@@ -342,7 +342,7 @@ func (b *WlVirtualBackend) operationGateChannel() chan struct{} {
 }
 
 func (b *WlVirtualBackend) beginOperation(ctx context.Context) (context.Context, func(), error) {
-	return b.operations.Begin(ctx, fmt.Errorf("input/wl-virtual: backend is closed"))
+	return b.operations.Begin(ctx, errWlVirtualBackendClosed)
 }
 func (b *WlVirtualBackend) withOperation(ctx context.Context, fn func(wl.Ctx, context.Context) error) error {
 	ctx = contextutil.Default(ctx)
@@ -358,12 +358,11 @@ func (b *WlVirtualBackend) withOperation(ctx context.Context, fn func(wl.Ctx, co
 	}
 	defer finish()
 
-	select {
-	case <-opCtx.Done():
-		return opCtx.Err()
-	case <-b.operationGateChannel():
+	gate := b.operationGateChannel()
+	if err := contextutil.TakeGate(opCtx, gate); err != nil {
+		return err
 	}
-	defer func() { b.operationGateChannel() <- struct{}{} }()
+	defer func() { gate <- struct{}{} }()
 	if err := opCtx.Err(); err != nil {
 		return err
 	}
@@ -849,7 +848,7 @@ func (b *WlVirtualBackend) checkOpen() error {
 		return nil
 	}
 	if b.operations.Closed() {
-		return fmt.Errorf("input/wl-virtual: backend is closed")
+		return errWlVirtualBackendClosed
 	}
 	return nil
 }

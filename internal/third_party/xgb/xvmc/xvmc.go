@@ -10,9 +10,11 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xv"
 )
 
+var extension = xgb.Extension{Name: "XVideo-MotionCompensation"}
+
 // Init must be called before using the XVideo-MotionCompensation extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 25, "XVideo-MotionCompensation").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -20,13 +22,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named XVideo-MotionCompensation could be found on on the server.")
 	}
 
-	c.RegisterExtension("XVideo-MotionCompensation", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["XVideo-MotionCompensation"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["XVideo-MotionCompensation"] = make(map[int]xgb.NewErrorFun)
 }
 
 type Context uint32

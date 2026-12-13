@@ -1,0 +1,136 @@
+diff --git a/xgb/serial.go b/xgb/serial.go
+--- a/xgb/serial.go
++++ b/xgb/serial.go
+@@ -22,13 +22,15 @@
+ 	if display == "" {
+ 		return nil, fmt.Errorf("xgb: serial reader requires an explicit display")
+ 	}
+-	c := &Conn{RootHeader: new([40]byte)}
++	// Use the same private stream as other inline root readers. No XGB
++	// request or response goroutines will share this socket.
++	c := &Conn{inlineResponses: true, RootHeader: new([40]byte)}
+ 	if err := c.connectContext(ctx, display); err != nil {
+ 		return nil, err
+ 	}
+ 	socket, interrupt := serialTransport(c.conn)
+ 	// Setup may have read the start of an event. Drain that prefix before
+-	// reading from the transport, which may now own a different descriptor.
++	// reading subsequent frames directly from the serial transport.
+ 	reader := c.inlineReader
+ 	c.inlineReader = nil
+ 	if n := reader.Buffered(); n > 0 {
+diff --git a/xgb/serial_linux.go b/xgb/serial_linux.go
+--- a/xgb/serial_linux.go
++++ b/xgb/serial_linux.go
+@@ -5,33 +5,48 @@
+ 	"io"
+ 	"net"
+ 	"os"
++	"syscall"
+
+ 	"golang.org/x/sys/unix"
+ )
+
+-// A local fixed-reply stream can wait for X11 directly on the calling
+-// thread. Shutdown wakes blocking reads and writes when the request ends.
++// A local fixed-reply stream can wait for X11 on the calling thread.
++// Only the serial reader owns the socket after the pollable handshake.
+ func serialTransport(conn io.ReadWriteCloser) (io.ReadWriteCloser, func()) {
+-	if local, ok := conn.(*net.UnixConn); ok {
+-		file, err := local.File()
++	if file, ok := conn.(*os.File); ok {
++		raw, err := file.SyscallConn()
+ 		if err == nil {
+-			raw, err := file.SyscallConn()
+-			if err == nil {
+-				_ = local.Close()
+-				_ = file.Fd() // Switch this privately owned socket to blocking I/O.
+-				return file, func() {
+-					_ = raw.Control(func(fd uintptr) { _ = unix.Shutdown(int(fd), unix.SHUT_RDWR) })
+-				}
++			var blocking bool
++			if raw.Control(func(fd uintptr) {
++				blocking = unix.SetNonblock(int(fd), false) == nil
++			}) == nil && blocking {
++				s := &serialSocket{file, raw}
++				return s, s.interrupt
+ 			}
+-			_ = file.Close()
+ 		}
+ 	}
+ 	return conn, func() { _ = conn.Close() }
+ }
+
+-// The private inline reader needs a pollable stream with deadlines but
+-// never inspects socket addresses. Keep the descriptor nonblocking so
+-// cancellation can interrupt both the handshake and subsequent requests.
++type serialSocket struct {
++	*os.File
++	raw syscall.RawConn
++}
++
++func (s *serialSocket) interrupt() {
++	_ = s.raw.Control(func(fd uintptr) { _ = unix.Shutdown(int(fd), unix.SHUT_RDWR) })
++}
++
++func (s *serialSocket) Close() error {
++	// File.Close can wait for an in-flight operation on a descriptor
++	// originally opened for nonblocking I/O. Always wake it first.
++	s.interrupt()
++	return s.File.Close()
++}
++
++// A private root reader needs a pollable stream with deadlines but
++// never inspects socket addresses. Start in nonblocking mode so
++// cancellation can interrupt setup. Only a serial reader switches modes.
+ func dialLocalRoot(ctx context.Context, name string) (displayTransport, error) {
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+diff --git a/xgb/context_abort_more_test.go b/xgb/context_abort_more_test.go
+--- a/xgb/context_abort_more_test.go
++++ b/xgb/context_abort_more_test.go
+@@ -332,6 +332,8 @@
+ 	if err := l.SetDeadline(deadline); err != nil {
+ 		t.Fatal(err)
+ 	}
++	ctx, cancel := context.WithDeadline(t.Context(), deadline)
++	defer cancel()
+ 	result := make(chan error, 1)
+ 	go func() {
+ 		peer, err := l.AcceptUnix()
+@@ -340,10 +342,22 @@
+ 			return
+ 		}
+ 		defer peer.Close()
+-		result <- sendSetupAndSplitEvent(peer, deadline, setup)
++		err = sendSetupAndSplitEvent(peer, deadline, setup)
++		if err == nil && !inline {
++			// Cancel only after the next request arrives. Keep the peer open
++			// so only the reader can end the blocked exchange.
++			var request [4]byte
++			if _, err = io.ReadFull(peer, request[:]); err == nil {
++				cancel()
++				if _, err = peer.Read(request[:]); err == io.EOF {
++					err = nil
++				} else if err == nil {
++					err = errors.New("request after cancellation")
++				}
++			}
++		}
++		result <- err
+ 	}()
+-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+-	defer cancel()
+ 	if inline {
+ 		c, err := NewConnDisplayInlineRootContext(ctx, display)
+ 		if err != nil {
+@@ -372,6 +386,9 @@
+ 		if err != nil || len(reply) != 32 || Get16(reply[2:]) != 1 {
+ 			t.Fatalf("unexpected reply %x, %v", reply, err)
+ 		}
++		if _, err := r.ReadReply(ctx, []byte{43, 0, 1, 0}); !errors.Is(err, context.Canceled) {
++			t.Fatalf("canceled serial reply returned %v", err)
++		}
+ 	}
+ 	if err := <-result; err != nil {
+ 		t.Fatal(err)

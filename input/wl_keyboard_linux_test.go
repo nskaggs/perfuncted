@@ -148,26 +148,47 @@ func TestNewWlKeyboardRejectsZeroManagerVersionAfterSeatBind(t *testing.T) {
 	}
 }
 
-// Cancel after a completed socket write, so the next constructor operation
-// sees cancellation without depending on context's internal Done call count.
+// Observe complete wire frames before canceling the next constructor step.
+// A successful nonblocking send no longer needs a cancellation callback,
+// so counting AfterFunc cleanup calls would not count actual requests.
 type keyboardCancelAfterWrite struct {
 	context.Context
-	cancel    context.CancelFunc
-	remaining int
+	cancel       context.CancelFunc
+	peer         syscall.RawConn
+	requestCount int
 }
 
-func (*keyboardCancelAfterWrite) Value(any) any { return nil }
-
-func (c *keyboardCancelAfterWrite) AfterFunc(f func()) func() bool {
-	stop := context.AfterFunc(c.Context, f)
-	return func() bool {
-		stopped := stop()
-		c.remaining--
-		if c.remaining == 0 {
-			c.cancel()
-		}
-		return stopped
+func (c *keyboardCancelAfterWrite) Err() error {
+	if err := c.Context.Err(); err != nil {
+		return err
 	}
+	var data [256]byte
+	var n int
+	var readErr error
+	if err := c.peer.Control(func(fd uintptr) {
+		n, _, readErr = syscall.Recvfrom(int(fd), data[:], syscall.MSG_PEEK|syscall.MSG_DONTWAIT)
+	}); err != nil {
+		return err
+	}
+	if readErr != nil {
+		if errors.Is(readErr, syscall.EAGAIN) || errors.Is(readErr, syscall.EINTR) {
+			return nil
+		}
+		return readErr
+	}
+	count := 0
+	for offset := 0; offset+8 <= n; {
+		size := int(binary.LittleEndian.Uint32(data[offset+4:]) >> 16)
+		if size < 8 || size%4 != 0 || offset+size > n {
+			break
+		}
+		count++
+		offset += size
+	}
+	if count >= c.requestCount {
+		c.cancel()
+	}
+	return c.Context.Err()
 }
 
 func TestNewWlKeyboardReportsCreateAndWarmupCancellationBoundaries(t *testing.T) {
@@ -185,9 +206,13 @@ func TestNewWlKeyboardReportsCreateAndWarmupCancellationBoundaries(t *testing.T)
 				t.Fatalf("set constructor request deadline: %v", err)
 			}
 
-			cancelCtx, cancel := context.WithCancel(context.Background())
+			cancelCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			t.Cleanup(cancel)
-			cancelAfterWrite := &keyboardCancelAfterWrite{Context: cancelCtx, cancel: cancel, remaining: tc.requestCount}
+			raw, err := peer.SyscallConn()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cancelAfterWrite := &keyboardCancelAfterWrite{Context: cancelCtx, cancel: cancel, peer: raw, requestCount: tc.requestCount}
 			keyboard, err := newWlKeyboard(cancelAfterWrite, ctx, registry, 12, 1, 13)
 			if keyboard != nil || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), tc.wantError) {
 				t.Fatalf("canceled constructor request returned keyboard=%v err=%v", keyboard, err)

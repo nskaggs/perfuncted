@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -77,7 +76,7 @@ var _ Manager = (*SwayManager)(nil)
 // Unix socket with length-prefixed JSON messages.
 type SwayManager struct {
 	sock        string
-	initialTree atomic.Pointer[swayNode]
+	initialTree atomic.Pointer[swayTreeScratch]
 	treeScratch atomic.Pointer[swayTreeScratch]
 	// gate admits one IPC round-trip at a time and protects conn. Admission is a
 	// channel rather than a mutex because a query holds the gate across a socket
@@ -90,6 +89,7 @@ type SwayManager struct {
 	activeMu sync.Mutex
 	// Keep the exported manager comparable, as in v2.0.0.
 	activeCancel *context.CancelFunc
+	activeConn   net.Conn // A connected query lends its socket to Close under activeMu.
 	closeOnce    sync.Once
 
 	eventOnce      sync.Once
@@ -118,10 +118,8 @@ func (m *SwayManager) admit(ctx context.Context) (func(), error) {
 		m.gate = make(chan struct{}, 1)
 		m.gate <- struct{}{}
 	})
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-m.gate:
+	if err := contextutil.TakeGate(ctx, m.gate); err != nil {
+		return nil, err
 	}
 	// Admission and expiry can become ready together; taking the gate in that
 	// case and then dropping the caller's work would still block the caller
@@ -188,12 +186,12 @@ func probeSwayManager(ctx context.Context, socket string) (*SwayManager, error) 
 		}
 		return manager, nil
 	}
-	body, err := manager.query(ctx, swayMsgGetTree, "")
+	body, err := manager.query(ctx, swayMsgGetTree)
 	if err != nil {
 		_ = manager.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 		return nil, err
 	}
-	tree, err := parseSwayTree(body)
+	tree, err := initialSwayTree(body)
 	if err != nil || ctx.Err() != nil {
 		_ = manager.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 		return nil, errors.Join(err, ctx.Err())
@@ -231,7 +229,10 @@ func swayQueryInto(ctx context.Context, conn net.Conn, msgType uint32, payload s
 		return nil, err
 	}
 
-	if err := writeSwayMessage(conn, msgType, payload); err != nil {
+	// A completed Write releases the request storage. Reuse it first for
+	// the reply header and then for the body, growing only when needed.
+	buffer, err := sendSwayMessage(conn, msgType, payload, buffer)
+	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
@@ -248,14 +249,22 @@ func swayQueryInto(ctx context.Context, conn net.Conn, msgType uint32, payload s
 }
 
 func writeSwayMessage(conn net.Conn, msgType uint32, payload string) error {
+	_, err := sendSwayMessage(conn, msgType, payload, nil)
+	return err
+}
+
+func sendSwayMessage(conn net.Conn, msgType uint32, payload string, buffer []byte) ([]byte, error) {
 	if conn == nil {
-		return fmt.Errorf("window/sway: connection is nil")
+		return nil, fmt.Errorf("window/sway: connection is nil")
 	}
 	if uint64(len(payload)) > uint64(^uint32(0))-14 {
-		return fmt.Errorf("window/sway: payload is too large: %d bytes", len(payload))
+		return nil, fmt.Errorf("window/sway: payload is too large: %d bytes", len(payload))
 	}
-	msg := appendSwayMessage(make([]byte, 0, 14+len(payload)), msgType, payload)
-	return writeSwayBytes(conn, msg)
+	if cap(buffer) < 14+len(payload) {
+		buffer = make([]byte, 0, 14+len(payload))
+	}
+	msg := appendSwayMessage(buffer[:0], msgType, payload)
+	return msg, writeSwayBytes(conn, msg)
 }
 
 func appendSwayMessage(dst []byte, msgType uint32, payload string) []byte {
@@ -278,9 +287,13 @@ func writeSwayBytes(conn net.Conn, msg []byte) error {
 	return nil
 }
 
-func readSwayHeader(conn net.Conn) (uint32, uint32, error) {
-	var hdr [14]byte
-	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+func readSwayHeader(conn net.Conn, hdr []byte) (uint32, uint32, error) {
+	if cap(hdr) < 14 {
+		hdr = make([]byte, 14)
+	} else {
+		hdr = hdr[:14]
+	}
+	if _, err := io.ReadFull(conn, hdr); err != nil {
 		return 0, 0, err
 	}
 	if string(hdr[0:6]) != string(swayMagic[:]) {
@@ -310,7 +323,7 @@ func readSwayBodyInto(conn net.Conn, bodyLen uint32, body []byte) ([]byte, error
 }
 
 func readSwayMessage(conn net.Conn) (uint32, []byte, error) {
-	messageType, bodyLen, err := readSwayHeader(conn)
+	messageType, bodyLen, err := readSwayHeader(conn, nil)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -326,7 +339,7 @@ func readSwayResponse(conn net.Conn, expectedType uint32) ([]byte, error) {
 }
 
 func readSwayResponseInto(conn net.Conn, expectedType uint32, buffer []byte) ([]byte, error) {
-	messageType, bodyLen, err := readSwayHeader(conn)
+	messageType, bodyLen, err := readSwayHeader(conn, buffer)
 	if err != nil {
 		return nil, err
 	}
@@ -336,9 +349,9 @@ func readSwayResponseInto(conn net.Conn, expectedType uint32, buffer []byte) ([]
 	return readSwayBodyInto(conn, bodyLen, buffer)
 }
 
-func (m *SwayManager) query(ctx context.Context, msgType uint32, payload string) ([]byte, error) {
+func (m *SwayManager) query(ctx context.Context, msgType uint32) ([]byte, error) {
 	return m.exchange(ctx, func(ctx context.Context, conn net.Conn) ([]byte, error) {
-		return swayQueryConnContext(ctx, conn, msgType, payload)
+		return swayQueryConnContext(ctx, conn, msgType, "")
 	})
 }
 
@@ -348,8 +361,6 @@ func (m *SwayManager) exchange(ctx context.Context, request func(context.Context
 
 // A subscribed connection cannot be reused for ordinary requests, because
 // events can arrive between replies for the rest of the connection's life.
-//
-//nolint:gocyclo // IPC request and reply framing, cancellation and retained-connection cleanup share one exchange.
 func (m *SwayManager) exchangeConnection(ctx context.Context, retire bool, request func(context.Context, net.Conn) ([]byte, error)) ([]byte, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -366,8 +377,30 @@ func (m *SwayManager) exchangeConnection(ctx context.Context, retire bool, reque
 		return nil, err
 	}
 	defer release()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	body, err := m.executeQuery(ctx, request)
+	if m.closed.Load() {
+		return nil, net.ErrClosed
+	}
+	if (err != nil || retire) && m.conn != nil {
+		_ = m.conn.Close()
+		m.conn = nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// The admission gate protects the connection for this entire exchange.
+// A pending dial needs a separately cancelable context. For a reused socket,
+// Close can interrupt I/O directly. Caller cancellation still uses
+// the normal per-request deadline and interrupt handler.
+func (m *SwayManager) executeQuery(ctx context.Context, request func(context.Context, net.Conn) ([]byte, error)) ([]byte, error) {
+	var cancel context.CancelFunc
+	if m.conn == nil {
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+	}
 	if !m.beginQuery(cancel) {
 		return nil, fmt.Errorf("window/sway: manager is closed: %w", net.ErrClosed)
 	}
@@ -387,21 +420,7 @@ func (m *SwayManager) exchangeConnection(ctx context.Context, retire bool, reque
 		m.conn = conn
 	}
 
-	conn := m.conn
-	body, err := request(ctx, conn)
-	if m.closed.Load() {
-		err = net.ErrClosed
-	}
-	if err != nil || retire {
-		if !m.closed.Load() && m.conn == conn {
-			_ = conn.Close()
-			m.conn = nil
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	return body, nil
+	return request(ctx, m.conn)
 }
 
 // List returns all visible windows (leaf containers) in the sway tree.
@@ -420,7 +439,8 @@ func (m *SwayManager) List(ctx context.Context) ([]Info, error) {
 func (m *SwayManager) InitialWindowList(ctx context.Context) ([]Info, error) {
 	ctx = contextutil.Default(ctx)
 	if tree := m.initialTree.Swap(nil); tree != nil {
-		return collectSwayWindows(ctx, tree)
+		defer m.releaseWindowTree(tree)
+		return collectSwayWindows(ctx, &tree.root)
 	}
 	return m.List(ctx)
 }
@@ -434,7 +454,8 @@ func (m *SwayManager) InitialWindowByID(ctx context.Context, id uint64) (Info, e
 	}
 	if m != nil && !m.closed.Load() {
 		if tree := m.initialTree.Swap(nil); tree != nil {
-			return swayWindowInTree(ctx, tree, id)
+			defer m.releaseWindowTree(tree)
+			return swayWindowInTree(ctx, &tree.root, id)
 		}
 	}
 	return FindByID(ctx, m, id)
@@ -555,6 +576,10 @@ func (m *SwayManager) readWindowTree(ctx context.Context) (*swayTreeScratch, err
 }
 
 func (m *SwayManager) releaseWindowTree(scratch *swayTreeScratch) {
+	if scratch.body == nil && scratch.decoded == nil {
+		// An oversized discovery tree has no retained frame. Discard its nodes too.
+		return
+	}
 	if cap(scratch.body) > swayTreeScratchLimit || m.closed.Load() {
 		return
 	}
@@ -613,6 +638,23 @@ func (n *swayNode) windowInfo() Info {
 	}
 }
 
+// Decode discovery into exclusive storage that can be handed to the next
+// read once the initial snapshot has been consumed. Keep the original frame
+// only within the normal byte-for-byte comparison budget.
+func initialSwayTree(raw []byte) (*swayTreeScratch, error) {
+	tree := new(swayTreeScratch)
+	if err := decodeSwayTree(raw, &tree.root); err != nil {
+		return nil, err
+	}
+	if cap(raw) <= swayTreeScratchLimit/2 {
+		tree.decoded = raw
+	} else if cap(raw) <= swayTreeScratchLimit {
+		// Reuse the receive buffer alone when two such frames would be too large.
+		tree.body = raw
+	}
+	return tree, nil
+}
+
 func parseSwayTree(raw []byte) (*swayNode, error) {
 	var root swayNode
 	if err := decodeSwayTree(raw, &root); err != nil {
@@ -622,9 +664,8 @@ func parseSwayTree(raw []byte) (*swayNode, error) {
 }
 
 func decodeSwayTree(raw []byte, root *swayNode) error {
-	// Decode the snapshot in one pass with the existing field matching and
-	// merge rules. On failure, reparse into a clean tree for the legacy error.
-	if err := jsonv2.Unmarshal(raw, root, json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false)); err != nil {
+	if !readSwaySnapshot(raw, root) {
+		// Discard partial output before applying the full legacy merge rules.
 		*root = swayNode{}
 		if err := json.Unmarshal(raw, root); err != nil {
 			return fmt.Errorf("window/sway: parse tree: %w", err)
@@ -735,7 +776,8 @@ func (m *SwayManager) ActiveTitle(ctx context.Context) (string, error) {
 	ctx = contextutil.Default(ctx)
 	if m != nil && contextutil.WindowDiscoveryStartup(ctx) && !m.closed.Load() {
 		if initial := m.initialTree.Swap(nil); initial != nil {
-			return activeSwayTitle(ctx, initial)
+			defer m.releaseWindowTree(initial)
+			return activeSwayTitle(ctx, &initial.root)
 		}
 	}
 	tree, err := m.readWindowTree(ctx)
@@ -769,16 +811,40 @@ func activeSwayTitle(ctx context.Context, root *swayNode) (string, error) {
 	return title, nil
 }
 
-// swayCmd runs a sway IPC command and returns an error if sway reports failure.
-func (m *SwayManager) swayCmd(ctx context.Context, cmd string) error {
-	resp, err := m.query(ctx, swayMsgRunCommand, cmd)
+// swayCmd runs checked Sway IPC commands in order.
+// Hold one admission and cancellation binding across dependent commands.
+// Each command still has its own deadline and must succeed before the next
+// is sent. A complete rejection leaves the IPC connection synchronized.
+func (m *SwayManager) swayCmd(ctx context.Context, commands ...string) error {
+	var rejected error
+	_, err := m.exchange(ctx, func(ctx context.Context, conn net.Conn) ([]byte, error) {
+		return swayInterruptibleExchange(ctx, conn, func() ([]byte, error) {
+			var response []byte
+			for _, command := range commands {
+				var err error
+				response, err = swayQueryInto(ctx, conn, swayMsgRunCommand, command, response)
+				if err != nil {
+					return nil, err
+				}
+				if rejected = checkSwayCommandResponse(response); rejected != nil {
+					break
+				}
+			}
+			return nil, nil
+		})
+	})
 	if err != nil {
 		return err
 	}
-	return checkSwayCommandResponse(resp)
+	return rejected
 }
 
 func checkSwayCommandResponse(resp []byte) error {
+	// Only the complete single-command acknowledgment can skip JSON decoding.
+	// Additional results and extended replies still require all checks.
+	if string(resp) == `[ { "success": true } ]` {
+		return nil
+	}
 	var results []struct {
 		Success bool   `json:"success"`
 		Error   string `json:"error"`
@@ -802,15 +868,18 @@ func (m *SwayManager) Close() error {
 	if m == nil {
 		return nil
 	}
-	m.signalClosed()
-	m.initialTree.Store(nil)
-	m.treeScratch.Store(nil)
-	m.interruptActiveQuery()
+	// Concurrent closers must also wait for the active socket to close.
+	var queryErr error
+	m.closeOnce.Do(func() {
+		m.closed.Store(true)
+		m.initialTree.Store(nil)
+		m.treeScratch.Store(nil)
+		queryErr = m.interruptActiveQuery()
+	})
 	// Shutdown has no caller deadline to honor, so admission cannot be abandoned
 	// and does not report an error: the in-flight query was already interrupted
 	// above and is what releases the gate.
 	release, _ := m.admit(context.Background())
-	var queryErr error
 	if m.conn != nil {
 		queryErr = m.conn.Close()
 		m.conn = nil
@@ -835,39 +904,49 @@ func (m *SwayManager) Close() error {
 	return queryErr
 }
 
-func (m *SwayManager) signalClosed() {
-	m.closeOnce.Do(func() { m.closed.Store(true) })
-}
-
 func (m *SwayManager) beginQuery(cancel context.CancelFunc) bool {
 	m.activeMu.Lock()
 	defer m.activeMu.Unlock()
 	if m.closed.Load() {
 		return false
 	}
-	m.activeCancel = &cancel
+	if cancel != nil {
+		m.activeCancel = &cancel
+	} else {
+		m.activeConn = m.conn
+	}
 	return true
 }
 
 func (m *SwayManager) endQuery() {
 	m.activeMu.Lock()
-	m.activeCancel = nil
+	if m.activeCancel != nil {
+		m.activeCancel = nil
+	} else {
+		// A concurrent Close may have taken ownership of the socket.
+		m.conn, m.activeConn = m.activeConn, nil
+	}
 	m.activeMu.Unlock()
 }
 
-func (m *SwayManager) interruptActiveQuery() {
+func (m *SwayManager) interruptActiveQuery() error {
 	m.activeMu.Lock()
-	cancel := m.activeCancel
+	cancel, conn := m.activeCancel, m.activeConn
+	m.activeConn = nil
 	m.activeMu.Unlock()
 	if cancel != nil {
 		(*cancel)()
 	}
+	if conn != nil {
+		return conn.Close()
+	}
+	return nil
 }
 
 // Sync verifies that the Sway IPC connection is usable.
 func (m *SwayManager) Sync(ctx context.Context) error {
 	ctx = contextutil.Default(ctx)
-	body, err := m.query(ctx, swayMsgGetVersion, "")
+	body, err := m.query(ctx, swayMsgGetVersion)
 	if err != nil {
 		return fmt.Errorf("window/sway: sync: %w", err)
 	}
@@ -1055,7 +1134,9 @@ func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observ
 	var tree *swayNode
 	if m != nil && contextutil.WindowDiscoveryStartup(ctx) {
 		if !m.closed.Load() {
-			tree = m.initialTree.Swap(nil)
+			if initial := m.initialTree.Swap(nil); initial != nil {
+				tree = &initial.root
+			}
 		}
 	}
 	if tree != nil {
@@ -1085,7 +1166,7 @@ func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observ
 		if current.ID != 0 {
 			return info, current, nil
 		}
-		latest, focusErr = m.query(ctx, swayMsgGetTree, "")
+		latest, focusErr = m.query(ctx, swayMsgGetTree)
 		if focusErr != nil {
 			return Info{}, Info{}, focusErr
 		}
@@ -1100,7 +1181,7 @@ func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observ
 		if swaySingleSeatFocused(seats, numeric) {
 			return info, info, nil
 		}
-		latest, seatsErr = m.query(ctx, swayMsgGetTree, "")
+		latest, seatsErr = m.query(ctx, swayMsgGetTree)
 		if seatsErr != nil {
 			return Info{}, Info{}, seatsErr
 		}
@@ -1298,10 +1379,7 @@ func (m *SwayManager) changeFloatingGeometry(ctx context.Context, id string, com
 		}
 	}
 	selector := "[con_id=" + strconv.FormatUint(info.ID, 10) + "] "
-	if err := m.swayCmd(ctx, selector+"floating enable"); err != nil {
-		return err
-	}
-	return m.swayCmd(ctx, selector+command)
+	return m.swayCmd(ctx, selector+"floating enable", selector+command)
 }
 
 // CloseWindowByID closes the window identified by id.
@@ -1552,7 +1630,11 @@ func (m *SwayManager) InfoByID(ctx context.Context, id string) (Info, error) {
 var swayDialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 	ctx = contextutil.Default(ctx)
 	dialer := net.Dialer{Timeout: swayDialTimeout(ctx)}
-	return dialer.DialContext(ctx, network, address)
+	conn, err := dialer.DialUnix(ctx, network, nil, &net.UnixAddr{Net: network, Name: address})
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
 }
 
 func swayDialTimeout(ctx context.Context) time.Duration {
@@ -1605,14 +1687,17 @@ func swayInterruptibleExchange(ctx context.Context, conn net.Conn, exchange func
 	if conn == nil {
 		return nil, fmt.Errorf("window/sway: connection is nil")
 	}
-	callbackDone := make(chan struct{})
+	// Join an interrupt already in flight before the next query can reuse
+	// the connection and set its own deadline.
+	var callback sync.WaitGroup
+	callback.Add(1)
 	stop := context.AfterFunc(ctx, func() {
 		_ = conn.SetDeadline(time.Now())
-		close(callbackDone)
+		callback.Done()
 	})
 	data, err := exchange()
 	if !stop() {
-		<-callbackDone
+		callback.Wait()
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr

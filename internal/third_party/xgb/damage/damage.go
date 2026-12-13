@@ -10,9 +10,19 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
+var extension = xgb.Extension{Name: "DAMAGE",
+	Events: []xgb.EventDecoder{
+		{Offset: 0, New: NotifyEventNew},
+	},
+
+	Errors: []xgb.ErrorDecoder{
+		{Offset: 0, New: BadDamageErrorNew},
+	},
+}
+
 // Init must be called before using the DAMAGE extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 6, "DAMAGE").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -20,13 +30,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named DAMAGE could be found on on the server.")
 	}
 
-	c.RegisterExtension("DAMAGE", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["DAMAGE"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["DAMAGE"] = make(map[int]xgb.NewErrorFun)
 }
 
 // BadBadDamage is the error number for a BadBadDamage.
@@ -69,10 +74,6 @@ func (err BadDamageError) Error() string {
 	fieldVals = append(fieldVals, "NiceName: "+err.NiceName)
 	fieldVals = append(fieldVals, xgb.Sprintf("Sequence: %d", err.Sequence))
 	return "BadBadDamage {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["DAMAGE"][0] = BadDamageErrorNew
 }
 
 type Damage uint32
@@ -181,10 +182,6 @@ func (v NotifyEvent) String() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("Damage: %d", v.Damage))
 	fieldVals = append(fieldVals, xgb.Sprintf("Timestamp: %d", v.Timestamp))
 	return "Notify {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtEventFuncs["DAMAGE"][0] = NotifyEventNew
 }
 
 const (

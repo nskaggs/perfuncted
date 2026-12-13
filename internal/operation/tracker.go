@@ -15,8 +15,10 @@ import (
 type Tracker struct {
 	mu         sync.Mutex
 	closed     bool
-	closeDone  chan struct{}
+	closeOnce  sync.Once
 	closeErr   error
+	firstID    uint64
+	first      context.CancelFunc
 	active     map[uint64]context.CancelFunc
 	activeDone chan struct{}
 	next       uint64
@@ -36,29 +38,35 @@ func (t *Tracker) Begin(ctx context.Context, closedErr error) (context.Context, 
 		cancel()
 		return nil, nil, closedErr
 	}
-	if t.active == nil {
-		t.active = make(map[uint64]context.CancelFunc)
-	}
-	if len(t.active) == 0 {
-		t.activeDone = make(chan struct{})
-	}
 	t.next++
 	id := t.next
-	t.active[id] = cancel
+	// Input and capture backends normally admit one call at a time.
+	// Allocate an index only when multiple calls overlap.
+	if t.first == nil {
+		t.firstID, t.first = id, cancel
+	} else {
+		if t.active == nil {
+			t.active = make(map[uint64]context.CancelFunc)
+		}
+		t.active[id] = cancel
+	}
 	t.mu.Unlock()
 
-	var once sync.Once
+	// Each release cancels and removes only its own ID. The same mutex that protects
+	// membership also lets only the last operation wake a waiting Close.
 	finish := func() {
-		once.Do(func() {
-			cancel()
-			t.mu.Lock()
+		cancel()
+		t.mu.Lock()
+		if t.firstID == id {
+			t.first = nil
+		} else {
 			delete(t.active, id)
-			if len(t.active) == 0 {
-				close(t.activeDone)
-				t.activeDone = nil
-			}
-			t.mu.Unlock()
-		})
+		}
+		if t.activeDone != nil && t.first == nil && len(t.active) == 0 {
+			close(t.activeDone)
+			t.activeDone = nil
+		}
+		t.mu.Unlock()
 	}
 	return opCtx, finish, nil
 }
@@ -74,39 +82,34 @@ func (t *Tracker) Closed() bool {
 // Close rejects new admissions, cancels and drains existing operations, and
 // runs release exactly once. Concurrent callers receive the same close error.
 func (t *Tracker) Close(release func() error) error {
-	t.mu.Lock()
-	if t.closed {
-		done := t.closeDone
-		t.mu.Unlock()
-		<-done
+	t.closeOnce.Do(func() {
 		t.mu.Lock()
-		err := t.closeErr
+		t.closed = true
+		first := t.first
+		cancels := make([]context.CancelFunc, 0, len(t.active))
+		for _, cancel := range t.active {
+			cancels = append(cancels, cancel)
+		}
+		// Only shutdown waits for a drain. Once admission is closed, the
+		// last release can signal this waiter under the same mutex.
+		if first != nil || len(cancels) != 0 {
+			t.activeDone = make(chan struct{})
+		}
+		done := t.activeDone
 		t.mu.Unlock()
-		return err
-	}
-	t.closed = true
-	t.closeDone = make(chan struct{})
-	done := t.closeDone
-	activeDone := t.activeDone
-	cancels := make([]context.CancelFunc, 0, len(t.active))
-	for _, cancel := range t.active {
-		cancels = append(cancels, cancel)
-	}
-	t.mu.Unlock()
 
-	for _, cancel := range cancels {
-		cancel()
-	}
-	if activeDone != nil {
-		<-activeDone
-	}
-	var err error
-	if release != nil {
-		err = release()
-	}
-	t.mu.Lock()
-	t.closeErr = err
-	close(done)
-	t.mu.Unlock()
-	return err
+		if first != nil {
+			first()
+		}
+		for _, cancel := range cancels {
+			cancel()
+		}
+		if done != nil {
+			<-done
+		}
+		if release != nil {
+			t.closeErr = release()
+		}
+	})
+	return t.closeErr
 }

@@ -432,22 +432,37 @@ func Optional(capabilities ...Capability) Option {
 	return requestCapabilities(capabilityOptional, capabilities)
 }
 
+func selectNoCapabilities(cfg *openConfig) error {
+	cfg.capabilitiesSelected = true
+	return nil
+}
+
 func requestCapabilities(request capabilityRequest, capabilities []Capability) Option {
-	capabilities = slices.Clone(capabilities)
-	return func(cfg *openConfig) error {
-		cfg.capabilitiesSelected = true
-		for _, cap := range capabilities {
-			i := capabilityIndex(cap)
-			if i < 0 {
-				return fmt.Errorf("perfuncted: %w: unknown capability %q", ErrInvalidArgument, cap)
-			}
-			if old := cfg.requests[i]; old != unrequested && old != request {
-				return fmt.Errorf("perfuncted: %w: capability %q cannot be both required and optional", ErrInvalidArgument, cap)
-			}
-			cfg.requests[i] = request
-		}
-		return nil
+	if len(capabilities) == 0 {
+		return selectNoCapabilities
 	}
+	// Capture a single capability by value without retaining the caller's slice.
+	if len(capabilities) == 1 {
+		only := capabilities[0]
+		return func(cfg *openConfig) error { return cfg.applyCapabilities(request, []Capability{only}) }
+	}
+	capabilities = slices.Clone(capabilities)
+	return func(cfg *openConfig) error { return cfg.applyCapabilities(request, capabilities) }
+}
+
+func (cfg *openConfig) applyCapabilities(request capabilityRequest, capabilities []Capability) error {
+	cfg.capabilitiesSelected = true
+	for _, cap := range capabilities {
+		i := capabilityIndex(cap)
+		if i < 0 {
+			return fmt.Errorf("perfuncted: %w: unknown capability %q", ErrInvalidArgument, cap)
+		}
+		if old := cfg.requests[i]; old != unrequested && old != request {
+			return fmt.Errorf("perfuncted: %w: capability %q cannot be both required and optional", ErrInvalidArgument, cap)
+		}
+		cfg.requests[i] = request
+	}
+	return nil
 }
 
 // WithTrace enables action tracing.

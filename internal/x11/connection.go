@@ -53,60 +53,86 @@ type Connection interface {
 
 // XgbConnection implements Connection using github.com/nskaggs/perfuncted/v2/internal/third_party/xgb.
 type XgbConnection struct {
-	conn *xgb.Conn
+	interrupt func()
+	conn      *xgb.Conn
 }
+
+// SetupTimeout is the maximum connection and initialization budget.
+const SetupTimeout = 5 * time.Second
 
 // OpenWithSetup bounds X11 authentication and backend initialization. A
 // successful connection belongs to the caller independently of ctx.
 func OpenWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error) (*XgbConnection, error) {
-	return openWithSetup(ctx, displayName, setup, xgb.NewConnDisplaySetupContext)
+	return openWithSetup(ctx, displayName, setup, xgb.FullBackend)
 }
 
 // OpenReplyOnlyRootWithSetup opens a checked connection for root-only clients.
 func OpenReplyOnlyRootWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error) (*XgbConnection, error) {
-	return openWithSetup(ctx, displayName, setup, xgb.NewConnDisplayReplyOnlyRootContext)
+	return openWithSetup(ctx, displayName, setup, xgb.ReplyOnlyRootBackend)
 }
 
 // OpenInlineWithSetup opens a private X11 connection with caller-side checked replies.
 func OpenInlineWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error) (*XgbConnection, error) {
-	return openWithSetup(ctx, displayName, setup, xgb.NewConnDisplayInlineContext)
+	return openWithSetup(ctx, displayName, setup, xgb.InlineBackend)
 }
 
 // OpenInlineRootWithSetup opens a private connection for clients needing only root geometry.
 func OpenInlineRootWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error) (*XgbConnection, error) {
-	return openWithSetup(ctx, displayName, setup, xgb.NewConnDisplayInlineRootContext)
+	return openWithSetup(ctx, displayName, setup, xgb.InlineRootBackend)
 }
 
-func openWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error, open func(context.Context, string) (*xgb.Conn, error)) (*XgbConnection, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	conn, err := open(ctx, displayName)
-	if err != nil {
+func openWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error, mode xgb.BackendMode) (*XgbConnection, error) {
+	adapter := new(XgbConnection)
+	// Preserve shorter caller deadlines across both connection and setup.
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > SetupTimeout {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, SetupTimeout)
+		defer cancel()
+	}
+	var bind xgb.AbortBinder
+	if mode == xgb.InlineRootBackend {
+		bind = adapter.bindSerialAbort
+	}
+	err := xgb.InitDisplay(ctx, displayName, mode, bind, func(c *xgb.Conn) error {
+		adapter.conn = c
+		return setup(adapter)
+	})
+	if err == nil {
+		return adapter, nil
+	}
+	if adapter.conn == nil {
 		if canceled := ctx.Err(); canceled != nil {
 			err = canceled
 		}
 		return nil, fmt.Errorf("connect to display %q: %w", displayName, err)
 	}
-	adapter := &XgbConnection{conn: conn}
-	stop := context.AfterFunc(ctx, conn.Abort)
-	err = setup(adapter)
-	stop()
 	if canceled := ctx.Err(); canceled != nil {
-		err = fmt.Errorf("initialize display %q: %w", displayName, canceled)
+		return nil, fmt.Errorf("initialize display %q: %w", displayName, canceled)
 	}
-	if err != nil {
-		conn.Abort()
-		return nil, err
-	}
-	return adapter, nil
+	return nil, err
 }
 
 func (c *XgbConnection) Close() {
 	c.conn.Close()
 }
 
+// Only dedicated commands retain cancellation across setup and queries.
+// Publish the interrupt before binding. Cancellation may run before the
+// backend initializer has assigned c.conn.
+func (c *XgbConnection) bindSerialAbort(ctx context.Context, interrupt func()) bool {
+	if !contextutil.ReusesSerialOperationDeadline(ctx) || (!contextutil.X11GeometryChange(ctx) && !contextutil.OutputListStartup(ctx)) {
+		return false
+	}
+	c.interrupt = interrupt
+	return contextutil.BindSerialOperationAbort(ctx, c)
+}
+
 // Abort interrupts outstanding requests by closing the connection.
 func (c *XgbConnection) Abort() {
+	if c.interrupt != nil {
+		c.interrupt()
+		return
+	}
 	c.conn.Abort()
 }
 
@@ -233,6 +259,12 @@ func (c *XgbConnection) GetRandRRootSnapshot(root xproto.Window) (RandRScreenRes
 	requests[8], requests[9] = opcode, 31 // GetOutputPrimary
 	xgb.Put16(requests[10:], 2)
 	xgb.Put32(requests[12:], uint32(root))
+	if c.conn.IsInline() {
+		var replies [2]xgb.InlineReply
+		if c.conn.ReadInlineBatch(requests[:], replies[:]) {
+			return decodeRandRRoot(&replies)
+		}
+	}
 	cookies := c.conn.NewCheckedReplyBatch(2)
 	c.conn.NewRequestBatch(requests[:], cookies)
 	return inventoryResourcesCookie{cookies.Cookie(0)}, randr.GetOutputPrimaryCookie{Cookie: cookies.Cookie(1)}
@@ -247,6 +279,8 @@ const randrDetailLimit = 32
 // RandRDetails keeps a checked batch in resource order. An empty batch
 // leaves the caller to read valid output and controller IDs individually.
 type RandRDetails struct {
+	outputs     []inventoryReply[RandROutputInfo]
+	crtcs       []inventoryReply[RandRCrtcInfo]
 	cookies     xgb.CheckedReplyBatch
 	outputCount int
 	controllers []randr.Crtc
@@ -254,6 +288,9 @@ type RandRDetails struct {
 
 func (r *RandRDetails) Output(index int) RandROutputInfoCookie {
 	if uint(index) < uint(r.outputCount) {
+		if r.outputs != nil {
+			return &r.outputs[index]
+		}
 		return inventoryOutputCookie{r.cookies.Cookie(index)}
 	}
 	return nil
@@ -262,6 +299,9 @@ func (r *RandRDetails) Output(index int) RandROutputInfoCookie {
 func (r *RandRDetails) Controller(id randr.Crtc) RandRCrtcInfoCookie {
 	if r != nil {
 		if i := slices.Index(r.controllers, id); i >= 0 {
+			if r.crtcs != nil {
+				return &r.crtcs[i]
+			}
 			return inventoryCrtcCookie{r.cookies.Cookie(r.outputCount + i)}
 		}
 	}
@@ -272,7 +312,12 @@ func (r *RandRDetails) Controller(id randr.Crtc) RandRCrtcInfoCookie {
 // configuration timestamp. dst must be empty.
 func (c *XgbConnection) GetRandRDetails(resources *RandRResources, dst *RandRDetails) {
 	count := len(resources.Outputs) + len(resources.Crtcs)
-	if len(resources.Outputs) < 2 || count > randrDetailLimit {
+	if len(resources.Outputs) == 0 || count > randrDetailLimit {
+		return
+	}
+	// A single output can overlap its controller query without a fan-out
+	// only when the server advertises exactly one controller.
+	if len(resources.Outputs) == 1 && len(resources.Crtcs) != 1 {
 		return
 	}
 	c.conn.ExtLock.RLock()
@@ -305,10 +350,12 @@ func (c *XgbConnection) GetRandRDetails(resources *RandRResources, dst *RandRDet
 		}
 		appendRequest(20, uint32(id))
 	}
+	*dst = RandRDetails{outputCount: len(resources.Outputs), controllers: resources.Crtcs}
+	if count <= xgb.InlineReadLimit && c.conn.IsInline() && dst.readInline(c.conn, requests) {
+		return
+	}
 	dst.cookies = c.conn.NewCheckedReplyBatch(count)
 	c.conn.NewRequestBatch(requests, dst.cookies)
-	dst.outputCount = len(resources.Outputs)
-	dst.controllers = resources.Crtcs
 }
 
 func (c *XgbConnection) GetCrtcInfo(Crtc randr.Crtc, ConfigTimestamp xproto.Timestamp) RandRCrtcInfoCookie {
@@ -347,6 +394,11 @@ func (c *XgbConnection) InternAtoms(names []string, dst []xproto.Atom) error {
 func (c *XgbConnection) GetProperty(Delete bool, Window xproto.Window, Property, Type xproto.Atom, LongOffset, LongLength uint32) GetPropertyCookie {
 	cookie := xproto.GetProperty(c.conn, Delete, Window, Property, Type, LongOffset, LongLength)
 	return NewXProtoGetPropertyCookie(cookie)
+}
+
+// ReadPropertyPage returns a checked property page starting at a word offset.
+func (c *XgbConnection) ReadPropertyPage(read xproto.PropertyRead, offset uint32) (*xproto.GetPropertyReply, error) {
+	return xproto.ReadPropertyPage(c.conn, read, offset)
 }
 
 // GetProperties issues one bounded batch of checked reads and fills dst in request order.
@@ -442,6 +494,54 @@ func (c *XgbConnection) QueryPointer(Window xproto.Window) QueryPointerCookie {
 	return NewXProtoQueryPointerCookie(cookie)
 }
 
+// A zeroed XTEST FakeInput request uses CurrentTime and the core device.
+func initXTestEvent(request []byte, root xproto.Window, eventType, detail byte) {
+	request[1] = 2
+	xgb.Put16(request[2:], 9)
+	request[4], request[5] = eventType, detail
+	xgb.Put32(request[12:], uint32(root))
+}
+
+func setXTestCoordinates(request []byte, x, y int16) {
+	xgb.Put16(request[24:], uint16(x))
+	xgb.Put16(request[26:], uint16(y))
+}
+
+func (c *XgbConnection) xtestOpcode() (byte, bool) {
+	c.conn.ExtLock.RLock()
+	opcode, ok := c.conn.Extensions["XTEST"]
+	c.conn.ExtLock.RUnlock()
+	return opcode, ok
+}
+
+// TryInputTapChecked keeps separate errors for the press and release.
+func (c *XgbConnection) TryInputTapChecked(root xproto.Window, press, release, detail byte) (bool, error, error) {
+	opcode, ok := c.xtestOpcode()
+	if !ok {
+		return true, fmt.Errorf("X11: XTEST is not initialized"), nil
+	}
+	var wire [2*36 + 4]byte
+	wire[0], wire[36] = opcode, opcode
+	initXTestEvent(wire[:], root, press, detail)
+	initXTestEvent(wire[36:], root, release, detail)
+	pressErr, releaseErr, used := c.conn.TryCheckVoidPair(wire[:72])
+	return used, pressErr, releaseErr
+}
+
+// SendInputChecked writes a single XTEST event and its GetInputFocus fence
+// together. Each transition remains independently checked before continuing.
+func (c *XgbConnection) SendInputChecked(root xproto.Window, eventType, detail byte, x, y int16) error {
+	opcode, ok := c.xtestOpcode()
+	if !ok {
+		return fmt.Errorf("X11: XTEST is not initialized")
+	}
+	var wire [36 + 4]byte
+	wire[0] = opcode
+	initXTestEvent(wire[:], root, eventType, detail)
+	setXTestCoordinates(wire[:], x, y)
+	return c.conn.CheckVoidRequest(wire[:36])
+}
+
 // SerialPointer processes one checked move or fresh location query at a time
 // on its own authenticated connection.
 type SerialPointer struct {
@@ -455,12 +555,7 @@ func OpenSerialPointer(ctx context.Context, display string, expectedRoot xproto.
 	if err != nil {
 		return nil, err
 	}
-	screen, ok := ReadRootGeometry(reader.SetupBytes(), reader.DefaultScreen())
-	if !ok {
-		_ = reader.Close()
-		return nil, fmt.Errorf("X11: pointer display has no default root")
-	}
-	root := screen.Root
+	root := xproto.Window(reader.RootWindow())
 	if root == 0 || (expectedRoot != 0 && root != expectedRoot) {
 		_ = reader.Close()
 		return nil, fmt.Errorf("X11: pointer display root changed")
@@ -469,10 +564,7 @@ func OpenSerialPointer(ctx context.Context, display string, expectedRoot xproto.
 	q.request[0] = 38 // QueryPointer
 	xgb.Put16(q.request[2:], 2)
 	xgb.Put32(q.request[4:], uint32(root))
-	q.motion[1] = 2 // XTEST FakeInput
-	xgb.Put16(q.motion[2:], 9)
-	q.motion[4] = xproto.MotionNotify
-	xgb.Put32(q.motion[12:], uint32(root))
+	initXTestEvent(q.motion[:], root, xproto.MotionNotify, 0)
 	return q, nil
 }
 
@@ -508,15 +600,13 @@ func (q *SerialPointer) EnsureXTest(ctx context.Context) error {
 }
 
 func (q *SerialPointer) Move(ctx context.Context, x, y int16) error {
-	xgb.Put16(q.motion[24:], uint16(x))
-	xgb.Put16(q.motion[26:], uint16(y))
+	setXTestCoordinates(q.motion[:], x, y)
 	return q.reader.CheckVoid(ctx, q.motion[:36])
 }
 
 // MoveAndRead uses QueryPointer as the barrier for the preceding XTEST move.
 func (q *SerialPointer) MoveAndRead(ctx context.Context, x, y int16) (int, int, error) {
-	xgb.Put16(q.motion[24:], uint16(x))
-	xgb.Put16(q.motion[26:], uint16(y))
+	setXTestCoordinates(q.motion[:], x, y)
 	copy(q.motion[36:], q.request[:])
 	reply, err := q.reader.ReadRepeatedReplyAfterVoid(ctx, q.motion[:])
 	if err != nil {
@@ -547,6 +637,11 @@ func (c *XgbConnection) SendClientMessage32AndRead(destination, window xproto.Wi
 	var request [44]byte
 	encodeClientMessage32(request[:], destination, window, eventMask, messageType, data)
 	return xproto.SendEventAndReadInlineProperties(c.conn, request, reads, dst)
+}
+
+// ResizeAndRead fences a client size change with the next target's identity reads.
+func (c *XgbConnection) ResizeAndRead(window xproto.Window, width, height uint32, reads []xproto.PropertyRead, dst []xproto.CompletedProperty) (bool, error) {
+	return xproto.ResizeAndReadInlineProperties(c.conn, window, width, height, reads, dst)
 }
 
 func encodeClientMessage32(request []byte, destination, window xproto.Window, eventMask uint32, messageType xproto.Atom, data [5]uint32) {

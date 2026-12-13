@@ -1,0 +1,142 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -81,10 +81,11 @@
+ 	doneRead chan struct{}
+ 	// Only context-created observation connections use force-abort. Graceful
+ 	// Close and all existing connection users keep their original behavior.
+-	abortOnce sync.Once
+-	abortMu   sync.Mutex
+-	aborted   chan struct{}
+-	stopAbort func() bool
++	abortOnce    sync.Once
++	abortStarted atomic.Bool
++	abortMu      sync.Mutex
++	aborted      chan struct{}
++	stopAbort    func() bool
+
+ 	// ExtLock is a lock used whenever new extensions are initialized.
+ 	// It should not be used. It is exported for use in the extension
+@@ -273,10 +274,9 @@
+ func (c *Conn) bindAbortContext(ctx context.Context) {
+ 	stop := context.AfterFunc(ctx, func() { c.Abort() })
+ 	c.abortMu.Lock()
+-	select {
+-	case <-c.aborted:
++	if c.abortStarted.Load() {
+ 		stop()
+-	default:
++	} else {
+ 		c.stopAbort = stop
+ 	}
+ 	c.abortMu.Unlock()
+@@ -309,6 +309,7 @@
+ 	c.abortOnce.Do(func() {
+ 		c.abortMu.Lock()
+ 		stop := c.stopAbort
++		c.abortStarted.Store(true)
+ 		if c.aborted != nil {
+ 			close(c.aborted)
+ 		}
+@@ -475,7 +476,6 @@
+ 	}
+ 	c.xidMax = c.setupResourceIdMask
+ 	c.doneRead = make(chan struct{})
+-	c.aborted = make(chan struct{})
+
+ 	if c.inlineResponses {
+ 		// The caller owns both directions under writerMu. They retire
+@@ -486,6 +486,9 @@
+ 		}
+ 		return c, nil
+ 	}
++	// Only the independent reader can block waiting for a cookie or
++	// delivering an event. Inline reads are interrupted at the socket.
++	c.aborted = make(chan struct{})
+ 	c.reqChan = make(chan *request, requestCapacity)
+ 	c.doneSend = make(chan struct{})
+ 	// Transfer the setup reader, including any buffered frames, before
+@@ -1004,12 +1007,13 @@
+ 			if headerErr == io.EOF && len(header) != 0 {
+ 				headerErr = io.ErrUnexpectedEOF
+ 			}
++			if c.abortStarted.Load() {
++				return false
++			}
+ 			select {
+ 			case <-c.doneSend:
+ 				// gracefully closing
+ 				return false
+-			case <-c.aborted:
+-				return false
+ 			default:
+ 			}
+ 			Logger.Printf("A read error is unrecoverable: %s", headerErr)
+@@ -1133,6 +1137,12 @@
+ 	cookieLoop:
+ 		for {
+ 			var cookie *Cookie
++			// The inline writer queues every cookie before writing and owns
++			// both directions through the read. No other goroutine can supply
++			// a missing cookie while this response is being handled.
++			if c.inlineResponses && (len(c.cookieChan) == 0 || c.abortStarted.Load()) {
++				return false
++			}
+ 			select {
+ 			case next, ok := <-c.cookieChan:
+ 				if !ok {
+@@ -1228,10 +1238,8 @@
+ // The header is already buffered. Store it in the caller's result and
+ // allocate only the variable payload. Error decoders own their input.
+ func (c *Conn) readInlineResponse(reader *bufio.Reader, header []byte, size int, dst *InlineReply) bool {
+-	select {
+-	case <-c.aborted:
++	if c.abortStarted.Load() {
+ 		return false
+-	default:
+ 	}
+ 	if header[0] == 0 {
+ 		decode := c.errorDecoder(int(header[1]))
+diff --git a/xgb/context_abort_more_test.go b/xgb/context_abort_more_test.go
+--- a/xgb/context_abort_more_test.go
++++ b/xgb/context_abort_more_test.go
+@@ -472,7 +472,7 @@
+ 		initialized = true
+ 		cancel()
+ 		select {
+-		case <-conn.aborted:
++		case <-conn.doneRead:
+ 		case <-time.After(time.Second):
+ 			t.Fatal("setup cancellation did not abort the initialized connection")
+ 		}
+@@ -486,3 +486,30 @@
+ 	}
+ 	waitAbortDone(t, c)
+ }
++
++func TestInlineEventRejectsReplyWithoutCookie(t *testing.T) {
++	client, server := net.Pipe()
++	defer server.Close()
++	var reply [32]byte
++	reply[0] = 1
++	Put16(reply[2:], 1)
++	reader := bufio.NewReader(bytes.NewReader(reply[:]))
++	c, err := postNewConn(&Conn{conn: client, inlineResponses: true, inlineReader: reader})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer c.Abort()
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		if event, xerr := c.WaitForEvent(); event != nil || xerr != nil {
++			t.Errorf("unexpected event or error: %v, %v", event, xerr)
++		}
++	}()
++	select {
++	case <-done:
++	case <-time.After(time.Second):
++		t.Fatal("inline reader waited for a cookie with no writer")
++	}
++	waitAbortDone(t, c)
++}

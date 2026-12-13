@@ -46,7 +46,7 @@ func TestHandshakeContextInterruptsStalledSocket(t *testing.T) {
 			}
 			c := &Conn{conn: left}
 			done := make(chan error, 1)
-			go func() { done <- c.handshakeContext(ctx) }()
+			go func() { done <- c.handshakeContext(ctx, nil, nil) }()
 			select {
 			case err := <-done:
 				if !errors.Is(err, context.DeadlineExceeded) {

@@ -166,7 +166,7 @@ func MatchTemplateInImage(
 // result are excluded. maxResults must be in [1,64]. No match returns an empty
 // slice and nil error. Only complete results are returned.
 // Candidate retention is O(min(placements, maxResults*overlapNeighborhood));
-// a worst-case 16-Mpixel near-uniform capture may require up to 256 MiB of
+// a worst-case 16-Mpixel near-uniform capture may require up to 128 MiB of
 // additional retained candidate heap storage (plus allocation-growth overhead).
 func MatchTemplates(ctx context.Context, sc Screenshotter, area image.Rectangle, reference image.Image, minConfidence float64, maxResults int) ([]TemplateMatch, error) {
 	ctx = contextutil.Default(ctx)
@@ -288,21 +288,21 @@ func prepareTemplateImages(
 	return source, needle, geometry, nil
 }
 
-// prioritizeTemplateContrast visits high-contrast pixels before padding for
-// small templates. When the first reference pixel resembles the source
-// background, these pixels can exhaust the loss budget sooner. Sample order
+// prioritizeTemplateContrast visits high-contrast pixels before padding.
+// When the first reference pixel resembles the source background, these
+// pixels can exhaust the loss budget sooner. Sample order
 // cannot change the total loss, which is a sum of nonnegative integers.
 func prioritizeTemplateContrast(source *image.NRGBA, samples []templateSample) {
-	if len(samples) > 1024 {
-		return
-	}
 	first := samples[0]
 	pixel := source.Pix[first.offset : first.offset+3]
 	if abs(int(pixel[0])-int(first.r))+abs(int(pixel[1])-int(first.g))+abs(int(pixel[2])-int(first.b)) > 48 {
 		return
 	}
 	next := 0
-	for i, sample := range samples {
+	// Probe at most one cancellation interval, even for large references.
+	step := (len(samples) + 1023) / 1024
+	for i := 0; i < len(samples); i += step {
+		sample := samples[i]
 		distance := abs(int(sample.r)-int(first.r)) +
 			abs(int(sample.g)-int(first.g)) +
 			abs(int(sample.b)-int(first.b))
@@ -346,7 +346,7 @@ func templateGeometryFor(sb, rb, area image.Rectangle) (templateGeometry, error)
 	// The worst-case retained scratch is bounded below 128 MiB:
 	// one compact 16 Mi-pixel capture (64 MiB), one 2 Mi-pixel template
 	// (8 MiB), and 2 Mi maximum alpha-visible samples (up to 48 MiB).
-	const maxCapturePixels = 16 * 1024 * 1024
+	const maxCapturePixels = 1 << templateIndexBits
 	const maxReferencePixels = 2 * 1024 * 1024
 	if sw > maxCapturePixels/sh || rw > maxReferencePixels/rh {
 		return empty, fmt.Errorf("find: template capture or reference exceeds supported pixel limit: %w", ErrInvalidFrame)
@@ -510,44 +510,53 @@ func templatePruneBudget(confidence, maxDiff float64) uint64 {
 
 func templateCandidateDiff(ctx context.Context, pixels []byte, start int, samples []templateSample, budget uint64) (uint64, bool, error) {
 	if len(samples) <= 1024 {
-		diff, rejected := templateCandidateDiffShort(pixels, start, samples, budget)
+		diff, rejected := templateBlockDiff(pixels, start, samples, budget)
 		return diff, rejected, nil
 	}
-	var diff uint64
-	for i, sample := range samples {
-		if i > 0 && i%1024 == 0 {
-			if err := contextErr(ctx); err != nil {
-				return 0, false, err
-			}
-		}
-		p := start + sample.offset
-		diff += sample.weight * uint64(abs(int(pixels[p])-int(sample.r))+
-			abs(int(pixels[p+1])-int(sample.g))+
-			abs(int(pixels[p+2])-int(sample.b)))
-		if diff > budget {
-			return 0, true, nil
-		}
-	}
-	return diff, false, nil
+	return templateLargeCandidateDiff(ctx, pixels, start, samples, budget)
 }
 
-// The scanner checks cancellation before each placement. The original inner
-// loop also checks only after its first 1024 samples, so small references can
-// use a loop without a redundant per-pixel branch.
-func templateCandidateDiffShort(pixels []byte, start int, samples []templateSample, budget uint64) (uint64, bool) {
+func templateLargeCandidateDiff(ctx context.Context, pixels []byte, start int, samples []templateSample, budget uint64) (uint64, bool, error) {
+	var total uint64
+	for {
+		n := min(len(samples), 1024)
+		diff, rejected := templateBlockDiff(pixels, start, samples[:n], budget-total)
+		if rejected {
+			return 0, true, nil
+		}
+		total += diff
+		samples = samples[n:]
+		if len(samples) == 0 {
+			return total, false, nil
+		}
+		if err := contextErr(ctx); err != nil {
+			return 0, false, err
+		}
+	}
+}
+
+// Each block covers at most 1024 visible pixels. The caller checks cancellation
+// between blocks and only subtracts loss already within the budget.
+func templateBlockDiff(pixels []byte, start int, samples []templateSample, budget uint64) (uint64, bool) {
 	var diff uint64
 	for _, sample := range samples {
 		p := start + sample.offset
 		rgb := pixels[p : p+3]
-		dr := int(rgb[0]) - int(sample.r)
-		dg := int(rgb[1]) - int(sample.g)
-		db := int(rgb[2]) - int(sample.b)
-		diff += sample.weight * uint64(max(dr, -dr)+max(dg, -dg)+max(db, -db))
+		distance := templateChannelDiff(rgb[0], sample.r) + templateChannelDiff(rgb[1], sample.g) + templateChannelDiff(rgb[2], sample.b)
+		diff += sample.weight * uint64(distance)
 		if diff > budget {
 			return 0, true
 		}
 	}
 	return diff, false
+}
+
+// A channel difference is in [-255,255], so the arithmetic shift yields
+// either 0 or -1. Fold the sign without computing both differences.
+func templateChannelDiff(a, b byte) int {
+	d := int(a) - int(b)
+	sign := d >> 8
+	return (d ^ sign) - sign
 }
 
 func templateScreenRect(x, y int, geometry templateGeometry) image.Rectangle {

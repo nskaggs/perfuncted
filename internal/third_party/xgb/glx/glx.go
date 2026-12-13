@@ -9,9 +9,34 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
+var extension = xgb.Extension{Name: "GLX",
+	Events: []xgb.EventDecoder{
+		{Offset: 1, New: BufferSwapCompleteEventNew},
+		{Offset: 0, New: PbufferClobberEventNew},
+	},
+
+	Errors: []xgb.ErrorDecoder{
+		{Offset: 0, New: BadContextErrorNew},
+		{Offset: 1, New: BadContextStateErrorNew},
+		{Offset: 4, New: BadContextTagErrorNew},
+		{Offset: 11, New: BadCurrentDrawableErrorNew},
+		{Offset: 5, New: BadCurrentWindowErrorNew},
+		{Offset: 2, New: BadDrawableErrorNew},
+		{Offset: 9, New: BadFBConfigErrorNew},
+		{Offset: 7, New: BadLargeRequestErrorNew},
+		{Offset: 10, New: BadPbufferErrorNew},
+		{Offset: 3, New: BadPixmapErrorNew},
+		{Offset: 6, New: BadRenderRequestErrorNew},
+		{Offset: 12, New: BadWindowErrorNew},
+		{Offset: 13, New: GLXBadProfileARBErrorNew},
+		{Offset: -1, New: GenericErrorNew},
+		{Offset: 8, New: UnsupportedPrivateRequestErrorNew},
+	},
+}
+
 // Init must be called before using the GLX extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 3, "GLX").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -19,13 +44,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named GLX could be found on on the server.")
 	}
 
-	c.RegisterExtension("GLX", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["GLX"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["GLX"] = make(map[int]xgb.NewErrorFun)
 }
 
 // BadBadContext is the error number for a BadBadContext.
@@ -62,10 +82,6 @@ func (err BadContextError) Error() string {
 	return "BadBadContext {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["GLX"][0] = BadContextErrorNew
-}
-
 // BadBadContextState is the error number for a BadBadContextState.
 const BadBadContextState = 1
 
@@ -98,10 +114,6 @@ func (err BadContextStateError) Error() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("MinorOpcode: %d", err.MinorOpcode))
 	fieldVals = append(fieldVals, xgb.Sprintf("MajorOpcode: %d", err.MajorOpcode))
 	return "BadBadContextState {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["GLX"][1] = BadContextStateErrorNew
 }
 
 // BadBadContextTag is the error number for a BadBadContextTag.
@@ -138,10 +150,6 @@ func (err BadContextTagError) Error() string {
 	return "BadBadContextTag {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["GLX"][4] = BadContextTagErrorNew
-}
-
 // BadBadCurrentDrawable is the error number for a BadBadCurrentDrawable.
 const BadBadCurrentDrawable = 11
 
@@ -174,10 +182,6 @@ func (err BadCurrentDrawableError) Error() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("MinorOpcode: %d", err.MinorOpcode))
 	fieldVals = append(fieldVals, xgb.Sprintf("MajorOpcode: %d", err.MajorOpcode))
 	return "BadBadCurrentDrawable {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["GLX"][11] = BadCurrentDrawableErrorNew
 }
 
 // BadBadCurrentWindow is the error number for a BadBadCurrentWindow.
@@ -214,10 +218,6 @@ func (err BadCurrentWindowError) Error() string {
 	return "BadBadCurrentWindow {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["GLX"][5] = BadCurrentWindowErrorNew
-}
-
 // BadBadDrawable is the error number for a BadBadDrawable.
 const BadBadDrawable = 2
 
@@ -250,10 +250,6 @@ func (err BadDrawableError) Error() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("MinorOpcode: %d", err.MinorOpcode))
 	fieldVals = append(fieldVals, xgb.Sprintf("MajorOpcode: %d", err.MajorOpcode))
 	return "BadBadDrawable {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["GLX"][2] = BadDrawableErrorNew
 }
 
 // BadBadFBConfig is the error number for a BadBadFBConfig.
@@ -290,10 +286,6 @@ func (err BadFBConfigError) Error() string {
 	return "BadBadFBConfig {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["GLX"][9] = BadFBConfigErrorNew
-}
-
 // BadBadLargeRequest is the error number for a BadBadLargeRequest.
 const BadBadLargeRequest = 7
 
@@ -326,10 +318,6 @@ func (err BadLargeRequestError) Error() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("MinorOpcode: %d", err.MinorOpcode))
 	fieldVals = append(fieldVals, xgb.Sprintf("MajorOpcode: %d", err.MajorOpcode))
 	return "BadBadLargeRequest {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["GLX"][7] = BadLargeRequestErrorNew
 }
 
 // BadBadPbuffer is the error number for a BadBadPbuffer.
@@ -366,10 +354,6 @@ func (err BadPbufferError) Error() string {
 	return "BadBadPbuffer {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["GLX"][10] = BadPbufferErrorNew
-}
-
 // BadBadPixmap is the error number for a BadBadPixmap.
 const BadBadPixmap = 3
 
@@ -402,10 +386,6 @@ func (err BadPixmapError) Error() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("MinorOpcode: %d", err.MinorOpcode))
 	fieldVals = append(fieldVals, xgb.Sprintf("MajorOpcode: %d", err.MajorOpcode))
 	return "BadBadPixmap {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["GLX"][3] = BadPixmapErrorNew
 }
 
 // BadBadRenderRequest is the error number for a BadBadRenderRequest.
@@ -442,10 +422,6 @@ func (err BadRenderRequestError) Error() string {
 	return "BadBadRenderRequest {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtErrorFuncs["GLX"][6] = BadRenderRequestErrorNew
-}
-
 // BadBadWindow is the error number for a BadBadWindow.
 const BadBadWindow = 12
 
@@ -478,10 +454,6 @@ func (err BadWindowError) Error() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("MinorOpcode: %d", err.MinorOpcode))
 	fieldVals = append(fieldVals, xgb.Sprintf("MajorOpcode: %d", err.MajorOpcode))
 	return "BadBadWindow {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["GLX"][12] = BadWindowErrorNew
 }
 
 type Bool32 uint32
@@ -598,10 +570,6 @@ func (v BufferSwapCompleteEvent) String() string {
 	return "BufferSwapComplete {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtEventFuncs["GLX"][1] = BufferSwapCompleteEventNew
-}
-
 type Context uint32
 
 func NewContextId(c *xgb.Conn) (Context, error) {
@@ -670,10 +638,6 @@ func (err GLXBadProfileARBError) Error() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("MinorOpcode: %d", err.MinorOpcode))
 	fieldVals = append(fieldVals, xgb.Sprintf("MajorOpcode: %d", err.MajorOpcode))
 	return "BadGLXBadProfileARB {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["GLX"][13] = GLXBadProfileARBErrorNew
 }
 
 const (
@@ -758,10 +722,6 @@ func (err GenericError) Error() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("MinorOpcode: %d", err.MinorOpcode))
 	fieldVals = append(fieldVals, xgb.Sprintf("MajorOpcode: %d", err.MajorOpcode))
 	return "BadGeneric {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["GLX"][-1] = GenericErrorNew
 }
 
 const (
@@ -920,10 +880,6 @@ func (v PbufferClobberEvent) String() string {
 	return "PbufferClobber {" + xgb.StringsJoin(fieldVals, ", ") + "}"
 }
 
-func init() {
-	xgb.NewExtEventFuncs["GLX"][0] = PbufferClobberEventNew
-}
-
 type Pixmap uint32
 
 func NewPixmapId(c *xgb.Conn) (Pixmap, error) {
@@ -972,10 +928,6 @@ func (err UnsupportedPrivateRequestError) Error() string {
 	fieldVals = append(fieldVals, xgb.Sprintf("MinorOpcode: %d", err.MinorOpcode))
 	fieldVals = append(fieldVals, xgb.Sprintf("MajorOpcode: %d", err.MajorOpcode))
 	return "BadUnsupportedPrivateRequest {" + xgb.StringsJoin(fieldVals, ", ") + "}"
-}
-
-func init() {
-	xgb.NewExtErrorFuncs["GLX"][8] = UnsupportedPrivateRequestErrorNew
 }
 
 type Window uint32

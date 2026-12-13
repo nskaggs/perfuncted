@@ -9,9 +9,11 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
+var extension = xgb.Extension{Name: "X-Resource"}
+
 // Init must be called before using the X-Resource extension.
 func Init(c *xgb.Conn) error {
-	reply, err := xproto.QueryExtension(c, 10, "X-Resource").Reply()
+	reply, err := xproto.LookupExtension(c, extension.Name)
 	switch {
 	case err != nil:
 		return err
@@ -19,13 +21,8 @@ func Init(c *xgb.Conn) error {
 		return xgb.Errorf("No extension named X-Resource could be found on on the server.")
 	}
 
-	c.RegisterExtension("X-Resource", reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
+	c.RegisterExtension(&extension, reply.MajorOpcode, reply.FirstEvent, reply.FirstError)
 	return nil
-}
-
-func init() {
-	xgb.NewExtEventFuncs["X-Resource"] = make(map[int]xgb.NewEventFun)
-	xgb.NewExtErrorFuncs["X-Resource"] = make(map[int]xgb.NewErrorFun)
 }
 
 type Client struct {

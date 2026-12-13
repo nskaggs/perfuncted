@@ -1,0 +1,111 @@
+diff --git a/xgb/serial.go b/xgb/serial.go
+--- a/xgb/serial.go
++++ b/xgb/serial.go
+@@ -25,11 +25,24 @@
+ 	}
+ 	setup, cancel := context.WithTimeout(ctx, 5*time.Second)
+ 	defer cancel()
+-	c := &Conn{}
++	c := &Conn{RootHeader: new([40]byte)}
+ 	if err := c.connectContext(setup, display); err != nil {
+ 		return nil, err
+ 	}
+ 	socket, interrupt := serialTransport(c.conn)
++	// Setup may have read the start of an event. Drain that prefix before
++	// reading from the transport, which may now own a different descriptor.
++	reader := c.inlineReader
++	c.inlineReader = nil
++	if n := reader.Buffered(); n > 0 {
++		socket = struct {
++			io.Reader
++			io.Writer
++			io.Closer
++		}{io.MultiReader(io.LimitReader(reader, int64(n)), socket), socket, socket}
++	} else {
++		releaseRootReader(reader)
++	}
+ 	return &SerialReader{conn: c, socket: socket, interrupt: interrupt}, nil
+ }
+
+@@ -37,8 +50,8 @@
+ // for small payload-bearing replies. Call only before the first request.
+ func (r *SerialReader) ReservePayloadReplyStorage(size int) { r.replyStorage = make([]byte, size) }
+
+-func (r *SerialReader) DefaultScreen() int { return r.conn.DefaultScreen }
+-func (r *SerialReader) SetupBytes() []byte { return r.conn.SetupBytes }
++// RootWindow returns the selected screen root from the authenticated setup.
++func (r *SerialReader) RootWindow() uint32 { return Get32(r.conn.RootHeader[:]) }
+ func (r *SerialReader) Close() error       { return r.socket.Close() }
+
+ // Interrupt wakes a pending request and renders this private stream unusable.
+diff --git a/xgb/context_abort_more_test.go b/xgb/context_abort_more_test.go
+--- a/xgb/context_abort_more_test.go
++++ b/xgb/context_abort_more_test.go
+@@ -302,3 +302,67 @@
+ 		t.Fatalf("NewId after close = %v", err)
+ 	}
+ }
++
++func TestSerialSetupReadAhead(t *testing.T) {
++	t.Setenv("XAUTHORITY", os.DevNull)
++	display := t.TempDir() + "/X:71"
++	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: display, Net: "unix"})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer l.Close()
++	deadline := time.Now().Add(2 * time.Second)
++	if err := l.SetDeadline(deadline); err != nil {
++		t.Fatal(err)
++	}
++	result := make(chan error, 1)
++	go func() {
++		peer, err := l.AcceptUnix()
++		if err != nil {
++			result <- err
++			return
++		}
++		defer peer.Close()
++		result <- sendSetupAndSplitEvent(peer, deadline)
++	}()
++	ctx, cancel := context.WithDeadline(t.Context(), deadline)
++	defer cancel()
++	r, err := OpenSerialReader(ctx, display)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer r.Close()
++	if r.RootWindow() != 173 {
++		t.Fatalf("unexpected root %d", r.RootWindow())
++	}
++	reply, err := r.ReadReply(ctx, []byte{43, 0, 1, 0})
++	if err != nil || len(reply) != 32 || Get16(reply[2:]) != 1 {
++		t.Fatalf("unexpected reply %x, %v", reply, err)
++	}
++	if err := <-result; err != nil {
++		t.Fatal(err)
++	}
++}
++
++func sendSetupAndSplitEvent(peer net.Conn, deadline time.Time) error {
++	if err := peer.SetDeadline(deadline); err != nil {
++		return err
++	}
++	var request [12]byte
++	if _, err := io.ReadFull(peer, request[:]); err != nil {
++		return err
++	}
++	var wire [80 + 32 + 32]byte
++	wire[0], wire[2], wire[6], wire[28] = 1, 11, 18, 1
++	Put32(wire[40:], 173)
++	wire[80] = 34 // MappingNotify
++	wire[112], wire[114] = 1, 1
++	if _, err := peer.Write(wire[:85]); err != nil {
++		return err
++	}
++	if _, err := io.ReadFull(peer, request[:4]); err != nil {
++		return err
++	}
++	_, err := peer.Write(wire[85:])
++	return err
++}

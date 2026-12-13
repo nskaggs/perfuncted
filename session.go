@@ -74,7 +74,6 @@ type sessionCore struct {
 	screenWatches sync.WaitGroup
 
 	closeOnce sync.Once
-	closeDone chan struct{}
 	closeErr  error
 
 	hubOnce               sync.Once
@@ -135,7 +134,6 @@ func openConfiguredSession(ctx context.Context, cfg openConfig) (*sessionCore, e
 		pointerInput:    cfg.pointerInput,
 		timeoutInput:    timeoutInput,
 		hasTimeoutInput: true,
-		closeDone:       make(chan struct{}),
 	}
 	s.initLifetime()
 
@@ -450,15 +448,10 @@ func (s *sessionCore) Close() error {
 	if s == nil {
 		return nil
 	}
+	// Once waits for teardown and publishes the same result to every caller.
 	s.closeOnce.Do(func() {
 		s.closeErr = s.close()
-		if s.closeDone != nil {
-			close(s.closeDone)
-		}
 	})
-	if s.closeDone != nil {
-		<-s.closeDone
-	}
 	return s.closeErr
 }
 
@@ -473,31 +466,34 @@ func (s *sessionCore) close() error {
 	}
 
 	var errs []error
-	for i := len(apps) - 1; i >= 0; i-- {
-		if err := s.stopApplication(apps[i]); err != nil {
+	collect := func(err error) {
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}
+	for i := len(apps) - 1; i >= 0; i-- {
+		collect(s.stopApplication(apps[i]))
+	}
 	if s.screen != nil {
-		errs = append(errs, s.screen.close())
+		collect(s.screen.close())
 	}
 	if s.input != nil {
-		errs = append(errs, s.input.Close())
+		collect(s.input.Close())
 	}
 	if s.inputObservation != nil {
-		errs = append(errs, s.inputObservation.Close())
+		collect(s.inputObservation.Close())
 	}
 	if s.windows != nil {
-		errs = append(errs, s.windows.close())
+		collect(s.windows.close())
 	}
 	if s.outputs != nil {
-		errs = append(errs, s.outputs.Close())
+		collect(s.outputs.Close())
 	}
 	if s.clipboard != nil {
-		errs = append(errs, s.clipboard.Close())
+		collect(s.clipboard.Close())
 	}
 	if s.accessibility != nil {
-		errs = append(errs, s.accessibility.close())
+		collect(s.accessibility.close())
 	}
 
 	// Cancellation and backend closure have revoked every admitted watch.
@@ -505,7 +501,7 @@ func (s *sessionCore) close() error {
 	s.screenWatches.Wait()
 
 	if s.infra != nil {
-		errs = append(errs, s.infra.stop())
+		collect(s.infra.stop())
 	}
 
 	return errors.Join(errs...)
@@ -903,11 +899,15 @@ func (b *bundleBase) backendContext(ctx context.Context, timeout time.Duration) 
 	return context.WithTimeout(ctx, timeout)
 }
 
-func (b *bundleBase) traceAction(component, format string, args ...any) {
-	if b == nil || b.session == nil || b.session.tracer == nil {
-		return
+func (b *bundleBase) tracer() *diagnostic.Tracer {
+	if b == nil || b.session == nil {
+		return nil
 	}
-	b.session.tracer.Tracef(component, format, args...)
+	return b.session.tracer
+}
+
+func (b *bundleBase) traceAction(component, format string, args ...any) {
+	b.tracer().Tracef(component, format, args...)
 }
 
 func (b *bundleBase) unavailable(operation string) error {
@@ -1026,8 +1026,10 @@ func (a bundleAdmission) CheckBackend(op string, backend any) error {
 func (a bundleAdmission) BackendContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return a.base.backendContext(ctx, a.base.session.Timeouts().Medium)
 }
-func (a bundleAdmission) Trace(component, op string) { a.base.traceAction(component, "%s", op) }
-func (a bundleAdmission) EnsureOpen() error          { return a.base.session.ensureOpen() }
+func (a bundleAdmission) Trace(component, op string) {
+	a.base.tracer().TraceOperation(component, op)
+}
+func (a bundleAdmission) EnsureOpen() error { return a.base.session.ensureOpen() }
 func (a bundleAdmission) OperationError(op string, err error) error {
 	return a.base.operationError(op, err)
 }

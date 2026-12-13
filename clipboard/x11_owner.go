@@ -33,7 +33,7 @@ func TryX11ClipboardOwner(ctx context.Context, executable, text string) (handled
 	if err := ctx.Err(); err != nil {
 		return true, err
 	}
-	owner, done, control := startNativeClipboardOwner(ctx, executable, []string{X11OwnerCommand}, nil, nil, func() {})
+	owner, control := startNativeClipboardOwner([]string{executable, X11OwnerCommand}, nil, nil)
 	if control == nil {
 		return false, nil
 	}
@@ -43,9 +43,7 @@ func TryX11ClipboardOwner(ctx context.Context, executable, text string) (handled
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			handled, result, keep = true, errors.Join(result, ctxErr), false
 		}
-		if !keep {
-			stopClipboardOwner(owner, done)
-		}
+		finishDirectOwner(ctx, owner, keep)
 	}()
 	deadline, _ := ctx.Deadline()
 	if err := control.SetDeadline(deadline); err != nil {
@@ -57,10 +55,8 @@ func TryX11ClipboardOwner(ctx context.Context, executable, text string) (handled
 	if result != nil || !handled {
 		return handled, result
 	}
-	select {
-	case <-done:
+	if !directOwnerAlive(owner) {
 		return true, errors.New("clipboard X11: owner exited before completing publication")
-	default:
 	}
 	keep = true
 	return true, nil
@@ -90,8 +86,7 @@ func authorizeX11Selection(ctx context.Context, control *os.File, text string) (
 // subprocess until another owner claims it or the X server disconnects.
 func ServeX11ClipboardOwner(control *os.File) error {
 	defer control.Close()
-	status, err := control.Stat()
-	if err != nil || status.Mode()&os.ModeSocket == 0 {
+	if ownerControlMode(control) != os.ModeSocket {
 		return errors.New("clipboard X11: private owner control socket required")
 	}
 	setupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -104,7 +99,7 @@ func ServeX11ClipboardOwner(control *os.File) error {
 	if err != nil {
 		return err
 	}
-	conn, err := xgb.NewConnDisplaySetupContext(setupCtx, "")
+	conn, err := xgb.NewConnDisplayRootSetupContext(setupCtx, "")
 	if err != nil {
 		return err
 	}
@@ -135,9 +130,8 @@ func createX11Owner(conn *xgb.Conn, size int) (xproto.Window, [3]xproto.Atom, er
 	names := [...]string{"CLIPBOARD", "TARGETS", "UTF8_STRING"}
 	var atoms [len(names)]xproto.Atom
 	// The validated setup header gives the server request limit in four-byte units.
-	setup := conn.SetupBytes
-	screen, ok := x11.ReadRootGeometry(setup, conn.DefaultScreen)
-	if !ok || 24+xgb.Pad(size) > int(xgb.Get16(setup[26:]))*4 {
+	screen, ok := x11.DefaultRootGeometry(conn)
+	if !ok || 24+xgb.Pad(size) > int(conn.MaximumRequestLength())*4 {
 		return 0, atoms, errors.New("clipboard X11: payload exceeds direct property request limit")
 	}
 	id, err := xproto.NewWindowId(conn)

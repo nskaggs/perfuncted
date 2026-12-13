@@ -1,0 +1,124 @@
+diff --git a/xgb/conn.go b/xgb/conn.go
+--- a/xgb/conn.go
++++ b/xgb/conn.go
+@@ -320,6 +320,7 @@
+ 	c.setupResourceIdBase = Get32(h[4:])
+ 	c.setupResourceIdMask = Get32(h[8:])
+ 	c.RootKeycodes = [2]byte{h[26], h[27]}
++	c.rootMaxRequest = Get16(h[18:])
+ 	if c.DefaultScreen < 0 || c.DefaultScreen >= int(h[20]) {
+ 		return errors.New("xgb: missing default screen")
+ 	}
+@@ -345,6 +346,17 @@
+ 	return take(remaining, false)
+ }
+
++// MaximumRequestLength returns the setup limit in four-byte units.
++func (c *Conn) MaximumRequestLength() uint16 {
++	if c.RootHeader != nil {
++		return c.rootMaxRequest
++	}
++	if len(c.SetupBytes) < 28 {
++		return 0
++	}
++	return Get16(c.SetupBytes[26:])
++}
++
+ // The concrete socket keeps this temporary storage on the caller's stack.
+ func skipLocalVisuals(socket *net.UnixConn, n int) error {
+ 	var buf [4096]byte
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -62,6 +62,7 @@
+ 	replyOnly       bool
+ 	inlineResponses bool
+ 	RootKeycodes    [2]byte // Min and max keycodes when RootHeader is retained.
++	rootMaxRequest  uint16
+ 	inlineReader    *bufio.Reader
+ 	inlineEvents    []eventOrError // protected by writerMu; used only by a serial event reader.
+ 	directWrites    atomic.Bool
+@@ -192,6 +193,12 @@
+ 	return newConnDisplaySetupContext(ctx, display, &Conn{})
+ }
+
++// NewConnDisplayRootSetupContext retains the selected screen for event clients
++// that manage cancellation after setup and never use xproto.Setup.
++func NewConnDisplayRootSetupContext(ctx context.Context, display string) (*Conn, error) {
++	return newConnDisplaySetupContext(ctx, display, &Conn{RootHeader: new([40]byte)})
++}
++
+ // NewConnDisplayReplyOnlyRootContext keeps only the selected screen header
+ // for checked connections that never use xproto.Setup.
+ func NewConnDisplayReplyOnlyRootContext(ctx context.Context, display string) (*Conn, error) {
+@@ -210,9 +217,10 @@
+ }
+
+ // NewConnDisplayInlineEventContext opens a private serial connection for
+-// a requestor which alternates checked replies and native events.
++// a requestor alternating checked replies and events. It retains the selected
++// screen header instead of SetupBytes.
+ func NewConnDisplayInlineEventContext(ctx context.Context, display string) (*Conn, error) {
+-	conn, err := newConnDisplaySetupContext(ctx, display, &Conn{inlineResponses: true})
++	conn, err := newConnDisplaySetupContext(ctx, display, &Conn{inlineResponses: true, RootHeader: new([40]byte)})
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -448,9 +456,7 @@
+ 		// The caller owns both directions under writerMu. They retire
+ 		// together, without a queue or a separate sender goroutine.
+ 		c.doneSend = c.doneRead
+-		if !c.replyOnly {
+-			c.inlineReader = bufio.NewReaderSize(c.conn, 1024)
+-		} else if c.inlineReader == nil {
++		if c.inlineReader == nil {
+ 			c.inlineReader = bufio.NewReader(c.conn)
+ 		}
+ 		return c, nil
+diff --git a/xgb/context_abort_more_test.go b/xgb/context_abort_more_test.go
+--- a/xgb/context_abort_more_test.go
++++ b/xgb/context_abort_more_test.go
+@@ -172,6 +172,7 @@
+ 	Put32(body[4:], 0x1000000)
+ 	Put32(body[8:], 0x3ffff)
+ 	Put16(body[16:], 3)
++	Put16(body[18:], 4095)
+ 	body[20], body[21] = 2, 1
+ 	body[26], body[27] = 8, 255
+ 	body[first+39] = 1
+@@ -189,6 +190,9 @@
+ 	if err := c.readRootSetup(len(body)); err != nil {
+ 		t.Fatal(err)
+ 	}
++	if got := c.MaximumRequestLength(); got != 4095 {
++		t.Fatalf("request limit overwritten by root header: %d", got)
++	}
+ 	if c.RootKeycodes != [2]byte{8, 255} {
+ 		t.Fatalf("keycodes overwritten by root header: %v", c.RootKeycodes)
+ 	}
+@@ -378,3 +382,25 @@
+ 	_, err := peer.Write(wire[setup+5:])
+ 	return err
+ }
++
++func TestInlineEventRetainsSetupReadAhead(t *testing.T) {
++	client, server := net.Pipe()
++	defer server.Close()
++	defer client.Close()
++	prefix := []byte{34, 0, 0, 0, 1} // first five bytes of MappingNotify
++	reader := bufio.NewReader(bytes.NewReader(prefix))
++	if _, err := reader.Peek(len(prefix)); err != nil {
++		t.Fatal(err)
++	}
++	c, err := postNewConn(&Conn{conn: client, inlineResponses: true, inlineReader: reader})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer c.Abort()
++	if c.inlineReader.Buffered() != len(prefix) {
++		t.Fatal("lost partial event buffered alongside setup")
++	}
++	if got, err := c.inlineReader.Peek(len(prefix)); err != nil || !bytes.Equal(got, prefix) {
++		t.Fatalf("buffered event prefix = %x, %v", got, err)
++	}
++}

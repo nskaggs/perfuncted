@@ -1,0 +1,19 @@
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -229,8 +229,13 @@
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+-	setupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+-	defer cancel()
++	// Keep the caller's setup bound when it is already at least as strict.
++	setupCtx := ctx
++	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
++		var cancel context.CancelFunc
++		setupCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
++		defer cancel()
++	}
+ 	if err := c.connectContext(setupCtx, display); err != nil {
+ 		return nil, err
+ 	}

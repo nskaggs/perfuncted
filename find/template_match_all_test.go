@@ -156,18 +156,22 @@ func TestTemplateRetentionIncludesSuppressedHigherRankedCandidates(t *testing.T)
 func TestTemplateHeapRankTiesAndBoundedCapacity(t *testing.T) {
 	var heap templateRankHeap
 	for _, candidate := range []templateRank{
-		{confidence: .9, index: 8}, {confidence: .8, index: 3}, {confidence: .9, index: 2},
-		{confidence: 1, index: 9}, {confidence: 1, index: 1}, {confidence: .95, index: 4},
+		rankTemplate(10, 8), rankTemplate(20, 3), rankTemplate(10, 2),
+		rankTemplate(0, 9), rankTemplate(0, 1), rankTemplate(5, 4),
 	} {
-		heap = heap.pushTop(candidate, 3)
+		var err error
+		heap, err = heap.pushTop(context.Background(), candidate, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	if len(heap) != 3 {
 		t.Fatalf("retained = %v cap=%d", heap, cap(heap))
 	}
-	if err := heap.buildBestFirst(context.Background()); err != nil {
+	if err := heap.build(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
-	want := []templateRank{{confidence: 1, index: 1}, {confidence: 1, index: 9}, {confidence: .95, index: 4}}
+	want := []templateRank{rankTemplate(0, 1), rankTemplate(0, 9), rankTemplate(5, 4)}
 	for i, expected := range want {
 		var got templateRank
 		got, heap = heap.popBest()
@@ -177,12 +181,12 @@ func TestTemplateHeapRankTiesAndBoundedCapacity(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := heap.buildBestFirst(ctx); !errors.Is(err, context.Canceled) {
+	if err := heap.build(ctx, true); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled heap rebuild = %v", err)
 	}
 	big := make(templateRankHeap, 2049)
 	ctx = &templateCancelAtContext{Context: context.Background(), at: 1}
-	if err := big.buildBestFirst(ctx); !errors.Is(err, context.Canceled) {
+	if err := big.build(ctx, true); !errors.Is(err, context.Canceled) {
 		t.Fatalf("midbuild cancellation = %v", err)
 	}
 }
@@ -498,5 +502,96 @@ func templateCheckWithin(function string) bool {
 		if !more {
 			return false
 		}
+	}
+}
+
+func TestTemplateRankAtImageLimits(t *testing.T) {
+	const last = 16*1024*1024 - 1
+	const worst = 2 * 1024 * 1024 * 255 * 3 * 255
+	rank := rankTemplate(worst, last)
+	if rank.index() != last || rank.loss() != worst {
+		t.Fatalf("position=%d loss=%d", rank.index(), rank.loss())
+	}
+	if rankTemplate(worst-1, last) >= rankTemplate(worst, 0) || rankTemplate(worst, 0) >= rank {
+		t.Fatal("loss must precede scan order even at the capture limit")
+	}
+}
+
+func TestTemplateRankHeapFillsBeforeReplacement(t *testing.T) {
+	const limit = 4097
+	var initial [64]templateRank
+	heap := templateRankHeap(initial[:0])
+	for i := range limit {
+		var err error
+		heap, err = heap.pushTop(context.Background(), rankTemplate(1, i), limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cap(heap) != limit || heap[0] != rankTemplate(1, limit-1) {
+		t.Fatalf("full heap cap=%d worst=%v", cap(heap), heap[0])
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := heap[:limit-1].pushTop(ctx, rankTemplate(0, limit), limit); !errors.Is(err, context.Canceled) {
+		t.Fatalf("building canceled retention heap: %v", err)
+	}
+}
+
+func TestTemplateLossAcrossBlocks(t *testing.T) {
+	const count = 2*1024 + 1
+	pixels := make([]byte, 4*count)
+	samples := make([]templateSample, count)
+	for i := range samples {
+		samples[i] = templateSample{offset: i * 4, weight: 17}
+	}
+	// Nonzero loss in every block. The last sample must see the remaining
+	// budget, and equality must survive the pruning step.
+	samples[1023].r = 3
+	samples[1024].g = 5
+	samples[count-1].b = 7
+	const want = 17 * (3 + 5 + 7)
+	diff, rejected, err := templateCandidateDiff(context.Background(), pixels, 0, samples, want)
+	if err != nil || rejected || diff != want {
+		t.Fatalf("exact budget: diff=%d, rejected=%t, err=%v", diff, rejected, err)
+	}
+	if _, rejected, err = templateCandidateDiff(context.Background(), pixels, 0, samples, want-1); err != nil || !rejected {
+		t.Fatalf("exceeded budget: rejected=%t, err=%v", rejected, err)
+	}
+	ctx := &templateCancelAtContext{Context: context.Background(), at: 2}
+	if _, _, err = templateCandidateDiff(ctx, pixels, 0, samples, want); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation before final sample: %v", err)
+	}
+}
+
+func TestTemplateChannelDifference(t *testing.T) {
+	for a := 0; a <= 255; a++ {
+		for b := 0; b <= 255; b++ {
+			if got, want := templateChannelDiff(byte(a), byte(b)), abs(a-b); got != want {
+				t.Fatalf("difference of %d and %d = %d, want %d", a, b, got, want)
+			}
+		}
+	}
+}
+
+func TestLargeTemplateContrastPreservesMaskedLoss(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 48, 48))
+	ref := image.NewNRGBA(src.Bounds())
+	for i := 3; i < len(ref.Pix); i += 4 {
+		ref.Pix[i] = 255
+	}
+	for i := range 48 {
+		ref.Pix[i*4+3] = 0
+	}
+	ref.SetNRGBA(24, 24, color.NRGBA{R: 220, G: 206, A: 128})
+	src.SetNRGBA(24, 24, color.NRGBA{R: 219, G: 206, A: 255})
+	src.SetNRGBA(3, 0, color.NRGBA{R: 255, A: 255})
+	area := image.Rect(-24, 12, 0, 36)
+	const weight = 255*(48*47-1) + 128
+	score := 1 - float64(128)/float64(weight*765)
+	hits, err := MatchTemplatesInImage(context.Background(), src, area, ref, score, 2)
+	expected := TemplateMatch{Rect: area, Confidence: score}
+	if err != nil || len(hits) != 1 || hits[0] != expected {
+		t.Fatalf("got %v, %v, want %v", hits, err, expected)
 	}
 }

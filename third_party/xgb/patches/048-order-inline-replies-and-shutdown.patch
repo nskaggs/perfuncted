@@ -1,0 +1,505 @@
+diff --git a/xgb/cookie.go b/xgb/cookie.go
+--- a/xgb/cookie.go
++++ b/xgb/cookie.go
+@@ -106,22 +106,48 @@
+
+ // InlineReply is a completed checked reply with an owned wire frame.
+ type InlineReply struct {
+-	Frame []byte
+-	Err   error
++	Header  [32]byte
++	Payload []byte
++	Err     error
+ }
+
+-// InlineReadLimit bounds the connection-owned slots for a short checked batch.
++// InlineReadLimit bounds the number of replies for a short checked batch.
+ const InlineReadLimit = 6
+
++// The inline writer exclusively owns the socket through the last reply.
++// An idle connection needs only the next sequence and caller's results.
+ type inlineReadBatch struct {
+-	// Allow eight header bytes and 24 padded name bytes per startup atom.
+-	wire  [InlineReadLimit * 32]byte
+-	group checkedReplyGroup
+-	slots [InlineReadLimit]checkedReplySlot
++	next    uint16
++	void    bool
++	replies []InlineReply
+ }
+
+-// ReadInlineBatch runs a checked batch using connection-owned completion
+-// slots. Responses are drained and transferred before releasing the writer.
++// A successful void emits no reply. The next checked response fences it.
++// Only its own error can occupy its sequence number.
++func (b *inlineReadBatch) take(seq uint16, isError bool) *InlineReply {
++	if b.void {
++		b.void = false
++		if seq == b.next {
++			if !isError {
++				return nil
++			}
++		} else {
++			b.replies[0] = InlineReply{}
++			b.replies = b.replies[1:]
++			b.next++
++		}
++	}
++	if seq != b.next {
++		return nil
++	}
++	result := &b.replies[0]
++	b.next++
++	b.replies = b.replies[1:]
++	return result
++}
++
++// ReadInlineBatch runs a checked batch on an idle inline connection.
++// False leaves the requests unsubmitted for the regular dispatcher.
+ func (c *Conn) ReadInlineBatch(wire []byte, replies []InlineReply) bool {
+ 	return c.readInlineBatch(wire, replies, false)
+ }
+@@ -138,34 +164,19 @@
+ 	}
+ 	c.writerMu.Lock()
+ 	defer c.writerMu.Unlock()
+-	if c.inlineReads == nil {
+-		batch := new(inlineReadBatch)
+-		for i := range batch.slots {
+-			slot := &batch.slots[i]
+-			slot.group = &batch.group
+-			slot.cookie = Cookie{conn: c, batch: slot}
+-		}
+-		c.inlineReads = batch
++	// Previously queued requests still need the cookie dispatcher.
++	if len(c.cookieChan) != 0 {
++		return false
+ 	}
+-	batch := c.inlineReads
+-	batch.slots[0].void = firstVoid
+-	batch.group.remaining = len(replies)
+-	// Keep transient request builders off the heap when the socket writes.
+-	// The writer lock owns the buffer until the checked exchange finishes.
+-	requestBytes := append(batch.wire[:0], wire...)
+-	c.submitInlineLocked(&request{buf: requestBytes, batch: batch.slots[:len(replies)]})
+-	complete := batch.group.remaining == 0
+-	if !complete && !c.writesDone && !c.closeStarted.Load() {
++	if !c.writesDone && !c.closeStarted.Load() {
++		if c.exchangeInline(wire, replies, firstVoid) {
++			return true
++		}
+ 		c.finishInline()
+ 	}
++	// Never expose partial success after a lost fence or broken stream.
+ 	for i := range replies {
+-		slot := &batch.slots[i]
+-		if complete {
+-			replies[i] = InlineReply{Frame: slot.reply, Err: slot.err}
+-		} else {
+-			replies[i] = InlineReply{Err: io.EOF}
+-		}
+-		slot.reply, slot.err = nil, nil
++		replies[i] = InlineReply{Err: io.EOF}
+ 	}
+ 	return true
+ }
+@@ -299,3 +310,17 @@
+ 		return io.EOF
+ 	}
+ }
++
++// exchangeInline runs with the writer lock held and no queued cookies.
++// Both a request batch and the final shutdown barrier use this path.
++func (c *Conn) exchangeInline(wire []byte, replies []InlineReply, firstVoid bool) bool {
++	batch := inlineReadBatch{next: c.sequence + 1, void: firstVoid, replies: replies}
++	c.sequence += uint16(len(replies))
++	// Keep request builders on the stack. Reuse the storage for groups
++	// of up to six atoms with 24-byte padded names.
++	if c.inlineWire == nil {
++		c.inlineWire = new([InlineReadLimit * 32]byte)
++	}
++	request := append(c.inlineWire[:0], wire...)
++	return c.writeBuffer(request) == nil && c.readUntil(c.inlineReader, nil, false, &batch)
++}
+diff --git a/xgb/xgb.go b/xgb/xgb.go
+--- a/xgb/xgb.go
++++ b/xgb/xgb.go
+@@ -64,8 +64,8 @@
+ 	inlineResponses bool
+ 	RootKeycodes    [2]byte // Min and max keycodes when RootHeader is retained.
+ 	inlineReader    *bufio.Reader
+-	inlineEvents    []eventOrError   // protected by writerMu; used only by a serial event reader.
+-	inlineReads     *inlineReadBatch // protected by writerMu
++	inlineEvents    []eventOrError              // protected by writerMu; used only by a serial event reader.
++	inlineWire      *[InlineReadLimit * 32]byte // protected by writerMu
+ 	directWrites    atomic.Bool
+ 	closeStarted    atomic.Bool
+ 	writerMu        sync.Mutex
+@@ -266,6 +266,23 @@
+ 	if c == nil {
+ 		return
+ 	}
++	if !c.abortTransport() || c.inlineReader == nil {
++		return
++	}
++	// An idle inline connection has no reader to join. An active writer
++	// must finish its socket operation before we can retire its queues.
++	if c.writerMu.TryLock() {
++		if !c.writesDone {
++			c.finishInline()
++		}
++		c.writerMu.Unlock()
++	} else {
++		go c.closeInline(false)
++	}
++}
++
++func (c *Conn) abortTransport() bool {
++	first := false
+ 	c.abortOnce.Do(func() {
+ 		c.abortMu.Lock()
+ 		stop := c.stopAbort
+@@ -279,10 +296,9 @@
+ 		if c.conn != nil {
+ 			_ = c.conn.Close()
+ 		}
+-		if c.inlineReader != nil {
+-			go c.closeInline(false)
+-		}
++		first = true
+ 	})
++	return first
+ }
+
+ // NewConnNet is just like NewConn (see closing instructions), but allows a specific net.Conn
+@@ -388,11 +404,11 @@
+ 	if c.replyOnly || c.inlineResponses {
+ 		cookieCapacity, requestCapacity = 64, 1
+ 	}
+-	if c.inlineResponses {
+-		// A checked inline batch drains before the next writer enters.
+-		cookieCapacity = InlineReadLimit + 1
++	// Direct checked batches do not queue cookies. Allocate the inline
++	// queue only for a request that uses the cookie dispatcher.
++	if !c.inlineResponses {
++		c.cookieChan = make(chan *Cookie, cookieCapacity)
+ 	}
+-	c.cookieChan = make(chan *Cookie, cookieCapacity)
+ 	c.xidMax = c.setupResourceIdMask
+ 	c.doneRead = make(chan struct{})
+ 	c.aborted = make(chan struct{})
+@@ -714,7 +730,11 @@
+ 	// Only the inline writer consumes this queue, under writerMu. Grow it
+ 	// before a wider batch or pending voids would force an earlier fence.
+ 	if c.inlineResponses && cap(c.cookieChan) < inlineCookieCapacity && len(c.cookieChan)+count >= cap(c.cookieChan) {
+-		larger := make(chan *Cookie, inlineCookieCapacity)
++		size := inlineCookieCapacity
++		if c.cookieChan == nil && count <= InlineReadLimit {
++			size = InlineReadLimit + 1
++		}
++		larger := make(chan *Cookie, size)
+ 		for len(c.cookieChan) > 0 {
+ 			larger <- <-c.cookieChan
+ 		}
+@@ -789,7 +809,7 @@
+ 	if err := c.writeBuffer(c.getInputFocusRequest()); err != nil {
+ 		return err
+ 	}
+-	if c.inlineReader != nil && !c.readUntil(c.inlineReader, cookie, false) {
++	if c.inlineReader != nil && !c.readUntil(c.inlineReader, cookie, false, nil) {
+ 		return io.ErrUnexpectedEOF
+ 	}
+ 	cookie.Reply() // wait for the buffer to clear
+@@ -896,11 +916,11 @@
+ 	defer c.conn.Close()
+ 	defer close(c.doneRead)
+
+-	c.readUntil(reader, nil, false)
++	c.readUntil(reader, nil, false, nil)
+ 	releaseRootReader(reader)
+ }
+
+-func (c *Conn) readUntil(reader *bufio.Reader, until *Cookie, untilEvent bool) bool {
++func (c *Conn) readUntil(reader *bufio.Reader, until *Cookie, untilEvent bool, batch *inlineReadBatch) bool {
+ 	for {
+ 		if untilEvent && len(c.inlineEvents) != 0 {
+ 			return true
+@@ -956,6 +976,16 @@
+ 		var err Error
+ 		var seq uint16
+ 		var replyBytes []byte
++		if batch != nil && wireType <= 1 {
++			dst := batch.take(Get16(header[2:]), wireType == 0)
++			if dst == nil || !c.readInlineResponse(reader, header, frameSize, dst) {
++				return false
++			}
++			if len(batch.replies) == 0 {
++				return true
++			}
++			continue
++		}
+ 		// Resolve large replies before allocating the frame. On a private
+ 		// reply-only connection we also know which smaller replies have
+ 		// a consumer ready to read the payload from the socket buffer.
+@@ -1121,6 +1151,42 @@
+ 	}
+ }
+
++// The header is already buffered. Store it in the caller's result and
++// allocate only the variable payload. Error decoders own their input.
++func (c *Conn) readInlineResponse(reader *bufio.Reader, header []byte, size int, dst *InlineReply) bool {
++	select {
++	case <-c.aborted:
++		return false
++	default:
++	}
++	if header[0] == 0 {
++		decode := c.errorDecoder(int(header[1]))
++		if decode == nil {
++			return false
++		}
++		frame := append([]byte(nil), header...)
++		_, _ = reader.Discard(32)
++		*dst = InlineReply{Err: decode(frame)}
++		return true
++	}
++	*dst = InlineReply{Header: [32]byte(header)}
++	// Copy a complete buffered payload before advancing to the next frame.
++	if size <= reader.Buffered() {
++		frame, _ := reader.Peek(size)
++		dst.Payload = bytes.Clone(frame[32:])
++		_, _ = reader.Discard(size)
++		return true
++	}
++	_, _ = reader.Discard(32)
++	payload, err := readResponseFrame(reader, size-32)
++	if err != nil {
++		c.reportTruncatedFrame("reply", err)
++		return false
++	}
++	dst.Payload = payload
++	return true
++}
++
+ func readResponseFrame(reader io.Reader, size int) ([]byte, error) {
+ 	frame := make([]byte, size)
+ 	_, err := io.ReadFull(reader, frame)
+@@ -1211,7 +1277,7 @@
+ 			c.writerMu.Lock()
+ 		}
+ 		defer c.writerMu.Unlock()
+-		if !c.writesDone && !c.readUntil(c.inlineReader, nil, true) {
++		if !c.writesDone && !c.readUntil(c.inlineReader, nil, true, nil) {
+ 			c.finishInline()
+ 		}
+ 		return c.takeInlineEvent()
+@@ -1309,7 +1375,7 @@
+ 	if len(req.batch) != 0 {
+ 		last = &req.batch[len(req.batch)-1].cookie
+ 	}
+-	if (last.replyChan != nil || last.batch != nil) && !c.readUntil(c.inlineReader, last, false) {
++	if (last.replyChan != nil || last.batch != nil) && !c.readUntil(c.inlineReader, last, false, nil) {
+ 		c.finishInline()
+ 	}
+ }
+@@ -1321,7 +1387,12 @@
+ 		return
+ 	}
+ 	if graceful {
+-		_ = c.noop()
++		if len(c.cookieChan) == 0 {
++			var fence [1]InlineReply
++			c.exchangeInline(c.getInputFocusRequest(), fence[:], false)
++		} else {
++			_ = c.noop()
++		}
+ 	}
+ 	c.finishInline()
+ }
+@@ -1330,10 +1401,12 @@
+ 	c.writesDone = true
+ 	// writerMu protects the last read. Subsequent submissions see writesDone.
+ 	releaseRootReader(c.inlineReader)
+-	c.Abort()
++	c.abortTransport()
+ 	close(c.doneRead)
+ 	c.closeEvents()
+-	close(c.cookieChan)
++	if c.cookieChan != nil {
++		close(c.cookieChan)
++	}
+ }
+
+ // ReadInlinePointer performs one core pointer query on an idle inline
+diff --git a/xgb/xproto/property_batch.go b/xgb/xproto/property_batch.go
+--- a/xgb/xproto/property_batch.go
++++ b/xgb/xproto/property_batch.go
+@@ -53,7 +53,7 @@
+ 	if r.Err != nil {
+ 		return nil, r.Err
+ 	}
+-	return getGeometryReply(r.Frame), nil
++	return getGeometryReply(r.Header[:]), nil
+ }
+
+ const InlinePropertyReadLimit = xgb.InlineReadLimit - 1
+@@ -123,7 +123,7 @@
+ 		var result CompletedProperty
+ 		result.err = replies[i].Err
+ 		if result.err == nil {
+-			result.err = decodePropertyReply(replies[i].Frame, &result.reply)
++			result.err = decodePropertyReply(replies[i].Header[:], replies[i].Payload, &result.reply)
+ 		}
+ 		dst[i] = result
+ 	}
+diff --git a/xgb/xproto/serial.go b/xgb/xproto/serial.go
+--- a/xgb/xproto/serial.go
++++ b/xgb/xproto/serial.go
+@@ -26,13 +26,13 @@
+ 		return GetPropertyReply{}, err
+ 	}
+ 	var decoded GetPropertyReply
+-	if err := decodePropertyReply(reply, &decoded); err != nil {
++	if err := decodePropertyReply(reply, reply[32:], &decoded); err != nil {
+ 		return GetPropertyReply{}, err
+ 	}
+ 	return decoded, nil
+ }
+
+-// InternAtomsInline uses the connection's checked reply slots for short
++// InternAtomsInline uses the caller's checked results for short
+ // startup batches. False means no request was submitted.
+ func InternAtomsInline(c *xgb.Conn, names []string, atoms []Atom) (bool, error) {
+ 	if !c.IsInline() || len(names) > xgb.InlineReadLimit {
+@@ -47,7 +47,7 @@
+ 		if err := replies[i].Err; err != nil {
+ 			return true, fmt.Errorf("intern atom %q: %w", name, err)
+ 		}
+-		atoms[i] = Atom(xgb.Get32(replies[i].Frame[8:]))
++		atoms[i] = Atom(xgb.Get32(replies[i].Header[8:]))
+ 	}
+ 	return true, nil
+ }
+diff --git a/xgb/xproto/xproto.go b/xgb/xproto/xproto.go
+--- a/xgb/xproto/xproto.go
++++ b/xgb/xproto/xproto.go
+@@ -9902,13 +9902,13 @@
+ // getPropertyReply reads a byte slice into a GetPropertyReply value.
+ func getPropertyReply(buf []byte) (*GetPropertyReply, error) {
+ 	v := new(GetPropertyReply)
+-	if err := decodePropertyReply(buf, v); err != nil {
++	if err := decodePropertyReply(buf, buf[32:], v); err != nil {
+ 		return nil, err
+ 	}
+ 	return v, nil
+ }
+
+-func decodePropertyReply(buf []byte, v *GetPropertyReply) error {
++func decodePropertyReply(buf, payload []byte, v *GetPropertyReply) error {
+ 	b := 1 // skip reply determinant
+
+ 	v.Format = buf[b]
+@@ -9927,9 +9927,6 @@
+ 	b += 4
+
+ 	v.ValueLen = xgb.Get32(buf[b:])
+-	b += 4
+-
+-	b += 12 // padding
+
+ 	switch v.Format {
+ 	case 0:
+@@ -9941,12 +9938,12 @@
+ 		return fmt.Errorf("X11 GetProperty: invalid format %d", v.Format)
+ 	}
+ 	length := uint64(v.ValueLen) * uint64(v.Format/8)
+-	if length > uint64(len(buf)-b) {
++	if length > uint64(len(payload)) {
+ 		return fmt.Errorf("X11 GetProperty: property value exceeds reply length")
+ 	}
+ 	// Each reply owns its frame. Limit capacity so appending cannot alter padding.
+-	end := b + int(length)
+-	v.Value = buf[b:end:end]
++	end := int(length)
++	v.Value = payload[:end:end]
+ 	return nil
+ }
+
+diff --git a/xgb/sync.go b/xgb/sync.go
+--- a/xgb/sync.go
++++ b/xgb/sync.go
+@@ -14,8 +14,8 @@
+ // CheckVoidRequest sends a void request followed by its GetInputFocus fence
+ // in the same write, then returns the checked request or fence error.
+ func (c *Conn) CheckVoidRequest(buf []byte) error {
+-	// Inline clients already have checked slots and wire storage for
+-	// their reads. The last reply fences the preceding void request.
++	// Inline clients reuse the wire buffer for both requests.
++	// The last reply fences the preceding void request.
+ 	var replies [2]InlineReply
+ 	wire := append(buf, c.getInputFocusRequest()...)
+ 	if c.ReadInlineBatchAfterVoid(wire, replies[:]) {
+diff --git a/xgb/mixed_writes_test.go b/xgb/mixed_writes_test.go
+--- a/xgb/mixed_writes_test.go
++++ b/xgb/mixed_writes_test.go
+@@ -331,3 +331,60 @@
+ 		t.Fatalf("pending void: %v", err)
+ 	}
+ }
++
++func TestInlineVoidAcrossSequenceWrap(t *testing.T) {
++	for _, mode := range []string{"complete", "missing", "partial", "unexpected-void-reply"} {
++		t.Run(mode, func(t *testing.T) {
++			client, server := net.Pipe()
++			defer server.Close()
++			if err := server.SetDeadline(time.Now().Add(time.Second)); err != nil {
++				t.Fatal(err)
++			}
++			c, err := postNewConn(&Conn{conn: client, inlineResponses: true, replyOnly: true, sequence: 65534})
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer c.Abort()
++			version := c.TrackProperties(42, 88)
++			go func() {
++				defer server.Close()
++				var request [12]byte
++				if _, err := io.ReadFull(server, request[:]); err != nil {
++					return
++				}
++				// A property change may arrive between the void and its fence.
++				var packet [96]byte
++				packet[0] = 28
++				Put32(packet[4:], 42)
++				Put32(packet[8:], 88)
++				packet[32], packet[64] = 1, 1
++				Put16(packet[66:], 1)
++				wire := packet[:]
++				switch mode {
++				case "missing":
++					wire = append(packet[:32], packet[64:]...)
++				case "partial":
++					wire = packet[:95]
++				case "unexpected-void-reply":
++					Put16(packet[34:], 65535)
++				}
++				_, _ = server.Write(wire)
++			}()
++			var results [3]InlineReply
++			if !c.ReadInlineBatchAfterVoid([]byte{127, 0, 1, 0, 43, 0, 1, 0, 43, 0, 1, 0}, results[:]) || version.Current() != 1 {
++				t.Fatal("missing checked batch or property change")
++			}
++			for i, result := range results {
++				if mode != "complete" {
++					if !errors.Is(result.Err, io.EOF) {
++						t.Fatalf("partial result at %d, error %v", i, result.Err)
++					}
++					continue
++				}
++				if result.Err != nil || i > 0 && (result.Header[0] != 1 || Get16(result.Header[2:]) != uint16(i-1)) {
++					t.Fatalf("reply %d = %+v", i, result)
++				}
++			}
++		})
++	}
++}

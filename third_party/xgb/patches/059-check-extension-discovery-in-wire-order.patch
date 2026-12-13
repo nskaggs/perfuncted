@@ -1,0 +1,339 @@
+diff --git a/xgb/bigreq/bigreq.go b/xgb/bigreq/bigreq.go
+--- a/xgb/bigreq/bigreq.go
++++ b/xgb/bigreq/bigreq.go
+@@ -13,7 +13,7 @@
+
+ // Init must be called before using the BIG-REQUESTS extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 12, "BIG-REQUESTS").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/composite/composite.go b/xgb/composite/composite.go
+--- a/xgb/composite/composite.go
++++ b/xgb/composite/composite.go
+@@ -14,7 +14,7 @@
+
+ // Init must be called before using the Composite extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 9, "Composite").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/damage/damage.go b/xgb/damage/damage.go
+--- a/xgb/damage/damage.go
++++ b/xgb/damage/damage.go
+@@ -22,7 +22,7 @@
+
+ // Init must be called before using the DAMAGE extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 6, "DAMAGE").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/dpms/dpms.go b/xgb/dpms/dpms.go
+--- a/xgb/dpms/dpms.go
++++ b/xgb/dpms/dpms.go
+@@ -13,7 +13,7 @@
+
+ // Init must be called before using the DPMS extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 4, "DPMS").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/dri2/dri2.go b/xgb/dri2/dri2.go
+--- a/xgb/dri2/dri2.go
++++ b/xgb/dri2/dri2.go
+@@ -18,7 +18,7 @@
+
+ // Init must be called before using the DRI2 extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 4, "DRI2").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/ge/ge.go b/xgb/ge/ge.go
+--- a/xgb/ge/ge.go
++++ b/xgb/ge/ge.go
+@@ -13,7 +13,7 @@
+
+ // Init must be called before using the Generic Event Extension extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 23, "Generic Event Extension").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/glx/glx.go b/xgb/glx/glx.go
+--- a/xgb/glx/glx.go
++++ b/xgb/glx/glx.go
+@@ -36,7 +36,7 @@
+
+ // Init must be called before using the GLX extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 3, "GLX").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/randr/randr.go b/xgb/randr/randr.go
+--- a/xgb/randr/randr.go
++++ b/xgb/randr/randr.go
+@@ -26,7 +26,7 @@
+
+ // Init must be called before using the RANDR extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 5, "RANDR").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/record/record.go b/xgb/record/record.go
+--- a/xgb/record/record.go
++++ b/xgb/record/record.go
+@@ -17,7 +17,7 @@
+
+ // Init must be called before using the RECORD extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 6, "RECORD").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/render/render.go b/xgb/render/render.go
+--- a/xgb/render/render.go
++++ b/xgb/render/render.go
+@@ -21,7 +21,7 @@
+
+ // Init must be called before using the RENDER extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 6, "RENDER").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/res/res.go b/xgb/res/res.go
+--- a/xgb/res/res.go
++++ b/xgb/res/res.go
+@@ -13,7 +13,7 @@
+
+ // Init must be called before using the X-Resource extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 10, "X-Resource").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/screensaver/screensaver.go b/xgb/screensaver/screensaver.go
+--- a/xgb/screensaver/screensaver.go
++++ b/xgb/screensaver/screensaver.go
+@@ -17,7 +17,7 @@
+
+ // Init must be called before using the MIT-SCREEN-SAVER extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 16, "MIT-SCREEN-SAVER").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/shape/shape.go b/xgb/shape/shape.go
+--- a/xgb/shape/shape.go
++++ b/xgb/shape/shape.go
+@@ -17,7 +17,7 @@
+
+ // Init must be called before using the SHAPE extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 5, "SHAPE").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/shm/shm.go b/xgb/shm/shm.go
+--- a/xgb/shm/shm.go
++++ b/xgb/shm/shm.go
+@@ -21,7 +21,7 @@
+
+ // Init must be called before using the MIT-SHM extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 7, "MIT-SHM").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/xcmisc/xcmisc.go b/xgb/xcmisc/xcmisc.go
+--- a/xgb/xcmisc/xcmisc.go
++++ b/xgb/xcmisc/xcmisc.go
+@@ -13,7 +13,7 @@
+
+ // Init must be called before using the XC-MISC extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 7, "XC-MISC").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/xevie/xevie.go b/xgb/xevie/xevie.go
+--- a/xgb/xevie/xevie.go
++++ b/xgb/xevie/xevie.go
+@@ -13,7 +13,7 @@
+
+ // Init must be called before using the XEVIE extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 5, "XEVIE").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/xf86dri/xf86dri.go b/xgb/xf86dri/xf86dri.go
+--- a/xgb/xf86dri/xf86dri.go
++++ b/xgb/xf86dri/xf86dri.go
+@@ -13,7 +13,7 @@
+
+ // Init must be called before using the XFree86-DRI extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 11, "XFree86-DRI").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/xf86vidmode/xf86vidmode.go b/xgb/xf86vidmode/xf86vidmode.go
+--- a/xgb/xf86vidmode/xf86vidmode.go
++++ b/xgb/xf86vidmode/xf86vidmode.go
+@@ -23,7 +23,7 @@
+
+ // Init must be called before using the XFree86-VidModeExtension extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 24, "XFree86-VidModeExtension").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/xfixes/xfixes.go b/xgb/xfixes/xfixes.go
+--- a/xgb/xfixes/xfixes.go
++++ b/xgb/xfixes/xfixes.go
+@@ -24,7 +24,7 @@
+
+ // Init must be called before using the XFIXES extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 6, "XFIXES").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/xgbgen/context.go b/xgb/xgbgen/context.go
+--- a/xgb/xgbgen/context.go
++++ b/xgb/xgbgen/context.go
+@@ -105,8 +105,7 @@
+ 		c.Putln("// Init must be called before using the %s extension.",
+ 			xname)
+ 		c.Putln("func Init(c *xgb.Conn) error {")
+-		c.Putln("reply, err := xproto.QueryExtension(c, %d, \"%s\").Reply()",
+-			len(xname), xname)
++		c.Putln("reply, err := xproto.LookupExtension(c, extension.Name)")
+ 		c.Putln("switch {")
+ 		c.Putln("case err != nil:")
+ 		c.Putln("return err")
+diff --git a/xgb/xinerama/xinerama.go b/xgb/xinerama/xinerama.go
+--- a/xgb/xinerama/xinerama.go
++++ b/xgb/xinerama/xinerama.go
+@@ -13,7 +13,7 @@
+
+ // Init must be called before using the XINERAMA extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 8, "XINERAMA").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/xprint/xprint.go b/xgb/xprint/xprint.go
+--- a/xgb/xprint/xprint.go
++++ b/xgb/xprint/xprint.go
+@@ -23,7 +23,7 @@
+
+ // Init must be called before using the XpExtension extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 11, "XpExtension").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/xselinux/xselinux.go b/xgb/xselinux/xselinux.go
+--- a/xgb/xselinux/xselinux.go
++++ b/xgb/xselinux/xselinux.go
+@@ -13,7 +13,7 @@
+
+ // Init must be called before using the SELinux extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 7, "SELinux").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/xtest/xtest.go b/xgb/xtest/xtest.go
+--- a/xgb/xtest/xtest.go
++++ b/xgb/xtest/xtest.go
+@@ -13,7 +13,7 @@
+
+ // Init must be called before using the XTEST extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 5, "XTEST").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/xv/xv.go b/xgb/xv/xv.go
+--- a/xgb/xv/xv.go
++++ b/xgb/xv/xv.go
+@@ -25,7 +25,7 @@
+
+ // Init must be called before using the XVideo extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 6, "XVideo").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/xvmc/xvmc.go b/xgb/xvmc/xvmc.go
+--- a/xgb/xvmc/xvmc.go
++++ b/xgb/xvmc/xvmc.go
+@@ -14,7 +14,7 @@
+
+ // Init must be called before using the XVideo-MotionCompensation extension.
+ func Init(c *xgb.Conn) error {
+-	reply, err := xproto.QueryExtension(c, 25, "XVideo-MotionCompensation").Reply()
++	reply, err := xproto.LookupExtension(c, extension.Name)
+ 	switch {
+ 	case err != nil:
+ 		return err
+diff --git a/xgb/xproto/extension.go b/xgb/xproto/extension.go
+new file mode 100644
+--- /dev/null
++++ b/xgb/xproto/extension.go
+@@ -0,0 +1,21 @@
++package xproto
++
++import "github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
++
++// LookupExtension returns the checked reply for a generated extension name.
++// Setup waits for this answer before issuing any extension requests.
++func LookupExtension(c *xgb.Conn, name string) (*QueryExtensionReply, error) {
++	wire := queryExtensionRequest(c, uint16(len(name)), name)
++	var replies [1]xgb.InlineReply
++	if c.ReadInlineBatch(wire, replies[:]) {
++		if err := replies[0].Err; err != nil {
++			return nil, err
++		}
++		return queryExtensionReply(replies[0].Header[:]), nil
++	}
++	// Earlier cookies still need the dispatcher. A declined inline batch
++	// has not submitted the request, so send the same frame exactly once.
++	cookie := c.NewCookie(true, true)
++	c.WriteCheckedRequest(wire, cookie)
++	return (QueryExtensionCookie{cookie}).Reply()
++}

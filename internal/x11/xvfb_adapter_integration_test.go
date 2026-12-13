@@ -255,6 +255,7 @@ func checkInlineReplies(t *testing.T, display string, oracle *XgbConnection) {
 	}
 	defer inline.Close()
 	checkInlineConfigure(t, inline, oracle)
+	checkInlinePointer(t, inline, oracle)
 	names := [...]string{"_NET_CLIENT_LIST", "_NET_FRAME_EXTENTS", "_NET_WM_PID", "_MOTIF_WM_HINTS", "_NET_SUPPORTED", "_NET_MOVERESIZE_WINDOW", "_NET_WM_STATE"}
 	for _, batch := range [][]string{names[:6], names[:], names[3:]} {
 		var got [len(names)]xproto.Atom
@@ -299,6 +300,34 @@ func checkInlineReplies(t *testing.T, display string, oracle *XgbConnection) {
 	}
 }
 
+// A pending error must be consumed by its own cookie. The page after it
+// and the subsequent direct page each retain their own payload.
+func checkPropertyPages(t *testing.T, inline, oracle *XgbConnection, id xproto.Window) {
+	t.Helper()
+	data := []byte("abcdefghijklm")
+	if err := xproto.ChangePropertyChecked(oracle.conn, xproto.PropModeReplace, id, xproto.AtomWmName, xproto.AtomString, 8, uint32(len(data)), data).Check(); err != nil {
+		t.Fatal(err)
+	}
+	r := xproto.PropertyRead{Window: id, Property: xproto.AtomWmName, Type: xproto.AtomString, Length: 2}
+	pending := xproto.MapWindowChecked(inline.conn, 0)
+	first, err := inline.ReadPropertyPage(r, 1)
+	if err != nil || first == nil || first.BytesAfter != 1 || string(first.Value) != "efghijkl" {
+		t.Fatalf("queued property page = %+v (%v)", first, err)
+	}
+	if _, ok := errors.AsType[xproto.WindowError](pending.Check()); !ok {
+		t.Fatal("lost pending window error")
+	}
+	for _, conn := range []*XgbConnection{inline, oracle} {
+		if _, readErr := conn.ReadPropertyPage(r, 4); readErr == nil {
+			t.Fatal("accepted offset past end")
+		}
+		last, readErr := conn.ReadPropertyPage(r, 3)
+		if readErr != nil || last == nil || last.BytesAfter != 0 || string(last.Value) != "m" || string(first.Value) != "efghijkl" {
+			t.Fatalf("final property page = %+v after %+v (%v)", last, first, readErr)
+		}
+	}
+}
+
 // Reuse the first checked slot for both void requests and ordinary replies.
 func checkInlineConfigure(t *testing.T, inline, oracle *XgbConnection) {
 	t.Helper()
@@ -331,6 +360,7 @@ func checkInlineConfigure(t *testing.T, inline, oracle *XgbConnection) {
 	if got, readErr := oracle.GetGeometry(xproto.Drawable(id)).Reply(); readErr != nil || got == nil || got.Width != 140 || got.Height != 110 {
 		t.Fatalf("independent geometry after checked resize = %+v, %v", got, readErr)
 	}
+	checkPropertyPages(t, inline, oracle, id)
 	if destroyErr := xproto.DestroyWindowChecked(oracle.conn, id).Check(); destroyErr != nil {
 		t.Fatal(destroyErr)
 	}
@@ -338,5 +368,26 @@ func checkInlineConfigure(t *testing.T, inline, oracle *XgbConnection) {
 		t.Fatal("destroyed window accepted")
 	} else if _, ok := errors.AsType[xproto.WindowError](checkErr); !ok {
 		t.Fatalf("destroyed window returned %T, want BadWindow", checkErr)
+	}
+}
+
+func checkInlinePointer(t *testing.T, inline, oracle *XgbConnection) {
+	t.Helper()
+	root := oracle.DefaultScreen().Root
+	if err := inline.SendInputChecked(root, xproto.MotionNotify, 0, 23, 37); err == nil {
+		t.Fatal("motion succeeded before XTEST initialization")
+	}
+	if err := inline.InitXTest(); err != nil {
+		return // This X server may lack XTEST.
+	}
+	if err := inline.SendInputChecked(^xproto.Window(0), xproto.MotionNotify, 0, 23, 37); err == nil {
+		t.Fatal("missing XTEST error for invalid root")
+	}
+	if err := inline.SendInputChecked(root, xproto.MotionNotify, 0, 151, 19); err != nil {
+		t.Fatal(err)
+	}
+	q, err := oracle.QueryPointer(root).Reply()
+	if err != nil || q == nil || !q.SameScreen || q.Root != root || q.RootX != 151 || q.RootY != 19 {
+		t.Fatalf("pointer after checked motion = %+v, %v", q, err)
 	}
 }

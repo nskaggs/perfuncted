@@ -8,7 +8,6 @@ This code is largely unmodified from the original XGB package that I forked.
 */
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +18,11 @@ import (
 	"strings"
 	"time"
 )
+
+type displayTransport interface {
+	io.ReadWriteCloser
+	SetDeadline(time.Time) error
+}
 
 // connect connects to the X server given in the 'display' string,
 // and does all the necessary setup handshaking.
@@ -37,41 +41,90 @@ func (c *Conn) connect(display string) error {
 
 // connectContext keeps the original authentication/setup implementation but
 // interrupts the setup socket on cancellation or a fixed deadline.
-func (c *Conn) connectContext(ctx context.Context, display string) error {
-	if err := c.dialContext(ctx, display); err != nil {
+func (c *Conn) connectContext(ctx context.Context, display string, check PeerCheck, bind AbortBinder, initBackend func(*Conn) error) error {
+	// Keep the caller's setup bound when it is already at least as strict.
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
+	dialCtx := ctx
+	if check != nil {
+		// Bound the local identity probe independently of the setup deadline.
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > time.Second {
+			var cancel context.CancelFunc
+			dialCtx, cancel = context.WithTimeout(ctx, time.Second)
+			defer cancel()
+		}
+	}
+	if err := c.dialContext(dialCtx, display); err != nil {
 		return err
 	}
-	return c.handshakeContext(ctx)
+	// A peer check must run on this socket before sending X11 setup data.
+	if check != nil {
+		if err := check(c.conn); err != nil {
+			_ = c.conn.Close()
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		_ = c.conn.Close()
+		return err
+	}
+	return c.handshakeContext(ctx, bind, initBackend)
 }
 
-// handshakeContext runs the bounded setup over an already established socket.
-func (c *Conn) handshakeContext(ctx context.Context) error {
-	stop := context.AfterFunc(ctx, func() { _ = c.conn.Close() })
+func (c *Conn) interruptSetup() {
+	if c.backendReady.Load() {
+		c.Abort()
+	} else {
+		_ = c.conn.Close()
+	}
+}
+
+func (c *Conn) handshakeContext(ctx context.Context, bind AbortBinder, initBackend func(*Conn) error) error {
+	// Before postNewConn publishes the queues only the socket can be closed.
+	// Keep the same cancellation registration through backend initialization.
+	var stop func() bool
+	if bind == nil || !bind(ctx, c.interruptSetup) {
+		stop = context.AfterFunc(ctx, c.interruptSetup)
+	}
+	err := c.handshake(ctx)
+	if err == nil && initBackend != nil {
+		if _, err = postNewConn(c); err == nil {
+			c.backendReady.Store(true)
+			if ctx.Err() == nil {
+				err = initBackend(c)
+			}
+		}
+	}
+	if stop != nil {
+		stop()
+	}
+	if canceled := ctx.Err(); canceled != nil {
+		err = canceled
+	}
+	if err != nil {
+		c.interruptSetup()
+	}
+	return err
+}
+
+func (c *Conn) handshake(ctx context.Context) error {
 	deadline, _ := ctx.Deadline()
 	if err := c.conn.SetDeadline(deadline); err != nil {
-		stop()
-		_ = c.conn.Close()
 		return err
 	}
 	err := c.postConnect("")
-	stop()
 	_ = c.conn.SetDeadline(time.Time{})
 	if err != nil {
-		_ = c.conn.Close()
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
 		var timedOut net.Error
 		if errors.As(err, &timedOut) && timedOut.Timeout() {
 			return context.DeadlineExceeded
 		}
 		return err
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		_ = c.conn.Close()
-		return ctxErr
-	}
-	return nil
+	return ctx.Err()
 }
 
 // connect init from to the net.Conn,
@@ -90,13 +143,17 @@ func (c *Conn) connectNetWithCookieHex(netConn net.Conn, cookieHex string) error
 
 // do the postConnect action after Conn get it's underly net.Conn
 func (c *Conn) postConnect(cookieHex string) error {
-	// Get authentication data
+	// Stage the selected cookie directly in its final slot. The only
+	// supported setup messages are unauthenticated or MIT-MAGIC-COOKIE-1.
+	const paddedNameSize = (len(magicCookieName) + 3) &^ 3
+	const cookieOffset = 12 + paddedNameSize
+	var request [cookieOffset + 16]byte
 	var authName string
 	var authData []byte
 	var err error
 
 	if cookieHex == "" {
-		authName, authData, err = readAuthority(c.host, c.display)
+		authName, authData, err = readAuthority(c.host, c.display, request[cookieOffset:])
 	} else {
 		authName, authData, err = readAuthorityFromCookieHex(cookieHex)
 		if err != nil {
@@ -116,11 +173,11 @@ func (c *Conn) postConnect(cookieHex string) error {
 	}
 
 	// Assume that the authentication protocol is "MIT-MAGIC-COOKIE-1".
-	if !noauth && (authName != "MIT-MAGIC-COOKIE-1" || len(authData) != 16) {
+	if !noauth && (authName != magicCookieName || len(authData) != 16) {
 		return errors.New("unsupported auth protocol " + authName)
 	}
 
-	buf := make([]byte, 12+Pad(len(authName))+Pad(len(authData)))
+	buf := request[:12+Pad(len(authName))+Pad(len(authData))]
 	buf[0] = 0x6c
 	buf[1] = 0
 	Put16(buf[2:], 11)
@@ -130,14 +187,14 @@ func (c *Conn) postConnect(cookieHex string) error {
 	Put16(buf[10:], 0)
 	copy(buf[12:], []byte(authName))
 	copy(buf[12+Pad(len(authName)):], authData)
-	if _, err = c.conn.Write(buf); err != nil {
+	if err = c.writeBuffer(buf); err != nil {
 		return err
 	}
 
 	var head []byte
 	var input io.Reader = c.conn
 	if c.RootHeader != nil {
-		c.inlineReader = bufio.NewReaderSize(c.conn, 2048)
+		c.inlineReader = takeRootReader(c.conn)
 		input = c.inlineReader
 		head = c.RootHeader[:8]
 	} else {
@@ -162,17 +219,17 @@ func (c *Conn) postConnect(cookieHex string) error {
 		}
 		return c.readRootSetup(int(dataLen) * 4)
 	}
-	buf = make([]byte, int(dataLen)*4+8, int(dataLen)*4+8)
-	copy(buf, head)
-	if _, err = io.ReadFull(input, buf[8:]); err != nil {
+	reply := make([]byte, int(dataLen)*4+8)
+	copy(reply, head)
+	if _, err = io.ReadFull(input, reply[8:]); err != nil {
 		return err
 	}
 
 	if code == 0 {
-		if reasonLen > len(buf)-8 {
+		if reasonLen > len(reply)-8 {
 			return io.ErrUnexpectedEOF
 		}
-		reason := buf[8 : 8+reasonLen]
+		reason := reply[8 : 8+reasonLen]
 		return fmt.Errorf("x protocol authentication refused: %s",
 			string(reason))
 	}
@@ -180,11 +237,11 @@ func (c *Conn) postConnect(cookieHex string) error {
 	// Unfortunately, it isn't really feasible to read the setup bytes here,
 	// since the code to do so is in a different package.
 	// Users must call 'xproto.Setup(X)' to get the setup info.
-	c.SetupBytes = buf
+	c.SetupBytes = reply
 
 	// But also read stuff that we *need* to get started.
-	c.setupResourceIdBase = Get32(buf[12:])
-	c.setupResourceIdMask = Get32(buf[16:])
+	c.setupResourceIdBase = Get32(reply[12:])
+	c.setupResourceIdMask = Get32(reply[16:])
 
 	return nil
 }
@@ -251,23 +308,38 @@ func (c *Conn) dialContext(ctx context.Context, display string) error {
 	}
 
 	// Connect to server
-	if len(socket) != 0 {
-		c.conn, err = (&net.Dialer{}).DialContext(ctx, "unix", socket+":"+c.display)
-	} else if len(c.host) != 0 && c.host != "unix" {
+	if socket == "" && c.host != "" && c.host != "unix" {
 		if protocol == "" {
 			protocol = "tcp"
 		}
 		c.conn, err = (&net.Dialer{}).DialContext(ctx, protocol,
 			c.host+":"+strconv.Itoa(6000+c.DisplayNumber))
 	} else {
-		c.host = ""
-		c.conn, err = (&net.Dialer{}).DialContext(ctx, "unix", "/tmp/.X11-unix/X"+c.display)
+		if socket != "" {
+			socket += ":" + c.display
+		} else {
+			c.host = ""
+			socket = "/tmp/.X11-unix/X" + c.display
+		}
+		if c.inlineResponses && c.RootHeader != nil {
+			c.conn, err = dialLocalRoot(ctx, socket)
+		} else {
+			c.conn, err = dialUnixDisplay(ctx, socket)
+		}
 	}
 
 	if err != nil {
 		return errors.New("cannot connect to " + display0 + ": " + err.Error())
 	}
 	return nil
+}
+
+func dialUnixDisplay(ctx context.Context, name string) (displayTransport, error) {
+	local, err := (&net.Dialer{}).DialUnix(ctx, "unix", nil, &net.UnixAddr{Name: name, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	return local, nil
 }
 
 // readRootSetup uses the inline reply reader for the variable-length setup
@@ -284,6 +356,18 @@ func (c *Conn) readRootSetup(remaining int) error {
 			_, err := io.ReadFull(r, c.RootHeader[:n])
 			return err
 		}
+		// Drain only the declared setup bytes. Once the reader is
+		// empty, large visual lists can bypass its small buffer.
+		if n-r.Buffered() >= r.Size() {
+			switch c.conn.(type) {
+			case *net.UnixConn, *os.File:
+				drained, err := r.Discard(r.Buffered())
+				if err != nil {
+					return err
+				}
+				return skipLocalVisuals(c.conn, n-drained)
+			}
+		}
 		_, err := r.Discard(n)
 		return err
 	}
@@ -295,6 +379,7 @@ func (c *Conn) readRootSetup(remaining int) error {
 	c.setupResourceIdBase = Get32(h[4:])
 	c.setupResourceIdMask = Get32(h[8:])
 	c.RootKeycodes = [2]byte{h[26], h[27]}
+	c.rootMaxRequest = Get16(h[18:])
 	if c.DefaultScreen < 0 || c.DefaultScreen >= int(h[20]) {
 		return errors.New("xgb: missing default screen")
 	}
@@ -318,4 +403,38 @@ func (c *Conn) readRootSetup(remaining int) error {
 		return err
 	}
 	return take(remaining, false)
+}
+
+// MaximumRequestLength returns the setup limit in four-byte units.
+func (c *Conn) MaximumRequestLength() uint16 {
+	if c.RootHeader != nil {
+		return c.rootMaxRequest
+	}
+	if len(c.SetupBytes) < 28 {
+		return 0
+	}
+	return Get16(c.SetupBytes[26:])
+}
+
+// The concrete socket keeps this temporary storage on the caller's stack.
+func skipLocalVisuals(transport displayTransport, n int) error {
+	var buf [4096]byte
+	for n > 0 {
+		var read int
+		var err error
+		chunk := buf[:min(n, len(buf))]
+		switch socket := transport.(type) {
+		case *os.File:
+			read, err = socket.Read(chunk)
+		case *net.UnixConn:
+			read, err = socket.Read(chunk)
+		default:
+			return errors.New("xgb: expected local setup transport")
+		}
+		n -= read
+		if err != nil && n > 0 {
+			return err
+		}
+	}
+	return nil
 }

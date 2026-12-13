@@ -83,9 +83,9 @@ func serveWaylandClipboardOwner(args []string) {
 // Clipboard-writing commands can serve a Wayland selection through the CLI.
 func withCLIClipboardOwner(ctx context.Context) context.Context {
 	if contextutil.ProcessExit(ctx) {
-		if path, err := os.Executable(); err == nil {
-			return contextutil.WithClipboardOwnerExecutable(ctx, path)
-		}
+		// The child still has our executable until exec. Let Linux resolve it
+		// directly, even if the installed file is replaced during publication.
+		return contextutil.WithClipboardOwnerExecutable(ctx, "/proc/self/exe")
 	}
 	return ctx
 }
@@ -260,7 +260,7 @@ func pointerActionCoordinates(args []string) (int, int, bool) {
 }
 
 func exactX11Scroll(args []string) (int, bool) {
-	if (len(args) != 2 && len(args) != 4) || args[0] != "scroll" || scrollOperation(args[1]) == nil || !plainX11Environment() {
+	if (len(args) != 2 && len(args) != 4) || args[0] != "scroll" || scrollOperation(args[1]).scoped == nil || !plainX11Environment() {
 		return 0, false
 	}
 	if len(args) == 2 {
@@ -322,6 +322,8 @@ func runExactHostCommand(ctx context.Context, args []string) (bool, error) {
 		return runExactHostDesktop(ctx, args)
 	case "window":
 		return runExactHostWindow(ctx, args)
+	case "drag", "scroll":
+		return runHostGesture(ctx, os.Stdout, args)
 	case "cursor", "click":
 		return runExactHostInput(ctx, args)
 	case "clipboard":
@@ -361,10 +363,13 @@ func runExactHostDesktop(ctx context.Context, args []string) (bool, error) {
 }
 
 func runExactHostWindow(ctx context.Context, args []string) (bool, error) {
-	if exactNativeWindowGeometry(args) && exactKWinWindowID(args[3]) {
+	if a, b, ok := exactHostX11Geometry(args); ok {
+		return runHostX11Geometry(ctx, os.Stdout, args[1], args[3], a, b)
+	}
+	if (exactNativeWindowGeometry(args) || len(args) == 4 && exactNativeCloseID(args)) && exactKWinWindowID(args[3]) {
 		cfg := cliEnvironmentConfig()
 		if !cfg.traceActions && cfg.traceDelay == 0 {
-			return writeHostKWinGeometry(ctx, os.Stdout, args[3], len(args) == 5)
+			return runHostKWinWindow(ctx, os.Stdout, args[1], args[3], len(args) == 5)
 		}
 	}
 	if exactActiveWindowTitle(args) {

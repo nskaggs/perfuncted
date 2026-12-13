@@ -8,6 +8,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/jsonutil"
 	"github.com/spf13/cobra"
 )
 
@@ -82,11 +83,11 @@ func writeInputState(ctx context.Context, openObserver sessionOpener, out io.Wri
 		return err
 	}
 	var inline [256]byte
-	line := appendCLIJSONString(append(inline[:0], `{"kind":`...), state.Kind)
-	line = appendCLIJSONString(append(line, `,"name":`...), state.Name)
-	line = appendCLIJSONString(append(line, `,"state":`...), string(state.State))
-	line = appendCLIJSONString(append(line, `,"provider":`...), state.Provider)
-	line = appendCLIJSONString(append(line, `,"provenance":`...), state.Provenance)
+	line := jsonutil.AppendString(append(inline[:0], `{"kind":`...), state.Kind)
+	line = jsonutil.AppendString(append(line, `,"name":`...), state.Name)
+	line = jsonutil.AppendString(append(line, `,"state":`...), string(state.State))
+	line = jsonutil.AppendString(append(line, `,"provider":`...), state.Provider)
+	line = jsonutil.AppendString(append(line, `,"provenance":`...), state.Provenance)
 	line, err = state.ObservedAt.AppendText(append(line, `,"observed_at":"`...))
 	if err != nil {
 		return err

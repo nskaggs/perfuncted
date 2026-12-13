@@ -17,6 +17,7 @@ import (
 )
 
 var _ Screenshotter = (*ExtCaptureBackend)(nil)
+var captureGlobals = wl.RegistryFilter{Interfaces: grabFilter.Additional}
 
 // CanonicalHashing reports that this backend's specialized hashes use the
 // public find.PixelHash representation after format conversion.
@@ -168,8 +169,7 @@ func NewExtCaptureBackendForSocketContext(cancel context.Context, sock string) (
 	if sock == "" {
 		return nil, fmt.Errorf("screen/ext: WAYLAND_DISPLAY not set")
 	}
-	s, err := wl.NewOwnedFilteredSessionContext(cancel, sock,
-		"wl_output", "wl_shm", "ext_image_copy_capture_manager_v1", "ext_output_image_capture_source_manager_v1")
+	s, err := captureGlobals.OpenContext(cancel, sock)
 	if err != nil {
 		return nil, fmt.Errorf("screen/ext: %w", err)
 	}
