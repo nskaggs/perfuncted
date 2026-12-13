@@ -211,7 +211,8 @@ Attended GNOME, KDE, and portal checks are separate from these benchmarks.
 The [release workflow](.github/workflows/release.yml) builds artifacts from
 clean `vX.Y.Z` tags. Prerelease tags are excluded from GitHub release
 publication. The workflow reruns quality checks and attaches the verified
-Flatpak bundle alongside the native binaries.
+Flatpak bundle alongside the native binaries. Tag pushes only prepare a
+qualified draft; they never publish it.
 
 Before tagging, run:
 
@@ -229,6 +230,22 @@ Use an annotated tag for curated release notes. The tag message supplies the
 release body; lightweight tags use GitHub-generated notes. Lead with the
 user-visible result, group related changes, and keep validation factual.
 The comparison link supplies the full commit list.
+
+After pushing the annotated stable tag, wait for the Release workflow and the
+normal mainline CI run for the exact commit to succeed. The draft qualification
+exercises actual uploaded artifacts, including both embedded verifiers, a strict
+installer and a native atomic updater transaction using the genuine attestation.
+It retains a tag/commit/checksum receipt in the successful run. Draft assets
+are not publicly downloadable, so the integration tests supply downloaded
+asset bytes through isolated fixture transports; signature verification is real.
+
+To publish the already-qualified draft, explicitly dispatch the Release workflow
+on main with the stable tag and successful draft qualification run ID. It
+requires the matching successful mainline CI run, re-downloads the draft and
+compares every asset to the qualification receipt before publishing. It never
+rebuilds the artifacts. If anything fails, leave the release in draft. If code
+changes are necessary after tagging, use a new version rather than moving a
+release tag.
 
 ### Release provenance
 

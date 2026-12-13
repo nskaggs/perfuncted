@@ -10,6 +10,17 @@ on:
       - '!v*-pre*'
       - '!v*-dev*'
 
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Qualified stable release tag"
+        required: true
+        type: string
+      qualification_run:
+        description: "Successful draft qualification workflow run ID"
+        required: true
+        type: string
+
 concurrency:
   group: perfuncted-stable-releases
   queue: max
@@ -19,10 +30,12 @@ permissions:
 
 jobs:
   quality:
+    if: github.event_name == 'push'
     name: Deterministic quality gates
     uses: ./.github/workflows/quality.yml
 
   release:
+    if: github.event_name == 'push'
     needs: quality
     runs-on: ubuntu-26.04
     permissions:
@@ -174,7 +187,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-user
 
-      - name: Verify uploaded assets and publish
+      - name: Verify uploaded assets and qualify draft
         if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -206,10 +219,77 @@ jobs:
               PF_RELEASE_ARCH="$arch" PF_RELEASE_EMULATOR="$emulator" \
               GOWORK=off CGO_ENABLED=0 go test -tags=pf_release_updater ./internal/selfupdate -run '^TestReleaseProvenance$' -count=1
           done
-          # Reconfirm the remote tag still resolves to the attested checkout.
+          # Exercise the real installer and native updater transaction against
+          # the signed draft, not against a synthetic signature or public URL.
+          bash scripts/test_signed_draft_install.sh "$GITHUB_REF_NAME" "$downloaded"
+          PF_RELEASE_ARTIFACT="$downloaded/perfuncted_${GITHUB_REF_NAME#v}_linux_amd64.tar.gz" \
+            PF_RELEASE_ATTESTATION="$downloaded/perfuncted-attestation.json" \
+            PF_RELEASE_TAG="$GITHUB_REF_NAME" PF_RELEASE_COMMIT="$(git rev-parse HEAD)" \
+            PF_RELEASE_ARCH=amd64 GOWORK=off CGO_ENABLED=0 \
+            go test -tags=pf_release_updater ./internal/selfupdate -run '^TestSignedDraftUpdate$' -count=1
+          # Reconfirm the tag, then retain a receipt of the exact qualified
+          # bytes. A tag push never publishes the draft.
           git fetch --no-tags origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
-          test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$(git rev-parse HEAD)"
+          commit=$(git rev-parse HEAD)
+          test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$commit"
+          receipt="$RUNNER_TEMP/release-qualification"
+          bash scripts/release_qualification.sh record "$GITHUB_REF_NAME" "$commit" "$downloaded" "$receipt"
+          bash scripts/release_qualification.sh verify "$GITHUB_REF_NAME" "$commit" "$downloaded" "$receipt"
+          printf 'Qualified draft %s at %s. Run %s (attempt %s). Publication requires explicit dispatch.\n' \
+            "$GITHUB_REF_NAME" "$commit" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain exact release qualification receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-qualification-${{ github.ref_name }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-qualification/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Promote previously qualified draft
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify successful qualification and exact draft bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          QUALIFICATION_RUN: ${{ inputs.qualification_run }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$QUALIFICATION_RUN" =~ ^[1-9][0-9]*$ ]]
+          git fetch --no-tags origin "+refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          commit=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
+          git merge-base --is-ancestor "$commit" HEAD
+          workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml" --jq .id)
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QUALIFICATION_RUN")
+          jq -e --argjson workflow "$workflow_id" --arg sha "$commit" \
+            '.workflow_id == $workflow and .event == "push" and .head_sha == $sha and .status == "completed" and .conclusion == "success"' <<< "$run" >/dev/null
+          attempt=$(jq -er '.run_attempt' <<< "$run")
+          # Require the full normal CI suite on the exact release commit too.
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&branch=main&event=push&status=success" \
+            | jq -e --arg sha "$commit" 'any(.workflow_runs[]; .head_sha == $sha and .conclusion == "success")' >/dev/null
+          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)" = true
+          root=$(mktemp -d)
+          trap 'rm -rf -- "$root"' EXIT
+          gh run download "$QUALIFICATION_RUN" --repo "$GITHUB_REPOSITORY" \
+            --name "release-qualification-$RELEASE_TAG-$attempt" --dir "$root/receipt"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$root/assets" --pattern '*'
+          bash scripts/release_qualification.sh verify "$RELEASE_TAG" "$commit" "$root/assets" "$root/receipt"
+          # The successfully qualified receipt is tied to this run and tag;
+          # publication does not rebuild or upload anything.
+          git fetch --no-tags origin "+refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$commit"
           published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
             --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
-          promote=$(printf '%s\n' "$published" | bash scripts/release_channel.sh "$GITHUB_REF_NAME")
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$promote"
+          promote=$(printf '%s\n' "$published" | bash scripts/release_channel.sh "$RELEASE_TAG")
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$promote"
