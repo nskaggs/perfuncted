@@ -65,47 +65,6 @@ Explore more [examples](https://perfuncted.com/#capabilities), or use
 Desktop capabilities and permissions vary. See the
 [Wayland setup guide](https://perfuncted.com/wayland/) for GNOME and KDE.
 
-On native X11 and Wayland sessions with the wlroots virtual pointer, use
-`pf move --dx=-20 --dy=10` for relative motion and omit coordinates from
-`pf click` to click at the current pointer. X11 checks relative destinations
-in root pixels. The wlroots backend sends compositor-logical deltas and lacks
-cursor readback, so an explicit `--verify` reports unsupported before moving.
-`pf click --button 3 --repeat 2 --delay 50ms` right-clicks twice without moving.
-The existing `pf drag` accepts `--button 1` (left, the default), `2` (middle),
-or `3` (right).
-
-On a Perfuncted-managed headless Sway desktop, standalone `pf click` and
-`pf scroll` can create the first pointer. They wait for Sway to send pointer
-focus to a client before sending button or wheel events. A coordinate click positions the
-pointer first. If no client receives focus within two seconds, the command
-fails without sending a button or wheel event. Standalone `pf key` also waits for focus
-when it adds the first keyboard.
-
-The managed session reads Sway's libwayland server diagnostics in memory
-and stores only focus serials in its private runtime directory. Server
-stderr is excluded from the session log. On other single-seat wlroots
-desktops, standalone clicks and scrolling still require an existing pointer.
-Scroll counts specify wheel notches. Applications can scale how far each notch scrolls.
-
-In `pf key`, braces select a named key, a single character or a combination.
-An unknown name rejects the sequence before typing a prefix. Use `pf type`
-for literal text containing braces.
-
-On wlroots, virtual keyboard and pointer devices belong to the Wayland
-connection. Separate `pf input keydown`/`keyup` or `mousedown`/`mouseup`
-processes cannot maintain one hold. On normal close, the backend releases
-its held buttons and keys before disconnecting. Use a single Go session, or
-`pf run - --input-only` with explicit key-down and key-up syntax for keyboard holds.
-With the wlroots virtual pointer, releasing a button requires the session that
-pressed it. On X11 and wlroots, clicking a button held by the same input session
-returns an error and preserves the hold.
-
-On native X11 with XInput 2.1 or later, separate commands such as
-`pf input keydown shift` and `pf input keyup shift` share one hold on the
-normal XTEST keyboard. A process observes the hold until release, replacement,
-or disconnection. A release is refused if another input source overlapped
-the hold or the original press can no longer be verified.
-
 ## Go library
 
 ```sh
