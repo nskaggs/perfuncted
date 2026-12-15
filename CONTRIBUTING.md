@@ -91,7 +91,8 @@ delivery, screenshot decoding, cancellation, revocation, and unsupported paths.
 They validate protocol behavior. The isolated KDE test below exercises the
 real consent UI. Attended checks still require a visible desktop and an operator.
 
-For Flatpak, use the repository-only
+Flatpak capability probes can detect the RemoteDesktop portal. To verify
+consent and actual input delivery, run the attended checks with the repository-only
 [`scripts/pf-flatpak-attended-check`](scripts/pf-flatpak-attended-check)
 on a visible GNOME or KDE desktop. Check allowed and denied requests,
 cancellation, revocation, application restart, and explicitly enabled permission
@@ -241,8 +242,9 @@ Attended GNOME, KDE, and portal checks are separate from these benchmarks.
 
 The [release workflow](.github/workflows/release.yml) builds artifacts from
 clean `vX.Y.Z` tags. Prerelease tags are excluded from GitHub release
-publication. The workflow reruns quality checks and attaches the verified
-Flatpak bundle alongside the native binaries. Tag pushes only prepare a
+publication. The workflow reruns quality checks and validates the installed
+Flatpak bundle without publishing it. Releases include native and source archives
+alongside checksums and provenance. Tag pushes prepare a
 qualified draft; they never publish it.
 
 Before tagging, run:
