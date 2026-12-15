@@ -168,7 +168,7 @@ func TestReleaseVisualAcceptanceX11(t *testing.T) {
 		}
 	})
 	t.Run("native-input-command-events", func(t *testing.T) { certifyReleaseX11InputCommands(t, ctx, s, binary, conn, win, root.Root) })
-	t.Run("capture-click-events", func(t *testing.T) { certifyReleaseCaptureClickX11(t, ctx, s, binary, conn, root) })
+	t.Run("capture-click-events", func(t *testing.T) { certifyReleaseCaptureClickX11(t, ctx, s, binary) })
 	t.Run("unsupported-timed-motion-fails-before-dispatch", func(t *testing.T) {
 		if err := s.pf.Input().WithContext(ctx).MouseMove(150, 150); err != nil {
 			t.Fatal(err)

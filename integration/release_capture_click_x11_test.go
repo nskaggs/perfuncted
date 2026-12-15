@@ -19,8 +19,18 @@ import (
 	"github.com/nskaggs/perfuncted/v2/screen"
 )
 
-func certifyReleaseCaptureClickX11(t *testing.T, ctx context.Context, s *suite, binary string, conn *xgb.Conn, root *xproto.ScreenInfo) {
+func certifyReleaseCaptureClickX11(t *testing.T, ctx context.Context, s *suite, binary string) {
 	t.Helper()
+	// A missing event must interrupt only this receiver, leaving the
+	// shared framebuffer connection available for subsequent tests.
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	conn, err := xgb.NewConnDisplayContext(ctx, s.rt.Get("DISPLAY"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	root := xproto.Setup(conn).DefaultScreen(conn)
 	win, err := xproto.NewWindowId(conn)
 	if err != nil {
 		t.Fatal(err)
@@ -111,10 +121,21 @@ func certifyReleaseCaptureClickX11(t *testing.T, ctx context.Context, s *suite, 
 		"--x", strconv.Itoa(int(origin.DstX) + x - next.ScreenRect.Min.X),
 		"--y", strconv.Itoa(int(origin.DstY) + y - next.ScreenRect.Min.Y)}
 	run(click...)
-	conn.Sync()
+	// A server round trip can finish before the window manager replays
+	// a grabbed click. Wait for the actual pair on the receiving window,
+	// then fence and drain the queue to check for extra transitions.
 	var events []string
 	for {
-		ev, err := conn.PollForEvent()
+		var ev xgb.Event
+		var err xgb.Error
+		if len(events) < 2 {
+			ev, err = conn.WaitForEvent()
+			if ev == nil && err == nil {
+				t.Fatalf("receiver closed before click completed: %q (%v)", events, ctx.Err())
+			}
+		} else {
+			ev, err = conn.PollForEvent()
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -130,6 +151,9 @@ func certifyReleaseCaptureClickX11(t *testing.T, ctx context.Context, s *suite, 
 			if e.Event == win {
 				events = append(events, fmt.Sprintf("up:%d:%d:%d", e.Detail, e.EventX, e.EventY))
 			}
+		}
+		if len(events) == 2 {
+			conn.Sync()
 		}
 	}
 	if got := strings.Join(events, " "); got != "down:1:30:40 up:1:30:40" {
