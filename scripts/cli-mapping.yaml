@@ -16,6 +16,8 @@
 # The generator will exit non-zero if any short description is missing.
 
 input:
+  ClickCurrent:
+    skip: true
   ClickCenter:
     skip: true
   DoubleClick:
@@ -23,6 +25,8 @@ input:
   DragAndDrop:
     skip: true
   DragAndDropSmooth:
+    skip: true
+  DragAndDropWithButton:
     skip: true
   KeyDown:
     skip: true
@@ -39,6 +43,8 @@ input:
   MouseDown:
     skip: true
   MouseMove:
+    skip: true
+  MouseMoveBy:
     skip: true
   MouseMoveSmooth:
     skip: true

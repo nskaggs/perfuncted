@@ -127,8 +127,8 @@ func newWlKeyboard(cancel context.Context, ctx *wl.Context, registry *wl.Registr
 		return nil, fmt.Errorf("create virtual keyboard: %w", err)
 	}
 
-	// Prime the compositor seat. Some headless compositors drop the first key
-	// event if the seat's keyboard state has not been initialised yet.
+	// Install a keymap before the first requested event. One-shot keyboard
+	// commands can do this with the keymap for the command itself.
 	if k.warmupPending {
 		return k, nil
 	}
@@ -154,33 +154,19 @@ func (k *wlKeyboard) warmupWithKeymap(ctx context.Context, keymap string) error 
 	if err := k.uploadKeymap(ctx, keymap); err != nil {
 		return err
 	}
-	if err := k.sendKey(ctx, kcShift, 1); err != nil {
-		// The compositor might have accepted the press before reporting
-		// failure. Never leave warmup's synthetic Shift depressed.
-		return errors.Join(err, ctx.Err(), k.cleanupSendKey(ctx, kcShift))
-	}
-	// The compositor must process the warmup press before it is released.
-	// A display reply establishes that ordering without a fixed delay.
+	// Wait for the compositor to process the keymap without injecting a key
+	// into the focused application's input stream.
 	if wire, ok := k.ctx.(*wl.Context); ok {
 		if err := wire.RoundTripContext(ctx); err != nil {
-			return errors.Join(fmt.Errorf("%w: %w", errKeyboardWarmupSync, err), ctx.Err(), k.cleanupSendKey(ctx, kcShift))
+			return fmt.Errorf("%w: %w", errKeyboardWarmupSync, err)
 		}
 		// The display reply covers compositor processing. Give clients
 		// time to attach if the seat did not already have a keyboard.
 		if !k.warmupPending || k.startupSeat.Load() != startupSeatWithKeyboard {
-			if err := sleepContext(ctx, 2*time.Millisecond); err != nil {
-				return errors.Join(err, ctx.Err(), k.cleanupSendKey(ctx, kcShift))
-			}
+			return sleepContext(ctx, 2*time.Millisecond)
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return errors.Join(err, k.cleanupSendKey(ctx, kcShift))
-	}
-	if err := k.sendKey(ctx, kcShift, 0); err != nil {
-		// A failed release might not have reached the compositor.
-		return errors.Join(err, ctx.Err(), k.cleanupSendKey(ctx, kcShift))
-	}
-	return nil
+	return ctx.Err()
 }
 
 // uploadKeymapAndRestoreMods uploads a keymap and re-sends the current modifier
@@ -189,8 +175,7 @@ func (k *wlKeyboard) warmupWithKeymap(ctx context.Context, keymap string) error 
 // re-declared after every upload.
 func (k *wlKeyboard) uploadKeymapAndRestoreMods(ctx context.Context, keymap string) error {
 	if k.warmupPending {
-		// The command's keymap already defines Shift. The warmup round trip
-		// verifies this map before any of the requested keys are sent.
+		// Wait for the command's map before sending its requested keys.
 		if err := k.warmupWithKeymap(ctx, keymap); err != nil {
 			k.lastMu.Lock()
 			k.lastKeymap = ""

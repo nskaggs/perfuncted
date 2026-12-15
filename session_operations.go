@@ -164,6 +164,17 @@ func (h InputBundle) DragAndDropSmooth(start image.Point, end image.Point, o inp
 	return h.handle.DragAndDropSmooth(ctx, start, end, o)
 }
 
+// DragAndDropWithButton drags with button 1 (left), 2 (middle), or 3 (right).
+// A zero duration sends a direct drag.
+func (h InputBundle) DragAndDropWithButton(start, end image.Point, button int, o input.MotionOptions) (err error) {
+	ctx, op, err := h.operationScope().begin(scopeMotion, o.Duration)
+	if err != nil {
+		return err
+	}
+	defer op.Finish(&err)
+	return h.handle.DragAndDropWithButton(ctx, start, end, button, o)
+}
+
 // KeyDown performs the scoped KeyDown operation.
 func (h InputBundle) KeyDown(key string) (err error) {
 	ctx, op, err := h.operationScope().begin(scopeShort, 0)
@@ -221,6 +232,27 @@ func (h InputBundle) MouseMove(x int, y int) (err error) {
 	}
 	defer op.Finish(&err)
 	return h.handle.MouseMove(ctx, x, y)
+}
+
+// MouseMoveBy sends native relative motion in X11 root pixels or compositor
+// logical units. The compositor can constrain pointer motion at display edges.
+func (h InputBundle) MouseMoveBy(dx, dy int) (err error) {
+	ctx, op, err := h.operationScope().begin(scopeShort, 0)
+	if err != nil {
+		return err
+	}
+	defer op.Finish(&err)
+	return h.handle.MouseMoveBy(ctx, dx, dy)
+}
+
+// ClickCurrent clicks a button at the pointer position without moving it.
+func (h InputBundle) ClickCurrent(button int) (err error) {
+	ctx, op, err := h.operationScope().begin(scopeShort, 0)
+	if err != nil {
+		return err
+	}
+	defer op.Finish(&err)
+	return h.handle.MouseClickCurrent(ctx, button)
 }
 
 // MouseMoveSmooth performs the scoped MouseMoveSmooth operation.

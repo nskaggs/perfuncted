@@ -322,7 +322,7 @@ func certifyWaylandMotion(t *testing.T, ctx context.Context, s *suite, binary st
 	}
 	fixtureCtx, stopFixture := context.WithCancelCause(ctx)
 	defer stopFixture(nil)
-	cmd := exec.CommandContext(fixtureCtx, stdbuf, "-oL", "-eL", wev, "-f", "wl_pointer")
+	cmd := exec.CommandContext(fixtureCtx, stdbuf, "-oL", "-eL", wev, "-f", "wl_pointer", "-f", "wl_keyboard:key")
 	cmd.Env = s.rt.EnvList()
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
@@ -352,6 +352,8 @@ func certifyWaylandMotion(t *testing.T, ctx context.Context, s *suite, binary st
 		t.Fatal(err)
 	}
 	waitReleasePointerFocus(t, ctx, s, log.Name(), start)
+	certifyWaylandIndependentInput(t, ctx, s, binary, log.Name())
+	certifyWaylandRelativeAndClick(t, ctx, s, binary, log.Name(), start.Sub(origin))
 	offset := releaseLogSize(t, log.Name())
 	began := time.Now()
 	opts := input.MotionOptions{Duration: 450 * time.Millisecond, Easing: "linear"}
@@ -374,26 +376,207 @@ func certifyWaylandMotion(t *testing.T, ctx context.Context, s *suite, binary st
 		t.Fatalf("CLI timed move: %v: %s", err, out)
 	}
 	verifyReleaseMotion(t, log.Name(), offset, end.Sub(origin), false)
-	offset = releaseLogSize(t, log.Name())
-	cli = exec.CommandContext(ctx, binary, "drag", "--x1", strconv.Itoa(end.X), "--y1", strconv.Itoa(end.Y), "--x2", strconv.Itoa(start.X), "--y2", strconv.Itoa(start.Y), "--duration", "450ms")
-	cli.Env = s.rt.EnvList()
-	if out, err := cli.CombinedOutput(); err != nil {
-		t.Fatalf("CLI timed drag: %v: %s", err, out)
+	for _, gesture := range []struct {
+		buttonFlag []string
+		nativeCode string
+	}{{nil, "272"}, {[]string{"--button", "2"}, "274"}} {
+		offset = releaseLogSize(t, log.Name())
+		args := []string{"drag", "--x1", strconv.Itoa(end.X), "--y1", strconv.Itoa(end.Y), "--x2", strconv.Itoa(start.X), "--y2", strconv.Itoa(start.Y), "--duration", "450ms"}
+		cli = exec.CommandContext(ctx, binary, append(args, gesture.buttonFlag...)...)
+		cli.Env = s.rt.EnvList()
+		if out, err := cli.CombinedOutput(); err != nil {
+			t.Fatalf("CLI timed drag: %v: %s", err, out)
+		}
+		verifyReleaseMotion(t, log.Name(), offset, start.Sub(origin), true)
+		waitReleaseLog(t, log.Name(), func(s string) bool { return strings.Count(s[offset:], "button: "+gesture.nativeCode) == 2 })
 	}
-	verifyReleaseMotion(t, log.Name(), offset, start.Sub(origin), true)
-	offset = releaseLogSize(t, log.Name())
+	assertCanceledWaylandDrag(t, ctx, s, log.Name(), start, end, 1, "272")
+	assertCanceledWaylandDrag(t, ctx, s, log.Name(), start, end, 2, "274")
+	assertCanceledWaylandDrag(t, ctx, s, log.Name(), start, end, 3, "273")
+}
+
+func assertCanceledWaylandDrag(t *testing.T, ctx context.Context, s *suite, path string, start, end image.Point, button int, nativeCode string) {
+	t.Helper()
+	offset := releaseLogSize(t, path)
 	cancelCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- s.pf.Input().WithContext(cancelCtx).DragAndDropSmooth(start, end, input.MotionOptions{Duration: 2 * time.Second})
+		done <- s.pf.Input().WithContext(cancelCtx).DragAndDropWithButton(start, end, button, input.MotionOptions{Duration: 2 * time.Second})
 	}()
-	waitReleaseLog(t, log.Name(), func(s string) bool { return strings.Contains(s[offset:], "state: 1 (pressed)") })
+	waitReleaseLog(t, path, func(s string) bool { return strings.Contains(s[offset:], "state: 1 (pressed)") })
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled drag: %v", err)
 	}
-	waitReleaseLog(t, log.Name(), func(s string) bool { return strings.Contains(s[offset:], "state: 0 (released)") })
+	waitReleaseLog(t, path, func(s string) bool { return strings.Contains(s[offset:], "state: 0 (released)") })
+	part := observedWaylandInput(t, path, offset)
+	if strings.Count(part, "button: "+nativeCode) != 2 || strings.Count(part, "wl_pointer] button:") != 2 ||
+		strings.Index(part, "state: 1 (pressed)") >= strings.Index(part, "state: 0 (released)") {
+		t.Fatalf("canceled drag delivered the wrong transitions: %s", part)
+	}
+}
+
+func certifyWaylandIndependentInput(t *testing.T, ctx context.Context, s *suite, binary, path string) {
+	t.Helper()
+	offset := releaseLogSize(t, path)
+	tap := exec.CommandContext(ctx, binary, "key", "{f8}")
+	tap.Env = s.rt.EnvList()
+	if out, err := tap.CombinedOutput(); err != nil {
+		t.Fatalf("atomic F8: %v: %s", err, out)
+	}
+	waitReleaseLog(t, path, func(s string) bool { return strings.Contains(s[offset:], "state: 0 (released)") })
+	part := observedWaylandInput(t, path, offset)
+	if strings.Count(part, "wl_keyboard] key:") != 2 || strings.Count(part, "sym: F8") != 2 ||
+		strings.Count(part, "state: 1 (pressed)") != 1 || strings.Count(part, "state: 0 (released)") != 1 {
+		t.Fatalf("atomic F8 emitted unexpected native events: %s", part)
+	}
+	offset = releaseLogSize(t, path)
+	startup := exec.CommandContext(ctx, binary, "run", "-", "--input-only")
+	startup.Env = s.rt.EnvList()
+	if out, err := startup.CombinedOutput(); err != nil {
+		t.Fatalf("ordinary input-only startup: %v: %s", err, out)
+	}
+	part = observedWaylandInput(t, path, offset)
+	if strings.Contains(part, "wl_keyboard] key:") || strings.Contains(part, "wl_pointer] button:") || strings.Contains(part, "motion:") {
+		t.Fatalf("opening an input session emitted unsolicited input: %s", part)
+	}
+	for _, test := range []struct {
+		args      []string
+		rejection string
+		key       string
+		button    string
+	}{
+		{args: []string{"input", "keydown", "f8"}, key: "F8"},
+		{args: []string{"input", "keyup", "f8"}, rejection: "not held"},
+		{args: []string{"input", "mousedown", "--button", "2"}, button: "274"},
+		{args: []string{"input", "mouseup", "--button", "2"}},
+	} {
+		offset := releaseLogSize(t, path)
+		cmd := exec.CommandContext(ctx, binary, test.args...)
+		cmd.Env = s.rt.EnvList()
+		out, err := cmd.CombinedOutput()
+		if test.rejection == "" {
+			if err != nil {
+				t.Fatalf("standalone %v: %v: %s", test.args, err, out)
+			}
+		} else if err == nil || !strings.Contains(string(out), test.rejection) {
+			t.Fatalf("standalone %v expected %q: %v: %s", test.args, test.rejection, err, out)
+		}
+		part := observedWaylandInput(t, path, offset)
+		nativeKeys := strings.Count(part, "wl_keyboard] key:")
+		nativeButtons := strings.Count(part, "wl_pointer] button:")
+		press := strings.Index(part, "state: 1 (pressed)")
+		release := strings.Index(part, "state: 0 (released)")
+		// On Sway the press may be dropped when the virtual device closes,
+		// or processed and immediately followed by a compositor release.
+		invocationPair := press >= 0 && release > press &&
+			strings.Count(part, "state: 1 (pressed)") == 1 && strings.Count(part, "state: 0 (released)") == 1
+		validKey := test.key != "" && nativeKeys == 2 && nativeButtons == 0 && strings.Count(part, "sym: "+test.key) == 2
+		validButton := test.button != "" && nativeButtons == 2 && nativeKeys == 0 && strings.Count(part, "button: "+test.button) == 2
+		if strings.Contains(part, "motion:") || (nativeKeys+nativeButtons != 0 && !(invocationPair && (validKey || validButton))) {
+			t.Fatalf("standalone %v emitted unexpected or unpaired input: %s", test.args, part)
+		}
+		t.Logf("standalone %v: %d native key events, %d native button events, no motion (rejection %q)", test.args, nativeKeys, nativeButtons, test.rejection)
+	}
+	certifyWaylandScriptKeyHold(t, ctx, s, binary, path)
+}
+
+func certifyWaylandScriptKeyHold(t *testing.T, ctx context.Context, s *suite, binary, path string) {
+	t.Helper()
+	offset := releaseLogSize(t, path)
+	cmd := exec.CommandContext(ctx, binary, "run", "-", "--input-only")
+	cmd.Env = s.rt.EnvList()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait(); close(done) }()
+	defer func() {
+		_ = cmd.Process.Kill()
+		<-done
+	}()
+	if _, err := io.WriteString(in, "key \"{shift down}\"\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitReleaseLog(t, path, func(s string) bool { return strings.Contains(s[offset:], "sym: Shift_L") })
+	part := observedWaylandInput(t, path, offset)
+	if strings.Count(part, "wl_keyboard] key:") != 1 || !strings.Contains(part, "state: 1 (pressed)") {
+		t.Fatalf("script released its key before the explicit up: %s", part)
+	}
+	if _, err := io.WriteString(in, "key \"{shift up}\"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("input-only script: %v: %s", err, stderr.String())
+	}
+	waitReleaseLog(t, path, func(s string) bool { return strings.Contains(s[offset:], "state: 0 (released)") })
+	part = observedWaylandInput(t, path, offset)
+	if strings.Count(part, "wl_keyboard] key:") != 2 || strings.Count(part, "sym: Shift_L") != 2 {
+		t.Fatalf("input-only script generated unexpected key events: %s", part)
+	}
+}
+
+func observedWaylandInput(t *testing.T, path string, offset int) string {
+	t.Helper()
+	time.Sleep(100 * time.Millisecond) // The independent event client can read after the sender exits.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data[offset:])
+}
+
+func certifyWaylandRelativeAndClick(t *testing.T, ctx context.Context, s *suite, binary, path string, start image.Point) {
+	t.Helper()
+	run := func(args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, binary, args...)
+		cmd.Env = s.rt.EnvList()
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	offset := releaseLogSize(t, path)
+	if out, err := run("move", "--dx=50000000", "--dy=0"); err == nil || !strings.Contains(out, "range") {
+		t.Fatalf("invalid relative delta: %v: %s", err, out)
+	}
+	if out, err := run("move", "--dx=8", "--dy=8", "--verify"); err == nil || !strings.Contains(out, "unsupported") {
+		t.Fatalf("unsupported verified motion: %v: %s", err, out)
+	}
+	if out, err := run("click", "--button", "3", "--repeat", "2", "--delay", "25ms"); err != nil {
+		t.Fatalf("coordinate-free right click: %v: %s", err, out)
+	}
+	waitReleaseLog(t, path, func(s string) bool {
+		return strings.Count(s[offset:], "state: 0 (released)") >= 2
+	})
+	part := observedWaylandInput(t, path, offset)
+	if strings.Count(part, "button: 273") != 4 || strings.Count(part, "wl_pointer] button:") != 4 ||
+		strings.Count(part, "state: 1 (pressed)") != 2 ||
+		strings.Count(part, "state: 0 (released)") != 2 ||
+		strings.Contains(part, "motion:") || strings.Contains(part, "wl_keyboard] key:") {
+		t.Fatalf("unexpected events from rejected moves or the right clicks: %s", part)
+	}
+	if out, err := run("move", "--dx=15", "--dy=-10"); err != nil {
+		t.Fatalf("native relative motion: %v: %s", err, out)
+	}
+	waitReleaseLog(t, path, func(s string) bool {
+		part := s[offset:]
+		matches := releaseMotionPattern.FindAllStringSubmatch(part, -1)
+		if len(matches) != 1 || strings.Contains(part, "wl_keyboard] key:") {
+			return false
+		}
+		x, xerr := strconv.ParseFloat(matches[0][1], 64)
+		y, yerr := strconv.ParseFloat(matches[0][2], 64)
+		return xerr == nil && yerr == nil && absRelease(x-float64(start.X+15)) <= 2 && absRelease(y-float64(start.Y-10)) <= 2
+	})
 }
 
 func waitReleasePointerFocus(t *testing.T, ctx context.Context, s *suite, path string, start image.Point) {

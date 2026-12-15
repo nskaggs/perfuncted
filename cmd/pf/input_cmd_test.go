@@ -370,7 +370,7 @@ func TestSyntheticInputInvalidSyntaxCannotDispatchOrOpenAnUnavailableSession(t *
 		{"move", "unexpected"},
 		{"input", "keydown"}, {"input", "keyup", "one", "two"},
 		{"input", "mousedown", "unexpected"},
-		{"click"}, {"click", "--screen", "--x", "-1", "--y", "5"},
+		{"click", "--screen"}, {"click", "--screen", "--x", "-1", "--y", "5"},
 		{"input", "select-file", "--window-contains", "Dialog", "relative-path"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
@@ -455,10 +455,11 @@ func TestInputCLIRejectsPartialMouseCoordinatesAndNegativeClickRepeatsBeforeAuth
 		{"mouse down only y", []string{"input", "mousedown", "--y", "25"}},
 		{"mouse up only x", []string{"input", "mouseup", "--x", "15"}},
 		{"mouse up only y", []string{"input", "mouseup", "--y", "25"}},
-		{"double-click without coordinates", []string{"click", "--repeat", "2", "--delay", "20ms"}},
+		{"negative delay without coordinates", []string{"click", "--repeat", "2", "--delay=-1ms"}},
 		{"double-click only x", []string{"click", "--repeat", "2", "--delay", "20ms", "--x=0"}},
 		{"double-click only y", []string{"click", "--repeat", "2", "--delay", "20ms", "--y=0"}},
 		{"drag without coordinates", []string{"drag"}},
+		{"invalid drag button", []string{"drag", "--x1=0", "--y1=0", "--x2=5", "--y2=7", "--button=4"}},
 		{"drag missing x1", []string{"drag", "--y1=0", "--x2=5", "--y2=7"}},
 		{"drag missing y1", []string{"drag", "--x1=0", "--x2=5", "--y2=7"}},
 		{"drag missing x2", []string{"drag", "--x1=0", "--y1=0", "--y2=7"}},

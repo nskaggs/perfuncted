@@ -3,14 +3,16 @@ package sessioninput
 import (
 	"context"
 	"errors"
+	"fmt"
+	"image"
+	"sync"
+	"time"
+
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/motion"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
-	"image"
-	"sync"
-	"time"
 )
 
 // InputBundle exposes input operations through a capability-safe facade.
@@ -159,6 +161,44 @@ func (b *state) MouseMove(
 	})
 }
 
+// MouseMoveBy sends native relative motion when supported by the backend.
+func (b *state) MouseMoveBy(ctx context.Context, dx, dy int) error {
+	if err := b.checkAvailable("pointer"); err != nil {
+		return err
+	}
+	mover, ok := b.backend.(interface {
+		MouseMoveBy(context.Context, int, int) error
+	})
+	if !ok {
+		return b.gate.OperationError("pointer", input.ErrNotSupported)
+	}
+	ctx, cancel := b.operationContext(ctx)
+	defer cancel()
+	b.gate.Tracef("input", "mouse-move-relative %d,%d", dx, dy)
+	return b.singleInputAction(ctx, "mouse-move-relative", "pointer", time.Now(), func() error {
+		return mover.MouseMoveBy(ctx, dx, dy)
+	})
+}
+
+// MouseClickCurrent clicks without moving the pointer.
+func (b *state) MouseClickCurrent(ctx context.Context, button int) error {
+	if err := b.checkAvailable("click"); err != nil {
+		return err
+	}
+	clicker, ok := b.backend.(interface {
+		MouseClickCurrent(context.Context, int) error
+	})
+	if !ok {
+		return b.gate.OperationError("click", input.ErrNotSupported)
+	}
+	ctx, cancel := b.operationContext(ctx)
+	defer cancel()
+	b.gate.Tracef("input", "mouse-click-current %d", button)
+	return b.singleInputAction(ctx, "mouse-click-current", "click", time.Now(), func() error {
+		return clicker.MouseClickCurrent(ctx, button)
+	})
+}
+
 // MouseClick moves to x and y and clicks button.
 func (b *state) MouseClick(
 	ctx context.Context,
@@ -229,7 +269,7 @@ func (b *state) DoubleClick(
 	releaseNeeded := false
 	defer func() {
 		if releaseNeeded {
-			cleanupErr := b.releasePrimaryButton(ctx)
+			cleanupErr := b.releaseButton(ctx, 1)
 			if cleanupErr != nil {
 				err = errors.Join(err, cleanupErr)
 			}
@@ -412,21 +452,21 @@ func (b *state) Sync(ctx context.Context) error {
 	return b.gate.OperationError("sync", capability.ErrUnsupported)
 }
 
-func (b *state) releasePrimaryButton(ctx context.Context) error {
+func (b *state) releaseButton(ctx context.Context, button int) error {
 	// A press can be dispatched before an error reaches the caller. Give its
 	// release a short independent deadline, even after caller cancellation.
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
 	defer cancel()
-	return b.gate.OperationError("click", b.backend.MouseUp(cleanupCtx, 1))
+	return b.gate.OperationError("click", b.backend.MouseUp(cleanupCtx, button))
 }
 
 // DragAndDrop drags the primary button from (x1, y1) to (x2, y2).
 func (b *state) DragAndDrop(ctx context.Context, x1, y1, x2, y2 int) error {
-	return b.dragPoints(ctx, []motionPoint{{X: x1, Y: y1}, {X: x2, Y: y2}}, 0)
+	return b.dragPoints(ctx, []motionPoint{{X: x1, Y: y1}, {X: x2, Y: y2}}, 0, 1)
 }
 
 //nolint:gocyclo // Keep explicit authority and owned-button cleanup checks.
-func (b *state) dragPoints(ctx context.Context, points []motionPoint, duration time.Duration) (err error) {
+func (b *state) dragPoints(ctx context.Context, points []motionPoint, duration time.Duration, button int) (err error) {
 	ctx = contextutil.Default(ctx)
 	if checkErr := b.checkAvailable("drag"); checkErr != nil {
 		return checkErr
@@ -461,13 +501,13 @@ func (b *state) dragPoints(ctx context.Context, points []motionPoint, duration t
 	released := false
 	defer func() {
 		if !released {
-			cleanupErr := b.releasePrimaryButton(ctx)
+			cleanupErr := b.releaseButton(ctx, button)
 			if cleanupErr != nil {
 				err = errors.Join(err, cleanupErr)
 			}
 		}
 	}()
-	if checkErr := b.gate.OperationError("click", b.backend.MouseDown(ctx, 1)); checkErr != nil {
+	if checkErr := b.gate.OperationError("click", b.backend.MouseDown(ctx, button)); checkErr != nil {
 		return checkErr
 	}
 	if checkErr := ctx.Err(); checkErr != nil {
@@ -479,7 +519,7 @@ func (b *state) dragPoints(ctx context.Context, points []motionPoint, duration t
 	if checkErr := b.sendMotion(ctx, points, duration, 1); checkErr != nil {
 		return checkErr
 	}
-	if checkErr := b.gate.OperationError("click", b.backend.MouseUp(ctx, 1)); checkErr != nil {
+	if checkErr := b.gate.OperationError("click", b.backend.MouseUp(ctx, button)); checkErr != nil {
 		return checkErr
 	}
 	released = true
@@ -689,19 +729,27 @@ func (b *state) MouseMoveSmooth(ctx context.Context, start *image.Point, end ima
 
 // DragAndDropSmooth shares the direct drag's button ownership and cleanup.
 func (b *state) DragAndDropSmooth(ctx context.Context, start, end image.Point, o input.MotionOptions) error {
+	return b.DragAndDropWithButton(ctx, start, end, 1, o)
+}
+
+// DragAndDropWithButton performs a direct or timed drag with the chosen button.
+func (b *state) DragAndDropWithButton(ctx context.Context, start, end image.Point, button int, o input.MotionOptions) error {
+	if button < 1 || button > 3 {
+		return fmt.Errorf("drag button must be 1 (left), 2 (middle), or 3 (right)")
+	}
 	if checkErr := input.ValidateMotionOptions(o); checkErr != nil {
 		return checkErr
 	}
 	// An identical-origin drag is an immediate press/release gesture,
 	// regardless of the requested duration. It owns no timed movement.
 	if o.Duration == 0 {
-		return b.DragAndDrop(ctx, start.X, start.Y, end.X, end.Y)
+		return b.dragPoints(ctx, []motionPoint{{X: start.X, Y: start.Y}, {X: end.X, Y: end.Y}}, 0, button)
 	}
 	if start == end {
-		return b.dragPoints(ctx, []motionPoint{{X: start.X, Y: start.Y}}, 0)
+		return b.dragPoints(ctx, []motionPoint{{X: start.X, Y: start.Y}}, 0, button)
 	}
 	points := motion.Samples(motionPoint{X: start.X, Y: start.Y}, motionPoint{X: end.X, Y: end.Y}, o)
-	return b.dragPoints(ctx, points, o.Duration)
+	return b.dragPoints(ctx, points, o.Duration, button)
 }
 
 const inputReceiptHistoryLimit = 32
@@ -841,7 +889,7 @@ func (o *Owner) SendMotion(ctx context.Context, points []motion.Point, d time.Du
 	return o.sendMotion(ctx, points, d, first)
 }
 func (o *Owner) DragPoints(ctx context.Context, points []motion.Point, d time.Duration) error {
-	return o.dragPoints(ctx, points, d)
+	return o.dragPoints(ctx, points, d, 1)
 }
 
 const ReceiptHistoryLimit = inputReceiptHistoryLimit

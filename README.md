@@ -71,6 +71,20 @@ Explore more [examples](https://perfuncted.com/#capabilities), or use
 Desktop capabilities and permissions vary. See the
 [Wayland setup guide](https://perfuncted.com/wayland/) for GNOME and KDE.
 
+On native X11 and Wayland sessions with the wlroots virtual pointer, use
+`pf move --dx=-20 --dy=10` for relative motion and omit coordinates from
+`pf click` to click at the current pointer. X11 checks relative destinations
+in root pixels. The wlroots backend sends compositor-logical deltas and lacks
+cursor readback, so an explicit `--verify` reports unsupported before moving.
+`pf click --button 3 --repeat 2 --delay 50ms` right-clicks twice without moving.
+The existing `pf drag` accepts `--button 1` (left, the default), `2` (middle),
+or `3` (right).
+
+On wlroots, virtual keyboard and pointer devices belong to the Wayland
+connection. Separate `pf input keydown`/`keyup` or `mousedown`/`mouseup`
+processes cannot maintain one hold. Use a single Go session, or
+`pf run - --input-only` with explicit key-down and key-up syntax for keyboard holds.
+
 ## Go library
 
 ```sh

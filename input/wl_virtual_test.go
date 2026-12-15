@@ -157,9 +157,9 @@ func virtualManagerCompositor(conn *net.UnixConn, advertised map[string]uint32, 
 func virtualManagerCompositorWithKeyboardCreate(conn *net.UnixConn, advertised map[string]uint32, wantReady, failOutputRoundTrip bool, afterKeyboardCreate func()) error {
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	var registry, output, ptrMgr, kbdMgr uint32
+	var registry, output, kbdMgr uint32
 	synced := 0
-	var pointer, keyboard uint32
+	var keyboard uint32
 	for {
 		var h [8]byte
 		if _, err := io.ReadFull(conn, h[:]); err != nil {
@@ -216,10 +216,7 @@ func virtualManagerCompositorWithKeyboardCreate(conn *net.UnixConn, advertised m
 		if sender == registry && opcode == 0 && len(body) >= 8 {
 			name := wl.Uint32(body[:4])
 			id := wl.Uint32(body[len(body)-4:])
-			switch name {
-			case 11:
-				ptrMgr = id
-			case 12:
+			if name == 12 {
 				kbdMgr = id
 			}
 			if name == 14 {
@@ -231,24 +228,15 @@ func virtualManagerCompositorWithKeyboardCreate(conn *net.UnixConn, advertised m
 			}
 			continue
 		}
-		// A real manager must create both pointer and keyboard objects, then send
-		// at least one keyboard warmup event before reporting the backend ready.
-		if size >= 16 && opcode == 0 {
-			if sender == ptrMgr {
-				pointer = wl.Uint32(body[len(body)-4:])
-			}
-			if sender == kbdMgr {
-				keyboard = wl.Uint32(body[len(body)-4:])
-				if afterKeyboardCreate != nil {
-					afterKeyboardCreate()
-					return nil
-				}
+		if size >= 16 && opcode == 0 && sender == kbdMgr {
+			keyboard = wl.Uint32(body[len(body)-4:])
+			if afterKeyboardCreate != nil {
+				afterKeyboardCreate()
+				return nil
 			}
 		}
-		if wantReady && pointer != 0 && keyboard != 0 && sender == keyboard && opcode == 1 {
-			// The constructor warms up with both key down and key up. Keep
-			// reading until Close so no successful write loses the transport.
-			wantReady = false
+		if wantReady && keyboard != 0 && sender == keyboard && opcode == 1 && len(body) == 12 && wl.Uint32(body[4:8]) == kcShift-8 {
+			return errors.New("virtual keyboard startup sent an unexpected key event")
 		}
 	}
 }

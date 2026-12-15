@@ -18,10 +18,14 @@ import (
 
 func certifyReleaseX11InputCommands(t *testing.T, ctx context.Context, s *suite, binary string, conn *xgb.Conn, win, root xproto.Window) {
 	t.Helper()
+	trace := false
 	run := func(args ...string) string {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, binary, args...)
 		cmd.Env = s.rt.EnvList()
+		if trace {
+			cmd.Env = append(cmd.Env, "PF_TRACE_ACTIONS=1")
+		}
 		var diagnostic bytes.Buffer
 		cmd.Stderr = &diagnostic
 		out, err := cmd.Output()
@@ -30,7 +34,8 @@ func certifyReleaseX11InputCommands(t *testing.T, ctx context.Context, s *suite,
 		}
 		return strings.TrimSpace(string(out))
 	}
-	if err := xproto.ChangeWindowAttributesChecked(conn, win, xproto.CwEventMask, []uint32{xproto.EventMaskButtonPress | xproto.EventMaskButtonRelease}).Check(); err != nil {
+	mask := uint32(xproto.EventMaskButtonPress | xproto.EventMaskButtonRelease | xproto.EventMaskPointerMotion)
+	if err := xproto.ChangeWindowAttributesChecked(conn, win, xproto.CwEventMask, []uint32{mask}).Check(); err != nil {
 		t.Fatal(err)
 	}
 	if err := xproto.SetInputFocusChecked(conn, xproto.InputFocusPointerRoot, win, xproto.TimeCurrentTime).Check(); err != nil {
@@ -85,22 +90,31 @@ func certifyReleaseX11InputCommands(t *testing.T, ctx context.Context, s *suite,
 			t.Fatalf("%s did not change native button state: %t", command, got)
 		}
 	}
-	// Drain the preceding press/release events before certifying click counts.
-	conn.Sync()
-	for {
-		ev, err := conn.PollForEvent()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if ev == nil {
-			break
+	drain := func() {
+		conn.Sync()
+		for {
+			ev, err := conn.PollForEvent()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ev == nil {
+				return
+			}
 		}
 	}
-	assertButtons := func(button byte, count int, args ...string) {
+	type pointerEvents struct {
+		motions         int
+		motionWhileDown bool
+		pressTimes      []xproto.Timestamp
+	}
+	assertButtons := func(button byte, count int, args ...string) pointerEvents {
 		t.Helper()
+		drain()
 		run(args...)
 		conn.Sync()
 		var transitions []string
+		var events pointerEvents
+		pressed := false
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
 			ev, err := conn.PollForEvent()
@@ -117,18 +131,68 @@ func certifyReleaseX11InputCommands(t *testing.T, ctx context.Context, s *suite,
 			switch e := ev.(type) {
 			case xproto.ButtonPressEvent:
 				transitions = append(transitions, fmt.Sprintf("down:%d", e.Detail))
+				events.pressTimes = append(events.pressTimes, e.Time)
+				pressed = true
 			case xproto.ButtonReleaseEvent:
 				transitions = append(transitions, fmt.Sprintf("up:%d", e.Detail))
+				pressed = false
+			case xproto.MotionNotifyEvent:
+				events.motions++
+				events.motionWhileDown = events.motionWhileDown || pressed
 			}
 		}
 		want := strings.TrimSpace(strings.Repeat(fmt.Sprintf("down:%d up:%d ", button, button), count))
 		if got := strings.Join(transitions, " "); got != want {
 			t.Fatalf("native events for %v: %q, want %q", args, got, want)
 		}
+		return events
 	}
 	assertButtons(1, 1, "click", "--x", "150", "--y", "150")
 	assertButtons(1, 1, "click", "--rect", "140,140,160,160")
 	assertButtons(1, 2, "click", "--repeat", "2", "--delay", "20ms", "--x", "150", "--y", "150")
+	for _, button := range []byte{1, 2, 3} {
+		got := assertButtons(button, 2, "click", "--button", fmt.Sprint(button), "--repeat", "2", "--delay", "50ms")
+		if got.motions != 0 {
+			t.Fatalf("coordinate-free clicks for button %d generated %d native motion events", button, got.motions)
+		}
+		if delta := got.pressTimes[1] - got.pressTimes[0]; delta < 45 {
+			t.Fatalf("coordinate-free clicks for button %d were only %dms apart", button, delta)
+		}
+	}
+	assertPointer := func(x, y int16) {
+		t.Helper()
+		state, err := xproto.QueryPointer(conn, root).Reply()
+		if err != nil || state == nil || state.RootX != x || state.RootY != y ||
+			state.Mask&(xproto.KeyButMaskButton1|xproto.KeyButMaskButton2|xproto.KeyButMaskButton3) != 0 {
+			t.Fatalf("native pointer at (%d,%d) released: %+v, %v", x, y, state, err)
+		}
+	}
+	assertPointer(150, 150)
+	run("move", "--dx=-15", "--dy=10")
+	assertPointer(135, 160)
+	run("move", "--dx=-135", "--dy=-160")
+	assertPointer(0, 0)
+	run("move", "--dx=135", "--dy=160")
+	assertPointer(135, 160)
+	trace = true
+	if got := assertButtons(1, 1, "drag", "--x1", "135", "--y1", "160", "--x2", "140", "--y2", "155"); !got.motionWhileDown {
+		t.Fatal("traced X11 default drag didn't move with the primary button held")
+	}
+	trace = false
+	assertPointer(140, 155)
+	run("move", "--dx=-5", "--dy=5")
+	invalid := exec.CommandContext(ctx, binary, "move", "--dx=32000", "--dy=0", "--verify=false")
+	invalid.Env = s.rt.EnvList()
+	if out, err := invalid.CombinedOutput(); err == nil {
+		t.Fatalf("out-of-root move succeeded: %s", out)
+	}
+	assertPointer(135, 160)
+	middle := assertButtons(2, 1, "drag", "--button", "2", "--x1=135", "--y1=160", "--x2=155", "--y2=155")
+	right := assertButtons(3, 1, "drag", "--button", "3", "--x1=155", "--y1=155", "--x2=150", "--y2=150")
+	if !middle.motionWhileDown || !right.motionWhileDown {
+		t.Fatalf("native drag motion must occur between press and release: middle=%+v right=%+v", middle, right)
+	}
+	assertPointer(150, 150)
 	for _, test := range []struct {
 		direction string
 		button    byte

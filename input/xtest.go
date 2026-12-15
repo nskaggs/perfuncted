@@ -947,6 +947,22 @@ func (b *XTestBackend) ValidatePointerTarget(ctx context.Context, x, y int) erro
 	return validateXTestCoordinates(x, y)
 }
 
+// validateRootTarget rejects coordinates X11 would clamp to the root edge.
+// The caller holds the X11 operation lock.
+func (b *XTestBackend) validateRootTarget(x, y int) error {
+	if err := validateXTestCoordinates(x, y); err != nil {
+		return err
+	}
+	geometry, err := b.conn.GetGeometry(xproto.Drawable(b.root)).Reply()
+	if err != nil {
+		return err
+	}
+	if geometry == nil || x < 0 || y < 0 || x >= int(geometry.Width) || y >= int(geometry.Height) {
+		return fmt.Errorf("input/xtest: coordinates (%d,%d) are outside the X11 root", x, y)
+	}
+	return nil
+}
+
 func validateXTestCoordinates(x, y int) error {
 	if x < -1<<15 || x > 1<<15-1 || y < -1<<15 || y > 1<<15-1 {
 		return fmt.Errorf("input/xtest: coordinates (%d,%d) exceed X11 int16 range", x, y)
@@ -1058,6 +1074,16 @@ func (b *XTestBackend) mouseClick(ctx context.Context, x, y, button int) error {
 		return err
 	}
 	return b.pressAndRelease(ctx, button)
+}
+
+// MouseClickCurrent clicks without sending a pointer motion event.
+func (b *XTestBackend) MouseClickCurrent(ctx context.Context, button int) error {
+	if err := validateMouseButton("input/xtest", button); err != nil {
+		return err
+	}
+	return b.withOperation(ctx, func(ctx context.Context) error {
+		return b.pressAndRelease(ctx, button)
+	})
 }
 
 // MouseClickWindow checks that the destination is inside the target window's
@@ -1448,4 +1474,27 @@ func (b *XTestBackend) keyboardPacing() time.Duration {
 		return 0
 	}
 	return b.delay
+}
+
+// MouseMoveBy submits a native relative XTEST motion event.
+func (b *XTestBackend) MouseMoveBy(ctx context.Context, dx, dy int) error {
+	if err := validateXTestCoordinates(dx, dy); err != nil {
+		return err
+	}
+	return b.withOperation(ctx, func(ctx context.Context) error {
+		x, y, sameScreen, err := b.queryPointer(ctx, false)
+		if err != nil {
+			return err
+		}
+		if !sameScreen {
+			return fmt.Errorf("input/xtest: pointer is outside the selected X11 root")
+		}
+		if err := b.validateRootTarget(x+dx, y+dy); err != nil {
+			return err
+		}
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
+			return err
+		}
+		return b.sendEvent(xproto.MotionNotify, 1, int16(dx), int16(dy))
+	})
 }

@@ -99,7 +99,7 @@ func TestWlMouseClickReleasesAfterCancellationBeforeFinalRelease(t *testing.T) {
 			}
 			b.ptr.SetID(7)
 
-			err := b.mouseClickEvents(ctx, f, 10, 20, btnLeft)
+			err := b.mouseClickEvents(ctx, f, 10, 20, btnLeft, true)
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("mouse click error = %v, want context.Canceled", err)
 			}
@@ -140,7 +140,7 @@ func TestWlVirtualClickCancellationAfterMotionDoesNotPressButton(t *testing.T) {
 	backend := &WlVirtualBackend{outW: 100, outH: 100, ptr: &wl.RawProxy{}}
 	backend.ptr.SetID(7)
 	wire := &cancelAfterPointerFrameCtx{cancel: cancel}
-	err := backend.mouseClickEvents(ctx, wire, 20, 30, btnLeft)
+	err := backend.mouseClickEvents(ctx, wire, 20, 30, btnLeft, true)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("click after motion cancellation = %v, want context.Canceled", err)
 	}
@@ -226,7 +226,7 @@ func TestWlVirtualClickCancellationDuringHoldReleasesButton(t *testing.T) {
 	wire := &cancelAfterVirtualButtonFrame{cancel: cancel}
 	backend := &WlVirtualBackend{outW: 100, outH: 100, ptr: &wl.RawProxy{}}
 	backend.ptr.SetID(7)
-	err := backend.mouseClickEvents(ctx, wire, 20, 30, btnLeft)
+	err := backend.mouseClickEvents(ctx, wire, 20, 30, btnLeft, true)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("click cancellation error = %v, want context.Canceled", err)
 	}
@@ -279,6 +279,39 @@ func TestWlVirtualMouseMovePropagatesTransportFailureWithoutFrame(t *testing.T) 
 	}
 	if len(wire.msgs) != 0 {
 		t.Fatalf("failed motion sent %d Wayland messages", len(wire.msgs))
+	}
+}
+
+func TestWlVirtualRelativeMotionUsesSignedFixedPoint(t *testing.T) {
+	b, conn := newCapturedWlVirtualBackend(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	const limit = 1 << 23
+	for _, dx := range []int{-limit - 1, limit} {
+		if err := b.MouseMoveBy(ctx, dx, 0); err == nil {
+			t.Fatalf("accepted out-of-range relative delta %d", dx)
+		}
+	}
+	result := make(chan error, 1)
+	go func() { result <- b.MouseMoveBy(ctx, -limit, limit-1) }()
+	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var requests [40]byte // Motion, frame, and display sync.
+	if _, err := io.ReadFull(conn, requests[:]); err != nil {
+		t.Fatal(err)
+	}
+	if got := wl.Uint32(requests[4:8]); got != 20<<16 ||
+		wl.Uint32(requests[12:16]) != 0x80000000 || wl.Uint32(requests[16:20]) != 0x7fffff00 ||
+		wl.Uint32(requests[24:28]) != 8<<16|4 || wl.Uint32(requests[28:32]) != 1 ||
+		wl.Uint32(requests[32:36]) != 12<<16 {
+		t.Fatalf("unexpected signed motion, frame, and sync: %x", requests)
+	}
+	if err := virtualEvent(conn, wl.Uint32(requests[36:40]), 0, virtualWords(0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -1083,7 +1116,7 @@ func TestWaylandClickCompensatesForUncertainPressWrites(t *testing.T) {
 			}
 			backend := &WlVirtualBackend{ptr: &wl.RawProxy{}, outW: 1920, outH: 1080}
 			backend.ptr.SetID(7)
-			err := backend.mouseClickEvents(ctx, fake, 10, 20, btnLeft)
+			err := backend.mouseClickEvents(ctx, fake, 10, 20, btnLeft, true)
 			if !errors.Is(err, pressErr) || errors.Is(err, releaseErr) != tc.cleanupFail || (tc.cancel && !errors.Is(err, context.Canceled)) {
 				t.Fatalf("press and cleanup errors not preserved: %v", err)
 			}

@@ -584,6 +584,15 @@ func (b *WlVirtualBackend) MouseUp(ctx context.Context, button int) error {
 
 // MouseClick moves to (x,y) then clicks the given button.
 func (b *WlVirtualBackend) MouseClick(ctx context.Context, x, y, button int) error {
+	return b.mouseClick(ctx, x, y, button, true)
+}
+
+// MouseClickCurrent clicks without sending a pointer motion event.
+func (b *WlVirtualBackend) MouseClickCurrent(ctx context.Context, button int) error {
+	return b.mouseClick(ctx, 0, 0, button, false)
+}
+
+func (b *WlVirtualBackend) mouseClick(ctx context.Context, x, y, button int, move bool) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -593,22 +602,24 @@ func (b *WlVirtualBackend) MouseClick(ctx context.Context, x, y, button int) err
 		return err
 	}
 	return b.withOperation(ctx, func(wlctx wl.Ctx, opCtx context.Context) error {
-		return b.mouseClickEvents(opCtx, wlctx, x, y, code)
+		return b.mouseClickEvents(opCtx, wlctx, x, y, code, move)
 	})
 }
 
-func (b *WlVirtualBackend) mouseClickEvents(ctx context.Context, wlctx wl.Ctx, x, y int, code uint32) error {
+func (b *WlVirtualBackend) mouseClickEvents(ctx context.Context, wlctx wl.Ctx, x, y int, code uint32, move bool) error {
 	var requests [104]byte
 	motionSize := 0
 	live := b.session != nil && b.session.Registry != nil
-	if b.pointerOnly && live {
+	if move && b.pointerOnly && live {
 		if err := b.encodeAbsoluteMove(requests[:28], x, y); err != nil {
 			return err
 		}
 		b.encodePointerFrame(requests[28:36])
 		motionSize = 36
-	} else if err := b.mouseMoveEvent(ctx, wlctx, x, y); err != nil {
-		return err
+	} else if move {
+		if err := b.mouseMoveEvent(ctx, wlctx, x, y); err != nil {
+			return err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -872,4 +883,26 @@ func (b *WlVirtualBackend) keyboardPacing() time.Duration {
 		return 0
 	}
 	return b.kbd.keyDelay
+}
+
+// MouseMoveBy submits a virtual pointer motion event in compositor logical units.
+func (b *WlVirtualBackend) MouseMoveBy(ctx context.Context, dx, dy int) error {
+	const scale = 256 // wl_fixed: 24 signed integer bits and 8 fractional bits.
+	const limit = 1 << 23
+	if dx < -limit || dx >= limit || dy < -limit || dy >= limit {
+		return fmt.Errorf("input/wl-virtual: relative motion exceeds wl_fixed range")
+	}
+	return b.withOperation(ctx, func(_ wl.Ctx, opCtx context.Context) error {
+		if b.ptr == nil || b.ptr.ID() == 0 {
+			return unsupportedError("input/wl-virtual", "virtual pointer device unavailable")
+		}
+		var buf [28]byte
+		wl.PutUint32(buf[0:], b.ptr.ID())
+		wl.PutUint32(buf[4:], 20<<16) // size=20, opcode=0 (motion)
+		wl.PutUint32(buf[8:], b.now())
+		wl.PutUint32(buf[12:], uint32(int32(dx*scale)))
+		wl.PutUint32(buf[16:], uint32(int32(dy*scale)))
+		b.encodePointerFrame(buf[20:])
+		return b.session.Display.RoundTripAfter(opCtx, buf[:], nil)
+	})
 }

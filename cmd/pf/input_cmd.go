@@ -329,16 +329,35 @@ func inputCmd(
 			return err
 		}
 		defer pf.Close()
-		space, err := pf.Input().WithContext(cmd.Context()).PointerCoordinateSpace()
+		scoped := pf.Input().WithContext(cmd.Context())
+		backend := pf.Capability(perfuncted.CapabilityInput).Backend
+		if backend == "*input.XTestBackend" && plainX11Environment() &&
+			!strings.EqualFold(os.Getenv("XDG_SESSION_TYPE"), "wayland") {
+			return moveRelativeX11(cmd, scoped, relX, relY, verifyRelative, func() error { return syncIf(cmd.Context(), pf) })
+		}
+		// wlroots can send relative deltas without exposing the absolute cursor
+		// position. An explicit --verify request still needs an observation.
+		if backend == "*input.WlVirtualBackend" {
+			if cmd.Flags().Changed("verify") && verifyRelative {
+				return fmt.Errorf("relative pointer position verification: %w", perfuncted.ErrUnsupported)
+			}
+			if moveErr := scoped.MouseMoveBy(relX, relY); moveErr != nil {
+				return moveErr
+			}
+			if syncErr := syncIf(cmd.Context(), pf); syncErr != nil {
+				return syncErr
+			}
+			return writeCLIOutput(cmd.OutOrStdout(), "moved relative by %d,%d\n", relX, relY)
+		}
+		space, err := scoped.PointerCoordinateSpace()
 		if err != nil {
 			return err
 		}
-		// KWin cursorPos is compositor-logical; never add its values to
-		// physical framebuffer or unverified device coordinates.
-		if string(space.Kind) != "global-logical" || space.ScaleX != 1 || space.ScaleY != 1 {
-			return fmt.Errorf("cannot safely move relative to KWin cursor in pointer space %s with scale %g,%g", space.Kind, space.ScaleX, space.ScaleY)
+		// The cursor observation and input destination must use the same space.
+		if space.Kind != input.CoordinateSpaceLogical || space.ScaleX != 1 || space.ScaleY != 1 {
+			return fmt.Errorf("unverified logical pointer coordinate scale or space (%s, %g,%g)", space.Kind, space.ScaleX, space.ScaleY)
 		}
-		x, y, err := pf.Input().WithContext(cmd.Context()).PointerLocation()
+		x, y, err := scoped.PointerLocation()
 		if err != nil && errors.Is(err, perfuncted.ErrUnsupported) {
 			x, y, err = pf.Windows().WithContext(cmd.Context()).CursorPosition()
 		}
@@ -352,7 +371,7 @@ func inputCmd(
 			return fmt.Errorf("relative movement overflows pointer coordinates")
 		}
 		destX, destY := x+relX, y+relY
-		if err := pf.Input().WithContext(cmd.Context()).MouseMove(destX, destY); err != nil {
+		if err := scoped.MouseMove(destX, destY); err != nil {
 			return err
 		}
 		if err := syncIf(cmd.Context(), pf); err != nil {
@@ -420,9 +439,9 @@ func inputCmd(
 	}
 	decimalIntVar(move.Flags(), &mx, "x", 0, "x coordinate")
 	decimalIntVar(move.Flags(), &my, "y", 0, "y coordinate")
-	decimalIntVar(move.Flags(), &relX, "dx", 0, "horizontal delta in compositor-logical pixels")
-	decimalIntVar(move.Flags(), &relY, "dy", 0, "vertical delta in compositor-logical pixels")
-	move.Flags().BoolVar(&verifyRelative, "verify", true, "confirm compositor cursor reached the target")
+	decimalIntVar(move.Flags(), &relX, "dx", 0, "horizontal delta in native pointer units")
+	decimalIntVar(move.Flags(), &relY, "dy", 0, "vertical delta in native pointer units")
+	move.Flags().BoolVar(&verifyRelative, "verify", true, "confirm the observed destination; set explicitly to require verification on Wayland")
 	addMotionFlags(move)
 	decimalIntVar(move.Flags(), &fromX, "from-x", 0, "explicit start x (requires from-y and positive --duration)")
 	decimalIntVar(move.Flags(), &fromY, "from-y", 0, "explicit start y (requires from-x and positive --duration)")
@@ -527,7 +546,7 @@ func inputCmd(
 	var clickDelayFlag string
 	click := &cobra.Command{
 		Use:   "click",
-		Short: "Click a mouse button at coordinates",
+		Short: "Click a mouse button at coordinates or at the current pointer",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			flags := cmd.Flags()
@@ -554,7 +573,8 @@ func inputCmd(
 				}
 				return clickCenter(cmd)
 			}
-			if !flags.Changed("x") || !flags.Changed("y") {
+			hasX, hasY := flags.Changed("x"), flags.Changed("y")
+			if hasX != hasY || (modes != 0 && !hasX) {
 				return fmt.Errorf("click requires both --x and --y")
 			}
 			if err := validateCLIButton(button); err != nil {
@@ -592,8 +612,13 @@ func inputCmd(
 				stopAndDrainTimer(timer)
 				defer timer.Stop()
 			}
+			scoped := pf.Input().WithContext(cmd.Context())
+			click := func() error { return scoped.Click(mx, my, button) }
+			if !hasX {
+				click = func() error { return scoped.ClickCurrent(button) }
+			}
 			for i := 0; i < repeat; i++ {
-				if err := pf.Input().WithContext(cmd.Context()).Click(mx, my, button); err != nil {
+				if err := click(); err != nil {
 					return err
 				}
 				if i+1 < repeat && timer != nil {
@@ -608,6 +633,9 @@ func inputCmd(
 			}
 			if err := syncIf(cmd.Context(), pf); err != nil {
 				return err
+			}
+			if !hasX {
+				return writeCLIOutput(cmd.OutOrStdout(), "clicked button %d at the current pointer\n", button)
 			}
 			return writePointerClick(cmd.OutOrStdout(), button, mx, my)
 		},
@@ -628,6 +656,9 @@ func inputCmd(
 		Short: "Drag from one coordinate to another (press, move, release)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := validateCLIButton(gesture.button); err != nil {
+				return err
+			}
 			opts, err := motionOpts()
 			if err != nil {
 				return err
@@ -643,6 +674,7 @@ func inputCmd(
 	decimalIntVar(drag.Flags(), &gesture.y1, "y1", 0, "start y")
 	decimalIntVar(drag.Flags(), &gesture.x2, "x2", 0, "end x")
 	decimalIntVar(drag.Flags(), &gesture.y2, "y2", 0, "end y")
+	decimalIntVar(drag.Flags(), &gesture.button, "button", 1, "1=left 2=middle 3=right")
 	_ = drag.MarkFlagRequired("x1")
 	_ = drag.MarkFlagRequired("y1")
 	_ = drag.MarkFlagRequired("x2")
@@ -1450,16 +1482,49 @@ func restoreChooserClipboard(ctx context.Context, pf *perfuncted.Session, path, 
 
 type pointerDrag struct {
 	x1, y1, x2, y2 int
+	button         int
 	motion         input.MotionOptions
+}
+
+func moveRelativeX11(cmd *cobra.Command, scoped perfuncted.InputBundle, dx, dy int, verify bool, sync func() error) error {
+	// Read from the same X11 backend that performs the motion. An XWayland
+	// observation cannot certify a move on the host compositor.
+	if !verify {
+		if err := scoped.MouseMoveBy(dx, dy); err != nil {
+			return err
+		}
+		if err := sync(); err != nil {
+			return err
+		}
+		return writeCLIOutput(cmd.OutOrStdout(), "moved relative by %d,%d\n", dx, dy)
+	}
+	x, y, err := scoped.PointerLocation()
+	if err != nil {
+		return err
+	}
+	if moveErr := scoped.MouseMoveBy(dx, dy); moveErr != nil {
+		return moveErr
+	}
+	if syncErr := sync(); syncErr != nil {
+		return syncErr
+	}
+	gotX, gotY, err := scoped.PointerLocation()
+	if err != nil {
+		return fmt.Errorf("relative pointer position verification: %w", err)
+	}
+	if gotX != x+dx || gotY != y+dy {
+		return fmt.Errorf("relative pointer move unverified: requested %d,%d, observed %d,%d", x+dx, y+dy, gotX, gotY)
+	}
+	return writeCLIOutput(cmd.OutOrStdout(), "moved relative by %d,%d to %d,%d\n", dx, dy, gotX, gotY)
 }
 
 // Only plain coordinate pairs take the short path. Leave motion options,
 // repeated flags and invalid arguments to the regular command parser.
 func exactX11Drag(args []string) (pointerDrag, bool) {
-	var d pointerDrag
 	if len(args) != 9 || args[0] != "drag" || !plainX11Environment() {
-		return d, false
+		return pointerDrag{}, false
 	}
+	d := pointerDrag{button: 1}
 	seen := 0
 	for i := 1; i < len(args); i += 2 {
 		var coord *int
@@ -1493,11 +1558,7 @@ func (d pointerDrag) run(ctx context.Context, open sessionOpener, out io.Writer,
 	}
 	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 	scoped := pf.Input().WithContext(ctx)
-	if d.motion.Duration == 0 {
-		err = scoped.DragAndDrop(d.x1, d.y1, d.x2, d.y2) //nolint:contextcheck // The scoped handle already binds the caller context.
-	} else {
-		err = scoped.DragAndDropSmooth(image.Pt(d.x1, d.y1), image.Pt(d.x2, d.y2), d.motion) //nolint:contextcheck // The scoped handle already binds the caller context.
-	}
+	err = scoped.DragAndDropWithButton(image.Pt(d.x1, d.y1), image.Pt(d.x2, d.y2), d.button, d.motion) //nolint:contextcheck // The scoped handle already binds the caller context.
 	if err != nil {
 		return err
 	}
