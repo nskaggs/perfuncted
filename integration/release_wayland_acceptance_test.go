@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -352,6 +353,9 @@ func certifyWaylandMotion(t *testing.T, ctx context.Context, s *suite, binary st
 		t.Fatal(err)
 	}
 	waitReleasePointerFocus(t, ctx, s, log.Name(), start)
+	t.Run("one-shot-scroll", func(t *testing.T) {
+		certifyWaylandScroll(t, ctx, s, binary, log.Name(), start, start.Sub(origin))
+	})
 	certifyWaylandIndependentInput(t, ctx, s, binary, log.Name())
 	certifyWaylandRelativeAndClick(t, ctx, s, binary, log.Name(), start.Sub(origin))
 	offset := releaseLogSize(t, log.Name())
@@ -393,6 +397,69 @@ func certifyWaylandMotion(t *testing.T, ctx context.Context, s *suite, binary st
 	assertCanceledWaylandDrag(t, ctx, s, log.Name(), start, end, 1, "272")
 	assertCanceledWaylandDrag(t, ctx, s, log.Name(), start, end, 2, "274")
 	assertCanceledWaylandDrag(t, ctx, s, log.Name(), start, end, 3, "273")
+}
+
+var releaseScrollPattern = regexp.MustCompile(`wl_pointer\] axis: [^\n]*; axis: ([01]) \([^)]*\), value: (-?[0-9]+)\.000000`)
+
+func certifyWaylandScroll(t *testing.T, ctx context.Context, s *suite, binary, path string, start, surfaceStart image.Point) {
+	t.Helper()
+	run := func(direction string, clicks int) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, binary, "scroll", direction, "--clicks", strconv.Itoa(clicks))
+		cmd.Env = s.rt.EnvList()
+		return cmd.CombinedOutput()
+	}
+	offset := releaseLogSize(t, path)
+	var want []string
+	for trial := range 20 {
+		clicks := trial%3 + 1
+		for _, step := range []struct {
+			direction string
+			axis      int
+			sign      int
+		}{{"down", 0, 1}, {"left", 1, -1}, {"up", 0, -1}, {"right", 1, 1}} {
+			if out, err := run(step.direction, clicks); err != nil {
+				t.Fatalf("scroll %s %d: %v: %s", step.direction, clicks, err, out)
+			}
+			want = append(want, fmt.Sprintf("%d:%d", step.axis, step.sign*clicks*15))
+		}
+	}
+	if out, err := run("up", 0); err != nil {
+		t.Fatalf("zero scroll: %v: %s", err, out)
+	}
+	if out, err := run("right", -1); err == nil {
+		t.Fatalf("invalid scroll succeeded: %s", out)
+	}
+	// A final observed motion fences the independent event client. Each
+	// preceding scroll process has already exited without a caller-side delay.
+	if err := s.pf.Input().WithContext(ctx).MouseMove(start.X+5, start.Y); err != nil {
+		t.Fatal(err)
+	}
+	log := waitReleaseLog(t, path, func(data string) bool {
+		return len(releaseMotionPattern.FindAllStringSubmatch(data[offset:], -1)) > 0
+	})
+	part := log[offset:]
+	motions := releaseMotionPattern.FindAllStringSubmatch(part, -1)
+	if len(motions) != 1 {
+		t.Fatalf("scroll should leave pointer still until the motion fence: %v", motions)
+	}
+	x, xerr := strconv.ParseFloat(motions[0][1], 64)
+	y, yerr := strconv.ParseFloat(motions[0][2], 64)
+	if xerr != nil || yerr != nil || absRelease(x-float64(surfaceStart.X+5)) > 1 || absRelease(y-float64(surfaceStart.Y)) > 1 {
+		t.Fatalf("unexpected motion fence: %v", motions)
+	}
+	var got []string
+	for _, match := range releaseScrollPattern.FindAllStringSubmatch(part, -1) {
+		got = append(got, match[1]+":"+match[2])
+	}
+	if !slices.Equal(got, want) || strings.Count(part, "wl_pointer] axis:") != len(want) ||
+		strings.Contains(part, "wl_pointer] button:") || strings.Contains(part, "wl_keyboard] key:") {
+		t.Fatalf("native scroll events (%d), want %d in order:\ngot  %v\nwant %v", len(got), len(want), got, want)
+	}
+	t.Logf("observed all %d one-shot scroll events on both axes, with no extra input", len(got))
+	if err := s.pf.Input().WithContext(ctx).MouseMove(start.X, start.Y); err != nil {
+		t.Fatal(err)
+	}
+	waitReleasePointerFocus(t, ctx, s, path, start)
 }
 
 func assertCanceledWaylandDrag(t *testing.T, ctx context.Context, s *suite, path string, start, end image.Point, button int, nativeCode string) {

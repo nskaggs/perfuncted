@@ -761,7 +761,7 @@ func (b *WlVirtualBackend) scroll(ctx context.Context, axis uint32, clicks int) 
 	if clicks < -maxScrollClicks || clicks > maxScrollClicks {
 		return fmt.Errorf("input: scroll clicks must be at most %d in magnitude, got %d", maxScrollClicks, clicks)
 	}
-	return b.withOperation(ctx, func(wlctx wl.Ctx, opCtx context.Context) error {
+	return b.withOperation(ctx, func(_ wl.Ctx, opCtx context.Context) error {
 		if b.ptr == nil || b.ptr.ID() == 0 {
 			return unsupportedError("input/wl-virtual", "virtual pointer device unavailable")
 		}
@@ -771,16 +771,16 @@ func (b *WlVirtualBackend) scroll(ctx context.Context, axis uint32, clicks int) 
 		// wl_pointer.axis: value in wl_fixed_t (24.8 fixed-point).
 		// Convention: ~15 pixels per discrete scroll notch.
 		value := int32(clicks * 15 * 256) // wl_fixed_t
-		var buf [20]byte
+		var buf [28]byte
 		wl.PutUint32(buf[0:], b.ptr.ID())
 		wl.PutUint32(buf[4:], 20<<16|3) // size=20, opcode=3 (axis)
 		wl.PutUint32(buf[8:], b.now())
 		wl.PutUint32(buf[12:], axis)          // 0=vertical, 1=horizontal
 		wl.PutUint32(buf[16:], uint32(value)) // wl_fixed_t signed value
-		if err := wlctx.WriteMsgContext(opCtx, buf[:], nil); err != nil {
-			return err
-		}
-		return b.ptrFrame(opCtx, wlctx)
+		b.encodePointerFrame(buf[20:])
+		// A one-shot client must keep its virtual pointer alive until the
+		// compositor has processed both requests.
+		return b.session.Display.RoundTripAfter(opCtx, buf[:], nil)
 	})
 }
 

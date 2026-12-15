@@ -765,32 +765,6 @@ func TestWlVirtualBackend_MouseClickWritesSequence(t *testing.T) {
 	}
 }
 
-func TestWlVirtualBackend_ScrollWritesAxis(t *testing.T) {
-	b, conn := newCapturedWlVirtualBackend(t)
-
-	if err := b.ScrollRight(context.Background(), 2); err != nil {
-		t.Fatalf("ScrollRight: %v", err)
-	}
-	if err := b.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	msgs := readCapturedWlWrites(t, conn)
-	if len(msgs) != 2 {
-		t.Fatalf("writes = %d, want 2", len(msgs))
-	}
-	first := msgs[0]
-	if got := wl.Uint32(first[4:8]) & 0xffff; got != 3 {
-		t.Fatalf("opcode = %d, want axis", got)
-	}
-	if got := int32(wl.Uint32(first[16:20])); got != 2*15*256 {
-		t.Fatalf("scroll value = %d, want %d", got, 2*15*256)
-	}
-	second := msgs[1]
-	if got := wl.Uint32(second[4:8]) & 0xffff; got != 4 {
-		t.Fatalf("frame opcode = %d, want 4", got)
-	}
-}
-
 func TestWlVirtualBackend_PointerLocationUnsupported(t *testing.T) {
 	b := &WlVirtualBackend{}
 	if _, _, err := b.PointerLocation(context.Background()); !errors.Is(err, ErrNotSupported) {

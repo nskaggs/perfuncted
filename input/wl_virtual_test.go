@@ -4,14 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/nskaggs/perfuncted/v2/internal/testutil"
-	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"io"
 	"net"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nskaggs/perfuncted/v2/internal/testutil"
+	"github.com/nskaggs/perfuncted/v2/internal/wl"
 )
 
 // The virtual Wayland backend must revoke an operation waiting behind a
@@ -777,38 +778,82 @@ func TestWlVirtualOutputModeWireUsesSignedDimensions(t *testing.T) {
 
 // Virtual scroll requests must retain direction and axis through signed 24.8
 // Wayland fixed-point encoding, not merely report successful API calls.
-func TestWlVirtualScrollDirectionsEmitSignedAxisAndFrame(t *testing.T) {
+func TestWlVirtualScrollDirectionsWaitForAxisFrameDelivery(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		scroll func(*WlVirtualBackend) error
+		scroll func(*WlVirtualBackend, context.Context, int) error
+		clicks int
 		axis   uint32
 		value  int32
 	}{
-		{"up", func(b *WlVirtualBackend) error { return b.ScrollUp(context.Background(), 2) }, 0, -2 * 15 * 256},
-		{"down", func(b *WlVirtualBackend) error { return b.ScrollDown(context.Background(), 3) }, 0, 3 * 15 * 256},
-		{"left", func(b *WlVirtualBackend) error { return b.ScrollLeft(context.Background(), 4) }, 1, -4 * 15 * 256},
-		{"right", func(b *WlVirtualBackend) error { return b.ScrollRight(context.Background(), 5) }, 1, 5 * 15 * 256},
+		{"up", (*WlVirtualBackend).ScrollUp, 2, 0, -2 * 15 * 256},
+		{"down", (*WlVirtualBackend).ScrollDown, 3, 0, 3 * 15 * 256},
+		{"left", (*WlVirtualBackend).ScrollLeft, 4, 1, -4 * 15 * 256},
+		{"right", (*WlVirtualBackend).ScrollRight, 5, 1, 5 * 15 * 256},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend, peer := newCapturedWlVirtualBackend(t)
-			if err := tc.scroll(backend); err != nil {
-				t.Fatalf("scroll failed: %v", err)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- tc.scroll(backend, ctx, tc.clicks) }()
+			requests := readVirtualScrollRequests(t, peer)
+			axis, frame, sync := requests[:20], requests[20:28], requests[28:]
+			if wl.Uint32(axis[0:4]) != 7 || wl.Uint32(axis[4:8]) != 20<<16|3 || wl.Uint32(axis[12:16]) != tc.axis || int32(wl.Uint32(axis[16:20])) != tc.value {
+				t.Fatalf("incorrect scroll axis wire frame: %v; want axis %d value %d", axis, tc.axis, tc.value)
+			}
+			if wl.Uint32(frame[0:4]) != 7 || wl.Uint32(frame[4:8]) != 8<<16|4 || wl.Uint32(sync[:4]) != 1 || wl.Uint32(sync[4:8]) != 12<<16 {
+				t.Fatalf("missing virtual-pointer frame after scroll: %v", frame)
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("scroll returned before compositor acknowledgement: %v", err)
+			default:
+			}
+			if err := virtualEvent(peer, wl.Uint32(sync[8:12]), 0, virtualWords(0)); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
 			}
 			if err := backend.Close(); err != nil {
 				t.Fatal(err)
 			}
-			messages := readCapturedWlWrites(t, peer)
-			if len(messages) != 2 {
-				t.Fatalf("scroll emitted %d requests, want axis and frame", len(messages))
-			}
-			axis, frame := messages[0], messages[1]
-			if len(axis) != 20 || wl.Uint32(axis[0:4]) != 7 || wl.Uint32(axis[4:8]) != 20<<16|3 || wl.Uint32(axis[12:16]) != tc.axis || int32(wl.Uint32(axis[16:20])) != tc.value {
-				t.Fatalf("incorrect scroll axis wire frame: %v; want axis %d value %d", axis, tc.axis, tc.value)
-			}
-			if len(frame) != 8 || wl.Uint32(frame[0:4]) != 7 || wl.Uint32(frame[4:8]) != 8<<16|4 {
-				t.Fatalf("missing virtual-pointer frame after scroll: %v", frame)
+			if got := readCapturedWlWrites(t, peer); len(got) != 0 {
+				t.Fatalf("unexpected requests after scroll: %x", got)
 			}
 		})
+	}
+}
+
+func readVirtualScrollRequests(t *testing.T, peer *net.UnixConn) [40]byte {
+	t.Helper()
+	var requests [40]byte // axis, frame, wl_display.sync
+	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(peer, requests[:]); err != nil {
+		t.Fatal(err)
+	}
+	return requests
+}
+
+func TestWlVirtualScrollCancellationWhileWaitingForCompositor(t *testing.T) {
+	backend, peer := newCapturedWlVirtualBackend(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- backend.ScrollRight(ctx, 1) }()
+	readVirtualScrollRequests(t, peer)
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("unacknowledged scroll should return cancellation: %v", err)
+	}
+	if err := backend.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCapturedWlWrites(t, peer); len(got) != 0 {
+		t.Fatalf("canceled scroll was replayed: %x", got)
 	}
 }
 
