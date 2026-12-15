@@ -282,14 +282,6 @@ test-integration:
     just test-session
     just test-integration-backends
 
-# Build the Flatpak bundle
-build-flatpak:
-    flatpak-builder --force-clean --user --install-deps-from=flathub --repo=repo builddir io.github.nskaggs.perfuncted.yml
-
-# Build, install, and validate the Flatpak bundle
-test-flatpak:
-    CGO_ENABLED=0 go test -tags=integration ./flatpaktest -count=1 -v -timeout=60m
-
 # Run all test suites, including mandatory strict AT-SPI certification.
 test-all: test-unit test-integration test-accessibility-certification
     @echo "Completed test-all"

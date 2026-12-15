@@ -22,12 +22,12 @@ completion zsh	contract:TestReleaseShellCompletionContracts
 cursor	x11-live-wayland-rejection:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 desktop list	native-kde:verify-kde-wayland-automation.sh
 desktop switch	native-kde:verify-kde-wayland-automation.sh
-docs	packaged-live:TestFlatpakBundleBuildInstallAndRun
+docs	matrix:TestReleaseCLIWorkflowMatrix
 drag	wayland-motion-and-x11-rejection:TestReleaseVisualAcceptanceWayland/TestReleaseVisualAcceptanceX11
 find color	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 find image	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 find text	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
-info	packaged-live:TestFlatpakBundleBuildInstallAndRun
+info	matrix:TestReleaseCLIWorkflowMatrix
 input hotkey listen	headless-x11:TestInputHotkeyCLIControlledX11
 input keydown	x11:TestReleaseVisualAcceptanceX11
 input keyup	x11:TestReleaseVisualAcceptanceX11
@@ -38,12 +38,12 @@ input state	x11-live-wayland-rejection:TestReleaseVisualAcceptanceX11/TestReleas
 key	matrix:TestReleaseCLIWorkflowMatrix
 launch	matrix:TestReleaseCLIWorkflowMatrix
 move	wayland-motion-and-x11-rejection:TestReleaseVisualAcceptanceWayland/TestReleaseVisualAcceptanceX11
-output list	packaged-live:TestFlatpakBundleBuildInstallAndRun
+output list	matrix:TestReleaseCLIWorkflowMatrix
 paste	contract:TestExplicitPasteCommand
 run	matrix:TestReleaseCLIWorkflowMatrix
 screen hash	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 screen pixels	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
-screen resolution	packaged-live:TestFlatpakBundleBuildInstallAndRun
+screen resolution	matrix:TestReleaseCLIWorkflowMatrix
 screen watch	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 screenshot	matrix:TestReleaseCLIWorkflowMatrix
 scroll down	x11:TestReleaseVisualAcceptanceX11
@@ -51,7 +51,7 @@ scroll left	x11:TestReleaseVisualAcceptanceX11
 scroll right	x11:TestReleaseVisualAcceptanceX11
 scroll up	x11:TestReleaseVisualAcceptanceX11
 session attach	headless-wayland:TestReleaseNamedSessions
-session check	packaged-live:TestFlatpakBundleBuildInstallAndRun
+session check	matrix:TestReleaseCLIWorkflowMatrix
 session cleanup	contract:TestInfoSessionAndDocsCommands
 session inspect	headless-wayland:TestReleaseNamedSessions
 session list	headless-wayland:TestReleaseNamedSessions
@@ -69,7 +69,7 @@ wait predicate	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptance
 wait settle	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 wait stable	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 wait visible-change	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
-window activate	packaged-live:TestFlatpakBundleBuildInstallAndRun
+window activate	matrix:TestReleaseCLIWorkflowMatrix
 window active	matrix:TestReleaseCLIWorkflowMatrix
 window close	contract:TestSyntheticWindowCommandsAcrossLifecycle
 window exists	matrix:TestReleaseCLIWorkflowMatrix

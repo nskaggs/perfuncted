@@ -72,24 +72,14 @@ jobs:
             echo "### Release gates"
             printf -- '- Commit: `%s`\n' "$commit"
             echo "- Deterministic quality: passed"
-            echo "- Environment-dependent Flatpak smoke: pending"
+            echo "- Native KDE acceptance: pending"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Verify Flatpak bundle
-        if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
-        uses: ./.github/actions/verify-flatpak
-        with:
-          github-token: ${{ github.token }}
+      - name: Verify native KDE Wayland
+        uses: ./.github/actions/verify-kde
 
       - name: Record completed environment gate
-        if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
-        run: 'echo "- Environment-dependent Flatpak smoke: passed" >> "$GITHUB_STEP_SUMMARY"'
-
-      - name: Confirm verified Flatpak artifact
-        if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
-        run: |
-          test -s "$RUNNER_TEMP/perfuncted.flatpak"
-          sha256sum "$RUNNER_TEMP/perfuncted.flatpak"
+        run: echo "- Native KDE acceptance passed" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Refuse to overwrite a published release
         if: ${{ steps.prerelease.outputs.prerelease != 'true' }}

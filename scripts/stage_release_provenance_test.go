@@ -38,7 +38,7 @@ func makeReleaseArchive(t *testing.T, path, body string) {
 }
 
 func TestStageReleaseProvenance(t *testing.T) {
-	for _, problem := range []string{"", "arm64", "flatpak", "source", "checksums", "missing-checksum", "duplicate-checksum", "tampered", "deb", "rpm", "arch"} {
+	for _, problem := range []string{"", "arm64", "source", "checksums", "missing-checksum", "duplicate-checksum", "tampered", "deb", "rpm", "arch"} {
 		t.Run("problem-"+problem, func(t *testing.T) {
 			dir := t.TempDir()
 			const source = "perfuncted-2.3.0.tar.gz"
@@ -80,7 +80,7 @@ func TestStageReleaseProvenance(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if ext := map[string]string{"flatpak": ".flatpak", "deb": ".deb", "rpm": ".rpm", "arch": ".pkg.tar.zst"}[problem]; ext != "" {
+			if ext := map[string]string{"deb": ".deb", "rpm": ".rpm", "arch": ".pkg.tar.zst"}[problem]; ext != "" {
 				if err := os.WriteFile(filepath.Join(dir, "unexpected"+ext), []byte("package"), 0600); err != nil {
 					t.Fatal(err)
 				}

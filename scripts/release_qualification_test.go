@@ -12,7 +12,7 @@ func TestReleaseQualificationReceipt(t *testing.T) {
 	const tag = "v2.3.0"
 	commit := strings.Repeat("a", 40)
 	names := []string{"checksums.txt", "perfuncted-attestation.json", "perfuncted-2.3.0.tar.gz", "perfuncted_2.3.0_linux_amd64.tar.gz", "perfuncted_2.3.0_linux_arm64.tar.gz"}
-	for _, problem := range []string{"", "changed", "extra", "flatpak", "missing", "symlink", "wrong-tag", "wrong-commit"} {
+	for _, problem := range []string{"", "changed", "extra", "missing", "symlink", "wrong-tag", "wrong-commit"} {
 		t.Run(problem, func(t *testing.T) {
 			root := t.TempDir()
 			assets, receipt := filepath.Join(root, "assets"), filepath.Join(root, "receipt")
@@ -42,10 +42,6 @@ func TestReleaseQualificationReceipt(t *testing.T) {
 				if err := os.WriteFile(name, []byte("changed"), 0600); err != nil {
 					t.Fatal(err)
 				}
-			case "flatpak":
-				if err := os.WriteFile(filepath.Join(assets, "perfuncted.flatpak"), []byte("unexpected"), 0600); err != nil {
-					t.Fatal(err)
-				}
 			case "extra":
 				if err := os.WriteFile(filepath.Join(assets, "unexpected"), []byte("extra"), 0600); err != nil {
 					t.Fatal(err)
@@ -70,5 +66,39 @@ func TestReleaseQualificationReceipt(t *testing.T) {
 				t.Fatalf("verification: %v", err)
 			}
 		})
+	}
+}
+
+func TestReleaseWorkflowPreservesNotesAndQualification(t *testing.T) {
+	data, err := os.ReadFile("../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflow := string(data)
+	for _, required := range []string{
+		"git cat-file -t", "git for-each-ref --format='%(contents)'",
+		"/repos/$GITHUB_REPOSITORY/releases/generate-notes",
+		`gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes "$NOTES"`,
+	} {
+		if !strings.Contains(workflow, required) {
+			t.Errorf("missing release note handling %q", required)
+		}
+	}
+	if strings.Contains(workflow, ".github/release-notes") {
+		t.Error("release notes must come from the tag or GitHub")
+	}
+	for _, step := range []string{
+		"uses: ./.github/actions/verify-kde",
+		"name: Run GoReleaser",
+		"bash scripts/release_qualification.sh record",
+		"  publish:",
+		"bash scripts/release_qualification.sh verify",
+		`gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false`,
+	} {
+		_, after, ok := strings.Cut(workflow, step)
+		if !ok {
+			t.Fatalf("missing or out-of-order release step %q", step)
+		}
+		workflow = after
 	}
 }

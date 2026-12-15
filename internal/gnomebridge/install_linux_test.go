@@ -372,8 +372,6 @@ func TestGNOMEInstallerRuntimeSourceAndFailClosedSelectionMatrix(t *testing.T) {
 		{"XDG data home", []string{"XDG_DATA_HOME=" + filepath.Join(home, "xdg"), "HOME=" + home}, filepath.Join(home, "xdg"), ""},
 		{"home fallback", []string{"HOME=" + home}, filepath.Join(home, ".local", "share"), ""},
 		{"no home", nil, "", "XDG_DATA_HOME or HOME"},
-		{"flatpak with XDG data", []string{"FLATPAK_ID=org.example.App", "XDG_DATA_HOME=" + home}, "", "Flatpak"},
-		{"flatpak with home", []string{"FLATPAK_ID=org.example.App", "HOME=" + home}, "", "Flatpak"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			installer, err := NewInstallerForRuntime(env.FromEnviron(tc.env))
@@ -419,20 +417,16 @@ func TestGNOMEInstallerRejectsMissingOrRelativeLocationAndCanceledMutation(t *te
 	}
 }
 func TestGNOMEInstallerPublicHelpersRejectUnmanagedHostWithoutTouchingFiles(t *testing.T) {
-	invalid := env.FromEnviron([]string{"FLATPAK_ID=org.example.App", "HOME=/nonexistent/private-home", "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/perfuncted"})
-	if _, err := InstallRuntime(context.Background(), invalid); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("Flatpak provisioning unexpectedly permitted: %v", err)
-	}
 	noData := env.FromEnviron(nil)
 	if _, err := InstallRuntime(context.Background(), noData); err == nil || !strings.Contains(err.Error(), "HOME") {
 		t.Fatalf("missing XDG data target not rejected: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := ConnectRuntime(ctx, invalid); !errors.Is(err, context.Canceled) {
+	if _, err := ConnectRuntime(ctx, noData); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled bridge connection did not propagate cancellation: %v", err)
 	}
-	if _, err := ConnectForCapability(ctx, invalid, CapabilityWindows); !errors.Is(err, context.Canceled) {
+	if _, err := ConnectForCapability(ctx, noData, CapabilityWindows); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled capability probe did not propagate cancellation: %v", err)
 	}
 }
@@ -881,20 +875,6 @@ func TestInstallerRejectsDisallowedExtensionInstallation(t *testing.T) {
 	}
 	if len(calls) != 1 {
 		t.Fatalf("gsettings calls = %v, want installation policy check only", calls)
-	}
-}
-
-func TestInstallerRejectsFlatpakHostProvisioning(t *testing.T) {
-	_, err := NewInstallerForRuntime(env.FromEnviron([]string{
-		"FLATPAK_ID=io.github.nskaggs.perfuncted",
-		"HOME=/home/user",
-		"XDG_DATA_HOME=/home/user/.var/app/io.github.nskaggs.perfuncted/data",
-	}))
-	if !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("NewInstallerForRuntime error = %v, want ErrUnavailable", err)
-	}
-	if !strings.Contains(err.Error(), "native perfuncted package") {
-		t.Fatalf("NewInstallerForRuntime error = %v, want actionable Flatpak message", err)
 	}
 }
 

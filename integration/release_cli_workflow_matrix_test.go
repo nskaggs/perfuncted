@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/output"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
 
@@ -41,6 +42,48 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 		}
 		return out
 	}
+	t.Run("native-diagnostics", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "docs")
+		run("", "docs", "--dir", dir)
+		if root, err := os.ReadFile(filepath.Join(dir, "pf.md")); err != nil || !bytes.Contains(root, []byte("pf")) {
+			t.Fatalf("generated command reference missing or invalid: %v", err)
+		}
+		if check := run("", "session", "check"); !bytes.Contains(check, []byte("XDG_RUNTIME_DIR")) {
+			t.Fatalf("session diagnostics missing: %s", check)
+		}
+		var report struct {
+			Compositor   string
+			Capabilities map[string]struct{ Supported bool }
+		}
+		if err := json.Unmarshal(run("", "info", "--json"), &report); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"screen", "input", "windows"} {
+			if !report.Capabilities[name].Supported {
+				t.Errorf("missing %s capability on %s: %+v", name, s.mode, report)
+			}
+		}
+		if (s.mode == displayHeadlessX11 || s.mode == displayNestedX11) && strings.Contains(strings.ToLower(report.Compositor), "wayland") {
+			t.Fatalf("X11 reported as %s", report.Compositor)
+		}
+		plain := run("", "info")
+		for _, name := range []string{"Environment", "Capabilities", "input", "screen"} {
+			if !bytes.Contains(plain, []byte(name)) {
+				t.Errorf("info missing %q: %s", name, plain)
+			}
+		}
+		var outputs []output.Info
+		if err := json.Unmarshal(run("", "output", "list", "--json"), &outputs); err != nil || len(outputs) != 1 {
+			t.Fatalf("expected one native output: %+v, %v", outputs, err)
+		}
+		w, h, err := s.pf.Screen().WithContext(ctx).Resolution()
+		if err != nil || w <= 0 || h <= 0 || outputs[0].Geometry.W != w || outputs[0].Geometry.H != h {
+			t.Fatalf("native resolution %dx%d (%v) disagrees with output %+v", w, h, err, outputs)
+		}
+		if got := strings.TrimSpace(string(run("", "screen", "resolution"))); got != fmt.Sprintf("%dx%d", w, h) {
+			t.Fatalf("resolution %q, want %dx%d", got, w, h)
+		}
+	})
 	t.Run("launch", func(t *testing.T) { certifyReleaseLaunch(ctx, t, s, binary) })
 	t.Run("native-clipboard-interoperability", func(t *testing.T) {
 		read, write := []string{"wl-paste", "--no-newline"}, []string{"wl-copy"}

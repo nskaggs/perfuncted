@@ -91,13 +91,10 @@ delivery, screenshot decoding, cancellation, revocation, and unsupported paths.
 They validate protocol behavior. The isolated KDE test below exercises the
 real consent UI. Attended checks still require a visible desktop and an operator.
 
-Flatpak capability probes can detect the RemoteDesktop portal. To verify
-consent and actual input delivery, run the attended checks with the repository-only
-[`scripts/pf-flatpak-attended-check`](scripts/pf-flatpak-attended-check)
-on a visible GNOME or KDE desktop. Check allowed and denied requests,
+To verify RemoteDesktop consent and actual input delivery on a visible
+GNOME or KDE desktop, check allowed and denied requests,
 cancellation, revocation, application restart, and explicitly enabled permission
 restoration. GNOME bridge checks require the host bridge.
-The attended helper is not a release download.
 
 For live Firefox keyboard acceptance, use an authorized unlocked desktop:
 
@@ -169,7 +166,7 @@ and clipboard text across independent commands.
 | Named sessions | Independent owners, attachment, distinct clipboard contents, rejected duplicates, complete shutdown |
 | Accessibility | Real Qt/GTK state waits, scoped absence, verified mutations, and saved content |
 | Workflow control | Real pause, resume, and stop; process protocol and stale-owner checks |
-| Packaging | Static binary, GoReleaser smoke test, and installed Flatpak acceptance |
+| Packaging | Static binary, GoReleaser smoke test, and verified release archives |
 
 This inventory defines required scenarios, not universal coverage of every
 method, flag, or desktop. GNOME/KWin native input, portal permissions, uinput,
@@ -189,7 +186,7 @@ from the named tests, including their subtests. Display, named-session, and
 AT-SPI lanes likewise reject a zero exit status with no matching test.
 Deterministic command contracts supplement desktop scenarios; they do not
 claim a live pass for every backend. Native KDE acceptance is also required
-by the Flatpak and tagged-release workflows.
+by CI and the tagged-release workflow.
 
 Run the KWin target capture check with a test binary named `pf` and the
 `foot`, `kwin_wayland`, `kbuildsycoca6`, and Python Pillow dependencies:
@@ -242,8 +239,8 @@ Attended GNOME, KDE, and portal checks are separate from these benchmarks.
 
 The [release workflow](.github/workflows/release.yml) builds artifacts from
 clean `vX.Y.Z` tags. Prerelease tags are excluded from GitHub release
-publication. The workflow reruns quality checks and validates the installed
-Flatpak bundle without publishing it. Releases include native and source archives
+publication. The workflow reruns quality checks and native KDE acceptance.
+Releases include native and source archives
 alongside checksums and provenance. Tag pushes prepare a
 qualified draft; they never publish it.
 
@@ -286,7 +283,7 @@ Official stable releases are produced by the tagged GitHub Actions release
 workflow, not by locally uploading a binary. The workflow builds and tests the
 release, keeps it in draft, generates GitHub/Sigstore build attestations for
 the archives, the exact native binaries they contain, the source archive,
-the checksum file and the Flatpak bundle, then verifies provenance and uploaded
+and the checksum file, then verifies provenance and uploaded
 bytes before publication. The DEB, RPM and Arch definitions remain available in
 the GoReleaser configuration, but official releases skip nFPM. The embedded
 updater verifier is tested against both signed archives before publishing. Published release assets must not be replaced; use a new version

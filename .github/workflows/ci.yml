@@ -92,6 +92,17 @@ jobs:
     name: Build & Quality
     uses: ./.github/workflows/quality.yml
 
+  native-kde:
+    name: Native KDE Wayland
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+      - uses: ./.github/actions/verify-kde
+
   integration-suite:
     name: Integration (${{ matrix.display }})
     runs-on: ubuntu-latest

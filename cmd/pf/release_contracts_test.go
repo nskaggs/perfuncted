@@ -36,7 +36,6 @@ func TestReleaseCommandCoverageInventory(t *testing.T) {
 	ledger := map[string]string{}
 	contracts := releaseAcceptanceTestNames(t, ".")
 	live := releaseAcceptanceTestNames(t, "../../integration")
-	packaged := releaseAcceptanceTestNames(t, "../../flatpaktest")
 	nativeScript, err := os.ReadFile("../../scripts/verify-kde-wayland-automation.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +45,7 @@ func TestReleaseCommandCoverageInventory(t *testing.T) {
 		if !ok || path == "" || status == "" || ledger[path] != "" {
 			t.Fatalf("invalid inventory row %q", line)
 		}
-		checkReleaseEvidence(t, path, status, contracts, live, packaged, string(nativeScript))
+		checkReleaseEvidence(t, path, status, contracts, live, string(nativeScript))
 		ledger[path] = status
 	}
 	counts := map[string]int{}
@@ -98,7 +97,7 @@ func releaseAcceptanceTestNames(t *testing.T, dir string) map[string]bool {
 	return names
 }
 
-func checkReleaseEvidence(t *testing.T, path, status string, contracts, live, packaged map[string]bool, nativeScript string) {
+func checkReleaseEvidence(t *testing.T, path, status string, contracts, live map[string]bool, nativeScript string) {
 	t.Helper()
 	tier, refs, ok := strings.Cut(status, ":")
 	if !ok || refs == "" {
@@ -111,8 +110,6 @@ func checkReleaseEvidence(t *testing.T, path, status string, contracts, live, pa
 		names = contracts
 	case "matrix", "wayland-motion-and-x11-rejection", "x11-live-wayland-rejection", "x11", "headless-wayland", "native-atspi":
 		names = live
-	case "packaged-live":
-		names = packaged
 	case "native-kde":
 		if refs != "verify-kde-wayland-automation.sh" || !strings.Contains(nativeScript, "\"$PF_BIN\" "+path) {
 			t.Errorf("command %s lacks native KDE script invocation", path)

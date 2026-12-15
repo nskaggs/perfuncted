@@ -351,7 +351,6 @@ func TestInfoRenderersPreserveLateWriterFailures(t *testing.T) {
 		{"plain", func(w io.Writer) error { return writeInfoPlain(w, session, report) }},
 		{"plain without warning", func(w io.Writer) error { return writeInfoPlain(w, session, noWarning) }},
 		{"environment with omitted keys", func(w io.Writer) error { return writeInfoEnvironment(w, omittedEnvironment) }},
-		{"flatpak", writeFlatpakSessionHints},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			probe := &infoFailingWriter{max: 10000}

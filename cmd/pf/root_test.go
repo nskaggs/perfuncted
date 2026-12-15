@@ -65,21 +65,10 @@ func TestInvalidExplicitScreenCropRejectedBeforeOpeningSession(t *testing.T) {
 	}
 }
 
-func TestGrabDestinationPreservesNativePathButStreamsInFlatpak(t *testing.T) {
-	for _, tc := range []struct {
-		path    string
-		flatpak bool
-		want    string
-	}{
-		{"", false, "/tmp/pf-grab.png"},
-		{"", true, "-"},
-		{"-", false, "-"},
-		{"-", true, "-"},
-		{"/shared/screenshot.png", true, "/shared/screenshot.png"},
-		{"relative.png", false, "relative.png"},
-	} {
-		if got := grabDestination(tc.path, tc.flatpak); got != tc.want {
-			t.Errorf("destination(%q,%t)=%q want %q", tc.path, tc.flatpak, got, tc.want)
+func TestGrabDestinationPreservesNativePath(t *testing.T) {
+	for path, want := range map[string]string{"": "/tmp/pf-grab.png", "-": "-", "/shared/screenshot.png": "/shared/screenshot.png", "relative.png": "relative.png"} {
+		if got := grabDestination(path, false); got != want {
+			t.Errorf("destination(%q)=%q want %q", path, got, want)
 		}
 	}
 }
@@ -155,18 +144,6 @@ func TestGrabBinaryOutputAllowsNonTerminalWriters(t *testing.T) {
 	}
 	if err := refuseBinaryTerminal(&bytes.Buffer{}); err != nil {
 		t.Fatalf("capturing stdout refused: %v", err)
-	}
-}
-
-func TestFlatpakSessionHintsDescribeSafeFirstUse(t *testing.T) {
-	var buf bytes.Buffer
-	if err := writeFlatpakSessionHints(&buf); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"Flatpak", "screenshot --rect", "flatpak run io.github.nskaggs.perfuncted run -", "--filesystem=DIR:ro", "--input-backend remote-desktop"} {
-		if !strings.Contains(buf.String(), want) {
-			t.Errorf("sandbox hint does not explain %q: %s", want, buf.String())
-		}
 	}
 }
 
