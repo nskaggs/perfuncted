@@ -11,8 +11,8 @@ import (
 func TestReleaseQualificationReceipt(t *testing.T) {
 	const tag = "v2.3.0"
 	commit := strings.Repeat("a", 40)
-	names := []string{"checksums.txt", "perfuncted-attestation.json", "perfuncted.flatpak", "perfuncted-2.3.0.tar.gz", "perfuncted_2.3.0_linux_amd64.tar.gz", "perfuncted_2.3.0_linux_arm64.tar.gz"}
-	for _, problem := range []string{"", "changed", "extra", "missing", "symlink", "wrong-tag", "wrong-commit"} {
+	names := []string{"checksums.txt", "perfuncted-attestation.json", "perfuncted-2.3.0.tar.gz", "perfuncted_2.3.0_linux_amd64.tar.gz", "perfuncted_2.3.0_linux_arm64.tar.gz"}
+	for _, problem := range []string{"", "changed", "extra", "flatpak", "missing", "symlink", "wrong-tag", "wrong-commit"} {
 		t.Run(problem, func(t *testing.T) {
 			root := t.TempDir()
 			assets, receipt := filepath.Join(root, "assets"), filepath.Join(root, "receipt")
@@ -40,6 +40,10 @@ func TestReleaseQualificationReceipt(t *testing.T) {
 			switch problem {
 			case "changed":
 				if err := os.WriteFile(name, []byte("changed"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "flatpak":
+				if err := os.WriteFile(filepath.Join(assets, "perfuncted.flatpak"), []byte("unexpected"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			case "extra":

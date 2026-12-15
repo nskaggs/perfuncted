@@ -154,9 +154,9 @@ func testRealFlatpakReleaseUpgrade(t *testing.T, sessionAddress, sourceRoot, tes
 	old := os.Getenv("PF_FLATPAK_PREVIOUS_BUNDLE")
 	if old == "" {
 		if os.Getenv("PF_FLATPAK_REQUIRE_UPGRADE") == "1" {
-			t.Fatal("CI requires PF_FLATPAK_PREVIOUS_BUNDLE (the official v1.2.3 release asset)")
+			t.Fatal("PF_FLATPAK_REQUIRE_UPGRADE requires PF_FLATPAK_PREVIOUS_BUNDLE (archived official v1.2.3 asset)")
 		}
-		t.Skip("set PF_FLATPAK_PREVIOUS_BUNDLE to the pinned v1.2.3 bundle to test real upgrade")
+		t.Skip("set PF_FLATPAK_PREVIOUS_BUNDLE to the archived pinned v1.2.3 bundle to test real upgrade")
 	}
 	data, err := os.ReadFile(old)
 	if err != nil {

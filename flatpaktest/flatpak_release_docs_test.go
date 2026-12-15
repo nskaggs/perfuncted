@@ -13,7 +13,7 @@ import (
 
 // Guard the release journey independently of a Git checkout; these examples
 // are copied by users directly from the README.
-func TestFlatpakReleaseInstructionsUseOnlyPublishedAssets(t *testing.T) {
+func TestFlatpakReleasePublicationWithdrawn(t *testing.T) {
 	repo := mustRepoRoot(t)
 	read := func(name string) string {
 		t.Helper()
@@ -32,23 +32,12 @@ func TestFlatpakReleaseInstructionsUseOnlyPublishedAssets(t *testing.T) {
 	if !strings.Contains(release, "git for-each-ref --format='%(contents)'") || !strings.Contains(release, "git cat-file -t") {
 		t.Fatal("release workflow must preserve curated annotated tag notes")
 	}
-	// Keep the published install and first capability check in the README.
-	// Detailed command options belong in CLI help.
-	for _, required := range []string{
-		"flatpak install --user ./perfuncted.flatpak",
-		"flatpak run io.github.nskaggs.perfuncted info",
-	} {
-		if !strings.Contains(readme, required) {
-			t.Errorf("README missing Flatpak installation command %q", required)
-		}
-	}
 	if strings.Contains(readme, "install -Dm755 scripts/pf-flatpak") ||
 		strings.Contains(readme, "flatpak install --user -y ./dist/flatpak/perfuncted.flatpak") {
 		t.Error("README requires an undeclared repository checkout")
 	}
-	if !strings.Contains(release, "gh release upload") ||
-		!strings.Contains(release, "\"$RUNNER_TEMP/perfuncted.flatpak\" --clobber") {
-		t.Fatal("release workflow must publish exactly one verified Flatpak bundle")
+	if strings.Contains(readme, "flatpak install --user ./perfuncted.flatpak") || strings.Contains(release, "Attach Flatpak bundle to release") || strings.Contains(release, "perfuncted.flatpak perfuncted-attestation.json") {
+		t.Fatal("withdrawn Flatpak must not be advertised or published by stable release")
 	}
 	for _, document := range []struct{ name, content string }{
 		{"release workflow", release},
@@ -70,13 +59,15 @@ func TestFlatpakReleaseInstructionsUseOnlyPublishedAssets(t *testing.T) {
 	for _, required := range []string{
 		"PF_FLATPAK_EXPORT_BUNDLE: ${{ runner.temp }}/perfuncted.flatpak",
 		"PF_FLATPAK_TEST_BUNDLE: ${{ runner.temp }}/perfuncted.flatpak",
-		`PF_FLATPAK_REQUIRE_UPGRADE: "1"`,
 		`PF_FLATPAK_WLROOTS_TEST: "1"`,
 		"TestFlatpakPrebuiltWlrootsCapabilityAndEffects",
 	} {
 		if !strings.Contains(acceptance, required) {
 			t.Errorf("shared Flatpak acceptance is missing %q", required)
 		}
+	}
+	if strings.Contains(acceptance, "gh release download v1.2.3") || strings.Contains(acceptance, `PF_FLATPAK_REQUIRE_UPGRADE: "1"`) {
+		t.Fatal("CI must not require a withdrawn historical release asset; use the retained local fixture for legacy upgrade testing")
 	}
 	ciGate := strings.Index(flatpakCI, gate)
 	ciUpload := strings.Index(flatpakCI, "path: ${{ runner.temp }}/perfuncted.flatpak")

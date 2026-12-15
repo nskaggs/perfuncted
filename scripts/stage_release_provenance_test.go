@@ -42,7 +42,7 @@ func TestStageReleaseProvenance(t *testing.T) {
 		t.Run("problem-"+problem, func(t *testing.T) {
 			dir := t.TempDir()
 			const source = "perfuncted-2.3.0.tar.gz"
-			assets := map[string]string{source: "source bytes", "perfuncted.flatpak": "flatpak bytes"}
+			assets := map[string]string{source: "source bytes"}
 			var checksums strings.Builder
 			for _, arch := range []string{"amd64", "arm64"} {
 				name := "perfuncted_2.3.0_linux_" + arch + ".tar.gz"
@@ -68,8 +68,8 @@ func TestStageReleaseProvenance(t *testing.T) {
 			}
 			fmt.Fprintf(&checksums, "%x  %s\n", sha256.Sum256([]byte(assets[source])), source)
 			assets["checksums.txt"] = checksums.String()
-			for _, name := range []string{source, "checksums.txt", "perfuncted.flatpak"} {
-				if (problem == "source" && name == source) || (problem == "flatpak" && name == "perfuncted.flatpak") || (problem == "checksums" && name == "checksums.txt") {
+			for _, name := range []string{source, "checksums.txt"} {
+				if (problem == "source" && name == source) || (problem == "checksums" && name == "checksums.txt") {
 					continue
 				}
 				body := assets[name]
@@ -80,13 +80,13 @@ func TestStageReleaseProvenance(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if ext := map[string]string{"deb": ".deb", "rpm": ".rpm", "arch": ".pkg.tar.zst"}[problem]; ext != "" {
+			if ext := map[string]string{"flatpak": ".flatpak", "deb": ".deb", "rpm": ".rpm", "arch": ".pkg.tar.zst"}[problem]; ext != "" {
 				if err := os.WriteFile(filepath.Join(dir, "unexpected"+ext), []byte("package"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
 			out := filepath.Join(dir, "subjects")
-			cmd := exec.CommandContext(t.Context(), "bash", "stage_release_provenance.sh", "v2.3.0", dir, filepath.Join(dir, "perfuncted.flatpak"), out)
+			cmd := exec.CommandContext(t.Context(), "bash", "stage_release_provenance.sh", "v2.3.0", dir, out)
 			output, err := cmd.CombinedOutput()
 			if problem != "" {
 				if err == nil {

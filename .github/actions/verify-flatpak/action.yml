@@ -68,21 +68,11 @@ runs:
         test -r /dev/dri/card1 && test -w /dev/dri/card1
         LIBGL_ALWAYS_SOFTWARE=1 PF_KDE_CLI_BINARY="$RUNNER_TEMP/pf-kde-e2e/pf" PF_KDE_CAPTURE_ACCEPTANCE=1 PF_KDE_TEST_OUTPUTS=2 bash scripts/verify-kde-wayland-automation.sh
 
-    - name: Fetch pinned previous release for upgrade test
-      env:
-        GH_TOKEN: ${{ inputs.github-token }}
-      shell: bash
-      run: |
-        mkdir -p "$RUNNER_TEMP/pf-previous"
-        gh release download v1.2.3 --repo nskaggs/perfuncted --pattern perfuncted.flatpak --dir "$RUNNER_TEMP/pf-previous"
-        echo "5607b377e502c968db1458260d37afb6dd50afc30b6ad5a784c3f7741f844f87  $RUNNER_TEMP/pf-previous/perfuncted.flatpak" | sha256sum -c -
-        echo "PF_FLATPAK_PREVIOUS_BUNDLE=$RUNNER_TEMP/pf-previous/perfuncted.flatpak" >> "$GITHUB_ENV"
 
     - name: Run Flatpak integration tests
       env:
         CGO_ENABLED: "0"
         PF_FLATPAK_DESKTOP_TARGET: kde,gnome
-        PF_FLATPAK_REQUIRE_UPGRADE: "1"
         PF_FLATPAK_EXPORT_BUNDLE: ${{ runner.temp }}/perfuncted.flatpak
       shell: bash
       run: go test -tags=integration ./flatpaktest -count=1 -v -timeout=60m

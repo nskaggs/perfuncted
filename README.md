@@ -45,12 +45,6 @@ Updates authenticate the official GitHub release archive before replacing the
 executable. There are no automatic update checks, timers, or background services.
 For other installation methods, upgrade using the original method.
 
-For Flatpak, download `perfuncted.flatpak` from GitHub Releases:
-
-```sh
-flatpak install --user ./perfuncted.flatpak
-flatpak run io.github.nskaggs.perfuncted info
-```
 
 Go installations are also available. See the
 [installation guide](https://perfuncted.com/#install) and

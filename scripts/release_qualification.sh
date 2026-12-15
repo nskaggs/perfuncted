@@ -13,7 +13,7 @@ commit=$3
 assets_dir=$(realpath -- "$4")
 receipt=$(realpath -m -- "$5")
 version=${tag#v}
-assets=(checksums.txt perfuncted-attestation.json perfuncted.flatpak
+assets=(checksums.txt perfuncted-attestation.json
   "perfuncted-${version}.tar.gz"
   "perfuncted_${version}_linux_amd64.tar.gz"
   "perfuncted_${version}_linux_arm64.tar.gz")

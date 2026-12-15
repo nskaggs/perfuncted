@@ -119,7 +119,7 @@ jobs:
         if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
         run: |
           bash scripts/stage_release_provenance.sh "${GITHUB_REF_NAME}" dist \
-            "$RUNNER_TEMP/perfuncted.flatpak" "$RUNNER_TEMP/perfuncted-provenance"
+            "$RUNNER_TEMP/perfuncted-provenance"
 
       - name: Attest release artifacts
         if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
@@ -157,12 +157,6 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             "$RUNNER_TEMP/perfuncted-provenance/perfuncted-attestation.json" --clobber
 
-      - name: Attach Flatpak bundle to release
-        if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/perfuncted.flatpak" --clobber
 
       - name: Set GitHub release notes
         if: ${{ steps.prerelease.outputs.prerelease != 'true' }}
@@ -202,7 +196,7 @@ jobs:
           assets=("perfuncted_${GITHUB_REF_NAME#v}_linux_amd64.tar.gz"
             "perfuncted_${GITHUB_REF_NAME#v}_linux_arm64.tar.gz"
             "perfuncted-${GITHUB_REF_NAME#v}.tar.gz" checksums.txt
-            perfuncted.flatpak perfuncted-attestation.json)
+            perfuncted-attestation.json)
           # Refuse unexpected assets, including leftovers in a retried draft.
           diff -u <(printf '%s\n' "${assets[@]}" | LC_ALL=C sort) \
             <(find "$downloaded" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
