@@ -3,6 +3,7 @@
 package input
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +37,13 @@ func TestXTestDetachedKeyOwnership(t *testing.T) {
 		}
 	}
 	display, stop, err := x11test.StartXvfbNoReset()
+	if os.Getenv("PF_X11_OWNERSHIP_XEPHYR") == "1" {
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(stop)
+		display, stop, err = x11test.StartXephyr(display)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +65,7 @@ func TestXTestDetachedKeyOwnership(t *testing.T) {
 		return conn
 	}
 	observer := connect()
+	var wantShiftOn xproto.Keycode
 	root := xproto.Setup(observer).DefaultScreen(observer).Root
 	window, err := xproto.NewWindowId(observer)
 	if err != nil {
@@ -84,6 +94,9 @@ func TestXTestDetachedKeyOwnership(t *testing.T) {
 			}
 			switch event := event.(type) {
 			case xproto.KeyPressEvent:
+				if event.Detail == wantShiftOn && event.State&xproto.KeyButMaskShift == 0 {
+					t.Fatalf("%s: native keypress lacked Shift, state=%#x", label, event.State)
+				}
 				got = append(got, fmt.Sprintf("down:%d", event.Detail))
 			case xproto.KeyReleaseEvent:
 				got = append(got, fmt.Sprintf("up:%d", event.Detail))
@@ -154,7 +167,7 @@ func TestXTestDetachedKeyOwnership(t *testing.T) {
 			switch d.name {
 			case "Virtual core XTEST keyboard":
 				synthetic = d.id
-			case "Xvfb keyboard":
+			case "Xvfb keyboard", "Xephyr virtual keyboard":
 				virtual = d.id
 			}
 		}
@@ -220,20 +233,49 @@ func TestXTestDetachedKeyOwnership(t *testing.T) {
 	}
 	events("cancelled down")
 	check("cancelled down", byte(shift), [3]bool{})
+	for _, brokenReceipt := range []bool{false, true} {
+		name := "abandon-after-press"
+		if brokenReceipt {
+			name = "broken-receipt-pipe"
+		}
+		t.Run(name, func(t *testing.T) {
+			certifyAbandonedXTestHold(t, ctx, pf, display, shift, brokenReceipt)
+		})
+		check(name, byte(shift), [3]bool{})
+		events(name, fmt.Sprintf("down:%d", shift), fmt.Sprintf("up:%d", shift))
+	}
+
 	run("keydown", "shift", true)
 	check("exited producer", byte(shift), [3]bool{true, true, false})
 	events("independent Shift press", fmt.Sprintf("down:%d", shift))
-	// A detached hold has no ownership identity on the XTEST device.
-	// Keep the rejection until the caller can identify its own hold.
-	run("keyup", "shift", false)
-	check("rejected detached Shift release", byte(shift), [3]bool{true, true, false})
-	events("rejected detached Shift release")
-	fake(b, xproto.KeyRelease, byte(shift), 0)
+	wantShiftOn = f8
+	fake(b, xproto.KeyPress, byte(f8), 0)
+	fake(b, xproto.KeyRelease, byte(f8), 0)
+	events("Shift composes with a normal-master key", fmt.Sprintf("down:%d", f8), fmt.Sprintf("up:%d", f8))
+	wantShiftOn = 0
+	addUnrelatedXIMaster(t, b, xi.MajorOpcode)
+	run("keyup", "shift", true)
+	check("detached Shift release after unrelated device arrival", byte(shift), [3]bool{})
+	events("detached Shift release", fmt.Sprintf("up:%d", shift))
 	run("keydown", "f8", true)
 	check("ordinary exited producer", byte(f8), [3]bool{true, true, false})
 	run("keyup", "f8", true)
 	check("ordinary separate release", byte(f8), [3]bool{})
-	events("independent F8 pair and Shift probe cleanup", fmt.Sprintf("up:%d", shift), fmt.Sprintf("down:%d", f8), fmt.Sprintf("up:%d", f8))
+	events("independent F8 pair", fmt.Sprintf("down:%d", f8), fmt.Sprintf("up:%d", f8))
+
+	run("keydown", "shift", true)
+	releases := make(chan error, 2)
+	for range 2 {
+		go func() {
+			releases <- exec.CommandContext(ctx, pf, "input", "keyup", "shift").Run()
+		}()
+	}
+	first, second := <-releases, <-releases
+	if (first == nil) == (second == nil) {
+		t.Fatalf("expected one release receipt, got %v and %v", first, second)
+	}
+	check("concurrent release", byte(shift), [3]bool{})
+	events("concurrent callers release exactly once", fmt.Sprintf("down:%d", shift), fmt.Sprintf("up:%d", shift))
 
 	pressOther := xi.FirstEvent + 1
 	releaseOther := xi.FirstEvent + 2
@@ -251,6 +293,16 @@ func TestXTestDetachedKeyOwnership(t *testing.T) {
 	check("other slave released", byte(shift), [3]bool{})
 	events("source overlap trace", fmt.Sprintf("down:%d", shift), fmt.Sprintf("up:%d", shift))
 
+	run("keydown", "shift", true)
+	fake(b, pressOther, byte(shift), byte(virtual))
+	run("keyup", "shift", false)
+	check("owned hold refuses release after a second slave presses", byte(shift), [3]bool{true, true, true})
+	fake(b, releaseOther, byte(shift), byte(virtual))
+	run("keyup", "shift", false)
+	check("owned hold invalidation persists after overlap ends", byte(shift), [3]bool{false, true, false})
+	fake(c, xproto.KeyRelease, byte(shift), 0)
+	events("owned overlap emitted only the fixture's native transitions", fmt.Sprintf("down:%d", shift), fmt.Sprintf("up:%d", shift))
+
 	readBitmaps := func() [3][]byte {
 		core, err := xproto.QueryKeymap(observer).Reply()
 		if err != nil {
@@ -264,9 +316,7 @@ func TestXTestDetachedKeyOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	events("unrelated Control press", fmt.Sprintf("down:%d", ctrl))
-	if err := a.KeyDown(t.Context(), "shift"); err != nil {
-		t.Fatal(err)
-	}
+	run("keydown", "shift", true)
 	check("A held", byte(shift), [3]bool{true, true, false})
 	ownedByA := readBitmaps()
 	fake(b, xproto.KeyRelease, byte(shift), 0)
@@ -283,6 +333,70 @@ func TestXTestDetachedKeyOwnership(t *testing.T) {
 	fake(c, xproto.KeyRelease, byte(shift), 0)
 	events("A-B-C-A transitions", fmt.Sprintf("down:%d", shift), fmt.Sprintf("up:%d", shift), fmt.Sprintf("down:%d", shift), fmt.Sprintf("up:%d", shift))
 	check("unrelated Control survives Shift ABA", byte(ctrl), [3]bool{true, true, false})
-	fake(c, xproto.KeyRelease, byte(ctrl), 0)
-	events("unrelated Control probe cleanup", fmt.Sprintf("up:%d", ctrl))
+	run("keyup", "ctrl", true)
+	events("unrelated Control released by a fresh command", fmt.Sprintf("up:%d", ctrl))
+}
+
+func certifyAbandonedXTestHold(t *testing.T, ctx context.Context, pf, display string, shift xproto.Keycode, brokenReceipt bool) {
+	t.Helper()
+	abandoned := exec.CommandContext(ctx, pf, XTestHoldCommand, display, strconv.Itoa(int(shift)))
+	gate, err := abandoned.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := abandoned.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := abandoned.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = gate.Close()
+		_ = abandoned.Process.Kill()
+		_ = abandoned.Wait()
+	}()
+	reader := bufio.NewReader(status)
+	if err := readXTestHoldStatus(reader, "ready"); err != nil {
+		t.Fatal(err)
+	}
+	if brokenReceipt {
+		if err := status.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := gate.Write([]byte("p")); err != nil {
+		t.Fatal(err)
+	}
+	if !brokenReceipt {
+		if err := readXTestHoldStatus(reader, "pressed"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := gate.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := abandoned.Wait(); err == nil {
+		t.Fatal("abandoned hold reported success")
+	}
+}
+
+func addUnrelatedXIMaster(t *testing.T, conn *xgb.Conn, opcode byte) {
+	t.Helper()
+	const name = "PF integration secondary master"
+	const changeHierarchy = 43
+	const addMaster = 1
+	req := make([]byte, 16+xgb.Pad(len(name)))
+	req[0], req[1], req[4] = opcode, changeHierarchy, 1
+	xgb.Put16(req[2:], uint16(len(req)/4))
+	xgb.Put16(req[8:], addMaster)
+	xgb.Put16(req[10:], uint16((len(req)-8)/4))
+	xgb.Put16(req[12:], uint16(len(name)))
+	req[15] = 1 // Enable the new devices, with send_core disabled.
+	copy(req[16:], name)
+	cookie := conn.NewCookie(true, false)
+	conn.NewRequest(req, cookie)
+	if err := cookie.Check(); err != nil {
+		t.Fatalf("add unrelated XI master: %v", err)
+	}
 }

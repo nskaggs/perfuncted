@@ -90,10 +90,11 @@ connection. Separate `pf input keydown`/`keyup` or `mousedown`/`mouseup`
 processes cannot maintain one hold. Use a single Go session, or
 `pf run - --input-only` with explicit key-down and key-up syntax for keyboard holds.
 
-On X11, keep a modifier hold and its release in the same input session, and
-avoid manipulating that modifier through another client while it is held.
-XTEST shares its keyboard across clients and does not identify the owner of a
-held modifier. A separate `pf input keyup` cannot safely release that hold.
+On native X11 with XInput 2.1 or later, separate commands such as
+`pf input keydown shift` and `pf input keyup shift` share one hold on the
+normal XTEST keyboard. A process observes the hold until release, replacement,
+or disconnection. A release is refused if another input source overlapped
+the hold or the original press can no longer be verified.
 
 ## Go library
 

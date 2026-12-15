@@ -13,6 +13,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/clipboard"
+	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 )
 
@@ -25,6 +26,15 @@ var (
 
 func main() {
 	args := os.Args[1:]
+	if len(args) != 0 && args[0] == input.XTestHoldCommand {
+		// A canceled caller can close the receipt pipe after the native
+		// press. Let the helper observe EPIPE and compensate.
+		signal.Ignore(syscall.SIGPIPE)
+		if err := input.ServeXTestHold(args[1:], os.Stdin, os.Stdout); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(args) == 1 && args[0] == clipboard.X11OwnerCommand {
 		if err := clipboard.ServeX11ClipboardOwner(os.NewFile(3, "x11-owner")); err != nil {
 			os.Exit(1)

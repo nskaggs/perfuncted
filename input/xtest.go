@@ -25,6 +25,7 @@ var _ Inputter = (*XTestBackend)(nil)
 // It only works on X11 or XWayland sessions. Prefer UinputBackend when available.
 type XTestBackend struct {
 	conn          x11.Connection
+	display       string
 	root          xproto.Window
 	delay         time.Duration
 	scopedPointer *serialPointerLifetime
@@ -109,7 +110,7 @@ func newXTestBackendContext(ctx context.Context, displayName string) (*XTestBack
 	}
 	// Checked XTEST requests are ordered. Compatibility pacing is opt-in;
 	// cancellation and release cleanup remain independent of the delay.
-	b := &XTestBackend{conn: conn, root: root, delay: delay}
+	b := &XTestBackend{conn: conn, display: displayName, root: root, delay: delay}
 	if displayName != "" && contextutil.SerialPointerOperations(ctx) {
 		authority, home := os.Getenv("XAUTHORITY"), os.Getenv("HOME")
 		b.openSerialPointer = func(ctx context.Context) (*x11.SerialPointer, error) {
@@ -477,6 +478,9 @@ func (b *XTestBackend) KeyDown(ctx context.Context, key string) error {
 		if err != nil {
 			return err
 		}
+		if isDetachedXTestHold(ctx) {
+			return startXTestHold(ctx, b.display, kc)
+		}
 		if b.modifierHeld(kc) {
 			return fmt.Errorf("input/xtest: modifier keycode %d is already held", kc)
 		}
@@ -492,10 +496,13 @@ func (b *XTestBackend) KeyDown(ctx context.Context, key string) error {
 
 // KeyUp releases a previously held key.
 func (b *XTestBackend) KeyUp(ctx context.Context, key string) error {
-	return b.withOperation(ctx, func(context.Context) error {
+	return b.withOperation(ctx, func(ctx context.Context) error {
 		kc, err := b.keycodeFor(key)
 		if err != nil {
 			return err
+		}
+		if isDetachedXTestHold(ctx) {
+			return releaseXTestHold(ctx, b.display, kc)
 		}
 		if err := b.rejectUnheldModifier(kc); err != nil {
 			return err

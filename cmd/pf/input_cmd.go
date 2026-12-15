@@ -691,7 +691,7 @@ func inputCmd(
 				return err
 			}
 			defer pf.Close()
-			if err := pf.Input().WithContext(cmd.Context()).KeyDown(args[0]); err != nil {
+			if err := pf.Input().WithContext(input.WithDetachedXTestHold(cmd.Context())).KeyDown(args[0]); err != nil {
 				return err
 			}
 			if err := syncIf(cmd.Context(), pf); err != nil {
@@ -711,7 +711,7 @@ func inputCmd(
 				return err
 			}
 			defer pf.Close()
-			if err := pf.Input().WithContext(cmd.Context()).KeyUp(args[0]); err != nil {
+			if err := pf.Input().WithContext(input.WithDetachedXTestHold(cmd.Context())).KeyUp(args[0]); err != nil {
 				return err
 			}
 			if err := syncIf(cmd.Context(), pf); err != nil {
