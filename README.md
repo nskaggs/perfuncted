@@ -80,10 +80,20 @@ cursor readback, so an explicit `--verify` reports unsupported before moving.
 The existing `pf drag` accepts `--button 1` (left, the default), `2` (middle),
 or `3` (right).
 
+On a single-seat wlroots desktop, standalone `pf click` requires that the seat
+already have a pointer. When a click would create the seat's first pointer,
+the compositor can accept the click before the target application has a
+pointer to receive it. This happens on headless Sway with no attached pointer.
+
 On wlroots, virtual keyboard and pointer devices belong to the Wayland
 connection. Separate `pf input keydown`/`keyup` or `mousedown`/`mouseup`
 processes cannot maintain one hold. Use a single Go session, or
 `pf run - --input-only` with explicit key-down and key-up syntax for keyboard holds.
+
+On X11, keep a modifier hold and its release in the same input session, and
+avoid manipulating that modifier through another client while it is held.
+XTEST shares its keyboard across clients and does not identify the owner of a
+held modifier. A separate `pf input keyup` cannot safely release that hold.
 
 ## Go library
 

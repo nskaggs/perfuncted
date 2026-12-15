@@ -228,6 +228,18 @@ func KeyboardCommandStartup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(keyboardCommandStartupKey{}) == true
 }
 
+type standaloneClickKey struct{}
+
+// WithStandaloneClick marks a short-lived CLI click, whose target must
+// already have a seat pointer when it starts.
+func WithStandaloneClick(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), standaloneClickKey{}, true)
+}
+
+func StandaloneClick(ctx context.Context) bool {
+	return Default(ctx).Value(standaloneClickKey{}) == true
+}
+
 type clipboardOwnerExecutableKey struct{}
 type clipboardSetStartupKey struct{}
 type clipboardOwnerReuseKey struct{}

@@ -600,7 +600,7 @@ func inputCmd(
 			if err != nil {
 				return err
 			}
-			pf, err := openPointer(cmd.Context())
+			pf, err := openPointer(contextutil.WithStandaloneClick(cmd.Context()))
 			if err != nil {
 				return err
 			}

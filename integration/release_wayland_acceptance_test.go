@@ -98,6 +98,9 @@ func TestReleaseVisualAcceptanceWayland(t *testing.T) {
 	t.Run("native-timed-motion-and-drag", func(t *testing.T) {
 		certifyWaylandMotion(t, ctx, s, binary)
 	})
+	if s.mode == displayHeadlessWayland {
+		t.Run("standalone-click", certifyStandaloneClickWayland)
+	}
 	t.Run("unsupported-global-observation", func(t *testing.T) {
 		for _, args := range [][]string{{"cursor", "--json"}, {"input", "state", "--button", "left"}, {"input", "hotkey", "listen", "--button", "left", "--timeout", "500ms"}} {
 			cmd := exec.CommandContext(ctx, binary, args...)

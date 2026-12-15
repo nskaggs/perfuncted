@@ -48,6 +48,9 @@ type WlVirtualBackend struct {
 	pointerOnly  bool
 	keyboardOnly bool
 	layout       *output.WaylandPointerLayout
+	// Set during private pointer setup, from the seat bind before the
+	// virtual device can change its capabilities.
+	clickAddsSeatPointer bool
 
 	// extentMu guards the output geometry below. The wl_output event handler
 	// runs on the shared session's dispatch goroutine while input operations
@@ -139,7 +142,7 @@ func NewWlVirtualBackendContext(cancel context.Context, sock string) (*WlVirtual
 	return newWlVirtualForSocket(cancel, sock, false)
 }
 
-var virtualPointerGlobals = wl.RegistryFilter{Interfaces: []string{"zwlr_virtual_pointer_manager_v1", "wl_output", "zxdg_output_manager_v1"}}
+var virtualPointerGlobals = wl.RegistryFilter{Interfaces: []string{"zwlr_virtual_pointer_manager_v1", "wl_output", "zxdg_output_manager_v1", "wl_seat"}}
 
 func newWlVirtualForSocket(cancel context.Context, sock string, pointerOnly bool) (*WlVirtualBackend, error) {
 	cancel = contextutil.Default(cancel)
@@ -170,7 +173,7 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 	var kbdMgrID, kbdMgrVer uint32
 	var outID, outVer, seatID uint32
 	var hasLogicalLayout bool
-	var outputs int
+	var outputs, seats int
 
 	globals := s.GlobalsSnapshot()
 	for _, ev := range globals {
@@ -186,6 +189,7 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 				kbdMgrVer = ev.Version
 			}
 		case "wl_seat":
+			seats++
 			if seatID == 0 {
 				seatID = ev.Name
 			}
@@ -242,6 +246,22 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 		wlctx.Register(mgrProxy)
 		if bindErr := bind(cancel, ptrMgrID, "zwlr_virtual_pointer_manager_v1", min(ptrMgrVer, 2), mgrProxy.ID()); bindErr != nil {
 			return fmt.Errorf("input/wl-virtual: bind virtual pointer manager: %w", bindErr)
+		}
+		if pointerOnly && seats == 1 && contextutil.StandaloneClick(cancel) {
+			seat := &wl.RawProxy{}
+			var initialCapabilities sync.Once
+			seat.OnEvent = func(opcode uint32, _ int, data []byte) {
+				const pointerCapability = 1
+				if opcode == 0 && len(data) == 4 {
+					initialCapabilities.Do(func() {
+						b.clickAddsSeatPointer = wl.Uint32(data)&pointerCapability == 0
+					})
+				}
+			}
+			wlctx.Register(seat)
+			if err := bind(cancel, seatID, "wl_seat", 1, seat.ID()); err != nil {
+				return fmt.Errorf("input/wl-virtual: bind pointer seat: %w", err)
+			}
 		}
 
 		// Bind wl_output to read dimensions.
@@ -607,6 +627,12 @@ func (b *WlVirtualBackend) mouseClick(ctx context.Context, x, y, button int, mov
 }
 
 func (b *WlVirtualBackend) mouseClickEvents(ctx context.Context, wlctx wl.Ctx, x, y int, code uint32, move bool) error {
+	// A new seat capability is delivered asynchronously to the target
+	// application. Our own display sync cannot ensure that the target has
+	// bound its wl_pointer before the button frames arrive.
+	if b.clickAddsSeatPointer {
+		return errors.New("input/wl-virtual: standalone click requires an existing seat pointer (the virtual pointer would be the first)")
+	}
 	var requests [104]byte
 	motionSize := 0
 	live := b.session != nil && b.session.Registry != nil
