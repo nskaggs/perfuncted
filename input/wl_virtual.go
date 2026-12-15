@@ -965,9 +965,36 @@ func (b *WlVirtualBackend) Close() error {
 	}
 	return b.operations.Close(func() error {
 		if b.session != nil {
-			return b.session.Close()
+			return errors.Join(b.releaseHolds(), b.session.Close())
 		}
 		return nil
+	})
+}
+
+// Device removal alone can leave a recipient with a press but no release.
+// Close has drained active operations. Serialize with other display users
+// and let the compositor process our releases before dropping the session.
+func (b *WlVirtualBackend) releaseHolds() error {
+	if b.heldButtons == 0 && (b.kbd == nil || len(b.kbd.held) == 0 && b.kbd.mods == 0) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	wire := b.session.Display.Context()
+	return wl.WithOperationContext(ctx, wire, func() error {
+		for code := uint32(btnLeft); code <= btnMiddle; code++ {
+			if b.heldButtons&(1<<(code-btnLeft)) != 0 {
+				if err := b.buttonEvent(ctx, wire, code, 0); err != nil {
+					return err
+				}
+			}
+		}
+		if b.kbd != nil {
+			if err := b.kbd.releaseHolds(ctx); err != nil {
+				return err
+			}
+		}
+		return b.session.Display.RoundTripContext(ctx)
 	})
 }
 

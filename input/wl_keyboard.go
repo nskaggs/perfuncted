@@ -822,6 +822,29 @@ func (k *wlKeyboard) pressKey(ctx context.Context, key string) error {
 	return nil
 }
 
+// Keep the active keymap and modifiers in effect until all ordinary keys
+// have been released at their original slots.
+func (k *wlKeyboard) releaseHolds(ctx context.Context) error {
+	slots := make([]uint32, 0, len(k.held))
+	for _, slot := range k.held {
+		slots = append(slots, slot)
+	}
+	slices.Sort(slots)
+	for _, slot := range slots {
+		if err := k.sendKey(ctx, slot, 0); err != nil {
+			return err
+		}
+	}
+	for _, key := range []string{"shift", "ctrl", "alt", "super"} {
+		if k.mods&modBit(key) != 0 {
+			if err := k.releaseKey(ctx, key); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // releaseKey releases a previously pressed key. Returns an error if the key
 // is not currently held, catching bugs where callers release keys they never
 // pressed.

@@ -99,6 +99,11 @@ func TestReleaseVisualAcceptanceWayland(t *testing.T) {
 	})
 	t.Run("native-timed-motion-and-drag", func(t *testing.T) {
 		certifyWaylandMotion(t, ctx, s, binary)
+		if s.mode == displayNestedWayland {
+			t.Run("keyboard-after-transient-device", func(t *testing.T) {
+				certifyNewKeyboardReceiver(t, ctx, s.rt.EnvList())
+			})
+		}
 	})
 	if s.mode == displayHeadlessWayland {
 		t.Run("standalone-click", certifyStandaloneClickWayland)
@@ -579,18 +584,23 @@ func certifyWaylandIndependentInput(t *testing.T, ctx context.Context, s *suite,
 		} else if err == nil || !strings.Contains(string(out), test.rejection) {
 			t.Fatalf("standalone %v expected %q: %v: %s", test.args, test.rejection, err, out)
 		}
+		if test.rejection == "" {
+			waitReleaseLog(t, path, func(s string) bool { return strings.Contains(s[offset:], "state: 0 (released)") })
+		}
 		part := observedWaylandInput(t, path, offset)
 		nativeKeys := strings.Count(part, "wl_keyboard] key:")
 		nativeButtons := strings.Count(part, "wl_pointer] button:")
 		press := strings.Index(part, "state: 1 (pressed)")
 		release := strings.Index(part, "state: 0 (released)")
-		// On Sway the press may be dropped when the virtual device closes,
-		// or processed and immediately followed by a compositor release.
 		invocationPair := press >= 0 && release > press &&
 			strings.Count(part, "state: 1 (pressed)") == 1 && strings.Count(part, "state: 0 (released)") == 1
 		validKey := test.key != "" && nativeKeys == 2 && nativeButtons == 0 && strings.Count(part, "sym: "+test.key) == 2
 		validButton := test.button != "" && nativeButtons == 2 && nativeKeys == 0 && strings.Count(part, "button: "+test.button) == 2
-		if strings.Contains(part, "motion:") || (nativeKeys+nativeButtons != 0 && !(invocationPair && (validKey || validButton))) {
+		valid := nativeKeys+nativeButtons == 0
+		if test.rejection == "" {
+			valid = invocationPair && (validKey || validButton)
+		}
+		if strings.Contains(part, "motion:") || !valid {
 			t.Fatalf("standalone %v emitted unexpected or unpaired input: %s", test.args, part)
 		}
 		t.Logf("standalone %v: %d native key events, %d native button events, no motion (rejection %q)", test.args, nativeKeys, nativeButtons, test.rejection)

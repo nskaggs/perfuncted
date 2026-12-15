@@ -228,19 +228,24 @@ func certifyStandaloneClickWayland(t *testing.T) {
 			t.Fatalf("transient F8: %v %s", err, out)
 		}
 		waitReleaseLog(t, log.Name(), func(s string) bool { return strings.Count(s[offset:], "sym: F8") == 2 })
-		next, err := os.Create(filepath.Join(t.TempDir(), "next.log"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer next.Close()
-		_, stop, _ := startWaylandMotionFixture(t, fixtureCtx, append(rt.EnvList(), "WAYLAND_DEBUG=client"), next)
-		defer stop()
-		trace := waitReleaseLog(t, next.Name(), func(s string) bool { return strings.Contains(s, ".modifiers(") })
-		pos := strings.Index(trace, ".keymap(1,")
-		if pos < 0 || pos > strings.Index(trace, ".modifiers(") || strings.Contains(trace, "wl_keyboard] key:") {
-			t.Fatalf("new client received modifiers without a valid keymap or unsolicited keys: %s", trace)
-		}
+		certifyNewKeyboardReceiver(t, fixtureCtx, rt.EnvList())
 	})
+}
+
+func certifyNewKeyboardReceiver(t *testing.T, ctx context.Context, environ []string) {
+	t.Helper()
+	next, err := os.Create(filepath.Join(t.TempDir(), "next.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	_, stop, _ := startWaylandMotionFixture(t, ctx, append(environ, "WAYLAND_DEBUG=client"), next)
+	defer stop()
+	trace := waitReleaseLog(t, next.Name(), func(s string) bool { return strings.Contains(s, ".modifiers(") })
+	pos := strings.Index(trace, ".keymap(1,")
+	if pos < 0 || pos > strings.Index(trace, ".modifiers(") || strings.Contains(trace, "wl_keyboard] key:") {
+		t.Fatalf("new client received modifiers without a valid keymap or unsolicited keys: %s", trace)
+	}
 }
 
 func certifyWaylandFirstKeyboard(t *testing.T, ctx context.Context, socket, path string) {

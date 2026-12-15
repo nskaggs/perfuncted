@@ -475,7 +475,13 @@ func TestWlVirtualKeyOperationsPropagateKeyboardTransportFailures(t *testing.T) 
 			if wire.writes != 0 {
 				t.Fatalf("keyboard recorded %d successful writes after injected failure", wire.writes)
 			}
-			if closeErr := backend.Close(); closeErr != nil {
+			closeErr := backend.Close()
+			if tc.setUp != nil {
+				// The failed KeyUp left the original hold outstanding.
+				if closeErr == nil || !strings.Contains(closeErr.Error(), "injected write failure") {
+					t.Fatalf("missing release failure on close: %v", closeErr)
+				}
+			} else if closeErr != nil {
 				t.Fatalf("close after %s failure: %v", tc.name, closeErr)
 			}
 			if messages := readCapturedWlWrites(t, peer); len(messages) != 0 {
@@ -1131,5 +1137,59 @@ func TestWlVirtualZeroScaleCannotOverrideLastVerifiedLogicalExtent(t *testing.T)
 	}
 	if writes := readCapturedWlWrites(t, conn); len(writes) != 0 {
 		t.Fatalf("unverified movement emitted %d Wayland requests", len(writes))
+	}
+}
+
+func TestWlVirtualCloseDrainsOwnedHolds(t *testing.T) {
+	b, peer := newCapturedWlVirtualBackend(t)
+	b.kbd = &wlKeyboard{ctx: b.session.Ctx, kbd: &wl.RawProxy{}, held: map[string]uint32{"a": kcDynBase}, mods: modShift}
+	b.kbd.kbd.SetID(8)
+	b.heldButtons = 1 << (btnRight - btnLeft)
+	done := make(chan error, 1)
+	go func() { done <- b.Close() }()
+	if err := peer.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Button release and frame, original key slot, Shift, empty mask, display sync.
+	for _, want := range []struct{ id, opcode, size, code uint32 }{
+		{7, 2, 20, btnRight}, {7, 4, 8, 0}, {8, 1, 20, kcDynBase - 8}, {8, 1, 20, kcShift - 8}, {8, 2, 24, 0}, {1, 0, 12, 0},
+	} {
+		msg := make([]byte, want.size)
+		if _, err := io.ReadFull(peer, msg); err != nil {
+			t.Fatalf("missing %+v: %v", want, err)
+		}
+		if wl.Uint32(msg) != want.id || wl.Uint32(msg[4:]) != want.size<<16|want.opcode {
+			t.Fatalf("want %+v, got %x", want, msg)
+		}
+		switch want.size {
+		case 20:
+			if wl.Uint32(msg[12:]) != want.code || wl.Uint32(msg[16:]) != 0 {
+				t.Fatalf("wrong release %x", msg)
+			}
+		case 24:
+			if !bytes.Equal(msg[8:], make([]byte, 16)) {
+				t.Fatalf("modifier state %x", msg)
+			}
+		case 12:
+			select {
+			case err := <-done:
+				t.Fatalf("closed before sync: %v", err)
+			default:
+			}
+			copy(msg, msg[8:])
+			wl.PutUint32(msg[4:], 12<<16)
+			if _, err := peer.Write(msg); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if msgs := readCapturedWlWrites(t, peer); len(msgs) > 0 {
+		t.Fatalf("extra events %x", msgs)
 	}
 }
