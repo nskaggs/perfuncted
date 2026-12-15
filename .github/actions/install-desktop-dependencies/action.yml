@@ -40,4 +40,4 @@ runs:
       shell: bash
       env:
         PACKAGES: ${{ inputs.packages }}
-      run: bash "$GITHUB_ACTION_PATH/install.sh"
+      run: go run "$GITHUB_ACTION_PATH"
