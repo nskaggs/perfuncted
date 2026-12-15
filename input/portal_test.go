@@ -2043,6 +2043,30 @@ func TestRemoteDesktopWriterCancellationRetiresDeadlineForNextOperation(t *testi
 	}
 }
 
+func TestRemoteDesktopHoldReceiptPreservesCommittedPress(t *testing.T) {
+	b, _, _ := newSyntheticRevocableRemoteDesktop(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	// Cancellation immediately after the press reaches the transport must
+	// still leave the caller responsible for releasing the accepted hold.
+	err := b.submitCommand(ctx, func() error {
+		cancel()
+		return nil
+	}, true)
+	if err != nil {
+		t.Fatalf("committed press returned %v", err)
+	}
+
+	err = b.submitCommand(ctx, func() error {
+		t.Error("canceled subsequent press entered the writer")
+		return nil
+	}, true)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled press returned %v", err)
+	}
+}
+
 // Inspect the writer receipt directly: submit can return on ctx.Done before
 // observing command.done, but the writer must retain the underlying device
 // failure when it records a terminal canceled operation.

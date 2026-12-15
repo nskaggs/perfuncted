@@ -55,6 +55,9 @@ var statUinput = func() error {
 // ErrNotSupported is returned when the selected input backend cannot perform an operation.
 var ErrNotSupported = errors.New("input: operation not supported on this backend")
 
+// ErrButtonAlreadyHeld means a pointer press was refused before dispatch.
+var ErrButtonAlreadyHeld = errors.New("button is already held")
+
 var (
 	// ErrRemoteDesktopUnavailable indicates that the portal or EIS path cannot be opened.
 	ErrRemoteDesktopUnavailable = errors.New("input: RemoteDesktop portal or EIS unavailable")

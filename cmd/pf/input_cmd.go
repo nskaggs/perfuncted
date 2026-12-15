@@ -780,7 +780,10 @@ func inputCmd(
 				return err
 			}
 			defer pf.Close()
-			if hasPosition {
+			// These backends scope holds to the connection, which this
+			// command just opened. Let MouseUp reject the unowned release.
+			backend := pf.Capability(perfuncted.CapabilityInput).Backend
+			if hasPosition && backend != "*input.WlVirtualBackend" && backend != "*input.RemoteDesktopBackend" {
 				if err := pf.Input().WithContext(cmd.Context()).MouseMove(mux, muy); err != nil {
 					return err
 				}

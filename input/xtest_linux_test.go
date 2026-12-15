@@ -1155,6 +1155,40 @@ func TestXTestMouseDownCompensatesForUncertainPress(t *testing.T) {
 	}
 }
 
+func TestXTestButtonReceiptPreservesCommittedTransitions(t *testing.T) {
+	duringPress, cancelPress := context.WithCancel(context.Background())
+	defer cancelPress()
+	duringRelease, cancelRelease := context.WithCancel(context.Background())
+	defer cancelRelease()
+	backend, events := newTestXTestBackend(t, 1, []xproto.Keysym{0x61}, func(event xtestEvent) error {
+		switch event.eventType {
+		case xproto.ButtonPress:
+			cancelPress()
+		case xproto.ButtonRelease:
+			cancelRelease()
+		}
+		return nil
+	})
+	defer backend.Close()
+	if err := backend.MouseDownAt(duringPress, 12, 34, 1); err != nil {
+		t.Fatalf("committed press returned %v", err)
+	}
+	if err := backend.MouseDown(context.Background(), 1); !errors.Is(err, ErrButtonAlreadyHeld) {
+		t.Fatalf("duplicate press returned %v", err)
+	}
+	if err := backend.MouseUp(duringRelease, 1); err != nil {
+		t.Fatalf("committed release returned %v", err)
+	}
+	want := []xtestEvent{
+		{eventType: xproto.MotionNotify},
+		{eventType: xproto.ButtonPress, detail: 1},
+		{eventType: xproto.ButtonRelease, detail: 1},
+	}
+	if !sameXTestEvents(*events, want) {
+		t.Fatalf("transitions = %+v, want %+v", *events, want)
+	}
+}
+
 // XTEST can deliver KeyPress before reporting a protocol error. A typed key
 // must receive a compensating KeyRelease even when its press failed.
 func TestXTestTypedKeyCompensatesForUncertainPress(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/x11"
 )
@@ -36,7 +37,7 @@ func TestXTestInlineCancel(t *testing.T) {
 
 func testXTestInlineCancel(t *testing.T, readPointer func(context.Context, *XTestBackend) error) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testutil.ShortSocketDir(t)
 	t.Setenv("XAUTHORITY", filepath.Join(dir, "unused"))
 	display := filepath.Join(dir, "x:0")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: display, Net: "unix"})

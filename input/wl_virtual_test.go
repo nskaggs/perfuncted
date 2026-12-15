@@ -906,9 +906,9 @@ func TestWlVirtualUninitializedOperationsFailBeforeProtocolAccess(t *testing.T) 
 		want string
 	}{
 		{"uninitialized move", live, func(ctx context.Context) error { return backend.MouseMove(ctx, 3, 5) }, "not initialised"},
-		{"uninitialized button", live, func(ctx context.Context) error { return backend.button(ctx, btnLeft, 1) }, "not initialised"},
+		{"uninitialized button", live, func(ctx context.Context) error { return backend.button(ctx, btnLeft, 1, false, 0, 0) }, "not initialised"},
 		{"uninitialized scroll", live, func(ctx context.Context) error { return backend.scroll(ctx, 0, 1) }, "not initialised"},
-		{"canceled button", canceled, func(ctx context.Context) error { return backend.button(ctx, btnLeft, 1) }, ""},
+		{"canceled button", canceled, func(ctx context.Context) error { return backend.button(ctx, btnLeft, 1, false, 0, 0) }, ""},
 		{"canceled scroll", canceled, func(ctx context.Context) error { return backend.scroll(ctx, 0, 1) }, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

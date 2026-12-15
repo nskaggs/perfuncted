@@ -5,12 +5,16 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xtest"
@@ -18,6 +22,9 @@ import (
 
 func certifyReleaseX11InputCommands(t *testing.T, ctx context.Context, s *suite, binary string, conn *xgb.Conn, win, root xproto.Window) {
 	t.Helper()
+	if err := xtest.Init(conn); err != nil {
+		t.Fatal(err)
+	}
 	trace := false
 	run := func(args ...string) string {
 		t.Helper()
@@ -34,7 +41,8 @@ func certifyReleaseX11InputCommands(t *testing.T, ctx context.Context, s *suite,
 		}
 		return strings.TrimSpace(string(out))
 	}
-	mask := uint32(xproto.EventMaskButtonPress | xproto.EventMaskButtonRelease | xproto.EventMaskPointerMotion)
+	mask := uint32(xproto.EventMaskButtonPress | xproto.EventMaskButtonRelease | xproto.EventMaskPointerMotion |
+		xproto.EventMaskKeyPress | xproto.EventMaskKeyRelease)
 	if err := xproto.ChangeWindowAttributesChecked(conn, win, xproto.CwEventMask, []uint32{mask}).Check(); err != nil {
 		t.Fatal(err)
 	}
@@ -200,4 +208,132 @@ func certifyReleaseX11InputCommands(t *testing.T, ctx context.Context, s *suite,
 		assertButtons(test.button, 2, "scroll", test.direction, "--clicks", "2")
 	}
 	assertButtons(1, 1, "click", "--x", "150", "--y", "150", "--sync")
+	drain()
+	certifyX11HeldButton(t, ctx, s, conn)
+	run("key", "{shift+f8}{f8}{f8}")
+	certifyX11Chord(t, conn, xproto.Keycode(key))
+}
+
+func certifyX11Chord(t *testing.T, conn *xgb.Conn, f8 xproto.Keycode) {
+	t.Helper()
+	conn.Sync()
+	var transitions []string
+	var modifier xproto.Keycode
+	for {
+		event, err := conn.PollForEvent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch e := event.(type) {
+		case xproto.KeyPressEvent:
+			if e.Detail != f8 && modifier == 0 {
+				modifier = e.Detail
+			}
+			transitions = append(transitions, fmt.Sprintf("%d:1:%t", e.Detail, e.State&xproto.KeyButMaskShift != 0))
+		case xproto.KeyReleaseEvent:
+			transitions = append(transitions, fmt.Sprintf("%d:0:%t", e.Detail, e.State&xproto.KeyButMaskShift != 0))
+		case nil:
+			want := []string{
+				fmt.Sprintf("%d:1:false", modifier), fmt.Sprintf("%d:1:true", f8), fmt.Sprintf("%d:0:true", f8),
+				fmt.Sprintf("%d:0:true", modifier), fmt.Sprintf("%d:1:false", f8), fmt.Sprintf("%d:0:false", f8),
+				fmt.Sprintf("%d:1:false", f8), fmt.Sprintf("%d:0:false", f8),
+			}
+			if modifier == 0 || !slices.Equal(transitions, want) {
+				t.Fatalf("native chord and repeats: got %v, want %v", transitions, want)
+			}
+			return
+		}
+	}
+}
+
+func certifyX11HeldButton(t *testing.T, ctx context.Context, s *suite, conn *xgb.Conn) {
+	t.Helper()
+	pointer, err := input.NewXTestBackend(s.rt.Get("DISPLAY"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pointer.Close()
+	exerciseHeldPointer(t, ctx, pointer, 150, 150, nil)
+	conn.Sync()
+	var events []string
+	for {
+		event, err := conn.PollForEvent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event == nil {
+			break
+		}
+		switch e := event.(type) {
+		case xproto.ButtonPressEvent:
+			events = append(events, fmt.Sprintf("%d:1", e.Detail))
+		case xproto.ButtonReleaseEvent:
+			events = append(events, fmt.Sprintf("%d:0", e.Detail))
+		case xproto.MotionNotifyEvent:
+			if e.RootX != 150 || e.RootY != 150 {
+				t.Errorf("unexpected native motion to (%d,%d)", e.RootX, e.RootY)
+			}
+		}
+	}
+	want := []string{"1:1", "2:1", "2:0", "3:1", "1:0", "1:1", "1:0", "3:0"}
+	if !slices.Equal(events, want) {
+		t.Errorf("native button transitions %v, want %v", events, want)
+	}
+}
+
+func exerciseHeldPointer(t *testing.T, ctx context.Context, pointer input.Inputter, x, y int, whileHeld func()) {
+	t.Helper()
+	if err := pointer.MouseDown(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	// Both operations contend with the existing hold under the backend's
+	// operation gate. Neither may queue a transition or move the pointer.
+	rejected := make(chan error, 2)
+	go func() { rejected <- pointer.MouseDown(ctx, 1) }()
+	go func() { rejected <- pointer.MouseClick(ctx, x+25, y, 1) }()
+	for range 2 {
+		if err := <-rejected; !errors.Is(err, input.ErrButtonAlreadyHeld) {
+			t.Errorf("overlapping pointer operation: expected already held, got %v", err)
+		}
+	}
+	session := perfuncted.NewSessionForTesting(nil, pointer, nil, nil, nil)
+	t.Cleanup(func() { _ = session.Close() })
+	gestures := session.Input().WithContext(ctx)
+	if err := gestures.DoubleClick(x+25, y); !errors.Is(err, input.ErrButtonAlreadyHeld) {
+		t.Errorf("double click while held: %v", err)
+	}
+	if err := gestures.DragAndDrop(x+25, y, x+35, y); !errors.Is(err, input.ErrButtonAlreadyHeld) {
+		t.Errorf("drag while held: %v", err)
+	}
+	if whileHeld != nil {
+		whileHeld()
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := pointer.MouseClick(canceled, x+25, y, 3); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled click: %v", err)
+	}
+	if err := pointer.MouseClick(ctx, x, y, 2); err != nil {
+		t.Fatal(err)
+	}
+	// Overlap two holds, cancel one release, then release out of order.
+	// The freed button must be reusable while the other stays protected.
+	if err := pointer.MouseDown(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := pointer.MouseUp(canceled, 3); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled release: %v", err)
+	}
+	if err := pointer.MouseUp(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := pointer.MouseClick(ctx, x, y, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := pointer.MouseClick(ctx, x+25, y, 3); !errors.Is(err, input.ErrButtonAlreadyHeld) {
+		t.Errorf("click on remaining hold: %v", err)
+	}
+	if err := pointer.MouseUp(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
 }

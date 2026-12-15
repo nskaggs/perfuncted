@@ -20,12 +20,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/input"
+	pfruntime "github.com/nskaggs/perfuncted/v2/internal/runtime"
 	"github.com/nskaggs/perfuncted/v2/output"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
@@ -320,21 +322,8 @@ func certifyWaylandMotion(t *testing.T, ctx context.Context, s *suite, binary st
 		t.Fatal(err)
 	}
 	defer log.Close()
-	stdbuf, wev, err := waylandMotionExecutables()
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixtureCtx, stopFixture := context.WithCancelCause(ctx)
-	defer stopFixture(nil)
-	cmd := exec.CommandContext(fixtureCtx, stdbuf, "-oL", "-eL", wev, "-f", "wl_pointer", "-f", "wl_keyboard:key")
-	cmd.Env = s.rt.EnvList()
-	cmd.Stdout, cmd.Stderr = log, log
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	finished := watchWaylandMotionFixture(cmd, log.Name(), stopFixture)
-	defer func() { stopFixture(nil); <-finished }()
-	ctx = fixtureCtx
+	ctx, stopFixture := startWaylandMotionFixture(t, ctx, s.rt.EnvList(), log)
+	defer stopFixture()
 	win, err := s.pf.Windows().WithContext(ctx).Wait(window.Match{TitleContains: "wev"}, perfuncted.WaitEvery(100*time.Millisecond))
 	if err != nil {
 		t.Fatalf("wev window readiness: %v (fixture: %v)", err, context.Cause(ctx))
@@ -361,6 +350,9 @@ func certifyWaylandMotion(t *testing.T, ctx context.Context, s *suite, binary st
 	})
 	certifyWaylandIndependentInput(t, ctx, s, binary, log.Name())
 	certifyWaylandRelativeAndClick(t, ctx, s, binary, log.Name(), start.Sub(origin))
+	t.Run("held-button-isolation", func(t *testing.T) {
+		certifyWaylandHeldButton(t, ctx, s, log.Name(), start, start.Sub(origin))
+	})
 	offset := releaseLogSize(t, log.Name())
 	began := time.Now()
 	opts := input.MotionOptions{Duration: 450 * time.Millisecond, Easing: "linear"}
@@ -400,6 +392,59 @@ func certifyWaylandMotion(t *testing.T, ctx context.Context, s *suite, binary st
 	assertCanceledWaylandDrag(t, ctx, s, log.Name(), start, end, 1, "272")
 	assertCanceledWaylandDrag(t, ctx, s, log.Name(), start, end, 2, "274")
 	assertCanceledWaylandDrag(t, ctx, s, log.Name(), start, end, 3, "273")
+}
+
+func certifyWaylandHeldButton(t *testing.T, ctx context.Context, s *suite, path string, start, surfaceStart image.Point) {
+	t.Helper()
+	pointer, err := input.OpenPointerRuntimeContext(ctx, s.rt, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pointer.Close()
+	offset := releaseLogSize(t, path)
+	exerciseHeldPointer(t, ctx, pointer, start.X, start.Y, func() {
+		foreign, err := input.OpenPointerRuntimeContext(ctx, s.rt, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer foreign.Close()
+		if err := foreign.MouseUp(ctx, 1); err == nil || !strings.Contains(err.Error(), "not held") {
+			t.Errorf("second virtual device releasing the first one's hold: %v", err)
+		}
+	})
+	fence := start.Add(image.Pt(5, 0))
+	if err := pointer.MouseMove(ctx, fence.X, fence.Y); err != nil {
+		t.Fatal(err)
+	}
+	fencePosition := fmt.Sprintf("x, y: %d.000000, %d.000000", surfaceStart.X+5, surfaceStart.Y)
+	trace := waitReleaseLog(t, path, func(s string) bool {
+		return strings.Contains(s[offset:], fencePosition)
+	})[offset:]
+	want := []string{"272:1", "274:1", "274:0", "273:1", "272:0", "272:1", "272:0", "273:0"}
+	if got := waylandButtonTransitions(trace); !slices.Equal(got, want) || strings.Count(trace, "wl_pointer] button:") != len(want) {
+		t.Errorf("native button transitions %v, want %v", got, want)
+	}
+	unwanted := fmt.Sprintf("x, y: %d.000000, %d.000000", surfaceStart.X+25, surfaceStart.Y)
+	if strings.Contains(trace, unwanted) || strings.Contains(trace, "wl_keyboard] key:") {
+		t.Errorf("rejected operations emitted input: %s", trace)
+	}
+	waitReleasePointerFocus(t, ctx, s, path, start)
+	offset = releaseLogSize(t, path)
+	if err := pointer.MouseDown(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	waitReleaseLog(t, path, func(s string) bool {
+		return slices.Contains(waylandButtonTransitions(s[offset:]), "273:1")
+	})
+	if err := pointer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	trace = waitReleaseLog(t, path, func(s string) bool {
+		return slices.Contains(waylandButtonTransitions(s[offset:]), "273:0")
+	})[offset:]
+	if got := waylandButtonTransitions(trace); !slices.Equal(got, []string{"273:1", "273:0"}) {
+		t.Errorf("native button transitions during close: %v", got)
+	}
 }
 
 var releaseScrollPattern = regexp.MustCompile(`wl_pointer\] axis: [^\n]*; axis: ([01]) \([^)]*\), value: (-?[0-9]+)\.000000`)
@@ -520,7 +565,8 @@ func certifyWaylandIndependentInput(t *testing.T, ctx context.Context, s *suite,
 		{args: []string{"input", "keydown", "f8"}, key: "F8"},
 		{args: []string{"input", "keyup", "f8"}, rejection: "not held"},
 		{args: []string{"input", "mousedown", "--button", "2"}, button: "274"},
-		{args: []string{"input", "mouseup", "--button", "2"}},
+		{args: []string{"input", "mouseup", "--button", "2"}, rejection: "not held"},
+		{args: []string{"input", "mouseup", "--button", "2", "--x", "150", "--y", "150"}, rejection: "not held"},
 	} {
 		offset := releaseLogSize(t, path)
 		cmd := exec.CommandContext(ctx, binary, test.args...)
@@ -736,6 +782,38 @@ func waylandMotionExecutables() (string, string, error) {
 		return "", "", fmt.Errorf("Wayland pointer fixture requires wev: %w", err)
 	}
 	return stdbuf, wev, nil
+}
+
+func startWaylandMotionFixture(t *testing.T, parent context.Context, environ []string, log *os.File) (context.Context, func()) {
+	t.Helper()
+	stdbuf, wev, err := waylandMotionExecutables()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancelCause(parent)
+	cmd := exec.CommandContext(ctx, stdbuf, "-oL", "-eL", wev, "-f", "wl_pointer", "-f", "wl_keyboard:key")
+	cmd.Env = environ
+	cmd.Stdout, cmd.Stderr = log, log
+	// Some stdbuf implementations fork wev. Cancel both before Sway exits.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	if err := cmd.Start(); err != nil {
+		cancel(err)
+		t.Fatal(err)
+	}
+	group := pfruntime.NewGroup(cmd, cmd.Process.Pid)
+	finished := watchWaylandMotionFixture(cmd, log.Name(), cancel)
+	return ctx, func() {
+		cancel(nil)
+		<-finished
+		cleanup, stop := context.WithTimeout(context.WithoutCancel(parent), 2*time.Second)
+		defer stop()
+		if err := group.WaitGroup(cleanup, os.ErrInvalid); err != nil {
+			t.Errorf("Wayland fixture process group %d survived cancellation: %v", group.PID(), err)
+		}
+	}
 }
 
 // Wait exactly once. A premature child exit cancels the window wait instead

@@ -48,6 +48,50 @@ func TestDoubleClickJoinsPressAndCleanupReleaseErrors(t *testing.T) {
 	}
 }
 
+type refusedGestureStartBackend struct {
+	pftest.Inputter
+	queued chan struct{}
+}
+
+func (b *refusedGestureStartBackend) MouseDownAt(ctx context.Context, _, _, _ int) error {
+	if b.queued == nil {
+		return input.ErrButtonAlreadyHeld
+	}
+	close(b.queued)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestPointerGesturesLeaveExistingHoldAloneWhenPressIsRefused(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(perfuncted.InputBundle) error
+	}{
+		{"double click", func(in perfuncted.InputBundle) error { return in.DoubleClick(5, 7) }},
+		{"drag", func(in perfuncted.InputBundle) error { return in.DragAndDrop(5, 7, 10, 12) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backend := &refusedGestureStartBackend{}
+			session := perfuncted.NewSessionForTesting(nil, backend, nil, nil, nil)
+			t.Cleanup(func() { _ = session.Close() })
+			err := test.run(session.Input().WithContext(t.Context()))
+			if !errors.Is(err, input.ErrButtonAlreadyHeld) || len(backend.Calls) != 0 {
+				t.Fatalf("gesture error=%v, calls=%v, want refused press with no input", err, backend.Calls)
+			}
+			backend.queued = make(chan struct{})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- test.run(session.Input().WithContext(ctx)) }()
+			<-backend.queued
+			cancel()
+			if err := <-done; !errors.Is(err, context.Canceled) || len(backend.Calls) != 0 {
+				t.Fatalf("queued gesture error=%v, calls=%v, want cancellation with no input", err, backend.Calls)
+			}
+		})
+	}
+}
+
 type doubleClickBoundaryBackend struct {
 	pftest.Inputter
 	failAt    string

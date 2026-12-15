@@ -213,8 +213,14 @@ func TestXTestDetachedKeyOwnership(t *testing.T) {
 		if (err == nil) != success {
 			t.Fatalf("unexpected process result: %v", err)
 		}
-		if !success && !strings.Contains(string(output), "not held") {
-			t.Fatalf("expected modifier ownership rejection: %s", output)
+		if !success {
+			want := "not held"
+			if action == "keydown" {
+				want = "hold already exists"
+			}
+			if !strings.Contains(string(output), want) {
+				t.Fatalf("expected ownership rejection %q: %s", want, output)
+			}
 		}
 	}
 	shift, err := a.keycodeFor("shift")
@@ -248,6 +254,9 @@ func TestXTestDetachedKeyOwnership(t *testing.T) {
 	run("keydown", "shift", true)
 	check("exited producer", byte(shift), [3]bool{true, true, false})
 	events("independent Shift press", fmt.Sprintf("down:%d", shift))
+	run("keydown", "shift", false)
+	check("independent duplicate down preserves owner", byte(shift), [3]bool{true, true, false})
+	events("independent duplicate down is silent")
 	wantShiftOn = f8
 	fake(b, xproto.KeyPress, byte(f8), 0)
 	fake(b, xproto.KeyRelease, byte(f8), 0)

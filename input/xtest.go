@@ -38,6 +38,7 @@ type XTestBackend struct {
 	// this boundary.
 	operationGateOnce sync.Once
 	operationGate     chan struct{}
+	heldButtons       uint8 // guarded by operationGate
 
 	// The operation gate owns the optional serial pointer connection.
 	openSerialPointer    func(context.Context) (*x11.SerialPointer, error)
@@ -163,27 +164,40 @@ func (b *XTestBackend) beginOperation(ctx context.Context) (context.Context, fun
 	}
 	return b.operations.Begin(ctx, errXTestBackendClosed)
 }
+
+type xTestOperationKind uint8
+
+const (
+	xTestAction xTestOperationKind = iota
+	xTestQuery
+	xTestButtonTransition
+)
+
 func (b *XTestBackend) withOperation(ctx context.Context, fn func(context.Context) error) error {
-	if b != nil && b.scopedPointer != nil {
-		if err := contextutil.ErrorWithCause(ctx); err != nil {
-			return err
-		}
-		return unsupportedError("input/xtest", "operation outside the scoped X11 pointer connection")
-	}
-	return b.withQueryOperation(ctx, fn)
+	return b.runOperation(ctx, xTestAction, fn)
 }
 
 func (b *XTestBackend) withQueryOperation(ctx context.Context, fn func(context.Context) error) error {
+	return b.runOperation(ctx, xTestQuery, fn)
+}
+
+func (b *XTestBackend) runOperation(ctx context.Context, kind xTestOperationKind, fn func(context.Context) error) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
+		if b != nil && b.scopedPointer != nil && kind != xTestQuery {
+			return contextutil.ErrorWithCause(ctx)
+		}
 		return err
 	}
 	if b != nil && b.scopedPointer != nil {
+		if kind != xTestQuery {
+			return unsupportedError("input/xtest", "operation outside the scoped X11 pointer connection")
+		}
 		return b.withScopedPointer(ctx, fn)
 	}
-	opCtx, finish, err := b.beginOperation(ctx)
-	if err != nil {
-		return err
+	opCtx, finish, admitErr := b.beginOperation(ctx)
+	if admitErr != nil {
+		return admitErr
 	}
 	defer finish()
 
@@ -195,9 +209,13 @@ func (b *XTestBackend) withQueryOperation(ctx context.Context, fn func(context.C
 	if err := opCtx.Err(); err != nil {
 		return err
 	}
-	// X11 may complete a transport write as its owner cancels. Preserve
-	// cancellation and any device error instead of acknowledging success.
-	return errors.Join(fn(opCtx), contextOutcome(opCtx))
+	operationErr := fn(opCtx)
+	if operationErr == nil && kind == xTestButtonTransition {
+		// The checked transition already changed button ownership. The
+		// caller needs that receipt to decide whether cleanup is needed.
+		return nil
+	}
+	return errors.Join(operationErr, contextOutcome(opCtx))
 }
 
 func (b *XTestBackend) withScopedPointer(ctx context.Context, fn func(context.Context) error) error {
@@ -1077,6 +1095,9 @@ func (b *XTestBackend) MouseClick(ctx context.Context, x, y, button int) error {
 }
 
 func (b *XTestBackend) mouseClick(ctx context.Context, x, y, button int) error {
+	if b.holdsButton(button) {
+		return fmt.Errorf("input/xtest: %w", ErrButtonAlreadyHeld)
+	}
 	if err := b.mouseMove(ctx, x, y, false); err != nil {
 		return err
 	}
@@ -1106,6 +1127,9 @@ func (b *XTestBackend) MouseClickWindow(ctx context.Context, id string, x, y, bu
 		return err
 	}
 	return b.withOperation(ctx, func(ctx context.Context) error {
+		if b.holdsButton(button) {
+			return fmt.Errorf("input/xtest: %w", ErrButtonAlreadyHeld)
+		}
 		if err := check(ctx); err != nil {
 			return err
 		}
@@ -1183,6 +1207,9 @@ func (b *XTestBackend) reachesWindow(ctx context.Context, target xproto.Window, 
 }
 
 func (b *XTestBackend) pressAndRelease(ctx context.Context, button int) error {
+	if b.holdsButton(button) {
+		return fmt.Errorf("input/xtest: %w", ErrButtonAlreadyHeld)
+	}
 	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return err
 	}
@@ -1196,6 +1223,16 @@ func (b *XTestBackend) pressAndRelease(ctx context.Context, button int) error {
 
 // MouseDown presses button.
 func (b *XTestBackend) MouseDown(ctx context.Context, button int) error {
+	return b.mouseDown(ctx, button, false, 0, 0)
+}
+
+// MouseDownAt moves and presses within one operation. An existing hold
+// prevents both the motion and the press.
+func (b *XTestBackend) MouseDownAt(ctx context.Context, x, y, button int) error {
+	return b.mouseDown(ctx, button, true, x, y)
+}
+
+func (b *XTestBackend) mouseDown(ctx context.Context, button int, move bool, x, y int) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1203,7 +1240,15 @@ func (b *XTestBackend) MouseDown(ctx context.Context, button int) error {
 	if err := validateMouseButton("input/xtest", button); err != nil {
 		return err
 	}
-	return b.withOperation(ctx, func(ctx context.Context) error {
+	return b.runOperation(ctx, xTestButtonTransition, func(ctx context.Context) error {
+		if b.holdsButton(button) {
+			return fmt.Errorf("input/xtest: %w", ErrButtonAlreadyHeld)
+		}
+		if move {
+			if err := b.mouseMove(ctx, x, y, false); err != nil {
+				return err
+			}
+		}
 		return b.pressMouseButton(ctx, button)
 	})
 }
@@ -1217,7 +1262,12 @@ func (b *XTestBackend) pressMouseButton(ctx context.Context, button int) error {
 		// attempted dispatch and preserve both transport results.
 		return errors.Join(err, contextutil.ErrorWithCause(ctx), b.dispatchMouseButton(xproto.ButtonRelease, button))
 	}
+	b.heldButtons |= 1 << button
 	return nil
+}
+
+func (b *XTestBackend) holdsButton(button int) bool {
+	return b.heldButtons&(1<<button) != 0
 }
 
 func (b *XTestBackend) mouseButton(ctx context.Context, eventType byte, button int) error {
@@ -1241,8 +1291,12 @@ func (b *XTestBackend) MouseUp(ctx context.Context, button int) error {
 	if err := validateMouseButton("input/xtest", button); err != nil {
 		return err
 	}
-	return b.withOperation(ctx, func(ctx context.Context) error {
-		return b.mouseButton(ctx, xproto.ButtonRelease, button)
+	return b.runOperation(ctx, xTestButtonTransition, func(ctx context.Context) error {
+		if err := b.mouseButton(ctx, xproto.ButtonRelease, button); err != nil {
+			return err
+		}
+		b.heldButtons &^= 1 << button
+		return nil
 	})
 }
 

@@ -416,9 +416,10 @@ func (p *portalSession) close() error {
 }
 
 type remoteDesktopCommand struct {
-	ctx  context.Context //nolint:containedctx // the serialized writer retains caller cancellation until dispatch finishes.
-	run  func() error
-	done chan error
+	ctx           context.Context //nolint:containedctx // the serialized writer retains caller cancellation until dispatch finishes.
+	run           func() error
+	done          chan error
+	buttonReceipt bool
 }
 
 type remoteStateError struct{ err error }
@@ -564,6 +565,10 @@ func (b *RemoteDesktopBackend) stateError() error {
 }
 
 func (b *RemoteDesktopBackend) submit(ctx context.Context, run func() error) error {
+	return b.submitCommand(ctx, run, false)
+}
+
+func (b *RemoteDesktopBackend) submitCommand(ctx context.Context, run func() error, buttonReceipt bool) error {
 	if ctx == nil {
 		return errors.New("input/remote-desktop: nil operation context")
 	}
@@ -575,7 +580,7 @@ func (b *RemoteDesktopBackend) submit(ctx context.Context, run func() error) err
 	if err := b.stateError(); err != nil {
 		return err
 	}
-	command := remoteDesktopCommand{ctx: ctx, run: run, done: make(chan error, 1)}
+	command := remoteDesktopCommand{ctx: ctx, run: run, done: make(chan error, 1), buttonReceipt: buttonReceipt}
 	select {
 	case b.commands <- command:
 	case <-ctx.Done():
@@ -585,9 +590,19 @@ func (b *RemoteDesktopBackend) submit(ctx context.Context, run func() error) err
 	case <-b.stop:
 		return ErrRemoteDesktopUnavailable
 	}
+	return b.awaitCommandReceipt(ctx, command)
+}
+
+func (b *RemoteDesktopBackend) awaitCommandReceipt(ctx context.Context, command remoteDesktopCommand) error {
+	canceled := ctx.Done()
+	if command.buttonReceipt {
+		// The writer still interrupts a canceled write. Once dispatched,
+		// the caller needs its receipt to know whether ownership changed.
+		canceled = nil
+	}
 	select {
 	case err := <-command.done:
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil && !command.buttonReceipt {
 			return ctxErr
 		}
 		// Authorization may be revoked between the writer's receipt and
@@ -597,7 +612,7 @@ func (b *RemoteDesktopBackend) submit(ctx context.Context, run func() error) err
 			return errors.Join(err, stateErr)
 		}
 		return err
-	case <-ctx.Done():
+	case <-canceled:
 		return ctx.Err()
 	case <-b.revoked:
 		return b.stateError()
@@ -636,7 +651,9 @@ func (b *RemoteDesktopBackend) writeLoop() {
 			}
 			// Preserve a transport failure and a concurrent cancellation;
 			// neither event should mask the other in the writer receipt.
-			err = errors.Join(err, command.ctx.Err())
+			if err != nil || !command.buttonReceipt {
+				err = errors.Join(err, command.ctx.Err())
+			}
 			_ = conn.SetWriteDeadline(time.Time{})
 			command.done <- err
 			if errors.Is(err, ErrRemoteDesktopRevoked) {
@@ -1318,7 +1335,7 @@ func (b *RemoteDesktopBackend) MouseClick(ctx context.Context, x, y, button int)
 		// A click ends with button-up. Do not release a button that the
 		// caller previously held for a drag; validation precedes movement.
 		if b.buttons[buttonCode] {
-			return fmt.Errorf("input/remote-desktop: button %d is already held", button)
+			return fmt.Errorf("input/remote-desktop: button %d: %w", button, ErrButtonAlreadyHeld)
 		}
 		move, err := eiPointerFrame(b.sender, x, y)
 		if err != nil {
@@ -1353,6 +1370,16 @@ func (b *RemoteDesktopBackend) MouseClick(ctx context.Context, x, y, button int)
 
 // MouseDown presses and holds a supported pointer button.
 func (b *RemoteDesktopBackend) MouseDown(ctx context.Context, button int) error {
+	return b.mouseDown(ctx, button, false, 0, 0)
+}
+
+// MouseDownAt moves and presses within one operation. An existing hold
+// prevents both the motion and the press.
+func (b *RemoteDesktopBackend) MouseDownAt(ctx context.Context, x, y, button int) error {
+	return b.mouseDown(ctx, button, true, x, y)
+}
+
+func (b *RemoteDesktopBackend) mouseDown(ctx context.Context, button int, move bool, x, y int) error {
 	if ctx == nil {
 		return errors.New("input/remote-desktop: nil operation context")
 	}
@@ -1363,25 +1390,38 @@ func (b *RemoteDesktopBackend) MouseDown(ctx context.Context, button int) error 
 	if err != nil {
 		return err
 	}
-	return b.submit(ctx, func() error { //nolint:contextcheck // command cancellation interrupts EIS writes; revocation owns independent teardown.
+	return b.submitCommand(ctx, func() error { //nolint:contextcheck // command cancellation interrupts EIS writes; revocation owns independent teardown.
 		if b.sender.button == 0 || b.sender.buttonDev == 0 {
 			return unsupportedError("remote-desktop", "button input")
 		}
 		// A caller-held drag owns this button until its matching MouseUp.
 		// Reject a second down before publishing duplicate EIS input.
 		if b.buttons[buttonCode] {
-			return fmt.Errorf("input/remote-desktop: button %d is already held", button)
+			return fmt.Errorf("input/remote-desktop: button %d: %w", button, ErrButtonAlreadyHeld)
 		}
 		frame, err := eiButtonFrame(b.sender, buttonCode, true)
 		if err != nil {
 			return err
+		}
+		if move {
+			if err := b.validatePointerRegion(x, y); err != nil {
+				return err
+			}
+			motion, err := eiPointerFrame(b.sender, x, y)
+			if err != nil {
+				return err
+			}
+			if err := b.write(motion); err != nil { //nolint:contextcheck // write failure revokes the EIS session.
+				return err
+			}
+			b.pointerX, b.pointerY, b.hasPointer = x, y, true
 		}
 		writeErr := b.write(frame) //nolint:contextcheck // a failed send revokes the portal session outside the operation context.
 		if writeErr == nil {
 			b.buttons[buttonCode] = true
 		}
 		return writeErr
-	})
+	}, true)
 }
 
 // MouseUp releases a supported pointer button.
@@ -1396,7 +1436,7 @@ func (b *RemoteDesktopBackend) MouseUp(ctx context.Context, button int) error {
 	if err != nil {
 		return err
 	}
-	return b.submit(ctx, func() error { //nolint:contextcheck // command cancellation interrupts EIS writes; revocation owns independent teardown.
+	return b.submitCommand(ctx, func() error { //nolint:contextcheck // command cancellation interrupts EIS writes; revocation owns independent teardown.
 		// Missing EIS authority is a capability failure regardless of the
 		// caller's held state, and must never emit an object-zero frame.
 		if b.sender.button == 0 || b.sender.buttonDev == 0 {
@@ -1416,7 +1456,7 @@ func (b *RemoteDesktopBackend) MouseUp(ctx context.Context, button int) error {
 			delete(b.buttons, buttonCode)
 		}
 		return writeErr
-	})
+	}, true)
 }
 
 // ScrollUp scrolls vertically toward the top of the content.

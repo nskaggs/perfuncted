@@ -275,18 +275,15 @@ func (b *state) DoubleClick(
 			}
 		}
 	}()
-	if err := b.gate.OperationError("pointer", b.backend.MouseMove(ctx, x, y)); err != nil {
-		return err
-	}
 	checkAuthority := func() error {
-		if err := ctx.Err(); err != nil {
-			return err
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
 		}
 		return b.gate.EnsureOpen()
 	}
 	for click := range 2 {
-		if err := checkAuthority(); err != nil {
-			return err
+		if checkErr := checkAuthority(); checkErr != nil {
+			return checkErr
 		}
 		if click > 0 {
 			// Wait out the gesture interval before a second press, then
@@ -298,13 +295,16 @@ func (b *state) DoubleClick(
 				return ctx.Err()
 			case <-timer.C:
 			}
-			if err := checkAuthority(); err != nil {
-				return err
+			if checkErr := checkAuthority(); checkErr != nil {
+				return checkErr
 			}
 		}
-		// A failed press may still have acquired the button.
-		releaseNeeded = true
-		if err := b.gate.OperationError("click", b.backend.MouseDown(ctx, 1)); err != nil {
+		var start *motionPoint
+		if click == 0 {
+			start = &motionPoint{X: x, Y: y}
+		}
+		releaseNeeded, err = b.beginGesturePress(ctx, start, 1)
+		if err != nil {
 			return err
 		}
 		if err := b.gate.OperationError("click", b.backend.MouseUp(ctx, 1)); err != nil {
@@ -313,6 +313,35 @@ func (b *state) DoubleClick(
 		releaseNeeded = false
 	}
 	return checkAuthority()
+}
+
+func (b *state) beginGesturePress(ctx context.Context, start *motionPoint, button int) (bool, error) {
+	if native, ok := b.backend.(interface {
+		MouseDownAt(context.Context, int, int, int) error
+	}); ok {
+		// These backends own uncertain press cleanup themselves. A refusal
+		// or cancellation while queued does not acquire a button.
+		var err error
+		if start == nil {
+			err = b.backend.MouseDown(ctx, button)
+		} else {
+			err = native.MouseDownAt(ctx, start.X, start.Y, button)
+		}
+		return err == nil, b.gate.OperationError("click", err)
+	}
+	if start != nil {
+		if err := b.gate.OperationError("pointer", b.backend.MouseMove(ctx, start.X, start.Y)); err != nil {
+			return false, err
+		}
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if err := b.gate.EnsureOpen(); err != nil {
+			return false, err
+		}
+	}
+	err := b.backend.MouseDown(ctx, button)
+	return !errors.Is(err, input.ErrButtonAlreadyHeld), b.gate.OperationError("click", err)
 }
 
 // MouseDown presses button without releasing it.
@@ -489,26 +518,17 @@ func (b *state) dragPoints(ctx context.Context, points []motionPoint, duration t
 	if checkErr := b.gate.EnsureOpen(); checkErr != nil {
 		return checkErr
 	}
-	if checkErr := b.gate.OperationError("pointer", b.backend.MouseMove(ctx, points[0].X, points[0].Y)); checkErr != nil {
-		return checkErr
-	}
-	if checkErr := ctx.Err(); checkErr != nil {
-		return checkErr
-	}
-	if checkErr := b.gate.EnsureOpen(); checkErr != nil {
-		return checkErr
-	}
-	released := false
+	releaseNeeded, pressErr := b.beginGesturePress(ctx, &points[0], button)
 	defer func() {
-		if !released {
+		if releaseNeeded {
 			cleanupErr := b.releaseButton(ctx, button)
 			if cleanupErr != nil {
 				err = errors.Join(err, cleanupErr)
 			}
 		}
 	}()
-	if checkErr := b.gate.OperationError("click", b.backend.MouseDown(ctx, button)); checkErr != nil {
-		return checkErr
+	if pressErr != nil {
+		return pressErr
 	}
 	if checkErr := ctx.Err(); checkErr != nil {
 		return checkErr
@@ -522,7 +542,7 @@ func (b *state) dragPoints(ctx context.Context, points []motionPoint, duration t
 	if checkErr := b.gate.OperationError("click", b.backend.MouseUp(ctx, button)); checkErr != nil {
 		return checkErr
 	}
-	released = true
+	releaseNeeded = false
 	if checkErr := b.flushMotionRequests(ctx); checkErr != nil {
 		return checkErr
 	}

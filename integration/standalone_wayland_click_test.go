@@ -21,6 +21,17 @@ import (
 )
 
 var standaloneButton = regexp.MustCompile(`wl_pointer\] button: [^\n]*; button: ([0-9]+) \([^)]*\), state: ([01])`)
+var waylandKeyTransition = regexp.MustCompile(`wl_keyboard\] key: [^\n]*; state: ([01])[^\n]*\n[ \t]+sym: ([^ \t]+)`)
+var waylandKeyboardEnter = regexp.MustCompile(`wl_keyboard[^\s]+\.enter\(`)
+var waylandModifiers = regexp.MustCompile(`wl_keyboard[^\s]+\.modifiers\([0-9]+, ([0-9]+), 0, 0, 0\)`)
+
+func waylandButtonTransitions(trace string) []string {
+	var transitions []string
+	for _, event := range standaloneButton.FindAllStringSubmatch(trace, -1) {
+		transitions = append(transitions, event[1]+":"+event[2])
+	}
+	return transitions
+}
 
 func certifyStandaloneClickWayland(t *testing.T) {
 	t.Helper()
@@ -41,20 +52,8 @@ func certifyStandaloneClickWayland(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer log.Close()
-	stdbuf, wev, err := waylandMotionExecutables()
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixtureCtx, stopFixture := context.WithCancelCause(ctx)
-	cmd := exec.CommandContext(fixtureCtx, stdbuf, "-oL", "-eL", wev, "-f", "wl_pointer", "-f", "wl_keyboard:key")
-	cmd.Env = append(rt.EnvList(), "WAYLAND_DEBUG=client")
-	cmd.Stdout, cmd.Stderr = log, log
-	if err := cmd.Start(); err != nil {
-		stopFixture(err)
-		t.Fatal(err)
-	}
-	finished := watchWaylandMotionFixture(cmd, log.Name(), stopFixture)
-	defer func() { stopFixture(nil); <-finished }()
+	fixtureCtx, stopFixture := startWaylandMotionFixture(t, ctx, append(rt.EnvList(), "WAYLAND_DEBUG=client"), log)
+	defer stopFixture()
 	win, err := desktop.Windows().WithContext(fixtureCtx).Wait(window.Match{TitleContains: "wev"}, perfuncted.WaitEvery(100*time.Millisecond))
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +107,9 @@ func certifyStandaloneClickWayland(t *testing.T) {
 			t.Errorf("trial %d %v should fail before input on an empty seat: %v: %s\n%s", trial, args, err, out, trace)
 		}
 	}
+	t.Run("first-keyboard-with-recipient-readiness", func(t *testing.T) {
+		certifyWaylandFirstKeyboard(t, fixtureCtx, rt.SocketPath(), log.Name())
+	})
 
 	// Keep a separate pointer connected only for the established-seat
 	// control. The preceding commands never ran with this fixture.
@@ -136,10 +138,8 @@ func certifyStandaloneClickWayland(t *testing.T) {
 		trace := waitReleaseLog(t, log.Name(), func(s string) bool {
 			return strings.Contains(s[offset:], "x, y: "+strconv.Itoa(info.W/2+5)+".000000, "+strconv.Itoa(info.H/2+5)+".000000")
 		})[offset:]
-		var got, want []string
-		for _, event := range standaloneButton.FindAllStringSubmatch(trace, -1) {
-			got = append(got, event[1]+":"+event[2])
-		}
+		got := waylandButtonTransitions(trace)
+		var want []string
 		for range repeat {
 			want = append(want, code+":1", code+":0")
 		}
@@ -157,5 +157,41 @@ func certifyStandaloneClickWayland(t *testing.T) {
 	}
 	if !t.Failed() {
 		t.Log("observed 12 rejected clicks with no input on an empty seat and 36 ordered clicks on an established seat")
+	}
+}
+
+func certifyWaylandFirstKeyboard(t *testing.T, ctx context.Context, socket, path string) {
+	t.Helper()
+	offset := releaseLogSize(t, path)
+	backend, err := input.NewWlVirtualBackendContext(ctx, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	// This control proves delivery from the first keyboard once the
+	// recipient has bound and entered it. A stand-alone sender cannot
+	// use this fixture's observation as a readiness signal.
+	waitReleaseLog(t, path, func(log string) bool {
+		return waylandKeyboardEnter.MatchString(log[offset:])
+	})
+	if err := backend.Type(ctx, "{shift+f8}{f8}{f8}"); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.Close(); err != nil {
+		t.Fatal(err)
+	}
+	trace := waitReleaseLog(t, path, func(log string) bool {
+		return strings.Contains(log[offset:], ".capabilities(0)")
+	})[offset:]
+	var got []string
+	for _, event := range waylandKeyTransition.FindAllStringSubmatchIndex(trace, -1) {
+		mods := waylandModifiers.FindAllStringSubmatch(trace[:event[0]], -1)
+		shift := len(mods) != 0 && mods[len(mods)-1][1] == "1"
+		got = append(got, trace[event[4]:event[5]]+":"+trace[event[2]:event[3]]+":"+strconv.FormatBool(shift))
+	}
+	want := []string{"F8:1:true", "F8:0:true", "F8:1:false", "F8:0:false", "F8:1:false", "F8:0:false"}
+	if !slices.Equal(got, want) || strings.Count(trace, "wl_keyboard] key:") != len(want) ||
+		strings.Contains(trace, "wl_pointer] button:") || strings.Contains(trace, "wl_pointer] motion:") {
+		t.Fatalf("first keyboard chord and repeats: got %v, want %v\n%s", got, want, trace)
 	}
 }

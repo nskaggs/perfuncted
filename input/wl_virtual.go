@@ -41,6 +41,7 @@ type WlVirtualBackend struct {
 	operations    oplife.Tracker
 	gateOnce      sync.Once
 	operationGate chan struct{}
+	heldButtons   uint8 // guarded by operationGate
 
 	session      *wl.Session
 	ptr          *wl.RawProxy // zwlr_virtual_pointer_v1
@@ -490,9 +491,15 @@ func (b *WlVirtualBackend) buttonEvent(cancel context.Context, ctx wl.Ctx, code,
 	if b.ptr == nil || b.ptr.ID() == 0 {
 		return unsupportedError("input/wl-virtual", "virtual pointer device unavailable")
 	}
-	var buf [20]byte
-	b.encodeButton(buf[:], code, state)
-	if err := ctx.WriteMsgContext(cancel, buf[:], nil); err != nil {
+	var buf [28]byte
+	b.encodeButton(buf[:20], code, state)
+	if _, ok := ctx.(*wl.Context); ok {
+		// Keep the button and frame on the same write boundary. If only a
+		// prefix is written, the transport retires the virtual device.
+		b.encodePointerFrame(buf[20:])
+		return ctx.WriteMsgContext(cancel, buf[:], nil)
+	}
+	if err := ctx.WriteMsgContext(cancel, buf[:20], nil); err != nil {
 		return err
 	}
 	return b.ptrFrame(cancel, ctx)
@@ -550,13 +557,30 @@ func (b *WlVirtualBackend) PointerCoordinateSpace(ctx context.Context) (Coordina
 	return CoordinateSpaceInfo{Kind: CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1}, nil
 }
 
-func (b *WlVirtualBackend) button(ctx context.Context, code, state uint32) error {
+func (b *WlVirtualBackend) button(ctx context.Context, code, state uint32, move bool, x, y int) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return b.withOperation(ctx, func(wlctx wl.Ctx, opCtx context.Context) error {
-		return b.buttonEvent(opCtx, wlctx, code, state)
+		mask := uint8(1 << (code - btnLeft))
+		held := b.heldButtons&mask != 0
+		if state == 1 && held {
+			return fmt.Errorf("input/wl-virtual: %w", ErrButtonAlreadyHeld)
+		}
+		if state == 0 && !held {
+			return errors.New("input/wl-virtual: button not held by this input session")
+		}
+		if move {
+			if err := b.mouseMoveEvent(opCtx, wlctx, x, y); err != nil {
+				return err
+			}
+		}
+		if err := b.buttonEvent(opCtx, wlctx, code, state); err != nil {
+			return err
+		}
+		b.heldButtons ^= mask
+		return nil
 	})
 }
 
@@ -586,7 +610,17 @@ func (b *WlVirtualBackend) MouseDown(ctx context.Context, button int) error {
 	if err != nil {
 		return err
 	}
-	return b.button(ctx, code, 1)
+	return b.button(ctx, code, 1, false, 0, 0)
+}
+
+// MouseDownAt moves and presses within one operation. An existing hold
+// prevents both the motion and the press.
+func (b *WlVirtualBackend) MouseDownAt(ctx context.Context, x, y, button int) error {
+	code, err := btnCode(button)
+	if err != nil {
+		return err
+	}
+	return b.button(ctx, code, 1, true, x, y)
 }
 
 // MouseUp releases a mouse button.
@@ -599,7 +633,7 @@ func (b *WlVirtualBackend) MouseUp(ctx context.Context, button int) error {
 	if err != nil {
 		return err
 	}
-	return b.button(ctx, code, 0)
+	return b.button(ctx, code, 0, false, 0, 0)
 }
 
 // MouseClick moves to (x,y) then clicks the given button.
@@ -622,6 +656,9 @@ func (b *WlVirtualBackend) mouseClick(ctx context.Context, x, y, button int, mov
 		return err
 	}
 	return b.withOperation(ctx, func(wlctx wl.Ctx, opCtx context.Context) error {
+		if b.heldButtons&(1<<(code-btnLeft)) != 0 {
+			return fmt.Errorf("input/wl-virtual: %w", ErrButtonAlreadyHeld)
+		}
 		return b.mouseClickEvents(opCtx, wlctx, x, y, code, move)
 	})
 }

@@ -89,6 +89,9 @@ On wlroots, virtual keyboard and pointer devices belong to the Wayland
 connection. Separate `pf input keydown`/`keyup` or `mousedown`/`mouseup`
 processes cannot maintain one hold. Use a single Go session, or
 `pf run - --input-only` with explicit key-down and key-up syntax for keyboard holds.
+With the wlroots virtual pointer, releasing a button requires the session that
+pressed it. On X11 and wlroots, clicking a button held by the same input session
+returns an error and preserves the hold.
 
 On native X11 with XInput 2.1 or later, separate commands such as
 `pf input keydown shift` and `pf input keyup shift` share one hold on the
