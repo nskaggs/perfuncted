@@ -18,6 +18,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/window"
+	"golang.org/x/sys/unix"
 )
 
 var standaloneButton = regexp.MustCompile(`wl_pointer\] button: [^\n]*; button: ([0-9]+) \([^)]*\), state: ([01])`)
@@ -52,7 +53,7 @@ func certifyStandaloneClickWayland(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer log.Close()
-	fixtureCtx, stopFixture := startWaylandMotionFixture(t, ctx, append(rt.EnvList(), "WAYLAND_DEBUG=client"), log)
+	fixtureCtx, stopFixture, pgid := startWaylandMotionFixture(t, ctx, append(rt.EnvList(), "WAYLAND_DEBUG=client"), log)
 	defer stopFixture()
 	win, err := desktop.Windows().WithContext(fixtureCtx).Wait(window.Match{TitleContains: "wev"}, perfuncted.WaitEvery(100*time.Millisecond))
 	if err != nil {
@@ -96,15 +97,66 @@ func certifyStandaloneClickWayland(t *testing.T) {
 		}
 		return args, code, repeat
 	}
-	for trial := range 12 {
-		args, _, _ := clickArgs(trial)
+	checkClick := func(trial int, args []string, code string, repeat int, trace string) {
+		t.Helper()
+		got := waylandButtonTransitions(trace)
+		var want []string
+		for range repeat {
+			want = append(want, code+":1", code+":0")
+		}
+		if !slices.Equal(got, want) || strings.Count(trace, "wl_pointer] button:") != len(want) ||
+			strings.Contains(trace, "wl_keyboard] key:") {
+			t.Errorf("trial %d %v: events %v, want %v", trial, args, got, want)
+		}
+	}
+	for trial := range 24 {
+		args, code, repeat := clickArgs(trial)
+		localX := info.W/2 + trial
+		if trial%4 >= 2 {
+			args[len(args)-3] = strconv.Itoa(info.X + localX)
+		}
 		offset := releaseLogSize(t, log.Name())
 		out, err := run(args...)
 		trace := waitReleaseLog(t, log.Name(), func(s string) bool { return strings.Contains(s[offset:], pointerGone) })[offset:]
-		if err == nil || !strings.Contains(out, "requires an existing seat pointer") ||
-			strings.Contains(trace, "wl_pointer] button:") || strings.Contains(trace, "wl_pointer] motion:") ||
-			strings.Contains(trace, "wl_keyboard] key:") {
-			t.Errorf("trial %d %v should fail before input on an empty seat: %v: %s\n%s", trial, args, err, out, trace)
+		if err != nil || !strings.Contains(trace, ".capabilities(1)") ||
+			(trial%4 < 2 && strings.Contains(trace, "wl_pointer] motion:")) {
+			t.Fatalf("empty seat trial %d %v: %v: %s\n%s", trial, args, err, out, trace)
+		}
+		checkClick(trial, args, code, repeat, trace)
+		if trial%4 >= 2 && !strings.Contains(trace, "x, y: "+strconv.Itoa(localX)+".000000, "+strconv.Itoa(info.H/2)+".000000") {
+			t.Fatalf("click missed requested position: %s", trace)
+		}
+	}
+	for _, args := range [][]string{{"click"}, {"key", "{f8}"}} {
+		offset := releaseLogSize(t, log.Name())
+		if err := unix.Kill(-pgid, unix.SIGSTOP); err != nil {
+			t.Fatal(err)
+		}
+		var stopped unix.Siginfo
+		const cldStopped = 5
+		if err := unix.Waitid(unix.P_PID, pgid, &stopped, unix.WSTOPPED, nil); err != nil || stopped.Code != cldStopped {
+			t.Fatalf("stop fixture: %v %v", err, stopped.Code)
+		}
+		out, err := run(args...)
+		if releaseLogSize(t, log.Name()) != offset {
+			t.Fatal("receiver ran while stopped")
+		}
+		if resumeErr := unix.Kill(-pgid, unix.SIGCONT); resumeErr != nil {
+			t.Fatal(resumeErr)
+		}
+		trace := waitReleaseLog(t, log.Name(), func(s string) bool { return strings.Contains(s[offset:], pointerGone) })[offset:]
+		if err == nil || !strings.Contains(out, "focus") || strings.Contains(trace, "wl_pointer] button:") || strings.Contains(trace, "wl_keyboard] key:") {
+			t.Fatalf("stalled %v: %v %s %s", args, err, out, trace)
+		}
+		offset = releaseLogSize(t, log.Name())
+		if out, err := run(args...); err != nil {
+			t.Fatalf("resumed %v: %v %s", args, err, out)
+		}
+		trace = waitReleaseLog(t, log.Name(), func(s string) bool { return strings.Contains(s[offset:], pointerGone) })[offset:]
+		if args[0] == "click" {
+			checkClick(-1, args, "272", 1, trace)
+		} else if strings.Count(trace, "wl_keyboard] key:") != 2 || strings.Count(trace, "sym: F8") != 2 || strings.Contains(trace, ".keymap(0,") {
+			t.Fatalf("keyboard recovery: %s", trace)
 		}
 	}
 	t.Run("first-keyboard-with-recipient-readiness", func(t *testing.T) {
@@ -138,15 +190,7 @@ func certifyStandaloneClickWayland(t *testing.T) {
 		trace := waitReleaseLog(t, log.Name(), func(s string) bool {
 			return strings.Contains(s[offset:], "x, y: "+strconv.Itoa(info.W/2+5)+".000000, "+strconv.Itoa(info.H/2+5)+".000000")
 		})[offset:]
-		got := waylandButtonTransitions(trace)
-		var want []string
-		for range repeat {
-			want = append(want, code+":1", code+":0")
-		}
-		if !slices.Equal(got, want) || strings.Count(trace, "wl_pointer] button:") != len(want) ||
-			strings.Contains(trace, "wl_keyboard] key:") {
-			t.Errorf("trial %d %v: events %v, want %v", trial, args, got, want)
-		}
+		checkClick(trial, args, code, repeat, trace)
 		offset = releaseLogSize(t, log.Name())
 		if err := pointer.MouseMove(ctx, ix, iy); err != nil {
 			t.Fatal(err)
@@ -156,8 +200,36 @@ func certifyStandaloneClickWayland(t *testing.T) {
 		})
 	}
 	if !t.Failed() {
-		t.Log("observed 12 rejected clicks with no input on an empty seat and 36 ordered clicks on an established seat")
+		t.Log("observed 36 ordered clicks starting empty and 36 on an established seat")
 	}
+	t.Run("keyboard-after-transient-device", func(t *testing.T) {
+		// Leave one keyboard attached while a second becomes active
+		// and disappears. A newly mapped client must get a usable
+		// keymap before modifiers, even with no further key presses.
+		offset := releaseLogSize(t, log.Name())
+		persistent, err := input.NewWlVirtualBackendContext(fixtureCtx, rt.SocketPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer persistent.Close()
+		waitReleaseLog(t, log.Name(), func(s string) bool { return waylandKeyboardEnter.MatchString(s[offset:]) })
+		if out, err := run("key", "{f8}"); err != nil {
+			t.Fatalf("transient F8: %v %s", err, out)
+		}
+		waitReleaseLog(t, log.Name(), func(s string) bool { return strings.Count(s[offset:], "sym: F8") == 2 })
+		next, err := os.Create(filepath.Join(t.TempDir(), "next.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer next.Close()
+		_, stop, _ := startWaylandMotionFixture(t, fixtureCtx, append(rt.EnvList(), "WAYLAND_DEBUG=client"), next)
+		defer stop()
+		trace := waitReleaseLog(t, next.Name(), func(s string) bool { return strings.Contains(s, ".modifiers(") })
+		pos := strings.Index(trace, ".keymap(1,")
+		if pos < 0 || pos > strings.Index(trace, ".modifiers(") || strings.Contains(trace, "wl_keyboard] key:") {
+			t.Fatalf("new client received modifiers without a valid keymap or unsolicited keys: %s", trace)
+		}
+	})
 }
 
 func certifyWaylandFirstKeyboard(t *testing.T, ctx context.Context, socket, path string) {

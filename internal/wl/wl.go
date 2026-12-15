@@ -1051,16 +1051,20 @@ func (ctx *Context) roundTripAfter(cancel context.Context, prefix, rights []byte
 // A round trip observes done under the dispatch gate, the same gate held by
 // the reader that dispatches this callback.
 type roundTripCallback struct {
-	id   uint32
-	done bool
+	id     uint32
+	done   bool
+	serial uint32
 }
 
 func (c *roundTripCallback) ID() uint32      { return c.id }
 func (c *roundTripCallback) SetID(id uint32) { c.id = id }
 func (*roundTripCallback) SetCtx(Ctx)        {}
 
-func (c *roundTripCallback) Dispatch(opcode uint32, _ int, _ []byte) {
+func (c *roundTripCallback) Dispatch(opcode uint32, _ int, data []byte) {
 	if opcode == 0 {
+		if len(data) == 4 {
+			c.serial = Uint32(data)
+		}
 		c.done = true
 	}
 }

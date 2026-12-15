@@ -19,10 +19,12 @@ import (
 // NewSession shares a reference-counted connection per socket.
 // NewOwnedSessionContext gives the caller its own connection.
 type Session struct {
-	Sock     string
-	Ctx      *Context
-	Display  *Display
-	Registry *Registry
+	Sock string
+	// RegistrySerial is the libwayland server serial at the initial sync.
+	RegistrySerial uint32
+	Ctx            *Context
+	Display        *Display
+	Registry       *Registry
 
 	ref             *sessionRef
 	globalsMu       sync.RWMutex
@@ -202,6 +204,7 @@ func openSession(cancel context.Context, sock string, receiveFDs bool, filter *R
 		return nil, err
 	}
 	canonical.registryStarting = false
+	canonical.RegistrySerial = ctx.unpublished.serial
 	if interfaces != nil {
 		// A previous inventory can save slice growth. Cap this hint only,
 		// leaving the current registry free to grow to any size.
@@ -422,11 +425,12 @@ func sessionSetupContext(ctx context.Context) (context.Context, context.CancelFu
 func newSessionHandle(ref *sessionRef) *Session {
 	canonical := ref.sess
 	return &Session{
-		Sock:     canonical.Sock,
-		Ctx:      canonical.Ctx,
-		Display:  canonical.Display,
-		Registry: canonical.Registry,
-		ref:      ref,
+		Sock:           canonical.Sock,
+		RegistrySerial: canonical.RegistrySerial,
+		Ctx:            canonical.Ctx,
+		Display:        canonical.Display,
+		Registry:       canonical.Registry,
+		ref:            ref,
 	}
 }
 

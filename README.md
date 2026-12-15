@@ -74,10 +74,17 @@ cursor readback, so an explicit `--verify` reports unsupported before moving.
 The existing `pf drag` accepts `--button 1` (left, the default), `2` (middle),
 or `3` (right).
 
-On a single-seat wlroots desktop, standalone `pf click` requires that the seat
-already have a pointer. When a click would create the seat's first pointer,
-the compositor can accept the click before the target application has a
-pointer to receive it. This happens on headless Sway with no attached pointer.
+On a Perfuncted-managed headless Sway desktop, standalone `pf click` can
+create the first pointer. It waits for Sway to send pointer focus to a
+client before sending button events. A coordinate click positions the
+pointer first. If no client receives focus within two seconds, the command
+fails without pressing a button. Standalone `pf key` also waits for focus
+when it adds the first keyboard.
+
+The managed session reads Sway's libwayland server diagnostics in memory
+and stores only focus serials in its private runtime directory. Server
+stderr is excluded from the session log. On other single-seat wlroots
+desktops, standalone clicks still require an existing pointer.
 
 On wlroots, virtual keyboard and pointer devices belong to the Wayland
 connection. Separate `pf input keydown`/`keyup` or `mousedown`/`mouseup`

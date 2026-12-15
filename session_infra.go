@@ -471,6 +471,15 @@ func (i *sessionInfra) launchSway(
 	}
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
+	if mode == sessionModeHeadless {
+		if err = sessionruntime.WriteManagedSessionFile(filepath.Join(i.xdgDir, i.wlDisplay)+".observed", nil, 0600); err != nil {
+			sessionruntime.CloseLogFile(logFile)
+			return err
+		}
+		cmd.Env = env.Merge(cmd.Env, "WAYLAND_DEBUG=server")
+		cmd.Stderr = sessionruntime.NewSeatObserver(filepath.Join(i.xdgDir, i.wlDisplay))
+		cmd.WaitDelay = time.Second
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	observeStartupPhase(i.startupObserver, StartupPhaseSwayProcessSpawn, StartupPhaseStarted)

@@ -20,6 +20,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	oplife "github.com/nskaggs/perfuncted/v2/internal/operation"
+	sessionruntime "github.com/nskaggs/perfuncted/v2/internal/runtime"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"github.com/nskaggs/perfuncted/v2/output"
 )
@@ -52,6 +53,7 @@ type WlVirtualBackend struct {
 	// Set during private pointer setup, from the seat bind before the
 	// virtual device can change its capabilities.
 	clickAddsSeatPointer bool
+	pendingPointer       []byte
 
 	// extentMu guards the output geometry below. The wl_output event handler
 	// runs on the shared session's dispatch goroutine while input operations
@@ -301,6 +303,15 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 			}
 		}
 
+		// Learn the requested coordinate space before creating the first
+		// pointer. This lets us send creation and positioning in one batch
+		// so focus is established at the destination, even over empty space.
+		if pointerOnly && seats == 1 && contextutil.StandaloneClick(cancel) && sessionruntime.ObservedSeat(s.Sock) {
+			if err := s.RoundTripUnpublished(cancel, requests, nil); err != nil {
+				return fmt.Errorf("input/wl-virtual: pointer setup: %w", err)
+			}
+			requests = nil
+		}
 		// Create virtual pointer: manager.create_virtual_pointer(seat=null, new_id)
 		b.ptr = &wl.RawProxy{}
 		wlctx.Register(b.ptr)
@@ -310,6 +321,10 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 		wl.PutUint32(buf[8:], 0)      // seat = null
 		wl.PutUint32(buf[12:], b.ptr.ID())
 		if pointerOnly {
+			if b.clickAddsSeatPointer {
+				b.pendingPointer = buf[:]
+				return nil
+			}
 			// Receive the current mode and scale before authorizing a target.
 			if err := s.RoundTripUnpublished(cancel, append(requests, buf[:]...), nil); err != nil {
 				return fmt.Errorf("input/wl-virtual: output round-trip: %w", err)
@@ -347,6 +362,11 @@ func (b *WlVirtualBackend) initKeyboard(ctx context.Context, s *wl.Session, mana
 		return fmt.Errorf("input/wl-virtual: %w", err)
 	}
 	b.kbd = kbd
+	if b.keyboardOnly && sessionruntime.ObservedSeat(s.Sock) {
+		kbd.waitEnter = func(op context.Context) error {
+			return sessionruntime.WaitSeatEnter(op, s.Sock, s.RegistrySerial, "keyboard")
+		}
+	}
 	return nil
 }
 
@@ -664,12 +684,6 @@ func (b *WlVirtualBackend) mouseClick(ctx context.Context, x, y, button int, mov
 }
 
 func (b *WlVirtualBackend) mouseClickEvents(ctx context.Context, wlctx wl.Ctx, x, y int, code uint32, move bool) error {
-	// A new seat capability is delivered asynchronously to the target
-	// application. Our own display sync cannot ensure that the target has
-	// bound its wl_pointer before the button frames arrive.
-	if b.clickAddsSeatPointer {
-		return errors.New("input/wl-virtual: standalone click requires an existing seat pointer (the virtual pointer would be the first)")
-	}
 	var requests [104]byte
 	motionSize := 0
 	live := b.session != nil && b.session.Registry != nil
@@ -688,6 +702,12 @@ func (b *WlVirtualBackend) mouseClickEvents(ctx context.Context, wlctx wl.Ctx, x
 		return err
 	}
 	if live {
+		if b.clickAddsSeatPointer {
+			if err := b.prepareFirstClick(ctx, requests[:motionSize]); err != nil {
+				return err
+			}
+			motionSize = 0
+		}
 		// Keep the press and release in distinct frames and send both with
 		// the delivery barrier before disconnecting the virtual device.
 		buttons := requests[motionSize:]
@@ -700,6 +720,10 @@ func (b *WlVirtualBackend) mouseClickEvents(ctx context.Context, wlctx wl.Ctx, x
 		}
 		return nil
 	}
+	return b.sendClickFrames(ctx, wlctx, code)
+}
+
+func (b *WlVirtualBackend) sendClickFrames(ctx context.Context, wlctx wl.Ctx, code uint32) error {
 	if err := b.buttonEvent(ctx, wlctx, code, 1); err != nil {
 		// The compositor may have received the button-down event even
 		// when writing it (or its frame) reports a transport failure.
@@ -939,6 +963,22 @@ func (b *WlVirtualBackend) Close() error {
 		}
 		return nil
 	})
+}
+
+func (b *WlVirtualBackend) prepareFirstClick(ctx context.Context, motion []byte) error {
+	if b.pendingPointer != nil {
+		create := b.pendingPointer
+		b.pendingPointer = nil
+		if err := b.session.Ctx.WriteMsgContext(ctx, append(create, motion...), nil); err != nil {
+			return err
+		}
+	}
+	// A sender sync cannot establish that another client has bound its pointer.
+	if err := sessionruntime.WaitSeatEnter(ctx, b.session.Sock, b.session.RegistrySerial, "pointer"); err != nil {
+		return fmt.Errorf("input/wl-virtual: standalone click requires an existing seat pointer or recipient readiness: %w", err)
+	}
+	b.clickAddsSeatPointer = false
+	return nil
 }
 
 func (b *WlVirtualBackend) keyboardPacing() time.Duration {

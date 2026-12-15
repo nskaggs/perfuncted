@@ -70,6 +70,8 @@ type wlKeyboard struct {
 	keyDelay      time.Duration     // optional hold/inter-key pacing, fixed at creation
 	held          map[string]uint32 // non-modifier held keys: canonical name → keycode
 	warmupPending bool
+	createRequest []byte
+	waitEnter     func(context.Context) error
 	startupSeat   atomic.Uint32
 	// lastKeymap caches the most recently uploaded keymap text to avoid
 	// re-uploading identical keymaps repeatedly.
@@ -123,15 +125,19 @@ func newWlKeyboard(cancel context.Context, ctx *wl.Context, registry *wl.Registr
 	wl.PutUint32(buf[4:], 16<<16) // size=16, opcode=0
 	wl.PutUint32(buf[8:], seat.ID())
 	wl.PutUint32(buf[12:], k.kbd.ID())
+	if k.warmupPending {
+		// A device created without a map can expose NO_KEYMAP followed
+		// by modifiers to a new receiver. Submit both in one write.
+		k.createRequest = buf[:]
+		if err := k.uploadKeymap(cancel, xkbModsOnly()); err != nil {
+			return nil, fmt.Errorf("create virtual keyboard: %w", err)
+		}
+		return k, nil
+	}
 	if err := ctx.WriteMsgContext(cancel, buf[:], nil); err != nil {
 		return nil, fmt.Errorf("create virtual keyboard: %w", err)
 	}
 
-	// Install a keymap before the first requested event. One-shot keyboard
-	// commands can do this with the keymap for the command itself.
-	if k.warmupPending {
-		return k, nil
-	}
 	if err := k.warmupContext(cancel); err != nil {
 		return nil, fmt.Errorf("keyboard warmup: %w", err)
 	}
@@ -159,6 +165,9 @@ func (k *wlKeyboard) warmupWithKeymap(ctx context.Context, keymap string) error 
 	if wire, ok := k.ctx.(*wl.Context); ok {
 		if err := wire.RoundTripContext(ctx); err != nil {
 			return fmt.Errorf("%w: %w", errKeyboardWarmupSync, err)
+		}
+		if k.warmupPending && k.startupSeat.Load() == startupSeatWithoutKeyboard && k.waitEnter != nil {
+			return k.waitEnter(ctx)
 		}
 		// The display reply covers compositor processing. Give clients
 		// time to attach if the seat did not already have a keyboard.
@@ -937,6 +946,10 @@ func (k *wlKeyboard) uploadKeymapContext(ctx context.Context, text string, syncM
 	wl.PutUint32(buf[8:], xkbFormatTextV1)
 	wl.PutUint32(buf[12:], uint32(len(data)))
 	rights := syscall.UnixRights(int(f.Fd()))
+	if k.createRequest != nil {
+		request = append(k.createRequest, request...)
+		k.createRequest = nil
+	}
 	// A transport or callback error can arrive after the compositor has
 	// received the request. Do not reuse the previous cached keymap then.
 	k.lastKeymap = ""

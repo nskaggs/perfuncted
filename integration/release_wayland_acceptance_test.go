@@ -322,7 +322,7 @@ func certifyWaylandMotion(t *testing.T, ctx context.Context, s *suite, binary st
 		t.Fatal(err)
 	}
 	defer log.Close()
-	ctx, stopFixture := startWaylandMotionFixture(t, ctx, s.rt.EnvList(), log)
+	ctx, stopFixture, _ := startWaylandMotionFixture(t, ctx, s.rt.EnvList(), log)
 	defer stopFixture()
 	win, err := s.pf.Windows().WithContext(ctx).Wait(window.Match{TitleContains: "wev"}, perfuncted.WaitEvery(100*time.Millisecond))
 	if err != nil {
@@ -784,7 +784,7 @@ func waylandMotionExecutables() (string, string, error) {
 	return stdbuf, wev, nil
 }
 
-func startWaylandMotionFixture(t *testing.T, parent context.Context, environ []string, log *os.File) (context.Context, func()) {
+func startWaylandMotionFixture(t *testing.T, parent context.Context, environ []string, log *os.File) (context.Context, func(), int) {
 	t.Helper()
 	stdbuf, wev, err := waylandMotionExecutables()
 	if err != nil {
@@ -813,7 +813,7 @@ func startWaylandMotionFixture(t *testing.T, parent context.Context, environ []s
 		if err := group.WaitGroup(cleanup, os.ErrInvalid); err != nil {
 			t.Errorf("Wayland fixture process group %d survived cancellation: %v", group.PID(), err)
 		}
-	}
+	}, cmd.Process.Pid
 }
 
 // Wait exactly once. A premature child exit cancels the window wait instead

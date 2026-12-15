@@ -230,8 +230,8 @@ func KeyboardCommandStartup(ctx context.Context) bool {
 
 type standaloneClickKey struct{}
 
-// WithStandaloneClick marks a short-lived CLI click, whose target must
-// already have a seat pointer when it starts.
+// WithStandaloneClick marks a short-lived CLI click that needs recipient
+// readiness when creating the first pointer on a seat.
 func WithStandaloneClick(ctx context.Context) context.Context {
 	return context.WithValue(Default(ctx), standaloneClickKey{}, true)
 }
