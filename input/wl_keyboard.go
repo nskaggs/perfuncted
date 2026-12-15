@@ -329,6 +329,9 @@ func (k *wlKeyboard) validateSendkeysSequence(actions []keySend) error {
 			return fmt.Errorf("keyboard: key must be valid UTF-8")
 		}
 		_, _, named := namedKey(action.key)
+		if !named && utf8.RuneCountInString(action.key) != 1 {
+			return fmt.Errorf("keyboard: unknown key %q", action.key)
+		}
 		bit := uint32(0)
 		if named {
 			bit = modBit(action.key)
@@ -348,9 +351,6 @@ func (k *wlKeyboard) validateSendkeysSequence(actions []keySend) error {
 			continue
 		}
 		if action.down {
-			if !named && utf8.RuneCountInString(action.key) != 1 {
-				return fmt.Errorf("keyboard: cannot hold multi-character key %q", action.key)
-			}
 			if (bit != 0 && mods&bit != 0) || (bit == 0 && held[action.key]) {
 				return fmt.Errorf("keyboard: key %q is already held", action.key)
 			}
@@ -365,15 +365,6 @@ func (k *wlKeyboard) validateSendkeysSequence(actions []keySend) error {
 		// previously held and earlier-in-batch holds before any keymap upload.
 		if bit != 0 && mods&bit != 0 || bit == 0 && held[action.key] {
 			return fmt.Errorf("keyboard: key %q is already held", action.key)
-		}
-		// Unknown multi-character key tokens are typed rune by rune. Check
-		// their component keycodes too; otherwise {ba} can release a held 'a'.
-		if !named {
-			for _, r := range action.key {
-				if held[string(r)] {
-					return fmt.Errorf("keyboard: key %q is already held", string(r))
-				}
-			}
 		}
 	}
 	return nil
@@ -730,7 +721,9 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 				}
 			}
 		} else {
-			// Literal character(s) — tap each rune, or hold/release single-rune keys.
+			// Preflight guarantees a single character here.
+			r, _ := utf8.DecodeRuneInString(ka.key)
+			slot := runeSlots[r]
 			switch {
 			case ka.up:
 				heldSlot := k.held[ka.key]
@@ -740,8 +733,6 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 				}
 				delete(k.held, ka.key)
 			case ka.down:
-				runes := []rune(ka.key)
-				slot := runeSlots[runes[0]]
 				if err := k.sendKey(ctx, slot, 1); err != nil {
 					cleanupErr := k.cleanupSendKey(ctx, slot)
 					k.clearTempModsBestEffort(ctx, tempMods)
@@ -749,16 +740,13 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 				}
 				k.held[ka.key] = slot
 			default:
-				for _, r := range ka.key {
-					slot := runeSlots[r]
-					if err := k.tap(ctx, slot); err != nil {
-						k.clearTempModsBestEffort(ctx, tempMods)
-						return err
-					}
-					if err := sleepContext(ctx, k.keyDelay); err != nil {
-						k.clearTempModsBestEffort(ctx, tempMods)
-						return err
-					}
+				if err := k.tap(ctx, slot); err != nil {
+					k.clearTempModsBestEffort(ctx, tempMods)
+					return err
+				}
+				if err := sleepContext(ctx, k.keyDelay); err != nil {
+					k.clearTempModsBestEffort(ctx, tempMods)
+					return err
 				}
 			}
 		}

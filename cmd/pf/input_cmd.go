@@ -600,7 +600,7 @@ func inputCmd(
 			if err != nil {
 				return err
 			}
-			pf, err := openPointer(contextutil.WithStandaloneClick(cmd.Context()))
+			pf, err := openPointer(contextutil.WithStandalonePointerAction(cmd.Context()))
 			if err != nil {
 				return err
 			}
@@ -932,7 +932,7 @@ func writeScroll(out io.Writer, direction string, clicks int) error {
 
 func scrollPointer(ctx context.Context, openPF sessionOpener, out io.Writer, cfg *cliConfig, direction string, clicks int) error {
 	scroll := scrollOperation(direction).scoped
-	pf, err := openPF(ctx)
+	pf, err := openPF(contextutil.WithStandalonePointerAction(ctx))
 	if err != nil {
 		return err
 	}

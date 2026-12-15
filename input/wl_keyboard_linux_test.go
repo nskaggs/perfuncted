@@ -877,7 +877,7 @@ func (c *cancelAtErrorContext) Err() error {
 	return c.Context.Err()
 }
 
-func TestWaylandSendkeysCancellationStopsMultiRuneKeyAfterCurrentRune(t *testing.T) {
+func TestWaylandSendkeysCancellationStopsBeforeNextCharacterKey(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	keyboard, _ := newSendkeysTestKeyboard()
@@ -889,13 +889,13 @@ func TestWaylandSendkeysCancellationStopsMultiRuneKeyAfterCurrentRune(t *testing
 	}
 	keyboard.ctx = wire
 
-	err := keyboard.sendkeys(ctx, []keySend{{key: "ab"}})
+	err := keyboard.sendkeys(ctx, []keySend{{key: "a"}, {key: "b"}})
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("multi-rune key cancellation returned %v, want context.Canceled", err)
+		t.Fatalf("character sequence cancellation returned %v, want context.Canceled", err)
 	}
 	events := keyboardEventsFromMessages(t, wire.msgs)
 	if len(events) != 2 || events[0].state != 1 || events[1].state != 0 || events[0].keycode != events[1].keycode {
-		t.Fatalf("canceled multi-rune key emitted events %+v, want one balanced rune tap", events)
+		t.Fatalf("canceled character sequence emitted events %+v, want one balanced rune tap", events)
 	}
 	if len(wire.msgs) != 3 {
 		t.Fatalf("cancellation emitted %d messages, want one keymap and one balanced rune tap", len(wire.msgs))
@@ -1235,7 +1235,7 @@ func TestVirtualKeyboardBadHoldOrReleaseNeverInjectsKeyTransitions(t *testing.T)
 	}{
 		{"unknown named key up", keySend{key: "f3", up: true}, "not held"},
 		{"literal not held", keySend{key: "x", up: true}, "not held"},
-		{"multi rune hold", keySend{key: "abc", down: true}, "cannot hold"},
+		{"multi rune hold", keySend{key: "abc", down: true}, "unknown key"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k, ctx := newTestKeyboard()
@@ -1496,7 +1496,7 @@ func TestVirtualKeyboardInvalidSequenceCannotApplyEarlierValidPrefix(t *testing.
 		{"release unheld literal after valid tap", nil, []keySend{{key: "a"}, {key: "b", up: true}}, "not held"},
 		{"release unheld named after valid tap", nil, []keySend{{text: "text"}, {key: "enter", up: true}}, "not held"},
 		{"release unheld modifier after valid tap", nil, []keySend{{key: "a"}, {key: "ctrl", up: true}}, "not held"},
-		{"hold multi-rune after text", nil, []keySend{{text: "hello"}, {key: "bad", down: true}}, "cannot hold"},
+		{"hold multi-rune after text", nil, []keySend{{text: "hello"}, {key: "bad", down: true}}, "unknown key"},
 		{"double release after valid hold", nil, []keySend{{key: "enter", down: true}, {key: "enter", up: true}, {key: "enter", up: true}}, "not held"},
 		{"modifier release double", nil, []keySend{{key: "ctrl", down: true}, {key: "ctrl", up: true}, {key: "ctrl", up: true}}, "not held"},
 	} {

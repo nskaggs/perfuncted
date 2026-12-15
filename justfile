@@ -183,6 +183,10 @@ desktop-benchmark:
 # Run unit tests (default alias)
 test: test-unit
 
+# Exercise native receivers on fresh private desktops.
+test-native-desktop MODE:
+    CGO_ENABLED=0 PF_TEST_DESKTOP="$1" go test -tags=nativedesktop ./integration/native -count=1 -v
+
 # Run the shared integration suite in one display mode.
 test-integration-suite MODE:
     CGO_ENABLED=0 PF_TEST_DISPLAY_SERVER="$1" go test -tags=integration ./integration -run '^Test(Integration|WindowCaptureIntegration|RetryChangedSnapshot|EditorFocus.*)$' -count=1

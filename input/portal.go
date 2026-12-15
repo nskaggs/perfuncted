@@ -444,6 +444,7 @@ type RemoteDesktopBackend struct {
 	revokedState atomic.Pointer[remoteStateError]
 	pendingSync  atomic.Pointer[remoteDesktopSync]
 	closeErr     error
+	stopping     bool // writer-owned, set before releasing input and stopping devices
 	heldKeys     map[uint32]bool
 	buttons      map[uint32]bool
 	pointerX     int
@@ -626,6 +627,10 @@ func (b *RemoteDesktopBackend) writeLoop() {
 	for {
 		select {
 		case command := <-b.commands:
+			if b.stopping {
+				command.done <- ErrRemoteDesktopUnavailable
+				return
+			}
 			if err := command.ctx.Err(); err != nil {
 				command.done <- err
 				continue
@@ -717,7 +722,7 @@ func (b *RemoteDesktopBackend) watchLifecycle() {
 				_ = b.revoke(errors.New("EIS session ended"))
 				return
 			}
-			b.completeMotionSync(message)
+			b.completeSync(message)
 		case <-b.sender.client.done:
 			if b.closeStarted.Load() {
 				return
@@ -736,13 +741,13 @@ func (b *RemoteDesktopBackend) watchLifecycle() {
 	}
 }
 
-func (b *RemoteDesktopBackend) completeMotionSync(message eiMessage) {
+func (b *RemoteDesktopBackend) completeSync(message eiMessage) {
 	pending := b.pendingSync.Load()
 	if pending == nil || message.object != pending.id || !b.pendingSync.CompareAndSwap(pending, nil) {
 		return
 	}
 	if !validEISSyncDone(message) {
-		_ = b.revoke(errors.New("invalid EIS motion synchronization callback"))
+		_ = b.revoke(errors.New("invalid EIS synchronization callback"))
 		return
 	}
 	close(pending.done)
@@ -756,10 +761,10 @@ func (b *RemoteDesktopBackend) FlushMotionRequests(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, remoteOperationTimeout)
 	defer cancel()
-	return b.submit(ctx, func() error { return b.waitMotionSync(ctx) })
+	return b.submit(ctx, func() error { return b.waitSync(ctx) })
 }
 
-func (b *RemoteDesktopBackend) waitMotionSync(ctx context.Context) error {
+func (b *RemoteDesktopBackend) waitSync(ctx context.Context) error {
 	id := b.sender.client.nextClientObjectID()
 	if id == 0 {
 		return errors.New("input/eis: client callback object namespace exhausted")
@@ -1286,7 +1291,7 @@ func (b *RemoteDesktopBackend) move(ctx context.Context, x, y int, flush bool) e
 		}
 		b.pointerX, b.pointerY, b.hasPointer = x, y, true
 		if flush {
-			return b.waitMotionSync(ctx)
+			return b.waitSync(ctx)
 		}
 		return nil
 	})
@@ -1537,7 +1542,15 @@ func (b *RemoteDesktopBackend) Close() error {
 		return b.closeErr
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-	if err := b.submit(cleanupCtx, b.releaseHeldInput); err != nil && !errors.Is(err, ErrRemoteDesktopUnavailable) && !errors.Is(err, ErrRemoteDesktopRevoked) {
+	if err := b.submit(cleanupCtx, func() error {
+		b.stopping = true
+		if err := b.releaseHeldInput(); err != nil { //nolint:contextcheck // The serialized writer applies cleanupCtx to writes. Transport failure revokes independently.
+			return err
+		}
+		// The portal closes on a separate connection. Wait for the EIS server
+		// to process all input and device stops before revoking the session.
+		return b.waitSync(cleanupCtx)
+	}); err != nil && !errors.Is(err, ErrRemoteDesktopUnavailable) && !errors.Is(err, ErrRemoteDesktopRevoked) {
 		b.closeErr = errors.Join(b.closeErr, err)
 	}
 	cancel()

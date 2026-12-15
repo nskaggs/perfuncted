@@ -798,8 +798,8 @@ func TestWlVirtualScrollDirectionsWaitForAxisFrameDelivery(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- tc.scroll(backend, ctx, tc.clicks) }()
 			requests := readVirtualScrollRequests(t, peer)
-			axis, frame, sync := requests[:20], requests[20:28], requests[28:]
-			if wl.Uint32(axis[0:4]) != 7 || wl.Uint32(axis[4:8]) != 20<<16|3 || wl.Uint32(axis[12:16]) != tc.axis || int32(wl.Uint32(axis[16:20])) != tc.value {
+			axis, frame, sync := requests[:24], requests[24:32], requests[32:]
+			if wl.Uint32(axis[0:4]) != 7 || wl.Uint32(axis[4:8]) != 24<<16|7 || int32(wl.Uint32(axis[20:24])) != tc.value/(15*256) || wl.Uint32(axis[12:16]) != tc.axis || int32(wl.Uint32(axis[16:20])) != tc.value {
 				t.Fatalf("incorrect scroll axis wire frame: %v; want axis %d value %d", axis, tc.axis, tc.value)
 			}
 			if wl.Uint32(frame[0:4]) != 7 || wl.Uint32(frame[4:8]) != 8<<16|4 || wl.Uint32(sync[:4]) != 1 || wl.Uint32(sync[4:8]) != 12<<16 {
@@ -826,9 +826,9 @@ func TestWlVirtualScrollDirectionsWaitForAxisFrameDelivery(t *testing.T) {
 	}
 }
 
-func readVirtualScrollRequests(t *testing.T, peer *net.UnixConn) [40]byte {
+func readVirtualScrollRequests(t *testing.T, peer *net.UnixConn) [44]byte {
 	t.Helper()
-	var requests [40]byte // axis, frame, wl_display.sync
+	var requests [44]byte // axis, frame, wl_display.sync
 	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}

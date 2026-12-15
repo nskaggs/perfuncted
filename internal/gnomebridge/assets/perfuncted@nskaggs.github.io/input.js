@@ -16,10 +16,8 @@ function buttonState(pressed) {
 
 export class Input {
     constructor() {
-        const backend = global.backend;
-        if (!backend?.get_default_seat)
-            throw new Error('GNOME virtual input devices are unavailable');
-        const seat = backend.get_default_seat();
+        const seat = global.backend?.get_default_seat?.() ??
+            global.stage?.get_context?.()?.get_backend?.()?.get_default_seat?.();
         if (!seat?.create_virtual_device)
             throw new Error('GNOME virtual input devices are unavailable');
         this._keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
@@ -79,6 +77,15 @@ export class Input {
     }
 
     pointerMove(x, y) {
+        const [cx, cy] = this.pointerLocation();
+        if (cx === 0 && cy === 0 && x > 0 && y > 0) {
+            // A headless Mutter seat starts on both hot-corner barriers.
+            // A large jump can trigger Overview and consume the click. Exit
+            // within one pixel of the origin. Either axis can be clamped
+            // on the first motion, so finish the same step on the other.
+            this._pointer.notify_absolute_motion(now(), 1, 1);
+            this._pointer.notify_absolute_motion(now(), 1, 1);
+        }
         this._pointer.notify_absolute_motion(now(), Number(x), Number(y));
     }
 

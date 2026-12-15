@@ -643,7 +643,7 @@ func TestRemoteDesktopCloseReleasesHeldKeysAndButtonsAndStopsSharedDeviceOnce(t 
 	if err := peer.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	client := &eiClient{conn: conn, messages: make(chan eiMessage, 8), done: make(chan struct{}), stop: make(chan struct{})}
+	client := newEIClient(conn)
 	dev := eiServerIDFloor + 0x32
 	sender := &eiSender{client: client, connection: eiServerIDFloor + 0x30, seat: eiServerIDFloor + 0x31, keyboard: 101, button: 102, scroll: 103, text: 104, keyboardDev: dev, buttonDev: dev, scrollDev: dev, textDev: dev}
 	portal := &portalSession{owner: ":1.44", path: dbus.ObjectPath("/org/freedesktop/portal/desktop/session/fixture"), signals: make(chan *dbus.Signal, 8)}
@@ -663,9 +663,7 @@ func TestRemoteDesktopCloseReleasesHeldKeysAndButtonsAndStopsSharedDeviceOnce(t 
 	if len(b.heldKeys) != 1 || len(b.buttons) != 1 {
 		t.Fatalf("test did not establish held input: keys=%v buttons=%v", b.heldKeys, b.buttons)
 	}
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
+	done := beginEISClose(b)
 	releaseKey, releaseButton, stopCount := 0, 0, 0
 	for i := 0; i < 5; i++ {
 		frame, err := readSyntheticEISFrame(peer)
@@ -685,6 +683,7 @@ func TestRemoteDesktopCloseReleasesHeldKeysAndButtonsAndStopsSharedDeviceOnce(t 
 			t.Fatalf("unexpected frame during portal close %+v", frame)
 		}
 	}
+	acknowledgeEISClose(t, b, peer, done)
 	if releaseKey != 1 || releaseButton != 1 || stopCount != 1 {
 		t.Fatalf("unbalanced close traffic: key=%d button=%d device stop=%d", releaseKey, releaseButton, stopCount)
 	}
@@ -1559,9 +1558,9 @@ func TestRemoteDesktopTypeStopsBeforeNextActionAfterCancellation(t *testing.T) {
 	if err := <-result; !errors.Is(err, context.Canceled) {
 		t.Fatalf("Type returned %v after cancellation, want context.Canceled", err)
 	}
-	if err := backend.Close(); err != nil {
-		t.Fatalf("close writer after canceled batch: %v", err)
-	}
+	backend.sender.client.clientID.Store(1)
+	go backend.sender.client.readLoop()
+	done := beginEISClose(backend)
 	stopFrame, err := readSyntheticEISFrame(peer)
 	if err != nil {
 		t.Fatalf("read EIS device stop frame: %v", err)
@@ -1569,6 +1568,7 @@ func TestRemoteDesktopTypeStopsBeforeNextActionAfterCancellation(t *testing.T) {
 	if stopFrame.object != backend.sender.keyboardDev || stopFrame.opcode != 2 || len(stopFrame.body) != 4 {
 		t.Fatalf("frame after canceled Type batch = %+v, want device stop request", stopFrame)
 	}
+	acknowledgeEISClose(t, backend, peer, done)
 	if err := peer.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)
 	}

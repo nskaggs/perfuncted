@@ -143,9 +143,7 @@ func TestEISAuthorizedCloseReleasesHeldInput(t *testing.T) { //nolint:gocyclo //
 		t.Fatal(err)
 	}
 	assertSyntheticEISOperation(t, server, eiServerIDFloor+102, 1)
-	if err := backend.Close(); err != nil {
-		t.Fatal(err)
-	}
+	done := beginEISClose(backend)
 	key, err := readSyntheticEISFrame(server)
 	if err != nil {
 		t.Fatal(err)
@@ -172,6 +170,7 @@ func TestEISAuthorizedCloseReleasesHeldInput(t *testing.T) { //nolint:gocyclo //
 	if err != nil || stop.object != 0xff00000000000012 || stop.opcode != 2 {
 		t.Fatalf("device not stopped: %+v, %v", stop, err)
 	}
+	acknowledgeEISClose(t, backend, server, done)
 }
 
 func TestEISAuthorizedTypeValidatesFullSequenceBeforeSending(t *testing.T) { //nolint:gocyclo // Assert EIS request/response order and held modifier lifetime.
@@ -3951,5 +3950,72 @@ func TestEIEmptyLengthStringAndNegativeOffsetRemainBounded(t *testing.T) {
 	}
 	if value, err := eiReadString(eiU32(0), -1); err == nil || value != "" {
 		t.Fatalf("negative string offset accepted: %q %v", value, err)
+	}
+}
+
+func TestEISCloseRequiresMatchingAcknowledgement(t *testing.T) {
+	b, peer := newAuthorizedEISOperationFixture(t)
+	if err := b.Type(t.Context(), "{p}"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		assertSyntheticEISOperation(t, peer, eiServerIDFloor+103, 1)
+	}
+	done := beginEISClose(b)
+	stop, err := readSyntheticEISFrame(peer)
+	if err != nil || stop.object != b.sender.keyboardDev || stop.opcode != 2 {
+		t.Fatalf("stop: %+v %v", stop, err)
+	}
+	req, err := readSyntheticEISFrame(peer)
+	if err != nil || req.object != b.sender.connection || req.opcode != 0 || len(req.body) != 12 {
+		t.Fatalf("sync: %+v %v", req, err)
+	}
+	id := binary.NativeEndian.Uint64(req.body)
+	if _, err := peer.Write(eiRequest(id+1, 0, eiU64(0))); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unacknowledged close returned %v", err)
+	}
+	if err := b.Close(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("lost close error: %v", err)
+	}
+}
+
+func beginEISClose(b *RemoteDesktopBackend) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- b.Close() }()
+	return done
+}
+
+func acknowledgeEISClose(t *testing.T, b *RemoteDesktopBackend, peer *net.UnixConn, done <-chan error) {
+	t.Helper()
+	if err := peer.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		req, err := readSyntheticEISFrame(peer)
+		if err != nil {
+			t.Fatalf("missing EIS close sync: %v", err)
+		}
+		if req.object != b.sender.connection {
+			continue
+		}
+		if req.opcode != 0 || len(req.body) != 12 || binary.NativeEndian.Uint32(req.body[8:]) != 1 {
+			t.Fatalf("invalid EIS close sync: %+v", req)
+		}
+		id := binary.NativeEndian.Uint64(req.body[:8])
+		select {
+		case err := <-done:
+			t.Fatalf("closed before EIS acknowledgement: %v", err)
+		default:
+		}
+		if _, err := peer.Write(eiRequest(id, 0, eiU64(0))); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		return
 	}
 }

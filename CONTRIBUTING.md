@@ -88,8 +88,8 @@ application's result. Record the compositor and configuration with the outcome.
 
 Synthetic D-Bus and socket fixtures cover portal/EIS authorization, input
 delivery, screenshot decoding, cancellation, revocation, and unsupported paths.
-They validate protocol behavior. Attended RemoteDesktop consent and native
-compositor effects need a visible desktop and an operator.
+They validate protocol behavior. The isolated KDE test below exercises the
+real consent UI. Attended checks still require a visible desktop and an operator.
 
 For Flatpak, use the repository-only
 [`scripts/pf-flatpak-attended-check`](scripts/pf-flatpak-attended-check)
@@ -122,6 +122,37 @@ just test-release-matrix nested-wayland
 Use a fresh test process for each acceptance pass with `-count=1`.
 Keep independent visual and editor scenarios on fresh desktops. Run the regular
 integration suite separately. Shared-desktop behavior needs its own evidence.
+
+For Linux desktop input changes, also run these receiver tests on a host with
+the listed compositors. Each command starts a private D-Bus session and two
+foot terminals. Missing prerequisites fail the requested test.
+
+```sh
+just test-native-desktop managed
+just test-native-desktop sway
+just test-native-desktop GNOME
+PF_FIRST_MOVE=1 just test-native-desktop GNOME
+just test-native-desktop KDE
+```
+
+Use a recent foot with `colors-dark`, Mesa software rendering, D-Bus utilities
+and the desktop dependencies for the selected mode.
+
+* Managed Sway checks the first click, wheel events and keyboard delivery.
+  The terminal scroll multiplier is one so each notch produces one press.
+  External Sway checks empty-seat refusal and a single-session sequence.
+* GNOME Shell 51 needs Bubblewrap, GSettings and a virtual monitor. It starts
+  on the desktop with hot corners enabled. The two cases exercise a first
+  click and a separate first move in fresh sessions.
+* KWin needs Xvfb, xdotool, ImageMagick, PipeWire, xdg-desktop-portal and its
+  KDE backend. Only the private 1280×800 X server receives consent clicks.
+  The test expects the English Remote Control dialog at the tested geometry
+  and fails on unfamiliar layouts. It reads pixels from the outer display
+  to avoid requesting a second portal grant for screenshots.
+
+Check both the focused receiver and the decoy. The positive case requires
+the expected button pair, focus change, exact input line, application colors
+and clipboard text across independent commands.
 
 | Surface | Required evidence |
 | --- | --- |

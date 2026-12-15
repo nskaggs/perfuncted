@@ -168,8 +168,27 @@ func TestVirtualKeyboardRejectsCanceledOperationsAndUnbalancedKeys(t *testing.T)
 	}
 }
 
-// Unknown multi-character key tokens execute as individual taps. A held key
-// within that token must be rejected before any keymap or key wire message.
+func TestVirtualKeyboardRejectsUnknownNamesBeforeDispatch(t *testing.T) {
+	for _, expr := range []string{"no_such_key_abcdef", "ctrl+unknown", "unknown down", "unknown up", "é字"} {
+		t.Run(expr, func(t *testing.T) {
+			k, wire := newTestKeyboard()
+			actions, err := parseKeySend("prefix{" + expr + "}{enter}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = k.sendkeys(t.Context(), actions)
+			if err == nil || !strings.Contains(err.Error(), "unknown key") || len(wire.msgs) != 0 || k.mods != 0 || len(k.held) != 0 {
+				t.Fatalf("invalid sequence: %v, messages=%d mods=%d held=%v", err, len(wire.msgs), k.mods, k.held)
+			}
+		})
+	}
+	k, wire := newTestKeyboard()
+	if err := k.sendkeys(t.Context(), []keySend{{text: "{unknown}"}, {key: "字"}, {key: "enter"}}); err != nil || len(wire.msgs) == 0 {
+		t.Fatalf("literal or known key rejected: %v", err)
+	}
+}
+
+// Reject the entire batch even when a token contains a held character.
 func TestVirtualKeyboardMultiCharacterTokenNeverTapsHeldRune(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -186,8 +205,8 @@ func TestVirtualKeyboardMultiCharacterTokenNeverTapsHeldRune(t *testing.T) {
 				k.held["a"] = kcDynBase
 			}
 			err := k.sendkeys(context.Background(), tc.actions)
-			if err == nil || !strings.Contains(err.Error(), "already held") {
-				t.Fatalf("held rune allowed within multi-character token: %v", err)
+			if err == nil || !strings.Contains(err.Error(), "unknown key") {
+				t.Fatalf("invalid token containing held rune: %v", err)
 			}
 			if len(wire.msgs) != 0 || len(k.held) != (map[bool]int{true: 0, false: 1}[tc.name == "held earlier in batch"]) {
 				t.Fatalf("invalid batch crossed wire or altered holds: msgs=%d held=%v", len(wire.msgs), k.held)

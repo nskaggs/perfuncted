@@ -228,16 +228,16 @@ func KeyboardCommandStartup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(keyboardCommandStartupKey{}) == true
 }
 
-type standaloneClickKey struct{}
+type standalonePointerActionKey struct{}
 
-// WithStandaloneClick marks a short-lived CLI click that needs recipient
+// WithStandalonePointerAction marks a short-lived CLI click or scroll that needs recipient
 // readiness when creating the first pointer on a seat.
-func WithStandaloneClick(ctx context.Context) context.Context {
-	return context.WithValue(Default(ctx), standaloneClickKey{}, true)
+func WithStandalonePointerAction(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), standalonePointerActionKey{}, true)
 }
 
-func StandaloneClick(ctx context.Context) bool {
-	return Default(ctx).Value(standaloneClickKey{}) == true
+func StandalonePointerAction(ctx context.Context) bool {
+	return Default(ctx).Value(standalonePointerActionKey{}) == true
 }
 
 type clipboardOwnerExecutableKey struct{}

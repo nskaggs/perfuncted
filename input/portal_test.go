@@ -210,35 +210,31 @@ func TestRemoteDesktopDiagnosticsDoNotClaimMissingAuthorization(t *testing.T) {
 }
 
 func TestRemoteDesktopDiagnosticsDoNotAdvertiseClosedOrRevokedPortal(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		terminate func(*RemoteDesktopBackend, *portalSession) error
-	}{
-		{"closed", func(b *RemoteDesktopBackend, _ *portalSession) error { return b.Close() }},
-		{"revoked", func(b *RemoteDesktopBackend, p *portalSession) error {
-			p.signals <- &dbus.Signal{Name: portalSessionInterface + ".Closed", Path: p.path, Sender: p.owner}
-			select {
-			case <-b.revoked:
-				return nil
-			case <-time.After(time.Second):
-				return errors.New("revocation watcher did not close portal")
-			}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			b, p, _ := newSyntheticRevocableRemoteDesktop(t)
-			if err := tc.terminate(b, p); err != nil {
-				t.Fatal(err)
-			}
-			details := strings.Join(b.Diagnostics(), " ")
-			if strings.Contains(details, "session established") || !strings.Contains(details, "unavailable") {
-				t.Fatalf("inactive portal still claims active device authorization: %q", details)
-			}
-			if len(b.SupportedOperations()) != 0 {
-				t.Fatalf("inactive portal advertised operations: %v", b.SupportedOperations())
-			}
-		})
+	assertInactive := func(t *testing.T, b *RemoteDesktopBackend) {
+		t.Helper()
+		details := strings.Join(b.Diagnostics(), " ")
+		if strings.Contains(details, "session established") || !strings.Contains(details, "unavailable") {
+			t.Fatalf("inactive portal still claims active device authorization: %q", details)
+		}
+		if len(b.SupportedOperations()) != 0 {
+			t.Fatalf("inactive portal advertised operations: %v", b.SupportedOperations())
+		}
 	}
+	t.Run("closed", func(t *testing.T) {
+		b, peer := newAuthorizedEISOperationFixture(t)
+		acknowledgeEISClose(t, b, peer, beginEISClose(b))
+		assertInactive(t, b)
+	})
+	t.Run("revoked", func(t *testing.T) {
+		b, p, _ := newSyntheticRevocableRemoteDesktop(t)
+		p.signals <- &dbus.Signal{Name: portalSessionInterface + ".Closed", Path: p.path, Sender: p.owner}
+		select {
+		case <-b.revoked:
+			assertInactive(t, b)
+		case <-time.After(time.Second):
+			t.Fatal("revocation watcher did not close portal")
+		}
+	})
 }
 
 func TestPortalRequestRejectsMalformedTypedResponsesAndMethodFailures(t *testing.T) {
@@ -372,7 +368,7 @@ func TestPortalTypeHonorsExplicitModifiedKeyHoldAndRelease(t *testing.T) {
 // Exercise the actual serialized writer and connected Unix EIS socket. Each
 // command must publish its state change only after frame dispatch succeeds.
 func TestRemoteDesktopAuthorizedSyntheticEISCommandsAndHeldState(t *testing.T) {
-	b, _, _ := newSyntheticRevocableRemoteDesktop(t)
+	b, peer := newAuthorizedEISOperationFixture(t)
 	b.sender.pointers = []eiPointerDevice{{device: 701, pointer: 702, regions: []eiRegion{{x: 10, y: 20, width: 200, height: 150, scale: 1}}}}
 	ctx := context.Background()
 	if err := b.KeyDown(ctx, "ctrl"); err != nil {
@@ -450,9 +446,7 @@ func TestRemoteDesktopAuthorizedSyntheticEISCommandsAndHeldState(t *testing.T) {
 	if _, _, err := b.PointerLocation(ctx); err == nil {
 		t.Fatal("EIS incorrectly fabricated absolute pointer position")
 	}
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
+	acknowledgeEISClose(t, b, peer, beginEISClose(b))
 	if err := b.KeyDown(ctx, "a"); !errors.Is(err, ErrRemoteDesktopUnavailable) {
 		t.Fatalf("closed portal accepted input: %v", err)
 	}
@@ -1323,9 +1317,7 @@ func TestSyntheticPortalPersistentGrantConsumesAndRotatesRestoreToken(t *testing
 	case <-ctx.Done():
 		t.Fatalf("synthetic EIS handshake did not finish: %v", ctx.Err())
 	}
-	if err := backend.Close(); err != nil {
-		t.Fatalf("close authorized backend: %v", err)
-	}
+	acknowledgeEISClose(t, backend, eisServer, beginEISClose(backend))
 
 	path := filepath.Join(stateDir, "perfuncted", portalRestoreTokenFile)
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
@@ -2369,9 +2361,7 @@ func TestSyntheticPortalFullAuthorizedEISLifecycle(t *testing.T) { //nolint:gocy
 			t.Fatal(err)
 		}
 	}
-	if err := backend.Close(); err != nil {
-		t.Fatalf("closing authorized session: %v", err)
-	}
+	acknowledgeEISClose(t, backend, eisServer, beginEISClose(backend))
 }
 
 func readSyntheticEISFrame(conn *net.UnixConn) (testEIRequest, error) {

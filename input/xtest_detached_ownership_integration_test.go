@@ -271,6 +271,13 @@ func TestXTestDetachedKeyOwnership(t *testing.T) {
 	run("keyup", "f8", true)
 	check("ordinary separate release", byte(f8), [3]bool{})
 	events("independent F8 pair", fmt.Sprintf("down:%d", f8), fmt.Sprintf("up:%d", f8))
+	for _, expr := range []string{"no_such_key_abcdef", "ctrl+no_such_key_abcdef"} {
+		out, err := exec.CommandContext(ctx, pf, "key", "prefix{"+expr+"}{enter}").CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "no_such_key_abcdef") {
+			t.Fatalf("unknown key %s: %v %s", expr, err, out)
+		}
+		events("invalid key after literal prefix")
+	}
 
 	run("keydown", "shift", true)
 	releases := make(chan error, 2)

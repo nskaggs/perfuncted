@@ -52,8 +52,8 @@ type WlVirtualBackend struct {
 	layout       *output.WaylandPointerLayout
 	// Set during private pointer setup, from the seat bind before the
 	// virtual device can change its capabilities.
-	clickAddsSeatPointer bool
-	pendingPointer       []byte
+	addsSeatPointer bool
+	pendingPointer  []byte
 
 	// extentMu guards the output geometry below. The wl_output event handler
 	// runs on the shared session's dispatch goroutine while input operations
@@ -250,14 +250,14 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 		if bindErr := bind(cancel, ptrMgrID, "zwlr_virtual_pointer_manager_v1", min(ptrMgrVer, 2), mgrProxy.ID()); bindErr != nil {
 			return fmt.Errorf("input/wl-virtual: bind virtual pointer manager: %w", bindErr)
 		}
-		if pointerOnly && seats == 1 && contextutil.StandaloneClick(cancel) {
+		if pointerOnly && seats == 1 && contextutil.StandalonePointerAction(cancel) {
 			seat := &wl.RawProxy{}
 			var initialCapabilities sync.Once
 			seat.OnEvent = func(opcode uint32, _ int, data []byte) {
 				const pointerCapability = 1
 				if opcode == 0 && len(data) == 4 {
 					initialCapabilities.Do(func() {
-						b.clickAddsSeatPointer = wl.Uint32(data)&pointerCapability == 0
+						b.addsSeatPointer = wl.Uint32(data)&pointerCapability == 0
 					})
 				}
 			}
@@ -306,7 +306,7 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 		// Learn the requested coordinate space before creating the first
 		// pointer. This lets us send creation and positioning in one batch
 		// so focus is established at the destination, even over empty space.
-		if pointerOnly && seats == 1 && contextutil.StandaloneClick(cancel) && sessionruntime.ObservedSeat(s.Sock) {
+		if pointerOnly && seats == 1 && contextutil.StandalonePointerAction(cancel) && sessionruntime.ObservedSeat(s.Sock) {
 			if err := s.RoundTripUnpublished(cancel, requests, nil); err != nil {
 				return fmt.Errorf("input/wl-virtual: pointer setup: %w", err)
 			}
@@ -321,7 +321,7 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 		wl.PutUint32(buf[8:], 0)      // seat = null
 		wl.PutUint32(buf[12:], b.ptr.ID())
 		if pointerOnly {
-			if b.clickAddsSeatPointer {
+			if b.addsSeatPointer {
 				b.pendingPointer = buf[:]
 				return nil
 			}
@@ -702,8 +702,8 @@ func (b *WlVirtualBackend) mouseClickEvents(ctx context.Context, wlctx wl.Ctx, x
 		return err
 	}
 	if live {
-		if b.clickAddsSeatPointer {
-			if err := b.prepareFirstClick(ctx, requests[:motionSize]); err != nil {
+		if b.addsSeatPointer {
+			if err := b.preparePointerAction(ctx, requests[:motionSize]); err != nil {
 				return err
 			}
 			motionSize = 0
@@ -855,16 +855,22 @@ func (b *WlVirtualBackend) scroll(ctx context.Context, axis uint32, clicks int) 
 		if clicks == 0 {
 			return contextutil.ErrorWithCause(opCtx)
 		}
+		if b.addsSeatPointer {
+			if err := b.preparePointerAction(opCtx, nil); err != nil {
+				return err
+			}
+		}
 		// wl_pointer.axis: value in wl_fixed_t (24.8 fixed-point).
 		// Convention: ~15 pixels per discrete scroll notch.
 		value := int32(clicks * 15 * 256) // wl_fixed_t
-		var buf [28]byte
+		var buf [32]byte
 		wl.PutUint32(buf[0:], b.ptr.ID())
-		wl.PutUint32(buf[4:], 20<<16|3) // size=20, opcode=3 (axis)
+		wl.PutUint32(buf[4:], 24<<16|7) // axis_discrete
 		wl.PutUint32(buf[8:], b.now())
 		wl.PutUint32(buf[12:], axis)          // 0=vertical, 1=horizontal
 		wl.PutUint32(buf[16:], uint32(value)) // wl_fixed_t signed value
-		b.encodePointerFrame(buf[20:])
+		wl.PutUint32(buf[20:], uint32(clicks))
+		b.encodePointerFrame(buf[24:])
 		// A one-shot client must keep its virtual pointer alive until the
 		// compositor has processed both requests.
 		return b.session.Display.RoundTripAfter(opCtx, buf[:], nil)
@@ -965,7 +971,7 @@ func (b *WlVirtualBackend) Close() error {
 	})
 }
 
-func (b *WlVirtualBackend) prepareFirstClick(ctx context.Context, motion []byte) error {
+func (b *WlVirtualBackend) preparePointerAction(ctx context.Context, motion []byte) error {
 	if b.pendingPointer != nil {
 		create := b.pendingPointer
 		b.pendingPointer = nil
@@ -975,9 +981,9 @@ func (b *WlVirtualBackend) prepareFirstClick(ctx context.Context, motion []byte)
 	}
 	// A sender sync cannot establish that another client has bound its pointer.
 	if err := sessionruntime.WaitSeatEnter(ctx, b.session.Sock, b.session.RegistrySerial, "pointer"); err != nil {
-		return fmt.Errorf("input/wl-virtual: standalone click requires an existing seat pointer or recipient readiness: %w", err)
+		return fmt.Errorf("input/wl-virtual: standalone pointer action requires an existing seat pointer or recipient readiness: %w", err)
 	}
-	b.clickAddsSeatPointer = false
+	b.addsSeatPointer = false
 	return nil
 }
 

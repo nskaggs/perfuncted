@@ -78,11 +78,6 @@ func certifyStandaloneClickWayland(t *testing.T) {
 	const pointerGone = ".capabilities(0)"
 	waitReleaseLog(t, log.Name(), func(s string) bool { return strings.Contains(s, pointerGone) })
 	x, y := strconv.Itoa(info.X+info.W/2), strconv.Itoa(info.Y+info.H/2)
-	offset := releaseLogSize(t, log.Name())
-	if out, err := run("move", "--x", x, "--y", y); err != nil {
-		t.Fatalf("position pointer: %v: %s", err, out)
-	}
-	waitReleaseLog(t, log.Name(), func(s string) bool { return strings.Contains(s[offset:], pointerGone) })
 	clickArgs := func(trial int) ([]string, string, int) {
 		button := trial%3 + 1
 		code := [...]string{"272", "274", "273"}[button-1]
@@ -109,7 +104,9 @@ func certifyStandaloneClickWayland(t *testing.T) {
 			t.Errorf("trial %d %v: events %v, want %v", trial, args, got, want)
 		}
 	}
-	for trial := range 24 {
+	// Start with a coordinate click on the pristine seat, before any move.
+	for n := range 24 {
+		trial := (n + 2) % 24
 		args, code, repeat := clickArgs(trial)
 		localX := info.W/2 + trial
 		if trial%4 >= 2 {
@@ -127,7 +124,17 @@ func certifyStandaloneClickWayland(t *testing.T) {
 			t.Fatalf("click missed requested position: %s", trace)
 		}
 	}
-	for _, args := range [][]string{{"click"}, {"key", "{f8}"}} {
+	for i, direction := range []string{"up", "down", "left", "right"} {
+		offset := releaseLogSize(t, log.Name())
+		out, err := run("scroll", direction, "--clicks", "3")
+		trace := waitReleaseLog(t, log.Name(), func(s string) bool { return strings.Contains(s[offset:], pointerGone) })[offset:]
+		got := releaseScrollPattern.FindAllStringSubmatch(trace, -1)
+		if err != nil || len(got) != 1 || got[0][1] != strconv.Itoa(i/2) || got[0][2] != []string{"-45", "45"}[i%2] ||
+			strings.Contains(trace, "wl_pointer] motion:") || strings.Contains(trace, "wl_pointer] button:") || strings.Contains(trace, "wl_keyboard] key:") {
+			t.Fatalf("empty seat scroll %s: %v %s %s", direction, err, out, trace)
+		}
+	}
+	for _, args := range [][]string{{"click"}, {"scroll", "up", "--clicks", "1"}, {"key", "{f8}"}} {
 		offset := releaseLogSize(t, log.Name())
 		if err := unix.Kill(-pgid, unix.SIGSTOP); err != nil {
 			t.Fatal(err)
@@ -145,7 +152,7 @@ func certifyStandaloneClickWayland(t *testing.T) {
 			t.Fatal(resumeErr)
 		}
 		trace := waitReleaseLog(t, log.Name(), func(s string) bool { return strings.Contains(s[offset:], pointerGone) })[offset:]
-		if err == nil || !strings.Contains(out, "focus") || strings.Contains(trace, "wl_pointer] button:") || strings.Contains(trace, "wl_keyboard] key:") {
+		if err == nil || !strings.Contains(out, "focus") || strings.Contains(trace, "wl_pointer] button:") || strings.Contains(trace, "wl_keyboard] key:") || strings.Contains(trace, "wl_pointer] axis:") {
 			t.Fatalf("stalled %v: %v %s %s", args, err, out, trace)
 		}
 		offset = releaseLogSize(t, log.Name())
@@ -155,6 +162,10 @@ func certifyStandaloneClickWayland(t *testing.T) {
 		trace = waitReleaseLog(t, log.Name(), func(s string) bool { return strings.Contains(s[offset:], pointerGone) })[offset:]
 		if args[0] == "click" {
 			checkClick(-1, args, "272", 1, trace)
+		} else if args[0] == "scroll" {
+			if got := releaseScrollPattern.FindAllStringSubmatch(trace, -1); len(got) != 1 || got[0][1] != "0" || got[0][2] != "-15" {
+				t.Fatalf("scroll recovery: %s", trace)
+			}
 		} else if strings.Count(trace, "wl_keyboard] key:") != 2 || strings.Count(trace, "sym: F8") != 2 || strings.Contains(trace, ".keymap(0,") {
 			t.Fatalf("keyboard recovery: %s", trace)
 		}
@@ -165,7 +176,7 @@ func certifyStandaloneClickWayland(t *testing.T) {
 
 	// Keep a separate pointer connected only for the established-seat
 	// control. The preceding commands never ran with this fixture.
-	offset = releaseLogSize(t, log.Name())
+	offset := releaseLogSize(t, log.Name())
 	pointer, err := input.OpenPointerRuntimeContext(ctx, rt, 0, 0)
 	if err != nil {
 		t.Fatal(err)

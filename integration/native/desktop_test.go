@@ -1,0 +1,387 @@
+//go:build linux && nativedesktop
+
+package native_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"flag"
+	"image"
+	"image/png"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/nskaggs/perfuncted/v2"
+	"golang.org/x/sys/unix"
+)
+
+const target = "pf-receiver"
+const decoy = "pf-decoy"
+
+func terminal(t *testing.T) {
+	file := os.Getenv("PF_RECEIVED")
+	if file == "" {
+		t.Fatal("missing terminal output file")
+	}
+	f, err := os.Create(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	s := bufio.NewScanner(os.Stdin)
+	for s.Scan() {
+		if _, err := f.WriteString(s.Text() + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		if os.Getenv("PF_WHEEL") == "1" {
+			term, err := unix.IoctlGetTermios(0, unix.TCGETS)
+			if err != nil {
+				t.Fatal(err)
+			}
+			term.Lflag &^= unix.ICANON | unix.ECHO
+			if err := unix.IoctlSetTermios(0, unix.TCSETS, term); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stdout.WriteString("\x1b[?1000h\x1b[?1006h\x1b[6n"); err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.Copy(f, os.Stdin)
+			return
+		}
+	}
+}
+
+func start(t *testing.T, name string, argv ...string) string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	cmd := exec.Command(name, argv...)
+	cmd.Stdout = f
+	cmd.Stderr = f
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+		if t.Failed() {
+			for _, line := range strings.Split(read(f.Name()), "\n") {
+				if name != "env" || strings.Contains(line, "wl_keyboard") || strings.Contains(line, "wl_pointer") || strings.Contains(line, "error") {
+					t.Log(line)
+				}
+			}
+		}
+	})
+	return f.Name()
+}
+
+func read(path string) string { b, _ := os.ReadFile(path); return string(b) }
+func run(t *testing.T, args ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%v: %v %s", args, err, stderr.String())
+	}
+	return string(out)
+}
+
+func TestDesktop(t *testing.T) {
+	// Re-exec inside the private bus, then inside each terminal PTY.
+	switch flag.Arg(0) {
+	case "terminal":
+		terminal(t)
+		return
+	case "isolated":
+		isolated(t)
+		return
+	}
+	dir, err := os.MkdirTemp("/tmp", "pf-native-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(dir, "pf")
+	run(t, "go", "build", "-o", binary, "../../cmd/pf")
+	desktop := os.Getenv("PF_TEST_DESKTOP")
+	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "dbus-run-session", "--", exe, "-test.run=^TestDesktop$", "-test.v", "--", "isolated")
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8", "HOME=" + dir,
+		"XDG_RUNTIME_DIR=" + dir, "XDG_DATA_HOME=" + dir + "/data",
+		"XDG_CURRENT_DESKTOP=" + desktop, "XDG_SESSION_TYPE=wayland",
+		"GSETTINGS_BACKEND=keyfile", "QT_QPA_PLATFORM=offscreen", "WAYLAND_DISPLAY=wayland-0",
+		"LIBGL_ALWAYS_SOFTWARE=1", "GALLIUM_DRIVER=llvmpipe",
+		"__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json",
+		"PF_FIRST_MOVE=" + os.Getenv("PF_FIRST_MOVE"), "PF_TEST_BINARY=" + binary,
+	}
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func isolated(t *testing.T) {
+	pf := os.Getenv("PF_TEST_BINARY")
+	if pf == "" || os.Getenv("HOME") != os.Getenv("XDG_RUNTIME_DIR") || os.Getenv("DISPLAY") != "" || os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
+		t.Fatal("missing private desktop environment")
+	}
+	cli := func(args ...string) string { t.Helper(); return run(t, append([]string{pf}, args...)...) }
+	desktop := os.Getenv("XDG_CURRENT_DESKTOP")
+	var display string
+	switch desktop {
+	case "GNOME":
+		const uuid = "perfuncted@nskaggs.github.io"
+		dst := filepath.Join(os.Getenv("XDG_DATA_HOME"), "gnome-shell/extensions", uuid)
+		if err := os.CopyFS(dst, os.DirFS("../../internal/gnomebridge/assets/"+uuid)); err != nil {
+			t.Fatal(err)
+		}
+		run(t, "gsettings", "set", "org.gnome.shell", "enabled-extensions", "['"+uuid+"']")
+		run(t, "gsettings", "set", "org.gnome.shell", "start-in-overview", "false")
+		run(t, "gsettings", "set", "org.gnome.desktop.interface", "enable-hot-corners", "true")
+		run(t, "gsettings", "set", "org.gnome.shell", "welcome-dialog-last-shown-version", "999.0")
+		home := os.Getenv("HOME")
+		start(t, "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/sys/class/drm", "--bind", home, home, "--die-with-parent", "--", "gnome-shell", "--headless", "--wayland", "--no-x11", "--virtual-monitor", "1024x768")
+		run(t, "gdbus", "wait", "--session", "--timeout", "12", "io.github.nskaggs.perfuncted.Gnome1")
+	case "KDE":
+		display = kde(t)
+	case "sway":
+		sway(t)
+	case "managed":
+		t.Setenv("XDG_CURRENT_DESKTOP", "sway")
+		t.Setenv("PF_WHEEL", "1")
+		session, err := perfuncted.Open(perfuncted.WithHeadless(perfuncted.SessionConfig{Resolution: image.Pt(1024, 768)}), perfuncted.Require(perfuncted.CapabilityWindows))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = session.Close() })
+		t.Setenv("SWAYSOCK", session.SwaySocket())
+		for _, entry := range session.Env() {
+			k, v, _ := strings.Cut(entry, "=")
+			t.Setenv(k, v)
+		}
+	default:
+		t.Fatal("set PF_TEST_DESKTOP to GNOME, managed, sway or KDE")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	launch := func(title, x, color string) string {
+		log := start(t, "env", "WAYLAND_DEBUG=client", "PF_RECEIVED="+filepath.Join(dir, title),
+			"foot", "--override=scrollback.multiplier=1", "--title="+title, "--app-id="+title,
+			"--window-size-pixels=330x260", "--override=colors-dark.background="+color,
+			"-e", exe, "-test.run=^TestDesktop$", "--", "terminal")
+		cli("window", "wait", title)
+		if desktop == "managed" {
+			run(t, "swaymsg", "[app_id="+title+"] floating enable")
+		}
+		cli("window", "move", "--window", title, "--x", x, "--y", "100")
+		cli("window", "activate", "--window", title, "--verify")
+		return log
+	}
+	a := launch(target, "100", "33cc66")
+	b := launch(decoy, "640", "cc3366")
+	if desktop == "GNOME" || desktop == "KDE" {
+		wait(t, "decoy keyboard focus", func() bool { return keyboardEnter.MatchString(read(b)) })
+	}
+	cli("clipboard", "set", "pf-clipboard")
+	if got := strings.TrimSpace(cli("clipboard", "get")); got != "pf-clipboard" {
+		t.Fatalf("clipboard %q", got)
+	}
+	for deadline := time.Now().Add(6 * time.Second); ; {
+		var raw string
+		if desktop == "KDE" {
+			raw = run(t, "import", "-display", display, "-window", "root", "png:-")
+		} else {
+			raw = cli("screenshot", "--out", "-")
+		}
+		img, err := png.Decode(strings.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, g, blue, _ := img.At(200, 200).RGBA()
+		dr, dg, db, _ := img.At(740, 200).RGBA()
+		if r>>8 == 0x33 && g>>8 == 0xcc && blue>>8 == 0x66 && dr>>8 == 0xcc && dg>>8 == 0x33 && db>>8 == 0x66 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pixel %x %x %x active %s", r, g, blue, cli("window", "active"))
+		}
+	}
+	if got := strings.TrimSpace(cli("window", "active")); got != decoy {
+		t.Fatalf("initial focus %q", got)
+	}
+	deny := func() {
+		t.Helper()
+		trace := read(a) + read(b)
+		if buttons.MatchString(trace) || keys.MatchString(trace) || strings.Contains(trace, ".axis(") || strings.TrimSpace(cli("window", "active")) != decoy {
+			t.Fatal("denied input changed focus or delivered events")
+		}
+	}
+	marker := "pfinput123\n"
+	switch desktop {
+	case "managed":
+		cli("click", "--x=200", "--y=200")
+		cli("key", "pfinput123{enter}")
+	case "KDE":
+		consent(t, pf, display, false)
+		deny()
+		consent(t, pf, display, true)
+		marker = "pf\n"
+	case "sway":
+		reject(t, pf, "recipient readiness", "click", "--x=200", "--y=200")
+		reject(t, pf, "recipient readiness", "scroll", "down", "--clicks=3")
+		deny()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, pf, "run", "-")
+		cmd.Stdin = strings.NewReader("move --x 200 --y 200\nclick --x 200 --y 200\nkey pfinput123{enter}\n")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("sequence %v %s", err, out)
+		}
+	case "GNOME":
+		if os.Getenv("PF_FIRST_MOVE") == "1" {
+			cli("move", "--x=210", "--y=205")
+			if got := strings.TrimSpace(cli("cursor")); got != "210,205" {
+				t.Fatalf("first move %s", got)
+			}
+		}
+		cli("click", "--x=200", "--y=200")
+		if got := strings.TrimSpace(cli("cursor")); got != "200,200" {
+			t.Fatalf("cursor %s", got)
+		}
+		cli("key", "pfinput123{enter}")
+	}
+	wait(t, "line delivered", func() bool { return read(filepath.Join(dir, target)) != "" || read(filepath.Join(dir, decoy)) != "" })
+	events := buttons.FindAllStringSubmatch(read(a), -1)
+	if len(events) != 2 || events[0][1] != "272" || events[0][2] != "1" || events[1][1] != "272" || events[1][2] != "0" || buttons.MatchString(read(b)) || keys.MatchString(read(b)) {
+		t.Fatalf("target buttons %v decoy buttons %v keys %v", events, buttons.FindAllString(read(b), -1), keys.FindAllString(read(b), -1))
+	}
+	if got := strings.TrimSpace(cli("window", "active")); got != target {
+		t.Fatalf("focus %q", got)
+	}
+	if desktop == "managed" {
+		wheel(t, cli, a, filepath.Join(dir, target), marker)
+	} else if got := read(filepath.Join(dir, target)); got != marker || read(filepath.Join(dir, decoy)) != "" {
+		t.Fatalf("target %q decoy %q", got, read(filepath.Join(dir, decoy)))
+	}
+	if desktop != "KDE" {
+		before := len(keys.FindAllString(read(a), -1))
+		for _, expr := range []string{"no_such_key_abcdef", "ctrl+no_such_key_abcdef"} {
+			reject(t, pf, "no_such_key_abcdef", "key", "prefix{"+expr+"}{enter}")
+		}
+		cli("key", "{f8}")
+		wait(t, "F8 press/release", func() bool { return len(keys.FindAllString(read(a), -1)) >= before+2 })
+		if len(keys.FindAllString(read(a), -1)) != before+2 || keys.MatchString(read(b)) {
+			t.Fatal("invalid key emitted input")
+		}
+	}
+	t.Logf("%s target %q, %v", desktop, marker, events)
+}
+
+var (
+	buttons       = regexp.MustCompile(`wl_pointer[#@]\d+\.button\([^,]+, [^,]+, (\d+), (\d+)\)`)
+	keys          = regexp.MustCompile(`wl_keyboard[#@]\d+\.key\(`)
+	keyboardEnter = regexp.MustCompile(`wl_keyboard[#@]\d+\.enter\(`)
+)
+
+func reject(t *testing.T, pf, reason string, args ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, pf, args...).CombinedOutput()
+	if err == nil || ctx.Err() != nil || !strings.Contains(string(out), reason) {
+		t.Fatalf("%v wanted %s, got %v: %s", args, reason, err, out)
+	}
+}
+
+func sway(t *testing.T) {
+	dir := os.Getenv("XDG_RUNTIME_DIR")
+	config := filepath.Join(dir, "sway.conf")
+	if err := os.WriteFile(config, []byte("xwayland disable\noutput * resolution 1024x768\nfocus_follows_mouse no\nfor_window [app_id=\"^pf-\"] floating enable\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WLR_BACKENDS", "headless")
+	t.Setenv("WLR_RENDERER", "pixman")
+	t.Setenv("WLR_LIBINPUT_NO_DEVICES", "1")
+	start(t, "sway", "--unsupported-gpu", "-c", config)
+	wait(t, "Sway sockets", func() bool {
+		ipc, _ := filepath.Glob(dir + "/sway-ipc.*.sock")
+		wl, _ := filepath.Glob(dir + "/wayland-?")
+		if len(ipc) != 1 || len(wl) != 1 {
+			return false
+		}
+		t.Setenv("SWAYSOCK", ipc[0])
+		t.Setenv("WAYLAND_DISPLAY", filepath.Base(wl[0]))
+		return true
+	})
+}
+
+func wheel(t *testing.T, cli func(...string) string, log, path, marker string) {
+	// The terminal's response to the cursor-position query follows its
+	// mouse-mode switches. The final z fences the reports on the same PTY.
+	wait(t, "terminal mouse reporting", func() bool { return strings.Contains(read(path), "R") })
+	line, pairs, _ := strings.Cut(read(path), "\x1b[")
+	if line != marker || !strings.HasSuffix(pairs, "R") {
+		t.Fatalf("keyboard %q", read(path))
+	}
+	offset := len(read(path))
+	for _, dir := range []string{"up", "down", "left", "right"} {
+		cli("scroll", dir, "--clicks", "3")
+	}
+	cli("key", "z")
+	wait(t, "terminal fence", func() bool { return strings.HasSuffix(read(path), "z") })
+	// Foot reports horizontal releases as lowercase m. Only presses are notches.
+	reports := read(path)[offset:]
+	press := regexp.MustCompile(`\x1b\[<([0-9]+);[0-9]+;[0-9]+M`)
+	var got []string
+	for _, event := range press.FindAllStringSubmatch(reports, -1) {
+		got = append(got, event[1])
+	}
+	if !slices.Equal(got, []string{"64", "64", "64", "65", "65", "65", "66", "66", "66", "67", "67", "67"}) {
+		t.Fatalf("wheel presses %v: %q", got, reports)
+	}
+	axis := regexp.MustCompile(`\.axis_value120\(([01]), (-?[0-9]+)\)`)
+	got = nil
+	for _, event := range axis.FindAllStringSubmatch(read(log), -1) {
+		got = append(got, event[1]+":"+event[2])
+	}
+	if !slices.Equal(got, []string{"0:-360", "0:360", "1:-360", "1:360"}) {
+		t.Fatalf("wheel protocol events %v", got)
+	}
+	t.Logf("native wheel %v, 12 terminal presses", got)
+}
+func wait(t *testing.T, what string, ready func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(8 * time.Second); !ready(); {
+		if time.Now().After(deadline) {
+			t.Fatalf("missing %s", what)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
