@@ -8,7 +8,6 @@
 # Documentation allowlist
 *.md
 !/README.md
-!/AGENTS.md
 !/CONTRIBUTING.md
 !/third_party/xgb/README.md
 !/internal/third_party/xgb/LOCAL_CHANGES.md
