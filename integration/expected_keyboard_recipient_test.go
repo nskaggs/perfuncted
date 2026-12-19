@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
@@ -165,4 +167,51 @@ func TestExpectedKeyboardX11CoreFocus(t *testing.T) {
 		t.Fatalf("restored X11 focus: %v: %s", err, out)
 	}
 	assertX11KeyboardDelivery(t, conn, first, 1)
+
+	manager, err := window.NewX11Backend(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyboard, err := input.NewXTestBackend(display)
+	if err != nil {
+		_ = manager.Close()
+		t.Fatal(err)
+	}
+	session := perfuncted.NewSessionForTesting(nil, keyboard, manager, nil, nil)
+	defer session.Close()
+	receiver, err := session.Windows().WithContext(ctx).Find(window.Match{ID: &first, Active: new(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	controls := session.Input().WithContext(ctx)
+	if err := controls.KeyDown("b"); err != nil {
+		t.Fatal(err)
+	}
+	conn.Sync()
+	if event, err := conn.PollForEvent(); err != nil {
+		t.Fatal(err)
+	} else if press, ok := event.(xproto.KeyPressEvent); !ok || press.Event != xproto.Window(first) {
+		t.Fatalf("recipient did not observe held b: %T %+v", event, event)
+	} else {
+		held := press.Detail
+		err := receiver.WithContext(ctx).DoActive(perfuncted.Type("ab"))
+		var step *perfuncted.StepError
+		if !errors.As(err, &step) || step.MayHaveDispatched {
+			t.Errorf("expected held-key collision before dispatch: %v", err)
+		}
+		state, err := xproto.QueryKeymap(conn).Reply()
+		if err != nil || state == nil || state.Keys[held/8]&(1<<(held%8)) == 0 {
+			t.Fatalf("rejected literal changed the held key: %v", err)
+		}
+		assertX11KeyboardDelivery(t, conn, first, 0)
+		if err := controls.KeyUp("b"); err != nil {
+			t.Fatal(err)
+		}
+		conn.Sync()
+		if event, err := conn.PollForEvent(); err != nil {
+			t.Fatal(err)
+		} else if release, ok := event.(xproto.KeyReleaseEvent); !ok || release.Event != xproto.Window(first) || release.Detail != held {
+			t.Fatalf("recipient did not observe explicit release of b: %T %+v", event, event)
+		}
+	}
 }

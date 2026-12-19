@@ -611,7 +611,7 @@ func (b *XTestBackend) TypeLiteral(ctx context.Context, s string) error {
 // PreflightLiteral resolves all required keysyms without emitting XTEST events.
 func (b *XTestBackend) PreflightLiteral(ctx context.Context, s string) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
-		return b.validateTextKeysyms(ctx, s)
+		return b.validateTextKeysyms(ctx, s, true)
 	})
 }
 
@@ -632,7 +632,7 @@ func (b *XTestBackend) typeContext(ctx context.Context, s string) error { //noli
 			return err
 		}
 		if a.text != "" {
-			if err := b.validateTextKeysyms(ctx, a.text); err != nil {
+			if err := b.validateTextKeysyms(ctx, a.text, b.persistent.active); err != nil {
 				return err
 			}
 		}
@@ -900,7 +900,7 @@ func literalKeysym(ch rune) xproto.Keysym {
 	return 0x01000000 | xproto.Keysym(ch)
 }
 
-func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string) error {
+func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string, checkHeld bool) error {
 	var scratch [levelModifierCapacity]xproto.Keycode
 	for _, ch := range s {
 		if err := ctx.Err(); err != nil {
@@ -910,7 +910,7 @@ func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string) error 
 		if err != nil {
 			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err))
 		}
-		if b.persistent.active && b.heldKeys[code] {
+		if checkHeld && b.heldKeys[code] {
 			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: text keycode %d is already held", code))
 		}
 		if _, err := b.levelModifiersInto(scratch[:0], level); err != nil {
@@ -922,7 +922,7 @@ func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string) error 
 
 func (b *XTestBackend) typeText(ctx context.Context, s string) error {
 	ctx = contextutil.Default(ctx)
-	if err := b.validateTextKeysyms(ctx, s); err != nil {
+	if err := b.validateTextKeysyms(ctx, s, b.persistent.active); err != nil {
 		return err
 	}
 	if err := contextutil.CheckKeyboardDispatch(ctx); err != nil {
