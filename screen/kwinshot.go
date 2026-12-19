@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
-	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
@@ -57,7 +56,7 @@ type KWinShotBackend struct {
 
 type kwinVerifiedStartupGrab struct {
 	request *image.Rectangle
-	frame   find.VerifiedTemplateCapture
+	frame   kwinVerifiedArea
 }
 
 type kwinStartupGrab struct {
@@ -521,6 +520,9 @@ func (t *kwinDBusTransport) captureAlignedArea(ctx context.Context, check *kwinA
 	} else if integerScale := check.initial.IntegerScale; integerScale > 1 {
 		scale = float64(integerScale)
 		viewport = image.Rectangle{Min: viewport.Min.Div(integerScale), Max: viewport.Max.Div(integerScale)}
+	}
+	if err := validateKWinRect(viewport); err != nil {
+		return nil
 	}
 	img, err := t.capturePipe(ctx, t.windowCapture, kwinShotIface+".CaptureArea",
 		map[string]dbus.Variant{"native-resolution": dbus.MakeVariant(true)},

@@ -605,3 +605,34 @@ func TestKWinCaptureGridRoundsOutwardAcrossOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestKWinOutputChangeRequiresFullFrameAtSameBounds(t *testing.T) {
+	region := image.Rect(-80, 40, -40, 60)
+	area := kwinVerifiedArea{
+		VerifiedTemplateCapture: find.VerifiedTemplateCapture{
+			Image: image.NewNRGBA(image.Rectangle{Max: region.Size()}), DesktopRect: region, PixelScale: 1,
+		},
+		sessionID: ":1.50", outputID: 8,
+	}
+	previous, err := area.capture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameOutput, err := area.capture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := changeFrame(previous, sameOutput, 1, 1, false, false); changed || err != nil {
+		t.Fatalf("unchanged output and pixels: changed=%t, err=%v", changed, err)
+	}
+	area.outputID = 12
+	replacement, err := area.capture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, changed, err := changeFrame(previous, replacement, 1, 1, false, false)
+	if err != nil || !changed || !meta.FullFrame || meta.BaseFrameID != nil || meta.GeometryVersion != 2 ||
+		meta.Provenance == nil || meta.Provenance.OutputID != "12" || meta.Provenance.SessionID != ":1.50" {
+		t.Fatalf("output replacement: frame=%+v, changed=%t, err=%v", meta, changed, err)
+	}
+}

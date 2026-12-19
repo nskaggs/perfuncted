@@ -26,6 +26,9 @@ type WaylandCaptureGeometry struct {
 	topologyRevision uint64
 }
 
+// OutputID identifies the observed output in the Wayland registry.
+func (g WaylandCaptureGeometry) OutputID() uint32 { return g.id }
+
 // NewWaylandCaptureMonitor takes ownership of a private registry connection
 // and binds its output globals to monitor changes.
 func NewWaylandCaptureMonitor(ctx context.Context, registry *wl.Session) (*WaylandCaptureMonitor, error) {
