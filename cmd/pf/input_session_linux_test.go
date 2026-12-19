@@ -459,13 +459,19 @@ func TestInputSessionCleanupFailureStopsDispatch(t *testing.T) {
 	// when cleanup of request 1 fails.
 	pipe.send(t, inputSessionRequest{ID: 2, Op: "type", Text: "queued"},
 		inputSessionRequest{ID: 3, Op: "cancel", Target: 1})
+	type wireReceipt struct {
+		ID      uint64 `json:"id"`
+		State   string `json:"state"`
+		Error   string `json:"error"`
+		Cleanup string `json:"cleanupError"`
+	}
 	decoder := json.NewDecoder(pipe.read)
-	for _, want := range []inputSessionReceipt{
+	for _, want := range []wireReceipt{
 		{ID: 1, State: "uncertain", Cleanup: cleanupErr.Error()},
 		{ID: 2, State: "not_dispatched", Error: "input session cleanup failed"},
 		{ID: 3, State: "completed"},
 	} {
-		var got inputSessionReceipt
+		var got wireReceipt
 		if err := decoder.Decode(&got); err != nil {
 			t.Fatalf("receipt %d: %v", want.ID, err)
 		}
