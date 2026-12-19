@@ -67,8 +67,14 @@ func TestXTestOutputGuardStaleCRTC(t *testing.T) {
 	if err != nil || progress.CompletedTaps != 1 {
 		t.Fatalf("output click during competing detach: %+v, %v", progress, err)
 	}
-	if err := <-changeResult; err != nil {
-		t.Fatal(err)
+	select {
+	case err := <-changeResult:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		client.Abort()
+		t.Fatal("competing RandR request did not complete after guarded dispatch")
 	}
 	if detachedEarly {
 		t.Error("competing detach completed between output verification and XTEST dispatch")
@@ -94,7 +100,9 @@ func TestXTestOutputGuardStaleCRTC(t *testing.T) {
 
 func observeX11PressBeforeDetach(t *testing.T, client *xgb.Conn, crtc uint32) xproto.Window {
 	t.Helper()
-	client.Sync()
+	if _, err := xproto.GetInputFocus(client).Reply(); err != nil {
+		t.Fatalf("synchronize recipient events: %v", err)
+	}
 	var pressed xproto.Window
 	for {
 		event, err := client.PollForEvent()
@@ -126,11 +134,18 @@ func TestXTestServerSectionTimeoutReleasesGrab(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("guarded section did not time out: %v", err)
 	}
-	finished := make(chan struct{})
-	go func() { client.Sync(); close(finished) }()
+	finished := make(chan error, 1)
+	go func() {
+		_, replyErr := xproto.GetInputFocus(client).Reply()
+		finished <- replyErr
+	}()
 	select {
-	case <-finished:
+	case replyErr := <-finished:
+		if replyErr != nil {
+			t.Fatal(replyErr)
+		}
 	case <-time.After(time.Second):
+		client.Abort()
 		t.Fatal("competing client still blocked after timeout")
 	}
 }
@@ -183,8 +198,14 @@ func TestXTestOutputGuardMotionScrollAndCanceledDrag(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || result.ConfirmedMoves != 1 || !result.ButtonAttempt {
 		t.Fatalf("canceled drag: %+v, %v", result, err)
 	}
-	if got := <-pressed; got != recipient {
-		t.Fatalf("drag press reached %d, want %d", got, recipient)
+	select {
+	case got := <-pressed:
+		if got != recipient {
+			t.Fatalf("drag press reached %d, want %d", got, recipient)
+		}
+	case <-time.After(2 * time.Second):
+		client.Abort()
+		t.Fatal("recipient did not observe the drag press")
 	}
 	pointer, err := xproto.QueryPointer(client, backend.root).Reply()
 	if err != nil || pointer == nil || pointer.Mask&xproto.KeyButMaskButton1 != 0 || int(pointer.RootX) != start.X || int(pointer.RootY) != start.Y {
@@ -195,11 +216,7 @@ func TestXTestOutputGuardMotionScrollAndCanceledDrag(t *testing.T) {
 func TestXTestOutputGuardStopsDragAfterNativeDetach(t *testing.T) {
 	client, backend, newWindow := guardedX11Fixture(t)
 	recipient := newWindow()
-	changer, err := xgb.NewConnDisplay(backend.display)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(changer.Close)
+	changer := guardedX11TestClient(t, backend.display)
 	if err := randr.Init(changer); err != nil {
 		t.Fatal(err)
 	}
@@ -334,11 +351,7 @@ func guardedX11Fixture(t *testing.T) (*xgb.Conn, *XTestBackend, func() xproto.Wi
 		t.Fatal(err)
 	}
 	t.Cleanup(stop)
-	client, err := xgb.NewConnDisplay(display)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(client.Close)
+	client := guardedX11TestClient(t, display)
 	root := xproto.Setup(client).DefaultScreen(client)
 	newWindow := func() xproto.Window {
 		t.Helper()
@@ -364,9 +377,23 @@ func guardedX11Fixture(t *testing.T) (*xgb.Conn, *XTestBackend, func() xproto.Wi
 	return client, backend, newWindow
 }
 
+func guardedX11TestClient(t *testing.T, display string) *xgb.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	t.Cleanup(cancel)
+	client, err := xgb.NewConnDisplayContext(ctx, display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Abort)
+	return client
+}
+
 func observedX11Press(t *testing.T, client *xgb.Conn) xproto.Window {
 	t.Helper()
-	client.Sync()
+	if _, err := xproto.GetInputFocus(client).Reply(); err != nil {
+		t.Fatalf("synchronize recipient events: %v", err)
+	}
 	for {
 		event, err := client.PollForEvent()
 		if err != nil {
@@ -515,7 +542,9 @@ func TestXTestOutputGuardRemappedDragDoesNotStrandButton(t *testing.T) {
 	if err != nil || state == nil || state.Mask&xproto.KeyButMaskButton3 != 0 {
 		t.Fatalf("guarded drag left remapped button down: %+v %v, dispatch %+v %v", state, err, progress, dispatchErr)
 	}
-	client.Sync()
+	if _, err := xproto.GetInputFocus(client).Reply(); err != nil {
+		t.Fatalf("synchronize recipient events: %v", err)
+	}
 	var pressed, released int
 	for {
 		event, err := client.PollForEvent()

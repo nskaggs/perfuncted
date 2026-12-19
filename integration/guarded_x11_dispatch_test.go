@@ -28,11 +28,11 @@ func TestGuardedX11DispatchEntryPoints(t *testing.T) {
 	defer cancel()
 	display := s.rt.Get("DISPLAY")
 	recipient := newX11CaptureFixture(t, display)
-	conn, err := xgb.NewConnDisplay(display)
+	conn, err := xgb.NewConnDisplayContext(ctx, display)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer conn.Abort()
 	if err := xproto.ChangeWindowAttributesChecked(conn, xproto.Window(recipient), xproto.CwEventMask,
 		[]uint32{xproto.EventMaskButtonPress | xproto.EventMaskButtonRelease}).Check(); err != nil {
 		t.Fatal(err)
@@ -63,11 +63,13 @@ func TestGuardedX11DispatchEntryPoints(t *testing.T) {
 	}
 	assertClick := func() {
 		t.Helper()
-		conn.Sync()
+		eventCtx, cancelEvents := context.WithTimeout(ctx, 2*time.Second)
+		defer cancelEvents()
+		stopAbort := context.AfterFunc(eventCtx, conn.Abort)
+		defer stopAbort()
 		var press, release bool
-		deadline := time.Now().Add(2 * time.Second)
 		for !press || !release {
-			event, err := conn.PollForEvent()
+			event, err := conn.WaitForEvent()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -77,10 +79,7 @@ func TestGuardedX11DispatchEntryPoints(t *testing.T) {
 			case xproto.ButtonReleaseEvent:
 				release = release || uint64(event.Event) == recipient && event.Detail == 1
 			case nil:
-				if time.Now().After(deadline) {
-					t.Fatalf("recipient %d observed press=%t release=%t", recipient, press, release)
-				}
-				time.Sleep(5 * time.Millisecond)
+				t.Fatalf("recipient %d observed press=%t release=%t: %v", recipient, press, release, eventCtx.Err())
 			}
 		}
 	}
