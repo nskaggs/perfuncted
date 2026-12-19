@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -2372,6 +2373,50 @@ func TestWaylandRestoresHeldModifierBeforeFailedGuard(t *testing.T) {
 	if len(wire.msgs) != 2 || wl.Uint32(wire.msgs[1][4:8])&0xffff != 2 ||
 		wl.Uint32(wire.msgs[1][8:12]) != modControl {
 		t.Fatalf("wanted keymap followed by held modifier restore, got %x", wire.msgs)
+	}
+}
+
+func TestWaylandLiteralLayoutKeepsDispatchGuardsAndHeldKeys(t *testing.T) {
+	k, wire := newTestKeyboard()
+	rejected := errors.New("focus changed")
+	checks := 0
+	ctx := contextutil.WithKeyboardDispatchGuard(t.Context(), func(context.Context) error {
+		checks++
+		if checks == 2 {
+			return rejected
+		}
+		return nil
+	})
+	if err := k.sendkeys(ctx, []keySend{{text: "a"}}); err != nil {
+		t.Fatal(err)
+	}
+	if k.literalLayout == nil {
+		t.Fatal("stable layout was not retained")
+	}
+	wire.msgs = nil
+	if err := k.sendkeys(ctx, []keySend{{text: "Z"}}); !errors.Is(err, rejected) || len(wire.msgs) != 0 {
+		t.Fatalf("denied layout reuse: err=%v, messages=%d", err, len(wire.msgs))
+	}
+	if err := k.sendkeys(ctx, []keySend{{text: "Z"}}); err != nil {
+		t.Fatal(err)
+	}
+	z := kcDynBase + uint32(strings.IndexByte(acceleratorRunes, 'Z'))
+	want := []keyboardWireEvent{{opcode: 1, keycode: z, state: 1}, {opcode: 1, keycode: z, state: 0}}
+	if got := keyboardEventsFromMessages(t, wire.msgs); !slices.Equal(got, want) || checks != 3 {
+		t.Fatalf("literal reuse: events=%+v, checks=%d", got, checks)
+	}
+	if err := k.sendkeys(t.Context(), []keySend{{key: "a", down: true}}); err != nil {
+		t.Fatal(err)
+	}
+	wire.msgs = nil
+	if err := k.sendkeys(ctx, []keySend{{text: "a"}}); err == nil || len(wire.msgs) != 0 || k.held["a"] != kcDynBase {
+		t.Fatalf("literal tap disturbed a held key: err=%v, messages=%d, held=%v", err, len(wire.msgs), k.held)
+	}
+	if err := k.sendkeys(t.Context(), []keySend{{key: "a", up: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(k.held) != 0 {
+		t.Fatalf("held key survived explicit release: %v", k.held)
 	}
 }
 
