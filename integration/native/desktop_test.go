@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -22,7 +23,9 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/screen"
+	"github.com/nskaggs/perfuncted/v2/window"
 	"golang.org/x/sys/unix"
 )
 
@@ -501,7 +504,7 @@ func certifyGnomeRegionWatch(t *testing.T, pf string) {
 	defer cancel()
 	rect := image.Rect(180, 180, 222, 224)
 	bounds := image.Rectangle{Max: rect.Size()}
-	session, err := perfuncted.Open(perfuncted.Require(perfuncted.CapabilityScreen))
+	session, err := perfuncted.Open(perfuncted.Require(perfuncted.CapabilityScreen, perfuncted.CapabilityWindows))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,5 +555,50 @@ func certifyGnomeRegionWatch(t *testing.T, pf string) {
 	r, g, b, _ = img.At(20, 20).RGBA()
 	if img.Bounds() != bounds || r>>8 != 0x33 || g>>8 != 0xcc || b>>8 != 0x66 {
 		t.Fatalf("CLI GNOME region watch image: %v target pixel %x %x %x", img.Bounds(), r, g, b)
+	}
+	certifyGnomeWindowWatch(t, ctx, pf, session)
+}
+
+func certifyGnomeWindowWatch(t *testing.T, ctx context.Context, pf string, session *perfuncted.Session) {
+	t.Helper()
+	selected, err := session.Windows().WithContext(ctx).Find(window.Match{TitleContains: target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch, err := session.Screen().WithContext(ctx).Watch(perfuncted.ScreenWatchOptions{Window: selected, IncludePixels: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, ok := <-watch.Frames()
+	if err := watch.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !ok || frame.ScreenRect.Min == (image.Point{}) || frame.ImageBounds.Size() != frame.ScreenRect.Size() ||
+		frame.Provenance == nil || len(frame.Pixels) != 1 {
+		t.Fatalf("Go GNOME window watch: screen %v image %v", frame.ScreenRect, frame.ImageBounds)
+	}
+	base := []string{"screen", "watch", "--id", selected.ID().String(), "--json", "--duration", "200ms"}
+	out, err := exec.CommandContext(ctx, pf, base...).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hash struct{ Hash string }
+	if err := json.NewDecoder(bytes.NewReader(out)).Decode(&hash); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := hash.Hash, fmt.Sprintf("0x%08x", find.PixelHash(frame.Pixels[0], nil)); got != want {
+		t.Fatalf("CLI GNOME window hash %s, compared with Go watch %s", got, want)
+	}
+	out, err = exec.CommandContext(ctx, pf, append(base, "--changes", "--include-pixels")...).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var changes screen.ChangeFrame
+	if err := json.NewDecoder(bytes.NewReader(out)).Decode(&changes); err != nil {
+		t.Fatal(err)
+	}
+	if changes.ScreenRect != frame.ScreenRect || changes.ImageBounds != frame.ImageBounds ||
+		changes.Provenance == nil || changes.Provenance.PixelBounds != frame.ImageBounds {
+		t.Fatalf("CLI GNOME window changes: screen %v image %v", changes.ScreenRect, changes.ImageBounds)
 	}
 }

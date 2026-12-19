@@ -40,7 +40,7 @@ func (b *GnomeNativeScreenBackend) CaptureDesktop(ctx context.Context) (Capture,
 // CaptureRegion preserves the raster and the scale attested by GNOME Shell.
 func (b *GnomeNativeScreenBackend) CaptureRegion(ctx context.Context, rect image.Rectangle) (Capture, error) {
 	frame, err := b.captureNativeRegion(ctx, rect, false)
-	if err != nil || !contextutil.ScreenRegionWatch(ctx) || frame.Image.Bounds().Size() == rect.Size() {
+	if err != nil || contextutil.ScreenWatchTarget(ctx) == 0 || frame.Image.Bounds().Size() == rect.Size() {
 		return frame, err
 	}
 	// Region watches use the same logical samples as the legacy hash watch.

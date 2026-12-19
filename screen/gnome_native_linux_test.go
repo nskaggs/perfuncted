@@ -628,13 +628,17 @@ func TestGnomeNativeRegionWatchKeepsLogicalSampling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := contextutil.WithScreenRegionWatch(t.Context())
-	frame, err := b.CaptureRegion(ctx, rect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if frame.ScreenRect != rect || frame.Image.Bounds() != legacy.Bounds() ||
-		frame.Image.At(1, 1) != legacy.At(1, 1) {
-		t.Fatalf("region watch got %v with bounds %v, want %v with bounds %v", frame.Image.At(1, 1), frame.Image.Bounds(), legacy.At(1, 1), legacy.Bounds())
+	for _, watch := range []contextutil.ScreenWatchTargetKind{contextutil.ScreenWatchRegion, contextutil.ScreenWatchWindow} {
+		ctx := contextutil.WithScreenWatchTarget(t.Context(), watch)
+		frame, err := b.CaptureRegion(ctx, rect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mapping, valid := frame.Provenance()
+		if frame.ScreenRect != rect || frame.Image.Bounds() != legacy.Bounds() ||
+			frame.Image.At(1, 1) != legacy.At(1, 1) || !valid ||
+			mapping.PixelBounds != legacy.Bounds() || mapping.SourceScaleX != 2 || mapping.SourcePixels.Size() != image.Pt(4, 4) {
+			t.Fatalf("watch kind %d returned bounds %v and mapping %+v, want legacy bounds %v and native scale 2", watch, frame.Image.Bounds(), mapping, legacy.Bounds())
+		}
 	}
 }

@@ -565,7 +565,7 @@ func TestKWinWatchRegionKeepsPhysicalPixels(t *testing.T) {
 			raster := solidRGBAForKWin(color.RGBA{R: 0x11, A: 0xff}, r.Dx(), r.Dy())
 			transport := &fakeKWinTransport{area: raster}
 			b := &KWinShotBackend{transport: transport}
-			ctx := contextutil.WithScreenRegionWatch(t.Context())
+			ctx := contextutil.WithScreenWatchTarget(t.Context(), contextutil.ScreenWatchRegion)
 			frame, err := b.CaptureRegion(ctx, r)
 			if err != nil || frame.Image != raster || frame.ScreenRect != r ||
 				len(transport.areaRects) != 1 || transport.areaRects[0] != r {
@@ -576,6 +576,10 @@ func TestKWinWatchRegionKeepsPhysicalPixels(t *testing.T) {
 			}
 			if _, err := b.CaptureRegion(t.Context(), r); !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
 				t.Fatalf("explicit mapped capture must still require verified geometry: %v", err)
+			}
+			windowCtx := contextutil.WithScreenWatchTarget(t.Context(), contextutil.ScreenWatchWindow)
+			if _, err := b.CaptureRegion(windowCtx, r); !errors.Is(err, find.ErrUnverifiedCaptureGeometry) || len(transport.areaRects) != 1 {
+				t.Fatalf("KWin window watches must keep mapped geometry: %v, captures %v", err, transport.areaRects)
 			}
 		})
 	}

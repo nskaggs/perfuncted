@@ -21,7 +21,7 @@ type kwinRecognitionCapture struct{ backend *KWinShotBackend }
 // image-only captures for other output configurations.
 func (b *KWinShotBackend) CaptureRegion(ctx context.Context, rect image.Rectangle) (Capture, error) {
 	// Existing dirty-region watches select physical pixels.
-	if contextutil.ScreenRegionWatch(ctx) {
+	if contextutil.ScreenWatchTarget(ctx) == contextutil.ScreenWatchRegion {
 		img, err := b.Grab(ctx, rect)
 		if err != nil {
 			return Capture{}, err

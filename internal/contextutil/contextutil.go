@@ -511,16 +511,24 @@ func BorrowedScreenWatchFrame(ctx context.Context) bool {
 	return ctx.Value(borrowedScreenWatchFrameKey{}) == true
 }
 
-type screenRegionWatchKey struct{}
+type screenWatchTargetKey struct{}
 
-// WithScreenRegionWatch marks region capture for change observation. Some
-// backends expose different coordinates for image-only watch and mapped capture.
-func WithScreenRegionWatch(ctx context.Context) context.Context {
-	return context.WithValue(ctx, screenRegionWatchKey{}, true)
+// ScreenWatchTargetKind identifies the source of a watched region.
+type ScreenWatchTargetKind uint8
+
+const (
+	ScreenWatchRegion ScreenWatchTargetKind = iota + 1
+	ScreenWatchWindow
+)
+
+// WithScreenWatchTarget preserves the observation semantics of the source.
+func WithScreenWatchTarget(ctx context.Context, kind ScreenWatchTargetKind) context.Context {
+	return context.WithValue(ctx, screenWatchTargetKey{}, kind)
 }
 
-func ScreenRegionWatch(ctx context.Context) bool {
-	return Default(ctx).Value(screenRegionWatchKey{}) == true
+func ScreenWatchTarget(ctx context.Context) ScreenWatchTargetKind {
+	kind, _ := Default(ctx).Value(screenWatchTargetKey{}).(ScreenWatchTargetKind)
+	return kind
 }
 
 type screenWatchCaptureBufferKey struct{}

@@ -126,7 +126,7 @@ func writeWatchPixelCrops(ctx context.Context, out io.Writer, frame watchChangeF
 func encodeWatchPixelCrops(ctx context.Context, frame watchChangeFrame, crops []image.Image, limit int, allowFast bool) ([]byte, bool, error) {
 	bounds := frame.ImageBounds
 	pixelScale := float64(bounds.Dx()) / float64(frame.ScreenRect.Dx())
-	if frame.Provenance != nil {
+	if frame.Provenance != nil && frame.Provenance.SourcePixels.Size() == bounds.Size() {
 		pixelScale = frame.Provenance.SourceScaleX
 	}
 	remaining := limit

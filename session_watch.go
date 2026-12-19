@@ -110,11 +110,11 @@ func (h ScreenBundle) Watch(options ...ScreenWatchOptions) (*ScreenWatch, error)
 		w.err = screen.ObserveChanges(ctx, opts.Poll, opts.IncludePixels, func(ctx context.Context) (screen.Capture, error) {
 			scoped := h.WithContext(ctx)
 			if opts.Window != nil {
-				frame, err := scoped.CaptureWindow(opts.Window) //nolint:contextcheck // Bound by WithContext.
+				frame, err := scoped.WithContext(contextutil.WithScreenWatchTarget(ctx, contextutil.ScreenWatchWindow)).CaptureWindow(opts.Window) //nolint:contextcheck // Bound by WithContext.
 				return frame.Capture, err
 			}
 			if opts.Region != (image.Rectangle{}) {
-				return scoped.WithContext(contextutil.WithScreenRegionWatch(ctx)).Capture(opts.Region) //nolint:contextcheck // Bound by WithContext.
+				return scoped.WithContext(contextutil.WithScreenWatchTarget(ctx, contextutil.ScreenWatchRegion)).Capture(opts.Region) //nolint:contextcheck // Bound by WithContext.
 			}
 			return scoped.Capture() //nolint:contextcheck // Bound by WithContext.
 		}, func(frame screen.ChangeFrame) error {

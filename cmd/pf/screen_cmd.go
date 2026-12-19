@@ -432,7 +432,7 @@ Runs until --duration expires or Ctrl+C.`,
 				nextBuffer := 0
 				return watchScreenChanges(ctx, cmd.OutOrStdout(), r, poll, func(ctx context.Context, r image.Rectangle) (screen.Capture, error) {
 					if target != nil {
-						capture, err := pf.Screen().WithContext(ctx).CaptureWindow(target) //nolint:contextcheck // Bound by WithContext.
+						capture, err := pf.Screen().WithContext(contextutil.WithScreenWatchTarget(ctx, contextutil.ScreenWatchWindow)).CaptureWindow(target) //nolint:contextcheck // Bound by WithContext.
 						return capture.Capture, err
 					}
 					ctx = contextutil.WithScreenWatchCaptureBuffer(ctx, &buffers[nextBuffer])
@@ -440,7 +440,7 @@ Runs until --duration expires or Ctrl+C.`,
 					if r == (image.Rectangle{}) {
 						return pf.Screen().WithContext(ctx).Capture() //nolint:contextcheck // Bound by WithContext.
 					}
-					return pf.Screen().WithContext(contextutil.WithScreenRegionWatch(ctx)).Capture(r) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+					return pf.Screen().WithContext(contextutil.WithScreenWatchTarget(ctx, contextutil.ScreenWatchRegion)).Capture(r) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
 				}, watchIncludePixels)
 			}
 			var last uint32
@@ -462,7 +462,7 @@ Runs until --duration expires or Ctrl+C.`,
 				var err error
 				switch {
 				case target != nil:
-					capture, captureErr := pf.Screen().WithContext(ctx).CaptureWindow(target)
+					capture, captureErr := pf.Screen().WithContext(contextutil.WithScreenWatchTarget(ctx, contextutil.ScreenWatchWindow)).CaptureWindow(target)
 					err = captureErr
 					if err == nil {
 						h = find.PixelHash(capture.Image, nil)

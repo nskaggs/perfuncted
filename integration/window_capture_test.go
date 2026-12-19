@@ -4,6 +4,7 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -106,6 +107,9 @@ func TestSwayFractionalWindowCapture(t *testing.T) {
 				t.Fatalf("capture fully visible window at scale %s: %v: %s", scale, err, out)
 			}
 			checkSwayWindowCaptureEdges(t, path, metadata, scale)
+			if scale == "1" {
+				certifySwayWindowWatch(t, ctx, desktop, target, binary)
+			}
 			if scale == "1.5" {
 				certifyMappedWaylandRecipient(t, ctx, desktop, log.Name(), id)
 			}
@@ -514,5 +518,53 @@ func checkSwayWindowCaptureSession(t *testing.T, ctx context.Context, selected *
 	}
 	if _, err := mixed.Screen().WithContext(ctx).CaptureWindow(target); !errors.Is(err, perfuncted.ErrUnsupported) {
 		t.Fatalf("capture should refuse a raster from the other Sway session: %v", err)
+	}
+}
+
+func certifySwayWindowWatch(t *testing.T, ctx context.Context, desktop *perfuncted.Session, target *perfuncted.Window, binary string) {
+	t.Helper()
+	setPosition := func(x, y string) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "swaymsg", "-s", desktop.SwaySocket(), "output", "*", "position", x, y)
+		cmd.Env = desktop.Env()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("position Sway output: %v: %s", err, out)
+		}
+	}
+	setPosition("20", "30")
+	defer setPosition("0", "0")
+	info, err := target.WithContext(ctx).Info()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rect := image.Rect(info.X, info.Y, info.X+info.W, info.Y+info.H)
+	if rect.Min == (image.Point{}) {
+		t.Fatal("Sway window watch fixture needs a nonzero window origin")
+	}
+	watch, err := desktop.Screen().WithContext(ctx).Watch(perfuncted.ScreenWatchOptions{Window: target, IncludePixels: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, ok := <-watch.Frames()
+	if err := watch.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !ok || frame.ScreenRect != rect || frame.ImageBounds != rect || frame.Provenance == nil ||
+		frame.Provenance.PixelBounds != rect || len(frame.Pixels) != 1 {
+		t.Errorf("Go window watch: screen %v, image %v, want %v", frame.ScreenRect, frame.ImageBounds, rect)
+	}
+
+	cmd := exec.CommandContext(ctx, binary, "screen", "watch", "--id", info.StableID(), "--changes", "--json", "--include-pixels", "--duration", "200ms")
+	cmd.Env = desktop.Env()
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var initial screen.ChangeFrame
+	if err := json.NewDecoder(bytes.NewReader(out)).Decode(&initial); err != nil {
+		t.Fatal(err)
+	}
+	if initial.ScreenRect != rect || initial.ImageBounds != rect || initial.Provenance == nil || initial.Provenance.PixelBounds != rect {
+		t.Errorf("CLI window watch: screen %v, image %v, want %v", initial.ScreenRect, initial.ImageBounds, rect)
 	}
 }

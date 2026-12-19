@@ -201,7 +201,7 @@ func (b *WlrScreencopyBackend) CaptureRegion(ctx context.Context, rect image.Rec
 	if err != nil {
 		return Capture{}, err
 	}
-	if contextutil.ScreenRegionWatch(ctx) {
+	if contextutil.ScreenWatchTarget(ctx) != 0 {
 		// Retain the legacy image origin for integer-scale watches. Mapping
 		// remains anchored to the authoritative Sway output geometry.
 		mapping, _ := result.Provenance()
