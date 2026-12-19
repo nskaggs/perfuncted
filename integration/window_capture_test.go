@@ -369,15 +369,15 @@ func certifySwayCaptureOrientation(t *testing.T, ctx context.Context, desktop *p
 
 func TestWindowCaptureIntegration(t *testing.T) {
 	s := mustSuite(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
 	match := window.Match{}
 	if s.mode == displayHeadlessX11 || s.mode == displayNestedX11 {
-		id := newX11CaptureFixture(t, s.rt.Get("DISPLAY"))
+		id := newX11CaptureFixture(t, ctx, s.rt.Get("DISPLAY"))
 		match.ID = &id
 	} else {
 		match.TitleContains = launchWindowCaptureEditor(t, s)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
 	target, err := s.pf.Windows().WithContext(ctx).Wait(match, perfuncted.WaitEvery(250*time.Millisecond))
 	if err != nil {
 		t.Fatalf("find capture fixture: %v", err)
@@ -455,15 +455,15 @@ func launchWindowCaptureEditor(t *testing.T, s *suite) string {
 	return app.winMatch
 }
 
-func newX11CaptureFixture(t *testing.T, display string) uint64 {
+func newX11CaptureFixture(t *testing.T, ctx context.Context, display string) uint64 {
 	t.Helper()
 	// A fixed window keeps the frame stable while Openbox manages it. Editors
 	// can restore or maximize themselves after appearing in the client list.
-	conn, err := xgb.NewConnDisplay(display)
+	conn, err := xgb.NewConnDisplayContext(ctx, display)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(conn.Close)
+	t.Cleanup(conn.Abort)
 	root := xproto.Setup(conn).DefaultScreen(conn)
 	win, err := xproto.NewWindowId(conn)
 	if err != nil {

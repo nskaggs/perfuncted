@@ -97,8 +97,8 @@ func TestExpectedKeyboardX11CoreFocus(t *testing.T) {
 	}
 	t.Cleanup(stop)
 	runtime := env.FromEnviron(os.Environ()).Without("WAYLAND_DISPLAY", "SWAYSOCK", "XAUTHORITY").With("DISPLAY", display).With("XDG_SESSION_TYPE", "x11")
-	first := newX11CaptureFixture(t, display)
-	decoy := newX11CaptureFixture(t, display)
+	first := newX11CaptureFixture(t, ctx, display)
+	decoy := newX11CaptureFixture(t, ctx, display)
 	conn, err := xgb.NewConnDisplay(display)
 	if err != nil {
 		t.Fatal(err)

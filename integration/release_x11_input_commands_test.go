@@ -31,8 +31,8 @@ func TestExpectedActiveLiteralX11Recipient(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	display := s.rt.Get("DISPLAY")
-	receiverID := newX11CaptureFixture(t, display)
-	decoyID := newX11CaptureFixture(t, display)
+	receiverID := newX11CaptureFixture(t, ctx, display)
+	decoyID := newX11CaptureFixture(t, ctx, display)
 	conn, err := xgb.NewConnDisplay(display)
 	if err != nil {
 		t.Fatal(err)

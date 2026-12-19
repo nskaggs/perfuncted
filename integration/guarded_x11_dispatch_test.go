@@ -27,7 +27,7 @@ func TestGuardedX11DispatchEntryPoints(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	display := s.rt.Get("DISPLAY")
-	recipient := newX11CaptureFixture(t, display)
+	recipient := newX11CaptureFixture(t, ctx, display)
 	conn, err := xgb.NewConnDisplayContext(ctx, display)
 	if err != nil {
 		t.Fatal(err)

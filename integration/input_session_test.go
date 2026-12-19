@@ -123,7 +123,7 @@ func syncWaitCLI(t testing.TB, cmd *exec.Cmd) func() error {
 func testPersistentInputX11(t *testing.T, ctx context.Context, s *suite, send func(string), receive func(int, string)) {
 	t.Helper()
 	display := s.rt.Get("DISPLAY")
-	id := newX11CaptureFixture(t, display)
+	id := newX11CaptureFixture(t, ctx, display)
 	conn, err := xgb.NewConnDisplay(display)
 	if err != nil {
 		t.Fatal(err)
