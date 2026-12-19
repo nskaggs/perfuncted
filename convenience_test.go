@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/input"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/diagnostic"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/window"
@@ -1382,5 +1383,83 @@ func TestDoActiveLiteralBoundsGraphemeBytes(t *testing.T) {
 				t.Fatalf("bounded cluster was not dispatched as one unit: %v, calls=%d", err, len(got))
 			}
 		})
+	}
+}
+
+func TestGuardedStepRejectsUnverifiedRecipientBeforeDispatch(t *testing.T) {
+	backend := &convenienceInput{}
+	s := convenienceSession(t, backend)
+	deny := func(context.Context) error { return contextutil.ErrKeyboardRecipientUnverified }
+	for _, test := range []struct {
+		step Step
+		want error
+	}{
+		{Key("enter"), ErrWindowFocusUnverified},
+		{Click(2, 3), contextutil.ErrKeyboardRecipientUnverified},
+	} {
+		receipt := s.runCheckedStep(context.Background(), test.step, 2, deny)
+		if receipt == nil || !errors.Is(receipt, test.want) || !errors.Is(receipt, contextutil.ErrKeyboardRecipientUnverified) ||
+			receipt.Index != 2 || receipt.Operation != test.step.kind || receipt.MayHaveDispatched || backend.calls.Load() != 0 {
+			t.Fatalf("rejected %s: receipt=%+v, input=%v", test.step.kind, receipt, backend.calls.Load())
+		}
+	}
+}
+
+func TestGuardedNativeX11WindowStepsHonorCancellation(t *testing.T) {
+	s, _, backend := windowConvenienceFixture(t)
+	s.windows.install(&window.X11Backend{})
+	target := s.windows.window(window.Info{NativeID: "1", AppID: "editor"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := s.runWindowSteps(ctx, target, []Step{Key("enter")}, 0, false)
+	var receipt *StepError
+	if !errors.Is(err, context.Canceled) || !errors.As(err, &receipt) || receipt.MayHaveDispatched || len(backend.callsSnapshot()) != 0 {
+		t.Fatalf("canceled X11 target: err=%v, input=%v", err, backend.callsSnapshot())
+	}
+}
+
+func TestDoActivePreflightsAllMixedKeyUnits(t *testing.T) {
+	repertoireErr := errors.New("literal outside backend repertoire")
+	for _, test := range []struct {
+		name  string
+		text  string
+		block string
+		want  error
+	}{
+		{"oversize", "a" + strings.Repeat("\u0301", maxGuardedGraphemeBytes/2), "", ErrInvalidArgument},
+		{"unsupported", "é", "é", repertoireErr},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, _, backend := windowConvenienceFixture(t, window.Info{
+				NativeID: "1", Title: "Editor", AppID: "editor", Active: true,
+			})
+			backend.preflight = func(text string) error {
+				if text == test.block {
+					return repertoireErr
+				}
+				return nil
+			}
+			target, err := wrapSession(s).Windows().Find(window.Title("Editor"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = target.DoActive(SendKeys("{tab}" + test.text + "{enter}"))
+			var receipt *StepError
+			if !errors.Is(err, test.want) || !errors.As(err, &receipt) ||
+				receipt.MayHaveDispatched || len(backend.callsSnapshot()) != 0 {
+				t.Fatalf("mixed key preflight: err=%v, input=%v", err, backend.callsSnapshot())
+			}
+		})
+	}
+}
+
+func TestGuardedLiteralRejectsInvalidEncodingAndCanceledPreflight(t *testing.T) {
+	if err := validateGuardedLiteral(context.Background(), "\xff"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("invalid UTF-8: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := validateGuardedLiteral(ctx, "abc"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled preflight: %v", err)
 	}
 }
