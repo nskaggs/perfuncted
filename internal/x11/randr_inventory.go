@@ -10,6 +10,7 @@ import (
 
 // RandRResources identifies the outputs and controllers at one configuration timestamp.
 type RandRResources struct {
+	Timestamp       xproto.Timestamp
 	ConfigTimestamp xproto.Timestamp
 	Crtcs           []randr.Crtc
 	Outputs         []randr.Output
@@ -31,6 +32,8 @@ type RandRCrtcInfo struct {
 	Status        byte
 	X, Y          int16
 	Width, Height uint16
+	Mode          randr.Mode
+	Rotation      uint16
 }
 
 // These cookies validate the reply layout and decode only the fields used
@@ -75,6 +78,7 @@ func decodeRandRResources(buf, payload []byte, err error) (*RandRResources, erro
 		return nil, errRandRInventoryReply
 	}
 	r := &RandRResources{
+		Timestamp:       xproto.Timestamp(xgb.Get32(buf[8:])),
 		ConfigTimestamp: xproto.Timestamp(xgb.Get32(buf[12:])),
 		Crtcs:           make([]randr.Crtc, crtcs),
 		Outputs:         make([]randr.Output, outputs),
@@ -131,6 +135,7 @@ func decodeCrtcInfo(buf, payload []byte, err error) (*RandRCrtcInfo, error) {
 	return &RandRCrtcInfo{
 		Status: buf[1], X: int16(xgb.Get16(buf[12:])), Y: int16(xgb.Get16(buf[14:])),
 		Width: xgb.Get16(buf[16:]), Height: xgb.Get16(buf[18:]),
+		Mode: randr.Mode(xgb.Get32(buf[20:])), Rotation: xgb.Get16(buf[24:]),
 	}, nil
 }
 

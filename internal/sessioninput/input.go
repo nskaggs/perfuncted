@@ -13,6 +13,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/motion"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
+	"github.com/nskaggs/perfuncted/v2/output"
 )
 
 // InputBundle exposes input operations through a capability-safe facade.
@@ -237,6 +238,22 @@ func (o *Owner) MouseClickWindow(ctx context.Context, id string, point image.Poi
 	return o.singleInputAction(ctx, "capture-click", "click", time.Now(), func() error {
 		return backend.MouseClickWindow(ctx, id, point.X, point.Y, button, check)
 	})
+}
+
+func (b *state) DispatchOutput(ctx context.Context, target output.X11Target, gesture input.X11OutputGesture) (progress input.XTestDispatchProgress, err error) {
+	if err := b.checkAvailable("pointer"); err != nil {
+		return progress, err
+	}
+	backend, ok := b.backend.(*input.XTestBackend)
+	if !ok {
+		return progress, b.gate.OperationError("output gesture", input.ErrNotSupported)
+	}
+	err = b.singleInputAction(ctx, gesture.Action, "output gesture", time.Now(), func() error {
+		var dispatchErr error
+		progress, dispatchErr = backend.DispatchOutput(ctx, target, gesture)
+		return dispatchErr
+	})
+	return progress, err
 }
 
 // ClickCenter clicks the center of rect with the primary button.

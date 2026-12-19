@@ -868,7 +868,7 @@ func inputCmd(
 	}}
 	addCanonicalWindowActionFlags(selectFile)
 	selectFile.Flags().BoolVar(&confirmFile, "confirm", true, "press final Enter to accept selection")
-	advanced.AddCommand(selectFile, keydown, keyup, mousedown, mouseup)
+	advanced.AddCommand(selectFile, keydown, keyup, mousedown, mouseup, x11OutputGestureCmd(openPF))
 
 	cmd.AddCommand(move, click, drag,
 		keyboardTextCmd(openPF, openInputWindow, syncIf, true), location, scrollCmd(openPointer, cfg))

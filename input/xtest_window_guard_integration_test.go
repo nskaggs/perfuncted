@@ -1,0 +1,360 @@
+//go:build linux && integration
+
+package input
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/randr"
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xtest"
+	"github.com/nskaggs/perfuncted/v2/internal/x11"
+	"github.com/nskaggs/perfuncted/v2/internal/x11test"
+	"github.com/nskaggs/perfuncted/v2/output"
+)
+
+func TestXTestOutputGuardStaleCRTC(t *testing.T) {
+	client, backend, newWindow := guardedX11Fixture(t)
+	recipient := newWindow()
+	root := backend.root
+	if err := randr.Init(client); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := output.ObserveX11Targets(t.Context(), backend.display)
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("expected one native RandR target: %v, %v", targets, err)
+	}
+	target := targets[0]
+	point := image.Pt(50, 50)
+	gesture := X11OutputGesture{Action: "click", Button: 1, Points: []image.Point{point}}
+	if progress, err := backend.DispatchOutput(t.Context(), target, gesture); err != nil || progress.CompletedTaps != 1 {
+		t.Fatalf("unchanged output click: %+v, %v", progress, err)
+	}
+	if pressed := observedX11Press(t, client); pressed != recipient {
+		t.Fatalf("click reached %d, want %d", pressed, recipient)
+	}
+	if err := randr.SelectInputChecked(client, root, randr.NotifyMaskCrtcChange).Check(); err != nil {
+		t.Fatal(err)
+	}
+	changeResult := make(chan error, 1)
+	var detachedEarly bool
+	progress, err := backend.dispatchOutput(t.Context(), target, gesture, func() {
+		request := randr.SetCrtcConfig(client, randr.Crtc(target.CRTC), xproto.TimeCurrentTime,
+			xproto.Timestamp(target.ConfigTimestamp), 0, 0, 0, randr.RotationRotate0, nil)
+		go func() {
+			reply, err := request.Reply()
+			if err != nil || reply == nil || reply.Status != randr.SetConfigSuccess {
+				err = fmt.Errorf("queued native CRTC change: %v, %v", reply, err)
+			}
+			changeResult <- err
+		}()
+		select {
+		case err := <-changeResult:
+			detachedEarly = true
+			changeResult <- err
+		case <-time.After(20 * time.Millisecond):
+		}
+	})
+	if err != nil || progress.CompletedTaps != 1 {
+		t.Fatalf("output click during competing detach: %+v, %v", progress, err)
+	}
+	if err := <-changeResult; err != nil {
+		t.Fatal(err)
+	}
+	if detachedEarly {
+		t.Error("competing detach completed between output verification and XTEST dispatch")
+	}
+	if got := observeX11PressBeforeDetach(t, client, target.CRTC); got != recipient {
+		t.Fatalf("guarded press before detach reached %d, want %d", got, recipient)
+	}
+	resources, err := randr.GetScreenResourcesCurrent(client, root).Reply()
+	if err != nil {
+		t.Fatal(err)
+	}
+	detached, err := randr.GetOutputInfo(client, randr.Output(target.Output), resources.ConfigTimestamp).Reply()
+	if err != nil || detached == nil || detached.Crtc != 0 {
+		t.Fatalf("native CRTC was not detached: %v, %v", detached, err)
+	}
+	if progress, err := backend.DispatchOutput(t.Context(), target, gesture); !errors.Is(err, output.ErrX11TargetChanged) || progress.Moved {
+		t.Fatalf("stale output: %+v, %v", progress, err)
+	}
+	if pressed := observedX11Press(t, client); pressed != 0 {
+		t.Fatalf("stale click reached %d", pressed)
+	}
+}
+
+func observeX11PressBeforeDetach(t *testing.T, client *xgb.Conn, crtc uint32) xproto.Window {
+	t.Helper()
+	client.Sync()
+	var pressed xproto.Window
+	for {
+		event, err := client.PollForEvent()
+		if err != nil || event == nil {
+			t.Fatalf("missing native CRTC detach event: %v", err)
+		}
+		switch event := event.(type) {
+		case xproto.ButtonPressEvent:
+			pressed = event.Event
+		case randr.NotifyEvent:
+			if event.SubCode == randr.NotifyCrtcChange && uint32(event.U.Cc.Crtc) == crtc && event.U.Cc.Mode == 0 {
+				return pressed
+			}
+		}
+	}
+}
+
+func TestXTestServerSectionTimeoutReleasesGrab(t *testing.T) {
+	client, backend, _ := guardedX11Fixture(t)
+	conn, err := backend.openGuardedConnection(t.Context(), func(*x11.XgbConnection) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Abort()
+	err = conn.GuardedServerSection(t.Context(), func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("guarded section did not time out: %v", err)
+	}
+	finished := make(chan struct{})
+	go func() { client.Sync(); close(finished) }()
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("competing client still blocked after timeout")
+	}
+}
+
+func TestXTestOutputGuardMotionScrollAndCanceledDrag(t *testing.T) {
+	client, backend, newWindow := guardedX11Fixture(t)
+	recipient := newWindow()
+	targets, err := output.ObserveX11Targets(t.Context(), backend.display)
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("native RandR targets: %v, %v", targets, err)
+	}
+	target, start, end := targets[0], image.Pt(50, 50), image.Pt(100, 100)
+	if result, err := backend.DispatchOutput(t.Context(), target, X11OutputGesture{
+		Action: "move", Points: []image.Point{start},
+	}); err != nil || result.ConfirmedMoves != 1 || result.ButtonAttempt {
+		t.Fatalf("move: %+v, %v", result, err)
+	}
+	if result, err := backend.DispatchOutput(t.Context(), target, X11OutputGesture{
+		Action: "scroll", Button: 4, Taps: 3, Points: []image.Point{start},
+	}); err != nil || result.CompletedTaps != 3 {
+		t.Fatalf("scroll: %+v, %v", result, err)
+	}
+	for range 3 {
+		if got := observedX11Press(t, client); got != recipient {
+			t.Fatalf("scroll reached %d, want %d", got, recipient)
+		}
+	}
+	if got := observedX11Press(t, client); got != 0 {
+		t.Fatalf("extra scroll press to %d", got)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	pressed := make(chan xproto.Window, 1)
+	go func() {
+		for ctx.Err() == nil {
+			event, err := client.WaitForEvent()
+			if err != nil {
+				return
+			}
+			if press, ok := event.(xproto.ButtonPressEvent); ok {
+				pressed <- press.Event
+				cancel()
+				return
+			}
+		}
+	}()
+	result, err := backend.DispatchOutput(ctx, target, X11OutputGesture{
+		Action: "drag", Button: 1, Interval: time.Second, Points: []image.Point{start, end},
+	})
+	if !errors.Is(err, context.Canceled) || result.ConfirmedMoves != 1 || !result.ButtonAttempt {
+		t.Fatalf("canceled drag: %+v, %v", result, err)
+	}
+	if got := <-pressed; got != recipient {
+		t.Fatalf("drag press reached %d, want %d", got, recipient)
+	}
+	pointer, err := xproto.QueryPointer(client, backend.root).Reply()
+	if err != nil || pointer == nil || pointer.Mask&xproto.KeyButMaskButton1 != 0 || int(pointer.RootX) != start.X || int(pointer.RootY) != start.Y {
+		t.Fatalf("cancel moved the pointer or left the drag held: %+v, %v", pointer, err)
+	}
+}
+
+func TestXTestOutputGuardStopsDragAfterNativeDetach(t *testing.T) {
+	client, backend, newWindow := guardedX11Fixture(t)
+	recipient := newWindow()
+	changer, err := xgb.NewConnDisplay(backend.display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(changer.Close)
+	if err := randr.Init(changer); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := output.ObserveX11Targets(t.Context(), backend.display)
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("native RandR targets: %v, %v", targets, err)
+	}
+	target, start, end := targets[0], image.Pt(50, 50), image.Pt(100, 100)
+	type observation struct {
+		press, release xproto.Window
+		err            error
+	}
+	events := make(chan observation, 1)
+	go func() {
+		var seen observation
+		defer func() { events <- seen }()
+		for {
+			event, err := client.WaitForEvent()
+			if err != nil || event == nil {
+				seen.err = fmt.Errorf("read recipient events: %v", err)
+				return
+			}
+			switch event := event.(type) {
+			case xproto.ButtonPressEvent:
+				seen.press = event.Event
+				detached, err := randr.SetCrtcConfig(changer, randr.Crtc(target.CRTC), xproto.TimeCurrentTime,
+					xproto.Timestamp(target.ConfigTimestamp), 0, 0, 0, randr.RotationRotate0, nil).Reply()
+				if err != nil || detached == nil || detached.Status != randr.SetConfigSuccess {
+					seen.err = fmt.Errorf("detach observed CRTC after native press: %v, %v", detached, err)
+					return
+				}
+			case xproto.ButtonReleaseEvent:
+				seen.release = event.Event
+				return
+			}
+		}
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	progress, err := backend.DispatchOutput(ctx, target, X11OutputGesture{
+		Action: "drag", Button: 1, Interval: 500 * time.Millisecond, Points: []image.Point{start, end},
+	})
+	if !errors.Is(err, output.ErrX11TargetChanged) || progress.ConfirmedMoves != 1 || !progress.ButtonAttempt {
+		t.Fatalf("changed topology during drag: %+v, %v", progress, err)
+	}
+	select {
+	case got := <-events:
+		if got.err != nil || got.press != recipient || got.release != recipient {
+			t.Fatalf("recipient %d observed %+v", recipient, got)
+		}
+	case <-ctx.Done():
+		t.Fatal("recipient did not observe drag release after the CRTC detached")
+	}
+	pointer, err := xproto.QueryPointer(client, backend.root).Reply()
+	if err != nil || pointer == nil || pointer.Mask&xproto.KeyButMaskButton1 != 0 || int(pointer.RootX) != start.X || int(pointer.RootY) != start.Y {
+		t.Fatalf("changed topology moved the pointer or left the drag held: %+v, %v", pointer, err)
+	}
+}
+
+func TestXTestOutputGuardStopsDragAfterCompetingRelease(t *testing.T) {
+	client, backend, newWindow := guardedX11Fixture(t)
+	recipient := newWindow()
+	if err := xtest.Init(client); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := output.ObserveX11Targets(t.Context(), backend.display)
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("native RandR targets: %v, %v", targets, err)
+	}
+	start, end := image.Pt(50, 50), image.Pt(100, 100)
+	released := make(chan error, 1)
+	go func() {
+		for {
+			event, err := client.WaitForEvent()
+			if err != nil || event == nil {
+				released <- fmt.Errorf("observe original drag press: %v", err)
+				return
+			}
+			if press, ok := event.(xproto.ButtonPressEvent); ok && press.Event == recipient {
+				released <- xtest.FakeInputChecked(client, xproto.ButtonRelease, 1, xproto.TimeCurrentTime, backend.root, 0, 0, 0).Check()
+				return
+			}
+		}
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	progress, err := backend.DispatchOutput(ctx, targets[0], X11OutputGesture{
+		Action: "drag", Button: 1, Interval: 500 * time.Millisecond, Points: []image.Point{start, end},
+	})
+	if err == nil || !strings.Contains(err.Error(), "no longer held") || progress.ConfirmedMoves != 1 || !progress.ButtonAttempt {
+		t.Fatalf("drag after another client released its button: %+v, %v", progress, err)
+	}
+	select {
+	case err := <-released:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("competing X11 client did not release the observed button")
+	}
+	pointer, err := xproto.QueryPointer(client, backend.root).Reply()
+	if err != nil || pointer == nil || int(pointer.RootX) != start.X || int(pointer.RootY) != start.Y {
+		t.Fatalf("interrupted drag moved from its first position: %+v, %v", pointer, err)
+	}
+}
+
+func guardedX11Fixture(t *testing.T) (*xgb.Conn, *XTestBackend, func() xproto.Window) {
+	t.Helper()
+	display, stop, err := x11test.StartXvfb()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	client, err := xgb.NewConnDisplay(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	root := xproto.Setup(client).DefaultScreen(client)
+	newWindow := func() xproto.Window {
+		t.Helper()
+		win, err := xproto.NewWindowId(client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := xproto.CreateWindowChecked(client, root.RootDepth, win, root.Root, 30, 30, 100, 100, 0,
+			xproto.WindowClassInputOutput, root.RootVisual, xproto.CwEventMask,
+			[]uint32{xproto.EventMaskButtonPress | xproto.EventMaskButtonRelease}).Check(); err != nil {
+			t.Fatal(err)
+		}
+		if err := xproto.MapWindowChecked(client, win).Check(); err != nil {
+			t.Fatal(err)
+		}
+		return win
+	}
+	backend, err := NewXTestBackend(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Close() })
+	return client, backend, newWindow
+}
+
+func observedX11Press(t *testing.T, client *xgb.Conn) xproto.Window {
+	t.Helper()
+	client.Sync()
+	for {
+		event, err := client.PollForEvent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pressed, ok := event.(xproto.ButtonPressEvent); ok {
+			return pressed.Event
+		}
+		if event == nil {
+			return 0
+		}
+	}
+}

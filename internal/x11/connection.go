@@ -11,6 +11,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/composite"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/randr"
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/render"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xtest"
 )
@@ -360,6 +361,25 @@ func (c *XgbConnection) GetRandRDetails(resources *RandRResources, dst *RandRDet
 
 func (c *XgbConnection) GetCrtcInfo(Crtc randr.Crtc, ConfigTimestamp xproto.Timestamp) RandRCrtcInfoCookie {
 	return inventoryCrtcCookie{randr.GetCrtcInfo(c.conn, Crtc, ConfigTimestamp).Cookie}
+}
+
+// PlainRandRViewport establishes that the CRTC rectangle uses normal
+// framebuffer sampling and cannot pan independently of the observed origin.
+func (c *XgbConnection) PlainRandRViewport(crtc randr.Crtc) (bool, error) {
+	transform := randr.GetCrtcTransform(c.conn, crtc)
+	panning := randr.GetPanning(c.conn, crtc)
+	tr, err := transform.Reply()
+	if err != nil {
+		return false, err
+	}
+	pan, err := panning.Reply()
+	if err != nil {
+		return false, err
+	}
+	const unit = 1 << 16
+	identity := render.Transform{Matrix11: unit, Matrix22: unit, Matrix33: unit}
+	return tr != nil && (!tr.HasTransforms || tr.CurrentTransform == identity) && pan != nil &&
+		pan.Status == randr.SetConfigSuccess && pan.Width == 0 && pan.Height == 0, nil
 }
 
 func (c *XgbConnection) GetOutputPrimary(Window xproto.Window) RandROutputPrimaryCookie {

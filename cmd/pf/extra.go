@@ -47,7 +47,7 @@ func outputCmd(openPF sessionOpener) *cobra.Command {
 		},
 	}
 	addJSONFlag(list, &outputFormatJSON)
-	cmd.AddCommand(list)
+	cmd.AddCommand(list, x11TargetsCmd(openPF))
 	return cmd
 }
 
