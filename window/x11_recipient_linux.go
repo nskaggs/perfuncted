@@ -21,6 +21,7 @@ type X11RecipientVerifier struct {
 	conn  *x11.XgbConnection
 }
 
+// NewX11RecipientVerifier prepares recipient checks on the supplied X11 connection.
 func NewX11RecipientVerifier(conn *x11.XgbConnection, root xproto.Window) (*X11RecipientVerifier, error) {
 	s := &X11Backend{conn: conn, root: root}
 	for _, atom := range []struct {

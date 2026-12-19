@@ -31,6 +31,7 @@ type X11Target struct {
 	ConfigTimestamp uint32          `json:"config_timestamp"`
 }
 
+// ErrX11TargetChanged reports a missing, ambiguous, or stale X11 output target.
 var ErrX11TargetChanged = errors.New("output/x11: target is missing, ambiguous, or stale")
 
 // ObserveX11Targets takes a fresh snapshot for a native X11 display.

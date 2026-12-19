@@ -1002,9 +1002,6 @@ func (b *WlVirtualBackend) Close() error {
 	})
 }
 
-// Device removal alone can leave a recipient with a press but no release.
-// Close has drained active operations. Serialize with other display users
-// and let the compositor process our releases before dropping the session.
 // ReleaseHeldInput releases explicit holds without destroying the devices.
 func (b *WlVirtualBackend) ReleaseHeldInput(ctx context.Context) error {
 	return b.withOperation(ctx, func(wire wl.Ctx, operationCtx context.Context) error {

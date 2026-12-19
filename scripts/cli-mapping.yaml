@@ -50,6 +50,8 @@ input:
     skip: true
   MouseUp:
     skip: true
+  ReleaseHeldInput:
+    skip: true
   PressCombo:
     skip: true
   ScrollDown:
