@@ -15,9 +15,14 @@ trap 'rm -rf -- "$reference_dir"' EXIT
 git archive "$reference" | tar -x -C "$reference_dir"
 export GOWORK=off CGO_ENABLED=0 PERFUNCTED_CAPTURE_BENCH_REAL=1
 core=(go test -tags=desktopbench . -run '^$' -benchmem -benchtime=3x -count=3 -v)
+# A few frames let process-wide setup and first-frame allocations dominate
+# this warm-path measurement. Use the same longer interval on both versions.
+region=(go test -tags=desktopbench . -run '^$' -bench '^BenchmarkDesktopRegionHash$' -benchmem -benchtime=300ms -count=3 -v)
 window=(go test -tags=desktopbench . -run '^$' -bench '^BenchmarkDesktopWindowListActivate$' -benchmem -benchtime=500ms -count=3 -timeout=5m)
-(cd "$reference_dir" && "${core[@]}" -bench '^BenchmarkDesktop(OpenClose|RegionHash|InputClickType)$') | tee "$out/desktop-reference.txt"
-"${core[@]}" -bench '^BenchmarkDesktop(OpenClose|RegionHash|Capture|InputClickType|AccessibilitySnapshot|AccessibilityAction)$' | tee "$out/desktop-benchmarks.txt"
+(cd "$reference_dir" && "${core[@]}" -bench '^BenchmarkDesktop(OpenClose|InputClickType)$') | tee "$out/desktop-reference.txt"
+"${core[@]}" -bench '^BenchmarkDesktop(OpenClose|Capture|InputClickType|AccessibilitySnapshot|AccessibilityAction)$' | tee "$out/desktop-benchmarks.txt"
+(cd "$reference_dir" && "${region[@]}") | tee -a "$out/desktop-reference.txt"
+"${region[@]}" | tee -a "$out/desktop-benchmarks.txt"
 (cd "$reference_dir" && "${window[@]}") | tee "$out/desktop-window-reference.txt"
 "${window[@]}" | tee "$out/desktop-window-current.txt"
 # Reject missing trials, even if a test command returned success after skipping.
