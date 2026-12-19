@@ -490,3 +490,55 @@ func TestXTestExpectedKeyboardCleansModifiersAfterConnectionAbort(t *testing.T) 
 		})
 	}
 }
+
+func TestXTestOutputGuardRemappedDragDoesNotStrandButton(t *testing.T) {
+	client, backend, newWindow := guardedX11Fixture(t)
+	recipient := newWindow()
+	mapping, err := xproto.GetPointerMapping(client).Reply()
+	if err != nil || mapping == nil || mapping.MapLen < 3 {
+		t.Fatalf("pointer mapping unavailable: %+v, %v", mapping, err)
+	}
+	mapping.Map[0], mapping.Map[2] = mapping.Map[2], mapping.Map[0]
+	status, err := xproto.SetPointerMapping(client, mapping.MapLen, mapping.Map[:mapping.MapLen]).Reply()
+	if err != nil || status == nil || status.Status != xproto.MappingStatusSuccess {
+		t.Fatalf("swap native buttons 1 and 3: %+v, %v", status, err)
+	}
+	targets, err := output.ObserveX11Targets(t.Context(), backend.display)
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("native RandR targets: %v, %v", targets, err)
+	}
+
+	progress, dispatchErr := backend.DispatchOutput(t.Context(), targets[0], X11OutputGesture{
+		Action: "drag", Button: 1, Points: []image.Point{image.Pt(50, 50), image.Pt(90, 90)},
+	})
+	state, err := xproto.QueryPointer(client, backend.root).Reply()
+	if err != nil || state == nil || state.Mask&xproto.KeyButMaskButton3 != 0 {
+		t.Fatalf("guarded drag left remapped button down: %+v %v, dispatch %+v %v", state, err, progress, dispatchErr)
+	}
+	client.Sync()
+	var pressed, released int
+	for {
+		event, err := client.PollForEvent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event == nil {
+			break
+		}
+		switch event := event.(type) {
+		case xproto.ButtonPressEvent:
+			if event.Event != recipient || event.Detail != 3 {
+				t.Fatalf("unexpected button event: %+v", event)
+			}
+			pressed++
+		case xproto.ButtonReleaseEvent:
+			if event.Event != recipient || event.Detail != 3 {
+				t.Fatalf("unexpected button event: %+v", event)
+			}
+			released++
+		}
+	}
+	if dispatchErr != nil || pressed != 1 || released != 1 {
+		t.Fatalf("remapped drag: %+v %v, recipient observed %d presses and %d releases", progress, dispatchErr, pressed, released)
+	}
+}

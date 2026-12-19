@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math/bits"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
@@ -92,6 +93,7 @@ func (b *XTestBackend) dispatchOutput(ctx context.Context, target output.X11Targ
 func (b *XTestBackend) runOutputGesture(ctx context.Context, conn *x11.XgbConnection, target output.X11Target, g X11OutputGesture, progress *XTestDispatchProgress, beforeInput func()) (result error) { //nolint:gocyclo // Keep each revalidation, move and button step visibly within the same server section.
 	wire := &XTestBackend{conn: conn, root: b.root}
 	var releaseNeeded bool
+	var dragButtonMask uint16
 	defer func() {
 		if releaseNeeded {
 			conn.Abort()
@@ -130,11 +132,11 @@ func (b *XTestBackend) runOutputGesture(ctx context.Context, conn *x11.XgbConnec
 					return err
 				}
 			} else {
-				held, err := guardedDragButtonHeld(conn, b.root, g.Button)
+				buttonMask, err := guardedDragButtonMask(conn, b.root)
 				if err != nil {
 					return err
 				}
-				if !held {
+				if buttonMask&dragButtonMask == 0 {
 					releaseNeeded = false
 					return fmt.Errorf("input/xtest: expected drag button %d is no longer held", g.Button)
 				}
@@ -158,7 +160,23 @@ func (b *XTestBackend) runOutputGesture(ctx context.Context, conn *x11.XgbConnec
 			if g.Action == "move" {
 				return nil
 			}
-			return guardedOutputButton(ctx, wire, g, step, count, progress, &releaseNeeded)
+			if g.Action != "drag" || step != 0 {
+				return guardedOutputButton(ctx, wire, g, step, count, progress, &releaseNeeded)
+			}
+			if pointer.Mask&xTestCoreButtons != 0 {
+				return errors.New("input/xtest: pointer button state changed before drag press")
+			}
+			if err := guardedOutputButton(ctx, wire, g, step, count, progress, &releaseNeeded); err != nil {
+				return err
+			}
+			// XTEST injects a physical button number. Observe the logical button
+			// reported by the server before another client can change it.
+			var maskErr error
+			dragButtonMask, maskErr = guardedDragButtonMask(conn, b.root)
+			if maskErr != nil || bits.OnesCount16(dragButtonMask) != 1 {
+				return errors.Join(errors.New("input/xtest: cannot identify the drag logical core button"), maskErr)
+			}
+			return nil
 		})
 		if err != nil {
 			return err
@@ -167,13 +185,15 @@ func (b *XTestBackend) runOutputGesture(ctx context.Context, conn *x11.XgbConnec
 	return nil
 }
 
-func guardedDragButtonHeld(conn *x11.XgbConnection, root xproto.Window, button int) (bool, error) {
+const xTestCoreButtons = xproto.KeyButMaskButton1 | xproto.KeyButMaskButton2 | xproto.KeyButMaskButton3 | xproto.KeyButMaskButton4 | xproto.KeyButMaskButton5
+
+func guardedDragButtonMask(conn *x11.XgbConnection, root xproto.Window) (uint16, error) {
 	pointer, err := conn.QueryPointer(root).Reply()
 	if err != nil || pointer == nil || !pointer.SameScreen {
-		return false, errors.Join(errors.New("input/xtest: cannot verify drag button state"), err)
+		return 0, errors.Join(errors.New("input/xtest: cannot verify drag button state"), err)
 	}
-	mask := uint16(xproto.KeyButMaskButton1 << (button - 1))
-	return pointer.Mask&mask != 0, nil
+
+	return pointer.Mask & xTestCoreButtons, nil
 }
 
 func guardedOutputButton(ctx context.Context, wire *XTestBackend, g X11OutputGesture, step, count int, progress *XTestDispatchProgress, releaseNeeded *bool) error {
