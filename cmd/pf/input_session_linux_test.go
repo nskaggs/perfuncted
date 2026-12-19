@@ -430,3 +430,59 @@ func TestInputSessionCapabilityRejectionPreservesHold(t *testing.T) {
 		t.Fatalf("input calls %v, want exactly one F8 press and release", backend.Calls)
 	}
 }
+
+func TestInputSessionCleanupFailureStopsDispatch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pipe := openInputSessionTestPipes(t)
+	started := make(chan struct{})
+	called := make(chan uint64, 2)
+	done := make(chan error, 1)
+	cleanupErr := errors.New("failed to release held input")
+	go func() {
+		done <- runInputSession(ctx, pipe.in, pipe.out, func(ctx context.Context, req inputSessionRequest) error {
+			called <- req.ID
+			if req.ID == 1 {
+				close(started)
+				<-ctx.Done()
+			}
+			return ctx.Err()
+		}, func(context.Context) error { return cleanupErr })
+	}()
+	pipe.send(t, inputSessionRequest{ID: 1, Op: "keydown", Key: "a"})
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("input did not start")
+	}
+	// The cancel is admitted after request 2, so request 2 is still queued
+	// when cleanup of request 1 fails.
+	pipe.send(t, inputSessionRequest{ID: 2, Op: "type", Text: "queued"},
+		inputSessionRequest{ID: 3, Op: "cancel", Target: 1})
+	decoder := json.NewDecoder(pipe.read)
+	for _, want := range []inputSessionReceipt{
+		{ID: 1, State: "uncertain", Cleanup: cleanupErr.Error()},
+		{ID: 2, State: "not_dispatched", Error: "input session cleanup failed"},
+		{ID: 3, State: "completed"},
+	} {
+		var got inputSessionReceipt
+		if err := decoder.Decode(&got); err != nil {
+			t.Fatalf("receipt %d: %v", want.ID, err)
+		}
+		if got.ID != want.ID || got.State != want.State || got.Cleanup != want.Cleanup ||
+			(want.Error != "" && got.Error != want.Error) {
+			t.Fatalf("receipt = %+v, want %+v", got, want)
+		}
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, cleanupErr) || !strings.Contains(err.Error(), "input session cleanup failed") {
+			t.Fatalf("session did not report cleanup failure: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("cleanup failure did not terminate the session")
+	}
+	if len(called) != 1 || <-called != 1 {
+		t.Fatal("queued request was dispatched after failed cleanup")
+	}
+}
