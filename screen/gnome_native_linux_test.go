@@ -8,6 +8,7 @@ import (
 	"errors"
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
@@ -617,5 +618,23 @@ func BenchmarkNormalizeGnomeScaledFrame(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestGnomeNativeRegionWatchKeepsLogicalSampling(t *testing.T) {
+	b, _ := newPrivateGnomeNativeCapture(t)
+	rect := image.Rect(3, 7, 5, 9)
+	legacy, err := b.Grab(t.Context(), rect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := contextutil.WithScreenRegionWatch(t.Context())
+	frame, err := b.CaptureRegion(ctx, rect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frame.ScreenRect != rect || frame.Image.Bounds() != legacy.Bounds() ||
+		frame.Image.At(1, 1) != legacy.At(1, 1) {
+		t.Fatalf("region watch got %v with bounds %v, want %v with bounds %v", frame.Image.At(1, 1), frame.Image.Bounds(), legacy.At(1, 1), legacy.Bounds())
 	}
 }

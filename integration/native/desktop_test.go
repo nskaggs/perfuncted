@@ -241,6 +241,9 @@ func isolated(t *testing.T) {
 	}
 	if desktop == "GNOME" || desktop == "KDE" {
 		certifyNativeCaptureMapping(t, pf, desktop)
+		if desktop == "GNOME" {
+			certifyGnomeRegionWatch(t, pf)
+		}
 	}
 	deny := func() {
 		t.Helper()
@@ -489,5 +492,65 @@ func wait(t *testing.T, what string, ready func() bool) {
 			t.Fatalf("missing %s", what)
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func certifyGnomeRegionWatch(t *testing.T, pf string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	rect := image.Rect(180, 180, 222, 224)
+	bounds := image.Rectangle{Max: rect.Size()}
+	session, err := perfuncted.Open(perfuncted.Require(perfuncted.CapabilityScreen))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	watch, err := session.Screen().WithContext(ctx).Watch(perfuncted.ScreenWatchOptions{
+		Region: rect, IncludePixels: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, ok := <-watch.Frames()
+	if err := watch.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !ok || frame.ScreenRect != rect || frame.ImageBounds != bounds ||
+		frame.Provenance == nil || frame.Provenance.PixelBounds != bounds || len(frame.Pixels) != 1 {
+		t.Fatalf("Go GNOME region watch geometry: %+v", frame)
+	}
+	r, g, b, _ := frame.Pixels[0].At(20, 20).RGBA()
+	if r>>8 != 0x33 || g>>8 != 0xcc || b>>8 != 0x66 {
+		t.Fatalf("Go GNOME region watch target pixel: %x %x %x", r, g, b)
+	}
+
+	cmd := exec.CommandContext(ctx, pf, "screen", "watch", "--changes", "--json", "--include-pixels", "--rect", "180,180,222,224", "--duration", "200ms")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		ScreenRect  image.Rectangle           `json:"screen_rect"`
+		ImageBounds image.Rectangle           `json:"image_bounds"`
+		Provenance  *screen.CaptureProvenance `json:"provenance"`
+		Pixels      []struct {
+			Data []byte `json:"data"`
+		} `json:"pixels"`
+	}
+	if err := json.NewDecoder(bytes.NewReader(out)).Decode(&decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.ScreenRect != rect || decoded.ImageBounds != bounds ||
+		decoded.Provenance == nil || decoded.Provenance.PixelBounds != bounds || len(decoded.Pixels) != 1 {
+		t.Fatalf("CLI GNOME region watch geometry: screen %v image %v", decoded.ScreenRect, decoded.ImageBounds)
+	}
+	img, err := png.Decode(bytes.NewReader(decoded.Pixels[0].Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, g, b, _ = img.At(20, 20).RGBA()
+	if img.Bounds() != bounds || r>>8 != 0x33 || g>>8 != 0xcc || b>>8 != 0x66 {
+		t.Fatalf("CLI GNOME region watch image: %v target pixel %x %x %x", img.Bounds(), r, g, b)
 	}
 }

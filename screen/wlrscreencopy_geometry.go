@@ -201,6 +201,18 @@ func (b *WlrScreencopyBackend) CaptureRegion(ctx context.Context, rect image.Rec
 	if err != nil {
 		return Capture{}, err
 	}
+	if contextutil.ScreenRegionWatch(ctx) {
+		// Retain the legacy image origin for integer-scale watches. Mapping
+		// remains anchored to the authoritative Sway output geometry.
+		mapping, _ := result.Provenance()
+		scale := int(mapping.SourceScaleX)
+		if float64(scale) == mapping.SourceScaleX {
+			watchOrigin := logicalRectToPhysical(rect, scale).Min
+			if rect != result.ScreenRect || watchOrigin != result.Image.Bounds().Min {
+				return result.cropDesktopAt(rect, watchOrigin)
+			}
+		}
+	}
 	if rect == result.ScreenRect {
 		return result, nil
 	}

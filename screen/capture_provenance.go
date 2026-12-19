@@ -183,6 +183,10 @@ func (m CaptureProvenance) PixelPoint(desktop image.Point) (image.Point, error) 
 // raster. Both region edges are mapped independently. Out-of-bounds requests
 // fail before copying pixels.
 func (c Capture) CropDesktop(rect image.Rectangle) (Capture, error) {
+	return c.cropDesktopAt(rect, image.Point{})
+}
+
+func (c Capture) cropDesktopAt(rect image.Rectangle, origin image.Point) (Capture, error) {
 	m, ok := c.Provenance()
 	if !ok || !boundedRect(rect) || !rect.In(m.DesktopRect) {
 		return Capture{}, errCaptureMapping
@@ -192,7 +196,11 @@ func (c Capture) CropDesktop(rect image.Rectangle) (Capture, error) {
 	if !validCaptureDimensions(uint64(size.X), uint64(size.Y)) {
 		return Capture{}, errCaptureMapping
 	}
-	img := image.NewNRGBA(image.Rectangle{Max: size})
+	bounds := image.Rectangle{Min: origin, Max: origin.Add(size)}
+	if bounds.Empty() {
+		return Capture{}, errCaptureMapping
+	}
+	img := image.NewNRGBA(bounds)
 	draw.Draw(img, img.Bounds(), c.evidence.source, c.evidence.source.Bounds().Min.Add(edges.Min.Sub(m.SourcePixels.Min)), draw.Src)
 	m.DesktopRect, m.SourcePixels = rect, edges
 	return captureWithProvenance(img, m)
