@@ -1386,8 +1386,15 @@ func TestDoActiveLiteralBoundsGraphemeBytes(t *testing.T) {
 	}
 }
 
+type guardedStepInputSpy struct{ convenienceInput }
+
+func (b *guardedStepInputSpy) MouseClick(context.Context, int, int, int) error {
+	b.Calls = append(b.Calls, "click")
+	return nil
+}
+
 func TestGuardedStepRejectsUnverifiedRecipientBeforeDispatch(t *testing.T) {
-	backend := &convenienceInput{}
+	backend := &guardedStepInputSpy{}
 	s := convenienceSession(t, backend)
 	deny := func(context.Context) error { return contextutil.ErrKeyboardRecipientUnverified }
 	for _, test := range []struct {
@@ -1399,8 +1406,8 @@ func TestGuardedStepRejectsUnverifiedRecipientBeforeDispatch(t *testing.T) {
 	} {
 		receipt := s.runCheckedStep(context.Background(), test.step, 2, deny)
 		if receipt == nil || !errors.Is(receipt, test.want) || !errors.Is(receipt, contextutil.ErrKeyboardRecipientUnverified) ||
-			receipt.Index != 2 || receipt.Operation != test.step.kind || receipt.MayHaveDispatched || backend.calls.Load() != 0 {
-			t.Fatalf("rejected %s: receipt=%+v, input=%v", test.step.kind, receipt, backend.calls.Load())
+			receipt.Index != 2 || receipt.Operation != test.step.kind || receipt.MayHaveDispatched || len(backend.Calls) != 0 {
+			t.Fatalf("rejected %s: receipt=%+v, input=%v", test.step.kind, receipt, backend.Calls)
 		}
 	}
 }
