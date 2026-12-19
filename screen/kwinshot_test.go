@@ -556,3 +556,28 @@ func TestDecodeKWinPixelsRejectsInvalidGeometry(t *testing.T) {
 		})
 	}
 }
+
+func TestKWinWatchRegionKeepsPhysicalPixels(t *testing.T) {
+	for _, scale := range []float64{1.25, 2} {
+		t.Run(fmt.Sprint(scale), func(t *testing.T) {
+			// These are absolute physical regions on the two scaled outputs.
+			r := image.Rect(int(8*scale), int(16*scale), int(24*scale), int(40*scale))
+			raster := solidRGBAForKWin(color.RGBA{R: 0x11, A: 0xff}, r.Dx(), r.Dy())
+			transport := &fakeKWinTransport{area: raster}
+			b := &KWinShotBackend{transport: transport}
+			var buffer []byte
+			ctx := contextutil.WithScreenWatchCaptureBuffer(t.Context(), &buffer)
+			frame, err := b.CaptureRegion(ctx, r)
+			if err != nil || frame.Image != raster || frame.ScreenRect != r ||
+				len(transport.areaRects) != 1 || transport.areaRects[0] != r {
+				t.Fatalf("physical crop %v, captures %v, error %v", frame.ScreenRect, transport.areaRects, err)
+			}
+			if _, ok := frame.Provenance(); ok {
+				t.Fatal("watch published an unverified transform")
+			}
+			if _, err := b.CaptureRegion(t.Context(), r); !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
+				t.Fatalf("explicit mapped capture must still require verified geometry: %v", err)
+			}
+		})
+	}
+}
