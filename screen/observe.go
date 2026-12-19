@@ -43,13 +43,8 @@ func (f ChangeFrame) MappingAfter(base *ChangeFrame) (CaptureProvenance, error) 
 		return CaptureProvenance{}, errCaptureMapping
 	}
 	if f.FullFrame && f.BaseFrameID == nil {
-		if base != nil && base.StreamID == f.StreamID {
-			if base.FrameID >= f.FrameID || base.GeometryVersion > f.GeometryVersion {
-				return CaptureProvenance{}, errCaptureMapping
-			}
-			if source := base.Provenance; source != nil && source.FrameNamespace == m.FrameNamespace && source.FrameID >= m.FrameID {
-				return CaptureProvenance{}, errCaptureMapping
-			}
+		if !f.advancesFullFrame(base, m) {
+			return CaptureProvenance{}, errCaptureMapping
 		}
 		return m, nil
 	}
@@ -57,6 +52,17 @@ func (f ChangeFrame) MappingAfter(base *ChangeFrame) (CaptureProvenance, error) 
 		return CaptureProvenance{}, errCaptureMapping
 	}
 	return m, nil
+}
+
+func (f ChangeFrame) advancesFullFrame(base *ChangeFrame, mapping CaptureProvenance) bool {
+	if base == nil || base.StreamID != f.StreamID {
+		return true
+	}
+	if base.FrameID >= f.FrameID || base.GeometryVersion > f.GeometryVersion {
+		return false
+	}
+	source := base.Provenance
+	return source == nil || source.FrameNamespace != mapping.FrameNamespace || source.FrameID < mapping.FrameID
 }
 
 func (f ChangeFrame) hasMappingBase(base *ChangeFrame, mapping CaptureProvenance) bool {
