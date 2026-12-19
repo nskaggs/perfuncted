@@ -91,6 +91,24 @@ func TestChangeFrameMappingRejectsDroppedAndStaleBases(t *testing.T) {
 	if _, err := resync.MappingAfter(nil); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := resync.MappingAfter(&full); err != nil {
+		t.Fatalf("forward full frame did not recover from a dropped delta: %v", err)
+	}
+	for name, older := range map[string]ChangeFrame{"out of order": full, "duplicate": resync} {
+		if _, err := older.MappingAfter(&resync); err == nil {
+			t.Errorf("accepted %s full frame after resync", name)
+		}
+	}
+	regressedGeometry := full
+	regressedGeometry.FrameID = resync.FrameID + 1
+	if _, err := regressedGeometry.MappingAfter(&resync); err == nil {
+		t.Error("accepted a forward frame with a regressed geometry version")
+	}
+	otherStream := resync
+	otherStream.StreamID = "replaced-stream"
+	if _, err := full.MappingAfter(&otherStream); err != nil {
+		t.Fatalf("full frame did not initialize a different stream: %v", err)
+	}
 }
 
 func TestCaptureProvenanceFractionalCropAndResize(t *testing.T) {

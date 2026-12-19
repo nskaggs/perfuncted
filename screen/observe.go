@@ -30,8 +30,9 @@ type ChangeFrame struct {
 
 // MappingAfter returns the recorded mapping for a full frame or a delta
 // applied to its immediately preceding reconstructed frame. The base must
-// come from the same stream and geometry version. Rebuild from a full frame
-// after a dropped delta. The returned mapping only describes captured pixels.
+// come from the same stream and geometry version for a delta. A full frame
+// can rebuild independently or advance a supplied frame from the same stream.
+// The returned mapping only describes captured pixels.
 func (f ChangeFrame) MappingAfter(base *ChangeFrame) (CaptureProvenance, error) {
 	if f.Provenance == nil || f.StreamID == "" || f.FrameID == 0 || f.GeometryVersion == 0 {
 		return CaptureProvenance{}, errCaptureMapping
@@ -41,6 +42,10 @@ func (f ChangeFrame) MappingAfter(base *ChangeFrame) (CaptureProvenance, error) 
 		return CaptureProvenance{}, errCaptureMapping
 	}
 	if f.FullFrame && f.BaseFrameID == nil {
+		if base != nil && base.StreamID == f.StreamID &&
+			(base.FrameID >= f.FrameID || base.GeometryVersion > f.GeometryVersion) {
+			return CaptureProvenance{}, errCaptureMapping
+		}
 		return m, nil
 	}
 	if !f.hasMappingBase(base, m) {

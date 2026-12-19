@@ -349,7 +349,8 @@ Whole-desktop changes require backend-attested desktop coordinates; otherwise
 use --rect or a window selector. Window capture uses the visible desktop crop.
 The initial frame and resyncs have no base frame; unchanged samples are silent.
 Dirty rectangles are desktop bounds, capped at 256 before full-frame resync.
-Geometry version starts at 1 and advances only when screen or image bounds change.
+Geometry version starts at 1 and advances when screen bounds, image bounds, or
+coordinate provenance changes.
 Format and rectangle-overflow resyncs retain the geometry version.
 Negative poll intervals and durations are rejected.
 With --include-pixels (requires --changes --json), pixels contains PNG
