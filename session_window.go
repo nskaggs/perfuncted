@@ -620,22 +620,7 @@ func (s WindowBundle) ActivateID(id string) (_ *Window, focused bool, err error)
 		}
 	}
 	if requestActivate != nil {
-		ctx, op, beginErr := s.operationScope().begin(scopeMedium, 0)
-		if beginErr != nil {
-			return nil, false, beginErr
-		}
-		defer op.Finish(&err)
-		if availableErr560 := s.state.checkAvailable("activate"); availableErr560 != nil {
-			return nil, false, availableErr560
-		}
-		info, activationErr := requestActivate(ctx, id)
-		if errors.Is(activationErr, ErrWindowNotFound) {
-			activationErr = fmt.Errorf("window id %q: %w", id, activationErr)
-		}
-		if snapshotErr567 := s.windowSnapshotError(ctx, "activate", activationErr); snapshotErr567 != nil {
-			return nil, false, snapshotErr567
-		}
-		return wrapWindow(s.state.window(info), s.scope), reportsFocus && info.Active, nil
+		return s.requestActivateID(id, reportsFocus, requestActivate)
 	}
 	target, err := s.ResolveID(id, false)
 	if err != nil {
@@ -645,6 +630,38 @@ func (s WindowBundle) ActivateID(id string) (_ *Window, focused bool, err error)
 		return nil, false, err
 	}
 	return target, false, nil
+}
+
+// ActivateIDInSession requests focus for the native ID issued by the specified
+// Sway session. The returned window can be used to verify the observed focus.
+func (s WindowBundle) ActivateIDInSession(id, expectedSession string) (*Window, error) {
+	backend, ok := s.state.backend().(*window.SwayManager)
+	if !ok {
+		return nil, fmt.Errorf("session-bound activation requires Sway: %w", ErrUnsupported)
+	}
+	target, _, err := s.requestActivateID(id, false, func(ctx context.Context, id string) (window.Info, error) {
+		return backend.RequestActivateByIDInSession(ctx, id, expectedSession)
+	})
+	return target, err
+}
+
+func (s WindowBundle) requestActivateID(id string, reportsFocus bool, request func(context.Context, string) (window.Info, error)) (_ *Window, focused bool, err error) {
+	ctx, op, err := s.operationScope().begin(scopeMedium, 0)
+	if err != nil {
+		return nil, false, err
+	}
+	defer op.Finish(&err)
+	if err := s.state.checkAvailable("activate"); err != nil {
+		return nil, false, err
+	}
+	info, activationErr := request(ctx, id)
+	if errors.Is(activationErr, ErrWindowNotFound) {
+		activationErr = fmt.Errorf("window id %q: %w", id, activationErr)
+	}
+	if err := s.windowSnapshotError(ctx, "activate", activationErr); err != nil {
+		return nil, false, err
+	}
+	return wrapWindow(s.state.window(info), s.scope), reportsFocus && info.Active, nil
 }
 
 // WithKWinCloseScript scopes exact-ID close requests to one authenticated KWin

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 
+	"github.com/nskaggs/perfuncted/v2/internal/swayipc"
 	"golang.org/x/sys/unix"
 )
 
@@ -68,12 +69,26 @@ func probeSwayOnWaylandPeer(ctx context.Context, ipc, wayland string, keepConnec
 		return nil
 	}
 	manager := &SwayManager{sock: ipc}
+	tree.sessionID = manager.connectionSessionID(conn)
 	manager.initialTree.Store(tree)
 	if keepConnection {
 		manager.conn = conn
 		conn = nil
+	} else {
+		manager.sessionID = ""
 	}
 	return manager
+}
+
+// An IPC session ID comes from the kernel peer and its process start time.
+// Read it once per connection, never from the pathname used to dial.
+func (m *SwayManager) connectionSessionID(conn net.Conn) string {
+	if m.sessionID == "" {
+		if peer, ok := swaySocketPeer(conn); ok {
+			m.sessionID = swayipc.SessionID(uint32(peer.Pid))
+		}
+	}
+	return m.sessionID
 }
 
 func swaySocketPeer(conn net.Conn) (unix.Ucred, bool) {

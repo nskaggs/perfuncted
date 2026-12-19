@@ -46,12 +46,34 @@ type swayNode struct {
 	WindowProperties struct {
 		Class string `json:"class"`
 	} `json:"window_properties"`
-	Type          string     `json:"type"`
-	Rect          swayRect   `json:"rect"`
-	Focused       bool       `json:"focused"`
-	Fullscreen    int        `json:"fullscreen_mode"`
-	Nodes         []swayNode `json:"nodes"`
-	FloatingNodes []swayNode `json:"floating_nodes"`
+	Type          string         `json:"type"`
+	Rect          swayRect       `json:"rect"`
+	Focused       bool           `json:"focused"`
+	Visible       swayVisibility `json:"visible"`
+	Fullscreen    int            `json:"fullscreen_mode"`
+	Nodes         []swayNode     `json:"nodes"`
+	FloatingNodes []swayNode     `json:"floating_nodes"`
+}
+
+type swayVisibility string
+
+const (
+	swayVisible swayVisibility = "visible"
+	swayHidden  swayVisibility = "hidden"
+)
+
+func (v *swayVisibility) UnmarshalJSON(data []byte) error {
+	switch string(data) {
+	case "true":
+		*v = swayVisible
+	case "false":
+		*v = swayHidden
+	case "null":
+		*v = ""
+	default:
+		return fmt.Errorf("window/sway: invalid visibility")
+	}
+	return nil
 }
 
 func (n *swayNode) isWindow() bool {
@@ -83,10 +105,11 @@ type SwayManager struct {
 	// round-trip: with a mutex a caller whose deadline passed while another query
 	// was in flight would block on admission until that query finished, even
 	// though it has no reason to wait for work it no longer wants.
-	gateOnce sync.Once
-	gate     chan struct{}
-	conn     net.Conn
-	activeMu sync.Mutex
+	gateOnce  sync.Once
+	gate      chan struct{}
+	conn      net.Conn
+	sessionID string
+	activeMu  sync.Mutex
 	// Keep the exported manager comparable, as in v2.0.0.
 	activeCancel *context.CancelFunc
 	activeConn   net.Conn // A connected query lends its socket to Close under activeMu.
@@ -107,6 +130,7 @@ type swayTreeScratch struct {
 	decoded    []byte
 	root       swayNode
 	lastWindow *swayNode
+	sessionID  string
 }
 
 const swayTreeScratchLimit = 256 << 10
@@ -196,6 +220,7 @@ func probeSwayManager(ctx context.Context, socket string) (*SwayManager, error) 
 		_ = manager.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 		return nil, errors.Join(err, ctx.Err())
 	}
+	tree.sessionID = manager.connectionSessionID(manager.conn)
 	manager.initialTree.Store(tree)
 	return manager, nil
 }
@@ -384,6 +409,7 @@ func (m *SwayManager) exchangeConnection(ctx context.Context, retire bool, reque
 	if (err != nil || retire) && m.conn != nil {
 		_ = m.conn.Close()
 		m.conn = nil
+		m.sessionID = ""
 	}
 	if err != nil {
 		return nil, err
@@ -423,7 +449,7 @@ func (m *SwayManager) executeQuery(ctx context.Context, request func(context.Con
 	return request(ctx, m.conn)
 }
 
-// List returns all visible windows (leaf containers) in the sway tree.
+// List returns visible and hidden windows (leaf containers) in the Sway tree.
 func (m *SwayManager) List(ctx context.Context) ([]Info, error) {
 	ctx = contextutil.Default(ctx)
 	tree, err := m.readWindowTree(ctx)
@@ -431,7 +457,7 @@ func (m *SwayManager) List(ctx context.Context) ([]Info, error) {
 		return nil, err
 	}
 	defer m.releaseWindowTree(tree)
-	return collectSwayWindows(ctx, &tree.root)
+	return collectSwayWindows(ctx, tree)
 }
 
 // InitialWindowList returns the scoped CLI's startup discovery once. Callers
@@ -440,7 +466,7 @@ func (m *SwayManager) InitialWindowList(ctx context.Context) ([]Info, error) {
 	ctx = contextutil.Default(ctx)
 	if tree := m.initialTree.Swap(nil); tree != nil {
 		defer m.releaseWindowTree(tree)
-		return collectSwayWindows(ctx, &tree.root)
+		return collectSwayWindows(ctx, tree)
 	}
 	return m.List(ctx)
 }
@@ -455,19 +481,27 @@ func (m *SwayManager) InitialWindowByID(ctx context.Context, id uint64) (Info, e
 	if m != nil && !m.closed.Load() {
 		if tree := m.initialTree.Swap(nil); tree != nil {
 			defer m.releaseWindowTree(tree)
-			return swayWindowInTree(ctx, &tree.root, id)
+			info, err := swayWindowInTree(ctx, &tree.root, id)
+			if err == nil {
+				info.SessionID = tree.sessionID
+			}
+			return info, err
 		}
 	}
 	return FindByID(ctx, m, id)
 }
 
-func collectSwayWindows(ctx context.Context, root *swayNode) ([]Info, error) {
-	count, err := validateSwayWindows(ctx, root)
+func collectSwayWindows(ctx context.Context, tree *swayTreeScratch) ([]Info, error) {
+	count, err := validateSwayWindows(ctx, &tree.root)
 	if err != nil || count == 0 {
 		return nil, err
 	}
 	out := make([]Info, 0, count)
-	err = walkSwayWindows(ctx, root, func(info Info) bool { out = append(out, info); return true })
+	err = walkSwayWindows(ctx, &tree.root, func(info Info) bool {
+		info.SessionID = tree.sessionID
+		out = append(out, info)
+		return true
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +519,10 @@ func (m *SwayManager) IterateWindows(ctx context.Context) iter.Seq2[Info, error]
 		}
 		defer m.releaseWindowTree(tree)
 		if _, err = validateSwayWindows(ctx, &tree.root); err == nil {
-			err = walkSwayWindows(ctx, &tree.root, func(info Info) bool { return yield(info, nil) })
+			err = walkSwayWindows(ctx, &tree.root, func(info Info) bool {
+				info.SessionID = tree.sessionID
+				return yield(info, nil)
+			})
 		}
 		if err != nil {
 			yield(Info{}, err)
@@ -524,7 +561,9 @@ func (m *SwayManager) findWindowInCurrentTree(ctx context.Context, id uint64) (I
 		if len(tree.decoded) != 0 {
 			tree.lastWindow = node
 		}
-		return node.windowInfo(), nil
+		info := node.windowInfo()
+		info.SessionID = tree.sessionID
+		return info, nil
 	}
 	return Info{}, fmt.Errorf("window matching %q not found: %w", fmt.Sprintf("id=%d", id), ErrWindowNotFound)
 }
@@ -538,6 +577,7 @@ func (m *SwayManager) readWindowTree(ctx context.Context) (*swayTreeScratch, err
 		scratch = new(swayTreeScratch)
 	}
 	raw, err := m.exchange(ctx, func(ctx context.Context, conn net.Conn) ([]byte, error) {
+		scratch.sessionID = m.connectionSessionID(conn)
 		return swayInterruptibleExchange(ctx, conn, func() ([]byte, error) {
 			return swayQueryInto(ctx, conn, swayMsgGetTree, "", scratch.body)
 		})
@@ -622,14 +662,17 @@ func (n *swayNode) windowInfo() Info {
 		pid = int32(n.PID)
 	}
 	return Info{
-		ID:       uint64(n.ID),
-		NativeID: strconv.FormatInt(n.ID, 10),
-		Title:    n.Name,
-		AppID:    n.AppID,
-		PID:      pid,
-		Class:    n.WindowProperties.Class,
-		X:        n.Rect.X,
-		Y:        n.Rect.Y,
+		ID:              uint64(n.ID),
+		NativeID:        strconv.FormatInt(n.ID, 10),
+		Backend:         "sway",
+		CoordinateUnits: "logical",
+		Visibility:      string(n.Visible),
+		Title:           n.Name,
+		AppID:           n.AppID,
+		PID:             pid,
+		Class:           n.WindowProperties.Class,
+		X:               n.Rect.X,
+		Y:               n.Rect.Y,
 		// Zero means geometry is unknown to public callers.
 		W:          max(0, n.Rect.W),
 		H:          max(0, n.Rect.H),
@@ -1114,6 +1157,52 @@ func (m *SwayManager) RequestActivateByID(ctx context.Context, id string) (Info,
 	return initial, err
 }
 
+// RequestActivateByIDInSession accepts an ID only from the matching Sway
+// compositor. The peer check, tree read, and focus request use one IPC socket.
+func (m *SwayManager) RequestActivateByIDInSession(ctx context.Context, id, expectedSession string) (Info, error) {
+	numeric, idErr := signedNumericID(id)
+	if idErr != nil {
+		return Info{}, idErr
+	}
+	if expectedSession == "" {
+		return Info{}, fmt.Errorf("window/sway: expected session is empty: %w", ErrInvalidArgument)
+	}
+	var info Info
+	_, exchangeErr := m.exchange(ctx, func(ctx context.Context, conn net.Conn) ([]byte, error) {
+		actual := m.connectionSessionID(conn)
+		if actual == "" {
+			return nil, fmt.Errorf("window/sway: cannot establish compositor session: %w", ErrNotSupported)
+		}
+		if actual != expectedSession {
+			return nil, fmt.Errorf("window/sway: compositor session changed")
+		}
+		return swayInterruptibleExchange(ctx, conn, func() ([]byte, error) {
+			body, err := swayQueryInto(ctx, conn, swayMsgGetTree, "", nil)
+			if err != nil {
+				return nil, err
+			}
+			tree, err := parseSwayTree(body)
+			if err != nil {
+				return nil, err
+			}
+			info, err = swayWindowInTree(ctx, tree, numeric)
+			if err != nil {
+				return nil, err
+			}
+			info.SessionID = actual
+			reply, err := swayQueryInto(ctx, conn, swayMsgRunCommand, fmt.Sprintf("[con_id=%d] focus", numeric), body)
+			if err != nil {
+				return nil, err
+			}
+			return nil, checkSwayCommandResponse(reply)
+		})
+	})
+	if exchangeErr != nil {
+		return Info{}, exchangeErr
+	}
+	return info, nil
+}
+
 // RequestAndObserveActivateByID submits a focus request and observes its
 // result. The caller verifies that the observed window matches the original.
 func (m *SwayManager) RequestAndObserveActivateByID(ctx context.Context, id string) (Info, Info, error) {
@@ -1132,15 +1221,18 @@ func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observ
 	}
 	var info Info
 	var tree *swayNode
+	var sessionID string
 	if m != nil && contextutil.WindowDiscoveryStartup(ctx) {
 		if !m.closed.Load() {
 			if initial := m.initialTree.Swap(nil); initial != nil {
 				tree = &initial.root
+				sessionID = initial.sessionID
 			}
 		}
 	}
 	if tree != nil {
 		info, err = swayWindowInTree(ctx, tree, numeric)
+		info.SessionID = sessionID
 	} else {
 		info, err = FindByID(ctx, m, numeric)
 	}
@@ -1148,7 +1240,7 @@ func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observ
 		return Info{}, Info{}, err
 	}
 	if !observe {
-		if activateErr := m.ActivateByID(ctx, id); activateErr != nil {
+		if _, _, activateErr := m.requestSwayFocusSnapshot(ctx, numeric, info.SessionID, 0); activateErr != nil {
 			return Info{}, Info{}, activateErr
 		}
 		return info, Info{}, nil
@@ -1159,14 +1251,14 @@ func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observ
 		// The scoped CLI can use a window event for identity and a post-command
 		// seat snapshot for current focus. Fall back to a tree if either lacks
 		// the evidence needed to verify the result.
-		current, focusErr := m.requestSwayFocusEvent(ctx, numeric)
+		current, focusErr := m.requestSwayFocusEvent(ctx, numeric, info.SessionID)
 		if focusErr != nil {
 			return Info{}, Info{}, focusErr
 		}
 		if current.ID != 0 {
 			return info, current, nil
 		}
-		latest, focusErr = m.query(ctx, swayMsgGetTree)
+		latest, sessionID, focusErr = m.swayActivationTree(ctx, info.SessionID)
 		if focusErr != nil {
 			return Info{}, Info{}, focusErr
 		}
@@ -1174,19 +1266,21 @@ func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observ
 		// This one-shot command already identified the focused window on the
 		// retained IPC connection. Sway assigns a new ID to each node, so a
 		// fresh matching seat focus confirms the same window still has focus.
-		seats, seatsErr := m.requestSwayFocusSnapshot(ctx, numeric, swayMsgGetSeats)
+		seats, actual, seatsErr := m.requestSwayFocusSnapshot(ctx, numeric, info.SessionID, swayMsgGetSeats)
 		if seatsErr != nil {
 			return Info{}, Info{}, seatsErr
 		}
 		if swaySingleSeatFocused(seats, numeric) {
-			return info, info, nil
+			current := info
+			current.SessionID = actual
+			return info, current, nil
 		}
-		latest, seatsErr = m.query(ctx, swayMsgGetTree)
+		latest, sessionID, seatsErr = m.swayActivationTree(ctx, info.SessionID)
 		if seatsErr != nil {
 			return Info{}, Info{}, seatsErr
 		}
 	default:
-		latest, err = m.requestSwayFocusSnapshot(ctx, numeric, swayMsgGetTree)
+		latest, sessionID, err = m.requestSwayFocusSnapshot(ctx, numeric, info.SessionID, swayMsgGetTree)
 		if err != nil {
 			return Info{}, Info{}, err
 		}
@@ -1203,11 +1297,31 @@ func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observ
 	if err != nil {
 		return Info{}, Info{}, err
 	}
+	current.SessionID = sessionID
 	return info, current, nil
 }
 
-func (m *SwayManager) requestSwayFocusSnapshot(ctx context.Context, numeric uint64, snapshotKind uint32) ([]byte, error) {
-	return m.exchange(ctx, func(ctx context.Context, conn net.Conn) ([]byte, error) {
+func (m *SwayManager) swayActivationTree(ctx context.Context, expected string) ([]byte, string, error) {
+	var actual string
+	body, err := m.exchange(ctx, func(ctx context.Context, conn net.Conn) ([]byte, error) {
+		actual = m.connectionSessionID(conn)
+		if expected != "" && actual != expected {
+			return nil, fmt.Errorf("window/sway: compositor session changed during activation")
+		}
+		return swayInterruptibleExchange(ctx, conn, func() ([]byte, error) {
+			return swayQueryInto(ctx, conn, swayMsgGetTree, "", nil)
+		})
+	})
+	return body, actual, err
+}
+
+func (m *SwayManager) requestSwayFocusSnapshot(ctx context.Context, numeric uint64, expected string, snapshotKind uint32) ([]byte, string, error) {
+	var actual string
+	body, err := m.exchange(ctx, func(ctx context.Context, conn net.Conn) ([]byte, error) {
+		actual = m.connectionSessionID(conn)
+		if expected != "" && actual != expected {
+			return nil, fmt.Errorf("window/sway: compositor session changed during activation")
+		}
 		return swayInterruptibleExchange(ctx, conn, func() ([]byte, error) {
 			if err := conn.SetDeadline(swayQueryDeadline(ctx)); err != nil {
 				return nil, err
@@ -1217,7 +1331,9 @@ func (m *SwayManager) requestSwayFocusSnapshot(ctx context.Context, numeric uint
 			}
 			var buf [80]byte
 			msg := appendSwayMessage(buf[:0], swayMsgRunCommand, "[con_id="+strconv.FormatUint(numeric, 10)+"] focus")
-			msg = appendSwayMessage(msg, snapshotKind, "")
+			if snapshotKind != 0 {
+				msg = appendSwayMessage(msg, snapshotKind, "")
+			}
 			if err := writeSwayBytes(conn, msg); err != nil {
 				return nil, err
 			}
@@ -1228,15 +1344,23 @@ func (m *SwayManager) requestSwayFocusSnapshot(ctx context.Context, numeric uint
 			if err := checkSwayCommandResponse(ack); err != nil {
 				return nil, err
 			}
+			if snapshotKind == 0 {
+				return nil, nil
+			}
 			return readSwayResponse(conn, snapshotKind)
 		})
 	})
+	return body, actual, err
 }
 
-func (m *SwayManager) requestSwayFocusEvent(ctx context.Context, id uint64) (Info, error) {
+func (m *SwayManager) requestSwayFocusEvent(ctx context.Context, id uint64, expected string) (Info, error) {
 	ctx = contextutil.Default(ctx)
 	var current Info
 	_, err := m.exchangeConnection(ctx, true, func(ctx context.Context, conn net.Conn) ([]byte, error) {
+		actual := m.connectionSessionID(conn)
+		if expected != "" && actual != expected {
+			return nil, fmt.Errorf("window/sway: compositor session changed during activation")
+		}
 		// Subscription makes this connection single-use, so cancel by
 		// closing it. No subsequent query can race to reuse its deadline.
 		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -1260,6 +1384,7 @@ func (m *SwayManager) requestSwayFocusEvent(ctx context.Context, id uint64) (Inf
 		}
 		var err error
 		current, err = readSwayFocusReplies(conn, id)
+		current.SessionID = actual
 		return nil, err
 	})
 	if ctxErr := ctx.Err(); ctxErr != nil {

@@ -153,6 +153,7 @@ func activateSelectedWindow(
 	openPF sessionOpener,
 	cfg *cliConfig,
 	find windowResolver,
+	expectedSession string,
 	exactID bool,
 	verify bool,
 	verifyTimeout, verifyPoll time.Duration,
@@ -181,14 +182,16 @@ func activateSelectedWindow(
 	if exactID {
 		backend = session.Capability(perfuncted.CapabilityWindows).Backend
 	}
-	switch backend {
-	case "*window.KWinScriptManager":
-		target, focused, err = windows.WithContext(ctx).ActivateID(selection) //nolint:contextcheck // The scoped handle already binds the caller context.
-	case "*window.SwayManager":
+	switch {
+	case expectedSession != "":
+		target, err = windows.WithContext(ctx).ActivateIDInSession(selection, expectedSession) //nolint:contextcheck // The scoped handle already binds the caller context.
+	case backend == "*window.SwayManager":
 		if verify && verifyTimeout == defaultActivationVerifyTimeout && (cfg == nil || !cfg.sync) {
 			discovery = contextutil.WithSwayActivationObservation(discovery)
 		}
 		target, focused, err = windows.WithContext(discovery).ActivateID(selection) //nolint:contextcheck // The scoped handle already binds the caller context.
+	case backend == "*window.KWinScriptManager":
+		target, focused, err = windows.WithContext(ctx).ActivateID(selection) //nolint:contextcheck // The scoped handle already binds the caller context.
 	default:
 		if backend == "*window.X11Backend" {
 			discovery = contextutil.WithX11ActivationLookup(discovery)
@@ -372,6 +375,7 @@ const (
 
 func windowActivateCmd(openPF sessionOpener, cfg *cliConfig) *cobra.Command {
 	var verifyTitle bool
+	var expectedSession string
 	var verifyTitleTimeout, verifyTitlePoll time.Duration
 	activate := &cobra.Command{
 		Use:   "activate",
@@ -382,11 +386,16 @@ func windowActivateCmd(openPF sessionOpener, cfg *cliConfig) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return activateSelectedWindow(cmd.Context(), cmd.OutOrStdout(), selection, openPF, cfg, resolver, cmd.Flags().Changed("id"), verifyTitle, verifyTitleTimeout, verifyTitlePoll)
+			exactID := cmd.Flags().Changed("id")
+			if cmd.Flags().Changed("expect-session") && (!exactID || expectedSession == "" || len(expectedSession) > 128) {
+				return fmt.Errorf("--expect-session requires a nonempty session identifier and --id")
+			}
+			return activateSelectedWindow(cmd.Context(), cmd.OutOrStdout(), selection, openPF, cfg, resolver, expectedSession, exactID, verifyTitle, verifyTitleTimeout, verifyTitlePoll)
 		},
 	}
 
 	addCanonicalWindowActionFlags(activate)
+	activate.Flags().StringVar(&expectedSession, "expect-session", "", "require the Sway SessionID from window list --json")
 	activate.Flags().BoolVar(&verifyTitle, "verify", true, "verify actual window focus")
 	activate.Flags().DurationVar(&verifyTitleTimeout, "verify-timeout", defaultActivationVerifyTimeout, "maximum time to verify focus")
 	activate.Flags().DurationVar(&verifyTitlePoll, "verify-poll", defaultActivationVerifyPoll, "verification polling interval")

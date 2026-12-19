@@ -832,5 +832,6 @@ var ErrIdentityChanged = errors.New("perfuncted: selected window identity change
 
 // SameIdentity compares immutable application and native identity evidence.
 func SameIdentity(a, b window.Info) bool {
-	return a.StableID() == b.StableID() && a.PID == b.PID && a.AppID == b.AppID && a.Class == b.Class && a.KWinOwner == b.KWinOwner
+	return a.StableID() == b.StableID() && a.PID == b.PID && a.AppID == b.AppID && a.Class == b.Class &&
+		a.KWinOwner == b.KWinOwner && a.SessionID == b.SessionID
 }

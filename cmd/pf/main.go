@@ -642,7 +642,7 @@ func runDirectWindowCommands(ctx context.Context, args []string, openPFFactory c
 			ctx = contextutil.WithX11ActivationStartup(ctx)
 		}
 		return true, reportDirectCommandError(activateSelectedWindow(ctx, os.Stdout, args[3], open, cfg, findWindowByStableID,
-			true, true, defaultActivationVerifyTimeout, defaultActivationVerifyPoll))
+			"", true, true, defaultActivationVerifyTimeout, defaultActivationVerifyPoll))
 	}
 	if exactNativeCloseID(args) {
 		cfg := cliEnvironmentConfig()

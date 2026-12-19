@@ -58,6 +58,14 @@ type Info struct {
 	// X11, Sway, GNOME, and foreign-toplevel backends, and may be an opaque
 	// string such as a KWin UUID.
 	NativeID string
+	// Backend names the window system that issued the identity, when reported.
+	Backend string `json:",omitempty"`
+	// SessionID identifies the compositor instance that issued NativeID.
+	SessionID string `json:",omitempty"`
+	// CoordinateUnits describes the units of X, Y, W, and H, when known.
+	CoordinateUnits string `json:",omitempty"`
+	// Visibility is "visible" or "hidden" when reported by the window system.
+	Visibility string `json:",omitempty"`
 	// Title is the current window title.
 	Title string
 	// AppID is the application identifier when reported by the backend.

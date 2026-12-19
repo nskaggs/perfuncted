@@ -81,6 +81,8 @@ func (d *swayTreeReader) field(n *swayNode, key jsontext.Value) bool {
 		return d.properties(n)
 	case `"focused"`:
 		return d.focus(n)
+	case `"visible"`:
+		return d.visibility(n)
 	case `"window"`:
 		return d.windowID(n)
 	case `"fullscreen_mode"`:
@@ -88,6 +90,24 @@ func (d *swayTreeReader) field(n *swayNode, key jsontext.Value) bool {
 	default:
 		return d.unknown(key)
 	}
+}
+
+func (d *swayTreeReader) visibility(n *swayNode) bool {
+	token, err := d.ReadToken()
+	if err != nil {
+		return false
+	}
+	switch token.Kind() {
+	case 't':
+		n.Visible = swayVisible
+	case 'f':
+		n.Visible = swayHidden
+	case 'n':
+		n.Visible = ""
+	default:
+		return false
+	}
+	return true
 }
 
 // Legacy name matching also accepts case variants and escapes. Only skip
