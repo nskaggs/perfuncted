@@ -1,0 +1,329 @@
+package screen
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/swayipc"
+	"github.com/nskaggs/perfuncted/v2/internal/wl"
+	"golang.org/x/sys/unix"
+)
+
+var errNoSwayMapping = errors.New("screen/wlr: no Sway IPC output mapping")
+
+func (b *WlrScreencopyBackend) swayCaptureSocket(conn *wl.Context) string {
+	if b.swaySocket != "" {
+		return b.swaySocket
+	}
+	pid, err := conn.PeerPID()
+	if err != nil || b.sock == "" {
+		return ""
+	}
+	path := filepath.Join(filepath.Dir(b.sock), fmt.Sprintf("sway-ipc.%d.%d.sock", os.Getuid(), pid))
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
+		return path
+	}
+	return ""
+}
+
+type swayCaptureOutput struct {
+	SessionID   string `json:"-"`
+	Name        string
+	Active      bool
+	Scale       float64
+	Transform   string
+	Rect        struct{ X, Y, Width, Height int32 }
+	CurrentMode struct {
+		Width, Height int32
+	} `json:"current_mode"`
+}
+
+func (o swayCaptureOutput) desktopRect() image.Rectangle {
+	return image.Rectangle{Min: image.Pt(int(o.Rect.X), int(o.Rect.Y)),
+		Max: image.Pt(int(int64(o.Rect.X)+int64(o.Rect.Width)), int(int64(o.Rect.Y)+int64(o.Rect.Height)))}
+}
+
+func readSwayOutputs(ctx context.Context, conn *wl.Context, sock string) ([]swayCaptureOutput, error) {
+	pid, err := conn.PeerPID()
+	if err != nil {
+		return nil, err
+	}
+	bounded, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	var dialer net.Dialer
+	ipc, err := dialer.DialContext(bounded, "unix", sock)
+	if err != nil {
+		return nil, err
+	}
+	defer ipc.Close()
+	stop := context.AfterFunc(bounded, func() { _ = ipc.Close() })
+	defer stop()
+	socket, ok := ipc.(*net.UnixConn)
+	if !ok {
+		return nil, find.ErrUnverifiedCaptureGeometry
+	}
+	raw, err := socket.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
+	var peer *unix.Ucred
+	if peerErr := raw.Control(func(fd uintptr) {
+		peer, _ = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+	}); peerErr != nil {
+		return nil, peerErr
+	}
+	if peer == nil || peer.Pid <= 0 || uint32(peer.Pid) != pid {
+		return nil, fmt.Errorf("screen/wlr: Sway IPC and capture have different peers: %w", find.ErrUnverifiedCaptureGeometry)
+	}
+	outputs, err := querySwayOutputs(ipc)
+	if err != nil {
+		return nil, err
+	}
+	session := swayipc.SessionID(pid)
+	if session == "" {
+		return nil, fmt.Errorf("screen/wlr: missing Sway compositor identity: %w", find.ErrUnverifiedCaptureGeometry)
+	}
+	for i := range outputs {
+		outputs[i].SessionID = session
+	}
+	return outputs, nil
+}
+
+func querySwayOutputs(ipc net.Conn) ([]swayCaptureOutput, error) {
+	const getOutputs = 3
+	var header [14]byte
+	copy(header[:], "i3-ipc")
+	binary.LittleEndian.PutUint32(header[10:], getOutputs)
+	if count, err := ipc.Write(header[:]); err != nil || count != len(header) {
+		if err == nil {
+			err = io.ErrShortWrite
+		}
+		return nil, err
+	}
+	if _, err := io.ReadFull(ipc, header[:]); err != nil {
+		return nil, err
+	}
+	length := binary.LittleEndian.Uint32(header[6:])
+	if string(header[:6]) != "i3-ipc" || binary.LittleEndian.Uint32(header[10:]) != getOutputs || length == 0 || length > 1<<20 {
+		return nil, fmt.Errorf("screen/wlr: invalid Sway output reply: %w", find.ErrUnverifiedCaptureGeometry)
+	}
+	body := make([]byte, length)
+	if _, err := io.ReadFull(ipc, body); err != nil {
+		return nil, err
+	}
+	var outputs []swayCaptureOutput
+	if err := json.Unmarshal(body, &outputs); err != nil {
+		return nil, err
+	}
+	return activeSwayCaptureOutputs(outputs)
+}
+
+func activeSwayCaptureOutputs(outputs []swayCaptureOutput) ([]swayCaptureOutput, error) {
+	outputs = slices.DeleteFunc(outputs, func(output swayCaptureOutput) bool { return !output.Active })
+	slices.SortFunc(outputs, func(a, b swayCaptureOutput) int { return strings.Compare(a.Name, b.Name) })
+	for i, output := range outputs {
+		if output.Name == "" || (i > 0 && outputs[i-1].Name == output.Name) || output.desktopRect().Empty() {
+			return nil, fmt.Errorf("screen/wlr: invalid or ambiguous Sway output %q: %w", output.Name, find.ErrUnverifiedCaptureGeometry)
+		}
+	}
+	return outputs, nil
+}
+
+func selectSwayCaptureOutput(outputs []swayCaptureOutput, region image.Rectangle) (swayCaptureOutput, error) {
+	if region.Empty() && len(outputs) == 1 {
+		return outputs[0], nil
+	}
+	var selected swayCaptureOutput
+	for _, output := range outputs {
+		bounds := output.desktopRect()
+		if !region.Overlaps(bounds) {
+			continue
+		}
+		if !region.In(bounds) || selected.Active {
+			return swayCaptureOutput{}, fmt.Errorf("screen/wlr: region %v overlaps output boundaries or multiple outputs: %w", region, find.ErrUnverifiedCaptureGeometry)
+		}
+		selected = output
+	}
+	if !selected.Active {
+		return selected, fmt.Errorf("screen/wlr: region %v is not on a single active output: %w", region, find.ErrUnverifiedCaptureGeometry)
+	}
+	return selected, nil
+}
+
+// Bind alternate output proxies only for mapped captures on a secondary
+// output. Legacy captures continue to use the cached primary proxy.
+//
+//nolint:gocyclo // The proxy bindings and failure cleanup belong to the same operation.
+func (b *WlrScreencopyBackend) bindSwayCaptureOutput(ctx context.Context, conn *wl.Context, name string,
+	cleanup func() context.Context,
+) (*wlRawProxy, *wlrDesktopGeometry, func(), error) {
+	if len(b.desktop.outputs) > 32 {
+		return nil, nil, nil, fmt.Errorf("screen/wlr: output inventory exceeds binding limit: %w", find.ErrUnverifiedCaptureGeometry)
+	}
+	type binding struct {
+		proxy   *wlRawProxy
+		desktop *wlrDesktopGeometry
+	}
+	var bindings []binding
+	var manager, xdgOutput *wlRawProxy
+	release := func() { //nolint:contextcheck // Release uses the caller's bounded cleanup context even after capture cancellation.
+		for _, proxy := range []*wlRawProxy{xdgOutput, manager} {
+			if proxy != nil {
+				_ = sendWaylandRequest(cleanup(), conn, proxy.ID(), 0, nil)
+				conn.Unregister(proxy)
+			}
+		}
+		for _, entry := range bindings {
+			_ = sendWaylandRequest(cleanup(), conn, entry.proxy.ID(), 0, nil) // wl_output.release
+			conn.Unregister(entry.proxy)
+		}
+	}
+	selected, err := func() (binding, error) { //nolint:gocyclo // The protocol must establish a unique named output and bind its geometry.
+		for global, version := range b.desktop.outputVersions {
+			if global == b.desktop.selected || version < 4 {
+				continue
+			}
+			desktop := &wlrDesktopGeometry{selected: global}
+			proxy := &wlRawProxy{dispatchFn: func(op uint32, _ int, data []byte) {
+				desktop.version++
+				if op == 4 {
+					desktop.name = wlrOutputName(data)
+				}
+			}}
+			conn.Register(proxy)
+			if err := b.desktop.registry.BindContext(ctx, global, "wl_output", 4, proxy.ID()); err != nil {
+				conn.Unregister(proxy)
+				return binding{}, err
+			}
+			bindings = append(bindings, binding{proxy, desktop})
+		}
+		if err := conn.RoundTripContext(ctx); err != nil {
+			return binding{}, err
+		}
+		var selected binding
+		for _, entry := range bindings {
+			if entry.desktop.name != name {
+				continue
+			}
+			if _, live := b.desktop.outputs[entry.desktop.selected]; !live || selected.proxy != nil {
+				return binding{}, find.ErrUnverifiedCaptureGeometry
+			}
+			selected = entry
+		}
+		if selected.proxy == nil || b.desktop.manager == 0 {
+			return binding{}, find.ErrUnverifiedCaptureGeometry
+		}
+		manager = &wlRawProxy{}
+		conn.Register(manager)
+		if err := b.desktop.registry.BindContext(ctx, b.desktop.manager, "zxdg_output_manager_v1", 1, manager.ID()); err != nil {
+			conn.Unregister(manager)
+			manager = nil
+			return binding{}, err
+		}
+		xdgOutput = &wlRawProxy{dispatchFn: selected.desktop.applyEvent}
+		conn.Register(xdgOutput)
+		if err := sendWaylandRequest(ctx, conn, manager.ID(), 1, wlUint32Payload(xdgOutput.ID(), selected.proxy.ID())); err != nil {
+			conn.Unregister(xdgOutput)
+			xdgOutput = nil
+			return binding{}, err
+		}
+		return selected, conn.RoundTripContext(ctx)
+	}()
+	if err != nil {
+		release()
+		return nil, nil, nil, err
+	}
+	return selected.proxy, selected.desktop, release, nil
+}
+
+//nolint:gocyclo // Compare the wire raster, compositor layout and connection snapshot before publishing.
+func (b *WlrScreencopyBackend) finishSwayCapture(ctx context.Context, conn *wl.Context, desktop *wlrDesktopGeometry, geometry *wlrCaptureGeometry,
+	version uint64, pixels []byte, bi bufInfo, yInverted bool, use func([]byte, bufInfo) error,
+) error {
+	layout, err := readSwayOutputs(ctx, conn, geometry.swaySocket)
+	if err != nil {
+		return err
+	}
+	after := geometry.swayOutput
+	rect := after.desktopRect()
+	width, height := after.CurrentMode.Width, after.CurrentMode.Height
+	switch after.Transform {
+	case "90", "270", "flipped-90", "flipped-270":
+		width, height = height, width
+	case "normal", "180", "flipped", "flipped-180":
+	default:
+		return fmt.Errorf("screen/wlr: unknown output transform %q: %w", after.Transform, find.ErrUnverifiedCaptureGeometry)
+	}
+	_, live := b.desktop.outputs[desktop.selected]
+	if !slices.Equal(layout, geometry.swayLayout) || !live || !desktop.hasPosition || desktop.version != version || yInverted ||
+		rect.Min != desktop.position || rect.Size() != desktop.size || width <= 0 || height <= 0 ||
+		uint32(after.CurrentMode.Width) != bi.width || uint32(after.CurrentMode.Height) != bi.height ||
+		!validSourceAxis(rect.Dx(), int(width), after.Scale) || !validSourceAxis(rect.Dy(), int(height), after.Scale) {
+		return fmt.Errorf("screen/wlr: Sway frame %dx%d does not match %dx%d output %q at scale %g, logical bounds %v: %w",
+			bi.width, bi.height, width, height, after.Name, after.Scale, rect, find.ErrUnverifiedCaptureGeometry)
+	}
+	if !slices.Equal(layout, b.swayLayout) {
+		b.swayGeneration++
+		b.swayLayout = layout
+	}
+	geometry.outputRect, geometry.generation = rect, b.swayGeneration
+	return use(pixels, bi)
+}
+
+// Sway screencopy reads the framebuffer in mode orientation. Normalize it to
+// desktop orientation before cropping or publishing any mapped pixels.
+func decodeSwayOutput(ctx context.Context, pixels []byte, bi bufInfo, transform string, buffer *[]byte) (image.Image, error) {
+	w, h := int(bi.width), int(bi.height)
+	if transform == "" || transform == "normal" {
+		return decodeBGRAInto(pixels, w, h, int(bi.stride), buffer), nil
+	}
+	dstW, dstH := w, h
+	switch transform {
+	case "90", "270", "flipped-90", "flipped-270":
+		dstW, dstH = h, w
+	}
+	img := checkoutRGBA(image.Rect(0, 0, dstW, dstH), dstW*4, buffer)
+	start, xstep, ystep := 0, 4, img.Stride
+	switch transform {
+	case "90":
+		start, xstep, ystep = (dstH-1)*img.Stride, -img.Stride, 4
+	case "180":
+		start, xstep, ystep = len(img.Pix)-4, -4, -img.Stride
+	case "270":
+		start, xstep, ystep = (dstW-1)*4, img.Stride, -4
+	case "flipped":
+		start, xstep = (dstW-1)*4, -4
+	case "flipped-90":
+		xstep, ystep = img.Stride, 4
+	case "flipped-180":
+		start, ystep = (dstH-1)*img.Stride, -img.Stride
+	case "flipped-270":
+		start, xstep, ystep = len(img.Pix)-4, -img.Stride, -4
+	default:
+		return nil, find.ErrUnverifiedCaptureGeometry
+	}
+	for y := range h {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		row := pixels[y*int(bi.stride):][:w*4]
+		for x := range w {
+			src := row[x*4:][:4]
+			dst := img.Pix[start+y*ystep+x*xstep:][:4]
+			dst[0], dst[1], dst[2], dst[3] = src[2], src[1], src[0], 255
+		}
+	}
+	return img, nil
+}

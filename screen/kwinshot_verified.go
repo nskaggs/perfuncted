@@ -17,6 +17,16 @@ var kwinOutputGlobals = wl.RegistryFilter{Interfaces: kwinAreaFilter.Additional}
 
 type kwinRecognitionCapture struct{ backend *KWinShotBackend }
 
+// CaptureRegion returns an attested KWin logical crop. Grab provides
+// image-only captures for other output configurations.
+func (b *KWinShotBackend) CaptureRegion(ctx context.Context, rect image.Rectangle) (Capture, error) {
+	frame, err := b.RecognitionCapture().GrabVerified(ctx, rect)
+	if err != nil {
+		return Capture{}, err
+	}
+	return mappedCapture(frame.Image, frame.DesktopRect, "wayland-logical", float64(frame.PixelScale))
+}
+
 // RecognitionCapture provides exact desktop captures on one untransformed
 // integer-scale output. The topology and ScreenShot2 owner attest pixel mapping.
 func (b *KWinShotBackend) RecognitionCapture() find.VerifiedTemplateScreenshotter {

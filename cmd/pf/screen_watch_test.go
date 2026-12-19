@@ -482,3 +482,22 @@ func TestScreenWatchNegativeTimingRejectedInBothModes(t *testing.T) {
 		}
 	}
 }
+
+func TestScreenWatchPixelsReportVerifiedSourceScale(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 8, 5))
+	frame := watchChangeFrame{
+		ScreenRect: image.Rect(-5, -3, 0, 0), ImageBounds: img.Bounds(),
+		Provenance: &screen.CaptureProvenance{SourceScaleX: 1.5, SourceScaleY: 1.5},
+	}
+	data, _, err := encodeWatchPixelCrops(t.Context(), frame, []image.Image{img}, 1<<20, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result watchChangeFrame
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Pixels) != 1 || result.Pixels[0].PixelScale != 1.5 {
+		t.Fatalf("pixel payload reported dimensions as the source scale: %+v", result.Pixels)
+	}
+}

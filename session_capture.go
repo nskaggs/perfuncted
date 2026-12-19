@@ -62,6 +62,16 @@ func (s *screenState) CaptureWindow(ctx context.Context, target *windowState) (s
 		return screen.WindowCapture{}, err
 	}
 	imageBounds := capture.Image.Bounds()
+	scaleX := float64(imageBounds.Dx()) / float64(capture.ScreenRect.Dx())
+	scaleY := float64(imageBounds.Dy()) / float64(capture.ScreenRect.Dy())
+	observed, mapped := capture.Provenance()
+	provenance, mappingErr := windowCaptureProvenance(observed, mapped, before)
+	if mappingErr != nil {
+		return screen.WindowCapture{}, mappingErr
+	}
+	if provenance != nil {
+		scaleX, scaleY = provenance.SourceScaleX, provenance.SourceScaleY
+	}
 	return screen.WindowCapture{
 		Capture:        capture,
 		WindowID:       after.StableID(),
@@ -70,14 +80,25 @@ func (s *screenState) CaptureWindow(ctx context.Context, target *windowState) (s
 		PID:            after.PID,
 		ScreenRect:     capture.ScreenRect,
 		PixelBounds:    imageBounds,
-		PixelScaleX:    float64(imageBounds.Dx()) / float64(capture.ScreenRect.Dx()),
-		PixelScaleY:    float64(imageBounds.Dy()) / float64(capture.ScreenRect.Dy()),
+		PixelScaleX:    scaleX,
+		PixelScaleY:    scaleY,
 		Mode:           screen.WindowCaptureVisibleScreenCrop,
 		State:          screen.WindowCaptureStateUnknown,
 		GeometrySource: "window-manager-reported",
 		Occlusion:      "desktop composite; overlapping windows may appear",
 		InputMapping:   mapping,
+		Provenance:     provenance,
 	}, nil
+}
+
+func windowCaptureProvenance(observed screen.CaptureProvenance, ok bool, target window.Info) (*screen.CaptureProvenance, error) {
+	if target.Backend == "sway" && (!ok || target.SessionID == "" || observed.SessionID != target.SessionID) {
+		return nil, fmt.Errorf("perfuncted: Sway window crop has no verified mapping in the selected session: %w", ErrUnsupported)
+	}
+	if !ok {
+		return nil, nil
+	}
+	return &observed, nil
 }
 
 func (s *screenState) x11WindowInputMapping(ctx context.Context, info window.Info, bounds image.Rectangle) *screen.WindowInputMapping {
@@ -400,7 +421,18 @@ func capturedInputPoint(capture screen.WindowCapture, pixel image.Point) (image.
 		capture.PixelBounds.Size() != capture.ScreenRect.Size() {
 		return image.Point{}, fmt.Errorf("perfuncted: capture does not attest native X11 pixel mapping: %w", ErrUnsupported)
 	}
+	if capture.Provenance != nil && !matchesNativeX11Capture(capture) {
+		return image.Point{}, fmt.Errorf("perfuncted: capture provenance contradicts its native X11 input mapping: %w", ErrUnsupported)
+	}
 	return capture.RecordedScreenPoint(pixel)
+}
+
+func matchesNativeX11Capture(capture screen.WindowCapture) bool {
+	m := capture.Provenance
+	return m.CoordinateSpace == capture.InputMapping.Space && m.SourceScaleX == 1 && m.SourceScaleY == 1 &&
+		(m.SessionID == "" || m.SessionID == capture.InputMapping.Display) &&
+		m.OutputTransform == "" && m.SourceDesktop == capture.ScreenRect &&
+		m.SourceFrame == m.SourcePixels && m.SourcePixels.Size() == capture.PixelBounds.Size()
 }
 
 func checkCapturedWindow(capture screen.WindowCapture, info window.Info) error {

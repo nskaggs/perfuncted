@@ -17,15 +17,17 @@ import (
 )
 
 type watchChangeFrame struct {
-	FrameID         uint64              `json:"frame_id"`
-	GeometryVersion uint64              `json:"geometry_version"`
-	BaseFrameID     *uint64             `json:"base_frame_id"`
-	Timestamp       time.Time           `json:"timestamp"`
-	ScreenRect      image.Rectangle     `json:"screen_rect"`
-	ImageBounds     image.Rectangle     `json:"image_bounds"`
-	DirtyRects      []image.Rectangle   `json:"dirty_rects"`
-	Pixels          []watchPixelPayload `json:"pixels,omitempty"`
-	FullFrame       bool                `json:"full_frame"`
+	FrameID         uint64                    `json:"frame_id"`
+	GeometryVersion uint64                    `json:"geometry_version"`
+	BaseFrameID     *uint64                   `json:"base_frame_id"`
+	Timestamp       time.Time                 `json:"timestamp"`
+	ScreenRect      image.Rectangle           `json:"screen_rect"`
+	ImageBounds     image.Rectangle           `json:"image_bounds"`
+	DirtyRects      []image.Rectangle         `json:"dirty_rects"`
+	Pixels          []watchPixelPayload       `json:"pixels,omitempty"`
+	FullFrame       bool                      `json:"full_frame"`
+	StreamID        string                    `json:"stream_id,omitempty"`
+	Provenance      *screen.CaptureProvenance `json:"provenance,omitempty"`
 }
 
 func watchScreenChanges(ctx context.Context, out io.Writer, rect image.Rectangle, poll time.Duration, capture func(context.Context, image.Rectangle) (screen.Capture, error), includePixels bool) error {
@@ -35,6 +37,7 @@ func watchScreenChanges(ctx context.Context, out io.Writer, rect image.Rectangle
 	}
 	err := screen.ObserveChanges(ctx, poll, includePixels, func(ctx context.Context) (screen.Capture, error) { return capture(ctx, rect) }, func(f screen.ChangeFrame) error {
 		frame := watchChangeFrame{FrameID: f.FrameID, GeometryVersion: f.GeometryVersion, BaseFrameID: f.BaseFrameID, Timestamp: f.Timestamp, ScreenRect: f.ScreenRect, ImageBounds: f.ImageBounds, DirtyRects: f.DirtyRects, FullFrame: f.FullFrame}
+		frame.StreamID, frame.Provenance = f.StreamID, f.Provenance
 		if !includePixels {
 			return enc.Encode(frame)
 		}
@@ -122,6 +125,10 @@ func writeWatchPixelCrops(ctx context.Context, out io.Writer, frame watchChangeF
 
 func encodeWatchPixelCrops(ctx context.Context, frame watchChangeFrame, crops []image.Image, limit int, allowFast bool) ([]byte, bool, error) {
 	bounds := frame.ImageBounds
+	pixelScale := float64(bounds.Dx()) / float64(frame.ScreenRect.Dx())
+	if frame.Provenance != nil {
+		pixelScale = frame.Provenance.SourceScaleX
+	}
 	remaining := limit
 	usedFast := false
 	// Reuse compression workspace across crops within one record.
@@ -156,7 +163,7 @@ func encodeWatchPixelCrops(ctx context.Context, frame watchChangeFrame, crops []
 		remaining -= base64.StdEncoding.EncodedLen(w.buf.Len())
 		frame.Pixels = append(frame.Pixels, watchPixelPayload{
 			Encoding: "png+base64", ImageBounds: r, Width: r.Dx(), Height: r.Dy(),
-			PixelScale:      float64(bounds.Dx()) / float64(frame.ScreenRect.Dx()),
+			PixelScale:      pixelScale,
 			GeometryVersion: frame.GeometryVersion, Data: w.buf.Bytes(),
 		})
 	}

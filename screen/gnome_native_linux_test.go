@@ -100,13 +100,14 @@ type privateGnomeCapture struct {
 	requireUnlinkedTransport bool
 	logicalWidth             int32
 	shiftedRegion            bool
+	fractional               bool
 }
 
 func (p *privateGnomeCapture) capture(fd dbus.UnixFD, kind string) (int32, int32, int32, int32, int32, int32, float64, *dbus.Error) {
 	p.mu.Lock()
 	p.captures = append(p.captures, kind)
 	reject, invalid, mismatch, requireUnlinkedTransport := p.reject, p.invalidPNG, p.mismatchedGeometry, p.requireUnlinkedTransport
-	logicalWidth, pngHeaderSize := p.logicalWidth, p.pngHeaderSize
+	logicalWidth, pngHeaderSize, fractional := p.logicalWidth, p.pngHeaderSize, p.fractional
 	p.mu.Unlock()
 	if reject {
 		return 0, 0, 0, 0, 0, 0, 0, dbus.MakeFailedError(errors.New("capture rejected"))
@@ -147,6 +148,12 @@ func (p *privateGnomeCapture) capture(fd dbus.UnixFD, kind string) (int32, int32
 
 	if mismatch {
 		return 0, 0, 2, 2, 1, 1, 2, nil
+	}
+	if fractional {
+		if logicalWidth != 0 {
+			return 0, 0, logicalWidth, 3, 4, 4, 1.25, nil
+		}
+		return 0, 0, 3, 3, 4, 4, 1.25, nil
 	}
 	if logicalWidth != 0 {
 		return 0, 0, logicalWidth, 2, 4, 4, 2, nil
@@ -528,6 +535,31 @@ func TestGnomeNativeDesktopCaptureUsesAttestedCoordinates(t *testing.T) {
 	provider.mu.Unlock()
 	if c, err := b.CaptureDesktop(context.Background()); err == nil || c.Image != nil {
 		t.Fatalf("mismatched provenance: %+v, %v", c, err)
+	}
+}
+
+func TestGnomeNativeCaptureKeepsFractionalProvenance(t *testing.T) {
+	b, provider := newPrivateGnomeNativeCapture(t)
+	provider.mu.Lock()
+	provider.fractional = true
+	provider.mu.Unlock()
+	region := image.Rect(-4, -2, -1, 1)
+	capture, err := b.CaptureRegion(t.Context(), region)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping, ok := capture.Provenance()
+	if !ok || mapping.DesktopRect != region || mapping.SourceScaleX != 1.25 || mapping.PixelBounds.Size() != image.Pt(4, 4) {
+		t.Fatalf("fractional region provenance: %+v", mapping)
+	}
+	if _, err := b.GrabVerified(t.Context(), region); !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
+		t.Fatalf("integer-only recognition accepted fractional sampling: %v", err)
+	}
+	provider.mu.Lock()
+	provider.logicalWidth = 4
+	provider.mu.Unlock()
+	if _, err := b.CaptureRegion(t.Context(), image.Rect(-4, -2, 0, 1)); !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
+		t.Fatalf("four native pixels were accepted for four logical pixels at scale 1.25: %v", err)
 	}
 }
 

@@ -699,9 +699,21 @@ func (s *state) FindText(ctx context.Context, rect image.Rectangle, query string
 // backend does not expose a backend-independent desktop rectangle for an
 // image-only full-screen capture.
 func (s *state) Capture(ctx context.Context, rect image.Rectangle) (screen.Capture, error) {
+	if err := s.checkAvailable("capture"); err != nil {
+		return screen.Capture{}, err
+	}
 	s.traceAction("capture rect=%s", rect)
 	if rect.Empty() {
 		return screen.Capture{}, fmt.Errorf("screen: capture provenance requires a non-empty rectangle: %w", capability.ErrInvalidArgument)
+	}
+	if backend, ok := s.backend.(screen.RegionCapturer); ok {
+		return s.captureVerified(ctx, func(ctx context.Context) (screen.Capture, error) {
+			result, err := backend.CaptureRegion(ctx, rect)
+			if err == nil && result.ScreenRect != rect {
+				return screen.Capture{}, fmt.Errorf("screen: captured region differs from the request: %w", find.ErrUnverifiedCaptureGeometry)
+			}
+			return result, err
+		})
 	}
 	img, err := s.grab(ctx, rect, false)
 	if err != nil {
@@ -766,9 +778,16 @@ func (s *state) CaptureDesktop(ctx context.Context) (screen.Capture, error) {
 	if !ok {
 		return screen.Capture{}, fmt.Errorf("screen: whole-desktop provenance unavailable; use an explicit region: %w", capability.ErrUnsupported)
 	}
+	return s.captureVerified(ctx, backend.CaptureDesktop)
+}
+
+func (s *state) captureVerified(ctx context.Context, captureRegion func(context.Context) (screen.Capture, error)) (screen.Capture, error) {
+	if err := s.checkAvailable("capture"); err != nil {
+		return screen.Capture{}, err
+	}
 	ctx, cancel := s.gate.BackendContext(ctx)
 	defer cancel()
-	result, err := backend.CaptureDesktop(ctx)
+	result, err := captureRegion(ctx)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return screen.Capture{}, ctxErr
 	}

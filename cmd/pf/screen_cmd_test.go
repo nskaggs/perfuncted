@@ -27,6 +27,25 @@ import (
 	"github.com/nskaggs/perfuncted/v2/window"
 )
 
+func TestWindowScreenshotMetadataUsesPNGCoordinates(t *testing.T) {
+	bounds := image.Rect(-7, 11, -2, 15)
+	img := image.NewRGBA(bounds)
+	p := screen.CaptureProvenance{PixelBounds: bounds, SourceFrame: bounds, SourcePixels: bounds}
+	metadata := windowPNGMetadata(screen.WindowCapture{PixelBounds: bounds, Provenance: &p})
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, img); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := png.Decode(&encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metadata.PixelBounds != decoded.Bounds() || metadata.Provenance.PixelBounds != decoded.Bounds() ||
+		metadata.Provenance.SourceFrame != bounds || metadata.Provenance.SourcePixels != bounds || p.PixelBounds != bounds {
+		t.Fatalf("PNG bounds %v, metadata %+v, source %+v", decoded.Bounds(), metadata, p)
+	}
+}
+
 type screenCommandFailureWriter struct {
 	bytes.Buffer
 	failAt  int
@@ -973,7 +992,6 @@ func TestScreenGrabWindowRejectsAmbiguityAndSelectorConflictsBeforeCapture(t *te
 		{name: "window and rect", args: []string{"screenshot", "--id", "one", "--rect", "1,2,6,7"}},
 		{name: "background requires window selector", args: []string{"screenshot", "--background"}},
 		{name: "background selector cannot use rect", args: []string{"screenshot", "--id", "one", "--background", "--rect", "1,2,6,7"}},
-		{name: "metadata without selector", args: []string{"screenshot", "--metadata", "capture.json"}},
 		{name: "metadata stdout", args: []string{"screenshot", "--id", "one", "--metadata", "-"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

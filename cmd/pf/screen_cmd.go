@@ -152,6 +152,9 @@ type screenWindowSelector struct {
 }
 
 func parseScreenWindowSelector(cmd *cobra.Command, id string, pid int32, metadata string) (screenWindowSelector, bool, error) {
+	if cmd.Flags().Changed("metadata") && (metadata == "" || metadata == "-") {
+		return screenWindowSelector{}, false, fmt.Errorf("%w: --metadata requires a file path separate from stdout", perfuncted.ErrInvalidArgument)
+	}
 	changed := []string{"id", "window", "window-contains", "pid"}
 	selected := make([]string, 0, len(changed))
 	for _, flag := range changed {
@@ -160,9 +163,6 @@ func parseScreenWindowSelector(cmd *cobra.Command, id string, pid int32, metadat
 		}
 	}
 	if len(selected) == 0 {
-		if cmd.Flags().Changed("metadata") || metadata != "" {
-			return screenWindowSelector{}, false, fmt.Errorf("%w: --metadata requires a window selector", perfuncted.ErrInvalidArgument)
-		}
 		return screenWindowSelector{}, false, nil
 	}
 	if len(selected) != 1 {
@@ -170,9 +170,6 @@ func parseScreenWindowSelector(cmd *cobra.Command, id string, pid int32, metadat
 	}
 	if cmd.Flags().Changed("rect") {
 		return screenWindowSelector{}, false, fmt.Errorf("%w: --rect cannot be combined with a window selector", perfuncted.ErrInvalidArgument)
-	}
-	if cmd.Flags().Changed("metadata") && (metadata == "" || metadata == "-") {
-		return screenWindowSelector{}, false, fmt.Errorf("%w: --metadata requires a file path separate from stdout", perfuncted.ErrInvalidArgument)
 	}
 	var title string
 	if selected[0] == "window" || selected[0] == "window-contains" {
@@ -257,14 +254,14 @@ func sameFile(left, right string) bool {
 	return leftErr == nil && rightErr == nil && os.SameFile(leftInfo, rightInfo)
 }
 
-func writeWindowCaptureMetadata(ctx context.Context, capture screen.WindowCapture, path string) error {
+func writeCaptureMetadata(ctx context.Context, capture any, path string) error {
 	if path == "" || path == "-" {
 		return fmt.Errorf("%w: metadata output must be a file path", perfuncted.ErrInvalidArgument)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".perfuncted-window-capture-*.json")
+	file, err := os.CreateTemp(filepath.Dir(path), ".perfuncted-capture-*.json")
 	if err != nil {
 		return fmt.Errorf("create metadata %q: %w", path, err)
 	}
@@ -695,8 +692,9 @@ on the current desktop. The frame includes decorations and excludes the
 cursor and drop shadow. Unsupported or unmapped targets fail without a
 desktop crop. Capture does not activate the window.
 
-Use --metadata FILE to write the window ID, screen rectangle, image pixel
-bounds and scale, capture mode, geometry source, and occlusion note as JSON.
+Use --metadata FILE to write capture provenance as JSON. For a desktop or
+region this requires backend-verified coordinates. Window metadata also
+includes the window ID, capture mode, and occlusion note.
 With --out -, PNG bytes stay on stdout and the human-readable bounds report
 goes to stderr.`,
 		Args: cobra.NoArgs,
@@ -717,7 +715,7 @@ goes to stderr.`,
 			}
 			inFlatpak := insideFlatpakSandbox()
 			out := grabDestination(grabOutFlag, inFlatpak)
-			if hasWindowSelector && sameOutputPath(out, grabMetadataFlag) {
+			if grabMetadataFlag != "" && sameOutputPath(out, grabMetadataFlag) {
 				return fmt.Errorf("%w: PNG output and metadata output must use different paths", perfuncted.ErrInvalidArgument)
 			}
 			if out == "-" {
@@ -740,6 +738,9 @@ goes to stderr.`,
 			if hasWindowSelector {
 				return writeWindowScreenshot(cmd, pf, selector, out, grabMetadataFlag, grabBackgroundFlag, inFlatpak)
 			}
+			if grabMetadataFlag != "" {
+				return writeMappedScreenshot(cmd, pf, r, out, grabMetadataFlag, inFlatpak)
+			}
 			return writeRegionScreenshot(ctx, cmd, pf, r, out, inFlatpak)
 		},
 	}
@@ -749,10 +750,40 @@ goes to stderr.`,
 	grab.Flags().String("window", "", "capture one window by exact case-insensitive title")
 	grab.Flags().String("window-contains", "", "capture one window by unique case-insensitive title substring")
 	grab.Flags().Int32Var(&grabPIDFlag, "pid", 0, "capture the visible screen rectangle of one unique window owned by this process ID")
-	grab.Flags().StringVar(&grabMetadataFlag, "metadata", "", "write window-capture provenance as JSON to a separate file")
+	grab.Flags().StringVar(&grabMetadataFlag, "metadata", "", "write capture provenance as JSON to a separate file")
 	grab.Flags().BoolVar(&grabBackgroundFlag, "background", false, "capture target-only pixels without activating the window")
 
 	return grab
+}
+
+func writeMappedScreenshot(cmd *cobra.Command, pf *perfuncted.Session, rect image.Rectangle, out, metadata string, inFlatpak bool) error {
+	ctx := cmd.Context()
+	bundle := pf.Screen().WithContext(ctx)
+	var regions []image.Rectangle
+	if rect != (image.Rectangle{}) {
+		regions = append(regions, rect)
+	}
+	frame, err := bundle.Capture(regions...) //nolint:contextcheck // The screen bundle already carries ctx.
+	if err != nil {
+		return err
+	}
+	mapping, ok := frame.Provenance()
+	if !ok {
+		return fmt.Errorf("screen: backend cannot attest screenshot provenance: %w", perfuncted.ErrUnsupported)
+	}
+	if out == "-" {
+		err = captureutil.EncodePNG(ctx, cmd.OutOrStdout(), frame.Image)
+	} else {
+		err = captureutil.WritePNG(ctx, out, frame.Image, ctx.Err)
+	}
+	if err != nil {
+		return err
+	}
+	mapping.PixelBounds = image.Rectangle{Max: mapping.PixelBounds.Size()}
+	if err := writeCaptureMetadata(ctx, mapping, metadata); err != nil || out == "-" {
+		return err
+	}
+	return writeScreenshotFileResult(cmd, out, inFlatpak)
 }
 
 func writeRegionScreenshot(ctx context.Context, cmd *cobra.Command, pf *perfuncted.Session, rect image.Rectangle, out string, inFlatpak bool) error {
@@ -796,7 +827,7 @@ func writeWindowScreenshot(cmd *cobra.Command, pf *perfuncted.Session, selector 
 		}
 	}
 	if metadata != "" {
-		if err := writeWindowCaptureMetadata(cmd.Context(), capture, metadata); err != nil {
+		if err := writeCaptureMetadata(cmd.Context(), windowPNGMetadata(capture), metadata); err != nil {
 			return err
 		}
 	}
@@ -810,6 +841,16 @@ func writeWindowScreenshot(cmd *cobra.Command, pf *perfuncted.Session, selector 
 		return nil
 	}
 	return writeScreenshotFileResult(cmd, out, inFlatpak)
+}
+
+func windowPNGMetadata(capture screen.WindowCapture) screen.WindowCapture {
+	capture.PixelBounds = image.Rectangle{Max: capture.PixelBounds.Size()}
+	if capture.Provenance != nil {
+		provenance := *capture.Provenance
+		provenance.PixelBounds = capture.PixelBounds
+		capture.Provenance = &provenance
+	}
+	return capture
 }
 
 func writeScreenshotFileResult(cmd *cobra.Command, out string, inFlatpak bool) error {

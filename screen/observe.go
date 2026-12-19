@@ -2,6 +2,7 @@ package screen
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"image"
 	"slices"
@@ -14,15 +15,59 @@ import (
 // base; deltas refer to the previous delivered frame. Pixel crops, when
 // requested, are independently owned by the consumer.
 type ChangeFrame struct {
-	FrameID         uint64            `json:"frame_id"`
-	GeometryVersion uint64            `json:"geometry_version"`
-	BaseFrameID     *uint64           `json:"base_frame_id"`
-	Timestamp       time.Time         `json:"timestamp"`
-	ScreenRect      image.Rectangle   `json:"screen_rect"`
-	ImageBounds     image.Rectangle   `json:"image_bounds"`
-	DirtyRects      []image.Rectangle `json:"dirty_rects"`
-	FullFrame       bool              `json:"full_frame"`
-	Pixels          []image.Image     `json:"-"`
+	FrameID         uint64             `json:"frame_id"`
+	GeometryVersion uint64             `json:"geometry_version"`
+	BaseFrameID     *uint64            `json:"base_frame_id"`
+	Timestamp       time.Time          `json:"timestamp"`
+	ScreenRect      image.Rectangle    `json:"screen_rect"`
+	ImageBounds     image.Rectangle    `json:"image_bounds"`
+	DirtyRects      []image.Rectangle  `json:"dirty_rects"`
+	FullFrame       bool               `json:"full_frame"`
+	Pixels          []image.Image      `json:"-"`
+	StreamID        string             `json:"stream_id,omitempty"`
+	Provenance      *CaptureProvenance `json:"provenance,omitempty"`
+}
+
+// MappingAfter returns the recorded mapping for a full frame or a delta
+// applied to its immediately preceding reconstructed frame. The base must
+// come from the same stream and geometry version. Rebuild from a full frame
+// after a dropped delta. The returned mapping only describes captured pixels.
+func (f ChangeFrame) MappingAfter(base *ChangeFrame) (CaptureProvenance, error) {
+	if f.Provenance == nil || f.StreamID == "" || f.FrameID == 0 || f.GeometryVersion == 0 {
+		return CaptureProvenance{}, errCaptureMapping
+	}
+	m := *f.Provenance
+	if !m.valid() || m.DesktopRect != f.ScreenRect || m.PixelBounds != f.ImageBounds {
+		return CaptureProvenance{}, errCaptureMapping
+	}
+	if f.FullFrame && f.BaseFrameID == nil {
+		return m, nil
+	}
+	if !f.hasMappingBase(base, m) {
+		return CaptureProvenance{}, errCaptureMapping
+	}
+	return m, nil
+}
+
+func (f ChangeFrame) hasMappingBase(base *ChangeFrame, mapping CaptureProvenance) bool {
+	return !f.FullFrame && f.FrameID > 1 && f.BaseFrameID != nil && base != nil && base.Provenance != nil &&
+		base.FrameID == *f.BaseFrameID && base.FrameID == f.FrameID-1 &&
+		base.StreamID == f.StreamID && base.GeometryVersion == f.GeometryVersion &&
+		base.hasValidPredecessor() &&
+		base.Provenance.FrameID != 0 && base.ScreenRect == mapping.DesktopRect && base.ImageBounds == mapping.PixelBounds &&
+		base.Provenance.FrameID < mapping.FrameID && sameCaptureMapping(*base.Provenance, mapping)
+}
+
+func (f ChangeFrame) hasValidPredecessor() bool {
+	if f.FullFrame {
+		return f.BaseFrameID == nil
+	}
+	return f.FrameID > 1 && f.BaseFrameID != nil && *f.BaseFrameID == f.FrameID-1
+}
+
+func sameCaptureMapping(a, b CaptureProvenance) bool {
+	a.FrameID, b.FrameID = 0, 0
+	return a == b
 }
 
 // ObserveChanges polls a capture source and delivers each changed frame before
@@ -30,12 +75,15 @@ type ChangeFrame struct {
 // so a slow consumer can never receive a delta with a missing base. Each call
 // has its own reconstruction state. Capture sources return owned snapshots;
 // delivery is synchronous and must honor cancellation.
+//
+//nolint:gocyclo // Sampling, cancellation and delivery share the last accepted frame.
 func ObserveChanges(ctx context.Context, poll time.Duration, includePixels bool, sample func(context.Context) (Capture, error), deliver func(ChangeFrame) error) error {
 	if ctx == nil || poll <= 0 || sample == nil || deliver == nil {
 		return fmt.Errorf("screen: invalid observation arguments")
 	}
 	var previous Capture
 	var id, version uint64
+	var streamID string
 	borrowFrame := includePixels && contextutil.BorrowedScreenWatchFrame(ctx)
 	timer := time.NewTimer(poll)
 	timer.Stop()
@@ -56,6 +104,12 @@ func ObserveChanges(ctx context.Context, poll time.Duration, includePixels bool,
 			return err
 		}
 		if changed {
+			if frame.Provenance != nil {
+				if streamID == "" {
+					streamID = rand.Text()
+				}
+				frame.StreamID = streamID
+			}
 			if err := deliver(frame); err != nil {
 				return err
 			}
@@ -72,7 +126,7 @@ func ObserveChanges(ctx context.Context, poll time.Duration, includePixels bool,
 	return contextutil.ErrorWithCause(ctx)
 }
 
-func changeFrame(previous, current Capture, id, version uint64, includePixels, borrowFrame bool) (ChangeFrame, bool, error) {
+func changeFrame(previous, current Capture, id, version uint64, includePixels, borrowFrame bool) (ChangeFrame, bool, error) { //nolint:gocyclo // Full and delta frames share one geometry and ownership decision.
 	view, err := dirtyFrame(current.Image)
 	if err != nil {
 		return ChangeFrame{}, false, err
@@ -81,7 +135,10 @@ func changeFrame(previous, current Capture, id, version uint64, includePixels, b
 	if _, geometryErr := current.ScreenPoint(bounds.Min); geometryErr != nil {
 		return ChangeFrame{}, false, geometryErr
 	}
-	geometryChanged := id == 0 || current.ScreenRect != previous.ScreenRect || bounds != previous.Image.Bounds()
+	mapping, mapped := current.Provenance()
+	before, mappedBefore := previous.Provenance()
+	geometryChanged := id == 0 || current.ScreenRect != previous.ScreenRect || bounds != previous.Image.Bounds() ||
+		mapped != mappedBefore || (mapped && !sameCaptureMapping(before, mapping))
 	var dirty []image.Rectangle
 	var resync bool
 	if geometryChanged {
@@ -97,6 +154,9 @@ func changeFrame(previous, current Capture, id, version uint64, includePixels, b
 		return ChangeFrame{}, false, nil
 	}
 	frame := ChangeFrame{FrameID: id + 1, GeometryVersion: version, Timestamp: time.Now().UTC(), ScreenRect: current.ScreenRect, ImageBounds: bounds, FullFrame: full}
+	if mapped {
+		frame.Provenance = &mapping
+	}
 	if full {
 		frame.DirtyRects = []image.Rectangle{current.ScreenRect}
 		dirty = []image.Rectangle{bounds}

@@ -13,6 +13,7 @@ import (
 	"image/color"
 	"io"
 	"net"
+	"os"
 	"runtime"
 	"slices"
 	"strconv"
@@ -260,7 +261,10 @@ func OpenX11RootHash(ctx context.Context, display string) (*X11RootHash, error) 
 }
 
 func openX11RootCapture(ctx context.Context, display string) (*X11Backend, error) {
-	b := &X11Backend{}
+	if display == "" {
+		display = os.Getenv("DISPLAY")
+	}
+	b := &X11Backend{display: display}
 	conn, err := x11.OpenInlineRootWithSetup(ctx, display, func(conn *x11.XgbConnection) error {
 		if err := b.initRoot(conn); err != nil {
 			return err
@@ -314,7 +318,9 @@ func (b *X11Backend) compositeDrawableForRoot() (xproto.Drawable, func()) {
 // native Wayland surfaces require Wayland capture protocols or portals.
 type X11Backend struct {
 	conn               x11.Connection
+	display            string
 	root               xproto.Window
+	rootID             string
 	screen             *xproto.ScreenInfo
 	hasComposite       bool
 	activeAtom         xproto.Atom
@@ -334,7 +340,10 @@ func NewX11Backend(displayName string) (*X11Backend, error) {
 }
 
 func newX11BackendContext(ctx context.Context, displayName string) (*X11Backend, error) {
-	b := &X11Backend{}
+	if displayName == "" {
+		displayName = os.Getenv("DISPLAY")
+	}
+	b := &X11Backend{display: displayName}
 	conn, err := x11.OpenWithSetup(ctx, displayName, func(conn *x11.XgbConnection) error {
 		if err := b.initRoot(conn); err != nil {
 			return err
@@ -363,6 +372,7 @@ func (b *X11Backend) initRoot(conn *x11.XgbConnection) error {
 	}
 	b.screen = &xproto.ScreenInfo{Root: root.Root, WidthInPixels: root.Width, HeightInPixels: root.Height, RootDepth: root.Depth}
 	b.root = root.Root
+	b.rootID = fmt.Sprintf("root:%#x", root.Root)
 	return nil
 }
 
@@ -1004,6 +1014,12 @@ func (b *X11Backend) siblingPixmapVisibility(ctx context.Context, tree windowTre
 // CaptureDesktop captures the current X11 root geometry, not the dimensions
 // cached at connection setup. A resize during capture invalidates the sample.
 func (b *X11Backend) CaptureDesktop(ctx context.Context) (Capture, error) {
+	return b.CaptureRegion(ctx, image.Rectangle{})
+}
+
+// CaptureRegion captures from the root drawable and rejects an incomplete
+// region or a root resize observed during capture.
+func (b *X11Backend) CaptureRegion(ctx context.Context, requested image.Rectangle) (Capture, error) {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return Capture{}, err
@@ -1017,7 +1033,13 @@ func (b *X11Backend) CaptureDesktop(ctx context.Context) (Capture, error) {
 	if err != nil {
 		return Capture{}, err
 	}
-	img, err := b.Grab(ctx, rect)
+	if requested == (image.Rectangle{}) {
+		requested = rect
+	}
+	if requested.Empty() || !requested.In(rect) {
+		return Capture{}, fmt.Errorf("screen/x11: capture region lies outside the root drawable: %w", find.ErrUnverifiedCaptureGeometry)
+	}
+	img, err := b.Grab(ctx, requested)
 	if err != nil {
 		return Capture{}, err
 	}
@@ -1025,10 +1047,15 @@ func (b *X11Backend) CaptureDesktop(ctx context.Context) (Capture, error) {
 	if err != nil {
 		return Capture{}, err
 	}
-	if after != rect || img.Bounds().Size() != rect.Size() {
+	if after != rect || img.Bounds().Size() != requested.Size() {
 		return Capture{}, fmt.Errorf("screen/x11: root geometry changed during capture: %w", find.ErrUnverifiedCaptureGeometry)
 	}
-	return Capture{Image: img, ScreenRect: rect}, nil
+	bounds := img.Bounds()
+	return captureWithProvenance(img, CaptureProvenance{
+		DesktopRect: requested, CoordinateSpace: "x11-root-pixels", SessionID: b.display,
+		OutputID: b.rootID, FrameID: captureFrameSequence.Add(1),
+		SourceDesktop: requested, SourceFrame: bounds, SourcePixels: bounds, SourceScaleX: 1, SourceScaleY: 1,
+	})
 }
 
 // rootRect is called within an admitted X11 operation.

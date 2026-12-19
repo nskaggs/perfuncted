@@ -67,7 +67,8 @@ func (l *wlrCaptureLock) Unlock() { <-l.slot }
 
 // WlrScreencopyBackend captures pixels through wlr-screencopy.
 type WlrScreencopyBackend struct {
-	sock string
+	sock       string
+	swaySocket string
 	// ctxMu protects the connection, lastUsed, and cached capture buffer.
 	ctxMu        wlrCaptureLock
 	ctx          *wl.Context
@@ -91,10 +92,12 @@ type WlrScreencopyBackend struct {
 	normalTransform bool
 
 	// cached proxies
-	shm      *wl.Shm
-	output   *wlRawProxy
-	mgrProxy *wlRawProxy
-	desktop  wlrDesktopGeometry
+	shm            *wl.Shm
+	output         *wlRawProxy
+	mgrProxy       *wlRawProxy
+	desktop        wlrDesktopGeometry
+	swayLayout     []swayCaptureOutput
+	swayGeneration uint64
 
 	// Shared memory and its pool are reused while ctx and the frame layout
 	// stay the same.
@@ -211,6 +214,9 @@ func (b *WlrScreencopyBackend) withWlrContextContext(ctx context.Context, fn fun
 	defer func() {
 		b.healthMu.Lock()
 		defer b.healthMu.Unlock()
+		if errors.Is(result, errNoSwayMapping) {
+			return
+		}
 		b.needsReconnect = result != nil
 		if result != nil {
 			b.lastFailure = result.Error()
@@ -243,6 +249,12 @@ func (b *WlrScreencopyBackend) withWlrContextContext(ctx context.Context, fn fun
 	// pixels after the operation context has been canceled.
 	if fnErr == nil {
 		fnErr = operationCtx.Err()
+	}
+	if errors.Is(fnErr, errNoSwayMapping) && operationCtx.Err() == nil {
+		// Discovery made no capture requests and the cached connection can
+		// serve the image-only operation immediately.
+		b.lastUsed = time.Now()
+		return fnErr
 	}
 	if fnErr != nil {
 		b.retireConnection()
@@ -295,6 +307,7 @@ func (b *WlrScreencopyBackend) setupProxies(operationCtx context.Context, ctx *w
 	var outID, outVer uint32
 	b.desktop.registry = registry
 	b.desktop.outputs = make(map[uint32]struct{})
+	b.desktop.outputVersions = make(map[uint32]uint32)
 
 	registry.SetGlobalHandler(func(ev wl.GlobalEvent) {
 		switch ev.Interface {
@@ -303,6 +316,7 @@ func (b *WlrScreencopyBackend) setupProxies(operationCtx context.Context, ctx *w
 			mgrVer = ev.Version
 		case "wl_output":
 			b.desktop.addOutput(ev.Name)
+			b.desktop.outputVersions[ev.Name] = ev.Version
 			if outID == 0 {
 				outID = ev.Name
 				outVer = ev.Version
@@ -379,7 +393,22 @@ func (b *WlrScreencopyBackend) applyOutputEvent(opcode uint32, data []byte) {
 				b.desktop.version++
 			}
 		}
+	case 4: // name
+		if name := wlrOutputName(data); name != "" && name != b.desktop.name {
+			b.desktop.name = name
+			b.desktop.version++
+		}
 	}
+}
+
+func wlrOutputName(data []byte) string {
+	if len(data) >= 5 {
+		n := uint64(wl.Uint32(data))
+		if n > 1 && n <= uint64(len(data)-4) && data[3+n] == 0 {
+			return string(data[4 : 3+n])
+		}
+	}
+	return ""
 }
 
 // captureFrame handles the shared frame capture lifecycle: create frame proxy,
@@ -421,6 +450,7 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 			return fmt.Errorf("screen/wlr: required screencopy protocol proxies unavailable")
 		}
 		var geometryVersion uint64
+		captureProxy, captureDesktop := b.output, &b.desktop
 		region := image.Rectangle{}
 		verifyDesktop := geometry != nil && geometry.region.Empty()
 		if geometry != nil && !verifyDesktop {
@@ -432,10 +462,35 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 			geometry.region = region
 			geometry.regionScale = 1
 		} else if verifyDesktop {
+			if geometry.provenance {
+				geometry.swaySocket = b.swayCaptureSocket(wlctx)
+				if geometry.swaySocket == "" && !geometry.singleOutput {
+					return errNoSwayMapping
+				}
+			}
 			var err error
 			geometryVersion, err = b.prepareOutputGeometry(operationCtx, wlctx, geometry.singleOutput)
 			if err != nil {
 				return err
+			}
+			if geometry.swaySocket != "" {
+				geometry.swayLayout, err = readSwayOutputs(operationCtx, wlctx, geometry.swaySocket)
+				if err != nil {
+					return err
+				}
+				geometry.swayOutput, err = selectSwayCaptureOutput(geometry.swayLayout, geometry.requested)
+				if err != nil {
+					return err
+				}
+				if geometry.swayOutput.Name != b.desktop.name {
+					var release func()
+					captureProxy, captureDesktop, release, err = b.bindSwayCaptureOutput(operationCtx, wlctx, geometry.swayOutput.Name, cleanupContext)
+					if err != nil {
+						return err
+					}
+					defer release()
+					geometryVersion = captureDesktop.version
+				}
 			}
 			if !geometry.verifiedRegion.Empty() {
 				region, geometry.regionScale = b.directDesktopRegion(geometry.verifiedRegion)
@@ -459,7 +514,7 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 
 		var requestErr error
 		if region.Empty() {
-			requestErr = wlSendCaptureOutput(operationCtx, wlctx, b.mgrProxy.ID(), 1, b.output.ID(), frameProxy.ID())
+			requestErr = wlSendCaptureOutput(operationCtx, wlctx, b.mgrProxy.ID(), 1, captureProxy.ID(), frameProxy.ID())
 		} else {
 			requestErr = sendWaylandRequest(operationCtx, wlctx, b.mgrProxy.ID(), 1, wlUint32Payload(
 				frameProxy.ID(), 1, b.output.ID(), uint32(region.Min.X), uint32(region.Min.Y),
@@ -585,6 +640,9 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 		} else if verifyDesktop {
 			if err := wlctx.RoundTripContext(operationCtx); err != nil {
 				return fmt.Errorf("screen/wlr: verify output geometry: %w", err)
+			}
+			if geometry.swaySocket != "" {
+				return b.finishSwayCapture(operationCtx, wlctx, captureDesktop, geometry, geometryVersion, pixels, bi, yInverted, fn)
 			}
 			rect, err := b.desktop.captureRectangle(geometryVersion, bi, yInverted)
 			if err != nil {
@@ -935,7 +993,8 @@ func (b *WlrScreencopyBackend) retireConnection() {
 	b.cachedPool = nil
 	b.output = nil
 	b.mgrProxy = nil
-	b.desktop = wlrDesktopGeometry{}
+	b.desktop = wlrDesktopGeometry{version: b.desktop.version + 1}
+	b.swayLayout = nil
 	b.pW, b.pH, b.scale = 0, 0, 0
 	b.normalTransform = false
 }

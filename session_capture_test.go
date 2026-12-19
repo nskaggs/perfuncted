@@ -763,6 +763,21 @@ func TestCaptureWindowRejectsClippedCapture(t *testing.T) {
 	}
 }
 
+func TestCaptureWindowRejectsSwayImageWithoutCoverageEvidence(t *testing.T) {
+	info := window.Info{NativeID: "195", Backend: "sway", SessionID: "test-compositor", Title: "Editor", X: 1, Y: 2, W: 40, H: 32}
+	session, _ := windowCaptureFixture(t, info, func(_ context.Context, rect image.Rectangle) (image.Image, error) {
+		// A partially clipped 2x image may retain a uniform 1.5x ratio.
+		return image.NewRGBA(image.Rect(0, 0, rect.Dx()*3/2, rect.Dy()*3/2)), nil
+	})
+	target, err := session.windows.Find(t.Context(), window.Match{TitleExact: info.Title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.screen.CaptureWindow(t.Context(), target); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("accepted Sway pixels without coverage evidence: %v", err)
+	}
+}
+
 func TestCaptureWindowRejectsMinimizedAndMissingGeometryBeforeCapture(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -2292,9 +2307,6 @@ func TestCapturedInputRejectsStaleOrUnsupportedTarget(t *testing.T) {
 	if err != nil || point != (image.Pt(25, 36)) {
 		t.Fatalf("point=%v err=%v", point, err)
 	}
-	if err := checkCapturedWindow(capture, info); err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
 		name   string
 		change func(*window.Info)
@@ -2316,6 +2328,24 @@ func TestCapturedInputRejectsStaleOrUnsupportedTarget(t *testing.T) {
 	}
 	if _, err := capturedInputPoint(capture, image.Pt(100, 80)); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("out of bounds: %v", err)
+	}
+	capture.Provenance = &screen.CaptureProvenance{
+		DesktopRect: capture.ScreenRect, PixelBounds: capture.PixelBounds, CoordinateSpace: capture.InputMapping.Space, FrameNamespace: "test-capture", FrameID: 1,
+		SourceDesktop: capture.ScreenRect, SourceFrame: capture.PixelBounds, SourcePixels: capture.PixelBounds, SourceScaleX: 1, SourceScaleY: 1,
+	}
+	if point, err := capturedInputPoint(capture, image.Pt(5, 6)); err != nil || point != image.Pt(25, 36) {
+		t.Fatalf("consistent provenance: %v, %v", point, err)
+	}
+	capture.Provenance.CoordinateSpace = "wayland-logical"
+	if _, err := capturedInputPoint(capture, image.Pt(5, 6)); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("conflicting coordinate space: %v", err)
+	}
+	capture.Provenance.CoordinateSpace = capture.InputMapping.Space
+	capture.Provenance.SourceScaleX = 2
+	capture.Provenance.SourceFrame.Max.X *= 2
+	capture.Provenance.SourcePixels = capture.Provenance.SourceFrame
+	if _, err := capturedInputPoint(capture, image.Pt(5, 6)); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("conflicting sampling transform: %v", err)
 	}
 	capture.InputMapping = nil
 	if _, err := capturedInputPoint(capture, image.Point{}); !errors.Is(err, ErrUnsupported) {
@@ -2398,5 +2428,19 @@ func TestCaptureWindowBackgroundKWinFrame(t *testing.T) {
 				t.Fatalf("unexpected frame metadata: %+v", result)
 			}
 		})
+	}
+}
+
+func TestSwayWindowCaptureRequiresSameSessionMapping(t *testing.T) {
+	target := window.Info{Backend: "sway", SessionID: "selected-sway"}
+	provenance := screen.CaptureProvenance{SessionID: target.SessionID}
+	if mapping, err := windowCaptureProvenance(provenance, true, target); err != nil || mapping == nil {
+		t.Fatalf("same-session capture: %v, %v", mapping, err)
+	}
+	for _, session := range []string{"", "another-sway"} {
+		provenance.SessionID = session
+		if mapping, err := windowCaptureProvenance(provenance, true, target); mapping != nil || !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("source session %q: %v, %v", session, mapping, err)
+		}
 	}
 }

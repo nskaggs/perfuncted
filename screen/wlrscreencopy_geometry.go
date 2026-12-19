@@ -18,9 +18,11 @@ type wlrDesktopGeometry struct {
 	registry          *wl.Registry
 	manager, selected uint32
 	outputs           map[uint32]struct{}
+	outputVersions    map[uint32]uint32
 	bound             bool
 	position, size    image.Point
 	hasPosition       bool
+	name              string
 	version           uint64
 }
 
@@ -37,6 +39,7 @@ func (g *wlrDesktopGeometry) removeGlobal(name uint32) {
 	}
 	if _, exists := g.outputs[name]; exists {
 		delete(g.outputs, name)
+		delete(g.outputVersions, name)
 		g.version++
 	}
 }
@@ -95,6 +98,12 @@ type wlrCaptureGeometry struct {
 	region         image.Rectangle
 	regionScale    uint32
 	verifiedRegion image.Rectangle
+	provenance     bool
+	requested      image.Rectangle
+	swaySocket     string
+	swayOutput     swayCaptureOutput
+	swayLayout     []swayCaptureOutput
+	generation     uint64
 }
 
 // directDesktopRegion runs after the xdg-output geometry round trip. The
@@ -178,16 +187,48 @@ func (g *wlrDesktopGeometry) captureRectangle(version uint64, buffer bufInfo, yI
 // logical coordinates. A single output image cannot represent a multi-output
 // desktop.
 func (b *WlrScreencopyBackend) CaptureDesktop(ctx context.Context) (Capture, error) {
+	return b.captureMappedOutput(ctx, true, image.Rectangle{})
+}
+
+// CaptureRegion captures a verified Sway output region. Other wlroots
+// compositors still provide their legacy image-only region capture.
+func (b *WlrScreencopyBackend) CaptureRegion(ctx context.Context, rect image.Rectangle) (Capture, error) {
+	result, err := b.captureMappedOutput(ctx, false, rect)
+	if errors.Is(err, errNoSwayMapping) {
+		img, grabErr := b.Grab(ctx, rect)
+		return Capture{Image: img, ScreenRect: rect}, grabErr
+	}
+	if err != nil {
+		return Capture{}, err
+	}
+	if rect == result.ScreenRect {
+		return result, nil
+	}
+	return result.CropDesktop(rect)
+}
+
+func (b *WlrScreencopyBackend) captureMappedOutput(ctx context.Context, singleOutput bool, rect image.Rectangle) (Capture, error) {
 	var result Capture
-	geometry := wlrCaptureGeometry{singleOutput: true}
+	geometry := wlrCaptureGeometry{singleOutput: singleOutput, provenance: true, requested: rect}
 	buffer := contextutil.ScreenWatchCaptureBuffer(ctx)
 	err := b.captureOutput(ctx, &geometry, func(pixels []byte, bi bufInfo) error {
-		result.Image = decodeBGRAInto(pixels, int(bi.width), int(bi.height), int(bi.stride), buffer)
-		return nil
+		var err error
+		result.Image, err = decodeSwayOutput(contextutil.Default(ctx), pixels, bi, geometry.swayOutput.Transform, buffer)
+		return err
 	})
 	if err != nil {
 		return Capture{}, err
 	}
 	result.ScreenRect = geometry.outputRect
+	if geometry.swaySocket != "" {
+		bounds := result.Image.Bounds()
+		output := geometry.swayOutput
+		return captureWithProvenance(result.Image, CaptureProvenance{
+			DesktopRect: result.ScreenRect, CoordinateSpace: "wayland-logical",
+			SessionID: output.SessionID, OutputID: output.Name, Generation: geometry.generation, FrameID: captureFrameSequence.Add(1),
+			OutputTransform: output.Transform, SourceDesktop: result.ScreenRect,
+			SourceFrame: bounds, SourcePixels: bounds, SourceScaleX: output.Scale, SourceScaleY: output.Scale,
+		})
+	}
 	return result, nil
 }

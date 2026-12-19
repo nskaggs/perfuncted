@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/nskaggs/perfuncted/v2/internal/capability"
-	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	"image"
 	"math/bits"
 
+	"github.com/nskaggs/perfuncted/v2/internal/capability"
+	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
 )
 
@@ -18,6 +18,7 @@ import (
 type Capture struct {
 	Image      image.Image
 	ScreenRect image.Rectangle
+	evidence   *captureEvidence
 }
 
 // WindowCaptureMode identifies how a window capture obtains its pixels.
@@ -80,6 +81,7 @@ type WindowCapture struct {
 	GeometrySource string              `json:"geometry_source"`
 	Occlusion      string              `json:"occlusion"`
 	InputMapping   *WindowInputMapping `json:"input_mapping,omitempty"`
+	Provenance     *CaptureProvenance  `json:"provenance,omitempty"`
 }
 
 // WindowInputMapping records the desktop coordinate space and observed
@@ -90,24 +92,24 @@ type WindowInputMapping struct {
 	Class   string `json:"class,omitempty"`
 }
 
-// ReportsDownscale reports whether the capture is smaller than the region it represents.
-//
-// It is always false, and that is the point. A capture smaller than its region is either
-// a downscale or a region clipped on both axes by the same proportion, and the two
-// preserve the same aspect ratio, so the bounds cannot separate them. Telling them apart
-// needs the scale the backend applied, and the screenshot interface reports only an
-// image, so nothing here can know which happened. Rather than record a provenance no
-// caller can supply, a capture smaller than its region is refused in both directions.
-// When the backend interface can report the scale it applied, this can distinguish a
-// genuine downscale from a clipped capture instead of refusing both.
+// ReportsDownscale reports a smaller raster only when the capture has
+// independently established coverage of the entire desktop rectangle.
 func (c Capture) ReportsDownscale() bool {
-	return false
+	m, ok := c.Provenance()
+	return ok && (m.PixelBounds.Dx() < m.DesktopRect.Dx() || m.PixelBounds.Dy() < m.DesktopRect.Dy())
 }
 
 // ScreenPoint maps a point in Image coordinates to the corresponding desktop
 // coordinate. The point identifies an image pixel, so the result is always
 // inside ScreenRect rather than at its exclusive maximum edge.
 func (c Capture) ScreenPoint(pixel image.Point) (image.Point, error) {
+	if c.evidence != nil {
+		m, ok := c.Provenance()
+		if !ok {
+			return image.Point{}, errCaptureMapping
+		}
+		return m.DesktopPoint(pixel)
+	}
 	if util.IsNil(c.Image) {
 		return image.Point{}, fmt.Errorf("perfuncted: capture has no image: %w", capability.ErrInvalidArgument)
 	}
@@ -117,6 +119,12 @@ func (c Capture) ScreenPoint(pixel image.Point) (image.Point, error) {
 // RecordedScreenPoint maps a captured pixel to its recorded screen coordinate. It
 // also works on metadata read from JSON. The result is not input authority.
 func (c WindowCapture) RecordedScreenPoint(pixel image.Point) (image.Point, error) {
+	if c.Provenance != nil {
+		if c.Provenance.DesktopRect != c.ScreenRect || c.Provenance.PixelBounds != c.PixelBounds {
+			return image.Point{}, errCaptureMapping
+		}
+		return c.Provenance.DesktopPoint(pixel)
+	}
 	return mapCapturePoint(c.PixelBounds, c.ScreenRect, pixel)
 }
 
@@ -169,4 +177,10 @@ func mapCapturePoint(imageBounds, screenRect image.Rectangle, pixel image.Point)
 // Backends that cannot attest this mapping must not implement it.
 type DesktopCapturer interface {
 	CaptureDesktop(context.Context) (Capture, error)
+}
+
+// RegionCapturer can provide an attested capture for a desktop rectangle.
+// Consumers that require a mapping must check Capture.Provenance.
+type RegionCapturer interface {
+	CaptureRegion(context.Context, image.Rectangle) (Capture, error)
 }

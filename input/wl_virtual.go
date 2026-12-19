@@ -134,7 +134,7 @@ func (b *WlVirtualBackend) applyOutputScale(scale uint32) {
 }
 
 // NewWlVirtualBackend connects to sock and initialises virtual pointer and keyboard.
-// The output dimensions are probed from the first wl_output advertised.
+// Logical layout is used when the compositor exposes it.
 func NewWlVirtualBackend(sock string) (*WlVirtualBackend, error) {
 	return NewWlVirtualBackendContext(context.Background(), sock)
 }
@@ -269,12 +269,13 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 
 		// Bind wl_output to read dimensions.
 		outputBound := false
-		if pointerOnly && outputs > 1 && hasLogicalLayout {
+		if outputs > 0 && hasLogicalLayout {
 			var err error
 			requests, b.layout, err = output.AppendWaylandPointerLayout(cancel, s, globals, requests)
 			if err != nil {
 				return err
 			}
+			outputBound = true
 		} else if outID != 0 {
 			outProxy := &wl.RawProxy{}
 			wlctx.Register(outProxy)
@@ -331,7 +332,7 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 			}
 			return nil
 		}
-		if writeErr := wlctx.WriteMsgContext(cancel, buf[:], nil); writeErr != nil {
+		if writeErr := wlctx.WriteMsgContext(cancel, append(requests, buf[:]...), nil); writeErr != nil {
 			return fmt.Errorf("input/wl-virtual: create virtual pointer: %w", writeErr)
 		}
 

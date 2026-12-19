@@ -185,10 +185,17 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Screenshotter, err
 	}
 
 	wlr := func() (Screenshotter, error) {
+		var backend *WlrScreencopyBackend
+		var err error
 		if !kwinDiscovery && registry != nil {
-			return wlrScreencopyFromRegistry(socket, registry)
+			backend, err = wlrScreencopyFromRegistry(socket, registry)
+		} else {
+			backend, err = NewWlrScreencopyBackendForSocketContext(ctx, socket)
 		}
-		return NewWlrScreencopyBackendForSocketContext(ctx, socket)
+		if err == nil {
+			backend.swaySocket = rt.Get("SWAYSOCK")
+		}
+		return backend, err
 	}
 	ext := func() (Screenshotter, error) {
 		if !kwinDiscovery && registry != nil {

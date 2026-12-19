@@ -24,19 +24,25 @@ func (b *GnomeNativeScreenBackend) GrabVerified(ctx context.Context, rect image.
 	if rect.Empty() {
 		return result, fmt.Errorf("screen/gnome-native: verified capture requires nonempty rectangle")
 	}
-	return b.grabVerified(ctx, rect)
+	frame, err := b.captureNativeRegion(ctx, rect, true)
+	if err != nil {
+		return result, err
+	}
+	return find.VerifiedTemplateCapture{Image: frame.Image, DesktopRect: frame.ScreenRect,
+		PixelScale: int(frame.evidence.mapping.SourceScaleX)}, nil
 }
 
 // CaptureDesktop returns the full desktop and its native coordinate mapping.
 func (b *GnomeNativeScreenBackend) CaptureDesktop(ctx context.Context) (Capture, error) {
-	verified, err := b.grabVerified(ctx, image.Rectangle{})
-	if err != nil {
-		return Capture{}, err
-	}
-	return Capture{Image: verified.Image, ScreenRect: verified.DesktopRect}, nil
+	return b.CaptureRegion(ctx, image.Rectangle{})
 }
 
-func (b *GnomeNativeScreenBackend) grabVerified(ctx context.Context, rect image.Rectangle) (result find.VerifiedTemplateCapture, retErr error) { //nolint:gocyclo // Keep transport cleanup and geometry validation in one capture transaction.
+// CaptureRegion preserves the raster and the scale attested by GNOME Shell.
+func (b *GnomeNativeScreenBackend) CaptureRegion(ctx context.Context, rect image.Rectangle) (Capture, error) {
+	return b.captureNativeRegion(ctx, rect, false)
+}
+
+func (b *GnomeNativeScreenBackend) captureNativeRegion(ctx context.Context, rect image.Rectangle, integral bool) (result Capture, retErr error) { //nolint:gocyclo // Keep transport cleanup and geometry validation in one capture transaction.
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return result, err
@@ -54,7 +60,7 @@ func (b *GnomeNativeScreenBackend) grabVerified(ctx context.Context, rect image.
 	defer func() {
 		if closeErr := file.Close(); closeErr != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("screen/gnome-native: close verified transport: %w", closeErr))
-			result = find.VerifiedTemplateCapture{}
+			result = Capture{}
 		}
 	}()
 	var captured gnomebridge.ScreenCapture
@@ -81,14 +87,12 @@ func (b *GnomeNativeScreenBackend) grabVerified(ctx context.Context, rect image.
 	// The compositor's stage capture scale is independent of the requested
 	// PNG dimensions. A partial capture could otherwise look like a lower
 	// apparent image scale after normalization.
-	if math.IsNaN(captured.Scale) || math.IsInf(captured.Scale, 0) ||
-		captured.Scale < 1 || captured.Scale > math.MaxInt32 || math.Trunc(captured.Scale) != captured.Scale {
-		return result, fmt.Errorf("screen/gnome-native: unsupported or unverified screenshot scale %g: %w", captured.Scale, find.ErrUnverifiedCaptureGeometry)
+	scale := captured.Scale
+	if math.IsNaN(scale) || math.IsInf(scale, 0) || scale < 1 || scale > math.MaxInt32 || integral && math.Trunc(scale) != scale {
+		return result, fmt.Errorf("screen/gnome-native: unsupported or unverified screenshot scale %g: %w", scale, find.ErrUnverifiedCaptureGeometry)
 	}
-	scale := int(captured.Scale)
-	maxInt := int(^uint(0) >> 1)
-	if rect.Dx() > maxInt/scale || rect.Dy() > maxInt/scale ||
-		int(captured.PixelWidth) != rect.Dx()*scale || int(captured.PixelHeight) != rect.Dy()*scale {
+	if math.Round(float64(rect.Dx())*scale) != float64(captured.PixelWidth) ||
+		math.Round(float64(rect.Dy())*scale) != float64(captured.PixelHeight) {
 		return result, fmt.Errorf("screen/gnome-native: actual pixel geometry does not cover requested region: %w", find.ErrUnverifiedCaptureGeometry)
 	}
 	if _, seekErr := file.Seek(0, 0); seekErr != nil {
@@ -102,5 +106,5 @@ func (b *GnomeNativeScreenBackend) grabVerified(ctx context.Context, rect image.
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	return find.VerifiedTemplateCapture{Image: pixels, DesktopRect: rect, PixelScale: scale}, nil
+	return mappedCapture(pixels, rect, "wayland-logical", scale)
 }
