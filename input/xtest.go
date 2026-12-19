@@ -1268,7 +1268,9 @@ func (b *XTestBackend) MouseClickCurrent(ctx context.Context, button int) error 
 // MouseClickWindow checks that the destination is inside the target window's
 // X11 input tree before moving and again before pressing. check revalidates
 // the caller's target and geometry before each check. X11 observation and
-// dispatch are separate requests, so this is not a pointer or focus lock.
+// dispatch are separate requests. A core or XI2 grab can route the press
+// away from the observed target; successful XTEST dispatch does not confirm
+// recipient delivery.
 func (b *XTestBackend) MouseClickWindow(ctx context.Context, id string, x, y, button int, check func(context.Context) error) error {
 	target, err := strconv.ParseUint(id, 10, 32)
 	if err != nil || target == 0 || x < 0 || y < 0 || x > 32767 || y > 32767 || check == nil {

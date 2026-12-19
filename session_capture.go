@@ -374,8 +374,9 @@ func (w *Window) Capture() (screen.WindowCapture, error) {
 // ClickCaptured clicks an image pixel from a visible window capture, after
 // checking the original window identity, geometry and current pointer target.
 // Native X11 capture and XTEST input are required. The window must already be
-// active, and the pixel must currently reach its client area. This is a guarded
-// dispatch, not an atomic desktop lock or proof of an application effect.
+// active, and the pixel must be inside the observed client input tree.
+// X11 grabs may route the click elsewhere. A successful call confirms XTEST
+// dispatch only. Use this operation where the desktop input route is known.
 func (w *Window) ClickCaptured(capture screen.WindowCapture, pixel image.Point, button int) (result error) {
 	if w == nil || w.state == nil || w.state.id.session == nil {
 		return ErrNilSession
