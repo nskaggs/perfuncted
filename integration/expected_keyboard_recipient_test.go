@@ -227,10 +227,19 @@ func TestExpectedKeyboardX11CoreFocus(t *testing.T) {
 		swapX11HeldKeyMapping(t, conn, held, 'b')
 	}
 	t.Run("held-letter-becomes-modifier", func(t *testing.T) {
-		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, "b", 'b', 0xffe1, "aA")
+		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, "b", 'b', 0xffe1, perfuncted.Type("aA"))
 	})
 	t.Run("held-modifier-becomes-letter", func(t *testing.T) {
-		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, "shift", 0xffe1, 'c', "ac")
+		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, "shift", 0xffe1, 'c', perfuncted.Type("ac"))
+	})
+	t.Run("shortcut-with-held-primary", func(t *testing.T) {
+		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, "b", 'b', 'b', perfuncted.SendKeys("{ctrl+b}"))
+	})
+	t.Run("shortcut-with-remapped-held-primary", func(t *testing.T) {
+		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, "b", 'b', 'c', perfuncted.SendKeys("{ctrl+c}"))
+	})
+	t.Run("shortcut-with-remapped-held-modifier", func(t *testing.T) {
+		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, "b", 'b', 0xffe1, perfuncted.SendKeys("{shift+a}"))
 	})
 }
 
@@ -260,7 +269,7 @@ func swapX11HeldKeyMapping(t *testing.T, conn *xgb.Conn, held xproto.Keycode, re
 	t.Fatalf("replacement keysym %#x was not present in the keymap", replacement)
 }
 
-func assertX11LayoutRoleCollision(t *testing.T, conn *xgb.Conn, receiver *perfuncted.Window, controls perfuncted.InputBundle, id uint64, key string, original, replacement xproto.Keysym, literal string) {
+func assertX11LayoutRoleCollision(t *testing.T, conn *xgb.Conn, receiver *perfuncted.Window, controls perfuncted.InputBundle, id uint64, key string, original, replacement xproto.Keysym, action perfuncted.Step) {
 	t.Helper()
 	assertX11KeyboardDelivery(t, conn, id, 0)
 	if err := controls.KeyDown(key); err != nil {
@@ -273,25 +282,31 @@ func assertX11LayoutRoleCollision(t *testing.T, conn *xgb.Conn, receiver *perfun
 		t.Fatalf("recipient did not observe held %s: %T %+v (%v)", key, event, event, err)
 	}
 	code := press.Detail
-	swapX11HeldKeyMapping(t, conn, code, replacement)
+	if replacement != original {
+		swapX11HeldKeyMapping(t, conn, code, replacement)
+	}
 	released := false
 	defer func() {
 		if !released {
 			_ = controls.KeyUp(key)
 		}
-		swapX11HeldKeyMapping(t, conn, code, original)
+		if replacement != original {
+			swapX11HeldKeyMapping(t, conn, code, original)
+		}
 	}()
 
-	dispatchErr := receiver.WithContext(t.Context()).DoActive(perfuncted.Type(literal))
+	dispatchErr := receiver.WithContext(t.Context()).DoActive(action)
 	var step *perfuncted.StepError
 	if !errors.As(dispatchErr, &step) || step.MayHaveDispatched {
-		t.Errorf("expected remapped %s hold to reject %q before dispatch: %v", key, literal, dispatchErr)
+		t.Errorf("expected held %s to reject the action before dispatch: %v", key, dispatchErr)
 	}
 	state, queryErr := xproto.QueryKeymap(conn).Reply()
 	if queryErr != nil || state == nil || state.Keys[code/8]&(1<<(code%8)) == 0 {
-		t.Errorf("rejected literal changed the physical %s hold: %v", key, queryErr)
+		t.Errorf("rejected action changed the physical %s hold: %v", key, queryErr)
 	}
-	assertX11KeyboardDelivery(t, conn, id, 0)
+	t.Run("no-input", func(t *testing.T) {
+		assertX11KeyboardDelivery(t, conn, id, 0)
+	})
 	if err := controls.KeyUp(key); err != nil {
 		t.Fatal(err)
 	}

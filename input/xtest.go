@@ -643,7 +643,8 @@ func (b *XTestBackend) typeContext(ctx context.Context, s string) error { //noli
 	// Validate the entire logical command before producing its first XTEST
 	// event. A missing keysym at the tail must not partially type the prefix.
 	var modifierCodes [4]xproto.Keycode
-	checkHeld := b.persistent.active || contextutil.KeyboardDispatchGuard(ctx) != nil
+	guarded := contextutil.KeyboardDispatchGuard(ctx) != nil
+	checkHeld := b.persistent.active || guarded
 	for _, a := range actions {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -654,11 +655,18 @@ func (b *XTestBackend) typeContext(ctx context.Context, s string) error { //noli
 			}
 		}
 		if a.key != "" {
-			if _, err := b.keycodeFor(a.key); err != nil {
+			primary, err := b.keycodeFor(a.key)
+			if err != nil {
 				return err
 			}
-			if _, err := b.temporaryModifierKeycodes(modifierCodes[:0], a.modifiers); err != nil {
+			required, err := b.temporaryModifierKeycodes(modifierCodes[:0], a.modifiers)
+			if err != nil {
 				return err
+			}
+			if guarded {
+				if err := b.rejectHeldShortcutKeys(primary, required); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -683,6 +691,22 @@ func (b *XTestBackend) typeContext(ctx context.Context, s string) error { //noli
 			}
 		} else if err := b.typeAction(ctx, a); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func (b *XTestBackend) rejectHeldShortcutKeys(primary xproto.Keycode, modifiers []xproto.Keycode) error {
+	b.heldMu.Lock()
+	defer b.heldMu.Unlock()
+	if b.heldKeys[primary] || b.heldMods[primary] {
+		return fmt.Errorf("input/xtest: shortcut keycode %d is already held", primary)
+	}
+	for _, mod := range modifiers {
+		// A caller's existing modifier can be reused without releasing it.
+		// A held ordinary key remapped to a modifier cannot be borrowed.
+		if b.heldKeys[mod] {
+			return fmt.Errorf("input/xtest: shortcut modifier keycode %d is already held as a key", mod)
 		}
 	}
 	return nil
