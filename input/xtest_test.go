@@ -25,7 +25,7 @@ func TestXTestInternalDispatchRejectsCanceledOperationsBeforeX11Access(t *testin
 		{"pointer movement", func() error { return backend.mouseMove(ctx, 12, 34, true) }},
 		{"button event", func() error { return backend.mouseButton(ctx, xproto.ButtonPress, 1) }},
 		{"scroll", func() error { return backend.scroll(ctx, 4, 1) }},
-		{"text preflight", func() error { return backend.validateTextKeysyms(ctx, "a", true) }},
+		{"text preflight", func() error { return backend.validateTextKeysyms(ctx, "a", true, false) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := tc.run(); !errors.Is(err, context.Canceled) {

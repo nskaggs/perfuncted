@@ -224,7 +224,14 @@ func TestExpectedKeyboardX11CoreFocus(t *testing.T) {
 		} else if release, ok := event.(xproto.KeyReleaseEvent); !ok || release.Event != xproto.Window(first) || release.Detail != held {
 			t.Fatalf("recipient did not observe explicit release of b: %T %+v", event, event)
 		}
+		swapX11HeldKeyMapping(t, conn, held, 'b')
 	}
+	t.Run("held-letter-becomes-modifier", func(t *testing.T) {
+		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, "b", 'b', 0xffe1, "aA")
+	})
+	t.Run("held-modifier-becomes-letter", func(t *testing.T) {
+		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, "shift", 0xffe1, 'c', "ac")
+	})
 }
 
 func swapX11HeldKeyMapping(t *testing.T, conn *xgb.Conn, held xproto.Keycode, replacement xproto.Keysym) {
@@ -251,4 +258,48 @@ func swapX11HeldKeyMapping(t *testing.T, conn *xgb.Conn, held xproto.Keycode, re
 		return
 	}
 	t.Fatalf("replacement keysym %#x was not present in the keymap", replacement)
+}
+
+func assertX11LayoutRoleCollision(t *testing.T, conn *xgb.Conn, receiver *perfuncted.Window, controls perfuncted.InputBundle, id uint64, key string, original, replacement xproto.Keysym, literal string) {
+	t.Helper()
+	assertX11KeyboardDelivery(t, conn, id, 0)
+	if err := controls.KeyDown(key); err != nil {
+		t.Fatal(err)
+	}
+	conn.Sync()
+	event, err := conn.PollForEvent()
+	press, ok := event.(xproto.KeyPressEvent)
+	if err != nil || !ok || press.Event != xproto.Window(id) {
+		t.Fatalf("recipient did not observe held %s: %T %+v (%v)", key, event, event, err)
+	}
+	code := press.Detail
+	swapX11HeldKeyMapping(t, conn, code, replacement)
+	released := false
+	defer func() {
+		if !released {
+			_ = controls.KeyUp(key)
+		}
+		swapX11HeldKeyMapping(t, conn, code, original)
+	}()
+
+	dispatchErr := receiver.WithContext(t.Context()).DoActive(perfuncted.Type(literal))
+	var step *perfuncted.StepError
+	if !errors.As(dispatchErr, &step) || step.MayHaveDispatched {
+		t.Errorf("expected remapped %s hold to reject %q before dispatch: %v", key, literal, dispatchErr)
+	}
+	state, queryErr := xproto.QueryKeymap(conn).Reply()
+	if queryErr != nil || state == nil || state.Keys[code/8]&(1<<(code%8)) == 0 {
+		t.Errorf("rejected literal changed the physical %s hold: %v", key, queryErr)
+	}
+	assertX11KeyboardDelivery(t, conn, id, 0)
+	if err := controls.KeyUp(key); err != nil {
+		t.Fatal(err)
+	}
+	released = true
+	conn.Sync()
+	event, err = conn.PollForEvent()
+	release, ok := event.(xproto.KeyReleaseEvent)
+	if err != nil || !ok || release.Event != xproto.Window(id) || release.Detail != code {
+		t.Fatalf("recipient did not observe explicit release at original %s keycode %d: %T %+v (%v)", key, code, event, event, err)
+	}
 }
