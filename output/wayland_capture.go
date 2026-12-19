@@ -68,7 +68,10 @@ func (l *WaylandLister) captureGeometry(region image.Rectangle) WaylandCaptureGe
 		}
 		return WaylandCaptureGeometry{}
 	}
-	o := l.outputs[0]
+	return l.singleOutputCaptureGeometry(l.outputs[0])
+}
+
+func (l *WaylandLister) singleOutputCaptureGeometry(o *waylandOutput) WaylandCaptureGeometry {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	info := o.info.snapshot()
