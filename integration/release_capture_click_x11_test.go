@@ -120,7 +120,9 @@ func certifyReleaseCaptureClickX11(t *testing.T, ctx context.Context, s *suite, 
 	click := []string{"click", "--capture", metadata,
 		"--x", strconv.Itoa(int(origin.DstX) + x - next.ScreenRect.Min.X),
 		"--y", strconv.Itoa(int(origin.DstY) + y - next.ScreenRect.Min.Y)}
-	run(click...)
+	if out := run(click...); !strings.Contains(string(out), "XTEST click dispatched for window capture "+id+" at pixel ") {
+		t.Fatalf("captured-click dispatch receipt: %s", out)
+	}
 	// A server round trip can finish before the window manager replays
 	// a grabbed click. Wait for the actual pair on the receiving window,
 	// then fence and drain the queue to check for extra transitions.

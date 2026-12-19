@@ -39,7 +39,7 @@ func clickFromWindowCapture(cmd *cobra.Command, open sessionOpener, syncIf func(
 	if err := syncIf(ctx, pf); err != nil {
 		return err
 	}
-	return writeCLIOutput(cmd.OutOrStdout(), "click event sent to window %s at capture pixel %d,%d\n", capture.WindowID, pixel.X, pixel.Y)
+	return writeCLIOutput(cmd.OutOrStdout(), "XTEST click dispatched for window capture %s at pixel %d,%d\n", capture.WindowID, pixel.X, pixel.Y)
 }
 
 func readWindowCapture(path string) (screen.WindowCapture, error) {
