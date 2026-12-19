@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 	"github.com/nskaggs/perfuncted/v2/internal/x11"
@@ -2343,5 +2344,26 @@ func TestXTestMouseClicksIgnoreKeyboardPacing(t *testing.T) {
 	}
 	if backend.keyboardPacing() != time.Hour {
 		t.Fatal("mouse clicks altered keyboard pacing")
+	}
+}
+
+func TestXTestPersistentLiteralRejectsPrintableHeldModifier(t *testing.T) {
+	ctx := contextutil.WithPersistentInput(t.Context())
+	b, events := newTestXTestBackend(t, 2, []xproto.Keysym{'a', 0, 0xffe1, 'b'}, nil)
+	if err := b.KeyDown(ctx, "shift"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.TypeLiteral(ctx, "ab"); !errors.Is(err, contextutil.ErrInputNotDispatched) {
+		t.Errorf("literal accepted a held modifier as a printable key: %v", err)
+	}
+	want := []xtestEvent{{eventType: xproto.KeyPress, detail: 9}, {eventType: xproto.KeyRelease, detail: 9}}
+	if !reflect.DeepEqual(*events, want[:1]) || !b.modifierHeld(9) {
+		t.Errorf("literal changed the hold or emitted a prefix: got %v, want %v", *events, want[:1])
+	}
+	if err := b.KeyUp(ctx, "shift"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(*events, want) || b.modifierHeld(9) {
+		t.Fatalf("explicit release: got %v, want %v", *events, want)
 	}
 }

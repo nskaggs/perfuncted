@@ -627,7 +627,7 @@ func (b *XTestBackend) PreflightLiteral(ctx context.Context, s string) error {
 			return contextutil.InputNotDispatched(ctx, err)
 		}
 		defer conn.Abort()
-		return probe.validateTextKeysyms(ctx, s, true, true)
+		return probe.validateTextKeysyms(ctx, s, true)
 	})
 }
 
@@ -643,13 +643,13 @@ func (b *XTestBackend) typeContext(ctx context.Context, s string) error { //noli
 	// Validate the entire logical command before producing its first XTEST
 	// event. A missing keysym at the tail must not partially type the prefix.
 	var modifierCodes [4]xproto.Keycode
-	guarded := contextutil.KeyboardDispatchGuard(ctx) != nil
+	checkHeld := b.persistent.active || contextutil.KeyboardDispatchGuard(ctx) != nil
 	for _, a := range actions {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if a.text != "" {
-			if err := b.validateTextKeysyms(ctx, a.text, b.persistent.active, guarded); err != nil {
+			if err := b.validateTextKeysyms(ctx, a.text, checkHeld); err != nil {
 				return err
 			}
 		}
@@ -917,8 +917,8 @@ func literalKeysym(ch rune) xproto.Keysym {
 	return 0x01000000 | xproto.Keysym(ch)
 }
 
-func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string, checkHeld, guarded bool) error {
-	if guarded {
+func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string, checkHeld bool) error {
+	if checkHeld {
 		b.heldMu.Lock()
 		defer b.heldMu.Unlock()
 	}
@@ -931,14 +931,14 @@ func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string, checkH
 		if err != nil {
 			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err))
 		}
-		if checkHeld && b.heldKeys[code] || guarded && b.heldMods[code] {
+		if checkHeld && (b.heldKeys[code] || b.heldMods[code]) {
 			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: text keycode %d is already held", code))
 		}
 		required, err := b.levelModifiersInto(scratch[:0], level)
 		if err != nil {
 			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err))
 		}
-		if guarded {
+		if checkHeld {
 			// A fresh map can assign a temporary modifier to a held ordinary key.
 			// Pressing and releasing that code would cancel the caller's hold.
 			for _, mod := range required {
@@ -953,8 +953,8 @@ func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string, checkH
 
 func (b *XTestBackend) typeText(ctx context.Context, s string) error {
 	ctx = contextutil.Default(ctx)
-	guarded := contextutil.KeyboardDispatchGuard(ctx) != nil
-	if err := b.validateTextKeysyms(ctx, s, b.persistent.active, guarded); err != nil {
+	checkHeld := b.persistent.active || contextutil.KeyboardDispatchGuard(ctx) != nil
+	if err := b.validateTextKeysyms(ctx, s, checkHeld); err != nil {
 		return err
 	}
 	if err := contextutil.CheckKeyboardDispatch(ctx); err != nil {
