@@ -608,10 +608,22 @@ func (b *XTestBackend) TypeLiteral(ctx context.Context, s string) error {
 	})
 }
 
-// PreflightLiteral resolves all required keysyms without emitting XTEST events.
+// PreflightLiteral resolves the current layout without emitting XTEST events.
 func (b *XTestBackend) PreflightLiteral(ctx context.Context, s string) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
-		return b.validateTextKeysyms(ctx, s, true)
+		// Use a bounded setup round trip and a separate cache. The original
+		// backend still owns any keys held under its original mapping.
+		probe := &XTestBackend{heldKeys: b.heldKeys}
+		conn, err := b.openGuardedConnection(ctx, func(conn *x11.XgbConnection) error {
+			probe.conn = conn
+			_, err := probe.ensureKeymap()
+			return err
+		})
+		if err != nil {
+			return contextutil.InputNotDispatched(ctx, err)
+		}
+		defer conn.Abort()
+		return probe.validateTextKeysyms(ctx, s, true)
 	})
 }
 

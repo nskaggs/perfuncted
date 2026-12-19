@@ -204,6 +204,17 @@ func TestExpectedKeyboardX11CoreFocus(t *testing.T) {
 			t.Fatalf("rejected literal changed the held key: %v", err)
 		}
 		assertX11KeyboardDelivery(t, conn, first, 0)
+
+		swapX11HeldKeyMapping(t, conn, held, 'c')
+		err = receiver.WithContext(ctx).DoActive(perfuncted.Type("ac"))
+		if !errors.As(err, &step) || step.MayHaveDispatched {
+			t.Errorf("expected remapped held-key collision before dispatch: %v", err)
+		}
+		state, err = xproto.QueryKeymap(conn).Reply()
+		if err != nil || state == nil || state.Keys[held/8]&(1<<(held%8)) == 0 {
+			t.Fatalf("rejected literal changed the remapped hold: %v", err)
+		}
+		assertX11KeyboardDelivery(t, conn, first, 0)
 		if err := controls.KeyUp("b"); err != nil {
 			t.Fatal(err)
 		}
@@ -214,4 +225,30 @@ func TestExpectedKeyboardX11CoreFocus(t *testing.T) {
 			t.Fatalf("recipient did not observe explicit release of b: %T %+v", event, event)
 		}
 	}
+}
+
+func swapX11HeldKeyMapping(t *testing.T, conn *xgb.Conn, held xproto.Keycode, replacement xproto.Keysym) {
+	t.Helper()
+	setup := xproto.Setup(conn)
+	count := byte(setup.MaxKeycode - setup.MinKeycode + 1)
+	keymap, err := xproto.GetKeyboardMapping(conn, setup.MinKeycode, count).Reply()
+	if err != nil || keymap == nil || keymap.KeysymsPerKeycode == 0 {
+		t.Fatalf("read initial native keymap: %v", err)
+	}
+	stride := int(keymap.KeysymsPerKeycode)
+	for i := 0; i < len(keymap.Keysyms); i += stride {
+		code := setup.MinKeycode + xproto.Keycode(i/stride)
+		if keymap.Keysyms[i] != replacement || code == held {
+			continue
+		}
+		offset := int(held-setup.MinKeycode) * stride
+		if err := xproto.ChangeKeyboardMappingChecked(conn, 1, code, keymap.KeysymsPerKeycode, keymap.Keysyms[offset:offset+stride]).Check(); err != nil {
+			t.Fatalf("move original keysym away from held code: %v", err)
+		}
+		if err := xproto.ChangeKeyboardMappingChecked(conn, 1, held, keymap.KeysymsPerKeycode, keymap.Keysyms[i:i+stride]).Check(); err != nil {
+			t.Fatalf("bind replacement to held code: %v", err)
+		}
+		return
+	}
+	t.Fatalf("replacement keysym %#x was not present in the keymap", replacement)
 }
