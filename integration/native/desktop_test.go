@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"image"
 	"image/png"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/screen"
 	"golang.org/x/sys/unix"
 )
 
@@ -167,6 +169,7 @@ func isolated(t *testing.T) {
 		start(t, "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/sys/class/drm", "--bind", home, home, "--die-with-parent", "--", "gnome-shell", "--headless", "--wayland", "--no-x11", "--virtual-monitor", "1024x768")
 		run(t, "gdbus", "wait", "--session", "--timeout", "12", "io.github.nskaggs.perfuncted.Gnome1")
 	case "KDE":
+		registerKWinCaptureFixture(t, pf)
 		display = kde(t)
 	case "sway":
 		sway(t)
@@ -236,6 +239,9 @@ func isolated(t *testing.T) {
 	if got := strings.TrimSpace(cli("window", "active")); got != decoy {
 		t.Fatalf("initial focus %q", got)
 	}
+	if desktop == "GNOME" || desktop == "KDE" {
+		certifyNativeCaptureMapping(t, pf, desktop)
+	}
 	deny := func() {
 		t.Helper()
 		trace := read(a) + read(b)
@@ -290,6 +296,30 @@ func isolated(t *testing.T) {
 	} else if got := read(filepath.Join(dir, target)); got != marker || read(filepath.Join(dir, decoy)) != "" {
 		t.Fatalf("target %q decoy %q", got, read(filepath.Join(dir, decoy)))
 	}
+	if desktop == "GNOME" {
+		certifyExpectedFocus(t, pf, cli, a, b, filepath.Join(dir, target), marker)
+	}
+	if desktop == "KDE" {
+		expected := cli("window", "active", "--json")
+		before := len(keys.FindAllString(read(a), -1))
+		out, err := portalInput(t, pf, display, true, "", "type", "--expect-active", expected, "guarded")
+		if err == nil {
+			// A second authorized command provides the terminal line boundary.
+			out, err = portalInput(t, pf, display, true, "", "key", "--expect-active", expected, "{enter}")
+			if err != nil {
+				t.Fatalf("guarded Return: %v: %s", err, out)
+			}
+			wait(t, "guarded KDE terminal line", func() bool { return read(filepath.Join(dir, target)) == marker+"guarded\n" })
+		} else {
+			if !strings.Contains(out, "operation unsupported") || len(keys.FindAllString(read(a), -1)) != before {
+				t.Fatalf("guarded KDE literal: %v: %s", err, out)
+			}
+			t.Logf("KDE portal has no authorized EIS literal-text operation: %s", strings.TrimSpace(out))
+		}
+		if keys.MatchString(read(b)) || read(filepath.Join(dir, decoy)) != "" {
+			t.Fatal("guarded KDE input reached the decoy")
+		}
+	}
 	if desktop != "KDE" {
 		before := len(keys.FindAllString(read(a), -1))
 		for _, expr := range []string{"no_such_key_abcdef", "ctrl+no_such_key_abcdef"} {
@@ -302,6 +332,79 @@ func isolated(t *testing.T) {
 		}
 	}
 	t.Logf("%s target %q, %v", desktop, marker, events)
+}
+
+func certifyNativeCaptureMapping(t *testing.T, pf, desktop string) {
+	t.Helper()
+	dir := t.TempDir()
+	metadata, pngPath := filepath.Join(dir, "capture.json"), filepath.Join(dir, "capture.png")
+	cmd := exec.CommandContext(t.Context(), pf, "screenshot", "--rect", "180,180,222,224", "--metadata", metadata, "--out", pngPath)
+	if desktop == "KDE" {
+		cmd.Env = append(os.Environ(), "PF_SCREEN_BACKEND=kwin-shot2")
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if desktop == "KDE" && strings.Contains(string(out), "org.kde.KWin.ScreenShot2.CaptureWorkspace: Screenshot got cancelled") {
+			if _, statErr := os.Stat(metadata); !os.IsNotExist(statErr) {
+				t.Fatalf("KWin capture cancellation published provenance: %v", statErr)
+			}
+			t.Logf("KWin cancelled the authorized screenshot in this compositor fixture: %s", out)
+			return
+		}
+		t.Fatalf("%s native capture metadata: %v: %s", desktop, err, out)
+	}
+	var mapping screen.CaptureProvenance
+	if err := json.Unmarshal([]byte(read(metadata)), &mapping); err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(strings.NewReader(read(pngPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pixel, err := mapping.PixelPoint(image.Pt(200, 200))
+	r, g, b, _ := img.At(pixel.X, pixel.Y).RGBA()
+	if err != nil || mapping.CoordinateSpace != "wayland-logical" || mapping.DesktopRect != image.Rect(180, 180, 222, 224) ||
+		mapping.PixelBounds != img.Bounds() || r>>8 != 0x33 || g>>8 != 0xcc || b>>8 != 0x66 {
+		t.Fatalf("%s mapping %+v, point %v, pixel %x %x %x, %v", desktop, mapping, pixel, r, g, b, err)
+	}
+}
+
+func registerKWinCaptureFixture(t *testing.T, binary string) {
+	t.Helper()
+	applications := filepath.Join(os.Getenv("XDG_DATA_HOME"), "applications")
+	if err := os.MkdirAll(applications, 0700); err != nil {
+		t.Fatal(err)
+	}
+	entry := "[Desktop Entry]\nType=Application\nName=Perfuncted Fixture\nExec=" + binary + "\nNoDisplay=true\nX-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n"
+	if err := os.WriteFile(filepath.Join(applications, "io.github.nskaggs.perfuncted.desktop"), []byte(entry), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, "kbuildsycoca6", "--noincremental")
+}
+
+func certifyExpectedFocus(t *testing.T, pf string, cli func(...string) string, receiverLog, decoyLog, receivedPath, priorText string) {
+	t.Helper()
+	expected := cli("window", "active", "--json")
+	cli("window", "activate", "--window", decoy, "--verify")
+	receiverBefore, decoyBefore := len(keys.FindAllString(read(receiverLog), -1)), len(keys.FindAllString(read(decoyLog), -1))
+	reject(t, pf, "expected active window changed", "type", "--expect-active", expected, "wrong window")
+	reject(t, pf, "expected active window changed", "key", "--expect-active", expected, "{enter}")
+	if strings.TrimSpace(cli("window", "active")) != decoy {
+		t.Fatal("rejected input moved focus")
+	}
+	cli("window", "activate", "--window", target, "--verify")
+	reject(t, pf, "operation unsupported", "type", "--expect-active", expected, "Aé")
+	if len(keys.FindAllString(read(receiverLog), -1)) != receiverBefore {
+		t.Fatal("unsupported literal delivered a prefix")
+	}
+	cli("type", "--expect-active", expected, "A{b}")
+	cli("key", "--expect-active", expected, "{enter}")
+	wait(t, "guarded terminal line", func() bool { return len(read(receivedPath)) > len(priorText) })
+	if got := read(receivedPath); got != priorText+"A{b}\n" {
+		t.Fatalf("guarded terminal received %q", got)
+	}
+	if len(keys.FindAllString(read(receiverLog), -1)) <= receiverBefore || len(keys.FindAllString(read(decoyLog), -1)) != decoyBefore {
+		t.Fatal("guarded keyboard delivery reached an unexpected recipient")
+	}
 }
 
 var (

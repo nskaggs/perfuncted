@@ -6,13 +6,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/nskaggs/perfuncted/v2/internal/env"
-	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
 	"math"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/env"
+	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
 )
 
 // A one-shot D-Bus failure while releasing a tapped key must not leave the
@@ -59,6 +61,118 @@ func TestGnomeNativeTapRetriesTransientFailedReleaseWithoutHidingError(t *testin
 				t.Fatalf("transient failure stranded modifiers: %+v", b.held)
 			}
 		})
+	}
+}
+
+func TestGnomeNativeUncertainPrimaryPressCleansUpOwnedKeys(t *testing.T) {
+	ctrl, _ := gnomeKeyval("ctrl")
+	for _, tc := range []struct {
+		sequence string
+		primary  uint32
+		heldCtrl bool
+		want     []string
+	}{
+		{"{ctrl}", ctrl, false, []string{fmt.Sprintf("down:%d", ctrl), fmt.Sprintf("up:%d", ctrl)}},
+		{"{ctrl down}", ctrl, false, []string{fmt.Sprintf("down:%d", ctrl), fmt.Sprintf("up:%d", ctrl)}},
+		{"{ctrl+a}", 'a', false, []string{fmt.Sprintf("down:%d", ctrl), "down:97", "up:97", fmt.Sprintf("up:%d", ctrl)}},
+		{"{ctrl+a}", 'a', true, []string{"down:97", "up:97"}},
+	} {
+		t.Run(fmt.Sprintf("%s/held=%t", tc.sequence, tc.heldCtrl), func(t *testing.T) {
+			pressErr, cleanupErr := errors.New("uncertain GNOME press"), errors.New("failed GNOME cleanup")
+			bridge := &recordingGnomeBridge{}
+			b := &GnomeNativeBackend{bridge: bridge}
+			if tc.heldCtrl {
+				if err := b.KeyDown(t.Context(), "ctrl"); err != nil {
+					t.Fatal(err)
+				}
+				bridge.events = nil
+			}
+			bridge.failOn = func(state string, key uint32) error {
+				if key != tc.primary {
+					return nil
+				}
+				if state == "down" {
+					return pressErr
+				}
+				return cleanupErr
+			}
+			err := b.Type(t.Context(), tc.sequence)
+			if !errors.Is(err, pressErr) || !errors.Is(err, cleanupErr) ||
+				!slices.Equal(bridge.events, tc.want) || b.held.ctrl != tc.heldCtrl {
+				t.Fatalf("events=%v want=%v held=%+v err=%v", bridge.events, tc.want, b.held, err)
+			}
+		})
+	}
+}
+
+func TestGnomePersistentHoldLimitsAndUnchangedOrdinaryInput(t *testing.T) {
+	bridge := &recordingGnomeBridge{}
+	b := &GnomeNativeBackend{bridge: bridge}
+	for range 2 {
+		if err := b.KeyDown(t.Context(), "a"); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.MouseDown(t.Context(), 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.TypeLiteral(t.Context(), "b"); err != nil || len(b.heldKeyMap()) != 0 || b.buttons != 0 {
+		t.Fatalf("ordinary operation entered persistent hold bookkeeping: %v", err)
+	}
+	ctx := contextutil.WithPersistentInput(t.Context())
+	for r := 'А'; r < 'А'+64; r++ {
+		if err := b.KeyDown(ctx, string(r)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := len(bridge.events)
+	for _, err := range []error{b.KeyDown(ctx, "z"), b.KeyDown(ctx, "А"), b.TypeLiteral(ctx, "é"), b.TypeLiteral(ctx, "b")} {
+		if !errors.Is(err, contextutil.ErrInputNotDispatched) {
+			t.Fatalf("expected rejection before provider call: %v", err)
+		}
+	}
+	if len(bridge.events) != before {
+		t.Fatal("pre-dispatch rejection sent an event")
+	}
+	if err := b.ReleaseHeldInput(ctx); err != nil || len(b.heldKeyMap()) != 0 || len(bridge.events) != before+64 {
+		t.Fatalf("persistent holds were not drained: %v", err)
+	}
+}
+
+func TestGnomeTapRejectsCallerHeldModifier(t *testing.T) {
+	bridge := &recordingGnomeBridge{}
+	b := &GnomeNativeBackend{bridge: bridge}
+	if err := b.KeyDown(t.Context(), "ctrl"); err != nil {
+		t.Fatal(err)
+	}
+	bridge.events = nil
+	if err := b.Type(t.Context(), "{ctrl}"); err == nil || len(bridge.events) != 0 || !b.held.ctrl {
+		t.Fatalf("tap affected existing Ctrl hold: %v %v", err, bridge.events)
+	}
+}
+
+func TestGnomePersistentUnsentPressAndPartialMove(t *testing.T) {
+	ctx := contextutil.WithPersistentInput(t.Context())
+	notSent := contextutil.InputNotDispatched(ctx, errors.New("provider canceled before input"))
+	bridge := &uncertainGnomePressBridge{pressErr: notSent}
+	b := &GnomeNativeBackend{bridge: bridge}
+	if err := b.MouseDownAt(ctx, 12, 34, 1); !errors.Is(err, contextutil.ErrInputEffectsPossible) {
+		t.Fatalf("failed press after move must report possible effects: %v", err)
+	}
+	if err := b.ReleaseHeldInput(ctx); err != nil || !slices.Equal(bridge.events, []string{"move:12,34", "down:1"}) {
+		t.Fatalf("unsent press was followed by cleanup: %v %v", err, bridge.events)
+	}
+	bridge.pressErr = nil
+	if err := b.MouseDown(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	before := len(bridge.events)
+	if err := b.MouseDownAt(ctx, 34, 56, 1); !errors.Is(err, contextutil.ErrInputNotDispatched) ||
+		errors.Is(err, contextutil.ErrInputEffectsPossible) || len(bridge.events) != before {
+		t.Fatalf("duplicate press moved the pointer or lost rejection: %v %v", err, bridge.events)
+	}
+	if err := b.MouseUp(ctx, 1); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -537,6 +651,9 @@ func TestGnomeNativePointerTargetPreflightDoesNotSendInput(t *testing.T) {
 	}
 	outside := int64(math.MaxInt32) + 1
 	if int64(int(outside)) == outside {
+		if err := backend.MouseMove(contextutil.WithPersistentInput(t.Context()), 0, int(outside)); !errors.Is(err, contextutil.ErrInputNotDispatched) {
+			t.Errorf("unrepresentable GNOME motion must report no dispatch: %v", err)
+		}
 		if err := validator.ValidatePointerTarget(t.Context(), 0, int(outside)); err == nil || !strings.Contains(err.Error(), "int32 range") {
 			t.Errorf("unrepresentable GNOME destination passed validation: %v", err)
 		}
@@ -888,6 +1005,26 @@ func TestGnomeClickCleansUpUncertainPressAndPreservesFailures(t *testing.T) {
 				t.Fatalf("bridge events=%v, want=%v", bridge.events, want)
 			}
 		})
+	}
+}
+
+func TestGnomePersistentClickRetainsUncertainRelease(t *testing.T) {
+	releaseErr := errors.New("button release was not confirmed")
+	bridge := &uncertainGnomePressBridge{releaseErr: errors.Join(contextutil.ErrInputNotDispatched, releaseErr)}
+	backend := &GnomeNativeBackend{bridge: bridge}
+	ctx := contextutil.WithPersistentInput(t.Context())
+	if err := backend.MouseClick(ctx, 12, 34, 1); !errors.Is(err, releaseErr) || !errors.Is(err, contextutil.ErrInputEffectsPossible) {
+		t.Fatalf("missing original release failure: %v", err)
+	}
+	bridge.releaseErr = nil
+	for range 2 {
+		if err := backend.ReleaseHeldInput(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"move:12,34", "down:1", "up:1", "up:1"}
+	if !slices.Equal(bridge.events, want) {
+		t.Fatalf("release cleanup events %v, want %v", bridge.events, want)
 	}
 }
 

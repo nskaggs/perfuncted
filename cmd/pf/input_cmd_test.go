@@ -1645,7 +1645,69 @@ func TestClipboardSafeExpectedActiveIdentity(t *testing.T) {
 				t.Fatalf("err=%v activation=%v", err, mgr.Activated)
 			}
 			if tc.success {
-				if len(inp.Calls) != 1 || inp.Calls[0] != "type-literal:literal {ctrl+s}" {
+				var got strings.Builder
+				for _, call := range inp.Calls {
+					unit, literal := strings.CutPrefix(call, "type-literal:")
+					if !literal {
+						t.Fatalf("nonliteral input: %q", call)
+					}
+					got.WriteString(unit)
+				}
+				if got.String() != "literal {ctrl+s}" {
+					t.Fatalf("calls=%v", inp.Calls)
+				}
+			} else if len(inp.Calls) != 0 {
+				t.Fatalf("unexpected input=%v", inp.Calls)
+			}
+		})
+	}
+}
+
+func TestExpectedActiveReportsDeliveryBeforeFailedSync(t *testing.T) {
+	const identity = `{"NativeID":"editor","PID":42,"AppID":"editor","Active":true}`
+	inp := &pftest.Inputter{}
+	mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "editor", PID: 42, AppID: "editor", Active: true}}}}
+	open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, inp, mgr, nil), nil }
+	syncErr := errors.New("keyboard synchronization failed")
+	cmd := keyboardTextCmd(open, open, func(context.Context, *perfuncted.Session) error { return syncErr }, true)
+	cmd.SetArgs([]string{"--expect-active", identity, "{enter}"})
+	cmd.SilenceErrors = true
+	cmd.SilenceUsage = true
+	err := cmd.ExecuteContext(t.Context())
+	if !errors.Is(err, syncErr) || !strings.Contains(err.Error(), "input was dispatched") || len(inp.Calls) != 1 {
+		t.Fatalf("sync error %v after input %v", err, inp.Calls)
+	}
+}
+
+func TestKeyExpectedActiveIdentity(t *testing.T) {
+	const identity = `{"NativeID":"editor","PID":42,"Active":true}`
+	for _, test := range []struct {
+		name         string
+		info         window.Info
+		wantDispatch bool
+	}{
+		{"expected", window.Info{NativeID: "editor", PID: 42, Active: true}, true},
+		{"focus changed", window.Info{NativeID: "other", PID: 43, Active: true}, false},
+		{"identity replaced", window.Info{NativeID: "editor", PID: 43, Active: true}, false},
+		{"session identity omitted", window.Info{NativeID: "editor", PID: 42, Active: true, SessionID: "session-A"}, false},
+		{"backend identity omitted", window.Info{NativeID: "editor", PID: 42, Active: true, Backend: "sway"}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			inp := &pftest.Inputter{}
+			mgr := &pftest.Manager{Lists: [][]window.Info{{test.info}}}
+			open := func(context.Context) (*perfuncted.Session, error) {
+				return pftest.New(nil, inp, mgr, nil), nil
+			}
+			cmd := keyboardTextCmd(open, open, inputCommandSync(nil), true)
+			cmd.SetArgs([]string{"--expect-active", identity, "{enter}"})
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			err := cmd.ExecuteContext(context.Background())
+			if (err == nil) != test.wantDispatch || len(mgr.Activated) != 0 {
+				t.Fatalf("err=%v activation=%v", err, mgr.Activated)
+			}
+			if test.wantDispatch {
+				if len(inp.Calls) != 1 || inp.Calls[0] != "type:{enter}" {
 					t.Fatalf("calls=%v", inp.Calls)
 				}
 			} else if len(inp.Calls) != 0 {

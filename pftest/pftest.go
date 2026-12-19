@@ -192,6 +192,9 @@ func (m *Inputter) TypeLiteral(_ context.Context, s string) error {
 	return m.Err
 }
 
+// PreflightLiteral validates a synthetic literal without recording input.
+func (m *Inputter) PreflightLiteral(ctx context.Context, _ string) error { return ctx.Err() }
+
 // MouseDown records a mouse-button press.
 func (m *Inputter) MouseDown(ctx context.Context, b int) error { m.record("mousedown"); return m.Err }
 

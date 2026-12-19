@@ -1,0 +1,168 @@
+//go:build integration && linux
+
+package integration_test
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/internal/env"
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
+	"github.com/nskaggs/perfuncted/v2/internal/x11test"
+	"github.com/nskaggs/perfuncted/v2/window"
+)
+
+func TestExpectedKeyboardSwayPeer(t *testing.T) {
+	bin := integrationCLIBinary(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	open := func(role string) (*perfuncted.Session, string) {
+		t.Helper()
+		session, err := perfuncted.Open(perfuncted.WithStartupContext(ctx), perfuncted.WithHeadless(sessionConfig(role)), perfuncted.Require(perfuncted.CapabilityWindows))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = session.Close() })
+		log, err := os.Create(filepath.Join(t.TempDir(), "recipient.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = log.Close() })
+		_, stop, _ := startWaylandMotionFixture(t, ctx, session.Env(), log)
+		t.Cleanup(stop)
+		if _, err := session.Windows().WithContext(ctx).Wait(window.Match{AppID: "wev", Active: new(true)}); err != nil {
+			t.Fatal(err)
+		}
+		return session, log.Name()
+	}
+	first, firstLog := open("keyboard-focus-first")
+	second, secondLog := open("keyboard-focus-second")
+	run := func(environ []string, args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Env = environ
+		return cmd.CombinedOutput()
+	}
+	expected, err := run(first.Env(), "window", "active", "--json")
+	if err != nil {
+		t.Fatalf("observe focus: %v: %s", err, expected)
+	}
+	crossed := env.FromEnviron(second.Env()).With("SWAYSOCK", first.SwaySocket()).EnvList()
+	for _, command := range []string{"key", "type"} {
+		payload := "a"
+		if command == "key" {
+			payload = "{a}"
+		}
+		out, err := run(crossed, command, "--expect-active", string(expected), payload)
+		if err == nil || !strings.Contains(string(out), "window focus unverified") {
+			t.Errorf("crossed %s: %v: %s", command, err, out)
+		}
+	}
+	// A successful same-session command fences recipient processing on the
+	// first compositor. Both logs are matched after receiving its key events.
+	if out, err := run(first.Env(), "key", "--expect-active", string(expected), "{a}"); err != nil {
+		t.Fatalf("matching Sway session: %v: %s", err, out)
+	}
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		data, _ := os.ReadFile(firstLog)
+		if strings.Contains(string(data), "state: 0 (released)") || strings.Contains(string(data), "state: 0 (Released)") {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	firstData, _ := os.ReadFile(firstLog)
+	secondData, _ := os.ReadFile(secondLog)
+	if !strings.Contains(string(firstData), "sym: a ") || strings.Contains(string(secondData), "sym: a ") {
+		t.Fatalf("wrong Sway recipient: first %q, second %q", firstData, secondData)
+	}
+}
+
+func TestExpectedKeyboardX11CoreFocus(t *testing.T) {
+	bin := integrationCLIBinary(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	display, stop, err := x11test.StartXvfb()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	runtime := env.FromEnviron(os.Environ()).Without("WAYLAND_DISPLAY", "SWAYSOCK", "XAUTHORITY").With("DISPLAY", display).With("XDG_SESSION_TYPE", "x11")
+	first := newX11CaptureFixture(t, display)
+	decoy := newX11CaptureFixture(t, display)
+	conn, err := xgb.NewConnDisplay(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	root := xproto.Setup(conn).DefaultScreen(conn).Root
+	const mask = xproto.EventMaskKeyPress | xproto.EventMaskKeyRelease
+	for _, id := range []uint64{first, decoy} {
+		if err := xproto.ChangeWindowAttributesChecked(conn, xproto.Window(id), xproto.CwEventMask, []uint32{mask}).Check(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A private Xvfb without a window manager makes the stale property and
+	// divergent native focus deterministic. XTEST and recipient events remain real.
+	for property, ids := range map[string][]uint64{"_NET_ACTIVE_WINDOW": {first}, "_NET_CLIENT_LIST": {first, decoy}} {
+		atom, err := xproto.InternAtom(conn, false, uint16(len(property)), property).Reply()
+		if err != nil || atom.Atom == 0 {
+			t.Fatalf("missing X11 property %s: %v", property, err)
+		}
+		var data []byte
+		for _, id := range ids {
+			data = binary.LittleEndian.AppendUint32(data, uint32(id))
+		}
+		if err := xproto.ChangePropertyChecked(conn, xproto.PropModeReplace, root, atom.Atom, xproto.AtomWindow, 32, uint32(len(ids)), data).Check(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	focusWindow := func(id uint64) {
+		t.Helper()
+		if err := xproto.SetInputFocusChecked(conn, xproto.InputFocusParent, xproto.Window(id), xproto.TimeCurrentTime).Check(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Env = runtime.EnvList()
+		return cmd.CombinedOutput()
+	}
+	observe := func() []byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, bin, "window", "active", "--json")
+		cmd.Env = runtime.EnvList()
+		data, err := cmd.Output()
+		var info window.Info
+		if err != nil || json.Unmarshal(data, &info) != nil || info.ID != first {
+			t.Fatalf("observe focus on %d: %v: %s", first, err, data)
+		}
+		return data
+	}
+	focusWindow(first)
+	expected := observe()
+	focusWindow(decoy)
+	focus, err := xproto.GetInputFocus(conn).Reply()
+	if err != nil || focus.Focus != xproto.Window(decoy) {
+		t.Fatalf("fixture failed to establish divergent core focus: %v: %+v", err, focus)
+	}
+	observe()
+	for _, command := range []string{"key", "type"} {
+		out, err := run(command, "--expect-active", string(expected), "a")
+		if err == nil || !strings.Contains(string(out), "window focus unverified") {
+			t.Errorf("divergent X11 %s: %v: %s", command, err, out)
+		}
+	}
+	focusWindow(first)
+	if out, err := run("key", "--expect-active", string(expected), "{a}"); err != nil {
+		t.Fatalf("restored X11 focus: %v: %s", err, out)
+	}
+	assertX11KeyboardDelivery(t, conn, first, 1)
+}

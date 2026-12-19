@@ -328,6 +328,9 @@ func (b *UinputBackend) KeyUp(ctx context.Context, key string) error {
 // Type sends text through uinput using the input key syntax.
 func (b *UinputBackend) Type(ctx context.Context, s string) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
+		if contextutil.KeyboardDispatchGuard(ctx) != nil {
+			return contextutil.ErrKeyboardRecipientUnverified
+		}
 		return b.typeContext(ctx, s)
 	})
 }
@@ -335,7 +338,18 @@ func (b *UinputBackend) Type(ctx context.Context, s string) error {
 // TypeLiteral sends text literally, without interpreting key syntax.
 func (b *UinputBackend) TypeLiteral(ctx context.Context, s string) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
+		if contextutil.KeyboardDispatchGuard(ctx) != nil {
+			return contextutil.ErrKeyboardRecipientUnverified
+		}
 		return b.typeText(ctx, s)
+	})
+}
+
+// PreflightLiteral validates the current kernel keymap and held keys without
+// injecting input.
+func (b *UinputBackend) PreflightLiteral(ctx context.Context, s string) error {
+	return b.withOperation(ctx, func(ctx context.Context) error {
+		return b.preflightLiteral(ctx, s)
 	})
 }
 
@@ -616,10 +630,11 @@ func (b *UinputBackend) typeKeyWithMods(ctx context.Context, code int, down, up 
 		if err := ctx.Err(); err != nil {
 			return fail(err)
 		}
+		// KeyDown can write the event before its synchronization fails.
+		pressed++
 		if err := b.kb.KeyDown(mk); err != nil {
 			return fail(err)
 		}
-		pressed++
 	}
 
 	// Send the key.
@@ -638,11 +653,11 @@ func (b *UinputBackend) typeKeyWithMods(ctx context.Context, code int, down, up 
 		b.markKeyReleased(code)
 	case down:
 		if err := b.kb.KeyDown(code); err != nil {
-			return fail(err)
+			return fail(errors.Join(err, b.kb.KeyUp(code)))
 		}
 		b.markKeyHeld(code)
 	default:
-		if err := b.kb.KeyPress(code); err != nil {
+		if err := b.tapKey(code); err != nil {
 			return fail(err)
 		}
 	}
@@ -654,6 +669,15 @@ func (b *UinputBackend) typeKeyWithMods(ctx context.Context, code int, down, up 
 	}
 	if cleanupErr != nil {
 		return cleanupErr
+	}
+	return nil
+}
+
+// A failed synchronization can follow a delivered press. Tap callers
+// preflight ownership before entering this path.
+func (b *UinputBackend) tapKey(code int) error {
+	if err := b.kb.KeyPress(code); err != nil {
+		return errors.Join(err, b.kb.KeyUp(code))
 	}
 	return nil
 }
@@ -683,9 +707,7 @@ func (b *UinputBackend) validateTextRunes(s string) error {
 	return nil
 }
 
-//nolint:gocyclo // This protocol boundary explicitly handles distinct safety and error cases.
-func (b *UinputBackend) typeText(ctx context.Context, s string) error {
-	ctx = contextutil.Default(ctx)
+func (b *UinputBackend) preflightLiteral(ctx context.Context, s string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -701,6 +723,15 @@ func (b *UinputBackend) typeText(ctx context.Context, s string) error {
 		if kc := b.charToRune[ch]; b.keyHeld(kc.keycode) {
 			return fmt.Errorf("input/uinput: text keycode %d is already held", kc.keycode)
 		}
+	}
+	return ctx.Err()
+}
+
+//nolint:gocyclo // This protocol boundary explicitly handles distinct safety and error cases.
+func (b *UinputBackend) typeText(ctx context.Context, s string) error {
+	ctx = contextutil.Default(ctx)
+	if err := b.preflightLiteral(ctx, s); err != nil {
+		return err
 	}
 	for _, ch := range s {
 		if err := ctx.Err(); err != nil {
@@ -718,10 +749,13 @@ func (b *UinputBackend) typeText(ctx context.Context, s string) error {
 		pressedShift := kc.shift && !b.modifierHeld(uinput.KeyLeftshift)
 		if pressedShift {
 			if err := b.kb.KeyDown(uinput.KeyLeftshift); err != nil {
-				return err
+				return b.releaseShift(err)
+			}
+			if err := ctx.Err(); err != nil {
+				return b.releaseShift(err)
 			}
 		}
-		if err := b.kb.KeyPress(kc.keycode); err != nil {
+		if err := b.tapKey(kc.keycode); err != nil {
 			if pressedShift {
 				return b.releaseShift(err)
 			}

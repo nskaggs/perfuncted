@@ -1074,8 +1074,9 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 	cmd := &cobra.Command{
 		Use:   name + " <text>",
 		Short: short,
-		Long:  short + ". Successful dispatch does not prove application acceptance.",
-		Args:  cobra.MaximumNArgs(1),
+		Long: short + ". Successful dispatch does not prove application acceptance. " +
+			"With --expect-active, focus can change between the check and delivery. Guarded X11 pacing is between key units.",
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := keyboardDelayContext(cmd.Context(), cmd.Flags().Changed("delay"), delay)
 			if err != nil {
@@ -1092,39 +1093,56 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 			if !targeted {
 				return runUntargetedKeyboardText(ctx, open, syncIf, text, keys)
 			}
-			if keys {
-				if _, validationErr := input.AtomicKeySequences(ctx, text); validationErr != nil {
-					return validationErr
-				}
-			}
-			if openWindow == nil {
-				return fmt.Errorf("targeted input requires window capability")
-			}
-			pf, err := openWindow(ctx)
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			var dispatchErr error
-			if expected != nil {
-				dispatchErr = dispatchExpectedActive(ctx, pf, *expected, text)
-			} else {
-				dispatchErr = dispatchKeyboardTextMode(ctx, pf, title, id, text, keys)
-			}
-			if dispatchErr != nil {
-				return dispatchErr
-			}
-			return syncIf(ctx, pf)
+			return runTargetedKeyboardText(ctx, openWindow, syncIf, title, id, text, keys, expected)
 		},
 	}
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
 	cmd.Flags().DurationVar(&delay, "delay", 0, "keyboard pacing per key (X11 XTEST and wlroots, 0 to 1s; overrides environment default)")
-	if !keys {
-		cmd.Flags().StringVar(&expectedActive, "expect-active", "", "expected identity JSON from window active --json; never activate another window")
-	}
+	cmd.Flags().StringVar(&expectedActive, "expect-active", "", "require the identity from window active --json before dispatch, without requesting activation")
 	cmd.Flags().StringVar(&title, "window", "", "target an exact, unique window title")
 	cmd.Flags().StringVar(&id, "id", "", "target a unique stable window ID")
 	return cmd
+}
+
+func runTargetedKeyboardText(ctx context.Context, openWindow sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, title, id, text string, keys bool, expected *window.Info) error {
+	if keys {
+		if _, err := input.AtomicKeySequences(ctx, text); err != nil {
+			return err
+		}
+	}
+	if openWindow == nil {
+		return fmt.Errorf("targeted input requires window capability")
+	}
+	startup := ctx
+	guardedInput := expected != nil && text != ""
+	if guardedInput {
+		startup = contextutil.WithGuardedKeyboardStartup(ctx)
+	}
+	pf, err := openWindow(startup)
+	if err != nil {
+		return err
+	}
+	defer pf.Close() //nolint:contextcheck // Session cleanup must outlive a canceled keyboard command.
+	if expected == nil {
+		if err := dispatchKeyboardTextMode(ctx, pf, title, id, text, keys); err != nil {
+			return err
+		}
+	} else {
+		step := perfuncted.Type(text)
+		if keys {
+			step = perfuncted.SendKeys(text)
+		}
+		if err := dispatchExpectedActive(ctx, pf, *expected, step); err != nil {
+			return err
+		}
+	}
+	if syncErr := syncIf(ctx, pf); syncErr != nil {
+		if guardedInput {
+			return fmt.Errorf("keyboard input was dispatched before synchronization failed: %w", syncErr)
+		}
+		return syncErr
+	}
+	return nil
 }
 
 func inputPasteCmd(open sessionOpener, cfg *cliConfig) *cobra.Command {
@@ -1292,17 +1310,19 @@ func parseExpectedActive(raw string) (window.Info, error) {
 	return expected, nil
 }
 
-func dispatchExpectedActive(ctx context.Context, pf *perfuncted.Session, expected window.Info, text string) error {
+func dispatchExpectedActive(ctx context.Context, pf *perfuncted.Session, expected window.Info, step perfuncted.Step) error {
 	active := true
 	target, err := pf.Windows().WithContext(ctx).Find(window.Match{Active: &active}) //nolint:contextcheck // The caller context is bound explicitly.
 	if err != nil {
 		return err
 	}
 	info := target.CachedInfo()
-	if info.StableID() != expected.NativeID || info.PID != expected.PID || info.AppID != expected.AppID || info.Class != expected.Class || !info.Active {
+	// The JSON identity omits backend-private fields. DoActive binds the
+	// complete observed identity, including the KWin owner, for revalidation.
+	if info.StableID() != expected.NativeID || info.PID != expected.PID || info.AppID != expected.AppID || info.Class != expected.Class ||
+		info.SessionID != expected.SessionID || info.Backend != expected.Backend || !info.Active {
 		return fmt.Errorf("expected active window changed: %w", perfuncted.ErrWindowIdentityChanged)
 	}
-	step := perfuncted.Type(text)
 	return target.WithContext(ctx).DoActive(step) //nolint:contextcheck // The caller context is bound explicitly.
 }
 

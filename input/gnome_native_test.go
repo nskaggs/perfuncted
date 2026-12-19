@@ -262,7 +262,7 @@ func TestGnomeChordSecondModifierFailureRollsBackFirstModifier(t *testing.T) {
 			if !errors.Is(err, pressErr) || errors.Is(err, cleanupErr) != failCleanup {
 				t.Fatalf("partial chord errors lost: %v", err)
 			}
-			if countGnomeKeyEvents(bridge.events, "down", shift) != 1 || countGnomeKeyEvents(bridge.events, "up", shift) != 1 || countGnomeKeyEvents(bridge.events, "down", ctrl) != 1 || countGnomeKeyEvents(bridge.events, "down", uint32('a')) != 0 {
+			if countGnomeKeyEvents(bridge.events, "down", shift) != 1 || countGnomeKeyEvents(bridge.events, "up", shift) != 1 || countGnomeKeyEvents(bridge.events, "down", ctrl) != 1 || countGnomeKeyEvents(bridge.events, "up", ctrl) != 1 || countGnomeKeyEvents(bridge.events, "down", uint32('a')) != 0 {
 				t.Fatalf("partial chord crossed failed modifier or lost rollback: %v", bridge.events)
 			}
 			if backend.held.any() {

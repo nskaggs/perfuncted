@@ -48,9 +48,20 @@ type GnomeNativeBackend struct {
 	// so one the caller already holds must not be released or the caller's
 	// gesture ends partway through. It is read and written only inside an
 	// operation, which the gate serializes.
-	held     modifiers
-	gateOnce sync.Once
-	gate     chan struct{}
+	held          modifiers
+	explicitHolds *gnomeExplicitKeyHolds
+	buttons       uint8
+	gateOnce      sync.Once
+	gate          chan struct{}
+}
+
+type gnomeExplicitKeyHolds struct{ keys map[uint32]string }
+
+func (b *GnomeNativeBackend) heldKeyMap() map[uint32]string {
+	if b.explicitHolds != nil {
+		return b.explicitHolds.keys
+	}
+	return nil
 }
 
 var gnomeSpecialKeyvals = [...]uint32{
@@ -173,15 +184,39 @@ func (b *GnomeNativeBackend) KeyDown(ctx context.Context, key string) error {
 	}
 	keyval, err := gnomeKeyval(key)
 	if err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
 	return b.operation(ctx, func(ctx context.Context) error {
+		if contextutil.PersistentInput(ctx) {
+			if err := b.recordKeyDown(ctx, keyval, key); err != nil {
+				return err
+			}
+		}
 		if err := b.bridge.Key(ctx, keyval, true); err != nil {
+			if errors.Is(err, contextutil.ErrInputNotDispatched) {
+				delete(b.heldKeyMap(), keyval)
+			}
 			return err
 		}
 		updateHeldModifier(&b.held, key, true)
 		return nil
 	})
+}
+
+func (b *GnomeNativeBackend) recordKeyDown(ctx context.Context, keyval uint32, key string) error {
+	const maxHeldKeys = 64
+	if _, held := b.heldKeyMap()[keyval]; held {
+		return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/gnome-native: key %q is already held", key))
+	}
+	if len(b.heldKeyMap()) >= maxHeldKeys {
+		return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/gnome-native: input session cannot hold more than %d keys", maxHeldKeys))
+	}
+	if b.explicitHolds == nil {
+		b.explicitHolds = &gnomeExplicitKeyHolds{keys: make(map[uint32]string)}
+	}
+	// The bridge can deliver the key before returning an error.
+	b.explicitHolds.keys[keyval] = key
+	return nil
 }
 
 // KeyUp releases a named key through GNOME Shell.
@@ -192,11 +227,17 @@ func (b *GnomeNativeBackend) KeyUp(ctx context.Context, key string) error {
 	}
 	keyval, err := gnomeKeyval(key)
 	if err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
 	return b.operation(ctx, func(ctx context.Context) error {
+		if _, held := b.heldKeyMap()[keyval]; !held && contextutil.PersistentInput(ctx) {
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/gnome-native: key %q is not held by this input session", key))
+		}
 		if err := b.bridge.Key(ctx, keyval, false); err != nil {
 			return err
+		}
+		if contextutil.PersistentInput(ctx) {
+			delete(b.heldKeyMap(), keyval)
 		}
 		updateHeldModifier(&b.held, key, false)
 		return nil
@@ -232,9 +273,15 @@ func (b *GnomeNativeBackend) Type(ctx context.Context, text string) error {
 			if action.up && len(gnomeModifierBits(action.key)) != 0 && !modifierIsHeld(futureHeld, action.key) {
 				return fmt.Errorf("input/gnome-native: modifier %q is not held", action.key)
 			}
+			if !action.up && !action.down && modifierIsHeld(futureHeld, action.key) {
+				return fmt.Errorf("input/gnome-native: cannot tap held modifier %q", action.key)
+			}
 			if action.up || action.down {
 				updateHeldModifier(&futureHeld, action.key, action.down)
 			}
+		}
+		if checkErr := contextutil.CheckKeyboardDispatch(ctx); checkErr != nil {
+			return checkErr
 		}
 		// pressedByCall tracks only the modifiers this call brought down, so an
 		// error releases those and never a modifier the caller already held.
@@ -269,9 +316,29 @@ func (b *GnomeNativeBackend) TypeLiteral(ctx context.Context, text string) error
 		return err
 	}
 	if err := validateGnomeDirectText(text); err != nil {
+		return contextutil.InputNotDispatched(ctx, err)
+	}
+	return b.operation(ctx, func(ctx context.Context) error {
+		if contextutil.PersistentInput(ctx) {
+			for _, key := range b.heldKeyMap() {
+				if len(gnomeModifierBits(key)) == 0 {
+					return contextutil.InputNotDispatched(ctx, errors.New("input/gnome-native: literal typing requires releasing held non-modifier keys"))
+				}
+			}
+		}
+		if err := contextutil.CheckKeyboardDispatch(ctx); err != nil {
+			return err
+		}
+		return b.directText(ctx, text)
+	})
+}
+
+// PreflightLiteral checks the bridge's direct-typing repertoire.
+func (b *GnomeNativeBackend) PreflightLiteral(ctx context.Context, text string) error {
+	if err := contextutil.Default(ctx).Err(); err != nil {
 		return err
 	}
-	return b.operation(ctx, func(ctx context.Context) error { return b.directText(ctx, text) })
+	return validateGnomeDirectText(text)
 }
 
 func validateGnomeDirectText(text string) error {
@@ -320,30 +387,13 @@ func (b *GnomeNativeBackend) typeAction(
 	modifierKeys := b.temporaryModifierKeyvals(action.modifiers, *held)
 	pressed := make([]uint32, 0, len(modifierKeys))
 	for _, modifierKey := range modifierKeys {
+		// A failed bridge call can have applied this temporary modifier.
+		pressed = append(pressed, modifierKey)
 		if keyErr := b.bridge.Key(ctx, modifierKey, true); keyErr != nil {
 			return errors.Join(keyErr, b.releaseModifierKeys(ctx, pressed))
 		}
-		pressed = append(pressed, modifierKey)
 	}
-	var actionErr error
-	switch {
-	case action.up:
-		actionErr = b.bridge.Key(ctx, keyval, false)
-	case action.down:
-		actionErr = b.bridge.Key(ctx, keyval, true)
-	default:
-		if actionErr = b.bridge.Key(ctx, keyval, true); actionErr == nil {
-			actionErr = b.bridge.Key(ctx, keyval, false)
-			if actionErr != nil {
-				// A failed release may strand the key after its successful press.
-				// Retry once under a bounded cleanup context even after cancellation,
-				// but still report the original failed release to the caller.
-				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
-				actionErr = errors.Join(actionErr, b.bridge.Key(cleanupCtx, keyval, false))
-				cancel()
-			}
-		}
-	}
+	actionErr := b.sendPrimaryKey(ctx, action, keyval, *held)
 	err = errors.Join(actionErr, b.releaseModifierKeys(ctx, pressed))
 	if err == nil && (action.down || action.up) {
 		// A duplicate down for a key the caller already holds acquires nothing, so
@@ -360,6 +410,22 @@ func (b *GnomeNativeBackend) typeAction(
 			// A key this call brought up is no longer its own to release.
 			updateHeldModifier(pressedByCall, action.key, false)
 		}
+	}
+	return err
+}
+
+func (b *GnomeNativeBackend) sendPrimaryKey(ctx context.Context, action keySend, keyval uint32, held modifiers) error {
+	if action.up {
+		return b.bridge.Key(ctx, keyval, false)
+	}
+	_, explicit := b.heldKeyMap()[keyval]
+	owned := !explicit && !modifierIsHeld(held, action.key)
+	err := b.bridge.Key(ctx, keyval, true)
+	if err == nil && !action.down {
+		err = b.bridge.Key(ctx, keyval, false)
+	}
+	if err != nil && owned {
+		err = errors.Join(err, b.releaseModifierKeys(ctx, []uint32{keyval}))
 	}
 	return err
 }
@@ -530,7 +596,7 @@ func (b *GnomeNativeBackend) ValidatePointerTarget(ctx context.Context, x, y int
 func (b *GnomeNativeBackend) MouseMove(ctx context.Context, x, y int) error {
 	return b.operation(ctx, func(ctx context.Context) error {
 		if err := validateGnomeCoordinates(x, y); err != nil {
-			return err
+			return contextutil.InputNotDispatched(ctx, err)
 		}
 		return b.bridge.PointerMove(ctx, int32(x), int32(y))
 	})
@@ -576,15 +642,53 @@ func gnomeButton(button int) (uint32, error) {
 
 // MouseDown presses a mouse button.
 func (b *GnomeNativeBackend) MouseDown(ctx context.Context, button int) error {
+	return b.mouseDown(ctx, 0, 0, button, false)
+}
+
+// MouseDownAt validates ownership before moving or pressing.
+func (b *GnomeNativeBackend) MouseDownAt(ctx context.Context, x, y, button int) error {
+	return b.mouseDown(ctx, x, y, button, true)
+}
+
+func (b *GnomeNativeBackend) mouseDown(ctx context.Context, x, y, button int, move bool) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	buttonCode, err := gnomeButton(button)
 	if err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
-	return b.operation(ctx, func(ctx context.Context) error { return b.bridge.PointerButton(ctx, buttonCode, true) })
+	return b.operation(ctx, func(ctx context.Context) error {
+		persistent := contextutil.PersistentInput(ctx)
+		if persistent {
+			if b.buttons&(1<<buttonCode) != 0 {
+				return contextutil.InputNotDispatched(ctx, ErrButtonAlreadyHeld)
+			}
+		}
+		if move {
+			if err := validateGnomeCoordinates(x, y); err != nil {
+				return contextutil.InputNotDispatched(ctx, err)
+			}
+			if err := b.bridge.PointerMove(ctx, int32(x), int32(y)); err != nil {
+				return err
+			}
+		}
+		err := b.bridge.PointerButton(ctx, buttonCode, true)
+		if persistent && !errors.Is(err, contextutil.ErrInputNotDispatched) {
+			b.buttons |= 1 << buttonCode
+		}
+		if move && err != nil {
+			if errors.Is(err, contextutil.ErrInputNotDispatched) {
+				return errors.Join(contextutil.ErrInputEffectsPossible, err)
+			}
+			cleanupErr := releaseMouseButton(ctx, func(cleanupCtx context.Context) error {
+				return b.releaseButton(cleanupCtx, buttonCode)
+			})
+			return errors.Join(contextutil.ErrInputEffectsPossible, err, cleanupErr)
+		}
+		return err
+	})
 }
 
 // MouseUp releases a mouse button.
@@ -595,9 +699,61 @@ func (b *GnomeNativeBackend) MouseUp(ctx context.Context, button int) error {
 	}
 	buttonCode, err := gnomeButton(button)
 	if err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
-	return b.operation(ctx, func(ctx context.Context) error { return b.bridge.PointerButton(ctx, buttonCode, false) })
+	return b.operation(ctx, func(ctx context.Context) error {
+		if b.buttons&(1<<buttonCode) == 0 && contextutil.PersistentInput(ctx) {
+			return contextutil.InputNotDispatched(ctx, errors.New("input/gnome-native: button is not held by this input session"))
+		}
+		if err := b.bridge.PointerButton(ctx, buttonCode, false); err != nil {
+			return err
+		}
+		if contextutil.PersistentInput(ctx) {
+			b.buttons &^= 1 << buttonCode
+		}
+		return nil
+	})
+}
+
+// ReleaseHeldInput releases the explicit keys and buttons owned by this bridge
+// client without changing its authorization or closing the bridge.
+func (b *GnomeNativeBackend) ReleaseHeldInput(ctx context.Context) error {
+	return b.operation(ctx, func(ctx context.Context) error {
+		var result error
+		keys := b.heldKeyMap()
+		for keyval, key := range keys {
+			if len(gnomeModifierBits(key)) != 0 {
+				continue
+			}
+			if err := b.bridge.Key(ctx, keyval, false); err != nil {
+				result = errors.Join(result, err)
+			} else {
+				delete(keys, keyval)
+			}
+		}
+		for keyval, key := range keys {
+			if len(gnomeModifierBits(key)) == 0 {
+				continue
+			}
+			if err := b.bridge.Key(ctx, keyval, false); err != nil {
+				result = errors.Join(result, err)
+			} else {
+				delete(keys, keyval)
+				updateHeldModifier(&b.held, key, false)
+			}
+		}
+		for button := uint32(1); button <= 3; button++ {
+			if b.buttons&(1<<button) == 0 {
+				continue
+			}
+			if err := b.bridge.PointerButton(ctx, button, false); err != nil {
+				result = errors.Join(result, err)
+			} else {
+				b.buttons &^= 1 << button
+			}
+		}
+		return result
+	})
 }
 
 // MouseClick moves to a location and clicks a mouse button.
@@ -611,29 +767,47 @@ func (b *GnomeNativeBackend) MouseClick(ctx context.Context, x, y, button int) e
 		return err
 	}
 	return b.operation(ctx, func(ctx context.Context) error {
+		if b.buttons&(1<<buttonCode) != 0 && contextutil.PersistentInput(ctx) {
+			return contextutil.InputNotDispatched(ctx, ErrButtonAlreadyHeld)
+		}
 		if err := validateGnomeCoordinates(x, y); err != nil {
-			return err
+			return contextutil.InputNotDispatched(ctx, err)
 		}
 		if err := b.bridge.PointerMove(ctx, int32(x), int32(y)); err != nil {
 			return err
 		}
-		if err := b.bridge.PointerButton(ctx, buttonCode, true); err != nil {
+		release := func(cleanupCtx context.Context) error {
+			return b.releaseButton(cleanupCtx, buttonCode)
+		}
+		pressErr := b.bridge.PointerButton(ctx, buttonCode, true)
+		if errors.Is(pressErr, contextutil.ErrInputNotDispatched) {
+			return errors.Join(contextutil.ErrInputEffectsPossible, pressErr)
+		}
+		if contextutil.PersistentInput(ctx) {
+			b.buttons |= 1 << buttonCode
+		}
+		if pressErr != nil {
 			// The bridge may deliver the press before reporting an error.
 			// Release with an independently bounded context even when the
 			// failed write also canceled the calling operation.
-			return errors.Join(err, releaseMouseButton(ctx, func(cleanupCtx context.Context) error {
-				return b.bridge.PointerButton(cleanupCtx, buttonCode, false)
-			}))
+			return errors.Join(contextutil.ErrInputEffectsPossible, pressErr, releaseMouseButton(ctx, release))
 		}
 		if err := sleepContext(ctx, mouseClickHoldDuration); err != nil {
-			return errors.Join(err, releaseMouseButton(ctx, func(cleanupCtx context.Context) error {
-				return b.bridge.PointerButton(cleanupCtx, buttonCode, false)
-			}))
+			return errors.Join(contextutil.ErrInputEffectsPossible, err, releaseMouseButton(ctx, release))
 		}
-		return releaseMouseButton(ctx, func(cleanupCtx context.Context) error {
-			return b.bridge.PointerButton(cleanupCtx, buttonCode, false)
-		})
+		if err := releaseMouseButton(ctx, release); err != nil {
+			return errors.Join(contextutil.ErrInputEffectsPossible, err)
+		}
+		return nil
 	})
+}
+
+func (b *GnomeNativeBackend) releaseButton(ctx context.Context, code uint32) error {
+	err := b.bridge.PointerButton(ctx, code, false)
+	if err == nil && contextutil.PersistentInput(ctx) {
+		b.buttons &^= 1 << code
+	}
+	return err
 }
 
 // releaseMouseButton completes a click cleanup even when the operation context

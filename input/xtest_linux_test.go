@@ -1113,6 +1113,23 @@ func TestXTestExplicitKeyDownCompensatesForUncertainPress(t *testing.T) { //noli
 	}
 }
 
+func TestXTestReleaseHeldInputIncludesOrdinaryKeyDown(t *testing.T) {
+	backend, events := newTestXTestBackend(t, 1, []xproto.Keysym{0x61}, nil)
+	t.Cleanup(func() { _ = backend.Close() })
+	if err := backend.KeyDown(t.Context(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := backend.ReleaseHeldInput(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []xtestEvent{{eventType: xproto.KeyPress, detail: 8}, {eventType: xproto.KeyRelease, detail: 8}}
+	if !sameXTestEvents(*events, want) {
+		t.Fatalf("events %v, want %v", *events, want)
+	}
+}
+
 // An explicit MouseDown can reach the X server before its checked request
 // reports an error. A failed hold must attempt a release, not leave a button
 // stuck, and must preserve cancellation and any release failure.

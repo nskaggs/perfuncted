@@ -3,15 +3,17 @@ package perfuncted
 import (
 	"context"
 	"errors"
-	"github.com/nskaggs/perfuncted/v2/input"
-	"github.com/nskaggs/perfuncted/v2/internal/env"
-	"github.com/nskaggs/perfuncted/v2/window"
 	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nskaggs/perfuncted/v2/input"
+	"github.com/nskaggs/perfuncted/v2/internal/diagnostic"
+	"github.com/nskaggs/perfuncted/v2/internal/env"
+	"github.com/nskaggs/perfuncted/v2/window"
 )
 
 func BenchmarkConvenienceBatch(b *testing.B) {
@@ -154,11 +156,11 @@ func TestConvenienceCoveragePreflightAndDirectGuards(t *testing.T) {
 	if err := s.preflightSteps(ctx, []Step{Type("text")}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled preflight: %v", err)
 	}
-	if err := s.runStepsChecked(ctx, []Step{Type("text")}, nil); !errors.Is(err, context.Canceled) {
+	if err := s.runStepsChecked(ctx, []Step{Type("text")}, nil, false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled execution: %v", err)
 	}
 	if err := s.runStepsChecked(context.Background(), []Step{Type("text")},
-		func(context.Context) error { return ErrWindowFocusUnverified }); !errors.Is(err, ErrWindowFocusUnverified) {
+		func(context.Context) error { return ErrWindowFocusUnverified }, false); !errors.Is(err, ErrWindowFocusUnverified) {
 		t.Fatalf("guard not applied: %v", err)
 	}
 	if err := s.preflightSteps(context.Background(), []Step{Type("text")}); err != nil {
@@ -197,7 +199,7 @@ func TestConvenienceCoverageIntraPreflightRevocation(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.runStepsChecked(context.Background(), []Step{Type("private")}, nil); !errors.Is(err, ErrSessionClosed) {
+	if err := s.runStepsChecked(context.Background(), []Step{Type("private")}, nil, false); !errors.Is(err, ErrSessionClosed) {
 		t.Fatalf("closed execution: %v", err)
 	}
 }
@@ -751,9 +753,17 @@ func (m *focusTestWindowManager) ActivateByID(ctx context.Context, id string) er
 
 type windowInputSpy struct {
 	closeCountingInput
-	mu    sync.Mutex
-	calls []string
-	after func()
+	mu        sync.Mutex
+	calls     []string
+	after     func()
+	preflight func(string) error
+}
+
+func (b *windowInputSpy) PreflightLiteral(ctx context.Context, text string) error {
+	if b.preflight != nil {
+		return b.preflight(text)
+	}
+	return ctx.Err()
 }
 
 func (b *windowInputSpy) TypeLiteral(_ context.Context, value string) error {
@@ -1128,7 +1138,7 @@ func TestTargetedSendKeysGuardsEachParsedAction(t *testing.T) {
 	})
 	t.Run("direct invalid execution", func(t *testing.T) {
 		s, _, _ := windowConvenienceFixture(t, info)
-		err := s.runStepsChecked(context.Background(), []Step{SendKeys("{invalid-key}")}, func(context.Context) error { return nil })
+		err := s.runStepsChecked(context.Background(), []Step{SendKeys("{invalid-key}")}, func(context.Context) error { return nil }, false)
 		if !errors.Is(err, ErrInvalidArgument) {
 			t.Fatal(err)
 		}
@@ -1171,9 +1181,168 @@ func TestDoActivePreservesClipboardAndNeverActivates(t *testing.T) {
 	err = w.DoActive(Type("literal {ctrl+s}"), Type("never"))
 	var stepErr *StepError
 	if !errors.Is(err, ErrWindowFocusUnverified) || !errors.As(err, &stepErr) ||
-		stepErr.Index != 1 || stepErr.MayHaveDispatched ||
+		stepErr.Index != 0 || !stepErr.MayHaveDispatched ||
 		len(manager.actions) != 0 ||
-		!reflect.DeepEqual(backend.callsSnapshot(), []string{"literal:literal {ctrl+s}"}) {
+		!reflect.DeepEqual(backend.callsSnapshot(), []string{"literal:l"}) {
 		t.Fatalf("DoActive err=%v activations=%v input=%v", err, manager.actions, backend.callsSnapshot())
+	}
+}
+
+func TestDoActiveLiteralChecksFocusAfterFirstGrapheme(t *testing.T) {
+	for _, step := range []Step{Type("e\u0301👩‍💻\r\n{enter}"), SendKeys("e\u0301👩‍💻\r\n{enter}")} {
+		t.Run(step.kind, func(t *testing.T) { testDoActiveFocusAfterFirstGrapheme(t, step) })
+	}
+}
+
+func testDoActiveFocusAfterFirstGrapheme(t *testing.T, action Step) {
+	t.Helper()
+	s, manager, backend := windowConvenienceFixture(t, window.Info{
+		NativeID: "1", Title: "Journal", PID: 42, AppID: "editor", Active: true,
+	})
+	w, err := wrapSession(s).Windows().Find(window.Title("Journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.after = func() {
+		manager.mu.Lock()
+		manager.windows[0].Active = false
+		manager.mu.Unlock()
+	}
+	err = w.DoActive(action)
+	var step *StepError
+	if !errors.Is(err, ErrWindowFocusUnverified) || !errors.As(err, &step) ||
+		step.Index != 0 || step.Operation != action.kind || !step.MayHaveDispatched || len(manager.actions) != 0 ||
+		!reflect.DeepEqual(backend.callsSnapshot(), []string{"literal:e\u0301"}) {
+		t.Fatalf("DoActive err=%v activations=%v input=%v", err, manager.actions, backend.callsSnapshot())
+	}
+}
+
+func TestDoActiveLiteralPreservesUnitsAndCancellation(t *testing.T) {
+	for _, cancelAfterFirst := range []bool{false, true} {
+		s, _, backend := windowConvenienceFixture(t, window.Info{
+			NativeID: "1", Title: "Journal", PID: 42, AppID: "editor", Active: true,
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		w, err := wrapSession(s).Windows().WithContext(ctx).Find(window.Title("Journal"))
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		if cancelAfterFirst {
+			backend.after = cancel
+		}
+		err = w.DoActive(Type("e\u0301👩‍💻\r\n{"))
+		cancel()
+		want := []string{"literal:e\u0301", "literal:👩‍💻", "literal:\r\n", "literal:{"}
+		if cancelAfterFirst {
+			want = want[:1]
+			var step *StepError
+			if !errors.Is(err, context.Canceled) || !errors.As(err, &step) || !step.MayHaveDispatched {
+				t.Fatalf("canceled dispatch: %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if got := backend.callsSnapshot(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("input=%q, want %q", got, want)
+		}
+	}
+}
+
+type changeOnInputTrace func()
+
+func (fn changeOnInputTrace) Write(p []byte) (int, error) {
+	if strings.HasPrefix(string(p), "input type") {
+		fn()
+	}
+	return len(p), nil
+}
+
+func TestDoActiveChecksFocusAfterInputTracing(t *testing.T) {
+	info := window.Info{NativeID: "1", Title: "Editor", AppID: "editor", Active: true}
+	for _, step := range []Step{SendKeys("{enter}"), Type("text")} {
+		t.Run(step.kind, func(t *testing.T) {
+			s, manager, backend := windowConvenienceFixture(t, info)
+			target, err := wrapSession(s).Windows().Find(window.Title("Editor"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			trace := changeOnInputTrace(func() {
+				manager.mu.Lock()
+				defer manager.mu.Unlock()
+				manager.windows[0].Active = false
+			})
+			s.tracer = diagnostic.NewTracer(trace, nil, time.Millisecond)
+			err = target.DoActive(step)
+			var receipt *StepError
+			if !errors.Is(err, ErrWindowFocusUnverified) || !errors.As(err, &receipt) ||
+				receipt.MayHaveDispatched || len(backend.callsSnapshot()) != 0 {
+				t.Fatalf("guard after trace: %v, dispatched %v", err, backend.callsSnapshot())
+			}
+		})
+	}
+}
+
+func TestDoActiveRejectsAmbiguousFocusAfterFirstUnit(t *testing.T) {
+	s, manager, backend := windowConvenienceFixture(t,
+		window.Info{NativeID: "1", Title: "Editor", AppID: "editor", Active: true},
+		window.Info{NativeID: "2", Title: "Decoy", AppID: "decoy"})
+	target, err := wrapSession(s).Windows().Find(window.Title("Editor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.after = func() {
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+		manager.windows[1].Active = true
+	}
+	err = target.DoActive(Type("ab"))
+	var receipt *StepError
+	if !errors.Is(err, ErrWindowAmbiguous) || !errors.As(err, &receipt) ||
+		!receipt.MayHaveDispatched || !reflect.DeepEqual(backend.callsSnapshot(), []string{"literal:a"}) {
+		t.Fatalf("ambiguous guarded focus: %v, dispatched %v", err, backend.callsSnapshot())
+	}
+}
+
+func TestDoActivePreflightsEntireLiteral(t *testing.T) {
+	s, _, backend := windowConvenienceFixture(t, window.Info{
+		NativeID: "1", Title: "Editor", AppID: "editor", Active: true,
+	})
+	target, err := wrapSession(s).Windows().Find(window.Title("Editor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsupported := errors.New("literal outside backend repertoire")
+	backend.preflight = func(text string) error {
+		if text != "Aé" {
+			t.Fatalf("preflight received %q, want the complete literal", text)
+		}
+		return unsupported
+	}
+	err = target.DoActive(Type("Aé"))
+	var receipt *StepError
+	if !errors.Is(err, unsupported) || !errors.As(err, &receipt) ||
+		receipt.MayHaveDispatched || len(backend.callsSnapshot()) != 0 {
+		t.Fatalf("literal preflight: %v, dispatched %v", err, backend.callsSnapshot())
+	}
+}
+
+func TestDoActiveRejectsBackendChangeAtDispatch(t *testing.T) {
+	info := window.Info{NativeID: "1", Title: "Editor", AppID: "editor", Active: true, Backend: "gnome"}
+	s, manager, backend := windowConvenienceFixture(t, info)
+	target, err := wrapSession(s).Windows().Find(window.Title("Editor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.tracer = diagnostic.NewTracer(changeOnInputTrace(func() {
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+		manager.windows[0].Backend = "kde"
+	}), nil, time.Millisecond)
+	err = target.DoActive(SendKeys("{enter}"))
+	var receipt *StepError
+	if !errors.Is(err, ErrWindowIdentityChanged) || !errors.As(err, &receipt) ||
+		receipt.MayHaveDispatched || len(backend.callsSnapshot()) != 0 || len(manager.actions) != 0 {
+		t.Fatalf("backend change at dispatch: %v, input %v", err, backend.callsSnapshot())
 	}
 }

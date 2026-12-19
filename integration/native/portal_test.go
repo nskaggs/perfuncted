@@ -52,10 +52,20 @@ func kde(t *testing.T) string {
 }
 
 func consent(t *testing.T, pf, display string, approve bool) {
+	t.Helper()
+	out, err := portalInput(t, pf, display, approve, "click --x 200 --y 200\nkey {p}{f}{enter}\n", "run", "-")
+	if (err == nil) != approve || (!approve && !strings.Contains(out, "RemoteDesktop permission denied")) {
+		t.Fatalf("approval %t: %v %s", approve, err, out)
+	}
+	t.Log(out)
+}
+
+func portalInput(t *testing.T, pf, display string, approve bool, stdin string, args ...string) (string, error) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, pf, "--input-backend", "remote-desktop", "run", "-")
-	cmd.Stdin = strings.NewReader("click --x 200 --y 200\nkey {p}{f}{enter}\n")
+	cmd := exec.CommandContext(ctx, pf, append([]string{"--input-backend", "remote-desktop"}, args...)...)
+	cmd.Stdin = strings.NewReader(stdin)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -81,8 +91,8 @@ func consent(t *testing.T, pf, display string, approve bool) {
 	}
 	run(t, "env", "DISPLAY="+display, "xdotool", "mousemove", x, "476", "click", "1")
 	err := cmd.Wait()
-	if ctx.Err() != nil || (err == nil) != approve || (!approve && !strings.Contains(out.String(), "RemoteDesktop permission denied")) {
-		t.Fatalf("approval %t: %v %s", approve, err, out.String())
+	if ctx.Err() != nil {
+		t.Fatalf("portal input timed out: %v: %s", err, out.String())
 	}
-	t.Log(out.String())
+	return out.String(), err
 }

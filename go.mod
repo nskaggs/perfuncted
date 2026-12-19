@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/bendahl/uinput v1.7.0
+	github.com/clipperhouse/uax29/v2 v2.7.0
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0

@@ -148,6 +148,12 @@ type Syncer interface {
 	Sync(ctx context.Context) error
 }
 
+// LiteralPreflighter verifies that a keyboard backend can dispatch a complete
+// literal without sending input. Guarded typing requires this capability.
+type LiteralPreflighter interface {
+	PreflightLiteral(context.Context, string) error
+}
+
 // OpenRuntime returns the best available Inputter for rt.
 func OpenRuntime(rt env.Runtime, maxX, maxY int32) (Inputter, error) { //nolint:gocyclo
 	return OpenRuntimeContext(context.Background(), rt, maxX, maxY)
@@ -250,6 +256,9 @@ func openRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32, p
 	}
 	// Allow forcing a particular backend for debugging in CI/local runs.
 	if os.Getenv("PF_FORCE_INPUT") == "uinput" {
+		if contextutil.GuardedKeyboardStartup(ctx) {
+			return nil, contextutil.ErrKeyboardRecipientUnverified
+		}
 		if statErr := statUinput(); statErr == nil {
 			b, err := newResolvedUinputBackend(ctx, rt, maxX, maxY)
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -331,6 +340,8 @@ func openRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32, p
 			return b, nil
 		} else if ctx.Err() != nil {
 			return nil, ctx.Err()
+		} else if contextutil.GuardedKeyboardStartup(ctx) {
+			return nil, attempts.join(fmt.Errorf("guarded keyboard requires compositor-authorized input"))
 		}
 		if statUinput() == nil {
 			if b, err := openInputCandidate(ctx, &attempts, "uinput input", func() (Inputter, error) {
@@ -381,6 +392,9 @@ func openRuntimeContext(ctx context.Context, rt env.Runtime, maxX, maxY int32, p
 	}
 
 	// Final fallback: uinput on systems without a Wayland session.
+	if contextutil.GuardedKeyboardStartup(ctx) {
+		return nil, attempts.join(contextutil.ErrKeyboardRecipientUnverified)
+	}
 	if statUinput() == nil {
 		b, err := newResolvedUinputBackend(ctx, rt, maxX, maxY)
 		if ctxErr := ctx.Err(); ctxErr != nil {

@@ -4,6 +4,8 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
+	"github.com/nskaggs/perfuncted/v2/poll"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"golang.org/x/sys/unix"
 )
@@ -25,6 +28,151 @@ var standaloneButton = regexp.MustCompile(`wl_pointer\] button: [^\n]*; button: 
 var waylandKeyTransition = regexp.MustCompile(`wl_keyboard\] key: [^\n]*; state: ([01])[^\n]*\n[ \t]+sym: ([^ \t]+)`)
 var waylandKeyboardEnter = regexp.MustCompile(`wl_keyboard[^\s]+\.enter\(`)
 var waylandModifiers = regexp.MustCompile(`wl_keyboard[^\s]+\.modifiers\([0-9]+, ([0-9]+), 0, 0, 0\)`)
+
+func TestExpectedActiveKeySwayRecipient(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	desktop, err := perfuncted.Open(perfuncted.WithStartupContext(ctx),
+		perfuncted.WithHeadless(sessionConfig("expected-active-key")),
+		perfuncted.Require(perfuncted.CapabilityWindows))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = desktop.Close() })
+	binary := integrationCLIBinary(t)
+	run := func(args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, binary, args...)
+		cmd.Env = desktop.Env()
+		return cmd.CombinedOutput()
+	}
+	receiver := func(previousID string) (*perfuncted.Window, string, string) {
+		t.Helper()
+		log, err := os.Create(filepath.Join(t.TempDir(), "wev.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = log.Close() })
+		_, stop, _ := startWaylandMotionFixture(t, ctx, append(desktop.Env(), "WAYLAND_DEBUG=client"), log)
+		t.Cleanup(stop)
+		waitReleaseLog(t, log.Name(), func(trace string) bool { return strings.Contains(trace, ".ack_configure(") })
+		w, err := poll.WaitFunc(ctx, 20*time.Millisecond, func() (*perfuncted.Window, error) {
+			active, err := desktop.Windows().WithContext(ctx).Find(window.Match{TitleContains: "wev", Active: new(true)})
+			if err == nil && active.CachedInfo().StableID() == previousID {
+				err = errors.New("previous receiver still has focus")
+			}
+			return active, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity, err := run("window", "active", "--json")
+		if err != nil {
+			t.Fatalf("active identity: %v: %s", err, identity)
+		}
+		var info window.Info
+		if err := json.Unmarshal(identity, &info); err != nil || info.StableID() != w.CachedInfo().StableID() || info.StableID() == previousID {
+			t.Fatalf("active identity %s: %v", identity, err)
+		}
+		return w, string(identity), log.Name()
+	}
+	first, expected, firstLog := receiver("")
+	offset := releaseLogSize(t, firstLog)
+	out, err := run("key", "--expect-active", expected, "{enter}")
+	if err != nil {
+		t.Fatalf("expected receiver: %v: %s", err, out)
+	}
+	trace := waitReleaseLog(t, firstLog, func(trace string) bool {
+		return strings.Count(trace[offset:], "sym: Return") == 2
+	})[offset:]
+	if strings.Count(trace, "wl_keyboard] key:") != 2 {
+		t.Fatalf("expected one Return press and release: %s", trace)
+	}
+	second, current, secondLog := receiver(first.CachedInfo().StableID())
+	firstOffset, secondOffset := releaseLogSize(t, firstLog), releaseLogSize(t, secondLog)
+	if out, err := run("key", "--expect-active", expected, "{enter}"); err == nil {
+		t.Fatalf("stale identity accepted: %s", out)
+	}
+	if out, err := run("key", "--expect-active", current, "{f8}"); err != nil {
+		t.Fatalf("current identity: %v: %s", err, out)
+	}
+	secondTrace := waitReleaseLog(t, secondLog, func(trace string) bool {
+		return strings.Count(trace[secondOffset:], "sym: F8") == 2
+	})[secondOffset:]
+	if strings.Count(secondTrace, "wl_keyboard] key:") != 2 ||
+		strings.Contains(observedWaylandInput(t, firstLog, firstOffset), "wl_keyboard] key:") {
+		t.Fatalf("stale guard emitted input: %s", secondTrace)
+	}
+	t.Run("literal-focus-change-after-first-grapheme", func(t *testing.T) {
+		testSwayLiteralRecipient(t, ctx, desktop, first, second, firstLog, secondLog)
+	})
+}
+
+type literalFocusSwitch struct {
+	input.Inputter
+	after func() error
+}
+
+func (b *literalFocusSwitch) PreflightLiteral(ctx context.Context, text string) error {
+	return b.Inputter.(input.LiteralPreflighter).PreflightLiteral(ctx, text)
+}
+
+func (b *literalFocusSwitch) TypeLiteral(ctx context.Context, text string) error {
+	if err := b.Inputter.TypeLiteral(ctx, text); err != nil {
+		return err
+	}
+	if b.after == nil {
+		return nil
+	}
+	after := b.after
+	b.after = nil
+	return after()
+}
+
+func testSwayLiteralRecipient(t *testing.T, ctx context.Context, desktop *perfuncted.Session, first, second *perfuncted.Window, firstLog, secondLog string) {
+	t.Helper()
+	rt := env.FromEnviron(desktop.Env())
+	manager, err := window.NewSwayManagerRuntimeContext(ctx, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyboard, err := input.OpenRuntimeContext(ctx, rt, 0, 0)
+	if err != nil {
+		_ = manager.Close()
+		t.Fatal(err)
+	}
+	switching := &literalFocusSwitch{Inputter: keyboard, after: func() error {
+		if err := first.WithContext(ctx).Activate(); err != nil {
+			return err
+		}
+		id := first.CachedInfo().ID
+		_, err := desktop.Windows().WithContext(ctx).Wait(window.Match{ID: &id, Active: new(true)})
+		return err
+	}}
+	session := perfuncted.NewSessionForTesting(nil, switching, manager, nil, nil)
+	defer session.Close()
+	// Synchronize the fixture with the first recipient's virtual keyboard enter.
+	waitReleaseLog(t, secondLog, func(trace string) bool {
+		return waylandKeyboardEnter.MatchString(trace[strings.LastIndex(trace, ".capabilities(0)")+1:])
+	})
+	firstOffset, secondOffset := releaseLogSize(t, firstLog), releaseLogSize(t, secondLog)
+	id := second.CachedInfo().ID
+	target, err := session.Windows().WithContext(ctx).Find(window.Match{ID: &id, Active: new(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = target.DoActive(perfuncted.Type("AéB"))
+	var step *perfuncted.StepError
+	if !errors.Is(err, perfuncted.ErrWindowFocusUnverified) || !errors.As(err, &step) || !step.MayHaveDispatched {
+		t.Fatalf("expected partial guarded dispatch: %v", err)
+	}
+	secondTrace := waitReleaseLog(t, secondLog, func(trace string) bool {
+		return strings.Count(trace[secondOffset:], "sym: A") == 2
+	})[secondOffset:]
+	if strings.Count(secondTrace, "wl_keyboard] key:") != 2 ||
+		strings.Contains(observedWaylandInput(t, firstLog, firstOffset), "wl_keyboard] key:") {
+		t.Fatalf("unexpected native literal delivery: %s", secondTrace)
+	}
+}
 
 func waylandButtonTransitions(trace string) []string {
 	var transitions []string

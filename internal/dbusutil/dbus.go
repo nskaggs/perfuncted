@@ -58,14 +58,14 @@ func SessionBusAddressContext(ctx context.Context, addr string) (*dbus.Conn, err
 // ConnectContext creates a private D-Bus connection and performs its
 // authentication handshake under ctx. The returned connection is independent
 // of ctx after success.
-func ConnectContext(ctx context.Context, addr string) (*dbus.Conn, error) {
+func ConnectContext(ctx context.Context, addr string, options ...dbus.ConnOption) (*dbus.Conn, error) {
 	if ctx == nil {
 		return nil, errors.New("dbusutil: nil context")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	conn, err := dbus.Dial(addr)
+	conn, err := dbus.Dial(addr, options...)
 	if err != nil {
 		return nil, err
 	}

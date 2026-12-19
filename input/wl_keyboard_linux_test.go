@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"io"
@@ -1611,6 +1612,38 @@ func TestWaylandDirectFailedKeyDownCompensatesAtWire(t *testing.T) { //nolint:go
 	}
 }
 
+func TestWaylandPersistentTapRetriesUncertainCleanup(t *testing.T) {
+	ctx, cancel := context.WithCancel(contextutil.WithPersistentInput(t.Context()))
+	defer cancel()
+	releaseErr := errors.New("compensating release transport failed")
+	wire := &uncertainDirectKeyPressWire{cancel: cancel, cleanupErr: releaseErr, failCleanup: true}
+	k, _ := newTestKeyboard()
+	k.ctx = wire
+	k.keyDelay = time.Second
+	if err := k.tap(ctx, kcReturn); !errors.Is(err, context.Canceled) || !errors.Is(err, releaseErr) {
+		t.Fatalf("paced tap lost cancellation or cleanup failure: %v", err)
+	}
+	if k.pendingUp != kcReturn {
+		t.Fatalf("cleanup keycode %d, want %d", k.pendingUp, kcReturn)
+	}
+	if err := k.releaseHolds(t.Context()); !errors.Is(err, releaseErr) || k.pendingUp != kcReturn {
+		t.Fatalf("unsuccessful retry cleared the pending release: %v", err)
+	}
+	wire.failCleanup = false
+	if err := k.releaseHolds(t.Context()); err != nil || k.pendingUp != 0 {
+		t.Fatalf("successful retry left pending keycode %d: %v", k.pendingUp, err)
+	}
+	events := keyboardEventsFromMessages(t, wire.msgs)
+	if len(events) != 4 || events[0].state != 1 {
+		t.Fatalf("expected a press and three release attempts: %+v", events)
+	}
+	for _, e := range events[1:] {
+		if e.keycode != kcReturn || e.state != 0 {
+			t.Fatalf("cleanup sent unexpected event: %+v", e)
+		}
+	}
+}
+
 // Sequence-level explicit holds must release a possible compositor key-down
 // that reported a transport error, without retaining ownership of the hold.
 func TestWaylandSequenceFailedExplicitHoldCompensatesAtWire(t *testing.T) { //nolint:gocyclo // Three distinct key paths and three failure modes.
@@ -1704,15 +1737,16 @@ func TestWaylandFailedTapPressCompensatesAtWire(t *testing.T) { //nolint:gocyclo
 	}
 }
 
-func TestVirtualKeyboardDirectReleaseRejectsUnheldModifiersWithoutWireEvent(t *testing.T) {
-	for _, key := range []string{"ctrl", "shift", "alt", "super"} {
+func TestVirtualKeyboardDirectReleaseRejectsUnheldKeysWithoutWireEvent(t *testing.T) {
+	for _, key := range []string{"ctrl", "shift", "alt", "super", "enter", "a"} {
 		t.Run(key, func(t *testing.T) {
 			keyboard, wire := newTestKeyboard()
-			if err := keyboard.releaseKey(context.Background(), key); err == nil || !strings.Contains(err.Error(), "not held") {
-				t.Fatalf("release of unheld modifier %q returned %v", key, err)
+			ctx := contextutil.WithPersistentInput(t.Context())
+			if err := keyboard.releaseKey(ctx, key); !errors.Is(err, contextutil.ErrInputNotDispatched) {
+				t.Fatalf("release of unheld key %q returned %v", key, err)
 			}
 			if len(wire.msgs) != 0 {
-				t.Fatalf("release of unheld modifier emitted %d compositor messages", len(wire.msgs))
+				t.Fatalf("release of unheld key emitted %d compositor messages", len(wire.msgs))
 			}
 			if keyboard.mods != 0 {
 				t.Fatalf("unheld modifier changed logical state to %#x", keyboard.mods)
@@ -2326,3 +2360,52 @@ func TestWaylandFailedTemporaryModifierUpdateCompensatesAtWire(t *testing.T) { /
 }
 
 var _ wl.Ctx = (*uncertainTempModifiersWire)(nil)
+
+func TestWaylandRestoresHeldModifierBeforeFailedGuard(t *testing.T) {
+	k, wire := newTestKeyboard()
+	k.mods = modControl
+	rejected := errors.New("focus changed during keymap upload")
+	ctx := contextutil.WithKeyboardDispatchGuard(t.Context(), func(context.Context) error { return rejected })
+	if err := k.pressKey(ctx, "enter"); !errors.Is(err, rejected) {
+		t.Fatalf("guard rejection: %v", err)
+	}
+	if len(wire.msgs) != 2 || wl.Uint32(wire.msgs[1][4:8])&0xffff != 2 ||
+		wl.Uint32(wire.msgs[1][8:12]) != modControl {
+		t.Fatalf("wanted keymap followed by held modifier restore, got %x", wire.msgs)
+	}
+}
+
+type failingTemporaryModifierCleanup struct {
+	recordingCtx
+	pressErr, cleanupErr error
+}
+
+func (wire *failingTemporaryModifierCleanup) WriteMsgContext(_ context.Context, data, oob []byte) error {
+	if err := wire.WriteMsg(data, oob); err != nil {
+		return err
+	}
+	switch wire.writes {
+	case 3: // Key down after the keymap and temporary modifier.
+		return wire.pressErr
+	case 5: // Temporary modifier restore after compensating key up.
+		return wire.cleanupErr
+	default:
+		return nil
+	}
+}
+
+func TestWaylandTemporaryModifierCleanupFailureIsReported(t *testing.T) {
+	k, _ := newTestKeyboard()
+	wire := &failingTemporaryModifierCleanup{
+		pressErr: errors.New("key press failed"), cleanupErr: errors.New("modifier restore failed"),
+	}
+	k.ctx = wire
+	actions, err := parseKeySend("{ctrl+s}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = k.sendkeys(t.Context(), actions)
+	if !errors.Is(err, wire.pressErr) || !errors.Is(err, wire.cleanupErr) {
+		t.Fatalf("expected press and cleanup errors, got %v (%d writes)", err, wire.writes)
+	}
+}

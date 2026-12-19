@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -38,14 +39,19 @@ type signalSubscription interface {
 // Client is a typed client for the explicit GNOME bridge interfaces. It does
 // not expose an arbitrary method/property dispatcher.
 type Client struct {
-	conn signalSubscription
-	obj  objectCaller
+	conn       signalSubscription
+	obj        objectCaller
+	bus        objectCaller // Set for persistent input sessions.
+	peer       string       // Negotiated unique name, immutable after setup.
+	ownership  *atomic.Uint64
+	ownerEpoch uint64
 	// supportsFDs is set for test transports; real connections use the
 	// capability advertised by the underlying D-Bus transport.
 	supportsFDs bool
 
 	mu           sync.Mutex
 	closed       bool
+	peerLost     bool
 	closeErr     error
 	closeDone    chan struct{}
 	protocol     uint32
@@ -75,7 +81,21 @@ func NewClientForBus(ctx context.Context, addr string) (*Client, error) {
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 	}
-	conn, err := dbusutil.SessionBusAddressContext(ctx, addr)
+	var ownership *atomic.Uint64
+	var options []dbus.ConnOption
+	if contextutil.PersistentInput(ctx) {
+		ownership = new(atomic.Uint64)
+		options = append(options, dbus.WithIncomingInterceptor(func(msg *dbus.Message) {
+			if msg.Type == dbus.TypeSignal &&
+				msg.Headers[dbus.FieldSender].Value() == "org.freedesktop.DBus" &&
+				msg.Headers[dbus.FieldInterface].Value() == "org.freedesktop.DBus" &&
+				msg.Headers[dbus.FieldMember].Value() == "NameOwnerChanged" &&
+				len(msg.Body) == 3 && msg.Body[0] == BusName {
+				ownership.Add(1)
+			}
+		}))
+	}
+	conn, err := dbusutil.ConnectContext(ctx, addr, options...)
 	if err != nil {
 		return nil, fmt.Errorf("gnome bridge: session bus: %w", err)
 	}
@@ -87,7 +107,7 @@ func NewClientForBus(ctx context.Context, addr string) (*Client, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("%w: %s is not on the session bus", ErrUnavailable, BusName)
 	}
-	client, err := newClient(ctx, conn)
+	client, err := newClient(ctx, conn, ownership)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -95,12 +115,64 @@ func NewClientForBus(ctx context.Context, addr string) (*Client, error) {
 	return client, nil
 }
 
-func newClient(ctx context.Context, conn *dbus.Conn) (*Client, error) {
+func newClient(ctx context.Context, conn *dbus.Conn, ownership *atomic.Uint64) (*Client, error) {
 	c := &Client{conn: conn, obj: conn.Object(BusName, dbus.ObjectPath(ObjectPath)), supportsFDs: conn.SupportsUnixFDs(), closeDone: make(chan struct{})}
+	if ownership != nil {
+		err := conn.AddMatchSignalContext(ctx,
+			dbus.WithMatchSender("org.freedesktop.DBus"),
+			dbus.WithMatchInterface("org.freedesktop.DBus"),
+			dbus.WithMatchMember("NameOwnerChanged"),
+			dbus.WithMatchArg(0, BusName))
+		if err != nil {
+			return nil, fmt.Errorf("gnome bridge: watch persistent peer: %w", err)
+		}
+		c.ownership, c.ownerEpoch = ownership, ownership.Load()
+		c.bus = conn.BusObject()
+		peer, err := bridgeNameOwner(ctx, c.bus)
+		if err != nil {
+			return nil, fmt.Errorf("gnome bridge: resolve persistent peer: %w", err)
+		}
+		c.peer = peer
+		// Even a change after an ownership check cannot route a call to
+		// the replacement. Cleanup uses the same pinned destination.
+		c.obj = conn.Object(peer, dbus.ObjectPath(ObjectPath))
+	}
 	if err := negotiate(ctx, c); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+func bridgeNameOwner(ctx context.Context, bus objectCaller) (string, error) {
+	var owner string
+	err := bus.CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, BusName).Store(&owner)
+	if err == nil && !strings.HasPrefix(owner, ":") {
+		err = errors.New("session bus returned an invalid unique owner")
+	}
+	return owner, err
+}
+
+func (c *Client) checkPersistentPeer(ctx context.Context) error {
+	if c.bus == nil {
+		return nil
+	}
+	c.mu.Lock()
+	lost := c.peerLost
+	c.mu.Unlock()
+	if !lost {
+		owner, err := bridgeNameOwner(ctx, c.bus)
+		var busErr dbus.Error
+		switch {
+		case err == nil && owner == c.peer && c.ownership.Load() == c.ownerEpoch:
+			return nil
+		case err != nil && (!errors.As(err, &busErr) || busErr.Name != "org.freedesktop.DBus.Error.NameHasNoOwner"):
+			return fmt.Errorf("gnome bridge: check persistent peer: %w", err)
+		}
+		c.mu.Lock()
+		c.peerLost = true
+		c.mu.Unlock()
+	}
+	return fmt.Errorf("%w: GNOME bridge owner changed during the input session", ErrUnavailable)
 }
 
 func negotiate(ctx context.Context, c *Client) error {
@@ -452,7 +524,7 @@ func (c *Client) callWithArgs(ctx context.Context, iface, method string, args ..
 
 func (c *Client) callWithArgsOut(ctx context.Context, iface, method string, args []any, out ...any) error {
 	if err := contextutil.ErrorWithCause(ctx); err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
 	// A session deadline remains authoritative. Direct bridge calls have
 	// a finite protocol ceiling even without a caller deadline.
@@ -461,10 +533,16 @@ func (c *Client) callWithArgsOut(ctx context.Context, iface, method string, args
 	c.mu.Lock()
 	if c.closed || c.obj == nil {
 		c.mu.Unlock()
-		return fmt.Errorf("%w: client is closed", ErrUnavailable)
+		return contextutil.InputNotDispatched(ctx, fmt.Errorf("%w: client is closed", ErrUnavailable))
 	}
 	object := c.obj
 	c.mu.Unlock()
+	if err := c.checkPersistentPeer(ctx); err != nil {
+		return contextutil.InputNotDispatched(ctx, err)
+	}
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return contextutil.InputNotDispatched(ctx, err)
+	}
 	call := object.CallWithContext(ctx, iface+"."+method, 0, args...)
 	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return err

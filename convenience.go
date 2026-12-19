@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/clipperhouse/uax29/v2/graphemes"
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/keymap"
@@ -88,12 +90,12 @@ func (e *StepError) Error() string {
 		category = "invalid argument"
 	case errors.Is(e.Err, ErrUnavailable):
 		category = "capability unavailable"
+	case errors.Is(e.Err, ErrWindowFocusUnverified):
+		category = "window focus unverified"
 	case errors.Is(e.Err, ErrUnsupported):
 		category = "operation unsupported"
 	case errors.Is(e.Err, ErrSessionClosed):
 		category = "session closed"
-	case errors.Is(e.Err, ErrWindowFocusUnverified):
-		category = "window focus unverified"
 	case errors.Is(e.Err, ErrWindowIdentityChanged):
 		category = "selected window changed"
 	case errors.Is(e.Err, context.Canceled):
@@ -245,39 +247,65 @@ func (s *sessionCore) preflightSteps(ctx context.Context, steps []Step) error {
 }
 
 func (s *sessionCore) runSteps(ctx context.Context, steps []Step) error {
-	return s.runStepsChecked(ctx, steps, nil)
+	return s.runStepsChecked(ctx, steps, nil, false)
 }
 
 // A guard observes the current target immediately before each input mutation.
 // A failed guard is never an input dispatch and must not trigger a retry.
-func (s *sessionCore) runStepsChecked(ctx context.Context, steps []Step, guard func(context.Context) error) error {
+func (s *sessionCore) runStepsChecked(ctx context.Context, steps []Step, guard func(context.Context) error, guardLiteral bool) error {
 	for i, step := range steps {
 		if guard != nil && step.kind == "type-keys" {
-			if err := s.runGuardedKeys(ctx, step, i, guard); err != nil {
+			if err := s.runGuardedKeys(ctx, step, i, guard, guardLiteral); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := s.ensureOpen(); err != nil {
-			return &StepError{Index: i, Operation: step.kind, Err: err}
+		if guardLiteral && step.kind == "type-literal" && step.text != "" {
+			if err := s.runGuardedLiteral(ctx, step, i, guard); err != nil {
+				return err
+			}
+			continue
 		}
-		if err := ctx.Err(); err != nil {
-			return &StepError{Index: i, Operation: step.kind, Err: err}
+		if err := s.runCheckedStep(ctx, step, i, guard); err != nil {
+			return err
 		}
-		if guard != nil && step.kind != "delay" {
-			if err := guard(ctx); err != nil {
-				return &StepError{Index: i, Operation: step.kind, Err: err}
+	}
+	return nil
+}
+
+func (s *sessionCore) runCheckedStep(ctx context.Context, step Step, index int, guard func(context.Context) error) *StepError {
+	if err := s.ensureOpen(); err != nil {
+		return &StepError{Index: index, Operation: step.kind, Err: err}
+	}
+	if err := ctx.Err(); err != nil {
+		return &StepError{Index: index, Operation: step.kind, Err: err}
+	}
+	var err error
+	attempted := step.kind != "delay"
+	if guard != nil && attempted && step.kind != "click" {
+		text := step.text
+		if step.kind == "key" || step.kind == "hotkey" {
+			text = "{" + text + "}"
+		}
+		attempted, err = s.input.GuardedType(ctx, text, step.kind == "type-literal", guard)
+		if errors.Is(err, contextutil.ErrKeyboardRecipientUnverified) {
+			err = errors.Join(ErrWindowFocusUnverified, err)
+		}
+	} else {
+		if guard != nil && step.kind == "click" {
+			if guardErr := guard(ctx); guardErr != nil {
+				return &StepError{Index: index, Operation: step.kind, Err: guardErr}
 			}
 		}
-		err := s.runStep(ctx, step)
-		if closed := s.ensureOpen(); closed != nil {
-			err = errors.Join(closed, err)
-		} else if ctx.Err() != nil {
-			err = errors.Join(ctx.Err(), err)
-		}
-		if err != nil {
-			return &StepError{Index: i, Operation: step.kind, Err: err, MayHaveDispatched: step.kind != "delay"}
-		}
+		err = s.runStep(ctx, step)
+	}
+	if closed := s.ensureOpen(); closed != nil {
+		err = errors.Join(closed, err)
+	} else if ctx.Err() != nil {
+		err = errors.Join(ctx.Err(), err)
+	}
+	if err != nil {
+		return &StepError{Index: index, Operation: step.kind, Err: err, MayHaveDispatched: attempted}
 	}
 	return nil
 }
@@ -369,7 +397,7 @@ func (t *WindowTarget) Do(steps ...Step) (result error) {
 	if strings.TrimSpace(t.title) == "" {
 		return fmt.Errorf("window target: empty title: %w", ErrInvalidArgument)
 	}
-	if preflightErr := s.preflightWindowSteps(ctx, steps); preflightErr != nil {
+	if preflightErr := s.preflightWindowSteps(ctx, steps, false); preflightErr != nil {
 		return preflightErr
 	}
 	if len(steps) == 0 {
@@ -389,8 +417,9 @@ func (t *WindowTarget) Do(steps ...Step) (result error) {
 func (w *Window) Do(steps ...Step) error { return w.do(true, steps...) }
 
 // DoActive dispatches guarded steps only while this window remains active.
-// It never activates or redirects to a different window. As with Do, focus
-// observations are point-in-time checks, not atomic input ownership.
+// It leaves activation to the caller. It checks focus before each parsed
+// key action or literal grapheme. Focus can change after a check, including
+// during a grapheme. StepError reports whether a failed step may have sent input.
 func (w *Window) DoActive(steps ...Step) error { return w.do(false, steps...) }
 
 func (w *Window) do(activate bool, steps ...Step) (result error) {
@@ -404,7 +433,7 @@ func (w *Window) do(activate bool, steps ...Step) (result error) {
 		return err
 	}
 	defer op.Finish(&result)
-	if preflightErr := s.preflightWindowSteps(ctx, steps); preflightErr != nil {
+	if preflightErr := s.preflightWindowSteps(ctx, steps, !activate); preflightErr != nil {
 		return preflightErr
 	}
 	if len(steps) == 0 {
@@ -413,7 +442,7 @@ func (w *Window) do(activate bool, steps ...Step) (result error) {
 	return s.runWindowSteps(ctx, w.state, steps, w.scope.timeout, activate)
 }
 
-func (s *sessionCore) preflightWindowSteps(ctx context.Context, steps []Step) error {
+func (s *sessionCore) preflightWindowSteps(ctx context.Context, steps []Step, guardLiteral bool) error {
 	if err := s.preflightSteps(ctx, steps); err != nil {
 		return err
 	}
@@ -423,11 +452,28 @@ func (s *sessionCore) preflightWindowSteps(ctx context.Context, steps []Step) er
 				return &StepError{Index: i, Operation: step.kind, Err: errors.Join(ErrInvalidArgument, err)}
 			}
 		}
+		if guardLiteral && step.kind == "type-literal" {
+			if err := validateGuardedLiteral(ctx, step.text); err != nil {
+				return &StepError{Index: i, Operation: step.kind, Err: err}
+			}
+		}
 		if step.kind == "click" {
 			return &StepError{Index: i, Operation: step.kind, Err: fmt.Errorf("window-targeted clicks have global coordinates, not a proven window-relative target: %w", ErrUnsupported)}
 		}
 	}
 	return nil
+}
+
+func (s *sessionCore) verifyExpectedKeyboardFocus(ctx context.Context, selected window.Info) error {
+	active, err := s.windows.Find(ctx, window.Match{Active: new(true)})
+	if err != nil {
+		return errors.Join(ErrWindowFocusUnverified, err)
+	}
+	observed := active.InitialInfo()
+	if selected.Backend != observed.Backend || !sessionwindow.SameIdentity(selected, observed) {
+		return errors.Join(ErrWindowFocusUnverified, ErrWindowIdentityChanged)
+	}
+	return windowTargetIdentity(observed)
 }
 
 func (s *sessionCore) runWindowSteps(ctx context.Context, w *windowState, steps []Step, override time.Duration, activate bool) error {
@@ -445,7 +491,17 @@ func (s *sessionCore) runWindowSteps(ctx context.Context, w *windowState, steps 
 	}
 
 	if !activate {
-		return s.runStepsChecked(ctx, steps, guard)
+		backend := selected.Backend
+		if _, nativeX11 := s.windows.backend().(*window.X11Backend); nativeX11 {
+			backend = "x11"
+		}
+		ctx = contextutil.WithKeyboardRecipient(ctx, contextutil.KeyboardRecipient{
+			Backend: backend, SessionID: selected.SessionID, NativeID: selected.StableID(),
+			AppID: selected.AppID, Class: selected.Class, PID: selected.PID,
+		})
+		return s.runStepsChecked(ctx, steps, func(ctx context.Context) error {
+			return s.verifyExpectedKeyboardFocus(ctx, selected)
+		}, true)
 	}
 	if _, err := w.Info(ctx); err != nil {
 		return err
@@ -471,7 +527,7 @@ func (s *sessionCore) runWindowSteps(ctx context.Context, w *windowState, steps 
 	}
 	// runStepsChecked checks session authority before each operation, including
 	// after an activation or observation that completes during session shutdown.
-	return s.runStepsChecked(ctx, steps, guard)
+	return s.runStepsChecked(ctx, steps, guard, false)
 }
 
 // Type sends literal text.
@@ -514,21 +570,83 @@ func (s *Session) immediate(step Step) error {
 	return s.Do(step)
 }
 
-// runGuardedKeys checks focus between parser-defined actions, not characters.
-// A failed later guard preserves certainty that the original step partly ran.
-func (s *sessionCore) runGuardedKeys(ctx context.Context, step Step, index int, guard func(context.Context) error) error {
+// runGuardedKeys retains complete named chords and splits guarded literal runs
+// at grapheme boundaries. A failed later guard records partial dispatch.
+func (s *sessionCore) runGuardedKeys(ctx context.Context, step Step, index int, guard func(context.Context) error, guardLiteral bool) error {
 	units, err := input.AtomicKeySequences(ctx, step.text)
 	if err != nil {
 		return &StepError{Index: index, Operation: step.kind, Err: errors.Join(ErrInvalidArgument, err, ctx.Err())}
 	}
-	atomic := make([]Step, 0, len(units))
-	for _, unit := range units {
-		atomic = append(atomic, Step{kind: "atomic-keys", text: unit})
+	if guardLiteral {
+		for _, unit := range units {
+			if strings.HasPrefix(unit, "{") {
+				continue
+			}
+			if err := validateGuardedLiteral(ctx, unit); err != nil {
+				return &StepError{Index: index, Operation: step.kind, Err: err}
+			}
+			if err := s.input.PreflightLiteral(ctx, unit); err != nil {
+				return &StepError{Index: index, Operation: step.kind, Err: err}
+			}
+		}
 	}
-	if err := s.runStepsChecked(ctx, atomic, guard); err != nil {
-		var sub *StepError
-		errors.As(err, &sub)
-		return &StepError{Index: index, Operation: step.kind, Err: sub.Err, MayHaveDispatched: sub.Index > 0 || sub.MayHaveDispatched}
+	for i, unit := range units {
+		var err *StepError
+		if guardLiteral && !strings.HasPrefix(unit, "{") {
+			err = s.runGuardedLiteralUnits(ctx, Type(unit), index, guard)
+		} else {
+			err = s.runCheckedStep(ctx, Step{kind: "atomic-keys", text: unit}, index, guard)
+		}
+		if err != nil {
+			err.Operation = step.kind
+			err.MayHaveDispatched = i > 0 || err.MayHaveDispatched
+			return err
+		}
+	}
+	return nil
+}
+
+// A grapheme can contain arbitrarily many combining characters. Reject unusually
+// large clusters during preflight so each dispatch unit has a fixed size bound.
+const maxGuardedGraphemeBytes = 1024
+
+func validateGuardedLiteral(ctx context.Context, text string) error {
+	if !utf8.ValidString(text) {
+		return fmt.Errorf("guarded literal text must be valid UTF-8: %w", ErrInvalidArgument)
+	}
+	clusters := graphemes.FromString(text)
+	for clusters.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if len(clusters.Value()) > maxGuardedGraphemeBytes {
+			return fmt.Errorf("guarded literal grapheme exceeds %d bytes: %w", maxGuardedGraphemeBytes, ErrInvalidArgument)
+		}
+	}
+	return nil
+}
+
+// Each cluster is a separate literal dispatch. Focus can still change between
+// an observation and an input event, including within a multi-codepoint cluster.
+func (s *sessionCore) runGuardedLiteral(ctx context.Context, step Step, index int, guard func(context.Context) error) error {
+	if err := s.input.PreflightLiteral(ctx, step.text); err != nil {
+		return &StepError{Index: index, Operation: step.kind, Err: err}
+	}
+	if err := s.runGuardedLiteralUnits(ctx, step, index, guard); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *sessionCore) runGuardedLiteralUnits(ctx context.Context, step Step, index int, guard func(context.Context) error) *StepError {
+	clusters := graphemes.FromString(step.text)
+	sent := false
+	for clusters.Next() {
+		if err := s.runCheckedStep(ctx, Type(clusters.Value()), index, guard); err != nil {
+			err.MayHaveDispatched = sent || err.MayHaveDispatched
+			return err
+		}
+		sent = true
 	}
 	return nil
 }

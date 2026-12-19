@@ -5,6 +5,7 @@ package input
 // or named key) is assigned its own keycode slot, making this layout-independent.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/keymap"
 	"github.com/nskaggs/perfuncted/v2/internal/shmutil"
+	"github.com/nskaggs/perfuncted/v2/internal/swayipc"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 )
 
@@ -69,6 +71,7 @@ type wlKeyboard struct {
 	mods          uint32            // currently depressed modifier bitmask
 	keyDelay      time.Duration     // optional hold/inter-key pacing, fixed at creation
 	held          map[string]uint32 // non-modifier held keys: canonical name → keycode
+	pendingUp     uint32            // failed compensation for the current persistent request
 	warmupPending bool
 	createRequest []byte
 	waitEnter     func(context.Context) error
@@ -183,23 +186,40 @@ func (k *wlKeyboard) warmupWithKeymap(ctx context.Context, keymap string) error 
 // new keymap is installed, so any held modifiers (e.g. Ctrl) must be
 // re-declared after every upload.
 func (k *wlKeyboard) uploadKeymapAndRestoreMods(ctx context.Context, keymap string) error {
+	if recipient := contextutil.ExpectedKeyboardRecipient(ctx); recipient.Backend == "sway" {
+		if err := k.checkSwayKeyboardPeer(recipient.SessionID); err != nil {
+			return err
+		}
+	}
 	if k.warmupPending {
 		// Wait for the command's map before sending its requested keys.
 		if err := k.warmupWithKeymap(ctx, keymap); err != nil {
 			k.lastMu.Lock()
 			k.lastKeymap = ""
 			k.lastMu.Unlock()
-			return fmt.Errorf("keyboard warmup: %w", err)
+			return errors.Join(fmt.Errorf("keyboard warmup: %w", err), k.restoreHeldModifiersAfterKeymap(ctx))
 		}
 		k.warmupPending = false
 	}
 	if err := k.uploadKeymapContext(ctx, keymap, true); err != nil {
-		return err
+		return errors.Join(err, k.restoreHeldModifiersAfterKeymap(ctx))
 	}
 	if k.mods != 0 {
-		return k.sendModifiers(ctx)
+		if err := k.sendModifiers(ctx); err != nil {
+			return errors.Join(err, k.restoreHeldModifiersAfterKeymap(ctx))
+		}
 	}
-	return nil
+	return contextutil.CheckKeyboardDispatch(ctx)
+}
+
+func (k *wlKeyboard) checkSwayKeyboardPeer(expected string) error {
+	conn, ok := k.ctx.(*wl.Context)
+	if ok && expected != "" {
+		if pid, err := conn.PeerPID(); err == nil && swayipc.SessionID(pid) == expected {
+			return nil
+		}
+	}
+	return fmt.Errorf("input/wl-virtual: keyboard compositor does not match the expected Sway session: %w", contextutil.ErrKeyboardRecipientUnverified)
 }
 
 // applyTempMods adds the modifier bits that are not already held and sends
@@ -232,17 +252,26 @@ func (k *wlKeyboard) clearTempMods(ctx context.Context, modBitmask uint32) error
 	return k.sendModifiers(ctx)
 }
 
-// clearTempModsBestEffort is like clearTempMods but ignores errors.
-// Use on error paths where cleanup must be attempted before returning.
-func (k *wlKeyboard) clearTempModsBestEffort(ctx context.Context, modBitmask uint32) {
+// clearTempModsAfterFailure restores the caller's held mask after a failed action.
+func (k *wlKeyboard) clearTempModsAfterFailure(ctx context.Context, modBitmask uint32) error {
 	if modBitmask == 0 {
-		return
+		return nil
 	}
 	k.mods &^= modBitmask
-	// Releasing modifiers is best-effort cleanup after cancellation.
+	return k.restoreModifiers(ctx)
+}
+
+func (k *wlKeyboard) restoreHeldModifiersAfterKeymap(ctx context.Context) error {
+	if k.mods == 0 {
+		return nil
+	}
+	return k.restoreModifiers(ctx)
+}
+
+func (k *wlKeyboard) restoreModifiers(ctx context.Context) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
 	defer cancel()
-	_ = k.sendModifiers(cleanupCtx)
+	return k.sendModifiers(cleanupCtx)
 }
 
 // normalizeSendkeys preserves the original spelling of a held key while
@@ -377,7 +406,11 @@ func (k *wlKeyboard) validateSendkeysSequence(actions []keySend) error {
 //
 // Text and key actions are executed in the order they appear in the input,
 // so "Hello{enter}" types "Hello" before pressing Enter.
-func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //nolint:gocyclo
+func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error {
+	return k.sendkeysMode(ctx, actions, false)
+}
+
+func (k *wlKeyboard) sendkeysMode(ctx context.Context, actions []keySend, validateOnly bool) error { //nolint:gocyclo
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -424,7 +457,7 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 		}
 		r, size := utf8.DecodeRuneInString(key)
 		if size != len(key) || r == utf8.RuneError && size == 1 {
-			return fmt.Errorf("keyboard: invalid held character %q", key)
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("keyboard: invalid held character %q", key))
 		}
 		if !seenRunes[r] {
 			seenRunes[r] = true
@@ -471,7 +504,7 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 		allRunes = stableRunes
 	}
 	if len(allRunes) > int(maxDynamicKeySlots) {
-		return fmt.Errorf("keyboard: key sequence has %d unique characters, max %d dynamic slots", len(allRunes), maxDynamicKeySlots)
+		return contextutil.InputNotDispatched(ctx, fmt.Errorf("keyboard: key sequence has %d unique characters, max %d dynamic slots", len(allRunes), maxDynamicKeySlots))
 	}
 
 	// Reserve the original slots before assigning any new characters. In
@@ -483,10 +516,10 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 	for _, key := range heldNames {
 		slot := k.held[key]
 		if slot < 8 || slot > kcDynMax {
-			return fmt.Errorf("keyboard: invalid held slot %d for %q", slot, key)
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("keyboard: invalid held slot %d for %q", slot, key))
 		}
 		if other, occupied := heldSlots[slot]; occupied && other != key {
-			return fmt.Errorf("keyboard: held keys %q and %q share slot %d", other, key, slot)
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("keyboard: held keys %q and %q share slot %d", other, key, slot))
 		}
 		heldSlots[slot] = key
 		if _, _, named := namedKey(key); named {
@@ -501,7 +534,7 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 	// be reported as corruption rather than masked by an ownership error.
 	// Both validations precede keymap uploads and compositor messages.
 	if err := k.validateSendkeysSequence(actions); err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
 	nextSlot := kcDynBase
 	maxSlot := kcSuper
@@ -531,7 +564,7 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 			var err error
 			slot, err = takeSlot()
 			if err != nil {
-				return err
+				return contextutil.InputNotDispatched(ctx, err)
 			}
 			runeSlots[r] = slot
 		}
@@ -550,7 +583,7 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 			var err error
 			slot, err = takeSlot()
 			if err != nil {
-				return err
+				return contextutil.InputNotDispatched(ctx, err)
 			}
 			namedSlots[key] = slot
 		}
@@ -562,11 +595,14 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 		fmt.Fprintf(&sym, "    key <K%03d> { [ %s ] };\n", slot, symbol)
 	}
 
+	if validateOnly {
+		return ctx.Err()
+	}
 	keymapText := xkbBuild(maxSlot, kc.String(), sym.String())
 	if err := k.uploadKeymapAndRestoreMods(ctx, keymapText); err != nil {
 		return err
 	}
-	if wire, ok := k.ctx.(*wl.Context); ok && literalCommand && k.keyDelay == 0 {
+	if wire, ok := k.ctx.(*wl.Context); ok && literalCommand && k.keyDelay == 0 && !contextutil.PersistentInput(ctx) {
 		return k.typeLiteralBatches(ctx, wire, actions[0].text, runeSlots)
 	}
 
@@ -628,58 +664,50 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 				case ka.up:
 					if err := k.sendKey(ctx, kc, 0); err != nil {
 						keyCleanupErr := k.cleanupModifierKey(ctx, kc, bit)
-						k.clearTempModsBestEffort(ctx, tempMods)
-						return errors.Join(err, keyCleanupErr)
+						return errors.Join(err, keyCleanupErr, k.clearTempModsAfterFailure(ctx, tempMods))
 					}
 					k.mods &^= bit
 					if err := k.sendModifiers(ctx); err != nil {
 						// The modifier is still down on the compositor, so the bookkeeping has to keep saying so.
 						k.mods |= bit
 						keyCleanupErr := k.cleanupModifierKey(ctx, kc, bit)
-						k.clearTempModsBestEffort(ctx, tempMods)
-						return errors.Join(err, keyCleanupErr)
+						return errors.Join(err, keyCleanupErr, k.clearTempModsAfterFailure(ctx, tempMods))
 					}
 				case ka.down:
 					if err := k.sendKey(ctx, kc, 1); err != nil {
 						cleanupErr := k.cleanupSendKey(ctx, kc)
-						k.clearTempModsBestEffort(ctx, tempMods)
-						return errors.Join(err, ctx.Err(), cleanupErr)
+						return errors.Join(err, ctx.Err(), cleanupErr, k.clearTempModsAfterFailure(ctx, tempMods))
 					}
 					k.mods |= bit
 					if err := k.sendModifiers(ctx); err != nil {
 						// The key-down may have reached the compositor before its modifier state update failed.
 						k.mods &^= bit
 						keyCleanupErr := k.cleanupModifierKey(ctx, kc, bit)
-						k.clearTempModsBestEffort(ctx, tempMods)
-						return errors.Join(err, keyCleanupErr)
+						return errors.Join(err, keyCleanupErr, k.clearTempModsAfterFailure(ctx, tempMods))
 					}
 				default:
 					if err := k.sendKey(ctx, kc, 1); err != nil {
 						// The failed modifier tap may already be depressed.
 						cleanupErr := k.cleanupSendKey(ctx, kc)
-						k.clearTempModsBestEffort(ctx, tempMods)
-						return errors.Join(err, ctx.Err(), cleanupErr)
+						return errors.Join(err, ctx.Err(), cleanupErr, k.clearTempModsAfterFailure(ctx, tempMods))
 					}
 					k.mods |= bit
 					if err := k.sendModifiers(ctx); err != nil {
 						// The key-down may have reached the compositor before its modifier state update failed.
 						k.mods &^= bit
 						keyCleanupErr := k.cleanupModifierKey(ctx, kc, bit)
-						k.clearTempModsBestEffort(ctx, tempMods)
-						return errors.Join(err, keyCleanupErr)
+						return errors.Join(err, keyCleanupErr, k.clearTempModsAfterFailure(ctx, tempMods))
 					}
 					if err := k.sendKey(ctx, kc, 0); err != nil {
 						keyCleanupErr := k.cleanupModifierKey(ctx, kc, bit)
-						k.clearTempModsBestEffort(ctx, tempMods)
-						return errors.Join(err, keyCleanupErr)
+						return errors.Join(err, keyCleanupErr, k.clearTempModsAfterFailure(ctx, tempMods))
 					}
 					k.mods &^= bit
 					if err := k.sendModifiers(ctx); err != nil {
 						// The modifier is still down on the compositor, so the bookkeeping has to keep saying so.
 						k.mods |= bit
 						keyCleanupErr := k.cleanupModifierKey(ctx, kc, bit)
-						k.clearTempModsBestEffort(ctx, tempMods)
-						return errors.Join(err, keyCleanupErr)
+						return errors.Join(err, keyCleanupErr, k.clearTempModsAfterFailure(ctx, tempMods))
 					}
 				}
 			} else {
@@ -689,34 +717,29 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 				case ka.up:
 					heldSlot := k.held[ka.key]
 					if err := k.sendKey(ctx, heldSlot, 0); err != nil {
-						k.clearTempModsBestEffort(ctx, tempMods)
-						return err
+						return errors.Join(err, k.clearTempModsAfterFailure(ctx, tempMods))
 					}
 					delete(k.held, ka.key)
 				case ka.down:
 					if err := k.sendKey(ctx, slot, 1); err != nil {
 						cleanupErr := k.cleanupSendKey(ctx, slot)
-						k.clearTempModsBestEffort(ctx, tempMods)
-						return errors.Join(err, ctx.Err(), cleanupErr)
+						return errors.Join(err, ctx.Err(), cleanupErr, k.clearTempModsAfterFailure(ctx, tempMods))
 					}
 					k.held[ka.key] = slot
 				default:
 					if err := k.sendKey(ctx, slot, 1); err != nil {
 						cleanupErr := k.cleanupSendKey(ctx, slot)
-						k.clearTempModsBestEffort(ctx, tempMods)
-						return errors.Join(err, ctx.Err(), cleanupErr)
+						return errors.Join(err, ctx.Err(), cleanupErr, k.clearTempModsAfterFailure(ctx, tempMods))
 					}
 					if err := sleepContext(ctx, k.keyDelay); err != nil {
 						// The key-down may already have reached the compositor;
 						// cleanup cannot depend on the canceled operation context.
 						upErr := k.cleanupSendKey(ctx, slot)
-						k.clearTempModsBestEffort(ctx, tempMods)
-						return errors.Join(err, upErr)
+						return errors.Join(err, upErr, k.clearTempModsAfterFailure(ctx, tempMods))
 					}
 					if err := k.sendKey(ctx, slot, 0); err != nil {
 						upErr := k.cleanupSendKey(ctx, slot)
-						k.clearTempModsBestEffort(ctx, tempMods)
-						return errors.Join(err, upErr)
+						return errors.Join(err, upErr, k.clearTempModsAfterFailure(ctx, tempMods))
 					}
 				}
 			}
@@ -728,33 +751,28 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 			case ka.up:
 				heldSlot := k.held[ka.key]
 				if err := k.sendKey(ctx, heldSlot, 0); err != nil {
-					k.clearTempModsBestEffort(ctx, tempMods)
-					return err
+					return errors.Join(err, k.clearTempModsAfterFailure(ctx, tempMods))
 				}
 				delete(k.held, ka.key)
 			case ka.down:
 				if err := k.sendKey(ctx, slot, 1); err != nil {
 					cleanupErr := k.cleanupSendKey(ctx, slot)
-					k.clearTempModsBestEffort(ctx, tempMods)
-					return errors.Join(err, ctx.Err(), cleanupErr)
+					return errors.Join(err, ctx.Err(), cleanupErr, k.clearTempModsAfterFailure(ctx, tempMods))
 				}
 				k.held[ka.key] = slot
 			default:
 				if err := k.tap(ctx, slot); err != nil {
-					k.clearTempModsBestEffort(ctx, tempMods)
-					return err
+					return errors.Join(err, k.clearTempModsAfterFailure(ctx, tempMods))
 				}
 				if err := sleepContext(ctx, k.keyDelay); err != nil {
-					k.clearTempModsBestEffort(ctx, tempMods)
-					return err
+					return errors.Join(err, k.clearTempModsAfterFailure(ctx, tempMods))
 				}
 			}
 		}
 
 		// Release temporary modifiers.
 		if err := k.clearTempMods(ctx, tempMods); err != nil {
-			k.clearTempModsBestEffort(ctx, tempMods)
-			return err
+			return errors.Join(err, k.clearTempModsAfterFailure(ctx, tempMods))
 		}
 	}
 
@@ -764,6 +782,27 @@ func (k *wlKeyboard) sendkeys(ctx context.Context, actions []keySend) error { //
 // pressKey presses and holds a key. For modifier keys the compositor's modifier
 // state is updated via the modifiers request. For other keys the keycode is
 // stored for later release via releaseKey.
+func (k *wlKeyboard) pressNamedKey(ctx context.Context, key string, kc uint32, sym string) error {
+	if err := k.uploadKeymapAndRestoreMods(ctx, xkbWithNamed(kc, sym)); err != nil {
+		return err
+	}
+	if err := k.sendKey(ctx, kc, 1); err != nil {
+		// The compositor may have accepted key-down despite the transport error.
+		return errors.Join(err, ctx.Err(), k.cleanupSendKey(ctx, kc))
+	}
+	if bit := modBit(key); bit != 0 {
+		previousMods := k.mods
+		k.mods |= bit
+		if err := k.sendModifiers(ctx); err != nil {
+			k.mods = previousMods
+			return errors.Join(err, k.cleanupSendKey(ctx, kc))
+		}
+		return nil
+	}
+	k.held[key] = kc
+	return nil
+}
+
 func (k *wlKeyboard) pressKey(ctx context.Context, key string) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -773,44 +812,29 @@ func (k *wlKeyboard) pressKey(ctx context.Context, key string) error {
 		key = " "
 	}
 	if !utf8.ValidString(key) {
-		return fmt.Errorf("keyboard: key must be valid UTF-8")
+		return contextutil.InputNotDispatched(ctx, fmt.Errorf("keyboard: key must be valid UTF-8"))
 	}
 	// Modifier holds are tracked in mods, not held. They must be checked
 	// even when no ordinary key is held (the direct one-key fast path).
 	if bit := modBit(key); bit != 0 && k.mods&bit != 0 {
-		return fmt.Errorf("keyboard: key %q is already held", key)
+		return contextutil.InputNotDispatched(ctx, fmt.Errorf("keyboard: key %q is already held", key))
 	}
 	// KeyDown is also a logical sequence. An existing held key reserves its
 	// physical XKB slot; uploading a standalone one-key map can silently
 	// reinterpret that pressed key as the new one.
 	if len(k.held) > 0 {
+		if _, held := k.held[k.heldNamedAlias(key)]; held {
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("keyboard: key %q is already held", key))
+		}
 		return k.sendkeys(ctx, []keySend{{key: key, down: true}})
 	}
 	if kc, sym, ok := namedKey(key); ok {
-		if err := k.uploadKeymapAndRestoreMods(ctx, xkbWithNamed(kc, sym)); err != nil {
-			return err
-		}
-		if err := k.sendKey(ctx, kc, 1); err != nil {
-			// The compositor may have accepted key-down despite the
-			// transport error. Compensate before recording a held key.
-			return errors.Join(err, ctx.Err(), k.cleanupSendKey(ctx, kc))
-		}
-		if bit := modBit(key); bit != 0 {
-			previousMods := k.mods
-			k.mods |= bit
-			if err := k.sendModifiers(ctx); err != nil {
-				k.mods = previousMods
-				return errors.Join(err, k.cleanupSendKey(ctx, kc))
-			}
-			return nil
-		}
-		k.held[key] = kc
-		return nil
+		return k.pressNamedKey(ctx, key, kc, sym)
 	}
 	// Single-character non-named key.
 	runes := []rune(key)
 	if len(runes) != 1 {
-		return fmt.Errorf("keyboard: cannot hold multi-character key %q", key)
+		return contextutil.InputNotDispatched(ctx, fmt.Errorf("keyboard: cannot hold multi-character key %q", key))
 	}
 	if err := k.uploadKeymapAndRestoreMods(ctx, xkbWithRunes(runes)); err != nil {
 		return err
@@ -825,24 +849,32 @@ func (k *wlKeyboard) pressKey(ctx context.Context, key string) error {
 // Keep the active keymap and modifiers in effect until all ordinary keys
 // have been released at their original slots.
 func (k *wlKeyboard) releaseHolds(ctx context.Context) error {
-	slots := make([]uint32, 0, len(k.held))
-	for _, slot := range k.held {
-		slots = append(slots, slot)
+	keys := make([]string, 0, len(k.held))
+	for key := range k.held {
+		keys = append(keys, key)
 	}
-	slices.Sort(slots)
-	for _, slot := range slots {
-		if err := k.sendKey(ctx, slot, 0); err != nil {
-			return err
+	slices.SortFunc(keys, func(a, b string) int { return cmp.Compare(k.held[a], k.held[b]) })
+	var result error
+	if k.pendingUp != 0 {
+		if err := k.sendKey(ctx, k.pendingUp, 0); err != nil {
+			result = err
+		} else {
+			k.pendingUp = 0
+		}
+	}
+	for _, key := range keys {
+		if err := k.sendKey(ctx, k.held[key], 0); err != nil {
+			result = errors.Join(result, err)
+		} else {
+			delete(k.held, key)
 		}
 	}
 	for _, key := range []string{"shift", "ctrl", "alt", "super"} {
 		if k.mods&modBit(key) != 0 {
-			if err := k.releaseKey(ctx, key); err != nil {
-				return err
-			}
+			result = errors.Join(result, k.releaseKey(ctx, key))
 		}
 	}
-	return nil
+	return result
 }
 
 // releaseKey releases a previously pressed key. Returns an error if the key
@@ -862,7 +894,7 @@ func (k *wlKeyboard) releaseKey(ctx context.Context, key string) error {
 	// Modifiers are tracked as a bitset rather than entries in held. Refuse
 	// an unmatched release before emitting anything to the compositor.
 	if bit := modBit(key); bit != 0 && k.mods&bit == 0 {
-		return fmt.Errorf("keyboard: key %q not held", key)
+		return contextutil.InputNotDispatched(ctx, fmt.Errorf("keyboard: key %q not held", key))
 	}
 	// KeyUp must use the slot active during KeyDown, not a fresh standalone
 	// map that assigns a different code. Restore held modifiers as well.
@@ -878,10 +910,10 @@ func (k *wlKeyboard) releaseKey(ctx context.Context, key string) error {
 	// Single-character held key.
 	runes := []rune(key)
 	if len(runes) != 1 {
-		return fmt.Errorf("keyboard: cannot release multi-character key %q", key)
+		return contextutil.InputNotDispatched(ctx, fmt.Errorf("keyboard: cannot release multi-character key %q", key))
 	}
 	if _, held := k.held[key]; !held {
-		return fmt.Errorf("keyboard: key %q not held", key)
+		return contextutil.InputNotDispatched(ctx, fmt.Errorf("keyboard: key %q not held", key))
 	}
 	if err := k.uploadKeymap(ctx, xkbWithRunes(runes)); err != nil {
 		return err
@@ -900,7 +932,7 @@ func (k *wlKeyboard) releaseNamedKey(ctx context.Context, key string, kc uint32,
 	// replaced it). Modifier keycodes (8–11) are always in every keymap.
 	if kc > kcSuper {
 		if _, held := k.held[key]; !held {
-			return fmt.Errorf("keyboard: key %q not held", key)
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("keyboard: key %q not held", key))
 		}
 		if err := k.uploadKeymap(ctx, xkbWithNamed(kc, sym)); err != nil {
 			return err
@@ -1076,19 +1108,28 @@ func (k *wlKeyboard) typeLiteralBatches(ctx context.Context, wire *wl.Context, t
 func (k *wlKeyboard) cleanupSendKey(ctx context.Context, keycode uint32) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
 	defer cancel()
-	return k.sendKey(cleanupCtx, keycode, 0)
+	err := k.sendKey(cleanupCtx, keycode, 0)
+	if err != nil && contextutil.PersistentInput(ctx) {
+		// A persistent request stops on the first failed tap. The session
+		// releases it before admitting another operation to the backend.
+		k.pendingUp = keycode
+	}
+	return err
 }
 
 func (k *wlKeyboard) cleanupModifierKey(ctx context.Context, keycode, bit uint32) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
 	defer cancel()
-	if err := k.sendKey(cleanupCtx, keycode, 0); err != nil {
+	if err := k.cleanupSendKey(ctx, keycode); err != nil {
 		return err
 	}
 	previousMods := k.mods
 	k.mods &^= bit
 	if err := k.sendModifiers(cleanupCtx); err != nil {
 		k.mods = previousMods
+		if contextutil.PersistentInput(ctx) {
+			k.mods |= bit
+		}
 		return err
 	}
 	return nil

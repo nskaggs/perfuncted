@@ -225,7 +225,101 @@ func WithKeyboardCommandStartup(ctx context.Context) context.Context {
 }
 
 func KeyboardCommandStartup(ctx context.Context) bool {
-	return ctx != nil && ctx.Value(keyboardCommandStartupKey{}) == true
+	return ctx != nil && ctx.Value(keyboardCommandStartupKey{}) != nil
+}
+
+type guardedKeyboardStartup struct{}
+
+type keyboardDispatchGuardKey struct{}
+
+type inputSessionKey struct{}
+
+// ErrInputNotDispatched marks a request that failed before issuing native input.
+var ErrInputNotDispatched = errors.New("native input was not dispatched")
+
+// ErrInputEffectsPossible overrides a subordinate predispatch rejection when
+// an earlier part of the same request could already have affected the desktop.
+var ErrInputEffectsPossible = errors.New("earlier native input effects are possible")
+
+func InputNotDispatched(ctx context.Context, err error) error {
+	if ctx != nil && PersistentInput(ctx) {
+		return errors.Join(ErrInputNotDispatched, err)
+	}
+	return err
+}
+
+// WithPersistentInput marks input requests whose explicit releases must be
+// backed by an earlier hold in the same backend.
+func WithPersistentInput(ctx context.Context) context.Context {
+	return context.WithValue(ctx, inputSessionKey{}, true)
+}
+
+func PersistentInput(ctx context.Context) bool {
+	return ctx.Value(inputSessionKey{}) == true
+}
+
+// WithKeyboardDispatchGuard installs a check for the backend to run after
+// admission, readiness and any initial pacing, before sending a guarded unit.
+func WithKeyboardDispatchGuard(ctx context.Context, guard func(context.Context) error) context.Context {
+	return context.WithValue(ctx, keyboardDispatchGuardKey{}, guard)
+}
+
+type keyboardRecipientKey struct{}
+type keyboardAttemptKey struct{}
+
+var ErrKeyboardRecipientUnverified = errors.New("native keyboard recipient could not be verified")
+
+// KeyboardRecipient carries the observed native identity to dispatch backends
+// that can bind their connection or verify the server's actual focus.
+type KeyboardRecipient struct {
+	Backend, SessionID, NativeID, AppID, Class string
+	PID                                        int32
+}
+
+func WithKeyboardRecipient(ctx context.Context, recipient KeyboardRecipient) context.Context {
+	return context.WithValue(ctx, keyboardRecipientKey{}, recipient)
+}
+
+func ExpectedKeyboardRecipient(ctx context.Context) KeyboardRecipient {
+	recipient, _ := ctx.Value(keyboardRecipientKey{}).(KeyboardRecipient)
+	return recipient
+}
+
+func WithKeyboardDispatchAttempt(ctx context.Context, mark func()) context.Context {
+	return context.WithValue(ctx, keyboardAttemptKey{}, mark)
+}
+
+func KeyboardDispatchGuard(ctx context.Context) func(context.Context) error {
+	guard, _ := ctx.Value(keyboardDispatchGuardKey{}).(func(context.Context) error)
+	return guard
+}
+
+func CheckKeyboardDispatch(ctx context.Context) error {
+	guard := KeyboardDispatchGuard(ctx)
+	if guard == nil {
+		return nil
+	}
+	if err := guard(ctx); err != nil {
+		return err
+	}
+	if mark, ok := ctx.Value(keyboardAttemptKey{}).(func()); ok {
+		mark()
+	}
+	return nil
+}
+
+// WithGuardedKeyboardStartup completes virtual keyboard readiness before the
+// caller observes focus for its first dispatch.
+func WithGuardedKeyboardStartup(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), keyboardCommandStartupKey{}, guardedKeyboardStartup{})
+}
+
+func GuardedKeyboardStartup(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	_, guarded := ctx.Value(keyboardCommandStartupKey{}).(guardedKeyboardStartup)
+	return guarded
 }
 
 type standalonePointerActionKey struct{}

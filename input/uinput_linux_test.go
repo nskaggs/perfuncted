@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/bendahl/uinput"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
 	"github.com/nskaggs/perfuncted/v2/output"
@@ -762,7 +763,7 @@ func TestUinputTypeExplicitKeyWriteFailuresPreserveOwnership(t *testing.T) {
 		if !errors.Is(err, failure) {
 			t.Fatalf("Type returned %v, want key-down failure", err)
 		}
-		if backend.keyHeld(uinput.KeyEnter) || len(keyboard.events) != 0 {
+		if backend.keyHeld(uinput.KeyEnter) || !slices.Equal(keyboard.events, []string{fmt.Sprintf("up:%d", uinput.KeyEnter)}) {
 			t.Fatalf("failed key-down created ownership or events: held=%v events=%v", backend.keyHeld(uinput.KeyEnter), keyboard.events)
 		}
 	})
@@ -1158,7 +1159,7 @@ func TestUinputTypeStopsAfterLiteralWriteFailure(t *testing.T) {
 	if !errors.Is(err, failure) {
 		t.Fatalf("Type returned %v, want the literal write failure", err)
 	}
-	if len(keyboard.events) != 0 {
+	if !slices.Equal(keyboard.events, []string{fmt.Sprintf("up:%d", uinput.KeyA)}) {
 		t.Fatalf("Type sent later key actions after the failed literal write: %v", keyboard.events)
 	}
 }
@@ -2020,8 +2021,8 @@ func TestUinputTemporaryModifierFailureRollsBackRealWireSequence(t *testing.T) {
 		failAt int
 		want   []string
 	}{
-		{1, wantSuccess[:1]},
-		{2, wantSuccess},
+		{1, []string{wantSuccess[0], wantSuccess[2]}},
+		{2, []string{wantSuccess[0], wantSuccess[1], fmt.Sprintf("up:%d", a), wantSuccess[2]}},
 		{3, wantSuccess},
 		{0, wantSuccess},
 	} {
@@ -2048,8 +2049,8 @@ func TestUinputLiteralShiftFailurePreservesErrorAndAttemptsRelease(t *testing.T)
 		failAt int
 		want   []string
 	}{
-		{1, []string{fmt.Sprintf("down:%d", uinput.KeyLeftshift)}},
-		{2, []string{fmt.Sprintf("down:%d", uinput.KeyLeftshift), fmt.Sprintf("press:%d", uinput.KeyA), fmt.Sprintf("up:%d", uinput.KeyLeftshift)}},
+		{1, []string{fmt.Sprintf("down:%d", uinput.KeyLeftshift), fmt.Sprintf("up:%d", uinput.KeyLeftshift)}},
+		{2, []string{fmt.Sprintf("down:%d", uinput.KeyLeftshift), fmt.Sprintf("press:%d", uinput.KeyA), fmt.Sprintf("up:%d", uinput.KeyA), fmt.Sprintf("up:%d", uinput.KeyLeftshift)}},
 		{3, []string{fmt.Sprintf("down:%d", uinput.KeyLeftshift), fmt.Sprintf("press:%d", uinput.KeyA), fmt.Sprintf("up:%d", uinput.KeyLeftshift)}},
 		{0, []string{fmt.Sprintf("down:%d", uinput.KeyLeftshift), fmt.Sprintf("press:%d", uinput.KeyA), fmt.Sprintf("up:%d", uinput.KeyLeftshift)}},
 	} {
@@ -2067,6 +2068,16 @@ func TestUinputLiteralShiftFailurePreservesErrorAndAttemptsRelease(t *testing.T)
 				t.Fatal("temporary shift leaked into caller-held state")
 			}
 		})
+	}
+}
+
+func TestUinputUncertainModifierTapAttemptsRelease(t *testing.T) {
+	failure := errors.New("press may have been written before sync failed")
+	kb := &syntheticFaultKeyboard{recordingKeyboard: &recordingKeyboard{}, failAt: 1, failure: failure}
+	b := &UinputBackend{kb: kb}
+	want := []string{fmt.Sprintf("press:%d", uinput.KeyLeftctrl), fmt.Sprintf("up:%d", uinput.KeyLeftctrl)}
+	if err := b.Type(t.Context(), "{ctrl}"); !errors.Is(err, failure) || !slices.Equal(kb.events, want) {
+		t.Fatalf("uncertain Ctrl tap: events %v want %v: %v", kb.events, want, err)
 	}
 }
 
@@ -2156,6 +2167,20 @@ func TestUinputLiteralCancellationCannotTypeFollowingCharacters(t *testing.T) {
 	want := []string{fmt.Sprintf("press:%d", uinput.KeyA)}
 	if !slices.Equal(kb.events, want) {
 		t.Fatalf("typed after revocation: %v", kb.events)
+	}
+}
+
+func TestUinputLiteralCancellationDuringShiftStopsBeforeCharacter(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	kb := &cancelAfterModifierDownKeyboard{recordingKeyboard: &recordingKeyboard{}, cancel: cancel, cancelCode: uinput.KeyLeftshift}
+	backend := &UinputBackend{kb: kb, charToRune: qwertyRuneMap()}
+	if err := backend.TypeLiteral(ctx, "A"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("literal canceled after shift returned %v", err)
+	}
+	want := []string{fmt.Sprintf("down:%d", uinput.KeyLeftshift), fmt.Sprintf("up:%d", uinput.KeyLeftshift)}
+	if !slices.Equal(kb.events, want) {
+		t.Fatalf("canceled literal events=%v, want %v", kb.events, want)
 	}
 }
 
@@ -3348,6 +3373,25 @@ func TestUinputRuntimeSettleAndDrain(t *testing.T) {
 	}
 	if time.Now().Before(dispatched.Add(uinputDrain)) {
 		t.Fatal("device destroyed before drain window")
+	}
+}
+
+func TestUinputRefusesGuardedDispatchWithoutNativeRecipientBinding(t *testing.T) {
+	for _, literal := range []bool{false, true} {
+		kb := &pacedRecordingKeyboard{}
+		b := &UinputBackend{kb: kb, charToRune: qwertyRuneMap(), readyAt: time.Now().Add(10 * time.Millisecond)}
+		b.nextKeyAt = b.readyAt.Add(10 * time.Millisecond)
+		ctx := contextutil.WithKeyboardDispatchGuard(t.Context(), func(context.Context) error {
+			t.Error("unsupported backend attempted a focus observation")
+			return nil
+		})
+		dispatch, text := b.Type, "{enter}"
+		if literal {
+			dispatch, text = b.TypeLiteral, "A"
+		}
+		if err := dispatch(ctx, text); !errors.Is(err, contextutil.ErrKeyboardRecipientUnverified) || len(kb.presses) != 0 || len(kb.events) != 0 {
+			t.Fatalf("dispatch after losing focus, literal=%t: %v, %v", literal, err, kb.events)
+		}
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/x11"
 	"github.com/nskaggs/perfuncted/v2/internal/x11test"
 	"github.com/nskaggs/perfuncted/v2/output"
+	"github.com/nskaggs/perfuncted/v2/window"
 )
 
 func TestXTestOutputGuardStaleCRTC(t *testing.T) {
@@ -305,6 +306,27 @@ func TestXTestOutputGuardStopsDragAfterCompetingRelease(t *testing.T) {
 	}
 }
 
+func fixtureX11Focus(t *testing.T, client *xgb.Conn, root, target xproto.Window) window.Info {
+	t.Helper()
+	atom, err := xproto.InternAtom(client, false, uint16(len("_NET_ACTIVE_WINDOW")), "_NET_ACTIVE_WINDOW").Reply()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data [4]byte
+	xgb.Put32(data[:], uint32(target))
+	if err := xproto.ChangePropertyChecked(client, xproto.PropModeReplace, root, atom.Atom, xproto.AtomWindow, 32, 1, data[:]).Check(); err != nil {
+		t.Fatal(err)
+	}
+	class := []byte("fixture\x00Fixture\x00")
+	if err := xproto.ChangePropertyChecked(client, xproto.PropModeReplace, target, xproto.AtomWmClass, xproto.AtomString, 8, uint32(len(class)), class).Check(); err != nil {
+		t.Fatal(err)
+	}
+	if err := xproto.SetInputFocusChecked(client, xproto.InputFocusPointerRoot, target, xproto.TimeCurrentTime).Check(); err != nil {
+		t.Fatal(err)
+	}
+	return window.Info{NativeID: fmt.Sprint(target), AppID: "fixture", Class: "Fixture"}
+}
+
 func guardedX11Fixture(t *testing.T) (*xgb.Conn, *XTestBackend, func() xproto.Window) {
 	t.Helper()
 	display, stop, err := x11test.StartXvfb()
@@ -356,5 +378,115 @@ func observedX11Press(t *testing.T, client *xgb.Conn) xproto.Window {
 		if event == nil {
 			return 0
 		}
+	}
+}
+
+type abortAfterXTestKeyPress struct {
+	x11.Connection
+	pressed []byte
+	cancel  context.CancelFunc
+	abort   func()
+}
+
+func (c *abortAfterXTestKeyPress) FakeInputChecked(event, detail byte, timestamp uint32, root xproto.Window, x, y int16, device byte) x11.XTestFakeInputCookie {
+	cookie := c.Connection.FakeInputChecked(event, detail, timestamp, root, x, y, device)
+	if event != xproto.KeyPress {
+		return cookie
+	}
+	return xTestAfterCheck{XTestFakeInputCookie: cookie, after: func() {
+		c.pressed = append(c.pressed, detail)
+		c.cancel()
+		c.abort()
+	}}
+}
+
+type xTestAfterCheck struct {
+	x11.XTestFakeInputCookie
+	after func()
+}
+
+func (c xTestAfterCheck) Check() error {
+	err := c.XTestFakeInputCookie.Check()
+	if err == nil {
+		c.after()
+	}
+	return err
+}
+
+func TestXTestExpectedKeyboardCleansModifiersAfterConnectionAbort(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, modifier string
+		dispatch             func(*XTestBackend, context.Context, string) error
+	}{
+		{"shortcut", "{ctrl+s}", "ctrl", (*XTestBackend).typeContext},
+		{"literal", "A", "shift", (*XTestBackend).typeText},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, backend, newWindow := guardedX11Fixture(t)
+			target := newWindow()
+			expected := fixtureX11Focus(t, client, backend.root, target)
+			const events = xproto.EventMaskKeyPress | xproto.EventMaskKeyRelease
+			if err := xproto.ChangeWindowAttributesChecked(client, target, xproto.CwEventMask, []uint32{events}).Check(); err != nil {
+				t.Fatal(err)
+			}
+			if err := backend.KeyDown(t.Context(), "alt"); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = backend.KeyUp(t.Context(), "alt") }()
+			alt, err := backend.keycodeFor("alt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mod, err := backend.keycodeFor(tc.modifier)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx = contextutil.WithKeyboardRecipient(ctx, contextutil.KeyboardRecipient{
+				Backend: "x11", NativeID: expected.NativeID, AppID: expected.AppID, Class: expected.Class,
+			})
+			ctx = contextutil.WithKeyboardDispatchGuard(ctx, func(context.Context) error { return nil })
+			var interrupted *abortAfterXTestKeyPress
+			err = backend.withExpectedKeyboardRecipient(ctx, tc.text, func(wire *XTestBackend, ctx context.Context, text string) error {
+				conn := wire.conn.(*x11.XgbConnection)
+				interrupted = &abortAfterXTestKeyPress{Connection: conn, cancel: cancel, abort: conn.Abort}
+				wire.conn = interrupted
+				return tc.dispatch(wire, ctx, text)
+			})
+			if !errors.Is(err, context.Canceled) || interrupted == nil || len(interrupted.pressed) != 1 || interrupted.pressed[0] != byte(mod) {
+				t.Fatalf("expected cancellation after only the temporary modifier was confirmed: wire=%+v err=%v", interrupted, err)
+			}
+			state, err := xproto.QueryKeymap(client).Reply()
+			if err != nil || state == nil {
+				t.Fatalf("query modifier state: %v", err)
+			}
+			if state.Keys[alt/8]&(1<<(alt%8)) == 0 || state.Keys[mod/8]&(1<<(mod%8)) != 0 {
+				t.Fatalf("caller-held Alt must survive and temporary %s must be released: %x", tc.modifier, state.Keys)
+			}
+			var presses, releases int
+			for event, err := client.PollForEvent(); event != nil || err != nil; event, err = client.PollForEvent() {
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch observed := event.(type) {
+				case xproto.KeyPressEvent:
+					if observed.Detail != alt {
+						if observed.Event != target || observed.Detail != mod {
+							t.Fatalf("unexpected key press: %+v", observed)
+						}
+						presses++
+					}
+				case xproto.KeyReleaseEvent:
+					if observed.Event != target || observed.Detail != mod {
+						t.Fatalf("unexpected key release: %+v", observed)
+					}
+					releases++
+				}
+			}
+			if presses != 1 || releases != 1 {
+				t.Fatalf("target saw modifier presses=%d releases=%d", presses, releases)
+			}
+		})
 	}
 }

@@ -28,7 +28,7 @@ func (b *XTestBackend) SupportedOperations() []string {
 			return []string{"pointer-location"}
 		}
 	}
-	return supportedOperations(true, false)
+	return append(supportedOperations(true, false), "release held input")
 }
 
 // SupportedOperations reports operations that are executable by the selected
@@ -49,12 +49,12 @@ func (b *WlVirtualBackend) SupportedOperations() []string {
 	if b != nil && b.keyboardOnly {
 		return []string{"keyboard"}
 	}
-	return supportedOperations(false, true, "sync")
+	return append(supportedOperations(false, true, "sync"), "release held input")
 }
 
 // SupportedOperations reports the input surface provided by the GNOME Shell
 // virtual-device backend. Mutter does not expose a completion barrier for
 // virtual-input tasks, so this backend deliberately omits sync.
 func (b *GnomeNativeBackend) SupportedOperations() []string {
-	return capability.Operations("input", "sync")
+	return append(capability.Operations("input", "sync"), "release held input")
 }

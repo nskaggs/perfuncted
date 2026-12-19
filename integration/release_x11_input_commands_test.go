@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +19,122 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xtest"
+	"github.com/nskaggs/perfuncted/v2/window"
 )
+
+func TestExpectedActiveLiteralX11Recipient(t *testing.T) {
+	s := mustSuite(t)
+	if s.mode != displayHeadlessX11 && s.mode != displayNestedX11 {
+		t.Skip("requires an isolated X11 desktop")
+	}
+	binary := integrationCLIBinary(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	display := s.rt.Get("DISPLAY")
+	receiverID := newX11CaptureFixture(t, display)
+	decoyID := newX11CaptureFixture(t, display)
+	conn, err := xgb.NewConnDisplay(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for _, id := range []uint64{receiverID, decoyID} {
+		if _, err := s.pf.Windows().WithContext(ctx).Wait(window.Match{ID: &id}); err != nil {
+			t.Fatal(err)
+		}
+		if err := xproto.ChangeWindowAttributesChecked(conn, xproto.Window(id), xproto.CwEventMask, []uint32{
+			xproto.EventMaskKeyPress | xproto.EventMaskKeyRelease,
+		}).Check(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	activate := func(id uint64) error {
+		cmd := exec.CommandContext(ctx, binary, "window", "activate", "--id", strconv.FormatUint(id, 10), "--verify")
+		cmd.Env = s.rt.EnvList()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("activate native recipient: %w: %s", err, out)
+		}
+		return xproto.SetInputFocusChecked(conn, xproto.InputFocusParent, xproto.Window(id), xproto.TimeCurrentTime).Check()
+	}
+	if err := activate(receiverID); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := window.NewX11Backend(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyboard, err := input.NewXTestBackend(display)
+	if err != nil {
+		_ = manager.Close()
+		t.Fatal(err)
+	}
+	switching := &literalFocusSwitch{Inputter: keyboard, after: func() error { return activate(decoyID) }}
+	session := perfuncted.NewSessionForTesting(nil, switching, manager, nil, nil)
+	defer session.Close()
+	receiver, err := session.Windows().WithContext(ctx).Find(window.Match{ID: &receiverID, Active: new(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = receiver.DoActive(perfuncted.Type("Ab"))
+	var step *perfuncted.StepError
+	if !errors.Is(err, perfuncted.ErrWindowFocusUnverified) || !errors.As(err, &step) || !step.MayHaveDispatched {
+		t.Fatalf("expected a partial dispatch after focus change: %v", err)
+	}
+	assertX11KeyboardDelivery(t, conn, receiverID, 2)
+
+	if err := activate(receiverID); err != nil {
+		t.Fatal(err)
+	}
+	cancelCtx, cancelInput := context.WithCancel(ctx)
+	defer cancelInput()
+	switching.after = func() error {
+		cancelInput()
+		return nil
+	}
+	err = receiver.WithContext(cancelCtx).DoActive(perfuncted.Type("Ab"))
+	if !errors.Is(err, context.Canceled) || !errors.As(err, &step) || !step.MayHaveDispatched {
+		t.Fatalf("expected canceled partial dispatch: %v", err)
+	}
+	assertX11KeyboardDelivery(t, conn, receiverID, 2)
+
+	switching.after = nil
+	for _, value := range []string{"A👩", "A－"} {
+		err = receiver.DoActive(perfuncted.Type(value))
+		if err == nil || !errors.As(err, &step) || step.MayHaveDispatched {
+			t.Fatalf("expected whole-literal rejection before dispatch for %q: %v", value, err)
+		}
+		assertX11KeyboardDelivery(t, conn, receiverID, 0)
+	}
+}
+
+func assertX11KeyboardDelivery(t *testing.T, conn *xgb.Conn, receiverID uint64, want int) {
+	t.Helper()
+	conn.Sync()
+	var pressed, released int
+	for {
+		event, err := conn.PollForEvent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch event := event.(type) {
+		case xproto.KeyPressEvent:
+			if uint64(event.Event) != receiverID {
+				t.Fatalf("key press reached unexpected window %d", event.Event)
+			}
+			pressed++
+		case xproto.KeyReleaseEvent:
+			if uint64(event.Event) != receiverID {
+				t.Fatalf("key release reached unexpected window %d", event.Event)
+			}
+			released++
+		case nil:
+			if pressed != want || released != want {
+				t.Fatalf("want %d paired presses/releases, got %d presses and %d releases", want, pressed, released)
+			}
+			return
+		}
+	}
+}
 
 func certifyReleaseX11InputCommands(t *testing.T, ctx context.Context, s *suite, binary string, conn *xgb.Conn, win, root xproto.Window) {
 	t.Helper()

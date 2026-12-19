@@ -368,6 +368,12 @@ func (b *WlVirtualBackend) initKeyboard(ctx context.Context, s *wl.Session, mana
 			return sessionruntime.WaitSeatEnter(op, s.Sock, s.RegistrySerial, "keyboard")
 		}
 	}
+	if contextutil.GuardedKeyboardStartup(ctx) {
+		if err := kbd.warmupContext(ctx); err != nil {
+			return fmt.Errorf("input/wl-virtual: guarded keyboard readiness: %w", err)
+		}
+		kbd.warmupPending = false
+	}
 	return nil
 }
 
@@ -478,7 +484,7 @@ func (b *WlVirtualBackend) pointerMotion(x, y int) (uint32, uint32, uint32, uint
 func (b *WlVirtualBackend) mouseMoveEvent(cancel context.Context, ctx wl.Ctx, x, y int) error {
 	var buf [36]byte
 	if err := b.encodeAbsoluteMove(buf[:28], x, y); err != nil {
-		return err
+		return contextutil.InputNotDispatched(cancel, err)
 	}
 	if _, ok := ctx.(*wl.Context); ok {
 		// Queue the motion and its frame together on the real transport. A
@@ -554,7 +560,7 @@ func (b *WlVirtualBackend) MouseMoveAndFlush(ctx context.Context, x, y int) erro
 	return b.withOperation(ctx, func(_ wl.Ctx, opCtx context.Context) error {
 		var buf [48]byte
 		if err := b.encodeAbsoluteMove(buf[:28], x, y); err != nil {
-			return err
+			return contextutil.InputNotDispatched(opCtx, err)
 		}
 		b.encodePointerFrame(buf[28:36])
 		return b.session.Display.RoundTripAfter(opCtx, buf[:36], nil)
@@ -587,10 +593,10 @@ func (b *WlVirtualBackend) button(ctx context.Context, code, state uint32, move 
 		mask := uint8(1 << (code - btnLeft))
 		held := b.heldButtons&mask != 0
 		if state == 1 && held {
-			return fmt.Errorf("input/wl-virtual: %w", ErrButtonAlreadyHeld)
+			return contextutil.InputNotDispatched(opCtx, fmt.Errorf("input/wl-virtual: %w", ErrButtonAlreadyHeld))
 		}
 		if state == 0 && !held {
-			return errors.New("input/wl-virtual: button not held by this input session")
+			return contextutil.InputNotDispatched(opCtx, errors.New("input/wl-virtual: button not held by this input session"))
 		}
 		if move {
 			if err := b.mouseMoveEvent(opCtx, wlctx, x, y); err != nil {
@@ -598,6 +604,9 @@ func (b *WlVirtualBackend) button(ctx context.Context, code, state uint32, move 
 			}
 		}
 		if err := b.buttonEvent(opCtx, wlctx, code, state); err != nil {
+			if state == 1 && contextutil.PersistentInput(opCtx) {
+				b.heldButtons |= mask
+			}
 			return err
 		}
 		b.heldButtons ^= mask
@@ -678,7 +687,7 @@ func (b *WlVirtualBackend) mouseClick(ctx context.Context, x, y, button int, mov
 	}
 	return b.withOperation(ctx, func(wlctx wl.Ctx, opCtx context.Context) error {
 		if b.heldButtons&(1<<(code-btnLeft)) != 0 {
-			return fmt.Errorf("input/wl-virtual: %w", ErrButtonAlreadyHeld)
+			return contextutil.InputNotDispatched(opCtx, fmt.Errorf("input/wl-virtual: %w", ErrButtonAlreadyHeld))
 		}
 		return b.mouseClickEvents(opCtx, wlctx, x, y, code, move)
 	})
@@ -690,7 +699,7 @@ func (b *WlVirtualBackend) mouseClickEvents(ctx context.Context, wlctx wl.Ctx, x
 	live := b.session != nil && b.session.Registry != nil
 	if move && b.pointerOnly && live {
 		if err := b.encodeAbsoluteMove(requests[:28], x, y); err != nil {
-			return err
+			return contextutil.InputNotDispatched(ctx, err)
 		}
 		b.encodePointerFrame(requests[28:36])
 		motionSize = 36
@@ -767,7 +776,7 @@ func (b *WlVirtualBackend) TypeLiteral(ctx context.Context, s string) error {
 	}
 	return b.withOperation(ctx, func(_ wl.Ctx, opCtx context.Context) error {
 		if b.kbd == nil {
-			return unsupportedError("input/wl-virtual", "virtual keyboard device unavailable")
+			return contextutil.InputNotDispatched(opCtx, unsupportedError("input/wl-virtual", "virtual keyboard device unavailable"))
 		}
 		if err := b.kbd.sendkeys(opCtx, []keySend{{text: s}}); err != nil {
 			return err
@@ -779,6 +788,20 @@ func (b *WlVirtualBackend) TypeLiteral(ctx context.Context, s string) error {
 			return b.session.Display.RoundTripContext(opCtx)
 		}
 		return nil
+	})
+}
+
+// PreflightLiteral plans a virtual keyboard keymap without uploading it or
+// sending keys.
+func (b *WlVirtualBackend) PreflightLiteral(ctx context.Context, s string) error {
+	if s == "" {
+		return contextutil.Default(ctx).Err()
+	}
+	return b.withOperation(ctx, func(_ wl.Ctx, opCtx context.Context) error {
+		if b.kbd == nil {
+			return unsupportedError("input/wl-virtual", "virtual keyboard device unavailable")
+		}
+		return b.kbd.sendkeysMode(opCtx, []keySend{{text: s}}, true)
 	})
 }
 
@@ -965,38 +988,60 @@ func (b *WlVirtualBackend) Close() error {
 		return nil
 	}
 	return b.operations.Close(func() error {
-		if b.session != nil {
-			return errors.Join(b.releaseHolds(), b.session.Close())
+		if b.session == nil {
+			return nil
 		}
-		return nil
+		if !b.hasHolds() || b.session.Display == nil {
+			return b.session.Close()
+		}
+		wire := b.session.Display.Context()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		err := wl.WithOperationContext(ctx, wire, func() error { return b.releaseHolds(ctx, wire) })
+		return errors.Join(err, b.session.Close())
 	})
 }
 
 // Device removal alone can leave a recipient with a press but no release.
 // Close has drained active operations. Serialize with other display users
 // and let the compositor process our releases before dropping the session.
-func (b *WlVirtualBackend) releaseHolds() error {
-	if b.heldButtons == 0 && (b.kbd == nil || len(b.kbd.held) == 0 && b.kbd.mods == 0) {
+// ReleaseHeldInput releases explicit holds without destroying the devices.
+func (b *WlVirtualBackend) ReleaseHeldInput(ctx context.Context) error {
+	return b.withOperation(ctx, func(wire wl.Ctx, operationCtx context.Context) error {
+		return b.releaseHolds(operationCtx, wire)
+	})
+}
+
+func (b *WlVirtualBackend) hasHolds() bool {
+	return b.heldButtons != 0 || b.kbd != nil && (len(b.kbd.held) != 0 || b.kbd.mods != 0 || b.kbd.pendingUp != 0)
+}
+
+func (b *WlVirtualBackend) releaseHolds(ctx context.Context, wire wl.Ctx) error {
+	if !b.hasHolds() {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	wire := b.session.Display.Context()
-	return wl.WithOperationContext(ctx, wire, func() error {
-		for code := uint32(btnLeft); code <= btnMiddle; code++ {
-			if b.heldButtons&(1<<(code-btnLeft)) != 0 {
-				if err := b.buttonEvent(ctx, wire, code, 0); err != nil {
-					return err
-				}
+	buttons := b.heldButtons
+	var result error
+	for code := uint32(btnLeft); code <= btnMiddle; code++ {
+		mask := uint8(1 << (code - btnLeft))
+		if b.heldButtons&mask != 0 {
+			if err := b.buttonEvent(ctx, wire, code, 0); err != nil {
+				result = errors.Join(result, err)
+			} else {
+				b.heldButtons &^= mask
 			}
 		}
-		if b.kbd != nil {
-			if err := b.kbd.releaseHolds(ctx); err != nil {
-				return err
-			}
-		}
-		return b.session.Display.RoundTripContext(ctx)
-	})
+	}
+	var keyboardReleased bool
+	if b.kbd != nil {
+		keys, mods, pendingUp := len(b.kbd.held), b.kbd.mods, b.kbd.pendingUp
+		result = errors.Join(result, b.kbd.releaseHolds(ctx))
+		keyboardReleased = keys != len(b.kbd.held) || mods != b.kbd.mods || pendingUp != b.kbd.pendingUp
+	}
+	if keyboardReleased || buttons != b.heldButtons {
+		result = errors.Join(result, b.session.Display.RoundTripContext(ctx))
+	}
+	return result
 }
 
 func (b *WlVirtualBackend) preparePointerAction(ctx context.Context, motion []byte) error {

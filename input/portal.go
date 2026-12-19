@@ -486,7 +486,11 @@ func (b *RemoteDesktopBackend) SupportedOperations() []string {
 	if !scroll {
 		excluded = append(excluded, "scroll")
 	}
-	return supportedOperations(false, pointer, excluded...)
+	ops := supportedOperations(false, pointer, excluded...)
+	if keyboard || button {
+		ops = append(ops, "release held input")
+	}
+	return ops
 }
 
 // Diagnostics reports bounded authorization and pointer-region details.
@@ -838,22 +842,22 @@ func (b *RemoteDesktopBackend) KeyDown(ctx context.Context, key string) error {
 	}
 	keycode, err := remoteKeyCode(key)
 	if err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
-	return b.submit(ctx, func() error { //nolint:contextcheck // revocation closes the session with independent bounded teardown.
+	return b.submit(ctx, func() error {
 		if b.sender.keyboard == 0 || b.sender.keyboardDev == 0 {
-			return unsupportedError("remote-desktop", "keyboard input")
+			return contextutil.InputNotDispatched(ctx, unsupportedError("remote-desktop", "keyboard input"))
 		}
 		// Ownership is serialized through the EIS writer. Repeated key-down
 		// requests must not inject presses or reset a caller-held key.
 		if b.heldKeys[keycode] {
-			return fmt.Errorf("input/remote-desktop: key %q is already held", key)
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/remote-desktop: key %q is already held", key))
 		}
 		frame, err := eiKeyFrame(b.sender, keycode, true)
 		if err != nil {
-			return err
+			return contextutil.InputNotDispatched(ctx, err)
 		}
-		writeErr := b.write(frame)
+		writeErr := b.write(frame) //nolint:contextcheck // Revocation closes the session with independent bounded teardown.
 		if writeErr == nil {
 			b.heldKeys[keycode] = true
 		}
@@ -871,25 +875,25 @@ func (b *RemoteDesktopBackend) KeyUp(ctx context.Context, key string) error {
 	}
 	keycode, err := remoteKeyCode(key)
 	if err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
-	return b.submit(ctx, func() error { //nolint:contextcheck // revocation closes the session with independent bounded teardown.
+	return b.submit(ctx, func() error {
 		// Missing authority is a capability failure, even if this key was
 		// not held by the caller. Never disguise the missing EIS device.
 		if b.sender.keyboard == 0 || b.sender.keyboardDev == 0 {
-			return unsupportedError("remote-desktop", "keyboard input")
+			return contextutil.InputNotDispatched(ctx, unsupportedError("remote-desktop", "keyboard input"))
 		}
 		// Only the serialized writer can safely inspect caller-held keys.
 		// Unowned releases, whether modifiers or ordinary keys, must never
 		// disrupt input held by another operation or client.
 		if !b.heldKeys[keycode] {
-			return fmt.Errorf("input/remote-desktop: key %q is not held", key)
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/remote-desktop: key %q is not held", key))
 		}
 		frame, err := eiKeyFrame(b.sender, keycode, false)
 		if err != nil {
-			return err
+			return contextutil.InputNotDispatched(ctx, err)
 		}
-		writeErr := b.write(frame)
+		writeErr := b.write(frame) //nolint:contextcheck // Revocation closes the session with independent bounded teardown.
 		if writeErr == nil {
 			delete(b.heldKeys, keycode)
 		}
@@ -992,6 +996,9 @@ func (b *RemoteDesktopBackend) Type(ctx context.Context, value string) error {
 	}
 	return b.submit(ctx, func() error { //nolint:contextcheck // command cancellation interrupts EIS writes; revocation owns independent teardown.
 		if err := b.validateTypeHeldSequence(actions, keycodes); err != nil {
+			return err
+		}
+		if err := contextutil.CheckKeyboardDispatch(ctx); err != nil {
 			return err
 		}
 		for i, action := range actions {
@@ -1209,6 +1216,18 @@ func (b *RemoteDesktopBackend) typeAction(action keySend, keycode uint32) error 
 	return nil
 }
 
+// PreflightLiteral verifies that the authorized EIS sender can encode the text.
+func (b *RemoteDesktopBackend) PreflightLiteral(ctx context.Context, value string) error {
+	if err := contextutil.Default(ctx).Err(); err != nil {
+		return err
+	}
+	if err := b.stateError(); err != nil {
+		return err
+	}
+	_, err := eiTextFrames(b.sender, value)
+	return err
+}
+
 // TypeLiteral sends unparsed UTF-8 text through the authorized EIS text interface.
 func (b *RemoteDesktopBackend) TypeLiteral(ctx context.Context, value string) error {
 	if ctx == nil {
@@ -1222,10 +1241,13 @@ func (b *RemoteDesktopBackend) TypeLiteral(ctx context.Context, value string) er
 	}
 	frames, err := eiTextFrames(b.sender, value)
 	if err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
 	return b.submit(ctx, func() error { //nolint:contextcheck // command cancellation interrupts EIS writes; revocation owns independent teardown.
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := contextutil.CheckKeyboardDispatch(ctx); err != nil {
 			return err
 		}
 		return b.write(frames...) //nolint:contextcheck // a failed send revokes the portal session outside the operation context.
@@ -1245,7 +1267,7 @@ func (b *RemoteDesktopBackend) ValidatePointerTarget(ctx context.Context, x, y i
 		return err
 	}
 	if err := b.validatePointerRegion(x, y); err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
 	return ctx.Err()
 }
@@ -1284,7 +1306,7 @@ func (b *RemoteDesktopBackend) move(ctx context.Context, x, y int, flush bool) e
 	return b.submit(ctx, func() error { //nolint:contextcheck // command cancellation interrupts EIS writes; revocation owns independent teardown.
 		frame, err := eiPointerFrame(b.sender, x, y)
 		if err != nil {
-			return err
+			return contextutil.InputNotDispatched(ctx, err)
 		}
 		if err := b.write(frame); err != nil { //nolint:contextcheck // a failed send revokes the portal session outside the operation context.
 			return err
@@ -1326,25 +1348,25 @@ func (b *RemoteDesktopBackend) MouseClick(ctx context.Context, x, y, button int)
 	}
 	buttonCode, err := remoteButtonCode(button)
 	if err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
 	// A click is a compound operation: refuse it before emitting pointer
 	// motion if the session cannot send the required button frame.
 	if b.sender.button == 0 || b.sender.buttonDev == 0 {
-		return unsupportedError("remote-desktop", "button input")
+		return contextutil.InputNotDispatched(ctx, unsupportedError("remote-desktop", "button input"))
 	}
 	if err := b.validatePointerRegion(x, y); err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
 	return b.submit(ctx, func() error { //nolint:contextcheck // click cancellation or EIS failure retires the session with independent teardown.
 		// A click ends with button-up. Do not release a button that the
 		// caller previously held for a drag; validation precedes movement.
 		if b.buttons[buttonCode] {
-			return fmt.Errorf("input/remote-desktop: button %d: %w", button, ErrButtonAlreadyHeld)
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/remote-desktop: button %d: %w", button, ErrButtonAlreadyHeld))
 		}
 		move, err := eiPointerFrame(b.sender, x, y)
 		if err != nil {
-			return err
+			return contextutil.InputNotDispatched(ctx, err)
 		}
 		if writeErr := b.write(move); writeErr != nil { //nolint:contextcheck // a failed send revokes the portal session outside the operation context.
 			return writeErr
@@ -1393,28 +1415,28 @@ func (b *RemoteDesktopBackend) mouseDown(ctx context.Context, button int, move b
 	}
 	buttonCode, err := remoteButtonCode(button)
 	if err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
 	return b.submitCommand(ctx, func() error { //nolint:contextcheck // command cancellation interrupts EIS writes; revocation owns independent teardown.
 		if b.sender.button == 0 || b.sender.buttonDev == 0 {
-			return unsupportedError("remote-desktop", "button input")
+			return contextutil.InputNotDispatched(ctx, unsupportedError("remote-desktop", "button input"))
 		}
 		// A caller-held drag owns this button until its matching MouseUp.
 		// Reject a second down before publishing duplicate EIS input.
 		if b.buttons[buttonCode] {
-			return fmt.Errorf("input/remote-desktop: button %d: %w", button, ErrButtonAlreadyHeld)
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/remote-desktop: button %d: %w", button, ErrButtonAlreadyHeld))
 		}
 		frame, err := eiButtonFrame(b.sender, buttonCode, true)
 		if err != nil {
-			return err
+			return contextutil.InputNotDispatched(ctx, err)
 		}
 		if move {
 			if err := b.validatePointerRegion(x, y); err != nil {
-				return err
+				return contextutil.InputNotDispatched(ctx, err)
 			}
 			motion, err := eiPointerFrame(b.sender, x, y)
 			if err != nil {
-				return err
+				return contextutil.InputNotDispatched(ctx, err)
 			}
 			if err := b.write(motion); err != nil { //nolint:contextcheck // write failure revokes the EIS session.
 				return err
@@ -1439,22 +1461,22 @@ func (b *RemoteDesktopBackend) MouseUp(ctx context.Context, button int) error {
 	}
 	buttonCode, err := remoteButtonCode(button)
 	if err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
 	return b.submitCommand(ctx, func() error { //nolint:contextcheck // command cancellation interrupts EIS writes; revocation owns independent teardown.
 		// Missing EIS authority is a capability failure regardless of the
 		// caller's held state, and must never emit an object-zero frame.
 		if b.sender.button == 0 || b.sender.buttonDev == 0 {
-			return unsupportedError("remote-desktop", "button input")
+			return contextutil.InputNotDispatched(ctx, unsupportedError("remote-desktop", "button input"))
 		}
 		// Like modifier releases, a button release belongs to this caller only
 		// when a prior successful down is recorded on the serialized writer.
 		if !b.buttons[buttonCode] {
-			return fmt.Errorf("input/remote-desktop: button %d is not held", button)
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/remote-desktop: button %d is not held", button))
 		}
 		frame, err := eiButtonFrame(b.sender, buttonCode, false)
 		if err != nil {
-			return err
+			return contextutil.InputNotDispatched(ctx, err)
 		}
 		writeErr := b.write(frame) //nolint:contextcheck // a failed send revokes the portal session outside the operation context.
 		if writeErr == nil {
@@ -1495,21 +1517,21 @@ func (b *RemoteDesktopBackend) scroll(ctx context.Context, x, y, clicks int) err
 		return err
 	}
 	if err := validateScrollClicks(clicks); err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
 	if clicks == 0 {
 		return ctx.Err()
 	}
 	if b.sender.scroll == 0 || b.sender.scrollDev == 0 {
-		return unsupportedError("remote-desktop", "scroll")
+		return contextutil.InputNotDispatched(ctx, unsupportedError("remote-desktop", "scroll"))
 	}
 	if x > math.MaxInt32/120 || x < math.MinInt32/120 || y > math.MaxInt32/120 || y < math.MinInt32/120 {
-		return fmt.Errorf("input: scroll distance overflows the EIS protocol")
+		return contextutil.InputNotDispatched(ctx, fmt.Errorf("input: scroll distance overflows the EIS protocol"))
 	}
 	return b.submit(ctx, func() error { //nolint:contextcheck // command cancellation interrupts EIS writes; revocation owns independent teardown.
 		frame, err := eiScrollFrame(b.sender, int32(x*120), int32(y*120))
 		if err != nil {
-			return err
+			return contextutil.InputNotDispatched(ctx, err)
 		}
 		return b.write(frame) //nolint:contextcheck // a failed send revokes the portal session outside the operation context.
 	})
@@ -1562,7 +1584,13 @@ func (b *RemoteDesktopBackend) Close() error {
 	return b.closeErr
 }
 
-func (b *RemoteDesktopBackend) releaseHeldInput() error {
+// ReleaseHeldInput releases EIS holds without stopping emulation or revoking
+// the session. The same writer owns the input state and the release frames.
+func (b *RemoteDesktopBackend) ReleaseHeldInput(ctx context.Context) error {
+	return b.submitCommand(ctx, b.releaseEISHolds, true)
+}
+
+func (b *RemoteDesktopBackend) releaseEISHolds() error {
 	var frames [][]byte
 	for key := range b.heldKeys {
 		frame, err := eiKeyFrame(b.sender, key, false)
@@ -1579,6 +1607,15 @@ func (b *RemoteDesktopBackend) releaseHeldInput() error {
 		frames = append(frames, frame)
 	}
 	if err := b.write(frames...); err != nil {
+		return err
+	}
+	clear(b.heldKeys)
+	clear(b.buttons)
+	return nil
+}
+
+func (b *RemoteDesktopBackend) releaseHeldInput() error {
+	if err := b.releaseEISHolds(); err != nil {
 		return err
 	}
 	devices := []uint64{b.sender.keyboardDev, b.sender.buttonDev, b.sender.scrollDev, b.sender.textDev}
@@ -1598,8 +1635,6 @@ func (b *RemoteDesktopBackend) releaseHeldInput() error {
 			return b.revoke(fmt.Errorf("stop EIS device: %w", err))
 		}
 	}
-	clear(b.heldKeys)
-	clear(b.buttons)
 	return nil
 }
 

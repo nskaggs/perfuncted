@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/input"
@@ -35,13 +36,17 @@ func (b *state) KeyboardPacing() time.Duration {
 }
 
 func (b *state) checkAvailable(operation string) error {
-	if b == nil {
-		return capability.ErrNilSession
-	}
-	if b.gate == nil {
+	if b == nil || b.gate == nil {
 		return capability.ErrNilSession
 	}
 	return b.gate.CheckBackend(operation, b.backend)
+}
+
+func (b *state) admitInput(ctx context.Context, operation string) error {
+	if err := b.checkAvailable(operation); err != nil {
+		return contextutil.InputNotDispatched(ctx, err)
+	}
+	return nil
 }
 
 func (b *state) close() error {
@@ -77,7 +82,7 @@ func (b *state) singleInputAction(ctx context.Context, operation, capability str
 
 // KeyDown presses and holds key.
 func (b *state) KeyDown(ctx context.Context, key string) error {
-	if err := b.checkAvailable("keyboard"); err != nil {
+	if err := b.admitInput(ctx, "keyboard"); err != nil {
 		return err
 	}
 	ctx, cancel := b.operationContext(ctx)
@@ -91,7 +96,7 @@ func (b *state) KeyDown(ctx context.Context, key string) error {
 
 // KeyUp releases key.
 func (b *state) KeyUp(ctx context.Context, key string) error {
-	if err := b.checkAvailable("keyboard"); err != nil {
+	if err := b.admitInput(ctx, "keyboard"); err != nil {
 		return err
 	}
 	ctx, cancel := b.operationContext(ctx)
@@ -109,7 +114,7 @@ func (b *state) Type(ctx context.Context, text string) error {
 }
 
 func (b *state) typeContext(ctx context.Context, text string) error {
-	if err := b.checkAvailable("keyboard"); err != nil {
+	if err := b.admitInput(ctx, "keyboard"); err != nil {
 		return err
 	}
 	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(b.KeyboardPacing(), text))
@@ -124,7 +129,7 @@ func (b *state) typeContext(ctx context.Context, text string) error {
 // TypeLiteral sends text as-is without interpreting key syntax, so arbitrary
 // text (including braces and modifier characters) round-trips unchanged.
 func (b *state) TypeLiteral(ctx context.Context, text string) error {
-	if err := b.checkAvailable("keyboard"); err != nil {
+	if err := b.admitInput(ctx, "keyboard"); err != nil {
 		return err
 	}
 	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(b.KeyboardPacing(), text))
@@ -136,13 +141,70 @@ func (b *state) TypeLiteral(ctx context.Context, text string) error {
 	})
 }
 
+// PreflightLiteral checks the complete literal before independently guarded
+// units are dispatched through the same keyboard backend.
+func (b *state) PreflightLiteral(ctx context.Context, text string) error {
+	if err := b.admitInput(ctx, "keyboard"); err != nil {
+		return err
+	}
+	if backend, ok := b.backend.(input.LiteralPreflighter); ok {
+		operationCtx, cancel := b.operationContext(ctx)
+		defer cancel()
+		return b.gate.OperationError("keyboard", backend.PreflightLiteral(operationCtx, text))
+	}
+	return b.gate.OperationError("keyboard", capability.ErrUnsupported)
+}
+
+// GuardedType runs the final observation after input tracing and session
+// admission. The boolean records that backend dispatch was attempted.
+func (b *state) GuardedType(ctx context.Context, text string, literal bool, guard func(context.Context) error) (bool, error) {
+	if err := b.admitInput(ctx, "keyboard"); err != nil {
+		return false, err
+	}
+	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(b.KeyboardPacing(), text))
+	defer cancel()
+	action, dispatch := "type", b.backend.Type
+	if literal {
+		action, dispatch = "type-literal", b.backend.TypeLiteral
+	}
+	b.gate.Tracef("input", "%s", action)
+	started := time.Now()
+	var attempted atomic.Bool
+	err := b.singleInputAction(ctx, action, "keyboard", started, func() error {
+		check := func(dispatchCtx context.Context) error {
+			if err := guard(dispatchCtx); err != nil {
+				return err
+			}
+			if err := dispatchCtx.Err(); err != nil {
+				return err
+			}
+			if err := b.gate.EnsureOpen(); err != nil {
+				return err
+			}
+			return nil
+		}
+		guarded := contextutil.WithKeyboardDispatchGuard(ctx, check)
+		guarded = contextutil.WithKeyboardDispatchAttempt(guarded, func() { attempted.Store(true) })
+		switch b.backend.(type) {
+		case *input.XTestBackend, *input.WlVirtualBackend, *input.UinputBackend, *input.GnomeNativeBackend, *input.RemoteDesktopBackend:
+			return dispatch(guarded, text)
+		default:
+			if err := contextutil.CheckKeyboardDispatch(guarded); err != nil {
+				return err
+			}
+			return dispatch(ctx, text)
+		}
+	})
+	return attempted.Load(), err
+}
+
 // MouseMove moves the pointer to screen coordinates x and y.
 func (b *state) MouseMove(
 	ctx context.Context,
 	x int,
 	y int,
 ) error {
-	if err := b.checkAvailable("pointer"); err != nil {
+	if err := b.admitInput(ctx, "pointer"); err != nil {
 		return err
 	}
 	ctx, cancel := b.operationContext(ctx)
@@ -164,7 +226,7 @@ func (b *state) MouseMove(
 
 // MouseMoveBy sends native relative motion when supported by the backend.
 func (b *state) MouseMoveBy(ctx context.Context, dx, dy int) error {
-	if err := b.checkAvailable("pointer"); err != nil {
+	if err := b.admitInput(ctx, "pointer"); err != nil {
 		return err
 	}
 	mover, ok := b.backend.(interface {
@@ -183,7 +245,7 @@ func (b *state) MouseMoveBy(ctx context.Context, dx, dy int) error {
 
 // MouseClickCurrent clicks without moving the pointer.
 func (b *state) MouseClickCurrent(ctx context.Context, button int) error {
-	if err := b.checkAvailable("click"); err != nil {
+	if err := b.admitInput(ctx, "click"); err != nil {
 		return err
 	}
 	clicker, ok := b.backend.(interface {
@@ -207,7 +269,7 @@ func (b *state) MouseClick(
 	y int,
 	button int,
 ) error {
-	if checkErr := b.checkAvailable("click"); checkErr != nil {
+	if checkErr := b.admitInput(ctx, "click"); checkErr != nil {
 		return checkErr
 	}
 	ctx, cancel := b.operationContext(ctx)
@@ -225,7 +287,7 @@ func (o *Owner) MouseClickWindow(ctx context.Context, id string, point image.Poi
 	if o == nil || o.state == nil {
 		return capability.ErrNilSession
 	}
-	if err := o.checkAvailable("click"); err != nil {
+	if err := o.admitInput(ctx, "click"); err != nil {
 		return err
 	}
 	backend, ok := o.backend.(*input.XTestBackend)
@@ -241,8 +303,8 @@ func (o *Owner) MouseClickWindow(ctx context.Context, id string, point image.Poi
 }
 
 func (b *state) DispatchOutput(ctx context.Context, target output.X11Target, gesture input.X11OutputGesture) (progress input.XTestDispatchProgress, err error) {
-	if err := b.checkAvailable("pointer"); err != nil {
-		return progress, err
+	if checkErr := b.admitInput(ctx, "pointer"); checkErr != nil {
+		return progress, checkErr
 	}
 	backend, ok := b.backend.(*input.XTestBackend)
 	if !ok {
@@ -276,7 +338,7 @@ func (b *state) DoubleClick(
 	y int,
 ) (err error) {
 	ctx = contextutil.Default(ctx)
-	if checkErr := b.checkAvailable("click"); checkErr != nil {
+	if checkErr := b.admitInput(ctx, "click"); checkErr != nil {
 		return checkErr
 	}
 	ctx, cancel := b.operationContext(ctx)
@@ -358,12 +420,16 @@ func (b *state) beginGesturePress(ctx context.Context, start *motionPoint, butto
 		}
 	}
 	err := b.backend.MouseDown(ctx, button)
-	return !errors.Is(err, input.ErrButtonAlreadyHeld), b.gate.OperationError("click", err)
+	ownsRelease := !errors.Is(err, input.ErrButtonAlreadyHeld) && !errors.Is(err, contextutil.ErrInputNotDispatched)
+	if start != nil && errors.Is(err, contextutil.ErrInputNotDispatched) {
+		err = errors.Join(contextutil.ErrInputEffectsPossible, err)
+	}
+	return ownsRelease, b.gate.OperationError("click", err)
 }
 
 // MouseDown presses button without releasing it.
 func (b *state) MouseDown(ctx context.Context, button int) error {
-	if err := b.checkAvailable("click"); err != nil {
+	if err := b.admitInput(ctx, "click"); err != nil {
 		return err
 	}
 	ctx, cancel := b.operationContext(ctx)
@@ -377,7 +443,7 @@ func (b *state) MouseDown(ctx context.Context, button int) error {
 
 // MouseUp releases button.
 func (b *state) MouseUp(ctx context.Context, button int) error {
-	if err := b.checkAvailable("click"); err != nil {
+	if err := b.admitInput(ctx, "click"); err != nil {
 		return err
 	}
 	ctx, cancel := b.operationContext(ctx)
@@ -391,7 +457,7 @@ func (b *state) MouseUp(ctx context.Context, button int) error {
 
 // ScrollUp scrolls upward by clicks.
 func (b *state) ScrollUp(ctx context.Context, clicks int) error {
-	if err := b.checkAvailable("scroll"); err != nil {
+	if err := b.admitInput(ctx, "scroll"); err != nil {
 		return err
 	}
 	ctx, cancel := b.operationContext(ctx)
@@ -404,7 +470,7 @@ func (b *state) ScrollUp(ctx context.Context, clicks int) error {
 
 // ScrollDown scrolls downward by clicks.
 func (b *state) ScrollDown(ctx context.Context, clicks int) error {
-	if err := b.checkAvailable("scroll"); err != nil {
+	if err := b.admitInput(ctx, "scroll"); err != nil {
 		return err
 	}
 	ctx, cancel := b.operationContext(ctx)
@@ -417,7 +483,7 @@ func (b *state) ScrollDown(ctx context.Context, clicks int) error {
 
 // ScrollLeft scrolls left by clicks.
 func (b *state) ScrollLeft(ctx context.Context, clicks int) error {
-	if err := b.checkAvailable("scroll"); err != nil {
+	if err := b.admitInput(ctx, "scroll"); err != nil {
 		return err
 	}
 	ctx, cancel := b.operationContext(ctx)
@@ -430,7 +496,7 @@ func (b *state) ScrollLeft(ctx context.Context, clicks int) error {
 
 // ScrollRight scrolls right by clicks.
 func (b *state) ScrollRight(ctx context.Context, clicks int) error {
-	if err := b.checkAvailable("scroll"); err != nil {
+	if err := b.admitInput(ctx, "scroll"); err != nil {
 		return err
 	}
 	ctx, cancel := b.operationContext(ctx)
@@ -443,7 +509,7 @@ func (b *state) ScrollRight(ctx context.Context, clicks int) error {
 
 // PointerLocation returns the current pointer coordinates.
 func (b *state) PointerLocation(ctx context.Context) (int, int, error) {
-	if err := b.checkAvailable("pointer-location"); err != nil {
+	if err := b.admitInput(ctx, "pointer-location"); err != nil {
 		return 0, 0, err
 	}
 	ctx, cancel := b.operationContext(ctx)
@@ -477,7 +543,7 @@ func (b *state) PointerCoordinateSpace(ctx context.Context) (input.CoordinateSpa
 
 // Sync flushes pending input when the backend supports synchronization.
 func (b *state) Sync(ctx context.Context) error {
-	if err := b.checkAvailable("sync"); err != nil {
+	if err := b.admitInput(ctx, "sync"); err != nil {
 		return err
 	}
 	ctx, cancel := b.operationContext(ctx)
@@ -514,7 +580,7 @@ func (b *state) DragAndDrop(ctx context.Context, x1, y1, x2, y2 int) error {
 //nolint:gocyclo // Keep explicit authority and owned-button cleanup checks.
 func (b *state) dragPoints(ctx context.Context, points []motionPoint, duration time.Duration, button int) (err error) {
 	ctx = contextutil.Default(ctx)
-	if checkErr := b.checkAvailable("drag"); checkErr != nil {
+	if checkErr := b.admitInput(ctx, "drag"); checkErr != nil {
 		return checkErr
 	}
 	ctx, cancel := b.motionContext(ctx, duration)
@@ -538,10 +604,12 @@ func (b *state) dragPoints(ctx context.Context, points []motionPoint, duration t
 	releaseNeeded, pressErr := b.beginGesturePress(ctx, &points[0], button)
 	defer func() {
 		if releaseNeeded {
-			cleanupErr := b.releaseButton(ctx, button)
-			if cleanupErr != nil {
+			if cleanupErr := b.releaseButton(ctx, button); cleanupErr != nil {
 				err = errors.Join(err, cleanupErr)
 			}
+		}
+		if (pressErr == nil || releaseNeeded) && errors.Is(err, contextutil.ErrInputNotDispatched) {
+			err = errors.Join(contextutil.ErrInputEffectsPossible, err)
 		}
 	}()
 	if pressErr != nil {
@@ -575,7 +643,7 @@ func (b *state) dragPoints(ctx context.Context, points []motionPoint, duration t
 // observeInput preserves cancellation and session authority around native observations.
 func observeInput[T interface{ Validate() error }](ctx context.Context, b *state, operation string, observe func(context.Context) (T, error)) (T, error) {
 	var zero T
-	if err := b.checkAvailable(operation); err != nil {
+	if err := b.admitInput(ctx, operation); err != nil {
 		return zero, err
 	}
 	ctx, cancel := b.operationContext(ctx)
@@ -617,6 +685,17 @@ type motionPoint = motion.Point
 // provenance reader. Smooth operations never guess whether coordinates are
 // logical or physical; the caller supplies units in this proven backend space.
 func (b *state) validateMotionSpace(ctx context.Context) error {
+	if backend, ok := b.backend.(*input.XTestBackend); ok && contextutil.PersistentInput(ctx) {
+		// XTEST on this connection observes and sends in the same root pixels.
+		observation, err := backend.ObservePointer(ctx)
+		if err != nil {
+			return err
+		}
+		if observation.CoordinateSpace.Kind != input.PointerCoordinateSpaceRootPixels {
+			return input.ErrNotSupported
+		}
+		return nil
+	}
 	_, err := b.PointerCoordinateSpace(ctx)
 	return err
 }
@@ -625,7 +704,7 @@ func (b *state) validateMotionPoints(ctx context.Context, points []motionPoint) 
 	if v, ok := b.backend.(input.PointerTargetValidator); ok {
 		for _, p := range points {
 			if err := v.ValidatePointerTarget(ctx, p.X, p.Y); err != nil {
-				return b.gate.OperationError("pointer", err)
+				return contextutil.InputNotDispatched(ctx, b.gate.OperationError("pointer", err))
 			}
 			if err := ctx.Err(); err != nil {
 				return err
@@ -717,7 +796,7 @@ func (b *state) MouseMoveSmooth(ctx context.Context, start *image.Point, end ima
 	if o.Duration == 0 {
 		return b.MouseMove(ctx, end.X, end.Y)
 	}
-	if checkErr := b.checkAvailable("pointer"); checkErr != nil {
+	if checkErr := b.admitInput(ctx, "pointer"); checkErr != nil {
 		return checkErr
 	}
 	ctx = contextutil.Default(ctx)
@@ -732,7 +811,7 @@ func (b *state) MouseMoveSmooth(ctx context.Context, start *image.Point, end ima
 		return checkErr
 	}
 	if start == nil {
-		if checkErr := b.checkAvailable("pointer-location"); checkErr != nil {
+		if checkErr := b.admitInput(ctx, "pointer-location"); checkErr != nil {
 			return checkErr
 		}
 		var x, y int

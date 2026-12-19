@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/godbus/dbus/v5"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"image"
@@ -447,7 +448,7 @@ func (s *syntheticGNOMEClipboard) SetText(value string) *dbus.Error {
 	s.text = value
 	return nil
 }
-func publishSyntheticGNOME(t *testing.T, address string, protocol uint32) {
+func publishSyntheticGNOME(t *testing.T, address string, protocol uint32) *dbus.Conn {
 	t.Helper()
 	conn, err := dbusutil.ConnectContext(context.Background(), address)
 	if err != nil {
@@ -470,6 +471,60 @@ func publishSyntheticGNOME(t *testing.T, address string, protocol uint32) {
 		if err := conn.Export(tc.impl, path, tc.iface); err != nil {
 			t.Fatalf("export GNOME %s: %v", tc.iface, err)
 		}
+	}
+	return conn
+}
+
+type syntheticGNOMEKeys struct{ keys chan uint32 }
+
+func (s syntheticGNOMEKeys) Key(keyval uint32, _ bool) *dbus.Error {
+	s.keys <- keyval
+	return nil
+}
+
+func TestGNOMEPersistentBridgeInvalidatesOnNameTransfer(t *testing.T) {
+	for _, regain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("regain=%t", regain), func(t *testing.T) {
+			address := startPrivateBridgeBus(t)
+			original := publishSyntheticGNOME(t, address, ProtocolVersion)
+			originalKeys := make(chan uint32, 4)
+			if err := original.Export(syntheticGNOMEKeys{originalKeys}, dbus.ObjectPath(ObjectPath), InputInterface); err != nil {
+				t.Fatal(err)
+			}
+			ctx := contextutil.WithPersistentInput(t.Context())
+			client, err := NewClientForBus(ctx, address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			if err := client.Key(ctx, 65, true); err != nil || len(originalKeys) != 1 || <-originalKeys != 65 {
+				t.Fatalf("original owner had no key press: %v", err)
+			}
+			if _, err := original.ReleaseName(BusName); err != nil {
+				t.Fatal(err)
+			}
+			replacement := publishSyntheticGNOME(t, address, ProtocolVersion)
+			replacementKeys := make(chan uint32, 4)
+			if err := replacement.Export(syntheticGNOMEKeys{replacementKeys}, dbus.ObjectPath(ObjectPath), InputInterface); err != nil {
+				t.Fatal(err)
+			}
+			if regain {
+				if _, err := replacement.ReleaseName(BusName); err != nil {
+					t.Fatal(err)
+				}
+				if reply, err := original.RequestName(BusName, dbus.NameFlagDoNotQueue); err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
+					t.Fatalf("regain GNOME bus name: %v %v", reply, err)
+				}
+			}
+			for _, pressed := range []bool{true, false} {
+				if err := client.Key(ctx, 65, pressed); !errors.Is(err, ErrUnavailable) {
+					t.Fatalf("stale client dispatched key pressed=%t: %v", pressed, err)
+				}
+			}
+			if len(originalKeys) != 0 || len(replacementKeys) != 0 {
+				t.Fatal("an invalidated client sent input after owner transfer")
+			}
+		})
 	}
 }
 func TestGNOMEBridgePrivateDBusNegotiationWindowsClipboardAndTypedErrors(t *testing.T) {

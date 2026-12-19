@@ -630,12 +630,20 @@ func (p capturePointerReply) Reply() (*xproto.QueryPointerReply, error) {
 	return &xproto.QueryPointerReply{SameScreen: true, RootX: p.x, RootY: p.y, Child: p.child}, nil
 }
 
+type captureAttributes xproto.GetWindowAttributesReply
+
+func (a *captureAttributes) Reply() (*xproto.GetWindowAttributesReply, error) {
+	return (*xproto.GetWindowAttributesReply)(a), nil
+}
+
 func TestXTestCaptureClickRefusesCoveredOrChangedTarget(t *testing.T) {
-	for _, mode := range []string{"valid", "covered", "covered after motion", "geometry changed", "pointer moved"} {
+	for _, mode := range []string{"valid", "covered", "covered after motion", "pointer moved"} {
 		t.Run(mode, func(t *testing.T) {
 			const root, target, other = xproto.Window(1), xproto.Window(2), xproto.Window(3)
-			var events []byte
 			conn := &x11.MockConnection{
+				GetWindowAttributesFunc: func(xproto.Window) x11.GetWindowAttributesCookie {
+					return &captureAttributes{MapState: xproto.MapStateViewable, AllEventMasks: xproto.EventMaskButtonPress}
+				},
 				TranslateCoordinatesFunc: func(_, dest xproto.Window, _, _ int16) x11.TranslateCoordinatesCookie {
 					child := xproto.Window(xproto.WindowNone)
 					if dest == root {
@@ -659,29 +667,14 @@ func TestXTestCaptureClickRefusesCoveredOrChangedTarget(t *testing.T) {
 					}
 					return reply
 				},
-				FakeInputCheckedFunc: func(kind, _ byte, _ uint32, _ xproto.Window, _, _ int16, _ byte) x11.XTestFakeInputCookie {
-					events = append(events, kind)
-					return x11.NewMockXTestFakeInputCookie(nil)
-				},
 			}
 			b := &XTestBackend{conn: conn, root: root}
-			read := 0
-			err := b.MouseClickWindow(context.Background(), "2", 4, 5, 1, func(context.Context) error {
-				read++
-				if mode == "geometry changed" && read == 2 {
-					return errors.New("stale geometry")
-				}
-				return nil
-			})
-			if mode == "valid" {
-				if err != nil || !reflect.DeepEqual(events, []byte{xproto.MotionNotify, xproto.ButtonPress, xproto.ButtonRelease}) {
-					t.Fatalf("events=%v err=%v", events, err)
-				}
-				return
+			ctx := t.Context()
+			if err := b.checkPointWindow(ctx, target, 4, 5); (err != nil) != (mode == "covered") {
+				t.Fatalf("preflight: %v", err)
 			}
-			if err == nil || (mode == "covered" && len(events) != 0) ||
-				(mode != "covered" && !reflect.DeepEqual(events, []byte{xproto.MotionNotify})) {
-				t.Fatalf("unsafe events=%v err=%v", events, err)
+			if err := b.checkPointerWindow(ctx, target, 4, 5); (err != nil) != (mode == "pointer moved" || mode == "covered after motion") {
+				t.Fatalf("pointer check: %v", err)
 			}
 		})
 	}

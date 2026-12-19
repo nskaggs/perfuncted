@@ -106,6 +106,7 @@ var manualCLIAPIMethods = map[string]map[string][]string{
 	},
 	"desktop": {"list": {"ListDesktops"}, "switch": {"SwitchDesktop"}},
 	"input": {
+		"on-output": {"DispatchX11Output"},
 		"move":      {"MouseMove", "MouseMoveSmooth", "MouseMoveBy"},
 		"keydown":   {"KeyDown"},
 		"keyup":     {"KeyUp"},

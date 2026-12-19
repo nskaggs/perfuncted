@@ -824,6 +824,18 @@ func TestOpenRuntimeContextReportsEveryBackendFailure(t *testing.T) {
 	if !errors.Is(err, wlVirtualCause) || !errors.Is(err, xTestCause) {
 		t.Fatalf("open error lost its wrapped causes: %v", err)
 	}
+	statUinput = func() error {
+		t.Fatal("guarded readiness failure attempted uinput")
+		return nil
+	}
+	newXTestBackend = func(context.Context, string) (Inputter, error) {
+		t.Fatal("guarded readiness failure attempted XTEST")
+		return nil, nil
+	}
+	_, err = OpenRuntimeContext(contextutil.WithGuardedKeyboardStartup(t.Context()), rt, 1024, 768)
+	if !errors.Is(err, wlVirtualCause) {
+		t.Fatalf("guarded keyboard lost its readiness failure: %v", err)
+	}
 }
 
 func TestProbeOrderMatchesWaylandBackendPriority(t *testing.T) {

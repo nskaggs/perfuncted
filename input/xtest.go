@@ -38,7 +38,9 @@ type XTestBackend struct {
 	// this boundary.
 	operationGateOnce sync.Once
 	operationGate     chan struct{}
-	heldButtons       uint8 // guarded by operationGate
+	heldButtons       uint8                   // guarded by operationGate
+	heldKeys          map[xproto.Keycode]bool // non-modifier holds, guarded by operationGate
+	persistent        xTestPersistentState    // accessed under operationGate
 
 	// The operation gate owns the optional serial pointer connection.
 	openSerialPointer    func(context.Context) (*x11.SerialPointer, error)
@@ -171,6 +173,7 @@ const (
 	xTestAction xTestOperationKind = iota
 	xTestQuery
 	xTestButtonTransition
+	xTestReleaseHolds
 )
 
 func (b *XTestBackend) withOperation(ctx context.Context, fn func(context.Context) error) error {
@@ -181,7 +184,7 @@ func (b *XTestBackend) withQueryOperation(ctx context.Context, fn func(context.C
 	return b.runOperation(ctx, xTestQuery, fn)
 }
 
-func (b *XTestBackend) runOperation(ctx context.Context, kind xTestOperationKind, fn func(context.Context) error) error {
+func (b *XTestBackend) runOperation(ctx context.Context, kind xTestOperationKind, fn func(context.Context) error) error { //nolint:gocyclo // Admission, backend retirement and the transition receipt are ordered together.
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
 		if b != nil && b.scopedPointer != nil && kind != xTestQuery {
@@ -208,6 +211,12 @@ func (b *XTestBackend) runOperation(ctx context.Context, kind xTestOperationKind
 	defer func() { gate <- struct{}{} }()
 	if err := opCtx.Err(); err != nil {
 		return err
+	}
+	if contextutil.PersistentInput(opCtx) {
+		if b.persistent.retired.Load() && kind != xTestReleaseHolds {
+			return errXTestBackendClosed
+		}
+		defer b.persistent.begin(opCtx, b.conn)()
 	}
 	operationErr := fn(opCtx)
 	if operationErr == nil && kind == xTestButtonTransition {
@@ -494,13 +503,13 @@ func (b *XTestBackend) KeyDown(ctx context.Context, key string) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
 		kc, err := b.keycodeFor(key)
 		if err != nil {
-			return err
+			return contextutil.InputNotDispatched(ctx, err)
 		}
 		if isDetachedXTestHold(ctx) {
 			return startXTestHold(ctx, b.display, kc)
 		}
-		if b.modifierHeld(kc) {
-			return fmt.Errorf("input/xtest: modifier keycode %d is already held", kc)
+		if b.modifierHeld(kc) || b.persistent.active && b.heldKeys[kc] {
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: keycode %d is already held", kc))
 		}
 		if err := b.keyDownKC(kc); err != nil {
 			// The X server may have applied the press despite a failed
@@ -508,6 +517,12 @@ func (b *XTestBackend) KeyDown(ctx context.Context, key string) error {
 			return errors.Join(err, ctx.Err(), b.keyUpKC(kc))
 		}
 		b.markModifierHeld(kc)
+		if !b.modifierHeld(kc) {
+			if b.heldKeys == nil {
+				b.heldKeys = make(map[xproto.Keycode]bool)
+			}
+			b.heldKeys[kc] = true
+		}
 		return nil
 	})
 }
@@ -517,10 +532,13 @@ func (b *XTestBackend) KeyUp(ctx context.Context, key string) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
 		kc, err := b.keycodeFor(key)
 		if err != nil {
-			return err
+			return contextutil.InputNotDispatched(ctx, err)
 		}
 		if isDetachedXTestHold(ctx) {
 			return releaseXTestHold(ctx, b.display, kc)
+		}
+		if contextutil.PersistentInput(ctx) && !b.heldKeys[kc] && !b.modifierHeld(kc) {
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: keycode %d is not held by this input session", kc))
 		}
 		if err := b.rejectUnheldModifier(kc); err != nil {
 			return err
@@ -529,21 +547,71 @@ func (b *XTestBackend) KeyUp(ctx context.Context, key string) error {
 			return err
 		}
 		b.markModifierReleased(kc)
+		delete(b.heldKeys, kc)
 		return nil
+	})
+}
+
+// ReleaseHeldInput releases explicit holds made on this connection.
+func (b *XTestBackend) ReleaseHeldInput(ctx context.Context) error {
+	return b.runOperation(ctx, xTestReleaseHolds, func(ctx context.Context) error {
+		if b.persistent.active {
+			return b.releasePersistentHolds(ctx)
+		}
+		var result error
+		for code := range b.heldKeys {
+			if err := b.keyUpKC(code); err != nil {
+				result = errors.Join(result, err)
+			} else {
+				delete(b.heldKeys, code)
+			}
+		}
+		b.heldMu.Lock()
+		for code := range b.heldMods {
+			if err := b.keyUpKC(code); err != nil {
+				result = errors.Join(result, err)
+			} else {
+				delete(b.heldMods, code)
+			}
+		}
+		b.heldMu.Unlock()
+		for button := 1; button <= 3; button++ {
+			if b.holdsButton(button) {
+				if err := b.mouseButton(ctx, xproto.ButtonRelease, button); err != nil {
+					result = errors.Join(result, err)
+				} else {
+					b.heldButtons &^= 1 << button
+				}
+			}
+		}
+		return result
 	})
 }
 
 // Type sends text through XTEST using the input key syntax.
 func (b *XTestBackend) Type(ctx context.Context, s string) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
-		return b.typeContext(ctx, s)
+		if contextutil.KeyboardDispatchGuard(ctx) == nil {
+			return b.typeContext(ctx, s)
+		}
+		return b.withExpectedKeyboardRecipient(ctx, s, (*XTestBackend).typeContext)
 	})
 }
 
 // TypeLiteral sends text literally, without interpreting key syntax.
 func (b *XTestBackend) TypeLiteral(ctx context.Context, s string) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
-		return b.typeText(ctx, s)
+		if contextutil.KeyboardDispatchGuard(ctx) == nil {
+			return b.typeText(ctx, s)
+		}
+		return b.withExpectedKeyboardRecipient(ctx, s, (*XTestBackend).typeText)
+	})
+}
+
+// PreflightLiteral resolves all required keysyms without emitting XTEST events.
+func (b *XTestBackend) PreflightLiteral(ctx context.Context, s string) error {
+	return b.withOperation(ctx, func(ctx context.Context) error {
+		return b.validateTextKeysyms(ctx, s)
 	})
 }
 
@@ -581,6 +649,9 @@ func (b *XTestBackend) typeContext(ctx context.Context, s string) error { //noli
 	// events. Otherwise an unheld release at the tail can partially type a
 	// valid prefix before failure.
 	if err := b.validateHeldModifierSequence(actions); err != nil {
+		return err
+	}
+	if err := contextutil.CheckKeyboardDispatch(ctx); err != nil {
 		return err
 	}
 	for _, a := range actions {
@@ -821,18 +892,29 @@ func (b *XTestBackend) temporaryModifierKeycodes(out []xproto.Keycode, mod modif
 // GetKeyboardMapping reply, and the modifiers that keysym's level requires are
 // applied around it. This is layout-independent: the X server tells us which
 // keysyms need which modifiers.
+func literalKeysym(ch rune) xproto.Keysym {
+	if ch <= 0xff || ch == '€' {
+		return xproto.Keysym(ch)
+	}
+	// Non-Latin-1 Unicode characters use the X11 Unicode namespace.
+	return 0x01000000 | xproto.Keysym(ch)
+}
+
 func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string) error {
 	var scratch [levelModifierCapacity]xproto.Keycode
 	for _, ch := range s {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		_, level, err := b.keycodeAndLevel(xproto.Keysym(ch))
+		code, level, err := b.keycodeAndLevel(literalKeysym(ch))
 		if err != nil {
-			return fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err)
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err))
+		}
+		if b.persistent.active && b.heldKeys[code] {
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: text keycode %d is already held", code))
 		}
 		if _, err := b.levelModifiersInto(scratch[:0], level); err != nil {
-			return fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err)
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err))
 		}
 	}
 	return nil
@@ -841,6 +923,9 @@ func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string) error 
 func (b *XTestBackend) typeText(ctx context.Context, s string) error {
 	ctx = contextutil.Default(ctx)
 	if err := b.validateTextKeysyms(ctx, s); err != nil {
+		return err
+	}
+	if err := contextutil.CheckKeyboardDispatch(ctx); err != nil {
 		return err
 	}
 	return b.typeValidatedText(ctx, s)
@@ -864,7 +949,7 @@ func (b *XTestBackend) typeValidatedText(ctx context.Context, s string) error {
 }
 
 func (b *XTestBackend) typeTextRune(ctx context.Context, ch rune, scratch []xproto.Keycode) (err error) {
-	kc, level, err := b.keycodeAndLevel(xproto.Keysym(ch))
+	kc, level, err := b.keycodeAndLevel(literalKeysym(ch))
 	if err != nil {
 		return fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err)
 	}
@@ -939,6 +1024,9 @@ func (b *XTestBackend) tapKey(ctx context.Context, kc xproto.Keycode) error {
 func (b *XTestBackend) checkedTap(conn x11.Connection, pressType, releaseType, detail byte) (error, error) {
 	if real, ok := conn.(*x11.XgbConnection); ok {
 		if used, press, release := real.TryInputTapChecked(b.root, pressType, releaseType, detail); used {
+			if release != nil && b.persistent.active {
+				b.persistent.record(pressType, detail, true)
+			}
 			return press, release
 		}
 	}
@@ -946,7 +1034,11 @@ func (b *XTestBackend) checkedTap(conn x11.Connection, pressType, releaseType, d
 	press := conn.FakeInputChecked(pressType, detail, xproto.TimeCurrentTime, b.root, 0, 0, 0)
 	release := conn.FakeInputChecked(releaseType, detail, xproto.TimeCurrentTime, b.root, 0, 0, 0)
 	conn.Sync()
-	return press.Check(), release.Check()
+	pressErr, releaseErr := press.Check(), release.Check()
+	if releaseErr != nil && b.persistent.active {
+		b.persistent.record(pressType, detail, true)
+	}
+	return pressErr, releaseErr
 }
 
 func (b *XTestBackend) keyDownKC(kc xproto.Keycode) error {
@@ -1051,7 +1143,7 @@ func (b *XTestBackend) mouseMove(ctx context.Context, x, y int, allowSerial bool
 		return err
 	}
 	if err := validateXTestCoordinates(x, y); err != nil {
-		return err
+		return contextutil.InputNotDispatched(ctx, err)
 	}
 	if allowSerial {
 		b.prepareSerialPointer(ctx)
@@ -1073,7 +1165,10 @@ func (b *XTestBackend) mouseMove(ctx context.Context, x, y int, allowSerial bool
 	return b.sendEvent(xproto.MotionNotify, 0, int16(x), int16(y))
 }
 
-func (b *XTestBackend) sendEvent(eventType, detail byte, x, y int16) error {
+func (b *XTestBackend) sendEvent(eventType, detail byte, x, y int16) (err error) {
+	if b.persistent.active {
+		defer func() { b.persistent.record(eventType, detail, err == nil) }()
+	}
 	if conn, ok := b.conn.(*x11.XgbConnection); ok {
 		return conn.SendInputChecked(b.root, eventType, detail, x, y)
 	}
@@ -1096,7 +1191,7 @@ func (b *XTestBackend) MouseClick(ctx context.Context, x, y, button int) error {
 
 func (b *XTestBackend) mouseClick(ctx context.Context, x, y, button int) error {
 	if b.holdsButton(button) {
-		return fmt.Errorf("input/xtest: %w", ErrButtonAlreadyHeld)
+		return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: %w", ErrButtonAlreadyHeld))
 	}
 	if err := b.mouseMove(ctx, x, y, false); err != nil {
 		return err
@@ -1242,7 +1337,7 @@ func (b *XTestBackend) mouseDown(ctx context.Context, button int, move bool, x, 
 	}
 	return b.runOperation(ctx, xTestButtonTransition, func(ctx context.Context) error {
 		if b.holdsButton(button) {
-			return fmt.Errorf("input/xtest: %w", ErrButtonAlreadyHeld)
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: %w", ErrButtonAlreadyHeld))
 		}
 		if move {
 			if err := b.mouseMove(ctx, x, y, false); err != nil {
@@ -1292,6 +1387,9 @@ func (b *XTestBackend) MouseUp(ctx context.Context, button int) error {
 		return err
 	}
 	return b.runOperation(ctx, xTestButtonTransition, func(ctx context.Context) error {
+		if contextutil.PersistentInput(ctx) && !b.holdsButton(button) {
+			return contextutil.InputNotDispatched(ctx, errors.New("input/xtest: button is not held by this input session"))
+		}
 		if err := b.mouseButton(ctx, xproto.ButtonRelease, button); err != nil {
 			return err
 		}

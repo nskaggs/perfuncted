@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"github.com/godbus/dbus/v5"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"golang.org/x/sys/unix"
 	"io"
@@ -1900,8 +1901,8 @@ func TestRemoteDesktopNeverReleasesUnheldButtonOnEISWire(t *testing.T) {
 	for _, button := range []int{1, 2, 3} {
 		t.Run([]string{"left", "middle", "right"}[button-1], func(t *testing.T) {
 			b, peer := newWireObservedRemoteDesktop(t)
-			err := b.MouseUp(context.Background(), button)
-			if err == nil || !strings.Contains(err.Error(), "not held") {
+			err := b.MouseUp(contextutil.WithPersistentInput(t.Context()), button)
+			if !errors.Is(err, contextutil.ErrInputNotDispatched) {
 				t.Fatalf("unheld button %d release accepted: %v", button, err)
 			}
 			assertNoEIWireRequest(t, peer)
@@ -1914,7 +1915,7 @@ func TestRemoteDesktopNeverReleasesUnheldButtonOnEISWire(t *testing.T) {
 			if err := b.MouseDown(context.Background(), button); err != nil {
 				t.Fatalf("valid down rejected: %v", err)
 			}
-			if err := b.MouseUp(context.Background(), button); err != nil {
+			if err := b.MouseUp(contextutil.WithPersistentInput(t.Context()), button); err != nil {
 				t.Fatalf("valid up rejected: %v", err)
 			}
 			for i := 0; i < 4; i++ {
