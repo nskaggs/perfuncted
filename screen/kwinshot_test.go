@@ -565,8 +565,7 @@ func TestKWinWatchRegionKeepsPhysicalPixels(t *testing.T) {
 			raster := solidRGBAForKWin(color.RGBA{R: 0x11, A: 0xff}, r.Dx(), r.Dy())
 			transport := &fakeKWinTransport{area: raster}
 			b := &KWinShotBackend{transport: transport}
-			var buffer []byte
-			ctx := contextutil.WithScreenWatchCaptureBuffer(t.Context(), &buffer)
+			ctx := contextutil.WithScreenRegionWatch(t.Context())
 			frame, err := b.CaptureRegion(ctx, r)
 			if err != nil || frame.Image != raster || frame.ScreenRect != r ||
 				len(transport.areaRects) != 1 || transport.areaRects[0] != r {

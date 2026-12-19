@@ -114,7 +114,7 @@ func (h ScreenBundle) Watch(options ...ScreenWatchOptions) (*ScreenWatch, error)
 				return frame.Capture, err
 			}
 			if opts.Region != (image.Rectangle{}) {
-				return scoped.Capture(opts.Region) //nolint:contextcheck // Bound by WithContext.
+				return scoped.WithContext(contextutil.WithScreenRegionWatch(ctx)).Capture(opts.Region) //nolint:contextcheck // Bound by WithContext.
 			}
 			return scoped.Capture() //nolint:contextcheck // Bound by WithContext.
 		}, func(frame screen.ChangeFrame) error {

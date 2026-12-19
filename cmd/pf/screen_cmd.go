@@ -440,7 +440,7 @@ Runs until --duration expires or Ctrl+C.`,
 					if r == (image.Rectangle{}) {
 						return pf.Screen().WithContext(ctx).Capture() //nolint:contextcheck // Bound by WithContext.
 					}
-					return pf.Screen().WithContext(ctx).Capture(r) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+					return pf.Screen().WithContext(contextutil.WithScreenRegionWatch(ctx)).Capture(r) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
 				}, watchIncludePixels)
 			}
 			var last uint32

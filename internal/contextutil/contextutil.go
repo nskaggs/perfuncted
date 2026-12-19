@@ -511,6 +511,18 @@ func BorrowedScreenWatchFrame(ctx context.Context) bool {
 	return ctx.Value(borrowedScreenWatchFrameKey{}) == true
 }
 
+type screenRegionWatchKey struct{}
+
+// WithScreenRegionWatch marks region capture for change observation. Some
+// backends expose different coordinates for image-only watch and mapped capture.
+func WithScreenRegionWatch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, screenRegionWatchKey{}, true)
+}
+
+func ScreenRegionWatch(ctx context.Context) bool {
+	return Default(ctx).Value(screenRegionWatchKey{}) == true
+}
+
 type screenWatchCaptureBufferKey struct{}
 
 // WithScreenWatchCaptureBuffer lends an exclusive buffer for one root

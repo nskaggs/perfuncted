@@ -20,9 +20,8 @@ type kwinRecognitionCapture struct{ backend *KWinShotBackend }
 // CaptureRegion returns an attested KWin logical crop. Grab provides
 // image-only captures for other output configurations.
 func (b *KWinShotBackend) CaptureRegion(ctx context.Context, rect image.Rectangle) (Capture, error) {
-	// Existing dirty-region watches select physical pixels. The watch context
-	// supplies its frame buffer independently of whether a backend uses it.
-	if contextutil.ScreenWatchCaptureBuffer(contextutil.Default(ctx)) != nil {
+	// Existing dirty-region watches select physical pixels.
+	if contextutil.ScreenRegionWatch(ctx) {
 		img, err := b.Grab(ctx, rect)
 		if err != nil {
 			return Capture{}, err
