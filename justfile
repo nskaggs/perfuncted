@@ -189,7 +189,7 @@ test-native-desktop MODE:
 
 # Run the shared integration suite in one display mode.
 test-integration-suite MODE:
-    CGO_ENABLED=0 PF_TEST_DISPLAY_SERVER="$1" go test -tags=integration ./integration -run '^Test(Integration|WindowCaptureIntegration|RetryChangedSnapshot|EditorFocus.*)$' -count=1
+    CGO_ENABLED=0 PF_TEST_DISPLAY_SERVER="$1" go test -tags=integration ./integration -run '^Test(Integration|WindowCaptureIntegration|RetryChangedSnapshot|OpenboxStartupSignal|EditorFocus.*)$' -count=1
 
 # Real public API, release CLI, native desktop clients, and scripted side effects.
 # Select only the capability-appropriate visual lane; unsupported operations

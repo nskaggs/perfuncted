@@ -4,6 +4,7 @@
 package integration_test
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -155,6 +156,7 @@ func newSuite(mode displayMode) (*suite, error) {
 		}
 		display, stop, err := startNestedX11Session()
 		if err != nil {
+			_ = s.Close()
 			return nil, err
 		}
 		s.addCleanup(stop)
@@ -370,15 +372,64 @@ func startNestedX11Session() (display string, stop func(), err error) {
 	return display, stop, nil
 }
 
+const openboxReady = "perfuncted-openbox-ready"
+
 func startOpenbox(display string) (*exec.Cmd, error) {
-	openbox := exec.Command("openbox")
+	// Openbox runs its startup command after initializing the window manager.
+	// Wait for that signal before launching clients, even on slow CI hosts.
+	openbox := exec.Command("openbox", "--startup", "echo "+openboxReady)
 	openbox.Env = append(os.Environ(), "DISPLAY="+display)
 	openbox.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := openbox.Start(); err != nil {
+	openbox.Stderr = os.Stderr
+	output, writer, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("open openbox output: %w", err)
+	}
+	openbox.Stdout = writer
+	err = openbox.Start()
+	writer.Close()
+	if err != nil {
+		output.Close()
 		return nil, fmt.Errorf("start openbox: %w", err)
 	}
-	time.Sleep(600 * time.Millisecond)
+	ready := make(chan error, 1)
+	go func() {
+		defer output.Close()
+		ready <- readOpenboxReady(output)
+		_, _ = io.Copy(io.Discard, output)
+	}()
+	select {
+	case err = <-ready:
+	case <-time.After(15 * time.Second):
+		err = context.DeadlineExceeded
+	}
+	if err != nil {
+		terminateCmd(openbox, 2*time.Second)
+		return nil, fmt.Errorf("wait for openbox startup: %w", err)
+	}
 	return openbox, nil
+}
+
+func readOpenboxReady(output io.Reader) error {
+	lines := bufio.NewScanner(output)
+	for lines.Scan() {
+		if lines.Text() == openboxReady {
+			return nil
+		}
+	}
+	if err := lines.Err(); err != nil {
+		return err
+	}
+	return io.ErrUnexpectedEOF
+}
+
+func TestOpenboxStartupSignal(t *testing.T) {
+	if err := readOpenboxReady(strings.NewReader("menu warning\n" + openboxReady + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := readOpenboxReady(strings.NewReader("missing " + openboxReady + "\n")); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("expected EOF without startup signal, got %v", err)
+	}
 }
 
 func TestIntegration(t *testing.T) {
