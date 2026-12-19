@@ -320,6 +320,9 @@ func isolated(t *testing.T) {
 			t.Fatal("guarded KDE input reached the decoy")
 		}
 	}
+	if desktop == "GNOME" || desktop == "KDE" {
+		certifyPersistentInput(t, pf, desktop, display, a, b, filepath.Join(dir, target))
+	}
 	if desktop != "KDE" {
 		before := len(keys.FindAllString(read(a), -1))
 		for _, expr := range []string{"no_such_key_abcdef", "ctrl+no_such_key_abcdef"} {

@@ -35,6 +35,7 @@ input mousedown	x11:TestReleaseVisualAcceptanceX11
 input mouseup	x11:TestReleaseVisualAcceptanceX11
 input on-output	x11:TestGuardedX11DispatchEntryPoints
 input select-file	contract:TestFileChooserRestoresClipboardAfterSuccessAndInputFailure
+input session	matrix:TestPersistentInputSessionRecipient
 input state	x11-live-wayland-rejection:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 key	matrix:TestReleaseCLIWorkflowMatrix
 launch	matrix:TestReleaseCLIWorkflowMatrix
