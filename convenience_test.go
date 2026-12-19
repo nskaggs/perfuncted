@@ -1346,3 +1346,41 @@ func TestDoActiveRejectsBackendChangeAtDispatch(t *testing.T) {
 		t.Fatalf("backend change at dispatch: %v, input %v", err, backend.callsSnapshot())
 	}
 }
+
+func TestDoActiveLiteralBoundsGraphemeBytes(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		cluster string
+		bytes   int
+	}{
+		{"below limit", "e" + strings.Repeat("\u0301", 511), 1023},
+		{"at limit", "é" + strings.Repeat("\u0301", 511), 1024},
+		{"over limit", "e" + strings.Repeat("\u0301", 512), 1025},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if len(test.cluster) != test.bytes {
+				t.Fatalf("fixture has %d bytes, want %d", len(test.cluster), test.bytes)
+			}
+			s, _, backend := windowConvenienceFixture(t, window.Info{
+				NativeID: "1", Title: "Editor", AppID: "editor", Active: true,
+			})
+			target, err := wrapSession(s).Windows().Find(window.Title("Editor"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = target.DoActive(Type("A" + test.cluster))
+			got := backend.callsSnapshot()
+			if test.bytes > 1024 {
+				var receipt *StepError
+				if !errors.Is(err, ErrInvalidArgument) || !errors.As(err, &receipt) ||
+					receipt.MayHaveDispatched || len(got) != 0 {
+					t.Fatalf("oversize cluster did not fail before dispatch: %v, calls=%d", err, len(got))
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(got, []string{"literal:A", "literal:" + test.cluster}) {
+				t.Fatalf("bounded cluster was not dispatched as one unit: %v, calls=%d", err, len(got))
+			}
+		})
+	}
+}
