@@ -13,8 +13,8 @@ type WaylandCaptureMonitor struct {
 	lister *WaylandLister
 }
 
-// WaylandCaptureGeometry identifies a single, untransformed output at the
-// workspace origin. Two observations compare equal only while the monitor
+// WaylandCaptureGeometry identifies an untransformed capture output.
+// Two observations compare equal only while the monitor
 // has received no output or registry changes.
 type WaylandCaptureGeometry struct {
 	Bounds           image.Rectangle
@@ -23,6 +23,7 @@ type WaylandCaptureGeometry struct {
 	IntegerScale     int
 	outputRevision   uint64
 	registryRevision uint64
+	topologyRevision uint64
 }
 
 // NewWaylandCaptureMonitor takes ownership of a private registry connection
@@ -43,18 +44,28 @@ func (m *WaylandCaptureMonitor) PeerPID() (uint32, error) {
 // Snapshot synchronizes with the compositor. An empty result means the
 // current output arrangement cannot establish physical crop geometry.
 func (m *WaylandCaptureMonitor) Snapshot(ctx context.Context) (WaylandCaptureGeometry, error) {
+	return m.SnapshotRegion(ctx, image.Rectangle{})
+}
+
+// SnapshotRegion can also attest a complete region on one output of a
+// normal, unit-scale desktop. An empty region
+// retains the single-output workspace check.
+func (m *WaylandCaptureMonitor) SnapshotRegion(ctx context.Context, region image.Rectangle) (WaylandCaptureGeometry, error) {
 	var geometry WaylandCaptureGeometry
-	err := m.lister.withCurrentOutputs(ctx, func() { geometry = m.lister.captureGeometry() })
+	err := m.lister.withCurrentOutputs(ctx, func() { geometry = m.lister.captureGeometry(region) })
 	if err != nil {
 		return WaylandCaptureGeometry{}, err
 	}
 	return geometry, nil
 }
 
-func (l *WaylandLister) captureGeometry() WaylandCaptureGeometry {
+func (l *WaylandLister) captureGeometry(region image.Rectangle) WaylandCaptureGeometry {
 	l.outputsMu.RLock()
 	defer l.outputsMu.RUnlock()
 	if len(l.outputs) != 1 {
+		if len(l.outputs) > 1 && !region.Empty() {
+			return l.unitScaleRegionGeometry(region)
+		}
 		return WaylandCaptureGeometry{}
 	}
 	o := l.outputs[0]
@@ -85,6 +96,38 @@ func (l *WaylandLister) captureGeometry() WaylandCaptureGeometry {
 	geometry.Bounds.Max = image.Pt(info.ResolutionW, info.ResolutionH)
 	geometry.Scale125 = true
 	return geometry
+}
+
+// unitScaleRegionGeometry runs under outputsMu. The sum of monotonic
+// revisions records changes on other outputs as well as the selected one.
+func (l *WaylandLister) unitScaleRegionGeometry(region image.Rectangle) WaylandCaptureGeometry {
+	var selected WaylandCaptureGeometry
+	var revision uint64
+	for _, o := range l.outputs {
+		o.mu.Lock()
+		info, valid, changed := o.info, o.normalTransform && o.logicalGeometry == completeLogicalGeometry, o.revision
+		o.mu.Unlock()
+		g := info.Geometry
+		if !valid || !info.Available || info.ScaleNumerator != 1 || info.ScaleDenominator != 1 ||
+			g.W <= 0 || g.H <= 0 || info.ResolutionW != g.W || info.ResolutionH != g.H {
+			return WaylandCaptureGeometry{}
+		}
+		revision += changed
+		bounds := image.Rect(int(g.X), int(g.Y), int(int64(g.X)+int64(g.W)), int(int64(g.Y)+int64(g.H)))
+		if !region.Overlaps(bounds) {
+			continue
+		}
+		if selected.id != 0 || !region.In(bounds) {
+			return WaylandCaptureGeometry{}
+		}
+		selected = WaylandCaptureGeometry{Bounds: bounds, IntegerScale: 1, id: o.globalID}
+	}
+	if selected.id == 0 {
+		return WaylandCaptureGeometry{}
+	}
+	selected.registryRevision = l.session.GlobalsRevision()
+	selected.topologyRevision = revision
+	return selected
 }
 
 // Close releases the monitor's private Wayland connection.

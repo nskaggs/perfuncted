@@ -35,8 +35,9 @@ func (b *KWinShotBackend) CaptureRegion(ctx context.Context, rect image.Rectangl
 	return mappedCapture(frame.Image, frame.DesktopRect, "wayland-logical", float64(frame.PixelScale))
 }
 
-// RecognitionCapture provides exact desktop captures on one untransformed
-// integer-scale output. The topology and ScreenShot2 owner attest pixel mapping.
+// RecognitionCapture provides exact desktop crops within an untransformed
+// integer-scale output. Multi-output capture requires unit scale and a unique
+// containing output. The topology and ScreenShot2 owner attest pixel mapping.
 func (b *KWinShotBackend) RecognitionCapture() find.VerifiedTemplateScreenshotter {
 	return kwinRecognitionCapture{backend: b}
 }

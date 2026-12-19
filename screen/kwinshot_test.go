@@ -584,3 +584,24 @@ func TestKWinWatchRegionKeepsPhysicalPixels(t *testing.T) {
 		})
 	}
 }
+
+func TestKWinCaptureGridRoundsOutwardAcrossOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		point int
+		grid  int64
+		floor int
+		ceil  int
+	}{
+		{-11, 10, -20, -10},
+		{-10, 10, -10, -10},
+		{-1, 2, -2, 0},
+		{0, 2, 0, 0},
+		{1, 2, 0, 2},
+		{11, 10, 10, 20},
+	} {
+		floor, ceil := kwinGridFloor(tc.point, tc.grid), kwinGridCeil(tc.point, tc.grid)
+		if floor != tc.floor || ceil != tc.ceil {
+			t.Errorf("point %d on grid %d: got [%d,%d], want [%d,%d]", tc.point, tc.grid, floor, ceil, tc.floor, tc.ceil)
+		}
+	}
+}

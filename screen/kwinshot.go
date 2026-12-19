@@ -445,7 +445,11 @@ func beginKWinAreaCheck(ctx context.Context, registry *wl.Session, rect image.Re
 }
 
 func prepareKWinArea(ctx context.Context, monitor *output.WaylandCaptureMonitor, rect image.Rectangle, verified bool) (kwinAreaCheck, error) {
-	initial, err := monitor.Snapshot(ctx)
+	var requested image.Rectangle
+	if verified {
+		requested = rect
+	}
+	initial, err := monitor.SnapshotRegion(ctx, requested)
 	if err != nil {
 		return kwinAreaCheck{}, err
 	}
@@ -453,7 +457,7 @@ func prepareKWinArea(ctx context.Context, monitor *output.WaylandCaptureMonitor,
 	grid := int64(2)
 	if verified {
 		scale := initial.IntegerScale
-		if scale < 1 || !rect.In(image.Rect(0, 0, initial.Bounds.Dx()/scale, initial.Bounds.Dy()/scale)) {
+		if scale < 1 || !rect.In(image.Rectangle{Min: initial.Bounds.Min.Div(scale), Max: initial.Bounds.Max.Div(scale)}) {
 			return kwinAreaCheck{}, fmt.Errorf("screen/kwin: cannot attest complete integer-scale region %v", rect)
 		}
 		desktopRect = rect
@@ -470,13 +474,22 @@ func prepareKWinArea(ctx context.Context, monitor *output.WaylandCaptureMonitor,
 		grid = 10
 	}
 	visible := rect.Intersect(initial.Bounds)
-	maxX := (int64(visible.Max.X) + grid - 1) / grid * grid
-	maxY := (int64(visible.Max.Y) + grid - 1) / grid * grid
-	if visible.Empty() || maxX > int64(initial.Bounds.Max.X) || maxY > int64(initial.Bounds.Max.Y) {
+	aligned := image.Rect(kwinGridFloor(visible.Min.X, grid), kwinGridFloor(visible.Min.Y, grid),
+		kwinGridCeil(visible.Max.X, grid), kwinGridCeil(visible.Max.Y, grid))
+	if visible.Empty() || !aligned.In(initial.Bounds) {
 		return kwinAreaCheck{}, fmt.Errorf("screen/kwin: cannot align capture %v within output %v", rect, initial.Bounds)
 	}
-	aligned := image.Rect(int(int64(visible.Min.X)/grid*grid), int(int64(visible.Min.Y)/grid*grid), int(maxX), int(maxY))
 	return kwinAreaCheck{monitor: monitor, initial: initial, rect: rect, desktopRect: desktopRect, aligned: aligned}, nil
+}
+
+func kwinGridFloor(value int, grid int64) int {
+	n := int64(value)
+	return int(n - (n%grid+grid)%grid)
+}
+
+func kwinGridCeil(value int, grid int64) int {
+	n := int64(value)
+	return int(n + (grid-n%grid)%grid)
 }
 
 //nolint:gocyclo // The aligned capture must preserve the topology, peer identity and capture validation sequence.
@@ -526,7 +539,7 @@ func (t *kwinDBusTransport) captureAlignedArea(ctx context.Context, check *kwinA
 	if err != nil {
 		return nil
 	}
-	final, err := check.monitor.Snapshot(ctx)
+	final, err := check.monitor.SnapshotRegion(ctx, check.desktopRect)
 	if err != nil || check.initial != final || ctx.Err() != nil {
 		return nil
 	}
