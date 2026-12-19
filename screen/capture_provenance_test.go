@@ -99,6 +99,26 @@ func TestChangeFrameMappingRejectsDroppedAndStaleBases(t *testing.T) {
 			t.Errorf("accepted %s full frame after resync", name)
 		}
 	}
+	regressedSource := next(reconfigured, third, resync)
+	duplicateSource := regressedSource
+	mapping := *duplicateSource.Provenance
+	mapping.FrameID = resync.Provenance.FrameID
+	duplicateSource.Provenance = &mapping
+	for name, stale := range map[string]ChangeFrame{"older source": regressedSource, "duplicate source": duplicateSource} {
+		if !stale.FullFrame || stale.FrameID <= resync.FrameID || stale.GeometryVersion < resync.GeometryVersion {
+			t.Fatalf("invalid %s fixture: %+v", name, stale)
+		}
+		if _, err := stale.MappingAfter(&resync); err == nil {
+			t.Errorf("accepted a newer full frame with %s capture provenance", name)
+		}
+	}
+	newNamespace := regressedSource
+	newMapping := *newNamespace.Provenance
+	newMapping.FrameNamespace = "restarted-capture-source"
+	newNamespace.Provenance = &newMapping
+	if _, err := newNamespace.MappingAfter(&resync); err != nil {
+		t.Fatalf("full frame could not rebuild from another capture namespace: %v", err)
+	}
 	regressedGeometry := full
 	regressedGeometry.FrameID = resync.FrameID + 1
 	if _, err := regressedGeometry.MappingAfter(&resync); err == nil {
