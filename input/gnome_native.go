@@ -263,6 +263,7 @@ func (b *GnomeNativeBackend) Type(ctx context.Context, text string) error {
 		// A late unknown key or unheld release must not partially type the
 		// earlier literal or accelerator into the target desktop.
 		futureHeld := b.held
+		guarded := contextutil.KeyboardDispatchGuard(ctx) != nil
 		for _, action := range actions {
 			if action.text != "" {
 				if textErr := validateGnomeDirectText(action.text); textErr != nil {
@@ -270,8 +271,12 @@ func (b *GnomeNativeBackend) Type(ctx context.Context, text string) error {
 				}
 				continue
 			}
-			if _, keyErr := gnomeKeyval(action.key); keyErr != nil {
+			keyval, keyErr := gnomeKeyval(action.key)
+			if keyErr != nil {
 				return keyErr
+			}
+			if guarded && !action.up && !action.down && b.heldKeyMap()[keyval] != "" {
+				return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/gnome-native: cannot tap held key %q", action.key))
 			}
 			if action.up && len(gnomeModifierBits(action.key)) != 0 && !modifierIsHeld(futureHeld, action.key) {
 				return fmt.Errorf("input/gnome-native: modifier %q is not held", action.key)

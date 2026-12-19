@@ -517,13 +517,7 @@ func (b *XTestBackend) KeyDown(ctx context.Context, key string) error {
 			// acknowledgement. Do not retain ownership of a failed hold.
 			return errors.Join(err, ctx.Err(), b.keyUpKC(kc))
 		}
-		b.markModifierHeld(kc)
-		if !b.modifierHeld(kc) {
-			if b.heldKeys == nil {
-				b.heldKeys = make(map[xproto.Keycode]bool)
-			}
-			b.heldKeys[kc] = true
-		}
+		b.markKeyHeld(kc)
 		return nil
 	})
 }
@@ -547,8 +541,7 @@ func (b *XTestBackend) KeyUp(ctx context.Context, key string) error {
 		if err := b.keyUpKC(kc); err != nil {
 			return err
 		}
-		b.markModifierReleased(kc)
-		delete(b.heldKeys, kc)
+		b.markKeyReleased(kc)
 		return nil
 	})
 }
@@ -794,10 +787,8 @@ func (b *XTestBackend) typeAction(ctx context.Context, a keySend) (err error) { 
 		pressedMods = append(pressedMods, modKey)
 	}
 
-	// The explicit down/up syntax has to move the same bookkeeping KeyDown and
-	// KeyUp move. Without it a modifier held through Type was invisible to
-	// modifierHeld, so the next operation pressed it a second time instead of
-	// recognising it was already down.
+	// Explicit syntax and KeyDown/KeyUp share ownership. Taps and temporary
+	// modifiers belong to the current action and do not register a hold.
 	switch {
 	case a.up:
 		if err := b.rejectUnheldModifier(kc); err != nil {
@@ -806,14 +797,14 @@ func (b *XTestBackend) typeAction(ctx context.Context, a keySend) (err error) { 
 		if err := b.keyUpKC(kc); err != nil {
 			return err
 		}
-		b.markModifierReleased(kc)
+		b.markKeyReleased(kc)
 	case a.down:
 		if err := b.keyDownKC(kc); err != nil {
 			// Compensate for a possibly delivered explicit hold before
 			// cleaning up this operation's temporary modifiers.
 			return errors.Join(err, ctx.Err(), b.keyUpKC(kc))
 		}
-		b.markModifierHeld(kc)
+		b.markKeyHeld(kc)
 	default:
 		if err := b.tapKey(ctx, kc); err != nil {
 			return err
@@ -877,16 +868,31 @@ func (b *XTestBackend) modifierHeld(kc xproto.Keycode) bool {
 	return b.heldMods[kc]
 }
 
-func (b *XTestBackend) markModifierHeld(kc xproto.Keycode) {
-	if !b.modifierCodeSet()[kc] {
-		return
-	}
+func (b *XTestBackend) markKeyHeld(kc xproto.Keycode) {
+	codes := b.modifierCodeSet()
 	b.heldMu.Lock()
 	defer b.heldMu.Unlock()
-	if b.heldMods == nil {
-		b.heldMods = make(map[xproto.Keycode]bool, len(b.modCodes))
+	if b.heldKeys[kc] || b.heldMods[kc] {
+		return
 	}
-	b.heldMods[kc] = true
+	if codes[kc] {
+		if b.heldMods == nil {
+			b.heldMods = make(map[xproto.Keycode]bool, len(codes))
+		}
+		b.heldMods[kc] = true
+		return
+	}
+	if b.heldKeys == nil {
+		b.heldKeys = make(map[xproto.Keycode]bool)
+	}
+	b.heldKeys[kc] = true
+}
+
+func (b *XTestBackend) markKeyReleased(kc xproto.Keycode) {
+	b.heldMu.Lock()
+	defer b.heldMu.Unlock()
+	delete(b.heldMods, kc)
+	delete(b.heldKeys, kc)
 }
 
 // rejectUnheldModifier protects the caller-owned key state. A release of an
@@ -896,12 +902,6 @@ func (b *XTestBackend) rejectUnheldModifier(kc xproto.Keycode) error {
 		return fmt.Errorf("input/xtest: modifier keycode %d not held", kc)
 	}
 	return nil
-}
-
-func (b *XTestBackend) markModifierReleased(kc xproto.Keycode) {
-	b.heldMu.Lock()
-	defer b.heldMu.Unlock()
-	delete(b.heldMods, kc)
 }
 
 // temporaryModifiers returns the modifiers this operation must press, which is

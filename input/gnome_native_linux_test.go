@@ -1062,7 +1062,7 @@ func TestGnomeNativeZeroScrollHonorsCancellationAndUnavailableBridge(t *testing.
 	}
 }
 
-func TestGnomeNativeGuardedLiteralChecksBothPreflightAndDispatch(t *testing.T) {
+func TestGnomeNativeGuardedKeyboardPreservesHeldKey(t *testing.T) {
 	for _, hold := range []string{"KeyDown", "key syntax"} {
 		t.Run(hold, func(t *testing.T) {
 			bridge := &recordingGnomeBridge{}
@@ -1088,6 +1088,9 @@ func TestGnomeNativeGuardedLiteralChecksBothPreflightAndDispatch(t *testing.T) {
 			}
 			if err := b.TypeLiteral(guarded, "b"); err == nil || checks != 0 || len(bridge.events) != first {
 				t.Fatalf("guarded dispatch reached the guard or provider: checks=%d events=%v, err=%v", checks, bridge.events, err)
+			}
+			if err := b.Type(guarded, "{ctrl+b}"); err == nil || checks != 0 || len(bridge.events) != first {
+				t.Fatalf("guarded shortcut reached the guard or provider: checks=%d events=%v, err=%v", checks, bridge.events, err)
 			}
 			if err := b.KeyUp(ctx, "b"); err != nil {
 				t.Fatal(err)

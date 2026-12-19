@@ -227,20 +227,35 @@ func TestExpectedKeyboardX11CoreFocus(t *testing.T) {
 		swapX11HeldKeyMapping(t, conn, held, 'b')
 	}
 	t.Run("held-letter-becomes-modifier", func(t *testing.T) {
-		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, "b", 'b', 0xffe1, perfuncted.Type("aA"))
+		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, false, "b", 'b', 0xffe1, perfuncted.Type("aA"))
 	})
 	t.Run("held-modifier-becomes-letter", func(t *testing.T) {
-		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, "shift", 0xffe1, 'c', perfuncted.Type("ac"))
+		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, false, "shift", 0xffe1, 'c', perfuncted.Type("ac"))
 	})
 	t.Run("shortcut-with-held-primary", func(t *testing.T) {
-		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, "b", 'b', 'b', perfuncted.SendKeys("{ctrl+b}"))
+		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, false, "b", 'b', 'b', perfuncted.SendKeys("{ctrl+b}"))
 	})
 	t.Run("shortcut-with-remapped-held-primary", func(t *testing.T) {
-		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, "b", 'b', 'c', perfuncted.SendKeys("{ctrl+c}"))
+		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, false, "b", 'b', 'c', perfuncted.SendKeys("{ctrl+c}"))
 	})
 	t.Run("shortcut-with-remapped-held-modifier", func(t *testing.T) {
-		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, "b", 'b', 0xffe1, perfuncted.SendKeys("{shift+a}"))
+		assertX11LayoutRoleCollision(t, conn, receiver, controls, first, false, "b", 'b', 0xffe1, perfuncted.SendKeys("{shift+a}"))
 	})
+	for _, test := range []struct {
+		name        string
+		replacement xproto.Keysym
+		action      perfuncted.Step
+	}{
+		{"shortcut", 'b', perfuncted.SendKeys("{ctrl+b}")},
+		{"shortcut-remapped-primary", 'c', perfuncted.SendKeys("{ctrl+c}")},
+		{"shortcut-remapped-modifier", 0xffe1, perfuncted.SendKeys("{shift+a}")},
+		{"literal", 'b', perfuncted.Type("ab")},
+		{"literal-remapped", 'c', perfuncted.Type("ac")},
+	} {
+		t.Run("syntax-hold-"+test.name, func(t *testing.T) {
+			assertX11LayoutRoleCollision(t, conn, receiver, controls, first, true, "b", 'b', test.replacement, test.action)
+		})
+	}
 }
 
 func swapX11HeldKeyMapping(t *testing.T, conn *xgb.Conn, held xproto.Keycode, replacement xproto.Keysym) {
@@ -269,10 +284,14 @@ func swapX11HeldKeyMapping(t *testing.T, conn *xgb.Conn, held xproto.Keycode, re
 	t.Fatalf("replacement keysym %#x was not present in the keymap", replacement)
 }
 
-func assertX11LayoutRoleCollision(t *testing.T, conn *xgb.Conn, receiver *perfuncted.Window, controls perfuncted.InputBundle, id uint64, key string, original, replacement xproto.Keysym, action perfuncted.Step) {
+func assertX11LayoutRoleCollision(t *testing.T, conn *xgb.Conn, receiver *perfuncted.Window, controls perfuncted.InputBundle, id uint64, holdViaType bool, key string, original, replacement xproto.Keysym, action perfuncted.Step) {
 	t.Helper()
 	assertX11KeyboardDelivery(t, conn, id, 0)
-	if err := controls.KeyDown(key); err != nil {
+	hold := controls.KeyDown
+	if holdViaType {
+		hold = func(key string) error { return controls.SendKeys("{" + key + " down}") }
+	}
+	if err := hold(key); err != nil {
 		t.Fatal(err)
 	}
 	conn.Sync()

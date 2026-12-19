@@ -342,7 +342,7 @@ func isolated(t *testing.T) {
 		}
 	}
 	if desktop == "GNOME" {
-		certifyGnomeLiteralPreservesHold(t, a, b)
+		certifyGnomeKeyboardPreservesHold(t, a, b)
 	}
 	t.Logf("%s target %q, %v", desktop, marker, events)
 }
@@ -607,7 +607,7 @@ func certifyGnomeWindowWatch(t *testing.T, ctx context.Context, pf string, sessi
 	}
 }
 
-func certifyGnomeLiteralPreservesHold(t *testing.T, receiverLog, decoyLog string) {
+func certifyGnomeKeyboardPreservesHold(t *testing.T, receiverLog, decoyLog string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -628,10 +628,15 @@ func certifyGnomeLiteralPreservesHold(t *testing.T, receiverLog, decoyLog string
 		t.Fatal(err)
 	}
 	wait(t, "held b at native GNOME recipient", func() bool { return len(events.FindAllStringSubmatch(read(receiverLog), -1)) > before })
-	dispatchErr := active.WithContext(ctx).DoActive(perfuncted.Type("ab"))
-	var step *perfuncted.StepError
-	if !errors.As(dispatchErr, &step) || step.MayHaveDispatched {
-		t.Errorf("guarded literal should reject the held b before dispatch: %v", dispatchErr)
+	for _, action := range []struct {
+		name string
+		step perfuncted.Step
+	}{{"literal", perfuncted.Type("ab")}, {"shortcut", perfuncted.SendKeys("{ctrl+b}")}} {
+		dispatchErr := active.WithContext(ctx).DoActive(action.step)
+		var step *perfuncted.StepError
+		if !errors.As(dispatchErr, &step) || step.MayHaveDispatched {
+			t.Errorf("guarded %s should reject the held b before dispatch: %v", action.name, dispatchErr)
+		}
 	}
 	if err := controls.KeyUp("b"); err != nil {
 		t.Fatal(err)
@@ -640,6 +645,6 @@ func certifyGnomeLiteralPreservesHold(t *testing.T, receiverLog, decoyLog string
 	got := events.FindAllStringSubmatch(read(receiverLog), -1)[before:]
 	if len(got) != 2 || got[0][1] != "48" || got[0][2] != "1" || got[1][1] != "48" || got[1][2] != "0" ||
 		len(events.FindAllStringSubmatch(read(decoyLog), -1)) != decoyBefore {
-		t.Fatalf("literal changed the held key or delivered a prefix: %v", got)
+		t.Fatalf("guarded keyboard action changed the held key or delivered a prefix: %v", got)
 	}
 }

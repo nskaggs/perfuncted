@@ -537,7 +537,7 @@ func TestXTestTemporaryModifiersExcludesHeldOnes(t *testing.T) {
 		t.Fatalf("temporaryModifiers with nothing held = %v, want all %v", got, requested)
 	}
 
-	b.markModifierHeld(requested[0])
+	b.markKeyHeld(requested[0])
 	got := b.temporaryModifiers(requested)
 	if len(got) != len(requested)-1 {
 		t.Fatalf("temporaryModifiers = %v, want %v without the held modifier", got, requested)
@@ -729,7 +729,7 @@ func TestXTestModifierCodeSetIncludesLayoutModeSwitchKey(t *testing.T) {
 	if b.modifierHeld(altGr) {
 		t.Fatal("Mode_switch keycode reported as held before anything pressed it")
 	}
-	b.markModifierHeld(altGr)
+	b.markKeyHeld(altGr)
 	if !b.modifierHeld(altGr) {
 		t.Fatal("a Mode_shift key the caller is holding was not recognised")
 	}
@@ -971,7 +971,7 @@ func TestXTestKeyUpFailurePreservesHeldModifierOwnership(t *testing.T) {
 		return nil
 	})
 	t.Cleanup(func() { _ = backend.Close() })
-	backend.markModifierHeld(ctrlKeycode)
+	backend.markKeyHeld(ctrlKeycode)
 
 	if err := backend.KeyUp(context.Background(), "ctrl"); !errors.Is(err, releaseErr) {
 		t.Fatalf("KeyUp error = %v, want release failure", err)
