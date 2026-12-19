@@ -116,8 +116,11 @@ func TestGnomePersistentHoldLimitsAndUnchangedOrdinaryInput(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := b.TypeLiteral(t.Context(), "b"); err != nil || len(b.heldKeyMap()) != 0 || b.buttons != 0 {
-		t.Fatalf("ordinary operation entered persistent hold bookkeeping: %v", err)
+	if err := b.TypeLiteral(t.Context(), "b"); err != nil || b.heldKeyMap()['a'] != "a" || b.buttons != 0 {
+		t.Fatalf("ordinary input changed its dispatch behavior or lost the tracked key hold: %v", err)
+	}
+	if err := b.KeyUp(t.Context(), "a"); err != nil || len(b.heldKeyMap()) != 0 {
+		t.Fatalf("ordinary release kept a tracked key hold: %v", err)
 	}
 	ctx := contextutil.WithPersistentInput(t.Context())
 	for r := 'А'; r < 'А'+64; r++ {
@@ -1054,6 +1057,43 @@ func TestGnomeNativeZeroScrollHonorsCancellationAndUnavailableBridge(t *testing.
 			}
 			if len(bridge.log) != 0 || len(bridge.events) != 0 {
 				t.Fatalf("zero scroll injected events: log=%v keys=%v", bridge.log, bridge.events)
+			}
+		})
+	}
+}
+
+func TestGnomeNativeGuardedLiteralChecksBothPreflightAndDispatch(t *testing.T) {
+	for _, hold := range []string{"KeyDown", "key syntax"} {
+		t.Run(hold, func(t *testing.T) {
+			bridge := &recordingGnomeBridge{}
+			b := &GnomeNativeBackend{bridge: bridge}
+			ctx := t.Context()
+			var err error
+			if hold == "KeyDown" {
+				err = b.KeyDown(ctx, "b")
+			} else {
+				err = b.Type(ctx, "{b down}")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			checks := 0
+			guarded := contextutil.WithKeyboardDispatchGuard(ctx, func(context.Context) error {
+				checks++
+				return nil
+			})
+			first := len(bridge.events)
+			if err := b.PreflightLiteral(ctx, "ab"); err == nil {
+				t.Error("preflight accepted the held key")
+			}
+			if err := b.TypeLiteral(guarded, "b"); err == nil || checks != 0 || len(bridge.events) != first {
+				t.Fatalf("guarded dispatch reached the guard or provider: checks=%d events=%v, err=%v", checks, bridge.events, err)
+			}
+			if err := b.KeyUp(ctx, "b"); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.TypeLiteral(guarded, "b"); err != nil || checks != 1 {
+				t.Fatalf("literal did not resume after explicit release: checks=%d, err=%v", checks, err)
 			}
 		})
 	}

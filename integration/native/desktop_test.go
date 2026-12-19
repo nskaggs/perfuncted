@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"image"
@@ -340,6 +341,9 @@ func isolated(t *testing.T) {
 			t.Fatal("invalid key emitted input")
 		}
 	}
+	if desktop == "GNOME" {
+		certifyGnomeLiteralPreservesHold(t, a, b)
+	}
 	t.Logf("%s target %q, %v", desktop, marker, events)
 }
 
@@ -600,5 +604,42 @@ func certifyGnomeWindowWatch(t *testing.T, ctx context.Context, pf string, sessi
 	if changes.ScreenRect != frame.ScreenRect || changes.ImageBounds != frame.ImageBounds ||
 		changes.Provenance == nil || changes.Provenance.PixelBounds != frame.ImageBounds {
 		t.Fatalf("CLI GNOME window changes: screen %v image %v", changes.ScreenRect, changes.ImageBounds)
+	}
+}
+
+func certifyGnomeLiteralPreservesHold(t *testing.T, receiverLog, decoyLog string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	session, err := perfuncted.Open(perfuncted.Require(perfuncted.CapabilityInput, perfuncted.CapabilityWindows))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	active, err := session.Windows().WithContext(ctx).Find(window.Match{TitleContains: target, Active: new(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	controls := session.Input().WithContext(ctx)
+	events := regexp.MustCompile(`wl_keyboard[#@]\d+\.key\([^,]+, [^,]+, (\d+), (\d+)\)`)
+	before := len(events.FindAllStringSubmatch(read(receiverLog), -1))
+	decoyBefore := len(events.FindAllStringSubmatch(read(decoyLog), -1))
+	if err := controls.KeyDown("b"); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "held b at native GNOME recipient", func() bool { return len(events.FindAllStringSubmatch(read(receiverLog), -1)) > before })
+	dispatchErr := active.WithContext(ctx).DoActive(perfuncted.Type("ab"))
+	var step *perfuncted.StepError
+	if !errors.As(dispatchErr, &step) || step.MayHaveDispatched {
+		t.Errorf("guarded literal should reject the held b before dispatch: %v", dispatchErr)
+	}
+	if err := controls.KeyUp("b"); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "explicit b release at native GNOME recipient", func() bool { return len(events.FindAllStringSubmatch(read(receiverLog), -1)) >= before+2 })
+	got := events.FindAllStringSubmatch(read(receiverLog), -1)[before:]
+	if len(got) != 2 || got[0][1] != "48" || got[0][2] != "1" || got[1][1] != "48" || got[1][2] != "0" ||
+		len(events.FindAllStringSubmatch(read(decoyLog), -1)) != decoyBefore {
+		t.Fatalf("literal changed the held key or delivered a prefix: %v", got)
 	}
 }

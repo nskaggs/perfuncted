@@ -187,13 +187,12 @@ func (b *GnomeNativeBackend) KeyDown(ctx context.Context, key string) error {
 		return contextutil.InputNotDispatched(ctx, err)
 	}
 	return b.operation(ctx, func(ctx context.Context) error {
-		if contextutil.PersistentInput(ctx) {
-			if err := b.recordKeyDown(ctx, keyval, key); err != nil {
-				return err
-			}
+		_, alreadyHeld := b.heldKeyMap()[keyval]
+		if err := b.recordKeyDown(ctx, keyval, key); err != nil {
+			return err
 		}
 		if err := b.bridge.Key(ctx, keyval, true); err != nil {
-			if errors.Is(err, contextutil.ErrInputNotDispatched) {
+			if !alreadyHeld && errors.Is(err, contextutil.ErrInputNotDispatched) {
 				delete(b.heldKeyMap(), keyval)
 			}
 			return err
@@ -205,18 +204,24 @@ func (b *GnomeNativeBackend) KeyDown(ctx context.Context, key string) error {
 
 func (b *GnomeNativeBackend) recordKeyDown(ctx context.Context, keyval uint32, key string) error {
 	const maxHeldKeys = 64
-	if _, held := b.heldKeyMap()[keyval]; held {
-		return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/gnome-native: key %q is already held", key))
+	if contextutil.PersistentInput(ctx) {
+		if _, held := b.heldKeyMap()[keyval]; held {
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/gnome-native: key %q is already held", key))
+		}
+		if len(b.heldKeyMap()) >= maxHeldKeys {
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/gnome-native: input session cannot hold more than %d keys", maxHeldKeys))
+		}
 	}
-	if len(b.heldKeyMap()) >= maxHeldKeys {
-		return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/gnome-native: input session cannot hold more than %d keys", maxHeldKeys))
-	}
+	// The bridge can deliver the key before returning an error.
+	b.rememberKeyHold(keyval, key)
+	return nil
+}
+
+func (b *GnomeNativeBackend) rememberKeyHold(keyval uint32, key string) {
 	if b.explicitHolds == nil {
 		b.explicitHolds = &gnomeExplicitKeyHolds{keys: make(map[uint32]string)}
 	}
-	// The bridge can deliver the key before returning an error.
 	b.explicitHolds.keys[keyval] = key
-	return nil
 }
 
 // KeyUp releases a named key through GNOME Shell.
@@ -236,9 +241,7 @@ func (b *GnomeNativeBackend) KeyUp(ctx context.Context, key string) error {
 		if err := b.bridge.Key(ctx, keyval, false); err != nil {
 			return err
 		}
-		if contextutil.PersistentInput(ctx) {
-			delete(b.heldKeyMap(), keyval)
-		}
+		delete(b.heldKeyMap(), keyval)
 		updateHeldModifier(&b.held, key, false)
 		return nil
 	})
@@ -319,11 +322,9 @@ func (b *GnomeNativeBackend) TypeLiteral(ctx context.Context, text string) error
 		return contextutil.InputNotDispatched(ctx, err)
 	}
 	return b.operation(ctx, func(ctx context.Context) error {
-		if contextutil.PersistentInput(ctx) {
-			for _, key := range b.heldKeyMap() {
-				if len(gnomeModifierBits(key)) == 0 {
-					return contextutil.InputNotDispatched(ctx, errors.New("input/gnome-native: literal typing requires releasing held non-modifier keys"))
-				}
+		if contextutil.PersistentInput(ctx) || contextutil.KeyboardDispatchGuard(ctx) != nil {
+			if err := b.validateLiteralHolds(ctx); err != nil {
+				return err
 			}
 		}
 		if err := contextutil.CheckKeyboardDispatch(ctx); err != nil {
@@ -333,12 +334,25 @@ func (b *GnomeNativeBackend) TypeLiteral(ctx context.Context, text string) error
 	})
 }
 
-// PreflightLiteral checks the bridge's direct-typing repertoire.
+// PreflightLiteral checks the bridge's direct-typing repertoire and held keys
+// before the first independently guarded unit can dispatch.
 func (b *GnomeNativeBackend) PreflightLiteral(ctx context.Context, text string) error {
 	if err := contextutil.Default(ctx).Err(); err != nil {
 		return err
 	}
-	return validateGnomeDirectText(text)
+	if err := validateGnomeDirectText(text); err != nil {
+		return err
+	}
+	return b.operation(ctx, b.validateLiteralHolds)
+}
+
+func (b *GnomeNativeBackend) validateLiteralHolds(ctx context.Context) error {
+	for _, key := range b.heldKeyMap() {
+		if len(gnomeModifierBits(key)) == 0 {
+			return contextutil.InputNotDispatched(ctx, errors.New("input/gnome-native: literal typing requires releasing held non-modifier keys"))
+		}
+	}
+	return nil
 }
 
 func validateGnomeDirectText(text string) error {
@@ -416,13 +430,20 @@ func (b *GnomeNativeBackend) typeAction(
 
 func (b *GnomeNativeBackend) sendPrimaryKey(ctx context.Context, action keySend, keyval uint32, held modifiers) error {
 	if action.up {
-		return b.bridge.Key(ctx, keyval, false)
+		if err := b.bridge.Key(ctx, keyval, false); err != nil {
+			return err
+		}
+		delete(b.heldKeyMap(), keyval)
+		return nil
 	}
 	_, explicit := b.heldKeyMap()[keyval]
 	owned := !explicit && !modifierIsHeld(held, action.key)
 	err := b.bridge.Key(ctx, keyval, true)
 	if err == nil && !action.down {
 		err = b.bridge.Key(ctx, keyval, false)
+	}
+	if err == nil && action.down && len(gnomeModifierBits(action.key)) == 0 {
+		b.rememberKeyHold(keyval, action.key)
 	}
 	if err != nil && owned {
 		err = errors.Join(err, b.releaseModifierKeys(ctx, []uint32{keyval}))
