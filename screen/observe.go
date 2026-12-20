@@ -14,6 +14,7 @@ import (
 // ChangeFrame describes one reconstructable observation. Full frames have no
 // base; deltas refer to the previous delivered frame. Pixel crops, when
 // requested, are independently owned by the consumer.
+// Use named fields in literals so optional stream metadata can be omitted.
 type ChangeFrame struct {
 	FrameID         uint64             `json:"frame_id"`
 	GeometryVersion uint64             `json:"geometry_version"`

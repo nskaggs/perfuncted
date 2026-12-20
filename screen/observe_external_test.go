@@ -10,6 +10,15 @@ import (
 	"github.com/nskaggs/perfuncted/v2/screen"
 )
 
+func TestCaptureLiteralHasNoBackendProvenance(t *testing.T) {
+	rect := image.Rect(0, 0, 2, 2)
+	frame := screen.Capture{Image: image.NewRGBA(rect), ScreenRect: rect}
+	window := screen.WindowCapture{Capture: frame, Provenance: &screen.CaptureProvenance{DesktopRect: rect, PixelBounds: rect}}
+	if _, ok := window.Capture.Provenance(); ok {
+		t.Fatal("window metadata supplied backend provenance for a capture literal")
+	}
+}
+
 func TestObserveChangesRejectsInvalidCaptureGeometry(t *testing.T) {
 	frame := screen.Capture{
 		Image:      image.NewRGBA(image.Rect(0, 0, 4, 4)),

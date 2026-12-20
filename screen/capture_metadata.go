@@ -15,6 +15,10 @@ import (
 // Capture keeps captured pixels together with the desktop rectangle they
 // represent. Image coordinates may have a different origin or scale than the
 // corresponding ScreenRect.
+//
+// Use named fields for caller-supplied images, for example
+// Capture{Image: img, ScreenRect: rect}. A literal has no backend provenance.
+// Copy the whole Capture to retain an existing association.
 type Capture struct {
 	Image      image.Image
 	ScreenRect image.Rectangle
@@ -66,6 +70,10 @@ var (
 // background buffer. State is authoritative only for background-pixmap mode;
 // visible-screen crops report unknown visibility. GeometrySource records how
 // screen bounds were established.
+//
+// Use named fields in literals. For a WindowCapture w, w.Provenance is
+// optional window metadata. Use w.Capture.Provenance() to check the mapping
+// on the embedded capture.
 type WindowCapture struct {
 	Capture        `json:"-"`
 	WindowID       string              `json:"window_id"`
