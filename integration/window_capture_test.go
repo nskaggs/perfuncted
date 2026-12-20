@@ -204,14 +204,14 @@ func checkSwayWindowCaptureEdges(t *testing.T, path, metadata, scale string) {
 		t.Fatal(err)
 	}
 	var window screen.WindowCapture
-	if err := json.Unmarshal(data, &window); err != nil || window.Provenance == nil {
+	if err := json.Unmarshal(data, &window); err != nil || window.RecordedProvenance == nil {
 		t.Fatalf("missing capture metadata: %v", err)
 	}
 	wantScale, err := strconv.ParseFloat(scale, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := window.Provenance
+	p := window.RecordedProvenance
 	sourceEdge := func(point image.Point) image.Point {
 		offset := point.Sub(p.SourceDesktop.Min)
 		return p.SourceFrame.Min.Add(image.Pt(int(math.Round(float64(offset.X)*wantScale)), int(math.Round(float64(offset.Y)*wantScale))))
@@ -418,7 +418,7 @@ func TestWindowCaptureIntegration(t *testing.T) {
 		}
 		defer conn.Close()
 		root := xproto.Setup(conn).DefaultScreen(conn).Root
-		if p := capture.Provenance; p == nil || p.SessionID != display || p.OutputID != fmt.Sprintf("root:%#x", root) {
+		if p := capture.RecordedProvenance; p == nil || p.SessionID != display || p.OutputID != fmt.Sprintf("root:%#x", root) {
 			t.Fatalf("capture omitted its native X11 display or root: %+v", p)
 		}
 	}

@@ -850,10 +850,10 @@ func writeWindowScreenshot(cmd *cobra.Command, pf *perfuncted.Session, selector 
 
 func windowPNGMetadata(capture screen.WindowCapture) screen.WindowCapture {
 	capture.PixelBounds = image.Rectangle{Max: capture.PixelBounds.Size()}
-	if capture.Provenance != nil {
-		provenance := *capture.Provenance
+	if capture.RecordedProvenance != nil {
+		provenance := *capture.RecordedProvenance
 		provenance.PixelBounds = capture.PixelBounds
-		capture.Provenance = &provenance
+		capture.RecordedProvenance = &provenance
 	}
 	return capture
 }

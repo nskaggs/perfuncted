@@ -32,7 +32,7 @@ func TestWindowScreenshotMetadataUsesPNGCoordinates(t *testing.T) {
 	desktop := image.Rect(-4, 5, -1, 7)
 	img := image.NewRGBA(bounds)
 	p := screen.CaptureProvenance{DesktopRect: desktop, PixelBounds: bounds, SourceFrame: bounds, SourcePixels: bounds}
-	metadata := windowPNGMetadata(screen.WindowCapture{ScreenRect: desktop, PixelBounds: bounds, Provenance: &p})
+	metadata := windowPNGMetadata(screen.WindowCapture{ScreenRect: desktop, PixelBounds: bounds, RecordedProvenance: &p})
 	var encoded bytes.Buffer
 	if err := png.Encode(&encoded, img); err != nil {
 		t.Fatal(err)
@@ -41,9 +41,9 @@ func TestWindowScreenshotMetadataUsesPNGCoordinates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if metadata.PixelBounds != decoded.Bounds() || metadata.Provenance.PixelBounds != decoded.Bounds() ||
-		metadata.ScreenRect != desktop || metadata.Provenance.DesktopRect != desktop ||
-		metadata.Provenance.SourceFrame != bounds || metadata.Provenance.SourcePixels != bounds || p.PixelBounds != bounds {
+	if metadata.PixelBounds != decoded.Bounds() || metadata.RecordedProvenance.PixelBounds != decoded.Bounds() ||
+		metadata.ScreenRect != desktop || metadata.RecordedProvenance.DesktopRect != desktop ||
+		metadata.RecordedProvenance.SourceFrame != bounds || metadata.RecordedProvenance.SourcePixels != bounds || p.PixelBounds != bounds {
 		t.Fatalf("PNG bounds %v, metadata %+v, source %+v", decoded.Bounds(), metadata, p)
 	}
 }

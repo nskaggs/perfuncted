@@ -71,25 +71,25 @@ var (
 // visible-screen crops report unknown visibility. GeometrySource records how
 // screen bounds were established.
 //
-// Use named fields in literals. For a WindowCapture w, w.Provenance is
-// optional window metadata. Use w.Capture.Provenance() to check the mapping
+// Use named fields in literals. For a WindowCapture w, w.RecordedProvenance is
+// optional window metadata. Use w.Provenance() to check the mapping
 // on the embedded capture.
 type WindowCapture struct {
-	Capture        `json:"-"`
-	WindowID       string              `json:"window_id"`
-	Title          string              `json:"title"`
-	AppID          string              `json:"app_id,omitempty"`
-	PID            int32               `json:"pid,omitempty"`
-	ScreenRect     image.Rectangle     `json:"screen_rect"`
-	PixelBounds    image.Rectangle     `json:"pixel_bounds"`
-	PixelScaleX    float64             `json:"pixel_scale_x"`
-	PixelScaleY    float64             `json:"pixel_scale_y"`
-	Mode           WindowCaptureMode   `json:"mode"`
-	State          WindowCaptureState  `json:"state,omitempty"`
-	GeometrySource string              `json:"geometry_source"`
-	Occlusion      string              `json:"occlusion"`
-	InputMapping   *WindowInputMapping `json:"input_mapping,omitempty"`
-	Provenance     *CaptureProvenance  `json:"provenance,omitempty"`
+	Capture            `json:"-"`
+	WindowID           string              `json:"window_id"`
+	Title              string              `json:"title"`
+	AppID              string              `json:"app_id,omitempty"`
+	PID                int32               `json:"pid,omitempty"`
+	ScreenRect         image.Rectangle     `json:"screen_rect"`
+	PixelBounds        image.Rectangle     `json:"pixel_bounds"`
+	PixelScaleX        float64             `json:"pixel_scale_x"`
+	PixelScaleY        float64             `json:"pixel_scale_y"`
+	Mode               WindowCaptureMode   `json:"mode"`
+	State              WindowCaptureState  `json:"state,omitempty"`
+	GeometrySource     string              `json:"geometry_source"`
+	Occlusion          string              `json:"occlusion"`
+	InputMapping       *WindowInputMapping `json:"input_mapping,omitempty"`
+	RecordedProvenance *CaptureProvenance  `json:"provenance,omitempty"`
 }
 
 // WindowInputMapping records the desktop coordinate space and observed
@@ -127,11 +127,11 @@ func (c Capture) ScreenPoint(pixel image.Point) (image.Point, error) {
 // RecordedScreenPoint maps a captured pixel to its recorded screen coordinate. It
 // also works on metadata read from JSON. The result is not input authority.
 func (c WindowCapture) RecordedScreenPoint(pixel image.Point) (image.Point, error) {
-	if c.Provenance != nil {
-		if c.Provenance.DesktopRect != c.ScreenRect || c.Provenance.PixelBounds != c.PixelBounds {
+	if c.RecordedProvenance != nil {
+		if c.RecordedProvenance.DesktopRect != c.ScreenRect || c.RecordedProvenance.PixelBounds != c.PixelBounds {
 			return image.Point{}, errCaptureMapping
 		}
-		return c.Provenance.DesktopPoint(pixel)
+		return c.RecordedProvenance.DesktopPoint(pixel)
 	}
 	return mapCapturePoint(c.PixelBounds, c.ScreenRect, pixel)
 }

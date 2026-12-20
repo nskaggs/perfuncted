@@ -73,21 +73,21 @@ func (s *screenState) CaptureWindow(ctx context.Context, target *windowState) (s
 		scaleX, scaleY = provenance.SourceScaleX, provenance.SourceScaleY
 	}
 	return screen.WindowCapture{
-		Capture:        capture,
-		WindowID:       after.StableID(),
-		Title:          after.Title,
-		AppID:          after.AppID,
-		PID:            after.PID,
-		ScreenRect:     capture.ScreenRect,
-		PixelBounds:    imageBounds,
-		PixelScaleX:    scaleX,
-		PixelScaleY:    scaleY,
-		Mode:           screen.WindowCaptureVisibleScreenCrop,
-		State:          screen.WindowCaptureStateUnknown,
-		GeometrySource: "window-manager-reported",
-		Occlusion:      "desktop composite; overlapping windows may appear",
-		InputMapping:   mapping,
-		Provenance:     provenance,
+		Capture:            capture,
+		WindowID:           after.StableID(),
+		Title:              after.Title,
+		AppID:              after.AppID,
+		PID:                after.PID,
+		ScreenRect:         capture.ScreenRect,
+		PixelBounds:        imageBounds,
+		PixelScaleX:        scaleX,
+		PixelScaleY:        scaleY,
+		Mode:               screen.WindowCaptureVisibleScreenCrop,
+		State:              screen.WindowCaptureStateUnknown,
+		GeometrySource:     "window-manager-reported",
+		Occlusion:          "desktop composite; overlapping windows may appear",
+		InputMapping:       mapping,
+		RecordedProvenance: provenance,
 	}, nil
 }
 
@@ -422,14 +422,14 @@ func capturedInputPoint(capture screen.WindowCapture, pixel image.Point) (image.
 		capture.PixelBounds.Size() != capture.ScreenRect.Size() {
 		return image.Point{}, fmt.Errorf("perfuncted: capture does not attest native X11 pixel mapping: %w", ErrUnsupported)
 	}
-	if capture.Provenance != nil && !matchesNativeX11Capture(capture) {
+	if capture.RecordedProvenance != nil && !matchesNativeX11Capture(capture) {
 		return image.Point{}, fmt.Errorf("perfuncted: capture provenance contradicts its native X11 input mapping: %w", ErrUnsupported)
 	}
 	return capture.RecordedScreenPoint(pixel)
 }
 
 func matchesNativeX11Capture(capture screen.WindowCapture) bool {
-	m := capture.Provenance
+	m := capture.RecordedProvenance
 	return m.CoordinateSpace == capture.InputMapping.Space && m.SourceScaleX == 1 && m.SourceScaleY == 1 &&
 		(m.SessionID == "" || m.SessionID == capture.InputMapping.Display) &&
 		m.OutputTransform == "" && m.SourceDesktop == capture.ScreenRect &&

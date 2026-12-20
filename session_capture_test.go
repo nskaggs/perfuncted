@@ -2329,21 +2329,21 @@ func TestCapturedInputRejectsStaleOrUnsupportedTarget(t *testing.T) {
 	if _, err := capturedInputPoint(capture, image.Pt(100, 80)); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("out of bounds: %v", err)
 	}
-	capture.Provenance = &screen.CaptureProvenance{
+	capture.RecordedProvenance = &screen.CaptureProvenance{
 		DesktopRect: capture.ScreenRect, PixelBounds: capture.PixelBounds, CoordinateSpace: capture.InputMapping.Space, FrameNamespace: "test-capture", FrameID: 1,
 		SourceDesktop: capture.ScreenRect, SourceFrame: capture.PixelBounds, SourcePixels: capture.PixelBounds, SourceScaleX: 1, SourceScaleY: 1,
 	}
 	if point, err := capturedInputPoint(capture, image.Pt(5, 6)); err != nil || point != image.Pt(25, 36) {
 		t.Fatalf("consistent provenance: %v, %v", point, err)
 	}
-	capture.Provenance.CoordinateSpace = "wayland-logical"
+	capture.RecordedProvenance.CoordinateSpace = "wayland-logical"
 	if _, err := capturedInputPoint(capture, image.Pt(5, 6)); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("conflicting coordinate space: %v", err)
 	}
-	capture.Provenance.CoordinateSpace = capture.InputMapping.Space
-	capture.Provenance.SourceScaleX = 2
-	capture.Provenance.SourceFrame.Max.X *= 2
-	capture.Provenance.SourcePixels = capture.Provenance.SourceFrame
+	capture.RecordedProvenance.CoordinateSpace = capture.InputMapping.Space
+	capture.RecordedProvenance.SourceScaleX = 2
+	capture.RecordedProvenance.SourceFrame.Max.X *= 2
+	capture.RecordedProvenance.SourcePixels = capture.RecordedProvenance.SourceFrame
 	if _, err := capturedInputPoint(capture, image.Pt(5, 6)); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("conflicting sampling transform: %v", err)
 	}
