@@ -107,7 +107,7 @@ var manualCLIAPIMethods = map[string]map[string][]string{
 	"desktop": {"list": {"ListDesktops"}, "switch": {"SwitchDesktop"}},
 	"input": {
 		"on-output": {"DispatchX11Output"},
-		"session":   {"ReleaseHeldInput"},
+		"session":   {"ReleaseHeldInput"}, // Checks cleanup only, not the stdin protocol.
 		"move":      {"MouseMove", "MouseMoveSmooth", "MouseMoveBy"},
 		"keydown":   {"KeyDown"},
 		"keyup":     {"KeyUp"},
@@ -181,9 +181,8 @@ func verifyGeneratedCLI(moduleDir string) int {
 	return verifyCLISync(moduleDir, docsDir)
 }
 
-// verifyCLISync checks the actual exported bundle API against generated CLI
-// documentation. It returns the command exit status, enabling end-to-end
-// verification without terminating the test runner.
+// verifyCLISync compares generated command names with selected bundle methods.
+// It does not check OutputBundle, flags, or command behavior.
 func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 	// map CLI group -> perfuncted bundle type
 	bundleTypes := map[string]string{
@@ -194,24 +193,18 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 	}
 
 	cfg := &packages.Config{Mode: packages.NeedName | packages.NeedTypes, Dir: moduleDir}
-	pkgs, err := packages.Load(cfg, "./...")
+	pkgs, err := packages.Load(cfg, ".")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "loading packages:", err)
 		return 2
 	}
 
-	var perfPkg *packages.Package
-	for _, p := range pkgs {
-		if p.PkgPath == "github.com/nskaggs/perfuncted/v2" {
-			perfPkg = p
-			break
-		}
-	}
-	if perfPkg == nil {
+	if len(pkgs) != 1 || pkgs[0].PkgPath != "github.com/nskaggs/perfuncted/v2" {
 		fmt.Fprintln(os.Stderr, "could not find perfuncted package in module")
 		return 2
 	}
 
+	perfPkg := pkgs[0]
 	methods := map[string][]string{}
 	for grp, tname := range bundleTypes {
 		m, methodErr := methodsForType(perfPkg, tname)
@@ -388,7 +381,7 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 				continue
 			}
 			// Skip whitelisted commands that are expected to not match
-			if whitelist[grp] != nil && whitelist[grp][cmd] {
+			if whitelist[grp][cmd] {
 				continue
 			}
 			if !mset[cmd] {
@@ -399,14 +392,11 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 
 	// Check API -> docs: every exported method should have at least one docs command
 	for grp, mlist := range methods {
-		if _, ok := bundleTypes[grp]; !ok {
-			continue
-		}
 		for _, mn := range mlist {
 			if skipMethodForCLISync(mn) {
 				continue
 			}
-			if apiOnlyWhitelist[grp] != nil && apiOnlyWhitelist[grp][mn] {
+			if apiOnlyWhitelist[grp][mn] {
 				continue
 			}
 			// Verify the matching nested CLI path, rather than exempting
@@ -414,7 +404,7 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 
 			ok := false
 			for _, c := range candidatesFromMethod(mn) {
-				if docs[grp] != nil && docs[grp][c] {
+				if docs[grp][c] {
 					ok = true
 					break
 				}
@@ -474,8 +464,5 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 	fmt.Println("\nThis is a best-effort check. Some commands map to multiple API calls or use different names.")
 	fmt.Println("If these warnings are expected, whitelist them or improve mapping rules in scripts/verify_cli_api")
 
-	if len(missingInAPI) > 0 || len(missingInCLI) > 0 {
-		return 1
-	}
-	return 0
+	return 1
 }

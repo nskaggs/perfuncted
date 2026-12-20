@@ -100,7 +100,7 @@ check-docs:
     @echo "Command descriptions: OK (no placeholders found)"
     golangci-lint run --config .golangci-docs.yml --timeout=5m ./ ./clipboard ./find ./input ./output ./pftest ./poll ./screen ./transport ./window
 
-# Verify CLI commands and API methods are in sync (coverage both directions).
+# Compare generated command names with selected bundle methods in both directions.
 check-api-sync:
     CGO_ENABLED=0 go run ./scripts/verify_cli_api
 
