@@ -693,11 +693,15 @@ on the current desktop. The frame includes decorations and excludes the
 cursor and drop shadow. Unsupported or unmapped targets fail without a
 desktop crop. Capture does not activate the window.
 
-Use --metadata FILE to write capture provenance as JSON. For a desktop or
-region this requires backend-verified coordinates. Window metadata also
-includes the window ID, capture mode, and occlusion note.
-With --out -, PNG bytes stay on stdout and the human-readable bounds report
-goes to stderr.`,
+Use --metadata FILE to write capture provenance as JSON. Desktop and region
+captures require verified coordinates with this option. On scaled KWin,
+--rect uses physical pixels without --metadata and logical coordinates with
+it. On native GNOME, --metadata preserves native pixels, so the PNG can be
+larger than the logical desktop or region.
+
+Window metadata includes the window ID, capture mode, and occlusion note.
+Window captures also report bounds on stderr. With --out -, only PNG bytes
+go to stdout.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			selector, hasWindowSelector, err := parseScreenWindowSelector(cmd, grabWindowIDFlag, grabPIDFlag, grabMetadataFlag)
