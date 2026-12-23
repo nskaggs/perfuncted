@@ -63,6 +63,7 @@ type ExtCaptureBackend struct {
 	// operations owns admission, active cancellation, and close results.
 	// The owned Wayland connection serializes access to capture state.
 	operations   oplife.Tracker
+	fixed        *swaySource
 	session      *wl.Session
 	shm          *wl.Shm
 	mgrID        uint32
@@ -177,9 +178,13 @@ func NewExtCaptureBackendForSocketContext(cancel context.Context, sock string) (
 }
 
 func newExtCaptureBackend(cancel context.Context, s *wl.Session) (*ExtCaptureBackend, error) { //nolint:gocyclo
+	return bindExtCaptureBackend(cancel, s, nil)
+}
+
+func bindExtCaptureBackend(cancel context.Context, s *wl.Session, fixed *swaySource) (*ExtCaptureBackend, error) { //nolint:gocyclo
 	ctx := s.Ctx
 	registry := s.Registry
-	b := &ExtCaptureBackend{session: s}
+	b := &ExtCaptureBackend{session: s, fixed: fixed}
 	var registryScratch [8]wl.GlobalEvent
 	globals := s.AppendGlobalsSnapshot(registryScratch[:0])
 
@@ -203,19 +208,29 @@ func newExtCaptureBackend(cancel context.Context, s *wl.Session) (*ExtCaptureBac
 				continue
 			}
 			out := &wlRawProxy{}
+			version := wlOutputBindVersion(ev.Version)
+			if fixed != nil {
+				if ev.Version < 4 {
+					return errCaptureMapping
+				}
+				version = 4
+			}
 			ctx.Register(out)
 			// wl_output gained the scale event in version 2. Bound at version 1
 			// the compositor never sends it, so the output scale stayed unknown
 			// and every capture cropped at scale one on a scaled output.
 			if err := registry.BindContext(
 				cancel, ev.Name, ev.Interface,
-				wlOutputBindVersion(ev.Version),
+				version,
 				out.ID(),
 			); err == nil {
 				b.outputProxy = out
 				// record output scale via dispatchFn
 				out.dispatchFn = func(op uint32, _ int, data []byte) {
 					b.applyOutputEvent(op, data)
+					if fixed != nil {
+						fixed.observe(op, data)
+					}
 				}
 			}
 			break
@@ -553,12 +568,15 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 
 		frameSubmitted = true
 		if err := wlctx.DispatchUntilContext(captureCtx, func() bool {
-			return ready || failed || b.constraints.stopped
+			return ready || failed || b.constraints.stopped || (b.fixed != nil && b.fixed.invalid())
 		}); err != nil {
 			return fmt.Errorf("screen/ext: dispatch: %w", err)
 		}
 		if b.constraints.stopped {
 			return fmt.Errorf("screen/ext: capture session stopped")
+		}
+		if b.fixed != nil && b.fixed.invalid() {
+			return errCaptureMapping
 		}
 		if failed {
 			return fmt.Errorf("screen/ext: compositor signalled frame failed")

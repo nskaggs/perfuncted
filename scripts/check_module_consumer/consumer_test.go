@@ -107,6 +107,10 @@ func ClickPixel(ctx context.Context, w *perfuncted.Window, capture screen.Window
 	return w.WithContext(ctx).ClickCaptured(capture, pixel, 1)
 }
 
+func Latest(ctx context.Context, s *perfuncted.Session, name string) (*perfuncted.FrameStream, error) {
+	return s.Screen().WithContext(ctx).Latest(name)
+}
+
 func Watch(ctx context.Context, s *perfuncted.Session) (*perfuncted.ScreenWatch, error) {
 	return s.Screen().WithContext(ctx).Watch()
 }

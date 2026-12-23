@@ -1,0 +1,177 @@
+//go:build linux && nativedesktop
+
+package native_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	pf "github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/internal/capturebench"
+	"golang.org/x/sys/unix"
+)
+
+func (f fixture) open(t *testing.T, ctx context.Context) *pf.FrameStream {
+	t.Helper()
+	s, err := f.session.Screen().WithContext(ctx).Latest(f.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func (f fixture) accept(t *testing.T, binary string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	if s, err := f.session.Screen().Latest("absent"); err == nil {
+		_ = s.Close()
+		t.Fatal("accepted missing output")
+	}
+	warm, closeWarm, _ := f.reader(t, ctx, "warm")
+	if _, err := warm(); err != nil {
+		t.Fatal(err)
+	}
+	start, baseline := time.Now(), cpu()
+	for time.Since(start) < time.Second {
+		if _, err := warm(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Log("warm idle CPU", cpu()-baseline, "over", time.Since(start))
+	closeWarm()
+	s := f.open(t, ctx)
+	first, err := s.Next(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idle := cpu()
+	time.Sleep(time.Second)
+	t.Log("native idle CPU per second", cpu()-idle)
+	for i := 2; i <= 11; i++ {
+		f.send(i)
+		time.Sleep(100 * time.Millisecond)
+	}
+	// Leave the reader stalled through a full second of idle time. The last
+	// terminal write precedes presentation and race-instrumented decoding.
+	time.Sleep(time.Second)
+	frame, err := s.Next(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := capturebench.Marker(frame.Image)
+	initial, initialErr := capturebench.Marker(first.Image)
+	if err != nil || initialErr != nil || initial != 1 || v != 11 || frame.Skipped == 0 || frame.Skipped != frame.Sequence-first.Sequence-1 {
+		t.Fatal(initial, v, frame, err, initialErr)
+	}
+	t.Log("slow reader", frame.Sequence, frame.Skipped)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.cycles(t, ctx)
+	f.cli(t, ctx, binary)
+	other, err := pf.Open(pf.Require(pf.CapabilityScreen))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := other.Screen().Latest(f.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = blocked.Next(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = blocked.Next(ctx); !errors.Is(err, pf.ErrSessionClosed) {
+		t.Fatal("session close", err)
+	}
+	s = f.open(t, ctx)
+	defer s.Close()
+	time.Sleep(150 * time.Millisecond)
+	run(t, "swaymsg", "output", f.name, "scale", "2")
+	// Restore the original layout before handoff. A current snapshot alone
+	// cannot distinguish the queued frame from a fresh capture.
+	run(t, "swaymsg", "output", f.name, "scale", "1")
+	if _, err := s.Next(ctx); err == nil || ctx.Err() != nil {
+		t.Fatal("stale output", err)
+	}
+}
+
+func (f fixture) cycles(t *testing.T, ctx context.Context) {
+	counts := func() (int, int, int) {
+		fds, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(fds), strings.Count(read("/proc/self/maps"), "rw-s"), runtime.NumGoroutine()
+	}
+	fd, maps, g := counts()
+	var longest time.Duration
+	for i := range 100 {
+		parent, cancel := context.WithCancel(ctx)
+		s := f.open(t, parent)
+		if i%2 == 0 {
+			if _, err := s.Next(ctx); err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+		} else {
+			time.Sleep(25 * time.Millisecond)
+		}
+		start := time.Now()
+		cancel()
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		longest = max(longest, time.Since(start))
+	}
+	a, b, c := counts()
+	t.Logf("100 cycles max close=%v fd=%d/%d shared=%d/%d goroutines=%d/%d", longest, fd, a, maps, b, g, c)
+	if longest > time.Second || a > fd || b > maps || c > g {
+		t.Fatal("stream resource growth")
+	}
+}
+
+func (f fixture) cli(t *testing.T, ctx context.Context, binary string) {
+	out := run(t, binary, "screen", "latest", "--name", f.name, "--duration", "600ms")
+	var record struct {
+		Mode, Backend string
+		Sequence      uint64
+		Provenance    struct {
+			Output string `json:"output_id"`
+		}
+	}
+	if err := json.Unmarshal([]byte(strings.Split(out, "\n")[0]), &record); err != nil || record.Mode != "native" || record.Backend != "ext-image-copy" || record.Sequence != 1 || record.Provenance.Output != f.name || strings.Contains(out, "png_base64") || !strings.Contains(out, "deadline exceeded") {
+		t.Fatal(out, err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	if _, err = unix.FcntlInt(w.Fd(), unix.F_SETPIPE_SZ, 4096); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.Write(make([]byte, 4096)); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(bounded, binary, "screen", "latest", "--name", f.name, "--include-pixels")
+	cmd.Stdout = w
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	var exit *exec.ExitError
+	if err := cmd.Run(); !errors.As(err, &exit) || bounded.Err() != nil || !strings.Contains(stderr.String(), "timeout") {
+		t.Fatal(err, stderr.String())
+	}
+}

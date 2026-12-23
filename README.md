@@ -73,6 +73,50 @@ go get github.com/nskaggs/perfuncted/v2
 
 [Go API reference](https://pkg.go.dev/github.com/nskaggs/perfuncted/v2)
 
+### Latest output preview
+
+Use `pf output list` to find the compositor name. For example, if the only
+output is `DP-1`, run `pf screen latest --name DP-1 --duration 10s`.
+Each NDJSON record describes a complete image. Add `--include-pixels` to
+receive a base64 PNG. A blocked pipe times out after one second.
+
+| Target | Latest frame support |
+| --- | --- |
+| Sway, one named output at scale 1 with normal transform | Native Wayland image copy, up to 30 frames per second |
+| Multiple outputs, rotated or scaled output | Rejected |
+| GNOME and other desktops | Unavailable |
+| Isolated window | Unavailable. Visible window captures may include overlays. |
+
+For a Go preview, pass a session with screen access and a function that draws
+the image. The producer keeps one pending image while the preview draws.
+
+```go
+func preview(ctx context.Context, session *perfuncted.Session, name string, draw func(image.Image)) error {
+    stream, err := session.Screen().WithContext(ctx).Latest(name)
+    if err != nil {
+        return err
+    }
+    defer stream.Close()
+    for {
+        frame, err := stream.Next(ctx)
+        if err != nil {
+            return err
+        }
+        draw(frame.Image)
+    }
+}
+```
+
+Cancel the parent context or close the session to stop capture. A deadline
+on a separate context passed to `Next` ends only that read. The CLI reports
+normal cancellation or expiry in a final `reason` record and errors on stderr.
+A mapping change ends the stream. Select the output again to start a new one.
+
+Sequence numbers start at one. Skips count accepted images superseded since
+the previous read. Capture time is local completion time. The recorded mapping
+describes those pixels and grants no authority for later input. Use
+`Screen().Watch` or `pf screen watch --changes --json` for ordered deltas.
+
 ## Contributing
 
 [Contributing](CONTRIBUTING.md) · [Report an issue](https://github.com/nskaggs/perfuncted/issues)

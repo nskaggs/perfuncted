@@ -8,6 +8,8 @@ import (
 	"image"
 	"testing"
 	"time"
+
+	"github.com/nskaggs/perfuncted/v2"
 )
 
 // BenchmarkManagedScreenCapture measures capture only, with no diff or encoding.
@@ -23,6 +25,16 @@ func BenchmarkManagedScreenCapture(b *testing.B) {
 		b.Fatalf("resolution %dx%d: %v", w, h, err)
 	}
 	rect := image.Rect(0, 0, w, h)
+	// Exclude first-use protocol setup from the repeated capture baseline.
+	first, err := s.pf.Screen().WithContext(ctx).Capture(rect)
+	if err != nil {
+		b.Fatal(err)
+	}
+	mapping, ok := first.Provenance()
+	if !ok || mapping.DesktopRect != rect || mapping.OutputID == "" {
+		b.Fatal("unverified output")
+	}
+	b.Logf("warm output=%s backend=%s", mapping.OutputID, s.pf.Capability(perfuncted.CapabilityScreen).Backend)
 	b.Run(fmt.Sprintf("managed-headless-wayland/%dx%d", w, h), func(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
@@ -30,6 +42,10 @@ func BenchmarkManagedScreenCapture(b *testing.B) {
 			capture, err := s.pf.Screen().WithContext(ctx).Capture(rect)
 			if err != nil {
 				b.Fatal(err)
+			}
+			m, ok := capture.Provenance()
+			if !ok || m.OutputID != mapping.OutputID || m.Generation != mapping.Generation || m.SessionID != mapping.SessionID {
+				b.Fatal("output mapping changed")
 			}
 			if capture.Image == nil || capture.Image.Bounds().Size() != rect.Size() {
 				b.Fatal("unexpected capture dimensions")

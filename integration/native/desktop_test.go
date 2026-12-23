@@ -131,7 +131,11 @@ func TestDesktop(t *testing.T) {
 	binary := filepath.Join(dir, "pf")
 	run(t, "go", "build", "-o", binary, "../../cmd/pf")
 	desktop := os.Getenv("PF_TEST_DESKTOP")
-	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Second)
+	budget := 75 * time.Second
+	if os.Getenv("PF_CAPTURE_RUN") != "" {
+		budget = 9 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "dbus-run-session", "--", exe, "-test.run=^TestDesktop$", "-test.v", "--", "isolated")
 	cmd.Env = []string{
@@ -141,6 +145,7 @@ func TestDesktop(t *testing.T) {
 		"GSETTINGS_BACKEND=keyfile", "QT_QPA_PLATFORM=offscreen", "WAYLAND_DISPLAY=wayland-0",
 		"LIBGL_ALWAYS_SOFTWARE=1", "GALLIUM_DRIVER=llvmpipe",
 		"__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json",
+		"PF_CAPTURE_RUN=" + os.Getenv("PF_CAPTURE_RUN"),
 		"PF_FIRST_MOVE=" + os.Getenv("PF_FIRST_MOVE"), "PF_TEST_BINARY=" + binary,
 	}
 	cmd.Stdout = os.Stdout
@@ -210,6 +215,10 @@ func isolated(t *testing.T) {
 		cli("window", "move", "--window", title, "--x", x, "--y", "100")
 		cli("window", "activate", "--window", title, "--verify")
 		return log
+	}
+	if mode := os.Getenv("PF_CAPTURE_RUN"); mode != "" {
+		captureRun(t, desktop, mode, pf)
+		return
 	}
 	a := launch(target, "100", "33cc66")
 	b := launch(decoy, "640", "cc3366")

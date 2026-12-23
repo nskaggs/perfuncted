@@ -45,6 +45,7 @@ output targets	x11:TestGuardedX11DispatchEntryPoints
 paste	contract:TestExplicitPasteCommand
 run	matrix:TestReleaseCLIWorkflowMatrix
 screen hash	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
+screen latest	contract:TestLatestCommand
 screen pixels	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland
 screen resolution	matrix:TestReleaseCLIWorkflowMatrix
 screen watch	matrix:TestReleaseVisualAcceptanceX11/TestReleaseVisualAcceptanceWayland

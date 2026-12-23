@@ -67,6 +67,7 @@ func (l *wlrCaptureLock) Unlock() { <-l.slot }
 
 // WlrScreencopyBackend captures pixels through wlr-screencopy.
 type WlrScreencopyBackend struct {
+	nativeOutput
 	sock       string
 	swaySocket string
 	// ctxMu protects the connection, lastUsed, and cached capture buffer.
@@ -129,6 +130,7 @@ func newWlrScreencopyBackendWithContextConnector(sock string, connect func(conte
 		ttl = defaultWlrCacheTTL
 	}
 	b := &WlrScreencopyBackend{sock: sock}
+	b.nativeOutput = b.openSwaySource
 	b.connect = connect
 	b.ttl = ttl
 	b.done = make(chan struct{})

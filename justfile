@@ -184,6 +184,10 @@ desktop-benchmark:
 test: test-unit
 
 # Exercise native receivers on fresh private desktops.
+# Run a private marker scene with warm, watch, native, poll, smoke, pairs or accept.
+test-capture DESKTOP MODE="smoke":
+    PF_CAPTURE_RUN="$2" just test-native-desktop "$1"
+
 test-native-desktop MODE:
     CGO_ENABLED=0 PF_TEST_DESKTOP="$1" go test -tags=nativedesktop ./integration/native -count=1 -v
 
