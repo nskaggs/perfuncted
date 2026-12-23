@@ -29,9 +29,10 @@ type FrameStream struct {
 // ErrFrameStreamClosed reports explicit stream closure to waiting readers.
 var ErrFrameStreamClosed = latest.ErrClosed
 
-// Latest starts native image copy on a named, sole, normal, unit-scale
-// Sway output. A mapping change ends the stream. It never falls back to
-// desktop capture or polling. Close the stream when finished.
+// Latest starts native image copy on a named, unrotated Sway output.
+// Frames retain native pixels at fractional scales. A mapping change ends
+// the stream without falling back to desktop capture or polling. Close the
+// stream when finished.
 func (h ScreenBundle) Latest(output string) (*FrameStream, error) {
 	if output == "" {
 		return nil, ErrInvalidArgument

@@ -181,6 +181,9 @@ func isolated(t *testing.T) {
 		registerKWinCaptureFixture(t, pf)
 		display = kde(t)
 	case "sway":
+		if mode := os.Getenv("PF_CAPTURE_RUN"); strings.HasPrefix(mode, "multi-") || strings.HasPrefix(mode, "mixed-") {
+			t.Setenv("WLR_HEADLESS_OUTPUTS", "2")
+		}
 		sway(t)
 	case "managed":
 		t.Setenv("XDG_CURRENT_DESKTOP", "sway")
@@ -217,6 +220,9 @@ func isolated(t *testing.T) {
 		return log
 	}
 	if mode := os.Getenv("PF_CAPTURE_RUN"); mode != "" {
+		if desktop != "sway" && desktop != "GNOME" {
+			t.Fatal("unsupported capture fixture")
+		}
 		captureRun(t, desktop, mode, pf)
 		return
 	}

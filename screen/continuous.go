@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"image"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -20,13 +21,15 @@ type swaySource struct {
 	monitorRevision uint64
 	ipc             string
 	output          swayCaptureOutput
+	layout          []swayCaptureOutput
+	global          uint32
 	revision        uint64
 	name            string
 	bound           bool
 	changed         atomic.Bool
 }
 
-// openSwaySource requires the selected output to be the only advertised output.
+// openSwaySource binds only the named output, even when it is not the first global.
 func (w *WlrScreencopyBackend) openSwaySource(ctx context.Context, name string) (capture.OutputSource[Capture], error) {
 	if w.closed.Load() || w.sock == "" || name == "" {
 		return nil, errCaptureMapping
@@ -35,29 +38,48 @@ func (w *WlrScreencopyBackend) openSwaySource(ctx context.Context, name string) 
 	if err != nil {
 		return nil, err
 	}
-	outputs, rev := session.AppendGlobalsSnapshotWithRevision(nil, "wl_output")
-	s := &swaySource{ipc: w.swayCaptureSocket(session.Ctx), revision: rev}
+	s := &swaySource{ipc: w.swayCaptureSocket(session.Ctx), revision: session.GlobalsRevision()}
+	if watchErr := s.watchOutputs(ctx, session, name); watchErr != nil {
+		_ = session.Close()
+		_ = s.monitor.Close()
+		return nil, watchErr
+	}
 	b, err := bindExtCaptureBackend(ctx, session, s)
 	if err != nil {
+		_ = s.monitor.Close()
 		return nil, err
 	}
 	s.backend = b
-	if syncErr := session.SyncContext(ctx); syncErr != nil {
-		_ = b.Close()
-		return nil, syncErr
-	}
-	s.bound = true
-	layout, err := readSwayOutputs(ctx, b.session.Ctx, s.ipc)
-	if err != nil || s.name != name || len(outputs) != 1 || len(layout) != 1 || layout[0].Name != name || layout[0].Transform != "normal" || layout[0].Scale != 1 {
-		_ = b.Close()
-		return nil, errors.Join(errors.New("screen: expected one normal unit-scale Sway output"), err)
-	}
-	s.output = layout[0]
-	if watchErr := s.watchOutput(ctx, w.sock, outputs[0]); watchErr != nil {
+	if verifyErr := s.verifyOutput(ctx, name); verifyErr != nil {
 		_ = s.Close()
-		return nil, watchErr
+		return nil, verifyErr
 	}
 	return s, nil
+}
+
+func (s *swaySource) verifyOutput(ctx context.Context, name string) error {
+	session := s.backend.session
+	if err := session.SyncContext(ctx); err != nil {
+		return err
+	}
+	s.bound = true
+	if s.name != name {
+		return errCaptureMapping
+	}
+	layout, err := readSwayOutputs(ctx, session.Ctx, s.ipc)
+	if err != nil {
+		return err
+	}
+	for _, o := range layout {
+		rect := o.desktopRect()
+		if o.Name == name && o.Transform == "normal" &&
+			validSourceAxis(rect.Dx(), int(o.CurrentMode.Width), o.Scale) &&
+			validSourceAxis(rect.Dy(), int(o.CurrentMode.Height), o.Scale) {
+			s.output, s.layout = o, layout
+			return s.Check(ctx)
+		}
+	}
+	return errCaptureMapping
 }
 
 // checkLayout rejects a changed target before handoff.
@@ -66,7 +88,7 @@ func (s *swaySource) checkLayout(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if s.invalid() || len(layout) != 1 || layout[0] != s.output {
+	if s.invalid() || !slices.Equal(layout, s.layout) {
 		return errors.New("screen: Sway output changed")
 	}
 	return nil
@@ -78,10 +100,9 @@ func (s *swaySource) Capture(ctx context.Context) (Capture, error) {
 		return Capture{}, err
 	}
 	o := s.output
-	rect := o.desktopRect()
 	var img image.Image
 	err := s.backend.grabInternal(ctx, true, func(pixels []byte, w, h, stride int) error {
-		if s.backend.outputScale != 1 || image.Pt(w, h) != rect.Size() {
+		if w != int(o.CurrentMode.Width) || h != int(o.CurrentMode.Height) {
 			return errCaptureMapping
 		}
 		img = decodeBGRA(pixels, w, h, stride)
@@ -93,59 +114,24 @@ func (s *swaySource) Capture(ctx context.Context) (Capture, error) {
 	if err := s.checkLayout(ctx); err != nil {
 		return Capture{}, err
 	}
-	return captureWithProvenance(img, CaptureProvenance{
-		DesktopRect: rect, CoordinateSpace: "wayland-logical", SessionID: o.SessionID, OutputID: o.Name, Generation: 1, FrameID: captureFrameSequence.Add(1), OutputTransform: o.Transform, SourceDesktop: rect, SourceFrame: img.Bounds(), SourcePixels: img.Bounds(), SourceScaleX: 1, SourceScaleY: 1,
-	})
+	return mappedSwayCapture(img, o, 1)
 }
 
 // Close releases the dedicated connection and buffer.
 func (s *swaySource) Close() error { return errors.Join(s.monitor.Close(), s.backend.Close()) }
 
-func (s *swaySource) observe(op uint32, data []byte) {
+func (s *swaySource) observe(selected bool, op uint32, data []byte) {
 	if s.bound {
 		s.changed.Store(true)
 		return
 	}
-	if op == 4 {
+	if selected && op == 4 {
 		s.name = wlrOutputName(data)
 	}
 }
 
 func (s *swaySource) invalid() bool {
 	return s.changed.Load() || s.backend.session.GlobalsRevision() != s.revision
-}
-
-// The capture connection may be blocked waiting for damage. Use an independent
-// output subscription so a reader can flush all mapping events even then.
-func (s *swaySource) watchOutput(ctx context.Context, sock string, output wl.GlobalEvent) error {
-	m, err := captureGlobals.OpenContext(ctx, sock)
-	if err != nil {
-		return err
-	}
-	s.monitor = m
-	globals, rev := m.AppendGlobalsSnapshotWithRevision(nil, "wl_output")
-	if len(globals) != 1 || globals[0].Name != output.Name {
-		return errCaptureMapping
-	}
-	s.monitorRevision = rev
-	pid, err := m.Ctx.PeerPID()
-	if err != nil {
-		return err
-	}
-	peer, err := s.backend.session.Ctx.PeerPID()
-	if err != nil || peer != pid {
-		return errCaptureMapping
-	}
-	proxy := &wlRawProxy{}
-	m.Ctx.Register(proxy)
-	if bindErr := m.Registry.BindContext(ctx, output.Name, "wl_output", 4, proxy.ID()); bindErr != nil {
-		return bindErr
-	}
-	if syncErr := m.SyncContext(ctx); syncErr != nil {
-		return syncErr
-	}
-	proxy.dispatchFn = func(uint32, int, []byte) { s.changed.Store(true) }
-	return nil
 }
 
 // Check includes changes that have already reverted by the time IPC replies.
@@ -159,6 +145,58 @@ func (s *swaySource) Check(ctx context.Context) error {
 		return err
 	}
 	if s.invalid() || s.monitor.GlobalsRevision() != s.monitorRevision {
+		return errCaptureMapping
+	}
+	return nil
+}
+
+// Resolve names before creating an image source. This second connection also
+// flushes topology events at handoff while capture waits for damage.
+func (s *swaySource) watchOutputs(ctx context.Context, session *wl.Session, name string) error {
+	m, err := captureGlobals.OpenContext(ctx, session.Sock)
+	if err != nil {
+		return err
+	}
+	s.monitor = m
+	pid, err := m.Ctx.PeerPID()
+	if err != nil {
+		return err
+	}
+	peer, err := session.Ctx.PeerPID()
+	if err != nil || peer != pid {
+		return errCaptureMapping
+	}
+	globals, rev := m.AppendGlobalsSnapshotWithRevision(nil, "wl_output")
+	if len(globals) > 32 {
+		return errCaptureMapping
+	}
+	s.monitorRevision = rev
+	var matches int
+	bound := false
+	for _, output := range globals {
+		if output.Version < 4 {
+			return errCaptureMapping
+		}
+		proxy := &wlRawProxy{dispatchFn: func(op uint32, _ int, data []byte) {
+			if bound {
+				s.changed.Store(true)
+				return
+			}
+			if op == 4 && wlrOutputName(data) == name {
+				s.global = output.Name
+				matches++
+			}
+		}}
+		m.Ctx.Register(proxy)
+		if bindErr := m.Registry.BindContext(ctx, output.Name, "wl_output", 4, proxy.ID()); bindErr != nil {
+			return bindErr
+		}
+	}
+	if syncErr := m.SyncContext(ctx); syncErr != nil {
+		return syncErr
+	}
+	bound = true
+	if matches != 1 || s.global == 0 {
 		return errCaptureMapping
 	}
 	return nil

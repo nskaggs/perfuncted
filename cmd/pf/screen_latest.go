@@ -31,7 +31,7 @@ func latestCmd(open sessionOpener) *cobra.Command {
 	var pixels bool
 	var duration time.Duration
 	cmd := &cobra.Command{Use: "latest", Short: "Stream complete native frames from one named Sway output as NDJSON", Args: cobra.NoArgs,
-		Long: "Requires a single unrotated Sway output at scale 1 with image copy. Emits metadata until cancellation, timeout or target loss. A slow reader skips intermediate images.",
+		Long: "Select one unrotated Sway output by name. Image copy preserves physical pixels at fractional scales. Emits metadata until cancellation, timeout or target loss. A slow reader skips intermediate images.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if name == "" || duration < 0 {
 				return fmt.Errorf("screen latest requires --name and a non-negative duration")

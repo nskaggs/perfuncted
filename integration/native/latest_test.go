@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"image"
 	"os"
 	"os/exec"
 	"runtime"
@@ -28,7 +30,7 @@ func (f fixture) open(t *testing.T, ctx context.Context) *pf.FrameStream {
 }
 
 func (f fixture) accept(t *testing.T, binary string) {
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	if s, err := f.session.Screen().Latest("absent"); err == nil {
 		_ = s.Close()
@@ -50,6 +52,12 @@ func (f fixture) accept(t *testing.T, binary string) {
 	first, err := s.Next(ctx)
 	if err != nil {
 		t.Fatal(err)
+	}
+	m, ok := first.Provenance()
+	last, err := m.DesktopPoint(raster.Max.Sub(image.Pt(1, 1)))
+	if !ok || err != nil || last != f.rect.Max.Sub(image.Pt(1, 1)) || m.OutputID != f.name ||
+		m.SourceScaleX != f.scale || m.SourceScaleY != f.scale || m.DesktopRect != f.rect || m.PixelBounds != raster {
+		t.Fatal("wrong output mapping", m, last, err)
 	}
 	idle := cpu()
 	time.Sleep(time.Second)
@@ -96,12 +104,49 @@ func (f fixture) accept(t *testing.T, binary string) {
 	s = f.open(t, ctx)
 	defer s.Close()
 	time.Sleep(150 * time.Millisecond)
-	run(t, "swaymsg", "output", f.name, "scale", "2")
+	run(t, "swaymsg", "output", f.name, "scale", "1.5")
 	// Restore the original layout before handoff. A current snapshot alone
 	// cannot distinguish the queued frame from a fresh capture.
-	run(t, "swaymsg", "output", f.name, "scale", "1")
+	run(t, "swaymsg", "output", f.name, "scale", fmt.Sprint(f.scale))
 	if _, err := s.Next(ctx); err == nil || ctx.Err() != nil {
 		t.Fatal("stale output", err)
+	}
+	run(t, "swaymsg", "output", f.name, "transform", "90")
+	if rotated, err := f.session.Screen().Latest(f.name); err == nil {
+		_ = rotated.Close()
+		t.Fatal("accepted rotated output")
+	}
+	run(t, "swaymsg", "output", f.name, "transform", "normal")
+	if f.rect.Min.X != 0 {
+		f.rejectLayoutChanges(t, ctx)
+	}
+}
+
+func (f fixture) rejectLayoutChanges(t *testing.T, ctx context.Context) {
+	s := f.open(t, ctx)
+	defer s.Close()
+	if _, err := s.Next(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Leave capture waiting for damage with no queued frame to validate.
+	time.Sleep(150 * time.Millisecond)
+	run(t, "swaymsg", "output", "HEADLESS-2", "scale", "1.25")
+	run(t, "swaymsg", "output", "HEADLESS-2", "scale", "1")
+	idle, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	if _, err := s.Next(idle); err == nil || idle.Err() != nil {
+		t.Fatal("missed transient sibling change", err)
+	}
+	next := f.open(t, ctx)
+	defer next.Close()
+	if _, err := next.Next(ctx); err != nil {
+		t.Fatal(err)
+	}
+	run(t, "swaymsg", "output", f.name, "unplug")
+	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if _, err := next.Next(bounded); err == nil || bounded.Err() != nil {
+		t.Fatal("selected output loss", err)
 	}
 }
 

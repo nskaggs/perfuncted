@@ -281,17 +281,18 @@ func runInputSession(ctx context.Context, stdin, stdout *os.File, dispatch func(
 	defer stopOutputWatch()
 	streamCtx, stop := context.WithCancel(ctx)
 	readCtx, stopRead := context.WithCancel(streamCtx)
-	in := make(chan inputSessionRead)
+	requests := make(chan inputSessionRead)
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
-		readInputSession(readCtx, stdin, in)
+		readInputSession(readCtx, stdin, requests)
 	}()
+	in := requests
 	work := make(chan inputSessionReceipt, 1)
 	written := make(chan error, 1)
 	pending := make([]*admittedInputRequest, 0, inputSessionMaxPending)
 	var running *admittedInputRequest
-	var writing, closing bool
+	var writing bool
 	var terminalErr error
 	defer func() {
 		stop()
@@ -307,7 +308,7 @@ func runInputSession(ctx context.Context, stdin, stdout *os.File, dispatch func(
 		err = errors.Join(err, inputSessionCleanup(ctx, release))
 	}()
 	for {
-		if len(pending) == 0 && closing {
+		if len(pending) == 0 && in == nil {
 			return terminalErr
 		}
 		if len(pending) != 0 && running == nil && !writing {
@@ -346,7 +347,7 @@ func runInputSession(ctx context.Context, stdin, stdout *os.File, dispatch func(
 						item.receipt = inputSessionRejected(item.request.ID, "input session cleanup failed")
 					}
 				}
-				closing, in = true, nil
+				in = nil
 				stopRead()
 			}
 		case writeErr := <-written:
@@ -361,7 +362,7 @@ func runInputSession(ctx context.Context, stdin, stdout *os.File, dispatch func(
 				if ok && !errors.Is(message.err, io.EOF) {
 					return fmt.Errorf("read input session request: %w", message.err)
 				}
-				closing, in = true, nil
+				in = nil
 				for _, item := range pending {
 					cancelInputSessionRequest(item)
 				}
@@ -373,7 +374,7 @@ func runInputSession(ctx context.Context, stdin, stdout *os.File, dispatch func(
 			entry := admitInputSessionRequest(message.request, pending)
 			pending = append(pending, entry)
 			if message.request.Op == "shutdown" {
-				closing, in = true, nil
+				in = nil
 				stopRead()
 			}
 		}

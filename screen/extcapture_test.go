@@ -1814,3 +1814,16 @@ func TestExtCaptureCancellationDuringAdmissionDoesNotStartCapture(t *testing.T) 
 		t.Fatalf("close backend after canceled capture: %v", err)
 	}
 }
+
+func TestSwaySourceSiblingEvents(t *testing.T) {
+	s := &swaySource{name: "selected"}
+	s.observe(false, 4, append(wlUint32Payload(4), 'D', 'P', '1', 0))
+	if s.name != "selected" || s.changed.Load() {
+		t.Fatal("initial sibling metadata changed the target")
+	}
+	s.bound = true
+	s.observe(false, wlOutputScaleOpcode, wlUint32Payload(2))
+	if !s.changed.Load() {
+		t.Fatal("sibling scale change did not invalidate idle capture")
+	}
+}

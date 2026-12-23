@@ -233,14 +233,16 @@ func (b *WlrScreencopyBackend) captureMappedOutput(ctx context.Context, singleOu
 	}
 	result.ScreenRect = geometry.outputRect
 	if geometry.swaySocket != "" {
-		bounds := result.Image.Bounds()
-		output := geometry.swayOutput
-		return captureWithProvenance(result.Image, CaptureProvenance{
-			DesktopRect: result.ScreenRect, CoordinateSpace: "wayland-logical",
-			SessionID: output.SessionID, OutputID: output.Name, Generation: geometry.generation, FrameID: captureFrameSequence.Add(1),
-			OutputTransform: output.Transform, SourceDesktop: result.ScreenRect,
-			SourceFrame: bounds, SourcePixels: bounds, SourceScaleX: output.Scale, SourceScaleY: output.Scale,
-		})
+		return mappedSwayCapture(result.Image, geometry.swayOutput, geometry.generation)
 	}
 	return result, nil
+}
+
+func mappedSwayCapture(img image.Image, output swayCaptureOutput, generation uint64) (Capture, error) {
+	rect, bounds := output.desktopRect(), img.Bounds()
+	return captureWithProvenance(img, CaptureProvenance{
+		DesktopRect: rect, CoordinateSpace: "wayland-logical",
+		SessionID: output.SessionID, OutputID: output.Name, Generation: generation, FrameID: captureFrameSequence.Add(1),
+		OutputTransform: output.Transform, SourceDesktop: rect, SourceFrame: bounds, SourcePixels: bounds, SourceScaleX: output.Scale, SourceScaleY: output.Scale,
+	})
 }

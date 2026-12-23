@@ -106,6 +106,20 @@ This test creates a disposable window and checks its identity before input.
 Run it without competing desktop activity. A successful backend dispatch or
 protocol acknowledgement does not prove an application completed the task.
 
+## Selected-output preview
+
+Use a private headless Sway desktop to check `screen latest`. For example,
+`just test-capture sway mixed-accept` selects one 125% output beside a
+100% output. It tests mapping, slow readers, cancellation, resource use,
+transient layout changes and unplugging the selected output.
+
+Use `fractional-accept` for a single 125% output or `multi-accept` for
+two 100% outputs. Replace `accept` with `pairs` to compare five alternating
+runs of warm region capture and native preview on the same session, then
+reconstruct ordered Watch frames. Each run submits 300 changes at 10 Hz.
+Compare coverage and final markers before comparing process CPU and
+95th percentile submission-to-delivery time.
+
 ## Release acceptance
 
 Run the display-specific gates used by CI:

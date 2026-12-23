@@ -219,21 +219,31 @@ func bindExtCaptureBackend(cancel context.Context, s *wl.Session, fixed *swaySou
 			// wl_output gained the scale event in version 2. Bound at version 1
 			// the compositor never sends it, so the output scale stayed unknown
 			// and every capture cropped at scale one on a scaled output.
-			if err := registry.BindContext(
+			err := registry.BindContext(
 				cancel, ev.Name, ev.Interface,
 				version,
 				out.ID(),
-			); err == nil {
-				b.outputProxy = out
-				// record output scale via dispatchFn
-				out.dispatchFn = func(op uint32, _ int, data []byte) {
+			)
+			if err != nil {
+				return err
+			}
+			// Sibling metadata wakes a capture blocked on damage. Only the
+			// selected output can supply scale or become the image source.
+			selected := fixed == nil || ev.Name == fixed.global
+			out.dispatchFn = func(op uint32, _ int, data []byte) {
+				if selected {
 					b.applyOutputEvent(op, data)
-					if fixed != nil {
-						fixed.observe(op, data)
-					}
+				}
+				if fixed != nil {
+					fixed.observe(selected, op, data)
 				}
 			}
-			break
+			if selected {
+				b.outputProxy = out
+			}
+			if fixed == nil {
+				break
+			}
 		}
 		for _, ev := range globals {
 			if ev.Interface != "wl_shm" {

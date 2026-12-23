@@ -26,6 +26,28 @@ func captureRun(t *testing.T, desktop, mode, binary string) {
 			t.Log(line)
 		}
 	}
+	name := ""
+	count := 1
+	scale := 1.0
+	if desktop == "sway" {
+		name = "HEADLESS-1"
+		if layout, action, ok := strings.Cut(mode, "-"); ok {
+			mode = action
+			switch layout {
+			case "multi", "mixed":
+				count = 2
+				run(t, "swaymsg", "output", name, "position", "1024", "0")
+				run(t, "swaymsg", "focus", "output", name)
+			case "fractional":
+			default:
+				t.Fatal("unknown layout", layout)
+			}
+			if layout != "multi" {
+				scale = 1.25
+				run(t, "swaymsg", "output", name, "scale", "1.25")
+			}
+		}
+	}
 	pipe := filepath.Join(os.Getenv("HOME"), "scene")
 	if err := unix.Mkfifo(pipe, 0600); err != nil {
 		t.Fatal(err)
@@ -50,7 +72,7 @@ func captureRun(t *testing.T, desktop, mode, binary string) {
 	}
 	defer session.Close()
 	outputs, err := session.Outputs().List()
-	if err != nil || len(outputs) != 1 {
+	if err != nil || len(outputs) != count {
 		t.Fatal(outputs, err)
 	}
 	t.Log(desktop, session.Capability(pf.CapabilityScreen).Backend, outputs, runtime.Version())
@@ -64,7 +86,17 @@ func captureRun(t *testing.T, desktop, mode, binary string) {
 		interfaces := run(t, "gdbus", "introspect", "--session", "--dest", "org.freedesktop.portal.Desktop", "--object-path", "/org/freedesktop/portal/desktop")
 		t.Log("portal ScreenCast", strings.Contains(interfaces, "interface org.freedesktop.portal.ScreenCast"), "Screenshot", strings.Contains(interfaces, "interface org.freedesktop.portal.Screenshot"))
 	}
-	scene := fixture{session, outputs[0].Name, send}
+	scene := fixture{session: session, send: send, scale: scale}
+	for _, o := range outputs {
+		if name == "" || o.Name == name {
+			g := o.Geometry
+			scene.name = o.Name
+			scene.rect = image.Rect(g.X, g.Y, g.X+g.W, g.Y+g.H)
+		}
+	}
+	if scene.rect.Empty() || count == 2 && scene.rect.Min != image.Pt(1024, 0) {
+		t.Fatal("output missing", name)
+	}
 	modes := []string{"warm", "native", "watch"}
 	if desktop == "GNOME" {
 		modes = []string{"warm", "poll", "watch"}
@@ -91,29 +123,31 @@ type fixture struct {
 	session *pf.Session
 	name    string
 	send    func(int)
+	rect    image.Rectangle
+	scale   float64
 }
 
 const interval = (time.Second + 29) / 30
 
-var rect = image.Rect(0, 0, 1024, 768)
+var raster = image.Rect(0, 0, 1024, 768)
 
 func (f fixture) reader(t *testing.T, ctx context.Context, mode string) (func() (image.Image, error), func(), *uint64) {
 	var skipped uint64
 	bundle := f.session.Screen().WithContext(ctx)
-	source := func(ctx context.Context) (screen.Capture, error) { return bundle.WithContext(ctx).Capture(rect) }
+	source := func(ctx context.Context) (screen.Capture, error) { return bundle.WithContext(ctx).Capture(f.rect) }
 	check := func(c screen.Capture, err error) (image.Image, error) {
 		if err != nil {
 			return nil, err
 		}
 		m, ok := c.Provenance()
-		if !ok || m.PixelBounds != rect || m.DesktopRect != rect || m.OutputID != "" && m.OutputID != f.name {
+		if !ok || m.PixelBounds != raster || m.DesktopRect != f.rect || m.SourceScaleX != f.scale || m.SourceScaleY != f.scale || m.OutputID != "" && m.OutputID != f.name {
 			return nil, fmt.Errorf("wrong mapping %+v", m)
 		}
 		return c.Image, nil
 	}
 	switch mode {
 	case "watch":
-		w, err := bundle.Watch(pf.ScreenWatchOptions{Region: rect, Poll: interval, IncludePixels: true})
+		w, err := bundle.Watch(pf.ScreenWatchOptions{Region: f.rect, Poll: interval, IncludePixels: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,7 +157,7 @@ func (f fixture) reader(t *testing.T, ctx context.Context, mode string) (func() 
 			if !ok {
 				return nil, w.Err()
 			}
-			return r.Apply(frame, rect)
+			return r.Apply(frame, f.rect)
 		}, func() { _ = w.Close() }, &skipped
 	case "warm":
 		var next time.Time
