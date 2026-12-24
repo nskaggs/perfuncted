@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/capture"
@@ -134,6 +135,7 @@ func encodeWatchPixelCrops(ctx context.Context, frame watchChangeFrame, crops []
 	// Reuse compression workspace across crops within one record.
 	// The workspace can retain a crop, so let it go between records.
 	encoder := png.Encoder{BufferPool: &watchPNGBufferPool{}}
+	frame.Pixels = slices.Grow(frame.Pixels, len(crops))
 	for _, crop := range crops {
 		if cancelErr := ctx.Err(); cancelErr != nil {
 			return nil, usedFast, cancelErr
