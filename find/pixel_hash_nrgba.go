@@ -51,9 +51,17 @@ func pixelHashNRGBA(img *image.NRGBA, bounds image.Rectangle) uint32 {
 	return sum
 }
 
-// Check two alpha bytes at a time. The input contains whole pixels only.
+// Each alpha byte must have every bit set. The input contains whole pixels only.
 func opaqueNRGBAChunk(pixels []byte) bool {
 	const alphaMask = 0xff000000ff000000
+	for len(pixels) >= 32 {
+		a := binary.LittleEndian.Uint64(pixels) & binary.LittleEndian.Uint64(pixels[8:])
+		b := binary.LittleEndian.Uint64(pixels[16:]) & binary.LittleEndian.Uint64(pixels[24:])
+		if a&b&alphaMask != alphaMask {
+			return false
+		}
+		pixels = pixels[32:]
+	}
 	for len(pixels) >= 8 {
 		if binary.LittleEndian.Uint64(pixels)&alphaMask != alphaMask {
 			return false
