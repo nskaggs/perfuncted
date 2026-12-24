@@ -21,6 +21,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
+	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 	"github.com/nskaggs/perfuncted/v2/internal/x11"
@@ -229,7 +230,7 @@ func (b *X11Backend) GrabCanonicalHash(ctx context.Context, rect image.Rectangle
 			if _, err := io.ReadFull(payload, chunk); err != nil {
 				return err
 			}
-			convertPackedBGRA(chunk, chunk)
+			capture.ConvertPackedBGRA(chunk, chunk)
 			hash = crc32.Update(hash, crc32.IEEETable, chunk)
 			size -= len(chunk)
 		}
@@ -239,7 +240,7 @@ func (b *X11Backend) GrabCanonicalHash(ctx context.Context, rect image.Rectangle
 		return 0, err
 	}
 	if pixels != nil {
-		convertPackedBGRA(pixels, pixels)
+		capture.ConvertPackedBGRA(pixels, pixels)
 		hash = crc32.ChecksumIEEE(pixels)
 	}
 	return hash, nil
@@ -409,7 +410,7 @@ func (b *X11Backend) grabRGBA(ctx context.Context, rect image.Rectangle, buffer 
 		return nil, err
 	}
 	if pixels != nil {
-		convertPackedBGRA(pixels, pixels)
+		capture.ConvertPackedBGRA(pixels, pixels)
 		rgba = pixels
 	} else if buffer != nil {
 		*buffer = rgba
@@ -424,7 +425,7 @@ func readX11RGBA(payload io.Reader, pixels []byte) error {
 		if _, err := io.ReadFull(payload, pixels); err != nil {
 			return err
 		}
-		convertPackedBGRA(pixels, pixels)
+		capture.ConvertPackedBGRA(pixels, pixels)
 		return nil
 	}
 
@@ -433,7 +434,7 @@ func readX11RGBA(payload io.Reader, pixels []byte) error {
 	go func() {
 		defer close(done)
 		for chunk := range ready {
-			convertPackedBGRA(chunk, chunk)
+			capture.ConvertPackedBGRA(chunk, chunk)
 		}
 	}()
 	// A short reply must also stop conversion before the caller can reuse

@@ -153,13 +153,7 @@ func bgraFrameBounds(data []byte, width, height, stride int) (image.Rectangle, b
 func pixelHashBGRARow(sum uint32, data, chunk []byte) uint32 {
 	for offset := 0; offset < len(data); offset += len(chunk) {
 		row := chunk[:min(len(chunk), len(data)-offset)]
-		// Bulk copy is optimized by the runtime. Swap channels in place
-		// and canonicalize alpha before feeding the unchanged CRC32 stream.
-		copy(row, data[offset:offset+len(row)])
-		for i := 0; i < len(row); i += 4 {
-			row[i], row[i+2] = row[i+2], row[i]
-			row[i+3] = 0xff
-		}
+		capture.ConvertPackedBGRA(row, data[offset:offset+len(row)])
 		sum = crc32.Update(sum, crc32.IEEETable, row)
 	}
 	return sum

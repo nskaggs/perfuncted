@@ -2,12 +2,10 @@ package screen
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
-	"math/bits"
 
 	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/capture"
@@ -67,7 +65,7 @@ func decodeBGRAInto(data []byte, w, h, stride int, buffer *[]byte) *image.RGBA {
 	}
 	img := checkoutRGBA(image.Rect(0, 0, w, h), rowBytes, buffer)
 	if stride == rowBytes && len(data) >= len(img.Pix) {
-		convertPackedBGRA(img.Pix, data[:len(img.Pix)])
+		capture.ConvertPackedBGRA(img.Pix, data[:len(img.Pix)])
 		return img
 	}
 	if buffer != nil {
@@ -153,7 +151,7 @@ func safePixelRowBytes(width int) (int, bool) {
 // directly and leave any missing pixels in a truncated row untouched.
 func decodeBGRARow(dst, src []byte) {
 	if len(src) >= len(dst) {
-		convertPackedBGRA(dst, src[:len(dst)])
+		capture.ConvertPackedBGRA(dst, src[:len(dst)])
 		return
 	}
 	copyBGRA(dst, src)
@@ -172,26 +170,6 @@ func copyBGRA(dst, src []byte) {
 		dst[i], dst[i+2] = dst[i+2], dst[i]
 		dst[i+3] = 0xff
 	}
-}
-
-func convertPackedBGRA(dst, src []byte) {
-	n := len(dst)
-	i := 0
-	for ; i <= n-16; i += 16 {
-		from, to := src[i:i+16], dst[i:i+16]
-		binary.LittleEndian.PutUint32(to[0:4], opaqueRGBA(binary.LittleEndian.Uint32(from[0:4])))
-		binary.LittleEndian.PutUint32(to[4:8], opaqueRGBA(binary.LittleEndian.Uint32(from[4:8])))
-		binary.LittleEndian.PutUint32(to[8:12], opaqueRGBA(binary.LittleEndian.Uint32(from[8:12])))
-		binary.LittleEndian.PutUint32(to[12:16], opaqueRGBA(binary.LittleEndian.Uint32(from[12:16])))
-	}
-	for ; i <= n-4; i += 4 {
-		binary.LittleEndian.PutUint32(dst[i:i+4], opaqueRGBA(binary.LittleEndian.Uint32(src[i:i+4])))
-	}
-}
-
-// Reverse BGRA, shift away its old alpha, and make the pixel opaque.
-func opaqueRGBA(bgra uint32) uint32 {
-	return bits.ReverseBytes32(bgra)>>8 | 0xff000000
 }
 
 type bgraColorRange struct {
