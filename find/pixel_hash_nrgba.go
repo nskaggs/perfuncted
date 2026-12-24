@@ -18,7 +18,8 @@ func pixelHashNRGBA(img *image.NRGBA, bounds image.Rectangle) uint32 {
 	if !ok {
 		return 0
 	}
-	const chunkBytes = 32 * 1024
+	// Limit copying and premultiplication when only part of a row has transparency.
+	const chunkBytes = 8 * 1024
 	var scratch []byte
 	var sum uint32
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
