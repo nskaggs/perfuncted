@@ -35,16 +35,16 @@ func pixelHashNRGBA(img *image.NRGBA, bounds image.Rectangle) uint32 {
 			}
 			dst := scratch[:len(src)]
 			copy(dst, src)
-			for i := 0; i < len(dst); i += 4 {
-				if src[i+3] == 255 {
+			for i := 3; i < len(dst); i += 4 {
+				if src[i] == 255 {
 					continue
 				}
 				// Match image/draw's NRGBA -> RGBA Src conversion, including
 				// its 16-bit expansion and truncation for partial alpha.
-				alpha := uint32(src[i+3]) * 0x101
-				dst[i] = uint8(uint32(src[i]) * alpha / 0xff >> 8)
-				dst[i+1] = uint8(uint32(src[i+1]) * alpha / 0xff >> 8)
-				dst[i+2] = uint8(uint32(src[i+2]) * alpha / 0xff >> 8)
+				alpha := uint32(src[i]) * 0x101
+				dst[i-3] = uint8(uint32(src[i-3]) * alpha / 0xff >> 8)
+				dst[i-2] = uint8(uint32(src[i-2]) * alpha / 0xff >> 8)
+				dst[i-1] = uint8(uint32(src[i-1]) * alpha / 0xff >> 8)
 			}
 			sum = crc32.Update(sum, crc32.IEEETable, dst)
 		}
