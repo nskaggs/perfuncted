@@ -77,6 +77,8 @@ func (d *swayTreeReader) field(n *swayNode, key jsontext.Value) bool {
 		return d.children(&n.FloatingNodes)
 	case `"rect"`:
 		return d.rectangle(&n.Rect)
+	case `"deco_rect"`:
+		return d.rectangle(&n.Decoration)
 	case `"window_properties"`:
 		return d.properties(n)
 	case `"focused"`:

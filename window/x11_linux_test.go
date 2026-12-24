@@ -36,7 +36,7 @@ func TestX11ActiveTitleDoesNotPublishTitleAfterCancellationDuringMetadataRead(t 
 					cancel()
 				}
 				if p == b.atomNetActiveWindow {
-					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: []byte{50, 0, 0, 0}})
+					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: []byte{50, 0, 0, 0}})
 				}
 				return old(del, w, p, typ, off, length)
 			}
@@ -48,7 +48,7 @@ func TestX11ActiveTitleDoesNotPublishTitleAfterCancellationDuringMetadataRead(t 
 	}
 }
 
-// The root _NET_ACTIVE_WINDOW property is exactly one 32-bit WINDOW. A
+// The root _NET_ACTIVE_WINDOW property can name only one window. A
 // malformed property cannot claim focus for an arbitrary window ID.
 func TestX11ActiveWindowRejectsMalformedProperty(t *testing.T) {
 	for _, tc := range []struct {
@@ -67,7 +67,7 @@ func TestX11ActiveWindowRejectsMalformedProperty(t *testing.T) {
 				if property != b.atomNetActiveWindow || kind != xproto.AtomWindow {
 					t.Fatalf("unexpected property/type %d/%d", property, kind)
 				}
-				return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: tc.format, Value: tc.value})
+				return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: tc.format, Value: tc.value})
 			}
 			win, err := b.activeWindow()
 			if err != nil || win != 0 {
@@ -1460,6 +1460,28 @@ func runX11ActionTest(t *testing.T, name string, action func(*X11Backend, contex
 	})
 }
 
+func TestX11ActivateUsesDesktopUtilitySource(t *testing.T) {
+	b, conn := newStubX11Backend(t, true, "target")
+	var payload string
+	conn.SendEventCheckedFunc = func(_ bool, dest xproto.Window, mask uint32, event string) x11.SendEventCookie {
+		if dest != b.root || mask != x11ManagerMask {
+			t.Fatal("wrong activation destination")
+		}
+		payload = event
+		return &x11.MockCheckCookie{}
+	}
+	if err := b.ActivateByID(t.Context(), "50"); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload) != 32 {
+		t.Fatalf("activation length %d", len(payload))
+	}
+	ev, ok := xproto.ClientMessageEventNew([]byte(payload)).(xproto.ClientMessageEvent)
+	if !ok || ev.Type != b.atomNetActiveWindow || ev.Window != 50 || ev.Data.Data32[0] != 2 {
+		t.Fatalf("activation %+v", ev)
+	}
+}
+
 func TestX11Backend_ActivateByID(t *testing.T) {
 	runX11ActionTest(t, "ActivateByID", func(b *X11Backend, ctx context.Context, id string) error {
 		return b.ActivateByID(ctx, id)
@@ -1578,7 +1600,7 @@ func TestX11Backend_ActiveTitle(t *testing.T) {
 	conn.GetPropertyFunc = func(d bool, w xproto.Window, p, tp xproto.Atom, lo, ll uint32) x11.GetPropertyCookie {
 		if p == b.atomNetActiveWindow {
 			wid := xproto.Window(50)
-			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: []byte{byte(wid), byte(wid >> 8), byte(wid >> 16), byte(wid >> 24)}})
+			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: []byte{byte(wid), byte(wid >> 8), byte(wid >> 16), byte(wid >> 24)}})
 		}
 		if p == b.atomNetWMName {
 			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 8, Value: []byte("Active Window")})
@@ -1828,7 +1850,7 @@ func TestX11Backend_activeWindow(t *testing.T) {
 	conn.GetPropertyFunc = func(d bool, w xproto.Window, p, t xproto.Atom, lo, ll uint32) x11.GetPropertyCookie {
 		if p == b.atomNetActiveWindow {
 			wid := xproto.Window(50)
-			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: []byte{byte(wid), byte(wid >> 8), byte(wid >> 16), byte(wid >> 24)}})
+			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: []byte{byte(wid), byte(wid >> 8), byte(wid >> 16), byte(wid >> 24)}})
 		}
 		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: []byte{}})
 	}

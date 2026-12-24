@@ -135,14 +135,30 @@ Use a fresh test process for each acceptance pass with `-count=1`.
 Keep independent visual and editor scenarios on fresh desktops. Run the regular
 integration suite separately. Shared-desktop behavior needs its own evidence.
 
-Run `just test-cinnamon` to check `pf launch` against Cinnamon on X11 and
-nested Wayland. Each test uses a private Xvfb display, home and D-Bus session.
-Install Cinnamon with Muffin, Nemo, Xterm with the fixed X font, Xvfb,
-xauth, Mesa software rendering, gsettings, gdbus and dbus-run-session.
-Both tests check Nemo's position, size and focus in a second CLI process.
-The X11 test also checks Xterm's cell increments. The Wayland test starts
-Cinnamon without Xwayland and runs Nemo and both CLI processes with
-`DISPLAY` unset.
+Run `just test-desktop-launch` for the full launch suite or select cases by
+name, e.g. `just test-desktop-launch 'Xfce|LXQt'`. `just test-cinnamon`
+runs both Cinnamon cases. Each case starts a private desktop with its own
+home and D-Bus session. The tests exercise the listed window managers and
+applications without starting a full login session.
+
+| Cases | Window manager or compositor | Application |
+| --- | --- | --- |
+| Cinnamon-X11, Cinnamon-Wayland | Cinnamon with Muffin | Nemo |
+| Xfce-X11, Xfce-Sway, Xfce-Labwc | Xfwm4, Sway, Labwc | Thunar |
+| MATE-X11, Caja-Xwayland | Marco, Sway with Xwayland | Caja |
+| LXQt-X11, LXQt-KWin, LXQt-Sway, LXQt-Labwc | Openbox, KWin Wayland, Sway, Labwc | PCManFM-Qt |
+| KDE-X11, KDE-Wayland, GNOME, Sway | KWin X11, KWin Wayland, GNOME Shell, Sway | FeatherPad |
+
+Install the selected applications and window managers, Mesa software rendering,
+dbus-run-session, gdbus and GSettings. X11 needs Xvfb, xauth, xprop and Xterm
+with the fixed font. Wayland needs foot and the appropriate GTK or Qt Wayland
+plugins. Nested Cinnamon also needs Xvfb and xauth. GNOME needs Bubblewrap.
+Only the Caja case on Sway needs Xwayland.
+
+The tests verify placement and focus from a second CLI process, launch a
+terminal, then reactivate and close the first window by ID. Labwc exposes
+discovery without placement. Its tests check that move and resize requests
+fail before starting the application and that discovery works separately.
 
 For Linux desktop input changes, also run these receiver tests on a host with
 the listed compositors. Each command starts a private D-Bus session and two

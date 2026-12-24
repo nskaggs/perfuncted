@@ -519,3 +519,19 @@ func TestX11NativeIDsDoNotRetargetLeadingZeroDecimal(t *testing.T) {
 		t.Fatalf("X11 handle leading-zero decimal = %d, %v; want 10", got, err)
 	}
 }
+
+func TestStableIDWithoutNumericHandle(t *testing.T) {
+	for _, tc := range []struct {
+		info Info
+		want string
+	}{
+		{Info{}, ""},
+		{Info{ID: 51}, "51"},
+		{Info{NativeID: "0"}, "0"},
+		{Info{NativeID: "opaque", ID: 51}, "opaque"},
+	} {
+		if got := tc.info.StableID(); got != tc.want {
+			t.Fatalf("%+v: got %q, want %q", tc.info, got, tc.want)
+		}
+	}
+}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/sessionwindow"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 )
@@ -46,13 +47,14 @@ func startWindowProcess(ctx context.Context, args, environment []string) (launch
 }
 
 type windowLaunchOptions struct {
-	match      window.Match
-	timeout    time.Duration
-	position   bool
-	size       bool
-	activate   bool
-	x, y, w, h int
-	grid       image.Point
+	match         window.Match
+	timeout       time.Duration
+	position      bool
+	size          bool
+	activate      bool
+	x, y, w, h    int
+	grid          image.Point
+	sizeTolerance int
 }
 
 type windowLaunchResult struct {
@@ -75,7 +77,8 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 			"Do not concurrently open another window matching that selector; observed uniqueness cannot prove which launch created a window or guarantee that no later window appears. " +
 			"For apps with splash screens, use a selector specific to the intended window. " +
 			"Requested geometry and focus are checked before returning the ID. " +
-			"X11 windows with resize increments may round down to a whole cell. Use --json to see the actual size. " +
+			"X11 windows with resize increments may round down to a whole cell. " +
+			"For terminals that resize in whole cells without publishing increments, --size-tolerance allows a bounded shortfall on each axis. Use --json to see the actual size. " +
 			"The application may already be running after any post-launch error; inspect existing windows before retrying. " +
 			"Executables are resolved using the invoking environment's PATH. Child standard streams are detached. An ephemeral --nested session is not supported.",
 		Example: "  pf launch --x 100 --y 50 --w 1600 --h 900 -- dolphin --new-window",
@@ -89,6 +92,9 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 				return fmt.Errorf("launch requires both --x and --y, or both --w and --h, for each requested geometry change")
 			}
 			opts.position, opts.size = flags.Changed("x"), flags.Changed("w")
+			if flags.Changed("size-tolerance") && !opts.size {
+				return fmt.Errorf("launch: --size-tolerance requires --w and --h")
+			}
 			if flags.Changed("match") && strings.TrimSpace(matchSpec) == "" {
 				return fmt.Errorf("launch: --match must not be empty")
 			}
@@ -112,6 +118,7 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 	decimalIntVar(f, &opts.y, "y", 0, "window y coordinate (requires --x)")
 	decimalIntVar(f, &opts.w, "w", 0, "window width (requires --h)")
 	decimalIntVar(f, &opts.h, "h", 0, "window height (requires --w)")
+	decimalIntVar(f, &opts.sizeTolerance, "size-tolerance", 0, "allow a window up to this many units smaller in width and height (requires --w and --h)")
 	f.BoolVar(&opts.activate, "activate", false, "focus the new window after positioning")
 	f.BoolVar(&asJSON, "json", false, "return the stable ID and observed window metadata as JSON")
 	return cmd
@@ -157,6 +164,9 @@ func (opts *windowLaunchOptions) validate(matchSpec, executable string) error {
 		if sizeErr := window.ValidateSize(opts.w, opts.h); sizeErr != nil {
 			return sizeErr
 		}
+	}
+	if opts.sizeTolerance < 0 || (opts.size && opts.sizeTolerance >= min(opts.w, opts.h)) {
+		return fmt.Errorf("launch: --size-tolerance must be nonnegative and smaller than both dimensions")
 	}
 	if opts.timeout <= 0 {
 		return fmt.Errorf("launch timeout must be positive")
@@ -398,10 +408,6 @@ func launchAppNameMatches(executable, identity string) bool {
 	return strings.EqualFold(executable, name[strings.LastIndex(name, ".")+1:])
 }
 
-func sameLaunchIdentity(a, b window.Info) bool {
-	return a.StableID() == b.StableID() && a.PID == b.PID && a.AppID == b.AppID && a.Class == b.Class
-}
-
 const launchStabilization = 400 * time.Millisecond
 
 type launchCandidate struct {
@@ -418,7 +424,7 @@ func (c *launchCandidate) observe(target *perfuncted.Window, now time.Time) bool
 		return false
 	}
 	info := target.CachedInfo()
-	if c.since.IsZero() || !sameLaunchIdentity(c.identity, info) {
+	if c.since.IsZero() || !sessionwindow.SameIdentity(c.identity, info) {
 		c.identity, c.since = info, now
 		return false
 	}
@@ -464,7 +470,7 @@ func prepareLaunchWindow(ctx context.Context, target *perfuncted.Window, opts wi
 			return info, err
 		}
 		// Verify this same settled size again after moving or focusing.
-		opts.w, opts.h = info.W, info.H
+		opts.w, opts.h, opts.sizeTolerance = info.W, info.H, 0
 	}
 	if opts.position {
 		if err := checkLauncher(); err != nil {
@@ -490,7 +496,7 @@ func prepareLaunchWindow(ctx context.Context, target *perfuncted.Window, opts wi
 // observation window, and reapply the same size once if it has not settled.
 // All mutations retain the original identity-checked handle.
 func resizeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions, checkLauncher func() error) (window.Info, error) {
-	size := windowLaunchOptions{size: true, w: opts.w, h: opts.h}
+	size := windowLaunchOptions{size: true, w: opts.w, h: opts.h, sizeTolerance: opts.sizeTolerance}
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := checkLauncher(); err != nil {
 			return window.Info{}, err
@@ -510,6 +516,9 @@ func resizeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts win
 		// Retry only an observation timeout, never an unrelated launcher
 		// or backend failure that happens to coincide with the deadline.
 		if ctx.Err() != nil || attempt == 1 || !errors.Is(err, errLaunchGeometryUnsettled) || !errors.Is(err, context.DeadlineExceeded) {
+			if errors.Is(err, errLaunchGeometryUnsettled) {
+				return info, fmt.Errorf("resize to %dx%d: %w", opts.w, opts.h, err)
+			}
 			return info, err
 		}
 	}
@@ -578,8 +587,15 @@ func waitLaunchGeometryPoll(ctx context.Context, ticker *time.Ticker) error {
 
 func (opts windowLaunchOptions) matchesPreparedWindow(info window.Info) bool {
 	return (!opts.position || (info.X == opts.x && info.Y == opts.y)) &&
-		(!opts.size || (info.W == opts.w && info.H == opts.h) || (opts.grid.X > 0 && opts.grid == image.Pt(info.W, info.H))) &&
+		(!opts.size || opts.matchesSize(info.W, info.H)) &&
 		(!opts.activate || info.Active)
+}
+
+func (opts windowLaunchOptions) matchesSize(w, h int) bool {
+	if opts.sizeTolerance == 0 && opts.grid.X > 0 && opts.grid == image.Pt(w, h) {
+		return true
+	}
+	return w >= opts.w-opts.sizeTolerance && w <= opts.w && h >= opts.h-opts.sizeTolerance && h <= opts.h
 }
 
 func hasLaunchIdentitySelector(match window.Match) bool {

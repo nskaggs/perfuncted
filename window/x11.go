@@ -223,7 +223,7 @@ func (b *X11Backend) activeWindow() (xproto.Window, error) {
 }
 
 func (b *X11Backend) requestActiveWindow() x11.GetPropertyCookie {
-	return b.conn.GetProperty(false, b.root, b.atomNetActiveWindow, xproto.AtomWindow, 0, 1)
+	return b.conn.GetProperty(false, b.root, b.atomNetActiveWindow, xproto.AtomWindow, 0, x11.ActiveWindowWords)
 }
 
 func readActiveWindow(cookie x11.GetPropertyCookie) (xproto.Window, error) {
@@ -231,19 +231,8 @@ func readActiveWindow(cookie x11.GetPropertyCookie) (xproto.Window, error) {
 	if err != nil {
 		return 0, err
 	}
-	return decodeActiveWindow(rep), nil
-}
-
-func decodeActiveWindow(rep *xproto.GetPropertyReply) xproto.Window {
-	// _NET_ACTIVE_WINDOW is one WINDOW-typed 32-bit ID. Do not infer
-	// focus from malformed, truncated or incorrectly typed replies.
-	if rep == nil || rep.Format != 32 || rep.BytesAfter != 0 || len(rep.Value) != 4 {
-		return 0
-	}
-	id := xproto.Window(
-		uint32(rep.Value[0]) | uint32(rep.Value[1])<<8 |
-			uint32(rep.Value[2])<<16 | uint32(rep.Value[3])<<24)
-	return id
+	id, _ := x11.ActiveWindow(rep)
+	return id, nil
 }
 
 func (b *X11Backend) readWindowState(cookie x11.GetPropertyCookie) (minimized, maximized, fullscreen bool) {
@@ -685,7 +674,7 @@ func (b *X11Backend) iterateFullWindowList(ctx context.Context, conn *x11.XgbCon
 func (b *X11Backend) requestFullWindowSnapshot(conn *x11.XgbConnection, win xproto.Window) (x11.GetPropertyCookie, x11.GetPropertyCookie, x11WindowInfoRequest) {
 	rootReads := [...]xproto.PropertyRead{
 		{Property: b.atomNetClientList, Type: xproto.AtomWindow, Length: 1024},
-		{Property: b.atomNetActiveWindow, Type: xproto.AtomWindow, Length: 1},
+		{Property: b.atomNetActiveWindow, Type: xproto.AtomWindow, Length: x11.ActiveWindowWords},
 	}
 	rootReplies, reply := conn.ReadWindowSnapshot(b.root, rootReads, xproto.WindowRead{Window: win, Properties: b.fullWindowProperties()})
 	return rootReplies[0], rootReplies[1], x11WindowInfoRequest{
@@ -1291,11 +1280,11 @@ func (b *X11Backend) serialActiveTitle(ctx context.Context) (string, error) {
 	}
 	replies := b.title.reader.BeginPayloads(ctx)
 	defer replies.Finish()
-	rep, err := b.title.request.Read(ctx, replies, b.root, b.atomNetActiveWindow, xproto.AtomWindow, 1)
+	rep, err := b.title.request.Read(ctx, replies, b.root, b.atomNetActiveWindow, xproto.AtomWindow, x11.ActiveWindowWords)
 	if err != nil {
 		return "", fmt.Errorf("window/x11: get _NET_ACTIVE_WINDOW: %w", err)
 	}
-	id := decodeActiveWindow(&rep)
+	id, _ := x11.ActiveWindow(&rep)
 	if id == 0 {
 		return "", ctx.Err()
 	}
@@ -1513,7 +1502,9 @@ func (b *X11Backend) ActivateByID(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	data := [5]uint32{1, uint32(xproto.TimeCurrentTime)}
+	// Like our managed moves, this is an explicit desktop utility request.
+	// KWin may reject a request attributed to an unfocused application.
+	data := [5]uint32{2, uint32(xproto.TimeCurrentTime)}
 	return x11MutationResult(ctx, "activate", b.conn.SendClientMessage32(b.root, win, x11ManagerMask, b.atomNetActiveWindow, data))
 }
 
@@ -2407,7 +2398,7 @@ func (b *X11Backend) infoByID(ctx context.Context, id string, detail x11WindowDe
 				{Window: b.root, Property: b.atomNetClientList, Type: xproto.AtomWindow, Length: b.identityPageLength()},
 				{Window: win, Property: b.atomNetWMPID, Type: xproto.AtomCardinal, Length: 1},
 				{Window: win, Property: xproto.AtomWmClass, Type: xproto.AtomString, Length: 1024},
-				{Window: b.root, Property: b.atomNetActiveWindow, Type: xproto.AtomWindow, Length: 1},
+				{Window: b.root, Property: b.atomNetActiveWindow, Type: xproto.AtomWindow, Length: x11.ActiveWindowWords},
 			}
 			var replies [len(reads)]x11.GetPropertyCookie
 			count := 3

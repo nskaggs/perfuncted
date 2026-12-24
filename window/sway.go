@@ -48,6 +48,7 @@ type swayNode struct {
 	} `json:"window_properties"`
 	Type          string         `json:"type"`
 	Rect          swayRect       `json:"rect"`
+	Decoration    swayRect       `json:"deco_rect"`
 	Focused       bool           `json:"focused"`
 	Visible       swayVisibility `json:"visible"`
 	Fullscreen    int            `json:"fullscreen_mode"`
@@ -656,7 +657,20 @@ func walkSwayWindows(ctx context.Context, root *swayNode, yield func(Info) bool)
 	return err
 }
 
+// Sway positions and sizes the outer frame, but reports a normal title
+// bar separately. A tab in a shared strip need not span the window.
+func (n *swayNode) frame() swayRect {
+	r, d := n.Rect, n.Decoration
+	if r.W > 0 && r.H > 0 && d.H > 0 && d.X == r.X && d.W == r.W &&
+		d.Y <= math.MaxInt-d.H && d.Y+d.H == r.Y && r.H <= math.MaxInt-d.H {
+		r.Y = d.Y
+		r.H += d.H
+	}
+	return r
+}
+
 func (n *swayNode) windowInfo() Info {
+	frame := n.frame()
 	var pid int32
 	if n.PID > 0 && n.PID <= math.MaxInt32 {
 		pid = int32(n.PID)
@@ -671,11 +685,11 @@ func (n *swayNode) windowInfo() Info {
 		AppID:           n.AppID,
 		PID:             pid,
 		Class:           n.WindowProperties.Class,
-		X:               n.Rect.X,
-		Y:               n.Rect.Y,
+		X:               frame.X,
+		Y:               frame.Y,
 		// Zero means geometry is unknown to public callers.
-		W:          max(0, n.Rect.W),
-		H:          max(0, n.Rect.H),
+		W:          max(0, frame.W),
+		H:          max(0, frame.H),
 		Active:     n.Focused,
 		Fullscreen: n.Fullscreen != 0,
 	}

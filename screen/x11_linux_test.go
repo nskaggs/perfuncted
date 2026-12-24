@@ -55,6 +55,12 @@ func TestX11BackgroundWindowCaptureReadsTargetPixmapUnderOccluder(t *testing.T) 
 		t.Skipf("Xvfb cannot redirect a test-owned target window: %v", err)
 	}
 
+	// A window manager normally interns the atom before the client connects.
+	const activeName = "_NET_ACTIVE_WINDOW"
+	active, err := xproto.InternAtom(conn, false, uint16(len(activeName)), activeName).Reply()
+	if err != nil {
+		t.Fatal(err)
+	}
 	backend, err := NewX11Backend(display)
 	if err != nil {
 		t.Fatal(err)
@@ -77,11 +83,20 @@ func TestX11BackgroundWindowCaptureReadsTargetPixmapUnderOccluder(t *testing.T) 
 	}
 	assertPixelColor(t, first.Image.At(2, 2), color.RGBA{R: 0xff, A: 0xff})
 
+	// Xfwm4 appends a zero word. Foreground and occlusion are independent.
+	focus := make([]byte, 8)
+	xgb.Put32(focus, uint32(target))
+	if err := xproto.ChangePropertyChecked(conn, xproto.PropModeReplace, screenInfo.Root, active.Atom, xproto.AtomWindow, 32, 2, focus).Check(); err != nil {
+		t.Fatal(err)
+	}
 	_ = createBackgroundCaptureWindow(t, conn, screenInfo, 24, 20, 24, 20, 0x0000ff00)
 	conn.Sync()
 	second, err := backend.CaptureWindowPixmap(context.Background(), id)
 	if err != nil {
 		t.Fatalf("capture target under mapped occluder: %v", err)
+	}
+	if !second.ForegroundKnown || !second.Foreground {
+		t.Fatal("lost Xfwm4 focus while reading an occluded window")
 	}
 	if second.Visibility != WindowPixmapOccluded {
 		t.Fatalf("overlapped target visibility=%q, want occluded", second.Visibility)

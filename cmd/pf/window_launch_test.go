@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
@@ -145,6 +146,9 @@ func TestWindowLaunchRejectsAmbiguityAndDoesNotMutate(t *testing.T) {
 
 func TestWindowLaunchValidatesBeforeOpeningOrStarting(t *testing.T) {
 	for _, args := range [][]string{
+		{"--size-tolerance", "4", "--", "foot"},
+		{"--size-tolerance", "-1", "--w", "900", "--h", "600", "--", "foot"},
+		{"--size-tolerance", "600", "--w", "900", "--h", "600", "--", "foot"},
 		{"--match", "", "--", "dolphin"},
 		{"--match", "active", "--", "dolphin"},
 		{"--match", "class=dolphin", "--x", "2", "--", "dolphin"},
@@ -495,6 +499,14 @@ func TestWindowLaunchStabilizationResetsOnReusedIdentity(t *testing.T) {
 	manager.windows[0].Class = "replacement"
 	if c.observe(get(), now.Add(3*launchStabilization)) {
 		t.Fatal("changed class inherited stabilization")
+	}
+	manager.windows[0].SessionID = "new-sway"
+	if c.observe(get(), now.Add(4*launchStabilization)) {
+		t.Fatal("new Sway session inherited stabilization")
+	}
+	manager.windows[0].KWinOwner = ":1.55"
+	if c.observe(get(), now.Add(5*launchStabilization)) {
+		t.Fatal("new KWin owner inherited stabilization")
 	}
 }
 
@@ -876,5 +888,89 @@ func TestWindowLaunchAcceptsOnlyDeclaredGridSize(t *testing.T) {
 		if opts.matchesPreparedWindow(invalid) {
 			t.Fatalf("accepted %+v", invalid)
 		}
+	}
+}
+
+func TestWindowLaunchSizeTolerance(t *testing.T) {
+	opts := windowLaunchOptions{size: true, w: 901, h: 603, position: true, x: 75, y: 80, activate: true}
+	info := window.Info{W: 900, H: 595, X: 75, Y: 80, Active: true}
+	if opts.matchesPreparedWindow(info) {
+		t.Fatal("rounded size accepted by default")
+	}
+	opts.sizeTolerance = 8
+	if !opts.matchesPreparedWindow(info) {
+		t.Fatal("bounded shortfall rejected")
+	}
+	for _, size := range []image.Point{{892, 600}, {900, 594}, {902, 602}, {900, 604}, {0, 603}, {901, 0}} {
+		if opts.matchesSize(size.X, size.Y) {
+			t.Fatalf("accepted %v", size)
+		}
+	}
+	info.Y++
+	if opts.matchesPreparedWindow(info) {
+		t.Fatal("relaxed position")
+	}
+	info.Y--
+	info.Active = false
+	if opts.matchesPreparedWindow(info) {
+		t.Fatal("relaxed focus")
+	}
+}
+
+func TestWindowLaunchRefusesMissingIdentity(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		m := &launchTestManager{}
+		missing := window.Info{Class: "app"}
+		if existing {
+			m.windows = []window.Info{missing}
+		}
+		session := pftest.New(nil, nil, m, nil)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		started := false
+		_, err := launchWindow(ctx, session, []string{"app"}, windowLaunchOptions{activate: true}, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+			started = true
+			m.windows = []window.Info{missing}
+			return launchedWindowProcess{}, nil
+		})
+		cancel()
+		session.Close()
+		if err == nil || !strings.Contains(err.Error(), "identity") || started == existing || len(m.calls) != 0 {
+			t.Fatalf("existing=%v, started=%v, calls=%v, error=%v", existing, started, m.calls, err)
+		}
+	}
+}
+
+type driftingLaunchManager struct{ *gridLaunchManager }
+
+func (m *driftingLaunchManager) MoveByID(ctx context.Context, id string, x, y int) error {
+	m.windows[0].W--
+	return m.launchTestManager.MoveByID(ctx, id, x, y)
+}
+
+func TestWindowLaunchLimitsRoundingToResize(t *testing.T) {
+	for _, tolerance := range []int{1, 3} {
+		synctest.Test(t, func(t *testing.T) {
+			m := &driftingLaunchManager{&gridLaunchManager{&launchTestManager{}}}
+			session := pftest.New(nil, nil, m, nil)
+			ctx, cancel := context.WithTimeout(t.Context(), 1300*time.Millisecond)
+			opts := windowLaunchOptions{size: true, w: 900, h: 600, position: true, x: 100, y: 50, sizeTolerance: tolerance}
+			_, err := launchWindow(ctx, session, []string{"xterm"}, opts, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+				m.windows = []window.Info{{NativeID: "new", Class: "XTerm"}}
+				return launchedWindowProcess{}, nil
+			})
+			cancel()
+			session.Close()
+			if !errors.Is(err, errLaunchGeometryUnsettled) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("tolerance %d: %v", tolerance, err)
+			}
+			if tolerance == 1 {
+				// The X11 grid would round by two, outside the explicit limit.
+				if !slices.Equal(m.calls, []string{"resize:new"}) || !strings.Contains(err.Error(), "900x600") || !strings.Contains(err.Error(), "898x600") {
+					t.Fatalf("grid exceeded limit: %v %v", m.calls, err)
+				}
+			} else if !slices.Equal(m.calls, []string{"resize:new", "move:new"}) || !strings.Contains(err.Error(), "897x600") {
+				t.Fatalf("size changed after move: %v %v", m.calls, err)
+			}
+		})
 	}
 }

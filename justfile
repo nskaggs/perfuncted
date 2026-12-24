@@ -189,11 +189,14 @@ test-capture DESKTOP MODE="smoke":
     PF_CAPTURE_RUN="$2" just test-native-desktop "$1"
 
 test-native-desktop MODE:
-    CGO_ENABLED=0 PF_TEST_DESKTOP="$1" go test -tags=nativedesktop ./integration/native -count=1 -v
+    CGO_ENABLED=0 PF_TEST_DESKTOP="$1" go test -tags=nativedesktop ./integration/native -run '^TestDesktop$' -count=1 -v
 
-# Check launch and placement in isolated Cinnamon X11 and Wayland sessions.
+# Exercise one or more window managers in isolated X11 and Wayland sessions.
+test-desktop-launch FILTER=".":
+    CGO_ENABLED=0 go test -tags=nativedesktop ./integration/native -run "^TestDesktopLaunch$/($1)" -count=1 -v
+
 test-cinnamon:
-    CGO_ENABLED=0 go test -tags=cinnamon ./integration/cinnamon -run '^TestCinnamonLaunch$' -count=1 -v
+    just test-desktop-launch Cinnamon
 
 # Run the shared integration suite in one display mode.
 test-integration-suite MODE:

@@ -155,6 +155,22 @@ func TestDesktop(t *testing.T) {
 	}
 }
 
+func startGNOME(t *testing.T) {
+	t.Helper()
+	const uuid = "perfuncted@nskaggs.github.io"
+	dst := filepath.Join(os.Getenv("XDG_DATA_HOME"), "gnome-shell/extensions", uuid)
+	if err := os.CopyFS(dst, os.DirFS("../../internal/gnomebridge/assets/"+uuid)); err != nil {
+		t.Fatal(err)
+	}
+	run(t, "gsettings", "set", "org.gnome.shell", "enabled-extensions", "['"+uuid+"']")
+	run(t, "gsettings", "set", "org.gnome.shell", "start-in-overview", "false")
+	run(t, "gsettings", "set", "org.gnome.desktop.interface", "enable-hot-corners", "true")
+	run(t, "gsettings", "set", "org.gnome.shell", "welcome-dialog-last-shown-version", "999.0")
+	home := os.Getenv("HOME")
+	start(t, "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/sys/class/drm", "--bind", home, home, "--die-with-parent", "--", "gnome-shell", "--headless", "--wayland", "--no-x11", "--virtual-monitor", "1024x768")
+	run(t, "gdbus", "wait", "--session", "--timeout", "12", "io.github.nskaggs.perfuncted.Gnome1")
+}
+
 func isolated(t *testing.T) {
 	pf := os.Getenv("PF_TEST_BINARY")
 	if pf == "" || os.Getenv("HOME") != os.Getenv("XDG_RUNTIME_DIR") || os.Getenv("DISPLAY") != "" || os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
@@ -165,18 +181,7 @@ func isolated(t *testing.T) {
 	var display string
 	switch desktop {
 	case "GNOME":
-		const uuid = "perfuncted@nskaggs.github.io"
-		dst := filepath.Join(os.Getenv("XDG_DATA_HOME"), "gnome-shell/extensions", uuid)
-		if err := os.CopyFS(dst, os.DirFS("../../internal/gnomebridge/assets/"+uuid)); err != nil {
-			t.Fatal(err)
-		}
-		run(t, "gsettings", "set", "org.gnome.shell", "enabled-extensions", "['"+uuid+"']")
-		run(t, "gsettings", "set", "org.gnome.shell", "start-in-overview", "false")
-		run(t, "gsettings", "set", "org.gnome.desktop.interface", "enable-hot-corners", "true")
-		run(t, "gsettings", "set", "org.gnome.shell", "welcome-dialog-last-shown-version", "999.0")
-		home := os.Getenv("HOME")
-		start(t, "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/sys/class/drm", "--bind", home, home, "--die-with-parent", "--", "gnome-shell", "--headless", "--wayland", "--no-x11", "--virtual-monitor", "1024x768")
-		run(t, "gdbus", "wait", "--session", "--timeout", "12", "io.github.nskaggs.perfuncted.Gnome1")
+		startGNOME(t)
 	case "KDE":
 		registerKWinCaptureFixture(t, pf)
 		display = kde(t)
@@ -184,7 +189,7 @@ func isolated(t *testing.T) {
 		if mode := os.Getenv("PF_CAPTURE_RUN"); strings.HasPrefix(mode, "multi-") || strings.HasPrefix(mode, "mixed-") {
 			t.Setenv("WLR_HEADLESS_OUTPUTS", "2")
 		}
-		sway(t)
+		sway(t, false)
 	case "managed":
 		t.Setenv("XDG_CURRENT_DESKTOP", "sway")
 		t.Setenv("PF_WHEEL", "1")
@@ -451,10 +456,15 @@ func reject(t *testing.T, pf, reason string, args ...string) {
 	}
 }
 
-func sway(t *testing.T) {
+func sway(t *testing.T, xwayland bool) {
+	x11 := "xwayland disable\n"
+	if xwayland {
+		// Only Sway knows which X server it allocated in the private session.
+		x11 = "xwayland force\nexec printenv DISPLAY > \"$XDG_RUNTIME_DIR/display\"\n"
+	}
 	dir := os.Getenv("XDG_RUNTIME_DIR")
 	config := filepath.Join(dir, "sway.conf")
-	if err := os.WriteFile(config, []byte("xwayland disable\noutput * resolution 1024x768\nfocus_follows_mouse no\nfor_window [app_id=\"^pf-\"] floating enable\n"), 0600); err != nil {
+	if err := os.WriteFile(config, []byte(x11+"output * resolution 1024x768\nfocus_follows_mouse no\nfor_window [app_id=\"^pf-\"] floating enable\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("WLR_BACKENDS", "headless")
@@ -471,6 +481,11 @@ func sway(t *testing.T) {
 		t.Setenv("WAYLAND_DISPLAY", filepath.Base(wl[0]))
 		return true
 	})
+	if xwayland {
+		path := filepath.Join(dir, "display")
+		wait(t, "Xwayland display", func() bool { return strings.HasSuffix(read(path), "\n") })
+		t.Setenv("DISPLAY", strings.TrimSpace(read(path)))
+	}
 }
 
 func wheel(t *testing.T, cli func(...string) string, log, path, marker string) {

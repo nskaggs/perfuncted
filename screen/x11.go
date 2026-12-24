@@ -110,7 +110,7 @@ func (b *X11Backend) CaptureWindowPixmap(ctx context.Context, stableID string) (
 	rootTree := tree.QueryTree(b.root)
 	var active x11.GetPropertyCookie
 	if b.activeAtom != xproto.AtomNone {
-		active = b.conn.GetProperty(false, b.root, b.activeAtom, xproto.AtomWindow, 0, 1)
+		active = b.conn.GetProperty(false, b.root, b.activeAtom, xproto.AtomWindow, 0, x11.ActiveWindowWords)
 	}
 	data, err := readTargetPixmap(frame, geometry)
 	if err != nil {
@@ -143,12 +143,11 @@ func readPixmapForeground(active x11.GetPropertyCookie, target xproto.Window) (b
 		return false, false
 	}
 	reply, err := active.Reply()
-	if err != nil || reply == nil || reply.Format != 32 || reply.BytesAfter != 0 || len(reply.Value) != 4 {
+	if err != nil {
 		return false, false
 	}
-	focused := xproto.Window(uint32(reply.Value[0]) | uint32(reply.Value[1])<<8 |
-		uint32(reply.Value[2])<<16 | uint32(reply.Value[3])<<24)
-	return focused == target, true
+	focused, known := x11.ActiveWindow(reply)
+	return known && focused == target, known
 }
 
 func (b *X11Backend) windowPixmapVisibility(ctx context.Context, tree windowTreeConnection, target xproto.Window, targetRect image.Rectangle, childTree, rootTree x11.QueryTreeCookie) WindowPixmapVisibility {

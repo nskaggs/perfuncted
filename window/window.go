@@ -173,9 +173,9 @@ type IDManager interface {
 	InfoByID(ctx context.Context, id string) (Info, error)
 }
 
-// StableID returns the stable backend identifier for info.
+// StableID returns the backend identifier, or "" if none was reported.
 func (info Info) StableID() string {
-	if info.NativeID != "" {
+	if info.NativeID != "" || info.ID == 0 {
 		return info.NativeID
 	}
 	return strconv.FormatUint(info.ID, 10)
