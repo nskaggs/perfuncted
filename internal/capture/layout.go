@@ -195,7 +195,7 @@ func ConvertPackedBGRA(dst, src []byte) {
 	}
 }
 
-// Reverse BGRA, shift away its old alpha, and make the pixel opaque.
+// Shift out the old alpha and insert opaque alpha before reversing the bytes.
 func opaqueRGBA(bgra uint32) uint32 {
-	return bits.ReverseBytes32(bgra)>>8 | 0xff000000
+	return bits.ReverseBytes32(bgra<<8 | 0xff)
 }
