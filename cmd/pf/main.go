@@ -523,7 +523,7 @@ func exactAccessibilityApps(args []string) bool {
 
 func fallbackCommandGroup(args []string) string {
 	group := exactCommandGroup(args)
-	if group == "window" {
+	if group == "window" && len(args) > 1 {
 		if windowStateActionFor(args[1]).apply != nil || args[1] == "active" || args[1] == "activate" {
 			group = "window " + args[1]
 		}
@@ -905,7 +905,7 @@ func canonicalX11WindowID(id string) bool {
 // Keep the complete tree for root flags, nested help topics, completion, docs, and unknown
 // groups so Cobra's discovery and error semantics are unchanged.
 func exactCommandGroup(args []string) string {
-	if len(args) < 2 {
+	if len(args) == 0 {
 		return ""
 	}
 	for _, arg := range args[1:] {

@@ -131,9 +131,9 @@ func TestScopedCommandTreePreservesGroupHelp(t *testing.T) {
 		"desktop", "session", "workflow", "run", "launch", "info",
 	} {
 		t.Run(group, func(t *testing.T) {
-			for _, flag := range []string{"--help", "-h"} {
-				if got := fallbackCommandGroup([]string{group, flag}); got != group {
-					t.Fatalf("%s %s selected group %q", group, flag, got)
+			for _, args := range [][]string{{group}, {group, "--help"}, {group, "-h"}} {
+				if got := fallbackCommandGroup(args); got != group {
+					t.Fatalf("%q selected group %q", args, got)
 				}
 			}
 			var full, scoped bytes.Buffer
