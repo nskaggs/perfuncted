@@ -8,6 +8,7 @@ import (
 	"image/draw"
 	"math"
 	"reflect"
+	"sync"
 	"sync/atomic"
 
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
@@ -46,10 +47,10 @@ type captureEvidence struct {
 }
 
 var captureFrameSequence atomic.Uint64
-var captureFrameNamespace = rand.Text()
+var captureFrameNamespace = sync.OnceValue(rand.Text)
 
 func captureWithProvenance(img image.Image, m CaptureProvenance) (Capture, error) {
-	m.FrameNamespace = captureFrameNamespace
+	m.FrameNamespace = captureFrameNamespace()
 	m.PixelBounds = img.Bounds()
 	if !m.valid() || !reflect.TypeOf(img).Comparable() {
 		return Capture{}, errCaptureMapping
