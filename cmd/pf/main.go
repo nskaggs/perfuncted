@@ -902,14 +902,14 @@ func canonicalX11WindowID(id string) bool {
 }
 
 // exactCommandGroup specializes group-first invocations and exact "help <group>".
-// Keep the complete tree for root flags, nested help, completion, docs, and unknown
+// Keep the complete tree for root flags, nested help topics, completion, docs, and unknown
 // groups so Cobra's discovery and error semantics are unchanged.
 func exactCommandGroup(args []string) string {
 	if len(args) < 2 {
 		return ""
 	}
 	for _, arg := range args[1:] {
-		if arg == "help" || len(args) > 2 && (arg == "--help" || arg == "-h") {
+		if arg == "help" {
 			return ""
 		}
 	}
