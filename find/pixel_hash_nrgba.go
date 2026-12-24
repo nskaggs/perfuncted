@@ -42,7 +42,8 @@ func pixelHashNRGBA(img *image.NRGBA, bounds image.Rectangle) uint32 {
 				}
 				// Match image/draw's NRGBA -> RGBA Src conversion, including
 				// its 16-bit expansion and truncation for partial alpha.
-				alpha := uint32(src[i]) * 0x101
+				a := uint32(src[i])
+				alpha := a<<8 | a
 				dst[i-3] = uint8(uint32(src[i-3]) * alpha / 0xff >> 8)
 				dst[i-2] = uint8(uint32(src[i-2]) * alpha / 0xff >> 8)
 				dst[i-1] = uint8(uint32(src[i-1]) * alpha / 0xff >> 8)
