@@ -65,7 +65,7 @@ func benchmarkX11InfoByID(b *testing.B, count int) {
 					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: ids[start:end], BytesAfter: uint32(len(ids) - end)})
 				case backend.atomNetActiveWindow:
 					activeRequests++
-					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: active})
+					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomWindow, Format: 32, Value: active})
 				case backend.atomNetWMName:
 					return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 8, Value: title})
 				default:
