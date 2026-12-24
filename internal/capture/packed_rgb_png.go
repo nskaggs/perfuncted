@@ -10,19 +10,12 @@ import (
 )
 
 func opaquePackedRows(ctx context.Context, pix []byte, stride, rowBytes, height int) (bool, error) {
-	const alphaMask = uint64(0xff000000ff000000)
 	for y := range height {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
 		data := pix[y*stride : y*stride+rowBytes]
-		for len(data) >= 8 {
-			if binary.LittleEndian.Uint64(data)&alphaMask != alphaMask {
-				return false, nil
-			}
-			data = data[8:]
-		}
-		if len(data) > 0 && data[3] != 255 {
+		if !OpaqueRGBA(data) {
 			return false, nil
 		}
 	}

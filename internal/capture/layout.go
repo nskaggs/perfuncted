@@ -2,6 +2,7 @@
 package capture
 
 import (
+	"encoding/binary"
 	"fmt"
 	"image"
 	"math"
@@ -155,4 +156,24 @@ func ScaleOffset(offset, sourceSpan, destinationSpan uint64) uint64 {
 	high, low := bits.Mul64(offset, destinationSpan)
 	quotient, _ := bits.Div64(high, low, sourceSpan)
 	return quotient
+}
+
+// OpaqueRGBA reports whether every alpha byte in a row of whole RGBA or NRGBA pixels is 255.
+func OpaqueRGBA(pixels []byte) bool {
+	const alphaMask = 0xff000000ff000000
+	for len(pixels) >= 32 {
+		a := binary.LittleEndian.Uint64(pixels) & binary.LittleEndian.Uint64(pixels[8:])
+		b := binary.LittleEndian.Uint64(pixels[16:]) & binary.LittleEndian.Uint64(pixels[24:])
+		if a&b&alphaMask != alphaMask {
+			return false
+		}
+		pixels = pixels[32:]
+	}
+	for len(pixels) >= 8 {
+		if binary.LittleEndian.Uint64(pixels)&alphaMask != alphaMask {
+			return false
+		}
+		pixels = pixels[8:]
+	}
+	return len(pixels) == 0 || pixels[3] == 255
 }

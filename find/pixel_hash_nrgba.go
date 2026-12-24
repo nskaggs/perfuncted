@@ -1,9 +1,10 @@
 package find
 
 import (
-	"encoding/binary"
 	"hash/crc32"
 	"image"
+
+	"github.com/nskaggs/perfuncted/v2/internal/capture"
 )
 
 // pixelHashNRGBA preserves draw.Draw's premultiplied RGBA byte stream without
@@ -25,7 +26,7 @@ func pixelHashNRGBA(img *image.NRGBA, bounds image.Rectangle) uint32 {
 		row := img.Pix[start : start+rowBytes]
 		for offset := 0; offset < len(row); offset += chunkBytes {
 			src := row[offset : offset+min(chunkBytes, len(row)-offset)]
-			if opaqueNRGBAChunk(src) {
+			if capture.OpaqueRGBA(src) {
 				sum = crc32.Update(sum, crc32.IEEETable, src)
 				continue
 			}
@@ -49,24 +50,4 @@ func pixelHashNRGBA(img *image.NRGBA, bounds image.Rectangle) uint32 {
 		}
 	}
 	return sum
-}
-
-// Each alpha byte must have every bit set. The input contains whole pixels only.
-func opaqueNRGBAChunk(pixels []byte) bool {
-	const alphaMask = 0xff000000ff000000
-	for len(pixels) >= 32 {
-		a := binary.LittleEndian.Uint64(pixels) & binary.LittleEndian.Uint64(pixels[8:])
-		b := binary.LittleEndian.Uint64(pixels[16:]) & binary.LittleEndian.Uint64(pixels[24:])
-		if a&b&alphaMask != alphaMask {
-			return false
-		}
-		pixels = pixels[32:]
-	}
-	for len(pixels) >= 8 {
-		if binary.LittleEndian.Uint64(pixels)&alphaMask != alphaMask {
-			return false
-		}
-		pixels = pixels[8:]
-	}
-	return len(pixels) == 0 || pixels[3] == 255
 }
