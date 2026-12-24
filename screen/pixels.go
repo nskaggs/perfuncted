@@ -81,12 +81,8 @@ func decodeBGRAInto(data []byte, w, h, stride int, buffer *[]byte) *image.RGBA {
 		if srcStart >= len(data) {
 			break
 		}
-		srcEnd := len(data)
-		if rowBytes <= len(data)-srcStart {
-			srcEnd = srcStart + rowBytes
-		}
 		dstOff := row * img.Stride
-		copyBGRA(img.Pix[dstOff:dstOff+rowBytes], data[srcStart:srcEnd])
+		decodeBGRARow(img.Pix[dstOff:dstOff+rowBytes], data[srcStart:])
 	}
 	return img
 }
@@ -129,12 +125,8 @@ func decodeBGRARectInto(data []byte, w, h, stride int, rect image.Rectangle, buf
 		if srcStart >= len(data) {
 			break
 		}
-		srcEnd := len(data)
-		if rowBytes <= len(data)-srcStart {
-			srcEnd = srcStart + rowBytes
-		}
 		dstOff := y * out.Stride
-		copyBGRA(out.Pix[dstOff:dstOff+rowBytes], data[srcStart:srcEnd])
+		decodeBGRARow(out.Pix[dstOff:dstOff+rowBytes], data[srcStart:])
 	}
 	return out
 }
@@ -155,6 +147,16 @@ func safePixelRowBytes(width int) (int, bool) {
 		return 0, false
 	}
 	return width * 4, true
+}
+
+// Capture buffers are separate from the transport. Convert complete rows
+// directly and leave any missing pixels in a truncated row untouched.
+func decodeBGRARow(dst, src []byte) {
+	if len(src) >= len(dst) {
+		convertPackedBGRA(dst, src[:len(dst)])
+		return
+	}
+	copyBGRA(dst, src)
 }
 
 func copyBGRA(dst, src []byte) {
