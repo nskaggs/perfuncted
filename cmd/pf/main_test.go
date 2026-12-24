@@ -125,8 +125,17 @@ func TestVersionFlagAndArgumentFormsKeepRootSemantics(t *testing.T) {
 }
 
 func TestScopedCommandTreePreservesGroupHelp(t *testing.T) {
-	for _, group := range []string{"input", "screen", "window", "clipboard", "find", "output", "a11y", "desktop", "session", "workflow", "run", "launch", "info"} {
+	for _, group := range []string{
+		"input", "key", "move", "click", "drag", "scroll", "cursor", "type", "paste",
+		"screen", "screenshot", "wait", "window", "clipboard", "find", "output", "a11y",
+		"desktop", "session", "workflow", "run", "launch", "info",
+	} {
 		t.Run(group, func(t *testing.T) {
+			for _, flag := range []string{"--help", "-h"} {
+				if got := fallbackCommandGroup([]string{group, flag}); got != group {
+					t.Fatalf("%s %s selected group %q", group, flag, got)
+				}
+			}
 			var full, scoped bytes.Buffer
 			a := newRootCmd(defaultOpenPFFactory)
 			b := newRootCmdForGroup(defaultOpenPFFactory, group)

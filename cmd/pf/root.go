@@ -204,7 +204,7 @@ func traceEnvironment() (bool, time.Duration) {
 
 // newRootCmdForGroup builds the same command tree for the selected exact
 // command path without allocating unrelated command flags. Discovery,
-// help, completion, documentation and ambiguous invocations use the full tree.
+// root help, completion, documentation and ambiguous invocations use the full tree.
 func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Command {
 	cfg := cliEnvironmentConfig()
 
