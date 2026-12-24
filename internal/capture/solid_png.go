@@ -94,43 +94,49 @@ func encodeSolidPNG(ctx context.Context, dst io.Writer, bounds image.Rectangle, 
 		return err
 	}
 	const depth, indexedColor = 1, 3
-	if err := writePNGHeader(dst, bounds.Dx(), bounds.Dy(), depth, indexedColor); err != nil {
+	w := pngWriter{dst: dst}
+	if err := w.writeHeader(bounds.Dx(), bounds.Dy(), depth, indexedColor); err != nil {
 		return err
 	}
-	if err := writePNGChunk(dst, "PLTE", color[:]); err != nil {
+	if err := w.writeChunk("PLTE", color[:]); err != nil {
 		return err
 	}
-	if err := writePNGChunk(dst, "IDAT", compressed.Bytes()); err != nil {
+	if err := w.writeChunk("IDAT", compressed.Bytes()); err != nil {
 		return err
 	}
-	return writePNGChunk(dst, "IEND", nil)
+	return w.writeChunk("IEND", nil)
 }
 
-func writePNGHeader(dst io.Writer, width, height int, depth, colorType byte) error {
-	if _, err := io.WriteString(dst, "\x89PNG\r\n\x1a\n"); err != nil {
+type pngWriter struct {
+	dst    io.Writer
+	header [8]byte
+}
+
+func (w *pngWriter) writeHeader(width, height int, depth, colorType byte) error {
+	if _, err := io.WriteString(w.dst, "\x89PNG\r\n\x1a\n"); err != nil {
 		return err
 	}
 	var header [13]byte
 	binary.BigEndian.PutUint32(header[:4], uint32(width))
 	binary.BigEndian.PutUint32(header[4:8], uint32(height))
 	header[8], header[9] = depth, colorType
-	return writePNGChunk(dst, "IHDR", header[:])
+	return w.writeChunk("IHDR", header[:])
 }
 
-func writePNGChunk(dst io.Writer, kind string, payload []byte) error {
-	var header [8]byte
+func (w *pngWriter) writeChunk(kind string, payload []byte) error {
+	header := &w.header
 	binary.BigEndian.PutUint32(header[:4], uint32(len(payload)))
 	copy(header[4:], kind)
-	if _, err := dst.Write(header[:]); err != nil {
+	if _, err := w.dst.Write(header[:]); err != nil {
 		return err
 	}
-	if _, err := dst.Write(payload); err != nil {
+	if _, err := w.dst.Write(payload); err != nil {
 		return err
 	}
 	checksum := crc32.Update(crc32.ChecksumIEEE(header[4:]), crc32.IEEETable, payload)
 	footer := header[:4]
 	binary.BigEndian.PutUint32(footer, checksum)
-	_, err := dst.Write(footer)
+	_, err := w.dst.Write(footer)
 	return err
 }
 

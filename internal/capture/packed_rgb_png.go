@@ -22,20 +22,18 @@ func opaquePackedRows(ctx context.Context, pix []byte, stride, rowBytes, height 
 	return true, nil
 }
 
-type pngIDATWriter struct{ dst io.Writer }
-
 var pngIDATBuffers sync.Pool
 
 func pngIDATBuffer(dst io.Writer) *bufio.Writer {
 	if data, ok := pngIDATBuffers.Get().(*bufio.Writer); ok {
-		data.Reset(pngIDATWriter{dst})
+		data.Reset(dst)
 		return data
 	}
-	return bufio.NewWriterSize(pngIDATWriter{dst}, 32<<10)
+	return bufio.NewWriterSize(dst, 32<<10)
 }
 
-func (w pngIDATWriter) Write(p []byte) (int, error) {
-	if err := writePNGChunk(w.dst, "IDAT", p); err != nil {
+func (w *pngWriter) Write(p []byte) (int, error) {
+	if err := w.writeChunk("IDAT", p); err != nil {
 		return 0, err
 	}
 	return len(p), nil
@@ -43,10 +41,11 @@ func (w pngIDATWriter) Write(p []byte) (int, error) {
 
 func encodePackedRGBPNG(ctx context.Context, dst io.Writer, width, height, stride int, pix []byte) error {
 	const depth, trueColor = 8, 2
-	if err := writePNGHeader(dst, width, height, depth, trueColor); err != nil {
+	w := pngWriter{dst: dst}
+	if err := w.writeHeader(width, height, depth, trueColor); err != nil {
 		return err
 	}
-	data := pngIDATBuffer(dst)
+	data := pngIDATBuffer(&w)
 	z, err := pngCompressor(data)
 	if err != nil {
 		return err
@@ -115,7 +114,7 @@ func encodePackedRGBPNG(ctx context.Context, dst io.Writer, width, height, strid
 	}
 	data.Reset(io.Discard)
 	pngIDATBuffers.Put(data)
-	return writePNGChunk(dst, "IEND", nil)
+	return w.writeChunk("IEND", nil)
 }
 
 func predictPaeth(left, up, upperLeft byte) byte {
