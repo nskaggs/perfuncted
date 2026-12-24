@@ -128,9 +128,9 @@ func writePNGChunk(dst io.Writer, kind string, payload []byte) error {
 		return err
 	}
 	checksum := crc32.Update(crc32.ChecksumIEEE(header[4:]), crc32.IEEETable, payload)
-	var footer [4]byte
-	binary.BigEndian.PutUint32(footer[:], checksum)
-	_, err := dst.Write(footer[:])
+	footer := header[:4]
+	binary.BigEndian.PutUint32(footer, checksum)
+	_, err := dst.Write(footer)
 	return err
 }
 
