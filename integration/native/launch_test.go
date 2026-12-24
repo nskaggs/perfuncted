@@ -191,20 +191,30 @@ func (s launchDesktop) check(t *testing.T) {
 		if s.wm == "cinnamon" {
 			w, h = 1600, 900
 		}
-		first = checkPlacement(t, pf, app, w, h, 0)
+		first = checkPlacement(t, pf, app, w, h)
 	})
 	if s.wayland {
-		t.Run("terminal-cells", func(t *testing.T) { checkPlacement(t, pf, []string{"foot", "--title=Grid"}, 901, 603, 24) })
 		t.Run("terminal-pixels", func(t *testing.T) {
-			terminal = checkPlacement(t, pf, []string{"foot", "--override=resize-by-cells=no", "--title=Pixels"}, 901, 603, 0)
+			terminal = checkPlacement(t, pf, []string{"foot", "--override=resize-by-cells=no", "--title=Pixels"}, 901, 603)
 		})
 	} else {
 		t.Run("Xterm", func(t *testing.T) {
-			terminal = checkPlacement(t, pf, []string{"xterm", "-fn", "fixed", "-T", "Grid"}, 900, 600, 0)
+			terminal = checkPlacement(t, pf, []string{"xterm", "-fn", "fixed", "-T", "Grid"}, 900, 600)
 		})
 	}
 	if !t.Failed() {
 		t.Run("retarget", func(t *testing.T) { checkPriorWindow(t, pf, first, terminal) })
+	}
+	if s.name == "Sway" {
+		t.Run("size-limit", func(t *testing.T) {
+			// A compositor cap can look exactly like a terminal rounding to cells.
+			run(t, "swaymsg", "floating_maximum_size 898 x 599")
+			out, err := exec.CommandContext(t.Context(), pf, "launch", "--timeout", "4s", "--w", "901", "--h", "603",
+				"--", "foot", "--override=resize-by-cells=no", "--title=Capped").CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "requested 901x603, observed 898x599") || strings.Contains(string(out), "foot.ini") {
+				t.Fatalf("unexpected result for a capped window: %v %s", err, out)
+			}
+		})
 	}
 }
 
@@ -248,12 +258,9 @@ func launchList(t *testing.T, pf string) []window.Info {
 	return windows
 }
 
-func checkPlacement(t *testing.T, pf string, app []string, w, h, tolerance int) window.Info {
+func checkPlacement(t *testing.T, pf string, app []string, w, h int) window.Info {
 	t.Helper()
 	args := []string{pf, "launch", "--timeout", "10s", "--json", "--activate", "--x", "100", "--y", "50", "--w", fmt.Sprint(w), "--h", fmt.Sprint(h)}
-	if tolerance > 0 {
-		args = append(args, "--size-tolerance", fmt.Sprint(tolerance))
-	}
 	var launched struct {
 		ID     string
 		Window window.Info
@@ -268,7 +275,7 @@ func checkPlacement(t *testing.T, pf string, app []string, w, h, tolerance int) 
 	if !strings.EqualFold(got.Class, app[0]) && !strings.EqualFold(got.AppID, app[0]) {
 		t.Fatalf("unexpected app: %+v", got)
 	}
-	dw, dh := tolerance, tolerance
+	dw, dh := 0, 0
 	if app[0] == "xterm" {
 		dw, dh = 5, 12
 	}

@@ -62,17 +62,17 @@ pf screenshot --out screenshot.png
 On Cinnamon, try `pf launch --x 100 --y 50 --w 1600 --h 900 --activate -- nemo --no-desktop "$HOME"`.
 Cinnamon Wayland requires the running shell to expose `org.Cinnamon.Eval`.
 
-Some terminals round down to whole cells. On X11, `pf launch` accounts for
-resize increments the window reports. For a terminal like foot on Wayland,
-you can allow a shortfall of up to 24 logical pixels in each dimension.
+By default, `pf launch` verifies the requested size exactly. On X11, if a
+window reports resize increments, `pf` also accepts the size rounded down
+to the nearest increment. Use `--json` to see the actual size.
+
+On Wayland, foot can round floating windows down to whole cells. For exact
+sizes, set `resize-by-cells=no` under `[main]` in `foot.ini`, or try it
+for one launch.
 
 ```sh
-pf launch --w 901 --h 603 --size-tolerance 24 --json -- foot
+pf launch --w 901 --h 603 --json -- foot --override=resize-by-cells=no
 ```
-
-Use `--json` to see the actual size. For an exact size with foot, omit
-`--size-tolerance 24` and pass `--override=resize-by-cells=no` after `foot`.
-Position and focus checks stay exact.
 
 Explore more [examples](https://perfuncted.com/#capabilities), or use
 `pf --help` to discover the commands.
