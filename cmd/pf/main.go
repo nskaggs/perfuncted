@@ -901,7 +901,7 @@ func canonicalX11WindowID(id string) bool {
 	return err == nil && xid > 0 && id == strconv.FormatUint(xid, 10)
 }
 
-// exactCommandGroup only specializes an unambiguous group-first invocation.
+// exactCommandGroup specializes group-first invocations and exact "help <group>".
 // Keep the complete tree for root flags, nested help, completion, docs, and unknown
 // groups so Cobra's discovery and error semantics are unchanged.
 func exactCommandGroup(args []string) string {
@@ -913,12 +913,16 @@ func exactCommandGroup(args []string) string {
 			return ""
 		}
 	}
-	if isInputCommandGroup(args[0]) {
-		return args[0]
+	group := args[0]
+	if group == "help" && len(args) == 2 {
+		group = args[1]
 	}
-	switch args[0] {
+	if isInputCommandGroup(group) {
+		return group
+	}
+	switch group {
 	case "screen", "screenshot", "wait", "window", "desktop", "output", "find", "clipboard", "a11y", "session", "workflow", "run", "launch", "info", "type", "paste":
-		return args[0]
+		return group
 	default:
 		return ""
 	}
