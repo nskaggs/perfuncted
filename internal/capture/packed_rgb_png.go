@@ -3,7 +3,6 @@ package capture
 import (
 	"bufio"
 	"bytes"
-	"compress/zlib"
 	"context"
 	"encoding/binary"
 	"io"
@@ -37,7 +36,7 @@ func encodePackedRGBPNG(ctx context.Context, dst io.Writer, width, height, strid
 		return err
 	}
 	data := bufio.NewWriterSize(pngIDATWriter{dst}, 32<<10)
-	z, err := zlib.NewWriterLevel(data, zlib.BestSpeed)
+	z, err := pngCompressor(data)
 	if err != nil {
 		return err
 	}
@@ -97,7 +96,7 @@ func encodePackedRGBPNG(ctx context.Context, dst io.Writer, width, height, strid
 		}
 		previous = source
 	}
-	if err := z.Close(); err != nil {
+	if err := closePNGCompressor(z); err != nil {
 		return err
 	}
 	if err := data.Flush(); err != nil {

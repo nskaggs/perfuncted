@@ -8,7 +8,28 @@ import (
 	"hash/crc32"
 	"image"
 	"io"
+	"sync"
 )
+
+var pngCompressors sync.Pool
+
+func pngCompressor(dst io.Writer) (*zlib.Writer, error) {
+	if z, ok := pngCompressors.Get().(*zlib.Writer); ok {
+		z.Reset(dst)
+		return z, nil
+	}
+	return zlib.NewWriterLevel(dst, zlib.BestSpeed)
+}
+
+func closePNGCompressor(z *zlib.Writer) error {
+	if err := z.Close(); err != nil {
+		return err
+	}
+	// Detach the output buffer and its caller before retaining the compressor.
+	z.Reset(io.Discard)
+	pngCompressors.Put(z)
+	return nil
+}
 
 // TryEncodeFastPNG encodes large, opaque packed frames. It returns false
 // without writing when the caller should use the general encoder.
@@ -56,7 +77,7 @@ func TryEncodeFastPNG(ctx context.Context, dst io.Writer, img image.Image) (bool
 // same packed row for every scanline instead of building each row pixel by pixel.
 func encodeSolidPNG(ctx context.Context, dst io.Writer, bounds image.Rectangle, color *[3]byte) error {
 	var compressed bytes.Buffer
-	z, err := zlib.NewWriterLevel(&compressed, zlib.BestSpeed)
+	z, err := pngCompressor(&compressed)
 	if err != nil {
 		return err
 	}
@@ -69,7 +90,7 @@ func encodeSolidPNG(ctx context.Context, dst io.Writer, bounds image.Rectangle, 
 			return err
 		}
 	}
-	if err := z.Close(); err != nil {
+	if err := closePNGCompressor(z); err != nil {
 		return err
 	}
 	const depth, indexedColor = 1, 3
