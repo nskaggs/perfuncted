@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -28,7 +29,9 @@ func NewSeatObserver(socket string) io.Writer {
 	return &SeatObserver{path: socket}
 }
 
-var seatFocus = regexp.MustCompile(`^\[[0-9.: ]+\] +-> wl_(pointer|keyboard)[#@][0-9]+\.(enter|leave)\(([0-9]+), wl_surface[#@][0-9]+[,)]`)
+var seatFocus = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^\[[0-9.: ]+\] +-> wl_(pointer|keyboard)[#@][0-9]+\.(enter|leave)\(([0-9]+), wl_surface[#@][0-9]+[,)]`)
+})
 
 func (o *SeatObserver) Write(p []byte) (int, error) {
 	n := len(p)
@@ -41,7 +44,7 @@ func (o *SeatObserver) Write(p []byte) (int, error) {
 			o.line = append(o.line, part...)
 		}
 		if complete {
-			if m := seatFocus.FindSubmatch(o.line); !o.overflow && m != nil {
+			if m := seatFocus().FindSubmatch(o.line); !o.overflow && m != nil {
 				path := o.path + "." + string(m[1])
 				if bytes.Equal(m[2], []byte("leave")) {
 					_ = os.Remove(path)
