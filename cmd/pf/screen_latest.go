@@ -60,29 +60,41 @@ func latestCmd(open sessionOpener) *cobra.Command {
 	return cmd
 }
 
+func openLatestPipe(out io.Writer) (*os.File, error) {
+	file, ok := out.(*os.File)
+	if !ok {
+		return nil, nil
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeNamedPipe == 0 {
+		return nil, nil
+	}
+	return inputSessionFile(file, unix.O_WRONLY)
+}
+
 func writeLatest(ctx context.Context, out io.Writer, next func(context.Context) (perfuncted.LatestFrame, error), pixels bool) error {
-	var pipe *os.File
-	if file, ok := out.(*os.File); ok {
-		info, err := file.Stat()
-		if err != nil {
-			return err
-		}
-		if info.Mode()&os.ModeNamedPipe != 0 {
-			pipe, err = inputSessionFile(file, unix.O_WRONLY)
-			if err != nil {
-				return err
-			}
-			defer pipe.Close()
-			out = pipe
-		}
+	pipe, err := openLatestPipe(out)
+	if err != nil {
+		return err
+	}
+	if pipe != nil {
+		defer pipe.Close()
+		out = pipe
 	}
 	enc := newCLIJSONEncoder(out)
+	var buf *watchPNGWriter
+	if pixels {
+		buf = &watchPNGWriter{limit: watchPixelFrameLimit * 3 / 4}
+	}
 	for {
 		frame, err := next(ctx)
 		var png []byte
-		if err == nil && pixels {
-			buf := watchPNGWriter{limit: watchPixelFrameLimit * 3 / 4}
-			err = capture.EncodePNG(ctx, &buf, frame.Image)
+		if err == nil && buf != nil {
+			buf.buf.Reset()
+			err = capture.EncodePNG(ctx, buf, frame.Image)
 			png = buf.buf.Bytes()
 		}
 		if pipe != nil {
