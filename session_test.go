@@ -1268,8 +1268,8 @@ func TestManagedSwayRejectsStartupWhenEitherRuntimeSocketIsMissing(t *testing.T)
 
 			binDir := t.TempDir()
 			fakeSway := filepath.Join(binDir, "sway")
-			body := "#!/bin/sh\nexec python3 -c 'import os,socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(os.path.join(os.environ[\"XDG_RUNTIME_DIR\"], sys.argv[1])); s.listen(1); time.sleep(30)' "
-			if err := os.WriteFile(fakeSway, []byte(body+readySocket+"\n"), 0700); err != nil {
+			body := "#!/bin/sh\n" + startupSocketCommand(t, readySocket) + "\n"
+			if err := os.WriteFile(fakeSway, []byte(body), 0700); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -3385,45 +3385,48 @@ func TestWindowWaitClosedHonorsStableIdentityAndWaiterCancellation(t *testing.T)
 	}
 }
 
+// Re-exec the test binary so the managed child itself owns the ready sockets.
+func startupSocketCommand(t *testing.T, names ...string) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "exec '" + strings.ReplaceAll(exe, "'", "'\\''") + "' -test.run=^TestStartupSocketChild$ -- " + strings.Join(names, " ")
+}
+
+func TestStartupSocketChild(t *testing.T) {
+	if len(os.Args) < 4 || os.Args[1] != "-test.run=^TestStartupSocketChild$" || os.Args[2] != "--" {
+		return
+	}
+	for _, name := range os.Args[3:] {
+		listener, err := net.Listen("unix", filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+	}
+	time.Sleep(30 * time.Second)
+}
+
 func installNestedStartupHelpers(t *testing.T) string {
 	t.Helper()
 
 	runtimeRoot := prepareHeadlessHelpers(t, false)
 	bin := filepath.Join(runtimeRoot, "bin")
-	dbusScript := filepath.Join(runtimeRoot, "synthetic-dbus.py")
-	swayScript := filepath.Join(runtimeRoot, "synthetic-sway.py")
 	for path, contents := range map[string]string{
-		dbusScript: "import os, signal, socket\n" +
-			"listener = socket.socket(socket.AF_UNIX)\n" +
-			"listener.bind(os.path.join(os.environ['XDG_RUNTIME_DIR'], 'bus'))\n" +
-			"listener.listen(1)\n" +
-			"signal.pause()\n",
-		swayScript: "import os, signal, socket\n" +
-			"listeners = []\n" +
-			"for name in ('wayland-1', 'sway-ipc.synthetic.sock'):\n" +
-			"    listener = socket.socket(socket.AF_UNIX)\n" +
-			"    listener.bind(os.path.join(os.environ['XDG_RUNTIME_DIR'], name))\n" +
-			"    listener.listen(1)\n" +
-			"    listeners.append(listener)\n" +
-			"signal.pause()\n",
-		filepath.Join(bin, "dbus-daemon"): "#!/bin/sh\nset -eu\nexec python3 \"$PF_SYNTH_DBUS_HELPER\"\n",
+		filepath.Join(bin, "dbus-daemon"): "#!/bin/sh\n" + startupSocketCommand(t, "bus") + "\n",
 		filepath.Join(bin, "sway"): "#!/bin/sh\nset -eu\n" +
 			"test \"$WAYLAND_DISPLAY\" = \"$PF_EXPECTED_HOST_WAYLAND\"\n" +
 			"test \"$WLR_BACKENDS\" = wayland\n" +
 			"test \"$WLR_RENDERER\" = pixman\n" +
-			"exec python3 \"$PF_SYNTH_SWAY_HELPER\"\n",
-		filepath.Join(bin, "wl-paste"): "#!/bin/sh\nset -eu\nexec python3 -c 'import signal; signal.pause()'\n",
+			startupSocketCommand(t, "wayland-1", "sway-ipc.synthetic.sock") + "\n",
+		filepath.Join(bin, "wl-paste"): "#!/bin/sh\nexec /bin/sleep 30\n",
 	} {
-		mode := os.FileMode(0o600)
-		if strings.HasPrefix(contents, "#!/") {
-			mode = 0o700
-		}
-		if err := os.WriteFile(path, []byte(contents), mode); err != nil {
+		if err := os.WriteFile(path, []byte(contents), 0o700); err != nil {
 			t.Fatalf("write nested startup helper %q: %v", path, err)
 		}
 	}
-	t.Setenv("PF_SYNTH_DBUS_HELPER", dbusScript)
-	t.Setenv("PF_SYNTH_SWAY_HELPER", swayScript)
 	return runtimeRoot
 }
 
@@ -5004,9 +5007,8 @@ func prepareHeadlessHelpers(t *testing.T, ready bool) string {
 	if ready {
 		// Synthetic helpers must create real UNIX sockets: production startup
 		// correctly rejects files and symlinks masquerading as IPC readiness.
-		dbusBody = "exec python3 -c 'import os,socket,time; s=socket.socket(socket.AF_UNIX); s.bind(os.environ[\"XDG_RUNTIME_DIR\"] + \"/bus\"); s.listen(1); time.sleep(30)'"
-		swayBody = "exec python3 -c 'import os,socket,time; a=socket.socket(socket.AF_UNIX); b=socket.socket(socket.AF_UNIX); a.bind(os.environ[\"XDG_RUNTIME_DIR\"] + \"/wayland-1\"); a.listen(1); b.bind(os.environ[\"XDG_RUNTIME_DIR\"] + \"/sway-ipc.synthetic.sock\"); b.listen(1); time.sleep(30)'"
-
+		dbusBody = startupSocketCommand(t, "bus")
+		swayBody = startupSocketCommand(t, "wayland-1", "sway-ipc.synthetic.sock")
 	}
 	for name, body := range map[string]string{
 		"dbus-daemon": dbusBody,

@@ -6,7 +6,7 @@ if [[ "$(printenv PF_KDE_PRIVATE_SESSION || echo 0)" != 1 ]]; then
 fi
 PF_BIN=$PF_KDE_CLI_BINARY
 [[ "$PF_BIN" = /* && -x "$PF_BIN" ]] || { echo "PF_KDE_CLI_BINARY needs an executable absolute path" >&2; exit 2; }
-for tool in kwin_wayland foot python3 busctl; do command -v "$tool" >/dev/null || exit 2; done
+for tool in kwin_wayland foot go busctl; do command -v "$tool" >/dev/null || exit 2; done
 workdir=$(mktemp -d /var/tmp/pf-kde-e2e.XXXXXX)
 runtime=$(mktemp -d /tmp/pf-kde.XXXXXX)
 chmod 700 "$runtime"
@@ -28,6 +28,8 @@ cleanup() {
   rm -rf -- "$workdir" "$runtime"
 }
 trap cleanup EXIT
+go build -o "$workdir/check" ./scripts/check_kde
+check() { (cd "$workdir" && ./check "$@"); }
 
 export XDG_RUNTIME_DIR="$runtime" XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland
 export WAYLAND_DISPLAY=wayland-pf-acceptance
@@ -36,7 +38,6 @@ mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 unset DISPLAY XAUTHORITY
 if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
   command -v kbuildsycoca6 >/dev/null
-  python3 -c 'from PIL import Image'
   # A minimal headless KWin installation may not provide applications.menu.
   # KApplicationTrader resolves restricted interfaces through the service
   # registry, so give this private desktop a deterministic application menu.
@@ -71,13 +72,7 @@ state() { "$PF_BIN" window list --json > "$workdir/windows.json" 2> "$workdir/er
 expect_state() {
   local key=$1 want=$2
   for _ in $(seq 1 60); do
-    if state && python3 -c '
-import json,sys
-rows=json.load(open(sys.argv[1]))
-matches=[w for w in rows if w["Title"]=="pf-kde-acceptance"]
-expected={"true":True,"false":False}.get(sys.argv[3],sys.argv[3])
-assert len(matches)==1 and matches[0].get(sys.argv[2])==expected
-' "$workdir/windows.json" "$key" "$want" 2>/dev/null; then return; fi
+    if state && check state "$key" "$want" 2>/dev/null; then return; fi
     sleep .15
   done
   echo "Window never attained $key=$want" >&2
@@ -97,15 +92,10 @@ if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
   echo "PASS: unregistered binary refused without publishing pixels"
 fi
 "$PF_BIN" info --json > "$workdir/info.json"
-python3 -c '
-import json,sys
-r=json.load(open(sys.argv[1]))
-assert "KDE" in r["compositor"] and "Wayland" in r["compositor"]
-assert r["capabilities"]["windows"]["supported"]
-' "$workdir/info.json"
+check info
 if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
   PF_SCREEN_BACKEND=kwin-shot2 "$PF_BIN" info --json > "$workdir/kwin-info.json"
-  python3 -c 'import json,sys;s=json.load(open(sys.argv[1]))["capabilities"]["screen"];assert s["supported"] and "background-capture" in s["operations"], s' "$workdir/kwin-info.json"
+  check screen
 fi
 echo "PASS: genuine KDE Wayland window discovery and capabilities"
 
@@ -130,7 +120,8 @@ expect_state Fullscreen true
 expect_state Fullscreen false
 echo "PASS: keep-above/below, fullscreen and unfullscreen"
 
-if python3 -c 'import json,sys;w=json.load(open(sys.argv[1]))[0];assert not w["Shadeable"]' "$workdir/windows.json"; then
+shadeable=$(check shadeable)
+if [[ "$shadeable" == false ]]; then
   if "$PF_BIN" window shade --window pf-kde-acceptance on > "$workdir/shade-out" 2> "$workdir/shade-err"; then
     echo "Disallowed native Wayland shading falsely succeeded" >&2; exit 1
   fi
@@ -154,12 +145,12 @@ echo "PASS: real KWin custom tile assignment and floating restore"
 "$PF_BIN" desktop list --json > "$workdir/desktops.json"
 busctl --user call org.kde.KWin /VirtualDesktopManager org.kde.KWin.VirtualDesktopManager createDesktop us 1 "PF Acceptance"
 "$PF_BIN" desktop list --json > "$workdir/desktops.json"
-new_id=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));ids=[x["id"] for x in d if x["name"]=="PF Acceptance"];assert len(ids)==1;print(ids[0])' "$workdir/desktops.json")
+new_id=$(check desktop)
 "$PF_BIN" window set-desktop --window pf-kde-acceptance "$new_id"
 expect_state DesktopIDs "$new_id"
 "$PF_BIN" desktop switch "$new_id"
 "$PF_BIN" desktop list --json > "$workdir/desktops.json"
-python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));assert any(x["id"]==sys.argv[2] and x["current"] for x in d)' "$workdir/desktops.json" "$new_id"
+check current "$new_id"
 "$PF_BIN" window activate --window pf-kde-acceptance --verify --verify-timeout 5s
 echo "PASS: virtual desktop creation, assignment, switch and focus"
 
@@ -174,12 +165,13 @@ if "$PF_BIN" window set-desktop --window pf-kde-acceptance "$bad_id" > "$workdir
 fi
 expect_state DesktopIDs "$new_id"
 "$PF_BIN" desktop list --json > "$workdir/desktops.json"
-python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));assert any(x["id"]==sys.argv[2] and x["current"] for x in d)' "$workdir/desktops.json" "$new_id"
+check current "$new_id"
 echo "PASS: invalid desktop IDs cannot alter window placement or active desktop"
 
 cursor=$("$PF_BIN" cursor --compositor)
 [[ "$cursor" =~ ^-?[0-9]+,-?[0-9]+$ ]] || exit 1
-if python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["capabilities"]["input"]["supported"]' "$workdir/info.json" 2>/dev/null; then
+input_supported=$(check input)
+if [[ "$input_supported" == true ]]; then
   input_cursor=$("$PF_BIN" cursor)
   [[ "$cursor" == "$input_cursor" ]] || { echo "KWin cursor vs cursor mismatch" >&2; exit 1; }
   if "$PF_BIN" move --dx 6 --dy 4 > "$workdir/move-out" 2> "$workdir/move-err"; then
@@ -203,9 +195,7 @@ if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
   foot_pid=$!
   expect_state Fullscreen true
   expect_state Active true
-  target=$(
-    python3 -c 'import json,sys; print(next(w["NativeID"] for w in json.load(open(sys.argv[1])) if w["Active"]))' "$workdir/windows.json"
-  )
+  target=$(check active)
   screen_grab() {
     PF_SCREEN_BACKEND=kwin-shot2 "$PF_BIN" screenshot --id "$target" "$@" 2> "$workdir/error"
   }
@@ -221,57 +211,14 @@ if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
   state
   [[ "$cursor" == "$("$PF_BIN" cursor --compositor)" ]]
   screen_grab --out "$workdir/desktop-after.png"
-  python3 - "$workdir" "$target" <<'PYTEST'
-import json, pathlib, sys
-from PIL import Image
-
-d = pathlib.Path(sys.argv[1])
-metadata = json.loads((d / "covered.json").read_text())
-assert metadata["window_id"] == sys.argv[2], metadata
-assert metadata["mode"] == "background-kwin-frame", metadata
-assert metadata["state"] == "unknown" and "input_mapping" not in metadata, metadata
-assert metadata["geometry_source"] == "kwin-logical-frame-geometry", metadata
-assert metadata["pixel_scale_x"] == metadata["pixel_scale_y"] == 1, metadata
-with Image.open(d / "uncovered.png") as uncovered, Image.open(d / "covered.png") as covered, Image.open(d / "desktop.png") as desktop:
-    assert uncovered.size == covered.size == desktop.size
-    center = tuple(v // 2 for v in covered.size)
-    assert covered.convert("RGB").getpixel(center) == (48, 48, 144)
-    assert desktop.convert("RGB").getpixel(center) == (144, 48, 48)
-    # Foot redraws its own text caret when focus changes. Compare the
-    # rest of the frame and independently observe the topmost desktop.
-    region = (0, 32, covered.width, covered.height)
-    assert uncovered.convert("RGB").crop(region).tobytes() == covered.convert("RGB").crop(region).tobytes()
-    with Image.open(d / "desktop-after.png") as after:
-        assert desktop.crop(region).tobytes() == after.crop(region).tobytes()
-
-def observed_state(path):
-    return sorted((w["NativeID"], w["Active"], w["Fullscreen"], w["DesktopIDs"],
-                   w["X"], w["Y"], w["W"], w["H"]) for w in json.loads(path.read_text()))
-
-assert observed_state(d / "before.json") == observed_state(d / "windows.json")
-PYTEST
+  check covered "$target"
   echo "PASS: fully occluded KWin target pixels and provenance with unchanged focus, cursor, and window state"
 
   "$PF_BIN" window unfullscreen --window pf-kde-acceptance
   expect_state Fullscreen false
   expect_state Active false
   screen_grab --background --out "$workdir/decorated.png" --metadata "$workdir/decorated.json"
-  python3 - "$workdir" "$target" <<'PYTEST'
-import json, pathlib, sys
-from PIL import Image
-
-d = pathlib.Path(sys.argv[1])
-metadata = json.loads((d / "decorated.json").read_text())
-w = next(w for w in json.loads((d / "windows.json").read_text()) if w["NativeID"] == sys.argv[2])
-rect = metadata["screen_rect"]
-assert rect == {"Min": {"X": w["X"], "Y": w["Y"]},
-                "Max": {"X": w["X"] + w["W"], "Y": w["Y"] + w["H"]}}, metadata
-with Image.open(d / "decorated.png") as frame:
-    assert frame.size == (w["W"], w["H"])
-    pixels = frame.convert("RGB")
-    assert pixels.getpixel((frame.width // 2, frame.height // 2)) == (48, 48, 144)
-    assert pixels.getpixel((frame.width // 2, 8)) != (48, 48, 144)
-PYTEST
+  check decorated "$target"
   echo "PASS: covered decorated target maps to its full KWin frame"
 
   "$PF_BIN" window minimize --window pf-kde-acceptance

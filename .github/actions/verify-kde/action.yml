@@ -8,7 +8,7 @@ runs:
       shell: bash
       run: |
         sudo apt-get update
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y kwin-wayland kwin-common kwin-style-breeze libkf6service-bin foot fonts-dejavu-core python3-pil dbus-x11
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y kwin-wayland kwin-common kwin-style-breeze libkf6service-bin foot fonts-dejavu-core dbus-x11
 
     - name: Provision a virtual DRM renderer for native KWin capture
       shell: bash
