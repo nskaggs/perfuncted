@@ -21,11 +21,12 @@ import (
 type Session int
 
 const (
-	X11     Session = iota // no WAYLAND_DISPLAY; pure X11 or XWayland outer session
-	KDE                    // KDE Plasma Wayland — use KWin D-Bus APIs
-	Wlroots                // wlroots compositor: sway, Hyprland, river, Wayfire
-	GNOME                  // GNOME Wayland — most automation APIs unavailable
-	Unknown                // Wayland session, compositor unrecognised
+	X11      Session = iota // no WAYLAND_DISPLAY; pure X11 or XWayland outer session
+	KDE                     // KDE Plasma Wayland — use KWin D-Bus APIs
+	Wlroots                 // wlroots compositor: sway, Hyprland, river, Wayfire
+	GNOME                   // GNOME Wayland — most automation APIs unavailable
+	Unknown                 // Wayland session, compositor unrecognised
+	Cinnamon                // Cinnamon Wayland (Muffin)
 )
 
 func (s Session) String() string {
@@ -38,6 +39,8 @@ func (s Session) String() string {
 		return "wlroots Wayland"
 	case GNOME:
 		return "GNOME Wayland"
+	case Cinnamon:
+		return "Cinnamon Wayland"
 	default:
 		return "unknown Wayland"
 	}
@@ -131,13 +134,7 @@ func inspectRuntimeContext(ctx context.Context, rt env.Runtime, probe func(conte
 	// protocols. When no compositor-specific protocol is visible, preserve
 	// an explicit Sway/wlroots session hint rather than mislabeling the socket.
 	if s, registry := probe(ctx, rt); registry != nil {
-		if s != Unknown {
-			return s, registry, nil
-		}
-		if wlrootsSessionHint(rt) {
-			return Wlroots, registry, nil
-		}
-		return Unknown, registry, nil
+		return registrySession(rt, s), registry, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return Unknown, nil, err
@@ -149,6 +146,8 @@ func inspectRuntimeContext(ctx context.Context, rt env.Runtime, probe func(conte
 	}
 	desktop := strings.ToUpper(rt.Get("XDG_CURRENT_DESKTOP"))
 	switch {
+	case cinnamonDesktop(rt):
+		return Cinnamon, nil, nil
 	case desktopHasID(desktop, "KDE"):
 		return KDE, nil, nil
 	case desktopHasID(desktop, "GNOME"):
@@ -167,6 +166,26 @@ func inspectRuntimeContext(ctx context.Context, rt env.Runtime, probe func(conte
 		return KDE, nil, nil
 	}
 	return Unknown, nil, nil
+}
+
+func registrySession(rt env.Runtime, s Session) Session {
+	// Muffin shares gtk_shell1 with Mutter. A desktop hint only selects
+	// the candidate. Window control verifies the actual D-Bus owner.
+	if (s == GNOME || s == Unknown) && cinnamonDesktop(rt) {
+		return Cinnamon
+	}
+	if s != Unknown {
+		return s
+	}
+	if wlrootsSessionHint(rt) {
+		return Wlroots
+	}
+	return Unknown
+}
+
+func cinnamonDesktop(rt env.Runtime) bool {
+	desktop := strings.ToUpper(rt.Get("XDG_CURRENT_DESKTOP"))
+	return desktopHasID(desktop, "X-CINNAMON") || desktopHasID(desktop, "CINNAMON")
 }
 
 // wlrootsSessionHint is only used when the compositor registry is

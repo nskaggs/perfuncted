@@ -2039,6 +2039,14 @@ func (b *X11Backend) resizeByID(ctx context.Context, id string, w, h int, valida
 		if w <= 0 || h <= 0 {
 			return fmt.Errorf("window/x11: requested frame is smaller than its decorations: %w", ErrInvalidArgument)
 		}
+		if grid := contextutil.LaunchGrid(ctx); grid != nil {
+			hints, err := b.conn.GetProperty(false, win, xproto.AtomWmNormalHints, xproto.AtomWmSizeHints, 0, 18).Reply()
+			if err == nil {
+				if size, ok := x11GridSize(hints, w, h); ok {
+					*grid = size.Add(image.Pt(left+right, top+bottom))
+				}
+			}
+		}
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr

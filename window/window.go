@@ -280,6 +280,9 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Manager, error) { 
 		}
 		return m, nil
 
+	case compositor.Cinnamon:
+		return openCinnamon(ctx, rt)
+
 	case compositor.GNOME:
 		return openGNOMERuntimeContext(ctx, rt)
 
@@ -362,6 +365,7 @@ func ProbeRuntimeContext(ctx context.Context, rt env.Runtime) []probe.Result {
 
 	return probe.SelectBest([]probe.Result{
 		checkKWinScript(ctx, rt, kind),
+		checkCinnamon(ctx, rt, kind),
 		gnomebridge.ProbeCapabilityContext(ctx, rt, gnomebridge.CapabilityWindows),
 		checkGnomeShellEval(ctx, rt, kind),
 		checkForeignToplevel(globals),

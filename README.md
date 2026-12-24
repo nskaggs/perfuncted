@@ -59,6 +59,11 @@ pf launch --x 100 --y 50 --w 1000 --h 700 --activate -- dolphin --new-window
 pf screenshot --out screenshot.png
 ```
 
+On Cinnamon, try `pf launch --x 100 --y 50 --w 1600 --h 900 --activate -- nemo --no-desktop "$HOME"`.
+On X11, terminals can round the requested size down to whole cells. Pass
+`--json` before `--` to see the actual size. On Cinnamon Wayland, window
+controls require the running Cinnamon shell to expose `org.Cinnamon.Eval`.
+
 Explore more [examples](https://perfuncted.com/#capabilities), or use
 `pf --help` to discover the commands.
 

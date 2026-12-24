@@ -191,6 +191,9 @@ func TestDetectRuntimeRealCompositorGlobalsOverrideMisleadingDesktop(t *testing.
 	}{
 		{"wlroots beats KDE", []string{"org_kde_plasma_shell", "zwlr_screencopy_manager_v1"}, "KDE", Wlroots},
 		{"KDE beats GNOME", []string{"gtk_shell1", "org_kde_plasma_shell"}, "GNOME", KDE},
+		{"Muffin gtk shell", []string{"gtk_shell1"}, "X-Cinnamon", Cinnamon},
+		{"KWin under Cinnamon", []string{"gtk_shell1", "org_kde_plasma_shell"}, "X-Cinnamon", KDE},
+		{"Sway under Cinnamon", []string{"zwlr_screencopy_manager_v1"}, "X-Cinnamon", Wlroots},
 		{"GNOME gtk shell", []string{"gtk_shell1"}, "KDE", GNOME},
 		{"GNOME gtk surface", []string{"gtk_surface1"}, "SWAY", GNOME},
 		{"wlroots virtual keyboard", []string{"zwlr_virtual_keyboard_manager_v1"}, "KDE", Wlroots},

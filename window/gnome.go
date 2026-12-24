@@ -33,6 +33,8 @@ const gnomeWindowMissing = "__pf_window_missing__"
 // org.gnome.Shell.Eval D-Bus interface.
 type GnomeManager struct {
 	conn *dbus.Conn
+	// Cinnamon and GNOME expose the same Meta.Window operations.
+	cinnamonOwner string
 	// evalJS runs a Shell Eval snippet. It is a field so the generated script
 	// and its outcome contract can be exercised without a session bus.
 	evalJS func(context.Context, string) (string, error)
@@ -77,8 +79,12 @@ func (g *GnomeManager) eval(ctx context.Context, js string) (string, error) {
 	if g == nil || g.conn == nil {
 		return "", fmt.Errorf("gnome: manager is not initialized")
 	}
-	obj := g.conn.Object(gnomeShellService, "/org/gnome/Shell")
-	call := obj.CallWithContext(ctx, "org.gnome.Shell.Eval", 0, js)
+	destination, path, method := gnomeShellService, dbus.ObjectPath("/org/gnome/Shell"), "org.gnome.Shell.Eval"
+	if g.cinnamonOwner != "" {
+		destination, path, method = g.cinnamonOwner, "/org/Cinnamon", "org.Cinnamon.Eval"
+	}
+	obj := g.conn.Object(destination, path)
+	call := obj.CallWithContext(ctx, method, 0, js)
 	if call.Err != nil {
 		return "", call.Err
 	}
@@ -127,11 +133,17 @@ JSON.stringify(
     .map(a => {
       let w = a.get_meta_window();
       let r = w.get_frame_rect();
+      const pid = w.get_pid();
       return {
         id:    w.get_stable_sequence(),
         title: w.get_title() || "",
         class: w.get_wm_class ? (w.get_wm_class() || "") : "",
-        pid:   w.get_pid(),
+        pid:   pid > 0 ? pid : Math.max(0, w.get_client_pid?.() || 0),
+        appID: w.get_gtk_application_id?.() || "",
+        active: w === global.display.get_focus_window(),
+        minimized: !!w.minimized,
+        maximized: !!(w.maximized_horizontally && w.maximized_vertically),
+        fullscreen: !!w.fullscreen,
         x:     r.x,
         y:     r.y,
         w:     r.width,
@@ -149,14 +161,19 @@ JSON.stringify(
 			return
 		}
 		var entries []struct {
-			ID    uint64 `json:"id"`
-			Title string `json:"title"`
-			Class string `json:"class"`
-			PID   int32  `json:"pid"`
-			X     int    `json:"x"`
-			Y     int    `json:"y"`
-			W     int    `json:"w"`
-			H     int    `json:"h"`
+			ID         uint64 `json:"id"`
+			Title      string `json:"title"`
+			Class      string `json:"class"`
+			PID        int32  `json:"pid"`
+			AppID      string `json:"appID"`
+			Active     bool   `json:"active"`
+			Minimized  bool   `json:"minimized"`
+			Maximized  bool   `json:"maximized"`
+			Fullscreen bool   `json:"fullscreen"`
+			X          int    `json:"x"`
+			Y          int    `json:"y"`
+			W          int    `json:"w"`
+			H          int    `json:"h"`
 		}
 		if err := json.Unmarshal([]byte(raw), &entries); err != nil {
 			yield(Info{}, fmt.Errorf("gnome: list parse: %w", err))
@@ -168,15 +185,20 @@ JSON.stringify(
 				return
 			}
 			if !yield(Info{
-				ID:       e.ID,
-				NativeID: strconv.FormatUint(e.ID, 10),
-				Title:    e.Title,
-				Class:    e.Class,
-				PID:      e.PID,
-				X:        e.X,
-				Y:        e.Y,
-				W:        e.W,
-				H:        e.H,
+				ID:         e.ID,
+				NativeID:   strconv.FormatUint(e.ID, 10),
+				Title:      e.Title,
+				Class:      e.Class,
+				PID:        e.PID,
+				AppID:      e.AppID,
+				Active:     e.Active,
+				Minimized:  e.Minimized,
+				Maximized:  e.Maximized,
+				Fullscreen: e.Fullscreen,
+				X:          e.X,
+				Y:          e.Y,
+				W:          e.W,
+				H:          e.H,
 			}, nil) {
 				return
 			}

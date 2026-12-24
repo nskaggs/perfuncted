@@ -484,26 +484,36 @@ func openKWinPeer(ctx context.Context, addr, socket string) *KWinScriptManager {
 			_ = manager.Close()
 		}
 	}()
-	bus := manager.conn.BusObject()
-	ownerReply := bus.CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, kwinScriptSvc)
-	if ownerReply.Err != nil || len(ownerReply.Body) != 1 {
-		return nil
-	}
-	owner, ok := ownerReply.Body[0].(string)
-	if !ok || !strings.HasPrefix(owner, ":") {
-		return nil
-	}
-	reply := bus.CallWithContext(ctx, "org.freedesktop.DBus.GetConnectionCredentials", 0, owner)
-	if reply.Err != nil || len(reply.Body) != 1 {
-		return nil
-	}
-	credentials, ok := reply.Body[0].(map[string]dbus.Variant)
-	if !ok || credentials["ProcessID"].Value() != uint32(display.Pid) || credentials["UnixUserID"].Value() != display.Uid || ctx.Err() != nil {
+	owner := displayBusOwner(ctx, manager.conn, kwinScriptSvc, display)
+	if owner == "" {
 		return nil
 	}
 	manager.desktopOwner = owner
 	keep = true
 	return manager
+}
+
+// Pin shell commands to the owner of this display, even when a nested
+// desktop shares its parent's session bus.
+func displayBusOwner(ctx context.Context, conn *dbus.Conn, service string, display unix.Ucred) string {
+	bus := conn.BusObject()
+	ownerReply := bus.CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, service)
+	if ownerReply.Err != nil || len(ownerReply.Body) != 1 {
+		return ""
+	}
+	owner, ok := ownerReply.Body[0].(string)
+	if !ok || !strings.HasPrefix(owner, ":") {
+		return ""
+	}
+	reply := bus.CallWithContext(ctx, "org.freedesktop.DBus.GetConnectionCredentials", 0, owner)
+	if reply.Err != nil || len(reply.Body) != 1 {
+		return ""
+	}
+	credentials, ok := reply.Body[0].(map[string]dbus.Variant)
+	if !ok || credentials["ProcessID"].Value() != uint32(display.Pid) || credentials["UnixUserID"].Value() != display.Uid || ctx.Err() != nil {
+		return ""
+	}
+	return owner
 }
 
 func (k *KWinScriptManager) serviceDestination() string {

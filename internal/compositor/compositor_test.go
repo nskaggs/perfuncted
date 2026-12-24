@@ -13,6 +13,10 @@ func TestDetectRuntimeUnreachableSocketFallbacks(t *testing.T) {
 		vars []string
 		want Session
 	}{
+		{"Cinnamon X11", []string{"DISPLAY=:1", "XDG_CURRENT_DESKTOP=X-Cinnamon"}, X11},
+		{"Cinnamon Wayland", []string{"WAYLAND_DISPLAY=nonexistent", "XDG_CURRENT_DESKTOP=X-Cinnamon"}, Cinnamon},
+		{"Cinnamon variant", []string{"WAYLAND_DISPLAY=nonexistent", "XDG_CURRENT_DESKTOP=vendor:Cinnamon"}, Cinnamon},
+		{"unrelated desktop", []string{"WAYLAND_DISPLAY=nonexistent", "XDG_CURRENT_DESKTOP=NotCinnamon"}, Unknown},
 		{"nested KDE", []string{"WAYLAND_DISPLAY=nonexistent", "XDG_CURRENT_DESKTOP=ubuntu:KDE"}, KDE},
 		{"nested GNOME", []string{"WAYLAND_DISPLAY=nonexistent", "XDG_CURRENT_DESKTOP=ubuntu:GNOME"}, GNOME},
 		{"nested sway", []string{"WAYLAND_DISPLAY=nonexistent", "XDG_CURRENT_DESKTOP=ubuntu:SWAY"}, Wlroots},
@@ -43,6 +47,7 @@ func TestSessionString(t *testing.T) {
 		{name: "x11", in: X11, want: "X11"},
 		{name: "kde", in: KDE, want: "KDE Plasma Wayland"},
 		{name: "wlroots", in: Wlroots, want: "wlroots Wayland"},
+		{name: "cinnamon", in: Cinnamon, want: "Cinnamon Wayland"},
 		{name: "gnome", in: GNOME, want: "GNOME Wayland"},
 		{name: "unknown", in: Unknown, want: "unknown Wayland"},
 		{name: "invalid", in: Session(99), want: "unknown Wayland"},

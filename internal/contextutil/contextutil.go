@@ -647,6 +647,19 @@ func X11GeometryLookup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(x11GeometryLookupKey{}) == true
 }
 
+type launchGridKey struct{}
+
+// WithLaunchGrid lets a synchronous resize report the alternate outer size
+// implied by an X11 client's resize increments. The backend never retains dst.
+func WithLaunchGrid(ctx context.Context, dst *image.Point) context.Context {
+	return context.WithValue(ctx, launchGridKey{}, dst)
+}
+
+func LaunchGrid(ctx context.Context) *image.Point {
+	dst, _ := ctx.Value(launchGridKey{}).(*image.Point)
+	return dst
+}
+
 type x11ActivationStartupKey struct{}
 
 // WithX11ActivationStartup scopes a private connection to a single verified

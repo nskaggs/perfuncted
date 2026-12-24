@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
 	"iter"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/pftest"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
@@ -833,5 +835,46 @@ func TestWindowLaunchCoincidentDeadlineDoesNotRetry(t *testing.T) {
 				t.Fatalf("coincident %s deadline lost or retried: %v mutations=%v", source, err, manager.calls)
 			}
 		})
+	}
+}
+
+type gridLaunchManager struct{ *launchTestManager }
+
+func (m *gridLaunchManager) ResizeByID(ctx context.Context, id string, w, h int) error {
+	if w != 900 || h != 600 {
+		return errors.New("expected 900x600 resize")
+	}
+	if grid := contextutil.LaunchGrid(ctx); grid != nil {
+		*grid = image.Pt(898, 600)
+	}
+	return m.launchTestManager.ResizeByID(ctx, id, 898, 600)
+}
+
+func TestWindowLaunchAcceptsOnlyDeclaredGridSize(t *testing.T) {
+	manager := &gridLaunchManager{&launchTestManager{}}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	opts := windowLaunchOptions{size: true, w: 900, h: 600, position: true, x: 100, y: 50, activate: true}
+	got, err := launchWindow(ctx, session, []string{"xterm"}, opts, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+		manager.windows = []window.Info{{NativeID: "new", Class: "XTerm", W: 500, H: 400}}
+		return launchedWindowProcess{}, nil
+	})
+	if err != nil || got.Window.W != 898 || got.Window.H != 600 || got.Window.X != 100 || got.Window.Y != 50 || !got.Window.Active || !slices.Equal(manager.calls, []string{"resize:new", "move:new", "activate:new"}) {
+		t.Fatalf("launch: %+v %v %v", got, err, manager.calls)
+	}
+	if opts.matchesPreparedWindow(got.Window) {
+		t.Fatal("accepted rounded size without hints")
+	}
+	opts.grid = image.Pt(898, 600)
+	for _, invalid := range []window.Info{
+		{W: 899, H: 600, X: 100, Y: 50, Active: true},
+		{W: 898, H: 600, X: 99, Y: 50, Active: true},
+		{W: 898, H: 600, X: 100, Y: 50},
+	} {
+		if opts.matchesPreparedWindow(invalid) {
+			t.Fatalf("accepted %+v", invalid)
+		}
 	}
 }

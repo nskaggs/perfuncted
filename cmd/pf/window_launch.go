@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 )
@@ -50,6 +52,7 @@ type windowLaunchOptions struct {
 	size       bool
 	activate   bool
 	x, y, w, h int
+	grid       image.Point
 }
 
 type windowLaunchResult struct {
@@ -72,6 +75,7 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 			"Do not concurrently open another window matching that selector; observed uniqueness cannot prove which launch created a window or guarantee that no later window appears. " +
 			"For apps with splash screens, use a selector specific to the intended window. " +
 			"Requested geometry and focus are checked before returning the ID. " +
+			"X11 windows with resize increments may round down to a whole cell. Use --json to see the actual size. " +
 			"The application may already be running after any post-launch error; inspect existing windows before retrying. " +
 			"Executables are resolved using the invoking environment's PATH. Child standard streams are detached. An ephemeral --nested session is not supported.",
 		Example: "  pf launch --x 100 --y 50 --w 1600 --h 900 -- dolphin --new-window",
@@ -459,6 +463,8 @@ func prepareLaunchWindow(ctx context.Context, target *perfuncted.Window, opts wi
 			// mutations require another stabilization interval.
 			return info, err
 		}
+		// Verify this same settled size again after moving or focusing.
+		opts.w, opts.h = info.W, info.H
 	}
 	if opts.position {
 		if err := checkLauncher(); err != nil {
@@ -489,7 +495,9 @@ func resizeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts win
 		if err := checkLauncher(); err != nil {
 			return window.Info{}, err
 		}
-		if err := target.WithContext(ctx).Resize(opts.w, opts.h); err != nil { //nolint:contextcheck // Context is bound by the scoped API.
+		size.grid = image.Point{}
+		resizeCtx := contextutil.WithLaunchGrid(ctx, &size.grid)
+		if err := target.WithContext(resizeCtx).Resize(opts.w, opts.h); err != nil { //nolint:contextcheck // Context is bound by the scoped API.
 			return window.Info{}, err
 		}
 		verifyCtx := ctx
@@ -522,6 +530,7 @@ func observeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts wi
 	ticker := time.NewTicker(launchGeometryPollInterval)
 	defer ticker.Stop()
 	var stableSince time.Time
+	var stableSize image.Point
 	for {
 		if err := checkLauncher(); err != nil {
 			return window.Info{}, err
@@ -535,7 +544,8 @@ func observeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts wi
 		}
 		if opts.matchesPreparedWindow(info) {
 			now := time.Now()
-			if stableSince.IsZero() {
+			if stableSince.IsZero() || (opts.size && stableSize != image.Pt(info.W, info.H)) {
+				stableSize = image.Pt(info.W, info.H)
 				stableSince = now
 			}
 			if (!opts.position && !opts.size && !opts.activate) || now.Sub(stableSince) >= launchGeometryStabilization {
@@ -568,7 +578,7 @@ func waitLaunchGeometryPoll(ctx context.Context, ticker *time.Ticker) error {
 
 func (opts windowLaunchOptions) matchesPreparedWindow(info window.Info) bool {
 	return (!opts.position || (info.X == opts.x && info.Y == opts.y)) &&
-		(!opts.size || (info.W == opts.w && info.H == opts.h)) &&
+		(!opts.size || (info.W == opts.w && info.H == opts.h) || (opts.grid.X > 0 && opts.grid == image.Pt(info.W, info.H))) &&
 		(!opts.activate || info.Active)
 }
 
