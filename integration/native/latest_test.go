@@ -146,9 +146,9 @@ func (f fixture) rotations(t *testing.T, ctx context.Context) {
 		if err != nil {
 			t.Fatal(angle, err)
 		}
-		r, g, b, _ := frame.Image.At(3, 4).RGBA()
-		if r>>8 != 255 || g>>8 != 10 || b>>8 != 10 {
-			t.Fatalf("%s: top left marker missing: %d %d %d", angle, r>>8, g>>8, b>>8)
+		// The terminal centers its character grid with variable edge padding.
+		if !hasCornerMarker(frame.Image) {
+			t.Fatalf("%s: top left marker missing", angle)
 		}
 		if !bytes.Equal(frame.Image.(*image.RGBA).Pix, still.Image.(*image.RGBA).Pix) {
 			t.Fatal(angle, "different pixels")
@@ -440,4 +440,16 @@ func (f fixture) windowStream(t *testing.T, w *pf.Window, binary string) {
 	if _, err := s.Next(ctx); err == nil || ctx.Err() != nil {
 		t.Fatal("closed target", err)
 	}
+}
+
+func hasCornerMarker(img image.Image) bool {
+	for y := range 32 {
+		for x := range 32 {
+			r, g, b, _ := img.At(x, y).RGBA()
+			if r>>8 == 255 && g>>8 == 10 && b>>8 == 10 {
+				return true
+			}
+		}
+	}
+	return false
 }

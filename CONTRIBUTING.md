@@ -108,12 +108,16 @@ This test creates a disposable window and checks its identity before input.
 Run it without competing desktop activity. A successful backend dispatch or
 protocol acknowledgement does not prove an application completed the task.
 
-## Selected-output preview
+## Latest frame preview
 
 Use a private headless Sway desktop to check `screen latest`. For example,
 `just test-capture sway mixed-accept` selects one 125% output beside a
 100% output. It tests mapping, slow readers, cancellation, resource use,
 transient layout changes and unplugging the selected output.
+
+Run `just test-capture sway window` to check isolated pixels under an
+overlay, resize, closure and cleanup. Compare `reopen` and `toplevel`
+for repeated and persistent capture of the same isolated window.
 
 Use `fractional-accept` for a single 125% output or `multi-accept` for
 two 100% outputs. Replace `accept` with `pairs` to compare five alternating
