@@ -282,14 +282,17 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 		return screenCmd(screenOpen, openRequiredOptional(openPFFactory, cfg, perfuncted.CapabilityOutputs, perfuncted.CapabilityScreen), screenWindowOpen)
 	})
 	add("cursor", func() *cobra.Command { return inputLocationCmd(inputOpen, inputWindowOpen, windowOpen) })
-	if group == "key" {
+	pointerOpen := func(ctx context.Context) (*perfuncted.Session, error) {
+		scoped := *cfg
+		scoped.pointerInput = true
+		return openRequired(openPFFactory, &scoped, perfuncted.CapabilityInput)(ctx)
+	}
+	switch {
+	case group == "key":
 		root.AddCommand(keyboardTextCmd(inputOpen, inputWindowOpen, inputCommandSync(cfg), true))
-	} else if group != "cursor" && isInputCommandGroup(group) {
-		pointerOpen := func(ctx context.Context) (*perfuncted.Session, error) {
-			scoped := *cfg
-			scoped.pointerInput = true
-			return openRequired(openPFFactory, &scoped, perfuncted.CapabilityInput)(ctx)
-		}
+	case group == "scroll":
+		root.AddCommand(scrollCmd(pointerOpen, cfg))
+	case group != "cursor" && isInputCommandGroup(group):
 		commands := inputCmd(inputOpen, cfg, inputWindowOpen, inputOutputOpen, inputDialogOpen, inputObserverOpen, pointerOpen)
 		for _, command := range commands.Commands() {
 			if command.Name() != "cursor" && (group == "" || group == command.Name()) {
