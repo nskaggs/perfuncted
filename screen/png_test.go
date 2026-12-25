@@ -8,6 +8,8 @@ import (
 	"image/png"
 	"io"
 	"testing"
+
+	"github.com/nskaggs/perfuncted/v2/internal/capturepng"
 )
 
 type cancelingCapturePNGReader struct {
@@ -32,7 +34,7 @@ func TestCapturePNGDecodeStopsAfterSourceCancels(t *testing.T) {
 	reason := errors.New("capture stopped after first PNG read")
 	defer cancel(nil)
 	source := &cancelingCapturePNGReader{Reader: bytes.NewReader(payload.Bytes()), cancel: func() { cancel(reason) }}
-	frame, err := decodeCapturePNG(ctx, source)
+	frame, err := capturepng.Decode(ctx, source)
 	if frame != nil || !errors.Is(err, context.Canceled) || !errors.Is(err, reason) || source.reads != 1 {
 		t.Fatalf("canceled PNG decode returned frame=%t err=%v after %d reads", frame != nil, err, source.reads)
 	}

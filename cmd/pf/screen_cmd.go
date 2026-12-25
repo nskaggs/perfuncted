@@ -532,7 +532,11 @@ Runs until --duration expires or Ctrl+C.`,
 	if len(optionalOpeners) > 1 {
 		latestWindowOpen = optionalOpeners[1]
 	}
-	cmd.AddCommand(latestCmd(openPF, latestWindowOpen))
+	portalOpen := openPF
+	if len(optionalOpeners) > 2 {
+		portalOpen = optionalOpeners[2]
+	}
+	cmd.AddCommand(latestCmd(openPF, latestWindowOpen, portalOpen))
 
 	openResolution := openPF
 	if len(optionalOpeners) != 0 {

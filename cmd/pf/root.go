@@ -281,7 +281,7 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 		}
 	}
 	add("screen", func() *cobra.Command {
-		return screenCmd(screenOpen, openRequiredOptional(openPFFactory, cfg, perfuncted.CapabilityOutputs, perfuncted.CapabilityScreen), screenWindowOpen)
+		return screenCmd(screenOpen, openRequiredOptional(openPFFactory, cfg, perfuncted.CapabilityOutputs, perfuncted.CapabilityScreen), screenWindowOpen, openOptional(openPFFactory, cfg, perfuncted.CapabilityScreen))
 	})
 	add("cursor", func() *cobra.Command { return inputLocationCmd(inputOpen, inputWindowOpen, windowOpen) })
 	pointerOpen := func(ctx context.Context) (*perfuncted.Session, error) {

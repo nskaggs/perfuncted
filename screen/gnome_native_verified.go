@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/capturepng"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
 	"github.com/nskaggs/perfuncted/v2/internal/shmutil"
@@ -113,7 +114,7 @@ func (b *GnomeNativeScreenBackend) captureNativeRegion(ctx context.Context, rect
 		return result, fmt.Errorf("screen/gnome-native: rewind verified screenshot transport: %w", seekErr)
 	}
 	expected := image.Pt(int(captured.PixelWidth), int(captured.PixelHeight))
-	pixels, err := decodeCapturePNGWithSize(ctx, file, expected)
+	pixels, err := capturepng.DecodeWithSize(ctx, file, expected)
 	if err != nil {
 		return result, fmt.Errorf("screen/gnome-native: decode verified PNG: %w", err)
 	}

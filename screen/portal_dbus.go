@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/godbus/dbus/v5"
+	"github.com/nskaggs/perfuncted/v2/internal/capturepng"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"golang.org/x/sys/unix"
@@ -419,7 +420,7 @@ func (b *PortalDBusBackend) Grab(ctx context.Context, rect image.Rectangle) (img
 				defer close(interruptDone)
 				_ = f.Close()
 			})
-			img, err := decodeCapturePNG(requestCtx, f)
+			img, err := capturepng.Decode(requestCtx, f)
 			if !stopInterrupt() {
 				<-interruptDone
 			}

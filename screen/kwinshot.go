@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+	"github.com/nskaggs/perfuncted/v2/internal/capturepng"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
@@ -968,7 +969,7 @@ func kwinPipeReadError(ctx context.Context, err error) error {
 }
 
 func decodeKWinPNGCrop(ctx context.Context, source io.Reader, region image.Rectangle) (image.Image, error) {
-	img, err := decodeCapturePNG(ctx, source)
+	img, err := capturepng.Decode(ctx, source)
 	if err != nil {
 		return nil, fmt.Errorf("screen/kwin: decode PNG: %w", err)
 	}

@@ -24,18 +24,19 @@ type latestRecord struct {
 	Mode     string                            `json:"mode"`
 	Mapping  *screen.CaptureProvenance         `json:"provenance,omitempty"`
 	Window   *perfuncted.WindowFrameProvenance `json:"window,omitempty"`
+	Portal   *perfuncted.PortalFrameProvenance `json:"portal,omitempty"`
 	PNG      []byte                            `json:"png_base64,omitempty"`
 }
 
-func latestCmd(open, openWindow sessionOpener) *cobra.Command {
-	var name, id string
+func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
+	var name, id, portal string
 	var pixels bool
 	var duration time.Duration
-	cmd := &cobra.Command{Use: "latest", Short: "Stream complete native frames from one Sway output or isolated window as NDJSON", Args: cobra.NoArgs,
-		Long: "Select one Sway output by name or an isolated window by exact Sway ID. Window pixels have no desktop coordinates. Image copy preserves physical pixels at fractional scales. Emits metadata until cancellation, timeout or target loss. A slow reader skips intermediate images.",
+	cmd := &cobra.Command{Use: "latest", Short: "Stream complete frames from Sway or the desktop chooser as NDJSON", Args: cobra.NoArgs,
+		Long: "Select a Sway output by name, an isolated Sway window by ID, or ask the portal to share a monitor or window. Portal and window pixels have no desktop coordinates. Image copy preserves physical pixels at fractional scales. Emits metadata until cancellation, timeout or target loss. A slow reader skips intermediate images.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if cmd.Flags().Changed("id") == cmd.Flags().Changed("name") || (name == "" && !exactSwayWindowID(id)) || duration < 0 {
-				return fmt.Errorf("screen latest requires one output --name or Sway window --id and a non-negative duration")
+			if !validLatestSelector(cmd, name, id, portal) || duration < 0 {
+				return fmt.Errorf("screen latest requires exactly one of --name OUTPUT, --id ID, --portal monitor or --portal window and a non-negative duration")
 			}
 			ctx := cmd.Context()
 			if duration > 0 {
@@ -44,6 +45,9 @@ func latestCmd(open, openWindow sessionOpener) *cobra.Command {
 				defer cancel()
 			}
 			start := open
+			if portal != "" {
+				start = openPortal
+			}
 			if id != "" {
 				start = openWindow
 			}
@@ -54,13 +58,16 @@ func latestCmd(open, openWindow sessionOpener) *cobra.Command {
 			defer session.Close()
 			bundle := session.Screen().WithContext(ctx)
 			var stream *perfuncted.FrameStream
-			if id != "" {
+			switch {
+			case portal != "":
+				stream, err = bundle.LatestPortal(portal)
+			case id != "":
 				w, resolveErr := resolveWindowID(ctx, session.Windows(), id, true)
 				if resolveErr != nil {
 					return resolveErr
 				}
 				stream, err = bundle.LatestWindow(w)
-			} else {
+			default:
 				stream, err = bundle.Latest(name)
 			}
 			if err != nil {
@@ -69,6 +76,7 @@ func latestCmd(open, openWindow sessionOpener) *cobra.Command {
 			defer stream.Close()
 			return writeLatest(ctx, cmd.OutOrStdout(), stream.Next, pixels)
 		}}
+	cmd.Flags().StringVar(&portal, "portal", "", "Ask the desktop chooser to share one monitor or window")
 	cmd.Flags().StringVar(&name, "name", "", "Exact compositor output name")
 	cmd.Flags().StringVar(&id, "id", "", "Exact Sway window ID for isolated capture")
 	cmd.Flags().BoolVar(&pixels, "include-pixels", false, "Include a base64 PNG for each frame")
@@ -124,14 +132,34 @@ func writeLatest(ctx context.Context, out io.Writer, next func(context.Context) 
 			}
 			return err
 		}
-		record := latestRecord{StreamID: frame.StreamID, Sequence: frame.Sequence, Skipped: frame.Skipped, Captured: frame.Captured, Backend: frame.Backend, Mode: frame.Mode, Window: frame.Window, PNG: png}
-		if m, ok := frame.Provenance(); ok {
-			record.Mapping = &m
-		} else if frame.Window == nil {
-			return errors.New("screen latest: missing capture mapping")
+		record, err := describeLatest(frame, png)
+		if err != nil {
+			return err
 		}
 		if err := enc.Encode(record); err != nil {
 			return err
 		}
 	}
+}
+
+func validLatestSelector(cmd *cobra.Command, name, id, portal string) bool {
+	flags := cmd.Flags()
+	switch {
+	case flags.Changed("portal"):
+		return !flags.Changed("id") && !flags.Changed("name") && (portal == "window" || portal == "monitor")
+	case flags.Changed("id"):
+		return !flags.Changed("name") && exactSwayWindowID(id)
+	default:
+		return name != ""
+	}
+}
+
+func describeLatest(frame perfuncted.LatestFrame, png []byte) (latestRecord, error) {
+	record := latestRecord{StreamID: frame.StreamID, Sequence: frame.Sequence, Skipped: frame.Skipped, Captured: frame.Captured, Backend: frame.Backend, Mode: frame.Mode, Window: frame.Window, Portal: frame.Portal, PNG: png}
+	if m, ok := frame.Provenance(); ok {
+		record.Mapping = &m
+	} else if frame.Window == nil && frame.Portal == nil {
+		return latestRecord{}, errors.New("screen latest: missing capture mapping")
+	}
+	return record, nil
 }

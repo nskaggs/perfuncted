@@ -7,6 +7,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/internal/latest"
+	"github.com/nskaggs/perfuncted/v2/internal/portalcast"
 	"github.com/nskaggs/perfuncted/v2/screen"
 )
 
@@ -16,11 +17,20 @@ type LatestFrame struct {
 	screen.Capture
 	// Window is present only for an isolated window. Its pixels have no
 	// desktop mapping. StreamID and Sequence identify this frame.
-	Window            *WindowFrameProvenance
+	Window *WindowFrameProvenance
+	// Portal identifies a chooser-selected raster with no desktop mapping.
+	Portal            *PortalFrameProvenance
 	StreamID          string
 	Sequence, Skipped uint64
 	Captured          time.Time
 	Backend, Mode     string
+}
+
+// PortalFrameProvenance describes the confirmed source type and delivered
+// pixels. It carries no preselected identity or guarded input authority.
+type PortalFrameProvenance struct {
+	SourceType  string          `json:"source_type"`
+	PixelBounds image.Rectangle `json:"pixel_bounds"`
 }
 
 // WindowFrameProvenance identifies a window-local raster at capture time.
@@ -33,6 +43,7 @@ type WindowFrameProvenance struct {
 // FrameStream delivers the newest complete image from one fixed source.
 type FrameStream struct {
 	windowID, sessionID string
+	portal              string
 	stream              *latest.Stream
 	done                chan struct{}
 	closeErr            error
@@ -49,7 +60,7 @@ func (h ScreenBundle) Latest(output string) (*FrameStream, error) {
 	if output == "" {
 		return nil, ErrInvalidArgument
 	}
-	return h.latest(output, nil)
+	return h.latest(output, nil, "")
 }
 
 // LatestWindow streams the selected Sway toplevel's own pixels without
@@ -59,10 +70,20 @@ func (h ScreenBundle) LatestWindow(target *Window) (*FrameStream, error) {
 	if target.privateState() == nil {
 		return nil, ErrInvalidArgument
 	}
-	return h.latest("", target.privateState())
+	return h.latest("", target.privateState(), "")
 }
 
-func (h ScreenBundle) latest(output string, window *windowState) (*FrameStream, error) {
+// LatestPortal asks the desktop chooser for one "monitor" or "window".
+// The returned pixels have no verified desktop coordinates or native ID.
+// Close the stream when finished. Each call requests fresh consent.
+func (h ScreenBundle) LatestPortal(sourceType string) (*FrameStream, error) {
+	if sourceType != "monitor" && sourceType != "window" {
+		return nil, ErrInvalidArgument
+	}
+	return h.latest("", nil, sourceType)
+}
+
+func (h ScreenBundle) latest(output string, window *windowState, portal string) (*FrameStream, error) {
 	parent, _, err := h.operationScope().begin(scopeStream, 0)
 	if err != nil {
 		return nil, err
@@ -70,14 +91,15 @@ func (h ScreenBundle) latest(output string, window *windowState) (*FrameStream, 
 	if h.state == nil {
 		return nil, ErrNilSession
 	}
-	if unavailable := h.state.checkAvailable("capture"); unavailable != nil {
+	core := h.state.session
+	// A portal grant does not require an available screenshot backend.
+	if portal != "" {
+		if !core.Capability(CapabilityScreen).Requested {
+			return nil, h.state.unavailable("portal preview")
+		}
+	} else if unavailable := h.state.checkAvailable("capture"); unavailable != nil {
 		return nil, unavailable
 	}
-	open := capture.NativeStream[screen.Capture](h.state.backend())
-	if open == nil {
-		return nil, ErrUnsupported
-	}
-	core := h.state.session
 	core.lifecycleMu.Lock()
 	if core.closed {
 		core.lifecycleMu.Unlock()
@@ -88,28 +110,16 @@ func (h ScreenBundle) latest(output string, window *windowState) (*FrameStream, 
 	ctx, cancel := context.WithCancelCause(parent)
 
 	stop := context.AfterFunc(core.ctx, func() { cancel(ErrSessionClosed) })
-	setup, finish := context.WithTimeout(ctx, h.operationScope().duration(scopeMedium, 0))
-	target, err := h.streamTarget(setup, output, window)
-	var source capture.StreamSource[screen.Capture]
-	if err == nil {
-		source, err = open(setup, target)
-	}
-	if setup.Err() != nil {
-		if source != nil {
-			_ = source.Close()
-		}
-		err = context.Cause(setup)
-	}
-	finish()
+	source, err := h.openLatest(ctx, cancel, output, window, portal)
 	if err != nil {
 		stop()
 		cancel(err)
 		core.screenWatches.Done()
 		return nil, context.Cause(ctx)
 	}
-	s := &FrameStream{stream: latest.Start(ctx, source.Capture, (time.Second+29)/30, source.Check), done: make(chan struct{})}
+	s := &FrameStream{portal: portal, stream: latest.Start(ctx, source.Capture, (time.Second+29)/30, source.Check), done: make(chan struct{})}
 	if window != nil {
-		s.windowID, s.sessionID = window.id.native, target.SessionID
+		s.windowID, s.sessionID = window.id.native, window.InitialInfo().SessionID
 	}
 	go func() {
 		defer core.screenWatches.Done()
@@ -150,6 +160,10 @@ func (s *FrameStream) Next(ctx context.Context) (LatestFrame, error) {
 		return LatestFrame{}, err
 	}
 	frame := LatestFrame{Capture: f.Capture, StreamID: f.StreamID, Sequence: f.Sequence, Skipped: f.Skipped, Captured: f.Captured, Backend: "ext-image-copy", Mode: "native"}
+	if s.portal != "" {
+		frame.Backend = "portal-pipewire"
+		frame.Portal = &PortalFrameProvenance{SourceType: s.portal, PixelBounds: f.Image.Bounds()}
+	}
 	if s.windowID != "" {
 		frame.Window = &WindowFrameProvenance{WindowID: s.windowID, SessionID: s.sessionID, PixelBounds: f.Image.Bounds()}
 	}
@@ -161,4 +175,35 @@ func (s *FrameStream) Close() error {
 	s.stream.Close()
 	<-s.done
 	return s.closeErr
+}
+
+func (h ScreenBundle) openLatest(ctx context.Context, cancel context.CancelCauseFunc, output string, w *windowState, portal string) (capture.StreamSource[screen.Capture], error) {
+	class := scopeMedium
+	if portal != "" {
+		class = scopeLong
+	}
+	setup, finish := context.WithTimeout(ctx, h.operationScope().duration(class, 0))
+	defer finish()
+	var source capture.StreamSource[screen.Capture]
+	var err error
+	if portal != "" {
+		source, err = portalcast.Open(setup, h.state.session.env, portal, cancel)
+	} else {
+		open := capture.NativeStream[screen.Capture](h.state.backend())
+		if open == nil {
+			return nil, ErrUnsupported
+		}
+		var target capture.StreamTarget
+		target, err = h.streamTarget(setup, output, w)
+		if err == nil {
+			source, err = open(setup, target)
+		}
+	}
+	if setup.Err() != nil {
+		if err == nil {
+			_ = source.Close()
+		}
+		return nil, context.Cause(setup)
+	}
+	return source, err
 }

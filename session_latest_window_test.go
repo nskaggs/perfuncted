@@ -47,3 +47,16 @@ func TestLatestWindowRequiresStableTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLatestPortalRequiresExplicitScope(t *testing.T) {
+	s := wrapSession(newSessionForTesting(nil, nil, nil, nil, nil))
+	defer s.Close()
+	for _, kind := range []string{"", "desktop", "monitor,window", "5"} {
+		if _, err := s.Screen().LatestPortal(kind); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatal(kind, err)
+		}
+	}
+	if _, err := s.Screen().LatestPortal("monitor"); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+}

@@ -15,8 +15,8 @@ import (
 )
 
 func TestLatestCommand(t *testing.T) {
-	for _, args := range [][]string{{}, {"--name", "x", "--duration=-1s"}, {"--window", "x"}, {"--id", "5", "--name", "x"}, {"--id", ""}, {"--id", "invalid"}, {"--id", "5", "--name="}} {
-		cmd := latestCmd(nil, nil)
+	for _, args := range [][]string{{}, {"--portal", ""}, {"--portal", "desktop"}, {"--portal", "monitor", "--name="}, {"--portal", "window", "--id", "5"}, {"--name", "x", "--duration=-1s"}, {"--window", "x"}, {"--id", "5", "--name", "x"}, {"--id", ""}, {"--id", "invalid"}, {"--id", "5", "--name="}} {
+		cmd := latestCmd(nil, nil, nil)
 		cmd.SetArgs(args)
 		if err := cmd.Execute(); err == nil {
 			t.Fatal(args)
@@ -58,4 +58,16 @@ func TestLatestExpiryDuringPNG(t *testing.T) {
 			t.Fatal(err, out.String())
 		}
 	})
+}
+
+func TestLatestPortalRecord(t *testing.T) {
+	frame := perfuncted.LatestFrame{Backend: "portal-pipewire", Capture: screen.Capture{Image: image.NewRGBA(image.Rect(0, 0, 4, 3))}}
+	if _, err := describeLatest(frame, nil); err == nil {
+		t.Fatal("missing source accepted")
+	}
+	frame.Portal = &perfuncted.PortalFrameProvenance{SourceType: "window", PixelBounds: frame.Image.Bounds()}
+	got, err := describeLatest(frame, nil)
+	if err != nil || got.Portal != frame.Portal || got.Mapping != nil || got.Window != nil || got.Backend != frame.Backend {
+		t.Fatal(got, err)
+	}
 }

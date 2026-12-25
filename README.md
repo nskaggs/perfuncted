@@ -101,8 +101,28 @@ receive a base64 PNG. A blocked pipe times out after one second.
 | --- | --- |
 | Sway, one named output with normal transform or a 90°, 180° or 270° rotation, including fractional and mixed scales | Native Wayland image copy, up to 30 frames per second |
 | Mirrored output transform | Rejected |
-| GNOME and other desktops | Unavailable |
+| GNOME and KDE with a ScreenCast portal | One monitor or window selected in the desktop chooser |
 | Sway window with a foreign toplevel identifier and image copy support | Isolated window pixels, up to 30 frames per second |
+
+On GNOME or KDE, run `pf screen latest --portal monitor --duration 1m` or
+`pf screen latest --portal window --duration 1m`. Choose one source and
+approve sharing in the desktop dialog. The duration includes selection.
+Stop sharing from the desktop or cancel the command to end the preview.
+This requires a session bus, a ScreenCast portal, PipeWire and
+`gst-launch-1.0` with `pipewiresrc` supporting `on-disconnect=error`,
+`queue`, `videoconvert`, `pngenc` and `fdsink`.
+
+In Go, open with `perfuncted.Optional(perfuncted.CapabilityScreen)` and call
+`session.Screen().WithContext(ctx).LatestPortal("window")` or use `"monitor"`.
+The desktop grants preview access separately from screenshot access.
+`frame.Portal` (JSON `portal`) reports the confirmed source type and current
+pixel bounds. The desktop controls scaling, padding and decorations. A
+virtual display can also supply irregular timestamps and delay updates. A
+covered window may stop updating. Resizing can retain the original raster
+or end the stream if the PipeWire link is removed. To resume after
+disconnection, start a new preview and select the source again. No output name,
+window ID or desktop coordinates are verified. These frames cannot authorize
+guarded input. The strict name and ID selectors never open the chooser.
 
 In Go, pass a window from the same session to
 `session.Screen().WithContext(ctx).LatestWindow(w)`. Open the session with
@@ -136,7 +156,7 @@ func preview(ctx context.Context, session *perfuncted.Session, name string, draw
 Cancel the parent context or close the session to stop capture. A deadline
 on a separate context passed to `Next` ends only that read. The CLI reports
 normal cancellation or expiry in a final `reason` record and errors on stderr.
-Select an output only where the compositor allows image copy. The stream
+On Sway, select an output only where the compositor allows image copy. The stream
 keeps native pixels and reports the scale and logical desktop bounds. It
 never switches to another output or to periodic screenshots.
 A mapping change ends the stream. Select the output again to start a new one.

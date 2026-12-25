@@ -12,6 +12,7 @@ import (
 	"math"
 
 	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/capturepng"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
@@ -91,7 +92,7 @@ func (b *GnomeNativeScreenBackend) Grab(ctx context.Context, rect image.Rectangl
 		return nil, fmt.Errorf("screen/gnome-native: rewind transport: %w", seekErr)
 	}
 	expected := image.Pt(int(capture.PixelWidth), int(capture.PixelHeight))
-	img, err = decodeCapturePNGWithSize(ctx, f, expected)
+	img, err = capturepng.DecodeWithSize(ctx, f, expected)
 	if err != nil {
 		return nil, fmt.Errorf("screen/gnome-native: decode PNG: %w", err)
 	}

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/godbus/dbus/v5"
+	"github.com/nskaggs/perfuncted/v2/internal/capturepng"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"golang.org/x/sys/unix"
@@ -228,7 +229,7 @@ func decodeScreenshot(ctx context.Context, path string) (img image.Image, retErr
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("screen/gnome-shell: screenshot transport must be a regular file")
 	}
-	img, err = decodeCapturePNG(ctx, f)
+	img, err = capturepng.Decode(ctx, f)
 	if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
 		return nil, ctxErr
 	}

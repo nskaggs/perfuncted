@@ -110,6 +110,16 @@ protocol acknowledgement does not prove an application completed the task.
 
 ## Latest frame preview
 
+For GNOME and KDE, use an isolated desktop with a working ScreenCast
+portal and PipeWire. Open a test window with changing content and a
+second window with a different color. Run `pf screen latest --portal
+window --include-pixels`, select the test window and cover it. Decode
+the PNGs and check the test content, `portal.source_type` and pixel bounds.
+There must be no desktop mapping or window ID. Repeat with `--portal monitor`
+and check the visible desktop instead. Test dismissal and cancellation in
+the chooser, then stop an active share with the desktop indicator. Check
+that reads end, queued images are discarded and the consumer exits.
+
 Use a private headless Sway desktop to check `screen latest`. For example,
 `just test-capture sway mixed-accept` selects one 125% output beside a
 100% output. It tests mapping, slow readers, cancellation, resource use,
