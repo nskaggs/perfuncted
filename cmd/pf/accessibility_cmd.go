@@ -393,42 +393,8 @@ func (o accessibilityCLIOptions) hasWindowScope() bool {
 	return strings.TrimSpace(o.window) != "" || strings.TrimSpace(o.windowID) != "" || strings.TrimSpace(o.windowContains) != ""
 }
 
-func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nolint:gocyclo // command wiring keeps the public workflow in one place.
+func accessibilityFindGroup(openPF, openWindowPF sessionOpener) *cobra.Command {
 	cmd := &cobra.Command{Use: "a11y", Short: "Inspect and operate the AT-SPI accessibility tree"}
-
-	var appsJSON bool
-	apps := &cobra.Command{Use: "apps", Short: "List registered accessible applications", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
-		return listAccessibleApplications(c.Context(), openPF, c.OutOrStdout(), appsJSON)
-	}}
-	addJSONFlag(apps, &appsJSON)
-
-	var treeOpts accessibilityCLIOptions
-	tree := &cobra.Command{Use: "tree", Short: "Capture a bounded tree for one application or managed window", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
-		if err := treeOpts.requireScope(); err != nil {
-			return err
-		}
-		pf, err := openAccessibilityScopeSession(c.Context(), openPF, openWindowPF, treeOpts)
-		if err != nil {
-			return err
-		}
-		defer pf.Close()
-		root, err := treeOpts.root(c.Context(), pf)
-		if err != nil {
-			return err
-		}
-		snapshot, err := pf.Accessibility().WithContext(c.Context()).Snapshot(root, treeOpts.snapshot())
-		if err != nil {
-			return err
-		}
-		if treeOpts.json {
-			return accessibilityOutput(c.OutOrStdout(), true, snapshot)
-		}
-		return accessibilityOutput(c.OutOrStdout(), false, accessibility.BuildOutline(snapshot, accessibility.OutlineOptions{MaxDepth: treeOpts.maxDepth, MaxNodes: treeOpts.maxNodes}))
-	}}
-	addJSONFlag(tree, &treeOpts.json)
-	addScopeFlags(tree, &treeOpts)
-	addSnapshotFlags(tree, &treeOpts)
-
 	var findOpts accessibilityCLIOptions
 	var findQuery accessibility.Query
 	var findAttributes []string
@@ -466,6 +432,45 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 	addScopeFlags(find, &findOpts)
 	addSnapshotFlags(find, &findOpts)
 	addQueryFlags(find, &findQuery, &findAttributes)
+	cmd.AddCommand(find)
+	return cmd
+}
+
+func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nolint:gocyclo // command wiring keeps the public workflow in one place.
+	cmd := accessibilityFindGroup(openPF, openWindowPF)
+
+	var appsJSON bool
+	apps := &cobra.Command{Use: "apps", Short: "List registered accessible applications", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+		return listAccessibleApplications(c.Context(), openPF, c.OutOrStdout(), appsJSON)
+	}}
+	addJSONFlag(apps, &appsJSON)
+
+	var treeOpts accessibilityCLIOptions
+	tree := &cobra.Command{Use: "tree", Short: "Capture a bounded tree for one application or managed window", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+		if err := treeOpts.requireScope(); err != nil {
+			return err
+		}
+		pf, err := openAccessibilityScopeSession(c.Context(), openPF, openWindowPF, treeOpts)
+		if err != nil {
+			return err
+		}
+		defer pf.Close()
+		root, err := treeOpts.root(c.Context(), pf)
+		if err != nil {
+			return err
+		}
+		snapshot, err := pf.Accessibility().WithContext(c.Context()).Snapshot(root, treeOpts.snapshot())
+		if err != nil {
+			return err
+		}
+		if treeOpts.json {
+			return accessibilityOutput(c.OutOrStdout(), true, snapshot)
+		}
+		return accessibilityOutput(c.OutOrStdout(), false, accessibility.BuildOutline(snapshot, accessibility.OutlineOptions{MaxDepth: treeOpts.maxDepth, MaxNodes: treeOpts.maxNodes}))
+	}}
+	addJSONFlag(tree, &treeOpts.json)
+	addScopeFlags(tree, &treeOpts)
+	addSnapshotFlags(tree, &treeOpts)
 
 	var waitOpts accessibilityCLIOptions
 	var waitQuery accessibility.Query
@@ -880,7 +885,7 @@ Examples:
 	raw.Flags().Int32Var(&rawPosition, "position", 0, "paste character position")
 	raw.Flags().Int32Var(&rawIndex, "index", 0, "child/row/column index")
 
-	cmd.AddCommand(apps, tree, find, wait, focused, atPoint, events, action, focus, text, raw, semanticActionCmd(openPF, openWindowPF, false), semanticActionCmd(openPF, openWindowPF, true))
+	cmd.AddCommand(apps, tree, wait, focused, atPoint, events, action, focus, text, raw, semanticActionCmd(openPF, openWindowPF, false), semanticActionCmd(openPF, openWindowPF, true))
 	return cmd
 }
 

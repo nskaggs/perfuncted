@@ -523,6 +523,9 @@ func exactAccessibilityApps(args []string) bool {
 
 func fallbackCommandGroup(args []string) string {
 	group := exactCommandGroup(args)
+	if group == "a11y" && len(args) > 1 && args[1] == "find" {
+		return "a11y find"
+	}
 	if group == "window" && len(args) > 1 {
 		if windowStateActionFor(args[1]).apply != nil || args[1] == "active" || args[1] == "activate" {
 			group = "window " + args[1]

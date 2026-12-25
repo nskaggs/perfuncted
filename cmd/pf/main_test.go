@@ -127,11 +127,12 @@ func TestVersionFlagAndArgumentFormsKeepRootSemantics(t *testing.T) {
 func TestScopedCommandTreePreservesGroupHelp(t *testing.T) {
 	for _, group := range []string{
 		"input", "key", "move", "click", "drag", "scroll", "cursor", "type", "paste",
-		"screen", "screenshot", "wait", "window", "clipboard", "find", "output", "a11y",
+		"screen", "screenshot", "wait", "window", "clipboard", "find", "output", "a11y", "a11y find",
 		"desktop", "session", "workflow", "run", "launch", "info",
 	} {
 		t.Run(group, func(t *testing.T) {
-			for _, args := range [][]string{{group}, {group, "--help"}, {group, "-h"}} {
+			for _, suffix := range []string{"", " --help", " -h"} {
+				args := strings.Fields(group + suffix)
 				if got := fallbackCommandGroup(args); got != group {
 					t.Fatalf("%q selected group %q", args, got)
 				}
@@ -141,10 +142,10 @@ func TestScopedCommandTreePreservesGroupHelp(t *testing.T) {
 			b := newRootCmdForGroup(defaultOpenPFFactory, group)
 			a.SetOut(&full)
 			a.SetErr(&full)
-			a.SetArgs([]string{group, "--help"})
+			a.SetArgs(strings.Fields(group + " --help"))
 			b.SetOut(&scoped)
 			b.SetErr(&scoped)
-			b.SetArgs([]string{group, "--help"})
+			b.SetArgs(strings.Fields(group + " --help"))
 			if err := a.Execute(); err != nil {
 				t.Fatal(err)
 			}

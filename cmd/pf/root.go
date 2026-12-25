@@ -215,6 +215,8 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 	}
+	// Shell completion requests always use the full command tree.
+	root.CompletionOptions.DisableDefaultCmd = group != ""
 	root.PersistentFlags().BoolVar(&cfg.nested, "nested", false,
 		"start and target a new nested Wayland session")
 	root.PersistentFlags().BoolVar(&cfg.traceActions, "trace-actions", cfg.traceActions,
@@ -327,6 +329,9 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 	})
 	add("workflow", workflowCmd)
 	add("clipboard", func() *cobra.Command { return clipboardCmd(clipboardOpen) })
+	if group == "a11y find" {
+		root.AddCommand(accessibilityFindGroup(accessibilityOpen, accessibilityWindowOpen))
+	}
 	add("a11y", func() *cobra.Command { return accessibilityCmd(accessibilityOpen, accessibilityWindowOpen) })
 	add("info", func() *cobra.Command { return infoCmd(allOpen) })
 	add("session", sessionCmd)
