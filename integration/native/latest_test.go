@@ -3,6 +3,7 @@
 package native_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -115,14 +116,52 @@ func (f fixture) accept(t *testing.T, binary string) {
 	if _, err := s.Next(ctx); err == nil || ctx.Err() != nil {
 		t.Fatal("stale output", err)
 	}
-	run(t, "swaymsg", "output", f.name, "transform", "90")
-	if rotated, err := f.session.Screen().Latest(f.name); err == nil {
-		_ = rotated.Close()
-		t.Fatal("accepted rotated output")
-	}
-	run(t, "swaymsg", "output", f.name, "transform", "normal")
+	f.rotations(t, ctx)
 	if f.rect.Min.X != 0 {
 		f.rejectLayoutChanges(t, ctx)
+	}
+}
+
+func (f fixture) rotations(t *testing.T, ctx context.Context) {
+	for _, angle := range []string{"90", "180", "270"} {
+		run(t, "swaymsg", "output", f.name, "transform", angle)
+		f.send(42)
+		f.markCorner()
+		time.Sleep(300 * time.Millisecond)
+		s := f.open(t, ctx)
+		defer s.Close()
+		frame, err := s.Next(ctx)
+		if err != nil {
+			t.Fatal(angle, err)
+		}
+		m, ok := frame.Provenance()
+		want := raster.Size()
+		if angle != "180" {
+			want = image.Pt(want.Y, want.X)
+		}
+		if !ok || m.OutputTransform != angle || m.OutputID != f.name || m.PixelBounds.Size() != want || m.SourceScaleX != f.scale {
+			t.Fatal(angle, m)
+		}
+		still, err := f.session.Screen().WithContext(ctx).Capture(m.DesktopRect)
+		if err != nil {
+			t.Fatal(angle, err)
+		}
+		r, g, b, _ := frame.Image.At(3, 4).RGBA()
+		if r>>8 != 255 || g>>8 != 10 || b>>8 != 10 {
+			t.Fatalf("%s: top left marker missing: %d %d %d", angle, r>>8, g>>8, b>>8)
+		}
+		if !bytes.Equal(frame.Image.(*image.RGBA).Pix, still.Image.(*image.RGBA).Pix) {
+			t.Fatal(angle, "different pixels")
+		}
+		f.send(43)
+		time.Sleep(150 * time.Millisecond)
+		run(t, "swaymsg", "output", f.name, "transform", "normal")
+		if _, err := s.Next(ctx); err == nil || ctx.Err() != nil {
+			t.Fatal(angle, "stale rotation", err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

@@ -558,13 +558,13 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 			}
 			wl.Unregister(wlctx, frameProxy)
 		}()
-		var failed, normalTransform bool
+		var failed, matchesTransform bool
 		var transformCount int
 		frameProxy.dispatchFn = func(opcode uint32, _ int, data []byte) {
 			switch opcode {
 			case 0: // transform
 				transformCount++
-				normalTransform = len(data) == 4 && wl.Uint32(data) == 0
+				matchesTransform = b.matchesFrameTransform(data)
 			case 3: // ready
 				ready = len(data) == 0
 				failed = !ready
@@ -596,8 +596,8 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 			return err
 		}
 		if verifyGeometry {
-			if transformCount != 1 || !normalTransform {
-				return fmt.Errorf("%w: ext-image-copy frame did not report exactly one normal transform", find.ErrUnverifiedCaptureGeometry)
+			if transformCount != 1 || !matchesTransform {
+				return fmt.Errorf("%w: ext-image-copy frame did not report exactly one matching transform", find.ErrUnverifiedCaptureGeometry)
 			}
 			if b.scaleVersion != scaleVersion {
 				return fmt.Errorf("%w: ext-image-copy output scale changed during capture", find.ErrUnverifiedCaptureGeometry)

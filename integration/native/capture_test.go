@@ -87,6 +87,11 @@ func captureRun(t *testing.T, desktop, mode, binary string) {
 		t.Log("portal ScreenCast", strings.Contains(interfaces, "interface org.freedesktop.portal.ScreenCast"), "Screenshot", strings.Contains(interfaces, "interface org.freedesktop.portal.Screenshot"))
 	}
 	scene := fixture{session: session, send: send, scale: scale}
+	scene.markCorner = func() {
+		if _, err := fmt.Fprint(f, "\033[1;1H\033[48;2;255;10;10m  "); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, o := range outputs {
 		if name == "" || o.Name == name {
 			g := o.Geometry
@@ -102,6 +107,8 @@ func captureRun(t *testing.T, desktop, mode, binary string) {
 		modes = []string{"warm", "poll", "watch"}
 	}
 	switch mode {
+	case "rotation":
+		scene.rotations(t, t.Context())
 	case "accept":
 		scene.accept(t, binary)
 	case "pairs":
@@ -120,11 +127,12 @@ func captureRun(t *testing.T, desktop, mode, binary string) {
 }
 
 type fixture struct {
-	session *pf.Session
-	name    string
-	send    func(int)
-	rect    image.Rectangle
-	scale   float64
+	markCorner func()
+	session    *pf.Session
+	name       string
+	send       func(int)
+	rect       image.Rectangle
+	scale      float64
 }
 
 const interval = (time.Second + 29) / 30

@@ -97,8 +97,8 @@ receive a base64 PNG. A blocked pipe times out after one second.
 
 | Target | Latest frame support |
 | --- | --- |
-| Sway, one named output with normal transform, including fractional and mixed scales | Native Wayland image copy, up to 30 frames per second |
-| Rotated output | Rejected |
+| Sway, one named output with normal transform or a 90°, 180° or 270° rotation, including fractional and mixed scales | Native Wayland image copy, up to 30 frames per second |
+| Mirrored output transform | Rejected |
 | GNOME and other desktops | Unavailable |
 | Isolated window | Unavailable. Visible window captures may include overlays. |
 

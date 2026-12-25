@@ -1827,3 +1827,17 @@ func TestSwaySourceSiblingEvents(t *testing.T) {
 		t.Fatal("sibling scale change did not invalidate idle capture")
 	}
 }
+
+func TestFixedFrameTransform(t *testing.T) {
+	for code, name := range []string{"normal", "270", "180", "90"} {
+		b := ExtCaptureBackend{fixed: &swaySource{output: swayCaptureOutput{Transform: name}}}
+		for i := uint32(0); i <= 8; i++ {
+			if b.matchesFrameTransform(wlUint32Payload(i)) != (i == uint32(code)) {
+				t.Fatalf("transform %q, event %d", name, i)
+			}
+		}
+		if b.matchesFrameTransform(nil) || b.matchesFrameTransform(wlUint32Payload(uint32(code), 0)) {
+			t.Fatal("accepted malformed transform")
+		}
+	}
+}

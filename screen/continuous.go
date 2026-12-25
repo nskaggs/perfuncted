@@ -14,7 +14,7 @@ import (
 
 type nativeOutput = capture.OutputOpener[Capture]
 
-// swaySource binds a single fixed, untransformed Sway output for image copy.
+// swaySource binds a single fixed Sway output for image copy.
 type swaySource struct {
 	backend         *ExtCaptureBackend
 	monitor         *wl.Session
@@ -72,9 +72,16 @@ func (s *swaySource) verifyOutput(ctx context.Context, name string) error {
 	}
 	for _, o := range layout {
 		rect := o.desktopRect()
-		if o.Name == name && o.Transform == "normal" &&
-			validSourceAxis(rect.Dx(), int(o.CurrentMode.Width), o.Scale) &&
-			validSourceAxis(rect.Dy(), int(o.CurrentMode.Height), o.Scale) {
+		width, height := int(o.CurrentMode.Width), int(o.CurrentMode.Height)
+		switch o.Transform {
+		case "90", "270":
+			width, height = height, width
+		case "normal", "180":
+		default:
+			continue
+		}
+		if o.Name == name && validSourceAxis(rect.Dx(), width, o.Scale) &&
+			validSourceAxis(rect.Dy(), height, o.Scale) {
 			s.output, s.layout = o, layout
 			return s.Check(ctx)
 		}
@@ -105,8 +112,9 @@ func (s *swaySource) Capture(ctx context.Context) (Capture, error) {
 		if w != int(o.CurrentMode.Width) || h != int(o.CurrentMode.Height) {
 			return errCaptureMapping
 		}
-		img = decodeBGRA(pixels, w, h, stride)
-		return nil
+		var decodeErr error
+		img, decodeErr = decodeSwayOutput(ctx, pixels, bufInfo{width: uint32(w), height: uint32(h), stride: uint32(stride)}, o.Transform, nil)
+		return decodeErr
 	})
 	if err != nil {
 		return Capture{}, err
@@ -200,4 +208,15 @@ func (s *swaySource) watchOutputs(ctx context.Context, session *wl.Session, name
 		return errCaptureMapping
 	}
 	return nil
+}
+
+// Sway IPC names the inverse of the Wayland frame transform. Verified
+// captures outside fixed streams still require a normal frame.
+func (b *ExtCaptureBackend) matchesFrameTransform(data []byte) bool {
+	want := "normal"
+	if b.fixed != nil {
+		want = b.fixed.output.Transform
+	}
+	rotations := [...]string{"normal", "270", "180", "90"}
+	return len(data) == 4 && wl.Uint32(data) < uint32(len(rotations)) && rotations[wl.Uint32(data)] == want
 }

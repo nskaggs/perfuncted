@@ -29,7 +29,7 @@ type FrameStream struct {
 // ErrFrameStreamClosed reports explicit stream closure to waiting readers.
 var ErrFrameStreamClosed = latest.ErrClosed
 
-// Latest starts native image copy on a named, unrotated Sway output.
+// Latest starts native image copy on a named Sway output.
 // Frames retain native pixels at fractional scales. A mapping change ends
 // the stream without falling back to desktop capture or polling. Close the
 // stream when finished.
