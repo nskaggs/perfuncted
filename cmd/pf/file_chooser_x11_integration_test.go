@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,14 +22,6 @@ import (
 // EWMH client list or clipboard program. Window disappearance alone cannot tell
 // whether completion selected the intended filename.
 func TestSelectFileWithoutClientListOrClipboard(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("requires Python GTK 3 bindings")
-	}
-	check := exec.Command(python, "-c", "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk, GdkX11")
-	if err := check.Run(); err != nil {
-		t.Skip("requires Python GTK 3 bindings")
-	}
 	display, stop, err := x11test.StartXvfbNoReset()
 	if err != nil {
 		t.Fatal(err)
@@ -41,29 +34,12 @@ func TestSelectFileWithoutClientListOrClipboard(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for key, value := range map[string]string{"DISPLAY": display, "WAYLAND_DISPLAY": "", "XDG_SESSION_TYPE": "x11", "XDG_CURRENT_DESKTOP": "", "GDK_BACKEND": "x11", "PF_FORCE_INPUT": "xtest", "HOME": dir, "GSETTINGS_BACKEND": "memory", "NO_AT_BRIDGE": "1", "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + filepath.Join(dir, "no-bus")} {
+	for key, value := range map[string]string{"DISPLAY": display, "WAYLAND_DISPLAY": "", "XDG_SESSION_TYPE": "x11", "XDG_CURRENT_DESKTOP": "", "QT_QPA_PLATFORM": "xcb", "XDG_RUNTIME_DIR": dir, "PF_FORCE_INPUT": "xtest", "HOME": dir, "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + filepath.Join(dir, "no-bus")} {
 		t.Setenv(key, value)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	app := exec.CommandContext(ctx, python, "-c", `
-import gi
-gi.require_version("Gtk","3.0")
-from gi.repository import Gtk, Gdk, GdkX11, GLib
-dialog = Gtk.FileChooserDialog(title="Fixture chooser", action=Gtk.FileChooserAction.OPEN)
-dialog.add_button("Open", Gtk.ResponseType.ACCEPT)
-dialog.set_default_response(Gtk.ResponseType.ACCEPT)
-def ready():
-    win = dialog.get_window()
-    win.focus(Gdk.CURRENT_TIME)
-    Gdk.Display.get_default().sync()
-    print(GdkX11.X11Window.get_xid(win), flush=True)
-    return False
-GLib.idle_add(ready)
-if dialog.run() == Gtk.ResponseType.ACCEPT:
-    print(dialog.get_filename(), flush=True)
-dialog.destroy()
-`)
+	app := exec.CommandContext(ctx, "kdialog", "--title", "Fixture chooser", "--getopenfilename", dir+"/")
 	app.Stderr = os.Stderr
 	out, err := app.StdoutPipe()
 	if err != nil {
@@ -74,10 +50,11 @@ dialog.destroy()
 	}
 	defer func() { cancel(); _ = app.Wait() }()
 	lines := bufio.NewScanner(out)
-	if !lines.Scan() {
-		t.Fatal("GTK chooser failed to open")
+	raw, err := exec.CommandContext(ctx, "xdotool", "search", "--sync", "--onlyvisible", "--name", "Fixture chooser", "windowfocus", "--sync", "getwindowfocus").Output()
+	if err != nil {
+		t.Fatal(err)
 	}
-	id := lines.Text()
+	id := strings.TrimSpace(string(raw))
 	n, err := strconv.ParseUint(id, 10, 32)
 	if err != nil {
 		t.Fatal(err)

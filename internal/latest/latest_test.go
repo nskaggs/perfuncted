@@ -93,3 +93,19 @@ func TestStalledClose(t *testing.T) {
 		}
 	}
 }
+
+func TestRevokedBeforeDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		denied := errors.New("permission revoked")
+		s := Start(t.Context(), func(context.Context) (screen.Capture, error) {
+			return screen.Capture{Image: image.NewRGBA(image.Rect(0, 0, 1, 1))}, nil
+		}, time.Second, func(context.Context) error { return denied })
+		defer s.Close()
+		synctest.Wait()
+		for range 2 {
+			if frame, err := s.Next(t.Context()); !errors.Is(err, denied) || frame.Image != nil {
+				t.Fatalf("revoked stream returned %v, %v", frame, err)
+			}
+		}
+	})
+}

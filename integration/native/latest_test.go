@@ -17,6 +17,7 @@ import (
 
 	pf "github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/internal/capturebench"
+	"github.com/nskaggs/perfuncted/v2/window"
 	"golang.org/x/sys/unix"
 )
 
@@ -79,6 +80,9 @@ func (f fixture) accept(t *testing.T, binary string) {
 		t.Fatal(initial, v, frame, err, initialErr)
 	}
 	t.Log("slow reader", frame.Sequence, frame.Skipped)
+	if f.rect.Min.X != 0 {
+		f.moveScene(t, ctx, s, frame)
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -219,4 +223,88 @@ func (f fixture) cli(t *testing.T, ctx context.Context, binary string) {
 	if err := cmd.Run(); !errors.As(err, &exit) || bounded.Err() != nil || !strings.Contains(stderr.String(), "timeout") {
 		t.Fatal(err, stderr.String())
 	}
+}
+
+// Moving the fullscreen client and focus must not retarget the output stream.
+func (f fixture) moveScene(t *testing.T, ctx context.Context, s *pf.FrameStream, previous pf.LatestFrame) {
+	const sibling = "HEADLESS-2"
+	other, err := f.session.Screen().WithContext(ctx).Latest(sibling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	next := func(read context.Context, stream *pf.FrameStream) image.Image {
+		t.Helper()
+		frame, err := stream.Next(read)
+		if errors.Is(err, context.DeadlineExceeded) && read.Err() != nil && ctx.Err() == nil {
+			return nil
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, ok := frame.Provenance()
+		if stream == other {
+			if !ok || m.OutputID != sibling {
+				t.Fatal("wrong sibling mapping", m)
+			}
+			return frame.Image
+		}
+		if !ok || m.OutputID != f.name || m.DesktopRect != f.rect || m.SourceScaleX != f.scale ||
+			frame.StreamID != previous.StreamID || frame.Sequence != previous.Sequence+frame.Skipped+1 || frame.Captured.Before(previous.Captured) {
+			t.Fatal("stream changed with window focus", frame.Sequence, m)
+		}
+		previous = frame
+		return frame.Image
+	}
+	// Terminal resize can follow focus. Repaint until all samples agree.
+	present := func(stream *pf.FrameStream, marker int) {
+		t.Helper()
+		for {
+			f.send(marker)
+			read, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+			img := next(read, stream)
+			cancel()
+			if img != nil {
+				if v, err := capturebench.Marker(img); err == nil && v == marker {
+					return
+				}
+			}
+		}
+	}
+	for marker := 12; marker < 22; marker += 2 {
+		run(t, "swaymsg", "[title=^scene$] move container to output "+sibling)
+		run(t, "swaymsg", "focus output "+sibling)
+		present(other, marker)
+		// The selected output now shows the empty Sway workspace.
+		for {
+			img := next(ctx, s)
+			if v, err := capturebench.Marker(img); err == nil && v == marker {
+				t.Fatal("stream followed window to sibling output")
+			}
+			// An earlier frame can still be pending from before the move.
+			if emptyWorkspace(img) {
+				break
+			}
+		}
+		run(t, "swaymsg", "[title=^scene$] move container to output "+f.name)
+		for _, active := range []bool{false, true} {
+			if active {
+				run(t, "swaymsg", "focus output "+f.name)
+			}
+			if _, err := f.session.Windows().WithContext(ctx).Wait(window.Match{TitleContains: "scene", Active: &active}); err != nil {
+				t.Fatal("window focus", active, err)
+			}
+		}
+		present(s, marker+1)
+	}
+}
+
+func emptyWorkspace(img image.Image) bool {
+	for _, p := range []image.Point{{200, 200}, {800, 200}, {300, 600}} {
+		r, g, b, a := img.At(p.X, p.Y).RGBA()
+		if r|g|b != 0 || a != 65535 {
+			return false
+		}
+	}
+	return true
 }

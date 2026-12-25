@@ -90,15 +90,15 @@ go get github.com/nskaggs/perfuncted/v2
 
 ### Latest output preview
 
-Use `pf output list` to find the compositor name. For example, if the only
+Use `pf output list` to find the compositor name. For example, if the selected
 output is `DP-1`, run `pf screen latest --name DP-1 --duration 10s`.
 Each NDJSON record describes a complete image. Add `--include-pixels` to
 receive a base64 PNG. A blocked pipe times out after one second.
 
 | Target | Latest frame support |
 | --- | --- |
-| Sway, one named output at scale 1 with normal transform | Native Wayland image copy, up to 30 frames per second |
-| Multiple outputs, rotated or scaled output | Rejected |
+| Sway, one named output with normal transform, including fractional and mixed scales | Native Wayland image copy, up to 30 frames per second |
+| Rotated output | Rejected |
 | GNOME and other desktops | Unavailable |
 | Isolated window | Unavailable. Visible window captures may include overlays. |
 
@@ -125,6 +125,9 @@ func preview(ctx context.Context, session *perfuncted.Session, name string, draw
 Cancel the parent context or close the session to stop capture. A deadline
 on a separate context passed to `Next` ends only that read. The CLI reports
 normal cancellation or expiry in a final `reason` record and errors on stderr.
+Select an output only where the compositor allows image copy. The stream
+keeps native pixels and reports the scale and logical desktop bounds. It
+never switches to another output or to periodic screenshots.
 A mapping change ends the stream. Select the output again to start a new one.
 
 Sequence numbers start at one. Skips count accepted images superseded since

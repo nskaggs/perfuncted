@@ -20,6 +20,8 @@ just test-integration
 
 The display, Wayland, X11, D-Bus, clipboard, and test-application dependencies
 are listed in [the CI workflow](.github/workflows/ci.yml).
+The isolated file chooser test also needs KDialog and xdotool. Run it with
+`go test -tags=integration ./cmd/pf -run TestSelectFileWithoutClientListOrClipboard -count=1 -v`.
 
 Keep tests with their implementation component. Use separate files for distinct
 components, build constraints, external test packages, independent harnesses,
@@ -228,7 +230,7 @@ claim a live pass for every backend. Native KDE acceptance is also required
 by CI and the tagged-release workflow.
 
 Run the KWin target capture check with a test binary named `pf` and the
-`foot`, `kwin_wayland`, `kbuildsycoca6`, and Python Pillow dependencies:
+`foot`, `kwin_wayland` and `kbuildsycoca6` dependencies:
 
 ```sh
 go build -o /absolute/test/path/pf ./cmd/pf
