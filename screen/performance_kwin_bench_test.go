@@ -22,6 +22,7 @@ type performanceKWinPipe struct {
 	data     []byte
 	metadata map[string]dbus.Variant
 	done     chan error
+	written  int64 // Cumulative pipe bytes, read after receiving done.
 }
 
 func (p *performanceKWinPipe) CallWithContext(_ context.Context, method string, _ dbus.Flags, args ...any) *dbus.Call {
@@ -44,7 +45,8 @@ func (p *performanceKWinPipe) CallWithContext(_ context.Context, method string, 
 	p.done = make(chan error, 1)
 	done := p.done
 	go func() {
-		_, writeErr := writer.Write(p.data)
+		n, writeErr := writer.Write(p.data)
+		p.written += int64(n)
 		closeErr := writer.Close()
 		done <- errors.Join(writeErr, closeErr)
 	}()
@@ -72,12 +74,10 @@ func BenchmarkPerformanceKWinROI(b *testing.B) {
 				"format": dbus.MakeVariant(uint32(4)),
 			}
 			roi := image.Rect(320, 240, 720, 540)
-			ref, err := performanceOriginalKWinRegion(data, image.Rectangle{}, metadata, image.Rectangle{})
+			want, err := performanceOriginalKWinRegion(data, image.Rectangle{}, metadata, roi)
 			if err != nil {
 				b.Fatal(err)
 			}
-			want := cropImage(ref, roi)
-			wantR, wantG, wantB, wantA := want.At(roi.Min.X, roi.Min.Y).RGBA()
 			fixture := &performanceKWinPipe{data: data, metadata: metadata}
 			transport := &kwinDBusTransport{kwin: fixture}
 			b.SetBytes(int64(len(data)))
@@ -91,14 +91,12 @@ func BenchmarkPerformanceKWinROI(b *testing.B) {
 				if writeErr := <-fixture.done; writeErr != nil {
 					b.Fatal(writeErr)
 				}
-				if got.Bounds() != want.Bounds() {
-					b.Fatalf("bounds=%v want=%v", got.Bounds(), want.Bounds())
-				}
-				r, g, bl, a := got.At(roi.Min.X, roi.Min.Y).RGBA()
-				if r != wantR || g != wantG || bl != wantB || a != wantA {
-					b.Fatal("ROI pixel changed")
-				}
+				b.StopTimer()
+				performanceCheckKWinImages(b, got, want)
+				b.StartTimer()
 			}
+			// Include workspace padding. This measures transport, not decoder copies.
+			b.ReportMetric(float64(fixture.written)/float64(b.N), "pipe-B/crop")
 		})
 	}
 }

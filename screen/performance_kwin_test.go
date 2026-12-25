@@ -82,7 +82,7 @@ func performanceOriginalKWinRegion(data []byte, fallback image.Rectangle, result
 	return requireCapturedImage("screen/kwin", cropImage(img, region))
 }
 
-func performanceCheckKWinImages(t *testing.T, got, want image.Image) {
+func performanceCheckKWinImages(t testing.TB, got, want image.Image) {
 	t.Helper()
 	if reflect.TypeOf(got) != reflect.TypeOf(want) || got.Bounds() != want.Bounds() {
 		t.Fatalf("image type/bounds=%T %v want=%T %v", got, got.Bounds(), want, want.Bounds())
