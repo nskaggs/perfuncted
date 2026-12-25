@@ -501,8 +501,8 @@ func ScreenVerifiedGrabStartup(ctx context.Context) *image.Rectangle {
 
 type borrowedScreenWatchFrameKey struct{}
 
-// WithBorrowedScreenWatchFrame allows a synchronous encoder to read a full
-// capture. The consumer must neither mutate the pixels nor retain the image.
+// WithBorrowedScreenWatchFrame allows a synchronous encoder to read a capture
+// or its crops. The consumer must neither mutate the pixels nor retain the images.
 func WithBorrowedScreenWatchFrame(ctx context.Context) context.Context {
 	return context.WithValue(ctx, borrowedScreenWatchFrameKey{}, true)
 }

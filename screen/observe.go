@@ -205,7 +205,7 @@ func changeCrops(source image.Image, dirty []image.Rectangle, borrowFrame bool) 
 	}
 	pixels := make([]image.Image, 0, len(dirty))
 	for _, r := range dirty {
-		pixels = append(pixels, copyChangeCrop(source, r))
+		pixels = append(pixels, changeCrop(source, r, borrowFrame))
 	}
 	return pixels, nil
 }
@@ -226,10 +226,14 @@ func desktopDirtyRects(capture Capture, dirty []image.Rectangle) ([]image.Rectan
 	return rects, nil
 }
 
-// Copy exact bytes rather than color-converting partially transparent pixels.
-func copyChangeCrop(src image.Image, r image.Rectangle) image.Image {
+// Only the synchronous CLI encoder borrows pixels. Owned crops preserve
+// partially transparent pixels by copying the exact bytes.
+func changeCrop(src image.Image, r image.Rectangle, borrowFrame bool) image.Image {
 	switch img := src.(type) {
 	case *image.RGBA:
+		if borrowFrame {
+			return img.SubImage(r)
+		}
 		dst := image.NewRGBA(r)
 		for y := r.Min.Y; y < r.Max.Y; y++ {
 			start := img.PixOffset(r.Min.X, y)
@@ -237,6 +241,9 @@ func copyChangeCrop(src image.Image, r image.Rectangle) image.Image {
 		}
 		return dst
 	case *image.NRGBA:
+		if borrowFrame {
+			return img.SubImage(r)
+		}
 		dst := image.NewNRGBA(r)
 		for y := r.Min.Y; y < r.Max.Y; y++ {
 			start := img.PixOffset(r.Min.X, y)
