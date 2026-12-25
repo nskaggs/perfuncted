@@ -40,7 +40,7 @@ func EncodePNG(ctx context.Context, dst io.Writer, img image.Image) error {
 // WritePNG stages a validated image in the destination directory. An optional
 // authorization check runs immediately before publishing the complete file.
 func WritePNG(ctx context.Context, path string, img image.Image, checkPublish func() error) error {
-	if err := contextutil.ErrorWithCause(ctx); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	file, err := os.CreateTemp(filepath.Dir(path), ".perfuncted-png-*")
