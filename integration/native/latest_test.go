@@ -87,7 +87,7 @@ func (f fixture) accept(t *testing.T, binary string) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	f.cycles(t, ctx)
+	f.cycles(t, ctx, f.open)
 	f.cli(t, ctx, binary)
 	other, err := pf.Open(pf.Require(pf.CapabilityScreen))
 	if err != nil {
@@ -193,7 +193,7 @@ func (f fixture) rejectLayoutChanges(t *testing.T, ctx context.Context) {
 	}
 }
 
-func (f fixture) cycles(t *testing.T, ctx context.Context) {
+func (f fixture) cycles(t *testing.T, ctx context.Context, open func(*testing.T, context.Context) *pf.FrameStream) {
 	counts := func() (int, int, int) {
 		fds, err := os.ReadDir("/proc/self/fd")
 		if err != nil {
@@ -205,7 +205,7 @@ func (f fixture) cycles(t *testing.T, ctx context.Context) {
 	var longest time.Duration
 	for i := range 100 {
 		parent, cancel := context.WithCancel(ctx)
-		s := f.open(t, parent)
+		s := open(t, parent)
 		if i%2 == 0 {
 			if _, err := s.Next(ctx); err != nil {
 				cancel()
@@ -346,4 +346,98 @@ func emptyWorkspace(img image.Image) bool {
 		}
 	}
 	return true
+}
+
+func (f fixture) windowStream(t *testing.T, w *pf.Window, binary string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	bundle := f.session.Screen().WithContext(ctx)
+	f.cycles(t, ctx, func(t *testing.T, parent context.Context) *pf.FrameStream {
+		t.Helper()
+		stream, err := f.session.Screen().WithContext(parent).LatestWindow(w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stream
+	})
+	out := run(t, binary, "screen", "latest", "--id", w.ID().String(), "--duration", "600ms")
+	if !strings.Contains(out, `"window_id":"`+w.ID().String()+`"`) || strings.Contains(out, "provenance") || strings.Contains(out, "png_base64") || !strings.Contains(out, "deadline exceeded") {
+		t.Fatal(out)
+	}
+	s, err := bundle.LatestWindow(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	frame, err := s.Next(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := frame.Provenance(); ok || frame.Window == nil || frame.Window.WindowID != w.ID().String() || frame.Window.SessionID != w.CachedInfo().SessionID || frame.Window.PixelBounds != frame.Image.Bounds() || !frame.ScreenRect.Empty() {
+		t.Fatal("invalid provenance", frame.Window)
+	}
+	still, err := bundle.Capture(f.rect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(frame.Image.(*image.RGBA).Pix, still.Image.(*image.RGBA).Pix) {
+		t.Fatal("wrong fullscreen pixels")
+	}
+	f.send(2)
+	time.Sleep(200 * time.Millisecond)
+	run(t, "swaymsg", "[title=^scene$] fullscreen disable")
+	time.Sleep(300 * time.Millisecond)
+	if _, err := s.Next(ctx); err == nil || ctx.Err() != nil {
+		t.Fatal("resize", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	start(t, "foot", "--app-id=pf-decoy", "--title=decoy", "--override=colors-dark.background=cc3366", "-e", "sleep", "45")
+	run(t, binary, "window", "wait", "decoy")
+	run(t, "swaymsg", "[app_id=pf-decoy] resize set width 440 px height 320 px, move position center")
+	// Repaint after the terminal reflows on leaving fullscreen.
+	f.send(2)
+	time.Sleep(300 * time.Millisecond)
+	covered, err := bundle.Capture(f.rect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	center := func(img image.Image) uint32 {
+		r, g, b, _ := img.At(img.Bounds().Dx()/2, img.Bounds().Dy()/2).RGBA()
+		return (r>>8)<<16 | (g>>8)<<8 | (b >> 8)
+	}
+	if center(covered.Image) != 0xcc3366 {
+		t.Fatalf("missing overlay: %06x", center(covered.Image))
+	}
+	s, err = bundle.LatestWindow(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	frame, err = s.Next(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 3; i <= 8; i++ {
+		f.send(i)
+		time.Sleep(125 * time.Millisecond)
+	}
+	latest, err := s.Next(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if center(latest.Image) != 0x280863 || center(frame.Image) != 0x280263 {
+		t.Fatalf("covered window or reused image %06x %06x", center(latest.Image), center(frame.Image))
+	}
+	v, err := capturebench.Marker(latest.Image)
+	if err != nil || v != 8 || latest.Skipped == 0 || latest.Sequence-frame.Sequence != latest.Skipped+1 {
+		t.Fatal("occluded", v, latest.Sequence, latest.Skipped, err)
+	}
+	f.send(9)
+	time.Sleep(150 * time.Millisecond)
+	run(t, "swaymsg", "[title=^scene$] kill")
+	if _, err := s.Next(ctx); err == nil || ctx.Err() != nil {
+		t.Fatal("closed target", err)
+	}
 }

@@ -2690,7 +2690,7 @@ func TestSwayCloseInterruptsRetainedCommand(t *testing.T) {
 
 func TestSwaySnapshotMatchesLegacyFieldsAndOwnsStrings(t *testing.T) {
 	const mixed = `{"id":1,"type":"root","name":"Main","properties":{"unused":[{"n":42}]},
- "nodes":[{"id":7,"name":"café \"A\"","app_id":"editor","pid":12,"window":null,
+ "nodes":[{"id":7,"name":"café \"A\"","app_id":"editor","foreign_toplevel_identifier":"stable","pid":12,"window":null,
  "type":"con","focused":true,"fullscreen_mode":1,"rect":{"x":-1,"y":0,"width":50,"height":70}},
  {"id":11,"type":"con","name":"shell","window":4294967295,"window_properties":{"class":"Term","instance":"term"}}]}`
 	for _, raw := range []string{mixed, syntheticSwayWindowTree,

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	oplife "github.com/nskaggs/perfuncted/v2/internal/operation"
 	"github.com/nskaggs/perfuncted/v2/internal/shmutil"
@@ -70,7 +71,7 @@ type ExtCaptureBackend struct {
 	mgrVer       uint32
 	sourceMgrID  uint32
 	sourceMgrVer uint32
-	outputProxy  *wlRawProxy
+	targetProxy  *wlRawProxy
 	outputScale  uint32
 	scaleVersion uint64
 
@@ -185,6 +186,10 @@ func bindExtCaptureBackend(cancel context.Context, s *wl.Session, fixed *swaySou
 	ctx := s.Ctx
 	registry := s.Registry
 	b := &ExtCaptureBackend{session: s, fixed: fixed}
+	sourceInterface := "ext_output_image_capture_source_manager_v1"
+	if fixed != nil && fixed.toplevel != "" {
+		sourceInterface = toplevelSourceManager
+	}
 	var registryScratch [8]wl.GlobalEvent
 	globals := s.AppendGlobalsSnapshot(registryScratch[:0])
 
@@ -195,7 +200,7 @@ func bindExtCaptureBackend(cancel context.Context, s *wl.Session, fixed *swaySou
 				b.mgrID = ev.Name
 				b.mgrVer = ev.Version
 			}
-		case "ext_output_image_capture_source_manager_v1":
+		case sourceInterface:
 			if b.sourceMgrID == 0 {
 				b.sourceMgrID = ev.Name
 				b.sourceMgrVer = ev.Version
@@ -239,7 +244,7 @@ func bindExtCaptureBackend(cancel context.Context, s *wl.Session, fixed *swaySou
 				}
 			}
 			if selected {
-				b.outputProxy = out
+				b.targetProxy = out
 			}
 			if fixed == nil {
 				break
@@ -258,12 +263,19 @@ func bindExtCaptureBackend(cancel context.Context, s *wl.Session, fixed *swaySou
 		}
 
 		if b.mgrID == 0 {
-			return fmt.Errorf("screen/ext: compositor does not advertise ext_image_copy_capture_manager_v1")
+			return fmt.Errorf("screen/ext: compositor does not advertise ext_image_copy_capture_manager_v1: %w", capability.ErrUnsupported)
 		}
 		if b.sourceMgrID == 0 {
-			return fmt.Errorf("screen/ext: compositor does not advertise ext_output_image_capture_source_manager_v1")
+			return fmt.Errorf("screen/ext: compositor does not advertise %s: %w", sourceInterface, capability.ErrUnsupported)
 		}
-		if b.outputProxy == nil {
+		if fixed != nil && fixed.toplevel != "" {
+			target, err := fixed.bindToplevel(cancel, s)
+			if err != nil {
+				return err
+			}
+			b.targetProxy = target
+		}
+		if b.targetProxy == nil {
 			return fmt.Errorf("screen/ext: wl_output not advertised")
 		}
 		if b.shm == nil {
@@ -279,17 +291,17 @@ func bindExtCaptureBackend(cancel context.Context, s *wl.Session, fixed *swaySou
 
 		b.sourceMgrProxy = &wlRawProxy{}
 		ctx.Register(b.sourceMgrProxy)
-		if err := registry.BindContext(cancel, b.sourceMgrID, "ext_output_image_capture_source_manager_v1", min(b.sourceMgrVer, 1), b.sourceMgrProxy.ID()); err != nil {
-			return fmt.Errorf("screen/ext: bind output source manager: %w", err)
+		if err := registry.BindContext(cancel, b.sourceMgrID, sourceInterface, min(b.sourceMgrVer, 1), b.sourceMgrProxy.ID()); err != nil {
+			return fmt.Errorf("screen/ext: bind source manager: %w", err)
 		}
 
 		b.sourceProxy = &wlRawProxy{}
 		ctx.Register(b.sourceProxy)
-		if err := sendExtOutputCreateSource(cancel, ctx, b.sourceMgrProxy.ID(), b.sourceProxy.ID(), b.outputProxy.ID()); err != nil {
+		if err := sendExtCreateSource(cancel, ctx, b.sourceMgrProxy.ID(), b.sourceProxy.ID(), b.targetProxy.ID()); err != nil {
 			return fmt.Errorf("screen/ext: create_source: %w", err)
 		}
 
-		b.sessProxy = &wlRawProxy{dispatchFn: b.constraints.apply}
+		b.sessProxy = &wlRawProxy{dispatchFn: b.applyConstraints}
 		ctx.Register(b.sessProxy)
 		if err := sendExtCreateSession(cancel, ctx, b.mgrProxy.ID(), b.sessProxy.ID(), b.sourceProxy.ID()); err != nil {
 			return fmt.Errorf("screen/ext: create_session: %w", err)
@@ -470,7 +482,7 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 		if b.constraints.stopped {
 			return fmt.Errorf("screen/ext: capture session stopped")
 		}
-		b.sessProxy.dispatchFn = b.constraints.apply
+		b.sessProxy.dispatchFn = b.applyConstraints
 		if err := b.session.Display.RoundTripContext(captureCtx); err != nil {
 			return fmt.Errorf("screen/ext: session round-trip: %w", err)
 		}
@@ -661,8 +673,8 @@ func extCaptureAvailable(globals map[string]bool) (bool, string) {
 	return true, "ext_image_copy_capture_manager_v1 + ext_output_image_capture_source_manager_v1 advertised"
 }
 
-func sendExtOutputCreateSource(cancel context.Context, ctx wl.Ctx, managerID, sourceID, outputID uint32) error {
-	return sendWaylandRequest(cancel, ctx, managerID, 0, wlUint32Payload(sourceID, outputID))
+func sendExtCreateSource(cancel context.Context, ctx wl.Ctx, managerID, sourceID, targetID uint32) error {
+	return sendWaylandRequest(cancel, ctx, managerID, 0, wlUint32Payload(sourceID, targetID))
 }
 
 func sendExtCreateSession(cancel context.Context, ctx wl.Ctx, managerID, sessionID, sourceID uint32) error {

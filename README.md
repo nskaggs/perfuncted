@@ -88,10 +88,12 @@ go get github.com/nskaggs/perfuncted/v2
 
 [Go API reference](https://pkg.go.dev/github.com/nskaggs/perfuncted/v2)
 
-### Latest output preview
+### Latest frame preview
 
 Use `pf output list` to find the compositor name. For example, if the selected
 output is `DP-1`, run `pf screen latest --name DP-1 --duration 10s`.
+To preview one Sway window, use its decimal ID from `pf window list`.
+For example, run `pf screen latest --id 5 --duration 10s` for window 5.
 Each NDJSON record describes a complete image. Add `--include-pixels` to
 receive a base64 PNG. A blocked pipe times out after one second.
 
@@ -100,7 +102,16 @@ receive a base64 PNG. A blocked pipe times out after one second.
 | Sway, one named output with normal transform or a 90°, 180° or 270° rotation, including fractional and mixed scales | Native Wayland image copy, up to 30 frames per second |
 | Mirrored output transform | Rejected |
 | GNOME and other desktops | Unavailable |
-| Isolated window | Unavailable. Visible window captures may include overlays. |
+| Sway window with a foreign toplevel identifier and image copy support | Isolated window pixels, up to 30 frames per second |
+
+In Go, pass a window from the same session to
+`session.Screen().WithContext(ctx).LatestWindow(w)`. Open the session with
+screen and window access. The compositor supplies the window's own pixels
+even when another window covers it. The image excludes compositor decorations.
+`frame.Window` reports the window ID, compositor session and pixel bounds.
+There is no desktop mapping. A resize that changes the buffer, a layout
+change or closing the window ends the stream. The stream never substitutes
+a visible desktop crop.
 
 For a Go preview, pass a session with screen access and a function that draws
 the image. The producer keeps one pending image while the preview draws.

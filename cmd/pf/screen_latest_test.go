@@ -15,8 +15,8 @@ import (
 )
 
 func TestLatestCommand(t *testing.T) {
-	for _, args := range [][]string{{}, {"--name", "x", "--duration=-1s"}, {"--window", "x"}} {
-		cmd := latestCmd(nil)
+	for _, args := range [][]string{{}, {"--name", "x", "--duration=-1s"}, {"--window", "x"}, {"--id", "5", "--name", "x"}, {"--id", ""}, {"--id", "invalid"}, {"--id", "5", "--name="}} {
+		cmd := latestCmd(nil, nil)
 		cmd.SetArgs(args)
 		if err := cmd.Execute(); err == nil {
 			t.Fatal(args)

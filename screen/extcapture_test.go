@@ -1,6 +1,7 @@
 package screen
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -583,7 +584,7 @@ func TestExtCaptureRealSyntheticConstructorBindsOnlyAdvertisedProtocols(t *testi
 				if err != nil {
 					t.Fatalf("fully capable compositor failed: %v", err)
 				}
-				if b.session == nil || b.shm == nil || b.outputProxy == nil || b.mgrProxy == nil || b.sourceMgrProxy == nil || b.sourceProxy == nil || b.sessProxy == nil {
+				if b.session == nil || b.shm == nil || b.targetProxy == nil || b.mgrProxy == nil || b.sourceMgrProxy == nil || b.sourceProxy == nil || b.sessProxy == nil {
 					t.Fatal("successful constructor returned incomplete capture backend")
 				}
 				if !b.CanonicalHashing() {
@@ -1432,8 +1433,8 @@ func TestExtCaptureAvailabilityRequiresOutputSourceManager(t *testing.T) {
 func TestExtCaptureProtocolOpcodes(t *testing.T) {
 	ctx := &extCaptureTestCtx{}
 
-	if err := sendExtOutputCreateSource(context.Background(), ctx, 10, 20, 30); err != nil {
-		t.Fatalf("sendExtOutputCreateSource: %v", err)
+	if err := sendExtCreateSource(context.Background(), ctx, 10, 20, 30); err != nil {
+		t.Fatalf("sendExtCreateSource: %v", err)
 	}
 	if err := sendExtCreateSession(context.Background(), ctx, 11, 21, 31); err != nil {
 		t.Fatalf("sendExtCreateSession: %v", err)
@@ -1838,6 +1839,82 @@ func TestFixedFrameTransform(t *testing.T) {
 		}
 		if b.matchesFrameTransform(nil) || b.matchesFrameTransform(wlUint32Payload(uint32(code), 0)) {
 			t.Fatal("accepted malformed transform")
+		}
+	}
+}
+
+func TestToplevelSelection(t *testing.T) {
+	id := append(wlUint32Payload(4), 'a', 'b', 'c', 0)
+	for _, event := range []string{"close", "duplicate", "repeat", "malformed done", "before done"} {
+		t.Run(event, func(t *testing.T) {
+			source := &swaySource{toplevel: "abc"}
+			selection := toplevelSelection{source: source}
+			other, h := selection.handle(), selection.handle()
+			other.Dispatch(2, -1, id) // Title alone must never select a window.
+			other.Dispatch(1, -1, nil)
+			h.Dispatch(4, -1, id)
+			if selection.match != nil || source.changed.Load() {
+				t.Fatal("premature match")
+			}
+			if event == "before done" {
+				h.Dispatch(0, -1, nil)
+				h.Dispatch(1, -1, nil)
+				if selection.match != nil {
+					t.Fatal("accepted closed window")
+				}
+				return
+			}
+			if event == "malformed done" {
+				h.Dispatch(1, -1, id)
+			} else {
+				h.Dispatch(1, -1, nil)
+				other.Dispatch(0, -1, nil)
+				if selection.match != h || source.changed.Load() {
+					t.Fatal("lost unique match")
+				}
+				switch event {
+				case "close":
+					h.Dispatch(0, -1, nil)
+				case "repeat":
+					h.Dispatch(4, -1, id)
+				case "duplicate":
+					duplicate := selection.handle()
+					duplicate.Dispatch(4, -1, id)
+					duplicate.Dispatch(1, -1, nil)
+				}
+			}
+			if !source.changed.Load() {
+				t.Fatal("ambiguous or lost window remained valid")
+			}
+		})
+	}
+}
+
+func TestToplevelConstraintInvalidation(t *testing.T) {
+	for _, event := range []uint32{0, 5} {
+		b := ExtCaptureBackend{fixed: &swaySource{toplevel: "target"}}
+		b.applyConstraints(0, -1, wlUint32Payload(256, 128))
+		b.applyConstraints(1, -1, wlUint32Payload(1))
+		b.applyConstraints(4, -1, nil)
+		if b.fixed.changed.Load() || !b.matchesFrameTransform(wlUint32Payload(0)) || b.matchesFrameTransform(wlUint32Payload(1)) {
+			t.Fatal("wrong initial transform")
+		}
+		b.applyConstraints(event, -1, wlUint32Payload(128, 256))
+		if !b.fixed.changed.Load() {
+			t.Fatal("accepted changed constraints", event)
+		}
+	}
+}
+
+func TestWindowAlpha(t *testing.T) {
+	pixels := []byte{0, 0, 0, 0, 12, 34, 56, 128, 10, 20, 30, 255}
+	for format, want := range [][]byte{
+		{0, 0, 0, 0, 56, 34, 12, 128, 30, 20, 10, 255},
+		{0, 0, 0, 255, 56, 34, 12, 255, 30, 20, 10, 255},
+	} {
+		got := decodeWindow(pixels, bufInfo{width: 3, height: 1, stride: 12, format: uint32(format)})
+		if !bytes.Equal(got.Pix, want) {
+			t.Errorf("format %d: got %v, want %v", format, got.Pix, want)
 		}
 	}
 }

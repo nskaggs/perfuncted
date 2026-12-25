@@ -15,7 +15,7 @@ import (
 
 type latestBackend struct {
 	pftest.Screenshotter
-	capture.OutputOpener[screen.Capture]
+	capture.StreamOpener[screen.Capture]
 }
 type delayedSource struct{}
 
@@ -32,8 +32,8 @@ func (delayedSource) Close() error                { return nil }
 
 func TestLatestSetupTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		backend := &latestBackend{OutputOpener: func(ctx context.Context, name string) (capture.OutputSource[screen.Capture], error) {
-			if name == "slow" {
+		backend := &latestBackend{StreamOpener: func(ctx context.Context, target capture.StreamTarget) (capture.StreamSource[screen.Capture], error) {
+			if target.Output == "slow" {
 				time.Sleep(2 * time.Millisecond)
 			}
 			return delayedSource{}, nil

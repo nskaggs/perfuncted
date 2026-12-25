@@ -528,7 +528,11 @@ Runs until --duration expires or Ctrl+C.`,
 	watch.Flags().BoolVar(&watchChanges, "changes", false, "emit metadata-only dirty rectangles (requires --json)")
 	watch.Flags().BoolVar(&watchIncludePixels, "include-pixels", false, "include exact PNG crops (requires --changes --json)")
 	cmd.AddCommand(watch)
-	cmd.AddCommand(latestCmd(openPF))
+	latestWindowOpen := openPF
+	if len(optionalOpeners) > 1 {
+		latestWindowOpen = optionalOpeners[1]
+	}
+	cmd.AddCommand(latestCmd(openPF, latestWindowOpen))
 
 	openResolution := openPF
 	if len(optionalOpeners) != 0 {

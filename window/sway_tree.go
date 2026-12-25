@@ -69,6 +69,8 @@ func (d *swayTreeReader) field(n *swayNode, key jsontext.Value) bool {
 		return d.text(&n.Name)
 	case `"type"`:
 		return d.text(&n.Type)
+	case `"foreign_toplevel_identifier"`:
+		return d.text(&n.Toplevel)
 	case `"app_id"`:
 		return d.text(&n.AppID)
 	case `"nodes"`:

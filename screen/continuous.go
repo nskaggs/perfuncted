@@ -12,11 +12,13 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 )
 
-type nativeOutput = capture.OutputOpener[Capture]
+type nativeStream = capture.StreamOpener[Capture]
 
-// swaySource binds a single fixed Sway output for image copy.
+// swaySource binds a single fixed Sway output or window for image copy.
 type swaySource struct {
 	backend         *ExtCaptureBackend
+	toplevel        string
+	size            image.Point
 	monitor         *wl.Session
 	monitorRevision uint64
 	ipc             string
@@ -29,8 +31,12 @@ type swaySource struct {
 	changed         atomic.Bool
 }
 
-// openSwaySource binds only the named output, even when it is not the first global.
-func (w *WlrScreencopyBackend) openSwaySource(ctx context.Context, name string) (capture.OutputSource[Capture], error) {
+// openSwaySource binds only the selected output or toplevel.
+func (w *WlrScreencopyBackend) openSwaySource(ctx context.Context, target capture.StreamTarget) (capture.StreamSource[Capture], error) {
+	if target.Toplevel != "" {
+		return w.openToplevel(ctx, target)
+	}
+	name := target.Output
 	if w.closed.Load() || w.sock == "" || name == "" {
 		return nil, errCaptureMapping
 	}
@@ -96,7 +102,7 @@ func (s *swaySource) checkLayout(ctx context.Context) error {
 		return err
 	}
 	if s.invalid() || !slices.Equal(layout, s.layout) {
-		return errors.New("screen: Sway output changed")
+		return errors.New("screen: Sway capture source changed")
 	}
 	return nil
 }
@@ -109,6 +115,13 @@ func (s *swaySource) Capture(ctx context.Context) (Capture, error) {
 	o := s.output
 	var img image.Image
 	err := s.backend.grabInternal(ctx, true, func(pixels []byte, w, h, stride int) error {
+		if s.toplevel != "" {
+			if image.Pt(w, h) != s.size {
+				return errCaptureMapping
+			}
+			img = decodeWindow(pixels, s.backend.cachedBI)
+			return nil
+		}
 		if w != int(o.CurrentMode.Width) || h != int(o.CurrentMode.Height) {
 			return errCaptureMapping
 		}
@@ -121,6 +134,9 @@ func (s *swaySource) Capture(ctx context.Context) (Capture, error) {
 	}
 	if err := s.checkLayout(ctx); err != nil {
 		return Capture{}, err
+	}
+	if s.toplevel != "" {
+		return Capture{Image: img}, nil
 	}
 	return mappedSwayCapture(img, o, 1)
 }
@@ -214,7 +230,7 @@ func (s *swaySource) watchOutputs(ctx context.Context, session *wl.Session, name
 // captures outside fixed streams still require a normal frame.
 func (b *ExtCaptureBackend) matchesFrameTransform(data []byte) bool {
 	want := "normal"
-	if b.fixed != nil {
+	if b.fixed != nil && b.fixed.toplevel == "" {
 		want = b.fixed.output.Transform
 	}
 	rotations := [...]string{"normal", "270", "180", "90"}

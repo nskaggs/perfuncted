@@ -38,6 +38,7 @@ const (
 
 // swayNode is the recursive JSON tree node returned by GET_TREE.
 type swayNode struct {
+	Toplevel         string `json:"foreign_toplevel_identifier"`
 	ID               int64  `json:"id"`
 	Name             string `json:"name"`
 	AppID            string `json:"app_id"`
@@ -678,6 +679,7 @@ func (n *swayNode) windowInfo() Info {
 	return Info{
 		ID:              uint64(n.ID),
 		NativeID:        strconv.FormatInt(n.ID, 10),
+		SwayToplevel:    n.Toplevel,
 		Backend:         "sway",
 		CoordinateUnits: "logical",
 		Visibility:      string(n.Visible),

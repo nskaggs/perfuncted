@@ -52,6 +52,8 @@ type DesktopInfo struct {
 // advisory. For Wayland, clients requiring accurate geometry should use a
 // compositor-specific protocol (xdg-output) when available.
 type Info struct {
+	// SwayToplevel identifies the ext-foreign-toplevel handle within SessionID.
+	SwayToplevel string `json:"-"`
 	// ID preserves the backend's numeric identifier when one exists.
 	ID uint64
 	// NativeID is the authoritative backend identifier. It is numeric text for

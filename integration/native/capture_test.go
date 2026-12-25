@@ -86,7 +86,7 @@ func captureRun(t *testing.T, desktop, mode, binary string) {
 		interfaces := run(t, "gdbus", "introspect", "--session", "--dest", "org.freedesktop.portal.Desktop", "--object-path", "/org/freedesktop/portal/desktop")
 		t.Log("portal ScreenCast", strings.Contains(interfaces, "interface org.freedesktop.portal.ScreenCast"), "Screenshot", strings.Contains(interfaces, "interface org.freedesktop.portal.Screenshot"))
 	}
-	scene := fixture{session: session, send: send, scale: scale}
+	scene := fixture{session: session, send: send, scale: scale, target: selected}
 	scene.markCorner = func() {
 		if _, err := fmt.Fprint(f, "\033[1;1H\033[48;2;255;10;10m  "); err != nil {
 			t.Fatal(err)
@@ -107,6 +107,8 @@ func captureRun(t *testing.T, desktop, mode, binary string) {
 		modes = []string{"warm", "poll", "watch"}
 	}
 	switch mode {
+	case "window":
+		scene.windowStream(t, selected, binary)
 	case "rotation":
 		scene.rotations(t, t.Context())
 	case "accept":
@@ -127,6 +129,7 @@ func captureRun(t *testing.T, desktop, mode, binary string) {
 }
 
 type fixture struct {
+	target     *pf.Window
 	markCorner func()
 	session    *pf.Session
 	name       string
@@ -167,6 +170,8 @@ func (f fixture) reader(t *testing.T, ctx context.Context, mode string) (func() 
 			}
 			return r.Apply(frame, f.rect)
 		}, func() { _ = w.Close() }, &skipped
+	case "toplevel", "reopen":
+		return f.windowReader(t, ctx, mode == "reopen")
 	case "warm":
 		var next time.Time
 		return func() (image.Image, error) {
@@ -290,4 +295,46 @@ func (f fixture) measure(t *testing.T, mode string, n int) {
 	if len(latencies)*100 < n*95 || closed > time.Second {
 		t.Error("failed coverage or shutdown")
 	}
+}
+
+// Reopening isolates the same toplevel in the same warm session. Screen
+// crops would measure a different source and could include other clients.
+func (f fixture) windowReader(t *testing.T, ctx context.Context, reopen bool) (func() (image.Image, error), func(), *uint64) {
+	var skipped uint64
+	var next time.Time
+	bundle := f.session.Screen().WithContext(ctx)
+	s, err := bundle.LatestWindow(f.target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeStream := func() {
+		if s != nil {
+			if err := s.Close(); err != nil {
+				t.Error(err)
+			}
+			s = nil
+		}
+	}
+	return func() (image.Image, error) {
+		if reopen {
+			time.Sleep(time.Until(next))
+			next = time.Now().Add(interval)
+			defer closeStream()
+		}
+		if s == nil {
+			s, err = bundle.LatestWindow(f.target)
+			if err != nil {
+				return nil, err
+			}
+		}
+		frame, readErr := s.Next(ctx)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if frame.Window == nil || frame.Window.WindowID != f.target.ID().String() || frame.Window.SessionID != f.target.CachedInfo().SessionID || frame.Window.PixelBounds != raster || frame.Image.Bounds() != raster {
+			return nil, fmt.Errorf("wrong window frame %+v", frame.Window)
+		}
+		skipped += frame.Skipped
+		return frame.Image, nil
+	}, closeStream, &skipped
 }
