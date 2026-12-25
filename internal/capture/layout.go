@@ -25,7 +25,11 @@ func PointsBounds(points []image.Point) (image.Rectangle, error) {
 		maximum = image.Pt(max(maximum.X, point.X), max(maximum.Y, point.Y))
 	}
 	// A rectangle excludes its maximum edge. Include the last requested pixel.
-	return image.Rectangle{Min: minimum, Max: maximum.Add(image.Pt(1, 1))}, nil
+	bounds := image.Rectangle{Min: minimum, Max: maximum.Add(image.Pt(1, 1))}
+	if bounds.Dx() <= 0 || bounds.Dy() <= 0 {
+		return image.Rectangle{}, fmt.Errorf("screen: pixel span overflows capture bounds: %v", bounds)
+	}
+	return bounds, nil
 }
 
 // ValidateImageLayout rejects malformed built-in packed image buffers

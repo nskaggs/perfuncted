@@ -8,10 +8,12 @@ import (
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/pftest"
 	"github.com/nskaggs/perfuncted/v2/screen"
+	"golang.org/x/sys/unix"
 	"image"
 	"image/color"
 	"image/png"
 	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -521,5 +523,94 @@ func TestScreenWatchPixelsReportPublishedScaleForNormalizedGnomeFrame(t *testing
 	if len(result.Pixels) != 1 || result.Pixels[0].PixelScale != 1 ||
 		result.Provenance == nil || result.Provenance.SourceScaleX != 2 {
 		t.Fatalf("logical pixel payload did not preserve both scales: %+v", result)
+	}
+}
+
+func TestWatchCancellationInterruptsFullPipe(t *testing.T) {
+	for _, mode := range []string{"hash", "changes", "window", "latest"} {
+		t.Run(mode, func(t *testing.T) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			defer w.Close()
+			size, err := unix.FcntlInt(r.Fd(), unix.F_GETPIPE_SZ, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = w.Write(make([]byte, size)); err != nil {
+				t.Fatal(err)
+			}
+			open := func(context.Context) (*perfuncted.Session, error) {
+				return pftest.New(&pftest.Screenshotter{Width: 2, Height: 2}, nil, &pftest.Manager{}, nil), nil
+			}
+			cmd := screenCmd(open)
+			args := []string{"watch", "--json"}
+			if mode == "latest" {
+				cmd = latestCmd(func(ctx context.Context) (*perfuncted.Session, error) { <-ctx.Done(); return nil, ctx.Err() }, nil, nil)
+				args = []string{"--name", "owned"}
+			} else if mode == "window" {
+				cmd = windowCmd(open, nil)
+			} else {
+				args = append(args, "--rect", "0,0,2,2")
+			}
+			if mode == "changes" {
+				args = append(args, "--changes", "--include-pixels")
+			}
+			cmd.SetArgs(args)
+			cmd.SetOut(w)
+			cmd.SilenceUsage = true
+			cmd.SilenceErrors = true
+			ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
+			defer cancel()
+			result := make(chan error, 1)
+			go func() { result <- cmd.ExecuteContext(ctx) }()
+			select {
+			case err := <-result:
+				if !errors.Is(err, os.ErrDeadlineExceeded) || ctx.Err() == nil {
+					t.Fatalf("blocked output: %v", err)
+				}
+			case <-time.After(3 * time.Second):
+				_ = r.Close()
+				t.Fatal("cancellation did not interrupt blocked output", <-result)
+			}
+			if _, err := io.CopyN(io.Discard, r, int64(size)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte("x")); err != nil {
+				t.Fatal("caller pipe changed", err)
+			}
+		})
+	}
+}
+
+func TestOutputPipePreservesCallerFlags(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	raw, err := w.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := func() int {
+		var f int
+		var ferr error
+		if err := raw.Control(func(fd uintptr) { f, ferr = unix.FcntlInt(fd, unix.F_GETFL, 0) }); err != nil || ferr != nil {
+			t.Fatal(err, ferr)
+		}
+		return f
+	}
+	before := flags()
+	pipe, err := openOutputPipe(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pipe.Close()
+	if after := flags(); before != after {
+		t.Fatalf("caller flags changed from %#x to %#x", before, after)
 	}
 }

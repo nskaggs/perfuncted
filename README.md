@@ -95,7 +95,9 @@ output is `DP-1`, run `pf screen latest --name DP-1 --duration 10s`.
 To preview one Sway window, use its decimal ID from `pf window list`.
 For example, run `pf screen latest --id 5 --duration 10s` for window 5.
 Each NDJSON record describes a complete image. Add `--include-pixels` to
-receive a base64 PNG. A blocked pipe times out after one second.
+receive a base64 PNG. The CLI accepts up to 12 MiB of PNG data per frame
+before base64 encoding. A blocked pipe times out after one second. If the
+duration expires during startup or streaming, the last record gives the reason.
 
 | Target | Latest frame support |
 | --- | --- |

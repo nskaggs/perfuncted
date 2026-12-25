@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -104,7 +105,7 @@ func waitReleaseLaunchProcessExit(ctx context.Context, pid int32) error {
 	defer ticker.Stop()
 	for {
 		stat, err := os.ReadFile(path)
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 			return nil
 		}
 		if err != nil {

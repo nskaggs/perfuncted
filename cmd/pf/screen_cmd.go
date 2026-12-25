@@ -409,6 +409,11 @@ Runs until --duration expires or Ctrl+C.`,
 					ctx = contextutil.WithScreenGrabStartup(ctx, r)
 				}
 			}
+			out, closeOutput, err := watchOutput(ctx, cmd.OutOrStdout())
+			if err != nil {
+				return err
+			}
+			defer closeOutput()
 			watchOpen := openPF
 			if hasWindow && len(optionalOpeners) > 1 {
 				watchOpen = optionalOpeners[1]
@@ -431,7 +436,7 @@ Runs until --duration expires or Ctrl+C.`,
 				// Give each one separate storage for the life of that frame.
 				var buffers [2][]byte
 				nextBuffer := 0
-				return watchScreenChanges(ctx, cmd.OutOrStdout(), r, poll, func(ctx context.Context, r image.Rectangle) (screen.Capture, error) {
+				return watchScreenChanges(ctx, out, r, poll, func(ctx context.Context, r image.Rectangle) (screen.Capture, error) {
 					if target != nil {
 						capture, err := pf.Screen().WithContext(contextutil.WithScreenWatchTarget(ctx, contextutil.ScreenWatchWindow)).CaptureWindow(target) //nolint:contextcheck // Bound by WithContext.
 						return capture.Capture, err
@@ -448,7 +453,6 @@ Runs until --duration expires or Ctrl+C.`,
 			first := true
 			start := time.Now()
 			streak := 0
-			out := cmd.OutOrStdout()
 			enc := newCLIJSONEncoder(out)
 			timer := time.NewTimer(poll)
 			stopAndDrainTimer(timer)
@@ -788,7 +792,7 @@ func writeMappedScreenshot(cmd *cobra.Command, pf *perfuncted.Session, rect imag
 	if out == "-" {
 		err = captureutil.EncodePNG(ctx, cmd.OutOrStdout(), frame.Image)
 	} else {
-		err = captureutil.WritePNG(ctx, out, frame.Image, ctx.Err)
+		err = captureutil.WritePNG(ctx, out, frame.Image, nil)
 	}
 	if err != nil {
 		return err
@@ -914,10 +918,11 @@ func writePointSamples(ctx context.Context, openPF sessionOpener, out io.Writer,
 	if len(points) == 0 {
 		return fmt.Errorf("--points must contain at least one x,y pair")
 	}
-	ctx = contextutil.WithScreenPointsStartup(ctx)
-	if bounds, boundsErr := captureutil.PointsBounds(points); boundsErr == nil {
-		ctx = contextutil.WithScreenGrabStartup(ctx, bounds)
+	bounds, err := captureutil.PointsBounds(points)
+	if err != nil {
+		return err
 	}
+	ctx = contextutil.WithScreenGrabStartup(contextutil.WithScreenPointsStartup(ctx), bounds)
 	pf, err := openPF(ctx)
 	if err != nil {
 		return err

@@ -128,11 +128,7 @@ func inputSessionFile(stream any, access int) (*os.File, error) {
 		return nil, err
 	}
 	if info.Mode()&os.ModeNamedPipe != 0 {
-		fd, openErr := unix.Open(fmt.Sprintf("/proc/self/fd/%d", original.Fd()), access|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-		if openErr != nil {
-			return nil, openErr
-		}
-		return os.NewFile(uintptr(fd), original.Name()), nil
+		return reopenPipe(original, access)
 	}
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("input session requires pipes or regular files for stdin and stdout")
@@ -518,4 +514,24 @@ func dispatchInputSession(bundle perfuncted.InputBundle, req inputSessionRequest
 		}
 	}
 	return fmt.Errorf("invalid input session operation %q", req.Op)
+}
+
+func reopenPipe(original *os.File, access int) (*os.File, error) {
+	// File.Fd switches Go-managed pipes back to blocking mode. Keep the
+	// caller's flags intact and the descriptor live throughout the open.
+	raw, err := original.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
+	var fd int
+	var openErr error
+	if controlErr := raw.Control(func(n uintptr) {
+		fd, openErr = unix.Open(fmt.Sprintf("/proc/self/fd/%d", n), access|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	}); controlErr != nil {
+		return nil, controlErr
+	}
+	if openErr != nil {
+		return nil, openErr
+	}
+	return os.NewFile(uintptr(fd), original.Name()), nil
 }

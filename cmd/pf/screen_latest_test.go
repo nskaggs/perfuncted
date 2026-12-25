@@ -3,14 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
+	"io"
 	"os"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/internal/capture"
+	"github.com/nskaggs/perfuncted/v2/pftest"
 	"github.com/nskaggs/perfuncted/v2/screen"
 )
 
@@ -70,4 +74,85 @@ func TestLatestPortalRecord(t *testing.T) {
 	if err != nil || got.Portal != frame.Portal || got.Mapping != nil || got.Window != nil || got.Backend != frame.Backend {
 		t.Fatal(got, err)
 	}
+}
+
+func TestLatestJoinedFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var out bytes.Buffer
+	failure := errors.New("link failed")
+	err := writeLatest(ctx, &out, func(ctx context.Context) (perfuncted.LatestFrame, error) {
+		cancel()
+		return perfuncted.LatestFrame{}, errors.Join(ctx.Err(), failure)
+	}, false)
+	if !errors.Is(err, failure) || out.Len() != 0 {
+		t.Fatal(err, out.String())
+	}
+}
+
+func TestLatestDurationIncludesStartup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := func(ctx context.Context) (*perfuncted.Session, error) { <-ctx.Done(); return nil, ctx.Err() }
+		cmd := latestCmd(nil, nil, start)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"--portal", "monitor", "--duration", "2s"})
+		if err := cmd.ExecuteContext(t.Context()); err != nil || out.String() != "{\"reason\":\"context deadline exceeded\"}\n" {
+			t.Fatal(err, out.String())
+		}
+	})
+}
+
+type closingPreview struct{ err error }
+
+func (s closingPreview) Capture(ctx context.Context) (screen.Capture, error) {
+	<-ctx.Done()
+	return screen.Capture{}, ctx.Err()
+}
+func (s closingPreview) Check(context.Context) error { return nil }
+func (s closingPreview) Close() error                { return s.err }
+
+type previewBackend struct {
+	closeErr error
+	pftest.Screenshotter
+	capture.StreamOpener[screen.Capture]
+}
+
+func (b *previewBackend) Close() error { return b.closeErr }
+
+func TestLatestReportsCleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		failure := errors.New("preview cleanup failed")
+		sessionFailure := errors.New("session cleanup failed")
+		backend := &previewBackend{closeErr: sessionFailure, StreamOpener: func(context.Context, capture.StreamTarget) (capture.StreamSource[screen.Capture], error) {
+			return closingPreview{failure}, nil
+		}}
+		start := func(context.Context) (*perfuncted.Session, error) { return pftest.New(backend, nil, nil, nil), nil }
+		cmd := latestCmd(start, nil, nil)
+		cmd.SetOut(io.Discard)
+		cmd.SetArgs([]string{"--name", "owned", "--duration", "2s"})
+		if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, failure) || !errors.Is(err, sessionFailure) {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestLatestFailedOpenAtExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		failure := errors.New("open failed")
+		backend := &previewBackend{StreamOpener: func(ctx context.Context, _ capture.StreamTarget) (capture.StreamSource[screen.Capture], error) {
+			<-ctx.Done()
+			return nil, errors.Join(ctx.Err(), failure)
+		}}
+		start := func(context.Context) (*perfuncted.Session, error) { return pftest.New(backend, nil, nil, nil), nil }
+		cmd := latestCmd(start, nil, nil)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		cmd.SetArgs([]string{"--name", "owned", "--duration", "1ms"})
+		err := cmd.ExecuteContext(t.Context())
+		if !errors.Is(err, failure) || !errors.Is(err, context.DeadlineExceeded) || out.Len() != 0 {
+			t.Fatal(err, out.String())
+		}
+	})
 }

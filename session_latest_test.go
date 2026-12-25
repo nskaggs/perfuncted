@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/pftest"
 	"github.com/nskaggs/perfuncted/v2/screen"
@@ -53,4 +54,65 @@ func TestLatestSetupTimeout(t *testing.T) {
 			t.Fatal(f, err)
 		}
 	})
+}
+
+func TestLatestReadScope(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &latestBackend{StreamOpener: func(context.Context, capture.StreamTarget) (capture.StreamSource[screen.Capture], error) {
+			return delayedSource{}, nil
+		}}
+		session := pftest.New(backend, nil, nil, nil)
+		defer session.Close()
+		s, err := session.Screen().Latest("owned")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		cause := errors.New("reader stopped")
+		read, cancel := context.WithCancelCause(t.Context())
+		cancel(cause)
+		if _, err := s.Next(read); !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+			t.Errorf("lost read cancellation: %v", err)
+		}
+		if _, err := s.Next(nil); !errors.Is(err, perfuncted.ErrInvalidArgument) {
+			t.Error(err)
+		}
+		if f, err := s.Next(t.Context()); err != nil || f.Sequence != 1 {
+			t.Fatal("reader invalidated stream", f, err)
+		}
+	})
+}
+
+func TestFrameStreamUninitialized(t *testing.T) {
+	for _, s := range []*perfuncted.FrameStream{nil, {}} {
+		if _, err := s.Next(t.Context()); !errors.Is(err, perfuncted.ErrFrameStreamClosed) {
+			t.Error(err)
+		}
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+type lateSource struct {
+	delayedSource
+	failure error
+}
+
+func (s lateSource) Close() error { return s.failure }
+
+func TestLatestLateSetupCleanup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	failure := errors.New("late cleanup failed")
+	backend := &latestBackend{StreamOpener: func(context.Context, capture.StreamTarget) (capture.StreamSource[screen.Capture], error) {
+		cancel()
+		return lateSource{failure: failure}, nil
+	}}
+	session := pftest.New(backend, nil, nil, nil)
+	defer session.Close()
+	stream, err := session.Screen().WithContext(ctx).Latest("owned")
+	if stream != nil || !errors.Is(err, context.Canceled) || !errors.Is(err, failure) {
+		t.Fatalf("late start: %v %v", stream, err)
+	}
 }

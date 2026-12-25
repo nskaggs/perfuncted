@@ -1812,3 +1812,20 @@ func TestHostX11GeometryCommandScope(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowWatchStartupCancellation(t *testing.T) {
+	for _, failure := range []error{nil, errors.New("open failed")} {
+		ctx, cancel := context.WithCancel(t.Context())
+		cmd := windowCmd(func(context.Context) (*perfuncted.Session, error) {
+			cancel()
+			return nil, errors.Join(ctx.Err(), failure)
+		}, nil)
+		cmd.SetArgs([]string{"watch"})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		err := cmd.ExecuteContext(ctx)
+		cancel()
+		if !errors.Is(err, failure) {
+			t.Errorf("startup returned %v, want %v", err, failure)
+		}
+	}
+}

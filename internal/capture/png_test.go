@@ -2,9 +2,13 @@ package capture
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -34,5 +38,27 @@ func TestEncodePNGPreservesPixels(t *testing.T) {
 				t.Fatalf("pixel mismatch at %d,%d", x, y)
 			}
 		}
+	}
+}
+
+func TestCancelAtPNGPublication(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "frame.png")
+	if err := os.WriteFile(dst, []byte("prior"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	cause := errors.New("capture withdrawn")
+	err := WritePNG(ctx, dst, image.NewRGBA(image.Rect(0, 0, 1, 1)), func() error { cancel(cause); return nil })
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+		t.Errorf("publication: %v", err)
+	}
+	data, err := os.ReadFile(dst)
+	if err != nil || string(data) != "prior" {
+		t.Errorf("prior file replaced: %v", err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatal("staging residue", err)
 	}
 }

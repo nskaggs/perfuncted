@@ -109,3 +109,26 @@ func TestRevokedBeforeDelivery(t *testing.T) {
 		}
 	})
 }
+
+func TestCancelDuringDeliveryCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		read, cancel := context.WithCancelCause(t.Context())
+		defer cancel(nil)
+		cause := errors.New("read abandoned")
+		checks := 0
+		s := Start(t.Context(), func(context.Context) (screen.Capture, error) {
+			return screen.Capture{Image: image.NewRGBA(image.Rect(0, 0, 1, 1))}, nil
+		}, time.Hour, func(ctx context.Context) error {
+			checks++
+			cancel(cause)
+			return ctx.Err()
+		})
+		defer s.Close()
+		if _, err := s.Next(read); !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+			t.Error(err)
+		}
+		if f, err := s.Next(t.Context()); err != nil || f.Sequence != 1 || checks != 2 {
+			t.Fatal(f, checks, err)
+		}
+	})
+}

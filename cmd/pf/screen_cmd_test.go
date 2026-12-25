@@ -15,6 +15,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1249,4 +1250,16 @@ func screenTestRoot(open sessionOpener, optional ...sessionOpener) *cobra.Comman
 	}
 	root.AddCommand(screenCmd(open, optional...), screenshotCmd(open, windowOpen), visualWaitCmd(open))
 	return root
+}
+
+func TestPointOverflowBeforeOpen(t *testing.T) {
+	open := func(context.Context) (*perfuncted.Session, error) {
+		t.Error("opened a session for invalid points")
+		return nil, errors.New("opened")
+	}
+	for _, points := range []string{strconv.Itoa(math.MaxInt) + ",2", "1,0;1," + strconv.Itoa(math.MinInt)} {
+		if err := writePointSamples(t.Context(), open, io.Discard, points, false); err == nil {
+			t.Error(points)
+		}
+	}
 }

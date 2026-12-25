@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/screen"
 )
 
@@ -94,7 +95,7 @@ func (s *Stream) Next(ctx context.Context) (Frame, error) {
 	for {
 		select {
 		case <-ctx.Done():
-			return Frame{}, context.Cause(ctx)
+			return Frame{}, contextutil.ErrorWithCause(ctx)
 		case <-s.ctx.Done():
 			return Frame{}, s.cause()
 		case <-s.ready:
@@ -113,7 +114,7 @@ func (s *Stream) take(ctx context.Context) (Frame, error) {
 	if f.Sequence == 0 || f.Generation != s.generation {
 		return Frame{}, nil
 	}
-	if s.check != nil && s.ctx.Err() == nil {
+	if s.check != nil && ctx.Err() == nil && s.ctx.Err() == nil {
 		if err := s.check(ctx); err != nil && ctx.Err() == nil {
 			s.cancel(err)
 		}
@@ -121,7 +122,7 @@ func (s *Stream) take(ctx context.Context) (Frame, error) {
 	if err := s.cause(); err != nil {
 		return Frame{}, err
 	}
-	if err := context.Cause(ctx); err != nil {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		select {
 		case s.ready <- struct{}{}:
 		default:

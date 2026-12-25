@@ -2,6 +2,7 @@ package perfuncted
 
 import (
 	"context"
+	"errors"
 	"image"
 	"time"
 
@@ -115,7 +116,7 @@ func (h ScreenBundle) latest(output string, window *windowState, portal string) 
 		stop()
 		cancel(err)
 		core.screenWatches.Done()
-		return nil, context.Cause(ctx)
+		return nil, err
 	}
 	s := &FrameStream{portal: portal, stream: latest.Start(ctx, source.Capture, (time.Second+29)/30, source.Check), done: make(chan struct{})}
 	if window != nil {
@@ -153,8 +154,15 @@ func (h ScreenBundle) streamTarget(ctx context.Context, output string, w *window
 	return capture.StreamTarget{SessionID: current.SessionID, Toplevel: current.SwayToplevel}, nil
 }
 
-// Next waits for a new frame. Canceling ctx ends only this read.
+// Next waits for a new frame. Canceling ctx ends only this read. A nil
+// context returns ErrInvalidArgument. An uninitialized stream is closed.
 func (s *FrameStream) Next(ctx context.Context) (LatestFrame, error) {
+	if s == nil || s.stream == nil {
+		return LatestFrame{}, ErrFrameStreamClosed
+	}
+	if ctx == nil {
+		return LatestFrame{}, ErrInvalidArgument
+	}
 	f, err := s.stream.Next(ctx)
 	if err != nil {
 		return LatestFrame{}, err
@@ -172,6 +180,9 @@ func (s *FrameStream) Next(ctx context.Context) (LatestFrame, error) {
 
 // Close stops acquisition and waits for backend cleanup. It is safe to repeat.
 func (s *FrameStream) Close() error {
+	if s == nil || s.stream == nil {
+		return nil
+	}
 	s.stream.Close()
 	<-s.done
 	return s.closeErr
@@ -199,11 +210,14 @@ func (h ScreenBundle) openLatest(ctx context.Context, cancel context.CancelCause
 			source, err = open(setup, target)
 		}
 	}
-	if setup.Err() != nil {
+	if cause := context.Cause(setup); cause != nil {
 		if err == nil {
-			_ = source.Close()
+			err = source.Close()
 		}
-		return nil, context.Cause(setup)
+		if !errors.Is(err, cause) {
+			err = errors.Join(cause, err)
+		}
+		return nil, err
 	}
 	return source, err
 }

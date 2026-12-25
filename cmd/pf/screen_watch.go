@@ -75,7 +75,7 @@ func onlyWatchCancellation(err, canceled error) bool {
 const watchPixelFrameLimit = 16 << 20
 const watchFastPNGMinPixels = 1 << 18
 
-var errWatchPixelFrameLimit = errors.New("screen watch: pixel frame exceeds size limit")
+var errWatchPixelFrameLimit = errors.New("screen: pixel frame exceeds size limit")
 
 type watchPixelPayload struct {
 	Encoding        string          `json:"encoding"`
@@ -179,4 +179,18 @@ func encodeWatchPixelCrops(ctx context.Context, frame watchChangeFrame, crops []
 		return nil, usedFast, errWatchPixelFrameLimit
 	}
 	return data, usedFast, nil
+}
+
+// Let a slow reader apply backpressure until cancellation. Use an independent
+// pipe handle so waking a blocked write never changes the caller's deadline.
+func watchOutput(ctx context.Context, out io.Writer) (io.Writer, func(), error) {
+	pipe, err := openOutputPipe(out)
+	if err != nil {
+		return nil, nil, err
+	}
+	if pipe == nil {
+		return out, func() {}, nil
+	}
+	stop := context.AfterFunc(ctx, func() { _ = pipe.SetWriteDeadline(time.Now()) })
+	return pipe, func() { stop(); _ = pipe.Close() }, nil
 }

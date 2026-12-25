@@ -671,16 +671,21 @@ func windowCmd(
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := cliOutputMode(watchOutputFlagJSON)
-			pf, err := openPF(cmd.Context())
+			ctx := cmd.Context()
+			out, closeOutput, err := watchOutput(ctx, cmd.OutOrStdout())
 			if err != nil {
 				return err
+			}
+			defer closeOutput()
+			pf, err := openPF(ctx)
+			if err != nil {
+				return watchError(ctx, err)
 			}
 			defer pf.Close()
 			ticker := time.NewTicker(250 * time.Millisecond)
 			defer ticker.Stop()
 			var last []window.Info
-			enc := newCLIJSONEncoder(cmd.OutOrStdout())
-			ctx := cmd.Context()
+			enc := newCLIJSONEncoder(out)
 			for {
 				select {
 				case <-ctx.Done():
@@ -693,10 +698,7 @@ func windowCmd(
 					window.Match{},
 				)
 				if err != nil {
-					if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-						return nil
-					}
-					return err
+					return watchError(ctx, err)
 				}
 				if last != nil && slices.Equal(wins, last) {
 					continue
@@ -708,7 +710,7 @@ func windowCmd(
 					}
 					continue
 				}
-				if err := printWindowListPlain(cmd.OutOrStdout(), wins); err != nil {
+				if err := printWindowListPlain(out, wins); err != nil {
 					return err
 				}
 			}
