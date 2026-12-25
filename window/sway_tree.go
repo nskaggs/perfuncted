@@ -73,10 +73,8 @@ func (d *swayTreeReader) field(n *swayNode, key jsontext.Value) bool {
 		return d.text(&n.Toplevel)
 	case `"app_id"`:
 		return d.text(&n.AppID)
-	case `"nodes"`:
-		return d.children(&n.Nodes)
-	case `"floating_nodes"`:
-		return d.children(&n.FloatingNodes)
+	case `"nodes"`, `"floating_nodes"`:
+		return d.children(n, key)
 	case `"rect"`:
 		return d.rectangle(&n.Rect)
 	case `"deco_rect"`:
@@ -150,7 +148,11 @@ func (d *swayTreeReader) integer(dst *int) bool {
 	return err == nil
 }
 
-func (d *swayTreeReader) children(children *[]swayNode) bool {
+func (d *swayTreeReader) children(n *swayNode, key jsontext.Value) bool {
+	children := &n.Nodes
+	if string(key) == `"floating_nodes"` {
+		children = &n.FloatingNodes
+	}
 	// Let encoding/json merge repeated nonempty arrays. A normal refresh
 	// starts with cleared nodes and may retain their existing backing arrays.
 	if len(*children) != 0 || !d.take('[') {
