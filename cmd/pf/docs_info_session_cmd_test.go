@@ -224,7 +224,6 @@ func TestInfoRedactsRoutingInCapabilityFailuresAndAbsoluteDisplay(t *testing.T) 
 }
 
 func TestInfoPlainShowsResolvedBackendAndRedactsUnrelatedEnvironment(t *testing.T) {
-	session := pftest.New(nil, nil, nil, nil)
 	report := infoReport{Target: "synthetic managed session", Compositor: "Wayland", Environment: map[string]string{
 		"WAYLAND_DISPLAY": "wayland-synthetic", "DISPLAY": ":99", "XDG_CURRENT_DESKTOP": "GNOME", "XDG_RUNTIME_DIR": "/tmp/synthetic-runtime", "SECRET_TOKEN": "must-not-print",
 	}, Capabilities: map[string]capabilityEntry{
@@ -249,7 +248,7 @@ func TestInfoPlainShowsResolvedBackendAndRedactsUnrelatedEnvironment(t *testing.
 		t.Fatalf("info leaked unrelated environment field: %s", result)
 	}
 	buf.Reset()
-	if err := writeInfoPlain(&buf, session, report); err != nil {
+	if err := writeInfoPlain(&buf, statuses, report); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(buf.String(), "WARNING:") || !strings.Contains(buf.String(), "XWayland") {
@@ -265,7 +264,7 @@ func TestInfoRenderersPropagateClosedOutputErrors(t *testing.T) {
 	}{
 		{"environment", func(w io.Writer) error { return writeInfoEnvironment(w, report) }},
 		{"capabilities", func(w io.Writer) error { return writeInfoCapabilities(w, statuses, report) }},
-		{"plain", func(w io.Writer) error { return writeInfoPlain(w, pftest.New(nil, nil, nil, nil), report) }},
+		{"plain", func(w io.Writer) error { return writeInfoPlain(w, statuses, report) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, failAt := range []int{1, 2, 3, 4} {
@@ -321,6 +320,31 @@ func TestInfoWarnsWhenWaylandInputIsUnavailable(t *testing.T) {
 
 // The default user-facing info command must render the capability report,
 // and a disconnected consumer must not be treated as a successful report.
+type infoAfterCloseWriter struct{ screen *namedTrackedScreen }
+
+func (w infoAfterCloseWriter) Write([]byte) (int, error) {
+	if w.screen.closed.Load() != 1 {
+		return 0, errors.New("report output still holds the desktop")
+	}
+	return 0, io.ErrClosedPipe
+}
+
+func TestInfoReleasesDesktopBeforeOutput(t *testing.T) {
+	cleanup := errors.New("desktop cleanup failed")
+	for _, args := range [][]string{{}, {"--json"}} {
+		screen := &namedTrackedScreen{}
+		cmd := infoCmd(func(context.Context) (*perfuncted.Session, error) {
+			return pftest.New(screen, &failingScriptCleanup{closeErr: cleanup}, nil, nil), nil
+		})
+		cmd.SetArgs(args)
+		cmd.SetOut(infoAfterCloseWriter{screen})
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, io.ErrClosedPipe) || !errors.Is(err, cleanup) {
+			t.Errorf("info %v: %v", args, err)
+		}
+	}
+}
+
 func TestInfoDefaultPlainCommandReportsCapabilitiesAndWriteFailures(t *testing.T) {
 	t.Run("default plain output", func(t *testing.T) {
 		opens := 0
@@ -357,8 +381,6 @@ func TestInfoDefaultPlainCommandReportsCapabilitiesAndWriteFailures(t *testing.T
 // Test each write boundary independently: an error late in rendering must
 // never be hidden by later successful writes or a warning footer.
 func TestInfoRenderersPreserveLateWriterFailures(t *testing.T) {
-	session := pftest.New(nil, nil, nil, nil)
-	defer session.Close()
 	report := infoReport{
 		Target:     "synthetic",
 		Compositor: "Wayland",
@@ -382,8 +404,8 @@ func TestInfoRenderersPreserveLateWriterFailures(t *testing.T) {
 	}{
 		{"environment", func(w io.Writer) error { return writeInfoEnvironment(w, report) }},
 		{"capabilities", func(w io.Writer) error { return writeInfoCapabilities(w, statuses, report) }},
-		{"plain", func(w io.Writer) error { return writeInfoPlain(w, session, report) }},
-		{"plain without warning", func(w io.Writer) error { return writeInfoPlain(w, session, noWarning) }},
+		{"plain", func(w io.Writer) error { return writeInfoPlain(w, statuses, report) }},
+		{"plain without warning", func(w io.Writer) error { return writeInfoPlain(w, statuses, noWarning) }},
 		{"environment with omitted keys", func(w io.Writer) error { return writeInfoEnvironment(w, omittedEnvironment) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

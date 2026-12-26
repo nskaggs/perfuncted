@@ -100,17 +100,21 @@ func infoCmd(
 			if err != nil {
 				return err
 			}
-			defer session.Close()
 			report, err := buildInfoReport(cmd.Context(), session)
+			var statuses []perfuncted.CapabilityStatus
+			if err == nil && mode != outputModeJSON {
+				statuses = session.Capabilities()
+			}
+			closeErr := session.Close()
 			if err != nil {
-				return err
+				return errors.Join(err, closeErr)
 			}
 			if mode == outputModeJSON {
 				enc := newCLIJSONEncoder(cmd.OutOrStdout())
 				enc.SetIndent("", "  ")
-				return enc.Encode(report)
+				return errors.Join(enc.Encode(report), closeErr)
 			}
-			return writeInfoPlain(cmd.OutOrStdout(), session, report)
+			return errors.Join(writeInfoPlain(cmd.OutOrStdout(), statuses, report), closeErr)
 		},
 	}
 	addJSONFlag(cmd, &outputFlagJSON)
@@ -132,7 +136,7 @@ func inputBackendWarning(report infoReport) string {
 	return ""
 }
 
-func writeInfoPlain(out io.Writer, session *perfuncted.Session, report infoReport) error {
+func writeInfoPlain(out io.Writer, statuses []perfuncted.CapabilityStatus, report infoReport) error {
 	if err := writeCLIMessage(out, "── Environment ────────────────────────────────────"); err != nil {
 		return err
 	}
@@ -142,7 +146,7 @@ func writeInfoPlain(out io.Writer, session *perfuncted.Session, report infoRepor
 	if err := writeCLIMessage(out, "\n── Capabilities ────────────────────────────────────"); err != nil {
 		return err
 	}
-	if err := writeInfoCapabilities(out, session.Capabilities(), report); err != nil {
+	if err := writeInfoCapabilities(out, statuses, report); err != nil {
 		return err
 	}
 	if warning := inputBackendWarning(report); warning != "" {
