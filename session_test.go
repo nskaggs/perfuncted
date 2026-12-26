@@ -2455,15 +2455,17 @@ func TestManagedSessionStopEscalatesAfterIgnoredSIGTERM(t *testing.T) {
 	process.Stop(0)
 }
 
-// Huge but valid positive startup policies must not wrap the ceiling
-// division into a single readiness attempt. That would shorten an explicit
-// startup allowance to one poll rather than preserving the caller's policy.
-func TestStartupWaitAttemptsDoesNotOverflowCeilingDivision(t *testing.T) {
+// Allow the initial probe and a wait, preserving ceiling division even
+// for startup policies near the duration limit.
+func TestStartupWaitAttempts(t *testing.T) {
 	for _, tc := range []struct {
 		startup time.Duration
 		poll    time.Duration
 		want    int
 	}{
+		{time.Second, 2 * time.Second, 2},
+		{time.Second, time.Second, 2},
+		{time.Second, 400 * time.Millisecond, 3},
 		{time.Duration(math.MaxInt64), 2 * time.Nanosecond, int(math.MaxInt64/2 + 1)},
 		{time.Duration(math.MaxInt64), 3 * time.Nanosecond, int(math.MaxInt64/3 + 1)},
 		{time.Duration(math.MaxInt64), time.Nanosecond, int(math.MaxInt64)},
@@ -4849,7 +4851,7 @@ func TestOpenStartupObserverIdentifiesTimedOutHeadlessDBusReadiness(t *testing.T
 	go func() {
 		_, err := openSession(
 			ctx,
-			WithHeadless(SessionConfig{Timeouts: TimeoutPolicy{Startup: time.Second, Poll: time.Millisecond}}),
+			WithHeadless(SessionConfig{Timeouts: TimeoutPolicy{Startup: time.Second, Poll: time.Second}}),
 			WithStartupPhaseObserver(func(phase StartupPhase, state StartupPhaseState) {
 				events <- startupEvent{phase: phase, state: state}
 				if phase == StartupPhaseDBusSocketReady && state == StartupPhaseStarted {

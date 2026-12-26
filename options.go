@@ -554,5 +554,8 @@ func startupWaitAttempts(policy TimeoutPolicy) int {
 	if policy.Startup%policy.Poll != 0 {
 		attempts++
 	}
-	return attempts
+	// The first socket probe runs immediately after spawning the child.
+	// Keep the readiness wait alive for the early probe and child exit
+	// even when Poll spans Startup. The startup context caps the wait.
+	return max(2, attempts)
 }
