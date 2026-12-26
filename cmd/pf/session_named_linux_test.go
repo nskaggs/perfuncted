@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/pftest"
 	"github.com/spf13/cobra"
@@ -141,6 +142,13 @@ func TestNamedCommandsLifecycle(t *testing.T) {
 			if err := unix.Flock(int(o.Directory().Fd()), unix.LOCK_UN); err != nil {
 				t.Fatal(err)
 			}
+			canceled, stop := context.WithCancel(t.Context())
+			stop()
+			var receipt bytes.Buffer
+			if err := runNamedSessionCommand(canceled, &receipt, root, outputMode(mode), "recover", "cli"); !errors.Is(err, context.Canceled) || receipt.Len() != 0 {
+				t.Fatalf("canceled recovery: err=%v output=%q", err, receipt.String())
+			}
+			// The stale reservation must still be available for explicit recovery.
 			out, err = run("recover")
 			if err != nil || !strings.Contains(out, "recovered") {
 				t.Fatal(out, err)

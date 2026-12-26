@@ -26,6 +26,9 @@ func runNamedSessionCommand(ctx context.Context, out io.Writer, root *os.File, m
 		return errors.New("invalid session name")
 	}
 	if operation == "recover" {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := sessionregistry.Recover(root, name); err != nil {
 			return err
 		}
