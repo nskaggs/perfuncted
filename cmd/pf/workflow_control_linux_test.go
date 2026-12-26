@@ -3,8 +3,6 @@
 package main
 
 import (
-	"github.com/nskaggs/perfuncted/v2/internal/sessionregistry"
-
 	"bytes"
 	"context"
 	"encoding/json"
@@ -18,8 +16,10 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/internal/sessionregistry"
 	"github.com/nskaggs/perfuncted/v2/internal/workflow"
 	"github.com/nskaggs/perfuncted/v2/pftest"
+	"golang.org/x/sys/unix"
 )
 
 func TestWorkflowCLIStopCancelsAndPersistsStatus(t *testing.T) {
@@ -73,6 +73,63 @@ func TestWorkflowCLIStopCancelsAndPersistsStatus(t *testing.T) {
 	if err != nil || terminal.State != workflow.Stopped || terminal.CurrentStep != 1 || terminal.CurrentStepPhase != "canceled" {
 		t.Fatalf("persisted status = %+v, err = %v", terminal, err)
 	}
+	removeWorkflowReservation(t, id)
+}
+
+func TestWorkflowCLIStopInterruptsOutput(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	size, err := unix.FcntlInt(w.Fd(), unix.F_GETPIPE_SZ, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "wf-" + workflow.New(t.Context(), "").ID()[:24]
+	script := filepath.Join(t.TempDir(), "task.pf")
+	if err := os.WriteFile(script, []byte("window active\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := runCmd(func(context.Context) (*perfuncted.Session, error) {
+		manager := &pftest.Manager{Titles: []string{strings.Repeat("x", size+1)}}
+		return pftest.New(nil, nil, manager, nil), nil
+	}, nil)
+	run.SetArgs([]string{script, "--workflow-id", id})
+	run.SetOut(w)
+	run.SetErr(io.Discard)
+	run.SilenceUsage, run.SilenceErrors = true, true
+	if err := r.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var runErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runErr = run.ExecuteContext(t.Context())
+	}()
+	t.Cleanup(func() {
+		// The deferred pipe closes release the writer even on test failure.
+		workflowReceive(t, done)
+		removeWorkflowReservation(t, id)
+	})
+	// One byte proves dispatch started but leaves too little room to finish.
+	if _, err := r.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	stopped, err := executeWorkflowCommand(t, "stop", id)
+	if err != nil || !stopped.Accepted || stopped.State != workflow.Stopped || stopped.CurrentStep != 1 || stopped.CurrentStepPhase != "canceled" {
+		t.Fatalf("stop during write = %+v, err = %v", stopped, err)
+	}
+	workflowReceive(t, done)
+	if !errors.Is(runErr, context.Canceled) || !errors.Is(runErr, os.ErrDeadlineExceeded) {
+		t.Fatalf("expected stop and interrupted write, got %v", runErr)
+	}
+}
+
+func removeWorkflowReservation(t *testing.T, id string) {
+	t.Helper()
 	root, err := sessionregistry.WorkflowRegistry()
 	if err != nil {
 		t.Fatal(err)
