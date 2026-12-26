@@ -41,7 +41,6 @@ func TestNilAndZeroManagedProcessLifecyclesAreSafe(t *testing.T) {
 	if err := proc.WaitGroup(nil, errInvalidArgument); err != nil {
 		t.Fatalf("wait nil process group = %v, want nil", err)
 	}
-	proc.Stop(0)
 	zero := &Group{}
 	if err := zero.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("signal zero process group = %v, want nil", err)

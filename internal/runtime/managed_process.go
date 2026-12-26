@@ -120,34 +120,6 @@ type Group struct {
 	groupGone bool
 }
 
-// Stop terminates the owned group with the existing escalation policy.
-func (m *Group) Stop(waitTimeout time.Duration) {
-	if m == nil || m.pid <= 0 {
-		return
-	}
-	if err := m.Signal(syscall.SIGTERM); err != nil {
-		slog.Debug("session: terminate process group", "pid", m.pid, "error", err)
-	}
-	leaderExited := false
-	if m.cmd == nil {
-		leaderExited = !PIDAlive(m.pid)
-	} else {
-		leaderExited = WaitForProc(m.pid, waitTimeout)
-	}
-	if leaderExited {
-		if m.waitGroupTimeout(waitTimeout) {
-			return
-		}
-	}
-	if err := m.Signal(syscall.SIGKILL); err != nil {
-		slog.Debug("session: kill process group", "pid", m.pid, "error", err)
-	}
-	if m.cmd != nil {
-		WaitForProc(m.pid, waitTimeout)
-	}
-	_ = m.waitGroupTimeout(waitTimeout)
-}
-
 // GroupAlive checks and permanently retires vanished ownership.
 func (m *Group) GroupAlive() bool {
 	if m == nil || m.pid <= 0 {
@@ -241,27 +213,6 @@ func (m *Group) WaitLeader() error { return m.cmd.Wait() }
 
 // Retired reports whether group ownership has been permanently retired.
 func (m *Group) Retired() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.groupGone }
-
-// WaitForProc reaps a directly owned child within the timeout.
-func WaitForProc(pid int, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for {
-		var status syscall.WaitStatus
-		waited, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
-		switch {
-		case waited == pid:
-			return true
-		case errors.Is(err, syscall.ECHILD):
-			return true
-		case errors.Is(err, syscall.EINTR):
-			continue
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
 
 // ProcessGroupAlive reports whether the process group exists.
 func ProcessGroupAlive(pgid int) bool {

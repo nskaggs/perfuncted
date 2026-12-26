@@ -5,7 +5,6 @@ package runtime
 import (
 	"context"
 	"errors"
-	"os"
 	"os/exec"
 	"syscall"
 	"testing"
@@ -33,83 +32,25 @@ func TestManagedSessionProcessDoesNotOwnUnstartedCommand(t *testing.T) {
 func TestUnownedManagedProcessStopHasNoSideEffects(t *testing.T) {
 	process := &SessionProcess{}
 	process.Stop(time.Millisecond)
-	var proc *Group
-	proc.Stop(time.Millisecond)
-	proc = &Group{}
-	proc.Stop(time.Millisecond)
+	proc := &Group{}
 	if err := proc.WaitGroup(context.Background(), errInvalidArgument); err != nil {
 		t.Fatalf("unowned process has no group to wait for: %v", err)
 	}
 }
 
-// A retained process handle may outlive its OS process. Without an exec.Cmd,
-// shutdown must detect the missing PID, retire group ownership, and never
-// signal or wait for a new unrelated process.
-func TestManagedProcessStopRetiresMissingUnreapedPID(t *testing.T) {
+func TestGroupSignalRetiresMissingGroup(t *testing.T) {
 	const missingPID = 1 << 30 // Larger than the Linux pid_max ceiling.
-	if err := syscall.Kill(missingPID, 0); !errors.Is(err, syscall.ESRCH) {
+	if err := syscall.Kill(-missingPID, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Skipf("cannot establish missing pid: %v", err)
 	}
 	proc := &Group{pid: missingPID}
-	proc.Stop(time.Millisecond)
-	if !proc.groupGone {
-		t.Fatal("stale process group ownership survived stop")
-	}
-	// Subsequent stops must stay idempotent after retiring a missing group.
-	proc.Stop(0)
-	if !proc.groupGone {
-		t.Fatal("subsequent stop restored ownership of missing group")
-	}
-}
-
-// waitForProc owns a raw wait4(2) reap only for direct managed children.
-// It must not report that a still-running child was reaped on timeout.
-func TestWaitForProcRetainsRunningChildAfterTimeoutThenReaps(t *testing.T) {
-	cmd := exec.Command("sh", "-c", "sleep 5")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	pid := cmd.Process.Pid
-	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL); _ = cmd.Process.Release() })
-	if WaitForProc(pid, 0) {
-		t.Fatal("raw wait4 marked running process reaped")
-	}
-	if err := syscall.Kill(pid, 0); err != nil {
-		t.Fatalf("timed-out child already dead: %v", err)
-	}
-	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
-	if !WaitForProc(pid, time.Second) {
-		t.Fatal("killed child was not reaped")
-	}
-	var status syscall.WaitStatus
-	_, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
-	if err != syscall.ECHILD {
-		t.Fatalf("child not reaped exactly once: %v", err)
-	}
-	// The existing child has already been reaped. ECHILD is a completed wait,
-	// not a reason for the caller to block or signal an unrelated process.
-	if !WaitForProc(pid, 0) {
-		t.Fatal("already reaped direct child was reported active")
-	}
-}
-
-func TestWaitForProcReturnsTrueForNaturallyExitedDirectChild(t *testing.T) {
-	cmd := exec.Command("sh", "-c", "exit 7")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = cmd.Process.Release() }()
-	if !WaitForProc(cmd.Process.Pid, time.Second) {
-		t.Fatal("naturally exited child was not collected")
-	}
-	if _, err := os.FindProcess(cmd.Process.Pid); err != nil {
-		t.Fatalf("process handle unexpectedly unavailable: %v", err)
-	}
-	if !WaitForProc(cmd.Process.Pid, 0) {
-		t.Fatal("subsequent wait did not observe ECHILD")
+	for _, signal := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
+		if err := proc.Signal(signal); err != nil {
+			t.Fatal(err)
+		}
+		if !proc.Retired() {
+			t.Fatalf("missing group still owned after %v", signal)
+		}
 	}
 }
 

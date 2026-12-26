@@ -792,13 +792,8 @@ func TestManagedProcStopReapsProcessGroupChildren(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start process group: %v", err)
 	}
-	childPID := 0
-	t.Cleanup(func() {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if childPID > 0 {
-			_ = syscall.Kill(childPID, syscall.SIGKILL)
-		}
-	})
+	process := sessionruntime.NewSessionProcess(cmd)
+	t.Cleanup(func() { process.Stop(100 * time.Millisecond) })
 	childPID, err := waitForPIDFile(
 		context.Background(),
 		childPIDPath,
@@ -807,8 +802,7 @@ func TestManagedProcStopReapsProcessGroupChildren(t *testing.T) {
 		t.Fatalf("wait for child pid: %v", err)
 	}
 
-	group := sessionruntime.NewGroup(cmd, cmd.Process.Pid)
-	group.Stop(100 * time.Millisecond)
+	process.Stop(100 * time.Millisecond)
 
 	deadline := time.Now().Add(2 * time.Second)
 	for sessionruntime.PIDAlive(childPID) && time.Now().Before(deadline) {
