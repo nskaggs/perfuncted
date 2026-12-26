@@ -116,3 +116,49 @@ func TestLatestLateSetupCleanup(t *testing.T) {
 		t.Fatalf("late start: %v %v", stream, err)
 	}
 }
+
+type gatedCloseSource struct {
+	delayedSource
+	closing, release chan struct{}
+	failure          error
+}
+
+func (s gatedCloseSource) Close() error {
+	close(s.closing)
+	<-s.release
+	return s.failure
+}
+
+// Session shutdown must join source cleanup even when a caller retains the
+// stream and supplied an independent lifetime for it.
+func TestSessionCloseJoinsLatestSource(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := gatedCloseSource{closing: make(chan struct{}), release: make(chan struct{}), failure: errors.New("source cleanup")}
+		backend := &latestBackend{StreamOpener: func(context.Context, capture.StreamTarget) (capture.StreamSource[screen.Capture], error) {
+			return source, nil
+		}}
+		session := pftest.New(backend, nil, nil, nil)
+		stream, err := session.Screen().WithContext(t.Context()).Latest("owned")
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		done := make(chan error, 1)
+		go func() { done <- session.Close() }()
+		<-source.closing
+		synctest.Wait()
+		if len(done) != 0 {
+			t.Error("session returned before source cleanup")
+		}
+		close(source.release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Next(t.Context()); !errors.Is(err, perfuncted.ErrSessionClosed) {
+			t.Fatalf("read after shutdown: %v", err)
+		}
+		if err := stream.Close(); !errors.Is(err, source.failure) {
+			t.Fatalf("lost cleanup failure: %v", err)
+		}
+	})
+}
