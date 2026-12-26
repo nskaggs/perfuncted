@@ -1712,6 +1712,20 @@ func TestAccessibilityWaitCLIRequiresTimeoutBeforeOpeningSession(t *testing.T) {
 	}
 }
 
+func TestAccessibilityWaitCLIValueAtMaxRequiresNumericControl(t *testing.T) {
+	stdout, stderr, code := captureRunIO(t,
+		[]string{"a11y", "wait", "--app", "Test", "--role", "button", "--until", "value-at-max", "--timeout", "1s", "--json"},
+		func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, cliWaitAccessibilityFake{}), nil
+			}
+		},
+	)
+	if code == 0 || stdout != "" || !strings.Contains(stderr, "no readable numeric value") {
+		t.Fatalf("wait command code=%d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+}
+
 func TestAccessibilityWaitCLIJSONUsesScopedFreshWait(t *testing.T) {
 	open := func(context.Context) (*perfuncted.Session, error) {
 		return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, cliWaitAccessibilityFake{}), nil

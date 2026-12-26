@@ -789,6 +789,7 @@ const (
 	AccessibilityWaitDisabled AccessibilityWaitState = "disabled"
 	// AccessibilityWaitValueChanged succeeds when the matched node's accessible value changes.
 	AccessibilityWaitValueChanged AccessibilityWaitState = "value-changed"
+	AccessibilityWaitValueAtMax   AccessibilityWaitState = "value-at-max"
 )
 
 // WaitForState waits for a scoped control state with an explicit positive
@@ -833,7 +834,8 @@ func validAccessibilityWaitState(state AccessibilityWaitState) bool {
 		AccessibilityWaitHidden,
 		AccessibilityWaitEnabled,
 		AccessibilityWaitDisabled,
-		AccessibilityWaitValueChanged:
+		AccessibilityWaitValueChanged,
+		AccessibilityWaitValueAtMax:
 		return true
 	default:
 		return false
@@ -992,6 +994,8 @@ func evaluateAccessibilityWaitState(node accessibility.Node, state Accessibility
 		case AccessibilityWaitDisabled:
 			return !node.Enabled, nil
 		}
+	case AccessibilityWaitValueAtMax:
+		return accessibilityValueAtMax(node)
 	case AccessibilityWaitValueChanged:
 		current, err := accessibilityWaitValueFor(node)
 		if err != nil {
@@ -1010,6 +1014,23 @@ func evaluateAccessibilityWaitState(node accessibility.Node, state Accessibility
 		return current.text != (*baseline).text, nil
 	}
 	return false, fmt.Errorf("perfuncted: accessibility wait: %w: unknown state %q", ErrInvalidArgument, state)
+}
+
+func accessibilityValueAtMax(node accessibility.Node) (bool, error) {
+	v := node.Value
+	if nodeHasWarning(node, "org.a11y.atspi.Value.CurrentValue:") ||
+		nodeHasWarning(node, "org.a11y.atspi.Value.MinimumValue:") ||
+		nodeHasWarning(node, "org.a11y.atspi.Value.MaximumValue:") {
+		return false, locatorUnverifiable(fmt.Errorf("%w: numeric value range was not fully observed", accessibility.ErrIncompleteSnapshot))
+	}
+	if v == nil || node.Redacted {
+		return false, accessibilityWaitUnsupported("target exposes no readable numeric value")
+	}
+	if !(v.Minimum < v.Maximum && v.Minimum <= v.Current && v.Current <= v.Maximum) ||
+		math.IsInf(v.Minimum, 0) || math.IsInf(v.Maximum, 0) {
+		return false, locatorUnverifiable(fmt.Errorf("%w: invalid numeric value range", accessibility.ErrIncompleteSnapshot))
+	}
+	return v.Current == v.Maximum, nil
 }
 
 func accessibilityWaitValueFor(node accessibility.Node) (accessibilityWaitValue, error) {

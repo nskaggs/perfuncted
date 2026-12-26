@@ -362,7 +362,8 @@ func parseAccessibilityWaitState(value string) (perfuncted.AccessibilityWaitStat
 		perfuncted.AccessibilityWaitHidden,
 		perfuncted.AccessibilityWaitEnabled,
 		perfuncted.AccessibilityWaitDisabled,
-		perfuncted.AccessibilityWaitValueChanged:
+		perfuncted.AccessibilityWaitValueChanged,
+		perfuncted.AccessibilityWaitValueAtMax:
 		return state, nil
 	default:
 		return "", fmt.Errorf("accessibility: unknown --until state %q", value)

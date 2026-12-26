@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"reflect"
 	"strings"
 	"sync"
@@ -4056,6 +4057,48 @@ func TestAccessibilityLocatorWaitForStateNumericValueChange(t *testing.T) {
 	node, evidence, err := locator.WithContext(context.Background()).WaitForState(AccessibilityWaitValueChanged, time.Second, WaitEvery(time.Millisecond))
 	if err != nil || node.Value == nil || node.Value.Current != 0.75 || evidence.Evaluations < 2 {
 		t.Fatalf("numeric value changed wait: node=%+v evidence=%+v err=%v", node, evidence, err)
+	}
+}
+
+func TestAccessibilityLocatorWaitForStateValueAtMax(t *testing.T) {
+	bar := func(path string, current float64) accessibility.Snapshot {
+		n := waitSaveNode(path)
+		n.Role = "progress-bar"
+		n.Value = &accessibility.ValueInfo{Current: current, Maximum: 7}
+		return accessibilityWaitFixtureSnapshot(11, n)
+	}
+	for _, tc := range []struct {
+		name   string
+		frames []accessibility.Snapshot
+		want   error
+	}{
+		{"already full", []accessibility.Snapshot{bar("/bar", 7)}, nil},
+		{"intermediate update", []accessibility.Snapshot{bar("/bar", 2), bar("/bar", 5), bar("/bar", 7)}, nil},
+		{"replacement", []accessibility.Snapshot{bar("/bar", 2), bar("/other", 7)}, ErrAccessibilityTargetChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			locator, _ := newSequencedAccessibilityWaitFixture(t, tc.frames)
+			locator.selector.Role = "progress-bar"
+			node, evidence, err := locator.WithContext(t.Context()).WaitForState(AccessibilityWaitValueAtMax, time.Second, WaitEvery(time.Millisecond))
+			if !errors.Is(err, tc.want) || evidence.Evaluations != len(tc.frames) || err == nil && (node.Value == nil || node.Value.Current != 7) {
+				t.Fatalf("value=%v evaluations=%d err=%v", node.Value, evidence.Evaluations, err)
+			}
+		})
+	}
+}
+
+func TestAccessibilityWaitValueAtMaxRejectsUnverifiedRange(t *testing.T) {
+	for _, node := range []accessibility.Node{
+		{Value: &accessibility.ValueInfo{}},
+		{Value: &accessibility.ValueInfo{Minimum: -1}, Warnings: []string{"org.a11y.atspi.Value.MaximumValue: unavailable"}},
+		{Value: &accessibility.ValueInfo{Current: 1, Maximum: 1}, Warnings: []string{"org.a11y.atspi.Value.MinimumValue: unavailable"}},
+		{Value: &accessibility.ValueInfo{Current: 2, Maximum: 1}},
+		{Value: &accessibility.ValueInfo{Maximum: math.Inf(1)}},
+		{Value: &accessibility.ValueInfo{Current: math.NaN(), Maximum: 1}},
+	} {
+		if ok, err := evaluateAccessibilityWaitState(node, AccessibilityWaitValueAtMax, nil); ok || !errors.Is(err, accessibility.ErrIncompleteSnapshot) {
+			t.Errorf("range %+v warnings=%v: ok=%t err=%v", node.Value, node.Warnings, ok, err)
+		}
 	}
 }
 
