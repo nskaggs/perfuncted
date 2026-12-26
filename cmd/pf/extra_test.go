@@ -155,6 +155,27 @@ func TestRunRejectsWriteOnlyStdinBeforeSessionOpen(t *testing.T) {
 	}
 }
 
+func TestScriptClosedStdoutFailsOnlyOnWrite(t *testing.T) {
+	out, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	inputter := &pftest.Inputter{}
+	cmd := runCmd(func(context.Context) (*perfuncted.Session, error) {
+		return pftest.New(nil, inputter, nil, nil), nil
+	}, nil)
+	cmd.SetIn(strings.NewReader("type first\ninfo\ntype second\n"))
+	cmd.SetOut(out)
+	cmd.SetArgs([]string{"-"})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, os.ErrClosed) || len(inputter.Calls) != 1 || inputter.Calls[0] != "type-literal:first" {
+		t.Fatalf("closed output: %v, calls %v", err, inputter.Calls)
+	}
+}
+
 func TestPipeCancellationDiscardsPartialStdin(t *testing.T) {
 	for _, mode := range []string{"script", "payload", "keyboard"} {
 		t.Run(mode, func(t *testing.T) {

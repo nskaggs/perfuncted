@@ -240,6 +240,11 @@ control record is safely recovered by starting another run with the same ID.`,
 	return cmd
 }
 
+// A script that never writes stdout can still run with a closed output.
+type scriptOutputError struct{ err error }
+
+func (e scriptOutputError) Write([]byte) (int, error) { return 0, e.err }
+
 //nolint:gocyclo // Keep script source ownership, optional workflow registration and scoped session cleanup in one ordered lifetime.
 func runScript(
 	ctx context.Context, path string, in io.Reader, out io.Writer,
@@ -305,13 +310,6 @@ func runScript(
 			}
 		}
 	}
-	readOnlyPointerScript := pointerQueries > 0
-	if (readOnlyPointerScript || len(pointerSteps) > 0) && cfg != nil && cfg.directPointerScript && workflowID == "" {
-		if handled, err := runHostPointerScript(ctx, out, pointerQueries, pointerSteps, queriesWithMoves); handled {
-			return err
-		}
-	}
-	scopedScript := inputOnly || readOnlyPointerScript || len(pointerSteps) != 0
 	var lifecycle *workflow.Lifecycle
 	var control *sessionregistry.WorkflowControl
 	var err error
@@ -326,6 +324,19 @@ func runScript(
 		defer lifecycle.Cancel()
 		runCtx = lifecycle.Context()
 	}
+	out, closeOutput, err := cancellableOutput(runCtx, out)
+	if err != nil {
+		out = scriptOutputError{err}
+	} else {
+		defer closeOutput()
+	}
+	readOnlyPointerScript := pointerQueries > 0
+	if (readOnlyPointerScript || len(pointerSteps) > 0) && cfg != nil && cfg.directPointerScript && workflowID == "" {
+		if handled, hostErr := runHostPointerScript(ctx, out, pointerQueries, pointerSteps, queriesWithMoves); handled {
+			return hostErr
+		}
+	}
+	scopedScript := inputOnly || readOnlyPointerScript || len(pointerSteps) != 0
 	opener := openPF
 	if scopedScript {
 		if scoped.input == nil {
@@ -413,6 +424,9 @@ func runScript(
 		x11GeometryHints:   x11GeometryHints,
 	}
 	runErr := sr.run(r)
+	if lifecycle != nil && errors.Is(runErr, os.ErrDeadlineExceeded) && runCtx.Err() != nil {
+		runErr = errors.Join(runErr, contextutil.ErrorWithCause(runCtx))
+	}
 	if finishWindowWorkflow != nil {
 		runErr = errors.Join(runErr, finishWindowWorkflow())
 	}
