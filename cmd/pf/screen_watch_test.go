@@ -526,6 +526,45 @@ func TestScreenWatchPixelsReportPublishedScaleForNormalizedGnomeFrame(t *testing
 	}
 }
 
+func TestIdleStreamLosesReader(t *testing.T) {
+	for _, mode := range []string{"latest", "screen", "window"} {
+		t.Run(mode, func(t *testing.T) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			defer w.Close()
+			// Simulate a reader leaving while the chooser or backend is
+			// still opening. No output can be written to detect the loss.
+			open := func(ctx context.Context) (*perfuncted.Session, error) {
+				if err := r.Close(); err != nil {
+					t.Fatal(err)
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			cmd := screenCmd(open)
+			args := []string{"watch"}
+			switch mode {
+			case "latest":
+				cmd = latestCmd(nil, nil, open)
+				args = []string{"--portal", "window"}
+			case "window":
+				cmd = windowCmd(open, nil)
+			}
+			cmd.SetOut(w)
+			cmd.SetArgs(args)
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			if err := cmd.ExecuteContext(ctx); !errors.Is(err, unix.EPIPE) || ctx.Err() != nil {
+				t.Fatalf("reader lost: command error %v, parent error %v", err, ctx.Err())
+			}
+		})
+	}
+}
+
 func TestCommandCancellationInterruptsFullPipe(t *testing.T) {
 	for _, mode := range []string{"hash", "changes", "window", "latest", "get", "selection", "events", "script", "pixels", "points"} {
 		t.Run(mode, func(t *testing.T) {

@@ -368,7 +368,7 @@ working dimensions to 16 Mi pixels and 16384 pixels per axis. Oversized
 records fail before output. No pixels are encoded without explicit opt-in.
 
 Runs until --duration expires or Ctrl+C.`,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) (retErr error) {
 
 			mode := cliOutputMode(watchJSON)
 			if watchIncludePixels && (!watchChanges || mode != outputModeJSON) {
@@ -421,6 +421,11 @@ Runs until --duration expires or Ctrl+C.`,
 				return err
 			}
 			defer closeOutput()
+			ctx, stopReader, err := watchStreamReader(ctx, out)
+			if err != nil {
+				return err
+			}
+			defer stopReader(&retErr)
 			watchOpen := openPF
 			if hasWindow && len(optionalOpeners) > 1 {
 				watchOpen = optionalOpeners[1]

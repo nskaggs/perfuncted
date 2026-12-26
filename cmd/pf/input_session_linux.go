@@ -218,30 +218,30 @@ func inputSessionCleanup(ctx context.Context, release func(context.Context) erro
 	return release(cleanup)
 }
 
-// watchInputSessionOutput waits for the pipe's error/hangup event even
-// when the session has no receipt to write. The eventfd wakes the waiter
+// watchOutputPipe waits for the pipe's error/hangup event even
+// when there is nothing to write. The eventfd wakes the waiter
 // during ordinary shutdown. Regular files have no connected reader.
-func watchInputSessionOutput(file *os.File) (<-chan error, func(), error) {
+func watchOutputPipe(file *os.File, lost func(error)) (func(), error) {
 	info, err := file.Stat()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if info.Mode()&os.ModeNamedPipe == 0 {
-		return nil, func() {}, nil
+		return func() {}, nil
 	}
 	raw, err := file.SyscallConn()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var pipeFD int32
 	if controlErr := raw.Control(func(fd uintptr) { pipeFD = int32(fd) }); controlErr != nil {
-		return nil, nil, controlErr
+		return nil, controlErr
 	}
 	wake, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	result, done := make(chan error, 1), make(chan struct{})
+	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		fds := []unix.PollFd{{Fd: pipeFD}, {Fd: int32(wake), Events: unix.POLLIN}}
@@ -249,14 +249,14 @@ func watchInputSessionOutput(file *os.File) (<-chan error, func(), error) {
 			if _, err := unix.Poll(fds, -1); errors.Is(err, unix.EINTR) {
 				continue
 			} else if err != nil {
-				result <- err
+				lost(err)
 			} else if fds[0].Revents != 0 && fds[1].Revents == 0 {
-				result <- unix.EPIPE
+				lost(unix.EPIPE)
 			}
 			return
 		}
 	}()
-	return result, func() {
+	return func() {
 		var signal [8]byte
 		binary.NativeEndian.PutUint64(signal[:], 1)
 		for {
@@ -270,7 +270,8 @@ func watchInputSessionOutput(file *os.File) (<-chan error, func(), error) {
 }
 
 func runInputSession(ctx context.Context, stdin, stdout *os.File, dispatch func(context.Context, inputSessionRequest) error, release func(context.Context) error) (err error) { //nolint:gocyclo // The single scheduler orders admissions, dispatch and receipts, and independently services cancellation.
-	outputLost, stopOutputWatch, err := watchInputSessionOutput(stdout)
+	outputLost := make(chan error, 1)
+	stopOutputWatch, err := watchOutputPipe(stdout, func(err error) { outputLost <- err })
 	if err != nil {
 		return err
 	}

@@ -53,6 +53,12 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 			}
 			if pipe != nil {
 				defer pipe.Close()
+				var stop func(*error)
+				ctx, stop, err = watchStreamReader(ctx, pipe)
+				if err != nil {
+					return err
+				}
+				defer stop(&retErr)
 				out = deadlinePipe{pipe}
 			}
 			windowTarget := id != "" || active

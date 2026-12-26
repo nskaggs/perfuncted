@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"os"
 	"slices"
 	"time"
 
@@ -179,6 +180,32 @@ func encodeWatchPixelCrops(ctx context.Context, frame watchChangeFrame, crops []
 		return nil, usedFast, errWatchPixelFrameLimit
 	}
 	return data, usedFast, nil
+}
+
+// An idle stream can go indefinitely without a write. Cancel even a
+// pending chooser when its reader leaves, and preserve any cleanup error.
+func watchStreamReader(ctx context.Context, out io.Writer) (context.Context, func(*error), error) {
+	file, ok := out.(*os.File)
+	if !ok {
+		return ctx, func(*error) {}, nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var lost error
+	stop, err := watchOutputPipe(file, func(err error) {
+		lost = err
+		cancel()
+	})
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	return ctx, func(result *error) {
+		stop() // Join the callback before reading lost or closing the pipe.
+		cancel()
+		if lost != nil && !errors.Is(*result, lost) {
+			*result = errors.Join(*result, lost)
+		}
+	}, nil
 }
 
 // Let a slow reader apply backpressure until cancellation. Use an independent

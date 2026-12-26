@@ -697,7 +697,7 @@ func windowCmd(
 		Use:   "watch",
 		Short: "Stream window list changes",
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) (retErr error) {
 			mode := cliOutputMode(watchOutputFlagJSON)
 			ctx := cmd.Context()
 			out, closeOutput, err := cancellableOutput(ctx, cmd.OutOrStdout())
@@ -705,6 +705,11 @@ func windowCmd(
 				return err
 			}
 			defer closeOutput()
+			ctx, stopReader, err := watchStreamReader(ctx, out)
+			if err != nil {
+				return err
+			}
+			defer stopReader(&retErr)
 			pf, err := openPF(ctx)
 			if err != nil {
 				return watchError(ctx, err)
