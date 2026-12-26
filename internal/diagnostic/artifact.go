@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"image"
 	"os"
-	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -96,8 +95,7 @@ func WritePNG(ctx context.Context, path string, img image.Image) error {
 
 //nolint:unparam // Explicit file mode is part of the safe atomic write helper contract.
 func WriteAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	file, err := os.CreateTemp(dir, ".perfuncted-atomic-*")
+	file, err := capture.CreateTempBeside(path, ".perfuncted-atomic-*")
 	if err != nil {
 		return err
 	}

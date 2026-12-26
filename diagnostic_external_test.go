@@ -218,6 +218,42 @@ func TestCaptureFailureBundleOmitsSemanticArtifactsUnlessRequested(t *testing.T)
 	}
 }
 
+func TestCaptureFailureBundleResolvesSymlinkBeforeParent(t *testing.T) {
+	dir := t.TempDir()
+	child := filepath.Join(dir, "target", "child")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(child, link); err != nil {
+		t.Fatal(err)
+	}
+	// The lexically cleaned directory does not exist, even for staging.
+	requested := link + "/../bundle"
+	session := pftest.NewWithOutputs(
+		&pftest.Screenshotter{Frames: []image.Image{pftest.SolidImage(2, 2, color.RGBA{A: 255})}},
+		&pftest.Inputter{},
+		&pftest.Manager{Lists: [][]window.Info{{{NativeID: "window-1", Title: "Editor"}}}, Titles: []string{"Editor"}},
+		&testOutputLister{infos: []output.Info{{Name: "DP-1", Available: true}}},
+		nil,
+	)
+	defer session.Close()
+	got, err := session.WithContext(t.Context()).CaptureFailureBundle(perfuncted.FailureBundleOptions{
+		Directory: requested, Accessibility: &perfuncted.AccessibilityFailureEvidence{}, IncludeInputReceipts: true,
+	})
+	if err != nil || got != requested {
+		t.Fatalf("bundle = %q, %v", got, err)
+	}
+	for _, name := range []string{"manifest.json", "trace.txt", "screenshot.png", "windows.json", "active-window.json", "outputs.json", "accessibility.json", "input-receipts.json"} {
+		if _, err := os.Stat(filepath.Join(dir, "target", "bundle", name)); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Clean(requested)); !os.IsNotExist(err) {
+		t.Fatalf("unexpected cleaned destination: %v", err)
+	}
+}
+
 func TestCaptureFailureBundleWritesIndependentArtifacts(t *testing.T) {
 	const privateContent = "private-document-fragment-7fce43"
 	screenshotter := &pftest.Screenshotter{

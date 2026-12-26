@@ -113,10 +113,16 @@ func (s *sessionCore) CaptureFailureBundle(ctx context.Context, options FailureB
 
 	manifest.Artifacts = uniqueSortedStrings(manifest.Artifacts)
 	manifest.ArtifactErrors = copyStringMap(manifest.ArtifactErrors)
-	if err := diagnostic.WriteJSON(filepath.Join(directory, "manifest.json"), manifest); err != nil {
+	if err := diagnostic.WriteJSON(bundlePath(directory, "manifest.json"), manifest); err != nil {
 		artifactErrors = errors.Join(artifactErrors, fmt.Errorf("manifest.json: %w", err))
 	}
 	return directory, artifactErrors
+}
+
+// Keep the directory as supplied to MkdirAll. Cleaning it can resolve a
+// symlink followed by .. to a different directory.
+func bundlePath(directory, name string) string {
+	return directory + string(filepath.Separator) + name
 }
 
 type failureArtifactCollector struct {
@@ -144,7 +150,7 @@ func (s *sessionCore) captureFailureArtifacts(ctx context.Context, directory str
 	collector.capture("trace.txt", func() error { return s.captureTrace(directory) })
 	if options.Accessibility != nil {
 		collector.capture("accessibility.json", func() error {
-			return diagnostic.WriteJSON(filepath.Join(directory, "accessibility.json"), summarizeAccessibilityFailure(options.Accessibility))
+			return diagnostic.WriteJSON(bundlePath(directory, "accessibility.json"), summarizeAccessibilityFailure(options.Accessibility))
 		})
 	}
 	if options.IncludeInputReceipts {
@@ -153,7 +159,7 @@ func (s *sessionCore) captureFailureArtifacts(ctx context.Context, directory str
 			if receipts == nil {
 				receipts = []input.ActionReceipt{}
 			}
-			return diagnostic.WriteJSON(filepath.Join(directory, "input-receipts.json"), summarizeInputReceipts(receipts))
+			return diagnostic.WriteJSON(bundlePath(directory, "input-receipts.json"), summarizeInputReceipts(receipts))
 		})
 	}
 	return errors.Join(collector.errors...)
@@ -185,7 +191,7 @@ func (s *sessionCore) captureScreenshot(ctx context.Context, directory string) e
 	if util.IsNil(img) {
 		return errors.New("screen backend returned a nil image")
 	}
-	return diagnostic.WritePNG(ctx, filepath.Join(directory, "screenshot.png"), img)
+	return diagnostic.WritePNG(ctx, bundlePath(directory, "screenshot.png"), img)
 }
 
 func (s *sessionCore) captureWindows(ctx context.Context, directory string) error {
@@ -204,7 +210,7 @@ func (s *sessionCore) captureWindows(ctx context.Context, directory string) erro
 	if err != nil {
 		return err
 	}
-	return diagnostic.WriteJSON(filepath.Join(directory, "windows.json"), windows)
+	return diagnostic.WriteJSON(bundlePath(directory, "windows.json"), windows)
 }
 
 func (s *sessionCore) captureActiveWindow(ctx context.Context, directory string) error {
@@ -223,7 +229,7 @@ func (s *sessionCore) captureActiveWindow(ctx context.Context, directory string)
 	if err != nil {
 		return err
 	}
-	return diagnostic.WriteJSON(filepath.Join(directory, "active-window.json"), struct {
+	return diagnostic.WriteJSON(bundlePath(directory, "active-window.json"), struct {
 		Title string `json:"title"`
 	}{Title: title})
 }
@@ -244,7 +250,7 @@ func (s *sessionCore) captureOutputs(ctx context.Context, directory string) erro
 	if err != nil {
 		return err
 	}
-	return diagnostic.WriteJSON(filepath.Join(directory, "outputs.json"), outputs)
+	return diagnostic.WriteJSON(bundlePath(directory, "outputs.json"), outputs)
 }
 
 func (s *sessionCore) captureTrace(directory string) error {
@@ -252,7 +258,7 @@ func (s *sessionCore) captureTrace(directory string) error {
 	if trace != "" {
 		trace += "\n"
 	}
-	return diagnostic.WriteAtomic(filepath.Join(directory, "trace.txt"), []byte(trace), 0o600)
+	return diagnostic.WriteAtomic(bundlePath(directory, "trace.txt"), []byte(trace), 0o600)
 }
 
 type failureManifest struct {
