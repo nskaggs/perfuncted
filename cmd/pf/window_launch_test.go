@@ -34,7 +34,7 @@ type launchTestManager struct {
 func (m *launchTestManager) Close() error { return m.closeErr }
 
 func (m *launchTestManager) SupportedOperations() []string {
-	return []string{"discover", "info", "resize", "move", "activate"}
+	return []string{"discover", "info", "resize", "move", "activate", "restore"}
 }
 func (m *launchTestManager) List(ctx context.Context) ([]window.Info, error) {
 	if m.nextList != nil {
@@ -77,7 +77,14 @@ func (m *launchTestManager) change(id, action string, update func(*window.Info))
 	return window.ErrWindowNotFound
 }
 func (m *launchTestManager) ResizeByID(_ context.Context, id string, w, h int) error {
-	return m.change(id, "resize", func(info *window.Info) { info.W, info.H = w, h })
+	return m.change(id, "resize", func(info *window.Info) {
+		if !info.Maximized {
+			info.W, info.H = w, h
+		}
+	})
+}
+func (m *launchTestManager) RestoreByID(_ context.Context, id string) error {
+	return m.change(id, "restore", func(info *window.Info) { info.Maximized = false })
 }
 func (m *launchTestManager) MoveByID(_ context.Context, id string, x, y int) error {
 	return m.change(id, "move", func(info *window.Info) { info.X, info.Y = x, y })
@@ -603,6 +610,35 @@ func (m *revertingLaunchResizeManager) InfoByID(ctx context.Context, id string) 
 		}
 	}
 	return info, err
+}
+
+func TestWindowLaunchMaximizedSize(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		opts  windowLaunchOptions
+		calls []string
+	}{
+		{"different size", windowLaunchOptions{size: true, w: 900, h: 600}, []string{"restore:new", "resize:new"}},
+		{"same size", windowLaunchOptions{size: true, w: 1024, h: 736}, []string{"resize:new"}},
+		{"focus only", windowLaunchOptions{activate: true}, []string{"activate:new"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := &launchTestManager{windows: []window.Info{{NativeID: "old", Class: "dolphin", Maximized: true}}}
+				session := pftest.New(nil, nil, m, nil)
+				defer session.Close()
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				got, err := launchWindow(ctx, session, []string{"dolphin"}, tc.opts, func(context.Context, []string, []string) (launchedWindowProcess, error) {
+					m.windows = append(m.windows, window.Info{NativeID: "new", Class: "dolphin", Maximized: true, W: 1024, H: 736})
+					return launchedWindowProcess{}, nil
+				})
+				if err != nil || got.ID != "new" || !tc.opts.matchesPreparedWindow(got.Window) || !slices.Equal(m.calls, tc.calls) {
+					t.Fatalf("result=%+v err=%v calls=%v", got, err, m.calls)
+				}
+			})
+		})
+	}
 }
 
 func TestWindowLaunchRecoversRevertedResizeOnce(t *testing.T) {
