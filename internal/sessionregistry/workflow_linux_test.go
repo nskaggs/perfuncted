@@ -10,6 +10,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/workflow"
 	"golang.org/x/sys/unix"
+	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -286,6 +287,12 @@ func TestWorkflowStatusRemainsReachableWhileStopWaitsForCleanup(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the stop request did not reach the run")
 	}
+	// The following status round trip ensures this idle client was accepted.
+	idle, err := net.Dial("unix", namedFDPath(control.owner.dir, "control"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idle.Close()
 	statusCtx, stopStatus := context.WithTimeout(ctx, 2*time.Second)
 	defer stopStatus()
 	reply, err := CallWorkflow(statusCtx, root, w.ID(), "status")
@@ -296,6 +303,13 @@ func TestWorkflowStatusRemainsReachableWhileStopWaitsForCleanup(t *testing.T) {
 	got := workflowReceive(t, stopped)
 	if got.err != nil || !got.reply.Accepted || got.reply.State != workflow.Stopped {
 		t.Fatalf("stop did not preserve its terminal receipt: %+v", got)
+	}
+	start := time.Now()
+	if err := control.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
+		t.Fatalf("idle client delayed workflow shutdown by %v", elapsed)
 	}
 }
 

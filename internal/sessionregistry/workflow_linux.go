@@ -101,6 +101,10 @@ func (c *WorkflowControl) serve() {
 	slots := make(chan struct{}, workflowControlClients)
 	var handlers sync.WaitGroup
 	defer handlers.Wait()
+	// Status requests remain valid during workflow cleanup. Cancel reads
+	// only when the listener exits, before waiting for its handlers.
+	reads, cancelReads := context.WithCancel(context.Background())
+	defer cancelReads()
 	for {
 		conn, err := c.owner.listener.AcceptUnix()
 		if err != nil {
@@ -113,7 +117,7 @@ func (c *WorkflowControl) serve() {
 			handlers.Go(func() {
 				defer func() { <-slots }()
 				defer conn.Close()
-				workflowHandle(conn, c.workflow)
+				workflowHandle(reads, conn, c.workflow)
 			})
 		default:
 			_ = conn.Close()
@@ -186,13 +190,15 @@ func workflowReadTerminalStatus(dir *os.File, id string) (workflow.Status, error
 }
 
 // One bounded request per connection; control messages are same-user only.
-func workflowHandle(conn *net.UnixConn, w *workflow.Lifecycle) {
+func workflowHandle(ctx context.Context, conn *net.UnixConn, w *workflow.Lifecycle) {
 	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 	peer, err := namedPeer(conn)
 	if err != nil || peer.Uid != uint32(os.Geteuid()) {
 		return
 	}
+	stopRead := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
 	req, err := workflowReadRequest(conn)
+	stopRead()
 	if err != nil {
 		return
 	}
