@@ -908,12 +908,13 @@ func TestCaptureWindowRejectsSwayImageWithoutCoverageEvidence(t *testing.T) {
 	}
 }
 
-func TestCaptureWindowRejectsMinimizedAndMissingGeometryBeforeCapture(t *testing.T) {
+func TestCaptureWindowRejectsHiddenMinimizedAndMissingGeometryBeforeCapture(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		info window.Info
 	}{
 		{name: "minimized", info: window.Info{NativeID: "min", Title: "Minimized", X: 1, Y: 2, W: 20, H: 10, Minimized: true}},
+		{name: "other workspace", info: window.Info{NativeID: "6", Title: "Away", W: 20, H: 10, Visibility: "hidden"}},
 		{name: "missing geometry", info: window.Info{NativeID: "unknown", Title: "Unknown"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -945,6 +946,7 @@ func TestCaptureWindowRejectsIdentityOrGeometryChangesDuringCapture(t *testing.T
 		{name: "identity", updated: window.Info{NativeID: "same-id", Title: "Replacement", AppID: "editor", PID: 99, X: 1, Y: 2, W: 20, H: 10}, wantErr: ErrWindowIdentityChanged},
 		{name: "rename", updated: window.Info{NativeID: "same-id", Title: "Renamed", AppID: "editor", PID: 41, X: 1, Y: 2, W: 20, H: 10}},
 		{name: "geometry", updated: window.Info{NativeID: "same-id", Title: "Editor", AppID: "editor", PID: 41, X: 3, Y: 2, W: 20, H: 10}, wantErr: ErrWindowGeometryChanged},
+		{name: "hidden", updated: window.Info{NativeID: "same-id", Title: "Editor", AppID: "editor", PID: 41, X: 1, Y: 2, W: 20, H: 10, Visibility: "hidden"}, wantErr: ErrWindowGeometryChanged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			initial := window.Info{NativeID: "same-id", Title: "Editor", AppID: "editor", PID: 41, X: 1, Y: 2, W: 20, H: 10}

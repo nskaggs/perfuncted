@@ -2688,6 +2688,26 @@ func TestSwayCloseInterruptsRetainedCommand(t *testing.T) {
 	}
 }
 
+func TestSwayTreeMinimizedOnlyInScratchpad(t *testing.T) {
+	const raw = `{"id":1,"type":"root","nodes":[
+		{"type":"output","name":"__i3","nodes":[{"type":"workspace","name":"__i3_scratch",
+			"floating_nodes":[{"type":"floating_con","nodes":[{"id":5,"type":"con","name":"Editor","visible":false}]}]}]},
+		{"type":"output","name":"HEADLESS-1","nodes":[{"type":"workspace","name":"2",
+			"nodes":[{"id":6,"type":"con","name":"Editor","visible":false}],
+			"floating_nodes":[{"id":7,"type":"floating_con","name":"Editor","visible":true,"scratchpad_state":"changed"}]}]}
+	]}`
+	root, err := parseSwayTree([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []uint64{5, 6, 7} {
+		info, err := swayWindowInTree(t.Context(), root, id)
+		if err != nil || info.Minimized != (id == 5) {
+			t.Errorf("id %d minimized=%t, err=%v", id, info.Minimized, err)
+		}
+	}
+}
+
 func TestSwaySnapshotMatchesLegacyFieldsAndOwnsStrings(t *testing.T) {
 	const mixed = `{"id":1,"type":"root","name":"Main","properties":{"unused":[{"n":42}]},
  "nodes":[{"id":7,"name":"café \"A\"","app_id":"editor","foreign_toplevel_identifier":"stable","pid":12,"window":null,

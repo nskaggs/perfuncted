@@ -34,6 +34,9 @@ func (s *screenState) CaptureWindow(ctx context.Context, target *windowState) (s
 	if !sameWindowCaptureIdentity(selected, before) {
 		return screen.WindowCapture{}, fmt.Errorf("perfuncted: capture window %q: %w", target.id.native, ErrWindowIdentityChanged)
 	}
+	if before.Visibility == "hidden" {
+		return screen.WindowCapture{}, fmt.Errorf("perfuncted: hidden window %q has no visible screen crop: %w", target.id.native, ErrUnsupported)
+	}
 	requested, err := windowCaptureRect(before)
 	if err != nil {
 		return screen.WindowCapture{}, err
@@ -48,6 +51,9 @@ func (s *screenState) CaptureWindow(ctx context.Context, target *windowState) (s
 	after, err := verifyWindowCaptureTarget(ctx, target, before, "capture window")
 	if err != nil {
 		return screen.WindowCapture{}, err
+	}
+	if after.Visibility == "hidden" {
+		return screen.WindowCapture{}, fmt.Errorf("perfuncted: window %q became hidden during capture: %w", target.id.native, ErrWindowGeometryChanged)
 	}
 	if err := validateWindowCaptureImage(capture); err != nil {
 		return screen.WindowCapture{}, err

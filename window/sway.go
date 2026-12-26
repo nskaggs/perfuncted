@@ -47,10 +47,11 @@ type swayNode struct {
 	WindowProperties struct {
 		Class string `json:"class"`
 	} `json:"window_properties"`
-	Type          string         `json:"type"`
-	Rect          swayRect       `json:"rect"`
-	Decoration    swayRect       `json:"deco_rect"`
-	Focused       bool           `json:"focused"`
+	Type          string   `json:"type"`
+	Rect          swayRect `json:"rect"`
+	Decoration    swayRect `json:"deco_rect"`
+	Focused       bool     `json:"focused"`
+	minimized     bool
 	Visible       swayVisibility `json:"visible"`
 	Fullscreen    int            `json:"fullscreen_mode"`
 	Nodes         []swayNode     `json:"nodes"`
@@ -693,6 +694,7 @@ func (n *swayNode) windowInfo() Info {
 		W:          max(0, frame.W),
 		H:          max(0, frame.H),
 		Active:     n.Focused,
+		Minimized:  n.minimized,
 		Fullscreen: n.Fullscreen != 0,
 	}
 }
@@ -730,7 +732,25 @@ func decodeSwayTree(raw []byte, root *swayNode) error {
 			return fmt.Errorf("window/sway: parse tree: %w", err)
 		}
 	}
-	return validateSwayTreeRoot(*root)
+	if err := validateSwayTreeRoot(*root); err != nil {
+		return err
+	}
+	for i := range root.Nodes {
+		output := &root.Nodes[i]
+		if output.Type != "output" || output.Name != "__i3" {
+			continue
+		}
+		for j := range output.Nodes {
+			ws := &output.Nodes[j]
+			if ws.Type == "workspace" && ws.Name == "__i3_scratch" {
+				walkTree(ws, func(n *swayNode) bool {
+					n.minimized = true
+					return true
+				})
+			}
+		}
+	}
+	return nil
 }
 
 // resetSwayTree clears every old field before decoding another snapshot. The
