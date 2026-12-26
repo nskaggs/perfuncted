@@ -351,6 +351,27 @@ func (s windowHashSource) waitForChange(ctx context.Context, initial uint32, cap
 	return h, err
 }
 
+func (s windowHashSource) waitForStable(ctx context.Context, last uint32, stable int, poll time.Duration) (uint32, error) {
+	count := 0
+	if last != 0 { // Same initial-sample convention as find.WaitForNoChangeFrom.
+		count = 1
+	}
+	// Each capture follows the selected window. A fixed desktop rectangle
+	// would observe the old location after a move.
+	_, err := find.WaitForFn(ctx, s, image.Rectangle{}, func(_ context.Context, img image.Image) bool {
+		h := find.PixelHash(img, nil)
+		if h != last {
+			last, count = h, 0
+		}
+		count++
+		return count >= stable
+	}, poll)
+	if canceled := ctx.Err(); canceled != nil && onlyWatchCancellation(err, canceled) {
+		return 0, fmt.Errorf("waiting for stable window hash (%d/%d samples): %w", count, stable, contextutil.ErrorWithCause(ctx))
+	}
+	return last, err
+}
+
 //nolint:gocyclo // Cobra command assembly is intentionally centralized
 func screenCmd(
 	openPF sessionOpener,

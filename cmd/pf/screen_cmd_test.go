@@ -1328,6 +1328,9 @@ func TestWindowHashAndChange(t *testing.T) {
 		{[]string{"screen", "hash", "--active"}, []image.Image{before}},
 		{[]string{"wait", "change", "--active", "--capture-initial", "--poll", "1ms"}, []image.Image{before, before, after}},
 		{[]string{"wait", "change", "--id", "first", "--initial", hash(before), "--poll", "1ms"}, []image.Image{before, after}},
+		{[]string{"wait", "stable", "--active", "--stable", "3", "--poll", "1ms"}, []image.Image{before, before, after, after, after}},
+		{[]string{"wait", "stable", "--id", "first", "--initial", hash(before), "--stable", "2", "--poll", "1ms"}, []image.Image{before}},
+		{[]string{"wait", "stable", "--id", "first", "--initial", hash(before), "--stable", "2", "--poll", "1ms"}, []image.Image{after, after}},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			windows := []window.Info{first, other}
@@ -1359,6 +1362,8 @@ func TestWindowHashRejectsAmbiguousTarget(t *testing.T) {
 		{"screen", "hash", "--active", "--rect", "0,0,1,1"},
 		{"wait", "change", "--active", "--id", "second", "--initial", "0"},
 		{"wait", "change", "--id=", "--capture-initial"},
+		{"wait", "stable", "--active", "--rect", "0,0,1,1"},
+		{"wait", "stable", "--id", "first", "--window", "Editor"},
 	} {
 		cmd := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
 			t.Fatal("opened session for", args)
@@ -1383,12 +1388,16 @@ func TestWindowHashStopsOnLostTarget(t *testing.T) {
 		mgr.Lists[0] = []window.Info{other}
 		return image.NewRGBA(image.Rect(0, 0, 3, 2)), nil
 	}}
-	cmd := screenTestRoot(func(context.Context) (*perfuncted.Session, error) { return pftest.New(sc, nil, mgr, nil), nil })
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SilenceUsage = true
-	cmd.SetArgs([]string{"wait", "change", "--active", "--initial", "0", "--timeout", "1s"})
-	if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, perfuncted.ErrWindowNotFound) || out.Len() != 0 || calls != 1 {
-		t.Fatalf("output=%q grabs=%d err=%v", out.String(), calls, err)
+	for _, name := range []string{"change", "stable"} {
+		mgr.Lists[0] = []window.Info{original}
+		calls = 0
+		cmd := screenTestRoot(func(context.Context) (*perfuncted.Session, error) { return pftest.New(sc, nil, mgr, nil), nil })
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SilenceUsage = true
+		cmd.SetArgs([]string{"wait", name, "--active", "--initial", "0", "--timeout", "1s"})
+		if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, perfuncted.ErrWindowNotFound) || out.Len() != 0 || calls != 1 {
+			t.Fatalf("%s output=%q grabs=%d err=%v", name, out.String(), calls, err)
+		}
 	}
 }

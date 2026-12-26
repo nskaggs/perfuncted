@@ -149,6 +149,7 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	var waitForNoChangeRectFlag, waitForNoChangePollFlag, waitForNoChangeTimeoutFlag string
 	var waitForNoChangeStableCount int
 	var stableInitial string
+	var stableWindow monitorWindowFlags
 	waitForNoChange := &cobra.Command{
 		Use:   "stable",
 		Short: "Wait until a region's pixel hash is stable for N consecutive samples",
@@ -159,6 +160,10 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if waitForNoChangeStableCount < 1 {
 				return fmt.Errorf("--stable must be at least 1")
+			}
+			selector, hasWindow, err := parseScreenWindowSelector(cmd, stableWindow.id, stableWindow.pid, "")
+			if err != nil {
+				return err
 			}
 			r, err := parseRect(waitForNoChangeRectFlag)
 			if err != nil {
@@ -180,8 +185,14 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 					return err
 				}
 			}
-			ctx, cancel := context.WithTimeout(contextutil.WithScreenHashWaitStartup(cmd.Context(), r), timeout)
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
+			if hasWindow {
+				return writeWindowHash(ctx, cmd.OutOrStdout(), windowOpen, selector, func(ctx context.Context, source windowHashSource) (uint32, error) {
+					return source.waitForStable(ctx, initial, waitForNoChangeStableCount, poll)
+				})
+			}
+			ctx = contextutil.WithScreenHashWaitStartup(ctx, r)
 			pf, err := openPF(ctx)
 			if err != nil {
 				return err
@@ -206,6 +217,7 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 		"consecutive identical samples required")
 	waitForNoChange.Flags().StringVar(&waitForNoChangePollFlag, "poll", "200ms", "poll interval")
 	waitForNoChange.Flags().StringVar(&waitForNoChangeTimeoutFlag, "timeout", "30s", "timeout duration")
+	stableWindow.bind(waitForNoChange)
 
 	var scanForPollFlag, scanForTimeoutFlag string
 	scanFor := &cobra.Command{
