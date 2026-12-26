@@ -59,6 +59,19 @@ pf launch --x 100 --y 50 --w 1000 --h 700 --activate -- dolphin --new-window
 pf screenshot --out screenshot.png
 ```
 
+To bind a window action to a shortcut, use `--active`. For example, on KDE
+Plasma, press Meta+T to check your tile layout. If the center tile covers
+the middle of a 5120×2160 display at 100% scale with its origin at (0, 0),
+this command moves the focused window into it.
+
+```sh
+pf window tile --active --x 2560 --y 1080
+```
+
+Use any point inside the tile in global logical coordinates. Each action
+selects the focused window once, even when other windows share its title.
+Use `--id` to keep targeting the same window across commands.
+
 On Cinnamon, try `pf launch --x 100 --y 50 --w 1600 --h 900 --activate -- nemo --no-desktop "$HOME"`.
 Cinnamon Wayland requires the running shell to expose `org.Cinnamon.Eval`.
 

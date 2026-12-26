@@ -191,9 +191,9 @@ func runCmd(
   move --x X --y Y
   click --x X --y Y [--button N]
   cursor
-  window select MATCH    Set the target for later window actions.
-  window find MATCH [--one] [--json]
-  window list, window active
+  window select MATCH or --active    Set the target for later window actions.
+  window find MATCH or --active [--one] [--json]
+  window list [--active], window active
   window activate, close, minimize, maximize, fullscreen, unfullscreen, restore
   window move [--x X] [--y Y]   Set at least one coordinate.
   window resize --w W --h H
@@ -202,8 +202,8 @@ func runCmd(
   output list
   info                   Report session information as JSON.
 
-Window actions accept --id, --window, or --window-contains to override the
-selected target. Other standalone forms require a separate pf invocation.
+Window actions accept --active, --id, --window, or --window-contains to
+override the selected target for one command. Other standalone forms require a separate pf invocation.
 
 Use --workflow-id to expose same-user pause, resume, stop, and status controls:
 
@@ -874,25 +874,14 @@ func (s *scriptRunner) execWindow(
 		return fmt.Errorf("script line %d: missing window subcommand", lineNo)
 	}
 	switch toks[0] {
-	case "select":
-		if len(toks) < 2 {
-			return fmt.Errorf("script line %d: window select requires a match spec", lineNo)
-		}
-		match, err := parseWindowMatchArgs(toks[1:])
-		if err != nil {
-			return err
-		}
-		target, err := s.pf.Windows().WithContext(s.ctx).Find(match)
-		if err != nil {
-			return err
-		}
-		s.selectedWindow = target
-		return nil
+	case "select", "find":
+		return s.matchWindows(lineNo, toks[0], toks[1:])
 	case "list":
-		if len(toks) != 1 {
+		active := len(toks) == 2 && toks[1] == "--active"
+		if len(toks) != 1 && !active {
 			return fmt.Errorf("script line %d: window list takes no arguments", lineNo)
 		}
-		wins, err := s.pf.Windows().WithContext(s.ctx).ListInfo(window.Match{}, false)
+		wins, err := s.pf.Windows().WithContext(s.ctx).ListInfo(windowListMatch(active), false)
 		if err != nil {
 			return err
 		}
@@ -995,8 +984,6 @@ func (s *scriptRunner) execWindow(
 			return err
 		}
 		return s.syncWindows()
-	case "find":
-		return s.findWindows(lineNo, toks[1:])
 	default:
 		return fmt.Errorf("script line %d: unsupported window subcommand %q", lineNo, toks[0])
 	}
@@ -1012,22 +999,35 @@ func (s *scriptRunner) nextGeometryID(line int) string {
 	return ""
 }
 
-func (s *scriptRunner) findWindows(lineNo int, args []string) error {
-	flags := pflag.NewFlagSet("window find", pflag.ContinueOnError)
+func (s *scriptRunner) matchWindows(lineNo int, action string, args []string) error {
+	flags := pflag.NewFlagSet("window "+action, pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	one := flags.Bool("one", false, "")
-	jsonOutput := flags.Bool("json", false, "")
+	addActiveWindowFlag(flags, nil)
+	var one, jsonOutput bool
+	if action == "find" {
+		flags.BoolVar(&one, "one", false, "")
+		flags.BoolVar(&jsonOutput, "json", false, "")
+	}
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("script line %d: %w", lineNo, err)
 	}
-	if flags.NArg() == 0 {
-		return fmt.Errorf("script line %d: window find requires a match spec", lineNo)
+	matches := withActiveMatch(flags.Args(), flags.Changed("active"))
+	if len(matches) == 0 {
+		return fmt.Errorf("script line %d: window %s requires a match spec", lineNo, action)
 	}
-	match, err := parseWindowMatchArgs(flags.Args())
+	match, err := parseWindowMatchArgs(matches)
 	if err != nil {
 		return err
 	}
-	return writeWindowFind(s.ctx, s.pf.Windows(), s.out, match, *one, *jsonOutput)
+	if action == "find" {
+		return writeWindowFind(s.ctx, s.pf.Windows(), s.out, match, one, jsonOutput)
+	}
+	target, err := s.pf.Windows().WithContext(s.ctx).Find(match)
+	if err != nil {
+		return err
+	}
+	s.selectedWindow = target
+	return nil
 }
 
 func (s *scriptRunner) windowTarget(args []string) (*perfuncted.Window, error) {
@@ -1107,28 +1107,42 @@ type geometryAxis struct {
 	set   bool
 }
 
+func scriptWindowSelector(flag, value string, hasValue bool) (screenWindowSelector, error) {
+	if flag == "--active" {
+		if hasValue && value != "true" {
+			return screenWindowSelector{}, errors.New("--active requires true")
+		}
+		return screenWindowSelector{kind: "active"}, nil
+	}
+	if strings.TrimSpace(value) == "" {
+		return screenWindowSelector{}, fmt.Errorf("%s must be nonempty", flag)
+	}
+	return screenWindowSelector{kind: flag[2:], title: value, id: value}, nil
+}
+
 // Move and resize use the same selector grammar with different axis flags.
 func parseWindowGeometryArgs(args []string, firstFlag, secondFlag string) (selector screenWindowSelector, first, second geometryAxis, err error) {
 	for i := 0; i < len(args); i++ {
 		flag, value, hasValue := strings.Cut(args[i], "=")
+		axis := flag != "" && (flag == firstFlag || flag == secondFlag)
 		switch flag {
-		case "--id", "--window", "--window-contains":
+		case "--active", "--id", "--window", "--window-contains":
 		default:
-			if flag == "" || (flag != firstFlag && flag != secondFlag) {
+			if !axis {
 				return selector, geometryAxis{}, geometryAxis{}, fmt.Errorf("unknown window option %q", flag)
 			}
 		}
-		if !hasValue {
+		if !hasValue && flag != "--active" {
 			i++
 			if i == len(args) {
 				return selector, geometryAxis{}, geometryAxis{}, fmt.Errorf("%s requires a value", flag)
 			}
 			value = args[i]
 		}
-		if flag == firstFlag || flag == secondFlag {
-			n, err := strconv.Atoi(value)
-			if err != nil {
-				return selector, geometryAxis{}, geometryAxis{}, err
+		if axis {
+			n, parseErr := strconv.Atoi(value)
+			if parseErr != nil {
+				return selector, geometryAxis{}, geometryAxis{}, parseErr
 			}
 			if flag == firstFlag {
 				first = geometryAxis{value: n, set: true}
@@ -1137,13 +1151,13 @@ func parseWindowGeometryArgs(args []string, firstFlag, secondFlag string) (selec
 			}
 			continue
 		}
-		if strings.TrimSpace(value) == "" {
-			return selector, geometryAxis{}, geometryAxis{}, fmt.Errorf("%s must be nonempty", flag)
-		}
 		if selector.kind != "" {
 			return selector, geometryAxis{}, geometryAxis{}, errors.New("multiple window selectors")
 		}
-		selector = screenWindowSelector{kind: flag[2:], title: value, id: value}
+		selector, err = scriptWindowSelector(flag, value, hasValue)
+		if err != nil {
+			return selector, geometryAxis{}, geometryAxis{}, err
+		}
 	}
 	return selector, first, second, nil
 }

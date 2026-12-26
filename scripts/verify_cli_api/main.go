@@ -278,6 +278,7 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 			"minimize":     true,
 			"move":         true,
 			"resize":       true,
+			"restore":      true,
 			"unfullscreen": true,
 			"watch":        true,
 			"wait":         true,

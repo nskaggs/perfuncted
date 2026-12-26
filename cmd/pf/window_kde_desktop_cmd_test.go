@@ -609,6 +609,7 @@ func TestKDEWindowStateCommandsDispatchStableIDAndVerify(t *testing.T) {
 		want   string
 		action string
 	}{
+		{"active-tile", []string{"window", "tile", "--active", "--x=13", "--y=17"}, "tiled window uuid-a at 13,17", "tile:uuid-a"},
 		{"active-info", []string{"window", "active", "--json"}, `"NativeID":"uuid-a"`, ""},
 		{"set-desktop", []string{"window", "set-desktop", "--window-contains", "Editor", "desk-two"}, "moved window uuid-a to desktop desk-two", "desktop:uuid-a:desk-two"},
 		{"above", []string{"window", "keep-above", "--window-contains", "Editor", "on"}, "keep-above true: uuid-a", "above:uuid-a"},

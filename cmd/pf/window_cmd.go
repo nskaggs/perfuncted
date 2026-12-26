@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,6 +32,27 @@ const (
 	windowOutputPlain windowOutputFormat = "plain"
 	windowOutputJSON  windowOutputFormat = "json"
 )
+
+func windowListMatch(active bool) window.Match {
+	if active {
+		return window.Match{Active: new(true)}
+	}
+	return window.Match{}
+}
+
+func requireWindowMatch(cmd *cobra.Command, args []string) error {
+	if cmd.Flags().Changed("active") {
+		return nil
+	}
+	return cobra.MinimumNArgs(1)(cmd, args)
+}
+
+func withActiveMatch(args []string, active bool) []string {
+	if active {
+		return append(args, "active")
+	}
+	return args
+}
 
 func parseWindowMatchArgs(args []string) (window.Match, error) {
 	if len(args) == 0 {
@@ -143,7 +165,7 @@ func windowIDDiscovery(ctx context.Context, id string) context.Context {
 }
 
 // activateSelectedWindow shares the exact activation, synchronization, and
-// optional focus-verification transaction for title and stable-ID selectors.
+// optional focus-verification transaction for all window selectors.
 //
 //nolint:gocyclo // Activation, selection, identity and focus observation are distinct fail-closed gates in one command.
 func activateSelectedWindow(
@@ -210,6 +232,7 @@ func activateSelectedWindow(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	selection = cmp.Or(selection, target.ID().String())
 	if verify {
 		if (cfg != nil && cfg.sync) || !focused {
 			if err := waitWindowActive(contextutil.WithX11ActivationLookup(ctx), target, verifyTimeout, verifyPoll); err != nil {
@@ -230,13 +253,15 @@ type windowStateAction struct {
 func windowStateActionFor(name string) windowStateAction {
 	switch name {
 	case "fullscreen":
-		return windowStateAction{"Fullscreen a window by title or stable ID", "fullscreen", (*perfuncted.Window).Fullscreen}
+		return windowStateAction{"Fullscreen a window", "fullscreen", (*perfuncted.Window).Fullscreen}
 	case "unfullscreen":
-		return windowStateAction{"Exit fullscreen for a window by title or stable ID", "unfullscreen", (*perfuncted.Window).Unfullscreen}
+		return windowStateAction{"Exit fullscreen for a window", "unfullscreen", (*perfuncted.Window).Unfullscreen}
 	case "minimize":
-		return windowStateAction{"Minimize a window by title or stable ID", "minimized", (*perfuncted.Window).Minimize}
+		return windowStateAction{"Minimize a window", "minimized", (*perfuncted.Window).Minimize}
 	case "maximize":
-		return windowStateAction{"Maximize a window by title or stable ID", "maximized", (*perfuncted.Window).Maximize}
+		return windowStateAction{"Maximize a window", "maximized", (*perfuncted.Window).Maximize}
+	case "restore":
+		return windowStateAction{"Restore a window", "restored", (*perfuncted.Window).Restore}
 	default:
 		return windowStateAction{}
 	}
@@ -287,7 +312,7 @@ func windowStateCmd(openPF sessionOpener, cfg *cliConfig, name string) *cobra.Co
 			if err := syncWindowCommand(ctx, cfg, pf); err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "%s: %s\n", action.receipt, selection)
+			return writeCLIOutput(cmd.OutOrStdout(), "%s: %s\n", action.receipt, cmp.Or(selection, target.ID().String()))
 		},
 	}
 	addCanonicalWindowActionFlags(cmd)
@@ -416,7 +441,7 @@ func windowCmdForOperation(openPF sessionOpener, cfg *cliConfig, name string) *c
 	return cmd
 }
 
-func writeWindowInventory(ctx context.Context, openPF sessionOpener, out io.Writer, outputFormat string) error {
+func writeWindowInventory(ctx context.Context, openPF sessionOpener, out io.Writer, outputFormat string, active bool) error {
 	format := strings.ToLower(outputFormat)
 	// Reject unsupported output formats before session authorization.
 	if format != string(windowOutputPlain) && format != string(windowOutputJSON) {
@@ -429,7 +454,7 @@ func writeWindowInventory(ctx context.Context, openPF sessionOpener, out io.Writ
 	}
 	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 	bundle := pf.Windows().WithContext(contextutil.WithKWinInventorySnapshot(ctx))
-	wins, err := bundle.ListInfo(window.Match{}, format == string(windowOutputJSON)) //nolint:contextcheck // The scoped handle already binds the caller context.
+	wins, err := bundle.ListInfo(windowListMatch(active), format == string(windowOutputJSON)) //nolint:contextcheck // The scoped handle already binds the caller context.
 	if err != nil {
 		return err
 	}
@@ -547,9 +572,10 @@ func windowCmd(
 		Short: "List windows",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return writeWindowInventory(cmd.Context(), openPF, cmd.OutOrStdout(), string(cliOutputMode(listOutputFlagJSON)))
+			return writeWindowInventory(cmd.Context(), openPF, cmd.OutOrStdout(), string(cliOutputMode(listOutputFlagJSON)), cmd.Flags().Changed("active"))
 		},
 	}
+	addActiveWindowFlag(list.Flags(), nil)
 	addJSONFlag(list, &listOutputFlagJSON)
 
 	cmd.AddCommand(list, activate, windowActiveTitleCmd(openPF), move, resize,
@@ -559,26 +585,27 @@ func windowCmd(
 	var waitForPollFlag, waitForTimeoutFlag string
 	var findOne, findJSON bool
 	find := &cobra.Command{
-		Use:   "find [match-spec ...]",
+		Use:   "find [--active] [match-spec ...]",
 		Short: "Find matching windows, or require exactly one with --one",
-		Args:  cobra.MinimumNArgs(1),
+		Args:  requireWindowMatch,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return findAndWriteWindows(cmd.Context(), openPF, cmd.OutOrStdout(), args, findOne, findJSON)
+			return findAndWriteWindows(cmd.Context(), openPF, cmd.OutOrStdout(), withActiveMatch(args, cmd.Flags().Changed("active")), findOne, findJSON)
 		},
 	}
 	find.Flags().BoolVar(&findOne, "one", false, "require exactly one match; in JSON mode emit one window object")
+	addActiveWindowFlag(find.Flags(), nil)
 	addJSONFlag(find, &findJSON)
 
 	var waitUntil string
 	waitFor := &cobra.Command{
-		Use:   "wait [match-spec ...]",
+		Use:   "wait [--active] [match-spec ...]",
 		Short: "Wait for a window to appear or all matches to disappear",
-		Args:  cobra.MinimumNArgs(1),
+		Args:  requireWindowMatch,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if waitUntil != "present" && waitUntil != "absent" {
 				return fmt.Errorf("--until must be present or absent")
 			}
-			match, err := parseWindowMatchArgs(args)
+			match, err := parseWindowMatchArgs(withActiveMatch(args, cmd.Flags().Changed("active")))
 			if err != nil {
 				return err
 			}
@@ -607,6 +634,7 @@ func windowCmd(
 			return printWindowPlain(cmd.OutOrStdout(), w)
 		},
 	}
+	addActiveWindowFlag(waitFor.Flags(), nil)
 	waitFor.Flags().StringVar(&waitForPollFlag, "poll", "100ms", "poll interval")
 	waitFor.Flags().StringVar(&waitForTimeoutFlag, "timeout", "5s", "timeout duration")
 
@@ -637,7 +665,7 @@ func windowCmd(
 
 	isVisible := &cobra.Command{
 		Use:   "exists",
-		Short: "Return whether a title identifies one discoverable window",
+		Short: "Return whether the selector identifies one discoverable window",
 		Long:  "Checks window discovery, not whether pixels are unobstructed, on screen, or unminimized. Multiple matching windows return an ambiguity error.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -684,6 +712,7 @@ func windowCmd(
 			defer pf.Close()
 			ticker := time.NewTicker(250 * time.Millisecond)
 			defer ticker.Stop()
+			filter := windowListMatch(cmd.Flags().Changed("active"))
 			var last []window.Info
 			enc := newCLIJSONEncoder(out)
 			for {
@@ -695,7 +724,7 @@ func windowCmd(
 				wins, err := collectWindowMatches(
 					ctx,
 					pf.Windows(),
-					window.Match{},
+					filter,
 				)
 				if err != nil {
 					return watchError(ctx, err)
@@ -716,6 +745,7 @@ func windowCmd(
 			}
 		},
 	}
+	addActiveWindowFlag(watch.Flags(), nil)
 	addJSONFlag(watch, &watchOutputFlagJSON)
 
 	var verifyClose bool
@@ -730,6 +760,9 @@ func windowCmd(
 			selection, resolver, err := canonicalWindowActionSelector(cmd)
 			if err != nil {
 				return err
+			}
+			if verifyClose && (verifyCloseTimeout <= 0 || verifyClosePoll <= 0) {
+				return fmt.Errorf("close verification requires positive durations")
 			}
 			if cmd.Flags().Changed("id") {
 				return closeWindowByID(cmd.Context(), cmd.OutOrStdout(), selection, openPF, cfg, verifyClose, verifyCloseTimeout, verifyClosePoll)
@@ -749,6 +782,7 @@ func windowCmd(
 			if err := syncIf(cmd.Context(), pf); err != nil {
 				return err
 			}
+			selection = cmp.Or(selection, target.ID().String())
 			if verifyClose {
 				if err := waitWindowGone(cmd.Context(), target, verifyCloseTimeout, verifyClosePoll); err != nil {
 					return err
@@ -764,7 +798,7 @@ func windowCmd(
 	closeWin.Flags().DurationVar(&verifyCloseTimeout, "verify-timeout", defaultCloseVerifyTimeout, "maximum time to verify disappearance")
 	closeWin.Flags().DurationVar(&verifyClosePoll, "verify-poll", defaultCloseVerifyPoll, "verification polling interval")
 
-	cmd.AddCommand(closeWin, windowStateCmd(openPF, cfg, "minimize"), windowStateCmd(openPF, cfg, "maximize"))
+	cmd.AddCommand(closeWin, windowStateCmd(openPF, cfg, "minimize"), windowStateCmd(openPF, cfg, "maximize"), windowStateCmd(openPF, cfg, "restore"))
 
 	return cmd
 }
@@ -933,7 +967,7 @@ func writeWindowGeometry(ctx context.Context, openPF sessionOpener, out io.Write
 			return err
 		}
 	}
-	if id != "" {
+	if title == "" {
 		title = info.Title
 	}
 	switch mode {
@@ -1064,7 +1098,7 @@ func resizeSelectedWindow(ctx context.Context, out io.Writer, selection string, 
 	if err := syncWindowCommand(ctx, cfg, pf); err != nil {
 		return err
 	}
-	return writeWindowChange(out, "resize", selection, width, height)
+	return writeWindowChange(out, "resize", cmp.Or(selection, target.ID().String()), width, height)
 }
 
 func moveSelectedWindow(ctx context.Context, out io.Writer, selection string, resolve windowResolver, openPF sessionOpener, cfg *cliConfig, x, y int, keepX, keepY bool) error {
@@ -1101,7 +1135,7 @@ func moveSelectedWindow(ctx context.Context, out io.Writer, selection string, re
 	if err := syncWindowCommand(ctx, cfg, pf); err != nil {
 		return err
 	}
-	return writeWindowChange(out, "move", selection, x, y)
+	return writeWindowChange(out, "move", cmp.Or(selection, target.ID().String()), x, y)
 }
 
 func exactHostX11Geometry(args []string) (int, int, bool) {

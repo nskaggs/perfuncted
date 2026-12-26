@@ -624,7 +624,7 @@ func runDirectWindowCommands(ctx context.Context, args []string, openPFFactory c
 	}
 	if format, direct := exactWindowListFormat(args); direct {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)
-		return true, reportDirectCommandError(writeWindowInventory(ctx, open, os.Stdout, format))
+		return true, reportDirectCommandError(writeWindowInventory(ctx, open, os.Stdout, format, false))
 	}
 	if exactWindowFind(args) {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)

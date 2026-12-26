@@ -268,6 +268,12 @@ func TestWindowCLIInvalidLocalArgumentsDoNotOpenDesktopSession(t *testing.T) {
 		{"invalid wait-for timeout", []string{"window", "wait", "title=Editor", "--timeout", "wrong"}},
 		{"invalid wait-close poll", []string{"window", "wait", "--until", "absent", "title=Editor", "--poll", "wrong"}},
 		{"invalid wait-close timeout", []string{"window", "wait", "--until", "absent", "title=Editor", "--timeout", "wrong"}},
+		{"active with title", []string{"window", "close", "--active", "--window", "Editor"}},
+		{"active with substring", []string{"window", "move", "--active", "--window-contains", "Editor", "--x", "1"}},
+		{"active with ID", []string{"window", "maximize", "--id", "1", "--active"}},
+		{"active false", []string{"window", "close", "--active=false"}},
+		{"active close timeout", []string{"window", "close", "--active", "--verify", "--verify-timeout=0s"}},
+		{"ID close poll", []string{"window", "close", "--id", "1", "--verify", "--verify-poll=-1ms"}},
 		{"invalid move x", []string{"window", "move", "--window-contains", "Editor", "--x", "wrong"}},
 		{"invalid move y", []string{"window", "move", "--window-contains", "Editor", "--y", "wrong"}},
 	}
@@ -837,6 +843,14 @@ func TestSyntheticWindowCommandsAcrossLifecycle(t *testing.T) {
 		{"close", []string{"window", "close", "--window-contains", "Editor"}, "closed: Editor", ""},
 		{"minimize", []string{"window", "minimize", "--window-contains", "Editor"}, "minimized: Editor", ""},
 		{"maximize", []string{"window", "maximize", "--window-contains", "Editor"}, "maximized: Editor", ""},
+		{"active geometry", []string{"window", "geometry", "--active", "--json"}, `"title":"Editor"`, ""},
+		{"active close", []string{"window", "close", "--active"}, "closed: desktop-window", ""},
+		{"active activate", []string{"window", "activate", "--active"}, "activation verified: desktop-window", "desktop-window"},
+		{"active exists", []string{"window", "exists", "--active"}, "true", ""},
+		{"active list", []string{"window", "list", "--active"}, "app_id=editor", ""},
+		{"active find", []string{"window", "find", "--active", "--one"}, "app_id=editor", ""},
+		{"active wait", []string{"window", "wait", "--active"}, "app_id=editor", ""},
+		{"restore", []string{"window", "restore", "--window-contains", "Editor"}, "restored: Editor", ""},
 		{"activate stable ID", []string{"window", "activate", "--id", "desktop-window"}, "activation verified", "desktop-window"},
 		{"close stable ID", []string{"window", "close", "--id", "desktop-window"}, "close requested", ""},
 	}
@@ -1350,6 +1364,9 @@ func (m *selectorRecordingManager) MinimizeByID(_ context.Context, id string) er
 func (m *selectorRecordingManager) MaximizeByID(_ context.Context, id string) error {
 	return m.record("maximize", id)
 }
+func (m *selectorRecordingManager) RestoreByID(_ context.Context, id string) error {
+	return m.record("restore", id)
+}
 func (m *selectorRecordingManager) FullscreenByID(_ context.Context, id string) error {
 	return m.record("fullscreen", id)
 }
@@ -1368,8 +1385,44 @@ func windowSelectorTestArgs(name string) []string {
 	}
 }
 
+func TestWindowActiveSelector(t *testing.T) {
+	first := window.Info{NativeID: "first", Title: "Editor", Active: true}
+	other := window.Info{NativeID: "other", Title: "Editor"}
+	for _, tc := range []struct {
+		name    string
+		windows []window.Info
+		wantErr error
+	}{
+		{"duplicate titles", []window.Info{other, first}, nil},
+		{"no focus", []window.Info{other}, window.ErrWindowNotFound},
+		{"ambiguous focus", []window.Info{first, {NativeID: "other", Active: true}}, window.ErrWindowAmbiguous},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A later focus change must never redirect a pending action.
+			next := []window.Info{{NativeID: "first", Title: "Editor"}, {NativeID: "other", Title: "Editor", Active: true}}
+			m := &selectorRecordingManager{Manager: &pftest.Manager{Lists: [][]window.Info{tc.windows, next}}}
+			cmd := windowCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, m, nil), nil }, nil)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			cmd.SetArgs([]string{"maximize", "--active"})
+			err := cmd.ExecuteContext(context.Background())
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("got %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantErr != nil {
+				if len(m.actions) != 0 || out.Len() != 0 {
+					t.Fatalf("unexpected actions %v, output %q", m.actions, out.String())
+				}
+			} else if len(m.actions) != 1 || m.actions[0] != "maximize:first" || out.String() != "maximized: first\n" {
+				t.Fatalf("actions %v, output %q", m.actions, out.String())
+			}
+		})
+	}
+}
+
 func TestWindowOptionalStableIDSelectors(t *testing.T) {
-	for _, name := range []string{"move", "resize", "minimize", "maximize", "fullscreen", "unfullscreen", "geometry"} {
+	for _, name := range []string{"move", "resize", "minimize", "maximize", "restore", "fullscreen", "unfullscreen", "geometry"} {
 		t.Run(name, func(t *testing.T) {
 			for _, tc := range []struct {
 				label, id string
@@ -1419,7 +1472,7 @@ func TestWindowOptionalStableIDSelectors(t *testing.T) {
 }
 
 func TestWindowOptionalIDRejectsConflictsBeforeOpening(t *testing.T) {
-	for _, name := range []string{"move", "resize", "minimize", "maximize", "fullscreen", "unfullscreen", "geometry"} {
+	for _, name := range []string{"move", "resize", "minimize", "maximize", "restore", "fullscreen", "unfullscreen", "geometry"} {
 		for _, selector := range [][]string{nil, {"--id", ""}, {"--id", "target", "--window-contains", "Editor"}} {
 			args := append(windowSelectorTestArgs(name), selector...)
 			t.Run(strings.Join(args, "/"), func(t *testing.T) {
@@ -1442,7 +1495,7 @@ func TestWindowOptionalIDRejectsConflictsBeforeOpening(t *testing.T) {
 }
 
 func TestWindowOptionalIDDispatchFailureAndCancellation(t *testing.T) {
-	for _, name := range []string{"move", "resize", "minimize", "maximize", "fullscreen", "unfullscreen"} {
+	for _, name := range []string{"move", "resize", "minimize", "maximize", "restore", "fullscreen", "unfullscreen"} {
 		t.Run(name, func(t *testing.T) {
 			for _, canceled := range []bool{false, true} {
 				failure := errors.New("provider denied")

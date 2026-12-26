@@ -42,6 +42,8 @@ func TestLatestRejectsInvalidOptionsBeforeOpening(t *testing.T) {
 		{[]string{"--id", "invalid"}, "decimal"},
 		{[]string{"--id", "5", "--name="}, "exactly one"},
 		{[]string{"--id", "5"}, "SWAYSOCK"},
+		{[]string{"--active"}, "SWAYSOCK"},
+		{[]string{"--active", "--id", "5"}, "exactly one"},
 	} {
 		cmd := latestCmd(nil, nil, nil)
 		cmd.SetArgs(tc.args)

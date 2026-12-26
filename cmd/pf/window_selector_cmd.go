@@ -3,23 +3,48 @@ package main
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
+
+// Reject explicit false instead of falling back to the entire desktop or
+// an untargeted input command when a window selector was supplied.
+func addActiveWindowFlag(flags *pflag.FlagSet, active *bool) {
+	flags.BoolFunc("active", "select the window with keyboard focus", func(value string) error {
+		if on, err := strconv.ParseBool(value); err != nil || !on {
+			return fmt.Errorf("%w: --active requires true", perfuncted.ErrInvalidArgument)
+		}
+		if active != nil {
+			*active = true
+		}
+		return nil
+	})
+}
+
+func activeWindow(ctx context.Context, bundle perfuncted.WindowBundle) (*perfuncted.Window, error) {
+	return bundle.WithContext(ctx).Find(windowListMatch(true)) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+}
 
 func canonicalWindowActionSelector(cmd *cobra.Command) (string, windowResolver, error) {
 	var selected []string
-	for _, flag := range []string{"window", "window-contains", "id"} {
+	for _, flag := range []string{"window", "window-contains", "id", "active"} {
 		if cmd.Flags().Changed(flag) {
 			selected = append(selected, flag)
 		}
 	}
 	if len(selected) != 1 {
-		return "", nil, fmt.Errorf("%w: choose exactly one of --id, --window, and --window-contains", perfuncted.ErrInvalidArgument)
+		return "", nil, fmt.Errorf("%w: choose exactly one of --active, --id, --window, or --window-contains", perfuncted.ErrInvalidArgument)
 	}
 	flag := selected[0]
+	if flag == "active" {
+		return "", func(ctx context.Context, bundle perfuncted.WindowBundle, _ string) (*perfuncted.Window, error) {
+			return activeWindow(ctx, bundle)
+		}, nil
+	}
 	value, err := cmd.Flags().GetString(flag)
 	if err != nil {
 		return "", nil, err
@@ -34,6 +59,7 @@ func canonicalWindowActionSelector(cmd *cobra.Command) (string, windowResolver, 
 }
 
 func addCanonicalWindowActionFlags(cmd *cobra.Command) {
+	addActiveWindowFlag(cmd.Flags(), nil)
 	cmd.Flags().String("window", "", "unique exact case-insensitive window title")
 	cmd.Flags().String("window-contains", "", "unique case-insensitive title substring")
 	cmd.Flags().String("id", "", "stable native window ID")

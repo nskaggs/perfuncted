@@ -155,7 +155,7 @@ func parseScreenWindowSelector(cmd *cobra.Command, id string, pid int32, metadat
 	if cmd.Flags().Changed("metadata") && (metadata == "" || metadata == "-") {
 		return screenWindowSelector{}, false, fmt.Errorf("%w: --metadata requires a file path separate from stdout", perfuncted.ErrInvalidArgument)
 	}
-	changed := []string{"id", "window", "window-contains", "pid"}
+	changed := []string{"active", "id", "window", "window-contains", "pid"}
 	selected := make([]string, 0, len(changed))
 	for _, flag := range changed {
 		if cmd.Flags().Changed(flag) {
@@ -166,7 +166,7 @@ func parseScreenWindowSelector(cmd *cobra.Command, id string, pid int32, metadat
 		return screenWindowSelector{}, false, nil
 	}
 	if len(selected) != 1 {
-		return screenWindowSelector{}, false, fmt.Errorf("%w: choose exactly one window selector: --id, --window, --window-contains, or --pid", perfuncted.ErrInvalidArgument)
+		return screenWindowSelector{}, false, fmt.Errorf("%w: choose exactly one window selector: --active, --id, --window, --window-contains, or --pid", perfuncted.ErrInvalidArgument)
 	}
 	if cmd.Flags().Changed("rect") {
 		return screenWindowSelector{}, false, fmt.Errorf("%w: --rect cannot be combined with a window selector", perfuncted.ErrInvalidArgument)
@@ -206,6 +206,8 @@ func validateScreenWindowSelector(kind, id, title string, pid int32) (screenWind
 
 func resolveScreenWindow(ctx context.Context, bundle perfuncted.WindowBundle, selector screenWindowSelector) (*perfuncted.Window, error) {
 	switch selector.kind {
+	case "active":
+		return activeWindow(ctx, bundle)
 	case "id":
 		return resolveWindowID(ctx, bundle, selector.id, true)
 	case "window":
@@ -350,7 +352,8 @@ Output format:
 
 With --changes --json, emit metadata-only NDJSON.
 Whole-desktop changes require backend-attested desktop coordinates; otherwise
-use --rect or a window selector. Window capture uses the visible desktop crop.
+use --rect or a window selector. --active selects once when the watch starts.
+Window capture uses the visible desktop crop.
 The initial frame and resyncs have no base frame; unchanged samples are silent.
 Dirty rectangles are desktop bounds, capped at 256 before full-frame resync.
 Geometry version starts at 1 and advances when screen bounds, image bounds, or
@@ -529,6 +532,7 @@ Runs until --duration expires or Ctrl+C.`,
 	watch.Flags().StringVar(&watchPollFlag, "poll", "100ms", "poll interval")
 	watch.Flags().StringVar(&watchDurFlag, "duration", "", "stop after this duration (e.g. 10s); default runs until Ctrl+C")
 	watch.Flags().BoolVar(&watchJSON, "json", false, "emit JSON output")
+	addActiveWindowFlag(watch.Flags(), nil)
 	watch.Flags().StringVar(&watchWindowID, "id", "", "monitor a stable window ID")
 	watch.Flags().String("window", "", "monitor one exact case-insensitive window title")
 	watch.Flags().String("window-contains", "", "monitor one unique case-insensitive title substring")
@@ -695,8 +699,8 @@ func screenshotCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	grab := &cobra.Command{
 		Use:   "screenshot",
 		Short: "Capture the desktop, a screen region, or selected window as PNG",
-		Long: `Capture the entire desktop by default, an explicit --rect region, or select one window with exactly one of --id,
---window, --window-contains, or --pid. Title
+		Long: `Capture the entire desktop by default, an explicit --rect region, or select one window with exactly one of
+--active, --id, --window, --window-contains, or --pid. Title
 matching is exact and case-insensitive unless --window-contains is used;
 PID selection fails if that process owns multiple windows. Window selectors
 cannot be combined with --rect. Window capture uses the window manager's
@@ -768,6 +772,7 @@ go to stdout.`,
 	}
 	grab.Flags().StringVar(&grabRectFlag, "rect", "", "x0,y0,x1,y1 (default: entire desktop)")
 	grab.Flags().StringVar(&grabOutFlag, "out", "", "PNG output path or '-' for stdout (Flatpak defaults to stdout when redirected; native defaults to /tmp/pf-grab.png)")
+	addActiveWindowFlag(grab.Flags(), nil)
 	grab.Flags().StringVar(&grabWindowIDFlag, "id", "", "capture the visible screen rectangle of one stable window ID")
 	grab.Flags().String("window", "", "capture one window by exact case-insensitive title")
 	grab.Flags().String("window-contains", "", "capture one window by unique case-insensitive title substring")

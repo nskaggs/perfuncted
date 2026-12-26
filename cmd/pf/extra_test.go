@@ -635,6 +635,34 @@ func TestScriptKeyboardRejectsFlagsBeforeDispatch(t *testing.T) {
 	}
 }
 
+func TestScriptActiveWindowOverride(t *testing.T) {
+	s, _, mgr, _ := newScriptFixture(t)
+	mgr.Lists = [][]window.Info{{
+		{NativeID: "saved", ID: 7, AppID: "editor", Title: "Title with --active"},
+		{NativeID: "focus", ID: 8, AppID: "editor", Title: "Editor", Active: true},
+	}}
+	for _, args := range []string{"--active app=editor", "app=editor --active"} {
+		if err := s.run(strings.NewReader("window select " + args)); err != nil || s.selectedWindow.ID().String() != "focus" {
+			t.Fatalf("select %s: target=%v, err=%v", args, s.selectedWindow, err)
+		}
+	}
+	if err := s.run(strings.NewReader("window select active=false --active")); err == nil {
+		t.Fatal("accepted conflicting focus selectors")
+	}
+	script := "window select id=7\nwindow move --active --x 3 --y 4\nwindow activate --active\nwindow find --active --one\nwindow activate\n"
+	if err := s.run(strings.NewReader(script)); err != nil {
+		t.Fatal(err)
+	}
+	if s.selectedWindow.ID().String() != "saved" || !reflect.DeepEqual(mgr.Activated, []string{"focus", "saved"}) {
+		t.Fatalf("selection %v, activated %v", s.selectedWindow.ID(), mgr.Activated)
+	}
+	for _, args := range []string{"--id saved --active", "--active --id saved", "--active=false"} {
+		if err := s.run(strings.NewReader("window close " + args)); err == nil {
+			t.Fatalf("accepted %s", args)
+		}
+	}
+}
+
 func TestScriptWindowFindMatchesStandalone(t *testing.T) {
 	s, _, mgr, out := newScriptFixture(t)
 	matches := []window.Info{{NativeID: "first", Title: "Editor"}, {NativeID: "second", Title: "Editor"}}

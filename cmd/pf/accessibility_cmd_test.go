@@ -465,6 +465,7 @@ func TestAccessibilityCLIVerificationFlagsValidateBeforeOpeningSession(t *testin
 func TestAccessibilityCLIWindowOnlyScopeUsesCanonicalResolver(t *testing.T) {
 	for _, scope := range [][]string{
 		{"--id", "managed-window"},
+		{"--active"},
 		{"--window", "Test window"},
 	} {
 		scope := scope
@@ -583,7 +584,7 @@ func openCLIWithAutomationOperations(operations []string) func(*cliConfig) sessi
 
 func openCLIWithWindowAndAccessibility(*cliConfig) sessionOpener {
 	return func(context.Context) (*perfuncted.Session, error) {
-		manager := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "managed-window", Title: "Test window"}}}}
+		manager := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "managed-window", Title: "Test window", Active: true}}}}
 		return perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil, cliAutomationFake{}), nil
 	}
 }

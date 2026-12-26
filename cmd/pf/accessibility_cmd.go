@@ -27,6 +27,7 @@ type accessibilityCLIOptions struct {
 	window         string
 	windowContains string
 	windowID       string
+	active         bool
 	maxDepth       int
 	maxNodes       int
 	maxTextBytes   int
@@ -54,11 +55,14 @@ func (o accessibilityCLIOptions) requireScope() error {
 			return fmt.Errorf("accessibility: %s must be nonnegative", bound.name)
 		}
 	}
+	if o.active && (o.window != "" || o.windowID != "" || o.windowContains != "") {
+		return fmt.Errorf("accessibility: --active cannot be combined with another window selector")
+	}
 	if strings.TrimSpace(o.windowContains) != "" && (strings.TrimSpace(o.window) != "" || strings.TrimSpace(o.windowID) != "") {
 		return fmt.Errorf("accessibility: --window-contains cannot be combined with another window selector")
 	}
 	if strings.TrimSpace(o.appName) == "" && o.pid == 0 && !o.hasWindowScope() {
-		return fmt.Errorf("accessibility: an explicit --app, --pid, --window, or --id scope is required")
+		return fmt.Errorf("accessibility: an explicit --app, --pid, --active, --window, --window-contains, or --id scope is required")
 	}
 	return nil
 }
@@ -106,6 +110,13 @@ func (o accessibilityCLIOptions) windowRoot(ctx context.Context, pf *perfuncted.
 }
 
 func (o accessibilityCLIOptions) managedWindowID(ctx context.Context, pf *perfuncted.Session) (string, error) {
+	if o.active {
+		target, err := activeWindow(ctx, pf.Windows())
+		if err != nil {
+			return "", err
+		}
+		return target.ID().String(), nil
+	}
 	if strings.TrimSpace(o.windowContains) != "" {
 		target, err := findWindowByTitle(ctx, pf.Windows(), strings.TrimSpace(o.windowContains))
 		if err != nil {
@@ -135,6 +146,8 @@ func (o accessibilityCLIOptions) locator(ctx context.Context, pf *perfuncted.Ses
 		var target *perfuncted.Window
 		var err error
 		switch {
+		case o.active:
+			target, err = activeWindow(ctx, pf.Windows())
 		case strings.TrimSpace(o.window) != "":
 			target, err = pf.Windows().WithContext(ctx).Find(window.Title(strings.TrimSpace(o.window))) //nolint:contextcheck // Bound by WithContext.
 		case strings.TrimSpace(o.windowContains) != "":
@@ -313,6 +326,7 @@ func addJSONFlag(cmd *cobra.Command, target *bool) {
 func addScopeFlags(cmd *cobra.Command, opts *accessibilityCLIOptions) {
 	cmd.Flags().StringVar(&opts.appName, "app", "", "accessible application name substring")
 	cmd.Flags().Int32Var(&opts.pid, "pid", 0, "exact application process ID")
+	addActiveWindowFlag(cmd.Flags(), &opts.active)
 	cmd.Flags().StringVar(&opts.window, "window", "", "exact managed window title")
 	cmd.Flags().StringVar(&opts.windowContains, "window-contains", "", "unique managed window title substring")
 	cmd.Flags().StringVar(&opts.windowID, "id", "", "managed window ID")
@@ -390,7 +404,7 @@ func listAccessibleApplications(ctx context.Context, open sessionOpener, out io.
 }
 
 func (o accessibilityCLIOptions) hasWindowScope() bool {
-	return strings.TrimSpace(o.window) != "" || strings.TrimSpace(o.windowID) != "" || strings.TrimSpace(o.windowContains) != ""
+	return o.active || strings.TrimSpace(o.window) != "" || strings.TrimSpace(o.windowID) != "" || strings.TrimSpace(o.windowContains) != ""
 }
 
 func accessibilityFindGroup(openPF, openWindowPF sessionOpener) *cobra.Command {

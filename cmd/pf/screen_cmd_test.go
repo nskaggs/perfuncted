@@ -864,13 +864,14 @@ func TestScreenGrabBackgroundUsesTargetPixmapAndReportsOcclusion(t *testing.T) {
 
 func TestScreenGrabSelectsWindowByStableIDTitleAndPID(t *testing.T) {
 	first := window.Info{NativeID: "editor-one", Title: "Editor", PID: 41, X: -5, Y: 10, W: 30, H: 20}
-	second := window.Info{NativeID: "editor-two", Title: "Editor", PID: 42, X: 50, Y: 60, W: 20, H: 15}
+	second := window.Info{NativeID: "editor-two", Title: "Editor", PID: 42, Active: true, X: 50, Y: 60, W: 20, H: 15}
 	for _, tc := range []struct {
 		name     string
 		args     []string
 		windows  []window.Info
 		wantRect image.Rectangle
 	}{
+		{name: "active window with duplicate title", args: []string{"screenshot", "--active", "--out", "-"}, windows: []window.Info{first, second}, wantRect: image.Rect(50, 60, 70, 75)},
 		{name: "stable id disambiguates duplicate title", args: []string{"screenshot", "--id", "editor-two", "--out", "-"}, windows: []window.Info{first, second}, wantRect: image.Rect(50, 60, 70, 75)},
 		{name: "exact title", args: []string{"screenshot", "--window", "Editor", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
 		{name: "canonical exact title", args: []string{"screenshot", "--window", "editor", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
@@ -1035,6 +1036,9 @@ func TestScreenGrabWindowRejectsAmbiguityAndSelectorConflictsBeforeCapture(t *te
 			{NativeID: "one", Title: "Editor", PID: 42, X: 1, Y: 2, W: 5, H: 5},
 			{NativeID: "two", Title: "Dialog", PID: 42, X: 8, Y: 2, W: 5, H: 5},
 		}}},
+		{name: "active and pid", args: []string{"screenshot", "--active", "--pid", "42"}},
+		{name: "active and rect", args: []string{"screenshot", "--active", "--rect", "1,2,6,7"}},
+		{name: "active disabled", args: []string{"screenshot", "--active=false"}},
 		{name: "multiple selectors", args: []string{"screenshot", "--id", "one", "--pid", "42"}},
 		{name: "canonical selector conflict", args: []string{"screenshot", "--window", "Editor", "--window-contains", "Editor"}},
 		{name: "empty canonical selector", args: []string{"screenshot", "--window", ""}},

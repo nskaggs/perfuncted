@@ -88,6 +88,7 @@ window maximize	contract:TestSyntheticWindowCommandsAcrossLifecycle
 window minimize	native-kde:verify-kde-wayland-automation.sh
 window move	contract:TestSyntheticWindowCommandsAcrossLifecycle
 window resize	contract:TestSyntheticWindowCommandsAcrossLifecycle
+window restore	contract:TestSyntheticWindowCommandsAcrossLifecycle
 window set-desktop	native-kde:verify-kde-wayland-automation.sh
 window shade	native-kde:verify-kde-wayland-automation.sh
 window tile	native-kde:verify-kde-wayland-automation.sh

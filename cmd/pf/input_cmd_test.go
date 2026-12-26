@@ -156,15 +156,15 @@ func (i *coverageTitleClickInput) PointerCoordinateSpace(context.Context) (input
 }
 
 func TestInputClickWindowCanonicalID(t *testing.T) {
-	for _, flag := range []string{"--id"} {
-		t.Run(flag, func(t *testing.T) {
-			target := window.Info{NativeID: "editor-window", Title: "Editor", X: 100, Y: 200, W: 400, H: 300}
+	for _, selector := range [][]string{{"--id", "editor-window"}, {"--active"}} {
+		t.Run(selector[0], func(t *testing.T) {
+			target := window.Info{NativeID: "editor-window", Active: true, Title: "Editor", X: 100, Y: 200, W: 400, H: 300}
 			in := &coverageTitleClickInput{
 				Inputter: &pftest.Inputter{},
 				space:    input.CoordinateSpaceInfo{Kind: input.CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1},
 			}
 			mgr := &pftest.Manager{Lists: [][]window.Info{{target}, {target}}}
-			out, stderr, code := captureRunIO(t, []string{"click", flag, target.NativeID, "--x", "20", "--y", "30"}, func(*cliConfig) sessionOpener {
+			out, stderr, code := captureRunIO(t, append([]string{"click", "--x", "20", "--y", "30"}, selector...), func(*cliConfig) sessionOpener {
 				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, mgr, nil), nil }
 			})
 			if code != 0 || !strings.Contains(strings.Join(in.Calls, ","), "click:120,230") {
@@ -370,6 +370,8 @@ func TestSyntheticInputInvalidSyntaxCannotDispatchOrOpenAnUnavailableSession(t *
 		{"move", "unexpected"},
 		{"input", "keydown"}, {"input", "keyup", "one", "two"},
 		{"input", "mousedown", "unexpected"},
+		{"click", "--active", "--screen", "--x", "2", "--y", "3"},
+		{"click", "--active=false"}, {"click", "--active"},
 		{"click", "--screen"}, {"click", "--screen", "--x", "-1", "--y", "5"},
 		{"input", "select-file", "--window-contains", "Dialog", "relative-path"},
 	} {
@@ -1436,6 +1438,11 @@ func TestKeyboardCommandsTargetAndPreflight(t *testing.T) {
 		valid   bool
 		opened  bool
 	}{
+		{[]string{"key", "{enter}", "--active"}, []window.Info{{NativeID: "editor", AppID: "editor", Active: true}}, "type:{enter}", true, true},
+		{[]string{"type", "a", "--active"}, []window.Info{{NativeID: "editor", AppID: "editor", Active: true}}, "type-literal:a", true, true},
+		{[]string{"type", "a", "--active"}, []window.Info{{NativeID: "editor", AppID: "editor"}}, "", false, true},
+		{[]string{"key", "a", "--active", "--expect-active", "{}"}, nil, "", false, false},
+		{[]string{"type", "a", "--active", "--id", "editor"}, nil, "", false, false},
 		{[]string{"type", "{enter}", "--window", "Editor"}, []window.Info{{NativeID: "editor", Title: "Editor", AppID: "editor", Active: true}}, "type-literal:{enter}", true, true},
 		{[]string{"key", "{ctrl+s}{enter}", "--id", "editor"}, []window.Info{{NativeID: "editor", Title: "Editor", AppID: "editor", Active: true}}, "type:{ctrl+s}", true, true},
 		{[]string{"type", "abc", "--window", "Editor"}, []window.Info{{NativeID: "a", Title: "Editor", AppID: "editor"}, {NativeID: "b", Title: "Editor", AppID: "editor"}}, "", false, true},

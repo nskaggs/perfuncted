@@ -29,10 +29,10 @@ type latestRecord struct {
 
 func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 	var name, id, portal string
-	var pixels bool
+	var pixels, active bool
 	var duration time.Duration
 	cmd := &cobra.Command{Use: "latest", Short: "Stream complete frames from Sway or the desktop chooser as NDJSON", Args: cobra.NoArgs,
-		Long: "Select a Sway output by name, an isolated Sway window by ID, or ask the portal to share a monitor or window. Portal and window pixels have no desktop coordinates. Image copy preserves physical pixels at fractional scales. Emits metadata until cancellation, timeout or target loss. A slow reader skips intermediate images.",
+		Long: "Select a Sway output by name, an isolated Sway window by ID or focus at startup, or ask the portal to share a monitor or window. Portal and window pixels have no desktop coordinates. Image copy preserves physical pixels at fractional scales. Emits metadata until cancellation, timeout or target loss. A slow reader skips intermediate images.",
 		RunE: func(cmd *cobra.Command, _ []string) (retErr error) {
 			if err := validateLatestSelector(cmd, name, id, portal); err != nil {
 				return err
@@ -55,11 +55,12 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 				defer pipe.Close()
 				out = latestPipe{pipe}
 			}
+			windowTarget := id != "" || active
 			start := open
 			if portal != "" {
 				start = openPortal
 			}
-			if id != "" {
+			if windowTarget {
 				start = openWindow
 			}
 			session, err := start(ctx)
@@ -72,8 +73,12 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 			switch {
 			case portal != "":
 				stream, err = bundle.LatestPortal(portal)
-			case id != "":
-				w, resolveErr := resolveWindowID(ctx, session.Windows(), id, true)
+			case windowTarget:
+				selector := screenWindowSelector{kind: "id", id: id}
+				if active {
+					selector.kind = "active"
+				}
+				w, resolveErr := resolveScreenWindow(ctx, session.Windows(), selector)
 				if resolveErr != nil {
 					return latestEnd(ctx, out, resolveErr)
 				}
@@ -89,6 +94,7 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 		}}
 	cmd.Flags().StringVar(&portal, "portal", "", "Ask the desktop chooser to share one monitor or window")
 	cmd.Flags().StringVar(&name, "name", "", "Exact compositor output name")
+	addActiveWindowFlag(cmd.Flags(), &active)
 	cmd.Flags().StringVar(&id, "id", "", "Exact Sway window ID for isolated capture")
 	cmd.Flags().BoolVar(&pixels, "include-pixels", false, "Include a base64 PNG for each frame")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "Stop after this duration (zero runs until canceled)")
@@ -140,24 +146,24 @@ func writeLatest(ctx context.Context, out io.Writer, next func(context.Context) 
 func validateLatestSelector(cmd *cobra.Command, name, id, portal string) error {
 	flags := cmd.Flags()
 	count := 0
-	for _, flag := range []string{"name", "id", "portal"} {
+	for _, flag := range []string{"name", "id", "active", "portal"} {
 		if flags.Changed(flag) {
 			count++
 		}
 	}
 	if count != 1 {
-		return errors.New("screen latest requires exactly one of --name, --id or --portal")
+		return errors.New("screen latest requires exactly one of --name, --id, --active or --portal")
 	}
 	switch {
 	case flags.Changed("portal") && portal != "window" && portal != "monitor":
 		return errors.New("screen latest --portal must be monitor or window")
 	case flags.Changed("name") && name == "":
 		return errors.New("screen latest --name must specify a nonempty output name")
-	case flags.Changed("id") && !exactSwayWindowID(id):
-		if !canonicalSwayWindowID(id) {
+	case flags.Changed("id") && !exactSwayWindowID(id), flags.Changed("active") && (!swayWaylandEnvironment() || os.Getenv("WAYLAND_SOCKET") != ""):
+		if flags.Changed("id") && !canonicalSwayWindowID(id) {
 			return errors.New("screen latest --id requires a positive decimal Sway window ID from pf window list")
 		}
-		return errors.New("screen latest --id requires a Sway session with SWAYSOCK and WAYLAND_DISPLAY set and WAYLAND_SOCKET unset")
+		return errors.New("screen latest window capture requires a Sway session with SWAYSOCK and WAYLAND_DISPLAY set and WAYLAND_SOCKET unset")
 	}
 	return nil
 }
