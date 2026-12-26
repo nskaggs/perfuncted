@@ -225,7 +225,7 @@ control record is safely recovered by starting another run with the same ID.`,
 				return errors.New("--workflow-id requires a non-empty ID")
 			}
 			if args[0] == "-" {
-				return errors.New("workflow controls require a script file; stdin cannot be interrupted while waiting for the next line")
+				return errors.New("workflow controls require a script file")
 			}
 			return nil
 		},
@@ -255,7 +255,12 @@ func runScript(
 	var startup scriptStartup
 	var x11GeometryHints []x11GeometryHint
 	if path == "-" {
-		r = in
+		reader, release, err := cancellableInput(ctx, in)
+		if err != nil {
+			return err
+		}
+		defer release()
+		r = reader
 	} else {
 		f, size, err := openScriptFile(path)
 		if err != nil {
@@ -1207,7 +1212,7 @@ func (s *scriptRunner) execInputType(lineNo int, toks []string) error {
 	s.pendingActivation = nil
 	stdin := len(toks) == 2 && toks[1] == "--stdin"
 	if stdin && s.externalLifecycle {
-		return errors.New("input --stdin is not available with workflow controls because stream reads cannot be interrupted")
+		return errors.New("input --stdin is not available with workflow controls")
 	}
 	args := toks[1:]
 	switch {
@@ -1218,7 +1223,7 @@ func (s *scriptRunner) execInputType(lineNo int, toks []string) error {
 	case len(args) > 0 && args[0] != "-" && strings.HasPrefix(args[0], "-"):
 		return fmt.Errorf("script line %d: unsupported %s option %q; use -- before literal text", lineNo, toks[0], args[0])
 	}
-	text, err := readKeyboardText(s.in, args, stdin)
+	text, err := readKeyboardText(s.ctx, s.in, args, stdin)
 	if err != nil {
 		return fmt.Errorf("script line %d: input requires exactly one text argument or --stdin: %w", lineNo, err)
 	}

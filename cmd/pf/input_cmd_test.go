@@ -1478,12 +1478,12 @@ func TestKeyboardTextReaderRejectsInvalidBeforeDispatch(t *testing.T) {
 		{[]string{string([]byte{0xff})}, "", false},
 		{nil, strings.Repeat("x", maxKeyboardTextBytes+1), true},
 	} {
-		if _, err := readKeyboardText(strings.NewReader(tc.in), tc.args, tc.stdin); err == nil {
+		if _, err := readKeyboardText(t.Context(), strings.NewReader(tc.in), tc.args, tc.stdin); err == nil {
 			t.Fatal("accepted invalid input")
 		}
 	}
 	for _, text := range []string{"", "{ctrl+s}\n"} {
-		if got, err := readKeyboardText(strings.NewReader(text), nil, true); err != nil || got != text {
+		if got, err := readKeyboardText(t.Context(), strings.NewReader(text), nil, true); err != nil || got != text {
 			t.Fatalf("got=%q err=%v", got, err)
 		}
 	}
@@ -1970,11 +1970,11 @@ func TestHostGestureRequiresPlainX11Command(t *testing.T) {
 func TestKeyboardTextStdinBoundaries(t *testing.T) {
 	// Split a code point across the first two blocks and finish exactly at the limit.
 	exact := strings.Repeat("a", 512) + "界" + strings.Repeat("b", maxKeyboardTextBytes-516) + "\n"
-	if got, err := readKeyboardText(strings.NewReader(exact), nil, true); err != nil || got != exact {
+	if got, err := readKeyboardText(t.Context(), strings.NewReader(exact), nil, true); err != nil || got != exact {
 		t.Fatalf("exact input: got %d bytes, err=%v", len(got), err)
 	}
 	broken := io.MultiReader(strings.NewReader(exact[:513]), failedInputReader{})
-	if _, err := readKeyboardText(broken, nil, true); err == nil || !strings.Contains(err.Error(), "synthetic stdin read failure") {
+	if _, err := readKeyboardText(t.Context(), broken, nil, true); err == nil || !strings.Contains(err.Error(), "synthetic stdin read failure") {
 		t.Fatalf("error after a partial read: %v", err)
 	}
 
@@ -1990,7 +1990,7 @@ func TestKeyboardTextStdinBoundaries(t *testing.T) {
 	if _, err = f.Seek(512, io.SeekStart); err != nil {
 		t.Fatal(err)
 	}
-	if got, readErr := readKeyboardText(f, nil, true); readErr != nil || got != exact[512:] {
+	if got, readErr := readKeyboardText(t.Context(), f, nil, true); readErr != nil || got != exact[512:] {
 		t.Fatalf("positioned file: got %d bytes, err=%v", len(got), readErr)
 	}
 }

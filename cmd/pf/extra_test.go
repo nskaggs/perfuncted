@@ -13,6 +13,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/output"
 	"github.com/nskaggs/perfuncted/v2/pftest"
 	"github.com/nskaggs/perfuncted/v2/window"
+	"golang.org/x/sys/unix"
 	"hash/crc32"
 	"image"
 	"image/png"
@@ -135,10 +136,116 @@ func TestScriptLiteralInputPreservesQuotedBackslashesEndToEnd(t *testing.T) {
 
 // When the script itself is read from stdin, type --stdin must receive the
 // remaining bytes rather than losing data prefetched by the script parser.
+func TestPipeCancellationDiscardsPartialStdin(t *testing.T) {
+	for _, mode := range []string{"script", "payload", "keyboard"} {
+		t.Run(mode, func(t *testing.T) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			defer w.Close()
+			inputter := &pftest.Inputter{}
+			open := func(context.Context) (*perfuncted.Session, error) {
+				return pftest.New(nil, inputter, nil, nil), nil
+			}
+			cmd := runCmd(open, nil)
+			cmd.SetArgs([]string{"-"})
+			partial := "key partial"
+			if mode != "payload" {
+				// Match an inherited blocking stdin descriptor.
+				_ = r.Fd()
+			}
+			switch mode {
+			case "payload":
+				partial = "key --stdin\npartial"
+			case "keyboard":
+				cmd = keyboardTextCmd(open, open, inputCommandSync(nil), true)
+				cmd.SetArgs([]string{"--stdin"})
+				partial = "partial"
+			}
+			if _, err := io.WriteString(w, partial); err != nil {
+				t.Fatal(err)
+			}
+			cmd.SetIn(r)
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- cmd.ExecuteContext(ctx) }()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.DeadlineExceeded) || len(inputter.Calls) != 0 {
+					t.Fatalf("partial input: err=%v calls=%v", err, inputter.Calls)
+				}
+			case <-time.After(2 * time.Second):
+				_ = w.Close()
+				t.Fatal("blocked after cancellation", <-done)
+			}
+			if _, err := w.WriteString("x"); err != nil {
+				t.Fatal(err)
+			}
+			var b [1]byte
+			if _, err := r.Read(b[:]); err != nil || b[0] != 'x' {
+				t.Fatalf("caller pipe changed: %q, %v", b, err)
+			}
+		})
+	}
+}
+
+func TestKeyboardStdinUsesInheritedFIFO(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "input")
+	if err := unix.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	// Until the first writer connects, read returns EOF even though poll
+	// reports no hangup on a nonblocking FIFO.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if got, err := readKeyboardText(ctx, r, nil, true); err != nil || got != "" {
+		t.Fatalf("FIFO without a writer returned %q, %v", got, err)
+	}
+	w, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.WriteString("complete"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readKeyboardText(t.Context(), r, nil, true); err != nil || got != "complete" {
+		t.Fatalf("inherited FIFO returned %q, %v", got, err)
+	}
+}
+
 func TestRunScriptStdinPassesUnconsumedBytesToInputType(t *testing.T) {
 	inputter := &pftest.Inputter{}
 	cmd := runCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, inputter, nil, nil), nil }, nil)
-	cmd.SetIn(strings.NewReader("key --stdin\nconfidential payload\nsecond line\n"))
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if _, err := w.WriteString("key --stdin\nconfidential payload\nsecond line\n"); err != nil {
+		t.Fatal(err)
+	}
+	// Blocking stdin must drain POLLIN|POLLHUP, then finish on POLLHUP alone.
+	_ = r.Fd()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd.SetIn(r)
 	cmd.SetArgs([]string{"-"})
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true

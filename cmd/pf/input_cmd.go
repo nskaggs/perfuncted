@@ -26,6 +26,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/sessioninput"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 )
 
 func inputCommandGroup() *cobra.Command {
@@ -1086,7 +1087,7 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 			if err != nil {
 				return err
 			}
-			text, err := readKeyboardText(cmd.InOrStdin(), args, stdin)
+			text, err := readKeyboardText(ctx, cmd.InOrStdin(), args, stdin)
 			if err != nil {
 				return err
 			}
@@ -1154,7 +1155,7 @@ func inputPasteCmd(open sessionOpener, cfg *cliConfig) *cobra.Command {
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			text, err := readKeyboardText(cmd.InOrStdin(), args, stdin)
+			text, err := readKeyboardText(ctx, cmd.InOrStdin(), args, stdin)
 			if err != nil {
 				return err
 			}
@@ -1248,14 +1249,105 @@ func keyboardStream(in io.Reader) (string, error) {
 	return text.String(), nil
 }
 
-func readKeyboardText(in io.Reader, args []string, stdin bool) (string, error) {
+// Wait for stdin or cancellation without reopening the inherited pipe or
+// changing its flags. The command is the sole reader of its input stream.
+type pipeInput struct {
+	file *os.File
+	fds  [2]unix.PollFd
+}
+
+func (p *pipeInput) Read(buf []byte) (int, error) {
+	for {
+		_, err := unix.Poll(p.fds[:], -1)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if p.fds[1].Revents != 0 {
+			return 0, context.Canceled
+		}
+		// Drain buffered bytes first. On a bare hangup, another FIFO
+		// writer could connect before Read and leave it blocked again.
+		if events := p.fds[0].Revents; events&unix.POLLHUP != 0 && events&unix.POLLIN == 0 {
+			return 0, io.EOF
+		}
+		return p.file.Read(buf)
+	}
+}
+
+func cancellableInput(ctx context.Context, in io.Reader) (io.Reader, func(), error) {
+	file, ok := in.(*os.File)
+	if !ok {
+		return in, func() {}, nil
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if info.Mode()&os.ModeNamedPipe == 0 {
+		return in, func() {}, nil
+	}
+	raw, err := file.SyscallConn()
+	if err != nil {
+		return nil, nil, err
+	}
+	var dup int
+	if controlErr := raw.Control(func(fd uintptr) {
+		var flags int
+		flags, err = unix.FcntlInt(fd, unix.F_GETFL, 0)
+		if err == nil && (flags&unix.O_ACCMODE == unix.O_WRONLY || flags&unix.O_PATH != 0) {
+			err = unix.EBADF
+		}
+		if err == nil {
+			dup, err = unix.FcntlInt(fd, unix.F_DUPFD_CLOEXEC, 3)
+		}
+	}); controlErr != nil {
+		return nil, nil, controlErr
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	pipe := os.NewFile(uintptr(dup), file.Name())
+	// Let Go read nonblocking pipes directly. A FIFO with no writer yet
+	// returns EOF on read even when poll reports no events.
+	if pipe.SetReadDeadline(time.Time{}) == nil {
+		stop := context.AfterFunc(ctx, func() { _ = pipe.SetReadDeadline(time.Now()) })
+		return pipe, func() { stop(); _ = pipe.Close() }, nil
+	}
+	wake, signal, err := os.Pipe()
+	if err != nil {
+		_ = pipe.Close()
+		return nil, nil, err
+	}
+	p := &pipeInput{file: pipe}
+	p.fds[0] = unix.PollFd{Fd: int32(dup), Events: unix.POLLIN}
+	p.fds[1] = unix.PollFd{Fd: int32(wake.Fd())}
+	stop := context.AfterFunc(ctx, func() { _ = signal.Close() })
+	return p, func() {
+		stop()
+		_ = signal.Close()
+		_ = wake.Close()
+		_ = pipe.Close()
+	}, nil
+}
+
+func readKeyboardText(ctx context.Context, in io.Reader, args []string, stdin bool) (string, error) {
 	var text string
 	switch {
 	case stdin && len(args) != 0:
 		return "", fmt.Errorf("choose either text or --stdin")
 	case stdin:
-		var err error
-		text, err = keyboardStdin(in)
+		reader, release, err := cancellableInput(ctx, in)
+		if err != nil {
+			return "", err
+		}
+		defer release()
+		text, err = keyboardStdin(reader)
+		if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
+			return "", ctxErr
+		}
 		if err != nil {
 			return "", err
 		}

@@ -713,7 +713,7 @@ func runDirectScriptCommands(ctx context.Context, args []string, openPFFactory c
 	}
 	if exactKeyboardCommand(args) {
 		cfg := cliEnvironmentConfig()
-		text, err := readKeyboardText(nil, args[len(args)-1:], false)
+		text, err := readKeyboardText(ctx, nil, args[len(args)-1:], false)
 		if err == nil {
 			open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput)
 			keys := args[0] == "key"
