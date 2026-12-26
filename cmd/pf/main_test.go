@@ -12,9 +12,24 @@ import (
 	"testing"
 )
 
+func TestUpdateNoticeCommand(t *testing.T) {
+	for _, args := range [][]string{nil, {"--help"}, {"-h"}, {"version"}, {"info"}} {
+		if !updateNoticeCommand(args) {
+			t.Errorf("missing update notice for %q", args)
+		}
+	}
+	for _, args := range [][]string{
+		{"info", "--json"}, {"info", "--help"}, {"update", "--check"},
+		{"window", "list"}, {"click"}, {"__complete", "info"},
+	} {
+		if updateNoticeCommand(args) {
+			t.Errorf("unexpected update notice for %q", args)
+		}
+	}
+}
+
 // Exercise the same entrypoint main delegates to, without calling os.Exit.
-// Help is entirely local; an unknown command must fail before attempting
-// session acquisition or authentication to any desktop backend.
+// Help and unknown commands must not open a desktop session.
 func TestPFEntrypointDistinguishesSuccessfulHelpAndUnsupportedCommand(t *testing.T) {
 	for _, tc := range []struct {
 		name string

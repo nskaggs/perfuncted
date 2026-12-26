@@ -6,12 +6,13 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// Notify prints a best-effort update notice for an interactive pf version.
+// Notify prints a best-effort update notice in an interactive terminal.
 func Notify(ctx context.Context, current, builtBy string) {
 	if builtBy != "goreleaser" || !interactive(os.Stdin, os.Stdout, os.Stderr) {
 		return
@@ -68,6 +69,7 @@ func notifyLatest(ctx context.Context, out io.Writer, client *http.Client, curre
 	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	if tag, newer, err := availableRelease(ctx, client, current); err == nil && newer {
-		_, _ = fmt.Fprintf(out, "pf %s is available. Run 'pf update' to upgrade.\n", tag)
+		_, _ = fmt.Fprintf(out, "Update available: %s → %s. Run 'pf update'.\n",
+			strings.TrimPrefix(current, "v"), strings.TrimPrefix(tag, "v"))
 	}
 }

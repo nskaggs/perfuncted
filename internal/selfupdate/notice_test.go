@@ -60,7 +60,7 @@ func TestNotifyLatest(t *testing.T) {
 		body []byte
 		want string
 	}{
-		{"upgrade", releaseMetadata(t, "v2.3.3"), "pf v2.3.3 is available. Run 'pf update' to upgrade.\n"},
+		{"upgrade", releaseMetadata(t, "v2.3.3"), "Update available: 2.3.0 → 2.3.3. Run 'pf update'.\n"},
 		{"current", releaseMetadata(t, "v2.3.0"), ""},
 		{"older", releaseMetadata(t, "v2.2.0"), ""},
 		{"incomplete", []byte(`{"tag_name":"v2.3.3"}`), ""},

@@ -319,7 +319,22 @@ func run(ctx context.Context, args []string) int {
 		}
 		return 0
 	}
-	return runWithFactory(ctx, args, defaultOpenPFFactory)
+	code := runWithFactory(ctx, args, defaultOpenPFFactory)
+	if code == 0 && updateNoticeCommand(args) {
+		selfupdate.Notify(contextutil.Default(ctx), reportedVersion(), builtBy)
+	}
+	return code
+}
+
+func updateNoticeCommand(args []string) bool {
+	if len(args) != 1 {
+		return len(args) == 0
+	}
+	switch args[0] {
+	case "--help", "-h", "info", "version":
+		return true
+	}
+	return false
 }
 
 func runExactHostCommand(ctx context.Context, args []string) (bool, error) {
@@ -477,7 +492,6 @@ func runWithFactory(
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
-		selfupdate.Notify(ctx, reportedVersion(), builtBy)
 		return 0
 	}
 	ctx = contextutil.Default(ctx)
