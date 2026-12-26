@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -231,5 +232,72 @@ func TestWaylandOwnerMappingRequiresImmutableInput(t *testing.T) {
 	}
 	if len(data) != mappedOwnerMinimum || string(data[:2]) != "ok" {
 		t.Fatal("input changed after closing descriptor")
+	}
+}
+
+func reusableOwnerClipboard(t *testing.T) *extCmdClipboard {
+	t.Helper()
+	path := filepath.Join(testutil.ShortSocketDir(t), "wayland")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	c := &extCmdClipboard{
+		setCmd:                []string{filepath.Join(path, "wl-copy")},
+		nativeOwnerExecutable: filepath.Join(path, "owner"),
+		waylandSocket:         path,
+		observerSocketInfo:    wl.IdentifySocket(path),
+		reuseWaylandOwner:     true,
+		verifyReusableOwner:   true,
+	}
+	c.wayland.Store(&waylandClipboard{})
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func TestReusableWaylandOwnerExitBeforeConfirmation(t *testing.T) {
+	c := reusableOwnerClipboard(t)
+	c.nativeOwnerExecutable = "/bin/false"
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := c.Set(ctx, "test")
+	if err == nil || !strings.Contains(err.Error(), "reusable native owner") || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+		t.Fatalf("owner exit: Set = %v, caller = %v", err, ctx.Err())
+	}
+}
+
+func TestReusableWaylandOwnerCanceledBeforeConfirmation(t *testing.T) {
+	c := reusableOwnerClipboard(t)
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	control := os.NewFile(uintptr(fds[0]), "control")
+	defer control.Close()
+	peer := os.NewFile(uintptr(fds[1]), "peer")
+	defer peer.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	if err := peer.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	c.reusableOwner.Store(&reusableWaylandOwner{control: control, lease: deadline})
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- c.Set(ctx, "test") }()
+
+	// Wait for the full request, then cancel without acknowledging it.
+	payload, err := readClipboardOwnerFrame(peer, maxExternalClipboardBytes)
+	if err != nil || string(payload) != "test" {
+		t.Fatalf("request = %q, %v", payload, err)
+	}
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Set: want cancellation, got %v", err)
+	}
+	if c.reusableOwner.Load() != nil {
+		t.Fatal("unconfirmed owner was cached")
 	}
 }

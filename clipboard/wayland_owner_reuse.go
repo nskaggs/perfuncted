@@ -98,12 +98,18 @@ func (c *extCmdClipboard) setWithReusableWaylandOwner(ctx context.Context, text 
 		}()
 		initial = observer.device.updates
 	}
-	if readyErr := ready.Err(); readyErr != nil {
-		return true, fmt.Errorf("clipboard set: %w", readyErr)
+	err := ready.Err()
+	if err == nil {
+		submitted, err = owner.publish(ready, text)
 	}
-	var err error
-	submitted, err = owner.publish(ready, text)
 	if err != nil {
+		// Owner exit also cancels readiness. Only the caller can cancel Set.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return true, fmt.Errorf("clipboard set: %w", ctxErr)
+		}
+		if errors.Is(err, context.Canceled) {
+			return true, errors.New("clipboard set: reusable native owner exited before selection readiness")
+		}
 		return true, fmt.Errorf("clipboard set: reusable native owner: %w", err)
 	}
 	if observer != nil && !observer.verifyWrite(op, initial, text) { //nolint:contextcheck // borrowObserver wraps the readiness context.
