@@ -159,7 +159,7 @@ func (w *infoFailingWriter) Write(p []byte) (int, error) {
 func TestInfoRedactsRoutingInCapabilityFailuresAndAbsoluteDisplay(t *testing.T) {
 	dir := t.TempDir()
 	bus := filepath.Join(dir, "private bus")
-	display := filepath.Join(dir, "private display")
+	display := filepath.Join(dir, `"private display"`)
 	target := perfuncted.EnvironmentTarget([]string{
 		"WAYLAND_DISPLAY=" + display,
 		"XDG_SESSION_TYPE=wayland",
@@ -179,7 +179,7 @@ func TestInfoRedactsRoutingInCapabilityFailuresAndAbsoluteDisplay(t *testing.T) 
 				t.Fatal(err)
 			}
 			got := out.String()
-			if strings.Contains(got, bus) || strings.Contains(got, display) {
+			if strings.Contains(got, bus) || strings.Contains(got, "private display") {
 				t.Errorf("%s report exposed a private routing path", mode)
 			}
 			if !strings.Contains(got, "KWin scripting unavailable") {

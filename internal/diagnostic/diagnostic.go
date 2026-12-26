@@ -13,6 +13,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/compositor"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/probe"
+	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"github.com/nskaggs/perfuncted/v2/output"
 	"github.com/nskaggs/perfuncted/v2/screen"
 	"github.com/nskaggs/perfuncted/v2/window"
@@ -74,9 +75,17 @@ func RoutingRedactor(environment []string) func(string) string {
 	address := values["DBUS_SESSION_BUS_ADDRESS"]
 	privateValues := append([]string{address, values["XDG_RUNTIME_DIR"]}, unixBusEndpoints(address)...)
 	privateValues = append(privateValues, x11RoutingValues(values["DISPLAY"])...)
-	for _, key := range []string{"WAYLAND_DISPLAY", "SWAYSOCK"} {
-		if path := values[key]; filepath.IsAbs(path) {
+	socket := wl.ResolveSocketPath(values["WAYLAND_DISPLAY"], values["XDG_RUNTIME_DIR"])
+	for _, path := range []string{socket, values["SWAYSOCK"]} {
+		if filepath.IsAbs(path) {
 			privateValues = append(privateValues, path)
+		}
+	}
+	// Errors formatted with %q can escape part of a private path.
+	for _, value := range privateValues {
+		quoted := strconv.Quote(value)
+		if escaped := quoted[1 : len(quoted)-1]; escaped != value {
+			privateValues = append(privateValues, escaped)
 		}
 	}
 	// Match the complete address or endpoint before a shorter runtime path.

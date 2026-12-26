@@ -168,7 +168,8 @@ func TestRedactProbeResultsCopiesAndRedacts(t *testing.T) {
 
 func TestProbesOfflineEnvironmentRedactsRoutingAndEnumeratesSurfaces(t *testing.T) {
 	const address = "unix:path=/unreachable-pf-dbus-bus-privacy-probe"
-	const runtimeDir = "/unreachable-pf-runtime-privacy-probe"
+	// Joining the relative display cleans the directory before %q escapes it.
+	const runtimeDir = `/unreachable-pf/"private-runtime"/.`
 	rt := env.FromEnviron([]string{"WAYLAND_DISPLAY=missing-pf-wayland", "XDG_RUNTIME_DIR=" + runtimeDir, "DBUS_SESSION_BUS_ADDRESS=" + address, "XDG_CURRENT_DESKTOP=unknown"})
 	_, results, err := ProbeDesktop(t.Context(), rt)
 	if err != nil {
@@ -180,10 +181,13 @@ func TestProbesOfflineEnvironmentRedactsRoutingAndEnumeratesSurfaces(t *testing.
 			t.Fatalf("missing %s results: %v", name, results)
 		}
 		for _, result := range list {
-			if strings.Contains(result.Reason, address) || strings.Contains(result.Reason, runtimeDir) {
+			if strings.Contains(result.Reason, address) || strings.Contains(result.Reason, "private-runtime") {
 				t.Fatalf("%s leaked routing value: %+v", name, result)
 			}
 		}
+	}
+	if !strings.Contains(results["output"][0].Reason, "socket unreachable") {
+		t.Fatalf("lost output failure category: %v", results["output"])
 	}
 	if len(results) != 4 {
 		t.Fatalf("unexpected diagnostic surface: %v", results)
