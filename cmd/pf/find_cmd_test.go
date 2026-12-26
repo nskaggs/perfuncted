@@ -375,6 +375,10 @@ func TestFindImageCommandDecodesAndValidatesBeforeOpeningSession(t *testing.T) {
 	validTemplate := image.NewNRGBA(image.Rect(0, 0, 1, 1))
 	validTemplate.SetNRGBA(0, 0, color.NRGBA{R: 10, A: 255})
 	validPath := writeTemplatePNG(t, validTemplate)
+	transparent := writeTemplatePNG(t, image.NewNRGBA(image.Rect(0, 0, 2, 2)))
+	faint := image.NewNRGBA64(image.Rect(0, 0, 1, 1))
+	faint.SetNRGBA64(0, 0, color.NRGBA64{A: 255})
+	faintPath := writeTemplatePNG(t, faint)
 	invalidPath := filepath.Join(t.TempDir(), "invalid.png")
 	if err := os.WriteFile(invalidPath, []byte("not a png"), 0600); err != nil {
 		t.Fatal(err)
@@ -384,6 +388,8 @@ func TestFindImageCommandDecodesAndValidatesBeforeOpeningSession(t *testing.T) {
 		args []string
 	}{
 		{name: "bad PNG", args: []string{"find", "image", invalidPath, "--rect", "0,0,8,8"}},
+		{name: "transparent PNG", args: []string{"find", "image", transparent, "--rect", "0,0,8,8"}},
+		{name: "transparent at eight bits", args: []string{"find", "image", faintPath, "--rect", "0,0,8,8", "--all"}},
 		{name: "low confidence", args: []string{"find", "image", validPath, "--rect", "0,0,8,8", "--confidence", "-0.1"}},
 		{name: "high confidence", args: []string{"find", "image", validPath, "--rect", "0,0,8,8", "--confidence", "1.1"}},
 		{name: "NaN confidence", args: []string{"find", "image", validPath, "--rect", "0,0,8,8", "--confidence", "NaN"}},
@@ -399,6 +405,14 @@ func TestFindImageCommandDecodesAndValidatesBeforeOpeningSession(t *testing.T) {
 				t.Fatalf("invalid invocation reached session or printed match: code=%d opens=%d stdout=%q stderr=%q", code, calls, out, stderr)
 			}
 		})
+	}
+}
+
+func TestTemplatePNGAcceptsLastPixelWithMinimumWeight(t *testing.T) {
+	mask := image.NewNRGBA64(image.Rect(0, 0, 2, 2))
+	mask.SetNRGBA64(1, 1, color.NRGBA64{A: 256})
+	if _, err := decodeTemplatePNG(writeTemplatePNG(t, mask)); err != nil {
+		t.Fatal(err)
 	}
 }
 

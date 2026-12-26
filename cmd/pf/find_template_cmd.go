@@ -137,5 +137,18 @@ func decodeTemplatePNG(path string) (image.Image, error) {
 	if template.Bounds().Dx() != config.Width || template.Bounds().Dy() != config.Height {
 		return nil, fmt.Errorf("template PNG dimensions changed while decoding")
 	}
-	return template, nil
+	// The matcher weights pixels by eight-bit alpha, even for 16-bit PNGs.
+	// Reject an empty mask before asking the desktop for capture access.
+	pixels, ok := template.(image.RGBA64Image)
+	if !ok {
+		return nil, fmt.Errorf("unsupported decoded PNG type %T", template)
+	}
+	for y := range config.Height {
+		for x := range config.Width {
+			if pixels.RGBA64At(x, y).A>>8 != 0 {
+				return template, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("template PNG has no visible pixels at 8-bit alpha")
 }
