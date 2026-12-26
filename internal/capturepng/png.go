@@ -34,7 +34,12 @@ func Decode(ctx context.Context, source io.Reader) (image.Image, error) {
 func DecodeWithSize(ctx context.Context, source io.Reader, expected image.Point) (image.Image, error) {
 	input := io.LimitReader(contextutil.Reader(ctx, source), maxCapturePNGBytes)
 	var prefix [24]byte
-	if _, err := io.ReadFull(input, prefix[:]); err != nil {
+	_, err := io.ReadFull(input, prefix[:])
+	// Cancellation can close the transport during the header read.
+	if cancelErr := contextutil.ErrorWithCause(ctx); cancelErr != nil {
+		return nil, cancelErr
+	}
+	if err != nil {
 		return nil, err
 	}
 	if string(prefix[:8]) != Signature || binary.BigEndian.Uint32(prefix[8:12]) != 13 || string(prefix[12:16]) != "IHDR" {

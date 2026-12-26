@@ -30,12 +30,23 @@ func TestCapturePNGDecodeStopsAfterSourceCancels(t *testing.T) {
 	if err := png.Encode(&payload, image.NewRGBA(image.Rect(0, 0, 16, 16))); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancelCause(context.Background())
-	reason := errors.New("capture stopped after first PNG read")
-	defer cancel(nil)
-	source := &cancelingCapturePNGReader{Reader: bytes.NewReader(payload.Bytes()), cancel: func() { cancel(reason) }}
-	frame, err := capturepng.Decode(ctx, source)
-	if frame != nil || !errors.Is(err, context.Canceled) || !errors.Is(err, reason) || source.reads != 1 {
-		t.Fatalf("canceled PNG decode returned frame=%t err=%v after %d reads", frame != nil, err, source.reads)
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"valid", payload.Bytes()},
+		{"EOF", nil},
+		{"invalid header", make([]byte, 24)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(t.Context())
+			reason := errors.New("capture stopped after first PNG read")
+			defer cancel(nil)
+			source := &cancelingCapturePNGReader{Reader: bytes.NewReader(tc.data), cancel: func() { cancel(reason) }}
+			frame, err := capturepng.Decode(ctx, source)
+			if frame != nil || !errors.Is(err, context.Canceled) || !errors.Is(err, reason) || source.reads != 1 {
+				t.Fatalf("canceled PNG decode returned frame=%t err=%v after %d reads", frame != nil, err, source.reads)
+			}
+		})
 	}
 }
