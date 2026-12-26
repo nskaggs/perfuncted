@@ -112,7 +112,7 @@ func OpenRuntime(rt env.Runtime) (Screenshotter, error) { //nolint:gocyclo
 }
 
 var kwinAreaFilter = compositor.RegistryFilter{Additional: []string{"wl_output", "zxdg_output_manager_v1"}}
-var grabFilter = compositor.RegistryFilter{Additional: []string{"wl_output", "wl_shm", "ext_image_copy_capture_manager_v1", "ext_output_image_capture_source_manager_v1"}}
+var grabFilter = compositor.RegistryFilter{Additional: []string{"wl_output", "wl_shm", "ext_image_copy_capture_manager_v1", "ext_output_image_capture_source_manager_v1", toplevelSourceManager, toplevelList}}
 
 // OpenRuntimeContext opens the screenshot backend for rt while honoring ctx
 // during context-aware transport setup.

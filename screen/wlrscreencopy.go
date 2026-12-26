@@ -68,8 +68,9 @@ func (l *wlrCaptureLock) Unlock() { <-l.slot }
 // WlrScreencopyBackend captures pixels through wlr-screencopy.
 type WlrScreencopyBackend struct {
 	nativeStream
-	sock       string
-	swaySocket string
+	sock             string
+	swaySocket       string
+	windowCopySocket string
 	// ctxMu protects the connection, lastUsed, and cached capture buffer.
 	ctxMu        wlrCaptureLock
 	ctx          *wl.Context
@@ -1038,17 +1039,33 @@ func NewWlrScreencopyBackendForSocketContext(ctx context.Context, sock string) (
 }
 
 func wlrScreencopyFromRegistry(sock string, s *wl.Session) (*WlrScreencopyBackend, error) {
-	hasScreencopy := false
-	for _, ev := range s.GlobalsSnapshot() {
-		if ev.Interface == "zwlr_screencopy_manager_v1" {
+	var hasScreencopy, shm, copyManager, source, oldOutput bool
+	var lists int
+	s.VisitGlobals(func(ev wl.GlobalEvent) bool {
+		switch ev.Interface {
+		case "zwlr_screencopy_manager_v1":
 			hasScreencopy = true
-			break
+		case "wl_shm":
+			shm = true
+		case "ext_image_copy_capture_manager_v1":
+			copyManager = true
+		case toplevelSourceManager:
+			source = true
+		case toplevelList:
+			lists++
+		case "wl_output":
+			oldOutput = oldOutput || ev.Version < 4
 		}
-	}
+		return true
+	})
 	if !hasScreencopy {
 		return nil, fmt.Errorf("screen/wlr: compositor does not advertise zwlr_screencopy_manager_v1")
 	}
-	return newWlrScreencopyBackendWithContextConnector(sock, wl.ConnectContext, defaultWlrCacheTTL), nil
+	b := newWlrScreencopyBackendWithContextConnector(sock, wl.ConnectContext, defaultWlrCacheTTL)
+	if shm && copyManager && source && lists == 1 && !oldOutput {
+		b.windowCopySocket = b.swayCaptureSocket(s.Ctx)
+	}
+	return b, nil
 }
 
 type wlRawProxy struct {

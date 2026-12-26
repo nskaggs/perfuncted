@@ -1476,6 +1476,58 @@ func cancelExtCaptureRegistryRoundTrip(conn *net.UnixConn, cancel context.Cancel
 	}
 }
 
+func TestWlrBackgroundCaptureDiscovery(t *testing.T) {
+	socket := testutil.ShortSocketPath(t, "wayland.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	check := func(skip, configured string, want bool) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() {
+			conn, err := listener.AcceptUnix()
+			if err == nil {
+				err = serveExtConstructorPeerWithGlobals(conn, skip, []extConstructorAdvertisedGlobal{
+					{25, "zwlr_screencopy_manager_v1", 3}, {26, toplevelSourceManager, 1}, {27, toplevelList, 1},
+				})
+			}
+			done <- err
+		}()
+		session, err := grabFilter.Globals().OpenContext(t.Context(), socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := wlrScreencopyFromRegistry(socket, session)
+		_ = session.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+		b.swaySocket = configured
+		if got := slices.Contains(b.SupportedOperations(), "background-capture"); got != want {
+			t.Errorf("skip %q, configured %q: background-capture = %t, want %t", skip, configured, got, want)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("", "", false)
+	path := filepath.Join(filepath.Dir(socket), fmt.Sprintf("sway-ipc.%d.%d.sock", os.Getuid(), os.Getpid()))
+	ipc, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ipc.Close()
+	check("", "", true)
+	check("", path, true)
+	check("", socket, false)
+	for _, skip := range []string{"wl_shm", "ext_image_copy_capture_manager_v1", toplevelSourceManager, toplevelList} {
+		check(skip, path, false)
+	}
+}
+
 func TestOpenRuntimeSelectsWlrScreencopyFromAdvertisedManager(t *testing.T) {
 	socket := testutil.ShortSocketPath(t, "wayland.sock")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})

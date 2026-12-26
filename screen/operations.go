@@ -51,5 +51,8 @@ func (b *ExtCaptureBackend) SupportedOperations() []string { return supportedOpe
 
 // SupportedOperations returns the operations supported by the wlr backend.
 func (b *WlrScreencopyBackend) SupportedOperations() []string {
+	if b != nil && b.windowCopySocket != "" && (b.swaySocket == "" || b.swaySocket == b.windowCopySocket) {
+		return append(supportedOperations(), "background-capture")
+	}
 	return supportedOperations()
 }
