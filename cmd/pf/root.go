@@ -18,6 +18,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 )
 
 type cliConfig struct {
@@ -61,6 +62,69 @@ func writeCLILine(out io.Writer, line []byte) error {
 func writeCLIOutput(w io.Writer, format string, args ...any) error {
 	_, err := fmt.Fprintf(completeCLIWriter{w}, format, args...)
 	return err
+}
+
+// Diagnostics can be written after cancellation. Bound each pipe write
+// independently so a stalled reader cannot hold up shutdown.
+type diagnosticWriter struct{ out io.Writer }
+
+func (w diagnosticWriter) Write(data []byte) (int, error) {
+	pipe, err := openOutputPipe(w.out)
+	if err != nil {
+		file, ok := w.out.(*os.File)
+		if !ok {
+			return 0, err
+		}
+		return writeInheritedDiagnostic(file, data)
+	}
+	if pipe == nil {
+		return w.out.Write(data)
+	}
+	defer pipe.Close()
+	return deadlinePipe{pipe}.Write(data)
+}
+
+// An inherited pipe can remain writable when procfs cannot reopen it.
+// Splice from a private pipe to request nonblocking writes without changing
+// the inherited descriptor or racing another writer after a readiness check.
+func writeInheritedDiagnostic(file *os.File, data []byte) (int, error) {
+	raw, err := file.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var written int
+	if controlErr := raw.Control(func(fd uintptr) {
+		written, err = spliceDiagnostic(fd, data)
+	}); controlErr != nil {
+		return 0, controlErr
+	}
+	return written, err
+}
+
+func spliceDiagnostic(fd uintptr, data []byte) (int, error) {
+	flags, err := unix.FcntlInt(fd, unix.F_GETFL, 0)
+	if err != nil {
+		return 0, err
+	}
+	// Splice preserves the source pipe's packet boundaries.
+	var fds [2]int
+	if pipeErr := unix.Pipe2(fds[:], unix.O_CLOEXEC|unix.O_NONBLOCK|flags&unix.O_DIRECT); pipeErr != nil {
+		return 0, pipeErr
+	}
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+	n, err := unix.Write(fds[1], data)
+	if err != nil || n == 0 {
+		return 0, err
+	}
+	moved, err := unix.Splice(fds[0], nil, int(fd), nil, n, unix.SPLICE_F_NONBLOCK)
+	if err != nil {
+		return 0, err
+	}
+	if int(moved) != len(data) {
+		return int(moved), io.ErrShortWrite
+	}
+	return int(moved), nil
 }
 
 func writeCLIMessage(w io.Writer, args ...any) error {

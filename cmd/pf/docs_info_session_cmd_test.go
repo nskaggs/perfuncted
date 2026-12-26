@@ -7,6 +7,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/pftest"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 	"io"
 	"net"
 	"os"
@@ -607,20 +608,61 @@ func TestSyntheticSessionStartEmitsEnvironmentAndWaitsForCancellation(t *testing
 	}
 }
 
-func TestSessionStartCancellationClosesDesktopWithBlockedExports(t *testing.T) {
-	screen := &namedTrackedScreen{}
-	cmd := sessionStartCmdWithOpener(func(context.Context, ...perfuncted.Option) (*perfuncted.Session, error) {
-		return pftest.New(screen, nil, nil, nil), nil
-	})
-	cmd.SilenceUsage, cmd.SilenceErrors = true, true
-	cmd.SetArgs([]string{})
-	cmd.SetErr(io.Discard)
-	checkFullPipeCancellation(t, func(ctx context.Context, out io.Writer) error {
-		cmd.SetOut(out)
-		return cmd.ExecuteContext(ctx)
-	})
-	if got := screen.closed.Load(); got != 1 {
-		t.Fatalf("desktop closed %d times", got)
+func TestSessionDiagnosticUsesWritableInheritedPipe(t *testing.T) {
+	var fds [2]int
+	if err := unix.Pipe2(fds[:], unix.O_DIRECT|unix.O_CLOEXEC); err != nil {
+		t.Fatal(err)
+	}
+	r, w := os.NewFile(uintptr(fds[0]), "reader"), os.NewFile(uintptr(fds[1]), "writer")
+	defer r.Close()
+	defer w.Close()
+	if err := w.Chmod(0400); err != nil {
+		t.Fatal(err)
+	}
+	if pipe, err := openOutputPipe(w); err == nil {
+		pipe.Close()
+		t.Skip("process can reopen a read-only pipe for writing")
+	}
+	messages := []string{"session: stopping", "session: stopped"}
+	for _, msg := range messages {
+		if err := writeCLIMessage(diagnosticWriter{w}, msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var data [64]byte
+	for _, msg := range messages {
+		if n, err := r.Read(data[:]); err != nil || string(data[:n]) != msg+"\n" {
+			t.Fatalf("diagnostic %q, error %v", data[:n], err)
+		}
+	}
+}
+
+func TestSessionStartClosesDesktopWithBlockedPipe(t *testing.T) {
+	for _, stream := range []string{"exports", "diagnostics"} {
+		t.Run(stream, func(t *testing.T) {
+			screen := &namedTrackedScreen{}
+			cmd := sessionStartCmdWithOpener(func(context.Context, ...perfuncted.Option) (*perfuncted.Session, error) {
+				return pftest.New(screen, nil, nil, nil), nil
+			})
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			cmd.SetArgs([]string{})
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			checkFullPipeCancellation(t, func(ctx context.Context, out io.Writer) error {
+				if stream == "exports" {
+					cmd.SetOut(out)
+				} else {
+					cmd.SetErr(out)
+				}
+				return cmd.ExecuteContext(ctx)
+			})
+			if got := screen.closed.Load(); got != 1 {
+				t.Fatalf("desktop closed %d times", got)
+			}
+		})
 	}
 }
 

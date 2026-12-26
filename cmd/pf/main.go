@@ -510,7 +510,7 @@ func runWithFactory(
 	cmd := newRootCmdForGroup(openPFFactory, group) //nolint:contextcheck // cobra command doesn't accept context at construction time
 	cmd.SetArgs(args)
 	if err := cmd.ExecuteContext(ctx); err != nil {
-		fmt.Fprintln(cmd.ErrOrStderr(), err)
+		fmt.Fprintln(diagnosticWriter{cmd.ErrOrStderr()}, err)
 		return 1
 	}
 	return 0

@@ -53,7 +53,7 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 			}
 			if pipe != nil {
 				defer pipe.Close()
-				out = latestPipe{pipe}
+				out = deadlinePipe{pipe}
 			}
 			windowTarget := id != "" || active
 			start := open
@@ -186,9 +186,9 @@ func latestEnd(ctx context.Context, out io.Writer, err error) error {
 	return newCLIJSONEncoder(out).Encode(map[string]string{"reason": ctx.Err().Error()})
 }
 
-type latestPipe struct{ file *os.File }
+type deadlinePipe struct{ file *os.File }
 
-func (p latestPipe) Write(data []byte) (int, error) {
+func (p deadlinePipe) Write(data []byte) (int, error) {
 	if err := p.file.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
 		return 0, err
 	}

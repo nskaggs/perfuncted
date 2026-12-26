@@ -427,17 +427,18 @@ Use session cleanup for orphaned runtimes.`,
 					<-served
 				}()
 			}
-			if err := writeSessionStartup(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), runtime); err != nil {
+			diagnostics := diagnosticWriter{cmd.ErrOrStderr()}
+			if err := writeSessionStartup(ctx, cmd.OutOrStdout(), diagnostics, runtime); err != nil {
 				return err
 			}
 			<-ctx.Done()
-			if err := writeCLIMessage(cmd.ErrOrStderr(), "\nsession: stopping..."); err != nil {
+			if err := writeCLIMessage(diagnostics, "\nsession: stopping..."); err != nil {
 				return err
 			}
 			if err := closeSession(); err != nil {
 				return err
 			}
-			return writeCLIMessage(cmd.ErrOrStderr(), "session: stopped")
+			return writeCLIMessage(diagnostics, "session: stopped")
 		},
 	}
 	cmd.Flags().StringVar(&startName, "name", "", "reserve a named foreground session for same-user attach and stop")
