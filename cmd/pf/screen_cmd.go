@@ -351,9 +351,9 @@ func (s windowHashSource) waitForChange(ctx context.Context, initial uint32, cap
 	return h, err
 }
 
-func (s windowHashSource) waitForStable(ctx context.Context, last uint32, stable int, poll time.Duration) (uint32, error) {
+func (s windowHashSource) waitForStable(ctx context.Context, last uint32, observed bool, stable int, poll time.Duration) (uint32, error) {
 	count := 0
-	if last != 0 { // Same initial-sample convention as find.WaitForNoChangeFrom.
+	if observed {
 		count = 1
 	}
 	// Each capture follows the selected window. A fixed desktop rectangle
@@ -1082,7 +1082,7 @@ func writeAllPixels(cmd *cobra.Command, openPF sessionOpener) error {
 	return writePackedRGBAPixels(ctx, out, img)
 }
 
-func screenWaitCommands(openPF sessionOpener) []*cobra.Command {
+func waitPredicateCmd(openPF sessionOpener) *cobra.Command {
 	var waitFnRectFlag, waitFnPollFlag, waitFnTimeoutFlag string
 	waitForFn := &cobra.Command{
 		Use:   "predicate NAME",
@@ -1126,8 +1126,12 @@ Neither predicate requires every pixel to match.`,
 	waitForFn.Flags().StringVar(&waitFnRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
 	waitForFn.Flags().StringVar(&waitFnPollFlag, "poll", "50ms", "poll interval")
 	waitForFn.Flags().StringVar(&waitFnTimeoutFlag, "timeout", "5s", "timeout duration")
+	return waitForFn
+}
 
+func waitSettleCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	var settleRectFlag, settleStableFlag, settlePollFlag, settleTimeoutFlag string
+	var settleWindow monitorWindowFlags
 	waitForSettle := &cobra.Command{
 		Use:   "settle",
 		Short: "Wait for a screen region to change and then settle",
@@ -1136,6 +1140,10 @@ Neither predicate requires every pixel to match.`,
 then waits for the region to change and become stable again. The CLI version
 uses a no-op action so it still works as a pure readiness probe.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			selector, hasWindow, err := parseScreenWindowSelector(cmd, settleWindow.id, settleWindow.pid, "")
+			if err != nil {
+				return err
+			}
 			r, err := parseRect(settleRectFlag)
 			if err != nil {
 				return err
@@ -1157,6 +1165,15 @@ uses a no-op action so it still works as a pure readiness probe.`,
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
+			if hasWindow {
+				return writeWindowHash(ctx, cmd.OutOrStdout(), windowOpen, selector, func(ctx context.Context, source windowHashSource) (uint32, error) {
+					changed, changeErr := source.waitForChange(ctx, 0, true, poll)
+					if changeErr != nil {
+						return 0, changeErr
+					}
+					return source.waitForStable(ctx, changed, true, stable, poll)
+				})
+			}
 			pf, err := openPF(ctx)
 			if err != nil {
 				return err
@@ -1173,8 +1190,9 @@ uses a no-op action so it still works as a pure readiness probe.`,
 	waitForSettle.Flags().StringVar(&settleStableFlag, "stable", "3", "consecutive identical samples required")
 	waitForSettle.Flags().StringVar(&settlePollFlag, "poll", "100ms", "poll interval")
 	waitForSettle.Flags().StringVar(&settleTimeoutFlag, "timeout", "5s", "timeout duration")
+	settleWindow.bind(waitForSettle)
 
-	return []*cobra.Command{waitForFn, waitForSettle}
+	return waitForSettle
 }
 
 func writeResolution(out io.Writer, w, h int) error {

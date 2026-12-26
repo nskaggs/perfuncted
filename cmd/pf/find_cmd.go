@@ -189,7 +189,7 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 			defer cancel()
 			if hasWindow {
 				return writeWindowHash(ctx, cmd.OutOrStdout(), windowOpen, selector, func(ctx context.Context, source windowHashSource) (uint32, error) {
-					return source.waitForStable(ctx, initial, waitForNoChangeStableCount, poll)
+					return source.waitForStable(ctx, initial, initial != 0, waitForNoChangeStableCount, poll)
 				})
 			}
 			ctx = contextutil.WithScreenHashWaitStartup(ctx, r)
@@ -308,8 +308,7 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 	waitForVisibleChange.Flags().StringVar(&vfTimeout, "timeout", "5s", "timeout duration")
 	waitForVisibleChange.Flags().IntVar(&vfStable, "stable", 3, "consecutive identical samples required")
 
-	cmd.AddCommand(waitForVisibleChange)
-	cmd.AddCommand(screenWaitCommands(openPF)...)
+	cmd.AddCommand(waitForVisibleChange, waitPredicateCmd(openPF), waitSettleCmd(openPF, windowOpen))
 	return cmd
 }
 
