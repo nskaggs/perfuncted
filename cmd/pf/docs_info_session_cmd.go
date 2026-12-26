@@ -239,7 +239,7 @@ func sessionTypeCmd() *cobra.Command {
 			if err := writeCLIOutput(out, "  xdg_runtime_dir: %s\n", diagnosticValue(detection.XDGRuntimeDir)); err != nil {
 				return err
 			}
-			if err := writeCLIOutput(out, "  wayland_display: %s\n", detection.WaylandDisplay); err != nil {
+			if err := writeCLIOutput(out, "  wayland_display: %s\n", diagnostic.WaylandDisplay(detection.WaylandDisplay)); err != nil {
 				return err
 			}
 			return writeCLIOutput(out, "  dbus_address: %s\n", diagnosticValue(detection.DBusAddress))
@@ -336,18 +336,19 @@ func writeDBusCheck(out io.Writer, address string) error {
 func writeUinputCheck(out io.Writer) error {
 	info, err := os.Stat("/dev/uinput")
 	if err == nil {
-		return writeCLIOutput(out, "  [✓] /dev/uinput accessible (mode %v)\n", info.Mode())
+		return writeCLIOutput(out, "  [✓] /dev/uinput present (mode %v)\n", info.Mode())
 	}
 	return writeCLIOutput(out, "  [✗] /dev/uinput not accessible: %v\n", err)
 }
 
 func writeWaylandCheck(out io.Writer, display, runtimeDir string) error {
 	sock := wl.ResolveSocketPath(display, runtimeDir)
+	display = diagnostic.WaylandDisplay(display)
 	if sock == "" {
 		return writeCLIOutput(out, "  [✗] WAYLAND_DISPLAY=%s (socket unresolved without XDG_RUNTIME_DIR)\n", display)
 	}
 	if info, err := os.Stat(sock); err == nil && info.Mode()&os.ModeSocket != 0 {
-		return writeCLIOutput(out, "  [✓] WAYLAND_DISPLAY=%s (socket reachable)\n", display)
+		return writeCLIOutput(out, "  [✓] WAYLAND_DISPLAY=%s (socket present)\n", display)
 	}
 	return writeCLIOutput(out, "  [✗] WAYLAND_DISPLAY=%s (socket missing)\n", display)
 }

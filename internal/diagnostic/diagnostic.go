@@ -170,18 +170,26 @@ func unixBusEndpoints(address string) []string {
 	return endpoints
 }
 
+// WaylandDisplay preserves short display names and hides socket paths.
+func WaylandDisplay(display string) string {
+	if strings.ContainsRune(display, filepath.Separator) {
+		return "<set>"
+	}
+	return display
+}
+
 // Environment returns the allowlisted environment metadata suitable for a
 // diagnostic report. Routing values are represented only by their presence.
 func Environment(environment []string) map[string]string {
 	all := EnvironmentMap(environment)
 	values := make(map[string]string, 6)
-	for _, key := range []string{"DISPLAY", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"} {
+	for _, key := range []string{"DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"} {
 		if value := all[key]; value != "" {
 			values[key] = value
 		}
 	}
-	if filepath.IsAbs(values["WAYLAND_DISPLAY"]) {
-		values["WAYLAND_DISPLAY"] = "<set>"
+	if display := WaylandDisplay(all["WAYLAND_DISPLAY"]); display != "" {
+		values["WAYLAND_DISPLAY"] = display
 	}
 	if display := values["DISPLAY"]; display != "" && !localX11Display(display) {
 		values["DISPLAY"] = "<set>"

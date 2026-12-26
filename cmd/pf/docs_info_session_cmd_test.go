@@ -126,12 +126,14 @@ func TestInfoAndSessionTypeCLIExposeSyntheticSessionWithoutDesktop(t *testing.T)
 	if err := info.Execute(); !errors.Is(err, fail) {
 		t.Fatalf("opener failure swallowed: %v", err)
 	}
+	t.Setenv("WAYLAND_DISPLAY", "/private-session/wayland-0")
+	out.Reset()
 	typeCommand := sessionTypeCmd()
 	typeCommand.SetOut(&out)
 	if err := typeCommand.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "session:") {
+	if !strings.Contains(out.String(), "session:") || !strings.Contains(out.String(), "wayland_display: <set>") || strings.Contains(out.String(), "private-session") {
 		t.Fatalf("session type did not render: %s", out.String())
 	}
 	for stage := 1; stage <= 4; stage++ {
@@ -404,20 +406,31 @@ func TestSessionCheckDiagnosticsRealSocketAndMissingEnvironment(t *testing.T) {
 	if err := writeSessionCheck(&output); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"XDG_RUNTIME_DIR=<set>", "WAYLAND_DISPLAY=wayland-fixture (socket reachable)", "DBUS_SESSION_BUS_ADDRESS=<set>", "/dev/uinput"} {
+	for _, want := range []string{"XDG_RUNTIME_DIR=<set>", "WAYLAND_DISPLAY=wayland-fixture (socket present)", "DBUS_SESSION_BUS_ADDRESS=<set>", "/dev/uinput"} {
 		if !strings.Contains(output.String(), want) {
 			t.Fatalf("session diagnostics missed %q: %s", want, output.String())
 		}
 	}
 
 	t.Setenv("XDG_RUNTIME_DIR", "")
-	t.Setenv("WAYLAND_DISPLAY", "nonexistent-wayland")
+	t.Setenv("WAYLAND_DISPLAY", listener.Addr().String())
+	output.Reset()
+	if err := writeSessionCheck(&output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "WAYLAND_DISPLAY=<set> (socket present)") || strings.Contains(output.String(), runtime) {
+		t.Fatalf("absolute socket status lost or path exposed: %s", output.String())
+	}
+	t.Setenv("WAYLAND_DISPLAY", "private-route/nonexistent-wayland")
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
 	output.Reset()
 	if err := writeSessionCheck(&output); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"XDG_RUNTIME_DIR is not set", "socket unresolved", "DBUS_SESSION_BUS_ADDRESS is not set"} {
+	if strings.Contains(output.String(), "private-route") {
+		t.Fatalf("relative socket path exposed: %s", output.String())
+	}
+	for _, want := range []string{"XDG_RUNTIME_DIR is not set", "WAYLAND_DISPLAY=<set> (socket unresolved", "DBUS_SESSION_BUS_ADDRESS is not set"} {
 		if !strings.Contains(output.String(), want) {
 			t.Fatalf("missing environment not explained: %q in %s", want, output.String())
 		}
@@ -482,7 +495,7 @@ func TestSessionCheckRejectsRegularFileMisrepresentedAsWaylandSocket(t *testing.
 	if err := writeWaylandCheck(&buf, regular, runtime); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(buf.String(), "socket reachable") || !strings.Contains(buf.String(), "socket missing") {
+	if strings.Contains(buf.String(), regular) || !strings.Contains(buf.String(), "WAYLAND_DISPLAY=<set> (socket missing)") {
 		t.Fatalf("regular file accepted as compositor socket: %s", buf.String())
 	}
 }
