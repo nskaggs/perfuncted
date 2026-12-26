@@ -93,6 +93,8 @@ func (privateGnomeCore) GetCapabilities() ([]string, *dbus.Error) {
 
 type privateGnomeCapture struct {
 	mu                       sync.Mutex
+	screenSize               dbus.Variant
+	onSize                   func()
 	captures                 []string
 	reject                   bool
 	invalidPNG               bool
@@ -102,6 +104,19 @@ type privateGnomeCapture struct {
 	logicalWidth             int32
 	shiftedRegion            bool
 	fractional               bool
+}
+
+func (p *privateGnomeCapture) Get(iface, property string) (dbus.Variant, *dbus.Error) {
+	if iface != "org.gnome.Shell.Introspect" || property != "ScreenSize" {
+		return dbus.Variant{}, dbus.MakeFailedError(errors.New("unexpected property"))
+	}
+	p.mu.Lock()
+	size, onSize := p.screenSize, p.onSize
+	p.mu.Unlock()
+	if onSize != nil {
+		onSize()
+	}
+	return size, nil
 }
 
 func (p *privateGnomeCapture) capture(fd dbus.UnixFD, kind string) (int32, int32, int32, int32, int32, int32, float64, *dbus.Error) {
@@ -215,7 +230,10 @@ func newPrivateGnomeNativeCapture(t *testing.T) (*GnomeNativeScreenBackend, *pri
 	if lintShadow109 := service.Export(privateGnomeCore{}, dbus.ObjectPath(gnomebridge.ObjectPath), gnomebridge.CoreInterface); lintShadow109 != nil {
 		t.Fatal(lintShadow109)
 	}
-	capture := &privateGnomeCapture{}
+	capture := &privateGnomeCapture{screenSize: dbus.MakeVariant(struct{ W, H int32 }{12, 10})}
+	if err := service.Export(capture, "/org/gnome/Shell/Introspect", "org.freedesktop.DBus.Properties"); err != nil {
+		t.Fatal(err)
+	}
 	if lintShadow113 := service.Export(capture, dbus.ObjectPath(gnomebridge.ObjectPath), gnomebridge.ScreenInterface); lintShadow113 != nil {
 		t.Fatal(lintShadow113)
 	}
@@ -471,6 +489,59 @@ func TestGnomeNativeRejectsOutOfRangeLogicalCaptureDimensions(t *testing.T) {
 	}
 }
 
+func TestGnomeNativeCancellationDuringBoundsQuery(t *testing.T) {
+	b, provider := newPrivateGnomeNativeCapture(t)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	cause := errors.New("preview stopped")
+	release := make(chan struct{})
+	defer close(release)
+	provider.mu.Lock()
+	provider.onSize = func() {
+		cancel(cause)
+		<-release
+	}
+	provider.mu.Unlock()
+	img, err := b.Grab(ctx, image.Rect(0, 0, 2, 2))
+	if img != nil || !errors.Is(err, context.Canceled) || !errors.Is(err, cause) || errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
+		t.Errorf("canceled bounds query returned pixels=%t err=%v", img != nil, err)
+	}
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	if len(provider.captures) != 0 {
+		t.Errorf("captured after cancellation: %v", provider.captures)
+	}
+}
+
+func TestGnomeNativeRejectsClippedRegionsBeforeCapture(t *testing.T) {
+	b, provider := newPrivateGnomeNativeCapture(t)
+	edge := image.Rect(10, 8, 12, 10)
+	if frame, err := b.CaptureRegion(t.Context(), edge); err != nil || frame.ScreenRect != edge {
+		t.Fatalf("capture at desktop edge: %v, %v", frame.ScreenRect, err)
+	}
+	reject := func(rect image.Rectangle) {
+		t.Helper()
+		if img, err := b.Grab(t.Context(), rect); img != nil || !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
+			t.Errorf("Grab %v returned pixels=%t err=%v", rect, img != nil, err)
+		}
+		if frame, err := b.CaptureRegion(t.Context(), rect); frame.Image != nil || !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
+			t.Errorf("CaptureRegion %v returned pixels=%t err=%v", rect, frame.Image != nil, err)
+		}
+	}
+	for _, origin := range []image.Point{{-1, 0}, {0, -1}, {11, 8}, {10, 9}} {
+		reject(image.Rect(0, 0, 2, 2).Add(origin))
+	}
+	provider.mu.Lock()
+	provider.screenSize = dbus.MakeVariant("unknown")
+	provider.mu.Unlock()
+	reject(edge)
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	if len(provider.captures) != 1 {
+		t.Errorf("expected only the exact edge capture, got %v", provider.captures)
+	}
+}
+
 func TestGnomeNativeRejectsRegionAtDifferentDesktopOrigin(t *testing.T) {
 	backend, provider := newPrivateGnomeNativeCapture(t)
 	provider.mu.Lock()
@@ -544,7 +615,7 @@ func TestGnomeNativeCaptureKeepsFractionalProvenance(t *testing.T) {
 	provider.mu.Lock()
 	provider.fractional = true
 	provider.mu.Unlock()
-	region := image.Rect(-4, -2, -1, 1)
+	region := image.Rect(4, 2, 7, 5)
 	capture, err := b.CaptureRegion(t.Context(), region)
 	if err != nil {
 		t.Fatal(err)
@@ -559,7 +630,7 @@ func TestGnomeNativeCaptureKeepsFractionalProvenance(t *testing.T) {
 	provider.mu.Lock()
 	provider.logicalWidth = 4
 	provider.mu.Unlock()
-	if _, err := b.CaptureRegion(t.Context(), image.Rect(-4, -2, 0, 1)); !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
+	if _, err := b.CaptureRegion(t.Context(), image.Rect(4, 2, 8, 5)); !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
 		t.Fatalf("four native pixels were accepted for four logical pixels at scale 1.25: %v", err)
 	}
 }

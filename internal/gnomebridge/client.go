@@ -41,6 +41,7 @@ type signalSubscription interface {
 type Client struct {
 	conn       signalSubscription
 	obj        objectCaller
+	shell      objectCaller
 	bus        objectCaller // Set for persistent input sessions.
 	peer       string       // Negotiated unique name, immutable after setup.
 	ownership  *atomic.Uint64
@@ -116,7 +117,8 @@ func NewClientForBus(ctx context.Context, addr string) (*Client, error) {
 }
 
 func newClient(ctx context.Context, conn *dbus.Conn, ownership *atomic.Uint64) (*Client, error) {
-	c := &Client{conn: conn, obj: conn.Object(BusName, dbus.ObjectPath(ObjectPath)), supportsFDs: conn.SupportsUnixFDs(), closeDone: make(chan struct{})}
+	c := &Client{conn: conn, supportsFDs: conn.SupportsUnixFDs(), closeDone: make(chan struct{})}
+	dest := BusName
 	if ownership != nil {
 		err := conn.AddMatchSignalContext(ctx,
 			dbus.WithMatchSender("org.freedesktop.DBus"),
@@ -135,8 +137,10 @@ func newClient(ctx context.Context, conn *dbus.Conn, ownership *atomic.Uint64) (
 		c.peer = peer
 		// Even a change after an ownership check cannot route a call to
 		// the replacement. Cleanup uses the same pinned destination.
-		c.obj = conn.Object(peer, dbus.ObjectPath(ObjectPath))
+		dest = peer
 	}
+	c.obj = conn.Object(dest, dbus.ObjectPath(ObjectPath))
+	c.shell = conn.Object(dest, "/org/gnome/Shell/Introspect")
 	if err := negotiate(ctx, c); err != nil {
 		return nil, err
 	}
@@ -606,6 +610,27 @@ func (c *Client) CaptureFull(ctx context.Context, fd int) (ScreenCapture, error)
 	return capture, err
 }
 
+// ScreenBounds reads the logical desktop size from the Shell hosting the bridge.
+func (c *Client) ScreenBounds(ctx context.Context) (image.Rectangle, error) {
+	c.mu.Lock()
+	shell := c.shell
+	c.mu.Unlock()
+	if shell == nil {
+		return image.Rectangle{}, ErrUnavailable
+	}
+	ctx, cancel := contextutil.WithTimeoutFallback(ctx, 5*time.Second)
+	defer cancel()
+	var v dbus.Variant
+	if err := shell.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, "org.gnome.Shell.Introspect", "ScreenSize").Store(&v); err != nil {
+		return image.Rectangle{}, err
+	}
+	var size struct{ Width, Height int32 }
+	if v.Signature().String() != "(ii)" || v.Store(&size) != nil || size.Width <= 0 || size.Height <= 0 {
+		return image.Rectangle{}, fmt.Errorf("gnome bridge: invalid Shell screen size")
+	}
+	return image.Rect(0, 0, int(size.Width), int(size.Height)), nil
+}
+
 // CaptureRegion writes a PNG of rect into fd. Coordinates use GNOME's global
 // logical screen coordinate space, the same space used by window geometry and
 // public screen operations. It returns the logical and physical capture
@@ -745,6 +770,7 @@ func (c *Client) Close() error {
 	conn := c.conn
 	c.conn = nil
 	c.obj = nil
+	c.shell = nil
 	done := c.closeDone
 	c.mu.Unlock()
 	var err error

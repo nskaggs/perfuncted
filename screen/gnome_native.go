@@ -71,12 +71,7 @@ func (b *GnomeNativeScreenBackend) Grab(ctx context.Context, rect image.Rectangl
 			img = nil // Never expose pixels after a failed transport teardown.
 		}
 	}()
-	var capture gnomebridge.ScreenCapture
-	if rect.Empty() {
-		capture, err = b.bridge.CaptureFull(ctx, int(f.Fd()))
-	} else {
-		capture, err = b.bridge.CaptureRegion(ctx, int(f.Fd()), rect)
-	}
+	capture, err := b.capturePNG(ctx, int(f.Fd()), rect)
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +92,25 @@ func (b *GnomeNativeScreenBackend) Grab(ctx context.Context, rect image.Rectangl
 		return nil, fmt.Errorf("screen/gnome-native: decode PNG: %w", err)
 	}
 	return normalizeGnomeCapture(ctx, img, capture)
+}
+
+func (b *GnomeNativeScreenBackend) capturePNG(ctx context.Context, fd int, rect image.Rectangle) (gnomebridge.ScreenCapture, error) {
+	if rect.Empty() {
+		return b.bridge.CaptureFull(ctx, fd)
+	}
+	// Shell can pad off-screen pixels with transparency while reporting the
+	// entire requested geometry, so the PNG dimensions alone cannot prove coverage.
+	bounds, err := b.bridge.ScreenBounds(ctx)
+	if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
+		return gnomebridge.ScreenCapture{}, ctxErr
+	}
+	if err != nil {
+		return gnomebridge.ScreenCapture{}, fmt.Errorf("screen/gnome-native: read desktop bounds: %w: %w", find.ErrUnverifiedCaptureGeometry, err)
+	}
+	if !rect.In(bounds) {
+		return gnomebridge.ScreenCapture{}, fmt.Errorf("screen/gnome-native: region %v outside desktop %v: %w", rect, bounds, find.ErrUnverifiedCaptureGeometry)
+	}
+	return b.bridge.CaptureRegion(ctx, fd, rect)
 }
 
 func checkGnomeCapturedRegion(capture gnomebridge.ScreenCapture, rect image.Rectangle) error {

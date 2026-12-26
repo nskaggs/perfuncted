@@ -10,7 +10,6 @@ import (
 	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/capturepng"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
-	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
 	"github.com/nskaggs/perfuncted/v2/internal/shmutil"
 )
 
@@ -78,12 +77,7 @@ func (b *GnomeNativeScreenBackend) captureNativeRegion(ctx context.Context, rect
 			result = Capture{}
 		}
 	}()
-	var captured gnomebridge.ScreenCapture
-	if rect.Empty() {
-		captured, err = b.bridge.CaptureFull(ctx, int(file.Fd()))
-	} else {
-		captured, err = b.bridge.CaptureRegion(ctx, int(file.Fd()), rect)
-	}
+	captured, err := b.capturePNG(ctx, int(file.Fd()), rect)
 	if err != nil {
 		return result, err
 	}
