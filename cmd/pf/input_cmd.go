@@ -1014,6 +1014,11 @@ func inputHotkeyCmd(openObserver sessionOpener) *cobra.Command {
 // streamInputObservation owns the single consumer of a bounded subscription.
 // It neither registers input hooks nor changes Session/capability ownership.
 func streamInputObservation(ctx context.Context, sub input.ObservationSubscription, out io.Writer) error {
+	out, release, openErr := cancellableOutput(ctx, out)
+	if openErr != nil {
+		return openErr
+	}
+	defer release()
 	encoder := newCLIJSONEncoder(out)
 	for {
 		select {

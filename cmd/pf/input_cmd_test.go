@@ -701,6 +701,13 @@ type cliFailedWriter struct{ err error }
 func (w cliFailedWriter) Write([]byte) (int, error) { return 0, w.err }
 
 func TestInputHotkeyStreamContract(t *testing.T) {
+	t.Run("blocked-output", func(t *testing.T) {
+		events := make(chan input.ObservationEvent, 1)
+		events <- input.ObservationEvent{Kind: "hotkey", ID: "F8", Transition: "press"}
+		checkFullPipeCancellation(t, func(ctx context.Context, out io.Writer) error {
+			return streamInputObservation(ctx, &cliObservationSub{events: events}, out)
+		})
+	})
 	t.Run("cancel", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()

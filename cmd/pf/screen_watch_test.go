@@ -529,19 +529,6 @@ func TestScreenWatchPixelsReportPublishedScaleForNormalizedGnomeFrame(t *testing
 func TestCommandCancellationInterruptsFullPipe(t *testing.T) {
 	for _, mode := range []string{"hash", "changes", "window", "latest", "get", "selection", "events", "script"} {
 		t.Run(mode, func(t *testing.T) {
-			r, w, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer r.Close()
-			defer w.Close()
-			size, err := unix.FcntlInt(r.Fd(), unix.F_GETPIPE_SZ, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err = w.Write(make([]byte, size)); err != nil {
-				t.Fatal(err)
-			}
 			open := func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(&pftest.Screenshotter{Width: 2, Height: 2}, nil, &pftest.Manager{}, nil), nil
 			}
@@ -571,29 +558,49 @@ func TestCommandCancellationInterruptsFullPipe(t *testing.T) {
 				args = append(args, "--changes", "--include-pixels")
 			}
 			cmd.SetArgs(args)
-			cmd.SetOut(w)
 			cmd.SilenceUsage = true
 			cmd.SilenceErrors = true
-			ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
-			defer cancel()
-			result := make(chan error, 1)
-			go func() { result <- cmd.ExecuteContext(ctx) }()
-			select {
-			case err := <-result:
-				if !errors.Is(err, os.ErrDeadlineExceeded) || ctx.Err() == nil {
-					t.Fatalf("blocked output: %v", err)
-				}
-			case <-time.After(3 * time.Second):
-				_ = r.Close()
-				t.Fatal("cancellation did not interrupt blocked output", <-result)
-			}
-			if _, err := io.CopyN(io.Discard, r, int64(size)); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := w.Write([]byte("x")); err != nil {
-				t.Fatal("caller pipe changed", err)
-			}
+			checkFullPipeCancellation(t, func(ctx context.Context, out io.Writer) error {
+				cmd.SetOut(out)
+				return cmd.ExecuteContext(ctx)
+			})
 		})
+	}
+}
+
+func checkFullPipeCancellation(t *testing.T, run func(context.Context, io.Writer) error) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	size, err := unix.FcntlInt(r.Fd(), unix.F_GETPIPE_SZ, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.Write(make([]byte, size)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- run(ctx, w) }()
+	select {
+	case err := <-result:
+		if !errors.Is(err, os.ErrDeadlineExceeded) || ctx.Err() == nil {
+			t.Fatalf("blocked output: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		_ = r.Close()
+		t.Fatal("cancellation did not interrupt blocked output", <-result)
+	}
+	if _, err := io.CopyN(io.Discard, r, int64(size)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("x")); err != nil {
+		t.Fatal("caller pipe changed", err)
 	}
 }
 
