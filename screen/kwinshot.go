@@ -22,6 +22,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/internal/capturepng"
+	"github.com/nskaggs/perfuncted/v2/internal/compositor"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
@@ -85,35 +86,13 @@ func (b *KWinShotBackend) CaptureWindowFrame(ctx context.Context, owner, id stri
 		return nil, ErrKWinWindowFrameUnsupported
 	}
 	transport, ok := b.transport.(kwinWindowTransport)
-	if !ok || !validKWinWindowUUID(id) {
+	if !ok || !compositor.ValidKWinWindowUUID(id) {
 		return nil, ErrKWinWindowFrameUnsupported
 	}
 	if err := validateKWinRect(frame); err != nil {
 		return nil, errors.Join(ErrKWinWindowFrameUnsupported, err)
 	}
 	return transport.CaptureWindow(contextutil.Default(ctx), id, frame)
-}
-
-func validKWinWindowUUID(id string) bool {
-	if len(id) == 38 && id[0] == '{' && id[37] == '}' {
-		id = id[1:37]
-	}
-	if len(id) != 36 || id == "00000000-0000-0000-0000-000000000000" {
-		return false
-	}
-	for i, c := range []byte(id) {
-		switch i {
-		case 8, 13, 18, 23:
-			if c != '-' {
-				return false
-			}
-		default:
-			if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 type kwinDBusTransport struct {

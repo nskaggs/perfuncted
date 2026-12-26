@@ -7,6 +7,8 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/nskaggs/perfuncted/v2/internal/compositor"
 )
 
 // Match describes a window selection predicate.
@@ -25,7 +27,8 @@ type Match struct {
 	// PID matches the owning process ID.
 	PID *int32
 	// ID matches the backend numeric identifier.
-	ID *uint64
+	ID       *uint64
+	NativeID string `json:",omitempty"`
 	// Active matches the focused state when non-nil.
 	Active *bool
 	// Minimized matches the minimized state when non-nil.
@@ -59,6 +62,7 @@ type matchCacheKey struct {
 	HasPID        bool
 	ID            uint64
 	HasID         bool
+	NativeID      string
 	Active        bool
 	HasActive     bool
 	Minimized     bool
@@ -167,7 +171,10 @@ func (m Match) matches(info Info, titleContainsLower string) bool { //nolint:goc
 	if m.PID != nil && info.PID != *m.PID {
 		return false
 	}
-	if m.ID != nil && info.ID != *m.ID {
+	if m.ID != nil && (m.NativeID != "" || info.ID == 0 || info.ID != *m.ID) {
+		return false
+	}
+	if m.NativeID != "" && info.NativeID != m.NativeID {
 		return false
 	}
 	if m.Active != nil && info.Active != *m.Active {
@@ -195,6 +202,7 @@ func matchCacheKeyFromMatch(m Match) matchCacheKey {
 		TitleExact:    m.TitleExact,
 		AppID:         m.AppID,
 		Class:         m.Class,
+		NativeID:      m.NativeID,
 		VisibleOnly:   m.VisibleOnly,
 	}
 	if m.PID != nil {
@@ -247,6 +255,9 @@ func (m Match) String() string {
 	}
 	if m.ID != nil {
 		parts = append(parts, fmt.Sprintf("id=%d", *m.ID))
+	}
+	if m.NativeID != "" {
+		parts = append(parts, "id="+m.NativeID)
 	}
 	if m.Active != nil {
 		parts = append(parts, fmt.Sprintf("active=%t", *m.Active))
@@ -347,7 +358,18 @@ func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 				return Match{}, err
 			}
 		case "id":
-			v, err := strconv.ParseUint(val, 10, 64)
+			if len(val) == 38 && compositor.ValidKWinWindowUUID(val) {
+				if m.NativeID != "" && m.NativeID != val {
+					return Match{}, fmt.Errorf("window: conflicting window ID selectors: %w", ErrInvalidArgument)
+				}
+				m.NativeID = val
+				continue
+			}
+			digits, base := val, 10
+			if strings.HasPrefix(val, "0x") || strings.HasPrefix(val, "0X") {
+				digits, base = val[2:], 16
+			}
+			v, err := strconv.ParseUint(digits, base, 64)
 			if err != nil {
 				return Match{}, fmt.Errorf("window: parse id %q: %w", val, err)
 			}
@@ -373,6 +395,9 @@ func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 		}
 	}
 	m.VisibleOnly = visible != nil && *visible
+	if err := m.Validate(); err != nil {
+		return Match{}, err
+	}
 	return m, nil
 }
 
@@ -595,6 +620,9 @@ func Title(title string) Match {
 // Validate reports invalid selector construction. A zero Match is valid and
 // matches every window; a blank title passed to Title is not a selector.
 func (m Match) Validate() error {
+	if m.ID != nil && (*m.ID == 0 || m.NativeID != "") {
+		return fmt.Errorf("window: expected one nonzero window ID: %w", ErrInvalidArgument)
+	}
 	if m.invalidTitle {
 		return fmt.Errorf("window: empty title selector: %w", ErrInvalidArgument)
 	}

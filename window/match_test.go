@@ -535,6 +535,47 @@ func TestParseMatchSpecRejectsConflictingIdentitySelectors(t *testing.T) {
 	}
 }
 
+func TestMatchListedWindowIDs(t *testing.T) {
+	isolatedCompiledMatchCache(t)
+	const first = "{a1234567-1234-4123-8123-123456789abc}"
+	const second = "{b1234567-1234-4123-8123-123456789abc}"
+	for _, tc := range []struct {
+		id          string
+		want, other Info
+	}{
+		{"0x1a", Info{ID: 26}, Info{ID: 1}},
+		{"010", Info{ID: 10}, Info{ID: 8}},
+		{first, Info{NativeID: first}, Info{NativeID: second}},
+		{second, Info{NativeID: second}, Info{NativeID: strings.ToUpper(second)}},
+	} {
+		m, err := ParseMatchSpec("active id=" + tc.id)
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		compiled := CompileMatch(m)
+		if compiled.Matches(tc.want) {
+			t.Errorf("%s ignored focus", m)
+		}
+		tc.want.Active, tc.other.Active = true, true
+		if !m.Matches(tc.want) || !compiled.Matches(tc.want) || compiled.Matches(tc.other) {
+			t.Errorf("wrong identity for %s: %s", tc.id, m)
+		}
+	}
+	if (Match{ID: uint64Ptr(0)}).Matches(Info{NativeID: first}) {
+		t.Error("zero matched a window without a numeric ID")
+	}
+	for _, spec := range []string{
+		"id=0", "id=0x0", "id=0x", "id=0x1_a", "id=0b11",
+		"id={00000000-0000-0000-0000-000000000000}", "id={z1234567-1234-4123-8123-123456789abc}",
+		"id=" + first + " id=" + second, "id=7 id=" + first, "id=" + first + " id=7",
+	} {
+		if _, err := ParseMatchSpec(spec); err == nil {
+			t.Errorf("accepted %q", spec)
+		}
+	}
+}
+
 func TestParseMatchSpecRejectsConflictingStateSelectors(t *testing.T) {
 	for _, spec := range []string{
 		"active state:-active",
