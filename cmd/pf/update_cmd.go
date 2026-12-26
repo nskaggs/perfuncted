@@ -17,7 +17,7 @@ func updateCommand(run func(context.Context, io.Writer, string, string, bool) er
 	cmd := &cobra.Command{
 		Use:   "update",
 		Short: "Check for and explicitly install the latest verified stable standalone release",
-		Long:  "Update an official standalone release installed at ~/.local/bin/pf. Only this command contacts GitHub; ordinary commands never check or install updates. Package-managed installations must use their original installation method.",
+		Long:  "Update an official standalone release installed at ~/.local/bin/pf. Package-managed installations must use their original installation method.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return run(cmd.Context(), cmd.OutOrStdout(), reportedVersion(), builtBy, check)

@@ -42,7 +42,8 @@ pf update            # Verify and install the latest stable release
 
 Self-updating is limited to user-owned official binaries at `~/.local/bin/pf`.
 Updates authenticate the official GitHub release archive before replacing the
-executable. There are no automatic update checks, timers, or background services.
+executable. Interactive `pf version` checks GitHub at most once a day. Set
+`PF_NO_UPDATE_CHECK=1` to disable it. There are no timers or background services.
 For other installation methods, upgrade using the original method.
 
 

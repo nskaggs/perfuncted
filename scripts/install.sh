@@ -334,7 +334,11 @@ check_destination
 mv -fT -- "$staged" "$pinned_dir/pf" || die "cannot install pf"
 staged=''
 
-printf 'Installed pf %s to %s/pf\nUser installs at ~/.local/bin/pf (v2.3.0+) can upgrade with "pf update".\n' "${version#v}" "$install_dir"
+printf 'Installed pf %s to %s/pf\n' "${version#v}" "$install_dir"
+if [ "$standard" = yes ] && [ "$(id -u)" != 0 ] \
+  && [ "$(printf '%s\n' v2.3.0 "$version" | LC_ALL=C sort -V | tail -1)" = "$version" ]; then
+  printf '%s\n' 'To upgrade later, run `pf update`.'
+fi
 case :${PATH:-}: in
   *:"$install_dir":*) ;;
   *) printf 'Add %s to PATH to run pf directly.\n' "$install_dir" ;;

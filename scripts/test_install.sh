@@ -74,7 +74,7 @@ MOCK
 chmod 755 "$tmp/mockbin/uname" "$tmp/mockbin/curl" "$tmp/mockbin/gh"
 
 make_fixture() {
-  local arch fixture_bin archive
+  local arch fixture_bin archive version=${1:-1.3.1}
   mkdir -p "$tmp/archive"
   : > "$tmp/releases/checksums.txt"
   for arch in amd64 arm64; do
@@ -86,11 +86,11 @@ make_fixture() {
 if [ -n "\${TEST_PUBLISH_DIRECTORY:-}" ]; then
   mkdir -- "\$TEST_PUBLISH_DIRECTORY" || exit 1
 fi
-printf 'pf %s\\n' "${TEST_BINARY_VERSION:-1.3.1}"
+printf 'pf %s\\n' "${TEST_BINARY_VERSION:-$version}"
 exit "${TEST_BINARY_EXIT:-0}"
 EOF
     chmod 755 "$fixture_bin"
-    archive="perfuncted_1.3.1_linux_${arch}.tar.gz"
+    archive="perfuncted_${version}_linux_${arch}.tar.gz"
     tar -C "$tmp/archive" -czf "$tmp/releases/$archive" pf
     (cd "$tmp/releases" && sha256sum "$archive") >> "$tmp/releases/checksums.txt"
   done
@@ -171,6 +171,18 @@ mkdir -p -m 0755 "$tmp/home with spaces"
 env PATH="$tmp/mockbin:$PATH" TEST_RELEASE_ROOT="$tmp/releases" \
   HOME="$tmp/home with spaces" PF_VERSION=v1.3.1 sh "$installer" >"$tmp/stdout"
 check_version "$tmp/home with spaces/.local/bin"
+if grep -Fq 'pf update' "$tmp/stdout"; then fail 'hint on pre-updater release'; fi
+make_fixture 2.3.0
+run_installer env PF_VERSION=v2.3.0 >"$tmp/stdout"
+if grep -Fq 'pf update' "$tmp/stdout"; then fail 'hint on custom path'; fi
+env PATH="$tmp/mockbin:$PATH" TEST_RELEASE_ROOT="$tmp/releases" \
+  HOME="$tmp/home with spaces" PF_VERSION=v2.3.0 sh "$installer" >"$tmp/stdout"
+if [ "$(id -u)" = 0 ]; then
+  if grep -Fq 'pf update' "$tmp/stdout"; then fail 'hint on root install'; fi
+else
+  grep -Fxq 'To upgrade later, run `pf update`.' "$tmp/stdout" || fail 'missing upgrade hint'
+fi
+make_fixture
 printf 'PASS: default user-local installation with spaces in HOME\n'
 env PATH="$tmp/mockbin:$PATH" TEST_RELEASE_ROOT="$tmp/releases" \
   HOME="$tmp/home with spaces///" PF_VERSION=v1.3.1 sh "$installer" >"$tmp/stdout"

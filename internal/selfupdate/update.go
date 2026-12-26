@@ -293,22 +293,28 @@ func Run(ctx context.Context, out io.Writer, current, builtBy string, check bool
 	return updateLatest(ctx, out, httpClient(), current, target, dir)
 }
 
-func checkLatest(ctx context.Context, out io.Writer, client *http.Client, current string, canUpdate bool) error {
+func availableRelease(ctx context.Context, client *http.Client, current string) (tag string, newer bool, err error) {
 	r, err := latest(ctx, client)
+	if err != nil || semver.Compare(r.Tag, current) <= 0 {
+		return r.Tag, false, err
+	}
+	_, err = r.updateAsset(runtime.GOARCH)
+	return r.Tag, err == nil, err
+}
+
+func checkLatest(ctx context.Context, out io.Writer, client *http.Client, current string, canUpdate bool) error {
+	tag, newer, err := availableRelease(ctx, client, current)
 	if err != nil {
 		return err
 	}
-	if semver.Compare(r.Tag, current) > 0 {
-		if _, err = r.updateAsset(runtime.GOARCH); err != nil {
-			return err
-		}
+	if newer {
 		hint := ""
 		if canUpdate {
 			hint = ". Run 'pf update' to upgrade."
 		}
-		_, err = fmt.Fprintf(out, "pf %s is available (installed %s)%s\n", r.Tag, current, hint)
+		_, err = fmt.Fprintf(out, "pf %s is available (installed %s)%s\n", tag, current, hint)
 	} else {
-		_, err = fmt.Fprintf(out, "pf %s is up to date (latest %s)\n", current, r.Tag)
+		_, err = fmt.Fprintf(out, "pf %s is up to date (latest %s)\n", current, tag)
 	}
 	return err
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/clipboard"
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/selfupdate"
 )
 
 var (
@@ -476,6 +477,7 @@ func runWithFactory(
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
+		selfupdate.Notify(ctx, reportedVersion(), builtBy)
 		return 0
 	}
 	ctx = contextutil.Default(ctx)
