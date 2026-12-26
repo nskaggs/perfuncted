@@ -270,10 +270,10 @@ func Run(ctx context.Context, out io.Writer, current, builtBy string, check bool
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	if check {
-		return checkLatest(ctx, out, httpClient(), current)
-	}
 	target, err := Target(builtBy)
+	if check {
+		return checkLatest(ctx, out, httpClient(), current, err == nil)
+	}
 	if err != nil {
 		return err
 	}
@@ -293,7 +293,7 @@ func Run(ctx context.Context, out io.Writer, current, builtBy string, check bool
 	return updateLatest(ctx, out, httpClient(), current, target, dir)
 }
 
-func checkLatest(ctx context.Context, out io.Writer, client *http.Client, current string) error {
+func checkLatest(ctx context.Context, out io.Writer, client *http.Client, current string, canUpdate bool) error {
 	r, err := latest(ctx, client)
 	if err != nil {
 		return err
@@ -302,7 +302,11 @@ func checkLatest(ctx context.Context, out io.Writer, client *http.Client, curren
 		if _, err = r.updateAsset(runtime.GOARCH); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(out, "pf %s is available (installed %s)\n", r.Tag, current)
+		hint := ""
+		if canUpdate {
+			hint = ". Run 'pf update' to upgrade."
+		}
+		_, err = fmt.Fprintf(out, "pf %s is available (installed %s)%s\n", r.Tag, current, hint)
 	} else {
 		_, err = fmt.Fprintf(out, "pf %s is up to date (latest %s)\n", current, r.Tag)
 	}

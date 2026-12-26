@@ -118,7 +118,7 @@ func TestCheckRejectsIncompleteAssets(t *testing.T) {
 			return response([]byte(body)), nil
 		})}
 		var out bytes.Buffer
-		if err := checkLatest(t.Context(), &out, client, "v2.2.0"); err == nil || out.Len() != 0 {
+		if err := checkLatest(t.Context(), &out, client, "v2.2.0", true); err == nil || out.Len() != 0 {
 			t.Fatalf("advertised incomplete update: %q %v", out.String(), err)
 		}
 	}
@@ -136,10 +136,18 @@ func TestCheckOnlyAndNoDowngrade(t *testing.T) {
 			}
 			return response(releaseMetadata(t, latestTag)), nil
 		})}
-		if err := checkLatest(t.Context(), &out, client, current); err != nil || calls != 1 || !strings.Contains(out.String(), latestTag) {
+		if err := checkLatest(t.Context(), &out, client, current, true); err != nil || calls != 1 || !strings.Contains(out.String(), latestTag) {
 			t.Fatalf("check latest %s: %v %s", latestTag, err, out.String())
 		}
-		if latestTag != "v3.0.0" {
+		if strings.Contains(out.String(), "pf update") != (latestTag == "v3.0.0") {
+			t.Fatalf("unexpected upgrade hint: %q", out.String())
+		}
+		if latestTag == "v3.0.0" {
+			out.Reset()
+			if err := checkLatest(t.Context(), &out, client, current, false); err != nil || out.String() != "pf v3.0.0 is available (installed v2.3.0)\n" {
+				t.Fatalf("unsupported installation: %q %v", out.String(), err)
+			}
+		} else {
 			out.Reset()
 			if err := updateLatest(t.Context(), &out, client, current, filepath.Join(t.TempDir(), "pf"), nil); err != nil || calls != 2 {
 				t.Fatalf("attempted non-upgrade %s: %v", latestTag, err)
