@@ -37,13 +37,23 @@ func EncodePNG(ctx context.Context, dst io.Writer, img image.Image) error {
 	return contextutil.ErrorWithCause(ctx)
 }
 
+// CreateTempBeside stages a capture or its metadata in the directory used
+// by rename. Preserve symlink/.. components for the kernel to resolve.
+func CreateTempBeside(path, pattern string) (*os.File, error) {
+	dir, _ := filepath.Split(path)
+	if dir == "" {
+		dir = "."
+	}
+	return os.CreateTemp(dir, pattern)
+}
+
 // WritePNG stages a validated image in the destination directory. An optional
 // authorization check runs immediately before publishing the complete file.
 func WritePNG(ctx context.Context, path string, img image.Image, checkPublish func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".perfuncted-png-*")
+	file, err := CreateTempBeside(path, ".perfuncted-png-*")
 	if err != nil {
 		var pathErr *os.PathError
 		if errors.As(err, &pathErr) {

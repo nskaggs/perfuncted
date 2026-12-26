@@ -224,12 +224,7 @@ func sameOutputPath(left, right string) bool {
 	if left == "" || right == "" || left == "-" || right == "-" {
 		return false
 	}
-	leftAbs, leftErr := filepath.Abs(left)
-	rightAbs, rightErr := filepath.Abs(right)
-	if leftErr == nil && rightErr == nil && leftAbs == rightAbs {
-		return true
-	}
-	if sameFile(left, right) {
+	if left == right || sameFile(left, right) {
 		return true
 	}
 	// An atomic rename publishes into a directory entry. Two names may
@@ -245,7 +240,16 @@ func sameOutputPath(left, right string) bool {
 	if rightDir == "" {
 		rightDir = "."
 	}
-	return sameFile(leftDir, rightDir)
+	// Resolve the original parents before cleaning any symlink/.. pairs.
+	leftInfo, leftErr := os.Stat(leftDir)
+	rightInfo, rightErr := os.Stat(rightDir)
+	if leftErr == nil && rightErr == nil {
+		return os.SameFile(leftInfo, rightInfo)
+	}
+	// Preserve conservative collision detection for unavailable parents.
+	leftAbs, leftErr := filepath.Abs(left)
+	rightAbs, rightErr := filepath.Abs(right)
+	return leftErr == nil && rightErr == nil && leftAbs == rightAbs
 }
 
 func sameFile(left, right string) bool {
@@ -261,7 +265,7 @@ func writeCaptureMetadata(ctx context.Context, capture any, path string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".perfuncted-capture-*.json")
+	file, err := captureutil.CreateTempBeside(path, ".perfuncted-capture-*.json")
 	if err != nil {
 		return fmt.Errorf("create metadata %q: %w", path, err)
 	}

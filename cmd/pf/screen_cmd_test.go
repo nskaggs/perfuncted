@@ -951,8 +951,27 @@ func TestScreenshotCancellationInterruptsFullPipe(t *testing.T) {
 
 func TestScreenGrabWindowWritesPNGAndSeparateMetadata(t *testing.T) {
 	dir := t.TempDir()
-	imagePath := filepath.Join(dir, "window.png")
-	metadataPath := filepath.Join(dir, "window.json")
+	// The kernel resolves .. from the symlink target. Cleaning this path
+	// before staging either file would select the nonexistent dir/results.
+	child := filepath.Join(dir, "real", "child")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "real", "results"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(child, alias); err != nil {
+		t.Fatal(err)
+	}
+	imagePath := alias + "/../results/window.png"
+	metadataPath := alias + "/../results/window.json"
+	if !sameOutputPath(imagePath, filepath.Join(dir, "real", "results", "window.png")) {
+		t.Fatal("missed the same destination through a symlink and ..")
+	}
+	if sameOutputPath(alias+"/../window.png", filepath.Join(dir, "window.png")) {
+		t.Fatal("distinct destinations treated as the same after cleaning")
+	}
 	info := window.Info{NativeID: "editor", Title: "Editor", AppID: "org.example.Editor", PID: 42, X: 10, Y: 20, W: 24, H: 12}
 	windows := []window.Info{info}
 	mgr := &pftest.Manager{Lists: [][]window.Info{windows, windows, windows}}
