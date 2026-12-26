@@ -125,10 +125,8 @@ func (v *chk) WindowExists(ctx context.Context, pf *perfuncted.Session, pattern 
 // WindowAbsent asserts no window matching pattern is currently visible.
 func (v *chk) WindowAbsent(ctx context.Context, pf *perfuncted.Session, pattern string) {
 	v.t.Helper()
-	_, err := findWindowInfo(pf, ctx, pattern)
-	if err == nil {
-		v.t.Errorf("WindowAbsent: window %q still visible", pattern)
-	}
+	_, err := findWindowHandle(pf, ctx, pattern)
+	v.ErrorIs(err, window.ErrWindowNotFound, "window absent: "+pattern)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -548,14 +546,17 @@ func TestWindowClose_VerifiedGoneFromList(t *testing.T) {
 	_, err = waitForWindow(s.pf, docName, 30*time.Second)
 	v.NoError(err, "wait for editor window")
 
-	// Confirm window is visible before closing.
-	v.WindowExists(ctx, s.pf, docName)
+	// Cancel after discovery so the check exercises Activate itself.
+	target, err := findWindowHandle(s.pf, ctx, docName)
+	v.NoError(err, "find editor")
+	canceled, stop := context.WithCancel(ctx)
+	stop()
+	v.ErrorIs(target.WithContext(canceled).Activate(), context.Canceled, "canceled activation")
 
 	// Close the unmodified window — no save dialog is expected.
-	v.NoError(activateWindow(s.pf, ctx, docName), "activate before close")
+	v.NoError(target.WithContext(ctx).Activate(), "activate before close")
 	time.Sleep(300 * time.Millisecond)
-	target, err := closeWindow(s.pf, ctx, docName)
-	v.NoError(err, "close window")
+	v.NoError(target.WithContext(ctx).Close(), "close window")
 
 	// Wait until the window manager reports the window is gone.
 	v.NoError(
@@ -563,7 +564,7 @@ func TestWindowClose_VerifiedGoneFromList(t *testing.T) {
 		"wait for window close",
 	)
 
-	// Final confirmation: FindByTitle must now return an error.
+	// Independently confirm that the title is absent.
 	v.WindowAbsent(ctx, s.pf, docName)
 }
 

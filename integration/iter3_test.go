@@ -30,14 +30,9 @@ import (
 // 1. Error path coverage
 // ─────────────────────────────────────────────────────────────────────────────
 
-// TestErrorPath_WaitForFn_Timeout verifies that WaitForFn returns a non-nil
-// error when the predicate never satisfies within the deadline.
 func TestErrorPath_WaitForFn_Timeout(t *testing.T) {
 	s := mustSuite(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-
-	screenW, screenH, err := s.pf.Screen().WithContext(ctx).Resolution()
+	screenW, screenH, err := s.pf.Screen().WithContext(t.Context()).Resolution()
 	if err != nil {
 		t.Skipf("screen resolution unavailable: %v", err)
 	}
@@ -45,12 +40,16 @@ func TestErrorPath_WaitForFn_Timeout(t *testing.T) {
 		t.Skipf("screen resolution returned invalid size %dx%d", screenW, screenH)
 	}
 
-	rect := image.Rect(0, 0, 10, 10)
+	rect := image.Rect(0, 0, min(screenW, 10), min(screenH, 10))
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	called := false
 	_, err = s.pf.Screen().WithContext(ctx).WaitForFn(rect, func(_ context.Context, _ image.Image) bool {
+		called = true
 		return false // never satisfies
 	}, 50*time.Millisecond)
-	if err == nil {
-		t.Fatal("WaitForFn: expected timeout error when predicate never satisfies, got nil")
+	if !called || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitForFn: predicate called=%t, want deadline exceeded, got %v", called, err)
 	}
 }
 
@@ -63,41 +62,38 @@ func TestErrorPath_WaitForFn_AlreadyCancelled(t *testing.T) {
 
 	rect := image.Rect(0, 0, 10, 10)
 	_, err := s.pf.Screen().WithContext(ctx).WaitForFn(rect, func(_ context.Context, _ image.Image) bool {
+		t.Error("predicate ran after cancellation")
 		return false
 	}, 50*time.Millisecond)
-	if err == nil {
-		t.Fatal("WaitForFn: expected error with pre-cancelled context, got nil")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitForFn: want cancellation, got %v", err)
 	}
 }
 
-// TestErrorPath_FindByTitle_EmptyPattern verifies that FindByTitle with an
-// empty string does not panic and either returns ErrWindowNotFound or a
-// valid (possibly best-matching) window.
-func TestErrorPath_FindByTitle_EmptyPattern(t *testing.T) {
+func TestWindowFind_Unfiltered(t *testing.T) {
 	s := mustSuite(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	info, err := findWindowInfo(s.pf, ctx, "")
-	if err != nil {
-		if !errors.Is(err, window.ErrWindowNotFound) {
-			t.Logf("FindByTitle(\"\") returned non-ErrWindowNotFound error (acceptable): %v", err)
+	// The desktop may contain zero, one or several windows.
+	w, err := s.pf.Windows().WithContext(ctx).Find(window.Match{})
+	if err == nil {
+		if w == nil || w.ID().String() == "" {
+			t.Fatal("unfiltered Find returned no window identity")
 		}
-		return
+	} else if !errors.Is(err, window.ErrWindowNotFound) && !errors.Is(err, window.ErrWindowAmbiguous) {
+		t.Fatalf("unfiltered Find: %v", err)
 	}
-	t.Logf("FindByTitle(\"\") returned window %q (compositor matched by prefix)", info.Title)
 }
 
-// TestErrorPath_ContextCancelledWindowActivate verifies that Activate returns
-// a non-nil error when the context is cancelled before the call.
-func TestErrorPath_ContextCancelledWindowActivate(t *testing.T) {
+func TestErrorPath_ContextCancelledWindowLookup(t *testing.T) {
 	s := mustSuite(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := activateWindow(s.pf, ctx, "xyzzy-never-exists-cancelled")
-	if err == nil {
-		t.Error("Activate: expected error with pre-cancelled context, got nil")
+	_, err := findWindowHandle(s.pf, ctx, "xyzzy-never-exists-cancelled")
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("window lookup: want cancellation, got %v", err)
 	}
 }
 
@@ -109,13 +105,13 @@ func TestErrorPath_ContextCancelledClipboardSet(t *testing.T) {
 	cancel()
 
 	err := s.pf.Clipboard().WithContext(ctx).Set("should not matter")
-	if err == nil {
-		t.Error("Clipboard.Set: expected error with pre-cancelled context, got nil")
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Clipboard.Set: want cancellation, got %v", err)
 	}
 }
 
 // TestErrorPath_WaitForChange_NeverChanges verifies that WaitForChange returns
-// a non-nil error when the screen does not change within a short deadline.
+// context.DeadlineExceeded when the screen does not change within a short deadline.
 func TestErrorPath_WaitForChange_NeverChanges(t *testing.T) {
 	s := mustSuite(t)
 
@@ -139,13 +135,13 @@ func TestErrorPath_WaitForChange_NeverChanges(t *testing.T) {
 	// The live desktop is only a capability probe here: cursor animation and
 	// compositor activity can legitimately change the captured region. Assert
 	// the negative WaitForChange contract with a stable fixture instead.
-	fixture := &constScreenshotter{img: image.NewRGBA(image.Rect(0, 0, 1, 1))}
+	fixture := &constScreenshotter{img: image.NewRGBA(rect)}
 	initial := find.PixelHash(fixture.img, nil)
 	waitCtx, waitCancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer waitCancel()
 	_, err = find.WaitForChange(waitCtx, fixture, rect, initial, 50*time.Millisecond, nil)
-	if err == nil {
-		t.Fatal("WaitForChange returned nil for an unchanged fixture")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitForChange: want deadline exceeded, got %v", err)
 	}
 }
 
@@ -685,8 +681,8 @@ func TestWaitForFn_TimeoutWithConstScreenshotter(t *testing.T) {
 	_, err := find.WaitForFn(ctx, sc, image.Rect(0, 0, 10, 10),
 		func(_ context.Context, _ image.Image) bool { return false },
 		30*time.Millisecond)
-	if err == nil {
-		t.Fatal("WaitForFn timeout: expected error when predicate never satisfies, got nil")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitForFn: want deadline exceeded, got %v", err)
 	}
 }
 
