@@ -789,7 +789,8 @@ const (
 	AccessibilityWaitDisabled AccessibilityWaitState = "disabled"
 	// AccessibilityWaitValueChanged succeeds when the matched node's accessible value changes.
 	AccessibilityWaitValueChanged AccessibilityWaitState = "value-changed"
-	AccessibilityWaitValueAtMax   AccessibilityWaitState = "value-at-max"
+	// AccessibilityWaitValueAtMax succeeds when the control reaches its reported maximum value.
+	AccessibilityWaitValueAtMax AccessibilityWaitState = "value-at-max"
 )
 
 // WaitForState waits for a scoped control state with an explicit positive

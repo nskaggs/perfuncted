@@ -36,7 +36,8 @@ const (
 	// X11 Composite pixmap, independent of overlapping desktop windows.
 	WindowCaptureBackgroundPixmap WindowCaptureMode = "background-window-pixmap"
 	// WindowCaptureKWinFrame reads the target frame from KWin ScreenShot2.
-	WindowCaptureKWinFrame    WindowCaptureMode = "background-kwin-frame"
+	WindowCaptureKWinFrame WindowCaptureMode = "background-kwin-frame"
+	// WindowCaptureSwayToplevel captures the window’s own pixels on Sway.
 	WindowCaptureSwayToplevel WindowCaptureMode = "background-sway-toplevel"
 )
 
