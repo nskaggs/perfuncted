@@ -874,13 +874,15 @@ func runEditorScenario(t *testing.T, s *suite, app appSpec) {
 		t.Fatalf("saved file %q is missing clipboard-pasted marker %q", saveFile, marker)
 	}
 
-	if err := resizeWindow(s.pf, ctx, app.winMatch, 800, 600); err != nil {
+	// A title change during shutdown must not count as window closure.
+	document = document.WithContext(ctx)
+	if err := document.Resize(800, 600); err != nil {
 		t.Fatalf("resize: %v", err)
 	}
-	if err := closeWindow(s.pf, ctx, app.winMatch); err != nil {
+	if err := document.Close(); err != nil {
 		t.Fatalf("close window: %v", err)
 	}
-	if err := waitForWindowClose(s.pf, app.winMatch, 30*time.Second); err != nil {
+	if err := document.WithTimeout(30 * time.Second).WaitClosed(); err != nil {
 		t.Fatalf("wait for window close: %v", err)
 	}
 }
@@ -1151,20 +1153,6 @@ func prepareEditorWindow(
 		return target.WithContext(ctx).Fullscreen()
 	}
 	return target.WithContext(ctx).Maximize()
-}
-
-func resizeWindow(
-	pf *perfuncted.Session,
-	ctx context.Context,
-	pattern string,
-	width int,
-	height int,
-) error {
-	target, err := findWindowHandle(pf, ctx, pattern)
-	if err != nil {
-		return err
-	}
-	return target.WithContext(ctx).Resize(width, height)
 }
 
 func listWindowInfos(
