@@ -587,20 +587,26 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 		if eventBuffer < 0 {
 			return fmt.Errorf("accessibility: --buffer must be nonnegative")
 		}
-		pf, err := openAccessibilitySession(c.Context(), openPF)
+		ctx := c.Context()
+		out, closeOutput, err := cancellableOutput(ctx, c.OutOrStdout())
+		if err != nil {
+			return err
+		}
+		defer closeOutput()
+		pf, err := openAccessibilitySession(ctx, openPF)
 		if err != nil {
 			return err
 		}
 		defer pf.Close()
-		stream, err := pf.Accessibility().WithContext(c.Context()).Events(accessibility.EventOptions{Buffer: eventBuffer})
+		stream, err := pf.Accessibility().WithContext(ctx).Events(accessibility.EventOptions{Buffer: eventBuffer})
 		if err != nil {
 			return err
 		}
-		enc := newCLIJSONEncoder(c.OutOrStdout())
+		enc := newCLIJSONEncoder(out)
 		for {
 			select {
-			case <-c.Context().Done():
-				return c.Context().Err()
+			case <-ctx.Done():
+				return ctx.Err()
 			case event, ok := <-stream:
 				if !ok {
 					return nil
