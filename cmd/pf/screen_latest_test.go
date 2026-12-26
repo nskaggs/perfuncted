@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"io"
 	"os"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -18,14 +19,38 @@ import (
 	"github.com/nskaggs/perfuncted/v2/screen"
 )
 
-func TestLatestCommand(t *testing.T) {
-	for _, args := range [][]string{{}, {"--portal", ""}, {"--portal", "desktop"}, {"--portal", "monitor", "--name="}, {"--portal", "window", "--id", "5"}, {"--name", "x", "--duration=-1s"}, {"--window", "x"}, {"--id", "5", "--name", "x"}, {"--id", ""}, {"--id", "invalid"}, {"--id", "5", "--name="}} {
+func TestLatestRejectsInvalidOptionsBeforeOpening(t *testing.T) {
+	t.Setenv("SWAYSOCK", "")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-test")
+	t.Setenv("WAYLAND_SOCKET", "")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{}, "exactly one"},
+		{[]string{"--portal", ""}, "--portal must be"},
+		{[]string{"--portal", "desktop"}, "--portal must be"},
+		{[]string{"--portal", "monitor", "--name="}, "exactly one"},
+		{[]string{"--portal", "window", "--id", "5"}, "exactly one"},
+		{[]string{"--name", "x", "--duration=-1s"}, "--duration must"},
+		{[]string{"--window", "x"}, "unknown flag"},
+		{[]string{"--name="}, "--name must"},
+		{[]string{"--id", "5", "--name", "x"}, "exactly one"},
+		{[]string{"--id", ""}, "decimal"},
+		{[]string{"--id", "invalid"}, "decimal"},
+		{[]string{"--id", "5", "--name="}, "exactly one"},
+		{[]string{"--id", "5"}, "SWAYSOCK"},
+	} {
 		cmd := latestCmd(nil, nil, nil)
-		cmd.SetArgs(args)
-		if err := cmd.Execute(); err == nil {
-			t.Fatal(args)
+		cmd.SetArgs(tc.args)
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: got %v, want error containing %q", tc.args, err, tc.want)
 		}
 	}
+}
+
+func TestLatestCommand(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)

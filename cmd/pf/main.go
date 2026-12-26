@@ -895,6 +895,10 @@ func exactSwayWindowID(id string) bool {
 	if os.Getenv("SWAYSOCK") == "" || os.Getenv("WAYLAND_DISPLAY") == "" || os.Getenv("WAYLAND_SOCKET") != "" {
 		return false
 	}
+	return canonicalSwayWindowID(id)
+}
+
+func canonicalSwayWindowID(id string) bool {
 	native, err := strconv.ParseInt(id, 10, 64)
 	return err == nil && native > 0 && id == strconv.FormatInt(native, 10)
 }
