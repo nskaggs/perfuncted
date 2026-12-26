@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
+	"image/png"
 	"io"
 	"os"
 	"strings"
@@ -90,14 +92,40 @@ func TestLatestExpiryDuringPNG(t *testing.T) {
 }
 
 func TestLatestPortalRecord(t *testing.T) {
-	frame := perfuncted.LatestFrame{Backend: "portal-pipewire", Capture: screen.Capture{Image: image.NewRGBA(image.Rect(0, 0, 4, 3))}}
+	img := image.NewRGBA(image.Rect(0, 0, 4, 3))
+	img.SetRGBA(3, 1, color.RGBA{R: 123, A: 255})
+	frame := perfuncted.LatestFrame{Backend: "portal-pipewire", Capture: screen.Capture{Image: img}}
 	if _, err := describeLatest(frame, nil); err == nil {
 		t.Fatal("missing source accepted")
 	}
 	frame.Portal = &perfuncted.PortalFrameProvenance{SourceType: "window", PixelBounds: frame.Image.Bounds()}
-	got, err := describeLatest(frame, nil)
-	if err != nil || got.Portal != frame.Portal || got.Mapping != nil || got.Window != nil || got.Backend != frame.Backend {
-		t.Fatal(got, err)
+	for _, pixels := range []bool{false, true} {
+		var out bytes.Buffer
+		sent := false
+		err := writeLatest(t.Context(), &out, func(context.Context) (perfuncted.LatestFrame, error) {
+			if sent {
+				return perfuncted.LatestFrame{}, io.EOF
+			}
+			sent = true
+			return frame, nil
+		}, pixels)
+		line, end, ok := strings.Cut(out.String(), "\n")
+		if !errors.Is(err, io.EOF) || !ok || end != "" {
+			t.Fatal(err, out.String())
+		}
+		var got latestRecord
+		if err := json.Unmarshal([]byte(line), &got); err != nil || got.Portal == nil || *got.Portal != *frame.Portal || got.Backend != frame.Backend {
+			t.Fatal(line, err)
+		}
+		if strings.Contains(line, `"provenance":`) || strings.Contains(line, `"window":`) || strings.Contains(line, `"png_base64":`) != pixels {
+			t.Fatal(line)
+		}
+		if pixels {
+			decoded, err := png.Decode(bytes.NewReader(got.PNG))
+			if err != nil || decoded.Bounds() != img.Bounds() || color.RGBAModel.Convert(decoded.At(3, 1)) != img.At(3, 1) {
+				t.Fatal("portal pixels did not round trip", err)
+			}
+		}
 	}
 }
 
