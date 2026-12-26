@@ -219,7 +219,7 @@ func TestCanonicalWaitHashOutputFailureDoesNotReportSuccess(t *testing.T) {
 }
 
 func keyboardContractCommands(open sessionOpener) []*cobra.Command {
-	return []*cobra.Command{keyboardTextCmd(open, nil, func(context.Context, *perfuncted.Session) error { return nil }, false)}
+	return []*cobra.Command{keyboardTextCmd(open, nil, nil, func(context.Context, *perfuncted.Session) error { return nil }, false)}
 }
 
 func visualHashContractCommands(open sessionOpener) []*cobra.Command {

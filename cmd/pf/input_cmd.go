@@ -871,8 +871,7 @@ func inputCmd(
 	selectFile.Flags().BoolVar(&confirmFile, "confirm", true, "press final Enter to accept selection")
 	advanced.AddCommand(selectFile, keydown, keyup, mousedown, mouseup, x11OutputGestureCmd(openPF), inputSessionCmd(openPF))
 
-	cmd.AddCommand(move, click, drag,
-		keyboardTextCmd(openPF, openInputWindow, syncIf, true), location, scrollCmd(openPointer, cfg))
+	cmd.AddCommand(move, click, drag, location, scrollCmd(openPointer, cfg))
 
 	cmd.AddCommand(advanced)
 
@@ -1068,7 +1067,7 @@ func keyboardDelayContext(ctx context.Context, explicit bool, delay time.Duratio
 }
 
 // keyboardTextCmd shares validation, targeting, stdin and synchronization.
-func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, keys bool) *cobra.Command {
+func keyboardTextCmd(open, openWindow, lookup sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, keys bool) *cobra.Command {
 	name, short := "type", "Type literal text without changing the clipboard"
 	if keys {
 		name, short = "key", "Send interpreted key sequences (e.g. {ctrl+s})"
@@ -1076,19 +1075,19 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 	}
 	var stdin bool
 	var delay time.Duration
-	var title, id, expectedActive string
+	var title, id, expectedActive, expectedPointer string
 	cmd := &cobra.Command{
 		Use:   name + " <text>",
 		Short: short,
 		Long: short + ". Successful dispatch does not prove application acceptance. " +
-			"With --active or --expect-active, focus can change between the check and delivery. Guarded X11 pacing is between key units.",
+			"With guarded keys, focus can change between the check and delivery. Guarded X11 pacing is between key units.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := keyboardDelayContext(cmd.Context(), cmd.Flags().Changed("delay"), delay)
 			if err != nil {
 				return err
 			}
-			targeted, expected, err := keyboardTargetSelection(cmd, title, id, expectedActive)
+			targeted, expected, err := keyboardTargetSelection(cmd, title, id, expectedActive, expectedPointer)
 			if err != nil {
 				return err
 			}
@@ -1099,26 +1098,39 @@ func keyboardTextCmd(open, openWindow sessionOpener, syncIf func(context.Context
 			if !targeted {
 				return runUntargetedKeyboardText(ctx, open, syncIf, text, keys)
 			}
-			return runTargetedKeyboardText(ctx, openWindow, syncIf, title, id, text, keys, expected)
+			var selectPointer sessionOpener
+			if cmd.Flags().Changed("expect-pointer") {
+				if lookup == nil {
+					return fmt.Errorf("pointer selection unavailable: %w", perfuncted.ErrUnsupported)
+				}
+				selectPointer = lookup
+			}
+			return runTargetedKeyboardText(ctx, openWindow, syncIf, title, id, text, keys, expected, selectPointer)
 		},
 	}
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
 	cmd.Flags().DurationVar(&delay, "delay", 0, "keyboard pacing per key (X11 XTEST and wlroots, 0 to 1s; overrides environment default)")
 	addActiveWindowFlag(cmd.Flags(), nil)
+	if keys {
+		cmd.Flags().StringVar(&expectedPointer, "expect-pointer", "", "check window under-pointer --json before consent, then activate and guard focus (named keys and chords only)")
+	}
 	cmd.Flags().StringVar(&expectedActive, "expect-active", "", "require the identity from window active --json before dispatch, without requesting activation")
 	cmd.Flags().StringVar(&title, "window", "", "target an exact, unique window title")
 	cmd.Flags().StringVar(&id, "id", "", "target a unique stable window ID")
 	return cmd
 }
 
-func runTargetedKeyboardText(ctx context.Context, openWindow sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, title, id, text string, keys bool, expected *window.Info) error {
-	if keys {
-		if _, err := input.AtomicKeySequences(ctx, text); err != nil {
-			return err
-		}
-	}
+func runTargetedKeyboardText(ctx context.Context, openWindow sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, title, id, text string, keys bool, expected *window.Info, selectPointer sessionOpener) error {
 	if openWindow == nil {
 		return fmt.Errorf("targeted input requires window capability")
+	}
+	var pin window.Info
+	if keys {
+		var err error
+		pin, err = preflightTargetedKeys(ctx, text, selectPointer, expected)
+		if err != nil {
+			return err
+		}
 	}
 	startup := ctx
 	// --active and --expect-active both guard focus without activating a window.
@@ -1132,18 +1144,20 @@ func runTargetedKeyboardText(ctx context.Context, openWindow sessionOpener, sync
 		return err
 	}
 	defer pf.Close() //nolint:contextcheck // Session cleanup must outlive a canceled keyboard command.
-	if !guardFocus {
-		if err := dispatchKeyboardTextMode(ctx, pf, title, id, text, keys); err != nil {
-			return err
-		}
-	} else {
+	switch {
+	case selectPointer != nil:
+		err = dispatchPinnedKeys(pf.Windows().WithContext(ctx), pin, perfuncted.SendKeys(text)) //nolint:contextcheck // ResolveID carries the caller's scope into the handle.
+	case !guardFocus:
+		err = dispatchKeyboardTextMode(ctx, pf, title, id, text, keys)
+	default:
 		step := perfuncted.Type(text)
 		if keys {
 			step = perfuncted.SendKeys(text)
 		}
-		if err := dispatchActive(ctx, pf, expected, step); err != nil {
-			return err
-		}
+		err = dispatchActive(ctx, pf, expected, step)
+	}
+	if err != nil {
+		return err
 	}
 	if syncErr := syncIf(ctx, pf); syncErr != nil {
 		if guardedInput {
@@ -1381,10 +1395,17 @@ func keyboardTarget(cmd *cobra.Command, title, id string) (bool, error) {
 	return byTitle || byID, nil
 }
 
-func keyboardTargetSelection(cmd *cobra.Command, title, id, expectedActive string) (bool, *window.Info, error) {
+func keyboardTargetSelection(cmd *cobra.Command, title, id, expectedActive, expectedPointer string) (bool, *window.Info, error) {
 	targeted, err := keyboardTarget(cmd, title, id)
 	if err != nil {
 		return false, nil, err
+	}
+	if cmd.Flags().Changed("expect-pointer") {
+		if targeted || cmd.Flags().Changed("active") || cmd.Flags().Changed("expect-active") {
+			return false, nil, fmt.Errorf("choose --expect-pointer or another window selector")
+		}
+		info, parseErr := parseExpectedWindow(expectedPointer, false)
+		return true, &info, parseErr
 	}
 	if cmd.Flags().Changed("active") {
 		if targeted || cmd.Flags().Changed("expect-active") {
@@ -1398,20 +1419,24 @@ func keyboardTargetSelection(cmd *cobra.Command, title, id, expectedActive strin
 	if targeted {
 		return false, nil, fmt.Errorf("choose --expect-active or a window selector")
 	}
-	info, err := parseExpectedActive(expectedActive)
+	info, err := parseExpectedWindow(expectedActive, true)
 	if err != nil {
 		return false, nil, err
 	}
 	return true, &info, nil
 }
 
-// parseExpectedActive accepts identity metadata, never a title-only match.
-func parseExpectedActive(raw string) (window.Info, error) {
+// parseExpectedWindow accepts identity metadata, never a title-only match.
+func parseExpectedWindow(raw string, active bool) (window.Info, error) {
 	var expected window.Info
 	if len(raw) > 65536 || json.Unmarshal([]byte(raw), &expected) != nil ||
-		!expected.Active || strings.TrimSpace(expected.NativeID) == "" || expected.PID < 0 ||
+		(active && !expected.Active) || strings.TrimSpace(expected.NativeID) == "" || expected.PID < 0 ||
 		(expected.PID == 0 && expected.AppID == "" && expected.Class == "") {
-		return window.Info{}, fmt.Errorf("invalid expected active window identity: %w", window.ErrInvalidArgument)
+		kind := "pointer"
+		if active {
+			kind = "active"
+		}
+		return window.Info{}, fmt.Errorf("invalid expected %s window identity: %w", kind, window.ErrInvalidArgument)
 	}
 	return expected, nil
 }
@@ -1424,8 +1449,7 @@ func dispatchActive(ctx context.Context, pf *perfuncted.Session, expected *windo
 	info := target.CachedInfo()
 	// The JSON identity omits backend-private fields. DoActive binds the
 	// complete observed identity, including the KWin owner, for revalidation.
-	if expected != nil && (info.StableID() != expected.NativeID || info.PID != expected.PID || info.AppID != expected.AppID || info.Class != expected.Class ||
-		info.SessionID != expected.SessionID || info.Backend != expected.Backend || !info.Active) {
+	if expected != nil && (!matchesPublicWindow(info, *expected) || !info.Active) {
 		return fmt.Errorf("expected active window changed: %w", perfuncted.ErrWindowIdentityChanged)
 	}
 	return target.WithContext(ctx).DoActive(step) //nolint:contextcheck // The caller context is bound explicitly.

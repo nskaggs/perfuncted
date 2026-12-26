@@ -289,12 +289,16 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 		scoped.pointerInput = true
 		return openRequired(openPFFactory, &scoped, perfuncted.CapabilityInput)(ctx)
 	}
+	// The pointer must be sampled before a portal can move it.
+	lookup := func(ctx context.Context) (*perfuncted.Session, error) {
+		scoped := *cfg
+		scoped.inputBackend, scoped.rememberInputPermission = "", false
+		return openRequired(openPFFactory, &scoped, perfuncted.CapabilityWindows)(ctx)
+	}
 	switch {
-	case group == "key":
-		root.AddCommand(keyboardTextCmd(inputOpen, inputWindowOpen, inputCommandSync(cfg), true))
 	case group == "scroll":
 		root.AddCommand(scrollCmd(pointerOpen, cfg))
-	case group != "cursor" && isInputCommandGroup(group):
+	case group != "cursor" && group != "key" && isInputCommandGroup(group):
 		commands := inputCmd(inputOpen, cfg, inputWindowOpen, inputOutputOpen, inputDialogOpen, inputObserverOpen, pointerOpen)
 		for _, command := range commands.Commands() {
 			if command.Name() != "cursor" && (group == "" || group == command.Name()) {
@@ -303,8 +307,11 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 			}
 		}
 	}
+	add("key", func() *cobra.Command {
+		return keyboardTextCmd(inputOpen, inputWindowOpen, lookup, inputCommandSync(cfg), true)
+	})
 	add("type", func() *cobra.Command {
-		return keyboardTextCmd(inputOpen, inputWindowOpen, inputCommandSync(cfg), false)
+		return keyboardTextCmd(inputOpen, inputWindowOpen, nil, inputCommandSync(cfg), false)
 	})
 	add("paste", func() *cobra.Command {
 		return inputPasteCmd(openRequired(openPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityClipboard), cfg)
@@ -312,7 +319,11 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 	if name, ok := strings.CutPrefix(group, "window "); ok {
 		root.AddCommand(windowCmdForOperation(windowOpen, cfg, name))
 	}
-	add("window", func() *cobra.Command { return windowCmd(windowOpen, cfg) })
+	add("window", func() *cobra.Command {
+		cmd := windowCmd(windowOpen, cfg)
+		cmd.AddCommand(windowUnderPointerCmd(lookup))
+		return cmd
+	})
 	add("launch", func() *cobra.Command { return windowLaunchCmd(windowOpen, cfg, startWindowProcess) })
 	add("desktop", func() *cobra.Command { return desktopCmd(windowOpen) })
 	add("output", func() *cobra.Command { return outputCmd(outputOpen) })

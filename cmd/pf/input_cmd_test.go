@@ -923,7 +923,7 @@ func TestInputCLIRejectsMissingCapabilityAndFailedStdinWithoutAuthorization(t *t
 			cmd := inputCmd(open, nil)
 			args := tc.args
 			if args[0] == "type" {
-				cmd = keyboardTextCmd(open, nil, inputCommandSync(nil), false)
+				cmd = keyboardTextCmd(open, nil, nil, inputCommandSync(nil), false)
 				args = args[1:]
 			}
 			cmd.SilenceUsage = true
@@ -1462,7 +1462,7 @@ func TestKeyboardCommandsTargetAndPreflight(t *testing.T) {
 				opened++
 				return pftest.New(nil, inp, mgr, nil), nil
 			}
-			root := keyboardTextCmd(open, open, inputCommandSync(nil), tc.args[0] == "key")
+			root := keyboardTextCmd(open, open, nil, inputCommandSync(nil), tc.args[0] == "key")
 			root.SetArgs(tc.args[1:])
 			root.SilenceErrors = true
 			root.SilenceUsage = true
@@ -1650,7 +1650,7 @@ func TestClipboardSafeExpectedActiveIdentity(t *testing.T) {
 			inp := &pftest.Inputter{}
 			mgr := &pftest.Manager{Lists: [][]window.Info{{tc.info}}}
 			open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, inp, mgr, nil), nil }
-			root := keyboardTextCmd(open, open, inputCommandSync(nil), false)
+			root := keyboardTextCmd(open, open, nil, inputCommandSync(nil), false)
 			root.SetArgs([]string{"--expect-active", identity, "literal {ctrl+s}"})
 			root.SilenceErrors = true
 			root.SilenceUsage = true
@@ -1683,7 +1683,7 @@ func TestExpectedActiveReportsDeliveryBeforeFailedSync(t *testing.T) {
 	mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "editor", PID: 42, AppID: "editor", Active: true}}}}
 	open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, inp, mgr, nil), nil }
 	syncErr := errors.New("keyboard synchronization failed")
-	cmd := keyboardTextCmd(open, open, func(context.Context, *perfuncted.Session) error { return syncErr }, true)
+	cmd := keyboardTextCmd(open, open, nil, func(context.Context, *perfuncted.Session) error { return syncErr }, true)
 	cmd.SetArgs([]string{"--expect-active", identity, "{enter}"})
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
@@ -1712,7 +1712,7 @@ func TestKeyExpectedActiveIdentity(t *testing.T) {
 			open := func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, inp, mgr, nil), nil
 			}
-			cmd := keyboardTextCmd(open, open, inputCommandSync(nil), true)
+			cmd := keyboardTextCmd(open, open, nil, inputCommandSync(nil), true)
 			cmd.SetArgs([]string{"--expect-active", identity, "{enter}"})
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
@@ -1757,7 +1757,7 @@ func TestKeyboardDelayFlag(t *testing.T) {
 				}
 				return pftest.New(nil, inp, mgr, nil), nil
 			}
-			root := keyboardTextCmd(open, open, inputCommandSync(nil), tc.args[0] == "key")
+			root := keyboardTextCmd(open, open, nil, inputCommandSync(nil), tc.args[0] == "key")
 			root.SetArgs(tc.args[1:])
 			root.SilenceErrors, root.SilenceUsage = true, true
 			err := root.ExecuteContext(context.Background())

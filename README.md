@@ -93,6 +93,97 @@ Explore more [examples](https://perfuncted.com/#capabilities), or use
 Desktop capabilities and permissions vary. See the
 [Wayland setup guide](https://perfuncted.com/wayland/) for GNOME and KDE.
 
+### Bind mouse gestures to application shortcuts
+
+Let your gesture tool or desktop binding run one command when a chord ends. Use
+`gesture active up` for the focused window or `gesture under-pointer up` for the
+window beneath the pointer. Replace `up` with `down`, `left`, or `right` to close
+the current tab, go back one tab, or advance one tab. No discovery click is needed.
+
+Check `pf window active --json` and `pf window under-pointer --json` to see which
+`Class` your apps report. Edit the allowlist and shortcuts for your setup. The
+example opens a browser tab or creates a file in VS Code. Save it as `gesture.go`,
+build with `go build -o gesture gesture.go`, and use the full executable path in
+each binding. The binding needs `pf` on its PATH in your desktop session.
+
+<details>
+<summary>Go example for a browser and VS Code</summary>
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"os"
+	"os/exec"
+	"strings"
+)
+
+func main() {
+	if len(os.Args) != 3 {
+		log.Fatal("usage: gesture active|under-pointer up|down|left|right")
+	}
+	mode, direction := os.Args[1], os.Args[2]
+	guard := map[string]string{"active": "--expect-active", "under-pointer": "--expect-pointer"}[mode]
+	if guard == "" {
+		log.Fatal("unknown target mode")
+	}
+	query := exec.Command("pf", "window", mode, "--json")
+	query.Stderr = os.Stderr
+	raw, err := query.Output()
+	if err != nil {
+		log.Fatal(err)
+	}
+	var w struct{ Class string }
+	if err := json.Unmarshal(raw, &w); err != nil {
+		log.Fatal(err)
+	}
+	shortcuts := map[string]string{"down": "{ctrl+w}", "left": "{ctrl+pageup}", "right": "{ctrl+pagedown}"}
+	switch strings.ToLower(w.Class) {
+	case "firefox", "google-chrome", "konqbrowser":
+		shortcuts["up"] = "{ctrl+t}"
+	case "code":
+		shortcuts["up"] = "{ctrl+n}"
+	default:
+		log.Fatalf("no bindings for %q", w.Class)
+	}
+	key := shortcuts[direction]
+	if key == "" {
+		log.Fatal("unknown direction")
+	}
+	cmd := exec.Command("pf", "--input-backend", "remote-desktop", "key", guard, string(raw), key)
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+</details>
+
+On KDE Wayland the example requests input through the desktop portal. On native
+X11 remove the two arguments `"--input-backend", "remote-desktop",`. Use a fresh
+snapshot for each gesture. A class chooses a shortcut. The identity in the JSON
+selects the specific window, even when two windows share that class.
+
+* `--expect-active` checks the focused window without requesting activation.
+* `--expect-pointer` accepts only named keys and chords such as `{ctrl+t}`.
+  It checks the pointer target again before requesting input.
+  Moving to a different window before this check cancels dispatch. Moving the
+  pointer during consent leaves the chosen target pinned. After approval,
+  `pf` checks the identity again, requests activation if necessary, waits for
+  focus and guards key delivery. Failure stops the command.
+
+Pointer lookup requires KWin's window hit test or a native X11 window manager
+that lists the client in `_NET_CLIENT_LIST` with an explicit normal window type.
+An inherited `WAYLAND_SOCKET` is unsupported. X11 frame decorations alone are insufficient. An unsupported desktop, an empty
+hit or an ambiguous target produces an error. There is no active-window fallback.
+
+Focus checks and delivery are separate operations. Focus can still race with
+dispatch, and a reused ID with identical public metadata between invocations
+cannot be distinguished. A successful command reports dispatch only.
+
 ## Go library
 
 ```sh

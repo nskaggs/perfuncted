@@ -92,6 +92,7 @@ window restore	contract:TestSyntheticWindowCommandsAcrossLifecycle
 window set-desktop	native-kde:verify-kde-wayland-automation.sh
 window shade	native-kde:verify-kde-wayland-automation.sh
 window tile	native-kde:verify-kde-wayland-automation.sh
+window under-pointer	contract:TestWindowUnderPointerCommand
 window unfullscreen	native-kde:verify-kde-wayland-automation.sh
 window wait	matrix:TestReleaseCLIWorkflowMatrix
 window watch	matrix:TestReleaseCLIWorkflowMatrix
