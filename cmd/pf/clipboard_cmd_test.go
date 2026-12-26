@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -124,6 +125,41 @@ func TestClipboardSelectionCommand(t *testing.T) {
 				t.Fatalf("unsupported selection output=%q stderr=%q code=%d", out, stderr, code)
 			}
 		})
+	}
+}
+
+func TestClipboardSetStdin(t *testing.T) {
+	for _, tc := range []struct {
+		input  string
+		args   []string
+		want   string
+		reject bool
+	}{
+		{"--report\nπ\n\n", []string{"--stdin"}, "--report\nπ\n\n", false},
+		{"", []string{"--stdin"}, "", false},
+		{"ignored", []string{"--", "--stdin"}, "--stdin", false},
+		{"ignored", []string{"--stdin", "extra"}, "prior", true},
+		{"bad\xff", []string{"--stdin"}, "prior", true},
+		{"before\x00after", []string{"--stdin"}, "prior", true},
+	} {
+		cb := &pftest.Clipboard{Text: "prior"}
+		opens := 0
+		out, stderr, code := captureRunIOWithStdin(t, tc.input, append([]string{"clipboard", "set"}, tc.args...), func(cfg *cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				if len(cfg.required) != 1 || cfg.required[0] != perfuncted.CapabilityClipboard {
+					t.Fatalf("unexpected capabilities %v", cfg.required)
+				}
+				opens++
+				return pftest.New(nil, nil, nil, cb), nil
+			}
+		})
+		wantOpens := 1
+		if tc.reject {
+			wantOpens = 0
+		}
+		if (code != 0) != tc.reject || opens != wantOpens || out != "" || cb.Text != tc.want || strings.Contains(stderr, "extra") {
+			t.Fatalf("args %v input %q code %d stderr %q stdout %q opens %d result %q", tc.args, tc.input, code, stderr, out, opens, cb.Text)
+		}
 	}
 }
 

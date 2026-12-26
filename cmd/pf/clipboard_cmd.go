@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/clipboard"
@@ -26,14 +27,28 @@ func clipboardCmd(openPF sessionOpener) *cobra.Command {
 		},
 	}
 
+	var stdin bool
 	set := &cobra.Command{
 		Use:   "set <text>",
 		Short: "Set clipboard contents",
-		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return setClipboardSelection(cmd.Context(), openPF, args[0])
+			if !stdin {
+				if err := cobra.ExactArgs(1)(cmd, args); err != nil {
+					return err
+				}
+				return setClipboardSelection(cmd.Context(), openPF, args[0])
+			}
+			value, err := readKeyboardText(cmd.Context(), cmd.InOrStdin(), args, stdin)
+			if err != nil {
+				return err
+			}
+			if strings.IndexByte(value, 0) >= 0 {
+				return errors.New("clipboard text must not contain NUL")
+			}
+			return setClipboardSelection(cmd.Context(), openPF, value)
 		},
 	}
+	set.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
 
 	cmd.AddCommand(get, set, clipboardSelectionCmd(openPF))
 
