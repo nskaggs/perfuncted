@@ -66,6 +66,14 @@ Explore more [examples](https://perfuncted.com/#capabilities), or use
 Desktop capabilities and permissions vary. See the
 [Wayland setup guide](https://perfuncted.com/wayland/) for GNOME and KDE.
 
+## Desktop compatibility
+
+Perfuncted supports X11 and Wayland, including KDE Plasma, GNOME, Cinnamon, Xfce, MATE, LXQt and Sway. Capabilities vary by compositor and desktop permissions.
+
+We test native X11 and Wayland configurations, as well as nested and headless desktops.
+
+[Desktop compatibility](https://perfuncted.com/compatibility/) · [Release acceptance tests](CONTRIBUTING.md#release-acceptance)
+
 ## Go library
 
 ```sh
