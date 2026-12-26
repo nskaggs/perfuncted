@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/swayipc"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"golang.org/x/sys/unix"
@@ -62,13 +63,22 @@ func readSwayOutputs(ctx context.Context, conn *wl.Context, sock string) ([]sway
 	}
 	bounded, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
+	outputs, err := readSwayOutputsForPeer(bounded, sock, pid)
+	// Cancellation closes the IPC socket and can surface as a transport error.
+	if cancelErr := contextutil.ErrorWithCause(bounded); cancelErr != nil {
+		return nil, cancelErr
+	}
+	return outputs, err
+}
+
+func readSwayOutputsForPeer(ctx context.Context, sock string, pid uint32) ([]swayCaptureOutput, error) {
 	var dialer net.Dialer
-	ipc, err := dialer.DialContext(bounded, "unix", sock)
+	ipc, err := dialer.DialContext(ctx, "unix", sock)
 	if err != nil {
 		return nil, err
 	}
 	defer ipc.Close()
-	stop := context.AfterFunc(bounded, func() { _ = ipc.Close() })
+	stop := context.AfterFunc(ctx, func() { _ = ipc.Close() })
 	defer stop()
 	socket, ok := ipc.(*net.UnixConn)
 	if !ok {

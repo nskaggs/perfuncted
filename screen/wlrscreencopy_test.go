@@ -21,6 +21,58 @@ import (
 	"time"
 )
 
+func TestSwayOutputQueryPreservesCancellation(t *testing.T) {
+	// Both connections need the same peer PID. Only the IPC one sends data.
+	path := testutil.ShortSocketPath(t, "sway.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	display, err := wl.Connect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer display.Close()
+	peer, err := listener.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	reason := errors.New("capture stopped during layout query")
+	result := make(chan error, 1)
+	go func() {
+		_, err := readSwayOutputs(ctx, display, path)
+		result <- err
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	if err := listener.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	ipc, err := listener.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ipc.Close()
+	if err := ipc.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	var request [14]byte
+	if _, err := io.ReadFull(ipc, request[:]); err != nil {
+		t.Fatal(err)
+	}
+	cancel(reason)
+	if _, err := ipc.Read(request[:]); !errors.Is(err, io.EOF) {
+		t.Fatalf("waiting for IPC close: %v", err)
+	}
+	if err := <-result; !errors.Is(err, context.Canceled) || !errors.Is(err, reason) {
+		t.Fatalf("layout query lost cancellation or cause: %v", err)
+	}
+}
+
 // Revocation that arrives during the final pixel consumer must invalidate the
 // entire capture transaction. A protocol-ready frame is not permission to
 // return its private pixels after the caller has revoked the operation.
