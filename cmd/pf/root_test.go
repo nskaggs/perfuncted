@@ -808,7 +808,7 @@ func TestWindowCommands(t *testing.T) { //nolint:gocyclo
 	t.Run("list plain", func(t *testing.T) {
 		mgr := &pftest.Manager{Lists: [][]window.Info{{
 			{ID: 7, Title: "Firefox", AppID: "firefox", PID: 42, Active: true},
-			{ID: 8, Title: "Terminal", AppID: "org.gnome.Terminal", PID: 99},
+			{ID: 26, NativeID: "26", Backend: "sway", Title: "Terminal", AppID: "org.gnome.Terminal", PID: 99},
 		}}}
 		stdout, stderr, code := captureRunIO(t, []string{"window", "list"}, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
@@ -820,6 +820,9 @@ func TestWindowCommands(t *testing.T) { //nolint:gocyclo
 		}
 		if !strings.Contains(stdout, "0x7\tFirefox") || !strings.Contains(stdout, "app_id=firefox") {
 			t.Fatalf("stdout = %q, want plain window rows", stdout)
+		}
+		if !strings.Contains(stdout, "\n26\tTerminal\t") {
+			t.Fatalf("stdout = %q, want decimal Sway ID for screen latest --id", stdout)
 		}
 	})
 

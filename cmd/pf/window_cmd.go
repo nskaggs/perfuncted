@@ -86,7 +86,7 @@ func windowNotFoundError(match window.Match) error {
 
 func printWindowPlain(out io.Writer, w window.Info) error {
 	id := w.StableID()
-	if w.ID != 0 {
+	if w.ID != 0 && w.Backend != "sway" {
 		id = fmt.Sprintf("0x%x", w.ID)
 	}
 	return writeCLIOutput(out, "%s\t%s\tapp_id=%s\tpid=%d\tactive=%t\tminimized=%t\tmaximized=%t\tfullscreen=%t\n",
