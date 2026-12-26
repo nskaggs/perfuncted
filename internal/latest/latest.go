@@ -115,7 +115,14 @@ func (s *Stream) take(ctx context.Context) (Frame, error) {
 		return Frame{}, nil
 	}
 	if s.check != nil && ctx.Err() == nil && s.ctx.Err() == nil {
-		if err := s.check(ctx); err != nil && ctx.Err() == nil {
+		// Shutdown needs this lock to retire the pending frame. Interrupt
+		// a blocked check even when the reader outlives the stream.
+		checkCtx, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(s.ctx, cancel) //nolint:contextcheck // The check inherits the read context and also stops with the stream.
+		err := s.check(checkCtx)
+		stop()
+		cancel()
+		if err != nil && ctx.Err() == nil {
 			s.cancel(err)
 		}
 	}

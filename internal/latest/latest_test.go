@@ -110,6 +110,30 @@ func TestRevokedBeforeDelivery(t *testing.T) {
 	})
 }
 
+func TestCloseDuringDeliveryCheck(t *testing.T) {
+	checking := make(chan struct{})
+	s := Start(t.Context(), func(context.Context) (screen.Capture, error) {
+		return screen.Capture{Image: image.NewRGBA(image.Rect(0, 0, 1, 1))}, nil
+	}, time.Hour, func(ctx context.Context) error {
+		close(checking)
+		<-ctx.Done()
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			t.Errorf("check waited for the read deadline: %v", ctx.Err())
+		}
+		return ctx.Err()
+	})
+	read, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	go func() {
+		<-checking
+		s.Close()
+	}()
+	if f, err := s.Next(read); !errors.Is(err, ErrClosed) || f.Image != nil {
+		t.Fatal(f, err)
+	}
+	<-s.Done()
+}
+
 func TestCancelDuringDeliveryCheck(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		read, cancel := context.WithCancelCause(t.Context())
