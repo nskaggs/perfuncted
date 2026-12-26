@@ -153,18 +153,14 @@ func TestErrorPath_WaitForChange_NeverChanges(t *testing.T) {
 // string containing emoji (4-byte UTF-8 code points) without corruption.
 func TestPaste_Unicode_Emoji(t *testing.T) {
 	s := mustSuite(t)
+	s.clearClipboardAfter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	const text = "🎉🌍🚀💡🦀🐹"
 	if err := s.pf.WithContext(ctx).Paste(text); err != nil {
-		t.Skipf("Paste not available: %v", err)
+		t.Fatalf("Paste: %v", err)
 	}
-	t.Cleanup(func() {
-		cctx, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_ = s.pf.Clipboard().WithContext(cctx).Set("")
-	})
 
 	got, err := s.pf.Clipboard().WithContext(ctx).Get()
 	if err != nil {
@@ -179,18 +175,14 @@ func TestPaste_Unicode_Emoji(t *testing.T) {
 // (3-byte UTF-8 code points) without corruption.
 func TestPaste_Unicode_CJK(t *testing.T) {
 	s := mustSuite(t)
+	s.clearClipboardAfter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	const text = "你好世界 日本語テスト 한국어시험"
 	if err := s.pf.WithContext(ctx).Paste(text); err != nil {
-		t.Skipf("Paste not available: %v", err)
+		t.Fatalf("Paste: %v", err)
 	}
-	t.Cleanup(func() {
-		cctx, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_ = s.pf.Clipboard().WithContext(cctx).Set("")
-	})
 
 	got, err := s.pf.Clipboard().WithContext(ctx).Get()
 	if err != nil {
@@ -205,6 +197,7 @@ func TestPaste_Unicode_CJK(t *testing.T) {
 // (NFD normalization form) survive the Paste clipboard path intact.
 func TestPaste_Unicode_CombiningChars(t *testing.T) {
 	s := mustSuite(t)
+	s.clearClipboardAfter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -212,13 +205,8 @@ func TestPaste_Unicode_CombiningChars(t *testing.T) {
 	// n + combining tilde (U+0303) → ñ (NFD)
 	const text = "A\u0300 n\u0303 e\u0301 cafe\u0301"
 	if err := s.pf.WithContext(ctx).Paste(text); err != nil {
-		t.Skipf("Paste not available: %v", err)
+		t.Fatalf("Paste: %v", err)
 	}
-	t.Cleanup(func() {
-		cctx, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_ = s.pf.Clipboard().WithContext(cctx).Set("")
-	})
 
 	got, err := s.pf.Clipboard().WithContext(ctx).Get()
 	if err != nil {
@@ -233,18 +221,14 @@ func TestPaste_Unicode_CombiningChars(t *testing.T) {
 // plain ASCII with multi-byte runes survives the Paste path intact.
 func TestPaste_Unicode_MixedASCIIAndMultibyte(t *testing.T) {
 	s := mustSuite(t)
+	s.clearClipboardAfter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	const text = "Hello 世界! Foo=42 🦀 bar\nαβγ\ttab"
 	if err := s.pf.WithContext(ctx).Paste(text); err != nil {
-		t.Skipf("Paste not available: %v", err)
+		t.Fatalf("Paste: %v", err)
 	}
-	t.Cleanup(func() {
-		cctx, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_ = s.pf.Clipboard().WithContext(cctx).Set("")
-	})
 
 	got, err := s.pf.Clipboard().WithContext(ctx).Get()
 	if err != nil {
@@ -496,6 +480,7 @@ func TestMultiWindow_ActivateSwitching(t *testing.T) {
 // a write/read cycle without truncation.
 func TestClipboard_LargePayload(t *testing.T) {
 	s := mustSuite(t)
+	s.clearClipboardAfter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -508,13 +493,8 @@ func TestClipboard_LargePayload(t *testing.T) {
 	large := sb.String()
 
 	if err := s.pf.Clipboard().WithContext(ctx).Set(large); err != nil {
-		t.Skipf("clipboard rejected large payload: %v", err)
+		t.Fatalf("clipboard rejected large payload: %v", err)
 	}
-	t.Cleanup(func() {
-		cctx, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_ = s.pf.Clipboard().WithContext(cctx).Set("")
-	})
 
 	got, err := s.pf.Clipboard().WithContext(ctx).Get()
 	if err != nil {
@@ -530,6 +510,7 @@ func TestClipboard_LargePayload(t *testing.T) {
 // (ASCII + CJK + emoji) survives a clipboard round-trip intact.
 func TestClipboard_LargeUnicodePayload(t *testing.T) {
 	s := mustSuite(t)
+	s.clearClipboardAfter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -541,13 +522,8 @@ func TestClipboard_LargeUnicodePayload(t *testing.T) {
 	large := sb.String()
 
 	if err := s.pf.Clipboard().WithContext(ctx).Set(large); err != nil {
-		t.Skipf("clipboard rejected large unicode payload: %v", err)
+		t.Fatalf("clipboard rejected large unicode payload: %v", err)
 	}
-	t.Cleanup(func() {
-		cctx, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_ = s.pf.Clipboard().WithContext(cctx).Set("")
-	})
 
 	got, err := s.pf.Clipboard().WithContext(ctx).Get()
 	if err != nil {
@@ -562,6 +538,7 @@ func TestClipboard_LargeUnicodePayload(t *testing.T) {
 // calls do not intermix data — only the last written value must be readable.
 func TestClipboard_RapidSuccessiveWrites(t *testing.T) {
 	s := mustSuite(t)
+	s.clearClipboardAfter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -569,17 +546,12 @@ func TestClipboard_RapidSuccessiveWrites(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		val := "interim-value-" + strings.Repeat("x", i*10)
 		if err := s.pf.Clipboard().WithContext(ctx).Set(val); err != nil {
-			t.Skipf("clipboard not available: %v", err)
+			t.Fatalf("clipboard write %d: %v", i, err)
 		}
 	}
 	if err := s.pf.Clipboard().WithContext(ctx).Set(last); err != nil {
 		t.Fatalf("clipboard final set: %v", err)
 	}
-	t.Cleanup(func() {
-		cctx, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_ = s.pf.Clipboard().WithContext(cctx).Set("")
-	})
 
 	got, err := s.pf.Clipboard().WithContext(ctx).Get()
 	if err != nil {
@@ -595,6 +567,7 @@ func TestClipboard_RapidSuccessiveWrites(t *testing.T) {
 // detected rather than failing.
 func TestClipboard_NullBytes(t *testing.T) {
 	s := mustSuite(t)
+	s.clearClipboardAfter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -602,11 +575,6 @@ func TestClipboard_NullBytes(t *testing.T) {
 	if err := s.pf.Clipboard().WithContext(ctx).Set(text); err != nil {
 		t.Skipf("clipboard backend rejected NUL bytes (expected limitation): %v", err)
 	}
-	t.Cleanup(func() {
-		cctx, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_ = s.pf.Clipboard().WithContext(cctx).Set("")
-	})
 
 	got, err := s.pf.Clipboard().WithContext(ctx).Get()
 	if err != nil {

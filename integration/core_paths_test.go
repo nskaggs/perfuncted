@@ -202,21 +202,29 @@ func (c *constScreenshotter) GrabRegionHash(_ context.Context, _ image.Rectangle
 // 1. Clipboard round-trip verification
 // ─────────────────────────────────────────────────────────────────────────────
 
+// The suite shares a clipboard across tests. Register before the first write
+// so an early failure cannot skip cleanup. Empty writes are backend-dependent.
+func (s *suite) clearClipboardAfter(t *testing.T) {
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := s.pf.Clipboard().WithContext(ctx).Set(""); err != nil {
+			t.Logf("clipboard cleanup: %v", err)
+		}
+	})
+}
+
 // TestClipboardRoundTrip_Unicode verifies that multi-byte Unicode text is
 // stored and retrieved without corruption.
 func TestClipboardRoundTrip_Unicode(t *testing.T) {
 	s := mustSuite(t)
+	s.clearClipboardAfter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	v := newChk(t, scopedScreenshotter{s.pf.Screen()})
 
 	const text = "Hello 世界 🌍 Ñoño αβγδ ∑∫∂"
 	v.NoError(s.pf.Clipboard().WithContext(ctx).Set(text), "clipboard set unicode")
-	t.Cleanup(func() {
-		cleanCtx, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_ = s.pf.Clipboard().WithContext(cleanCtx).Set("")
-	})
 
 	got, err := s.pf.Clipboard().WithContext(ctx).Get()
 	v.NoError(err, "clipboard get unicode")
@@ -227,17 +235,13 @@ func TestClipboardRoundTrip_Unicode(t *testing.T) {
 // internal whitespace (spaces, tabs) survives a clipboard round-trip intact.
 func TestClipboardRoundTrip_Whitespace(t *testing.T) {
 	s := mustSuite(t)
+	s.clearClipboardAfter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	v := newChk(t, scopedScreenshotter{s.pf.Screen()})
 
 	const text = "  leading  \t\ttabs\t  nested   trailing  "
 	v.NoError(s.pf.Clipboard().WithContext(ctx).Set(text), "clipboard set whitespace")
-	t.Cleanup(func() {
-		cleanCtx, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_ = s.pf.Clipboard().WithContext(cleanCtx).Set("")
-	})
 
 	got, err := s.pf.Clipboard().WithContext(ctx).Get()
 	v.NoError(err, "clipboard get whitespace")
@@ -248,17 +252,13 @@ func TestClipboardRoundTrip_Whitespace(t *testing.T) {
 // survive a clipboard round-trip without truncation or modification.
 func TestClipboardRoundTrip_Newlines(t *testing.T) {
 	s := mustSuite(t)
+	s.clearClipboardAfter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	v := newChk(t, scopedScreenshotter{s.pf.Screen()})
 
 	const text = "line one\nline two\nline three\nfinal"
 	v.NoError(s.pf.Clipboard().WithContext(ctx).Set(text), "clipboard set newlines")
-	t.Cleanup(func() {
-		cleanCtx, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_ = s.pf.Clipboard().WithContext(cleanCtx).Set("")
-	})
 
 	got, err := s.pf.Clipboard().WithContext(ctx).Get()
 	v.NoError(err, "clipboard get newlines")
@@ -270,22 +270,18 @@ func TestClipboardRoundTrip_Newlines(t *testing.T) {
 // than failing when that limitation is detected.
 func TestClipboardRoundTrip_Empty(t *testing.T) {
 	s := mustSuite(t)
+	s.clearClipboardAfter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	// Prime the clipboard so we can confirm that Set("") actually clears it.
 	if err := s.pf.Clipboard().WithContext(ctx).Set("prime"); err != nil {
-		t.Skipf("clipboard not available: %v", err)
+		t.Fatalf("prime clipboard: %v", err)
 	}
 	if err := s.pf.Clipboard().WithContext(ctx).Set(""); err != nil {
 		// wl-copy and xclip may refuse an empty write.
 		t.Skipf("clipboard backend does not support empty string: %v", err)
 	}
-	t.Cleanup(func() {
-		cleanCtx, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_ = s.pf.Clipboard().WithContext(cleanCtx).Set("")
-	})
 
 	got, err := s.pf.Clipboard().WithContext(ctx).Get()
 	if err != nil {
@@ -301,6 +297,7 @@ func TestClipboardRoundTrip_Empty(t *testing.T) {
 // replaces the first — successive writes must not bleed into each other.
 func TestClipboard_NoContamination(t *testing.T) {
 	s := mustSuite(t)
+	s.clearClipboardAfter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	v := newChk(t, scopedScreenshotter{s.pf.Screen()})
@@ -317,12 +314,6 @@ func TestClipboard_NoContamination(t *testing.T) {
 	got2, err := s.pf.Clipboard().WithContext(ctx).Get()
 	v.NoError(err, "clipboard get second")
 	v.Equal(second, got2, "second value fully replaces first")
-
-	t.Cleanup(func() {
-		cleanCtx, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_ = s.pf.Clipboard().WithContext(cleanCtx).Set("")
-	})
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -334,6 +325,7 @@ func TestClipboard_NoContamination(t *testing.T) {
 // behavioural difference between pf.Paste and pf.Input.Type.
 func TestTypeFast_SetsClipboard(t *testing.T) {
 	s := mustSuite(t)
+	s.clearClipboardAfter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	v := newChk(t, scopedScreenshotter{s.pf.Screen()})
@@ -353,12 +345,6 @@ func TestTypeFast_SetsClipboard(t *testing.T) {
 	got1, err := s.pf.Clipboard().WithContext(ctx).Get()
 	v.NoError(err, "get clipboard after paste")
 	v.Equal(pasteText, got1, "clipboard updated by Paste")
-
-	t.Cleanup(func() {
-		cleanCtx, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_ = s.pf.Clipboard().WithContext(cleanCtx).Set("")
-	})
 }
 
 // TestTypeFast_MatchesType opens two editor instances (same application,
@@ -773,6 +759,7 @@ func TestErrorPath_WindowNotFound(t *testing.T) {
 // clipboard write/read cycle intact.
 func TestClipboardRoundTrip_ASCII(t *testing.T) {
 	s := mustSuite(t)
+	s.clearClipboardAfter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -780,11 +767,6 @@ func TestClipboardRoundTrip_ASCII(t *testing.T) {
 	if err := s.pf.Clipboard().WithContext(ctx).Set(text); err != nil {
 		t.Fatalf("clipboard set: %v", err)
 	}
-	t.Cleanup(func() {
-		cctx, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_ = s.pf.Clipboard().WithContext(cctx).Set("")
-	})
 
 	got, err := s.pf.Clipboard().WithContext(ctx).Get()
 	if err != nil {
