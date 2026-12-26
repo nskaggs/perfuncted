@@ -20,8 +20,7 @@ import (
 type SessionProcess struct {
 	proc     *Group
 	waitDone chan struct{}
-	waitMu   sync.RWMutex
-	waitErr  error
+	waitErr  error // Published by closing waitDone. Read only after receiving from it.
 }
 
 // NewSessionProcess starts the sole asynchronous child reaper.
@@ -44,10 +43,7 @@ func NewSessionProcess(cmd *exec.Cmd) *SessionProcess {
 func (p *SessionProcess) PID() int { return p.proc.PID() }
 
 func (p *SessionProcess) reap() {
-	err := p.proc.cmd.Wait()
-	p.waitMu.Lock()
-	p.waitErr = err
-	p.waitMu.Unlock()
+	p.waitErr = p.proc.cmd.Wait()
 	close(p.waitDone)
 }
 
@@ -66,11 +62,6 @@ func (p *SessionProcess) Wait(ctx context.Context, invalidArgument error) error 
 	case <-ctx.Done():
 		return contextutil.ErrorWithCause(ctx)
 	case <-p.waitDone:
-		if err := ctx.Err(); err != nil {
-			return contextutil.ErrorWithCause(ctx)
-		}
-		p.waitMu.RLock()
-		defer p.waitMu.RUnlock()
 		if err := ctx.Err(); err != nil {
 			return contextutil.ErrorWithCause(ctx)
 		}

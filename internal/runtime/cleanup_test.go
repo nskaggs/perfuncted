@@ -99,21 +99,17 @@ func TestReadinessExhaustedBudgetPreservesLateOwnerCancellation(t *testing.T) {
 	}
 }
 
-// A child-completion notification can race with cancellation. Rechecking
-// authority both before and after acquiring the wait-result lock prevents a
-// stale, apparently successful child wait from overriding caller cancellation.
-func TestCompletedSessionProcessWaitRechecksCancellationAtBothAdmissionBoundaries(t *testing.T) {
-	for _, targetCheck := range []int{2, 3} {
-		base, cancel := context.WithCancelCause(context.Background())
-		done := make(chan struct{})
-		close(done)
-		ctx := &cancelAtErrCallContext{Context: base, cancel: cancel, target: targetCheck}
-		process := &SessionProcess{waitDone: done}
-		err := process.Wait(ctx, errInvalidArgument)
-		if !errors.Is(err, context.Canceled) || !errors.Is(err, context.Cause(base)) || ctx.calls < targetCheck {
-			t.Fatalf("cancel at check %d: got %v (checks=%d), want cancellation", targetCheck, err, ctx.calls)
-		}
-		cancel(nil)
+// Cancellation after receiving the child result must override a successful exit.
+func TestCompletedSessionProcessWaitRechecksCancellationAfterExit(t *testing.T) {
+	base, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	done := make(chan struct{})
+	close(done)
+	ctx := &cancelAtErrCallContext{Context: base, cancel: cancel, target: 2}
+	process := &SessionProcess{waitDone: done}
+	err := process.Wait(ctx, errInvalidArgument)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, context.Cause(base)) {
+		t.Fatalf("completed wait returned %v, want cancellation with cause", err)
 	}
 }
 

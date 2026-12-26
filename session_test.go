@@ -2394,16 +2394,21 @@ func TestManagedSessionWaitPropagatesActualNonzeroExitAndReapsOnce(t *testing.T)
 	process := sessionruntime.NewSessionProcess(cmd)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	concurrent := make(chan error, 1)
+	go func() { concurrent <- process.Wait(ctx, ErrInvalidArgument) }()
 	err := process.Wait(ctx, ErrInvalidArgument)
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 23 {
 		t.Fatalf("actual child exit status lost: %v", err)
 	}
+	if other := <-concurrent; !errors.As(other, &exitErr) || exitErr.ExitCode() != 23 {
+		t.Fatalf("concurrent waiter lost child exit status: %v", other)
+	}
 	if !process.WaitTimeout(0) {
 		t.Fatal("exit published before reap completed")
 	}
 	if err2 := process.Wait(ctx, ErrInvalidArgument); !errors.As(err2, &exitErr) || exitErr.ExitCode() != 23 {
-		t.Fatalf("second waiter did not see same result: %v", err2)
+		t.Fatalf("late waiter did not see same result: %v", err2)
 	}
 	var status syscall.WaitStatus
 	if _, err := syscall.Wait4(cmd.Process.Pid, &status, syscall.WNOHANG, nil); !errors.Is(err, syscall.ECHILD) {
