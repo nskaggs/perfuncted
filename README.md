@@ -59,21 +59,6 @@ pf launch --x 100 --y 50 --w 1000 --h 700 --activate -- dolphin --new-window
 pf screenshot --out screenshot.png
 ```
 
-On Cinnamon, try `pf launch --x 100 --y 50 --w 1600 --h 900 --activate -- nemo --no-desktop "$HOME"`.
-Cinnamon Wayland requires the running shell to expose `org.Cinnamon.Eval`.
-
-By default, `pf launch` verifies the requested size exactly. On X11, if a
-window reports resize increments, `pf` also accepts the size rounded down
-to the nearest increment. Use `--json` to see the actual size.
-
-On Wayland, foot can round floating windows down to whole cells. For exact
-sizes, set `resize-by-cells=no` under `[main]` in `foot.ini`, or try it
-for one launch.
-
-```sh
-pf launch --w 901 --h 603 --json -- foot --override=resize-by-cells=no
-```
-
 Explore more [examples](https://perfuncted.com/#capabilities), or use
 `pf --help` to discover the commands.
 
@@ -87,86 +72,6 @@ go get github.com/nskaggs/perfuncted/v2
 ```
 
 [Go API reference](https://pkg.go.dev/github.com/nskaggs/perfuncted/v2)
-
-### Latest frame preview
-
-Use `pf output list` to find the compositor name. For example, if the selected
-output is `DP-1`, run `pf screen latest --name DP-1 --duration 10s`.
-To preview one Sway window, use its decimal ID from `pf window list`.
-For example, run `pf screen latest --id 5 --duration 10s` for window 5.
-Each NDJSON record describes a complete image. Add `--include-pixels` to
-receive a base64 PNG. The CLI accepts up to 12 MiB of PNG data per frame
-before base64 encoding. A blocked pipe times out after one second. If the
-duration expires during startup or streaming, the last record gives the reason.
-
-| Target | Latest frame support |
-| --- | --- |
-| Sway, one named output with normal transform or a 90°, 180° or 270° rotation, including fractional and mixed scales | Native Wayland image copy, up to 30 frames per second |
-| Mirrored output transform | Rejected |
-| GNOME and KDE with a ScreenCast portal | One monitor or window selected in the desktop chooser |
-| Sway window with a foreign toplevel identifier and image copy support | Isolated window pixels, up to 30 frames per second |
-
-On GNOME or KDE, run `pf screen latest --portal monitor --duration 1m` or
-`pf screen latest --portal window --duration 1m`. Choose one source and
-approve sharing in the desktop dialog. The duration includes selection.
-Stop sharing from the desktop or cancel the command to end the preview.
-This requires a session bus, a ScreenCast portal, PipeWire and
-`gst-launch-1.0` with `pipewiresrc` supporting `on-disconnect=error`,
-`queue`, `videoconvert`, `pngenc` and `fdsink`.
-
-In Go, open with `perfuncted.Optional(perfuncted.CapabilityScreen)` and call
-`session.Screen().WithContext(ctx).LatestPortal("window")` or use `"monitor"`.
-The desktop grants preview access separately from screenshot access.
-`frame.Portal` (JSON `portal`) reports the confirmed source type and current
-pixel bounds. The desktop controls scaling, padding and decorations. A
-virtual display can also supply irregular timestamps and delay updates. A
-covered window may stop updating. Resizing can retain the original raster
-or end the stream if the PipeWire link is removed. To resume after
-disconnection, start a new preview and select the source again. No output name,
-window ID or desktop coordinates are verified. These frames cannot authorize
-guarded input. The strict name and ID selectors never open the chooser.
-
-In Go, pass a window from the same session to
-`session.Screen().WithContext(ctx).LatestWindow(w)`. Open the session with
-screen and window access. The compositor supplies the window's own pixels
-even when another window covers it. The image excludes compositor decorations.
-`frame.Window` reports the window ID, compositor session and pixel bounds.
-There is no desktop mapping. A resize that changes the buffer, a layout
-change or closing the window ends the stream. The stream never substitutes
-a visible desktop crop.
-
-For a Go preview, pass a session with screen access and a function that draws
-the image. The producer keeps one pending image while the preview draws.
-
-```go
-func preview(ctx context.Context, session *perfuncted.Session, name string, draw func(image.Image)) error {
-    stream, err := session.Screen().WithContext(ctx).Latest(name)
-    if err != nil {
-        return err
-    }
-    defer stream.Close()
-    for {
-        frame, err := stream.Next(ctx)
-        if err != nil {
-            return err
-        }
-        draw(frame.Image)
-    }
-}
-```
-
-Cancel the parent context or close the session to stop capture. A deadline
-on a separate context passed to `Next` ends only that read. The CLI reports
-normal cancellation or expiry in a final `reason` record and errors on stderr.
-On Sway, select an output only where the compositor allows image copy. The stream
-keeps native pixels and reports the scale and logical desktop bounds. It
-never switches to another output or to periodic screenshots.
-A mapping change ends the stream. Select the output again to start a new one.
-
-Sequence numbers start at one. Skips count accepted images superseded since
-the previous read. Capture time is local completion time. The recorded mapping
-describes those pixels and grants no authority for later input. Use
-`Screen().Watch` or `pf screen watch --changes --json` for ordered deltas.
 
 ## Contributing
 
