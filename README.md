@@ -10,7 +10,7 @@ accessibility and scripting together in `pf`.
 
 - **Fast.** Faster than established tools on a range of common tasks, with the performance of dedicated utilities.
 - **Capable.** Everything from individual commands to complete workflows.
-- **Native.** Works across X11 and supported Wayland desktops, including KDE Plasma, GNOME and Sway.
+- **Native.** Works across X11 and Wayland, with tested configurations spanning KDE Plasma, GNOME, Cinnamon, Xfce, MATE, LXQt and Sway. See [desktop compatibility](https://perfuncted.com/compatibility/).
 - **Scriptable.** A simple command-line interface and a Go library.
 
 [Website](https://perfuncted.com/) · [Examples](https://perfuncted.com/#capabilities) · [Documentation](https://perfuncted.com/docs/) · [Performance](https://perfuncted.com/performance/)
