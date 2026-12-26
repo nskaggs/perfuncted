@@ -83,8 +83,10 @@ func TestSyntheticATSPIStateSelectorsUseProviderBitNumbers(t *testing.T) {
 	}
 }
 
-func TestRoleNameDecodesFirefoxSemanticRoles(t *testing.T) {
+func TestRoleNameDecodesATSPIKnownRoles(t *testing.T) {
 	for role, want := range map[uint32]string{
+		29:  "label",
+		42:  "progress-bar",
 		69:  "window",
 		73:  "paragraph",
 		78:  "embedded",
