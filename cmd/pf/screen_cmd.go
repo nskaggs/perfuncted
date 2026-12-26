@@ -790,7 +790,7 @@ func writeMappedScreenshot(cmd *cobra.Command, pf *perfuncted.Session, rect imag
 		return fmt.Errorf("screen: backend cannot attest screenshot provenance: %w", perfuncted.ErrUnsupported)
 	}
 	if out == "-" {
-		err = captureutil.EncodePNG(ctx, cmd.OutOrStdout(), frame.Image)
+		err = writeScreenshotPNG(ctx, cmd.OutOrStdout(), frame.Image)
 	} else {
 		err = captureutil.WritePNG(ctx, out, frame.Image, nil)
 	}
@@ -804,6 +804,15 @@ func writeMappedScreenshot(cmd *cobra.Command, pf *perfuncted.Session, rect imag
 	return writeScreenshotFileResult(cmd, out, inFlatpak)
 }
 
+func writeScreenshotPNG(ctx context.Context, out io.Writer, img image.Image) error {
+	out, closeOutput, err := cancellableOutput(ctx, out)
+	if err != nil {
+		return err
+	}
+	defer closeOutput()
+	return captureutil.EncodePNG(ctx, out, img)
+}
+
 func writeRegionScreenshot(ctx context.Context, cmd *cobra.Command, pf *perfuncted.Session, rect image.Rectangle, out string, inFlatpak bool) error {
 	bundle := pf.Screen().WithContext(ctx)
 	if out == "-" {
@@ -811,7 +820,7 @@ func writeRegionScreenshot(ctx context.Context, cmd *cobra.Command, pf *perfunct
 		if err != nil {
 			return err
 		}
-		return captureutil.EncodePNG(ctx, cmd.OutOrStdout(), img)
+		return writeScreenshotPNG(ctx, cmd.OutOrStdout(), img)
 	}
 	if err := bundle.CaptureRegion(rect, out); err != nil { //nolint:contextcheck // The screen bundle already carries ctx.
 		return err
@@ -840,7 +849,7 @@ func writeWindowScreenshot(cmd *cobra.Command, pf *perfuncted.Session, selector 
 		return err
 	}
 	if out == "-" {
-		if err := captureutil.EncodePNG(cmd.Context(), cmd.OutOrStdout(), capture.Image); err != nil {
+		if err := writeScreenshotPNG(cmd.Context(), cmd.OutOrStdout(), capture.Image); err != nil {
 			return err
 		}
 	}

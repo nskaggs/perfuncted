@@ -921,6 +921,34 @@ func TestScreenGrabSelectsWindowByStableIDTitleAndPID(t *testing.T) {
 	}
 }
 
+func TestScreenshotCancellationInterruptsFullPipe(t *testing.T) {
+	for _, mode := range []string{"region", "window"} {
+		t.Run(mode, func(t *testing.T) {
+			open := func(context.Context) (*perfuncted.Session, error) {
+				windows := []window.Info{{NativeID: "editor", Title: "Editor", AppID: "editor", PID: 42, W: 2, H: 2}}
+				manager := &pftest.Manager{Lists: [][]window.Info{windows, windows, windows}}
+				return pftest.New(&pftest.Screenshotter{Width: 2, Height: 2}, nil, manager, nil), nil
+			}
+			cmd := screenshotCmd(open, open)
+			cmd.SilenceErrors = true
+			cmd.SilenceUsage = true
+			metadata := filepath.Join(t.TempDir(), "capture.json")
+			args := []string{"--out", "-", "--rect", "0,0,2,2"}
+			if mode == "window" {
+				args = []string{"--out", "-", "--window", "Editor", "--metadata", metadata}
+			}
+			cmd.SetArgs(args)
+			checkFullPipeCancellation(t, func(ctx context.Context, out io.Writer) error {
+				cmd.SetOut(out)
+				return cmd.ExecuteContext(ctx)
+			})
+			if _, err := os.Stat(metadata); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("metadata after interrupted PNG: %v", err)
+			}
+		})
+	}
+}
+
 func TestScreenGrabWindowWritesPNGAndSeparateMetadata(t *testing.T) {
 	dir := t.TempDir()
 	imagePath := filepath.Join(dir, "window.png")
