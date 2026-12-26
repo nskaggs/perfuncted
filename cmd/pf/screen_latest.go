@@ -28,7 +28,7 @@ type latestRecord struct {
 }
 
 func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
-	var name, id, portal string
+	var name, id, portal, pngPath string
 	var pixels, active, once bool
 	var duration time.Duration
 	cmd := &cobra.Command{Use: "latest", Short: "Stream complete frames from Sway or the desktop chooser as NDJSON", Args: cobra.NoArgs,
@@ -39,6 +39,16 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 			}
 			if duration < 0 {
 				return errors.New("screen latest --duration must be non-negative")
+			}
+			if cmd.Flags().Changed("png") {
+				switch {
+				case pngPath == "" || pngPath == "-":
+					return errors.New("screen latest --png requires a file path separate from stdout")
+				case !once:
+					return errors.New("screen latest --png requires --once")
+				case pixels:
+					return errors.New("screen latest --png cannot be combined with --include-pixels")
+				}
 			}
 			ctx := cmd.Context()
 			if duration > 0 {
@@ -116,6 +126,11 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if pngPath != "" {
+					if err := capture.WritePNG(outputCtx, pngPath, frame.Image, nil); err != nil {
+						return err
+					}
+				}
 				return newCLIJSONEncoder(out).Encode(record)
 			}
 			defer func() { retErr = errors.Join(retErr, stream.Close()) }()
@@ -127,6 +142,7 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 	cmd.Flags().StringVar(&id, "id", "", "Exact Sway window ID for isolated capture")
 	cmd.Flags().BoolVar(&pixels, "include-pixels", false, "Include a base64 PNG for each frame")
 	cmd.Flags().BoolVar(&once, "once", false, "Stop sharing after one frame and fail if no frame arrives")
+	cmd.Flags().StringVar(&pngPath, "png", "", "With --once, save the PNG to a file and print frame metadata to stdout")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "Stop after this duration (zero runs until canceled)")
 	return cmd
 }

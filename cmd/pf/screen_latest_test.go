@@ -36,6 +36,10 @@ func TestLatestRejectsInvalidOptionsBeforeOpening(t *testing.T) {
 		{[]string{"--portal", "desktop"}, "--portal must be"},
 		{[]string{"--portal", "monitor", "--name="}, "exactly one"},
 		{[]string{"--portal", "window", "--id", "5"}, "exactly one"},
+		{[]string{"--portal", "window", "--png", "frame.png"}, "--once"},
+		{[]string{"--portal", "window", "--once", "--png="}, "file path"},
+		{[]string{"--portal", "window", "--once", "--png", "-"}, "file path"},
+		{[]string{"--portal", "window", "--once", "--png", "frame.png", "--include-pixels"}, "--include-pixels"},
 		{[]string{"--name", "x", "--duration=-1s"}, "--duration must"},
 		{[]string{"--window", "x"}, "unknown flag"},
 		{[]string{"--name="}, "--name must"},
@@ -193,6 +197,48 @@ type singlePreview struct{ closingPreview }
 
 func (singlePreview) Capture(context.Context) (screen.Capture, error) {
 	return screen.Capture{Image: image.NewRGBA(image.Rect(0, 0, 4, 3))}, nil
+}
+
+func TestLatestOncePNG(t *testing.T) {
+	t.Setenv("SWAYSOCK", "fixture")
+	t.Setenv("WAYLAND_DISPLAY", "fixture")
+	t.Setenv("WAYLAND_SOCKET", "")
+	start := func(context.Context) (*perfuncted.Session, error) {
+		backend := &previewBackend{StreamOpener: func(context.Context, capture.StreamTarget) (capture.StreamSource[screen.Capture], error) {
+			return singlePreview{}, nil
+		}}
+		info := window.Info{ID: 5, NativeID: "5", Backend: "sway", SessionID: "session", SwayToplevel: "scene"}
+		return pftest.New(backend, nil, &pftest.Manager{Lists: [][]window.Info{{info}}}, nil), nil
+	}
+	dir := t.TempDir()
+	path := dir + "/frame.png"
+	var out bytes.Buffer
+	run := func(dest string) error {
+		cmd := latestCmd(nil, start, nil)
+		cmd.SetOut(&out)
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		cmd.SetArgs([]string{"--id", "5", "--once", "--png", dest})
+		return cmd.ExecuteContext(t.Context())
+	}
+	if err := run(path); err != nil {
+		t.Fatal(err)
+	}
+	var record latestRecord
+	if err := json.Unmarshal(out.Bytes(), &record); err != nil || record.Window == nil || record.Window.WindowID != "5" || record.PNG != nil || record.Mapping != nil {
+		t.Fatal(err, out.String())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil || img.Bounds() != record.Window.PixelBounds {
+		t.Fatal("wrong image", err)
+	}
+	out.Reset()
+	if err := run(dir); err == nil || out.Len() != 0 {
+		t.Fatal("failed save emitted metadata", err, out.String())
+	}
 }
 
 func TestLatestOnceReaderClosesAfterRecord(t *testing.T) {
