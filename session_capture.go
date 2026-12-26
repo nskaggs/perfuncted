@@ -148,9 +148,12 @@ func (s *screenState) CaptureWindowBackground(ctx context.Context, target *windo
 		return screen.WindowCapture{}, errors.Join(ErrUnsupported,
 			fmt.Errorf("perfuncted: minimized window %q: %w", target.id.native, screen.ErrWindowCaptureMinimized))
 	}
-	s.traceAction("background-capture window=%s", target.id.native)
+	s.traceAction(ctx, "background-capture window=%s", target.id.native)
 	backendCtx, cancel := s.backendContext(ctx, s.session.Timeouts().Medium)
 	defer cancel()
+	if ctxErr := backendCtx.Err(); ctxErr != nil {
+		return screen.WindowCapture{}, ctxErr
+	}
 	frame, captureErr := s.captureTargetBuffer(backendCtx, before)
 	if ctxErr := backendCtx.Err(); ctxErr != nil {
 		return screen.WindowCapture{}, ctxErr

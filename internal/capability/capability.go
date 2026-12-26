@@ -44,7 +44,7 @@ var ErrInvalidArgument = errors.New("invalid argument")
 // own the backend and apply the checks around actual dispatch.
 type Admission interface {
 	BoundedAuthority
-	Trace(component, operation string)
+	Trace(ctx context.Context, component, operation string)
 }
 
 // Authority checks the session lifetime and translates operation errors.
@@ -75,7 +75,10 @@ func Read[T any](ctx context.Context, gate Admission, component, operation strin
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	gate.Trace(component, operation)
+	gate.Trace(ctx, component, operation)
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
 	value, err := read(ctx)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return zero, ctxErr
@@ -94,7 +97,10 @@ func Write(ctx context.Context, gate Admission, component, operation string, wri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	gate.Trace(component, operation)
+	gate.Trace(ctx, component, operation)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	err := write(ctx)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return errors.Join(ctxErr, gate.OperationError(operation, err))

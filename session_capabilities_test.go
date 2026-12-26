@@ -531,7 +531,7 @@ func TestUninitializedBundleAvailabilityFailsClosed(t *testing.T) {
 			}
 			// A diagnostic trace must be safe to attempt even after the
 			// owner session has been discarded.
-			tc.base.traceAction("clipboard", "get")
+			tc.base.traceAction(t.Context(), "clipboard", "get")
 		})
 	}
 }
@@ -558,9 +558,9 @@ func TestClipboardPasteRejectsRevocationBetweenSetAndKeyboardDispatch(t *testing
 	defer cancelDeadline()
 	owner, cancel := context.WithCancelCause(base)
 	defer cancel(nil)
-	ctx := &cancelAtErrCallContext{Context: owner, cancel: cancel, target: 3}
+	ctx := &cancelAtErrCallContext{Context: owner, cancel: cancel, target: 4}
 	err := session.pasteWithInputContext(ctx, "sensitive updated selection", session.input)
-	if !errors.Is(err, context.Canceled) || ctx.calls != 3 {
+	if !errors.Is(err, context.Canceled) || ctx.calls != ctx.target {
 		t.Fatalf("post-clipboard cancellation: err=%v checks=%d", err, ctx.calls)
 	}
 	if clipboard.calls != 1 {

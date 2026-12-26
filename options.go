@@ -473,7 +473,7 @@ func WithTrace(enabled bool) Option {
 	}
 }
 
-// WithTraceDelay inserts a delay after traced actions.
+// WithTraceDelay pauses after each trace entry until the delay elapses or the action context ends.
 func WithTraceDelay(delay time.Duration) Option {
 	return func(cfg *openConfig) error {
 		cfg.traceDelay = delay

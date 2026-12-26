@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -2139,7 +2140,7 @@ func TestOpenIgnoresNilOptionAndRoutesOwnedTrace(t *testing.T) {
 	if session.tracer == nil {
 		t.Fatal("requested trace writer did not initialize")
 	}
-	session.inputAdmission.traceAction("input", "key-up %s", "Return")
+	session.inputAdmission.traceAction(t.Context(), "input", "key-up %s", "Return")
 	if got := writer.String(); !strings.Contains(got, "input key-up Return") {
 		t.Fatalf("session did not route trace to configured writer: %q", got)
 	}
@@ -2343,9 +2344,9 @@ func TestSessionAbsentReceiverAndOwnerlessTraceFailClosed(t *testing.T) {
 		t.Fatal("nil session must be treated as closed")
 	}
 	var base *bundleBase
-	base.traceAction("clipboard", "set") // Must not dereference a missing owner.
+	base.traceAction(t.Context(), "clipboard", "set") // Must not dereference a missing owner.
 	orphan := &bundleBase{}
-	orphan.traceAction("clipboard", "set")
+	orphan.traceAction(t.Context(), "clipboard", "set")
 }
 
 // The direct managed-session stop path must terminate and reap a real helper;
@@ -3914,13 +3915,35 @@ func (s *capabilityScreen) Close() error {
 	return nil
 }
 
-type capabilityClipboard struct{}
+func TestClipboardTraceDelayCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &capabilityClipboard{}
+		session := newSessionForTesting(nil, nil, nil, nil, backend)
+		defer session.Close()
+		session.tracer = diagnostic.NewTracer(io.Discard, nil, time.Hour)
+		view := wrapSession(session).Clipboard().WithTimeout(time.Second)
+		start := time.Now()
+		if err := view.Set("late"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Set: %v", err)
+		}
+		if _, err := view.Get(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Get: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed != 2*time.Second || backend.calls != 0 {
+			t.Fatalf("elapsed=%v backend calls=%d", elapsed, backend.calls)
+		}
+	})
+}
 
-func (*capabilityClipboard) Get(context.Context) (string, error) {
+type capabilityClipboard struct{ calls int }
+
+func (c *capabilityClipboard) Get(context.Context) (string, error) {
+	c.calls++
 	return "", nil
 }
 
-func (*capabilityClipboard) Set(context.Context, string) error {
+func (c *capabilityClipboard) Set(context.Context, string) error {
+	c.calls++
 	return nil
 }
 

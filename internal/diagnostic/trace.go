@@ -1,12 +1,15 @@
 package diagnostic
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 )
 
 type Tracer struct {
@@ -29,7 +32,7 @@ func NewTracer(w io.Writer, logger *slog.Logger, delay time.Duration) *Tracer {
 	return &Tracer{w: w, logger: logger, delay: delay}
 }
 
-func (t *Tracer) Tracef(action, format string, args ...any) {
+func (t *Tracer) Tracef(ctx context.Context, action, format string, args ...any) {
 	if t == nil || (t.w == nil && t.logger == nil) {
 		return
 	}
@@ -39,18 +42,18 @@ func (t *Tracer) Tracef(action, format string, args ...any) {
 		msg.WriteByte(' ')
 		fmt.Fprintf(&msg, format, args...)
 	}
-	t.emit(action, strings.TrimSpace(msg.String()))
+	t.emit(ctx, action, strings.TrimSpace(msg.String()))
 }
 
 // TraceOperation records a literal operation name without formatting arguments.
-func (t *Tracer) TraceOperation(action, operation string) {
+func (t *Tracer) TraceOperation(ctx context.Context, action, operation string) {
 	if t == nil || (t.w == nil && t.logger == nil) {
 		return
 	}
-	t.emit(action, strings.TrimSpace(action+" "+operation))
+	t.emit(ctx, action, strings.TrimSpace(action+" "+operation))
 }
 
-func (t *Tracer) emit(action, text string) {
+func (t *Tracer) emit(ctx context.Context, action, text string) {
 
 	t.outputMu.Lock()
 	t.historyMu.Lock()
@@ -67,7 +70,10 @@ func (t *Tracer) emit(action, text string) {
 	}
 	t.outputMu.Unlock()
 	if t.delay > 0 {
-		time.Sleep(t.delay)
+		select {
+		case <-contextutil.Default(ctx).Done():
+		case <-time.After(t.delay):
+		}
 	}
 }
 

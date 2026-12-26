@@ -25,7 +25,7 @@ func (g *clipboardGate) CheckBackend(op string, _ any) error {
 func (*clipboardGate) BackendContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithCancel(ctx)
 }
-func (*clipboardGate) Trace(string, string) {}
+func (*clipboardGate) Trace(context.Context, string, string) {}
 func (g *clipboardGate) EnsureOpen() error {
 	if g.closed {
 		return capability.ErrSessionClosed

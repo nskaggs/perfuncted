@@ -2,12 +2,14 @@ package diagnostic
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -42,13 +44,13 @@ func TestNewActionTracer_LoggerOnly(t *testing.T) {
 func TestTracef_NilTracerNoPanic(t *testing.T) {
 	// A nil *Tracer must not panic.
 	var tracer *Tracer
-	tracer.Tracef("action", "format %s", "arg")
+	tracer.Tracef(t.Context(), "action", "format %s", "arg")
 }
 
 func TestTracef_NoFormat(t *testing.T) {
 	var buf bytes.Buffer
 	tracer := NewTracer(&buf, nil, 0)
-	tracer.Tracef("click", "")
+	tracer.Tracef(t.Context(), "click", "")
 	got := buf.String()
 	if !strings.Contains(got, "click") {
 		t.Fatalf("Tracef with empty format: output = %q, want to contain \"click\"", got)
@@ -63,7 +65,7 @@ func TestTracef_LoggerOnlyNoWriter(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	tracer := NewTracer(nil, logger, 0)
-	tracer.Tracef("type", "text=%s", "hello")
+	tracer.Tracef(t.Context(), "type", "text=%s", "hello")
 
 	if got := logs.String(); !strings.Contains(got, "perfuncted trace") {
 		t.Fatalf("logger-only Tracef: logs = %q, want to contain \"perfuncted trace\"", got)
@@ -73,7 +75,7 @@ func TestTracef_LoggerOnlyNoWriter(t *testing.T) {
 func TestTracef_WriterOnlyNoLogger(t *testing.T) {
 	var buf bytes.Buffer
 	tracer := NewTracer(&buf, nil, 0)
-	tracer.Tracef("move", "x=%d y=%d", 10, 20)
+	tracer.Tracef(t.Context(), "move", "x=%d y=%d", 10, 20)
 
 	if got := buf.String(); !strings.Contains(got, "move x=10 y=20") {
 		t.Fatalf("writer-only Tracef: output = %q, want to contain \"move x=10 y=20\"", got)
@@ -86,7 +88,7 @@ func TestTracef_WithDelay(t *testing.T) {
 	tracer := NewTracer(&buf, nil, delay)
 
 	start := time.Now()
-	tracer.Tracef("wait", "")
+	tracer.Tracef(t.Context(), "wait", "")
 	elapsed := time.Since(start)
 
 	if elapsed < delay {
@@ -97,13 +99,27 @@ func TestTracef_WithDelay(t *testing.T) {
 	}
 }
 
+func TestTracefCancellationDuringDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		time.AfterFunc(time.Second, cancel)
+		tracer := NewTracer(io.Discard, nil, time.Hour)
+		start := time.Now()
+		tracer.Tracef(ctx, "screen", "grab %d", 1)
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Fatalf("trace delay lasted %v", elapsed)
+		}
+	})
+}
+
 func TestTracef_BothNilFieldsOnExistingTracer(t *testing.T) {
 	// Create a tracer then zero out its fields. Tracef should return early.
 	var buf bytes.Buffer
 	tracer := NewTracer(&buf, nil, 0)
 	tracer.w = nil
 	tracer.logger = nil
-	tracer.Tracef("noop", "should not write")
+	tracer.Tracef(t.Context(), "noop", "should not write")
 	if buf.Len() != 0 {
 		t.Fatalf("expected no output when both w and logger are nil, got %q", buf.String())
 	}
@@ -114,7 +130,7 @@ func TestTracef_BothNilFieldsOnExistingTracer(t *testing.T) {
 func TestTraceHistoryEvictsOlderActionsAndReturnsIsolatedSnapshot(t *testing.T) {
 	tracer := NewTracer(io.Discard, nil, 0)
 	for i := 0; i < traceHistoryLimit+91; i++ {
-		tracer.Tracef("action", "event-%03d", i)
+		tracer.Tracef(t.Context(), "action", "event-%03d", i)
 	}
 	history := tracer.Recent()
 	if len(history) != traceHistoryLimit {
@@ -146,7 +162,7 @@ func TestTraceHistoryConcurrentSnapshotBoundAndNilTracer(t *testing.T) {
 		go func(worker int) {
 			defer wg.Done()
 			for i := 0; i < traceHistoryLimit; i++ {
-				tracer.Tracef("action", "worker-%d-%d", worker, i)
+				tracer.Tracef(t.Context(), "action", "worker-%d-%d", worker, i)
 				snapshot := tracer.Recent()
 				if len(snapshot) > traceHistoryLimit {
 					t.Errorf("unbounded history snapshot: %d", len(snapshot))
@@ -167,7 +183,7 @@ func TestActionTracerWritesToLoggerAndWriter(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	tracer := NewTracer(&writer, logger, 0)
-	tracer.Tracef("screen", "grab rect=%s", "(0,0)-(1,1)")
+	tracer.Tracef(t.Context(), "screen", "grab rect=%s", "(0,0)-(1,1)")
 
 	if got := writer.String(); !strings.Contains(got, "screen grab rect=(0,0)-(1,1)") {
 		t.Fatalf("writer trace = %q", got)
@@ -194,7 +210,7 @@ func TestTraceHistoryRemainsReadableWhileOutputIsBlocked(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		tracer.Tracef("capture", "waiting for writer")
+		tracer.Tracef(t.Context(), "capture", "waiting for writer")
 	}()
 	defer func() {
 		close(writer.resume)

@@ -87,7 +87,7 @@ func (b *state) KeyDown(ctx context.Context, key string) error {
 	}
 	ctx, cancel := b.operationContext(ctx)
 	defer cancel()
-	b.gate.Tracef("input", "key-down %s", key)
+	b.gate.Tracef(ctx, "input", "key-down %s", key)
 	started := time.Now()
 	return b.singleInputAction(ctx, "key-down", "keyboard", started, func() error {
 		return b.backend.KeyDown(ctx, key)
@@ -101,7 +101,7 @@ func (b *state) KeyUp(ctx context.Context, key string) error {
 	}
 	ctx, cancel := b.operationContext(ctx)
 	defer cancel()
-	b.gate.Tracef("input", "key-up %s", key)
+	b.gate.Tracef(ctx, "input", "key-up %s", key)
 	started := time.Now()
 	return b.singleInputAction(ctx, "key-up", "keyboard", started, func() error {
 		return b.backend.KeyUp(ctx, key)
@@ -119,7 +119,7 @@ func (b *state) typeContext(ctx context.Context, text string) error {
 	}
 	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(b.KeyboardPacing(), text))
 	defer cancel()
-	b.gate.Tracef("input", "type")
+	b.gate.Tracef(ctx, "input", "type")
 	started := time.Now()
 	return b.singleInputAction(ctx, "type", "keyboard", started, func() error {
 		return b.backend.Type(ctx, text)
@@ -134,7 +134,7 @@ func (b *state) TypeLiteral(ctx context.Context, text string) error {
 	}
 	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(b.KeyboardPacing(), text))
 	defer cancel()
-	b.gate.Tracef("input", "type-literal")
+	b.gate.Tracef(ctx, "input", "type-literal")
 	started := time.Now()
 	return b.singleInputAction(ctx, "type-literal", "keyboard", started, func() error {
 		return b.backend.TypeLiteral(ctx, text)
@@ -167,7 +167,7 @@ func (b *state) GuardedType(ctx context.Context, text string, literal bool, guar
 	if literal {
 		action, dispatch = "type-literal", b.backend.TypeLiteral
 	}
-	b.gate.Tracef("input", "%s", action)
+	b.gate.Tracef(ctx, "input", "%s", action)
 	started := time.Now()
 	var attempted atomic.Bool
 	err := b.singleInputAction(ctx, action, "keyboard", started, func() error {
@@ -209,7 +209,7 @@ func (b *state) MouseMove(
 	}
 	ctx, cancel := b.operationContext(ctx)
 	defer cancel()
-	b.gate.Tracef("input", "mouse-move %d,%d", x, y)
+	b.gate.Tracef(ctx, "input", "mouse-move %d,%d", x, y)
 	started := time.Now()
 	return b.singleInputAction(ctx, "mouse-move", "pointer", started, func() error {
 		if flusher, ok := b.backend.(interface {
@@ -237,7 +237,7 @@ func (b *state) MouseMoveBy(ctx context.Context, dx, dy int) error {
 	}
 	ctx, cancel := b.operationContext(ctx)
 	defer cancel()
-	b.gate.Tracef("input", "mouse-move-relative %d,%d", dx, dy)
+	b.gate.Tracef(ctx, "input", "mouse-move-relative %d,%d", dx, dy)
 	return b.singleInputAction(ctx, "mouse-move-relative", "pointer", time.Now(), func() error {
 		return mover.MouseMoveBy(ctx, dx, dy)
 	})
@@ -256,7 +256,7 @@ func (b *state) MouseClickCurrent(ctx context.Context, button int) error {
 	}
 	ctx, cancel := b.operationContext(ctx)
 	defer cancel()
-	b.gate.Tracef("input", "mouse-click-current %d", button)
+	b.gate.Tracef(ctx, "input", "mouse-click-current %d", button)
 	return b.singleInputAction(ctx, "mouse-click-current", "click", time.Now(), func() error {
 		return clicker.MouseClickCurrent(ctx, button)
 	})
@@ -274,7 +274,7 @@ func (b *state) MouseClick(
 	}
 	ctx, cancel := b.operationContext(ctx)
 	defer cancel()
-	b.gate.Tracef("input", "mouse-click %d,%d,%d", x, y, button)
+	b.gate.Tracef(ctx, "input", "mouse-click %d,%d,%d", x, y, button)
 	started := time.Now()
 	return b.singleInputAction(ctx, "mouse-click", "click", started, func() error {
 		return b.backend.MouseClick(ctx, x, y, button)
@@ -296,7 +296,7 @@ func (o *Owner) MouseClickWindow(ctx context.Context, id string, point image.Poi
 	}
 	ctx, cancel := o.operationContext(ctx)
 	defer cancel()
-	o.gate.Tracef("input", "capture-click %s %d,%d,%d", id, point.X, point.Y, button)
+	o.gate.Tracef(ctx, "input", "capture-click %s %d,%d,%d", id, point.X, point.Y, button)
 	return o.singleInputAction(ctx, "capture-click", "click", time.Now(), func() error {
 		return backend.MouseClickWindow(ctx, id, point.X, point.Y, button, check)
 	})
@@ -434,7 +434,7 @@ func (b *state) MouseDown(ctx context.Context, button int) error {
 	}
 	ctx, cancel := b.operationContext(ctx)
 	defer cancel()
-	b.gate.Tracef("input", "mouse-down %d", button)
+	b.gate.Tracef(ctx, "input", "mouse-down %d", button)
 	started := time.Now()
 	return b.singleInputAction(ctx, "mouse-down", "click", started, func() error {
 		return b.backend.MouseDown(ctx, button)
@@ -448,7 +448,7 @@ func (b *state) MouseUp(ctx context.Context, button int) error {
 	}
 	ctx, cancel := b.operationContext(ctx)
 	defer cancel()
-	b.gate.Tracef("input", "mouse-up %d", button)
+	b.gate.Tracef(ctx, "input", "mouse-up %d", button)
 	started := time.Now()
 	return b.singleInputAction(ctx, "mouse-up", "click", started, func() error {
 		return b.backend.MouseUp(ctx, button)
@@ -954,7 +954,7 @@ func inputFailureClass(err error) string {
 type Admission interface {
 	capability.BackendAuthority
 	InputContext(context.Context, time.Duration) (context.Context, context.CancelFunc)
-	Tracef(component, format string, args ...any)
+	Tracef(ctx context.Context, component, format string, args ...any)
 	Mechanism() string
 }
 

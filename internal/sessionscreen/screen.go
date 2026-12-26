@@ -29,9 +29,9 @@ type verifiedPixelSampler interface {
 }
 
 // Trace at the action boundary so internal grabs don't repeat the trace delay.
-func (s *state) traceAction(format string, args ...any) {
+func (s *state) traceAction(ctx context.Context, format string, args ...any) {
 	if s != nil && s.gate != nil {
-		s.gate.Tracef("screen", format, args...)
+		s.gate.Tracef(ctx, "screen", format, args...)
 	}
 }
 
@@ -62,7 +62,7 @@ func (s *state) grabHash(
 	if err := s.checkAvailable("hash"); err != nil {
 		return 0, err
 	}
-	s.traceAction("grab-hash rect=%s", rect)
+	s.traceAction(ctx, "grab-hash rect=%s", rect)
 	ctx, cancel := s.gate.BackendContext(ctx)
 	defer cancel()
 	hash, err := find.GrabHash(ctx, s.backend, rect, nil)
@@ -89,6 +89,9 @@ func (s *state) grab(
 func (s *state) grabAvailable(ctx context.Context, rect image.Rectangle, useVerifiedGeometry bool) (image.Image, error) {
 	ctx, cancel := s.gate.BackendContext(ctx)
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var img image.Image
 	var err error
 	if verified, ok := s.backend.(find.VerifiedTemplateScreenshotter); ok && useVerifiedGeometry {
@@ -127,7 +130,7 @@ func (s *state) Grab(
 	if err := s.checkAvailable("capture"); err != nil {
 		return nil, err
 	}
-	s.traceAction("grab rect=%s", rect)
+	s.traceAction(ctx, "grab rect=%s", rect)
 	return s.grabAvailable(ctx, rect, false)
 }
 
@@ -146,7 +149,7 @@ func (s *state) GrabRegionHash(
 
 // GetAllPixels captures the full screen.
 func (s *state) GetAllPixels(ctx context.Context) (image.Image, error) {
-	s.traceAction("get-all-pixels")
+	s.traceAction(ctx, "get-all-pixels")
 	return s.grab(ctx, image.Rectangle{}, false)
 }
 
@@ -155,7 +158,7 @@ func (s *state) GrabRegion(
 	ctx context.Context,
 	rect image.Rectangle,
 ) (image.Image, error) {
-	s.traceAction("grab-region rect=%s", rect)
+	s.traceAction(ctx, "grab-region rect=%s", rect)
 	return s.grab(ctx, rect, false)
 }
 
@@ -166,7 +169,7 @@ func (s *state) CaptureRegion(
 	path string,
 ) error {
 	ctx = contextutil.Default(ctx)
-	s.traceAction("capture-region rect=%s path=%q", rect, path)
+	s.traceAction(ctx, "capture-region rect=%s path=%q", rect, path)
 	img, err := s.grab(ctx, rect, false)
 	if err != nil {
 		return err
@@ -188,7 +191,7 @@ func (s *state) GetPixel(
 	if err := s.checkAvailable("pixel"); err != nil {
 		return color.RGBA{}, err
 	}
-	s.traceAction("get-pixel x=%d y=%d", x, y)
+	s.traceAction(ctx, "get-pixel x=%d y=%d", x, y)
 	ctx, cancel := s.gate.BackendContext(ctx)
 	defer cancel()
 	if x == math.MaxInt || y == math.MaxInt {
@@ -222,7 +225,7 @@ func (s *state) GetMultiplePixels(
 	if err := s.checkAvailable("pixel"); err != nil {
 		return nil, err
 	}
-	s.traceAction("get-multiple-pixels count=%d", len(points))
+	s.traceAction(ctx, "get-multiple-pixels count=%d", len(points))
 	if len(points) == 0 {
 		return []color.RGBA{}, nil
 	}
@@ -289,6 +292,9 @@ func (s *state) sampleVerifiedPixels(ctx context.Context, sampler verifiedPixelS
 	}
 	ctx, cancel := s.gate.BackendContext(ctx)
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	out, err := sampler.SampleVerifiedPixels(ctx, rect, points)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
@@ -312,7 +318,7 @@ func (s *state) WaitForFn(
 	if err := s.checkAvailable("wait"); err != nil {
 		return nil, err
 	}
-	s.traceAction("wait-for-fn rect=%s poll=%s", rect, poll)
+	s.traceAction(ctx, "wait-for-fn rect=%s poll=%s", rect, poll)
 	ctx, cancel := s.gate.BackendContext(ctx)
 	defer cancel()
 	img, err := find.WaitForFn(ctx, s.backend, rect, fn, poll)
@@ -340,6 +346,7 @@ func (s *state) WaitForSettle(
 		return 0, err
 	}
 	s.traceAction(
+		ctx,
 		"wait-for-settle rect=%s stable=%d poll=%s",
 		rect,
 		stable,
@@ -643,7 +650,7 @@ func (s *state) FindTemplate(
 	if err := s.checkAvailable("capture"); err != nil {
 		return find.TemplateMatch{}, err
 	}
-	s.traceAction("find-template rect=%s min-confidence=%.4f", rect, minConfidence)
+	s.traceAction(ctx, "find-template rect=%s min-confidence=%.4f", rect, minConfidence)
 	return findScreenValue(ctx, s, "find-template", func(operationCtx context.Context) (find.TemplateMatch, error) {
 		return find.MatchTemplate(operationCtx, s.backend, rect, reference, minConfidence)
 	})
@@ -656,7 +663,7 @@ func (s *state) FindTemplates(ctx context.Context, rect image.Rectangle, referen
 	if err := s.checkAvailable("capture"); err != nil {
 		return nil, err
 	}
-	s.traceAction("find-templates rect=%s min-confidence=%.4f max=%d", rect, minConfidence, maxResults)
+	s.traceAction(ctx, "find-templates rect=%s min-confidence=%.4f max=%d", rect, minConfidence, maxResults)
 	return findScreenValue(ctx, s, "find-templates", func(operationCtx context.Context) ([]find.TemplateMatch, error) {
 		return find.MatchTemplates(operationCtx, s.backend, rect, reference, minConfidence, maxResults)
 	})
@@ -684,7 +691,7 @@ func (s *state) FindText(ctx context.Context, rect image.Rectangle, query string
 	if verified == nil {
 		return find.TextResult{}, fmt.Errorf("screen: OCR requires backend-verified capture geometry: %w", find.ErrOCRGeometry)
 	}
-	s.traceAction("find-text rect=%s", rect)
+	s.traceAction(ctx, "find-text rect=%s", rect)
 	return findScreenValue(ctx, s, "find-text", func(operationCtx context.Context) (find.TextResult, error) {
 		return find.RecognizeText(operationCtx, verified, rect, query, options)
 	})
@@ -698,7 +705,7 @@ func (s *state) Capture(ctx context.Context, rect image.Rectangle) (screen.Captu
 	if err := s.checkAvailable("capture"); err != nil {
 		return screen.Capture{}, err
 	}
-	s.traceAction("capture rect=%s", rect)
+	s.traceAction(ctx, "capture rect=%s", rect)
 	if rect.Empty() {
 		return screen.Capture{}, fmt.Errorf("screen: capture provenance requires a non-empty rectangle: %w", capability.ErrInvalidArgument)
 	}
@@ -726,7 +733,7 @@ func (s *state) Capture(ctx context.Context, rect image.Rectangle) (screen.Captu
 // access other backends or change session identity.
 type Admission interface {
 	capability.BoundedAuthority
-	Tracef(component, format string, args ...any)
+	Tracef(ctx context.Context, component, format string, args ...any)
 	AfterClose(func()) func() bool
 }
 
@@ -774,7 +781,7 @@ func (s *state) CaptureDesktop(ctx context.Context) (screen.Capture, error) {
 	if !ok {
 		return screen.Capture{}, fmt.Errorf("screen: whole-desktop provenance unavailable; use an explicit region: %w", capability.ErrUnsupported)
 	}
-	s.traceAction("capture-desktop")
+	s.traceAction(ctx, "capture-desktop")
 	return s.captureVerified(ctx, backend.CaptureDesktop)
 }
 
@@ -784,6 +791,9 @@ func (s *state) captureVerified(ctx context.Context, captureRegion func(context.
 	}
 	ctx, cancel := s.gate.BackendContext(ctx)
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return screen.Capture{}, err
+	}
 	result, err := captureRegion(ctx)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return screen.Capture{}, ctxErr

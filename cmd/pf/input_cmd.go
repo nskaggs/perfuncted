@@ -1781,8 +1781,8 @@ func (x11GestureGate) EnsureOpen() error { return nil }
 func (x11GestureGate) InputContext(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
 	return ctx, func() {}
 }
-func (x11GestureGate) Tracef(string, string, ...any) {}
-func (g x11GestureGate) Mechanism() string           { return fmt.Sprintf("%T", g.backend) }
+func (x11GestureGate) Tracef(context.Context, string, string, ...any) {}
+func (g x11GestureGate) Mechanism() string                            { return fmt.Sprintf("%T", g.backend) }
 func (x11GestureGate) OperationError(operation string, err error) error {
 	return hostInputOperationError(operation, err)
 }

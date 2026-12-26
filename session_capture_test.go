@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,9 +15,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/diagnostic"
 	"github.com/nskaggs/perfuncted/v2/screen"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
@@ -122,6 +125,64 @@ type tracedDesktop struct {
 
 func (s tracedDesktop) CaptureDesktop(context.Context) (screen.Capture, error) {
 	return screen.Capture{Image: s.frame, ScreenRect: s.frame.Bounds()}, nil
+}
+
+type traceCountingScreen struct {
+	syntheticMalformedScreenshotter
+	calls int
+}
+
+func (s *traceCountingScreen) Grab(context.Context, image.Rectangle) (image.Image, error) {
+	s.calls++
+	return nil, nil
+}
+
+func (s *traceCountingScreen) CaptureDesktop(context.Context) (screen.Capture, error) {
+	s.calls++
+	return screen.Capture{}, nil
+}
+
+func (s *traceCountingScreen) SampleVerifiedPixels(context.Context, image.Rectangle, []image.Point) ([]color.RGBA, error) {
+	s.calls++
+	return nil, nil
+}
+
+func (s *traceCountingScreen) CaptureWindowPixmap(context.Context, string) (screen.WindowPixmapCapture, error) {
+	s.calls++
+	return screen.WindowPixmapCapture{}, nil
+}
+
+func TestScreenTraceDelayCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &traceCountingScreen{}
+		manager := newHandleWindowManager(window.Info{NativeID: "0x2a", Title: "Editor", W: 40, H: 30})
+		session := newSessionForTesting(backend, nil, manager, nil, nil)
+		defer session.Close()
+		target, err := session.windows.Find(t.Context(), window.Match{TitleExact: "Editor"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		session.tracer = diagnostic.NewTracer(io.Discard, nil, time.Hour)
+		view := wrapSession(session).Screen().WithTimeout(time.Second)
+		start := time.Now()
+		if _, err := view.Grab(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Grab: %v", err)
+		}
+		if _, err := view.Capture(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Capture: %v", err)
+		}
+		if _, err := view.GetMultiplePixels([]image.Point{{1, 1}}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("GetMultiplePixels: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := session.screen.CaptureWindowBackground(ctx, target); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("CaptureWindowBackground: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed != 4*time.Second || backend.calls != 0 {
+			t.Fatalf("elapsed=%v backend calls=%d", elapsed, backend.calls)
+		}
+	})
 }
 
 // Each trace entry also incurs the configured action delay.
@@ -1341,9 +1402,9 @@ func TestScreenGrabRejectsCancellationAfterLayoutValidation(t *testing.T) {
 	defer deadlineCancel()
 	owner, cancel := context.WithCancelCause(base)
 	defer cancel(nil)
-	ctx := &cancelAtErrCallContext{Context: owner, cancel: cancel, target: 2}
+	ctx := &cancelAtErrCallContext{Context: owner, cancel: cancel, target: 3}
 	got, err := session.screen.Grab(ctx, frame.Bounds())
-	if got != nil || !errors.Is(err, context.Canceled) || ctx.calls != 2 {
+	if got != nil || !errors.Is(err, context.Canceled) || ctx.calls != ctx.target {
 		t.Fatalf("completed frame published after cancellation: image=%v err=%v checks=%d", got, err, ctx.calls)
 	}
 }
@@ -1358,11 +1419,11 @@ func TestScreenCaptureRegionRejectsCancellationBeforeFileStaging(t *testing.T) {
 	defer deadlineCancel()
 	owner, cancel := context.WithCancelCause(base)
 	defer cancel(nil)
-	ctx := &cancelAtErrCallContext{Context: owner, cancel: cancel, target: 3}
+	ctx := &cancelAtErrCallContext{Context: owner, cancel: cancel, target: 4}
 	root := t.TempDir()
 	destination := filepath.Join(root, "private.png")
 	err := session.screen.CaptureRegion(ctx, frame.Bounds(), destination)
-	if !errors.Is(err, context.Canceled) || ctx.calls != 3 {
+	if !errors.Is(err, context.Canceled) || ctx.calls != ctx.target {
 		t.Fatalf("canceled file staging: err=%v checks=%d", err, ctx.calls)
 	}
 	entries, err := os.ReadDir(root)

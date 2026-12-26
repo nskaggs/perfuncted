@@ -222,7 +222,7 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 	root.PersistentFlags().BoolVar(&cfg.traceActions, "trace-actions", cfg.traceActions,
 		"print each API action to stderr as it runs")
 	root.PersistentFlags().DurationVar(&cfg.traceDelay, "trace-delay", cfg.traceDelay,
-		"sleep after each traced action")
+		"pause after each trace entry until the delay expires or the action is canceled")
 	root.PersistentFlags().BoolVar(&cfg.sync, "sync", false,
 		"sync after observable mutating commands when supported")
 	root.PersistentFlags().StringVar(&cfg.inputBackend, "input-backend", "auto", "input backend: auto or remote-desktop (authorized Wayland portal/EIS)")

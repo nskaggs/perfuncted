@@ -906,8 +906,8 @@ func (b *bundleBase) tracer() *diagnostic.Tracer {
 	return b.session.tracer
 }
 
-func (b *bundleBase) traceAction(component, format string, args ...any) {
-	b.tracer().Tracef(component, format, args...)
+func (b *bundleBase) traceAction(ctx context.Context, component, format string, args ...any) {
+	b.tracer().Tracef(ctx, component, format, args...)
 }
 
 func (b *bundleBase) unavailable(operation string) error {
@@ -1026,8 +1026,8 @@ func (a bundleAdmission) CheckBackend(op string, backend any) error {
 func (a bundleAdmission) BackendContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return a.base.backendContext(ctx, a.base.session.Timeouts().Medium)
 }
-func (a bundleAdmission) Trace(component, op string) {
-	a.base.tracer().TraceOperation(component, op)
+func (a bundleAdmission) Trace(ctx context.Context, component, op string) {
+	a.base.tracer().TraceOperation(ctx, component, op)
 }
 func (a bundleAdmission) EnsureOpen() error { return a.base.session.ensureOpen() }
 func (a bundleAdmission) OperationError(op string, err error) error {
@@ -1090,8 +1090,8 @@ func (a bundleAdmission) InputContext(ctx context.Context, extra time.Duration) 
 	}
 	return a.base.backendContext(ctx, contextutil.AddTimeoutAllowance(a.base.session.Timeouts().Short, extra))
 }
-func (a bundleAdmission) Tracef(component, format string, args ...any) {
-	a.base.traceAction(component, format, args...)
+func (a bundleAdmission) Tracef(ctx context.Context, component, format string, args ...any) {
+	a.base.traceAction(ctx, component, format, args...)
 }
 func (a bundleAdmission) Mechanism() string {
 	if a.base == nil || a.base.session == nil {
@@ -1151,9 +1151,9 @@ func (s *screenState) checkAvailable(operation string) error {
 	}
 	return s.owner.CheckAvailable(operation)
 }
-func (s *screenState) traceAction(format string, args ...any) {
+func (s *screenState) traceAction(ctx context.Context, format string, args ...any) {
 	if s != nil {
-		s.bundleBase.traceAction("screen", format, args...)
+		s.bundleBase.traceAction(ctx, "screen", format, args...)
 	}
 }
 func (s *screenState) savePNG(ctx context.Context, img image.Image, path string) error {
