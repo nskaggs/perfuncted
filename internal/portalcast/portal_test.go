@@ -8,6 +8,7 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -20,7 +21,6 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"github.com/nskaggs/perfuncted/v2/internal/latest"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
-	"github.com/nskaggs/perfuncted/v2/screen"
 	"golang.org/x/sys/unix"
 )
 
@@ -72,35 +72,40 @@ func TestPortalEndSignals(t *testing.T) {
 	}
 }
 
+type stalledPipe struct {
+	file    *os.File
+	reading chan struct{}
+}
+
+func (p stalledPipe) Read(b []byte) (int, error) {
+	close(p.reading)
+	return p.file.Read(b)
+}
+
 func TestRevocationDropsQueuedPixelsAndInterruptsBlockedRead(t *testing.T) {
+	var frames bytes.Buffer
+	for _, width := range []int{3, 5} {
+		if err := png.Encode(&frames, image.NewRGBA(image.Rect(0, 0, width, 2))); err != nil {
+			t.Fatal(err)
+		}
+	}
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	defer w.Close()
-	s := Source{pipe: r, frames: bufio.NewReader(r)}
-	for _, width := range []int{3, 5} {
-		if err := png.Encode(w, image.NewRGBA(image.Rect(0, 0, width, 2))); err != nil {
-			t.Fatal(err)
-		}
-	}
+	// Reach the empty pipe only after decoding both complete frames.
+	pipe := stalledPipe{r, make(chan struct{})}
+	s := Source{pipe: r, frames: bufio.NewReader(io.MultiReader(&frames, pipe))}
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
 	read, stop := context.WithTimeout(t.Context(), 3*time.Second)
 	defer stop()
-	third := make(chan struct{})
-	count := 0
-	st := latest.Start(ctx, func(ctx context.Context) (screen.Capture, error) {
-		count++
-		if count == 3 {
-			close(third)
-		}
-		return s.Capture(ctx)
-	}, 0, nil)
+	st := latest.Start(ctx, s.Capture, 0, nil)
 	defer st.Close()
+	defer w.Close() // Unblock the reader before joining even if cancellation fails.
 	select {
-	case <-third:
+	case <-pipe.reading:
 	case <-read.Done():
 		t.Fatal("did not consume both frames")
 	}
