@@ -410,6 +410,18 @@ func (f fixture) windowStream(t *testing.T, w *pf.Window, binary string) {
 	if center(covered.Image) != 0xcc3366 {
 		t.Fatalf("missing overlay: %06x", center(covered.Image))
 	}
+	isolated, err := bundle.CaptureWindowBackground(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if center(isolated.Image) != 0x280263 || isolated.WindowID != w.ID().String() ||
+		isolated.PixelBounds != isolated.Image.Bounds() || !isolated.ScreenRect.Empty() ||
+		isolated.InputMapping != nil || isolated.RecordedProvenance != nil {
+		t.Fatal("wrong isolated window pixels or provenance", isolated.WindowID, isolated.ScreenRect)
+	}
+	if _, err := isolated.RecordedScreenPoint(isolated.PixelBounds.Min); err == nil {
+		t.Fatal("mapped window-local pixels to the desktop")
+	}
 	s, err = bundle.LatestWindow(w)
 	if err != nil {
 		t.Fatal(err)

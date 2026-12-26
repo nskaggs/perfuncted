@@ -10,6 +10,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/latest"
 	"github.com/nskaggs/perfuncted/v2/internal/portalcast"
 	"github.com/nskaggs/perfuncted/v2/screen"
+	"github.com/nskaggs/perfuncted/v2/window"
 )
 
 // LatestFrame owns the complete image. Captured is local completion time.
@@ -140,11 +141,14 @@ func (h ScreenBundle) streamTarget(ctx context.Context, output string, w *window
 	if err := h.state.validateWindowCaptureTarget(ctx, w, "latest window"); err != nil {
 		return capture.StreamTarget{}, err
 	}
-	selected := w.InitialInfo()
 	current, err := w.Info(ctx)
 	if err != nil {
 		return capture.StreamTarget{}, err
 	}
+	return swayWindowTarget(w.InitialInfo(), current)
+}
+
+func swayWindowTarget(selected, current window.Info) (capture.StreamTarget, error) {
 	if current.Backend != "sway" || current.SwayToplevel == "" || current.SessionID == "" {
 		return capture.StreamTarget{}, ErrUnsupported
 	}

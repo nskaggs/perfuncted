@@ -136,7 +136,7 @@ func (s *screenState) CaptureWindowBackground(ctx context.Context, target *windo
 	if err := s.validateWindowCaptureTarget(ctx, target, "background capture"); err != nil {
 		return screen.WindowCapture{}, err
 	}
-	selected := target.CachedInfo()
+	selected := target.InitialInfo()
 	before, err := target.Info(ctx)
 	if err != nil {
 		return screen.WindowCapture{}, err
@@ -154,7 +154,7 @@ func (s *screenState) CaptureWindowBackground(ctx context.Context, target *windo
 	if ctxErr := backendCtx.Err(); ctxErr != nil {
 		return screen.WindowCapture{}, ctxErr
 	}
-	frame, captureErr := s.captureTargetBuffer(backendCtx, before)
+	frame, captureErr := s.captureTargetBuffer(backendCtx, selected, before)
 	if ctxErr := backendCtx.Err(); ctxErr != nil {
 		return screen.WindowCapture{}, ctxErr
 	}
@@ -183,12 +183,43 @@ func (s *screenState) CaptureWindowBackground(ctx context.Context, target *windo
 	frame.PID = after.PID
 	frame.ScreenRect = frame.Capture.ScreenRect
 	frame.PixelBounds = frame.Image.Bounds()
-	frame.PixelScaleX = 1
-	frame.PixelScaleY = 1
+	if frame.Mode == screen.WindowCaptureSwayToplevel {
+		if _, err := swayWindowTarget(before, after); err != nil {
+			return screen.WindowCapture{}, err
+		}
+	} else {
+		frame.PixelScaleX = 1
+		frame.PixelScaleY = 1
+	}
 	return frame, nil
 }
 
-func (s *screenState) captureTargetBuffer(ctx context.Context, before window.Info) (screen.WindowCapture, error) {
+func (s *screenState) captureTargetBuffer(ctx context.Context, selected, before window.Info) (screen.WindowCapture, error) {
+	if before.Backend == "sway" {
+		target, err := swayWindowTarget(selected, before)
+		if err != nil {
+			return screen.WindowCapture{}, err
+		}
+		open := capture.NativeStream[screen.Capture](s.backend())
+		if open == nil {
+			return screen.WindowCapture{}, ErrUnsupported
+		}
+		source, err := open(ctx, target)
+		if err != nil {
+			return screen.WindowCapture{}, err
+		}
+		frame, err := source.Capture(ctx)
+		if err == nil {
+			err = source.Check(ctx)
+		}
+		return screen.WindowCapture{
+			Capture:        screen.Capture{Image: frame.Image},
+			Mode:           screen.WindowCaptureSwayToplevel,
+			State:          screen.WindowCaptureStateUnknown,
+			GeometrySource: "sway-toplevel-pixels",
+			Occlusion:      "target-only Sway surface without desktop coordinates",
+		}, errors.Join(err, source.Close())
+	}
 	switch backend := s.backend().(type) {
 	case interface {
 		CaptureWindowFrame(context.Context, string, string, image.Rectangle) (image.Image, error)
@@ -237,6 +268,9 @@ func validateBackgroundBuffer(frame screen.WindowCapture, captureErr error) erro
 	}
 	if err := capture.ValidateImageLayout(frame.Image); err != nil {
 		return err
+	}
+	if frame.Mode == screen.WindowCaptureSwayToplevel {
+		return nil
 	}
 	if frame.Capture.ScreenRect.Empty() || frame.Image.Bounds().Size() != frame.Capture.ScreenRect.Size() {
 		return fmt.Errorf("target buffer geometry does not match its screen rectangle: %w", ErrUnsupported)
