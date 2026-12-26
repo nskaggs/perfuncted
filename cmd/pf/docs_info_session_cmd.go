@@ -4,13 +4,13 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/sessionregistry"
 
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"io"
 	"os"
 	"runtime/debug"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
@@ -379,7 +379,7 @@ Named sessions are same-user only. Use pf session recover NAME for a
 stale reservation after its owner exits, including interrupted publication;
 this removes only validated registry artifacts, not desktop processes.
 Use session cleanup for orphaned runtimes.`,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) (retErr error) {
 			if startResX <= 0 || startResY <= 0 {
 				return fmt.Errorf("%w: --res-x and --res-y must be positive", perfuncted.ErrInvalidArgument)
 			}
@@ -407,8 +407,24 @@ Use session cleanup for orphaned runtimes.`,
 			if err != nil {
 				return err
 			}
-			closeSession := sync.OnceValue(session.Close)
-			defer func() { _ = closeSession() }()
+			diagnostics := diagnosticWriter{cmd.ErrOrStderr()}
+			reportStopped := false
+			defer func() {
+				if cancel != nil {
+					cancel()
+				}
+				closeErr := session.Close()
+				if finished != nil {
+					finished <- closeErr
+					_ = owner.CloseListener()
+					<-served
+				}
+				if closeErr != nil {
+					retErr = errors.Join(retErr, closeErr)
+				} else if reportStopped {
+					retErr = writeCLIMessage(diagnostics, "session: stopped")
+				}
+			}()
 			runtime := diagnostic.EnvironmentMap(session.Env())
 			if owner != nil {
 				if err := ctx.Err(); err != nil {
@@ -420,14 +436,7 @@ Use session cleanup for orphaned runtimes.`,
 				finished = make(chan error, 1)
 				served = make(chan struct{})
 				go func() { defer close(served); owner.Serve(ctx, sessionregistry.SafeEnv(runtime), cancel, finished) }()
-				defer func() {
-					cancel()
-					finished <- closeSession()
-					_ = owner.CloseListener()
-					<-served
-				}()
 			}
-			diagnostics := diagnosticWriter{cmd.ErrOrStderr()}
 			if err := writeSessionStartup(ctx, cmd.OutOrStdout(), diagnostics, runtime); err != nil {
 				return err
 			}
@@ -435,10 +444,8 @@ Use session cleanup for orphaned runtimes.`,
 			if err := writeCLIMessage(diagnostics, "\nsession: stopping..."); err != nil {
 				return err
 			}
-			if err := closeSession(); err != nil {
-				return err
-			}
-			return writeCLIMessage(diagnostics, "session: stopped")
+			reportStopped = true
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&startName, "name", "", "reserve a named foreground session for same-user attach and stop")

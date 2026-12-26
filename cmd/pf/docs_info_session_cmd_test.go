@@ -690,6 +690,32 @@ func TestSessionStartupQuotesRuntimeDirectory(t *testing.T) {
 	}
 }
 
+func TestSessionStartReportsCleanupFailure(t *testing.T) {
+	cleanup := errors.New("desktop cleanup failed")
+	for _, blocked := range []bool{false, true} {
+		cmd := sessionStartCmdWithOpener(func(context.Context, ...perfuncted.Option) (*perfuncted.Session, error) {
+			return pftest.New(nil, &failingScriptCleanup{closeErr: cleanup}, nil, nil), nil
+		})
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		cmd.SetArgs([]string{})
+		cmd.SetOut(io.Discard)
+		if blocked {
+			cmd.SetOut(&infoFailingWriter{max: 1})
+		}
+		var diagnostics bytes.Buffer
+		cmd.SetErr(&diagnostics)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := cmd.ExecuteContext(ctx)
+		if !errors.Is(err, cleanup) || errors.Is(err, io.ErrClosedPipe) != blocked || strings.Count(err.Error(), cleanup.Error()) != 1 {
+			t.Fatalf("output failure %v, got %v", blocked, err)
+		}
+		if strings.Contains(diagnostics.String(), "session: stopped") {
+			t.Fatalf("reported success after cleanup failure: %s", diagnostics.String())
+		}
+	}
+}
+
 func TestSyntheticSessionStartReportsOpenAndOutputFailures(t *testing.T) {
 	wanted := errors.New("synthetic desktop startup failed")
 	cmd := sessionStartCmdWithOpener(func(context.Context, ...perfuncted.Option) (*perfuncted.Session, error) { return nil, wanted })
