@@ -794,8 +794,8 @@ func TestScriptRunnerScreenCaptureFallbackAndInputStdin(t *testing.T) {
 	if err := s.exec(2, []string{"screenshot", "--rect", "0,0,2,2", "--out"}); err == nil {
 		t.Fatal("screenshot without out path was accepted")
 	}
-	if err := s.exec(3, []string{"type", "a", "b"}); err == nil {
-		t.Fatal("literal input accepted multiple arguments")
+	if err := s.exec(3, []string{"type", "a", "b"}); err == nil || !strings.Contains(err.Error(), "exactly one text argument or --stdin") {
+		t.Fatalf("multiple arguments missing usage hint: %v", err)
 	}
 	if err := s.exec(4, []string{"type", "z"}); err != nil {
 		t.Fatal(err)
@@ -808,10 +808,6 @@ func TestScriptRunnerScreenCaptureFallbackAndInputStdin(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-type scriptBrokenReader struct{}
-
-func (scriptBrokenReader) Read([]byte) (int, error) { return 0, errors.New("synthetic stdin failure") }
 
 type scriptBrokenWriter struct{}
 
@@ -897,9 +893,10 @@ func TestScriptRunnerScannerFailureAndAdversarialStreams(t *testing.T) {
 	if len(inp.Calls) != 0 {
 		t.Fatal("scanner failure produced input events")
 	}
-	s.in = scriptBrokenReader{}
-	if err := s.exec(1, []string{"key", "--stdin"}); err == nil || !strings.Contains(err.Error(), "synthetic stdin failure") {
-		t.Fatalf("stdin I/O error lost: %v", err)
+	failure := errors.New("synthetic stdin failure")
+	s.in = scriptFailingSourceReader{failure: failure}
+	if err := s.exec(1, []string{"key", "--stdin"}); !errors.Is(err, failure) || err.Error() != "script line 1: key: synthetic stdin failure" {
+		t.Fatalf("misreported stdin failure: %v", err)
 	}
 	s.out = scriptBrokenWriter{}
 	if err := s.exec(2, []string{"cursor"}); err == nil || !strings.Contains(err.Error(), "synthetic output failure") {

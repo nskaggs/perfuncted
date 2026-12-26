@@ -1354,7 +1354,7 @@ func readKeyboardText(ctx context.Context, in io.Reader, args []string, stdin bo
 	case len(args) == 1:
 		text = args[0]
 	default:
-		return "", fmt.Errorf("input requires text or --stdin")
+		return "", fmt.Errorf("input requires exactly one text argument or --stdin")
 	}
 	if len(text) > maxKeyboardTextBytes {
 		return "", fmt.Errorf("input text exceeds %d bytes", maxKeyboardTextBytes)

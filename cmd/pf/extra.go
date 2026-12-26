@@ -1231,7 +1231,7 @@ func (s *scriptRunner) execInputType(lineNo int, toks []string) error {
 	}
 	text, err := readKeyboardText(s.ctx, s.in, args, stdin)
 	if err != nil {
-		return fmt.Errorf("script line %d: input requires exactly one text argument or --stdin: %w", lineNo, err)
+		return fmt.Errorf("script line %d: %s: %w", lineNo, toks[0], err)
 	}
 	keys := toks[0] == "key"
 	if keys && s.externalLifecycle {
