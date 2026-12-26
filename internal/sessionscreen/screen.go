@@ -28,19 +28,9 @@ type verifiedPixelSampler interface {
 	SampleVerifiedPixels(context.Context, image.Rectangle, []image.Point) ([]color.RGBA, error)
 }
 
-// traceAction shadows the promoted bundleBase method so a nil bundle is handled
-// before it is dereferenced.
-//
-// bundleBase is embedded by value, so the promoted method's receiver is
-// &s.bundleBase: calling it on a nil *ScreenBundle dereferences s to compute the
-// receiver and panics, before bundleBase's own nil check can run. Every traced
-// entry point therefore has to tolerate a nil receiver the way checkAvailable
-// does.
+// Trace at the action boundary so internal grabs don't repeat the trace delay.
 func (s *state) traceAction(format string, args ...any) {
-	if s == nil {
-		return
-	}
-	if s.gate != nil {
+	if s != nil && s.gate != nil {
 		s.gate.Tracef("screen", format, args...)
 	}
 }
@@ -93,7 +83,10 @@ func (s *state) grab(
 	if err := s.checkAvailable("capture"); err != nil {
 		return nil, err
 	}
-	s.traceAction("grab rect=%s", rect)
+	return s.grabAvailable(ctx, rect, useVerifiedGeometry)
+}
+
+func (s *state) grabAvailable(ctx context.Context, rect image.Rectangle, useVerifiedGeometry bool) (image.Image, error) {
 	ctx, cancel := s.gate.BackendContext(ctx)
 	defer cancel()
 	var img image.Image
@@ -131,7 +124,11 @@ func (s *state) Grab(
 	ctx context.Context,
 	rect image.Rectangle,
 ) (image.Image, error) {
-	return s.grab(ctx, rect, false)
+	if err := s.checkAvailable("capture"); err != nil {
+		return nil, err
+	}
+	s.traceAction("grab rect=%s", rect)
+	return s.grabAvailable(ctx, rect, false)
 }
 
 // GrabFullHash returns a hash of the full screen.
@@ -290,7 +287,6 @@ func (s *state) sampleVerifiedPixels(ctx context.Context, sampler verifiedPixelS
 	if err := s.checkAvailable("capture"); err != nil {
 		return nil, err
 	}
-	s.traceAction("grab rect=%s", rect)
 	ctx, cancel := s.gate.BackendContext(ctx)
 	defer cancel()
 	out, err := sampler.SampleVerifiedPixels(ctx, rect, points)
@@ -778,6 +774,7 @@ func (s *state) CaptureDesktop(ctx context.Context) (screen.Capture, error) {
 	if !ok {
 		return screen.Capture{}, fmt.Errorf("screen: whole-desktop provenance unavailable; use an explicit region: %w", capability.ErrUnsupported)
 	}
+	s.traceAction("capture-desktop")
 	return s.captureVerified(ctx, backend.CaptureDesktop)
 }
 

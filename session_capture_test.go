@@ -116,6 +116,75 @@ func (s syntheticMalformedScreenshotter) GrabRegionHash(context.Context, image.R
 }
 func (s syntheticMalformedScreenshotter) Close() error { return nil }
 
+type tracedDesktop struct {
+	syntheticMalformedScreenshotter
+}
+
+func (s tracedDesktop) CaptureDesktop(context.Context) (screen.Capture, error) {
+	return screen.Capture{Image: s.frame, ScreenRect: s.frame.Bounds()}, nil
+}
+
+// Each trace entry also incurs the configured action delay.
+func TestScreenTraceOncePerAction(t *testing.T) {
+	rect := image.Rect(0, 0, 2, 2)
+	backend := tracedDesktop{syntheticMalformedScreenshotter{frame: image.NewRGBA(rect)}}
+	session := newSessionForTesting(backend, nil, nil, nil, nil)
+	defer session.Close()
+	view := wrapSession(session).Screen()
+	if _, err := view.Grab(rect); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := view.Capture(rect); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := view.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := view.GetMultiplePixels([]image.Point{rect.Min, {1, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"screen grab rect=(0,0)-(2,2)",
+		"screen capture rect=(0,0)-(2,2)",
+		"screen capture-desktop",
+		"screen get-multiple-pixels count=2",
+	}
+	if got := session.tracer.Recent(); !slices.Equal(got, want) {
+		t.Fatalf("trace = %q, want %q", got, want)
+	}
+}
+
+func TestScreenTraceSkipsUnavailableGrab(t *testing.T) {
+	session := newSessionForTesting(nil, nil, nil, nil, nil)
+	defer session.Close()
+	if _, err := wrapSession(session).Screen().Grab(); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("unavailable grab: %v", err)
+	}
+	if got := session.tracer.Recent(); len(got) != 0 {
+		t.Fatalf("unavailable grab traced: %q", got)
+	}
+}
+
+type tracedSampler struct {
+	syntheticMalformedScreenshotter
+}
+
+func (tracedSampler) SampleVerifiedPixels(context.Context, image.Rectangle, []image.Point) ([]color.RGBA, error) {
+	return []color.RGBA{{R: 42}}, nil
+}
+
+func TestScreenTraceVerifiedSampler(t *testing.T) {
+	session := newSessionForTesting(tracedSampler{}, nil, nil, nil, nil)
+	defer session.Close()
+	pixels, err := wrapSession(session).Screen().GetMultiplePixels([]image.Point{{1, 1}})
+	if err != nil || len(pixels) != 1 || pixels[0].R != 42 {
+		t.Fatalf("verified sample: %v, %v", pixels, err)
+	}
+	if got := session.tracer.Recent(); !slices.Equal(got, []string{"screen get-multiple-pixels count=1"}) {
+		t.Fatalf("verified sample trace: %q", got)
+	}
+}
+
 func TestScreenPNGPublicationValidatesImageBeforeEncoding(t *testing.T) {
 	owner := newSessionForTesting(nil, nil, nil, nil, nil)
 	t.Cleanup(func() { _ = owner.Close() })
