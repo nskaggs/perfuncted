@@ -1952,7 +1952,7 @@ func TestFindWaitForReportsShortOutputWrite(t *testing.T) {
 	out := &shortOutputWriter{max: 1}
 	cmd := visualWaitCmd(func(context.Context) (*perfuncted.Session, error) {
 		return pftest.New(&pftest.Screenshotter{Frames: []image.Image{frame}}, nil, nil, nil), nil
-	})
+	}, nil)
 	cmd.SetOut(out)
 	cmd.SetArgs([]string{"hash", "--rect", "0,0,1,1", fmt.Sprintf("0x%08x", want)})
 

@@ -392,7 +392,7 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 	add("desktop", func() *cobra.Command { return desktopCmd(windowOpen) })
 	add("output", func() *cobra.Command { return outputCmd(outputOpen) })
 	add("screenshot", func() *cobra.Command { return screenshotCmd(screenOpen, screenWindowOpen) })
-	add("wait", func() *cobra.Command { return visualWaitCmd(screenOpen) })
+	add("wait", func() *cobra.Command { return visualWaitCmd(screenOpen, screenWindowOpen) })
 	add("find", func() *cobra.Command { return findCmd(screenOpen) })
 	add("run", func() *cobra.Command {
 		return runCmd(allOpen, cfg, scriptOpeners{

@@ -223,7 +223,7 @@ func keyboardContractCommands(open sessionOpener) []*cobra.Command {
 }
 
 func visualHashContractCommands(open sessionOpener) []*cobra.Command {
-	return []*cobra.Command{findContractCommandForGroup(screenCmd(open), "hash"), findContractCommandForGroup(visualWaitCmd(open), "stable")}
+	return []*cobra.Command{findContractCommandForGroup(screenCmd(open), "hash"), findContractCommandForGroup(visualWaitCmd(open, open), "stable")}
 }
 
 func findContractCommandForGroup(group *cobra.Command, name string) *cobra.Command {

@@ -295,22 +295,89 @@ func writeCaptureMetadata(ctx context.Context, capture any, path string) error {
 	return nil
 }
 
+type monitorWindowFlags struct {
+	id  string
+	pid int32
+}
+
+func (f *monitorWindowFlags) bind(cmd *cobra.Command) {
+	addActiveWindowFlag(cmd.Flags(), nil)
+	cmd.Flags().StringVar(&f.id, "id", "", "monitor a stable window ID")
+	cmd.Flags().String("window", "", "monitor one exact case-insensitive window title")
+	cmd.Flags().String("window-contains", "", "monitor one unique case-insensitive title substring")
+	cmd.Flags().Int32Var(&f.pid, "pid", 0, "monitor one unique window owned by this PID")
+}
+
+type windowHashSource struct{ target *perfuncted.Window }
+
+func writeWindowHash(ctx context.Context, out io.Writer, open sessionOpener, selector screenWindowSelector, read func(context.Context, windowHashSource) (uint32, error)) error {
+	pf, err := open(ctx)
+	if err != nil {
+		return err
+	}
+	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	target, err := resolveScreenWindow(ctx, pf.Windows(), selector)
+	if err != nil {
+		return err
+	}
+	h, err := read(ctx, windowHashSource{target})
+	if err != nil {
+		return err
+	}
+	return writeCLIOutput(out, "0x%08x\n", h)
+}
+
+func (s windowHashSource) Grab(ctx context.Context, _ image.Rectangle) (image.Image, error) {
+	capture, err := s.target.WithContext(contextutil.WithScreenWatchTarget(ctx, contextutil.ScreenWatchWindow)).Capture() //nolint:contextcheck // The scoped window already binds the caller context.
+	return capture.Image, err
+}
+
+func windowHash(ctx context.Context, s windowHashSource) (uint32, error) {
+	return find.GrabHash(ctx, s, image.Rectangle{}, nil)
+}
+
+func (s windowHashSource) waitForChange(ctx context.Context, initial uint32, captureInitial bool, poll time.Duration) (uint32, error) {
+	if captureInitial {
+		var err error
+		initial, err = windowHash(ctx, s)
+		if err != nil {
+			return 0, err
+		}
+	}
+	h, err := find.WaitForChange(ctx, s, image.Rectangle{}, initial, poll, nil)
+	if canceled := ctx.Err(); canceled != nil && onlyWatchCancellation(err, canceled) {
+		return 0, fmt.Errorf("waiting for window hash to change from %08x: %w", initial, contextutil.ErrorWithCause(ctx))
+	}
+	return h, err
+}
+
 //nolint:gocyclo // Cobra command assembly is intentionally centralized
 func screenCmd(
 	openPF sessionOpener,
 	optionalOpeners ...sessionOpener,
 ) *cobra.Command {
 	cmd := &cobra.Command{Use: "screen", Short: "Screen capture operations"}
+	windowOpen := openPF
+	if len(optionalOpeners) > 1 {
+		windowOpen = optionalOpeners[1]
+	}
 
 	var checksumRectFlag string
+	var checksumWindow monitorWindowFlags
 	checksum := &cobra.Command{
 		Use:   "hash",
 		Short: "Print the CRC32 pixel hash of a screen region",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			selector, hasWindow, err := parseScreenWindowSelector(cmd, checksumWindow.id, checksumWindow.pid, "")
+			if err != nil {
+				return err
+			}
+			if hasWindow {
+				return writeWindowHash(cmd.Context(), cmd.OutOrStdout(), windowOpen, selector, windowHash)
+			}
 			var r image.Rectangle
 			if cmd.Flags().Changed("rect") {
-				var err error
 				r, err = parseRect(checksumRectFlag)
 				if err != nil {
 					return err
@@ -330,12 +397,12 @@ func screenCmd(
 		},
 	}
 	checksum.Flags().StringVar(&checksumRectFlag, "rect", "", "x0,y0,x1,y1")
+	checksumWindow.bind(checksum)
 
 	cmd.AddCommand(checksum, pixelsCmd(openPF))
 
 	var watchRectFlag, watchPollFlag, watchDurFlag string
-	var watchWindowID string
-	var watchPID int32
+	var watchWindow monitorWindowFlags
 	var watchJSON bool
 	var watchChanges, watchIncludePixels bool
 	watch := &cobra.Command{
@@ -377,7 +444,7 @@ Runs until --duration expires or Ctrl+C.`,
 			if watchChanges && mode != outputModeJSON {
 				return fmt.Errorf("--changes requires --json")
 			}
-			selector, hasWindow, err := parseScreenWindowSelector(cmd, watchWindowID, watchPID, "")
+			selector, hasWindow, err := parseScreenWindowSelector(cmd, watchWindow.id, watchWindow.pid, "")
 			if err != nil {
 				return err
 			}
@@ -427,8 +494,8 @@ Runs until --duration expires or Ctrl+C.`,
 			}
 			defer stopReader(&retErr)
 			watchOpen := openPF
-			if hasWindow && len(optionalOpeners) > 1 {
-				watchOpen = optionalOpeners[1]
+			if hasWindow {
+				watchOpen = windowOpen
 			}
 			pf, err := watchOpen(ctx)
 			if err != nil {
@@ -479,11 +546,7 @@ Runs until --duration expires or Ctrl+C.`,
 				var err error
 				switch {
 				case target != nil:
-					capture, captureErr := pf.Screen().WithContext(contextutil.WithScreenWatchTarget(ctx, contextutil.ScreenWatchWindow)).CaptureWindow(target)
-					err = captureErr
-					if err == nil {
-						h = find.PixelHash(capture.Image, nil)
-					}
+					h, err = windowHash(ctx, windowHashSource{target})
 				case r == (image.Rectangle{}):
 					h, err = pf.Screen().WithContext(ctx).GrabFullHash()
 				default:
@@ -537,23 +600,15 @@ Runs until --duration expires or Ctrl+C.`,
 	watch.Flags().StringVar(&watchPollFlag, "poll", "100ms", "poll interval")
 	watch.Flags().StringVar(&watchDurFlag, "duration", "", "stop after this duration (e.g. 10s); default runs until Ctrl+C")
 	watch.Flags().BoolVar(&watchJSON, "json", false, "emit JSON output")
-	addActiveWindowFlag(watch.Flags(), nil)
-	watch.Flags().StringVar(&watchWindowID, "id", "", "monitor a stable window ID")
-	watch.Flags().String("window", "", "monitor one exact case-insensitive window title")
-	watch.Flags().String("window-contains", "", "monitor one unique case-insensitive title substring")
-	watch.Flags().Int32Var(&watchPID, "pid", 0, "monitor one unique window owned by this PID")
+	watchWindow.bind(watch)
 	watch.Flags().BoolVar(&watchChanges, "changes", false, "emit metadata-only dirty rectangles (requires --json)")
 	watch.Flags().BoolVar(&watchIncludePixels, "include-pixels", false, "include exact PNG crops (requires --changes --json)")
 	cmd.AddCommand(watch)
-	latestWindowOpen := openPF
-	if len(optionalOpeners) > 1 {
-		latestWindowOpen = optionalOpeners[1]
-	}
 	portalOpen := openPF
 	if len(optionalOpeners) > 2 {
 		portalOpen = optionalOpeners[2]
 	}
-	cmd.AddCommand(latestCmd(openPF, latestWindowOpen, portalOpen))
+	cmd.AddCommand(latestCmd(openPF, windowOpen, portalOpen))
 
 	openResolution := openPF
 	if len(optionalOpeners) != 0 {

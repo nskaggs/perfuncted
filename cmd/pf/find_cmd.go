@@ -37,9 +37,7 @@ func writeFindColor(ctx context.Context, openPF sessionOpener, out io.Writer, re
 }
 
 //nolint:gocyclo // Independent Cobra subcommands and their validation closures are counted together by this heuristic.
-func visualWaitCmd(
-	openPF sessionOpener,
-) *cobra.Command {
+func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	cmd := &cobra.Command{Use: "wait", Short: "Wait for a visual condition"}
 
 	var waitForRectFlag, waitForPollFlag, waitForTimeoutFlag string
@@ -85,11 +83,16 @@ func visualWaitCmd(
 
 	var waitForChangeRectFlag, waitForChangeHashFlag, waitForChangePollFlag, waitForChangeTimeoutFlag string
 	var waitForChangeCaptureInitial bool
+	var changeWindow monitorWindowFlags
 	waitForChange := &cobra.Command{
 		Use:   "change",
 		Short: "Wait until a region's pixel hash changes from an initial value",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			selector, hasWindow, err := parseScreenWindowSelector(cmd, changeWindow.id, changeWindow.pid, "")
+			if err != nil {
+				return err
+			}
 			r, err := parseRect(waitForChangeRectFlag)
 			if err != nil {
 				return err
@@ -108,8 +111,14 @@ func visualWaitCmd(
 					return err
 				}
 			}
-			ctx, cancel := context.WithTimeout(contextutil.WithScreenHashWaitStartup(cmd.Context(), r), timeout)
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
+			if hasWindow {
+				return writeWindowHash(ctx, cmd.OutOrStdout(), windowOpen, selector, func(ctx context.Context, source windowHashSource) (uint32, error) {
+					return source.waitForChange(ctx, initial, waitForChangeCaptureInitial, poll)
+				})
+			}
+			ctx = contextutil.WithScreenHashWaitStartup(ctx, r)
 			pf, err := openPF(ctx)
 			if err != nil {
 				return err
@@ -135,6 +144,7 @@ func visualWaitCmd(
 	waitForChange.Flags().StringVar(&waitForChangeTimeoutFlag, "timeout", "5s", "timeout duration")
 	waitForChange.MarkFlagsMutuallyExclusive("initial", "capture-initial")
 	waitForChange.MarkFlagsOneRequired("initial", "capture-initial")
+	changeWindow.bind(waitForChange)
 
 	var waitForNoChangeRectFlag, waitForNoChangePollFlag, waitForNoChangeTimeoutFlag string
 	var waitForNoChangeStableCount int

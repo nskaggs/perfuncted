@@ -1299,7 +1299,7 @@ func screenTestRoot(open sessionOpener, optional ...sessionOpener) *cobra.Comman
 	if len(optional) > 1 {
 		windowOpen = optional[1]
 	}
-	root.AddCommand(screenCmd(open, optional...), screenshotCmd(open, windowOpen), visualWaitCmd(open))
+	root.AddCommand(screenCmd(open, optional...), screenshotCmd(open, windowOpen), visualWaitCmd(open, windowOpen))
 	return root
 }
 
@@ -1312,5 +1312,83 @@ func TestPointOverflowBeforeOpen(t *testing.T) {
 		if err := writePointSamples(t.Context(), open, io.Discard, points, false); err == nil {
 			t.Error(points)
 		}
+	}
+}
+
+func TestWindowHashAndChange(t *testing.T) {
+	first := window.Info{NativeID: "first", Title: "Editor", Active: true, X: 8, Y: 10, W: 3, H: 2}
+	other := window.Info{NativeID: "other", Title: "Editor", X: 20, Y: 30, W: 3, H: 2}
+	before := pftest.SolidImage(3, 2, color.RGBA{R: 11, A: 255})
+	after := pftest.SolidImage(3, 2, color.RGBA{R: 79, A: 255})
+	hash := func(img image.Image) string { return fmt.Sprintf("0x%08x", find.PixelHash(img, nil)) }
+	for _, tc := range []struct {
+		args   []string
+		frames []image.Image
+	}{
+		{[]string{"screen", "hash", "--active"}, []image.Image{before}},
+		{[]string{"wait", "change", "--active", "--capture-initial", "--poll", "1ms"}, []image.Image{before, before, after}},
+		{[]string{"wait", "change", "--id", "first", "--initial", hash(before), "--poll", "1ms"}, []image.Image{before, after}},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			windows := []window.Info{first, other}
+			mgr := &pftest.Manager{Lists: [][]window.Info{windows}}
+			calls := 0
+			sc := &pftest.Screenshotter{GrabFunc: func(_ context.Context, r image.Rectangle) (image.Image, error) {
+				if r != image.Rect(8, 10, 11, 12) || calls >= len(tc.frames) {
+					return nil, fmt.Errorf("unexpected grab %d of %v", calls, r)
+				}
+				windows[0].Active, windows[1].Active = false, true
+				calls++
+				return tc.frames[calls-1], nil
+			}}
+			open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(sc, nil, mgr, nil), nil }
+			cmd := screenTestRoot(nil, nil, open)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetArgs(tc.args)
+			cmd.SilenceUsage = true
+			if err := cmd.ExecuteContext(t.Context()); err != nil || calls != len(tc.frames) || out.String() != hash(tc.frames[len(tc.frames)-1])+"\n" {
+				t.Fatalf("output=%q grabs=%d err=%v", out.String(), calls, err)
+			}
+		})
+	}
+}
+
+func TestWindowHashRejectsAmbiguousTarget(t *testing.T) {
+	for _, args := range [][]string{
+		{"screen", "hash", "--active", "--rect", "0,0,1,1"},
+		{"wait", "change", "--active", "--id", "second", "--initial", "0"},
+		{"wait", "change", "--id=", "--capture-initial"},
+	} {
+		cmd := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
+			t.Fatal("opened session for", args)
+			return nil, nil
+		})
+		cmd.SetArgs(args)
+		cmd.SilenceUsage = true
+		if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, perfuncted.ErrInvalidArgument) {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+}
+
+func TestWindowHashStopsOnLostTarget(t *testing.T) {
+	original := window.Info{NativeID: "first", Title: "Editor", Active: true, W: 3, H: 2}
+	other := original
+	other.NativeID = "second"
+	mgr := &pftest.Manager{Lists: [][]window.Info{{original}}}
+	calls := 0
+	sc := &pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) {
+		calls++
+		mgr.Lists[0] = []window.Info{other}
+		return image.NewRGBA(image.Rect(0, 0, 3, 2)), nil
+	}}
+	cmd := screenTestRoot(func(context.Context) (*perfuncted.Session, error) { return pftest.New(sc, nil, mgr, nil), nil })
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SilenceUsage = true
+	cmd.SetArgs([]string{"wait", "change", "--active", "--initial", "0", "--timeout", "1s"})
+	if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, perfuncted.ErrWindowNotFound) || out.Len() != 0 || calls != 1 {
+		t.Fatalf("output=%q grabs=%d err=%v", out.String(), calls, err)
 	}
 }
