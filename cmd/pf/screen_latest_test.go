@@ -175,6 +175,27 @@ type previewBackend struct {
 
 func (b *previewBackend) Close() error { return b.closeErr }
 
+func TestLatestBlockedEndRecordPreservesCleanupError(t *testing.T) {
+	// Cancellation still writes a final reason. A stalled reader must not
+	// prevent session cleanup or hide its error behind the write timeout.
+	cleanup := errors.New("session cleanup failed")
+	backend := &previewBackend{closeErr: cleanup, StreamOpener: func(context.Context, capture.StreamTarget) (capture.StreamSource[screen.Capture], error) {
+		return closingPreview{}, nil
+	}}
+	start := func(context.Context) (*perfuncted.Session, error) { return pftest.New(backend, nil, nil, nil), nil }
+	checkFullPipeCancellation(t, func(ctx context.Context, out io.Writer) error {
+		cmd := latestCmd(start, nil, nil)
+		cmd.SetOut(out)
+		cmd.SetArgs([]string{"--name", "owned"})
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		err := cmd.ExecuteContext(ctx)
+		if !errors.Is(err, cleanup) {
+			t.Errorf("missing session cleanup error: %v", err)
+		}
+		return err
+	})
+}
+
 func TestLatestReportsCleanup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		failure := errors.New("preview cleanup failed")
