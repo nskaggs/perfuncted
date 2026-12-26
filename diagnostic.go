@@ -252,7 +252,7 @@ func (s *sessionCore) captureTrace(directory string) error {
 	if trace != "" {
 		trace += "\n"
 	}
-	return os.WriteFile(filepath.Join(directory, "trace.txt"), []byte(trace), 0o600)
+	return diagnostic.WriteAtomic(filepath.Join(directory, "trace.txt"), []byte(trace), 0o600)
 }
 
 type failureManifest struct {

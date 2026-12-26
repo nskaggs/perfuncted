@@ -809,6 +809,14 @@ func TestFailureBundleManifestPublicationFailurePreservesCompletedArtifacts(t *t
 	s := newSessionForTesting(nil, nil, nil, nil, nil)
 	defer s.Close()
 	directory := t.TempDir()
+	// Updating an existing bundle must publish the new trace privately.
+	tracePath := filepath.Join(directory, "trace.txt")
+	if err := os.WriteFile(tracePath, []byte("older trace"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(tracePath, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	blocked := filepath.Join(directory, "manifest.json")
 	if err := os.Mkdir(blocked, 0700); err != nil {
 		t.Fatal(err)
@@ -825,9 +833,12 @@ func TestFailureBundleManifestPublicationFailurePreservesCompletedArtifacts(t *t
 	if readErr != nil || string(data) != "keep" {
 		t.Fatalf("manifest collision damaged existing data: %q err=%v", data, readErr)
 	}
-	trace, traceErr := os.Stat(filepath.Join(directory, "trace.txt"))
+	trace, traceErr := os.Stat(tracePath)
 	if traceErr != nil || !trace.Mode().IsRegular() || trace.Mode().Perm() != 0600 {
 		t.Fatalf("successful trace artifact not retained privately: %+v err=%v", trace, traceErr)
+	}
+	if trace.Size() != 0 {
+		t.Fatal("empty session trace did not replace the older trace")
 	}
 	assertNoDiagnosticTemporaryArtifacts(t, directory)
 }
