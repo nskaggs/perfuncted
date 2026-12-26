@@ -55,6 +55,37 @@ func TestDocsGenerationRefusesExistingDirectoryAtMarkdownFile(t *testing.T) {
 	}
 }
 
+func TestDocsGenerationResolvesSymlinkBeforeParent(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	child := filepath.Join(target, "child")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(child, link); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(dir, "pf_docs.md")
+	if err := os.WriteFile(sentinel, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root := &cobra.Command{Use: "pf"}
+	root.AddCommand(docsCmd(root))
+	root.SetArgs([]string{"docs", "--dir", link + "/.."})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(sentinel); err != nil || string(got) != "keep" {
+		t.Errorf("file outside destination changed: %q, %v", got, err)
+	}
+	for _, name := range []string{"pf.md", "pf_docs.md"} {
+		if _, err := os.Stat(filepath.Join(target, name)); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 func TestDocumentationCLIWritesActualMarkdownAndRejectsInvalidDestination(t *testing.T) {
 	root := &cobra.Command{Use: "pf"}
 	root.AddCommand(docsCmd(root))

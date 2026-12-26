@@ -26,7 +26,10 @@ func writeCommandMarkdownTree(cmd *cobra.Command, dir string) error {
 			}
 		}
 	}
-	return os.WriteFile(filepath.Join(dir, commandMarkdownName(cmd.CommandPath())), commandMarkdown(cmd), 0666)
+	// Match MkdirAll's directory resolution. filepath.Join would collapse
+	// link/.. before the filesystem can follow the symlink.
+	path := dir + string(filepath.Separator) + commandMarkdownName(cmd.CommandPath())
+	return os.WriteFile(path, commandMarkdown(cmd), 0666)
 }
 
 func commandMarkdownName(path string) string {
