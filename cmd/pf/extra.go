@@ -144,14 +144,18 @@ func scriptFileSize(f *os.File) (int64, error) {
 }
 
 func openScriptFile(path string) (*os.File, int64, error) {
-	cleanPath := filepath.Clean(path)
-	root, err := os.OpenRoot(filepath.Dir(cleanPath))
+	// Let the filesystem resolve the parent, including any symlink before "..".
+	dir, name := filepath.Split(path)
+	if dir == "" {
+		dir = "."
+	}
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer root.Close()
 	// Opening without blocking lets us reject named pipes before reading them.
-	file, err := root.OpenFile(filepath.Base(cleanPath), os.O_RDONLY|unix.O_NONBLOCK, 0)
+	file, err := root.OpenFile(name, os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, 0, err
 	}

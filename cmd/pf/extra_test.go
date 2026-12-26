@@ -478,6 +478,32 @@ func TestScriptRunnerScreenAndOutputFailuresPreventFollowingInput(t *testing.T) 
 	}
 }
 
+func TestOpenScriptFileResolvesSymlinkBeforeParent(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("target/child", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("target/child", "link"); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{"task.pf": "local", "target/task.pf": "selected"} {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, want := range map[string]string{"task.pf": "local", "link/../task.pf": "selected"} {
+		file, size, err := openScriptFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(file)
+		file.Close()
+		if err != nil || string(got) != want || size != int64(len(want)) {
+			t.Errorf("%s: read %q, size %d, error %v, want %q", path, got, size, err, want)
+		}
+	}
+}
+
 // Script commands must reject inaccessible or nonexistent files before opening
 // a desktop session. Once the input is valid, an unavailable session must fail
 // rather than interpreting script contents without authorization.
@@ -493,6 +519,7 @@ func TestRunCLIRejectsBadScriptFilesBeforeSessionOpening(t *testing.T) {
 		open       bool
 	}{
 		{"file as parent", filepath.Join(blocker, "script.txt"), false},
+		{"file with trailing slash", blocker + "/", false},
 		{"missing script", filepath.Join(root, "missing.txt"), false},
 		{"stdin session unavailable", "-", true},
 	} {
