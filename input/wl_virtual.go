@@ -416,14 +416,19 @@ func (b *WlVirtualBackend) withOperation(ctx context.Context, fn func(wl.Ctx, co
 	}
 
 	wlctx := b.session.Display.Context()
+	dispatch := func() error {
+		// Close can release a gate holder before canceling every waiter.
+		if err := b.checkOpen(); err != nil {
+			return err
+		}
+		return fn(wlctx, opCtx)
+	}
 	if b.pointerOnly {
 		// All activity on this private connection passes through the
 		// backend's operation gate above.
-		return fn(wlctx, opCtx)
+		return dispatch()
 	}
-	return wl.WithOperationContext(opCtx, wlctx, func() error {
-		return fn(wlctx, opCtx)
-	})
+	return wl.WithOperationContext(opCtx, wlctx, dispatch)
 }
 
 func (b *WlVirtualBackend) ptrFrame(cancel context.Context, ctx wl.Ctx) error {
