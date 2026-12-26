@@ -117,9 +117,11 @@ func namedProcStart(pid int) (string, error) {
 	return "", errors.New("owner not live")
 }
 
+var errInvalidSessionName = errors.New("invalid session name (1-32 ASCII letters, digits, underscores or hyphens, starting with a letter or digit)")
+
 func Reserve(name string) (*Owner, error) {
 	if !ValidName(name) {
-		return nil, errors.New("invalid session name (1-32 letters, digits, underscores or hyphens)")
+		return nil, errInvalidSessionName
 	}
 	root, err := Registry()
 	if err != nil {
@@ -132,7 +134,7 @@ func Reserve(name string) (*Owner, error) {
 func ReserveIn(root *os.File, name string) (*Owner, error) {
 	if !ValidName(name) {
 		root.Close()
-		return nil, errors.New("invalid session name (1-32 letters, digits, underscores or hyphens)")
+		return nil, errInvalidSessionName
 	}
 	if err := namedCheck(int(root.Fd()), unix.S_IFDIR, 0700, false); err != nil {
 		root.Close()

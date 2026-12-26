@@ -393,7 +393,7 @@ Use session cleanup for orphaned runtimes.`,
 			var finished chan error
 			var served chan struct{}
 			var owner *sessionregistry.Owner
-			if startName != "" {
+			if cmd.Flags().Changed("name") {
 				ctx, cancel = context.WithCancel(ctx)
 				defer cancel()
 				var err error

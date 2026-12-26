@@ -607,8 +607,8 @@ func TestSyntheticSessionStartEmitsEnvironmentAndWaitsForCancellation(t *testing
 	}
 }
 
-func TestSessionStartRejectsInvalidResolutionBeforeOpen(t *testing.T) {
-	for _, args := range [][]string{{"--res-x=0"}, {"--res-y=-1"}, {"--res-x=2147483648"}} {
+func TestSessionStartRejectsInvalidOptionsBeforeOpen(t *testing.T) {
+	for _, args := range [][]string{{"--res-x=0"}, {"--res-y=-1"}, {"--res-x=2147483648"}, {"--name="}, {"--name", ""}, {"--name=_test"}} {
 		cmd := sessionStartCmdWithOpener(func(context.Context, ...perfuncted.Option) (*perfuncted.Session, error) {
 			t.Fatalf("opened session for %v", args)
 			return nil, nil
