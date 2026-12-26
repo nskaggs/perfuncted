@@ -351,11 +351,15 @@ func requireExactSavedFile(t *testing.T, ctx context.Context, path, expected str
 
 func stopEditorForParity(t *testing.T, s *suite, ctx context.Context, windowMatch string, cmd *exec.Cmd) {
 	t.Helper()
-	if err := closeWindow(s.pf, ctx, windowMatch); err != nil {
+	target, err := closeWindow(s.pf, ctx, windowMatch)
+	if err != nil {
 		t.Errorf("close parity editor window %q: %v", windowMatch, err)
 	}
 	terminateCmd(cmd, 5*time.Second)
-	if err := waitForWindowClose(s.pf, windowMatch, 15*time.Second); err != nil {
+	if target == nil {
+		return
+	}
+	if err := target.WithContext(ctx).WithTimeout(15 * time.Second).WaitClosed(); err != nil {
 		t.Errorf("wait for parity editor window %q to close: %v", windowMatch, err)
 	}
 }

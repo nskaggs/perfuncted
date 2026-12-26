@@ -334,10 +334,11 @@ func TestMultiWindow_FindIsolation(t *testing.T) {
 	// Close A; B must remain in the window list.
 	closeCtxA, cancelCloseA := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelCloseA()
-	if err := closeWindow(s.pf, closeCtxA, docA); err != nil {
+	targetA, err := closeWindow(s.pf, closeCtxA, docA)
+	if err != nil {
 		t.Fatalf("CloseWindow(A): %v", err)
 	}
-	if err := waitForWindowClose(s.pf, docA, 15*time.Second); err != nil {
+	if err := targetA.WithContext(ctx).WithTimeout(15 * time.Second).WaitClosed(); err != nil {
 		t.Fatalf("wait for window A close: %v", err)
 	}
 

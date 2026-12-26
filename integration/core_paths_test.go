@@ -404,8 +404,9 @@ func TestTypeFast_MatchesType(t *testing.T) {
 
 	kbContent, err := waitForFileContains(kbCtx, kbFile, typeText, 10*time.Second)
 	v.NoError(err, "wait for keyboard file content")
-	v.NoError(closeWindow(s.pf, kbCtx, kbDocName), "close keyboard editor")
-	time.Sleep(500 * time.Millisecond)
+	keyboard, err := closeWindow(s.pf, kbCtx, kbDocName)
+	v.NoError(err, "close keyboard editor")
+	v.NoError(keyboard.WithContext(ctx).WithTimeout(15*time.Second).WaitClosed(), "wait for keyboard editor close")
 
 	// ── clipboard-paste path ──────────────────────────────────────────────────
 	cbFile := filepath.Join(t.TempDir(), "typecb.txt")
@@ -432,7 +433,8 @@ func TestTypeFast_MatchesType(t *testing.T) {
 
 	cbContent, err := waitForFileContains(cbCtx, cbFile, typeText, 10*time.Second)
 	v.NoError(err, "wait for clipboard file content")
-	v.NoError(closeWindow(s.pf, cbCtx, cbDocName), "close clipboard editor")
+	_, err = closeWindow(s.pf, cbCtx, cbDocName)
+	v.NoError(err, "close clipboard editor")
 
 	// Both methods must produce files that contain the same typed text.
 	kbTrimmed := strings.TrimSpace(kbContent)
@@ -552,11 +554,12 @@ func TestWindowClose_VerifiedGoneFromList(t *testing.T) {
 	// Close the unmodified window — no save dialog is expected.
 	v.NoError(activateWindow(s.pf, ctx, docName), "activate before close")
 	time.Sleep(300 * time.Millisecond)
-	v.NoError(closeWindow(s.pf, ctx, docName), "close window")
+	target, err := closeWindow(s.pf, ctx, docName)
+	v.NoError(err, "close window")
 
 	// Wait until the window manager reports the window is gone.
 	v.NoError(
-		waitForWindowClose(s.pf, docName, 15*time.Second),
+		target.WithContext(ctx).WithTimeout(15*time.Second).WaitClosed(),
 		"wait for window close",
 	)
 
@@ -856,10 +859,11 @@ func TestWindowList_Lifecycle(t *testing.T) {
 	// Close the window and verify it disappears from Window.List.
 	closeCtx, closeCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer closeCancel()
-	if err := closeWindow(s.pf, closeCtx, docName); err != nil {
+	target, err := closeWindow(s.pf, closeCtx, docName)
+	if err != nil {
 		t.Fatalf("close window: %v", err)
 	}
-	if err := waitForWindowClose(s.pf, docName, 15*time.Second); err != nil {
+	if err := target.WithContext(ctx).WithTimeout(15 * time.Second).WaitClosed(); err != nil {
 		t.Fatalf("wait for window close: %v", err)
 	}
 
@@ -988,7 +992,7 @@ func TestFind_WaitForChangeDetectsChange(t *testing.T) {
 	}
 
 	// Leave the desktop clean.
-	_ = closeWindow(s.pf, ctx, filepath.Base(saveFile))
+	_, _ = closeWindow(s.pf, ctx, filepath.Base(saveFile))
 }
 
 // scopedScreenshotter adapts the high-level handle at the context-aware

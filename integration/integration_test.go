@@ -1127,12 +1127,12 @@ func closeWindow(
 	pf *perfuncted.Session,
 	ctx context.Context,
 	pattern string,
-) error {
+) (*perfuncted.Window, error) {
 	target, err := findWindowHandle(pf, ctx, pattern)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return target.WithContext(ctx).Close()
+	return target, target.WithContext(ctx).Close()
 }
 
 func prepareEditorWindow(
@@ -1193,19 +1193,6 @@ func waitForWindow(
 		)
 	}
 	return target.WithContext(ctx).Info()
-}
-
-func waitForWindowClose(pf *perfuncted.Session, pattern string, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	target, err := findWindowHandle(pf, ctx, pattern)
-	if errors.Is(err, perfuncted.ErrWindowNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return target.WithContext(ctx).WaitClosed()
 }
 
 func waitForFileContains(ctx context.Context, path, want string, timeout time.Duration) (string, error) {
