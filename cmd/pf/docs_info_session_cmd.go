@@ -427,7 +427,7 @@ Use session cleanup for orphaned runtimes.`,
 					<-served
 				}()
 			}
-			if err := writeSessionStartup(cmd.OutOrStdout(), cmd.ErrOrStderr(), runtime); err != nil {
+			if err := writeSessionStartup(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), runtime); err != nil {
 				return err
 			}
 			<-ctx.Done()
@@ -458,7 +458,12 @@ func writeSessionExports(out io.Writer, runtime map[string]string) error {
 	return nil
 }
 
-func writeSessionStartup(out, diagnosticOut io.Writer, runtime map[string]string) error {
+func writeSessionStartup(ctx context.Context, out, diagnosticOut io.Writer, runtime map[string]string) error {
+	out, closeOutput, err := cancellableOutput(ctx, out)
+	if err != nil {
+		return err
+	}
+	defer closeOutput()
 	if err := writeSessionExports(out, runtime); err != nil {
 		return err
 	}

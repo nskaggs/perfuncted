@@ -607,6 +607,23 @@ func TestSyntheticSessionStartEmitsEnvironmentAndWaitsForCancellation(t *testing
 	}
 }
 
+func TestSessionStartCancellationClosesDesktopWithBlockedExports(t *testing.T) {
+	screen := &namedTrackedScreen{}
+	cmd := sessionStartCmdWithOpener(func(context.Context, ...perfuncted.Option) (*perfuncted.Session, error) {
+		return pftest.New(screen, nil, nil, nil), nil
+	})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	cmd.SetArgs([]string{})
+	cmd.SetErr(io.Discard)
+	checkFullPipeCancellation(t, func(ctx context.Context, out io.Writer) error {
+		cmd.SetOut(out)
+		return cmd.ExecuteContext(ctx)
+	})
+	if got := screen.closed.Load(); got != 1 {
+		t.Fatalf("desktop closed %d times", got)
+	}
+}
+
 func TestSessionStartRejectsInvalidOptionsBeforeOpen(t *testing.T) {
 	for _, args := range [][]string{{"--res-x=0"}, {"--res-y=-1"}, {"--res-x=2147483648"}, {"--name="}, {"--name", ""}, {"--name=_test"}} {
 		cmd := sessionStartCmdWithOpener(func(context.Context, ...perfuncted.Option) (*perfuncted.Session, error) {
@@ -623,7 +640,7 @@ func TestSessionStartRejectsInvalidOptionsBeforeOpen(t *testing.T) {
 func TestSessionStartupQuotesRuntimeDirectory(t *testing.T) {
 	var stdout bytes.Buffer
 	runtime := map[string]string{"XDG_RUNTIME_DIR": "/tmp/Alice's desktop"}
-	if err := writeSessionStartup(&stdout, io.Discard, runtime); err != nil {
+	if err := writeSessionStartup(t.Context(), &stdout, io.Discard, runtime); err != nil {
 		t.Fatal(err)
 	}
 	if first, _, _ := strings.Cut(stdout.String(), "\n"); first != `export XDG_RUNTIME_DIR='/tmp/Alice'"'"'s desktop'` {
