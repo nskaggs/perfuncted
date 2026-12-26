@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"image"
 	"io"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 type textRecognizerFactory func(ctx context.Context, executable, language string) (find.OCRRecognizer, error)
 
 func findTextCmd(openPF sessionOpener, newRecognizer textRecognizerFactory) *cobra.Command {
-	var rectFlag, providerName, language, matchMode, timeoutFlag string
+	var rectFlag, imagePath, providerName, language, matchMode, timeoutFlag string
 	var outputJSON bool
 	var maxResults int
 	cmd := &cobra.Command{
@@ -42,12 +43,15 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			if providerName != "tesseract" {
 				return fmt.Errorf("unsupported OCR provider %q (supported: tesseract)", providerName)
 			}
-			rect, err := parseRect(rectFlag)
-			if err != nil {
-				return err
-			}
-			if rect.Empty() {
-				return fmt.Errorf("--rect must have positive width and height")
+			var rect image.Rectangle
+			if cmd.Flags().Changed("rect") {
+				var err error
+				rect, err = parseRect(rectFlag)
+				if err != nil {
+					return err
+				}
+			} else if imagePath == "" {
+				return fmt.Errorf("--image requires a PNG path")
 			}
 			timeout, err := parseDuration(timeoutFlag, 5*time.Second)
 			if err != nil {
@@ -72,13 +76,22 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			if validationErr := find.ValidateTextOptions(query, options); validationErr != nil {
 				return validationErr
 			}
-			ctx = contextutil.WithScreenVerifiedGrabStartup(ctx, rect)
-			pf, err := openPF(ctx)
-			if err != nil {
-				return err
+			var result find.TextResult
+			if imagePath != "" {
+				img, decodeErr := decodeFindPNG(imagePath, "OCR PNG", 16*1024*1024)
+				if decodeErr != nil {
+					return decodeErr
+				}
+				result, err = find.RecognizeTextInImage(ctx, img, query, options)
+			} else {
+				ctx = contextutil.WithScreenVerifiedGrabStartup(ctx, rect)
+				pf, openErr := openPF(ctx)
+				if openErr != nil {
+					return openErr
+				}
+				defer pf.Close()
+				result, err = pf.Screen().WithContext(ctx).FindText(rect, query, options)
 			}
-			defer pf.Close()
-			result, err := pf.Screen().WithContext(ctx).FindText(rect, query, options)
 			if err != nil {
 				return err
 			}
@@ -91,13 +104,15 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 		},
 	}
 	cmd.Flags().StringVar(&rectFlag, "rect", "", "capture region as x0,y0,x1,y1")
+	cmd.Flags().StringVar(&imagePath, "image", "", "search a saved PNG without desktop access and return image-pixel coordinates")
 	cmd.Flags().StringVar(&providerName, "provider", "", "explicit local OCR provider (tesseract)")
 	cmd.Flags().StringVar(&language, "language", "eng", "Tesseract language code or combination")
 	cmd.Flags().StringVar(&matchMode, "match", string(find.TextMatchExact), "exact|normalize-case|normalize-whitespace|normalize")
 	addJSONFlag(cmd, &outputJSON)
 	cmd.Flags().IntVar(&maxResults, "max-results", 256, "maximum matches to return (1..1024)")
 	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture and OCR timeout")
-	_ = cmd.MarkFlagRequired("rect")
+	cmd.MarkFlagsMutuallyExclusive("rect", "image")
+	cmd.MarkFlagsOneRequired("rect", "image")
 	_ = cmd.MarkFlagRequired("provider")
 	return cmd
 }
@@ -109,12 +124,16 @@ func writeTextMatches(w io.Writer, output string, result find.TextResult) error 
 	if len(result.Matches) == 0 {
 		return writeCLIOutput(w, "no match\n")
 	}
+	prefix := ""
+	if result.CoordinateSpace == "image-pixels" {
+		prefix = "image-pixels "
+	}
 	for _, match := range result.Matches {
 		if match.Confidence == nil {
-			if err := writeCLIOutput(w, "match text=%q x=%d y=%d width=%d height=%d\n", match.Text, match.Rect.Min.X, match.Rect.Min.Y, match.Rect.Dx(), match.Rect.Dy()); err != nil {
+			if err := writeCLIOutput(w, "%smatch text=%q x=%d y=%d width=%d height=%d\n", prefix, match.Text, match.Rect.Min.X, match.Rect.Min.Y, match.Rect.Dx(), match.Rect.Dy()); err != nil {
 				return err
 			}
-		} else if err := writeCLIOutput(w, "match text=%q x=%d y=%d width=%d height=%d confidence=%.3f\n", match.Text, match.Rect.Min.X, match.Rect.Min.Y, match.Rect.Dx(), match.Rect.Dy(), *match.Confidence); err != nil {
+		} else if err := writeCLIOutput(w, "%smatch text=%q x=%d y=%d width=%d height=%d confidence=%.3f\n", prefix, match.Text, match.Rect.Min.X, match.Rect.Min.Y, match.Rect.Dx(), match.Rect.Dy(), *match.Confidence); err != nil {
 			return err
 		}
 	}

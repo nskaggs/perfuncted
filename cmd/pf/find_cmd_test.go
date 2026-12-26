@@ -443,7 +443,7 @@ func TestFindImageCommandRejectsOversizedPNGBeforeOpeningSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := file.Truncate(maxTemplatePNGBytes + 1); err != nil {
+	if err := file.Truncate(maxFindPNGBytes + 1); err != nil {
 		_ = file.Close()
 		t.Fatal(err)
 	}
@@ -546,6 +546,41 @@ func TestFindTextCLIJSONUsesExplicitProviderAndScreenCoordinates(t *testing.T) {
 	}
 	if openCalls != 1 || got.Provider != "fixture" || got.SourceRect != region || len(got.Matches) != 2 || got.Matches[0].Rect != image.Rect(0, 0, 2, 1) || got.Matches[1].Rect != image.Rect(2, 1, 4, 2) {
 		t.Fatalf("openCalls=%d result=%+v", openCalls, got)
+	}
+}
+
+func TestFindTextSavedPNG(t *testing.T) {
+	frame := image.NewGray(image.Rect(0, 0, 8, 4))
+	path := writeTemplatePNG(t, frame)
+	box := image.Rect(2, 1, 6, 3)
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		cmd := findTextCmd(func(context.Context) (*perfuncted.Session, error) {
+			t.Fatal("image search opened desktop")
+			return nil, nil
+		}, func(context.Context, string, string) (find.OCRRecognizer, error) {
+			return &commandTextRecognizer{words: []find.OCRWord{{Text: "Ready", PixelRect: box}}}, nil
+		})
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		cmd.SetArgs(append([]string{"ready", "--match", "normalize-case", "--provider", "tesseract"}, args...))
+		err := cmd.ExecuteContext(t.Context())
+		return out.String(), err
+	}
+	raw, err := run("--image", path, "--json")
+	var got find.TextResult
+	if err != nil || json.Unmarshal([]byte(raw), &got) != nil || got.CoordinateSpace != "image-pixels" || got.SourceRect != frame.Bounds() || len(got.Matches) != 1 || got.Matches[0].Rect != box || got.Matches[0].PixelRect != box {
+		t.Fatalf("image match %q, %v", raw, err)
+	}
+	if text, err := run("--image", path); err != nil || !strings.Contains(text, "image-pixels") || !strings.Contains(text, "x=2 y=1") {
+		t.Fatalf("plain image match %q, %v", text, err)
+	}
+	wide := writeTemplatePNG(t, image.NewGray(image.Rect(0, 0, 8193, 1)))
+	for _, args := range [][]string{nil, {"--image="}, {"--image", path, "--rect", "0,0,8,4"}, {"--image", wide}, {"--image", t.TempDir()}} {
+		if out, err := run(args...); err == nil || out != "" {
+			t.Fatalf("args %v, got %q, %v", args, out, err)
+		}
 	}
 }
 

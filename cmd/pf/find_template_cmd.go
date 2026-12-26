@@ -14,10 +14,9 @@ import (
 )
 
 const (
-	maxTemplatePNGBytes  = 32 << 20
-	maxTemplatePNGWidth  = 8192
-	maxTemplatePNGHeight = 8192
-	maxTemplatePNGArea   = 2 * 1024 * 1024
+	maxFindPNGBytes    = 32 << 20
+	maxFindPNGSide     = 8192
+	maxTemplatePNGArea = 2 * 1024 * 1024
 )
 
 //nolint:gocyclo // Cobra validation and both output modes share a single command lifecycle.
@@ -116,26 +115,34 @@ storage plus allocation overhead. The full search is scanned once.`,
 	return cmd
 }
 
-func decodeTemplatePNG(path string) (image.Image, error) {
-	data, err := readCLIRegularFile(path, "template PNG", maxTemplatePNGBytes)
+func decodeFindPNG(path, label string, maxArea uint64) (image.Image, error) {
+	data, err := readCLIRegularFile(path, label, maxFindPNGBytes)
 	if err != nil {
 		return nil, err
 	}
 	config, err := png.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("decode template PNG header: %w", err)
+		return nil, fmt.Errorf("decode %s header: %w", label, err)
 	}
 	if config.Width <= 0 || config.Height <= 0 ||
-		config.Width > maxTemplatePNGWidth || config.Height > maxTemplatePNGHeight ||
-		uint64(config.Width)*uint64(config.Height) > maxTemplatePNGArea {
-		return nil, fmt.Errorf("template PNG dimensions %dx%d exceed supported limits", config.Width, config.Height)
+		config.Width > maxFindPNGSide || config.Height > maxFindPNGSide ||
+		uint64(config.Width)*uint64(config.Height) > maxArea {
+		return nil, fmt.Errorf("%s dimensions %dx%d exceed supported limits", label, config.Width, config.Height)
 	}
-	template, err := png.Decode(bytes.NewReader(data))
+	img, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("decode template PNG: %w", err)
+		return nil, fmt.Errorf("decode %s: %w", label, err)
 	}
-	if template.Bounds().Dx() != config.Width || template.Bounds().Dy() != config.Height {
-		return nil, fmt.Errorf("template PNG dimensions changed while decoding")
+	if img.Bounds().Dx() != config.Width || img.Bounds().Dy() != config.Height {
+		return nil, fmt.Errorf("%s dimensions changed while decoding", label)
+	}
+	return img, nil
+}
+
+func decodeTemplatePNG(path string) (image.Image, error) {
+	template, err := decodeFindPNG(path, "template PNG", maxTemplatePNGArea)
+	if err != nil {
+		return nil, err
 	}
 	// The matcher weights pixels by eight-bit alpha, even for 16-bit PNGs.
 	// Reject an empty mask before asking the desktop for capture access.
@@ -143,8 +150,9 @@ func decodeTemplatePNG(path string) (image.Image, error) {
 	if !ok {
 		return nil, fmt.Errorf("unsupported decoded PNG type %T", template)
 	}
-	for y := range config.Height {
-		for x := range config.Width {
+	bounds := template.Bounds()
+	for y := range bounds.Dy() {
+		for x := range bounds.Dx() {
 			if pixels.RGBA64At(x, y).A>>8 != 0 {
 				return template, nil
 			}
