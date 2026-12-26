@@ -308,16 +308,18 @@ func TestAccessibilityFocusedWaitOnlyCompletesOnAuthoritativeFocus(t *testing.T)
 }
 
 type syntheticAccessibilityAddress struct {
+	autoStart bool
 	mu        sync.Mutex
 	responses []string
 	calls     int
 	onCall    func()
 }
 
-func (s *syntheticAccessibilityAddress) GetAddress() (string, *dbus.Error) {
+func (s *syntheticAccessibilityAddress) GetAddress(msg dbus.Message) (string, *dbus.Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
+	s.autoStart = s.autoStart || msg.Flags&dbus.FlagNoAutoStart == 0
 	if s.onCall != nil {
 		s.onCall()
 	}
@@ -331,7 +333,7 @@ func (s *syntheticAccessibilityAddress) GetAddress() (string, *dbus.Error) {
 	return s.responses[index], nil
 }
 
-func startSessionAccessibilityBus(t *testing.T, provider *syntheticAccessibilityAddress) string {
+func startSessionAccessibilityBus(t *testing.T, provider *syntheticAccessibilityAddress) (string, *dbus.Conn) {
 	t.Helper()
 	daemon, err := exec.LookPath("dbus-daemon")
 	if err != nil {
@@ -385,12 +387,12 @@ func startSessionAccessibilityBus(t *testing.T, provider *syntheticAccessibility
 	if err := service.Export(provider, atspiBusPath, atspiBusService); err != nil {
 		t.Fatalf("export synthetic AT-SPI bus service: %v", err)
 	}
-	return address
+	return address, service
 }
 
 func TestAccessibilityBusAddressRetriesEmptyAddressAndTrimsResult(t *testing.T) {
 	provider := &syntheticAccessibilityAddress{responses: []string{"", " \tunix:path=/synthetic/accessibility\n"}}
-	busAddress := startSessionAccessibilityBus(t, provider)
+	busAddress, _ := startSessionAccessibilityBus(t, provider)
 	infra := &sessionInfra{dbusAddr: busAddress, timeouts: TimeoutPolicy{Poll: time.Millisecond}}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -404,7 +406,11 @@ func TestAccessibilityBusAddressRetriesEmptyAddressAndTrimsResult(t *testing.T) 
 	}
 	provider.mu.Lock()
 	calls := provider.calls
+	autoStart := provider.autoStart
 	provider.mu.Unlock()
+	if autoStart {
+		t.Error("address lookup could activate a second accessibility launcher")
+	}
 	if calls != 2 {
 		t.Fatalf("GetAddress calls = %d, want one empty response followed by success", calls)
 	}
@@ -435,7 +441,7 @@ func TestManagedAccessibilityPublishesOnlyABusWithARegistry(t *testing.T) {
 	for _, ready := range []bool{false, true} {
 		t.Run(strconv.FormatBool(ready), func(t *testing.T) {
 			provider := &syntheticAccessibilityAddress{}
-			address := startSessionAccessibilityBus(t, provider)
+			address, _ := startSessionAccessibilityBus(t, provider)
 			provider.mu.Lock()
 			provider.responses = []string{address}
 			provider.mu.Unlock()
@@ -1633,7 +1639,7 @@ func TestSessionSignalCleanupRetainsUnsafeRuntimeDirectory(t *testing.T) {
 // is useful diagnostic context but must not replace DeadlineExceeded.
 func TestAccessibilityAddressTimeoutPreservesDeadlineAfterEmptyReplies(t *testing.T) {
 	provider := &syntheticAccessibilityAddress{responses: []string{""}}
-	addr := startSessionAccessibilityBus(t, provider)
+	addr, _ := startSessionAccessibilityBus(t, provider)
 	infra := &sessionInfra{dbusAddr: addr, timeouts: TimeoutPolicy{Poll: time.Millisecond}}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 	defer cancel()
@@ -5227,5 +5233,31 @@ func TestExplicitKeyboardPacingRejectsUnsupportedBackend(t *testing.T) {
 	}
 	if !errors.Is(err, ErrUnsupported) || backend.calls.Load() != 1 {
 		t.Fatalf("err=%v closes=%d", err, backend.calls.Load())
+	}
+}
+
+// The name can change while GetAddress is still in flight. The next call
+// must not depend on the regular poll, which is later than this deadline.
+func TestAccessibilityAddressWakesOnOwnerChange(t *testing.T) {
+	const want = "unix:path=/synthetic/accessibility"
+	provider := &syntheticAccessibilityAddress{responses: []string{"", want}}
+	address, service := startSessionAccessibilityBus(t, provider)
+	provider.mu.Lock()
+	provider.onCall = func() {
+		provider.onCall = nil
+		if _, err := service.ReleaseName(atspiBusService); err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := service.RequestName(atspiBusService, dbus.NameFlagDoNotQueue); err != nil {
+			t.Error(err)
+		}
+	}
+	provider.mu.Unlock()
+	infra := &sessionInfra{dbusAddr: address, timeouts: TimeoutPolicy{Poll: time.Minute}}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if got, err := infra.accessibilityBusAddress(ctx); err != nil || got != want {
+		t.Fatalf("owner change returned %q, %v", got, err)
 	}
 }

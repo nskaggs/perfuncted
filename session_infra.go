@@ -175,9 +175,6 @@ func (s *sessionCore) startClipboardHelper(ctx context.Context, infra *sessionIn
 	return contextutil.ErrorWithCause(ctx)
 }
 
-// tryStartAccessibility keeps optional AT-SPI launch and address lookup
-// isolated from mandatory managed-desktop startup. Neither failure may
-// publish an untrusted address or prevent the selected desktop from starting.
 // prepareSessionRuntimeDirs publishes the runtime path immediately after
 // creation so startup's deferred cleanup can remove it if log setup fails.
 func prepareSessionRuntimeDirs(xdgDir, logDir *string, logPath string) error {
@@ -193,6 +190,8 @@ func prepareSessionRuntimeDirs(xdgDir, logDir *string, logPath string) error {
 	return nil
 }
 
+// tryStartAccessibility keeps optional AT-SPI launch and address lookup
+// isolated from mandatory managed-desktop startup.
 func (s *sessionCore) tryStartAccessibility(startupCtx context.Context, infra *sessionInfra, wait time.Duration) {
 	if launchErr := s.runStartupPhase(startupCtx, StartupPhaseAccessibilityLauncher, infra.launchAccessibility); launchErr != nil {
 		return
@@ -405,31 +404,43 @@ func findAccessibilityLauncher(fallback string) (string, error) {
 }
 
 func (i *sessionInfra) accessibilityBusAddress(ctx context.Context) (string, error) {
-	policy := i.timeouts.WithDefaults()
-	ticker := time.NewTicker(policy.Poll)
+	conn, err := dbusutil.SessionBusAddressContext(ctx, i.dbusAddr)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	// Subscribe before probing so a freshly started launcher can wake us
+	// immediately, even if it acquires the name during the first call.
+	changes := make(chan *dbus.Signal, 1)
+	conn.Signal(changes)
+	if matchErr := conn.AddMatchSignalContext(ctx, dbus.WithMatchSender("org.freedesktop.DBus"),
+		dbus.WithMatchMember("NameOwnerChanged"), dbus.WithMatchArg(0, atspiBusService)); matchErr != nil {
+		return "", matchErr
+	}
+	ticker := time.NewTicker(i.timeouts.WithDefaults().Poll)
 	defer ticker.Stop()
-	var lastErr error
+	bus := conn.Object(atspiBusService, atspiBusPath)
 	for {
-		conn, err := dbusutil.SessionBusAddressContext(ctx, i.dbusAddr)
+		// The session already launched its own provider with a private bus
+		// configuration. Auto-activation can race it with a second launcher.
+		var address string
+		err = bus.CallWithContext(ctx, atspiBusAddressMethod, dbus.FlagNoAutoStart).Store(&address)
 		if err == nil {
-			var address string
-			err = conn.Object(atspiBusService, atspiBusPath).CallWithContext(ctx, atspiBusAddressMethod, 0).Store(&address)
-			_ = conn.Close()
-			if err == nil {
-				address = strings.TrimSpace(address)
-				if address != "" {
-					return address, nil
-				}
-				err = errors.New("empty AT-SPI bus address")
+			if address = strings.TrimSpace(address); address != "" {
+				return address, nil
 			}
+			err = errors.New("empty AT-SPI bus address")
 		}
-		lastErr = err
+		if i.atspiCmd != nil && i.atspiCmd.WaitTimeout(0) {
+			return "", errors.Join(ctx.Err(), err)
+		}
 		select {
 		case <-ctx.Done():
-			// A provider error describes the last retry, but the caller's
-			// deadline or cancellation is the terminal reason for stopping.
-			// Preserve both error identities for diagnostics and errors.Is.
-			return "", errors.Join(ctx.Err(), lastErr)
+			return "", errors.Join(ctx.Err(), err)
+		case _, ok := <-changes:
+			if !ok {
+				return "", errors.Join(ctx.Err(), err)
+			}
 		case <-ticker.C:
 		}
 	}
