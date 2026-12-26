@@ -26,13 +26,9 @@ func (s *screenState) CaptureWindow(ctx context.Context, target *windowState) (s
 		return screen.WindowCapture{}, err
 	}
 
-	selected := target.CachedInfo()
-	before, err := target.Info(ctx)
+	before, err := readWindowCaptureTarget(ctx, target, target.CachedInfo(), "capture window")
 	if err != nil {
 		return screen.WindowCapture{}, err
-	}
-	if !sameWindowCaptureIdentity(selected, before) {
-		return screen.WindowCapture{}, fmt.Errorf("perfuncted: capture window %q: %w", target.id.native, ErrWindowIdentityChanged)
 	}
 	if before.Visibility == "hidden" {
 		return screen.WindowCapture{}, fmt.Errorf("perfuncted: hidden window %q has no visible screen crop: %w", target.id.native, ErrUnsupported)
@@ -143,12 +139,9 @@ func (s *screenState) CaptureWindowBackground(ctx context.Context, target *windo
 		return screen.WindowCapture{}, err
 	}
 	selected := target.InitialInfo()
-	before, err := target.Info(ctx)
+	before, err := readWindowCaptureTarget(ctx, target, selected, "background capture")
 	if err != nil {
 		return screen.WindowCapture{}, err
-	}
-	if !sameWindowCaptureIdentity(selected, before) {
-		return screen.WindowCapture{}, fmt.Errorf("perfuncted: background capture %q: %w", target.id.native, ErrWindowIdentityChanged)
 	}
 	if before.Minimized {
 		return screen.WindowCapture{}, errors.Join(ErrUnsupported,
@@ -316,13 +309,21 @@ func (s *screenState) validateWindowCaptureTarget(ctx context.Context, target *w
 	return ctx.Err()
 }
 
-func verifyWindowCaptureTarget(ctx context.Context, target *windowState, before window.Info, operation string) (window.Info, error) {
-	after, err := target.Info(ctx)
+func readWindowCaptureTarget(ctx context.Context, target *windowState, expected window.Info, operation string) (window.Info, error) {
+	current, err := target.Info(ctx)
 	if err != nil {
 		return window.Info{}, err
 	}
-	if !sameWindowCaptureIdentity(before, after) {
+	if !sameWindowCaptureIdentity(expected, current) {
 		return window.Info{}, fmt.Errorf("perfuncted: %s %q: %w", operation, target.id.native, ErrWindowIdentityChanged)
+	}
+	return current, nil
+}
+
+func verifyWindowCaptureTarget(ctx context.Context, target *windowState, before window.Info, operation string) (window.Info, error) {
+	after, err := readWindowCaptureTarget(ctx, target, before, operation)
+	if err != nil {
+		return window.Info{}, err
 	}
 	if before.Minimized != after.Minimized || after.Minimized || !sameWindowCaptureGeometry(before, after) {
 		return window.Info{}, fmt.Errorf("perfuncted: %s %q: %w", operation, target.id.native, ErrWindowGeometryChanged)

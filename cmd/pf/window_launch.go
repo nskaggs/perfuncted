@@ -469,16 +469,6 @@ func prepareLaunchWindow(ctx context.Context, target *perfuncted.Window, opts wi
 	}
 	// Resize first: some window managers reposition a resized window.
 	if opts.size {
-		// A window reopened maximized may ignore explicit size requests.
-		current := target.CachedInfo()
-		if current.Maximized && !current.Minimized && !current.Fullscreen && !opts.matchesSize(current) {
-			if err := checkLauncher(); err != nil {
-				return window.Info{}, err
-			}
-			if err := target.WithContext(ctx).Restore(); err != nil { //nolint:contextcheck // Context is bound by the scoped API.
-				return window.Info{}, err
-			}
-		}
 		info, err := resizeLaunchWindow(ctx, target, opts, checkLauncher)
 		if err != nil || (!opts.position && !opts.activate) {
 			// A size-only launch is already verified. Only subsequent
@@ -512,6 +502,16 @@ func prepareLaunchWindow(ctx context.Context, target *perfuncted.Window, opts wi
 // observation window, and reapply the same size once if it has not settled.
 // All mutations retain the original identity-checked handle.
 func resizeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions, checkLauncher func() error) (window.Info, error) {
+	// A window reopened maximized may ignore explicit size requests.
+	current := target.CachedInfo()
+	if current.Maximized && !current.Minimized && !current.Fullscreen && !opts.matchesSize(current) {
+		if err := checkLauncher(); err != nil {
+			return window.Info{}, err
+		}
+		if err := target.WithContext(ctx).Restore(); err != nil { //nolint:contextcheck // Context is bound by the scoped API.
+			return window.Info{}, err
+		}
+	}
 	size := windowLaunchOptions{size: true, w: opts.w, h: opts.h}
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := checkLauncher(); err != nil {

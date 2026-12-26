@@ -982,18 +982,12 @@ func evaluateAccessibilityWaitState(node accessibility.Node, state Accessibility
 			return false, locatorUnverifiable(fmt.Errorf("%w: target state set was not observed", accessibility.ErrIncompleteSnapshot))
 		}
 		switch state {
-		case AccessibilityWaitFocused:
-			return node.Focused, nil
-		case AccessibilityWaitUnfocused:
-			return !node.Focused, nil
-		case AccessibilityWaitVisible:
-			return node.Visible, nil
-		case AccessibilityWaitHidden:
-			return !node.Visible, nil
-		case AccessibilityWaitEnabled:
-			return node.Enabled, nil
-		case AccessibilityWaitDisabled:
-			return !node.Enabled, nil
+		case AccessibilityWaitFocused, AccessibilityWaitUnfocused:
+			return node.Focused == (state == AccessibilityWaitFocused), nil
+		case AccessibilityWaitVisible, AccessibilityWaitHidden:
+			return node.Visible == (state == AccessibilityWaitVisible), nil
+		case AccessibilityWaitEnabled, AccessibilityWaitDisabled:
+			return node.Enabled == (state == AccessibilityWaitEnabled), nil
 		}
 	case AccessibilityWaitValueAtMax:
 		return accessibilityValueAtMax(node)

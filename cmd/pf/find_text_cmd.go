@@ -43,15 +43,9 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			if providerName != "tesseract" {
 				return fmt.Errorf("unsupported OCR provider %q (supported: tesseract)", providerName)
 			}
-			var rect image.Rectangle
-			if cmd.Flags().Changed("rect") {
-				var err error
-				rect, err = parseRect(rectFlag)
-				if err != nil {
-					return err
-				}
-			} else if imagePath == "" {
-				return fmt.Errorf("--image requires a PNG path")
+			rect, err := textCaptureRect(cmd, rectFlag, imagePath)
+			if err != nil {
+				return err
 			}
 			timeout, err := parseDuration(timeoutFlag, 5*time.Second)
 			if err != nil {
@@ -115,6 +109,16 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 	cmd.MarkFlagsOneRequired("rect", "image")
 	_ = cmd.MarkFlagRequired("provider")
 	return cmd
+}
+
+func textCaptureRect(cmd *cobra.Command, rect, imagePath string) (image.Rectangle, error) {
+	if cmd.Flags().Changed("rect") {
+		return parseRect(rect)
+	}
+	if imagePath == "" {
+		return image.Rectangle{}, fmt.Errorf("--image requires a PNG path")
+	}
+	return image.Rectangle{}, nil
 }
 
 func writeTextMatches(w io.Writer, output string, result find.TextResult) error {

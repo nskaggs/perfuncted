@@ -37,18 +37,8 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 			if err := validateLatestSelector(cmd, name, id, portal); err != nil {
 				return err
 			}
-			if duration < 0 {
-				return errors.New("screen latest --duration must be non-negative")
-			}
-			if cmd.Flags().Changed("png") {
-				switch {
-				case pngPath == "" || pngPath == "-":
-					return errors.New("screen latest --png requires a file path separate from stdout")
-				case !once:
-					return errors.New("screen latest --png requires --once")
-				case pixels:
-					return errors.New("screen latest --png cannot be combined with --include-pixels")
-				}
+			if err := validateLatestOutput(cmd, duration, pngPath, once, pixels); err != nil {
+				return err
 			}
 			ctx := cmd.Context()
 			if duration > 0 {
@@ -76,37 +66,18 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 				}()
 				out = deadlinePipe{pipe}
 			}
-			windowTarget := id != "" || active
-			start := open
+			start := openWindow
 			if portal != "" {
 				start = openPortal
-			}
-			if windowTarget {
-				start = openWindow
+			} else if name != "" {
+				start = open
 			}
 			session, err := start(ctx)
 			if err != nil {
 				return latestEnd(ctx, out, err, once)
 			}
 			defer func() { retErr = errors.Join(retErr, session.Close()) }()
-			bundle := session.Screen().WithContext(ctx)
-			var stream *perfuncted.FrameStream
-			switch {
-			case portal != "":
-				stream, err = bundle.LatestPortal(portal)
-			case windowTarget:
-				selector := screenWindowSelector{kind: "id", id: id}
-				if active {
-					selector.kind = "active"
-				}
-				w, resolveErr := resolveScreenWindow(ctx, session.Windows(), selector)
-				if resolveErr != nil {
-					return latestEnd(ctx, out, resolveErr, once)
-				}
-				stream, err = bundle.LatestWindow(w)
-			default:
-				stream, err = bundle.Latest(name)
-			}
+			stream, err := openLatestStream(session.WithContext(ctx), name, id, portal, active)
 			if err != nil {
 				return latestEnd(ctx, out, err, once)
 			}
@@ -122,16 +93,7 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 				if readErr != nil {
 					return readErr
 				}
-				record, err := describeLatest(outputCtx, frame, latestBuffer(pixels))
-				if err != nil {
-					return err
-				}
-				if pngPath != "" {
-					if err := capture.WritePNG(outputCtx, pngPath, frame.Image, nil); err != nil {
-						return err
-					}
-				}
-				return newCLIJSONEncoder(out).Encode(record)
+				return writeLatestFrame(outputCtx, out, frame, pixels, pngPath)
 			}
 			defer func() { retErr = errors.Join(retErr, stream.Close()) }()
 			return writeLatest(ctx, out, stream.Next, pixels)
@@ -145,6 +107,58 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 	cmd.Flags().StringVar(&pngPath, "png", "", "With --once, save the PNG to a file and print frame metadata to stdout")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "Stop after this duration (zero runs until canceled)")
 	return cmd
+}
+
+func validateLatestOutput(cmd *cobra.Command, duration time.Duration, pngPath string, once, pixels bool) error {
+	if duration < 0 {
+		return errors.New("screen latest --duration must be non-negative")
+	}
+	if !cmd.Flags().Changed("png") {
+		return nil
+	}
+	switch {
+	case pngPath == "" || pngPath == "-":
+		return errors.New("screen latest --png requires a file path separate from stdout")
+	case !once:
+		return errors.New("screen latest --png requires --once")
+	case pixels:
+		return errors.New("screen latest --png cannot be combined with --include-pixels")
+	}
+	return nil
+}
+
+func openLatestStream(session *perfuncted.Session, name, id, portal string, active bool) (*perfuncted.FrameStream, error) {
+	bundle := session.Screen()
+	if portal != "" {
+		return bundle.LatestPortal(portal)
+	}
+	if name != "" {
+		return bundle.Latest(name)
+	}
+	var w *perfuncted.Window
+	var err error
+	if active {
+		w, err = session.Windows().Find(windowListMatch(true))
+	} else {
+		w, err = session.Windows().ResolveID(id, true)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return bundle.LatestWindow(w)
+}
+
+func writeLatestFrame(ctx context.Context, out io.Writer, frame perfuncted.LatestFrame, pixels bool, pngPath string) error {
+	record, err := describeLatest(ctx, frame, latestBuffer(pixels))
+	if err != nil {
+		return err
+	}
+	if pngPath != "" {
+		if err := capture.WritePNG(ctx, pngPath, frame.Image, nil); err != nil {
+			return err
+		}
+	}
+	return newCLIJSONEncoder(out).Encode(record)
 }
 
 func openOutputPipe(out io.Writer) (*os.File, error) {

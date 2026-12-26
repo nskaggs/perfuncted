@@ -56,18 +56,48 @@ func certifyReleaseWindowCapture(t *testing.T, ctx context.Context, s *suite, bi
 			t.Fatalf("wrong CLI provenance: %+v; expected %v, API=%+v", meta, expected, want)
 		}
 	}
-	if s.mode == displayHeadlessWayland || s.mode == displayNestedWayland {
-		output := filepath.Join(dir, "unsupported.png")
-		metadata := filepath.Join(dir, "unsupported.json")
-		cmd := exec.CommandContext(ctx, binary, "screenshot", "--id", info.StableID(), "--background", "--out", output, "--metadata", metadata)
-		cmd.Env = s.rt.EnvList()
-		if out, err := cmd.CombinedOutput(); err == nil {
-			t.Fatalf("Wayland background capture incorrectly succeeded: %s", out)
+	if s.mode != displayHeadlessWayland && s.mode != displayNestedWayland {
+		return
+	}
+	output := filepath.Join(dir, "background.png")
+	metadata := filepath.Join(dir, "background.json")
+	cmd := exec.CommandContext(ctx, binary, "screenshot", "--id", info.StableID(), "--background", "--out", output, "--metadata", metadata)
+	cmd.Env = s.rt.EnvList()
+	out, err := cmd.CombinedOutput()
+	if !s.pf.Capability(perfuncted.CapabilityScreen).Supports("background-capture") || info.SwayToplevel == "" {
+		if err == nil || !bytes.Contains(out, []byte(perfuncted.ErrUnsupported.Error())) {
+			t.Fatalf("expected unsupported background capture: %v: %s", err, out)
 		}
 		for _, path := range []string{output, metadata} {
-			if _, err := os.Stat(path); !os.IsNotExist(err) {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
 				t.Fatalf("unsupported background capture emitted %s: %v", path, err)
 			}
 		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("Sway background capture: %v: %s", err, out)
+	}
+	data, err := os.ReadFile(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta screen.WindowCapture
+	if err := json.Unmarshal(data, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if info.Backend != "sway" || info.SessionID == "" || meta.WindowID != info.StableID() || meta.PID != info.PID || meta.Mode != screen.WindowCaptureSwayToplevel {
+		t.Fatalf("wrong Sway background target: %+v, expected %+v", meta, info)
+	}
+	if meta.ScreenRect != (image.Rectangle{}) || meta.RecordedProvenance != nil || meta.InputMapping != nil || meta.PixelScaleX != 0 || meta.PixelScaleY != 0 {
+		t.Fatalf("unexpected desktop mapping for Sway surface: %+v", meta)
+	}
+	data, err = os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil || img.Bounds() != meta.PixelBounds {
+		t.Fatalf("background PNG does not match %+v: %v", meta, err)
 	}
 }
