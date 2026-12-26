@@ -971,7 +971,9 @@ var activity = workspace.currentActivity;` + kwinWindowIteration
 
 const kwinWindowIteration = `
 var listFunc = (typeof workspace.windowList === "function") ? workspace.windowList : workspace.clientList;
-var wins = listFunc();
+var wins = listFunc();` + kwinIterateWindows
+
+const kwinIterateWindows = `
 var focus = (typeof workspace.activeWindow !== 'undefined') ? workspace.activeWindow : workspace.activeClient;
 var focusID = focus ? String((typeof focus.internalId !== 'undefined') ? focus.internalId : focus.windowId) : null;
 var rows = [];
@@ -1739,4 +1741,36 @@ func (k *KWinScriptManager) nativeGeometry(ctx context.Context, id string, requi
 		info.PID, info.AppID, info.Class, info.KWinOwner = pid, app, class, k.desktopOwner
 	}
 	return info, true, nil
+}
+
+// UnderPointer checks only the topmost compositor hit. Filtering the whole
+// stack for normal windows could expose a client underneath a popup.
+func (k *KWinScriptManager) UnderPointer(ctx context.Context) (Info, error) {
+	var owner string
+	data, err := k.runScriptWithOwner(ctx, &owner, nil, func(dest, iface string) string {
+		return fmt.Sprintf(`
+var pos = workspace.cursorPos;
+var hits = typeof workspace.windowAt === "function" && pos ? workspace.windowAt(pos, 1) : null;
+var desktop = workspace.currentDesktop;
+var activity = workspace.currentActivity;
+var wins = hits && hits.length === 1 && hits[0].managed && !hits[0].popupWindow && hits[0].internalId ? hits : [];
+`+kwinIterateWindows+kwinWindowDetails+`
+callDBus(%q, '/', %q, 'ReportWindows', hits ? JSON.stringify(rows) : 'unsupported');
+`, "false", "", dest, iface)
+	})
+	if err != nil {
+		return Info{}, err
+	}
+	if data == "unsupported" {
+		return Info{}, fmt.Errorf("KWin pointer hit testing: %w", ErrNotSupported)
+	}
+	infos, err := parseKWinWindowList(data)
+	if err != nil {
+		return Info{}, err
+	}
+	if len(infos) != 1 {
+		return Info{}, fmt.Errorf("no unique normal window under pointer: %w", ErrWindowNotFound)
+	}
+	infos[0].KWinOwner = owner
+	return infos[0], nil
 }

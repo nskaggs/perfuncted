@@ -2068,3 +2068,50 @@ func TestPlan6InvalidSelectorPreflight(t *testing.T) {
 		t.Fatalf("explicit wildcard: %v", err)
 	}
 }
+
+type pointerWindowManager struct {
+	*handleWindowManager
+	hit    window.Info
+	cancel context.CancelFunc
+}
+
+func (m *pointerWindowManager) UnderPointer(context.Context) (window.Info, error) {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	return m.hit, nil
+}
+
+func TestWindowUnderPointer(t *testing.T) {
+	active := window.Info{NativeID: "active", Active: true}
+	base := newHandleWindowManager(active)
+	s := wrapSession(newSessionForTesting(nil, nil, base, nil, nil))
+	defer s.Close()
+	if w, err := s.Windows().UnderPointer(); w != nil || !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("unsupported returned %v, %v", w, err)
+	}
+	hit := window.Info{NativeID: "hovered", KWinOwner: ":1.42"}
+	m := &pointerWindowManager{handleWindowManager: newHandleWindowManager(active, hit), hit: hit}
+	session := wrapSession(newSessionForTesting(nil, nil, m, nil, nil))
+	defer session.Close()
+	w, err := session.Windows().UnderPointer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.hit = active
+	if w.CachedInfo() != hit || len(m.actions) != 0 {
+		t.Fatalf("snapshot %+v, actions %v", w.CachedInfo(), m.actions)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m.cancel = cancel
+	if w, err := session.Windows().WithContext(ctx).UnderPointer(); w != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled returned %v, %v", w, err)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := session.Windows().UnderPointer(); w != nil || !errors.Is(err, ErrSessionClosed) {
+		t.Fatalf("closed returned %v, %v", w, err)
+	}
+}

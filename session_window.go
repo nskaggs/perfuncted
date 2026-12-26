@@ -870,3 +870,41 @@ func (w *windowState) waitActive(ctx context.Context, poll time.Duration) error 
 		}
 	}
 }
+
+// UnderPointer selects the window at the pointer without changing focus.
+// KWin must report a normal managed window. Native X11 requires an EWMH
+// client with an explicit normal type on the server pointer path.
+// Moving the pointer later does not retarget the handle.
+func (s WindowBundle) UnderPointer() (_ *Window, err error) {
+	if s.state == nil {
+		return nil, ErrNilSession
+	}
+	ctx, op, err := s.operationScope().begin(scopeMedium, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer op.Finish(&err)
+	if availableErr := s.state.checkAvailable("discover"); availableErr != nil {
+		return nil, availableErr
+	}
+	if _, x := s.state.backend().(*window.X11Backend); x && !s.state.session.nativeX11Windows() {
+		return nil, fmt.Errorf("XWayland cannot identify a desktop pointer target: %w", ErrUnsupported)
+	}
+	backend, ok := s.state.backend().(interface {
+		UnderPointer(context.Context) (window.Info, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("window under pointer: %w", ErrUnsupported)
+	}
+	info, err := backend.UnderPointer(ctx)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, s.state.operationError("discover", err)
+	}
+	if err := s.state.session.ensureOpen(); err != nil {
+		return nil, err
+	}
+	return wrapWindow(s.state.window(info), s.scope), nil
+}
