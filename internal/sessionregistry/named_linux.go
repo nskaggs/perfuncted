@@ -345,7 +345,11 @@ func (o *Owner) handle(ctx context.Context, c *net.UnixConn, env map[string]stri
 	if err != nil || peer.Uid != uint32(os.Geteuid()) || ctx.Err() != nil {
 		return
 	}
+	// Interrupt idle reads on shutdown. A stop request still needs to
+	// write its final reply after it cancels the owner.
+	stopRead := context.AfterFunc(ctx, func() { _ = c.SetReadDeadline(time.Now()) })
 	line, err := readControlLine(c, 4096)
+	stopRead()
 	if err != nil {
 		return
 	}

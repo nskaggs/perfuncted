@@ -351,11 +351,12 @@ func TestNamedSessionRejectsAttachCompletedAfterOwnerCancellation(t *testing.T) 
 		t.Fatal("named owner did not accept the connection")
 	}
 	cancel()
-	if err := json.NewEncoder(client).Encode(namedRequest{owner.record.ID, "attach"}); err != nil {
+	// Shutdown may close the connection before the late request arrives.
+	if err := json.NewEncoder(client).Encode(namedRequest{owner.record.ID, "attach"}); err != nil && !errors.Is(err, unix.EPIPE) && !errors.Is(err, unix.ECONNRESET) {
 		t.Fatal(err)
 	}
 	data, err := io.ReadAll(client)
-	if err != nil || len(data) != 0 {
+	if len(data) != 0 || (err != nil && !errors.Is(err, unix.ECONNRESET)) {
 		t.Fatalf("canceled owner returned attach data %q, err=%v", data, err)
 	}
 }
@@ -393,6 +394,14 @@ func TestNamedSessionServesInspectWhileAnotherClientIsStillWriting(t *testing.T)
 	reply, err := Call(inspectCtx, owner.root, owner.record.Name, "inspect")
 	if err != nil || reply.State != "ready" {
 		t.Fatalf("inspect while first client is writing: reply=%+v err=%v", reply, err)
+	}
+	// Keep the first client open. Shutdown should interrupt its read
+	// instead of waiting for the one-second request deadline.
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("idle client delayed named session shutdown")
 	}
 }
 
