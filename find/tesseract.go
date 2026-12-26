@@ -65,7 +65,7 @@ func NewTesseractProvider(executable, language string) (*TesseractProvider, erro
 func NewTesseractProviderContext(ctx context.Context, executable, language string) (*TesseractProvider, error) {
 	ctx, cancel := context.WithTimeout(contextutil.Default(ctx), 2*time.Second)
 	defer cancel()
-	if err := ctx.Err(); err != nil {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return nil, err
 	}
 	if executable == "" {
@@ -86,7 +86,7 @@ func NewTesseractProviderContext(ctx context.Context, executable, language strin
 		return nil, fmt.Errorf("find: resolve Tesseract executable: %w: %w", ErrOCRProviderUnavailable, err)
 	}
 	stdout, _, err := runBoundedOCRCommand(ctx, path, []string{"--list-langs"}, nil, maxOCRLangList)
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
 		return nil, fmt.Errorf("find: query Tesseract languages: %w: %w", ErrOCRProviderUnavailable, ctxErr)
 	}
 	if err != nil {

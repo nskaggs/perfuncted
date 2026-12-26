@@ -143,6 +143,16 @@ func TestParseTesseractTSVRejectsMalformedUntrustedRows(t *testing.T) {
 	}
 }
 
+func TestTesseractDiscoveryPreservesCancellationCause(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cause := errors.New("document closed")
+	cancel(cause)
+	provider, err := NewTesseractProviderContext(ctx, "must-not-start", "eng")
+	if provider != nil || !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+		t.Fatalf("provider = %v, error = %v", provider, err)
+	}
+}
+
 func TestNewTesseractProviderRequiresSafeLanguageAndInstalledExecutable(t *testing.T) {
 	if _, err := NewTesseractProvider(filepath.Join(t.TempDir(), "missing"), "eng"); !errors.Is(err, ErrOCRProviderUnavailable) {
 		t.Fatalf("missing executable error=%v", err)
