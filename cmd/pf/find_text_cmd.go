@@ -82,7 +82,12 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			if err != nil {
 				return err
 			}
-			return writeTextMatches(cmd.OutOrStdout(), string(cliOutputMode(outputJSON)), result)
+			out, closeOutput, err := cancellableOutput(cmd.Context(), cmd.OutOrStdout())
+			if err != nil {
+				return err
+			}
+			defer closeOutput()
+			return writeTextMatches(out, string(cliOutputMode(outputJSON)), result)
 		},
 	}
 	cmd.Flags().StringVar(&rectFlag, "rect", "", "capture region as x0,y0,x1,y1")

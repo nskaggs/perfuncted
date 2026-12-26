@@ -581,6 +581,22 @@ func TestFindTextCLIPlainNoMatchIsSuccess(t *testing.T) {
 	}
 }
 
+func TestFindTextCancellationInterruptsBlockedOutput(t *testing.T) {
+	frame := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	screen := &verifiedTemplateTestScreenshotter{Screenshotter: &pftest.Screenshotter{Frames: []image.Image{frame}}}
+	cmd := findTextCmd(func(context.Context) (*perfuncted.Session, error) {
+		return perfuncted.NewSessionForTesting(screen, nil, nil, nil, nil), nil
+	}, func(context.Context, string, string) (find.OCRRecognizer, error) {
+		return &commandTextRecognizer{words: []find.OCRWord{{Text: "OK", PixelRect: frame.Bounds()}}}, nil
+	})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	cmd.SetArgs([]string{"OK", "--rect", "0,0,2,2", "--provider", "tesseract", "--json"})
+	checkFullPipeCancellation(t, func(ctx context.Context, out io.Writer) error {
+		cmd.SetOut(out)
+		return cmd.ExecuteContext(ctx)
+	})
+}
+
 func TestFindTextTimeoutIncludesLanguageProbe(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "tesseract"), []byte("#!/bin/sh\nexec /bin/sleep 2\n"), 0700); err != nil {
