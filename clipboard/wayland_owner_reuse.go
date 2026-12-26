@@ -102,33 +102,18 @@ func (c *extCmdClipboard) setWithReusableWaylandOwner(ctx context.Context, text 
 	if err == nil {
 		submitted, err = owner.publish(ready, text)
 	}
-	if err != nil {
-		// Owner exit also cancels readiness. Only the caller can cancel Set.
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return true, fmt.Errorf("clipboard set: %w", ctxErr)
-		}
-		if errors.Is(err, context.Canceled) {
-			return true, errors.New("clipboard set: reusable native owner exited before selection readiness")
-		}
-		return true, fmt.Errorf("clipboard set: reusable native owner: %w", err)
-	}
-	if observer != nil && !observer.verifyWrite(op, initial, text) { //nolint:contextcheck // borrowObserver wraps the readiness context.
+	if err == nil && observer != nil && !observer.verifyWrite(op, initial, text) { //nolint:contextcheck // borrowObserver wraps the readiness context.
 		if verifyErr := c.waitWaylandContent(ready, text); verifyErr != nil {
-			return true, fmt.Errorf("clipboard set: reusable native owner selection was not verified: %w", verifyErr)
+			err = fmt.Errorf("selection was not verified: %w", verifyErr)
 		}
 		// Helper verification cannot renew the failed native observer.
 		observer.socket = nil
 	}
-	if !c.observerSocketInfo.Matches(c.waylandSocket) {
+	if err == nil && !c.observerSocketInfo.Matches(c.waylandSocket) {
 		return true, errors.New("clipboard set: Wayland compositor changed during publication")
 	}
-	select {
-	case <-owner.done:
-		return true, errors.New("clipboard set: reusable native owner exited before selection readiness")
-	default:
-	}
-	if err := ctx.Err(); err != nil {
-		return true, fmt.Errorf("clipboard set: %w", err)
+	if publicationErr := owner.checkPublication(ctx, err); publicationErr != nil {
+		return true, publicationErr
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
@@ -145,6 +130,23 @@ func (c *extCmdClipboard) setWithReusableWaylandOwner(ctx context.Context, text 
 		_ = owner.control.Close()
 	}
 	return true, nil
+}
+
+func (o *reusableWaylandOwner) checkPublication(ctx context.Context, err error) error {
+	// The reaper closes done before it cancels readiness. Only the caller
+	// can cancel Set, even when the owner exits during content verification.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("clipboard set: %w", ctxErr)
+	}
+	if err != nil && !errors.Is(err, context.Canceled) {
+		return fmt.Errorf("clipboard set: reusable native owner: %w", err)
+	}
+	select {
+	case <-o.done:
+		return errors.New("clipboard set: reusable native owner exited before selection readiness")
+	default:
+		return err
+	}
 }
 
 func (o *reusableWaylandOwner) publish(ctx context.Context, text string) (bool, error) {

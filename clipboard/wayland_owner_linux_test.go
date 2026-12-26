@@ -267,6 +267,24 @@ func TestReusableWaylandOwnerExitBeforeConfirmation(t *testing.T) {
 	}
 }
 
+func TestReusableWaylandOwnerExitDuringVerification(t *testing.T) {
+	ctx := t.Context()
+	ready, cancel := waylandReadinessContext(ctx)
+	defer cancel()
+	owner := &reusableWaylandOwner{done: reapClipboardOwner(func() error { return nil }, cancel)}
+	<-ready.Done()
+	// The owner acknowledged publication but exited before the observer
+	// could confirm it. The canceled probe must not run a clipboard reader.
+	c := &extCmdClipboard{getCmd: []string{"/unused"}}
+	err := c.waitWaylandContent(ready, "test")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("readiness after exit: %v", err)
+	}
+	if err := owner.checkPublication(ctx, err); err == nil || !strings.Contains(err.Error(), "owner exited") || errors.Is(err, context.Canceled) {
+		t.Fatalf("verification after exit: %v", err)
+	}
+}
+
 func TestReusableWaylandOwnerCanceledBeforeConfirmation(t *testing.T) {
 	c := reusableOwnerClipboard(t)
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
