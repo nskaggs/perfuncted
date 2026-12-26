@@ -29,7 +29,7 @@ type latestRecord struct {
 
 func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 	var name, id, portal string
-	var pixels, active bool
+	var pixels, active, once bool
 	var duration time.Duration
 	cmd := &cobra.Command{Use: "latest", Short: "Stream complete frames from Sway or the desktop chooser as NDJSON", Args: cobra.NoArgs,
 		Long: "Select a Sway output by name, an isolated Sway window by ID or focus at startup, or ask the portal to share a monitor or window. Portal and window pixels have no desktop coordinates. Image copy preserves physical pixels at fractional scales. Emits metadata until cancellation, timeout or target loss. A slow reader skips intermediate images.",
@@ -51,14 +51,19 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			outputCtx := ctx
+			var stop func(*error)
 			if pipe != nil {
 				defer pipe.Close()
-				var stop func(*error)
 				ctx, stop, err = watchStreamReader(ctx, pipe)
 				if err != nil {
 					return err
 				}
-				defer stop(&retErr)
+				defer func() {
+					if stop != nil {
+						stop(&retErr)
+					}
+				}()
 				out = deadlinePipe{pipe}
 			}
 			windowTarget := id != "" || active
@@ -71,7 +76,7 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 			}
 			session, err := start(ctx)
 			if err != nil {
-				return latestEnd(ctx, out, err)
+				return latestEnd(ctx, out, err, once)
 			}
 			defer func() { retErr = errors.Join(retErr, session.Close()) }()
 			bundle := session.Screen().WithContext(ctx)
@@ -86,14 +91,32 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 				}
 				w, resolveErr := resolveScreenWindow(ctx, session.Windows(), selector)
 				if resolveErr != nil {
-					return latestEnd(ctx, out, resolveErr)
+					return latestEnd(ctx, out, resolveErr, once)
 				}
 				stream, err = bundle.LatestWindow(w)
 			default:
 				stream, err = bundle.Latest(name)
 			}
 			if err != nil {
-				return latestEnd(ctx, out, err)
+				return latestEnd(ctx, out, err, once)
+			}
+			if once {
+				// The frame owns its pixels. End sharing before encoding. Once
+				// writing begins, the write itself reports a lost reader.
+				frame, readErr := stream.Next(ctx)
+				readErr = errors.Join(readErr, stream.Close())
+				if stop != nil {
+					stop(&readErr)
+					stop = nil
+				}
+				if readErr != nil {
+					return readErr
+				}
+				record, err := describeLatest(outputCtx, frame, latestBuffer(pixels))
+				if err != nil {
+					return err
+				}
+				return newCLIJSONEncoder(out).Encode(record)
 			}
 			defer func() { retErr = errors.Join(retErr, stream.Close()) }()
 			return writeLatest(ctx, out, stream.Next, pixels)
@@ -103,6 +126,7 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 	addActiveWindowFlag(cmd.Flags(), &active)
 	cmd.Flags().StringVar(&id, "id", "", "Exact Sway window ID for isolated capture")
 	cmd.Flags().BoolVar(&pixels, "include-pixels", false, "Include a base64 PNG for each frame")
+	cmd.Flags().BoolVar(&once, "once", false, "Stop sharing after one frame and fail if no frame arrives")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "Stop after this duration (zero runs until canceled)")
 	return cmd
 }
@@ -122,26 +146,24 @@ func openOutputPipe(out io.Writer) (*os.File, error) {
 	return reopenPipe(file, unix.O_WRONLY)
 }
 
+func latestBuffer(pixels bool) *watchPNGWriter {
+	if !pixels {
+		return nil
+	}
+	return &watchPNGWriter{limit: watchPixelFrameLimit * 3 / 4}
+}
+
 func writeLatest(ctx context.Context, out io.Writer, next func(context.Context) (perfuncted.LatestFrame, error), pixels bool) error {
 	enc := newCLIJSONEncoder(out)
-	var buf *watchPNGWriter
-	if pixels {
-		buf = &watchPNGWriter{limit: watchPixelFrameLimit * 3 / 4}
-	}
+	buf := latestBuffer(pixels)
 	for {
 		frame, err := next(ctx)
-		var png []byte
-		if err == nil && buf != nil {
-			buf.buf.Reset()
-			err = capture.EncodePNG(ctx, buf, frame.Image)
-			png = buf.buf.Bytes()
-		}
 		if err != nil {
-			return latestEnd(ctx, out, err)
+			return latestEnd(ctx, out, err, false)
 		}
-		record, err := describeLatest(frame, png)
+		record, err := describeLatest(ctx, frame, buf)
 		if err != nil {
-			return err
+			return latestEnd(ctx, out, err, false)
 		}
 		if err := enc.Encode(record); err != nil {
 			return err
@@ -174,7 +196,15 @@ func validateLatestSelector(cmd *cobra.Command, name, id, portal string) error {
 	return nil
 }
 
-func describeLatest(frame perfuncted.LatestFrame, png []byte) (latestRecord, error) {
+func describeLatest(ctx context.Context, frame perfuncted.LatestFrame, buf *watchPNGWriter) (latestRecord, error) {
+	var png []byte
+	if buf != nil {
+		buf.buf.Reset()
+		if err := capture.EncodePNG(ctx, buf, frame.Image); err != nil {
+			return latestRecord{}, err
+		}
+		png = buf.buf.Bytes()
+	}
 	record := latestRecord{StreamID: frame.StreamID, Sequence: frame.Sequence, Skipped: frame.Skipped, Captured: frame.Captured, Backend: frame.Backend, Mode: frame.Mode, Window: frame.Window, Portal: frame.Portal, PNG: png}
 	if m, ok := frame.Provenance(); ok {
 		record.Mapping = &m
@@ -185,8 +215,8 @@ func describeLatest(frame perfuncted.LatestFrame, png []byte) (latestRecord, err
 }
 
 // The duration includes session startup and time spent in the chooser.
-func latestEnd(ctx context.Context, out io.Writer, err error) error {
-	if ctx.Err() == nil || !onlyWatchCancellation(err, ctx.Err()) {
+func latestEnd(ctx context.Context, out io.Writer, err error, once bool) error {
+	if once || ctx.Err() == nil || !onlyWatchCancellation(err, ctx.Err()) {
 		return err
 	}
 	return newCLIJSONEncoder(out).Encode(map[string]string{"reason": ctx.Err().Error()})

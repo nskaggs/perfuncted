@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/pftest"
 	"github.com/nskaggs/perfuncted/v2/screen"
+	"github.com/nskaggs/perfuncted/v2/window"
 )
 
 func TestLatestRejectsInvalidOptionsBeforeOpening(t *testing.T) {
@@ -97,7 +99,7 @@ func TestLatestPortalRecord(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 4, 3))
 	img.SetRGBA(3, 1, color.RGBA{R: 123, A: 255})
 	frame := perfuncted.LatestFrame{Backend: "portal-pipewire", Capture: screen.Capture{Image: img}}
-	if _, err := describeLatest(frame, nil); err == nil {
+	if _, err := describeLatest(t.Context(), frame, nil); err == nil {
 		t.Fatal("missing source accepted")
 	}
 	frame.Portal = &perfuncted.PortalFrameProvenance{SourceType: "window", PixelBounds: frame.Image.Bounds()}
@@ -155,6 +157,12 @@ func TestLatestDurationIncludesStartup(t *testing.T) {
 		if err := cmd.ExecuteContext(t.Context()); err != nil || out.String() != "{\"reason\":\"context deadline exceeded\"}\n" {
 			t.Fatal(err, out.String())
 		}
+		out.Reset()
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		cmd.SetArgs([]string{"--portal", "monitor", "--duration", "2s", "--once"})
+		if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, context.DeadlineExceeded) || out.Len() != 0 {
+			t.Fatal(err, out.String())
+		}
 	})
 }
 
@@ -169,11 +177,68 @@ func (s closingPreview) Close() error                { return s.err }
 
 type previewBackend struct {
 	closeErr error
+	onClose  func()
 	pftest.Screenshotter
 	capture.StreamOpener[screen.Capture]
 }
 
-func (b *previewBackend) Close() error { return b.closeErr }
+func (b *previewBackend) Close() error {
+	if b.onClose != nil {
+		b.onClose()
+	}
+	return b.closeErr
+}
+
+type singlePreview struct{ closingPreview }
+
+func (singlePreview) Capture(context.Context) (screen.Capture, error) {
+	return screen.Capture{Image: image.NewRGBA(image.Rect(0, 0, 4, 3))}, nil
+}
+
+func TestLatestOnceReaderClosesAfterRecord(t *testing.T) {
+	t.Setenv("SWAYSOCK", "fixture")
+	t.Setenv("WAYLAND_DISPLAY", "fixture")
+	t.Setenv("WAYLAND_SOCKET", "")
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	if err := r.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	cleanup := errors.New("session cleanup")
+	var got latestRecord
+	start := func(watched context.Context) (*perfuncted.Session, error) {
+		backend := &previewBackend{closeErr: cleanup, StreamOpener: func(context.Context, capture.StreamTarget) (capture.StreamSource[screen.Capture], error) {
+			return singlePreview{}, nil
+		}}
+		backend.onClose = func() {
+			// Hold session cleanup until the reader has consumed its record
+			// and the reader watcher has observed closure or been stopped.
+			if err := json.NewDecoder(r).Decode(&got); err != nil {
+				t.Error(err)
+			}
+			r.Close()
+			<-watched.Done()
+		}
+		info := window.Info{ID: 5, NativeID: "5", Backend: "sway", SessionID: "session", SwayToplevel: "scene"}
+		manager := &pftest.Manager{Lists: [][]window.Info{{info}}}
+		return pftest.New(backend, nil, manager, nil), nil
+	}
+	cmd := latestCmd(nil, start, nil)
+	cmd.SetOut(w)
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	cmd.SetArgs([]string{"--id", "5", "--once"})
+	err = cmd.ExecuteContext(ctx)
+	if ctx.Err() != nil || got.Window == nil || got.Window.WindowID != "5" || !errors.Is(err, cleanup) || errors.Is(err, syscall.EPIPE) {
+		t.Fatalf("frame %v, context %v, result %v", got.Window, ctx.Err(), err)
+	}
+}
 
 func TestLatestBlockedEndRecordPreservesCleanupError(t *testing.T) {
 	// Cancellation still writes a final reason. A stalled reader must not
@@ -208,6 +273,10 @@ func TestLatestReportsCleanup(t *testing.T) {
 		cmd.SetOut(io.Discard)
 		cmd.SetArgs([]string{"--name", "owned", "--duration", "2s"})
 		if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, failure) || !errors.Is(err, sessionFailure) {
+			t.Fatal(err)
+		}
+		cmd.SetArgs([]string{"--name", "owned", "--duration", "2s", "--once"})
+		if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, failure) || !errors.Is(err, sessionFailure) {
 			t.Fatal(err)
 		}
 	})
