@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/accessibility"
+	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
 
@@ -2080,6 +2081,36 @@ func (m *pointerWindowManager) UnderPointer(context.Context) (window.Info, error
 		m.cancel()
 	}
 	return m.hit, nil
+}
+
+func TestWindowUnderPointerRejectsXWayland(t *testing.T) {
+	for _, marker := range []string{"WAYLAND_DISPLAY=wayland-0", "XDG_SESSION_TYPE=wayland", "WAYLAND_SOCKET=7"} {
+		t.Run(marker, func(t *testing.T) {
+			// A closed backend makes an accidental query observable without a display.
+			x := &window.X11Backend{}
+			if err := x.Close(); err != nil {
+				t.Fatal(err)
+			}
+			core := newSessionForTesting(nil, nil, x, nil, nil)
+			core.env = env.FromEnviron([]string{"DISPLAY=:99", marker})
+			s := wrapSession(core)
+			defer s.Close()
+			if w, err := s.Windows().UnderPointer(); w != nil || !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("XWayland lookup returned %v, %v", w, err)
+			}
+		})
+	}
+}
+
+func TestWindowUnderPointerRejectsInheritedSocketWithNamedDisplay(t *testing.T) {
+	m := &pointerWindowManager{handleWindowManager: newHandleWindowManager(), hit: window.Info{NativeID: "wrong"}}
+	core := newSessionForTesting(nil, nil, m, nil, nil)
+	core.env = env.FromEnviron([]string{"WAYLAND_DISPLAY=wayland-0", "WAYLAND_SOCKET=7"})
+	s := wrapSession(core)
+	defer s.Close()
+	if w, err := s.Windows().UnderPointer(); w != nil || !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("ambiguous display returned %v, %v", w, err)
+	}
 }
 
 func TestWindowUnderPointer(t *testing.T) {

@@ -874,6 +874,7 @@ func (w *windowState) waitActive(ctx context.Context, poll time.Duration) error 
 // UnderPointer selects the window at the pointer without changing focus.
 // KWin must report a normal managed window. Native X11 requires an EWMH
 // client with an explicit normal type on the server pointer path.
+// An inherited WAYLAND_SOCKET cannot be matched to the desktop backend.
 // Moving the pointer later does not retarget the handle.
 func (s WindowBundle) UnderPointer() (_ *Window, err error) {
 	if s.state == nil {
@@ -886,6 +887,9 @@ func (s WindowBundle) UnderPointer() (_ *Window, err error) {
 	defer op.Finish(&err)
 	if availableErr := s.state.checkAvailable("discover"); availableErr != nil {
 		return nil, availableErr
+	}
+	if s.state.session.env.Get("WAYLAND_SOCKET") != "" {
+		return nil, fmt.Errorf("cannot verify pointer target with inherited WAYLAND_SOCKET: %w", ErrUnsupported)
 	}
 	if _, x := s.state.backend().(*window.X11Backend); x && !s.state.session.nativeX11Windows() {
 		return nil, fmt.Errorf("XWayland cannot identify a desktop pointer target: %w", ErrUnsupported)
