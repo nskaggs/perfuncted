@@ -362,6 +362,46 @@ func TestScriptScreenCommandsUseFullCaptureWhenRegionIsOmitted(t *testing.T) {
 	}
 }
 
+func TestScriptScreenshotActive(t *testing.T) {
+	s, _, mgr, out := newScriptFixture(t)
+	mgr.Lists = [][]window.Info{{
+		{NativeID: "saved", ID: 7, Title: "Editor", W: 1, H: 1},
+		{NativeID: "focus", Title: "Editor", Active: true, X: 1, Y: 2, W: 4, H: 3},
+	}}
+	if err := s.run(strings.NewReader("window select id=7\nscreenshot --active --out -\n")); err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.Bounds().Size() != image.Pt(4, 3) || s.selectedWindow.ID().String() != "saved" {
+		t.Fatalf("crop %v, saved selection %v", img.Bounds(), s.selectedWindow.ID())
+	}
+
+	path := filepath.Join(t.TempDir(), "active.png")
+	for _, flags := range []string{"--active --rect 0,0,2,2", "--rect 0,0,2,2 --active", "--active=false", "--active"} {
+		mgr.Lists[0][1].Active = flags != "--active"
+		if err := s.run(strings.NewReader("screenshot " + flags + " --out " + path)); err == nil {
+			t.Fatalf("accepted %s without a unique target", flags)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("unexpected screenshot for %s: %v", flags, err)
+		}
+	}
+	mgr.Lists[0][0].Active = true
+	if err := s.run(strings.NewReader("screenshot --out " + path + " --active")); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := png.DecodeConfig(bytes.NewReader(data)); err != nil || cfg.Width != 1 || cfg.Height != 1 {
+		t.Fatalf("refocused capture = %+v, %v", cfg, err)
+	}
+}
+
 func TestScriptWindowTargetSelectionRequiresExplicitOrPriorSelection(t *testing.T) {
 	selected := &perfuncted.Window{}
 	runner := &scriptRunner{selectedWindow: selected}
@@ -929,6 +969,7 @@ func TestScriptRunnerFailClosedCommandAndOutputBoundaries(t *testing.T) {
 		{"window move --x keep --y 10", "invalid syntax"},
 		{"screenshot --rect", "requires a value"},
 		{"screenshot --out", "requires a value"},
+		{"screenshot --out --active", "requires a value"},
 		{"screen hash --rect", "requires a value"},
 		{"screen unknown", "unsupported screen"},
 		{"type", "requires exactly one"},

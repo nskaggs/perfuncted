@@ -1354,9 +1354,12 @@ func (s *scriptRunner) execScreen(lineNo int, toks []string) error {
 
 func (s *scriptRunner) grabScreen(args []string) error {
 	var rect image.Rectangle
+	var active bool
 	out := "/tmp/pf-grab.png"
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--active", "--active=true":
+			active = true
 		case "--rect":
 			i++
 			if i >= len(args) {
@@ -1369,7 +1372,7 @@ func (s *scriptRunner) grabScreen(args []string) error {
 			rect = parsed
 		case "--out":
 			i++
-			if i >= len(args) {
+			if i >= len(args) || args[i] == "--active" || strings.HasPrefix(args[i], "--active=") {
 				return fmt.Errorf("--out requires a value")
 			}
 			out = args[i]
@@ -1377,11 +1380,35 @@ func (s *scriptRunner) grabScreen(args []string) error {
 			return fmt.Errorf("unknown screenshot option %q", args[i])
 		}
 	}
-	screen := s.pf.Screen().WithContext(s.ctx)
+	if active && !rect.Empty() {
+		return errors.New("--rect cannot be combined with --active")
+	}
+	return s.writeScreenshot(out, rect, active)
+}
+
+func (s *scriptRunner) writeScreenshot(out string, rect image.Rectangle, active bool) error {
 	if out == "-" {
 		if err := refuseBinaryTerminal(s.out); err != nil {
 			return err
 		}
+	}
+	screen := s.pf.Screen().WithContext(s.ctx)
+	if active {
+		target, err := activeWindow(s.ctx, s.pf.Windows())
+		if err != nil {
+			return err
+		}
+		if out != "-" {
+			_, err = screen.CaptureWindowTo(target, out)
+			return err
+		}
+		frame, err := screen.CaptureWindow(target)
+		if err != nil {
+			return err
+		}
+		return capture.EncodePNG(s.ctx, s.out, frame.Image)
+	}
+	if out == "-" {
 		img, err := screen.Grab(rect)
 		if err != nil {
 			return err
