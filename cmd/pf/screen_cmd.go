@@ -932,6 +932,11 @@ func writePointSamples(ctx context.Context, openPF sessionOpener, out io.Writer,
 	if err != nil {
 		return err
 	}
+	out, closeOutput, err := cancellableOutput(ctx, out)
+	if err != nil {
+		return err
+	}
+	defer closeOutput()
 	type sample struct {
 		X int   `json:"x"`
 		Y int   `json:"y"`
@@ -970,7 +975,12 @@ func writeAllPixels(cmd *cobra.Command, openPF sessionOpener) error {
 	if err != nil {
 		return err
 	}
-	return writePackedRGBAPixels(ctx, cmd.OutOrStdout(), img)
+	out, closeOutput, err := cancellableOutput(ctx, cmd.OutOrStdout())
+	if err != nil {
+		return err
+	}
+	defer closeOutput()
+	return writePackedRGBAPixels(ctx, out, img)
 }
 
 func screenWaitCommands(openPF sessionOpener) []*cobra.Command {

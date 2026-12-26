@@ -527,7 +527,7 @@ func TestScreenWatchPixelsReportPublishedScaleForNormalizedGnomeFrame(t *testing
 }
 
 func TestCommandCancellationInterruptsFullPipe(t *testing.T) {
-	for _, mode := range []string{"hash", "changes", "window", "latest", "get", "selection", "events", "script"} {
+	for _, mode := range []string{"hash", "changes", "window", "latest", "get", "selection", "events", "script", "pixels", "points"} {
 		t.Run(mode, func(t *testing.T) {
 			open := func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(&pftest.Screenshotter{Width: 2, Height: 2}, nil, &pftest.Manager{}, nil), nil
@@ -539,6 +539,10 @@ func TestCommandCancellationInterruptsFullPipe(t *testing.T) {
 					return pftest.New(nil, nil, nil, &cliPrimaryClipboard{Clipboard: pftest.Clipboard{Text: "regular"}, primary: "primary"}), nil
 				})
 				args = []string{mode}
+			} else if mode == "pixels" {
+				args = []string{"pixels", "--all"}
+			} else if mode == "points" {
+				args = []string{"pixels", "--points", "0,0", "--json"}
 			} else if mode == "script" {
 				cmd = runCmd(open, nil)
 				cmd.SetIn(strings.NewReader("info\n"))
