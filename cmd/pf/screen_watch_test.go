@@ -526,8 +526,8 @@ func TestScreenWatchPixelsReportPublishedScaleForNormalizedGnomeFrame(t *testing
 	}
 }
 
-func TestWatchCancellationInterruptsFullPipe(t *testing.T) {
-	for _, mode := range []string{"hash", "changes", "window", "latest"} {
+func TestCommandCancellationInterruptsFullPipe(t *testing.T) {
+	for _, mode := range []string{"hash", "changes", "window", "latest", "get", "selection"} {
 		t.Run(mode, func(t *testing.T) {
 			r, w, err := os.Pipe()
 			if err != nil {
@@ -547,7 +547,12 @@ func TestWatchCancellationInterruptsFullPipe(t *testing.T) {
 			}
 			cmd := screenCmd(open)
 			args := []string{"watch", "--json"}
-			if mode == "latest" {
+			if mode == "get" || mode == "selection" {
+				cmd = clipboardCmd(func(context.Context) (*perfuncted.Session, error) {
+					return pftest.New(nil, nil, nil, &cliPrimaryClipboard{Clipboard: pftest.Clipboard{Text: "regular"}, primary: "primary"}), nil
+				})
+				args = []string{mode}
+			} else if mode == "latest" {
 				cmd = latestCmd(func(ctx context.Context) (*perfuncted.Session, error) { <-ctx.Done(); return nil, ctx.Err() }, nil, nil)
 				args = []string{"--name", "owned"}
 			} else if mode == "window" {
@@ -612,5 +617,61 @@ func TestOutputPipePreservesCallerFlags(t *testing.T) {
 	defer pipe.Close()
 	if after := flags(); before != after {
 		t.Fatalf("caller flags changed from %#x to %#x", before, after)
+	}
+}
+
+func TestOutputPipePreservesPacketBoundaries(t *testing.T) {
+	var fds [2]int
+	if err := unix.Pipe2(fds[:], unix.O_DIRECT|unix.O_CLOEXEC); err != nil {
+		t.Fatal(err)
+	}
+	r, w := os.NewFile(uintptr(fds[0]), "reader"), os.NewFile(uintptr(fds[1]), "writer")
+	defer r.Close()
+	defer w.Close()
+	pipe, err := openOutputPipe(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pipe.Close()
+	for _, s := range []string{"one", "two"} {
+		if _, err := pipe.WriteString(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var data [6]byte
+	if n, err := r.Read(data[:]); err != nil || string(data[:n]) != "one" {
+		t.Fatalf("first packet %q, %v", data[:n], err)
+	}
+}
+
+func TestReopenPipeAccess(t *testing.T) {
+	path := t.TempDir() + "/fifo"
+	if err := unix.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rw, err := os.OpenFile(path, os.O_RDWR|unix.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	handle, err := os.OpenFile(path, unix.O_PATH, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	for _, mode := range []int{unix.O_RDONLY, unix.O_WRONLY} {
+		if f, err := reopenPipe(handle, mode); !errors.Is(err, unix.EBADF) {
+			if f != nil {
+				_ = f.Close()
+			}
+			t.Fatalf("path-only handle reopened for mode %d: %v", mode, err)
+		}
+		f, err := reopenPipe(rw, mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

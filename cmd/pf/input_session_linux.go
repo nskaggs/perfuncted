@@ -526,7 +526,25 @@ func reopenPipe(original *os.File, access int) (*os.File, error) {
 	var fd int
 	var openErr error
 	if controlErr := raw.Control(func(n uintptr) {
+		flags, flagErr := unix.FcntlInt(n, unix.F_GETFL, 0)
+		if flagErr != nil {
+			openErr = flagErr
+			return
+		}
+		// Opening the proc link must not grant access the caller lacks.
+		mode := flags & unix.O_ACCMODE
+		if flags&unix.O_PATH != 0 || (mode != access && mode != unix.O_RDWR) {
+			openErr = unix.EBADF
+			return
+		}
 		fd, openErr = unix.Open(fmt.Sprintf("/proc/self/fd/%d", n), access|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		// Reopening a packet pipe otherwise turns it into a byte stream.
+		if openErr == nil && flags&unix.O_DIRECT != 0 {
+			_, openErr = unix.FcntlInt(uintptr(fd), unix.F_SETFL, unix.O_NONBLOCK|unix.O_DIRECT)
+			if openErr != nil {
+				_ = unix.Close(fd)
+			}
+		}
 	}); controlErr != nil {
 		return nil, controlErr
 	}

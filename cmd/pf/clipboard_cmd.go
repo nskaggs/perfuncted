@@ -79,6 +79,11 @@ func writeClipboardSelection(ctx context.Context, openPF sessionOpener, out io.W
 	if err != nil {
 		return err
 	}
+	out, closeOutput, err := cancellableOutput(ctx, out)
+	if err != nil {
+		return err
+	}
+	defer closeOutput()
 	return writeClipboardText(out, value)
 }
 
@@ -175,6 +180,11 @@ func writeHostClipboardSelection(ctx context.Context, out io.Writer, primary boo
 	}
 	query, op, _ := contextutil.StartSerialOperationDeadline(serial, policy.Medium)
 	defer op.Finish(nil)
+	out, closeOutput, err := cancellableOutput(query, out)
+	if err != nil {
+		return err
+	}
+	defer closeOutput()
 	if stdout, isFile := out.(*os.File); isFile {
 		if native, ok := backend.(interface {
 			WriteWaylandSelection(context.Context, bool, *os.File) (bool, error, error)

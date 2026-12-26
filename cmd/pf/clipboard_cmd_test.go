@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"os"
+	"syscall"
 	"testing"
 
 	"github.com/nskaggs/perfuncted/v2"
@@ -211,5 +214,26 @@ func TestRemovedCLIFormsFailBeforeOpening(t *testing.T) {
 		if code == 0 || out != "" {
 			t.Fatalf("removed command accepted: %v, code=%d output=%q", args, code, out)
 		}
+	}
+}
+
+func TestClipboardRejectsReadOnlyOutput(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	open := func(context.Context) (*perfuncted.Session, error) {
+		return pftest.New(nil, nil, nil, &pftest.Clipboard{Text: "fixture"}), nil
+	}
+	err = writeClipboardSelection(t.Context(), open, r, false)
+	if !errors.Is(err, syscall.EBADF) {
+		t.Errorf("read-only output error = %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := io.ReadAll(r); err != nil || len(data) != 0 {
+		t.Fatalf("read-only output received %d bytes, error %v", len(data), err)
 	}
 }

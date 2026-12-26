@@ -672,7 +672,7 @@ func windowCmd(
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := cliOutputMode(watchOutputFlagJSON)
 			ctx := cmd.Context()
-			out, closeOutput, err := watchOutput(ctx, cmd.OutOrStdout())
+			out, closeOutput, err := cancellableOutput(ctx, cmd.OutOrStdout())
 			if err != nil {
 				return err
 			}

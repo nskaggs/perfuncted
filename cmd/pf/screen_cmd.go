@@ -409,7 +409,7 @@ Runs until --duration expires or Ctrl+C.`,
 					ctx = contextutil.WithScreenGrabStartup(ctx, r)
 				}
 			}
-			out, closeOutput, err := watchOutput(ctx, cmd.OutOrStdout())
+			out, closeOutput, err := cancellableOutput(ctx, cmd.OutOrStdout())
 			if err != nil {
 				return err
 			}

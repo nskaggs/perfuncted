@@ -956,12 +956,13 @@ func readMappedWaylandClipboardText(reader *os.File, parts ...[]byte) (text stri
 // Only the one-shot command may borrow a mapping. The public string API
 // and resident observers always receive their own immutable result.
 type waylandRead struct {
-	prefix   []byte
-	observer *boundClipboardObserver
-	out      *os.File
-	pages    []byte
-	size     int
-	pipe     bool
+	prefix      []byte
+	observer    *boundClipboardObserver
+	out         *os.File
+	pages       []byte
+	size        int
+	pipe        bool
+	spliceFlags int
 }
 
 // WriteWaylandSelection keeps the checked receive and output errors distinct.
@@ -1005,15 +1006,20 @@ func (t *waylandRead) mapCommandResult(reader *os.File) bool {
 	if err != nil {
 		return false
 	}
-	// Only ordinary blocking write ends have the stream semantics we
-	// need. Keep nonblocking descriptors and packet pipes on File.Write.
+	// Only ordinary write ends have the stream semantics we
+	// need. Packet pipes must stay on File.Write.
 	err = raw.Control(func(fd uintptr) {
 		flags, flagErr := unix.FcntlInt(fd, unix.F_GETFL, 0)
-		if flagErr != nil || flags&(unix.O_ACCMODE|unix.O_DIRECT|unix.O_NONBLOCK) != unix.O_WRONLY {
+		if flagErr != nil || flags&(unix.O_ACCMODE|unix.O_DIRECT) != unix.O_WRONLY {
 			return
 		}
 		_, pipeErr := unix.FcntlInt(fd, unix.F_GETPIPE_SZ, 0)
 		t.pipe = pipeErr == nil
+		// vmsplice needs its own nonblocking flag to let RawConn.Write
+		// wait for readiness and observe the file write deadline.
+		if flags&unix.O_NONBLOCK != 0 {
+			t.spliceFlags = unix.SPLICE_F_NONBLOCK
+		}
 	})
 	if err != nil {
 		return false
@@ -1071,7 +1077,7 @@ func (t *waylandRead) writeBuffered() error {
 	remaining = remaining[:t.size]
 	if t.pipe && t.size > 1<<20 {
 		var err error
-		remaining, err = spliceClipboardPages(t.out, remaining)
+		remaining, err = spliceClipboardPages(t.out, remaining, t.spliceFlags)
 		if err != nil {
 			return err
 		}
@@ -1089,7 +1095,7 @@ func (t *waylandRead) writeBuffered() error {
 // The pipe may retain references after the syscall returns. Never mutate
 // or recycle these pages. The caller unmaps its view after writing.
 // If the kernel disallows vmsplice, write only the unconsumed suffix.
-func spliceClipboardPages(out *os.File, remaining []byte) ([]byte, error) {
+func spliceClipboardPages(out *os.File, remaining []byte, flags int) ([]byte, error) {
 	raw, err := out.SyscallConn()
 	if err != nil {
 		return nil, err
@@ -1099,7 +1105,7 @@ func spliceClipboardPages(out *os.File, remaining []byte) ([]byte, error) {
 		for len(remaining) > 0 {
 			v := [1]unix.Iovec{{Base: &remaining[0]}}
 			v[0].SetLen(len(remaining))
-			n, e := unix.Vmsplice(int(fd), v[:], 0)
+			n, e := unix.Vmsplice(int(fd), v[:], flags)
 			switch e {
 			case unix.EINTR:
 				continue

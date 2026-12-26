@@ -908,6 +908,12 @@ func TestWaylandClipboardStreamRequiresEOF(t *testing.T) {
 }
 
 func TestWaylandCommandPipeKeepsPagesAfterUnmap(t *testing.T) {
+	t.Run("inherited", func(t *testing.T) { checkWaylandPipe(t, true) })
+	t.Run("pollable", func(t *testing.T) { checkWaylandPipe(t, false) })
+}
+
+func checkWaylandPipe(t *testing.T, blocking bool) {
+	t.Helper()
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -915,10 +921,12 @@ func TestWaylandCommandPipeKeepsPagesAfterUnmap(t *testing.T) {
 	defer reader.Close()
 	defer writer.Close()
 	// Match the blocking descriptor inherited by a pipeline command.
-	_ = writer.Fd()
+	if blocking {
+		_ = writer.Fd()
+	}
 	transfer := waylandRead{out: writer}
 	if !transfer.mapCommandResult(nil) || !transfer.pipe {
-		t.Fatal("blocking output pipe did not get a private mapping")
+		t.Fatal("output pipe did not get a private mapping")
 	}
 	want := strings.Repeat("buffered line π\n", 80000) + "last\n"
 	transfer.size = copy(transfer.pages, want)
@@ -1146,5 +1154,35 @@ func TestWaylandClipboardOfferReuseClearsPriorSelection(t *testing.T) {
 	d.Dispatch(0, -1, data[:])
 	if !d.invalid || len(d.offers) != 1 || d.offers[0] != offer {
 		t.Fatal("duplicate ID replaced the live offer")
+	}
+}
+
+func TestWaylandCommandPipeDeadline(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	transfer := waylandRead{out: writer, size: 2 << 20}
+	if !transfer.mapCommandResult(nil) {
+		t.Fatal("missing output mapping")
+	}
+	defer func() {
+		if err := unix.Munmap(transfer.pages); err != nil {
+			t.Error(err)
+		}
+	}()
+	if !transfer.pipe {
+		t.Fatal("expected mapped pipe transfer")
+	}
+	// Leave the pipe undrained until the write deadline interrupts vmsplice.
+	guard := time.AfterFunc(3*time.Second, func() { _ = reader.Close() })
+	defer guard.Stop()
+	if err := writer.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if err := transfer.writeBuffered(); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("blocked transfer returned %v", err)
 	}
 }

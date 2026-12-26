@@ -183,7 +183,7 @@ func encodeWatchPixelCrops(ctx context.Context, frame watchChangeFrame, crops []
 
 // Let a slow reader apply backpressure until cancellation. Use an independent
 // pipe handle so waking a blocked write never changes the caller's deadline.
-func watchOutput(ctx context.Context, out io.Writer) (io.Writer, func(), error) {
+func cancellableOutput(ctx context.Context, out io.Writer) (io.Writer, func(), error) {
 	pipe, err := openOutputPipe(out)
 	if err != nil {
 		return nil, nil, err
