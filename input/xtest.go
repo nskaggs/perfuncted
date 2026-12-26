@@ -213,6 +213,10 @@ func (b *XTestBackend) runOperation(ctx context.Context, kind xTestOperationKind
 	if err := opCtx.Err(); err != nil {
 		return err
 	}
+	// Close can cancel the gate holder before it reaches this queued operation.
+	if b.operations.Closed() {
+		return errXTestBackendClosed
+	}
 	if contextutil.PersistentInput(opCtx) {
 		if b.persistent.retired.Load() && kind != xTestReleaseHolds {
 			return errXTestBackendClosed
