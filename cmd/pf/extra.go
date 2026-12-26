@@ -254,14 +254,7 @@ func runScript(
 	var queriesWithMoves bool
 	var startup scriptStartup
 	var x11GeometryHints []x11GeometryHint
-	if path == "-" {
-		reader, release, err := cancellableInput(ctx, in)
-		if err != nil {
-			return err
-		}
-		defer release()
-		r = reader
-	} else {
+	if path != "-" {
 		f, size, err := openScriptFile(path)
 		if err != nil {
 			return err
@@ -371,6 +364,19 @@ func runScript(
 	if startup == kwinActionWorkflow && lifecycle == nil && contextutil.ProcessExit(ctx) && os.Getenv("GOMAXPROCS") == "" {
 		runtime.GOMAXPROCS(1)
 	}
+	runnerLifecycle := lifecycle
+	if path == "-" {
+		// Validate stdin before session startup. Wake its reader only once
+		// the workflow itself has received the cancellation cause.
+		runnerLifecycle = workflow.New(runCtx, "")
+		defer runnerLifecycle.Cancel()
+		var release func()
+		r, release, err = cancellableInput(runnerLifecycle.Context(), in)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	pf, err := opener(runCtx)
 	if err != nil {
 		if lifecycle != nil {
@@ -392,7 +398,7 @@ func runScript(
 		runCtx, finishWindowWorkflow = pf.Windows().WithKWinActionScript(runCtx)
 	}
 	sr := &scriptRunner{
-		lifecycle:          lifecycle,
+		lifecycle:          runnerLifecycle,
 		externalLifecycle:  lifecycle != nil,
 		ctx:                runCtx,
 		in:                 in,

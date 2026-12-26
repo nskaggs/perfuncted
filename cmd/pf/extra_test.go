@@ -136,6 +136,25 @@ func TestScriptLiteralInputPreservesQuotedBackslashesEndToEnd(t *testing.T) {
 
 // When the script itself is read from stdin, type --stdin must receive the
 // remaining bytes rather than losing data prefetched by the script parser.
+func TestRunRejectsWriteOnlyStdinBeforeSessionOpen(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	cmd := runCmd(func(context.Context) (*perfuncted.Session, error) {
+		t.Fatal("opened a desktop session for unreadable stdin")
+		return nil, nil
+	}, nil)
+	cmd.SetArgs([]string{"-"})
+	cmd.SetIn(w)
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, unix.EBADF) {
+		t.Fatalf("write-only stdin: got %v, want EBADF", err)
+	}
+}
+
 func TestPipeCancellationDiscardsPartialStdin(t *testing.T) {
 	for _, mode := range []string{"script", "payload", "keyboard"} {
 		t.Run(mode, func(t *testing.T) {
