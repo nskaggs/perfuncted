@@ -13,16 +13,21 @@ import (
 )
 
 func TestUpdateNoticeCommand(t *testing.T) {
-	for _, args := range [][]string{nil, {"--help"}, {"-h"}, {"version"}, {"info"}} {
-		if !updateNoticeCommand(args) {
-			t.Errorf("missing update notice for %q", args)
+	for _, args := range [][]string{nil, {"--help"}, {"-h"}} {
+		if enabled, repeat := updateNoticeCommand(args); !enabled || repeat {
+			t.Errorf("expected a daily notice for %q", args)
+		}
+	}
+	for _, args := range [][]string{{"version"}, {"info"}} {
+		if enabled, repeat := updateNoticeCommand(args); !enabled || !repeat {
+			t.Errorf("expected cached notices for %q", args)
 		}
 	}
 	for _, args := range [][]string{
 		{"info", "--json"}, {"info", "--help"}, {"update", "--check"},
 		{"window", "list"}, {"click"}, {"__complete", "info"},
 	} {
-		if updateNoticeCommand(args) {
+		if enabled, repeat := updateNoticeCommand(args); enabled || repeat {
 			t.Errorf("unexpected update notice for %q", args)
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -40,17 +41,87 @@ func TestInteractiveNotice(t *testing.T) {
 	}
 }
 
-func TestClaimDailyCheck(t *testing.T) {
+func TestDailyNoticeCache(t *testing.T) {
 	target := filepath.Join(privateInstallDir(t), "pf")
-	if !claimCheck(target) || claimCheck(target) {
-		t.Fatal("expected only the first check to proceed")
+	path := target + ".update.lock"
+	calls := 0
+	client := &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls > 1 {
+			return nil, errors.New("offline")
+		}
+		// A second invocation can acquire the lock during the network call
+		// but must see only the pending attempt.
+		if got := noticeTag(r.Context(), nil, target, "v2.3.0", true); got != "" {
+			t.Fatalf("unexpected pending notice %q", got)
+		}
+		return response(releaseMetadata(t, "v2.3.3")), nil
+	})}
+	check := func(current string, repeat bool, want string) {
+		t.Helper()
+		if got := noticeTag(t.Context(), client, target, current, repeat); got != want {
+			t.Fatalf("current %s, repeat %t: got %q, want %q", current, repeat, got, want)
+		}
 	}
-	yesterday := time.Now().Add(-25 * time.Hour)
-	if err := os.Chtimes(target+".update.lock", yesterday, yesterday); err != nil {
+	check("v2.3.0", false, "v2.3.3")
+	for range 2 {
+		check("v2.3.0", false, "")
+		check("v2.3.0", true, "v2.3.3")
+	}
+	check("v2.3.3", true, "")
+	check("v2.4.0", true, "")
+	if calls != 1 {
+		t.Fatalf("got %d requests before expiry, want 1", calls)
+	}
+	for _, offset := range []time.Duration{-25 * time.Hour, time.Hour} {
+		stamp := time.Now().Add(offset)
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		before := calls
+		check("v2.3.0", true, "")
+		check("v2.3.0", true, "")
+		if calls != before+1 {
+			t.Fatalf("timestamp offset %s: got %d requests after offline refresh, want 1", offset, calls-before)
+		}
+	}
+}
+
+func TestNoticeCacheValidation(t *testing.T) {
+	target := filepath.Join(privateInstallDir(t), "pf")
+	for _, value := range []string{"\n", "v3.0.0", "v3.0.0-rc.1\n", "v3.0.0\ntext\n", "v3.0.0\x1b\n", "v" + strings.Repeat("9", 128) + ".0.0\n"} {
+		if err := os.WriteFile(target+".update.lock", []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := noticeTag(t.Context(), nil, target, "v2.3.0", true); got != "" {
+			t.Fatalf("accepted invalid cache %q", got)
+		}
+	}
+}
+
+func TestNoticeRefreshReleasesLockAndRespectsChangedCache(t *testing.T) {
+	target := filepath.Join(privateInstallDir(t), "pf")
+	dir, err := openInstallDir(target)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !claimCheck(target) || claimCheck(target) {
-		t.Fatal("expected one new attempt after 24 hours")
+	defer dir.Close()
+	client := &http.Client{Transport: testTransport(func(*http.Request) (*http.Response, error) {
+		lock, lockErr := lockAt(dir, target)
+		if lockErr != nil {
+			t.Fatal(lockErr)
+		}
+		defer lock.Close()
+		if _, writeErr := lock.WriteAt([]byte("v2.4.0\n"), 0); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		return response(releaseMetadata(t, "v2.3.3")), nil
+	})}
+	if got := noticeTag(t.Context(), client, target, "v2.3.0", true); got != "" {
+		t.Fatalf("late result %q", got)
+	}
+	if got := noticeTag(t.Context(), client, target, "v2.3.0", true); got != "v2.4.0" {
+		t.Fatalf("lost newer notice: %q", got)
 	}
 }
 
@@ -79,7 +150,8 @@ func TestNotifyLatest(t *testing.T) {
 				}
 				return response(tc.body), nil
 			})}
-			notifyLatest(t.Context(), &out, client, "v2.3.0")
+			target := filepath.Join(privateInstallDir(t), "pf")
+			notifyLatest(t.Context(), &out, client, target, "v2.3.0", true)
 			if out.String() != tc.want {
 				t.Fatalf("notice %q, want %q", out.String(), tc.want)
 			}
