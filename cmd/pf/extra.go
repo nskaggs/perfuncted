@@ -1379,8 +1379,15 @@ func (s *scriptRunner) grabScreen(args []string) error {
 			rect = parsed
 		case "--out":
 			i++
-			if i >= len(args) || args[i] == "--active" || strings.HasPrefix(args[i], "--active=") {
-				return fmt.Errorf("--out requires a value")
+			if i >= len(args) {
+				return errors.New("--out requires a value")
+			}
+			// A standalone screenshot option copied into a script must not
+			// become a filename and silently select the entire desktop.
+			switch flag, _, _ := strings.Cut(args[i], "="); flag {
+			case "--active", "--rect", "--out", "--window", "--window-contains", "--id", "--pid",
+				"--background", "--metadata", "--help", "-h":
+				return errors.New("--out requires a value (use ./ before a filename that matches a flag)")
 			}
 			out = args[i]
 		default:

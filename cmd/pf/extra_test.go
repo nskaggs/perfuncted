@@ -362,6 +362,23 @@ func TestScriptScreenCommandsUseFullCaptureWhenRegionIsOmitted(t *testing.T) {
 	}
 }
 
+func TestScriptScreenshotMissingPathStopsBeforeCapture(t *testing.T) {
+	for _, args := range []string{"--rect", "--rect=0,0,2,3 --out later.png", "--window=Editor", "--help", "--out"} {
+		t.Run(args, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			s, inp, _, _ := newScriptFixture(t)
+			err := s.run(strings.NewReader("screenshot --out " + args + "\ntype unexpected\n"))
+			if err == nil || !strings.Contains(err.Error(), "--out requires a value") {
+				t.Errorf("missing output path returned %v", err)
+			}
+			files, err := os.ReadDir(".")
+			if err != nil || len(files) != 0 || len(inp.Calls) != 0 {
+				t.Fatalf("files=%v err=%v input=%v", files, err, inp.Calls)
+			}
+		})
+	}
+}
+
 func TestScriptScreenshotActive(t *testing.T) {
 	s, _, mgr, out := newScriptFixture(t)
 	mgr.Lists = [][]window.Info{{
