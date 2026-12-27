@@ -8,6 +8,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -74,8 +75,8 @@ func TestGnomeManagerSyntheticWindowLifecycleAndActionIsolation(t *testing.T) {
 	if err := manager.UnfullscreenByID(context.Background(), "17"); !errors.Is(err, ErrNotSupported) {
 		t.Fatalf("unfullscreen=%v", err)
 	}
-	if ops := strings.Join(manager.SupportedOperations(), ","); !strings.Contains(ops, "activate") || strings.Contains(ops, "fullscreen") {
-		t.Fatalf("advertised unsupported operation: %s", ops)
+	if ops := manager.SupportedOperations(); !slices.Contains(ops, "activate") || !slices.Contains(ops, "sync") || slices.Contains(ops, "fullscreen") {
+		t.Fatalf("unexpected window operations: %v", ops)
 	}
 	if err := manager.Sync(context.Background()); err != nil {
 		t.Fatal(err)

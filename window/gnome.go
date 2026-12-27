@@ -260,6 +260,7 @@ func (g *GnomeManager) SupportedOperations() []string {
 		"minimize",
 		"maximize",
 		"restore",
+		"sync",
 	}
 }
 
