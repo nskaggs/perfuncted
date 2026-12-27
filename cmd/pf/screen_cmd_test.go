@@ -878,6 +878,8 @@ func TestScreenGrabBackgroundUsesTargetPixmapAndReportsOcclusion(t *testing.T) {
 func TestScreenGrabSelectsWindowByStableIDTitleAndPID(t *testing.T) {
 	first := window.Info{NativeID: "editor-one", Title: "Editor", PID: 34, X: -5, Y: 10, W: 30, H: 20}
 	second := window.Info{NativeID: "editor-two", Title: "Editor", PID: 42, Active: true, X: 50, Y: 60, W: 20, H: 15}
+	spaced := second
+	spaced.Title = "Text Editor"
 	for _, tc := range []struct {
 		name     string
 		args     []string
@@ -889,6 +891,7 @@ func TestScreenGrabSelectsWindowByStableIDTitleAndPID(t *testing.T) {
 		{name: "exact title", args: []string{"screenshot", "--window", "Editor", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
 		{name: "canonical exact title", args: []string{"screenshot", "--window", "editor", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
 		{name: "explicit substring", args: []string{"screenshot", "--window-contains", "dit", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
+		{name: "significant space", args: []string{"screenshot", "--window-contains", " Editor", "--out", "-"}, windows: []window.Info{first, spaced}, wantRect: image.Rect(50, 60, 70, 75)},
 		{name: "pid", args: []string{"screenshot", "--pid", "42", "--out", "-"}, windows: []window.Info{first, second}, wantRect: image.Rect(50, 60, 70, 75)},
 		{name: "padded pid selects 42 instead of 34", args: []string{"screenshot", "--pid", "042", "--out", "-"}, windows: []window.Info{first, second}, wantRect: image.Rect(50, 60, 70, 75)},
 	} {
@@ -1057,6 +1060,9 @@ func TestScreenGrabWindowRejectsAmbiguityAndSelectorConflictsBeforeCapture(t *te
 		{name: "canonical selector conflict", args: []string{"screenshot", "--window", "Editor", "--window-contains", "Editor"}},
 		{name: "empty canonical selector", args: []string{"screenshot", "--window", ""}},
 		{name: "empty substring selector", args: []string{"screenshot", "--window-contains", ""}},
+		{name: "blank substring", args: []string{"screenshot", "--window-contains", " "}},
+		{name: "blank title", args: []string{"screenshot", "--window", "\u2003"}},
+		{name: "blank id", args: []string{"screenshot", "--id", "\t"}},
 		{name: "window and rect", args: []string{"screenshot", "--id", "one", "--rect", "1,2,6,7"}},
 		{name: "background requires window selector", args: []string{"screenshot", "--background"}},
 		{name: "background selector cannot use rect", args: []string{"screenshot", "--id", "one", "--background", "--rect", "1,2,6,7"}},

@@ -186,12 +186,12 @@ func validateScreenWindowSelector(kind, id, title string, pid int32) (screenWind
 	selector := screenWindowSelector{kind: kind}
 	switch selector.kind {
 	case "id":
-		if id == "" {
+		if strings.TrimSpace(id) == "" {
 			return screenWindowSelector{}, false, fmt.Errorf("%w: --id must be non-empty", perfuncted.ErrInvalidArgument)
 		}
 		selector.id = id
 	case "window", "window-contains":
-		if title == "" {
+		if strings.TrimSpace(title) == "" {
 			return screenWindowSelector{}, false, fmt.Errorf("%w: --%s must be non-empty", perfuncted.ErrInvalidArgument, kind)
 		}
 		selector.title = title
