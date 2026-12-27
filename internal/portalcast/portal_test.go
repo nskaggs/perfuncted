@@ -120,6 +120,33 @@ func TestRevocationDropsQueuedPixelsAndInterruptsBlockedRead(t *testing.T) {
 	}
 }
 
+func TestDeliveryChecksRemoteBeforeDisconnectNotification(t *testing.T) {
+	client, bus := net.Pipe()
+	defer bus.Close()
+	conn, err := dbus.NewConn(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No background reader or cancellation. The portal bus stays connected.
+	s := Source{portal: &portal{conn: conn}, remote: os.NewFile(uintptr(pair[0]), "remote")}
+	defer s.remote.Close()
+	defer unix.Close(pair[1])
+	if err := s.Check(t.Context()); err != nil {
+		t.Fatal("live remote", err)
+	}
+	if err := unix.Shutdown(pair[1], unix.SHUT_RDWR); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Check(t.Context()); !errors.Is(err, unix.EPIPE) {
+		t.Fatal("lost remote", err)
+	}
+}
+
 func TestRemoteFileRequiresUnixFD(t *testing.T) {
 	for _, body := range [][]any{nil, {int32(1)}, {uint32(3)}, {dbus.UnixFD(-1)}, {dbus.UnixFDIndex(0)}} {
 		if f, err := remoteFile(body); f != nil || err == nil {

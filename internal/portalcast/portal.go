@@ -76,9 +76,9 @@ func Open(setup context.Context, rt env.Runtime, kind string, cancel context.Can
 		p.close(setup)
 		return nil, err
 	}
-	defer remote.Close()
 	source, err := p.start(bin, rt, remote, target, cancel)
 	if err != nil {
+		_ = remote.Close()
 		p.close(setup)
 		return nil, err
 	}
