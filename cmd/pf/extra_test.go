@@ -108,7 +108,7 @@ func TestScriptRunnerUnmatchedAndMalformedCommandBoundaries(t *testing.T) {
 			_, _, _, err := parseWindowGeometryArgs([]string{"--window", "Editor", "--id", "Another"}, "--x", "--y")
 			return err
 		}, "multiple window selectors"},
-		{"missing screen subcommand", func(s *scriptRunner) error { return s.execScreen(9, nil) }, "missing screen subcommand"},
+		{"missing screen subcommand", func(s *scriptRunner) error { return s.execScreen(nil) }, "missing screen subcommand"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner, input, manager, output := newScriptFixture(t)
@@ -790,6 +790,19 @@ func TestScriptRunnerExercisesWindowInputScreenAndOutput(t *testing.T) {
 	}
 }
 
+func TestScriptReselectionFailureIdentifiesSourceLine(t *testing.T) {
+	s, inp, mgr, out := newScriptFixture(t)
+	mgr.Lists = append(mgr.Lists, nil)
+	script := "window select title=Editor\n# check again\n\nwindow select title=Editor\ntype unexpected\n"
+	err := s.run(strings.NewReader(script))
+	if !errors.Is(err, window.ErrWindowNotFound) || !strings.HasPrefix(err.Error(), "script line 4: ") {
+		t.Fatalf("second selection failure = %v", err)
+	}
+	if len(inp.Calls) != 0 || out.Len() != 0 {
+		t.Fatalf("failed selection produced input %v or output %q", inp.Calls, out.String())
+	}
+}
+
 func TestScriptRunnerErrorsStopBeforeSideEffects(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -817,6 +830,9 @@ func TestScriptRunnerErrorsStopBeforeSideEffects(t *testing.T) {
 			err := s.run(strings.NewReader(tc.script + "\n"))
 			if err == nil || !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tc.message)) {
 				t.Fatalf("script %q returned %v, want %q", tc.script, err, tc.message)
+			}
+			if !strings.HasPrefix(err.Error(), "script line 1: ") || strings.Count(err.Error(), "script line ") != 1 {
+				t.Fatalf("expected one source line in %v", err)
 			}
 			if len(inp.Calls) > 0 {
 				t.Fatalf("invalid script emitted input: %v", inp.Calls)
@@ -997,7 +1013,7 @@ func TestScriptRunnerFailClosedCommandAndOutputBoundaries(t *testing.T) {
 		t.Fatalf("empty literal mutated: %v", inp.Calls)
 	}
 	output.Reset()
-	if err := s.execInfo(2, nil); err != nil || !strings.Contains(output.String(), "capabilities") {
+	if err := s.execInfo(nil); err != nil || !strings.Contains(output.String(), "capabilities") {
 		t.Fatalf("script info report invalid: %v %q", err, output.String())
 	}
 }
@@ -1019,7 +1035,7 @@ func TestScriptRunnerScannerFailureAndAdversarialStreams(t *testing.T) {
 	if err := s.exec(2, []string{"cursor"}); err == nil || !strings.Contains(err.Error(), "synthetic output failure") {
 		t.Fatalf("script location writer failure lost: %v", err)
 	}
-	if err := s.execOutput(3, []string{"list"}); err == nil || !strings.Contains(err.Error(), "synthetic output failure") {
+	if err := s.execOutput([]string{"list"}); err == nil || !strings.Contains(err.Error(), "synthetic output failure") {
 		t.Fatalf("output-list writer failure lost: %v", err)
 	}
 	if err := s.execWindow(4, []string{"active"}); err == nil || !strings.Contains(err.Error(), "synthetic output failure") {
@@ -1059,7 +1075,7 @@ func TestScriptRunnerMultiwordInputAndInvalidGrabPath(t *testing.T) {
 	if len(backend.Calls) != 1 || backend.Calls[0] != "type:alpha beta gamma" {
 		t.Fatalf("input tokens were not joined: %v", backend.Calls)
 	}
-	if err := runner.execScreen(2, []string{"grab", "--rect", "invalid", "--out", t.TempDir() + "/must-not-exist.png"}); err == nil {
+	if err := runner.execScreen([]string{"grab", "--rect", "invalid", "--out", t.TempDir() + "/must-not-exist.png"}); err == nil {
 		t.Fatal("invalid grab bounds accepted")
 	}
 }
@@ -1495,7 +1511,7 @@ func TestScriptPasteRevalidatesFocusAfterClipboardPublication(t *testing.T) {
 			}
 			// The real X11 activation path records this handle after activating.
 			runner.pendingActivation = runner.selectedWindow
-			err := runner.execInputType(2, []string{"paste", "payload"})
+			err := runner.execInputType([]string{"paste", "payload"})
 			if cb.Text != "payload" {
 				t.Fatalf("clipboard was not published: %q", cb.Text)
 			}

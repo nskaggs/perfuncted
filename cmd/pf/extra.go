@@ -834,6 +834,13 @@ func writePointerQueries(ctx context.Context, out io.Writer, count int, read fun
 }
 
 func (s *scriptRunner) exec(lineNo int, toks []string) error {
+	if err := s.dispatch(lineNo, toks); err != nil {
+		return fmt.Errorf("script line %d: %w", lineNo, err)
+	}
+	return nil
+}
+
+func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 	if len(toks) == 0 {
 		return nil
 	}
@@ -844,24 +851,24 @@ func (s *scriptRunner) exec(lineNo int, toks []string) error {
 	case "window":
 		return s.execWindow(lineNo, toks[1:])
 	case "type", "paste", "key":
-		return s.execInputType(lineNo, toks)
+		return s.execInputType(toks)
 	case "move", "click":
-		return s.execInputPointer(lineNo, toks)
+		return s.execInputPointer(toks)
 	case "cursor":
 		if len(toks) != 1 {
-			return fmt.Errorf("script line %d: cursor takes no arguments", lineNo)
+			return errors.New("cursor takes no arguments")
 		}
 		return s.writePointerLocation()
 	case "screenshot":
 		return s.grabScreen(toks[1:])
 	case "screen":
-		return s.execScreen(lineNo, toks[1:])
+		return s.execScreen(toks[1:])
 	case "output":
-		return s.execOutput(lineNo, toks[1:])
+		return s.execOutput(toks[1:])
 	case "info":
-		return s.execInfo(lineNo, toks[1:])
+		return s.execInfo(toks[1:])
 	default:
-		return fmt.Errorf("script line %d: unknown command %q", lineNo, toks[0])
+		return fmt.Errorf("unknown command %q", toks[0])
 	}
 }
 
@@ -871,15 +878,15 @@ func (s *scriptRunner) execWindow(
 	toks []string,
 ) error {
 	if len(toks) == 0 {
-		return fmt.Errorf("script line %d: missing window subcommand", lineNo)
+		return errors.New("missing window subcommand")
 	}
 	switch toks[0] {
 	case "select", "find":
-		return s.matchWindows(lineNo, toks[0], toks[1:])
+		return s.matchWindows(toks[0], toks[1:])
 	case "list":
 		active := len(toks) == 2 && toks[1] == "--active"
 		if len(toks) != 1 && !active {
-			return fmt.Errorf("script line %d: window list takes no arguments", lineNo)
+			return errors.New("window list takes no arguments")
 		}
 		wins, err := collectWindowMatches(s.ctx, s.pf.Windows(), windowListMatch(active), false)
 		if err != nil {
@@ -888,7 +895,7 @@ func (s *scriptRunner) execWindow(
 		return printWindowListPlain(s.out, wins)
 	case "active":
 		if len(toks) != 1 {
-			return fmt.Errorf("script line %d: window active takes no arguments", lineNo)
+			return errors.New("window active takes no arguments")
 		}
 		t, err := s.pf.Windows().WithContext(s.ctx).ActiveTitle()
 		if err != nil {
@@ -923,7 +930,7 @@ func (s *scriptRunner) execWindow(
 			return err
 		}
 		if !x.set && !y.set {
-			return fmt.Errorf("script line %d: window move requires --x or --y", lineNo)
+			return errors.New("window move requires --x or --y")
 		}
 		if s.x11GeometryLookahead != nil {
 			s.x11GeometryLookahead.SetNext(s.nextGeometryID(lineNo))
@@ -964,7 +971,7 @@ func (s *scriptRunner) execWindow(
 			return err
 		}
 		if !w.set || !h.set {
-			return fmt.Errorf("script line %d: window resize requires --w and --h", lineNo)
+			return errors.New("window resize requires --w and --h")
 		}
 		if s.x11GeometryLookahead != nil {
 			s.x11GeometryLookahead.SetNext(s.nextGeometryID(lineNo))
@@ -985,7 +992,7 @@ func (s *scriptRunner) execWindow(
 		}
 		return s.syncWindows()
 	default:
-		return fmt.Errorf("script line %d: unsupported window subcommand %q", lineNo, toks[0])
+		return fmt.Errorf("unsupported window subcommand %q", toks[0])
 	}
 }
 
@@ -999,7 +1006,7 @@ func (s *scriptRunner) nextGeometryID(line int) string {
 	return ""
 }
 
-func (s *scriptRunner) matchWindows(lineNo int, action string, args []string) error {
+func (s *scriptRunner) matchWindows(action string, args []string) error {
 	flags := pflag.NewFlagSet("window "+action, pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	addActiveWindowFlag(flags, nil)
@@ -1009,11 +1016,11 @@ func (s *scriptRunner) matchWindows(lineNo int, action string, args []string) er
 		flags.BoolVar(&jsonOutput, "json", false, "")
 	}
 	if err := flags.Parse(args); err != nil {
-		return fmt.Errorf("script line %d: %w", lineNo, err)
+		return err
 	}
 	matches := withActiveMatch(flags.Args(), flags.Changed("active"))
 	if len(matches) == 0 {
-		return fmt.Errorf("script line %d: window %s requires a match spec", lineNo, action)
+		return fmt.Errorf("window %s requires a match spec", action)
 	}
 	match, err := parseWindowMatchArgs(matches)
 	if err != nil {
@@ -1181,7 +1188,7 @@ func writePointerCoordinates(out io.Writer, line []byte, x, y int) error {
 // session. Explicit coordinates prevent a typo from silently clicking (0,0).
 //
 //nolint:gocyclo // Distinct input script grammar, capability and per-action dispatch checks are explicit.
-func (s *scriptRunner) execInputPointer(lineNo int, toks []string) error {
+func (s *scriptRunner) execInputPointer(toks []string) error {
 	kind := toks[0]
 	var x, y int
 	button := 1
@@ -1202,19 +1209,19 @@ func (s *scriptRunner) execInputPointer(lineNo int, toks []string) error {
 		case "--button":
 			bit = seenButton
 			if kind != "click" {
-				return fmt.Errorf("script line %d: --button requires click", lineNo)
+				return errors.New("--button requires click")
 			}
 		default:
-			return fmt.Errorf("script line %d: unknown input %s option %q", lineNo, kind, arg)
+			return fmt.Errorf("unknown input %s option %q", kind, arg)
 		}
 		if seen&bit != 0 || i+1 == len(toks) {
-			return fmt.Errorf("script line %d: %s requires exactly one value", lineNo, arg)
+			return fmt.Errorf("%s requires exactly one value", arg)
 		}
 		seen |= bit
 		i++
 		n, err := strconv.Atoi(toks[i])
 		if err != nil {
-			return fmt.Errorf("script line %d: %s: %w", lineNo, arg, err)
+			return fmt.Errorf("%s: %w", arg, err)
 		}
 		switch arg {
 		case "--x":
@@ -1226,10 +1233,10 @@ func (s *scriptRunner) execInputPointer(lineNo int, toks []string) error {
 		}
 	}
 	if seen&(seenX|seenY) != seenX|seenY {
-		return fmt.Errorf("script line %d: input %s requires --x and --y", lineNo, kind)
+		return fmt.Errorf("input %s requires --x and --y", kind)
 	}
 	if button < 1 || button > 3 {
-		return fmt.Errorf("script line %d: unsupported mouse button %d", lineNo, button)
+		return fmt.Errorf("unsupported mouse button %d", button)
 	}
 	bundle := s.pf.Input().WithContext(s.ctx)
 	var err error
@@ -1245,7 +1252,7 @@ func (s *scriptRunner) execInputPointer(lineNo int, toks []string) error {
 }
 
 //nolint:gocyclo // Keep literal versus key-sequence validation, target checks and dispatch boundaries visible together.
-func (s *scriptRunner) execInputType(lineNo int, toks []string) error {
+func (s *scriptRunner) execInputType(toks []string) error {
 	activation := s.pendingActivation
 	s.pendingActivation = nil
 	stdin := len(toks) == 2 && toks[1] == "--stdin"
@@ -1259,16 +1266,16 @@ func (s *scriptRunner) execInputType(lineNo int, toks []string) error {
 	case len(args) > 0 && args[0] == "--":
 		args = args[1:]
 	case len(args) > 0 && args[0] != "-" && strings.HasPrefix(args[0], "-"):
-		return fmt.Errorf("script line %d: unsupported %s option %q; use -- before literal text", lineNo, toks[0], args[0])
+		return fmt.Errorf("unsupported %s option %q; use -- before literal text", toks[0], args[0])
 	}
 	text, err := readKeyboardText(s.ctx, s.in, args, stdin)
 	if err != nil {
-		return fmt.Errorf("script line %d: %s: %w", lineNo, toks[0], err)
+		return fmt.Errorf("%s: %w", toks[0], err)
 	}
 	keys := toks[0] == "key"
 	if keys && s.externalLifecycle {
 		if err := input.ValidateWorkflowKeySend(s.ctx, text); err != nil {
-			return fmt.Errorf("script line %d: workflow input is not safe for interruption: %w", lineNo, err)
+			return fmt.Errorf("workflow input is not safe for interruption: %w", err)
 		}
 	}
 	if activation != nil && (text != "" || toks[0] == "paste") {
@@ -1321,9 +1328,9 @@ func (s *scriptRunner) syncWindows() error {
 	return s.pf.Windows().WithContext(s.ctx).Sync()
 }
 
-func (s *scriptRunner) execScreen(lineNo int, toks []string) error {
+func (s *scriptRunner) execScreen(toks []string) error {
 	if len(toks) == 0 {
-		return fmt.Errorf("script line %d: missing screen subcommand", lineNo)
+		return errors.New("missing screen subcommand")
 	}
 	switch toks[0] {
 	case "hash":
@@ -1348,7 +1355,7 @@ func (s *scriptRunner) execScreen(lineNo int, toks []string) error {
 		}
 		return writeCLIOutput(s.out, "0x%08x\n", h)
 	default:
-		return fmt.Errorf("script line %d: unsupported screen subcommand %q", lineNo, toks[0])
+		return fmt.Errorf("unsupported screen subcommand %q", toks[0])
 	}
 }
 
@@ -1418,12 +1425,12 @@ func (s *scriptRunner) writeScreenshot(out string, rect image.Rectangle, active 
 	return screen.CaptureRegion(rect, out)
 }
 
-func (s *scriptRunner) execOutput(lineNo int, toks []string) error {
+func (s *scriptRunner) execOutput(toks []string) error {
 	if len(toks) == 0 || toks[0] != "list" {
-		return fmt.Errorf("script line %d: unsupported output subcommand", lineNo)
+		return errors.New("unsupported output subcommand")
 	}
 	if len(toks) != 1 {
-		return fmt.Errorf("script line %d: output list takes no arguments", lineNo)
+		return errors.New("output list takes no arguments")
 	}
 	rows := contextutil.OutputListBuffer[output.Info](s.ctx)
 	if rows != nil {
@@ -1440,9 +1447,9 @@ func (s *scriptRunner) execOutput(lineNo int, toks []string) error {
 	return s.outputLines.write(s.out, wins, true)
 }
 
-func (s *scriptRunner) execInfo(lineNo int, toks []string) error {
+func (s *scriptRunner) execInfo(toks []string) error {
 	if len(toks) != 0 {
-		return fmt.Errorf("script line %d: info takes no arguments", lineNo)
+		return errors.New("info takes no arguments")
 	}
 	report, err := buildInfoReport(s.ctx, s.pf)
 	if err != nil {
