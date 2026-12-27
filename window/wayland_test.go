@@ -11,6 +11,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -345,6 +346,9 @@ func TestWaylandWindowManagerRealSyntheticConstructorAndToplevelDiscovery(t *tes
 				}
 				if wm == nil || wm.seat == nil {
 					t.Fatal("constructor did not bind advertised seat")
+				}
+				if ops := wm.SupportedOperations(); slices.Contains(ops, "sync") != (proto != "ext") {
+					t.Fatalf("unexpected sync support for %s: %v", proto, ops)
 				}
 				windows, listErr := wm.List(ctx)
 				if listErr != nil || len(windows) != 1 || windows[0].Title != "Editor" || windows[0].ID != 77 {
@@ -1633,7 +1637,7 @@ func TestWaylandSyntheticControlAndErrorBoundaries(t *testing.T) {
 		opcode uint32
 	}{
 		{"restore", wm.RestoreByID, 1}, {"close", wm.CloseWindowByID, 5}, {"minimize", wm.MinimizeByID, 2},
-		{"maximize", wm.MaximizeByID, 0}, {"fullscreen", wm.FullscreenByID, 7}, {"unfullscreen", wm.UnfullscreenByID, 8},
+		{"maximize", wm.MaximizeByID, 0}, {"fullscreen", wm.FullscreenByID, 8}, {"unfullscreen", wm.UnfullscreenByID, 9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := len(wire.sentMsgs)
@@ -2217,7 +2221,7 @@ func TestWaylandWindowManager_FullscreenByID(t *testing.T) {
 		t,
 		"Fullscreen",
 		"FullscreenMe",
-		7,
+		8,
 		func(wm *WaylandWindowManager, ctx context.Context, id string) error {
 			return wm.FullscreenByID(ctx, id)
 		},
@@ -2229,7 +2233,7 @@ func TestWaylandWindowManager_UnfullscreenByID(t *testing.T) {
 		t,
 		"Unfullscreen",
 		"UnfullscreenMe",
-		8,
+		9,
 		func(wm *WaylandWindowManager, ctx context.Context, id string) error {
 			return wm.UnfullscreenByID(ctx, id)
 		},

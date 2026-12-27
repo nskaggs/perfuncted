@@ -661,7 +661,7 @@ func (m *WaylandWindowManager) SupportedOperations() []string {
 	if m.canFullscreenToplevels() {
 		operations = append(operations, "fullscreen")
 	}
-	return append(operations, "restore")
+	return append(operations, "restore", "sync")
 }
 
 // --- Handle-based operations ---
@@ -744,13 +744,14 @@ func (m *WaylandWindowManager) MaximizeByID(ctx context.Context, id string) erro
 
 // FullscreenByID changes the fullscreen state of the window identified by id.
 func (m *WaylandWindowManager) FullscreenByID(ctx context.Context, id string) error {
-	// A null wl_output lets the compositor choose the target output.
-	return m.mutateToplevel(ctx, id, "fullscreen", 2, toplevelRequest{opcode: 7, payload: make([]byte, 4)})
+	// Opcode 7 destroys the handle. Version 2 adds set_fullscreen at 8
+	// with a nullable wl_output so the compositor can choose the output.
+	return m.mutateToplevel(ctx, id, "fullscreen", 2, toplevelRequest{opcode: 8, payload: make([]byte, 4)})
 }
 
 // UnfullscreenByID clears fullscreen state for the window identified by id.
 func (m *WaylandWindowManager) UnfullscreenByID(ctx context.Context, id string) error {
-	return m.mutateToplevel(ctx, id, "unfullscreen", 2, toplevelRequest{opcode: 8})
+	return m.mutateToplevel(ctx, id, "unfullscreen", 2, toplevelRequest{opcode: 9})
 }
 
 // RestoreByID restores the window identified by id.
