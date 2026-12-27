@@ -364,6 +364,12 @@ func TestScreenInvalidLocalArgumentsNeverOpenDesktopSession(t *testing.T) {
 		args []string
 	}{
 		{"grab rectangle", []string{"screenshot", "--rect", "malformed"}},
+		{"out consumes active", []string{"screenshot", "--out", "--active"}},
+		{"repeated out consumes active", []string{"screenshot", "--out", "--active=true", "--out", "second.png"}},
+		{"out consumes region", []string{"screenshot", "--out", "--rect=1,2,6,7"}},
+		{"metadata consumes background", []string{"screenshot", "--active", "--metadata", "--background", "--out", "capture.png"}},
+		{"out consumes help", []string{"screenshot", "--out", "--help"}},
+		{"out consumes short help", []string{"screenshot", "--out", "-h"}},
 		{"hash rectangle", []string{"screen", "hash", "--rect", "malformed"}},
 		{"grab region rectangle", []string{"screenshot", "--rect", "malformed"}},
 		{"watch rectangle", []string{"screen", "watch", "--rect", "malformed"}},
@@ -1079,6 +1085,19 @@ func TestScreenGrabWindowRejectsAmbiguityAndSelectorConflictsBeforeCapture(t *te
 				t.Fatalf("activated windows=%v", mgr.Activated)
 			}
 		})
+	}
+}
+
+func TestScreenshotAllowsExplicitFlagLikePaths(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, path := range []string{"./--active", "--active-data.png"} {
+		sc := &pftest.Screenshotter{Width: 7, Height: 3}
+		if err := runScreenCommandWithCapture(t, sc, io.Discard, "screenshot", "--out", path); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

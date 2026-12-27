@@ -771,6 +771,19 @@ func refuseBinaryTerminal(w io.Writer) error {
 	return errors.New("screen output is binary; redirect stdout to a file or pipe")
 }
 
+// Check every path as it is parsed. A repeated --out or --metadata could
+// otherwise hide a missing path that turned a selector into a filename.
+func screenshotPath(cmd *cobra.Command, dst *string) func(string) error {
+	return func(path string) error {
+		key, _, _ := strings.Cut(path, "=")
+		if key == "-h" || strings.HasPrefix(key, "--") && cmd.Flags().Lookup(key[2:]) != nil {
+			return errors.New("use ./ before a filename that matches a flag")
+		}
+		*dst = path
+		return nil
+	}
+}
+
 func screenshotCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	var grabRectFlag, grabOutFlag string
 	var grabWindowIDFlag, grabMetadataFlag string
@@ -853,13 +866,13 @@ go to stdout.`,
 		},
 	}
 	grab.Flags().StringVar(&grabRectFlag, "rect", "", "x0,y0,x1,y1 (default: entire desktop)")
-	grab.Flags().StringVar(&grabOutFlag, "out", "", "PNG output path or '-' for stdout (Flatpak defaults to stdout when redirected; native defaults to /tmp/pf-grab.png)")
+	grab.Flags().Func("out", "PNG output `path` or '-' for stdout (Flatpak defaults to stdout when redirected; native defaults to /tmp/pf-grab.png)", screenshotPath(grab, &grabOutFlag))
 	addActiveWindowFlag(grab.Flags(), nil)
 	grab.Flags().StringVar(&grabWindowIDFlag, "id", "", "capture the visible screen rectangle of one stable window ID")
 	grab.Flags().String("window", "", "capture one window by exact case-insensitive title")
 	grab.Flags().String("window-contains", "", "capture one window by unique case-insensitive title substring")
 	grab.Flags().Int32Var(&grabPIDFlag, "pid", 0, "capture the visible screen rectangle of one unique window owned by this process ID")
-	grab.Flags().StringVar(&grabMetadataFlag, "metadata", "", "write capture provenance as JSON to a separate file")
+	grab.Flags().Func("metadata", "write capture provenance as JSON to a separate file `path`", screenshotPath(grab, &grabMetadataFlag))
 	grab.Flags().BoolVar(&grabBackgroundFlag, "background", false, "capture target-only pixels without activating the window")
 
 	return grab
