@@ -918,7 +918,7 @@ func runHostKWinWindow(ctx context.Context, out io.Writer, action, id string, js
 	if jsonOutput {
 		var info window.Info
 		info, err = kwin.GeometryInfoByID(query, id)
-		emit = func() error { return encodeWindowGeometry(out, info.Title, info) }
+		emit = func() error { return encodeWindowGeometry(out, info) }
 	} else {
 		bounds, readErr := kwin.GeometryByID(query, id)
 		err = readErr
@@ -1003,12 +1003,9 @@ func writeWindowGeometry(ctx context.Context, openPF sessionOpener, out io.Write
 			return err
 		}
 	}
-	if title == "" {
-		title = info.Title
-	}
 	switch mode {
 	case outputModeJSON:
-		return encodeWindowGeometry(out, title, info)
+		return encodeWindowGeometry(out, info)
 	default:
 		return writeWindowBounds(out, info.X, info.Y, info.X+info.W, info.Y+info.H)
 	}
@@ -1024,13 +1021,13 @@ func writeWindowBounds(out io.Writer, left, top, right, bottom int) error {
 	return err
 }
 
-func encodeWindowGeometry(out io.Writer, title string, info window.Info) error {
+func encodeWindowGeometry(out io.Writer, info window.Info) error {
 	var inline [256]byte
 	line := strconv.AppendInt(append(inline[:0], `{"geometry":{"h":`...), int64(info.H), 10)
 	line = strconv.AppendInt(append(line, `,"w":`...), int64(info.W), 10)
 	line = strconv.AppendInt(append(line, `,"x":`...), int64(info.X), 10)
 	line = strconv.AppendInt(append(line, `,"y":`...), int64(info.Y), 10)
-	line = jsonutil.AppendString(append(line, `},"title":`...), title)
+	line = jsonutil.AppendString(append(line, `},"title":`...), info.Title)
 	_, err := (completeCLIWriter{out}).Write(append(line, '}', '\n'))
 	return err
 }

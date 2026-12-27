@@ -313,6 +313,8 @@ func TestWindowExtendedCLIBehaviorsAndInvalidInputFailClosed(t *testing.T) {
 		{"active title", []string{"window", "active"}, []window.Info{info}, []string{"Editor - file.txt"}, "Editor - file.txt", true},
 		{"geometry plain", []string{"window", "geometry", "--window-contains", "Editor"}, []window.Info{info}, nil, "12,21,652,501", true},
 		{"geometry JSON", []string{"window", "geometry", "--window-contains", "Editor", "--json"}, []window.Info{info}, nil, "\"w\":640", true},
+		{"geometry reports full title", []string{"window", "geometry", "--window-contains", "file", "--json"}, []window.Info{info}, nil, `"title":"Editor - file.txt"`, true},
+		{"geometry preserves title case", []string{"window", "geometry", "--window", "editor - file.txt", "--json"}, []window.Info{info}, nil, `"title":"Editor - file.txt"`, true},
 		{"geometry wrong format", []string{"window", "geometry", "--window-contains", "Editor", "--output=xml"}, []window.Info{info}, nil, "unknown flag: --output", false},
 		{"find by title", []string{"window", "find", "title~=Editor", "--one"}, []window.Info{info}, nil, "pid=445", true},
 		{"visible", []string{"window", "exists", "--window-contains", "Editor"}, []window.Info{info}, nil, "true", true},
