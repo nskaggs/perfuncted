@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
@@ -1797,6 +1798,34 @@ func TestAccessibilityCanonicalSemanticActions(t *testing.T) {
 			if code != 0 || json.Unmarshal([]byte(out), &result) != nil || result.Receipt.Dispatch != accessibility.DispatchAccepted || fake.clicks != tc.clicks || fake.fills != tc.fills || fake.value != tc.value {
 				t.Fatalf("code=%d out=%q err=%q clicks=%d fills=%d value=%q", code, out, stderr, fake.clicks, fake.fills, fake.value)
 			}
+		})
+	}
+}
+
+func TestAccessibilityVerifiedActionHonorsExtendedTimeout(t *testing.T) {
+	for _, args := range []string{"action --name Save", "click --name Save", "fill --name Name hello"} {
+		t.Run(args, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				backend := &cliSemanticActionFake{}
+				open := func(context.Context) (*perfuncted.Session, error) {
+					return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, backend), nil
+				}
+				cmd := accessibilityCmd(open, open)
+				cmd.SetArgs(strings.Fields(args + " --app Test --expect-text Missing --timeout 96s --json"))
+				cmd.SilenceErrors, cmd.SilenceUsage = true, true
+				var out bytes.Buffer
+				cmd.SetOut(&out)
+				start := time.Now()
+				err := cmd.ExecuteContext(t.Context())
+				if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 96*time.Second {
+					t.Fatalf("elapsed=%s err=%v", time.Since(start), err)
+				}
+				var result accessibilityActionCLIResult
+				if backend.clicks+backend.fills != 1 || json.Unmarshal(out.Bytes(), &result) != nil ||
+					result.Status != "verification-timeout" || result.Receipt.Dispatch != accessibility.DispatchAccepted {
+					t.Fatalf("clicks=%d fills=%d output=%s", backend.clicks, backend.fills, out.String())
+				}
+			})
 		})
 	}
 }

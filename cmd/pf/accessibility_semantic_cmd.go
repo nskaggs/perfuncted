@@ -71,9 +71,7 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool) *cobra.Com
 		var evidence perfuncted.WaitEvidence
 		switch {
 		case verify:
-			verifyCtx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-			loc = loc.WithContext(verifyCtx)
+			loc = loc.WithTimeout(timeout)
 			condition := loc.TextContains(expect)
 			if fill {
 				receipt, evidence, err = loc.FillAndWait(value, condition)

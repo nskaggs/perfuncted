@@ -732,9 +732,7 @@ Examples:
 				postcondition = perfuncted.AccessibilityNodeChanged(root, baseline, actionOpts.snapshot())
 			}
 
-			verifyCtx, cancel := context.WithTimeout(c.Context(), actionTimeout)
-			defer cancel()
-			receipt, evidence, actionErr := pf.WithContext(verifyCtx).InvokeAccessibilityActionAndWait(
+			receipt, evidence, actionErr := pf.WithContext(c.Context()).WithTimeout(actionTimeout).InvokeAccessibilityActionAndWait(
 				root, actionQuery, actionName, actionOpts.snapshot(), postcondition,
 			)
 			result := accessibilityActionCLIResult{Status: "verified", Receipt: receipt, Evidence: evidence}
