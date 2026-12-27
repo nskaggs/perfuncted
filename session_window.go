@@ -165,10 +165,8 @@ func (a *applicationState) WaitForWindow(
 	condition := sessionCondition(
 		"application window "+match.String(),
 		func(ctx context.Context, _ *sessionCore) (bool, error) {
-			select {
-			case <-a.done:
+			if a.Exited() {
 				return false, ErrApplicationExited
-			default:
 			}
 			candidates, err := a.session.windows.List(ctx, match)
 			if err != nil {
@@ -190,6 +188,9 @@ func (a *applicationState) WaitForWindow(
 			}
 			if len(candidates) != 1 {
 				return false, nil
+			}
+			if a.Exited() {
+				return false, ErrApplicationExited
 			}
 			matched = candidates[0]
 			return true, nil

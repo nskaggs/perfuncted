@@ -371,6 +371,22 @@ func TestManagedWindowListRejectsMetadataFromCanceledRead(t *testing.T) {
 	}
 }
 
+func TestApplicationWaitForWindowRejectsExitDuringDiscovery(t *testing.T) {
+	done := make(chan struct{})
+	backend := &cancelingWindowReadBackend{
+		handleWindowManager: newHandleWindowManager(),
+		cancel:              func() { close(done) },
+	}
+	session := newSessionForTesting(nil, nil, backend, nil, nil)
+	defer session.Close()
+	app := &applicationState{session: session, done: done}
+
+	found, err := app.WaitForWindow(t.Context(), window.Match{TitleExact: "private window"})
+	if found != nil || !errors.Is(err, ErrApplicationExited) {
+		t.Fatalf("window returned after application exit: window=%v err=%v", found, err)
+	}
+}
+
 // Window.Info must not commit newly observed metadata after cancellation: the
 // cached snapshot is authoritative only for an accepted, live observation.
 func TestManagedWindowInfoDoesNotPublishCanceledMetadata(t *testing.T) {
