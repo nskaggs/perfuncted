@@ -21,6 +21,7 @@ import (
 type Connection interface {
 	Close()
 	Sync()
+	SyncContext(context.Context) error
 	DefaultScreen() *xproto.ScreenInfo
 	KeyboardRange() (xproto.Keycode, xproto.Keycode, bool)
 	InitRandR() error
@@ -139,6 +140,29 @@ func (c *XgbConnection) Abort() {
 
 func (c *XgbConnection) Sync() {
 	c.conn.Sync()
+}
+
+// SyncContext requires a reply to the same GetInputFocus request as xgb.Sync.
+// Cancellation during the round trip retires the blocked connection.
+func (c *XgbConnection) SyncContext(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		c.Abort()
+		close(interrupted)
+	})
+	_, err := c.InputFocus()
+	// A reply can race with cancellation. Finish any pending abort before
+	// the caller admits another operation on this connection.
+	if !stop() {
+		<-interrupted
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
 }
 
 func (c *XgbConnection) TrackProperties(root xproto.Window, properties ...xproto.Atom) *xgb.PropertyVersion {

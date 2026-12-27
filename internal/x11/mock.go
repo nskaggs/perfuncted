@@ -1,6 +1,7 @@
 package x11
 
 import (
+	"context"
 	"errors"
 	"sync"
 
@@ -168,6 +169,7 @@ func (m *MockRandROutputPrimaryCookie) Reply() (*randr.GetOutputPrimaryReply, er
 type MockConnection struct {
 	mu sync.Mutex
 
+	SyncContextFunc               func(context.Context) error
 	DefaultScreenFunc             func() *xproto.ScreenInfo
 	SetupFunc                     func() *xproto.SetupInfo
 	InitRandRFunc                 func() error
@@ -207,6 +209,15 @@ type MockConnection struct {
 
 func (m *MockConnection) Close() {}
 func (m *MockConnection) Sync()  {}
+
+// SyncContext simulates a checked server round trip.
+func (m *MockConnection) SyncContext(ctx context.Context) error {
+	if m.SyncContextFunc != nil {
+		return m.SyncContextFunc(ctx)
+	}
+	return ctx.Err()
+}
+
 func (m *MockConnection) DefaultScreen() *xproto.ScreenInfo {
 	if m.DefaultScreenFunc != nil {
 		return m.DefaultScreenFunc()

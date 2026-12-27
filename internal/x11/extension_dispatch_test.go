@@ -1,12 +1,14 @@
 package x11
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
@@ -36,6 +38,42 @@ func TestX11RandRDispatchIsConnectionLocal(t *testing.T) {
 	if err := sendSyntheticRandRError(t, second, secondPeer, errorNumber); !errors.As(err, &crtcErr) {
 		t.Errorf("second server's CRTC error decoded as %T", err)
 	}
+}
+
+func TestX11SyncJoinsAbortWhenReplyArrivesDuringCancellation(t *testing.T) {
+	t.Setenv("XAUTHORITY", filepath.Join(t.TempDir(), "unused"))
+	synctest.Test(t, func(t *testing.T) {
+		conn, peer := openSyntheticRandR(t, 80)
+		started, release := make(chan struct{}), make(chan struct{})
+		c := XgbConnection{conn: conn, interrupt: func() {
+			close(started)
+			<-release
+			conn.Abort()
+		}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- c.SyncContext(ctx) }()
+		var request [4]byte
+		if _, err := io.ReadFull(peer, request[:]); err != nil || request[0] != 43 {
+			t.Fatalf("expected GetInputFocus, got %v, err=%v", request, err)
+		}
+		cancel()
+		<-started
+		// Reply to the request after RandR discovery while Abort is blocked.
+		reply := [32]byte{1, 0, 2, 0}
+		if _, err := peer.Write(reply[:]); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(done) != 0 {
+			t.Error("sync returned before its abort finished")
+		}
+		close(release)
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("sync = %v, want canceled", err)
+		}
+	})
 }
 
 func openSyntheticRandR(t *testing.T, firstEvent byte) (*xgb.Conn, net.Conn) {

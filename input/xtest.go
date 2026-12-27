@@ -1616,11 +1616,10 @@ func (b *XTestBackend) closeSerialPointer() {
 	}
 }
 
-// Sync flushes pending XTEST events.
+// Sync waits for the X server to process earlier requests on this connection.
 func (b *XTestBackend) Sync(ctx context.Context) error {
-	return b.withOperation(ctx, func(context.Context) error {
-		b.conn.Sync()
-		return nil
+	return b.withOperation(ctx, func(ctx context.Context) error {
+		return b.conn.SyncContext(ctx)
 	})
 }
 

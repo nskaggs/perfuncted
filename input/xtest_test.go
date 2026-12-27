@@ -510,8 +510,13 @@ func TestXTestPointerQueryAndSyncUseSameConnection(t *testing.T) {
 	if err := b.Sync(context.Background()); err != nil {
 		t.Fatalf("synchronize mocked X connection: %v", err)
 	}
+	disconnected := errors.New("disconnected")
+	conn.SyncContextFunc = func(context.Context) error { return disconnected }
+	if err := b.Sync(t.Context()); !errors.Is(err, disconnected) {
+		t.Fatalf("sync after disconnect = %v, want transport error", err)
+	}
 	conn.QueryPointerFunc = func(xproto.Window) x11.QueryPointerCookie {
-		return syntheticPointerReply{err: errors.New("disconnected")}
+		return syntheticPointerReply{err: disconnected}
 	}
 	if _, _, err := b.PointerLocation(context.Background()); err == nil {
 		t.Fatal("failed pointer query acknowledged")

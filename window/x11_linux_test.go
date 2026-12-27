@@ -1284,25 +1284,71 @@ func TestX11WindowStateRejectsMalformedProperty(t *testing.T) {
 	}
 }
 
-type cancelDuringX11SyncConnection struct {
-	x11.Connection
-	cancel context.CancelFunc
-	calls  int
+func TestX11SyncRequiresServerReply(t *testing.T) {
+	b, conn := newStubX11Backend(t, false, "")
+	if !slices.Contains(b.SupportedOperations(), "sync") {
+		t.Error("X11 does not advertise sync to sessions")
+	}
+	if slices.Contains((&X11Backend{activeTitleOnly: true}).SupportedOperations(), "sync") {
+		t.Error("title-only backend advertised sync")
+	}
+	conn.SyncContextFunc = func(context.Context) error { return net.ErrClosed }
+	if err := b.Sync(t.Context()); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("sync after disconnect = %v, want closed connection", err)
+	}
 }
 
-func (c *cancelDuringX11SyncConnection) Sync() { c.calls++; c.cancel() }
+func TestX11SyncDeadlineInterruptsStalledServer(t *testing.T) {
+	t.Setenv("XAUTHORITY", filepath.Join(t.TempDir(), "isolated-auth"))
+	display, stop, err := x11test.StartXvfb()
+	if err != nil {
+		t.Skipf("disposable Xvfb display unavailable: %v", err)
+	}
+	t.Cleanup(stop)
+	backend, err := NewX11Backend(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	// A second client keeps the server connected but unable to reply.
+	blocker, err := xgb.NewConnDisplayContext(t.Context(), display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Abort()
+	if err := xproto.GrabServerChecked(blocker).Check(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		err := backend.Sync(ctx)
+		done <- errors.Join(err, backend.Close())
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("stalled sync = %v, want deadline exceeded", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("sync or close still waiting for a server reply after the deadline")
+	}
+}
 
-// Sync must not report success when the caller cancels while its blocking
-// X11 round trip completes, even if the transport method has no error return.
 func TestX11SyncReportsCancellationDuringTransportRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	b, _ := newStubX11Backend(t, false, "")
-	conn := &cancelDuringX11SyncConnection{Connection: b.conn, cancel: cancel}
-	b.conn = conn
+	b, conn := newStubX11Backend(t, false, "")
+	calls := 0
+	conn.SyncContextFunc = func(context.Context) error {
+		calls++
+		cancel()
+		return nil
+	}
 	err := b.Sync(ctx)
-	if !errors.Is(err, context.Canceled) || conn.calls != 1 {
-		t.Fatalf("sync acknowledged canceled request: err=%v calls=%d", err, conn.calls)
+	if !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatalf("sync acknowledged canceled request: err=%v calls=%d", err, calls)
 	}
 }
 

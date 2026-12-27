@@ -1430,7 +1430,7 @@ func (b *X11Backend) interruptInlineOperation(ctx context.Context) func() bool {
 	return context.AfterFunc(ctx, conn.Abort)
 }
 
-// Sync flushes pending X11 requests.
+// Sync waits for the X server to process earlier requests on this connection.
 func (b *X11Backend) Sync(ctx context.Context) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -1440,14 +1440,14 @@ func (b *X11Backend) Sync(ctx context.Context) error {
 		return err
 	}
 	defer b.endOperation()
-	if b.inlineGeometry {
-		defer b.interruptInlineOperation(ctx)()
-	}
-	b.conn.Sync()
+	err := b.conn.SyncContext(ctx)
 	// A transport round trip can complete after the caller withdrew the
 	// request. Do not acknowledge a canceled synchronization as success.
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("window/x11: sync canceled: %w", ctxErr)
+	}
+	if err != nil {
+		return fmt.Errorf("window/x11: sync: %w", err)
 	}
 	return nil
 }
@@ -1469,6 +1469,7 @@ func (b *X11Backend) SupportedOperations() []string {
 		"maximize",
 		"fullscreen",
 		"restore",
+		"sync",
 	}
 }
 
