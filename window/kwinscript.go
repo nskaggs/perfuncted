@@ -1130,6 +1130,7 @@ func (k *KWinScriptManager) SupportedOperations() []string {
 		"tile-window",
 		"float-window",
 		"cursor-position",
+		"sync",
 	}
 }
 

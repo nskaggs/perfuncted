@@ -208,7 +208,7 @@ func TestKWinPrivateBusInfoByIDIteratorOperationsAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	ops := manager.SupportedOperations()
-	for _, required := range []string{"discover", "info", "active-title", "activate", "move", "resize", "close", "minimize", "maximize", "restore", "fullscreen", "unfullscreen", "list-desktops", "switch-desktop", "set-window-desktop", "keep-above", "keep-below", "cursor-position"} {
+	for _, required := range []string{"discover", "info", "active-title", "activate", "move", "resize", "close", "minimize", "maximize", "restore", "fullscreen", "unfullscreen", "list-desktops", "switch-desktop", "set-window-desktop", "keep-above", "keep-below", "cursor-position", "sync"} {
 		found := false
 		for _, op := range ops {
 			if op == required {
