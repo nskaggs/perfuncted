@@ -300,11 +300,11 @@ func exactX11FindColor(args []string) (rect, target string, exact bool) {
 
 func directX11FindColor(args []string) (rect, target string, tolerance int, ok bool) {
 	if len(args) == 7 && args[5] == "--tolerance" {
-		value, err := strconv.ParseInt(args[6], 0, strconv.IntSize)
+		value, err := strconv.Atoi(args[6])
 		if err != nil {
 			return "", "", 0, false
 		}
-		tolerance = int(value)
+		tolerance = value
 		args = args[:5]
 	}
 	rect, target, ok = exactX11FindColor(args)

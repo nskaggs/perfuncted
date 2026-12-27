@@ -109,7 +109,7 @@ storage plus allocation overhead. The full search is scanned once.`,
 	cmd.Flags().StringVar(&rectFlag, "rect", "", "search region as x0,y0,x1,y1")
 	cmd.Flags().Float64Var(&confidence, "confidence", 0.95, "minimum similarity score (0..1)")
 	cmd.Flags().BoolVar(&all, "all", false, "return non-overlapping matches in score order")
-	cmd.Flags().IntVar(&maxResults, "max-results", 64, "maximum matches with --all (1..64)")
+	decimalIntVar(cmd.Flags(), &maxResults, "max-results", 64, "maximum matches with --all (1..64)")
 	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture and matching timeout")
 	_ = cmd.MarkFlagRequired("rect")
 	return cmd

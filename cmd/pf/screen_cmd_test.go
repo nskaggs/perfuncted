@@ -571,6 +571,7 @@ func TestSyntheticFindCLIHashAndColorMatches(t *testing.T) {
 		want string
 	}{
 		{"find color", []string{"find", "color", "0c2238", "--rect", "0,0,8,8"}, "0,0"},
+		{"find color padded tolerance", []string{"find", "color", "162238", "--rect", "0,0,8,8", "--tolerance=010"}, "0,0"},
 		{"wait hash", []string{"wait", "hash", "--rect", "0,0,8,8", fmt.Sprintf("0x%x", hash), "--poll", "1ms", "--timeout", "150ms"}, fmt.Sprintf("0x%08x", hash)},
 		{"stable hash", []string{"wait", "stable", "--rect", "0,0,8,8", "--stable", "2", "--poll", "1ms", "--timeout", "150ms"}, fmt.Sprintf("0x%08x", hash)},
 		{"multi rect scan", []string{"wait", "match", fmt.Sprintf("0,0,8,8=0x%x", hash), "--poll", "1ms", "--timeout", "150ms"}, "match"},

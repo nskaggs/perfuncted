@@ -260,6 +260,7 @@ func TestFindImageAllCLI(t *testing.T) {
 	for _, args := range [][]string{
 		{"find", "image", path, "--rect", "0,0,3,1", "--all", "--max-results", "0"},
 		{"find", "image", path, "--rect", "0,0,3,1", "--all", "--max-results", "65"},
+		{"find", "image", path, "--rect", "0,0,3,1", "--all", "--max-results", "065"},
 		{"find", "image", path, "--rect", "0,0,3,1", "--max-results", "2"},
 	} {
 		before := opens
@@ -578,7 +579,7 @@ func TestFindTextSavedPNG(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(raw), &got) != nil || got.CoordinateSpace != "image-pixels" || got.SourceRect != frame.Bounds() || len(got.Matches) != 1 || got.Matches[0].Rect != box || got.Matches[0].PixelRect != box {
 		t.Fatalf("image match %q, %v", raw, err)
 	}
-	if text, err := run("--image", path); err != nil || !strings.Contains(text, "image-pixels") || !strings.Contains(text, "x=2 y=1") {
+	if text, err := run("--image", path, "--max-results", "009"); err != nil || !strings.Contains(text, "image-pixels") || !strings.Contains(text, "x=2 y=1") {
 		t.Fatalf("plain image match %q, %v", text, err)
 	}
 	wide := writeTemplatePNG(t, image.NewGray(image.Rect(0, 0, 8193, 1)))
@@ -785,6 +786,9 @@ func TestExactX11FindColorCanonicalOperands(t *testing.T) {
 		rect, color, exact := exactX11FindColor(args)
 		if !exact || rect != "0,0,8,8" || color != "ff0000" {
 			t.Fatalf("args=%v rect=%q color=%q exact=%v", args, rect, color, exact)
+		}
+		if _, _, tolerance, ok := directX11FindColor(append(args, "--tolerance", "010")); !ok || tolerance != 10 {
+			t.Errorf("args=%v padded tolerance=%d direct=%t", args, tolerance, ok)
 		}
 	}
 	for _, args := range [][]string{

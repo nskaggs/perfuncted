@@ -103,7 +103,7 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 	cmd.Flags().StringVar(&language, "language", "eng", "Tesseract language code or combination")
 	cmd.Flags().StringVar(&matchMode, "match", string(find.TextMatchExact), "exact|normalize-case|normalize-whitespace|normalize")
 	addJSONFlag(cmd, &outputJSON)
-	cmd.Flags().IntVar(&maxResults, "max-results", 256, "maximum matches to return (1..1024)")
+	decimalIntVar(cmd.Flags(), &maxResults, "max-results", 256, "maximum matches to return (1..1024)")
 	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture and OCR timeout")
 	cmd.MarkFlagsMutuallyExclusive("rect", "image")
 	cmd.MarkFlagsOneRequired("rect", "image")
