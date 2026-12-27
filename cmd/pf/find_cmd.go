@@ -213,7 +213,7 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 	}
 	waitForNoChange.Flags().StringVar(&stableInitial, "initial", "", "initial hash (decimal or 0xhex)")
 	waitForNoChange.Flags().StringVar(&waitForNoChangeRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
-	waitForNoChange.Flags().IntVar(&waitForNoChangeStableCount, "stable", 5,
+	decimalIntVar(waitForNoChange.Flags(), &waitForNoChangeStableCount, "stable", 5,
 		"consecutive identical samples required")
 	waitForNoChange.Flags().StringVar(&waitForNoChangePollFlag, "poll", "200ms", "poll interval")
 	waitForNoChange.Flags().StringVar(&waitForNoChangeTimeoutFlag, "timeout", "30s", "timeout duration")
@@ -306,7 +306,7 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 	waitForVisibleChange.Flags().StringVar(&vfRect, "rect", "0,0,100,100", "x0,y0,x1,y1")
 	waitForVisibleChange.Flags().StringVar(&vfPoll, "poll", "50ms", "poll interval")
 	waitForVisibleChange.Flags().StringVar(&vfTimeout, "timeout", "5s", "timeout duration")
-	waitForVisibleChange.Flags().IntVar(&vfStable, "stable", 3, "consecutive identical samples required")
+	decimalIntVar(waitForVisibleChange.Flags(), &vfStable, "stable", 3, "consecutive identical samples required")
 
 	cmd.AddCommand(waitForVisibleChange, waitPredicateCmd(openPF), waitSettleCmd(openPF, windowOpen))
 	return cmd

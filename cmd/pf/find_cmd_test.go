@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -207,19 +208,23 @@ func TestFindVisibleChangeDoesNotPublishPartialHashAfterLateCaptureFailure(t *te
 	}
 }
 
-func TestVisibleChangeCountsConsecutiveCaptures(t *testing.T) {
+func TestVisualWaitCountsConsecutiveCaptures(t *testing.T) {
 	before := pftest.SolidImage(8, 8, color.RGBA{R: 255, A: 255})
 	transition := pftest.SolidImage(8, 8, color.RGBA{G: 255, A: 255})
 	after := pftest.SolidImage(8, 8, color.RGBA{B: 255, A: 255})
+	loading := slices.Repeat([]image.Image{transition}, 8)
+	ready := slices.Repeat([]image.Image{after}, 10)
 	for _, tc := range []struct {
-		stable int
-		frames []image.Image
+		command, stable string
+		frames          []image.Image
 	}{
-		{2, []image.Image{before, after, after}},
-		{3, []image.Image{before, transition, transition, after, after, after}},
+		{"visible-change", "2", []image.Image{before, after, after}},
+		{"visible-change", "3", []image.Image{before, transition, transition, after, after, after}},
+		{"visible-change", "010", slices.Concat([]image.Image{before}, loading, ready)},
+		{"stable", "010", slices.Concat(loading, ready)},
 	} {
 		reads := 0
-		args := []string{"wait", "visible-change", "--rect", "0,0,8,8", "--poll", "1ms", "--stable", fmt.Sprint(tc.stable)}
+		args := []string{"wait", tc.command, "--rect", "0,0,8,8", "--poll", "1ms", "--stable", tc.stable}
 		stdout, stderr, exit := captureRunIO(t, args, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(&pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) {
@@ -233,7 +238,7 @@ func TestVisibleChangeCountsConsecutiveCaptures(t *testing.T) {
 		})
 		want := fmt.Sprintf("0x%08x\n", find.PixelHash(after, nil))
 		if exit != 0 || stdout != want || reads != len(tc.frames) {
-			t.Fatalf("stable=%d reads=%d exit=%d stdout=%q stderr=%q want %q", tc.stable, reads, exit, stdout, stderr, want)
+			t.Errorf("%v reads=%d exit=%d stdout=%q stderr=%q want %q", args, reads, exit, stdout, stderr, want)
 		}
 	}
 }
@@ -821,10 +826,12 @@ func TestVisualWaitRejectsRetiredGrammarAndInvalidCountsBeforeSession(t *testing
 		{"wait", "match", "0,0,1,1=1", "invalid"},
 		{"wait", "stable", "--stable", "0"},
 		{"wait", "stable", "--stable", "-1"},
+		{"wait", "stable", "--stable", "0xa"},
 		{"wait", "settle", "--stable", "0"},
 		{"wait", "settle", "--stable", "-1"},
 		{"wait", "visible-change", "--stable", "0"},
 		{"wait", "visible-change", "--stable", "-1"},
+		{"wait", "visible-change", "--stable", "0xa"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			opened := 0
