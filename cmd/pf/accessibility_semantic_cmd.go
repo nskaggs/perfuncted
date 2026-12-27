@@ -28,7 +28,7 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool) *cobra.Com
 		validateArgs = cobra.ExactArgs(1)
 	}
 	cmd := &cobra.Command{Use: use, Short: short, Args: validateArgs, RunE: func(c *cobra.Command, args []string) error {
-		if err := opts.requireScope(); err != nil {
+		if err := opts.requireScopeFlags(c); err != nil {
 			return err
 		}
 		if strings.TrimSpace(opts.window) != "" && strings.TrimSpace(opts.windowID) != "" {

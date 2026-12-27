@@ -36,11 +36,23 @@ type accessibilityCLIOptions struct {
 	allowSensitive bool
 }
 
+// An empty selector supplied alongside a valid one must not silently
+// broaden an action from a window to its entire application.
+func (o accessibilityCLIOptions) requireScopeFlags(cmd *cobra.Command) error {
+	if err := o.requireScope(); err != nil {
+		return err
+	}
+	if cmd.Flags().Changed("pid") && o.pid == 0 {
+		return fmt.Errorf("accessibility: --pid must be positive")
+	}
+	return requireNonemptyAccessibilityFlags(cmd, "app", "window", "window-contains", "id")
+}
+
 // requireScope enforces the local semantic selector before any AT-SPI session
 // authorization. An incomplete query must never prompt for desktop access.
 func (o accessibilityCLIOptions) requireScope() error {
 	if o.pid < 0 {
-		return fmt.Errorf("accessibility: --pid must be a nonnegative process ID")
+		return fmt.Errorf("accessibility: --pid must be positive")
 	}
 	for _, bound := range []struct {
 		name  string
@@ -419,7 +431,7 @@ func accessibilityFindGroup(openPF, openWindowPF sessionOpener) *cobra.Command {
 		Long:  "Query a fresh, structurally complete AT-SPI snapshot. The command fails when provider behavior or snapshot bounds prevent a complete traversal.",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			if err := findOpts.requireScope(); err != nil {
+			if err := findOpts.requireScopeFlags(c); err != nil {
 				return err
 			}
 			attributes, err := parseAccessibilityQueryFlags(c, findAttributes)
@@ -462,7 +474,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 
 	var treeOpts accessibilityCLIOptions
 	tree := &cobra.Command{Use: "tree", Short: "Capture a bounded tree for one application or managed window", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
-		if err := treeOpts.requireScope(); err != nil {
+		if err := treeOpts.requireScopeFlags(c); err != nil {
 			return err
 		}
 		pf, err := openAccessibilityScopeSession(c.Context(), openPF, openWindowPF, treeOpts)
@@ -498,7 +510,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 		Long:  "Wait for one uniquely matched accessible control using fresh complete snapshots. Notifications only wake the wait; they do not establish success. --state filters initial target selection, while --until names the state to wait for; after the first match, the wait follows that node identity. --timeout is required except for a window-scoped --text presence wait, which defaults to 5s. --visible-only cannot be used to prove absence or a hidden state.",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			if err := waitOpts.requireScope(); err != nil {
+			if err := waitOpts.requireScopeFlags(c); err != nil {
 				return err
 			}
 			state, err := parseAccessibilityWaitState(waitUntil)
@@ -658,7 +670,7 @@ Examples:
 			if len(args) == 1 {
 				actionName = args[0]
 			}
-			if err := actionOpts.requireScope(); err != nil {
+			if err := actionOpts.requireScopeFlags(c); err != nil {
 				return err
 			}
 			verificationRequested := c.Flags().Changed("expect-text") || c.Flags().Changed("expect-state")
@@ -760,7 +772,7 @@ Examples:
 	var focusQuery accessibility.Query
 	var focusAttributes []string
 	focus := &cobra.Command{Use: "focus", Short: "Resolve one semantic node and request AT-SPI focus", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
-		if err := focusOpts.requireScope(); err != nil {
+		if err := focusOpts.requireScopeFlags(c); err != nil {
 			return err
 		}
 		attributes, err := parseAccessibilityQueryFlags(c, focusAttributes)
@@ -798,7 +810,7 @@ Examples:
 		if !utf8.ValidString(args[0]) {
 			return fmt.Errorf("accessibility: replacement text must be valid UTF-8")
 		}
-		if err := textOpts.requireScope(); err != nil {
+		if err := textOpts.requireScopeFlags(c); err != nil {
 			return err
 		}
 		attributes, err := parseAccessibilityQueryFlags(c, textAttributes)
@@ -1084,17 +1096,24 @@ func parseAccessibilityCoordType(value string) (accessibility.CoordType, error) 
 	}
 }
 
-func parseAccessibilityQueryFlags(cmd *cobra.Command, attributes []string) (map[string]string, error) {
-	for _, flag := range []string{"name-exact", "role-exact"} {
+func requireNonemptyAccessibilityFlags(cmd *cobra.Command, flags ...string) error {
+	for _, flag := range flags {
 		if cmd.Flags().Changed(flag) {
 			value, err := cmd.Flags().GetString(flag)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if strings.TrimSpace(value) == "" {
-				return nil, fmt.Errorf("accessibility: --%s must be nonempty", flag)
+				return fmt.Errorf("accessibility: --%s must be nonempty", flag)
 			}
 		}
+	}
+	return nil
+}
+
+func parseAccessibilityQueryFlags(cmd *cobra.Command, attributes []string) (map[string]string, error) {
+	if err := requireNonemptyAccessibilityFlags(cmd, "name", "role", "text", "name-exact", "role-exact"); err != nil {
+		return nil, err
 	}
 	return parseAccessibilityAttributes(attributes)
 }
