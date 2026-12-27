@@ -103,6 +103,8 @@ func TestSelectFilePreflightRejectsUnsafePathsBeforeDesktopAuthorization(t *test
 		{"both selectors", []string{"--id", "dialog", "--window-contains", "chooser", regular}, "exactly one", 0},
 		{"missing relative file", []string{"--id", "dialog", "fixture.txt"}, "file chooser path", 0},
 		{"missing file", []string{"--id", "dialog", filepath.Join(dir, "missing.txt")}, "file chooser path", 0},
+		{"missing parent", []string{"--id", "dialog", dir + "/missing/../fixture.txt"}, "file chooser path", 0},
+		{"trailing slash", []string{"--id", "dialog", regular + "/"}, "file chooser path", 0},
 		{"directory", []string{"--id", "dialog", dir}, "regular file, not a directory", 0},
 		{"special file", []string{"--id", "dialog", fifo}, "not a regular file", 0},
 		{"valid file reaches authorization", []string{"--id", "dialog", regular}, "synthetic authorization refused", 1},
@@ -121,6 +123,35 @@ func TestSelectFilePreflightRejectsUnsafePathsBeforeDesktopAuthorization(t *test
 				t.Fatalf("args=%v exit=%d opens=%d out=%q stderr=%q want=%q", args, exit, opens, out, stderr, tc.want)
 			}
 		})
+	}
+}
+
+func TestSelectFileResolvesSymlinkBeforeParent(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	if err := os.MkdirAll("actual/nested", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("actual/nested", "alias"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"note.txt", "actual/note.txt"} {
+		if err := os.WriteFile(name, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cb := &filePickerFailOnRestoreClipboard{Clipboard: &pftest.Clipboard{Text: "prior"}}
+	manager := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "dialog", PID: 42, Active: true}}}}
+	_, stderr, code := captureRunIO(t, []string{"input", "select-file", "--id", "dialog", "alias/../note.txt"}, func(*cliConfig) sessionOpener {
+		return func(context.Context) (*perfuncted.Session, error) {
+			return pftest.New(nil, &pftest.Inputter{Err: os.ErrPermission}, manager, cb), nil
+		}
+	})
+	if code == 0 || len(cb.sets) != 2 || cb.sets[0] != filepath.Join(dir, "actual/note.txt") || cb.sets[1] != "prior" {
+		t.Fatalf("exit=%d stderr=%q clipboard writes=%q", code, stderr, cb.sets)
 	}
 }
 

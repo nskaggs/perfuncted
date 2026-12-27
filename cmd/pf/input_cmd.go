@@ -813,11 +813,7 @@ func inputCmd(
 		if err != nil {
 			return err
 		}
-		filePath, err := filepath.Abs(args[0])
-		if err != nil {
-			return err
-		}
-		st, err := os.Stat(filePath)
+		st, err := os.Stat(args[0])
 		if err != nil {
 			return fmt.Errorf("file chooser path: %w", err)
 		}
@@ -826,6 +822,10 @@ func inputCmd(
 		}
 		if !st.Mode().IsRegular() {
 			return fmt.Errorf("file chooser path is not a regular file")
+		}
+		filePath, err := chooserPath(args[0])
+		if err != nil {
+			return fmt.Errorf("file chooser path: %w", err)
 		}
 		if openInputDialog == nil {
 			return fmt.Errorf("select-file requires window and clipboard capabilities")
@@ -1474,6 +1474,27 @@ func dispatchKeyboardTextMode(ctx context.Context, pf *perfuncted.Session, title
 		return err
 	}
 	return target.WithContext(ctx).Do(step) //nolint:contextcheck // Scoped context is bound explicitly.
+}
+
+// Give the chooser an absolute path without letting lexical cleanup of
+// symlink/.. select a different file. Preserve the final filename.
+func chooserPath(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = cwd + "/" + path
+	}
+	if !strings.Contains(path, "/../") {
+		return filepath.Clean(path), nil
+	}
+	dir, name := filepath.Split(path)
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolved, name), nil
 }
 
 //nolint:contextcheck // The input bundle is bound to ctx for the entire interaction.
