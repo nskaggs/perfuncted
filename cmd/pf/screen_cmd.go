@@ -351,22 +351,36 @@ func (s windowHashSource) waitForChange(ctx context.Context, initial uint32, cap
 	return h, err
 }
 
-func (s windowHashSource) waitForStable(ctx context.Context, last uint32, observed bool, stable int, poll time.Duration) (uint32, error) {
+func (s windowHashSource) waitForStable(ctx context.Context, last uint32, requireChange bool, stable int, poll time.Duration) (uint32, error) {
+	confirmChange := requireChange && stable == 1
 	count := 0
-	if observed {
+	if !requireChange && last != 0 {
 		count = 1
 	}
 	// Each capture follows the selected window. A fixed desktop rectangle
 	// would observe the old location after a move.
 	_, err := find.WaitForFn(ctx, s, image.Rectangle{}, func(_ context.Context, img image.Image) bool {
 		h := find.PixelHash(img, nil)
+		// Count the first changed frame in this poll, so confirmation
+		// comes on the next poll instead of an immediate second grab.
+		if requireChange && h == last {
+			return false
+		}
+		requireChange = false
 		if h != last {
 			last, count = h, 0
 		}
 		count++
 		return count >= stable
 	}, poll)
+	if err == nil && confirmChange {
+		// As for regions, still require a fresh capture after the change.
+		last, err = windowHash(ctx, s)
+	}
 	if canceled := ctx.Err(); canceled != nil && onlyWatchCancellation(err, canceled) {
+		if requireChange {
+			return 0, fmt.Errorf("waiting for window hash to change from %08x: %w", last, contextutil.ErrorWithCause(ctx))
+		}
 		return 0, fmt.Errorf("waiting for stable window hash (%d/%d samples): %w", count, stable, contextutil.ErrorWithCause(ctx))
 	}
 	return last, err
@@ -1189,11 +1203,11 @@ uses a no-op action so it still works as a pure readiness probe.`,
 			defer cancel()
 			if hasWindow {
 				return writeWindowHash(ctx, cmd.OutOrStdout(), windowOpen, selector, func(ctx context.Context, source windowHashSource) (uint32, error) {
-					changed, changeErr := source.waitForChange(ctx, 0, true, poll)
-					if changeErr != nil {
-						return 0, changeErr
+					before, grabErr := windowHash(ctx, source)
+					if grabErr != nil {
+						return 0, grabErr
 					}
-					return source.waitForStable(ctx, changed, true, stable, poll)
+					return source.waitForStable(ctx, before, true, stable, poll)
 				})
 			}
 			pf, err := openPF(ctx)

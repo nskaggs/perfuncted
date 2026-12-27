@@ -613,17 +613,18 @@ func grabHashProbe(ctx context.Context, sc Screenshotter, rect image.Rectangle, 
 // An initial value of 0 starts an empty streak. Use WaitForNoChangeAfter
 // when zero is the hash of a known observation.
 func WaitForNoChangeFrom(ctx context.Context, sc Screenshotter, rect image.Rectangle, initial uint32, stable int, pollDur time.Duration, newHash Hasher) (uint32, error) {
-	return waitForNoChange(ctx, sc, rect, newStableStreak(initial, stable), pollDur, newHash)
+	return waitForNoChange(ctx, sc, rect, newStableStreak(initial, stable), false, pollDur, newHash)
 }
 
 // WaitForNoChangeAfter counts the observed hash as the first sample, including
-// when that hash is zero. It always makes at least one fresh observation.
+// when that hash is zero. For multiple samples the next capture is due at
+// the next poll. A single sample still requires a fresh capture immediately.
 func WaitForNoChangeAfter(ctx context.Context, sc Screenshotter, rect image.Rectangle, observed uint32, stable int, pollDur time.Duration, newHash Hasher) (uint32, error) {
 	streak := stableStreak{last: observed, count: 1, stable: max(1, stable)}
-	return waitForNoChange(ctx, sc, rect, streak, pollDur, newHash)
+	return waitForNoChange(ctx, sc, rect, streak, stable > 1, pollDur, newHash)
 }
 
-func waitForNoChange(ctx context.Context, sc Screenshotter, rect image.Rectangle, streak stableStreak, pollDur time.Duration, newHash Hasher) (uint32, error) {
+func waitForNoChange(ctx context.Context, sc Screenshotter, rect image.Rectangle, streak stableStreak, justObserved bool, pollDur time.Duration, newHash Hasher) (uint32, error) {
 	ctx = contextutil.Default(ctx)
 	if err := checkAvailable(sc); err != nil {
 		return 0, err
@@ -642,7 +643,14 @@ func waitForNoChange(ctx context.Context, sc Screenshotter, rect image.Rectangle
 		probe = grabHashProbe(ctx, sc, rect, newHash, &streak)
 	}
 
-	h, err := poll(ctx, pollDur, streak.last, probe)
+	h, err := poll(ctx, pollDur, streak.last, func(attempt int) (bool, uint32, error) {
+		// The change capture already supplied this poll's observation.
+		if justObserved {
+			justObserved = false
+			return false, streak.last, nil
+		}
+		return probe(attempt)
+	})
 	if err != nil {
 		if canceled := contextutil.ErrorWithCause(ctx); canceled != nil {
 			return h, fmt.Errorf("find: WaitForNoChange timeout: region still changing after %d/%d stable samples (last hash %08x): %w", streak.count, streak.stable, h, canceled)

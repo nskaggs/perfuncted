@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
@@ -1366,6 +1367,7 @@ func TestWindowHashAndChange(t *testing.T) {
 		{[]string{"wait", "stable", "--id", "first", "--initial", hash(before), "--stable", "2", "--poll", "1ms"}, []image.Image{before}},
 		{[]string{"wait", "stable", "--id", "first", "--initial", hash(before), "--stable", "2", "--poll", "1ms"}, []image.Image{after, after}},
 		{[]string{"wait", "settle", "--active", "--stable", "2", "--poll", "1ms"}, []image.Image{before, before, before, after, after}},
+		{[]string{"wait", "settle", "--active", "--stable", "1", "--poll", "1s"}, []image.Image{before, after, before}},
 		{[]string{"wait", "settle", "--id", "first", "--stable", "2", "--poll", "1ms"}, []image.Image{before, after, before, before}},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -1390,6 +1392,72 @@ func TestWindowHashAndChange(t *testing.T) {
 				t.Fatalf("output=%q grabs=%d err=%v", out.String(), calls, err)
 			}
 		})
+	}
+}
+
+func TestSettleSamplesAfterChangeAtPollInterval(t *testing.T) {
+	before := pftest.SolidImage(4, 4, color.RGBA{R: 255, A: 255})
+	loading := pftest.SolidImage(4, 4, color.RGBA{G: 255, A: 255})
+	ready := pftest.SolidImage(4, 4, color.RGBA{B: 255, A: 255})
+	for _, args := range [][]string{
+		{"wait", "settle", "--rect", "0,0,4,4"},
+		{"wait", "visible-change", "--rect", "0,0,4,4"},
+		{"wait", "settle", "--active"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				reads := 0
+				sc := &pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) {
+					reads++
+					if reads == 1 {
+						return before, nil
+					}
+					if time.Since(start) < 100*time.Millisecond {
+						return loading, nil
+					}
+					return ready, nil
+				}}
+				mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "panel", Active: true, W: 4, H: 4}}}}
+				cmd := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
+					return pftest.New(sc, nil, mgr, nil), nil
+				})
+				var out bytes.Buffer
+				cmd.SetOut(&out)
+				cmd.SetArgs(append(args, "--stable", "2", "--poll", "100ms"))
+				err := cmd.ExecuteContext(t.Context())
+				if err != nil || out.String() != fmt.Sprintf("0x%08x\n", find.PixelHash(ready, nil)) || reads != 4 || time.Since(start) != 200*time.Millisecond {
+					t.Fatalf("hash=%q reads=%d elapsed=%v err=%v", out.String(), reads, time.Since(start), err)
+				}
+			})
+		})
+	}
+}
+
+func TestSettleWindowPreservesFinalCaptureCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	cause := errors.New("capture interrupted")
+	reads := 0
+	sc := &pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) {
+		reads++
+		if reads == 3 {
+			cancel(cause)
+		}
+		return pftest.SolidImage(4, 4, color.RGBA{R: uint8(reads), A: 255}), nil
+	}}
+	mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "panel", Active: true, W: 4, H: 4}}}}
+	cmd := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
+		return pftest.New(sc, nil, mgr, nil), nil
+	})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{"wait", "settle", "--active", "--stable", "1"})
+	err := cmd.ExecuteContext(ctx)
+	if reads != 3 || out.Len() != 0 || !errors.Is(err, context.Canceled) || !errors.Is(err, cause) ||
+		!strings.Contains(err.Error(), "waiting for stable window hash") {
+		t.Fatalf("hash=%q reads=%d err=%v", out.String(), reads, err)
 	}
 }
 
