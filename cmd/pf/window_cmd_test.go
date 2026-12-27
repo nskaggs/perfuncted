@@ -328,7 +328,7 @@ func TestWindowExtendedCLIBehaviorsAndInvalidInputFailClosed(t *testing.T) {
 		{"fullscreen by title", []string{"window", "fullscreen", "--window-contains", "Editor"}, []window.Info{info}, nil, "fullscreen: Editor", true},
 		{"unfullscreen by title", []string{"window", "unfullscreen", "--window-contains", "Editor"}, []window.Info{info}, nil, "unfullscreen: Editor", true},
 		{"resize invalid dimension", []string{"window", "resize", "--window-contains=Editor", "--w=0", "--h=300"}, []window.Info{info}, nil, "invalid", false},
-		{"resize normal", []string{"window", "resize", "--window-contains=Editor", "--w=320", "--h=240"}, []window.Info{info}, nil, "resized", true},
+		{"resize normal", []string{"window", "resize", "--window-contains=Editor", "--w=320", "--h=240"}, []window.Info{info}, nil, `resize requested: "Editor" to 320x240`, true},
 		{"move preserve x", []string{"window", "move", "--window-contains=Editor", "--y=41"}, []window.Info{info}, nil, "12,41", true},
 		{"move preserve y", []string{"window", "move", "--window-contains=Editor", "--x=-11"}, []window.Info{info}, nil, "-11,21", true},
 		{"move bad x", []string{"window", "move", "--window-contains=Editor", "--x=NaN", "--y=2"}, []window.Info{info}, nil, "invalid", false},
@@ -1810,7 +1810,7 @@ func TestExactX11ResizeRetainsStableSelection(t *testing.T) {
 				}
 				return
 			}
-			if code != 0 || mgr.id != tc.id || mgr.width != 500 || mgr.height != 350 || out != "resized \"42\" to 500x350\n" {
+			if code != 0 || mgr.id != tc.id || mgr.width != 500 || mgr.height != 350 || out != "resize requested: \"42\" to 500x350\n" {
 				t.Fatalf("code=%d out=%q err=%q resize=%q %dx%d", code, out, stderr, mgr.id, mgr.width, mgr.height)
 			}
 		})
@@ -1836,10 +1836,11 @@ func TestExactX11MoveRetainsIdentityAndOptionalAxes(t *testing.T) {
 		args  []string
 		exact bool
 		want  window.Info
+		line  string
 	}{
-		{"exact axes", []string{"--id", "42", "--x", "-4", "--y", "080"}, true, window.Info{NativeID: "42", X: -4, Y: 80}},
-		{"one axis", []string{"--id", "42", "--x", "-4"}, false, window.Info{NativeID: "42", X: -4, Y: 37}},
-		{"missing ID", []string{"--id", "44", "--x", "-4", "--y", "080"}, true, window.Info{}},
+		{"exact axes", []string{"--id", "42", "--x", "-4", "--y", "080"}, true, window.Info{NativeID: "42", X: -4, Y: 80}, "move requested: \"42\" to -4,80\n"},
+		{"one axis", []string{"--id", "42", "--x", "-4"}, false, window.Info{NativeID: "42", X: -4, Y: 37}, "move requested: \"42\" to -4,37\n"},
+		{"missing ID", []string{"--id", "44", "--x", "-4", "--y", "080"}, true, window.Info{}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr := &moveRecordingManager{Manager: pftest.Manager{Lists: [][]window.Info{{
@@ -1855,8 +1856,8 @@ func TestExactX11MoveRetainsIdentityAndOptionalAxes(t *testing.T) {
 				}
 			})
 			if mgr.move.NativeID != tc.want.NativeID || mgr.move.X != tc.want.X || mgr.move.Y != tc.want.Y ||
-				(code == 0) != (tc.want.NativeID != "") {
-				t.Fatalf("code=%d out=%q err=%q move=%+v, want %+v", code, out, stderr, mgr.move, tc.want)
+				(code == 0) != (tc.want.NativeID != "") || out != tc.line {
+				t.Fatalf("code=%d out=%q err=%q move=%+v, want %+v and %q", code, out, stderr, mgr.move, tc.want, tc.line)
 			}
 		})
 	}

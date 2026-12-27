@@ -550,7 +550,7 @@ func windowCmd(
 	var mvX, mvY int
 	move := &cobra.Command{
 		Use:   "move",
-		Short: "Move a window to absolute screen coordinates",
+		Short: "Request a window move to absolute screen coordinates",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			keepX, keepY := !cmd.Flags().Changed("x"), !cmd.Flags().Changed("y")
@@ -571,7 +571,7 @@ func windowCmd(
 	var rsW, rsH int
 	resize := &cobra.Command{
 		Use:   "resize",
-		Short: "Resize a window",
+		Short: "Request a new window size",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			selection, resolve, err := canonicalWindowActionSelector(cmd)
@@ -1305,9 +1305,9 @@ func requestHostKWinClose(ctx context.Context, out io.Writer, id string, kwin *w
 
 func writeWindowChange(out io.Writer, action, id string, a, b int) error {
 	var buf [80]byte
-	verb, separator := "moved ", byte(',')
+	verb, separator := "move requested: ", byte(',')
 	if action == "resize" {
-		verb, separator = "resized ", 'x'
+		verb, separator = "resize requested: ", 'x'
 	}
 	line := strconv.AppendQuote(append(buf[:0], verb...), id)
 	return writeCLIPair(out, append(line, " to "...), a, separator, b)
