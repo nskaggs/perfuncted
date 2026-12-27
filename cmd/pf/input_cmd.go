@@ -283,6 +283,11 @@ func inputCmd(
 	}
 	cmd := &cobra.Command{Use: "pf"}
 	advanced := inputCommandGroup()
+	location := inputLocationCmd(openPF, openInputWindow, openInputWindow)
+	openAction := inputActionOpener(openPF, cfg)
+	openInputWindow = inputActionOpener(openInputWindow, cfg)
+	openInputOutput = inputActionOpener(openInputOutput, cfg)
+	openPointer = inputActionOpener(openPointer, cfg)
 	syncIf := inputCommandSync(cfg)
 
 	var mx, my, button int
@@ -454,7 +459,7 @@ func inputCmd(
 		if err != nil {
 			return err
 		}
-		pf, err := openPF(cmd.Context())
+		pf, err := openAction(cmd.Context())
 		if err != nil {
 			return err
 		}
@@ -695,7 +700,7 @@ A covering window can receive the click.`,
 		Short: "Press and hold a key",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pf, err := openPF(cmd.Context())
+			pf, err := openAction(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -715,7 +720,7 @@ A covering window can receive the click.`,
 		Short: "Release a held key",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pf, err := openPF(cmd.Context())
+			pf, err := openAction(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -744,7 +749,7 @@ A covering window can receive the click.`,
 			if err := validateCLIButton(mdButton); err != nil {
 				return err
 			}
-			pf, err := openPF(cmd.Context())
+			pf, err := openAction(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -784,7 +789,7 @@ A covering window can receive the click.`,
 			if err := validateCLIButton(muButton); err != nil {
 				return err
 			}
-			pf, err := openPF(cmd.Context())
+			pf, err := openAction(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -812,8 +817,6 @@ A covering window can receive the click.`,
 	decimalIntVar(mouseup.Flags(), &mux, "x", 0, "x coordinate (optional)")
 	decimalIntVar(mouseup.Flags(), &muy, "y", 0, "y coordinate (optional)")
 	decimalIntVar(mouseup.Flags(), &muButton, "button", 1, "button number")
-
-	location := inputLocationCmd(openPF, openInputWindow, openInputWindow)
 
 	var confirmFile bool
 	selectFile := &cobra.Command{Use: "select-file <file>", Short: "Select a local file in an existing native file picker, preserving clipboard", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -1053,6 +1056,34 @@ func inputObservationContextResult(err error) error {
 		return nil
 	}
 	return err
+}
+
+// Reject a known missing barrier before dispatch. A supported barrier still
+// has to run after the action and can fail at that point.
+func checkInputSync(pf *perfuncted.Session, requested bool) error {
+	if !requested {
+		return nil
+	}
+	if status := pf.Capability(perfuncted.CapabilityInput); status.Available && !status.Supports("sync") {
+		return fmt.Errorf("input not sent: --sync: %w", perfuncted.ErrUnsupported)
+	}
+	return nil
+}
+
+func inputActionOpener(open sessionOpener, cfg *cliConfig) sessionOpener {
+	if open == nil || cfg == nil {
+		return open
+	}
+	return func(ctx context.Context) (*perfuncted.Session, error) {
+		pf, err := open(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkInputSync(pf, cfg.sync); err != nil {
+			return nil, errors.Join(err, pf.Close()) //nolint:contextcheck // A rejected session must close even after cancellation.
+		}
+		return pf, nil
+	}
 }
 
 func inputCommandSync(cfg *cliConfig) func(context.Context, *perfuncted.Session) error {

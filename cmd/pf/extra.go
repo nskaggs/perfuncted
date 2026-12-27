@@ -1248,6 +1248,9 @@ func (s *scriptRunner) execInputPointer(toks []string) error {
 	if button < 1 || button > 3 {
 		return fmt.Errorf("unsupported mouse button %d", button)
 	}
+	if err := checkInputSync(s.pf, s.sync); err != nil {
+		return err
+	}
 	bundle := s.pf.Input().WithContext(s.ctx)
 	var err error
 	if kind == "move" {
@@ -1286,6 +1289,9 @@ func (s *scriptRunner) execInputType(toks []string) error {
 		if err := input.ValidateWorkflowKeySend(s.ctx, text); err != nil {
 			return fmt.Errorf("workflow input is not safe for interruption: %w", err)
 		}
+	}
+	if err := checkInputSync(s.pf, s.sync); err != nil {
+		return err
 	}
 	if activation != nil && (text != "" || toks[0] == "paste") {
 		// X11 acknowledges the activation request before the window

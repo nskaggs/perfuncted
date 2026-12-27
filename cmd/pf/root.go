@@ -361,7 +361,7 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 	}
 	switch {
 	case group == "scroll":
-		root.AddCommand(scrollCmd(pointerOpen, cfg))
+		root.AddCommand(scrollCmd(inputActionOpener(pointerOpen, cfg), cfg))
 	case group != "cursor" && group != "key" && isInputCommandGroup(group):
 		commands := inputCmd(inputOpen, cfg, inputWindowOpen, inputOutputOpen, inputDialogOpen, inputObserverOpen, pointerOpen)
 		for _, command := range commands.Commands() {
@@ -372,13 +372,14 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 		}
 	}
 	add("key", func() *cobra.Command {
-		return keyboardTextCmd(inputOpen, inputWindowOpen, lookup, inputCommandSync(cfg), true)
+		return keyboardTextCmd(inputActionOpener(inputOpen, cfg), inputActionOpener(inputWindowOpen, cfg), lookup, inputCommandSync(cfg), true)
 	})
 	add("type", func() *cobra.Command {
-		return keyboardTextCmd(inputOpen, inputWindowOpen, nil, inputCommandSync(cfg), false)
+		return keyboardTextCmd(inputActionOpener(inputOpen, cfg), inputActionOpener(inputWindowOpen, cfg), nil, inputCommandSync(cfg), false)
 	})
 	add("paste", func() *cobra.Command {
-		return inputPasteCmd(openRequired(openPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityClipboard), cfg)
+		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityClipboard)
+		return inputPasteCmd(inputActionOpener(open, cfg), cfg)
 	})
 	if name, ok := strings.CutPrefix(group, "window "); ok {
 		root.AddCommand(windowCmdForOperation(windowOpen, cfg, name))

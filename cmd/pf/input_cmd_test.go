@@ -1266,6 +1266,32 @@ func TestInputSmoothCLIUnknownOriginDoesNotClaimSuccess(t *testing.T) {
 	}
 }
 
+type inputWithoutSync struct{ pftest.Inputter }
+
+func (*inputWithoutSync) SupportedOperations() []string {
+	return []string{"keyboard", "pointer", "click", "scroll", "pointer-location"}
+}
+
+func TestInputSyncUnsupportedBeforeDispatch(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "actions.pf")
+	for _, action := range []string{"type hello", "click --x 4 --y 8", "paste text"} {
+		if err := os.WriteFile(script, []byte("# comment\n"+action+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{strings.Fields(action), {"run", script}} {
+			in := &inputWithoutSync{}
+			cb := &pftest.Clipboard{Text: "original"}
+			out, stderr, exit := captureRunIO(t, append(args, "--sync"), func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, nil, cb), nil }
+			})
+			if exit == 0 || out != "" || !strings.Contains(stderr, "input not sent: --sync") || len(in.Calls) != 0 || cb.Text != "original" ||
+				(args[0] == "run" && !strings.Contains(stderr, "script line 2")) {
+				t.Fatalf("%v %q: exit %d, out %q, err %q, input %v, clipboard %q", args, action, exit, out, stderr, in.Calls, cb.Text)
+			}
+		}
+	}
+}
+
 type inputSyncOnlyFailure struct {
 	*pftest.Inputter
 	syncFailure error
