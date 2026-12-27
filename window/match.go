@@ -322,14 +322,14 @@ func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 		}
 
 		key, val := tok[:separator], tok[separator+1:]
-		normalizedKey := strings.ToLower(strings.TrimSuffix(key, "~"))
+		normalizedKey := strings.ToLower(key)
 		switch normalizedKey {
-		case "title":
+		case "title", "title~":
 			if strings.TrimSpace(val) == "" {
 				return Match{}, fmt.Errorf("window: empty title selector: %w", ErrInvalidArgument)
 			}
 			field, name := &m.TitleExact, "title"
-			if strings.HasSuffix(key, "~") {
+			if normalizedKey == "title~" {
 				field, name = &m.TitleContains, "title substring"
 			}
 			if err := assignMatchText(field, val, name); err != nil {

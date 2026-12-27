@@ -995,6 +995,9 @@ func TestParseMatchSpec(t *testing.T) {
 
 func TestParseMatchSpec_Invalid(t *testing.T) {
 	tests := []string{
+		`app_id~=Editor`,
+		`class~:Terminal`,
+		`active~=true`,
 		`pid=abc`,
 		`id=abc`,
 		`state:bogus`,
