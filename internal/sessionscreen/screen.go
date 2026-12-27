@@ -345,6 +345,11 @@ func (s *state) WaitForSettle(
 	if err := s.checkAvailable("wait-stable"); err != nil {
 		return 0, err
 	}
+	// The stability check rejects empty regions. Fail before a baseline
+	// grab can expand to the full screen or the action can run.
+	if rect.Empty() {
+		return 0, s.gate.OperationError("wait-stable", find.ErrEmptyRegion)
+	}
 	s.traceAction(
 		ctx,
 		"wait-for-settle rect=%s stable=%d poll=%s",

@@ -1122,6 +1122,25 @@ func TestWaitForVisibleChange(t *testing.T) {
 	}
 }
 
+func TestWaitForSettleRejectsEmptyRegionBeforeCaptureOrAction(t *testing.T) {
+	grabs, actions := 0, 0
+	sc := &pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) {
+		grabs++
+		return image.NewRGBA(image.Rect(0, 0, 2, 2)), nil
+	}}
+	pf := pftest.New(sc, nil, nil, nil)
+	defer pf.Close()
+
+	region := image.Rect(0, 0, 2, 2).Intersect(image.Rect(3, 3, 4, 4))
+	_, err := pf.Screen().WithContext(t.Context()).WaitForSettle(region, func() error {
+		actions++
+		return errors.New("unexpected action")
+	}, 2, time.Millisecond)
+	if !errors.Is(err, find.ErrEmptyRegion) || grabs != 0 || actions != 0 {
+		t.Fatalf("error = %v, grabs = %d, actions = %d", err, grabs, actions)
+	}
+}
+
 func TestWaitForSettle(t *testing.T) {
 	img1 := image.NewRGBA(image.Rect(0, 0, 10, 10))
 	img2 := image.NewRGBA(image.Rect(0, 0, 10, 10))
