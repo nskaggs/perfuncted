@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/accessibility"
@@ -768,6 +769,39 @@ func TestWindowFindRejectsAmbiguous(t *testing.T) {
 		t.Fatalf("Find error = %v", err)
 	}
 
+}
+
+func TestWindowWaitSurvivesMultipleMatches(t *testing.T) {
+	for _, name := range []string{"window", "application"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				remaining := window.Info{NativeID: "second", Title: "Editor"}
+				manager := newHandleWindowManager(window.Info{NativeID: "first", Title: "Editor"}, remaining)
+				session := newSessionForTesting(nil, nil, manager, nil, nil)
+				defer session.Close()
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				// A readable but non-unique inventory can outlast the error budget.
+				start := time.Now()
+				change := time.AfterFunc(3*time.Second, func() {
+					manager.setWindows(true, remaining)
+				})
+				defer change.Stop()
+				match := window.Match{TitleExact: "Editor"}
+				var found *windowState
+				var err error
+				if name == "application" {
+					app := &applicationState{session: session, done: make(chan struct{})}
+					found, err = app.WaitForWindow(ctx, match)
+				} else {
+					found, err = session.windows.Wait(ctx, match, WaitEvery(time.Millisecond))
+				}
+				if err != nil || found == nil || found.ID().String() != "second" || time.Since(start) < 3*time.Second {
+					t.Fatalf("expected remaining window, got %v, %v", found, err)
+				}
+			})
+		})
+	}
 }
 
 func TestWaitUsesEventsAndPollingRecovery(t *testing.T) {

@@ -134,16 +134,12 @@ func (b *windowBundleState) Wait(
 	condition := sessionCondition(
 		"window "+match.String(),
 		func(ctx context.Context, _ *sessionCore) (bool, error) {
-			found, err := b.Find(ctx, match)
-			switch {
-			case err == nil:
-				matched = found
-				return true, nil
-			case errors.Is(err, ErrWindowNotFound):
-				return false, nil
-			default:
+			candidates, err := b.List(ctx, match)
+			if err != nil || len(candidates) != 1 {
 				return false, err
 			}
+			matched = candidates[0]
+			return true, nil
 		},
 		CapabilityWindows,
 	)
@@ -192,23 +188,11 @@ func (a *applicationState) WaitForWindow(
 			if hasPID {
 				candidates = owned
 			}
-			switch len(candidates) {
-			case 0:
+			if len(candidates) != 1 {
 				return false, nil
-			case 1:
-				matched = candidates[0]
-				return true, nil
-			default:
-				return false, a.session.windows.operationError(
-					"discover",
-					fmt.Errorf(
-						"%s matched %d application windows: %w",
-						match.String(),
-						len(candidates),
-						ErrWindowAmbiguous,
-					),
-				)
 			}
+			matched = candidates[0]
+			return true, nil
 		},
 		CapabilityWindows,
 	)
