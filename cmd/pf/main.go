@@ -277,8 +277,8 @@ func exactX11Scroll(args []string) (int, bool) {
 	if len(args) == 2 {
 		return 3, true
 	}
-	count, err := strconv.ParseInt(args[3], 0, strconv.IntSize)
-	return int(count), args[2] == "--clicks" && err == nil
+	count, err := strconv.Atoi(args[3])
+	return count, args[2] == "--clicks" && err == nil
 }
 
 func swayWaylandEnvironment() bool {

@@ -648,7 +648,7 @@ func inputCmd(
 	decimalIntVar(click.Flags(), &mx, "x", 0, "x coordinate")
 	decimalIntVar(click.Flags(), &my, "y", 0, "y coordinate")
 	decimalIntVar(click.Flags(), &button, "button", 1, "1=left 2=middle 3=right")
-	click.Flags().IntVar(&clickRepeat, "repeat", 1, "positive repeat count")
+	decimalIntVar(click.Flags(), &clickRepeat, "repeat", 1, "positive repeat count")
 	click.Flags().StringVar(&clickDelayFlag, "delay", "0", "non-negative delay between clicks")
 
 	var gesture pointerDrag
@@ -897,7 +897,7 @@ func scrollCmd(openPF sessionOpener, cfg *cliConfig) *cobra.Command {
 				return scrollPointer(cmd.Context(), openPF, cmd.OutOrStdout(), cfg, direction, clicks)
 			},
 		}
-		step.Flags().IntVar(&clicks, "clicks", 3, "number of scroll clicks")
+		decimalIntVar(step.Flags(), &clicks, "clicks", 3, "number of scroll clicks")
 		cmd.AddCommand(step)
 	}
 	return cmd

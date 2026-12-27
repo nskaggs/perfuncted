@@ -20,6 +20,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -315,6 +316,8 @@ func TestSyntheticInputExtendedCommandsAndClipboardIndependentCalls(t *testing.T
 
 		{"repeat defaults one", []string{"click", "--x", "0", "--y", "0"}, []string{"click:0,0"}, "clicked button 1"},
 		{"repeat three", []string{"click", "--x", "0", "--y", "0", "--repeat", "3"}, []string{"click:0,0", "click:0,0", "click:0,0"}, "clicked button 1"},
+		{"padded repeat", []string{"click", "--x", "0", "--y", "0", "--repeat", "010"}, slices.Repeat([]string{"click:0,0"}, 10), "clicked button 1"},
+		{"padded scroll", []string{"scroll", "up", "--clicks=010"}, []string{"scroll-up:10"}, "scrolled up 10"},
 		{"drag from explicit origin", []string{"drag", "--x1", "0", "--y1", "0", "--x2", "10", "--y2", "12"}, []string{"move:0,0", "mousedown", "move:10,12", "mouseup"}, "dragged 0,0 to 10,12"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -454,6 +457,8 @@ func TestInputCLIRejectsPartialMouseCoordinatesAndNegativeClickRepeatsBeforeAuth
 		{"mouse down only sentinel x", []string{"input", "mousedown", "--x=-1"}},
 		{"mouse up only sentinel y", []string{"input", "mouseup", "--y=-1"}},
 		{"hex coordinate", []string{"move", "--x=0x10", "--y=20"}},
+		{"hex repeat", []string{"click", "--repeat=0xa"}},
+		{"hex scroll", []string{"scroll", "up", "--clicks=0xa"}},
 		{"mouse down only y", []string{"input", "mousedown", "--y", "25"}},
 		{"mouse up only x", []string{"input", "mouseup", "--x", "15"}},
 		{"mouse up only y", []string{"input", "mouseup", "--y", "25"}},
@@ -1925,6 +1930,18 @@ func TestExactPointerActionUsesDecimalCoordinates(t *testing.T) {
 	}
 	if _, _, exact := exactPointerAction([]string{"move", "--x", "0x10", "--y", "8"}); exact {
 		t.Fatal("hex coordinates must use normal argument rejection, not direct dispatch")
+	}
+}
+
+func TestExactX11ScrollUsesDecimalClicks(t *testing.T) {
+	t.Setenv("DISPLAY", ":99")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("WAYLAND_SOCKET", "")
+	if clicks, exact := exactX11Scroll([]string{"scroll", "up", "--clicks", "010"}); !exact || clicks != 10 {
+		t.Fatalf("got %d clicks, exact=%v", clicks, exact)
+	}
+	if _, exact := exactX11Scroll([]string{"scroll", "up", "--clicks", "0xa"}); exact {
+		t.Fatal("hex counts must not enter direct dispatch")
 	}
 }
 
