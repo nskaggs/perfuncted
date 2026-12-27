@@ -2539,6 +2539,9 @@ func TestSwaySyncDistinguishesLiveClosedAndNilManager(t *testing.T) {
 	binary.LittleEndian.PutUint32(conn.readBuf.Bytes()[10:14], versionMessage)
 	live := SwayManager{conn: conn}
 	defer live.Close()
+	if !slices.Contains(live.SupportedOperations(), "sync") {
+		t.Fatal("Sway does not advertise its sync round trip to sessions")
+	}
 	if err := live.Sync(context.Background()); err != nil {
 		t.Fatalf("live sync failed: %v", err)
 	}

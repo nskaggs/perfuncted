@@ -1050,6 +1050,7 @@ func (m *SwayManager) SupportedOperations() []string {
 		"close",
 		"minimize",
 		"fullscreen",
+		"sync",
 	}
 }
 
