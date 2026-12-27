@@ -99,12 +99,12 @@ func x11OutputGestureCmd(openPF sessionOpener) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&raw, "target", "", "JSON observation from pf output targets NAME")
-	cmd.Flags().IntVar(&x, "x", 0, "X coordinate in root pixels")
-	cmd.Flags().IntVar(&y, "y", 0, "Y coordinate in root pixels")
-	cmd.Flags().IntVar(&toX, "to-x", 0, "Drag destination X in root pixels")
-	cmd.Flags().IntVar(&toY, "to-y", 0, "Drag destination Y in root pixels")
+	decimalIntVar(cmd.Flags(), &x, "x", 0, "X coordinate in root pixels")
+	decimalIntVar(cmd.Flags(), &y, "y", 0, "Y coordinate in root pixels")
+	decimalIntVar(cmd.Flags(), &toX, "to-x", 0, "Drag destination X in root pixels")
+	decimalIntVar(cmd.Flags(), &toY, "to-y", 0, "Drag destination Y in root pixels")
 	cmd.Flags().IntVar(&button, "button", 1, "Mouse button or scroll direction (4 up, 5 down, 6 left, 7 right)")
-	cmd.Flags().IntVar(&taps, "taps", 1, "Scroll steps")
+	decimalIntVar(cmd.Flags(), &taps, "taps", 1, "Scroll steps")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "Drag duration")
 	for _, flag := range []string{"target", "x", "y"} {
 		_ = cmd.MarkFlagRequired(flag)

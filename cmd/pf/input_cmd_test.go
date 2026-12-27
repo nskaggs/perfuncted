@@ -1928,6 +1928,18 @@ func TestExactPointerActionUsesDecimalCoordinates(t *testing.T) {
 	}
 }
 
+func TestX11OutputGestureUsesDecimalCoordinatesAndTaps(t *testing.T) {
+	flags := x11OutputGestureCmd(nil).Flags()
+	for _, name := range []string{"x", "y", "to-x", "to-y", "taps"} {
+		if err := flags.Set(name, "010"); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := flags.GetInt(name); err != nil || got != 10 {
+			t.Errorf("--%s 010 parsed as %d, %v", name, got, err)
+		}
+	}
+}
+
 func TestExactX11DragCoordinates(t *testing.T) {
 	t.Setenv("DISPLAY", ":99")
 	t.Setenv("WAYLAND_DISPLAY", "")
