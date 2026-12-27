@@ -507,7 +507,7 @@ func TestAccessibilityCLIScopeSessionRequiresWindowsOnlyForWindowSelectors(t *te
 
 func TestAccessibilityCLISemanticActionRejectsAmbiguity(t *testing.T) {
 	stdout, stderr, code := captureRunIO(t, []string{"a11y", "action", "--app", "Test", "--role", "button"}, openCLIWithAmbiguousAccessibility)
-	if code == 0 || stdout != "" || !strings.Contains(stderr, "ambiguous") {
+	if code == 0 || stdout != "" || !strings.Contains(stderr, "ambiguous match") {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }

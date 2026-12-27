@@ -17,7 +17,7 @@ var (
 	ErrNotFound = errors.New("accessibility: object not found")
 	// ErrAmbiguous indicates that a selector matched more than one application,
 	// window, action, or other target.
-	ErrAmbiguous = errors.New("accessibility: ambiguous application")
+	ErrAmbiguous = errors.New("accessibility: ambiguous match")
 	// ErrStaleNode indicates that a node handle belongs to an older
 	// accessibility generation and must not be reused.
 	ErrStaleNode = errors.New("accessibility: stale node")
