@@ -104,7 +104,7 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 	cmd.Flags().StringVar(&id, "id", "", "Exact Sway window ID for isolated capture")
 	cmd.Flags().BoolVar(&pixels, "include-pixels", false, "Include a base64 PNG for each frame")
 	cmd.Flags().BoolVar(&once, "once", false, "Stop sharing after one frame and fail if no frame arrives")
-	cmd.Flags().StringVar(&pngPath, "png", "", "With --once, save the PNG to a file and print frame metadata to stdout")
+	cmd.Flags().Func("png", "With --once, save the PNG to `path` and print frame metadata to stdout", screenshotPath(cmd, &pngPath))
 	cmd.Flags().DurationVar(&duration, "duration", 0, "Stop after this duration (zero runs until canceled)")
 	return cmd
 }
@@ -117,7 +117,7 @@ func validateLatestOutput(cmd *cobra.Command, duration time.Duration, pngPath st
 		return nil
 	}
 	switch {
-	case pngPath == "" || pngPath == "-":
+	case pngPath == "-":
 		return errors.New("screen latest --png requires a file path separate from stdout")
 	case !once:
 		return errors.New("screen latest --png requires --once")

@@ -37,7 +37,7 @@ func TestLatestRejectsInvalidOptionsBeforeOpening(t *testing.T) {
 		{[]string{"--portal", "monitor", "--name="}, "exactly one"},
 		{[]string{"--portal", "window", "--id", "5"}, "exactly one"},
 		{[]string{"--portal", "window", "--png", "frame.png"}, "--once"},
-		{[]string{"--portal", "window", "--once", "--png="}, "file path"},
+		{[]string{"--portal", "window", "--once", "--png="}, "path must be nonempty"},
 		{[]string{"--portal", "window", "--once", "--png", "-"}, "file path"},
 		{[]string{"--portal", "window", "--once", "--png", "frame.png", "--include-pixels"}, "--include-pixels"},
 		{[]string{"--name", "x", "--duration=-1s"}, "--duration must"},
