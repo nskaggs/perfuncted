@@ -37,7 +37,7 @@ type Match struct {
 	Maximized *bool
 	// Fullscreen matches the fullscreen state when non-nil.
 	Fullscreen *bool
-	// VisibleOnly excludes minimized windows.
+	// VisibleOnly excludes minimized windows and windows reported as hidden.
 	VisibleOnly bool
 }
 
@@ -189,7 +189,7 @@ func (m Match) matches(info Info, titleContainsLower string) bool { //nolint:goc
 	if m.Fullscreen != nil && info.Fullscreen != *m.Fullscreen {
 		return false
 	}
-	if m.VisibleOnly && info.Minimized {
+	if m.VisibleOnly && (info.Minimized || info.Visibility == "hidden") {
 		return false
 	}
 	return true

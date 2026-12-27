@@ -1057,6 +1057,21 @@ func TestMatch_Matches(t *testing.T) {
 	}
 }
 
+func TestMatchVisibleOnlyRespectsReportedVisibility(t *testing.T) {
+	// Sway can hide a window on another workspace without minimizing it.
+	hidden := Info{Visibility: "hidden"}
+	visible := Match{VisibleOnly: true}
+	if visible.Matches(hidden) || CompileMatch(visible).Matches(hidden) {
+		t.Error("visible-only matched a hidden window")
+	}
+	if !(Match{Minimized: new(false)}).Matches(hidden) {
+		t.Error("a hidden window need not be minimized")
+	}
+	if !visible.Matches(Info{Visibility: "visible"}) || !visible.Matches(Info{}) {
+		t.Error("visible-only rejected a visible window or a backend without visibility data")
+	}
+}
+
 func TestApplyToplevelString(t *testing.T) {
 	encode := encodeWaylandTestString
 
