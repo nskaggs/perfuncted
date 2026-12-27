@@ -552,7 +552,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 	addScopeFlags(wait, &waitOpts)
 	addSnapshotFlags(wait, &waitOpts)
 	addQueryFlags(wait, &waitQuery, &waitAttributes)
-	wait.Flags().StringVar(&waitUntil, "until", string(perfuncted.AccessibilityWaitPresent), "state to wait for: present, absent, focused, unfocused, visible, hidden, enabled, disabled, value-changed")
+	wait.Flags().StringVar(&waitUntil, "until", string(perfuncted.AccessibilityWaitPresent), "state to wait for: present, absent, focused, unfocused, visible, hidden, enabled, disabled, value-changed, value-at-max")
 	wait.Flags().DurationVar(&waitTimeout, "timeout", 0, "maximum wait duration (required except window-scoped text presence: 5s)")
 	wait.Flags().DurationVar(&waitPoll, "poll", 0, "fallback polling interval (defaults to the session interval)")
 

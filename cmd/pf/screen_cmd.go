@@ -794,6 +794,7 @@ requires authorized KWin ScreenShot2 capture and a verifiable scale-1 frame
 on the current desktop. The frame includes decorations and excludes the
 cursor and drop shadow. Unsupported or unmapped targets fail without a
 desktop crop. Capture does not activate the window.
+On Sway, --background captures the window’s own pixels even when another window covers it.
 
 Use --metadata FILE to write capture provenance as JSON. Desktop and region
 captures require verified coordinates with this option. On scaled KWin,
