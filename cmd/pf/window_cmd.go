@@ -99,13 +99,21 @@ func windowNotFoundError(match window.Match) error {
 	return fmt.Errorf("window matching %q not found: %w", match.String(), window.ErrWindowNotFound)
 }
 
+func plainWindowField(value string) string {
+	if strings.ContainsAny(value, "\t\r\n") {
+		return strconv.Quote(value)
+	}
+	return value
+}
+
 func printWindowPlain(out io.Writer, w window.Info) error {
 	id := w.StableID()
 	if w.ID != 0 && w.Backend != "sway" {
 		id = fmt.Sprintf("0x%x", w.ID)
 	}
 	return writeCLIOutput(out, "%s\t%s\tapp_id=%s\tpid=%d\tactive=%t\tminimized=%t\tmaximized=%t\tfullscreen=%t\n",
-		id, w.Title, w.AppID, w.PID, w.Active, w.Minimized, w.Maximized, w.Fullscreen)
+		plainWindowField(id), plainWindowField(w.Title), plainWindowField(w.AppID),
+		w.PID, w.Active, w.Minimized, w.Maximized, w.Fullscreen)
 }
 
 func printWindowListPlain(out io.Writer, wins []window.Info) error {

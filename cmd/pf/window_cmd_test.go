@@ -971,6 +971,23 @@ func (w *failWindowNthWrite) Write(p []byte) (int, error) {
 	return w.sent.Write(p)
 }
 
+func TestWindowListPlainKeepsOneRowPerWindow(t *testing.T) {
+	wins := []window.Info{
+		{NativeID: "5", Title: "Notes – Édition 中文", AppID: "editor"},
+		{NativeID: "6", Title: "Project\nDraft\t2", AppID: "reports\rtool"},
+	}
+	var out bytes.Buffer
+	if err := printWindowListPlain(&out, wins); err != nil {
+		t.Fatal(err)
+	}
+	const state = "\tpid=0\tactive=false\tminimized=false\tmaximized=false\tfullscreen=false\n"
+	want := "5\tNotes – Édition 中文\tapp_id=editor" + state +
+		"6\t\"Project\\nDraft\\t2\"\tapp_id=\"reports\\rtool\"" + state
+	if out.String() != want {
+		t.Fatalf("window rows = %q, want %q", out.String(), want)
+	}
+}
+
 // A partial window listing must not continue emitting subsequent windows when
 // the output consumer disconnects. This also protects stream consumers from
 // interpreting a truncated list as complete.
