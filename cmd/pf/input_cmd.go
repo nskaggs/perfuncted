@@ -868,7 +868,7 @@ func inputCmd(
 		return writeCLIOutput(cmd.OutOrStdout(), "file chooser closed after selection: %s (not proof of cloud upload)\n", target.ID().String())
 	}}
 	addCanonicalWindowActionFlags(selectFile)
-	selectFile.Flags().BoolVar(&confirmFile, "confirm", true, "press final Enter to accept selection")
+	selectFile.Flags().BoolVar(&confirmFile, "confirm", true, "send a second Enter if the chooser stays open. The first Enter may accept the file even with --confirm=false")
 	advanced.AddCommand(selectFile, keydown, keyup, mousedown, mouseup, x11OutputGestureCmd(openPF), inputSessionCmd(openPF))
 
 	cmd.AddCommand(move, click, drag, location, scrollCmd(openPointer, cfg))
