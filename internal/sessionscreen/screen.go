@@ -319,7 +319,7 @@ func (s *state) WaitForFn(
 		return nil, err
 	}
 	s.traceAction(ctx, "wait-for-fn rect=%s poll=%s", rect, poll)
-	ctx, cancel := s.gate.BackendContext(ctx)
+	ctx, cancel := s.gate.ScreenWaitContext(ctx)
 	defer cancel()
 	img, err := find.WaitForFn(ctx, s.backend, rect, fn, poll)
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -357,7 +357,7 @@ func (s *state) WaitForSettle(
 		stable,
 		poll,
 	)
-	ctx, cancel := s.gate.BackendContext(ctx)
+	ctx, cancel := s.gate.ScreenWaitContext(ctx)
 	defer cancel()
 	before, err := s.grabHash(ctx, rect)
 	if err != nil {
@@ -493,7 +493,7 @@ func (s *state) WaitForNoChange(
 	if err := s.checkAvailable("wait-stable"); err != nil {
 		return 0, err
 	}
-	ctx, cancel := s.gate.BackendContext(ctx)
+	ctx, cancel := s.gate.ScreenWaitContext(ctx)
 	defer cancel()
 	hash, err := find.WaitForNoChange(
 		ctx,
@@ -517,7 +517,7 @@ func (s *state) WaitForNoChangeFrom(
 	if err := s.checkAvailable("wait-stable"); err != nil {
 		return 0, err
 	}
-	ctx, cancel := s.gate.BackendContext(ctx)
+	ctx, cancel := s.gate.ScreenWaitContext(ctx)
 	defer cancel()
 	hash, err := find.WaitForNoChangeFrom(
 		ctx,
@@ -557,7 +557,7 @@ func (s *state) WaitForChange(
 	if err := s.checkAvailable("wait-change"); err != nil {
 		return 0, err
 	}
-	ctx, cancel := s.gate.BackendContext(ctx)
+	ctx, cancel := s.gate.ScreenWaitContext(ctx)
 	defer cancel()
 	hash, err := find.WaitForChange(
 		ctx,
@@ -580,7 +580,7 @@ func (s *state) WaitFor(
 	if err := s.checkAvailable("wait"); err != nil {
 		return 0, err
 	}
-	ctx, cancel := s.gate.BackendContext(ctx)
+	ctx, cancel := s.gate.ScreenWaitContext(ctx)
 	defer cancel()
 	hash, err := find.WaitFor(ctx, s.backend, rect, want, poll, nil)
 	return hash, s.gate.OperationError("wait", err)
@@ -596,7 +596,7 @@ func (s *state) ScanFor(
 	if err := s.checkAvailable("wait"); err != nil {
 		return find.Result{}, err
 	}
-	ctx, cancel := s.gate.BackendContext(ctx)
+	ctx, cancel := s.gate.ScreenWaitContext(ctx)
 	defer cancel()
 	result, err := find.ScanFor(ctx, s.backend, rects, wants, poll, nil)
 	return result, s.gate.OperationError("wait", err)
@@ -738,6 +738,7 @@ func (s *state) Capture(ctx context.Context, rect image.Rectangle) (screen.Captu
 // access other backends or change session identity.
 type Admission interface {
 	capability.BoundedAuthority
+	ScreenWaitContext(context.Context) (context.Context, context.CancelFunc)
 	Tracef(ctx context.Context, component, format string, args ...any)
 	AfterClose(func()) func() bool
 }

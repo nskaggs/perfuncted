@@ -70,7 +70,7 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 				return err
 			}
 			defer pf.Close()
-			h, err := pf.Screen().WithContext(ctx).WaitFor(r, want, poll)
+			h, err := pf.Screen().WithContext(ctx).WithTimeout(timeout).WaitFor(r, want, poll)
 			if err != nil {
 				return err
 			}
@@ -129,7 +129,7 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 					return err
 				}
 			}
-			h, err := pf.Screen().WithContext(ctx).WaitForChange(r, initial, poll)
+			h, err := pf.Screen().WithContext(ctx).WithTimeout(timeout).WaitForChange(r, initial, poll)
 			if err != nil {
 				return err
 			}
@@ -199,7 +199,7 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 			}
 			defer pf.Close()
 			var h uint32
-			bundle := pf.Screen().WithContext(ctx)
+			bundle := pf.Screen().WithContext(ctx).WithTimeout(timeout)
 			if fromInitial {
 				h, err = bundle.WaitForNoChangeFrom(r, initial, waitForNoChangeStableCount, poll)
 			} else {
@@ -244,7 +244,7 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 				return err
 			}
 			defer pf.Close()
-			res, err := pf.Screen().WithContext(ctx).ScanFor(rects, wants, poll)
+			res, err := pf.Screen().WithContext(ctx).WithTimeout(timeout).ScanFor(rects, wants, poll)
 			if err != nil {
 				return err
 			}
@@ -289,13 +289,13 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 			screen := pf.Screen().WithContext(ctx)
 			var h uint32
 			if vfStable > 1 {
-				h, err = screen.WaitForSettle(r, nil, vfStable, poll)
+				h, err = screen.WithTimeout(timeout).WaitForSettle(r, nil, vfStable, poll)
 			} else {
 				initial, captureErr := screen.GrabRegionHash(r)
 				if captureErr != nil {
 					return captureErr
 				}
-				h, err = screen.WaitForChange(r, initial, poll)
+				h, err = screen.WithTimeout(timeout).WaitForChange(r, initial, poll)
 			}
 			if err != nil {
 				return err

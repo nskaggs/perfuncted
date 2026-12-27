@@ -292,13 +292,36 @@ func GrabHash(ctx context.Context, sc Screenshotter, rect image.Rectangle, newHa
 	return value, err
 }
 
+var errCaptureTimeout = fmt.Errorf("find: capture: %w", context.DeadlineExceeded)
+
+// Bound the backend call, leaving the poll interval and any user predicate
+// on the wait's own deadline. A canceled wait can still report its last hash.
+func captureSample[T any](ctx context.Context, rect image.Rectangle, grab func(context.Context, image.Rectangle) (T, error)) (T, error) {
+	ctx, limit := contextutil.UnwrapScreenWait(ctx)
+	if limit == 0 {
+		return grab(ctx, rect)
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= limit {
+		return grab(ctx, rect)
+	}
+	attempt, cancel := context.WithTimeoutCause(ctx, limit, errCaptureTimeout)
+	defer cancel()
+	value, err := grab(attempt, rect)
+	// The capture may have expired before a later caller cancellation.
+	if errors.Is(context.Cause(attempt), errCaptureTimeout) {
+		var zero T
+		return zero, errCaptureTimeout
+	}
+	return value, err
+}
+
 // A successfully validated frame yields an observation even when the caller
 // has since canceled. Callers decide whether to expose it as diagnostic data.
 func grabImageHash(ctx context.Context, sc Screenshotter, rect image.Rectangle, newHash Hasher) (uint32, error) {
 	if err := contextErr(ctx); err != nil {
 		return 0, err
 	}
-	img, err := sc.Grab(ctx, rect)
+	img, err := captureSample(ctx, rect, sc.Grab)
 	if err != nil {
 		return 0, err
 	}
@@ -349,6 +372,17 @@ type Result struct {
 	Rect image.Rectangle
 }
 
+// An expired capture ends the wait without replacing its last observation.
+func waitTimeout(ctx context.Context, err error) error {
+	if canceled := contextutil.ErrorWithCause(ctx); canceled != nil {
+		return canceled
+	}
+	if errors.Is(err, errCaptureTimeout) {
+		return err
+	}
+	return nil
+}
+
 func poll(ctx context.Context, pollDur time.Duration, onCancel uint32, fn func(attempt int) (done bool, result uint32, err error)) (uint32, error) { //nolint:gocyclo
 	ctx = contextutil.Default(ctx)
 	if pollDur <= 0 {
@@ -360,7 +394,7 @@ func poll(ctx context.Context, pollDur time.Duration, onCancel uint32, fn func(a
 			}
 			done, res, err := fn(attempt)
 			if err != nil {
-				if canceled := contextutil.ErrorWithCause(ctx); canceled != nil {
+				if canceled := waitTimeout(ctx, err); canceled != nil {
 					return onCancel, canceled
 				}
 				return res, err
@@ -402,7 +436,7 @@ func poll(ctx context.Context, pollDur time.Duration, onCancel uint32, fn func(a
 		}
 		done, res, err := fn(0)
 		if err != nil {
-			if canceled := contextutil.ErrorWithCause(ctx); canceled != nil {
+			if canceled := waitTimeout(ctx, err); canceled != nil {
 				return onCancel, canceled
 			}
 			return res, err
@@ -452,7 +486,7 @@ func selectedHashBackend(sc Screenshotter, newHash Hasher) func(context.Context,
 
 func readCaptureHash(ctx context.Context, sc Screenshotter, fast func(context.Context, image.Rectangle) (uint32, error), rect image.Rectangle, newHash Hasher) (uint32, error) {
 	if fast != nil {
-		return fast(ctx, rect)
+		return captureSample(ctx, rect, fast)
 	}
 	return grabImageHash(ctx, sc, rect, newHash)
 }
@@ -477,7 +511,7 @@ func WaitFor(ctx context.Context, sc Screenshotter, rect image.Rectangle, want u
 		return false, h, nil
 	})
 	if err != nil {
-		if canceled := contextutil.ErrorWithCause(ctx); canceled != nil {
+		if canceled := waitTimeout(ctx, err); canceled != nil {
 			return h, fmt.Errorf("find: timeout waiting for hash %08x (last: %08x): %w", want, h, canceled)
 		}
 		return 0, err
@@ -505,7 +539,7 @@ func WaitForChange(ctx context.Context, sc Screenshotter, rect image.Rectangle, 
 		return false, h, nil
 	})
 	if err != nil {
-		if canceled := contextutil.ErrorWithCause(ctx); canceled != nil {
+		if canceled := waitTimeout(ctx, err); canceled != nil {
 			return h, fmt.Errorf("find: timeout waiting for change in rect %v (hash stable at %08x): %w", rect, initial, canceled)
 		}
 		return 0, err
@@ -586,7 +620,7 @@ func canonicalHashProbe(
 	return func(int) (bool, uint32, error) {
 		// The backend is already known to provide canonical hashes. Avoid
 		// repeating availability, type and marker checks on every visual poll.
-		h, err := fast(ctx, rect)
+		h, err := captureSample(ctx, rect, fast)
 		if err != nil {
 			return false, 0, err
 		}
@@ -652,7 +686,7 @@ func waitForNoChange(ctx context.Context, sc Screenshotter, rect image.Rectangle
 		return probe(attempt)
 	})
 	if err != nil {
-		if canceled := contextutil.ErrorWithCause(ctx); canceled != nil {
+		if canceled := waitTimeout(ctx, err); canceled != nil {
 			return h, fmt.Errorf("find: WaitForNoChange timeout: region still changing after %d/%d stable samples (last hash %08x): %w", streak.count, streak.stable, h, canceled)
 		}
 		return 0, err
@@ -717,7 +751,7 @@ func ScanFor(ctx context.Context, sc Screenshotter, rects []image.Rectangle, wan
 		}
 		if useBbox {
 			// Single grab covers all regions; hash sub-regions in memory.
-			img, err := sc.Grab(ctx, bbox)
+			img, err := captureSample(ctx, bbox, sc.Grab)
 			if err != nil {
 				return Result{}, err
 			}
@@ -1321,7 +1355,7 @@ func checkedColorResult(ctx context.Context, p image.Point, found bool, target c
 
 func grabPixelRegion(ctx context.Context, sc Screenshotter, rect image.Rectangle) (image.Image, image.Rectangle, int, error) {
 	if verified, ok := sc.(VerifiedTemplateScreenshotter); ok && !rect.Empty() {
-		capture, err := verified.GrabVerified(ctx, rect)
+		capture, err := captureSample(ctx, rect, verified.GrabVerified)
 		if err != nil {
 			return nil, image.Rectangle{}, 0, err
 		}
@@ -1331,7 +1365,7 @@ func grabPixelRegion(ctx context.Context, sc Screenshotter, rect image.Rectangle
 		bounds, err := searchImageBounds(capture.Image, image.Rectangle{})
 		return capture.Image, bounds, capture.PixelScale, err
 	}
-	img, err := sc.Grab(ctx, rect)
+	img, err := captureSample(ctx, rect, sc.Grab)
 	if err != nil {
 		return nil, image.Rectangle{}, 0, err
 	}
@@ -1410,6 +1444,7 @@ func WaitForFn(ctx context.Context, sc Screenshotter, rect image.Rectangle, fn f
 		return nil, fmt.Errorf("find: WaitForFn: nil predicate")
 	}
 	var foundImg image.Image
+	predicateCtx, _ := contextutil.UnwrapScreenWait(ctx)
 	_, err := poll(ctx, pollDur, 0, func(attempt int) (bool, uint32, error) {
 		img, bounds, _, err := grabPixelRegion(ctx, sc, rect)
 		if err != nil {
@@ -1427,7 +1462,7 @@ func WaitForFn(ctx context.Context, sc Screenshotter, rect image.Rectangle, fn f
 		if err := ctx.Err(); err != nil {
 			return false, 0, err
 		}
-		if fn(ctx, img) {
+		if fn(predicateCtx, img) {
 			foundImg = img
 			return true, 0, nil
 		}

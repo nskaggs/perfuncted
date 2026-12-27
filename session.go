@@ -1026,6 +1026,9 @@ func (a bundleAdmission) CheckBackend(op string, backend any) error {
 func (a bundleAdmission) BackendContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return a.base.backendContext(ctx, a.base.session.Timeouts().Medium)
 }
+func (a bundleAdmission) ScreenWaitContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return contextutil.WithScreenWait(ctx, a.base.session.Timeouts().Medium)
+}
 func (a bundleAdmission) Trace(ctx context.Context, component, op string) {
 	a.base.tracer().TraceOperation(ctx, component, op)
 }

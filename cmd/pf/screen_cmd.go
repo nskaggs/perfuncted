@@ -1152,7 +1152,7 @@ Neither predicate requires every pixel to match.`,
 				return err
 			}
 			defer pf.Close()
-			img, err := pf.Screen().WithContext(ctx).WaitForFn(r, pred, poll)
+			img, err := pf.Screen().WithContext(ctx).WithTimeout(timeout).WaitForFn(r, pred, poll)
 			if err != nil {
 				return err
 			}
@@ -1215,7 +1215,7 @@ uses a no-op action so it still works as a pure readiness probe.`,
 				return err
 			}
 			defer pf.Close()
-			h, err := pf.Screen().WithContext(ctx).WaitForSettle(r, func() error { return nil }, stable, poll)
+			h, err := pf.Screen().WithContext(ctx).WithTimeout(timeout).WaitForSettle(r, func() error { return nil }, stable, poll)
 			if err != nil {
 				return err
 			}

@@ -28,6 +28,30 @@ func WithTimeoutFallback(ctx context.Context, timeout time.Duration) (context.Co
 	return context.WithTimeout(ctx, timeout)
 }
 
+type screenWait struct {
+	context.Context //nolint:containedctx // Implements context.Context only for the duration of a screen wait.
+	limit           time.Duration
+}
+
+// WithScreenWait keeps the wait's deadline across polls and bounds each
+// capture separately when the wait can outlast a single backend call.
+func WithScreenWait(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := WithTimeoutFallback(ctx, limit)
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) > limit {
+		ctx = &screenWait{ctx, limit}
+	}
+	return ctx, cancel
+}
+
+// UnwrapScreenWait keeps the capture limit local to this wait. Predicates
+// and nested operations inherit only the original deadline and cancellation.
+func UnwrapScreenWait(ctx context.Context) (context.Context, time.Duration) {
+	if wait, ok := ctx.(*screenWait); ok {
+		return wait.Context, wait.limit
+	}
+	return ctx, 0
+}
+
 // ErrorWithCause keeps the standard cancellation/deadline category
 // while retaining a caller-supplied cancellation cause for diagnostics.
 func ErrorWithCause(ctx context.Context) error {

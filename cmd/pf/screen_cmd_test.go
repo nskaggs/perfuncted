@@ -1395,6 +1395,33 @@ func TestWindowHashAndChange(t *testing.T) {
 	}
 }
 
+func TestVisualWaitHonorsLongTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		frame := image.NewRGBA(image.Rect(0, 0, 4, 4))
+		reads := 0
+		sc := &pftest.Screenshotter{GrabFunc: func(ctx context.Context, _ image.Rectangle) (image.Image, error) {
+			reads++
+			deadline, ok := ctx.Deadline()
+			want := min(30*time.Second, 105*time.Second-time.Since(start))
+			if !ok || time.Until(deadline) != want {
+				t.Fatalf("capture %d deadline in %v, want %v", reads, time.Until(deadline), want)
+			}
+			return frame, nil
+		}}
+		cmd := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
+			return pftest.New(sc, nil, nil, nil), nil
+		})
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"wait", "stable", "--rect", "0,0,4,4", "--stable", "3", "--poll", "48s", "--timeout", "105s"})
+		err := cmd.ExecuteContext(t.Context())
+		if err != nil || out.String() != fmt.Sprintf("0x%08x\n", find.PixelHash(frame, nil)) || reads != 3 || time.Since(start) != 96*time.Second {
+			t.Fatalf("hash=%q reads=%d elapsed=%v err=%v", out.String(), reads, time.Since(start), err)
+		}
+	})
+}
+
 func TestSettleSamplesAfterChangeAtPollInterval(t *testing.T) {
 	before := pftest.SolidImage(4, 4, color.RGBA{R: 255, A: 255})
 	loading := pftest.SolidImage(4, 4, color.RGBA{G: 255, A: 255})

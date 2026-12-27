@@ -1554,6 +1554,89 @@ func TestScreenGetPixelFinalCallerRevocationDoesNotPublishSample(t *testing.T) {
 	}
 }
 
+func TestScreenWaitPredicateKeepsItsOwnCaptureTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frame := image.NewRGBA(image.Rect(0, 0, 2, 2))
+		var budgets []time.Duration
+		backend := &templateBundleScreenshotter{grabFn: func(ctx context.Context, _ image.Rectangle) (image.Image, error) {
+			deadline, _ := ctx.Deadline()
+			budgets = append(budgets, time.Until(deadline))
+			return frame, nil
+		}}
+		session := newSessionForTesting(backend, nil, nil, nil, nil)
+		defer session.Close()
+		session.config.Timeouts = TimeoutPolicy{Medium: time.Second, Long: 10 * time.Second}
+		screen := wrapSession(session).Screen()
+		_, err := screen.WaitForFn(frame.Bounds(), func(ctx context.Context, img image.Image) bool {
+			if _, err := screen.WithContext(ctx).WithTimeout(3 * time.Second).GrabRegionHash(img.Bounds()); err != nil {
+				t.Fatal(err)
+			}
+			return true
+		}, time.Second)
+		if err != nil || !slices.Equal(budgets, []time.Duration{time.Second, 3 * time.Second}) {
+			t.Fatalf("capture budgets %v, err=%v", budgets, err)
+		}
+	})
+}
+
+func TestScreenWaitCaptureTimeoutKeepsLastHash(t *testing.T) {
+	for _, cause := range []error{nil, errors.New("wait stopped")} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			frame := image.NewRGBA(image.Rect(0, 0, 2, 2))
+			last := find.PixelHash(frame, nil)
+			reads := 0
+			backend := &templateBundleScreenshotter{grabFn: func(ctx context.Context, _ image.Rectangle) (image.Image, error) {
+				reads++
+				if reads == 2 {
+					<-ctx.Done()
+					if cause != nil {
+						cancel(cause)
+					}
+					frame.SetRGBA(0, 0, color.RGBA{A: 255})
+				}
+				return frame, nil
+			}}
+			session := newSessionForTesting(backend, nil, nil, nil, nil)
+			defer session.Close()
+			session.config.Timeouts = TimeoutPolicy{Medium: time.Second, Long: 10 * time.Second}
+			got, err := wrapSession(session).Screen().WithContext(ctx).WaitFor(frame.Bounds(), 0, 0)
+			wantErr := cause
+			if wantErr == nil {
+				wantErr = context.DeadlineExceeded
+			}
+			if !errors.Is(err, wantErr) || got != last || reads != 2 {
+				t.Fatalf("hash %08x, want %08x after %d reads, err=%v, want %v", got, last, reads, err, wantErr)
+			}
+		})
+	}
+}
+
+func TestScreenWaitBoundsEachCapture(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		frame := image.NewRGBA(image.Rect(0, 0, 2, 2))
+		reads := 0
+		backend := &templateBundleScreenshotter{grabFn: func(ctx context.Context, _ image.Rectangle) (image.Image, error) {
+			reads++
+			if reads == 2 {
+				<-ctx.Done()
+			}
+			return frame, nil
+		}}
+		session := newSessionForTesting(backend, nil, nil, nil, nil)
+		defer session.Close()
+		session.config.Timeouts = TimeoutPolicy{Medium: time.Second, Long: 10 * time.Second}
+		got, err := wrapSession(session).Screen().WaitForFn(frame.Bounds(), func(context.Context, image.Image) bool {
+			return reads == 2
+		}, 2*time.Second)
+		if got != nil || !errors.Is(err, context.DeadlineExceeded) || reads != 2 || time.Since(start) != 3*time.Second {
+			t.Fatalf("got %v, %v after %d reads in %v", got, err, reads, time.Since(start))
+		}
+	})
+}
+
 // The screen facade must withhold a matching frame if its predicate revokes
 // caller authorization, and it must preserve the predicate's own timeout
 // context rather than treating a stale matching frame as success.
