@@ -198,12 +198,17 @@ func runCmd(
   window move [--x X] [--y Y]   Set at least one coordinate.
   window resize --w W --h H
   screen hash [--rect X0,Y0,X1,Y1]
-  screenshot [--rect X0,Y0,X1,Y1] [--out PATH]
+  screenshot [--active | --rect X0,Y0,X1,Y1] [--out PATH]
   output list
   info                   Report session information as JSON.
 
+Use window select 'title=Project Notes' to target a window by exact title.
+See 'pf window find --help' for more selectors.
+
 Window actions accept --active, --id, --window, or --window-contains to
-override the selected target for one command. Other standalone forms require a separate pf invocation.
+override the selected target for one command. Use screenshot --active to
+capture the focused window regardless of the selected target.
+Other standalone forms require a separate pf invocation.
 
 Use --workflow-id to expose same-user pause, resume, stop, and status controls:
 

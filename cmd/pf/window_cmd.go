@@ -606,10 +606,20 @@ func windowCmd(
 
 	var waitForPollFlag, waitForTimeoutFlag string
 	var findOne, findJSON bool
+	const matchHelp = `
+
+Supply one or more selectors. A window must match all of them.
+Use title=TEXT for an exact title or title~=TEXT for a substring.
+Both ignore case. Quote the whole selector when it contains spaces.
+You can also use app_id=NAME, class=NAME, pid=PID, id=ID, visible-only
+or a state such as minimized=false.`
 	find := &cobra.Command{
 		Use:   "find [--active] [match-spec ...]",
 		Short: "Find matching windows, or require exactly one with --one",
-		Args:  requireWindowMatch,
+		Long:  "Find matching windows, or require exactly one with --one." + matchHelp,
+		Example: `  pf window find 'title=Project Notes' --one --json
+  pf window find title~=Project visible-only`,
+		Args: requireWindowMatch,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return findAndWriteWindows(cmd.Context(), openPF, cmd.OutOrStdout(), withActiveMatch(args, cmd.Flags().Changed("active")), findOne, findJSON)
 		},
@@ -622,7 +632,10 @@ func windowCmd(
 	waitFor := &cobra.Command{
 		Use:   "wait [--active] [match-spec ...]",
 		Short: "Wait for a window to appear or all matches to disappear",
-		Args:  requireWindowMatch,
+		Long:  "Wait for exactly one match, or use --until absent to wait for no matches." + matchHelp,
+		Example: `  pf window wait title~=Project --active --timeout 5s
+  pf window wait title=Loading --until absent`,
+		Args: requireWindowMatch,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if waitUntil != "present" && waitUntil != "absent" {
 				return fmt.Errorf("--until must be present or absent")
