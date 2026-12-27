@@ -72,9 +72,12 @@ receipt also leaves delivery unknown. Do not automatically retry either.
 Operations are type (text), keydown and keyup (key), move (x, y), click
 (x, y, button), mousedown and mouseup (button), drag (x, y, toX, toY, button,
 optional durationMs), and scroll (direction, taps). Text uses literal input.
-Coordinates use the selected input backend's desktop units. A cancel request
-(target) records cancellation of a pending or running request. Its target's
-receipt reports the operation result and any error releasing session holds.
+Coordinates use the selected input backend's desktop units. Send move first
+to position the pointer for mousedown, mouseup or scroll. Input operations
+reject coordinates they do not use, leaving existing holds in place.
+
+A cancel request (target) records cancellation of a pending or running request.
+Its target's receipt reports the result and any error releasing session holds.
 Shutdown drains earlier requests and releases holds before replying. EOF
 cancels unfinished requests. Clients must read receipts as they send requests.
 At most 16 requests may be outstanding, including controls and unwritten
@@ -406,6 +409,12 @@ func completeInputSessionRequest(ctx context.Context, item *admittedInputRequest
 }
 
 func (req inputSessionRequest) validate() error { //nolint:gocyclo // Each wire operation specifies its required payload.
+	if (req.ToX != nil || req.ToY != nil) && req.Op != "drag" {
+		return errors.New("input session toX and toY require drag")
+	}
+	if (req.X != nil || req.Y != nil) && req.Op != "move" && req.Op != "click" && req.Op != "drag" {
+		return errors.New("input session x and y require move, click or drag")
+	}
 	switch req.Op {
 	case "type":
 		return nil

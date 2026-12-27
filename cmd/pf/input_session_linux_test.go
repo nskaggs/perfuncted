@@ -44,6 +44,25 @@ func TestInputSessionPredispatchRejectionPreservesHolds(t *testing.T) {
 	}
 }
 
+func TestInputSessionRejectsUnusedCoordinatesBeforeDispatch(t *testing.T) {
+	for _, req := range []inputSessionRequest{
+		{Op: "mousedown", Button: 1, X: new(520), Y: new(490)},
+		{Op: "mouseup", Button: 1, Y: new(0)},
+		{Op: "scroll", Direction: "down", Taps: 1, X: new(0)},
+		{Op: "type", Text: "a", X: new(0), Y: new(0)},
+		{Op: "click", Button: 1, X: new(10), Y: new(20), ToX: new(30)},
+		{Op: "move", X: new(10), Y: new(20), ToY: new(30)},
+	} {
+		receipt := executeInputSessionRequest(t.Context(), req, false, func(context.Context, inputSessionRequest) error {
+			t.Fatalf("dispatched %s with unused coordinates", req.Op)
+			return nil
+		})
+		if receipt.State != "not_dispatched" || receipt.Error == "" {
+			t.Errorf("%s receipt: %+v", req.Op, receipt)
+		}
+	}
+}
+
 func TestInputSessionPartialOperationOverridesPredispatchRejection(t *testing.T) {
 	req := inputSessionRequest{ID: 1, Op: "type", Text: "test"}
 	receipt := executeInputSessionRequest(t.Context(), req, false, func(ctx context.Context, _ inputSessionRequest) error {
