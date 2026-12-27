@@ -79,8 +79,9 @@ storage plus allocation overhead. The full search is scanned once.`,
 				return err
 			}
 			defer pf.Close()
+			screen := pf.Screen().WithContext(ctx).WithTimeout(timeout)
 			if all {
-				matches, matchErr := pf.Screen().WithContext(ctx).FindTemplates(rect, template, confidence, maxResults)
+				matches, matchErr := screen.FindTemplates(rect, template, confidence, maxResults)
 				if matchErr != nil {
 					return matchErr
 				}
@@ -91,7 +92,7 @@ storage plus allocation overhead. The full search is scanned once.`,
 				}
 				return nil
 			}
-			match, err := pf.Screen().WithContext(ctx).FindTemplate(rect, template, confidence)
+			match, err := screen.FindTemplate(rect, template, confidence)
 			if err != nil {
 				return err
 			}

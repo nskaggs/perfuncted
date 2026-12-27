@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -518,6 +519,46 @@ func (*commandTextRecognizer) Name() string     { return "fixture" }
 func (*commandTextRecognizer) Language() string { return "eng" }
 func (r *commandTextRecognizer) Recognize(context.Context, image.Image) ([]find.OCRWord, error) {
 	return r.words, nil
+}
+
+func TestFindCommandsHonorLongCaptureTimeout(t *testing.T) {
+	frame := pftest.SolidImage(2, 2, color.RGBA{R: 33, A: 255})
+	path := writeTemplatePNG(t, frame)
+	open := func(context.Context) (*perfuncted.Session, error) {
+		screen := &pftest.Screenshotter{GrabFunc: func(ctx context.Context, _ image.Rectangle) (image.Image, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(31 * time.Second):
+				return frame, nil
+			}
+		}}
+		return pftest.New(&verifiedTemplateTestScreenshotter{Screenshotter: screen}, nil, nil, nil), nil
+	}
+	for _, mode := range []string{"image", "image --all", "text"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cmd := findTemplateCmd(open)
+				args := []string{path}
+				switch mode {
+				case "image --all":
+					args = append(args, "--all")
+				case "text":
+					cmd = findTextCmd(open, func(context.Context, string, string) (find.OCRRecognizer, error) {
+						return &commandTextRecognizer{words: []find.OCRWord{{Text: "Ready", PixelRect: frame.Bounds()}}}, nil
+					})
+					args = []string{"Ready", "--provider", "tesseract"}
+				}
+				var out bytes.Buffer
+				cmd.SilenceUsage, cmd.SilenceErrors = true, true
+				cmd.SetOut(&out)
+				cmd.SetArgs(append(args, "--rect", "0,0,2,2", "--timeout", "40s"))
+				if err := cmd.ExecuteContext(t.Context()); err != nil || !strings.HasPrefix(out.String(), "match ") {
+					t.Fatalf("got %q, %v", out.String(), err)
+				}
+			})
+		})
+	}
 }
 
 func TestFindTextCLIJSONUsesExplicitProviderAndScreenCoordinates(t *testing.T) {
