@@ -383,6 +383,31 @@ func TestWindowFindAndWaitCLISyntheticStateAndTimeouts(t *testing.T) {
 	}
 }
 
+func TestWindowWaitHonorsExtendedTimeout(t *testing.T) {
+	for _, until := range []string{"present", "absent"} {
+		synctest.Test(t, func(t *testing.T) {
+			active := []window.Info{{NativeID: "editor", Title: "Editor", Active: true}}
+			before, after := []window.Info{{NativeID: "editor", Title: "Editor"}}, active
+			if until == "absent" {
+				before, after = after, before
+			}
+			mgr := &pftest.Manager{Lists: [][]window.Info{before, after}}
+			cmd := windowCmd(func(context.Context) (*perfuncted.Session, error) {
+				return pftest.New(nil, nil, mgr, nil), nil
+			}, nil)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			cmd.SetArgs([]string{"wait", "--active", "title=Editor", "--until", until, "--poll", "96s", "--timeout", "2m"})
+			start := time.Now()
+			err := cmd.ExecuteContext(t.Context())
+			if err != nil || time.Since(start) != 96*time.Second || strings.Contains(out.String(), "Editor") != (until == "present") {
+				t.Fatalf("until %s after %s: output %q, error %v", until, time.Since(start), out.String(), err)
+			}
+		})
+	}
+}
+
 func TestWindowFindOneJSON(t *testing.T) {
 	for _, count := range []int{0, 1, 2} {
 		matches := make([]window.Info, 0, count)

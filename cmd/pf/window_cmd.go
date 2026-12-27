@@ -138,7 +138,9 @@ func waitForWindowMatch(
 	if err != nil {
 		return window.Info{}, err
 	}
-	return readWindowMatch(ctx, handle, match)
+	// The handle inherits the wait timeout. Keep the final refresh on its
+	// normal query limit and within the remaining command deadline.
+	return readWindowMatch(ctx, handle.WithTimeout(0), match)
 }
 
 func waitForWindowCloseMatch(
@@ -659,10 +661,11 @@ or a state such as minimized=false.`
 				return err
 			}
 			defer pf.Close()
+			waitSession := pf.WithTimeout(timeout)
 			if waitUntil == "absent" {
-				return waitForWindowCloseMatch(ctx, pf, match, poll)
+				return waitForWindowCloseMatch(ctx, waitSession, match, poll)
 			}
-			w, err := waitForWindowMatch(ctx, pf.Windows(), match, poll)
+			w, err := waitForWindowMatch(ctx, waitSession.Windows(), match, poll)
 			if err != nil {
 				return err
 			}
