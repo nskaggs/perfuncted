@@ -364,6 +364,9 @@ func TestScreenInvalidLocalArgumentsNeverOpenDesktopSession(t *testing.T) {
 		args []string
 	}{
 		{"grab rectangle", []string{"screenshot", "--rect", "malformed"}},
+		{"empty output", []string{"screenshot", "--out", ""}},
+		{"empty repeated output", []string{"screenshot", "--out", "crop.png", "--out="}},
+		{"empty metadata before replacement", []string{"screenshot", "--metadata=", "--metadata=info.json"}},
 		{"out consumes active", []string{"screenshot", "--out", "--active"}},
 		{"repeated out consumes active", []string{"screenshot", "--out", "--active=true", "--out", "second.png"}},
 		{"out consumes region", []string{"screenshot", "--out", "--rect=1,2,6,7"}},

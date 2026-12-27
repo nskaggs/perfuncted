@@ -363,7 +363,7 @@ func TestScriptScreenCommandsUseFullCaptureWhenRegionIsOmitted(t *testing.T) {
 }
 
 func TestScriptScreenshotMissingPathStopsBeforeCapture(t *testing.T) {
-	for _, args := range []string{"--rect", "--rect=0,0,2,3 --out later.png", "--window=Editor", "--help", "--out"} {
+	for _, args := range []string{"''", "'' --out later.png", "--rect", "--rect=0,0,2,3 --out later.png", "--window=Editor", "--help", "--out"} {
 		t.Run(args, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			s, inp, _, _ := newScriptFixture(t)

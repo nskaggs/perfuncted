@@ -1379,7 +1379,7 @@ func (s *scriptRunner) grabScreen(args []string) error {
 			rect = parsed
 		case "--out":
 			i++
-			if i >= len(args) {
+			if i >= len(args) || args[i] == "" {
 				return errors.New("--out requires a value")
 			}
 			// A standalone screenshot option copied into a script must not

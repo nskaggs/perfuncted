@@ -152,7 +152,7 @@ type screenWindowSelector struct {
 }
 
 func parseScreenWindowSelector(cmd *cobra.Command, id string, pid int32, metadata string) (screenWindowSelector, bool, error) {
-	if cmd.Flags().Changed("metadata") && (metadata == "" || metadata == "-") {
+	if metadata == "-" {
 		return screenWindowSelector{}, false, fmt.Errorf("%w: --metadata requires a file path separate from stdout", perfuncted.ErrInvalidArgument)
 	}
 	changed := []string{"active", "id", "window", "window-contains", "pid"}
@@ -775,6 +775,9 @@ func refuseBinaryTerminal(w io.Writer) error {
 // otherwise hide a missing path that turned a selector into a filename.
 func screenshotPath(cmd *cobra.Command, dst *string) func(string) error {
 	return func(path string) error {
+		if path == "" {
+			return fmt.Errorf("%w: path must be nonempty", perfuncted.ErrInvalidArgument)
+		}
 		key, _, _ := strings.Cut(path, "=")
 		if key == "-h" || strings.HasPrefix(key, "--") && cmd.Flags().Lookup(key[2:]) != nil {
 			return errors.New("use ./ before a filename that matches a flag")
