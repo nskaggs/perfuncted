@@ -163,6 +163,20 @@ func TestClipboardSetStdin(t *testing.T) {
 	}
 }
 
+func TestKeyboardStdinRejectsNULBeforeOpening(t *testing.T) {
+	for _, op := range []string{"paste", "type", "key"} {
+		out, stderr, code := captureRunIOWithStdin(t, "before\x00after", []string{op, "--stdin"}, func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				t.Fatalf("%s opened a session for invalid text", op)
+				return nil, nil
+			}
+		})
+		if code == 0 || out != "" || !strings.Contains(stderr, "NUL") {
+			t.Fatalf("%s exit=%d stdout=%q stderr=%q", op, code, out, stderr)
+		}
+	}
+}
+
 func TestExplicitPasteCommand(t *testing.T) {
 	in := &pftest.Inputter{}
 	cb := &pftest.Clipboard{Text: "existing"}

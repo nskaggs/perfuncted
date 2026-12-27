@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"slices"
-	"strings"
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/clipboard"
@@ -41,9 +40,6 @@ func clipboardCmd(openPF sessionOpener) *cobra.Command {
 			value, err := readKeyboardText(cmd.Context(), cmd.InOrStdin(), args, stdin)
 			if err != nil {
 				return err
-			}
-			if strings.IndexByte(value, 0) >= 0 {
-				return errors.New("clipboard text must not contain NUL")
 			}
 			return setClipboardSelection(cmd.Context(), openPF, value)
 		},

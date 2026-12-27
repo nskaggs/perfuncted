@@ -1392,6 +1392,9 @@ func readKeyboardText(ctx context.Context, in io.Reader, args []string, stdin bo
 	if !utf8.ValidString(text) {
 		return "", fmt.Errorf("input text must be valid UTF-8")
 	}
+	if strings.IndexByte(text, 0) >= 0 {
+		return "", errors.New("input text must not contain NUL")
+	}
 	return text, nil
 }
 
