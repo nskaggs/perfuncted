@@ -387,8 +387,13 @@ func screenCmd(
 	var checksumWindow monitorWindowFlags
 	checksum := &cobra.Command{
 		Use:   "hash",
-		Short: "Print the CRC32 pixel hash of a screen region",
-		Args:  cobra.NoArgs,
+		Short: "Print the CRC32 pixel hash of the desktop, a region, or a window",
+		Long: `Print the CRC32 pixel hash of the whole desktop by default.
+
+pf wait hash, pf wait change and pf wait stable default to --rect 0,0,100,100.
+To compare hashes, pass the same --rect to both commands. To track changes
+in one window, use the same --id with pf screen hash and pf wait change.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			selector, hasWindow, err := parseScreenWindowSelector(cmd, checksumWindow.id, checksumWindow.pid, "")
 			if err != nil {

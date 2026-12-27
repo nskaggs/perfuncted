@@ -77,7 +77,7 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
 		},
 	}
-	waitFor.Flags().StringVar(&waitForRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
+	waitFor.Flags().StringVar(&waitForRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1 matching the region used by pf screen hash")
 	waitFor.Flags().StringVar(&waitForPollFlag, "poll", "50ms", "poll interval")
 	waitFor.Flags().StringVar(&waitForTimeoutFlag, "timeout", "5s", "timeout duration")
 
@@ -137,7 +137,7 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 		},
 	}
 	waitForChange.Flags().StringVar(&waitForChangeRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
-	waitForChange.Flags().StringVar(&waitForChangeHashFlag, "initial", "", "initial hash (decimal or 0xhex)")
+	waitForChange.Flags().StringVar(&waitForChangeHashFlag, "initial", "", "hash of the same region or window (decimal or 0xhex)")
 	waitForChange.Flags().BoolVar(&waitForChangeCaptureInitial, "capture-initial", false,
 		"capture current region hash and wait for it to change")
 	waitForChange.Flags().StringVar(&waitForChangePollFlag, "poll", "50ms", "poll interval")
@@ -211,7 +211,7 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
 		},
 	}
-	waitForNoChange.Flags().StringVar(&stableInitial, "initial", "", "initial hash (decimal or 0xhex)")
+	waitForNoChange.Flags().StringVar(&stableInitial, "initial", "", "hash of the same region or window (decimal or 0xhex)")
 	waitForNoChange.Flags().StringVar(&waitForNoChangeRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
 	decimalIntVar(waitForNoChange.Flags(), &waitForNoChangeStableCount, "stable", 5,
 		"consecutive identical samples required")
