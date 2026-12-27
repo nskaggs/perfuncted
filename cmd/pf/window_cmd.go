@@ -791,7 +791,7 @@ or a state such as minimized=false.`
 	closeWin := &cobra.Command{
 		Use:   "close",
 		Args:  cobra.NoArgs,
-		Short: "Close a selected window",
+		Short: "Ask the selected window to close. Use --verify to wait for it to disappear",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			selection, resolver, err := canonicalWindowActionSelector(cmd)
 			if err != nil {
@@ -825,7 +825,7 @@ or a state such as minimized=false.`
 				}
 				return writeCLIOutput(cmd.OutOrStdout(), "close verified: %s\n", selection)
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "closed: %s\n", selection)
+			return writeCLIOutput(cmd.OutOrStdout(), "close requested: %s\n", selection)
 		},
 	}
 
