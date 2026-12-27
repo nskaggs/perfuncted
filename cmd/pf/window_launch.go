@@ -145,7 +145,7 @@ func (opts *windowLaunchOptions) validate(matchSpec, executable string) error {
 			return err
 		}
 		if !hasLaunchIdentitySelector(match) {
-			return fmt.Errorf("launch: --match requires an application, class, title or PID selector")
+			return fmt.Errorf("launch: --match requires an application ID, class, title or positive PID")
 		}
 		opts.match = match
 	}
@@ -612,5 +612,6 @@ func (opts windowLaunchOptions) matchesSize(info window.Info) bool {
 }
 
 func hasLaunchIdentitySelector(match window.Match) bool {
-	return match.Class != "" || match.AppID != "" || match.TitleExact != "" || match.TitleContains != "" || match.PID != nil
+	return match.Class != "" || match.AppID != "" || match.TitleExact != "" || match.TitleContains != "" ||
+		(match.PID != nil && *match.PID > 0)
 }

@@ -156,6 +156,8 @@ func TestWindowLaunchValidatesBeforeOpeningOrStarting(t *testing.T) {
 	for _, args := range [][]string{
 		{"--match", "", "--", "dolphin"},
 		{"--match", "active", "--", "dolphin"},
+		{"--match", "pid=0", "--", "dolphin"},
+		{"--match", "pid=-1", "--", "dolphin"},
 		{"--match", "class=dolphin", "--x", "2", "--", "dolphin"},
 		{"--match", "class=dolphin", "--w", "0", "--h", "50", "--", "dolphin"},
 		{"--match", "class=dolphin", "--timeout", "0s", "--", "dolphin"},
