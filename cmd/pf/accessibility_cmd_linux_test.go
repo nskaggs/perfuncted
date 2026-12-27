@@ -43,6 +43,7 @@ func TestAccessibilityWindowAndAppSelectorsUseCorrelatedApplicationIdentity(t *t
 	}{
 		{name: "matching app", extra: []string{"--app", "Test App"}, wantOK: true},
 		{name: "matching PID", extra: []string{"--pid", "123"}, wantOK: true},
+		{name: "matching padded PID", extra: []string{"--pid", "0123"}, wantOK: true},
 		{name: "matching app and PID", extra: []string{"--app", "  test  ", "--pid", "123"}, wantOK: true},
 		{name: "wrong app", extra: []string{"--app", "Other"}},
 		{name: "wrong PID", extra: []string{"--pid", "321"}},

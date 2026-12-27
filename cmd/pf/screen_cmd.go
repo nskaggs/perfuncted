@@ -305,7 +305,7 @@ func (f *monitorWindowFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.id, "id", "", "monitor a stable window ID")
 	cmd.Flags().String("window", "", "monitor one exact case-insensitive window title")
 	cmd.Flags().String("window-contains", "", "monitor one unique case-insensitive title substring")
-	cmd.Flags().Int32Var(&f.pid, "pid", 0, "monitor one unique window owned by this PID")
+	cmd.Flags().Var((*decimalPIDValue)(&f.pid), "pid", "monitor one unique window owned by this decimal PID")
 }
 
 type windowHashSource struct{ target *perfuncted.Window }
@@ -874,7 +874,7 @@ go to stdout.`,
 	grab.Flags().StringVar(&grabWindowIDFlag, "id", "", "capture the visible screen rectangle of one stable window ID")
 	grab.Flags().String("window", "", "capture one window by exact case-insensitive title")
 	grab.Flags().String("window-contains", "", "capture one window by unique case-insensitive title substring")
-	grab.Flags().Int32Var(&grabPIDFlag, "pid", 0, "capture the visible screen rectangle of one unique window owned by this process ID")
+	grab.Flags().Var((*decimalPIDValue)(&grabPIDFlag), "pid", "capture the visible screen rectangle of one unique window owned by this decimal process ID")
 	grab.Flags().Func("metadata", "write capture provenance as JSON to a separate file `path`", screenshotPath(grab, &grabMetadataFlag))
 	grab.Flags().BoolVar(&grabBackgroundFlag, "background", false, "capture target-only pixels without activating the window")
 

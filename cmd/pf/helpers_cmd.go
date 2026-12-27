@@ -255,6 +255,21 @@ func decimalIntVar(flags *pflag.FlagSet, target *int, name string, value int, us
 	flags.Var((*decimalGeometryValue)(target), name, usage)
 }
 
+// Parse --pid like pid= in window matches. Reading padding as octal can
+// select a different process.
+type decimalPIDValue int32
+
+func (v *decimalPIDValue) String() string { return strconv.FormatInt(int64(*v), 10) }
+func (*decimalPIDValue) Type() string     { return "int32" }
+func (v *decimalPIDValue) Set(raw string) error {
+	n, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil {
+		return fmt.Errorf("must be a decimal process ID: %w", err)
+	}
+	*v = decimalPIDValue(n)
+	return nil
+}
+
 func validateCLIButton(button int) error {
 	if button < 1 || button > 3 {
 		return fmt.Errorf("unsupported mouse button %d (only 1=left,2=middle,3=right supported)", button)

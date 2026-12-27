@@ -875,7 +875,7 @@ func TestScreenGrabBackgroundUsesTargetPixmapAndReportsOcclusion(t *testing.T) {
 }
 
 func TestScreenGrabSelectsWindowByStableIDTitleAndPID(t *testing.T) {
-	first := window.Info{NativeID: "editor-one", Title: "Editor", PID: 41, X: -5, Y: 10, W: 30, H: 20}
+	first := window.Info{NativeID: "editor-one", Title: "Editor", PID: 34, X: -5, Y: 10, W: 30, H: 20}
 	second := window.Info{NativeID: "editor-two", Title: "Editor", PID: 42, Active: true, X: 50, Y: 60, W: 20, H: 15}
 	for _, tc := range []struct {
 		name     string
@@ -889,6 +889,7 @@ func TestScreenGrabSelectsWindowByStableIDTitleAndPID(t *testing.T) {
 		{name: "canonical exact title", args: []string{"screenshot", "--window", "editor", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
 		{name: "explicit substring", args: []string{"screenshot", "--window-contains", "dit", "--out", "-"}, windows: []window.Info{first}, wantRect: image.Rect(-5, 10, 25, 30)},
 		{name: "pid", args: []string{"screenshot", "--pid", "42", "--out", "-"}, windows: []window.Info{first, second}, wantRect: image.Rect(50, 60, 70, 75)},
+		{name: "padded pid selects 42 instead of 34", args: []string{"screenshot", "--pid", "042", "--out", "-"}, windows: []window.Info{first, second}, wantRect: image.Rect(50, 60, 70, 75)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			windows := tc.windows
@@ -1341,7 +1342,7 @@ func TestPointOverflowBeforeOpen(t *testing.T) {
 }
 
 func TestWindowHashAndChange(t *testing.T) {
-	first := window.Info{NativeID: "first", Title: "Editor", Active: true, X: 8, Y: 10, W: 3, H: 2}
+	first := window.Info{NativeID: "first", Title: "Editor", PID: 89, Active: true, X: 8, Y: 10, W: 3, H: 2}
 	other := window.Info{NativeID: "other", Title: "Editor", X: 20, Y: 30, W: 3, H: 2}
 	before := pftest.SolidImage(3, 2, color.RGBA{R: 11, A: 255})
 	after := pftest.SolidImage(3, 2, color.RGBA{R: 79, A: 255})
@@ -1351,6 +1352,7 @@ func TestWindowHashAndChange(t *testing.T) {
 		frames []image.Image
 	}{
 		{[]string{"screen", "hash", "--active"}, []image.Image{before}},
+		{[]string{"screen", "hash", "--pid=0089"}, []image.Image{before}},
 		{[]string{"wait", "change", "--active", "--capture-initial", "--poll", "1ms"}, []image.Image{before, before, after}},
 		{[]string{"wait", "change", "--id", "first", "--initial", hash(before), "--poll", "1ms"}, []image.Image{before, after}},
 		{[]string{"wait", "stable", "--active", "--stable", "3", "--poll", "1ms"}, []image.Image{before, before, after, after, after}},

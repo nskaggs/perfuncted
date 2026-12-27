@@ -325,7 +325,7 @@ func addJSONFlag(cmd *cobra.Command, target *bool) {
 
 func addScopeFlags(cmd *cobra.Command, opts *accessibilityCLIOptions) {
 	cmd.Flags().StringVar(&opts.appName, "app", "", "accessible application name substring")
-	cmd.Flags().Int32Var(&opts.pid, "pid", 0, "exact application process ID")
+	cmd.Flags().Var((*decimalPIDValue)(&opts.pid), "pid", "exact application process ID in decimal")
 	addActiveWindowFlag(cmd.Flags(), &opts.active)
 	cmd.Flags().StringVar(&opts.window, "window", "", "exact managed window title")
 	cmd.Flags().StringVar(&opts.windowContains, "window-contains", "", "unique managed window title substring")
