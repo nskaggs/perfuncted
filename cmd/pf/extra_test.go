@@ -1526,6 +1526,26 @@ func (c *scriptPasteClipboard) Set(ctx context.Context, text string) error {
 	return nil
 }
 
+func TestScriptEmptyInputPreservesPendingActivation(t *testing.T) {
+	for _, tc := range []struct{ script, want string }{
+		{"type ''\nkey a", "type-literal:"},
+		{"key \"\"\ntype a", "type:"},
+	} {
+		runner, in, manager, _ := newScriptFixture(t)
+		manager.Lists[0][0].PID = 100
+		if err := runner.execWindow(1, []string{"select", "title=Editor"}); err != nil {
+			t.Fatal(err)
+		}
+		runner.pendingActivation = runner.selectedWindow
+		manager.Lists[0][0].PID++
+		err := runner.run(strings.NewReader(tc.script))
+		if !errors.Is(err, perfuncted.ErrWindowIdentityChanged) || !strings.Contains(err.Error(), "script line 2:") ||
+			!reflect.DeepEqual(in.Calls, []string{tc.want}) {
+			t.Errorf("script %q: error=%v input=%v", tc.script, err, in.Calls)
+		}
+	}
+}
+
 func TestScriptPasteRevalidatesFocusAfterClipboardPublication(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

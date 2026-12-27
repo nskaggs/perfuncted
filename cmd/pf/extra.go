@@ -1264,7 +1264,6 @@ func (s *scriptRunner) execInputPointer(toks []string) error {
 //nolint:gocyclo // Keep literal versus key-sequence validation, target checks and dispatch boundaries visible together.
 func (s *scriptRunner) execInputType(toks []string) error {
 	activation := s.pendingActivation
-	s.pendingActivation = nil
 	stdin := len(toks) == 2 && toks[1] == "--stdin"
 	if stdin && s.externalLifecycle {
 		return errors.New("input --stdin is not available with workflow controls")
@@ -1290,8 +1289,9 @@ func (s *scriptRunner) execInputType(toks []string) error {
 	}
 	if activation != nil && (text != "" || toks[0] == "paste") {
 		// X11 acknowledges the activation request before the window
-		// manager moves focus. Keep the adjacent keyboard step from
-		// typing into the previously focused window.
+		// manager moves focus. Keep the check pending across empty
+		// type and key steps. Even an empty paste sends a shortcut.
+		s.pendingActivation = nil
 		ctx := contextutil.WithX11ActivationLookup(s.ctx)
 		if err := waitWindowActive(ctx, activation, defaultActivationVerifyTimeout, 2*time.Millisecond); err != nil {
 			return err
