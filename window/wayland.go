@@ -3,6 +3,7 @@ package window
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"iter"
 	"net"
@@ -225,9 +226,14 @@ func (m *WaylandWindowManager) fetchToplevels(ctx context.Context) error {
 			// protocol object used by the connection or window manager.
 			return
 		}
-		info := &Info{
-			ID:       uint64(handleID),
-			NativeID: strconv.FormatUint(uint64(handleID), 10),
+		info := &Info{}
+		if isWLR {
+			// wlroots object numbers can name different windows on another
+			// connection or after reuse. Keep the number private to this proxy.
+			info.NativeID = "wlr-" + rand.Text()
+		} else {
+			info.ID = uint64(handleID)
+			info.NativeID = strconv.FormatUint(info.ID, 10)
 		}
 		m.toplevelsMu.Lock()
 		if m.closed.Load() || aborted.Load() {

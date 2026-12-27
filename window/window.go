@@ -56,9 +56,9 @@ type Info struct {
 	SwayToplevel string `json:"-"`
 	// ID preserves the backend's numeric identifier when one exists.
 	ID uint64
-	// NativeID is the authoritative backend identifier. It is numeric text for
-	// X11, Sway, GNOME, and foreign-toplevel backends, and may be an opaque
-	// string such as a KWin UUID.
+	// NativeID is the authoritative backend identifier. It may be numeric
+	// text or an opaque string such as a KWin UUID. A wlr- identifier is
+	// valid only for the lifetime of that foreign-toplevel handle.
 	NativeID string
 	// Backend names the window system that issued the identity, when reported.
 	Backend string `json:",omitempty"`

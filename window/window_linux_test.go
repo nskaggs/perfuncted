@@ -319,7 +319,7 @@ func TestWindowRuntimeFallsBackToWaylandWhenSwayIPCUnavailable(t *testing.T) {
 		t.Fatalf("runtime selected %T, want WaylandWindowManager", manager)
 	}
 	windows, err := manager.List(ctx)
-	if err != nil || len(windows) != 1 || windows[0].ID != 77 || windows[0].Title != "Editor" {
+	if err != nil || len(windows) != 1 || windows[0].ID != 0 || windows[0].NativeID == "" || windows[0].Title != "Editor" {
 		_ = manager.Close()
 		t.Fatalf("Wayland fallback windows=%+v err=%v", windows, err)
 	}

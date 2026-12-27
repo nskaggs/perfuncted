@@ -351,13 +351,15 @@ func TestWaylandWindowManagerRealSyntheticConstructorAndToplevelDiscovery(t *tes
 					t.Fatalf("unexpected sync support for %s: %v", proto, ops)
 				}
 				windows, listErr := wm.List(ctx)
-				if listErr != nil || len(windows) != 1 || windows[0].Title != "Editor" || windows[0].ID != 77 {
+				if listErr != nil || len(windows) != 1 || windows[0].Title != "Editor" {
 					t.Fatalf("live toplevels=%+v error=%v", windows, listErr)
 				}
 				if proto == "ext" {
-					if windows[0].NativeID != "stable-editor-7" {
+					if windows[0].ID != 77 || windows[0].NativeID != "stable-editor-7" {
 						t.Fatalf("stable protocol ID lost: %+v", windows[0])
 					}
+				} else if windows[0].ID != 0 || windows[0].NativeID == "" || windows[0].NativeID == "77" {
+					t.Fatalf("wlroots published a missing or connection-local object ID: %+v", windows[0])
 				}
 				if proto == "both" && wm.wlrMgrID == 0 {
 					t.Fatalf("failed to prefer control-capable manager")
@@ -1580,13 +1582,11 @@ func TestWaylandProtocolSyntheticLifecycle(t *testing.T) {
 			if tc.wlr {
 				wm.wlrMgrVersion = 3
 			}
-			created := false
+			var manager *wl.RawProxy
 			wire.dispatchFn = func() error {
-				if created {
+				if manager != nil {
 					return nil
 				}
-				created = true
-				var manager *wl.RawProxy
 				for _, proxy := range wire.objects {
 					if p, ok := proxy.(*wl.RawProxy); ok {
 						manager = p
@@ -1612,9 +1612,10 @@ func TestWaylandProtocolSyntheticLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			wins, err := wm.List(context.Background())
-			if err != nil || len(wins) != 1 || wins[0].Title != "Editor" || wins[0].ID != 77 {
+			if err != nil || len(wins) != 1 || wins[0].Title != "Editor" || wins[0].StableID() == "" {
 				t.Fatalf("window lifecycle: %+v err=%v", wins, err)
 			}
+			oldID := wins[0].StableID()
 			p, ok := wire.objects[77].(*wl.RawProxy)
 			if !ok {
 				t.Fatalf("unexpected Wayland proxy %T", wire.objects[77])
@@ -1623,6 +1624,16 @@ func TestWaylandProtocolSyntheticLifecycle(t *testing.T) {
 			wins, err = wm.List(context.Background())
 			if err != nil || len(wins) != 0 {
 				t.Fatalf("close failed %+v err=%v", wins, err)
+			}
+			if tc.wlr {
+				manager.Dispatch(0, -1, wireWindowWords(77))
+				if err := wm.CloseWindowByID(t.Context(), oldID); !errors.Is(err, ErrWindowNotFound) || sawAnyHandleRequest(wire, 77) {
+					t.Fatalf("retired ID targeted a replacement: %v", err)
+				}
+				current := wm.toplevels[77].StableID()
+				if err := wm.CloseWindowByID(t.Context(), current); err != nil || !sawHandleRequest(wire, 77, 5) {
+					t.Fatalf("current ID failed to target its handle: %v", err)
+				}
 			}
 		})
 	}

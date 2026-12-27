@@ -62,5 +62,5 @@ func addCanonicalWindowActionFlags(cmd *cobra.Command) {
 	addActiveWindowFlag(cmd.Flags(), nil)
 	cmd.Flags().String("window", "", "unique exact case-insensitive window title")
 	cmd.Flags().String("window-contains", "", "unique case-insensitive title substring")
-	cmd.Flags().String("id", "", "stable native window ID")
+	cmd.Flags().String("id", "", "stable native window ID (use --window across commands for session-only wlr- IDs)")
 }

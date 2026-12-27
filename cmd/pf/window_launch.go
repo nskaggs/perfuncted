@@ -67,8 +67,9 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "launch [flags] -- PROGRAM [ARGS...]",
-		Short: "Launch an application, prepare its new window, and print its stable ID",
+		Short: "Launch an application, prepare its new window, and print its ID",
 		Long: "Launch an application on the current desktop and wait for exactly one new matching window. " +
+			"IDs starting with wlr- expire when the launch session closes. In later commands, use --window with a unique title. " +
 			"Existing window IDs are excluded, including windows whose titles change. " +
 			"By default, identify windows by the launched process ID; use application ID/class matching the executable name when the compositor has no PID or the launcher exits successfully. " +
 			"Use --match to override automatic selection for wrappers or applications with different window identities. " +
@@ -114,7 +115,7 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 	decimalIntVar(f, &opts.w, "w", 0, "window width (requires --h)")
 	decimalIntVar(f, &opts.h, "h", 0, "window height (requires --w)")
 	f.BoolVar(&opts.activate, "activate", false, "focus the new window after positioning")
-	f.BoolVar(&asJSON, "json", false, "return the stable ID and observed window metadata as JSON")
+	f.BoolVar(&asJSON, "json", false, "return the window ID and observed metadata as JSON")
 	return cmd
 }
 
