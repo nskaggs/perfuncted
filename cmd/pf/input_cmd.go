@@ -488,6 +488,9 @@ func inputCmd(
 		if err != nil {
 			return err
 		}
+		if info.Minimized || info.Visibility == "hidden" {
+			return fmt.Errorf("cannot click relative to hidden or minimized window %s: %w", target.ID().String(), perfuncted.ErrUnsupported)
+		}
 		space, err := pf.Input().WithContext(cmd.Context()).PointerCoordinateSpace()
 		if err != nil {
 			return fmt.Errorf("cannot safely map window coordinates to current input backend: %w (use --input-backend remote-desktop on Wayland)", err)
@@ -502,7 +505,7 @@ func inputCmd(
 		if err := syncIf(cmd.Context(), pf); err != nil {
 			return err
 		}
-		return writeCLIOutput(cmd.OutOrStdout(), "click event sent to window %s at %d,%d (backend %d,%d)\n", target.ID().String(), mx, my, px, py)
+		return writeCLIOutput(cmd.OutOrStdout(), "click dispatched at %d,%d relative to window %s (backend %d,%d)\n", mx, my, target.ID().String(), px, py)
 	}
 	clickScreen := func(cmd *cobra.Command) error {
 		if mx < 0 || my < 0 {
@@ -548,7 +551,12 @@ func inputCmd(
 	click := &cobra.Command{
 		Use:   "click",
 		Short: "Click a mouse button at coordinates or at the current pointer",
-		Args:  cobra.NoArgs,
+		Long: `Click a mouse button at coordinates or at the current pointer.
+
+Window selectors make --x and --y relative to the selected window.
+Windows reported as hidden or minimized are rejected.
+A covering window can receive the click.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			flags := cmd.Flags()
 			windowMode := flags.Changed("id") || flags.Changed("window") || flags.Changed("window-contains") || flags.Changed("active")

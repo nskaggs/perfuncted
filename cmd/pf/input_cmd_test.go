@@ -179,6 +179,9 @@ func TestInputClickWindowTitleRequiresOneCurrentTargetAndSafeDispatch(t *testing
 	coordinateError := errors.New("synthetic coordinate metadata unavailable")
 	clickError := errors.New("synthetic click transport failure")
 	target := window.Info{NativeID: "editor-window", Title: "Editor", X: 100, Y: 200, W: 400, H: 300}
+	hidden, minimized := target, target
+	hidden.Visibility = "hidden"
+	minimized.Minimized = true
 	space := input.CoordinateSpaceInfo{Kind: input.CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1}
 	tests := []struct {
 		name        string
@@ -200,6 +203,16 @@ func TestInputClickWindowTitleRequiresOneCurrentTargetAndSafeDispatch(t *testing
 			lists:     [][]window.Info{{target, {NativeID: "another-window", Title: "Editor settings"}}},
 			wantErr:   "ambiguous",
 			wantClick: "",
+		},
+		{
+			name:    "window hidden before geometry refresh",
+			lists:   [][]window.Info{{target}, {hidden}},
+			wantErr: "hidden or minimized",
+		},
+		{
+			name:    "window minimized before geometry refresh",
+			lists:   [][]window.Info{{target}, {minimized}},
+			wantErr: "hidden or minimized",
 		},
 		{
 			name:      "window disappearance before geometry refresh refuses click",
@@ -232,14 +245,14 @@ func TestInputClickWindowTitleRequiresOneCurrentTargetAndSafeDispatch(t *testing
 				}
 			})
 			if tc.wantSuccess {
-				if code != 0 || !strings.Contains(stdout, "click event sent to window editor-window") {
+				if code != 0 || !strings.Contains(stdout, "click dispatched at 20,30 relative to window editor-window (backend 120,230)") {
 					t.Fatalf("unique title click: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 				}
 			} else {
 				if code == 0 || !strings.Contains(stderr, tc.wantErr) {
 					t.Fatalf("unsafe or failed click returned code=%d stdout=%q stderr=%q, want error containing %q", code, stdout, stderr, tc.wantErr)
 				}
-				if strings.Contains(stdout, "click event sent") {
+				if stdout != "" {
 					t.Fatalf("failed click reported success: %q", stdout)
 				}
 			}
