@@ -1443,6 +1443,30 @@ func TestScriptPointerActionsAndValidation(t *testing.T) {
 	}
 }
 
+func TestPointerStepErrorsIdentifyScriptLines(t *testing.T) {
+	steps, _ := parsePlainPointerSteps([]byte("move --x 1 --y 2\nmove --x 3 --y 4\ncursor\n"))
+	failure := errors.New("pointer failure")
+	move := func(x, y int) error { return nil }
+	read := func() (int, int, error) { return 0, 0, failure }
+	check := func(err error, prefix string) {
+		t.Helper()
+		if !errors.Is(err, failure) || !strings.HasPrefix(err.Error(), prefix) {
+			t.Errorf("got %v, want %q wrapping %v", err, prefix, failure)
+		}
+	}
+	check(writePointerSteps(t.Context(), io.Discard, steps, read, func(x, y int) error {
+		if x == 3 {
+			return failure
+		}
+		return nil
+	}, nil), "script line 2: ")
+	check(writePointerSteps(t.Context(), io.Discard, steps, read, move, nil), "script line 3: ")
+	pair := func(x, y int) (int, int, bool, error) { return x, y, true, failure }
+	check(writePointerSteps(t.Context(), io.Discard, steps, read, move, pair), "script lines 2-3: ")
+	success := func(x, y int) (int, int, bool, error) { return x, y, true, nil }
+	check(writePointerSteps(t.Context(), scriptOutputError{failure}, steps, read, move, success), "script line 3: ")
+}
+
 func TestRunInputOnlySelectsScopedOpener(t *testing.T) {
 	failure := errors.New("synthetic input-only session failure")
 	path := filepath.Join(t.TempDir(), "input.pf")

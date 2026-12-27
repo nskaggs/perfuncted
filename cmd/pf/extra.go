@@ -788,6 +788,7 @@ func runHostPointerScript(ctx context.Context, out io.Writer, count int, steps [
 
 func writePointerSteps(ctx context.Context, out io.Writer, steps []pointerStep, read func() (int, int, error), move func(int, int) error, moveAndRead func(int, int) (int, int, bool, error)) error {
 	var line [42]byte
+	// parsePlainPointerSteps accepts exactly one command per physical line.
 	for i := 0; i < len(steps); i++ {
 		if err := contextutil.ErrorWithCause(ctx); err != nil {
 			return err
@@ -796,26 +797,26 @@ func writePointerSteps(ctx context.Context, out io.Writer, steps []pointerStep, 
 		if moveAndRead != nil && !step.query && i+1 < len(steps) && steps[i+1].query {
 			x, y, handled, err := moveAndRead(step.point.X, step.point.Y)
 			if err != nil {
-				return err
+				return fmt.Errorf("script lines %d-%d: %w", i+1, i+2, err)
 			}
 			if handled {
-				if err := writePointerCoordinates(out, line[:0], x, y); err != nil {
-					return err
-				}
 				i++
+				if err := writePointerCoordinates(out, line[:0], x, y); err != nil {
+					return scriptLineError(i+1, err)
+				}
 				continue
 			}
 		}
 		if step.query {
 			x, y, err := read()
 			if err != nil {
-				return err
+				return scriptLineError(i+1, err)
 			}
 			if err := writePointerCoordinates(out, line[:0], x, y); err != nil {
-				return err
+				return scriptLineError(i+1, err)
 			}
 		} else if err := move(step.point.X, step.point.Y); err != nil {
-			return err
+			return scriptLineError(i+1, err)
 		}
 	}
 	return contextutil.ErrorWithCause(ctx)
@@ -838,9 +839,13 @@ func writePointerQueries(ctx context.Context, out io.Writer, count int, read fun
 	return contextutil.ErrorWithCause(ctx)
 }
 
+func scriptLineError(lineNo int, err error) error {
+	return fmt.Errorf("script line %d: %w", lineNo, err)
+}
+
 func (s *scriptRunner) exec(lineNo int, toks []string) error {
 	if err := s.dispatch(lineNo, toks); err != nil {
-		return fmt.Errorf("script line %d: %w", lineNo, err)
+		return scriptLineError(lineNo, err)
 	}
 	return nil
 }
