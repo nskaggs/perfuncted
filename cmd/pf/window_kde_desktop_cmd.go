@@ -195,8 +195,8 @@ func writeActiveWindowInfo(ctx context.Context, openPF sessionOpener, out io.Wri
 		return err
 	}
 	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
-	active := true
-	handles, err := pf.Windows().WithContext(ctx).List(window.Match{Active: &active}) //nolint:contextcheck // The scoped handle already binds the caller context.
+	match := windowListMatch(true)
+	handles, err := pf.Windows().WithContext(ctx).List(match) //nolint:contextcheck // The scoped handle already binds the caller context.
 	if err != nil {
 		return err
 	}
@@ -211,7 +211,7 @@ func writeActiveWindowInfo(ctx context.Context, openPF sessionOpener, out io.Wri
 		}
 		return newCLIJSONEncoder(out).Encode(handles[0].CachedInfo())
 	}
-	info, err := handles[0].WithContext(ctx).Info() //nolint:contextcheck // The scoped handle already binds the caller context.
+	info, err := readWindowMatch(ctx, handles[0], match)
 	if err != nil {
 		return err
 	}

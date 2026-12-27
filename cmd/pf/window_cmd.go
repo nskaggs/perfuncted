@@ -72,12 +72,27 @@ func parseWindowMatchArgs(args []string) (window.Match, error) {
 	return window.ParseMatchSpec(strings.Join(parts, " "))
 }
 
+// Discovery fixes the selected identities. Focus, title and other fields can
+// change before the refresh, so only print records that still match.
 func collectWindowMatches(
 	ctx context.Context,
 	bundle perfuncted.WindowBundle,
 	match window.Match,
+	includeGeometry bool,
 ) ([]window.Info, error) {
-	return bundle.WithContext(ctx).ListInfo(match, true) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+	wins, err := bundle.WithContext(ctx).ListInfo(match, includeGeometry) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+	if err != nil || match == (window.Match{}) {
+		return wins, err
+	}
+	return slices.DeleteFunc(wins, func(info window.Info) bool { return !match.Matches(info) }), nil
+}
+
+func readWindowMatch(ctx context.Context, target *perfuncted.Window, match window.Match) (window.Info, error) {
+	info, err := target.WithContext(ctx).Info() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+	if err == nil && !match.Matches(info) {
+		return window.Info{}, windowNotFoundError(match)
+	}
+	return info, err
 }
 
 func windowNotFoundError(match window.Match) error {
@@ -115,7 +130,7 @@ func waitForWindowMatch(
 	if err != nil {
 		return window.Info{}, err
 	}
-	return handle.WithContext(ctx).Info() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+	return readWindowMatch(ctx, handle, match)
 }
 
 func waitForWindowCloseMatch(
@@ -453,8 +468,7 @@ func writeWindowInventory(ctx context.Context, openPF sessionOpener, out io.Writ
 		return err
 	}
 	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
-	bundle := pf.Windows().WithContext(contextutil.WithKWinInventorySnapshot(ctx))
-	wins, err := bundle.ListInfo(windowListMatch(active), format == string(windowOutputJSON)) //nolint:contextcheck // The scoped handle already binds the caller context.
+	wins, err := collectWindowMatches(contextutil.WithKWinInventorySnapshot(ctx), pf.Windows(), windowListMatch(active), format == string(windowOutputJSON))
 	if err != nil {
 		return err
 	}
@@ -491,7 +505,7 @@ func writeWindowFind(ctx context.Context, bundle perfuncted.WindowBundle, out io
 		if err != nil {
 			return err
 		}
-		info, err := target.WithContext(ctx).Info() //nolint:contextcheck // The scoped handle already binds the caller context.
+		info, err := readWindowMatch(ctx, target, match)
 		if err != nil {
 			return err
 		}
@@ -500,7 +514,7 @@ func writeWindowFind(ctx context.Context, bundle perfuncted.WindowBundle, out io
 		}
 		return printWindowPlain(out, info)
 	}
-	wins, err := collectWindowMatches(ctx, bundle, match)
+	wins, err := collectWindowMatches(ctx, bundle, match, true)
 	if err != nil {
 		return err
 	}
@@ -726,11 +740,7 @@ func windowCmd(
 					return nil
 				case <-ticker.C:
 				}
-				wins, err := collectWindowMatches(
-					ctx,
-					pf.Windows(),
-					filter,
-				)
+				wins, err := collectWindowMatches(ctx, pf.Windows(), filter, true)
 				if err != nil {
 					return watchError(ctx, err)
 				}

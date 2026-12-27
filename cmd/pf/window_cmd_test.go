@@ -1385,6 +1385,37 @@ func windowSelectorTestArgs(name string) []string {
 	}
 }
 
+func TestWindowOutputRechecksMatchAfterRefresh(t *testing.T) {
+	editor := window.Info{NativeID: "first", Title: "Editor", Active: true}
+	other := window.Info{NativeID: "other", Title: "Finder"}
+	changed := []window.Info{{NativeID: "first", Title: "Preview"}, {NativeID: "other", Title: "Finder", Active: true}}
+	for _, tc := range []struct {
+		args    string
+		want    string
+		wantErr error
+	}{
+		{"active --json", "", window.ErrWindowNotFound},
+		{"find --active --one", "", window.ErrWindowNotFound},
+		{"find --active --json", "", window.ErrWindowNotFound},
+		{"wait --active", "", window.ErrWindowNotFound},
+		{"find title=Editor --one", "", window.ErrWindowNotFound},
+		{"list --active --json", "[]\n", nil},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			m := &pftest.Manager{Lists: [][]window.Info{{editor, other}, changed}}
+			cmd := windowCmd(func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, m, nil), nil }, nil)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			cmd.SetArgs(strings.Fields(tc.args))
+			err := cmd.ExecuteContext(t.Context())
+			if out.String() != tc.want || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("output %q, error %v", out.String(), err)
+			}
+		})
+	}
+}
+
 func TestWindowActiveSelector(t *testing.T) {
 	first := window.Info{NativeID: "first", Title: "Editor", Active: true}
 	other := window.Info{NativeID: "other", Title: "Editor"}

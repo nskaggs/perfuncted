@@ -881,7 +881,7 @@ func (s *scriptRunner) execWindow(
 		if len(toks) != 1 && !active {
 			return fmt.Errorf("script line %d: window list takes no arguments", lineNo)
 		}
-		wins, err := s.pf.Windows().WithContext(s.ctx).ListInfo(windowListMatch(active), false)
+		wins, err := collectWindowMatches(s.ctx, s.pf.Windows(), windowListMatch(active), false)
 		if err != nil {
 			return err
 		}
