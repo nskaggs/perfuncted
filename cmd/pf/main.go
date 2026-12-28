@@ -705,7 +705,7 @@ func runDirectDesktopCommands(ctx context.Context, args []string, openPFFactory 
 	}
 	if exactDesktopSwitch(args) {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)
-		return true, reportDirectCommandError(switchVirtualDesktop(ctx, open, os.Stdout, args[2], true))
+		return true, reportDirectCommandError(switchVirtualDesktop(ctx, open, os.Stdout, desktopDestination{id: args[2]}, true))
 	}
 	if rect, target, tolerance, exact := directX11FindColor(args); exact {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityScreen)

@@ -16,7 +16,44 @@ import (
 	"github.com/spf13/cobra"
 )
 
-//nolint:gocyclo // Registration of independent desktop subcommands contributes branches to the command factory.
+type desktopDestination struct {
+	id       string
+	position int
+}
+
+func (d *desktopDestination) bind(cmd *cobra.Command) {
+	decimalIntVar(cmd.Flags(), &d.position, "position", 0, "use the one-based position from pf desktop list instead of a desktop ID")
+	cmd.Args = func(cmd *cobra.Command, args []string) error {
+		if cmd.Flags().Changed("position") {
+			if len(args) != 0 || d.position < 1 {
+				return errors.New("use a positive --position without a desktop ID")
+			}
+			return nil
+		}
+		if err := cobra.ExactArgs(1)(cmd, args); err != nil {
+			return err
+		}
+		d.id = args[0]
+		return nil
+	}
+}
+
+func (d desktopDestination) resolve(ctx context.Context, windows perfuncted.WindowBundle) (string, error) {
+	if d.position == 0 {
+		return d.id, nil
+	}
+	desktops, err := windows.WithContext(ctx).ListDesktops() //nolint:contextcheck // Scoped window bundle.
+	if err != nil {
+		return "", err
+	}
+	for _, desktop := range desktops {
+		if desktop.Position == d.position {
+			return desktop.ID, nil
+		}
+	}
+	return "", fmt.Errorf("position %d: %w", d.position, window.ErrDesktopNotFound)
+}
+
 func desktopCmd(openPF sessionOpener) *cobra.Command {
 	root := &cobra.Command{Use: "desktop", Short: "Inspect and change compositor virtual desktops"}
 	var formatJSON bool
@@ -27,18 +64,20 @@ func desktopCmd(openPF sessionOpener) *cobra.Command {
 	}
 	addJSONFlag(list, &formatJSON)
 	var verify bool
-	switchTo := &cobra.Command{Use: "switch <desktop-id>", Short: "Switch to a virtual desktop by stable ID",
-		Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-			return switchVirtualDesktop(cmd.Context(), openPF, cmd.OutOrStdout(), args[0], verify)
+	var dest desktopDestination
+	switchTo := &cobra.Command{Use: "switch <desktop-id> | --position N", Short: "Switch to a virtual desktop by stable ID or position",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return switchVirtualDesktop(cmd.Context(), openPF, cmd.OutOrStdout(), dest, verify)
 		},
 	}
+	dest.bind(switchTo)
 	switchTo.Flags().BoolVar(&verify, "verify", true, "confirm current desktop changed")
 	root.AddCommand(list, switchTo)
 	return root
 }
 
-func switchVirtualDesktop(ctx context.Context, openPF sessionOpener, out io.Writer, id string, verify bool) error {
-	if strings.TrimSpace(id) == "" {
+func switchVirtualDesktop(ctx context.Context, openPF sessionOpener, out io.Writer, dest desktopDestination, verify bool) error {
+	if dest.position == 0 && strings.TrimSpace(dest.id) == "" {
 		return fmt.Errorf("desktop ID must not be blank")
 	}
 	pf, err := openPF(contextutil.WithVirtualDesktopStartup(ctx))
@@ -46,6 +85,10 @@ func switchVirtualDesktop(ctx context.Context, openPF sessionOpener, out io.Writ
 		return err
 	}
 	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	id, err := dest.resolve(ctx, pf.Windows())
+	if err != nil {
+		return err
+	}
 	return switchDesktopAndVerify(ctx, out, id, verify, func(opCtx context.Context) error {
 		return pf.Windows().WithContext(opCtx).SwitchDesktop(id) //nolint:contextcheck // The scoped handle already binds the caller context.
 	}, func(opCtx context.Context) ([]window.DesktopInfo, error) {
@@ -234,10 +277,11 @@ func writeCompositorCursor(cmd *cobra.Command, openPF sessionOpener) error {
 //nolint:gocyclo // Each GUI subcommand has independent validation and explicit fail-closed capability handling.
 func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 	var verifySet bool
-	setDesktop := &cobra.Command{Use: "set-desktop <desktop-id>",
+	var dest desktopDestination
+	setDesktop := &cobra.Command{Use: "set-desktop <desktop-id> | --position N",
 		Short: "Move a window to an existing virtual desktop",
-		Args:  cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-			if strings.TrimSpace(args[0]) == "" {
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if dest.position == 0 && strings.TrimSpace(dest.id) == "" {
 				return fmt.Errorf("desktop ID must not be empty")
 			}
 			selection, resolve, err := canonicalWindowActionSelector(cmd)
@@ -258,7 +302,11 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 				return err
 			}
 			id := handle.ID().String()
-			if moveErr := pf.Windows().WithContext(cmd.Context()).SetWindowDesktopByID(id, args[0]); moveErr != nil {
+			desktopID, err := dest.resolve(cmd.Context(), pf.Windows())
+			if err != nil {
+				return err
+			}
+			if moveErr := pf.Windows().WithContext(cmd.Context()).SetWindowDesktopByID(id, desktopID); moveErr != nil {
 				return moveErr
 			}
 			if verifySet {
@@ -268,7 +316,7 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 						return false, lookupErr
 					}
 					for _, d := range strings.Split(info.DesktopIDs, ",") {
-						if d == args[0] {
+						if d == desktopID {
 							return true, nil
 						}
 					}
@@ -278,9 +326,10 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 					return fmt.Errorf("window desktop assignment verification: %w", err)
 				}
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "moved window %s to desktop %s\n", id, args[0])
+			return writeCLIOutput(cmd.OutOrStdout(), "moved window %s to desktop %s\n", id, desktopID)
 		},
 	}
+	dest.bind(setDesktop)
 	addCanonicalWindowActionFlags(setDesktop)
 	setDesktop.Flags().BoolVar(&verifySet, "verify", true, "verify assigned window desktop")
 

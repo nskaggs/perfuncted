@@ -421,6 +421,7 @@ func TestKDEDesktopCLIListAndSwitchWithSyntheticBackend(t *testing.T) {
 		{"list-plain", []string{"desktop", "list"}, "1\ttrue\tdesk-alpha\tWork", "desk-alpha", "", 1},
 		{"list-json", []string{"desktop", "list", "--json"}, `"id":"desk-alpha"`, "desk-alpha", "", 1},
 		{"switch-verified", []string{"desktop", "switch", "desk-beta"}, "switched to desktop desk-beta", "desk-alpha", "desk-beta", 1},
+		{"switch-position", []string{"desktop", "switch", "--position", "2"}, "switched to desktop desk-beta", "desk-alpha", "desk-beta", 2},
 		{"switch-no-verification", []string{"desktop", "switch", "desk-beta", "--verify=false"}, "switched to desktop desk-beta", "desk-alpha", "desk-beta", 0},
 	}
 	for _, tc := range cases {
@@ -447,6 +448,9 @@ func TestKDEDesktopCLIRejectsInvalidArgumentsAndBackendFailures(t *testing.T) {
 		{"invalid-output", []string{"desktop", "list", "--output=xml"}, "unknown flag: --output", nil},
 		{"blank-id", []string{"desktop", "switch", " "}, "desktop ID must not be blank", nil},
 		{"missing-id", []string{"desktop", "switch"}, "accepts 1 arg", nil},
+		{"zero-position", []string{"desktop", "switch", "--position", "0"}, "positive --position", nil},
+		{"mixed-position", []string{"desktop", "switch", "--position", "1", "desk-beta"}, "without a desktop ID", nil},
+		{"missing-position", []string{"desktop", "switch", "--position", "3"}, "virtual desktop not found", nil},
 		{"missing-desktop", []string{"desktop", "switch", "desk-missing"}, "virtual desktop not found", nil},
 		{"list-error", []string{"desktop", "list"}, "synthetic list failure", func(m *syntheticKDEDesktopCLIManager) { m.listErr = errors.New("synthetic list failure") }},
 		{"switch-error", []string{"desktop", "switch", "desk-beta"}, "synthetic switch failure", func(m *syntheticKDEDesktopCLIManager) { m.switchErr = errors.New("synthetic switch failure") }},
@@ -526,7 +530,10 @@ type syntheticKDEWindowState struct {
 }
 
 func (m *syntheticKDEWindowState) SupportedOperations() []string {
-	return []string{"discover", "info", "active-title", "set-window-desktop", "keep-above", "keep-below", "shade-when-supported", "tile-window", "float-window"}
+	return []string{"discover", "info", "active-title", "list-desktops", "set-window-desktop", "keep-above", "keep-below", "shade-when-supported", "tile-window", "float-window"}
+}
+func (m *syntheticKDEWindowState) ListDesktops(context.Context) ([]window.DesktopInfo, error) {
+	return []window.DesktopInfo{{ID: "desk-one", Position: 1, Current: true}, {ID: "desk-two", Position: 2}}, nil
 }
 func (m *syntheticKDEWindowState) InfoByID(_ context.Context, id string) (window.Info, error) {
 	if m.readErr != nil {
@@ -612,6 +619,7 @@ func TestKDEWindowStateCommandsDispatchStableIDAndVerify(t *testing.T) {
 		{"active-tile", []string{"window", "tile", "--active", "--x=13", "--y=17"}, "tiled window uuid-a at 13,17", "tile:uuid-a"},
 		{"active-info", []string{"window", "active", "--json"}, `"NativeID":"uuid-a"`, ""},
 		{"set-desktop", []string{"window", "set-desktop", "--window-contains", "Editor", "desk-two"}, "moved window uuid-a to desktop desk-two", "desktop:uuid-a:desk-two"},
+		{"by-position", []string{"window", "set-desktop", "--active", "--position", "2"}, "moved window uuid-a to desktop desk-two", "desktop:uuid-a:desk-two"},
 		{"above", []string{"window", "keep-above", "--window-contains", "Editor", "on"}, "keep-above true: uuid-a", "above:uuid-a"},
 		{"below", []string{"window", "keep-below", "--window-contains", "Editor", "on"}, "keep-below true: uuid-a", "below:uuid-a"},
 		{"shade", []string{"window", "shade", "--window-contains", "Editor", "on"}, "shade true: uuid-a", "shade:uuid-a"},
@@ -641,6 +649,7 @@ func TestKDEWindowStateCommandFailuresDoNotClaimSuccess(t *testing.T) {
 		{"bad-below", []string{"window", "keep-below", "--window-contains", "Editor", "maybe"}, "state must be on or off", false},
 		{"bad-shade", []string{"window", "shade", "--window-contains", "Editor", "maybe"}, "shade state must be on or off", false},
 		{"blank-desktop", []string{"window", "set-desktop", "--window-contains", "Editor", " "}, "desktop ID must not be empty", false},
+		{"missing-position", []string{"window", "set-desktop", "--active", "--position", "3"}, "virtual desktop not found", false},
 		{"missing-window", []string{"window", "float", "--window-contains", "Missing"}, "window", false},
 		{"backend-tile", []string{"window", "tile", "--window-contains", "Editor", "--x=13", "--y=17"}, "synthetic mutation refused", true},
 		{"backend-float", []string{"window", "float", "--window-contains", "Editor"}, "synthetic mutation refused", true},
