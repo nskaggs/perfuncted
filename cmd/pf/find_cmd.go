@@ -355,6 +355,6 @@ func findCmd(openPF sessionOpener) *cobra.Command {
 	decimalIntVar(findColor.Flags(), &colorTolerance, "tolerance", 0, "per-channel tolerance (0-255)")
 	_ = findColor.MarkFlagRequired("rect")
 
-	cmd.AddCommand(findColor, findTemplateCmd(openPF), findTextCmd(openPF, defaultTextRecognizer))
+	cmd.AddCommand(findColor, findTemplateCmd(openPF, nil), findTextCmd(openPF, defaultTextRecognizer))
 	return cmd
 }

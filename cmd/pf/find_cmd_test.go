@@ -309,7 +309,7 @@ func TestFindImageAllCLIErrorPaths(t *testing.T) {
 	if code == 0 || out != "" {
 		t.Fatalf("all error code=%d out=%q", code, out)
 	}
-	cmd := findTemplateCmd(func(context.Context) (*perfuncted.Session, error) { return session, nil })
+	cmd := findTemplateCmd(func(context.Context) (*perfuncted.Session, error) { return session, nil }, nil)
 	cmd.SetArgs([]string{path, "--rect", "0,0,1,1", "--all"})
 	cmd.SetOut(templateFailWriter{})
 	cmd.SetErr(io.Discard)
@@ -666,7 +666,7 @@ func TestFindCommandsHonorLongCaptureTimeout(t *testing.T) {
 	for _, mode := range []string{"image", "image --all", "text"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				cmd := findTemplateCmd(open)
+				cmd := findTemplateCmd(open, nil)
 				args := []string{path}
 				switch mode {
 				case "image --all":

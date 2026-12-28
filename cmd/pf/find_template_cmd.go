@@ -23,7 +23,7 @@ const (
 )
 
 //nolint:gocyclo // Cobra validation and both output modes share a single command lifecycle.
-func findTemplateCmd(openPF sessionOpener) *cobra.Command {
+func findTemplateCmd(openPF sessionOpener, script *scriptRunner) *cobra.Command {
 	var rectFlag, imagePath string
 	var confidence float64
 	var timeoutFlag, until string
@@ -87,6 +87,14 @@ storage plus allocation overhead. The full search is scanned once.`,
 			if err != nil {
 				return err
 			}
+			if script != nil && script.checkOnly {
+				for _, path := range args {
+					if path == "" {
+						return fmt.Errorf("empty template path")
+					}
+				}
+				return nil
+			}
 			templates := make([]image.Image, len(args))
 			pixels := 0
 			for i, path := range args {
@@ -121,12 +129,17 @@ storage plus allocation overhead. The full search is scanned once.`,
 					matches, winner, err = matchImageTemplates(ctx, src, src.Bounds(), templates, confidence, maxResults)
 				}
 			} else {
-				ctx = contextutil.WithScreenVerifiedGrabStartup(ctx, rect)
-				pf, openErr := openPF(ctx)
-				if openErr != nil {
-					return openErr
+				var pf *perfuncted.Session
+				if script != nil {
+					pf = script.pf
+				} else {
+					ctx = contextutil.WithScreenVerifiedGrabStartup(ctx, rect)
+					pf, err = openPF(ctx)
+					if err != nil {
+						return err
+					}
+					defer pf.Close()
 				}
-				defer pf.Close()
 				screen := pf.Screen().WithContext(ctx).WithTimeout(timeout)
 				search := func(ctx context.Context) (bool, error) {
 					var captureErr error
@@ -161,11 +174,15 @@ storage plus allocation overhead. The full search is scanned once.`,
 				}
 				return nil
 			}
-			out, closeOutput, err := cancellableOutput(cmd.Context(), cmd.OutOrStdout())
-			if err != nil {
-				return err
+			out := cmd.OutOrStdout()
+			if script == nil {
+				var closeOutput func()
+				out, closeOutput, err = cancellableOutput(cmd.Context(), out)
+				if err != nil {
+					return err
+				}
+				defer closeOutput()
 			}
-			defer closeOutput()
 			suffix := ""
 			if winner != 0 {
 				suffix = fmt.Sprintf(" template=%d", winner)
@@ -183,9 +200,14 @@ storage plus allocation overhead. The full search is scanned once.`,
 	}
 	cmd.Flags().Float64Var(&confidence, "confidence", 0.95, "minimum similarity score (0..1)")
 	cmd.Flags().StringVar(&until, "until", "", "wait for the template to be present or absent")
+	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture and matching timeout")
+	if script != nil {
+		cmd.Flags().StringVar(&rectFlag, "rect", "", "capture region as x0,y0,x1,y1")
+		_ = cmd.MarkFlagRequired("rect")
+		return cmd
+	}
 	cmd.Flags().BoolVar(&all, "all", false, "return non-overlapping matches in score order")
 	decimalIntVar(cmd.Flags(), &maxResults, "max-results", 64, "maximum matches with --all (1..64)")
-	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture and matching timeout")
 	addFindSourceFlags(cmd, &rectFlag, &imagePath)
 	return cmd
 }

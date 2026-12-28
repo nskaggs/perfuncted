@@ -208,6 +208,7 @@ backend support or separate stdin payloads. Execution still runs line by line.
   window activate, close, minimize, maximize, fullscreen, unfullscreen, restore
   window move [--x X] [--y Y]   Set at least one coordinate.
   window resize --w W --h H
+  find image FILE... --rect X0,Y0,X1,Y1 [--confidence 0.95] [--until present|absent] [--timeout 5s]
   screen hash [--rect X0,Y0,X1,Y1]
   screenshot [--active | --rect X0,Y0,X1,Y1] [--out PATH]
   output list
@@ -217,6 +218,9 @@ Use window select 'title=Project Notes' to target a window by exact title.
 See 'pf window find --help' for more selectors.
 Window wait observes a match without changing the selected target. Use --active
 alone or with selectors to wait for keyboard focus. Focus can change afterward.
+Find image checks once unless --until is given. It prints the first matching
+template or waits silently for all to be absent. A failed search or timeout
+stops the script. --check validates syntax without reading template files.
 
 Window actions accept --active, --id, --window, or --window-contains to
 override the selected target for one command. Use screenshot --active to
@@ -905,20 +909,13 @@ func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 	if len(toks) == 0 {
 		return nil
 	}
+	// Observations cannot confirm which window will receive keyboard input.
+	// Keep an X11 activation pending until input or another action.
 	switch toks[0] {
 	case "type", "paste", "key":
 		return s.execInputType(toks)
-	}
-	s.pendingActivation = nil
-	switch toks[0] {
 	case "window":
 		return s.execWindow(lineNo, toks[1:])
-	case "drag":
-		return s.execDrag(toks[1:])
-	case "scroll":
-		return s.execScroll(toks[1:])
-	case "move", "click":
-		return s.execInputPointer(toks)
 	case "cursor":
 		if len(toks) != 1 {
 			return errors.New("cursor takes no arguments")
@@ -929,12 +926,23 @@ func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 		return s.writePointerLocation()
 	case "screenshot":
 		return s.grabScreen(toks[1:])
+	case "find":
+		return s.execFind(toks[1:])
 	case "screen":
 		return s.execScreen(toks[1:])
 	case "output":
 		return s.execOutput(toks[1:])
 	case "info":
 		return s.execInfo(toks[1:])
+	}
+	s.pendingActivation = nil
+	switch toks[0] {
+	case "drag":
+		return s.execDrag(toks[1:])
+	case "scroll":
+		return s.execScroll(toks[1:])
+	case "move", "click":
+		return s.execInputPointer(toks)
 	default:
 		return fmt.Errorf("unknown command %q", toks[0])
 	}
@@ -976,6 +984,9 @@ func (s *scriptRunner) execWindow(
 			return err
 		}
 		return writeCLIMessage(s.out, t)
+	}
+	s.pendingActivation = nil
+	switch toks[0] {
 	case "activate", "close", "minimize", "maximize", "fullscreen", "unfullscreen", "restore":
 		if s.kwinActionWorkflow && toks[0] != "activate" {
 			selector, _, _, err := parseWindowGeometryArgs(toks[1:], "", "")
@@ -1095,9 +1106,18 @@ func (s *scriptRunner) nextGeometryID(line int) string {
 	return ""
 }
 
+func parseScriptFlags(flags *pflag.FlagSet, args []string) error {
+	flags.SetOutput(io.Discard)
+	err := flags.Parse(args)
+	// Cobra treats ErrHelp as success, skipping the rest of the script.
+	if errors.Is(err, pflag.ErrHelp) {
+		return errors.New("help flags are not supported in scripts")
+	}
+	return err
+}
+
 func (s *scriptRunner) matchWindows(action string, args []string) error {
 	flags := pflag.NewFlagSet("window "+action, pflag.ContinueOnError)
-	flags.SetOutput(io.Discard)
 	addActiveWindowFlag(flags, nil)
 	var one, jsonOutput bool
 	var waitFlags windowWaitFlags
@@ -1108,7 +1128,7 @@ func (s *scriptRunner) matchWindows(action string, args []string) error {
 		flags.BoolVar(&one, "one", false, "")
 		flags.BoolVar(&jsonOutput, "json", false, "")
 	}
-	if err := flags.Parse(args); err != nil {
+	if err := parseScriptFlags(flags, args); err != nil {
 		return err
 	}
 	matches := withActiveMatch(flags.Args(), flags.Changed("active"))
@@ -1298,6 +1318,26 @@ func writePointerCoordinates(out io.Writer, line []byte, x, y int) error {
 	output := appendCLIPair(line, x, ',', y)
 	_, err := (completeCLIWriter{out}).Write(append(output, '\n'))
 	return err
+}
+
+func (s *scriptRunner) execFind(args []string) error {
+	if len(args) == 0 || args[0] != "image" {
+		return errors.New("expected find image")
+	}
+	cmd := findTemplateCmd(nil, s)
+	cmd.SetContext(s.ctx)
+	cmd.SetOut(s.out)
+	flags := cmd.Flags()
+	if err := parseScriptFlags(flags, args[1:]); err != nil {
+		return err
+	}
+	if err := cmd.ValidateArgs(flags.Args()); err != nil {
+		return err
+	}
+	if err := cmd.ValidateRequiredFlags(); err != nil {
+		return err
+	}
+	return cmd.RunE(cmd, flags.Args())
 }
 
 func (s *scriptRunner) execDrag(args []string) error {

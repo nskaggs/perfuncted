@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	diagnostic "github.com/nskaggs/perfuncted/v2/internal/diagnostic"
 	"github.com/nskaggs/perfuncted/v2/internal/workflow"
@@ -717,6 +718,63 @@ func TestScriptActiveWindowOverride(t *testing.T) {
 		if err := s.run(strings.NewReader("window close " + args)); err == nil {
 			t.Fatalf("accepted %s", args)
 		}
+	}
+}
+
+func TestScriptImageWait(t *testing.T) {
+	blank := image.NewGray(image.Rect(0, 0, 2, 2))
+	marked := image.NewGray(blank.Bounds())
+	marked.Pix[3] = 255
+	path := writeTemplatePNG(t, marked.SubImage(image.Rect(1, 1, 2, 2)))
+	line := fmt.Sprintf("find image %q --rect 0,0,2,2 --confidence 1", path)
+	t.Run("cancel during capture", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		sc := &verifiedTemplateTestScreenshotter{&pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) {
+			cancel()
+			return marked, nil
+		}}}
+		input := &pftest.Inputter{}
+		session := pftest.New(sc, input, nil, nil)
+		defer session.Close()
+		var out bytes.Buffer
+		s := scriptRunner{ctx: ctx, out: &out, pf: session}
+		err := s.run(strings.NewReader(line + " --until present\ntype early"))
+		if !errors.Is(err, context.Canceled) || out.Len() != 0 || len(input.Calls) != 0 {
+			t.Fatalf("canceled wait: %v, output %q, input %v", err, &out, input.Calls)
+		}
+	})
+	for _, tc := range []struct {
+		name    string
+		frames  []image.Image
+		script  string
+		wantErr error
+	}{
+		{"appear and disappear", []image.Image{blank, marked, marked, blank}, line + " --until present\n" + line + " --until absent", nil},
+		{"timeout", []image.Image{blank}, line + " --until present --timeout 1s", context.DeadlineExceeded},
+		{"no match", []image.Image{blank}, line, find.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				input := &pftest.Inputter{}
+				sc := &verifiedTemplateTestScreenshotter{&pftest.Screenshotter{Frames: tc.frames}}
+				session := pftest.New(sc, input, nil, nil)
+				defer session.Close()
+				var out bytes.Buffer
+				s := scriptRunner{ctx: t.Context(), out: &out, pf: session}
+				err := s.run(strings.NewReader(tc.script + "\ntype ready"))
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("got %v, want %v", err, tc.wantErr)
+				}
+				if err == nil {
+					if input.Typed() != "ready" || out.String() != "match x=1 y=1 width=1 height=1 confidence=1.000000\n" {
+						t.Fatalf("input %v, output %q", input.Calls, &out)
+					}
+				} else if len(input.Calls) != 0 || out.Len() != 0 || !strings.HasPrefix(err.Error(), "script line 1:") {
+					t.Fatalf("error %v, input %v, output %q", err, input.Calls, &out)
+				}
+			})
+		})
 	}
 }
 
@@ -1463,9 +1521,11 @@ func TestRunCheck(t *testing.T) {
 		}, nil)
 		cmd.SilenceUsage, cmd.SilenceErrors = true, true
 		cmd.SetArgs(append([]string{"--check", file}, args...))
+		cmd.SetOut(io.Discard)
 		return cmd.ExecuteContext(t.Context())
 	}
-	script := `window wait title=Missing --active
+	script := `find image 'missing template.png' alternative.png --rect 0,0,32,32 --until present
+window wait title=Missing --active
 window select --active
 window activate
 window move --x 10
@@ -1492,7 +1552,12 @@ type --stdin
 	if _, err := os.Stat(output); !os.IsNotExist(err) {
 		t.Fatalf("screenshot output: %v", err)
 	}
-	for _, line := range []string{"typo extra", "scroll down --clicks -1", "scroll left --clicks 559241", "type 'unterminated", "drag --x1 1 --y1 2 --x2 3", "window close", "window wait --active --timeout bad", "window wait --active --until absent --json", "screenshot --active --rect 1,2,3,4", "key {", "type --stdin"} {
+	for _, line := range []string{
+		"find image --help", "window wait -h", "window select --help", "window find --help",
+		"find image missing.png", "find image --rect 0,0,2,2", "find image file --rect 0,0,2,2 --until bad",
+		"find image file --rect 0,0,2,2 --all", "find image file --image other.png", "find image file --rect 0,0,2,2 --timeout bad",
+		"typo extra", "scroll down --clicks -1", "scroll left --clicks 559241", "type 'unterminated", "drag --x1 1 --y1 2 --x2 3", "window close", "window wait --active --timeout bad", "window wait --active --until absent --json", "screenshot --active --rect 1,2,3,4", "key {", "type --stdin",
+	} {
 		err := check("type first\n# comment\n"+line+"\n", "--workflow-id", "controlled")
 		if err == nil || !strings.HasPrefix(err.Error(), "script line 3: ") {
 			t.Errorf("%s: %v", line, err)
@@ -1611,6 +1676,33 @@ func (c *scriptPasteClipboard) Set(ctx context.Context, text string) error {
 	}
 	c.afterSet()
 	return nil
+}
+
+func TestScriptObservationPreservesPendingActivation(t *testing.T) {
+	frame := image.NewGray(image.Rect(0, 0, 2, 2))
+	path := writeTemplatePNG(t, frame)
+	for _, line := range []string{
+		fmt.Sprintf("find image %q --rect 0,0,2,2 --until present", path),
+		"screen hash --rect 0,0,2,2",
+		"window wait title=Editor --active",
+	} {
+		manager := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "win", Title: "Editor", PID: 100, Active: true}}}}
+		in := &pftest.Inputter{}
+		sc := &verifiedTemplateTestScreenshotter{&pftest.Screenshotter{Frames: []image.Image{frame}}}
+		session := pftest.New(sc, in, manager, nil)
+		t.Cleanup(func() { _ = session.Close() })
+		var out bytes.Buffer
+		s := scriptRunner{ctx: t.Context(), out: &out, pf: session}
+		if err := s.execWindow(1, []string{"select", "title=Editor"}); err != nil {
+			t.Fatal(err)
+		}
+		s.pendingActivation = s.selectedWindow
+		manager.Lists[0][0].PID++
+		err := s.run(strings.NewReader(line + "\ntype payload"))
+		if !errors.Is(err, perfuncted.ErrWindowIdentityChanged) || !strings.Contains(err.Error(), "script line 2:") || out.Len() == 0 || len(in.Calls) != 0 {
+			t.Errorf("%s: error=%v output=%q input=%v", line, err, &out, in.Calls)
+		}
+	}
 }
 
 func TestScriptEmptyInputPreservesPendingActivation(t *testing.T) {
