@@ -33,6 +33,8 @@ type X11Backend struct {
 	root                        xproto.Window
 	atomNetClientList           xproto.Atom
 	atomNetActiveWindow         xproto.Atom
+	atomNetWMDesktop            xproto.Atom
+	atomNetCurrentDesktop       xproto.Atom
 	atomNetFrameExtent          xproto.Atom
 	atomNetWMName               xproto.Atom
 	atomNetWMState              xproto.Atom
@@ -162,9 +164,9 @@ func (b *X11Backend) initialize(conn *x11.XgbConnection) error {
 	}
 	b.root = screen.Root
 	if b.activationOnly {
-		// Verified ID activation reads membership, PID, WM_CLASS and focus.
+		// Verified ID activation reads membership, PID, WM_CLASS, desktop and focus.
 		// WM_CLASS is a predefined atom.
-		changes, err := conn.ActivationAtoms(b.root, &b.atomNetClientList, &b.atomNetWMPID, &b.atomNetActiveWindow)
+		changes, err := conn.ActivationAtoms(b.root, &b.atomNetClientList, &b.atomNetWMPID, &b.atomNetActiveWindow, &b.atomNetWMDesktop, &b.atomNetCurrentDesktop)
 		if err != nil {
 			return err
 		}
@@ -190,6 +192,8 @@ func (b *X11Backend) initialize(conn *x11.XgbConnection) error {
 		{"_NET_WM_STATE_MAXIMIZED_VERT", &b.atomNetWMStateMaximizedVert},
 		{"_NET_WM_STATE_MAXIMIZED_HORZ", &b.atomNetWMStateMaximizedHorz},
 		{"_NET_WM_STATE_FULLSCREEN", &b.atomNetWMStateFullscreen},
+		{"_NET_WM_DESKTOP", &b.atomNetWMDesktop},
+		{"_NET_CURRENT_DESKTOP", &b.atomNetCurrentDesktop},
 	}
 	requested := atoms[:]
 	switch {
@@ -1503,10 +1507,33 @@ func (b *X11Backend) ActivateByID(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	// Openbox can ignore activation on a different desktop. Ask to visit
+	// the window's desktop first, leaving sticky windows on the current one.
+	if err := b.visitWindowDesktop(ctx, win); err != nil {
+		return err
+	}
 	// Like our managed moves, this is an explicit desktop utility request.
 	// KWin may reject a request attributed to an unfocused application.
 	data := [5]uint32{2, uint32(xproto.TimeCurrentTime)}
 	return x11MutationResult(ctx, "activate", b.conn.SendClientMessage32(b.root, win, x11ManagerMask, b.atomNetActiveWindow, data))
+}
+
+func (b *X11Backend) visitWindowDesktop(ctx context.Context, win xproto.Window) error {
+	target := b.conn.GetProperty(false, win, b.atomNetWMDesktop, xproto.AtomCardinal, 0, 1)
+	current := b.conn.GetProperty(false, b.root, b.atomNetCurrentDesktop, xproto.AtomCardinal, 0, 1)
+	read := func(cookie x11.GetPropertyCookie) (uint32, bool) {
+		r, err := cookie.Reply()
+		if err != nil || r == nil || r.Type != xproto.AtomCardinal || r.Format != 32 || r.BytesAfter != 0 || len(r.Value) != 4 {
+			return 0, false
+		}
+		return binary.LittleEndian.Uint32(r.Value), true
+	}
+	to, hasTarget := read(target)
+	from, hasCurrent := read(current)
+	if ctx.Err() != nil || !hasTarget || !hasCurrent || from == to || to == ^uint32(0) {
+		return ctx.Err()
+	}
+	return x11MutationResult(ctx, "switch desktop", b.conn.SendClientMessage32(b.root, b.root, x11ManagerMask, b.atomNetCurrentDesktop, [5]uint32{to}))
 }
 
 // MoveByID positions the outer frame of the window identified by id when

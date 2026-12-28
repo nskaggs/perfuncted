@@ -1528,6 +1528,44 @@ func TestX11ActivateUsesDesktopUtilitySource(t *testing.T) {
 	}
 }
 
+func TestX11ActivateVisitsOnlyAnotherDesktop(t *testing.T) {
+	for _, desktop := range []uint32{0, 1, ^uint32(0)} {
+		b, conn := newStubX11Backend(t, true, "target")
+		b.atomNetWMDesktop, b.atomNetCurrentDesktop = 30, 31
+		conn.GetPropertyFunc = func(_ bool, win xproto.Window, prop, kind xproto.Atom, _, _ uint32) x11.GetPropertyCookie {
+			value := uint32(1)
+			if win == 50 && prop == b.atomNetWMDesktop {
+				value = desktop
+			} else if win != b.root || prop != b.atomNetCurrentDesktop {
+				t.Fatalf("unexpected desktop read %d %d", win, prop)
+			}
+			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: kind, Format: 32, Value: binary.LittleEndian.AppendUint32(nil, value)})
+		}
+		var sent []xproto.Atom
+		conn.SendEventCheckedFunc = func(_ bool, dest xproto.Window, mask uint32, event string) x11.SendEventCookie {
+			ev, ok := xproto.ClientMessageEventNew([]byte(event)).(xproto.ClientMessageEvent)
+			if !ok {
+				t.Fatal("expected a client message")
+			}
+			if ev.Type == b.atomNetCurrentDesktop && (dest != b.root || ev.Window != b.root || mask != x11ManagerMask || ev.Data.Data32[0] != desktop) {
+				t.Fatalf("desktop request %+v", ev)
+			}
+			sent = append(sent, ev.Type)
+			return &x11.MockCheckCookie{}
+		}
+		if err := b.ActivateByID(t.Context(), "50"); err != nil {
+			t.Fatal(err)
+		}
+		want := []xproto.Atom{b.atomNetActiveWindow}
+		if desktop == 0 {
+			want = []xproto.Atom{b.atomNetCurrentDesktop, b.atomNetActiveWindow}
+		}
+		if !slices.Equal(sent, want) {
+			t.Fatalf("desktop %d: sent %v, want %v", desktop, sent, want)
+		}
+	}
+}
+
 func TestX11Backend_ActivateByID(t *testing.T) {
 	runX11ActionTest(t, "ActivateByID", func(b *X11Backend, ctx context.Context, id string) error {
 		return b.ActivateByID(ctx, id)

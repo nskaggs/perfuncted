@@ -185,13 +185,14 @@ func (c *XgbConnection) selectRootEvents(root xproto.Window) xproto.ChangeWindow
 // ActivationAtoms fences event selection with the atom replies. The caller
 // checks current focus after requesting activation, so earlier notifications
 // are unnecessary. A refused selection leaves timed verification available.
-func (c *XgbConnection) ActivationAtoms(root xproto.Window, list, pid, active *xproto.Atom) (<-chan struct{}, error) {
+func (c *XgbConnection) ActivationAtoms(root xproto.Window, list, pid, active, desktop, current *xproto.Atom) (<-chan struct{}, error) {
 	selection := c.selectRootEvents(root)
-	var ids [3]xproto.Atom
-	if err := c.InternAtoms([]string{"_NET_CLIENT_LIST", "_NET_WM_PID", "_NET_ACTIVE_WINDOW"}, ids[:]); err != nil {
+	var ids [5]xproto.Atom
+	if err := c.InternAtoms([]string{"_NET_CLIENT_LIST", "_NET_WM_PID", "_NET_ACTIVE_WINDOW", "_NET_WM_DESKTOP", "_NET_CURRENT_DESKTOP"}, ids[:]); err != nil {
 		return nil, err
 	}
 	*list, *pid, *active = ids[0], ids[1], ids[2]
+	*desktop, *current = ids[3], ids[4]
 	if selection.Check() != nil {
 		return nil, nil
 	}
