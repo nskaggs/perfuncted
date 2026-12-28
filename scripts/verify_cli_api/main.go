@@ -81,7 +81,7 @@ func methodsForType(pkg *packages.Package, typeName string) ([]string, error) {
 var manualCLIAPIMethods = map[string]map[string][]string{
 	"screen": {
 		"hash":   {"GrabFullHash", "GrabRegionHash"},
-		"latest": {"Latest", "LatestWindow", "LatestPortal"},
+		"latest": {"Latest", "LatestFocusedOutput", "LatestWindow", "LatestPortal"},
 		"pixels": {"Grab", "GetMultiplePixels"},
 	},
 	"screenshot": {"screenshot": {"Capture", "CaptureRegion", "CaptureWindow", "CaptureWindowTo", "CaptureWindowBackground", "CaptureWindowBackgroundTo"}},

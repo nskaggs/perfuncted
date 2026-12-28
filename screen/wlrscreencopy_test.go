@@ -21,6 +21,21 @@ import (
 	"time"
 )
 
+func TestFocusedOutputRequiresOneMatch(t *testing.T) {
+	outputs := []swayCaptureOutput{{Name: "left"}, {Name: "right"}}
+	if _, err := focusedOutputName(outputs); err == nil {
+		t.Fatal("accepted missing focus")
+	}
+	outputs[1].Focused = true
+	if name, err := focusedOutputName(outputs); err != nil || name != "right" {
+		t.Fatal(name, err)
+	}
+	outputs[0].Focused = true
+	if _, err := focusedOutputName(outputs); err == nil {
+		t.Fatal("accepted ambiguous focus")
+	}
+}
+
 func TestSwayOutputQueryPreservesCancellation(t *testing.T) {
 	// Both connections need the same peer PID. Only the IPC one sends data.
 	path := testutil.ShortSocketPath(t, "sway.sock")

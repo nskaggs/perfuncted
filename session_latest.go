@@ -65,6 +65,13 @@ func (h ScreenBundle) Latest(output string) (*FrameStream, error) {
 	return h.latest(output, nil, "")
 }
 
+// LatestFocusedOutput starts native image copy on the Sway output focused
+// at startup. Later focus changes do not retarget the stream. Close the
+// stream when finished.
+func (h ScreenBundle) LatestFocusedOutput() (*FrameStream, error) {
+	return h.latest("", nil, "")
+}
+
 // LatestWindow streams the selected Sway toplevel's own pixels without
 // overlapping windows or compositor decorations. The raster has no desktop
 // coordinates. Close the stream when finished.
@@ -136,7 +143,7 @@ func (h ScreenBundle) latest(output string, window *windowState, portal string) 
 
 func (h ScreenBundle) streamTarget(ctx context.Context, output string, w *windowState) (capture.StreamTarget, error) {
 	if w == nil {
-		return capture.StreamTarget{Output: output}, nil
+		return capture.StreamTarget{Output: output, FocusedOutput: output == ""}, nil
 	}
 	if err := h.state.validateWindowCaptureTarget(ctx, w, "latest window"); err != nil {
 		return capture.StreamTarget{}, err

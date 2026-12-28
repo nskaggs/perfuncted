@@ -43,6 +43,7 @@ type swayCaptureOutput struct {
 	SessionID   string `json:"-"`
 	Name        string
 	Active      bool
+	Focused     bool
 	Scale       float64
 	Transform   string
 	Rect        struct{ X, Y, Width, Height int32 }
@@ -57,6 +58,16 @@ func (o swayCaptureOutput) desktopRect() image.Rectangle {
 }
 
 func readSwayOutputs(ctx context.Context, conn *wl.Context, sock string) ([]swayCaptureOutput, error) {
+	outputs, err := readSwayOutputSnapshot(ctx, conn, sock)
+	// Focus selects a source at startup. It is not part of the layout
+	// compared at each frame or before dispatch.
+	for i := range outputs {
+		outputs[i].Focused = false
+	}
+	return outputs, err
+}
+
+func readSwayOutputSnapshot(ctx context.Context, conn *wl.Context, sock string) ([]swayCaptureOutput, error) {
 	pid, err := conn.PeerPID()
 	if err != nil {
 		return nil, err

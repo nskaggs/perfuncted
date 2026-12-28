@@ -37,7 +37,7 @@ func (w *WlrScreencopyBackend) openSwaySource(ctx context.Context, target captur
 		return w.openToplevel(ctx, target)
 	}
 	name := target.Output
-	if w.closed.Load() || w.sock == "" || name == "" {
+	if w.closed.Load() || w.sock == "" || (name == "" && !target.FocusedOutput) {
 		return nil, errCaptureMapping
 	}
 	session, err := captureGlobals.OpenContext(ctx, w.sock)
@@ -45,6 +45,16 @@ func (w *WlrScreencopyBackend) openSwaySource(ctx context.Context, target captur
 		return nil, err
 	}
 	s := &swaySource{ipc: w.swayCaptureSocket(session.Ctx), revision: session.GlobalsRevision()}
+	if target.FocusedOutput {
+		outputs, focusErr := readSwayOutputSnapshot(ctx, session.Ctx, s.ipc)
+		if focusErr == nil {
+			name, focusErr = focusedOutputName(outputs)
+		}
+		if focusErr != nil {
+			_ = session.Close()
+			return nil, focusErr
+		}
+	}
 	if watchErr := s.watchOutputs(ctx, session, name); watchErr != nil {
 		_ = session.Close()
 		_ = s.monitor.Close()
@@ -61,6 +71,22 @@ func (w *WlrScreencopyBackend) openSwaySource(ctx context.Context, target captur
 		return nil, verifyErr
 	}
 	return s, nil
+}
+
+func focusedOutputName(outputs []swayCaptureOutput) (string, error) {
+	var name string
+	for _, output := range outputs {
+		if output.Focused {
+			if name != "" {
+				return "", errors.New("screen: multiple focused Sway outputs")
+			}
+			name = output.Name
+		}
+	}
+	if name == "" {
+		return "", errors.New("screen: no focused Sway output")
+	}
+	return name, nil
 }
 
 func (s *swaySource) verifyOutput(ctx context.Context, name string) error {

@@ -29,10 +29,11 @@ type latestRecord struct {
 
 func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 	var name, id, portal, pngPath string
-	var pixels, active, once bool
+	var pixels, active, focusedOutput, once bool
 	var duration time.Duration
 	cmd := &cobra.Command{Use: "latest", Short: "Stream complete frames from Sway or the desktop chooser as NDJSON", Args: cobra.NoArgs,
-		Long: "Select a Sway output by name, an isolated Sway window by ID or focus at startup, or ask the portal to share a monitor or window. Portal and window pixels have no desktop coordinates. Image copy preserves physical pixels at fractional scales. Emits metadata until cancellation, timeout or target loss. A slow reader skips intermediate images.",
+		Long:    "Select a Sway output or isolated window at startup, or ask the portal to share a monitor or window. Later focus changes do not switch the source. Portal and window pixels have no desktop coordinates. Image copy preserves physical pixels at fractional scales. Emits metadata until cancellation, timeout or target loss. A slow reader skips intermediate images.",
+		Example: "pf screen latest --focused-output --once --png monitor.png",
 		RunE: func(cmd *cobra.Command, _ []string) (retErr error) {
 			if err := validateLatestSelector(cmd, name, id, portal); err != nil {
 				return err
@@ -69,7 +70,7 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 			start := openWindow
 			if portal != "" {
 				start = openPortal
-			} else if name != "" {
+			} else if name != "" || focusedOutput {
 				start = open
 			}
 			session, err := start(ctx)
@@ -77,7 +78,7 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 				return latestEnd(ctx, out, err, once)
 			}
 			defer func() { retErr = errors.Join(retErr, session.Close()) }()
-			stream, err := openLatestStream(session.WithContext(ctx), name, id, portal, active)
+			stream, err := openLatestStream(session.WithContext(ctx), name, id, portal, active, focusedOutput)
 			if err != nil {
 				return latestEnd(ctx, out, err, once)
 			}
@@ -100,6 +101,7 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 		}}
 	cmd.Flags().StringVar(&portal, "portal", "", "Ask the desktop chooser to share one monitor or window")
 	cmd.Flags().StringVar(&name, "name", "", "Exact compositor output name")
+	cmd.Flags().BoolVar(&focusedOutput, "focused-output", false, "Select the entire Sway monitor with keyboard focus at startup")
 	addActiveWindowFlag(cmd.Flags(), &active)
 	cmd.Flags().StringVar(&id, "id", "", "Exact Sway window ID for isolated capture")
 	cmd.Flags().BoolVar(&pixels, "include-pixels", false, "Include a base64 PNG for each frame")
@@ -127,13 +129,16 @@ func validateLatestOutput(cmd *cobra.Command, duration time.Duration, pngPath st
 	return nil
 }
 
-func openLatestStream(session *perfuncted.Session, name, id, portal string, active bool) (*perfuncted.FrameStream, error) {
+func openLatestStream(session *perfuncted.Session, name, id, portal string, active, focusedOutput bool) (*perfuncted.FrameStream, error) {
 	bundle := session.Screen()
 	if portal != "" {
 		return bundle.LatestPortal(portal)
 	}
 	if name != "" {
 		return bundle.Latest(name)
+	}
+	if focusedOutput {
+		return bundle.LatestFocusedOutput()
 	}
 	var w *perfuncted.Window
 	var err error
@@ -204,13 +209,21 @@ func writeLatest(ctx context.Context, out io.Writer, next func(context.Context) 
 func validateLatestSelector(cmd *cobra.Command, name, id, portal string) error {
 	flags := cmd.Flags()
 	count := 0
-	for _, flag := range []string{"name", "id", "active", "portal"} {
+	for _, flag := range []string{"name", "focused-output", "id", "active", "portal"} {
 		if flags.Changed(flag) {
 			count++
 		}
 	}
 	if count != 1 {
-		return errors.New("screen latest requires exactly one of --name, --id, --active or --portal")
+		return errors.New("screen latest requires exactly one of --name, --focused-output, --id, --active or --portal")
+	}
+	if flags.Changed("focused-output") {
+		if on, _ := flags.GetBool("focused-output"); !on {
+			return errors.New("--focused-output requires true")
+		}
+		if !swayWaylandEnvironment() || os.Getenv("WAYLAND_SOCKET") != "" {
+			return errors.New("screen latest --focused-output requires a Sway session with SWAYSOCK and WAYLAND_DISPLAY set and WAYLAND_SOCKET unset")
+		}
 	}
 	switch {
 	case flags.Changed("portal") && portal != "window" && portal != "monitor":

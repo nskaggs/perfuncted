@@ -823,6 +823,9 @@ cannot be combined with --rect. Window capture uses the window manager's
 reported bounds to crop the visible desktop composite, so overlapping windows
 may appear. Minimized, clipped, or geometry-unknown targets are rejected.
 
+For one Sway monitor, use pf screen latest --focused-output --once --png monitor.png
+or select a specific monitor with --name instead of --focused-output.
+
 With a window selector, --background requests target-only pixels. On X11
 this requires an already-redirected Composite pixmap. On KDE Wayland it
 requires authorized KWin ScreenShot2 capture and a verifiable scale-1 frame

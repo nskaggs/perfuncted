@@ -5,6 +5,7 @@ import "context"
 // StreamTarget selects either an output or an exact compositor-issued toplevel.
 type StreamTarget struct {
 	Output              string
+	FocusedOutput       bool
 	SessionID, Toplevel string
 }
 
