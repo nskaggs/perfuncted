@@ -1010,23 +1010,27 @@ func evaluateAccessibilityWaitState(node accessibility.Node, state Accessibility
 	case AccessibilityWaitValueAtMax:
 		return accessibilityValueAtMax(node)
 	case AccessibilityWaitValueChanged:
-		current, err := accessibilityWaitValueFor(node)
-		if err != nil {
-			return false, err
-		}
-		if *baseline == nil {
-			*baseline = &current
-			return false, nil
-		}
-		if current.kind != (*baseline).kind {
-			return false, locatorUnverifiable(fmt.Errorf("%w: accessible value interface changed during wait", accessibility.ErrIncompleteSnapshot))
-		}
-		if current.kind == "number" {
-			return current.number != (*baseline).number, nil
-		}
-		return current.text != (*baseline).text, nil
+		return accessibilityValueChanged(node, baseline)
 	}
 	return false, fmt.Errorf("perfuncted: accessibility wait: %w: unknown state %q", ErrInvalidArgument, state)
+}
+
+func accessibilityValueChanged(node accessibility.Node, baseline **accessibilityWaitValue) (bool, error) {
+	current, err := accessibilityWaitValueFor(node)
+	if err != nil {
+		return false, err
+	}
+	if *baseline == nil {
+		*baseline = &current
+		return false, nil
+	}
+	if current.kind != (*baseline).kind {
+		return false, locatorUnverifiable(fmt.Errorf("%w: accessible value interface changed during wait", accessibility.ErrIncompleteSnapshot))
+	}
+	if current.kind == "number" {
+		return current.number != (*baseline).number, nil
+	}
+	return current.text != (*baseline).text, nil
 }
 
 func accessibilityValueAtMax(node accessibility.Node) (bool, error) {

@@ -905,16 +905,18 @@ func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 	if len(toks) == 0 {
 		return nil
 	}
-	if toks[0] != "type" && toks[0] != "paste" && toks[0] != "key" {
-		s.pendingActivation = nil
+	switch toks[0] {
+	case "type", "paste", "key":
+		return s.execInputType(toks)
 	}
+	s.pendingActivation = nil
 	switch toks[0] {
 	case "window":
 		return s.execWindow(lineNo, toks[1:])
-	case "type", "paste", "key":
-		return s.execInputType(toks)
-	case "drag", "scroll":
-		return s.execGesture(toks)
+	case "drag":
+		return s.execDrag(toks[1:])
+	case "scroll":
+		return s.execScroll(toks[1:])
 	case "move", "click":
 		return s.execInputPointer(toks)
 	case "cursor":
@@ -1298,55 +1300,56 @@ func writePointerCoordinates(out io.Writer, line []byte, x, y int) error {
 	return err
 }
 
-func (s *scriptRunner) execGesture(toks []string) error {
-	if toks[0] == "drag" {
-		cmd := dragCmd(func(_ *cobra.Command, d pointerDrag) error {
-			if s.checkOnly {
-				return nil
-			}
-			if err := checkInputSync(s.pf, s.sync); err != nil {
-				return err
-			}
-			return d.apply(s.pf.Input().WithContext(s.ctx))
-		})
-		if err := parseGestureFlags(cmd.Flags(), toks[1:]); err != nil {
-			return err
-		}
-		if err := cmd.ValidateRequiredFlags(); err != nil {
-			return err
-		}
-		if err := cmd.RunE(cmd, nil); err != nil {
-			return err
-		}
-	} else {
-		if len(toks) < 2 {
-			return errors.New("scroll requires a direction")
-		}
-		scroll := scrollOperation(toks[1]).scoped
-		if scroll == nil {
-			return fmt.Errorf("unknown scroll direction %q", toks[1])
-		}
-		clicks := defaultScrollClicks
-		if len(toks) > 2 {
-			if len(toks) != 4 || toks[2] != "--clicks" {
-				return errors.New("expected scroll DIRECTION [--clicks N]")
-			}
-			if err := (*decimalGeometryValue)(&clicks).Set(toks[3]); err != nil {
-				return err
-			}
-		}
-		if err := input.ValidateScrollClicks(clicks); err != nil {
-			return err
-		}
+func (s *scriptRunner) execDrag(args []string) error {
+	cmd := dragCmd(func(_ *cobra.Command, d pointerDrag) error {
 		if s.checkOnly {
 			return nil
 		}
 		if err := checkInputSync(s.pf, s.sync); err != nil {
 			return err
 		}
-		if err := scroll(s.pf.Input().WithContext(s.ctx), clicks); err != nil {
+		return d.apply(s.pf.Input().WithContext(s.ctx))
+	})
+	if err := parseGestureFlags(cmd.Flags(), args); err != nil {
+		return err
+	}
+	if err := cmd.ValidateRequiredFlags(); err != nil {
+		return err
+	}
+	if err := cmd.RunE(cmd, nil); err != nil {
+		return err
+	}
+	return s.syncInput()
+}
+
+func (s *scriptRunner) execScroll(args []string) error {
+	if len(args) == 0 {
+		return errors.New("scroll requires a direction")
+	}
+	scroll := scrollOperation(args[0]).scoped
+	if scroll == nil {
+		return fmt.Errorf("unknown scroll direction %q", args[0])
+	}
+	clicks := defaultScrollClicks
+	if len(args) > 1 {
+		if len(args) != 3 || args[1] != "--clicks" {
+			return errors.New("expected scroll DIRECTION [--clicks N]")
+		}
+		if err := (*decimalGeometryValue)(&clicks).Set(args[2]); err != nil {
 			return err
 		}
+	}
+	if err := input.ValidateScrollClicks(clicks); err != nil {
+		return err
+	}
+	if s.checkOnly {
+		return nil
+	}
+	if err := checkInputSync(s.pf, s.sync); err != nil {
+		return err
+	}
+	if err := scroll(s.pf.Input().WithContext(s.ctx), clicks); err != nil {
+		return err
 	}
 	return s.syncInput()
 }

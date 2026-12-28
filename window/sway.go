@@ -201,7 +201,10 @@ func NewSwayManagerRuntimeContext(ctx context.Context, rt env.Runtime) (*SwayMan
 			return nil, ctxErr
 		}
 	}
-	rdir := rt.Get("XDG_RUNTIME_DIR")
+	return discoverSwayManager(ctx, rt.Get("XDG_RUNTIME_DIR"), peer)
+}
+
+func discoverSwayManager(ctx context.Context, rdir string, peer func() unix.Ucred) (*SwayManager, error) {
 	if rdir == "" {
 		return nil, fmt.Errorf("window/sway: SWAYSOCK not set and XDG_RUNTIME_DIR empty")
 	}

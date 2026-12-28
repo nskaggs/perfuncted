@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"time"
@@ -67,11 +68,12 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 				}()
 				out = deadlinePipe{pipe}
 			}
-			start := openWindow
-			if portal != "" {
+			start := open
+			switch {
+			case portal != "":
 				start = openPortal
-			} else if name != "" || focusedOutput {
-				start = open
+			case active, id != "":
+				start = openWindow
 			}
 			session, err := start(ctx)
 			if err != nil {
@@ -217,24 +219,32 @@ func validateLatestSelector(cmd *cobra.Command, name, id, portal string) error {
 	if count != 1 {
 		return errors.New("screen latest requires exactly one of --name, --focused-output, --id, --active or --portal")
 	}
-	if flags.Changed("focused-output") {
+	switch {
+	case flags.Changed("portal"):
+		if portal != "window" && portal != "monitor" {
+			return errors.New("screen latest --portal must be monitor or window")
+		}
+	case flags.Changed("name"):
+		if name == "" {
+			return errors.New("screen latest --name must specify a nonempty output name")
+		}
+	case flags.Changed("focused-output"):
 		if on, _ := flags.GetBool("focused-output"); !on {
 			return errors.New("--focused-output requires true")
 		}
-		if !swayWaylandEnvironment() || os.Getenv("WAYLAND_SOCKET") != "" {
-			return errors.New("screen latest --focused-output requires a Sway session with SWAYSOCK and WAYLAND_DISPLAY set and WAYLAND_SOCKET unset")
-		}
-	}
-	switch {
-	case flags.Changed("portal") && portal != "window" && portal != "monitor":
-		return errors.New("screen latest --portal must be monitor or window")
-	case flags.Changed("name") && name == "":
-		return errors.New("screen latest --name must specify a nonempty output name")
-	case flags.Changed("id") && !exactSwayWindowID(id), flags.Changed("active") && (!swayWaylandEnvironment() || os.Getenv("WAYLAND_SOCKET") != ""):
+		return requireLatestSway("--focused-output")
+	default:
 		if flags.Changed("id") && !canonicalSwayWindowID(id) {
 			return errors.New("screen latest --id requires a positive decimal Sway window ID from pf window list")
 		}
-		return errors.New("screen latest window capture requires a Sway session with SWAYSOCK and WAYLAND_DISPLAY set and WAYLAND_SOCKET unset")
+		return requireLatestSway("window capture")
+	}
+	return nil
+}
+
+func requireLatestSway(source string) error {
+	if !swayWaylandEnvironment() || os.Getenv("WAYLAND_SOCKET") != "" {
+		return fmt.Errorf("screen latest %s requires a Sway session with SWAYSOCK and WAYLAND_DISPLAY set and WAYLAND_SOCKET unset", source)
 	}
 	return nil
 }

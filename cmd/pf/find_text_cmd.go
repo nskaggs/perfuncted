@@ -94,52 +94,11 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			if validationErr := find.ValidateTextOptions(query, options); validationErr != nil {
 				return validationErr
 			}
-			var result find.TextResult
-			if imagePath != "" {
-				img, decodeErr := decodeFindPNG(imagePath, "OCR PNG", 16*1024*1024)
-				if decodeErr != nil {
-					return decodeErr
-				}
-				result, err = find.RecognizeTextInImage(ctx, img, query, options)
-			} else {
-				ctx = contextutil.WithScreenVerifiedGrabStartup(ctx, rect)
-				pf, openErr := openPF(ctx)
-				if openErr != nil {
-					return openErr
-				}
-				defer pf.Close()
-				screen := pf.Screen().WithTimeout(timeout)
-				search := func(ctx context.Context) (bool, error) {
-					var searchErr error
-					result, searchErr = screen.WithContext(ctx).FindText(rect, query, options) //nolint:contextcheck // The scoped handle binds the wait context.
-					return (len(result.Matches) > 0) == (until != "absent"), searchErr
-				}
-				if until == "" {
-					_, err = search(ctx)
-				} else {
-					err = pf.WithContext(ctx).WithTimeout(timeout).Wait(perfuncted.Predicate("text "+until, search), perfuncted.WaitEvery(250*time.Millisecond), perfuncted.WaitFailFast())
-				}
-			}
+			result, err := recognizeText(ctx, openPF, rect, imagePath, query, options, until, timeout)
 			if err != nil {
 				return err
 			}
-			out, closeOutput, err := cancellableOutput(cmd.Context(), cmd.OutOrStdout())
-			if err != nil {
-				return err
-			}
-			defer closeOutput()
-			if extract && !outputJSON {
-				if result.Truncated {
-					return fmt.Errorf("OCR line limit exceeded, raise --max-results or select a smaller region")
-				}
-				for _, line := range result.Matches {
-					if err := writeCLIOutput(out, "%s\n", line.Text); err != nil {
-						return err
-					}
-				}
-				return nil
-			}
-			return writeTextMatches(out, string(cliOutputMode(outputJSON)), result)
+			return writeTextResult(cmd, result, extract, outputJSON)
 		},
 	}
 	cmd.Flags().StringVar(&rectFlag, "rect", "", "capture region as x0,y0,x1,y1")
@@ -159,6 +118,55 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 	cmd.MarkFlagsOneRequired("rect", "image")
 	_ = cmd.MarkFlagRequired("provider")
 	return cmd
+}
+
+func recognizeText(ctx context.Context, openPF sessionOpener, rect image.Rectangle, imagePath, query string, options find.TextOptions, until string, timeout time.Duration) (find.TextResult, error) {
+	var result find.TextResult
+	if imagePath != "" {
+		img, decodeErr := decodeFindPNG(imagePath, "OCR PNG", 16*1024*1024)
+		if decodeErr != nil {
+			return result, decodeErr
+		}
+		return find.RecognizeTextInImage(ctx, img, query, options)
+	}
+	ctx = contextutil.WithScreenVerifiedGrabStartup(ctx, rect)
+	pf, err := openPF(ctx)
+	if err != nil {
+		return result, err
+	}
+	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	screen := pf.Screen().WithTimeout(timeout)
+	search := func(ctx context.Context) (bool, error) {
+		var searchErr error
+		result, searchErr = screen.WithContext(ctx).FindText(rect, query, options) //nolint:contextcheck // The scoped handle binds the wait context.
+		return (len(result.Matches) > 0) == (until != "absent"), searchErr
+	}
+	if until == "" {
+		_, err = search(ctx)
+	} else {
+		err = pf.WithContext(ctx).WithTimeout(timeout).Wait(perfuncted.Predicate("text "+until, search), perfuncted.WaitEvery(250*time.Millisecond), perfuncted.WaitFailFast()) //nolint:contextcheck // WithContext binds the command deadline to the wait.
+	}
+	return result, err
+}
+
+func writeTextResult(cmd *cobra.Command, result find.TextResult, extract, outputJSON bool) error {
+	out, closeOutput, err := cancellableOutput(cmd.Context(), cmd.OutOrStdout())
+	if err != nil {
+		return err
+	}
+	defer closeOutput()
+	if extract && !outputJSON {
+		if result.Truncated {
+			return fmt.Errorf("OCR line limit exceeded, raise --max-results or select a smaller region")
+		}
+		for _, line := range result.Matches {
+			if err := writeCLIOutput(out, "%s\n", line.Text); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return writeTextMatches(out, string(cliOutputMode(outputJSON)), result)
 }
 
 func textCaptureRect(cmd *cobra.Command, rect, imagePath string) (image.Rectangle, error) {

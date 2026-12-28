@@ -212,20 +212,9 @@ func launchWindow(ctx context.Context, session *perfuncted.Session, args []strin
 	if err != nil {
 		return result, err
 	}
-	before := make(map[string]bool, len(existing))
-	var reuse *perfuncted.Window
-	for _, w := range existing {
-		id := w.ID().String()
-		if id == "" || before[id] {
-			return result, fmt.Errorf("launch: invalid or duplicate existing window identity")
-		}
-		before[id] = true
-		if opts.reuse && opts.match.Matches(w.CachedInfo()) {
-			if reuse != nil {
-				return result, fmt.Errorf("launch: multiple existing matches: %w", perfuncted.ErrWindowAmbiguous)
-			}
-			reuse = w
-		}
+	before, reuse, err := launchSnapshot(existing, opts)
+	if err != nil {
+		return result, err
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return result, ctxErr
@@ -275,6 +264,26 @@ func (opts windowLaunchOptions) suggestFootSizing(args []string, info window.Inf
 	return !slices.ContainsFunc(args[1:], func(arg string) bool {
 		return strings.HasSuffix(arg, "resize-by-cells=no")
 	})
+}
+
+func launchSnapshot(existing []*perfuncted.Window, opts windowLaunchOptions) (map[string]bool, *perfuncted.Window, error) {
+	before := make(map[string]bool, len(existing))
+	var reuse *perfuncted.Window
+	for _, w := range existing {
+		id := w.ID().String()
+		if id == "" || before[id] {
+			return nil, nil, fmt.Errorf("launch: invalid or duplicate existing window identity")
+		}
+		before[id] = true
+		if opts.reuse && opts.match.Matches(w.CachedInfo()) {
+			if reuse != nil {
+				return nil, nil, fmt.Errorf("launch: multiple existing matches: %w", perfuncted.ErrWindowAmbiguous)
+			}
+			reuse = w
+		}
+	}
+
+	return before, reuse, nil
 }
 
 func describeLaunchDiscoveryError(target *perfuncted.Window, match window.Match, err error) error {
