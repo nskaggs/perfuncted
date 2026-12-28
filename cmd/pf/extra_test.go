@@ -1446,6 +1446,11 @@ func TestScriptPointerActionsAndValidation(t *testing.T) {
 		"move --x nope --y 20",
 		"move --x 10 --y 20 --button 1",
 		"click --x 10 --y 20 --oops",
+		"drag --x1 1 --y1 2 --x2 3",
+		"drag --x1 1 --y1 2 --x2 3 --y2 4 --x1 5",
+		"drag --x1 1 --y1 2 --x2 3 --y2 4 --button 0",
+		"drag --x1 1 --y1 2 --x2 3 --y2 4 --curve 0.2",
+		"scroll", "scroll sideways", "scroll up --clicks", "scroll down --clicks nope",
 	} {
 		if err := s.run(strings.NewReader(bad + "\n")); err == nil {
 			t.Errorf("accepted invalid pointer action %q", bad)
@@ -1454,10 +1459,10 @@ func TestScriptPointerActionsAndValidation(t *testing.T) {
 	if len(inp.Calls) != 0 {
 		t.Fatalf("invalid actions dispatched: %v", inp.Calls)
 	}
-	if err := s.run(strings.NewReader("move --x 010 --y 020\nclick --x 011 --y 021 --button 02\n")); err != nil {
+	if err := s.run(strings.NewReader("move --x 010 --y 020\nclick --x 011 --y 021 --button 02\ndrag --x1 01 --y1 2 --x2 3 --y2 4\nscroll down --clicks 02\nscroll right\n")); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"move:10,20", "click:11,21"}; !reflect.DeepEqual(inp.Calls, want) {
+	if want := []string{"move:10,20", "click:11,21", "move:1,2", "mousedown", "move:3,4", "mouseup", "scroll-down:2", "scroll-right:3"}; !reflect.DeepEqual(inp.Calls, want) {
 		t.Fatalf("got %v, want %v", inp.Calls, want)
 	}
 }

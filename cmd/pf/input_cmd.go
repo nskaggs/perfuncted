@@ -257,6 +257,72 @@ func movePointerDirect(ctx context.Context, openPF sessionOpener, out io.Writer,
 	return writePointerMove(out, x, y)
 }
 
+type motionFlags struct {
+	duration string
+	opts     input.MotionOptions
+}
+
+func (m *motionFlags) options(cmd *cobra.Command) (input.MotionOptions, error) {
+	duration, err := parseDuration(m.duration, 0)
+	if err != nil {
+		return input.MotionOptions{}, err
+	}
+	opts := m.opts
+	opts.Duration = duration
+	if err := input.ValidateMotionOptions(opts); err != nil {
+		return opts, err
+	}
+	if opts.Duration == 0 {
+		for _, flag := range []string{"easing", "curve", "variation", "seed", "from-x", "from-y"} {
+			if cmd.Flags().Changed(flag) {
+				return opts, fmt.Errorf("--%s requires a positive --duration", flag)
+			}
+		}
+	}
+	return opts, nil
+}
+
+func (m *motionFlags) bind(c *cobra.Command) {
+	c.Flags().StringVar(&m.duration, "duration", "0", "motion duration (0 means direct; max 10s)")
+	c.Flags().StringVar(&m.opts.Easing, "easing", "linear", "linear or ease-in-out (requires positive --duration)")
+	c.Flags().Float64Var(&m.opts.Curve, "curve", 0, "perpendicular curve fraction (-0.5..0.5; requires positive --duration)")
+	c.Flags().IntVar(&m.opts.Variation, "variation", 0, "seeded coordinate variation in units (0..16; requires positive --duration)")
+	c.Flags().Uint64Var(&m.opts.Seed, "seed", 0, "variation seed (requires positive --duration)")
+}
+
+func dragCmd(run func(*cobra.Command, pointerDrag) error) *cobra.Command {
+	var motion motionFlags
+	var gesture pointerDrag
+	drag := &cobra.Command{
+		Use:   "drag",
+		Short: "Drag from one coordinate to another (press, move, release)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := validateCLIButton(gesture.button); err != nil {
+				return err
+			}
+			opts, err := motion.options(cmd)
+			if err != nil {
+				return err
+			}
+			gesture.motion = opts
+			return run(cmd, gesture)
+		},
+	}
+	decimalIntVar(drag.Flags(), &gesture.x1, "x1", 0, "start x")
+	decimalIntVar(drag.Flags(), &gesture.y1, "y1", 0, "start y")
+	decimalIntVar(drag.Flags(), &gesture.x2, "x2", 0, "end x")
+	decimalIntVar(drag.Flags(), &gesture.y2, "y2", 0, "end y")
+	decimalIntVar(drag.Flags(), &gesture.button, "button", 1, "1=left 2=middle 3=right")
+	_ = drag.MarkFlagRequired("x1")
+	_ = drag.MarkFlagRequired("y1")
+	_ = drag.MarkFlagRequired("x2")
+	_ = drag.MarkFlagRequired("y2")
+	motion.bind(drag)
+
+	return drag
+}
+
 //nolint:gocyclo // Cobra command assembly is intentionally centralized
 func inputCmd(
 	openPF sessionOpener,
@@ -291,39 +357,8 @@ func inputCmd(
 	syncIf := inputCommandSync(cfg)
 
 	var mx, my, button int
-	var motionDuration, motionEasing string
-	var motionCurve float64
-	var motionVariation int
-	var motionSeed uint64
+	var motion motionFlags
 	var fromX, fromY int
-	motionOpts := func() (input.MotionOptions, error) {
-		duration, err := parseDuration(motionDuration, 0)
-		if err != nil {
-			return input.MotionOptions{}, err
-		}
-		return input.MotionOptions{Duration: duration, Easing: motionEasing, Curve: motionCurve, Variation: motionVariation, Seed: motionSeed}, nil
-	}
-	validateMotionFlags := func(cmd *cobra.Command, opts input.MotionOptions) error {
-		if err := input.ValidateMotionOptions(opts); err != nil {
-			return err
-		}
-		if opts.Duration == 0 {
-			for _, flag := range []string{"easing", "curve", "variation", "seed", "from-x", "from-y"} {
-				if cmd.Flags().Changed(flag) {
-					return fmt.Errorf("--%s requires a positive --duration", flag)
-				}
-			}
-		}
-		return nil
-	}
-	addMotionFlags := func(c *cobra.Command) {
-		c.Flags().StringVar(&motionDuration, "duration", "0", "motion duration (0 means direct; max 10s)")
-		c.Flags().StringVar(&motionEasing, "easing", "linear", "linear or ease-in-out (requires positive --duration)")
-		c.Flags().Float64Var(&motionCurve, "curve", 0, "perpendicular curve fraction (-0.5..0.5; requires positive --duration)")
-		c.Flags().IntVar(&motionVariation, "variation", 0, "seeded coordinate variation in units (0..16; requires positive --duration)")
-		c.Flags().Uint64Var(&motionSeed, "seed", 0, "variation seed (requires positive --duration)")
-	}
-
 	var relX, relY int
 	var verifyRelative bool
 	moveBy := func(cmd *cobra.Command) error {
@@ -411,12 +446,9 @@ func inputCmd(
 			if !flags.Changed("x") || !flags.Changed("y") || flags.Changed("verify") {
 				return fmt.Errorf("absolute movement requires --x and --y; --verify applies to relative movement")
 			}
-			opts, err := motionOpts()
+			opts, err := motion.options(cmd)
 			if err != nil {
 				return err
-			}
-			if validationErr := validateMotionFlags(cmd, opts); validationErr != nil {
-				return validationErr
 			}
 			if cmd.Flags().Changed("from-x") != cmd.Flags().Changed("from-y") {
 				return fmt.Errorf("from-x and from-y must both be supplied")
@@ -448,7 +480,7 @@ func inputCmd(
 	decimalIntVar(move.Flags(), &relX, "dx", 0, "horizontal delta in native pointer units")
 	decimalIntVar(move.Flags(), &relY, "dy", 0, "vertical delta in native pointer units")
 	move.Flags().BoolVar(&verifyRelative, "verify", true, "confirm the observed destination; set explicitly to require verification on Wayland")
-	addMotionFlags(move)
+	motion.bind(move)
 	decimalIntVar(move.Flags(), &fromX, "from-x", 0, "explicit start x (requires from-y and positive --duration)")
 	decimalIntVar(move.Flags(), &fromY, "from-y", 0, "explicit start y (requires from-x and positive --duration)")
 
@@ -664,37 +696,9 @@ A covering window can receive the click.`,
 	decimalIntVar(click.Flags(), &clickRepeat, "repeat", 1, "positive repeat count")
 	click.Flags().StringVar(&clickDelayFlag, "delay", "0", "non-negative delay between clicks")
 
-	var gesture pointerDrag
-	drag := &cobra.Command{
-		Use:   "drag",
-		Short: "Drag from one coordinate to another (press, move, release)",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := validateCLIButton(gesture.button); err != nil {
-				return err
-			}
-			opts, err := motionOpts()
-			if err != nil {
-				return err
-			}
-			if validationErr := validateMotionFlags(cmd, opts); validationErr != nil {
-				return validationErr
-			}
-			gesture.motion = opts
-			return gesture.run(cmd.Context(), openPointer, cmd.OutOrStdout(), cfg)
-		},
-	}
-	decimalIntVar(drag.Flags(), &gesture.x1, "x1", 0, "start x")
-	decimalIntVar(drag.Flags(), &gesture.y1, "y1", 0, "start y")
-	decimalIntVar(drag.Flags(), &gesture.x2, "x2", 0, "end x")
-	decimalIntVar(drag.Flags(), &gesture.y2, "y2", 0, "end y")
-	decimalIntVar(drag.Flags(), &gesture.button, "button", 1, "1=left 2=middle 3=right")
-	_ = drag.MarkFlagRequired("x1")
-	_ = drag.MarkFlagRequired("y1")
-	_ = drag.MarkFlagRequired("x2")
-	_ = drag.MarkFlagRequired("y2")
-	addMotionFlags(drag)
-
+	drag := dragCmd(func(cmd *cobra.Command, gesture pointerDrag) error {
+		return gesture.run(cmd.Context(), openPointer, cmd.OutOrStdout(), cfg)
+	})
 	keydown := &cobra.Command{
 		Use:   "keydown <key>",
 		Short: "Press and hold a key",
@@ -900,6 +904,8 @@ A covering window can receive the click.`,
 
 // ── scroll ─────────────────────────────────────────────────────────────────────────────
 
+const defaultScrollClicks = 3
+
 func scrollCmd(openPF sessionOpener, cfg *cliConfig) *cobra.Command {
 	cmd := &cobra.Command{Use: "scroll", Short: "Scroll the mouse wheel"}
 	for _, direction := range []string{"up", "down", "left", "right"} {
@@ -912,7 +918,7 @@ func scrollCmd(openPF sessionOpener, cfg *cliConfig) *cobra.Command {
 				return scrollPointer(cmd.Context(), openPF, cmd.OutOrStdout(), cfg, direction, clicks)
 			},
 		}
-		decimalIntVar(step.Flags(), &clicks, "clicks", 3, "number of scroll clicks")
+		decimalIntVar(step.Flags(), &clicks, "clicks", defaultScrollClicks, "number of scroll clicks")
 		cmd.AddCommand(step)
 	}
 	return cmd
@@ -1816,6 +1822,10 @@ func exactX11Drag(args []string) (pointerDrag, bool) {
 	return d, seen == 15
 }
 
+func (d pointerDrag) apply(scoped perfuncted.InputBundle) error {
+	return scoped.DragAndDropWithButton(image.Pt(d.x1, d.y1), image.Pt(d.x2, d.y2), d.button, d.motion)
+}
+
 func (d pointerDrag) run(ctx context.Context, open sessionOpener, out io.Writer, cfg *cliConfig) error {
 	pf, err := open(ctx)
 	if err != nil {
@@ -1823,7 +1833,7 @@ func (d pointerDrag) run(ctx context.Context, open sessionOpener, out io.Writer,
 	}
 	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 	scoped := pf.Input().WithContext(ctx)
-	err = scoped.DragAndDropWithButton(image.Pt(d.x1, d.y1), image.Pt(d.x2, d.y2), d.button, d.motion) //nolint:contextcheck // The scoped handle already binds the caller context.
+	err = d.apply(scoped) //nolint:contextcheck // The scoped handle already binds the caller context.
 	if err != nil {
 		return err
 	}

@@ -191,6 +191,8 @@ func runCmd(
   paste --terminal TEXT   Send Ctrl+Shift+V instead of Ctrl+V.
   move --x X --y Y
   click --x X --y Y [--button N]
+  drag --x1 X --y1 Y --x2 X --y2 Y [--button N] [motion options as in pf drag --help]
+  scroll up|down|left|right [--clicks N]
   cursor
   window select MATCH or --active    Set the target for later window actions.
   window find MATCH or --active [--one] [--json]
@@ -874,6 +876,8 @@ func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 		return s.execWindow(lineNo, toks[1:])
 	case "type", "paste", "key":
 		return s.execInputType(toks)
+	case "drag", "scroll":
+		return s.execGesture(toks)
 	case "move", "click":
 		return s.execInputPointer(toks)
 	case "cursor":
@@ -1211,6 +1215,67 @@ func writePointerCoordinates(out io.Writer, line []byte, x, y int) error {
 	output := appendCLIPair(line, x, ',', y)
 	_, err := (completeCLIWriter{out}).Write(append(output, '\n'))
 	return err
+}
+
+func (s *scriptRunner) execGesture(toks []string) error {
+	if toks[0] == "drag" {
+		cmd := dragCmd(func(_ *cobra.Command, d pointerDrag) error {
+			if err := checkInputSync(s.pf, s.sync); err != nil {
+				return err
+			}
+			return d.apply(s.pf.Input().WithContext(s.ctx))
+		})
+		if err := parseGestureFlags(cmd.Flags(), toks[1:]); err != nil {
+			return err
+		}
+		if err := cmd.ValidateRequiredFlags(); err != nil {
+			return err
+		}
+		if err := cmd.RunE(cmd, nil); err != nil {
+			return err
+		}
+	} else {
+		if len(toks) < 2 {
+			return errors.New("scroll requires a direction")
+		}
+		scroll := scrollOperation(toks[1]).scoped
+		if scroll == nil {
+			return fmt.Errorf("unknown scroll direction %q", toks[1])
+		}
+		clicks := defaultScrollClicks
+		if len(toks) > 2 {
+			if len(toks) != 4 || toks[2] != "--clicks" {
+				return errors.New("expected scroll DIRECTION [--clicks N]")
+			}
+			if err := (*decimalGeometryValue)(&clicks).Set(toks[3]); err != nil {
+				return err
+			}
+		}
+		if err := checkInputSync(s.pf, s.sync); err != nil {
+			return err
+		}
+		if err := scroll(s.pf.Input().WithContext(s.ctx), clicks); err != nil {
+			return err
+		}
+	}
+	return s.syncInput()
+}
+
+func parseGestureFlags(flags *pflag.FlagSet, args []string) error {
+	for len(args) > 0 {
+		name, ok := strings.CutPrefix(args[0], "--")
+		if !ok || flags.Lookup(name) == nil {
+			return fmt.Errorf("unknown drag option %q", args[0])
+		}
+		if flags.Changed(name) || len(args) < 2 {
+			return fmt.Errorf("%s requires exactly one value", args[0])
+		}
+		if err := flags.Set(name, args[1]); err != nil {
+			return err
+		}
+		args = args[2:]
+	}
+	return nil
 }
 
 // execInputPointer dispatches direct pointer operations in the already-open
