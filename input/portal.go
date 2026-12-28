@@ -1516,7 +1516,7 @@ func (b *RemoteDesktopBackend) scroll(ctx context.Context, x, y, clicks int) err
 	if err := b.stateError(); err != nil {
 		return err
 	}
-	if err := validateScrollClicks(clicks); err != nil {
+	if err := ValidateScrollClicks(clicks); err != nil {
 		return contextutil.InputNotDispatched(ctx, err)
 	}
 	if clicks == 0 {

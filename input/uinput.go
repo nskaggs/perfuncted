@@ -1033,7 +1033,7 @@ func (b *UinputBackend) scrollDirection(ctx context.Context, horizontal bool, di
 	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return err
 	}
-	if err := validateScrollClicks(clicks); err != nil {
+	if err := ValidateScrollClicks(clicks); err != nil {
 		return err
 	}
 	if clicks == 0 {
@@ -1055,7 +1055,7 @@ func (b *UinputBackend) scroll(ctx context.Context, horizontal bool, delta, clic
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateScrollClicks(clicks); err != nil {
+	if err := ValidateScrollClicks(clicks); err != nil {
 		return err
 	}
 	if clicks == 0 {

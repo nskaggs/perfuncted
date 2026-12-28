@@ -1483,7 +1483,7 @@ func (b *XTestBackend) ScrollUp(ctx context.Context, clicks int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateScrollClicks(clicks); err != nil {
+	if err := ValidateScrollClicks(clicks); err != nil {
 		return err
 	}
 	return b.withOperation(ctx, func(ctx context.Context) error {
@@ -1497,7 +1497,7 @@ func (b *XTestBackend) ScrollDown(ctx context.Context, clicks int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateScrollClicks(clicks); err != nil {
+	if err := ValidateScrollClicks(clicks); err != nil {
 		return err
 	}
 	return b.withOperation(ctx, func(ctx context.Context) error {
@@ -1512,7 +1512,7 @@ func (b *XTestBackend) ScrollLeft(ctx context.Context, clicks int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateScrollClicks(clicks); err != nil {
+	if err := ValidateScrollClicks(clicks); err != nil {
 		return err
 	}
 	return b.withOperation(ctx, func(ctx context.Context) error {
@@ -1526,7 +1526,7 @@ func (b *XTestBackend) ScrollRight(ctx context.Context, clicks int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateScrollClicks(clicks); err != nil {
+	if err := ValidateScrollClicks(clicks); err != nil {
 		return err
 	}
 	return b.withOperation(ctx, func(ctx context.Context) error {

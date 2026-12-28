@@ -53,7 +53,7 @@ func (g X11OutputGesture) validateAction() error { //nolint:gocyclo // Validate 
 		}
 	case "scroll":
 		if len(g.Points) == 1 && g.Button >= 4 && g.Button <= 7 && g.Taps > 0 && g.Interval == 0 {
-			return validateScrollClicks(g.Taps)
+			return ValidateScrollClicks(g.Taps)
 		}
 	}
 	return fmt.Errorf("input/xtest: invalid guarded %q gesture", g.Action)

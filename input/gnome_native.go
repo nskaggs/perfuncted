@@ -852,7 +852,7 @@ func (b *GnomeNativeBackend) scroll(ctx context.Context, axis string, clicks int
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateScrollClicks(clicks); err != nil {
+	if err := ValidateScrollClicks(clicks); err != nil {
 		return err
 	}
 	return b.operation(ctx, func(ctx context.Context) error {

@@ -916,7 +916,7 @@ func (b *WlVirtualBackend) ScrollUp(ctx context.Context, clicks int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateScrollClicks(clicks); err != nil {
+	if err := ValidateScrollClicks(clicks); err != nil {
 		return err
 	}
 	return b.scroll(ctx, 0, -clicks)
@@ -928,7 +928,7 @@ func (b *WlVirtualBackend) ScrollDown(ctx context.Context, clicks int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateScrollClicks(clicks); err != nil {
+	if err := ValidateScrollClicks(clicks); err != nil {
 		return err
 	}
 	return b.scroll(ctx, 0, clicks)
@@ -940,7 +940,7 @@ func (b *WlVirtualBackend) ScrollLeft(ctx context.Context, clicks int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateScrollClicks(clicks); err != nil {
+	if err := ValidateScrollClicks(clicks); err != nil {
 		return err
 	}
 	return b.scroll(ctx, 1, -clicks)
@@ -952,7 +952,7 @@ func (b *WlVirtualBackend) ScrollRight(ctx context.Context, clicks int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateScrollClicks(clicks); err != nil {
+	if err := ValidateScrollClicks(clicks); err != nil {
 		return err
 	}
 	return b.scroll(ctx, 1, clicks)

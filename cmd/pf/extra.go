@@ -108,6 +108,8 @@ func appendOutputListJSON(doc []byte, outs []output.Info) []byte {
 }
 
 type scriptRunner struct {
+	checkOnly            bool
+	checkedSelection     bool
 	pointerQueries       int
 	pointerSteps         []pointerStep
 	lifecycle            *workflow.Lifecycle
@@ -177,7 +179,7 @@ func runCmd(
 	openers ...scriptOpeners,
 ) *cobra.Command {
 	var workflowID string
-	var inputOnly bool
+	var inputOnly, checkOnly bool
 	var scoped scriptOpeners
 	if len(openers) != 0 {
 		scoped = openers[0]
@@ -186,6 +188,11 @@ func runCmd(
 		Use:   "run FILE",
 		Short: "Run desktop automation commands from a script file or stdin",
 		Long: `Run one supported command per line from a regular file, or use '-' for stdin.
+
+Use pf run --check FILE to check script syntax without opening a desktop,
+registering a workflow or performing actions. Include --workflow-id to check
+controlled input restrictions. This cannot check live targets, permissions,
+backend support or separate stdin payloads. Execution still runs line by line.
 
   type, paste, key TEXT   One operand, or --stdin. Use -- before literal flags.
   paste --terminal TEXT   Send Ctrl+Shift+V instead of Ctrl+V.
@@ -245,14 +252,44 @@ control record is safely recovered by starting another run with the same ID.`,
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if checkOnly {
+				return checkScript(cmd.Context(), args[0], cmd.InOrStdin(), workflowID)
+			}
 			return runScript(cmd.Context(), args[0], cmd.InOrStdin(), cmd.OutOrStdout(), openPF, cfg, workflowID, inputOnly, scoped)
 		},
 	}
+	cmd.Flags().BoolVar(&checkOnly, "check", false, "check script syntax without executing commands")
 	cmd.Flags().StringVar(&workflowID, "workflow-id", "", "explicit ID for same-user workflow control")
 	if scoped.input != nil {
 		cmd.Flags().BoolVar(&inputOnly, "input-only", false, "open only the input capability for pointer and keyboard scripts")
 	}
 	return cmd
+}
+
+func checkScript(ctx context.Context, path string, in io.Reader, workflowID string) error {
+	if workflowID != "" && !sessionregistry.ValidName(workflowID) {
+		return errors.New("invalid workflow ID")
+	}
+	if path == "-" {
+		reader, release, err := cancellableInput(ctx, in)
+		if err != nil {
+			return err
+		}
+		defer release()
+		in = reader
+	} else {
+		file, _, err := openScriptFile(path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		in = file
+	}
+	lifecycle := workflow.New(ctx, "")
+	defer lifecycle.Cancel()
+	reader := bufio.NewReaderSize(in, bufio.MaxScanTokenSize)
+	runner := scriptRunner{ctx: lifecycle.Context(), checkOnly: true, externalLifecycle: workflowID != "", scriptFromStdin: path == "-", in: reader}
+	return workflow.Run(reader, lifecycle, runner.exec) //nolint:contextcheck // The lifecycle carries ctx into each script step.
 }
 
 // A script that never writes stdout can still run with a closed output.
@@ -884,6 +921,9 @@ func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 		if len(toks) != 1 {
 			return errors.New("cursor takes no arguments")
 		}
+		if s.checkOnly {
+			return nil
+		}
 		return s.writePointerLocation()
 	case "screenshot":
 		return s.grabScreen(toks[1:])
@@ -914,6 +954,9 @@ func (s *scriptRunner) execWindow(
 		if len(toks) != 1 && !active {
 			return errors.New("window list takes no arguments")
 		}
+		if s.checkOnly {
+			return nil
+		}
 		wins, err := collectWindowMatches(s.ctx, s.pf.Windows(), windowListMatch(active), false)
 		if err != nil {
 			return err
@@ -922,6 +965,9 @@ func (s *scriptRunner) execWindow(
 	case "active":
 		if len(toks) != 1 {
 			return errors.New("window active takes no arguments")
+		}
+		if s.checkOnly {
+			return nil
 		}
 		t, err := s.pf.Windows().WithContext(s.ctx).ActiveTitle()
 		if err != nil {
@@ -946,6 +992,9 @@ func (s *scriptRunner) execWindow(
 			return s.runSelectedWindowAction(toks[0], selector)
 		}
 		target, err := s.windowTarget(toks[1:])
+		if s.checkOnly {
+			return err
+		}
 		if err != nil {
 			return err
 		}
@@ -957,6 +1006,12 @@ func (s *scriptRunner) execWindow(
 		}
 		if !x.set && !y.set {
 			return errors.New("window move requires --x or --y")
+		}
+		if s.checkOnly {
+			if targetErr := s.checkTarget(selector); targetErr != nil {
+				return targetErr
+			}
+			return window.ValidatePosition(x.value, y.value)
 		}
 		if s.x11GeometryLookahead != nil {
 			s.x11GeometryLookahead.SetNext(s.nextGeometryID(lineNo))
@@ -998,6 +1053,12 @@ func (s *scriptRunner) execWindow(
 		}
 		if !w.set || !h.set {
 			return errors.New("window resize requires --w and --h")
+		}
+		if s.checkOnly {
+			if targetErr := s.checkTarget(selector); targetErr != nil {
+				return targetErr
+			}
+			return window.ValidateSize(w.value, h.value)
 		}
 		if s.x11GeometryLookahead != nil {
 			s.x11GeometryLookahead.SetNext(s.nextGeometryID(lineNo))
@@ -1056,6 +1117,16 @@ func (s *scriptRunner) matchWindows(action string, args []string) error {
 	if err != nil {
 		return err
 	}
+	if s.checkOnly {
+		switch action {
+		case "select":
+			s.checkedSelection = true
+		case "wait":
+			_, _, err = waitFlags.durations()
+			return err
+		}
+		return nil
+	}
 	switch action {
 	case "wait":
 		return waitFlags.run(s.ctx, s.out, match, s.pf, nil)
@@ -1075,7 +1146,17 @@ func (s *scriptRunner) windowTarget(args []string) (*perfuncted.Window, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s.checkOnly {
+		return nil, s.checkTarget(selector)
+	}
 	return s.resolveScriptWindow(selector)
+}
+
+func (s *scriptRunner) checkTarget(selector screenWindowSelector) error {
+	if selector.kind == "" && !s.checkedSelection {
+		return errors.New("window command requires a window selector or a prior window select")
+	}
+	return nil
 }
 
 func (s *scriptRunner) runSelectedWindowAction(action string, selector screenWindowSelector) error {
@@ -1220,6 +1301,9 @@ func writePointerCoordinates(out io.Writer, line []byte, x, y int) error {
 func (s *scriptRunner) execGesture(toks []string) error {
 	if toks[0] == "drag" {
 		cmd := dragCmd(func(_ *cobra.Command, d pointerDrag) error {
+			if s.checkOnly {
+				return nil
+			}
 			if err := checkInputSync(s.pf, s.sync); err != nil {
 				return err
 			}
@@ -1250,6 +1334,12 @@ func (s *scriptRunner) execGesture(toks []string) error {
 			if err := (*decimalGeometryValue)(&clicks).Set(toks[3]); err != nil {
 				return err
 			}
+		}
+		if err := input.ValidateScrollClicks(clicks); err != nil {
+			return err
+		}
+		if s.checkOnly {
+			return nil
 		}
 		if err := checkInputSync(s.pf, s.sync); err != nil {
 			return err
@@ -1332,6 +1422,9 @@ func (s *scriptRunner) execInputPointer(toks []string) error {
 	if button < 1 || button > 3 {
 		return fmt.Errorf("unsupported mouse button %d", button)
 	}
+	if s.checkOnly {
+		return nil
+	}
 	if err := checkInputSync(s.pf, s.sync); err != nil {
 		return err
 	}
@@ -1364,6 +1457,9 @@ func (s *scriptRunner) execInputType(toks []string) error {
 	case len(args) > 0 && args[0] != "-" && strings.HasPrefix(args[0], "-"):
 		return fmt.Errorf("unsupported %s option %q; use -- before literal text", toks[0], args[0])
 	}
+	if s.checkOnly && stdin && !s.scriptFromStdin {
+		return nil
+	}
 	text, err := readKeyboardText(s.ctx, s.in, args, stdin)
 	if err != nil {
 		return fmt.Errorf("%s: %w", toks[0], err)
@@ -1373,6 +1469,12 @@ func (s *scriptRunner) execInputType(toks []string) error {
 		if err := input.ValidateWorkflowKeySend(s.ctx, text); err != nil {
 			return fmt.Errorf("workflow input is not safe for interruption: %w", err)
 		}
+	}
+	if s.checkOnly {
+		if keys && !s.externalLifecycle {
+			return input.ValidateKeySequence(s.ctx, text)
+		}
+		return nil
 	}
 	if err := checkInputSync(s.pf, s.sync); err != nil {
 		return err
@@ -1436,6 +1538,9 @@ func (s *scriptRunner) execScreen(toks []string) error {
 			}
 			rect = parsed
 		}
+		if s.checkOnly {
+			return nil
+		}
 		h, err := s.pf.Screen().WithContext(s.ctx).GrabRegionHash(rect)
 		if err != nil {
 			return err
@@ -1484,6 +1589,9 @@ func (s *scriptRunner) grabScreen(args []string) error {
 	if active && !rect.Empty() {
 		return errors.New("--rect cannot be combined with --active")
 	}
+	if s.checkOnly {
+		return nil
+	}
 	return s.writeScreenshot(out, rect, active)
 }
 
@@ -1526,6 +1634,9 @@ func (s *scriptRunner) execOutput(toks []string) error {
 	if len(toks) != 1 {
 		return errors.New("output list takes no arguments")
 	}
+	if s.checkOnly {
+		return nil
+	}
 	rows := contextutil.OutputListBuffer[output.Info](s.ctx)
 	if rows != nil {
 		rows.Unchanged = false
@@ -1544,6 +1655,9 @@ func (s *scriptRunner) execOutput(toks []string) error {
 func (s *scriptRunner) execInfo(toks []string) error {
 	if len(toks) != 0 {
 		return errors.New("info takes no arguments")
+	}
+	if s.checkOnly {
+		return nil
 	}
 	report, err := buildInfoReport(s.ctx, s.pf)
 	if err != nil {

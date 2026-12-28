@@ -136,17 +136,22 @@ func (f *windowWaitFlags) bind(flags *pflag.FlagSet) {
 	flags.StringVar(&f.until, "until", "present", "wait until present or absent")
 }
 
-// Scripts borrow their live session. Standalone waits include session startup
-// in the deadline and close only the session they opened.
-func (f windowWaitFlags) run(ctx context.Context, out io.Writer, match window.Match, pf *perfuncted.Session, open sessionOpener) error {
+func (f windowWaitFlags) durations() (time.Duration, time.Duration, error) {
 	if f.until != "present" && f.until != "absent" {
-		return fmt.Errorf("--until must be present or absent")
+		return 0, 0, fmt.Errorf("--until must be present or absent")
 	}
 	poll, err := parseDuration(f.poll, 100*time.Millisecond)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	timeout, err := parseDuration(f.timeout, 5*time.Second)
+	return poll, timeout, err
+}
+
+// Scripts borrow their live session. Standalone waits include session startup
+// in the deadline and close only the session they opened.
+func (f windowWaitFlags) run(ctx context.Context, out io.Writer, match window.Match, pf *perfuncted.Session, open sessionOpener) error {
+	poll, timeout, err := f.durations()
 	if err != nil {
 		return err
 	}

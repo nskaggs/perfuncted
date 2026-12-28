@@ -1437,6 +1437,58 @@ func TestRunRejectsExplicitEmptyWorkflowIDBeforeStartup(t *testing.T) {
 	}
 }
 
+func TestRunCheck(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "script.pf")
+	output := filepath.Join(dir, "capture.png")
+	check := func(script string, args ...string) error {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(script), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := runCmd(func(context.Context) (*perfuncted.Session, error) {
+			t.Fatal("opened a desktop session while checking")
+			return nil, nil
+		}, nil)
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		cmd.SetArgs(append([]string{"--check", file}, args...))
+		return cmd.ExecuteContext(t.Context())
+	}
+	script := `window wait title=Missing --active
+window select --active
+window activate
+window move --x 10
+window resize --w 200 --h 200
+window list
+window active
+window find --active
+cursor
+move --x 2 --y 3
+click --x 4 --y 5
+drag --x1 3 --y1 4 --x2 5 --y2 6
+scroll down --clicks 559240
+paste --terminal text
+key {enter}
+screen hash
+output list
+info
+screenshot --out ` + output + `
+type --stdin
+`
+	if err := check(script); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(output); !os.IsNotExist(err) {
+		t.Fatalf("screenshot output: %v", err)
+	}
+	for _, line := range []string{"typo extra", "scroll down --clicks -1", "scroll left --clicks 559241", "type 'unterminated", "drag --x1 1 --y1 2 --x2 3", "window close", "window wait --active --timeout bad", "screenshot --active --rect 1,2,3,4", "key {", "type --stdin"} {
+		err := check("type first\n# comment\n"+line+"\n", "--workflow-id", "controlled")
+		if err == nil || !strings.HasPrefix(err.Error(), "script line 3: ") {
+			t.Errorf("%s: %v", line, err)
+		}
+	}
+}
+
 func TestScriptPointerActionsAndValidation(t *testing.T) {
 	s, inp, _, _ := newScriptFixture(t)
 	for _, bad := range []string{

@@ -71,7 +71,8 @@ func unsupportedError(backend, operation string) error {
 	return fmt.Errorf("%s: %s: %w", backend, operation, ErrNotSupported)
 }
 
-func validateScrollClicks(clicks int) error {
+// ValidateScrollClicks checks the count accepted by directional scroll operations.
+func ValidateScrollClicks(clicks int) error {
 	if clicks < 0 {
 		return fmt.Errorf("input: scroll clicks must be non-negative, got %d", clicks)
 	}
