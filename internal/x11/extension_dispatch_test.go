@@ -176,3 +176,23 @@ func sendSyntheticRandRError(t *testing.T, conn *xgb.Conn, peer net.Conn, code b
 		return nil
 	}
 }
+
+func TestRandRCurrentModeRefresh(t *testing.T) {
+	header := make([]byte, 32)
+	xgb.Put16(header[18:], 1)
+	xgb.Put16(header[20:], 2)
+	for _, tc := range []struct {
+		flags uint32
+		want  int
+	}{{0, 59940}, {randr.ModeFlagInterlace, 119880}, {randr.ModeFlagDoubleScan, 29970}} {
+		mode := randr.ModeInfo{Id: 7, DotClock: 148351648, Htotal: 2200, Vtotal: 1125, ModeFlags: tc.flags}
+		payload := append(make([]byte, 4+32), mode.Bytes()...)
+		r, err := decodeRandRResources(header, payload, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.RefreshMilliHz(7); got != tc.want || r.RefreshMilliHz(8) != 0 {
+			t.Fatalf("flags %d: got %d, want %d", tc.flags, got, tc.want)
+		}
+	}
+}

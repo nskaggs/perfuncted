@@ -2,6 +2,7 @@ package x11
 
 import (
 	"errors"
+	"math"
 
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/randr"
@@ -14,6 +15,7 @@ type RandRResources struct {
 	ConfigTimestamp xproto.Timestamp
 	Crtcs           []randr.Crtc
 	Outputs         []randr.Output
+	modes           []byte // Validated ModeInfo records from the same reply.
 }
 
 // RandROutputInfo describes the current connection and controller of an output.
@@ -92,7 +94,40 @@ func decodeRandRResources(buf, payload []byte, err error) (*RandRResources, erro
 		r.Outputs[i] = randr.Output(xgb.Get32(payload[offset:]))
 		offset += 4
 	}
+	r.modes = payload[offset : offset+32*modes]
 	return r, nil
+}
+
+// RefreshMilliHz returns the nominal rate of the selected RandR mode.
+// Scan the existing wire records without allocating a second inventory.
+func (r *RandRResources) RefreshMilliHz(id randr.Mode) int {
+	if id == 0 {
+		return 0
+	}
+	for modes := r.modes; len(modes) >= 32; modes = modes[32:] {
+		if randr.Mode(xgb.Get32(modes)) != id {
+			continue
+		}
+		var mode randr.ModeInfo
+		randr.ModeInfoRead(modes, &mode)
+		total := int64(mode.Htotal) * int64(mode.Vtotal)
+		if total == 0 {
+			return 0
+		}
+		clock := int64(mode.DotClock) * 1000
+		if mode.ModeFlags&randr.ModeFlagDoubleScan != 0 {
+			total *= 2
+		}
+		if mode.ModeFlags&randr.ModeFlagInterlace != 0 {
+			clock *= 2
+		}
+		rate := (clock + total/2) / total
+		if rate > math.MaxInt32 {
+			return 0
+		}
+		return int(rate)
+	}
+	return 0
 }
 
 func (c inventoryOutputCookie) Reply() (*RandROutputInfo, error) {

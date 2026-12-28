@@ -23,18 +23,18 @@ type waylandGeometry struct{ X, Y, W, H int32 }
 // Keep signed wire dimensions on the live proxy. Only a public snapshot
 // needs the backend label and a reason for an unavailable mode.
 type waylandInfo struct {
-	Name, Make, Model, Description          string
-	Geometry                                waylandGeometry
-	ResolutionW, ResolutionH                int32
-	PhysicalW, PhysicalH                    int32
-	Scale, ScaleNumerator, ScaleDenominator int32
-	SwapsAxes, Available                    bool
+	Name, Make, Model, Description           string
+	Geometry                                 waylandGeometry
+	ResolutionW, ResolutionH, RefreshMilliHz int32
+	PhysicalW, PhysicalH                     int32
+	Scale, ScaleNumerator, ScaleDenominator  int32
+	SwapsAxes, Available                     bool
 }
 
 func (w *waylandInfo) snapshot() Info {
 	i := Info{
 		Name: w.Name, Backend: "wayland", Geometry: Geometry{X: int(w.Geometry.X), Y: int(w.Geometry.Y), W: int(w.Geometry.W), H: int(w.Geometry.H)},
-		ResolutionW: int(w.ResolutionW), ResolutionH: int(w.ResolutionH),
+		ResolutionW: int(w.ResolutionW), ResolutionH: int(w.ResolutionH), RefreshMilliHz: int(w.RefreshMilliHz),
 		SwapsAxes: w.SwapsAxes, Scale: int(w.Scale), ScaleNumerator: int(w.ScaleNumerator), ScaleDenominator: int(w.ScaleDenominator),
 		PhysicalW: int(w.PhysicalW), PhysicalH: int(w.PhysicalH),
 		Make: w.Make, Model: w.Model, Description: w.Description, Available: w.Available,
@@ -402,6 +402,7 @@ func (o *waylandOutput) Dispatch(opcode uint32, _ int, data []byte) { //nolint:g
 			}
 			o.info.ResolutionW = width
 			o.info.ResolutionH = height
+			o.info.RefreshMilliHz = max(0, int32(mode.Refresh))
 			o.info.Available = true
 			o.recomputeGeometryLocked()
 		}

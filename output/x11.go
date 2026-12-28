@@ -239,7 +239,7 @@ func (l *X11Lister) listRandROutputs(ctx context.Context, primaryCookie x11.Rand
 		var active bool
 		var err error
 		if cookie := details.Output(index); cookie != nil {
-			info, active, err = l.readRandROutput(ctx, id, resources.ConfigTimestamp, primary, controllers, cookie, &details)
+			info, active, err = l.readRandROutput(ctx, id, resources, primary, controllers, cookie, &details)
 		} else {
 			// RandR None (zero) is not an output object; malformed resource
 			// lists must not trigger a request for this invalid identifier.
@@ -255,7 +255,7 @@ func (l *X11Lister) listRandROutputs(ctx context.Context, primaryCookie x11.Rand
 				seen = make(map[randr.Output]struct{}, len(resources.Outputs))
 			}
 			seen[id] = struct{}{}
-			info, active, err = l.randrOutput(ctx, id, resources.ConfigTimestamp, primary, controllers)
+			info, active, err = l.randrOutput(ctx, id, resources, primary, controllers)
 		}
 		if stateErr := l.listStateError(ctx); stateErr != nil {
 			return nil, stateErr
@@ -284,11 +284,11 @@ func sortRandROutputs(outputs []Info) {
 	})
 }
 
-func (l *X11Lister) randrOutput(ctx context.Context, id randr.Output, timestamp xproto.Timestamp, primary randr.Output, controllers map[randr.Crtc]*x11.RandRCrtcInfo) (Info, bool, error) {
-	return l.readRandROutput(ctx, id, timestamp, primary, controllers, l.conn.GetOutputInfo(id, timestamp), nil)
+func (l *X11Lister) randrOutput(ctx context.Context, id randr.Output, resources *x11.RandRResources, primary randr.Output, controllers map[randr.Crtc]*x11.RandRCrtcInfo) (Info, bool, error) {
+	return l.readRandROutput(ctx, id, resources, primary, controllers, l.conn.GetOutputInfo(id, resources.ConfigTimestamp), nil)
 }
 
-func (l *X11Lister) readRandROutput(ctx context.Context, id randr.Output, timestamp xproto.Timestamp, primary randr.Output, controllers map[randr.Crtc]*x11.RandRCrtcInfo, cookie x11.RandROutputInfoCookie, prefetched *x11.RandRDetails) (Info, bool, error) {
+func (l *X11Lister) readRandROutput(ctx context.Context, id randr.Output, resources *x11.RandRResources, primary randr.Output, controllers map[randr.Crtc]*x11.RandRCrtcInfo, cookie x11.RandROutputInfoCookie, prefetched *x11.RandRDetails) (Info, bool, error) {
 	if cookie == nil {
 		return Info{}, false, fmt.Errorf("output/x11: get output info for %d returned no cookie", id)
 	}
@@ -310,7 +310,7 @@ func (l *X11Lister) readRandROutput(ctx context.Context, id randr.Output, timest
 	if outputInfo.Connection != randr.ConnectionConnected || outputInfo.Crtc == 0 {
 		return Info{}, false, nil
 	}
-	crtcInfo, err := l.randrController(outputInfo.Crtc, timestamp, controllers, prefetched.Controller(outputInfo.Crtc))
+	crtcInfo, err := l.randrController(outputInfo.Crtc, resources.ConfigTimestamp, controllers, prefetched.Controller(outputInfo.Crtc))
 	if err != nil {
 		return Info{}, false, err
 	}
@@ -327,6 +327,7 @@ func (l *X11Lister) readRandROutput(ctx context.Context, id randr.Output, timest
 		Geometry:         Geometry{X: int(crtcInfo.X), Y: int(crtcInfo.Y), W: int(crtcInfo.Width), H: int(crtcInfo.Height)},
 		ResolutionW:      int(crtcInfo.Width),
 		ResolutionH:      int(crtcInfo.Height),
+		RefreshMilliHz:   resources.RefreshMilliHz(crtcInfo.Mode),
 		Scale:            1,
 		ScaleNumerator:   1,
 		ScaleDenominator: 1,

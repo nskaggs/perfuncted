@@ -40,7 +40,7 @@ func outputCmd(openPF sessionOpener) *cobra.Command {
 	cmd := &cobra.Command{Use: "output", Short: "Output discovery and metadata"}
 	list := &cobra.Command{
 		Use:   "list",
-		Short: "List outputs",
+		Short: "List outputs with geometry, resolution, scale and nominal refresh rate when known",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return listOutputs(cmd.Context(), openPF, cmd.OutOrStdout(), string(cliOutputMode(outputFormatJSON)))

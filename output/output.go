@@ -39,6 +39,9 @@ type Info struct {
 	ResolutionW int `json:"resolution_w,omitempty"`
 	// ResolutionH is the physical pixel height, when available. Wayland reports the native mode height before rotation.
 	ResolutionH int `json:"resolution_h,omitempty"`
+	// RefreshMilliHz is the nominal current mode refresh rate in millihertz,
+	// or zero when unknown. It does not measure frame delivery or variable refresh.
+	RefreshMilliHz int `json:"refresh_millihz,omitempty"`
 	// SwapsAxes reports a compositor transform that exchanges native mode
 	// width and height in the displayed image.
 	SwapsAxes bool `json:"swaps_axes,omitempty"`

@@ -2748,3 +2748,23 @@ func TestWaylandSnapshotWireDimensions(t *testing.T) {
 		t.Fatalf("current snapshot = %+v, want %+v", after, want)
 	}
 }
+
+func TestWaylandCurrentModeRefresh(t *testing.T) {
+	out := newWaylandOutput(wl.GlobalEvent{Name: 1, Version: 4})
+	for _, tc := range []struct {
+		flags, rate uint32
+		want        int
+	}{
+		{wl.OutputModeCurrent, 60000, 60000},
+		{2, 144000, 60000}, // preferred only
+		{wl.OutputModeCurrent, 144000, 144000},
+		{wl.OutputModeCurrent, 59940, 59940},
+		{wl.OutputModeCurrent, ^uint32(0), 0},
+	} {
+		mode := appendUint32(appendUint32(appendUint32(appendUint32(nil, tc.flags), 1920), 1080), tc.rate)
+		out.Dispatch(1, 0, mode)
+		if got := out.info.snapshot().RefreshMilliHz; got != tc.want {
+			t.Fatalf("mode %+v: got %d", tc, got)
+		}
+	}
+}

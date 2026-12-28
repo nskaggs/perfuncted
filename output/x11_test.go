@@ -372,7 +372,7 @@ func TestX11RandROutputNamesRejectMalformedWireStrings(t *testing.T) {
 					return x11.NewMockRandRCrtcInfoCookie(&x11.RandRCrtcInfo{Width: 1920, Height: 1080}, nil)
 				},
 			}
-			info, active, err := (&X11Lister{conn: conn}).randrOutput(context.Background(), 23, 19, 0, make(map[randr.Crtc]*x11.RandRCrtcInfo))
+			info, active, err := (&X11Lister{conn: conn}).randrOutput(context.Background(), 23, &x11.RandRResources{ConfigTimestamp: 19}, 0, make(map[randr.Crtc]*x11.RandRCrtcInfo))
 			if err != nil || !active || info.Name != tc.want || !utf8.ValidString(info.Name) {
 				t.Fatalf("output name %q (active=%v err=%v), want %q", info.Name, active, err, tc.want)
 			}
@@ -418,7 +418,7 @@ func TestX11RandROutputAdversarialReplyMatrix(t *testing.T) {
 					return tc.crtc
 				},
 			}
-			out, active, err := (&X11Lister{conn: conn}).randrOutput(context.Background(), 23, 19, 23, make(map[randr.Crtc]*x11.RandRCrtcInfo))
+			out, active, err := (&X11Lister{conn: conn}).randrOutput(context.Background(), 23, &x11.RandRResources{ConfigTimestamp: 19}, 23, make(map[randr.Crtc]*x11.RandRCrtcInfo))
 			if tc.wantError != "" {
 				if active || err == nil || !strings.Contains(err.Error(), tc.wantError) {
 					t.Fatalf("reply error: out=%+v active=%v err=%v", out, active, err)

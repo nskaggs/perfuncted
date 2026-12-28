@@ -1680,7 +1680,7 @@ func TestOutputListJSONHandlesEmptyAndEscapedInventories(t *testing.T) {
 	}
 	out.Reset()
 	want := []output.Info{
-		{Name: "A", Description: strings.Repeat("\x01\n<&>\"", 512), SwapsAxes: true},
+		{Name: "A", Description: strings.Repeat("\x01\n<&>\"", 512), SwapsAxes: true, RefreshMilliHz: 59940},
 		{Name: "B", Reason: "unavailable", Geometry: output.Geometry{X: -2048}},
 	}
 	if err := writeOutputList(&out, "json", want); err != nil {
@@ -1699,7 +1699,7 @@ func TestPlainOutputBufferFlushesBeforeGrowingForOrdinaryRows(t *testing.T) {
 	var buf plainOutputBuffer
 	rows := make([]output.Info, 64)
 	for i := range rows {
-		rows[i] = output.Info{Name: "DP-1", Backend: "wayland", ScaleNumerator: 5, ScaleDenominator: 4}
+		rows[i] = output.Info{Name: "DP-1", Backend: "wayland", ScaleNumerator: 5, ScaleDenominator: 4, RefreshMilliHz: 59940}
 	}
 	out := &shortOutputWriter{max: 2048}
 	if err := buf.write(out, rows, true); err != nil {
@@ -1708,7 +1708,7 @@ func TestPlainOutputBufferFlushesBeforeGrowingForOrdinaryRows(t *testing.T) {
 	if len(buf) != 0 {
 		t.Fatal("retained an incomplete inventory")
 	}
-	const row = "DP-1\twayland\t0,0,0,0\tscale=5/4\tresolution=0x0\n"
+	const row = "DP-1\twayland\t0,0,0,0\tscale=5/4\tresolution=0x0\trefresh=59.94Hz\n"
 	if got := out.buf.String(); got != strings.Repeat(row, len(rows)) {
 		t.Fatal("a flush changed the output inventory")
 	}

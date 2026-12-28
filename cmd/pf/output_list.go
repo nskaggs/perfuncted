@@ -65,9 +65,9 @@ func (storage *plainOutputBuffer) write(out io.Writer, outputs []output.Info, sc
 // Even a row larger than the normal buffer is emitted in one piece.
 func appendOutputRows(lines []byte, outputs []output.Info, script bool, limit int) ([]byte, []output.Info) {
 	for i, info := range outputs {
-		// Allow for eight signed decimal fields and all delimiters and labels.
+		// Allow for nine numeric fields and all delimiters and labels.
 		// Flush complete rows before the next one would grow the buffer.
-		if len(lines) > 0 && cap(lines)-len(lines) < 200+len(info.Name)+len(info.Backend) {
+		if len(lines) > 0 && cap(lines)-len(lines) < 230+len(info.Name)+len(info.Backend) {
 			return lines, outputs[i:]
 		}
 		lines = append(lines, info.Name...)
@@ -88,6 +88,10 @@ func appendOutputRows(lines []byte, outputs []output.Info, script bool, limit in
 		lines = strconv.AppendInt(append(lines, 'x'), int64(info.ResolutionH), 10)
 		if !script {
 			lines = appendOutputScale(append(lines, "\tscale="...), info)
+		}
+		if info.RefreshMilliHz > 0 {
+			lines = strconv.AppendFloat(append(lines, "\trefresh="...), float64(info.RefreshMilliHz)/1000, 'f', -1, 64)
+			lines = append(lines, "Hz"...)
 		}
 		lines = append(lines, '\n')
 		if len(lines) >= limit {
@@ -197,6 +201,9 @@ func appendOutputJSON(dst []byte, o *output.Info) []byte {
 	dst = strconv.AppendInt(append(dst, `,"physical_w":`...), int64(o.PhysicalW), 10)
 	dst = strconv.AppendBool(append(dst, `,"primary":`...), o.Primary)
 	dst = jsonutil.AppendString(append(dst, `,"reason":`...), o.Reason)
+	if o.RefreshMilliHz > 0 {
+		dst = strconv.AppendInt(append(dst, `,"refresh_millihz":`...), int64(o.RefreshMilliHz), 10)
+	}
 	dst = strconv.AppendInt(append(dst, `,"resolution_h":`...), int64(o.ResolutionH), 10)
 	dst = strconv.AppendInt(append(dst, `,"resolution_w":`...), int64(o.ResolutionW), 10)
 	dst = strconv.AppendInt(append(dst, `,"scale":`...), int64(o.Scale), 10)
