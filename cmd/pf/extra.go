@@ -194,6 +194,7 @@ func runCmd(
   cursor
   window select MATCH or --active    Set the target for later window actions.
   window find MATCH or --active [--one] [--json]
+  window wait MATCH [--active] [--until present|absent] [--timeout 5s] [--poll 100ms]
   window list [--active], window active
   window activate, close, minimize, maximize, fullscreen, unfullscreen, restore
   window move [--x X] [--y Y]   Set at least one coordinate.
@@ -205,6 +206,8 @@ func runCmd(
 
 Use window select 'title=Project Notes' to target a window by exact title.
 See 'pf window find --help' for more selectors.
+Window wait observes a match without changing the selected target. Use --active
+alone or with selectors to wait for keyboard focus. Focus can change afterward.
 
 Window actions accept --active, --id, --window, or --window-contains to
 override the selected target for one command. Use screenshot --active to
@@ -900,7 +903,7 @@ func (s *scriptRunner) execWindow(
 		return errors.New("missing window subcommand")
 	}
 	switch toks[0] {
-	case "select", "find":
+	case "select", "find", "wait":
 		return s.matchWindows(toks[0], toks[1:])
 	case "list":
 		active := len(toks) == 2 && toks[1] == "--active"
@@ -1030,6 +1033,10 @@ func (s *scriptRunner) matchWindows(action string, args []string) error {
 	flags.SetOutput(io.Discard)
 	addActiveWindowFlag(flags, nil)
 	var one, jsonOutput bool
+	var waitFlags windowWaitFlags
+	if action == "wait" {
+		waitFlags.bind(flags)
+	}
 	if action == "find" {
 		flags.BoolVar(&one, "one", false, "")
 		flags.BoolVar(&jsonOutput, "json", false, "")
@@ -1045,7 +1052,10 @@ func (s *scriptRunner) matchWindows(action string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if action == "find" {
+	switch action {
+	case "wait":
+		return waitFlags.run(s.ctx, s.out, match, s.pf, nil)
+	case "find":
 		return writeWindowFind(s.ctx, s.pf.Windows(), s.out, match, one, jsonOutput)
 	}
 	target, err := s.pf.Windows().WithContext(s.ctx).Find(match)

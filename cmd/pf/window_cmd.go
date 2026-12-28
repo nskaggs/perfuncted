@@ -22,6 +22,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/sessionwindow"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 type windowResolver func(context.Context, perfuncted.WindowBundle, string) (*perfuncted.Window, error)
@@ -123,6 +124,50 @@ func printWindowListPlain(out io.Writer, wins []window.Info) error {
 		}
 	}
 	return nil
+}
+
+type windowWaitFlags struct {
+	until, poll, timeout string
+}
+
+func (f *windowWaitFlags) bind(flags *pflag.FlagSet) {
+	flags.StringVar(&f.poll, "poll", "100ms", "poll interval")
+	flags.StringVar(&f.timeout, "timeout", "5s", "timeout duration")
+	flags.StringVar(&f.until, "until", "present", "wait until present or absent")
+}
+
+// Scripts borrow their live session. Standalone waits include session startup
+// in the deadline and close only the session they opened.
+func (f windowWaitFlags) run(ctx context.Context, out io.Writer, match window.Match, pf *perfuncted.Session, open sessionOpener) error {
+	if f.until != "present" && f.until != "absent" {
+		return fmt.Errorf("--until must be present or absent")
+	}
+	poll, err := parseDuration(f.poll, 100*time.Millisecond)
+	if err != nil {
+		return err
+	}
+	timeout, err := parseDuration(f.timeout, 5*time.Second)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if pf == nil {
+		pf, err = open(ctx)
+		if err != nil {
+			return err
+		}
+		defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	}
+	waitSession := pf.WithTimeout(timeout)
+	if f.until == "absent" {
+		return waitForWindowCloseMatch(ctx, waitSession, match, poll)
+	}
+	w, err := waitForWindowMatch(ctx, waitSession.Windows(), match, poll)
+	if err != nil {
+		return err
+	}
+	return printWindowPlain(out, w)
 }
 
 func waitForWindowMatch(
@@ -606,7 +651,6 @@ func windowCmd(
 		windowStateCmd(openPF, cfg, "fullscreen"), windowStateCmd(openPF, cfg, "unfullscreen"))
 	cmd.AddCommand(kdeWindowExtraCommands(openPF)...)
 
-	var waitForPollFlag, waitForTimeoutFlag string
 	var findOne, findJSON bool
 	const matchHelp = `
 
@@ -630,7 +674,7 @@ or a state such as minimized=false.`
 	addActiveWindowFlag(find.Flags(), nil)
 	addJSONFlag(find, &findJSON)
 
-	var waitUntil string
+	var waitFlags windowWaitFlags
 	waitFor := &cobra.Command{
 		Use:   "wait [--active] [match-spec ...]",
 		Short: "Wait for a window to appear or all matches to disappear",
@@ -639,44 +683,15 @@ or a state such as minimized=false.`
   pf window wait title=Loading --until absent`,
 		Args: requireWindowMatch,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if waitUntil != "present" && waitUntil != "absent" {
-				return fmt.Errorf("--until must be present or absent")
-			}
 			match, err := parseWindowMatchArgs(withActiveMatch(args, cmd.Flags().Changed("active")))
 			if err != nil {
 				return err
 			}
-			poll, err := parseDuration(waitForPollFlag, 100*time.Millisecond)
-			if err != nil {
-				return err
-			}
-			timeout, err := parseDuration(waitForTimeoutFlag, 5*time.Second)
-			if err != nil {
-				return err
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
-			pf, err := openPF(ctx)
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			waitSession := pf.WithTimeout(timeout)
-			if waitUntil == "absent" {
-				return waitForWindowCloseMatch(ctx, waitSession, match, poll)
-			}
-			w, err := waitForWindowMatch(ctx, waitSession.Windows(), match, poll)
-			if err != nil {
-				return err
-			}
-			return printWindowPlain(cmd.OutOrStdout(), w)
+			return waitFlags.run(cmd.Context(), cmd.OutOrStdout(), match, nil, openPF)
 		},
 	}
 	addActiveWindowFlag(waitFor.Flags(), nil)
-	waitFor.Flags().StringVar(&waitForPollFlag, "poll", "100ms", "poll interval")
-	waitFor.Flags().StringVar(&waitForTimeoutFlag, "timeout", "5s", "timeout duration")
-
-	waitFor.Flags().StringVar(&waitUntil, "until", "present", "wait until present or absent")
+	waitFlags.bind(waitFor.Flags())
 
 	var geometryJSON bool
 	getGeom := &cobra.Command{

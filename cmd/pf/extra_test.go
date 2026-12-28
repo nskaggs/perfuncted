@@ -720,6 +720,25 @@ func TestScriptActiveWindowOverride(t *testing.T) {
 	}
 }
 
+func TestScriptWindowWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, input, mgr, out := newScriptFixture(t)
+		editor := []window.Info{{NativeID: "editor", Title: "Editor", Active: true}}
+		mgr.Lists = [][]window.Info{nil, editor, editor, editor, nil}
+		err := s.run(strings.NewReader("window wait title=Editor --active\nwindow wait title=Editor --until absent\ntype ready"))
+		if err != nil || strings.Count(out.String(), "Editor") != 1 || s.selectedWindow != nil || input.Typed() != "ready" {
+			t.Fatalf("wait: %v, output %q, typed %q", err, out, input.Typed())
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		s, input, _, out := newScriptFixture(t)
+		err := s.run(strings.NewReader("window wait --active --timeout 1s\ntype early"))
+		if !errors.Is(err, context.DeadlineExceeded) || len(input.Calls) != 0 || out.Len() != 0 {
+			t.Fatalf("timeout: %v, output %q, input %v", err, out, input.Calls)
+		}
+	})
+}
+
 func TestScriptWindowFindMatchesStandalone(t *testing.T) {
 	s, _, mgr, out := newScriptFixture(t)
 	matches := []window.Info{{NativeID: "first", Title: "Editor"}, {NativeID: "second", Title: "Editor"}}
