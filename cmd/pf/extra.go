@@ -1317,26 +1317,13 @@ func (s *scriptRunner) execInputType(toks []string) error {
 			return err
 		}
 	} else if toks[0] == "paste" {
-		ctx := s.ctx
-		if activation != nil {
-			ctx = contextutil.WithPasteDispatchGuard(ctx, func(ctx context.Context) error {
-				info, err := activation.WithContext(ctx).Info() //nolint:contextcheck // Scoped context.
-				if err != nil {
-					return err
-				}
-				if !info.Active {
-					return perfuncted.ErrWindowFocusUnverified
-				}
-				return ctx.Err()
-			})
-		}
-		if err := pasteText(s.pf.WithContext(ctx), text, terminal); err != nil {
+		if err := pasteText(s.ctx, s.pf, text, terminal, activation); err != nil {
 			return err
 		}
 	} else if err := s.pf.Input().WithContext(s.ctx).Type(text); err != nil {
 		return err
 	}
-	return s.syncInput()
+	return keyboardSyncResult(s.syncInput(), toks[0] == "paste" || text != "")
 }
 
 func (s *scriptRunner) syncInput() error {

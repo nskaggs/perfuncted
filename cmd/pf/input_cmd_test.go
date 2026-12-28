@@ -1737,6 +1737,59 @@ func TestExpectedActiveReportsDeliveryBeforeFailedSync(t *testing.T) {
 	}
 }
 
+func TestExpectedPasteReportsDeliveryBeforeFailedSync(t *testing.T) {
+	in := &inputSyncOnlyFailure{Inputter: &pftest.Inputter{}, syncFailure: errors.New("barrier failed")}
+	mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "editor", PID: 42, Active: true}}}}
+	args := []string{"--sync", "paste", "--expect-active", `{"NativeID":"editor","PID":42,"Active":true}`, "payload"}
+	_, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+		return func(context.Context) (*perfuncted.Session, error) {
+			return pftest.New(nil, in, mgr, &pftest.Clipboard{}), nil
+		}
+	})
+	if code == 0 || !strings.Contains(stderr, "input was dispatched") || !strings.Contains(stderr, "barrier failed") ||
+		in.calls != 1 || !slices.Equal(in.Calls, []string{"type:{ctrl+v}"}) {
+		t.Fatalf("status %d, stderr %q, syncs %d, input %v", code, stderr, in.calls, in.Calls)
+	}
+}
+
+func TestPasteExpectedActiveIdentity(t *testing.T) {
+	const identity = `{"NativeID":"editor","PID":42,"Active":true}`
+	for _, tc := range []struct {
+		name, expected, clipboard, chord string
+	}{
+		{"retained", identity, "payload", "type:{ctrl+v}"},
+		{"invalid", "", "initial", ""},
+		{"stale", identity, "initial", ""},
+		{"changed during publication", identity, "payload", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := &pftest.Inputter{}
+			active := window.Info{NativeID: "editor", PID: 42, Active: true}
+			if tc.name == "stale" {
+				active.PID++
+			}
+			mgr := &pftest.Manager{Lists: [][]window.Info{{active}}}
+			cb := &scriptPasteClipboard{afterSet: func() {
+				if tc.name == "changed during publication" {
+					mgr.Lists[0][0].PID++
+				}
+			}}
+			cb.Text = "initial"
+			_, stderr, code := captureRunIO(t, []string{"paste", "--expect-active", tc.expected, "payload"}, func(cfg *cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					if tc.expected == "" || !slices.Contains(cfg.required, perfuncted.CapabilityWindows) {
+						t.Fatal("unexpected session")
+					}
+					return pftest.New(nil, in, mgr, cb), nil
+				}
+			})
+			if (code == 0) != (tc.chord != "") || cb.Text != tc.clipboard || strings.Join(in.Calls, ",") != tc.chord || len(mgr.Activated) != 0 {
+				t.Fatalf("code=%d error=%q clipboard=%q calls=%v activation=%v", code, stderr, cb.Text, in.Calls, mgr.Activated)
+			}
+		})
+	}
+}
+
 func TestKeyExpectedActiveIdentity(t *testing.T) {
 	const identity = `{"NativeID":"editor","PID":42,"Active":true}`
 	for _, test := range []struct {

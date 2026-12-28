@@ -379,7 +379,8 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 	})
 	add("paste", func() *cobra.Command {
 		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityClipboard)
-		return inputPasteCmd(inputActionOpener(open, cfg), cfg)
+		guarded := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityClipboard, perfuncted.CapabilityWindows)
+		return inputPasteCmd(inputActionOpener(open, cfg), inputActionOpener(guarded, cfg), cfg)
 	})
 	if name, ok := strings.CutPrefix(group, "window "); ok {
 		root.AddCommand(windowCmdForOperation(windowOpen, cfg, name))

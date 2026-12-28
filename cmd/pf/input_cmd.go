@@ -1198,47 +1198,77 @@ func runTargetedKeyboardText(ctx context.Context, openWindow sessionOpener, sync
 	if err != nil {
 		return err
 	}
-	if syncErr := syncIf(ctx, pf); syncErr != nil {
-		if guardedInput {
-			return fmt.Errorf("keyboard input was dispatched before synchronization failed: %w", syncErr)
-		}
-		return syncErr
-	}
-	return nil
+	return keyboardSyncResult(syncIf(ctx, pf), guardedInput)
 }
 
-func pasteText(pf *perfuncted.Session, text string, terminal bool) error {
+func keyboardSyncResult(err error, dispatched bool) error {
+	if err != nil && dispatched {
+		return fmt.Errorf("keyboard input was dispatched before synchronization failed: %w", err)
+	}
+	return err
+}
+
+func pasteText(ctx context.Context, pf *perfuncted.Session, text string, terminal bool, target *perfuncted.Window) error {
+	if target != nil {
+		ctx = contextutil.WithPasteDispatch(ctx, func(ctx context.Context, chord string) error {
+			if err := target.WithContext(ctx).DoActive(perfuncted.SendKeys(chord)); err != nil { //nolint:contextcheck // Scoped window handle.
+				return fmt.Errorf("clipboard already set: %w", err)
+			}
+			return nil
+		})
+	}
+	pf = pf.WithContext(ctx)
 	if terminal {
-		return pf.PasteTerminal(text)
+		return pf.PasteTerminal(text) //nolint:contextcheck // Scoped session.
 	}
-	return pf.Paste(text)
+	return pf.Paste(text) //nolint:contextcheck // Scoped session.
 }
 
-func inputPasteCmd(open sessionOpener, cfg *cliConfig) *cobra.Command {
+func inputPasteCmd(open, guarded sessionOpener, cfg *cliConfig) *cobra.Command {
 	var stdin, terminal bool
+	var expectedActive string
 	cmd := &cobra.Command{
 		Use:   "paste <text>",
 		Short: "Set the clipboard and paste text into the focused application",
-		Long:  "Explicitly replace the clipboard contents and dispatch a paste chord. This requires clipboard and input access and does not fall back to typing.",
+		Long:  "Replace the clipboard and dispatch a paste chord without falling back to typing. With --expect-active, check focus before replacing the clipboard and again at dispatch. A late failure can leave the clipboard changed. Focus can still change after the last check.",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
+			var expected *window.Info
+			opener := open
+			if cmd.Flags().Changed("expect-active") {
+				info, err := parseExpectedWindow(expectedActive, true)
+				if err != nil {
+					return err
+				}
+				expected = &info
+				opener = guarded
+				ctx = contextutil.WithGuardedKeyboardStartup(ctx)
+			}
 			text, err := readKeyboardText(ctx, cmd.InOrStdin(), args, stdin)
 			if err != nil {
 				return err
 			}
-			pf, err := open(contextutil.WithClipboardCommandStartup(withCLIClipboardOwner(ctx)))
+			pf, err := opener(contextutil.WithClipboardCommandStartup(withCLIClipboardOwner(ctx)))
 			if err != nil {
 				return err
 			}
 			defer pf.Close()
-			if err := pasteText(pf.WithContext(ctx), text, terminal); err != nil {
+			var target *perfuncted.Window
+			if expected != nil {
+				target, err = expectedActiveWindow(ctx, pf, expected)
+				if err != nil {
+					return err
+				}
+			}
+			if err := pasteText(ctx, pf, text, terminal, target); err != nil {
 				return err
 			}
-			return inputCommandSync(cfg)(ctx, pf)
+			return keyboardSyncResult(inputCommandSync(cfg)(ctx, pf), true)
 		},
 	}
 	cmd.Flags().BoolVar(&terminal, "terminal", false, "send Ctrl+Shift+V instead of Ctrl+V")
+	cmd.Flags().StringVar(&expectedActive, "expect-active", "", "require the identity from window active --json without requesting activation")
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
 	return cmd
 }
@@ -1492,17 +1522,25 @@ func parseExpectedWindow(raw string, active bool) (window.Info, error) {
 }
 
 func dispatchActive(ctx context.Context, pf *perfuncted.Session, expected *window.Info, step perfuncted.Step) error {
-	target, err := activeWindow(ctx, pf.Windows())
+	target, err := expectedActiveWindow(ctx, pf, expected)
 	if err != nil {
 		return err
+	}
+	return target.WithContext(ctx).DoActive(step) //nolint:contextcheck // The caller context is bound explicitly.
+}
+
+func expectedActiveWindow(ctx context.Context, pf *perfuncted.Session, expected *window.Info) (*perfuncted.Window, error) {
+	target, err := activeWindow(ctx, pf.Windows())
+	if err != nil {
+		return nil, err
 	}
 	info := target.CachedInfo()
 	// The JSON identity omits backend-private fields. DoActive binds the
 	// complete observed identity, including the KWin owner, for revalidation.
 	if expected != nil && (!matchesPublicWindow(info, *expected) || !info.Active) {
-		return fmt.Errorf("expected active window changed: %w", perfuncted.ErrWindowIdentityChanged)
+		return nil, fmt.Errorf("expected active window changed: %w", perfuncted.ErrWindowIdentityChanged)
 	}
-	return target.WithContext(ctx).DoActive(step) //nolint:contextcheck // The caller context is bound explicitly.
+	return target, nil
 }
 
 func dispatchKeyboardTextMode(ctx context.Context, pf *perfuncted.Session, title, id, text string, keys bool) error {

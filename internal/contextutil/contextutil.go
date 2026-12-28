@@ -804,20 +804,18 @@ func RecordDesktopSwitchObservation(ctx context.Context) {
 	}
 }
 
-type pasteDispatchGuardKey struct{}
+type pasteDispatchKey struct{}
 
-// WithPasteDispatchGuard binds a private pre-dispatch check to a paste. It
-// runs after clipboard publication while the session still owns its write slot.
-func WithPasteDispatchGuard(ctx context.Context, guard func(context.Context) error) context.Context {
-	return context.WithValue(Default(ctx), pasteDispatchGuardKey{}, guard)
+// WithPasteDispatch routes the paste chord through guarded keyboard dispatch
+// after clipboard publication while the session still owns its write slot.
+func WithPasteDispatch(ctx context.Context, dispatch func(context.Context, string) error) context.Context {
+	return context.WithValue(Default(ctx), pasteDispatchKey{}, dispatch)
 }
 
-// CheckPasteDispatch runs the optional guard without changing ordinary paste.
-func CheckPasteDispatch(ctx context.Context) error {
-	if guard, ok := Default(ctx).Value(pasteDispatchGuardKey{}).(func(context.Context) error); ok && guard != nil {
-		return guard(ctx)
-	}
-	return nil
+// PasteDispatch returns the optional guarded paste dispatcher.
+func PasteDispatch(ctx context.Context) func(context.Context, string) error {
+	dispatch, _ := Default(ctx).Value(pasteDispatchKey{}).(func(context.Context, string) error)
+	return dispatch
 }
 
 // TakeGate waits for the token or cancellation. Callers must recheck ctx

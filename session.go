@@ -1062,8 +1062,8 @@ func (s *sessionCore) pasteWithInputContext(
 				return err
 			}
 		}
-		if err := contextutil.CheckPasteDispatch(ctx); err != nil {
-			return err
+		if dispatch := contextutil.PasteDispatch(ctx); dispatch != nil {
+			return dispatch(ctx, chord)
 		}
 		return input.Type(ctx, chord)
 	})
