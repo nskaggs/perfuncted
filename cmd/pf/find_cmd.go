@@ -40,7 +40,7 @@ func writeFindColor(ctx context.Context, openPF sessionOpener, out io.Writer, re
 func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "wait", Short: "Wait for a visual condition",
-		Long: "Wait for a visual condition. To wait for an image to appear or disappear, use pf find image --until present or --until absent.",
+		Long: "Wait for a visual condition. Use pf find image or pf find text with --until present or --until absent to wait for an image or recognized text.",
 	}
 
 	var waitForRectFlag, waitForPollFlag, waitForTimeoutFlag string

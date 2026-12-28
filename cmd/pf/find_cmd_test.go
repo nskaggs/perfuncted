@@ -778,6 +778,43 @@ func TestFindTextCLIMissingProviderAndBadRequestsDoNotOpenSession(t *testing.T) 
 	}
 }
 
+type changingTextRecognizer struct {
+	commandTextRecognizer
+	calls            int
+	initiallyPresent bool
+}
+
+func (r *changingTextRecognizer) Recognize(context.Context, image.Image) ([]find.OCRWord, error) {
+	r.calls++
+	if (r.calls == 1) != r.initiallyPresent {
+		return nil, nil
+	}
+	return r.words, nil
+}
+
+func TestFindTextWait(t *testing.T) {
+	for _, until := range []string{"present", "absent"} {
+		t.Run(until, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				provider := &changingTextRecognizer{initiallyPresent: until == "absent"}
+				provider.words = []find.OCRWord{{Text: "Done", PixelRect: image.Rect(0, 0, 2, 1), Page: 1, Block: 1, Paragraph: 1, Line: 1, Word: 1}}
+				screen := &pftest.Screenshotter{Width: 2, Height: 2}
+				session := perfuncted.NewSessionForTesting(&verifiedTemplateTestScreenshotter{screen}, nil, nil, nil, nil)
+				cmd := findTextCmd(func(context.Context) (*perfuncted.Session, error) { return session, nil }, func(context.Context, string, string) (find.OCRRecognizer, error) { return provider, nil })
+				cmd.SetArgs([]string{"Done", "--rect", "0,0,2,2", "--provider", "tesseract", "--until", until})
+				var out bytes.Buffer
+				cmd.SetOut(&out)
+				if err := cmd.Execute(); err != nil {
+					t.Fatal(err)
+				}
+				if provider.calls != 2 || (until == "present") != strings.Contains(out.String(), "Done") {
+					t.Fatalf("calls=%d output=%q", provider.calls, out.String())
+				}
+			})
+		})
+	}
+}
+
 func TestFindTextCLIPlainNoMatchIsSuccess(t *testing.T) {
 	region := image.Rect(0, 0, 2, 2)
 	session := perfuncted.NewSessionForTesting(&verifiedTemplateTestScreenshotter{Screenshotter: &pftest.Screenshotter{Frames: []image.Image{image.NewNRGBA(region)}}}, nil, nil, nil, nil)

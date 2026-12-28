@@ -7,6 +7,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/spf13/cobra"
@@ -15,7 +16,7 @@ import (
 type textRecognizerFactory func(ctx context.Context, executable, language string) (find.OCRRecognizer, error)
 
 func findTextCmd(openPF sessionOpener, newRecognizer textRecognizerFactory) *cobra.Command {
-	var rectFlag, imagePath, providerName, language, matchMode, timeoutFlag string
+	var rectFlag, imagePath, providerName, language, matchMode, timeoutFlag, until string
 	var outputJSON, extract bool
 	var maxResults int
 	cmd := &cobra.Command{
@@ -25,9 +26,14 @@ func findTextCmd(openPF sessionOpener, newRecognizer textRecognizerFactory) *cob
 explicitly selected local provider. Tesseract is optional and is never enabled
 implicitly. The provider runs locally without a shell, network fallback, or
 temporary screenshot files. Confidence is provider-specific, not a probability.
-No matching text returns an empty successful result. Use --json for
+A one-shot search succeeds even with no match. Use --json for
 machine-readable matches with desktop and capture-pixel rectangles. Tesseract
 verifies the selected language pack before screen capture.
+
+With --until present or absent, repeat screen recognition within one timeout.
+The first successful OCR sample satisfying the condition supplies the result.
+Absent means OCR found no matching words in that sample. Recognition can
+miss visible text. Capture and provider errors stop the wait.
 
 Use --extract without a query to print recognized lines in screen order.
 Words are joined with single spaces. No text produces empty output.
@@ -41,7 +47,7 @@ space separators; normalize-whitespace collapses Unicode whitespace without
 changing case; normalize applies both. JSON reports screen coordinates and
 image-pixel coordinates, the source rectangle and whether --max-results
 truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
-		Example: "pf find text 'Continue' --rect 0,0,1280,720 --provider tesseract\npf find text 'Invoice paid' --rect 0,0,1280,720 --provider tesseract --match normalize --json\npf find text --extract --image invoice.png --provider tesseract",
+		Example: "pf find text 'Continue' --rect 0,0,1280,720 --provider tesseract --until present\npf find text 'Invoice paid' --rect 0,0,1280,720 --provider tesseract --match normalize --json\npf find text --extract --image invoice.png --provider tesseract",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if extract {
 				return cobra.NoArgs(cmd, args)
@@ -49,6 +55,9 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			return cobra.ExactArgs(1)(cmd, args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("until") && until != "present" && until != "absent" {
+				return fmt.Errorf("--until must be present or absent")
+			}
 			if providerName != "tesseract" {
 				return fmt.Errorf("unsupported OCR provider %q (supported: tesseract)", providerName)
 			}
@@ -99,7 +108,17 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 					return openErr
 				}
 				defer pf.Close()
-				result, err = pf.Screen().WithContext(ctx).WithTimeout(timeout).FindText(rect, query, options)
+				screen := pf.Screen().WithTimeout(timeout)
+				search := func(ctx context.Context) (bool, error) {
+					var searchErr error
+					result, searchErr = screen.WithContext(ctx).FindText(rect, query, options) //nolint:contextcheck // The scoped handle binds the wait context.
+					return (len(result.Matches) > 0) == (until != "absent"), searchErr
+				}
+				if until == "" {
+					_, err = search(ctx)
+				} else {
+					err = pf.WithContext(ctx).WithTimeout(timeout).Wait(perfuncted.Predicate("text "+until, search), perfuncted.WaitEvery(250*time.Millisecond), perfuncted.WaitFailFast())
+				}
 			}
 			if err != nil {
 				return err
@@ -129,6 +148,9 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 	cmd.Flags().StringVar(&language, "language", "eng", "Tesseract language code or combination")
 	cmd.Flags().StringVar(&matchMode, "match", string(find.TextMatchExact), "exact|normalize-case|normalize-whitespace|normalize")
 	cmd.Flags().BoolVar(&extract, "extract", false, "read all recognized lines without a search query")
+	cmd.Flags().StringVar(&until, "until", "", "wait for recognized text to be present or absent on screen")
+	cmd.MarkFlagsMutuallyExclusive("until", "image")
+	cmd.MarkFlagsMutuallyExclusive("until", "extract")
 	cmd.MarkFlagsMutuallyExclusive("extract", "match")
 	addJSONFlag(cmd, &outputJSON)
 	decimalIntVar(cmd.Flags(), &maxResults, "max-results", 256, "maximum matches to return (1..1024)")
