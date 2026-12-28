@@ -38,7 +38,10 @@ func writeFindColor(ctx context.Context, openPF sessionOpener, out io.Writer, re
 
 //nolint:gocyclo // Independent Cobra subcommands and their validation closures are counted together by this heuristic.
 func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
-	cmd := &cobra.Command{Use: "wait", Short: "Wait for a visual condition"}
+	cmd := &cobra.Command{
+		Use: "wait", Short: "Wait for a visual condition",
+		Long: "Wait for a visual condition. To wait for an image to appear or disappear, use pf find image --until present or --until absent.",
+	}
 
 	var waitForRectFlag, waitForPollFlag, waitForTimeoutFlag string
 

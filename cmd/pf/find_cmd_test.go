@@ -260,6 +260,8 @@ func TestFindImageAllCLI(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"find", "image", path, "--rect", "0,0,3,1", "--all", "--max-results", "0"},
+		{"find", "image", path, "--rect", "0,0,3,1", "--all", "--until", "absent"},
+		{"find", "image", path, "--rect", "0,0,3,1", "--until", "maybe"},
 		{"find", "image", path, "--rect", "0,0,3,1", "--all", "--max-results", "65"},
 		{"find", "image", path, "--rect", "0,0,3,1", "--all", "--max-results", "065"},
 		{"find", "image", path, "--rect", "0,0,3,1", "--max-results", "2"},
@@ -352,6 +354,42 @@ func (s *verifiedTemplateTestScreenshotter) GrabVerified(ctx context.Context, re
 		return find.VerifiedTemplateCapture{}, err
 	}
 	return find.VerifiedTemplateCapture{Image: img, DesktopRect: rect, PixelScale: 1}, nil
+}
+
+func TestFindImageUntil(t *testing.T) {
+	blank := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	marked := image.NewRGBA(blank.Bounds())
+	marked.Set(1, 1, color.White)
+	path := writeTemplatePNG(t, marked.SubImage(image.Rect(1, 1, 2, 2)))
+	for _, tc := range []struct {
+		until   string
+		frames  []image.Image
+		failure error
+		want    string
+	}{
+		{"present", []image.Image{blank, marked}, nil, "match x=1 y=1 width=1 height=1 confidence=1.000000\n"},
+		{"absent", []image.Image{marked, blank}, nil, ""},
+		{"absent", []image.Image{marked}, context.DeadlineExceeded, ""},
+		{"absent", nil, find.ErrNotFound, ""},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			captures, opens := 0, 0
+			sc := &pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) {
+				captures++
+				if len(tc.frames) == 0 {
+					return nil, tc.failure
+				}
+				return tc.frames[min(captures, len(tc.frames))-1], nil
+			}}
+			session := pftest.New(&verifiedTemplateTestScreenshotter{sc}, nil, nil, nil)
+			out, stderr, code := captureRunIO(t, []string{"find", "image", path, "--rect", "0,0,2,2", "--until", tc.until, "--timeout", "1s"}, templateCommandOpener(session, &opens))
+			if opens != 1 || out != tc.want || (code == 0) != (tc.failure == nil) ||
+				tc.failure == nil && captures != 2 || tc.failure != nil && !strings.Contains(stderr, tc.failure.Error()) ||
+				len(tc.frames) == 0 && captures != 1 {
+				t.Fatalf("%s: %d opens, %d captures, code %d, %q %q", tc.until, opens, captures, code, out, stderr)
+			}
+		})
+	}
 }
 
 func TestFindImageCommandLocatesPNGAndPrintsDesktopScore(t *testing.T) {

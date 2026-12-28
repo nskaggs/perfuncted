@@ -9,6 +9,8 @@ import (
 	"math"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/spf13/cobra"
 )
@@ -23,12 +25,12 @@ const (
 func findTemplateCmd(openPF sessionOpener) *cobra.Command {
 	var rectFlag string
 	var confidence float64
-	var timeoutFlag string
+	var timeoutFlag, until string
 	var all bool
 	var maxResults int
 	cmd := &cobra.Command{
 		Use:   "image <file>",
-		Short: "Find fuzzy matches for a PNG template",
+		Short: "Find a PNG template or wait for it to appear or disappear",
 		Long: `Search a screen region for a PNG template and print its desktop position and
 similarity score. The score is one minus the reference-alpha-weighted mean absolute
 RGB channel difference, normalized to [0,1]; it is a similarity measure, not a
@@ -37,6 +39,9 @@ pixel. Matching does not compensate for scale or rotation. For exact pixel match
 the Go API provides find.LocateExact. The PNG must be no larger than 32 MiB and 2
 million pixels, with neither dimension above 8192 pixels. The active capture backend
 must verify that it captured the complete requested region.
+With --until present or absent, check immediately and repeat until a verified
+capture satisfies the condition. Absence prints nothing and does not require a
+prior sighting. Use a region that can fit the template at its captured scale.
 With --all, print up to --max-results non-overlapping matches (default 64)
 in descending score order, ties top-to-bottom then left-to-right. Overlapping
 candidates are greedily suppressed by earlier matches. Each match uses the
@@ -45,10 +50,16 @@ The limit bounds output and candidate retention, but the exact greedy ordering
 may require more than --max-results candidates in memory. In the worst allowed
 16-Mpixel capture, this can require up to 128 MiB of additional retained heap
 storage plus allocation overhead. The full search is scanned once.`,
-		Example: "pf find image button.png --rect 0,0,1280,720 --confidence 0.9\npf find image button.png --rect 0,0,1280,720 --confidence 0.9 --all --max-results 10",
+		Example: "pf find image button.png --rect 0,0,1280,720 --confidence 0.9\npf find image loading.png --rect 0,0,800,600 --until absent\npf find image button.png --rect 0,0,1280,720 --confidence 0.9 --all --max-results 10",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			templatePath := args[0]
+			if cmd.Flags().Changed("until") && until != "present" && until != "absent" {
+				return fmt.Errorf("--until must be present or absent")
+			}
+			if all && until == "absent" {
+				return fmt.Errorf("--all cannot be used with --until absent")
+			}
 			if all && (maxResults < 1 || maxResults > 64) {
 				return fmt.Errorf("--max-results must be in [1,64]")
 			}
@@ -80,35 +91,40 @@ storage plus allocation overhead. The full search is scanned once.`,
 			}
 			defer pf.Close()
 			screen := pf.Screen().WithContext(ctx).WithTimeout(timeout)
-			if all {
-				matches, matchErr := screen.FindTemplates(rect, template, confidence, maxResults)
-				if matchErr != nil {
-					return matchErr
+			var matches []find.TemplateMatch
+			switch {
+			case until != "":
+				limit := maxResults
+				if !all {
+					limit = 1
 				}
-				for _, match := range matches {
-					if outputErr := writeCLIOutput(cmd.OutOrStdout(), "match x=%d y=%d width=%d height=%d confidence=%.6f\n", match.Rect.Min.X, match.Rect.Min.Y, match.Rect.Dx(), match.Rect.Dy(), match.Confidence); outputErr != nil {
-						return outputErr
-					}
-				}
-				return nil
+				condition := perfuncted.Predicate("image "+until, func(ctx context.Context) (bool, error) {
+					var captureErr error
+					matches, captureErr = screen.WithContext(ctx).FindTemplates(rect, template, confidence, limit) //nolint:contextcheck // The scoped handle binds the wait context.
+					return (len(matches) > 0) == (until == "present"), captureErr
+				})
+				err = pf.WithContext(ctx).WithTimeout(timeout).Wait(condition, perfuncted.WaitFailFast())
+			case all:
+				matches, err = screen.FindTemplates(rect, template, confidence, maxResults)
+			default:
+				var match find.TemplateMatch
+				match, err = screen.FindTemplate(rect, template, confidence)
+				matches = []find.TemplateMatch{match}
 			}
-			match, err := screen.FindTemplate(rect, template, confidence)
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(
-				cmd.OutOrStdout(),
-				"match x=%d y=%d width=%d height=%d confidence=%.6f\n",
-				match.Rect.Min.X,
-				match.Rect.Min.Y,
-				match.Rect.Dx(),
-				match.Rect.Dy(),
-				match.Confidence,
-			)
+			for _, match := range matches {
+				if outputErr := writeCLIOutput(cmd.OutOrStdout(), "match x=%d y=%d width=%d height=%d confidence=%.6f\n", match.Rect.Min.X, match.Rect.Min.Y, match.Rect.Dx(), match.Rect.Dy(), match.Confidence); outputErr != nil {
+					return outputErr
+				}
+			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&rectFlag, "rect", "", "search region as x0,y0,x1,y1")
 	cmd.Flags().Float64Var(&confidence, "confidence", 0.95, "minimum similarity score (0..1)")
+	cmd.Flags().StringVar(&until, "until", "", "wait for the template to be present or absent")
 	cmd.Flags().BoolVar(&all, "all", false, "return non-overlapping matches in score order")
 	decimalIntVar(cmd.Flags(), &maxResults, "max-results", 64, "maximum matches with --all (1..64)")
 	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture and matching timeout")
