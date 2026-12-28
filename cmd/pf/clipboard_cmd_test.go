@@ -191,6 +191,17 @@ func TestExplicitPasteCommand(t *testing.T) {
 	}
 }
 
+func TestTerminalPaste(t *testing.T) {
+	in := &pftest.Inputter{}
+	cb := &pftest.Clipboard{}
+	_, stderr, code := captureRunIO(t, []string{"paste", "--terminal", "--", "--literal"}, func(*cliConfig) sessionOpener {
+		return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, nil, cb), nil }
+	})
+	if code != 0 || cb.Text != "--literal" || len(in.Calls) != 1 || in.Calls[0] != "type:{ctrl+shift+v}" {
+		t.Fatalf("terminal paste: %d %s %q %v", code, stderr, cb.Text, in.Calls)
+	}
+}
+
 func TestPasteCLIUsesNativeOwnerWithGlobalFlagBeforeCommand(t *testing.T) {
 	ctx := contextutil.WithProcessExit(context.Background())
 	in := &pftest.Inputter{}

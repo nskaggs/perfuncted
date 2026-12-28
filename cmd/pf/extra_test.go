@@ -1572,12 +1572,12 @@ func TestScriptPasteRevalidatesFocusAfterClipboardPublication(t *testing.T) {
 			}
 			// The real X11 activation path records this handle after activating.
 			runner.pendingActivation = runner.selectedWindow
-			err := runner.execInputType([]string{"paste", "payload"})
+			err := runner.execInputType([]string{"paste", "--terminal", "payload"})
 			if cb.Text != "payload" {
 				t.Fatalf("clipboard was not published: %q", cb.Text)
 			}
 			if tc.want == nil {
-				if err != nil || !reflect.DeepEqual(in.Calls, []string{"type:{ctrl+v}"}) {
+				if err != nil || !reflect.DeepEqual(in.Calls, []string{"type:{ctrl+shift+v}"}) {
 					t.Fatalf("focused paste: error=%v calls=%v", err, in.Calls)
 				}
 			} else if !errors.Is(err, tc.want) || len(in.Calls) != 0 {

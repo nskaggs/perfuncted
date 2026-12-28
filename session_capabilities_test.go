@@ -559,7 +559,7 @@ func TestClipboardPasteRejectsRevocationBetweenSetAndKeyboardDispatch(t *testing
 	owner, cancel := context.WithCancelCause(base)
 	defer cancel(nil)
 	ctx := &cancelAtErrCallContext{Context: owner, cancel: cancel, target: 4}
-	err := session.pasteWithInputContext(ctx, "sensitive updated selection", session.input)
+	err := session.pasteWithInputContext(ctx, "sensitive updated selection", "{ctrl+v}", session.input)
 	if !errors.Is(err, context.Canceled) || ctx.calls != ctx.target {
 		t.Fatalf("post-clipboard cancellation: err=%v checks=%d", err, ctx.calls)
 	}

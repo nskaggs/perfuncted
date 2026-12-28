@@ -222,7 +222,7 @@ func TestCoreFacadeMethodsFailClosedOnNilReceivers(t *testing.T) {
 		{"output-list", func() error { _, err := out.List(ctx); return err }},
 		{"clipboard-get", func() error { _, err := cb.Get(ctx); return err }},
 		{"clipboard-set", func() error { return cb.Set(ctx, "text") }},
-		{"clipboard-paste-no-input", func() error { return new(sessionCore).pasteWithInputContext(ctx, "text", nil) }},
+		{"clipboard-paste-no-input", func() error { return new(sessionCore).pasteWithInputContext(ctx, "text", "{ctrl+v}", nil) }},
 	}
 	for _, tc := range calls {
 		t.Run(tc.name, func(t *testing.T) {
@@ -396,7 +396,7 @@ func TestPasteWithoutInputReturnsCapabilityError(t *testing.T) {
 	session := newSessionForTesting(&capabilityScreen{}, nil, nil, nil, nil)
 	t.Cleanup(func() { _ = session.Close() })
 	session.input = nil
-	err := session.Paste(context.Background(), "text")
+	err := session.paste(context.Background(), "text", "{ctrl+v}")
 	var capabilityErr *CapabilityError
 	if !errors.As(err, &capabilityErr) {
 		t.Fatalf("Paste error = %v, want *CapabilityError", err)
@@ -425,7 +425,7 @@ func TestClipboardPasteWithoutInputReturnsCapabilityError(t *testing.T) {
 	t.Parallel()
 	session := newSessionForTesting(nil, nil, nil, nil, &capabilityClipboard{})
 	t.Cleanup(func() { _ = session.Close() })
-	err := session.pasteWithInputContext(context.Background(), "text", nil)
+	err := session.pasteWithInputContext(context.Background(), "text", "{ctrl+v}", nil)
 	var capabilityErr *CapabilityError
 	if !errors.As(err, &capabilityErr) {
 		t.Fatalf("pasteWithInputContext error = %v, want *CapabilityError", err)

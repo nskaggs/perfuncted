@@ -1207,8 +1207,15 @@ func runTargetedKeyboardText(ctx context.Context, openWindow sessionOpener, sync
 	return nil
 }
 
+func pasteText(pf *perfuncted.Session, text string, terminal bool) error {
+	if terminal {
+		return pf.PasteTerminal(text)
+	}
+	return pf.Paste(text)
+}
+
 func inputPasteCmd(open sessionOpener, cfg *cliConfig) *cobra.Command {
-	var stdin bool
+	var stdin, terminal bool
 	cmd := &cobra.Command{
 		Use:   "paste <text>",
 		Short: "Set the clipboard and paste text into the focused application",
@@ -1225,12 +1232,13 @@ func inputPasteCmd(open sessionOpener, cfg *cliConfig) *cobra.Command {
 				return err
 			}
 			defer pf.Close()
-			if err := pf.WithContext(ctx).Paste(text); err != nil {
+			if err := pasteText(pf.WithContext(ctx), text, terminal); err != nil {
 				return err
 			}
 			return inputCommandSync(cfg)(ctx, pf)
 		},
 	}
+	cmd.Flags().BoolVar(&terminal, "terminal", false, "send Ctrl+Shift+V instead of Ctrl+V")
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
 	return cmd
 }

@@ -188,6 +188,7 @@ func runCmd(
 		Long: `Run one supported command per line from a regular file, or use '-' for stdin.
 
   type, paste, key TEXT   One operand, or --stdin. Use -- before literal flags.
+  paste --terminal TEXT   Send Ctrl+Shift+V instead of Ctrl+V.
   move --x X --y Y
   click --x X --y Y [--button N]
   cursor
@@ -526,11 +527,19 @@ func pasteCommandStartup(line []byte) scriptStartup {
 	if err != nil || len(tokens) < 2 || tokens[0] != "paste" {
 		return generalScript
 	}
-	if len(tokens) == 2 && (tokens[1] == "-" || !strings.HasPrefix(tokens[1], "-")) ||
-		len(tokens) == 3 && tokens[1] == "--" {
+	args, _ := pasteArgs(tokens)
+	if len(args) == 1 && (args[0] == "-" || !strings.HasPrefix(args[0], "-")) ||
+		len(args) == 2 && args[0] == "--" {
 		return pasteScript
 	}
 	return generalScript
+}
+
+func pasteArgs(tokens []string) ([]string, bool) {
+	if tokens[0] == "paste" && len(tokens) > 1 && tokens[1] == "--terminal" {
+		return tokens[2:], true
+	}
+	return tokens[1:], false
 }
 
 func windowCommandStartup(line []byte, x11Geometry bool) (scriptStartup, string) {
@@ -1267,11 +1276,11 @@ func (s *scriptRunner) execInputPointer(toks []string) error {
 //nolint:gocyclo // Keep literal versus key-sequence validation, target checks and dispatch boundaries visible together.
 func (s *scriptRunner) execInputType(toks []string) error {
 	activation := s.pendingActivation
-	stdin := len(toks) == 2 && toks[1] == "--stdin"
+	args, terminal := pasteArgs(toks)
+	stdin := len(args) == 1 && args[0] == "--stdin"
 	if stdin && s.externalLifecycle {
 		return errors.New("input --stdin is not available with workflow controls")
 	}
-	args := toks[1:]
 	switch {
 	case stdin:
 		args = nil
@@ -1321,7 +1330,7 @@ func (s *scriptRunner) execInputType(toks []string) error {
 				return ctx.Err()
 			})
 		}
-		if err := s.pf.WithContext(ctx).Paste(text); err != nil {
+		if err := pasteText(s.pf.WithContext(ctx), text, terminal); err != nil {
 			return err
 		}
 	} else if err := s.pf.Input().WithContext(s.ctx).Type(text); err != nil {

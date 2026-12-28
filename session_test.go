@@ -2155,7 +2155,7 @@ func TestClosedSessionPasteRejectsWithoutDesktopDispatch(t *testing.T) {
 	if err := session.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := session.Paste(context.Background(), "private selection"); !errors.Is(err, ErrSessionClosed) {
+	if err := session.paste(context.Background(), "private selection", "{ctrl+v}"); !errors.Is(err, ErrSessionClosed) {
 		t.Fatalf("closed session accepted paste: %v", err)
 	}
 }
@@ -2292,7 +2292,7 @@ func TestSessionStartupOwnerPIDWriteDoesNotFollowSymlink(t *testing.T) {
 func TestSessionPasteRejectsNilContextBeforeDispatch(t *testing.T) {
 	session := newSessionForTesting(nil, nil, nil, nil, nil)
 	defer session.Close()
-	if err := session.Paste(nil, "private selection"); !errors.Is(err, ErrInvalidArgument) {
+	if err := session.paste(nil, "private selection", "{ctrl+v}"); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("paste without explicit context = %v, want ErrInvalidArgument", err)
 	}
 }
@@ -3529,7 +3529,7 @@ func TestNilSessionAccessorsDoNotPanic(t *testing.T) {
 		}
 	})
 	t.Run("Paste", func(t *testing.T) {
-		if err := s.Paste(context.Background(), "text"); err == nil {
+		if err := s.paste(context.Background(), "text", "{ctrl+v}"); err == nil {
 			t.Fatal("Paste() = nil, want an error")
 		}
 	})

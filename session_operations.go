@@ -73,20 +73,30 @@ func (h *Session) Launch(command Command) (r0 *Application, err error) {
 	return h.launchContext(ctx, command)
 }
 
-// Paste sets the clipboard and dispatches a paste chord. It requires both
+// Paste sets the clipboard and dispatches Ctrl+V. It requires both
 // clipboard and input capabilities and never substitutes literal typing.
 func (h *Session) Paste(text string) (err error) {
+	return h.paste(text, "{ctrl+v}")
+}
+
+// PasteTerminal sets the clipboard and sends Ctrl+Shift+V to the focused
+// application. Use it for terminals that bind this shortcut to paste.
+func (h *Session) PasteTerminal(text string) error {
+	return h.paste(text, "{ctrl+shift+v}")
+}
+
+func (h *Session) paste(text, chord string) (err error) {
 	scope := h.operationScope()
 	var allowance time.Duration
 	if scope.core != nil {
-		allowance = scope.core.pastePacingAllowance()
+		allowance = contextutil.KeyboardPacingAllowance(scope.core.input.Handle().KeyboardPacing(), chord)
 	}
 	ctx, op, err := scope.begin(scopeMedium, allowance)
 	if err != nil {
 		return
 	}
 	defer op.Finish(&err)
-	return h.coreState().Paste(ctx, text)
+	return h.coreState().paste(ctx, text, chord)
 }
 
 // Wait blocks until condition succeeds. Timeout and cancellation follow ctx;
