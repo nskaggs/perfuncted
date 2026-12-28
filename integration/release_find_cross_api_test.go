@@ -81,6 +81,14 @@ func certifyReleaseFindCLIAndGoOCR(t *testing.T, ctx context.Context, s *suite, 
 	if got := strings.TrimSpace(run("find", "text", "NO SUCH WORD", "--rect", "40,40,460,180", "--provider", "tesseract")); got != "no match" {
 		t.Fatalf("plain OCR absence: %q", got)
 	}
+	opts.MatchMode = find.TextMatchLines
+	lines, err := s.pf.Screen().WithContext(ctx).FindText(area, "", opts)
+	if err != nil || len(lines.Matches) != 1 || lines.Matches[0].Text != "HELLO" || lines.Matches[0].Rect != got.Matches[0].Rect {
+		t.Fatalf("Go OCR extraction: %+v, %v", lines, err)
+	}
+	if text := run("find", "text", "--extract", "--rect", "40,40,460,180", "--provider", "tesseract"); text != "HELLO\n" {
+		t.Fatalf("CLI OCR extraction: %q", text)
+	}
 	t.Logf("independent Go and CLI recognition agrees at %s", fmt.Sprint(cli.Matches[0].Rect))
 }
 

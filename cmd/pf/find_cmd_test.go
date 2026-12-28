@@ -631,6 +631,44 @@ func TestFindTextSavedPNG(t *testing.T) {
 	}
 }
 
+func TestFindTextExtract(t *testing.T) {
+	path := writeTemplatePNG(t, image.NewGray(image.Rect(0, 0, 100, 50)))
+	provider := &commandTextRecognizer{words: []find.OCRWord{
+		{Text: "東京", Block: 2, Word: 1, PixelRect: image.Rect(2, 25, 20, 40)},
+		{Text: "7284", Block: 1, Word: 2, PixelRect: image.Rect(50, 2, 75, 15)},
+		{Text: "Invoice", Block: 1, Word: 1, PixelRect: image.Rect(2, 1, 45, 14)},
+	}}
+	run := func(args ...string) (string, error) {
+		cmd := findTextCmd(nil, func(context.Context, string, string) (find.OCRRecognizer, error) {
+			return provider, nil
+		})
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		cmd.SetArgs(append([]string{"--extract", "--image", path, "--provider", "tesseract"}, args...))
+		err := cmd.ExecuteContext(t.Context())
+		return out.String(), err
+	}
+	if got, err := run(); err != nil || got != "Invoice 7284\n東京\n" {
+		t.Fatalf("extracted %q, %v", got, err)
+	}
+	for _, args := range [][]string{{"Invoice"}, {"--match", "exact"}, {"--max-results", "1"}} {
+		if got, err := run(args...); err == nil || got != "" {
+			t.Fatalf("%v: unexpected output %q, %v", args, got, err)
+		}
+	}
+	raw, err := run("--json", "--max-results", "1")
+	var result find.TextResult
+	if err != nil || json.Unmarshal([]byte(raw), &result) != nil || !result.Truncated || len(result.Matches) != 1 ||
+		result.Matches[0].Text != "Invoice 7284" || result.Matches[0].Rect != image.Rect(2, 1, 75, 15) {
+		t.Fatalf("line geometry: %s, %v", raw, err)
+	}
+	provider.words = nil
+	if got, err := run(); err != nil || got != "" {
+		t.Fatalf("empty extraction: %q, %v", got, err)
+	}
+}
+
 func TestFindTextCLIMissingProviderAndBadRequestsDoNotOpenSession(t *testing.T) {
 	openCalls := 0
 	open := func(context.Context) (*perfuncted.Session, error) {

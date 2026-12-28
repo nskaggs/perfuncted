@@ -49,6 +49,9 @@ const (
 	TextMatchNormalizeWhitespace TextMatchMode = "normalize-whitespace"
 	// TextMatchNormalize lowercases Unicode text and collapses Unicode whitespace.
 	TextMatchNormalize TextMatchMode = "normalize"
+	// TextMatchLines returns one match per recognized line. Pass an empty
+	// query. Words are joined with single spaces in provider word order.
+	TextMatchLines TextMatchMode = "lines"
 )
 
 // OCRWord is one provider-recognized word in image pixel coordinates. The
@@ -196,7 +199,11 @@ func recognizeText(ctx context.Context, capture VerifiedTemplateCapture, query s
 // ValidateTextOptions performs side-effect-free OCR request validation. It is
 // exported so a session facade can reject malformed requests before capture.
 func ValidateTextOptions(query string, options TextOptions) error {
-	if strings.TrimSpace(query) == "" || len(query) > maxOCRWordBytes || !utf8.ValidString(query) || strings.ContainsRune(query, '\x00') {
+	if options.MatchMode == TextMatchLines {
+		if query != "" {
+			return fmt.Errorf("find: line extraction requires an empty query: %w", ErrInvalidFrame)
+		}
+	} else if strings.TrimSpace(query) == "" || len(query) > maxOCRWordBytes || !utf8.ValidString(query) || strings.ContainsRune(query, '\x00') {
 		return fmt.Errorf("find: OCR query must be non-empty valid UTF-8 without NUL: %w", ErrInvalidFrame)
 	}
 	if util.IsNil(options.Recognizer) {
@@ -210,7 +217,7 @@ func ValidateTextOptions(query string, options TextOptions) error {
 		mode = TextMatchExact
 	}
 	switch mode {
-	case TextMatchExact, TextMatchNormalizeCase, TextMatchNormalizeWhitespace, TextMatchNormalize:
+	case TextMatchExact, TextMatchNormalizeCase, TextMatchNormalizeWhitespace, TextMatchNormalize, TextMatchLines:
 	default:
 		return fmt.Errorf("find: unsupported OCR match mode %q: %w", options.MatchMode, ErrInvalidFrame)
 	}
@@ -236,7 +243,7 @@ func matchOCRWords(ctx context.Context, words []OCRWord, capture VerifiedTemplat
 		return TextResult{}, err
 	}
 	queryTokens, err := ocrQueryTokens(query, options.MatchMode)
-	if err != nil || len(queryTokens) == 0 {
+	if err != nil || len(queryTokens) == 0 && options.MatchMode != TextMatchLines {
 		return TextResult{}, fmt.Errorf("find: OCR query is empty after normalization: %w", ErrInvalidFrame)
 	}
 	result := TextResult{Provider: recognizer.Name(), Language: recognizer.Language(), CoordinateSpace: coordinateSpace, SourceRect: capture.DesktopRect, Matches: []TextMatch{}}
@@ -404,6 +411,14 @@ func collectOCRLineMatches(ctx context.Context, collector *ocrMatchCollector, li
 		}
 		return cmp.Compare(a.PixelRect.Min.Y, b.PixelRect.Min.Y)
 	})
+	if mode == TextMatchLines {
+		match, err := ocrSpanMatch(line, capture, confidences)
+		if err != nil {
+			return err
+		}
+		collector.add(match)
+		return nil
+	}
 	for start := 0; start+len(tokens) <= len(line); start++ {
 		if err := contextErr(ctx); err != nil {
 			return err
