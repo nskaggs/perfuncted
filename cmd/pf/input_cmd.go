@@ -1163,7 +1163,7 @@ func keyboardTextCmd(open, openWindow, lookup sessionOpener, syncIf func(context
 	if keys {
 		cmd.Flags().StringVar(&expectedPointer, "expect-pointer", "", "check window under-pointer --json before consent, then activate and guard focus (named keys and chords only)")
 	}
-	cmd.Flags().StringVar(&expectedActive, "expect-active", "", "require the identity from window active --json before dispatch, without requesting activation")
+	cmd.Flags().StringVar(&expectedActive, "expect-active", "", "require the identity from window active --json or window wait --active --json without requesting activation")
 	cmd.Flags().StringVar(&title, "window", "", "target an exact, unique window title")
 	cmd.Flags().StringVar(&id, "id", "", "target a unique stable window ID")
 	return cmd
@@ -1278,7 +1278,7 @@ func inputPasteCmd(open, guarded sessionOpener, cfg *cliConfig) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&terminal, "terminal", false, "send Ctrl+Shift+V instead of Ctrl+V")
-	cmd.Flags().StringVar(&expectedActive, "expect-active", "", "require the identity from window active --json without requesting activation")
+	cmd.Flags().StringVar(&expectedActive, "expect-active", "", "require the identity from window active --json or window wait --active --json without requesting activation")
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
 	return cmd
 }

@@ -721,6 +721,17 @@ func TestScriptActiveWindowOverride(t *testing.T) {
 }
 
 func TestScriptWindowWait(t *testing.T) {
+	t.Run("guard identity", func(t *testing.T) {
+		s, _, mgr, out := newScriptFixture(t)
+		mgr.Lists = [][]window.Info{{{NativeID: "editor", AppID: "writer", Title: "Notes", Active: true}}}
+		if err := s.run(strings.NewReader("window wait title=Notes --active --json")); err != nil {
+			t.Fatal(err)
+		}
+		info, err := parseExpectedWindow(out.String(), true)
+		if err != nil || info.NativeID != "editor" || s.selectedWindow != nil {
+			t.Fatalf("unexpected identity %q: %v", out, err)
+		}
+	})
 	synctest.Test(t, func(t *testing.T) {
 		s, input, mgr, out := newScriptFixture(t)
 		editor := []window.Info{{NativeID: "editor", Title: "Editor", Active: true}}
@@ -1481,7 +1492,7 @@ type --stdin
 	if _, err := os.Stat(output); !os.IsNotExist(err) {
 		t.Fatalf("screenshot output: %v", err)
 	}
-	for _, line := range []string{"typo extra", "scroll down --clicks -1", "scroll left --clicks 559241", "type 'unterminated", "drag --x1 1 --y1 2 --x2 3", "window close", "window wait --active --timeout bad", "screenshot --active --rect 1,2,3,4", "key {", "type --stdin"} {
+	for _, line := range []string{"typo extra", "scroll down --clicks -1", "scroll left --clicks 559241", "type 'unterminated", "drag --x1 1 --y1 2 --x2 3", "window close", "window wait --active --timeout bad", "window wait --active --until absent --json", "screenshot --active --rect 1,2,3,4", "key {", "type --stdin"} {
 		err := check("type first\n# comment\n"+line+"\n", "--workflow-id", "controlled")
 		if err == nil || !strings.HasPrefix(err.Error(), "script line 3: ") {
 			t.Errorf("%s: %v", line, err)

@@ -128,15 +128,20 @@ func printWindowListPlain(out io.Writer, wins []window.Info) error {
 
 type windowWaitFlags struct {
 	until, poll, timeout string
+	jsonOutput           bool
 }
 
 func (f *windowWaitFlags) bind(flags *pflag.FlagSet) {
+	flags.BoolVar(&f.jsonOutput, "json", false, "write the matched window as one JSON object")
 	flags.StringVar(&f.poll, "poll", "100ms", "poll interval")
 	flags.StringVar(&f.timeout, "timeout", "5s", "timeout duration")
 	flags.StringVar(&f.until, "until", "present", "wait until present or absent")
 }
 
 func (f windowWaitFlags) durations() (time.Duration, time.Duration, error) {
+	if f.jsonOutput && f.until == "absent" {
+		return 0, 0, fmt.Errorf("--json requires a present window")
+	}
 	if f.until != "present" && f.until != "absent" {
 		return 0, 0, fmt.Errorf("--until must be present or absent")
 	}
@@ -172,7 +177,14 @@ func (f windowWaitFlags) run(ctx context.Context, out io.Writer, match window.Ma
 	if err != nil {
 		return err
 	}
-	return printWindowPlain(out, w)
+	return writeWindowMatch(out, w, f.jsonOutput)
+}
+
+func writeWindowMatch(out io.Writer, info window.Info, jsonOutput bool) error {
+	if jsonOutput {
+		return newCLIJSONEncoder(out).Encode(info)
+	}
+	return printWindowPlain(out, info)
 }
 
 func waitForWindowMatch(
@@ -569,10 +581,7 @@ func writeWindowFind(ctx context.Context, bundle perfuncted.WindowBundle, out io
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			return newCLIJSONEncoder(out).Encode(info)
-		}
-		return printWindowPlain(out, info)
+		return writeWindowMatch(out, info, jsonOutput)
 	}
 	wins, err := collectWindowMatches(ctx, bundle, match, true)
 	if err != nil {
@@ -683,8 +692,8 @@ or a state such as minimized=false.`
 	waitFor := &cobra.Command{
 		Use:   "wait [--active] [match-spec ...]",
 		Short: "Wait for a window to appear or all matches to disappear",
-		Long:  "Wait for exactly one match, or use --until absent to wait for no matches." + matchHelp,
-		Example: `  pf window wait title~=Project --active --timeout 5s
+		Long:  "Wait for exactly one match, or use --until absent to wait for no matches. With --active --json, pass the matched identity to --expect-active without a second lookup. Focus can still change after verification." + matchHelp,
+		Example: `  pf window wait title~=Project --active --timeout 5s --json
   pf window wait title=Loading --until absent`,
 		Args: requireWindowMatch,
 		RunE: func(cmd *cobra.Command, args []string) error {

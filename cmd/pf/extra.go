@@ -203,7 +203,7 @@ backend support or separate stdin payloads. Execution still runs line by line.
   cursor
   window select MATCH or --active    Set the target for later window actions.
   window find MATCH or --active [--one] [--json]
-  window wait MATCH [--active] [--until present|absent] [--timeout 5s] [--poll 100ms]
+  window wait MATCH [--active] [--json] [--until present|absent] [--timeout 5s] [--poll 100ms]
   window list [--active], window active
   window activate, close, minimize, maximize, fullscreen, unfullscreen, restore
   window move [--x X] [--y Y]   Set at least one coordinate.
