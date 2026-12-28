@@ -342,9 +342,8 @@ const levelModifierCapacity = 2
 // levelModifiers returns the keycodes that must be held to produce a keysym
 // found at the given level of the keyboard mapping.
 //
-// For the common single-group mapping, GetKeyboardMapping lists each keycode's
-// levels as unshifted, shifted, AltGr, then AltGr+Shift, and only the second is
-// Shift. Treating every level above the first as Shift produced a different
+// The cached levels are unshifted, Shift, AltGr and AltGr+Shift.
+// Treating every level above the first as Shift produced a different
 // character on any layout with a third level, so a Euro sign typed on a German
 // layout sent Shift+key and delivered whatever Shift yields instead.
 //
@@ -469,7 +468,7 @@ func (b *XTestBackend) ensureKeymap() (map[xproto.Keysym]keycodeLevel, error) {
 		}
 		candidate := keycodeLevel{
 			keycode: xproto.Keycode(base + i/kpk),
-			level:   uint8(i % kpk),
+			level:   coreKeyLevel(km.Keysyms, i, kpk),
 		}
 		// A keysym can appear at several levels and groups. Keeping whichever came
 		// first reported a character as untypable when its first occurrence sits at a
@@ -483,6 +482,23 @@ func (b *XTestBackend) ensureKeymap() (map[xproto.Keysym]keycodeLevel, error) {
 	}
 	b.keymap = m
 	return m, nil
+}
+
+// XKB pads the core mapping with the second group's first two symbols
+// before the additional levels. A common single-layout row is q Q q Q
+// at Greek_OMEGA at. Only fold levels in that repeated layout. Matching
+// base letters alone can also occur with different AltGr groups.
+func coreKeyLevel(symbols []xproto.Keysym, index, width int) uint8 {
+	slot := index % width
+	start := index - slot
+	if width != 7 || (slot != 4 && slot != 5) || start+width > len(symbols) {
+		return uint8(slot)
+	}
+	row := symbols[start : start+width]
+	if row[0] != 0 && row[0] == row[2] && row[1] == row[3] && row[4] != 0 && row[4] == row[6] {
+		return uint8(slot - 2)
+	}
+	return uint8(slot)
 }
 
 func (b *XTestBackend) keycodeFor(key string) (xproto.Keycode, error) {

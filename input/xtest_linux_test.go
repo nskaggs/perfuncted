@@ -2367,3 +2367,24 @@ func TestXTestPersistentLiteralRejectsPrintableHeldModifier(t *testing.T) {
 		t.Fatalf("explicit release: got %v, want %v", *events, want)
 	}
 }
+
+func TestXTestRepeatedCoreLayout(t *testing.T) {
+	keys := []xproto.Keysym{
+		0xffe1, 0, 0xffe1, 0, 0, 0, 0,
+		isoLevel3ShiftKeysym, 0, isoLevel3ShiftKeysym, 0, 0, 0, 0,
+		'e', 'E', 'e', 'E', '€', '¢', '€',
+		'q', 'Q', 'q', 'Q', '@', 0, 0,
+	}
+	b, events := newTestXTestBackend(t, 7, keys, nil)
+	if err := b.TypeLiteral(t.Context(), "€¢"); err != nil {
+		t.Fatal(err)
+	}
+	// The fixture starts at keycode 8 (Shift), followed by AltGr.
+	if countXTestEvents(*events, xproto.KeyPress, 8) != 1 || countXTestEvents(*events, xproto.KeyPress, 9) != 2 {
+		t.Fatalf("unexpected modifiers: %v", *events)
+	}
+	before := len(*events)
+	if err := b.TypeLiteral(t.Context(), "e@"); err == nil || len(*events) != before {
+		t.Fatalf("ambiguous row: %v %v", err, *events)
+	}
+}
