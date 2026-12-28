@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
@@ -13,18 +14,22 @@ import (
 )
 
 func inputStateCmd(openObserver sessionOpener) *cobra.Command {
-	var keyName, lockName, buttonName string
+	var keyName, lockName, buttonName, until string
+	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "state",
-		Short: "Query one current key, lock, or mouse-button state",
-		Long: `Query one input state on demand through a read-only observation backend.
+		Short: "Query or wait for a key, lock, or mouse-button state",
+		Long: `Query one input state through a read-only observation backend.
+With --until, return immediately if the state already matches, otherwise
+sample until it matches. Brief transitions can be missed. For events use
+pf input hotkey listen.
 On X11, results report aggregate logical state with unknown physical-versus-
 synthetic provenance. They do not record key history or infer state from prior
 Perfuncted input commands. Other backends return an explicit unsupported error.
 This currently requires native X11 with XI2; Wayland and XWayland are unsupported.
 It does not request root or input-device access. Caps Lock's lock state is
 separate from whether the Caps Lock key is held.`,
-		Example: "pf input state --key shift\npf input state --lock capslock\npf input state --button left",
+		Example: "pf input state --key shift --until released && pf type hello\npf input state --lock capslock\npf input state --button left",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var kind, value string
@@ -38,28 +43,50 @@ separate from whether the Caps Lock key is held.`,
 					kind, value = selector.kind, selector.value
 				}
 			}
-			return writeInputState(cmd.Context(), openObserver, cmd.OutOrStdout(), kind, value)
+			ctx := cmd.Context()
+			if cmd.Flags().Changed("until") {
+				valid := until == "pressed" || until == "released"
+				if kind == "lock" {
+					valid = until == "enabled" || until == "disabled"
+				}
+				if !valid {
+					return fmt.Errorf("invalid --until %q for %s", until, kind)
+				}
+				if timeout <= 0 {
+					return fmt.Errorf("--timeout must be positive")
+				}
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, timeout)
+				defer cancel()
+			} else if cmd.Flags().Changed("timeout") {
+				return fmt.Errorf("--timeout requires --until")
+			}
+			return writeInputState(ctx, openObserver, cmd.OutOrStdout(), kind, value, input.StateValue(until))
 		},
 	}
 	cmd.Flags().StringVar(&keyName, "key", "", "named key or modifier to query")
 	cmd.Flags().StringVar(&lockName, "lock", "", "lock-key state to query (capslock, numlock, scrolllock)")
 	cmd.Flags().StringVar(&buttonName, "button", "", "mouse button to query (left, middle, right, button4, button5)")
+	cmd.Flags().StringVar(&until, "until", "", "wait for pressed or released (locks: enabled or disabled)")
+	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Second, "maximum wait with --until")
 	return cmd
 }
 
-func writeInputState(ctx context.Context, openObserver sessionOpener, out io.Writer, kind, value string) error {
-	var button int
-	var err error
+func validateInputStateQuery(kind, value string) (button int, err error) {
 	switch kind {
 	case "key":
-		err = input.ValidateKeyStateQuery(value)
+		return 0, input.ValidateKeyStateQuery(value)
 	case "lock":
-		err = input.ValidateLockStateQuery(value)
+		return 0, input.ValidateLockStateQuery(value)
 	case "button":
-		button, err = parseInputStateButton(value)
+		return parseInputStateButton(value)
 	default:
-		return fmt.Errorf("select exactly one of --key, --lock, or --button")
+		return 0, fmt.Errorf("select exactly one of --key, --lock, or --button")
 	}
+}
+
+func writeInputState(ctx context.Context, openObserver sessionOpener, out io.Writer, kind, value string, until input.StateValue) error {
+	button, err := validateInputStateQuery(kind, value)
 	if err != nil {
 		return err
 	}
@@ -71,16 +98,26 @@ func writeInputState(ctx context.Context, openObserver sessionOpener, out io.Wri
 
 	observer := pf.InputObservation().WithContext(ctx)
 	var state input.StateObservation
-	switch kind {
-	case "key":
-		state, err = observer.KeyState(value) //nolint:contextcheck // The scoped handle already binds the caller context.
-	case "lock":
-		state, err = observer.LockState(value) //nolint:contextcheck // The scoped handle already binds the caller context.
-	case "button":
-		state, err = observer.MouseButtonState(button) //nolint:contextcheck // The scoped handle already binds the caller context.
-	}
-	if err != nil {
-		return err
+	for {
+		switch kind {
+		case "key":
+			state, err = observer.KeyState(value) //nolint:contextcheck // The scoped handle already binds the caller context.
+		case "lock":
+			state, err = observer.LockState(value) //nolint:contextcheck // The scoped handle already binds the caller context.
+		case "button":
+			state, err = observer.MouseButtonState(button) //nolint:contextcheck // The scoped handle already binds the caller context.
+		}
+		if err != nil {
+			return err
+		}
+		if until == "" || state.State == until {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 	var inline [256]byte
 	line := jsonutil.AppendString(append(inline[:0], `{"kind":`...), state.Kind)

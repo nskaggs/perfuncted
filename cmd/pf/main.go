@@ -577,7 +577,7 @@ func runDirectInputCommands(ctx context.Context, args []string, openPFFactory cl
 		cfg := cliEnvironmentConfig()
 		cfg.inputBackend = "auto"
 		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInputObservation)
-		return true, reportDirectCommandError(writeInputState(ctx, open, os.Stdout, kind, args[3]))
+		return true, reportDirectCommandError(writeInputState(ctx, open, os.Stdout, kind, args[3], ""))
 	}
 	if plainX11PointerQuery(args) {
 		cfg := cliEnvironmentConfig()

@@ -30,6 +30,11 @@ func TestInputStateCLIValidatesBeforeOpeningSession(t *testing.T) {
 		{"invalid key", []string{"--key", "not-a-key"}, "unsupported key"},
 		{"invalid lock", []string{"--lock", "compose"}, "unsupported lock state"},
 		{"invalid button", []string{"--button", "wheel"}, "invalid mouse button"},
+		{"lock held", []string{"--lock", "capslock", "--until", "pressed"}, "invalid --until"},
+		{"button enabled", []string{"--button", "left", "--until", "enabled"}, "invalid --until"},
+		{"empty state", []string{"--key", "shift", "--until="}, "invalid --until"},
+		{"missing state", []string{"--key", "shift", "--timeout", "2s"}, "requires --until"},
+		{"zero timeout", []string{"--key", "shift", "--until", "released", "--timeout", "0"}, "must be positive"},
 		{"invalid output", []string{"--key", "shift", "--output", "text"}, "unknown flag: --output"},
 	}
 	for _, tc := range cases {
@@ -130,6 +135,32 @@ func TestInputStateCLIControlledX11(t *testing.T) {
 			}
 			if got.Kind != tc.kind || got.Name != tc.wantName || got.State == "" || got.Provider != "x11-core" || got.Provenance != "unknown" || got.ObservedAt.IsZero() {
 				t.Fatalf("unexpected state JSON: %+v", got)
+			}
+		})
+	}
+
+	for _, tc := range []struct{ flag, name, want string }{
+		{"--key", "shift", "released"},
+		{"--lock", "capslock", "disabled"},
+		{"--button", "left", "released"},
+		{"--key", "shift", "pressed"},
+	} {
+		t.Run(tc.name+" "+tc.want, func(t *testing.T) {
+			var out bytes.Buffer
+			cmd := newRootCmd(defaultOpenPFFactory)
+			cmd.SetArgs([]string{"input", "state", tc.flag, tc.name, "--until", tc.want, "--timeout", "250ms"})
+			cmd.SetOut(&out)
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			err := cmd.ExecuteContext(context.Background())
+			if tc.want == "pressed" {
+				if !errors.Is(err, context.DeadlineExceeded) || out.Len() != 0 {
+					t.Fatalf("timeout: %v, output %q", err, out.String())
+				}
+				return
+			}
+			var got input.StateObservation
+			if err != nil || json.Unmarshal(out.Bytes(), &got) != nil || string(got.State) != tc.want {
+				t.Fatalf("state: %v, output %q", err, out.String())
 			}
 		})
 	}
