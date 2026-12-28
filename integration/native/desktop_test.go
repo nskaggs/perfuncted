@@ -231,6 +231,18 @@ func isolated(t *testing.T) {
 		captureRun(t, desktop, mode, pf)
 		return
 	}
+	// Start with an empty clipboard. Check the picker's actual result,
+	// since closing the dialog alone does not prove what it selected.
+	if _, err := exec.LookPath("kdialog"); desktop == "sway" && err == nil {
+		path := filepath.Join(dir, "café {a} 東京.txt")
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		log := start(t, "env", "QT_QPA_PLATFORM=wayland", "kdialog", "--title", "PFChooser", "--getopenfilename", dir+"/")
+		cli("window", "wait", "title~=PFChooser", "--active")
+		cli("input", "select-file", "--active", path)
+		wait(t, "selected filename", func() bool { return slices.Contains(strings.Split(read(log), "\n"), path) })
+	}
 	a := launch(target, "100", "33cc66")
 	b := launch(decoy, "640", "cc3366")
 	if desktop == "GNOME" || desktop == "KDE" {

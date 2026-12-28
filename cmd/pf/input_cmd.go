@@ -819,7 +819,7 @@ A covering window can receive the click.`,
 	decimalIntVar(mouseup.Flags(), &muButton, "button", 1, "button number")
 
 	var confirmFile bool
-	selectFile := &cobra.Command{Use: "select-file <file>", Short: "Select a local file in an existing native file picker, preserving clipboard", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	selectFile := &cobra.Command{Use: "select-file <file>", Short: "Select a local file in an existing native file picker", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		selection, resolve, err := canonicalWindowActionSelector(cmd)
 		if err != nil {
 			return err
@@ -847,7 +847,10 @@ A covering window can receive the click.`,
 		}
 		defer pf.Close()
 		status := pf.Capability(perfuncted.CapabilityClipboard)
-		typePath := errors.Is(status.Failure, clipboard.ErrNoClipboardTool) && pf.X11Display() != "" && pf.WaylandDisplay() == ""
+		// The virtual keyboard builds a keymap for the literal filename, so
+		// even Unicode paths need no clipboard staging.
+		typePath := pf.Capability(perfuncted.CapabilityInput).Backend == "*input.WlVirtualBackend" ||
+			(errors.Is(status.Failure, clipboard.ErrNoClipboardTool) && pf.X11Display() != "" && pf.WaylandDisplay() == "")
 		if status.Failure != nil && !typePath {
 			return status.Failure
 		}
@@ -878,6 +881,7 @@ A covering window can receive the click.`,
 		}
 		return writeCLIOutput(cmd.OutOrStdout(), "file chooser closed after selection: %s (not proof of cloud upload)\n", target.ID().String())
 	}}
+	selectFile.Long = selectFile.Short + ". The wlroots virtual keyboard and X11 without clipboard tools type the path directly. Other configurations paste the path and try to restore clipboard text. Images and other formats may be lost."
 	addCanonicalWindowActionFlags(selectFile)
 	selectFile.Flags().BoolVar(&confirmFile, "confirm", true, "send a second Enter if the chooser stays open. The first Enter may accept the file even with --confirm=false")
 	advanced.AddCommand(selectFile, keydown, keyup, mousedown, mouseup, x11OutputGestureCmd(openPF), inputSessionCmd(openPF))
