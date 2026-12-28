@@ -561,6 +561,17 @@ func (h ScreenBundle) FindTemplate(rect image.Rectangle, reference image.Image, 
 	return h.backendHandle().FindTemplate(ctx, rect, reference, minConfidence)
 }
 
+// GrabVerified captures rect once for multiple recognition operations on the
+// same image. It requires backend verification of full coverage and pixel scale.
+func (h ScreenBundle) GrabVerified(rect image.Rectangle) (frame find.VerifiedTemplateCapture, err error) {
+	ctx, op, err := h.operationScope().begin(scopeMedium, 0)
+	if err != nil {
+		return
+	}
+	defer op.Finish(&err)
+	return h.backendHandle().GrabVerified(ctx, rect)
+}
+
 // FindTemplates performs the scoped FindTemplates operation.
 func (h ScreenBundle) FindTemplates(rect image.Rectangle, reference image.Image, minConfidence float64, maxResults int) (r0 []find.TemplateMatch, err error) {
 	ctx, op, err := h.operationScope().begin(scopeMedium, 0)

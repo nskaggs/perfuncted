@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -29,8 +30,8 @@ func findTemplateCmd(openPF sessionOpener) *cobra.Command {
 	var all bool
 	var maxResults int
 	cmd := &cobra.Command{
-		Use:   "image <file>",
-		Short: "Find a PNG template or wait for it to appear or disappear",
+		Use:   "image <file> [file...]",
+		Short: "Find a PNG template or wait for any of several images",
 		Long: `Search a screen region for a PNG template and print its desktop position and
 similarity score. The score is one minus the reference-alpha-weighted mean absolute
 RGB channel difference, normalized to [0,1]; it is a similarity measure, not a
@@ -39,6 +40,10 @@ pixel. Matching does not compensate for scale or rotation. For exact pixel match
 the Go API provides find.LocateExact. The PNG must be no larger than 32 MiB and 2
 million pixels, with neither dimension above 8192 pixels. The active capture backend
 must verify that it captured the complete requested region.
+With multiple files, search one capture in argument order. The first file with
+a match wins. The output adds template=N (1 for the first file). Use --until
+present for any match or --until absent for none. The pixel limit applies to
+all templates combined. Use --all with a single file only.
 With --until present or absent, check immediately and repeat until a verified
 capture satisfies the condition. Absence prints nothing and does not require a
 prior sighting. Use a region that can fit the template at its captured scale.
@@ -51,9 +56,11 @@ may require more than --max-results candidates in memory. In the worst allowed
 16-Mpixel capture, this can require up to 128 MiB of additional retained heap
 storage plus allocation overhead. The full search is scanned once.`,
 		Example: "pf find image button.png --rect 0,0,1280,720 --confidence 0.9\npf find image loading.png --rect 0,0,800,600 --until absent\npf find image button.png --rect 0,0,1280,720 --confidence 0.9 --all --max-results 10",
-		Args:    cobra.ExactArgs(1),
+		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			templatePath := args[0]
+			if all && len(args) > 1 {
+				return fmt.Errorf("--all requires a single template")
+			}
 			if cmd.Flags().Changed("until") && until != "present" && until != "absent" {
 				return fmt.Errorf("--until must be present or absent")
 			}
@@ -77,9 +84,18 @@ storage plus allocation overhead. The full search is scanned once.`,
 			if err != nil {
 				return err
 			}
-			template, err := decodeTemplatePNG(templatePath)
-			if err != nil {
-				return err
+			templates := make([]image.Image, len(args))
+			pixels := 0
+			for i, path := range args {
+				templates[i], err = decodeTemplatePNG(path)
+				if err != nil {
+					return err
+				}
+				size := templates[i].Bounds().Size()
+				pixels += size.X * size.Y
+				if pixels > maxTemplatePNGArea {
+					return fmt.Errorf("combined templates exceed %d pixels", maxTemplatePNGArea)
+				}
 			}
 
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
@@ -91,31 +107,42 @@ storage plus allocation overhead. The full search is scanned once.`,
 			}
 			defer pf.Close()
 			screen := pf.Screen().WithContext(ctx).WithTimeout(timeout)
+			if !all {
+				maxResults = 1
+			}
 			var matches []find.TemplateMatch
+			var winner int
+			search := func(ctx context.Context) (bool, error) {
+				var captureErr error
+				if len(templates) == 1 {
+					matches, captureErr = screen.WithContext(ctx).FindTemplates(rect, templates[0], confidence, maxResults) //nolint:contextcheck // The scoped handle binds the wait context.
+				} else {
+					matches, winner, captureErr = firstMatchingTemplate(ctx, screen, rect, templates, confidence)
+				}
+				return (len(matches) > 0) == (until != "absent"), captureErr
+			}
 			switch {
 			case until != "":
-				limit := maxResults
-				if !all {
-					limit = 1
-				}
-				condition := perfuncted.Predicate("image "+until, func(ctx context.Context) (bool, error) {
-					var captureErr error
-					matches, captureErr = screen.WithContext(ctx).FindTemplates(rect, template, confidence, limit) //nolint:contextcheck // The scoped handle binds the wait context.
-					return (len(matches) > 0) == (until == "present"), captureErr
-				})
-				err = pf.WithContext(ctx).WithTimeout(timeout).Wait(condition, perfuncted.WaitFailFast())
-			case all:
-				matches, err = screen.FindTemplates(rect, template, confidence, maxResults)
-			default:
+				err = pf.WithContext(ctx).WithTimeout(timeout).Wait(perfuncted.Predicate("image "+until, search), perfuncted.WaitFailFast())
+			case len(templates) == 1 && !all:
 				var match find.TemplateMatch
-				match, err = screen.FindTemplate(rect, template, confidence)
+				match, err = screen.FindTemplate(rect, templates[0], confidence)
 				matches = []find.TemplateMatch{match}
+			default:
+				_, err = search(ctx)
+				if err == nil && !all && len(matches) == 0 {
+					return find.ErrNotFound
+				}
 			}
 			if err != nil {
 				return err
 			}
+			suffix := ""
+			if winner != 0 {
+				suffix = fmt.Sprintf(" template=%d", winner)
+			}
 			for _, match := range matches {
-				if outputErr := writeCLIOutput(cmd.OutOrStdout(), "match x=%d y=%d width=%d height=%d confidence=%.6f\n", match.Rect.Min.X, match.Rect.Min.Y, match.Rect.Dx(), match.Rect.Dy(), match.Confidence); outputErr != nil {
+				if outputErr := writeCLIOutput(cmd.OutOrStdout(), "match x=%d y=%d width=%d height=%d confidence=%.6f%s\n", match.Rect.Min.X, match.Rect.Min.Y, match.Rect.Dx(), match.Rect.Dy(), match.Confidence, suffix); outputErr != nil {
 					return outputErr
 				}
 			}
@@ -130,6 +157,24 @@ storage plus allocation overhead. The full search is scanned once.`,
 	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture and matching timeout")
 	_ = cmd.MarkFlagRequired("rect")
 	return cmd
+}
+
+func firstMatchingTemplate(ctx context.Context, screen perfuncted.ScreenBundle, rect image.Rectangle, templates []image.Image, confidence float64) ([]find.TemplateMatch, int, error) {
+	frame, err := screen.WithContext(ctx).GrabVerified(rect) //nolint:contextcheck // WithContext binds this poll's context to the screen handle.
+	if err != nil {
+		return nil, 0, err
+	}
+	for i, template := range templates {
+		match, err := find.MatchTemplateInImage(ctx, frame.Image, rect, template, confidence)
+		if errors.Is(err, find.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		return []find.TemplateMatch{match}, i + 1, nil
+	}
+	return nil, 0, nil
 }
 
 func decodeFindPNG(path, label string, maxArea uint64) (image.Image, error) {

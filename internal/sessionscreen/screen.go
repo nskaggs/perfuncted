@@ -685,20 +685,47 @@ func (s *state) FindText(ctx context.Context, rect image.Rectangle, query string
 	if err := s.checkAvailable("capture"); err != nil {
 		return find.TextResult{}, err
 	}
-	verified, ok := s.backend.(find.VerifiedTemplateScreenshotter)
-	if !ok {
-		if source, available := s.backend.(interface {
-			RecognitionCapture() find.VerifiedTemplateScreenshotter
-		}); available {
-			verified = source.RecognitionCapture()
-		}
-	}
+	verified := s.recognitionCapture()
 	if verified == nil {
 		return find.TextResult{}, fmt.Errorf("screen: OCR requires backend-verified capture geometry: %w", find.ErrOCRGeometry)
 	}
 	s.traceAction(ctx, "find-text rect=%s", rect)
 	return findScreenValue(ctx, s, "find-text", func(operationCtx context.Context) (find.TextResult, error) {
 		return find.RecognizeText(operationCtx, verified, rect, query, options)
+	})
+}
+
+func (s *state) recognitionCapture() find.VerifiedTemplateScreenshotter {
+	if verified, ok := s.backend.(find.VerifiedTemplateScreenshotter); ok {
+		return verified
+	}
+	if source, ok := s.backend.(interface {
+		RecognitionCapture() find.VerifiedTemplateScreenshotter
+	}); ok {
+		return source.RecognitionCapture()
+	}
+	return nil
+}
+
+// GrabVerified requires complete backend-attested coverage for recognition.
+func (s *state) GrabVerified(ctx context.Context, rect image.Rectangle) (find.VerifiedTemplateCapture, error) {
+	if err := s.checkAvailable("capture"); err != nil {
+		return find.VerifiedTemplateCapture{}, err
+	}
+	if rect.Empty() {
+		return find.VerifiedTemplateCapture{}, find.ErrEmptyRegion
+	}
+	verified := s.recognitionCapture()
+	if verified == nil {
+		return find.VerifiedTemplateCapture{}, find.ErrUnverifiedCaptureGeometry
+	}
+	s.traceAction(ctx, "grab-verified rect=%s", rect)
+	return findScreenValue(ctx, s, "capture", func(ctx context.Context) (find.VerifiedTemplateCapture, error) {
+		frame, err := verified.GrabVerified(ctx, rect)
+		if err == nil {
+			err = frame.ValidateRegion(rect)
+		}
+		return frame, err
 	})
 }
 

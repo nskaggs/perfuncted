@@ -2059,6 +2059,23 @@ func (s *pixelRegionScreenshotter) GrabVerified(context.Context, image.Rectangle
 	return find.VerifiedTemplateCapture{Image: s.frame, DesktopRect: s.region, PixelScale: 2}, nil
 }
 
+func TestScreenBundleGrabVerified(t *testing.T) {
+	rect := image.Rect(10, 20, 12, 21)
+	img := image.NewRGBA(image.Rect(0, 0, 4, 2))
+	backend := &pixelRegionScreenshotter{templateBundleScreenshotter: templateBundleScreenshotter{frame: img}, region: rect}
+	session := NewSessionForTesting(backend, nil, nil, nil, nil)
+	defer session.Close()
+	frame, err := session.Screen().GrabVerified(rect)
+	if err != nil || frame.Image != img || frame.PixelScale != 2 || frame.DesktopRect != rect {
+		t.Fatalf("verified frame = %+v, %v", frame, err)
+	}
+	backend.region = rect.Add(image.Pt(1, 0))
+	frame, err = session.Screen().GrabVerified(rect)
+	if !errors.Is(err, find.ErrUnverifiedCaptureGeometry) || frame.Image != nil {
+		t.Fatalf("shifted frame = %+v, %v", frame, err)
+	}
+}
+
 func TestScreenGetMultiplePixelsUsesVerifiedGeometry(t *testing.T) {
 	points := []image.Point{{10, 21}, {11, 21}, {10, 21}}
 	region := image.Rect(10, 21, 12, 22)

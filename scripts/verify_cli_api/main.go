@@ -94,7 +94,7 @@ var manualCLIAPIMethods = map[string]map[string][]string{
 		"match":          {"ScanFor"},
 		"predicate":      {"WaitForFn"},
 	},
-	"find": {"text": {"FindText"}, "image": {"FindTemplate", "FindTemplates"}, "color": {"FindColor"}},
+	"find": {"text": {"FindText"}, "image": {"FindTemplate", "FindTemplates", "GrabVerified"}, "color": {"FindColor"}},
 	"window": {
 		"active":      {"List", "ActiveTitle"},
 		"geometry":    {"GeometryByID"},

@@ -356,6 +356,47 @@ func (s *verifiedTemplateTestScreenshotter) GrabVerified(ctx context.Context, re
 	return find.VerifiedTemplateCapture{Image: img, DesktopRect: rect, PixelScale: 1}, nil
 }
 
+func TestFindImageAlternatives(t *testing.T) {
+	blank := image.NewRGBA(image.Rect(0, 0, 2, 1))
+	second := image.NewRGBA(blank.Bounds())
+	second.Set(0, 0, color.White)
+	both := image.NewRGBA(blank.Bounds())
+	both.Set(0, 0, color.White)
+	both.Set(1, 0, color.RGBA{R: 255, A: 255})
+	red := writeTemplatePNG(t, both.SubImage(image.Rect(1, 0, 2, 1)))
+	white := writeTemplatePNG(t, both.SubImage(image.Rect(0, 0, 1, 1)))
+	for _, tc := range []struct {
+		until  string
+		frames []image.Image
+		want   string
+	}{
+		{"present", []image.Image{blank, second}, "match x=0 y=0 width=1 height=1 confidence=1.000000 template=2\n"},
+		{"", []image.Image{both}, "match x=1 y=0 width=1 height=1 confidence=1.000000 template=1\n"},
+		{"absent", []image.Image{second, blank}, ""},
+		{"absent", nil, ""},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			captures, opens := 0, 0
+			sc := &pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) {
+				captures++
+				if captures > len(tc.frames) {
+					return nil, find.ErrNotFound
+				}
+				return tc.frames[captures-1], nil
+			}}
+			args := []string{"find", "image", red, white, "--rect", "0,0,2,1"}
+			if tc.until != "" {
+				args = append(args, "--until", tc.until)
+			}
+			session := pftest.New(&verifiedTemplateTestScreenshotter{sc}, nil, nil, nil)
+			out, stderr, code := captureRunIO(t, args, templateCommandOpener(session, &opens))
+			if opens != 1 || captures != max(1, len(tc.frames)) || out != tc.want || (code == 0) != (tc.frames != nil) {
+				t.Fatalf("%s: %d opens, %d captures, code %d, %q %q", tc.until, opens, captures, code, out, stderr)
+			}
+		})
+	}
+}
+
 func TestFindImageUntil(t *testing.T) {
 	blank := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	marked := image.NewRGBA(blank.Bounds())
