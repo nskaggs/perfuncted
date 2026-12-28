@@ -52,6 +52,11 @@ func writeFindColor(ctx context.Context, openPF sessionOpener, out io.Writer, re
 	if err != nil {
 		return err
 	}
+	out, closeOutput, err := cancellableOutput(ctx, out)
+	if err != nil {
+		return err
+	}
+	defer closeOutput()
 	return writeCLIOutput(out, "%d,%d\n", pt.X, pt.Y)
 }
 

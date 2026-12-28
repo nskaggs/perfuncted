@@ -880,6 +880,49 @@ func TestFindTextCLIPlainNoMatchIsSuccess(t *testing.T) {
 	}
 }
 
+func TestFindColorDirectBlockedCombinedOutput(t *testing.T) {
+	t.Setenv("DISPLAY", ":1")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("WAYLAND_SOCKET", "")
+	t.Setenv("XDG_SESSION_TYPE", "x11")
+	r, w, _ := fullOutputPipe(t)
+	oldOut, oldErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = w, w
+	defer func() { os.Stdout, os.Stderr = oldOut, oldErr }()
+	frame := image.NewGray(image.Rect(0, 0, 2, 2))
+	session := pftest.New(&pftest.Screenshotter{Frames: []image.Image{frame}}, nil, nil, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
+	defer cancel()
+	unblock := time.AfterFunc(3*time.Second, func() { _ = r.Close() })
+	calls := 0
+	args := []string{"find", "color", "000000", "--rect", "0,0,2,2"}
+	handled, code := runDirectDesktopCommands(ctx, args, templateCommandOpener(session, &calls))
+	if !unblock.Stop() || !handled || code != 1 || calls != 1 || ctx.Err() == nil {
+		t.Fatalf("blocked combined output: handled=%v code=%d calls=%d ctx=%v", handled, code, calls, ctx.Err())
+	}
+}
+
+func TestFindCancellationInterruptsBlockedOutput(t *testing.T) {
+	frame := image.NewGray(image.Rect(0, 0, 2, 2))
+	path := writeTemplatePNG(t, frame)
+	for _, args := range [][]string{
+		{"image", path, "--image", path, "--all"},
+		{"color", "000000", "--rect", "0,0,2,2"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			cmd := findCmd(func(context.Context) (*perfuncted.Session, error) {
+				return pftest.New(&pftest.Screenshotter{Frames: []image.Image{frame}}, nil, nil, nil), nil
+			})
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			cmd.SetArgs(args)
+			checkFullPipeCancellation(t, func(ctx context.Context, out io.Writer) error {
+				cmd.SetOut(out)
+				return cmd.ExecuteContext(ctx)
+			})
+		})
+	}
+}
+
 func TestFindTextCancellationInterruptsBlockedOutput(t *testing.T) {
 	frame := image.NewNRGBA(image.Rect(0, 0, 2, 2))
 	screen := &verifiedTemplateTestScreenshotter{Screenshotter: &pftest.Screenshotter{Frames: []image.Image{frame}}}

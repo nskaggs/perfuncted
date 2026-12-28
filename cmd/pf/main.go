@@ -313,11 +313,7 @@ func directX11FindColor(args []string) (rect, target string, tolerance int, ok b
 
 func run(ctx context.Context, args []string) int {
 	if handled, err := runExactHostCommand(ctx, args); handled {
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return reportDirectCommandError(err)
 	}
 	code := runWithFactory(ctx, args, defaultOpenPFFactory)
 	if enabled, repeat := updateNoticeCommand(args); code == 0 && enabled {
@@ -490,11 +486,7 @@ func runWithFactory(
 	openPFFactory cliOpenFactory,
 ) int {
 	if len(args) == 1 && args[0] == "version" {
-		if err := writeVersion(os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
+		return reportDirectCommandError(writeVersion(os.Stdout))
 	}
 	ctx = contextutil.Default(ctx)
 	if exactAccessibilityApps(args) {
@@ -554,7 +546,7 @@ func fallbackCommandGroup(args []string) string {
 
 func reportDirectCommandError(err error) int {
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(diagnosticWriter{os.Stderr}, err)
 		return 1
 	}
 	return 0
@@ -591,11 +583,7 @@ func runDirectInputCommands(ctx context.Context, args []string, openPFFactory cl
 		click := args[0] == "click"
 		if !cfg.traceActions && cfg.traceDelay == 0 {
 			if handled, err := runHostPointerAction(ctx, os.Stdout, x, y, onX11, click); handled {
-				if err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					return true, 1
-				}
-				return true, 0
+				return true, reportDirectCommandError(err)
 			}
 		}
 		if !click {
@@ -737,11 +725,7 @@ func runDirectScriptCommands(ctx context.Context, args []string, openPFFactory c
 			keys := args[0] == "key"
 			err = runUntargetedKeyboardText(ctx, open, inputCommandSync(cfg), text, keys)
 		}
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return true, 1
-		}
-		return true, 0
+		return true, reportDirectCommandError(err)
 	}
 	return false, 0
 }

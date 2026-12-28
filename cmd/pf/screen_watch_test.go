@@ -611,14 +611,13 @@ func TestCommandCancellationInterruptsFullPipe(t *testing.T) {
 	}
 }
 
-func checkFullPipeCancellation(t *testing.T, run func(context.Context, io.Writer) error) {
+func fullOutputPipe(t *testing.T) (*os.File, *os.File, int) {
 	t.Helper()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	defer w.Close()
+	t.Cleanup(func() { r.Close(); w.Close() })
 	size, err := unix.FcntlInt(r.Fd(), unix.F_GETPIPE_SZ, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -626,6 +625,12 @@ func checkFullPipeCancellation(t *testing.T, run func(context.Context, io.Writer
 	if _, err = w.Write(make([]byte, size)); err != nil {
 		t.Fatal(err)
 	}
+	return r, w, size
+}
+
+func checkFullPipeCancellation(t *testing.T, run func(context.Context, io.Writer) error) {
+	t.Helper()
+	r, w, size := fullOutputPipe(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
 	defer cancel()
 	result := make(chan error, 1)

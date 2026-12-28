@@ -155,9 +155,17 @@ storage plus allocation overhead. The full search is scanned once.`,
 			if err != nil {
 				return err
 			}
-			if until == "" && !all && len(matches) == 0 {
-				return find.ErrNotFound
+			if len(matches) == 0 {
+				if until == "" && !all {
+					return find.ErrNotFound
+				}
+				return nil
 			}
+			out, closeOutput, err := cancellableOutput(cmd.Context(), cmd.OutOrStdout())
+			if err != nil {
+				return err
+			}
+			defer closeOutput()
 			suffix := ""
 			if winner != 0 {
 				suffix = fmt.Sprintf(" template=%d", winner)
@@ -166,7 +174,7 @@ storage plus allocation overhead. The full search is scanned once.`,
 				suffix += " coordinates=image-pixels"
 			}
 			for _, match := range matches {
-				if outputErr := writeCLIOutput(cmd.OutOrStdout(), "match x=%d y=%d width=%d height=%d confidence=%.6f%s\n", match.Rect.Min.X, match.Rect.Min.Y, match.Rect.Dx(), match.Rect.Dy(), match.Confidence, suffix); outputErr != nil {
+				if outputErr := writeCLIOutput(out, "match x=%d y=%d width=%d height=%d confidence=%.6f%s\n", match.Rect.Min.X, match.Rect.Min.Y, match.Rect.Dx(), match.Rect.Dy(), match.Confidence, suffix); outputErr != nil {
 					return outputErr
 				}
 			}
