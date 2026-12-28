@@ -52,6 +52,7 @@ type windowLaunchOptions struct {
 	position   bool
 	size       bool
 	activate   bool
+	reuse      bool
 	x, y, w, h int
 	grid       image.Point
 }
@@ -59,6 +60,7 @@ type windowLaunchOptions struct {
 type windowLaunchResult struct {
 	ID     string      `json:"id"`
 	Window window.Info `json:"window"`
+	Reused bool        `json:"reused,omitempty"`
 }
 
 func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessStarter) *cobra.Command {
@@ -67,10 +69,12 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "launch [flags] -- PROGRAM [ARGS...]",
-		Short: "Launch an application, prepare its new window, and print its ID",
+		Short: "Launch an application or reuse a matching window and print its ID",
 		Long: "Launch an application on the current desktop and wait for exactly one new matching window. " +
 			"IDs starting with wlr- expire when the launch session closes. In later commands, use --window with a unique title. " +
-			"Existing window IDs are excluded, including windows whose titles change. " +
+			"By default existing window IDs are excluded, including windows whose titles change. " +
+			"With --reuse, focus the sole existing --match instead of running PROGRAM or passing its arguments. " +
+			"Multiple matches fail. If none match, launch and focus a new window. Geometry applies in either case. " +
 			"By default, identify windows by the launched process ID; use application ID/class matching the executable name when the compositor has no PID or the launcher exits successfully. " +
 			"Use --match to override automatic selection for wrappers or applications with different window identities. " +
 			"The candidate must remain the only new match for a short observation interval. " +
@@ -80,8 +84,9 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 			"Sizes must match exactly unless an X11 window reports resize increments. In that case the size may round down to the nearest increment. Use --json to see the actual size. " +
 			"The application may already be running after any post-launch error; inspect existing windows before retrying. " +
 			"Executables are resolved using the invoking environment's PATH. Child standard streams are detached. An ephemeral --nested session is not supported.",
-		Example: "  pf launch --x 100 --y 50 --w 1600 --h 900 -- dolphin --new-window",
-		Args:    cobra.MinimumNArgs(1),
+		Example: "  pf launch --x 100 --y 50 --w 1600 --h 900 -- dolphin --new-window\n" +
+			"  pf launch --reuse --match app_id=foot -- foot",
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cfg != nil && cfg.nested {
 				return fmt.Errorf("launch requires a persistent desktop; --nested is not supported")
@@ -114,7 +119,8 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 	decimalIntVar(f, &opts.y, "y", 0, "window y coordinate (requires --x)")
 	decimalIntVar(f, &opts.w, "w", 0, "window width (requires --h)")
 	decimalIntVar(f, &opts.h, "h", 0, "window height (requires --w)")
-	f.BoolVar(&opts.activate, "activate", false, "focus the new window after positioning")
+	f.BoolVar(&opts.activate, "activate", false, "focus the window after positioning")
+	f.BoolVar(&opts.reuse, "reuse", false, "focus one existing --match or launch and focus if absent")
 	f.BoolVar(&asJSON, "json", false, "return the window ID and observed metadata as JSON")
 	return cmd
 }
@@ -133,6 +139,9 @@ func finishWindowLaunch(ctx context.Context, cmd *cobra.Command, result windowLa
 		}
 	}
 	if err != nil && result.ID != "" {
+		if result.Reused {
+			return fmt.Errorf("launch: reused window %s: %w", result.ID, err)
+		}
 		return fmt.Errorf("launch: application was started; window %s: %w", result.ID, err)
 	}
 	return err
@@ -149,6 +158,12 @@ func (opts *windowLaunchOptions) validate(matchSpec, executable string) error {
 			return fmt.Errorf("launch: --match requires an application ID, class, title or positive PID")
 		}
 		opts.match = match
+	}
+	if opts.reuse {
+		if matchSpec == "" {
+			return fmt.Errorf("launch: --reuse requires --match")
+		}
+		opts.activate = true
 	}
 	if opts.position {
 		if positionErr := window.ValidatePosition(opts.x, opts.y); positionErr != nil {
@@ -198,15 +213,34 @@ func launchWindow(ctx context.Context, session *perfuncted.Session, args []strin
 		return result, err
 	}
 	before := make(map[string]bool, len(existing))
+	var reuse *perfuncted.Window
 	for _, w := range existing {
 		id := w.ID().String()
 		if id == "" || before[id] {
 			return result, fmt.Errorf("launch: invalid or duplicate existing window identity")
 		}
 		before[id] = true
+		if opts.reuse && opts.match.Matches(w.CachedInfo()) {
+			if reuse != nil {
+				return result, fmt.Errorf("launch: multiple existing matches: %w", perfuncted.ErrWindowAmbiguous)
+			}
+			reuse = w
+		}
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return result, ctxErr
+	}
+	if reuse != nil {
+		info, infoErr := reuse.WithContext(ctx).Info() //nolint:contextcheck // Context is bound by the scoped API.
+		if infoErr != nil {
+			return result, infoErr
+		}
+		if !opts.match.Matches(info) {
+			return result, fmt.Errorf("launch: existing window no longer matches: %w", window.ErrWindowNotFound)
+		}
+		result.ID, result.Reused = reuse.ID().String(), true
+		result.Window, err = prepareLaunchWindow(ctx, reuse, opts, ctx.Err)
+		return result, err
 	}
 	process, err := start(ctx, args, session.Env())
 	if err != nil {

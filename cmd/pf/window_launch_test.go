@@ -130,6 +130,48 @@ func TestWindowLaunchSelectsOnlyNewWindowAndReturnsID(t *testing.T) {
 	}
 }
 
+func TestWindowLaunchReuse(t *testing.T) {
+	manager := &launchTestManager{}
+	open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }
+	start := func(context.Context, []string, []string) (launchedWindowProcess, error) {
+		if len(manager.windows) != 0 {
+			t.Fatal("launched again")
+		}
+		manager.windows = []window.Info{{NativeID: "editor", Title: "Draft", PID: 123}}
+		return launchedWindowProcess{pid: 123}, nil
+	}
+	launch := func() (windowLaunchResult, error) {
+		cmd := windowLaunchCmd(open, &cliConfig{}, start)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"--reuse", "--match", "title=Draft", "--json", "--", "editor"})
+		var result windowLaunchResult
+		if err := cmd.Execute(); err != nil {
+			return result, err
+		}
+		err := json.Unmarshal(out.Bytes(), &result)
+		return result, err
+	}
+	for _, reused := range []bool{false, true} {
+		got, err := launch()
+		if err != nil || got.ID != "editor" || got.Reused != reused || !got.Window.Active {
+			t.Fatalf("reuse %t: %+v, %v", reused, got, err)
+		}
+		manager.windows[0].Active = false
+	}
+	manager.calls = nil
+	manager.windows = append(manager.windows, window.Info{NativeID: "other", Title: "Draft"})
+	if _, err := launch(); !errors.Is(err, perfuncted.ErrWindowAmbiguous) {
+		t.Fatal(err)
+	}
+	manager.windows = manager.windows[:1]
+	manager.beforeInfo = func() { manager.windows[0].Title = "Changed" }
+	if _, err := launch(); !errors.Is(err, window.ErrWindowNotFound) || len(manager.calls) != 0 {
+		t.Fatalf("unexpected action on ambiguous or changed window: %v, %v", manager.calls, err)
+	}
+}
+
 func TestWindowLaunchRejectsAmbiguityAndDoesNotMutate(t *testing.T) {
 	manager := &launchTestManager{}
 	open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }
@@ -154,6 +196,7 @@ func TestWindowLaunchRejectsAmbiguityAndDoesNotMutate(t *testing.T) {
 
 func TestWindowLaunchValidatesBeforeOpeningOrStarting(t *testing.T) {
 	for _, args := range [][]string{
+		{"--reuse", "--", "dolphin"},
 		{"--match", "", "--", "dolphin"},
 		{"--match", "active", "--", "dolphin"},
 		{"--match", "pid=0", "--", "dolphin"},
