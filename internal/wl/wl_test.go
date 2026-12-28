@@ -1892,6 +1892,53 @@ func TestContextWithOperationSerializesCalls(t *testing.T) {
 	}
 }
 
+func TestSyncIfPending(t *testing.T) {
+	client, peer := newShutdownTestConnection(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	var events int
+	proxy := &RawProxy{OnEvent: func(uint32, int, []byte) { events++ }}
+	client.Register(proxy)
+	// Only the callback deletion remains after an ordinary sync. With no
+	// responder, an unnecessary round trip here would hit the deadline.
+	var wire [20]byte
+	PutUint32(wire[:], 1)
+	PutUint32(wire[4:], 12<<16|1)
+	PutUint32(wire[12:], proxy.ID())
+	PutUint32(wire[16:], 8<<16)
+	reader := client.takeReader()
+	if _, err := peer.Write(wire[:12]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Peek(12); err != nil {
+		t.Fatal(err)
+	}
+	client.reader.Store(reader)
+	if err := client.SyncIfPending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A partial event buffered after delete_id must prevent dispatch
+	// until the compositor completes the batch.
+	if _, err := peer.Write(wire[12:15]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Peek(15); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		var request [12]byte
+		if _, err := io.ReadFull(peer, request[:]); err == nil {
+			var reply [8]byte
+			PutUint32(reply[:], Uint32(request[8:]))
+			PutUint32(reply[4:], 8<<16)
+			_, _ = peer.Write(append(wire[15:], reply[:]...))
+		}
+	}()
+	if err := client.SyncIfPending(ctx); err != nil || events != 1 {
+		t.Fatalf("sync: %v, dispatched %d events", err, events)
+	}
+}
+
 func TestContextRoundTripUnregistersCallbacks(t *testing.T) {
 	sock := testutil.ShortSocketPath(t, "wayland.sock")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})

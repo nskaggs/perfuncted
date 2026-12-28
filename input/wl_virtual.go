@@ -446,7 +446,7 @@ func (b *WlVirtualBackend) encodePointerFrame(buf []byte) {
 }
 
 // ValidatePointerTarget checks an absolute pointer destination without
-// dispatching Wayland requests.
+// sending pointer input. It may synchronize pending output updates.
 func (b *WlVirtualBackend) ValidatePointerTarget(ctx context.Context, x, y int) error {
 	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return err
@@ -454,16 +454,20 @@ func (b *WlVirtualBackend) ValidatePointerTarget(ctx context.Context, x, y int) 
 	if b == nil || b.session == nil || b.session.Display == nil {
 		return fmt.Errorf("input/wl-virtual: backend not initialised")
 	}
-	if err := b.checkOpen(); err != nil {
+	return b.withOperation(ctx, func(_ wl.Ctx, opCtx context.Context) error {
+		_, _, _, _, err := b.pointerMotion(opCtx, x, y)
 		return err
-	}
-	_, _, _, _, err := b.pointerMotion(x, y)
-	return err
+	})
 }
 
-func (b *WlVirtualBackend) pointerMotion(x, y int) (uint32, uint32, uint32, uint32, error) {
+func (b *WlVirtualBackend) pointerMotion(ctx context.Context, x, y int) (uint32, uint32, uint32, uint32, error) {
 	if b.ptr == nil || b.ptr.ID() == 0 {
 		return 0, 0, 0, 0, unsupportedError("input/wl-virtual", "virtual pointer device unavailable")
+	}
+	if b.session != nil && b.session.Registry != nil {
+		if err := b.session.Ctx.SyncIfPending(ctx); err != nil {
+			return 0, 0, 0, 0, err
+		}
 	}
 	if b.layout != nil {
 		return b.layout.Map(x, y)
@@ -488,7 +492,7 @@ func (b *WlVirtualBackend) pointerMotion(x, y int) (uint32, uint32, uint32, uint
 
 func (b *WlVirtualBackend) mouseMoveEvent(cancel context.Context, ctx wl.Ctx, x, y int) error {
 	var buf [36]byte
-	if err := b.encodeAbsoluteMove(buf[:28], x, y); err != nil {
+	if err := b.encodeAbsoluteMove(cancel, buf[:28], x, y); err != nil {
 		return contextutil.InputNotDispatched(cancel, err)
 	}
 	if _, ok := ctx.(*wl.Context); ok {
@@ -503,8 +507,8 @@ func (b *WlVirtualBackend) mouseMoveEvent(cancel context.Context, ctx wl.Ctx, x,
 	return b.ptrFrame(cancel, ctx)
 }
 
-func (b *WlVirtualBackend) encodeAbsoluteMove(buf []byte, x, y int) error {
-	localX, localY, outW, outH, err := b.pointerMotion(x, y)
+func (b *WlVirtualBackend) encodeAbsoluteMove(ctx context.Context, buf []byte, x, y int) error {
+	localX, localY, outW, outH, err := b.pointerMotion(ctx, x, y)
 	if err != nil {
 		return err
 	}
@@ -564,7 +568,7 @@ func (b *WlVirtualBackend) MouseMove(ctx context.Context, x, y int) error {
 func (b *WlVirtualBackend) MouseMoveAndFlush(ctx context.Context, x, y int) error {
 	return b.withOperation(ctx, func(_ wl.Ctx, opCtx context.Context) error {
 		var buf [48]byte
-		if err := b.encodeAbsoluteMove(buf[:28], x, y); err != nil {
+		if err := b.encodeAbsoluteMove(opCtx, buf[:28], x, y); err != nil {
 			return contextutil.InputNotDispatched(opCtx, err)
 		}
 		b.encodePointerFrame(buf[28:36])
@@ -703,7 +707,7 @@ func (b *WlVirtualBackend) mouseClickEvents(ctx context.Context, wlctx wl.Ctx, x
 	motionSize := 0
 	live := b.session != nil && b.session.Registry != nil
 	if move && b.pointerOnly && live {
-		if err := b.encodeAbsoluteMove(requests[:28], x, y); err != nil {
+		if err := b.encodeAbsoluteMove(ctx, requests[:28], x, y); err != nil {
 			return contextutil.InputNotDispatched(ctx, err)
 		}
 		b.encodePointerFrame(requests[28:36])

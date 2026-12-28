@@ -249,6 +249,21 @@ func certifyMappedWaylandRecipient(t *testing.T, ctx context.Context, desktop *p
 		t.Fatalf("missing fractional capture mapping: %+v", mapping)
 	}
 	input := desktop.Input().WithContext(ctx)
+	// The input connection opened at 1280x720. Its first action after
+	// scaling must already use the smaller logical desktop.
+	start := releaseLogSize(t, log)
+	if err := input.Click(1000, 300); err == nil || !strings.Contains(err.Error(), "outside supported Wayland output bounds") {
+		t.Errorf("click outside scaled desktop: %v", err)
+	}
+	if err := input.Click(300, 200, 3); err != nil {
+		t.Fatal(err)
+	}
+	trace := waitReleaseLog(t, log, func(s string) bool {
+		return slices.Contains(waylandButtonTransitions(s[start:]), "273:0")
+	})
+	if got := waylandButtonTransitions(trace[start:]); !slices.Equal(got, []string{"273:1", "273:0"}) {
+		t.Fatalf("buttons received after scaling: %v", got)
+	}
 	points := []image.Point{{X: 94, Y: 107}, {X: 112, Y: 119}, {X: 141, Y: 126}}
 	move := func(desktopPoint image.Point) {
 		pixel, err := mapping.PixelPoint(desktopPoint)
