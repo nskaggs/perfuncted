@@ -356,6 +356,38 @@ func (s *verifiedTemplateTestScreenshotter) GrabVerified(ctx context.Context, re
 	return find.VerifiedTemplateCapture{Image: img, DesktopRect: rect, PixelScale: 1}, nil
 }
 
+func TestFindImageSavedPNG(t *testing.T) {
+	frame := image.NewGray(image.Rect(0, 0, 4, 2))
+	frame.SetGray(1, 0, color.Gray{Y: 255})
+	frame.SetGray(3, 1, color.Gray{Y: 255})
+	source := writeTemplatePNG(t, frame)
+	white := writeTemplatePNG(t, frame.SubImage(image.Rect(1, 0, 2, 1)))
+	other := image.NewGray(image.Rect(0, 0, 1, 1))
+	other.SetGray(0, 0, color.Gray{Y: 128})
+	gray := writeTemplatePNG(t, other)
+	const first = "match x=1 y=0 width=1 height=1 confidence=1.000000"
+	for _, tc := range []struct {
+		args []string
+		want string
+		fail bool
+	}{
+		{[]string{white}, first + " coordinates=image-pixels\n", false},
+		{[]string{gray, white}, first + " template=2 coordinates=image-pixels\n", false},
+		{[]string{white, "--all"}, first + " coordinates=image-pixels\nmatch x=3 y=1 width=1 height=1 confidence=1.000000 coordinates=image-pixels\n", false},
+		{[]string{gray, "--all"}, "", false},
+		{[]string{gray}, "", true},
+		{[]string{white, "--until", "present"}, "", true},
+		{[]string{white, "--rect", "0,0,2,1"}, "", true},
+	} {
+		opens := 0
+		args := append([]string{"find", "image", "--image", source}, tc.args...)
+		out, stderr, code := captureRunIO(t, args, templateCommandOpener(nil, &opens))
+		if opens != 0 || out != tc.want || (code != 0) != tc.fail {
+			t.Fatalf("%v: %d opens, code %d, %q %q", tc.args, opens, code, out, stderr)
+		}
+	}
+}
+
 func TestFindImageAlternatives(t *testing.T) {
 	blank := image.NewRGBA(image.Rect(0, 0, 2, 1))
 	second := image.NewRGBA(blank.Bounds())
@@ -474,6 +506,9 @@ func TestFindImageCommandDecodesAndValidatesBeforeOpeningSession(t *testing.T) {
 		args []string
 	}{
 		{name: "bad PNG", args: []string{"find", "image", invalidPath, "--rect", "0,0,8,8"}},
+		{name: "bad source", args: []string{"find", "image", validPath, "--image", invalidPath}},
+		{name: "empty source", args: []string{"find", "image", validPath, "--image="}},
+		{name: "missing source", args: []string{"find", "image", validPath}},
 		{name: "transparent PNG", args: []string{"find", "image", transparent, "--rect", "0,0,8,8"}},
 		{name: "transparent at eight bits", args: []string{"find", "image", faintPath, "--rect", "0,0,8,8", "--all"}},
 		{name: "low confidence", args: []string{"find", "image", validPath, "--rect", "0,0,8,8", "--confidence", "-0.1"}},
@@ -577,18 +612,32 @@ func TestFindImageCommandPropagatesCaptureFailureWithoutCoordinates(t *testing.T
 }
 
 func TestFindImageCommandPreservesNotFoundError(t *testing.T) {
-	template := image.NewNRGBA(image.Rect(0, 0, 1, 1))
-	template.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 255})
-	path := writeTemplatePNG(t, template)
-	frame := image.NewNRGBA(image.Rect(0, 0, 8, 8))
-	session := perfuncted.NewSessionForTesting(&verifiedTemplateTestScreenshotter{Screenshotter: &pftest.Screenshotter{Frames: []image.Image{frame}}}, nil, nil, nil, nil)
-	t.Cleanup(func() { _ = session.Close() })
-	calls := 0
-	out, stderr, code := captureRunIO(t, []string{
-		"find", "image", path, "--rect", "0,0,8,8", "--confidence", "0.99",
-	}, templateCommandOpener(session, &calls))
-	if code == 0 || calls != 1 || strings.Contains(out, "match x=") || !strings.Contains(stderr, find.ErrNotFound.Error()) {
-		t.Fatalf("missing template did not fail cleanly: code=%d opens=%d stdout=%q stderr=%q", code, calls, out, stderr)
+	frame := image.NewGray(image.Rect(0, 0, 8, 8))
+	source := writeTemplatePNG(t, frame)
+	for _, tc := range []struct {
+		width int
+		want  string
+	}{
+		{1, "confidence below 0.9900"},
+		{9, "reference image larger than screenshot"},
+	} {
+		template := image.NewGray(image.Rect(0, 0, tc.width, 1))
+		template.SetGray(0, 0, color.Gray{Y: 255})
+		path := writeTemplatePNG(t, template)
+		for _, flag := range []string{"--rect", "--image"} {
+			value, wantCalls := "0,0,8,8", 1
+			if flag == "--image" {
+				value, wantCalls = source, 0
+			}
+			session := pftest.New(&verifiedTemplateTestScreenshotter{&pftest.Screenshotter{Frames: []image.Image{frame}}}, nil, nil, nil)
+			calls := 0
+			args := []string{"find", "image", path, flag, value, "--confidence", "0.99"}
+			out, stderr, code := captureRunIO(t, args, templateCommandOpener(session, &calls))
+			_ = session.Close()
+			if code == 0 || calls != wantCalls || out != "" || !strings.Contains(stderr, find.ErrNotFound.Error()) || !strings.Contains(stderr, tc.want) {
+				t.Fatalf("%s: want %q, code=%d opens=%d stdout=%q stderr=%q", flag, tc.want, code, calls, out, stderr)
+			}
+		}
 	}
 }
 

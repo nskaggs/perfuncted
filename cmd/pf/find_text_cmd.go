@@ -61,7 +61,7 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			if providerName != "tesseract" {
 				return fmt.Errorf("unsupported OCR provider %q (supported: tesseract)", providerName)
 			}
-			rect, err := textCaptureRect(cmd, rectFlag, imagePath)
+			rect, err := findCaptureRect(cmd, rectFlag, imagePath)
 			if err != nil {
 				return err
 			}
@@ -101,21 +101,17 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			return writeTextResult(cmd, result, extract, outputJSON)
 		},
 	}
-	cmd.Flags().StringVar(&rectFlag, "rect", "", "capture region as x0,y0,x1,y1")
-	cmd.Flags().StringVar(&imagePath, "image", "", "search a saved PNG without desktop access and return image-pixel coordinates")
 	cmd.Flags().StringVar(&providerName, "provider", "", "explicit local OCR provider (tesseract)")
 	cmd.Flags().StringVar(&language, "language", "eng", "Tesseract language code or combination")
 	cmd.Flags().StringVar(&matchMode, "match", string(find.TextMatchExact), "exact|normalize-case|normalize-whitespace|normalize")
 	cmd.Flags().BoolVar(&extract, "extract", false, "read all recognized lines without a search query")
 	cmd.Flags().StringVar(&until, "until", "", "wait for recognized text to be present or absent on screen")
-	cmd.MarkFlagsMutuallyExclusive("until", "image")
+	addFindSourceFlags(cmd, &rectFlag, &imagePath)
 	cmd.MarkFlagsMutuallyExclusive("until", "extract")
 	cmd.MarkFlagsMutuallyExclusive("extract", "match")
 	addJSONFlag(cmd, &outputJSON)
 	decimalIntVar(cmd.Flags(), &maxResults, "max-results", 256, "maximum matches to return (1..1024)")
 	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture and OCR timeout")
-	cmd.MarkFlagsMutuallyExclusive("rect", "image")
-	cmd.MarkFlagsOneRequired("rect", "image")
 	_ = cmd.MarkFlagRequired("provider")
 	return cmd
 }
@@ -123,7 +119,7 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 func recognizeText(ctx context.Context, openPF sessionOpener, rect image.Rectangle, imagePath, query string, options find.TextOptions, until string, timeout time.Duration) (find.TextResult, error) {
 	var result find.TextResult
 	if imagePath != "" {
-		img, decodeErr := decodeFindPNG(imagePath, "OCR PNG", 16*1024*1024)
+		img, decodeErr := decodeFindPNG(imagePath, "OCR PNG", maxSourcePNGArea)
 		if decodeErr != nil {
 			return result, decodeErr
 		}
@@ -167,16 +163,6 @@ func writeTextResult(cmd *cobra.Command, result find.TextResult, extract, output
 		return nil
 	}
 	return writeTextMatches(out, string(cliOutputMode(outputJSON)), result)
-}
-
-func textCaptureRect(cmd *cobra.Command, rect, imagePath string) (image.Rectangle, error) {
-	if cmd.Flags().Changed("rect") {
-		return parseRect(rect)
-	}
-	if imagePath == "" {
-		return image.Rectangle{}, fmt.Errorf("--image requires a PNG path")
-	}
-	return image.Rectangle{}, nil
 }
 
 func writeTextMatches(w io.Writer, output string, result find.TextResult) error {

@@ -3,12 +3,31 @@ package main
 import (
 	"context"
 	"fmt"
+	"image"
 	"io"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/spf13/cobra"
 )
+
+func addFindSourceFlags(cmd *cobra.Command, rect, imagePath *string) {
+	cmd.Flags().StringVar(rect, "rect", "", "capture region as x0,y0,x1,y1")
+	cmd.Flags().StringVar(imagePath, "image", "", "search a saved PNG without desktop access and return image-pixel coordinates")
+	cmd.MarkFlagsMutuallyExclusive("rect", "image")
+	cmd.MarkFlagsOneRequired("rect", "image")
+	cmd.MarkFlagsMutuallyExclusive("until", "image")
+}
+
+func findCaptureRect(cmd *cobra.Command, rect, imagePath string) (image.Rectangle, error) {
+	if cmd.Flags().Changed("rect") {
+		return parseRect(rect)
+	}
+	if imagePath == "" {
+		return image.Rectangle{}, fmt.Errorf("--image requires a PNG path")
+	}
+	return image.Rectangle{}, nil
+}
 
 //nolint:gocyclo // Cobra command assembly is intentionally centralized
 func writeFindColor(ctx context.Context, openPF sessionOpener, out io.Writer, rect, target string, tolerance int) error {
