@@ -373,6 +373,7 @@ func parseAccessibilityWaitState(value string) (perfuncted.AccessibilityWaitStat
 		perfuncted.AccessibilityWaitHidden,
 		perfuncted.AccessibilityWaitEnabled,
 		perfuncted.AccessibilityWaitDisabled,
+		perfuncted.AccessibilityWaitChecked, perfuncted.AccessibilityWaitUnchecked,
 		perfuncted.AccessibilityWaitValueChanged,
 		perfuncted.AccessibilityWaitValueAtMax:
 		return state, nil
@@ -506,7 +507,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 	wait := &cobra.Command{
 		Use:   "wait",
 		Short: "Wait for a scoped accessible control state",
-		Long:  "Wait for one uniquely matched accessible control using fresh complete snapshots. Notifications only wake the wait; they do not establish success. --state filters initial target selection, while --until names the state to wait for; after the first match, the wait follows that node identity. --timeout is required except for a window-scoped --text presence wait, which defaults to 5s. --visible-only cannot be used to prove absence or a hidden state.",
+		Long:  "Wait for one uniquely matched accessible control using fresh complete snapshots. Notifications only wake the wait; they do not establish success. --state filters initial target selection, while --until names the state to wait for; after the first match, the wait follows that node identity. Unchecked requires a checkable control. An indeterminate state satisfies neither checked nor unchecked. --timeout is required except for a window-scoped --text presence wait, which defaults to 5s. --visible-only cannot be used to prove absence or a hidden state.",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			if err := waitOpts.requireScopeFlags(c); err != nil {
@@ -563,7 +564,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 	addScopeFlags(wait, &waitOpts)
 	addSnapshotFlags(wait, &waitOpts)
 	addQueryFlags(wait, &waitQuery, &waitAttributes)
-	wait.Flags().StringVar(&waitUntil, "until", string(perfuncted.AccessibilityWaitPresent), "state to wait for: present, absent, focused, unfocused, visible, hidden, enabled, disabled, value-changed, value-at-max")
+	wait.Flags().StringVar(&waitUntil, "until", string(perfuncted.AccessibilityWaitPresent), "state to wait for: present, absent, focused, unfocused, visible, hidden, enabled, disabled, checked, unchecked, value-changed, value-at-max")
 	wait.Flags().DurationVar(&waitTimeout, "timeout", 0, "maximum wait duration (required except window-scoped text presence: 5s)")
 	wait.Flags().DurationVar(&waitPoll, "poll", 0, "fallback polling interval (defaults to the session interval)")
 

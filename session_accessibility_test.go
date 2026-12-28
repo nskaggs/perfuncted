@@ -4496,3 +4496,37 @@ func TestWindowTextConditionRejectsReplacedWindow(t *testing.T) {
 		t.Fatalf("condition accepted replaced window: ok=%v err=%v reads=%d", ok, err, fake.snapshotCalls)
 	}
 }
+
+func TestAccessibilityLocatorWaitForStateCheckbox(t *testing.T) {
+	off := waitSaveNode("/save")
+	off.States = []string{"checkable"}
+	on := off
+	on.States = []string{"checkable", "checked"}
+	mixed := off
+	mixed.States = []string{"checkable", "indeterminate"}
+	for _, tc := range []struct {
+		state       AccessibilityWaitState
+		first, last accessibility.Node
+	}{
+		{AccessibilityWaitChecked, off, on}, {AccessibilityWaitUnchecked, on, off},
+	} {
+		stale := tc.last
+		stale.States = append(stale.States, "stale")
+		locator, _ := newSequencedAccessibilityWaitFixture(t, []accessibility.Snapshot{
+			accessibilityWaitFixtureSnapshot(11, tc.first),
+			accessibilityWaitFixtureSnapshot(11, mixed),
+			accessibilityWaitFixtureSnapshot(11, stale),
+			accessibilityWaitFixtureSnapshot(11, tc.last),
+		})
+		node, ev, err := locator.WithContext(t.Context()).WaitForState(tc.state, time.Second, WaitEvery(time.Millisecond))
+		if err != nil || ev.Evaluations != 4 || !reflect.DeepEqual(node.States, tc.last.States) {
+			t.Fatalf("%s: %+v %+v %v", tc.state, node, ev, err)
+		}
+		defunct := tc.last
+		defunct.States = append(defunct.States, "defunct")
+		locator, _ = newSequencedAccessibilityWaitFixture(t, []accessibility.Snapshot{accessibilityWaitFixtureSnapshot(11, defunct)})
+		if _, _, err := locator.WithContext(t.Context()).WaitForState(tc.state, time.Second); !errors.Is(err, ErrAccessibilityTargetChanged) {
+			t.Fatalf("%s accepted defunct target: %v", tc.state, err)
+		}
+	}
+}

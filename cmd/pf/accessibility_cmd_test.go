@@ -1983,3 +1983,14 @@ func TestAccessibilityWaitExplicitPresenceUsesDefaultTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessibilityWaitUncheckedRequiresCheckableTarget(t *testing.T) {
+	stdout, stderr, code := captureRunIO(t, []string{"a11y", "wait", "--app", "Test", "--role", "button", "--until", "unchecked", "--timeout", "1s"}, func(*cliConfig) sessionOpener {
+		return func(context.Context) (*perfuncted.Session, error) {
+			return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, cliWaitAccessibilityFake{}), nil
+		}
+	})
+	if code == 0 || stdout != "" || !strings.Contains(stderr, "checkable") {
+		t.Fatalf("code=%d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+}

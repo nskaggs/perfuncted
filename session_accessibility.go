@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -787,6 +788,10 @@ const (
 	AccessibilityWaitEnabled AccessibilityWaitState = "enabled"
 	// AccessibilityWaitDisabled succeeds when the matched node lacks enabled.
 	AccessibilityWaitDisabled AccessibilityWaitState = "disabled"
+	// AccessibilityWaitChecked waits for a determinate checked control.
+	AccessibilityWaitChecked AccessibilityWaitState = "checked"
+	// AccessibilityWaitUnchecked waits for a determinate checkable control without the checked state.
+	AccessibilityWaitUnchecked AccessibilityWaitState = "unchecked"
 	// AccessibilityWaitValueChanged succeeds when the matched node's accessible value changes.
 	AccessibilityWaitValueChanged AccessibilityWaitState = "value-changed"
 	// AccessibilityWaitValueAtMax succeeds when the control reaches its reported maximum value.
@@ -835,6 +840,7 @@ func validAccessibilityWaitState(state AccessibilityWaitState) bool {
 		AccessibilityWaitHidden,
 		AccessibilityWaitEnabled,
 		AccessibilityWaitDisabled,
+		AccessibilityWaitChecked, AccessibilityWaitUnchecked,
 		AccessibilityWaitValueChanged,
 		AccessibilityWaitValueAtMax:
 		return true
@@ -977,15 +983,27 @@ func evaluateAccessibilityWaitState(node accessibility.Node, state Accessibility
 	switch state {
 	case AccessibilityWaitPresent:
 		return true, nil
-	case AccessibilityWaitFocused, AccessibilityWaitUnfocused, AccessibilityWaitVisible, AccessibilityWaitHidden, AccessibilityWaitEnabled, AccessibilityWaitDisabled:
+	case AccessibilityWaitFocused, AccessibilityWaitUnfocused, AccessibilityWaitVisible, AccessibilityWaitHidden, AccessibilityWaitEnabled, AccessibilityWaitDisabled, AccessibilityWaitChecked, AccessibilityWaitUnchecked:
 		if nodeHasWarning(node, "org.a11y.atspi.Accessible.GetState:") {
 			return false, locatorUnverifiable(fmt.Errorf("%w: target state set was not observed", accessibility.ErrIncompleteSnapshot))
+		}
+		if slices.Contains(node.States, "defunct") {
+			return false, locatorTargetChanged(fmt.Errorf("accessibility target is defunct: %w", accessibility.ErrStaleNode))
+		}
+		if slices.Contains(node.States, "stale") {
+			return false, nil
 		}
 		switch state {
 		case AccessibilityWaitFocused, AccessibilityWaitUnfocused:
 			return node.Focused == (state == AccessibilityWaitFocused), nil
 		case AccessibilityWaitVisible, AccessibilityWaitHidden:
 			return node.Visible == (state == AccessibilityWaitVisible), nil
+		case AccessibilityWaitChecked, AccessibilityWaitUnchecked:
+			checked := slices.Contains(node.States, "checked")
+			if !checked && !slices.Contains(node.States, "checkable") {
+				return false, accessibilityWaitUnsupported("target does not report a checkable state")
+			}
+			return !slices.Contains(node.States, "indeterminate") && checked == (state == AccessibilityWaitChecked), nil
 		case AccessibilityWaitEnabled, AccessibilityWaitDisabled:
 			return node.Enabled == (state == AccessibilityWaitEnabled), nil
 		}
