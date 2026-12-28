@@ -8,7 +8,6 @@ import (
 	"io"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2"
@@ -804,10 +803,8 @@ Examples:
 	var textOpts accessibilityCLIOptions
 	var textQuery accessibility.Query
 	var textAttributes []string
-	text := &cobra.Command{Use: "text TEXT", Short: "Resolve one editable semantic node and replace its text (empty text clears the control)", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
-		if !utf8.ValidString(args[0]) {
-			return fmt.Errorf("accessibility: replacement text must be valid UTF-8")
-		}
+	var textStdin bool
+	text := &cobra.Command{Use: "text [TEXT | --stdin]", Short: "Resolve one editable semantic node and replace its text (empty text clears the control)", Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
 		if err := textOpts.requireScopeFlags(c); err != nil {
 			return err
 		}
@@ -816,6 +813,10 @@ Examples:
 			return err
 		}
 		textQuery.Attributes = attributes
+		value, err := readKeyboardText(c.Context(), c.InOrStdin(), args, textStdin)
+		if err != nil {
+			return err
+		}
 		pf, err := openAccessibilityScopeSession(c.Context(), openPF, openWindowPF, textOpts)
 		if err != nil {
 			return err
@@ -829,11 +830,12 @@ Examples:
 		if err != nil {
 			return err
 		}
-		if err := pf.Accessibility().WithContext(c.Context()).ReplaceEditableText(node.ID, args[0]); err != nil {
+		if err := pf.Accessibility().WithContext(c.Context()).ReplaceEditableText(node.ID, value); err != nil {
 			return err
 		}
 		return accessibilityOutput(c.OutOrStdout(), textOpts.json, node)
 	}}
+	text.Flags().BoolVar(&textStdin, "stdin", false, "read replacement text from stdin, including trailing newlines")
 	addJSONFlag(text, &textOpts.json)
 	addScopeFlags(text, &textOpts)
 	addSnapshotFlags(text, &textOpts)

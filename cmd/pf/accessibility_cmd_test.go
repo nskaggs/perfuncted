@@ -1776,6 +1776,29 @@ func (f *cliSemanticActionFake) SetTextContents(_ context.Context, _ accessibili
 	return nil
 }
 
+func TestAccessibilityReplacementStdin(t *testing.T) {
+	for _, op := range []string{"text", "fill"} {
+		t.Run(op, func(t *testing.T) {
+			fake := &cliSemanticActionFake{}
+			open := func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, fake), nil
+				}
+			}
+			args := []string{"a11y", op, "--app", "Test", "--name", "Name", "--stdin"}
+			const input = "--literal {a}\n東京\n\n"
+			_, stderr, code := captureRunIOWithStdin(t, input, args, open)
+			if code != 0 || fake.fills != 1 || fake.value != input {
+				t.Fatalf("code=%d err=%q fills=%d value=%q", code, stderr, fake.fills, fake.value)
+			}
+			_, _, code = captureRunIOWithStdin(t, input, append(args, "extra"), open)
+			if code == 0 || fake.fills != 1 {
+				t.Fatal("accepted both an argument and stdin")
+			}
+		})
+	}
+}
+
 func TestAccessibilityCanonicalSemanticActions(t *testing.T) {
 	for _, tc := range []struct {
 		args          []string
