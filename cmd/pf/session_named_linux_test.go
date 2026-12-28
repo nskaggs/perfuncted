@@ -58,7 +58,7 @@ func TestNamedCommandsLifecycle(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				o.Serve(ctx, sessionregistry.SafeEnv(map[string]string{"XDG_RUNTIME_DIR": "/tmp/a'b", "WAYLAND_DISPLAY": "wayland-1", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/bus"}), cancel, finished)
+				o.Serve(ctx, map[string]string{"XDG_RUNTIME_DIR": "/tmp/a'b", "WAYLAND_DISPLAY": "wayland-1", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/bus", "SWAYSOCK": "/tmp/a'b/ipc"}, cancel, finished)
 			}()
 			t.Cleanup(func() { cancel(); _ = o.CloseListener(); <-done })
 			// Use a fresh directory descriptor for each invocation.
@@ -110,7 +110,7 @@ func TestNamedCommandsLifecycle(t *testing.T) {
 						}
 					}
 				} else if op == "attach" {
-					if !strings.Contains(out, "export XDG_RUNTIME_DIR="+shellQuote("/tmp/a'b")) {
+					if !strings.Contains(out, "export XDG_RUNTIME_DIR="+shellQuote("/tmp/a'b")) || !strings.Contains(out, "export SWAYSOCK="+shellQuote("/tmp/a'b/ipc")) {
 						t.Fatal(out)
 					}
 				} else if !strings.Contains(out, o.Record().ID+" ready") {

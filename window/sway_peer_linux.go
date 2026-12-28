@@ -2,6 +2,7 @@ package window
 
 import (
 	"context"
+	"fmt"
 	"net"
 
 	"github.com/nskaggs/perfuncted/v2/internal/swayipc"
@@ -48,35 +49,7 @@ func probeSwayOnWaylandPeer(ctx context.Context, ipc, wayland string, keepConnec
 		return nil
 	}
 	defer func() { _ = unix.Close(displayFD) }()
-	conn, err := swayDialContext(ctx, "unix", ipc)
-	if err != nil {
-		return nil
-	}
-	defer func() {
-		if conn != nil {
-			_ = conn.Close()
-		}
-	}()
-	if peer, ok := swaySocketPeer(conn); !ok || peer != displayPeer {
-		return nil
-	}
-	body, err := swayQueryConnContext(ctx, conn, swayMsgGetTree, "")
-	if err != nil {
-		return nil
-	}
-	tree, err := initialSwayTree(body)
-	if err != nil || ctx.Err() != nil {
-		return nil
-	}
-	manager := &SwayManager{sock: ipc}
-	tree.sessionID = manager.connectionSessionID(conn)
-	manager.initialTree.Store(tree)
-	if keepConnection {
-		manager.conn = conn
-		conn = nil
-	} else {
-		manager.sessionID = ""
-	}
+	manager, _ := probeSwayManager(ctx, ipc, func() unix.Ucred { return displayPeer }, keepConnection)
 	return manager
 }
 
@@ -103,4 +76,21 @@ func swaySocketPeer(conn net.Conn) (unix.Ucred, bool) {
 	var peer unix.Ucred
 	err = raw.Control(func(fd uintptr) { peer, ok = socketPeer(int(fd)) })
 	return peer, err == nil && ok
+}
+
+func (m *SwayManager) matchesPeer(conn net.Conn) bool {
+	if m.peer.Pid == 0 {
+		return true
+	}
+	peer, ok := swaySocketPeer(conn)
+	return ok && peer == m.peer
+}
+
+func (m *SwayManager) dial(ctx context.Context) (net.Conn, error) {
+	conn, err := swayDialContext(ctx, "unix", m.sock)
+	if err == nil && !m.matchesPeer(conn) {
+		_ = conn.Close()
+		return nil, fmt.Errorf("window/sway: compositor session changed")
+	}
+	return conn, err
 }

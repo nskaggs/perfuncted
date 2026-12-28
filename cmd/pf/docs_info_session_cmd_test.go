@@ -710,6 +710,9 @@ func TestSessionStartupQuotesRuntimeDirectory(t *testing.T) {
 	if first, _, _ := strings.Cut(stdout.String(), "\n"); first != `export XDG_RUNTIME_DIR='/tmp/Alice'"'"'s desktop'` {
 		t.Fatalf("runtime export = %q", first)
 	}
+	if !strings.Contains(stdout.String(), "unset DISPLAY WAYLAND_SOCKET SWAYSOCK") || !strings.Contains(stdout.String(), "export XDG_SESSION_TYPE=wayland") {
+		t.Fatalf("parent desktop routing left in exports: %q", stdout.String())
+	}
 }
 
 func TestSessionStartReportsCleanupFailure(t *testing.T) {

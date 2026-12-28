@@ -429,7 +429,9 @@ Use session cleanup for orphaned runtimes.`,
 					retErr = writeCLIMessage(diagnostics, "session: stopped")
 				}
 			}()
-			runtime := diagnostic.EnvironmentMap(session.Env())
+			runtime := sessionregistry.SafeEnv(diagnostic.EnvironmentMap(session.Env()))
+			// Only the session owner can verify the socket against its Sway process.
+			runtime["SWAYSOCK"] = session.SwaySocket()
 			if owner != nil {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -439,7 +441,7 @@ Use session cleanup for orphaned runtimes.`,
 				}
 				finished = make(chan error, 1)
 				served = make(chan struct{})
-				go func() { defer close(served); owner.Serve(ctx, sessionregistry.SafeEnv(runtime), cancel, finished) }()
+				go func() { defer close(served); owner.Serve(ctx, runtime, cancel, finished) }()
 			}
 			if err := writeSessionStartup(ctx, cmd.OutOrStdout(), diagnostics, runtime); err != nil {
 				return err
@@ -466,6 +468,14 @@ func writeSessionExports(out io.Writer, runtime map[string]string) error {
 		if err := writeCLIOutput(out, "export %s=%s\n", key, shellQuote(runtime[key])); err != nil {
 			return err
 		}
+	}
+	// Match the managed session's routing even when sourced from another
+	// desktop. In particular, a parent's SWAYSOCK can still be live.
+	if err := writeCLIOutput(out, "unset DISPLAY WAYLAND_SOCKET SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE AT_SPI_BUS ATSPI_BUS_ADDRESS AT_SPI_BUS_ADDRESS\nexport XDG_SESSION_TYPE=wayland\nexport XDG_CURRENT_DESKTOP=sway\n"); err != nil {
+		return err
+	}
+	if socket := runtime["SWAYSOCK"]; socket != "" {
+		return writeCLIOutput(out, "export SWAYSOCK=%s\n", shellQuote(socket))
 	}
 	return nil
 }

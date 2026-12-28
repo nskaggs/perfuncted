@@ -5,6 +5,9 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,6 +147,18 @@ func TestSwaySessionBoundActivation(t *testing.T) {
 	if secondID != id || secondSession == previous {
 		t.Fatalf("expected overlapping IDs and different sessions: (%s, %s), (%s, %s)", id, previous, secondID, secondSession)
 	}
+	// Attaching from another Sway desktop may leave its IPC socket in
+	// the environment. Both compositors have a window with the same ID.
+	mixed := env.FromEnviron(second.Env()).With("SWAYSOCK", first.SwaySocket())
+	attached, err := window.NewSwayManagerRuntimeContext(ctx, mixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer attached.Close()
+	inventory, err := attached.List(ctx)
+	if err != nil || len(inventory) != 1 || inventory[0].SessionID != secondSession {
+		t.Fatalf("attached to wrong compositor: %+v, %v", inventory, err)
+	}
 	sway(second, "workspace", "9")
 	if out, err := run(second, binary, "window", "activate", "--id", id, "--expect-session", previous); err == nil ||
 		!strings.Contains(string(out), "compositor session changed") {
@@ -178,8 +193,36 @@ func TestSwaySessionBoundActivation(t *testing.T) {
 	if err := os.Symlink(first.SwaySocket(), socket); err != nil {
 		t.Fatal(err)
 	}
+	// A stale listener that never answers must receive no protocol bytes.
+	silent, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, "silent"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	probeCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	other, err := window.NewSwayManagerRuntimeContext(probeCtx, mixed.With("SWAYSOCK", silent.Addr().String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	_ = silent.SetDeadline(time.Now().Add(time.Second))
+	conn, err := silent.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	if n, err := conn.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("unrelated IPC received %d bytes, %v", n, err)
+	}
 	startup := contextutil.WithWindowDiscoveryStartup(ctx)
 	rt := env.FromEnviron(first.Env()).With("SWAYSOCK", socket).With("XDG_RUNTIME_DIR", dir)
+	bound, err := window.NewSwayManagerRuntimeContext(ctx, rt.With("WAYLAND_DISPLAY", env.FromEnviron(first.Env()).SocketPath()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bound.Close()
 	startupManager, err := window.NewSwayManagerRuntimeContext(startup, rt)
 	if err != nil {
 		t.Fatal(err)
@@ -208,6 +251,9 @@ func TestSwaySessionBoundActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 	sway(replacement, "workspace", "9")
+	if _, err := bound.List(ctx); err == nil || !strings.Contains(err.Error(), "compositor session changed") {
+		t.Fatalf("display-bound manager accepted socket replacement: %v", err)
+	}
 	if _, err := startupManager.List(ctx); err == nil {
 		t.Fatal("startup connection to original compositor remained usable")
 	}

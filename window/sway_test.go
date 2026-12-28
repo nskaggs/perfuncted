@@ -10,6 +10,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
+	"golang.org/x/sys/unix"
 	"io"
 	"math"
 	"net"
@@ -2298,7 +2299,7 @@ func TestSwayRuntimeProbePropagatesDisconnectedTreeResponse(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	err = swayQueryOnceContext(ctx, socket, swayMsgGetTree, "")
+	_, err = probeSwayManager(ctx, socket, func() unix.Ucred { return unix.Ucred{} }, false)
 	if !errors.Is(err, io.EOF) {
 		t.Fatalf("runtime probe error = %v, want disconnected tree response", err)
 	}

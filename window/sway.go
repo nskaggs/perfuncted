@@ -22,6 +22,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
+	"golang.org/x/sys/unix"
 )
 
 // swayMagic is the fixed 6-byte header prefix for all sway IPC messages.
@@ -101,6 +102,7 @@ var _ Manager = (*SwayManager)(nil)
 // Unix socket with length-prefixed JSON messages.
 type SwayManager struct {
 	sock        string
+	peer        unix.Ucred // Verified display peer, or zero for standalone IPC.
 	initialTree atomic.Pointer[swayTreeScratch]
 	treeScratch atomic.Pointer[swayTreeScratch]
 	// gate admits one IPC round-trip at a time and protects conn. Admission is a
@@ -170,9 +172,30 @@ func NewSwayManagerRuntimeContext(ctx context.Context, rt env.Runtime) (*SwayMan
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// A parent Sway session can leave a live SWAYSOCK behind when the
+	// caller switches Wayland displays. Check directory candidates too.
+	display := rt.SocketPath()
+	if rt.Get("WAYLAND_SOCKET") != "" {
+		display = ""
+	}
+	// Avoid a display connection when there are no reachable IPC candidates.
+	fd := -1
+	defer func() {
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
+	}()
+	peer := sync.OnceValue(func() unix.Ucred {
+		if display == "" {
+			return unix.Ucred{}
+		}
+		var cred unix.Ucred
+		fd, cred, _ = openDisplayPeer(ctx, display)
+		return cred
+	})
 	sock := rt.Get("SWAYSOCK")
 	if sock != "" {
-		if manager, err := probeSwayManager(ctx, sock); err == nil {
+		if manager, err := probeSwayManager(ctx, sock, peer, contextutil.WindowDiscoveryStartup(ctx)); err == nil {
 			return manager, nil
 		} else if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -196,7 +219,7 @@ func NewSwayManagerRuntimeContext(ctx context.Context, rt env.Runtime) (*SwayMan
 			continue
 		}
 		m := filepath.Join(rdir, name)
-		if manager, err := probeSwayManager(ctx, m); err == nil {
+		if manager, err := probeSwayManager(ctx, m, peer, contextutil.WindowDiscoveryStartup(ctx)); err == nil {
 			return manager, nil
 		} else if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -205,26 +228,38 @@ func NewSwayManagerRuntimeContext(ctx context.Context, rt env.Runtime) (*SwayMan
 	return nil, fmt.Errorf("window/sway: no reachable sway IPC socket found (set SWAYSOCK or start sway)")
 }
 
-func probeSwayManager(ctx context.Context, socket string) (*SwayManager, error) {
-	manager := &SwayManager{sock: socket}
-	if !contextutil.WindowDiscoveryStartup(ctx) {
-		if err := swayQueryOnceContext(ctx, socket, swayMsgGetTree, ""); err != nil {
-			return nil, err
-		}
-		return manager, nil
-	}
-	body, err := manager.query(ctx, swayMsgGetTree)
+func probeSwayManager(ctx context.Context, socket string, displayPeer func() unix.Ucred, keepConnection bool) (*SwayManager, error) {
+	conn, err := swayDialContext(ctx, "unix", socket)
 	if err != nil {
-		_ = manager.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+		return nil, err
+	}
+	manager := &SwayManager{sock: socket, peer: displayPeer()}
+	if !manager.matchesPeer(conn) {
+		_ = conn.Close()
+		return nil, fmt.Errorf("window/sway: compositor session changed")
+	}
+	defer func() {
+		if manager.conn == nil {
+			_ = conn.Close()
+		}
+	}()
+	body, err := swayQueryConnContext(ctx, conn, swayMsgGetTree, "")
+	if err != nil {
 		return nil, err
 	}
 	tree, err := initialSwayTree(body)
 	if err != nil || ctx.Err() != nil {
-		_ = manager.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 		return nil, errors.Join(err, ctx.Err())
 	}
-	tree.sessionID = manager.connectionSessionID(manager.conn)
-	manager.initialTree.Store(tree)
+	if keepConnection || contextutil.ActiveTitleStartup(ctx) {
+		tree.sessionID = manager.connectionSessionID(conn)
+		manager.initialTree.Store(tree)
+		if keepConnection {
+			manager.conn = conn
+		} else {
+			manager.sessionID = ""
+		}
+	}
 	return manager, nil
 }
 
@@ -436,7 +471,7 @@ func (m *SwayManager) executeQuery(ctx context.Context, request func(context.Con
 	defer m.endQuery()
 
 	if m.conn == nil {
-		conn, dialErr := swayDialContext(ctx, "unix", m.sock)
+		conn, dialErr := m.dial(ctx)
 		if dialErr != nil {
 			if m.closed.Load() {
 				return nil, net.ErrClosed
@@ -1092,7 +1127,7 @@ func (m *SwayManager) runWindowSubscription(stop <-chan struct{}) {
 		}
 	}()
 
-	conn, err := swayDialContext(subscriptionCtx, "unix", m.sock)
+	conn, err := m.dial(subscriptionCtx)
 	if err != nil {
 		return
 	}
@@ -1804,35 +1839,6 @@ func swayDialTimeout(ctx context.Context) time.Duration {
 		return 0
 	}
 	return 5 * time.Second
-}
-
-func swayQueryOnceContext(ctx context.Context, sock string, msgType uint32, payload string) error {
-	ctx = contextutil.Default(ctx)
-	conn, err := swayDialContext(ctx, "unix", sock)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		return err
-	}
-	defer conn.Close()
-	body, err := swayQueryConnContext(ctx, conn, msgType, payload)
-	if err != nil {
-		return err
-	}
-	if msgType == swayMsgGetTree {
-		// An IPC peer that echoes the expected message type is not proof
-		// of a running Sway compositor. Require a recognizable root tree
-		// before accepting a runtime socket for later window operations.
-		var tree swayNode
-		if err := json.Unmarshal(body, &tree); err != nil {
-			return fmt.Errorf("window/sway: invalid compositor tree: %w", err)
-		}
-		if tree.ID <= 0 || tree.Type != "root" {
-			return fmt.Errorf("window/sway: compositor tree has no valid root")
-		}
-	}
-	return ctx.Err()
 }
 
 func swayQueryConnContext(ctx context.Context, conn net.Conn, msgType uint32, payload string) ([]byte, error) {

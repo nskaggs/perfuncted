@@ -42,6 +42,9 @@ func runNamedSessionCommand(ctx context.Context, out io.Writer, root *os.File, m
 		return err
 	}
 	if mode == outputModeJSON {
+		if operation == "attach" {
+			reply.Environment = sessionregistry.SafeEnv(reply.Environment)
+		}
 		return newCLIJSONEncoder(out).Encode(reply)
 	}
 	if operation == "attach" {
