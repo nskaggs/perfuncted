@@ -106,6 +106,24 @@ type wlrCaptureGeometry struct {
 	generation     uint64
 }
 
+func (g *wlrCaptureGeometry) verifiedPixelRegion(rect image.Rectangle, bi bufInfo) (image.Rectangle, uint32, error) {
+	if !rect.In(g.outputRect) {
+		return image.Rectangle{}, 0, fmt.Errorf("%w: desktop capture region %v is outside selected output %v", find.ErrUnverifiedCaptureGeometry, rect, g.outputRect)
+	}
+	logicalWidth := uint32(g.outputRect.Dx())
+	if bi.width%logicalWidth != 0 {
+		return image.Rectangle{}, 0, fmt.Errorf("%w: Wlr frame has a fractional output scale", find.ErrUnverifiedCaptureGeometry)
+	}
+	scale := bi.width / logicalWidth
+	if g.swaySocket != "" && (g.swayOutput.Scale != float64(scale) ||
+		uint64(g.outputRect.Dy())*uint64(scale) != uint64(bi.height)) {
+		return image.Rectangle{}, 0, fmt.Errorf("%w: Wlr frame has no exact integer Sway output scale", find.ErrUnverifiedCaptureGeometry)
+	}
+	local := rect.Sub(g.outputRect.Min)
+	physical, err := verifiedPhysicalRect(local, scale, int(bi.width), int(bi.height))
+	return physical, scale, err
+}
+
 // directDesktopRegion runs after the xdg-output geometry round trip. The
 // untransformed output must have an exact integer logical-to-mode scale.
 func (b *WlrScreencopyBackend) directDesktopRegion(rect image.Rectangle) (image.Rectangle, uint32) {

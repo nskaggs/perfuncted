@@ -311,10 +311,20 @@ func (b *WlrScreencopyBackend) finishSwayCapture(ctx context.Context, conn *wl.C
 // Sway screencopy reads the framebuffer in mode orientation. Normalize it to
 // desktop orientation before cropping or publishing any mapped pixels.
 func decodeSwayOutput(ctx context.Context, pixels []byte, bi bufInfo, transform string, buffer *[]byte) (image.Image, error) {
-	w, h := int(bi.width), int(bi.height)
 	if transform == "" || transform == "normal" {
-		return decodeBGRAInto(pixels, w, h, int(bi.stride), buffer), nil
+		return decodeBGRAInto(pixels, int(bi.width), int(bi.height), int(bi.stride), buffer), nil
 	}
+	data, oriented, err := orientSwayPixels(ctx, pixels, bi, transform, buffer, true)
+	if err != nil {
+		return nil, err
+	}
+	return &image.RGBA{Pix: data, Stride: int(oriented.stride), Rect: image.Rect(0, 0, int(oriented.width), int(oriented.height))}, nil
+}
+
+// orientSwayPixels normalizes transformed BGRA pixels, optionally converting
+// them to RGBA for image callers.
+func orientSwayPixels(ctx context.Context, pixels []byte, bi bufInfo, transform string, buffer *[]byte, rgba bool) ([]byte, bufInfo, error) {
+	w, h := int(bi.width), int(bi.height)
 	dstW, dstH := w, h
 	switch transform {
 	case "90", "270", "flipped-90", "flipped-270":
@@ -332,24 +342,28 @@ func decodeSwayOutput(ctx context.Context, pixels []byte, bi bufInfo, transform 
 	case "flipped":
 		start, xstep = (dstW-1)*4, -4
 	case "flipped-90":
-		xstep, ystep = img.Stride, 4
+		start, xstep, ystep = len(img.Pix)-4, -img.Stride, -4
 	case "flipped-180":
 		start, ystep = (dstH-1)*img.Stride, -img.Stride
 	case "flipped-270":
-		start, xstep, ystep = len(img.Pix)-4, -img.Stride, -4
+		xstep, ystep = img.Stride, 4
 	default:
-		return nil, find.ErrUnverifiedCaptureGeometry
+		return nil, bufInfo{}, find.ErrUnverifiedCaptureGeometry
+	}
+	first, last := 0, 2
+	if rgba {
+		first, last = last, first
 	}
 	for y := range h {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, bufInfo{}, err
 		}
 		row := pixels[y*int(bi.stride):][:w*4]
 		for x := range w {
 			src := row[x*4:][:4]
 			dst := img.Pix[start+y*ystep+x*xstep:][:4]
-			dst[0], dst[1], dst[2], dst[3] = src[2], src[1], src[0], 255
+			dst[0], dst[1], dst[2], dst[3] = src[first], src[1], src[last], 255
 		}
 	}
-	return img, nil
+	return img.Pix, bufInfo{width: uint32(dstW), height: uint32(dstH), stride: uint32(img.Stride)}, nil
 }

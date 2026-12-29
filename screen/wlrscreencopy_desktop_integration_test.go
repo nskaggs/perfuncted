@@ -196,8 +196,8 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 		}
 	}
 	sway("output HEADLESS-2 transform 180")
-	_, _, err = backend.FindExactColor(ctx, image.Rect(390, 22, 410, 42), color.RGBA{R: 0xab, G: 0xcd, B: 0xef, A: 255})
-	if !errors.Is(err, find.ErrUnverifiedCaptureGeometry) || !strings.Contains(err.Error(), "untransformed") {
-		t.Fatalf("raw lookup on a rotated output returned %v", err)
+	point, found, err := backend.FindExactColor(ctx, image.Rect(390, 22, 410, 42), color.RGBA{R: 0xab, G: 0xcd, B: 0xef, A: 255})
+	if err != nil || !found || point != image.Pt(390, 22) {
+		t.Fatalf("raw lookup on a rotated output returned %v, %t, %v", point, found, err)
 	}
 }

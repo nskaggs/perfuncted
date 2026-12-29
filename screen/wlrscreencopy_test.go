@@ -36,6 +36,31 @@ func TestFocusedOutputRequiresOneMatch(t *testing.T) {
 	}
 }
 
+func TestSwayFlippedQuarterTurnsOrientScreenshotPixels(t *testing.T) {
+	frame := make([]byte, 3*2*4)
+	for i := range 6 {
+		frame[i*4+2] = uint8(i + 1)
+	}
+	for _, tc := range []struct {
+		transform string
+		reds      [6]uint8
+	}{
+		{"flipped-90", [6]uint8{6, 3, 5, 2, 4, 1}},
+		{"flipped-270", [6]uint8{1, 4, 2, 5, 3, 6}},
+	} {
+		img, err := decodeSwayOutput(t.Context(), frame, bufInfo{width: 3, height: 2, stride: 12}, tc.transform, nil)
+		if err != nil || img.Bounds().Size() != image.Pt(2, 3) {
+			t.Fatalf("%s: unexpected oriented image %v, %v", tc.transform, img, err)
+		}
+		for i, want := range tc.reds {
+			red, _, _, _ := img.At(i%2, i/2).RGBA()
+			if uint8(red>>8) != want {
+				t.Fatalf("%s: red pixel %d is %d, want %d", tc.transform, i, red>>8, want)
+			}
+		}
+	}
+}
+
 func TestSwayOutputQueryPreservesCancellation(t *testing.T) {
 	// Both connections need the same peer PID. Only the IPC one sends data.
 	path := testutil.ShortSocketPath(t, "sway.sock")
