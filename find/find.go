@@ -699,7 +699,7 @@ func waitForNoChange(ctx context.Context, sc Screenshotter, rect image.Rectangle
 // wants[i]. Returns the first matching Result. This is useful for monitoring several
 // independent UI regions (e.g. button states, dialog presence) simultaneously.
 //
-// When the regions are spatially compact (bounding-box area ≤ 2× the sum of individual
+// When multiple regions are spatially compact (bounding-box area ≤ 2× the sum of individual
 // rect areas), ScanFor performs a single sc.Grab of the union bounding box per poll
 // cycle and hashes sub-regions in memory — reducing IPC round-trips from N to 1.
 func ScanFor(ctx context.Context, sc Screenshotter, rects []image.Rectangle, wants []uint32, poll time.Duration, newHash Hasher) (Result, error) { //nolint:gocyclo
@@ -733,7 +733,7 @@ func ScanFor(ctx context.Context, sc Screenshotter, rects []image.Rectangle, wan
 		totalArea += area
 	}
 	bboxArea, bboxAreaOK := rectangleArea(bbox)
-	useBbox := areaOK && bboxAreaOK && totalArea <= ^uint64(0)/2 && bboxArea <= 2*totalArea
+	useBbox := len(rects) > 1 && areaOK && bboxAreaOK && totalArea <= ^uint64(0)/2 && bboxArea <= 2*totalArea
 
 	// A match on the first scan is common. Defer timer allocation until a
 	// second poll is actually needed so the fast path does not pay for a

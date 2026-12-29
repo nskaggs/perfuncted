@@ -167,6 +167,14 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 				t.Fatalf("hash via %v returned %q, %v; want %s", args, output, err, want)
 			}
 		}
+		match, err := screenshot([]string{"wait", "match", "--timeout", "1s", "--", region + "=" + want}, "")
+		if err != nil || !bytes.HasSuffix(match, []byte(" -> "+want+"\n")) {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				t.Fatalf("wait match for %s: %v: %s", region, err, exit.Stderr)
+			}
+			t.Fatalf("wait match for %s returned %q, %v; want %s", region, match, err, want)
+		}
 	}
 	output, err := screenshot([]string{"screenshot", "--rect", "370,22,390,42", "--out", "-"}, "")
 	var exit *exec.ExitError
