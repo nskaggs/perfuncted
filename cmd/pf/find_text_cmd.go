@@ -31,6 +31,7 @@ machine-readable matches with desktop and capture-pixel rectangles. Tesseract
 verifies the selected language pack before screen capture.
 Use --image FILE to read a PNG without desktop access, or --image - to read
 one PNG from stdin to EOF. Both report image-pixel coordinates.
+Add --rect to recognize a region of the PNG in its original coordinates.
 
 With --until present or absent, repeat screen recognition within one timeout.
 The first successful OCR sample satisfying the condition supplies the result.
@@ -124,7 +125,7 @@ func validateScriptTextSource(cmd *cobra.Command, imagePath string) error {
 	if err := validateScriptFindSource(cmd, imagePath); err != nil {
 		return err
 	}
-	if cmd.Flags().Changed("rect") && !cmd.Flags().Changed("until") {
+	if !cmd.Flags().Changed("image") && !cmd.Flags().Changed("until") {
 		return fmt.Errorf("--until is required with --rect in scripts")
 	}
 	return nil
@@ -144,14 +145,25 @@ func validateTextSearchFlags(cmd *cobra.Command, provider, until string, maxResu
 }
 
 func recognizeText(ctx context.Context, openPF sessionOpener, script *scriptRunner, rect image.Rectangle, in io.Reader, imagePath, query string, options find.TextOptions, until string, timeout time.Duration) (find.TextResult, error) {
-	var result find.TextResult
 	if imagePath != "" {
-		img, decodeErr := decodeFindSourcePNG(ctx, in, imagePath, "OCR PNG")
+		img, decodeErr := decodeFindRegion(ctx, in, imagePath, "OCR PNG", rect)
 		if decodeErr != nil {
-			return result, decodeErr
+			return find.TextResult{}, decodeErr
 		}
-		return find.RecognizeTextInImage(ctx, img, query, options)
+		result, err := find.RecognizeTextInImage(ctx, img, query, options)
+		if err != nil {
+			return find.TextResult{}, err
+		}
+		result.SourceRect = img.Bounds()
+		origin := result.SourceRect.Min
+		for i := range result.Matches {
+			match := &result.Matches[i]
+			match.Rect = match.Rect.Add(origin)
+			match.PixelRect = match.PixelRect.Add(origin)
+		}
+		return result, nil
 	}
+	var result find.TextResult
 	var pf *perfuncted.Session
 	var err error
 	if script == nil {

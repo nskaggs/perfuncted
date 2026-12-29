@@ -114,7 +114,9 @@ func TestFindColorSavedPNG(t *testing.T) {
 		{name: "file", args: []string{"ffffff", "--image", path}, want: "3,1\n"},
 		{name: "stdin with tolerance", args: []string{"ffffff", "--image", "-", "--tolerance", "1"}, want: "2,1\n"},
 		{name: "no match", args: []string{"ff0000", "--image", path}, err: find.ErrNotFound},
-		{name: "live region and PNG", args: []string{"ffffff", "--image", path, "--rect", "0,0,4,2"}},
+		{name: "PNG region", args: []string{"ffffff", "--image", "-", "--rect", "3,1,4,2", "--tolerance", "1"}, want: "3,1\n"},
+		{name: "PNG region misses match", args: []string{"ffffff", "--image", path, "--rect", "0,0,3,2"}, err: find.ErrNotFound},
+		{name: "PNG region outside image", args: []string{"ffffff", "--image", path, "--rect", "0,0,5,2"}},
 		{name: "live wait and PNG", args: []string{"ffffff", "--image", path, "--until", "present"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -416,7 +418,10 @@ func TestFindImageSavedPNG(t *testing.T) {
 		{[]string{gray, "--all"}, "", false},
 		{[]string{gray}, "", true},
 		{[]string{white, "--until", "present"}, "", true},
-		{[]string{white, "--rect", "0,0,2,1"}, "", true},
+		{[]string{white, "--rect", "2,1,4,2"}, "match x=3 y=1 width=1 height=1 confidence=1.000000 coordinates=image-pixels\n", false},
+		{[]string{gray, white, "--rect", "2,1,4,2"}, "match x=3 y=1 width=1 height=1 confidence=1.000000 template=2 coordinates=image-pixels\n", false},
+		{[]string{white, "--all", "--rect", "2,1,4,2"}, "match x=3 y=1 width=1 height=1 confidence=1.000000 coordinates=image-pixels\n", false},
+		{[]string{white, "--rect", "-1,0,2,1"}, "", true},
 	} {
 		opens := 0
 		args := append([]string{"find", "image", "--image", source}, tc.args...)
@@ -861,8 +866,15 @@ func TestFindTextSavedPNG(t *testing.T) {
 	if text, err := run("--image", path, "--max-results", "009"); err != nil || !strings.Contains(text, "image-pixels") || !strings.Contains(text, "x=2 y=1") {
 		t.Fatalf("plain image match %q, %v", text, err)
 	}
+	region := image.Rect(1, 1, 8, 4)
+	cropped, err := run("--image", path, "--rect", "1,1,8,4", "--json")
+	got = find.TextResult{}
+	shifted := box.Add(region.Min)
+	if err != nil || json.Unmarshal([]byte(cropped), &got) != nil || got.CoordinateSpace != "image-pixels" || got.SourceRect != region || len(got.Matches) != 1 || got.Matches[0].Rect != shifted || got.Matches[0].PixelRect != shifted {
+		t.Fatalf("region match %q, %v", cropped, err)
+	}
 	wide := writeTemplatePNG(t, image.NewGray(image.Rect(0, 0, 8193, 1)))
-	for _, args := range [][]string{nil, {"--image="}, {"--image", path, "--rect", "0,0,8,4"}, {"--image", wide}, {"--image", t.TempDir()}} {
+	for _, args := range [][]string{nil, {"--image="}, {"--image", path, "--rect", "0,0,9,4"}, {"--image=", "--rect", "0,0,8,4"}, {"--image", wide}, {"--image", t.TempDir()}} {
 		if out, err := run(args...); err == nil || out != "" {
 			t.Fatalf("args %v, got %q, %v", args, out, err)
 		}

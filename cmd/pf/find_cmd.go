@@ -16,9 +16,8 @@ import (
 )
 
 func addFindSourceFlags(cmd *cobra.Command, rect, imagePath *string) {
-	cmd.Flags().StringVar(rect, "rect", "", "capture region as x0,y0,x1,y1")
+	cmd.Flags().StringVar(rect, "rect", "", "search region as x0,y0,x1,y1 (image pixels with --image)")
 	cmd.Flags().StringVar(imagePath, "image", "", "search a PNG file or stdin (-) and return image-pixel coordinates without desktop access")
-	cmd.MarkFlagsMutuallyExclusive("rect", "image")
 	cmd.MarkFlagsOneRequired("rect", "image")
 	cmd.MarkFlagsMutuallyExclusive("until", "image")
 }
@@ -34,11 +33,11 @@ func validateScriptFindSource(cmd *cobra.Command, imagePath string) error {
 }
 
 func findCaptureRect(cmd *cobra.Command, rect, imagePath string) (image.Rectangle, error) {
+	if cmd.Flags().Changed("image") && imagePath == "" {
+		return image.Rectangle{}, fmt.Errorf("--image requires a PNG path")
+	}
 	if cmd.Flags().Changed("rect") {
 		return parseRect(rect)
-	}
-	if imagePath == "" {
-		return image.Rectangle{}, fmt.Errorf("--image requires a PNG path")
 	}
 	return image.Rectangle{}, nil
 }
@@ -96,8 +95,9 @@ func (q colorSearch) run(ctx context.Context, openPF sessionOpener, out io.Write
 }
 
 func (q colorSearch) runImage(cmd *cobra.Command, target string, script *scriptRunner) error {
-	if q.imagePath == "" {
-		return fmt.Errorf("--image requires a PNG path")
+	rect, err := findCaptureRect(cmd, q.rect, q.imagePath)
+	if err != nil {
+		return err
 	}
 	c, err := q.targetColor(target)
 	if err != nil {
@@ -107,7 +107,7 @@ func (q colorSearch) runImage(cmd *cobra.Command, target string, script *scriptR
 		return nil
 	}
 	ctx := cmd.Context()
-	img, err := decodeFindSourcePNG(ctx, cmd.InOrStdin(), q.imagePath, "source PNG")
+	img, err := decodeFindRegion(ctx, cmd.InOrStdin(), q.imagePath, "source PNG", rect)
 	if err != nil {
 		return err
 	}
@@ -150,6 +150,7 @@ func findColorCmd(openPF sessionOpener, script *scriptRunner) *cobra.Command {
 		Short: "Find the first pixel matching a colour within tolerance",
 		Long: `Find the first pixel matching a colour within tolerance.
 Use --rect to search a live region or --image to search a PNG file.
+Combine --image and --rect to search only part of the PNG.
 Use --image - to read one PNG from stdin to EOF outside scripts.
 PNG matches are x,y pixels from the top left of the image. For transparent
 pixels, RGB is compared after premultiplying by alpha.

@@ -42,8 +42,9 @@ pixel. Matching does not compensate for scale or rotation. For exact pixel match
 the Go API provides find.LocateExact. The PNG must be no larger than 32 MiB and 2
 million pixels, with neither dimension above 8192 pixels. The active capture backend
 must verify that it captured the complete requested region.
-Use --image instead of --rect to search a PNG up to 16 million pixels under
+Use --image to search a PNG up to 16 million pixels under
 the same byte and side limits. Use --image - to read one PNG from stdin to EOF.
+Add --rect to search only part of the PNG.
 Results use pixels from the top left of the PNG and include
 coordinates=image-pixels. Waiting requires a live region.
 With multiple files, search one capture in argument order. The first file with
@@ -125,7 +126,7 @@ storage plus allocation overhead. The full search is scanned once.`,
 			var matches []find.TemplateMatch
 			var winner int
 			if imagePath != "" {
-				src, decodeErr := decodeFindSourcePNG(ctx, cmd.InOrStdin(), imagePath, "source PNG")
+				src, decodeErr := decodeFindRegion(ctx, cmd.InOrStdin(), imagePath, "source PNG", rect)
 				if decodeErr != nil {
 					return decodeErr
 				}
@@ -236,6 +237,24 @@ func decodeFindPNG(path, label string, maxArea uint64) (image.Image, error) {
 		return nil, err
 	}
 	return decodeFindPNGBytes(data, label, maxArea)
+}
+
+// decodeFindRegion keeps the cropped bounds in the original PNG's coordinates.
+func decodeFindRegion(ctx context.Context, in io.Reader, path, label string, rect image.Rectangle) (image.Image, error) {
+	img, err := decodeFindSourcePNG(ctx, in, path, label)
+	if err != nil || rect.Empty() {
+		return img, err
+	}
+	if !rect.In(img.Bounds()) {
+		return nil, fmt.Errorf("--rect %v is outside PNG bounds %v", rect, img.Bounds())
+	}
+	sub, ok := img.(interface {
+		SubImage(image.Rectangle) image.Image
+	})
+	if !ok {
+		return nil, fmt.Errorf("unsupported decoded PNG type %T", img)
+	}
+	return sub.SubImage(rect), nil
 }
 
 func decodeFindSourcePNG(ctx context.Context, in io.Reader, path, label string) (image.Image, error) {

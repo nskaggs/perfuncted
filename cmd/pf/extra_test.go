@@ -780,6 +780,7 @@ func TestScriptImageWait(t *testing.T) {
 
 func TestScriptFindInSavedCapture(t *testing.T) {
 	frame := image.NewGray(image.Rect(0, 0, 4, 2))
+	frame.Pix[0] = 255
 	frame.Pix[6] = 255
 	template := writeTemplatePNG(t, frame.SubImage(image.Rect(2, 1, 3, 2)))
 	path := filepath.Join(t.TempDir(), "saved capture.png")
@@ -788,7 +789,7 @@ func TestScriptFindInSavedCapture(t *testing.T) {
 	defer session.Close()
 	var out bytes.Buffer
 	runner := scriptRunner{ctx: t.Context(), out: &out, pf: session}
-	script := fmt.Sprintf("screenshot --rect 0,0,4,2 --out %q\nfind image %q --image %q --confidence 1\nfind color ffffff --image %q\n", path, template, path, path)
+	script := fmt.Sprintf("screenshot --rect 0,0,4,2 --out %q\nfind image %q --image %q --rect 1,1,4,2 --confidence 1\nfind color ffffff --image %q --rect 1,1,4,2\n", path, template, path, path)
 	if err := runner.run(strings.NewReader(script)); err != nil {
 		t.Fatal(err)
 	}
@@ -1545,9 +1546,9 @@ func TestRunCheck(t *testing.T) {
 	}
 	script := `find image 'missing template.png' alternative.png --rect 0,0,32,32 --until present
 find color ef1234 --rect 0,0,8,8 --until absent --timeout 1s
-find image 'missing template.png' --image 'missing capture.png'
+find image 'missing template.png' --image 'missing capture.png' --rect 0,0,32,32
 find text 'Ready for review' --provider tesseract --rect 0,0,400,200 --until present
-find text 'Ready for review' --provider tesseract --image missing.png --json
+find text 'Ready for review' --provider tesseract --image missing.png --rect 0,0,400,200 --json
 find text --extract --provider tesseract --image missing.png
 wait change --capture-initial --rect 0,0,8,8
 wait change --initial 0x12345678 --id 17
@@ -1591,7 +1592,7 @@ type --stdin
 		"a11y fill --app Test --name Field --stdin", "a11y fill --app Test --name Field",
 		"a11y wait --app Test --until absent --visible-only --timeout 1s",
 		"find image missing.png", "find image --rect 0,0,2,2", "find image file --rect 0,0,2,2 --until bad",
-		"find image file --rect 0,0,2,2 --all", "find image file --image other.png --rect 0,0,2,2", "find image file --rect 0,0,2,2 --timeout bad",
+		"find image file --rect 0,0,2,2 --all", "find image file --image other.png --rect 0,0,0,2", "find image file --rect 0,0,2,2 --timeout bad",
 		"find image file --image other.png --until present", "find image file --image -", "find image file --image=",
 		"find text Ready --provider tesseract --rect 0,0,400,200",
 		"find color ef1234 --rect 0,0,8,8 --until unknown",
@@ -1602,7 +1603,7 @@ type --stdin
 		"find text Ready --provider tesseract --image capture.png --until present",
 		"find text --extract --provider tesseract --image -",
 		"find text --extract --provider tesseract --image=",
-		"find text Ready --provider tesseract --image capture.png --rect 0,0,400,200",
+		"find text Ready --provider tesseract --image capture.png --rect 0,0,400,0",
 		"find text --extract --provider tesseract --image capture.png --match normalize",
 		"find text Ready --provider tesseract --rect 0,0,400,200 --until bad",
 		"find text Ready --provider tesseract --rect 0,0,400,200 --until present --match bogus",
