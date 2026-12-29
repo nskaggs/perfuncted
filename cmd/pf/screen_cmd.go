@@ -160,13 +160,14 @@ type screenWindowSelector struct {
 	pid   int32
 }
 
+var screenWindowSelectorFlags = []string{"active", "id", "window", "window-contains", "pid"}
+
 func parseScreenWindowSelector(cmd *cobra.Command, id string, pid int32, metadata string) (screenWindowSelector, bool, error) {
 	if metadata == "-" {
 		return screenWindowSelector{}, false, fmt.Errorf("%w: --metadata requires a file path separate from stdout", perfuncted.ErrInvalidArgument)
 	}
-	changed := []string{"active", "id", "window", "window-contains", "pid"}
-	selected := make([]string, 0, len(changed))
-	for _, flag := range changed {
+	selected := make([]string, 0, len(screenWindowSelectorFlags))
+	for _, flag := range screenWindowSelectorFlags {
 		if cmd.Flags().Changed(flag) {
 			selected = append(selected, flag)
 		}

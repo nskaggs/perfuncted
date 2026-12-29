@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -593,7 +594,7 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 				return generalScript, nil
 			}
 			switch {
-			case scoped.screen != nil && (tokens[0] == "find" || tokens[0] == "screen" && tokens[1] == "hash"):
+			case scoped.screen != nil && scriptScreenRead(tokens):
 				commandStartup = screenReadScript
 			case scoped.output != nil && tokens[0] == "output" && tokens[1] == "list":
 				if _, _, err := scriptInventoryFlags("output list", tokens[2:]); err == nil {
@@ -640,6 +641,29 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 
 func (s scriptStartup) inventoryRead() bool {
 	return s == windowReadScript || s == outputListScript || s == inventoryScript
+}
+
+func scriptScreenRead(tokens []string) bool {
+	switch tokens[0] {
+	case "find":
+		return true
+	case "screen":
+		return tokens[1] == "hash"
+	case "wait":
+		switch tokens[1] {
+		case "match":
+			return true
+		case "stable", "change":
+			for _, arg := range tokens[2:] {
+				flag, _, _ := strings.Cut(arg, "=")
+				if name, ok := strings.CutPrefix(flag, "--"); ok && slices.Contains(screenWindowSelectorFlags, name) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func pasteCommandStartup(line []byte) scriptStartup {

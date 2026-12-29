@@ -946,6 +946,24 @@ func (l *changingScriptOutputs) List(ctx context.Context) ([]output.Info, error)
 	return rows.Rows, nil
 }
 
+func TestScriptWaitStartup(t *testing.T) {
+	scoped := scriptOpeners{screen: func(context.Context) (*perfuncted.Session, error) {
+		t.Fatal("classification opened a session")
+		return nil, nil
+	}}
+	const reads = "screen hash\nwait match 0,0,2,2=0\nwait change --initial 0\nwait stable --rect=0,0,2,2\n"
+	if got, _ := classifyScriptStartup([]byte(reads), scoped); got != screenReadScript {
+		t.Fatalf("region waits requested startup %v", got)
+	}
+	for _, selector := range []string{"--active", "--id=12", "--window 'Editor Pane'", "--window-contains=Editor", "--pid 42"} {
+		for _, wait := range []string{"wait stable ", "wait change --initial 0 "} {
+			if got, _ := classifyScriptStartup([]byte(reads+wait+selector), scoped); got != generalScript {
+				t.Errorf("%s%s requested startup %v", wait, selector, got)
+			}
+		}
+	}
+}
+
 func TestRunScreenReadsScopeCapabilities(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "checks.pf")
 	pngPath := writeTemplatePNG(t, image.NewGray(image.Rect(0, 0, 2, 2)))
@@ -958,6 +976,7 @@ func TestRunScreenReadsScopeCapabilities(t *testing.T) {
 		{offline, 0},
 		{offline + live, 1},
 		{live + offline, 1},
+		{live + "wait stable --rect 0,0,2,2 --stable 2 --poll 1ms\n", 1},
 	} {
 		if err := os.WriteFile(path, []byte(tc.script), 0600); err != nil {
 			t.Fatal(err)
