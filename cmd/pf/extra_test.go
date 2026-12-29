@@ -1548,6 +1548,8 @@ find image 'missing template.png' --image 'missing capture.png'
 find text 'Ready for review' --provider tesseract --rect 0,0,400,200 --until present
 find text 'Ready for review' --provider tesseract --image missing.png --json
 find text --extract --provider tesseract --image missing.png
+wait change --capture-initial --rect 0,0,8,8
+wait change --initial 0x12345678 --id 17
 wait stable --id 17 --stable 3 --poll 20ms --timeout 1s
 a11y wait --app 'Test App' --role button --name Save --until enabled --timeout 1s
 a11y wait --window Editor --text Ready
@@ -1597,6 +1599,8 @@ type --stdin
 		"find text Ready --provider tesseract --rect 0,0,400,200 --until bad",
 		"find text Ready --provider tesseract --rect 0,0,400,200 --until present --match bogus",
 		"find text 'Not  ready' --provider tesseract --rect 0,0,400,200 --until present",
+		"wait change", "wait change --initial 0 --capture-initial", "wait change --initial invalid",
+		"wait change --capture-initial --id 17 --rect 0,0,8,8",
 		"wait stable --id 17 --rect 0,0,8,8", "wait stable --stable 0", "wait stable --initial invalid",
 		"wait stable --poll invalid", "wait stable --timeout invalid", "wait settle",
 		"screenshot --background", "screenshot --background --rect 0,0,2,2",
@@ -1637,6 +1641,26 @@ func TestScriptPointerActionsAndValidation(t *testing.T) {
 	if want := []string{"move:10,20", "click:11,21", "move:1,2", "mousedown", "move:3,4", "mouseup", "scroll-down:2", "scroll-right:3"}; !reflect.DeepEqual(inp.Calls, want) {
 		t.Fatalf("got %v, want %v", inp.Calls, want)
 	}
+}
+
+func TestScriptWaitChangeUsesCapturedBaseline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		before := image.NewRGBA(image.Rect(0, 0, 8, 8))
+		after := image.NewRGBA(before.Bounds())
+		after.Pix[0] = 100
+		in := &pftest.Inputter{}
+		pf := pftest.New(&pftest.Screenshotter{Frames: []image.Image{before, before, after}}, in, nil, nil)
+		defer pf.Close()
+		var out bytes.Buffer
+		runner := &scriptRunner{ctx: t.Context(), pf: pf, out: &out}
+		script := "wait change --rect 0,0,8,8 --capture-initial --poll 10ms --timeout 1s\ntype ready\n"
+		if err := runner.run(strings.NewReader(script)); err != nil {
+			t.Fatal(err)
+		}
+		if want := fmt.Sprintf("0x%08x\n", find.PixelHash(after, nil)); out.String() != want || !reflect.DeepEqual(in.Calls, []string{"type-literal:ready"}) {
+			t.Fatalf("output=%q want=%q input=%v", out.String(), want, in.Calls)
+		}
+	})
 }
 
 func TestScriptWaitStableContinuesAfterMatchingSamples(t *testing.T) {

@@ -119,71 +119,6 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	waitFor.Flags().StringVar(&waitForPollFlag, "poll", "50ms", "poll interval")
 	waitFor.Flags().StringVar(&waitForTimeoutFlag, "timeout", "5s", "timeout duration")
 
-	var waitForChangeRectFlag, waitForChangeHashFlag, waitForChangePollFlag, waitForChangeTimeoutFlag string
-	var waitForChangeCaptureInitial bool
-	var changeWindow monitorWindowFlags
-	waitForChange := &cobra.Command{
-		Use:   "change",
-		Short: "Wait until a region's pixel hash changes from an initial value",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			selector, hasWindow, err := parseScreenWindowSelector(cmd, changeWindow.id, changeWindow.pid, "")
-			if err != nil {
-				return err
-			}
-			r, err := parseRect(waitForChangeRectFlag)
-			if err != nil {
-				return err
-			}
-			poll, err := parseDuration(waitForChangePollFlag, 50*time.Millisecond)
-			if err != nil {
-				return err
-			}
-			timeout, err := parseDuration(waitForChangeTimeoutFlag, 5*time.Second)
-			if err != nil {
-				return err
-			}
-			var initial uint32
-			if !waitForChangeCaptureInitial {
-				if initial, err = parseHash(waitForChangeHashFlag); err != nil {
-					return err
-				}
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
-			if hasWindow {
-				return writeWindowHash(ctx, cmd.OutOrStdout(), windowOpen, selector, func(ctx context.Context, source windowHashSource) (uint32, error) {
-					return source.waitForChange(ctx, initial, waitForChangeCaptureInitial, poll)
-				})
-			}
-			ctx = contextutil.WithScreenHashWaitStartup(ctx, r)
-			pf, err := openPF(ctx)
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			if waitForChangeCaptureInitial {
-				if initial, err = pf.Screen().WithContext(ctx).GrabRegionHash(r); err != nil {
-					return err
-				}
-			}
-			h, err := pf.Screen().WithContext(ctx).WithTimeout(timeout).WaitForChange(r, initial, poll)
-			if err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
-		},
-	}
-	waitForChange.Flags().StringVar(&waitForChangeRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
-	waitForChange.Flags().StringVar(&waitForChangeHashFlag, "initial", "", "hash of the same region or window (decimal or 0xhex)")
-	waitForChange.Flags().BoolVar(&waitForChangeCaptureInitial, "capture-initial", false,
-		"capture current region hash and wait for it to change")
-	waitForChange.Flags().StringVar(&waitForChangePollFlag, "poll", "50ms", "poll interval")
-	waitForChange.Flags().StringVar(&waitForChangeTimeoutFlag, "timeout", "5s", "timeout duration")
-	waitForChange.MarkFlagsMutuallyExclusive("initial", "capture-initial")
-	waitForChange.MarkFlagsOneRequired("initial", "capture-initial")
-	changeWindow.bind(waitForChange)
-
 	var scanForPollFlag, scanForTimeoutFlag string
 	scanFor := &cobra.Command{
 		Use:   "match RECT=HASH [RECT=HASH ...]",
@@ -219,7 +154,7 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	scanFor.Flags().StringVar(&scanForPollFlag, "poll", "50ms", "poll interval")
 	scanFor.Flags().StringVar(&scanForTimeoutFlag, "timeout", "5s", "timeout duration")
 
-	cmd.AddCommand(waitFor, waitForChange, waitStableCmd(openPF, windowOpen, nil), scanFor)
+	cmd.AddCommand(waitFor, waitChangeCmd(openPF, windowOpen, nil), waitStableCmd(openPF, windowOpen, nil), scanFor)
 
 	// Manual wrappers for additional Screen find APIs
 	var vfRect, vfPoll, vfTimeout string
@@ -274,6 +209,92 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	decimalIntVar(waitForVisibleChange.Flags(), &vfStable, "stable", 3, "consecutive identical samples required")
 
 	cmd.AddCommand(waitForVisibleChange, waitPredicateCmd(openPF), waitSettleCmd(openPF, windowOpen))
+	return cmd
+}
+
+//nolint:gocyclo // Keep shared flag validation and the window and region paths together.
+func waitChangeCmd(openPF, windowOpen sessionOpener, script *scriptRunner) *cobra.Command {
+	var rectFlag, initialFlag, pollFlag, timeoutFlag string
+	var captureInitial bool
+	var windowFlags monitorWindowFlags
+	cmd := &cobra.Command{
+		Use:   "change",
+		Short: "Wait until a region's pixel hash changes from an initial value",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if script != nil {
+				if err := cmd.ValidateFlagGroups(); err != nil {
+					return err
+				}
+			}
+			selector, hasWindow, err := parseScreenWindowSelector(cmd, windowFlags.id, windowFlags.pid, "")
+			if err != nil {
+				return err
+			}
+			r, err := parseRect(rectFlag)
+			if err != nil {
+				return err
+			}
+			poll, err := parseDuration(pollFlag, 50*time.Millisecond)
+			if err != nil {
+				return err
+			}
+			timeout, err := parseDuration(timeoutFlag, 5*time.Second)
+			if err != nil {
+				return err
+			}
+			var initial uint32
+			if !captureInitial {
+				if initial, err = parseHash(initialFlag); err != nil {
+					return err
+				}
+			}
+			if script != nil && script.checkOnly {
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			if hasWindow {
+				read := func(ctx context.Context, source windowHashSource) (uint32, error) {
+					return source.waitForChange(ctx, initial, captureInitial, poll)
+				}
+				if script != nil {
+					return writeWindowHashFromSession(ctx, cmd.OutOrStdout(), script.pf, selector, read)
+				}
+				return writeWindowHash(ctx, cmd.OutOrStdout(), windowOpen, selector, read)
+			}
+			var pf *perfuncted.Session
+			if script != nil {
+				pf = script.pf
+			} else {
+				ctx = contextutil.WithScreenHashWaitStartup(ctx, r)
+				pf, err = openPF(ctx)
+				if err != nil {
+					return err
+				}
+				defer pf.Close()
+			}
+			if captureInitial {
+				if initial, err = pf.Screen().WithContext(ctx).GrabRegionHash(r); err != nil {
+					return err
+				}
+			}
+			h, err := pf.Screen().WithContext(ctx).WithTimeout(timeout).WaitForChange(r, initial, poll)
+			if err != nil {
+				return err
+			}
+			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
+		},
+	}
+	cmd.Flags().StringVar(&rectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
+	cmd.Flags().StringVar(&initialFlag, "initial", "", "hash of the same region or window (decimal or 0xhex)")
+	cmd.Flags().BoolVar(&captureInitial, "capture-initial", false,
+		"capture current region hash and wait for it to change")
+	cmd.Flags().StringVar(&pollFlag, "poll", "50ms", "poll interval")
+	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "timeout duration")
+	cmd.MarkFlagsMutuallyExclusive("initial", "capture-initial")
+	cmd.MarkFlagsOneRequired("initial", "capture-initial")
+	windowFlags.bind(cmd)
 	return cmd
 }
 

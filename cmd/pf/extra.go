@@ -213,6 +213,7 @@ backend support or separate stdin payloads. Execution still runs line by line.
   find text TEXT --rect X0,Y0,X1,Y1 --provider tesseract --until present|absent [--timeout 5s]
   find text TEXT --image FILE --provider tesseract [--json]
   find text --extract --image FILE --provider tesseract [--json]
+  wait change [--rect X0,Y0,X1,Y1 | --id ID] (--initial HASH | --capture-initial)
   wait stable [--rect X0,Y0,X1,Y1 | --id ID] [--stable 5] [--timeout 30s]
   a11y wait --app APP --role ROLE --name NAME --until STATE --timeout DURATION
   a11y action [ACTION] --app APP --role ROLE --name NAME [verification options as in pf a11y action --help]
@@ -233,6 +234,7 @@ Use --image to search a saved PNG and get coordinates relative to that image.
 Find text uses OCR to wait on a screen region or read a saved PNG. An absent
 result means OCR found no match and can miss visible text. --check validates
 syntax without reading the PNG or starting OCR.
+Wait change prints the first hash that differs from its baseline.
 Wait stable prints the hash after consecutive matching samples. It can also
 succeed when the pixels were already stable.
 Accessibility waits and actions use the same flags and output as their
@@ -1343,19 +1345,22 @@ func (s *scriptRunner) execScopedCommand(toks []string) error {
 		return fmt.Errorf("missing %s subcommand", toks[0])
 	}
 	var cmd *cobra.Command
-	switch {
-	case toks[0] == "find" && toks[1] == "image":
+	name := toks[0] + " " + toks[1]
+	switch name {
+	case "find image":
 		cmd = findTemplateCmd(nil, s)
-	case toks[0] == "find" && toks[1] == "text":
+	case "find text":
 		cmd = findTextCmd(nil, defaultTextRecognizer, s)
-	case toks[0] == "wait" && toks[1] == "stable":
+	case "wait stable":
 		cmd = waitStableCmd(nil, nil, s)
-	case toks[0] == "a11y" && toks[1] == "wait":
+	case "wait change":
+		cmd = waitChangeCmd(nil, nil, s)
+	case "a11y wait":
 		cmd = accessibilityWaitCmd(nil, nil, s)
-	case toks[0] == "a11y" && toks[1] == "action":
+	case "a11y action":
 		cmd = accessibilityActionCmd(nil, nil, s)
 	default:
-		return fmt.Errorf("unsupported script command %q", toks[0]+" "+toks[1])
+		return fmt.Errorf("unsupported script command %q", name)
 	}
 	cmd.SetContext(s.ctx)
 	cmd.SetOut(s.out)
