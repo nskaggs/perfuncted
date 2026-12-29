@@ -5,11 +5,54 @@ package perfuncted
 import (
 	"context"
 	"errors"
+	"os"
 	"syscall"
 	"testing"
+	"time"
 
 	sessionruntime "github.com/nskaggs/perfuncted/v2/internal/runtime"
+	"github.com/nskaggs/perfuncted/v2/window"
 )
+
+func TestApplicationWaitForWindowAfterLauncherExit(t *testing.T) {
+	pgid, err := syscall.Getpgid(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	close(done)
+	for _, tc := range []struct {
+		name    string
+		pid     int32
+		failure error
+		wantErr error
+	}{
+		{name: "verified member", pid: int32(os.Getpid())},
+		{name: "missing PID", wantErr: context.DeadlineExceeded},
+		{name: "unowned PID", pid: 1 << 30, wantErr: context.DeadlineExceeded},
+		{name: "failed launcher", pid: int32(os.Getpid()), failure: errors.New("launcher failed"), wantErr: ErrApplicationExited},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := newHandleWindowManager(window.Info{NativeID: "editor", Title: "Editor", PID: tc.pid})
+			session := newSessionForTesting(nil, nil, manager, nil, nil)
+			t.Cleanup(func() { _ = session.Close() })
+			// Keep this process group out of the session's lifecycle management.
+			app := &applicationState{session: session, proc: sessionruntime.NewGroup(nil, pgid), done: done, err: tc.failure}
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			found, err := app.WaitForWindow(ctx, window.Match{TitleExact: "Editor"})
+			if tc.wantErr != nil {
+				if found != nil || !errors.Is(err, tc.wantErr) {
+					t.Fatalf("WaitForWindow = %v, %v, want no window and %v", found, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || found == nil || found.ID().String() != "editor" {
+				t.Fatalf("WaitForWindow = %v, %v, want editor window", found, err)
+			}
+		})
+	}
+}
 
 // A stale application handle must treat an already vanished owned process
 // group as stopped and must never claim to own a subsequent process.

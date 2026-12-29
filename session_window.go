@@ -165,8 +165,8 @@ func (a *applicationState) WaitForWindow(
 	condition := sessionCondition(
 		"application window "+match.String(),
 		func(ctx context.Context, _ *sessionCore) (bool, error) {
-			if a.Exited() {
-				return false, ErrApplicationExited
+			if _, err := a.windowWaitStatus(); err != nil {
+				return false, err
 			}
 			candidates, err := a.session.windows.List(ctx, match)
 			if err != nil {
@@ -189,8 +189,14 @@ func (a *applicationState) WaitForWindow(
 			if len(candidates) != 1 {
 				return false, nil
 			}
-			if a.Exited() {
-				return false, ErrApplicationExited
+			leaderExited, err := a.windowWaitStatus()
+			if err != nil {
+				return false, err
+			}
+			// A successful launcher may leave a live GUI child in its group.
+			// Once reaped, accept only a window with verified group membership.
+			if leaderExited && !hasPID {
+				return false, nil
 			}
 			matched = candidates[0]
 			return true, nil
@@ -201,6 +207,16 @@ func (a *applicationState) WaitForWindow(
 		return nil, err
 	}
 	return matched, nil
+}
+
+func (a *applicationState) windowWaitStatus() (leaderExited bool, err error) {
+	if !a.Exited() {
+		return false, nil
+	}
+	if a.err != nil || !a.proc.GroupAlive() {
+		return true, ErrApplicationExited
+	}
+	return true, nil
 }
 
 // Window is a detached, non-owning handle to a stable session-bound target.
