@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -159,6 +160,29 @@ func TestExternalClipboardGetReportsExitFailureWithoutExposingStderr(t *testing.
 	text, err := c.Get(context.Background())
 	if text != "" || err == nil || strings.Contains(err.Error(), "selection refused") || !strings.Contains(err.Error(), "exit status 17") {
 		t.Fatalf("Get = %q, %v", text, err)
+	}
+}
+
+func TestWaylandClipboardGetRequestsTextFromHelper(t *testing.T) {
+	original := executil.CommandContext
+	t.Cleanup(func() { executil.CommandContext = original })
+	const tool = "/fixture/wl-paste"
+	c := &extCmdClipboard{getCmd: []string{tool, "--no-newline"}}
+	var invocations [][]string
+	executil.CommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		invocations = append(invocations, append([]string{name}, args...))
+		return exec.CommandContext(ctx, "true")
+	}
+	if _, err := c.Get(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !c.waylandContentMatches(t.Context(), "") {
+		t.Fatal("readiness probe did not match the selection")
+	}
+	if len(invocations) != 2 ||
+		!slices.Equal(invocations[0], []string{tool, "--no-newline", "--type", "text"}) ||
+		!slices.Equal(invocations[1], []string{tool, "--no-newline"}) {
+		t.Fatalf("unexpected read and readiness commands: %q", invocations)
 	}
 }
 

@@ -430,6 +430,11 @@ func (c *extCmdClipboard) getSelection(ctx context.Context, args []string, prima
 			return value, err
 		}
 	}
+	// wl-paste otherwise infers the format and can return non-text data.
+	// Apply the restriction to reads only, not write verification.
+	if !primary && len(args) != 0 && filepath.Base(args[0]) == "wl-paste" {
+		args = slices.Concat(args, []string{"--type", "text"})
+	}
 	return c.get(ctx, args)
 }
 
