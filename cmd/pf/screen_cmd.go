@@ -261,19 +261,33 @@ func sameFile(left, right string) bool {
 	return leftErr == nil && rightErr == nil && os.SameFile(leftInfo, rightInfo)
 }
 
-func writeCaptureMetadata(ctx context.Context, capture any, path string) error {
-	if path == "" || path == "-" {
-		return fmt.Errorf("%w: metadata output must be a file path", perfuncted.ErrInvalidArgument)
+func stageCaptureMetadata(ctx context.Context, path string) (*os.File, error) {
+	if path == "" {
+		return nil, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
+	}
+	// Rename replaces a symlink at the destination, so inspect the entry
+	// itself. Reject directories before writing any PNG bytes.
+	info, err := os.Lstat(path)
+	if err == nil && info.IsDir() {
+		return nil, fmt.Errorf("%w: metadata output %q is a directory", perfuncted.ErrInvalidArgument, path)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("inspect metadata %q: %w", path, err)
 	}
 	file, err := captureutil.CreateTempBeside(path, ".perfuncted-capture-*.json")
 	if err != nil {
-		return fmt.Errorf("create metadata %q: %w", path, err)
+		return nil, fmt.Errorf("create metadata %q: %w", path, err)
 	}
-	tempPath := file.Name()
-	defer os.Remove(tempPath)
+	return file, nil
+}
+
+func writeCaptureMetadata(ctx context.Context, capture any, file *os.File, path string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	encoder := json.NewEncoder(file)
 	encoder.SetIndent("", "  ")
 	encodeErr := encoder.Encode(capture)
@@ -290,7 +304,7 @@ func writeCaptureMetadata(ctx context.Context, capture any, path string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.Rename(tempPath, path); err != nil {
+	if err := os.Rename(file.Name(), path); err != nil {
 		return fmt.Errorf("publish metadata %q: %w", path, err)
 	}
 	return nil
@@ -871,7 +885,7 @@ go to stdout.`,
 				return fmt.Errorf("%w: --background requires a window selector", perfuncted.ErrInvalidArgument)
 			}
 			var r image.Rectangle
-			if !hasWindowSelector && cmd.Flags().Changed("rect") {
+			if cmd.Flags().Changed("rect") {
 				r, err = parseRect(grabRectFlag)
 				if err != nil {
 					return err
@@ -879,7 +893,7 @@ go to stdout.`,
 			}
 			inFlatpak := insideFlatpakSandbox()
 			out := grabDestination(grabOutFlag, inFlatpak)
-			if grabMetadataFlag != "" && sameOutputPath(out, grabMetadataFlag) {
+			if sameOutputPath(out, grabMetadataFlag) {
 				return fmt.Errorf("%w: PNG output and metadata output must use different paths", perfuncted.ErrInvalidArgument)
 			}
 			if out == "-" {
@@ -888,6 +902,14 @@ go to stdout.`,
 				}
 			}
 			ctx := cmd.Context()
+			metadataFile, err := stageCaptureMetadata(ctx, grabMetadataFlag)
+			if err != nil {
+				return err
+			}
+			if metadataFile != nil {
+				defer os.Remove(metadataFile.Name())
+				defer metadataFile.Close()
+			}
 			captureOpen := openPF
 			if hasWindowSelector {
 				captureOpen = windowOpen
@@ -900,10 +922,10 @@ go to stdout.`,
 			}
 			defer pf.Close()
 			if hasWindowSelector {
-				return writeWindowScreenshot(cmd, pf, selector, out, grabMetadataFlag, grabBackgroundFlag, inFlatpak)
+				return writeWindowScreenshot(cmd, pf, selector, out, metadataFile, grabMetadataFlag, grabBackgroundFlag, inFlatpak)
 			}
-			if grabMetadataFlag != "" {
-				return writeMappedScreenshot(cmd, pf, r, out, grabMetadataFlag, inFlatpak)
+			if metadataFile != nil {
+				return writeMappedScreenshot(cmd, pf, r, out, metadataFile, grabMetadataFlag, inFlatpak)
 			}
 			return writeRegionScreenshot(ctx, cmd, pf, r, out, inFlatpak)
 		},
@@ -921,7 +943,7 @@ go to stdout.`,
 	return grab
 }
 
-func writeMappedScreenshot(cmd *cobra.Command, pf *perfuncted.Session, rect image.Rectangle, out, metadata string, inFlatpak bool) error {
+func writeMappedScreenshot(cmd *cobra.Command, pf *perfuncted.Session, rect image.Rectangle, out string, metadataFile *os.File, metadata string, inFlatpak bool) error {
 	ctx := cmd.Context()
 	bundle := pf.Screen().WithContext(ctx)
 	var regions []image.Rectangle
@@ -945,7 +967,7 @@ func writeMappedScreenshot(cmd *cobra.Command, pf *perfuncted.Session, rect imag
 		return err
 	}
 	mapping.PixelBounds = image.Rectangle{Max: mapping.PixelBounds.Size()}
-	if err := writeCaptureMetadata(ctx, mapping, metadata); err != nil || out == "-" {
+	if err := writeCaptureMetadata(ctx, mapping, metadataFile, metadata); err != nil || out == "-" {
 		return err
 	}
 	return writeScreenshotFileResult(cmd, out, inFlatpak)
@@ -997,7 +1019,7 @@ func swayScreenshotTarget(pf *perfuncted.Session) bool {
 	}
 }
 
-func writeWindowScreenshot(cmd *cobra.Command, pf *perfuncted.Session, selector screenWindowSelector, out, metadata string, background, inFlatpak bool) error {
+func writeWindowScreenshot(cmd *cobra.Command, pf *perfuncted.Session, selector screenWindowSelector, out string, metadataFile *os.File, metadata string, background, inFlatpak bool) error {
 	target, err := resolveScreenWindow(cmd.Context(), pf.Windows(), selector)
 	if err != nil {
 		return err
@@ -1012,8 +1034,8 @@ func writeWindowScreenshot(cmd *cobra.Command, pf *perfuncted.Session, selector 
 			return err
 		}
 	}
-	if metadata != "" {
-		if err := writeCaptureMetadata(cmd.Context(), windowPNGMetadata(capture), metadata); err != nil {
+	if metadataFile != nil {
+		if err := writeCaptureMetadata(cmd.Context(), windowPNGMetadata(capture), metadataFile, metadata); err != nil {
 			return err
 		}
 	}

@@ -1161,6 +1161,47 @@ func TestScreenshotAllowsExplicitFlagLikePaths(t *testing.T) {
 	}
 }
 
+func TestScreenshotRejectsUnusableMetadataBeforeCapture(t *testing.T) {
+	dir := t.TempDir()
+	imagePath := filepath.Join(dir, "existing.png")
+	previous := []byte("previous screenshot")
+	if err := os.WriteFile(imagePath, previous, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"desktop directory", []string{"--out", imagePath, "--metadata", dir}},
+		{"window missing parent", []string{"--window", "Editor", "--out", "-", "--metadata", filepath.Join(dir, "missing", "capture.json")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			command := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
+				t.Fatal("opened desktop before rejecting metadata destination")
+				return nil, nil
+			})
+			var stdout bytes.Buffer
+			command.SilenceErrors, command.SilenceUsage = true, true
+			command.SetOut(&stdout)
+			command.SetArgs(append([]string{"screenshot"}, tc.args...))
+			if err := command.ExecuteContext(context.Background()); err == nil || !strings.Contains(err.Error(), "metadata") {
+				t.Fatalf("expected a metadata destination error, got %v", err)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("invalid metadata produced %d bytes on stdout", stdout.Len())
+			}
+			got, err := os.ReadFile(imagePath)
+			if err != nil || !bytes.Equal(got, previous) {
+				t.Fatalf("previous screenshot changed: %q, %v", got, err)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("unexpected files: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
 func TestScreenGrabMetadataCannotOverwritePNG(t *testing.T) {
 	dir := t.TempDir()
 	imagePath := filepath.Join(dir, "image.png")
