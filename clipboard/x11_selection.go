@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/nskaggs/perfuncted/v2/internal/executil"
@@ -72,11 +73,37 @@ func readX11Selection(ctx context.Context, display string, primary bool) (value 
 			return "", false, err
 		}
 		value, accepted, err := requestX11Selection(conn, retry, selection, requested, incr)
+		if accepted && err == nil && requested == xproto.AtomString {
+			value, err = decodeX11SelectionString(value)
+		}
 		if accepted || err != nil {
 			return value, accepted, err
 		}
 	}
 	return "", false, nil
+}
+
+// ICCCM STRING is Latin-1. Keep the UTF-8 result within the selection
+// byte limit so callers saving clipboard text can also restore it.
+func decodeX11SelectionString(value string) (string, error) {
+	size := len(value)
+	for i := range len(value) {
+		if value[i] >= utf8.RuneSelf {
+			size++
+		}
+	}
+	if size > maxExternalClipboardBytes {
+		return "", x11SelectionTooLarge()
+	}
+	if size == len(value) {
+		return value, nil
+	}
+	var decoded strings.Builder
+	decoded.Grow(size)
+	for i := range len(value) {
+		decoded.WriteRune(rune(value[i]))
+	}
+	return decoded.String(), nil
 }
 
 func requestX11Selection(conn *xgb.Conn, requestor xproto.Window, selection, target, incr xproto.Atom) (string, bool, error) {
