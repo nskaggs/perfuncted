@@ -13,6 +13,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -1362,6 +1363,47 @@ func TestWindowWatchEmitsOnlyChangedSnapshots(t *testing.T) {
 				}
 			} else if snapshot.Count != 1 || len(snapshot.Windows) != 1 || snapshot.Windows[0].Title != title {
 				t.Fatalf("snapshot for %q = %+v", title, snapshot)
+			}
+		}
+		if err := dec.Decode(new(any)); err != io.EOF {
+			t.Fatalf("unexpected record after last change: %v", err)
+		}
+	})
+}
+
+func TestWindowWatchContinuesWhenWindowDisappearsDuringRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		before := window.Info{NativeID: "old-editor", Title: "Editor"}
+		after := window.Info{NativeID: "new-editor", Title: "New Editor"}
+		manager := &pftest.Manager{Lists: [][]window.Info{
+			{before}, {before}, // first complete snapshot
+			{before}, {}, // window closes between discovery and refresh
+			{},               // next sample confirms an empty desktop
+			{after}, {after}, // new window after the close
+		}}
+		cmd := windowCmd(func(context.Context) (*perfuncted.Session, error) {
+			return pftest.New(nil, nil, manager, nil), nil
+		}, nil)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"watch", "--json"})
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := cmd.ExecuteContext(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		dec := json.NewDecoder(&out)
+		for _, want := range [][]window.Info{{before}, {}, {after}} {
+			var snapshot struct {
+				Windows []window.Info
+				Count   int
+			}
+			if err := dec.Decode(&snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(snapshot.Windows, want) || snapshot.Count != len(want) {
+				t.Fatalf("snapshot = %+v, want %v", snapshot, want)
 			}
 		}
 		if err := dec.Decode(new(any)); err != io.EOF {

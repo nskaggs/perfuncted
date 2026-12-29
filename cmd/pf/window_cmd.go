@@ -803,6 +803,11 @@ to require that the window backend reports that state.`
 				case <-ticker.C:
 				}
 				wins, err := collectWindowMatches(ctx, pf.Windows(), filter, true)
+				if errors.Is(err, window.ErrWindowNotFound) {
+					// A window closed between discovery and refresh. Keep
+					// the last complete snapshot until the next sample.
+					continue
+				}
 				if err != nil {
 					return watchError(ctx, err)
 				}
