@@ -33,7 +33,7 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 	var pixels, active, focusedOutput, once bool
 	var duration time.Duration
 	cmd := &cobra.Command{Use: "latest", Short: "Stream complete frames from Sway or the desktop chooser as NDJSON", Args: cobra.NoArgs,
-		Long:    "Select a Sway output or isolated window at startup, or ask the portal to share a monitor or window. Later focus changes do not switch the source. Portal and window pixels have no desktop coordinates. Image copy preserves physical pixels at fractional scales. Emits metadata until cancellation, timeout or target loss. A slow reader skips intermediate images.",
+		Long:    "Select a Sway output or isolated window at startup, or ask the portal to share a monitor or window. Later focus changes do not switch the source. Portal and window pixels have no desktop coordinates. Image copy preserves physical pixels at fractional scales. Emits metadata until cancellation, timeout or target loss. A slow reader skips intermediate images. With --once --png -, stdout contains only the PNG.",
 		Example: "pf screen latest --focused-output --once --png monitor.png",
 		RunE: func(cmd *cobra.Command, _ []string) (retErr error) {
 			if err := validateLatestSelector(cmd, name, id, portal); err != nil {
@@ -110,7 +110,7 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 	cmd.Flags().StringVar(&id, "id", "", "Exact Sway window ID for isolated capture")
 	cmd.Flags().BoolVar(&pixels, "include-pixels", false, "Include a base64 PNG for each frame")
 	cmd.Flags().BoolVar(&once, "once", false, "Stop sharing after one frame and fail if no frame arrives")
-	cmd.Flags().Func("png", "With --once, save the PNG to `path` and print frame metadata to stdout", screenshotPath(cmd, &pngPath))
+	cmd.Flags().Func("png", "With --once, save the PNG to `path` and print frame metadata, or use '-' for PNG-only stdout", screenshotPath(cmd, &pngPath))
 	cmd.Flags().DurationVar(&duration, "duration", 0, "Stop after this duration (zero runs until canceled)")
 	return cmd
 }
@@ -123,12 +123,12 @@ func validateLatestOutput(cmd *cobra.Command, duration time.Duration, pngPath st
 		return nil
 	}
 	switch {
-	case pngPath == "-":
-		return errors.New("screen latest --png requires a file path separate from stdout")
 	case !once:
 		return errors.New("screen latest --png requires --once")
 	case pixels:
 		return errors.New("screen latest --png cannot be combined with --include-pixels")
+	case pngPath == "-":
+		return refuseBinaryTerminal(cmd.OutOrStdout())
 	}
 	return nil
 }
@@ -161,6 +161,9 @@ func writeLatestFrame(ctx context.Context, out io.Writer, frame perfuncted.Lates
 	record, err := describeLatest(ctx, frame, latestBuffer(pixels))
 	if err != nil {
 		return err
+	}
+	if pngPath == "-" {
+		return capture.EncodePNG(ctx, out, frame.Image)
 	}
 	if pngPath != "" {
 		if err := capture.WritePNG(ctx, pngPath, frame.Image, nil); err != nil {

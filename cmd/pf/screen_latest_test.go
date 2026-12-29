@@ -39,7 +39,8 @@ func TestLatestRejectsInvalidOptionsBeforeOpening(t *testing.T) {
 		{[]string{"--portal", "window", "--id", "5"}, "exactly one"},
 		{[]string{"--portal", "window", "--png", "frame.png"}, "--once"},
 		{[]string{"--portal", "window", "--once", "--png="}, "path must be nonempty"},
-		{[]string{"--portal", "window", "--once", "--png", "-"}, "file path"},
+		{[]string{"--portal", "window", "--png", "-"}, "--once"},
+		{[]string{"--portal", "window", "--once", "--png", "-", "--include-pixels"}, "--include-pixels"},
 		{[]string{"--portal", "window", "--once", "--png", "frame.png", "--include-pixels"}, "--include-pixels"},
 		{[]string{"--name", "x", "--duration=-1s"}, "--duration must"},
 		{[]string{"--window", "x"}, "unknown flag"},
@@ -62,6 +63,21 @@ func TestLatestRejectsInvalidOptionsBeforeOpening(t *testing.T) {
 		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%q: got %v, want error containing %q", tc.args, err, tc.want)
 		}
+	}
+}
+
+func TestLatestPNGRejectsTerminalBeforeSharing(t *testing.T) {
+	tty, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	if err != nil {
+		t.Skipf("no PTY: %v", err)
+	}
+	defer tty.Close()
+	cmd := latestCmd(nil, nil, nil)
+	cmd.SetOut(tty)
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	cmd.SetArgs([]string{"--portal", "window", "--once", "--png", "-"})
+	if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), "screen output is binary") {
+		t.Fatalf("expected terminal rejection before opening the chooser, got %v", err)
 	}
 }
 
@@ -309,6 +325,12 @@ func TestLatestOncePNG(t *testing.T) {
 	out.Reset()
 	if err := run(dir); err == nil || out.Len() != 0 {
 		t.Fatal("failed save emitted metadata", err, out.String())
+	}
+	if err := run("-"); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out.Bytes(), data) {
+		t.Fatal("stdout must contain the same PNG bytes as file mode and no metadata")
 	}
 }
 
