@@ -1525,6 +1525,7 @@ func TestRunCheck(t *testing.T) {
 		return cmd.ExecuteContext(t.Context())
 	}
 	script := `find image 'missing template.png' alternative.png --rect 0,0,32,32 --until present
+find text 'Ready for review' --provider tesseract --rect 0,0,400,200 --until present
 a11y wait --app 'Test App' --role button --name Save --until enabled --timeout 1s
 a11y wait --window Editor --text Ready
 window wait title=Missing --active
@@ -1560,6 +1561,11 @@ type --stdin
 		"a11y wait --app Test --until absent --visible-only --timeout 1s",
 		"find image missing.png", "find image --rect 0,0,2,2", "find image file --rect 0,0,2,2 --until bad",
 		"find image file --rect 0,0,2,2 --all", "find image file --image other.png", "find image file --rect 0,0,2,2 --timeout bad",
+		"find text Ready --provider tesseract --rect 0,0,400,200",
+		"find text Ready --provider tesseract --image capture.png --until present",
+		"find text Ready --provider tesseract --rect 0,0,400,200 --until bad",
+		"find text Ready --provider tesseract --rect 0,0,400,200 --until present --match bogus",
+		"find text 'Not  ready' --provider tesseract --rect 0,0,400,200 --until present",
 		"typo extra", "scroll down --clicks -1", "scroll left --clicks 559241", "type 'unterminated", "drag --x1 1 --y1 2 --x2 3", "window close", "window wait --active --timeout bad", "window wait --active --until absent --json", "screenshot --active --rect 1,2,3,4", "key {", "type --stdin",
 	} {
 		err := check("type first\n# comment\n"+line+"\n", "--workflow-id", "controlled")

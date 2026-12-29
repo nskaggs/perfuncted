@@ -199,18 +199,26 @@ func recognizeText(ctx context.Context, capture VerifiedTemplateCapture, query s
 // ValidateTextOptions performs side-effect-free OCR request validation. It is
 // exported so a session facade can reject malformed requests before capture.
 func ValidateTextOptions(query string, options TextOptions) error {
-	if options.MatchMode == TextMatchLines {
-		if query != "" {
-			return fmt.Errorf("find: line extraction requires an empty query: %w", ErrInvalidFrame)
-		}
-	} else if strings.TrimSpace(query) == "" || len(query) > maxOCRWordBytes || !utf8.ValidString(query) || strings.ContainsRune(query, '\x00') {
-		return fmt.Errorf("find: OCR query must be non-empty valid UTF-8 without NUL: %w", ErrInvalidFrame)
+	if err := options.ValidateQuery(query); err != nil {
+		return err
 	}
 	if util.IsNil(options.Recognizer) {
 		return fmt.Errorf("%w: select a local OCR recognizer explicitly", ErrOCRProviderUnavailable)
 	}
 	if options.Recognizer.Name() == "" || options.Recognizer.Language() == "" {
 		return fmt.Errorf("%w: recognizer must identify its provider and language", ErrOCRProviderUnavailable)
+	}
+	return nil
+}
+
+// ValidateQuery checks OCR matching options without requiring a recognizer.
+func (options TextOptions) ValidateQuery(query string) error {
+	if options.MatchMode == TextMatchLines {
+		if query != "" {
+			return fmt.Errorf("find: line extraction requires an empty query: %w", ErrInvalidFrame)
+		}
+	} else if strings.TrimSpace(query) == "" || len(query) > maxOCRWordBytes || !utf8.ValidString(query) || strings.ContainsRune(query, '\x00') {
+		return fmt.Errorf("find: OCR query must be non-empty valid UTF-8 without NUL: %w", ErrInvalidFrame)
 	}
 	mode := options.MatchMode
 	if mode == "" {

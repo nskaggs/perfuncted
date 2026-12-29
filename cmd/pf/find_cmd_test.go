@@ -674,7 +674,7 @@ func TestFindCommandsHonorLongCaptureTimeout(t *testing.T) {
 				case "text":
 					cmd = findTextCmd(open, func(context.Context, string, string) (find.OCRRecognizer, error) {
 						return &commandTextRecognizer{words: []find.OCRWord{{Text: "Ready", PixelRect: frame.Bounds()}}}, nil
-					})
+					}, nil)
 					args = []string{"Ready", "--provider", "tesseract"}
 				}
 				var out bytes.Buffer
@@ -706,7 +706,7 @@ func TestFindTextCLIJSONUsesExplicitProviderAndScreenCoordinates(t *testing.T) {
 		}
 		return provider, nil
 	}
-	cmd := findTextCmd(open, factory)
+	cmd := findTextCmd(open, factory, nil)
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
 	cmd.SetArgs([]string{"Continue", "--rect", "0,0,4,2", "--provider", "tesseract", "--json"})
@@ -735,7 +735,7 @@ func TestFindTextSavedPNG(t *testing.T) {
 			return nil, nil
 		}, func(context.Context, string, string) (find.OCRRecognizer, error) {
 			return &commandTextRecognizer{words: []find.OCRWord{{Text: "Ready", PixelRect: box}}}, nil
-		})
+		}, nil)
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SilenceUsage, cmd.SilenceErrors = true, true
@@ -769,7 +769,7 @@ func TestFindTextExtract(t *testing.T) {
 	run := func(args ...string) (string, error) {
 		cmd := findTextCmd(nil, func(context.Context, string, string) (find.OCRRecognizer, error) {
 			return provider, nil
-		})
+		}, nil)
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SilenceUsage, cmd.SilenceErrors = true, true
@@ -806,7 +806,7 @@ func TestFindTextCLIMissingProviderAndBadRequestsDoNotOpenSession(t *testing.T) 
 	missing := func(context.Context, string, string) (find.OCRRecognizer, error) {
 		return nil, find.ErrOCRProviderUnavailable
 	}
-	cmd := findTextCmd(open, missing)
+	cmd := findTextCmd(open, missing, nil)
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
 	cmd.SetArgs([]string{"Continue", "--rect", "0,0,1,1", "--provider", "tesseract"})
@@ -818,12 +818,46 @@ func TestFindTextCLIMissingProviderAndBadRequestsDoNotOpenSession(t *testing.T) 
 
 	cmd = findTextCmd(open, func(context.Context, string, string) (find.OCRRecognizer, error) {
 		return &commandTextRecognizer{}, nil
-	})
+	}, nil)
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
 	cmd.SetArgs([]string{"Continue", "--rect", "0,0,1,1", "--provider", "remote"})
 	if err := cmd.Execute(); err == nil || openCalls != 0 {
 		t.Fatalf("unsupported provider err=%v open=%d", err, openCalls)
+	}
+}
+
+type textRecognizerIdentity struct {
+	commandTextRecognizer
+	name, language string
+}
+
+func (r textRecognizerIdentity) Name() string     { return r.name }
+func (r textRecognizerIdentity) Language() string { return r.language }
+
+func TestFindTextRejectsInvalidRecognizerBeforeOpeningSession(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		recognizer find.OCRRecognizer
+	}{
+		{name: "nil"},
+		{name: "missing name", recognizer: &textRecognizerIdentity{language: "eng"}},
+		{name: "missing language", recognizer: &textRecognizerIdentity{name: "fixture"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opens := 0
+			cmd := findTextCmd(func(context.Context) (*perfuncted.Session, error) {
+				opens++
+				return nil, errors.New("unexpected session open")
+			}, func(context.Context, string, string) (find.OCRRecognizer, error) {
+				return tc.recognizer, nil
+			}, nil)
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			cmd.SetArgs([]string{"Ready", "--rect", "0,0,10,10", "--provider", "tesseract"})
+			if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, find.ErrOCRProviderUnavailable) || opens != 0 {
+				t.Fatalf("opens=%d err=%v", opens, err)
+			}
+		})
 	}
 }
 
@@ -849,7 +883,7 @@ func TestFindTextWait(t *testing.T) {
 				provider.words = []find.OCRWord{{Text: "Done", PixelRect: image.Rect(0, 0, 2, 1), Page: 1, Block: 1, Paragraph: 1, Line: 1, Word: 1}}
 				screen := &pftest.Screenshotter{Width: 2, Height: 2}
 				session := perfuncted.NewSessionForTesting(&verifiedTemplateTestScreenshotter{screen}, nil, nil, nil, nil)
-				cmd := findTextCmd(func(context.Context) (*perfuncted.Session, error) { return session, nil }, func(context.Context, string, string) (find.OCRRecognizer, error) { return provider, nil })
+				cmd := findTextCmd(func(context.Context) (*perfuncted.Session, error) { return session, nil }, func(context.Context, string, string) (find.OCRRecognizer, error) { return provider, nil }, nil)
 				cmd.SetArgs([]string{"Done", "--rect", "0,0,2,2", "--provider", "tesseract", "--until", until})
 				var out bytes.Buffer
 				cmd.SetOut(&out)
@@ -864,12 +898,43 @@ func TestFindTextWait(t *testing.T) {
 	}
 }
 
+func TestScriptFindTextWaitUsesExistingSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		screen := &verifiedTemplateTestScreenshotter{&pftest.Screenshotter{Width: 2, Height: 2}}
+		session := perfuncted.NewSessionForTesting(screen, nil, nil, nil, nil)
+		t.Cleanup(func() { _ = session.Close() })
+		runner := &scriptRunner{pf: session}
+		provider := &changingTextRecognizer{}
+		provider.words = []find.OCRWord{{Text: "Done", PixelRect: image.Rect(0, 0, 2, 1), Page: 1, Block: 1, Paragraph: 1, Line: 1, Word: 1}}
+		newRecognizer := func(context.Context, string, string) (find.OCRRecognizer, error) {
+			return provider, nil
+		}
+		run := func(state string) (string, error) {
+			cmd := findTextCmd(nil, newRecognizer, runner)
+			cmd.SetArgs([]string{"Done", "--rect", "0,0,2,2", "--provider", "tesseract", "--until", state, "--timeout", "1s"})
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			err := cmd.ExecuteContext(t.Context())
+			return out.String(), err
+		}
+		out, err := run("present")
+		if err != nil || !strings.Contains(out, `match text="Done"`) || provider.calls != 2 {
+			t.Fatalf("present wait: calls=%d output=%q err=%v", provider.calls, out, err)
+		}
+		out, err = run("absent")
+		if !errors.Is(err, context.DeadlineExceeded) || out != "" || provider.calls <= 2 {
+			t.Fatalf("absent wait: calls=%d output=%q err=%v", provider.calls, out, err)
+		}
+	})
+}
+
 func TestFindTextCLIPlainNoMatchIsSuccess(t *testing.T) {
 	region := image.Rect(0, 0, 2, 2)
 	session := perfuncted.NewSessionForTesting(&verifiedTemplateTestScreenshotter{Screenshotter: &pftest.Screenshotter{Frames: []image.Image{image.NewNRGBA(region)}}}, nil, nil, nil, nil)
 	t.Cleanup(func() { _ = session.Close() })
 	provider := &commandTextRecognizer{}
-	cmd := findTextCmd(func(context.Context) (*perfuncted.Session, error) { return session, nil }, func(context.Context, string, string) (find.OCRRecognizer, error) { return provider, nil })
+	cmd := findTextCmd(func(context.Context) (*perfuncted.Session, error) { return session, nil }, func(context.Context, string, string) (find.OCRRecognizer, error) { return provider, nil }, nil)
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
 	cmd.SetArgs([]string{"missing", "--rect", "0,0,2,2", "--provider", "tesseract"})
@@ -930,7 +995,7 @@ func TestFindTextCancellationInterruptsBlockedOutput(t *testing.T) {
 		return perfuncted.NewSessionForTesting(screen, nil, nil, nil, nil), nil
 	}, func(context.Context, string, string) (find.OCRRecognizer, error) {
 		return &commandTextRecognizer{words: []find.OCRWord{{Text: "OK", PixelRect: frame.Bounds()}}}, nil
-	})
+	}, nil)
 	cmd.SilenceUsage, cmd.SilenceErrors = true, true
 	cmd.SetArgs([]string{"OK", "--rect", "0,0,2,2", "--provider", "tesseract", "--json"})
 	checkFullPipeCancellation(t, func(ctx context.Context, out io.Writer) error {
@@ -948,7 +1013,7 @@ func TestFindTextTimeoutIncludesLanguageProbe(t *testing.T) {
 	cmd := findTextCmd(func(context.Context) (*perfuncted.Session, error) {
 		t.Fatal("opened desktop after provider timeout")
 		return nil, nil
-	}, defaultTextRecognizer)
+	}, defaultTextRecognizer, nil)
 	cmd.SilenceUsage, cmd.SilenceErrors = true, true
 	cmd.SetArgs([]string{"word", "--rect", "0,0,1,1", "--provider", "tesseract", "--timeout", "50ms"})
 	started := time.Now()

@@ -15,7 +15,7 @@ import (
 
 type textRecognizerFactory func(ctx context.Context, executable, language string) (find.OCRRecognizer, error)
 
-func findTextCmd(openPF sessionOpener, newRecognizer textRecognizerFactory) *cobra.Command {
+func findTextCmd(openPF sessionOpener, newRecognizer textRecognizerFactory, script *scriptRunner) *cobra.Command {
 	var rectFlag, imagePath, providerName, language, matchMode, timeoutFlag, until string
 	var outputJSON, extract bool
 	var maxResults int
@@ -55,11 +55,8 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			return cobra.ExactArgs(1)(cmd, args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if cmd.Flags().Changed("until") && until != "present" && until != "absent" {
-				return fmt.Errorf("--until must be present or absent")
-			}
-			if providerName != "tesseract" {
-				return fmt.Errorf("unsupported OCR provider %q (supported: tesseract)", providerName)
+			if err := validateTextSearchFlags(cmd, providerName, until, maxResults); err != nil {
+				return err
 			}
 			rect, err := findCaptureRect(cmd, rectFlag, imagePath)
 			if err != nil {
@@ -69,18 +66,18 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			if err != nil {
 				return err
 			}
-			if maxResults < 1 || maxResults > 1024 {
-				return fmt.Errorf("--max-results must be in [1,1024]")
-			}
 			options := find.TextOptions{MatchMode: find.TextMatchMode(matchMode), MaxResults: maxResults}
 			var query string
 			if extract {
 				options.MatchMode = find.TextMatchLines
 			} else {
 				query = args[0]
-				if query == "" {
-					return fmt.Errorf("--query must not be empty")
-				}
+			}
+			if validationErr := options.ValidateQuery(query); validationErr != nil {
+				return validationErr
+			}
+			if script != nil && script.checkOnly {
+				return nil
 			}
 			// Resolve the optional executable before opening the desktop session so a
 			// missing provider cannot trigger capture or permission side effects.
@@ -94,29 +91,48 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			if validationErr := find.ValidateTextOptions(query, options); validationErr != nil {
 				return validationErr
 			}
-			result, err := recognizeText(ctx, openPF, rect, imagePath, query, options, until, timeout)
+			result, err := recognizeText(ctx, openPF, script, rect, imagePath, query, options, until, timeout)
 			if err != nil {
 				return err
 			}
-			return writeTextResult(cmd, result, extract, outputJSON)
+			return writeTextResult(cmd, result, extract, outputJSON, script == nil)
 		},
 	}
 	cmd.Flags().StringVar(&providerName, "provider", "", "explicit local OCR provider (tesseract)")
 	cmd.Flags().StringVar(&language, "language", "eng", "Tesseract language code or combination")
 	cmd.Flags().StringVar(&matchMode, "match", string(find.TextMatchExact), "exact|normalize-case|normalize-whitespace|normalize")
-	cmd.Flags().BoolVar(&extract, "extract", false, "read all recognized lines without a search query")
 	cmd.Flags().StringVar(&until, "until", "", "wait for recognized text to be present or absent on screen")
-	addFindSourceFlags(cmd, &rectFlag, &imagePath)
-	cmd.MarkFlagsMutuallyExclusive("until", "extract")
-	cmd.MarkFlagsMutuallyExclusive("extract", "match")
 	addJSONFlag(cmd, &outputJSON)
 	decimalIntVar(cmd.Flags(), &maxResults, "max-results", 256, "maximum matches to return (1..1024)")
 	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture and OCR timeout")
 	_ = cmd.MarkFlagRequired("provider")
+	if script != nil {
+		cmd.Flags().StringVar(&rectFlag, "rect", "", "capture region as x0,y0,x1,y1")
+		_ = cmd.MarkFlagRequired("rect")
+		_ = cmd.MarkFlagRequired("until")
+		return cmd
+	}
+	cmd.Flags().BoolVar(&extract, "extract", false, "read all recognized lines without a search query")
+	addFindSourceFlags(cmd, &rectFlag, &imagePath)
+	cmd.MarkFlagsMutuallyExclusive("until", "extract")
+	cmd.MarkFlagsMutuallyExclusive("extract", "match")
 	return cmd
 }
 
-func recognizeText(ctx context.Context, openPF sessionOpener, rect image.Rectangle, imagePath, query string, options find.TextOptions, until string, timeout time.Duration) (find.TextResult, error) {
+func validateTextSearchFlags(cmd *cobra.Command, provider, until string, maxResults int) error {
+	if cmd.Flags().Changed("until") && until != "present" && until != "absent" {
+		return fmt.Errorf("--until must be present or absent")
+	}
+	if provider != "tesseract" {
+		return fmt.Errorf("unsupported OCR provider %q (supported: tesseract)", provider)
+	}
+	if maxResults < 1 || maxResults > 1024 {
+		return fmt.Errorf("--max-results must be in [1,1024]")
+	}
+	return nil
+}
+
+func recognizeText(ctx context.Context, openPF sessionOpener, script *scriptRunner, rect image.Rectangle, imagePath, query string, options find.TextOptions, until string, timeout time.Duration) (find.TextResult, error) {
 	var result find.TextResult
 	if imagePath != "" {
 		img, decodeErr := decodeFindPNG(imagePath, "OCR PNG", maxSourcePNGArea)
@@ -125,12 +141,18 @@ func recognizeText(ctx context.Context, openPF sessionOpener, rect image.Rectang
 		}
 		return find.RecognizeTextInImage(ctx, img, query, options)
 	}
-	ctx = contextutil.WithScreenVerifiedGrabStartup(ctx, rect)
-	pf, err := openPF(ctx)
-	if err != nil {
-		return result, err
+	var pf *perfuncted.Session
+	var err error
+	if script == nil {
+		ctx = contextutil.WithScreenVerifiedGrabStartup(ctx, rect)
+		pf, err = openPF(ctx)
+		if err != nil {
+			return result, err
+		}
+		defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	} else {
+		pf = script.pf
 	}
-	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 	screen := pf.Screen().WithTimeout(timeout)
 	search := func(ctx context.Context) (bool, error) {
 		var searchErr error
@@ -145,12 +167,17 @@ func recognizeText(ctx context.Context, openPF sessionOpener, rect image.Rectang
 	return result, err
 }
 
-func writeTextResult(cmd *cobra.Command, result find.TextResult, extract, outputJSON bool) error {
-	out, closeOutput, err := cancellableOutput(cmd.Context(), cmd.OutOrStdout())
-	if err != nil {
-		return err
+func writeTextResult(cmd *cobra.Command, result find.TextResult, extract, outputJSON, standalone bool) error {
+	out := cmd.OutOrStdout()
+	if standalone {
+		var closeOutput func()
+		var err error
+		out, closeOutput, err = cancellableOutput(cmd.Context(), out)
+		if err != nil {
+			return err
+		}
+		defer closeOutput()
 	}
-	defer closeOutput()
 	if extract && !outputJSON {
 		if result.Truncated {
 			return fmt.Errorf("OCR line limit exceeded, raise --max-results or select a smaller region")

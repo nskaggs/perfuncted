@@ -209,6 +209,7 @@ backend support or separate stdin payloads. Execution still runs line by line.
   window move [--x X] [--y Y]   Set at least one coordinate.
   window resize --w W --h H
   find image FILE... --rect X0,Y0,X1,Y1 [--confidence 0.95] [--until present|absent] [--timeout 5s]
+  find text TEXT --rect X0,Y0,X1,Y1 --provider tesseract --until present|absent [--timeout 5s]
   a11y wait --app APP --role ROLE --name NAME --until STATE --timeout DURATION
   screen hash [--rect X0,Y0,X1,Y1]
   screenshot [--active | --rect X0,Y0,X1,Y1] [--out PATH]
@@ -222,6 +223,8 @@ alone or with selectors to wait for keyboard focus. Focus can change afterward.
 Find image checks once unless --until is given. It prints the first matching
 template or waits silently for all to be absent. A failed search or timeout
 stops the script. --check validates syntax without reading template files.
+Find text uses OCR to wait for recognized text; absence means OCR found no
+match and can miss visible text. --check validates syntax without starting OCR.
 Accessibility waits use the same flags and output as 'pf a11y wait'.
 
 Window actions accept --active, --id, --window, or --window-contains to
@@ -1323,17 +1326,19 @@ func writePointerCoordinates(out io.Writer, line []byte, x, y int) error {
 }
 
 func (s *scriptRunner) execObservation(toks []string) error {
+	if len(toks) < 2 {
+		return fmt.Errorf("missing %s subcommand", toks[0])
+	}
 	var cmd *cobra.Command
-	if toks[0] == "find" {
-		if len(toks) < 2 || toks[1] != "image" {
-			return errors.New("expected find image")
-		}
+	switch {
+	case toks[0] == "find" && toks[1] == "image":
 		cmd = findTemplateCmd(nil, s)
-	} else {
-		if len(toks) < 2 || toks[1] != "wait" {
-			return errors.New("expected a11y wait")
-		}
+	case toks[0] == "find" && toks[1] == "text":
+		cmd = findTextCmd(nil, defaultTextRecognizer, s)
+	case toks[0] == "a11y" && toks[1] == "wait":
 		cmd = accessibilityWaitCmd(nil, nil, s)
+	default:
+		return fmt.Errorf("unsupported script command %q", toks[0]+" "+toks[1])
 	}
 	cmd.SetContext(s.ctx)
 	cmd.SetOut(s.out)
