@@ -212,9 +212,10 @@ backend support or separate stdin payloads. Execution still runs line by line.
   find color RRGGBB --image PNG [--rect X0,Y0,X1,Y1]
   find image FILE... --rect X0,Y0,X1,Y1 [--confidence 0.95] [--until present|absent] [--timeout 5s]
   find image FILE... --image PNG [--rect X0,Y0,X1,Y1] [--confidence 0.95] [--timeout 5s]
-  find text TEXT --rect X0,Y0,X1,Y1 --provider tesseract --until present|absent [--timeout 5s]
+  find text TEXT --rect X0,Y0,X1,Y1 --provider tesseract [--until present|absent] [--timeout 5s]
   find text TEXT --image FILE [--rect X0,Y0,X1,Y1] --provider tesseract [--json]
-  find text --extract --image FILE --provider tesseract [--json]
+  find text --extract --rect X0,Y0,X1,Y1 --provider tesseract [--json]
+  find text --extract --image FILE [--rect X0,Y0,X1,Y1] --provider tesseract [--json]
   wait change [--rect X0,Y0,X1,Y1 | --id ID] (--initial HASH | --capture-initial)
   wait stable [--rect X0,Y0,X1,Y1 | --id ID] [--stable 5] [--timeout 30s]
   a11y wait --app APP --role ROLE --name NAME --until STATE --timeout DURATION

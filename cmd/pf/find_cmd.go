@@ -151,7 +151,7 @@ func findColorCmd(openPF sessionOpener, script *scriptRunner) *cobra.Command {
 		Long: `Find the first pixel matching a colour within tolerance.
 Use --rect to search a live region or --image to search a PNG file.
 Combine --image and --rect to search only part of the PNG.
-Use --image - to read one PNG from stdin to EOF outside scripts.
+Use --image - to read one complete PNG from stdin outside scripts.
 PNG matches are x,y pixels from the top left of the image. For transparent
 pixels, RGB is compared after premultiplying by alpha.
 Live matches are desktop coordinates. With --until present, wait for a match.

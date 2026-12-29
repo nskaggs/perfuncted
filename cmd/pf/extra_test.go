@@ -1548,6 +1548,8 @@ func TestRunCheck(t *testing.T) {
 find color ef1234 --rect 0,0,8,8 --until absent --timeout 1s
 find image 'missing template.png' --image 'missing capture.png' --rect 0,0,32,32
 find text 'Ready for review' --provider tesseract --rect 0,0,400,200 --until present
+find text 'Ready for review' --provider tesseract --rect 0,0,400,200
+find text --extract --provider tesseract --rect 0,0,400,200
 find text 'Ready for review' --provider tesseract --image missing.png --rect 0,0,400,200 --json
 find text --extract --provider tesseract --image missing.png
 wait change --capture-initial --rect 0,0,8,8
@@ -1594,7 +1596,8 @@ type --stdin
 		"find image missing.png", "find image --rect 0,0,2,2", "find image file --rect 0,0,2,2 --until bad",
 		"find image file --rect 0,0,2,2 --all", "find image file --image other.png --rect 0,0,0,2", "find image file --rect 0,0,2,2 --timeout bad",
 		"find image file --image other.png --until present", "find image file --image -", "find image file --image=",
-		"find text Ready --provider tesseract --rect 0,0,400,200",
+		"find text Ready --provider tesseract",
+		"find text --extract --provider tesseract --rect 0,0,400,200 --until present",
 		"find color ef1234 --rect 0,0,8,8 --until unknown",
 		"find color ef1234 --rect 0,0,8,8 --timeout 1s",
 		"find color ef1234 --until absent",

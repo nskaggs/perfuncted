@@ -43,7 +43,7 @@ the Go API provides find.LocateExact. The PNG must be no larger than 32 MiB and 
 million pixels, with neither dimension above 8192 pixels. The active capture backend
 must verify that it captured the complete requested region.
 Use --image to search a PNG up to 16 million pixels under
-the same byte and side limits. Use --image - to read one PNG from stdin to EOF.
+the same byte and side limits. Use --image - to read one complete PNG from stdin.
 Add --rect to search only part of the PNG.
 Results use pixels from the top left of the PNG and include
 coordinates=image-pixels. Waiting requires a live region.

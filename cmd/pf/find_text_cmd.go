@@ -30,7 +30,7 @@ A one-shot search succeeds even with no match. Use --json for
 machine-readable matches with desktop and capture-pixel rectangles. Tesseract
 verifies the selected language pack before screen capture.
 Use --image FILE to read a PNG without desktop access, or --image - to read
-one PNG from stdin to EOF. Both report image-pixel coordinates.
+one complete PNG from stdin. Both report image-pixel coordinates.
 Add --rect to recognize a region of the PNG in its original coordinates.
 
 With --until present or absent, repeat screen recognition within one timeout.
@@ -59,7 +59,7 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if script != nil {
-				if err := validateScriptTextSource(cmd, imagePath); err != nil {
+				if err := validateScriptFindSource(cmd, imagePath); err != nil {
 					return err
 				}
 			}
@@ -119,16 +119,6 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 	cmd.MarkFlagsMutuallyExclusive("until", "extract")
 	cmd.MarkFlagsMutuallyExclusive("extract", "match")
 	return cmd
-}
-
-func validateScriptTextSource(cmd *cobra.Command, imagePath string) error {
-	if err := validateScriptFindSource(cmd, imagePath); err != nil {
-		return err
-	}
-	if !cmd.Flags().Changed("image") && !cmd.Flags().Changed("until") {
-		return fmt.Errorf("--until is required with --rect in scripts")
-	}
-	return nil
 }
 
 func validateTextSearchFlags(cmd *cobra.Command, provider, until string, maxResults int) error {
