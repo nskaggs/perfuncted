@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -450,6 +451,7 @@ func TestFindImagePNGFromStdin(t *testing.T) {
 		want string
 	}{
 		{"valid", bytes.NewReader(source.Bytes()), "match x=2 y=1 width=1 height=1 confidence=1.000000 coordinates=image-pixels\n"},
+		{"no EOF required", io.MultiReader(bytes.NewReader(source.Bytes()), iotest.ErrReader(errors.New("read beyond PNG"))), "match x=2 y=1 width=1 height=1 confidence=1.000000 coordinates=image-pixels\n"},
 		{"truncated", bytes.NewReader(source.Bytes()[:24]), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

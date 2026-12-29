@@ -17,7 +17,7 @@ import (
 
 func addFindSourceFlags(cmd *cobra.Command, rect, imagePath *string) {
 	cmd.Flags().StringVar(rect, "rect", "", "search region as x0,y0,x1,y1 (image pixels with --image)")
-	cmd.Flags().StringVar(imagePath, "image", "", "search a PNG file or stdin (-) and return image-pixel coordinates without desktop access")
+	cmd.Flags().StringVar(imagePath, "image", "", "search a PNG file or one PNG from stdin (-) and return image-pixel coordinates without desktop access")
 	cmd.MarkFlagsOneRequired("rect", "image")
 	cmd.MarkFlagsMutuallyExclusive("until", "image")
 }

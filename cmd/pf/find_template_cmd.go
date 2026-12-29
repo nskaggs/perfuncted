@@ -236,7 +236,7 @@ func decodeFindPNG(path, label string, maxArea uint64) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	return decodeFindPNGBytes(data, label, maxArea)
+	return decodeFindPNGFrame(bytes.NewReader(data), label, maxArea)
 }
 
 // decodeFindRegion keeps the cropped bounds in the original PNG's coordinates.
@@ -277,18 +277,23 @@ func decodeFindSourcePNG(ctx context.Context, in io.Reader, path, label string) 
 		return nil, fmt.Errorf("open stdin: %w", err)
 	}
 	defer release()
-	data, err := readCLILimited(contextutil.Reader(ctx, reader), label+" from stdin", maxFindPNGBytes)
+	label += " from stdin"
+	limited := &io.LimitedReader{R: contextutil.Reader(ctx, reader), N: maxFindPNGBytes + 1}
+	img, err := decodeFindPNGFrame(limited, label, maxSourcePNGArea)
 	if cancelErr := contextutil.ErrorWithCause(ctx); cancelErr != nil {
 		return nil, cancelErr
 	}
-	if err != nil {
-		return nil, err
+	if limited.N == 0 {
+		return nil, fmt.Errorf("%s exceeds %d-byte limit", label, maxFindPNGBytes)
 	}
-	return decodeFindPNGBytes(data, label+" from stdin", maxSourcePNGArea)
+	return img, err
 }
 
-func decodeFindPNGBytes(data []byte, label string, maxArea uint64) (image.Image, error) {
-	config, err := png.DecodeConfig(bytes.NewReader(data))
+func decodeFindPNGFrame(in io.Reader, label string, maxArea uint64) (image.Image, error) {
+	// Replay only the prefix consumed by the dimension check. Decode finishes
+	// at IEND even when the producer keeps the pipe open.
+	var prefix bytes.Buffer
+	config, err := png.DecodeConfig(io.TeeReader(in, &prefix))
 	if err != nil {
 		return nil, fmt.Errorf("decode %s header: %w", label, err)
 	}
@@ -297,7 +302,7 @@ func decodeFindPNGBytes(data []byte, label string, maxArea uint64) (image.Image,
 		uint64(config.Width)*uint64(config.Height) > maxArea {
 		return nil, fmt.Errorf("%s dimensions %dx%d exceed supported limits", label, config.Width, config.Height)
 	}
-	img, err := png.Decode(bytes.NewReader(data))
+	img, err := png.Decode(io.MultiReader(&prefix, in))
 	if err != nil {
 		return nil, fmt.Errorf("decode %s: %w", label, err)
 	}
