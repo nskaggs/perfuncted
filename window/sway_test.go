@@ -90,6 +90,61 @@ func TestSwayWindowActionsUseSingleRealIPCCommandSequence(t *testing.T) {
 	}
 }
 
+func TestSwayRestoreOnlyMovesMinimizedWindowsWithoutDisruptingFullscreen(t *testing.T) {
+	const visibleWorkspace = `{"id":4,"type":"workspace","fullscreen_mode":1,"nodes":[{"id":43,"type":"con","name":"Anchor","focused":true}]}`
+	const fullscreenWorkspace = `{"id":4,"type":"workspace","fullscreen_mode":1,"nodes":[{"id":44,"type":"con","fullscreen_mode":1,"nodes":[{"id":43,"type":"con","name":"Anchor","focused":true}]}]}`
+	const otherWorkspace = `{"id":5,"type":"workspace","fullscreen_mode":1,"nodes":[{"id":45,"type":"con","name":"Other","visible":false,"fullscreen_mode":1}]}`
+	const scratch = `{"id":2,"type":"output","name":"__i3","nodes":[{"id":3,"type":"workspace","name":"__i3_scratch","fullscreen_mode":1,"floating_nodes":[{"id":42,"type":"con","name":"Editor","visible":false}]}]}`
+	const groupedScratch = `{"id":2,"type":"output","name":"__i3","nodes":[{"id":3,"type":"workspace","name":"__i3_scratch","fullscreen_mode":1,"floating_nodes":[{"id":47,"type":"con","nodes":[{"id":42,"type":"con","name":"Editor","visible":false},{"id":48,"type":"con","name":"Sibling","visible":false}]}]}]}`
+	const restore = "[con_id=42] move container to workspace current"
+	for _, tc := range []struct {
+		name    string
+		desktop string
+		id      string
+		command string
+		wantErr string
+	}{
+		{"minimized", visibleWorkspace, "42", restore, ""},
+		{"fullscreen on another workspace", visibleWorkspace + "," + otherWorkspace, "42", restore, ""},
+		{"fullscreen split on current workspace", fullscreenWorkspace, "42", "", "fullscreen"},
+		{"fullscreen without tree focus", strings.ReplaceAll(fullscreenWorkspace, `"focused":true`, `"focused":false`), "42", "", "fullscreen"},
+		{"global fullscreen", strings.Replace(fullscreenWorkspace, `"type":"con","fullscreen_mode":1`, `"type":"con","fullscreen_mode":2`, 1), "42", "", "fullscreen"},
+		{"already visible", visibleWorkspace, "43", "", ""},
+		{"hidden on another workspace", visibleWorkspace + "," + otherWorkspace, "45", "", ""},
+		{"missing", visibleWorkspace, "46", "", ErrWindowNotFound.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := `{"id":1,"type":"root","nodes":[` + scratch + `,{"id":6,"type":"output","nodes":[` + tc.desktop + `]}]}`
+			m, finish := newSyntheticSwayCommands(t, tree, `[{"success":true}]`)
+			if !slices.Contains(m.SupportedOperations(), "restore") {
+				t.Error("missing restore capability")
+			}
+			err := m.RestoreByID(context.Background(), tc.id)
+			commands, serverErr := finish()
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("RestoreByID returned %v, want %q", err, tc.wantErr)
+			}
+			want := []string{"GET_TREE"}
+			if tc.command != "" {
+				want = append(want, tc.command)
+			}
+			if serverErr != nil || !slices.Equal(commands, want) {
+				t.Errorf("IPC commands %q, want %q, server error %v", commands, want, serverErr)
+			}
+		})
+	}
+	t.Run("minimized split", func(t *testing.T) {
+		tree := `{"id":1,"type":"root","nodes":[` + groupedScratch + `,{"id":6,"type":"output","nodes":[` + visibleWorkspace + `]}]}`
+		m, finish := newSyntheticSwayCommands(t, tree, `[{"success":true}]`)
+		err := m.RestoreByID(context.Background(), "42")
+		commands, serverErr := finish()
+		want := []string{"GET_TREE", "[con_id=47] move container to workspace current"}
+		if err != nil || serverErr != nil || !slices.Equal(commands, want) {
+			t.Fatalf("restore returned %v, IPC commands %q, want %q, server error %v", err, commands, want, serverErr)
+		}
+	})
+}
+
 type swayCloseDeadlineConn struct {
 	net.Conn
 	readDeadline time.Time

@@ -415,7 +415,7 @@ func TestGNOMERuntimeSetupAndProbeCancellationAndUnreachableBus(t *testing.T) {
 	}
 }
 
-func TestGNOMENativeAndSwayAdvertisedWindowOperationsAreIndependent(t *testing.T) {
+func TestGNOMENativeSupportedOperationsReturnsIndependentSlice(t *testing.T) {
 	native := (&GnomeNativeManager{}).SupportedOperations()
 	if len(native) == 0 || native[len(native)-1] != "events" {
 		t.Fatalf("GNOME operations missing event capability: %v", native)
@@ -424,9 +424,6 @@ func TestGNOMENativeAndSwayAdvertisedWindowOperationsAreIndependent(t *testing.T
 	again := (&GnomeNativeManager{}).SupportedOperations()
 	if again[0] == "MUTATED" {
 		t.Fatal("returned operations shared mutable state")
-	}
-	if err := (&SwayManager{}).RestoreByID(context.Background(), "not-a-real-ID"); !errors.Is(err, ErrNotSupported) {
-		t.Fatalf("unsupported Sway restore result: %v", err)
 	}
 }
 

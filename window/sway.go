@@ -1087,6 +1087,7 @@ func (m *SwayManager) SupportedOperations() []string {
 		"resize",
 		"close",
 		"minimize",
+		"restore",
 		"fullscreen",
 		"sync",
 	}
@@ -1809,9 +1810,93 @@ func (m *SwayManager) SetFullscreenIf(ctx context.Context, id string, enabled bo
 	return m.swayCmd(ctx, "[con_id="+strconv.FormatUint(info.ID, 10)+"] fullscreen "+mode)
 }
 
-// RestoreByID reports that Sway does not expose a separate restore operation.
-func (m *SwayManager) RestoreByID(_ context.Context, _ string) error {
-	return ErrNotSupported
+// RestoreByID returns a minimized window to the current workspace.
+func (m *SwayManager) RestoreByID(ctx context.Context, id string) error {
+	ctx = contextutil.Default(ctx)
+	numeric, idErr := signedNumericID(id)
+	if idErr != nil {
+		return idErr
+	}
+	_, err := m.exchange(ctx, func(ctx context.Context, conn net.Conn) ([]byte, error) {
+		return swayInterruptibleExchange(ctx, conn, func() ([]byte, error) {
+			body, err := swayQueryInto(ctx, conn, swayMsgGetTree, "", nil)
+			if err != nil {
+				return nil, err
+			}
+			tree, err := parseSwayTree(body)
+			if err != nil {
+				return nil, err
+			}
+			info, err := swayWindowInTree(ctx, tree, numeric)
+			if err != nil || !info.Minimized {
+				return nil, err
+			}
+			if swayRestoreWouldExitFullscreen(tree) {
+				return nil, fmt.Errorf("window/sway: fullscreen prevents restoring the window safely")
+			}
+			containerID, err := swayScratchpadContainerID(tree, numeric)
+			if err != nil {
+				return nil, err
+			}
+			reply, err := swayQueryInto(ctx, conn, swayMsgRunCommand, fmt.Sprintf("[con_id=%d] move container to workspace current", containerID), body)
+			if err != nil {
+				return nil, err
+			}
+			return nil, checkSwayCommandResponse(reply)
+		})
+	})
+	return err
+}
+
+func swayScratchpadContainerID(tree *swayNode, windowID uint64) (int64, error) {
+	var id int64
+	walkTree(tree, func(n *swayNode) bool {
+		if n.Type != "workspace" || !n.minimized {
+			return true
+		}
+		// Sway minimizes a floating split together. Restore the same
+		// container so moving one member does not split up the group.
+		for _, children := range [][]swayNode{n.Nodes, n.FloatingNodes} {
+			for i := range children {
+				if !walkTree(&children[i], func(child *swayNode) bool {
+					return !child.isWindow() || uint64(child.ID) != windowID
+				}) {
+					id = children[i].ID
+					return false
+				}
+			}
+		}
+		return true
+	})
+	if id <= 0 {
+		return 0, fmt.Errorf("window/sway: invalid scratchpad container for window %d", windowID)
+	}
+	return id, nil
+}
+
+func swayRestoreWouldExitFullscreen(tree *swayNode) bool {
+	// Only the focused workspace's local fullscreen can be affected, but
+	// global fullscreen can span the whole tree.
+	hasFocus, hasFullscreen := false, false
+	completed := walkTree(tree, func(n *swayNode) bool {
+		if n.Fullscreen == 2 {
+			return false
+		}
+		if n.Type != "workspace" || n.minimized {
+			return true
+		}
+		focused, fullscreen := n.Focused, false
+		walkTree(n, func(child *swayNode) bool {
+			focused = focused || child.Focused
+			fullscreen = fullscreen || child != n && child.Fullscreen == 1
+			return !focused || !fullscreen
+		})
+		hasFocus = hasFocus || focused
+		hasFullscreen = hasFullscreen || fullscreen
+		return !focused || !fullscreen
+	})
+	// A layer surface can hold keyboard focus without a focused tree node.
+	return !completed || !hasFocus && hasFullscreen
 }
 
 // InfoByID returns fresh information for the window identified by id.
