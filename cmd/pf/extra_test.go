@@ -605,6 +605,23 @@ func TestScriptVisualCommandsValidateBeforeDesktop(t *testing.T) {
 	}
 }
 
+func TestScriptZeroTimeoutWaitSkipsDesktop(t *testing.T) {
+	for _, line := range []string{
+		"wait match 0,0,5,5=0",
+		"wait change --initial 0",
+		"wait stable --rect 0,0,5,5",
+		"wait change --active --initial 0",
+		"wait stable --id 12",
+	} {
+		s := scriptRunner{ctx: t.Context(), out: io.Discard, openPF: func(context.Context) (*perfuncted.Session, error) {
+			return nil, errors.New("unexpected desktop startup")
+		}}
+		if err := s.run(strings.NewReader(line + " --timeout 0")); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: got %v, want deadline exceeded", line, err)
+		}
+	}
+}
+
 func TestRunSavedImageBeforeDesktop(t *testing.T) {
 	path := writeTemplatePNG(t, image.NewGray(image.Rect(0, 0, 2, 2)))
 	search := "find color 000000 --image '" + path + "'\n"

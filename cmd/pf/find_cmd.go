@@ -296,6 +296,18 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	return cmd
 }
 
+// Open before starting the command timer, unless the wait is already over.
+func (s *scriptRunner) prepareVisualWait(ctx context.Context, timeout time.Duration) error {
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return err
+	}
+	if timeout == 0 {
+		return context.DeadlineExceeded
+	}
+	_, err := s.session(ctx)
+	return err
+}
+
 func waitMatchCmd(openPF sessionOpener, script *scriptRunner) *cobra.Command {
 	var pollFlag, timeoutFlag string
 	cmd := &cobra.Command{
@@ -319,8 +331,8 @@ func waitMatchCmd(openPF sessionOpener, script *scriptRunner) *cobra.Command {
 				if script.checkOnly {
 					return nil
 				}
-				if _, err = script.session(cmd.Context()); err != nil {
-					return err
+				if startErr := script.prepareVisualWait(cmd.Context(), timeout); startErr != nil {
+					return startErr
 				}
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
@@ -388,8 +400,8 @@ func waitChangeCmd(openPF, windowOpen sessionOpener, script *scriptRunner) *cobr
 				if script.checkOnly {
 					return nil
 				}
-				if _, err = script.session(cmd.Context()); err != nil {
-					return err
+				if startErr := script.prepareVisualWait(cmd.Context(), timeout); startErr != nil {
+					return startErr
 				}
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
@@ -483,8 +495,8 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 				if script.checkOnly {
 					return nil
 				}
-				if _, err = script.session(cmd.Context()); err != nil {
-					return err
+				if startErr := script.prepareVisualWait(cmd.Context(), timeout); startErr != nil {
+					return startErr
 				}
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
