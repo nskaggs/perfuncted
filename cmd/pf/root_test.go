@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -1039,19 +1040,30 @@ func TestScreenHashAndWatch(t *testing.T) {
 	})
 
 	t.Run("watch json stable", func(t *testing.T) {
-		imgA := pftest.SolidImage(2, 2, color.RGBA{R: 4, G: 5, B: 6, A: 255})
-		imgB := pftest.SolidImage(2, 2, color.RGBA{R: 9, G: 8, B: 7, A: 255})
-		stdout, stderr, code := captureRunIO(t, []string{"screen", "watch", "--rect", "0,0,2,2", "--poll", "1ms", "--duration", "20ms", "--json"}, func(*cliConfig) sessionOpener {
-			return func(context.Context) (*perfuncted.Session, error) {
-				return pftest.New(&pftest.Screenshotter{Frames: []image.Image{imgA, imgA, imgB}}, nil, nil, nil), nil
+		synctest.Test(t, func(t *testing.T) {
+			imgA := pftest.SolidImage(2, 2, color.RGBA{R: 4, G: 5, B: 6, A: 255})
+			imgB := pftest.SolidImage(2, 2, color.RGBA{R: 9, G: 8, B: 7, A: 255})
+			cmd := newRootCmd(func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					return pftest.New(&pftest.Screenshotter{Frames: []image.Image{imgA, imgA, imgB}}, nil, nil, nil), nil
+				}
+			})
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetArgs([]string{"screen", "watch", "--rect", "0,0,2,2", "--poll", "1ms", "--duration", "20ms", "--json"})
+			if err := cmd.ExecuteContext(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var initial, change struct {
+				Event  string
+				Stable int
+			}
+			dec := json.NewDecoder(bytes.NewReader(out.Bytes()))
+			if dec.Decode(&initial) != nil || dec.Decode(&change) != nil || dec.Decode(&struct{}{}) != io.EOF ||
+				initial.Event != "initial" || change.Event != "change" || change.Stable != 2 {
+				t.Fatalf("stdout = %q, want initial JSON event and change after two stable samples", out.String())
 			}
 		})
-		if code != 0 {
-			t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
-		}
-		if !strings.Contains(stdout, `"event":"initial"`) || !strings.Contains(stdout, `"stable":2`) {
-			t.Fatalf("stdout = %q, want initial JSON event and stable count 2", stdout)
-		}
 	})
 
 	t.Run("watch canceled via context", func(t *testing.T) {
