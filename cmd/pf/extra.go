@@ -979,7 +979,7 @@ func (s *scriptRunner) exec(lineNo int, toks []string) error {
 	if len(toks) == 0 {
 		return nil
 	}
-	if toks[0] != "find" && toks[0] != "screen" {
+	if toks[0] != "find" && toks[0] != "screen" && toks[0] != "wait" {
 		if _, err := s.session(s.ctx); err != nil {
 			return scriptLineError(lineNo, err)
 		}

@@ -310,8 +310,13 @@ func waitMatchCmd(openPF sessionOpener, script *scriptRunner) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if script != nil && script.checkOnly {
-				return nil
+			if script != nil {
+				if script.checkOnly {
+					return nil
+				}
+				if _, err = script.session(cmd.Context()); err != nil {
+					return err
+				}
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
@@ -374,8 +379,13 @@ func waitChangeCmd(openPF, windowOpen sessionOpener, script *scriptRunner) *cobr
 					return err
 				}
 			}
-			if script != nil && script.checkOnly {
-				return nil
+			if script != nil {
+				if script.checkOnly {
+					return nil
+				}
+				if _, err = script.session(cmd.Context()); err != nil {
+					return err
+				}
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
@@ -464,8 +474,13 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 					return err
 				}
 			}
-			if script != nil && script.checkOnly {
-				return nil
+			if script != nil {
+				if script.checkOnly {
+					return nil
+				}
+				if _, err = script.session(cmd.Context()); err != nil {
+					return err
+				}
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()

@@ -584,17 +584,21 @@ func TestScriptHashSavedPNG(t *testing.T) {
 	}
 }
 
-func TestScriptFindValidatesBeforeDesktop(t *testing.T) {
+func TestScriptVisualCommandsValidateBeforeDesktop(t *testing.T) {
 	for _, tc := range []struct{ line, want string }{
-		{"find color invalid", "6-digit hex"},
-		{"find image '" + filepath.Join(t.TempDir(), "missing.png") + "'", "open template PNG"},
-		{"find text hello --provider invalid", "unsupported OCR provider"},
+		{"find color invalid --rect 0,0,5,5", "6-digit hex"},
+		{"find image '" + filepath.Join(t.TempDir(), "missing.png") + "' --rect 0,0,5,5", "open template PNG"},
+		{"find text hello --provider invalid --rect 0,0,5,5", "unsupported OCR provider"},
+		{"wait match malformed", "invalid wait match pair"},
+		{"wait change --initial bad-hash", "invalid hash"},
+		{"wait stable --rect broken", "--rect must be"},
+		{"wait stable --id 12 --rect 0,0,5,5", "cannot be combined"},
 	} {
 		s := scriptRunner{ctx: t.Context(), out: io.Discard, openPF: func(context.Context) (*perfuncted.Session, error) {
 			t.Fatalf("%s opened a desktop", tc.line)
 			return nil, nil
 		}}
-		err := s.run(strings.NewReader(tc.line + " --rect 0,0,5,5"))
+		err := s.run(strings.NewReader(tc.line))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("%s: got %v, want %q", tc.line, err, tc.want)
 		}
@@ -613,6 +617,9 @@ func TestRunSavedImageBeforeDesktop(t *testing.T) {
 		{search, 0, nil},
 		{search + "window list\n", 1, denied},
 		{search + "find color 000000 --rect 0,0,2,2\n", 1, denied},
+		{search + "wait match 0,0,2,2=0\n", 1, denied},
+		{search + "wait change --initial 0 --id 12\n", 1, denied},
+		{search + "wait stable --rect 0,0,2,2\n", 1, denied},
 	} {
 		opens := 0
 		var out bytes.Buffer
@@ -1859,6 +1866,31 @@ func TestScriptPointerActionsAndValidation(t *testing.T) {
 	if want := []string{"move:10,20", "click:11,21", "move:1,2", "mousedown", "move:3,4", "mouseup", "scroll-down:2", "scroll-right:3"}; !reflect.DeepEqual(inp.Calls, want) {
 		t.Fatalf("got %v, want %v", inp.Calls, want)
 	}
+}
+
+func TestScriptWaitTimeoutStartsAfterSessionOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frame := image.NewRGBA(image.Rect(0, 0, 2, 2))
+		hash := find.PixelHash(frame, nil)
+		for _, command := range []string{
+			fmt.Sprintf("wait match 0,0,2,2=%d", hash),
+			"wait change --rect 0,0,2,2 --initial 0",
+			"wait stable --rect 0,0,2,2 --stable 1",
+		} {
+			s := scriptRunner{ctx: t.Context(), out: io.Discard, openPF: func(ctx context.Context) (*perfuncted.Session, error) {
+				time.Sleep(time.Second)
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				return pftest.New(&pftest.Screenshotter{Frames: []image.Image{frame}}, nil, nil, nil), nil
+			}}
+			err := s.run(strings.NewReader(command + " --timeout 50ms"))
+			_ = s.pf.Close()
+			if err != nil {
+				t.Errorf("%s: %v", command, err)
+			}
+		}
+	})
 }
 
 func TestScriptWaitChangeUsesCapturedBaseline(t *testing.T) {
