@@ -464,7 +464,9 @@ func TestNilScreenBundleTracedEntrypointsDoNotPanic(t *testing.T) {
 
 	_, _ = s.WithContext(ctx).Grab(rect)
 	_, _ = s.WithContext(ctx).Grab()
-	_ = s.WithContext(ctx).CaptureRegion(rect, "")
+	if err := s.WithContext(ctx).CaptureRegion(rect, ""); !errors.Is(err, ErrNilSession) {
+		t.Fatalf("CaptureRegion on a nil bundle = %v, want ErrNilSession", err)
+	}
 	_, _ = s.WithContext(ctx).GetPixel(0, 0)
 	_, _ = s.WithContext(ctx).GetMultiplePixels([]image.Point{{}})
 	_, _ = s.WithContext(ctx).WaitForFn(rect, func(context.Context, image.Image) bool { return true }, time.Millisecond)
