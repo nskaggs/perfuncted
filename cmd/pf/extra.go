@@ -210,6 +210,7 @@ backend support or separate stdin payloads. Execution still runs line by line.
   window resize --w W --h H
   find image FILE... --rect X0,Y0,X1,Y1 [--confidence 0.95] [--until present|absent] [--timeout 5s]
   find text TEXT --rect X0,Y0,X1,Y1 --provider tesseract --until present|absent [--timeout 5s]
+  wait stable [--rect X0,Y0,X1,Y1 | --id ID] [--stable 5] [--timeout 30s]
   a11y wait --app APP --role ROLE --name NAME --until STATE --timeout DURATION
   a11y action [ACTION] --app APP --role ROLE --name NAME [verification options as in pf a11y action --help]
   screen hash [--rect X0,Y0,X1,Y1]
@@ -226,6 +227,8 @@ template or waits silently for all to be absent. A failed search or timeout
 stops the script. --check validates syntax without reading template files.
 Find text uses OCR to wait for recognized text; absence means OCR found no
 match and can miss visible text. --check validates syntax without starting OCR.
+Wait stable prints the hash after consecutive matching samples. It can also
+succeed when the pixels were already stable.
 Accessibility waits and actions use the same flags and output as their
 standalone commands. A failed action or verification stops the script.
 
@@ -933,7 +936,7 @@ func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 		return s.writePointerLocation()
 	case "screenshot":
 		return s.grabScreen(toks[1:])
-	case "find", "a11y":
+	case "find", "a11y", "wait":
 		return s.execScopedCommand(toks)
 	case "screen":
 		return s.execScreen(toks[1:])
@@ -1337,6 +1340,8 @@ func (s *scriptRunner) execScopedCommand(toks []string) error {
 		cmd = findTemplateCmd(nil, s)
 	case toks[0] == "find" && toks[1] == "text":
 		cmd = findTextCmd(nil, defaultTextRecognizer, s)
+	case toks[0] == "wait" && toks[1] == "stable":
+		cmd = waitStableCmd(nil, nil, s)
 	case toks[0] == "a11y" && toks[1] == "wait":
 		cmd = accessibilityWaitCmd(nil, nil, s)
 	case toks[0] == "a11y" && toks[1] == "action":

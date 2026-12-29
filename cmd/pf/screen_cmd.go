@@ -316,6 +316,10 @@ func writeWindowHash(ctx context.Context, out io.Writer, open sessionOpener, sel
 		return err
 	}
 	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	return writeWindowHashFromSession(ctx, out, pf, selector, read)
+}
+
+func writeWindowHashFromSession(ctx context.Context, out io.Writer, pf *perfuncted.Session, selector screenWindowSelector, read func(context.Context, windowHashSource) (uint32, error)) error {
 	target, err := resolveScreenWindow(ctx, pf.Windows(), selector)
 	if err != nil {
 		return err

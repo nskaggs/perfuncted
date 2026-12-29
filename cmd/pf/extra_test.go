@@ -1526,6 +1526,7 @@ func TestRunCheck(t *testing.T) {
 	}
 	script := `find image 'missing template.png' alternative.png --rect 0,0,32,32 --until present
 find text 'Ready for review' --provider tesseract --rect 0,0,400,200 --until present
+wait stable --id 17 --stable 3 --poll 20ms --timeout 1s
 a11y wait --app 'Test App' --role button --name Save --until enabled --timeout 1s
 a11y wait --window Editor --text Ready
 window wait title=Missing --active
@@ -1567,6 +1568,8 @@ type --stdin
 		"find text Ready --provider tesseract --rect 0,0,400,200 --until bad",
 		"find text Ready --provider tesseract --rect 0,0,400,200 --until present --match bogus",
 		"find text 'Not  ready' --provider tesseract --rect 0,0,400,200 --until present",
+		"wait stable --id 17 --rect 0,0,8,8", "wait stable --stable 0", "wait stable --initial invalid",
+		"wait stable --poll invalid", "wait stable --timeout invalid", "wait settle",
 		"typo extra", "scroll down --clicks -1", "scroll left --clicks 559241", "type 'unterminated", "drag --x1 1 --y1 2 --x2 3", "window close", "window wait --active --timeout bad", "window wait --active --until absent --json", "screenshot --active --rect 1,2,3,4", "key {", "type --stdin",
 	} {
 		err := check("type first\n# comment\n"+line+"\n", "--workflow-id", "controlled")
@@ -1604,6 +1607,56 @@ func TestScriptPointerActionsAndValidation(t *testing.T) {
 	if want := []string{"move:10,20", "click:11,21", "move:1,2", "mousedown", "move:3,4", "mouseup", "scroll-down:2", "scroll-right:3"}; !reflect.DeepEqual(inp.Calls, want) {
 		t.Fatalf("got %v, want %v", inp.Calls, want)
 	}
+}
+
+func TestScriptWaitStableContinuesAfterMatchingSamples(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		before := image.NewRGBA(image.Rect(0, 0, 8, 8))
+		after := image.NewRGBA(before.Bounds())
+		after.Pix[0] = 100
+		sc := &pftest.Screenshotter{Frames: []image.Image{before, after, before, after, after}}
+		in := &pftest.Inputter{}
+		pf := pftest.New(sc, in, nil, nil)
+		defer pf.Close()
+		var out bytes.Buffer
+		runner := &scriptRunner{ctx: t.Context(), pf: pf, out: &out}
+		script := "wait stable --rect 0,0,8,8 --stable 2 --poll 10ms --timeout 90ms\ntype ready\n"
+		if err := runner.run(strings.NewReader(script)); err != nil {
+			t.Fatal(err)
+		}
+		if want := fmt.Sprintf("0x%08x\n", find.PixelHash(after, nil)); out.String() != want || !reflect.DeepEqual(in.Calls, []string{"type-literal:ready"}) {
+			t.Fatalf("output=%q want=%q input=%v", out.String(), want, in.Calls)
+		}
+	})
+}
+
+func TestScriptWaitStableTimeoutStopsFollowingLine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		before := image.NewRGBA(image.Rect(0, 0, 8, 8))
+		after := image.NewRGBA(before.Bounds())
+		after.Pix[0] = 100
+		captures := 0
+		sc := &pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) {
+			captures++
+			if captures%2 == 0 {
+				return after, nil
+			}
+			return before, nil
+		}}
+		in := &pftest.Inputter{}
+		pf := pftest.New(sc, in, nil, nil)
+		defer pf.Close()
+		var out bytes.Buffer
+		runner := &scriptRunner{ctx: t.Context(), pf: pf, out: &out}
+		script := "wait stable --rect 0,0,8,8 --stable 2 --poll 10ms --timeout 35ms\ntype premature\n"
+		err := runner.run(strings.NewReader(script))
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), "script line 1: ") {
+			t.Fatalf("want line-scoped deadline, got %v", err)
+		}
+		if captures < 2 || out.Len() != 0 || len(in.Calls) != 0 {
+			t.Fatalf("captures=%d output=%q input=%v", captures, out.String(), in.Calls)
+		}
+	})
 }
 
 func TestPointerStepErrorsIdentifyScriptLines(t *testing.T) {

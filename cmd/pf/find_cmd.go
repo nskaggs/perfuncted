@@ -7,6 +7,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/spf13/cobra"
 )
@@ -173,79 +174,6 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	waitForChange.MarkFlagsOneRequired("initial", "capture-initial")
 	changeWindow.bind(waitForChange)
 
-	var waitForNoChangeRectFlag, waitForNoChangePollFlag, waitForNoChangeTimeoutFlag string
-	var waitForNoChangeStableCount int
-	var stableInitial string
-	var stableWindow monitorWindowFlags
-	waitForNoChange := &cobra.Command{
-		Use:   "stable",
-		Short: "Wait until a region's pixel hash is stable for N consecutive samples",
-		Args:  cobra.NoArgs,
-		Long: `Polls a screen region until its pixel hash is unchanged for --stable consecutive
-samples. Pairs with wait change: use wait change to detect when something
-starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if waitForNoChangeStableCount < 1 {
-				return fmt.Errorf("--stable must be at least 1")
-			}
-			selector, hasWindow, err := parseScreenWindowSelector(cmd, stableWindow.id, stableWindow.pid, "")
-			if err != nil {
-				return err
-			}
-			r, err := parseRect(waitForNoChangeRectFlag)
-			if err != nil {
-				return err
-			}
-			poll, err := parseDuration(waitForNoChangePollFlag, 200*time.Millisecond)
-			if err != nil {
-				return err
-			}
-			timeout, err := parseDuration(waitForNoChangeTimeoutFlag, 30*time.Second)
-			if err != nil {
-				return err
-			}
-			var initial uint32
-			fromInitial := cmd.Flags().Changed("initial")
-			if fromInitial {
-				initial, err = parseHash(stableInitial)
-				if err != nil {
-					return err
-				}
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
-			if hasWindow {
-				return writeWindowHash(ctx, cmd.OutOrStdout(), windowOpen, selector, func(ctx context.Context, source windowHashSource) (uint32, error) {
-					return source.waitForStable(ctx, initial, false, waitForNoChangeStableCount, poll)
-				})
-			}
-			ctx = contextutil.WithScreenHashWaitStartup(ctx, r)
-			pf, err := openPF(ctx)
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			var h uint32
-			bundle := pf.Screen().WithContext(ctx).WithTimeout(timeout)
-			if fromInitial {
-				h, err = bundle.WaitForNoChangeFrom(r, initial, waitForNoChangeStableCount, poll)
-			} else {
-				h, err = bundle.WaitForNoChange(r, waitForNoChangeStableCount, poll)
-			}
-			if err != nil {
-				return err
-			}
-			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
-		},
-	}
-	waitForNoChange.Flags().StringVar(&stableInitial, "initial", "", "hash of the same region or window (decimal or 0xhex)")
-	waitForNoChange.Flags().StringVar(&waitForNoChangeRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
-	decimalIntVar(waitForNoChange.Flags(), &waitForNoChangeStableCount, "stable", 5,
-		"consecutive identical samples required")
-	waitForNoChange.Flags().StringVar(&waitForNoChangePollFlag, "poll", "200ms", "poll interval")
-	waitForNoChange.Flags().StringVar(&waitForNoChangeTimeoutFlag, "timeout", "30s", "timeout duration")
-	stableWindow.bind(waitForNoChange)
-
 	var scanForPollFlag, scanForTimeoutFlag string
 	scanFor := &cobra.Command{
 		Use:   "match RECT=HASH [RECT=HASH ...]",
@@ -281,7 +209,7 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 	scanFor.Flags().StringVar(&scanForPollFlag, "poll", "50ms", "poll interval")
 	scanFor.Flags().StringVar(&scanForTimeoutFlag, "timeout", "5s", "timeout duration")
 
-	cmd.AddCommand(waitFor, waitForChange, waitForNoChange, scanFor)
+	cmd.AddCommand(waitFor, waitForChange, waitStableCmd(openPF, windowOpen, nil), scanFor)
 
 	// Manual wrappers for additional Screen find APIs
 	var vfRect, vfPoll, vfTimeout string
@@ -336,6 +264,96 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 	decimalIntVar(waitForVisibleChange.Flags(), &vfStable, "stable", 3, "consecutive identical samples required")
 
 	cmd.AddCommand(waitForVisibleChange, waitPredicateCmd(openPF), waitSettleCmd(openPF, windowOpen))
+	return cmd
+}
+
+//nolint:gocyclo // Keep shared flag validation and the window and region paths together.
+func waitStableCmd(openPF, windowOpen sessionOpener, script *scriptRunner) *cobra.Command {
+	var rectFlag, pollFlag, timeoutFlag string
+	var samples int
+	var initialFlag string
+	var windowFlags monitorWindowFlags
+	cmd := &cobra.Command{
+		Use:   "stable",
+		Short: "Wait until a region's pixel hash is stable for N consecutive samples",
+		Args:  cobra.NoArgs,
+		Long: `Polls a screen region until its pixel hash is unchanged for --stable consecutive
+samples. Pairs with wait change: use wait change to detect when something
+starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if samples < 1 {
+				return fmt.Errorf("--stable must be at least 1")
+			}
+			selector, hasWindow, err := parseScreenWindowSelector(cmd, windowFlags.id, windowFlags.pid, "")
+			if err != nil {
+				return err
+			}
+			r, err := parseRect(rectFlag)
+			if err != nil {
+				return err
+			}
+			poll, err := parseDuration(pollFlag, 200*time.Millisecond)
+			if err != nil {
+				return err
+			}
+			timeout, err := parseDuration(timeoutFlag, 30*time.Second)
+			if err != nil {
+				return err
+			}
+			var initial uint32
+			fromInitial := cmd.Flags().Changed("initial")
+			if fromInitial {
+				initial, err = parseHash(initialFlag)
+				if err != nil {
+					return err
+				}
+			}
+			if script != nil && script.checkOnly {
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			var pf *perfuncted.Session
+			switch {
+			case script != nil:
+				pf = script.pf
+			case hasWindow:
+				pf, err = windowOpen(ctx)
+			default:
+				ctx = contextutil.WithScreenHashWaitStartup(ctx, r)
+				pf, err = openPF(ctx)
+			}
+			if err != nil {
+				return err
+			}
+			if script == nil {
+				defer pf.Close()
+			}
+			if hasWindow {
+				return writeWindowHashFromSession(ctx, cmd.OutOrStdout(), pf, selector, func(ctx context.Context, source windowHashSource) (uint32, error) {
+					return source.waitForStable(ctx, initial, false, samples, poll)
+				})
+			}
+			var h uint32
+			bundle := pf.Screen().WithContext(ctx).WithTimeout(timeout)
+			if fromInitial {
+				h, err = bundle.WaitForNoChangeFrom(r, initial, samples, poll)
+			} else {
+				h, err = bundle.WaitForNoChange(r, samples, poll)
+			}
+			if err != nil {
+				return err
+			}
+			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
+		},
+	}
+	cmd.Flags().StringVar(&initialFlag, "initial", "", "hash of the same region or window (decimal or 0xhex)")
+	cmd.Flags().StringVar(&rectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
+	decimalIntVar(cmd.Flags(), &samples, "stable", 5,
+		"consecutive identical samples required")
+	cmd.Flags().StringVar(&pollFlag, "poll", "200ms", "poll interval")
+	cmd.Flags().StringVar(&timeoutFlag, "timeout", "30s", "timeout duration")
+	windowFlags.bind(cmd)
 	return cmd
 }
 
