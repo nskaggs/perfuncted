@@ -1389,3 +1389,67 @@ func TestCLIDurationParserKeepsZeroAndDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestScriptFindTimeoutStartsAfterSessionOpen(t *testing.T) {
+	frame := pftest.SolidImage(2, 2, color.RGBA{R: 33, A: 255})
+	path := writeTemplatePNG(t, frame)
+	synctest.Test(t, func(t *testing.T) {
+		for _, mode := range []string{"color", "image", "text"} {
+			s := &scriptRunner{openPF: func(ctx context.Context) (*perfuncted.Session, error) {
+				time.Sleep(time.Second)
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				screen := &pftest.Screenshotter{GrabFunc: func(ctx context.Context, _ image.Rectangle) (image.Image, error) {
+					want := 50 * time.Millisecond
+					if mode == "text" {
+						want -= 10 * time.Millisecond
+					}
+					if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) != want {
+						t.Errorf("%s: remaining %v, want %v", mode, time.Until(deadline), want)
+					}
+					return frame, nil
+				}}
+				return pftest.New(&verifiedTemplateTestScreenshotter{Screenshotter: screen}, nil, nil, nil), nil
+			}}
+			cmd := findColorCmd(s.session, s)
+			args := make([]string, 0, 7)
+			switch mode {
+			case "color":
+				args = append(args, "210000", "--until", "present")
+			case "image":
+				cmd = findTemplateCmd(s.session, s)
+				args = append(args, path)
+			case "text":
+				cmd = findTextCmd(s.session, func(context.Context, string, string) (find.OCRRecognizer, error) {
+					time.Sleep(10 * time.Millisecond)
+					return &commandTextRecognizer{words: []find.OCRWord{{Text: "Ready", PixelRect: frame.Bounds()}}}, nil
+				}, s)
+				args = append(args, "Ready", "--provider", "tesseract")
+			}
+			cmd.SetArgs(append(args, "--rect", "0,0,2,2", "--timeout", "50ms"))
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			err := cmd.ExecuteContext(t.Context())
+			_ = s.pf.Close()
+			if err != nil || out.Len() == 0 {
+				t.Errorf("%s: got %q, %v", mode, out.String(), err)
+			}
+		}
+	})
+}
+
+func TestScriptFindImageZeroTimeoutSkipsDesktop(t *testing.T) {
+	path := writeTemplatePNG(t, image.NewGray(image.Rect(0, 0, 2, 2)))
+	s := &scriptRunner{openPF: func(context.Context) (*perfuncted.Session, error) {
+		t.Fatal("expired template search opened the desktop")
+		return nil, nil
+	}}
+	cmd := findTemplateCmd(s.session, s)
+	cmd.SetArgs([]string{path, "--rect", "0,0,2,2", "--timeout", "0"})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v, want deadline exceeded", err)
+	}
+}

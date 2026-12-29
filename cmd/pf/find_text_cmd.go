@@ -99,7 +99,7 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			if validationErr := find.ValidateTextOptions(query, options); validationErr != nil {
 				return validationErr
 			}
-			result, err := recognizeText(ctx, openPF, script, rect, cmd.InOrStdin(), imagePath, query, options, until, timeout)
+			result, err := recognizeText(cmd.Context(), ctx, openPF, script, rect, cmd.InOrStdin(), imagePath, query, options, until, timeout)
 			if err != nil {
 				return err
 			}
@@ -134,7 +134,7 @@ func validateTextSearchFlags(cmd *cobra.Command, provider, until string, maxResu
 	return nil
 }
 
-func recognizeText(ctx context.Context, openPF sessionOpener, script *scriptRunner, rect image.Rectangle, in io.Reader, imagePath, query string, options find.TextOptions, until string, timeout time.Duration) (find.TextResult, error) {
+func recognizeText(parent, ctx context.Context, openPF sessionOpener, script *scriptRunner, rect image.Rectangle, in io.Reader, imagePath, query string, options find.TextOptions, until string, timeout time.Duration) (find.TextResult, error) {
 	if imagePath != "" {
 		img, decodeErr := decodeFindRegion(ctx, in, imagePath, "OCR PNG", rect)
 		if decodeErr != nil {
@@ -156,6 +156,19 @@ func recognizeText(ctx context.Context, openPF sessionOpener, script *scriptRunn
 	var result find.TextResult
 	if script == nil {
 		ctx = contextutil.WithScreenVerifiedGrabStartup(ctx, rect)
+	} else if script.openPF != nil {
+		// Charge the language probe to the search, but exclude script session startup.
+		deadline, _ := ctx.Deadline()
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return result, context.DeadlineExceeded
+		}
+		if _, err := script.session(parent); err != nil {
+			return result, err
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(parent, remaining)
+		defer cancel()
 	}
 	pf, err := openPF(ctx)
 	if err != nil {

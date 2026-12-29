@@ -72,6 +72,11 @@ func (q colorSearch) run(ctx context.Context, openPF sessionOpener, out io.Write
 		return nil
 	}
 	if q.until != "" {
+		if script != nil {
+			if _, err = script.session(ctx); err != nil {
+				return err
+			}
+		}
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, q.timeout)
 		defer cancel()
