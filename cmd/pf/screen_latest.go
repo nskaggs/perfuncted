@@ -67,7 +67,9 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 						stop(&retErr)
 					}
 				}()
-				out = deadlinePipe{file: pipe, ctx: outputCtx}
+				// A single PNG is written after the capture stream closes.
+				// Let the caller's context bound that write.
+				out = deadlinePipe{file: pipe, ctx: outputCtx, contextOnly: pngPath == "-"}
 				endOut = deadlinePipe{file: pipe}
 			}
 			start := open
@@ -281,13 +283,16 @@ func latestEnd(ctx context.Context, out io.Writer, err error, once bool) error {
 }
 
 type deadlinePipe struct {
-	file *os.File
-	ctx  context.Context //nolint:containedctx // Lifetime of frame output. Final status uses only the write deadline.
+	file        *os.File
+	ctx         context.Context //nolint:containedctx // Lifetime of frame output. Final status uses only the write deadline.
+	contextOnly bool
 }
 
 func (p deadlinePipe) Write(data []byte) (int, error) {
-	if err := p.file.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
-		return 0, err
+	if !p.contextOnly {
+		if err := p.file.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+			return 0, err
+		}
 	}
 	if p.ctx != nil {
 		done := make(chan struct{})
