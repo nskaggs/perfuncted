@@ -220,16 +220,7 @@ func launchWindow(ctx context.Context, session *perfuncted.Session, args []strin
 		return result, ctxErr
 	}
 	if reuse != nil {
-		info, infoErr := reuse.WithContext(ctx).Info() //nolint:contextcheck // Context is bound by the scoped API.
-		if infoErr != nil {
-			return result, infoErr
-		}
-		if !opts.match.Matches(info) {
-			return result, fmt.Errorf("launch: existing window no longer matches: %w", window.ErrWindowNotFound)
-		}
-		result.ID, result.Reused = reuse.ID().String(), true
-		result.Window, err = prepareLaunchWindow(ctx, reuse, opts, ctx.Err)
-		return result, err
+		return reuseLaunchWindow(ctx, reuse, opts)
 	}
 	process, err := start(ctx, args, session.Env())
 	if err != nil {
@@ -252,6 +243,27 @@ func launchWindow(ctx context.Context, session *perfuncted.Session, args []strin
 		return result, fmt.Errorf("launch: application was started; window %s: %w", id, err)
 	}
 	return windowLaunchResult{ID: id, Window: info}, nil
+}
+
+func reuseLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions) (windowLaunchResult, error) {
+	scoped := target.WithContext(ctx)
+	info, err := scoped.Info() //nolint:contextcheck // Context is bound by the scoped API.
+	if err != nil {
+		return windowLaunchResult{}, err
+	}
+	if !opts.match.Matches(info) {
+		return windowLaunchResult{}, fmt.Errorf("launch: existing window no longer matches: %w", window.ErrWindowNotFound)
+	}
+	result := windowLaunchResult{ID: target.ID().String(), Reused: true}
+	// Sway rejects geometry changes while a window is hidden in the
+	// scratchpad. Reuse already requests activation, so show it first.
+	if opts.activate && info.Backend == "sway" && info.Minimized && (opts.size || opts.position) {
+		if activateErr := scoped.Activate(); activateErr != nil { //nolint:contextcheck // Context is bound by the scoped API.
+			return result, activateErr
+		}
+	}
+	result.Window, err = prepareLaunchWindow(ctx, target, opts, ctx.Err)
+	return result, err
 }
 
 func (opts windowLaunchOptions) suggestFootSizing(args []string, info window.Info, err error) bool {

@@ -172,6 +172,40 @@ func TestWindowLaunchReuse(t *testing.T) {
 	}
 }
 
+func TestWindowLaunchReuseShowsSwayScratchpadBeforeGeometry(t *testing.T) {
+	for _, tt := range []struct {
+		name, backend string
+		minimized     bool
+		geometry      []string
+		want          []string
+	}{
+		{"scratchpad resize", "sway", true, []string{"--w", "800", "--h", "600"}, []string{"activate:editor", "resize:editor", "activate:editor"}},
+		{"scratchpad move", "sway", true, []string{"--x", "50", "--y", "60"}, []string{"activate:editor", "move:editor", "activate:editor"}},
+		{"scratchpad focus only", "sway", true, nil, []string{"activate:editor"}},
+		{"visible resize", "sway", false, []string{"--w", "800", "--h", "600"}, []string{"resize:editor", "activate:editor"}},
+		{"X11 resize", "x11", true, []string{"--w", "800", "--h", "600"}, []string{"resize:editor", "activate:editor"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				manager := &launchTestManager{windows: []window.Info{
+					{NativeID: "editor", Title: "Draft", Backend: tt.backend, Minimized: tt.minimized},
+				}}
+				open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }
+				cmd := windowLaunchCmd(open, &cliConfig{}, nil)
+				cmd.SetOut(&bytes.Buffer{})
+				args := append([]string{"--reuse", "--match", "title=Draft"}, tt.geometry...)
+				cmd.SetArgs(append(args, "--", "editor"))
+				if err := cmd.ExecuteContext(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(manager.calls, tt.want) {
+					t.Fatalf("mutations %v, want %v", manager.calls, tt.want)
+				}
+			})
+		})
+	}
+}
+
 func TestWindowLaunchRejectsAmbiguityAndDoesNotMutate(t *testing.T) {
 	manager := &launchTestManager{}
 	open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }
