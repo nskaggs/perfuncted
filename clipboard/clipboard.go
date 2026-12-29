@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
+	"github.com/nskaggs/perfuncted/v2/internal/cliptext"
 	"github.com/nskaggs/perfuncted/v2/internal/compositor"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
@@ -306,7 +307,7 @@ func (c *extCmdClipboard) putBoundObserver(observer *boundClipboardObserver, pri
 	}
 }
 
-const maxExternalClipboardBytes = 16 << 20
+const maxExternalClipboardBytes = cliptext.MaxSelectionBytes
 
 type preparedClipboardOwner struct {
 	process *os.Process

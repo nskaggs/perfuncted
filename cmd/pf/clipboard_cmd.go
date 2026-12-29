@@ -9,6 +9,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/clipboard"
+	"github.com/nskaggs/perfuncted/v2/internal/cliptext"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/spf13/cobra"
@@ -37,7 +38,7 @@ func clipboardCmd(openPF sessionOpener) *cobra.Command {
 				}
 				return setClipboardSelection(cmd.Context(), openPF, args[0])
 			}
-			value, err := readKeyboardText(cmd.Context(), cmd.InOrStdin(), args, stdin)
+			value, err := readInputText(cmd.Context(), cmd.InOrStdin(), args, stdin, cliptext.MaxSelectionBytes)
 			if err != nil {
 				return err
 			}

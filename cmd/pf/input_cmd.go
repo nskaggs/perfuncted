@@ -1312,31 +1312,31 @@ func runUntargetedKeyboardText(ctx context.Context, open sessionOpener, syncIf f
 
 const maxKeyboardTextBytes = 4 * 1024 * 1024
 
-// keyboardStdin reads one byte past the limit to distinguish an exact fit
+// readTextStdin reads one byte past the limit to distinguish an exact fit
 // from excess input. A regular file's size is only a capacity hint; stdin
 // can be positioned mid-file, grow during the read, or report a stale size.
-func keyboardStdin(in io.Reader) (string, error) {
+func readTextStdin(in io.Reader, limit int) (string, error) {
 	if f, ok := in.(*os.File); ok {
-		if info, err := f.Stat(); err == nil && info.Mode().IsRegular() && info.Size() > 4096 && info.Size() <= maxKeyboardTextBytes {
+		if info, err := f.Stat(); err == nil && info.Mode().IsRegular() && info.Size() > 4096 && info.Size() <= int64(limit) {
 			var text strings.Builder
 			text.Grow(int(info.Size()))
-			_, copyErr := io.Copy(&text, io.LimitReader(in, maxKeyboardTextBytes+1))
+			_, copyErr := io.Copy(&text, io.LimitReader(in, int64(limit)+1))
 			if copyErr != nil {
 				return "", copyErr
 			}
 			return text.String(), nil
 		}
 	}
-	return keyboardStream(in)
+	return readTextStream(in, limit)
 }
 
 // Stream into progressively larger blocks, then copy directly into the
 // final string once the byte count is known.
-func keyboardStream(in io.Reader) (string, error) {
+func readTextStream(in io.Reader, limit int) (string, error) {
 	var blocks [][]byte
 	size, total := 513, 0
-	for total <= maxKeyboardTextBytes {
-		buf := make([]byte, min(size, maxKeyboardTextBytes+1-total))
+	for total <= limit {
+		buf := make([]byte, min(size, limit+1-total))
 		var n int
 		var err error
 		for n < len(buf) && err == nil {
@@ -1449,6 +1449,10 @@ func cancellableInput(ctx context.Context, in io.Reader) (io.Reader, func(), err
 }
 
 func readKeyboardText(ctx context.Context, in io.Reader, args []string, stdin bool) (string, error) {
+	return readInputText(ctx, in, args, stdin, maxKeyboardTextBytes)
+}
+
+func readInputText(ctx context.Context, in io.Reader, args []string, stdin bool, limit int) (string, error) {
 	var text string
 	switch {
 	case stdin && len(args) != 0:
@@ -1459,7 +1463,7 @@ func readKeyboardText(ctx context.Context, in io.Reader, args []string, stdin bo
 			return "", err
 		}
 		defer release()
-		text, err = keyboardStdin(reader)
+		text, err = readTextStdin(reader, limit)
 		if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
 			return "", ctxErr
 		}
@@ -1471,8 +1475,8 @@ func readKeyboardText(ctx context.Context, in io.Reader, args []string, stdin bo
 	default:
 		return "", fmt.Errorf("input requires exactly one text argument or --stdin")
 	}
-	if len(text) > maxKeyboardTextBytes {
-		return "", fmt.Errorf("input text exceeds %d bytes", maxKeyboardTextBytes)
+	if len(text) > limit {
+		return "", fmt.Errorf("input text exceeds %d bytes", limit)
 	}
 	if !utf8.ValidString(text) {
 		return "", fmt.Errorf("input text must be valid UTF-8")

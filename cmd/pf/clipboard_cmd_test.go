@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/internal/cliptext"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/pftest"
 )
@@ -174,6 +175,39 @@ func TestKeyboardStdinRejectsNULBeforeOpening(t *testing.T) {
 		if code == 0 || out != "" || !strings.Contains(stderr, "NUL") {
 			t.Fatalf("%s exit=%d stdout=%q stderr=%q", op, code, out, stderr)
 		}
+	}
+}
+
+func TestClipboardSetStdinSelectionLimit(t *testing.T) {
+	selection := strings.Repeat("x", cliptext.MaxSelectionBytes-4) + "界\n"
+	for _, tc := range []struct {
+		name  string
+		input string
+		valid bool
+	}{
+		{"exact limit", selection, true},
+		{"one byte too many", selection + "x", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cb := &pftest.Clipboard{Text: "prior"}
+			cmd := clipboardCmd(func(context.Context) (*perfuncted.Session, error) {
+				if !tc.valid {
+					t.Fatal("opened clipboard for oversized input")
+				}
+				return pftest.New(nil, nil, nil, cb), nil
+			})
+			cmd.SetArgs([]string{"set", "--stdin"})
+			cmd.SetIn(strings.NewReader(tc.input))
+			cmd.SilenceErrors = true
+			cmd.SilenceUsage = true
+			err := cmd.ExecuteContext(t.Context())
+			if tc.valid && (err != nil || cb.Text != tc.input) {
+				t.Fatalf("clipboard stored %d bytes, expected %d: %v", len(cb.Text), len(tc.input), err)
+			}
+			if !tc.valid && (err == nil || cb.Text != "prior") {
+				t.Fatalf("oversized clipboard input returned %v, clipboard has %d bytes", err, len(cb.Text))
+			}
+		})
 	}
 }
 
