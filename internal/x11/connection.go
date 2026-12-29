@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
@@ -12,6 +14,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/composite"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/randr"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/render"
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/res"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xtest"
 )
@@ -57,6 +60,32 @@ type Connection interface {
 type XgbConnection struct {
 	interrupt func()
 	conn      *xgb.Conn
+	localPID  func() bool
+}
+
+// LaunchPIDKey requests a single launch attribution during an identity-checked
+// window refresh. Keep the result separate from the handle's PID metadata.
+type LaunchPIDKey struct{}
+
+// LiveClientPID looks up one local X client, never the wildcard client zero.
+func (c *XgbConnection) LiveClientPID(id xproto.Window) int32 {
+	if id == 0 || c.localPID == nil || !c.localPID() {
+		return 0
+	}
+	spec := res.ClientIdSpec{Client: uint32(id), Mask: res.ClientIdMaskLocalClientPID}
+	reply, err := res.QueryClientIds(c.conn, 1, []res.ClientIdSpec{spec}).Reply()
+	if err != nil || reply == nil || len(reply.Ids) != 1 {
+		return 0
+	}
+	client := reply.Ids[0]
+	if client.Spec.Mask != spec.Mask || len(client.Value) != 1 || int32(client.Value[0]) <= 0 {
+		return 0
+	}
+	// XRes resolves the client's resource range even after this XID dies.
+	if attrs, attrErr := c.GetWindowAttributes(id).Reply(); attrErr != nil || attrs == nil {
+		return 0
+	}
+	return int32(client.Value[0])
 }
 
 // SetupTimeout is the maximum connection and initialization budget.
@@ -97,6 +126,15 @@ func openWithSetup(ctx context.Context, displayName string, setup func(*XgbConne
 	}
 	err := xgb.InitDisplay(ctx, displayName, mode, bind, func(c *xgb.Conn) error {
 		adapter.conn = c
+		if mode == xgb.FullBackend && strings.HasPrefix(displayName, ":") && strings.Count(displayName, ":") == 1 {
+			adapter.localPID = sync.OnceValue(func() bool {
+				if res.Init(c) != nil {
+					return false
+				}
+				v, err := res.QueryVersion(c, 1, 2).Reply()
+				return err == nil && v != nil && v.ServerMajor == 1 && v.ServerMinor >= 2
+			})
+		}
 		return setup(adapter)
 	})
 	if err == nil {

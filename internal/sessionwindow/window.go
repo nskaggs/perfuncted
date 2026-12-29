@@ -7,6 +7,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
+	"github.com/nskaggs/perfuncted/v2/internal/x11"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"sync"
 )
@@ -829,6 +830,20 @@ func (w *Target) InitialInfo() window.Info {
 
 // ErrIdentityChanged is the stable-handle identity failure.
 var ErrIdentityChanged = errors.New("perfuncted: selected window identity changed")
+
+// LaunchPID supplies process-group evidence after the launcher exits. Only
+// an identity-checked refresh of a matching X11 window can fill a missing PID.
+func LaunchPID(ctx context.Context, info window.Info, match window.Match, requireGroup bool, refresh func(context.Context) (window.Info, error)) int32 {
+	if !requireGroup || info.PID != 0 || info.ID == 0 || info.Backend != "" {
+		return info.PID
+	}
+	var pid int32
+	fresh, err := refresh(context.WithValue(ctx, x11.LaunchPIDKey{}, &pid))
+	if err != nil || !match.Matches(fresh) {
+		return 0
+	}
+	return pid
+}
 
 // SameIdentity compares immutable application and native identity evidence.
 func SameIdentity(a, b window.Info) bool {

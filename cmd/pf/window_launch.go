@@ -243,7 +243,7 @@ func launchWindow(ctx context.Context, session *perfuncted.Session, args []strin
 		if exitErr := selection.checkLauncher(&process.done); exitErr != nil {
 			return exitErr
 		}
-		if selection.pid == 0 && selection.group != nil && !selection.matches(target.CachedInfo()) {
+		if selection.pid == 0 && selection.group != nil && !selection.matchesTarget(ctx, target) {
 			return window.ErrWindowNotFound
 		}
 		return nil
@@ -348,7 +348,7 @@ func waitForNewLaunchWindow(ctx context.Context, windows perfuncted.WindowBundle
 		if exitErr := candidate.checkLauncher(selection, done); exitErr != nil {
 			return nil, exitErr
 		}
-		target, err := uniqueNewLaunchWindow(matches, before, selection)
+		target, err := uniqueNewLaunchWindow(ctx, matches, before, selection)
 		if err != nil {
 			return nil, err
 		}
@@ -408,7 +408,7 @@ func (c *launchCandidate) checkLauncher(selection *launchSelection, done *<-chan
 // launcher exited during the refresh and broadened the selection, restart
 // discovery rather than trusting the old observation.
 func (c *launchCandidate) confirm(ctx context.Context, target *perfuncted.Window, selection *launchSelection, done *<-chan error) (*perfuncted.Window, error) {
-	fresh, err := target.WithContext(ctx).Info() //nolint:contextcheck // Context is bound by the scoped API.
+	_, err := target.WithContext(ctx).Info() //nolint:contextcheck // Context is bound by the scoped API.
 	if errors.Is(err, window.ErrWindowNotFound) && selection.usesPID() && int(c.identity.PID) == selection.pid {
 		// A splash may close between the final list and this read. Only
 		// restart discovery for the same process, before any window action.
@@ -425,7 +425,7 @@ func (c *launchCandidate) confirm(ctx context.Context, target *perfuncted.Window
 	if c.since.IsZero() {
 		return nil, nil
 	}
-	if !selection.matches(fresh) {
+	if !selection.matchesTarget(ctx, target) {
 		return target, fmt.Errorf("new window no longer matches the launch identity: %w", window.ErrWindowNotFound)
 	}
 	return target, ctx.Err()
@@ -527,18 +527,23 @@ func (c *launchCandidate) observe(target *perfuncted.Window, now time.Time) bool
 	return now.Sub(c.since) >= launchStabilization
 }
 
-func uniqueNewLaunchWindow(matches []*perfuncted.Window, before map[string]bool, selection *launchSelection) (*perfuncted.Window, error) {
+func (s launchSelection) matchesTarget(ctx context.Context, w *perfuncted.Window) bool {
+	info := w.CachedInfo()
+	info.PID = sessionwindow.LaunchPID(ctx, info, s.match, s.pid == 0 && s.group != nil, func(ctx context.Context) (window.Info, error) {
+		return w.WithContext(ctx).Info() //nolint:contextcheck // Scoped refresh.
+	})
+	return s.matches(info)
+}
+
+func uniqueNewLaunchWindow(ctx context.Context, matches []*perfuncted.Window, before map[string]bool, selection *launchSelection) (*perfuncted.Window, error) {
 	var target *perfuncted.Window
 	for _, w := range matches {
-		if !selection.matches(w.CachedInfo()) {
+		id := w.ID().String()
+		if before[id] || !selection.matchesTarget(ctx, w) {
 			continue
 		}
-		id := w.ID().String()
 		if id == "" {
 			return nil, fmt.Errorf("launch: new window has no stable identity")
-		}
-		if before[id] {
-			continue
 		}
 		if target != nil {
 			return nil, fmt.Errorf("multiple new matching windows: %w", perfuncted.ErrWindowAmbiguous)

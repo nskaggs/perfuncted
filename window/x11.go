@@ -2539,6 +2539,13 @@ func (b *X11Backend) infoByID(ctx context.Context, id string, detail x11WindowDe
 			default:
 				info = b.windowInfo(win, activeWindow, true, detail == x11WindowFull, nil)
 			}
+			if info.PID == 0 && detail == x11WindowFull {
+				if pid, ok := ctx.Value(x11.LaunchPIDKey{}).(*int32); ok {
+					if conn, real := b.conn.(*x11.XgbConnection); real {
+						*pid = conn.LiveClientPID(win)
+					}
+				}
+			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return Info{}, fmt.Errorf("window/x11: iterate canceled: %w", ctxErr)
 			}

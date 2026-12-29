@@ -670,7 +670,6 @@ func TestX11ManagerHeadlessEWMHDiscoveryGeometryAndActions(t *testing.T) {
 	if lintShadow45 := xproto.CreateWindowChecked(raw, screen.RootDepth, win, screen.Root, 11, 17, 130, 90, 0, xproto.WindowClassInputOutput, screen.RootVisual, 0, nil).Check(); lintShadow45 != nil {
 		t.Fatal(lintShadow45)
 	}
-	defer xproto.DestroyWindow(raw, win)
 	if lintShadow49 := xproto.MapWindowChecked(raw, win).Check(); lintShadow49 != nil {
 		t.Fatal(lintShadow49)
 	}
@@ -712,8 +711,9 @@ func TestX11ManagerHeadlessEWMHDiscoveryGeometryAndActions(t *testing.T) {
 		t.Fatalf("root active window: %q %v", title, err)
 	}
 	key := strconv.FormatUint(uint64(winID), 10)
-	fresh, err := backend.InfoByID(ctx, key)
-	if err != nil || fresh.ID != uint64(winID) {
+	var clientPID int32
+	fresh, err := backend.InfoByID(context.WithValue(ctx, x11.LaunchPIDKey{}, &clientPID), key)
+	if err != nil || fresh.ID != uint64(winID) || fresh.PID != 1234 || clientPID != 0 {
 		t.Fatalf("InfoByID %s: %+v %v", key, fresh, err)
 	}
 	if _, lintShadow94 := backend.InfoByID(ctx, "999999"); !errors.Is(lintShadow94, ErrWindowNotFound) {
@@ -755,6 +755,23 @@ func TestX11ManagerHeadlessEWMHDiscoveryGeometryAndActions(t *testing.T) {
 	}
 	if err := backend.ResizeByID(ctx, key, 0, 10); err == nil {
 		t.Fatal("invalid X11 resize was sent")
+	}
+	if err := xproto.DeletePropertyChecked(raw, win, backend.atomNetWMPID).Check(); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err = backend.InfoByID(context.WithValue(ctx, x11.LaunchPIDKey{}, &clientPID), key)
+	if err != nil || fresh.PID != 0 || int(clientPID) != os.Getpid() {
+		t.Fatalf("missing PID: metadata=%d client=%d err=%v", fresh.PID, clientPID, err)
+	}
+	// Leave the client and stale root list in place. The XID still identifies
+	// this process's resource range, but no longer identifies a live window.
+	if err := xproto.DestroyWindowChecked(raw, win).Check(); err != nil {
+		t.Fatal(err)
+	}
+	clientPID = 0
+	_, _ = backend.InfoByID(context.WithValue(ctx, x11.LaunchPIDKey{}, &clientPID), key)
+	if clientPID != 0 {
+		t.Fatalf("destroyed window still attributed to PID %d", clientPID)
 	}
 	if err := backend.Close(); err != nil {
 		t.Fatal(err)

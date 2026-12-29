@@ -165,7 +165,8 @@ func (a *applicationState) WaitForWindow(
 	condition := sessionCondition(
 		"application window "+match.String(),
 		func(ctx context.Context, _ *sessionCore) (bool, error) {
-			if _, err := a.windowWaitStatus(); err != nil {
+			exited, err := a.windowWaitStatus()
+			if err != nil {
 				return false, err
 			}
 			candidates, err := a.session.windows.List(ctx, match)
@@ -175,7 +176,7 @@ func (a *applicationState) WaitForWindow(
 			owned := make([]*windowState, 0, len(candidates))
 			hasPID := false
 			for _, candidate := range candidates {
-				pid := candidate.CachedInfo().PID
+				pid := sessionwindow.LaunchPID(ctx, candidate.CachedInfo(), match, exited, candidate.Info)
 				if pid > 0 {
 					hasPID = true
 					if a.proc.ContainsPID(pid) {
