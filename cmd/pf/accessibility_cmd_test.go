@@ -1747,6 +1747,56 @@ func TestAccessibilityWaitCLIJSONUsesScopedFreshWait(t *testing.T) {
 	}
 }
 
+func TestRunAccessibilityWait(t *testing.T) {
+	const save = "a11y wait --app 'Test App' --pid 123 --role button --name Save --timeout 1s --json"
+	for _, tc := range []struct {
+		name, script string
+		want         []perfuncted.AccessibilityWaitState
+	}{
+		{
+			name:   "waits share the script session",
+			script: save + "\na11y wait --app Test --role entry --name Missing --until absent --timeout 1s --json\n",
+			want:   []perfuncted.AccessibilityWaitState{perfuncted.AccessibilityWaitPresent, perfuncted.AccessibilityWaitAbsent},
+		},
+		{
+			name:   "timeout stops the script",
+			script: "a11y wait --app Test --role entry --name Missing --timeout 10ms --json\n" + save + "\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opens := 0
+			out, stderr, code := captureRunIOWithStdin(t, tc.script, []string{"run", "-"}, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					opens++
+					return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, cliWaitAccessibilityFake{}), nil
+				}
+			})
+			if opens != 1 {
+				t.Fatalf("opened %d sessions, want one", opens)
+			}
+			if tc.want == nil {
+				if code == 0 || out != "" || !strings.Contains(stderr, "script line 1: ") || !strings.Contains(stderr, "deadline exceeded") {
+					t.Fatalf("timeout: code=%d stdout=%q stderr=%q", code, out, stderr)
+				}
+				return
+			}
+			if code != 0 || stderr != "" {
+				t.Fatalf("script: code=%d stdout=%q stderr=%q", code, out, stderr)
+			}
+			results := json.NewDecoder(strings.NewReader(out))
+			for _, state := range tc.want {
+				var result accessibilityWaitCLIResult
+				if err := results.Decode(&result); err != nil || !result.Satisfied || result.State != state {
+					t.Fatalf("wait for %s: result=%+v err=%v", state, result, err)
+				}
+			}
+			if err := results.Decode(new(accessibilityWaitCLIResult)); err != io.EOF {
+				t.Fatalf("unexpected extra output: %q", out)
+			}
+		})
+	}
+}
+
 func TestAccessibilityWaitCommandAppearsInHelp(t *testing.T) {
 	root := newRootCmd(func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) { return nil, nil }

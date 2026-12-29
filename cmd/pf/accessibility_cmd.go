@@ -464,6 +464,96 @@ func accessibilityFindGroup(openPF, openWindowPF sessionOpener) *cobra.Command {
 	return cmd
 }
 
+func accessibilityWaitDuration(cmd *cobra.Command, opts accessibilityCLIOptions, query accessibility.Query, state perfuncted.AccessibilityWaitState, timeout, poll time.Duration) (time.Duration, error) {
+	if !cmd.Flags().Changed("timeout") && opts.hasWindowScope() && strings.TrimSpace(query.Text) != "" && state == perfuncted.AccessibilityWaitPresent {
+		timeout = 5 * time.Second
+	}
+	if timeout <= 0 {
+		return 0, fmt.Errorf("accessibility: --timeout must be positive")
+	}
+	if poll < 0 {
+		return 0, fmt.Errorf("accessibility: --poll must be nonnegative")
+	}
+	if opts.visibleOnly && (state == perfuncted.AccessibilityWaitAbsent || state == perfuncted.AccessibilityWaitHidden) {
+		return 0, fmt.Errorf("accessibility: --visible-only cannot prove absence or a hidden state")
+	}
+	return timeout, nil
+}
+
+func accessibilityWaitCmd(openPF, openWindowPF sessionOpener, script *scriptRunner) *cobra.Command {
+	var opts accessibilityCLIOptions
+	var query accessibility.Query
+	var attributeFlags []string
+	var until string
+	var timeoutFlag, poll time.Duration
+	wait := &cobra.Command{
+		Use:   "wait",
+		Short: "Wait for a scoped accessible control state",
+		Long:  "Wait for one uniquely matched accessible control using fresh complete snapshots. Notifications only wake the wait; they do not establish success. --state filters initial target selection, while --until names the state to wait for; after the first match, the wait follows that node identity. Unselected requires a selectable item. Keyboard focus alone does not prove selection. Unchecked requires a checkable control. An indeterminate state satisfies neither checked nor unchecked. --timeout is required except for a window-scoped --text presence wait, which defaults to 5s. --visible-only cannot be used to prove absence or a hidden state.",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			if err := opts.requireScopeFlags(c); err != nil {
+				return err
+			}
+			state, err := parseAccessibilityWaitState(until)
+			if err != nil {
+				return err
+			}
+			timeout, err := accessibilityWaitDuration(c, opts, query, state, timeoutFlag, poll)
+			if err != nil {
+				return err
+			}
+			attributes, err := parseAccessibilityQueryFlags(c, attributeFlags)
+			if err != nil {
+				return err
+			}
+			query.Attributes = attributes
+			if script != nil && script.checkOnly {
+				return nil
+			}
+			var pf *perfuncted.Session
+			if script == nil {
+				pf, err = openAccessibilityScopeSession(c.Context(), openPF, openWindowPF, opts)
+				if err != nil {
+					return err
+				}
+				defer pf.Close()
+			} else {
+				pf = script.pf
+				if !pf.Has(perfuncted.CapabilityAccessibility) {
+					return fmt.Errorf("accessibility: capability unavailable")
+				}
+			}
+
+			locator, err := opts.locator(c.Context(), pf, query.Selector())
+			if err != nil {
+				return err
+			}
+			var options []perfuncted.WaitOption
+			if poll > 0 {
+				options = append(options, perfuncted.WaitEvery(poll))
+			}
+			node, evidence, err := locator.WithContext(c.Context()).WaitForState(state, timeout, options...)
+			if err != nil {
+				return err
+			}
+			result := accessibilityWaitCLIResult{State: state, Satisfied: true, Evidence: evidence}
+			if state != perfuncted.AccessibilityWaitAbsent {
+				result.Node = &node
+			}
+			return accessibilityOutput(c.OutOrStdout(), opts.json, result)
+		},
+	}
+	addJSONFlag(wait, &opts.json)
+	addScopeFlags(wait, &opts)
+	addSnapshotFlags(wait, &opts)
+	addQueryFlags(wait, &query, &attributeFlags)
+	wait.Flags().StringVar(&until, "until", string(perfuncted.AccessibilityWaitPresent), "state to wait for: present, absent, focused, unfocused, visible, hidden, enabled, disabled, checked, unchecked, selected, unselected, value-changed, value-at-max")
+	wait.Flags().DurationVar(&timeoutFlag, "timeout", 0, "maximum wait duration (required except window-scoped text presence: 5s)")
+	wait.Flags().DurationVar(&poll, "poll", 0, "fallback polling interval (defaults to the session interval)")
+	return wait
+}
+
 func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nolint:gocyclo // command wiring keeps the public workflow in one place.
 	cmd := accessibilityFindGroup(openPF, openWindowPF)
 
@@ -500,74 +590,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 	addScopeFlags(tree, &treeOpts)
 	addSnapshotFlags(tree, &treeOpts)
 
-	var waitOpts accessibilityCLIOptions
-	var waitQuery accessibility.Query
-	var waitAttributes []string
-	var waitUntil string
-	var waitTimeout, waitPoll time.Duration
-	wait := &cobra.Command{
-		Use:   "wait",
-		Short: "Wait for a scoped accessible control state",
-		Long:  "Wait for one uniquely matched accessible control using fresh complete snapshots. Notifications only wake the wait; they do not establish success. --state filters initial target selection, while --until names the state to wait for; after the first match, the wait follows that node identity. Unselected requires a selectable item. Keyboard focus alone does not prove selection. Unchecked requires a checkable control. An indeterminate state satisfies neither checked nor unchecked. --timeout is required except for a window-scoped --text presence wait, which defaults to 5s. --visible-only cannot be used to prove absence or a hidden state.",
-		Args:  cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error {
-			if err := waitOpts.requireScopeFlags(c); err != nil {
-				return err
-			}
-			state, err := parseAccessibilityWaitState(waitUntil)
-			if err != nil {
-				return err
-			}
-			timeout := waitTimeout
-			if !c.Flags().Changed("timeout") && waitOpts.hasWindowScope() && strings.TrimSpace(waitQuery.Text) != "" && state == perfuncted.AccessibilityWaitPresent {
-				timeout = 5 * time.Second
-			}
-			if timeout <= 0 {
-				return fmt.Errorf("accessibility: --timeout must be positive")
-			}
-			if waitPoll < 0 {
-				return fmt.Errorf("accessibility: --poll must be nonnegative")
-			}
-			if waitOpts.visibleOnly && (state == perfuncted.AccessibilityWaitAbsent || state == perfuncted.AccessibilityWaitHidden) {
-				return fmt.Errorf("accessibility: --visible-only cannot prove absence or a hidden state")
-			}
-			attributes, err := parseAccessibilityQueryFlags(c, waitAttributes)
-			if err != nil {
-				return err
-			}
-			waitQuery.Attributes = attributes
-			pf, err := openAccessibilityScopeSession(c.Context(), openPF, openWindowPF, waitOpts)
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-
-			locator, err := waitOpts.locator(c.Context(), pf, waitQuery.Selector())
-			if err != nil {
-				return err
-			}
-			var options []perfuncted.WaitOption
-			if waitPoll > 0 {
-				options = append(options, perfuncted.WaitEvery(waitPoll))
-			}
-			node, evidence, err := locator.WithContext(c.Context()).WaitForState(state, timeout, options...)
-			if err != nil {
-				return err
-			}
-			result := accessibilityWaitCLIResult{State: state, Satisfied: true, Evidence: evidence}
-			if state != perfuncted.AccessibilityWaitAbsent {
-				result.Node = &node
-			}
-			return accessibilityOutput(c.OutOrStdout(), waitOpts.json, result)
-		},
-	}
-	addJSONFlag(wait, &waitOpts.json)
-	addScopeFlags(wait, &waitOpts)
-	addSnapshotFlags(wait, &waitOpts)
-	addQueryFlags(wait, &waitQuery, &waitAttributes)
-	wait.Flags().StringVar(&waitUntil, "until", string(perfuncted.AccessibilityWaitPresent), "state to wait for: present, absent, focused, unfocused, visible, hidden, enabled, disabled, checked, unchecked, selected, unselected, value-changed, value-at-max")
-	wait.Flags().DurationVar(&waitTimeout, "timeout", 0, "maximum wait duration (required except window-scoped text presence: 5s)")
-	wait.Flags().DurationVar(&waitPoll, "poll", 0, "fallback polling interval (defaults to the session interval)")
+	wait := accessibilityWaitCmd(openPF, openWindowPF, nil)
 
 	var focusedJSON bool
 	focused := &cobra.Command{Use: "focused", Short: "Show the currently focused accessible node", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {

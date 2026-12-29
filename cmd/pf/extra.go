@@ -209,6 +209,7 @@ backend support or separate stdin payloads. Execution still runs line by line.
   window move [--x X] [--y Y]   Set at least one coordinate.
   window resize --w W --h H
   find image FILE... --rect X0,Y0,X1,Y1 [--confidence 0.95] [--until present|absent] [--timeout 5s]
+  a11y wait --app APP --role ROLE --name NAME --until STATE --timeout DURATION
   screen hash [--rect X0,Y0,X1,Y1]
   screenshot [--active | --rect X0,Y0,X1,Y1] [--out PATH]
   output list
@@ -221,6 +222,7 @@ alone or with selectors to wait for keyboard focus. Focus can change afterward.
 Find image checks once unless --until is given. It prints the first matching
 template or waits silently for all to be absent. A failed search or timeout
 stops the script. --check validates syntax without reading template files.
+Accessibility waits use the same flags and output as 'pf a11y wait'.
 
 Window actions accept --active, --id, --window, or --window-contains to
 override the selected target for one command. Use screenshot --active to
@@ -926,8 +928,8 @@ func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 		return s.writePointerLocation()
 	case "screenshot":
 		return s.grabScreen(toks[1:])
-	case "find":
-		return s.execFind(toks[1:])
+	case "find", "a11y":
+		return s.execObservation(toks)
 	case "screen":
 		return s.execScreen(toks[1:])
 	case "output":
@@ -1320,15 +1322,23 @@ func writePointerCoordinates(out io.Writer, line []byte, x, y int) error {
 	return err
 }
 
-func (s *scriptRunner) execFind(args []string) error {
-	if len(args) == 0 || args[0] != "image" {
-		return errors.New("expected find image")
+func (s *scriptRunner) execObservation(toks []string) error {
+	var cmd *cobra.Command
+	if toks[0] == "find" {
+		if len(toks) < 2 || toks[1] != "image" {
+			return errors.New("expected find image")
+		}
+		cmd = findTemplateCmd(nil, s)
+	} else {
+		if len(toks) < 2 || toks[1] != "wait" {
+			return errors.New("expected a11y wait")
+		}
+		cmd = accessibilityWaitCmd(nil, nil, s)
 	}
-	cmd := findTemplateCmd(nil, s)
 	cmd.SetContext(s.ctx)
 	cmd.SetOut(s.out)
 	flags := cmd.Flags()
-	if err := parseScriptFlags(flags, args[1:]); err != nil {
+	if err := parseScriptFlags(flags, toks[2:]); err != nil {
 		return err
 	}
 	if err := cmd.ValidateArgs(flags.Args()); err != nil {
