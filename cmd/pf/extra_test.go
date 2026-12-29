@@ -1544,6 +1544,7 @@ scroll down --clicks 559240
 paste --terminal text
 key {enter}
 screen hash
+a11y action --app Test --role button --name Save --expect-text Saved
 output list
 info
 screenshot --out ` + output + `
@@ -1557,7 +1558,7 @@ type --stdin
 	}
 	for _, line := range []string{
 		"find image --help", "window wait -h", "window select --help", "window find --help",
-		"a11y wait --help", "a11y action --app Test", "a11y wait --app Test --until enabled",
+		"a11y wait --help", "a11y action --role button", "a11y raw action", "a11y wait --app Test --until enabled",
 		"a11y wait --app Test --until absent --visible-only --timeout 1s",
 		"find image missing.png", "find image --rect 0,0,2,2", "find image file --rect 0,0,2,2 --until bad",
 		"find image file --rect 0,0,2,2 --all", "find image file --image other.png", "find image file --rect 0,0,2,2 --timeout bad",
@@ -1688,18 +1689,19 @@ func (c *scriptPasteClipboard) Set(ctx context.Context, text string) error {
 	return nil
 }
 
-func TestScriptObservationPreservesPendingActivation(t *testing.T) {
+func TestScriptScopedCommandsPreservePendingActivation(t *testing.T) {
 	frame := image.NewGray(image.Rect(0, 0, 2, 2))
 	path := writeTemplatePNG(t, frame)
 	for _, line := range []string{
 		fmt.Sprintf("find image %q --rect 0,0,2,2 --until present", path),
 		"screen hash --rect 0,0,2,2",
 		"window wait title=Editor --active",
+		"a11y action --app Test --role button --name Save",
 	} {
 		manager := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "win", Title: "Editor", PID: 100, Active: true}}}}
 		in := &pftest.Inputter{}
 		sc := &verifiedTemplateTestScreenshotter{&pftest.Screenshotter{Frames: []image.Image{frame}}}
-		session := pftest.New(sc, in, manager, nil)
+		session := perfuncted.NewSessionForTesting(sc, in, manager, nil, nil, &cliVerifiedActionFake{})
 		t.Cleanup(func() { _ = session.Close() })
 		var out bytes.Buffer
 		s := scriptRunner{ctx: t.Context(), out: &out, pf: session}

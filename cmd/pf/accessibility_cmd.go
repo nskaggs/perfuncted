@@ -404,6 +404,20 @@ func openAccessibilityScopeSession(ctx context.Context, openPF, openWindowPF ses
 	return openAccessibilitySession(ctx, openPF)
 }
 
+func accessibilityWorkflowSession(ctx context.Context, openPF, openWindowPF sessionOpener, opts accessibilityCLIOptions, script *scriptRunner) (*perfuncted.Session, func() error, error) {
+	if script != nil {
+		if !script.pf.Has(perfuncted.CapabilityAccessibility) {
+			return nil, nil, fmt.Errorf("accessibility: capability unavailable")
+		}
+		return script.pf, func() error { return nil }, nil
+	}
+	pf, err := openAccessibilityScopeSession(ctx, openPF, openWindowPF, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pf, pf.Close, nil
+}
+
 func listAccessibleApplications(ctx context.Context, open sessionOpener, out io.Writer, jsonOutput bool) error {
 	pf, err := openAccessibilitySession(ctx, open)
 	if err != nil {
@@ -511,19 +525,11 @@ func accessibilityWaitCmd(openPF, openWindowPF sessionOpener, script *scriptRunn
 			if script != nil && script.checkOnly {
 				return nil
 			}
-			var pf *perfuncted.Session
-			if script == nil {
-				pf, err = openAccessibilityScopeSession(c.Context(), openPF, openWindowPF, opts)
-				if err != nil {
-					return err
-				}
-				defer pf.Close()
-			} else {
-				pf = script.pf
-				if !pf.Has(perfuncted.CapabilityAccessibility) {
-					return fmt.Errorf("accessibility: capability unavailable")
-				}
+			pf, closeSession, err := accessibilityWorkflowSession(c.Context(), openPF, openWindowPF, opts, script)
+			if err != nil {
+				return err
 			}
+			defer func() { _ = closeSession() }()
 
 			locator, err := opts.locator(c.Context(), pf, query.Selector())
 			if err != nil {
@@ -552,6 +558,132 @@ func accessibilityWaitCmd(openPF, openWindowPF sessionOpener, script *scriptRunn
 	wait.Flags().DurationVar(&timeoutFlag, "timeout", 0, "maximum wait duration (required except window-scoped text presence: 5s)")
 	wait.Flags().DurationVar(&poll, "poll", 0, "fallback polling interval (defaults to the session interval)")
 	return wait
+}
+
+func accessibilityActionCmd(openPF, openWindowPF sessionOpener, script *scriptRunner) *cobra.Command { //nolint:gocyclo // Keep preflight, dispatch, and verification receipts together.
+	var actionOpts accessibilityCLIOptions
+	var actionQuery accessibility.Query
+	var actionAttributes []string
+	var actionExpectText string
+	var actionExpectState string
+	var actionTimeout time.Duration
+	action := &cobra.Command{
+		Use:   "action [name]",
+		Short: "Invoke one semantic AT-SPI action and optionally verify its result",
+		Long: `Invoke one uniquely resolved semantic AT-SPI action.
+
+Optional --expect-text or --expect-state changed waits for fresh accessible
+state with a bounded timeout. A verified result means the condition was
+observed; it does not prove the action caused it. A timeout never retries the
+action. Without an expectation, the existing one-shot receipt is returned.
+
+Examples:
+  pf a11y action --app Editor --role button --name Save --expect-text Saved --timeout 5s
+  pf a11y action --app Editor --role button --name Save --expect-state changed --timeout 5s`,
+		Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
+			var actionName string
+			if len(args) == 1 {
+				actionName = args[0]
+			}
+			if err := actionOpts.requireScopeFlags(c); err != nil {
+				return err
+			}
+			verificationRequested := c.Flags().Changed("expect-text") || c.Flags().Changed("expect-state")
+			if c.Flags().Changed("timeout") && !verificationRequested {
+				return fmt.Errorf("accessibility: --timeout requires --expect-text or --expect-state")
+			}
+			if verificationRequested && actionTimeout <= 0 {
+				return fmt.Errorf("accessibility: --timeout must be positive")
+			}
+			if c.Flags().Changed("expect-text") && strings.TrimSpace(actionExpectText) == "" {
+				return fmt.Errorf("accessibility: --expect-text must not be empty")
+			}
+			if c.Flags().Changed("expect-state") && actionExpectState != "changed" {
+				return fmt.Errorf("accessibility: --expect-state supports only changed")
+			}
+			if c.Flags().Changed("expect-text") && c.Flags().Changed("expect-state") {
+				return fmt.Errorf("accessibility: choose only one of --expect-text or --expect-state")
+			}
+			attributes, err := parseAccessibilityQueryFlags(c, actionAttributes)
+			if err != nil {
+				return err
+			}
+			actionQuery.Attributes = attributes
+			if script != nil && script.checkOnly {
+				return nil
+			}
+			pf, closeSession, err := accessibilityWorkflowSession(c.Context(), openPF, openWindowPF, actionOpts, script)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = closeSession() }()
+			root, err := actionOpts.root(c.Context(), pf)
+			if err != nil {
+				if verificationRequested {
+					result := accessibilityActionCLIResult{Status: "preflight-failed", ErrorCode: "preflight-failed"}
+					if outputErr := accessibilityOutput(c.OutOrStdout(), actionOpts.json, result); outputErr != nil {
+						return outputErr
+					}
+				}
+				return err
+			}
+			if !verificationRequested {
+				receipt, err := pf.Accessibility().WithContext(c.Context()).InvokeSemanticAction(root, actionQuery, actionName, actionOpts.snapshot())
+				if err != nil {
+					return err
+				}
+				return accessibilityOutput(c.OutOrStdout(), actionOpts.json, receipt)
+			}
+
+			var postcondition perfuncted.Condition
+			if c.Flags().Changed("expect-text") {
+				postcondition = perfuncted.AccessibilityTextContains(root, actionExpectText, actionOpts.snapshot())
+			} else {
+				baseline, findErr := pf.Accessibility().WithContext(c.Context()).FindOne(root, actionQuery, actionOpts.snapshot())
+				if findErr != nil {
+					result := accessibilityActionCLIResult{Status: "preflight-failed", ErrorCode: "preflight-failed"}
+					if outputErr := accessibilityOutput(c.OutOrStdout(), actionOpts.json, result); outputErr != nil {
+						return outputErr
+					}
+					return findErr
+				}
+				postcondition = perfuncted.AccessibilityNodeChanged(root, baseline, actionOpts.snapshot())
+			}
+
+			receipt, evidence, actionErr := pf.WithContext(c.Context()).WithTimeout(actionTimeout).InvokeAccessibilityActionAndWait(
+				root, actionQuery, actionName, actionOpts.snapshot(), postcondition,
+			)
+			result := accessibilityActionCLIResult{Status: "verified", Receipt: receipt, Evidence: evidence}
+			if actionErr != nil {
+				result.Status = "action-failed"
+				result.ErrorCode = "action-failed"
+				if receipt.Dispatch == "" {
+					result.Status = "preflight-failed"
+					result.ErrorCode = "preflight-failed"
+				}
+				var verificationErr *perfuncted.ActionVerificationError
+				if errors.As(actionErr, &verificationErr) {
+					result.Status = "verification-failed"
+					result.ErrorCode = "verification-failed"
+					if errors.Is(actionErr, context.DeadlineExceeded) {
+						result.Status = "verification-timeout"
+						result.ErrorCode = "deadline-exceeded"
+					}
+				}
+			}
+			if outputErr := accessibilityOutput(c.OutOrStdout(), actionOpts.json, result); outputErr != nil {
+				return outputErr
+			}
+			return actionErr
+		}}
+	addJSONFlag(action, &actionOpts.json)
+	addScopeFlags(action, &actionOpts)
+	addSnapshotFlags(action, &actionOpts)
+	addQueryFlags(action, &actionQuery, &actionAttributes)
+	action.Flags().StringVar(&actionExpectText, "expect-text", "", "verify that accessible state exposes this text after the action")
+	action.Flags().StringVar(&actionExpectState, "expect-state", "", "verify an observable state transition; supported value: changed")
+	action.Flags().DurationVar(&actionTimeout, "timeout", 5*time.Second, "maximum time for a verified action (must be positive)")
+	return action
 }
 
 func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nolint:gocyclo // command wiring keeps the public workflow in one place.
@@ -670,125 +802,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 	}}
 	events.Flags().IntVar(&eventBuffer, "buffer", 0, "event buffer size")
 
-	var actionOpts accessibilityCLIOptions
-	var actionQuery accessibility.Query
-	var actionAttributes []string
-	var actionExpectText string
-	var actionExpectState string
-	var actionTimeout time.Duration
-	action := &cobra.Command{
-		Use:   "action [name]",
-		Short: "Invoke one semantic AT-SPI action and optionally verify its result",
-		Long: `Invoke one uniquely resolved semantic AT-SPI action.
-
-Optional --expect-text or --expect-state changed waits for fresh accessible
-state with a bounded timeout. A verified result means the condition was
-observed; it does not prove the action caused it. A timeout never retries the
-action. Without an expectation, the existing one-shot receipt is returned.
-
-Examples:
-  pf a11y action --app Editor --role button --name Save --expect-text Saved --timeout 5s
-  pf a11y action --app Editor --role button --name Save --expect-state changed --timeout 5s`,
-		Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
-			var actionName string
-			if len(args) == 1 {
-				actionName = args[0]
-			}
-			if err := actionOpts.requireScopeFlags(c); err != nil {
-				return err
-			}
-			verificationRequested := c.Flags().Changed("expect-text") || c.Flags().Changed("expect-state")
-			if c.Flags().Changed("timeout") && !verificationRequested {
-				return fmt.Errorf("accessibility: --timeout requires --expect-text or --expect-state")
-			}
-			if verificationRequested && actionTimeout <= 0 {
-				return fmt.Errorf("accessibility: --timeout must be positive")
-			}
-			if c.Flags().Changed("expect-text") && strings.TrimSpace(actionExpectText) == "" {
-				return fmt.Errorf("accessibility: --expect-text must not be empty")
-			}
-			if c.Flags().Changed("expect-state") && actionExpectState != "changed" {
-				return fmt.Errorf("accessibility: --expect-state supports only changed")
-			}
-			if c.Flags().Changed("expect-text") && c.Flags().Changed("expect-state") {
-				return fmt.Errorf("accessibility: choose only one of --expect-text or --expect-state")
-			}
-			attributes, err := parseAccessibilityQueryFlags(c, actionAttributes)
-			if err != nil {
-				return err
-			}
-			actionQuery.Attributes = attributes
-			pf, err := openAccessibilityScopeSession(c.Context(), openPF, openWindowPF, actionOpts)
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			root, err := actionOpts.root(c.Context(), pf)
-			if err != nil {
-				if verificationRequested {
-					result := accessibilityActionCLIResult{Status: "preflight-failed", ErrorCode: "preflight-failed"}
-					if outputErr := accessibilityOutput(c.OutOrStdout(), actionOpts.json, result); outputErr != nil {
-						return outputErr
-					}
-				}
-				return err
-			}
-			if !verificationRequested {
-				receipt, err := pf.Accessibility().WithContext(c.Context()).InvokeSemanticAction(root, actionQuery, actionName, actionOpts.snapshot())
-				if err != nil {
-					return err
-				}
-				return accessibilityOutput(c.OutOrStdout(), actionOpts.json, receipt)
-			}
-
-			var postcondition perfuncted.Condition
-			if c.Flags().Changed("expect-text") {
-				postcondition = perfuncted.AccessibilityTextContains(root, actionExpectText, actionOpts.snapshot())
-			} else {
-				baseline, findErr := pf.Accessibility().WithContext(c.Context()).FindOne(root, actionQuery, actionOpts.snapshot())
-				if findErr != nil {
-					result := accessibilityActionCLIResult{Status: "preflight-failed", ErrorCode: "preflight-failed"}
-					if outputErr := accessibilityOutput(c.OutOrStdout(), actionOpts.json, result); outputErr != nil {
-						return outputErr
-					}
-					return findErr
-				}
-				postcondition = perfuncted.AccessibilityNodeChanged(root, baseline, actionOpts.snapshot())
-			}
-
-			receipt, evidence, actionErr := pf.WithContext(c.Context()).WithTimeout(actionTimeout).InvokeAccessibilityActionAndWait(
-				root, actionQuery, actionName, actionOpts.snapshot(), postcondition,
-			)
-			result := accessibilityActionCLIResult{Status: "verified", Receipt: receipt, Evidence: evidence}
-			if actionErr != nil {
-				result.Status = "action-failed"
-				result.ErrorCode = "action-failed"
-				if receipt.Dispatch == "" {
-					result.Status = "preflight-failed"
-					result.ErrorCode = "preflight-failed"
-				}
-				var verificationErr *perfuncted.ActionVerificationError
-				if errors.As(actionErr, &verificationErr) {
-					result.Status = "verification-failed"
-					result.ErrorCode = "verification-failed"
-					if errors.Is(actionErr, context.DeadlineExceeded) {
-						result.Status = "verification-timeout"
-						result.ErrorCode = "deadline-exceeded"
-					}
-				}
-			}
-			if outputErr := accessibilityOutput(c.OutOrStdout(), actionOpts.json, result); outputErr != nil {
-				return outputErr
-			}
-			return actionErr
-		}}
-	addJSONFlag(action, &actionOpts.json)
-	addScopeFlags(action, &actionOpts)
-	addSnapshotFlags(action, &actionOpts)
-	addQueryFlags(action, &actionQuery, &actionAttributes)
-	action.Flags().StringVar(&actionExpectText, "expect-text", "", "verify that accessible state exposes this text after the action")
-	action.Flags().StringVar(&actionExpectState, "expect-state", "", "verify an observable state transition; supported value: changed")
-	action.Flags().DurationVar(&actionTimeout, "timeout", 5*time.Second, "maximum time for a verified action (must be positive)")
+	action := accessibilityActionCmd(openPF, openWindowPF, nil)
 
 	var focusOpts accessibilityCLIOptions
 	var focusQuery accessibility.Query

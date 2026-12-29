@@ -211,6 +211,7 @@ backend support or separate stdin payloads. Execution still runs line by line.
   find image FILE... --rect X0,Y0,X1,Y1 [--confidence 0.95] [--until present|absent] [--timeout 5s]
   find text TEXT --rect X0,Y0,X1,Y1 --provider tesseract --until present|absent [--timeout 5s]
   a11y wait --app APP --role ROLE --name NAME --until STATE --timeout DURATION
+  a11y action [ACTION] --app APP --role ROLE --name NAME [verification options as in pf a11y action --help]
   screen hash [--rect X0,Y0,X1,Y1]
   screenshot [--active | --rect X0,Y0,X1,Y1] [--out PATH]
   output list
@@ -225,7 +226,8 @@ template or waits silently for all to be absent. A failed search or timeout
 stops the script. --check validates syntax without reading template files.
 Find text uses OCR to wait for recognized text; absence means OCR found no
 match and can miss visible text. --check validates syntax without starting OCR.
-Accessibility waits use the same flags and output as 'pf a11y wait'.
+Accessibility waits and actions use the same flags and output as their
+standalone commands. A failed action or verification stops the script.
 
 Window actions accept --active, --id, --window, or --window-contains to
 override the selected target for one command. Use screenshot --active to
@@ -914,8 +916,8 @@ func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 	if len(toks) == 0 {
 		return nil
 	}
-	// Observations cannot confirm which window will receive keyboard input.
-	// Keep an X11 activation pending until input or another action.
+	// Observations and semantic actions cannot confirm which window will
+	// receive keyboard input. Keep the pending X11 activation check for them.
 	switch toks[0] {
 	case "type", "paste", "key":
 		return s.execInputType(toks)
@@ -932,7 +934,7 @@ func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 	case "screenshot":
 		return s.grabScreen(toks[1:])
 	case "find", "a11y":
-		return s.execObservation(toks)
+		return s.execScopedCommand(toks)
 	case "screen":
 		return s.execScreen(toks[1:])
 	case "output":
@@ -1325,7 +1327,7 @@ func writePointerCoordinates(out io.Writer, line []byte, x, y int) error {
 	return err
 }
 
-func (s *scriptRunner) execObservation(toks []string) error {
+func (s *scriptRunner) execScopedCommand(toks []string) error {
 	if len(toks) < 2 {
 		return fmt.Errorf("missing %s subcommand", toks[0])
 	}
@@ -1337,6 +1339,8 @@ func (s *scriptRunner) execObservation(toks []string) error {
 		cmd = findTextCmd(nil, defaultTextRecognizer, s)
 	case toks[0] == "a11y" && toks[1] == "wait":
 		cmd = accessibilityWaitCmd(nil, nil, s)
+	case toks[0] == "a11y" && toks[1] == "action":
+		cmd = accessibilityActionCmd(nil, nil, s)
 	default:
 		return fmt.Errorf("unsupported script command %q", toks[0]+" "+toks[1])
 	}

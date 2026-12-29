@@ -1797,6 +1797,53 @@ func TestRunAccessibilityWait(t *testing.T) {
 	}
 }
 
+func TestRunAccessibilityAction(t *testing.T) {
+	const action = "a11y action --app Test --role button --name Save --json"
+	for _, tc := range []struct {
+		name, flags, status, wantError string
+		checkOnly                      bool
+		wantCalls                      int
+	}{
+		{name: "verify and continue", flags: " --expect-text Saved", status: "verified", wantCalls: 2},
+		{name: "stop after unverified dispatch", flags: " --expect-text Missing --timeout 10ms", status: "verification-timeout", wantError: "script line 1:", wantCalls: 1},
+		{name: "check without dispatch", flags: " --expect-state changed", checkOnly: true},
+		{name: "check rejects conflicting expectations", flags: " --expect-state changed --expect-text Saved", checkOnly: true, wantError: "choose only one"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opens := 0
+			backend := &cliVerifiedActionFake{mutateState: true}
+			args := []string{"run", "-"}
+			if tc.checkOnly {
+				args = append(args, "--check")
+			}
+			script := action + tc.flags + "\n" + action + "\n"
+			out, stderr, code := captureRunIOWithStdin(t, script, args, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					opens++
+					return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, backend), nil
+				}
+			})
+			if (code == 0) != (tc.wantError == "") || !strings.Contains(stderr, tc.wantError) {
+				t.Fatalf("exit %d, stdout=%q, stderr=%q", code, out, stderr)
+			}
+			if tc.checkOnly {
+				if opens != 0 || backend.actionCalls != 0 || out != "" {
+					t.Fatalf("check opened %d sessions, made %d calls and printed %q", opens, backend.actionCalls, out)
+				}
+				return
+			}
+			if opens != 1 || backend.actionCalls != tc.wantCalls {
+				t.Fatalf("opened %d sessions and made %d calls, want one session and %d calls", opens, backend.actionCalls, tc.wantCalls)
+			}
+			var result accessibilityActionCLIResult
+			err := json.NewDecoder(strings.NewReader(out)).Decode(&result)
+			if err != nil || result.Status != tc.status || result.Receipt.Dispatch != accessibility.DispatchAccepted {
+				t.Fatalf("action result=%+v, decode error=%v", result, err)
+			}
+		})
+	}
+}
+
 func TestAccessibilityWaitCommandAppearsInHelp(t *testing.T) {
 	root := newRootCmd(func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) { return nil, nil }
