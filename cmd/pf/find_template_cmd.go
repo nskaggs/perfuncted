@@ -64,6 +64,14 @@ storage plus allocation overhead. The full search is scanned once.`,
 		Example: "pf find image button.png --rect 0,0,1280,720 --confidence 0.9\npf find image loading.png --rect 0,0,800,600 --until absent\npf find image button.png --rect 0,0,1280,720 --confidence 0.9 --all --max-results 10",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if script != nil {
+				if err := cmd.ValidateFlagGroups(); err != nil {
+					return err
+				}
+				if imagePath == "-" {
+					return fmt.Errorf("--image requires a PNG file in scripts")
+				}
+			}
 			if all && len(args) > 1 {
 				return fmt.Errorf("--all requires a single template")
 			}
@@ -204,13 +212,10 @@ storage plus allocation overhead. The full search is scanned once.`,
 	cmd.Flags().Float64Var(&confidence, "confidence", 0.95, "minimum similarity score (0..1)")
 	cmd.Flags().StringVar(&until, "until", "", "wait for the template to be present or absent")
 	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture, stdin and matching timeout")
-	if script != nil {
-		cmd.Flags().StringVar(&rectFlag, "rect", "", "capture region as x0,y0,x1,y1")
-		_ = cmd.MarkFlagRequired("rect")
-		return cmd
+	if script == nil {
+		cmd.Flags().BoolVar(&all, "all", false, "return non-overlapping matches in score order")
+		decimalIntVar(cmd.Flags(), &maxResults, "max-results", 64, "maximum matches with --all (1..64)")
 	}
-	cmd.Flags().BoolVar(&all, "all", false, "return non-overlapping matches in score order")
-	decimalIntVar(cmd.Flags(), &maxResults, "max-results", 64, "maximum matches with --all (1..64)")
 	addFindSourceFlags(cmd, &rectFlag, &imagePath)
 	return cmd
 }

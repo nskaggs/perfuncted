@@ -778,6 +778,25 @@ func TestScriptImageWait(t *testing.T) {
 	}
 }
 
+func TestScriptFindImageInSavedCapture(t *testing.T) {
+	frame := image.NewGray(image.Rect(0, 0, 4, 2))
+	frame.Pix[6] = 255
+	template := writeTemplatePNG(t, frame.SubImage(image.Rect(2, 1, 3, 2)))
+	path := filepath.Join(t.TempDir(), "saved capture.png")
+	backend := &pftest.Screenshotter{Frames: []image.Image{frame}}
+	session := pftest.New(backend, nil, nil, nil)
+	defer session.Close()
+	var out bytes.Buffer
+	runner := scriptRunner{ctx: t.Context(), out: &out, pf: session}
+	script := fmt.Sprintf("screenshot --rect 0,0,4,2 --out %q\nfind image %q --image %q --confidence 1\n", path, template, path)
+	if err := runner.run(strings.NewReader(script)); err != nil {
+		t.Fatal(err)
+	}
+	if want := "match x=2 y=1 width=1 height=1 confidence=1.000000 coordinates=image-pixels\n"; out.String() != want {
+		t.Fatalf("output = %q, want %q", out.String(), want)
+	}
+}
+
 func TestScriptWindowWait(t *testing.T) {
 	t.Run("guard identity", func(t *testing.T) {
 		s, _, mgr, out := newScriptFixture(t)
@@ -1525,6 +1544,7 @@ func TestRunCheck(t *testing.T) {
 		return cmd.ExecuteContext(t.Context())
 	}
 	script := `find image 'missing template.png' alternative.png --rect 0,0,32,32 --until present
+find image 'missing template.png' --image 'missing capture.png'
 find text 'Ready for review' --provider tesseract --rect 0,0,400,200 --until present
 wait stable --id 17 --stable 3 --poll 20ms --timeout 1s
 a11y wait --app 'Test App' --role button --name Save --until enabled --timeout 1s
@@ -1564,7 +1584,8 @@ type --stdin
 		"a11y wait --help", "a11y action --role button", "a11y raw action", "a11y wait --app Test --until enabled",
 		"a11y wait --app Test --until absent --visible-only --timeout 1s",
 		"find image missing.png", "find image --rect 0,0,2,2", "find image file --rect 0,0,2,2 --until bad",
-		"find image file --rect 0,0,2,2 --all", "find image file --image other.png", "find image file --rect 0,0,2,2 --timeout bad",
+		"find image file --rect 0,0,2,2 --all", "find image file --image other.png --rect 0,0,2,2", "find image file --rect 0,0,2,2 --timeout bad",
+		"find image file --image other.png --until present", "find image file --image -", "find image file --image=",
 		"find text Ready --provider tesseract --rect 0,0,400,200",
 		"find text Ready --provider tesseract --image capture.png --until present",
 		"find text Ready --provider tesseract --rect 0,0,400,200 --until bad",

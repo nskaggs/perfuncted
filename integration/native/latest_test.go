@@ -441,6 +441,19 @@ func (f fixture) windowStream(t *testing.T, w *pf.Window, binary string) {
 	if active := strings.TrimSpace(run(t, binary, "window", "active")); active != "decoy" {
 		t.Fatalf("foreground after script capture: %q", active)
 	}
+	template := filepath.Join(filepath.Dir(script), "scene-template.png")
+	if _, err := bundle.CaptureWindowBackgroundTo(w, template); err != nil {
+		t.Fatal(err)
+	}
+	saved := filepath.Join(filepath.Dir(script), "saved-scene.png")
+	lines := fmt.Sprintf("window select title=scene\nscreenshot --background --out %q\nfind image %q --image %q --confidence 1\n", saved, template, saved)
+	if err := os.WriteFile(script, []byte(lines), 0600); err != nil {
+		t.Fatal(err)
+	}
+	wantMatch := fmt.Sprintf("match x=0 y=0 width=%d height=%d confidence=1.000000 coordinates=image-pixels\n", captured.Bounds().Dx(), captured.Bounds().Dy())
+	if match := run(t, binary, "run", script); match != wantMatch {
+		t.Fatalf("script template match %q, want %q", match, wantMatch)
+	}
 	s, err = bundle.LatestWindow(w)
 	if err != nil {
 		t.Fatal(err)

@@ -209,6 +209,7 @@ backend support or separate stdin payloads. Execution still runs line by line.
   window move [--x X] [--y Y]   Set at least one coordinate.
   window resize --w W --h H
   find image FILE... --rect X0,Y0,X1,Y1 [--confidence 0.95] [--until present|absent] [--timeout 5s]
+  find image FILE... --image PNG [--confidence 0.95] [--timeout 5s]
   find text TEXT --rect X0,Y0,X1,Y1 --provider tesseract --until present|absent [--timeout 5s]
   wait stable [--rect X0,Y0,X1,Y1 | --id ID] [--stable 5] [--timeout 30s]
   a11y wait --app APP --role ROLE --name NAME --until STATE --timeout DURATION
@@ -226,6 +227,7 @@ alone or with selectors to wait for keyboard focus. Focus can change afterward.
 Find image checks once unless --until is given. It prints the first matching
 template or waits silently for all to be absent. A failed search or timeout
 stops the script. --check validates syntax without reading template files.
+Use --image to search a saved PNG and get coordinates relative to that image.
 Find text uses OCR to wait for recognized text; absence means OCR found no
 match and can miss visible text. --check validates syntax without starting OCR.
 Wait stable prints the hash after consecutive matching samples. It can also
