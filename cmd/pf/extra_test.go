@@ -584,6 +584,23 @@ func TestScriptHashSavedPNG(t *testing.T) {
 	}
 }
 
+func TestScriptFindValidatesBeforeDesktop(t *testing.T) {
+	for _, tc := range []struct{ line, want string }{
+		{"find color invalid", "6-digit hex"},
+		{"find image '" + filepath.Join(t.TempDir(), "missing.png") + "'", "open template PNG"},
+		{"find text hello --provider invalid", "unsupported OCR provider"},
+	} {
+		s := scriptRunner{ctx: t.Context(), out: io.Discard, openPF: func(context.Context) (*perfuncted.Session, error) {
+			t.Fatalf("%s opened a desktop", tc.line)
+			return nil, nil
+		}}
+		err := s.run(strings.NewReader(tc.line + " --rect 0,0,5,5"))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: got %v, want %q", tc.line, err, tc.want)
+		}
+	}
+}
+
 func TestRunSavedImageBeforeDesktop(t *testing.T) {
 	path := writeTemplatePNG(t, image.NewGray(image.Rect(0, 0, 2, 2)))
 	search := "find color 000000 --image '" + path + "'\n"

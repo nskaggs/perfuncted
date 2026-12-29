@@ -1034,7 +1034,7 @@ func TestScriptFindTextWaitUsesExistingSession(t *testing.T) {
 			return provider, nil
 		}
 		run := func(state string) (string, error) {
-			cmd := findTextCmd(nil, newRecognizer, runner)
+			cmd := findTextCmd(runner.session, newRecognizer, runner)
 			cmd.SetArgs([]string{"Done", "--rect", "0,0,2,2", "--provider", "tesseract", "--until", state, "--timeout", "1s"})
 			cmd.SilenceUsage, cmd.SilenceErrors = true, true
 			var out bytes.Buffer

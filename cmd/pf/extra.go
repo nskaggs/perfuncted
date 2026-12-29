@@ -502,7 +502,7 @@ func runScript(
 		x11GeometryHints:  x11GeometryHints,
 	}
 	if scopedScript || startup != generalScript {
-		if err := sr.ensureSession(); err != nil {
+		if _, err := sr.session(runCtx); err != nil {
 			if lifecycle != nil {
 				return errors.Join(lifecycle.Finish(err), control.Close())
 			}
@@ -974,7 +974,7 @@ func (s *scriptRunner) exec(lineNo int, toks []string) error {
 		return nil
 	}
 	if toks[0] != "find" && toks[0] != "screen" {
-		if err := s.ensureSession(); err != nil {
+		if _, err := s.session(s.ctx); err != nil {
 			return scriptLineError(lineNo, err)
 		}
 	}
@@ -984,14 +984,14 @@ func (s *scriptRunner) exec(lineNo int, toks []string) error {
 	return nil
 }
 
-func (s *scriptRunner) ensureSession() error {
+func (s *scriptRunner) session(ctx context.Context) (*perfuncted.Session, error) {
 	if s.openPF == nil {
-		return nil
+		return s.pf, nil
 	}
 	var err error
-	s.pf, err = s.openPF(s.ctx)
+	s.pf, err = s.openPF(ctx)
 	s.openPF = nil
-	return err
+	return s.pf, err
 }
 
 func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
@@ -1405,11 +1405,11 @@ func (s *scriptRunner) execScopedCommand(toks []string) error {
 	name := toks[0] + " " + toks[1]
 	switch name {
 	case "find color":
-		cmd = findColorCmd(nil, s)
+		cmd = findColorCmd(s.session, s)
 	case "find image":
-		cmd = findTemplateCmd(nil, s)
+		cmd = findTemplateCmd(s.session, s)
 	case "find text":
-		cmd = findTextCmd(nil, defaultTextRecognizer, s)
+		cmd = findTextCmd(s.session, defaultTextRecognizer, s)
 	case "wait stable":
 		cmd = waitStableCmd(nil, nil, s)
 	case "wait change":
@@ -1696,7 +1696,7 @@ func (s *scriptRunner) execScreen(toks []string) error {
 		if path != "" {
 			return writePNGHash(s.ctx, nil, s.out, path, rect)
 		}
-		if err := s.ensureSession(); err != nil {
+		if _, err := s.session(s.ctx); err != nil {
 			return err
 		}
 		h, err := s.pf.Screen().WithContext(s.ctx).GrabRegionHash(rect)

@@ -66,7 +66,7 @@ storage plus allocation overhead. The full search is scanned once.`,
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if script != nil {
-				if err := script.prepareFindSource(cmd, imagePath); err != nil {
+				if err := validateScriptFindSource(cmd, imagePath); err != nil {
 					return err
 				}
 			}
@@ -138,15 +138,14 @@ storage plus allocation overhead. The full search is scanned once.`,
 					matches, winner, err = matchImageTemplates(ctx, src, src.Bounds(), templates, confidence, maxResults)
 				}
 			} else {
-				var pf *perfuncted.Session
-				if script != nil {
-					pf = script.pf
-				} else {
+				if script == nil {
 					ctx = contextutil.WithScreenVerifiedGrabStartup(ctx, rect)
-					pf, err = openPF(ctx)
-					if err != nil {
-						return err
-					}
+				}
+				pf, openErr := openPF(ctx)
+				if openErr != nil {
+					return openErr
+				}
+				if script == nil {
 					defer pf.Close()
 				}
 				screen := pf.Screen().WithContext(ctx).WithTimeout(timeout)

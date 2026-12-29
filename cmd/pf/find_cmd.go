@@ -22,12 +22,9 @@ func addFindSourceFlags(cmd *cobra.Command, rect, imagePath *string) {
 	cmd.MarkFlagsMutuallyExclusive("until", "image")
 }
 
-func (s *scriptRunner) prepareFindSource(cmd *cobra.Command, imagePath string) error {
+func validateScriptFindSource(cmd *cobra.Command, imagePath string) error {
 	if err := cmd.ValidateFlagGroups(); err != nil {
 		return err
-	}
-	if !cmd.Flags().Changed("image") {
-		return s.ensureSession()
 	}
 	if imagePath == "-" {
 		return fmt.Errorf("--image requires a PNG file in scripts")
@@ -79,16 +76,15 @@ func (q colorSearch) run(ctx context.Context, openPF sessionOpener, out io.Write
 		ctx, cancel = context.WithTimeout(ctx, q.timeout)
 		defer cancel()
 	}
-	var pf *perfuncted.Session
 	if script == nil {
 		ctx = contextutil.WithScreenGrabStartup(ctx, r)
-		pf, err = openPF(ctx)
-		if err != nil {
-			return err
-		}
+	}
+	pf, err := openPF(ctx)
+	if err != nil {
+		return err
+	}
+	if script == nil {
 		defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
-	} else {
-		pf = script.pf
 	}
 	pt, err := q.find(ctx, pf, r, c)
 	if err != nil || q.until == "absent" {
@@ -162,7 +158,7 @@ With --until absent, wait for no match and exit silently.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if script != nil {
-				if err := script.prepareFindSource(cmd, q.imagePath); err != nil {
+				if err := validateScriptFindSource(cmd, q.imagePath); err != nil {
 					return err
 				}
 			}

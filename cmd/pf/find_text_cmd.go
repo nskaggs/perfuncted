@@ -59,7 +59,7 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if script != nil {
-				if err := script.prepareFindSource(cmd, imagePath); err != nil {
+				if err := validateScriptFindSource(cmd, imagePath); err != nil {
 					return err
 				}
 			}
@@ -154,17 +154,15 @@ func recognizeText(ctx context.Context, openPF sessionOpener, script *scriptRunn
 		return result, nil
 	}
 	var result find.TextResult
-	var pf *perfuncted.Session
-	var err error
 	if script == nil {
 		ctx = contextutil.WithScreenVerifiedGrabStartup(ctx, rect)
-		pf, err = openPF(ctx)
-		if err != nil {
-			return result, err
-		}
+	}
+	pf, err := openPF(ctx)
+	if err != nil {
+		return result, err
+	}
+	if script == nil {
 		defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
-	} else {
-		pf = script.pf
 	}
 	screen := pf.Screen().WithTimeout(timeout)
 	search := func(ctx context.Context) (bool, error) {
