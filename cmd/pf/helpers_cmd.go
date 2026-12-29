@@ -37,7 +37,11 @@ func readCLIRegularFile(path, label string, limit int64) ([]byte, error) {
 	if info.Size() > limit {
 		return nil, fmt.Errorf("%s exceeds %d-byte limit", label, limit)
 	}
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	return readCLILimited(file, label, limit)
+}
+
+func readCLILimited(in io.Reader, label string, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(in, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", label, err)
 	}

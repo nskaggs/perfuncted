@@ -388,6 +388,69 @@ func TestFindImageSavedPNG(t *testing.T) {
 	}
 }
 
+func TestFindImagePNGFromStdin(t *testing.T) {
+	frame := image.NewGray(image.Rect(0, 0, 4, 2))
+	frame.SetGray(2, 1, color.Gray{Y: 255})
+	template := writeTemplatePNG(t, frame.SubImage(image.Rect(2, 1, 3, 2)))
+	var source bytes.Buffer
+	if err := png.Encode(&source, frame); err != nil {
+		t.Fatal(err)
+	}
+	open := func(context.Context) (*perfuncted.Session, error) {
+		t.Fatal("stdin PNG search opened desktop")
+		return nil, nil
+	}
+	for _, tc := range []struct {
+		name string
+		in   io.Reader
+		want string
+	}{
+		{"valid", bytes.NewReader(source.Bytes()), "match x=2 y=1 width=1 height=1 confidence=1.000000 coordinates=image-pixels\n"},
+		{"truncated", bytes.NewReader(source.Bytes()[:24]), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := findTemplateCmd(open, nil)
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			cmd.SetIn(tc.in)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetArgs([]string{template, "--image", "-", "--confidence", "1"})
+			err := cmd.ExecuteContext(t.Context())
+			if out.String() != tc.want || (err == nil) != (tc.want != "") {
+				t.Fatalf("output %q, err %v, want %q", out.String(), err, tc.want)
+			}
+		})
+	}
+}
+
+func TestFindImageStdinDeadline(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	template := writeTemplatePNG(t, image.NewGray(image.Rect(0, 0, 1, 1)))
+	cmd := findTemplateCmd(func(context.Context) (*perfuncted.Session, error) {
+		t.Error("stdin PNG search opened desktop")
+		return nil, errors.New("unexpected desktop startup")
+	}, nil)
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	cmd.SetIn(r)
+	cmd.SetOut(io.Discard)
+	cmd.SetArgs([]string{template, "--image", "-", "--timeout", "20ms"})
+	result := make(chan error, 1)
+	go func() { result <- cmd.ExecuteContext(t.Context()) }()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("want stdin deadline, got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("source read did not stop while the pipe writer stayed open")
+	}
+}
+
 func TestFindImageAlternatives(t *testing.T) {
 	blank := image.NewRGBA(image.Rect(0, 0, 2, 1))
 	second := image.NewRGBA(blank.Bounds())
@@ -727,6 +790,10 @@ func TestFindTextCLIJSONUsesExplicitProviderAndScreenCoordinates(t *testing.T) {
 func TestFindTextSavedPNG(t *testing.T) {
 	frame := image.NewGray(image.Rect(0, 0, 8, 4))
 	path := writeTemplatePNG(t, frame)
+	source, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	box := image.Rect(2, 1, 6, 3)
 	run := func(args ...string) (string, error) {
 		t.Helper()
@@ -738,6 +805,7 @@ func TestFindTextSavedPNG(t *testing.T) {
 		}, nil)
 		var out bytes.Buffer
 		cmd.SetOut(&out)
+		cmd.SetIn(bytes.NewReader(source))
 		cmd.SilenceUsage, cmd.SilenceErrors = true, true
 		cmd.SetArgs(append([]string{"ready", "--match", "normalize-case", "--provider", "tesseract"}, args...))
 		err := cmd.ExecuteContext(t.Context())
@@ -747,6 +815,9 @@ func TestFindTextSavedPNG(t *testing.T) {
 	var got find.TextResult
 	if err != nil || json.Unmarshal([]byte(raw), &got) != nil || got.CoordinateSpace != "image-pixels" || got.SourceRect != frame.Bounds() || len(got.Matches) != 1 || got.Matches[0].Rect != box || got.Matches[0].PixelRect != box {
 		t.Fatalf("image match %q, %v", raw, err)
+	}
+	if fromStdin, err := run("--image", "-", "--json"); err != nil || fromStdin != raw {
+		t.Fatalf("stdin image match %q, %v, want %q", fromStdin, err, raw)
 	}
 	if text, err := run("--image", path, "--max-results", "009"); err != nil || !strings.Contains(text, "image-pixels") || !strings.Contains(text, "x=2 y=1") {
 		t.Fatalf("plain image match %q, %v", text, err)

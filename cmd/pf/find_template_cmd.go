@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"math"
+	"os"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
@@ -40,9 +42,10 @@ pixel. Matching does not compensate for scale or rotation. For exact pixel match
 the Go API provides find.LocateExact. The PNG must be no larger than 32 MiB and 2
 million pixels, with neither dimension above 8192 pixels. The active capture backend
 must verify that it captured the complete requested region.
-Use --image instead of --rect to search a saved PNG up to 16 million pixels
-under the same byte and side limits. Results use pixels from the top left of
-the file and include coordinates=image-pixels. Waiting requires a live region.
+Use --image instead of --rect to search a PNG up to 16 million pixels under
+the same byte and side limits. Use --image - to read one PNG from stdin to EOF.
+Results use pixels from the top left of the PNG and include
+coordinates=image-pixels. Waiting requires a live region.
 With multiple files, search one capture in argument order. The first file with
 a match wins. The output adds template=N (1 for the first file). Use --until
 present for any match or --until absent for none. The pixel limit applies to
@@ -117,7 +120,7 @@ storage plus allocation overhead. The full search is scanned once.`,
 			var matches []find.TemplateMatch
 			var winner int
 			if imagePath != "" {
-				src, decodeErr := decodeFindPNG(imagePath, "source PNG", maxSourcePNGArea)
+				src, decodeErr := decodeFindSourcePNG(ctx, cmd.InOrStdin(), imagePath, "source PNG")
 				if decodeErr != nil {
 					return decodeErr
 				}
@@ -200,7 +203,7 @@ storage plus allocation overhead. The full search is scanned once.`,
 	}
 	cmd.Flags().Float64Var(&confidence, "confidence", 0.95, "minimum similarity score (0..1)")
 	cmd.Flags().StringVar(&until, "until", "", "wait for the template to be present or absent")
-	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture and matching timeout")
+	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture, stdin and matching timeout")
 	if script != nil {
 		cmd.Flags().StringVar(&rectFlag, "rect", "", "capture region as x0,y0,x1,y1")
 		_ = cmd.MarkFlagRequired("rect")
@@ -230,6 +233,40 @@ func decodeFindPNG(path, label string, maxArea uint64) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decodeFindPNGBytes(data, label, maxArea)
+}
+
+func decodeFindSourcePNG(ctx context.Context, in io.Reader, path, label string) (image.Image, error) {
+	if path != "-" {
+		return decodeFindPNG(path, label, maxSourcePNGArea)
+	}
+	// A regular file is finite, and cancellableInput can interrupt a pipe.
+	// Avoid blocking indefinitely on a terminal or another device.
+	if file, ok := in.(*os.File); ok {
+		info, err := file.Stat()
+		if err != nil {
+			return nil, fmt.Errorf("inspect stdin: %w", err)
+		}
+		if !info.Mode().IsRegular() && info.Mode()&os.ModeNamedPipe == 0 {
+			return nil, fmt.Errorf("redirect stdin from a PNG file or pipe")
+		}
+	}
+	reader, release, err := cancellableInput(ctx, in)
+	if err != nil {
+		return nil, fmt.Errorf("open stdin: %w", err)
+	}
+	defer release()
+	data, err := readCLILimited(contextutil.Reader(ctx, reader), label+" from stdin", maxFindPNGBytes)
+	if cancelErr := contextutil.ErrorWithCause(ctx); cancelErr != nil {
+		return nil, cancelErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	return decodeFindPNGBytes(data, label+" from stdin", maxSourcePNGArea)
+}
+
+func decodeFindPNGBytes(data []byte, label string, maxArea uint64) (image.Image, error) {
 	config, err := png.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("decode %s header: %w", label, err)

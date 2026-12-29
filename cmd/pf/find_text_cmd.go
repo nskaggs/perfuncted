@@ -29,6 +29,8 @@ temporary screenshot files. Confidence is provider-specific, not a probability.
 A one-shot search succeeds even with no match. Use --json for
 machine-readable matches with desktop and capture-pixel rectangles. Tesseract
 verifies the selected language pack before screen capture.
+Use --image FILE to read a PNG without desktop access, or --image - to read
+one PNG from stdin to EOF. Both report image-pixel coordinates.
 
 With --until present or absent, repeat screen recognition within one timeout.
 The first successful OCR sample satisfying the condition supplies the result.
@@ -91,7 +93,7 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			if validationErr := find.ValidateTextOptions(query, options); validationErr != nil {
 				return validationErr
 			}
-			result, err := recognizeText(ctx, openPF, script, rect, imagePath, query, options, until, timeout)
+			result, err := recognizeText(ctx, openPF, script, rect, cmd.InOrStdin(), imagePath, query, options, until, timeout)
 			if err != nil {
 				return err
 			}
@@ -104,7 +106,7 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 	cmd.Flags().StringVar(&until, "until", "", "wait for recognized text to be present or absent on screen")
 	addJSONFlag(cmd, &outputJSON)
 	decimalIntVar(cmd.Flags(), &maxResults, "max-results", 256, "maximum matches to return (1..1024)")
-	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture and OCR timeout")
+	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture, stdin and OCR timeout")
 	_ = cmd.MarkFlagRequired("provider")
 	if script != nil {
 		cmd.Flags().StringVar(&rectFlag, "rect", "", "capture region as x0,y0,x1,y1")
@@ -132,10 +134,10 @@ func validateTextSearchFlags(cmd *cobra.Command, provider, until string, maxResu
 	return nil
 }
 
-func recognizeText(ctx context.Context, openPF sessionOpener, script *scriptRunner, rect image.Rectangle, imagePath, query string, options find.TextOptions, until string, timeout time.Duration) (find.TextResult, error) {
+func recognizeText(ctx context.Context, openPF sessionOpener, script *scriptRunner, rect image.Rectangle, in io.Reader, imagePath, query string, options find.TextOptions, until string, timeout time.Duration) (find.TextResult, error) {
 	var result find.TextResult
 	if imagePath != "" {
-		img, decodeErr := decodeFindPNG(imagePath, "OCR PNG", maxSourcePNGArea)
+		img, decodeErr := decodeFindSourcePNG(ctx, in, imagePath, "OCR PNG")
 		if decodeErr != nil {
 			return result, decodeErr
 		}
