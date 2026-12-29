@@ -117,6 +117,7 @@ type scriptRunner struct {
 	in                   io.Reader
 	out                  io.Writer
 	pf                   *perfuncted.Session
+	openPF               sessionOpener
 	selectedWindow       *perfuncted.Window
 	pendingActivation    *perfuncted.Window
 	sync                 bool
@@ -484,15 +485,32 @@ func runScript(
 		}
 		defer release()
 	}
-	pf, err := opener(runCtx)
-	if err != nil {
-		if lifecycle != nil {
-			return errors.Join(lifecycle.Finish(err), control.Close())
+	// General scripts can consist entirely of saved-image searches. Defer
+	// desktop startup until a command needs it, including on streaming stdin.
+	sr := &scriptRunner{
+		lifecycle:         runnerLifecycle,
+		externalLifecycle: lifecycle != nil,
+		ctx:               runCtx,
+		in:                in,
+		out:               out,
+		openPF:            opener,
+		pointerQueries:    pointerQueries,
+		pointerSteps:      pointerSteps,
+		sync:              cfg != nil && cfg.sync,
+		scriptFromStdin:   path == "-",
+		snapshot:          snapshot,
+		x11GeometryHints:  x11GeometryHints,
+	}
+	if scopedScript || startup != generalScript {
+		if err := sr.ensureSession(); err != nil {
+			if lifecycle != nil {
+				return errors.Join(lifecycle.Finish(err), control.Close())
+			}
+			return err
 		}
-		return err
 	}
 	if scopedScript && lifecycle == nil && os.Getenv("GOMAXPROCS") == "" &&
-		pf.Capability(perfuncted.CapabilityInput).Backend == "*input.XTestBackend" {
+		sr.pf.Capability(perfuncted.CapabilityInput).Backend == "*input.XTestBackend" {
 		// Serial X11 scripts benefit from limiting Go execution
 		// to one CPU, reducing scheduler work between requests.
 		runtime.GOMAXPROCS(1)
@@ -502,22 +520,8 @@ func runScript(
 	}
 	var finishWindowWorkflow func() error
 	if startup == kwinActionWorkflow {
-		runCtx, finishWindowWorkflow = pf.Windows().WithKWinActionScript(runCtx)
-	}
-	sr := &scriptRunner{
-		lifecycle:          runnerLifecycle,
-		externalLifecycle:  lifecycle != nil,
-		ctx:                runCtx,
-		in:                 in,
-		out:                out,
-		pf:                 pf,
-		pointerQueries:     pointerQueries,
-		pointerSteps:       pointerSteps,
-		sync:               cfg != nil && cfg.sync,
-		scriptFromStdin:    path == "-",
-		snapshot:           snapshot,
-		kwinActionWorkflow: startup == kwinActionWorkflow && finishWindowWorkflow != nil,
-		x11GeometryHints:   x11GeometryHints,
+		sr.ctx, finishWindowWorkflow = sr.pf.Windows().WithKWinActionScript(runCtx)
+		sr.kwinActionWorkflow = finishWindowWorkflow != nil
 	}
 	runErr := sr.run(r)
 	if lifecycle != nil && errors.Is(runErr, os.ErrDeadlineExceeded) && runCtx.Err() != nil {
@@ -526,7 +530,7 @@ func runScript(
 	if finishWindowWorkflow != nil {
 		runErr = errors.Join(runErr, finishWindowWorkflow())
 	}
-	runErr = errors.Join(runErr, pf.Close())
+	runErr = errors.Join(runErr, sr.pf.Close())
 	if lifecycle != nil {
 		finalErr := lifecycle.Finish(runErr)
 		return errors.Join(finalErr, control.Close())
@@ -966,16 +970,31 @@ func scriptLineError(lineNo int, err error) error {
 }
 
 func (s *scriptRunner) exec(lineNo int, toks []string) error {
+	if len(toks) == 0 {
+		return nil
+	}
+	if toks[0] != "find" {
+		if err := s.ensureSession(); err != nil {
+			return scriptLineError(lineNo, err)
+		}
+	}
 	if err := s.dispatch(lineNo, toks); err != nil {
 		return scriptLineError(lineNo, err)
 	}
 	return nil
 }
 
-func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
-	if len(toks) == 0 {
+func (s *scriptRunner) ensureSession() error {
+	if s.openPF == nil {
 		return nil
 	}
+	var err error
+	s.pf, err = s.openPF(s.ctx)
+	s.openPF = nil
+	return err
+}
+
+func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 	// Observations and semantic actions cannot confirm which window will
 	// receive keyboard input. Keep the pending X11 activation check for them.
 	switch toks[0] {

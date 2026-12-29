@@ -59,7 +59,7 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if script != nil {
-				if err := validateScriptFindSource(cmd, imagePath); err != nil {
+				if err := script.prepareFindSource(cmd, imagePath); err != nil {
 					return err
 				}
 			}

@@ -563,6 +563,36 @@ func TestOpenScriptFileResolvesSymlinkBeforeParent(t *testing.T) {
 	}
 }
 
+func TestRunSavedImageBeforeDesktop(t *testing.T) {
+	path := writeTemplatePNG(t, image.NewGray(image.Rect(0, 0, 2, 2)))
+	search := "find color 000000 --image '" + path + "'\n"
+	denied := errors.New("desktop unavailable")
+	for _, tc := range []struct {
+		script string
+		opens  int
+		want   error
+	}{
+		{search, 0, nil},
+		{search + "window list\n", 1, denied},
+		{search + "find color 000000 --rect 0,0,2,2\n", 1, denied},
+	} {
+		opens := 0
+		var out bytes.Buffer
+		cmd := runCmd(func(context.Context) (*perfuncted.Session, error) {
+			opens++
+			return nil, denied
+		}, nil)
+		cmd.SetArgs([]string{"-"})
+		cmd.SetIn(strings.NewReader(tc.script))
+		cmd.SetOut(&out)
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		err := cmd.ExecuteContext(t.Context())
+		if !errors.Is(err, tc.want) || opens != tc.opens || out.String() != "0,0\n" {
+			t.Fatalf("script %q: opens=%d, output=%q, err=%v", tc.script, opens, out.String(), err)
+		}
+	}
+}
+
 // Script commands must reject inaccessible or nonexistent files before opening
 // a desktop session. Once the input is valid, an unavailable session must fail
 // rather than interpreting script contents without authorization.

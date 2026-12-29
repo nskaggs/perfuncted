@@ -66,7 +66,7 @@ storage plus allocation overhead. The full search is scanned once.`,
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if script != nil {
-				if err := validateScriptFindSource(cmd, imagePath); err != nil {
+				if err := script.prepareFindSource(cmd, imagePath); err != nil {
 					return err
 				}
 			}
