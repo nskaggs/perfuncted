@@ -572,12 +572,13 @@ func TestScriptHashSavedPNG(t *testing.T) {
 		t.Fatal("saved PNG hash opened a desktop")
 		return nil, nil
 	}}
-	script := fmt.Sprintf("screen hash --image '%s'\nscreen hash --rect 1,1,3,3 --image '%s'\n", path, path)
-	want := fmt.Sprintf("0x%08x\n0x%08x\n", find.PixelHash(frame, nil), find.PixelHash(frame.SubImage(image.Rect(1, 1, 3, 3)), nil))
+	script := fmt.Sprintf("screen hash --image '%[1]s'\nscreen hash --rect 1,1,3,3 --image '%[1]s'\nscreen hash --image='%[1]s' --rect=1,1,3,3\n", path)
+	crop := find.PixelHash(frame.SubImage(image.Rect(1, 1, 3, 3)), nil)
+	want := fmt.Sprintf("0x%08x\n0x%08x\n0x%08x\n", find.PixelHash(frame, nil), crop, crop)
 	if err := s.run(strings.NewReader(script)); err != nil || out.String() != want {
 		t.Fatalf("hashes = %q, error %v, want %q", out.String(), err, want)
 	}
-	for _, opt := range []string{"--image", "--image ''", "--image -", "--image missing.png --active"} {
+	for _, opt := range []string{"--image", "--image ''", "--image -", "--image=", "--image=-", "--rect=", "--rect=1,1,1,2", "--image missing.png --active"} {
 		if err := s.run(strings.NewReader("screen hash " + opt)); err == nil {
 			t.Fatalf("accepted %s", opt)
 		}
@@ -1104,7 +1105,7 @@ func TestRunWindowReadsScopeCapabilities(t *testing.T) {
 	saved := fmt.Sprintf("screen hash --image %q\nfind color 000000 --rect 0,0,2,2 --image=%q\n", png, png)
 	const reads = "window list\nwindow active --json\nwindow find --active\nwindow wait --active\nwindow select --active\n"
 	for _, script := range []string{reads, "\ufeff" + reads, reads + "output list\n", "output list --json\n" + reads + "output list\n",
-		saved + reads, reads + saved, reads + saved + "output list\n"} {
+		saved + reads, reads + saved, reads + saved + "output list\n", fmt.Sprintf("screen hash --image=%q\n", png) + reads} {
 		if err := os.WriteFile(path, []byte(script), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -1876,6 +1877,7 @@ func TestRunCheck(t *testing.T) {
 	}
 	script := `find image 'missing template.png' alternative.png --rect 0,0,32,32 --until present
 screen hash --image 'missing source.png' --rect 0,0,2,2
+screen hash --image='missing=source file.png' --rect=0,0,2,2
 find color ef1234 --rect 0,0,8,8 --until absent --timeout 1s
 find image 'missing template.png' --image 'missing capture.png' --rect 0,0,32,32
 find text 'Ready for review' --provider tesseract --rect 0,0,400,200 --until present

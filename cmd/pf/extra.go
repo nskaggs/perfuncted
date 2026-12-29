@@ -684,16 +684,14 @@ func scriptWaitStartup(tokens []string) scriptStartup {
 }
 
 func scriptSavedImage(tokens []string) bool {
-	if tokens[0] == "screen" {
-		return slices.Contains(tokens[2:], "--image")
-	}
-	if tokens[0] == "find" {
-		for _, arg := range tokens[2:] {
-			if arg == "--image" || strings.HasPrefix(arg, "--image=") {
-				// A flag-shaped argument can be data, for example after --.
-				cmd := (&scriptRunner{}).scopedCommand("find " + tokens[1])
-				return cmd != nil && parseScriptFlags(cmd.Flags(), tokens[2:]) == nil && cmd.Flags().Changed("image")
+	for _, arg := range tokens[2:] {
+		if arg == "--image" || strings.HasPrefix(arg, "--image=") {
+			if tokens[0] == "screen" {
+				return true
 			}
+			// A flag-shaped find argument can be data, for example after --.
+			cmd := (&scriptRunner{}).scopedCommand("find " + tokens[1])
+			return cmd != nil && parseScriptFlags(cmd.Flags(), tokens[2:]) == nil && cmd.Flags().Changed("image")
 		}
 	}
 	return false
@@ -1751,22 +1749,26 @@ func (s *scriptRunner) execScreen(toks []string) error {
 		var rect image.Rectangle
 		var path string
 		for i := 1; i < len(toks); i++ {
-			flag := toks[i]
+			flag, value, hasValue := strings.Cut(toks[i], "=")
 			if flag != "--rect" && flag != "--image" {
-				return fmt.Errorf("unknown screen hash option %q", flag)
+				return fmt.Errorf("unknown screen hash option %q", toks[i])
 			}
-			i++
-			if i >= len(toks) {
-				return fmt.Errorf("%s requires a value", flag)
+			if !hasValue {
+				i++
+				if i >= len(toks) {
+					return fmt.Errorf("%s requires a value", flag)
+				}
+				value = toks[i]
 			}
 			if flag == "--image" {
-				path = toks[i]
-				if path == "" || path == "-" {
+				switch value {
+				case "", "-":
 					return errors.New("--image requires a PNG file in scripts")
 				}
+				path = value
 				continue
 			}
-			parsed, err := parseRect(toks[i])
+			parsed, err := parseRect(value)
 			if err != nil {
 				return err
 			}
