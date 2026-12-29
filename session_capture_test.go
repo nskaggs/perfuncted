@@ -1735,6 +1735,88 @@ func TestScreenHashesDoNotPublishAfterClosureDuringPixelHash(t *testing.T) {
 	}
 }
 
+type closingResolver struct {
+	syntheticMalformedScreenshotter
+	onResolve func()
+	err       error
+}
+
+func (r closingResolver) Resolution() (int, int, error) {
+	r.onResolve()
+	return 640, 480, r.err
+}
+
+func TestScreenResolutionDiscardedAfterSessionClose(t *testing.T) {
+	for _, failure := range []error{nil, errors.New("resolver failed")} {
+		backend := &closingResolver{err: failure}
+		session := newSessionForTesting(backend, nil, nil, nil, nil)
+		backend.onResolve = func() { _ = session.Close() }
+		w, h, err := session.screen.Resolution(t.Context())
+		if w != 0 || h != 0 || !errors.Is(err, ErrSessionClosed) {
+			t.Fatalf("closed session returned %dx%d, error %v", w, h, err)
+		}
+		var op *OperationError
+		if failure != nil && (!errors.Is(err, failure) || !errors.As(err, &op) || op.Operation != "resolution" || op.Capability != CapabilityScreen) {
+			t.Fatalf("lost resolver error or operation metadata: %v", err)
+		}
+	}
+}
+
+func TestScreenWaitTimeoutRetainsLastHash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frame := image.NewRGBA(image.Rect(0, 0, 2, 2))
+		session := newSessionForTesting(syntheticMalformedScreenshotter{frame: frame}, nil, nil, nil, nil)
+		defer session.Close()
+		last := find.PixelHash(frame, nil)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		got, err := session.screen.WaitFor(ctx, frame.Bounds(), last^1, time.Second)
+		if got != last || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("timeout returned %08x, %v, want last hash %08x", got, err, last)
+		}
+	})
+}
+
+func TestScreenSearchesDiscardResultsAfterSessionClose(t *testing.T) {
+	rect := image.Rect(3, 4, 5, 6)
+	hash := find.PixelHash(&closeDuringHashReadImage{onRead: func() {}}, nil)
+	for _, tc := range []struct {
+		name string
+		zero any
+		run  func(*screenState) (any, error)
+	}{
+		{"wait", uint32(0), func(s *screenState) (any, error) {
+			return s.WaitFor(t.Context(), rect, hash, time.Millisecond)
+		}},
+		{"change", uint32(0), func(s *screenState) (any, error) {
+			return s.WaitForChange(t.Context(), rect, hash^1, time.Millisecond)
+		}},
+		{"stable", uint32(0), func(s *screenState) (any, error) {
+			return s.WaitForNoChange(t.Context(), rect, 1, time.Millisecond)
+		}},
+		{"initial", uint32(0), func(s *screenState) (any, error) {
+			return s.WaitForNoChangeFrom(t.Context(), rect, hash, 2, time.Millisecond)
+		}},
+		{"scan", find.Result{}, func(s *screenState) (any, error) {
+			return s.ScanFor(t.Context(), []image.Rectangle{rect}, []uint32{hash}, time.Millisecond)
+		}},
+		{"color", image.Point{}, func(s *screenState) (any, error) {
+			return s.FindColor(t.Context(), rect, color.RGBA{R: 25, G: 34, B: 55, A: 255}, 0)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frame := &closeDuringHashReadImage{}
+			session := newSessionForTesting(syntheticMalformedScreenshotter{frame: frame}, nil, nil, nil, nil)
+			defer session.Close()
+			frame.onRead = func() { _ = session.Close() }
+			got, err := tc.run(session.screen)
+			if got != tc.zero || !errors.Is(err, ErrSessionClosed) {
+				t.Fatalf("closed session returned %v, error %v", got, err)
+			}
+		})
+	}
+}
+
 type revokeOnLastPixelImage struct {
 	reads      int
 	onLastRead func()

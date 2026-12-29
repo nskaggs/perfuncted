@@ -513,7 +513,7 @@ func (s *state) WaitForNoChange(
 		poll,
 		nil,
 	)
-	return hash, s.gate.OperationError("wait-stable", err)
+	return finishScreenSearch(s, "wait-stable", hash, err)
 }
 
 // WaitForNoChangeFrom waits for rect to remain unchanged from initial.
@@ -538,7 +538,7 @@ func (s *state) WaitForNoChangeFrom(
 		poll,
 		nil,
 	)
-	return hash, s.gate.OperationError("wait-stable", err)
+	return finishScreenSearch(s, "wait-stable", hash, err)
 }
 
 // FindColor returns the first pixel in rect within tolerance of target.
@@ -554,7 +554,7 @@ func (s *state) FindColor(
 	ctx, cancel := s.gate.BackendContext(ctx)
 	defer cancel()
 	point, err := find.FindColor(ctx, s.backend, rect, target, tolerance)
-	return point, s.gate.OperationError("pixel", err)
+	return finishScreenSearch(s, "pixel", point, err)
 }
 
 // WaitForChange waits until rect differs from initial.
@@ -577,7 +577,7 @@ func (s *state) WaitForChange(
 		poll,
 		nil,
 	)
-	return hash, s.gate.OperationError("wait-change", err)
+	return finishScreenSearch(s, "wait-change", hash, err)
 }
 
 // WaitFor waits until rect has the requested hash.
@@ -593,7 +593,7 @@ func (s *state) WaitFor(
 	ctx, cancel := s.gate.ScreenWaitContext(ctx)
 	defer cancel()
 	hash, err := find.WaitFor(ctx, s.backend, rect, want, poll, nil)
-	return hash, s.gate.OperationError("wait", err)
+	return finishScreenSearch(s, "wait", hash, err)
 }
 
 // ScanFor waits for any requested hash across the supplied rectangles.
@@ -609,7 +609,18 @@ func (s *state) ScanFor(
 	ctx, cancel := s.gate.ScreenWaitContext(ctx)
 	defer cancel()
 	result, err := find.ScanFor(ctx, s.backend, rects, wants, poll, nil)
-	return result, s.gate.OperationError("wait", err)
+	return finishScreenSearch(s, "wait", result, err)
+}
+
+// A capture can close the session before its cancellation reaches the wait.
+// Retain the last observation on an ordinary timeout, but never after closure.
+func finishScreenSearch[T any](s *state, operation string, result T, err error) (T, error) {
+	err = s.gate.OperationError(operation, err)
+	if closed := s.gate.EnsureOpen(); closed != nil {
+		var zero T
+		return zero, errors.Join(closed, err)
+	}
+	return result, err
 }
 
 // Resolution returns the active capture resolution.
@@ -620,7 +631,11 @@ func (s *state) Resolution(ctx context.Context) (int, int, error) {
 	ctx, cancel := s.gate.BackendContext(ctx)
 	defer cancel()
 	width, height, err := screen.ResolutionWithContext(ctx, s.backend)
-	return width, height, s.gate.OperationError("resolution", err)
+	err = s.gate.OperationError("resolution", err)
+	if openErr := s.gate.EnsureOpen(); openErr != nil {
+		return 0, 0, errors.Join(openErr, err)
+	}
+	return width, height, err
 }
 
 // findScreenValue shares the session-bound lifetime and result authority checks
