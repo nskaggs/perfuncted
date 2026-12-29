@@ -672,7 +672,8 @@ Supply one or more selectors. A window must match all of them.
 Use title=TEXT for an exact title or title~=TEXT for a substring.
 Both ignore case. Quote the whole selector when it contains spaces.
 You can also use app_id=NAME, class=NAME, pid=PID, id=ID, visible-only
-or a state such as minimized=false.`
+or a state such as minimized=false. Use visibility=visible or visibility=hidden
+to require that the window backend reports that state.`
 	find := &cobra.Command{
 		Use:   "find [--active] [match-spec ...]",
 		Short: "Find matching windows, or require exactly one with --one",

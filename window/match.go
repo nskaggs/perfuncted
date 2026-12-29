@@ -37,6 +37,9 @@ type Match struct {
 	Maximized *bool
 	// Fullscreen matches the fullscreen state when non-nil.
 	Fullscreen *bool
+	// Visibility requires a reported "visible" or "hidden" state when set.
+	// Windows from backends without visibility data do not match.
+	Visibility string
 	// VisibleOnly excludes minimized windows and windows reported as hidden.
 	VisibleOnly bool
 }
@@ -71,6 +74,7 @@ type matchCacheKey struct {
 	HasMaximized  bool
 	Fullscreen    bool
 	HasFullscreen bool
+	Visibility    string
 	VisibleOnly   bool
 }
 
@@ -189,6 +193,9 @@ func (m Match) matches(info Info, titleContainsLower string) bool { //nolint:goc
 	if m.Fullscreen != nil && info.Fullscreen != *m.Fullscreen {
 		return false
 	}
+	if m.Visibility != "" && info.Visibility != m.Visibility {
+		return false
+	}
 	if m.VisibleOnly && (info.Minimized || info.Visibility == "hidden") {
 		return false
 	}
@@ -203,6 +210,7 @@ func matchCacheKeyFromMatch(m Match) matchCacheKey {
 		AppID:         m.AppID,
 		Class:         m.Class,
 		NativeID:      m.NativeID,
+		Visibility:    m.Visibility,
 		VisibleOnly:   m.VisibleOnly,
 	}
 	if m.PID != nil {
@@ -259,17 +267,21 @@ func (m Match) String() string {
 	if m.NativeID != "" {
 		parts = append(parts, "id="+m.NativeID)
 	}
-	if m.Active != nil {
-		parts = append(parts, fmt.Sprintf("active=%t", *m.Active))
+	for _, state := range []struct {
+		name  string
+		value *bool
+	}{
+		{"active", m.Active},
+		{"minimized", m.Minimized},
+		{"maximized", m.Maximized},
+		{"fullscreen", m.Fullscreen},
+	} {
+		if state.value != nil {
+			parts = append(parts, state.name+"="+strconv.FormatBool(*state.value))
+		}
 	}
-	if m.Minimized != nil {
-		parts = append(parts, fmt.Sprintf("minimized=%t", *m.Minimized))
-	}
-	if m.Maximized != nil {
-		parts = append(parts, fmt.Sprintf("maximized=%t", *m.Maximized))
-	}
-	if m.Fullscreen != nil {
-		parts = append(parts, fmt.Sprintf("fullscreen=%t", *m.Fullscreen))
+	if m.Visibility != "" {
+		parts = append(parts, "visibility="+m.Visibility)
 	}
 	if m.VisibleOnly {
 		parts = append(parts, "visible-only")
@@ -287,6 +299,7 @@ func (m Match) String() string {
 //   - title=<exact>
 //   - title~=<substring>
 //   - app_id=..., class=..., pid=..., id=...
+//   - visibility=visible or visibility=hidden (requires a backend report)
 //   - active, minimized, maximized, fullscreen, visible-only
 //
 // Conflicting values for a title, application, class, PID, window ID, or state
@@ -374,6 +387,13 @@ func ParseMatchSpec(spec string) (Match, error) { //nolint:gocyclo
 				return Match{}, fmt.Errorf("window: parse id %q: %w", val, err)
 			}
 			if err := assignMatchValue(&m.ID, v, "window ID"); err != nil {
+				return Match{}, err
+			}
+		case "visibility":
+			if val == "" {
+				return Match{}, fmt.Errorf("window: empty visibility selector: %w", ErrInvalidArgument)
+			}
+			if err := assignMatchText(&m.Visibility, strings.ToLower(val), "visibility"); err != nil {
 				return Match{}, err
 			}
 		case "state":
@@ -625,6 +645,15 @@ func (m Match) Validate() error {
 	}
 	if m.invalidTitle {
 		return fmt.Errorf("window: empty title selector: %w", ErrInvalidArgument)
+	}
+	switch m.Visibility {
+	case "", "visible":
+	case "hidden":
+		if m.VisibleOnly {
+			return fmt.Errorf("window: visibility=hidden conflicts with visible-only: %w", ErrInvalidArgument)
+		}
+	default:
+		return fmt.Errorf("window: expected visibility=visible or visibility=hidden: %w", ErrInvalidArgument)
 	}
 	return nil
 }

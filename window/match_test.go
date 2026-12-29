@@ -1075,6 +1075,33 @@ func TestMatchVisibleOnlyRespectsReportedVisibility(t *testing.T) {
 	}
 }
 
+func TestMatchReportedVisibility(t *testing.T) {
+	for _, want := range []string{"visible", "hidden"} {
+		t.Run(want, func(t *testing.T) {
+			match, err := ParseMatchSpec("title=Editor visibility=" + want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			roundTrip, err := ParseMatchSpec(match.String())
+			if err != nil || roundTrip != match {
+				t.Fatalf("round trip %q: %+v, %v", match.String(), roundTrip, err)
+			}
+			compiled := CompileMatch(match)
+			for _, reported := range []string{"visible", "hidden", ""} {
+				info := Info{Title: "Editor", Visibility: reported}
+				if direct, cached := match.Matches(info), compiled.Matches(info); direct != (want == reported) || cached != direct {
+					t.Errorf("visibility=%q with report %q: direct=%t, cached=%t", want, reported, direct, cached)
+				}
+			}
+		})
+	}
+	for _, bad := range []string{"visibility=", "visibility=unknown", "visibility=visible visibility=hidden", "visible-only visibility=hidden"} {
+		if _, err := ParseMatchSpec(bad); !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("%s: want invalid argument, got %v", bad, err)
+		}
+	}
+}
+
 func TestApplyToplevelString(t *testing.T) {
 	encode := encodeWaylandTestString
 
