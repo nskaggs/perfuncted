@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -796,6 +797,42 @@ func TestInputHotkeyCLIRejectsSessionWithoutObserver(t *testing.T) {
 	cmd.SilenceErrors = true
 	if err := cmd.ExecuteContext(context.Background()); err == nil {
 		t.Fatal("CLI accepted unavailable observation capability")
+	}
+}
+
+func TestInputHotkeyReaderLeavesDuringStartup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	opening := make(chan struct{})
+	cmd := inputHotkeyCmd(func(ctx context.Context) (*perfuncted.Session, error) {
+		close(opening)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	cmd.SetArgs([]string{"listen", "--combo", "F8"})
+	cmd.SetOut(writer)
+	cmd.SilenceUsage = true
+	cmd.SilenceErrors = true
+	result := make(chan error, 1)
+	go func() { result <- cmd.ExecuteContext(ctx) }()
+	select {
+	case <-opening:
+	case err := <-result:
+		t.Fatalf("listener failed before startup: %v", err)
+	case <-ctx.Done():
+		t.Fatal("listener did not start opening the observer")
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, syscall.EPIPE) || ctx.Err() != nil {
+		t.Fatalf("listener returned %v with caller context %v, want prompt broken pipe", err, ctx.Err())
 	}
 }
 

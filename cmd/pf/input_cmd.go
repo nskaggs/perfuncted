@@ -983,7 +983,7 @@ func inputHotkeyCmd(openObserver sessionOpener) *cobra.Command {
 		Use:   "listen",
 		Short: "Listen for an authorized global shortcut or mouse-button event",
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) (retErr error) {
 			if timeout < 0 {
 				return fmt.Errorf("--timeout must be non-negative")
 			}
@@ -1009,6 +1009,12 @@ func inputHotkeyCmd(openObserver sessionOpener) *cobra.Command {
 				ctx, cancel = context.WithTimeout(ctx, timeout)
 				defer cancel()
 			}
+			out := cmd.OutOrStdout()
+			ctx, stopReader, err := watchStreamReader(ctx, out)
+			if err != nil {
+				return err
+			}
+			defer stopReader(&retErr)
 			pf, err := openObserver(ctx)
 			if err != nil {
 				return err
@@ -1019,7 +1025,7 @@ func inputHotkeyCmd(openObserver sessionOpener) *cobra.Command {
 				return err
 			}
 			defer sub.Close()
-			return streamInputObservation(ctx, sub, cmd.OutOrStdout())
+			return streamInputObservation(ctx, sub, out)
 		},
 	}
 	listen.Flags().StringVar(&combo, "combo", "", "named shortcut (for example F8 or Ctrl+Shift+P)")
