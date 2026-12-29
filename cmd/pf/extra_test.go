@@ -1009,6 +1009,26 @@ func TestScriptWaitStartup(t *testing.T) {
 	}
 }
 
+func TestScriptAccessibilityStartup(t *testing.T) {
+	scoped := newScriptOpeners(nil, nil)
+	for _, tc := range []struct {
+		script string
+		want   scriptStartup
+	}{
+		{"a11y wait --active --text Ready", accessibilityScript | windowReadScript},
+		{"a11y wait --window 'Editor Pane' --text Ready", accessibilityScript | windowReadScript},
+		{"a11y action --window-contains=Editor --name Save", accessibilityScript | windowReadScript},
+		{"a11y fill --id 12 --name Name value", accessibilityScript | windowReadScript},
+		{"a11y fill --pid 12 --name Name -- --active", accessibilityScript},
+		{"a11y action --app Test --name --window", accessibilityScript},
+		{"a11y wait --app Test --text Ready --timeout 1s\nkey Enter", generalScript},
+	} {
+		if got, _ := classifyScriptStartup([]byte(tc.script), scoped); got != tc.want {
+			t.Errorf("%q: startup %v, want %v", tc.script, got, tc.want)
+		}
+	}
+}
+
 func TestRunScreenReadsScopeCapabilities(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "checks.pf")
 	pngPath := writeTemplatePNG(t, image.NewGray(image.Rect(0, 0, 2, 2)))
@@ -1076,11 +1096,14 @@ func TestRunInventoryValidatesBeforeDesktop(t *testing.T) {
 
 func TestRunMixedScreenReads(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reads.pf")
+	const wait = "a11y wait --app Test --pid 123 --role button --name Save --timeout 1s"
 	for _, tc := range []struct {
 		script string
 		want   []perfuncted.Capability
 	}{
 		{"screen hash\nwindow list", []perfuncted.Capability{perfuncted.CapabilityScreen, perfuncted.CapabilityWindows}},
+		{wait, []perfuncted.Capability{perfuncted.CapabilityAccessibility}},
+		{"screen hash\n" + wait, []perfuncted.Capability{perfuncted.CapabilityScreen, perfuncted.CapabilityAccessibility}},
 		{"output list\nscreen hash", []perfuncted.Capability{perfuncted.CapabilityScreen, perfuncted.CapabilityOutputs}},
 		{"window list\noutput list\nfind color 000000 --rect 0,0,2,2", []perfuncted.Capability{perfuncted.CapabilityScreen, perfuncted.CapabilityWindows, perfuncted.CapabilityOutputs}},
 	} {
@@ -1094,7 +1117,7 @@ func TestRunMixedScreenReads(t *testing.T) {
 				if len(cfg.required) != 0 || !slices.Equal(cfg.optional, tc.want) {
 					t.Errorf("%q: required %v, optional %v, want %v", tc.script, cfg.required, cfg.optional, tc.want)
 				}
-				return pftest.NewWithOutputs(&pftest.Screenshotter{Width: 2, Height: 2}, nil, &pftest.Manager{}, &outputTestLister{}, nil), nil
+				return perfuncted.NewSessionForTesting(&pftest.Screenshotter{Width: 2, Height: 2}, nil, &pftest.Manager{}, &outputTestLister{}, nil, cliWaitAccessibilityFake{}), nil
 			}
 		})
 		cmd.SetArgs([]string{"run", path})

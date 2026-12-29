@@ -442,7 +442,7 @@ func runScript(
 			return errors.New("input-only script opener unavailable")
 		}
 		opener = scoped.input
-	case startup.readOnly():
+	case startup.lazyScoped():
 		opener = scoped.optional(startup.capabilities()...)
 		if startup == outputListScript {
 			runCtx = contextutil.WithOutputListStartup(runCtx)
@@ -502,7 +502,7 @@ func runScript(
 		snapshot:          snapshot,
 		x11GeometryHints:  x11GeometryHints,
 	}
-	if scopedScript || startup != generalScript && !startup.readOnly() {
+	if scopedScript || startup != generalScript && !startup.lazyScoped() {
 		if _, err := sr.session(runCtx); err != nil {
 			if lifecycle != nil {
 				return errors.Join(lifecycle.Finish(err), control.Close())
@@ -539,7 +539,7 @@ func runScript(
 	return runErr
 }
 
-type scriptStartup uint8
+type scriptStartup uint16
 
 const generalScript scriptStartup = 0
 
@@ -547,6 +547,7 @@ const (
 	screenReadScript scriptStartup = 1 << iota
 	windowReadScript
 	outputListScript
+	accessibilityScript
 	kwinStateScript
 	kwinActionWorkflow
 	swayStateScript
@@ -608,6 +609,8 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 				commandStartup = screenReadScript
 			case scoped.optional != nil && tokens[0] == "wait":
 				commandStartup = scriptWaitStartup(tokens)
+			case scoped.optional != nil && tokens[0] == "a11y":
+				commandStartup = scriptAccessibilityStartup(tokens)
 			case scoped.optional != nil && tokens[0] == "output" && tokens[1] == "list":
 				if _, _, err := scriptInventoryFlags("output list", tokens[2:]); err == nil {
 					commandStartup = outputListScript
@@ -636,7 +639,7 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 			return generalScript, nil
 		}
 		if startup != generalScript && startup != commandStartup {
-			if !startup.readOnly() || !commandStartup.readOnly() {
+			if !startup.lazyScoped() || !commandStartup.lazyScoped() {
 				return generalScript, nil
 			}
 			startup |= commandStartup
@@ -644,13 +647,13 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 		}
 		startup = commandStartup
 	}
-	// Saved PNGs need no desktop capabilities. Keep mixed actions on the
+	// Saved PNGs need no desktop capabilities. Keep eager actions on the
 	// general path so specialized startup cannot run before a local read.
 	if savedImages {
 		if startup == generalScript {
 			return screenReadScript, nil
 		}
-		if !startup.readOnly() {
+		if !startup.lazyScoped() {
 			return generalScript, nil
 		}
 	}
@@ -660,12 +663,12 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 	return startup, geometryHints
 }
 
-func (s scriptStartup) readOnly() bool {
-	return s != generalScript && s&^(screenReadScript|windowReadScript|outputListScript) == 0
+func (s scriptStartup) lazyScoped() bool {
+	return s != generalScript && s&^(screenReadScript|windowReadScript|outputListScript|accessibilityScript) == 0
 }
 
 func (s scriptStartup) capabilities() []perfuncted.Capability {
-	caps := make([]perfuncted.Capability, 0, 3)
+	caps := make([]perfuncted.Capability, 0, 4)
 	if s&screenReadScript != 0 {
 		caps = append(caps, perfuncted.CapabilityScreen)
 	}
@@ -675,7 +678,23 @@ func (s scriptStartup) capabilities() []perfuncted.Capability {
 	if s&outputListScript != 0 {
 		caps = append(caps, perfuncted.CapabilityOutputs)
 	}
+	if s&accessibilityScript != 0 {
+		caps = append(caps, perfuncted.CapabilityAccessibility)
+	}
 	return caps
+}
+
+func scriptAccessibilityStartup(tokens []string) scriptStartup {
+	// A selector-shaped argument can be a query value or literal fill text.
+	cmd := (&scriptRunner{}).scopedCommand("a11y " + tokens[1])
+	if cmd == nil || parseScriptFlags(cmd.Flags(), tokens[2:]) != nil {
+		return generalScript
+	}
+	flags := cmd.Flags()
+	if flags.Changed("active") || flags.Changed("window") || flags.Changed("window-contains") || flags.Changed("id") {
+		return accessibilityScript | windowReadScript
+	}
+	return accessibilityScript
 }
 
 func scriptWaitStartup(tokens []string) scriptStartup {
