@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"os/exec"
@@ -129,7 +130,7 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 	}
 	checkRegion(image.Rect(-64, 18, -54, 29), image.Rect(12, 12, 32, 34))
 
-	sway("output HEADLESS-2 pos 378 12 scale 1")
+	sway("output HEADLESS-2 pos 378 12 scale 1 bg #abcdef solid_color")
 	screenshot := func(args []string, script string) ([]byte, error) {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, binary, args...)
@@ -184,5 +185,19 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 	output, err = screenshot([]string{"screen", "hash", "--rect", "370,22,390,42"}, "")
 	if !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("overlaps output boundaries")) || len(output) != 0 {
 		t.Fatalf("cross-output hash emitted %q: %v", output, err)
+	}
+	for _, args := range [][]string{
+		{"find", "color", "abcdef", "--rect", secondary, "--until", "present", "--timeout", "2s"},
+		{"find", "color", "aaccee", "--rect", secondary, "--tolerance", "1"},
+	} {
+		got, err := screenshot(args, "")
+		if err != nil || strings.TrimSpace(string(got)) != "390,22" {
+			t.Fatalf("find color via %v returned %q, %v; want 390,22", args, got, err)
+		}
+	}
+	sway("output HEADLESS-2 transform 180")
+	_, _, err = backend.FindExactColor(ctx, image.Rect(390, 22, 410, 42), color.RGBA{R: 0xab, G: 0xcd, B: 0xef, A: 255})
+	if !errors.Is(err, find.ErrUnverifiedCaptureGeometry) || !strings.Contains(err.Error(), "untransformed") {
+		t.Fatalf("raw lookup on a rotated output returned %v", err)
 	}
 }

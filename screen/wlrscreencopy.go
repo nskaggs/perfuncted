@@ -829,10 +829,13 @@ func (b *WlrScreencopyBackend) withVerifiedPixels(ctx context.Context, rect imag
 	if b == nil || rect.Empty() {
 		return fmt.Errorf("%w: empty Wlr capture region", find.ErrUnverifiedCaptureGeometry)
 	}
-	geometry.verifiedRegion = rect
+	*geometry = wlrCaptureGeometry{provenance: true, requested: rect, verifiedRegion: rect}
 	decode := func(pixels []byte, bi bufInfo) error {
 		if !geometry.region.Empty() {
 			return use(pixels, bi, image.Rect(0, 0, int(bi.width), int(bi.height)), geometry.regionScale)
+		}
+		if geometry.swaySocket != "" && geometry.swayOutput.Transform != "normal" {
+			return fmt.Errorf("%w: Wlr pixel lookup requires an untransformed Sway output", find.ErrUnverifiedCaptureGeometry)
 		}
 		if !rect.In(geometry.outputRect) {
 			return fmt.Errorf("%w: desktop capture region %v is outside selected output %v", find.ErrUnverifiedCaptureGeometry, rect, geometry.outputRect)
@@ -842,6 +845,10 @@ func (b *WlrScreencopyBackend) withVerifiedPixels(ctx context.Context, rect imag
 			return fmt.Errorf("%w: Wlr frame has a fractional output scale", find.ErrUnverifiedCaptureGeometry)
 		}
 		scale := bi.width / logicalWidth
+		if geometry.swaySocket != "" && (geometry.swayOutput.Scale != float64(scale) ||
+			uint64(geometry.outputRect.Dy())*uint64(scale) != uint64(bi.height)) {
+			return fmt.Errorf("%w: Wlr frame has no exact integer Sway output scale", find.ErrUnverifiedCaptureGeometry)
+		}
 		local := rect.Sub(geometry.outputRect.Min)
 		physical, err := verifiedPhysicalRect(local, scale, int(bi.width), int(bi.height))
 		if err != nil {
@@ -850,10 +857,14 @@ func (b *WlrScreencopyBackend) withVerifiedPixels(ctx context.Context, rect imag
 		return use(pixels, bi, physical, scale)
 	}
 	err := b.captureOutput(ctx, geometry, decode)
+	if errors.Is(err, errNoSwayMapping) {
+		*geometry = wlrCaptureGeometry{verifiedRegion: rect}
+		err = b.captureOutput(ctx, geometry, decode)
+	}
 	if errors.Is(err, errWlrRegionSize) {
 		// No regional pixels were read. Verify a fresh full frame under the
 		// same caller context on compositors that cannot provide this crop.
-		*geometry = wlrCaptureGeometry{}
+		*geometry = wlrCaptureGeometry{provenance: geometry.provenance, requested: rect}
 		err = b.captureOutput(ctx, geometry, decode)
 	}
 	if errors.Is(err, errWlrRegionFrame) {
