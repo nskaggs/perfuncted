@@ -1016,6 +1016,28 @@ func TestFindTextCLIPlainNoMatchIsSuccess(t *testing.T) {
 	}
 }
 
+func TestFindColorWaitDoesNotTreatCaptureFailureAsAbsence(t *testing.T) {
+	before := pftest.SolidImage(2, 2, color.RGBA{R: 255, A: 255})
+	captures := 0
+	open := func(context.Context) (*perfuncted.Session, error) {
+		return pftest.New(&pftest.Screenshotter{GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) {
+			captures++
+			if captures == 1 {
+				return before, nil
+			}
+			return nil, os.ErrPermission
+		}}, nil, nil, nil), nil
+	}
+	cmd := findColorCmd(open, nil)
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{"ff0000", "--rect", "0,0,2,2", "--until", "absent", "--timeout", "1s"})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, os.ErrPermission) || captures != 2 || out.Len() != 0 {
+		t.Fatalf("err=%v captures=%d stdout=%q", err, captures, out.String())
+	}
+}
+
 func TestFindColorDirectBlockedCombinedOutput(t *testing.T) {
 	t.Setenv("DISPLAY", ":1")
 	t.Setenv("WAYLAND_DISPLAY", "")

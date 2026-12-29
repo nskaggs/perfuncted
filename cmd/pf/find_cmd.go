@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"io"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/find"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/spf13/cobra"
 )
@@ -40,9 +43,14 @@ func findCaptureRect(cmd *cobra.Command, rect, imagePath string) (image.Rectangl
 	return image.Rectangle{}, nil
 }
 
-//nolint:gocyclo // Cobra command assembly is intentionally centralized
-func writeFindColor(ctx context.Context, openPF sessionOpener, out io.Writer, rect, target string, tolerance int) error {
-	r, err := parseRect(rect)
+type colorSearch struct {
+	rect, until string
+	tolerance   int
+	timeout     time.Duration
+}
+
+func (q colorSearch) run(ctx context.Context, openPF sessionOpener, out io.Writer, target string, script *scriptRunner) error {
+	r, err := parseRect(q.rect)
 	if err != nil {
 		return err
 	}
@@ -50,32 +58,87 @@ func writeFindColor(ctx context.Context, openPF sessionOpener, out io.Writer, re
 	if err != nil {
 		return err
 	}
-	if tolerance < 0 || tolerance > 255 {
-		return fmt.Errorf("invalid --tolerance %d (want 0..255)", tolerance)
+	if q.tolerance < 0 || q.tolerance > 255 {
+		return fmt.Errorf("invalid --tolerance %d (want 0..255)", q.tolerance)
 	}
-	ctx = contextutil.WithScreenGrabStartup(ctx, r)
-	pf, err := openPF(ctx)
-	if err != nil {
+	if script != nil && script.checkOnly {
+		return nil
+	}
+	if q.until != "" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, q.timeout)
+		defer cancel()
+	}
+	var pf *perfuncted.Session
+	if script == nil {
+		ctx = contextutil.WithScreenGrabStartup(ctx, r)
+		pf, err = openPF(ctx)
+		if err != nil {
+			return err
+		}
+		defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	} else {
+		pf = script.pf
+	}
+	pt, err := q.find(ctx, pf, r, c)
+	if err != nil || q.until == "absent" {
 		return err
 	}
-	defer pf.Close()                                                   //nolint:contextcheck // Cleanup must run even when the caller has canceled.
-	pt, err := pf.Screen().WithContext(ctx).FindColor(r, c, tolerance) //nolint:contextcheck // The scoped handle already binds the caller context.
-	if err != nil {
-		return err
+	return writeCLIOutputContext(ctx, out, "%d,%d\n", pt.X, pt.Y)
+}
+
+func (q colorSearch) find(ctx context.Context, pf *perfuncted.Session, r image.Rectangle, c color.RGBA) (image.Point, error) {
+	screen := pf.Screen()
+	if q.until == "" {
+		return screen.WithContext(ctx).FindColor(r, c, q.tolerance) //nolint:contextcheck // The scoped handle binds the caller context.
 	}
-	out, closeOutput, err := cancellableOutput(ctx, out)
-	if err != nil {
-		return err
+	var point image.Point
+	condition := perfuncted.Predicate("color "+q.until, func(ctx context.Context) (bool, error) {
+		var err error
+		point, err = screen.WithContext(ctx).FindColor(r, c, q.tolerance) //nolint:contextcheck // The scoped handle binds the poll context.
+		if errors.Is(err, find.ErrNotFound) {
+			return q.until == "absent", nil
+		}
+		return q.until == "present" && err == nil, err
+	})
+	err := pf.WithContext(ctx).WithTimeout(q.timeout).Wait(condition, perfuncted.WaitFailFast()) //nolint:contextcheck // The scoped session binds the command deadline.
+	return point, err
+}
+
+func findColorCmd(openPF sessionOpener, script *scriptRunner) *cobra.Command {
+	var q colorSearch
+	cmd := &cobra.Command{
+		Use:   "color RRGGBB",
+		Short: "Find the first pixel matching a colour within tolerance",
+		Long:  "Find the first pixel matching a colour within tolerance. With --until present, wait for a match and print its coordinates. With --until absent, wait for no match and exit silently.",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("until") && q.until != "present" && q.until != "absent" {
+				return fmt.Errorf("--until must be present or absent")
+			}
+			if cmd.Flags().Changed("timeout") && q.until == "" {
+				return fmt.Errorf("--timeout requires --until")
+			}
+			if q.timeout <= 0 {
+				return fmt.Errorf("--timeout must be positive")
+			}
+			return q.run(cmd.Context(), openPF, cmd.OutOrStdout(), args[0], script)
+		},
 	}
-	defer closeOutput()
-	return writeCLIOutput(out, "%d,%d\n", pt.X, pt.Y)
+	f := cmd.Flags()
+	f.StringVar(&q.rect, "rect", "", "search area x0,y0,x1,y1 (required)")
+	decimalIntVar(f, &q.tolerance, "tolerance", 0, "per-channel tolerance (0-255)")
+	f.StringVar(&q.until, "until", "", "wait for the color to be present or absent")
+	f.DurationVar(&q.timeout, "timeout", 5*time.Second, "maximum time to wait for --until")
+	_ = cmd.MarkFlagRequired("rect")
+	return cmd
 }
 
 //nolint:gocyclo // Independent Cobra subcommands and their validation closures are counted together by this heuristic.
 func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "wait", Short: "Wait for a visual condition",
-		Long: "Wait for a visual condition. Use pf find image or pf find text with --until present or --until absent to wait for an image or recognized text.",
+		Long: "Wait for a visual condition. Use pf find color, pf find image, or pf find text with --until present or --until absent.",
 	}
 
 	var waitForRectFlag, waitForPollFlag, waitForTimeoutFlag string
@@ -390,20 +453,6 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 
 func findCmd(openPF sessionOpener) *cobra.Command {
 	cmd := &cobra.Command{Use: "find", Short: "Locate rendered text, images, and colors"}
-	var colorRectFlag string
-	var colorTolerance int
-	findColor := &cobra.Command{
-		Use:   "color RRGGBB",
-		Short: "Find the first pixel matching a colour within tolerance",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return writeFindColor(cmd.Context(), openPF, cmd.OutOrStdout(), colorRectFlag, args[0], colorTolerance)
-		},
-	}
-	findColor.Flags().StringVar(&colorRectFlag, "rect", "", "search area x0,y0,x1,y1 (required)")
-	decimalIntVar(findColor.Flags(), &colorTolerance, "tolerance", 0, "per-channel tolerance (0-255)")
-	_ = findColor.MarkFlagRequired("rect")
-
-	cmd.AddCommand(findColor, findTemplateCmd(openPF, nil), findTextCmd(openPF, defaultTextRecognizer, nil))
+	cmd.AddCommand(findColorCmd(openPF, nil), findTemplateCmd(openPF, nil), findTextCmd(openPF, defaultTextRecognizer, nil))
 	return cmd
 }

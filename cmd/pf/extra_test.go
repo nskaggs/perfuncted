@@ -1544,6 +1544,7 @@ func TestRunCheck(t *testing.T) {
 		return cmd.ExecuteContext(t.Context())
 	}
 	script := `find image 'missing template.png' alternative.png --rect 0,0,32,32 --until present
+find color ef1234 --rect 0,0,8,8 --until absent --timeout 1s
 find image 'missing template.png' --image 'missing capture.png'
 find text 'Ready for review' --provider tesseract --rect 0,0,400,200 --until present
 find text 'Ready for review' --provider tesseract --image missing.png --json
@@ -1593,6 +1594,9 @@ type --stdin
 		"find image file --rect 0,0,2,2 --all", "find image file --image other.png --rect 0,0,2,2", "find image file --rect 0,0,2,2 --timeout bad",
 		"find image file --image other.png --until present", "find image file --image -", "find image file --image=",
 		"find text Ready --provider tesseract --rect 0,0,400,200",
+		"find color ef1234 --rect 0,0,8,8 --until unknown",
+		"find color ef1234 --rect 0,0,8,8 --timeout 1s",
+		"find color ef1234 --until absent",
 		"find text Ready --provider tesseract --image capture.png --until present",
 		"find text --extract --provider tesseract --image -",
 		"find text --extract --provider tesseract --image=",

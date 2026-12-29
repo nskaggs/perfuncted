@@ -697,7 +697,8 @@ func runDirectDesktopCommands(ctx context.Context, args []string, openPFFactory 
 	}
 	if rect, target, tolerance, exact := directX11FindColor(args); exact {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityScreen)
-		return true, reportDirectCommandError(writeFindColor(ctx, open, os.Stdout, rect, target, tolerance))
+		query := colorSearch{rect: rect, tolerance: tolerance}
+		return true, reportDirectCommandError(query.run(ctx, open, os.Stdout, target, nil))
 	}
 	return false, 0
 }

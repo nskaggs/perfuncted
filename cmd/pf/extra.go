@@ -208,6 +208,7 @@ backend support or separate stdin payloads. Execution still runs line by line.
   window activate, close, minimize, maximize, fullscreen, unfullscreen, restore
   window move [--x X] [--y Y]   Set at least one coordinate.
   window resize --w W --h H
+  find color RRGGBB --rect X0,Y0,X1,Y1 [--until present|absent] [--timeout 5s]
   find image FILE... --rect X0,Y0,X1,Y1 [--confidence 0.95] [--until present|absent] [--timeout 5s]
   find image FILE... --image PNG [--confidence 0.95] [--timeout 5s]
   find text TEXT --rect X0,Y0,X1,Y1 --provider tesseract --until present|absent [--timeout 5s]
@@ -1348,6 +1349,8 @@ func (s *scriptRunner) execScopedCommand(toks []string) error {
 	var cmd *cobra.Command
 	name := toks[0] + " " + toks[1]
 	switch name {
+	case "find color":
+		cmd = findColorCmd(nil, s)
 	case "find image":
 		cmd = findTemplateCmd(nil, s)
 	case "find text":
