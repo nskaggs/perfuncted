@@ -886,6 +886,28 @@ func (b *WlrScreencopyBackend) GrabRegionHash(ctx context.Context, rect image.Re
 	if rect.Empty() {
 		return b.GrabFullHash(ctx)
 	}
+	frame, captureErr := b.captureMappedOutput(ctx, false, rect)
+	if errors.Is(captureErr, errNoSwayMapping) {
+		return b.hashOutputRegion(ctx, rect)
+	}
+	if captureErr != nil {
+		return 0, captureErr
+	}
+	if frame.ScreenRect != rect {
+		crop, err := frame.CropDesktop(rect)
+		if err != nil {
+			return 0, err
+		}
+		frame = crop
+	}
+	hash := find.PixelHash(frame.Image, nil)
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return 0, err
+	}
+	return hash, nil
+}
+
+func (b *WlrScreencopyBackend) hashOutputRegion(ctx context.Context, rect image.Rectangle) (uint32, error) {
 	var hash uint32
 	geometry := &wlrCaptureGeometry{region: rect}
 	hashFrame := func(pixels []byte, bi bufInfo) error {

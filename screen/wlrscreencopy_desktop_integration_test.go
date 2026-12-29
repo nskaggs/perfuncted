@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -147,9 +148,33 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 			t.Fatalf("secondary output PNG via %v: %+v, %v", args, cfg, err)
 		}
 	}
+	for _, region := range []string{"-64,18,-54,29", secondary} {
+		output, err := screenshot([]string{"screenshot", "--rect", region, "--out", "-"}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := png.Decode(bytes.NewReader(output))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf("0x%08x", find.PixelHash(img, nil))
+		for _, args := range [][]string{
+			{"screen", "hash", "--rect", region},
+			{"wait", "hash", want, "--rect", region, "--timeout", "1s"},
+		} {
+			output, err := screenshot(args, "")
+			if err != nil || strings.TrimSpace(string(output)) != want {
+				t.Fatalf("hash via %v returned %q, %v; want %s", args, output, err, want)
+			}
+		}
+	}
 	output, err := screenshot([]string{"screenshot", "--rect", "370,22,390,42", "--out", "-"}, "")
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("overlaps output boundaries")) || len(output) != 0 {
 		t.Fatalf("cross-output screenshot emitted %d bytes: %v", len(output), err)
+	}
+	output, err = screenshot([]string{"screen", "hash", "--rect", "370,22,390,42"}, "")
+	if !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("overlaps output boundaries")) || len(output) != 0 {
+		t.Fatalf("cross-output hash emitted %q: %v", output, err)
 	}
 }
