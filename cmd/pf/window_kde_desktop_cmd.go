@@ -238,6 +238,10 @@ func writeActiveWindowInfo(ctx context.Context, openPF sessionOpener, out io.Wri
 		return err
 	}
 	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	return printActiveWindowInfo(ctx, pf, out)
+}
+
+func printActiveWindowInfo(ctx context.Context, pf *perfuncted.Session, out io.Writer) error {
 	match := windowListMatch(true)
 	handles, err := pf.Windows().WithContext(ctx).List(match) //nolint:contextcheck // The scoped handle already binds the caller context.
 	if err != nil {

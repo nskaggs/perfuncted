@@ -548,11 +548,15 @@ func writeWindowInventory(ctx context.Context, openPF sessionOpener, out io.Writ
 		return err
 	}
 	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
-	wins, err := collectWindowMatches(contextutil.WithKWinInventorySnapshot(ctx), pf.Windows(), windowListMatch(active), format == string(windowOutputJSON))
+	return printWindowInventory(contextutil.WithKWinInventorySnapshot(ctx), pf.Windows(), out, active, format == string(windowOutputJSON))
+}
+
+func printWindowInventory(ctx context.Context, bundle perfuncted.WindowBundle, out io.Writer, active, asJSON bool) error {
+	wins, err := collectWindowMatches(ctx, bundle, windowListMatch(active), asJSON)
 	if err != nil {
 		return err
 	}
-	if format == string(windowOutputPlain) {
+	if !asJSON {
 		return printWindowListPlain(out, wins)
 	}
 	if wins == nil {

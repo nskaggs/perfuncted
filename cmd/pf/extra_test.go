@@ -854,6 +854,70 @@ func TestScriptWindowFindMatchesStandalone(t *testing.T) {
 	}
 }
 
+type changingScriptOutputs struct{ calls int }
+
+func (l *changingScriptOutputs) Close() error { return nil }
+func (l *changingScriptOutputs) List(ctx context.Context) ([]output.Info, error) {
+	l.calls++
+	rows := contextutil.OutputListBuffer[output.Info](ctx)
+	if rows == nil {
+		return nil, errors.New("missing scoped output buffer")
+	}
+	rows.Unchanged = l.calls > 2
+	if !rows.Unchanged {
+		rows.Rows = []output.Info{{Name: fmt.Sprintf("display-%d", l.calls)}}
+	}
+	return rows.Rows, nil
+}
+
+func TestScriptOutputJSONUsesScopedSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "outputs.pf")
+	if err := os.WriteFile(path, []byte("output list\noutput list --json\noutput list\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	unexpected := func(context.Context) (*perfuncted.Session, error) {
+		return nil, errors.New("opened unrelated capabilities")
+	}
+	scoped := scriptOpeners{input: unexpected, output: func(context.Context) (*perfuncted.Session, error) {
+		return pftest.NewWithOutputs(nil, nil, nil, &changingScriptOutputs{}, nil), nil
+	}}
+	var out bytes.Buffer
+	if err := runScript(t.Context(), path, nil, &out, unexpected, &cliConfig{}, "", false, scoped); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "display-1\t") || !json.Valid([]byte(lines[1])) ||
+		!strings.Contains(lines[1], "display-2") || !strings.HasPrefix(lines[2], "display-2\t") {
+		t.Fatalf("stale or incorrectly formatted inventory: %q", out.String())
+	}
+}
+
+func TestScriptInventoryJSON(t *testing.T) {
+	s, _, mgr, out := newScriptFixture(t)
+	mgr.Lists = [][]window.Info{{
+		{NativeID: "saved", Title: "Notes"},
+		{NativeID: "focus", Title: "Line\nTwo", Active: true, X: -120, W: 100},
+	}}
+	err := s.run(strings.NewReader("window select title=Notes\nwindow list --json\nwindow list --json --active\nwindow active --json\noutput list --json\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all, focused []window.Info
+	var active window.Info
+	var outputs []output.Info
+	for _, dst := range []any{&all, &focused, &active, &outputs} {
+		if err := json.Unmarshal(out.Next(bytes.IndexByte(out.Bytes(), '\n')+1), dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(all) != 2 || len(focused) != 1 || focused[0] != active || active.NativeID != "focus" || active.Title != "Line\nTwo" || active.X != -120 {
+		t.Fatalf("windows=%+v focused=%+v active=%+v", all, focused, active)
+	}
+	if len(outputs) != 1 || outputs[0].Geometry.X != -200 || out.Len() != 0 || s.selectedWindow.ID().String() != "saved" {
+		t.Fatalf("outputs=%+v trailing=%q selection=%v", outputs, out, s.selectedWindow)
+	}
+}
+
 func TestInventoryJSONReturnsArrays(t *testing.T) {
 	var out bytes.Buffer
 	if err := writeOutputList(&out, "json", nil); err != nil || out.String() != "[]\n" {
@@ -1565,6 +1629,9 @@ window move --x 10
 window resize --w 200 --h 200
 window list
 window active
+window list --active --json
+window active --json
+output list --json
 window find --active
 cursor
 move --x 2 --y 3

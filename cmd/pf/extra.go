@@ -204,7 +204,8 @@ backend support or separate stdin payloads. Execution still runs line by line.
   window select MATCH or --active    Set the target for later window actions.
   window find MATCH or --active [--one] [--json]
   window wait MATCH [--active] [--json] [--until present|absent] [--timeout 5s] [--poll 100ms]
-  window list [--active], window active
+  window list [--active] [--json]
+  window active [--json]
   window activate, close, minimize, maximize, fullscreen, unfullscreen, restore
   window move [--x X] [--y Y]   Set at least one coordinate.
   window resize --w W --h H
@@ -225,7 +226,7 @@ backend support or separate stdin payloads. Execution still runs line by line.
   screen hash [--rect X0,Y0,X1,Y1]
   screenshot [--active | --rect X0,Y0,X1,Y1] [--out PATH]
   screenshot --background [--active] [--out PATH]
-  output list
+  output list [--json]
   info                   Report session information as JSON.
 
 Use window select 'title=Project Notes' to target a window by exact title.
@@ -558,7 +559,7 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 		commandStartup := generalScript
 		var geometryID string
 		switch {
-		case scoped.output != nil && bytes.Equal(bytes.TrimRightFunc(line, unicode.IsSpace), []byte("output list")):
+		case scoped.output != nil && isOutputListCommand(line):
 			commandStartup = outputListScript
 		case paste && startup == generalScript && bytes.HasPrefix(line, []byte("paste")):
 			commandStartup = pasteCommandStartup(line)
@@ -590,6 +591,23 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 		return kwinActionWorkflow, nil
 	}
 	return startup, geometryHints
+}
+
+func isOutputListCommand(line []byte) bool {
+	if !bytes.HasPrefix(line, []byte("output")) {
+		return false
+	}
+	switch string(bytes.TrimRightFunc(line, unicode.IsSpace)) {
+	case "output list", "output list --json":
+		return true
+	}
+	var fields [3]string
+	tokens, err := workflow.SplitShell(string(line), fields[:])
+	if err != nil || len(tokens) < 2 || tokens[0] != "output" || tokens[1] != "list" {
+		return false
+	}
+	_, _, err = scriptInventoryFlags("output list", tokens[2:])
+	return err == nil
 }
 
 func pasteCommandStartup(line []byte) scriptStartup {
@@ -984,25 +1002,16 @@ func (s *scriptRunner) execWindow(
 	switch toks[0] {
 	case "select", "find", "wait":
 		return s.matchWindows(toks[0], toks[1:])
-	case "list":
-		active := len(toks) == 2 && toks[1] == "--active"
-		if len(toks) != 1 && !active {
-			return errors.New("window list takes no arguments")
-		}
-		if s.checkOnly {
-			return nil
-		}
-		wins, err := collectWindowMatches(s.ctx, s.pf.Windows(), windowListMatch(active), false)
-		if err != nil {
+	case "list", "active":
+		active, asJSON, err := scriptInventoryFlags("window "+toks[0], toks[1:])
+		if err != nil || s.checkOnly {
 			return err
 		}
-		return printWindowListPlain(s.out, wins)
-	case "active":
-		if len(toks) != 1 {
-			return errors.New("window active takes no arguments")
+		if toks[0] == "list" {
+			return printWindowInventory(s.ctx, s.pf.Windows(), s.out, active, asJSON)
 		}
-		if s.checkOnly {
-			return nil
+		if asJSON {
+			return printActiveWindowInfo(s.ctx, s.pf, s.out)
 		}
 		t, err := s.pf.Windows().WithContext(s.ctx).ActiveTitle()
 		if err != nil {
@@ -1723,15 +1732,27 @@ func (s *scriptRunner) writeScreenshot(out string, rect image.Rectangle, active,
 	return captureRegionPNG(s.ctx, s.pf, rect, out, s.out)
 }
 
+func scriptInventoryFlags(command string, args []string) (active, asJSON bool, err error) {
+	for _, arg := range args {
+		switch {
+		case arg == "--json" && !asJSON:
+			asJSON = true
+		case command == "window list" && arg == "--active" && !active:
+			active = true
+		default:
+			return false, false, fmt.Errorf("%s takes no arguments", command)
+		}
+	}
+	return active, asJSON, nil
+}
+
 func (s *scriptRunner) execOutput(toks []string) error {
 	if len(toks) == 0 || toks[0] != "list" {
 		return errors.New("unsupported output subcommand")
 	}
-	if len(toks) != 1 {
-		return errors.New("output list takes no arguments")
-	}
-	if s.checkOnly {
-		return nil
+	_, asJSON, err := scriptInventoryFlags("output list", toks[1:])
+	if err != nil || s.checkOnly {
+		return err
 	}
 	rows := contextutil.OutputListBuffer[output.Info](s.ctx)
 	if rows != nil {
@@ -1740,6 +1761,11 @@ func (s *scriptRunner) execOutput(toks []string) error {
 	wins, err := s.pf.Outputs().WithContext(s.ctx).List()
 	if err != nil {
 		return err
+	}
+	if asJSON {
+		// A changed inventory invalidates the previously formatted plain rows.
+		s.outputLines = s.outputLines[:0]
+		return writeOutputList(s.out, "json", wins)
 	}
 	if rows != nil && rows.Unchanged && len(s.outputLines) > 0 {
 		_, err = (completeCLIWriter{s.out}).Write(s.outputLines)
