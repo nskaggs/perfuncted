@@ -44,9 +44,20 @@ func findCaptureRect(cmd *cobra.Command, rect, imagePath string) (image.Rectangl
 }
 
 type colorSearch struct {
-	rect, until string
-	tolerance   int
-	timeout     time.Duration
+	rect, imagePath, until string
+	tolerance              int
+	timeout                time.Duration
+}
+
+func (q colorSearch) targetColor(target string) (color.RGBA, error) {
+	c, err := parseColor(target)
+	if err != nil {
+		return color.RGBA{}, err
+	}
+	if q.tolerance < 0 || q.tolerance > 255 {
+		return color.RGBA{}, fmt.Errorf("invalid --tolerance %d (want 0..255)", q.tolerance)
+	}
+	return c, nil
 }
 
 func (q colorSearch) run(ctx context.Context, openPF sessionOpener, out io.Writer, target string, script *scriptRunner) error {
@@ -54,12 +65,9 @@ func (q colorSearch) run(ctx context.Context, openPF sessionOpener, out io.Write
 	if err != nil {
 		return err
 	}
-	c, err := parseColor(target)
+	c, err := q.targetColor(target)
 	if err != nil {
 		return err
-	}
-	if q.tolerance < 0 || q.tolerance > 255 {
-		return fmt.Errorf("invalid --tolerance %d (want 0..255)", q.tolerance)
 	}
 	if script != nil && script.checkOnly {
 		return nil
@@ -87,6 +95,36 @@ func (q colorSearch) run(ctx context.Context, openPF sessionOpener, out io.Write
 	return writeCLIOutputContext(ctx, out, "%d,%d\n", pt.X, pt.Y)
 }
 
+func (q colorSearch) runImage(cmd *cobra.Command, target string, script *scriptRunner) error {
+	if q.imagePath == "" {
+		return fmt.Errorf("--image requires a PNG path")
+	}
+	c, err := q.targetColor(target)
+	if err != nil {
+		return err
+	}
+	if script != nil && script.checkOnly {
+		return nil
+	}
+	ctx := cmd.Context()
+	img, err := decodeFindSourcePNG(ctx, cmd.InOrStdin(), q.imagePath, "source PNG")
+	if err != nil {
+		return err
+	}
+	pt, err := find.FindColor(ctx, staticColorFrame{img}, image.Rectangle{}, c, q.tolerance)
+	if err != nil {
+		return err
+	}
+	return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "%d,%d\n", pt.X, pt.Y)
+}
+
+// staticColorFrame lets FindColor scan an already captured PNG.
+type staticColorFrame struct{ image.Image }
+
+func (f staticColorFrame) Grab(context.Context, image.Rectangle) (image.Image, error) {
+	return f.Image, nil
+}
+
 func (q colorSearch) find(ctx context.Context, pf *perfuncted.Session, r image.Rectangle, c color.RGBA) (image.Point, error) {
 	screen := pf.Screen()
 	if q.until == "" {
@@ -110,9 +148,20 @@ func findColorCmd(openPF sessionOpener, script *scriptRunner) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "color RRGGBB",
 		Short: "Find the first pixel matching a colour within tolerance",
-		Long:  "Find the first pixel matching a colour within tolerance. With --until present, wait for a match and print its coordinates. With --until absent, wait for no match and exit silently.",
-		Args:  cobra.ExactArgs(1),
+		Long: `Find the first pixel matching a colour within tolerance.
+Use --rect to search a live region or --image to search a PNG file.
+Use --image - to read one PNG from stdin to EOF outside scripts.
+PNG matches are x,y pixels from the top left of the image. For transparent
+pixels, RGB is compared after premultiplying by alpha.
+Live matches are desktop coordinates. With --until present, wait for a match.
+With --until absent, wait for no match and exit silently.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if script != nil {
+				if err := validateScriptFindSource(cmd, q.imagePath); err != nil {
+					return err
+				}
+			}
 			if cmd.Flags().Changed("until") && q.until != "present" && q.until != "absent" {
 				return fmt.Errorf("--until must be present or absent")
 			}
@@ -122,15 +171,17 @@ func findColorCmd(openPF sessionOpener, script *scriptRunner) *cobra.Command {
 			if q.timeout <= 0 {
 				return fmt.Errorf("--timeout must be positive")
 			}
+			if cmd.Flags().Changed("image") {
+				return q.runImage(cmd, args[0], script)
+			}
 			return q.run(cmd.Context(), openPF, cmd.OutOrStdout(), args[0], script)
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&q.rect, "rect", "", "search area x0,y0,x1,y1 (required)")
 	decimalIntVar(f, &q.tolerance, "tolerance", 0, "per-channel tolerance (0-255)")
 	f.StringVar(&q.until, "until", "", "wait for the color to be present or absent")
 	f.DurationVar(&q.timeout, "timeout", 5*time.Second, "maximum time to wait for --until")
-	_ = cmd.MarkFlagRequired("rect")
+	addFindSourceFlags(cmd, &q.rect, &q.imagePath)
 	return cmd
 }
 

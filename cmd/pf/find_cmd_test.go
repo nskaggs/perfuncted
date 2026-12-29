@@ -96,6 +96,45 @@ func TestFindColorRequiresAnExplicitSearchRegion(t *testing.T) {
 	}
 }
 
+func TestFindColorSavedPNG(t *testing.T) {
+	frame := image.NewGray(image.Rect(0, 0, 4, 2))
+	frame.SetGray(2, 1, color.Gray{Y: 254})
+	frame.SetGray(3, 1, color.Gray{Y: 255})
+	path := writeTemplatePNG(t, frame)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+		err  error
+	}{
+		{name: "file", args: []string{"ffffff", "--image", path}, want: "3,1\n"},
+		{name: "stdin with tolerance", args: []string{"ffffff", "--image", "-", "--tolerance", "1"}, want: "2,1\n"},
+		{name: "no match", args: []string{"ff0000", "--image", path}, err: find.ErrNotFound},
+		{name: "live region and PNG", args: []string{"ffffff", "--image", path, "--rect", "0,0,4,2"}},
+		{name: "live wait and PNG", args: []string{"ffffff", "--image", path, "--until", "present"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := findColorCmd(func(context.Context) (*perfuncted.Session, error) {
+				t.Fatal("finding a color in a PNG opened a desktop session")
+				return nil, nil
+			}, nil)
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			cmd.SetArgs(tc.args)
+			cmd.SetIn(bytes.NewReader(data))
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			err := cmd.ExecuteContext(t.Context())
+			if out.String() != tc.want || (err == nil) != (tc.want != "") || (tc.err != nil && !errors.Is(err, tc.err)) {
+				t.Fatalf("output %q, err %v, want %q and %v", out.String(), err, tc.want, tc.err)
+			}
+		})
+	}
+}
+
 // Invalid timing controls must fail before the desktop session opens.
 func TestFindCommandsRejectInvalidTimingBeforeScreenshot(t *testing.T) {
 	for _, tc := range []struct {

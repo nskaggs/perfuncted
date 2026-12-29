@@ -778,7 +778,7 @@ func TestScriptImageWait(t *testing.T) {
 	}
 }
 
-func TestScriptFindImageInSavedCapture(t *testing.T) {
+func TestScriptFindInSavedCapture(t *testing.T) {
 	frame := image.NewGray(image.Rect(0, 0, 4, 2))
 	frame.Pix[6] = 255
 	template := writeTemplatePNG(t, frame.SubImage(image.Rect(2, 1, 3, 2)))
@@ -788,11 +788,11 @@ func TestScriptFindImageInSavedCapture(t *testing.T) {
 	defer session.Close()
 	var out bytes.Buffer
 	runner := scriptRunner{ctx: t.Context(), out: &out, pf: session}
-	script := fmt.Sprintf("screenshot --rect 0,0,4,2 --out %q\nfind image %q --image %q --confidence 1\n", path, template, path)
+	script := fmt.Sprintf("screenshot --rect 0,0,4,2 --out %q\nfind image %q --image %q --confidence 1\nfind color ffffff --image %q\n", path, template, path, path)
 	if err := runner.run(strings.NewReader(script)); err != nil {
 		t.Fatal(err)
 	}
-	if want := "match x=2 y=1 width=1 height=1 confidence=1.000000 coordinates=image-pixels\n"; out.String() != want {
+	if want := "match x=2 y=1 width=1 height=1 confidence=1.000000 coordinates=image-pixels\n2,1\n"; out.String() != want {
 		t.Fatalf("output = %q, want %q", out.String(), want)
 	}
 }
@@ -1597,6 +1597,8 @@ type --stdin
 		"find color ef1234 --rect 0,0,8,8 --until unknown",
 		"find color ef1234 --rect 0,0,8,8 --timeout 1s",
 		"find color ef1234 --until absent",
+		"find color ef1234 --image -",
+		"find color ef1234 --image saved.png --until absent",
 		"find text Ready --provider tesseract --image capture.png --until present",
 		"find text --extract --provider tesseract --image -",
 		"find text --extract --provider tesseract --image=",
