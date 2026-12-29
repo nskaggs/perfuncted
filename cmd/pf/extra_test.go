@@ -587,6 +587,10 @@ func TestScriptHashSavedPNG(t *testing.T) {
 
 func TestScriptVisualCommandsValidateBeforeDesktop(t *testing.T) {
 	for _, tc := range []struct{ line, want string }{
+		{"screenshot --rect bad", "--rect must be"},
+		{"screenshot --active --rect 0,0,2,2", "cannot be combined"},
+		{"screenshot --out --active", "--out requires a value"},
+		{"screenshot --background", "prior window select"},
 		{"find color invalid --rect 0,0,5,5", "6-digit hex"},
 		{"find image '" + filepath.Join(t.TempDir(), "missing.png") + "' --rect 0,0,5,5", "open template PNG"},
 		{"find text hello --provider invalid --rect 0,0,5,5", "unsupported OCR provider"},

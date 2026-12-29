@@ -1035,7 +1035,7 @@ func (s *scriptRunner) exec(lineNo int, toks []string) error {
 		return nil
 	}
 	switch toks[0] {
-	case "find", "screen", "wait", "window", "output":
+	case "find", "screen", "screenshot", "wait", "window", "output":
 		// Read commands validate their arguments before opening the session.
 	default:
 		if _, err := s.session(s.ctx); err != nil {
@@ -1843,7 +1843,7 @@ func (s *scriptRunner) validateScreenshotTarget(rect image.Rectangle, active, ba
 	if background && !rect.Empty() {
 		return errors.New("--rect cannot be combined with --background")
 	}
-	if s.checkOnly && background && !active {
+	if background && !active && s.selectedWindow == nil {
 		return s.checkTarget(screenWindowSelector{})
 	}
 	return nil
@@ -1854,6 +1854,9 @@ func (s *scriptRunner) writeScreenshot(out string, rect image.Rectangle, active,
 		if err := refuseBinaryTerminal(s.out); err != nil {
 			return err
 		}
+	}
+	if _, err := s.session(s.ctx); err != nil {
+		return err
 	}
 	screen := s.pf.Screen().WithContext(s.ctx)
 	if active || background {
