@@ -402,12 +402,15 @@ func screenCmd(
 		windowOpen = optionalOpeners[1]
 	}
 
-	var checksumRectFlag string
+	var checksumRectFlag, checksumImage string
 	var checksumWindow monitorWindowFlags
 	checksum := &cobra.Command{
 		Use:   "hash",
-		Short: "Print the CRC32 pixel hash of the desktop, a region, or a window",
+		Short: "Print the CRC32 pixel hash of the desktop, a window, or a PNG",
 		Long: `Print the CRC32 pixel hash of the whole desktop by default.
+
+Use --image FILE to hash a saved PNG without desktop access, or --image -
+to read one complete PNG from stdin. With --image, --rect selects image pixels.
 
 pf wait hash, pf wait change and pf wait stable default to --rect 0,0,100,100.
 To compare hashes, pass the same --rect to both commands. To track changes
@@ -419,14 +422,22 @@ in one window, use the same --id with pf screen hash and pf wait change.`,
 				return err
 			}
 			if hasWindow {
+				if cmd.Flags().Changed("image") {
+					return fmt.Errorf("--image cannot be combined with a window selector")
+				}
 				return writeWindowHash(cmd.Context(), cmd.OutOrStdout(), windowOpen, selector, windowHash)
 			}
-			var r image.Rectangle
-			if cmd.Flags().Changed("rect") {
-				r, err = parseRect(checksumRectFlag)
-				if err != nil {
-					return err
+			r, err := findCaptureRect(cmd, checksumRectFlag, checksumImage)
+			if err != nil {
+				return err
+			}
+			if checksumImage != "" {
+				ctx := cmd.Context()
+				img, decodeErr := decodeFindRegion(ctx, cmd.InOrStdin(), checksumImage, "source PNG", r)
+				if decodeErr != nil {
+					return decodeErr
 				}
+				return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "0x%08x\n", find.PixelHash(img, nil))
 			}
 			ctx := contextutil.WithScreenHashStartup(cmd.Context(), r)
 			pf, err := openPF(ctx)
@@ -441,7 +452,8 @@ in one window, use the same --id with pf screen hash and pf wait change.`,
 			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
 		},
 	}
-	checksum.Flags().StringVar(&checksumRectFlag, "rect", "", "x0,y0,x1,y1")
+	checksum.Flags().StringVar(&checksumRectFlag, "rect", "", "x0,y0,x1,y1 (image pixels with --image)")
+	checksum.Flags().StringVar(&checksumImage, "image", "", "hash a PNG file or one PNG from stdin (-)")
 	checksumWindow.bind(checksum)
 
 	cmd.AddCommand(checksum, pixelsCmd(openPF))

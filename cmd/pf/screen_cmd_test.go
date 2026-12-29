@@ -357,6 +357,51 @@ func TestScreenPollTimerStopDrainAllowsSafeReuse(t *testing.T) {
 	}
 }
 
+func TestScreenHashSavedPNG(t *testing.T) {
+	frame := image.NewNRGBA(image.Rect(0, 0, 4, 2))
+	frame.SetNRGBA(2, 1, color.NRGBA{R: 204, G: 90, B: 30, A: 128})
+	frame.SetNRGBA(3, 1, color.NRGBA{G: 255, A: 255})
+	path := writeTemplatePNG(t, frame)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want image.Image
+	}{
+		{"file", []string{"--image", path}, frame},
+		{"stdin crop", []string{"--image", "-", "--rect", "2,1,4,2"}, frame.SubImage(image.Rect(2, 1, 4, 2))},
+		{"outside image", []string{"--image", path, "--rect", "0,0,5,2"}, nil},
+		{"window selector", []string{"--image", path, "--active"}, nil},
+		{"missing path", []string{"--image="}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := screenCmd(func(context.Context) (*perfuncted.Session, error) {
+				t.Fatal("hashing a PNG opened a desktop session")
+				return nil, nil
+			})
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			cmd.SetArgs(append([]string{"hash"}, tc.args...))
+			cmd.SetIn(bytes.NewReader(data))
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			err := cmd.ExecuteContext(t.Context())
+			if tc.want == nil {
+				if err == nil || out.Len() != 0 {
+					t.Fatalf("invalid hash request: output %q, error %v", out.String(), err)
+				}
+				return
+			}
+			want := fmt.Sprintf("0x%08x\n", find.PixelHash(tc.want, nil))
+			if err != nil || out.String() != want {
+				t.Fatalf("output %q, error %v, want %q", out.String(), err, want)
+			}
+		})
+	}
+}
+
 // A malformed local flag must never trigger desktop authorization, including
 // a portal consent prompt or a compositor-backed capture session.
 func TestScreenInvalidLocalArgumentsNeverOpenDesktopSession(t *testing.T) {
