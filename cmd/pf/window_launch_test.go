@@ -403,6 +403,64 @@ func TestWindowLaunchStabilizesNewWindow(t *testing.T) {
 	}
 }
 
+func TestWindowLaunchSplashClosesDuringConfirmation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		manager := &launchTestManager{}
+		session := pftest.New(nil, nil, manager, nil)
+		defer session.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		starts := 0
+		var replaced time.Time
+		start := func(context.Context, []string, []string) (launchedWindowProcess, error) {
+			starts++
+			manager.windows = []window.Info{{NativeID: "splash", PID: 1234}}
+			manager.beforeInfo = func() {
+				manager.beforeInfo = nil
+				replaced = time.Now()
+				manager.windows = []window.Info{
+					{NativeID: "other", Class: "editor", PID: 4321},
+					{NativeID: "unknown", Class: "editor"},
+					{NativeID: "main", PID: 1234},
+				}
+			}
+			return launchedWindowProcess{pid: 1234}, nil
+		}
+		opts := windowLaunchOptions{position: true, x: 10, y: 20}
+		got, err := launchWindow(ctx, session, []string{"editor"}, opts, start)
+		if err != nil || got.ID != "main" || starts != 1 || !slices.Equal(manager.calls, []string{"move:main"}) {
+			t.Fatalf("result=%+v err=%v starts=%d actions=%v", got, err, starts, manager.calls)
+		}
+		if time.Since(replaced) < launchStabilization {
+			t.Fatal("main window did not receive its own stabilization interval")
+		}
+	})
+}
+
+func TestWindowLaunchVanishedSplashDoesNotAllowForwarding(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		manager := &launchTestManager{}
+		session := pftest.New(nil, nil, manager, nil)
+		defer session.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		start := func(context.Context, []string, []string) (launchedWindowProcess, error) {
+			manager.windows = []window.Info{{NativeID: "splash", PID: 1234}}
+			manager.beforeInfo = func() {
+				manager.beforeInfo = nil
+				manager.windows = []window.Info{{NativeID: "other", Class: "editor", PID: 4321}}
+				done <- nil
+			}
+			return launchedWindowProcess{pid: 1234, done: done}, nil
+		}
+		got, err := launchWindow(ctx, session, []string{"editor"}, windowLaunchOptions{activate: true}, start)
+		if !errors.Is(err, window.ErrWindowNotFound) || got.ID != "" || len(manager.calls) != 0 {
+			t.Fatalf("unexpected forwarding after splash closed: %+v %v %v", got, err, manager.calls)
+		}
+	})
+}
+
 func TestWindowLaunchRechecksSelector(t *testing.T) {
 	manager := &launchTestManager{}
 	session := pftest.New(nil, nil, manager, nil)

@@ -396,6 +396,13 @@ func (c *launchCandidate) checkLauncher(selection *launchSelection, done *<-chan
 // discovery rather than trusting the old observation.
 func (c *launchCandidate) confirm(ctx context.Context, target *perfuncted.Window, selection *launchSelection, done *<-chan error) (*perfuncted.Window, error) {
 	fresh, err := target.WithContext(ctx).Info() //nolint:contextcheck // Context is bound by the scoped API.
+	if errors.Is(err, window.ErrWindowNotFound) && selection.usesPID() && int(c.identity.PID) == selection.pid {
+		// A splash may close between the final list and this read. Only
+		// restart discovery for the same process, before any window action.
+		selection.requirePID = true
+		*c = launchCandidate{}
+		return nil, nil
+	}
 	if err != nil {
 		return target, err
 	}
@@ -428,6 +435,9 @@ func (s *launchSelection) launcherExited(err error) error {
 	if err != nil {
 		return fmt.Errorf("launcher exited: %w", err)
 	}
+	if s.requirePID {
+		return window.ErrWindowNotFound
+	}
 	return nil
 }
 
@@ -438,6 +448,7 @@ type launchSelection struct {
 	match      window.Match
 	executable string
 	pid        int
+	requirePID bool
 }
 
 func (s launchSelection) usesPID() bool {
@@ -448,7 +459,7 @@ func (s launchSelection) matches(info window.Info) bool {
 	if hasLaunchIdentitySelector(s.match) {
 		return s.match.Matches(info)
 	}
-	if s.pid > 0 && info.PID > 0 {
+	if s.pid > 0 && (info.PID > 0 || s.requirePID) {
 		return int(info.PID) == s.pid
 	}
 	return launchAppNameMatches(s.executable, info.AppID) || launchAppNameMatches(s.executable, info.Class)
