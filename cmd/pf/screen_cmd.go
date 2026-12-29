@@ -328,7 +328,7 @@ func writeWindowHashFromSession(ctx context.Context, out io.Writer, pf *perfunct
 	if err != nil {
 		return err
 	}
-	return writeCLIOutput(out, "0x%08x\n", h)
+	return writeCLIOutputContext(ctx, out, "0x%08x\n", h)
 }
 
 func (s windowHashSource) Grab(ctx context.Context, _ image.Rectangle) (image.Image, error) {
@@ -1166,7 +1166,7 @@ Neither predicate requires every pixel to match.`,
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", find.PixelHash(img, nil))
+			return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "0x%08x\n", find.PixelHash(img, nil))
 		},
 	}
 	waitForFn.Flags().StringVar(&waitFnRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
@@ -1229,7 +1229,7 @@ uses a no-op action so it still works as a pure readiness probe.`,
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
+			return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "0x%08x\n", h)
 		},
 	}
 	waitForSettle.Flags().StringVar(&settleRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")

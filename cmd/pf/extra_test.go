@@ -1713,6 +1713,31 @@ func TestScriptWaitStableTimeoutStopsFollowingLine(t *testing.T) {
 	})
 }
 
+func TestScriptWaitTimeoutInterruptsBlockedOutput(t *testing.T) {
+	frame := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	initial := find.PixelHash(frame, nil) ^ 1
+	in := &pftest.Inputter{}
+	pf := pftest.New(&pftest.Screenshotter{Frames: []image.Image{frame}}, in, nil, nil)
+	defer pf.Close()
+	r, w, _ := fullOutputPipe(t)
+	runner := &scriptRunner{ctx: t.Context(), pf: pf, out: w}
+	script := fmt.Sprintf("wait change --rect 0,0,8,8 --initial %d --timeout 250ms\ntype premature\n", initial)
+	result := make(chan error, 1)
+	go func() { result <- runner.run(strings.NewReader(script)) }()
+	select {
+	case err := <-result:
+		if !errors.Is(err, os.ErrDeadlineExceeded) || !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), "script line 1: ") {
+			t.Fatalf("want line-scoped output deadline, got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		_ = r.Close()
+		t.Fatal("wait timeout did not interrupt output", <-result)
+	}
+	if len(in.Calls) != 0 {
+		t.Fatalf("script continued after the output deadline: %v", in.Calls)
+	}
+}
+
 func TestPointerStepErrorsIdentifyScriptLines(t *testing.T) {
 	steps, _ := parsePlainPointerSteps([]byte("move --x 1 --y 2\nmove --x 3 --y 4\ncursor\n"))
 	failure := errors.New("pointer failure")

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/input"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 )
@@ -62,6 +64,18 @@ func writeCLILine(out io.Writer, line []byte) error {
 func writeCLIOutput(w io.Writer, format string, args ...any) error {
 	_, err := fmt.Fprintf(completeCLIWriter{w}, format, args...)
 	return err
+}
+
+func writeCLIOutputContext(ctx context.Context, out io.Writer, format string, args ...any) error {
+	out, closeOutput, err := cancellableOutput(ctx, out)
+	if err != nil {
+		return err
+	}
+	defer closeOutput()
+	if err := writeCLIOutput(out, format, args...); err != nil {
+		return errors.Join(err, contextutil.ErrorWithCause(ctx))
+	}
+	return nil
 }
 
 // Diagnostics can be written after cancellation. Bound each pipe write

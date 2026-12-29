@@ -112,7 +112,7 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
+			return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "0x%08x\n", h)
 		},
 	}
 	waitFor.Flags().StringVar(&waitForRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1 matching the region used by pf screen hash")
@@ -148,7 +148,7 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "match %v -> 0x%08x\n", res.Rect, res.Hash)
+			return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "match %v -> 0x%08x\n", res.Rect, res.Hash)
 		},
 	}
 	scanFor.Flags().StringVar(&scanForPollFlag, "poll", "50ms", "poll interval")
@@ -200,7 +200,7 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
+			return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "0x%08x\n", h)
 		},
 	}
 	waitForVisibleChange.Flags().StringVar(&vfRect, "rect", "0,0,100,100", "x0,y0,x1,y1")
@@ -283,7 +283,7 @@ func waitChangeCmd(openPF, windowOpen sessionOpener, script *scriptRunner) *cobr
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
+			return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "0x%08x\n", h)
 		},
 	}
 	cmd.Flags().StringVar(&rectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
@@ -375,7 +375,7 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 			if err != nil {
 				return err
 			}
-			return writeCLIOutput(cmd.OutOrStdout(), "0x%08x\n", h)
+			return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "0x%08x\n", h)
 		},
 	}
 	cmd.Flags().StringVar(&initialFlag, "initial", "", "hash of the same region or window (decimal or 0xhex)")
