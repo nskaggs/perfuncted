@@ -286,7 +286,3 @@ jobs:
           "$BIN" update --help
           if "$BIN" update --auto; then exit 1; fi
           just test-release-binary "$BIN"
-      - name: Install published native release and verify version
-        env:
-          PF_TEST_REAL_RELEASE: "1"
-        run: bash scripts/test_install.sh

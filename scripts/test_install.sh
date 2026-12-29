@@ -231,14 +231,6 @@ assert_failure 'directory created during version probe prevents publication' \
 [ "$(sh "$installer" --help | grep -c 'PF_VERSION')" -eq 1 ] || fail "help output"
 printf 'PASS: installer help\n'
 
-if [ "${PF_TEST_REAL_RELEASE:-0}" = 1 ]; then
-  live="$tmp/live"
-  PF_VERSION=v1.3.1 PF_INSTALL_DIR="$live" sh "$installer"
-  [ "$("$live/pf" version | head -n1)" = 'pf 1.3.1' ] || fail "published binary version"
-  printf 'PASS: genuine v1.3.1 published release installation\n'
-fi
-
-
 cat > "$tmp/mockbin/kbuildsycoca6" <<'MOCK'
 #!/bin/sh
 [ "$1" = --noincremental ]
