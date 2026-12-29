@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -77,7 +78,7 @@ func TestLatestCommand(t *testing.T) {
 	err = writeLatest(ctx, w, func(context.Context) (perfuncted.LatestFrame, error) {
 		return perfuncted.LatestFrame{}, context.Canceled
 	}, false)
-	if err != nil || time.Since(start) > time.Second {
+	if !errors.Is(err, context.Canceled) || time.Since(start) > time.Second {
 		t.Fatal(err)
 	}
 }
@@ -97,7 +98,7 @@ func TestLatestExpiryDuringPNG(t *testing.T) {
 		err := writeLatest(ctx, &out, func(context.Context) (perfuncted.LatestFrame, error) {
 			return perfuncted.LatestFrame{Capture: screen.Capture{Image: slowPixel{image.NewRGBA(image.Rect(0, 0, 1, 1))}}}, nil
 		}, true)
-		if err != nil || out.String() != "{\"reason\":\"context deadline exceeded\"}\n" {
+		if !errors.Is(err, context.DeadlineExceeded) || out.Len() != 0 {
 			t.Fatal(err, out.String())
 		}
 	})
@@ -197,10 +198,76 @@ func (b *previewBackend) Close() error {
 	return b.closeErr
 }
 
-type singlePreview struct{ closingPreview }
+type singlePreview struct {
+	closingPreview
+	frame image.Image
+}
 
-func (singlePreview) Capture(context.Context) (screen.Capture, error) {
-	return screen.Capture{Image: image.NewRGBA(image.Rect(0, 0, 4, 3))}, nil
+func (s singlePreview) Capture(context.Context) (screen.Capture, error) {
+	frame := s.frame
+	if frame == nil {
+		frame = image.NewRGBA(image.Rect(0, 0, 4, 3))
+	}
+	return screen.Capture{Image: frame}, nil
+}
+
+type observedFrame struct {
+	image.Image
+	onBounds func()
+}
+
+func (f observedFrame) Bounds() image.Rectangle {
+	f.onBounds()
+	return f.Image.Bounds()
+}
+
+func TestLatestCancellationInterruptsFrameOutput(t *testing.T) {
+	t.Setenv("SWAYSOCK", "fixture")
+	t.Setenv("WAYLAND_DISPLAY", "fixture")
+	t.Setenv("WAYLAND_SOCKET", "")
+	r, w, size := fullOutputPipe(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	frameReady := make(chan struct{})
+	frame := observedFrame{image.NewRGBA(image.Rect(0, 0, 4, 3)), sync.OnceFunc(func() { close(frameReady) })}
+	start := func(context.Context) (*perfuncted.Session, error) {
+		backend := &previewBackend{StreamOpener: func(context.Context, capture.StreamTarget) (capture.StreamSource[screen.Capture], error) {
+			return singlePreview{frame: frame}, nil
+		}}
+		info := window.Info{ID: 5, NativeID: "5", Backend: "sway", SessionID: "session", SwayToplevel: "scene"}
+		return pftest.New(backend, nil, &pftest.Manager{Lists: [][]window.Info{{info}}}, nil), nil
+	}
+	cmd := latestCmd(nil, start, nil)
+	cmd.SetOut(w)
+	cmd.SetArgs([]string{"--id", "5"})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	result := make(chan error, 1)
+	go func() { result <- cmd.ExecuteContext(ctx) }()
+	select {
+	case <-frameReady:
+		cancel()
+	case err := <-result:
+		t.Fatalf("stopped before writing a frame: %v", err)
+	case <-time.After(3 * time.Second):
+		cancel()
+		_ = r.Close()
+		t.Fatal("no frame became available", <-result)
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("frame write: %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		_ = r.Close()
+		t.Fatal("cancellation did not interrupt the frame write", <-result)
+	}
+	if _, err := io.CopyN(io.Discard, r, int64(size)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("x")); err != nil {
+		t.Fatal("caller pipe changed", err)
+	}
 }
 
 func TestLatestOncePNG(t *testing.T) {

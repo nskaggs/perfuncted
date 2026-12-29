@@ -81,7 +81,7 @@ func (w diagnosticWriter) Write(data []byte) (int, error) {
 		return w.out.Write(data)
 	}
 	defer pipe.Close()
-	return deadlinePipe{pipe}.Write(data)
+	return deadlinePipe{file: pipe}.Write(data)
 }
 
 // An inherited pipe can remain writable when procfs cannot reopen it.

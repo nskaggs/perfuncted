@@ -49,6 +49,7 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 				defer cancel()
 			}
 			out := cmd.OutOrStdout()
+			endOut := out
 			pipe, err := openOutputPipe(out)
 			if err != nil {
 				return err
@@ -66,7 +67,8 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 						stop(&retErr)
 					}
 				}()
-				out = deadlinePipe{pipe}
+				out = deadlinePipe{file: pipe, ctx: outputCtx}
+				endOut = deadlinePipe{file: pipe}
 			}
 			start := open
 			switch {
@@ -77,12 +79,12 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 			}
 			session, err := start(ctx)
 			if err != nil {
-				return latestEnd(ctx, out, err, once)
+				return latestEnd(ctx, endOut, err, once)
 			}
 			defer func() { retErr = errors.Join(retErr, session.Close()) }()
 			stream, err := openLatestStream(session.WithContext(ctx), name, id, portal, active, focusedOutput)
 			if err != nil {
-				return latestEnd(ctx, out, err, once)
+				return latestEnd(ctx, endOut, err, once)
 			}
 			if once {
 				// The frame owns its pixels. End sharing before encoding. Once
@@ -99,7 +101,7 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 				return writeLatestFrame(outputCtx, out, frame, pixels, pngPath)
 			}
 			defer func() { retErr = errors.Join(retErr, stream.Close()) }()
-			return writeLatest(ctx, out, stream.Next, pixels)
+			return latestEnd(ctx, endOut, writeLatest(ctx, out, stream.Next, pixels), false)
 		}}
 	cmd.Flags().StringVar(&portal, "portal", "", "Ask the desktop chooser to share one monitor or window")
 	cmd.Flags().StringVar(&name, "name", "", "Exact compositor output name")
@@ -196,11 +198,11 @@ func writeLatest(ctx context.Context, out io.Writer, next func(context.Context) 
 	for {
 		frame, err := next(ctx)
 		if err != nil {
-			return latestEnd(ctx, out, err, false)
+			return err
 		}
 		record, err := describeLatest(ctx, frame, buf)
 		if err != nil {
-			return latestEnd(ctx, out, err, false)
+			return err
 		}
 		if err := enc.Encode(record); err != nil {
 			return err
@@ -275,11 +277,26 @@ func latestEnd(ctx context.Context, out io.Writer, err error, once bool) error {
 	return newCLIJSONEncoder(out).Encode(map[string]string{"reason": ctx.Err().Error()})
 }
 
-type deadlinePipe struct{ file *os.File }
+type deadlinePipe struct {
+	file *os.File
+	ctx  context.Context //nolint:containedctx // Lifetime of frame output. Final status uses only the write deadline.
+}
 
 func (p deadlinePipe) Write(data []byte) (int, error) {
 	if err := p.file.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
 		return 0, err
+	}
+	if p.ctx != nil {
+		done := make(chan struct{})
+		stop := context.AfterFunc(p.ctx, func() {
+			_ = p.file.SetWriteDeadline(time.Now())
+			close(done)
+		})
+		defer func() {
+			if !stop() {
+				<-done
+			}
+		}()
 	}
 	return p.file.Write(data)
 }
