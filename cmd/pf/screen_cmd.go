@@ -957,24 +957,21 @@ func writeRegionScreenshot(ctx context.Context, cmd *cobra.Command, pf *perfunct
 
 func captureRegionPNG(ctx context.Context, pf *perfuncted.Session, rect image.Rectangle, out string, stdout io.Writer) error {
 	bundle := pf.Screen().WithContext(ctx)
+	if out != "-" {
+		return bundle.CaptureRegion(rect, out) //nolint:contextcheck // The screen bundle already carries ctx.
+	}
 	if !rect.Empty() && swayScreenshotTarget(pf) {
 		frame, err := bundle.Capture(rect) //nolint:contextcheck // The screen bundle already carries ctx.
 		if err != nil {
 			return err
 		}
-		if out == "-" {
-			return writeScreenshotPNG(ctx, stdout, frame.Image)
-		}
-		return captureutil.WritePNG(ctx, out, frame.Image, nil)
+		return writeScreenshotPNG(ctx, stdout, frame.Image)
 	}
-	if out == "-" {
-		img, err := bundle.Grab(rect) //nolint:contextcheck // The screen bundle already carries ctx.
-		if err != nil {
-			return err
-		}
-		return writeScreenshotPNG(ctx, stdout, img)
+	img, err := bundle.Grab(rect) //nolint:contextcheck // The screen bundle already carries ctx.
+	if err != nil {
+		return err
 	}
-	return bundle.CaptureRegion(rect, out) //nolint:contextcheck // The screen bundle already carries ctx.
+	return writeScreenshotPNG(ctx, stdout, img)
 }
 
 func swayScreenshotTarget(pf *perfuncted.Session) bool {

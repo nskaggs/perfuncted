@@ -149,6 +149,42 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 			t.Fatalf("secondary output PNG via %v: %+v, %v", args, cfg, err)
 		}
 	}
+	savedPath := filepath.Join(t.TempDir(), "region.png")
+	bundle := session.Screen().WithContext(ctx)
+	checkSavedRegion := func() []byte {
+		t.Helper()
+		data, err := os.ReadFile(savedPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if img.Bounds().Size() != image.Pt(20, 20) || color.RGBAModel.Convert(img.At(5, 5)) != (color.RGBA{R: 0xab, G: 0xcd, B: 0xef, A: 0xff}) {
+			t.Fatalf("saved capture has bounds %v and pixel %v", img.Bounds(), img.At(5, 5))
+		}
+		return data
+	}
+	if err := bundle.CaptureRegion(image.Rect(390, 22, 410, 42), savedPath); err != nil {
+		t.Fatal(err)
+	}
+	saved := checkSavedRegion()
+	if err := bundle.CaptureRegion(image.Rect(370, 22, 390, 42), savedPath); !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
+		t.Fatalf("cross-output PNG: %v", err)
+	}
+	if after, err := os.ReadFile(savedPath); err != nil || !bytes.Equal(after, saved) {
+		t.Fatalf("refused PNG changed the previous file: %v", err)
+	}
+	for _, args := range [][]string{{"screenshot", "--rect", secondary, "--out", savedPath}, {"run", "-"}} {
+		if err := os.Remove(savedPath); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := screenshot(args, fmt.Sprintf("screenshot --rect %s --out %q\n", secondary, savedPath)); err != nil {
+			t.Fatalf("save secondary screenshot via %v: %v", args, err)
+		}
+		checkSavedRegion()
+	}
 	for _, region := range []string{"-64,18,-54,29", secondary} {
 		output, err := screenshot([]string{"screenshot", "--rect", region, "--out", "-"}, "")
 		if err != nil {

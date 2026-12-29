@@ -170,6 +170,13 @@ func (s *state) CaptureRegion(
 ) error {
 	ctx = contextutil.Default(ctx)
 	s.traceAction(ctx, "capture-region rect=%s path=%q", rect, path)
+	if _, mapped := s.backend.(*screen.WlrScreencopyBackend); mapped && !rect.Empty() {
+		frame, err := s.Capture(ctx, rect)
+		if err != nil {
+			return err
+		}
+		return s.savePNG(ctx, frame.Image, path)
+	}
 	img, err := s.grab(ctx, rect, false)
 	if err != nil {
 		return err
