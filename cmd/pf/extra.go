@@ -233,7 +233,7 @@ backend support or separate stdin payloads. Execution still runs line by line.
   a11y wait --app APP --role ROLE --name NAME --until STATE --timeout DURATION
   a11y action [ACTION] --app APP --role ROLE --name NAME [verification options as in pf a11y action --help]
   a11y fill TEXT --app APP --role ROLE --name NAME [verification options as in pf a11y fill --help]
-  screen hash [--rect X0,Y0,X1,Y1]
+  screen hash [--image PNG] [--rect X0,Y0,X1,Y1]
   screenshot [--active | --rect X0,Y0,X1,Y1] [--out PATH]
   screenshot --background [--active] [--out PATH]
   output list [--json]
@@ -973,7 +973,7 @@ func (s *scriptRunner) exec(lineNo int, toks []string) error {
 	if len(toks) == 0 {
 		return nil
 	}
-	if toks[0] != "find" {
+	if toks[0] != "find" && toks[0] != "screen" {
 		if err := s.ensureSession(); err != nil {
 			return scriptLineError(lineNo, err)
 		}
@@ -1667,13 +1667,22 @@ func (s *scriptRunner) execScreen(toks []string) error {
 	switch toks[0] {
 	case "hash":
 		var rect image.Rectangle
+		var path string
 		for i := 1; i < len(toks); i++ {
-			if toks[i] != "--rect" {
-				return fmt.Errorf("unknown screen hash option %q", toks[i])
+			flag := toks[i]
+			if flag != "--rect" && flag != "--image" {
+				return fmt.Errorf("unknown screen hash option %q", flag)
 			}
 			i++
 			if i >= len(toks) {
-				return fmt.Errorf("--rect requires a value")
+				return fmt.Errorf("%s requires a value", flag)
+			}
+			if flag == "--image" {
+				path = toks[i]
+				if path == "" || path == "-" {
+					return errors.New("--image requires a PNG file in scripts")
+				}
+				continue
 			}
 			parsed, err := parseRect(toks[i])
 			if err != nil {
@@ -1683,6 +1692,12 @@ func (s *scriptRunner) execScreen(toks []string) error {
 		}
 		if s.checkOnly {
 			return nil
+		}
+		if path != "" {
+			return writePNGHash(s.ctx, nil, s.out, path, rect)
+		}
+		if err := s.ensureSession(); err != nil {
+			return err
 		}
 		h, err := s.pf.Screen().WithContext(s.ctx).GrabRegionHash(rect)
 		if err != nil {

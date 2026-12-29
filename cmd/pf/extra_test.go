@@ -563,6 +563,27 @@ func TestOpenScriptFileResolvesSymlinkBeforeParent(t *testing.T) {
 	}
 }
 
+func TestScriptHashSavedPNG(t *testing.T) {
+	frame := image.NewGray(image.Rect(0, 0, 4, 3))
+	frame.Pix[6] = 255
+	path := writeTemplatePNG(t, frame)
+	var out bytes.Buffer
+	s := scriptRunner{ctx: t.Context(), out: &out, openPF: func(context.Context) (*perfuncted.Session, error) {
+		t.Fatal("saved PNG hash opened a desktop")
+		return nil, nil
+	}}
+	script := fmt.Sprintf("screen hash --image '%s'\nscreen hash --rect 1,1,3,3 --image '%s'\n", path, path)
+	want := fmt.Sprintf("0x%08x\n0x%08x\n", find.PixelHash(frame, nil), find.PixelHash(frame.SubImage(image.Rect(1, 1, 3, 3)), nil))
+	if err := s.run(strings.NewReader(script)); err != nil || out.String() != want {
+		t.Fatalf("hashes = %q, error %v, want %q", out.String(), err, want)
+	}
+	for _, opt := range []string{"--image", "--image ''", "--image -", "--image missing.png --active"} {
+		if err := s.run(strings.NewReader("screen hash " + opt)); err == nil {
+			t.Fatalf("accepted %s", opt)
+		}
+	}
+}
+
 func TestRunSavedImageBeforeDesktop(t *testing.T) {
 	path := writeTemplatePNG(t, image.NewGray(image.Rect(0, 0, 2, 2)))
 	search := "find color 000000 --image '" + path + "'\n"
@@ -1672,6 +1693,7 @@ func TestRunCheck(t *testing.T) {
 		return cmd.ExecuteContext(t.Context())
 	}
 	script := `find image 'missing template.png' alternative.png --rect 0,0,32,32 --until present
+screen hash --image 'missing source.png' --rect 0,0,2,2
 find color ef1234 --rect 0,0,8,8 --until absent --timeout 1s
 find image 'missing template.png' --image 'missing capture.png' --rect 0,0,32,32
 find text 'Ready for review' --provider tesseract --rect 0,0,400,200 --until present

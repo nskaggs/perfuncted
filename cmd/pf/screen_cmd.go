@@ -26,6 +26,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func writePNGHash(ctx context.Context, in io.Reader, out io.Writer, path string, rect image.Rectangle) error {
+	img, err := decodeFindRegion(ctx, in, path, "source PNG", rect)
+	if err != nil {
+		return err
+	}
+	return writeCLIOutputContext(ctx, out, "0x%08x\n", find.PixelHash(img, nil))
+}
+
 // singleOutputPhysicalResolution uses already-authoritative output metadata
 // instead of requesting permission to capture private screen pixels. Multiple
 // displays are intentionally left to the established screen backend because
@@ -446,12 +454,7 @@ in one window, use the same --id with pf screen hash and pf wait change.`,
 				return err
 			}
 			if checksumImage != "" {
-				ctx := cmd.Context()
-				img, decodeErr := decodeFindRegion(ctx, cmd.InOrStdin(), checksumImage, "source PNG", r)
-				if decodeErr != nil {
-					return decodeErr
-				}
-				return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "0x%08x\n", find.PixelHash(img, nil))
+				return writePNGHash(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), checksumImage, r)
 			}
 			ctx := contextutil.WithScreenHashStartup(cmd.Context(), r)
 			pf, err := openPF(ctx)
