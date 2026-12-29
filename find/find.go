@@ -1214,13 +1214,14 @@ func pixelFoundInBounds(ctx context.Context, img image.Image, scanBounds, rect i
 		return scanPackedPixels(ctx, nrgba.Pix, nrgba.Rect, scanBounds, nrgba.Stride, pointOrigin, target, tolerance, true)
 	}
 
-	// Slow path: generic image via At() + colour model conversion.
+	// Read premultiplied channels directly to avoid boxing an 8-bit colour.
 	for y := scanBounds.Min.Y; y < scanBounds.Max.Y; y++ {
 		for x := scanBounds.Min.X; x < scanBounds.Max.X; x++ {
 			if pixelScanCanceled(ctx, x-scanBounds.Min.X) {
 				return image.Point{}, false
 			}
-			c := color.RGBAModel.Convert(img.At(x, y)).(color.RGBA) //nolint:errcheck // color.RGBAModel.Convert always returns color.RGBA
+			r, g, b, _ := img.At(x, y).RGBA()
+			c := color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8)}
 			if colorClose(c, target, tolerance) {
 				return image.Pt(pointOrigin.X+(x-scanBounds.Min.X), pointOrigin.Y+(y-scanBounds.Min.Y)), true
 			}
