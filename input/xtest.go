@@ -480,8 +480,26 @@ func (b *XTestBackend) ensureKeymap() (map[xproto.Keysym]keycodeLevel, error) {
 		}
 		m[s] = candidate
 	}
+	addLegacyCharacterAliases(m, km.Keysyms)
 	b.keymap = m
 	return m, nil
+}
+
+func addLegacyCharacterAliases(mapping map[xproto.Keysym]keycodeLevel, symbols []xproto.Keysym) {
+	// Keep the server's original keysyms and also allow literal Unicode
+	// lookups for characters exposed by a legacy keysym. On equal levels,
+	// prefer the server's explicit Unicode mapping when it has one.
+	for _, sym := range symbols {
+		ch, ok := legacyX11Characters[sym]
+		if !ok {
+			continue
+		}
+		unicodeSym := literalKeysym(ch)
+		candidate := mapping[sym]
+		if existing, exists := mapping[unicodeSym]; !exists || preferKeycodeLevel(candidate, existing) {
+			mapping[unicodeSym] = candidate
+		}
+	}
 }
 
 // XKB pads the core mapping with the second group's first two symbols

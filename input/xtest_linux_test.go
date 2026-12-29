@@ -2324,6 +2324,32 @@ func TestEnsureKeymapPrefersATypableLevelForARepeatedKeysym(t *testing.T) {
 	}
 }
 
+func TestXTestTypeLiteralUsesMappedLegacyCharacter(t *testing.T) {
+	const lstroke = 0x01b3
+	const unicodeLStroke = 0x01000142
+	for _, tc := range []struct {
+		name    string
+		keysyms []xproto.Keysym
+		want    byte
+	}{
+		{"legacy only", []xproto.Keysym{lstroke, 0, 0, 0}, 8},
+		{"explicit Unicode at same level", []xproto.Keysym{lstroke, 0, unicodeLStroke, 0}, 9},
+		{"legacy at simpler level", []xproto.Keysym{lstroke, 0, 0, unicodeLStroke}, 8},
+		{"explicit Unicode at simpler level", []xproto.Keysym{0, lstroke, unicodeLStroke, 0}, 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, events := newTestXTestBackend(t, 2, tc.keysyms, nil)
+			if err := backend.TypeLiteral(t.Context(), "ł"); err != nil {
+				t.Fatal(err)
+			}
+			want := []xtestEvent{{eventType: xproto.KeyPress, detail: tc.want}, {eventType: xproto.KeyRelease, detail: tc.want}}
+			if !sameXTestEvents(*events, want) {
+				t.Fatalf("TypeLiteral events = %+v, want %+v", *events, want)
+			}
+		})
+	}
+}
+
 func TestXTestMouseClicksIgnoreKeyboardPacing(t *testing.T) {
 	backend, events := newTestXTestBackend(t, 1, []xproto.Keysym{'a'}, nil)
 	t.Cleanup(func() { _ = backend.Close() })
