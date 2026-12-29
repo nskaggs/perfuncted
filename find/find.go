@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
@@ -699,9 +700,9 @@ func waitForNoChange(ctx context.Context, sc Screenshotter, rect image.Rectangle
 // wants[i]. Returns the first matching Result. This is useful for monitoring several
 // independent UI regions (e.g. button states, dialog presence) simultaneously.
 //
-// When multiple regions are spatially compact (bounding-box area ≤ 2× the sum of individual
-// rect areas), ScanFor performs a single sc.Grab of the union bounding box per poll
-// cycle and hashes sub-regions in memory — reducing IPC round-trips from N to 1.
+// When regions are spatially compact (bounding-box area ≤ 2× their total
+// area) and share a capture frame, ScanFor hashes subregions of one capture
+// per poll cycle.
 func ScanFor(ctx context.Context, sc Screenshotter, rects []image.Rectangle, wants []uint32, poll time.Duration, newHash Hasher) (Result, error) { //nolint:gocyclo
 	ctx = contextutil.Default(ctx)
 	if err := checkAvailable(sc); err != nil {
@@ -749,56 +750,15 @@ func ScanFor(ctx context.Context, sc Screenshotter, rects []image.Rectangle, wan
 		if err := contextErr(ctx); err != nil {
 			return Result{}, err
 		}
+		split := !useBbox
 		if useBbox {
-			// Single grab covers all regions; hash sub-regions in memory.
-			img, err := captureSample(ctx, bbox, sc.Grab)
-			if err != nil {
-				return Result{}, err
+			result, separate, err := scanCompact(ctx, sc, bbox, rects, wants, newHash)
+			if err != nil || !result.Rect.Empty() {
+				return result, err
 			}
-			if err := checkImage(img, "scan grab"); err != nil {
-				return Result{}, err
-			}
-			if img.Bounds().Empty() || !validPackedImageLayout(img) {
-				return Result{}, fmt.Errorf("find: scan grab returned malformed image: %w", ErrInvalidFrame)
-			}
-			if img.Bounds().Dx() != bbox.Dx() || img.Bounds().Dy() != bbox.Dy() {
-				return Result{}, fmt.Errorf("find: scan grab returned partial region %v for requested %v: %w", img.Bounds(), bbox, ErrInvalidFrame)
-			}
-			if err := contextErr(ctx); err != nil {
-				return Result{}, err
-			}
-			// For generic capture images, convert the compact screenshot
-			// once, not once per overlapping watched rectangle. The same
-			// premultiplied RGBA pixels are then hashed by every region.
-			if _, packed := img.(*image.RGBA); !packed {
-				bounds := img.Bounds()
-				rgba := image.NewRGBA(bounds)
-				draw.Draw(rgba, bounds, img, bounds.Min, draw.Src)
-				img = rgba
-			}
-			imgBase := img.Bounds().Min
-			for i, rect := range rects {
-				// Translate the requested screen rect into the grabbed image's
-				// coordinate space. Backends may return either zero-origin or
-				// absolute-bounds images, so respect the returned bounds.
-				tr := image.Rect(
-					rect.Min.X-bbox.Min.X+imgBase.X,
-					rect.Min.Y-bbox.Min.Y+imgBase.Y,
-					rect.Max.X-bbox.Min.X+imgBase.X,
-					rect.Max.Y-bbox.Min.Y+imgBase.Y,
-				)
-				// pixelHashImage can read any image.Image directly; a
-				// provider does not need to implement SubImage just to
-				// hash a compact captured region.
-				h := pixelHashImage(img, tr, newHash)
-				if err := contextErr(ctx); err != nil {
-					return Result{}, err
-				}
-				if h == wants[i] {
-					return Result{Hash: h, Rect: rect}, nil
-				}
-			}
-		} else {
+			split = separate
+		}
+		if split {
 			for i, rect := range rects {
 				h, err := GrabHash(ctx, sc, rect, newHash)
 				if err != nil {
@@ -821,6 +781,80 @@ func ScanFor(ctx context.Context, sc Screenshotter, rects []image.Rectangle, wan
 		case <-ticker.C:
 		}
 	}
+}
+
+type scanFrame struct {
+	image.Image
+	toPixels func(image.Rectangle) image.Rectangle
+}
+
+func (frame scanFrame) validate(bbox image.Rectangle) error {
+	if err := checkImage(frame.Image, "scan grab"); err != nil {
+		return err
+	}
+	bounds := frame.Bounds()
+	if bounds.Empty() || !validPackedImageLayout(frame.Image) {
+		return fmt.Errorf("find: scan grab returned malformed image: %w", ErrInvalidFrame)
+	}
+	if frame.toPixels == nil && bounds.Size() != bbox.Size() {
+		return fmt.Errorf("find: scan grab returned partial region %v for requested %v: %w", bounds, bbox, ErrInvalidFrame)
+	}
+	return nil
+}
+
+func grabScanFrame(ctx context.Context, sc Screenshotter, bbox image.Rectangle, newHash Hasher) (scanFrame, bool, error) {
+	mapped, ok := sc.(interface {
+		GrabScanFrame(context.Context, image.Rectangle) (image.Image, func(image.Rectangle) image.Rectangle, error)
+	})
+	if !ok || newHash != nil {
+		img, err := captureSample(ctx, bbox, sc.Grab)
+		return scanFrame{Image: img}, false, err
+	}
+	frame, err := captureSample(ctx, bbox, func(ctx context.Context, rect image.Rectangle) (scanFrame, error) {
+		img, toPixels, err := mapped.GrabScanFrame(ctx, rect)
+		return scanFrame{Image: img, toPixels: toPixels}, err
+	})
+	if errors.Is(err, capability.ErrUnsupported) {
+		return scanFrame{}, true, nil
+	}
+	return frame, false, err
+}
+
+func scanCompact(ctx context.Context, sc Screenshotter, bbox image.Rectangle, rects []image.Rectangle, wants []uint32, newHash Hasher) (Result, bool, error) {
+	frame, separate, err := grabScanFrame(ctx, sc, bbox, newHash)
+	if err != nil || separate {
+		return Result{}, separate, err
+	}
+	if err := frame.validate(bbox); err != nil {
+		return Result{}, false, err
+	}
+	bounds := frame.Bounds()
+	if err := contextErr(ctx); err != nil {
+		return Result{}, false, err
+	}
+	// Convert a generic frame once before hashing overlapping regions.
+	if _, packed := frame.Image.(*image.RGBA); !packed {
+		rgba := image.NewRGBA(bounds)
+		draw.Draw(rgba, bounds, frame.Image, bounds.Min, draw.Src)
+		frame.Image = rgba
+	}
+	for i, rect := range rects {
+		pixels := rect.Sub(bbox.Min).Add(bounds.Min)
+		if frame.toPixels != nil {
+			pixels = frame.toPixels(rect)
+			if pixels.Empty() || !pixels.In(bounds) {
+				return Result{}, false, fmt.Errorf("find: scan frame does not cover %v: %w", rect, ErrInvalidFrame)
+			}
+		}
+		hash := pixelHashImage(frame.Image, pixels, newHash)
+		if err := contextErr(ctx); err != nil {
+			return Result{}, false, err
+		}
+		if hash == wants[i] {
+			return Result{Hash: hash, Rect: rect}, false, nil
+		}
+	}
+	return Result{}, false, nil
 }
 
 func rectangleArea(rect image.Rectangle) (uint64, bool) {

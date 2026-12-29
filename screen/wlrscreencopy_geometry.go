@@ -237,6 +237,31 @@ func (b *WlrScreencopyBackend) CaptureRegion(ctx context.Context, rect image.Rec
 	return result.CropDesktop(rect)
 }
 
+// GrabScanFrame captures the union of regions in a compact hash scan. The
+// optional mapping converts its desktop subregions to native frame pixels.
+// If they cannot share one Sway output, the caller can capture them separately.
+func (b *WlrScreencopyBackend) GrabScanFrame(ctx context.Context, rect image.Rectangle) (image.Image, func(image.Rectangle) image.Rectangle, error) {
+	frame, err := b.captureMappedOutput(ctx, false, rect)
+	if errors.Is(err, errNoSwayMapping) {
+		img, grabErr := b.Grab(ctx, rect)
+		return img, nil, grabErr
+	}
+	if errors.Is(err, errSwayRegionCoverage) {
+		return nil, nil, capability.ErrUnsupported
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	mapping, ok := frame.Provenance()
+	if !ok || !rect.In(mapping.DesktopRect) {
+		return nil, nil, find.ErrUnverifiedCaptureGeometry
+	}
+	offset := mapping.PixelBounds.Min.Sub(mapping.SourcePixels.Min)
+	return frame.Image, func(region image.Rectangle) image.Rectangle {
+		return mapping.sourceEdges(region).Add(offset)
+	}, nil
+}
+
 func (b *WlrScreencopyBackend) captureMappedOutput(ctx context.Context, singleOutput bool, rect image.Rectangle) (Capture, error) {
 	var result Capture
 	geometry := wlrCaptureGeometry{singleOutput: singleOutput, provenance: true, requested: rect, verifiedRegion: rect}

@@ -23,6 +23,7 @@ import (
 )
 
 var errNoSwayMapping = errors.New("screen/wlr: no Sway IPC output mapping")
+var errSwayRegionCoverage = fmt.Errorf("no single active output covers the region: %w", find.ErrUnverifiedCaptureGeometry)
 
 func (b *WlrScreencopyBackend) swayCaptureSocket(conn *wl.Context) string {
 	if b.swaySocket != "" {
@@ -173,12 +174,12 @@ func selectSwayCaptureOutput(outputs []swayCaptureOutput, region image.Rectangle
 			continue
 		}
 		if !region.In(bounds) || selected.Active {
-			return swayCaptureOutput{}, fmt.Errorf("screen/wlr: region %v overlaps output boundaries or multiple outputs: %w", region, find.ErrUnverifiedCaptureGeometry)
+			return swayCaptureOutput{}, fmt.Errorf("screen/wlr: region %v overlaps output boundaries or multiple outputs: %w", region, errSwayRegionCoverage)
 		}
 		selected = output
 	}
 	if !selected.Active {
-		return selected, fmt.Errorf("screen/wlr: region %v is not on a single active output: %w", region, find.ErrUnverifiedCaptureGeometry)
+		return selected, fmt.Errorf("screen/wlr: region %v is not on a single active output: %w", region, errSwayRegionCoverage)
 	}
 	return selected, nil
 }
