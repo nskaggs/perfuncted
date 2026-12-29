@@ -38,8 +38,8 @@ func TestSwayFrame(t *testing.T) {
 }
 
 func TestSwayFrameBothReadersAndReuse(t *testing.T) {
-	const decorated = `{"id":1,"type":"root","floating_nodes":[{"id":5,"type":"floating_con","name":"Editor","rect":{"x":100,"y":75,"width":900,"height":575},"deco_rect":{"x":100,"y":50,"width":900,"height":25}}]}`
-	const bare = `{"id":1,"type":"root","floating_nodes":[{"id":5,"type":"floating_con","name":"Editor","rect":{"x":100,"y":75,"width":900,"height":575}}]}`
+	const decorated = `{"id":1,"type":"root","floating_nodes":[{"id":5,"type":"floating_con","name":"Editor","rect":{"x":-900,"y":-25,"width":900,"height":575},"deco_rect":{"x":100,"y":50,"width":900,"height":25}}]}`
+	const bare = `{"id":1,"type":"root","floating_nodes":[{"id":5,"type":"floating_con","name":"Editor","rect":{"x":-900,"y":-25,"width":900,"height":575}}]}`
 	var root, standard swayNode
 	if !readSwaySnapshot([]byte(decorated), &root) {
 		t.Fatal("native Sway reader rejected a decoration")
@@ -49,14 +49,14 @@ func TestSwayFrameBothReadersAndReuse(t *testing.T) {
 	}
 	for _, tree := range []*swayNode{&root, &standard} {
 		w, err := swayWindowInTree(t.Context(), tree, 5)
-		if err != nil || w.X != 100 || w.Y != 50 || w.W != 900 || w.H != 600 {
+		if err != nil || w.X != -900 || w.Y != -50 || w.W != 900 || w.H != 600 {
 			t.Fatalf("decorated %+v: %v", w, err)
 		}
 		if err := decodeSwayTree([]byte(bare), tree); err != nil {
 			t.Fatal(err)
 		}
 		w, err = swayWindowInTree(t.Context(), tree, 5)
-		if err != nil || w.Y != 75 || w.H != 575 {
+		if err != nil || w.Y != -25 || w.H != 575 {
 			t.Fatalf("stale title bar %+v: %v", w, err)
 		}
 	}

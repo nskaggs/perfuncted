@@ -1909,7 +1909,8 @@ func TestSwayMoveAllowsSignedCoordinateBoundaries(t *testing.T) {
 			m, finish := newSyntheticSwayCommands(t, syntheticSwayWindowTree, `[{"success":true}]`)
 			err := m.MoveByID(context.Background(), "42", tc.x, tc.y)
 			commands, serverErr := finish()
-			if err != nil || serverErr != nil || len(commands) != 3 {
+			want := []string{"GET_TREE", "[con_id=42] floating enable", fmt.Sprintf("[con_id=42] move absolute position %d %d", tc.x, tc.y)}
+			if err != nil || serverErr != nil || !reflect.DeepEqual(commands, want) {
 				t.Fatalf("valid signed coordinate move (%d,%d) rejected: err=%v server=%v commands=%q", tc.x, tc.y, err, serverErr, commands)
 			}
 		})

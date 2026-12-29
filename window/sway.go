@@ -701,9 +701,14 @@ func walkSwayWindows(ctx context.Context, root *swayNode, yield func(Info) bool)
 // bar separately. A tab in a shared strip need not span the window.
 func (n *swayNode) frame() swayRect {
 	r, d := n.Rect, n.Decoration
-	if r.W > 0 && r.H > 0 && d.H > 0 && d.X == r.X && d.W == r.W &&
-		d.Y <= math.MaxInt-d.H && d.Y+d.H == r.Y && r.H <= math.MaxInt-d.H {
-		r.Y = d.Y
+	if r.W <= 0 || r.H <= 0 || d.H <= 0 || d.W != r.W ||
+		r.Y < math.MinInt+d.H || r.H > math.MaxInt-d.H {
+		return r
+	}
+	// Floating windows have one title bar. Its IPC position is relative to
+	// the workspace, while rect is in desktop coordinates below the bar.
+	if n.Type == "floating_con" || (d.X == r.X && d.Y == r.Y-d.H) {
+		r.Y -= d.H
 		r.H += d.H
 	}
 	return r
@@ -1546,7 +1551,7 @@ func (m *SwayManager) MoveWindowIf(ctx context.Context, id string, x, y int, val
 	if x < -2147483648 || x > 2147483647 || y < -2147483648 || y > 2147483647 {
 		return fmt.Errorf("window/sway: invalid move coordinates (%d,%d): %w", x, y, ErrInvalidArgument)
 	}
-	return m.changeFloatingGeometry(ctx, id, "move position "+strconv.Itoa(x)+" "+strconv.Itoa(y), validate)
+	return m.changeFloatingGeometry(ctx, id, "move absolute position "+strconv.Itoa(x)+" "+strconv.Itoa(y), validate)
 }
 
 // ResizeByID resizes the window identified by id.
