@@ -1044,12 +1044,32 @@ func TestRunInventoryValidatesBeforeDesktop(t *testing.T) {
 	}
 }
 
+func TestScriptSavedImagesPreserveLiveReadsAndActions(t *testing.T) {
+	t.Setenv("DISPLAY", ":1")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("WAYLAND_SOCKET", "")
+	scoped := newScriptOpeners(nil, nil)
+	for _, script := range []string{
+		"window list\nfind text --provider tesseract --rect 0,0,2,2 -- --image",
+		"find image --rect 0,0,2,2 -- --image=literal\nwindow list",
+		"screen hash --image saved.png\nwindow move --id 12 --x 10 --y 20",
+		"window list\nscreen hash --image saved.png\nscreen hash",
+	} {
+		if got, _ := classifyScriptStartup([]byte(script), scoped); got != generalScript {
+			t.Errorf("%q: unexpected startup %v", script, got)
+		}
+	}
+}
+
 func TestRunWindowReadsScopeCapabilities(t *testing.T) {
 	t.Setenv("DISPLAY", "")
 	t.Setenv("WAYLAND_DISPLAY", "")
 	path := filepath.Join(t.TempDir(), "windows.pf")
+	png := writeTemplatePNG(t, image.NewGray(image.Rect(0, 0, 2, 2)))
+	saved := fmt.Sprintf("screen hash --image %q\nfind color 000000 --rect 0,0,2,2 --image=%q\n", png, png)
 	const reads = "window list\nwindow active --json\nwindow find --active\nwindow wait --active\nwindow select --active\n"
-	for _, script := range []string{reads, "\ufeff" + reads, reads + "output list\n", "output list --json\n" + reads + "output list\n"} {
+	for _, script := range []string{reads, "\ufeff" + reads, reads + "output list\n", "output list --json\n" + reads + "output list\n",
+		saved + reads, reads + saved, reads + saved + "output list\n"} {
 		if err := os.WriteFile(path, []byte(script), 0600); err != nil {
 			t.Fatal(err)
 		}

@@ -567,6 +567,7 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 	paste := scoped.paste != nil && os.Getenv("WAYLAND_DISPLAY") != "" && os.Getenv("SWAYSOCK") != ""
 	startup := generalScript
 	kwinActions := 0
+	savedImages := false
 	var geometryHints []x11GeometryHint
 	var previousGeometry uint32
 	for lineNo := 1; len(script) != 0; lineNo++ {
@@ -595,6 +596,10 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 			}
 			switch {
 			case scoped.screen != nil && scriptScreenRead(tokens):
+				if scriptSavedImage(tokens) {
+					savedImages = true
+					continue
+				}
 				commandStartup = screenReadScript
 			case scoped.output != nil && tokens[0] == "output" && tokens[1] == "list":
 				if _, _, err := scriptInventoryFlags("output list", tokens[2:]); err == nil {
@@ -633,6 +638,16 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 		}
 		startup = commandStartup
 	}
+	// Saved PNGs need no desktop capabilities. Keep mixed actions on the
+	// general path so specialized startup cannot run before a local read.
+	if savedImages {
+		if startup == generalScript {
+			return screenReadScript, nil
+		}
+		if !startup.inventoryRead() && startup != screenReadScript {
+			return generalScript, nil
+		}
+	}
 	if startup == kwinStateScript && kwinActions > 1 {
 		return kwinActionWorkflow, nil
 	}
@@ -661,6 +676,22 @@ func scriptScreenRead(tokens []string) bool {
 				}
 			}
 			return true
+		}
+	}
+	return false
+}
+
+func scriptSavedImage(tokens []string) bool {
+	if tokens[0] == "screen" {
+		return slices.Contains(tokens[2:], "--image")
+	}
+	if tokens[0] == "find" {
+		for _, arg := range tokens[2:] {
+			if arg == "--image" || strings.HasPrefix(arg, "--image=") {
+				// A flag-shaped argument can be data, for example after --.
+				cmd := (&scriptRunner{}).scopedCommand("find " + tokens[1])
+				return cmd != nil && parseScriptFlags(cmd.Flags(), tokens[2:]) == nil && cmd.Flags().Changed("image")
+			}
 		}
 	}
 	return false
@@ -1441,32 +1472,37 @@ func writePointerCoordinates(out io.Writer, line []byte, x, y int) error {
 	return err
 }
 
+func (s *scriptRunner) scopedCommand(name string) *cobra.Command {
+	switch name {
+	case "find color":
+		return findColorCmd(s.session, s)
+	case "find image":
+		return findTemplateCmd(s.session, s)
+	case "find text":
+		return findTextCmd(s.session, defaultTextRecognizer, s)
+	case "wait stable":
+		return waitStableCmd(nil, nil, s)
+	case "wait change":
+		return waitChangeCmd(nil, nil, s)
+	case "wait match":
+		return waitMatchCmd(nil, s)
+	case "a11y wait":
+		return accessibilityWaitCmd(nil, nil, s)
+	case "a11y action":
+		return accessibilityActionCmd(nil, nil, s)
+	case "a11y fill":
+		return semanticActionCmd(nil, nil, true, s)
+	}
+	return nil
+}
+
 func (s *scriptRunner) execScopedCommand(toks []string) error {
 	if len(toks) < 2 {
 		return fmt.Errorf("missing %s subcommand", toks[0])
 	}
-	var cmd *cobra.Command
 	name := toks[0] + " " + toks[1]
-	switch name {
-	case "find color":
-		cmd = findColorCmd(s.session, s)
-	case "find image":
-		cmd = findTemplateCmd(s.session, s)
-	case "find text":
-		cmd = findTextCmd(s.session, defaultTextRecognizer, s)
-	case "wait stable":
-		cmd = waitStableCmd(nil, nil, s)
-	case "wait change":
-		cmd = waitChangeCmd(nil, nil, s)
-	case "wait match":
-		cmd = waitMatchCmd(nil, s)
-	case "a11y wait":
-		cmd = accessibilityWaitCmd(nil, nil, s)
-	case "a11y action":
-		cmd = accessibilityActionCmd(nil, nil, s)
-	case "a11y fill":
-		cmd = semanticActionCmd(nil, nil, true, s)
-	default:
+	cmd := s.scopedCommand(name)
+	if cmd == nil {
 		return fmt.Errorf("unsupported script command %q", name)
 	}
 	cmd.SetContext(s.ctx)
