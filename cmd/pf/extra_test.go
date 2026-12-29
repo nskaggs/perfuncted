@@ -939,6 +939,40 @@ func (l *changingScriptOutputs) List(ctx context.Context) ([]output.Info, error)
 	return rows.Rows, nil
 }
 
+func TestRunScreenReadsScopeCapabilities(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "checks.pf")
+	pngPath := writeTemplatePNG(t, image.NewGray(image.Rect(0, 0, 2, 2)))
+	offline := "screen hash --image '" + pngPath + "'\n"
+	live := "find color 000000 --rect 0,0,2,2\nscreen hash\n"
+	for _, tc := range []struct {
+		script string
+		opens  int
+	}{
+		{offline, 0},
+		{offline + live, 1},
+		{live + offline, 1},
+	} {
+		if err := os.WriteFile(path, []byte(tc.script), 0600); err != nil {
+			t.Fatal(err)
+		}
+		opens := 0
+		cmd := newRootCmd(func(cfg *cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				opens++
+				if !slices.Equal(cfg.optional, []perfuncted.Capability{perfuncted.CapabilityScreen}) || len(cfg.required) != 0 {
+					t.Fatalf("required %v, optional %v", cfg.required, cfg.optional)
+				}
+				return pftest.New(&pftest.Screenshotter{Width: 2, Height: 2}, nil, nil, nil), nil
+			}
+		})
+		cmd.SetArgs([]string{"run", path})
+		cmd.SetOut(io.Discard)
+		if err := cmd.ExecuteContext(t.Context()); err != nil || opens != tc.opens {
+			t.Fatalf("script %q opened %d sessions, want %d, error %v", tc.script, opens, tc.opens, err)
+		}
+	}
+}
+
 func TestRunWindowReadsScopeCapabilities(t *testing.T) {
 	t.Setenv("DISPLAY", "")
 	t.Setenv("WAYLAND_DISPLAY", "")

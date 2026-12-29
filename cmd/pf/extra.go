@@ -170,12 +170,13 @@ func openScriptFile(path string) (*os.File, int64, error) {
 }
 
 type scriptOpeners struct {
-	input, window, output, inventory, paste sessionOpener
+	input, screen, window, output, inventory, paste sessionOpener
 }
 
 func newScriptOpeners(factory cliOpenFactory, cfg *cliConfig) scriptOpeners {
 	return scriptOpeners{
 		input:     openRequired(factory, cfg, perfuncted.CapabilityInput),
+		screen:    openOptional(factory, cfg, perfuncted.CapabilityScreen),
 		window:    openOptional(factory, cfg, perfuncted.CapabilityWindows),
 		output:    openOptional(factory, cfg, perfuncted.CapabilityOutputs),
 		inventory: openOptional(factory, cfg, perfuncted.CapabilityWindows, perfuncted.CapabilityOutputs),
@@ -438,6 +439,8 @@ func runScript(
 		opener = scoped.input
 	} else {
 		switch startup {
+		case screenReadScript:
+			opener = scoped.screen
 		case windowReadScript:
 			opener = scoped.window
 		case inventoryScript:
@@ -485,7 +488,7 @@ func runScript(
 		}
 		defer release()
 	}
-	// General scripts can consist entirely of saved-image searches. Defer
+	// General and screen-read scripts may use only saved images. Defer
 	// desktop startup until a command needs it, including on streaming stdin.
 	sr := &scriptRunner{
 		lifecycle:         runnerLifecycle,
@@ -501,7 +504,7 @@ func runScript(
 		snapshot:          snapshot,
 		x11GeometryHints:  x11GeometryHints,
 	}
-	if scopedScript || startup != generalScript {
+	if scopedScript || startup != generalScript && startup != screenReadScript {
 		if _, err := sr.session(runCtx); err != nil {
 			if lifecycle != nil {
 				return errors.Join(lifecycle.Finish(err), control.Close())
@@ -542,6 +545,7 @@ type scriptStartup uint8
 
 const (
 	generalScript scriptStartup = iota
+	screenReadScript
 	windowReadScript
 	inventoryScript
 	kwinStateScript
@@ -589,6 +593,8 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 				return generalScript, nil
 			}
 			switch {
+			case scoped.screen != nil && (tokens[0] == "find" || tokens[0] == "screen" && tokens[1] == "hash"):
+				commandStartup = screenReadScript
 			case scoped.output != nil && tokens[0] == "output" && tokens[1] == "list":
 				if _, _, err := scriptInventoryFlags("output list", tokens[2:]); err == nil {
 					commandStartup = outputListScript
