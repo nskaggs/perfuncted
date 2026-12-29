@@ -234,42 +234,7 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	waitFor.Flags().StringVar(&waitForPollFlag, "poll", "50ms", "poll interval")
 	waitFor.Flags().StringVar(&waitForTimeoutFlag, "timeout", "5s", "timeout duration")
 
-	var scanForPollFlag, scanForTimeoutFlag string
-	scanFor := &cobra.Command{
-		Use:   "match RECT=HASH [RECT=HASH ...]",
-		Short: "Scan regions in the supplied order until one matches its paired hash",
-		Args:  cobra.ArbitraryArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			rects, wants, err := parseMatchPairs(args)
-			if err != nil {
-				return err
-			}
-			poll, err := parseDuration(scanForPollFlag, 50*time.Millisecond)
-			if err != nil {
-				return err
-			}
-			timeout, err := parseDuration(scanForTimeoutFlag, 5*time.Second)
-			if err != nil {
-				return err
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
-			pf, err := openPF(ctx)
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			res, err := pf.Screen().WithContext(ctx).WithTimeout(timeout).ScanFor(rects, wants, poll)
-			if err != nil {
-				return err
-			}
-			return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "match %v -> 0x%08x\n", res.Rect, res.Hash)
-		},
-	}
-	scanFor.Flags().StringVar(&scanForPollFlag, "poll", "50ms", "poll interval")
-	scanFor.Flags().StringVar(&scanForTimeoutFlag, "timeout", "5s", "timeout duration")
-
-	cmd.AddCommand(waitFor, waitChangeCmd(openPF, windowOpen, nil), waitStableCmd(openPF, windowOpen, nil), scanFor)
+	cmd.AddCommand(waitFor, waitChangeCmd(openPF, windowOpen, nil), waitStableCmd(openPF, windowOpen, nil), waitMatchCmd(openPF, nil))
 
 	// Manual wrappers for additional Screen find APIs
 	var vfRect, vfPoll, vfTimeout string
@@ -324,6 +289,52 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	decimalIntVar(waitForVisibleChange.Flags(), &vfStable, "stable", 3, "consecutive identical samples required")
 
 	cmd.AddCommand(waitForVisibleChange, waitPredicateCmd(openPF), waitSettleCmd(openPF, windowOpen))
+	return cmd
+}
+
+func waitMatchCmd(openPF sessionOpener, script *scriptRunner) *cobra.Command {
+	var pollFlag, timeoutFlag string
+	cmd := &cobra.Command{
+		Use:   "match RECT=HASH [RECT=HASH ...]",
+		Short: "Scan regions in the supplied order until one matches its paired hash",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			rects, wants, err := parseMatchPairs(args)
+			if err != nil {
+				return err
+			}
+			poll, err := parseDuration(pollFlag, 50*time.Millisecond)
+			if err != nil {
+				return err
+			}
+			timeout, err := parseDuration(timeoutFlag, 5*time.Second)
+			if err != nil {
+				return err
+			}
+			if script != nil && script.checkOnly {
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			var pf *perfuncted.Session
+			if script != nil {
+				pf = script.pf
+			} else {
+				pf, err = openPF(ctx)
+				if err != nil {
+					return err
+				}
+				defer pf.Close()
+			}
+			res, err := pf.Screen().WithContext(ctx).WithTimeout(timeout).ScanFor(rects, wants, poll)
+			if err != nil {
+				return err
+			}
+			return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "match %v -> 0x%08x\n", res.Rect, res.Hash)
+		},
+	}
+	cmd.Flags().StringVar(&pollFlag, "poll", "50ms", "poll interval")
+	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "timeout duration")
 	return cmd
 }
 

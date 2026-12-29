@@ -1554,6 +1554,7 @@ find text 'Ready for review' --provider tesseract --image missing.png --rect 0,0
 find text --extract --provider tesseract --image missing.png
 wait change --capture-initial --rect 0,0,8,8
 wait change --initial 0x12345678 --id 17
+wait match 0,0,8,8=0x12345678 8,0,16,8=0 --poll 20ms --timeout 1s
 wait stable --id 17 --stable 3 --poll 20ms --timeout 1s
 a11y wait --app 'Test App' --role button --name Save --until enabled --timeout 1s
 a11y wait --window Editor --text Ready
@@ -1613,6 +1614,8 @@ type --stdin
 		"find text 'Not  ready' --provider tesseract --rect 0,0,400,200 --until present",
 		"wait change", "wait change --initial 0 --capture-initial", "wait change --initial invalid",
 		"wait change --capture-initial --id 17 --rect 0,0,8,8",
+		"wait match", "wait match 0,0,8,8", "wait match 0,0,8,8=0x12345678 8,0,16,8=bad",
+		"wait match 0,0,8,8=0 --timeout bad",
 		"wait stable --id 17 --rect 0,0,8,8", "wait stable --stable 0", "wait stable --initial invalid",
 		"wait stable --poll invalid", "wait stable --timeout invalid", "wait settle",
 		"screenshot --background", "screenshot --background --rect 0,0,2,2",

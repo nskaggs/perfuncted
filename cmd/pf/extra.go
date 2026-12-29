@@ -217,6 +217,7 @@ backend support or separate stdin payloads. Execution still runs line by line.
   find text --extract --rect X0,Y0,X1,Y1 --provider tesseract [--json]
   find text --extract --image FILE [--rect X0,Y0,X1,Y1] --provider tesseract [--json]
   wait change [--rect X0,Y0,X1,Y1 | --id ID] (--initial HASH | --capture-initial)
+  wait match RECT=HASH [RECT=HASH ...] [--timeout 5s] [--poll 50ms]
   wait stable [--rect X0,Y0,X1,Y1 | --id ID] [--stable 5] [--timeout 30s]
   a11y wait --app APP --role ROLE --name NAME --until STATE --timeout DURATION
   a11y action [ACTION] --app APP --role ROLE --name NAME [verification options as in pf a11y action --help]
@@ -1361,6 +1362,8 @@ func (s *scriptRunner) execScopedCommand(toks []string) error {
 		cmd = waitStableCmd(nil, nil, s)
 	case "wait change":
 		cmd = waitChangeCmd(nil, nil, s)
+	case "wait match":
+		cmd = waitMatchCmd(nil, s)
 	case "a11y wait":
 		cmd = accessibilityWaitCmd(nil, nil, s)
 	case "a11y action":
