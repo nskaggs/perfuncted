@@ -382,10 +382,11 @@ func runScript(
 			r = reader
 			if errors.Is(err, io.EOF) {
 				if len(script) < bufio.MaxScanTokenSize {
-					pointerQueries = countPointerQueries(script)
+					pointerScript := workflow.TrimBOM(script)
+					pointerQueries = countPointerQueries(pointerScript)
 					if pointerQueries == 0 && plainX11Environment() &&
 						(cfg == nil || !cfg.sync && !cfg.nested && cfg.inputBackend != "remote-desktop") {
-						pointerSteps, queriesWithMoves = parsePlainPointerSteps(script)
+						pointerSteps, queriesWithMoves = parsePlainPointerSteps(pointerScript)
 					}
 				}
 				if scopedStartup {
@@ -563,7 +564,7 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 		line, rest, _ := bytes.Cut(script, []byte("\n"))
 		script = rest
 		lineLength := len(line)
-		line = workflow.CommandText(line)
+		line = workflow.CommandText(line, lineNo)
 		if line == nil {
 			if lineLength >= bufio.MaxScanTokenSize {
 				previousGeometry = 0

@@ -144,6 +144,19 @@ func TestWorkflowStatusIdentifiesMalformedStep(t *testing.T) {
 	}
 }
 
+func TestScriptUTF8BOM(t *testing.T) {
+	const script = "\ufeff# comment\r\ntype '\ufefftext'\r\n\ufeffother\n"
+	var got [][]string
+	err := Run(bufio.NewReader(strings.NewReader(script)), New(t.Context(), ""), func(_ int, args []string) error {
+		got = append(got, append([]string(nil), args...))
+		return nil
+	})
+	want := [][]string{{"type", "\ufefftext"}, {"\ufeffother"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("commands = %q, %v; want %q", got, err, want)
+	}
+}
+
 func TestSnapshotMatchesScriptReader(t *testing.T) {
 	for _, script := range []string{
 		"", "\u2003# ignored\r\n\toutput list \r\n\npaste -- a\\ ",

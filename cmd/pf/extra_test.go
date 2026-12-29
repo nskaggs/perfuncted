@@ -876,7 +876,7 @@ func TestRunWindowReadsScopeCapabilities(t *testing.T) {
 	t.Setenv("WAYLAND_DISPLAY", "")
 	path := filepath.Join(t.TempDir(), "windows.pf")
 	const reads = "window list\nwindow active --json\nwindow find --active\nwindow wait --active\nwindow select --active\n"
-	for _, script := range []string{reads, reads + "output list\n", "output list --json\n" + reads + "output list\n"} {
+	for _, script := range []string{reads, "\ufeff" + reads, reads + "output list\n", "output list --json\n" + reads + "output list\n"} {
 		if err := os.WriteFile(path, []byte(script), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -894,7 +894,7 @@ func TestRunWindowReadsScopeCapabilities(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := []perfuncted.Capability{perfuncted.CapabilityWindows}
-		if script != reads {
+		if strings.Contains(script, "output list") {
 			want = append(want, perfuncted.CapabilityOutputs)
 		}
 		if !slices.Equal(requested, want) {

@@ -65,9 +65,17 @@ func runLines(lifecycle *Lifecycle, dispatch func(int, []string) error, next fun
 	}
 }
 
+// TrimBOM removes one optional UTF-8 signature at the start of a script.
+func TrimBOM(script []byte) []byte {
+	return bytes.TrimPrefix(script, []byte("\ufeff"))
+}
+
 // CommandText returns the command bytes shared by startup classification and
 // execution. Empty lines and full-line comments yield nil.
-func CommandText(line []byte) []byte {
+func CommandText(line []byte, lineNo int) []byte {
+	if lineNo == 1 {
+		line = TrimBOM(line)
+	}
 	// SplitShell owns trailing whitespace: the last space may be escaped.
 	if n := len(line); n > 0 && line[n-1] == '\n' {
 		line = line[:n-1]
@@ -85,7 +93,7 @@ func CommandText(line []byte) []byte {
 }
 
 func runLine(lifecycle *Lifecycle, dispatch func(int, []string) error, lineNo int, raw []byte, step *int, fields []string) error {
-	line := CommandText(raw)
+	line := CommandText(raw, lineNo)
 	if line == nil {
 		return nil
 	}
