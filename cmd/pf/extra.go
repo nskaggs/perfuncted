@@ -171,17 +171,17 @@ func openScriptFile(path string) (*os.File, int64, error) {
 }
 
 type scriptOpeners struct {
-	input, screen, window, output, inventory, paste sessionOpener
+	input, paste sessionOpener
+	optional     func(...perfuncted.Capability) sessionOpener
 }
 
 func newScriptOpeners(factory cliOpenFactory, cfg *cliConfig) scriptOpeners {
 	return scriptOpeners{
-		input:     openRequired(factory, cfg, perfuncted.CapabilityInput),
-		screen:    openOptional(factory, cfg, perfuncted.CapabilityScreen),
-		window:    openOptional(factory, cfg, perfuncted.CapabilityWindows),
-		output:    openOptional(factory, cfg, perfuncted.CapabilityOutputs),
-		inventory: openOptional(factory, cfg, perfuncted.CapabilityWindows, perfuncted.CapabilityOutputs),
-		paste:     openOptional(factory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityClipboard),
+		input: openRequired(factory, cfg, perfuncted.CapabilityInput),
+		optional: func(caps ...perfuncted.Capability) sessionOpener {
+			return openOptional(factory, cfg, caps...)
+		},
+		paste: openOptional(factory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityClipboard),
 	}
 }
 
@@ -371,7 +371,7 @@ func runScript(
 			// connection if its complete contents fit in a bounded snapshot.
 			const maxGeometrySnapshot = 256 << 10
 			if size >= int64(bufferSize) && size <= maxGeometrySnapshot &&
-				scopedStartup && scoped.window != nil && plainX11Environment() {
+				scopedStartup && scoped.optional != nil && plainX11Environment() {
 				bufferSize = int(size) + 1 // Require EOF beyond the reported size.
 			}
 			reader := bufio.NewReaderSize(f, bufferSize)
@@ -433,35 +433,29 @@ func runScript(
 	}
 	scopedScript := inputOnly || readOnlyPointerScript || len(pointerSteps) != 0
 	opener := openPF
-	if scopedScript {
+	switch {
+	case scopedScript:
 		if scoped.input == nil {
 			return errors.New("input-only script opener unavailable")
 		}
 		opener = scoped.input
-	} else {
-		switch startup {
-		case screenReadScript:
-			opener = scoped.screen
-		case windowReadScript:
-			opener = scoped.window
-		case inventoryScript:
-			opener = scoped.inventory
-		case kwinStateScript, kwinActionWorkflow:
-			opener = scoped.window
-			runCtx = contextutil.WithKWinMutationIdentity(runCtx)
-		case swayStateScript:
-			opener = scoped.window
-			runCtx = contextutil.WithSwayPeerStartup(runCtx)
-		case x11GeometryScript:
-			opener = scoped.window
-			runCtx = contextutil.WithX11GeometryScript(runCtx)
-		case outputListScript:
-			opener = scoped.output
+	case startup.readOnly():
+		opener = scoped.optional(startup.capabilities()...)
+		if startup == outputListScript {
 			runCtx = contextutil.WithOutputListStartup(runCtx)
 			runCtx = contextutil.WithOutputListBuffer(runCtx, new(contextutil.OutputRows[output.Info]))
-		case pasteScript:
-			opener = scoped.paste
 		}
+	case startup == kwinStateScript, startup == kwinActionWorkflow:
+		opener = scoped.optional(perfuncted.CapabilityWindows)
+		runCtx = contextutil.WithKWinMutationIdentity(runCtx)
+	case startup == swayStateScript:
+		opener = scoped.optional(perfuncted.CapabilityWindows)
+		runCtx = contextutil.WithSwayPeerStartup(runCtx)
+	case startup == x11GeometryScript:
+		opener = scoped.optional(perfuncted.CapabilityWindows)
+		runCtx = contextutil.WithX11GeometryScript(runCtx)
+	case startup == pasteScript:
+		opener = scoped.paste
 	}
 	if lifecycle == nil {
 		runCtx = contextutil.WithSerialPointerOperations(runCtx)
@@ -505,7 +499,7 @@ func runScript(
 		snapshot:          snapshot,
 		x11GeometryHints:  x11GeometryHints,
 	}
-	if scopedScript || startup != generalScript && startup != screenReadScript && !startup.inventoryRead() {
+	if scopedScript || startup != generalScript && !startup.readOnly() {
 		if _, err := sr.session(runCtx); err != nil {
 			if lifecycle != nil {
 				return errors.Join(lifecycle.Finish(err), control.Close())
@@ -544,16 +538,16 @@ func runScript(
 
 type scriptStartup uint8
 
+const generalScript scriptStartup = 0
+
 const (
-	generalScript scriptStartup = iota
-	screenReadScript
+	screenReadScript scriptStartup = 1 << iota
 	windowReadScript
-	inventoryScript
+	outputListScript
 	kwinStateScript
 	kwinActionWorkflow
 	swayStateScript
 	x11GeometryScript
-	outputListScript
 	pasteScript
 )
 
@@ -561,9 +555,9 @@ const (
 //
 //nolint:gocyclo // Startup classification follows the ordered script syntax and records adjacent X11 geometry changes.
 func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, []x11GeometryHint) {
-	windowState := scoped.window != nil && os.Getenv("WAYLAND_DISPLAY") != "" &&
+	windowState := scoped.optional != nil && os.Getenv("WAYLAND_DISPLAY") != "" &&
 		(os.Getenv("SWAYSOCK") != "" || strings.EqualFold(os.Getenv("XDG_CURRENT_DESKTOP"), "KDE"))
-	x11Geometry := scoped.window != nil && plainX11Environment()
+	x11Geometry := scoped.optional != nil && plainX11Environment()
 	paste := scoped.paste != nil && os.Getenv("WAYLAND_DISPLAY") != "" && os.Getenv("SWAYSOCK") != ""
 	startup := generalScript
 	kwinActions := 0
@@ -584,7 +578,7 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 		commandStartup := generalScript
 		var geometryID string
 		switch {
-		case scoped.output != nil && (string(line) == "output list" || string(line) == "output list --json"):
+		case scoped.optional != nil && (string(line) == "output list" || string(line) == "output list --json"):
 			commandStartup = outputListScript
 		case paste && startup == generalScript && bytes.HasPrefix(line, []byte("paste")):
 			commandStartup = pasteCommandStartup(line)
@@ -595,17 +589,19 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 				return generalScript, nil
 			}
 			switch {
-			case scoped.screen != nil && scriptScreenRead(tokens):
+			case scoped.optional != nil && (tokens[0] == "find" || tokens[0] == "screen" && tokens[1] == "hash"):
 				if scriptSavedImage(tokens) {
 					savedImages = true
 					continue
 				}
 				commandStartup = screenReadScript
-			case scoped.output != nil && tokens[0] == "output" && tokens[1] == "list":
+			case scoped.optional != nil && tokens[0] == "wait":
+				commandStartup = scriptWaitStartup(tokens)
+			case scoped.optional != nil && tokens[0] == "output" && tokens[1] == "list":
 				if _, _, err := scriptInventoryFlags("output list", tokens[2:]); err == nil {
 					commandStartup = outputListScript
 				}
-			case scoped.window != nil && tokens[0] == "window":
+			case scoped.optional != nil && tokens[0] == "window":
 				commandStartup, geometryID = windowCommandStartup(tokens, x11Geometry, windowState)
 			}
 		}
@@ -629,11 +625,10 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 			return generalScript, nil
 		}
 		if startup != generalScript && startup != commandStartup {
-			if scoped.inventory == nil || !startup.inventoryRead() || !commandStartup.inventoryRead() {
+			if !startup.readOnly() || !commandStartup.readOnly() {
 				return generalScript, nil
 			}
-			// Mixed reads need both capabilities, without output-only transport hints.
-			startup = inventoryScript
+			startup |= commandStartup
 			continue
 		}
 		startup = commandStartup
@@ -644,7 +639,7 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 		if startup == generalScript {
 			return screenReadScript, nil
 		}
-		if !startup.inventoryRead() && startup != screenReadScript {
+		if !startup.readOnly() {
 			return generalScript, nil
 		}
 	}
@@ -654,31 +649,38 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 	return startup, geometryHints
 }
 
-func (s scriptStartup) inventoryRead() bool {
-	return s == windowReadScript || s == outputListScript || s == inventoryScript
+func (s scriptStartup) readOnly() bool {
+	return s != generalScript && s&^(screenReadScript|windowReadScript|outputListScript) == 0
 }
 
-func scriptScreenRead(tokens []string) bool {
-	switch tokens[0] {
-	case "find":
-		return true
-	case "screen":
-		return tokens[1] == "hash"
-	case "wait":
-		switch tokens[1] {
-		case "match":
-			return true
-		case "stable", "change":
-			for _, arg := range tokens[2:] {
-				flag, _, _ := strings.Cut(arg, "=")
-				if name, ok := strings.CutPrefix(flag, "--"); ok && slices.Contains(screenWindowSelectorFlags, name) {
-					return false
-				}
-			}
-			return true
-		}
+func (s scriptStartup) capabilities() []perfuncted.Capability {
+	caps := make([]perfuncted.Capability, 0, 3)
+	if s&screenReadScript != 0 {
+		caps = append(caps, perfuncted.CapabilityScreen)
 	}
-	return false
+	if s&windowReadScript != 0 {
+		caps = append(caps, perfuncted.CapabilityWindows)
+	}
+	if s&outputListScript != 0 {
+		caps = append(caps, perfuncted.CapabilityOutputs)
+	}
+	return caps
+}
+
+func scriptWaitStartup(tokens []string) scriptStartup {
+	switch tokens[1] {
+	case "match":
+		return screenReadScript
+	case "stable", "change":
+		for _, arg := range tokens[2:] {
+			flag, _, _ := strings.Cut(arg, "=")
+			if name, ok := strings.CutPrefix(flag, "--"); ok && slices.Contains(screenWindowSelectorFlags, name) {
+				return screenReadScript | windowReadScript
+			}
+		}
+		return screenReadScript
+	}
+	return generalScript
 }
 
 func scriptSavedImage(tokens []string) bool {

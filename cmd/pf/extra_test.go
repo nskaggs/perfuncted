@@ -964,17 +964,14 @@ func (l *changingScriptOutputs) List(ctx context.Context) ([]output.Info, error)
 }
 
 func TestScriptWaitStartup(t *testing.T) {
-	scoped := scriptOpeners{screen: func(context.Context) (*perfuncted.Session, error) {
-		t.Fatal("classification opened a session")
-		return nil, nil
-	}}
+	scoped := newScriptOpeners(nil, nil)
 	const reads = "screen hash\nwait match 0,0,2,2=0\nwait change --initial 0\nwait stable --rect=0,0,2,2\n"
 	if got, _ := classifyScriptStartup([]byte(reads), scoped); got != screenReadScript {
 		t.Fatalf("region waits requested startup %v", got)
 	}
 	for _, selector := range []string{"--active", "--id=12", "--window 'Editor Pane'", "--window-contains=Editor", "--pid 42"} {
 		for _, wait := range []string{"wait stable ", "wait change --initial 0 "} {
-			if got, _ := classifyScriptStartup([]byte(reads+wait+selector), scoped); got != generalScript {
+			if got, _ := classifyScriptStartup([]byte(reads+wait+selector), scoped); got != screenReadScript|windowReadScript {
 				t.Errorf("%s%s requested startup %v", wait, selector, got)
 			}
 		}
@@ -1044,18 +1041,56 @@ func TestRunInventoryValidatesBeforeDesktop(t *testing.T) {
 	}
 }
 
+func TestRunMixedScreenReads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reads.pf")
+	for _, tc := range []struct {
+		script string
+		want   []perfuncted.Capability
+	}{
+		{"screen hash\nwindow list", []perfuncted.Capability{perfuncted.CapabilityScreen, perfuncted.CapabilityWindows}},
+		{"output list\nscreen hash", []perfuncted.Capability{perfuncted.CapabilityScreen, perfuncted.CapabilityOutputs}},
+		{"window list\noutput list\nfind color 000000 --rect 0,0,2,2", []perfuncted.Capability{perfuncted.CapabilityScreen, perfuncted.CapabilityWindows, perfuncted.CapabilityOutputs}},
+	} {
+		if err := os.WriteFile(path, []byte(tc.script), 0600); err != nil {
+			t.Fatal(err)
+		}
+		opens := 0
+		cmd := newRootCmd(func(cfg *cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				opens++
+				if len(cfg.required) != 0 || !slices.Equal(cfg.optional, tc.want) {
+					t.Errorf("%q: required %v, optional %v, want %v", tc.script, cfg.required, cfg.optional, tc.want)
+				}
+				return pftest.NewWithOutputs(&pftest.Screenshotter{Width: 2, Height: 2}, nil, &pftest.Manager{}, &outputTestLister{}, nil), nil
+			}
+		})
+		cmd.SetArgs([]string{"run", path})
+		cmd.SetOut(io.Discard)
+		if err := cmd.ExecuteContext(t.Context()); err != nil || opens != 1 {
+			t.Fatalf("%q: opened %d sessions, error %v", tc.script, opens, err)
+		}
+	}
+}
+
 func TestScriptSavedImagesPreserveLiveReadsAndActions(t *testing.T) {
 	t.Setenv("DISPLAY", ":1")
 	t.Setenv("WAYLAND_DISPLAY", "")
 	t.Setenv("WAYLAND_SOCKET", "")
 	scoped := newScriptOpeners(nil, nil)
 	for _, script := range []string{
-		"window list\nfind text --provider tesseract --rect 0,0,2,2 -- --image",
-		"find image --rect 0,0,2,2 -- --image=literal\nwindow list",
 		"screen hash --image saved.png\nwindow move --id 12 --x 10 --y 20",
-		"window list\nscreen hash --image saved.png\nscreen hash",
+		"window list\nscreen hash\nwindow move --id 12 --x 10 --y 20",
 	} {
 		if got, _ := classifyScriptStartup([]byte(script), scoped); got != generalScript {
+			t.Errorf("%q: unexpected startup %v", script, got)
+		}
+	}
+	for _, script := range []string{
+		"window list\nfind text --provider tesseract --rect 0,0,2,2 -- --image",
+		"find image --rect 0,0,2,2 -- --image=literal\nwindow list",
+		"window list\nscreen hash --image saved.png\nscreen hash",
+	} {
+		if got, _ := classifyScriptStartup([]byte(script), scoped); got != screenReadScript|windowReadScript {
 			t.Errorf("%q: unexpected startup %v", script, got)
 		}
 	}
@@ -1104,9 +1139,14 @@ func TestScriptOutputJSONUsesScopedSession(t *testing.T) {
 	unexpected := func(context.Context) (*perfuncted.Session, error) {
 		return nil, errors.New("opened unrelated capabilities")
 	}
-	scoped := scriptOpeners{input: unexpected, output: func(context.Context) (*perfuncted.Session, error) {
-		return pftest.NewWithOutputs(nil, nil, nil, &changingScriptOutputs{}, nil), nil
-	}}
+	scoped := newScriptOpeners(func(cfg *cliConfig) sessionOpener {
+		if !slices.Equal(cfg.optional, []perfuncted.Capability{perfuncted.CapabilityOutputs}) {
+			return unexpected
+		}
+		return func(context.Context) (*perfuncted.Session, error) {
+			return pftest.NewWithOutputs(nil, nil, nil, &changingScriptOutputs{}, nil), nil
+		}
+	}, &cliConfig{})
 	var out bytes.Buffer
 	if err := runScript(t.Context(), path, nil, &out, unexpected, &cliConfig{}, "", false, scoped); err != nil {
 		t.Fatal(err)
@@ -2356,10 +2396,7 @@ func TestScriptGeometryHintsFollowAdjacentCommands(t *testing.T) {
 	t.Setenv("DISPLAY", ":1")
 	t.Setenv("WAYLAND_DISPLAY", "")
 	t.Setenv("WAYLAND_SOCKET", "")
-	scoped := scriptOpeners{window: func(context.Context) (*perfuncted.Session, error) {
-		t.Fatal("classification opened a session")
-		return nil, nil
-	}}
+	scoped := newScriptOpeners(nil, nil)
 	const script = "window resize --id=12 --w 330 --h 180\n" +
 		"# keep the next move adjacent\n\n" +
 		"window move --id=34 --x 10 --y 15\n" +
