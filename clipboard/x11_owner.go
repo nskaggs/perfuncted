@@ -194,9 +194,15 @@ func sendX11OwnerInput(control *os.File, text string) error {
 }
 
 func serveX11Selection(conn *xgb.Conn, id xproto.Window, selection, targets, utf8Atom xproto.Atom, payload []byte) error {
-	var advertised [8]byte
+	latin1 := encodeX11SelectionString(payload)
+	var advertised [12]byte
 	xgb.Put32(advertised[:], uint32(targets))
 	xgb.Put32(advertised[4:], uint32(utf8Atom))
+	targetBytes := advertised[:8]
+	if latin1 != nil {
+		xgb.Put32(advertised[8:], uint32(xproto.AtomString))
+		targetBytes = advertised[:]
+	}
 	for {
 		event, protocolErr := conn.WaitForEvent()
 		if protocolErr != nil {
@@ -211,25 +217,61 @@ func serveX11Selection(conn *xgb.Conn, id xproto.Window, selection, targets, utf
 				return nil
 			}
 		case xproto.SelectionRequestEvent:
-			if event.Owner != id || event.Selection != selection {
-				continue
+			if event.Owner == id && event.Selection == selection {
+				replyX11Selection(conn, event, targets, utf8Atom, targetBytes, payload, latin1)
 			}
-			property := event.Property
-			if property == 0 {
-				property = event.Target
-			}
-			// The stock helper exposes the text as UTF8_STRING, including
-			// when a requestor names another text target.
-			format, kind, value, units := byte(8), utf8Atom, payload, uint32(len(payload))
-			if event.Target == targets {
-				format, kind, value, units = 32, xproto.AtomAtom, advertised[:], 2
-			}
-			change := xproto.ChangePropertyChecked(conn, xproto.PropModeReplace, event.Requestor, property, kind, format, units, value)
-			if err := change.Check(); err != nil {
-				property = 0
-			}
-			receipt := xproto.SelectionNotifyEvent{Time: event.Time, Requestor: event.Requestor, Selection: selection, Target: event.Target, Property: property}
-			_ = xproto.SendEventChecked(conn, false, event.Requestor, 0, string(receipt.Bytes())).Check()
 		}
 	}
+}
+
+func replyX11Selection(conn *xgb.Conn, request xproto.SelectionRequestEvent, targets, utf8Atom xproto.Atom, targetBytes, payload, latin1 []byte) {
+	property := request.Property
+	if property == xproto.AtomNone {
+		property = request.Target
+	}
+	// Keep UTF-8 for existing text consumers. STRING explicitly
+	// requests a different encoding and must be lossless.
+	format, kind, value, units := byte(8), utf8Atom, payload, uint32(len(payload))
+	switch request.Target {
+	case targets:
+		format, kind, value, units = 32, xproto.AtomAtom, targetBytes, uint32(len(targetBytes)/4)
+	case xproto.AtomString:
+		kind, value, units = xproto.AtomString, latin1, uint32(len(latin1))
+		if latin1 == nil {
+			property = xproto.AtomNone
+		}
+	}
+	if property != xproto.AtomNone {
+		change := xproto.ChangePropertyChecked(conn, xproto.PropModeReplace, request.Requestor, property, kind, format, units, value)
+		if err := change.Check(); err != nil {
+			property = xproto.AtomNone
+		}
+	}
+	receipt := xproto.SelectionNotifyEvent{Time: request.Time, Requestor: request.Requestor, Selection: request.Selection, Target: request.Target, Property: property}
+	_ = xproto.SendEventChecked(conn, false, request.Requestor, 0, string(receipt.Bytes())).Check()
+}
+
+// encodeX11SelectionString returns nil when the text has no lossless ICCCM
+// STRING representation. Reuse ASCII payloads and preserve empty selections.
+func encodeX11SelectionString(payload []byte) []byte {
+	var latin1 []byte
+	for offset, char := range string(payload) {
+		switch {
+		case char == '\t' || char == '\n', char >= ' ' && char <= '~', char >= 0xa0 && char <= 0xff:
+		default:
+			return nil
+		}
+		if latin1 == nil {
+			if char < utf8.RuneSelf {
+				continue
+			}
+			latin1 = make([]byte, offset, len(payload))
+			copy(latin1, payload[:offset])
+		}
+		latin1 = append(latin1, byte(char))
+	}
+	if latin1 == nil {
+		return payload
+	}
+	return latin1
 }
