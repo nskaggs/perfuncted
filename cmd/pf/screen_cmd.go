@@ -966,18 +966,8 @@ func writeWindowScreenshot(cmd *cobra.Command, pf *perfuncted.Session, selector 
 	if err != nil {
 		return err
 	}
-	var capture screen.WindowCapture
 	bundle := pf.Screen().WithContext(cmd.Context())
-	switch {
-	case out == "-" && background:
-		capture, err = bundle.CaptureWindowBackground(target)
-	case out == "-":
-		capture, err = bundle.CaptureWindow(target)
-	case background:
-		capture, err = bundle.CaptureWindowBackgroundTo(target, out)
-	default:
-		capture, err = bundle.CaptureWindowTo(target, out)
-	}
+	capture, err := captureScreenshotWindow(bundle, target, out, background)
 	if err != nil {
 		return err
 	}
@@ -1001,6 +991,19 @@ func writeWindowScreenshot(cmd *cobra.Command, pf *perfuncted.Session, selector 
 		return nil
 	}
 	return writeScreenshotFileResult(cmd, out, inFlatpak)
+}
+
+func captureScreenshotWindow(bundle perfuncted.ScreenBundle, target *perfuncted.Window, out string, background bool) (screen.WindowCapture, error) {
+	switch {
+	case out == "-" && background:
+		return bundle.CaptureWindowBackground(target)
+	case out == "-":
+		return bundle.CaptureWindow(target)
+	case background:
+		return bundle.CaptureWindowBackgroundTo(target, out)
+	default:
+		return bundle.CaptureWindowTo(target, out)
+	}
 }
 
 func windowPNGMetadata(capture screen.WindowCapture) screen.WindowCapture {

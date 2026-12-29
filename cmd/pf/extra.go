@@ -215,6 +215,7 @@ backend support or separate stdin payloads. Execution still runs line by line.
   a11y action [ACTION] --app APP --role ROLE --name NAME [verification options as in pf a11y action --help]
   screen hash [--rect X0,Y0,X1,Y1]
   screenshot [--active | --rect X0,Y0,X1,Y1] [--out PATH]
+  screenshot --background [--active] [--out PATH]
   output list
   info                   Report session information as JSON.
 
@@ -235,6 +236,8 @@ standalone commands. A failed action or verification stops the script.
 Window actions accept --active, --id, --window, or --window-contains to
 override the selected target for one command. Use screenshot --active to
 capture the focused window regardless of the selected target.
+Use screenshot --background to capture only the selected window's pixels
+without activating it. Add --active to capture the focused window instead.
 Other standalone forms require a separate pf invocation.
 
 Use --workflow-id to expose same-user pause, resume, stop, and status controls:
@@ -1620,12 +1623,14 @@ func (s *scriptRunner) execScreen(toks []string) error {
 
 func (s *scriptRunner) grabScreen(args []string) error {
 	var rect image.Rectangle
-	var active bool
+	var active, background bool
 	out := "/tmp/pf-grab.png"
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--active", "--active=true":
 			active = true
+		case "--background", "--background=true":
+			background = true
 		case "--rect":
 			i++
 			if i >= len(args) {
@@ -1653,33 +1658,43 @@ func (s *scriptRunner) grabScreen(args []string) error {
 			return fmt.Errorf("unknown screenshot option %q", args[i])
 		}
 	}
+	if err := s.validateScreenshotTarget(rect, active, background); err != nil || s.checkOnly {
+		return err
+	}
+	return s.writeScreenshot(out, rect, active, background)
+}
+
+func (s *scriptRunner) validateScreenshotTarget(rect image.Rectangle, active, background bool) error {
 	if active && !rect.Empty() {
 		return errors.New("--rect cannot be combined with --active")
 	}
-	if s.checkOnly {
-		return nil
+	if background && !rect.Empty() {
+		return errors.New("--rect cannot be combined with --background")
 	}
-	return s.writeScreenshot(out, rect, active)
+	if s.checkOnly && background && !active {
+		return s.checkTarget(screenWindowSelector{})
+	}
+	return nil
 }
 
-func (s *scriptRunner) writeScreenshot(out string, rect image.Rectangle, active bool) error {
+func (s *scriptRunner) writeScreenshot(out string, rect image.Rectangle, active, background bool) error {
 	if out == "-" {
 		if err := refuseBinaryTerminal(s.out); err != nil {
 			return err
 		}
 	}
 	screen := s.pf.Screen().WithContext(s.ctx)
-	if active {
-		target, err := activeWindow(s.ctx, s.pf.Windows())
+	if active || background {
+		selector := screenWindowSelector{}
+		if active {
+			selector.kind = "active"
+		}
+		target, err := s.resolveScriptWindow(selector)
 		if err != nil {
 			return err
 		}
-		if out != "-" {
-			_, err = screen.CaptureWindowTo(target, out)
-			return err
-		}
-		frame, err := screen.CaptureWindow(target)
-		if err != nil {
+		frame, err := captureScreenshotWindow(screen, target, out, background)
+		if err != nil || out != "-" {
 			return err
 		}
 		return capture.EncodePNG(s.ctx, s.out, frame.Image)

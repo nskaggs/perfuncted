@@ -364,7 +364,7 @@ func TestScriptScreenCommandsUseFullCaptureWhenRegionIsOmitted(t *testing.T) {
 }
 
 func TestScriptScreenshotMissingPathStopsBeforeCapture(t *testing.T) {
-	for _, args := range []string{"''", "'' --out later.png", "--rect", "--rect=0,0,2,3 --out later.png", "--window=Editor", "--help", "--out"} {
+	for _, args := range []string{"''", "'' --out later.png", "--rect", "--rect=0,0,2,3 --out later.png", "--window=Editor", "--background", "--help", "--out"} {
 		t.Run(args, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			s, inp, _, _ := newScriptFixture(t)
@@ -1549,6 +1549,8 @@ a11y action --app Test --role button --name Save --expect-text Saved
 output list
 info
 screenshot --out ` + output + `
+screenshot --background --out ` + output + `
+screenshot --background --active --out ` + output + `
 type --stdin
 `
 	if err := check(script); err != nil {
@@ -1570,6 +1572,7 @@ type --stdin
 		"find text 'Not  ready' --provider tesseract --rect 0,0,400,200 --until present",
 		"wait stable --id 17 --rect 0,0,8,8", "wait stable --stable 0", "wait stable --initial invalid",
 		"wait stable --poll invalid", "wait stable --timeout invalid", "wait settle",
+		"screenshot --background", "screenshot --background --rect 0,0,2,2",
 		"typo extra", "scroll down --clicks -1", "scroll left --clicks 559241", "type 'unterminated", "drag --x1 1 --y1 2 --x2 3", "window close", "window wait --active --timeout bad", "window wait --active --until absent --json", "screenshot --active --rect 1,2,3,4", "key {", "type --stdin",
 	} {
 		err := check("type first\n# comment\n"+line+"\n", "--workflow-id", "controlled")

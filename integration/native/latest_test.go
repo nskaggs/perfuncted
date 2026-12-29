@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/png"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -421,6 +423,23 @@ func (f fixture) windowStream(t *testing.T, w *pf.Window, binary string) {
 	}
 	if _, err := isolated.RecordedScreenPoint(isolated.PixelBounds.Min); err == nil {
 		t.Fatal("mapped window-local pixels to the desktop")
+	}
+	if active := strings.TrimSpace(run(t, binary, "window", "active")); active != "decoy" {
+		t.Fatalf("foreground before script capture: %q", active)
+	}
+	script := filepath.Join(t.TempDir(), "background.pf")
+	if err := os.WriteFile(script, []byte("window select title=scene\nscreenshot --background --out -\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	captured, err := png.Decode(strings.NewReader(run(t, binary, "run", script)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if captured.Bounds() != isolated.Image.Bounds() || center(captured) != 0x280263 {
+		t.Fatalf("script captured %v with center %06x", captured.Bounds(), center(captured))
+	}
+	if active := strings.TrimSpace(run(t, binary, "window", "active")); active != "decoy" {
+		t.Fatalf("foreground after script capture: %q", active)
 	}
 	s, err = bundle.LatestWindow(w)
 	if err != nil {
