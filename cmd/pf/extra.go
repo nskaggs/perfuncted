@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -170,7 +169,17 @@ func openScriptFile(path string) (*os.File, int64, error) {
 }
 
 type scriptOpeners struct {
-	input, window, output, paste sessionOpener
+	input, window, output, inventory, paste sessionOpener
+}
+
+func newScriptOpeners(factory cliOpenFactory, cfg *cliConfig) scriptOpeners {
+	return scriptOpeners{
+		input:     openRequired(factory, cfg, perfuncted.CapabilityInput),
+		window:    openOptional(factory, cfg, perfuncted.CapabilityWindows),
+		output:    openOptional(factory, cfg, perfuncted.CapabilityOutputs),
+		inventory: openOptional(factory, cfg, perfuncted.CapabilityWindows, perfuncted.CapabilityOutputs),
+		paste:     openOptional(factory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityClipboard),
+	}
 }
 
 func runCmd(
@@ -427,6 +436,10 @@ func runScript(
 		opener = scoped.input
 	} else {
 		switch startup {
+		case windowReadScript:
+			opener = scoped.window
+		case inventoryScript:
+			opener = scoped.inventory
 		case kwinStateScript, kwinActionWorkflow:
 			opener = scoped.window
 			runCtx = contextutil.WithKWinMutationIdentity(runCtx)
@@ -524,6 +537,8 @@ type scriptStartup uint8
 
 const (
 	generalScript scriptStartup = iota
+	windowReadScript
+	inventoryScript
 	kwinStateScript
 	kwinActionWorkflow
 	swayStateScript
@@ -532,8 +547,7 @@ const (
 	pasteScript
 )
 
-// classifyScriptStartup scopes scripts that use one capability and share its
-// startup policy across all commands.
+// classifyScriptStartup scopes scripts whose commands share a startup policy.
 //
 //nolint:gocyclo // Startup classification follows the ordered script syntax and records adjacent X11 geometry changes.
 func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, []x11GeometryHint) {
@@ -559,12 +573,24 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 		commandStartup := generalScript
 		var geometryID string
 		switch {
-		case scoped.output != nil && isOutputListCommand(line):
+		case scoped.output != nil && (string(line) == "output list" || string(line) == "output list --json"):
 			commandStartup = outputListScript
 		case paste && startup == generalScript && bytes.HasPrefix(line, []byte("paste")):
 			commandStartup = pasteCommandStartup(line)
-		case windowState || x11Geometry && bytes.HasPrefix(line, []byte("window")):
-			commandStartup, geometryID = windowCommandStartup(line, x11Geometry)
+		default:
+			var fields [8]string
+			tokens, err := workflow.SplitShell(string(line), fields[:])
+			if err != nil || len(tokens) < 2 {
+				return generalScript, nil
+			}
+			switch {
+			case scoped.output != nil && tokens[0] == "output" && tokens[1] == "list":
+				if _, _, err := scriptInventoryFlags("output list", tokens[2:]); err == nil {
+					commandStartup = outputListScript
+				}
+			case scoped.window != nil && tokens[0] == "window":
+				commandStartup, geometryID = windowCommandStartup(tokens, x11Geometry, windowState)
+			}
 		}
 		if geometryID != "" && lineLength < bufio.MaxScanTokenSize {
 			if previousGeometry != 0 {
@@ -582,8 +608,16 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 		if commandStartup == kwinStateScript {
 			kwinActions++
 		}
-		if commandStartup == generalScript || (startup != generalScript && startup != commandStartup) {
+		if commandStartup == generalScript {
 			return generalScript, nil
+		}
+		if startup != generalScript && startup != commandStartup {
+			if scoped.inventory == nil || !startup.inventoryRead() || !commandStartup.inventoryRead() {
+				return generalScript, nil
+			}
+			// Mixed reads need both capabilities, without output-only transport hints.
+			startup = inventoryScript
+			continue
 		}
 		startup = commandStartup
 	}
@@ -593,21 +627,8 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 	return startup, geometryHints
 }
 
-func isOutputListCommand(line []byte) bool {
-	if !bytes.HasPrefix(line, []byte("output")) {
-		return false
-	}
-	switch string(bytes.TrimRightFunc(line, unicode.IsSpace)) {
-	case "output list", "output list --json":
-		return true
-	}
-	var fields [3]string
-	tokens, err := workflow.SplitShell(string(line), fields[:])
-	if err != nil || len(tokens) < 2 || tokens[0] != "output" || tokens[1] != "list" {
-		return false
-	}
-	_, _, err = scriptInventoryFlags("output list", tokens[2:])
-	return err == nil
+func (s scriptStartup) inventoryRead() bool {
+	return s == windowReadScript || s == outputListScript || s == inventoryScript
 }
 
 func pasteCommandStartup(line []byte) scriptStartup {
@@ -631,14 +652,16 @@ func pasteArgs(tokens []string) ([]string, bool) {
 	return tokens[1:], false
 }
 
-func windowCommandStartup(line []byte, x11Geometry bool) (scriptStartup, string) {
-	var fields [8]string
-	tokens, err := workflow.SplitShell(string(line), fields[:])
-	if err != nil || len(tokens) < 3 || tokens[0] != "window" {
-		return generalScript, ""
+func windowCommandStartup(tokens []string, x11Geometry, windowState bool) (scriptStartup, string) {
+	switch tokens[1] {
+	case "list", "active", "find", "wait", "select":
+		return windowReadScript, ""
 	}
 	if x11Geometry {
 		return x11GeometryCommandStartup(tokens[1], tokens[2:])
+	}
+	if !windowState {
+		return generalScript, ""
 	}
 	switch tokens[1] {
 	case "close", "minimize", "maximize", "fullscreen", "unfullscreen", "restore":

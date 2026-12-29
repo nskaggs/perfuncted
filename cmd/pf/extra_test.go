@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -868,6 +869,38 @@ func (l *changingScriptOutputs) List(ctx context.Context) ([]output.Info, error)
 		rows.Rows = []output.Info{{Name: fmt.Sprintf("display-%d", l.calls)}}
 	}
 	return rows.Rows, nil
+}
+
+func TestRunWindowReadsScopeCapabilities(t *testing.T) {
+	t.Setenv("DISPLAY", "")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	path := filepath.Join(t.TempDir(), "windows.pf")
+	const reads = "window list\nwindow active --json\nwindow find --active\nwindow wait --active\nwindow select --active\n"
+	for _, script := range []string{reads, reads + "output list\n", "output list --json\n" + reads + "output list\n"} {
+		if err := os.WriteFile(path, []byte(script), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var requested []perfuncted.Capability
+		cmd := newRootCmd(func(cfg *cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				requested = cfg.optional
+				manager := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "editor", Active: true}}}}
+				return pftest.NewWithOutputs(nil, nil, manager, &outputTestLister{}, nil), nil
+			}
+		})
+		cmd.SetArgs([]string{"run", path})
+		cmd.SetOut(io.Discard)
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		want := []perfuncted.Capability{perfuncted.CapabilityWindows}
+		if script != reads {
+			want = append(want, perfuncted.CapabilityOutputs)
+		}
+		if !slices.Equal(requested, want) {
+			t.Fatalf("script %q requested %v, want %v", script, requested, want)
+		}
+	}
 }
 
 func TestScriptOutputJSONUsesScopedSession(t *testing.T) {

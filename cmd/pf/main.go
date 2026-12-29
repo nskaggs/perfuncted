@@ -710,12 +710,7 @@ func runDirectScriptCommands(ctx context.Context, args []string, openPFFactory c
 		cfg := cliEnvironmentConfig()
 		cfg.inputBackend = "auto"
 		cfg.directPointerScript = !cfg.traceActions && cfg.traceDelay == 0
-		scoped := scriptOpeners{
-			input:  openRequired(openPFFactory, cfg, perfuncted.CapabilityInput),
-			window: openOptional(openPFFactory, cfg, perfuncted.CapabilityWindows),
-			output: openOptional(openPFFactory, cfg, perfuncted.CapabilityOutputs),
-			paste:  openOptional(openPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityClipboard),
-		}
+		scoped := newScriptOpeners(openPFFactory, cfg)
 		return true, reportDirectCommandError(runScript(ctx, args[len(args)-1], os.Stdin, os.Stdout, openAllOptional(openPFFactory, cfg), cfg, "", inputOnlyScript, scoped))
 	}
 	if exactKeyboardCommand(args) {
