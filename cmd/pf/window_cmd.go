@@ -155,14 +155,21 @@ func (f windowWaitFlags) durations() (time.Duration, time.Duration, error) {
 
 // Scripts borrow their live session. The deadline covers result output and,
 // for standalone waits, session startup.
-func (f windowWaitFlags) run(ctx context.Context, out io.Writer, match window.Match, pf *perfuncted.Session, open sessionOpener) error {
+func (f windowWaitFlags) run(ctx context.Context, out io.Writer, match window.Match, script *scriptRunner, open sessionOpener) error {
 	poll, timeout, err := f.durations()
 	if err != nil {
 		return err
 	}
+	var pf *perfuncted.Session
+	if script != nil {
+		if startErr := script.prepareTimedSession(ctx, timeout); startErr != nil {
+			return startErr
+		}
+		pf = script.pf
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if pf == nil {
+	if script == nil {
 		pf, err = open(ctx)
 		if err != nil {
 			return err

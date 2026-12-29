@@ -297,7 +297,7 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 }
 
 // Open before starting the command timer, unless the wait is already over.
-func (s *scriptRunner) prepareVisualWait(ctx context.Context, timeout time.Duration) error {
+func (s *scriptRunner) prepareTimedSession(ctx context.Context, timeout time.Duration) error {
 	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return err
 	}
@@ -331,7 +331,7 @@ func waitMatchCmd(openPF sessionOpener, script *scriptRunner) *cobra.Command {
 				if script.checkOnly {
 					return nil
 				}
-				if startErr := script.prepareVisualWait(cmd.Context(), timeout); startErr != nil {
+				if startErr := script.prepareTimedSession(cmd.Context(), timeout); startErr != nil {
 					return startErr
 				}
 			}
@@ -400,7 +400,7 @@ func waitChangeCmd(openPF, windowOpen sessionOpener, script *scriptRunner) *cobr
 				if script.checkOnly {
 					return nil
 				}
-				if startErr := script.prepareVisualWait(cmd.Context(), timeout); startErr != nil {
+				if startErr := script.prepareTimedSession(cmd.Context(), timeout); startErr != nil {
 					return startErr
 				}
 			}
@@ -495,7 +495,7 @@ starts (e.g. navigation begins), then wait stable to detect when it finishes.`,
 				if script.checkOnly {
 					return nil
 				}
-				if startErr := script.prepareVisualWait(cmd.Context(), timeout); startErr != nil {
+				if startErr := script.prepareTimedSession(cmd.Context(), timeout); startErr != nil {
 					return startErr
 				}
 			}

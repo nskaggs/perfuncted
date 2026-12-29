@@ -1016,6 +1016,34 @@ func TestRunScreenReadsScopeCapabilities(t *testing.T) {
 	}
 }
 
+func TestRunInventoryValidatesBeforeDesktop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "inventory.pf")
+	for _, tc := range []struct{ line, want string }{
+		{"window list --bad", "window list takes no arguments"},
+		{"window active --bad", "window active takes no arguments"},
+		{"output list --bad", "output list takes no arguments"},
+		{"window find", "requires a match spec"},
+		{"window select", "requires a match spec"},
+		{"window wait --active --until bad", "--until must be present or absent"},
+		{"window wait --active --timeout 0", "context deadline exceeded"},
+		{"window find\noutput list", "requires a match spec"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.line), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := newRootCmd(func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				return nil, errors.New("unexpected desktop startup")
+			}
+		})
+		cmd.SetArgs([]string{"run", path})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: got %v, want %q", tc.line, err, tc.want)
+		}
+	}
+}
+
 func TestRunWindowReadsScopeCapabilities(t *testing.T) {
 	t.Setenv("DISPLAY", "")
 	t.Setenv("WAYLAND_DISPLAY", "")

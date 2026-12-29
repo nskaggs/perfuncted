@@ -489,8 +489,8 @@ func runScript(
 		}
 		defer release()
 	}
-	// General and screen-read scripts may use only saved images. Defer
-	// desktop startup until a command needs it, including on streaming stdin.
+	// Defer desktop startup for local validation and saved images, including
+	// on streaming stdin. Specialized action sessions need startup up front.
 	sr := &scriptRunner{
 		lifecycle:         runnerLifecycle,
 		externalLifecycle: lifecycle != nil,
@@ -505,7 +505,7 @@ func runScript(
 		snapshot:          snapshot,
 		x11GeometryHints:  x11GeometryHints,
 	}
-	if scopedScript || startup != generalScript && startup != screenReadScript {
+	if scopedScript || startup != generalScript && startup != screenReadScript && !startup.inventoryRead() {
 		if _, err := sr.session(runCtx); err != nil {
 			if lifecycle != nil {
 				return errors.Join(lifecycle.Finish(err), control.Close())
@@ -1003,7 +1003,10 @@ func (s *scriptRunner) exec(lineNo int, toks []string) error {
 	if len(toks) == 0 {
 		return nil
 	}
-	if toks[0] != "find" && toks[0] != "screen" && toks[0] != "wait" {
+	switch toks[0] {
+	case "find", "screen", "wait", "window", "output":
+		// Read commands validate their arguments before opening the session.
+	default:
 		if _, err := s.session(s.ctx); err != nil {
 			return scriptLineError(lineNo, err)
 		}
@@ -1080,6 +1083,9 @@ func (s *scriptRunner) execWindow(
 		if err != nil || s.checkOnly {
 			return err
 		}
+		if _, err = s.session(s.ctx); err != nil {
+			return err
+		}
 		if toks[0] == "list" {
 			return printWindowInventory(s.ctx, s.pf.Windows(), s.out, active, asJSON)
 		}
@@ -1091,6 +1097,11 @@ func (s *scriptRunner) execWindow(
 			return err
 		}
 		return writeCLIMessage(s.out, t)
+	}
+	if !s.checkOnly {
+		if _, err := s.session(s.ctx); err != nil {
+			return err
+		}
 	}
 	s.pendingActivation = nil
 	switch toks[0] {
@@ -1256,10 +1267,13 @@ func (s *scriptRunner) matchWindows(action string, args []string) error {
 		}
 		return nil
 	}
-	switch action {
-	case "wait":
-		return waitFlags.run(s.ctx, s.out, match, s.pf, nil)
-	case "find":
+	if action == "wait" {
+		return waitFlags.run(s.ctx, s.out, match, s, nil)
+	}
+	if _, err = s.session(s.ctx); err != nil {
+		return err
+	}
+	if action == "find" {
 		return writeWindowFind(s.ctx, s.pf.Windows(), s.out, match, one, jsonOutput)
 	}
 	target, err := s.pf.Windows().WithContext(s.ctx).Find(match)
@@ -1840,6 +1854,9 @@ func (s *scriptRunner) execOutput(toks []string) error {
 	}
 	_, asJSON, err := scriptInventoryFlags("output list", toks[1:])
 	if err != nil || s.checkOnly {
+		return err
+	}
+	if _, err = s.session(s.ctx); err != nil {
 		return err
 	}
 	rows := contextutil.OutputListBuffer[output.Info](s.ctx)

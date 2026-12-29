@@ -119,7 +119,7 @@ storage plus allocation overhead. The full search is scanned once.`,
 			}
 
 			if script != nil && imagePath == "" {
-				if startErr := script.prepareVisualWait(cmd.Context(), timeout); startErr != nil {
+				if startErr := script.prepareTimedSession(cmd.Context(), timeout); startErr != nil {
 					return startErr
 				}
 			}
