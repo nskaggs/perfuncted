@@ -14,7 +14,7 @@ import (
 
 // semanticActionCmd is a thin adapter to the guarded locator transaction.
 // Legacy action/text commands retain their existing wire contracts.
-func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool) *cobra.Command { //nolint:gocyclo // Validate flags before opening the session and serialize one guarded action.
+func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool, script *scriptRunner) *cobra.Command { //nolint:gocyclo // Validate flags before opening the session and serialize one guarded action.
 	var opts accessibilityCLIOptions
 	var query accessibility.Query
 	var attributes []string
@@ -49,6 +49,9 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool) *cobra.Com
 		if !verify && c.Flags().Changed("timeout") {
 			return fmt.Errorf("accessibility: --timeout requires --expect-text")
 		}
+		if script != nil && stdin {
+			return fmt.Errorf("accessibility: --stdin is not supported in scripts")
+		}
 		ctx := c.Context()
 		var value string
 		if fill {
@@ -57,11 +60,14 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool) *cobra.Com
 				return err
 			}
 		}
-		pf, err := openAccessibilityScopeSession(ctx, openPF, openWindowPF, opts)
+		if script != nil && script.checkOnly {
+			return nil
+		}
+		pf, closeSession, err := accessibilityWorkflowSession(ctx, openPF, openWindowPF, opts, script)
 		if err != nil {
 			return err
 		}
-		defer pf.Close()
+		defer func() { _ = closeSession() }()
 		loc, err := opts.locator(ctx, pf, query.Selector())
 		if err != nil {
 			return err

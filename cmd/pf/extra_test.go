@@ -1570,6 +1570,7 @@ paste --terminal text
 key {enter}
 screen hash
 a11y action --app Test --role button --name Save --expect-text Saved
+a11y fill '' --app Test --role text --name Field
 output list
 info
 screenshot --out ` + output + `
@@ -1586,6 +1587,7 @@ type --stdin
 	for _, line := range []string{
 		"find image --help", "window wait -h", "window select --help", "window find --help",
 		"a11y wait --help", "a11y action --role button", "a11y raw action", "a11y wait --app Test --until enabled",
+		"a11y fill --app Test --name Field --stdin", "a11y fill --app Test --name Field",
 		"a11y wait --app Test --until absent --visible-only --timeout 1s",
 		"find image missing.png", "find image --rect 0,0,2,2", "find image file --rect 0,0,2,2 --until bad",
 		"find image file --rect 0,0,2,2 --all", "find image file --image other.png --rect 0,0,2,2", "find image file --rect 0,0,2,2 --timeout bad",

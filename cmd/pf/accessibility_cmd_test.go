@@ -1922,6 +1922,24 @@ func TestAccessibilityCanonicalSemanticActions(t *testing.T) {
 	}
 }
 
+func TestScriptAccessibilityFillBorrowsSession(t *testing.T) {
+	fake := &cliSemanticActionFake{}
+	open := func(context.Context) (*perfuncted.Session, error) {
+		return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, fake), nil
+	}
+	cmd := runCmd(open, nil)
+	cmd.SetArgs([]string{"-"})
+	cmd.SetIn(strings.NewReader("a11y fill --app Test --name Name --json 'two words'\na11y fill --app Test --name Name --json ''\n"))
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if fake.fills != 2 || fake.value != "" || strings.Count(out.String(), `"status":"dispatched"`) != 2 {
+		t.Fatalf("fills=%d last value=%q output=%q", fake.fills, fake.value, out.String())
+	}
+}
+
 func TestAccessibilityVerifiedActionHonorsExtendedTimeout(t *testing.T) {
 	for _, args := range []string{"action --name Save", "click --name Save", "fill --name Name hello"} {
 		t.Run(args, func(t *testing.T) {
@@ -1961,7 +1979,7 @@ func TestAccessibilityVerifiedActionTimeoutDoesNotShortenSessionStartup(t *testi
 		}
 		return nil, stopped
 	}
-	cmd := semanticActionCmd(open, open, true)
+	cmd := semanticActionCmd(open, open, true, nil)
 	cmd.SetArgs([]string{"--app", "Test", "--name", "Field", "ready", "--expect-text", "ready", "--timeout", "20ms"})
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)

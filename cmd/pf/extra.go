@@ -217,6 +217,7 @@ backend support or separate stdin payloads. Execution still runs line by line.
   wait stable [--rect X0,Y0,X1,Y1 | --id ID] [--stable 5] [--timeout 30s]
   a11y wait --app APP --role ROLE --name NAME --until STATE --timeout DURATION
   a11y action [ACTION] --app APP --role ROLE --name NAME [verification options as in pf a11y action --help]
+  a11y fill TEXT --app APP --role ROLE --name NAME [verification options as in pf a11y fill --help]
   screen hash [--rect X0,Y0,X1,Y1]
   screenshot [--active | --rect X0,Y0,X1,Y1] [--out PATH]
   screenshot --background [--active] [--out PATH]
@@ -1359,6 +1360,8 @@ func (s *scriptRunner) execScopedCommand(toks []string) error {
 		cmd = accessibilityWaitCmd(nil, nil, s)
 	case "a11y action":
 		cmd = accessibilityActionCmd(nil, nil, s)
+	case "a11y fill":
+		cmd = semanticActionCmd(nil, nil, true, s)
 	default:
 		return fmt.Errorf("unsupported script command %q", name)
 	}

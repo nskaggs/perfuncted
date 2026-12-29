@@ -957,7 +957,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 	raw.Flags().Int32Var(&rawPosition, "position", 0, "paste character position")
 	raw.Flags().Int32Var(&rawIndex, "index", 0, "child/row/column index")
 
-	cmd.AddCommand(apps, tree, wait, focused, atPoint, events, action, focus, text, raw, semanticActionCmd(openPF, openWindowPF, false), semanticActionCmd(openPF, openWindowPF, true))
+	cmd.AddCommand(apps, tree, wait, focused, atPoint, events, action, focus, text, raw, semanticActionCmd(openPF, openWindowPF, false, nil), semanticActionCmd(openPF, openWindowPF, true, nil))
 	return cmd
 }
 
