@@ -585,8 +585,14 @@ func TestScriptHashSavedPNG(t *testing.T) {
 	}
 }
 
-func TestScriptVisualCommandsValidateBeforeDesktop(t *testing.T) {
+func TestScriptCommandsValidateBeforeDesktop(t *testing.T) {
 	for _, tc := range []struct{ line, want string }{
+		{"screeen hash", "unknown command"},
+		{"info --bogus", "info takes no arguments"},
+		{"cursor --bogus", "cursor takes no arguments"},
+		{"a11y wait --app Test --until enabled", "--timeout must be positive"},
+		{"a11y action --app Test --role button --expect-state changed --expect-text Saved", "choose only one"},
+		{"a11y fill --app Test --name Field --stdin", "--stdin is not supported"},
 		{"screenshot --rect bad", "--rect must be"},
 		{"screenshot --active --rect 0,0,2,2", "cannot be combined"},
 		{"screenshot --out --active", "--out requires a value"},

@@ -1043,9 +1043,7 @@ func (s *scriptRunner) exec(lineNo int, toks []string) error {
 		return nil
 	}
 	switch toks[0] {
-	case "find", "screen", "screenshot", "wait", "window", "output":
-		// Read commands validate their arguments before opening the session.
-	default:
+	case "type", "paste", "key", "drag", "scroll", "move", "click":
 		if _, err := s.session(s.ctx); err != nil {
 			return scriptLineError(lineNo, err)
 		}
@@ -1466,6 +1464,9 @@ func parseWindowGeometryArgs(args []string, firstFlag, secondFlag string) (selec
 }
 
 func (s *scriptRunner) writePointerLocation() error {
+	if _, err := s.session(s.ctx); err != nil {
+		return err
+	}
 	x, y, err := s.pf.Input().WithContext(s.ctx).PointerLocation()
 	if err != nil {
 		return err
@@ -1937,7 +1938,11 @@ func (s *scriptRunner) execInfo(toks []string) error {
 	if s.checkOnly {
 		return nil
 	}
-	report, err := buildInfoReport(s.ctx, s.pf)
+	pf, err := s.session(s.ctx)
+	if err != nil {
+		return err
+	}
+	report, err := buildInfoReport(s.ctx, pf)
 	if err != nil {
 		return err
 	}

@@ -406,10 +406,14 @@ func openAccessibilityScopeSession(ctx context.Context, openPF, openWindowPF ses
 
 func accessibilityWorkflowSession(ctx context.Context, openPF, openWindowPF sessionOpener, opts accessibilityCLIOptions, script *scriptRunner) (*perfuncted.Session, func() error, error) {
 	if script != nil {
-		if !script.pf.Has(perfuncted.CapabilityAccessibility) {
+		pf, err := script.session(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !pf.Has(perfuncted.CapabilityAccessibility) {
 			return nil, nil, fmt.Errorf("accessibility: capability unavailable")
 		}
-		return script.pf, func() error { return nil }, nil
+		return pf, func() error { return nil }, nil
 	}
 	pf, err := openAccessibilityScopeSession(ctx, openPF, openWindowPF, opts)
 	if err != nil {
