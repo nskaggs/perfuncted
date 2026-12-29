@@ -190,13 +190,7 @@ With --until absent, wait for no match and exit silently.`,
 	return cmd
 }
 
-//nolint:gocyclo // Independent Cobra subcommands and their validation closures are counted together by this heuristic.
-func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
-	cmd := &cobra.Command{
-		Use: "wait", Short: "Wait for a visual condition",
-		Long: "Wait for a visual condition. Use pf find color, pf find image, or pf find text with --until present or --until absent.",
-	}
-
+func waitHashCmd(openPF sessionOpener, script *scriptRunner) *cobra.Command {
 	var waitForRectFlag, waitForPollFlag, waitForTimeoutFlag string
 
 	waitFor := &cobra.Command{
@@ -220,25 +214,32 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ctx, cancel := context.WithTimeout(contextutil.WithScreenHashWaitStartup(cmd.Context(), r), timeout)
-			defer cancel()
-			pf, err := openPF(ctx)
-			if err != nil {
-				return err
+			ctx := cmd.Context()
+			if script == nil {
+				ctx = contextutil.WithScreenHashWaitStartup(ctx, r)
 			}
-			defer pf.Close()
-			h, err := pf.Screen().WithContext(ctx).WithTimeout(timeout).WaitFor(r, want, poll)
-			if err != nil {
-				return err
-			}
-			return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "0x%08x\n", h)
+			return runRegionWait(ctx, timeout, openPF, script, func(ctx context.Context, pf *perfuncted.Session) error {
+				h, err := pf.Screen().WithContext(ctx).WithTimeout(timeout).WaitFor(r, want, poll) //nolint:contextcheck // WithContext binds the wait deadline.
+				if err != nil {
+					return err
+				}
+				return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "0x%08x\n", h)
+			})
 		},
 	}
 	waitFor.Flags().StringVar(&waitForRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1 matching the region used by pf screen hash")
 	waitFor.Flags().StringVar(&waitForPollFlag, "poll", "50ms", "poll interval")
 	waitFor.Flags().StringVar(&waitForTimeoutFlag, "timeout", "5s", "timeout duration")
 
-	cmd.AddCommand(waitFor, waitChangeCmd(openPF, windowOpen, nil), waitStableCmd(openPF, windowOpen, nil), waitMatchCmd(openPF, nil))
+	return waitFor
+}
+
+func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
+	cmd := &cobra.Command{
+		Use: "wait", Short: "Wait for a visual condition",
+		Long: "Wait for a visual condition. Use pf find color, pf find image, or pf find text with --until present or --until absent.",
+	}
+	cmd.AddCommand(waitHashCmd(openPF, nil), waitChangeCmd(openPF, windowOpen, nil), waitStableCmd(openPF, windowOpen, nil), waitMatchCmd(openPF, nil))
 
 	// Manual wrappers for additional Screen find APIs
 	var vfRect, vfPoll, vfTimeout string
@@ -308,6 +309,30 @@ func (s *scriptRunner) prepareTimedSession(ctx context.Context, timeout time.Dur
 	return err
 }
 
+func runRegionWait(ctx context.Context, timeout time.Duration, openPF sessionOpener, script *scriptRunner, run func(context.Context, *perfuncted.Session) error) error {
+	var pf *perfuncted.Session
+	if script != nil {
+		if script.checkOnly {
+			return nil
+		}
+		if err := script.prepareTimedSession(ctx, timeout); err != nil {
+			return err
+		}
+		pf = script.pf
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if script == nil {
+		var err error
+		pf, err = openPF(ctx)
+		if err != nil {
+			return err
+		}
+		defer pf.Close() //nolint:contextcheck // Session cleanup must complete after caller cancellation.
+	}
+	return run(ctx, pf)
+}
+
 func waitMatchCmd(openPF sessionOpener, script *scriptRunner) *cobra.Command {
 	var pollFlag, timeoutFlag string
 	cmd := &cobra.Command{
@@ -327,31 +352,13 @@ func waitMatchCmd(openPF sessionOpener, script *scriptRunner) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if script != nil {
-				if script.checkOnly {
-					return nil
-				}
-				if startErr := script.prepareTimedSession(cmd.Context(), timeout); startErr != nil {
-					return startErr
-				}
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
-			var pf *perfuncted.Session
-			if script != nil {
-				pf = script.pf
-			} else {
-				pf, err = openPF(ctx)
+			return runRegionWait(cmd.Context(), timeout, openPF, script, func(ctx context.Context, pf *perfuncted.Session) error {
+				res, err := pf.Screen().WithContext(ctx).WithTimeout(timeout).ScanFor(rects, wants, poll) //nolint:contextcheck // WithContext binds the wait deadline.
 				if err != nil {
 					return err
 				}
-				defer pf.Close()
-			}
-			res, err := pf.Screen().WithContext(ctx).WithTimeout(timeout).ScanFor(rects, wants, poll)
-			if err != nil {
-				return err
-			}
-			return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "match %v -> 0x%08x\n", res.Rect, res.Hash)
+				return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "match %v -> 0x%08x\n", res.Rect, res.Hash)
+			})
 		},
 	}
 	cmd.Flags().StringVar(&pollFlag, "poll", "50ms", "poll interval")

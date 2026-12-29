@@ -608,6 +608,7 @@ func TestScriptCommandsValidateBeforeDesktop(t *testing.T) {
 		{"find image '" + filepath.Join(t.TempDir(), "missing.png") + "' --rect 0,0,5,5", "open template PNG"},
 		{"find text hello --provider invalid --rect 0,0,5,5", "unsupported OCR provider"},
 		{"wait match malformed", "invalid wait match pair"},
+		{"wait hash bad-hash", "invalid hash"},
 		{"wait change --initial bad-hash", "invalid hash"},
 		{"wait stable --rect broken", "--rect must be"},
 		{"wait stable --id 12 --rect 0,0,5,5", "cannot be combined"},
@@ -637,6 +638,7 @@ func TestScriptSessionFailurePreservesInput(t *testing.T) {
 func TestScriptZeroTimeoutWaitSkipsDesktop(t *testing.T) {
 	for _, line := range []string{
 		"wait match 0,0,5,5=0",
+		"wait hash 0",
 		"wait change --initial 0",
 		"wait stable --rect 0,0,5,5",
 		"wait change --active --initial 0",
@@ -994,7 +996,7 @@ func (l *changingScriptOutputs) List(ctx context.Context) ([]output.Info, error)
 
 func TestScriptWaitStartup(t *testing.T) {
 	scoped := newScriptOpeners(nil, nil)
-	const reads = "screen hash\nwait match 0,0,2,2=0\nwait change --initial 0\nwait stable --rect=0,0,2,2\n"
+	const reads = "screen hash\nwait hash 0\nwait match 0,0,2,2=0\nwait change --initial 0\nwait stable --rect=0,0,2,2\n"
 	if got, _ := classifyScriptStartup([]byte(reads), scoped); got != screenReadScript {
 		t.Fatalf("region waits requested startup %v", got)
 	}
@@ -1922,6 +1924,7 @@ find text --extract --provider tesseract --image missing.png
 wait change --capture-initial --rect 0,0,8,8
 wait change --initial 0x12345678 --id 17
 wait match 0,0,8,8=0x12345678 8,0,16,8=0 --poll 20ms --timeout 1s
+wait hash 0x12345678 --rect 0,0,8,8 --poll 20ms --timeout 1s
 wait stable --id 17 --stable 3 --poll 20ms --timeout 1s
 a11y wait --app 'Test App' --role button --name Save --until enabled --timeout 1s
 a11y wait --window Editor --text Ready
@@ -2034,6 +2037,7 @@ func TestScriptWaitTimeoutStartsAfterSessionOpen(t *testing.T) {
 		hash := find.PixelHash(frame, nil)
 		for _, command := range []string{
 			fmt.Sprintf("wait match 0,0,2,2=%d", hash),
+			fmt.Sprintf("wait hash %d --rect 0,0,2,2", hash),
 			"wait change --rect 0,0,2,2 --initial 0",
 			"wait stable --rect 0,0,2,2 --stable 1",
 		} {
@@ -2049,6 +2053,22 @@ func TestScriptWaitTimeoutStartsAfterSessionOpen(t *testing.T) {
 			if err != nil {
 				t.Errorf("%s: %v", command, err)
 			}
+		}
+	})
+}
+
+func TestScriptWaitHashStopsOnMismatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frame := image.NewRGBA(image.Rect(0, 0, 2, 2))
+		hash := find.PixelHash(frame, nil)
+		pf := pftest.New(&pftest.Screenshotter{Frames: []image.Image{frame}}, nil, nil, nil)
+		defer pf.Close()
+		var out bytes.Buffer
+		s := scriptRunner{ctx: t.Context(), pf: pf, out: &out}
+		script := fmt.Sprintf("wait hash 0x%08x --rect 0,0,2,2\nwait hash %d --rect 0,0,2,2 --timeout 20ms\nscreen hash\n", hash, hash^1)
+		err := s.run(strings.NewReader(script))
+		if !errors.Is(err, context.DeadlineExceeded) || out.String() != fmt.Sprintf("0x%08x\n", hash) {
+			t.Fatalf("output %q, error %v", out.String(), err)
 		}
 	})
 }

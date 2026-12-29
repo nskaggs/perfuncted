@@ -230,6 +230,7 @@ backend support or separate stdin payloads. Execution still runs line by line.
   find text --extract --rect X0,Y0,X1,Y1 --provider tesseract [--json]
   find text --extract --image FILE [--rect X0,Y0,X1,Y1] --provider tesseract [--json]
   wait change [--rect X0,Y0,X1,Y1 | --id ID] (--initial HASH | --capture-initial)
+  wait hash HASH [--rect X0,Y0,X1,Y1] [--timeout 5s] [--poll 50ms]
   wait match RECT=HASH [RECT=HASH ...] [--timeout 5s] [--poll 50ms]
   wait stable [--rect X0,Y0,X1,Y1 | --id ID] [--stable 5] [--timeout 30s]
   a11y wait --app APP --role ROLE --name NAME --until STATE --timeout DURATION
@@ -252,6 +253,8 @@ Use --image to search a saved PNG and get coordinates relative to that image.
 Find text uses OCR to wait on a screen region or read a saved PNG. An absent
 result means OCR found no match and can miss visible text. --check validates
 syntax without reading the PNG or starting OCR.
+Wait hash prints the matching hash. It defaults to --rect 0,0,100,100.
+Use the same --rect with screen hash to get a comparable value.
 Wait change prints the first hash that differs from its baseline.
 Wait stable prints the hash after consecutive matching samples. It can also
 succeed when the pixels were already stable.
@@ -677,7 +680,7 @@ func (s scriptStartup) capabilities() []perfuncted.Capability {
 
 func scriptWaitStartup(tokens []string) scriptStartup {
 	switch tokens[1] {
-	case "match":
+	case "hash", "match":
 		return screenReadScript
 	case "stable", "change":
 		for _, arg := range tokens[2:] {
@@ -1489,6 +1492,8 @@ func (s *scriptRunner) scopedCommand(name string) *cobra.Command {
 		return waitChangeCmd(nil, nil, s)
 	case "wait match":
 		return waitMatchCmd(nil, s)
+	case "wait hash":
+		return waitHashCmd(nil, s)
 	case "a11y wait":
 		return accessibilityWaitCmd(nil, nil, s)
 	case "a11y action":
