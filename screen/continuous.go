@@ -106,9 +106,9 @@ func (s *swaySource) verifyOutput(ctx context.Context, name string) error {
 		rect := o.desktopRect()
 		width, height := int(o.CurrentMode.Width), int(o.CurrentMode.Height)
 		switch o.Transform {
-		case "90", "270":
+		case "90", "270", "flipped-90", "flipped-270":
 			width, height = height, width
-		case "normal", "180":
+		case "normal", "180", "flipped", "flipped-180":
 		default:
 			continue
 		}
@@ -259,6 +259,6 @@ func (b *ExtCaptureBackend) matchesFrameTransform(data []byte) bool {
 	if b.fixed != nil && b.fixed.toplevel == "" {
 		want = b.fixed.output.Transform
 	}
-	rotations := [...]string{"normal", "270", "180", "90"}
-	return len(data) == 4 && wl.Uint32(data) < uint32(len(rotations)) && rotations[wl.Uint32(data)] == want
+	transforms := [...]string{"normal", "270", "180", "90", "flipped", "flipped-270", "flipped-180", "flipped-90"}
+	return len(data) == 4 && wl.Uint32(data) < uint32(len(transforms)) && transforms[wl.Uint32(data)] == want
 }

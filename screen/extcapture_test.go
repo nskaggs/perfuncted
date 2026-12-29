@@ -1830,7 +1830,7 @@ func TestSwaySourceSiblingEvents(t *testing.T) {
 }
 
 func TestFixedFrameTransform(t *testing.T) {
-	for code, name := range []string{"normal", "270", "180", "90"} {
+	for code, name := range []string{"normal", "270", "180", "90", "flipped", "flipped-270", "flipped-180", "flipped-90"} {
 		b := ExtCaptureBackend{fixed: &swaySource{output: swayCaptureOutput{Transform: name}}}
 		for i := uint32(0); i <= 8; i++ {
 			if b.matchesFrameTransform(wlUint32Payload(i)) != (i == uint32(code)) {

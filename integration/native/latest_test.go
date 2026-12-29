@@ -125,7 +125,7 @@ func (f fixture) accept(t *testing.T, binary string) {
 }
 
 func (f fixture) rotations(t *testing.T, ctx context.Context) {
-	for _, angle := range []string{"90", "180", "270"} {
+	for _, angle := range []string{"90", "180", "270", "flipped", "flipped-90", "flipped-180", "flipped-270"} {
 		run(t, "swaymsg", "output", f.name, "transform", angle)
 		f.send(42)
 		f.markCorner()
@@ -138,7 +138,8 @@ func (f fixture) rotations(t *testing.T, ctx context.Context) {
 		}
 		m, ok := frame.Provenance()
 		want := raster.Size()
-		if angle != "180" {
+		switch angle {
+		case "90", "270", "flipped-90", "flipped-270":
 			want = image.Pt(want.Y, want.X)
 		}
 		if !ok || m.OutputTransform != angle || m.OutputID != f.name || m.PixelBounds.Size() != want || m.SourceScaleX != f.scale {
