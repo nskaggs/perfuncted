@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"image"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,6 +71,19 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 		}
 	}
 	checkRegion(image.Rect(-40, -22, -30, -14), image.Rect(8, 8, 28, 24))
+	mapped, err := backend.CaptureRegion(ctx, image.Rect(-40, -22, -30, -14))
+	if err != nil {
+		t.Fatal(err)
+	}
+	provenance, ok := mapped.Provenance()
+	if !ok || provenance.SourceFrame != (image.Rectangle{Max: size}) ||
+		provenance.SourceDesktop != image.Rect(-44, -26, 404, 294) || provenance.SourcePixels != image.Rect(8, 8, 28, 24) {
+		t.Fatalf("regional raster lost its output-relative provenance: %+v", provenance)
+	}
+	nested, err := mapped.CropDesktop(image.Rect(-38, -19, -34, -16))
+	if err != nil || nested.Image.Bounds() != image.Rect(0, 0, 8, 6) {
+		t.Fatalf("nested crop from native region: %+v, %v", nested, err)
+	}
 
 	binary := filepath.Join(t.TempDir(), "pf")
 	build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", binary, "../cmd/pf")
@@ -112,4 +127,29 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 		t.Fatalf("legacy region capture failed: %v", err)
 	}
 	checkRegion(image.Rect(-64, 18, -54, 29), image.Rect(12, 12, 32, 34))
+
+	sway("output HEADLESS-2 pos 378 12 scale 1")
+	screenshot := func(args []string, script string) ([]byte, error) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, binary, args...)
+		cmd.Env = append(session.Env(), "SWAYSOCK="+sockets[0])
+		cmd.Stdin = strings.NewReader(script)
+		return cmd.Output()
+	}
+	const secondary = "390,22,410,42"
+	for _, args := range [][]string{{"screenshot", "--rect", secondary, "--out", "-"}, {"run", "-"}} {
+		output, err := screenshot(args, "screenshot --rect "+secondary+" --out -\n")
+		if err != nil {
+			t.Fatalf("secondary output screenshot via %v: %v", args, err)
+		}
+		cfg, err := png.DecodeConfig(bytes.NewReader(output))
+		if err != nil || cfg.Width != 20 || cfg.Height != 20 {
+			t.Fatalf("secondary output PNG via %v: %+v, %v", args, cfg, err)
+		}
+	}
+	output, err := screenshot([]string{"screenshot", "--rect", "370,22,390,42", "--out", "-"}, "")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("overlaps output boundaries")) || len(output) != 0 {
+		t.Fatalf("cross-output screenshot emitted %d bytes: %v", len(output), err)
+	}
 }

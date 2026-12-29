@@ -287,13 +287,18 @@ func (b *WlrScreencopyBackend) finishSwayCapture(ctx context.Context, conn *wl.C
 	default:
 		return fmt.Errorf("screen/wlr: unknown output transform %q: %w", after.Transform, find.ErrUnverifiedCaptureGeometry)
 	}
+	wantWidth, wantHeight := uint32(after.CurrentMode.Width), uint32(after.CurrentMode.Height)
+	if !geometry.region.Empty() {
+		wantWidth = uint32(geometry.region.Dx()) * geometry.regionScale
+		wantHeight = uint32(geometry.region.Dy()) * geometry.regionScale
+	}
 	_, live := b.desktop.outputs[desktop.selected]
 	if !slices.Equal(layout, geometry.swayLayout) || !live || !desktop.hasPosition || desktop.version != version || yInverted ||
 		rect.Min != desktop.position || rect.Size() != desktop.size || width <= 0 || height <= 0 ||
-		uint32(after.CurrentMode.Width) != bi.width || uint32(after.CurrentMode.Height) != bi.height ||
+		wantWidth != bi.width || wantHeight != bi.height ||
 		!validSourceAxis(rect.Dx(), int(width), after.Scale) || !validSourceAxis(rect.Dy(), int(height), after.Scale) {
 		return fmt.Errorf("screen/wlr: Sway frame %dx%d does not match %dx%d output %q at scale %g, logical bounds %v: %w",
-			bi.width, bi.height, width, height, after.Name, after.Scale, rect, find.ErrUnverifiedCaptureGeometry)
+			bi.width, bi.height, wantWidth, wantHeight, after.Name, after.Scale, rect, find.ErrUnverifiedCaptureGeometry)
 	}
 	if !slices.Equal(layout, b.swayLayout) {
 		b.swayGeneration++

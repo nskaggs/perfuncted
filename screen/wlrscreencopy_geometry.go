@@ -221,28 +221,44 @@ func (b *WlrScreencopyBackend) CaptureRegion(ctx context.Context, rect image.Rec
 
 func (b *WlrScreencopyBackend) captureMappedOutput(ctx context.Context, singleOutput bool, rect image.Rectangle) (Capture, error) {
 	var result Capture
-	geometry := wlrCaptureGeometry{singleOutput: singleOutput, provenance: true, requested: rect}
+	geometry := wlrCaptureGeometry{singleOutput: singleOutput, provenance: true, requested: rect, verifiedRegion: rect}
 	buffer := contextutil.ScreenWatchCaptureBuffer(ctx)
-	err := b.captureOutput(ctx, &geometry, func(pixels []byte, bi bufInfo) error {
+	decode := func(pixels []byte, bi bufInfo) error {
 		var err error
 		result.Image, err = decodeSwayOutput(contextutil.Default(ctx), pixels, bi, geometry.swayOutput.Transform, buffer)
 		return err
-	})
+	}
+	err := b.captureOutput(ctx, &geometry, decode)
+	if errors.Is(err, errWlrRegionSize) {
+		geometry = wlrCaptureGeometry{singleOutput: singleOutput, provenance: true, requested: rect}
+		err = b.captureOutput(ctx, &geometry, decode)
+	}
 	if err != nil {
 		return Capture{}, err
 	}
 	result.ScreenRect = geometry.outputRect
 	if geometry.swaySocket != "" {
+		if !geometry.region.Empty() {
+			output := geometry.swayOutput
+			mapping := swayCaptureProvenance(output, geometry.generation, image.Rect(0, 0, int(output.CurrentMode.Width), int(output.CurrentMode.Height)))
+			mapping.DesktopRect = rect
+			mapping.SourcePixels = mapping.sourceEdges(rect)
+			return captureWithProvenance(result.Image, mapping)
+		}
 		return mappedSwayCapture(result.Image, geometry.swayOutput, geometry.generation)
 	}
 	return result, nil
 }
 
 func mappedSwayCapture(img image.Image, output swayCaptureOutput, generation uint64) (Capture, error) {
-	rect, bounds := output.desktopRect(), img.Bounds()
-	return captureWithProvenance(img, CaptureProvenance{
+	return captureWithProvenance(img, swayCaptureProvenance(output, generation, img.Bounds()))
+}
+
+func swayCaptureProvenance(output swayCaptureOutput, generation uint64, bounds image.Rectangle) CaptureProvenance {
+	rect := output.desktopRect()
+	return CaptureProvenance{
 		DesktopRect: rect, CoordinateSpace: "wayland-logical",
 		SessionID: output.SessionID, OutputID: output.Name, Generation: generation, FrameID: captureFrameSequence.Add(1),
 		OutputTransform: output.Transform, SourceDesktop: rect, SourceFrame: bounds, SourcePixels: bounds, SourceScaleX: output.Scale, SourceScaleY: output.Scale,
-	})
+	}
 }

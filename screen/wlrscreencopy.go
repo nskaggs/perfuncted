@@ -495,7 +495,8 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 					geometryVersion = captureDesktop.version
 				}
 			}
-			if !geometry.verifiedRegion.Empty() {
+			if !geometry.verifiedRegion.Empty() && captureProxy == b.output &&
+				(geometry.swaySocket == "" || geometry.swayOutput.Transform == "normal" && geometry.swayOutput.Scale == float64(b.scale)) {
 				region, geometry.regionScale = b.directDesktopRegion(geometry.verifiedRegion)
 				geometry.region = region
 			}
@@ -565,7 +566,7 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 			return fmt.Errorf("screen/wlr: compositor sent frame.ready before copy")
 		}
 		if !region.Empty() && (bi.width != uint32(region.Dx())*geometry.regionScale || bi.height != uint32(region.Dy())*geometry.regionScale) {
-			if geometry.regionScale > 1 {
+			if geometry.regionScale > 1 || geometry.swaySocket != "" {
 				return errWlrRegionSize
 			}
 			return errWlrRegionFrame
@@ -633,25 +634,24 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 		if failed {
 			return fmt.Errorf("screen/wlr: compositor signalled frame failed after copy")
 		}
-		if !region.Empty() {
-			if err := wlctx.RoundTripContext(operationCtx); err != nil {
-				return fmt.Errorf("screen/wlr: verify regional output geometry: %w", err)
-			}
-			if geometryVersion != b.desktop.version || yInverted {
-				return errWlrRegionFrame
-			}
-		} else if verifyDesktop {
+		if !region.Empty() || verifyDesktop {
 			if err := wlctx.RoundTripContext(operationCtx); err != nil {
 				return fmt.Errorf("screen/wlr: verify output geometry: %w", err)
 			}
 			if geometry.swaySocket != "" {
 				return b.finishSwayCapture(operationCtx, wlctx, captureDesktop, geometry, geometryVersion, pixels, bi, yInverted, fn)
 			}
-			rect, err := b.desktop.captureRectangle(geometryVersion, bi, yInverted)
-			if err != nil {
-				return err
+			if !region.Empty() {
+				if geometryVersion != b.desktop.version || yInverted {
+					return errWlrRegionFrame
+				}
+			} else {
+				rect, err := b.desktop.captureRectangle(geometryVersion, bi, yInverted)
+				if err != nil {
+					return err
+				}
+				geometry.outputRect = rect
 			}
-			geometry.outputRect = rect
 		}
 
 		return fn(pixels, bi)

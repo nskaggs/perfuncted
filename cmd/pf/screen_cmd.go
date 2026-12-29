@@ -18,6 +18,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/find"
 	captureutil "github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/output"
 	"github.com/nskaggs/perfuncted/v2/screen"
 	"github.com/nskaggs/perfuncted/v2/window"
@@ -829,6 +830,7 @@ may appear. Minimized, clipped, or geometry-unknown targets are rejected.
 
 For one Sway monitor, use pf screen latest --focused-output --once --png monitor.png
 or select a specific monitor with --name instead of --focused-output.
+On Sway, --rect uses logical desktop coordinates and must fit within one output.
 
 With a window selector, --background requests target-only pixels. On X11
 this requires an already-redirected Composite pixmap. On KDE Wayland it
@@ -947,18 +949,43 @@ func writeScreenshotPNG(ctx context.Context, out io.Writer, img image.Image) err
 }
 
 func writeRegionScreenshot(ctx context.Context, cmd *cobra.Command, pf *perfuncted.Session, rect image.Rectangle, out string, inFlatpak bool) error {
+	if err := captureRegionPNG(ctx, pf, rect, out, cmd.OutOrStdout()); err != nil || out == "-" {
+		return err
+	}
+	return writeScreenshotFileResult(cmd, out, inFlatpak)
+}
+
+func captureRegionPNG(ctx context.Context, pf *perfuncted.Session, rect image.Rectangle, out string, stdout io.Writer) error {
 	bundle := pf.Screen().WithContext(ctx)
+	if !rect.Empty() && swayScreenshotTarget(pf) {
+		frame, err := bundle.Capture(rect) //nolint:contextcheck // The screen bundle already carries ctx.
+		if err != nil {
+			return err
+		}
+		if out == "-" {
+			return writeScreenshotPNG(ctx, stdout, frame.Image)
+		}
+		return captureutil.WritePNG(ctx, out, frame.Image, nil)
+	}
 	if out == "-" {
 		img, err := bundle.Grab(rect) //nolint:contextcheck // The screen bundle already carries ctx.
 		if err != nil {
 			return err
 		}
-		return writeScreenshotPNG(ctx, cmd.OutOrStdout(), img)
+		return writeScreenshotPNG(ctx, stdout, img)
 	}
-	if err := bundle.CaptureRegion(rect, out); err != nil { //nolint:contextcheck // The screen bundle already carries ctx.
-		return err
+	return bundle.CaptureRegion(rect, out) //nolint:contextcheck // The screen bundle already carries ctx.
+}
+
+func swayScreenshotTarget(pf *perfuncted.Session) bool {
+	target := pf.Target()
+	switch target.Kind() {
+	case perfuncted.TargetHeadless, perfuncted.TargetNested:
+		return true
+	default:
+		runtime := env.FromEnviron(target.Env())
+		return runtime.Get("SWAYSOCK") != "" && runtime.Get("WAYLAND_DISPLAY") != ""
 	}
-	return writeScreenshotFileResult(cmd, out, inFlatpak)
 }
 
 func writeWindowScreenshot(cmd *cobra.Command, pf *perfuncted.Session, selector screenWindowSelector, out, metadata string, background, inFlatpak bool) error {

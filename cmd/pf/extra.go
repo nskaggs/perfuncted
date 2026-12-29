@@ -1716,14 +1716,7 @@ func (s *scriptRunner) writeScreenshot(out string, rect image.Rectangle, active,
 		}
 		return capture.EncodePNG(s.ctx, s.out, frame.Image)
 	}
-	if out == "-" {
-		img, err := screen.Grab(rect)
-		if err != nil {
-			return err
-		}
-		return capture.EncodePNG(s.ctx, s.out, img)
-	}
-	return screen.CaptureRegion(rect, out)
+	return captureRegionPNG(s.ctx, s.pf, rect, out, s.out)
 }
 
 func (s *scriptRunner) execOutput(toks []string) error {
