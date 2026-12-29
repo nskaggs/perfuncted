@@ -585,10 +585,18 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 		default:
 			var fields [8]string
 			tokens, err := workflow.SplitShell(string(line), fields[:])
-			if err != nil || len(tokens) < 2 {
+			if err != nil || len(tokens) == 0 {
 				return generalScript, nil
 			}
 			switch {
+			case scoped.optional != nil && tokens[0] == "screenshot":
+				commandStartup = screenReadScript
+				// A prior window select already contributes window access.
+				if slices.Contains(tokens[1:], "--active") || slices.Contains(tokens[1:], "--active=true") {
+					commandStartup |= windowReadScript
+				}
+			case len(tokens) < 2:
+				return generalScript, nil
 			case scoped.optional != nil && (tokens[0] == "find" || tokens[0] == "screen" && tokens[1] == "hash"):
 				if scriptSavedImage(tokens) {
 					savedImages = true

@@ -993,6 +993,8 @@ func TestRunScreenReadsScopeCapabilities(t *testing.T) {
 		opens  int
 	}{
 		{offline, 0},
+		{"screenshot --rect 0,0,2,2 --out -", 1},
+		{offline + "screenshot --out -", 1},
 		{offline + live, 1},
 		{live + offline, 1},
 		{live + "wait stable --rect 0,0,2,2 --stable 2 --poll 1ms\n", 1},
@@ -1085,6 +1087,7 @@ func TestScriptSavedImagesPreserveLiveReadsAndActions(t *testing.T) {
 	for _, script := range []string{
 		"screen hash --image saved.png\nwindow move --id 12 --x 10 --y 20",
 		"window list\nscreen hash\nwindow move --id 12 --x 10 --y 20",
+		"screenshot --out -\nwindow move --id 12 --x 10 --y 20",
 	} {
 		if got, _ := classifyScriptStartup([]byte(script), scoped); got != generalScript {
 			t.Errorf("%q: unexpected startup %v", script, got)
@@ -1094,6 +1097,9 @@ func TestScriptSavedImagesPreserveLiveReadsAndActions(t *testing.T) {
 		"window list\nfind text --provider tesseract --rect 0,0,2,2 -- --image",
 		"find image --rect 0,0,2,2 -- --image=literal\nwindow list",
 		"window list\nscreen hash --image saved.png\nscreen hash",
+		"screenshot --active --out -",
+		"screenshot --out - --active=true",
+		"window select --active\nscreenshot --background --out -",
 	} {
 		if got, _ := classifyScriptStartup([]byte(script), scoped); got != screenReadScript|windowReadScript {
 			t.Errorf("%q: unexpected startup %v", script, got)
