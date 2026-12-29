@@ -1260,19 +1260,21 @@ func TestDiagnosticsDoNotExposeSensitiveEnvironment(t *testing.T) {
 }
 
 func TestFindWaitForVisibleChange(t *testing.T) {
-	initial := pftest.SolidImage(2, 2, color.RGBA{A: 255})
-	changed := pftest.SolidImage(2, 2, color.RGBA{R: 200, G: 20, B: 10, A: 255})
-	stdout, stderr, code := captureRunIO(t, []string{"wait", "visible-change", "--rect", "0,0,2,2", "--poll", "1ms", "--timeout", "50ms"}, func(*cliConfig) sessionOpener {
-		return func(context.Context) (*perfuncted.Session, error) {
-			return pftest.New(&pftest.Screenshotter{Frames: []image.Image{initial, changed}}, nil, nil, nil), nil
+	synctest.Test(t, func(t *testing.T) {
+		initial := pftest.SolidImage(2, 2, color.RGBA{A: 255})
+		changed := pftest.SolidImage(2, 2, color.RGBA{R: 200, G: 20, B: 10, A: 255})
+		stdout, stderr, code := captureRunIO(t, []string{"wait", "visible-change", "--rect", "0,0,2,2", "--poll", "1ms", "--timeout", "50ms"}, func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				return pftest.New(&pftest.Screenshotter{Frames: []image.Image{initial, changed}}, nil, nil, nil), nil
+			}
+		})
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
+		}
+		if _, err := parseHash(strings.TrimSpace(stdout)); err != nil {
+			t.Fatalf("stdout = %q, want 8-digit hex hash: %v", stdout, err)
 		}
 	})
-	if code != 0 {
-		t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
-	}
-	if _, err := parseHash(strings.TrimSpace(stdout)); err != nil {
-		t.Fatalf("stdout = %q, want 8-digit hex hash: %v", stdout, err)
-	}
 }
 
 func TestWindowGeometryAndVisibility(t *testing.T) {

@@ -1246,25 +1246,27 @@ func TestWindowMutationsDoNotAcknowledgeFailedSynchronization(t *testing.T) {
 // The window-close waiter must propagate a compositor query error rather
 // than interpreting an unavailable backend as an empty window list.
 func TestWaitClosePropagatesCompositorQueryFailure(t *testing.T) {
-	failure := errors.New("synthetic window-list transport failure")
-	backend := &pftest.Manager{Err: failure}
-	opens := 0
-	cmd := windowCmd(func(context.Context) (*perfuncted.Session, error) {
-		opens++
-		return pftest.New(nil, nil, backend, nil), nil
-	}, nil)
-	cmd.SilenceUsage = true
-	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"wait", "--until", "absent", "title=Editor", "--poll=1ms", "--timeout=200ms"})
-	var stdout bytes.Buffer
-	cmd.SetOut(&stdout)
-	cmd.SetErr(io.Discard)
-	if err := cmd.ExecuteContext(context.Background()); !errors.Is(err, failure) {
-		t.Fatalf("backend query failure lost: %v", err)
-	}
-	if opens != 1 || stdout.Len() != 0 {
-		t.Fatalf("query failure reported success: opens=%d output=%q", opens, stdout.String())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		failure := errors.New("synthetic window-list transport failure")
+		backend := &pftest.Manager{Err: failure}
+		opens := 0
+		cmd := windowCmd(func(context.Context) (*perfuncted.Session, error) {
+			opens++
+			return pftest.New(nil, nil, backend, nil), nil
+		}, nil)
+		cmd.SilenceUsage = true
+		cmd.SilenceErrors = true
+		cmd.SetArgs([]string{"wait", "--until", "absent", "title=Editor", "--poll=1ms", "--timeout=200ms"})
+		var stdout bytes.Buffer
+		cmd.SetOut(&stdout)
+		cmd.SetErr(io.Discard)
+		if err := cmd.ExecuteContext(context.Background()); !errors.Is(err, failure) {
+			t.Fatalf("backend query failure lost: %v", err)
+		}
+		if opens != 1 || stdout.Len() != 0 {
+			t.Fatalf("query failure reported success: opens=%d output=%q", opens, stdout.String())
+		}
+	})
 }
 
 // A denied desktop session cannot act on or report a maximized window.
