@@ -4497,6 +4497,41 @@ func TestWindowTextConditionRejectsReplacedWindow(t *testing.T) {
 	}
 }
 
+func TestAccessibilityLocatorWaitForStateSelection(t *testing.T) {
+	focused := waitSaveNode("/save")
+	focused.Focused = true
+	focused.States = []string{"selectable", "focused"}
+	selected := waitSaveNode("/save")
+	selected.States = []string{"selected"}
+	for _, tc := range []struct {
+		state       AccessibilityWaitState
+		first, last accessibility.Node
+	}{
+		{AccessibilityWaitSelected, focused, selected},
+		{AccessibilityWaitUnselected, selected, focused},
+	} {
+		stale := tc.last
+		stale.States = append(stale.States, "stale")
+		locator, _ := newSequencedAccessibilityWaitFixture(t, []accessibility.Snapshot{
+			accessibilityWaitFixtureSnapshot(11, tc.first),
+			accessibilityWaitFixtureSnapshot(11, stale),
+			accessibilityWaitFixtureSnapshot(11, tc.last),
+		})
+		locator.selector.States = tc.first.States
+		node, ev, err := locator.WithContext(t.Context()).WaitForState(tc.state, time.Second, WaitEvery(time.Millisecond))
+		if err != nil || ev.Evaluations != 3 || !reflect.DeepEqual(node.States, tc.last.States) {
+			t.Fatalf("%s: %+v %+v %v", tc.state, node, ev, err)
+		}
+	}
+
+	text := waitSaveNode("/save")
+	text.States = []string{"selectable-text"}
+	locator, _ := newSequencedAccessibilityWaitFixture(t, []accessibility.Snapshot{accessibilityWaitFixtureSnapshot(11, text)})
+	if _, _, err := locator.WithContext(t.Context()).WaitForState(AccessibilityWaitUnselected, time.Second); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("selectable text treated as an unselected item: %v", err)
+	}
+}
+
 func TestAccessibilityLocatorWaitForStateCheckbox(t *testing.T) {
 	off := waitSaveNode("/save")
 	off.States = []string{"checkable"}
