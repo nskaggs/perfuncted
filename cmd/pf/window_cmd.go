@@ -134,7 +134,7 @@ type windowWaitFlags struct {
 func (f *windowWaitFlags) bind(flags *pflag.FlagSet) {
 	flags.BoolVar(&f.jsonOutput, "json", false, "write the matched window as one JSON object")
 	flags.StringVar(&f.poll, "poll", "100ms", "poll interval")
-	flags.StringVar(&f.timeout, "timeout", "5s", "timeout duration")
+	flags.StringVar(&f.timeout, "timeout", "5s", "timeout for the wait and its result output")
 	flags.StringVar(&f.until, "until", "present", "wait until present or absent")
 }
 
@@ -153,8 +153,8 @@ func (f windowWaitFlags) durations() (time.Duration, time.Duration, error) {
 	return poll, timeout, err
 }
 
-// Scripts borrow their live session. Standalone waits include session startup
-// in the deadline and close only the session they opened.
+// Scripts borrow their live session. The deadline covers result output and,
+// for standalone waits, session startup.
 func (f windowWaitFlags) run(ctx context.Context, out io.Writer, match window.Match, pf *perfuncted.Session, open sessionOpener) error {
 	poll, timeout, err := f.durations()
 	if err != nil {
@@ -177,7 +177,15 @@ func (f windowWaitFlags) run(ctx context.Context, out io.Writer, match window.Ma
 	if err != nil {
 		return err
 	}
-	return writeWindowMatch(out, w, f.jsonOutput)
+	out, closeOutput, err := cancellableOutput(ctx, out)
+	if err != nil {
+		return err
+	}
+	defer closeOutput()
+	if err := writeWindowMatch(out, w, f.jsonOutput); err != nil {
+		return errors.Join(err, contextutil.ErrorWithCause(ctx))
+	}
+	return nil
 }
 
 func writeWindowMatch(out io.Writer, info window.Info, jsonOutput bool) error {

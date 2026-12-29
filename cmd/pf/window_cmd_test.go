@@ -408,6 +408,38 @@ func TestWindowWaitHonorsExtendedTimeout(t *testing.T) {
 	}
 }
 
+func TestWindowWaitTimeoutInterruptsBlockedOutput(t *testing.T) {
+	for _, jsonFlag := range []string{"--json=false", "--json=true"} {
+		t.Run(jsonFlag, func(t *testing.T) {
+			mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "editor", Title: "Editor"}}}}
+			cmd := windowCmd(func(context.Context) (*perfuncted.Session, error) {
+				return pftest.New(nil, nil, mgr, nil), nil
+			}, nil)
+			r, w, size := fullOutputPipe(t)
+			cmd.SetOut(w)
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			cmd.SetArgs([]string{"wait", "title=Editor", "--timeout", "200ms", jsonFlag})
+			result := make(chan error, 1)
+			go func() { result <- cmd.ExecuteContext(t.Context()) }()
+			select {
+			case err := <-result:
+				if !errors.Is(err, os.ErrDeadlineExceeded) || !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("blocked output: %v", err)
+				}
+			case <-time.After(3 * time.Second):
+				_ = r.Close()
+				t.Fatal("wait timeout did not interrupt output", <-result)
+			}
+			if _, err := io.CopyN(io.Discard, r, int64(size)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte("x")); err != nil {
+				t.Fatal("caller pipe changed", err)
+			}
+		})
+	}
+}
+
 func TestWindowFindOneJSON(t *testing.T) {
 	for _, count := range []int{0, 1, 2} {
 		matches := make([]window.Info, 0, count)
