@@ -71,7 +71,7 @@ func TestApplicationControlTreatsMissingOwnedProcessGroupAsStopped(t *testing.T)
 	if !app.proc.Retired() {
 		t.Fatal("vanished group not retired from managed process state")
 	}
-	if app.ownsPID(int32(absentPGID)) {
+	if app.proc.ContainsPID(int32(absentPGID)) {
 		t.Fatal("missing process group claimed PID ownership")
 	}
 }

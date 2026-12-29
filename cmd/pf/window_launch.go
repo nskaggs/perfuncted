@@ -14,14 +14,16 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	sessionruntime "github.com/nskaggs/perfuncted/v2/internal/runtime"
 	"github.com/nskaggs/perfuncted/v2/internal/sessionwindow"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 )
 
 type launchedWindowProcess struct {
-	pid  int
-	done <-chan error
+	pid   int
+	group *sessionruntime.Group
+	done  <-chan error
 }
 
 type windowProcessStarter func(context.Context, []string, []string) (launchedWindowProcess, error)
@@ -43,7 +45,8 @@ func startWindowProcess(ctx context.Context, args, environment []string) (launch
 	}
 	done := make(chan error, 1)
 	go func() { done <- child.Wait() }()
-	return launchedWindowProcess{pid: child.Process.Pid, done: done}, nil
+	group := sessionruntime.NewGroup(child, child.Process.Pid)
+	return launchedWindowProcess{pid: child.Process.Pid, group: &group, done: done}, nil
 }
 
 type windowLaunchOptions struct {
@@ -75,7 +78,9 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 			"By default existing window IDs are excluded, including windows whose titles change. " +
 			"With --reuse, focus the sole existing --match instead of running PROGRAM or passing its arguments. " +
 			"Multiple matches fail. If none match, launch and focus a new window. Geometry applies in either case. " +
-			"By default, identify windows by the launched process ID; use application ID/class matching the executable name when the compositor has no PID or the launcher exits successfully. " +
+			"By default, match the launched process ID. If the compositor omits it, match the executable name against the application ID or class. " +
+			"After a successful launcher exit, use the executable name only if the process group is already gone. Otherwise require a PID in that group and stop if the group disappears. " +
+			"If a splash belonging to the original launcher closes during confirmation, wait only for that process. " +
 			"Use --match to override automatic selection for wrappers or applications with different window identities. " +
 			"The candidate must remain the only new match for a short observation interval. " +
 			"Do not concurrently open another window matching that selector; observed uniqueness cannot prove which launch created a window or guarantee that no later window appears. " +
@@ -226,7 +231,7 @@ func launchWindow(ctx context.Context, session *perfuncted.Session, args []strin
 	if err != nil {
 		return result, fmt.Errorf("launch: start %q: %w", args[0], err)
 	}
-	selection := launchSelection{match: opts.match, executable: filepath.Base(args[0]), pid: process.pid}
+	selection := launchSelection{match: opts.match, executable: filepath.Base(args[0]), pid: process.pid, group: process.group}
 	target, err := waitForNewLaunchWindow(ctx, windows, &selection, before, &process.done)
 	if err != nil {
 		return result, describeLaunchDiscoveryError(target, opts.match, err)
@@ -234,7 +239,15 @@ func launchWindow(ctx context.Context, session *perfuncted.Session, args []strin
 	id := target.ID().String()
 	// Discovery has resolved an identity-checked handle. Never retarget it
 	// during preparation, but keep observing failures of the original launch.
-	checkLauncher := func() error { return selection.checkLauncher(&process.done) }
+	checkLauncher := func() error {
+		if exitErr := selection.checkLauncher(&process.done); exitErr != nil {
+			return exitErr
+		}
+		if selection.pid == 0 && selection.group != nil && !selection.matches(target.CachedInfo()) {
+			return window.ErrWindowNotFound
+		}
+		return nil
+	}
 	info, err := prepareLaunchWindow(ctx, target, opts, checkLauncher)
 	if err != nil {
 		if opts.suggestFootSizing(args, info, err) {
@@ -424,12 +437,15 @@ func (s *launchSelection) checkLauncher(done *<-chan error) error {
 		*done = nil
 		return s.launcherExited(err)
 	default:
+		if s.pid == 0 && s.group != nil && !s.group.GroupAlive() {
+			return window.ErrWindowNotFound
+		}
 		return nil
 	}
 }
 
-// A successful launcher may delegate to an existing process and exit. Its
-// former PID is no longer evidence; the application identity can be used.
+// A surviving group provides stronger attribution than the executable name.
+// Once observed, its disappearance cannot establish a forwarding relationship.
 func (s *launchSelection) launcherExited(err error) error {
 	s.pid = 0
 	if err != nil {
@@ -437,6 +453,9 @@ func (s *launchSelection) launcherExited(err error) error {
 	}
 	if s.requirePID {
 		return window.ErrWindowNotFound
+	}
+	if hasLaunchIdentitySelector(s.match) || !s.group.GroupAlive() {
+		s.group = nil
 	}
 	return nil
 }
@@ -448,6 +467,7 @@ type launchSelection struct {
 	match      window.Match
 	executable string
 	pid        int
+	group      *sessionruntime.Group
 	requirePID bool
 }
 
@@ -461,6 +481,9 @@ func (s launchSelection) matches(info window.Info) bool {
 	}
 	if s.pid > 0 && (info.PID > 0 || s.requirePID) {
 		return int(info.PID) == s.pid
+	}
+	if s.pid == 0 && s.group != nil {
+		return s.group.ContainsPID(info.PID)
 	}
 	return launchAppNameMatches(s.executable, info.AppID) || launchAppNameMatches(s.executable, info.Class)
 }

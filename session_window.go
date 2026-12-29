@@ -178,7 +178,7 @@ func (a *applicationState) WaitForWindow(
 				pid := candidate.CachedInfo().PID
 				if pid > 0 {
 					hasPID = true
-					if a.ownsPID(pid) {
+					if a.proc.ContainsPID(pid) {
 						owned = append(owned, candidate)
 					}
 				}

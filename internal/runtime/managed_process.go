@@ -137,6 +137,15 @@ func (m *Group) GroupAlive() bool {
 	return true
 }
 
+// ContainsPID reports whether pid belongs to the still-owned process group.
+func (m *Group) ContainsPID(pid int32) bool {
+	if pid <= 0 || !m.GroupAlive() {
+		return false
+	}
+	pgid, err := syscall.Getpgid(int(pid))
+	return err == nil && pgid == m.pid
+}
+
 // Signal signals only the still-owned process group.
 func (m *Group) Signal(signal syscall.Signal) error {
 	if m == nil || m.pid <= 0 {

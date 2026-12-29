@@ -293,14 +293,6 @@ func (s *sessionCore) stopApplication(app *applicationState) error {
 	return nil
 }
 
-func (a *applicationState) ownsPID(pid int32) bool {
-	if a == nil || pid <= 0 || !a.proc.GroupAlive() {
-		return false
-	}
-	pgid, err := syscall.Getpgid(int(pid))
-	return err == nil && pgid == a.proc.PID()
-}
-
 // LogPath returns the unique private log directory used by owned session
 // infrastructure. The directory is retained for bounded post-failure
 // inspection and is cleaned up by CleanupSessionLogs when it expires.

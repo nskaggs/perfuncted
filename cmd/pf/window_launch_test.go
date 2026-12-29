@@ -9,15 +9,18 @@ import (
 	"image"
 	"iter"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	sessionruntime "github.com/nskaggs/perfuncted/v2/internal/runtime"
 	"github.com/nskaggs/perfuncted/v2/pftest"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
@@ -707,6 +710,55 @@ func TestWindowLaunchKnownDifferentPIDDoesNotInferUntilDelegation(t *testing.T) 
 	}
 }
 
+func TestWindowLaunchAfterSuccessfulExitRequiresMembershipInSurvivingGroup(t *testing.T) {
+	pgid, err := syscall.Getpgid(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := sessionruntime.NewGroup(nil, pgid)
+	selection := launchSelection{executable: "fixture", pid: pgid, group: &group}
+	if err := selection.launcherExited(nil); err != nil {
+		t.Fatal(err)
+	}
+	if !selection.matches(window.Info{PID: int32(os.Getpid()), Class: "Editor"}) {
+		t.Fatal("surviving group member rejected because its class differs")
+	}
+	for _, pid := range []int32{0, 1 << 30} {
+		if selection.matches(window.Info{PID: pid, Class: "fixture"}) {
+			t.Errorf("matching class accepted without group membership for PID %d", pid)
+		}
+	}
+}
+
+func TestWindowLaunchLosingSurvivingGroupStopsDiscovery(t *testing.T) {
+	child := exec.CommandContext(t.Context(), "cat")
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	input, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	group := sessionruntime.NewGroup(child, child.Process.Pid)
+	selection := launchSelection{executable: "editor", pid: group.PID(), group: &group}
+	exitErr := selection.launcherExited(nil)
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if exitErr != nil {
+		t.Fatal(exitErr)
+	}
+	var done <-chan error
+	if err := selection.checkLauncher(&done); !errors.Is(err, window.ErrWindowNotFound) {
+		t.Fatalf("lost process group permitted forwarding: %v", err)
+	}
+}
+
 func TestWindowLaunchAutomaticDelegationAmbiguity(t *testing.T) {
 	manager := &launchTestManager{}
 	session := pftest.New(nil, nil, manager, nil)
@@ -818,6 +870,35 @@ func TestWindowLaunchRechecksAllCandidatesOnDelegation(t *testing.T) {
 	})
 	if !errors.Is(err, perfuncted.ErrWindowAmbiguous) || len(manager.calls) != 0 {
 		t.Fatalf("delegation widened selection without rechecking: %v %v", err, manager.calls)
+	}
+}
+
+func TestWindowLaunchRechecksOwnershipAfterSuccessfulExitDuringResize(t *testing.T) {
+	pgid, err := syscall.Getpgid(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := sessionruntime.NewGroup(nil, pgid)
+	manager := &launchTestManager{}
+	session := pftest.New(nil, nil, manager, nil)
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	start := func(context.Context, []string, []string) (launchedWindowProcess, error) {
+		manager.windows = []window.Info{{NativeID: "new", Class: "editor"}}
+		manager.beforeInfo = func() {
+			if len(manager.calls) > 0 {
+				manager.beforeInfo = nil
+				done <- nil
+			}
+		}
+		return launchedWindowProcess{pid: pgid, group: &group, done: done}, nil
+	}
+	opts := windowLaunchOptions{size: true, w: 800, h: 600, position: true, x: 10, y: 20}
+	got, err := launchWindow(ctx, session, []string{"editor"}, opts, start)
+	if !errors.Is(err, window.ErrWindowNotFound) || got.ID != "" || !slices.Equal(manager.calls, []string{"resize:new"}) {
+		t.Fatalf("unverified window after exit: %+v %v actions=%v", got, err, manager.calls)
 	}
 }
 
