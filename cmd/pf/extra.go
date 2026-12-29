@@ -1732,11 +1732,12 @@ func (s *scriptRunner) execInputType(toks []string) error {
 		if err := input.ValidateWorkflowKeySend(s.ctx, text); err != nil {
 			return fmt.Errorf("workflow input is not safe for interruption: %w", err)
 		}
+	} else if keys {
+		if err := input.ValidateKeySequence(s.ctx, text); err != nil {
+			return err
+		}
 	}
 	if s.checkOnly {
-		if keys && !s.externalLifecycle {
-			return input.ValidateKeySequence(s.ctx, text)
-		}
 		return nil
 	}
 	if err := s.prepareInput(); err != nil {

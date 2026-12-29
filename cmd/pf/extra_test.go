@@ -594,6 +594,7 @@ func TestScriptCommandsValidateBeforeDesktop(t *testing.T) {
 		{"scroll up --clicks -1", "non-negative"},
 		{"type --bad", "unsupported type option"},
 		{"key --bad", "unsupported key option"},
+		{"key {unfinished", "invalid key sequence"},
 		{"paste --bad", "unsupported paste option"},
 		{"info --bogus", "info takes no arguments"},
 		{"cursor --bogus", "cursor takes no arguments"},
@@ -621,6 +622,17 @@ func TestScriptCommandsValidateBeforeDesktop(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("%s: got %v, want %q", tc.line, err, tc.want)
 		}
+	}
+}
+
+func TestScriptKeySyntaxWithOpenSession(t *testing.T) {
+	s, backend, _, _ := newScriptFixture(t)
+	err := s.run(strings.NewReader("type {unfinished\nkey {ctrl+s}\nkey {unfinished\n"))
+	if err == nil || !strings.Contains(err.Error(), "script line 3: input: invalid key sequence") {
+		t.Fatalf("unexpected syntax error: %v", err)
+	}
+	if !slices.Equal(backend.Calls, []string{"type-literal:{unfinished", "type:{ctrl+s}"}) {
+		t.Fatalf("unexpected input dispatch: %v", backend.Calls)
 	}
 }
 
