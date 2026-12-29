@@ -15,6 +15,7 @@ type WindowRead struct {
 }
 
 type WindowReadCookies struct {
+	Attributes  GetWindowAttributesCookie
 	Geometry    GetGeometryCookie
 	Translation TranslateCoordinatesCookie
 	Properties  [6]GetPropertyCookie
@@ -43,16 +44,33 @@ func encodeWindowAttributes(record []byte, window Window) {
 
 // IsMappedClient reads only the eligibility fields of a checked attributes reply.
 func (cook GetWindowAttributesCookie) IsMappedClient() (bool, error) {
-	reply, err := cook.Cookie.Reply()
+	reply, err := cook.checkedAttributes()
 	if err != nil {
 		return false, err
 	}
-	// The fixed-size core reply includes 12 bytes after the 32-byte header.
-	if len(reply) < 44 {
-		return false, errors.New("missing or truncated client window attributes")
-	}
 	return xgb.Get16(reply[12:14]) == WindowClassInputOutput &&
 		reply[26] == MapStateViewable && reply[27] != 1, nil
+}
+
+// CheckedReply decodes the fixed-size core attributes reply after validating its length.
+func (cook GetWindowAttributesCookie) CheckedReply() (*GetWindowAttributesReply, error) {
+	reply, err := cook.checkedAttributes()
+	if err != nil {
+		return nil, err
+	}
+	return getWindowAttributesReply(reply), nil
+}
+
+func (cook GetWindowAttributesCookie) checkedAttributes() ([]byte, error) {
+	reply, err := cook.Cookie.Reply()
+	if err != nil {
+		return nil, err
+	}
+	// The fixed-size core reply includes 12 bytes after the 32-byte header.
+	if len(reply) < 44 {
+		return nil, errors.New("missing or truncated client window attributes")
+	}
+	return reply, nil
 }
 
 // ReadRootMembership sends the advisory list followed by the fallback tree
@@ -98,47 +116,52 @@ func ReadWindowBounds(c *xgb.Conn, root Window, windows []Window, dst []WindowBo
 	c.NewRequestBatch(wire, cookies)
 }
 
-// ReadWindowBatch sends checked geometry, translation and property requests
+// ReadWindowBatch sends checked attributes, geometry, translation and property requests
 // together, preserving the caller's record and property order.
 func ReadWindowBatch(c *xgb.Conn, root Window, reads []WindowRead, dst []WindowReadCookies) {
 	const properties = 6
-	const recordSize = 8 + 16 + properties*getPropertyRequestSize
-	cookies := checkedBatch(c, len(reads)*(2+properties), WindowReadBatchLimit*(2+properties))
+	const windowBytes = 8 + 8 + 16
+	const recordSize = windowBytes + properties*getPropertyRequestSize
+	cookies := checkedBatch(c, len(reads)*(3+properties), WindowReadBatchLimit*(3+properties))
 	wire := make([]byte, len(reads)*recordSize)
 	for i, read := range reads {
 		record := wire[i*recordSize:]
-		encodeWindowGeometryAndTranslation(record, read.Window, root)
-		base := i * (2 + properties)
-		dst[i].Geometry = GetGeometryCookie{cookies.Cookie(base)}
-		dst[i].Translation = TranslateCoordinatesCookie{cookies.Cookie(base + 1)}
+		encodeWindowAttributes(record, read.Window)
+		encodeWindowGeometryAndTranslation(record[8:], read.Window, root)
+		base := i * (3 + properties)
+		dst[i].Attributes = GetWindowAttributesCookie{cookies.Cookie(base)}
+		dst[i].Geometry = GetGeometryCookie{cookies.Cookie(base + 1)}
+		dst[i].Translation = TranslateCoordinatesCookie{cookies.Cookie(base + 2)}
 		for j, prop := range read.Properties {
-			encodeGetPropertyRequest(record[24+j*getPropertyRequestSize:], false, read.Window, prop.Property, prop.Type, 0, prop.Length)
-			dst[i].Properties[j] = GetPropertyCookie{cookies.Cookie(base + 2 + j)}
+			encodeGetPropertyRequest(record[windowBytes+j*getPropertyRequestSize:], false, read.Window, prop.Property, prop.Type, 0, prop.Length)
+			dst[i].Properties[j] = GetPropertyCookie{cookies.Cookie(base + 3 + j)}
 		}
 	}
 	c.NewRequestBatch(wire, cookies)
 }
 
 // ReadWindowSnapshot sends the root membership and focus reads with a single
-// client's geometry and properties. All replies use checked request cookies.
+// client's attributes, geometry and properties. All replies use checked request cookies.
 func ReadWindowSnapshot(c *xgb.Conn, root Window, roots [2]PropertyRead, read WindowRead) ([2]GetPropertyCookie, WindowReadCookies) {
-	const geometryBytes = 24
-	cookies := c.NewCheckedReplyBatch(2 + 2 + 6)
-	wire := make([]byte, geometryBytes+(len(roots)+len(read.Properties))*getPropertyRequestSize)
+	const windowBytes = 8 + 8 + 16
+	cookies := c.NewCheckedReplyBatch(len(roots) + 3 + len(read.Properties))
+	wire := make([]byte, windowBytes+(len(roots)+len(read.Properties))*getPropertyRequestSize)
 	var rootReplies [len(roots)]GetPropertyCookie
 	for i, property := range roots {
 		encodeGetPropertyRequest(wire[i*getPropertyRequestSize:], false, root, property.Property, property.Type, 0, property.Length)
 		rootReplies[i] = GetPropertyCookie{cookies.Cookie(i)}
 	}
 	record := wire[len(roots)*getPropertyRequestSize:]
-	encodeWindowGeometryAndTranslation(record, read.Window, root)
+	encodeWindowAttributes(record, read.Window)
+	encodeWindowGeometryAndTranslation(record[8:], read.Window, root)
 	result := WindowReadCookies{
-		Geometry:    GetGeometryCookie{cookies.Cookie(len(roots))},
-		Translation: TranslateCoordinatesCookie{cookies.Cookie(len(roots) + 1)},
+		Attributes:  GetWindowAttributesCookie{cookies.Cookie(len(roots))},
+		Geometry:    GetGeometryCookie{cookies.Cookie(len(roots) + 1)},
+		Translation: TranslateCoordinatesCookie{cookies.Cookie(len(roots) + 2)},
 	}
 	for i, property := range read.Properties {
-		encodeGetPropertyRequest(record[geometryBytes+i*getPropertyRequestSize:], false, read.Window, property.Property, property.Type, 0, property.Length)
-		result.Properties[i] = GetPropertyCookie{cookies.Cookie(len(roots) + 2 + i)}
+		encodeGetPropertyRequest(record[windowBytes+i*getPropertyRequestSize:], false, read.Window, property.Property, property.Type, 0, property.Length)
+		result.Properties[i] = GetPropertyCookie{cookies.Cookie(len(roots) + 3 + i)}
 	}
 	c.NewRequestBatch(wire, cookies)
 	return rootReplies, result

@@ -659,7 +659,8 @@ func (b *X11Backend) iterateFullWindowList(ctx context.Context, conn *x11.XgbCon
 			}
 			reply := &replies[i]
 			request := x11WindowInfoRequest{
-				geometry: reply.Geometry, translation: reply.Translation, state: reply.Properties[0],
+				attributes: x11.NewXProtoGetWindowAttributesCookie(reply.Attributes),
+				geometry:   reply.Geometry, translation: reply.Translation, state: reply.Properties[0],
 				class: reply.Properties[1], pid: reply.Properties[3],
 				decoration: reply.Properties[4], extents: reply.Properties[5],
 			}
@@ -682,7 +683,8 @@ func (b *X11Backend) requestFullWindowSnapshot(conn *x11.XgbConnection, win xpro
 	}
 	rootReplies, reply := conn.ReadWindowSnapshot(b.root, rootReads, xproto.WindowRead{Window: win, Properties: b.fullWindowProperties()})
 	return rootReplies[0], rootReplies[1], x11WindowInfoRequest{
-		geometry: reply.Geometry, translation: reply.Translation, state: reply.Properties[0],
+		attributes: x11.NewXProtoGetWindowAttributesCookie(reply.Attributes),
+		geometry:   reply.Geometry, translation: reply.Translation, state: reply.Properties[0],
 		class: reply.Properties[1], title: reply.Properties[2], pid: reply.Properties[3],
 		decoration: reply.Properties[4], extents: reply.Properties[5],
 	}
@@ -724,6 +726,7 @@ func (b *X11Backend) iterateWindowMetadata(ctx context.Context, ids []xproto.Win
 	conn, batch := b.conn.(*x11.XgbConnection)
 	var reads [xproto.PropertyReadBatchLimit]xproto.PropertyRead
 	var cookies [xproto.PropertyReadBatchLimit]x11.GetPropertyCookie
+	var attributes [len(requests)]xproto.GetWindowAttributesCookie
 	for group := range slices.Chunk(ids, len(requests)) {
 		for i, id := range group {
 			if err := ctx.Err(); err != nil {
@@ -743,9 +746,10 @@ func (b *X11Backend) iterateWindowMetadata(ctx context.Context, ids []xproto.Win
 		if batch {
 			n := len(group) * 4
 			conn.GetProperties(reads[:n], cookies[:n])
+			conn.ReadWindowAttributes(group, attributes[:len(group)])
 			for i := range group {
 				base := i * 4
-				requests[i] = x11WindowInfoRequest{state: cookies[base], class: cookies[base+1], title: cookies[base+2], pid: cookies[base+3]}
+				requests[i] = x11WindowInfoRequest{state: cookies[base], class: cookies[base+1], title: cookies[base+2], pid: cookies[base+3], attributes: x11.NewXProtoGetWindowAttributesCookie(attributes[i])}
 			}
 		}
 		if err := ctx.Err(); err != nil {
@@ -1161,6 +1165,7 @@ func (b *X11Backend) windowInfo(id, activeWindow xproto.Window, includeGeometry,
 }
 
 type x11WindowInfoRequest struct {
+	attributes               x11.GetWindowAttributesCookie
 	geometry                 x11.GetGeometryCookie
 	translation              x11.TranslateCoordinatesCookie
 	decoration, extents      x11.GetPropertyCookie
@@ -1176,6 +1181,7 @@ func (b *X11Backend) requestWindowInfo(id xproto.Window, includeGeometry, includ
 	}
 	if includeState {
 		request.state = b.conn.GetProperty(false, id, b.atomNetWMState, xproto.AtomAtom, 0, 64)
+		request.attributes = b.conn.GetWindowAttributes(id)
 	}
 	request.class = b.conn.GetProperty(false, id, xproto.AtomWmClass, xproto.AtomString, 0, 1024)
 	if readTitle {
@@ -1218,6 +1224,25 @@ func (b *X11Backend) readWindowInfo(id, activeWindow xproto.Window, request x11W
 		Maximized:  maximized,
 		Fullscreen: fullscreen,
 		Active:     id == activeWindow,
+		Visibility: readX11WindowVisibility(request.attributes),
+	}
+}
+
+func readX11WindowVisibility(cookie x11.GetWindowAttributesCookie) string {
+	if cookie == nil {
+		return ""
+	}
+	attributes, err := cookie.Reply()
+	if err != nil || attributes == nil {
+		return ""
+	}
+	switch attributes.MapState {
+	case xproto.MapStateViewable:
+		return "visible"
+	case xproto.MapStateUnmapped, xproto.MapStateUnviewable:
+		return "hidden"
+	default:
+		return ""
 	}
 }
 

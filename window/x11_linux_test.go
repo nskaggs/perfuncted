@@ -24,6 +24,39 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/x11test"
 )
 
+func TestX11WindowDiscoveryReportsMapState(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		attributes lookupRootAttributes
+		want       string
+	}{
+		{"viewable", lookupRootAttributes{reply: xproto.GetWindowAttributesReply{MapState: xproto.MapStateViewable}}, "visible"},
+		{"unmapped", lookupRootAttributes{reply: xproto.GetWindowAttributesReply{MapState: xproto.MapStateUnmapped}}, "hidden"},
+		{"unviewable ancestor", lookupRootAttributes{reply: xproto.GetWindowAttributesReply{MapState: xproto.MapStateUnviewable}}, "hidden"},
+		{"unknown state", lookupRootAttributes{reply: xproto.GetWindowAttributesReply{MapState: 3}}, ""},
+		{"read failure", lookupRootAttributes{err: errors.New("attributes unavailable")}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, conn := newStubX11Backend(t, true, "Editor")
+			conn.GetWindowAttributesFunc = func(xproto.Window) x11.GetWindowAttributesCookie {
+				return tc.attributes
+			}
+			windows, err := b.List(t.Context())
+			if err != nil || len(windows) != 1 {
+				t.Fatalf("List returned %v, %v", windows, err)
+			}
+			info, err := b.InfoByID(t.Context(), windows[0].NativeID)
+			if err != nil || info.Visibility != tc.want || windows[0].Visibility != tc.want || info.Minimized {
+				t.Fatalf("visibility after list=%q and refresh=%q, want %q; minimized=%t; error=%v",
+					windows[0].Visibility, info.Visibility, tc.want, info.Minimized, err)
+			}
+			if (Match{VisibleOnly: true}).Matches(info) != (tc.want != "hidden") {
+				t.Fatalf("visible-only did not honor map state %q", info.Visibility)
+			}
+		})
+	}
+}
+
 func TestX11ActiveTitleDoesNotPublishTitleAfterCancellationDuringMetadataRead(t *testing.T) {
 	for _, cancelAt := range []string{"active window", "title"} {
 		t.Run(cancelAt, func(t *testing.T) {

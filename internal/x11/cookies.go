@@ -147,7 +147,7 @@ func NewXProtoGetWindowAttributesCookie(c xproto.GetWindowAttributesCookie) *XPr
 }
 
 func (c *XProtoGetWindowAttributesCookie) Reply() (*xproto.GetWindowAttributesReply, error) {
-	return c.cookie.Reply()
+	return c.cookie.CheckedReply()
 }
 
 // XProtoTranslateCoordinatesCookie encapsulates xproto.TranslateCoordinatesCookie

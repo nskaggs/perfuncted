@@ -58,7 +58,7 @@ func TestPerformanceX11InfoByIDReadsOnlyTargetMetadata(t *testing.T) {
 			id := strconv.FormatUint(uint64(tc.target), 10)
 			got, err := b.InfoByID(context.Background(), id)
 			if tc.found {
-				want := Info{ID: uint64(tc.target), NativeID: id, Title: "target", PID: 1, X: 10, Y: 20, W: 800, H: 600}
+				want := Info{ID: uint64(tc.target), NativeID: id, Title: "target", PID: 1, X: 10, Y: 20, W: 800, H: 600, Visibility: "visible"}
 				if err != nil || got != want {
 					t.Fatalf("InfoByID(%s) = %+v, %v; want %+v", id, got, err, want)
 				}
@@ -210,14 +210,18 @@ func TestPerformanceX11InfoByIDValidatesRootFallbackBeforeMetadata(t *testing.T)
 			if prop == b.atomNetClientList {
 				return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{})
 			}
-			if !slices.Equal(checked, []xproto.Window{50, 51, 52}) {
+			if len(checked) < 3 || !slices.Equal(checked[:3], []xproto.Window{50, 51, 52}) {
 				t.Fatalf("metadata accessed before all fallback children were checked: %v", checked)
 			}
 			reads++
 			return property(del, win, prop, typ, offset, limit)
 		}
 		got, err := b.InfoByID(context.Background(), "50")
-		if !slices.Equal(checked, []xproto.Window{50, 51, 52}) {
+		wantChecks := []xproto.Window{50, 51, 52}
+		if !fail {
+			wantChecks = append(wantChecks, 50) // Fresh visibility for the confirmed client only.
+		}
+		if !slices.Equal(checked, wantChecks) {
 			t.Fatalf("fallback child order or completeness changed: %v", checked)
 		}
 		if fail {
