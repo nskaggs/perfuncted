@@ -2454,20 +2454,34 @@ func TestSnapshotWalkerDetectsDuplicateLinksAndPreservesParentHandles(t *testing
 	}
 }
 func TestSnapshotWalkerRedactsHiddenSubtreeAndRespectsFreshReads(t *testing.T) {
-	w := newSyntheticTreeWalker(SnapshotOptions{MaxNodes: 8, MaxDepth: 8, VisibleOnly: true, Fresh: true})
-	root, err := runSyntheticWalk(w)
-	if err != nil || len(w.snapshot.Nodes) != 3 || len(root.Children) != 1 {
-		t.Fatalf("hidden node leaked into bounded visible traversal: root=%+v nodes=%+v err=%v", root, w.snapshot.Nodes, err)
-	}
-	reader, ok := w.backend.(*syntheticTreeReader)
-	if !ok {
-		t.Fatalf("unexpected synthetic tree backend %T", w.backend)
-	}
-	if reader.freshReads != 4 || reader.freshChildren != 2 {
-		t.Fatalf("fresh option skipped true fresh provider: read=%d children=%d", reader.freshReads, reader.freshChildren)
-	}
-	if w.snapshot.Truncated {
-		t.Fatal("visible filtering incorrectly reported truncation")
+	for _, tc := range []struct {
+		name             string
+		visible, showing bool
+	}{
+		{name: "hidden"},
+		{name: "off-screen", visible: true},
+		{name: "showing without visible", showing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newSyntheticTreeWalker(SnapshotOptions{MaxNodes: 8, MaxDepth: 8, VisibleOnly: true, Fresh: true})
+			reader, ok := w.backend.(*syntheticTreeReader)
+			if !ok {
+				t.Fatalf("unexpected synthetic tree backend %T", w.backend)
+			}
+			hidden := reader.nodes["/hidden"]
+			hidden.Visible, hidden.Showing = tc.visible, tc.showing
+			reader.nodes["/hidden"] = hidden
+			root, err := runSyntheticWalk(w)
+			if err != nil || len(w.snapshot.Nodes) != 3 || len(root.Children) != 1 {
+				t.Fatalf("excluded node leaked into visible traversal: root=%+v nodes=%+v err=%v", root, w.snapshot.Nodes, err)
+			}
+			if reader.freshReads != 4 || reader.freshChildren != 2 {
+				t.Fatalf("fresh reads=%d, children=%d", reader.freshReads, reader.freshChildren)
+			}
+			if w.snapshot.Truncated {
+				t.Fatal("visible filtering incorrectly reported truncation")
+			}
+		})
 	}
 }
 func TestSnapshotWalkerBoundedDepthNodesRolesAndMismatch(t *testing.T) {

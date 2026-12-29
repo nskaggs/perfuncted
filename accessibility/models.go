@@ -132,8 +132,9 @@ type SnapshotOptions struct {
 	// MaxTotalBytes bounds the serialized snapshot response, including all
 	// node fields and the snapshot envelope. MaxTextBytes is an individual
 	// UTF-8 byte cap; AT-SPI character offsets remain character-based.
-	MaxTotalBytes int  `json:"maxTotalBytes,omitempty"`
-	VisibleOnly   bool `json:"visibleOnly,omitempty"`
+	MaxTotalBytes int `json:"maxTotalBytes,omitempty"`
+	// VisibleOnly retains the root and prunes subtrees whose nodes are not both visible and showing.
+	VisibleOnly bool `json:"visibleOnly,omitempty"`
 	// AllowSensitive disables default redaction of AT-SPI password fields.
 	// Use only for an explicit trusted flow.
 	AllowSensitive bool `json:"allowSensitive,omitempty"`

@@ -87,7 +87,7 @@ func (b *dbusBackend) readNodeWithCache(ctx context.Context, id, parent NodeID, 
 		// The walker already knows whether it will read this list. Start it
 		// alongside node details and consume it in traversal order.
 		if children != nil && node.ChildCount > 0 && !children.options.skipRole(node.Role) &&
-			(!children.options.VisibleOnly || children.depth == 0 || node.Visible || node.Showing) {
+			children.options.includesNode(node, children.depth) {
 			children.call = object.GoWithContext(ctx, accessibleIface+".GetChildren", 0, nil)
 		}
 		if children != nil && node.ChildCount == 0 && !children.next.null() && children.next.BusName == id.BusName {

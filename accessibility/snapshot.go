@@ -1344,7 +1344,7 @@ func (w *snapshotWalker) walkNode(ctx context.Context, id, parent NodeID, depth 
 	if err != nil {
 		return Node{}, err
 	}
-	if w.opts.VisibleOnly && depth > 0 && !node.Visible && !node.Showing {
+	if !w.opts.includesNode(node, depth) {
 		return Node{}, nil
 	}
 	if len(node.Warnings) > 0 {
@@ -1365,6 +1365,10 @@ func (w *snapshotWalker) walkNode(ctx context.Context, id, parent NodeID, depth 
 	}
 	w.snapshot.Nodes[nodeIndex] = node
 	return node, nil
+}
+
+func (o SnapshotOptions) includesNode(node Node, depth int) bool {
+	return !o.VisibleOnly || depth == 0 || (node.Visible && node.Showing)
 }
 
 func (o SnapshotOptions) skipRole(role string) bool {
