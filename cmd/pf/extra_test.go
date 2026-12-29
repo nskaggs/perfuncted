@@ -1546,6 +1546,8 @@ func TestRunCheck(t *testing.T) {
 	script := `find image 'missing template.png' alternative.png --rect 0,0,32,32 --until present
 find image 'missing template.png' --image 'missing capture.png'
 find text 'Ready for review' --provider tesseract --rect 0,0,400,200 --until present
+find text 'Ready for review' --provider tesseract --image missing.png --json
+find text --extract --provider tesseract --image missing.png
 wait stable --id 17 --stable 3 --poll 20ms --timeout 1s
 a11y wait --app 'Test App' --role button --name Save --until enabled --timeout 1s
 a11y wait --window Editor --text Ready
@@ -1588,6 +1590,10 @@ type --stdin
 		"find image file --image other.png --until present", "find image file --image -", "find image file --image=",
 		"find text Ready --provider tesseract --rect 0,0,400,200",
 		"find text Ready --provider tesseract --image capture.png --until present",
+		"find text --extract --provider tesseract --image -",
+		"find text --extract --provider tesseract --image=",
+		"find text Ready --provider tesseract --image capture.png --rect 0,0,400,200",
+		"find text --extract --provider tesseract --image capture.png --match normalize",
 		"find text Ready --provider tesseract --rect 0,0,400,200 --until bad",
 		"find text Ready --provider tesseract --rect 0,0,400,200 --until present --match bogus",
 		"find text 'Not  ready' --provider tesseract --rect 0,0,400,200 --until present",

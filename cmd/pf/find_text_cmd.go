@@ -57,6 +57,11 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			return cobra.ExactArgs(1)(cmd, args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if script != nil {
+				if err := validateScriptTextSource(cmd, imagePath); err != nil {
+					return err
+				}
+			}
 			if err := validateTextSearchFlags(cmd, providerName, until, maxResults); err != nil {
 				return err
 			}
@@ -108,17 +113,21 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 	decimalIntVar(cmd.Flags(), &maxResults, "max-results", 256, "maximum matches to return (1..1024)")
 	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture, stdin and OCR timeout")
 	_ = cmd.MarkFlagRequired("provider")
-	if script != nil {
-		cmd.Flags().StringVar(&rectFlag, "rect", "", "capture region as x0,y0,x1,y1")
-		_ = cmd.MarkFlagRequired("rect")
-		_ = cmd.MarkFlagRequired("until")
-		return cmd
-	}
 	cmd.Flags().BoolVar(&extract, "extract", false, "read all recognized lines without a search query")
 	addFindSourceFlags(cmd, &rectFlag, &imagePath)
 	cmd.MarkFlagsMutuallyExclusive("until", "extract")
 	cmd.MarkFlagsMutuallyExclusive("extract", "match")
 	return cmd
+}
+
+func validateScriptTextSource(cmd *cobra.Command, imagePath string) error {
+	if err := validateScriptFindSource(cmd, imagePath); err != nil {
+		return err
+	}
+	if cmd.Flags().Changed("rect") && !cmd.Flags().Changed("until") {
+		return fmt.Errorf("--until is required with --rect in scripts")
+	}
+	return nil
 }
 
 func validateTextSearchFlags(cmd *cobra.Command, provider, until string, maxResults int) error {

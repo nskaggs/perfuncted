@@ -20,6 +20,16 @@ func addFindSourceFlags(cmd *cobra.Command, rect, imagePath *string) {
 	cmd.MarkFlagsMutuallyExclusive("until", "image")
 }
 
+func validateScriptFindSource(cmd *cobra.Command, imagePath string) error {
+	if err := cmd.ValidateFlagGroups(); err != nil {
+		return err
+	}
+	if imagePath == "-" {
+		return fmt.Errorf("--image requires a PNG file in scripts")
+	}
+	return nil
+}
+
 func findCaptureRect(cmd *cobra.Command, rect, imagePath string) (image.Rectangle, error) {
 	if cmd.Flags().Changed("rect") {
 		return parseRect(rect)
