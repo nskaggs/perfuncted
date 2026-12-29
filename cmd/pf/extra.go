@@ -1042,12 +1042,6 @@ func (s *scriptRunner) exec(lineNo int, toks []string) error {
 	if len(toks) == 0 {
 		return nil
 	}
-	switch toks[0] {
-	case "type", "paste", "key", "drag", "scroll", "move", "click":
-		if _, err := s.session(s.ctx); err != nil {
-			return scriptLineError(lineNo, err)
-		}
-	}
 	if err := s.dispatch(lineNo, toks); err != nil {
 		return scriptLineError(lineNo, err)
 	}
@@ -1529,12 +1523,20 @@ func (s *scriptRunner) execScopedCommand(toks []string) error {
 	return cmd.RunE(cmd, flags.Args())
 }
 
+func (s *scriptRunner) prepareInput() error {
+	pf, err := s.session(s.ctx)
+	if err != nil {
+		return err
+	}
+	return checkInputSync(pf, s.sync)
+}
+
 func (s *scriptRunner) execDrag(args []string) error {
 	cmd := dragCmd(func(_ *cobra.Command, d pointerDrag) error {
 		if s.checkOnly {
 			return nil
 		}
-		if err := checkInputSync(s.pf, s.sync); err != nil {
+		if err := s.prepareInput(); err != nil {
 			return err
 		}
 		return d.apply(s.pf.Input().WithContext(s.ctx))
@@ -1574,7 +1576,7 @@ func (s *scriptRunner) execScroll(args []string) error {
 	if s.checkOnly {
 		return nil
 	}
-	if err := checkInputSync(s.pf, s.sync); err != nil {
+	if err := s.prepareInput(); err != nil {
 		return err
 	}
 	if err := scroll(s.pf.Input().WithContext(s.ctx), clicks); err != nil {
@@ -1600,8 +1602,7 @@ func parseGestureFlags(flags *pflag.FlagSet, args []string) error {
 	return nil
 }
 
-// execInputPointer dispatches direct pointer operations in the already-open
-// session. Explicit coordinates prevent a typo from silently clicking (0,0).
+// Explicit coordinates prevent a typo from silently clicking (0,0).
 //
 //nolint:gocyclo // Distinct input script grammar, capability and per-action dispatch checks are explicit.
 func (s *scriptRunner) execInputPointer(toks []string) error {
@@ -1657,7 +1658,7 @@ func (s *scriptRunner) execInputPointer(toks []string) error {
 	if s.checkOnly {
 		return nil
 	}
-	if err := checkInputSync(s.pf, s.sync); err != nil {
+	if err := s.prepareInput(); err != nil {
 		return err
 	}
 	bundle := s.pf.Input().WithContext(s.ctx)
@@ -1692,6 +1693,12 @@ func (s *scriptRunner) execInputType(toks []string) error {
 	if s.checkOnly && stdin && !s.scriptFromStdin {
 		return nil
 	}
+	// A failed session must not consume a pending stdin payload.
+	if stdin && !s.checkOnly {
+		if _, err := s.session(s.ctx); err != nil {
+			return err
+		}
+	}
 	text, err := readKeyboardText(s.ctx, s.in, args, stdin)
 	if err != nil {
 		return fmt.Errorf("%s: %w", toks[0], err)
@@ -1708,7 +1715,7 @@ func (s *scriptRunner) execInputType(toks []string) error {
 		}
 		return nil
 	}
-	if err := checkInputSync(s.pf, s.sync); err != nil {
+	if err := s.prepareInput(); err != nil {
 		return err
 	}
 	if activation != nil && (text != "" || toks[0] == "paste") {

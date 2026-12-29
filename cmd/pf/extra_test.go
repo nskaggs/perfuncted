@@ -588,6 +588,13 @@ func TestScriptHashSavedPNG(t *testing.T) {
 func TestScriptCommandsValidateBeforeDesktop(t *testing.T) {
 	for _, tc := range []struct{ line, want string }{
 		{"screeen hash", "unknown command"},
+		{"click --x 10", "requires --x and --y"},
+		{"move --y 10", "requires --x and --y"},
+		{"drag --x1 0", "required flag"},
+		{"scroll up --clicks -1", "non-negative"},
+		{"type --bad", "unsupported type option"},
+		{"key --bad", "unsupported key option"},
+		{"paste --bad", "unsupported paste option"},
 		{"info --bogus", "info takes no arguments"},
 		{"cursor --bogus", "cursor takes no arguments"},
 		{"a11y wait --app Test --until enabled", "--timeout must be positive"},
@@ -613,6 +620,17 @@ func TestScriptCommandsValidateBeforeDesktop(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("%s: got %v, want %q", tc.line, err, tc.want)
 		}
+	}
+}
+
+func TestScriptSessionFailurePreservesInput(t *testing.T) {
+	denied := errors.New("desktop unavailable")
+	in := strings.NewReader("payload")
+	s := scriptRunner{ctx: t.Context(), in: in, openPF: func(context.Context) (*perfuncted.Session, error) {
+		return nil, denied
+	}}
+	if err := s.run(strings.NewReader("type --stdin")); !errors.Is(err, denied) || in.Len() != len("payload") {
+		t.Fatalf("error %v, %d unread bytes", err, in.Len())
 	}
 }
 
