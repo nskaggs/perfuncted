@@ -495,9 +495,12 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 					geometryVersion = captureDesktop.version
 				}
 			}
-			if !geometry.verifiedRegion.Empty() && captureProxy == b.output &&
-				(geometry.swaySocket == "" || geometry.swayOutput.Transform == "normal" && geometry.swayOutput.Scale == float64(b.scale)) {
-				region, geometry.regionScale = b.directDesktopRegion(geometry.verifiedRegion)
+			if !geometry.verifiedRegion.Empty() {
+				if captureProxy != b.output {
+					region, geometry.regionScale = directSwayRegion(geometry.verifiedRegion, captureDesktop, geometry.swayOutput)
+				} else if geometry.swaySocket == "" || geometry.swayOutput.Transform == "normal" && geometry.swayOutput.Scale == float64(b.scale) {
+					region, geometry.regionScale = b.directDesktopRegion(geometry.verifiedRegion)
+				}
 				geometry.region = region
 			}
 		}
@@ -521,7 +524,7 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 			requestErr = wlSendCaptureOutput(operationCtx, wlctx, b.mgrProxy.ID(), 1, captureProxy.ID(), frameProxy.ID())
 		} else {
 			requestErr = sendWaylandRequest(operationCtx, wlctx, b.mgrProxy.ID(), 1, wlUint32Payload(
-				frameProxy.ID(), 1, b.output.ID(), uint32(region.Min.X), uint32(region.Min.Y),
+				frameProxy.ID(), 1, captureProxy.ID(), uint32(region.Min.X), uint32(region.Min.Y),
 				uint32(region.Dx()), uint32(region.Dy())))
 		}
 		if requestErr != nil {

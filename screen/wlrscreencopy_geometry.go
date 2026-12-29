@@ -127,22 +127,28 @@ func (g *wlrCaptureGeometry) verifiedPixelRegion(rect image.Rectangle, bi bufInf
 // directDesktopRegion runs after the xdg-output geometry round trip. The
 // untransformed output must have an exact integer logical-to-mode scale.
 func (b *WlrScreencopyBackend) directDesktopRegion(rect image.Rectangle) (image.Rectangle, uint32) {
-	g := &b.desktop
-	if g.manager == 0 || b.scale == 0 || !b.normalTransform ||
-		int64(g.size.X)*int64(b.scale) != int64(b.pW) || int64(g.size.Y)*int64(b.scale) != int64(b.pH) {
+	if b.desktop.manager == 0 || !b.normalTransform {
+		return image.Rectangle{}, 0
+	}
+	return b.desktop.directRegion(rect, image.Pt(b.pW, b.pH), b.scale)
+}
+
+func (g *wlrDesktopGeometry) directRegion(rect image.Rectangle, mode image.Point, scale uint32) (image.Rectangle, uint32) {
+	if !g.hasPosition || scale == 0 ||
+		int64(g.size.X)*int64(scale) != int64(mode.X) || int64(g.size.Y)*int64(scale) != int64(mode.Y) {
 		return image.Rectangle{}, 0
 	}
 	// Use the same overflow and containment checks as the verified full frame.
-	desktop, err := g.captureRectangle(g.version, bufInfo{width: uint32(b.pW), height: uint32(b.pH)}, false)
+	desktop, err := g.captureRectangle(g.version, bufInfo{width: uint32(mode.X), height: uint32(mode.Y)}, false)
 	if err != nil || !rect.In(desktop) || rect == desktop {
 		return image.Rectangle{}, 0
 	}
 	// A near-full scaled crop saves little copying and uses different buffer
 	// dimensions. Keep the full-frame path unless a crop can save substantial work.
-	if b.scale > 1 && int64(rect.Dx())*int64(rect.Dy()) > int64(g.size.X)*int64(g.size.Y)/2 {
+	if scale > 1 && int64(rect.Dx())*int64(rect.Dy()) > int64(g.size.X)*int64(g.size.Y)/2 {
 		return image.Rectangle{}, 0
 	}
-	return rect.Sub(desktop.Min), b.scale
+	return rect.Sub(desktop.Min), scale
 }
 
 func wlrNormalOutputTransform(data []byte) bool {

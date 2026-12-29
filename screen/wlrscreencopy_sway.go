@@ -184,6 +184,19 @@ func selectSwayCaptureOutput(outputs []swayCaptureOutput, region image.Rectangle
 	return selected, nil
 }
 
+func directSwayRegion(rect image.Rectangle, desktop *wlrDesktopGeometry, output swayCaptureOutput) (image.Rectangle, uint32) {
+	bounds := output.desktopRect()
+	if output.Transform != "normal" || bounds.Min != desktop.position || bounds.Size() != desktop.size || bounds.Empty() {
+		return image.Rectangle{}, 0
+	}
+	mode := image.Pt(int(output.CurrentMode.Width), int(output.CurrentMode.Height))
+	scale := mode.X / bounds.Dx()
+	if scale <= 0 || float64(scale) != output.Scale {
+		return image.Rectangle{}, 0
+	}
+	return desktop.directRegion(rect, mode, uint32(scale))
+}
+
 // Bind alternate output proxies only for mapped captures on a secondary
 // output. Legacy captures continue to use the cached primary proxy.
 //

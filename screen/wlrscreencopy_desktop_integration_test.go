@@ -221,6 +221,9 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 	}
 	checkCompactMatch(image.Rect(390, 22, 410, 42), image.Rect(408, 22, 428, 42))
 	checkCompactMatch(image.Rect(358, 22, 378, 42), image.Rect(378, 22, 398, 42))
+	sway("output HEADLESS-2 scale 2 transform normal")
+	checkRegion(image.Rect(390, 22, 410, 42), image.Rect(24, 20, 64, 60))
+	checkCompactMatch(image.Rect(390, 22, 410, 42), image.Rect(408, 22, 428, 42))
 	sway("output HEADLESS-2 scale 1.25 transform flipped-90")
 	checkCompactMatch(image.Rect(391, 23, 411, 42), image.Rect(405, 31, 428, 52))
 }
