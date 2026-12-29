@@ -766,7 +766,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 	decimalIntVar(atPoint.Flags(), &pointY, "y", 0, "screen y coordinate")
 
 	var eventBuffer int
-	events := &cobra.Command{Use: "events", Short: "Stream bounded AT-SPI invalidation events", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+	events := &cobra.Command{Use: "events", Short: "Stream bounded AT-SPI invalidation events", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) (retErr error) {
 		if eventBuffer < 0 {
 			return fmt.Errorf("accessibility: --buffer must be nonnegative")
 		}
@@ -776,6 +776,11 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 			return err
 		}
 		defer closeOutput()
+		ctx, stopReader, err := watchStreamReader(ctx, out)
+		if err != nil {
+			return err
+		}
+		defer stopReader(&retErr)
 		pf, err := openAccessibilitySession(ctx, openPF)
 		if err != nil {
 			return err

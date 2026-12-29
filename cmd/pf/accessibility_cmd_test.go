@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1140,6 +1142,41 @@ func TestAccessibilityEventsCancelWhileSubscriptionIsIdle(t *testing.T) {
 	}
 	if output.Len() != 0 {
 		t.Fatalf("idle canceled stream emitted %q", output.String())
+	}
+}
+
+func TestAccessibilityEventsStopWhenIdleReaderLeaves(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	subscribed := make(chan struct{})
+	provider := cancelOnIdleEventSubscription{subscribed: subscribed}
+	command := accessibilityCmd(func(context.Context) (*perfuncted.Session, error) {
+		return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, provider), nil
+	}, nil)
+	command.SilenceErrors = true
+	command.SilenceUsage = true
+	command.SetOut(writer)
+	command.SetArgs([]string{"events"})
+	result := make(chan error, 1)
+	go func() { result <- command.ExecuteContext(ctx) }()
+	select {
+	case <-subscribed:
+	case err := <-result:
+		t.Fatalf("events stopped before subscription: %v", err)
+	case <-ctx.Done():
+		t.Fatal("events did not subscribe")
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, syscall.EPIPE) || ctx.Err() != nil {
+		t.Fatalf("idle stream returned %v with caller context %v, want prompt broken pipe", err, ctx.Err())
 	}
 }
 
