@@ -119,7 +119,7 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 			want := wantLimit && result.Available && (result.Name == "wlr-screencopy" || result.Name == "ext-image-copy-capture")
 			wantHint := want && result.Name == "wlr-screencopy"
 			if strings.Contains(result.Limitation, limit) != want || strings.Contains(result.Limitation, hint) != wantHint ||
-				strings.Contains(result.Limitation, "screenshots can combine") != wantHint {
+				strings.Contains(result.Limitation, "screenshots and hashes can combine") != wantHint {
 				t.Fatalf("screen diagnostic want limit=%t, probe %+v", want, result)
 			}
 		}
@@ -325,7 +325,7 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 		t.Fatalf("cross-output screenshot emitted %d bytes: %v", len(output), err)
 	}
 	output, err = screenshot([]string{"screen", "hash", "--rect", "370,22,390,42"}, "")
-	if !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("overlaps output boundaries")) || len(output) != 0 {
+	if !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("coverage at one integer scale")) || len(output) != 0 {
 		t.Fatalf("cross-output hash emitted %q: %v", output, err)
 	}
 	for _, args := range [][]string{
@@ -385,6 +385,10 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 	output, err = screenshot([]string{"screenshot", "--rect", "370,22,390,42", "--out", "-"}, "")
 	if !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("coverage at one integer scale")) || len(output) != 0 {
 		t.Fatalf("region with a gap emitted %d bytes: %v", len(output), err)
+	}
+	output, err = screenshot([]string{"screen", "hash", "--rect", "370,22,390,42"}, "")
+	if !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("coverage at one integer scale")) || len(output) != 0 {
+		t.Fatalf("hash of region with a gap emitted %q: %v", output, err)
 	}
 	sway("output HEADLESS-2 disable")
 	info(false)
@@ -453,6 +457,15 @@ func checkSwayRegionComposite(t *testing.T, screenshot func([]string, string) ([
 		first.ScreenRect != mapping.DesktopRect || first.ImageBounds != image.Rect(740, 44, 780, 84) {
 		t.Fatalf("spanning region watch returned %+v, %v", first, err)
 	}
+	want := checkSwayCompositeHashes(t, screenshot, data, "--rect", rect)
+	for _, args := range [][]string{
+		{"wait", "hash", want, "--rect", rect, "--timeout", "1s"},
+		{"wait", "stable", "--rect", rect, "--stable", "2", "--poll", "20ms", "--timeout", "1s"},
+	} {
+		if out, err := screenshot(args, ""); err != nil || strings.TrimSpace(string(out)) != want {
+			t.Fatalf("%v returned %q, %v, want %s", args, out, err, want)
+		}
+	}
 }
 
 func checkSwayDesktopComposite(t *testing.T, screenshot func([]string, string) ([]byte, error), path string, left, right color.RGBA) {
@@ -506,4 +519,26 @@ func checkSwayDesktopComposite(t *testing.T, screenshot func([]string, string) (
 		!first.FullFrame || first.ScreenRect != mapping.DesktopRect || first.ImageBounds != mapping.PixelBounds {
 		t.Fatalf("desktop watch returned %+v, %v", first, err)
 	}
+	checkSwayCompositeHashes(t, screenshot, saved)
+}
+
+func checkSwayCompositeHashes(t *testing.T, screenshot func([]string, string) ([]byte, error), pngBytes []byte, target ...string) string {
+	t.Helper()
+	img, err := png.Decode(bytes.NewReader(pngBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("0x%08x", find.PixelHash(img, nil))
+	if out, err := screenshot(append([]string{"screen", "hash"}, target...), ""); err != nil || strings.TrimSpace(string(out)) != want {
+		t.Fatalf("composite hash returned %q, %v, want %s for %v", out, err, want, target)
+	}
+	watch, err := screenshot(append([]string{"screen", "watch", "--json", "--duration", "300ms"}, target...), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first struct{ Event, Hash string }
+	if err := json.NewDecoder(bytes.NewReader(watch)).Decode(&first); err != nil || first.Event != "initial" || first.Hash != want {
+		t.Fatalf("composite hash watch returned %q, %v, want initial hash %s", watch, err, want)
+	}
+	return want
 }

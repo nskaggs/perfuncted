@@ -257,8 +257,7 @@ func (b *WlrScreencopyBackend) CaptureRegion(ctx context.Context, rect image.Rec
 		return Capture{Image: img, ScreenRect: rect}, grabErr
 	}
 	if errors.Is(err, errSwayRegionCoverage) {
-		target := swayLayoutTarget{layout: geometry.swayLayout, outputVersion: geometry.outputVersion}
-		result, err = composeSwayCapture(ctx, target, rect, b.captureMappedFrame)
+		result, err = b.captureSwayRegion(ctx, &geometry)
 	}
 	if err != nil {
 		return Capture{}, err

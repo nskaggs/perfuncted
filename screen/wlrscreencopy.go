@@ -905,17 +905,21 @@ func (b *WlrScreencopyBackend) withVerifiedPixels(ctx context.Context, rect imag
 	return err
 }
 
-// GrabFullHash returns a pixel hash of the full output in the canonical
-// find.PixelHash representation, so values are comparable with hashes taken
-// from Grab images or other backends.
+// GrabFullHash returns a canonical pixel hash of the full output. When the
+// caller requires the whole desktop, Sway can combine compatible outputs.
 func (b *WlrScreencopyBackend) GrabFullHash(ctx context.Context) (uint32, error) {
 	var hash uint32
-	if err := b.captureFrame(ctx, func(pixels []byte, bi bufInfo) error {
+	captureErr := b.captureFrame(ctx, func(pixels []byte, bi bufInfo) error {
 		var err error
 		hash, err = find.PixelHashBGRA(pixels, int(bi.width), int(bi.height), int(bi.stride), image.Rectangle{})
 		return err
-	}); err != nil {
-		return 0, err
+	})
+	if errors.Is(captureErr, errWlrSingleOutput) {
+		frame, err := b.captureSwayDesktop(ctx)
+		return hashWlrCapture(ctx, frame, err)
+	}
+	if captureErr != nil {
+		return 0, captureErr
 	}
 	return hash, nil
 }
@@ -957,9 +961,24 @@ func (b *WlrScreencopyBackend) GrabRegionHash(ctx context.Context, rect image.Re
 	if errors.Is(captureErr, errNoSwayMapping) {
 		return b.hashOutputRegion(ctx, rect)
 	}
+	if errors.Is(captureErr, errSwayRegionCoverage) {
+		frame, err := b.captureSwayRegion(contextutil.Default(ctx), &geometry)
+		return hashWlrCapture(ctx, frame, err)
+	}
 	if captureErr != nil {
 		return 0, captureErr
 	}
+	if err := contextutil.ErrorWithCause(ctx); err != nil {
+		return 0, err
+	}
+	return hash, nil
+}
+
+func hashWlrCapture(ctx context.Context, frame Capture, err error) (uint32, error) {
+	if err != nil {
+		return 0, err
+	}
+	hash := find.PixelHash(frame.Image, nil)
 	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return 0, err
 	}

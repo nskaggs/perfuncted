@@ -262,6 +262,11 @@ func (b *WlrScreencopyBackend) captureSwayDesktop(ctx context.Context) (Capture,
 	return composeSwayCapture(ctx, target, image.Rectangle{}, b.captureMappedFrame)
 }
 
+func (b *WlrScreencopyBackend) captureSwayRegion(ctx context.Context, geometry *wlrCaptureGeometry) (Capture, error) {
+	target := swayLayoutTarget{layout: geometry.swayLayout, outputVersion: geometry.outputVersion}
+	return composeSwayCapture(ctx, target, geometry.requested, b.captureMappedFrame)
+}
+
 // Each output contributes a separate frame. Placement is verified against
 // the same layout throughout the capture, without promising a common instant.
 func composeSwayCapture(ctx context.Context, target swayLayoutTarget, region image.Rectangle, capture func(context.Context, *wlrCaptureGeometry) (Capture, error)) (Capture, error) {

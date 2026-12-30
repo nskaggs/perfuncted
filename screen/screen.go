@@ -310,7 +310,7 @@ func ProbeRuntimeContext(ctx context.Context, rt env.Runtime) []probe.Result {
 		if wlrCapture.Available {
 			wlrCapture.Limitation = limitation
 			if rt.Get("SWAYSOCK") != "" || discoverSwaySocket(registry.Ctx, rt.SocketPath()) != "" {
-				wlrCapture.Limitation = "Whole-desktop hash and resolution require exactly one output. On Sway, screenshots can combine outputs with complete, nonoverlapping coverage at one integer scale. Use pf output list to inspect the layout."
+				wlrCapture.Limitation = "Whole-desktop resolution requires exactly one output. On Sway, screenshots and hashes can combine outputs with complete, nonoverlapping coverage at one integer scale. Use pf output list to inspect the layout."
 			}
 		}
 		if extCapture.Available {

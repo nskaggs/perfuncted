@@ -433,7 +433,9 @@ func screenCmd(
 		Short: "Print the CRC32 pixel hash of the desktop, a window, or a PNG",
 		Long: `Print the CRC32 pixel hash of the whole desktop by default.
 
-On Sway with multiple outputs, use --rect within one output or hash a named output.
+On Sway, whole-desktop and region hashes can span outputs with complete,
+nonoverlapping coverage at one integer scale. Each output is captured separately.
+To hash one named output:
   pf screen latest --name OUTPUT --once --png - | pf screen hash --image -
 
 Use --image FILE to hash a saved PNG without desktop access, or --image -
@@ -501,9 +503,8 @@ Output format:
 
 With --changes --json, emit metadata-only NDJSON.
 --active selects once when the watch starts.
-On Sway with multiple outputs, a hash-only --rect must fit within one output.
-With --changes, a region can span outputs with complete, nonoverlapping
-coverage at one integer scale. Each output is captured separately.
+On Sway, desktop and region watches can span outputs with complete,
+nonoverlapping coverage at one integer scale. Each output is captured separately.
 Window capture uses the visible desktop crop.
 With the Screenshot portal, hash-only regions use PNG pixel coordinates.
 For portal frames, use pf screen latest --portal monitor or
