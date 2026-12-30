@@ -400,10 +400,14 @@ func finishNodeProperty(read nodePropertyRead, lookupErr error, target any) erro
 func (b *dbusBackend) readNodeOptional(ctx context.Context, id NodeID, interfaces []string, node *Node, pending nodeOptionalReads) { //nolint:gocyclo // each optional interface is intentionally isolated.
 	relations := pending.relations
 	var relationErr error
+	hasSelection := contains(interfaces, selectionIface)
 	hasTable := contains(interfaces, tableIface)
 	hasDocument := contains(interfaces, documentIface)
 	var storage [5]nodePropertyRead
 	properties := storage[:0]
+	if hasSelection {
+		properties = append(properties, nodePropertyRead{iface: selectionIface, name: "NSelectedChildren"})
+	}
 	if hasTable {
 		properties = append(properties,
 			nodePropertyRead{iface: tableIface, name: "NRows"},
@@ -411,10 +415,10 @@ func (b *dbusBackend) readNodeOptional(ctx context.Context, id NodeID, interface
 	}
 	if hasDocument {
 		properties = append(properties,
-			nodePropertyRead{iface: documentIface, name: "Locale"},
 			nodePropertyRead{iface: documentIface, name: "CurrentPageNumber"},
 			nodePropertyRead{iface: documentIface, name: "PageCount"})
 	}
+	var documentLocale *dbus.Call
 	var propertyErr error
 	if (relations == nil && len(interfaces) > 0) || len(properties) > 0 {
 		object, lookupErr := b.object(id)
@@ -427,6 +431,9 @@ func (b *dbusBackend) readNodeOptional(ctx context.Context, id NodeID, interface
 		}
 		propertyErr = lookupErr
 		if lookupErr == nil {
+			if hasDocument {
+				documentLocale = object.GoWithContext(ctx, documentIface+".GetLocale", 0, nil)
+			}
 			for i := range properties {
 				prop := &properties[i]
 				prop.call = object.GoWithContext(ctx, propertiesIface+".Get", 0, nil, prop.iface, prop.name)
@@ -444,12 +451,14 @@ func (b *dbusBackend) readNodeOptional(ctx context.Context, id NodeID, interface
 			node.Warnings = append(node.Warnings, fmt.Sprintf("%s.GetActions: %v", actionIface, err))
 		}
 	}
-	if contains(interfaces, selectionIface) {
+	if hasSelection {
 		var count int32
-		if err := b.call(ctx, id, selectionIface+".GetSelectedChildCount", nil, &count); err == nil {
+		selectionErr := finishNodeProperty(properties[0], propertyErr, &count)
+		properties = properties[1:]
+		if selectionErr == nil {
 			node.Selection = &SelectionInfo{SelectedChildCount: maxInt32(count)}
 		} else {
-			node.Warnings = append(node.Warnings, fmt.Sprintf("%s.GetSelectedChildCount: %v", selectionIface, err))
+			node.Warnings = append(node.Warnings, fmt.Sprintf("%s.NSelectedChildren: %v", selectionIface, selectionErr))
 		}
 	}
 	if hasTable {
@@ -469,8 +478,8 @@ func (b *dbusBackend) readNodeOptional(ctx context.Context, id NodeID, interface
 	}
 	if hasDocument {
 		document := new(DocumentInfo)
-		got := false
-		for i, target := range [...]any{&document.Locale, &document.CurrentPageNumber, &document.PageCount} {
+		got := documentLocale != nil && storeNodeCall(<-documentLocale.Done, &document.Locale) == nil
+		for i, target := range [...]any{&document.CurrentPageNumber, &document.PageCount} {
 			if finishNodeProperty(properties[i], propertyErr, target) == nil {
 				got = true
 			}
@@ -478,7 +487,7 @@ func (b *dbusBackend) readNodeOptional(ctx context.Context, id NodeID, interface
 		if got {
 			node.Document = document
 		} else {
-			node.Warnings = append(node.Warnings, fmt.Sprintf("%s: no readable document properties", documentIface))
+			node.Warnings = append(node.Warnings, fmt.Sprintf("%s: no readable document metadata", documentIface))
 		}
 	}
 	if relations != nil {

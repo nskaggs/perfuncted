@@ -1898,7 +1898,7 @@ func TestSnapshotWarningCompletenessAcrossSelectorDependencies(t *testing.T) {
 		{"child-count-always-required", accessibleIface + ".ChildCount: synthetic unavailable", Selector{Role: "entry"}, false},
 		{"action-optional", actionIface + ".GetActions: synthetic unavailable", Selector{Role: "entry"}, true},
 		{"value-optional", valueIface + ".MinimumValue: synthetic unavailable", Selector{Role: "entry"}, true},
-		{"selection-optional", selectionIface + ".GetSelectedChildCount: synthetic unavailable", Selector{Role: "entry"}, true},
+		{"selection-optional", selectionIface + ".NSelectedChildren: synthetic unavailable", Selector{Role: "entry"}, true},
 		{"table-optional", tableIface + ".NRows: synthetic unavailable", Selector{Role: "entry"}, true},
 		{"document-optional", documentIface + ".PageCount: synthetic unavailable", Selector{Role: "entry"}, true},
 		{"unclassified-provider-warning", "org.synthetic.UnknownMethod: synthetic unavailable", Selector{Role: "entry"}, false},

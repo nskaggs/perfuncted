@@ -1434,9 +1434,9 @@ func TestValidateSemanticSnapshotIgnoresWarningsOutsideSelectorEvidence(t *testi
 	}{
 		{name: "optional value", warning: valueIface + ".MinimumValue: unsupported", selector: Selector{Role: "button"}},
 		{name: "optional action", warning: actionIface + ".GetActions: unsupported", selector: Selector{Role: "button"}},
-		{name: "optional selection", warning: selectionIface + ".GetSelectedChildCount: unsupported", selector: Selector{Role: "button"}},
+		{name: "optional selection", warning: selectionIface + ".NSelectedChildren: unsupported", selector: Selector{Role: "button"}},
 		{name: "optional table", warning: tableIface + ".NRows: unsupported", selector: Selector{Role: "button"}},
-		{name: "optional document", warning: documentIface + ": no readable document properties", selector: Selector{Role: "button"}},
+		{name: "optional document", warning: documentIface + ": no readable document metadata", selector: Selector{Role: "button"}},
 		{name: "unused name", warning: accessibleIface + ".Name: unsupported", selector: Selector{Role: "button"}},
 		{name: "unused state", warning: accessibleIface + ".GetState: unsupported", selector: Selector{Role: "button"}},
 		{name: "unused attributes", warning: accessibleIface + ".GetAttributes: unsupported", selector: Selector{Role: "button"}},

@@ -167,6 +167,14 @@ func (p *optionalATSPINode) GetRole() (uint32, *dbus.Error) {
 func (*optionalATSPINode) GetInterfaces() ([]string, *dbus.Error) {
 	return []string{valueIface, actionIface, selectionIface, tableIface, documentIface}, nil
 }
+func (p *optionalATSPINode) GetLocale() (string, *dbus.Error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.fail[documentIface+".GetLocale"] {
+		return "", dbus.MakeFailedError(errors.New("synthetic document locale failure"))
+	}
+	return "en-US", nil
+}
 func (*optionalATSPINode) GetState() ([]uint32, *dbus.Error) {
 	return []uint32{1 << 8}, nil
 }
@@ -212,14 +220,6 @@ func (p *optionalATSPINode) GetName(index int32) (string, *dbus.Error) {
 		return "cancel", nil
 	}
 	return "", dbus.MakeFailedError(errors.New("invalid action index"))
-}
-func (p *optionalATSPINode) GetSelectedChildCount() (int32, *dbus.Error) {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	if p.fail["selection"] {
-		return 0, dbus.MakeFailedError(errors.New("synthetic selection failure"))
-	}
-	return -3, nil
 }
 
 // Synthetic mutation methods run on the actual exported object, not through
@@ -314,11 +314,12 @@ func newOptionalATSPINode(t *testing.T) (*dbusBackend, NodeID, *optionalATSPINod
 	provider := &optionalATSPINode{values: map[string]any{
 		valueIface + ".CurrentValue": float64(27.5), valueIface + ".MinimumValue": float64(1.5),
 		valueIface + ".MaximumValue": uint32(100), valueIface + ".MinimumIncrement": int32(2),
-		tableIface + ".NRows": int32(12), tableIface + ".NColumns": int32(4),
-		documentIface + ".Locale": "en-US", documentIface + ".CurrentPageNumber": int32(2), documentIface + ".PageCount": int32(9),
+		selectionIface + ".NSelectedChildren": int32(-3),
+		tableIface + ".NRows":                 int32(12), tableIface + ".NColumns": int32(4),
+		documentIface + ".CurrentPageNumber": int32(2), documentIface + ".PageCount": int32(9),
 	}, fail: make(map[string]bool)}
 	path := dbus.ObjectPath("/org/a11y/atspi/accessible/optional")
-	for _, iface := range []string{accessibleIface, propertiesIface, actionIface, selectionIface, editableTextIface} {
+	for _, iface := range []string{accessibleIface, propertiesIface, actionIface, documentIface, editableTextIface} {
 		if lintShadow200 := server.Export(provider, path, iface); lintShadow200 != nil {
 			t.Fatalf("export %s: %v", iface, lintShadow200)
 		}
@@ -392,9 +393,41 @@ func TestPrivateATSPINodeSensitiveOptionalValueCannotLeak(t *testing.T) {
 		t.Fatalf("trusted provider read lost fields: %+v", raw)
 	}
 }
+
+func TestPrivateATSPISelectionCountTracksCurrentProperty(t *testing.T) {
+	b, id, provider := newOptionalATSPINode(t)
+	for _, count := range []int32{0, 2, 1} {
+		provider.mu.Lock()
+		provider.values[selectionIface+".NSelectedChildren"] = count
+		provider.mu.Unlock()
+		node, err := b.readNodeFresh(t.Context(), id, NodeID{}, 40, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if node.Selection == nil || node.Selection.SelectedChildCount != count || len(node.Warnings) != 0 {
+			t.Fatalf("selection count %d: selection=%+v warnings=%v", count, node.Selection, node.Warnings)
+		}
+	}
+}
+
+func TestPrivateATSPIDocumentLocaleSurvivesPaginationFailure(t *testing.T) {
+	b, id, provider := newOptionalATSPINode(t)
+	provider.mu.Lock()
+	provider.fail[documentIface+".CurrentPageNumber"] = true
+	provider.fail[documentIface+".PageCount"] = true
+	provider.mu.Unlock()
+	node, err := b.readNodeFresh(t.Context(), id, NodeID{}, 40, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node.Document == nil || node.Document.Locale != "en-US" || len(node.Warnings) != 0 {
+		t.Fatalf("document locale with unavailable pagination: document=%+v warnings=%v", node.Document, node.Warnings)
+	}
+}
+
 func TestPrivateATSPIOptionalProviderFailuresAreIsolatedPerField(t *testing.T) {
 	b, id, provider := newOptionalATSPINode(t)
-	for _, key := range []string{valueIface + ".MinimumValue", valueIface + ".MaximumValue", valueIface + ".MinimumIncrement", tableIface + ".NRows", documentIface + ".Locale", "name", "selection", "relation"} {
+	for _, key := range []string{valueIface + ".MinimumValue", valueIface + ".MaximumValue", valueIface + ".MinimumIncrement", tableIface + ".NRows", documentIface + ".GetLocale", "name", selectionIface + ".NSelectedChildren", "relation"} {
 		provider.mu.Lock()
 		provider.fail[key] = true
 		provider.mu.Unlock()
@@ -409,7 +442,7 @@ func TestPrivateATSPIOptionalProviderFailuresAreIsolatedPerField(t *testing.T) {
 	if node.Table == nil || node.Table.Columns != 4 {
 		t.Fatalf("partial table failure removed valid dimensions: %+v", node.Table)
 	}
-	if node.Document == nil || node.Document.PageCount != 9 {
+	if node.Document == nil || node.Document.Locale != "" || node.Document.PageCount != 9 {
 		t.Fatalf("partial document failure removed valid page count: %+v", node.Document)
 	}
 	if len(node.Actions) != 2 || node.Actions[0].Name != "" {
@@ -418,7 +451,7 @@ func TestPrivateATSPIOptionalProviderFailuresAreIsolatedPerField(t *testing.T) {
 	if node.Selection != nil || len(node.Relations) > 0 {
 		t.Fatalf("failed optional interfaces published state: %+v", node)
 	}
-	want := []string{"MinimumValue", "MaximumValue", "MinimumIncrement", "NRows", "GetName", "GetSelectedChildCount", "GetRelationSet"}
+	want := []string{"MinimumValue", "MaximumValue", "MinimumIncrement", "NRows", "GetName", "NSelectedChildren", "GetRelationSet"}
 	warnings := strings.Join(node.Warnings, "\n")
 	for _, name := range want {
 		if !strings.Contains(warnings, name) {
@@ -447,8 +480,8 @@ func TestPrivateATSPIOptionalProviderFailuresAreIsolatedPerField(t *testing.T) {
 	if node.Value != nil || node.Table != nil || node.Document != nil || len(node.Actions) != 0 {
 		t.Fatalf("completely failed optional metadata returned stale values: %+v", node)
 	}
-	if !strings.Contains(strings.Join(node.Warnings, " "), "no readable document properties") {
-		t.Fatalf("all-document-properties failure was not reported: %v", node.Warnings)
+	if !strings.Contains(strings.Join(node.Warnings, " "), "no readable document metadata") {
+		t.Fatalf("all-document-metadata failure was not reported: %v", node.Warnings)
 	}
 }
 func TestPrivateATSPIPropertyFloatAcceptsOnlyNumericDBusVariants(t *testing.T) {
@@ -637,11 +670,11 @@ func TestReadNodePreservesIdentityWhenOptionalProviderReadsFail(t *testing.T) {
 func TestPrivateATSPIPropertyConversionsFailClosedOnWrongTypes(t *testing.T) {
 	b, id, provider := newOptionalATSPINode(t)
 	provider.mu.Lock()
-	provider.values[documentIface+".Locale"] = int32(12)
+	provider.values[accessibleIface+".Locale"] = int32(12)
 	provider.values[tableIface+".NRows"] = "twelve"
 	provider.mu.Unlock()
 	locale := "previous private value"
-	if err := b.property(context.Background(), id, documentIface, "Locale", &locale); err == nil || !strings.Contains(err.Error(), "has type") || locale != "previous private value" {
+	if err := b.property(context.Background(), id, accessibleIface, "Locale", &locale); err == nil || !strings.Contains(err.Error(), "has type") || locale != "previous private value" {
 		t.Fatalf("wrong-type locale replaced previous value: %q %v", locale, err)
 	}
 	rows := int32(77)
@@ -649,7 +682,7 @@ func TestPrivateATSPIPropertyConversionsFailClosedOnWrongTypes(t *testing.T) {
 		t.Fatalf("wrong-type row count replaced previous value: %d %v", rows, err)
 	}
 	unsupported := true
-	if err := b.property(context.Background(), id, documentIface, "Locale", &unsupported); err == nil || !strings.Contains(err.Error(), "unsupported property destination") || !unsupported {
+	if err := b.property(context.Background(), id, accessibleIface, "Locale", &unsupported); err == nil || !strings.Contains(err.Error(), "unsupported property destination") || !unsupported {
 		t.Fatalf("unsupported destination accepted or changed: %v %v", unsupported, err)
 	}
 }
