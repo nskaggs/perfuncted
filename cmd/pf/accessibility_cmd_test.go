@@ -2075,6 +2075,123 @@ func TestAccessibilityCanonicalSemanticActions(t *testing.T) {
 	}
 }
 
+type cliFillVerificationFake struct {
+	cliSemanticActionFake
+	textAfter string
+	replace   bool
+	textError bool
+	observed  bool
+	stream    chan accessibility.Event
+}
+
+func (f *cliFillVerificationFake) Snapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
+	result, err := f.cliSemanticActionFake.Snapshot(ctx, root, opts)
+	entry := &result.Nodes[2]
+	entry.Interfaces = []string{"org.a11y.atspi.Text", "org.a11y.atspi.EditableText"}
+	entry.ID.Incarnation = 1
+	if f.fills == 0 {
+		return result, err
+	}
+	entry.Text = f.textAfter
+	f.observed = true
+	// The requested value can also be present on an unrelated node.
+	result.Nodes[1].Text = f.value
+	if f.replace {
+		entry.ID.Incarnation++
+	}
+	if f.textError {
+		entry.Warnings = []string{"org.a11y.atspi.Text: provider text unavailable"}
+		result.Warnings = entry.Warnings
+		result.ProviderErrors = 1
+	}
+	return result, err
+}
+
+func (f *cliFillVerificationFake) Events(_ context.Context, opts accessibility.EventOptions) (<-chan accessibility.Event, error) {
+	stream := make(chan accessibility.Event, 1)
+	if opts.RequireSemanticCoverage {
+		f.stream = stream
+	}
+	return stream, nil
+}
+
+func (f *cliFillVerificationFake) ResolveWindowFresh(ctx context.Context, target accessibility.WindowTarget) (accessibility.WindowScope, error) {
+	return f.ResolveWindow(ctx, target)
+}
+
+type cliFillLookupManager struct {
+	*pftest.Manager
+	removeTarget func()
+}
+
+func (m cliFillLookupManager) InfoByID(ctx context.Context, id string) (window.Info, error) {
+	m.removeTarget()
+	return m.Manager.InfoByID(ctx, id)
+}
+
+func TestAccessibilityFillRejectsInvalidationDuringFinalWindowLookup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := &cliFillVerificationFake{textAfter: "new"}
+		removed := false
+		manager := cliFillLookupManager{
+			Manager: &pftest.Manager{Lists: [][]window.Info{{{NativeID: "managed-id", Title: "Editor", PID: 123}}}},
+			removeTarget: func() {
+				if !fake.observed || removed {
+					return
+				}
+				removed = true
+				fake.replace = true
+				fake.stream <- accessibility.Event{Kind: "org.a11y.atspi.Event.Object.ChildrenChanged"}
+				synctest.Wait()
+			},
+		}
+		args := []string{"a11y", "fill", "--id", "managed-id", "--text", "current", "--verify", "--json", "new"}
+		out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				return perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil, fake), nil
+			}
+		})
+		var result accessibilityActionCLIResult
+		if json.Unmarshal([]byte(out), &result) != nil || code == 0 || !removed || fake.fills != 1 ||
+			result.Status != "verification-failed" || result.Receipt.Dispatch != accessibility.DispatchAccepted ||
+			result.Receipt.Outcome.Status != accessibility.ActionOutcomeNotVerified {
+			t.Fatalf("exit=%d stdout=%q stderr=%q removed=%t fills=%d", code, out, stderr, removed, fake.fills)
+		}
+	})
+}
+
+func TestAccessibilityFillVerifiesOriginalControlValue(t *testing.T) {
+	for _, tc := range []struct {
+		name, replacement, observed string
+		replaced, unreadable        bool
+		wantStatus                  string
+	}{
+		{"unicode", "Café 東京", "Café 東京", false, false, "verified"},
+		{"clear", "", "", false, false, "verified"},
+		{"sibling", "Café 東京", "Café", false, false, "verification-timeout"},
+		{"replacement", "new", "new", true, false, "verification-failed"},
+		{"unreadable clear", "", "", false, true, "verification-failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fake := &cliFillVerificationFake{textAfter: tc.observed, replace: tc.replaced, textError: tc.unreadable}
+				args := []string{"a11y", "fill", "--app", "Test", "--text", "current", "--verify", "--timeout", "30ms", "--json", tc.replacement}
+				out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+					return func(context.Context) (*perfuncted.Session, error) {
+						return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, fake), nil
+					}
+				})
+				var result accessibilityActionCLIResult
+				err := json.Unmarshal([]byte(out), &result)
+				if err != nil || result.Status != tc.wantStatus || (code == 0) != (tc.wantStatus == "verified") ||
+					result.Receipt.Dispatch != accessibility.DispatchAccepted || fake.fills != 1 || fake.value != tc.replacement {
+					t.Fatalf("exit=%d stdout=%q stderr=%q fills=%d value=%q parse=%v", code, out, stderr, fake.fills, fake.value, err)
+				}
+			})
+		})
+	}
+}
+
 func TestScriptAccessibilityFillBorrowsSession(t *testing.T) {
 	fake := &cliSemanticActionFake{}
 	open := func(context.Context) (*perfuncted.Session, error) {

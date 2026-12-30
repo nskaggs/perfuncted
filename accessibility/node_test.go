@@ -131,6 +131,7 @@ type optionalATSPINode struct {
 	lastMutation       string
 	lastText           string
 	lastStart, lastEnd int32
+	textAfterCount     string
 }
 
 func (p *optionalATSPINode) Get(iface, name string) (dbus.Variant, *dbus.Error) {
@@ -291,6 +292,15 @@ func (p *optionalATSPINode) SetTextContents(value string) (bool, *dbus.Error) {
 	p.lastText = value
 	return true, nil
 }
+func (p *optionalATSPINode) GetText(start, end int32) (string, *dbus.Error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.textAfterCount == "" {
+		return "", nil
+	}
+	p.values[textIface+".CharacterCount"] = int32(len(p.textAfterCount))
+	return p.textAfterCount[start:end], nil
+}
 func (p *optionalATSPINode) InsertText(offset int32, value string, length int32) (bool, *dbus.Error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -299,7 +309,7 @@ func (p *optionalATSPINode) InsertText(offset int32, value string, length int32)
 	p.lastStart, p.lastEnd = offset, length
 	return true, nil
 }
-func newOptionalATSPINode(t *testing.T) (*dbusBackend, NodeID, *optionalATSPINode) {
+func newOptionalATSPINode(t *testing.T, additionalInterfaces ...string) (*dbusBackend, NodeID, *optionalATSPINode) {
 	t.Helper()
 	address := startTestDBus(t)
 	server, err := dbusutil.ConnectContext(context.Background(), address)
@@ -319,7 +329,8 @@ func newOptionalATSPINode(t *testing.T) (*dbusBackend, NodeID, *optionalATSPINod
 		documentIface + ".CurrentPageNumber": int32(2), documentIface + ".PageCount": int32(9),
 	}, fail: make(map[string]bool)}
 	path := dbus.ObjectPath("/org/a11y/atspi/accessible/optional")
-	for _, iface := range []string{accessibleIface, propertiesIface, actionIface, documentIface, editableTextIface} {
+	interfaces := append([]string{accessibleIface, propertiesIface, actionIface, documentIface, editableTextIface}, additionalInterfaces...)
+	for _, iface := range interfaces {
 		if lintShadow200 := server.Export(provider, path, iface); lintShadow200 != nil {
 			t.Fatalf("export %s: %v", iface, lintShadow200)
 		}
@@ -725,11 +736,39 @@ func TestNodeOptionalPropertiesRejectDisconnectedProvider(t *testing.T) {
 	if node.HasBounds || node.Bounds != (Rect{}) {
 		t.Fatalf("untrusted geometry published: %+v", node)
 	}
-	if err := b.readNodeText(context.Background(), id, []string{textIface}, 128, &node); !errors.Is(err, ErrDisconnected) {
+	if err := b.readNodeText(context.Background(), id, []string{textIface}, 128, true, &node); !errors.Is(err, ErrDisconnected) {
 		t.Fatalf("untrusted text provider accepted: %v", err)
 	}
 	if node.Text != "" {
 		t.Fatalf("untrusted text published: %q", node.Text)
+	}
+}
+
+func TestNodeTextRejectsUnreadableEmptyObservations(t *testing.T) {
+	backend, id, provider := newOptionalATSPINode(t, textIface)
+	for _, count := range []int32{-1, 0, 1} {
+		provider.mu.Lock()
+		provider.values[textIface+".CharacterCount"] = count
+		provider.mu.Unlock()
+		var node Node
+		err := backend.readNodeText(t.Context(), id, []string{textIface}, 128, true, &node)
+		if (count == 0 && err != nil) || (count != 0 && !errors.Is(err, ErrIncompleteSnapshot)) || node.Text != "" {
+			t.Errorf("count=%d, text=%q, err=%v", count, node.Text, err)
+		}
+	}
+}
+
+func TestFreshNodeTextRejectsPrefixAfterFieldGrows(t *testing.T) {
+	backend, id, provider := newOptionalATSPINode(t, textIface)
+	provider.mu.Lock()
+	provider.values[textIface+".CharacterCount"] = int32(4)
+	provider.textAfterCount = "four and more"
+	provider.mu.Unlock()
+
+	var node Node
+	err := backend.readNodeText(t.Context(), id, []string{textIface}, 128, true, &node)
+	if !errors.Is(err, ErrIncompleteSnapshot) || node.Text != "four" {
+		t.Fatalf("prefix read text=%q, err=%v", node.Text, err)
 	}
 }
 

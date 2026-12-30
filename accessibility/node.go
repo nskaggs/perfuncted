@@ -134,7 +134,7 @@ func (b *dbusBackend) readNodeWithCache(ctx context.Context, id, parent NodeID, 
 	b.readNodeComponent(ctx, id, node.Interfaces, &node)
 	redact := !allowSensitive && b.shouldRedactNodeContent(ctx, id, &node, found)
 	if !redact {
-		if err := b.readNodeText(ctx, id, node.Interfaces, maxText, &node); err != nil && !allowCache {
+		if err := b.readNodeText(ctx, id, node.Interfaces, maxText, !allowCache, &node); err != nil && !allowCache {
 			node.Warnings = append(node.Warnings, fmt.Sprintf("%s: %v", textIface, err))
 		}
 	}
@@ -342,7 +342,7 @@ func (b *dbusBackend) readNodeComponent(ctx context.Context, id NodeID, interfac
 	node.HasBounds = true
 }
 
-func (b *dbusBackend) readNodeText(ctx context.Context, id NodeID, interfaces []string, maxText int, node *Node) error {
+func (b *dbusBackend) readNodeText(ctx context.Context, id NodeID, interfaces []string, maxText int, fresh bool, node *Node) error {
 	if !contains(interfaces, textIface) {
 		return nil
 	}
@@ -350,7 +350,10 @@ func (b *dbusBackend) readNodeText(ctx context.Context, id NodeID, interfaces []
 	if err := b.property(ctx, id, textIface, "CharacterCount", &chars); err != nil {
 		return err
 	}
-	if chars <= 0 {
+	if chars < 0 {
+		return fmt.Errorf("%w: negative text character count", ErrIncompleteSnapshot)
+	}
+	if chars == 0 {
 		return nil
 	}
 	if maxText <= 0 {
@@ -366,9 +369,23 @@ func (b *dbusBackend) readNodeText(ctx context.Context, id NodeID, interfaces []
 	if err := b.call(ctx, id, textIface+".GetText", []any{int32(0), chars}, &node.Text); err != nil {
 		return err
 	}
+	if node.Text == "" {
+		return fmt.Errorf("%w: empty text with a positive character count", ErrIncompleteSnapshot)
+	}
 	var bytesTruncated bool
 	node.Text, bytesTruncated = truncateUTF8(node.Text, maxText)
 	node.TextTruncated = providerTruncated || bytesTruncated
+	if fresh && !node.TextTruncated {
+		// A field may grow between the count and the bounded range read.
+		// That makes an otherwise valid prefix unsafe as a complete value.
+		var after int32
+		if err := b.property(ctx, id, textIface, "CharacterCount", &after); err != nil {
+			return err
+		}
+		if after != chars {
+			return fmt.Errorf("%w: text character count changed during read", ErrIncompleteSnapshot)
+		}
+	}
 	return nil
 }
 

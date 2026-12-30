@@ -423,7 +423,7 @@ func (l *AccessibilityLocator) scopeRoot(ctx context.Context) (accessibility.Nod
 }
 
 func (l *AccessibilityLocator) find(ctx context.Context) ([]accessibility.Node, sessionaccessibility.LocatorIdentity, accessibility.NodeID, context.CancelFunc, error) {
-	return l.findTarget(ctx, nil)
+	return l.findTarget(ctx, nil, false)
 }
 
 // findTarget resolves the locator selector until a wait pins a target. Later
@@ -431,7 +431,7 @@ func (l *AccessibilityLocator) find(ctx context.Context) ([]accessibility.Node, 
 // accessible value, or other selector property changes.
 //
 //nolint:gocyclo // This protocol boundary explicitly handles distinct safety and error cases.
-func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessibility.NodeID) ([]accessibility.Node, sessionaccessibility.LocatorIdentity, accessibility.NodeID, context.CancelFunc, error) {
+func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessibility.NodeID, confirmBoundWindow bool) ([]accessibility.Node, sessionaccessibility.LocatorIdentity, accessibility.NodeID, context.CancelFunc, error) {
 	if l == nil || l.bundle == nil {
 		return nil, sessionaccessibility.LocatorIdentity{}, accessibility.NodeID{}, nil, ErrUnavailable
 	}
@@ -556,6 +556,12 @@ func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessi
 						if node.ID == *targetID {
 							matches = append(matches, node)
 						}
+					}
+				}
+				if confirmBoundWindow {
+					if boundErr := l.checkBoundWindow(ctx); boundErr != nil {
+						stopObservation()
+						return nil, identity, accessibility.NodeID{}, nil, boundErr
 					}
 				}
 				if observationErr := sessionaccessibility.LocatorObservationReady(stream); observationErr != nil {
@@ -766,7 +772,7 @@ func (l *AccessibilityLocator) actionAndWait(ctx context.Context, operation stri
 			if !verify {
 				return receipt, WaitEvidence{}, nil
 			}
-			return l.waitForOutcome(ctx, receipt, bindLocatorTextCondition(postcondition, l, identity, root), waitConfig)
+			return l.waitForOutcome(ctx, receipt, bindLocatorTextCondition(postcondition, l, identity, root, node.ID), waitConfig)
 		}
 		if !locatorRetryAllowed(dispatched, attemptNumber) {
 			return receipt, WaitEvidence{}, dispatched.err
@@ -791,7 +797,9 @@ func (l *AccessibilityLocator) actionAndWait(ctx context.Context, operation stri
 }
 
 func (l *AccessibilityLocator) waitForOutcome(ctx context.Context, receipt accessibility.ActionReceipt, postcondition Condition, config waitConfig) (accessibility.ActionReceipt, WaitEvidence, error) {
-	if l.scope.window != nil {
+	textCondition, _ := postcondition.(locatorTextCondition)
+	// Exact text performs the final window check inside its observation.
+	if l.scope.window != nil && !textCondition.exact {
 		original := postcondition
 		caps, _ := conditionCapabilities(original)
 		postcondition = conditionFunc{name: original.describe(), pollOnly: original.pollingOnly(), capabilities: appendUniqueCapabilities(caps, []Capability{CapabilityWindows}), check: func(ctx context.Context, session *sessionCore) (bool, error) {
@@ -936,7 +944,7 @@ func (l *AccessibilityLocator) waitForState(
 		if haveTarget && state != AccessibilityWaitAbsent {
 			pinnedTarget = &targetID
 		}
-		nodes, scope, root, stopObservation, err := l.findTarget(ctx, pinnedTarget)
+		nodes, scope, root, stopObservation, err := l.findTarget(ctx, pinnedTarget, false)
 		if err != nil {
 			if errors.Is(err, accessibility.ErrNotFound) {
 				if state == AccessibilityWaitAbsent || haveScope {
@@ -1131,15 +1139,20 @@ func accessibilityWaitValueFor(node accessibility.Node) (accessibilityWaitValue,
 		return accessibilityWaitValue{}, accessibilityWaitUnsupported("AT-SPI Value.CurrentValue is unavailable")
 	}
 	if hasAccessibilityInterface(node, "org.a11y.atspi.Text") {
-		if node.Redacted {
-			return accessibilityWaitValue{}, accessibilityWaitUnsupported("accessible text is redacted")
-		}
-		if node.TextTruncated || nodeHasWarning(node, "org.a11y.atspi.Text:") {
-			return accessibilityWaitValue{}, locatorUnverifiable(fmt.Errorf("%w: target text value was not observed completely", accessibility.ErrIncompleteSnapshot))
-		}
-		return accessibilityWaitValue{kind: "text", text: node.Text}, nil
+		text, err := accessibilityTextValue(node)
+		return accessibilityWaitValue{kind: "text", text: text}, err
 	}
 	return accessibilityWaitValue{}, accessibilityWaitUnsupported("target exposes neither AT-SPI Value nor Text")
+}
+
+func accessibilityTextValue(node accessibility.Node) (string, error) {
+	if node.Redacted || !hasAccessibilityInterface(node, "org.a11y.atspi.Text") {
+		return "", accessibilityWaitUnsupported("target exposes no readable text")
+	}
+	if node.TextTruncated || nodeHasWarning(node, "org.a11y.atspi.Text:") {
+		return "", locatorUnverifiable(fmt.Errorf("%w: target text value was not observed completely", accessibility.ErrIncompleteSnapshot))
+	}
+	return node.Text, nil
 }
 
 func accessibilityWaitUnsupported(reason string) error {
@@ -1220,6 +1233,16 @@ func (l *AccessibilityLocator) Fill(value string) (receipt accessibility.ActionR
 	return
 }
 
+// FillVerified replaces editable text once and verifies the entire value on
+// the original accessible node. An empty value verifies that the field is empty.
+func (l *AccessibilityLocator) FillVerified(value string, options ...WaitOption) (accessibility.ActionReceipt, WaitEvidence, error) {
+	var scoped AccessibilityLocator
+	if l != nil {
+		scoped = *l
+	}
+	return l.FillAndWait(value, locatorTextCondition{locator: scoped, text: value, exact: true}, options...)
+}
+
 // redactedDispatch retains only certainty, never the private target, action
 // metadata, generation, or condition. Unknown is conservative when a lower
 // layer discarded the receipt concurrently with revocation.
@@ -1261,12 +1284,20 @@ func (l *AccessibilityLocator) TextContains(text string) Condition {
 type locatorTextCondition struct {
 	locator  AccessibilityLocator
 	text     string
+	exact    bool
 	pinned   bool
 	identity sessionaccessibility.LocatorIdentity
 	root     accessibility.NodeID
+	target   accessibility.NodeID
 }
 
-func (c locatorTextCondition) describe() string  { return "scoped accessible text contains" }
+func (c locatorTextCondition) describe() string {
+	if c.exact {
+		return "original accessible text equals replacement"
+	}
+	return "scoped accessible text contains"
+}
+
 func (c locatorTextCondition) pollingOnly() bool { return false }
 func (c locatorTextCondition) requiredCapabilities() ([]Capability, error) { //nolint:unparam // Required by the condition capability interface.
 	if c.locator.scope.kind == locatorWindowScope {
@@ -1275,7 +1306,7 @@ func (c locatorTextCondition) requiredCapabilities() ([]Capability, error) { //n
 	return []Capability{CapabilityAccessibility}, nil
 }
 func (c locatorTextCondition) preflight() error {
-	if strings.TrimSpace(c.text) == "" {
+	if !c.exact && strings.TrimSpace(c.text) == "" {
 		return fmt.Errorf("perfuncted: text condition requires nonempty text: %w", ErrInvalidArgument)
 	}
 	if c.locator.bundle == nil {
@@ -1289,12 +1320,22 @@ func (c locatorTextCondition) validateSession(s *sessionCore) error {
 	}
 	return nil
 }
+func (c locatorTextCondition) validateActionTarget(_ accessibility.NodeID, node accessibility.Node) error {
+	if c.exact && (node.Redacted || !hasAccessibilityInterface(node, "org.a11y.atspi.Text")) {
+		return accessibilityWaitUnsupported("target exposes no readable text")
+	}
+	return nil
+}
+
 func (c locatorTextCondition) evaluate(ctx context.Context, s *sessionCore) (bool, error) {
 	if err := c.preflight(); err != nil {
 		return false, err
 	}
 	if err := c.validateSession(s); err != nil {
 		return false, err
+	}
+	if c.exact {
+		return c.evaluateExact(ctx)
 	}
 	matches, identity, root, stop, err := c.locator.find(ctx)
 	if err != nil {
@@ -1311,13 +1352,39 @@ func (c locatorTextCondition) evaluate(ctx context.Context, s *sessionCore) (boo
 	return len(matches) > 0, nil
 }
 
+func (c locatorTextCondition) evaluateExact(ctx context.Context) (bool, error) {
+	if !c.pinned {
+		return false, ErrInvalidArgument
+	}
+	matches, identity, root, stop, err := c.locator.findTarget(ctx, &c.target, true)
+	if err != nil {
+		return false, err
+	}
+	defer stop()
+	if locatorWaitScopeChanged(c.identity, c.root, identity, root) {
+		return false, locatorScopeLost(ErrManagedScopeChanged)
+	}
+	if len(matches) != 1 || slices.Contains(matches[0].States, "defunct") {
+		return false, locatorTargetChanged(accessibility.ErrStaleNode)
+	}
+	if slices.Contains(matches[0].States, "stale") {
+		return false, nil
+	}
+	current, err := accessibilityTextValue(matches[0])
+	if err != nil {
+		return false, err
+	}
+	return current == c.text, nil
+}
+
 // Bind only a text condition observing the action's own scope. Conditions on
 // deliberately independent scopes retain their existing semantics.
-func bindLocatorTextCondition(condition Condition, l *AccessibilityLocator, identity sessionaccessibility.LocatorIdentity, root accessibility.NodeID) Condition {
+func bindLocatorTextCondition(condition Condition, l *AccessibilityLocator, identity sessionaccessibility.LocatorIdentity, root, target accessibility.NodeID) Condition {
 	c, ok := condition.(locatorTextCondition)
 	if !ok || c.locator.bundle != l.bundle || c.locator.scope != l.scope {
 		return condition
 	}
 	c.pinned, c.identity, c.root = true, identity, root
+	c.target = target
 	return c
 }
