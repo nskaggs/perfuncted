@@ -3567,6 +3567,32 @@ func TestSyntheticATSPIWindowCorrelationUsesLiveIdentity(t *testing.T) {
 	}
 }
 
+func TestSyntheticATSPIWindowCorrelationRecognizesFileChooser(t *testing.T) {
+	backend, chooser, target := newSyntheticATSPIBackendWithFrameSetup(t, false, func(_, frame *syntheticATSPINode) {
+		frame.name = "Choose a file"
+		frame.role = 19 // ATSPI_ROLE_FILE_CHOOSER
+	}, &syntheticATSPINode{name: "Unrelated chooser", role: 19})
+	target.Title = "Choose a file"
+	for _, resolve := range []struct {
+		name string
+		call func(context.Context, WindowTarget) (WindowScope, error)
+	}{
+		{"cached", backend.ResolveWindow},
+		{"fresh", backend.ResolveWindowFresh},
+	} {
+		t.Run(resolve.name, func(t *testing.T) {
+			scope, err := resolve.call(t.Context(), target)
+			if err != nil || scope.Root != chooser {
+				t.Fatalf("file chooser correlation = %+v, %v", scope, err)
+			}
+			snapshot, err := backend.Snapshot(t.Context(), scope.Root, SnapshotOptions{Fresh: true})
+			if err != nil || snapshot.Root.Role != "file-chooser" || snapshot.Root.RoleID != 19 {
+				t.Fatalf("file chooser snapshot root = %+v, %v", snapshot.Root, err)
+			}
+		})
+	}
+}
+
 func TestSyntheticATSPIOnlyReportsUsableScreenExtents(t *testing.T) {
 	const showing = 1 << 25
 	const visible = 1 << 30

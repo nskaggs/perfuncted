@@ -464,7 +464,9 @@ func chooseActiveWindowCandidate(candidates []windowCandidate, tied []Candidate)
 
 func isWindowRole(role string) bool {
 	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "frame", "dialog", "window", "internal-frame", "embedded":
+	case "frame", "dialog", "file-chooser", "window", "internal-frame":
+		return true
+	case "embedded":
 		// Firefox exposes its privileged Browser Console as an embedded
 		// top-level child of the Firefox AT-SPI application. It still carries
 		// the managed window's title, PID, and geometry, so accepting this role

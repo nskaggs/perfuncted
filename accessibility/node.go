@@ -715,6 +715,7 @@ func roleName(role uint32) string {
 		7:                "check-box",
 		11:               "combo-box",
 		16:               "dialog",
+		19:               "file-chooser",
 		20:               "filler",
 		23:               "frame",
 		25:               "html-container",
