@@ -410,36 +410,40 @@ func windowDecorationEnabled(rep *xproto.GetPropertyReply, err error) bool {
 	return decorations != 0
 }
 
-func (b *X11Backend) windowGeometryWithSource(win xproto.Window) (int, int, int, int, bool) {
+type x11GeometryEvidence struct{ root, frame bool }
+
+func (b *X11Backend) windowGeometryWithSource(win xproto.Window) (int, int, int, int, x11GeometryEvidence) {
 	return b.readWindowGeometry(win, b.conn.GetGeometry(xproto.Drawable(win)))
 }
 
-func (b *X11Backend) readWindowGeometry(win xproto.Window, cookie x11.GetGeometryCookie) (int, int, int, int, bool) {
+func (b *X11Backend) readWindowGeometry(win xproto.Window, cookie x11.GetGeometryCookie) (int, int, int, int, x11GeometryEvidence) {
 	translation := b.conn.TranslateCoordinates(win, b.root, 0, 0)
 	decoration := b.requestDecoration(win)
 	return b.readWindowGeometryReplies(win, cookie, translation, decoration, nil)
 }
 
-func (b *X11Backend) readWindowGeometryReplies(win xproto.Window, cookie x11.GetGeometryCookie, translation x11.TranslateCoordinatesCookie, decoration, extents x11.GetPropertyCookie) (int, int, int, int, bool) {
+func (b *X11Backend) readWindowGeometryReplies(win xproto.Window, cookie x11.GetGeometryCookie, translation x11.TranslateCoordinatesCookie, decoration, extents x11.GetPropertyCookie) (int, int, int, int, x11GeometryEvidence) {
 	geo, err := cookie.Reply()
 	if err != nil || geo == nil {
-		return 0, 0, 0, 0, false
+		return 0, 0, 0, 0, x11GeometryEvidence{}
 	}
 
 	trans, err := translation.Reply()
 	if err != nil || trans == nil {
-		return int(geo.X), int(geo.Y), int(geo.Width), int(geo.Height), false
+		return int(geo.X), int(geo.Y), int(geo.Width), int(geo.Height), x11GeometryEvidence{}
 	}
 
 	var left, right, top, bottom int
+	established := true
 	if readWindowHasDecoration(decoration) {
 		if extents == nil {
 			extents = b.requestWindowFrameExtents(win)
 		}
-		left, right, top, bottom = readWindowFrameExtents(extents, int(geo.Width), int(geo.Height))
+		left, right, top, bottom, established = readWindowFrameExtents(extents, int(geo.Width), int(geo.Height))
 	}
 	return int(trans.DstX) - left, int(trans.DstY) - top,
-		int(geo.Width) + left + right, int(geo.Height) + top + bottom, trans.SameScreen
+		int(geo.Width) + left + right, int(geo.Height) + top + bottom,
+		x11GeometryEvidence{root: trans.SameScreen, frame: trans.SameScreen && established}
 }
 
 // windowFrameExtents uses the same validated decoration evidence for geometry
@@ -452,21 +456,22 @@ func (b *X11Backend) windowFrameExtents(win xproto.Window, width, height int) (l
 }
 
 func (b *X11Backend) readWindowFrameExtents(win xproto.Window, width, height int) (left, right, top, bottom int) {
-	return readWindowFrameExtents(b.requestWindowFrameExtents(win), width, height)
+	left, right, top, bottom, _ = readWindowFrameExtents(b.requestWindowFrameExtents(win), width, height)
+	return
 }
 
 func (b *X11Backend) requestWindowFrameExtents(win xproto.Window) x11.GetPropertyCookie {
 	return b.conn.GetProperty(false, win, b.atomNetFrameExtent, xproto.AtomCardinal, 0, 4)
 }
 
-func readWindowFrameExtents(cookie x11.GetPropertyCookie, width, height int) (left, right, top, bottom int) {
+func readWindowFrameExtents(cookie x11.GetPropertyCookie, width, height int) (left, right, top, bottom int, established bool) {
 	reply, err := cookie.Reply()
 	return decodeWindowFrameExtents(reply, err, width, height)
 }
 
-func decodeWindowFrameExtents(reply *xproto.GetPropertyReply, err error, width, height int) (left, right, top, bottom int) {
+func decodeWindowFrameExtents(reply *xproto.GetPropertyReply, err error, width, height int) (left, right, top, bottom int, established bool) {
 	if err != nil || reply == nil || reply.Format != 32 || reply.BytesAfter != 0 || len(reply.Value) != 16 {
-		return 0, 0, 0, 0
+		return 0, 0, 0, 0, false
 	}
 	l := binary.LittleEndian.Uint32(reply.Value[0:4])
 	r := binary.LittleEndian.Uint32(reply.Value[4:8])
@@ -475,9 +480,9 @@ func decodeWindowFrameExtents(reply *xproto.GetPropertyReply, err error, width, 
 	// Reject extents which cannot be represented in X11 geometry.
 	if uint64(width)+uint64(l)+uint64(r) > uint64(MaxDimension) ||
 		uint64(height)+uint64(t)+uint64(d) > uint64(MaxDimension) {
-		return 0, 0, 0, 0
+		return 0, 0, 0, 0, false
 	}
-	return int(l), int(r), int(t), int(d)
+	return int(l), int(r), int(t), int(d), reply.Type == xproto.AtomCardinal
 }
 
 // RootGeometryByID returns the window rectangle only when X11 has attested
@@ -495,11 +500,11 @@ func (b *X11Backend) RootGeometryByID(ctx context.Context, id string) (image.Rec
 	if err != nil {
 		return image.Rectangle{}, err
 	}
-	x, y, w, h, established := b.windowGeometryWithSource(win)
+	x, y, w, h, evidence := b.windowGeometryWithSource(win)
 	if err := ctx.Err(); err != nil {
 		return image.Rectangle{}, err
 	}
-	if !established || w <= 0 || h <= 0 {
+	if !evidence.root || w <= 0 || h <= 0 {
 		return image.Rectangle{}, fmt.Errorf("window/x11: root coordinates unavailable for %s: %w", id, ErrNotSupported)
 	}
 	return image.Rect(x, y, x+w, y+h), nil
@@ -1193,10 +1198,11 @@ func (b *X11Backend) requestWindowInfo(id xproto.Window, includeGeometry, includ
 
 func (b *X11Backend) readWindowInfo(id, activeWindow xproto.Window, request x11WindowInfoRequest, knownTitle *string) Info {
 	var x, y, w, h int
+	var evidence x11GeometryEvidence
 	if request.translation != nil {
-		x, y, w, h, _ = b.readWindowGeometryReplies(id, request.geometry, request.translation, request.decoration, request.extents)
+		x, y, w, h, evidence = b.readWindowGeometryReplies(id, request.geometry, request.translation, request.decoration, request.extents)
 	} else if request.geometry != nil {
-		x, y, w, h, _ = b.readWindowGeometry(id, request.geometry)
+		x, y, w, h, evidence = b.readWindowGeometry(id, request.geometry)
 	}
 	var minimized, maximized, fullscreen bool
 	if request.state != nil {
@@ -1225,6 +1231,10 @@ func (b *X11Backend) readWindowInfo(id, activeWindow xproto.Window, request x11W
 		Fullscreen: fullscreen,
 		Active:     id == activeWindow,
 		Visibility: readX11WindowVisibility(request.attributes),
+
+		inexactFrameX:    request.geometry != nil && !evidence.frame,
+		inexactFrameY:    request.geometry != nil && !evidence.frame,
+		inexactFrameSize: request.geometry != nil && !evidence.frame,
 	}
 }
 
@@ -1890,7 +1900,8 @@ func (b *X11Backend) geometryFrameExtents(win xproto.Window, geo *xproto.GetGeom
 	}
 	if windowDecorationEnabled(frame.reply(0)) {
 		reply, err := frame.reply(1)
-		return decodeWindowFrameExtents(reply, err, width, height)
+		left, right, top, bottom, _ = decodeWindowFrameExtents(reply, err, width, height)
+		return
 	}
 	return 0, 0, 0, 0
 }

@@ -172,6 +172,57 @@ func TestX11GeometryIncludesFrameOnlyForDecoratedWindows(t *testing.T) {
 	}
 }
 
+func TestX11InfoDoesNotMatchFrameWithoutRootTranslation(t *testing.T) {
+	b, conn := newStubX11Backend(t, true, "Reparented window")
+	conn.GetGeometryFunc = func(xproto.Drawable) x11.GetGeometryCookie {
+		return x11.NewMockGetGeometryCookie(&xproto.GetGeometryReply{Width: 300, Height: 200})
+	}
+	conn.TranslateCoordinatesFunc = func(xproto.Window, xproto.Window, int16, int16) x11.TranslateCoordinatesCookie {
+		return x11.NewMockTranslateCoordinatesCookie(nil)
+	}
+	for range 2 {
+		info, err := b.InfoByID(t.Context(), "50")
+		if err != nil || info.X != 0 || info.Y != 0 || info.W != 300 || info.H != 200 {
+			t.Fatalf("expected parent-relative inventory geometry, got %+v, %v", info, err)
+		}
+		_, _, exactX, exactY := info.ExactFramePosition()
+		if exactX || exactY || info.MatchesFrameSize(300, 200) {
+			t.Fatalf("accepted unestablished root frame: %+v", info)
+		}
+	}
+}
+
+func TestX11InfoRequiresValidDecoratedFrameExtentsForExactGeometry(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply *xproto.GetPropertyReply
+		exact bool
+	}{
+		{"missing", &xproto.GetPropertyReply{}, false},
+		{"malformed", &xproto.GetPropertyReply{Type: xproto.AtomCardinal, Format: 32, Value: make([]byte, 12)}, false},
+		{"valid zero extents", &xproto.GetPropertyReply{Type: xproto.AtomCardinal, Format: 32, Value: make([]byte, 16)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, conn := newStubX11Backend(t, true, "Decorated window")
+			read := conn.GetPropertyFunc
+			conn.GetPropertyFunc = func(del bool, win xproto.Window, prop, kind xproto.Atom, offset, length uint32) x11.GetPropertyCookie {
+				if prop == b.atomNetFrameExtent {
+					return x11.NewMockGetPropertyCookie(tc.reply)
+				}
+				return read(del, win, prop, kind, offset, length)
+			}
+			info, err := b.InfoByID(t.Context(), "50")
+			x, y, exactX, exactY := info.ExactFramePosition()
+			if err != nil || x != 10 || y != 20 || info.W != 800 || info.H != 600 {
+				t.Fatalf("unexpected inventory geometry: %+v, %v", info, err)
+			}
+			if exactX != tc.exact || exactY != tc.exact || info.MatchesFrameSize(800, 600) != tc.exact {
+				t.Fatalf("unexpected frame evidence: %+v", info)
+			}
+		})
+	}
+}
+
 func TestX11TitleFallsBackToLegacyWMNameWithoutLeakingInvalidUTF8Property(t *testing.T) {
 	b, conn := newStubX11Backend(t, false, "")
 	names := []string{}

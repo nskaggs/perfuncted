@@ -696,10 +696,12 @@ func parseKWinWindowRow(row kwinWindowRow) (Info, error) {
 		OnAllDesktops: row.OnAllDesktops,
 		DesktopIDs:    row.DesktopIDs,
 		Tiled:         row.Tiled,
-		KWinFrameCaptureEligible: row.KWinFrameCaptureEligible &&
-			row.X == float64(x) && row.Y == float64(y) &&
-			row.Width == float64(width) && row.Height == float64(height),
+
+		inexactFrameX:    row.X != float64(x),
+		inexactFrameY:    row.Y != float64(y),
+		inexactFrameSize: row.Width != float64(width) || row.Height != float64(height),
 	}
+	info.KWinFrameCaptureEligible = row.KWinFrameCaptureEligible && !info.inexactFrameX && !info.inexactFrameY && !info.inexactFrameSize
 	// KWin 6 uses braced UUIDs. Only legacy handles can be numeric.
 	if !strings.HasPrefix(info.NativeID, "{") {
 		if id, err := numericID(info.NativeID); err == nil {
@@ -1713,6 +1715,7 @@ func (k *KWinScriptManager) nativeGeometry(ctx context.Context, id string, requi
 		return Info{}, false, nil
 	}
 	var dimensions [4]int
+	var fractional [4]bool
 	for i, name := range [...]string{"x", "y", "width", "height"} {
 		switch value := fields[name].Value().(type) {
 		case int32:
@@ -1723,6 +1726,7 @@ func (k *KWinScriptManager) nativeGeometry(ctx context.Context, id string, requi
 				return Info{}, false, nil
 			}
 			dimensions[i] = n
+			fractional[i] = value != float64(n)
 		default:
 			return Info{}, false, nil
 		}
@@ -1731,7 +1735,11 @@ func (k *KWinScriptManager) nativeGeometry(ctx context.Context, id string, requi
 	if width < 0 || height < 0 || x > math.MaxInt-width || y > math.MaxInt-height {
 		return Info{}, false, nil
 	}
-	info := Info{NativeID: id, Title: caption, X: x, Y: y, W: width, H: height}
+	info := Info{
+		NativeID: id, Title: caption, X: x, Y: y, W: width, H: height,
+		inexactFrameX: fractional[0], inexactFrameY: fractional[1],
+		inexactFrameSize: fractional[2] || fractional[3],
+	}
 	if requireIdentity {
 		pid, hasPID := fields["pid"].Value().(int32)
 		app, hasApp := fields["resourceName"].Value().(string)

@@ -620,13 +620,13 @@ func runDirectWindowCommands(ctx context.Context, args []string, openPFFactory c
 		cfg := cliEnvironmentConfig()
 		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityWindows)
 		lookup := geometryChangeLookup(ctx, args[3], cfg, false)
-		return true, reportDirectCommandError(moveSelectedWindow(lookup, os.Stdout, args[3], resolveUniqueWindowID, open, cfg, x, y, false, false))
+		return true, reportDirectCommandError(moveSelectedWindow(lookup, os.Stdout, args[3], resolveUniqueWindowID, open, cfg, x, y, false, false, windowVerification{}))
 	}
 	if width, height, exact := exactWindowResize(args); exact {
 		cfg := cliEnvironmentConfig()
 		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityWindows)
 		lookup := geometryChangeLookup(ctx, args[3], cfg, true)
-		return true, reportDirectCommandError(resizeSelectedWindow(lookup, os.Stdout, args[3], resolveUniqueWindowID, open, cfg, width, height))
+		return true, reportDirectCommandError(resizeSelectedWindow(lookup, os.Stdout, args[3], resolveUniqueWindowID, open, cfg, width, height, windowVerification{}))
 	}
 	if format, direct := exactWindowListFormat(args); direct {
 		open := openRequired(openPFFactory, cliEnvironmentConfig(), perfuncted.CapabilityWindows)

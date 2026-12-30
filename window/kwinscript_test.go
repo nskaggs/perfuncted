@@ -242,6 +242,36 @@ func TestKWinWindowRowRejectsOutOfRangeOffsetsAndDimensions(t *testing.T) {
 	}
 }
 
+func TestKWinInfoMatchesOnlyIntegralFrameComponents(t *testing.T) {
+	manager, provider := newSyntheticKWinManager(t)
+	for _, tc := range []struct {
+		name                      string
+		payload                   string
+		exactX, exactY, exactSize bool
+	}{
+		{"fractional X", `[{"id":"7","x":-12.25,"y":14,"width":470,"height":260}]`, false, true, true},
+		{"fractional Y", `[{"id":"7","x":-12,"y":14.75,"width":470,"height":260}]`, true, false, true},
+		{"fractional size", `[{"id":"7","x":-12,"y":14,"width":470.75,"height":260}]`, true, true, false},
+		{"integral frame", `[{"id":"7","x":-12,"y":14,"width":470,"height":260}]`, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider.mu.Lock()
+			provider.listOverride = tc.payload
+			provider.mu.Unlock()
+			for range 2 {
+				info, err := manager.InfoByID(t.Context(), "7")
+				if err != nil || info.X != -12 || info.Y != 14 || info.W != 470 || info.H != 260 {
+					t.Fatalf("unexpected inventory geometry: %+v, %v", info, err)
+				}
+				x, y, exactX, exactY := info.ExactFramePosition()
+				if x != -12 || y != 14 || exactX != tc.exactX || exactY != tc.exactY || info.MatchesFrameSize(470, 260) != tc.exactSize {
+					t.Fatalf("unexpected frame match: %+v", info)
+				}
+			}
+		})
+	}
+}
+
 // A revoked request must never reach KWin scripting, regardless of which
 // window operation the caller selected. Each operation has a distinct
 // wrapper around the script callback and must propagate cancellation.

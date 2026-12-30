@@ -1304,6 +1304,71 @@ func TestWindowStateVerificationRejectsUnprovableClearedState(t *testing.T) {
 	}
 }
 
+func TestWindowGeometryVerificationRequiresCurrentFrame(t *testing.T) {
+	initial := window.Info{NativeID: "editor", Title: "Editor", PID: 42, X: 10, Y: 20, W: 300, H: 220}
+	moved, resized := initial, initial
+	moved.X = 23
+	resized.W, resized.H = 640, 480
+	for _, tc := range []struct {
+		action string
+		flags  []string
+		final  window.Info
+		pair   string
+	}{
+		{"move", []string{"--x", "23"}, moved, "23,20"},
+		{"resize", []string{"--w", "640", "--h", "480"}, resized, "640x480"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				replaced, missingGeometry := tc.final, tc.final
+				replaced.PID = 12
+				missingGeometry.W, missingGeometry.H = 0, 0
+				for _, trial := range []struct {
+					name string
+					next window.Info
+					last window.Info
+					want string
+				}{
+					{"applied after first read", initial, tc.final, ""},
+					{"ignored", initial, initial, "deadline exceeded"},
+					{"transient requested frame", tc.final, initial, "deadline exceeded"},
+					{"replaced", tc.final, replaced, "identity changed"},
+					{"unreported frame", initial, missingGeometry, "deadline exceeded"},
+				} {
+					manager := &pftest.Manager{Lists: [][]window.Info{{initial}, {initial}, {initial}, {initial}, {trial.next}, {trial.last}}}
+					args := append([]string{"window", tc.action, "--id", "editor", "--verify", "--verify-timeout=10ms", "--verify-poll=2ms"}, tc.flags...)
+					out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+						return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }
+					})
+					if trial.want == "" {
+						want := fmt.Sprintf("%s verified: %q to %s\n", tc.action, "editor", tc.pair)
+						if code != 0 || out != want {
+							t.Errorf("%s: exit=%d out=%q err=%q, want %q", trial.name, code, out, stderr, want)
+						}
+					} else if code == 0 || out != "" || !strings.Contains(stderr, trial.want) {
+						t.Errorf("%s: exit=%d out=%q err=%q, want %q", trial.name, code, out, stderr, trial.want)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestWindowMoveDoesNotDispatchWithoutAnExactOmittedAxis(t *testing.T) {
+	info := window.Info{NativeID: "editor", Title: "Editor", PID: 42}
+	for _, axis := range []string{"--x", "--y"} {
+		t.Run(axis, func(t *testing.T) {
+			manager := &selectorRecordingManager{Manager: &pftest.Manager{Lists: [][]window.Info{{info}}}}
+			out, stderr, code := captureRunIO(t, []string{"window", "move", "--id", "editor", axis, "23", "--verify"}, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }
+			})
+			if code == 0 || out != "" || !strings.Contains(stderr, "specify both --x and --y") || len(manager.actions) != 0 {
+				t.Fatalf("exit=%d out=%q err=%q actions=%v", code, out, stderr, manager.actions)
+			}
+		})
+	}
+}
+
 // The window-close waiter must propagate a compositor query error rather
 // than interpreting an unavailable backend as an empty window list.
 func TestWaitClosePropagatesCompositorQueryFailure(t *testing.T) {

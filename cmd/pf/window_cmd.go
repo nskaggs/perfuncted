@@ -383,7 +383,7 @@ func syncWindowCommand(ctx context.Context, cfg *cliConfig, pf *perfuncted.Sessi
 
 func windowStateCmd(openPF sessionOpener, cfg *cliConfig, name string) *cobra.Command {
 	action := windowStateActionFor(name)
-	var verification windowStateVerification
+	var verification windowVerification
 	cmd := &cobra.Command{
 		Use:   name,
 		Short: action.description,
@@ -419,7 +419,7 @@ func windowStateCmd(openPF sessionOpener, cfg *cliConfig, name string) *cobra.Co
 			if err := syncWindowCommand(ctx, cfg, pf); err != nil {
 				return err
 			}
-			if err := verification.run(ctx, target, action.state); err != nil {
+			if err := verification.run(ctx, target, action.state.Matches); err != nil {
 				return fmt.Errorf("verify %s of window %s: %w", name, target.ID().String(), err)
 			}
 			return writeCLIOutput(cmd.OutOrStdout(), "%s: %s\n", action.receipt, cmp.Or(selection, target.ID().String()))
@@ -430,9 +430,7 @@ func windowStateCmd(openPF sessionOpener, cfg *cliConfig, name string) *cobra.Co
 	// verification for actions with a positive state to observe.
 	if action.state != (window.Match{}) {
 		cmd.Long = action.description + ". Use --verify to wait for the window manager to report the requested state."
-		cmd.Flags().BoolVar(&verification.enabled, "verify", false, "verify the window manager reports the requested state")
-		cmd.Flags().DurationVar(&verification.timeout, "verify-timeout", defaultWindowStateVerifyTimeout, "maximum time to verify the requested state")
-		cmd.Flags().DurationVar(&verification.poll, "verify-poll", defaultWindowStateVerifyPoll, "verification polling interval")
+		verification.addFlags(cmd, "state")
 	}
 	return cmd
 }
@@ -442,25 +440,31 @@ const (
 	defaultWindowStateVerifyPoll    = 100 * time.Millisecond
 )
 
-type windowStateVerification struct {
+type windowVerification struct {
 	enabled       bool
 	timeout, poll time.Duration
 }
 
-func (v windowStateVerification) validate() error {
+func (v *windowVerification) addFlags(cmd *cobra.Command, property string) {
+	cmd.Flags().BoolVar(&v.enabled, "verify", false, "verify the window manager reports the requested "+property)
+	cmd.Flags().DurationVar(&v.timeout, "verify-timeout", defaultWindowStateVerifyTimeout, "maximum time to verify the requested "+property)
+	cmd.Flags().DurationVar(&v.poll, "verify-poll", defaultWindowStateVerifyPoll, "verification polling interval")
+}
+
+func (v windowVerification) validate() error {
 	if v.enabled && min(v.timeout, v.poll) <= 0 {
-		return fmt.Errorf("state verification requires positive durations")
+		return fmt.Errorf("window verification requires positive durations")
 	}
 	return nil
 }
 
-func (v windowStateVerification) run(ctx context.Context, target *perfuncted.Window, state window.Match) error {
+func (v windowVerification) run(ctx context.Context, target *perfuncted.Window, matches func(window.Info) bool) error {
 	if !v.enabled {
 		return nil
 	}
 	return waitForWindowState(ctx, v.timeout, v.poll, func(ctx context.Context) (bool, error) {
 		info, err := target.WithContext(ctx).Info() //nolint:contextcheck // The scoped handle binds the verification deadline.
-		return state.Matches(info), err
+		return matches(info), err
 	})
 }
 
@@ -700,11 +704,16 @@ func windowCmd(
 	activate := windowActivateCmd(openPF, cfg)
 
 	var mvX, mvY int
+	var moveVerification windowVerification
 	move := &cobra.Command{
 		Use:   "move",
 		Short: "Request a window move to absolute screen coordinates",
+		Long:  "Request a window move. With --verify, two consecutive compositor reads must report the exact frame position. An omitted axis must be readable as an exact integer coordinate before moving.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := moveVerification.validate(); err != nil {
+				return err
+			}
 			keepX, keepY := !cmd.Flags().Changed("x"), !cmd.Flags().Changed("y")
 			if keepX && keepY {
 				return errors.New("window move requires --x or --y")
@@ -713,28 +722,35 @@ func windowCmd(
 			if err != nil {
 				return err
 			}
-			return moveSelectedWindow(cmd.Context(), cmd.OutOrStdout(), selection, resolve, openPF, cfg, mvX, mvY, keepX, keepY)
+			return moveSelectedWindow(cmd.Context(), cmd.OutOrStdout(), selection, resolve, openPF, cfg, mvX, mvY, keepX, keepY, moveVerification)
 		},
 	}
 	move.Flags().Var((*decimalGeometryValue)(&mvX), "x", "decimal x coordinate; omit to keep current x")
 	move.Flags().Var((*decimalGeometryValue)(&mvY), "y", "decimal y coordinate; omit to keep current y")
+	moveVerification.addFlags(move, "position")
 	addCanonicalWindowActionFlags(move)
 
 	var rsW, rsH int
+	var resizeVerification windowVerification
 	resize := &cobra.Command{
 		Use:   "resize",
 		Short: "Request a new window size",
+		Long:  "Request a new window size. With --verify, two consecutive compositor reads must report the exact frame size. Window constraints can change the size the compositor applies.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := resizeVerification.validate(); err != nil {
+				return err
+			}
 			selection, resolve, err := canonicalWindowActionSelector(cmd)
 			if err != nil {
 				return err
 			}
-			return resizeSelectedWindow(cmd.Context(), cmd.OutOrStdout(), selection, resolve, openPF, cfg, rsW, rsH)
+			return resizeSelectedWindow(cmd.Context(), cmd.OutOrStdout(), selection, resolve, openPF, cfg, rsW, rsH, resizeVerification)
 		},
 	}
 	resize.Flags().Var((*decimalGeometryValue)(&rsW), "w", "decimal width in pixels")
 	resize.Flags().Var((*decimalGeometryValue)(&rsH), "h", "decimal height in pixels")
+	resizeVerification.addFlags(resize, "size")
 	_ = resize.MarkFlagRequired("w")
 	_ = resize.MarkFlagRequired("h")
 	addCanonicalWindowActionFlags(resize)
@@ -1239,7 +1255,7 @@ func resolveUniqueWindowID(ctx context.Context, bundle perfuncted.WindowBundle, 
 	return resolveWindowID(ctx, bundle, id, true)
 }
 
-func resizeSelectedWindow(ctx context.Context, out io.Writer, selection string, resolve windowResolver, openPF sessionOpener, cfg *cliConfig, width, height int) error {
+func resizeSelectedWindow(ctx context.Context, out io.Writer, selection string, resolve windowResolver, openPF sessionOpener, cfg *cliConfig, width, height int, verification windowVerification) error {
 	pf, err := openPF(ctx)
 	if err != nil {
 		return err
@@ -1260,10 +1276,10 @@ func resizeSelectedWindow(ctx context.Context, out io.Writer, selection string, 
 	if err := syncWindowCommand(ctx, cfg, pf); err != nil {
 		return err
 	}
-	return writeWindowChange(out, "resize", cmp.Or(selection, target.ID().String()), width, height)
+	return confirmWindowGeometry(ctx, out, target, selection, "resize", width, height, verification)
 }
 
-func moveSelectedWindow(ctx context.Context, out io.Writer, selection string, resolve windowResolver, openPF sessionOpener, cfg *cliConfig, x, y int, keepX, keepY bool) error {
+func moveSelectedWindow(ctx context.Context, out io.Writer, selection string, resolve windowResolver, openPF sessionOpener, cfg *cliConfig, x, y int, keepX, keepY bool, verification windowVerification) error {
 	pf, err := openPF(ctx)
 	if err != nil {
 		return err
@@ -1284,11 +1300,15 @@ func moveSelectedWindow(ctx context.Context, out io.Writer, selection string, re
 		if err != nil {
 			return err
 		}
+		frameX, frameY, exactX, exactY := info.ExactFramePosition()
+		var exactOmitted bool
 		if keepX {
-			x = info.X
+			x, exactOmitted = frameX, exactX
+		} else {
+			y, exactOmitted = frameY, exactY
 		}
-		if keepY {
-			y = info.Y
+		if verification.enabled && !exactOmitted {
+			return fmt.Errorf("verify move of window %s: current frame position on the omitted axis is unavailable; specify both --x and --y", target.ID().String())
 		}
 	}
 	if err := target.Move(x, y); err != nil { //nolint:contextcheck // The window handle was scoped with WithContext(ctx) above.
@@ -1297,7 +1317,27 @@ func moveSelectedWindow(ctx context.Context, out io.Writer, selection string, re
 	if err := syncWindowCommand(ctx, cfg, pf); err != nil {
 		return err
 	}
-	return writeWindowChange(out, "move", cmp.Or(selection, target.ID().String()), x, y)
+	return confirmWindowGeometry(ctx, out, target, selection, "move", x, y, verification)
+}
+
+func confirmWindowGeometry(ctx context.Context, out io.Writer, target *perfuncted.Window, selection, action string, a, b int, verification windowVerification) error {
+	var previousMatch bool
+	err := verification.run(ctx, target, func(info window.Info) bool {
+		x, y, exactX, exactY := info.ExactFramePosition()
+		matches := exactX && exactY && x == a && y == b
+		if action == "resize" {
+			matches = info.MatchesFrameSize(a, b)
+		}
+		// A compositor can briefly report the requested frame before the
+		// client applies size constraints, such as terminal cell increments.
+		confirmed := previousMatch && matches
+		previousMatch = matches
+		return confirmed
+	})
+	if err != nil {
+		return fmt.Errorf("verify %s of window %s to (%d, %d): %w", action, target.ID().String(), a, b, err)
+	}
+	return writeWindowChange(out, action, cmp.Or(selection, target.ID().String()), a, b, verification.enabled)
 }
 
 func exactHostX11Geometry(args []string) (int, int, bool) {
@@ -1341,7 +1381,7 @@ func runHostX11Geometry(ctx context.Context, out io.Writer, action, id string, a
 	if err := gate.changeGeometry(serial, action, id, a, b); err != nil {
 		return true, err
 	}
-	return true, writeWindowChange(out, action, id, a, b)
+	return true, writeWindowChange(out, action, id, a, b, false)
 }
 
 // The backend is open for this entire synchronous operation. Its ordinary
@@ -1432,12 +1472,16 @@ func requestHostKWinClose(ctx context.Context, out io.Writer, id string, kwin *w
 	return writeCLIOutput(out, "close requested: %s\n", id)
 }
 
-func writeWindowChange(out io.Writer, action, id string, a, b int) error {
+func writeWindowChange(out io.Writer, action, id string, a, b int, verified bool) error {
 	var buf [80]byte
-	verb, separator := "move requested: ", byte(',')
+	separator := byte(',')
 	if action == "resize" {
-		verb, separator = "resize requested: ", 'x'
+		separator = 'x'
 	}
-	line := strconv.AppendQuote(append(buf[:0], verb...), id)
+	status := " requested: "
+	if verified {
+		status = " verified: "
+	}
+	line := strconv.AppendQuote(append(append(buf[:0], action...), status...), id)
 	return writeCLIPair(out, append(line, " to "...), a, separator, b)
 }

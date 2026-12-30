@@ -1450,7 +1450,9 @@ func newStubX11Backend(t *testing.T, withWindow bool, title string) (*X11Backend
 				return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: []byte{1, 0, 0, 0}})
 			case b.atomNetActiveWindow:
 				return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: []byte{}})
-			case b.atomNetFrameExtent, b.atomMotifWMHints:
+			case b.atomNetFrameExtent:
+				return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Type: xproto.AtomCardinal, Format: 32, Value: make([]byte, 16)})
+			case b.atomMotifWMHints:
 				return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: []byte{}})
 			}
 			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{Format: 32, Value: []byte{}})
@@ -1459,7 +1461,7 @@ func newStubX11Backend(t *testing.T, withWindow bool, title string) (*X11Backend
 			return x11.NewMockGetGeometryCookie(&xproto.GetGeometryReply{X: 10, Y: 20, Width: 800, Height: 600})
 		}
 		conn.TranslateCoordinatesFunc = func(s, d xproto.Window, sx, sy int16) x11.TranslateCoordinatesCookie {
-			return x11.NewMockTranslateCoordinatesCookie(&xproto.TranslateCoordinatesReply{DstX: 10, DstY: 20})
+			return x11.NewMockTranslateCoordinatesCookie(&xproto.TranslateCoordinatesReply{SameScreen: true, DstX: 10, DstY: 20})
 		}
 	}
 	return b, conn

@@ -109,6 +109,22 @@ type Info struct {
 	// KWinFrameCaptureEligible reports that KWin confirmed a mapped,
 	// current-desktop window with integral logical frame geometry.
 	KWinFrameCaptureEligible bool `json:"-"`
+	inexactFrameX            bool
+	inexactFrameY            bool
+	inexactFrameSize         bool
+}
+
+// ExactFramePosition returns the live observation's frame origin and whether
+// each axis was observed without rounding or parent-relative fallback.
+func (info Info) ExactFramePosition() (x, y int, exactX, exactY bool) {
+	hasGeometry := info.W > 0 && info.H > 0
+	return info.X, info.Y, hasGeometry && !info.inexactFrameX, hasGeometry && !info.inexactFrameY
+}
+
+// MatchesFrameSize checks the requested size against current frame geometry,
+// excluding missing, rounded, and parent-relative observations.
+func (info Info) MatchesFrameSize(width, height int) bool {
+	return !info.inexactFrameSize && info.W > 0 && info.H > 0 && info.W == width && info.H == height
 }
 
 // EventKind identifies a window lifecycle or focus notification.
