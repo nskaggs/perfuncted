@@ -507,6 +507,18 @@ func (c *extCmdClipboard) Set(ctx context.Context, text string) error {
 	if tool == "wl-copy" {
 		return c.setWayland(ctx, text)
 	}
+	return c.setExternalClipboard(ctx, tool, text)
+}
+
+func (c *extCmdClipboard) setExternalClipboard(ctx context.Context, tool, text string) error {
+	if tool == "xclip" && contextutil.ClipboardPlainTextWrite(ctx) {
+		if !c.nativeX11SelectionAvailable() {
+			return errors.New("clipboard X11: cannot verify selection formats for a temporary write")
+		}
+		if err := confirmX11ClipboardPlainText(ctx, c.x11Display); err != nil {
+			return err
+		}
+	}
 	cmd := c.foregroundCommand(ctx, c.setCmd)
 
 	cmd.Stdin = strings.NewReader(text)

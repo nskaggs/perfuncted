@@ -17,6 +17,8 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 	"github.com/nskaggs/perfuncted/v2/internal/x11test"
 	"github.com/nskaggs/perfuncted/v2/poll"
 )
@@ -103,6 +105,78 @@ func TestTemporaryX11ClipboardOwnerPreservesCompetingSelection(t *testing.T) {
 	release()
 	if got, err := cb.Get(ctx); err != nil || got != replacement {
 		t.Fatalf("clipboard after release = %q, %v", got, err)
+	}
+}
+
+func TestGuardedX11ClipboardWritePreservesRichSelection(t *testing.T) {
+	display, stop, err := x11test.StartXvfbNoReset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	dir := t.TempDir()
+	for key, value := range map[string]string{
+		"DISPLAY": display, "WAYLAND_DISPLAY": "", "WAYLAND_SOCKET": "", "XDG_SESSION_TYPE": "x11",
+		"XAUTHORITY": "", "XAUTHLOCALHOSTNAME": "", "XDG_RUNTIME_DIR": dir, "HOME": dir,
+	} {
+		t.Setenv(key, value)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	conn, err := xgb.NewConnDisplayContext(ctx, display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Abort()
+	const text = "original selection"
+	window, atoms, err := createX11Owner(conn, len(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rich, err := xproto.InternAtom(conn, false, uint16(len("text/html")), "text/html").Reply()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := acquireX11Selection(conn, window, atoms[0]); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var formats [12]byte
+		for i, atom := range []xproto.Atom{atoms[1], atoms[2], rich.Atom} {
+			xgb.Put32(formats[i*4:], uint32(atom))
+		}
+		for {
+			event, err := conn.WaitForEvent()
+			if err != nil || event == nil {
+				return
+			}
+			if request, ok := event.(xproto.SelectionRequestEvent); ok && request.Owner == window {
+				replyX11Selection(conn, request, atoms[1], atoms[2], formats[:], []byte(text), nil)
+			}
+		}
+	}()
+	defer func() {
+		conn.Abort()
+		<-done
+	}()
+
+	cb, err := OpenRuntimeContext(ctx, env.Current())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cb.Close()
+	guarded := contextutil.WithClipboardPlainTextWrite(ctx)
+	if err := cb.Set(guarded, "temporary path"); err == nil || !strings.Contains(err.Error(), "requires a verified plain-text or unset selection") {
+		t.Fatalf("guarded Set = %v, want refusal", err)
+	}
+	owner, err := xproto.GetSelectionOwner(conn, atoms[0]).Reply()
+	if err != nil || owner == nil || owner.Owner != window {
+		t.Fatalf("selection owner changed: %v, %v", owner, err)
+	}
+	if got, err := cb.Get(ctx); err != nil || got != text {
+		t.Fatalf("selection after refusal = %q, %v", got, err)
 	}
 }
 

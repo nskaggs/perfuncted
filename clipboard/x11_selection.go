@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 	"unicode/utf8"
 	"unsafe"
 
@@ -116,14 +117,23 @@ func requestX11Selection(conn *xgb.Conn, requestor xproto.Window, selection, tar
 	// The requestor is private to this transfer, so a predefined atom
 	// suffices as its property name without allocating another server atom.
 	const property = xproto.AtomString
+	accepted, err := requestX11SelectionProperty(conn, requestor, selection, target, property)
+	if !accepted || err != nil {
+		return "", accepted, err
+	}
+	value, err := readX11SelectionProperty(conn, requestor, property, target, incr)
+	return value, true, err
+}
+
+func requestX11SelectionProperty(conn *xgb.Conn, requestor xproto.Window, selection, target, property xproto.Atom) (bool, error) {
 	xproto.ConvertSelection(conn, requestor, selection, target, property, xproto.TimeCurrentTime)
 	for {
 		event, err := conn.WaitForEvent()
 		if err != nil {
-			return "", true, err
+			return true, err
 		}
 		if event == nil {
-			return "", true, io.EOF
+			return true, io.EOF
 		}
 		notify, ok := event.(xproto.SelectionNotifyEvent)
 		if !ok || notify.Requestor != requestor || notify.Selection != selection || notify.Target != target {
@@ -131,14 +141,112 @@ func requestX11Selection(conn *xgb.Conn, requestor xproto.Window, selection, tar
 		}
 		switch notify.Property {
 		case xproto.AtomNone:
-			return "", false, nil
+			return false, nil
 		case property:
-			value, err := readX11SelectionProperty(conn, requestor, property, target, incr)
-			return value, true, err
+			return true, nil
 		default:
-			return "", true, errors.New("clipboard X11: unexpected selection property")
+			return true, errors.New("clipboard X11: unexpected selection property")
 		}
 	}
+}
+
+func confirmX11ClipboardPlainText(ctx context.Context, display string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	conn, err := xgb.NewConnDisplayInlineEventContext(ctx, display)
+	if err != nil {
+		return fmt.Errorf("clipboard X11: verify selection formats: %w", err)
+	}
+	defer conn.Abort()
+
+	screen, ok := x11.DefaultRootGeometry(conn)
+	if !ok {
+		return errors.New("clipboard X11: missing default screen")
+	}
+	id, err := conn.NewId()
+	if err != nil {
+		return err
+	}
+	requestor := xproto.Window(id)
+	var atoms [2]xproto.Atom
+	if createErr := xproto.CreatePropertyWindow(conn, requestor, screen.Root, []string{"CLIPBOARD", "TARGETS"}, atoms[:]); createErr != nil {
+		return createErr
+	}
+	selection, targets := atoms[0], atoms[1]
+	owner, err := xproto.GetSelectionOwner(conn, selection).Reply()
+	if err != nil {
+		return err
+	}
+	if owner == nil {
+		return errors.New("clipboard X11: could not verify selection owner")
+	}
+	if owner.Owner == xproto.WindowNone {
+		return ctx.Err()
+	}
+
+	plain, err := x11SelectionOffersOnlyPlainText(conn, requestor, selection, targets)
+	if err != nil {
+		return fmt.Errorf("clipboard X11: verify selection formats: %w", err)
+	}
+	if !plain {
+		return errors.New("clipboard X11: temporary write requires a verified plain-text or unset selection")
+	}
+	// No server grab spans conversion, which needs the current owner to
+	// respond. Recheck the owner before the subsequent helper write.
+	latest, err := xproto.GetSelectionOwner(conn, selection).Reply()
+	if err != nil {
+		return err
+	}
+	if latest == nil || latest.Owner != owner.Owner {
+		return errors.New("clipboard X11: selection owner changed while checking formats")
+	}
+	return ctx.Err()
+}
+
+func x11SelectionOffersOnlyPlainText(conn *xgb.Conn, requestor xproto.Window, selection, targets xproto.Atom) (bool, error) {
+	const property = xproto.AtomString
+	accepted, err := requestX11SelectionProperty(conn, requestor, selection, targets, property)
+	if !accepted || err != nil {
+		return false, err
+	}
+	// TARGETS is a list of format atoms. Bound the reply and fail closed
+	// when the owner does not supply a complete list.
+	const maxTargets = 128
+	reply, err := xproto.GetProperty(conn, true, requestor, property, xproto.AtomAtom, 0, maxTargets).Reply()
+	if err != nil {
+		return false, err
+	}
+	if reply == nil || reply.Type != xproto.AtomAtom || reply.Format != 32 || reply.BytesAfter != 0 || len(reply.Value)%4 != 0 || len(reply.Value) > 4*maxTargets {
+		return false, nil
+	}
+	var names [maxTargets]xproto.GetAtomNameCookie
+	count := len(reply.Value) / 4
+	for i := range count {
+		atom := xproto.Atom(binary.LittleEndian.Uint32(reply.Value[i*4:]))
+		names[i] = xproto.GetAtomName(conn, atom)
+	}
+	return x11PlainTextTargetNames(names[:count])
+}
+
+func x11PlainTextTargetNames(names []xproto.GetAtomNameCookie) (bool, error) {
+	plain := false
+	for _, cookie := range names {
+		name, err := cookie.Reply()
+		if err != nil {
+			return false, err
+		}
+		if name == nil {
+			return false, nil
+		}
+		switch name.Name {
+		case "TARGETS", "TIMESTAMP", "MULTIPLE", "SAVE_TARGETS":
+		case "UTF8_STRING", "STRING", "TEXT", "COMPOUND_TEXT", "text/plain", "text/plain;charset=utf-8":
+			plain = true
+		default:
+			return false, nil
+		}
+	}
+	return plain, nil
 }
 
 //nolint:gocyclo // INCR transfer acknowledgement, byte limits, property framing and cancellation are one receive state machine.
