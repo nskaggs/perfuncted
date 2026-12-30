@@ -436,12 +436,23 @@ func TestInputSessionCapabilityRejectionPreservesHold(t *testing.T) {
 
 	pipe.send(t, inputSessionRequest{ID: 1, Op: "keydown", Key: "f8"},
 		inputSessionRequest{ID: 2, Op: "scroll", Direction: "up", Taps: 1},
-		inputSessionRequest{ID: 3, Op: "keyup", Key: "f8"})
-	pipe.assertReceipts(t, "completed", "not_dispatched", "completed")
+		inputSessionRequest{ID: 3, Op: "type", Text: "draft"},
+		inputSessionRequest{ID: 4, Op: "keyup", Key: "f8"})
+	decoder := json.NewDecoder(pipe.read)
+	for i, state := range []string{"completed", "not_dispatched", "not_dispatched", "completed"} {
+		var receipt inputSessionReceipt
+		if err := decoder.Decode(&receipt); err != nil {
+			t.Fatal(err)
+		}
+		if receipt.ID != uint64(i+1) || receipt.State != state || receipt.Cleanup != "" ||
+			strings.Contains(receipt.Error, "pf paste --help") != (i == 2) {
+			t.Fatalf("receipt %d: %+v", i+1, receipt)
+		}
+	}
 	if len(released) != 0 {
 		t.Fatal("capability rejection ran held-input cleanup")
 	}
-	pipe.send(t, inputSessionRequest{ID: 4, Op: "shutdown"})
+	pipe.send(t, inputSessionRequest{ID: 5, Op: "shutdown"})
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}

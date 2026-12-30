@@ -1623,13 +1623,14 @@ func TestKeyboardOnlyGrantRejectsLiteralBeforeWindowActivation(t *testing.T) {
 	open := func(context.Context) (*perfuncted.Session, error) {
 		return pftest.New(nil, backend, manager, nil), nil
 	}
-	for _, args := range [][]string{{"type", "--window", "Editor", "hello"}, {"type", "hello"}} {
+	for _, args := range [][]string{{"type", "--window", "Editor", "hello"}, {"type", "--active", "hello"}, {"type", "hello"}} {
 		cmd := newRootCmd(func(*cliConfig) sessionOpener { return open })
 		cmd.SetArgs(args)
 		cmd.SetErr(io.Discard)
 		var capabilityErr *perfuncted.CapabilityError
 		err := cmd.ExecuteContext(t.Context())
 		if !errors.Is(err, perfuncted.ErrUnsupported) || !errors.As(err, &capabilityErr) || capabilityErr.Operation != "type-literal" ||
+			!strings.Contains(err.Error(), "pf paste --help") ||
 			len(manager.Activated) != 0 || len(backend.Calls) != 0 {
 			t.Fatalf("%v: got %v, activations %v, input %v", args, err, manager.Activated, backend.Calls)
 		}
@@ -1648,6 +1649,20 @@ func TestKeyboardOnlyGrantRejectsLiteralBeforeWindowActivation(t *testing.T) {
 	if err := cmd.ExecuteContext(t.Context()); err != nil || !slices.Equal(manager.Activated, []string{"editor"}) ||
 		!slices.Equal(backend.Calls, []string{"type:{enter}"}) {
 		t.Fatalf("named key: got %v, activations %v, input %v", err, manager.Activated, backend.Calls)
+	}
+}
+
+func TestLiteralTypingHintOmitsUncertainDispatch(t *testing.T) {
+	missingText := &perfuncted.CapabilityError{
+		Capability: perfuncted.CapabilityInput, Operation: "type-literal", Err: perfuncted.ErrUnsupported,
+	}
+	for _, err := range []error{
+		errors.Join(contextutil.ErrInputEffectsPossible, missingText),
+		&perfuncted.StepError{Operation: "type-literal", Err: missingText, MayHaveDispatched: true},
+	} {
+		if got := withLiteralTypingHint(err); got.Error() != err.Error() || !errors.Is(got, err) {
+			t.Fatalf("changed uncertain result from %v to %v", err, got)
+		}
 	}
 }
 

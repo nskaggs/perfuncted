@@ -72,6 +72,8 @@ receipt also leaves delivery unknown. Do not automatically retry either.
 Operations are type (text), keydown and keyup (key), move (x, y), click
 (x, y, button), mousedown and mouseup (button), drag (x, y, toX, toY, button,
 optional durationMs), and scroll (direction, taps). Text uses literal input.
+RemoteDesktop requires an authorized EIS text device for type. Check
+operations after consent with pf --input-backend remote-desktop info.
 Coordinates use the selected input backend's desktop units. Send move first
 to position the pointer for mousedown, mouseup or scroll. Input operations
 reject coordinates they do not use, leaving existing holds in place.
@@ -456,7 +458,7 @@ func (req inputSessionRequest) validate() error { //nolint:gocyclo // Each wire 
 func dispatchInputSession(bundle perfuncted.InputBundle, req inputSessionRequest) error { //nolint:gocyclo // All validated operations dispatch through the same scoped input bundle.
 	switch req.Op {
 	case "type":
-		return bundle.Type(req.Text)
+		return withLiteralTypingHint(bundle.Type(req.Text))
 	case "keydown":
 		return bundle.KeyDown(req.Key)
 	case "keyup":

@@ -91,9 +91,11 @@ func infoCmd(
 ) *cobra.Command {
 	var outputFlagJSON bool
 	cmd := &cobra.Command{
-		Use:   "info",
-		Short: "Display resolved capabilities for this environment",
-		Args:  cobra.NoArgs,
+		Use:     "info",
+		Short:   "Display resolved capabilities for this environment",
+		Long:    "Display resolved capabilities for this environment. With --input-backend remote-desktop, establish an authorized portal session and list the operations that its EIS devices make available.",
+		Example: "  pf info\n  pf --input-backend remote-desktop info --json",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := cliOutputMode(outputFlagJSON)
 			session, err := openPF(cmd.Context())

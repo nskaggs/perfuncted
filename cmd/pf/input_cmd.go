@@ -1182,6 +1182,7 @@ func keyboardTextCmd(open, openWindow, lookup sessionOpener, syncIf func(context
 		cmd.Flags().StringVar(&expectedPointer, "expect-pointer", "", "check window under-pointer --json before consent, then activate and guard focus (named keys and chords only)")
 	} else {
 		cmd.Long += "\n\nThe input backend determines which text can be typed. RemoteDesktop requires an authorized EIS text device.\n" +
+			"Use pf --input-backend remote-desktop info to inspect the operations available after consent.\n" +
 			"Use pf paste for clipboard-based entry in applications that support pasting. Use pf key for Enter, Tab, and shortcuts."
 		cmd.Example = "  printf '%s' 'Project Notes' | pf type --stdin"
 	}
@@ -1189,6 +1190,20 @@ func keyboardTextCmd(open, openWindow, lookup sessionOpener, syncIf func(context
 	cmd.Flags().StringVar(&title, "window", "", "target an exact, unique window title")
 	cmd.Flags().StringVar(&id, "id", "", "target a unique stable window ID")
 	return cmd
+}
+
+func withLiteralTypingHint(err error) error {
+	var unavailable *perfuncted.CapabilityError
+	if !errors.As(err, &unavailable) || unavailable.Capability != perfuncted.CapabilityInput ||
+		unavailable.Operation != "type-literal" || !errors.Is(unavailable, perfuncted.ErrUnsupported) ||
+		errors.Is(err, contextutil.ErrInputEffectsPossible) {
+		return err
+	}
+	var step *perfuncted.StepError
+	if errors.As(err, &step) && step.MayHaveDispatched {
+		return err
+	}
+	return fmt.Errorf("%w\nSee pf paste --help for text entry that replaces the clipboard and sends a paste shortcut", err)
 }
 
 func runTargetedKeyboardText(ctx context.Context, openWindow sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, title, id, text string, keys bool, expected *window.Info, selectPointer sessionOpener) error {
@@ -1228,7 +1243,7 @@ func runTargetedKeyboardText(ctx context.Context, openWindow sessionOpener, sync
 		err = dispatchActive(ctx, pf, expected, step)
 	}
 	if err != nil {
-		return err
+		return withLiteralTypingHint(err)
 	}
 	return keyboardSyncResult(syncIf(ctx, pf), guardedInput)
 }
@@ -1321,7 +1336,7 @@ func runUntargetedKeyboardText(ctx context.Context, open sessionOpener, syncIf f
 	}
 	defer pf.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
 	if err := dispatchKeyboardTextMode(ctx, pf, "", "", text, keys); err != nil {
-		return err
+		return withLiteralTypingHint(err)
 	}
 	return syncIf(ctx, pf)
 }
