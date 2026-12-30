@@ -6,6 +6,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -594,6 +595,8 @@ type actionWireFake struct {
 	nameDenied     bool
 	actions        []int32
 	focusCalls     int
+	stateOverride  []uint32
+	blockChildren  <-chan struct{}
 	copied         bool
 	values         []float64
 }
@@ -640,6 +643,36 @@ func (f *actionWireFake) GrabFocus() (bool, *dbus.Error) {
 	}
 	return f.accept, nil
 }
+func (f *actionWireFake) GetState() ([]uint32, *dbus.Error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.stateOverride != nil {
+		return f.stateOverride, nil
+	}
+	var bits uint32 = 1 << 8 // enabled
+	if f.focusCalls > 0 && f.accept {
+		bits |= 1 << 12 // focused
+	}
+	return []uint32{bits, 0}, nil
+}
+
+func (*actionWireFake) Get(iface, name string) (dbus.Variant, *dbus.Error) {
+	if iface == accessibleIface && name == "ChildCount" {
+		return dbus.MakeVariant(int32(1)), nil
+	}
+	return dbus.Variant{}, dbus.MakeFailedError(errors.New("unknown synthetic property"))
+}
+
+func (f *actionWireFake) GetChildren() ([]objectRef, *dbus.Error) {
+	f.mu.Lock()
+	ready := f.blockChildren
+	f.mu.Unlock()
+	if ready != nil {
+		<-ready
+	}
+	return nil, nil
+}
+
 func (f *actionWireFake) CopyText(start, end int32) *dbus.Error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -678,13 +711,37 @@ func newPrivateATSPIActionWireFixture(t *testing.T) (*dbusBackend, *actionWireFa
 	}
 	fixture := &actionWireFake{accept: true}
 	path := dbus.ObjectPath("/synthetic/accessibility/node")
-	for _, iface := range []string{actionIface, componentIface, editableTextIface, propertiesIface} {
+	for _, iface := range []string{accessibleIface, actionIface, componentIface, editableTextIface, propertiesIface} {
 		if exportErr := service.Export(fixture, path, iface); exportErr != nil {
 			t.Fatalf("export %s: %v", iface, exportErr)
 		}
 	}
 	id := NodeID{BusName: "org.test.Application", ObjectPath: string(path), Generation: b.Generation(), Incarnation: 1}
 	return b, fixture, id
+}
+
+func TestReadNodeStateUsesOnlyGetStateAfterFocus(t *testing.T) {
+	backend, fixture, id := newPrivateATSPIActionWireFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := backend.GrabFocus(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	childrenReady := make(chan struct{})
+	defer close(childrenReady)
+	fixture.mu.Lock()
+	fixture.blockChildren = childrenReady
+	fixture.mu.Unlock()
+	node, err := backend.ReadNodeState(ctx, id)
+	if err != nil || node.ID != id || !node.Focused || !node.Enabled || !slices.Contains(node.States, "focused") {
+		t.Fatalf("read state with stalled child list: %+v, %v", node, err)
+	}
+	fixture.mu.Lock()
+	fixture.stateOverride = []uint32{1 << 6} // defunct
+	fixture.mu.Unlock()
+	if _, err := backend.ReadNodeState(ctx, id); !errors.Is(err, ErrStaleNode) {
+		t.Fatalf("defunct node reported usable state: %v", err)
+	}
 }
 
 func TestATSPIActionComponentAndPropertyMutationsAcrossPrivateDBus(t *testing.T) {

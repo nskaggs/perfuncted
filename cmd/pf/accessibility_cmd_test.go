@@ -76,6 +76,71 @@ func (cliAccessibilityFake) Events(context.Context, accessibility.EventOptions) 
 }
 func (cliAccessibilityFake) Close() error { return nil }
 
+type cliFocusFake struct {
+	cliAutomationFake
+	dispatched accessibility.NodeID
+	requests   int
+	reads      int
+	reported   bool
+	readError  error
+}
+
+func (f *cliFocusFake) GrabFocus(_ context.Context, id accessibility.NodeID) error {
+	f.dispatched = id
+	f.requests++
+	return nil
+}
+
+func (f *cliFocusFake) ReadNodeState(_ context.Context, id accessibility.NodeID) (accessibility.Node, error) {
+	f.reads++
+	if f.requests != 1 || id != f.dispatched {
+		return accessibility.Node{}, fmt.Errorf("unexpected focus readback for %v", id)
+	}
+	node := accessibility.Node{ID: id, Focused: f.reported, Enabled: true, States: []string{"enabled"}}
+	if f.reported {
+		node.States = append(node.States, "focused")
+	}
+	return node, f.readError
+}
+
+func TestAccessibilityFocusJSONReportsObservedState(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		reported bool
+		readErr  error
+	}{
+		{name: "focused", reported: true},
+		{name: "accepted without observed focus"},
+		{name: "read failed", readErr: accessibility.ErrStaleNode},
+		{name: "state unavailable", readErr: accessibility.ErrIncompleteSnapshot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &cliFocusFake{reported: tc.reported, readError: tc.readErr}
+			stdout, stderr, code := captureRunIO(t, []string{"a11y", "focus", "--app", "Test", "--name-exact", "Save", "--json"}, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, backend), nil
+				}
+			})
+			if backend.requests != 1 || backend.reads != 1 || backend.dispatched.ObjectPath != "/save" {
+				t.Fatalf("focus dispatch=%+v requests=%d reads=%d", backend.dispatched, backend.requests, backend.reads)
+			}
+			if tc.readErr != nil {
+				if code == 0 || stdout != "" || !strings.Contains(stderr, "focus request accepted") || !strings.Contains(stderr, tc.readErr.Error()) {
+					t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+				}
+				return
+			}
+			var node accessibility.Node
+			if err := json.Unmarshal([]byte(stdout), &node); err != nil || code != 0 || stderr != "" {
+				t.Fatalf("code=%d stdout=%q stderr=%q err=%v", code, stdout, stderr, err)
+			}
+			if node.ID != backend.dispatched || node.Name != "Save" || node.Focused != tc.reported || slices.Contains(node.States, "focused") != tc.reported || !node.Enabled {
+				t.Fatalf("unexpected observed node: %+v", node)
+			}
+		})
+	}
+}
+
 type cliEventsFake struct {
 	cliAccessibilityFake
 	err error

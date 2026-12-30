@@ -1217,6 +1217,17 @@ func (h AccessibilityBundle) Focused(opts accessibility.SnapshotOptions) (r0 acc
 	return h.backendHandle().Focused(ctx, opts)
 }
 
+// ReadNodeState reads state names and state flags for an exact, current
+// accessibility node. The returned Node contains only its ID and state fields.
+func (h AccessibilityBundle) ReadNodeState(id accessibility.NodeID) (node accessibility.Node, err error) {
+	ctx, op, err := h.operationScope().begin(scopeLong, 0)
+	if err != nil {
+		return
+	}
+	defer op.Finish(&err)
+	return h.backendHandle().ReadNodeState(ctx, id)
+}
+
 // Generation performs the scoped Generation operation.
 func (h AccessibilityBundle) Generation() (r0 uint64) {
 	return h.backendHandle().Generation()

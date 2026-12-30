@@ -19,6 +19,35 @@ func (b *dbusBackend) readNodeFresh(ctx context.Context, id, parent NodeID, maxT
 	return b.readNodeWithCache(ctx, id, parent, maxText, allowSensitive, false, nil)
 }
 
+// ReadNodeState reads the exact node's current AT-SPI state without metadata or cache reads.
+func (b *dbusBackend) ReadNodeState(ctx context.Context, id NodeID) (Node, error) {
+	if ctx == nil {
+		return Node{}, errors.New("accessibility: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return Node{}, err
+	}
+	var states []uint32
+	if err := b.call(ctx, id, accessibleIface+".GetState", nil, &states); err != nil {
+		return Node{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Node{}, err
+	}
+	if err := b.validateHandle(id); err != nil {
+		return Node{}, err
+	}
+	if len(states) == 0 {
+		return Node{}, ErrIncompleteSnapshot
+	}
+	node := Node{ID: id}
+	b.applyStates(states, &node)
+	if contains(node.States, "defunct") || contains(node.States, "stale") {
+		return Node{}, ErrStaleNode
+	}
+	return node, nil
+}
+
 type snapshotChildrenRead struct {
 	options   *SnapshotOptions
 	depth     int

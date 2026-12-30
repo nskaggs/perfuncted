@@ -834,15 +834,32 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 		if err != nil {
 			return err
 		}
-		node, err := pf.Accessibility().WithContext(c.Context()).FindOne(root, focusQuery, focusOpts.snapshot())
+		acc := pf.Accessibility().WithContext(c.Context())
+		node, err := acc.FindOne(root, focusQuery, focusOpts.snapshot())
 		if err != nil {
 			return err
 		}
-		if err := pf.Accessibility().WithContext(c.Context()).FocusNode(node.ID); err != nil {
-			return err
+		if dispatchErr := acc.FocusNode(node.ID); dispatchErr != nil {
+			return dispatchErr
 		}
-		return accessibilityOutput(c.OutOrStdout(), focusOpts.json, node)
+		if !focusOpts.json {
+			return accessibilityOutput(c.OutOrStdout(), false, node)
+		}
+		state, err := acc.ReadNodeState(node.ID)
+		if err != nil {
+			return fmt.Errorf("focus request accepted, but target state could not be read: %w", err)
+		}
+		if state.ID != node.ID {
+			return fmt.Errorf("focus request accepted, but target state could not be read: %w", accessibility.ErrStaleNode)
+		}
+		node.States = state.States
+		node.Focused = state.Focused
+		node.Visible = state.Visible
+		node.Showing = state.Showing
+		node.Enabled = state.Enabled
+		return accessibilityOutput(c.OutOrStdout(), true, node)
 	}}
+	focus.Long = focus.Short + ". JSON reports the target's state immediately after the request. To wait for focus, repeat the scope and identifying selector with pf a11y wait and add --until focused --timeout 5s."
 	addJSONFlag(focus, &focusOpts.json)
 	addScopeFlags(focus, &focusOpts)
 	addSnapshotFlags(focus, &focusOpts)

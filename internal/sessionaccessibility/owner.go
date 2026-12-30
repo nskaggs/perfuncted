@@ -392,6 +392,27 @@ func (o *Owner) Snapshot(ctx context.Context, root accessibility.NodeID, opts ac
 	return discardCanceledAccessibilityResult(result, err)
 }
 
+func readNodeState(ctx context.Context, backend accessibility.Backend, id accessibility.NodeID) (accessibility.Node, error) {
+	reader, ok := backend.(interface {
+		ReadNodeState(context.Context, accessibility.NodeID) (accessibility.Node, error)
+	})
+	if !ok {
+		return accessibility.Node{}, accessibility.ErrUnsupported
+	}
+	return reader.ReadNodeState(ctx, id)
+}
+
+// ReadNodeState reads a node's current state on the admitted provider generation.
+func (o *Owner) ReadNodeState(ctx context.Context, id accessibility.NodeID) (accessibility.Node, error) {
+	var result accessibility.Node
+	err := o.withBackendContext(ctx, func(backend accessibility.Backend, callCtx context.Context) error {
+		var err error
+		result, err = readNodeState(callCtx, backend, id)
+		return err
+	})
+	return discardCanceledAccessibilityResult(result, err)
+}
+
 func (o *Owner) Find(ctx context.Context, root accessibility.NodeID, query accessibility.Query, opts accessibility.SnapshotOptions) ([]accessibility.Node, error) {
 	var result []accessibility.Node
 	err := o.withBackendContext(ctx, func(backend accessibility.Backend, callCtx context.Context) error {

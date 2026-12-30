@@ -58,6 +58,29 @@ func (b *operationState) Snapshot(ctx context.Context, root accessibility.NodeID
 	return snapshot, b.operationError("snapshot", err)
 }
 
+// ReadNodeState reads the current state of an exact node handle.
+func (b *operationState) ReadNodeState(ctx context.Context, id accessibility.NodeID) (accessibility.Node, error) {
+	if err := b.checkAvailable("snapshot"); err != nil {
+		return accessibility.Node{}, err
+	}
+	ctx, cancel := b.operationContext(ctx)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return accessibility.Node{}, err
+	}
+	if err := b.gate.EnsureOpen(); err != nil {
+		return accessibility.Node{}, err
+	}
+	node, err := readNodeState(ctx, b.gate.Backend(), id)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return accessibility.Node{}, errors.Join(ctxErr, b.operationError("read-node-state", err))
+	}
+	if openErr := b.gate.EnsureOpen(); openErr != nil {
+		return accessibility.Node{}, errors.Join(openErr, b.operationError("read-node-state", err))
+	}
+	return node, b.operationError("read-node-state", err)
+}
+
 // Outline returns a bounded compact semantic view derived from a scoped
 // accessibility snapshot.
 func (b *operationState) Outline(ctx context.Context, root accessibility.NodeID, snapshotOptions accessibility.SnapshotOptions, outlineOptions accessibility.OutlineOptions) (accessibility.Outline, error) {
