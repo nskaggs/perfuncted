@@ -550,6 +550,67 @@ func TestAccessibilityCLIWindowOnlyScopeUsesCanonicalResolver(t *testing.T) {
 	}
 }
 
+func TestAccessibilityCLIResolvesNumericWindowAliases(t *testing.T) {
+	open := func(*cliConfig) sessionOpener {
+		return func(context.Context) (*perfuncted.Session, error) {
+			manager := &pftest.Manager{Lists: [][]window.Info{{
+				{ID: 42, NativeID: "42", Title: "Editor", PID: 123},
+				{ID: 43, NativeID: "43", Title: "Other", PID: 123},
+			}}}
+			return perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil, cliAutomationFake{}), nil
+		}
+	}
+	for _, command := range [][]string{{"tree"}, {"find", "--name-exact", "Save"}} {
+		args := append([]string{"a11y"}, command...)
+		want, stderr, code := captureRunIO(t, append(slices.Clone(args), "--id", "42", "--json"), open)
+		if code != 0 || stderr != "" || want == "" {
+			t.Fatalf("canonical %v exit=%d stdout=%q stderr=%q", command, code, want, stderr)
+		}
+		for _, scope := range [][]string{{"--id", "0x2a"}, {"--id", "0x2a", "--window", "Editor", "--pid", "123"}} {
+			scoped := append(append(slices.Clone(args), "--json"), scope...)
+			got, stderr, code := captureRunIO(t, scoped, open)
+			if code != 0 || stderr != "" || got != want {
+				t.Fatalf("alias %v exit=%d stdout=%q stderr=%q, want %q", scoped, code, got, stderr, want)
+			}
+		}
+	}
+	out, stderr, code := captureRunIO(t, []string{"a11y", "tree", "--window", "Editor", "--id", "0x2b"}, open)
+	if code == 0 || out != "" || !strings.Contains(stderr, "identify different managed windows") {
+		t.Fatalf("conflicting alias exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+}
+
+func TestAccessibilityCLIRejectsReusedWindowID(t *testing.T) {
+	original := window.Info{ID: 42, NativeID: "42", Title: "Editor", PID: 123, AppID: "editor"}
+	replacement := original
+	replacement.AppID = "other-editor"
+	for _, tc := range []struct {
+		name  string
+		lists [][]window.Info
+		error string
+	}{
+		{"during alias lookup", [][]window.Info{{original}, {replacement}}, "identify different managed windows"},
+		{"during AT-SPI correlation", [][]window.Info{{original}, {original}, {replacement}}, "window identity changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			open := func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					manager := &pftest.Manager{Lists: tc.lists}
+					return perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil, cliAutomationFake{}), nil
+				}
+			}
+			for _, command := range [][]string{{"tree"}, {"find", "--name-exact", "Save"}} {
+				args := append([]string{"a11y"}, command...)
+				args = append(args, "--id", "0x2a", "--window", "Editor", "--json")
+				out, stderr, code := captureRunIO(t, args, open)
+				if code == 0 || out != "" || !strings.Contains(stderr, tc.error) {
+					t.Fatalf("%v exit=%d stdout=%q stderr=%q, want %q", command, code, out, stderr, tc.error)
+				}
+			}
+		})
+	}
+}
+
 func TestAccessibilityCLIScopeSessionRequiresWindowsOnlyForWindowSelectors(t *testing.T) {
 	var requests [][]perfuncted.Capability
 	factory := func(cfg *cliConfig) sessionOpener {

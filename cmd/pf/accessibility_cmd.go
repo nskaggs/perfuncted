@@ -14,6 +14,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/accessibility"
 	"github.com/nskaggs/perfuncted/v2/internal/sessionaccessibility"
+	"github.com/nskaggs/perfuncted/v2/internal/sessionwindow"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 )
@@ -100,10 +101,11 @@ func (o accessibilityCLIOptions) root(ctx context.Context, pf *perfuncted.Sessio
 }
 
 func (o accessibilityCLIOptions) windowRoot(ctx context.Context, pf *perfuncted.Session) (accessibility.NodeID, error) {
-	managedWindowID, err := o.managedWindowID(ctx, pf)
+	target, err := o.accessibilityWindow(ctx, pf)
 	if err != nil {
 		return accessibility.NodeID{}, err
 	}
+	managedWindowID := target.ID().String()
 	// Preserve additional app/PID scope constraints even though the returned
 	// root is the selected window rather than its application.
 	if strings.TrimSpace(o.appName) != "" || o.pid != 0 {
@@ -119,60 +121,45 @@ func (o accessibilityCLIOptions) windowRoot(ctx context.Context, pf *perfuncted.
 	if err != nil {
 		return accessibility.NodeID{}, err
 	}
+	if _, err := target.WithContext(ctx).Info(); err != nil { //nolint:contextcheck // Bound to the original managed window and the caller's context.
+		return accessibility.NodeID{}, err
+	}
 	return scope.Root, nil
 }
 
-func (o accessibilityCLIOptions) managedWindowID(ctx context.Context, pf *perfuncted.Session) (string, error) {
-	if o.active {
-		target, err := activeWindow(ctx, pf.Windows())
-		if err != nil {
-			return "", err
-		}
-		return target.ID().String(), nil
+func (o accessibilityCLIOptions) accessibilityWindow(ctx context.Context, pf *perfuncted.Session) (*perfuncted.Window, error) {
+	windows := pf.Windows()
+	title, contains, id := strings.TrimSpace(o.window), strings.TrimSpace(o.windowContains), strings.TrimSpace(o.windowID)
+	switch {
+	case o.active:
+		return activeWindow(ctx, windows)
+	case contains != "":
+		return findWindowByTitle(ctx, windows, contains)
+	case title == "":
+		return resolveWindowID(ctx, windows, id, true)
 	}
-	if strings.TrimSpace(o.windowContains) != "" {
-		target, err := findWindowByTitle(ctx, pf.Windows(), strings.TrimSpace(o.windowContains))
-		if err != nil {
-			return "", err
-		}
-		return target.ID().String(), nil
+	target, err := windows.WithContext(ctx).Find(window.Title(title)) //nolint:contextcheck // Bound by WithContext.
+	if err != nil {
+		return nil, err
 	}
-	managedWindowID := strings.TrimSpace(o.windowID)
-	if strings.TrimSpace(o.window) != "" {
-		managedWindow, err := pf.Windows().WithContext(ctx).Find(window.Match{TitleExact: strings.TrimSpace(o.window)}) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
-		if err != nil {
-			return "", err
+	if id != "" && id != target.ID().String() {
+		byID, idErr := resolveWindowID(ctx, windows, id, true)
+		if idErr != nil {
+			return nil, fmt.Errorf("accessibility: --window and --id identify different managed windows: %w", idErr)
 		}
-		if managedWindowID != "" && managedWindow.ID().String() != managedWindowID {
-			return "", fmt.Errorf("accessibility: --window and --id identify different managed windows")
+		initial, matched := target.CachedInfo(), byID.CachedInfo()
+		if initial.Backend != matched.Backend || !sessionwindow.SameIdentity(initial, matched) {
+			return nil, fmt.Errorf("accessibility: --window and --id identify different managed windows")
 		}
-		managedWindowID = managedWindow.ID().String()
 	}
-	if managedWindowID == "" {
-		return "", fmt.Errorf("accessibility: a managed window ID is required")
-	}
-	return managedWindowID, nil
+	return target, nil
 }
 
 func (o accessibilityCLIOptions) locator(ctx context.Context, pf *perfuncted.Session, selector accessibility.Selector) (*perfuncted.AccessibilityLocator, error) {
 	if o.hasWindowScope() {
-		var target *perfuncted.Window
-		var err error
-		switch {
-		case o.active:
-			target, err = activeWindow(ctx, pf.Windows())
-		case strings.TrimSpace(o.window) != "":
-			target, err = pf.Windows().WithContext(ctx).Find(window.Title(strings.TrimSpace(o.window))) //nolint:contextcheck // Bound by WithContext.
-		case strings.TrimSpace(o.windowContains) != "":
-			target, err = findWindowByTitle(ctx, pf.Windows(), strings.TrimSpace(o.windowContains))
-		default:
-			target, err = resolveWindowID(ctx, pf.Windows(), strings.TrimSpace(o.windowID), true)
-		}
+		target, err := o.accessibilityWindow(ctx, pf)
 		if err != nil {
 			return nil, err
-		}
-		if strings.TrimSpace(o.window) != "" && strings.TrimSpace(o.windowID) != "" && target.ID().String() != strings.TrimSpace(o.windowID) {
-			return nil, fmt.Errorf("accessibility: --window and --id identify different managed windows")
 		}
 		if strings.TrimSpace(o.appName) != "" || o.pid != 0 {
 			if _, err := pf.Accessibility().WithContext(ctx).FindApplication(accessibility.ApplicationFilter{ //nolint:contextcheck // Bound by WithContext.
