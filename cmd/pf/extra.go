@@ -171,8 +171,8 @@ func openScriptFile(path string) (*os.File, int64, error) {
 }
 
 type scriptOpeners struct {
-	input, paste sessionOpener
-	optional     func(...perfuncted.Capability) sessionOpener
+	input    sessionOpener
+	optional func(...perfuncted.Capability) sessionOpener
 }
 
 func newScriptOpeners(factory cliOpenFactory, cfg *cliConfig) scriptOpeners {
@@ -181,7 +181,6 @@ func newScriptOpeners(factory cliOpenFactory, cfg *cliConfig) scriptOpeners {
 		optional: func(caps ...perfuncted.Capability) sessionOpener {
 			return openOptional(factory, cfg, caps...)
 		},
-		paste: openOptional(factory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityClipboard),
 	}
 }
 
@@ -457,8 +456,6 @@ func runScript(
 	case startup == x11GeometryScript:
 		opener = scoped.optional(perfuncted.CapabilityWindows)
 		runCtx = contextutil.WithX11GeometryScript(runCtx)
-	case startup == pasteScript:
-		opener = scoped.paste
 	}
 	if lifecycle == nil {
 		runCtx = contextutil.WithSerialPointerOperations(runCtx)
@@ -548,11 +545,12 @@ const (
 	windowReadScript
 	outputListScript
 	accessibilityScript
+	inputScript
+	clipboardScript
 	kwinStateScript
 	kwinActionWorkflow
 	swayStateScript
 	x11GeometryScript
-	pasteScript
 )
 
 // classifyScriptStartup scopes scripts whose commands share a startup policy.
@@ -562,7 +560,6 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 	windowState := scoped.optional != nil && os.Getenv("WAYLAND_DISPLAY") != "" &&
 		(os.Getenv("SWAYSOCK") != "" || strings.EqualFold(os.Getenv("XDG_CURRENT_DESKTOP"), "KDE"))
 	x11Geometry := scoped.optional != nil && plainX11Environment()
-	paste := scoped.paste != nil && os.Getenv("WAYLAND_DISPLAY") != "" && os.Getenv("SWAYSOCK") != ""
 	startup := generalScript
 	kwinActions := 0
 	savedImages := false
@@ -584,8 +581,6 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 		switch {
 		case scoped.optional != nil && (string(line) == "output list" || string(line) == "output list --json"):
 			commandStartup = outputListScript
-		case paste && startup == generalScript && bytes.HasPrefix(line, []byte("paste")):
-			commandStartup = pasteCommandStartup(line)
 		default:
 			var fields [8]string
 			tokens, err := workflow.SplitShell(string(line), fields[:])
@@ -593,6 +588,10 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 				return generalScript, nil
 			}
 			switch {
+			case scoped.optional != nil && tokens[0] == "paste":
+				commandStartup = inputScript | clipboardScript
+			case scoped.optional != nil && slices.Contains([]string{"type", "key", "cursor", "move", "click", "drag", "scroll"}, tokens[0]):
+				commandStartup = inputScript
 			case scoped.optional != nil && tokens[0] == "screenshot":
 				commandStartup = screenReadScript
 				// A prior window select already contributes window access.
@@ -664,19 +663,26 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 }
 
 func (s scriptStartup) lazyScoped() bool {
-	return s != generalScript && s&^(screenReadScript|windowReadScript|outputListScript|accessibilityScript) == 0
+	const scoped = screenReadScript | inputScript | windowReadScript | outputListScript | clipboardScript | accessibilityScript
+	return s != generalScript && s&^scoped == 0
 }
 
 func (s scriptStartup) capabilities() []perfuncted.Capability {
-	caps := make([]perfuncted.Capability, 0, 4)
+	caps := make([]perfuncted.Capability, 0, 6)
 	if s&screenReadScript != 0 {
 		caps = append(caps, perfuncted.CapabilityScreen)
+	}
+	if s&inputScript != 0 {
+		caps = append(caps, perfuncted.CapabilityInput)
 	}
 	if s&windowReadScript != 0 {
 		caps = append(caps, perfuncted.CapabilityWindows)
 	}
 	if s&outputListScript != 0 {
 		caps = append(caps, perfuncted.CapabilityOutputs)
+	}
+	if s&clipboardScript != 0 {
+		caps = append(caps, perfuncted.CapabilityClipboard)
 	}
 	if s&accessibilityScript != 0 {
 		caps = append(caps, perfuncted.CapabilityAccessibility)
@@ -725,20 +731,6 @@ func scriptSavedImage(tokens []string) bool {
 		}
 	}
 	return false
-}
-
-func pasteCommandStartup(line []byte) scriptStartup {
-	var fields [8]string
-	tokens, err := workflow.SplitShell(string(line), fields[:])
-	if err != nil || len(tokens) < 2 || tokens[0] != "paste" {
-		return generalScript
-	}
-	args, _ := pasteArgs(tokens)
-	if len(args) == 1 && (args[0] == "-" || !strings.HasPrefix(args[0], "-")) ||
-		len(args) == 2 && args[0] == "--" {
-		return pasteScript
-	}
-	return generalScript
 }
 
 func pasteArgs(tokens []string) ([]string, bool) {

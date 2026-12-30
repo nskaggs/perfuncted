@@ -1033,7 +1033,8 @@ func TestScriptAccessibilityStartup(t *testing.T) {
 		{"a11y fill --id 12 --name Name value", accessibilityScript | windowReadScript},
 		{"a11y fill --pid 12 --name Name -- --active", accessibilityScript},
 		{"a11y action --app Test --name --window", accessibilityScript},
-		{"a11y wait --app Test --text Ready --timeout 1s\nkey Enter", generalScript},
+		{"a11y wait --app Test --text Ready --timeout 1s\nkey Enter", accessibilityScript | inputScript},
+		{"a11y wait --app Test --text Ready --timeout 1s\ninfo", generalScript},
 	} {
 		if got, _ := classifyScriptStartup([]byte(tc.script), scoped); got != tc.want {
 			t.Errorf("%q: startup %v, want %v", tc.script, got, tc.want)
@@ -2245,6 +2246,42 @@ func TestRunInputOnlySelectsScopedOpener(t *testing.T) {
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, failure) || full != 0 || scoped != 1 {
 		t.Fatalf("unexpected opener selection: full=%d scoped=%d err=%v", full, scoped, err)
+	}
+}
+
+func TestRunFileScopesInputAndPaste(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "input.pf")
+	for _, tc := range []struct {
+		script string
+		want   []perfuncted.Capability
+		calls  []string
+	}{
+		{"type literal\nkey {enter}\nscroll down --clicks 2", []perfuncted.Capability{perfuncted.CapabilityInput},
+			[]string{"type-literal:literal", "type:{enter}", "scroll-down:2"}},
+		{"paste first\npaste --terminal second", []perfuncted.Capability{perfuncted.CapabilityInput, perfuncted.CapabilityClipboard},
+			[]string{"type:{ctrl+v}", "type:{ctrl+shift+v}"}},
+		{"screen hash\nkey {enter}", []perfuncted.Capability{perfuncted.CapabilityScreen, perfuncted.CapabilityInput},
+			[]string{"type:{enter}"}},
+	} {
+		if err := os.WriteFile(path, []byte(tc.script), 0600); err != nil {
+			t.Fatal(err)
+		}
+		in := &pftest.Inputter{}
+		opens := 0
+		cmd := newRootCmd(func(cfg *cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				opens++
+				if len(cfg.required) != 0 || !slices.Equal(cfg.optional, tc.want) {
+					t.Errorf("%q: required %v, optional %v, want %v", tc.script, cfg.required, cfg.optional, tc.want)
+				}
+				return pftest.New(&pftest.Screenshotter{Width: 2, Height: 2}, in, nil, &pftest.Clipboard{}), nil
+			}
+		})
+		cmd.SetArgs([]string{"run", path})
+		cmd.SetOut(io.Discard)
+		if err := cmd.ExecuteContext(t.Context()); err != nil || opens != 1 || !slices.Equal(in.Calls, tc.calls) {
+			t.Fatalf("%q: opened %d sessions, calls %v, error %v", tc.script, opens, in.Calls, err)
+		}
 	}
 }
 
