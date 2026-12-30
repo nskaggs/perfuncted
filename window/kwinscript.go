@@ -1051,17 +1051,17 @@ const kwinWindowMembership = `
             for (var di = 0; di < memberships.length; di++) {
                 desktops.push(String(memberships[di].id));
             }
-        }`
-
-// Visibility reflects compositor membership and mapped state, independent of
-// stacking and capture permissions. Older scripting APIs may omit properties.
-const kwinWindowVisibility = `
+        }
         var current = typeof workspace.currentDesktopForScreen === 'function' ?
             (w.output ? workspace.currentDesktopForScreen(w.output) : null) : desktop;
         var desktopKnown = !!current && typeof current.id !== 'undefined';
         var onDesktop = w.onAllDesktops || (desktopKnown && desktops.indexOf(String(current.id)) !== -1);
         var activities = w.activities;
-        var onActivity = activities && (activities.length === 0 || activities.indexOf(activity) !== -1);
+        var onActivity = activities && (activities.length === 0 || activities.indexOf(activity) !== -1);`
+
+// Visibility reflects compositor membership and mapped state, independent of
+// stacking and capture permissions. Older scripting APIs may omit properties.
+const kwinWindowVisibility = `
         var visibility = omitted;
         if (w.minimized === true || w.hidden === true || w.deleted === true ||
             (desktopKnown && memberships && w.onAllDesktops === false && !onDesktop) ||
@@ -1083,9 +1083,7 @@ const kwinWindowState = `,
             on_all_desktops: !!w.onAllDesktops || omitted, desktop_ids: desktops.join(','), tiled: !!w.tile || omitted,
             frame_capture_eligible: w.managed === true && w.hidden === false &&
                 w.deleted === false && w.shade !== true && !w.popupWindow &&
-                w.excludeFromCapture !== true && !!desktop && typeof desktop.id !== 'undefined' &&
-                (w.onAllDesktops || desktops.indexOf(String(desktop.id)) !== -1) &&
-                w.activities && (w.activities.length === 0 || w.activities.indexOf(activity) !== -1)`
+                w.excludeFromCapture !== true && desktopKnown && onDesktop && onActivity`
 
 const kwinWindowEnd = `});
     }

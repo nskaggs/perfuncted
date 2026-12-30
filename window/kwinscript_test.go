@@ -517,6 +517,25 @@ func TestKWinExactActivationDoesNotQueryShowDesktop(t *testing.T) {
 	}
 }
 
+func TestKWinWindowSnapshotSharesOutputMembershipForVisibilityAndCapture(t *testing.T) {
+	manager, service := newSyntheticKWinManager(t)
+	if _, err := manager.InfoByID(t.Context(), "7"); err != nil {
+		t.Fatal(err)
+	}
+	service.mu.Lock()
+	source := service.loadedScript
+	service.mu.Unlock()
+	for _, check := range []string{
+		"w.output ? workspace.currentDesktopForScreen(w.output) : null) : desktop",
+		"onDesktop && onActivity",
+		"w.excludeFromCapture !== true && desktopKnown && onDesktop && onActivity",
+	} {
+		if !strings.Contains(source, check) {
+			t.Errorf("window snapshot lacks %q", check)
+		}
+	}
+}
+
 func TestKWinDesktopListRejectsExplicitNullCurrent(t *testing.T) {
 	data := `[{"id":"first","position":1,"current":true},{"id":"second","position":2,"current":null}]`
 	ds, err := parseKWinDesktops(data)
