@@ -665,7 +665,7 @@ func (m *WaylandWindowManager) SupportedOperations() []string {
 	}
 	operations = append(operations, "close", "minimize", "maximize")
 	if m.canFullscreenToplevels() {
-		operations = append(operations, "fullscreen")
+		operations = append(operations, "fullscreen", "unfullscreen")
 	}
 	return append(operations, "restore", "sync")
 }

@@ -1507,6 +1507,7 @@ func (b *X11Backend) SupportedOperations() []string {
 		"minimize",
 		"maximize",
 		"fullscreen",
+		"unfullscreen",
 		"restore",
 		"sync",
 	}

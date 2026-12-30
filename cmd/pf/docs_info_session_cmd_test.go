@@ -228,11 +228,16 @@ func TestInfoPlainShowsResolvedBackendAndRedactsUnrelatedEnvironment(t *testing.
 	report := infoReport{Target: "synthetic managed session", Compositor: "Wayland", Environment: map[string]string{
 		"WAYLAND_DISPLAY": "wayland-synthetic", "DISPLAY": ":99", "XDG_CURRENT_DESKTOP": "GNOME", "XDG_RUNTIME_DIR": "/tmp/synthetic-runtime", "SECRET_TOKEN": "must-not-print",
 	}, Capabilities: map[string]capabilityEntry{
-		"input":  {Supported: true, Backend: "*input.XTestBackend", Operations: []string{"click", "type"}},
-		"screen": {Supported: false, Backend: "", Reason: "compositor capture unauthorized"},
+		"input":             {Requested: true, Supported: true, Backend: "*input.XTestBackend", Operations: []string{"click", "type"}},
+		"screen":            {Requested: true, Reason: "compositor capture unauthorized"},
+		"input-observation": {},
 	}}
 	var buf bytes.Buffer
-	statuses := []perfuncted.CapabilityStatus{{Capability: "input", Available: true}, {Capability: "screen", Available: false}}
+	statuses := []perfuncted.CapabilityStatus{
+		{Capability: "input", Available: true},
+		{Capability: "screen"},
+		{Capability: "input-observation"},
+	}
 	if err := writeInfoEnvironment(&buf, report); err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +245,7 @@ func TestInfoPlainShowsResolvedBackendAndRedactsUnrelatedEnvironment(t *testing.
 		t.Fatal(err)
 	}
 	result := buf.String()
-	for _, wanted := range []string{"synthetic managed session", "Wayland", "wayland-synthetic", "XDG_CURRENT_DESKTOP:", "[✓]", "[ ]", "failure=compositor capture unauthorized", "operations=click,type"} {
+	for _, wanted := range []string{"synthetic managed session", "Wayland", "wayland-synthetic", "XDG_CURRENT_DESKTOP:", "[✓]", "[ ]", "failure=compositor capture unauthorized", "operations=click,type", "[?] input-observation not probed\n"} {
 		if !strings.Contains(result, wanted) {
 			t.Fatalf("info missing required status %q: %s", wanted, result)
 		}
@@ -285,7 +290,7 @@ func TestInfoPlainExplainsHowToUseDetectedScreenshotPortal(t *testing.T) {
 func TestInfoPlainUsesResolvedScreenBackendLimitation(t *testing.T) {
 	report := infoReport{
 		Capabilities: map[string]capabilityEntry{
-			"screen": {Supported: true, Backend: "*screen.ExtCaptureBackend"},
+			"screen": {Requested: true, Supported: true, Backend: "*screen.ExtCaptureBackend"},
 		},
 		Probes: map[string][]probe.Result{
 			"screen": {
@@ -304,7 +309,7 @@ func TestInfoPlainUsesResolvedScreenBackendLimitation(t *testing.T) {
 }
 
 func TestInfoRenderersPropagateClosedOutputErrors(t *testing.T) {
-	report := infoReport{Target: "target", Compositor: "Wayland", Environment: map[string]string{"WAYLAND_DISPLAY": "w1", "DISPLAY": ":1"}, Capabilities: map[string]capabilityEntry{"screen": {Backend: "test", Reason: "unavailable", Supported: false}}}
+	report := infoReport{Target: "target", Compositor: "Wayland", Environment: map[string]string{"WAYLAND_DISPLAY": "w1", "DISPLAY": ":1"}, Capabilities: map[string]capabilityEntry{"screen": {Requested: true, Backend: "test", Reason: "unavailable"}}}
 	statuses := []perfuncted.CapabilityStatus{{Capability: "screen"}}
 	for _, tc := range []struct {
 		name string
@@ -437,11 +442,12 @@ func TestInfoRenderersPreserveLateWriterFailures(t *testing.T) {
 			"XDG_CURRENT_DESKTOP": "GNOME", "XDG_RUNTIME_DIR": "/synthetic/run",
 		},
 		Capabilities: map[string]capabilityEntry{
-			"input":  {Supported: false, Backend: "XTestBackend", Reason: "synthetic unavailable"},
-			"screen": {Supported: true, Backend: "synthetic", Operations: []string{"grab"}},
+			"input":             {Requested: true, Backend: "XTestBackend", Reason: "synthetic unavailable"},
+			"screen":            {Requested: true, Supported: true, Backend: "synthetic", Operations: []string{"grab"}},
+			"input-observation": {},
 		},
 	}
-	statuses := []perfuncted.CapabilityStatus{{Capability: "input"}, {Capability: "screen"}}
+	statuses := []perfuncted.CapabilityStatus{{Capability: "input"}, {Capability: "screen"}, {Capability: "input-observation"}}
 	noWarning := report
 	noWarning.Compositor = "X11"
 	omittedEnvironment := report

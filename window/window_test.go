@@ -7,10 +7,38 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"iter"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestWindowBackendsAdvertiseBothFullscreenOperations(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		backend   interface{ SupportedOperations() []string }
+		supported bool
+	}{
+		{"KWin", &KWinScriptManager{}, true},
+		{"Sway", &SwayManager{}, true},
+		{"X11", &X11Backend{}, true},
+		{"X11 active title only", &X11Backend{activeTitleOnly: true}, false},
+		{"wlroots v1", &WaylandWindowManager{wlrMgrID: 1, wlrMgrVersion: 1}, false},
+		{"wlroots v2", &WaylandWindowManager{wlrMgrID: 1, wlrMgrVersion: 2}, true},
+		{"foreign toplevel list only", &WaylandWindowManager{extMgrID: 1}, false},
+		{"GNOME bridge", &GnomeNativeManager{}, true},
+		{"GNOME Shell", &GnomeManager{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			operations := tc.backend.SupportedOperations()
+			for _, operation := range []string{"fullscreen", "unfullscreen"} {
+				if got := slices.Contains(operations, operation); got != tc.supported {
+					t.Errorf("%s advertised = %v, want %v", operation, got, tc.supported)
+				}
+			}
+		})
+	}
+}
 
 func TestSyntheticWindowProbeForeignToplevelPrecedence(t *testing.T) {
 	cases := []struct {

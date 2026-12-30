@@ -1094,6 +1094,7 @@ func (m *SwayManager) SupportedOperations() []string {
 		"minimize",
 		"restore",
 		"fullscreen",
+		"unfullscreen",
 		"sync",
 	}
 }

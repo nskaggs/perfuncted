@@ -150,6 +150,7 @@ func operationsForSurface(surface string) []string {
 			"minimize",
 			"maximize",
 			"fullscreen",
+			"unfullscreen",
 			"restore",
 		}
 	case "outputs":

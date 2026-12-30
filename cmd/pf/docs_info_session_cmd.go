@@ -216,6 +216,12 @@ func writeInfoEnvironment(out io.Writer, report infoReport) error {
 func writeInfoCapabilities(out io.Writer, statuses []perfuncted.CapabilityStatus, report infoReport) error {
 	for _, status := range statuses {
 		entry := report.Capabilities[string(status.Capability)]
+		if !entry.Requested {
+			if err := writeCLIOutput(out, "  [?] %-10s not probed\n", status.Capability); err != nil {
+				return err
+			}
+			continue
+		}
 		marker := "[ ]"
 		if entry.Supported {
 			marker = "[✓]"
