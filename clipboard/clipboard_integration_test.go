@@ -10,22 +10,30 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/x11test"
+	"github.com/nskaggs/perfuncted/v2/poll"
 )
 
 func TestX11ReadReportsUnsetSelection(t *testing.T) {
 	if _, err := exec.LookPath("Xvfb"); err != nil {
 		t.Skip("Xvfb unavailable")
 	}
-	display, stop, err := x11test.StartXvfb()
+	// Separate clipboard and primary reads reconnect to the same display.
+	display, stop, err := x11test.StartXvfbNoReset()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(stop)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XAUTHORITY", "")
+	t.Setenv("XAUTHLOCALHOSTNAME", "")
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	for _, primary := range []bool{false, true} {
@@ -33,6 +41,68 @@ func TestX11ReadReportsUnsetSelection(t *testing.T) {
 		if value != "" || !handled || !errors.Is(err, ErrSelectionUnset) {
 			t.Fatalf("primary=%t: value=%q handled=%t error=%v", primary, value, handled, err)
 		}
+	}
+}
+
+func TestTemporaryX11ClipboardOwnerPreservesCompetingSelection(t *testing.T) {
+	display, stop, err := x11test.StartXvfbNoReset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	dir := t.TempDir()
+	for key, value := range map[string]string{
+		"DISPLAY": display, "WAYLAND_DISPLAY": "", "WAYLAND_SOCKET": "", "XDG_SESSION_TYPE": "x11",
+		"XAUTHORITY": "", "XAUTHLOCALHOSTNAME": "", "XDG_RUNTIME_DIR": dir, "HOME": dir,
+	} {
+		t.Setenv(key, value)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cb, err := OpenRuntimeContext(ctx, env.Current())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cb.Close()
+	if _, err := cb.Get(ctx); !errors.Is(err, ErrSelectionUnset) {
+		t.Fatalf("initial clipboard: %v, want unset selection", err)
+	}
+	var release func()
+	stage := contextutil.WithTemporaryClipboardOwnerForUnsetSelection(ctx, func(stop func()) { release = stop })
+	if err := cb.Set(stage, "first scoped owner"); err != nil {
+		t.Fatal(err)
+	}
+	if release == nil {
+		t.Fatal("temporary clipboard owner did not provide a release")
+	}
+	defer release()
+	competing := contextutil.WithTemporaryClipboardOwnerForUnsetSelection(ctx, func(stop func()) {
+		stop()
+		t.Error("a second temporary owner was started over an existing selection")
+	})
+	if err := cb.Set(competing, "must not be staged"); err == nil || !strings.Contains(err.Error(), "no longer unset") {
+		t.Fatalf("competing Set = %v, want refusal", err)
+	}
+	if got, err := cb.Get(ctx); err != nil || got != "first scoped owner" {
+		t.Fatalf("clipboard after refusal = %q, %v", got, err)
+	}
+	const replacement = "new owner café"
+	if err := cb.Set(ctx, replacement); err != nil {
+		t.Fatal(err)
+	}
+	// Ordinary xclip writes can return before the child publishes its value.
+	if _, err := poll.WaitFunc(ctx, 5*time.Millisecond, func() (string, error) {
+		got, err := cb.Get(ctx)
+		if err == nil && got != replacement {
+			err = errors.New("replacement clipboard has not been published")
+		}
+		return got, err
+	}); err != nil {
+		t.Fatalf("waiting for newer owner before release: %v", err)
+	}
+	release()
+	if got, err := cb.Get(ctx); err != nil || got != replacement {
+		t.Fatalf("clipboard after release = %q, %v", got, err)
 	}
 }
 

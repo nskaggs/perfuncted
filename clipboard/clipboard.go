@@ -428,9 +428,7 @@ func (c *extCmdClipboard) getSelection(ctx context.Context, args []string, prima
 			return value, err
 		}
 	}
-	if c.x11Display != "" && ctx.Err() == nil &&
-		c.x11Authority == os.Getenv("XAUTHORITY") && c.x11Home == os.Getenv("HOME") &&
-		os.Getenv("XAUTHLOCALHOSTNAME") == "" {
+	if ctx.Err() == nil && c.nativeX11SelectionAvailable() {
 		value, accepted, err := readX11Selection(ctx, c.x11Display, primary)
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("clipboard get: %w", ctx.Err())
@@ -478,7 +476,11 @@ func (c *extCmdClipboard) get(ctx context.Context, args []string) (string, error
 }
 
 func (c *extCmdClipboard) SupportsClipboardOwnerRelease() bool {
-	return c != nil && len(c.setCmd) > 0 && filepath.Base(c.setCmd[0]) == "wl-copy"
+	if c == nil || len(c.setCmd) == 0 {
+		return false
+	}
+	tool := filepath.Base(c.setCmd[0])
+	return tool == "wl-copy" || (tool == "xclip" && c.nativeX11SelectionAvailable())
 }
 
 func (c *extCmdClipboard) Set(ctx context.Context, text string) error {
@@ -492,7 +494,17 @@ func (c *extCmdClipboard) Set(ctx context.Context, text string) error {
 	if len(text) > maxExternalClipboardBytes {
 		return fmt.Errorf("clipboard selection exceeds %d bytes", maxExternalClipboardBytes)
 	}
-	if c.SupportsClipboardOwnerRelease() {
+	tool := filepath.Base(c.setCmd[0])
+	if contextutil.ClipboardRequiresUnsetSelection(ctx) {
+		register := contextutil.ClipboardOwnerRelease(ctx)
+		if register == nil || !c.SupportsClipboardOwnerRelease() {
+			return capability.ErrUnsupported
+		}
+		if tool == "xclip" {
+			return setTemporaryX11(ctx, c.x11Display, text, register)
+		}
+	}
+	if tool == "wl-copy" {
 		return c.setWayland(ctx, text)
 	}
 	cmd := c.foregroundCommand(ctx, c.setCmd)

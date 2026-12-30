@@ -19,6 +19,72 @@ import (
 const X11OwnerCommand = "__x11-clipboard-owner"
 const x11DirectOwnerBytes = 128 << 10
 
+func (c *extCmdClipboard) nativeX11SelectionAvailable() bool {
+	return c.x11Display != "" && c.x11Authority == os.Getenv("XAUTHORITY") &&
+		c.x11Home == os.Getenv("HOME") && os.Getenv("XAUTHLOCALHOSTNAME") == ""
+}
+
+func setTemporaryX11(ctx context.Context, display, text string, register func(func())) error {
+	if len(text) > x11DirectOwnerBytes || !utf8.ValidString(text) {
+		return errors.New("clipboard X11: temporary owner requires UTF-8 text within the direct property limit")
+	}
+	setup, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	conn, err := xgb.NewConnDisplayRootSetupContext(setup, display)
+	if err != nil {
+		return err
+	}
+	retained := false
+	defer func() {
+		if !retained {
+			conn.Abort()
+		}
+	}()
+	stop := context.AfterFunc(setup, conn.Abort)
+	defer stop()
+	id, atoms, err := createX11Owner(conn, len(text))
+	if err != nil {
+		return err
+	}
+	err = x11.GuardedServerSection(setup, conn, func(section context.Context) error {
+		owner, ownerErr := xproto.GetSelectionOwner(conn, atoms[0]).Reply()
+		if ownerErr != nil {
+			return fmt.Errorf("clipboard X11: observe selection owner: %w", ownerErr)
+		}
+		if owner == nil || owner.Owner != 0 {
+			return errors.New("clipboard X11: selection is no longer unset or its absence could not be confirmed")
+		}
+		if sectionErr := section.Err(); sectionErr != nil {
+			return sectionErr
+		}
+		return acquireX11Selection(conn, id, atoms[0])
+	})
+	if err != nil {
+		return err
+	}
+	if !stop() || setup.Err() != nil {
+		return setup.Err()
+	}
+	retained = true
+	go func() {
+		defer conn.Abort()
+		_ = serveX11Selection(conn, id, atoms[0], atoms[1], atoms[2], []byte(text))
+	}()
+	register(func() { releaseTemporaryX11(ctx, conn, id) })
+	return nil
+}
+
+func releaseTemporaryX11(ctx context.Context, conn *xgb.Conn, id xproto.Window) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	stop := context.AfterFunc(cleanup, conn.Abort)
+	defer stop()
+	defer conn.Abort()
+	// Destroy only our owner window. The checked request fences its release
+	// before the caller verifies whichever selection the server now reports.
+	_ = xproto.DestroyWindowChecked(conn, id).Check()
+}
+
 // TryX11ClipboardOwner uses a checked native owner for a short host command.
 // Fall back to the configured helper only before permission to publish.
 func TryX11ClipboardOwner(ctx context.Context, executable, text string) (handled bool, result error) {

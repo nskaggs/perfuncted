@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 )
 
@@ -13,7 +14,16 @@ import (
 // release together. The callback can only use this connection and must not
 // wait for another X11 client. A stalled section closes the connection so the
 // server can release the grab. Callers must provide a dedicated connection.
-func (c *XgbConnection) GuardedServerSection(ctx context.Context, run func(context.Context) error) (result error) {
+func (c *XgbConnection) GuardedServerSection(ctx context.Context, run func(context.Context) error) error {
+	return guardedServerSection(ctx, c.conn, c.Abort, run)
+}
+
+// GuardedServerSection applies the same bounded grab to a dedicated wire connection.
+func GuardedServerSection(ctx context.Context, conn *xgb.Conn, run func(context.Context) error) error {
+	return guardedServerSection(ctx, conn, conn.Abort, run)
+}
+
+func guardedServerSection(ctx context.Context, conn *xgb.Conn, abort func(), run func(context.Context) error) (result error) {
 	const maxSection = 75 * time.Millisecond
 	ctx, cancel := context.WithTimeout(ctx, maxSection)
 	defer cancel()
@@ -22,7 +32,7 @@ func (c *XgbConnection) GuardedServerSection(ctx context.Context, run func(conte
 	}
 	interrupted := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
-		c.Abort()
+		abort()
 		close(interrupted)
 	})
 	defer func() {
@@ -31,13 +41,13 @@ func (c *XgbConnection) GuardedServerSection(ctx context.Context, run func(conte
 			result = errors.Join(result, context.Cause(ctx))
 		}
 	}()
-	if err := xproto.GrabServerChecked(c.conn).Check(); err != nil {
-		c.Abort()
+	if err := xproto.GrabServerChecked(conn).Check(); err != nil {
+		abort()
 		return fmt.Errorf("X11 guarded dispatch could not acquire the server grab: %w", err)
 	}
 	defer func() {
-		if err := xproto.UngrabServerChecked(c.conn).Check(); err != nil {
-			c.Abort()
+		if err := xproto.UngrabServerChecked(conn).Check(); err != nil {
+			abort()
 			result = errors.Join(result, fmt.Errorf("X11 guarded dispatch could not confirm grab release: %w", err))
 		}
 	}()
