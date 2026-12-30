@@ -1452,6 +1452,14 @@ func TestValidateSemanticSnapshotIgnoresWarningsOutsideSelectorEvidence(t *testi
 	}
 }
 
+func TestValidateSemanticSnapshotExplainsMissingChildCountWithoutSelector(t *testing.T) {
+	snapshot := snapshotWithNodeWarning(accessibleIface + ".ChildCount: provider object disappeared")
+	err := ValidateSemanticSnapshot(snapshot, Selector{})
+	if !errors.Is(err, ErrIncompleteSnapshot) || !strings.Contains(err.Error(), "the provider did not report a node's child count") {
+		t.Fatalf("ValidateSemanticSnapshot = %v, want incomplete traversal with missing child count", err)
+	}
+}
+
 func TestValidateSemanticSnapshotRejectsLabelTextTruncation(t *testing.T) {
 	snapshot := Snapshot{Nodes: []Node{{TextTruncated: true}}}
 	if err := ValidateSemanticSnapshot(snapshot, Selector{Label: "email"}); !errors.Is(err, ErrIncompleteSnapshot) {

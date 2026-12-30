@@ -447,7 +447,7 @@ func accessibilityFindGroup(openPF, openWindowPF sessionOpener) *cobra.Command {
 	find := &cobra.Command{
 		Use:   "find",
 		Short: "Find semantic nodes in one application or managed window",
-		Long:  "Query a fresh, structurally complete AT-SPI snapshot. The command fails when provider behavior or snapshot bounds prevent a complete traversal.",
+		Long:  "Query a fresh, structurally complete AT-SPI snapshot. If a complete result is unavailable, use pf a11y tree --json with the same scope to inspect available nodes and warnings.",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			if err := findOpts.requireScopeFlags(c); err != nil {
@@ -468,6 +468,9 @@ func accessibilityFindGroup(openPF, openWindowPF sessionOpener) *cobra.Command {
 				return err
 			}
 			value, err := pf.Accessibility().WithContext(c.Context()).Find(root, findQuery, findOpts.snapshot())
+			if errors.Is(err, accessibility.ErrIncompleteSnapshot) {
+				return fmt.Errorf("%w\nUse pf a11y tree --json with the same scope to inspect available nodes and warnings", err)
+			}
 			if err != nil {
 				return err
 			}

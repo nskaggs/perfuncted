@@ -1610,7 +1610,13 @@ func semanticSnapshotDiagnosticReasons(snapshot Snapshot, selector Selector) []s
 	for _, node := range snapshot.Nodes {
 		for _, warning := range node.Warnings {
 			nodeWarnings[warning]++
-			if semanticWarningAffectsSelector(warning, selector) {
+			if !semanticWarningAffectsSelector(warning, selector) {
+				continue
+			}
+			property, _, _ := strings.Cut(strings.TrimSpace(warning), ":")
+			if property == accessibleIface+".ChildCount" {
+				addReason("the provider did not report a node's child count")
+			} else {
 				addReason("a property required by the selector was not observed")
 			}
 		}

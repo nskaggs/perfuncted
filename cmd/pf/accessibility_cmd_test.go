@@ -1648,6 +1648,18 @@ func TestAccessibilityResolvedScopeProviderFailuresDoNotPublishResults(t *testin
 	}
 }
 
+func TestAccessibilityFindIncompleteExplainsHowToInspectTheScope(t *testing.T) {
+	backend := &resolvedAccessibilityFailureBackend{failure: accessibility.ErrIncompleteSnapshot}
+	stdout, stderr, exit := captureRunIO(t, []string{"a11y", "find", "--app", "Editor", "--json"}, func(*cliConfig) sessionOpener {
+		return func(context.Context) (*perfuncted.Session, error) {
+			return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, backend), nil
+		}
+	})
+	if exit == 0 || stdout != "" || !strings.Contains(stderr, "pf a11y tree --json with the same scope") {
+		t.Fatalf("find exit=%d, stdout=%q, stderr=%q", exit, stdout, stderr)
+	}
+}
+
 type verifyingScrollAlignment struct {
 	cliAutomationFake
 	calls []accessibility.ScrollType

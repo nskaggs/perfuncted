@@ -6,6 +6,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/accessibility"
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
+	"slices"
 	"strings"
 	"time"
 )
@@ -167,9 +168,9 @@ func (b *operationState) accessibilityWindow(ctx context.Context, target accessi
 	return scope, b.operationError("window-root", err)
 }
 
-// Find returns nodes matching a bounded case-insensitive query from one fresh,
-// structurally complete traversal. opts.Fresh does not disable the fresh read.
-// A truncated or structurally inconsistent traversal returns
+// Find returns nodes matching a bounded case-insensitive query from a fresh,
+// structurally complete traversal. It retries once if provider warnings leave
+// the query incomplete. Traversal and selector text limits return
 // accessibility.ErrIncompleteSnapshot. Use a scoped AccessibilityLocator when
 // the result must be guarded against AT-SPI events during resolution and action.
 func (b *operationState) Find(ctx context.Context, root accessibility.NodeID, query accessibility.Query, opts accessibility.SnapshotOptions) ([]accessibility.Node, error) {
@@ -185,21 +186,38 @@ func (b *operationState) Find(ctx context.Context, root accessibility.NodeID, qu
 		return nil, err
 	}
 	opts.Fresh = true
-	snapshot, err := b.gate.Backend().Snapshot(ctx, root, opts)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, errors.Join(ctxErr, b.operationError("find", err))
-	}
-	if openErr := b.gate.EnsureOpen(); openErr != nil {
-		return nil, errors.Join(openErr, b.operationError("find", err))
-	}
-	if err != nil {
-		return nil, b.operationError("find", err)
-	}
 	selector := query.Selector()
-	if err := accessibility.ValidateSemanticSnapshot(snapshot, selector); err != nil {
-		return nil, b.operationError("find", err)
+	for retry := true; ; retry = false {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		snapshot, err := b.gate.Backend().Snapshot(ctx, root, opts)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, errors.Join(ctxErr, b.operationError("find", err))
+		}
+		if openErr := b.gate.EnsureOpen(); openErr != nil {
+			return nil, errors.Join(openErr, b.operationError("find", err))
+		}
+		if err != nil {
+			return nil, b.operationError("find", err)
+		}
+		if err := accessibility.ValidateSemanticSnapshot(snapshot, selector); err != nil {
+			if retry && canRetryFindSnapshot(snapshot, selector) {
+				continue
+			}
+			return nil, b.operationError("find", err)
+		}
+		return accessibility.FilterSnapshotSelector(snapshot, selector), nil
 	}
-	return accessibility.FilterSnapshotSelector(snapshot, selector), nil
+}
+
+func canRetryFindSnapshot(snapshot accessibility.Snapshot, selector accessibility.Selector) bool {
+	if snapshot.Truncated || snapshot.ProviderErrors == 0 || snapshot.ProviderErrors != len(snapshot.Warnings) {
+		return false
+	}
+	return strings.TrimSpace(selector.Text) == "" || !slices.ContainsFunc(snapshot.Nodes, func(node accessibility.Node) bool {
+		return node.TextTruncated
+	})
 }
 
 // FindOne resolves a unique node from a single bounded snapshot. Candidate

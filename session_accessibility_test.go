@@ -1587,6 +1587,82 @@ func TestAccessibilityFindRequiresFreshCompleteSnapshot(t *testing.T) {
 	}
 }
 
+type findSnapshotRecoveryBackend struct {
+	*snapshotAccessibilityAutomationFake
+	first accessibility.Snapshot
+}
+
+func (b *findSnapshotRecoveryBackend) Snapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
+	snapshot, err := b.snapshotAccessibilityAutomationFake.Snapshot(ctx, root, opts)
+	if b.snapshotCalls == 1 {
+		return b.first, err
+	}
+	return snapshot, err
+}
+
+func TestAccessibilityFindRecoversFromIncompleteProviderRead(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		persistent  bool
+		bounded     bool
+		textBounded bool
+		wantCalls   int
+		wantErr     bool
+	}{
+		{name: "fresh retry supplies the complete result", wantCalls: 2},
+		{name: "continued provider failure", persistent: true, wantCalls: 2, wantErr: true},
+		{name: "traversal bound", bounded: true, wantCalls: 1, wantErr: true},
+		{name: "selector text bound", textBounded: true, wantCalls: 1, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := accessibility.Node{ID: accessibility.NodeID{BusName: "org.test", ObjectPath: "/application", Generation: 3}, Role: "application"}
+			target := accessibility.Node{ID: accessibility.NodeID{BusName: root.ID.BusName, ObjectPath: "/save", Generation: root.ID.Generation}, Name: "Save", Role: "button", Text: "save file"}
+			vanished := root
+			vanished.Warnings = []string{"org.a11y.atspi.Accessible.ChildCount: provider object disappeared"}
+			partialTarget := target
+			partialTarget.ID.ObjectPath = "/stale-save"
+			partialTarget.TextTruncated = tc.textBounded
+			partial := accessibility.Snapshot{
+				Root: vanished, Nodes: []accessibility.Node{vanished, partialTarget}, Generation: root.ID.Generation,
+				Warnings: vanished.Warnings, ProviderErrors: 1, Truncated: tc.bounded,
+			}
+			complete := accessibility.Snapshot{Root: root, Nodes: []accessibility.Node{root, target}, Generation: root.ID.Generation}
+			if tc.persistent {
+				complete = partial
+			}
+			backend := &findSnapshotRecoveryBackend{
+				snapshotAccessibilityAutomationFake: &snapshotAccessibilityAutomationFake{
+					accessibilityAutomationFake: &accessibilityAutomationFake{
+						bundleAccessibilityFake:    &bundleAccessibilityFake{gen: root.ID.Generation},
+						accessibilityAutomationSpy: &accessibilityAutomationSpy{},
+					},
+					snapshot: complete,
+				},
+				first: partial,
+			}
+			session := newSessionForTesting(nil, nil, nil, nil, nil, backend)
+			defer session.Close()
+			query := accessibility.Query{RoleExact: "button"}
+			if tc.textBounded {
+				query.Text = target.Text
+			}
+			got, err := session.accessibility.Find(t.Context(), root.ID, query, accessibility.SnapshotOptions{})
+			if backend.snapshotCalls != tc.wantCalls || !backend.snapshotOptions.Fresh {
+				t.Fatalf("Find called Snapshot %d times with options %+v; want %d fresh reads", backend.snapshotCalls, backend.snapshotOptions, tc.wantCalls)
+			}
+			if tc.wantErr {
+				if !errors.Is(err, accessibility.ErrIncompleteSnapshot) || len(got) != 0 {
+					t.Fatalf("Find exposed an incomplete result %+v, err=%v", got, err)
+				}
+				return
+			}
+			if err != nil || len(got) != 1 || got[0].ID != target.ID {
+				t.Fatalf("Find = %+v, err=%v; want one confirmed match", got, err)
+			}
+		})
+	}
+}
+
 func (s *accessibilityAutomationSpy) mark(name string) { s.calls = append(s.calls, name) }
 func (s *accessibilityAutomationSpy) InvokeAction(context.Context, accessibility.NodeID, int32) error {
 	s.mark("action")
