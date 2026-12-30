@@ -1501,6 +1501,43 @@ func TestRemoteDesktopCLIOptionalInfoCanBuildOptions(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteDesktopCLISelectionOnlyOpensRequestedInput(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	for _, name := range []string{"DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS"} {
+		t.Setenv(name, "")
+	}
+	for _, remember := range []bool{false, true} {
+		cfg := &cliConfig{
+			inputBackend: "remote-desktop", rememberInputPermission: remember,
+			optional: []perfuncted.Capability{perfuncted.CapabilityWindows},
+		}
+		session, err := defaultOpenPFFactory(cfg)(t.Context())
+		if err != nil {
+			t.Fatalf("windows-only open with remember=%t: %v", remember, err)
+		}
+		status := session.Capability(perfuncted.CapabilityInput)
+		if err := session.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if status.Requested {
+			t.Fatalf("windows-only open requested input with remember=%t: %+v", remember, status)
+		}
+	}
+	for _, cfg := range []*cliConfig{
+		{inputBackend: "remote-desktop", required: []perfuncted.Capability{perfuncted.CapabilityInput}},
+		{inputBackend: "remote-desktop", optional: []perfuncted.Capability{perfuncted.CapabilityInput}},
+	} {
+		session, err := defaultOpenPFFactory(cfg)(t.Context())
+		if session != nil {
+			_ = session.Close()
+		}
+		if !errors.Is(err, input.ErrRemoteDesktopUnavailable) {
+			t.Fatalf("input request must use the selected backend: %v", err)
+		}
+	}
+}
+
 func TestRemoteDesktopCLIRejectsInvalidConfigurations(t *testing.T) {
 	for _, cfg := range []cliConfig{{inputBackend: "missing"}, {inputBackend: "auto", rememberInputPermission: true}} {
 		ctx, cancel := context.WithCancel(context.Background())

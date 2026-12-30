@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -172,15 +173,14 @@ func defaultOpenPFFactory(cfg *cliConfig) sessionOpener {
 			opts = append(opts, perfuncted.Require(cfg.required...))
 		}
 		optional := cfg.optional
-		if cfg.inputBackend == "remote-desktop" {
+		portalInput := cfg.inputBackend == "remote-desktop" &&
+			(slices.Contains(cfg.required, perfuncted.CapabilityInput) || slices.Contains(optional, perfuncted.CapabilityInput))
+		if portalInput {
 			// Portal input is required by definition and must not also be
 			// requested as optional by broad info/diagnostic commands.
-			optional = make([]perfuncted.Capability, 0, len(cfg.optional))
-			for _, cap := range cfg.optional {
-				if cap != perfuncted.CapabilityInput {
-					optional = append(optional, cap)
-				}
-			}
+			optional = slices.DeleteFunc(slices.Clone(optional), func(capability perfuncted.Capability) bool {
+				return capability == perfuncted.CapabilityInput
+			})
 		}
 		if len(optional) > 0 {
 			opts = append(opts, perfuncted.Optional(optional...))
@@ -200,7 +200,9 @@ func defaultOpenPFFactory(cfg *cliConfig) sessionOpener {
 				return nil, fmt.Errorf("--remember-input-permission requires --input-backend remote-desktop")
 			}
 		case "remote-desktop":
-			opts = append(opts, perfuncted.WithRemoteDesktopInput(input.RemoteDesktopOptions{PersistPermission: cfg.rememberInputPermission}))
+			if portalInput {
+				opts = append(opts, perfuncted.WithRemoteDesktopInput(input.RemoteDesktopOptions{PersistPermission: cfg.rememberInputPermission}))
+			}
 		default:
 			return nil, fmt.Errorf("unknown --input-backend %q (supported: auto, remote-desktop)", cfg.inputBackend)
 		}
@@ -303,7 +305,7 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 		"pause after each trace entry until the delay expires or the action is canceled")
 	root.PersistentFlags().BoolVar(&cfg.sync, "sync", false,
 		"sync after observable mutating commands when supported")
-	root.PersistentFlags().StringVar(&cfg.inputBackend, "input-backend", "auto", "input backend: auto or remote-desktop (authorized Wayland portal/EIS)")
+	root.PersistentFlags().StringVar(&cfg.inputBackend, "input-backend", "auto", "backend for commands that request input: auto or remote-desktop (authorized Wayland portal/EIS)")
 	root.PersistentFlags().BoolVar(&cfg.rememberInputPermission, "remember-input-permission", false, "request persistent authorization for remote-desktop input")
 
 	screenOpen := openRequired(
