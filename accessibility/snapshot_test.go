@@ -1334,6 +1334,74 @@ func TestAtPointValidatesCoordinatesAndUsesProviderResult(t *testing.T) {
 	}
 }
 
+func TestAtWindowPointUsesLocalCoordinatesAndRejectsOtherWindows(t *testing.T) {
+	const framePath = "/org/a11y/atspi/accessible/editor"
+	const buttonPath = framePath + "_1"
+	const otherPath = framePath + "_2"
+	frameRef := objectRef{BusName: registryName, ObjectPath: framePath}
+	buttonRef := objectRef{BusName: registryName, ObjectPath: buttonPath}
+	otherRef := objectRef{BusName: registryName, ObjectPath: otherPath}
+	backend, root, _ := newSyntheticATSPIBackendWithFrameSetup(t, false, func(desktop, frame *syntheticATSPINode) {
+		desktop.pointResult = otherRef
+		frame.pointLookup = func(x, y int32, space uint32) objectRef {
+			switch {
+			case space == uint32(CoordTypeWindow) && x == 10 && y == 15:
+				return buttonRef
+			case space == uint32(CoordTypeWindow) && x == 20 && y == 15:
+				return otherRef
+			default:
+				return objectRef{BusName: registryName, ObjectPath: nullObjectPath}
+			}
+		}
+	}, &syntheticATSPINode{name: "Apply", role: 43, parent: frameRef},
+		&syntheticATSPINode{name: "Other window", role: 23, parent: objectRef{
+			BusName: registryName, ObjectPath: "/org/a11y/atspi/accessible/app",
+		}, textHook: func() {
+			t.Error("read content outside the selected window")
+		}, interfaces: []string{textIface}, text: "outside"})
+	ctx := context.Background()
+	got, err := backend.AtWindowPoint(ctx, root, 10, 15)
+	if err != nil || got.ID.ObjectPath != buttonPath || got.Parent != root || got.Name != "Apply" || got.Role != "button" {
+		t.Fatalf("window point = %+v, %v", got, err)
+	}
+	for _, x := range []int{-10, 20} {
+		if got, err := backend.AtWindowPoint(ctx, root, x, 15); !errors.Is(err, ErrNotFound) || got.ID != (NodeID{}) {
+			t.Errorf("window point at x=%d returned %+v, %v", x, got, err)
+		}
+	}
+	for _, invalid := range []NodeID{{}, {BusName: root.BusName, ObjectPath: root.ObjectPath, Generation: root.Generation + 1}} {
+		if _, err := backend.AtWindowPoint(ctx, invalid, 10, 15); !errors.Is(err, ErrStaleNode) {
+			t.Errorf("invalid window root %+v returned %v", invalid, err)
+		}
+	}
+}
+
+func TestAtWindowPointDiscardsHitReparentedDuringRead(t *testing.T) {
+	const framePath = "/org/a11y/atspi/accessible/editor"
+	windowRef := objectRef{BusName: registryName, ObjectPath: framePath}
+	containerRef := objectRef{BusName: registryName, ObjectPath: framePath + "_1"}
+	hitRef := objectRef{BusName: registryName, ObjectPath: framePath + "_2"}
+	otherRef := objectRef{BusName: registryName, ObjectPath: framePath + "_3"}
+	var moved atomic.Bool
+	container := &syntheticATSPINode{parentLookup: func() objectRef {
+		if moved.Load() {
+			return otherRef
+		}
+		return windowRef
+	}}
+	hit := &syntheticATSPINode{
+		name: "Hit", role: 43, parent: containerRef, interfaces: []string{textIface},
+		text: "content", textHook: func() { moved.Store(true) },
+	}
+	backend, root, _ := newSyntheticATSPIBackendWithFrameSetup(t, false, func(_, frame *syntheticATSPINode) {
+		frame.pointResult = hitRef
+	}, container, hit, &syntheticATSPINode{role: 23})
+	got, err := backend.AtWindowPoint(context.Background(), root, 10, 15)
+	if !moved.Load() || !errors.Is(err, ErrObservationChanged) || got.ID != (NodeID{}) || got.Text != "" {
+		t.Fatalf("hit after ancestor reparent: moved=%t node=%+v err=%v", moved.Load(), got, err)
+	}
+}
+
 func TestCloneSnapshotOwnsTypedMetadataAndBoundReasonsStayUnique(t *testing.T) {
 	root := NodeID{BusName: "org.example.Editor", ObjectPath: "/editor", Generation: 1}
 	child := NodeID{BusName: root.BusName, ObjectPath: "/label", Generation: root.Generation}

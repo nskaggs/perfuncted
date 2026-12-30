@@ -337,6 +337,10 @@ func addJSONFlag(cmd *cobra.Command, target *bool) {
 func addScopeFlags(cmd *cobra.Command, opts *accessibilityCLIOptions) {
 	cmd.Flags().StringVar(&opts.appName, "app", "", "accessible application name substring")
 	cmd.Flags().Var((*decimalPIDValue)(&opts.pid), "pid", "exact application process ID in decimal")
+	addAccessibilityWindowScopeFlags(cmd, opts)
+}
+
+func addAccessibilityWindowScopeFlags(cmd *cobra.Command, opts *accessibilityCLIOptions) {
 	addActiveWindowFlag(cmd.Flags(), &opts.active)
 	cmd.Flags().StringVar(&opts.window, "window", "", "exact managed window title")
 	cmd.Flags().StringVar(&opts.windowContains, "window-contains", "", "unique managed window title substring")
@@ -402,6 +406,22 @@ func openAccessibilityScopeSession(ctx context.Context, openPF, openWindowPF ses
 		return openAccessibilitySession(ctx, openWindowPF)
 	}
 	return openAccessibilitySession(ctx, openPF)
+}
+
+func accessibilityPoint(ctx context.Context, pf *perfuncted.Session, scope accessibilityCLIOptions, x, y int) (accessibility.Node, error) {
+	bundle := pf.Accessibility().WithContext(ctx)
+	if scope.hasWindowScope() {
+		root, err := scope.windowRoot(ctx, pf)
+		if err != nil {
+			return accessibility.Node{}, err
+		}
+		return bundle.AtWindowPoint(root, x, y) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+	}
+	node, err := bundle.AtPoint(x, y) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+	if errors.Is(err, accessibility.ErrNotFound) {
+		return accessibility.Node{}, fmt.Errorf("accessibility: no screen-wide hit at (%d, %d); use a window selector with window-relative coordinates: %w", x, y, err)
+	}
+	return node, err
 }
 
 func accessibilityWorkflowSession(ctx context.Context, openPF, openWindowPF sessionOpener, opts accessibilityCLIOptions, script *scriptRunner) (*perfuncted.Session, func() error, error) {
@@ -748,29 +768,41 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 
 	var pointJSON bool
 	var pointX, pointY int
-	atPoint := &cobra.Command{Use: "at-point", Short: "Show the accessible object at screen coordinates", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
-		if !c.Flags().Changed("x") || !c.Flags().Changed("y") {
-			return fmt.Errorf("at-point requires --x and --y")
-		}
-		// AT-SPI Component.GetAccessibleAtPoint takes signed 32-bit values.
-		// Reject unrepresentable values before requesting desktop access.
-		if int64(pointX) != int64(int32(pointX)) || int64(pointY) != int64(int32(pointY)) {
-			return fmt.Errorf("at-point: screen coordinates exceed signed 32-bit range")
-		}
-		pf, err := openAccessibilitySession(c.Context(), openPF)
-		if err != nil {
-			return err
-		}
-		defer pf.Close()
-		value, err := pf.Accessibility().WithContext(c.Context()).AtPoint(pointX, pointY)
-		if err != nil {
-			return err
-		}
-		return accessibilityOutput(c.OutOrStdout(), pointJSON, value)
-	}}
+	var pointScope accessibilityCLIOptions
+	atPoint := &cobra.Command{Use: "at-point", Short: "Show the accessible object at a screen or window point",
+		Long: "Show the provider's accessible hit at a point. With a window selector, coordinates are relative to the top-level accessible window. Without one, screen coordinates require desktop-wide support from the accessibility provider.",
+		Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+			if !c.Flags().Changed("x") || !c.Flags().Changed("y") {
+				return fmt.Errorf("at-point requires --x and --y")
+			}
+			// AT-SPI Component.GetAccessibleAtPoint takes signed 32-bit values.
+			// Reject unrepresentable values before requesting desktop access.
+			if int64(pointX) != int64(int32(pointX)) || int64(pointY) != int64(int32(pointY)) {
+				return fmt.Errorf("at-point: coordinates exceed signed 32-bit range")
+			}
+			if err := requireNonemptyAccessibilityFlags(c, "window", "window-contains", "id"); err != nil {
+				return err
+			}
+			if pointScope.hasWindowScope() {
+				if err := pointScope.requireScope(); err != nil {
+					return err
+				}
+			}
+			pf, err := openAccessibilityScopeSession(c.Context(), openPF, openWindowPF, pointScope)
+			if err != nil {
+				return err
+			}
+			defer pf.Close()
+			value, err := accessibilityPoint(c.Context(), pf, pointScope, pointX, pointY)
+			if err != nil {
+				return err
+			}
+			return accessibilityOutput(c.OutOrStdout(), pointJSON, value)
+		}}
 	addJSONFlag(atPoint, &pointJSON)
-	decimalIntVar(atPoint.Flags(), &pointX, "x", 0, "screen x coordinate")
-	decimalIntVar(atPoint.Flags(), &pointY, "y", 0, "screen y coordinate")
+	addAccessibilityWindowScopeFlags(atPoint, &pointScope)
+	decimalIntVar(atPoint.Flags(), &pointX, "x", 0, "screen or window-relative x coordinate")
+	decimalIntVar(atPoint.Flags(), &pointY, "y", 0, "screen or window-relative y coordinate")
 
 	var eventBuffer int
 	events := &cobra.Command{Use: "events", Short: "Stream bounded AT-SPI invalidation events", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) (retErr error) {

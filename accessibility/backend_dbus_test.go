@@ -3284,8 +3284,11 @@ type syntheticATSPINode struct {
 	roleFailure         string
 	stateFailure        string
 	application         objectRef
+	parent              objectRef
+	parentLookup        func() objectRef
 	pointResult         objectRef
 	pointFailure        string
+	pointLookup         func(int32, int32, uint32) objectRef
 	x, y, width, height int32
 }
 
@@ -3327,9 +3330,12 @@ func (n *syntheticATSPINode) GetChildren() ([]objectRef, *dbus.Error) {
 	return children, nil
 }
 func (n *syntheticATSPINode) GetApplication() (objectRef, *dbus.Error) { return n.application, nil }
-func (n *syntheticATSPINode) GetAccessibleAtPoint(_, _ int32, _ uint32) (objectRef, *dbus.Error) {
+func (n *syntheticATSPINode) GetAccessibleAtPoint(x, y int32, space uint32) (objectRef, *dbus.Error) {
 	if n.pointFailure != "" {
 		return objectRef{}, dbus.MakeFailedError(errors.New(n.pointFailure))
+	}
+	if n.pointLookup != nil {
+		return n.pointLookup(x, y, space), nil
 	}
 	if n.pointResult.null() {
 		return objectRef{BusName: registryName, ObjectPath: nullObjectPath}, nil
@@ -3368,6 +3374,14 @@ func (n *syntheticATSPINode) Get(iface, key string) (dbus.Variant, *dbus.Error) 
 		return dbus.MakeVariant(n.description), nil
 	case "ChildCount":
 		return dbus.MakeVariant(int32(len(n.children))), nil
+	case "Parent":
+		if n.parentLookup != nil {
+			return dbus.MakeVariant(n.parentLookup()), nil
+		}
+		if n.parent.null() {
+			return dbus.MakeVariant(objectRef{BusName: registryName, ObjectPath: nullObjectPath}), nil
+		}
+		return dbus.MakeVariant(n.parent), nil
 	case "CharacterCount":
 		return dbus.MakeVariant(int32(len(n.text))), nil
 	case "ToolkitName":

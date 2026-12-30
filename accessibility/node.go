@@ -685,6 +685,10 @@ func decodeNodeProperty(variant dbus.Variant, iface, name string, out any) error
 			return fmt.Errorf("accessibility: property %s.%s has type %T", iface, name, value)
 		}
 		*dst = v
+	case *objectRef:
+		if err := dbus.Store([]any{value}, dst); err != nil {
+			return fmt.Errorf("accessibility: property %s.%s: %w", iface, name, err)
+		}
 	default:
 		return fmt.Errorf("accessibility: unsupported property destination %T", out)
 	}

@@ -795,6 +795,8 @@ func TestAccessibilityCLIValidCommandsPropagateAuthorizationDenial(t *testing.T)
 		{"focused", []string{"focused"}, false},
 		{"at point default", []string{"at-point", "--x=0", "--y=0"}, false},
 		{"at point coordinates", []string{"at-point", "--x=14", "--y=18"}, false},
+		{"at point managed id", []string{"at-point", "--id", "123", "--x=14", "--y=18"}, true},
+		{"at point active", []string{"at-point", "--active", "--x=14", "--y=18"}, true},
 		{"events", []string{"events", "--buffer", "2"}, false},
 		{"semantic action", []string{"action", "--app", "Editor", "--role", "button"}, false},
 		{"semantic focus", []string{"focus", "--app", "Editor", "--role", "textbox"}, false},
@@ -844,6 +846,8 @@ func TestAccessibilityAtPointRejectsMalformedCoordinatesBeforeOpeningSession(t *
 		{"retired positional operands", []string{"1", "2"}, "unknown command"},
 		{"invalid x", []string{"--x=left", "--y=2"}, "--x"},
 		{"invalid y", []string{"--x=1", "--y=down"}, "--y"},
+		{"blank window id", []string{"--id= ", "--x=1", "--y=2"}, "--id must be nonempty"},
+		{"conflicting window selectors", []string{"--active", "--window=Editor", "--x=1", "--y=2"}, "--active cannot be combined"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opens := 0
@@ -858,6 +862,40 @@ func TestAccessibilityAtPointRejectsMalformedCoordinatesBeforeOpeningSession(t *
 				t.Fatalf("malformed coordinates reached session: args=%v code=%d stdout=%q stderr=%q opens=%d", args, code, out, stderr, opens)
 			}
 		})
+	}
+}
+
+type cliWindowPointFake struct {
+	cliAutomationFake
+	lookup func(accessibility.NodeID, int, int) (accessibility.Node, error)
+}
+
+func (f cliWindowPointFake) AtWindowPoint(_ context.Context, root accessibility.NodeID, x, y int) (accessibility.Node, error) {
+	return f.lookup(root, x, y)
+}
+
+func TestAccessibilityWindowPointDoesNotPrintInvalidatedHit(t *testing.T) {
+	calls := 0
+	backend := cliWindowPointFake{lookup: func(root accessibility.NodeID, x, y int) (accessibility.Node, error) {
+		calls++
+		if root.ObjectPath != "/window" || x != 10 || y != 20 {
+			t.Errorf("unexpected scoped request root=%+v point=(%d,%d)", root, x, y)
+		}
+		return accessibility.Node{Name: "Invalidated content"}, accessibility.ErrObservationChanged
+	}}
+	open := func(context.Context) (*perfuncted.Session, error) {
+		manager := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "managed-id", Title: "Editor", PID: 123}}}}
+		return perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil, backend), nil
+	}
+	cmd := accessibilityCmd(nil, open)
+	cmd.SilenceErrors = true
+	cmd.SilenceUsage = true
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"at-point", "--id", "managed-id", "--x=10", "--y=20", "--json"})
+	err := cmd.ExecuteContext(context.Background())
+	if !errors.Is(err, accessibility.ErrObservationChanged) || calls != 1 || out.Len() != 0 {
+		t.Fatalf("invalidated hit calls=%d stdout=%q err=%v", calls, out.String(), err)
 	}
 }
 

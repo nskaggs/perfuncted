@@ -443,6 +443,26 @@ func (o *Owner) AtPoint(ctx context.Context, x, y int) (accessibility.Node, erro
 	return discardCanceledAccessibilityResult(result, err)
 }
 
+func (o *Owner) AtWindowPoint(ctx context.Context, root accessibility.NodeID, x, y int) (accessibility.Node, error) {
+	var result accessibility.Node
+	err := o.withBackendContext(ctx, func(backend accessibility.Backend, callCtx context.Context) error {
+		var err error
+		result, err = readWindowPoint(callCtx, backend, root, x, y)
+		return err
+	})
+	return discardCanceledAccessibilityResult(result, err)
+}
+
+func readWindowPoint(ctx context.Context, backend accessibility.Backend, root accessibility.NodeID, x, y int) (accessibility.Node, error) {
+	reader, ok := backend.(interface {
+		AtWindowPoint(context.Context, accessibility.NodeID, int, int) (accessibility.Node, error)
+	})
+	if !ok {
+		return accessibility.Node{}, accessibility.ErrUnsupported
+	}
+	return reader.AtWindowPoint(ctx, root, x, y)
+}
+
 func (o *Owner) FindApplication(ctx context.Context, filter accessibility.ApplicationFilter) (accessibility.Application, error) {
 	var result accessibility.Application
 	err := o.withBackendContext(ctx, func(backend accessibility.Backend, callCtx context.Context) error {

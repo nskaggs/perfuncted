@@ -1913,22 +1913,94 @@ func (b *dbusBackend) Focused(ctx context.Context, opts SnapshotOptions) (Node, 
 }
 
 func (b *dbusBackend) AtPoint(ctx context.Context, x, y int) (Node, error) {
+	return b.atPoint(ctx, b.desktop(), x, y, CoordTypeScreen)
+}
+
+// AtWindowPoint asks the selected provider to hit-test in top-level window coordinates.
+func (b *dbusBackend) AtWindowPoint(ctx context.Context, root NodeID, x, y int) (Node, error) {
+	return b.atPoint(ctx, root, x, y, CoordTypeWindow)
+}
+
+func (b *dbusBackend) atPoint(ctx context.Context, root NodeID, x, y int, space CoordType) (Node, error) {
 	if ctx == nil {
 		return Node{}, errors.New("accessibility: nil context")
 	}
 	if x < -2147483648 || x > 2147483647 || y < -2147483648 || y > 2147483647 {
 		return Node{}, errors.New("accessibility: point coordinates out of range")
 	}
-	obj, err := b.object(b.desktop())
+	obj, err := b.object(root)
 	if err != nil {
 		return Node{}, err
 	}
 	var ref objectRef
-	if err := obj.CallWithContext(ctx, componentIface+".GetAccessibleAtPoint", 0, int32(x), int32(y), uint32(0)).Store(&ref); err != nil {
+	if err = obj.CallWithContext(ctx, componentIface+".GetAccessibleAtPoint", 0, int32(x), int32(y), uint32(space)).Store(&ref); err != nil {
 		return Node{}, fmt.Errorf("accessibility: point query: %w", err)
 	}
 	if ref.null() {
 		return Node{}, ErrNotFound
 	}
-	return b.readNode(ctx, b.refID(ref), NodeID{}, defaultMaxText, false)
+	hit := b.refID(ref)
+	if space == CoordTypeScreen {
+		return b.readNode(ctx, hit, NodeID{}, defaultMaxText, false)
+	}
+	return b.readWindowPointHit(ctx, root, hit)
+}
+
+func (b *dbusBackend) readWindowPointHit(ctx context.Context, root, hit NodeID) (Node, error) {
+	b.mu.RLock()
+	revision := b.observationRevision
+	b.mu.RUnlock()
+	path, err := b.windowHitPath(ctx, root, hit)
+	if err != nil {
+		return Node{}, err
+	}
+	var parent NodeID
+	if len(path) > 1 {
+		parent = path[1]
+	}
+	node, err := b.readNodeFresh(ctx, hit, parent, defaultMaxText, false)
+	if err != nil {
+		return Node{}, err
+	}
+	// Some providers do not signal every reparent. Check the live chain
+	// again before publishing the metadata read under the original scope.
+	currentPath, err := b.windowHitPath(ctx, root, hit)
+	if errors.Is(err, ErrNotFound) {
+		return Node{}, ErrObservationChanged
+	}
+	if err != nil {
+		return Node{}, err
+	}
+	if !slices.Equal(path, currentPath) {
+		return Node{}, ErrObservationChanged
+	}
+	if err := b.validateScopedObservation(ctx, path, revision); err != nil {
+		return Node{}, err
+	}
+	return node, nil
+}
+
+// A provider can return any reference. Establish membership in the selected
+// window before reading the hit's content.
+func (b *dbusBackend) windowHitPath(ctx context.Context, root, hit NodeID) ([]NodeID, error) {
+	path := make([]NodeID, 0, 4)
+	current := hit
+	for depth := 0; depth <= defaultMaxDepth; depth++ {
+		path = append(path, current)
+		if current == root {
+			return path, nil
+		}
+		if depth == defaultMaxDepth || current.BusName != root.BusName {
+			break
+		}
+		var ref objectRef
+		if err := b.property(ctx, current, accessibleIface, "Parent", &ref); err != nil {
+			return nil, fmt.Errorf("accessibility: verify point result belongs to selected window: %w", err)
+		}
+		if ref.null() {
+			break
+		}
+		current = b.refID(ref)
+	}
+	return nil, fmt.Errorf("%w: could not verify the point result within the selected window", ErrNotFound)
 }

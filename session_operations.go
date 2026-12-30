@@ -1037,7 +1037,7 @@ func (h AccessibilityBundle) Applications() (r0 []accessibility.Application, err
 	return h.backendHandle().Applications(ctx)
 }
 
-// AtPoint performs the scoped AtPoint operation.
+// AtPoint returns the provider's accessible hit at a screen coordinate.
 func (h AccessibilityBundle) AtPoint(x int, y int) (r0 accessibility.Node, err error) {
 	ctx, op, err := h.operationScope().begin(scopeLong, 0)
 	if err != nil {
@@ -1045,6 +1045,17 @@ func (h AccessibilityBundle) AtPoint(x int, y int) (r0 accessibility.Node, err e
 	}
 	defer op.Finish(&err)
 	return h.backendHandle().AtPoint(ctx, x, y)
+}
+
+// AtWindowPoint returns the provider's accessible hit at coordinates relative
+// to the top-level accessible window root obtained from WindowRoot.
+func (h AccessibilityBundle) AtWindowPoint(root accessibility.NodeID, x, y int) (r0 accessibility.Node, err error) {
+	ctx, op, err := h.operationScope().begin(scopeLong, 0)
+	if err != nil {
+		return
+	}
+	defer op.Finish(&err)
+	return h.backendHandle().AtWindowPoint(ctx, root, x, y)
 }
 
 // ClearSelection performs the scoped ClearSelection operation.

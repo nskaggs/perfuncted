@@ -27,7 +27,7 @@ func (b *dbusBackend) ObserveActionNode(ctx context.Context, root NodeID, baseli
 				if id != baseline.ID {
 					return Node{}, false, nil
 				}
-				return Node{}, true, b.validateActionObservation(ctx, path[:i], revision)
+				return Node{}, true, b.validateScopedObservation(ctx, path[:i], revision)
 			}
 		}
 		parent = id
@@ -39,7 +39,7 @@ func (b *dbusBackend) ObserveActionNode(ctx context.Context, root NodeID, baseli
 	if err != nil {
 		return Node{}, false, err
 	}
-	return node, true, b.validateActionObservation(ctx, path, revision)
+	return node, true, b.validateScopedObservation(ctx, path, revision)
 }
 
 func (b *dbusBackend) actionNodePath(root NodeID, baseline Node, limit int) ([]NodeID, uint64) {
@@ -101,7 +101,7 @@ func (b *dbusBackend) observeChild(ctx context.Context, parent, child NodeID, li
 	return present && b.validateHandle(child) == nil, nil
 }
 
-func (b *dbusBackend) validateActionObservation(ctx context.Context, path []NodeID, revision uint64) error {
+func (b *dbusBackend) validateScopedObservation(ctx context.Context, path []NodeID, revision uint64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

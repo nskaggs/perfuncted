@@ -382,6 +382,19 @@ func (b *operationState) Focused(ctx context.Context, opts accessibility.Snapsho
 
 // AtPoint returns the accessible object at a screen coordinate.
 func (b *operationState) AtPoint(ctx context.Context, x, y int) (accessibility.Node, error) {
+	return b.readPoint(ctx, func(ctx context.Context, backend accessibility.Backend) (accessibility.Node, error) {
+		return backend.AtPoint(ctx, x, y)
+	})
+}
+
+// AtWindowPoint returns the provider's hit at a coordinate relative to root's window.
+func (b *operationState) AtWindowPoint(ctx context.Context, root accessibility.NodeID, x, y int) (accessibility.Node, error) {
+	return b.readPoint(ctx, func(ctx context.Context, backend accessibility.Backend) (accessibility.Node, error) {
+		return readWindowPoint(ctx, backend, root, x, y)
+	})
+}
+
+func (b *operationState) readPoint(ctx context.Context, read func(context.Context, accessibility.Backend) (accessibility.Node, error)) (accessibility.Node, error) {
 	if err := b.checkAvailable("at-point"); err != nil {
 		return accessibility.Node{}, err
 	}
@@ -393,7 +406,7 @@ func (b *operationState) AtPoint(ctx context.Context, x, y int) (accessibility.N
 	if err := b.gate.EnsureOpen(); err != nil {
 		return accessibility.Node{}, err
 	}
-	node, err := b.gate.Backend().AtPoint(ctx, x, y)
+	node, err := read(ctx, b.gate.Backend())
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return accessibility.Node{}, errors.Join(ctxErr, b.operationError("at-point", err))
 	}
