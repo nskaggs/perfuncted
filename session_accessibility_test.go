@@ -3393,6 +3393,115 @@ func TestAccessibilityLocatorRejectsLostEventObservation(t *testing.T) {
 	}
 }
 
+type locatorSnapshotInvalidationBackend struct {
+	*snapshotAccessibilityAutomationFake
+	invalidations   int
+	invalidateScope bool
+	readError       error
+	replacedScope   bool
+	closedStream    bool
+	lookups         int
+	stream          chan accessibility.Event
+	firstDone       <-chan struct{}
+	t               *testing.T
+}
+
+func (b *locatorSnapshotInvalidationBackend) Events(ctx context.Context, _ accessibility.EventOptions) (<-chan accessibility.Event, error) {
+	if b.firstDone == nil {
+		b.firstDone = ctx.Done()
+	} else {
+		select {
+		case <-b.firstDone:
+			b.t.Fatal("previous observation was stopped before opening the replacement")
+		default:
+		}
+	}
+	b.stream = make(chan accessibility.Event, 1)
+	return b.stream, nil
+}
+
+func (b *locatorSnapshotInvalidationBackend) FindApplicationFresh(ctx context.Context, filter accessibility.ApplicationFilter) (accessibility.Application, error) {
+	b.lookups++
+	app, err := b.snapshotAccessibilityAutomationFake.FindApplicationFresh(ctx, filter)
+	if b.replacedScope && b.lookups > 1 {
+		app.ID.Incarnation++
+	}
+	if b.invalidateScope && b.lookups == 1 {
+		b.stream <- accessibility.Event{Kind: "object:state-changed"}
+	}
+	return app, err
+}
+
+func (b *locatorSnapshotInvalidationBackend) Snapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
+	snapshot, err := b.snapshotAccessibilityAutomationFake.Snapshot(ctx, root, opts)
+	switch {
+	case b.invalidations > 0:
+		b.invalidations--
+		b.stream <- accessibility.Event{Kind: "object:children-changed"}
+		if b.closedStream {
+			close(b.stream)
+		}
+		if b.readError != nil {
+			return snapshot, b.readError
+		}
+	case b.closedStream && b.lookups == 1:
+		close(b.stream)
+	}
+	return snapshot, err
+}
+
+func TestAccessibilityLocatorRecoversFromInvalidatedSnapshotBeforeDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		invalidations   int
+		invalidateScope bool
+		readError       error
+		replacedScope   bool
+		closedStream    bool
+		wantSnapshots   int
+		wantErr         error
+	}{
+		{name: "one invalidated snapshot", invalidations: 1, wantSnapshots: 2},
+		{name: "scope invalidated before a snapshot", invalidateScope: true, wantSnapshots: 1},
+		{name: "provider also reports an inconsistent snapshot", invalidations: 1, readError: accessibility.ErrObservationChanged, wantSnapshots: 2},
+		{name: "permanent provider error", invalidations: 1, readError: ErrApplicationExited, wantSnapshots: 1, wantErr: ErrApplicationExited},
+		{name: "persistent invalidation", invalidations: 2, wantSnapshots: 2, wantErr: accessibility.ErrObservationChanged},
+		{name: "scope replaced at the same path", invalidations: 1, replacedScope: true, wantSnapshots: 1, wantErr: accessibility.ErrScope},
+		{name: "closed observation", closedStream: true, wantSnapshots: 1, wantErr: accessibility.ErrObservationChanged},
+		{name: "buffered invalidation followed by closure", invalidations: 1, closedStream: true, wantSnapshots: 1, wantErr: accessibility.ErrObservationChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			locator, fake := newLocatorWaitFixture(t, 1, false)
+			target := &fake.snapshot.Nodes[1]
+			target.Name = "Name"
+			target.Role = "text"
+			target.States = []string{"editable", "enabled"}
+			locator.selector = accessibility.Selector{Role: target.Role, Name: target.Name}
+			backend := &locatorSnapshotInvalidationBackend{
+				snapshotAccessibilityAutomationFake: fake,
+				invalidations:                       tc.invalidations,
+				invalidateScope:                     tc.invalidateScope,
+				readError:                           tc.readError,
+				replacedScope:                       tc.replacedScope,
+				closedStream:                        tc.closedStream,
+				t:                                   t,
+			}
+			locator.bundle.backend = backend
+			receipt, err := locator.WithContext(t.Context()).Fill("local file")
+			if !errors.Is(err, tc.wantErr) || fake.snapshotCalls != tc.wantSnapshots {
+				t.Fatalf("Fill snapshots=%d, err=%v, want snapshots=%d err=%v", fake.snapshotCalls, err, tc.wantSnapshots, tc.wantErr)
+			}
+			if tc.wantErr == nil {
+				if fake.textCount != 1 || fake.textValue != "local file" || receipt.Node.ID != target.ID || receipt.Dispatch != accessibility.DispatchAccepted {
+					t.Fatalf("expected one confirmed text dispatch, writes=%d receipt=%+v", fake.textCount, receipt)
+				}
+			} else if fake.textCount != 0 || receipt.Node.ID != (accessibility.NodeID{}) {
+				t.Fatalf("invalid observation dispatched or exposed a target, writes=%d receipt=%+v", fake.textCount, receipt)
+			}
+		})
+	}
+}
+
 type revokingLocatorFillBackend struct {
 	*snapshotAccessibilityAutomationFake
 	after  func()

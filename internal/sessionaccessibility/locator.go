@@ -73,6 +73,10 @@ func LocatorResolutionMayRetry(err error) bool {
 		errors.Is(err, accessibility.ErrObservationChanged)
 }
 
+// ErrLocatorObservationInvalidated reports a change from a subscribed provider.
+// An unavailable or closed stream does not establish that observation coverage.
+var ErrLocatorObservationInvalidated = fmt.Errorf("%w: semantic observation invalidated", accessibility.ErrObservationChanged)
+
 // LocatorObservationReady fails closed if the dedicated invalidation stream
 // disappeared or already reported a change during semantic resolution.
 // Events are only invalidations here, never a source of target identity.
@@ -85,7 +89,7 @@ func LocatorObservationReady(stream <-chan accessibility.Event) error {
 		if !open {
 			return fmt.Errorf("%w: semantic observation stream closed", accessibility.ErrObservationChanged)
 		}
-		return fmt.Errorf("%w: semantic observation invalidated", accessibility.ErrObservationChanged)
+		return ErrLocatorObservationInvalidated
 	default:
 		return nil
 	}

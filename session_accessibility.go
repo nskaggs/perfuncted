@@ -446,13 +446,36 @@ func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessi
 	}
 	var initialIdentity sessionaccessibility.LocatorIdentity
 	var initialRoot accessibility.NodeID
+	var previousStream <-chan accessibility.Event
+	var stopPreviousObservation context.CancelFunc
 	haveInitialIdentity := false
 	for attempt := 0; attempt < locatorResolutionAttempts; attempt++ {
 		observationCtx, stopObservation := context.WithCancel(ctx)
 		stream, err := l.bundle.Events(observationCtx, accessibility.EventOptions{Buffer: 1, RequireSemanticCoverage: true})
+		retryingInvalidation := stopPreviousObservation != nil
+		var previousErr error
+		if retryingInvalidation {
+			// The invalidation may have been buffered when the stream closed.
+			// Recheck the original stream while both subscriptions are admitted.
+			previousErr = sessionaccessibility.LocatorObservationReady(previousStream)
+			stopPreviousObservation()
+		}
+		retryInvalidation := func(err error) bool {
+			if attempt+1 == locatorResolutionAttempts || !errors.Is(err, sessionaccessibility.ErrLocatorObservationInvalidated) {
+				return false
+			}
+			// Keep observation coverage until the replacement is admitted.
+			previousStream = stream
+			stopPreviousObservation = stopObservation
+			return true
+		}
 		if err != nil {
 			stopObservation()
 			return nil, sessionaccessibility.LocatorIdentity{}, accessibility.NodeID{}, nil, l.bundle.operationError("find", fmt.Errorf("%w: locator event observation is unavailable: %w", accessibility.ErrObservationChanged, err))
+		}
+		if previousErr != nil {
+			stopObservation()
+			return nil, sessionaccessibility.LocatorIdentity{}, accessibility.NodeID{}, nil, l.bundle.operationError("find", previousErr)
 		}
 		if observationErr := sessionaccessibility.LocatorObservationReady(stream); observationErr != nil {
 			stopObservation()
@@ -468,7 +491,7 @@ func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessi
 			return nil, identity, accessibility.NodeID{}, nil, ctxErr
 		}
 		if err == nil {
-			if sessionaccessibility.LocatorIdentityChanged(haveInitialIdentity, initialIdentity, initialRoot, identity, root) {
+			if (retryingInvalidation && initialRoot != root) || sessionaccessibility.LocatorIdentityChanged(haveInitialIdentity, initialIdentity, initialRoot, identity, root) {
 				stopObservation()
 				return nil, identity, accessibility.NodeID{}, nil, l.bundle.operationError("find", fmt.Errorf("%w: locator scope identity changed during resolution", accessibility.ErrScope))
 			}
@@ -480,6 +503,9 @@ func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessi
 			// Scope resolution can itself trigger a semantic invalidation.
 			// Do not dispatch a snapshot against an already-obsolete scope.
 			if observationErr := sessionaccessibility.LocatorObservationReady(stream); observationErr != nil {
+				if retryInvalidation(observationErr) {
+					continue
+				}
 				stopObservation()
 				return nil, sessionaccessibility.LocatorIdentity{}, accessibility.NodeID{}, nil, l.bundle.operationError("find", observationErr)
 			}
@@ -504,6 +530,9 @@ func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessi
 				return nil, sessionaccessibility.LocatorIdentity{}, accessibility.NodeID{}, nil, errors.Join(readContextErr, l.bundle.operationError("find", readErr))
 			}
 			if observationErr := sessionaccessibility.LocatorObservationReady(stream); observationErr != nil {
+				if (readErr == nil || errors.Is(readErr, accessibility.ErrObservationChanged)) && retryInvalidation(observationErr) {
+					continue
+				}
 				stopObservation()
 				return nil, sessionaccessibility.LocatorIdentity{}, accessibility.NodeID{}, nil, l.bundle.operationError("find", errors.Join(observationErr, readErr))
 			}
