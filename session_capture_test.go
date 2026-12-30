@@ -2680,12 +2680,14 @@ func (s *kwinFrameScreenshotter) CaptureWindowFrame(ctx context.Context, _ strin
 
 func TestCaptureWindowBackgroundKWinFrame(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		before func(*window.Info)
-		during func(*window.Info)
-		want   error
+		name       string
+		before     func(*window.Info)
+		during     func(*window.Info)
+		rasterSize image.Point
+		want       error
 	}{
 		{name: "frame"},
+		{name: "scaled frame with rounded height", rasterSize: image.Pt(50, 38)},
 		{name: "unverified before capture", before: func(w *window.Info) { w.KWinFrameCaptureEligible = false }, want: screen.ErrWindowCaptureUnmapped},
 		{name: "unmapped during capture", during: func(w *window.Info) { w.KWinFrameCaptureEligible = false }, want: screen.ErrWindowCaptureUnmapped},
 		{name: "moved during capture", during: func(w *window.Info) { w.X++ }, want: ErrWindowGeometryChanged},
@@ -2701,6 +2703,10 @@ func TestCaptureWindowBackgroundKWinFrame(t *testing.T) {
 			manager := newHandleWindowManager(info)
 			calls := 0
 			frame := image.Rect(-20, 10, 20, 40)
+			rasterSize := tc.rasterSize
+			if rasterSize == (image.Point{}) {
+				rasterSize = frame.Size()
+			}
 			backend := &kwinFrameScreenshotter{
 				windowCaptureScreenshotter: &windowCaptureScreenshotter{grab: func(context.Context, image.Rectangle) (image.Image, error) {
 					t.Fatal("background capture fell back to the desktop")
@@ -2716,7 +2722,7 @@ func TestCaptureWindowBackgroundKWinFrame(t *testing.T) {
 						tc.during(&updated)
 						manager.setWindows(false, updated)
 					}
-					return image.NewRGBA(image.Rect(0, 0, rect.Dx(), rect.Dy())), nil
+					return image.NewRGBA(image.Rectangle{Max: rasterSize}), nil
 				},
 			}
 			session := newSessionForTesting(backend, nil, manager, nil, nil)
@@ -2742,6 +2748,11 @@ func TestCaptureWindowBackgroundKWinFrame(t *testing.T) {
 			if result.Mode != screen.WindowCaptureKWinFrame || result.State != screen.WindowCaptureStateUnknown ||
 				result.ScreenRect != frame || result.GeometrySource != "kwin-logical-frame-geometry" || result.InputMapping != nil {
 				t.Fatalf("unexpected frame metadata: %+v", result)
+			}
+			if result.PixelBounds.Size() != rasterSize ||
+				result.PixelScaleX != float64(rasterSize.X)/float64(frame.Dx()) ||
+				result.PixelScaleY != float64(rasterSize.Y)/float64(frame.Dy()) {
+				t.Fatalf("unexpected frame raster geometry: %+v", result)
 			}
 		})
 	}

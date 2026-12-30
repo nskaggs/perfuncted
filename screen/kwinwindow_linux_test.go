@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -35,18 +36,22 @@ func TestKWinWindowFrameTransport(t *testing.T) {
 		name    string
 		scale   float64
 		width   uint32
+		height  uint32
 		stride  uint32
 		length  int
 		reply   string
 		want    error
 		message string
 	}{
-		{name: "raw frame", scale: 1, width: 2, stride: 8, length: 8},
-		{name: "fractional scale", scale: 1.25, width: 2, stride: 8, want: ErrKWinWindowFrameUnsupported},
-		{name: "clipped", scale: 1, width: 1, stride: 4, want: ErrKWinWindowFrameUnsupported},
-		{name: "short pipe", scale: 1, width: 2, stride: 8, length: 7, message: "short pixel buffer"},
-		{name: "trailing bytes", scale: 1, width: 2, stride: 8, length: 9, message: "trailing bytes"},
-		{name: "oversized frame", scale: 1, width: 2, stride: ^uint32(0), message: "raw frame size"},
+		{name: "raw frame", scale: 1, width: 2, height: 1, stride: 8, length: 8},
+		{name: "integer scale", scale: 2, width: 4, height: 2, stride: 16, length: 32},
+		{name: "rounded fractional scale", scale: 1.25, width: 3, height: 1, stride: 12, length: 12},
+		{name: "clipped scaled frame", scale: 1.25, width: 2, height: 1, stride: 8, want: ErrKWinWindowFrameUnsupported},
+		{name: "clipped", scale: 1, width: 1, height: 1, stride: 4, want: ErrKWinWindowFrameUnsupported},
+		{name: "nonfinite scale", scale: math.Inf(1), width: 2, height: 1, stride: 8, want: ErrKWinWindowFrameUnsupported},
+		{name: "short pipe", scale: 1, width: 2, height: 1, stride: 8, length: 7, message: "short pixel buffer"},
+		{name: "trailing bytes", scale: 1, width: 2, height: 1, stride: 8, length: 9, message: "trailing bytes"},
+		{name: "oversized frame", scale: 1, width: 2, height: 1, stride: ^uint32(0), message: "raw frame size"},
 		{name: "permission denied", reply: kwinShotIface + ".Error.NoAuthorized", want: os.ErrPermission},
 		{name: "compositor gone", reply: "org.freedesktop.DBus.Error.NameHasNoOwner", want: ErrKWinWindowFrameUnsupported},
 		{name: "window gone", reply: kwinShotIface + ".Error.InvalidWindow", want: ErrWindowCaptureUnmapped},
@@ -77,7 +82,7 @@ func TestKWinWindowFrameTransport(t *testing.T) {
 				}
 				return &dbus.Call{Body: []any{map[string]dbus.Variant{
 					"type": dbus.MakeVariant("raw"), "scale": dbus.MakeVariant(tc.scale),
-					"width": dbus.MakeVariant(tc.width), "height": dbus.MakeVariant(uint32(1)),
+					"width": dbus.MakeVariant(tc.width), "height": dbus.MakeVariant(tc.height),
 					"format": dbus.MakeVariant(uint32(5)), "stride": dbus.MakeVariant(tc.stride),
 				}}}
 			}}
@@ -93,8 +98,9 @@ func TestKWinWindowFrameTransport(t *testing.T) {
 					t.Fatalf("got %v, %v, want %q", img, err, tc.message)
 				}
 			default:
-				if err != nil || img == nil || img.Bounds().Size() != frame.Size() {
-					t.Fatalf("got %v, %v, want logical frame size %v", img, err, frame.Size())
+				want := image.Pt(int(tc.width), int(tc.height))
+				if err != nil || img == nil || img.Bounds().Size() != want {
+					t.Fatalf("got %v, %v, want raster size %v", img, err, want)
 				}
 			}
 		})

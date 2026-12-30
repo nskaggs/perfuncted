@@ -187,8 +187,8 @@ func (s *screenState) CaptureWindowBackground(ctx context.Context, target *windo
 			return screen.WindowCapture{}, err
 		}
 	} else {
-		frame.PixelScaleX = 1
-		frame.PixelScaleY = 1
+		frame.PixelScaleX = float64(frame.PixelBounds.Dx()) / float64(frame.ScreenRect.Dx())
+		frame.PixelScaleY = float64(frame.PixelBounds.Dy()) / float64(frame.ScreenRect.Dy())
 	}
 	return frame, nil
 }
@@ -271,7 +271,9 @@ func validateBackgroundBuffer(frame screen.WindowCapture, captureErr error) erro
 	if frame.Mode == screen.WindowCaptureSwayToplevel {
 		return nil
 	}
-	if frame.Capture.ScreenRect.Empty() || frame.Image.Bounds().Size() != frame.Capture.ScreenRect.Size() {
+	// KWin matches its native raster to the logical window before decoding.
+	if frame.Capture.ScreenRect.Empty() ||
+		(frame.Mode != screen.WindowCaptureKWinFrame && frame.Image.Bounds().Size() != frame.Capture.ScreenRect.Size()) {
 		return fmt.Errorf("target buffer geometry does not match its screen rectangle: %w", ErrUnsupported)
 	}
 	return nil

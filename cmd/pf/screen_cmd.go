@@ -864,10 +864,11 @@ On Sway, --rect uses logical desktop coordinates and must fit within one output.
 
 With a window selector, --background requests target-only pixels. On X11
 this requires an already-redirected Composite pixmap. On KDE Wayland it
-requires authorized KWin ScreenShot2 capture and a verifiable scale-1 frame
-on the current desktop. The frame includes decorations and excludes the
-cursor and drop shadow. Unsupported or unmapped targets fail without a
-desktop crop. Capture does not activate the window.
+requires authorized KWin ScreenShot2 capture and a frame on the current
+desktop with an integer logical position and size. The PNG preserves native
+pixels and may be larger than the logical window. The frame includes
+decorations and excludes the cursor and drop shadow. Capture keeps the
+current window focused and fails if the target frame cannot be verified.
 On Sway, --background captures the window’s own pixels even when another window covers it.
 
 Use --metadata FILE to write capture provenance as JSON. Desktop and region

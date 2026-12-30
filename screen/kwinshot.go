@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"math"
 	"os"
 	"sync/atomic"
 	"time"
@@ -78,9 +79,9 @@ type kwinWindowTransport interface {
 	CaptureWindow(context.Context, string, image.Rectangle) (image.Image, error)
 }
 
-// CaptureWindowFrame reads a KWin target frame in logical pixels. The caller
-// must supply the unique owner from the authenticated scripting snapshot and
-// resolve and revalidate the UUID and logical frame using that same owner.
+// CaptureWindowFrame reads the native pixels of a KWin target frame. The
+// caller must supply the unique owner from the authenticated scripting snapshot
+// and resolve and revalidate the UUID and logical frame using that same owner.
 func (b *KWinShotBackend) CaptureWindowFrame(ctx context.Context, owner, id string, frame image.Rectangle) (image.Image, error) {
 	if b == nil || owner == "" || owner != b.owner {
 		return nil, ErrKWinWindowFrameUnsupported
@@ -589,10 +590,11 @@ func (t *kwinDBusTransport) CaptureWindow(ctx context.Context, id string, frame 
 }
 
 func decodeKWinWindowFrame(ctx context.Context, r *os.File, results map[string]dbus.Variant, size image.Point) (image.Image, error) {
-	// ScreenShot2 reports the actual scale. Recent KWin versions use the
-	// target scale even when native-resolution is explicitly disabled.
-	if results["type"].Value() != "raw" || results["scale"].Value() != float64(1) {
-		return nil, fmt.Errorf("screen/kwin: expected raw scale-1 window frame: %w", ErrKWinWindowFrameUnsupported)
+	// Recent KWin versions use the target scale for window frames even
+	// when native-resolution is disabled.
+	scale, ok := results["scale"].Value().(float64)
+	if results["type"].Value() != "raw" || !ok || scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
+		return nil, fmt.Errorf("screen/kwin: expected a raw window frame with a valid scale: %w", ErrKWinWindowFrameUnsupported)
 	}
 	width, ok := results["width"].Value().(uint32)
 	if !ok {
@@ -607,7 +609,10 @@ func decodeKWinWindowFrame(ctx context.Context, r *os.File, results map[string]d
 			return nil, fmt.Errorf("screen/kwin: missing or invalid window frame %s", key)
 		}
 	}
-	if int64(width) != int64(size.X) || int64(height) != int64(size.Y) {
+	// KWin converts the scaled frame size through QSizeF::toSize,
+	// which rounds each positive dimension to the nearest pixel.
+	if width == 0 || height == 0 || float64(width) != math.Round(float64(size.X)*scale) ||
+		float64(height) != math.Round(float64(size.Y)*scale) {
 		return nil, fmt.Errorf("screen/kwin: frame size does not match logical window geometry: %w", ErrKWinWindowFrameUnsupported)
 	}
 	readCtx, release, err := prepareKWinPipeRead(ctx, r)
