@@ -89,11 +89,50 @@ func TestSwayDesktopCompositeRejectsReplacedOutput(t *testing.T) {
 			return Capture{}, err
 		}
 		geometry.generation = 1
-		return Capture{Image: image.NewRGBA(image.Rect(0, 0, 100, 100))}, nil
+		return Capture{Image: image.NewRGBA(image.Rect(0, 0, 100, 100)), ScreenRect: geometry.requested}, nil
 	}
-	frame, err := composeSwayDesktop(t.Context(), target, capture)
+	frame, err := composeSwayCapture(t.Context(), target, image.Rectangle{}, capture)
 	if frames != 2 || frame.Image != nil || !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
 		t.Fatalf("replaced output yielded %+v, %v after %d frame attempts", frame, err, frames)
+	}
+}
+
+func TestSwayRegionCompositeClipsFullOutputFrames(t *testing.T) {
+	left := swayCaptureOutput{Name: "left", Scale: 1, Active: true, Transform: "normal", SessionID: "fixture"}
+	left.Rect.X, left.Rect.Y, left.Rect.Width, left.Rect.Height = -4, -3, 4, 4
+	right := left
+	right.Name, right.Rect.X, right.Rect.Y = "right", 0, -2
+	layout := []swayCaptureOutput{left, right}
+	target := swayLayoutTarget{layout: layout, outputVersion: 2}
+	region := image.Rect(-1, -2, 2, 0)
+	frame, err := composeSwayCapture(t.Context(), target, region, func(_ context.Context, geometry *wlrCaptureGeometry) (Capture, error) {
+		output := geometry.layoutTarget.output
+		if geometry.requested != output.desktopRect() || !geometry.verifiedRegion.Empty() {
+			t.Fatalf("composition negotiated a native region on %s: %+v", output.Name, geometry)
+		}
+		geometry.generation = 1
+		img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+		for y := range 4 {
+			for x := range 4 {
+				pixel := color.RGBA{R: uint8(x), G: uint8(y), A: 255}
+				if output.Name == "right" {
+					pixel.B = 1
+				}
+				img.SetRGBA(x, y, pixel)
+			}
+		}
+		return mappedSwayCapture(img, output, geometry.generation)
+	})
+	if err != nil || frame.ScreenRect != region || frame.Image == nil || frame.Image.Bounds() != image.Rect(0, 0, 3, 2) {
+		t.Fatalf("spanning region returned %+v, %v", frame, err)
+	}
+	for y := range 2 {
+		want := []color.RGBA{{R: 3, G: uint8(y + 1), A: 255}, {G: uint8(y), B: 1, A: 255}, {R: 1, G: uint8(y), B: 1, A: 255}}
+		for x, pixel := range want {
+			if got := frame.Image.At(x, y); got != pixel {
+				t.Errorf("pixel (%d,%d) = %v, want %v", x, y, got, pixel)
+			}
+		}
 	}
 }
 

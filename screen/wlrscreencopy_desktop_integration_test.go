@@ -98,7 +98,7 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 	info := func(wantLimit bool) {
 		t.Helper()
 		const limit = "exactly one output."
-		const hint = "Use pf output list to select a region within one output."
+		const hint = "Use pf output list to inspect the layout."
 		cmd := exec.CommandContext(ctx, binary, "info", "--json")
 		cmd.Env = session.Env()
 		raw, err := cmd.Output()
@@ -321,7 +321,7 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 	}
 	output, err := screenshot([]string{"screenshot", "--rect", "370,22,390,42", "--out", "-"}, "")
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("overlaps output boundaries")) || len(output) != 0 {
+	if !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("coverage at one integer scale")) || len(output) != 0 {
 		t.Fatalf("cross-output screenshot emitted %d bytes: %v", len(output), err)
 	}
 	output, err = screenshot([]string{"screen", "hash", "--rect", "370,22,390,42"}, "")
@@ -373,13 +373,86 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 	checkCompactMatch(image.Rect(391, 23, 411, 42), image.Rect(405, 31, 428, 52))
 	sway("output HEADLESS-2 mode 896x640 scale 2 transform normal pos 378 12")
 	checkSwayDesktopComposite(t, screenshot, fullPath, left[0], right)
+	// The crop remains covered when the outputs no longer fill the entire
+	// desktop rectangle.
+	sway("output HEADLESS-2 pos 378 18")
+	checkSwayRegionComposite(t, screenshot, left[0], right)
 	sway("output HEADLESS-2 pos 380 12")
 	output, err = screenshot([]string{"screenshot", "--out", "-"}, "")
 	if !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("rectangular Sway layout")) || len(output) != 0 {
 		t.Fatalf("layout with a gap emitted %d bytes: %v", len(output), err)
 	}
+	output, err = screenshot([]string{"screenshot", "--rect", "370,22,390,42", "--out", "-"}, "")
+	if !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("coverage at one integer scale")) || len(output) != 0 {
+		t.Fatalf("region with a gap emitted %d bytes: %v", len(output), err)
+	}
 	sway("output HEADLESS-2 disable")
 	info(false)
+}
+
+func checkSwayRegionComposite(t *testing.T, screenshot func([]string, string) ([]byte, error), left, right color.RGBA) {
+	t.Helper()
+	const rect = "370,22,390,42"
+	dir := t.TempDir()
+	path, metadata := filepath.Join(dir, "region.png"), filepath.Join(dir, "region.json")
+	checkPNG := func(data []byte) {
+		t.Helper()
+		img, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if img.Bounds() != image.Rect(0, 0, 40, 40) {
+			t.Fatalf("spanning region has bounds %v", img.Bounds())
+		}
+		for y := range 40 {
+			for x := range 40 {
+				want := right
+				if x < 16 {
+					want = left
+				}
+				if pixel := color.RGBAModel.Convert(img.At(x, y)); pixel != want {
+					t.Fatalf("spanning region pixel (%d,%d) = %v, want %v", x, y, pixel, want)
+				}
+			}
+		}
+	}
+	for _, args := range [][]string{{"screenshot", "--rect", rect, "--out", "-"}, {"run", "-"}} {
+		data, err := screenshot(args, "screenshot --rect "+rect+" --out -\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkPNG(data)
+	}
+	if _, err := screenshot([]string{"screenshot", "--rect", rect, "--out", path, "--metadata", metadata}, ""); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkPNG(data)
+	raw, err := os.ReadFile(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mapping screen.CaptureProvenance
+	if err := json.Unmarshal(raw, &mapping); err != nil {
+		t.Fatal(err)
+	}
+	point, err := mapping.PixelPoint(image.Pt(378, 22))
+	if err != nil || point != image.Pt(16, 0) || mapping.DesktopRect != image.Rect(370, 22, 390, 42) ||
+		mapping.PixelBounds != image.Rect(0, 0, 40, 40) || mapping.SessionID == "" || mapping.OutputID != "" {
+		t.Fatalf("spanning region mapping %+v, first right-output pixel %v, %v", mapping, point, err)
+	}
+	watch, err := screenshot([]string{"screen", "watch", "--changes", "--json", "--duration", "300ms", "--rect", rect}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first screen.ChangeFrame
+	if err := json.NewDecoder(bytes.NewReader(watch)).Decode(&first); err != nil || !first.FullFrame ||
+		first.ScreenRect != mapping.DesktopRect || first.ImageBounds != image.Rect(740, 44, 780, 84) {
+		t.Fatalf("spanning region watch returned %+v, %v", first, err)
+	}
 }
 
 func checkSwayDesktopComposite(t *testing.T, screenshot func([]string, string) ([]byte, error), path string, left, right color.RGBA) {

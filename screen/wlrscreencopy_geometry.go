@@ -246,13 +246,19 @@ func (b *WlrScreencopyBackend) CaptureDesktop(ctx context.Context) (Capture, err
 	return frame, err
 }
 
-// CaptureRegion captures a verified Sway output region. Other wlroots
+// CaptureRegion captures a verified Sway desktop region. Other wlroots
 // compositors still provide their legacy image-only region capture.
 func (b *WlrScreencopyBackend) CaptureRegion(ctx context.Context, rect image.Rectangle) (Capture, error) {
-	result, err := b.captureMappedOutput(ctx, false, rect)
+	ctx = contextutil.Default(ctx)
+	geometry := wlrCaptureGeometry{provenance: true, requested: rect, verifiedRegion: rect}
+	result, err := b.captureMappedFrame(ctx, &geometry)
 	if errors.Is(err, errNoSwayMapping) {
 		img, grabErr := b.Grab(ctx, rect)
 		return Capture{Image: img, ScreenRect: rect}, grabErr
+	}
+	if errors.Is(err, errSwayRegionCoverage) {
+		target := swayLayoutTarget{layout: geometry.swayLayout, outputVersion: geometry.outputVersion}
+		result, err = composeSwayCapture(ctx, target, rect, b.captureMappedFrame)
 	}
 	if err != nil {
 		return Capture{}, err

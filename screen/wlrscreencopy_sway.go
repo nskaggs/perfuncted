@@ -30,6 +30,7 @@ import (
 var errNoSwayMapping = errors.New("screen/wlr: no Sway IPC output mapping")
 var errSwayRegionCoverage = fmt.Errorf("no single active output covers the region: %w", find.ErrUnverifiedCaptureGeometry)
 var errSwayDesktopLayout = fmt.Errorf("screen/wlr: whole-desktop capture requires exactly one output or a rectangular Sway layout with a shared integer scale: %w", capability.ErrUnsupported)
+var errSwayCompositeRegion = fmt.Errorf("screen/wlr: Sway region must have complete, nonoverlapping coverage at one integer scale: %w", find.ErrUnverifiedCaptureGeometry)
 
 // Typical output snapshots fit in this buffer. Larger replies keep the same
 // protocol limit and use an exact-size buffer without growing the pool.
@@ -258,13 +259,13 @@ func (b *WlrScreencopyBackend) captureSwayDesktop(ctx context.Context) (Capture,
 	if err != nil {
 		return Capture{}, err
 	}
-	return composeSwayDesktop(ctx, target, b.captureMappedFrame)
+	return composeSwayCapture(ctx, target, image.Rectangle{}, b.captureMappedFrame)
 }
 
 // Each output contributes a separate frame. Placement is verified against
 // the same layout throughout the capture, without promising a common instant.
-func composeSwayDesktop(ctx context.Context, target swayLayoutTarget, capture func(context.Context, *wlrCaptureGeometry) (Capture, error)) (Capture, error) {
-	bounds, scale, err := swayDesktopBounds(target.layout)
+func composeSwayCapture(ctx context.Context, target swayLayoutTarget, region image.Rectangle, capture func(context.Context, *wlrCaptureGeometry) (Capture, error)) (Capture, error) {
+	bounds, scale, err := swayCompositeBounds(target.layout, region)
 	if err != nil {
 		return Capture{}, err
 	}
@@ -275,13 +276,26 @@ func composeSwayDesktop(ctx context.Context, target swayLayoutTarget, capture fu
 	composite := image.NewRGBA(imageBounds)
 	var generation uint64
 	for _, output := range target.layout {
+		outputBounds := output.desktopRect()
+		part := outputBounds.Intersect(bounds)
+		if part.Empty() {
+			continue
+		}
 		target.output = output
-		geometry := wlrCaptureGeometry{provenance: true, requested: output.desktopRect(), layoutTarget: &target}
+		// Use the full output for the pinned layout. A native region with
+		// unexpected dimensions needs a fresh connection to retry.
+		geometry := wlrCaptureGeometry{provenance: true, requested: outputBounds, layoutTarget: &target}
 		frame, err := capture(ctx, &geometry)
 		if err != nil {
 			return Capture{}, err
 		}
-		placement := output.desktopRect().Sub(bounds.Min)
+		if frame.ScreenRect != part {
+			frame, err = frame.CropDesktop(part)
+			if err != nil {
+				return Capture{}, err
+			}
+		}
+		placement := part.Sub(bounds.Min)
 		destination := image.Rectangle{Min: placement.Min.Mul(scale), Max: placement.Max.Mul(scale)}
 		if frame.Image == nil || frame.Image.Bounds().Size() != destination.Size() || (generation != 0 && generation != geometry.generation) {
 			return Capture{}, fmt.Errorf("screen/wlr: Sway desktop changed between output frames: %w", find.ErrUnverifiedCaptureGeometry)
@@ -300,36 +314,57 @@ func composeSwayDesktop(ctx context.Context, target swayLayoutTarget, capture fu
 	})
 }
 
-func swayDesktopBounds(layout []swayCaptureOutput) (image.Rectangle, int, error) {
-	if len(layout) < 2 {
-		return image.Rectangle{}, 0, errWlrSingleOutput
+func swayCompositeBounds(layout []swayCaptureOutput, region image.Rectangle) (image.Rectangle, int, error) {
+	layoutErr := errSwayCompositeRegion
+	if region == (image.Rectangle{}) {
+		if len(layout) < 2 {
+			return image.Rectangle{}, 0, errWlrSingleOutput
+		}
+		layoutErr = errSwayDesktopLayout
+		for _, output := range layout {
+			region = region.Union(output.desktopRect())
+		}
 	}
-	scale := layout[0].Scale
-	if scale < 1 || scale > maxCaptureAxis || scale != math.Trunc(scale) {
-		return image.Rectangle{}, 0, errSwayDesktopLayout
+	if !boundedRect(region) {
+		return image.Rectangle{}, 0, layoutErr
 	}
-	var bounds image.Rectangle
+	scale := swayCoverageScale(layout, region)
+	if scale == 0 || !validCaptureDimensions(uint64(region.Dx())*uint64(scale), uint64(region.Dy())*uint64(scale)) {
+		return image.Rectangle{}, 0, layoutErr
+	}
+	return region, scale, nil
+}
+
+// The region is covered exactly when the disjoint intersections add up to
+// its area. Outputs outside the region contribute neither coverage nor scale.
+func swayCoverageScale(layout []swayCaptureOutput, region image.Rectangle) int {
+	var scale float64
 	var area int64
 	for i, output := range layout {
-		rect := output.desktopRect()
-		if output.Scale != scale || !boundedRect(rect) {
-			return image.Rectangle{}, 0, errSwayDesktopLayout
+		rect := output.desktopRect().Intersect(region)
+		if rect.Empty() {
+			continue
+		}
+		if scale == 0 {
+			scale = output.Scale
+			if scale < 1 || scale > maxCaptureAxis || scale != math.Trunc(scale) {
+				return 0
+			}
+		}
+		if output.Scale != scale {
+			return 0
 		}
 		for _, previous := range layout[:i] {
 			if rect.Overlaps(previous.desktopRect()) {
-				return image.Rectangle{}, 0, errSwayDesktopLayout
+				return 0
 			}
-		}
-		bounds = bounds.Union(rect)
-		if !boundedRect(bounds) || !validCaptureDimensions(uint64(bounds.Dx())*uint64(scale), uint64(bounds.Dy())*uint64(scale)) {
-			return image.Rectangle{}, 0, errSwayDesktopLayout
 		}
 		area += int64(rect.Dx()) * int64(rect.Dy())
 	}
-	if area != int64(bounds.Dx())*int64(bounds.Dy()) {
-		return image.Rectangle{}, 0, errSwayDesktopLayout
+	if area != int64(region.Dx())*int64(region.Dy()) {
+		return 0
 	}
-	return bounds, int(scale), nil
+	return int(scale)
 }
 
 func sampleSwayOutputPoints(ctx context.Context, rect image.Rectangle, points []image.Point, initial wlrCaptureGeometry,

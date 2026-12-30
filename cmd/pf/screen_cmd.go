@@ -501,7 +501,9 @@ Output format:
 
 With --changes --json, emit metadata-only NDJSON.
 --active selects once when the watch starts.
-On Sway with multiple outputs, use --rect within one output or select a window.
+On Sway with multiple outputs, a hash-only --rect must fit within one output.
+With --changes, a region can span outputs with complete, nonoverlapping
+coverage at one integer scale. Each output is captured separately.
 Window capture uses the visible desktop crop.
 With the Screenshot portal, hash-only regions use PNG pixel coordinates.
 For portal frames, use pf screen latest --portal monitor or
@@ -881,9 +883,9 @@ use the desktop chooser with pf screen latest --portal window --once --png windo
 
 For one Sway monitor, use pf screen latest --focused-output --once --png monitor.png
 or select a specific monitor with --name instead of --focused-output.
-On Sway, --rect uses logical desktop coordinates and must fit within one output.
-Whole-desktop Sway screenshots can combine outputs that form a rectangle and
-share one integer scale. Each output is captured separately.
+On Sway, --rect uses logical desktop coordinates. Screenshots spanning
+outputs require complete, nonoverlapping coverage at the same integer scale.
+Each output is captured separately.
 
 With a window selector, --background requests target-only pixels. On X11
 this requires an already-redirected Composite pixmap. On KDE Wayland it
