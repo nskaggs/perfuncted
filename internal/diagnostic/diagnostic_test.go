@@ -2,6 +2,8 @@ package diagnostic
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"path/filepath"
@@ -16,6 +18,70 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 )
+
+func TestDesktopProbesShareOneX11DisplayCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		screenOverride    string
+		cancelDuringSetup bool
+		wantScreen        string
+	}{
+		{name: "shared", wantScreen: "x11"},
+		{name: "explicit screen backend", screenOverride: "kwin-shot2", wantScreen: "kwin-shot2"},
+		{name: "cancel during setup", cancelDuringSetup: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			var accepted atomic.Int32
+			go func() {
+				for {
+					conn, err := listener.AcceptTCP()
+					if err != nil {
+						return
+					}
+					accepted.Add(1)
+					if tc.cancelDuringSetup {
+						cancel()
+					}
+					_ = conn.Close()
+				}
+			}()
+
+			addr, ok := listener.Addr().(*net.TCPAddr)
+			if !ok {
+				t.Fatalf("expected an X11 fixture TCP address, got %v", listener.Addr())
+			}
+			display := fmt.Sprintf("127.0.0.1:%d", addr.Port-6000)
+			runtime := env.FromEnviron([]string{"DISPLAY=" + display, "PF_SCREEN_BACKEND=" + tc.screenOverride})
+			_, results, err := ProbeDesktop(ctx, runtime)
+			if tc.cancelDuringSetup {
+				if !errors.Is(err, context.Canceled) || accepted.Load() != 1 {
+					t.Fatalf("cancelled X11 setup returned error=%v connections=%d", err, accepted.Load())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for surface, wantBackend := range map[string]string{"screen": tc.wantScreen, "window": "x11"} {
+				got := results[surface]
+				if len(got) != 1 || got[0].Name != wantBackend || got[0].Available || got[0].Selected {
+					t.Errorf("%s did not report unavailable backend %q: %+v", surface, wantBackend, got)
+				}
+			}
+			// Screen and window share a setup attempt. Input separately probes XTEST.
+			if count := accepted.Load(); count != 2 {
+				t.Fatalf("desktop diagnostics opened %d X11 connections, want two", count)
+			}
+		})
+	}
+}
 
 func TestDesktopProbesReuseOneWaylandRegistryConnection(t *testing.T) {
 	path := testutil.ShortSocketPath(t, "diag-wl")

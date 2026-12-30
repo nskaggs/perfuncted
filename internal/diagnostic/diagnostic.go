@@ -14,6 +14,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/probe"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
+	"github.com/nskaggs/perfuncted/v2/internal/x11"
 	"github.com/nskaggs/perfuncted/v2/output"
 	"github.com/nskaggs/perfuncted/v2/screen"
 	"github.com/nskaggs/perfuncted/v2/window"
@@ -31,13 +32,27 @@ func ProbeDesktop(ctx context.Context, rt env.Runtime) (compositor.Session, map[
 	if err != nil {
 		return kind, results, err
 	}
+	screenProbe, windowProbe := screen.ProbeRuntimeContext, window.ProbeRuntimeContext
+	if display := kind.DirectX11Display(rt); display != "" {
+		// These probes run serially and require the same authenticated root check.
+		var shared []probe.Result
+		windowProbe = func(ctx context.Context, _ env.Runtime) []probe.Result {
+			if shared == nil {
+				shared = []probe.Result{x11.ProbeDisplay(ctx, display)}
+			}
+			return shared
+		}
+		if rt.Get("PF_SCREEN_BACKEND") == "" {
+			screenProbe = windowProbe
+		}
+	}
 	surfaces := []struct {
 		name string
 		run  func(context.Context, env.Runtime) []probe.Result
 	}{
-		{"screen", screen.ProbeRuntimeContext},
+		{"screen", screenProbe},
 		{"input", input.ProbeRuntimeContext},
-		{"window", window.ProbeRuntimeContext},
+		{"window", windowProbe},
 		{"output", output.ProbeRuntimeContext},
 	}
 	environment := rt.EnvList()

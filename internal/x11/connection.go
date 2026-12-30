@@ -2,6 +2,7 @@ package x11
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/probe"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/composite"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/randr"
@@ -110,6 +112,26 @@ func OpenInlineWithSetup(ctx context.Context, displayName string, setup func(*Xg
 // OpenInlineRootWithSetup opens a private connection for clients needing only root geometry.
 func OpenInlineRootWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error) (*XgbConnection, error) {
 	return openWithSetup(ctx, displayName, setup, xgb.InlineRootBackend)
+}
+
+// ProbeDisplay verifies that the selected X11 display is reachable and has a root window.
+func ProbeDisplay(ctx context.Context, display string) probe.Result {
+	result := probe.Result{Name: "x11"}
+	conn, err := OpenInlineRootWithSetup(ctx, display, func(conn *XgbConnection) error {
+		if _, ok := conn.DefaultRootGeometry(); !ok {
+			return errors.New("missing default screen")
+		}
+		return nil
+	})
+	if err != nil {
+		result.Reason = err.Error()
+		return result
+	}
+	conn.Close()
+	result.Available = true
+	result.Selected = true
+	result.Reason = "X11 display connected"
+	return result
 }
 
 func openWithSetup(ctx context.Context, displayName string, setup func(*XgbConnection) error, mode xgb.BackendMode) (*XgbConnection, error) {

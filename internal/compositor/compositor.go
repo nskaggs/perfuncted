@@ -46,6 +46,14 @@ func (s Session) String() string {
 	}
 }
 
+// DirectX11Display returns the display used without a Wayland backend fallback.
+func (s Session) DirectX11Display(rt env.Runtime) string {
+	if s == X11 || rt.SocketPath() == "" {
+		return rt.Display()
+	}
+	return ""
+}
+
 // DetectRuntime identifies the compositor represented by rt.
 func DetectRuntime(rt env.Runtime) Session {
 	found, _ := DetectRuntimeContext(context.Background(), rt)

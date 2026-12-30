@@ -18,6 +18,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/probe"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
+	"github.com/nskaggs/perfuncted/v2/internal/x11"
 )
 
 // Screenshotter captures a rectangular region of the screen.
@@ -274,6 +275,7 @@ func ProbeRuntime(rt env.Runtime) []probe.Result {
 
 // ProbeRuntimeContext bounds availability checks by ctx.
 func ProbeRuntimeContext(ctx context.Context, rt env.Runtime) []probe.Result {
+	ctx = contextutil.Default(ctx)
 	kind, registry, err := compositor.InspectRuntimeContext(ctx, rt)
 	if registry != nil {
 		defer registry.Close()
@@ -286,6 +288,9 @@ func ProbeRuntimeContext(ctx context.Context, rt env.Runtime) []probe.Result {
 			return probe.SelectBest([]probe.Result{checkKWinShot(ctx, rt, kind)})
 		}
 		return []probe.Result{{Name: selected, Reason: "unsupported explicit backend"}}
+	}
+	if display := kind.DirectX11Display(rt); display != "" {
+		return []probe.Result{x11.ProbeDisplay(ctx, display)}
 	}
 	globals := wl.ListGlobalsContext(ctx, rt.SocketPath())
 

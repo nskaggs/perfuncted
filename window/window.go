@@ -16,6 +16,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
 	"github.com/nskaggs/perfuncted/v2/internal/probe"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
+	"github.com/nskaggs/perfuncted/v2/internal/x11"
 )
 
 // ErrNotSupported is returned when the backend cannot perform an operation.
@@ -356,12 +357,16 @@ func ProbeRuntime(rt env.Runtime) []probe.Result {
 
 // ProbeRuntimeContext bounds availability checks by ctx.
 func ProbeRuntimeContext(ctx context.Context, rt env.Runtime) []probe.Result {
+	ctx = contextutil.Default(ctx)
 	kind, registry, err := compositor.InspectRuntimeContext(ctx, rt)
 	if registry != nil {
 		defer registry.Close()
 	}
 	if err != nil {
 		return nil
+	}
+	if display := kind.DirectX11Display(rt); display != "" {
+		return []probe.Result{x11.ProbeDisplay(ctx, display)}
 	}
 	globals := wl.ListGlobalsContext(ctx, rt.SocketPath())
 

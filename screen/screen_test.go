@@ -313,6 +313,17 @@ func TestProbeRuntime_NoSessionReportsBackends(t *testing.T) {
 	}
 }
 
+func TestProbeRuntimeUnreachableX11Display(t *testing.T) {
+	rt := env.FromEnviron([]string{"DISPLAY=invalid-display-name"})
+	results := ProbeRuntime(rt)
+	for _, result := range results {
+		if result.Name == "x11" && !result.Available && !result.Selected && strings.Contains(result.Reason, "connect to display") {
+			return
+		}
+	}
+	t.Fatalf("expected unavailable X11 screen probe, got %+v", results)
+}
+
 func TestOpenRuntimeContextX11ConnectionFailureReturnsNilScreenshotter(t *testing.T) {
 	rt := env.FromEnviron([]string{"DISPLAY=invalid-display-name"})
 	capture, err := OpenRuntimeContext(context.Background(), rt)

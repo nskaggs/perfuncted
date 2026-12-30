@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/internal/probe"
 	"github.com/nskaggs/perfuncted/v2/output"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
@@ -54,6 +55,7 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 		}
 		var report struct {
 			Compositor   string
+			Probes       map[string][]probe.Result
 			Capabilities map[string]struct {
 				Supported  bool
 				Operations []string
@@ -70,8 +72,17 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 		if !slices.Contains(report.Capabilities["input"].Operations, "type-literal") {
 			t.Errorf("input on %s omits literal typing: %+v", s.mode, report.Capabilities["input"])
 		}
-		if (s.mode == displayHeadlessX11 || s.mode == displayNestedX11) && strings.Contains(strings.ToLower(report.Compositor), "wayland") {
-			t.Fatalf("X11 reported as %s", report.Compositor)
+		if s.mode == displayHeadlessX11 || s.mode == displayNestedX11 {
+			if strings.Contains(strings.ToLower(report.Compositor), "wayland") {
+				t.Fatalf("X11 reported as %s", report.Compositor)
+			}
+			for _, surface := range []string{"screen", "window"} {
+				if got := report.Probes[surface]; !slices.ContainsFunc(got, func(result probe.Result) bool {
+					return result.Name == "x11" && result.Available && result.Selected
+				}) {
+					t.Errorf("X11 %s probe did not select the working backend: %+v", surface, got)
+				}
+			}
 		}
 		plain := run("", "info")
 		for _, name := range []string{"Environment", "Capabilities", "input", "screen"} {
