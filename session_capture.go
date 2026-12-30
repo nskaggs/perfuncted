@@ -25,6 +25,11 @@ func (s *screenState) CaptureWindow(ctx context.Context, target *windowState) (s
 	if err := s.validateWindowCaptureTarget(ctx, target, "capture window"); err != nil {
 		return screen.WindowCapture{}, err
 	}
+	if _, portal := s.backend().(*screen.PortalDBusBackend); portal {
+		// Screenshot portal responses carry a PNG URI without the desktop
+		// origin or scale needed to map the window manager's bounds.
+		return screen.WindowCapture{}, fmt.Errorf("perfuncted: Screenshot portal pixels lack a managed-window coordinate mapping; select a window in the ScreenCast portal: %w", ErrUnsupported)
+	}
 
 	before, err := readWindowCaptureTarget(ctx, target, target.CachedInfo(), "capture window")
 	if err != nil {

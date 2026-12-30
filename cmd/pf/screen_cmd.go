@@ -869,6 +869,9 @@ PID selection fails if that process owns multiple windows. Window selectors
 cannot be combined with --rect. Window capture uses the window manager's
 reported bounds to crop the visible desktop composite, so overlapping windows
 may appear. Minimized, clipped, or geometry-unknown targets are rejected.
+The Screenshot portal supplies image pixels without a window mapping. On
+that backend, --rect uses coordinates in the portal image. For a window,
+use the desktop chooser with pf screen latest --portal window --once --png window.png.
 
 For one Sway monitor, use pf screen latest --focused-output --once --png monitor.png
 or select a specific monitor with --name instead of --focused-output.

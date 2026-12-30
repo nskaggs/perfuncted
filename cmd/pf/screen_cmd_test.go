@@ -1085,6 +1085,44 @@ func TestScreenGrabWindowWritesPNGAndSeparateMetadata(t *testing.T) {
 	}
 }
 
+func TestScreenGrabPortalWindowPreservesExistingFiles(t *testing.T) {
+	dir := t.TempDir()
+	imagePath := filepath.Join(dir, "window.png")
+	metadataPath := filepath.Join(dir, "window.json")
+	const original = "previous capture"
+	for _, path := range []string{imagePath, metadataPath} {
+		if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	info := window.Info{NativeID: "editor", Title: "Editor", Backend: "kwin", X: 1040, Y: 220, W: 280, H: 160}
+	windows := &pftest.Manager{Lists: [][]window.Info{{info}}}
+	command := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
+		// An unconnected backend would return a connection error if the
+		// command tried to capture before checking coordinate compatibility.
+		return pftest.New(&screen.PortalDBusBackend{}, nil, windows, nil), nil
+	})
+	command.SilenceErrors = true
+	command.SilenceUsage = true
+	command.SetArgs([]string{"screenshot", "--id", "editor", "--out", imagePath, "--metadata", metadataPath})
+	var stdout, stderr bytes.Buffer
+	command.SetOut(&stdout)
+	command.SetErr(&stderr)
+	err := command.ExecuteContext(t.Context())
+	if !errors.Is(err, perfuncted.ErrUnsupported) || !strings.Contains(err.Error(), "ScreenCast portal") {
+		t.Fatalf("expected a window mapping error with a chooser hint, got %v", err)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("unexpected success output: %q", stdout.String())
+	}
+	for _, path := range []string{imagePath, metadataPath} {
+		content, err := os.ReadFile(path)
+		if err != nil || string(content) != original {
+			t.Fatalf("%s changed: %q, %v", path, content, err)
+		}
+	}
+}
+
 func TestScreenGrabWindowRejectsAmbiguityAndSelectorConflictsBeforeCapture(t *testing.T) {
 	for _, tc := range []struct {
 		name string
