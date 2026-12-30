@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/accessibility"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/sessionaccessibility"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
@@ -2589,6 +2590,87 @@ func (m *accessibilityWindowManager) IterateWindows(context.Context) iter.Seq2[w
 }
 func (m *accessibilityWindowManager) ActiveTitle(context.Context) (string, error) { return "", nil }
 func (m *accessibilityWindowManager) Close() error                                { return nil }
+
+type activeWindowCorrelationBackend struct {
+	*bundleAccessibilityFake
+	match func(accessibility.WindowTarget) accessibility.NodeID
+}
+
+func (b *activeWindowCorrelationBackend) ResolveWindow(ctx context.Context, target accessibility.WindowTarget) (accessibility.WindowScope, error) {
+	root := b.match(target)
+	if verify := contextutil.WindowCorrelationVerifier(ctx); verify != nil {
+		if err := verify(ctx); err != nil {
+			return accessibility.WindowScope{}, err
+		}
+	}
+	return accessibility.WindowScope{WindowID: target.ID, Root: root}, nil
+}
+
+func (b *activeWindowCorrelationBackend) ResolveWindowFresh(ctx context.Context, target accessibility.WindowTarget) (accessibility.WindowScope, error) {
+	return b.ResolveWindow(ctx, target)
+}
+
+func TestAccessibilityWindowRootConfirmsActiveTieAgainstCurrentWindow(t *testing.T) {
+	first := window.Info{NativeID: "first", Title: "File Picker", PID: 42, Active: true}
+	second := window.Info{NativeID: "second", Title: first.Title, PID: first.PID}
+	for _, tc := range []struct {
+		name       string
+		duplicate  bool
+		moveFocus  bool
+		otherTitle string
+	}{
+		{name: "one managed dialog remains active"},
+		{name: "focus moves while AT-SPI reads", duplicate: true, moveFocus: true},
+		{name: "another same-title managed dialog remains", duplicate: true},
+		{name: "provider reports another dialog active despite its different native title", duplicate: true, otherTitle: "File Picker — Editor"},
+		{name: "managed dialog loses focus", moveFocus: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := &accessibilityWindowManager{windows: []window.Info{first}}
+			if tc.duplicate {
+				manager.windows = append(manager.windows, second)
+				if tc.otherTitle != "" {
+					manager.windows[1].Title = tc.otherTitle
+				}
+			}
+			root := accessibility.NodeID{BusName: "org.test", ObjectPath: "/first", Generation: 1}
+			backend := &activeWindowCorrelationBackend{
+				bundleAccessibilityFake: &bundleAccessibilityFake{},
+				match: func(target accessibility.WindowTarget) accessibility.NodeID {
+					if target.ID != first.NativeID || !target.Active {
+						t.Fatalf("unexpected initial compositor sample: %+v", target)
+					}
+					if tc.moveFocus {
+						manager.windows[0].Active = false
+						if tc.duplicate {
+							manager.windows[1].Active = true
+						}
+					}
+					if tc.moveFocus || tc.otherTitle != "" {
+						return accessibility.NodeID{BusName: root.BusName, ObjectPath: "/second", Generation: root.Generation}
+					}
+					return root
+				},
+			}
+			session := newSessionForTesting(nil, nil, manager, nil, nil, backend)
+			defer session.Close()
+			for _, resolve := range []func(context.Context, string) (accessibility.WindowScope, error){session.accessibility.WindowRoot, session.accessibility.WindowRootFresh} {
+				manager.windows[0].Active = true
+				if tc.duplicate {
+					manager.windows[1].Active = false
+				}
+				scope, err := resolve(t.Context(), first.NativeID)
+				if tc.duplicate || tc.moveFocus {
+					if !errors.Is(err, accessibility.ErrAmbiguous) || scope.Root != (accessibility.NodeID{}) {
+						t.Fatalf("unverified managed dialog exposed a scope: %+v, %v", scope, err)
+					}
+				} else if err != nil || scope.Root != root {
+					t.Fatalf("active managed dialog did not resolve: %+v, %v", scope, err)
+				}
+			}
+		})
+	}
+}
 
 func TestAccessibilityBundleCorrelatesApplicationWithWindow(t *testing.T) {
 	manager := &accessibilityWindowManager{windows: []window.Info{{NativeID: "window-1", Title: "Firefox", PID: 77}}}

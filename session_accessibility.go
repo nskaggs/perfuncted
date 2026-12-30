@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2/accessibility"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/sessionaccessibility"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
 	"github.com/nskaggs/perfuncted/v2/window"
@@ -83,7 +84,7 @@ func (b *accessibilityState) windowRoot(ctx context.Context, windowID string, fr
 	if err != nil {
 		return accessibility.WindowScope{}, err
 	}
-	return b.accessibilityWindow(ctx, windowTargetFor(selected, 0), fresh)
+	return b.correlateManagedWindow(ctx, selected, 0, fresh)
 }
 
 // FindApplication selects a single application by accessible name, PID, or
@@ -111,7 +112,7 @@ func (b *accessibilityState) findApplication(ctx context.Context, filter accessi
 		if filter.PID != 0 && selectedInfo.PID != 0 && filter.PID != selectedInfo.PID {
 			return accessibility.Application{}, b.operationError("find-application", accessibility.ErrNotFound)
 		}
-		scope, err := b.accessibilityWindow(ctx, windowTargetFor(selectedWindow, filter.PID), fresh)
+		scope, err := b.correlateManagedWindow(ctx, selectedWindow, filter.PID, fresh)
 		if err != nil {
 			return accessibility.Application{}, b.operationError("find-application", err)
 		}
@@ -201,6 +202,29 @@ func (a accessibilityOperationAdmission) OperationError(op string, err error) er
 func (a accessibilityOperationAdmission) IsClosed() bool {
 	return a.state.session != nil && a.state.session.isClosed()
 }
+func (b *accessibilityState) correlateManagedWindow(ctx context.Context, selected *windowState, pidHint int32, fresh bool) (accessibility.WindowScope, error) {
+	target := windowTargetFor(selected, pidHint)
+	if target.Active && target.PID != 0 && strings.TrimSpace(target.Title) != "" {
+		ctx = contextutil.WithWindowCorrelationVerifier(ctx, func(checkCtx context.Context) error {
+			// AT-SPI titles can differ from compositor titles. A second window
+			// in this process could be the active provider object even if its
+			// native title differs from the requested window.
+			matches, err := b.session.windows.List(checkCtx, window.Match{PID: &target.PID})
+			if err != nil {
+				return err
+			}
+			if len(matches) != 1 || matches[0].ID() != selected.ID() {
+				return accessibility.ErrAmbiguous
+			}
+			if info := matches[0].CachedInfo(); !info.Active || info.Title != target.Title {
+				return accessibility.ErrAmbiguous
+			}
+			return nil
+		})
+	}
+	return b.accessibilityWindow(ctx, target, fresh)
+}
+
 func (b *accessibilityState) accessibilityWindow(ctx context.Context, target accessibility.WindowTarget, fresh bool) (accessibility.WindowScope, error) {
 	if b == nil {
 		return accessibility.WindowScope{}, ErrNilSession

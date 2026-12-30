@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 )
 
 // Fresh window correlation is a snapshot transaction: provider changes that
@@ -764,6 +766,68 @@ func TestWindowCandidateCorrelationUsesIndependentEvidence(t *testing.T) {
 	}
 	if windowCandidateScore(other, target) != 0 {
 		t.Fatalf("non-overlapping/title-mismatched window scored as a match: %d", windowCandidateScore(other, target))
+	}
+}
+
+func TestWindowResolutionRequiresCurrentActiveStateToBreakTies(t *testing.T) {
+	const showing = (1 << 25) | (1 << 30)
+	const active = showing | (1 << 1)
+	for _, tc := range []struct {
+		name         string
+		firstState   uint32
+		secondFailed bool
+		inactive     bool
+		hintOnly     bool
+		withoutCheck bool
+		checkError   error
+		wantChecks   int
+	}{
+		{name: "active moved to second window", firstState: showing, wantChecks: 1},
+		{name: "both claim to be active", firstState: active},
+		{name: "unavailable live state", firstState: showing, secondFailed: true},
+		{name: "managed target is inactive", firstState: showing, inactive: true},
+		{name: "compositor PID unavailable", firstState: showing, hintOnly: true},
+		{name: "compositor confirmation unavailable", firstState: showing, withoutCheck: true},
+		{name: "compositor no longer confirms active window", firstState: showing, checkError: ErrAmbiguous, wantChecks: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			second := &syntheticATSPINode{name: "Editor", role: 16, states: []uint32{active}}
+			if tc.secondFailed {
+				second.stateFailure = "window state unavailable"
+			}
+			backend, firstID, target := newSyntheticATSPIBackendWithFrameSetup(t, false, func(_, first *syntheticATSPINode) {
+				first.name = "Editor"
+				first.role = 16
+				first.states = []uint32{tc.firstState}
+			}, second)
+			target.Active = !tc.inactive
+			if tc.hintOnly {
+				target.PIDHint, target.PID = target.PID, 0
+			}
+			secondID := backend.refID(objectRef{BusName: firstID.BusName, ObjectPath: dbus.ObjectPath(firstID.ObjectPath + "_1")})
+			// Neither cache item has observed the live switch to the second dialog.
+			backend.cacheItems.put(firstID, cacheItem{Name: "Editor", Role: 16, States: []uint32{active}})
+			backend.cacheItems.put(secondID, cacheItem{Name: "Editor", Role: 16, States: []uint32{showing}})
+			ctx := context.Background()
+			checks := 0
+			if !tc.withoutCheck {
+				ctx = contextutil.WithWindowCorrelationVerifier(ctx, func(context.Context) error {
+					checks++
+					return tc.checkError
+				})
+			}
+			scope, err := backend.ResolveWindow(ctx, target)
+			if checks != tc.wantChecks {
+				t.Fatalf("compositor checks = %d, want %d", checks, tc.wantChecks)
+			}
+			if tc.wantChecks == 1 && tc.checkError == nil {
+				if err != nil || scope.Root != secondID {
+					t.Fatalf("wrong live window root: %+v, err=%v, want %v", scope, err, secondID)
+				}
+			} else if !errors.Is(err, ErrAmbiguous) || scope.Root != (NodeID{}) || len(scope.Candidates) != 2 {
+				t.Fatalf("unsafe active tie-break: scope=%+v err=%v", scope, err)
+			}
+		})
 	}
 }
 

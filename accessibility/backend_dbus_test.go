@@ -3371,7 +3371,7 @@ func newSyntheticATSPIBackend(t *testing.T, protected bool) (*dbusBackend, NodeI
 	return newSyntheticATSPIBackendWithFrameSetup(t, protected, nil)
 }
 
-func newSyntheticATSPIBackendWithFrameSetup(t *testing.T, protected bool, setup func(*syntheticATSPINode, *syntheticATSPINode)) (*dbusBackend, NodeID, WindowTarget) {
+func newSyntheticATSPIBackendWithFrameSetup(t *testing.T, protected bool, setup func(*syntheticATSPINode, *syntheticATSPINode), siblings ...*syntheticATSPINode) (*dbusBackend, NodeID, WindowTarget) {
 	t.Helper()
 	address := startTestDBus(t)
 	ctx := context.Background()
@@ -3405,12 +3405,20 @@ func newSyntheticATSPIBackendWithFrameSetup(t *testing.T, protected bool, setup 
 	if setup != nil {
 		setup(root, frame)
 	}
-	for _, item := range []struct {
+	type exportNode struct {
 		path dbus.ObjectPath
 		node *syntheticATSPINode
-	}{
-		{desktopPath, root}, {appPath, app}, {framePath, frame},
-	} {
+	}
+	nodes := append(make([]exportNode, 0, 3+len(siblings)),
+		exportNode{desktopPath, root}, exportNode{appPath, app}, exportNode{framePath, frame},
+	)
+	for i, sibling := range siblings {
+		path := dbus.ObjectPath(string(framePath) + "_" + strconv.Itoa(i+1))
+		sibling.application = appRef
+		app.children = append(app.children, objectRef{BusName: registryName, ObjectPath: path})
+		nodes = append(nodes, exportNode{path, sibling})
+	}
+	for _, item := range nodes {
 		if err := service.Export(item.node, item.path, accessibleIface); err != nil {
 			t.Fatal(err)
 		}

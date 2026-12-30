@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -94,6 +95,31 @@ func (b *dbusBackend) resolveWindow(ctx context.Context, target WindowTarget, fr
 		return WindowScope{WindowID: target.ID, Title: target.Title}, &MatchError{Operation: "window correlation", Err: ErrNotFound}
 	}
 	selected, bestCandidates, ambiguous := chooseWindowCandidate(candidates)
+	verifiedActive := false
+	if verify := contextutil.WindowCorrelationVerifier(ctx); ambiguous && verify != nil && target.Active && target.PID != 0 {
+		if fresh {
+			if active := chooseActiveWindowCandidate(candidates, bestCandidates); active != nil && verify(ctx) == nil {
+				if err := b.generationError(expectedGeneration); err != nil {
+					return WindowScope{}, err
+				}
+				if err := b.windowResolutionChangesError(expectedObservation, desktop, apps, observedCandidates); err != nil {
+					return WindowScope{}, err
+				}
+				selected, bestCandidates, ambiguous = active, []Candidate{candidateFromNode(*active)}, false
+				verifiedActive = true
+			}
+			if err := ctx.Err(); err != nil {
+				return WindowScope{}, err
+			}
+		} else {
+			// Cached AT-SPI state may still describe the previously active
+			// window. Recheck the tie with current provider identity and state.
+			scope, err := b.ResolveWindowFresh(ctx, target)
+			if err == nil || errors.Is(err, ErrAmbiguous) || ctx.Err() != nil {
+				return scope, err
+			}
+		}
+	}
 	if ambiguous {
 		return WindowScope{WindowID: target.ID, Title: target.Title, Candidates: bestCandidates}, &MatchError{Operation: "window correlation", Err: ErrAmbiguous, Candidates: bestCandidates}
 	}
@@ -112,6 +138,9 @@ func (b *dbusBackend) resolveWindow(ctx context.Context, target WindowTarget, fr
 	}
 	if (target.Active || target.Focused) && selected.Focused {
 		evidence = append(evidence, "active state")
+	}
+	if verifiedActive {
+		evidence = append(evidence, "AT-SPI active window")
 	}
 	var selectedApp Application
 	for _, candidate := range candidates {
@@ -409,6 +438,28 @@ func chooseWindowCandidate(candidates []windowCandidate) (*Node, []Candidate, bo
 		return nil, bestCandidates, true
 	}
 	return selected, bestCandidates, false
+}
+
+func chooseActiveWindowCandidate(candidates []windowCandidate, tied []Candidate) *Node {
+	// A toolkit can focus a descendant without setting FOCUSED on its window.
+	// ACTIVE can distinguish showing top-level windows that otherwise tie.
+	var active NodeID
+	for _, candidate := range tied {
+		if candidate.Showing && slices.Contains(candidate.States, "active") {
+			if active.valid() {
+				return nil
+			}
+			active = candidate.ID
+		}
+	}
+	if active.valid() {
+		for i := range candidates {
+			if candidates[i].node.ID == active {
+				return &candidates[i].node
+			}
+		}
+	}
+	return nil
 }
 
 func isWindowRole(role string) bool {

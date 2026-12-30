@@ -288,6 +288,19 @@ func WithKeyboardDispatchGuard(ctx context.Context, guard func(context.Context) 
 	return context.WithValue(ctx, keyboardDispatchGuardKey{}, guard)
 }
 
+type windowCorrelationVerifierKey struct{}
+
+// WithWindowCorrelationVerifier allows a fresh AT-SPI focus tie to be checked
+// against the managed window before it becomes a usable scope.
+func WithWindowCorrelationVerifier(ctx context.Context, verify func(context.Context) error) context.Context {
+	return context.WithValue(ctx, windowCorrelationVerifierKey{}, verify)
+}
+
+func WindowCorrelationVerifier(ctx context.Context) func(context.Context) error {
+	verify, _ := ctx.Value(windowCorrelationVerifierKey{}).(func(context.Context) error)
+	return verify
+}
+
 type keyboardRecipientKey struct{}
 type keyboardAttemptKey struct{}
 
