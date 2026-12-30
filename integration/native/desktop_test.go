@@ -257,6 +257,9 @@ func isolated(t *testing.T) {
 	if desktop == "GNOME" || desktop == "KDE" {
 		wait(t, "decoy keyboard focus", func() bool { return keyboardEnter.MatchString(read(b)) })
 	}
+	if desktop == "GNOME" {
+		t.Run("imageClipboard", func(t *testing.T) { certifyGnomeImageClipboard(t, pf) })
+	}
 	cli("clipboard", "set", "pf-clipboard")
 	if got := strings.TrimSpace(cli("clipboard", "get")); got != "pf-clipboard" {
 		t.Fatalf("clipboard %q", got)
@@ -386,6 +389,53 @@ func isolated(t *testing.T) {
 		certifyGnomeKeyboardPreservesHold(t, a, b)
 	}
 	t.Logf("%s target %q, %v", desktop, marker, events)
+}
+
+func certifyGnomeImageClipboard(t *testing.T, pf string) {
+	t.Helper()
+	for _, tool := range []string{"wl-copy", "wl-paste"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is required to offer and verify the image selection", tool)
+		}
+	}
+	var original bytes.Buffer
+	if err := png.Encode(&original, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	owner := exec.CommandContext(ctx, "wl-copy", "--foreground", "--type", "image/png")
+	owner.Stdin = bytes.NewReader(original.Bytes())
+	var stderr bytes.Buffer
+	owner.Stderr = &stderr
+	if err := owner.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		_ = owner.Wait()
+		if t.Failed() {
+			t.Logf("image selection owner: %s", stderr.String())
+		}
+	}()
+	readImage := func() ([]byte, error) {
+		return exec.CommandContext(ctx, "wl-paste", "--type", "image/png").Output()
+	}
+	wait(t, "PNG clipboard offer", func() bool {
+		image, err := readImage()
+		return err == nil && bytes.Equal(image, original.Bytes())
+	})
+	reject(t, pf, "Could not read selection as text", "clipboard", "get")
+	path := filepath.Join(t.TempDir(), "café.txt")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The active receiver is enough to reach clipboard staging. Refusal must
+	// happen before any keyboard input or clipboard replacement.
+	reject(t, pf, "read previous clipboard", "input", "select-file", "--active", path)
+	if image, err := readImage(); err != nil || !bytes.Equal(image, original.Bytes()) {
+		t.Fatalf("image selection changed after rejected file selection: %v", err)
+	}
 }
 
 func certifyNativeCaptureMapping(t *testing.T, pf, desktop string) {

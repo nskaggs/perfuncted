@@ -887,8 +887,8 @@ func TestExtensionVersionNeedsUpdateIsMonotonic(t *testing.T) {
 	}{
 		{name: "older", running: "0", bundled: ExtensionVersion, want: true},
 		{name: "same", running: ExtensionVersion, bundled: ExtensionVersion, want: false},
-		{name: "previous", running: "2", bundled: ExtensionVersion, want: true},
-		{name: "newer", running: "4", bundled: ExtensionVersion, want: false},
+		{name: "previous", running: "3", bundled: ExtensionVersion, want: true},
+		{name: "newer", running: "5", bundled: ExtensionVersion, want: false},
 		{name: "empty", running: "", bundled: ExtensionVersion, want: false},
 		{name: "development", running: "dev", bundled: ExtensionVersion, want: false},
 		{name: "invalid bundled", running: "0", bundled: "dev", want: false},
