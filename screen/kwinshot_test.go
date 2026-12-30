@@ -47,9 +47,10 @@ func TestKWinRejectsNonzeroEmptyCaptureRegionsWithoutDispatch(t *testing.T) {
 }
 
 type syntheticKWinPipeServer struct {
-	mu       sync.Mutex
-	captures []string
-	fail     bool
+	mu             sync.Mutex
+	captures       []string
+	fail           bool
+	workspaceError *dbus.Error
 }
 
 func (p *syntheticKWinPipeServer) CaptureArea(x, y int32, w, h uint32, _ map[string]dbus.Variant, fd dbus.UnixFD) (map[string]dbus.Variant, *dbus.Error) {
@@ -66,7 +67,12 @@ func (p *syntheticKWinPipeServer) CaptureWorkspace(options map[string]dbus.Varia
 	p.mu.Lock()
 	p.captures = append(p.captures, fmt.Sprintf("workspace:native=%v", options["native-resolution"].Value()))
 	fail := p.fail
+	reply := p.workspaceError
 	p.mu.Unlock()
+	if reply != nil {
+		_ = os.NewFile(uintptr(fd), "synthetic-kwin-pipe").Close()
+		return nil, reply
+	}
 	if fail {
 		return nil, dbus.MakeFailedError(errors.New("synthetic KWin screenshot permission denied"))
 	}

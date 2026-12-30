@@ -242,10 +242,7 @@ func finishKWinShotBackend(ctx context.Context, addr, socket string, grabRequest
 	// The probe uses the same native workspace method as CaptureArea. Keep
 	// just one decoded pixel on the raw path while validating the whole reply.
 	if _, err := b.Grab(ctx, image.Rect(0, 0, 1, 1)); err != nil {
-		return nil, errors.Join(
-			fmt.Errorf("screen/kwin: authorization check failed: %w", err),
-			conn.Close(),
-		)
+		return nil, errors.Join(err, conn.Close())
 	}
 	return b, nil
 }
@@ -582,8 +579,6 @@ func (t *kwinDBusTransport) CaptureWindow(ctx context.Context, id string, frame 
 	var reply dbus.Error
 	if errors.As(err, &reply) {
 		switch reply.Name {
-		case kwinShotIface + ".Error.NoAuthorized", "org.freedesktop.DBus.Error.AccessDenied":
-			return nil, errors.Join(os.ErrPermission, err)
 		case kwinShotIface + ".Error.InvalidWindow":
 			return nil, errors.Join(ErrWindowCaptureUnmapped, err)
 		case "org.freedesktop.DBus.Error.UnknownMethod", "org.freedesktop.DBus.Error.NameHasNoOwner", "org.freedesktop.DBus.Error.ServiceUnknown":
@@ -643,6 +638,11 @@ func (t *kwinDBusTransport) capturePipe(ctx context.Context, obj dbus.BusObject,
 	closeErr := w.Close()
 
 	if call.Err != nil {
+		var reply dbus.Error
+		if errors.As(call.Err, &reply) &&
+			(reply.Name == kwinShotIface+".Error.NoAuthorized" || reply.Name == "org.freedesktop.DBus.Error.AccessDenied") {
+			return nil, errors.Join(fmt.Errorf("screen/kwin: %s: %w: %w", method, os.ErrPermission, call.Err), closeErr)
+		}
 		return nil, errors.Join(fmt.Errorf("screen/kwin: %s: %w", method, call.Err), closeErr)
 	}
 	if closeErr != nil {

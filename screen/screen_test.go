@@ -1783,6 +1783,41 @@ func TestScreenKWinProbeVerifiesRealPrivateServiceAuthorization(t *testing.T) {
 	}
 }
 
+func TestScreenKWinProbeDistinguishesPermissionDenialFromCaptureFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		reply      string
+		message    string
+		permission bool
+	}{
+		{name: "KWin denial", reply: kwinShotIface + ".Error.NoAuthorized", message: "The process is not authorized to take a screenshot", permission: true},
+		{name: "D-Bus denial", reply: "org.freedesktop.DBus.Error.AccessDenied", message: "blocked by bus policy", permission: true},
+		{name: "KWin canceled capture", reply: kwinShotIface + ".Error.Cancelled", message: "Screenshot got cancelled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			address, provider := startSyntheticKWinBus(t, true)
+			provider.mu.Lock()
+			provider.workspaceError = dbus.NewError(tc.reply, []any{tc.message})
+			provider.mu.Unlock()
+			backend, err := NewKWinShotBackendForBusContext(t.Context(), address)
+			if backend != nil {
+				_ = backend.Close()
+				t.Fatal("failed workspace capture opened a backend")
+			}
+			var reply dbus.Error
+			if !errors.As(err, &reply) || reply.Name != tc.reply || errors.Is(err, os.ErrPermission) != tc.permission {
+				t.Fatalf("constructor error = %v; want D-Bus error %q with permission classification %t", err, tc.reply, tc.permission)
+			}
+			rt := env.FromEnviron([]string{"DBUS_SESSION_BUS_ADDRESS=" + address})
+			got := checkKWinShot(t.Context(), rt, compositor.KDE)
+			if got.Available || !strings.Contains(got.Reason, "CaptureWorkspace") || !strings.Contains(got.Reason, tc.message) ||
+				strings.Contains(got.Reason, "permission denied") != tc.permission || strings.Contains(got.Reason, "authorization check failed") {
+				t.Fatalf("native screenshot probe reported %+v", got)
+			}
+		})
+	}
+}
+
 type resolutionCancelScreenshotter struct {
 	img    image.Image
 	cancel context.CancelFunc
