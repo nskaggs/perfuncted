@@ -11,6 +11,10 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 )
 
+// WatchCoordinateSpaceKWinWorkspacePixels identifies physical KWin ScreenShot2
+// workspace image coordinates used by explicit region watches.
+const WatchCoordinateSpaceKWinWorkspacePixels = "kwin-workspace-pixels"
+
 // ChangeFrame describes one reconstructable observation. Full frames have no
 // base; deltas refer to the previous delivered frame. Pixel crops, when
 // requested, are independently owned by the consumer.
@@ -27,6 +31,9 @@ type ChangeFrame struct {
 	Pixels          []image.Image      `json:"-"`
 	StreamID        string             `json:"stream_id,omitempty"`
 	Provenance      *CaptureProvenance `json:"provenance,omitempty"`
+	// CoordinateSpace identifies ScreenRect and DirtyRects when they use
+	// backend image coordinates without a verified desktop mapping.
+	CoordinateSpace string `json:"coordinate_space,omitempty"`
 }
 
 // MappingAfter returns the recorded mapping for a full frame or a delta
@@ -155,6 +162,7 @@ func changeFrame(previous, current Capture, id, version uint64, includePixels, b
 	mapping, mapped := current.Provenance()
 	before, mappedBefore := previous.Provenance()
 	geometryChanged := id == 0 || current.ScreenRect != previous.ScreenRect || bounds != previous.Image.Bounds() ||
+		current.coordinateSpace != previous.coordinateSpace ||
 		mapped != mappedBefore || (mapped && !sameCaptureMapping(before, mapping))
 	var dirty []image.Rectangle
 	var resync bool
@@ -170,7 +178,8 @@ func changeFrame(previous, current Capture, id, version uint64, includePixels, b
 	if !full && len(dirty) == 0 {
 		return ChangeFrame{}, false, nil
 	}
-	frame := ChangeFrame{FrameID: id + 1, GeometryVersion: version, Timestamp: time.Now().UTC(), ScreenRect: current.ScreenRect, ImageBounds: bounds, FullFrame: full}
+	frame := ChangeFrame{FrameID: id + 1, GeometryVersion: version, Timestamp: time.Now().UTC(), ScreenRect: current.ScreenRect,
+		ImageBounds: bounds, FullFrame: full, CoordinateSpace: current.coordinateSpace}
 	if mapped {
 		frame.Provenance = &mapping
 	}
@@ -179,7 +188,7 @@ func changeFrame(previous, current Capture, id, version uint64, includePixels, b
 		dirty = []image.Rectangle{bounds}
 	} else {
 		frame.BaseFrameID = &id
-		frame.DirtyRects, err = desktopDirtyRects(current, dirty)
+		frame.DirtyRects, err = screenDirtyRects(current, dirty)
 		if err != nil {
 			return ChangeFrame{}, false, err
 		}
@@ -210,7 +219,7 @@ func changeCrops(source image.Image, dirty []image.Rectangle, borrowFrame bool) 
 	return pixels, nil
 }
 
-func desktopDirtyRects(capture Capture, dirty []image.Rectangle) ([]image.Rectangle, error) {
+func screenDirtyRects(capture Capture, dirty []image.Rectangle) ([]image.Rectangle, error) {
 	rects := make([]image.Rectangle, 0, len(dirty))
 	for _, r := range dirty {
 		min, err := capture.ScreenPoint(r.Min)

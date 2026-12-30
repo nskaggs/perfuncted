@@ -7,6 +7,32 @@ import (
 	"testing"
 )
 
+func TestPhysicalWatchFrameRetainsCoordinateSpaceAcrossDeltas(t *testing.T) {
+	rect := image.Rect(600, 100, 620, 120)
+	point := image.Pt(603, 108)
+	before := Capture{Image: image.NewNRGBA(rect), ScreenRect: rect, coordinateSpace: WatchCoordinateSpaceKWinWorkspacePixels}
+	pixels := image.NewNRGBA(rect)
+	pixels.SetNRGBA(point.X, point.Y, color.NRGBA{R: 255, A: 255})
+	after := before
+	after.Image = pixels
+
+	delta, changed, err := changeFrame(before, after, 1, 1, true, false)
+	wantDirty := image.Rectangle{Min: point, Max: point.Add(image.Pt(1, 1))}
+	if err != nil || !changed || delta.FullFrame || delta.BaseFrameID == nil || *delta.BaseFrameID != 1 ||
+		delta.CoordinateSpace != WatchCoordinateSpaceKWinWorkspacePixels || delta.Provenance != nil ||
+		len(delta.DirtyRects) != 1 || delta.DirtyRects[0] != wantDirty || len(delta.Pixels) != 1 || delta.Pixels[0].Bounds() != wantDirty {
+		t.Fatalf("physical delta = %+v, changed=%t, err=%v", delta, changed, err)
+	}
+
+	unlabeled := after
+	unlabeled.coordinateSpace = ""
+	resync, changed, err := changeFrame(after, unlabeled, delta.FrameID, delta.GeometryVersion, false, false)
+	if err != nil || !changed || !resync.FullFrame || resync.CoordinateSpace != "" ||
+		resync.GeometryVersion != delta.GeometryVersion+1 || resync.BaseFrameID != nil {
+		t.Fatalf("coordinate space change = %+v, changed=%t, err=%v", resync, changed, err)
+	}
+}
+
 func TestChangeFrameMappingRejectsDroppedAndStaleBases(t *testing.T) {
 	region := image.Rect(-4, 0, 0, 4)
 	snapshot := func(red uint8, generation uint64) Capture {

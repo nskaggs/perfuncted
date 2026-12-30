@@ -12,7 +12,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/util"
 )
 
-// Capture keeps captured pixels together with the desktop rectangle they
+// Capture keeps captured pixels together with the screen rectangle they
 // represent. Image coordinates may have a different origin or scale than the
 // corresponding ScreenRect.
 //
@@ -20,9 +20,10 @@ import (
 // Capture{Image: img, ScreenRect: rect}. A literal has no backend provenance.
 // Copy the whole Capture to retain an existing association.
 type Capture struct {
-	Image      image.Image
-	ScreenRect image.Rectangle
-	evidence   *captureEvidence
+	Image           image.Image
+	ScreenRect      image.Rectangle
+	evidence        *captureEvidence
+	coordinateSpace string
 }
 
 // WindowCaptureMode identifies how a window capture obtains its pixels.
@@ -109,7 +110,7 @@ func (c Capture) ReportsDownscale() bool {
 	return ok && (m.PixelBounds.Dx() < m.DesktopRect.Dx() || m.PixelBounds.Dy() < m.DesktopRect.Dy())
 }
 
-// ScreenPoint maps a point in Image coordinates to the corresponding desktop
+// ScreenPoint maps a point in Image coordinates to the corresponding screen
 // coordinate. The point identifies an image pixel, so the result is always
 // inside ScreenRect rather than at its exclusive maximum edge.
 func (c Capture) ScreenPoint(pixel image.Point) (image.Point, error) {

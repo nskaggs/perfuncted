@@ -13,6 +13,8 @@ import (
 // ScreenWatchOptions selects a desktop, explicit region, or bound window.
 // A zero value watches the desktop every 100 ms without exporting pixels.
 // Window and Region are mutually exclusive. Window capture is a visible crop.
+// With KWin ScreenShot2, Region selects physical workspace pixels and
+// frames identify this coordinate space explicitly.
 type ScreenWatchOptions struct {
 	Region        image.Rectangle
 	Window        *Window

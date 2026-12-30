@@ -42,7 +42,7 @@ func (b *KWinShotBackend) CaptureRegion(ctx context.Context, rect image.Rectangl
 		if err != nil {
 			return Capture{}, err
 		}
-		return Capture{Image: img, ScreenRect: rect}, nil
+		return Capture{Image: img, ScreenRect: rect, coordinateSpace: WatchCoordinateSpaceKWinWorkspacePixels}, nil
 	}
 	frame, err := b.grabVerifiedArea(ctx, rect)
 	if err != nil {

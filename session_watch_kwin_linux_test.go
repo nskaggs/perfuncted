@@ -67,9 +67,13 @@ func TestScreenWatchKWinPhysicalRegionWithoutTopology(t *testing.T) {
 	if !ok {
 		t.Fatalf("physical region watch ended: %v", watch.Close())
 	}
-	if frame.ScreenRect != rect || frame.ImageBounds != rect || len(frame.Pixels) != 1 ||
+	if frame.ScreenRect != rect || frame.ImageBounds != rect || len(frame.DirtyRects) != 1 || frame.DirtyRects[0] != rect ||
+		frame.CoordinateSpace != screen.WatchCoordinateSpaceKWinWorkspacePixels || len(frame.Pixels) != 1 ||
 		color.NRGBAModel.Convert(frame.Pixels[0].At(rect.Min.X, rect.Min.Y)) != (color.NRGBA{R: 17, G: 8, B: 13, A: 255}) || frame.Provenance != nil {
 		t.Fatalf("unexpected physical frame: %+v", frame)
+	}
+	if _, err := frame.MappingAfter(nil); err == nil {
+		t.Fatal("physical workspace coordinates were accepted as a desktop mapping")
 	}
 	if _, err := bundle.Capture(rect); !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
 		t.Fatalf("explicit mapped capture with no verified topology: %v", err)

@@ -499,17 +499,21 @@ understanding which parts of the screen change during an action.
 Output format:
   <timestamp>  <hash>  <label>
 
-With --changes --json, emit metadata-only NDJSON using desktop coordinates.
+With --changes --json, emit metadata-only NDJSON.
 --active selects once when the watch starts.
 On Sway with multiple outputs, use --rect within one output or select a window.
 Window capture uses the visible desktop crop.
 With the Screenshot portal, hash-only regions use PNG pixel coordinates.
 For portal frames, use pf screen latest --portal monitor or
 pf screen latest --portal window.
+With native KWin ScreenShot2, --rect uses physical workspace pixels. Change
+records use coordinate_space=kwin-workspace-pixels for screen_rect and
+dirty_rects. Pixels beyond a partially clipped workspace edge are transparent.
+Other change records use desktop coordinates.
 The initial frame and resyncs have no base frame; unchanged samples are silent.
-Dirty rectangles are desktop bounds, capped at 256 before full-frame resync.
+Dirty rectangles are capped at 256 before full-frame resync.
 Geometry version starts at 1 and advances when screen bounds, image bounds, or
-coordinate provenance changes.
+the coordinate space or provenance changes.
 Format and rectangle-overflow resyncs retain the geometry version.
 Negative poll intervals and durations are rejected.
 With --include-pixels (requires --changes --json), pixels contains PNG

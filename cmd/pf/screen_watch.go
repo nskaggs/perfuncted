@@ -81,6 +81,7 @@ type watchChangeFrame struct {
 	FullFrame       bool                      `json:"full_frame"`
 	StreamID        string                    `json:"stream_id,omitempty"`
 	Provenance      *screen.CaptureProvenance `json:"provenance,omitempty"`
+	CoordinateSpace string                    `json:"coordinate_space,omitempty"`
 }
 
 func watchScreenChanges(ctx context.Context, out io.Writer, rect image.Rectangle, poll time.Duration, capture func(context.Context, image.Rectangle) (screen.Capture, error), includePixels bool) error {
@@ -90,7 +91,7 @@ func watchScreenChanges(ctx context.Context, out io.Writer, rect image.Rectangle
 	}
 	err := screen.ObserveChanges(ctx, poll, includePixels, func(ctx context.Context) (screen.Capture, error) { return capture(ctx, rect) }, func(f screen.ChangeFrame) error {
 		frame := watchChangeFrame{FrameID: f.FrameID, GeometryVersion: f.GeometryVersion, BaseFrameID: f.BaseFrameID, Timestamp: f.Timestamp, ScreenRect: f.ScreenRect, ImageBounds: f.ImageBounds, DirtyRects: f.DirtyRects, FullFrame: f.FullFrame}
-		frame.StreamID, frame.Provenance = f.StreamID, f.Provenance
+		frame.StreamID, frame.Provenance, frame.CoordinateSpace = f.StreamID, f.Provenance, f.CoordinateSpace
 		if !includePixels {
 			return enc.Encode(frame)
 		}
