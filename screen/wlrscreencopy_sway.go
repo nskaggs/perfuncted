@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/find"
@@ -24,6 +25,12 @@ import (
 
 var errNoSwayMapping = errors.New("screen/wlr: no Sway IPC output mapping")
 var errSwayRegionCoverage = fmt.Errorf("no single active output covers the region: %w", find.ErrUnverifiedCaptureGeometry)
+
+// Typical output snapshots fit in this buffer. Larger replies keep the same
+// protocol limit and use an exact-size buffer without growing the pool.
+const swayOutputReplyBufferSize = 4096
+
+var swayOutputReplyBuffers sync.Pool
 
 func (b *WlrScreencopyBackend) swayCaptureSocket(conn *wl.Context) string {
 	if b.swaySocket != "" {
@@ -141,7 +148,17 @@ func querySwayOutputs(ipc net.Conn) ([]swayCaptureOutput, error) {
 	if string(header[:6]) != "i3-ipc" || binary.LittleEndian.Uint32(header[10:]) != getOutputs || length == 0 || length > 1<<20 {
 		return nil, fmt.Errorf("screen/wlr: invalid Sway output reply: %w", find.ErrUnverifiedCaptureGeometry)
 	}
-	body := make([]byte, length)
+	var body []byte
+	if length <= swayOutputReplyBufferSize {
+		buffer, ok := swayOutputReplyBuffers.Get().(*[swayOutputReplyBufferSize]byte)
+		if !ok {
+			buffer = new([swayOutputReplyBufferSize]byte)
+		}
+		defer swayOutputReplyBuffers.Put(buffer)
+		body = buffer[:length]
+	} else {
+		body = make([]byte, length)
+	}
 	if _, err := io.ReadFull(ipc, body); err != nil {
 		return nil, err
 	}

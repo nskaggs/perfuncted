@@ -1,6 +1,8 @@
 package swayipc
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -20,20 +22,59 @@ func SessionID(pid uint32) string {
 		return ""
 	}
 	process := strconv.FormatUint(uint64(pid), 10)
-	data, err := os.ReadFile("/proc/" + process + "/stat")
+	stat, err := os.Open("/proc/" + process + "/stat")
 	if err != nil {
 		return ""
 	}
-	end := strings.LastIndexByte(string(data), ')')
+	defer stat.Close()
+	var buffer [1024]byte
+	offset := 0
+	for offset < len(buffer) {
+		n, err := stat.Read(buffer[offset:])
+		offset += n
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return ""
+		}
+	}
+	data := buffer[:offset]
+	if offset == len(buffer) {
+		// Preserve support for stat records longer than the common case.
+		rest, err := io.ReadAll(stat)
+		if err != nil {
+			return ""
+		}
+		data = append(data, rest...)
+	}
+	start := processStartTime(data)
+	if start == "" {
+		return ""
+	}
+	return boot + "/" + process + "/" + start
+}
+
+func processStartTime(data []byte) string {
+	end := bytes.LastIndexByte(data, ')')
 	if end < 0 {
 		return ""
 	}
-	fields := strings.Fields(string(data[end+1:]))
-	if len(fields) <= 19 || fields[0] == "Z" {
+	state, fields, ok := bytes.Cut(bytes.TrimLeft(data[end+1:], " "), []byte(" "))
+	if !ok || bytes.Equal(state, []byte("Z")) {
 		return ""
 	}
-	if start, parseErr := strconv.ParseUint(fields[19], 10, 64); parseErr != nil || start == 0 {
+	// Skip fields 4 through 21 after the process state.
+	for range 18 {
+		_, fields, ok = bytes.Cut(bytes.TrimLeft(fields, " "), []byte(" "))
+		if !ok {
+			return ""
+		}
+	}
+	field, _, _ := bytes.Cut(bytes.TrimLeft(fields, " "), []byte(" "))
+	start, err := strconv.ParseUint(string(field), 10, 64)
+	if err != nil || start == 0 {
 		return ""
 	}
-	return boot + "/" + process + "/" + fields[19]
+	return string(field)
 }

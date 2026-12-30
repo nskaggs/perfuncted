@@ -277,12 +277,7 @@ func (b *WlrScreencopyBackend) captureMappedOutput(ctx context.Context, singleOu
 		result.Image, err = decodeSwayOutput(contextutil.Default(ctx), pixels, bi, geometry.swayOutput.Transform, buffer)
 		return err
 	}
-	err := b.captureOutput(ctx, &geometry, decode)
-	if errors.Is(err, errWlrRegionSize) {
-		geometry = wlrCaptureGeometry{singleOutput: singleOutput, provenance: true, requested: rect}
-		err = b.captureOutput(ctx, &geometry, decode)
-	}
-	if err != nil {
+	if err := b.captureMappedPixels(ctx, &geometry, decode); err != nil {
 		return Capture{}, err
 	}
 	result.ScreenRect = geometry.outputRect
@@ -297,6 +292,15 @@ func (b *WlrScreencopyBackend) captureMappedOutput(ctx context.Context, singleOu
 		return mappedSwayCapture(result.Image, geometry.swayOutput, geometry.generation)
 	}
 	return result, nil
+}
+
+func (b *WlrScreencopyBackend) captureMappedPixels(ctx context.Context, geometry *wlrCaptureGeometry, use func([]byte, bufInfo) error) error {
+	err := b.captureOutput(ctx, geometry, use)
+	if errors.Is(err, errWlrRegionSize) {
+		*geometry = wlrCaptureGeometry{singleOutput: geometry.singleOutput, provenance: true, requested: geometry.requested}
+		return b.captureOutput(ctx, geometry, use)
+	}
+	return err
 }
 
 func mappedSwayCapture(img image.Image, output swayCaptureOutput, generation uint64) (Capture, error) {

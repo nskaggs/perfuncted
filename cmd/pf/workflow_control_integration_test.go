@@ -31,7 +31,14 @@ func TestWorkflowControlHeadlessWayland(t *testing.T) {
 	if err := os.WriteFile(script, []byte("key first\nkey "+longInput+"\nkey must-not-run\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	opening, continueOpen := make(chan struct{}), make(chan struct{})
 	open := func(ctx context.Context) (*perfuncted.Session, error) {
+		close(opening)
+		select {
+		case <-continueOpen:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		return perfuncted.Open(perfuncted.WithStartupContext(ctx), perfuncted.Optional(),
 			perfuncted.WithHeadless(perfuncted.SessionConfig{LogDir: filepath.Join(os.TempDir(), "perfuncted-logs", id)}),
 			perfuncted.Require(perfuncted.CapabilityInput),
@@ -69,22 +76,25 @@ func TestWorkflowControlHeadlessWayland(t *testing.T) {
 		}
 	}()
 
-	if _, err := waitWorkflowIntegrationState(t, id, 10*time.Second, func(status workflow.Status) bool {
-		return status.State == workflow.Running
-	}); err != nil {
-		t.Fatal(err)
+	// Pause is applied at the next dispatch checkpoint. Hold the first step
+	// in its real session opener so the pause arrives during that step.
+	workflowReceive(t, opening)
+	if status, err := workflowReadIntegrationStatus(id); err != nil || status.State != workflow.Running ||
+		status.CurrentStep != 1 || status.CurrentStepPhase != "running" || status.LastCompletedStep != 0 {
+		t.Fatalf("first step before pause = %+v, err = %v", status, err)
 	}
 	if paused, err := workflowIntegrationCall(t, id, "pause"); err != nil || !paused.Accepted || paused.State != workflow.Pausing {
 		t.Fatalf("pause request = %+v, err = %v", paused, err)
 	}
+	close(continueOpen)
 	paused, err := waitWorkflowIntegrationState(t, id, 15*time.Second, func(status workflow.Status) bool {
-		return status.State == workflow.Paused && status.CurrentStep == 1 && status.CurrentStepPhase == "waiting"
+		return status.State == workflow.Paused && status.CurrentStep == 2 && status.CurrentStepPhase == "waiting"
 	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("pause checkpoint = %+v, err = %v", paused, err)
 	}
-	if paused.LastCompletedStep != 0 {
-		t.Fatalf("paused before first command but completed %d steps", paused.LastCompletedStep)
+	if paused.LastCompletedStep != 1 {
+		t.Fatalf("paused at second command but completed %d steps", paused.LastCompletedStep)
 	}
 	if resumed, err := workflowIntegrationCall(t, id, "resume"); err != nil || !resumed.Accepted {
 		t.Fatalf("resume = %+v, err = %v", resumed, err)

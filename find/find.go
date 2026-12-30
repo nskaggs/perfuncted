@@ -120,7 +120,8 @@ func PixelHashBGRA(data []byte, width, height, stride int, rect image.Rectangle)
 	}
 	rowBytes := rect.Dx() * 4
 	xOffset := rect.Min.X * 4
-	chunk := make([]byte, min(rowBytes, 4*1024))
+	var scratch [4 * 1024]byte
+	chunk := scratch[:min(rowBytes, len(scratch))]
 	var sum uint32
 	for y := rect.Min.Y; y < rect.Max.Y; y++ {
 		srcStart := y*stride + xOffset

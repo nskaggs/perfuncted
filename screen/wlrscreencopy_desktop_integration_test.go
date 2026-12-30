@@ -248,6 +248,9 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := find.PixelHash(secondFrame.Image, nil)
+		if hash, err := backend.GrabRegionHash(ctx, second); err != nil || hash != want {
+			t.Fatalf("region hash %v returned %08x, %v; want %08x from mapped capture", second, hash, err, want)
+		}
 		got, err := session.Screen().WithContext(ctx).WithTimeout(time.Second).ScanFor(
 			[]image.Rectangle{first, second}, []uint32{^find.PixelHash(firstFrame.Image, nil), want}, 20*time.Millisecond,
 		)

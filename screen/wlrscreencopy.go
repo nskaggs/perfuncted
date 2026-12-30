@@ -891,21 +891,37 @@ func (b *WlrScreencopyBackend) GrabRegionHash(ctx context.Context, rect image.Re
 	if rect.Empty() {
 		return b.GrabFullHash(ctx)
 	}
-	frame, captureErr := b.captureMappedOutput(ctx, false, rect)
+	geometry := wlrCaptureGeometry{provenance: true, requested: rect, verifiedRegion: rect}
+	var hash uint32
+	captureErr := b.captureMappedPixels(ctx, &geometry, func(pixels []byte, bi bufInfo) error {
+		if !geometry.region.Empty() {
+			var err error
+			hash, err = find.PixelHashBGRA(pixels, int(bi.width), int(bi.height), int(bi.stride), image.Rectangle{})
+			return err
+		}
+		img, err := decodeSwayOutput(contextutil.Default(ctx), pixels, bi, geometry.swayOutput.Transform, contextutil.ScreenWatchCaptureBuffer(ctx))
+		if err != nil {
+			return err
+		}
+		frame, err := mappedSwayCapture(img, geometry.swayOutput, geometry.generation)
+		if err != nil {
+			return err
+		}
+		if frame.ScreenRect != rect {
+			frame, err = frame.CropDesktop(rect)
+			if err != nil {
+				return err
+			}
+		}
+		hash = find.PixelHash(frame.Image, nil)
+		return nil
+	})
 	if errors.Is(captureErr, errNoSwayMapping) {
 		return b.hashOutputRegion(ctx, rect)
 	}
 	if captureErr != nil {
 		return 0, captureErr
 	}
-	if frame.ScreenRect != rect {
-		crop, err := frame.CropDesktop(rect)
-		if err != nil {
-			return 0, err
-		}
-		frame = crop
-	}
-	hash := find.PixelHash(frame.Image, nil)
 	if err := contextutil.ErrorWithCause(ctx); err != nil {
 		return 0, err
 	}

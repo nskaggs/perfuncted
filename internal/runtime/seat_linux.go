@@ -44,12 +44,14 @@ func (o *SeatObserver) Write(p []byte) (int, error) {
 			o.line = append(o.line, part...)
 		}
 		if complete {
-			if m := seatFocus().FindSubmatch(o.line); !o.overflow && m != nil {
-				path := o.path + "." + string(m[1])
-				if bytes.Equal(m[2], []byte("leave")) {
-					_ = os.Remove(path)
-				} else if err := WriteManagedSessionFile(path, m[3], 0600); err != nil {
-					_ = os.Remove(path)
+			if !o.overflow && (bytes.Contains(o.line, []byte("-> wl_pointer")) || bytes.Contains(o.line, []byte("-> wl_keyboard"))) {
+				if m := seatFocus().FindSubmatch(o.line); m != nil {
+					path := o.path + "." + string(m[1])
+					if bytes.Equal(m[2], []byte("leave")) {
+						_ = os.Remove(path)
+					} else if err := WriteManagedSessionFile(path, m[3], 0600); err != nil {
+						_ = os.Remove(path)
+					}
 				}
 			}
 			o.line = o.line[:0]
