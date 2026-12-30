@@ -1033,6 +1033,42 @@ func TestOpenRuntimeUsesSessionGetAddressWithoutOverride(t *testing.T) {
 	}
 }
 
+func TestProbeRegistryChecksDesktopBeyondBusConnection(t *testing.T) {
+	address := startTestDBus(t)
+	rt := env.FromEnviron([]string{
+		"DBUS_SESSION_BUS_ADDRESS=" + address,
+		"ATSPI_BUS_ADDRESS=" + address,
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	service, err := dbusutil.ConnectContext(ctx, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	if reply, err := service.RequestName(registryName, dbus.NameFlagDoNotQueue); err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
+		t.Fatalf("claim private test registry: reply=%v err=%v", reply, err)
+	}
+	backend, err := OpenRuntimeContext(ctx, rt)
+	if err != nil {
+		t.Fatalf("open transport without a usable registry: %v", err)
+	}
+	defer backend.Close()
+	if err := ProbeRegistryContext(ctx, rt); err == nil {
+		t.Fatal("probe succeeded without a usable desktop root")
+	}
+	if err := service.Export(&syntheticATSPINode{}, desktopPath, accessibleIface); err != nil {
+		t.Fatal(err)
+	}
+	if err := ProbeRegistryContext(ctx, rt); err != nil {
+		t.Fatalf("probe rejected a healthy empty desktop: %v", err)
+	}
+	cancel()
+	if err := ProbeRegistryContext(ctx, rt); !errors.Is(err, context.Canceled) {
+		t.Fatalf("probe after cancellation = %v", err)
+	}
+}
+
 func TestReopenFailureLeavesBackendDisconnected(t *testing.T) {
 	backend := &dbusBackend{runtime: env.FromEnviron([]string{}), generation: 4}
 	_, err := backend.Reopen(context.Background())

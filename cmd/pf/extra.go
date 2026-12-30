@@ -23,9 +23,11 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/accessibility"
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/capture"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	diagnostic "github.com/nskaggs/perfuncted/v2/internal/diagnostic"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/probe"
@@ -2012,7 +2014,7 @@ func buildInfoReport(ctx context.Context, session *perfuncted.Session) (infoRepo
 		if status.Failure != nil {
 			reason = redact(status.Failure.Error())
 		}
-		caps[string(status.Capability)] = capabilityEntry{
+		entry := capabilityEntry{
 			Requested:  status.Requested,
 			Required:   status.Required,
 			Supported:  status.Available,
@@ -2020,6 +2022,21 @@ func buildInfoReport(ctx context.Context, session *perfuncted.Session) (infoRepo
 			Reason:     reason,
 			Operations: status.Operations,
 		}
+		// The backend can connect before the registry can serve requests.
+		if status.Capability == perfuncted.CapabilityAccessibility && entry.Supported && runtime.Get("DBUS_SESSION_BUS_ADDRESS") != "" {
+			probeCtx, cancel := dbusutil.ProbeContext(ctx)
+			err := accessibility.ProbeRegistryContext(probeCtx, runtime)
+			cancel()
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return infoReport{}, ctxErr
+			}
+			if err != nil {
+				entry.Supported = false
+				entry.Operations = nil
+				entry.Reason = "could not verify the AT-SPI desktop registry on the target accessibility bus"
+			}
+		}
+		caps[string(status.Capability)] = entry
 	}
 	return infoReport{
 		Compositor:   compositorName,

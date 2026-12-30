@@ -75,10 +75,27 @@ func OpenRuntime(rt env.Runtime) (Backend, error) {
 // the accessibility-bus address lookup are owned by the returned backend once
 // this function succeeds.
 func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Backend, error) {
-	return openRuntime(ctx, rt, 1)
+	backend, err := openRuntime(ctx, rt, 1)
+	if err != nil {
+		return nil, err
+	}
+	return backend, nil
 }
 
-func openRuntime(ctx context.Context, rt env.Runtime, generation uint64) (Backend, error) {
+// ProbeRegistryContext checks whether the target AT-SPI registry can list its
+// desktop root children. An empty desktop is a valid response. The probe does
+// not consult individual applications.
+func ProbeRegistryContext(ctx context.Context, rt env.Runtime) error {
+	backend, err := openRuntime(ctx, rt, 1)
+	if err != nil {
+		return err
+	}
+	defer backend.Close()
+	_, err = backend.childrenFresh(ctx, backend.desktop())
+	return err
+}
+
+func openRuntime(ctx context.Context, rt env.Runtime, generation uint64) (*dbusBackend, error) {
 	if ctx == nil {
 		return nil, errors.New("accessibility: nil context")
 	}
