@@ -1033,7 +1033,7 @@ func TestWaylandOutputXDGLogicalGeometryEventMatrix(t *testing.T) {
 		{"fractional three halves", 1920, 1080, 1280, 720, 3, 2, 0, 1280, 720},
 		{"integer double", 3840, 2160, 1920, 1080, 2, 1, 2, 1920, 1080},
 		{"integer one", 1920, 1080, 1920, 1080, 1, 1, 1, 1920, 1080},
-		{"incompatible aspect ratio", 1920, 1080, 1280, 700, 1, 1, 1, 1280, 700},
+		{"incompatible aspect ratio", 1920, 1080, 1280, 700, 0, 0, 0, 1280, 700},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := newWaylandOutput(wl.GlobalEvent{Name: 14, Interface: "wl_output", Version: 4})
@@ -1111,28 +1111,37 @@ func TestWaylandOutputRejectsMalformedXDGPositionAndPreservesPhysicalFallback(t 
 	}
 }
 
-// The logical and physical dimensions of one output must describe the same
-// scale on both axes before replacing the previously known scale metadata.
-func TestWaylandLogicalScaleRejectsInconsistentAxes(t *testing.T) {
+func TestWaylandLogicalScaleWithholdsUnprovenRatios(t *testing.T) {
 	out := newWaylandOutput(wl.GlobalEvent{Name: 21, Interface: "wl_output", Version: 4})
-	out.logicalGeometry |= logicalSize
-	out.info.Geometry.W, out.info.Geometry.H = 1280, 720
-	out.info.ResolutionW, out.info.ResolutionH = 1920, 1080
-	out.updateLogicalScaleLocked()
-	if out.info.ScaleNumerator != 3 || out.info.ScaleDenominator != 2 || out.info.Scale != 0 {
-		t.Fatalf("expected fractional 3/2 initial scale, got %+v", out.info)
+	xdg := (*xdgOutput)(out)
+	mode := appendUint32(appendUint32(appendUint32(appendUint32(nil, wl.OutputModeCurrent), 1024), 768), 60000)
+	out.Dispatch(1, 0, mode)
+	integerBufferScale := appendUint32(nil, 2)
+	out.Dispatch(3, 0, integerBufferScale)
+	if out.info.Scale != 2 || out.info.Geometry.W != 512 || out.info.Geometry.H != 384 {
+		t.Fatalf("buffer scale fallback before XDG geometry: %+v", out.info)
 	}
-	// A compositor may deliver a new width before the matching height.
-	out.info.Geometry.W, out.info.Geometry.H = 1000, 720
-	out.updateLogicalScaleLocked()
-	if out.info.ScaleNumerator != 3 || out.info.ScaleDenominator != 2 || out.info.Scale != 0 {
-		t.Fatalf("inconsistent axes overwrote last consistent scale: %+v", out.info)
+	setLogicalSize := func(w, h uint32) {
+		xdg.Dispatch(1, 0, appendUint32(appendUint32(nil, w), h))
 	}
-	out.info.Geometry.W, out.info.Geometry.H = 960, 540
-	out.updateLogicalScaleLocked()
+	checkUnknown := func(w, h int32) {
+		t.Helper()
+		got := out.info
+		if !got.Available || got.Geometry.W != w || got.Geometry.H != h ||
+			got.Scale != 0 || got.ScaleNumerator != 0 || got.ScaleDenominator != 0 {
+			t.Fatalf("expected available %dx%d logical geometry with unknown scale: %+v", w, h, got)
+		}
+	}
+	setLogicalSize(819, 614)
+	checkUnknown(819, 614)
+	out.Dispatch(3, 0, integerBufferScale)
+	checkUnknown(819, 614)
+	setLogicalSize(512, 384)
 	if out.info.Scale != 2 || out.info.ScaleNumerator != 2 || out.info.ScaleDenominator != 1 {
-		t.Fatalf("consistent integral scale was not adopted: %+v", out.info)
+		t.Fatalf("exact integer scale was not recovered: %+v", out.info)
 	}
+	setLogicalSize(683, 512)
+	checkUnknown(683, 512)
 }
 
 func TestWaylandScaleArithmeticRejectsNonpositiveInputs(t *testing.T) {
@@ -1931,6 +1940,8 @@ func TestWaylandXDgOutputProvidesRotatedLogicalGeometry(t *testing.T) {
 	t.Parallel()
 
 	out := newWaylandOutput(wl.GlobalEvent{Name: 4, Version: 4})
+	geometry := appendWlStringData(appendWlStringData(make([]byte, 20), "Panel"), "Display")
+	out.Dispatch(0, 0, appendUint32(geometry, 1))
 	mode := make([]byte, 16)
 	wl.PutUint32(mode[0:4], 1)
 	wl.PutUint32(mode[4:8], 1920)
@@ -1949,8 +1960,8 @@ func TestWaylandXDgOutputProvidesRotatedLogicalGeometry(t *testing.T) {
 	if out.info.snapshot().Geometry != (Geometry{W: 540, H: 960}) {
 		t.Fatalf("rotated geometry = %+v, want 540x960", out.info.Geometry)
 	}
-	if out.info.Scale != 2 {
-		t.Fatalf("scale = %d, want 2", out.info.Scale)
+	if !out.info.SwapsAxes || out.info.Scale != 2 {
+		t.Fatalf("rotated output did not establish scale 2: %+v", out.info)
 	}
 }
 

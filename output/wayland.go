@@ -59,7 +59,6 @@ type waylandOutput struct {
 	mu              sync.Mutex
 	globalID        uint32
 	logicalGeometry uint8
-	scaleInferred   bool
 	normalTransform bool
 	version         uint8
 }
@@ -382,11 +381,7 @@ func (o *waylandOutput) Dispatch(opcode uint32, _ int, data []byte) { //nolint:g
 				transform := wl.Uint32(data[next:])
 				if transform <= 7 {
 					o.normalTransform = transform == 0
-					swapsAxes := transform%2 != 0
-					if o.info.SwapsAxes != swapsAxes {
-						o.invalidateInferredScaleLocked()
-					}
-					o.info.SwapsAxes = swapsAxes
+					o.info.SwapsAxes = transform%2 != 0
 					o.recomputeGeometryLocked()
 				}
 			}
@@ -396,12 +391,8 @@ func (o *waylandOutput) Dispatch(opcode uint32, _ int, data []byte) { //nolint:g
 		// Reject bogus zero/negative values before they replace the last
 		// confirmed physical resolution or propagate into capture bounds.
 		if mode, ok := wl.DecodeOutputMode(data); ok && mode.Flags&wl.OutputModeCurrent != 0 && int32(mode.Width) > 0 && int32(mode.Height) > 0 {
-			width, height := int32(mode.Width), int32(mode.Height)
-			if o.info.ResolutionW != width || o.info.ResolutionH != height {
-				o.invalidateInferredScaleLocked()
-			}
-			o.info.ResolutionW = width
-			o.info.ResolutionH = height
+			o.info.ResolutionW = int32(mode.Width)
+			o.info.ResolutionH = int32(mode.Height)
 			o.info.RefreshMilliHz = max(0, int32(mode.Refresh))
 			o.info.Available = true
 			o.recomputeGeometryLocked()
@@ -416,7 +407,6 @@ func (o *waylandOutput) Dispatch(opcode uint32, _ int, data []byte) { //nolint:g
 			if scale <= 0 {
 				return
 			}
-			o.scaleInferred = false
 			o.info.Scale = scale
 			o.info.ScaleNumerator = scale
 			o.info.ScaleDenominator = 1
@@ -494,9 +484,12 @@ func (o *waylandOutput) updateLogicalScaleLocked() {
 	}
 	physicalW, physicalH := o.info.ScreenPixelSize()
 	if uint64(physicalW)*uint64(height) != uint64(physicalH)*uint64(width) {
+		// XDG logical dimensions can be rounded independently. The
+		// integer wl_output buffer scale cannot establish the logical
+		// viewport scale when the physical ratios differ.
+		o.info.Scale, o.info.ScaleNumerator, o.info.ScaleDenominator = 0, 0, 0
 		return
 	}
-	o.scaleInferred = true
 	if physicalW%width != 0 || physicalH%height != 0 {
 		numerator, denominator := reducedRatio(physicalW, width)
 		o.info.Scale = 0
@@ -508,15 +501,6 @@ func (o *waylandOutput) updateLogicalScaleLocked() {
 	o.info.Scale = scale
 	o.info.ScaleNumerator = scale
 	o.info.ScaleDenominator = 1
-}
-
-func (o *waylandOutput) invalidateInferredScaleLocked() {
-	if o.scaleInferred {
-		o.scaleInferred = false
-		o.info.Scale = 0
-		o.info.ScaleNumerator = 0
-		o.info.ScaleDenominator = 0
-	}
 }
 
 func ceilDiv(value, divisor int) int {
