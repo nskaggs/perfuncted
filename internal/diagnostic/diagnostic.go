@@ -79,6 +79,7 @@ func RedactProbeResults(results []probe.Result, environment []string) []probe.Re
 	redact := RoutingRedactor(environment)
 	for i := range redacted {
 		redacted[i].Reason = redact(redacted[i].Reason)
+		redacted[i].Limitation = redact(redacted[i].Limitation)
 	}
 	return redacted
 }

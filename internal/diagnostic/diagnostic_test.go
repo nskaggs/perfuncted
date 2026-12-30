@@ -216,8 +216,9 @@ func TestRedactProbeResultsCopiesAndRedacts(t *testing.T) {
 	t.Parallel()
 
 	results := []probe.Result{{
-		Name:   "synthetic",
-		Reason: "connect unix:path=/run/user/1000/bus;nonce=secret in /run/user/1000",
+		Name:       "synthetic",
+		Reason:     "connect unix:path=/run/user/1000/bus;nonce=secret in /run/user/1000",
+		Limitation: "unavailable in /run/user/1000",
 	}}
 	got := RedactProbeResults(results, []string{
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus;nonce=secret",
@@ -227,7 +228,10 @@ func TestRedactProbeResultsCopiesAndRedacts(t *testing.T) {
 	if got[0].Reason != "connect <set> in <set>" {
 		t.Fatalf("redacted reason = %q, want routing values replaced", got[0].Reason)
 	}
-	if results[0].Reason == got[0].Reason {
+	if got[0].Limitation != "unavailable in <set>" {
+		t.Fatalf("redacted limitation = %q, want routing values replaced", got[0].Limitation)
+	}
+	if results[0].Reason == got[0].Reason || results[0].Limitation == got[0].Limitation {
 		t.Fatal("RedactProbeResults mutated its input")
 	}
 }

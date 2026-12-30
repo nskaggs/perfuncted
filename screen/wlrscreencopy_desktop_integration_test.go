@@ -21,6 +21,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/probe"
 	"github.com/nskaggs/perfuncted/v2/screen"
 )
 
@@ -94,6 +95,44 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build CLI: %v: %s", err, out)
 	}
+	info := func(wantLimit bool) {
+		t.Helper()
+		const limit = "Whole-desktop capture requires exactly one output."
+		const hint = "On Sway, use pf output list to select a region within one output."
+		cmd := exec.CommandContext(ctx, binary, "info", "--json")
+		cmd.Env = session.Env()
+		raw, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("screen diagnostic JSON: %v", err)
+		}
+		var report struct {
+			Probes map[string][]probe.Result
+		}
+		if err := json.Unmarshal(raw, &report); err != nil {
+			t.Fatalf("decode screen diagnostics: %v", err)
+		}
+		found := false
+		for _, result := range report.Probes["screen"] {
+			if result.Name == "wlr-screencopy" && result.Available {
+				found = true
+			}
+			want := wantLimit && result.Available && (result.Name == "wlr-screencopy" || result.Name == "ext-image-copy-capture")
+			wantHint := want && result.Name == "wlr-screencopy"
+			if strings.Contains(result.Limitation, limit) != want || strings.Contains(result.Limitation, hint) != wantHint {
+				t.Fatalf("screen diagnostic want limit=%t, probe %+v", want, result)
+			}
+		}
+		if !found {
+			t.Fatalf("missing available wlr-screencopy diagnostic: %s", raw)
+		}
+		cmd = exec.CommandContext(ctx, binary, "info")
+		cmd.Env = session.Env()
+		raw, err = cmd.Output()
+		if err != nil || bytes.Contains(raw, []byte(hint)) != wantLimit {
+			t.Fatalf("screen diagnostic plain, want limit=%t: %s (%v)", wantLimit, raw, err)
+		}
+	}
+	info(false)
 	watch := exec.CommandContext(ctx, binary, "screen", "watch", "--changes", "--json", "--duration", "300ms")
 	watch.Env = session.Env()
 	wire, err := watch.Output()
@@ -121,6 +160,7 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 	}
 
 	sway("create_output")
+	info(true)
 	frame, err := backend.CaptureDesktop(ctx)
 	if !errors.Is(err, perfuncted.ErrUnsupported) || frame.Image != nil {
 		t.Fatalf("single-output capture claimed a multi-output desktop: %v", err)
@@ -330,4 +370,6 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 	checkCompactMatch(image.Rect(390, 22, 410, 42), image.Rect(408, 22, 428, 42))
 	sway("output HEADLESS-2 scale 1.25 transform flipped-90")
 	checkCompactMatch(image.Rect(391, 23, 411, 42), image.Rect(405, 31, 428, 52))
+	sway("output HEADLESS-2 disable")
+	info(false)
 }

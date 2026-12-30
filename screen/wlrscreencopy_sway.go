@@ -37,11 +37,15 @@ func (b *WlrScreencopyBackend) swayCaptureSocket(conn *wl.Context) string {
 	if b.swaySocket != "" {
 		return b.swaySocket
 	}
+	return discoverSwaySocket(conn, b.sock)
+}
+
+func discoverSwaySocket(conn *wl.Context, waylandSocket string) string {
 	pid, err := conn.PeerPID()
-	if err != nil || b.sock == "" {
+	if err != nil || waylandSocket == "" {
 		return ""
 	}
-	path := filepath.Join(filepath.Dir(b.sock), fmt.Sprintf("sway-ipc.%d.%d.sock", os.Getuid(), pid))
+	path := filepath.Join(filepath.Dir(waylandSocket), fmt.Sprintf("sway-ipc.%d.%d.sock", os.Getuid(), pid))
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
 		return path
 	}

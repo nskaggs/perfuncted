@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/internal/probe"
 	"github.com/nskaggs/perfuncted/v2/pftest"
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
@@ -278,6 +279,27 @@ func TestInfoPlainExplainsHowToUseDetectedScreenshotPortal(t *testing.T) {
 				t.Fatalf("want screenshot portal guidance=%v, got %q", tc.wantHint, out.String())
 			}
 		})
+	}
+}
+
+func TestInfoPlainUsesResolvedScreenBackendLimitation(t *testing.T) {
+	report := infoReport{
+		Capabilities: map[string]capabilityEntry{
+			"screen": {Supported: true, Backend: "*screen.ExtCaptureBackend"},
+		},
+		Probes: map[string][]probe.Result{
+			"screen": {
+				{Name: "wlr-screencopy", Available: true, Selected: true, Limitation: "different backend limitation"},
+				{Name: "ext-image-copy-capture", Available: true, Limitation: "resolved backend limitation"},
+			},
+		},
+	}
+	var out bytes.Buffer
+	if err := writeInfoPlain(&out, nil, report); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "WARNING: resolved backend limitation") || strings.Contains(out.String(), "different backend limitation") {
+		t.Fatalf("screen capability diagnostic: %s", out.String())
 	}
 }
 

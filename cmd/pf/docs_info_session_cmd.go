@@ -154,10 +154,37 @@ func writeInfoPlain(out io.Writer, statuses []perfuncted.CapabilityStatus, repor
 			return err
 		}
 	}
+	if warning := screenBackendLimitation(report); warning != "" {
+		if err := writeCLIOutput(out, "  WARNING: %s\n", warning); err != nil {
+			return err
+		}
+	}
 	if warning := inputBackendWarning(report); warning != "" {
 		return writeCLIOutput(out, "  WARNING: %s\n", warning)
 	}
 	return nil
+}
+
+func screenBackendLimitation(report infoReport) string {
+	status := report.Capabilities["screen"]
+	if !status.Supported {
+		return ""
+	}
+	var backend string
+	switch status.Backend {
+	case "*screen.WlrScreencopyBackend":
+		backend = "wlr-screencopy"
+	case "*screen.ExtCaptureBackend":
+		backend = "ext-image-copy-capture"
+	default:
+		return ""
+	}
+	for _, result := range report.Probes["screen"] {
+		if result.Name == backend && result.Available {
+			return result.Limitation
+		}
+	}
+	return ""
 }
 
 func writeInfoEnvironment(out io.Writer, report infoReport) error {

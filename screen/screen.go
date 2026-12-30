@@ -292,13 +292,37 @@ func ProbeRuntimeContext(ctx context.Context, rt env.Runtime) []probe.Result {
 	if display := kind.DirectX11Display(rt); display != "" {
 		return []probe.Result{x11.ProbeDisplay(ctx, display)}
 	}
-	globals := wl.ListGlobalsContext(ctx, rt.SocketPath())
+	var globals map[string]bool
+	outputs := 0
+	if registry != nil {
+		globals = make(map[string]bool)
+		registry.VisitGlobals(func(event wl.GlobalEvent) bool {
+			globals[event.Interface] = true
+			if event.Interface == "wl_output" {
+				outputs++
+			}
+			return true
+		})
+	}
+	wlrCapture, extCapture := checkWlrScreencopy(globals), checkExtCapture(globals)
+	if outputs > 1 {
+		const limitation = "Whole-desktop capture requires exactly one output."
+		if wlrCapture.Available {
+			wlrCapture.Limitation = limitation
+			if rt.Get("SWAYSOCK") != "" || discoverSwaySocket(registry.Ctx, rt.SocketPath()) != "" {
+				wlrCapture.Limitation += " On Sway, use pf output list to select a region within one output."
+			}
+		}
+		if extCapture.Available {
+			extCapture.Limitation = limitation
+		}
+	}
 
 	return probe.SelectBest([]probe.Result{
 		checkKWinShot(ctx, rt, kind),
 		gnomebridge.ProbeCapabilityContext(ctx, rt, gnomebridge.CapabilityScreen),
-		checkWlrScreencopy(globals),
-		checkExtCapture(globals),
+		wlrCapture,
+		extCapture,
 		checkGnomeShellScreenshot(ctx, rt, kind),
 		checkPortalDbus(ctx, rt),
 	})
