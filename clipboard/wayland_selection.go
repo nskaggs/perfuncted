@@ -376,7 +376,7 @@ func (c *waylandClipboard) read(ctx context.Context, primary bool, transfer *way
 	}
 	if device.selectionUnset() {
 		if c.socket != nil && c.socket.Matches(s.Sock) {
-			return "", true, errSelectionUnset
+			return "", true, ErrSelectionUnset
 		}
 		// An old connection can stay alive after its socket is replaced.
 		return "", false, nil

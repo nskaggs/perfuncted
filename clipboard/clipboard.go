@@ -35,7 +35,8 @@ import (
 // ErrNoClipboardTool reports that no supported clipboard executable is installed.
 var ErrNoClipboardTool = errors.New("no supported clipboard tool found (install wl-clipboard or xclip)")
 
-var errSelectionUnset = errors.New("no selection is set")
+// ErrSelectionUnset indicates the platform confirmed that no selection is set.
+var ErrSelectionUnset = errors.New("no selection is set")
 
 // PrimaryReader is an optional backend capability for reading the primary selection.
 // It must not substitute the regular clipboard for the primary selection.
@@ -476,6 +477,10 @@ func (c *extCmdClipboard) get(ctx context.Context, args []string) (string, error
 	return string(out.Bytes()), nil
 }
 
+func (c *extCmdClipboard) SupportsClipboardOwnerRelease() bool {
+	return c != nil && len(c.setCmd) > 0 && filepath.Base(c.setCmd[0]) == "wl-copy"
+}
+
 func (c *extCmdClipboard) Set(ctx context.Context, text string) error {
 	ctx = contextutil.Default(ctx)
 	if err := ctx.Err(); err != nil {
@@ -487,7 +492,7 @@ func (c *extCmdClipboard) Set(ctx context.Context, text string) error {
 	if len(text) > maxExternalClipboardBytes {
 		return fmt.Errorf("clipboard selection exceeds %d bytes", maxExternalClipboardBytes)
 	}
-	if filepath.Base(c.setCmd[0]) == "wl-copy" {
+	if c.SupportsClipboardOwnerRelease() {
 		return c.setWayland(ctx, text)
 	}
 	cmd := c.foregroundCommand(ctx, c.setCmd)
@@ -644,7 +649,8 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 	if ownerReady != nil {
 		defer ownerReady.Close()
 	}
-	op, observer := c.borrowObserver(readyCtx, c.retainWriteObserver, false)
+	requireUnset := contextutil.ClipboardRequiresUnsetSelection(ctx)
+	op, observer := c.borrowObserver(readyCtx, c.retainWriteObserver || requireUnset, false)
 	var initial uint64
 	var observed bool
 	if observer != nil {
@@ -653,6 +659,11 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 	}
 	if readyErr := readyCtx.Err(); readyErr != nil {
 		return fmt.Errorf("clipboard set: %w", readyErr)
+	}
+	// The compositor does not offer an atomic conditional write. Confirm
+	// absence with the latest fenced snapshot before launching the helper.
+	if requireUnset && (observer == nil || !observer.valid() || !observer.device.selectionUnset()) {
+		return errors.New("clipboard set: the selection is no longer unset or its absence could not be confirmed")
 	}
 	if process == nil {
 		var external *exec.Cmd
@@ -751,7 +762,7 @@ func (c *extCmdClipboard) readBoundSelection(ctx context.Context, primary bool) 
 	retain := false
 	defer func() { c.releaseObserver(op, observer, primary, retain) }()
 	if observer.device.selectionUnset() && observer.valid() {
-		return "", true, errSelectionUnset
+		return "", true, ErrSelectionUnset
 	}
 	offer := observer.device.selectedOffer()
 	mime := offer.readMIME()

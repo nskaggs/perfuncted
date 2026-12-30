@@ -6,6 +6,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2/clipboard"
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
 )
 
@@ -61,6 +62,12 @@ func (o *Owner) Set(ctx context.Context, text string) error {
 func (o *Owner) SetAndUse(ctx context.Context, text string, use func(context.Context) error) error {
 	if err := o.CheckAvailable("set"); err != nil {
 		return err
+	}
+	if contextutil.ClipboardRequiresUnsetSelection(ctx) {
+		backend, ok := o.backend.(interface{ SupportsClipboardOwnerRelease() bool })
+		if !ok || !backend.SupportsClipboardOwnerRelease() {
+			return o.gate.OperationError("set", capability.ErrUnsupported)
+		}
 	}
 	writeCtx, cancel := o.gate.BackendContext(ctx)
 	defer cancel()

@@ -30,7 +30,7 @@ func TestX11ReadReportsUnsetSelection(t *testing.T) {
 	defer cancel()
 	for _, primary := range []bool{false, true} {
 		value, handled, err := readX11Selection(ctx, display, primary)
-		if value != "" || !handled || !errors.Is(err, errSelectionUnset) {
+		if value != "" || !handled || !errors.Is(err, ErrSelectionUnset) {
 			t.Fatalf("primary=%t: value=%q handled=%t error=%v", primary, value, handled, err)
 		}
 	}

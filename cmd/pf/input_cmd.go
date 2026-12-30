@@ -888,7 +888,7 @@ A covering window can receive the click.`,
 		}
 		return writeCLIOutput(cmd.OutOrStdout(), "file chooser closed after selection: %s (not proof of cloud upload)\n", target.ID().String())
 	}}
-	selectFile.Long = selectFile.Short + ". The wlroots virtual keyboard and X11 without clipboard tools type the path directly. Other configurations paste the path and try to restore clipboard text. Images and other formats may be lost."
+	selectFile.Long = selectFile.Short + ". The wlroots virtual keyboard and X11 without clipboard tools type the path directly. Other configurations paste the path and try to restore the previous clipboard selection. Images and other formats may be lost."
 	addCanonicalWindowActionFlags(selectFile)
 	selectFile.Flags().BoolVar(&confirmFile, "confirm", true, "send a second Enter if the chooser stays open. The first Enter may accept the file even with --confirm=false")
 	selectFile.Flags().BoolVar(&focusedField, "focused-field", false, "replace text in the already focused filename field (for example, Name in KDE) without opening the location bar")
@@ -1669,22 +1669,11 @@ func selectFileGuarded(ctx context.Context, pf *perfuncted.Session, target *perf
 	if err := checkChooserFocus(ctx, target); err != nil {
 		return err
 	}
-	previous, err := pf.Clipboard().WithContext(ctx).Get() //nolint:contextcheck // Scoped context.
-	if err != nil {
-		return fmt.Errorf("read previous clipboard: %w", err)
+	cleanup, err := stageChooserClipboard(ctx, pf, path)
+	if cleanup != nil {
+		defer func() { result = errors.Join(result, cleanup()) }()
 	}
-	// Keep the temporary owner through verification and independent cleanup.
-	// Cleanup also covers uncertain staging failures; never restore if a
-	// newer clipboard value has been observed. Clipboard has no atomic CAS.
-	var release func()
-	defer func() {
-		if release != nil {
-			release()
-		}
-	}()
-	defer func() { result = errors.Join(result, restoreChooserClipboard(ctx, pf, path, previous)) }()
-	stage := contextutil.WithClipboardOwnerRelease(ctx, func(stop func()) { release = stop })
-	if err := pf.Clipboard().WithContext(stage).Set(path); err != nil { //nolint:contextcheck // Scoped context.
+	if err != nil {
 		return err
 	}
 	prepare := "{ctrl+l}"
@@ -1709,6 +1698,43 @@ func selectFileGuarded(ctx context.Context, pf *perfuncted.Session, target *perf
 		}
 	}
 	return finishChooser(ctx, pf, target, confirm)
+}
+
+// stageChooserClipboard returns cleanup even if publication may have failed.
+// Previous text is restored while our owner is alive. An unset selection is
+// restored by releasing only our owner, without clearing a new selection.
+func stageChooserClipboard(ctx context.Context, pf *perfuncted.Session, path string) (func() error, error) {
+	previous, err := pf.Clipboard().WithContext(ctx).Get() //nolint:contextcheck // Scoped context.
+	wasUnset := errors.Is(err, clipboard.ErrSelectionUnset)
+	if err != nil && !wasUnset {
+		return nil, fmt.Errorf("read previous clipboard: %w", err)
+	}
+	var release func()
+	register := func(stop func()) { release = stop }
+	if wasUnset {
+		stage := contextutil.WithTemporaryClipboardOwnerForUnsetSelection(ctx, register)
+		err = pf.Clipboard().WithContext(stage).Set(path) //nolint:contextcheck // Scoped context.
+		if release == nil {
+			if err == nil {
+				err = errors.New("file chooser clipboard backend did not provide a temporary owner")
+			} else if errors.Is(err, perfuncted.ErrUnsupported) {
+				err = fmt.Errorf("clipboard is unset and this backend cannot release a temporary selection: %w", err)
+			}
+			return nil, err
+		}
+		return func() error {
+			release()
+			return observeReleasedChooserClipboard(ctx, pf, path)
+		}, err
+	}
+	stage := contextutil.WithClipboardOwnerRelease(ctx, register)
+	err = pf.Clipboard().WithContext(stage).Set(path) //nolint:contextcheck // Scoped context.
+	return func() error {
+		if release != nil {
+			defer release()
+		}
+		return restoreChooserClipboard(ctx, pf, path, previous)
+	}, err
 }
 
 func finishChooser(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, confirm bool) error {
@@ -1779,6 +1805,22 @@ func restoreChooserClipboard(ctx context.Context, pf *perfuncted.Session, path, 
 	}
 	if err != nil {
 		return fmt.Errorf("restore clipboard: %w", err)
+	}
+	return nil
+}
+
+func observeReleasedChooserClipboard(ctx context.Context, pf *perfuncted.Session, path string) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	current, err := pf.Clipboard().WithContext(cleanup).Get() //nolint:contextcheck // Bounded independent cleanup context.
+	if errors.Is(err, clipboard.ErrSelectionUnset) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("verify clipboard after temporary owner release: %w", err)
+	}
+	if current == path {
+		return errors.New("file chooser clipboard still holds the staged path after temporary owner release")
 	}
 	return nil
 }

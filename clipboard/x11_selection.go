@@ -61,7 +61,7 @@ func readX11Selection(ctx context.Context, display string, primary bool) (value 
 	// Ask the server whether there is an owner before reporting it unset.
 	owner, ownerErr := xproto.GetSelectionOwner(conn, selection).Reply()
 	if ownerErr == nil && owner != nil && owner.Owner == 0 {
-		return "", true, errSelectionUnset
+		return "", true, ErrSelectionUnset
 	}
 
 	// The helper retry previously opened a fresh requestor. Keep that

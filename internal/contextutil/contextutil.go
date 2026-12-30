@@ -376,15 +376,31 @@ type clipboardOwnerReleaseKey struct{}
 type clipboardSetStartupKey struct{}
 type clipboardOwnerReuseKey struct{}
 
+type clipboardOwnerRelease struct {
+	register     func(func())
+	requireUnset bool
+}
+
 // WithClipboardOwnerRelease assigns a successful temporary Wayland owner to
 // the caller. The caller must release it after clipboard cleanup.
 func WithClipboardOwnerRelease(ctx context.Context, register func(release func())) context.Context {
-	return context.WithValue(Default(ctx), clipboardOwnerReleaseKey{}, register)
+	return context.WithValue(Default(ctx), clipboardOwnerReleaseKey{}, clipboardOwnerRelease{register: register})
+}
+
+// WithTemporaryClipboardOwnerForUnsetSelection requires confirmation of an
+// unset selection before staging and hands the temporary owner to the caller.
+func WithTemporaryClipboardOwnerForUnsetSelection(ctx context.Context, register func(release func())) context.Context {
+	return context.WithValue(Default(ctx), clipboardOwnerReleaseKey{}, clipboardOwnerRelease{register: register, requireUnset: true})
 }
 
 func ClipboardOwnerRelease(ctx context.Context) func(func()) {
-	register, _ := Default(ctx).Value(clipboardOwnerReleaseKey{}).(func(func()))
-	return register
+	owner, _ := Default(ctx).Value(clipboardOwnerReleaseKey{}).(clipboardOwnerRelease)
+	return owner.register
+}
+
+func ClipboardRequiresUnsetSelection(ctx context.Context) bool {
+	owner, _ := Default(ctx).Value(clipboardOwnerReleaseKey{}).(clipboardOwnerRelease)
+	return owner.requireUnset
 }
 
 // WithClipboardOwnerReuse keeps a native Wayland publisher available across

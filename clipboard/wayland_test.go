@@ -79,7 +79,7 @@ func TestOneShotClipboardReadFallsBackAfterSocketReplacement(t *testing.T) {
 			peerDone <- err
 			return
 		}
-		peerDone <- serveUnsetClipboard(peer)
+		peerDone <- serveClipboardSelection(peer, 0)
 	}()
 
 	tools := t.TempDir()
@@ -118,9 +118,73 @@ func TestOneShotClipboardReadFallsBackAfterSocketReplacement(t *testing.T) {
 	}
 }
 
-// Keep the original peer alive through the read and report an explicit null
-// selection from that peer, after the caller has replaced the socket.
-func serveUnsetClipboard(peer *net.UnixConn) error {
+func TestWaylandTemporaryOwnerRefusesSelectionThatAppearedAfterUnsetRead(t *testing.T) {
+	socket := testutil.ShortSocketPath(t, "wayland")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	if err := listener.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 2)
+	go func() {
+		for _, selection := range []uint32{0, 0xff000001} {
+			peer, err := listener.AcceptUnix()
+			if err != nil {
+				served <- err
+				return
+			}
+			if err = peer.SetDeadline(deadline); err == nil {
+				err = serveClipboardSelection(peer, selection)
+			}
+			_ = peer.Close()
+			served <- err
+		}
+	}()
+	tools := t.TempDir()
+	t.Setenv("PATH", tools)
+	marker := filepath.Join(tools, "owner-started")
+	for name, script := range map[string]string{
+		"wl-copy":  "#!/bin/sh\n: > \"$MARKER\"\nexit 1\n",
+		"wl-paste": "#!/bin/sh\nexit 1\n",
+	} {
+		if err := os.WriteFile(filepath.Join(tools, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rt := env.FromEnviron([]string{"WAYLAND_DISPLAY=" + socket, "SWAYSOCK=/unused", "MARKER=" + marker})
+	cb, err := OpenRuntimeContext(ctx, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cb.Close()
+	if _, err := cb.Get(ctx); !errors.Is(err, ErrSelectionUnset) {
+		t.Fatalf("initial clipboard error = %v, want ErrSelectionUnset", err)
+	}
+	registered := false
+	stage := contextutil.WithTemporaryClipboardOwnerForUnsetSelection(ctx, func(release func()) {
+		registered = true
+		t.Cleanup(release)
+	})
+	if err := cb.Set(stage, "staged path"); err == nil || !strings.Contains(err.Error(), "no longer unset") {
+		t.Errorf("Set error = %v, want refusal of the newly selected offer", err)
+	}
+	if _, err := os.Stat(marker); registered || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("temporary owner started: release registered=%t marker error=%v", registered, err)
+	}
+	for range 2 {
+		if err := <-served; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func serveClipboardSelection(peer *net.UnixConn, selection uint32) error {
 	var startup [24]byte // wl_display.get_registry, then wl_display.sync
 	if _, err := io.ReadFull(peer, startup[:]); err != nil {
 		return err
@@ -173,7 +237,14 @@ func serveUnsetClipboard(peer *net.UnixConn) error {
 		if sender != 1 || word&0xffff != 0 || device == 0 {
 			return fmt.Errorf("unexpected fixture request header %x", header)
 		}
-		if err := event(device, 1, null[:]); err != nil {
+		var active [4]byte
+		wl.PutUint32(active[:], selection)
+		if selection != 0 {
+			if err := event(device, 0, active[:]); err != nil {
+				return err
+			}
+		}
+		if err := event(device, 1, active[:]); err != nil {
 			return err
 		}
 		return event(wl.Uint32(body), 0, null[:])

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/clipboard"
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
@@ -1779,11 +1780,19 @@ func TestFocusedFileChooserRejectsAmbiguousPathBeforeOpening(t *testing.T) {
 
 type scopedChooserClipboard struct {
 	*pftest.Clipboard
-	onRelease  func()
-	afterStage func() error
+	beforeStage func() error
+	onRelease   func()
+	afterStage  func() error
 }
 
+func (*scopedChooserClipboard) SupportsClipboardOwnerRelease() bool { return true }
+
 func (c *scopedChooserClipboard) Set(ctx context.Context, text string) error {
+	if c.beforeStage != nil && contextutil.ClipboardRequiresUnsetSelection(ctx) {
+		if err := c.beforeStage(); err != nil {
+			return err
+		}
+	}
 	if err := c.Clipboard.Set(ctx, text); err != nil {
 		return err
 	}
@@ -1794,6 +1803,107 @@ func (c *scopedChooserClipboard) Set(ctx context.Context, text string) error {
 		}
 	}
 	return nil
+}
+
+func TestFileChooserReleasesOnlyItsTemporaryOwnerWhenClipboardWasUnset(t *testing.T) {
+	const path = "/fixture.txt"
+	for _, tc := range []struct {
+		name         string
+		nextOwner    string
+		competing    bool
+		cancel       bool
+		wantRetained bool
+	}{
+		{name: "release restores an unset selection"},
+		{name: "new owner is retained", nextOwner: "new selection"},
+		{name: "new owner before staging aborts without input", nextOwner: "new selection", competing: true},
+		{name: "cancellation still releases the owner", cancel: true},
+		{name: "clipboard manager retains the staged value", wantRetained: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cb := &scopedChooserClipboard{Clipboard: &pftest.Clipboard{GetErr: clipboard.ErrSelectionUnset}}
+			changed := errors.New("clipboard is no longer unset")
+			if tc.competing {
+				cb.beforeStage = func() error {
+					cb.Text, cb.GetErr = tc.nextOwner, nil
+					return changed
+				}
+			}
+			cb.afterStage = func() error {
+				cb.GetErr = nil
+				if tc.cancel {
+					cancel()
+				}
+				return ctx.Err()
+			}
+			releases := 0
+			cb.onRelease = func() {
+				releases++
+				if !tc.wantRetained && cb.Text == path {
+					cb.Text = ""
+					cb.GetErr = clipboard.ErrSelectionUnset
+				}
+			}
+			info := window.Info{NativeID: "chooser", Title: "File Upload", AppID: "chooser", PID: 55, Active: true}
+			manager := &pftest.Manager{Lists: [][]window.Info{{info}}}
+			in := chooserInputClosingAfter(&pftest.Inputter{}, manager, 1)
+			closeOnEnter := in.after
+			in.after = func(sequence string) {
+				if sequence == "{ctrl+v}" && tc.nextOwner != "" {
+					cb.Text = tc.nextOwner
+				}
+				closeOnEnter(sequence)
+			}
+			session := pftest.New(nil, in, manager, cb)
+			defer session.Close()
+			target, err := resolveUniqueWindowID(ctx, session.Windows(), "chooser")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = selectFileGuarded(ctx, session, target, path, true, true)
+			if tc.competing {
+				if !errors.Is(err, changed) || releases != 0 || len(in.Calls) != 0 || cb.Text != tc.nextOwner {
+					t.Fatalf("competing owner changed or dialog received input: err=%v releases=%d calls=%v clipboard=%q", err, releases, in.Calls, cb.Text)
+				}
+				return
+			}
+			if releases != 1 {
+				t.Fatalf("temporary owner released %d times; err=%v", releases, err)
+			}
+			switch {
+			case tc.cancel:
+				if !errors.Is(err, context.Canceled) || len(in.Calls) != 0 || !errors.Is(cb.GetErr, clipboard.ErrSelectionUnset) {
+					t.Fatalf("canceled chooser mutated the dialog or left a selection: err=%v calls=%v selection=%v", err, in.Calls, cb.GetErr)
+				}
+			case tc.wantRetained:
+				if err == nil || !strings.Contains(err.Error(), "still holds the staged path") {
+					t.Fatalf("retained clipboard was not reported: %v", err)
+				}
+			default:
+				if err != nil || cb.Text != tc.nextOwner {
+					t.Fatalf("select file err=%v, clipboard=%q, want %q", err, cb.Text, tc.nextOwner)
+				}
+			}
+		})
+	}
+}
+
+func TestFileChooserRefusesToOverwriteUnsetClipboardWithoutReleasableOwner(t *testing.T) {
+	cb := &pftest.Clipboard{GetErr: clipboard.ErrSelectionUnset}
+	in := &pftest.Inputter{}
+	info := window.Info{NativeID: "chooser", Title: "File Upload", AppID: "chooser", PID: 55, Active: true}
+	session := pftest.New(nil, in, &pftest.Manager{Lists: [][]window.Info{{info}}}, cb)
+	defer session.Close()
+	target, err := resolveUniqueWindowID(t.Context(), session.Windows(), "chooser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = selectFileGuarded(t.Context(), session, target, "/fixture.txt", true, true)
+	if !errors.Is(err, perfuncted.ErrUnsupported) || cb.Text != "" || len(in.Calls) != 0 {
+		t.Fatalf("unreleasable clipboard was changed or picker used: err=%v selection=%q calls=%v", err, cb.Text, in.Calls)
+	}
 }
 
 func TestFileChooserRestoresClipboardWhenReadinessIsCanceled(t *testing.T) {
