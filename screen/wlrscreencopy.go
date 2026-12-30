@@ -217,7 +217,7 @@ func (b *WlrScreencopyBackend) withWlrContextContext(ctx context.Context, fn fun
 	defer func() {
 		b.healthMu.Lock()
 		defer b.healthMu.Unlock()
-		if errors.Is(result, errNoSwayMapping) {
+		if wlrCaptureSkipped(result) {
 			return
 		}
 		b.needsReconnect = result != nil
@@ -253,9 +253,9 @@ func (b *WlrScreencopyBackend) withWlrContextContext(ctx context.Context, fn fun
 	if fnErr == nil {
 		fnErr = operationCtx.Err()
 	}
-	if errors.Is(fnErr, errNoSwayMapping) && operationCtx.Err() == nil {
+	if wlrCaptureSkipped(fnErr) && operationCtx.Err() == nil {
 		// Discovery made no capture requests and the cached connection can
-		// serve the image-only operation immediately.
+		// serve an alternate capture immediately.
 		b.lastUsed = time.Now()
 		return fnErr
 	}
@@ -268,6 +268,10 @@ func (b *WlrScreencopyBackend) withWlrContextContext(ctx context.Context, fn fun
 	}
 	b.lastUsed = time.Now()
 	return nil
+}
+
+func wlrCaptureSkipped(err error) bool {
+	return errors.Is(err, errNoSwayMapping) || errors.Is(err, errSwayRegionCoverage)
 }
 
 // Diagnostics reports the serialization and connection health guarantees of
@@ -477,11 +481,12 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 				return err
 			}
 			if geometry.swaySocket != "" {
+				geometry.outputVersion = b.desktop.outputInventory
 				geometry.swayLayout, err = readSwayOutputs(operationCtx, wlctx, geometry.swaySocket)
 				if err != nil {
 					return err
 				}
-				geometry.swayOutput, err = selectSwayCaptureOutput(geometry.swayLayout, geometry.requested)
+				geometry.swayOutput, err = geometry.selectSwayOutput()
 				if err != nil {
 					return err
 				}
@@ -731,11 +736,21 @@ func (b *WlrScreencopyBackend) GrabVerified(ctx context.Context, rect image.Rect
 	return find.VerifiedTemplateCapture{Image: img, DesktopRect: rect, PixelScale: int(scale)}, nil
 }
 
-// SampleVerifiedPixels reads desktop points in order from one verified output frame.
+// SampleVerifiedPixels reads desktop points in order. Points on separate Sway
+// outputs are sampled from separate frames under the same verified layout.
 func (b *WlrScreencopyBackend) SampleVerifiedPixels(ctx context.Context, rect image.Rectangle, points []image.Point) ([]color.RGBA, error) {
 	ctx = contextutil.Default(ctx)
+	var geometry wlrCaptureGeometry
+	colors, err := b.sampleVerifiedPixels(ctx, rect, points, &geometry)
+	if len(points) > 1 && errors.Is(err, errSwayRegionCoverage) {
+		return sampleSwayOutputPoints(ctx, rect, points, geometry, b.sampleVerifiedPixels)
+	}
+	return colors, err
+}
+
+func (b *WlrScreencopyBackend) sampleVerifiedPixels(ctx context.Context, rect image.Rectangle, points []image.Point, geometry *wlrCaptureGeometry) ([]color.RGBA, error) {
 	out := make([]color.RGBA, len(points))
-	err := b.withVerifiedPixels(ctx, rect, &wlrCaptureGeometry{}, func(pixels []byte, bi bufInfo, physical image.Rectangle, scale uint32) error {
+	err := b.withVerifiedPixels(ctx, rect, geometry, func(pixels []byte, bi bufInfo, physical image.Rectangle, scale uint32) error {
 		stride := int(bi.stride)
 		for i, point := range points {
 			if err := ctx.Err(); err != nil {
@@ -832,7 +847,7 @@ func (b *WlrScreencopyBackend) withVerifiedPixels(ctx context.Context, rect imag
 	if b == nil || rect.Empty() {
 		return fmt.Errorf("%w: empty Wlr capture region", find.ErrUnverifiedCaptureGeometry)
 	}
-	*geometry = wlrCaptureGeometry{provenance: true, requested: rect, verifiedRegion: rect}
+	*geometry = wlrCaptureGeometry{provenance: true, requested: rect, verifiedRegion: rect, pointBatch: geometry.pointBatch}
 	decode := func(pixels []byte, bi bufInfo) error {
 		if !geometry.region.Empty() {
 			return use(pixels, bi, image.Rect(0, 0, int(bi.width), int(bi.height)), geometry.regionScale)
@@ -852,13 +867,16 @@ func (b *WlrScreencopyBackend) withVerifiedPixels(ctx context.Context, rect imag
 	}
 	err := b.captureOutput(ctx, geometry, decode)
 	if errors.Is(err, errNoSwayMapping) {
+		if geometry.pointBatch != nil {
+			return fmt.Errorf("screen/wlr: Sway layout unavailable during point sampling: %w", find.ErrUnverifiedCaptureGeometry)
+		}
 		*geometry = wlrCaptureGeometry{verifiedRegion: rect}
 		err = b.captureOutput(ctx, geometry, decode)
 	}
 	if errors.Is(err, errWlrRegionSize) {
 		// No regional pixels were read. Verify a fresh full frame under the
 		// same caller context on compositors that cannot provide this crop.
-		*geometry = wlrCaptureGeometry{provenance: geometry.provenance, requested: rect}
+		*geometry = wlrCaptureGeometry{provenance: geometry.provenance, requested: rect, pointBatch: geometry.pointBatch}
 		err = b.captureOutput(ctx, geometry, decode)
 	}
 	if errors.Is(err, errWlrRegionFrame) {
@@ -1039,7 +1057,7 @@ func (b *WlrScreencopyBackend) retireConnection() {
 	b.cachedPool = nil
 	b.output = nil
 	b.mgrProxy = nil
-	b.desktop = wlrDesktopGeometry{version: b.desktop.version + 1}
+	b.desktop = wlrDesktopGeometry{version: b.desktop.version + 1, outputInventory: b.desktop.outputInventory + 1}
 	b.swayLayout = nil
 	b.pW, b.pH, b.scale = 0, 0, 0
 	b.normalTransform = false

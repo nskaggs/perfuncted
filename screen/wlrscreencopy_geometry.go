@@ -24,12 +24,14 @@ type wlrDesktopGeometry struct {
 	hasPosition       bool
 	name              string
 	version           uint64
+	outputInventory   uint64
 }
 
 func (g *wlrDesktopGeometry) addOutput(name uint32) {
 	if _, exists := g.outputs[name]; !exists {
 		g.outputs[name] = struct{}{}
 		g.version++
+		g.outputInventory++
 	}
 }
 
@@ -41,6 +43,7 @@ func (g *wlrDesktopGeometry) removeGlobal(name uint32) {
 		delete(g.outputs, name)
 		delete(g.outputVersions, name)
 		g.version++
+		g.outputInventory++
 	}
 }
 
@@ -104,6 +107,8 @@ type wlrCaptureGeometry struct {
 	swayOutput     swayCaptureOutput
 	swayLayout     []swayCaptureOutput
 	generation     uint64
+	outputVersion  uint64
+	pointBatch     *swayPointCapture
 }
 
 func (g *wlrCaptureGeometry) verifiedPixelRegion(rect image.Rectangle, bi bufInfo) (image.Rectangle, uint32, error) {

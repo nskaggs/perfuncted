@@ -1095,9 +1095,10 @@ func pixelsCmd(openPF sessionOpener) *cobra.Command {
 		Use:   "pixels",
 		Short: "Read all screen pixels or selected points",
 		Args:  cobra.NoArgs,
-		Long: `Captures a bounding rectangle covering every requested point, then prints the
-colour of each point in order. Use --json for machine parsing. With --all,
-write packed 8-bit RGBA with premultiplied alpha to stdout.`,
+		Long: `Prints the colour of each requested point in order from a bounding capture.
+On Sway, points on different outputs are sampled separately in logical
+desktop coordinates. Use --json for machine parsing. With --all, write
+packed 8-bit RGBA with premultiplied alpha to stdout.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			hasPoints := cmd.Flags().Changed("points")
 			if all == hasPoints || (cmd.Flags().Changed("all") && hasPoints) {

@@ -9,6 +9,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"image"
+	"image/color"
 	"io"
 	"net"
 	"os"
@@ -33,6 +34,39 @@ func TestFocusedOutputRequiresOneMatch(t *testing.T) {
 	outputs[0].Focused = true
 	if _, err := focusedOutputName(outputs); err == nil {
 		t.Fatal("accepted ambiguous focus")
+	}
+}
+
+func TestSwayPointBatchRejectsReplacedOutputWithSameLayout(t *testing.T) {
+	first := swayCaptureOutput{Name: "first", Active: true}
+	first.Rect.Width, first.Rect.Height = 100, 100
+	second := first
+	second.Name, second.Rect.X = "second", 100
+	layout := []swayCaptureOutput{first, second}
+	registry := wlrDesktopGeometry{outputs: make(map[uint32]struct{})}
+	registry.addOutput(2)
+	registry.addOutput(3)
+
+	frames := 0
+	sample := func(_ context.Context, bounds image.Rectangle, points []image.Point, geometry *wlrCaptureGeometry) ([]color.RGBA, error) {
+		frames++
+		if frames == 2 {
+			registry.removeGlobal(3)
+			registry.addOutput(4)
+		}
+		geometry.requested = bounds
+		geometry.swayLayout = layout
+		geometry.outputVersion = registry.outputInventory
+		if _, err := geometry.selectSwayOutput(); err != nil {
+			return nil, err
+		}
+		return make([]color.RGBA, len(points)), nil
+	}
+	points := []image.Point{image.Pt(50, 50), image.Pt(150, 50)}
+	initial := wlrCaptureGeometry{swayLayout: layout, outputVersion: registry.outputInventory}
+	got, err := sampleSwayOutputPoints(t.Context(), image.Rect(50, 50, 151, 51), points, initial, sample)
+	if frames != 2 || got != nil || !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
+		t.Fatalf("replaced output yielded %v, %v after %d frame attempts", got, err, frames)
 	}
 }
 

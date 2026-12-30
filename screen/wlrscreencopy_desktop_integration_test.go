@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +171,45 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved := checkSavedRegion()
+	leftPoint, rightPoint := image.Pt(-60, 20), image.Pt(390, 22)
+	left, err := bundle.GetMultiplePixels([]image.Point{leftPoint})
+	if err != nil || len(left) != 1 {
+		t.Fatalf("left output sample: %v, %v", left, err)
+	}
+	right := color.RGBA{R: 0xab, G: 0xcd, B: 0xef, A: 255}
+	samplesJSON, err := screenshot([]string{"screen", "pixels", "--points", "390,22;-60,20;390,22", "--json"}, "")
+	if err != nil {
+		t.Fatalf("multi-output point samples: %v", err)
+	}
+	type pixelSample struct {
+		image.Point
+		color.RGBA
+	}
+	var samples []pixelSample
+	wantSamples := []pixelSample{{rightPoint, right}, {leftPoint, left[0]}, {rightPoint, right}}
+	if err := json.Unmarshal(samplesJSON, &samples); err != nil || !slices.Equal(samples, wantSamples) {
+		t.Fatalf("multi-output point samples = %s, %v, want %+v", samplesJSON, err, wantSamples)
+	}
+	samplesJSON, err = screenshot([]string{"screen", "pixels", "--points", "390,22;-60,20;0,0", "--json"}, "")
+	var invalidPoint *exec.ExitError
+	if !errors.As(err, &invalidPoint) || !bytes.Contains(invalidPoint.Stderr, []byte("not on a single active output")) || len(samplesJSON) != 0 {
+		t.Fatalf("off-output point admitted a partial result: %q, %v", samplesJSON, err)
+	}
+	sway("output HEADLESS-2 pos 300 100")
+	const partlyOverlapping = "350,30;250,250;390,150"
+	samplesJSON, err = screenshot([]string{"screen", "pixels", "--points", partlyOverlapping, "--json"}, "")
+	if err != nil {
+		t.Fatalf("unambiguous points with an overlapping crop: %v", err)
+	}
+	wantSamples = []pixelSample{{image.Pt(350, 30), left[0]}, {image.Pt(250, 250), left[0]}, {image.Pt(390, 150), right}}
+	if err := json.Unmarshal(samplesJSON, &samples); err != nil || !slices.Equal(samples, wantSamples) {
+		t.Fatalf("overlapping crop samples = %s, %v, want %+v", samplesJSON, err, wantSamples)
+	}
+	samplesJSON, err = screenshot([]string{"screen", "pixels", "--points", "350,30;350,150;390,150", "--json"}, "")
+	if !errors.As(err, &invalidPoint) || !bytes.Contains(invalidPoint.Stderr, []byte("overlaps output boundaries")) || len(samplesJSON) != 0 {
+		t.Fatalf("ambiguous point admitted a partial result: %q, %v", samplesJSON, err)
+	}
+	sway("output HEADLESS-2 pos 378 12")
 	if err := bundle.CaptureRegion(image.Rect(370, 22, 390, 42), savedPath); !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
 		t.Fatalf("cross-output PNG: %v", err)
 	}
