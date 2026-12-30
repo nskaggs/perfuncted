@@ -291,19 +291,25 @@ func (m *kdeDesktopMutationWithoutPublishedState) SetWindowDesktopByID(_ context
 }
 
 func TestKDEDesktopAssignmentWaitsForCompositorStateUntilCallerDeadline(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	manager := &kdeDesktopMutationWithoutPublishedState{syntheticKDEWindowState: newKDEWindowState()}
-	_, stderr, code := captureRunIOContext(ctx, t, []string{"window", "set-desktop", "--window-contains", "Editor", "desk-two"}, func(*cliConfig) sessionOpener {
-		return func(context.Context) (*perfuncted.Session, error) {
-			return perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil), nil
-		}
-	})
-	if code == 0 || !strings.Contains(stderr, "window desktop assignment verification") || !strings.Contains(stderr, context.DeadlineExceeded.Error()) {
-		t.Fatalf("assignment with stale compositor state was accepted: code=%d stderr=%q", code, stderr)
-	}
-	if manager.action != "desktop:uuid-a:desk-two" {
-		t.Fatalf("verification deadline occurred before mutation dispatch: action=%q", manager.action)
+	for _, desktops := range []string{"desk-one", "desk-one,desk-two"} {
+		t.Run(desktops, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			manager := &kdeDesktopMutationWithoutPublishedState{syntheticKDEWindowState: newKDEWindowState()}
+			manager.info.DesktopIDs = desktops
+			manager.Lists = [][]window.Info{{manager.info}}
+			stdout, stderr, code := captureRunIOContext(ctx, t, []string{"window", "set-desktop", "--window-contains", "Editor", "desk-two"}, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					return perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil), nil
+				}
+			})
+			if code == 0 || stdout != "" || !strings.Contains(stderr, "window desktop assignment verification") || !strings.Contains(stderr, context.DeadlineExceeded.Error()) {
+				t.Fatalf("unverified assignment result: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+			if manager.action != "desktop:uuid-a:desk-two" {
+				t.Fatalf("verification deadline occurred before mutation dispatch: action=%q", manager.action)
+			}
+		})
 	}
 }
 

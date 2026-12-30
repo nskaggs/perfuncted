@@ -303,15 +303,10 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 					if lookupErr != nil {
 						return false, lookupErr
 					}
-					for _, d := range strings.Split(info.DesktopIDs, ",") {
-						if d == desktopID {
-							return true, nil
-						}
-					}
-					return false, nil
+					return info.DesktopIDs == desktopID, nil
 				})
 				if err != nil {
-					return fmt.Errorf("window desktop assignment verification: %w", err)
+					return fmt.Errorf("window desktop assignment verification for %s on desktop %s only: %w", id, desktopID, err)
 				}
 			}
 			return writeCLIOutput(cmd.OutOrStdout(), "moved window %s to desktop %s\n", id, desktopID)
@@ -319,7 +314,7 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 	}
 	dest.bind(setDesktop)
 	addCanonicalWindowActionFlags(setDesktop)
-	setDesktop.Flags().BoolVar(&verifySet, "verify", true, "verify assigned window desktop")
+	setDesktop.Flags().BoolVar(&verifySet, "verify", true, "verify the destination is the window's only desktop")
 
 	newStacking := func(above bool) *cobra.Command {
 		label := "keep-below"
