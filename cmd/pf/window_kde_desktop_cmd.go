@@ -205,32 +205,7 @@ func desktopOperationResult(ctx context.Context, operation string, err error) er
 }
 
 func waitForKWinState(ctx context.Context, probe func(context.Context) (bool, error)) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if err := contextutil.ErrorWithCause(ctx); err != nil {
-			return err
-		}
-		ok, err := probe(ctx)
-		if err != nil {
-			return errors.Join(contextutil.ErrorWithCause(ctx), err)
-		}
-		if ok {
-			// A positive compositor observation does not authorize success
-			// after the caller has canceled the verification request.
-			if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
-				return ctxErr
-			}
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return contextutil.ErrorWithCause(ctx)
-		case <-ticker.C:
-		}
-	}
+	return waitForWindowState(ctx, defaultWindowStateVerifyTimeout, defaultWindowStateVerifyPoll, probe)
 }
 
 func writeActiveWindowInfo(ctx context.Context, openPF sessionOpener, out io.Writer) error {

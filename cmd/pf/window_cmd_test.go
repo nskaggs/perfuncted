@@ -1243,6 +1243,67 @@ func TestWindowMutationsDoNotAcknowledgeFailedSynchronization(t *testing.T) {
 	}
 }
 
+func TestWindowStateVerificationRequiresObservedState(t *testing.T) {
+	for _, tc := range []struct {
+		action   string
+		initial  window.Info
+		final    window.Info
+		expected string
+	}{
+		{"minimize", window.Info{}, window.Info{Minimized: true}, "minimized"},
+		{"maximize", window.Info{}, window.Info{Maximized: true}, "maximized"},
+		{"fullscreen", window.Info{}, window.Info{Fullscreen: true}, "fullscreen"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				initial, final := tc.initial, tc.final
+				initial.NativeID, final.NativeID = "editor", "editor"
+				initial.PID, final.PID = 42, 42
+				initial.Title, final.Title = "Editor", "Editor after action"
+				replacement := final
+				replacement.PID = 12
+				for _, trial := range []struct {
+					name string
+					last window.Info
+					want string
+				}{
+					{"accepted", final, ""},
+					{"ignored", initial, "deadline exceeded"},
+					{"replaced", replacement, "identity changed"},
+				} {
+					manager := &pftest.Manager{Lists: [][]window.Info{{initial}, {initial}, {trial.last}}}
+					args := []string{"window", tc.action, "--window", "Editor", "--verify", "--verify-timeout=10ms", "--verify-poll=2ms"}
+					out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+						return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }
+					})
+					if trial.want == "" {
+						if code != 0 || out != tc.expected+": Editor\n" {
+							t.Errorf("%s: exit=%d out=%q err=%q", trial.name, code, out, stderr)
+						}
+					} else if code == 0 || out != "" || !strings.Contains(stderr, trial.want) {
+						t.Errorf("%s: exit=%d out=%q err=%q, want %q", trial.name, code, out, stderr, trial.want)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestWindowStateVerificationRejectsUnprovableClearedState(t *testing.T) {
+	for _, action := range []string{"restore", "unfullscreen"} {
+		args := []string{"window", action, "--window", "Editor", "--verify"}
+		out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+			return func(context.Context) (*perfuncted.Session, error) {
+				t.Fatal("unavailable verification opened a desktop session")
+				return nil, nil
+			}
+		})
+		if code == 0 || out != "" || !strings.Contains(stderr, "unknown flag: --verify") {
+			t.Errorf("%s: exit=%d out=%q err=%q", action, code, out, stderr)
+		}
+	}
+}
+
 // The window-close waiter must propagate a compositor query error rather
 // than interpreting an unavailable backend as an empty window list.
 func TestWaitClosePropagatesCompositorQueryFailure(t *testing.T) {

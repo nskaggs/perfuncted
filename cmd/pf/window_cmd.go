@@ -350,20 +350,21 @@ type windowStateAction struct {
 	description string
 	receipt     string
 	apply       func(*perfuncted.Window) error
+	state       window.Match
 }
 
 func windowStateActionFor(name string) windowStateAction {
 	switch name {
 	case "fullscreen":
-		return windowStateAction{"Fullscreen a window", "fullscreen", (*perfuncted.Window).Fullscreen}
+		return windowStateAction{"Fullscreen a window", "fullscreen", (*perfuncted.Window).Fullscreen, window.Match{Fullscreen: new(true)}}
 	case "unfullscreen":
-		return windowStateAction{"Exit fullscreen for a window", "unfullscreen", (*perfuncted.Window).Unfullscreen}
+		return windowStateAction{"Exit fullscreen for a window", "unfullscreen", (*perfuncted.Window).Unfullscreen, window.Match{}}
 	case "minimize":
-		return windowStateAction{"Minimize a window", "minimized", (*perfuncted.Window).Minimize}
+		return windowStateAction{"Minimize a window", "minimized", (*perfuncted.Window).Minimize, window.Match{Minimized: new(true)}}
 	case "maximize":
-		return windowStateAction{"Maximize a window", "maximized", (*perfuncted.Window).Maximize}
+		return windowStateAction{"Maximize a window", "maximized", (*perfuncted.Window).Maximize, window.Match{Maximized: new(true)}}
 	case "restore":
-		return windowStateAction{"Restore a window", "restored", (*perfuncted.Window).Restore}
+		return windowStateAction{"Restore a window", "restored", (*perfuncted.Window).Restore, window.Match{}}
 	default:
 		return windowStateAction{}
 	}
@@ -382,11 +383,15 @@ func syncWindowCommand(ctx context.Context, cfg *cliConfig, pf *perfuncted.Sessi
 
 func windowStateCmd(openPF sessionOpener, cfg *cliConfig, name string) *cobra.Command {
 	action := windowStateActionFor(name)
+	var verification windowStateVerification
 	cmd := &cobra.Command{
 		Use:   name,
 		Short: action.description,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := verification.validate(); err != nil {
+				return err
+			}
 			selection, resolve, err := canonicalWindowActionSelector(cmd)
 			if err != nil {
 				return err
@@ -414,11 +419,78 @@ func windowStateCmd(openPF sessionOpener, cfg *cliConfig, name string) *cobra.Co
 			if err := syncWindowCommand(ctx, cfg, pf); err != nil {
 				return err
 			}
+			if err := verification.run(ctx, target, action.state); err != nil {
+				return fmt.Errorf("verify %s of window %s: %w", name, target.ID().String(), err)
+			}
 			return writeCLIOutput(cmd.OutOrStdout(), "%s: %s\n", action.receipt, cmp.Or(selection, target.ID().String()))
 		},
 	}
 	addCanonicalWindowActionFlags(cmd)
+	// Missing state information can look like cleared flags. Only offer
+	// verification for actions with a positive state to observe.
+	if action.state != (window.Match{}) {
+		cmd.Long = action.description + ". Use --verify to wait for the window manager to report the requested state."
+		cmd.Flags().BoolVar(&verification.enabled, "verify", false, "verify the window manager reports the requested state")
+		cmd.Flags().DurationVar(&verification.timeout, "verify-timeout", defaultWindowStateVerifyTimeout, "maximum time to verify the requested state")
+		cmd.Flags().DurationVar(&verification.poll, "verify-poll", defaultWindowStateVerifyPoll, "verification polling interval")
+	}
 	return cmd
+}
+
+const (
+	defaultWindowStateVerifyTimeout = 2 * time.Second
+	defaultWindowStateVerifyPoll    = 100 * time.Millisecond
+)
+
+type windowStateVerification struct {
+	enabled       bool
+	timeout, poll time.Duration
+}
+
+func (v windowStateVerification) validate() error {
+	if v.enabled && min(v.timeout, v.poll) <= 0 {
+		return fmt.Errorf("state verification requires positive durations")
+	}
+	return nil
+}
+
+func (v windowStateVerification) run(ctx context.Context, target *perfuncted.Window, state window.Match) error {
+	if !v.enabled {
+		return nil
+	}
+	return waitForWindowState(ctx, v.timeout, v.poll, func(ctx context.Context) (bool, error) {
+		info, err := target.WithContext(ctx).Info() //nolint:contextcheck // The scoped handle binds the verification deadline.
+		return state.Matches(info), err
+	})
+}
+
+func waitForWindowState(ctx context.Context, timeout, poll time.Duration, probe func(context.Context) (bool, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	for {
+		if err := contextutil.ErrorWithCause(ctx); err != nil {
+			return err
+		}
+		ok, err := probe(ctx)
+		if err != nil {
+			return errors.Join(contextutil.ErrorWithCause(ctx), err)
+		}
+		if ok {
+			// A positive compositor observation does not authorize success
+			// after the caller has canceled the verification request.
+			if ctxErr := contextutil.ErrorWithCause(ctx); ctxErr != nil {
+				return ctxErr
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return contextutil.ErrorWithCause(ctx)
+		case <-ticker.C:
+		}
+	}
 }
 
 func windowActiveTitleCmd(openPF sessionOpener) *cobra.Command {
