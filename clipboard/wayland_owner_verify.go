@@ -12,7 +12,6 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
-	"github.com/nskaggs/perfuncted/v2/internal/executil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"golang.org/x/sys/unix"
 )
@@ -136,8 +135,6 @@ func checkOwnerTransfer(ctx context.Context, session *wl.Session, offer uint32, 
 // TryVerifiedWaylandOwner handles an exact CLI Set once the authenticated
 // compositor registry admits the fast path. Before authorizing publication
 // the caller can still use the regular clipboard backend.
-//
-//nolint:gocyclo // The owner handshake must preserve readiness, publication permission and cleanup order.
 func TryVerifiedWaylandOwner(ctx context.Context, rt env.Runtime, text string) (handled bool, result error) {
 	socket := rt.SocketPath()
 	executable := contextutil.ClipboardOwnerExecutable(ctx)
@@ -153,14 +150,16 @@ func TryVerifiedWaylandOwner(ctx context.Context, rt env.Runtime, text string) (
 	if identity == nil {
 		return false, nil
 	}
-	if _, copyLookupErr := executil.LookPath("wl-copy"); copyLookupErr != nil {
-		return false, nil
-	}
-	if _, pasteLookupErr := executil.LookPath("wl-paste"); pasteLookupErr != nil {
+	return tryVerifiedWaylandOwner(ctx, socket, identity, executable, rt.ExecEnvWithDefault("GOMAXPROCS", "1"), text)
+}
+
+//nolint:gocyclo // The owner handshake must preserve readiness, publication permission and cleanup order.
+func tryVerifiedWaylandOwner(ctx context.Context, socket string, identity *wl.SocketIdentity, executable string, environment []string, text string) (handled bool, result error) {
+	if !identity.Matches(socket) {
 		return false, nil
 	}
 	args := []string{executable, WaylandOwnerCommand, socket, "--verify"}
-	process, ready := startNativeClipboardOwner(args, rt.ExecEnvWithDefault("GOMAXPROCS", "1"), nil)
+	process, ready := startNativeClipboardOwner(args, environment, nil)
 	if ready == nil {
 		return false, nil
 	}

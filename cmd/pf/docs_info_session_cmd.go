@@ -98,7 +98,7 @@ func infoCmd(
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := cliOutputMode(outputFlagJSON)
-			session, err := openPF(cmd.Context())
+			session, err := openPF(withCLIClipboardOwner(cmd.Context()))
 			if err != nil {
 				return err
 			}

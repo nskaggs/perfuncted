@@ -10,11 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/executil"
@@ -22,6 +24,70 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"golang.org/x/sys/unix"
 )
+
+func TestWaylandClipboardWithoutToolsReportsOnlyAvailableOperations(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	socket := testutil.ShortSocketPath(t, "wayland")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ownerCtx := contextutil.WithClipboardOwnerExecutable(t.Context(), "/unused-owner")
+	ctx, cancel := context.WithTimeout(ownerCtx, 3*time.Second)
+	defer cancel()
+	server := make(chan error, 1)
+	go func() {
+		conn, err := listener.AcceptUnix()
+		if err == nil {
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+			err = serveClipboardSelection(conn, 0)
+		}
+		server <- err
+	}()
+	rt := env.FromEnviron([]string{"WAYLAND_DISPLAY=" + socket})
+	clip, err := OpenRuntimeContext(ctx, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clip.Close()
+	cb, ok := clip.(*extCmdClipboard)
+	if !ok || !slices.Equal(cb.SupportedOperations(), []string{"get", "get-primary"}) {
+		t.Fatalf("unclassified compositor should provide native reads only, got %T with operations %v", clip, cb.SupportedOperations())
+	}
+	if err := cb.Set(ctx, "unclassified compositor"); !errors.Is(err, capability.ErrUnsupported) {
+		t.Fatalf("no-tool Set error = %v", err)
+	}
+	if got, err := cb.Get(ctx); got != "" || !errors.Is(err, ErrSelectionUnset) {
+		t.Fatalf("native read = %q, %v, want unset", got, err)
+	}
+	if err := <-server; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNativeWaylandClipboardWithoutToolsRefusesTemporaryOwners(t *testing.T) {
+	cb := &extCmdClipboard{
+		nativeOwnerExecutable: "/unused-owner",
+		observerSocketInfo:    &wl.SocketIdentity{},
+	}
+	cb.wayland.Store(&waylandClipboard{})
+	if !slices.Equal(cb.SupportedOperations(), []string{"get", "get-primary", "set"}) || cb.SupportsClipboardOwnerRelease() {
+		t.Fatal("ordinary write and temporary release capabilities differ")
+	}
+	ctx := t.Context()
+	register := func(func()) { t.Error("temporary clipboard owner unexpectedly started") }
+	for _, guarded := range []context.Context{
+		contextutil.WithClipboardOwnerRelease(ctx, register),
+		contextutil.WithTemporaryClipboardOwnerForUnsetSelection(ctx, register),
+		contextutil.WithClipboardPlainTextWrite(ctx),
+	} {
+		if err := cb.Set(guarded, "must not publish"); !errors.Is(err, capability.ErrUnsupported) {
+			t.Errorf("guarded native Set error = %v", err)
+		}
+	}
+}
 
 func TestBoundClipboardObserverRejectsReplacedSocket(t *testing.T) {
 	dir := testutil.ShortSocketDir(t)

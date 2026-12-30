@@ -91,8 +91,14 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 	if owned {
 		inspect = clipboardFilter.InspectOwnedRuntimeContext
 	}
+	var copyPath, pastePath string
+	if sock != "" {
+		copyPath, _ = executil.LookPath("wl-copy")
+		pastePath, _ = executil.LookPath("wl-paste")
+	}
+	hasHelpers := copyPath != "" && pastePath != ""
 	var pending chan *preparedClipboardOwner
-	if text, ok := contextutil.ClipboardSetStartup(ctx); ok && commandOwned && sock != "" &&
+	if text, ok := contextutil.ClipboardSetStartup(ctx); ok && commandOwned && hasHelpers &&
 		contextutil.ClipboardOwnerExecutable(ctx) != "" && len(text) <= maxExternalClipboardBytes {
 		ownerResult := make(chan *preparedClipboardOwner, 1)
 		pending = ownerResult
@@ -137,61 +143,63 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 	}
 
 	if sock != "" && wl.SocketReachable(sock) {
-		if copyPath, copyErr := executil.LookPath("wl-copy"); copyErr == nil {
-			if pastePath, pasteErr := executil.LookPath("wl-paste"); pasteErr == nil {
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					return nil, ctxErr
-				}
-				var primary []string
-				var registryStorage [8]wl.GlobalEvent
-				var globals []wl.GlobalEvent
-				if registry != nil {
-					globals = registry.AppendGlobalsSnapshot(registryStorage[:0])
-				}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		var registryStorage [8]wl.GlobalEvent
+		var globals []wl.GlobalEvent
+		if registry != nil {
+			globals = registry.AppendGlobalsSnapshot(registryStorage[:0])
+		}
+		var observer *waylandClipboard
+		// Keep the existing X11 backend selection for library callers that
+		// still have an X display and no Wayland helpers.
+		if owned && registry != nil && (hasHelpers || commandStartup || display == "" || contextutil.ClipboardOwnerExecutable(ctx) != "") {
+			observer = initWaylandClipboard(registry, globals)
+		}
+		if hasHelpers || (observer != nil && registry.Sock == sock && socketInfo.Matches(sock)) {
+			helper := &extCmdClipboard{}
+			if hasHelpers {
+				helper.getCmd = []string{pastePath, "--no-newline"}
+				helper.setCmd = []string{copyPath, "--foreground"}
 				if waylandPrimaryAdvertised(globals) {
-					primary = []string{pastePath, "--primary", "--no-newline", "--type", "text"}
+					helper.primaryCmd = []string{pastePath, "--primary", "--no-newline", "--type", "text"}
 				}
-				helper := &extCmdClipboard{
-					getCmd:     []string{pastePath, "--no-newline"},
-					primaryCmd: primary,
-					// Keep the owner in the foreground. Set starts it asynchronously
-					// so multiple consumers can read the selection without waiting on
-					// wl-copy first.
-					setCmd: []string{copyPath, "--foreground"},
+			}
+			if observer != nil {
+				helper.wayland.Store(observer)
+				// Without a helper to recover a failed one-shot read, retain
+				// the socket-checked observer used by the library.
+				helper.nativeWaylandReads = commandStartup && hasHelpers
+				if hasHelpers || supportsVerifiedWaylandOwner(registry) {
+					helper.nativeOwnerExecutable = contextutil.ClipboardOwnerExecutable(ctx)
 				}
-				if owned && registry != nil {
-					if observer := initWaylandClipboard(registry, globals); observer != nil {
-						helper.wayland.Store(observer)
-						helper.nativeWaylandReads = commandStartup
-						helper.nativeOwnerExecutable = contextutil.ClipboardOwnerExecutable(ctx)
-						helper.waylandSocket = registry.Sock
-						if !commandStartup {
-							helper.observerSocketInfo = socketInfo
-						} else if registry.Sock == sock {
-							observer.socket = socketInfo
+				helper.waylandSocket = registry.Sock
+				if !helper.nativeWaylandReads {
+					helper.observerSocketInfo = socketInfo
+				} else if registry.Sock == sock {
+					observer.socket = socketInfo
+				}
+				helper.reuseWaylandOwner = contextutil.ClipboardOwnerReuse(ctx)
+				helper.verifyReusableOwner = compositorKind == compositor.Wlroots && rt.Get("SWAYSOCK") != ""
+				// KWin benefits from keeping the bound data device alive
+				// between library writes.
+				helper.retainWriteObserver = compositorKind == compositor.KDE
+				if pending != nil {
+					owner := <-pending
+					pending = nil
+					if owner != nil {
+						if registry.Sock != sock || !owner.allowConnection(ctx) {
+							owner.stop()
+						} else {
+							helper.prepared.Store(owner)
 						}
-						helper.reuseWaylandOwner = contextutil.ClipboardOwnerReuse(ctx)
-						helper.verifyReusableOwner = compositorKind == compositor.Wlroots && rt.Get("SWAYSOCK") != ""
-						// KWin benefits from keeping the bound data device alive
-						// between library writes.
-						helper.retainWriteObserver = compositorKind == compositor.KDE
-						if pending != nil {
-							owner := <-pending
-							pending = nil
-							if owner != nil {
-								if registry.Sock != sock || !owner.allowConnection(ctx) {
-									owner.stop()
-								} else {
-									helper.prepared.Store(owner)
-								}
-							}
-						}
-						registry = nil
 					}
 				}
-				helper.setHelperRuntime(rt, commandOwned || helper.observerSocketInfo != nil)
-				return helper, nil
+				registry = nil
 			}
+			helper.setHelperRuntime(rt, commandOwned || helper.observerSocketInfo != nil)
+			return helper, nil
 		}
 	}
 
@@ -405,10 +413,14 @@ func (c *extCmdClipboard) GetPrimary(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if c == nil || len(c.primaryCmd) == 0 {
+	if !c.supportsPrimary() {
 		return "", ErrPrimaryUnsupported
 	}
 	return c.getSelection(ctx, c.primaryCmd, true)
+}
+
+func (c *extCmdClipboard) supportsPrimary() bool {
+	return c != nil && (len(c.primaryCmd) != 0 || c.wayland.Load() != nil)
 }
 
 //nolint:gocyclo // Selection routing preserves backend availability, bounded reads and fallback order.
@@ -441,6 +453,9 @@ func (c *extCmdClipboard) getSelection(ctx context.Context, args []string, prima
 	// Apply the restriction to reads only, not write verification.
 	if !primary && len(args) != 0 && filepath.Base(args[0]) == "wl-paste" {
 		args = slices.Concat(args, []string{"--type", "text"})
+	}
+	if len(args) == 0 && c.wayland.Load() != nil {
+		return "", fmt.Errorf("clipboard get: native Wayland selection unavailable: %w", errors.Join(ctx.Err(), ErrNoClipboardTool))
 	}
 	return c.get(ctx, args)
 }
@@ -488,11 +503,17 @@ func (c *extCmdClipboard) Set(ctx context.Context, text string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("clipboard set: %w", err)
 	}
-	if c == nil || len(c.setCmd) == 0 || c.setCmd[0] == "" {
+	if c == nil || (len(c.setCmd) == 0 && c.wayland.Load() == nil) {
 		return fmt.Errorf("clipboard set: command is not configured")
 	}
 	if len(text) > maxExternalClipboardBytes {
 		return fmt.Errorf("clipboard selection exceeds %d bytes", maxExternalClipboardBytes)
+	}
+	if len(c.setCmd) == 0 {
+		return c.setNativeWayland(ctx, text)
+	}
+	if c.setCmd[0] == "" {
+		return fmt.Errorf("clipboard set: command is not configured")
 	}
 	tool := filepath.Base(c.setCmd[0])
 	if contextutil.ClipboardRequiresUnsetSelection(ctx) {
@@ -508,6 +529,28 @@ func (c *extCmdClipboard) Set(ctx context.Context, text string) error {
 		return c.setWayland(ctx, text)
 	}
 	return c.setExternalClipboard(ctx, tool, text)
+}
+
+func (c *extCmdClipboard) supportsNativeWaylandWrite() bool {
+	return c != nil && c.wayland.Load() != nil && c.nativeOwnerExecutable != "" && c.observerSocketInfo != nil
+}
+
+func (c *extCmdClipboard) setNativeWayland(ctx context.Context, text string) error {
+	if !c.supportsNativeWaylandWrite() || contextutil.ClipboardOwnerRelease(ctx) != nil ||
+		contextutil.ClipboardRequiresUnsetSelection(ctx) || contextutil.ClipboardPlainTextWrite(ctx) {
+		return capability.ErrUnsupported
+	}
+	if !utf8.ValidString(text) {
+		return fmt.Errorf("clipboard set: native Wayland clipboard requires UTF-8 text")
+	}
+	handled, err := tryVerifiedWaylandOwner(ctx, c.waylandSocket, c.observerSocketInfo, c.nativeOwnerExecutable, c.helperEnvironment(), text)
+	if handled {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return fmt.Errorf("clipboard set: unable to open a verified Wayland clipboard owner")
 }
 
 func (c *extCmdClipboard) setExternalClipboard(ctx context.Context, tool, text string) error {
@@ -1216,7 +1259,10 @@ func (c *extCmdClipboard) Close() error {
 }
 
 func (c *extCmdClipboard) SupportedOperations() []string {
-	if c == nil || len(c.primaryCmd) == 0 {
+	if c != nil && c.wayland.Load() != nil && len(c.setCmd) == 0 && !c.supportsNativeWaylandWrite() {
+		return capability.Operations("clipboard", "set")
+	}
+	if !c.supportsPrimary() {
 		return capability.Operations("clipboard", "get-primary")
 	}
 	return capability.Operations("clipboard")

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,8 +20,93 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
+	"github.com/nskaggs/perfuncted/v2/poll"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
+
+func TestSwayClipboardCLIWithoutExternalTools(t *testing.T) {
+	copyPath, err := exec.LookPath("wl-copy")
+	if err != nil {
+		t.Skip("wl-copy unavailable as the independent selection producer")
+	}
+	pastePath, err := exec.LookPath("wl-paste")
+	if err != nil {
+		t.Skip("wl-paste unavailable as the independent selection reader")
+	}
+	binary := integrationCLIBinary(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	session, err := perfuncted.Open(perfuncted.WithStartupContext(ctx), perfuncted.WithHeadless(sessionConfig("clipboard-native")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	nativeEnv := env.FromEnviron(session.Env()).With("PATH", t.TempDir()).With("PF_NO_UPDATE_CHECK", "1").EnvList()
+	run := func(name, stdin string, args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Env = session.Env()
+		if name == binary {
+			cmd.Env = nativeEnv
+		}
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s %v: %v: %s", name, args, err, out)
+		}
+		return out
+	}
+	var info struct {
+		Capabilities map[string]struct {
+			Operations []string
+		}
+	}
+	if err := json.Unmarshal(run(binary, "", "info", "--json"), &info); err != nil {
+		t.Fatal(err)
+	}
+	if ops := info.Capabilities["clipboard"].Operations; !slices.Equal(ops, []string{"get", "get-primary", "set"}) {
+		t.Fatalf("native clipboard operations = %v", ops)
+	}
+	const primary = "Highlighted local text ☃"
+	producer := exec.CommandContext(ctx, copyPath, "--primary", "--foreground", "--type", "text/plain;charset=utf-8")
+	producer.Env = session.Env()
+	producer.Stdin = strings.NewReader(primary)
+	if err := producer.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = producer.Process.Kill()
+		_ = producer.Wait()
+	}()
+	if _, err := poll.WaitFunc(ctx, 10*time.Millisecond, func() (string, error) {
+		cmd := exec.CommandContext(ctx, pastePath, "--primary", "--no-newline")
+		cmd.Env = session.Env()
+		out, err := cmd.Output()
+		if err == nil && string(out) != primary {
+			err = errors.New("primary selection is not published yet")
+		}
+		return string(out), err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const text = "Clipboard café with trailing whitespace \n"
+	run(binary, "", "clipboard", "set", "--", text)
+	if got := string(run(pastePath, "", "--no-newline")); got != text {
+		t.Fatalf("native clipboard argument = %q", got)
+	}
+	large := strings.Repeat(text, 3000)
+	run(binary, large, "clipboard", "set", "--stdin")
+	if got := run(binary, "", "clipboard", "get"); string(got) != large {
+		t.Fatalf("native clipboard large round trip = %d bytes, want %d identical bytes", len(got), len(large))
+	}
+	run(binary, "", "clipboard", "set", "")
+	if got := run(pastePath, "", "--no-newline"); len(got) != 0 {
+		t.Fatalf("native empty clipboard = %q", got)
+	}
+	if got := string(run(binary, "", "clipboard", "selection")); got != primary {
+		t.Fatalf("native primary selection = %q", got)
+	}
+}
 
 func TestSwayDesktopCLI(t *testing.T) {
 	binary := integrationCLIBinary(t)

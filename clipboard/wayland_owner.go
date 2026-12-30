@@ -81,6 +81,11 @@ func ServeVerifiedWaylandOwner(ctx context.Context, socket string, ready *os.Fil
 	return serveWaylandOwner(ctx, socket, nil, ready, true, true)
 }
 
+func supportsVerifiedWaylandOwner(s *wl.Session) bool {
+	kind := compositor.ClassifyRegistry(s)
+	return kind == compositor.KDE || kind == compositor.Wlroots
+}
+
 //nolint:gocyclo // Owner handshake, input-file validation and selection publication share one connection lifetime.
 func serveWaylandOwner(ctx context.Context, socket string, input, ready *os.File, prepare, verify bool) error {
 	mode := ownerControlMode(ready)
@@ -159,8 +164,7 @@ func serveWaylandOwner(ctx context.Context, socket string, input, ready *os.File
 	defer s.Close()
 	clipboard := newWaylandClipboard(s)
 	if verify {
-		kind := compositor.ClassifyRegistry(s)
-		if clipboard == nil || (kind != compositor.KDE && kind != compositor.Wlroots) {
+		if clipboard == nil || !supportsVerifiedWaylandOwner(s) {
 			_, err = ready.Write([]byte{clipboardOwnerUnsupported})
 			return err
 		}
