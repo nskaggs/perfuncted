@@ -85,8 +85,18 @@ func TestSyntheticATSPIStateSelectorsUseProviderBitNumbers(t *testing.T) {
 
 func TestRoleNameDecodesATSPIKnownRoles(t *testing.T) {
 	for role, want := range map[uint32]string{
+		2:   "alert",
+		20:  "filler",
 		29:  "label",
+		33:  "menu",
 		42:  "progress-bar",
+		51:  "slider",
+		53:  "split-pane",
+		56:  "table-cell",
+		57:  "table-column-header",
+		63:  "tool-bar",
+		65:  "tree",
+		67:  "unknown",
 		69:  "window",
 		73:  "paragraph",
 		78:  "embedded",
