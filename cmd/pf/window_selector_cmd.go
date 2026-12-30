@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -63,4 +64,30 @@ func addCanonicalWindowActionFlags(cmd *cobra.Command) {
 	cmd.Flags().String("window", "", "unique exact case-insensitive window title")
 	cmd.Flags().String("window-contains", "", "unique case-insensitive title substring")
 	cmd.Flags().String("id", "", "stable native window ID (use --window across commands for session-only wlr- IDs)")
+}
+
+func preflightWindowClick(ctx context.Context, open sessionOpener, resolve windowResolver, selection string) error {
+	session, err := open(ctx)
+	if err != nil {
+		return err
+	}
+	defer session.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	_, _, err = windowClickInfo(ctx, session.Windows(), resolve, selection)
+	return err
+}
+
+func windowClickInfo(ctx context.Context, windows perfuncted.WindowBundle, resolve windowResolver, selection string) (window.Info, string, error) {
+	target, err := resolve(ctx, windows, selection)
+	if err != nil {
+		return window.Info{}, "", err
+	}
+	info, err := target.WithContext(ctx).Info() //nolint:contextcheck // The scoped handle binds the caller context.
+	if err != nil {
+		return window.Info{}, "", err
+	}
+	id := target.ID().String()
+	if info.Minimized || info.Visibility == "hidden" {
+		return window.Info{}, "", fmt.Errorf("cannot click relative to hidden or minimized window %s: %w", id, perfuncted.ErrUnsupported)
+	}
+	return info, id, nil
 }

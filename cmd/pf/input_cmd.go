@@ -347,6 +347,10 @@ func inputCmd(
 	if len(inputWindowOpeners) > 4 {
 		openPointer = inputWindowOpeners[4]
 	}
+	var openWindowRead sessionOpener
+	if len(inputWindowOpeners) > 5 {
+		openWindowRead = inputWindowOpeners[5]
+	}
 	cmd := &cobra.Command{Use: "pf"}
 	advanced := inputCommandGroup()
 	location := inputLocationCmd(openPF, openInputWindow, openInputWindow)
@@ -512,21 +516,22 @@ func inputCmd(
 		if openInputWindow == nil {
 			return fmt.Errorf("window-relative click requires windows capability")
 		}
+		if cfg != nil && cfg.inputBackend == "remote-desktop" && !cfg.nested && openWindowRead != nil &&
+			cmd.Flags().Changed("id") && !strings.HasPrefix(strings.TrimSpace(selection), "wlr-") {
+			// Inspect a stable target before prompting. Selectors based on
+			// focus or title are evaluated only when the click can proceed.
+			if checkErr := preflightWindowClick(cmd.Context(), openWindowRead, resolve, selection); checkErr != nil {
+				return checkErr
+			}
+		}
 		pf, err := openInputWindow(cmd.Context())
 		if err != nil {
 			return err
 		}
 		defer pf.Close()
-		target, err := resolve(cmd.Context(), pf.Windows(), selection)
+		info, id, err := windowClickInfo(cmd.Context(), pf.Windows(), resolve, selection)
 		if err != nil {
 			return err
-		}
-		info, err := target.WithContext(cmd.Context()).Info()
-		if err != nil {
-			return err
-		}
-		if info.Minimized || info.Visibility == "hidden" {
-			return fmt.Errorf("cannot click relative to hidden or minimized window %s: %w", target.ID().String(), perfuncted.ErrUnsupported)
 		}
 		space, err := pf.Input().WithContext(cmd.Context()).PointerCoordinateSpace()
 		if err != nil {
@@ -542,7 +547,7 @@ func inputCmd(
 		if err := syncIf(cmd.Context(), pf); err != nil {
 			return err
 		}
-		return writeCLIOutput(cmd.OutOrStdout(), "click dispatched at %d,%d relative to window %s (backend %d,%d)\n", mx, my, target.ID().String(), px, py)
+		return writeCLIOutput(cmd.OutOrStdout(), "click dispatched at %d,%d relative to window %s (backend %d,%d)\n", mx, my, id, px, py)
 	}
 	clickScreen := func(cmd *cobra.Command) error {
 		if mx < 0 || my < 0 {

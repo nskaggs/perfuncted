@@ -64,6 +64,67 @@ func TestInputButtonCommandsPropagateBackendRejection(t *testing.T) {
 
 type untrustedRelativeCoordinateInput struct{ *pftest.Inputter }
 
+func TestPortalWindowClickRejectsHiddenTargetBeforeAndAfterConsent(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		before       string
+		wantSessions int
+	}{
+		{name: "hidden before consent", before: "hidden", wantSessions: 0},
+		{name: "hidden during consent", before: "visible", wantSessions: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inputOpens := 0
+			backend := &pftest.Inputter{}
+			out, errOut, code := captureRunIO(t, []string{"--input-backend", "remote-desktop", "click", "--id", "17", "--x", "5", "--y", "7"}, func(cfg *cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					info := window.Info{ID: 17, W: 100, H: 100, Visibility: tc.before}
+					if slices.Contains(cfg.required, perfuncted.CapabilityInput) {
+						inputOpens++
+						info.Visibility = "hidden"
+					}
+					return pftest.New(nil, backend, &pftest.Manager{Lists: [][]window.Info{{info}}}, nil), nil
+				}
+			})
+			if code == 0 || out != "" || !strings.Contains(errOut, "cannot click relative to hidden or minimized window 17") {
+				t.Fatalf("hidden target: code=%d stdout=%q stderr=%q", code, out, errOut)
+			}
+			if inputOpens != tc.wantSessions || len(backend.Calls) != 0 {
+				t.Fatalf("input opens=%d, want %d, dispatched=%v", inputOpens, tc.wantSessions, backend.Calls)
+			}
+		})
+	}
+}
+
+func TestPortalWindowClickResolvesDynamicSelectorsAfterConsent(t *testing.T) {
+	for _, selector := range [][]string{{"--active"}, {"--window", "Fixture"}, {"--window-contains", "Fixture"}} {
+		t.Run(selector[0], func(t *testing.T) {
+			opens := 0
+			backend := &coordinateTestInput{
+				Inputter: &pftest.Inputter{},
+				space:    input.CoordinateSpaceInfo{Kind: input.CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1},
+			}
+			args := append([]string{"--input-backend", "remote-desktop", "click", "--x", "5", "--y", "7"}, selector...)
+			out, errOut, code := captureRunIO(t, args, func(cfg *cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					opens++
+					if !slices.Contains(cfg.required, perfuncted.CapabilityInput) {
+						t.Fatal("dynamic selector opened a window-only session before consent")
+					}
+					info := window.Info{ID: 17, Title: "Fixture", Active: true, W: 100, H: 100, Visibility: "visible"}
+					return pftest.New(nil, backend, &pftest.Manager{Lists: [][]window.Info{{info}}}, nil), nil
+				}
+			})
+			if code != 0 || errOut != "" || !strings.Contains(out, "relative to window 17") {
+				t.Fatalf("portal click: code=%d stdout=%q stderr=%q", code, out, errOut)
+			}
+			if opens != 1 || len(backend.Calls) != 1 {
+				t.Fatalf("expected one session open and one click, got %d opens and %v", opens, backend.Calls)
+			}
+		})
+	}
+}
+
 //nolint:unparam // The synthetic coordinate-space provider intentionally returns a valid contract with no error.
 func (untrustedRelativeCoordinateInput) PointerCoordinateSpace(context.Context) (input.CoordinateSpaceInfo, error) {
 	return input.CoordinateSpaceInfo{Kind: input.CoordinateSpacePhysical, ScaleX: 2, ScaleY: 2}, nil

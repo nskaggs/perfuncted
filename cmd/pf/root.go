@@ -379,7 +379,7 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 	case group == "scroll":
 		root.AddCommand(scrollCmd(inputActionOpener(pointerOpen, cfg), cfg))
 	case group != "cursor" && group != "key" && isInputCommandGroup(group):
-		commands := inputCmd(inputOpen, cfg, inputWindowOpen, inputOutputOpen, inputDialogOpen, inputObserverOpen, pointerOpen)
+		commands := inputCmd(inputOpen, cfg, inputWindowOpen, inputOutputOpen, inputDialogOpen, inputObserverOpen, pointerOpen, lookup)
 		for _, command := range commands.Commands() {
 			if command.Name() != "cursor" && (group == "" || group == command.Name()) {
 				commands.RemoveCommand(command)
