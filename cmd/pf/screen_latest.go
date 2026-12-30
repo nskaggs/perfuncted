@@ -33,8 +33,10 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 	var pixels, active, focusedOutput, once bool
 	var duration time.Duration
 	cmd := &cobra.Command{Use: "latest", Short: "Stream complete frames from Sway or the desktop chooser as NDJSON", Args: cobra.NoArgs,
-		Long:    "Select a Sway output or isolated window at startup, or ask the portal to share a monitor or window. Later focus changes do not switch the source. Portal and window pixels have no desktop coordinates. Image copy preserves physical pixels at fractional scales. Emits metadata until cancellation, timeout or target loss. A slow reader skips intermediate images. With --once --png -, stdout contains only the PNG.",
-		Example: "pf screen latest --focused-output --once --png monitor.png",
+		Long: "Select a Sway output or isolated window at startup, or ask the portal to share a monitor or window. Later focus changes do not switch the source. Portal and window pixels have no desktop coordinates. Image copy preserves physical pixels at fractional scales. Emits metadata until cancellation, timeout or target loss. A slow reader skips intermediate images. With --once --png -, stdout contains only the PNG.\n\n" +
+			"Portal capture requires a desktop ScreenCast portal, PipeWire with a running session manager, and gst-launch-1.0 with the pipewiresrc, videoconvert, and pngenc elements.",
+		Example: "pf screen latest --focused-output --once --png monitor.png\n" +
+			"pf screen latest --portal window --once --duration 30s --png window.png",
 		RunE: func(cmd *cobra.Command, _ []string) (retErr error) {
 			if err := validateLatestSelector(cmd, name, id, portal); err != nil {
 				return err
@@ -92,7 +94,7 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 				// The frame owns its pixels. End sharing before encoding. Once
 				// writing begins, the write itself reports a lost reader.
 				frame, readErr := stream.Next(ctx)
-				readErr = errors.Join(readErr, stream.Close())
+				readErr = errors.Join(latestFirstFrameError(portal, readErr), stream.Close())
 				if stop != nil {
 					stop(&readErr)
 					stop = nil
@@ -115,6 +117,13 @@ func latestCmd(open, openWindow, openPortal sessionOpener) *cobra.Command {
 	cmd.Flags().Func("png", "With --once, save the PNG to `path` and print frame metadata, or use '-' for PNG-only stdout", screenshotPath(cmd, &pngPath))
 	cmd.Flags().DurationVar(&duration, "duration", 0, "Stop after this duration (zero runs until canceled)")
 	return cmd
+}
+
+func latestFirstFrameError(portal string, err error) error {
+	if portal != "" && onlyWatchCancellation(err, context.DeadlineExceeded) {
+		return fmt.Errorf("ScreenCast did not deliver a first PipeWire frame before the deadline. Check that PipeWire and its session manager are running: %w", err)
+	}
+	return err
 }
 
 func validateLatestOutput(cmd *cobra.Command, duration time.Duration, pngPath string, once, pixels bool) error {

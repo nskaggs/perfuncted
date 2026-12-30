@@ -172,6 +172,29 @@ func TestLatestJoinedFailure(t *testing.T) {
 	}
 }
 
+func TestLatestFirstFrameOnlyExplainsPortalDeadline(t *testing.T) {
+	deadline := context.DeadlineExceeded
+	err := latestFirstFrameError("monitor", deadline)
+	if !errors.Is(err, deadline) || !strings.Contains(err.Error(), "first PipeWire frame") || !strings.Contains(err.Error(), "session manager") {
+		t.Fatalf("expected a PipeWire diagnostic wrapping the deadline, got %v", err)
+	}
+	failure := errors.New("portal connection lost")
+	for _, tc := range []struct {
+		portal string
+		err    error
+	}{
+		{"", deadline},
+		{"window", context.Canceled},
+		{"window", failure},
+		{"window", errors.Join(deadline, failure)},
+		{"window", nil},
+	} {
+		if got := latestFirstFrameError(tc.portal, tc.err); !errors.Is(got, tc.err) || (got != nil && got.Error() != tc.err.Error()) {
+			t.Errorf("portal=%q error=%v was changed to %v", tc.portal, tc.err, got)
+		}
+	}
+}
+
 func TestLatestDurationIncludesStartup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := func(ctx context.Context) (*perfuncted.Session, error) { <-ctx.Done(); return nil, ctx.Err() }
