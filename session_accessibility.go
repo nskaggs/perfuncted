@@ -845,9 +845,9 @@ const (
 	AccessibilityWaitVisible AccessibilityWaitState = "visible"
 	// AccessibilityWaitHidden succeeds when the matched node lacks AT-SPI VISIBLE.
 	AccessibilityWaitHidden AccessibilityWaitState = "hidden"
-	// AccessibilityWaitEnabled succeeds when the matched node reports enabled.
+	// AccessibilityWaitEnabled succeeds when the matched node reports AT-SPI ENABLED or SENSITIVE.
 	AccessibilityWaitEnabled AccessibilityWaitState = "enabled"
-	// AccessibilityWaitDisabled succeeds when the matched node lacks enabled.
+	// AccessibilityWaitDisabled succeeds when the matched node lacks both AT-SPI ENABLED and SENSITIVE.
 	AccessibilityWaitDisabled AccessibilityWaitState = "disabled"
 	// AccessibilityWaitChecked waits for a determinate checked control.
 	AccessibilityWaitChecked AccessibilityWaitState = "checked"

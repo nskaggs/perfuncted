@@ -86,14 +86,18 @@ func TestSyntheticATSPIStateSelectorsUseProviderBitNumbers(t *testing.T) {
 func TestSyntheticATSPIStateRequiresCompleteWireReply(t *testing.T) {
 	const enabled = 1 << 8
 	for _, tc := range []struct {
-		name  string
-		bits  []uint32
-		valid bool
+		name    string
+		bits    []uint32
+		states  []string
+		valid   bool
+		enabled bool
 	}{
-		{"empty", nil, false},
-		{"short", []uint32{enabled}, false},
-		{"oversized", []uint32{enabled, 0, 0}, false},
-		{"unchecked", []uint32{enabled, 0}, true},
+		{name: "empty"},
+		{name: "short", bits: []uint32{enabled}},
+		{name: "oversized", bits: []uint32{enabled, 0, 0}},
+		{name: "enabled only", bits: []uint32{enabled, 0}, states: []string{"enabled"}, valid: true, enabled: true},
+		{name: "sensitive only", bits: []uint32{1 << 24, 0}, states: []string{"sensitive"}, valid: true, enabled: true},
+		{name: "disabled", bits: []uint32{0, 0}, valid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend, id, _ := newSyntheticATSPIBackendWithFrameSetup(t, false, func(_, node *syntheticATSPINode) {
@@ -107,12 +111,13 @@ func TestSyntheticATSPIStateRequiresCompleteWireReply(t *testing.T) {
 			for _, warning := range snapshot.Root.Warnings {
 				warned = warned || strings.HasPrefix(warning, accessibleIface+".GetState:")
 			}
-			if snapshot.Root.Role != "check-box" || warned == tc.valid || snapshot.Root.Enabled != tc.valid {
+			if snapshot.Root.Role != "check-box" || warned == tc.valid || snapshot.Root.Enabled != tc.enabled ||
+				!reflect.DeepEqual(snapshot.Root.States, tc.states) {
 				t.Fatalf("state reply %v produced %+v", tc.bits, snapshot.Root)
 			}
 			direct, err := backend.ReadNodeState(t.Context(), id)
-			if tc.valid && (err != nil || !direct.Enabled || !reflect.DeepEqual(direct.States, []string{"enabled"})) {
-				t.Fatalf("complete unchecked reply produced %+v, %v", direct, err)
+			if tc.valid && (err != nil || direct.Enabled != tc.enabled || !reflect.DeepEqual(direct.States, tc.states)) {
+				t.Fatalf("complete state reply produced %+v, %v", direct, err)
 			}
 			if !tc.valid && !errors.Is(err, ErrIncompleteSnapshot) {
 				t.Fatalf("invalid state reply returned %v, want ErrIncompleteSnapshot", err)

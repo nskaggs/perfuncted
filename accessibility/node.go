@@ -323,7 +323,7 @@ func (b *dbusBackend) applyStates(states []uint32, node *Node) {
 				node.States = append(node.States, name)
 			}
 			switch state {
-			case 8:
+			case 8, 24: // ENABLED or SENSITIVE. GTK4 reports only SENSITIVE.
 				node.Enabled = true
 			case 12:
 				node.Focused = true

@@ -530,7 +530,7 @@ func accessibilityWaitCmd(openPF, openWindowPF sessionOpener, script *scriptRunn
 	wait := &cobra.Command{
 		Use:   "wait",
 		Short: "Wait for a scoped accessible control state",
-		Long:  "Wait for one uniquely matched accessible control using fresh complete snapshots. Notifications only wake the wait; they do not establish success. --state filters initial target selection, while --until names the state to wait for; after the first match, the wait follows that node identity. Unselected requires a selectable item. Keyboard focus alone does not prove selection. Unchecked requires a checkable control. An indeterminate state satisfies neither checked nor unchecked. --timeout is required except for a window-scoped --text presence wait, which defaults to 5s. --visible-only cannot be used to prove absence or a hidden state.",
+		Long:  "Wait for one uniquely matched accessible control using fresh complete snapshots. Notifications only wake the wait; they do not establish success. --state filters initial target selection using the provider's raw states, while --until names the state to wait for; after the first match, the wait follows that node identity. The enabled wait accepts AT-SPI enabled or sensitive; disabled requires both to be absent. Unselected requires a selectable item. Keyboard focus alone does not prove selection. Unchecked requires a checkable control. An indeterminate state satisfies neither checked nor unchecked. --timeout is required except for a window-scoped --text presence wait, which defaults to 5s. --visible-only cannot be used to prove absence or a hidden state.",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			if err := opts.requireScopeFlags(c); err != nil {

@@ -59,7 +59,8 @@ type Node struct {
 	Focused   bool           `json:"focused"`
 	Visible   bool           `json:"visible"`
 	Showing   bool           `json:"showing"`
-	Enabled   bool           `json:"enabled"`
+	// Enabled is true when the provider reports ENABLED or SENSITIVE.
+	Enabled bool `json:"enabled"`
 	// Redacted is true when text or value was withheld for a password field
 	// or because the provider's role could not be established.
 	Redacted bool     `json:"redacted,omitempty"`
