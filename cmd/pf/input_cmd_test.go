@@ -1447,7 +1447,12 @@ func TestFilePickerStopsOnMissingTargetOrFailedActivation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			in := &pftest.Inputter{}
 			cb := &pftest.Clipboard{Text: "previous clipboard"}
-			opener := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, tc.manager, cb), nil }
+			opener := func(ctx context.Context) (*perfuncted.Session, error) {
+				if !contextutil.KeyboardCommandStartup(ctx) {
+					t.Fatal("file picker must prepare a keyboard before dispatch")
+				}
+				return pftest.New(nil, in, tc.manager, cb), nil
+			}
 			cmd := inputCmd(opener, nil, nil, nil, opener)
 			cmd.SetArgs([]string{"input", "select-file", "--window-contains", "File Upload", destination})
 			var stdout bytes.Buffer

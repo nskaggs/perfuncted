@@ -171,13 +171,46 @@ func TestClipboardlessChooserStopsOnFocusLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := typeChooserPath(t.Context(), pf, target, "/example.txt", true, false); !errors.Is(err, perfuncted.ErrWindowFocusUnverified) {
+	if err := typeChooserPath(t.Context(), pf, target, "/example.txt", true, false, false); !errors.Is(err, perfuncted.ErrWindowFocusUnverified) {
 		t.Fatalf("focus loss: %v", err)
 	}
 	if len(in.Calls) != 2 {
 		t.Fatalf("sent input after focus loss: %v", in.Calls)
 	}
-	if err := typeChooserPath(t.Context(), pf, target, "/line\nbreak", true, false); err == nil || len(in.Calls) != 2 {
+	if err := typeChooserPath(t.Context(), pf, target, "/line\nbreak", true, false, false); err == nil || len(in.Calls) != 2 {
 		t.Fatalf("control character accepted: %v %v", err, in.Calls)
+	}
+}
+
+func TestVirtualFileChooserChecksFocusAtFirstShortcutDispatch(t *testing.T) {
+	for _, mode := range []struct {
+		name         string
+		focusedField bool
+	}{
+		{name: "location"},
+		{name: "focused field", focusedField: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			chooser := window.Info{NativeID: "chooser", Title: "Fixture", PID: 42, Active: true}
+			decoy := window.Info{NativeID: "decoy", Title: "Decoy", PID: 43, Active: true}
+			manager := &pftest.Manager{Lists: [][]window.Info{{chooser}}}
+			in := &pftest.Inputter{}
+			pf := pftest.New(nil, in, manager, nil)
+			defer pf.Close()
+			target, err := resolveWindowID(t.Context(), pf.Windows(), "chooser", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The initial chooser check sees focus. The next observation,
+			// at input dispatch, must reject the newly focused decoy.
+			inactiveChooser := chooser
+			inactiveChooser.Active = false
+			manager.Lists = [][]window.Info{{chooser}, {inactiveChooser, decoy}}
+			manager.Reset()
+			err = typeChooserPath(t.Context(), pf, target, "/fixture.txt", true, mode.focusedField, true)
+			if !errors.Is(err, perfuncted.ErrWindowFocusUnverified) || len(in.Calls) != 0 {
+				t.Fatalf("focus change at dispatch: err=%v, keys=%v", err, in.Calls)
+			}
+		})
 	}
 }

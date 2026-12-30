@@ -848,7 +848,7 @@ A covering window can receive the click.`,
 		if openInputDialog == nil {
 			return fmt.Errorf("select-file requires window and clipboard capabilities")
 		}
-		pf, err := openInputDialog(cmd.Context())
+		pf, err := openInputDialog(contextutil.WithKeyboardCommandStartup(cmd.Context()))
 		if err != nil {
 			return err
 		}
@@ -856,7 +856,8 @@ A covering window can receive the click.`,
 		status := pf.Capability(perfuncted.CapabilityClipboard)
 		// The virtual keyboard builds a keymap for the literal filename, so
 		// even Unicode paths need no clipboard staging.
-		typePath := pf.Capability(perfuncted.CapabilityInput).Backend == "*input.WlVirtualBackend" ||
+		virtualKeyboard := pf.Capability(perfuncted.CapabilityInput).Backend == "*input.WlVirtualBackend"
+		typePath := virtualKeyboard ||
 			(errors.Is(status.Failure, clipboard.ErrNoClipboardTool) && pf.X11Display() != "" && pf.WaylandDisplay() == "")
 		if status.Failure != nil && !typePath {
 			return status.Failure
@@ -878,8 +879,15 @@ A covering window can receive the click.`,
 		if waitErr := waitWindowActive(cmd.Context(), target, 2*time.Second, 50*time.Millisecond); waitErr != nil {
 			return waitErr
 		}
+		if virtualKeyboard {
+			// A picker on an empty Wayland seat must attach to the
+			// keyboard before it can receive the first shortcut.
+			if settleErr := settledChooserFocus(cmd.Context(), target, chooserSettleDelay); settleErr != nil {
+				return settleErr
+			}
+		}
 		if typePath {
-			err = typeChooserPath(cmd.Context(), pf, target, filePath, confirmFile, focusedField)
+			err = typeChooserPath(cmd.Context(), pf, target, filePath, confirmFile, focusedField, virtualKeyboard)
 		} else {
 			err = selectFileGuarded(cmd.Context(), pf, target, filePath, confirmFile, focusedField)
 		}
@@ -1614,7 +1622,7 @@ func chooserPath(path string) (string, error) {
 }
 
 //nolint:contextcheck // The input bundle is bound to ctx for the entire interaction.
-func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, path string, confirm, focusedField bool) error {
+func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, path string, confirm, focusedField, virtualKeyboard bool) error {
 	if strings.IndexFunc(path, unicode.IsControl) >= 0 {
 		return errors.New("file chooser cannot type a path containing control characters")
 	}
@@ -1622,15 +1630,7 @@ func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfun
 	if err := checkChooserFocus(ctx, target); err != nil {
 		return err
 	}
-	if !focusedField {
-		if err := in.SendKeys("{ctrl+l}"); err != nil {
-			return err
-		}
-		if err := settledChooserFocus(ctx, target, chooserSettleDelay); err != nil {
-			return err
-		}
-	}
-	if err := in.SendKeys("{ctrl+a}"); err != nil {
+	if err := prepareTypedChooserField(ctx, in, target, focusedField, virtualKeyboard); err != nil {
 		return err
 	}
 	// GTK inserts inline directory completions between synthetic keystrokes.
@@ -1661,6 +1661,29 @@ func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfun
 		return err
 	}
 	return finishChooser(ctx, pf, target, confirm)
+}
+
+//nolint:contextcheck // Both the input bundle and target dispatch use the caller's context.
+func prepareTypedChooserField(ctx context.Context, in perfuncted.InputBundle, target *perfuncted.Window, focusedField, virtualKeyboard bool) error {
+	prepare := "{ctrl+a}"
+	if !focusedField {
+		prepare = "{ctrl+l}"
+	}
+	sendFirst := in.SendKeys
+	if virtualKeyboard {
+		// Seat readiness is checked lazily during the first dispatch.
+		// Revalidate the recipient after that wait.
+		sendFirst = func(keys string) error {
+			return target.WithContext(ctx).DoActive(perfuncted.SendKeys(keys))
+		}
+	}
+	if err := sendFirst(prepare); err != nil || focusedField {
+		return err
+	}
+	if err := settledChooserFocus(ctx, target, chooserSettleDelay); err != nil {
+		return err
+	}
+	return in.SendKeys("{ctrl+a}")
 }
 
 // selectFileGuarded never refocuses a chooser after initial activation. A
