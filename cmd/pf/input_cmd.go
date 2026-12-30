@@ -853,7 +853,7 @@ A covering window can receive the click.`,
 			return fmt.Errorf("select-file requires window and clipboard capabilities")
 		}
 		if cmd.Flags().Changed("id") && shouldCheckRemoteInputWindow(cfg, selection) {
-			if checkErr := checkWindowBeforeInput(cmd.Context(), openWindowRead, selection); checkErr != nil {
+			if checkErr := checkWindowBeforeInput(cmd.Context(), openWindowRead, selection, nil); checkErr != nil {
 				return checkErr
 			}
 		}
@@ -1175,13 +1175,16 @@ func keyboardTextCmd(open, openWindow, lookup sessionOpener, syncIf func(context
 				return runUntargetedKeyboardText(ctx, open, syncIf, text, keys)
 			}
 			var selectPointer, checkID sessionOpener
+			checkWindowID := id
 			if cmd.Flags().Changed("expect-pointer") {
 				if lookup == nil {
 					return fmt.Errorf("pointer selection unavailable: %w", perfuncted.ErrUnsupported)
 				}
 				selectPointer = lookup
+			} else if expected != nil {
+				checkWindowID = expected.NativeID
 			}
-			if shouldCheckRemoteInputWindow(cfg, id) {
+			if shouldCheckRemoteInputWindow(cfg, checkWindowID) {
 				checkID = lookup
 			}
 			return runTargetedKeyboardText(ctx, openWindow, syncIf, title, id, text, keys, expected, selectPointer, checkID)
@@ -1230,7 +1233,7 @@ func runTargetedKeyboardText(ctx context.Context, openWindow sessionOpener, sync
 			return err
 		}
 	}
-	if err := checkWindowBeforeInput(ctx, checkID, id); err != nil {
+	if err := checkWindowBeforeInput(ctx, checkID, id, expected); err != nil {
 		return err
 	}
 	startup := ctx
@@ -1286,7 +1289,7 @@ func pasteText(ctx context.Context, pf *perfuncted.Session, text string, termina
 	return pf.Paste(text) //nolint:contextcheck // Scoped session.
 }
 
-func inputPasteCmd(open, guarded sessionOpener, cfg *cliConfig) *cobra.Command {
+func inputPasteCmd(open, guarded, lookup sessionOpener, cfg *cliConfig) *cobra.Command {
 	var stdin, terminal bool
 	var expectedActive string
 	cmd := &cobra.Command{
@@ -1310,6 +1313,11 @@ func inputPasteCmd(open, guarded sessionOpener, cfg *cliConfig) *cobra.Command {
 			text, err := readKeyboardText(ctx, cmd.InOrStdin(), args, stdin)
 			if err != nil {
 				return err
+			}
+			if expected != nil && shouldCheckRemoteInputWindow(cfg, expected.NativeID) {
+				if checkErr := checkWindowBeforeInput(ctx, lookup, "", expected); checkErr != nil {
+					return checkErr
+				}
 			}
 			pf, err := opener(contextutil.WithClipboardCommandStartup(withCLIClipboardOwner(ctx)))
 			if err != nil {
@@ -1595,6 +1603,8 @@ func dispatchActive(ctx context.Context, pf *perfuncted.Session, expected *windo
 	return target.WithContext(ctx).DoActive(step) //nolint:contextcheck // The caller context is bound explicitly.
 }
 
+var errExpectedActiveWindowChanged = fmt.Errorf("expected active window changed: %w", perfuncted.ErrWindowIdentityChanged)
+
 func expectedActiveWindow(ctx context.Context, pf *perfuncted.Session, expected *window.Info) (*perfuncted.Window, error) {
 	target, err := activeWindow(ctx, pf.Windows())
 	if err != nil {
@@ -1604,7 +1614,7 @@ func expectedActiveWindow(ctx context.Context, pf *perfuncted.Session, expected 
 	// The JSON identity omits backend-private fields. DoActive binds the
 	// complete observed identity, including the KWin owner, for revalidation.
 	if expected != nil && (!matchesPublicWindow(info, *expected) || !info.Active) {
-		return nil, fmt.Errorf("expected active window changed: %w", perfuncted.ErrWindowIdentityChanged)
+		return nil, errExpectedActiveWindowChanged
 	}
 	return target, nil
 }

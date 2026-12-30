@@ -76,24 +76,27 @@ func TestKeyExpectedPointer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			inp := &pftest.Inputter{}
 			mgr := &pftest.Manager{Lists: tc.lists}
-			lookup := func(context.Context) (*perfuncted.Session, error) {
-				return pftest.New(nil, nil, &pointerManager{Manager: &pftest.Manager{}, hit: tc.sample}, nil), nil
-			}
+			lookups := 0
 			opened := false
-			open := func(context.Context) (*perfuncted.Session, error) {
-				opened = true
-				if tc.lists == nil {
-					return nil, errors.New("denied")
+			cmd := newRootCmdForGroup(func(cfg *cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					if len(cfg.required) == 1 && cfg.required[0] == perfuncted.CapabilityWindows {
+						lookups++
+						return pftest.New(nil, nil, &pointerManager{Manager: &pftest.Manager{}, hit: tc.sample}, nil), nil
+					}
+					opened = true
+					if tc.lists == nil {
+						return nil, errors.New("denied")
+					}
+					return pftest.New(nil, inp, mgr, nil), nil
 				}
-				return pftest.New(nil, inp, mgr, nil), nil
-			}
-			cmd := keyboardTextCmd(open, open, lookup, inputCommandSync(nil), true, nil)
-			cmd.SetArgs([]string{"--expect-pointer", string(raw), "{enter}"})
+			}, "key")
+			cmd.SetArgs([]string{"--input-backend", "remote-desktop", "key", "--expect-pointer", string(raw), "{enter}"})
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
 			runErr := cmd.ExecuteContext(t.Context())
-			if opened != tc.open || (runErr == nil) != tc.send || len(inp.Calls) != 0 && !tc.send || tc.send && (len(inp.Calls) != 1 || inp.Calls[0] != "type:{enter}") {
-				t.Fatalf("opened %v, calls %v, error %v", opened, inp.Calls, runErr)
+			if lookups != 1 || opened != tc.open || (runErr == nil) != tc.send || len(inp.Calls) != 0 && !tc.send || tc.send && (len(inp.Calls) != 1 || inp.Calls[0] != "type:{enter}") {
+				t.Fatalf("lookups %d, opened %v, calls %v, error %v", lookups, opened, inp.Calls, runErr)
 			}
 			if tc.name == "activation" {
 				if len(mgr.Activated) != 1 || mgr.Activated[0] != "one" {

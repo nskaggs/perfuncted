@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -72,7 +73,7 @@ func shouldCheckRemoteInputWindow(cfg *cliConfig, id string) bool {
 		id != "" && !strings.HasPrefix(strings.TrimSpace(id), "wlr-")
 }
 
-func checkWindowBeforeInput(ctx context.Context, open sessionOpener, id string) error {
+func checkWindowBeforeInput(ctx context.Context, open sessionOpener, id string, expected *window.Info) error {
 	if open == nil {
 		return nil
 	}
@@ -81,7 +82,16 @@ func checkWindowBeforeInput(ctx context.Context, open sessionOpener, id string) 
 		return err
 	}
 	defer session.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
-	_, err = resolveWindowID(ctx, session.Windows(), id, true)
+	if expected != nil {
+		id = expected.NativeID
+	}
+	target, err := resolveWindowID(ctx, session.Windows(), id, true)
+	// Before authorization only check identity. The target may gain focus
+	// during authorization, so focus still needs checking before dispatch.
+	if expected != nil && (errors.Is(err, window.ErrWindowNotFound) ||
+		(err == nil && !matchesPublicWindow(target.CachedInfo(), *expected))) {
+		return errExpectedActiveWindowChanged
+	}
 	return err
 }
 

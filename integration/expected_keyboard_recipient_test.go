@@ -64,7 +64,7 @@ func TestExpectedKeyboardSwayPeer(t *testing.T) {
 			payload = "{a}"
 		}
 		out, err := run(crossed, command, "--expect-active", string(expected), payload)
-		if err == nil || !strings.Contains(string(out), "window focus unverified") {
+		if err == nil || !strings.Contains(string(out), "expected active window changed") {
 			t.Errorf("crossed %s: %v: %s", command, err, out)
 		}
 	}
@@ -82,7 +82,7 @@ func TestExpectedKeyboardSwayPeer(t *testing.T) {
 	}
 	firstData, _ := os.ReadFile(firstLog)
 	secondData, _ := os.ReadFile(secondLog)
-	if !strings.Contains(string(firstData), "sym: a ") || strings.Contains(string(secondData), "sym: a ") {
+	if strings.Count(string(firstData), "sym: a ") != 2 || strings.Contains(string(secondData), "sym: a ") {
 		t.Fatalf("wrong Sway recipient: first %q, second %q", firstData, secondData)
 	}
 }

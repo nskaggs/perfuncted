@@ -168,6 +168,55 @@ func TestPortalKeyboardRejectsMissingStableWindowBeforeAndAfterConsent(t *testin
 	}
 }
 
+func TestPortalKeyboardChecksExpectedWindowBeforeConsent(t *testing.T) {
+	const identity = `{"NativeID":"17","PID":42,"Active":true}`
+	target := window.Info{ID: 17, NativeID: "17", PID: 42, Active: true}
+	other := window.Info{ID: 18, NativeID: "18", PID: 43, Active: true}
+	inactive := target
+	inactive.Active = false
+	replacement := target
+	replacement.PID = 44
+	for _, command := range []string{"key", "type", "paste"} {
+		for _, tc := range []struct {
+			name            string
+			before, after   []window.Info
+			wantInput, sent bool
+		}{
+			{"closed before consent", []window.Info{other}, nil, false, false},
+			{"recycled before consent", []window.Info{replacement}, nil, false, false},
+			{"lost focus during consent", []window.Info{target}, []window.Info{inactive, other}, true, false},
+			{"gained focus during consent", []window.Info{inactive, other}, []window.Info{target}, true, true},
+		} {
+			t.Run(command+"/"+tc.name, func(t *testing.T) {
+				var windowOpened, inputOpened bool
+				backend := &pftest.Inputter{}
+				clipboard := &pftest.Clipboard{}
+				payload := "payload"
+				if command == "key" {
+					payload = "{enter}"
+				}
+				_, errOut, code := captureRunIO(t, []string{"--input-backend", "remote-desktop", command, "--expect-active", identity, payload}, func(cfg *cliConfig) sessionOpener {
+					return func(context.Context) (*perfuncted.Session, error) {
+						rows := tc.before
+						if slices.Contains(cfg.required, perfuncted.CapabilityInput) {
+							inputOpened = true
+							rows = tc.after
+						} else {
+							windowOpened = true
+						}
+						return pftest.New(nil, backend, &pftest.Manager{Lists: [][]window.Info{rows}}, clipboard), nil
+					}
+				})
+				if !windowOpened || inputOpened != tc.wantInput || (code == 0) != tc.sent ||
+					(!tc.sent && !strings.Contains(errOut, "expected active window changed")) ||
+					(len(backend.Calls) != 0) != tc.sent || (clipboard.Text != "") != (command == "paste" && tc.sent) {
+					t.Fatalf("windows=%t input=%t exit=%d error=%q dispatched=%v clipboard=%q", windowOpened, inputOpened, code, errOut, backend.Calls, clipboard.Text)
+				}
+			})
+		}
+	}
+}
+
 //nolint:unparam // The synthetic coordinate-space provider intentionally returns a valid contract with no error.
 func (untrustedRelativeCoordinateInput) PointerCoordinateSpace(context.Context) (input.CoordinateSpaceInfo, error) {
 	return input.CoordinateSpaceInfo{Kind: input.CoordinateSpacePhysical, ScaleX: 2, ScaleY: 2}, nil
