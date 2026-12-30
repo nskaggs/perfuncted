@@ -4373,36 +4373,42 @@ func TestAccessibilityLocatorWaitForStateFailsClosed(t *testing.T) {
 	tests := []struct {
 		name      string
 		snapshots []accessibility.Snapshot
+		role      string
+		state     AccessibilityWaitState
 		want      error
 	}{
 		{
 			name:      "ambiguous",
 			snapshots: []accessibility.Snapshot{accessibilityWaitFixtureSnapshot(11, waitSaveNode("/save-a"), waitSaveNode("/save-b"))},
+			role:      "button",
+			state:     AccessibilityWaitEnabled,
 			want:      accessibility.ErrAmbiguous,
 		},
 		{
 			name: "incomplete state set",
 			snapshots: []accessibility.Snapshot{accessibilityWaitFixtureSnapshot(11, func() accessibility.Node {
 				node := waitSaveNode("/save")
+				node.Role = "check-box"
 				node.Warnings = []string{"org.a11y.atspi.Accessible.GetState: temporary provider failure"}
 				return node
 			}())},
-			want: accessibility.ErrIncompleteSnapshot,
+			role:  "check-box",
+			state: AccessibilityWaitUnchecked,
+			want:  accessibility.ErrIncompleteSnapshot,
 		},
 		{
 			name:      "unsupported value",
 			snapshots: []accessibility.Snapshot{accessibilityWaitFixtureSnapshot(11, waitSaveNode("/save"))},
+			role:      "button",
+			state:     AccessibilityWaitValueChanged,
 			want:      ErrUnsupported,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			locator, backend := newSequencedAccessibilityWaitFixture(t, tc.snapshots)
-			state := AccessibilityWaitEnabled
-			if tc.name == "unsupported value" {
-				state = AccessibilityWaitValueChanged
-			}
-			_, evidence, err := locator.WithContext(context.Background()).WaitForState(state, time.Second, WaitEvery(time.Millisecond))
+			locator.selector.Role = tc.role
+			_, evidence, err := locator.WithContext(context.Background()).WaitForState(tc.state, time.Second, WaitEvery(time.Millisecond))
 			if !errors.Is(err, tc.want) || evidence.Evaluations != 1 || backend.snapshotCalls != 1 {
 				t.Fatalf("wait should fail closed once: evidence=%+v snapshots=%d err=%v want=%v", evidence, backend.snapshotCalls, err, tc.want)
 			}
@@ -4801,11 +4807,12 @@ func TestAccessibilityLocatorWaitForStateSelection(t *testing.T) {
 
 func TestAccessibilityLocatorWaitForStateCheckbox(t *testing.T) {
 	off := waitSaveNode("/save")
-	off.States = []string{"checkable"}
+	off.Role = "check-box"
+	off.States = []string{"enabled"}
 	on := off
-	on.States = []string{"checkable", "checked"}
+	on.States = []string{"enabled", "checked"}
 	mixed := off
-	mixed.States = []string{"checkable", "indeterminate"}
+	mixed.States = []string{"indeterminate"}
 	for _, tc := range []struct {
 		state       AccessibilityWaitState
 		first, last accessibility.Node
@@ -4820,6 +4827,7 @@ func TestAccessibilityLocatorWaitForStateCheckbox(t *testing.T) {
 			accessibilityWaitFixtureSnapshot(11, stale),
 			accessibilityWaitFixtureSnapshot(11, tc.last),
 		})
+		locator.selector.Role = off.Role
 		node, ev, err := locator.WithContext(t.Context()).WaitForState(tc.state, time.Second, WaitEvery(time.Millisecond))
 		if err != nil || ev.Evaluations != 4 || !reflect.DeepEqual(node.States, tc.last.States) {
 			t.Fatalf("%s: %+v %+v %v", tc.state, node, ev, err)
@@ -4827,8 +4835,39 @@ func TestAccessibilityLocatorWaitForStateCheckbox(t *testing.T) {
 		defunct := tc.last
 		defunct.States = append(defunct.States, "defunct")
 		locator, _ = newSequencedAccessibilityWaitFixture(t, []accessibility.Snapshot{accessibilityWaitFixtureSnapshot(11, defunct)})
+		locator.selector.Role = off.Role
 		if _, _, err := locator.WithContext(t.Context()).WaitForState(tc.state, time.Second); !errors.Is(err, ErrAccessibilityTargetChanged) {
 			t.Fatalf("%s accepted defunct target: %v", tc.state, err)
+		}
+	}
+}
+
+func TestAccessibilityCheckedStateUsesControlSemantics(t *testing.T) {
+	for _, tc := range []struct {
+		role               string
+		states             []string
+		checked, unchecked bool
+		wantErr            error
+	}{
+		{role: "check-menu-item", unchecked: true},
+		{role: "radio-button", unchecked: true},
+		{role: "radio-menu-item", states: []string{"checked"}, checked: true},
+		{role: "switch", unchecked: true},
+		{role: "toggle-button", unchecked: true},
+		{role: "toggle-button", states: []string{"checked"}, checked: true},
+		{role: "toggle-button", states: []string{"pressed"}, checked: true},
+		{role: "toggle-button", states: []string{"pressed", "indeterminate"}},
+		{role: "button", states: []string{"pressed"}, wantErr: ErrUnsupported},
+		{role: "table-cell", states: []string{"checkable"}, unchecked: true},
+	} {
+		node := accessibility.Node{Role: tc.role, States: tc.states}
+		for state, want := range map[AccessibilityWaitState]bool{
+			AccessibilityWaitChecked: tc.checked, AccessibilityWaitUnchecked: tc.unchecked,
+		} {
+			got, err := evaluateAccessibilityStateSet(node, state)
+			if got != want || !errors.Is(err, tc.wantErr) {
+				t.Errorf("%s with states %v waiting for %s = %t, %v, want %t, %v", tc.role, tc.states, state, got, err, want, tc.wantErr)
+			}
 		}
 	}
 }

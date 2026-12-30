@@ -737,7 +737,7 @@ func TestReadNodeStateUsesOnlyGetStateAfterFocus(t *testing.T) {
 		t.Fatalf("read state with stalled child list: %+v, %v", node, err)
 	}
 	fixture.mu.Lock()
-	fixture.stateOverride = []uint32{1 << 6} // defunct
+	fixture.stateOverride = []uint32{1 << 6, 0} // defunct
 	fixture.mu.Unlock()
 	if _, err := backend.ReadNodeState(ctx, id); !errors.Is(err, ErrStaleNode) {
 		t.Fatalf("defunct node reported usable state: %v", err)

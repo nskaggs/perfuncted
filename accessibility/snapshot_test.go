@@ -1297,7 +1297,7 @@ func TestFocusedPropagatesSnapshotFailureAndReportsNoMatch(t *testing.T) {
 		t.Fatalf("focused lookup on disconnected backend = %v", err)
 	}
 	backend, _, _ := newSyntheticATSPIBackendWithFrameSetup(t, false, func(_ *syntheticATSPINode, frame *syntheticATSPINode) {
-		frame.states = nil
+		frame.states = []uint32{0, 0}
 	})
 	if _, err := backend.Focused(context.Background(), SnapshotOptions{Fresh: true}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("focused lookup without a focused node = %v", err)

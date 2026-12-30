@@ -177,7 +177,7 @@ func (p *optionalATSPINode) GetLocale() (string, *dbus.Error) {
 	return "en-US", nil
 }
 func (*optionalATSPINode) GetState() ([]uint32, *dbus.Error) {
-	return []uint32{1 << 8}, nil
+	return []uint32{1 << 8, 0}, nil
 }
 func (*optionalATSPINode) GetAttributes() (map[string]string, *dbus.Error) {
 	return map[string]string{"password": "hidden credential", "public": "safe attribute", "text-value": "sensitive payload"}, nil

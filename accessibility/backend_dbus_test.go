@@ -64,7 +64,7 @@ func TestSyntheticATSPIStateSelectorsUseProviderBitNumbers(t *testing.T) {
 		bits   []uint32
 		states []string
 	}{
-		{"single line", []uint32{1 << 26}, []string{"single-line"}},
+		{"single line", []uint32{1 << 26, 0}, []string{"single-line"}},
 		{"mixed value and read-only", []uint32{1 << 16, (1 << 0) | (1 << 11)}, []string{"modal", "indeterminate", "read-only"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,17 +83,60 @@ func TestSyntheticATSPIStateSelectorsUseProviderBitNumbers(t *testing.T) {
 	}
 }
 
+func TestSyntheticATSPIStateRequiresCompleteWireReply(t *testing.T) {
+	const enabled = 1 << 8
+	for _, tc := range []struct {
+		name  string
+		bits  []uint32
+		valid bool
+	}{
+		{"empty", nil, false},
+		{"short", []uint32{enabled}, false},
+		{"oversized", []uint32{enabled, 0, 0}, false},
+		{"unchecked", []uint32{enabled, 0}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, id, _ := newSyntheticATSPIBackendWithFrameSetup(t, false, func(_, node *syntheticATSPINode) {
+				node.role, node.states = 7, tc.bits
+			})
+			snapshot, err := backend.Snapshot(t.Context(), id, SnapshotOptions{Fresh: true, MaxNodes: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			warned := false
+			for _, warning := range snapshot.Root.Warnings {
+				warned = warned || strings.HasPrefix(warning, accessibleIface+".GetState:")
+			}
+			if snapshot.Root.Role != "check-box" || warned == tc.valid || snapshot.Root.Enabled != tc.valid {
+				t.Fatalf("state reply %v produced %+v", tc.bits, snapshot.Root)
+			}
+			direct, err := backend.ReadNodeState(t.Context(), id)
+			if tc.valid && (err != nil || !direct.Enabled || !reflect.DeepEqual(direct.States, []string{"enabled"})) {
+				t.Fatalf("complete unchecked reply produced %+v, %v", direct, err)
+			}
+			if !tc.valid && !errors.Is(err, ErrIncompleteSnapshot) {
+				t.Fatalf("invalid state reply returned %v, want ErrIncompleteSnapshot", err)
+			}
+		})
+	}
+}
+
 func TestRoleNameDecodesATSPIKnownRoles(t *testing.T) {
 	for role, want := range map[uint32]string{
 		2:   "alert",
+		7:   "check-box",
+		8:   "check-menu-item",
 		20:  "filler",
 		29:  "label",
 		33:  "menu",
 		42:  "progress-bar",
+		44:  "radio-button",
+		45:  "radio-menu-item",
 		51:  "slider",
 		53:  "split-pane",
 		56:  "table-cell",
 		57:  "table-column-header",
+		62:  "toggle-button",
 		63:  "tool-bar",
 		65:  "tree",
 		67:  "unknown",
@@ -3412,15 +3455,15 @@ func newSyntheticATSPIBackendWithFrameSetup(t *testing.T, protected bool, setup 
 	const framePath = dbus.ObjectPath("/org/a11y/atspi/accessible/editor")
 	appRef := objectRef{BusName: registryName, ObjectPath: appPath}
 	frameRef := objectRef{BusName: registryName, ObjectPath: framePath}
-	root := &syntheticATSPINode{name: "Desktop", children: []objectRef{appRef}, role: 23}
-	app := &syntheticATSPINode{name: "Editor", children: []objectRef{frameRef}, role: 68}
+	root := &syntheticATSPINode{name: "Desktop", children: []objectRef{appRef}, role: 23, states: []uint32{0, 0}}
+	app := &syntheticATSPINode{name: "Editor", children: []objectRef{frameRef}, role: 68, states: []uint32{0, 0}}
 	frame := &syntheticATSPINode{
 		name: "Editor — document", description: "Editor",
 		role: 23, text: "sensitive text",
 		attrs:       map[string]string{"password": "secret", "role": "editor", "text-value": "sensitive text"},
 		interfaces:  []string{componentIface, textIface},
 		application: appRef,
-		states:      []uint32{(1 << 8) | (1 << 12) | (1 << 25) | (1 << 30)},
+		states:      []uint32{(1 << 8) | (1 << 12) | (1 << 25) | (1 << 30), 0},
 		x:           10, y: 15, width: 900, height: 700,
 	}
 	if protected {
@@ -3523,8 +3566,8 @@ func TestSyntheticATSPIDefaultReadUsesPasswordRoleForPrivacy(t *testing.T) {
 		states   []uint32
 		redacted bool
 	}{
-		{"password without other privacy signals", 40, []uint32{1 << 8}, true},
-		{"interactive entry", 79, []uint32{(1 << 8) | (1 << 24)}, false},
+		{"password without other privacy signals", 40, []uint32{1 << 8, 0}, true},
+		{"interactive entry", 79, []uint32{(1 << 8) | (1 << 24), 0}, false},
 		{"visually truncated entry", 79, []uint32{1 << 8, 1 << 2}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3610,7 +3653,7 @@ func TestSyntheticATSPIOnlyReportsUsableScreenExtents(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend, id, _ := newSyntheticATSPIBackendWithFrameSetup(t, false, func(_, frame *syntheticATSPINode) {
-				frame.states = []uint32{tc.state}
+				frame.states = []uint32{tc.state, 0}
 				frame.x, frame.y = int32(tc.bounds.X), int32(tc.bounds.Y)
 				frame.width, frame.height = int32(tc.bounds.Width), int32(tc.bounds.Height)
 			})

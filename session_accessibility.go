@@ -1073,11 +1073,7 @@ func evaluateAccessibilityStateSet(node accessibility.Node, state AccessibilityW
 	case AccessibilityWaitVisible, AccessibilityWaitHidden:
 		return node.Visible == (state == AccessibilityWaitVisible), nil
 	case AccessibilityWaitChecked, AccessibilityWaitUnchecked:
-		checked := slices.Contains(node.States, "checked")
-		if !checked && !slices.Contains(node.States, "checkable") {
-			return false, accessibilityWaitUnsupported("target does not report a checkable state")
-		}
-		return !slices.Contains(node.States, "indeterminate") && checked == (state == AccessibilityWaitChecked), nil
+		return accessibilityWaitCheckedState(node, state == AccessibilityWaitChecked)
 	case AccessibilityWaitSelected, AccessibilityWaitUnselected:
 		selected := slices.Contains(node.States, "selected")
 		if !selected && !slices.Contains(node.States, "selectable") {
@@ -1088,6 +1084,22 @@ func evaluateAccessibilityStateSet(node accessibility.Node, state AccessibilityW
 		return node.Enabled == (state == AccessibilityWaitEnabled), nil
 	}
 	return false, fmt.Errorf("perfuncted: accessibility wait: %w: unknown state %q", ErrInvalidArgument, state)
+}
+
+func accessibilityWaitCheckedState(node accessibility.Node, wantChecked bool) (bool, error) {
+	checked := slices.Contains(node.States, "checked")
+	switch node.Role {
+	case "toggle-button":
+		// GTK toggles expose CHECKED, while ARIA toggle buttons can expose PRESSED.
+		checked = checked || slices.Contains(node.States, "pressed")
+	case "check-box", "check-menu-item", "radio-button", "radio-menu-item", "switch":
+		// These AT-SPI roles support a checked state even without CHECKABLE.
+	default:
+		if !checked && !slices.Contains(node.States, "checkable") {
+			return false, accessibilityWaitUnsupported("target does not report a checkable state")
+		}
+	}
+	return !slices.Contains(node.States, "indeterminate") && checked == wantChecked, nil
 }
 
 func accessibilityValueChanged(node accessibility.Node, baseline **accessibilityWaitValue) (bool, error) {

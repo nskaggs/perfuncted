@@ -10,6 +10,7 @@ import (
 )
 
 const rolePasswordText = 40 // ATSPI_ROLE_PASSWORD_TEXT
+const stateSetWords = 2     // AT-SPI encodes a 64-bit state set in two uint32 values.
 
 func (b *dbusBackend) readNode(ctx context.Context, id, parent NodeID, maxText int, allowSensitive bool) (Node, error) {
 	return b.readNodeWithCache(ctx, id, parent, maxText, allowSensitive, true, nil)
@@ -37,7 +38,7 @@ func (b *dbusBackend) ReadNodeState(ctx context.Context, id NodeID) (Node, error
 	if err := b.validateHandle(id); err != nil {
 		return Node{}, err
 	}
-	if len(states) == 0 {
+	if len(states) != stateSetWords {
 		return Node{}, ErrIncompleteSnapshot
 	}
 	node := Node{ID: id}
@@ -225,15 +226,7 @@ func (b *dbusBackend) readNodeMetadata(ctx context.Context, id NodeID, node *Nod
 	for i, read := range reads {
 		call := <-read.Done
 		field := nodeMetadataFields[i]
-		var err error
-		if i <= nodeChildCountIndex {
-			var value dbus.Variant
-			if err = storeNodeCall(call, &value); err == nil {
-				err = decodeNodeProperty(value, accessibleIface, field, out[i])
-			}
-		} else {
-			err = storeNodeCall(call, out[i])
-		}
+		err := storeNodeMetadataCall(call, i, out[i])
 		succeeded[i] = err == nil
 		if warn && err != nil && i != nodeDescriptionIndex {
 			node.Warnings = append(node.Warnings, fmt.Sprintf("%s.%s: %v", accessibleIface, field, err))
@@ -254,6 +247,23 @@ func (b *dbusBackend) readNodeMetadata(ctx context.Context, id NodeID, node *Nod
 	}
 	if succeeded[nodeStateIndex] {
 		b.applyStates(states, node)
+	}
+	return nil
+}
+
+func storeNodeMetadataCall(call *dbus.Call, index int, out any) error {
+	if index <= nodeChildCountIndex {
+		var value dbus.Variant
+		if err := storeNodeCall(call, &value); err != nil {
+			return err
+		}
+		return decodeNodeProperty(value, accessibleIface, nodeMetadataFields[index], out)
+	}
+	if err := storeNodeCall(call, out); err != nil {
+		return err
+	}
+	if states, ok := out.(*[]uint32); index == nodeStateIndex && ok && len(*states) != stateSetWords {
+		return fmt.Errorf("%w: expected %d state words, got %d", ErrIncompleteSnapshot, stateSetWords, len(*states))
 	}
 	return nil
 }
@@ -730,6 +740,7 @@ func roleName(role uint32) string {
 	roles := map[uint32]string{
 		2:                "alert",
 		7:                "check-box",
+		8:                "check-menu-item",
 		11:               "combo-box",
 		16:               "dialog",
 		19:               "file-chooser",
@@ -745,11 +756,14 @@ func roleName(role uint32) string {
 		rolePasswordText: "password-text",
 		42:               "progress-bar",
 		43:               "button",
+		44:               "radio-button",
+		45:               "radio-menu-item",
 		51:               "slider",
 		53:               "split-pane",
 		56:               "table-cell",
 		57:               "table-column-header",
 		61:               "text",
+		62:               "toggle-button",
 		63:               "tool-bar",
 		65:               "tree",
 		67:               "unknown",
