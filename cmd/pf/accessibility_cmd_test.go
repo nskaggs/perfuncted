@@ -2320,6 +2320,83 @@ func TestAccessibilityFillVerifiesOriginalControlValue(t *testing.T) {
 	}
 }
 
+type cliNumericVerificationFake struct {
+	cliWaitAccessibilityFake
+	target                    accessibility.NodeID
+	requested, observed       float64
+	writes                    int
+	ambiguous, replace, noVal bool
+}
+
+func (f *cliNumericVerificationFake) Snapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
+	result, err := f.cliWaitAccessibilityFake.Snapshot(ctx, root, opts)
+	target := &result.Nodes[2]
+	target.Name, target.Role, target.ID.Incarnation = "Zoom", "slider", 1
+	target.Text = ""
+	if !f.noVal {
+		target.Interfaces = []string{"org.a11y.atspi.Value"}
+		target.Value = &accessibility.ValueInfo{Minimum: 0, Current: 20, Maximum: 100}
+	}
+	other := &result.Nodes[1]
+	other.Role = "slider"
+	other.Value = &accessibility.ValueInfo{Minimum: 0, Current: 0, Maximum: 100}
+	if f.ambiguous {
+		other.Name = target.Name
+	}
+	if f.writes != 0 {
+		if target.Value != nil {
+			target.Value.Current = f.observed
+		}
+		other.Value.Current = f.requested
+		if f.replace {
+			target.ID.Incarnation++
+		}
+	}
+	return result, err
+}
+
+func (f *cliNumericVerificationFake) SetValue(_ context.Context, id accessibility.NodeID, value float64) error {
+	f.target, f.requested = id, value
+	f.writes++
+	return nil
+}
+
+func TestAccessibilityActionSetsAndVerifiesNumericValue(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, wantStatus   string
+		observed                  float64
+		writes                    int
+		ambiguous, replace, noVal bool
+	}{
+		{name: "exact", input: "48.25", observed: 48.25, writes: 1, wantStatus: "verified"},
+		{name: "explicit zero", input: "0", writes: 1, wantStatus: "verified"},
+		{name: "rounded by provider", input: "48.25", observed: 48, writes: 1, wantStatus: "verification-timeout"},
+		{name: "replacement control", input: "48.25", observed: 48.25, writes: 1, replace: true, wantStatus: "verification-failed"},
+		{name: "outside range", input: "101", wantStatus: "preflight-failed"},
+		{name: "no value interface", input: "48.25", noVal: true, wantStatus: "preflight-failed"},
+		{name: "ambiguous control", input: "48.25", ambiguous: true, wantStatus: "preflight-failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fake := &cliNumericVerificationFake{observed: tc.observed, ambiguous: tc.ambiguous, replace: tc.replace, noVal: tc.noVal}
+				out, stderr, code := captureRunIO(t, []string{"a11y", "action", "--app", "Test", "--name-exact", "Zoom", "--set-value", tc.input, "--timeout", "30ms", "--json"}, func(*cliConfig) sessionOpener {
+					return func(context.Context) (*perfuncted.Session, error) {
+						return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, fake), nil
+					}
+				})
+				var result accessibilityActionCLIResult
+				if err := json.Unmarshal([]byte(out), &result); err != nil || (code == 0) != (tc.wantStatus == "verified") ||
+					result.Status != tc.wantStatus || fake.writes != tc.writes {
+					t.Fatalf("exit=%d stdout=%q stderr=%q writes=%d parse=%v", code, out, stderr, fake.writes, err)
+				}
+				if tc.writes == 1 && (fake.target.ObjectPath != "/entry" || result.Receipt.Dispatch != accessibility.DispatchAccepted || result.Receipt.Operation != "set-value") {
+					t.Fatalf("dispatch target=%+v receipt=%+v", fake.target, result.Receipt)
+				}
+			})
+		})
+	}
+}
+
 func TestScriptAccessibilityFillBorrowsSession(t *testing.T) {
 	fake := &cliSemanticActionFake{}
 	open := func(context.Context) (*perfuncted.Session, error) {
@@ -2406,6 +2483,10 @@ func TestAccessibilityCanonicalSemanticPreflight(t *testing.T) {
 		{"a11y", "fill", "--app", "Test", "--name", "Name"},
 		{"a11y", "click", "--window", "Editor", "--id", "editor", "--name", "Save"},
 		{"a11y", "action", "--app", "Test", "--window=", "--name", "Save"},
+		{"a11y", "action", "--app", "Test", "--set-value", "0"},
+		{"a11y", "action", "--app", "Test", "--name", "Zoom", "--set-value", "NaN"},
+		{"a11y", "action", "--app", "Test", "--name", "Zoom", "--set-value", "48.25", "press"},
+		{"a11y", "action", "--app", "Test", "--name", "Zoom", "--set-value", "48.25", "--expect-state", "changed"},
 		{"a11y", "click", "--app", "Test", "--window-contains", " ", "--name", "Save"},
 		{"a11y", "fill", "--app", "Test", "--id=", "--name", "Name", "example"},
 		{"a11y", "tree", "--pid", "123", "--app="},

@@ -764,6 +764,7 @@ func roleName(role uint32) string {
 		44:               "radio-button",
 		45:               "radio-menu-item",
 		51:               "slider",
+		52:               "spin-button",
 		53:               "split-pane",
 		56:               "table-cell",
 		57:               "table-column-header",

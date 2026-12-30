@@ -286,6 +286,24 @@ type accessibilityActionCLIResult struct {
 	ErrorCode string                      `json:"errorCode,omitempty"`
 }
 
+func newAccessibilityActionResult(status string, receipt accessibility.ActionReceipt, evidence perfuncted.WaitEvidence, err error) accessibilityActionCLIResult {
+	result := accessibilityActionCLIResult{Status: status, Receipt: receipt, Evidence: evidence}
+	if err != nil {
+		result.Status, result.ErrorCode = "action-failed", "action-failed"
+		if receipt.Dispatch == "" {
+			result.Status, result.ErrorCode = "preflight-failed", "preflight-failed"
+		}
+		var verification *perfuncted.ActionVerificationError
+		if errors.As(err, &verification) {
+			result.Status, result.ErrorCode = "verification-failed", "verification-failed"
+			if errors.Is(err, context.DeadlineExceeded) {
+				result.Status, result.ErrorCode = "verification-timeout", "deadline-exceeded"
+			}
+		}
+	}
+	return result
+}
+
 // writeAccessibilityOutline preserves incomplete-tree diagnostic evidence.
 func writeAccessibilityOutline(w io.Writer, outline accessibility.Outline) error {
 	if err := writeAccessibilityOutlineNode(w, outline.Root, ""); err != nil {
@@ -582,6 +600,7 @@ func accessibilityActionCmd(openPF, openWindowPF sessionOpener, script *scriptRu
 	var actionAttributes []string
 	var actionExpectText string
 	var actionExpectState string
+	var targetValue float64
 	var actionTimeout time.Duration
 	action := &cobra.Command{
 		Use:   "action [name]",
@@ -593,9 +612,14 @@ state with a bounded timeout. A verified result means the condition was
 observed; it does not prove the action caused it. A timeout never retries the
 action. Without an expectation, the existing one-shot receipt is returned.
 
+Use --set-value to set and verify the exact numeric value on a unique
+accessible control, such as a slider or spin button. This option requires
+a semantic selector and cannot be combined with an action name or expectation.
+
 Examples:
   pf a11y action --app Editor --role button --name Save --expect-text Saved --timeout 5s
-  pf a11y action --app Editor --role button --name Save --expect-state changed --timeout 5s`,
+  pf a11y action --app Editor --role button --name Save --expect-state changed --timeout 5s
+  pf a11y action --window Settings --role-exact slider --name-exact Zoom --set-value 75`,
 		Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
 			var actionName string
 			if len(args) == 1 {
@@ -604,9 +628,11 @@ Examples:
 			if err := actionOpts.requireScopeFlags(c); err != nil {
 				return err
 			}
-			verificationRequested := c.Flags().Changed("expect-text") || c.Flags().Changed("expect-state")
+			setValue := c.Flags().Changed("set-value")
+			explicitExpectation := c.Flags().Changed("expect-text") || c.Flags().Changed("expect-state")
+			verificationRequested := setValue || explicitExpectation
 			if c.Flags().Changed("timeout") && !verificationRequested {
-				return fmt.Errorf("accessibility: --timeout requires --expect-text or --expect-state")
+				return fmt.Errorf("accessibility: --timeout requires --expect-text, --expect-state, or --set-value")
 			}
 			if verificationRequested && actionTimeout <= 0 {
 				return fmt.Errorf("accessibility: --timeout must be positive")
@@ -625,6 +651,16 @@ Examples:
 				return err
 			}
 			actionQuery.Attributes = attributes
+			if setValue {
+				switch {
+				case len(args) != 0 || explicitExpectation:
+					return fmt.Errorf("accessibility: --set-value cannot be combined with an action name or expectation")
+				case math.IsNaN(targetValue) || math.IsInf(targetValue, 0):
+					return fmt.Errorf("accessibility: --set-value requires a finite number")
+				case !hasAccessibilityActionSelector(actionQuery):
+					return fmt.Errorf("accessibility: --set-value requires an explicit semantic selector")
+				}
+			}
 			if script != nil && script.checkOnly {
 				return nil
 			}
@@ -633,6 +669,16 @@ Examples:
 				return err
 			}
 			defer func() { _ = closeSession() }()
+			if setValue {
+				loc, locErr := actionOpts.locator(c.Context(), pf, actionQuery.Selector())
+				if locErr != nil {
+					result := newAccessibilityActionResult("verified", accessibility.ActionReceipt{}, perfuncted.WaitEvidence{}, locErr)
+					return errors.Join(locErr, accessibilityOutput(c.OutOrStdout(), actionOpts.json, result))
+				}
+				receipt, evidence, valueErr := loc.WithContext(c.Context()).WithTimeout(actionTimeout).SetValueVerified(targetValue)
+				result := newAccessibilityActionResult("verified", receipt, evidence, valueErr)
+				return errors.Join(valueErr, accessibilityOutput(c.OutOrStdout(), actionOpts.json, result))
+			}
 			root, err := actionOpts.root(c.Context(), pf)
 			if err != nil {
 				if verificationRequested {
@@ -669,24 +715,7 @@ Examples:
 			receipt, evidence, actionErr := pf.WithContext(c.Context()).WithTimeout(actionTimeout).InvokeAccessibilityActionAndWait(
 				root, actionQuery, actionName, actionOpts.snapshot(), postcondition,
 			)
-			result := accessibilityActionCLIResult{Status: "verified", Receipt: receipt, Evidence: evidence}
-			if actionErr != nil {
-				result.Status = "action-failed"
-				result.ErrorCode = "action-failed"
-				if receipt.Dispatch == "" {
-					result.Status = "preflight-failed"
-					result.ErrorCode = "preflight-failed"
-				}
-				var verificationErr *perfuncted.ActionVerificationError
-				if errors.As(actionErr, &verificationErr) {
-					result.Status = "verification-failed"
-					result.ErrorCode = "verification-failed"
-					if errors.Is(actionErr, context.DeadlineExceeded) {
-						result.Status = "verification-timeout"
-						result.ErrorCode = "deadline-exceeded"
-					}
-				}
-			}
+			result := newAccessibilityActionResult("verified", receipt, evidence, actionErr)
 			if outputErr := accessibilityOutput(c.OutOrStdout(), actionOpts.json, result); outputErr != nil {
 				return outputErr
 			}
@@ -698,6 +727,7 @@ Examples:
 	addQueryFlags(action, &actionQuery, &actionAttributes)
 	action.Flags().StringVar(&actionExpectText, "expect-text", "", "verify that accessible state exposes this text after the action")
 	action.Flags().StringVar(&actionExpectState, "expect-state", "", "verify an observable state transition; supported value: changed")
+	action.Flags().Float64Var(&targetValue, "set-value", 0, "set and verify the exact AT-SPI numeric value")
 	action.Flags().DurationVar(&actionTimeout, "timeout", 5*time.Second, "maximum time for a verified action (must be positive)")
 	return action
 }

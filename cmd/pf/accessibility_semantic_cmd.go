@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,6 +10,12 @@ import (
 	"github.com/nskaggs/perfuncted/v2/accessibility"
 	"github.com/spf13/cobra"
 )
+
+func hasAccessibilityActionSelector(query accessibility.Query) bool {
+	return strings.TrimSpace(query.Name) != "" || strings.TrimSpace(query.Role) != "" ||
+		query.NameExact != "" || query.RoleExact != "" || strings.TrimSpace(query.Text) != "" ||
+		len(query.States) != 0 || len(query.Attributes) != 0
+}
 
 // semanticActionCmd is a thin adapter to the guarded locator transaction.
 // Legacy action/text commands retain their existing wire contracts.
@@ -39,7 +44,7 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool, script *sc
 			return err
 		}
 		query.Attributes = parsed
-		if strings.TrimSpace(query.Name) == "" && strings.TrimSpace(query.Role) == "" && query.NameExact == "" && query.RoleExact == "" && strings.TrimSpace(query.Text) == "" && len(query.States) == 0 && len(query.Attributes) == 0 {
+		if !hasAccessibilityActionSelector(query) {
 			return fmt.Errorf("accessibility: an explicit semantic selector is required")
 		}
 		expectText := c.Flags().Changed("expect-text")
@@ -98,23 +103,11 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool, script *sc
 		default:
 			receipt, err = loc.Click()
 		}
-		result := accessibilityActionCLIResult{Status: "dispatched", Receipt: receipt, Evidence: evidence}
+		status := "dispatched"
 		if verify {
-			result.Status = "verified"
+			status = "verified"
 		}
-		if err != nil {
-			result.Status, result.ErrorCode = "action-failed", "action-failed"
-			if receipt.Dispatch == "" {
-				result.Status, result.ErrorCode = "preflight-failed", "preflight-failed"
-			}
-			var verification *perfuncted.ActionVerificationError
-			if errors.As(err, &verification) {
-				result.Status, result.ErrorCode = "verification-failed", "verification-failed"
-				if errors.Is(err, context.DeadlineExceeded) {
-					result.Status, result.ErrorCode = "verification-timeout", "deadline-exceeded"
-				}
-			}
-		}
+		result := newAccessibilityActionResult(status, receipt, evidence, err)
 		if outputErr := accessibilityOutput(c.OutOrStdout(), opts.json, result); outputErr != nil {
 			return errors.Join(err, outputErr)
 		}

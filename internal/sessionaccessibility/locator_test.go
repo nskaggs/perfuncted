@@ -157,7 +157,7 @@ func TestLocatorDispatchReceiptClassificationAndSelectionAreFailClosed(t *testin
 		{"uncertain transport", errors.New("provider dropped the reply"), accessibility.DispatchUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := TextDispatchOutcome(tc.err); got != tc.want {
+			if got := MutationDispatchOutcome(tc.err); got != tc.want {
 				t.Fatalf("dispatch=%v want=%v", got, tc.want)
 			}
 		})

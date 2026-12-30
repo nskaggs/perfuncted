@@ -111,7 +111,7 @@ func RequireEditableText(node accessibility.Node) error {
 	return nil
 }
 
-func TextDispatchOutcome(err error) accessibility.DispatchOutcome {
+func MutationDispatchOutcome(err error) accessibility.DispatchOutcome {
 	switch {
 	case err == nil:
 		return accessibility.DispatchAccepted

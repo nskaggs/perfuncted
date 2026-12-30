@@ -19,6 +19,14 @@ import (
 	"github.com/nskaggs/perfuncted/v2/window"
 )
 
+func TestAccessibilityLocatorSetValueVerifiedRejectsNilReceiver(t *testing.T) {
+	var locator *AccessibilityLocator
+	receipt, _, err := locator.SetValueVerified(48.25)
+	if !errors.Is(err, ErrUnavailable) || receipt.Dispatch != "" {
+		t.Fatalf("SetValueVerified on nil locator: dispatch=%q, err=%v", receipt.Dispatch, err)
+	}
+}
+
 type closingActionReceiptBackend struct {
 	*accessibilityAutomationFake
 	after func()

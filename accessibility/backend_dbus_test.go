@@ -143,6 +143,7 @@ func TestRoleNameDecodesATSPIKnownRoles(t *testing.T) {
 		44:  "radio-button",
 		45:  "radio-menu-item",
 		51:  "slider",
+		52:  "spin-button",
 		53:  "split-pane",
 		56:  "table-cell",
 		57:  "table-column-header",
