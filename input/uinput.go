@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/keymap"
 	oplife "github.com/nskaggs/perfuncted/v2/internal/operation"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
+	"golang.org/x/sys/unix"
 )
 
 var _ Inputter = (*UinputBackend)(nil)
@@ -51,6 +54,8 @@ type UinputBackend struct {
 	touchpad     uinput.TouchPad
 	mouse        uinput.Mouse // lazy-initialised on first scroll
 	charToRune   map[rune]kernelChar
+	consoleInput bool
+	heldNames    map[uint32]int // original code across console map changes, owned by operationGate
 
 	// heldMods records which modifier keys the caller is holding through
 	// KeyDown. Type sends a combination by pressing modifiers around the key and
@@ -104,9 +109,8 @@ type kernelChar struct {
 // indices. Evdev axis maxima are inclusive, so each device uses maxX-1/maxY-1.
 // Returns an error with a hint when the device exists but permission is denied.
 //
-// Text typing is layout-independent: the kernel keymap is queried at init to
-// determine which evdev keycode + shift state produces each character.
-// Falls back to a static US QWERTY map if the kernel keymap is inaccessible.
+// The kernel keymap applies only to the caller's active Linux text console.
+// A graphical session needs a compositor backend for logical keys and text.
 //
 //nolint:gocyclo // This protocol boundary explicitly handles distinct safety and error cases.
 func NewUinputBackend(maxX, maxY int32) (*UinputBackend, error) {
@@ -159,12 +163,7 @@ func NewUinputBackend(maxX, maxY int32) (*UinputBackend, error) {
 		return nil, createErr
 	}
 
-	charToRune, err := readUinputKernelMap()
-	if err != nil {
-		charToRune = qwertyRuneMap()
-	}
-
-	return &UinputBackend{kb: kb, touchpad: tp, charToRune: charToRune, logicalWidth: maxX, logicalHeight: maxY, readyAt: time.Now().Add(uinputSettle), keyInterval: uinputKeyInterval}, nil
+	return &UinputBackend{kb: kb, touchpad: tp, consoleInput: true, logicalWidth: maxX, logicalHeight: maxY, readyAt: time.Now().Add(uinputSettle), keyInterval: uinputKeyInterval}, nil
 }
 
 // PointerCoordinateSpace is available only when the runtime established a
@@ -267,6 +266,9 @@ var keyCode = [...]int{
 }
 
 func (b *UinputBackend) resolveKey(key string) (int, error) {
+	if code, physical, err := evdevKey(strings.ToLower(key)); physical {
+		return int(code), err
+	}
 	// Physical key names are an ASCII protocol namespace. Unicode case
 	// folding aliases characters such as U+0130 (İ) and U+212A (K) to
 	// unrelated ASCII keys, which must not authorize keyboard injection.
@@ -274,6 +276,9 @@ func (b *UinputBackend) resolveKey(key string) (int, error) {
 		if key[i] >= 0x80 {
 			return 0, fmt.Errorf("input/uinput: unknown key %q", key)
 		}
+	}
+	if b.consoleInput {
+		return b.resolveConsoleKey(key)
 	}
 	if k, ok := keymap.FromString(key); ok && k >= 0 && int(k) < len(keyCode) {
 		if code := keyCode[k]; code != 0 {
@@ -283,12 +288,53 @@ func (b *UinputBackend) resolveKey(key string) (int, error) {
 	return 0, fmt.Errorf("input/uinput: unknown key %q", key)
 }
 
+func (b *UinputBackend) resolveConsoleKey(key string) (int, error) {
+	if b.charToRune == nil {
+		return 0, unsupportedError("uinput", "named keys without the active text console keymap")
+	}
+	var ch rune
+	switch name := strings.ToLower(key); name {
+	case "space":
+		ch = ' '
+	case "tab":
+		ch = '\t'
+	case "enter", "return":
+		ch = '\n'
+	default:
+		if len(name) == 1 {
+			ch = rune(name[0])
+		}
+	}
+	if stroke, found := b.charToRune[ch]; found && !stroke.shift {
+		return stroke.keycode, nil
+	}
+	return 0, unsupportedError("uinput", "named key without an unshifted console mapping")
+}
+
+func (b *UinputBackend) refreshConsoleKeymap() {
+	if b.consoleInput {
+		mapping, err := readUinputKernelMap()
+		if err != nil {
+			mapping = nil
+		}
+		b.charToRune = mapping
+	}
+}
+
 // KeyDown presses and holds key through uinput.
 func (b *UinputBackend) KeyDown(ctx context.Context, key string) error {
 	return b.withOperation(ctx, func(context.Context) error {
 		if b.kb == nil {
 			return unsupportedError("input/uinput", "keyboard device unavailable")
 		}
+		id, err := namedKeyIdentity(key)
+		if err != nil {
+			return err
+		}
+		if b.heldNames[id] != 0 {
+			return fmt.Errorf("input/uinput: key %q is already held", key)
+		}
+		b.refreshConsoleKeymap()
 		code, err := b.resolveKey(key)
 		if err != nil {
 			return err
@@ -299,7 +345,7 @@ func (b *UinputBackend) KeyDown(ctx context.Context, key string) error {
 		if err := b.kb.KeyDown(code); err != nil {
 			return err
 		}
-		b.markKeyHeld(code)
+		b.recordNamedHold(id, code)
 		return nil
 	})
 }
@@ -310,12 +356,13 @@ func (b *UinputBackend) KeyUp(ctx context.Context, key string) error {
 		if b.kb == nil {
 			return unsupportedError("input/uinput", "keyboard device unavailable")
 		}
-		code, err := b.resolveKey(key)
+		id, err := namedKeyIdentity(key)
 		if err != nil {
 			return err
 		}
-		if !b.keyHeld(code) {
-			return fmt.Errorf("input/uinput: keycode %d not held", code)
+		code := b.heldNames[id]
+		if code == 0 {
+			return fmt.Errorf("input/uinput: key %q not held", key)
 		}
 		if err := b.kb.KeyUp(code); err != nil {
 			return err
@@ -325,12 +372,21 @@ func (b *UinputBackend) KeyUp(ctx context.Context, key string) error {
 	})
 }
 
+func (b *UinputBackend) recordNamedHold(id uint32, code int) {
+	b.markKeyHeld(code)
+	if b.heldNames == nil {
+		b.heldNames = make(map[uint32]int)
+	}
+	b.heldNames[id] = code
+}
+
 // Type sends text through uinput using the input key syntax.
 func (b *UinputBackend) Type(ctx context.Context, s string) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
 		if contextutil.KeyboardDispatchGuard(ctx) != nil {
 			return contextutil.ErrKeyboardRecipientUnverified
 		}
+		b.refreshConsoleKeymap()
 		return b.typeContext(ctx, s)
 	})
 }
@@ -341,14 +397,16 @@ func (b *UinputBackend) TypeLiteral(ctx context.Context, s string) error {
 		if contextutil.KeyboardDispatchGuard(ctx) != nil {
 			return contextutil.ErrKeyboardRecipientUnverified
 		}
+		b.refreshConsoleKeymap()
 		return b.typeText(ctx, s)
 	})
 }
 
-// PreflightLiteral validates the current kernel keymap and held keys without
+// PreflightLiteral validates the current text-console keymap and held keys without
 // injecting input.
 func (b *UinputBackend) PreflightLiteral(ctx context.Context, s string) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
+		b.refreshConsoleKeymap()
 		return b.preflightLiteral(ctx, s)
 	})
 }
@@ -369,25 +427,17 @@ func (b *UinputBackend) typeContext(ctx context.Context, s string) error {
 	// Validate the *entire* command before emitting any keyboard events.
 	// Otherwise an unsupported tail leaves unintended text or a shortcut in
 	// the focused application even though the requested command failed.
-	for _, a := range actions {
-		if a.text != "" {
-			if err := b.validateTextRunes(a.text); err != nil {
-				return err
-			}
-		}
-		if a.key != "" {
-			if _, err := b.resolveKey(a.key); err != nil {
-				return err
-			}
-		}
+	keys, err := b.planKeycodes(actions)
+	if err != nil {
+		return err
 	}
 	// Validate caller-owned modifier transitions for the entire batch before
 	// typing anything. Chords have temporary holds and do not change this
 	// state; explicit down/up actions do.
-	if err := b.validateHeldModifierSequence(actions); err != nil {
+	if err := b.validateHeldModifierSequence(actions, keys); err != nil {
 		return err
 	}
-	for _, a := range actions {
+	for i, a := range actions {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -400,14 +450,10 @@ func (b *UinputBackend) typeContext(ctx context.Context, s string) error {
 		if a.key == "" {
 			continue
 		}
-		code, err := b.resolveKey(a.key)
-		if err != nil {
-			return err
-		}
 		if err := b.waitNextKey(ctx); err != nil {
 			return err
 		}
-		if err := b.typeKeyWithMods(ctx, code, a.down, a.up, a.modifiers); err != nil {
+		if err := b.typeKeyWithMods(ctx, keys[i], a.down, a.up, a.modifiers); err != nil {
 			return err
 		}
 		b.markKeyDispatched()
@@ -415,12 +461,66 @@ func (b *UinputBackend) typeContext(ctx context.Context, s string) error {
 	return nil
 }
 
+type uinputKeyPlan struct {
+	code int
+	id   uint32
+}
+
+func (b *UinputBackend) planKeycodes(actions []keySend) ([]uinputKeyPlan, error) { //nolint:gocyclo // Simulate named holds and validate the complete batch before writing events.
+	keys := make([]uinputKeyPlan, len(actions))
+	names := make(map[uint32]int, len(b.heldNames))
+	maps.Copy(names, b.heldNames)
+	for i, action := range actions {
+		if action.text != "" {
+			if err := b.validateTextRunes(action.text); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if action.key == "" {
+			continue
+		}
+		if b.consoleInput && action.modifiers != (modifiers{}) {
+			return nil, unsupportedError("uinput", "logical chords without an authoritative modifier map")
+		}
+		var id uint32
+		if action.down || action.up {
+			var err error
+			id, err = namedKeyIdentity(action.key)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if action.up {
+			code := names[id]
+			if code == 0 {
+				return nil, fmt.Errorf("input/uinput: key %q not held", action.key)
+			}
+			keys[i] = uinputKeyPlan{code: code, id: id}
+			delete(names, id)
+			continue
+		}
+		code, err := b.resolveKey(action.key)
+		if err != nil {
+			return nil, err
+		}
+		if action.down {
+			if names[id] != 0 {
+				return nil, fmt.Errorf("input/uinput: key %q is already held", action.key)
+			}
+			names[id] = code
+		}
+		keys[i] = uinputKeyPlan{code: code, id: id}
+	}
+	return keys, nil
+}
+
 // validateHeldModifierSequence checks the complete batch against the
 // modifier holds currently owned by this backend. A stray release at the
 // tail must not cause the preceding valid characters to be typed.
 //
 //nolint:gocyclo // This protocol boundary explicitly handles distinct safety and error cases.
-func (b *UinputBackend) validateHeldModifierSequence(actions []keySend) error {
+func (b *UinputBackend) validateHeldModifierSequence(actions []keySend, keys []uinputKeyPlan) error {
 	b.heldMu.Lock()
 	held := b.heldMods
 	heldKeys := make(map[int]bool, len(b.heldKeys))
@@ -428,21 +528,18 @@ func (b *UinputBackend) validateHeldModifierSequence(actions []keySend) error {
 		heldKeys[code] = down
 	}
 	b.heldMu.Unlock()
-	for _, action := range actions {
-		// Text uses KeyPress, which includes a release. A held ordinary
-		// key must not be tapped by a later text action in the same batch.
+	for i, action := range actions {
+		// Text uses KeyPress, which includes a release. A console keymap
+		// can assign a printable character even to a modifier's code.
 		for _, ch := range action.text {
-			if kc, ok := b.charToRune[ch]; ok && heldKeys[kc.keycode] {
+			if kc, ok := b.charToRune[ch]; ok && (heldKeys[kc.keycode] || held&modifierBit(kc.keycode) != 0) {
 				return fmt.Errorf("input/uinput: text keycode %d is already held", kc.keycode)
 			}
 		}
 		if action.key == "" {
 			continue
 		}
-		code, err := b.resolveKey(action.key)
-		if err != nil {
-			return err
-		}
+		code := keys[i].code
 		bit := modifierBit(code)
 		if bit == 0 {
 			switch {
@@ -565,6 +662,11 @@ func (b *UinputBackend) markKeyHeld(code int) {
 }
 
 func (b *UinputBackend) markKeyReleased(code int) {
+	for name, held := range b.heldNames {
+		if held == code {
+			delete(b.heldNames, name)
+		}
+	}
 	if modifierBit(code) != 0 {
 		b.markModifierReleased(code)
 		return
@@ -589,8 +691,9 @@ func (b *UinputBackend) temporaryModifiers(modKeys []int) []int {
 // typeKeyWithMods presses modifier keys, sends the key action, then releases
 // modifiers in reverse order. If any step fails, already-pressed modifiers
 // are released before the error is returned.
-func (b *UinputBackend) typeKeyWithMods(ctx context.Context, code int, down, up bool, mods modifiers) error { //nolint:gocyclo
+func (b *UinputBackend) typeKeyWithMods(ctx context.Context, key uinputKeyPlan, down, up bool, mods modifiers) error { //nolint:gocyclo
 	ctx = contextutil.Default(ctx)
+	code := key.code
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -655,7 +758,7 @@ func (b *UinputBackend) typeKeyWithMods(ctx context.Context, code int, down, up 
 		if err := b.kb.KeyDown(code); err != nil {
 			return fail(errors.Join(err, b.kb.KeyUp(code)))
 		}
-		b.markKeyHeld(code)
+		b.recordNamedHold(key.id, code)
 	default:
 		if err := b.tapKey(code); err != nil {
 			return fail(err)
@@ -699,6 +802,9 @@ func (b *UinputBackend) releaseShift(err error) error {
 // validateTextRunes rejects unsupported characters without producing a
 // partial prefix of input on the virtual keyboard.
 func (b *UinputBackend) validateTextRunes(s string) error {
+	if s != "" && b.consoleInput && b.charToRune == nil {
+		return unsupportedError("uinput", "literal text without the active text console keymap")
+	}
 	for _, ch := range s {
 		if _, ok := b.charToRune[ch]; !ok {
 			return fmt.Errorf("input/uinput: unsupported character %q (not found in kernel keymap)", string(ch))
@@ -1121,11 +1227,9 @@ type kbEntry struct {
 }
 
 const (
-	kdgkbent  = 0x4B46 // KDGKBENT ioctl
-	kNormal   = 0x00   // K_NORMTAB
-	kShift    = 0x01   // K_SHIFTTAB
-	kAltGr    = 0x02   // K_ALTTAB
-	kAltShift = 0x03   // K_ALTSHIFTTAB
+	kdgkbent = 0x4B46 // KDGKBENT ioctl
+	kNormal  = 0x00   // K_NORMTAB
+	kShift   = 0x01   // K_SHIFTTAB
 )
 
 // Kernel keysym types (from <linux/keyboard.h>).
@@ -1138,6 +1242,9 @@ const (
 // represents a typeable Latin/letter character, and reports whether the
 // extraction succeeded.
 func kernelRune(sym uint16) (rune, bool) {
+	if sym == 0x0201 { // K_ENTER
+		return '\n', true
+	}
 	typ := sym >> 8
 	switch typ {
 	case ktLatin, ktLetter:
@@ -1146,45 +1253,30 @@ func kernelRune(sym uint16) (rune, bool) {
 	return 0, false
 }
 
-// buildKernelRuneMap reads the kernel keymap via KDGKBENT ioctl on a virtual
-// console device and builds a reverse map from rune → (evdev keycode,
-// needsShift). This makes typeText layout-independent: on AZERTY, 'a' maps
-// to the KEY_Q evdev code; on QWERTY, 'a' maps to KEY_A.
-//
-// If no console device is accessible, falls back to the static US QWERTY map.
+// buildKernelRuneMap reads the caller's active Linux text virtual console.
+// A console readable by the process need not be the recipient of its input.
 func buildKernelRuneMap() (map[rune]kernelChar, error) {
-	// Try virtual console devices.  We need one the user has read access to.
-	// /dev/ttyN for an active VC is typically readable by the user on that VC.
-	paths := []string{}
-	// Add /dev/tty0 first (current VC), then scan for accessible ttyN.
-	paths = append(paths, "/dev/tty0")
-	for i := 1; i <= 63; i++ {
-		paths = append(paths, fmt.Sprintf("/dev/tty%d", i))
-	}
-
-	var f *os.File
-	for _, p := range paths {
-		if fh, err := os.OpenFile(p, os.O_RDONLY, 0); err == nil {
-			// Verify the ioctl actually works on this device.
-			ent := kbEntry{table: kNormal, index: 16} // KEY_Q
-			_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fh.Fd(), kdgkbent, uintptr(unsafe.Pointer(&ent)))
-			if errno == 0 {
-				f = fh
-				break
-			}
-			fh.Close()
-		}
-	}
-	if f == nil {
-		return nil, fmt.Errorf("no accessible virtual console for KDGKBENT")
+	f, err := os.Open("/dev/tty")
+	if err != nil {
+		return nil, err
 	}
 	defer f.Close()
+	if err := checkActiveTextConsole(int(f.Fd())); err != nil {
+		return nil, err
+	}
 
 	m := make(map[rune]kernelChar)
+	shiftEntry := kbEntry{table: kNormal, index: uinput.KeyLeftshift}
+	_, _, shiftErr := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), kdgkbent, uintptr(unsafe.Pointer(&shiftEntry)))
+	// K(KT_SHIFT, KG_SHIFT), from <linux/keyboard.h>.
+	tables := []uint8{kNormal}
+	if shiftErr == 0 && shiftEntry.value == 0x0700 {
+		tables = append(tables, kShift)
+	}
 
-	// Scan keycodes 0–127 at the normal (unshifted) and shift tables.
-	for kc := 0; kc < 128; kc++ {
-		for _, table := range []uint8{kNormal, kShift} {
+	// KDGKBENT takes a byte-sized index, including the ISO extra key.
+	for kc := 1; kc < 256; kc++ {
+		for _, table := range tables {
 			ent := kbEntry{table: table, index: uint8(kc)}
 			_, _, errno := syscall.Syscall(
 				syscall.SYS_IOCTL,
@@ -1199,8 +1291,8 @@ func buildKernelRuneMap() (map[rune]kernelChar, error) {
 			if !ok || r == 0 {
 				continue
 			}
-			// Prefer unshifted entry (first seen wins since we scan kNormal first).
-			if _, exists := m[r]; !exists {
+			// Prefer unshifted over shifted entries for the same character.
+			if entry, exists := m[r]; !exists || entry.shift && table == kNormal {
 				m[r] = kernelChar{
 					keycode: kc,
 					shift:   table == kShift,
@@ -1216,62 +1308,30 @@ func buildKernelRuneMap() (map[rune]kernelChar, error) {
 	return m, nil
 }
 
-// qwertyRuneTable is the static US QWERTY rune → keycode fallback used when
-// the kernel keymap cannot be queried. The table is built once and shared: it is
-// read-only, so callers must not modify it.
-var qwertyRuneTable = sync.OnceValue(func() map[rune]kernelChar {
-	return map[rune]kernelChar{
-		' ':  {uinput.KeySpace, false},
-		'\t': {uinput.KeyTab, false},
-		'\n': {uinput.KeyEnter, false},
-		'0':  {uinput.Key0, false}, '1': {uinput.Key1, false}, '2': {uinput.Key2, false},
-		'3': {uinput.Key3, false}, '4': {uinput.Key4, false}, '5': {uinput.Key5, false},
-		'6': {uinput.Key6, false}, '7': {uinput.Key7, false}, '8': {uinput.Key8, false},
-		'9': {uinput.Key9, false},
-		'!': {uinput.Key1, true}, '@': {uinput.Key2, true}, '#': {uinput.Key3, true},
-		'$': {uinput.Key4, true}, '%': {uinput.Key5, true}, '^': {uinput.Key6, true},
-		'&': {uinput.Key7, true}, '*': {uinput.Key8, true}, '(': {uinput.Key9, true},
-		')': {uinput.Key0, true},
-		'a': {uinput.KeyA, false}, 'b': {uinput.KeyB, false}, 'c': {uinput.KeyC, false},
-		'd': {uinput.KeyD, false}, 'e': {uinput.KeyE, false}, 'f': {uinput.KeyF, false},
-		'g': {uinput.KeyG, false}, 'h': {uinput.KeyH, false}, 'i': {uinput.KeyI, false},
-		'j': {uinput.KeyJ, false}, 'k': {uinput.KeyK, false}, 'l': {uinput.KeyL, false},
-		'm': {uinput.KeyM, false}, 'n': {uinput.KeyN, false}, 'o': {uinput.KeyO, false},
-		'p': {uinput.KeyP, false}, 'q': {uinput.KeyQ, false}, 'r': {uinput.KeyR, false},
-		's': {uinput.KeyS, false}, 't': {uinput.KeyT, false}, 'u': {uinput.KeyU, false},
-		'v': {uinput.KeyV, false}, 'w': {uinput.KeyW, false}, 'x': {uinput.KeyX, false},
-		'y': {uinput.KeyY, false}, 'z': {uinput.KeyZ, false},
-		'A': {uinput.KeyA, true}, 'B': {uinput.KeyB, true}, 'C': {uinput.KeyC, true},
-		'D': {uinput.KeyD, true}, 'E': {uinput.KeyE, true}, 'F': {uinput.KeyF, true},
-		'G': {uinput.KeyG, true}, 'H': {uinput.KeyH, true}, 'I': {uinput.KeyI, true},
-		'J': {uinput.KeyJ, true}, 'K': {uinput.KeyK, true}, 'L': {uinput.KeyL, true},
-		'M': {uinput.KeyM, true}, 'N': {uinput.KeyN, true}, 'O': {uinput.KeyO, true},
-		'P': {uinput.KeyP, true}, 'Q': {uinput.KeyQ, true}, 'R': {uinput.KeyR, true},
-		'S': {uinput.KeyS, true}, 'T': {uinput.KeyT, true}, 'U': {uinput.KeyU, true},
-		'V': {uinput.KeyV, true}, 'W': {uinput.KeyW, true}, 'X': {uinput.KeyX, true},
-		'Y': {uinput.KeyY, true}, 'Z': {uinput.KeyZ, true},
-		'-': {uinput.KeyMinus, false}, '=': {uinput.KeyEqual, false},
-		'[': {uinput.KeyLeftbrace, false}, ']': {uinput.KeyRightbrace, false},
-		'\\': {uinput.KeyBackslash, false}, ';': {uinput.KeySemicolon, false},
-		'\'': {uinput.KeyApostrophe, false}, '`': {uinput.KeyGrave, false},
-		',': {uinput.KeyComma, false}, '.': {uinput.KeyDot, false},
-		'/': {uinput.KeySlash, false},
-		'_': {uinput.KeyMinus, true}, '+': {uinput.KeyEqual, true},
-		'{': {uinput.KeyLeftbrace, true}, '}': {uinput.KeyRightbrace, true},
-		'|': {uinput.KeyBackslash, true}, ':': {uinput.KeySemicolon, true},
-		'"': {uinput.KeyApostrophe, true}, '~': {uinput.KeyGrave, true},
-		'<': {uinput.KeyComma, true}, '>': {uinput.KeyDot, true}, '?': {uinput.KeySlash, true},
+func checkActiveTextConsole(fd int) error {
+	const (
+		kdGetMode  = 0x4b3b // KDGETMODE
+		vtGetState = 0x5603 // VT_GETSTATE
+		kdText     = 0
+	)
+	device, err := unix.IoctlGetInt(fd, unix.TIOCGDEV)
+	if err != nil || unix.Major(uint64(device)) != 4 || unix.Minor(uint64(device)) < 1 || unix.Minor(uint64(device)) > 63 {
+		return errors.New("input/uinput: caller has no controlling virtual console")
 	}
-})
-
-// qwertyRuneMap returns the shared static US QWERTY rune → keycode table. The
-// returned map must not be modified.
-func qwertyRuneMap() map[rune]kernelChar {
-	return qwertyRuneTable()
+	mode, err := unix.IoctlGetInt(fd, kdGetMode)
+	if err != nil || mode != kdText {
+		return errors.New("input/uinput: controlling virtual console is not in text mode")
+	}
+	var state struct {
+		active, signal, mask uint16
+	}
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), vtGetState, uintptr(unsafe.Pointer(&state)))
+	if errno != 0 || uint32(state.active) != unix.Minor(uint64(device)) {
+		return errors.New("input/uinput: controlling virtual console is inactive")
+	}
+	return nil
 }
 
-// These are used only under the operation gate. Pace the next action, never
-// delay the completed final key or replay an uncertain dispatch.
 func (b *UinputBackend) waitNextKey(ctx context.Context) error {
 	return sleepContext(ctx, time.Until(b.nextKeyAt))
 }

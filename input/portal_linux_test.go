@@ -133,7 +133,7 @@ func TestRemoteDesktopTypeAbortsFrameBatchWhenMonotonicClockFails(t *testing.T) 
 				t.Fatalf("Type(%q) error = %v, want clock failure", tc.sequence, err)
 			}
 			assertNoEIWireRequest(t, peer)
-			keycode, _ := remoteKeyCode("a")
+			keycode, _ := syntheticRemoteKeyCode("a")
 			if got := backend.heldKeys[keycode]; got != tc.wantHeld {
 				t.Fatalf("held key after failed Type = %v, want %v", got, tc.wantHeld)
 			}
@@ -156,7 +156,7 @@ func TestRemoteDesktopKeyOperationsRetainOwnershipWhenFrameClockFails(t *testing
 			t.Fatalf("KeyDown error = %v, want clock failure", err)
 		}
 		assertNoEIWireRequest(t, peer)
-		keycode, _ := remoteKeyCode("a")
+		keycode, _ := syntheticRemoteKeyCode("a")
 		if backend.heldKeys[keycode] {
 			t.Fatal("failed key-down claimed caller ownership")
 		}
@@ -176,7 +176,7 @@ func TestRemoteDesktopKeyOperationsRetainOwnershipWhenFrameClockFails(t *testing
 		if !errors.Is(err, errSyntheticEISClock) {
 			t.Fatalf("KeyUp error = %v, want clock failure", err)
 		}
-		keycode, _ := remoteKeyCode("a")
+		keycode, _ := syntheticRemoteKeyCode("a")
 		if !backend.heldKeys[keycode] {
 			t.Fatal("failed key-up discarded ownership before transmitting a release")
 		}
@@ -383,7 +383,7 @@ func TestRemoteDesktopASCIIKeyCaseAliasesEmitTheSameEISCode(t *testing.T) {
 	for _, key := range []string{"a", "A"} {
 		t.Run(key, func(t *testing.T) {
 			backend, peer := newWireObservedRemoteDesktop(t)
-			wantCode, err := remoteKeyCode("a")
+			wantCode, err := syntheticRemoteKeyCode("a")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -646,7 +646,7 @@ func TestRemoteDesktopCloseReleasesHeldKeysAndButtonsAndStopsSharedDeviceOnce(t 
 	}
 	client := newEIClient(conn)
 	dev := eiServerIDFloor + 0x32
-	sender := &eiSender{client: client, connection: eiServerIDFloor + 0x30, seat: eiServerIDFloor + 0x31, keyboard: 101, button: 102, scroll: 103, text: 104, keyboardDev: dev, buttonDev: dev, scrollDev: dev, textDev: dev}
+	sender := &eiSender{client: client, layout: syntheticRemoteLayout(), connection: eiServerIDFloor + 0x30, seat: eiServerIDFloor + 0x31, keyboard: 101, button: 102, scroll: 103, text: 104, keyboardDev: dev, buttonDev: dev, scrollDev: dev, textDev: dev}
 	portal := &portalSession{owner: ":1.44", path: dbus.ObjectPath("/org/freedesktop/portal/desktop/session/fixture"), signals: make(chan *dbus.Signal, 8)}
 	b := newRemoteDesktopBackend(sender, portal)
 	defer b.Close()
@@ -772,7 +772,7 @@ func assertDirectKeyDownOwnership(t *testing.T, key string) {
 			t.Fatal(err)
 		}
 	}
-	code, err := remoteKeyCode(key)
+	code, err := syntheticRemoteKeyCode(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1653,7 +1653,7 @@ func TestRemoteDesktopTypeNeverTapsCallerHeldKey(t *testing.T) {
 					t.Fatalf("held key frame: %v", err)
 				}
 			}
-			code, err := remoteKeyCode(tc.key)
+			code, err := syntheticRemoteKeyCode(tc.key)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1793,7 +1793,7 @@ func newWireObservedRemoteDesktop(t *testing.T) (*RemoteDesktopBackend, *net.Uni
 	client := &eiClient{conn: connection, messages: make(chan eiMessage, 8), done: make(chan struct{}), stop: make(chan struct{})}
 	device := eiServerIDFloor + 0x21
 	sender := &eiSender{client: client, connection: eiServerIDFloor + 0x10, seat: eiServerIDFloor + 0x11,
-		keyboard: 101, button: 102, scroll: 103, text: 104, keyboardDev: device, buttonDev: device, scrollDev: device, textDev: device}
+		keyboard: 101, layout: syntheticRemoteLayout(), button: 102, scroll: 103, text: 104, keyboardDev: device, buttonDev: device, scrollDev: device, textDev: device}
 	b := newRemoteDesktopBackend(sender, &portalSession{})
 	t.Cleanup(func() { _ = b.Close() })
 	return b, peer
@@ -1975,11 +1975,11 @@ func TestRemoteDesktopKeyUpRejectsUnownedOrdinaryKeysWithoutWireWrites(t *testin
 // operation must not silently transliterate that character into another key.
 func TestPortalRemoteKeyCodeRejectsNonASCIICasefoldAliases(t *testing.T) {
 	for _, name := range []string{"İ", "K", "𝑨"} { // Non-ASCII letters cannot authorize a different ASCII key
-		if code, err := remoteKeyCode(name); err == nil || code != 0 || !strings.Contains(err.Error(), "unknown key") {
+		if code, err := syntheticRemoteKeyCode(name); err == nil || code != 0 || !strings.Contains(err.Error(), "unavailable in the active keyboard layout") {
 			t.Fatalf("Unicode alias %q mapped to physical code %d: %v", name, code, err)
 		}
 		b, _, _ := newSyntheticRevocableRemoteDesktop(t)
-		if err := b.KeyDown(context.Background(), name); err == nil || !strings.Contains(err.Error(), "unknown key") {
+		if err := b.KeyDown(context.Background(), name); err == nil || !strings.Contains(err.Error(), "unavailable in the active keyboard layout") {
 			t.Fatalf("invalid requested Unicode key %q pressed device: %v", name, err)
 		}
 		if len(b.heldKeys) != 0 {
@@ -1987,7 +1987,7 @@ func TestPortalRemoteKeyCodeRejectsNonASCIICasefoldAliases(t *testing.T) {
 		}
 	}
 	for _, key := range []string{"a", "A", "ctrl", "f12", "/", "?"} {
-		if _, err := remoteKeyCode(key); err != nil {
+		if _, err := syntheticRemoteKeyCode(key); err != nil {
 			t.Fatalf("valid ASCII physical key %q rejected: %v", key, err)
 		}
 	}

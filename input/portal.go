@@ -3,24 +3,25 @@ package input
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
-	"github.com/bendahl/uinput"
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
-	"github.com/nskaggs/perfuncted/v2/internal/keymap"
 )
 
 const (
@@ -446,6 +447,7 @@ type RemoteDesktopBackend struct {
 	closeErr     error
 	stopping     bool // writer-owned, set before releasing input and stopping devices
 	heldKeys     map[uint32]bool
+	heldNames    map[uint32]uint32
 	buttons      map[uint32]bool
 	pointerX     int
 	pointerY     int
@@ -456,7 +458,7 @@ func newRemoteDesktopBackend(sender *eiSender, portal *portalSession) *RemoteDes
 	b := &RemoteDesktopBackend{
 		sender: sender, portal: portal, commands: make(chan remoteDesktopCommand),
 		stop: make(chan struct{}), revoked: make(chan struct{}), writerDone: make(chan struct{}), closeDone: make(chan struct{}),
-		heldKeys: make(map[uint32]bool), buttons: make(map[uint32]bool),
+		heldKeys: make(map[uint32]bool), heldNames: make(map[uint32]uint32), buttons: make(map[uint32]bool),
 	}
 	go b.writeLoop()
 	go b.watchLifecycle()
@@ -708,6 +710,7 @@ func (b *RemoteDesktopBackend) isAuthorizedPortalSessionClose(signal *dbus.Signa
 	return b != nil && b.portal != nil && b.portal.owner != "" && signal != nil && signal.Name == portalSessionInterface+".Closed" && signal.Path == b.portal.path && signal.Sender == b.portal.owner
 }
 
+//nolint:gocyclo // Each lifecycle signal has a distinct terminal outcome.
 func (b *RemoteDesktopBackend) watchLifecycle() {
 	for {
 		select {
@@ -728,6 +731,19 @@ func (b *RemoteDesktopBackend) watchLifecycle() {
 			if b.isEISLifecycleFailure(message) {
 				_ = b.revoke(errors.New("EIS session ended"))
 				return
+			}
+			if message.object == b.sender.keyboard && message.opcode == 1 {
+				_ = b.revoke(errors.New("EIS keyboard keymap changed after device setup"))
+				return
+			}
+			if message.object == b.sender.keyboard && message.opcode == 3 {
+				group, err := eiKeyboardGroup(message)
+				if err != nil {
+					_ = b.revoke(err)
+					return
+				}
+				b.sender.client.serial.Store(binary.NativeEndian.Uint32(message.body))
+				b.sender.group.Store(group)
 			}
 			b.completeSync(message)
 		case <-b.sender.client.done:
@@ -840,142 +856,15 @@ func (b *RemoteDesktopBackend) KeyDown(ctx context.Context, key string) error {
 	if ctx == nil {
 		return errors.New("input/remote-desktop: nil operation context")
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	keycode, err := remoteKeyCode(key)
-	if err != nil {
-		return contextutil.InputNotDispatched(ctx, err)
-	}
-	return b.submit(ctx, func() error {
-		if b.sender.keyboard == 0 || b.sender.keyboardDev == 0 {
-			return contextutil.InputNotDispatched(ctx, unsupportedError("remote-desktop", "keyboard input"))
-		}
-		// Ownership is serialized through the EIS writer. Repeated key-down
-		// requests must not inject presses or reset a caller-held key.
-		if b.heldKeys[keycode] {
-			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/remote-desktop: key %q is already held", key))
-		}
-		frame, err := eiKeyFrame(b.sender, keycode, true)
-		if err != nil {
-			return contextutil.InputNotDispatched(ctx, err)
-		}
-		writeErr := b.write(frame) //nolint:contextcheck // Revocation closes the session with independent bounded teardown.
-		if writeErr == nil {
-			b.heldKeys[keycode] = true
-		}
-		return writeErr
-	})
+	return b.sendKeyActions(ctx, []keySend{{key: key, down: true}})
 }
 
-// KeyUp releases a key through the authorized EIS device.
+// KeyUp releases the code originally pressed for key, even after a layout change.
 func (b *RemoteDesktopBackend) KeyUp(ctx context.Context, key string) error {
 	if ctx == nil {
 		return errors.New("input/remote-desktop: nil operation context")
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	keycode, err := remoteKeyCode(key)
-	if err != nil {
-		return contextutil.InputNotDispatched(ctx, err)
-	}
-	return b.submit(ctx, func() error {
-		// Missing authority is a capability failure, even if this key was
-		// not held by the caller. Never disguise the missing EIS device.
-		if b.sender.keyboard == 0 || b.sender.keyboardDev == 0 {
-			return contextutil.InputNotDispatched(ctx, unsupportedError("remote-desktop", "keyboard input"))
-		}
-		// Only the serialized writer can safely inspect caller-held keys.
-		// Unowned releases, whether modifiers or ordinary keys, must never
-		// disrupt input held by another operation or client.
-		if !b.heldKeys[keycode] {
-			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/remote-desktop: key %q is not held", key))
-		}
-		frame, err := eiKeyFrame(b.sender, keycode, false)
-		if err != nil {
-			return contextutil.InputNotDispatched(ctx, err)
-		}
-		writeErr := b.write(frame) //nolint:contextcheck // Revocation closes the session with independent bounded teardown.
-		if writeErr == nil {
-			delete(b.heldKeys, keycode)
-		}
-		return writeErr
-	})
-}
-
-func remoteKeyCode(key string) (uint32, error) { //nolint:gocyclo // explicit key-name mappings must preserve Linux input-event codes.
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return 0, errors.New("input: key name must not be empty")
-	}
-	// Physical-key identifiers are ASCII. Unicode text is handled by TypeLiteral;
-	// case folding a non-ASCII rune into an ASCII key would inject a different key.
-	if strings.IndexFunc(key, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
-		return 0, fmt.Errorf("input: unknown key %q", key)
-	}
-	if parsed, ok := keymap.FromString(key); ok {
-		switch {
-		case parsed >= keymap.KeyA && parsed <= keymap.KeyZ:
-			return uint32(qwertyRuneMap()[rune('a'+parsed-keymap.KeyA)].keycode), nil
-		case parsed >= keymap.Key0 && parsed <= keymap.Key9:
-			return uint32(qwertyRuneMap()[rune('0'+parsed-keymap.Key0)].keycode), nil
-		case parsed >= keymap.KeyF1 && parsed <= keymap.KeyF10:
-			return uint32(uinput.KeyF1 + int(parsed-keymap.KeyF1)), nil
-		}
-		switch parsed {
-		case keymap.KeySpace:
-			return uinput.KeySpace, nil
-		case keymap.KeyEnter:
-			return uinput.KeyEnter, nil
-		case keymap.KeyTab:
-			return uinput.KeyTab, nil
-		case keymap.KeyBackspace:
-			return uinput.KeyBackspace, nil
-		case keymap.KeyEscape:
-			return uinput.KeyEsc, nil
-		case keymap.KeyCtrl:
-			return uinput.KeyLeftctrl, nil
-		case keymap.KeyAlt:
-			return uinput.KeyLeftalt, nil
-		case keymap.KeyShift:
-			return uinput.KeyLeftshift, nil
-		case keymap.KeySuper:
-			return uinput.KeyLeftmeta, nil
-		case keymap.KeyUp:
-			return uinput.KeyUp, nil
-		case keymap.KeyDown:
-			return uinput.KeyDown, nil
-		case keymap.KeyLeft:
-			return uinput.KeyLeft, nil
-		case keymap.KeyRight:
-			return uinput.KeyRight, nil
-		case keymap.KeyHome:
-			return uinput.KeyHome, nil
-		case keymap.KeyEnd:
-			return uinput.KeyEnd, nil
-		case keymap.KeyPageUp:
-			return uinput.KeyPageup, nil
-		case keymap.KeyPageDown:
-			return uinput.KeyPagedown, nil
-		case keymap.KeyInsert:
-			return uinput.KeyInsert, nil
-		case keymap.KeyDelete:
-			return uinput.KeyDelete, nil
-		case keymap.KeyF11:
-			return uinput.KeyF11, nil
-		case keymap.KeyF12:
-			return uinput.KeyF12, nil
-		}
-	}
-	if utf8.RuneCountInString(key) == 1 {
-		runes := qwertyRuneMap()
-		r, _ := utf8.DecodeRuneInString(key)
-		if mapping, ok := runes[r]; ok {
-			return uint32(mapping.keycode), nil
-		}
-	}
-	return 0, fmt.Errorf("input: unknown key %q", key)
+	return b.sendKeyActions(ctx, []keySend{{key: key, up: true}})
 }
 
 // Type sends key syntax and literal text through the authorized EIS devices.
@@ -993,13 +882,15 @@ func (b *RemoteDesktopBackend) Type(ctx context.Context, value string) error {
 	if err != nil {
 		return err
 	}
-	keycodes, err := b.validatedTypeKeycodes(actions)
-	if err != nil {
-		return err
-	}
-	return b.submit(ctx, func() error { //nolint:contextcheck // command cancellation interrupts EIS writes; revocation owns independent teardown.
-		if err := b.validateTypeHeldSequence(actions, keycodes); err != nil {
-			return err
+	return b.sendKeyActions(ctx, actions)
+}
+
+func (b *RemoteDesktopBackend) sendKeyActions(ctx context.Context, actions []keySend) error {
+	return b.submit(ctx, func() error { //nolint:contextcheck // Revocation owns independent teardown.
+		group := b.currentKeyboardGroup(ctx, actions)
+		plans, err := b.planKeyActions(actions, group)
+		if err != nil {
+			return contextutil.InputNotDispatched(ctx, err)
 		}
 		if err := contextutil.CheckKeyboardDispatch(ctx); err != nil {
 			return err
@@ -1013,106 +904,140 @@ func (b *RemoteDesktopBackend) Type(ctx context.Context, value string) error {
 				if err != nil {
 					return err
 				}
-				if writeErr := b.write(frames...); writeErr != nil { //nolint:contextcheck // a failed send revokes the portal session outside the operation context.
-					return writeErr
+				if err := b.write(frames...); err != nil { //nolint:contextcheck // Transport failure revokes independently.
+					return err
 				}
 				continue
 			}
-			if actionErr := b.typeAction(action, keycodes[i]); actionErr != nil { //nolint:contextcheck // a failed send revokes the portal session outside the operation context.
-				return actionErr
+			plan := plans[i]
+			if observed := b.sender.group.Load(); (!action.up && plan.id&physicalKeyIdentityBit == 0 || len(plan.mods) != 0) && observed != eiUnknownGroup && observed != group {
+				return errors.New("input/remote-desktop: active keyboard layout changed during key sequence")
+			}
+			if err := b.typeAction(action, plan); err != nil { //nolint:contextcheck // Transport failure revokes independently.
+				return err
 			}
 		}
 		return nil
 	})
 }
 
-// validatedTypeKeycodes fully checks a batch before the first EIS frame;
-// unsupported text and unknown modifiers must never partially type data.
-func (b *RemoteDesktopBackend) validatedTypeKeycodes(actions []keySend) ([]uint32, error) {
-	keycodes := make([]uint32, len(actions))
+type eiKeyAction struct {
+	id uint32
+	eiKeyStroke
+}
+
+// Fully preflight the batch on the writer against its current layout and
+// caller-owned presses. A late unsupported action must never dispatch a prefix.
+func (b *RemoteDesktopBackend) planKeyActions(actions []keySend, group uint32) ([]eiKeyAction, error) {
+	plans := make([]eiKeyAction, len(actions))
+	held := maps.Clone(b.heldKeys)
+	names := maps.Clone(b.heldNames)
+	if held == nil {
+		held = make(map[uint32]bool)
+	}
+	if names == nil {
+		names = make(map[uint32]uint32)
+	}
 	for i, action := range actions {
 		if action.text != "" {
-			if !utf8.ValidString(action.text) {
-				return nil, errors.New("input: text must be valid UTF-8")
-			}
-			if strings.IndexByte(action.text, 0) >= 0 {
-				return nil, errors.New("input/eis: text contains embedded NUL byte")
-			}
-			// A negotiated text object without an active device cannot
-			// authorize a batch. Check both before any earlier key frame
-			// is dispatched, otherwise Type can partially inject input.
-			if b.sender.text == 0 || b.sender.textDev == 0 {
-				return nil, unsupportedError("remote-desktop", "text input")
+			if err := b.checkTextAction(action.text); err != nil {
+				return nil, err
 			}
 			continue
 		}
 		if b.sender.keyboard == 0 || b.sender.keyboardDev == 0 {
 			return nil, unsupportedError("remote-desktop", "keyboard input")
 		}
-		code, err := remoteKeyCode(action.key)
+		plan, err := b.planKeyAction(action, group, held, names)
 		if err != nil {
 			return nil, err
 		}
-		keycodes[i] = code
-		for _, modifier := range modifierNames(action.modifiers) {
-			if _, err := remoteKeyCode(modifier); err != nil {
-				return nil, err
-			}
-		}
+		plans[i] = plan
 	}
-	return keycodes, nil
+	return plans, nil
 }
 
-// validateTypeHeldSequence simulates modifier ownership for the whole batch
-// on the EIS writer goroutine. A late stray release must not partially send
-// the earlier text or shortcuts. Reading heldKeys outside the writer would
-// race with other authorized operations and can accept stale ownership.
-func (b *RemoteDesktopBackend) validateTypeHeldSequence(actions []keySend, keycodes []uint32) error {
-	held := make(map[uint32]bool, len(b.heldKeys))
-	for key, down := range b.heldKeys {
-		held[key] = down
+func (b *RemoteDesktopBackend) checkTextAction(value string) error {
+	if !utf8.ValidString(value) {
+		return errors.New("input: text must be valid UTF-8")
 	}
-	modifiers := []string{"shift", "ctrl", "alt", "super"}
-	modifierCodes := make(map[uint32]bool, len(modifiers))
-	for _, name := range modifiers {
-		code, err := remoteKeyCode(name)
-		if err != nil {
-			return err
-		}
-		modifierCodes[code] = true
+	if strings.IndexByte(value, 0) >= 0 {
+		return errors.New("input/eis: text contains embedded NUL byte")
 	}
-	for i, action := range actions {
-		if action.key == "" {
-			continue
-		}
-		code := keycodes[i]
-		switch {
-		case action.up:
-			// Explicit releases belong to the EIS caller for every key,
-			// not just modifiers. Otherwise a batch can release a key
-			// owned by another process or operation.
-			if !held[code] {
-				if modifierCodes[code] {
-					return fmt.Errorf("input/remote-desktop: modifier %q is not held", action.key)
-				}
-				return fmt.Errorf("input/remote-desktop: key %q is not held", action.key)
-			}
-			delete(held, code)
-		case action.down:
-			if held[code] {
-				return fmt.Errorf("input/remote-desktop: key %q is already held", action.key)
-			}
-			held[code] = true
-		default:
-			// A tap ends in key-up and would release a key held by an
-			// earlier operation (including a preceding action in this batch).
-			// Refuse the batch before dispatching any text or EIS frames.
-			if held[code] {
-				return fmt.Errorf("input/remote-desktop: key %q is already held", action.key)
-			}
-		}
+	if b.sender.text == 0 || b.sender.textDev == 0 {
+		return unsupportedError("remote-desktop", "text input")
 	}
 	return nil
+}
+
+func (b *RemoteDesktopBackend) planKeyAction(action keySend, group uint32, held map[uint32]bool, names map[uint32]uint32) (eiKeyAction, error) {
+	id, err := namedKeyIdentity(action.key)
+	if err != nil {
+		return eiKeyAction{}, err
+	}
+	if action.up {
+		code, ok := names[id]
+		if !ok {
+			return eiKeyAction{}, fmt.Errorf("input/remote-desktop: key %q is not held", action.key)
+		}
+		stroke := eiKeyStroke{code: code}
+		stroke.mods, err = b.keyActionModifiers(action, group, stroke, held)
+		if err != nil {
+			return eiKeyAction{}, err
+		}
+		delete(names, id)
+		delete(held, code)
+		return eiKeyAction{id: id, eiKeyStroke: stroke}, nil
+	}
+	stroke, err := b.sender.resolveKey(action.key, id, group)
+	if err != nil {
+		return eiKeyAction{}, err
+	}
+	if held[stroke.code] || names[id] != 0 {
+		return eiKeyAction{}, fmt.Errorf("input/remote-desktop: key %q is already held", action.key)
+	}
+	mods, err := b.keyActionModifiers(action, group, stroke, held)
+	if err != nil {
+		return eiKeyAction{}, err
+	}
+	if action.down {
+		if len(stroke.mods) > 0 {
+			return eiKeyAction{}, unsupportedError("remote-desktop", "holding a named key that needs automatic layout modifiers")
+		}
+		held[stroke.code] = true
+		names[id] = stroke.code
+	}
+	return eiKeyAction{id: id, eiKeyStroke: eiKeyStroke{code: stroke.code, mods: mods}}, nil
+}
+
+func (b *RemoteDesktopBackend) keyActionModifiers(action keySend, group uint32, stroke eiKeyStroke, held map[uint32]bool) ([]uint32, error) {
+	var codes []uint32
+	for _, name := range modifierNames(action.modifiers) {
+		id, err := namedKeyIdentity(name)
+		if err != nil {
+			return nil, err
+		}
+		mod, err := b.sender.resolveKey(name, id, group)
+		if err != nil {
+			return nil, err
+		}
+		codes = append(codes, mod.code)
+	}
+	for _, code := range stroke.mods {
+		if !slices.Contains(codes, code) {
+			codes = append(codes, code)
+		}
+	}
+	temporary := codes[:0]
+	for _, code := range codes {
+		if code == stroke.code {
+			return nil, fmt.Errorf("input/remote-desktop: key %q is also its own modifier", action.key)
+		}
+		if !held[code] {
+			temporary = append(temporary, code)
+		}
+	}
+	return temporary, nil
 }
 
 func modifierNames(mod modifiers) []string {
@@ -1135,18 +1060,8 @@ func appendModifierNames(names []string, mod modifiers) []string {
 	return names
 }
 
-func (b *RemoteDesktopBackend) typeAction(action keySend, keycode uint32) error { //nolint:gocyclo // modifier and key state transitions are emitted and tracked as ordered frames.
-	var temporary []uint32
-	for _, name := range modifierNames(action.modifiers) {
-		modifier, err := remoteKeyCode(name)
-		if err != nil {
-			return err
-		}
-		if b.heldKeys[modifier] {
-			continue
-		}
-		temporary = append(temporary, modifier)
-	}
+func (b *RemoteDesktopBackend) typeAction(action keySend, plan eiKeyAction) error { //nolint:gocyclo // Modifier and key transitions are emitted and tracked as ordered frames.
+	keycode, temporary := plan.code, plan.mods
 	var modifierDown, modifierUp [][]byte
 	for _, modifier := range temporary {
 		frame, err := eiKeyFrame(b.sender, modifier, true)
@@ -1204,8 +1119,10 @@ func (b *RemoteDesktopBackend) typeAction(action keySend, keycode uint32) error 
 			switch {
 			case action.down && actionIndex == 0:
 				b.heldKeys[keycode] = true
+				b.heldNames[plan.id] = keycode
 			case action.up && actionIndex == 0:
 				delete(b.heldKeys, keycode)
+				delete(b.heldNames, plan.id)
 			case !action.down && !action.up && actionIndex == 0:
 				b.heldKeys[keycode] = true
 			case !action.down && !action.up && actionIndex == 1:
@@ -1613,6 +1530,7 @@ func (b *RemoteDesktopBackend) releaseEISHolds() error {
 		return err
 	}
 	clear(b.heldKeys)
+	clear(b.heldNames)
 	clear(b.buttons)
 	return nil
 }

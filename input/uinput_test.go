@@ -64,7 +64,7 @@ func TestUinputComposedKeyDispatchRejectsCanceledRequestBeforeDeviceAccess(t *te
 	var backend UinputBackend
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := backend.typeKeyWithMods(ctx, 1, false, false, modifiers{shift: true, ctrl: true}); !errors.Is(err, context.Canceled) {
+	if err := backend.typeKeyWithMods(ctx, uinputKeyPlan{code: 1}, false, false, modifiers{shift: true, ctrl: true}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled key request reached device dispatch: %v", err)
 	}
 }

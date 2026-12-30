@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -162,6 +163,7 @@ func startGNOME(t *testing.T) {
 	if err := os.CopyFS(dst, os.DirFS("../../internal/gnomebridge/assets/"+uuid)); err != nil {
 		t.Fatal(err)
 	}
+	run(t, "gsettings", "set", "org.gnome.desktop.input-sources", "sources", "[('xkb', 'de')]")
 	run(t, "gsettings", "set", "org.gnome.shell", "enabled-extensions", "['"+uuid+"']")
 	run(t, "gsettings", "set", "org.gnome.shell", "start-in-overview", "false")
 	run(t, "gsettings", "set", "org.gnome.desktop.interface", "enable-hot-corners", "true")
@@ -184,6 +186,13 @@ func isolated(t *testing.T) {
 		startGNOME(t)
 	case "KDE":
 		registerKWinCaptureFixture(t, pf)
+		config := filepath.Join(os.Getenv("HOME"), "config")
+		if err := os.MkdirAll(config, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(config, "kxkbrc"), []byte("[Layout]\nUse=true\nLayoutList=de,us,gb,fr\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
 		display = kde(t)
 	case "sway":
 		if mode := os.Getenv("PF_CAPTURE_RUN"); strings.HasPrefix(mode, "multi-") || strings.HasPrefix(mode, "mixed-") {
@@ -211,17 +220,18 @@ func isolated(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	launch := func(title, x, color string) string {
+	launch := func(t *testing.T, title, x, color string) string {
+		t.Helper()
 		log := start(t, "env", "WAYLAND_DEBUG=client", "PF_RECEIVED="+filepath.Join(dir, title),
 			"foot", "--override=scrollback.multiplier=1", "--title="+title, "--app-id="+title,
 			"--window-size-pixels=330x260", "--override=colors-dark.background="+color,
 			"-e", exe, "-test.run=^TestDesktop$", "--", "terminal")
-		cli("window", "wait", title)
+		run(t, pf, "window", "wait", title)
 		if desktop == "managed" {
 			run(t, "swaymsg", "[app_id="+title+"] floating enable")
 		}
-		cli("window", "move", "--window", title, "--x", x, "--y", "100")
-		cli("window", "activate", "--window", title, "--verify")
+		run(t, pf, "window", "move", "--window", title, "--x", x, "--y", "100")
+		run(t, pf, "window", "activate", "--window", title, "--verify")
 		return log
 	}
 	if mode := os.Getenv("PF_CAPTURE_RUN"); mode != "" {
@@ -252,8 +262,8 @@ func isolated(t *testing.T) {
 			wait(t, mode.title+" selected filename", func() bool { return slices.Contains(strings.Split(read(log), "\n"), path) })
 		}
 	}
-	a := launch(target, "100", "33cc66")
-	b := launch(decoy, "640", "cc3366")
+	a := launch(t, target, "100", "33cc66")
+	b := launch(t, decoy, "640", "cc3366")
 	if desktop == "GNOME" || desktop == "KDE" {
 		wait(t, "decoy keyboard focus", func() bool { return keyboardEnter.MatchString(read(b)) })
 	}
@@ -388,7 +398,94 @@ func isolated(t *testing.T) {
 	if desktop == "GNOME" {
 		certifyGnomeKeyboardPreservesHold(t, a, b)
 	}
+	if desktop == "GNOME" || desktop == "sway" {
+		path := filepath.Join(dir, target)
+		prior := read(path)
+		cli("window", "activate", "--window", target, "--verify")
+		sequence, line := "{ctrl+u}{y}{z}{a}{q}{w}{@}{shift+a}{enter}", "yzaqw@A\n"
+		if desktop == "sway" {
+			sequence, line = "{ctrl+u}{y}{z}{a}{q}{w}{shift down}a{é}{shift up}{+}{enter}", "yzaqwaÉ+\n"
+		}
+		cli("key", sequence)
+		wait(t, "named keyboard delivery", func() bool { return len(read(path)) >= len(prior)+len(line) })
+		if got := strings.TrimPrefix(read(path), prior); got != line {
+			t.Fatalf("%s terminal received %q, want %q", desktop, got, line)
+		}
+		t.Logf("%s named keyboard delivered %q", desktop, line)
+	}
+	if desktop == "GNOME" {
+		t.Run("nativeWheel", func(t *testing.T) {
+			const receiver = "pf-gnome-wheel"
+			t.Setenv("PF_WHEEL", "1")
+			log := launch(t, receiver, "100", "33cc66")
+			path := filepath.Join(dir, receiver)
+			cli := func(args ...string) string { t.Helper(); return run(t, append([]string{pf}, args...)...) }
+			cli("move", "--x=200", "--y=200")
+			cli("key", "{y}{z}{enter}")
+			wheel(t, cli, log, path, "yz\n")
+		})
+	}
+	if desktop == "KDE" {
+		for _, layout := range []struct {
+			index, sequence, line string
+		}{
+			{"1", "{y}{z}{a}{q}{w}{@}{enter}", "yzaqw@\n"},
+			{"2", "{y}{z}{#}{@}{enter}", "yz#@\n"},
+			{"3", "{a}{q}{w}{z}{1}{@}{enter}", "aqwz1@\n"},
+		} {
+			setKDELayout(t, layout.index)
+			path := filepath.Join(dir, target)
+			prior := read(path)
+			out, err := portalInput(t, pf, display, true, "", "key", "{ctrl+u}"+layout.sequence)
+			if err != nil {
+				t.Fatalf("KDE layout %s: %v: %s", layout.index, err, out)
+			}
+			wait(t, "keyboard line in KDE layout "+layout.index, func() bool { return len(read(path)) > len(prior) && strings.HasSuffix(read(path), "\n") })
+			if got := strings.TrimPrefix(read(path), prior); got != layout.line {
+				t.Fatalf("KDE layout %s: terminal received %q, want %q", layout.index, got, layout.line)
+			}
+			t.Logf("KDE layout %s delivered %q", layout.index, layout.line)
+		}
+		setKDELayout(t, "0")
+		t.Run("portalKeyboardAndWheel", func(t *testing.T) {
+			const receiver = "pf-layout-wheel"
+			t.Setenv("PF_WHEEL", "1")
+			log := launch(t, receiver, "100", "33cc66")
+			path := filepath.Join(dir, receiver)
+			const line = "yzaqw@<A\n"
+			sequence := "click --x 200 --y 200\nkey {y}{z}{a}{q}{w}{@}{evdev:86}{shift+a}{enter}\n"
+			out, err := portalInput(t, pf, display, true, sequence, "run", "-")
+			if err != nil {
+				t.Fatalf("German keyboard: %v: %s", err, out)
+			}
+			offset := wheelReady(t, path, line)
+			out, err = portalInput(t, pf, display, true, "move --x 200 --y 200\nscroll up --clicks 3\nscroll down --clicks 3\nscroll left --clicks 3\nscroll right --clicks 3\nkey {z}\n", "run", "-")
+			if err != nil {
+				t.Fatalf("portal wheel: %v: %s", err, out)
+			}
+			checkWheel(t, log, path, offset)
+			pixelAxis := regexp.MustCompile(`\.axis\([0-9]+, ([01]), (-?[0-9]+)\.0+\)`)
+			var got []string
+			for _, event := range pixelAxis.FindAllStringSubmatch(read(log), -1) {
+				got = append(got, event[1]+":"+event[2])
+			}
+			if !slices.Equal(got, []string{"0:-45", "0:45", "1:-45", "1:45"}) {
+				t.Fatalf("portal wheel pixel events %v", got)
+			}
+		})
+	}
 	t.Logf("%s target %q, %v", desktop, marker, events)
+}
+
+func setKDELayout(t *testing.T, index string) {
+	t.Helper()
+	args := []string{"gdbus", "call", "--session", "--dest", "org.kde.keyboard", "--object-path", "/Layouts", "--method"}
+	run(t, append(args, "org.kde.KeyboardLayouts.setLayout", index)...)
+	query := append(args, "org.kde.KeyboardLayouts.getLayout")
+	wait(t, "KDE keyboard layout "+index, func() bool {
+		out, err := exec.CommandContext(t.Context(), query[0], query[1:]...).Output()
+		return err == nil && strings.TrimSpace(string(out)) == "(uint32 "+index+",)"
+	})
 }
 
 func certifyGnomeImageClipboard(t *testing.T, pf string) {
@@ -535,7 +632,7 @@ func sway(t *testing.T, xwayland bool) {
 	}
 	dir := os.Getenv("XDG_RUNTIME_DIR")
 	config := filepath.Join(dir, "sway.conf")
-	if err := os.WriteFile(config, []byte(x11+"output * resolution 1024x768\nfocus_follows_mouse no\nfor_window [app_id=\"^pf-\"] floating enable\n"), 0600); err != nil {
+	if err := os.WriteFile(config, []byte(x11+"output * resolution 1024x768\nfocus_follows_mouse no\ninput * xkb_layout de\nfor_window [app_id=\"^pf-\"] floating enable\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("WLR_BACKENDS", "headless")
@@ -560,6 +657,17 @@ func sway(t *testing.T, xwayland bool) {
 }
 
 func wheel(t *testing.T, cli func(...string) string, log, path, marker string) {
+	t.Helper()
+	offset := wheelReady(t, path, marker)
+	for _, dir := range []string{"up", "down", "left", "right"} {
+		cli("scroll", dir, "--clicks", "3")
+	}
+	cli("key", "z")
+	checkWheel(t, log, path, offset)
+}
+
+func wheelReady(t *testing.T, path, marker string) int {
+	t.Helper()
 	// The terminal's response to the cursor-position query follows its
 	// mouse-mode switches. The final z fences the reports on the same PTY.
 	wait(t, "terminal mouse reporting", func() bool { return strings.Contains(read(path), "R") })
@@ -567,11 +675,11 @@ func wheel(t *testing.T, cli func(...string) string, log, path, marker string) {
 	if line != marker || !strings.HasSuffix(pairs, "R") {
 		t.Fatalf("keyboard %q", read(path))
 	}
-	offset := len(read(path))
-	for _, dir := range []string{"up", "down", "left", "right"} {
-		cli("scroll", dir, "--clicks", "3")
-	}
-	cli("key", "z")
+	return len(read(path))
+}
+
+func checkWheel(t *testing.T, log, path string, offset int) {
+	t.Helper()
 	wait(t, "terminal fence", func() bool { return strings.HasSuffix(read(path), "z") })
 	// Foot reports horizontal releases as lowercase m. Only presses are notches.
 	reports := read(path)[offset:]
@@ -584,14 +692,26 @@ func wheel(t *testing.T, cli func(...string) string, log, path, marker string) {
 		t.Fatalf("wheel presses %v: %q", got, reports)
 	}
 	axis := regexp.MustCompile(`\.axis_value120\(([01]), (-?[0-9]+)\)`)
-	got = nil
+	type axisMotion struct {
+		axis  string
+		units int
+	}
+	var motions []axisMotion
 	for _, event := range axis.FindAllStringSubmatch(read(log), -1) {
-		got = append(got, event[1]+":"+event[2])
+		units, err := strconv.Atoi(event[2])
+		if err != nil || units == 0 {
+			t.Fatalf("invalid wheel protocol event %v", event[0])
+		}
+		if n := len(motions); n != 0 && motions[n-1].axis == event[1] && (motions[n-1].units < 0) == (units < 0) {
+			motions[n-1].units += units
+		} else {
+			motions = append(motions, axisMotion{event[1], units})
+		}
 	}
-	if !slices.Equal(got, []string{"0:-360", "0:360", "1:-360", "1:360"}) {
-		t.Fatalf("wheel protocol events %v", got)
+	if !slices.Equal(motions, []axisMotion{{"0", -360}, {"0", 360}, {"1", -360}, {"1", 360}}) {
+		t.Fatalf("wheel protocol events %v", motions)
 	}
-	t.Logf("native wheel %v, 12 terminal presses", got)
+	t.Logf("native wheel %v, 12 terminal presses", motions)
 }
 func wait(t *testing.T, what string, ready func() bool) {
 	t.Helper()

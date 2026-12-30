@@ -503,9 +503,13 @@ func TestVirtualKeyboardRetainsHeldKeymapIdentityAcrossInterleavedUnicode(t *tes
 				expectedSymbol = "Escape"
 			}
 			if tc.held == "é" {
-				expectedSymbol = "U00E9"
+				expectedSymbol = "U00E9, U00C9"
+				slotTag += ` { type="TWO_LEVEL",`
 			}
-			if !strings.Contains(last, slotTag+" { [ "+expectedSymbol+" ] }") {
+			if tc.held != "é" {
+				slotTag += " {"
+			}
+			if !strings.Contains(last, slotTag+" [ "+expectedSymbol+" ] }") {
 				t.Fatalf("held %q was remapped before release: original slot=%d, keymap entry missing: %s", tc.held, heldSlot, last)
 			}
 		})
@@ -2190,7 +2194,7 @@ func TestXkbWithRunes_Structure(t *testing.T) {
 	if !bytes.Contains([]byte(km), []byte("[ A ]")) {
 		t.Error("missing A keysym")
 	}
-	if !bytes.Contains([]byte(km), []byte("[ b ]")) {
+	if !bytes.Contains([]byte(km), []byte("[ b, B ]")) {
 		t.Error("missing b keysym")
 	}
 	if !bytes.Contains([]byte(km), []byte("U20AC")) {

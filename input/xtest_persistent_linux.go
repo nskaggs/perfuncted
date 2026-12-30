@@ -82,8 +82,7 @@ func (b *XTestBackend) releasePersistentHolds(ctx context.Context) error {
 				continue
 			}
 			b.persistent.keys[code] = false
-			delete(b.heldKeys, key)
-			delete(b.heldMods, key)
+			b.forgetKeyHold(key)
 		}
 	}
 	for button, held := range b.persistent.buttons {

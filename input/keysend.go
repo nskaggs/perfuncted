@@ -149,12 +149,21 @@ func indexByteContext(ctx context.Context, text string, needle byte) (int, error
 	return -1, ctx.Err()
 }
 
+func lowerKeySyntax(value string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, value)
+}
+
 func parseBraced(expr string) (keySend, error) {
 	expr = strings.TrimSpace(expr)
 	if expr == "" {
 		return keySend{}, fmt.Errorf("empty key name in braces")
 	}
-	lower := strings.ToLower(expr)
+	lower := lowerKeySyntax(expr)
 
 	// Check for {keyname down} / {keyname up}
 	down := false
@@ -171,7 +180,7 @@ func parseBraced(expr string) (keySend, error) {
 	}
 
 	// Check for modifier+key syntax: ctrl+s, ctrl+shift+t, alt+f4, etc.
-	if strings.Contains(name, "+") {
+	if name != "+" && strings.Contains(name, "+") {
 		return parseCombo(name, down, up)
 	}
 

@@ -60,9 +60,11 @@ type Connection interface {
 
 // XgbConnection implements Connection using github.com/nskaggs/perfuncted/v2/internal/third_party/xgb.
 type XgbConnection struct {
-	interrupt func()
-	conn      *xgb.Conn
-	localPID  func() bool
+	interrupt  func()
+	conn       *xgb.Conn
+	localPID   func() bool
+	xkbChecked bool
+	xkbOpcode  byte
 }
 
 // LaunchPIDKey requests a single launch attribution during an identity-checked

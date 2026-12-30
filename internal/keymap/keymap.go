@@ -124,6 +124,11 @@ var namedAliases = [...]keyAlias{
 
 // FromString maps a canonical key name to Key.
 func FromString(s string) (Key, bool) {
+	for i := range len(s) {
+		if s[i] >= 0x80 {
+			return KeyUnknown, false
+		}
+	}
 	s = strings.ToLower(s)
 	if len(s) == 1 {
 		switch c := s[0]; {

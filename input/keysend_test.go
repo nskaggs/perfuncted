@@ -275,37 +275,18 @@ func TestValidateKeySequenceCanceled(t *testing.T) {
 func BenchmarkRemoteKeyCode(b *testing.B) {
 	for _, name := range []string{"a", "q", "z", "0", "9", "space", "enter", "Return"} {
 		b.Run(name, func(b *testing.B) {
+			sender := &eiSender{layout: syntheticRemoteLayout()}
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, err := remoteKeyCode(name); err != nil {
-					b.Fatalf("remoteKeyCode(%q): %v", name, err)
+				id, err := namedKeyIdentity(name)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if _, err := sender.resolveKey(name, id, 0); err != nil {
+					b.Fatal(err)
 				}
 			}
 		})
-	}
-}
-
-// A literal character lookup takes the rune-table path rather than the key-name
-// path.
-func BenchmarkRemoteKeyCodeRune(b *testing.B) {
-	for _, r := range []rune{'a', 'Z', '7', '!'} {
-		b.Run(string(r), func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				if _, err := remoteKeyCode(string(r)); err != nil {
-					b.Fatalf("remoteKeyCode(%q): %v", r, err)
-				}
-			}
-		})
-	}
-}
-
-func BenchmarkQwertyRuneMap(b *testing.B) {
-	b.ReportAllocs()
-	for b.Loop() {
-		if len(qwertyRuneMap()) == 0 {
-			b.Fatal("empty rune map")
-		}
 	}
 }
 
@@ -329,21 +310,21 @@ func TestRemoteDesktopKeycodeMappingsCoverModifiersNavigationAndFunctionKeys(t *
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			code, err := remoteKeyCode(tc.name)
+			code, err := syntheticRemoteKeyCode(tc.name)
 			if err != nil || code != tc.want {
 				t.Fatalf("remote key %q = %d, %v want %d", tc.name, code, err, tc.want)
 			}
 		})
 	}
 	for _, invalid := range []string{"", "  ", "DefinitelyNotAKeyboardKey", "not-real", "🔑"} {
-		if code, err := remoteKeyCode(invalid); err == nil {
+		if code, err := syntheticRemoteKeyCode(invalid); err == nil {
 			t.Fatalf("invalid key name %q mapped to %d", invalid, code)
 		}
 	}
-	if upper, err := remoteKeyCode(" A "); err != nil || upper != uinput.KeyA {
+	if upper, err := syntheticRemoteKeyCode(" A "); err != nil || upper != uinput.KeyA {
 		t.Fatalf("trimmed upper-case a should map to key A: %d %v", upper, err)
 	}
-	if code, err := remoteKeyCode(strings.ToUpper("f12")); err != nil || code != uinput.KeyF12 {
+	if code, err := syntheticRemoteKeyCode(strings.ToUpper("f12")); err != nil || code != uinput.KeyF12 {
 		t.Fatalf("uppercase function key mapping %d, %v", code, err)
 	}
 }

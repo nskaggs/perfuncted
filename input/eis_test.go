@@ -291,10 +291,11 @@ func TestEICompleteAuthorizedSession(t *testing.T) { //nolint:gocyclo // Full pr
 	}
 	region := append(append(append(append(eiU32(0), eiU32(0)...), eiU32(1920)...), eiU32(1080)...), eiF32(1)...)
 	stream = append(stream, eiRequest(devID, 4, region)...)
-	stream = append(stream, eiRequest(devID, 6, nil)...)
+	beforeKeymap := stream
+	stream = eiRequest(devID, 6, nil)
 	stream = append(stream, eiRequest(devID, 7, eiU32(9))...)
 	stream = append(stream, eiRequest(callbackID, 0, eiU64(0))...)
-	if _, err := server.Write(stream); err != nil {
+	if err := writeSyntheticEIKeyboard(server, eiServerIDFloor+103, beforeKeymap, stream); err != nil {
 		t.Fatal(err)
 	}
 	var sender *eiSender
@@ -1408,16 +1409,16 @@ func TestEISenderDoesNotOutliveCancellationAfterFinalReadinessEvent(t *testing.T
 		cancelAtErr  uint32
 		wantStarted  bool
 	}{
-		{name: "after final readiness event", cancelAtWait: 19},
-		{name: "before device activation", cancelAtErr: 39},
-		{name: "during device activation", cancelAtErr: 40, wantStarted: true},
+		{name: "after final readiness event", cancelAtWait: 20},
+		{name: "before device activation", cancelAtErr: 41},
+		{name: "during device activation", cancelAtErr: 42, wantStarted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clientConn, serverConn := unixConnectionPair(t)
 			t.Cleanup(func() { _ = serverConn.Close() })
 			base, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
-			// The synthetic peer sends 19 setup events, ending with the successful
+			// The synthetic peer sends 20 setup events, ending with the successful
 			// synchronization callback after all input devices have resumed.
 			ctx := &cancelAfterEISWaitContext{
 				Context: base, cancel: cancel, cancelAt: tc.cancelAtWait, cancelErr: tc.cancelAtErr,
@@ -1427,8 +1428,8 @@ func TestEISenderDoesNotOutliveCancellationAfterFinalReadinessEvent(t *testing.T
 
 			sender, err := setupEISender(ctx, clientConn)
 			_ = clientConn.Close()
-			if got := ctx.waits.Load(); got != 19 || !ctx.cancelled.Load() {
-				t.Fatalf("setup canceled after wait %d (triggered=%v), want final readiness wait 19", got, ctx.cancelled.Load())
+			if got := ctx.waits.Load(); got != 20 || !ctx.cancelled.Load() {
+				t.Fatalf("setup canceled after wait %d (triggered=%v), want final readiness wait 20", got, ctx.cancelled.Load())
 			}
 			select {
 			case peerErr := <-peerDone:
@@ -3043,7 +3044,7 @@ func TestEISKeyTapUsesOneFramePerStateTransition(t *testing.T) {
 	defer serverConn.Close()
 	sender := &eiSender{client: client, keyboard: 51, keyboardDev: 52}
 	backend := &RemoteDesktopBackend{sender: sender, heldKeys: make(map[uint32]bool)}
-	if err := backend.typeAction(keySend{key: "a", modifiers: modifiers{shift: true}}, 30); err != nil {
+	if err := backend.typeAction(keySend{key: "a"}, eiKeyAction{eiKeyStroke: eiKeyStroke{code: 30, mods: []uint32{42}}}); err != nil {
 		t.Fatalf("typeAction: %v", err)
 	}
 	want := []struct {
@@ -4018,4 +4019,8 @@ func acknowledgeEISClose(t *testing.T, b *RemoteDesktopBackend, peer *net.UnixCo
 		}
 		return
 	}
+}
+
+func closeReceivedFDs(control []byte) {
+	closeEIFDs(receivedEIFDs(control))
 }

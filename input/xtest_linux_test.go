@@ -972,6 +972,7 @@ func TestXTestKeyUpFailurePreservesHeldModifierOwnership(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = backend.Close() })
 	backend.markKeyHeld(ctrlKeycode)
+	backend.recordNamedHold("ctrl", ctrlKeycode)
 
 	if err := backend.KeyUp(context.Background(), "ctrl"); !errors.Is(err, releaseErr) {
 		t.Fatalf("KeyUp error = %v, want release failure", err)

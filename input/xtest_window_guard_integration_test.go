@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -569,5 +570,149 @@ func TestXTestOutputGuardRemappedDragDoesNotStrandButton(t *testing.T) {
 	}
 	if dispatchErr != nil || pressed != 1 || released != 1 {
 		t.Fatalf("remapped drag: %+v %v, recipient observed %d presses and %d releases", progress, dispatchErr, pressed, released)
+	}
+}
+
+func TestXTestNamedKeysAcrossLayoutChanges(t *testing.T) {
+	if _, err := exec.LookPath("setxkbmap"); err != nil {
+		t.Skip("setxkbmap unavailable")
+	}
+	client, backend, newWindow := guardedX11Fixture(t)
+	recipient := newWindow()
+	mask := uint32(xproto.EventMaskKeyPress | xproto.EventMaskKeyRelease)
+	if err := xproto.ChangeWindowAttributesChecked(client, recipient, xproto.CwEventMask, []uint32{mask}).Check(); err != nil {
+		t.Fatal(err)
+	}
+	fixtureX11Focus(t, client, backend.root, recipient)
+
+	setLayout := func(layout string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "setxkbmap", "-display", backend.display, "-layout", layout)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("setxkbmap %s: %v: %s", layout, err, out)
+		}
+	}
+	type keyEvent struct {
+		code  xproto.Keycode
+		state uint16
+	}
+	receive := func(want keyEvent, release bool) {
+		t.Helper()
+		// A reply fences delivery on this connection without a timing sleep.
+		if _, err := xproto.GetInputFocus(client).Reply(); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			event, err := client.PollForEvent()
+			if err != nil || event == nil {
+				t.Fatalf("missing key event %+v, release=%v: %v", want, release, err)
+			}
+			var got keyEvent
+			switch event := event.(type) {
+			case xproto.KeyPressEvent:
+				if release {
+					continue
+				}
+				got = keyEvent{event.Detail, event.State}
+			case xproto.KeyReleaseEvent:
+				if !release {
+					continue
+				}
+				got = keyEvent{event.Detail, event.State}
+			default:
+				continue
+			}
+			if got == want {
+				return
+			}
+		}
+	}
+
+	setLayout("us")
+	if err := backend.KeyDown(t.Context(), "y"); err != nil {
+		t.Fatal(err)
+	}
+	receive(keyEvent{29, 0}, false)
+	setLayout("de")
+	for _, op := range []struct {
+		run  func() error
+		want string
+	}{
+		{func() error { return backend.KeyUp(t.Context(), "z") }, "not held"},
+		{func() error { return backend.KeyDown(t.Context(), "y") }, "already held"},
+		{func() error { return backend.Type(t.Context(), "{y up}{z up}") }, "not held"},
+		{func() error { return backend.Type(t.Context(), "{y down}") }, "already held"},
+		{func() error { return backend.Type(t.Context(), "z") }, "already held"},
+	} {
+		if err := op.run(); err == nil || !strings.Contains(err.Error(), op.want) {
+			t.Fatalf("invalid hold transition: got %v, want %q", err, op.want)
+		}
+	}
+	if _, err := xproto.GetInputFocus(client).Reply(); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		event, err := client.PollForEvent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event == nil {
+			break
+		}
+		switch event.(type) {
+		case xproto.KeyPressEvent, xproto.KeyReleaseEvent:
+			t.Fatalf("invalid hold transition emitted %v", event)
+		}
+	}
+	if err := backend.KeyUp(t.Context(), "y"); err != nil {
+		t.Fatal(err)
+	}
+	receive(keyEvent{29, 0}, true)
+	if err := backend.Type(t.Context(), "{y}{@}{<}"); err != nil {
+		t.Fatal(err)
+	}
+	receive(keyEvent{52, 0}, false)               // German Y at the US Z position.
+	receive(keyEvent{24, xproto.ModMask5}, false) // AltGr+Q.
+	receive(keyEvent{94, 0}, false)               // ISO extra key.
+	setLayout("fr")
+	if err := backend.Type(t.Context(), "{a}{1}{+}"); err != nil {
+		t.Fatal(err)
+	}
+	receive(keyEvent{24, 0}, false)                   // AZERTY A at the US Q position.
+	receive(keyEvent{10, xproto.ModMaskShift}, false) // Shift required for the digit.
+	receive(keyEvent{21, xproto.ModMaskShift}, false) // Shift required for plus.
+
+	// Change the effective XKB group without replacing the map. The first
+	// two symbols of group zero must not be used for the active German group.
+	setLayout("us,de")
+	lockXTestFixtureGroup(t, client, 1)
+	if err := backend.Type(t.Context(), "{y}{z}"); err != nil {
+		t.Fatal(err)
+	}
+	const secondGroup = 1 << 13
+	receive(keyEvent{52, secondGroup}, false)
+	receive(keyEvent{29, secondGroup}, false)
+}
+
+func lockXTestFixtureGroup(t *testing.T, client *xgb.Conn, group byte) {
+	t.Helper()
+	ext, err := xproto.QueryExtension(client, 9, "XKEYBOARD").Reply()
+	if err != nil || ext == nil || !ext.Present {
+		t.Fatalf("query XKEYBOARD: %v, %v", ext, err)
+	}
+	use := []byte{ext.MajorOpcode, 0, 2, 0, 1, 0, 0, 0}
+	cookie := client.NewCookie(true, true)
+	client.NewRequest(use, cookie)
+	reply, err := cookie.Reply()
+	if err != nil || len(reply) < 32 || reply[1] == 0 {
+		t.Fatalf("enable XKEYBOARD: %v", err)
+	}
+	const xkbCoreKeyboard = 0x0100
+	lock := []byte{ext.MajorOpcode, 5, 4, 0, 0, 0, 0, 0, 1, group, 0, 0, 0, 0, 0, 0}
+	xgb.Put16(lock[4:], xkbCoreKeyboard)
+	cookie = client.NewCookie(true, false)
+	client.NewRequest(lock, cookie)
+	if err := cookie.Check(); err != nil {
+		t.Fatalf("lock XKB group %d: %v", group, err)
 	}
 }

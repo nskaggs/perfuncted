@@ -156,6 +156,12 @@ func (b *GnomeNativeBackend) operation(ctx context.Context, fn func(context.Cont
 }
 
 func gnomeKeyval(key string) (uint32, error) {
+	if _, physical, err := evdevKey(key); physical {
+		if err != nil {
+			return 0, err
+		}
+		return 0, unsupportedError("gnome-native", "physical keycodes through the GNOME keysym bridge")
+	}
 	if !utf8.ValidString(key) {
 		return 0, fmt.Errorf("input/gnome-native: key must be valid UTF-8")
 	}

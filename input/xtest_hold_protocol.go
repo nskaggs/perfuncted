@@ -51,7 +51,7 @@ type xiHoldConnection struct {
 	slaves            []uint16
 }
 
-func openXIHoldConnection(ctx context.Context, display string, key xproto.Keycode, observe bool) (*xiHoldConnection, error) {
+func openXIHoldConnection(ctx context.Context, display string, sym xproto.Keysym, observe bool) (*xiHoldConnection, error) {
 	conn, err := xgb.NewConnDisplayInlineEventContext(ctx, display)
 	if err != nil {
 		return nil, err
@@ -62,25 +62,25 @@ func openXIHoldConnection(ctx context.Context, display string, key xproto.Keycod
 		return nil, errors.New("missing X11 root")
 	}
 	h := &xiHoldConnection{conn: conn, root: root.Root}
-	if err := h.setup(key, observe); err != nil {
+	if err := h.setup(sym, observe); err != nil {
 		conn.Abort()
 		return nil, err
 	}
 	return h, nil
 }
 
-func (h *xiHoldConnection) setup(key xproto.Keycode, observe bool) error {
+func (h *xiHoldConnection) setup(sym xproto.Keysym, observe bool) error {
 	if err := h.resolveMaster(); err != nil {
 		return err
 	}
-	name := fmt.Sprintf("_PERFUNCTED_XTEST_HOLD_%d_%d", h.master, key)
+	name := fmt.Sprintf("_PERFUNCTED_XTEST_KEYSYM_HOLD_%d_%d", h.master, sym)
 	atom, err := xproto.InternAtom(h.conn, !observe, uint16(len(name)), name).Reply()
 	if err != nil || atom == nil {
 		return errors.Join(errors.New("resolve X11 hold selection"), err)
 	}
 	h.selection = atom.Atom
 	if h.selection == xproto.AtomNone {
-		return keyNotHeld(key)
+		return detachedKeyNotHeld(sym)
 	}
 	h.window, err = xproto.NewWindowId(h.conn)
 	if err != nil {

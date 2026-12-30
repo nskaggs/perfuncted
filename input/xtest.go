@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	oplife "github.com/nskaggs/perfuncted/v2/internal/operation"
@@ -39,9 +42,10 @@ type XTestBackend struct {
 	// this boundary.
 	operationGateOnce sync.Once
 	operationGate     chan struct{}
-	heldButtons       uint8                   // guarded by operationGate
-	heldKeys          map[xproto.Keycode]bool // non-modifier holds, guarded by operationGate
-	persistent        xTestPersistentState    // accessed under operationGate
+	heldButtons       uint8                            // guarded by operationGate
+	heldKeys          map[xproto.Keycode]bool          // non-modifier holds, guarded by operationGate
+	heldNames         map[xproto.Keysym]xproto.Keycode // original codes for logical holds
+	persistent        xTestPersistentState             // accessed under operationGate
 
 	// The operation gate owns the optional serial pointer connection.
 	openSerialPointer    func(context.Context) (*x11.SerialPointer, error)
@@ -430,11 +434,27 @@ func (b *XTestBackend) keycodeAndLevel(sym xproto.Keysym) (xproto.Keycode, int, 
 	return kl.keycode, int(kl.level), nil
 }
 
+func (b *XTestBackend) keyboardGroup() (int, int, error) {
+	conn, live := b.conn.(*x11.XgbConnection)
+	if !live {
+		return 0, 1, nil
+	}
+	group, groups, err := conn.KeyboardGroup()
+	if group >= 2 {
+		return 0, 0, unsupportedError("xtest", "the active XKB group has no unambiguous core keycode mapping")
+	}
+	return group, groups, err
+}
+
 func (b *XTestBackend) ensureKeymap() (map[xproto.Keysym]keycodeLevel, error) {
 	b.keymapMu.Lock()
 	defer b.keymapMu.Unlock()
 	if b.keymap != nil {
 		return b.keymap, nil
+	}
+	group, groups, err := b.keyboardGroup()
+	if err != nil {
+		return nil, err
 	}
 	first, last, ok := b.conn.KeyboardRange()
 	if !ok {
@@ -466,10 +486,18 @@ func (b *XTestBackend) ensureKeymap() (map[xproto.Keysym]keycodeLevel, error) {
 		if s == 0 {
 			continue
 		}
-		candidate := keycodeLevel{
-			keycode: xproto.Keycode(base + i/kpk),
-			level:   coreKeyLevel(km.Keysyms, i, kpk),
+		level := coreKeyLevel(km.Keysyms, i, kpk)
+		if groups > 1 {
+			// Core columns 0–3 give the first two levels in groups
+			// zero and one. Higher levels need the full XKB map to
+			// separate layout selectors from Shift and AltGr.
+			slot := i % kpk
+			if slot/2 != group {
+				continue
+			}
+			level = uint8(slot % 2)
 		}
+		candidate := keycodeLevel{keycode: xproto.Keycode(base + i/kpk), level: level}
 		// A keysym can appear at several levels and groups. Keeping whichever came
 		// first reported a character as untypable when its first occurrence sits at a
 		// level this backend cannot express, while a later one is directly
@@ -495,7 +523,10 @@ func addLegacyCharacterAliases(mapping map[xproto.Keysym]keycodeLevel, symbols [
 			continue
 		}
 		unicodeSym := literalKeysym(ch)
-		candidate := mapping[sym]
+		candidate, present := mapping[sym]
+		if !present {
+			continue
+		}
 		if existing, exists := mapping[unicodeSym]; !exists || preferKeycodeLevel(candidate, existing) {
 			mapping[unicodeSym] = candidate
 		}
@@ -520,34 +551,71 @@ func coreKeyLevel(symbols []xproto.Keysym, index, width int) uint8 {
 }
 
 func (b *XTestBackend) keycodeFor(key string) (xproto.Keycode, error) {
-	sym := keysymForName(key)
-	if sym == 0 && len(key) == 1 {
-		// For single printable ASCII characters without a named keysym, use the
-		// character code directly. Reject control characters and non-ASCII
-		// bytes that are not valid keysyms.
-		c := key[0]
-		if c >= 0x20 && c < 0x7f {
-			sym = xproto.Keysym(c)
+	code, _, err := b.namedKeyLevel(key)
+	return code, err
+}
+
+func xTestNamedKeysym(key string) xproto.Keysym {
+	if sym := keysymForName(key); sym != 0 {
+		return sym
+	}
+	if utf8.ValidString(key) && utf8.RuneCountInString(key) == 1 {
+		r, _ := utf8.DecodeRuneInString(key)
+		if unicode.IsPrint(r) {
+			return literalKeysym(r)
 		}
 	}
-	if sym == 0 {
-		return 0, fmt.Errorf("input/xtest: unknown key %q", key)
+	return 0
+}
+
+func (b *XTestBackend) namedKeyLevel(key string) (xproto.Keycode, int, error) {
+	sym, err := requireXTestKeysym(key)
+	if err != nil {
+		return 0, 0, err
 	}
-	kc, _, err := b.keycodeAndLevel(sym)
-	return kc, err
+	return b.keycodeAndLevel(sym)
+}
+
+// The keyboard map can change on an existing X11 connection. Keep one
+// snapshot per keyboard operation, including its preflight and dispatch.
+func (b *XTestBackend) refreshKeyboardMapping() {
+	if _, live := b.conn.(*x11.XgbConnection); !live {
+		return
+	}
+	b.keymapMu.Lock()
+	b.keymap = nil
+	b.keymapMu.Unlock()
+	b.modifierMu.Lock()
+	b.modCodes = nil
+	b.modifierMu.Unlock()
+}
+
+func (b *XTestBackend) recordNamedHold(key string, code xproto.Keycode) {
+	if b.heldNames == nil {
+		b.heldNames = make(map[xproto.Keysym]xproto.Keycode)
+	}
+	b.heldNames[xTestNamedKeysym(key)] = code
 }
 
 // KeyDown presses and holds key through XTEST.
 func (b *XTestBackend) KeyDown(ctx context.Context, key string) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
-		kc, err := b.keycodeFor(key)
+		sym := xTestNamedKeysym(key)
+		if b.heldNames[sym] != 0 {
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: key %q is already held", key))
+		}
+		b.refreshKeyboardMapping()
+		kc, level, err := b.namedKeyLevel(key)
 		if err != nil {
 			return contextutil.InputNotDispatched(ctx, err)
 		}
-		if isDetachedXTestHold(ctx) {
-			return startXTestHold(ctx, b.display, kc)
+		if level != 0 {
+			return contextutil.InputNotDispatched(ctx, unsupportedError("xtest", "holding a logical key that needs layout modifiers"))
 		}
-		if b.modifierHeld(kc) || b.persistent.active && b.heldKeys[kc] {
+		if isDetachedXTestHold(ctx) {
+			return startXTestHold(ctx, b.display, sym, kc)
+		}
+		if b.modifierHeld(kc) || b.heldKeys[kc] {
 			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: keycode %d is already held", kc))
 		}
 		if err := b.keyDownKC(kc); err != nil {
@@ -556,6 +624,7 @@ func (b *XTestBackend) KeyDown(ctx context.Context, key string) error {
 			return errors.Join(err, ctx.Err(), b.keyUpKC(kc))
 		}
 		b.markKeyHeld(kc)
+		b.recordNamedHold(key, kc)
 		return nil
 	})
 }
@@ -563,18 +632,16 @@ func (b *XTestBackend) KeyDown(ctx context.Context, key string) error {
 // KeyUp releases a previously held key.
 func (b *XTestBackend) KeyUp(ctx context.Context, key string) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
-		kc, err := b.keycodeFor(key)
+		sym, err := requireXTestKeysym(key)
 		if err != nil {
 			return contextutil.InputNotDispatched(ctx, err)
 		}
 		if isDetachedXTestHold(ctx) {
-			return releaseXTestHold(ctx, b.display, kc)
+			return releaseXTestHold(ctx, b.display, sym)
 		}
-		if contextutil.PersistentInput(ctx) && !b.heldKeys[kc] && !b.modifierHeld(kc) {
-			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: keycode %d is not held by this input session", kc))
-		}
-		if err := b.rejectUnheldModifier(kc); err != nil {
-			return err
+		kc := b.heldNames[sym]
+		if kc == 0 {
+			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: key %q not held", key))
 		}
 		if err := b.keyUpKC(kc); err != nil {
 			return err
@@ -582,6 +649,20 @@ func (b *XTestBackend) KeyUp(ctx context.Context, key string) error {
 		b.markKeyReleased(kc)
 		return nil
 	})
+}
+
+func requireXTestKeysym(key string) (xproto.Keysym, error) {
+	if _, physical, err := evdevKey(key); physical {
+		if err != nil {
+			return 0, err
+		}
+		return 0, unsupportedError("xtest", "evdev keycodes on an X11 keyboard")
+	}
+	sym := xTestNamedKeysym(key)
+	if sym == 0 {
+		return 0, fmt.Errorf("input/xtest: unknown key %q", key)
+	}
+	return sym, nil
 }
 
 // ReleaseHeldInput releases explicit holds made on this connection.
@@ -595,7 +676,7 @@ func (b *XTestBackend) ReleaseHeldInput(ctx context.Context) error {
 			if err := b.keyUpKC(code); err != nil {
 				result = errors.Join(result, err)
 			} else {
-				delete(b.heldKeys, code)
+				b.markKeyReleased(code)
 			}
 		}
 		b.heldMu.Lock()
@@ -603,7 +684,7 @@ func (b *XTestBackend) ReleaseHeldInput(ctx context.Context) error {
 			if err := b.keyUpKC(code); err != nil {
 				result = errors.Join(result, err)
 			} else {
-				delete(b.heldMods, code)
+				b.forgetKeyHold(code)
 			}
 		}
 		b.heldMu.Unlock()
@@ -624,6 +705,7 @@ func (b *XTestBackend) ReleaseHeldInput(ctx context.Context) error {
 func (b *XTestBackend) Type(ctx context.Context, s string) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
 		if contextutil.KeyboardDispatchGuard(ctx) == nil {
+			b.refreshKeyboardMapping()
 			return b.typeContext(ctx, s)
 		}
 		return b.withExpectedKeyboardRecipient(ctx, s, (*XTestBackend).typeContext)
@@ -634,6 +716,7 @@ func (b *XTestBackend) Type(ctx context.Context, s string) error {
 func (b *XTestBackend) TypeLiteral(ctx context.Context, s string) error {
 	return b.withOperation(ctx, func(ctx context.Context) error {
 		if contextutil.KeyboardDispatchGuard(ctx) == nil {
+			b.refreshKeyboardMapping()
 			return b.typeText(ctx, s)
 		}
 		return b.withExpectedKeyboardRecipient(ctx, s, (*XTestBackend).typeText)
@@ -658,7 +741,7 @@ func (b *XTestBackend) PreflightLiteral(ctx context.Context, s string) error {
 			return contextutil.InputNotDispatched(ctx, err)
 		}
 		defer conn.Abort()
-		return probe.validateTextKeysyms(ctx, s, true)
+		return probe.validateTextKeysyms(ctx, s)
 	})
 }
 
@@ -671,40 +754,7 @@ func (b *XTestBackend) typeContext(ctx context.Context, s string) error { //noli
 	if err != nil {
 		return err
 	}
-	// Validate the entire logical command before producing its first XTEST
-	// event. A missing keysym at the tail must not partially type the prefix.
-	var modifierCodes [4]xproto.Keycode
-	guarded := contextutil.KeyboardDispatchGuard(ctx) != nil
-	checkHeld := b.persistent.active || guarded
-	for _, a := range actions {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if a.text != "" {
-			if err := b.validateTextKeysyms(ctx, a.text, checkHeld); err != nil {
-				return err
-			}
-		}
-		if a.key != "" {
-			primary, err := b.keycodeFor(a.key)
-			if err != nil {
-				return err
-			}
-			required, err := b.temporaryModifierKeycodes(modifierCodes[:0], a.modifiers)
-			if err != nil {
-				return err
-			}
-			if guarded {
-				if err := b.rejectHeldShortcutKeys(primary, required); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	// Validate held-state transitions for the entire batch before emitting
-	// events. Otherwise an unheld release at the tail can partially type a
-	// valid prefix before failure.
-	if err := b.validateHeldModifierSequence(actions); err != nil {
+	if err := b.validateKeySequence(ctx, actions); err != nil {
 		return err
 	}
 	if err := contextutil.CheckKeyboardDispatch(ctx); err != nil {
@@ -727,61 +777,109 @@ func (b *XTestBackend) typeContext(ctx context.Context, s string) error { //noli
 	return nil
 }
 
-func (b *XTestBackend) rejectHeldShortcutKeys(primary xproto.Keycode, modifiers []xproto.Keycode) error {
-	b.heldMu.Lock()
-	defer b.heldMu.Unlock()
-	if b.heldKeys[primary] || b.heldMods[primary] {
-		return fmt.Errorf("input/xtest: shortcut keycode %d is already held", primary)
-	}
+func rejectHeldShortcutModifiers(modifiers []xproto.Keycode, heldKeys map[xproto.Keycode]bool) error {
 	for _, mod := range modifiers {
 		// A caller's existing modifier can be reused without releasing it.
 		// A held ordinary key remapped to a modifier cannot be borrowed.
-		if b.heldKeys[mod] {
+		if heldKeys[mod] {
 			return fmt.Errorf("input/xtest: shortcut modifier keycode %d is already held as a key", mod)
 		}
 	}
 	return nil
 }
 
-// validateHeldModifierSequence simulates only caller-owned modifier holds.
-// Temporary modifiers for accelerators do not change the caller's held state.
-func (b *XTestBackend) validateHeldModifierSequence(actions []keySend) error {
+// validateKeySequence checks the complete command and simulates explicit holds
+// before dispatch. A tap or literal must not release a key already held by it.
+//
+//nolint:gocyclo // Text, taps and owned press/release transitions have distinct validation.
+func (b *XTestBackend) validateKeySequence(ctx context.Context, actions []keySend) error {
 	b.heldMu.Lock()
-	held := make(map[xproto.Keycode]bool, len(b.heldMods))
-	for code, down := range b.heldMods {
-		held[code] = down
-	}
+	heldKeys := make(map[xproto.Keycode]bool, len(b.heldKeys))
+	heldMods := make(map[xproto.Keycode]bool, len(b.heldMods))
+	maps.Copy(heldKeys, b.heldKeys)
+	maps.Copy(heldMods, b.heldMods)
 	b.heldMu.Unlock()
-	modCodes := b.modifierCodeSet()
+	names := make(map[xproto.Keysym]xproto.Keycode, len(b.heldNames))
+	maps.Copy(names, b.heldNames)
+	var modifiers [4 + levelModifierCapacity]xproto.Keycode
 	for _, action := range actions {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if action.text != "" {
+			if err := b.validateTextWithHolds(ctx, action.text, heldKeys, heldMods); err != nil {
+				return err
+			}
+			continue
+		}
 		if action.key == "" {
 			continue
 		}
-		code, err := b.keycodeFor(action.key)
+		code, required, err := b.namedKeyAction(action, modifiers[:0], names)
 		if err != nil {
 			return err
 		}
-		if !modCodes[code] {
+		if err := rejectHeldShortcutModifiers(required, heldKeys); err != nil {
+			return err
+		}
+		sym := xTestNamedKeysym(action.key)
+		if action.up {
+			delete(heldKeys, code)
+			delete(heldMods, code)
+			delete(names, sym)
 			continue
 		}
-		switch {
-		case action.up:
-			if !held[code] {
-				return fmt.Errorf("input/xtest: modifier keycode %d not held", code)
+		if heldKeys[code] || heldMods[code] {
+			return fmt.Errorf("input/xtest: keycode %d is already held", code)
+		}
+		if action.down {
+			if b.modifierCodeSet()[code] {
+				heldMods[code] = true
+			} else {
+				heldKeys[code] = true
 			}
-			delete(held, code)
-		case action.down:
-			if held[code] {
-				return fmt.Errorf("input/xtest: modifier keycode %d is already held", code)
-			}
-			held[code] = true
-		default:
-			if held[code] {
-				return fmt.Errorf("input/xtest: modifier keycode %d is already held", code)
-			}
+			names[sym] = code
 		}
 	}
 	return nil
+}
+
+func (b *XTestBackend) namedKeyAction(action keySend, codes []xproto.Keycode, names map[xproto.Keysym]xproto.Keycode) (xproto.Keycode, []xproto.Keycode, error) {
+	sym, err := requireXTestKeysym(action.key)
+	if err != nil {
+		return 0, nil, err
+	}
+	var kc xproto.Keycode
+	var level int
+	if action.up {
+		kc = names[sym]
+		if kc == 0 {
+			return 0, nil, fmt.Errorf("input/xtest: key %q not held", action.key)
+		}
+	} else {
+		if action.down && names[sym] != 0 {
+			return 0, nil, fmt.Errorf("input/xtest: key %q is already held", action.key)
+		}
+		kc, level, err = b.keycodeAndLevel(sym)
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	if action.down && level != 0 {
+		return 0, nil, unsupportedError("xtest", "holding a logical key that needs layout modifiers")
+	}
+	codes, err = b.temporaryModifierKeycodes(codes, action.modifiers)
+	if err != nil || action.up || level == 0 {
+		return kc, codes, err
+	}
+	var layout [levelModifierCapacity]xproto.Keycode
+	layoutCodes, err := b.levelModifiersInto(layout[:0], level)
+	for _, code := range layoutCodes {
+		if !slices.Contains(codes, code) {
+			codes = append(codes, code)
+		}
+	}
+	return kc, codes, err
 }
 
 func (b *XTestBackend) typeAction(ctx context.Context, a keySend) (err error) { //nolint:gocyclo // modifier and key state transitions are intentionally explicit
@@ -791,12 +889,8 @@ func (b *XTestBackend) typeAction(ctx context.Context, a keySend) (err error) { 
 	if a.key == "" {
 		return nil
 	}
-	kc, err := b.keycodeFor(a.key)
-	if err != nil {
-		return err
-	}
-	var modifierCodes [4]xproto.Keycode
-	modKeys, err := b.temporaryModifierKeycodes(modifierCodes[:0], a.modifiers)
+	var modifierCodes [4 + levelModifierCapacity]xproto.Keycode
+	kc, modKeys, err := b.namedKeyAction(a, modifierCodes[:0], b.heldNames)
 	if err != nil {
 		return err
 	}
@@ -829,9 +923,6 @@ func (b *XTestBackend) typeAction(ctx context.Context, a keySend) (err error) { 
 	// modifiers belong to the current action and do not register a hold.
 	switch {
 	case a.up:
-		if err := b.rejectUnheldModifier(kc); err != nil {
-			return err
-		}
 		if err := b.keyUpKC(kc); err != nil {
 			return err
 		}
@@ -843,6 +934,7 @@ func (b *XTestBackend) typeAction(ctx context.Context, a keySend) (err error) { 
 			return errors.Join(err, ctx.Err(), b.keyUpKC(kc))
 		}
 		b.markKeyHeld(kc)
+		b.recordNamedHold(a.key, kc)
 	default:
 		if err := b.tapKey(ctx, kc); err != nil {
 			return err
@@ -929,17 +1021,17 @@ func (b *XTestBackend) markKeyHeld(kc xproto.Keycode) {
 func (b *XTestBackend) markKeyReleased(kc xproto.Keycode) {
 	b.heldMu.Lock()
 	defer b.heldMu.Unlock()
-	delete(b.heldMods, kc)
-	delete(b.heldKeys, kc)
+	b.forgetKeyHold(kc)
 }
 
-// rejectUnheldModifier protects the caller-owned key state. A release of an
-// unheld modifier must never inject an event into the shared X11 desktop.
-func (b *XTestBackend) rejectUnheldModifier(kc xproto.Keycode) error {
-	if b.modifierCodeSet()[kc] && !b.modifierHeld(kc) {
-		return fmt.Errorf("input/xtest: modifier keycode %d not held", kc)
+func (b *XTestBackend) forgetKeyHold(kc xproto.Keycode) {
+	delete(b.heldMods, kc)
+	delete(b.heldKeys, kc)
+	for name, code := range b.heldNames {
+		if code == kc {
+			delete(b.heldNames, name)
+		}
 	}
-	return nil
 }
 
 // temporaryModifiers returns the modifiers this operation must press, which is
@@ -979,11 +1071,13 @@ func literalKeysym(ch rune) xproto.Keysym {
 	return 0x01000000 | xproto.Keysym(ch)
 }
 
-func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string, checkHeld bool) error {
-	if checkHeld {
-		b.heldMu.Lock()
-		defer b.heldMu.Unlock()
-	}
+func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string) error {
+	b.heldMu.Lock()
+	defer b.heldMu.Unlock()
+	return b.validateTextWithHolds(ctx, s, b.heldKeys, b.heldMods)
+}
+
+func (b *XTestBackend) validateTextWithHolds(ctx context.Context, s string, heldKeys, heldMods map[xproto.Keycode]bool) error {
 	var scratch [levelModifierCapacity]xproto.Keycode
 	for _, ch := range s {
 		if err := ctx.Err(); err != nil {
@@ -993,21 +1087,15 @@ func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string, checkH
 		if err != nil {
 			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err))
 		}
-		if checkHeld && (b.heldKeys[code] || b.heldMods[code]) {
+		if heldKeys[code] || heldMods[code] {
 			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: text keycode %d is already held", code))
 		}
 		required, err := b.levelModifiersInto(scratch[:0], level)
 		if err != nil {
 			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err))
 		}
-		if checkHeld {
-			// A fresh map can assign a temporary modifier to a held ordinary key.
-			// Pressing and releasing that code would cancel the caller's hold.
-			for _, mod := range required {
-				if b.heldKeys[mod] {
-					return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: temporary modifier keycode %d is already held as a key", mod))
-				}
-			}
+		if err := rejectHeldShortcutModifiers(required, heldKeys); err != nil {
+			return contextutil.InputNotDispatched(ctx, err)
 		}
 	}
 	return nil
@@ -1015,8 +1103,7 @@ func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string, checkH
 
 func (b *XTestBackend) typeText(ctx context.Context, s string) error {
 	ctx = contextutil.Default(ctx)
-	checkHeld := b.persistent.active || contextutil.KeyboardDispatchGuard(ctx) != nil
-	if err := b.validateTextKeysyms(ctx, s, checkHeld); err != nil {
+	if err := b.validateTextKeysyms(ctx, s); err != nil {
 		return err
 	}
 	if err := contextutil.CheckKeyboardDispatch(ctx); err != nil {

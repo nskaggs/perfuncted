@@ -46,12 +46,16 @@ func keyNotHeld(key xproto.Keycode) error {
 	return fmt.Errorf("input/xtest: keycode %d not held by a detached Perfuncted input command", key)
 }
 
-func startXTestHold(ctx context.Context, display string, key xproto.Keycode) error {
+func detachedKeyNotHeld(sym xproto.Keysym) error {
+	return fmt.Errorf("input/xtest: keysym %#x not held by a detached Perfuncted input command", sym)
+}
+
+func startXTestHold(ctx context.Context, display string, sym xproto.Keysym, key xproto.Keycode) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(executable, XTestHoldCommand, display, strconv.Itoa(int(key)))
+	cmd := exec.Command(executable, XTestHoldCommand, display, strconv.FormatUint(uint64(sym), 10), strconv.Itoa(int(key)))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	gate, err := cmd.StdinPipe()
 	if err != nil {
@@ -115,7 +119,7 @@ func readXTestHoldStatus(r *bufio.Reader, want string) error {
 func ServeXTestHold(args []string, gate, status *os.File) (result error) {
 	defer gate.Close()
 	defer status.Close()
-	if len(args) != 2 || !holdPipe(gate) || !holdPipe(status) {
+	if len(args) != 3 || !holdPipe(gate) || !holdPipe(status) {
 		return errors.New("invalid XTEST hold invocation")
 	}
 	defer func() {
@@ -123,16 +127,15 @@ func ServeXTestHold(args []string, gate, status *os.File) (result error) {
 			_, _ = fmt.Fprintln(status, result)
 		}
 	}()
-	code, err := strconv.ParseUint(args[1], 10, 8)
-	if err != nil || code < 8 {
-		return errors.New("invalid XTEST keycode")
+	sym, key, err := parseXTestHoldKey(args[1], args[2])
+	if err != nil {
+		return err
 	}
-	key := xproto.Keycode(code)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	timer := time.AfterFunc(xTestHoldTimeout, cancel)
 	defer timer.Stop()
-	wire, err := openXIHoldConnection(ctx, args[0], key, true)
+	wire, err := openXIHoldConnection(ctx, args[0], sym, true)
 	if err != nil {
 		return err
 	}
@@ -169,6 +172,18 @@ func ServeXTestHold(args []string, gate, status *os.File) (result error) {
 func holdPipe(f *os.File) bool {
 	stat, err := f.Stat()
 	return err == nil && stat.Mode()&os.ModeNamedPipe != 0
+}
+
+func parseXTestHoldKey(name, keycode string) (xproto.Keysym, xproto.Keycode, error) {
+	sym, err := strconv.ParseUint(name, 10, 32)
+	if err != nil || sym == 0 {
+		return 0, 0, errors.New("invalid XTEST keysym")
+	}
+	code, err := strconv.ParseUint(keycode, 10, 8)
+	if err != nil || code < 8 {
+		return 0, 0, errors.New("invalid XTEST keycode")
+	}
+	return xproto.Keysym(sym), xproto.Keycode(code), nil
 }
 
 func readHoldGate(gate io.Reader, want byte) error {
@@ -398,10 +413,10 @@ func (h *xTestHold) serve() error {
 	}
 }
 
-func releaseXTestHold(ctx context.Context, display string, key xproto.Keycode) error {
+func releaseXTestHold(ctx context.Context, display string, sym xproto.Keysym) error {
 	ctx, cancel := context.WithTimeout(ctx, xTestHoldTimeout)
 	defer cancel()
-	wire, err := openXIHoldConnection(ctx, display, key, false)
+	wire, err := openXIHoldConnection(ctx, display, sym, false)
 	if err != nil {
 		return err
 	}
@@ -409,7 +424,7 @@ func releaseXTestHold(ctx context.Context, display string, key xproto.Keycode) e
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	owner, err := wire.requestRelease(key)
+	owner, err := wire.requestRelease(sym)
 	if err != nil {
 		return err
 	}
@@ -419,19 +434,19 @@ func releaseXTestHold(ctx context.Context, display string, key xproto.Keycode) e
 			return errors.Join(errors.New("XTEST hold release lost its X11 connection"), err, ctx.Err())
 		}
 		if destroyed, ok := event.(xproto.DestroyNotifyEvent); ok && destroyed.Window == owner {
-			return keyNotHeld(key)
+			return detachedKeyNotHeld(sym)
 		}
 		if notify, ok := event.(xproto.SelectionNotifyEvent); ok && notify.Selection == wire.selection &&
 			notify.Requestor == wire.window && notify.Target == wire.selection {
 			if notify.Property == wire.selection {
 				return nil
 			}
-			return keyNotHeld(key)
+			return detachedKeyNotHeld(sym)
 		}
 	}
 }
 
-func (h *xiHoldConnection) requestRelease(key xproto.Keycode) (owner xproto.Window, result error) {
+func (h *xiHoldConnection) requestRelease(sym xproto.Keysym) (owner xproto.Window, result error) {
 	if err := xproto.GrabServerChecked(h.conn).Check(); err != nil {
 		return 0, err
 	}
@@ -441,7 +456,7 @@ func (h *xiHoldConnection) requestRelease(key xproto.Keycode) (owner xproto.Wind
 		return 0, err
 	}
 	if selection == nil || selection.Owner == xproto.WindowNone {
-		return 0, keyNotHeld(key)
+		return 0, detachedKeyNotHeld(sym)
 	}
 	// A concurrent release or raw transition can retire this owner before
 	// it replies. Subscribe to destruction before asking it to release.

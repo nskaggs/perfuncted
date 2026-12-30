@@ -438,7 +438,7 @@ func TestUinputConstructorFactoryAndKeymapFailureMatrix(t *testing.T) {
 		{name: "keyboard permission denied", kbErr: os.ErrPermission, want: "permission denied", kbCreated: true},
 		{name: "keyboard creation failure", kbErr: errors.New("keyboard ioctl refused"), want: "create keyboard", kbCreated: true},
 		{name: "touchpad creation failure", tpErr: errors.New("touchpad ioctl refused"), want: "create touchpad", kbCreated: true, tpCreated: true, closedKB: true},
-		{name: "kernel keymap missing uses fallback", keymapErr: errors.New("virtual console unavailable"), kbCreated: true, tpCreated: true},
+		{name: "kernel keymap missing requires physical key", keymapErr: errors.New("virtual console unavailable"), kbCreated: true, tpCreated: true},
 		{name: "kernel keymap available", kbCreated: true, tpCreated: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -483,14 +483,16 @@ func TestUinputConstructorFactoryAndKeymapFailureMatrix(t *testing.T) {
 				if err != nil || backend == nil {
 					t.Fatalf("valid synthetic backend = %v err=%v", backend, err)
 				}
+				ctx := context.Background()
 				if tc.keymapErr != nil {
-					if _, ok := backend.charToRune['a']; !ok {
-						t.Fatal("kernel-keymap failure did not use QWERTY fallback")
+					if err := backend.Type(ctx, "{z}"); !errors.Is(err, ErrNotSupported) {
+						t.Fatalf("unknown layout named input: %v", err)
 					}
-				} else {
-					if _, ok := backend.charToRune['z']; !ok {
-						t.Fatal("kernel keymap success was ignored")
-					}
+				} else if err := backend.Type(ctx, "{z}"); err != nil {
+					t.Fatalf("active console named input: %v", err)
+				}
+				if err := backend.Type(ctx, "{evdev:86 down}{evdev:86 up}"); err != nil {
+					t.Fatalf("ISO physical input: %v", err)
 				}
 				if err := backend.Close(); err != nil {
 					t.Fatal(err)
@@ -774,8 +776,11 @@ func TestUinputTypeExplicitKeyWriteFailuresPreserveOwnership(t *testing.T) {
 		backend := &UinputBackend{
 			kb:         keyboard,
 			charToRune: qwertyRuneMap(),
-			heldKeys:   map[int]bool{uinput.KeyEnter: true},
 		}
+		if err := backend.KeyDown(t.Context(), "return"); err != nil {
+			t.Fatal(err)
+		}
+		keyboard.events = nil
 
 		err := backend.Type(context.Background(), "{enter up}")
 		if !errors.Is(err, failure) {
@@ -3056,34 +3061,6 @@ func TestQwertyRuneMapKeycodesAreValid(t *testing.T) {
 	}
 }
 
-func TestBuildKernelRuneMapFallback(t *testing.T) {
-	// buildKernelRuneMap may or may not succeed depending on whether
-	// /dev/tty0 is accessible in this environment. Either way, the
-	// backend should still be usable via the QWERTY fallback.
-	m, err := buildKernelRuneMap()
-	if err != nil {
-		// No accessible console — verify the fallback works
-		m = qwertyRuneMap()
-	}
-
-	// The map (whichever source) should at minimum contain basic ASCII
-	for _, c := range "abcdefghijklmnopqrstuvwxyz" {
-		if _, ok := m[c]; !ok {
-			t.Errorf("rune map missing lowercase %q (err=%v)", string(c), err)
-		}
-	}
-	for _, c := range "ABCDEFGHIJKLMNOPQRSTUVWXYZ" {
-		if _, ok := m[c]; !ok {
-			t.Errorf("rune map missing uppercase %q (err=%v)", string(c), err)
-		}
-	}
-	for _, c := range "0123456789" {
-		if _, ok := m[c]; !ok {
-			t.Errorf("rune map missing digit %q (err=%v)", string(c), err)
-		}
-	}
-}
-
 func TestKernelRuneExtraction(t *testing.T) {
 	tests := []struct {
 		sym    uint16
@@ -3511,5 +3488,116 @@ func TestUinputPacingAcrossChordAndLiteral(t *testing.T) {
 		if kb.times[i].Sub(kb.times[i-1]) < b.keyInterval {
 			t.Fatalf("missing pacing before event %d", i)
 		}
+	}
+}
+
+// qwertyRuneTable defines a synthetic US QWERTY rune → keycode map for tests.
+// read-only, so callers must not modify it.
+var qwertyRuneTable = sync.OnceValue(func() map[rune]kernelChar {
+	return map[rune]kernelChar{
+		' ':  {uinput.KeySpace, false},
+		'\t': {uinput.KeyTab, false},
+		'\n': {uinput.KeyEnter, false},
+		'0':  {uinput.Key0, false}, '1': {uinput.Key1, false}, '2': {uinput.Key2, false},
+		'3': {uinput.Key3, false}, '4': {uinput.Key4, false}, '5': {uinput.Key5, false},
+		'6': {uinput.Key6, false}, '7': {uinput.Key7, false}, '8': {uinput.Key8, false},
+		'9': {uinput.Key9, false},
+		'!': {uinput.Key1, true}, '@': {uinput.Key2, true}, '#': {uinput.Key3, true},
+		'$': {uinput.Key4, true}, '%': {uinput.Key5, true}, '^': {uinput.Key6, true},
+		'&': {uinput.Key7, true}, '*': {uinput.Key8, true}, '(': {uinput.Key9, true},
+		')': {uinput.Key0, true},
+		'a': {uinput.KeyA, false}, 'b': {uinput.KeyB, false}, 'c': {uinput.KeyC, false},
+		'd': {uinput.KeyD, false}, 'e': {uinput.KeyE, false}, 'f': {uinput.KeyF, false},
+		'g': {uinput.KeyG, false}, 'h': {uinput.KeyH, false}, 'i': {uinput.KeyI, false},
+		'j': {uinput.KeyJ, false}, 'k': {uinput.KeyK, false}, 'l': {uinput.KeyL, false},
+		'm': {uinput.KeyM, false}, 'n': {uinput.KeyN, false}, 'o': {uinput.KeyO, false},
+		'p': {uinput.KeyP, false}, 'q': {uinput.KeyQ, false}, 'r': {uinput.KeyR, false},
+		's': {uinput.KeyS, false}, 't': {uinput.KeyT, false}, 'u': {uinput.KeyU, false},
+		'v': {uinput.KeyV, false}, 'w': {uinput.KeyW, false}, 'x': {uinput.KeyX, false},
+		'y': {uinput.KeyY, false}, 'z': {uinput.KeyZ, false},
+		'A': {uinput.KeyA, true}, 'B': {uinput.KeyB, true}, 'C': {uinput.KeyC, true},
+		'D': {uinput.KeyD, true}, 'E': {uinput.KeyE, true}, 'F': {uinput.KeyF, true},
+		'G': {uinput.KeyG, true}, 'H': {uinput.KeyH, true}, 'I': {uinput.KeyI, true},
+		'J': {uinput.KeyJ, true}, 'K': {uinput.KeyK, true}, 'L': {uinput.KeyL, true},
+		'M': {uinput.KeyM, true}, 'N': {uinput.KeyN, true}, 'O': {uinput.KeyO, true},
+		'P': {uinput.KeyP, true}, 'Q': {uinput.KeyQ, true}, 'R': {uinput.KeyR, true},
+		'S': {uinput.KeyS, true}, 'T': {uinput.KeyT, true}, 'U': {uinput.KeyU, true},
+		'V': {uinput.KeyV, true}, 'W': {uinput.KeyW, true}, 'X': {uinput.KeyX, true},
+		'Y': {uinput.KeyY, true}, 'Z': {uinput.KeyZ, true},
+		'-': {uinput.KeyMinus, false}, '=': {uinput.KeyEqual, false},
+		'[': {uinput.KeyLeftbrace, false}, ']': {uinput.KeyRightbrace, false},
+		'\\': {uinput.KeyBackslash, false}, ';': {uinput.KeySemicolon, false},
+		'\'': {uinput.KeyApostrophe, false}, '`': {uinput.KeyGrave, false},
+		',': {uinput.KeyComma, false}, '.': {uinput.KeyDot, false},
+		'/': {uinput.KeySlash, false},
+		'_': {uinput.KeyMinus, true}, '+': {uinput.KeyEqual, true},
+		'{': {uinput.KeyLeftbrace, true}, '}': {uinput.KeyRightbrace, true},
+		'|': {uinput.KeyBackslash, true}, ':': {uinput.KeySemicolon, true},
+		'"': {uinput.KeyApostrophe, true}, '~': {uinput.KeyGrave, true},
+		'<': {uinput.KeyComma, true}, '>': {uinput.KeyDot, true}, '?': {uinput.KeySlash, true},
+	}
+})
+
+// qwertyRuneMap returns the shared static US QWERTY rune → keycode table. The
+// returned map must not be modified.
+func qwertyRuneMap() map[rune]kernelChar {
+	return qwertyRuneTable()
+}
+
+// These are used only under the operation gate. Pace the next action, never
+// delay the completed final key or replay an uncertain dispatch.
+
+func TestUinputTextConsoleHoldReleasesOriginalCode(t *testing.T) {
+	y, z := uinput.KeyY, uinput.KeyZ
+	withUinputSyntheticConstructors(t, nil, nil, nil, func() (map[rune]kernelChar, error) {
+		return map[rune]kernelChar{'y': {keycode: y}, 'z': {keycode: z}}, nil
+	})
+	keyboard := &recordingKeyboard{}
+	backend := &UinputBackend{kb: keyboard, consoleInput: true}
+	if err := backend.Type(t.Context(), "{y down}"); err != nil {
+		t.Fatal(err)
+	}
+	y, z = z, y
+	for _, op := range []struct {
+		run  func() error
+		want string
+	}{
+		{func() error { return backend.KeyUp(t.Context(), "z") }, "not held"},
+		{func() error { return backend.KeyDown(t.Context(), "y") }, "already held"},
+		{func() error { return backend.Type(t.Context(), "{y up}{z up}") }, "not held"},
+		{func() error { return backend.Type(t.Context(), "{y down}") }, "already held"},
+	} {
+		if err := op.run(); err == nil || !strings.Contains(err.Error(), op.want) {
+			t.Fatalf("invalid hold transition: got %v, want %q", err, op.want)
+		}
+		if len(keyboard.events) != 1 {
+			t.Fatalf("invalid transition dispatched: %v", keyboard.events)
+		}
+	}
+	if err := backend.Type(t.Context(), "{y up}{y}"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		fmt.Sprintf("down:%d", uinput.KeyY),
+		fmt.Sprintf("up:%d", uinput.KeyY),
+		fmt.Sprintf("press:%d", uinput.KeyZ),
+	}
+	if !slices.Equal(keyboard.events, want) {
+		t.Fatalf("hold across console map change: got %v, want %v", keyboard.events, want)
+	}
+}
+
+func TestUinputTextConsoleRejectsLiteralOnModifierCodeHeldEarlierInBatch(t *testing.T) {
+	withUinputSyntheticConstructors(t, nil, nil, nil, func() (map[rune]kernelChar, error) {
+		return map[rune]kernelChar{'a': {keycode: uinput.KeyLeftshift}}, nil
+	})
+	keyboard := &recordingKeyboard{}
+	backend := &UinputBackend{kb: keyboard, consoleInput: true}
+	err := backend.Type(t.Context(), "{a down}a")
+	if err == nil || !strings.Contains(err.Error(), "already held") {
+		t.Fatalf("literal on held modifier code: %v", err)
+	}
+	if len(keyboard.events) != 0 || backend.keyHeld(uinput.KeyLeftshift) {
+		t.Fatalf("rejected batch changed keyboard state: %v", keyboard.events)
 	}
 }

@@ -351,11 +351,42 @@ func TestXTestDetachedKeyOwnership(t *testing.T) {
 	check("unrelated Control survives Shift ABA", byte(ctrl), [3]bool{true, true, false})
 	run("keyup", "ctrl", true)
 	events("unrelated Control released by a fresh command", fmt.Sprintf("up:%d", ctrl))
+
+	t.Run("layout changes across CLI processes", func(t *testing.T) {
+		if _, err := exec.LookPath("setxkbmap"); err != nil {
+			t.Skip("setxkbmap is unavailable")
+		}
+		cmd := exec.CommandContext(ctx, "setxkbmap", "-display", display, "-layout", "us,de")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("set XKB layouts: %v: %s", err, out)
+		}
+		if err := xproto.ChangeKeyboardControlChecked(observer, xproto.KbAutoRepeatMode,
+			[]uint32{xproto.AutoRepeatModeOff}).Check(); err != nil {
+			t.Fatal(err)
+		}
+		lockXTestFixtureGroup(t, observer, 0)
+		run("keydown", "y", true)
+		check("US Y held by exited producer", 29, [3]bool{true, true, false})
+		events("US Y press", "down:29")
+		lockXTestFixtureGroup(t, observer, 1)
+		run("keyup", "z", false)
+		run("keydown", "y", false)
+		check("German Z and duplicate Y preserve US hold", 29, [3]bool{true, true, false})
+		check("German Y did not press", 52, [3]bool{})
+		events("denied commands are silent")
+		run("keyup", "y", true)
+		check("fresh command releases original US code", 29, [3]bool{})
+		events("fresh German group Y up", "up:29")
+		run("keydown", "y", true)
+		run("keyup", "y", true)
+		events("new hold uses German Y", "down:52", "up:52")
+	})
 }
 
 func certifyAbandonedXTestHold(t *testing.T, ctx context.Context, pf, display string, shift xproto.Keycode, brokenReceipt bool) {
 	t.Helper()
-	abandoned := exec.CommandContext(ctx, pf, XTestHoldCommand, display, strconv.Itoa(int(shift)))
+	abandoned := exec.CommandContext(ctx, pf, XTestHoldCommand, display,
+		strconv.FormatUint(uint64(xTestNamedKeysym("shift")), 10), strconv.Itoa(int(shift)))
 	gate, err := abandoned.StdinPipe()
 	if err != nil {
 		t.Fatal(err)

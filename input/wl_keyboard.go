@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
@@ -362,6 +364,12 @@ func (k *wlKeyboard) validateSendkeysSequence(actions []keySend) error {
 			}
 			continue
 		}
+		if _, physical, err := evdevKey(action.key); physical {
+			if err != nil {
+				return err
+			}
+			return unsupportedError("wlroots", "physical keycodes on a synthetic keymap")
+		}
 		if !utf8.ValidString(action.key) {
 			return fmt.Errorf("keyboard: key must be valid UTF-8")
 		}
@@ -439,9 +447,17 @@ func (k *wlKeyboard) sendkeysMode(ctx context.Context, actions []keySend, valida
 	// keycodes so we can build a single keymap that covers everything.
 	var allRunes []rune
 	seenRunes := make(map[rune]bool)
+	var shiftedLiterals map[rune]bool
+	shiftHeld := k.mods&modShift != 0
 	for _, a := range actions {
 		if a.text != "" {
 			for _, r := range a.text {
+				if shiftHeld && unicode.IsLower(r) {
+					if shiftedLiterals == nil {
+						shiftedLiterals = make(map[rune]bool)
+					}
+					shiftedLiterals[r] = true
+				}
 				if !seenRunes[r] {
 					seenRunes[r] = true
 					allRunes = append(allRunes, r)
@@ -450,6 +466,9 @@ func (k *wlKeyboard) sendkeysMode(ctx context.Context, actions []keySend, valida
 			continue
 		}
 		if _, _, ok := namedKey(a.key); ok {
+			if modBit(a.key) == modShift && (a.down || a.up) {
+				shiftHeld = a.down
+			}
 			continue
 		}
 		for _, r := range a.key {
@@ -590,7 +609,7 @@ func (k *wlKeyboard) sendkeysMode(ctx context.Context, actions []keySend, valida
 			continue
 		}
 		fmt.Fprintf(&kc, "    <K%03d> = %d;\n", slot, slot)
-		fmt.Fprintf(&sym, "    key <K%03d> { [ %s ] };\n", slot, xkbKeysym(r))
+		writeXKBCharacter(&sym, slot, r, unicode.IsLower(r))
 	}
 	for _, key := range namedOrder {
 		slot, ok := namedSlots[key]
@@ -610,6 +629,23 @@ func (k *wlKeyboard) sendkeysMode(ctx context.Context, actions []keySend, valida
 		fmt.Fprintf(&sym, "    key <K%03d> { [ %s ] };\n", slot, symbol)
 	}
 
+	literalSlots := runeSlots
+	if len(shiftedLiterals) != 0 {
+		literalSlots = maps.Clone(runeSlots)
+		for _, r := range allRunes {
+			if !shiftedLiterals[r] {
+				continue
+			}
+			slot, err := takeSlot()
+			if err != nil {
+				return contextutil.InputNotDispatched(ctx, err)
+			}
+			maxSlot = max(maxSlot, slot)
+			literalSlots[r] = slot
+			fmt.Fprintf(&kc, "    <K%03d> = %d;\n", slot, slot)
+			writeXKBCharacter(&sym, slot, r, false)
+		}
+	}
 	if validateOnly {
 		return ctx.Err()
 	}
@@ -637,7 +673,7 @@ func (k *wlKeyboard) sendkeysMode(ctx context.Context, actions []keySend, valida
 			return err
 		}
 		if a.text != "" {
-			if err := k.sendLiteralText(ctx, a.text, runeSlots); err != nil {
+			if err := k.sendLiteralText(ctx, a.text, literalSlots); err != nil {
 				return err
 			}
 			continue
@@ -839,6 +875,12 @@ func (k *wlKeyboard) pressNamedKey(ctx context.Context, key string, kc uint32, s
 
 func (k *wlKeyboard) pressKey(ctx context.Context, key string) error {
 	ctx = contextutil.Default(ctx)
+	if _, physical, err := evdevKey(key); physical {
+		if err != nil {
+			return contextutil.InputNotDispatched(ctx, err)
+		}
+		return contextutil.InputNotDispatched(ctx, unsupportedError("wlroots", "physical keycodes on a synthetic keymap"))
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -918,6 +960,12 @@ func (k *wlKeyboard) releaseHolds(ctx context.Context) error {
 //nolint:gocyclo // This protocol boundary explicitly handles distinct safety and error cases.
 func (k *wlKeyboard) releaseKey(ctx context.Context, key string) error {
 	ctx = contextutil.Default(ctx)
+	if _, physical, err := evdevKey(key); physical {
+		if err != nil {
+			return contextutil.InputNotDispatched(ctx, err)
+		}
+		return contextutil.InputNotDispatched(ctx, unsupportedError("wlroots", "physical keycodes on a synthetic keymap"))
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1188,7 +1236,7 @@ func xkbWithRunes(runes []rune) string {
 	for i, r := range runes {
 		slot := kcDynBase + uint32(i)
 		fmt.Fprintf(&kc, "    <K%03d> = %d;\n", slot, slot)
-		fmt.Fprintf(&sym, "    key <K%03d> { [ %s ] };\n", slot, xkbKeysym(r))
+		writeXKBCharacter(&sym, slot, r, unicode.IsLower(r))
 	}
 	return xkbBuild(max, kc.String(), sym.String())
 }
@@ -1204,8 +1252,18 @@ func xkbWithNamed(kc uint32, sym string) string {
 	return xkbBuild(kc, keycodes, symbols)
 }
 
+// A braced logical letter responds to Shift. Literal text keeps its exact
+// symbol in a one-level slot even when a modifier is held by the caller.
+func writeXKBCharacter(symbols *strings.Builder, slot uint32, r rune, shiftable bool) {
+	if shiftable {
+		fmt.Fprintf(symbols, "    key <K%03d> { type=\"TWO_LEVEL\", [ %s, %s ] };\n", slot, xkbKeysym(r), xkbKeysym(unicode.ToUpper(r)))
+	} else {
+		fmt.Fprintf(symbols, "    key <K%03d> { [ %s ] };\n", slot, xkbKeysym(r))
+	}
+}
+
 func xkbBuild(maximum uint32, keycodes, symbols string) string {
-	return "xkb_keymap {\n  xkb_keycodes \"perfuncted\" {\n    minimum = 8;\n    maximum = " + strconv.FormatUint(uint64(maximum), 10) + ";\n" + keycodes + "  };\n  xkb_types \"perfuncted\" {\n    type \"ONE_LEVEL\" {\n      modifiers = none;\n      map[none] = Level1;\n      level_name[Level1] = \"Any\";\n    };\n  };\n  xkb_compatibility \"perfuncted\" {\n    interpret Shift_L+AnyOf(all) {\n      action = SetMods(modifiers=Shift);\n    };\n    interpret Control_L+AnyOf(all) {\n      action = SetMods(modifiers=Control);\n    };\n    interpret Alt_L+AnyOf(all) {\n      action = SetMods(modifiers=Mod1);\n    };\n    interpret Super_L+AnyOf(all) {\n      action = SetMods(modifiers=Mod4);\n    };\n  };\n  xkb_symbols \"perfuncted\" {\n" + symbols + "  };\n};"
+	return "xkb_keymap {\n  xkb_keycodes \"perfuncted\" {\n    minimum = 8;\n    maximum = " + strconv.FormatUint(uint64(maximum), 10) + ";\n" + keycodes + "  };\n  xkb_types \"perfuncted\" {\n    type \"ONE_LEVEL\" {\n      modifiers = none;\n      map[none] = Level1;\n      level_name[Level1] = \"Any\";\n    };\n    type \"TWO_LEVEL\" {\n      modifiers = Shift;\n      map[None] = Level1;\n      map[Shift] = Level2;\n    };\n  };\n  xkb_compatibility \"perfuncted\" {\n    interpret Shift_L+AnyOf(all) {\n      action = SetMods(modifiers=Shift);\n    };\n    interpret Control_L+AnyOf(all) {\n      action = SetMods(modifiers=Control);\n    };\n    interpret Alt_L+AnyOf(all) {\n      action = SetMods(modifiers=Mod1);\n    };\n    interpret Super_L+AnyOf(all) {\n      action = SetMods(modifiers=Mod4);\n    };\n  };\n  xkb_symbols \"perfuncted\" {\n" + symbols + "  };\n};"
 }
 
 func xkbModKeycodes() string {

@@ -6,12 +6,14 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
@@ -21,12 +23,14 @@ const (
 	eiHeaderSize     = 16
 	eiMaximumMessage = 1 << 20
 	eiServerIDFloor  = uint64(0xff00000000000000)
+	eiUnknownGroup   = ^uint32(0)
 )
 
 type eiMessage struct {
 	object uint64
 	opcode uint32
 	body   []byte
+	keymap []byte
 }
 
 type eiClient struct {
@@ -52,22 +56,33 @@ func newEIClient(conn *net.UnixConn) *eiClient {
 	return c
 }
 
+//nolint:gocyclo // Framing, ancillary ownership and terminal errors share one read loop.
 func (c *eiClient) readLoop() {
 	defer close(c.done)
+	raw, err := c.conn.SyscallConn()
+	if err != nil {
+		c.setReadError(err)
+		return
+	}
+	keyboards := make(map[uint64]bool)
+	var fds []int
+	defer func() { closeEIFDs(fds) }()
 	buffer := make([]byte, 0, 64*1024)
 	data := make([]byte, 64*1024)
 	oob := make([]byte, 4096)
 	for {
-		n, oobn, _, _, err := c.conn.ReadMsgUnix(data, oob)
-		if oobn > 0 {
-			closeReceivedFDs(oob[:oobn])
-		}
+		n, oobn, flags, err := readEIMessage(raw, data, oob)
+		fds = append(fds, receivedEIFDs(oob[:oobn])...)
 		if err != nil {
 			c.setReadError(err)
 			return
 		}
 		if n == 0 {
-			c.setReadError(errors.New("input/eis: peer closed the EIS stream"))
+			c.setReadError(fmt.Errorf("input/eis: peer closed the EIS stream: %w", io.EOF))
+			return
+		}
+		if flags&unix.MSG_CTRUNC != 0 || len(fds) > 32 {
+			c.setReadError(errors.New("input/eis: too many pending descriptors"))
 			return
 		}
 		buffer = append(buffer, data[:n]...)
@@ -88,6 +103,14 @@ func (c *eiClient) readLoop() {
 				body:   append([]byte(nil), pending[16:size]...),
 			}
 			consumed += size
+			if err := message.readKeymap(keyboards, &fds); err != nil {
+				c.setReadError(err)
+				return
+			}
+			if len(keyboards) == 0 && consumed == len(buffer) {
+				closeEIFDs(fds)
+				fds = fds[:0]
+			}
 			if err := c.handleProtocolMessage(message); err != nil {
 				c.setReadError(err)
 				return
@@ -104,6 +127,78 @@ func (c *eiClient) readLoop() {
 			buffer = buffer[:copy(buffer, buffer[consumed:])]
 		}
 	}
+}
+
+func readEIMessage(raw syscall.RawConn, data, oob []byte) (n, oobn, flags int, err error) {
+	var receiveErr error
+	err = raw.Read(func(fd uintptr) bool {
+		for {
+			n, oobn, flags, _, receiveErr = unix.Recvmsg(int(fd), data, oob, unix.MSG_DONTWAIT|unix.MSG_CMSG_CLOEXEC)
+			if receiveErr != unix.EINTR {
+				return receiveErr != unix.EAGAIN
+			}
+		}
+	})
+	if err == nil {
+		err = receiveErr
+	}
+	return max(n, 0), max(oobn, 0), flags, err
+}
+
+func (m *eiMessage) readKeymap(keyboards map[uint64]bool, pending *[]int) error {
+	// ei_device.interface announces the keyboard object before it sends
+	// events. The FD arguments are queued in wire order, independent of
+	// how recvmsg splits or combines protocol messages.
+	if m.object >= eiServerIDFloor && m.opcode == 5 {
+		id, idErr := eiReadU64(m.body, 0)
+		name, nameErr := eiReadString(m.body, 8)
+		if idErr == nil && nameErr == nil && id >= eiServerIDFloor && name == "ei_keyboard" {
+			keyboards[id] = true
+		}
+	}
+	if !keyboards[m.object] {
+		return nil
+	}
+	if m.opcode == 0 {
+		delete(keyboards, m.object)
+	}
+	if m.opcode != 1 {
+		return nil
+	}
+	if len(*pending) == 0 || len(m.body) != 8 {
+		return errors.New("input/eis: malformed keyboard keymap event")
+	}
+	fd := (*pending)[0]
+	*pending = (*pending)[1:]
+	defer func() { _ = unix.Close(fd) }()
+	kind := binary.NativeEndian.Uint32(m.body[:4])
+	size := binary.NativeEndian.Uint32(m.body[4:])
+	if kind != 1 || size == 0 || size > eiMaximumMessage {
+		return nil
+	}
+	m.keymap = readEIKeymapFile(fd, size)
+	return nil
+}
+
+func readEIKeymapFile(fd int, size uint32) []byte {
+	// Keymaps are regular files (usually memfds). Read at offset zero
+	// without sharing the producer's offset or mapping a truncatable file.
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Size < int64(size) {
+		return nil
+	}
+	keymap := make([]byte, size)
+	for offset := 0; offset < len(keymap); {
+		n, err := unix.Pread(fd, keymap[offset:], int64(offset))
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil || n == 0 {
+			return nil
+		}
+		offset += n
+	}
+	return keymap
 }
 
 func (c *eiClient) handleProtocolMessage(message eiMessage) error {
@@ -154,11 +249,18 @@ func (c *eiClient) answerPing(message eiMessage) error {
 	return nil
 }
 
-func closeReceivedFDs(control []byte) {
+func closeEIFDs(fds []int) {
+	for _, fd := range fds {
+		_ = unix.Close(fd)
+	}
+}
+
+func receivedEIFDs(control []byte) []int {
 	messages, err := unix.ParseSocketControlMessage(control)
 	if err != nil {
-		return
+		return nil
 	}
+	var received []int
 	for _, message := range messages {
 		if message.Header.Level != unix.SOL_SOCKET || message.Header.Type != unix.SCM_RIGHTS {
 			continue
@@ -173,10 +275,9 @@ func closeReceivedFDs(control []byte) {
 		if err != nil {
 			continue
 		}
-		for _, fd := range fds {
-			_ = unix.Close(fd)
-		}
+		received = append(received, fds...)
 	}
+	return received
 }
 
 func (c *eiClient) setReadError(err error) {
@@ -313,6 +414,8 @@ type eiDevice struct {
 	regions    []eiRegion
 	done       bool
 	resumed    bool
+	keymap     []byte
+	group      uint32
 }
 
 type eiSender struct {
@@ -333,6 +436,8 @@ type eiSender struct {
 	regions      []eiRegion
 	pointers     []eiPointerDevice
 	devices      map[uint64]*eiDevice
+	layout       *eiKeyboardLayout
+	group        atomic.Uint32
 }
 
 func setupEISender(ctx context.Context, conn *net.UnixConn) (*eiSender, error) { //nolint:gocyclo // handshake, capability binding, and resumed-device readiness form one bounded protocol state machine.
@@ -509,6 +614,9 @@ seatComplete:
 	if err := sender.selectDevices(ctx); err != nil {
 		return nil, err
 	}
+	keyboard := sender.devices[sender.keyboardDev]
+	sender.layout = newEIKeyboardLayout(ctx, keyboard.keymap)
+	sender.group.Store(keyboard.group)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -538,11 +646,31 @@ func (s *eiSender) consumeSetupEvent(message eiMessage) error { //nolint:gocyclo
 		if s.isReservedEISObject(id) {
 			return fmt.Errorf("input/eis: invalid device object %d collides with existing protocol identity", id)
 		}
-		s.devices[id] = &eiDevice{id: id, version: version, interfaces: make(map[string]uint64)}
+		s.devices[id] = &eiDevice{id: id, version: version, interfaces: make(map[string]uint64), group: eiUnknownGroup}
 		return nil
 	}
 	device, ok := s.devices[message.object]
 	if !ok {
+		for _, candidate := range s.devices {
+			if candidate.interfaces["ei_keyboard"] != message.object {
+				continue
+			}
+			switch message.opcode {
+			case 1:
+				if candidate.done || candidate.keymap != nil {
+					return errors.New("input/eis: unexpected keyboard keymap")
+				}
+				candidate.keymap = message.keymap
+			case 3:
+				group, err := eiKeyboardGroup(message)
+				if err != nil {
+					return err
+				}
+				s.client.serial.Store(binary.NativeEndian.Uint32(message.body))
+				candidate.group = group
+			}
+			break
+		}
 		return nil
 	}
 	// A destroyed device cannot authorize input, even if its setup
@@ -618,6 +746,13 @@ func (s *eiSender) consumeSetupEvent(message eiMessage) error { //nolint:gocyclo
 		device.resumed = false
 	}
 	return nil
+}
+
+func eiKeyboardGroup(message eiMessage) (uint32, error) {
+	if len(message.body) != 20 {
+		return 0, errors.New("input/eis: malformed keyboard modifiers event")
+	}
+	return binary.NativeEndian.Uint32(message.body[16:]), nil
 }
 
 // EIS protocol object identities are connection-wide, not scoped to devices.

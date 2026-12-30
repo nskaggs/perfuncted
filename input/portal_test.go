@@ -34,7 +34,7 @@ func newSyntheticRevocableRemoteDesktop(t *testing.T) (*RemoteDesktopBackend, *p
 	t.Cleanup(func() { _ = peer.Close() })
 	client := &eiClient{conn: connection, messages: make(chan eiMessage, 8), done: make(chan struct{}), stop: make(chan struct{})}
 	portal := &portalSession{owner: ":1.44", path: dbus.ObjectPath("/org/freedesktop/portal/desktop/session/fixture"), signals: make(chan *dbus.Signal, 8)}
-	sender := &eiSender{client: client, connection: 0xff00000000000010, seat: 0xff00000000000011, keyboard: 101, button: 102, scroll: 103, text: 104, keyboardDev: 0xff00000000000012, buttonDev: 0xff00000000000012, scrollDev: 0xff00000000000012, textDev: 0xff00000000000012}
+	sender := &eiSender{client: client, connection: 0xff00000000000010, seat: 0xff00000000000011, keyboard: 101, layout: syntheticRemoteLayout(), button: 102, scroll: 103, text: 104, keyboardDev: 0xff00000000000012, buttonDev: 0xff00000000000012, scrollDev: 0xff00000000000012, textDev: 0xff00000000000012}
 	b := newRemoteDesktopBackend(sender, portal)
 	t.Cleanup(func() { _ = b.Close() })
 	return b, portal, client
@@ -379,7 +379,7 @@ func TestRemoteDesktopAuthorizedSyntheticEISCommandsAndHeldState(t *testing.T) {
 	if err := b.KeyDown(ctx, "ctrl"); err != nil {
 		t.Fatal(err)
 	}
-	ctrl, err := remoteKeyCode("ctrl")
+	ctrl, err := syntheticRemoteKeyCode("ctrl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -745,7 +745,7 @@ func TestRemoteDesktopPortalClosedSignalRejectsUntrustedBusSender(t *testing.T) 
 	connection, peer := unixConnectionPair(t)
 	defer peer.Close()
 	eis := &eiClient{conn: connection, messages: make(chan eiMessage, 8), done: make(chan struct{}), stop: make(chan struct{})}
-	sender := &eiSender{client: eis, connection: 0xff00000000000010, seat: 0xff00000000000011, keyboard: 101, button: 102, scroll: 103, text: 104, keyboardDev: 0xff00000000000012, buttonDev: 0xff00000000000012, scrollDev: 0xff00000000000012, textDev: 0xff00000000000012}
+	sender := &eiSender{client: eis, connection: 0xff00000000000010, seat: 0xff00000000000011, keyboard: 101, layout: syntheticRemoteLayout(), button: 102, scroll: 103, text: 104, keyboardDev: 0xff00000000000012, buttonDev: 0xff00000000000012, scrollDev: 0xff00000000000012, textDev: 0xff00000000000012}
 	b := newRemoteDesktopBackend(sender, p)
 	defer func() { _ = b.Close() }()
 	if err := attacker.Emit(p.path, portalSessionInterface+".Closed"); err != nil {
@@ -845,18 +845,18 @@ func TestRemoteDesktopDirectKeyRejectsCanceledContextBeforeKeyValidation(t *test
 func TestRemoteDesktopEISCapabilitiesRequireBoundDevicesAndRegions(t *testing.T) {
 	tests := []struct {
 		name    string
-		sender  eiSender
+		sender  *eiSender
 		want    []string
 		pointer bool
 	}{
-		{"no bound devices", eiSender{}, []string{"keyboard: unavailable", "pointer: unavailable", "button: unavailable", "scroll: unavailable", "text: unavailable", "absolute pointer regions: 0"}, false},
-		{"object IDs without device bindings", eiSender{keyboard: 1, pointer: 2, button: 3, scroll: 4, text: 5, pointers: []eiPointerDevice{{device: 8, pointer: 9, regions: []eiRegion{{width: 0, height: 10}}}}}, []string{"keyboard: unavailable", "pointer: unavailable", "button: unavailable", "scroll: unavailable", "text: unavailable", "absolute pointer regions: 0"}, false},
-		{"fully authorized", eiSender{keyboard: 1, keyboardDev: 2, button: 3, buttonDev: 4, scroll: 5, scrollDev: 6, text: 7, textDev: 8, pointers: []eiPointerDevice{{device: 9, pointer: 10, regions: []eiRegion{{width: 100, height: 100}, {width: 0, height: 50}, {width: 50, height: 50}}}}}, []string{"keyboard: available", "pointer: available", "button: available", "scroll: available", "text: available", "absolute pointer regions: 2"}, true},
-		{"unbound pointer regions do not authorize", eiSender{pointers: []eiPointerDevice{{device: 11, regions: []eiRegion{{width: 100, height: 100}}}, {pointer: 12, regions: []eiRegion{{width: 50, height: 50}}}}}, []string{"pointer: unavailable", "absolute pointer regions: 0"}, false},
+		{"no bound devices", &eiSender{}, []string{"keyboard: unavailable", "pointer: unavailable", "button: unavailable", "scroll: unavailable", "text: unavailable", "absolute pointer regions: 0"}, false},
+		{"object IDs without device bindings", &eiSender{keyboard: 1, pointer: 2, button: 3, scroll: 4, text: 5, pointers: []eiPointerDevice{{device: 8, pointer: 9, regions: []eiRegion{{width: 0, height: 10}}}}}, []string{"keyboard: unavailable", "pointer: unavailable", "button: unavailable", "scroll: unavailable", "text: unavailable", "absolute pointer regions: 0"}, false},
+		{"fully authorized", &eiSender{keyboard: 1, keyboardDev: 2, button: 3, buttonDev: 4, scroll: 5, scrollDev: 6, text: 7, textDev: 8, pointers: []eiPointerDevice{{device: 9, pointer: 10, regions: []eiRegion{{width: 100, height: 100}, {width: 0, height: 50}, {width: 50, height: 50}}}}}, []string{"keyboard: available", "pointer: available", "button: available", "scroll: available", "text: available", "absolute pointer regions: 2"}, true},
+		{"unbound pointer regions do not authorize", &eiSender{pointers: []eiPointerDevice{{device: 11, regions: []eiRegion{{width: 100, height: 100}}}, {pointer: 12, regions: []eiRegion{{width: 50, height: 50}}}}}, []string{"pointer: unavailable", "absolute pointer regions: 0"}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			backend := &RemoteDesktopBackend{sender: &tt.sender, portal: &portalSession{}, commands: make(chan remoteDesktopCommand), stop: make(chan struct{}), revoked: make(chan struct{})}
+			backend := &RemoteDesktopBackend{sender: tt.sender, portal: &portalSession{}, commands: make(chan remoteDesktopCommand), stop: make(chan struct{}), revoked: make(chan struct{})}
 			diagnostics := strings.Join(backend.Diagnostics(), "\n")
 			for _, want := range tt.want {
 				if !strings.Contains(diagnostics, want) {
@@ -1135,7 +1135,7 @@ func TestRemoteDesktopMissingCapabilityNeverSendsEISWireFrames(t *testing.T) {
 			conn, peer := unixConnectionPair(t)
 			t.Cleanup(func() { _ = peer.Close() })
 			client := &eiClient{conn: conn, messages: make(chan eiMessage, 8), done: make(chan struct{}), stop: make(chan struct{})}
-			sender := &eiSender{client: client, connection: 0xff00000000000010, seat: 0xff00000000000011, keyboard: 101, button: 102, scroll: 103, text: 104, keyboardDev: 0xff00000000000012, buttonDev: 0xff00000000000012, scrollDev: 0xff00000000000012, textDev: 0xff00000000000012}
+			sender := &eiSender{client: client, connection: 0xff00000000000010, seat: 0xff00000000000011, keyboard: 101, layout: syntheticRemoteLayout(), button: 102, scroll: 103, text: 104, keyboardDev: 0xff00000000000012, buttonDev: 0xff00000000000012, scrollDev: 0xff00000000000012, textDev: 0xff00000000000012}
 			sender.pointers = []eiPointerDevice{{device: 501, pointer: 502, regions: []eiRegion{{x: 0, y: 0, width: 100, height: 100, scale: 1}}}}
 			portal := &portalSession{path: dbus.ObjectPath("/org/freedesktop/portal/desktop/session/fixture"), signals: make(chan *dbus.Signal, 8)}
 			b := newRemoteDesktopBackend(sender, portal)
@@ -1931,20 +1931,21 @@ func TestRemoteDesktopTypeNilContextRejectsBeforeParsing(t *testing.T) {
 func TestRemoteDesktopTypePreflightRejectsLateUnauthorizedActions(t *testing.T) {
 	tests := []struct {
 		name    string
-		sender  eiSender
+		sender  *eiSender
 		actions []keySend
 		want    string
 	}{
-		{"invalid UTF8 after key", eiSender{keyboard: 1, keyboardDev: 2, text: 3, textDev: 4}, []keySend{{key: "enter"}, {text: string([]byte{0xff})}}, "UTF-8"},
-		{"missing text device after key", eiSender{keyboard: 1, keyboardDev: 2, text: 3}, []keySend{{key: "enter"}, {text: "hello"}}, "text input"},
-		{"missing text object", eiSender{keyboard: 1, keyboardDev: 2, textDev: 4}, []keySend{{key: "enter"}, {text: "hello"}}, "text input"},
-		{"missing keyboard device after text", eiSender{text: 1, textDev: 2, keyboard: 3}, []keySend{{text: "hello"}, {key: "enter"}}, "keyboard input"},
-		{"unknown key after text", eiSender{text: 1, textDev: 2, keyboard: 3, keyboardDev: 4}, []keySend{{text: "hello"}, {key: "nonexistent-key-name"}}, "unknown key"},
+		{"invalid UTF8 after key", &eiSender{keyboard: 1, keyboardDev: 2, text: 3, textDev: 4}, []keySend{{key: "enter"}, {text: string([]byte{0xff})}}, "UTF-8"},
+		{"missing text device after key", &eiSender{keyboard: 1, keyboardDev: 2, text: 3}, []keySend{{key: "enter"}, {text: "hello"}}, "text input"},
+		{"missing text object", &eiSender{keyboard: 1, keyboardDev: 2, textDev: 4}, []keySend{{key: "enter"}, {text: "hello"}}, "text input"},
+		{"missing keyboard device after text", &eiSender{text: 1, textDev: 2, keyboard: 3}, []keySend{{text: "hello"}, {key: "enter"}}, "keyboard input"},
+		{"unknown key after text", &eiSender{text: 1, textDev: 2, keyboard: 3, keyboardDev: 4}, []keySend{{text: "hello"}, {key: "nonexistent-key-name"}}, "unknown key"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			backend := &RemoteDesktopBackend{sender: &tt.sender}
-			got, err := backend.validatedTypeKeycodes(tt.actions)
+			tt.sender.layout = syntheticRemoteLayout()
+			backend := &RemoteDesktopBackend{sender: tt.sender}
+			got, err := backend.planKeyActions(tt.actions, 0)
 			if err == nil || !strings.Contains(err.Error(), tt.want) || got != nil {
 				t.Fatalf("preflight returned codes=%v error=%v, want error containing %q and no codes", got, err, tt.want)
 			}
@@ -1953,12 +1954,12 @@ func TestRemoteDesktopTypePreflightRejectsLateUnauthorizedActions(t *testing.T) 
 }
 
 func TestRemoteDesktopTypePreflightAndHeldKeyOwnership(t *testing.T) {
-	sender := &eiSender{keyboard: 1, keyboardDev: 2, text: 3, textDev: 4}
-	shift, err := remoteKeyCode("shift")
+	sender := &eiSender{keyboard: 1, keyboardDev: 2, text: 3, textDev: 4, layout: syntheticRemoteLayout()}
+	shift, err := syntheticRemoteKeyCode("shift")
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend := &RemoteDesktopBackend{sender: sender, heldKeys: map[uint32]bool{shift: true}}
+	backend := &RemoteDesktopBackend{sender: sender, heldKeys: map[uint32]bool{shift: true}, heldNames: map[uint32]uint32{0xffe1: shift}}
 	tests := []struct {
 		name    string
 		actions []keySend
@@ -1975,11 +1976,7 @@ func TestRemoteDesktopTypePreflightAndHeldKeyOwnership(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			codes, err := backend.validatedTypeKeycodes(tt.actions)
-			if err != nil {
-				t.Fatalf("preflight: %v", err)
-			}
-			err = backend.validateTypeHeldSequence(tt.actions, codes)
+			_, err := backend.planKeyActions(tt.actions, 0)
 			if tt.want == "" {
 				if err != nil {
 					t.Fatalf("valid sequence rejected: %v", err)
@@ -2443,10 +2440,11 @@ func serveSyntheticAuthorizedEISPeer(conn *net.UnixConn) error { //nolint:gocycl
 	}
 	region := append(append(append(append(eiU32(0), eiU32(0)...), eiU32(1920)...), eiU32(1080)...), eiF32(1)...)
 	stream = append(stream, eiRequest(devID, 4, region)...)
-	stream = append(stream, eiRequest(devID, 6, nil)...)
+	beforeKeymap := stream
+	stream = eiRequest(devID, 6, nil)
 	stream = append(stream, eiRequest(devID, 7, eiU32(9))...)
 	stream = append(stream, eiRequest(callbackID, 0, eiU64(0))...)
-	if _, writeErr := conn.Write(stream); writeErr != nil {
+	if writeErr := writeSyntheticEIKeyboard(conn, eiServerIDFloor+103, beforeKeymap, stream); writeErr != nil {
 		return writeErr
 	}
 	start, err := readSyntheticEISFrame(conn)

@@ -499,7 +499,7 @@ func TestXkbWithRunes(t *testing.T) {
 	if !strings.Contains(km, "[ A ]") {
 		t.Error("keymap missing standard A keysym")
 	}
-	if !strings.Contains(km, "[ b ]") {
+	if !strings.Contains(km, "[ b, B ]") {
 		t.Error("keymap missing standard b keysym")
 	}
 }
