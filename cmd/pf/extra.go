@@ -366,7 +366,8 @@ func runScript(
 		r = f
 		if workflowID == "" && scoped.input != nil {
 			scopedStartup := !inputOnly && cfg != nil &&
-				!cfg.sync && !cfg.nested && (cfg.inputBackend == "" || cfg.inputBackend == "auto")
+				!cfg.sync && !cfg.nested &&
+				(cfg.inputBackend == "" || cfg.inputBackend == "auto" || cfg.inputBackend == "remote-desktop")
 			bufferSize := bufio.MaxScanTokenSize
 			if size < int64(bufferSize) {
 				bufferSize = int(size) + 1
@@ -400,6 +401,11 @@ func runScript(
 					startup, x11GeometryHints = classifyScriptStartup(script, scoped)
 					if len(script) >= bufio.MaxScanTokenSize && startup != x11GeometryScript {
 						startup = generalScript
+					}
+					// For explicit portal input, scope only scripts whose
+					// complete classification needs no input capability.
+					if cfg.inputBackend == "remote-desktop" && (!startup.lazyScoped() || startup&inputScript != 0) {
+						startup, x11GeometryHints = generalScript, nil
 					}
 					if startup != generalScript {
 						// Run the complete file that was classified, without reopening it.

@@ -1204,6 +1204,42 @@ func TestRunWindowReadsScopeCapabilities(t *testing.T) {
 	}
 }
 
+func TestRemoteDesktopScriptScope(t *testing.T) {
+	const inventory = "window list --json\noutput list --json\n"
+	for _, tc := range []struct {
+		name, script string
+		optional     []perfuncted.Capability
+	}{
+		{"inventory", inventory, []perfuncted.Capability{perfuncted.CapabilityWindows, perfuncted.CapabilityOutputs}},
+		{"mixed with input", inventory + "move --x 10 --y 20\n", []perfuncted.Capability{
+			perfuncted.CapabilityScreen, perfuncted.CapabilityInput, perfuncted.CapabilityWindows,
+			perfuncted.CapabilityOutputs, perfuncted.CapabilityClipboard, perfuncted.CapabilityAccessibility,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "script.pf")
+			if err := os.WriteFile(path, []byte(tc.script), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var requested []perfuncted.Capability
+			cmd := newRootCmd(func(cfg *cliConfig) sessionOpener {
+				requested = cfg.optional
+				return func(context.Context) (*perfuncted.Session, error) {
+					return pftest.NewWithOutputs(nil, &pftest.Inputter{}, &pftest.Manager{}, &outputTestLister{}, nil), nil
+				}
+			})
+			cmd.SetArgs([]string{"--input-backend", "remote-desktop", "run", path})
+			cmd.SetOut(io.Discard)
+			if err := cmd.ExecuteContext(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(requested, tc.optional) {
+				t.Fatalf("requested %v, want %v", requested, tc.optional)
+			}
+		})
+	}
+}
+
 func TestScriptOutputJSONUsesScopedSession(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "outputs.pf")
 	if err := os.WriteFile(path, []byte("output list\noutput list --json\noutput list\n"), 0600); err != nil {
