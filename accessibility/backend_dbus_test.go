@@ -776,14 +776,36 @@ func TestFreshChildrenBypassATSPICacheItems(t *testing.T) {
 	}
 	backend := &dbusBackend{
 		generation: 1,
-		cacheItems: testProviderCacheItems(map[NodeID]cacheItem{child: item}),
-		cacheApps:  map[string]bool{root.BusName: true},
+		cacheItems: testProviderCacheItems(map[NodeID]cacheItem{
+			root:  {Object: item.Parent, ChildCount: 1},
+			child: item,
+		}),
+		cacheApps: map[string]bool{root.BusName: true},
 	}
 	if children, err := backend.children(context.Background(), root); err != nil || len(children) != 1 {
 		t.Fatalf("cached children = %+v, %v; want one cache item", children, err)
 	}
 	if _, err := backend.childrenFresh(context.Background(), root); !errors.Is(err, ErrDisconnected) {
 		t.Fatalf("fresh children error = %v, want direct-provider disconnected error", err)
+	}
+}
+
+func TestIncompleteCachedChildrenUseProviderEnumeration(t *testing.T) {
+	first := objectRef{BusName: registryName, ObjectPath: "/first"}
+	second := objectRef{BusName: registryName, ObjectPath: "/second"}
+	backend, frame, _ := newSyntheticATSPIBackendWithFrameSetup(t, false, func(_, window *syntheticATSPINode) {
+		window.children = []objectRef{first, second}
+	})
+	parent := cacheObjectRef{BusName: frame.BusName, ObjectPath: dbus.ObjectPath(frame.ObjectPath)}
+	backend.cacheApps = map[string]bool{frame.BusName: true}
+	backend.cacheItems.put(frame, cacheItem{Object: parent, ChildCount: 2})
+	backend.cacheItems.put(backend.refID(first), cacheItem{Object: cacheObjectRef(first), Parent: parent})
+
+	for range 2 {
+		children, err := backend.children(context.Background(), frame)
+		if err != nil || len(children) != 2 || children[0] != first || children[1] != second {
+			t.Fatalf("children = %+v, %v; want both children from GetChildren", children, err)
+		}
 	}
 }
 
@@ -1618,7 +1640,8 @@ func TestCompleteCacheLoadPromotesDeltaAndKeepsAuthoritativeSiblings(t *testing.
 		Parent:      cacheObjectRef{BusName: root.BusName, ObjectPath: dbus.ObjectPath(root.ObjectPath)},
 		Index:       0,
 	}
-	if err := backend.publishLoadedCache(root.BusName, []cacheItem{existing, newItem}, backend.Generation(), backend.cacheRevision); err != nil {
+	parent := cacheItem{Object: newItem.Parent, Application: newItem.Application, Parent: cacheObjectRef{ObjectPath: nullObjectPath}, ChildCount: 2}
+	if err := backend.publishLoadedCache(root.BusName, []cacheItem{parent, existing, newItem}, backend.Generation(), backend.cacheRevision); err != nil {
 		t.Fatalf("publish full GetItems result: %v", err)
 	}
 	children := backend.cachedChildren(root)

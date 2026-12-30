@@ -37,9 +37,10 @@ var cachedChildrenBenchmarkCount int
 
 func BenchmarkCachedChildrenLargeCache(b *testing.B) {
 	const (
-		application  = "org.test.App"
-		parentCount  = 256
-		totalObjects = 8192
+		application       = "org.test.App"
+		parentCount       = 256
+		totalObjects      = 8192
+		childrenPerParent = (totalObjects - parentCount) / parentCount
 	)
 	backend := &dbusBackend{
 		generation: 1,
@@ -56,9 +57,9 @@ func BenchmarkCachedChildrenLargeCache(b *testing.B) {
 			Application: root,
 			Parent:      root,
 			Index:       int32(i),
+			ChildCount:  childrenPerParent,
 		})
 	}
-	childrenPerParent := (totalObjects - parentCount) / parentCount
 	for _, parent := range parents {
 		parentRef := cacheObjectRef{BusName: application, ObjectPath: dbus.ObjectPath(parent.ObjectPath)}
 		for child := range childrenPerParent {
@@ -90,7 +91,7 @@ func TestATSPIChildrenCacheDoesNotReturnPrivateHandlesAfterCancellation(t *testi
 	parent := NodeID{BusName: "org.example.Private", ObjectPath: "/parent", Generation: 7, Incarnation: 1}
 	child := NodeID{BusName: parent.BusName, ObjectPath: "/private/document", Generation: 7, Incarnation: 1}
 	backend := &dbusBackend{generation: 7, cacheApps: map[string]bool{parent.BusName: true}, cacheItems: testProviderCacheItems(map[NodeID]cacheItem{
-		parent: {Object: cacheObjectRef{BusName: parent.BusName, ObjectPath: dbus.ObjectPath(parent.ObjectPath)}, Name: "Secret parent"},
+		parent: {Object: cacheObjectRef{BusName: parent.BusName, ObjectPath: dbus.ObjectPath(parent.ObjectPath)}, ChildCount: 1, Name: "Secret parent"},
 		child:  {Object: cacheObjectRef{BusName: child.BusName, ObjectPath: dbus.ObjectPath(child.ObjectPath)}, Parent: cacheObjectRef{BusName: parent.BusName, ObjectPath: dbus.ObjectPath(parent.ObjectPath)}, Index: 0, Name: "Secret child"},
 	})}
 	children, err := backend.children(context.Background(), parent)

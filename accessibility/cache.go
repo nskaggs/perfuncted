@@ -167,11 +167,8 @@ func (b *dbusBackend) cachedChildren(id NodeID) []objectRef {
 	}
 	parent := objectIdentity{busName: id.BusName, objectPath: id.ObjectPath}
 	if b.cacheChildrenIndex != nil && b.cacheChildrenIndexGen == id.Generation {
-		children := b.cacheChildrenIndex[parent]
+		children := b.completeCachedChildrenLocked(id, parent)
 		b.mu.RUnlock()
-		if len(children) == 0 {
-			return nil
-		}
 		return append([]objectRef(nil), children...)
 	}
 	b.mu.RUnlock()
@@ -185,14 +182,21 @@ func (b *dbusBackend) cachedChildren(id NodeID) []objectRef {
 		b.cacheChildrenIndex = b.buildCacheChildrenIndexLocked(id.Generation)
 		b.cacheChildrenIndexGen = id.Generation
 	}
-	children := b.cacheChildrenIndex[parent]
-	if len(children) == 0 {
-		return nil
-	}
 	// Never expose the mutable index storage to a caller. Another observation
 	// must retain authoritative child identities even if the caller edits its
 	// own result after this lock has been released.
-	return append([]objectRef(nil), children...)
+	return append([]objectRef(nil), b.completeCachedChildrenLocked(id, parent)...)
+}
+
+func (b *dbusBackend) completeCachedChildrenLocked(id NodeID, parent objectIdentity) []objectRef {
+	children := b.cacheChildrenIndex[parent]
+	// Providers can enumerate a child live before publishing its cache item.
+	// A partial cache list must fall through to Accessible.GetChildren.
+	item, ok := b.cachedItemLocked(id)
+	if !ok || len(children) != int(item.ChildCount) {
+		return nil
+	}
+	return children
 }
 
 func (b *dbusBackend) cachedChildrenAvailableLocked(id NodeID) bool {
@@ -532,6 +536,12 @@ func (b *dbusBackend) cachedItem(id NodeID) (cacheItem, bool) {
 		b.mu.RUnlock()
 		return cacheItem{}, false
 	}
+	item, ok := b.cachedItemLocked(id)
+	b.mu.RUnlock()
+	return item, ok
+}
+
+func (b *dbusBackend) cachedItemLocked(id NodeID) (cacheItem, bool) {
 	key := id
 	if key.Incarnation == 0 {
 		key.Incarnation = 1
@@ -541,7 +551,6 @@ func (b *dbusBackend) cachedItem(id NodeID) (cacheItem, bool) {
 	if !ok && id.Incarnation == 0 {
 		item, ok = provider[id]
 	}
-	b.mu.RUnlock()
 	return item, ok
 }
 
