@@ -499,6 +499,46 @@ func TestSessionCheckDiagnosticsRealSocketAndMissingEnvironment(t *testing.T) {
 		t.Fatalf("unreachable paths reported available: %s", output.String())
 	}
 }
+
+func TestFirstUseDiagnosticsIdentifyDisplayConfiguration(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("DISPLAY", "")
+
+	var out bytes.Buffer
+	cmd := sessionCheckCmd()
+	cmd.SetOut(&out)
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.Contains(got, "No desktop display is configured") ||
+		!strings.Contains(got, "pf info") || strings.Contains(got, "[✓] /dev/uinput present") {
+		t.Fatalf("misleading or missing first-use guidance:\n%s", got)
+	}
+
+	session := pftest.New(nil, nil, nil, nil)
+	t.Cleanup(func() { _ = session.Close() })
+	report, err := buildInfoReport(t.Context(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Compositor != "none" {
+		t.Fatalf("reported compositor without either display variable: %q", report.Compositor)
+	}
+
+	t.Setenv("DISPLAY", "private-host.example:7")
+	out.Reset()
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.Contains(got, "DISPLAY=<set>") ||
+		strings.Contains(got, "private-host") || strings.Contains(got, "No desktop display") ||
+		strings.Contains(got, "[✗] WAYLAND_DISPLAY") {
+		t.Fatalf("X11 routing missing, exposed, or reported as a Wayland failure:\n%s", got)
+	}
+}
+
 func TestSessionCheckEveryOutputStagePropagatesWriterFailure(t *testing.T) {
 	runtime := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", runtime)

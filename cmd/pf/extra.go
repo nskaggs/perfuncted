@@ -2000,6 +2000,10 @@ func buildInfoReport(ctx context.Context, session *perfuncted.Session) (infoRepo
 	if err != nil {
 		return infoReport{}, err
 	}
+	compositorName := kind.String()
+	if runtime.Display() == "" && runtime.Get("WAYLAND_DISPLAY") == "" {
+		compositorName = "none"
+	}
 	caps := map[string]capabilityEntry{}
 	redact := diagnostic.RoutingRedactor(sessionEnv)
 
@@ -2018,7 +2022,7 @@ func buildInfoReport(ctx context.Context, session *perfuncted.Session) (infoRepo
 		}
 	}
 	return infoReport{
-		Compositor:   kind.String(),
+		Compositor:   compositorName,
 		Target:       string(session.Target().Kind()),
 		Environment:  envVars,
 		Probes:       probes,

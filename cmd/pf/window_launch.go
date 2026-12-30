@@ -82,6 +82,7 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 			"After a successful launcher exit, use the executable name only if the process group is already gone. Otherwise require a PID in that group and stop if the group disappears. " +
 			"If a splash belonging to the original launcher closes during confirmation, wait only for that process. " +
 			"Use --match to override automatic selection for wrappers or applications with different window identities. " +
+			"Pass one match expression, with quotes inside the expression around selector values that contain spaces or commas. " +
 			"The candidate must remain the only new match for a short observation interval. " +
 			"Do not concurrently open another window matching that selector; observed uniqueness cannot prove which launch created a window or guarantee that no later window appears. " +
 			"For apps with splash screens, use a selector specific to the intended window. " +
@@ -90,7 +91,8 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 			"The application may already be running after any post-launch error; inspect existing windows before retrying. " +
 			"Executables are resolved using the invoking environment's PATH. Child standard streams are detached. An ephemeral --nested session is not supported.",
 		Example: "  pf launch --x 100 --y 50 --w 1600 --h 900 -- dolphin --new-window\n" +
-			"  pf launch --reuse --match app_id=foot -- foot",
+			"  pf launch --reuse --match app_id=foot -- foot\n" +
+			`  pf launch --match 'title~="Project Notes"' -- featherpad "Project Notes.txt"`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cfg != nil && cfg.nested {
@@ -157,7 +159,7 @@ func (opts *windowLaunchOptions) validate(matchSpec, executable string) error {
 	if matchSpec != "" {
 		match, err := window.ParseMatchSpec(matchSpec)
 		if err != nil {
-			return err
+			return fmt.Errorf("launch: invalid --match expression: %w", err)
 		}
 		if !hasLaunchIdentitySelector(match) {
 			return fmt.Errorf("launch: --match requires an application ID, class, title or positive PID")

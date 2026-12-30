@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +54,10 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 		}
 		var report struct {
 			Compositor   string
-			Capabilities map[string]struct{ Supported bool }
+			Capabilities map[string]struct {
+				Supported  bool
+				Operations []string
+			}
 		}
 		if err := json.Unmarshal(run("", "info", "--json"), &report); err != nil {
 			t.Fatal(err)
@@ -62,6 +66,9 @@ func TestReleaseCLIWorkflowMatrix(t *testing.T) {
 			if !report.Capabilities[name].Supported {
 				t.Errorf("missing %s capability on %s: %+v", name, s.mode, report)
 			}
+		}
+		if !slices.Contains(report.Capabilities["input"].Operations, "type-literal") {
+			t.Errorf("input on %s omits literal typing: %+v", s.mode, report.Capabilities["input"])
 		}
 		if (s.mode == displayHeadlessX11 || s.mode == displayNestedX11) && strings.Contains(strings.ToLower(report.Compositor), "wayland") {
 			t.Fatalf("X11 reported as %s", report.Compositor)

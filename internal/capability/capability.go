@@ -128,6 +128,7 @@ func operationsForSurface(surface string) []string {
 	case "input":
 		return []string{
 			"keyboard",
+			"type-literal",
 			"pointer",
 			"click",
 			"scroll",

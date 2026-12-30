@@ -44,10 +44,10 @@ func (b *UinputBackend) SupportedOperations() []string {
 // sync.
 func (b *WlVirtualBackend) SupportedOperations() []string {
 	if b != nil && b.pointerOnly {
-		return supportedOperations(false, true, "sync", "keyboard")
+		return supportedOperations(false, true, "sync", "keyboard", "type-literal")
 	}
 	if b != nil && b.keyboardOnly {
-		return []string{"keyboard"}
+		return []string{"keyboard", "type-literal"}
 	}
 	return append(supportedOperations(false, true, "sync"), "release held input")
 }

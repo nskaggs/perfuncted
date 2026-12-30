@@ -254,7 +254,7 @@ func sessionTypeCmd() *cobra.Command {
 func sessionCheckCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "check",
-		Short: "Check if the current runtime environment is ready for automation",
+		Short: "Check display configuration and local automation prerequisites",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return writeSessionCheck(cmd.OutOrStdout())
@@ -267,13 +267,21 @@ func writeSessionCheck(out io.Writer) error {
 		return err
 	}
 	xdg := os.Getenv("XDG_RUNTIME_DIR")
+	display := os.Getenv("DISPLAY")
+	wd := os.Getenv("WAYLAND_DISPLAY")
 	if err := writeRuntimeDirCheck(out, xdg); err != nil {
 		return err
 	}
-
-	wd := os.Getenv("WAYLAND_DISPLAY")
 	if err := writeWaylandDisplayCheck(out, wd, xdg); err != nil {
 		return err
+	}
+	if err := writeX11DisplayCheck(out, display); err != nil {
+		return err
+	}
+	if display == "" && wd == "" {
+		if err := writeCLIMessage(out, "  No desktop display is configured. Run pf from a graphical session or use pf session start --help for an isolated session."); err != nil {
+			return err
+		}
 	}
 
 	if err := writeDBusCheck(out, os.Getenv("DBUS_SESSION_BUS_ADDRESS")); err != nil {
@@ -286,12 +294,22 @@ func writeSessionCheck(out io.Writer) error {
 	if err := writeUinputCheck(out); err != nil {
 		return err
 	}
+	if err := writeCLIMessage(out, "\nRun pf info to see which automation capabilities are available."); err != nil {
+		return err
+	}
 	// A Flatpak sandbox has a separate /tmp and cannot read arbitrary host
 	// files. Diagnose that distinction before users lose screenshots/scripts.
 	if _, err := os.Stat("/.flatpak-info"); err == nil {
 		return writeFlatpakSessionHints(out)
 	}
 	return nil
+}
+
+func writeX11DisplayCheck(out io.Writer, display string) error {
+	if display == "" {
+		return writeCLIMessage(out, "  [ ] DISPLAY is not set")
+	}
+	return writeCLIMessage(out, "  [ ] DISPLAY=<set> (configured)")
 }
 
 func writeFlatpakSessionHints(out io.Writer) error {
@@ -314,7 +332,7 @@ func writeFlatpakSessionHints(out io.Writer) error {
 
 func writeRuntimeDirCheck(out io.Writer, runtimeDir string) error {
 	if runtimeDir == "" {
-		return writeCLIMessage(out, "  [✗] XDG_RUNTIME_DIR is not set")
+		return writeCLIMessage(out, "  [ ] XDG_RUNTIME_DIR is not set")
 	}
 	info, err := os.Stat(runtimeDir)
 	if err == nil && info.IsDir() {
@@ -325,7 +343,7 @@ func writeRuntimeDirCheck(out io.Writer, runtimeDir string) error {
 
 func writeWaylandDisplayCheck(out io.Writer, display, runtimeDir string) error {
 	if display == "" {
-		return writeCLIMessage(out, "  [✗] WAYLAND_DISPLAY is not set")
+		return writeCLIMessage(out, "  [ ] WAYLAND_DISPLAY is not set")
 	}
 	return writeWaylandCheck(out, display, runtimeDir)
 }
@@ -334,13 +352,13 @@ func writeDBusCheck(out io.Writer, address string) error {
 	if address != "" {
 		return writeCLIMessage(out, "  [✓] DBUS_SESSION_BUS_ADDRESS=<set>")
 	}
-	return writeCLIMessage(out, "  [✗] DBUS_SESSION_BUS_ADDRESS is not set")
+	return writeCLIMessage(out, "  [ ] DBUS_SESSION_BUS_ADDRESS is not set")
 }
 
 func writeUinputCheck(out io.Writer) error {
 	info, err := os.Stat("/dev/uinput")
 	if err == nil {
-		return writeCLIOutput(out, "  [✓] /dev/uinput present (mode %v)\n", info.Mode())
+		return writeCLIOutput(out, "  [ ] /dev/uinput present (mode %v)\n", info.Mode())
 	}
 	return writeCLIOutput(out, "  [✗] /dev/uinput not accessible: %v\n", err)
 }

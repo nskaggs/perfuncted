@@ -1168,6 +1168,10 @@ func keyboardTextCmd(open, openWindow, lookup sessionOpener, syncIf func(context
 	addActiveWindowFlag(cmd.Flags(), nil)
 	if keys {
 		cmd.Flags().StringVar(&expectedPointer, "expect-pointer", "", "check window under-pointer --json before consent, then activate and guard focus (named keys and chords only)")
+	} else {
+		cmd.Long += "\n\nThe input backend determines which text can be typed. RemoteDesktop requires an authorized EIS text device.\n" +
+			"Use pf paste for clipboard-based entry in applications that support pasting. Use pf key for Enter, Tab, and shortcuts."
+		cmd.Example = "  printf '%s' 'Project Notes' | pf type --stdin"
 	}
 	cmd.Flags().StringVar(&expectedActive, "expect-active", "", "require the identity from window active --json or window wait --active --json without requesting activation")
 	cmd.Flags().StringVar(&title, "window", "", "target an exact, unique window title")

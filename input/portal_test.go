@@ -132,6 +132,8 @@ func TestRemoteDesktopAdvertisesOnlyActuallyBoundEISCapabilities(t *testing.T) {
 	}{
 		{"keyboard object unavailable", func(s *eiSender) { s.keyboard = 0 }, []string{"keyboard"}},
 		{"keyboard device unavailable", func(s *eiSender) { s.keyboardDev = 0 }, []string{"keyboard"}},
+		{"text object unavailable", func(s *eiSender) { s.text = 0 }, []string{"type-literal"}},
+		{"text device unavailable", func(s *eiSender) { s.textDev = 0 }, []string{"type-literal"}},
 		{"button object unavailable", func(s *eiSender) { s.button = 0 }, []string{"click", "drag"}},
 		{"button device unavailable", func(s *eiSender) { s.buttonDev = 0 }, []string{"click", "drag"}},
 		{"pointer object unavailable", func(s *eiSender) { s.pointers[0].pointer = 0 }, []string{"pointer", "click", "drag", "pointer-coordinate-space"}},
@@ -151,6 +153,9 @@ func TestRemoteDesktopAdvertisesOnlyActuallyBoundEISCapabilities(t *testing.T) {
 				if slices.Contains(ops, name) {
 					t.Errorf("missing EIS authorization advertised %q: %v", name, ops)
 				}
+			}
+			if !slices.Contains(tc.absent, "type-literal") && !slices.Contains(ops, "type-literal") {
+				t.Errorf("bound EIS text capability missing: %v", ops)
 			}
 			if tc.name == "fully authorized" {
 				for _, name := range []string{"keyboard", "pointer", "click", "drag", "scroll", "pointer-coordinate-space"} {

@@ -474,7 +474,7 @@ func (*keyboardOnlyConvenienceInput) SupportedOperations() []string { return []s
 func TestConvenienceUnsupportedClickPreflight(t *testing.T) {
 	backend := &keyboardOnlyConvenienceInput{}
 	s := convenienceSession(t, backend)
-	err := s.Do(Type("first"), Click(1, 2))
+	err := s.Do(Key("enter"), Click(1, 2))
 	if !errors.Is(err, ErrUnsupported) || len(backend.Calls) != 0 {
 		t.Fatalf("unsupported click: %v; calls: %d", err, len(backend.Calls))
 	}

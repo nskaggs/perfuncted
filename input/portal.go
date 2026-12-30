@@ -477,6 +477,9 @@ func (b *RemoteDesktopBackend) SupportedOperations() []string {
 	if !keyboard {
 		excluded = append(excluded, "keyboard")
 	}
+	if sender.text == 0 || sender.textDev == 0 {
+		excluded = append(excluded, "type-literal")
+	}
 	if !pointer {
 		excluded = append(excluded, "pointer")
 	}

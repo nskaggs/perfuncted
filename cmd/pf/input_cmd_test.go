@@ -1306,7 +1306,7 @@ func TestInputSmoothCLIUnknownOriginDoesNotClaimSuccess(t *testing.T) {
 type inputWithoutSync struct{ pftest.Inputter }
 
 func (*inputWithoutSync) SupportedOperations() []string {
-	return []string{"keyboard", "pointer", "click", "scroll", "pointer-location"}
+	return []string{"keyboard", "type-literal", "pointer", "click", "scroll", "pointer-location"}
 }
 
 func TestInputSyncUnsupportedBeforeDispatch(t *testing.T) {
@@ -1559,6 +1559,52 @@ func TestKeyboardCommandsTargetAndPreflight(t *testing.T) {
 				t.Fatalf("unexpected mutation %v %v", inp.Calls, mgr.Activated)
 			}
 		})
+	}
+}
+
+type keyboardOnlyCLIInput struct{ pftest.Inputter }
+
+func (*keyboardOnlyCLIInput) SupportedOperations() []string { return []string{"keyboard"} }
+
+func (b *keyboardOnlyCLIInput) TypeLiteral(ctx context.Context, text string) error {
+	if text == "" {
+		return nil
+	}
+	_ = b.Inputter.TypeLiteral(ctx, text)
+	return input.ErrNotSupported
+}
+
+func TestKeyboardOnlyGrantRejectsLiteralBeforeWindowActivation(t *testing.T) {
+	backend := &keyboardOnlyCLIInput{}
+	manager := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "editor", Title: "Editor", AppID: "editor", Active: true}}}}
+	open := func(context.Context) (*perfuncted.Session, error) {
+		return pftest.New(nil, backend, manager, nil), nil
+	}
+	for _, args := range [][]string{{"type", "--window", "Editor", "hello"}, {"type", "hello"}} {
+		cmd := newRootCmd(func(*cliConfig) sessionOpener { return open })
+		cmd.SetArgs(args)
+		cmd.SetErr(io.Discard)
+		var capabilityErr *perfuncted.CapabilityError
+		err := cmd.ExecuteContext(t.Context())
+		if !errors.Is(err, perfuncted.ErrUnsupported) || !errors.As(err, &capabilityErr) || capabilityErr.Operation != "type-literal" ||
+			len(manager.Activated) != 0 || len(backend.Calls) != 0 {
+			t.Fatalf("%v: got %v, activations %v, input %v", args, err, manager.Activated, backend.Calls)
+		}
+	}
+	for _, args := range [][]string{{"type", "--stdin"}, {"type", "--active", "--stdin"}} {
+		cmd := newRootCmd(func(*cliConfig) sessionOpener { return open })
+		cmd.SetArgs(args)
+		cmd.SetIn(strings.NewReader(""))
+		cmd.SetErr(io.Discard)
+		if err := cmd.ExecuteContext(t.Context()); err != nil || len(manager.Activated) != 0 || len(backend.Calls) != 0 {
+			t.Fatalf("%v: got %v, activations %v, input %v", args, err, manager.Activated, backend.Calls)
+		}
+	}
+	cmd := newRootCmd(func(*cliConfig) sessionOpener { return open })
+	cmd.SetArgs([]string{"key", "--window", "Editor", "{enter}"})
+	if err := cmd.ExecuteContext(t.Context()); err != nil || !slices.Equal(manager.Activated, []string{"editor"}) ||
+		!slices.Equal(backend.Calls, []string{"type:{enter}"}) {
+		t.Fatalf("named key: got %v, activations %v, input %v", err, manager.Activated, backend.Calls)
 	}
 }
 

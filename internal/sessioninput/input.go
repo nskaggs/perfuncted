@@ -126,17 +126,26 @@ func (b *state) typeContext(ctx context.Context, text string) error {
 	})
 }
 
+// LiteralOperation preserves the keyboard admission for empty, no-op text.
+func LiteralOperation(text string) string {
+	if text == "" {
+		return "keyboard"
+	}
+	return "type-literal"
+}
+
 // TypeLiteral sends text as-is without interpreting key syntax, so arbitrary
 // text (including braces and modifier characters) round-trips unchanged.
 func (b *state) TypeLiteral(ctx context.Context, text string) error {
-	if err := b.admitInput(ctx, "keyboard"); err != nil {
+	operation := LiteralOperation(text)
+	if err := b.admitInput(ctx, operation); err != nil {
 		return err
 	}
 	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(b.KeyboardPacing(), text))
 	defer cancel()
 	b.gate.Tracef(ctx, "input", "type-literal")
 	started := time.Now()
-	return b.singleInputAction(ctx, "type-literal", "keyboard", started, func() error {
+	return b.singleInputAction(ctx, "type-literal", operation, started, func() error {
 		return b.backend.TypeLiteral(ctx, text)
 	})
 }
@@ -144,33 +153,38 @@ func (b *state) TypeLiteral(ctx context.Context, text string) error {
 // PreflightLiteral checks the complete literal before independently guarded
 // units are dispatched through the same keyboard backend.
 func (b *state) PreflightLiteral(ctx context.Context, text string) error {
-	if err := b.admitInput(ctx, "keyboard"); err != nil {
+	operation := LiteralOperation(text)
+	if err := b.admitInput(ctx, operation); err != nil {
 		return err
 	}
 	if backend, ok := b.backend.(input.LiteralPreflighter); ok {
 		operationCtx, cancel := b.operationContext(ctx)
 		defer cancel()
-		return b.gate.OperationError("keyboard", backend.PreflightLiteral(operationCtx, text))
+		return b.gate.OperationError(operation, backend.PreflightLiteral(operationCtx, text))
 	}
-	return b.gate.OperationError("keyboard", capability.ErrUnsupported)
+	return b.gate.OperationError(operation, capability.ErrUnsupported)
 }
 
 // GuardedType runs the final observation after input tracing and session
 // admission. The boolean records that backend dispatch was attempted.
 func (b *state) GuardedType(ctx context.Context, text string, literal bool, guard func(context.Context) error) (bool, error) {
-	if err := b.admitInput(ctx, "keyboard"); err != nil {
+	action, operation := "type", "keyboard"
+	if literal {
+		action, operation = "type-literal", LiteralOperation(text)
+	}
+	if err := b.admitInput(ctx, operation); err != nil {
 		return false, err
+	}
+	dispatch := b.backend.Type
+	if literal {
+		dispatch = b.backend.TypeLiteral
 	}
 	ctx, cancel := b.gate.InputContext(ctx, contextutil.KeyboardPacingAllowance(b.KeyboardPacing(), text))
 	defer cancel()
-	action, dispatch := "type", b.backend.Type
-	if literal {
-		action, dispatch = "type-literal", b.backend.TypeLiteral
-	}
 	b.gate.Tracef(ctx, "input", "%s", action)
 	started := time.Now()
 	var attempted atomic.Bool
-	err := b.singleInputAction(ctx, action, "keyboard", started, func() error {
+	err := b.singleInputAction(ctx, action, operation, started, func() error {
 		check := func(dispatchCtx context.Context) error {
 			if err := guard(dispatchCtx); err != nil {
 				return err

@@ -12,6 +12,7 @@ import (
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/keymap"
+	"github.com/nskaggs/perfuncted/v2/internal/sessioninput"
 	"github.com/nskaggs/perfuncted/v2/internal/sessionwindow"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
@@ -230,11 +231,13 @@ func (s *sessionCore) preflightSteps(ctx context.Context, steps []Step) error {
 			return &StepError{Index: i, Operation: step.kind, Err: validationErr}
 		}
 		op := "keyboard"
-		if step.kind == "delay" {
+		switch step.kind {
+		case "delay":
 			continue
-		}
-		if step.kind == "click" {
+		case "click":
 			op = "click"
+		case "type-literal":
+			op = sessioninput.LiteralOperation(step.text)
 		}
 		if s.input == nil {
 			return &StepError{Index: i, Operation: step.kind, Err: &CapabilityError{Capability: CapabilityInput, Operation: op, Err: ErrUnavailable}}
