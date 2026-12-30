@@ -378,6 +378,7 @@ type SelectionController interface {
 	DeselectChild(context.Context, NodeID, int32) error
 	SelectAll(context.Context, NodeID) error
 	ClearSelection(context.Context, NodeID) error
+	// DeselectSelectedChild deselects the first child in the current selection.
 	DeselectSelectedChild(context.Context, NodeID) error
 }
 

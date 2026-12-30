@@ -1111,6 +1111,7 @@ func TestAccessibilityRawInvalidTypedOperationNeverAcquiresSession(t *testing.T)
 		{"invalid position coordinate", []string{"--op", "set-position", "--coordinate-space", "wrong"}},
 		{"invalid extents coordinate", []string{"--op", "set-extents", "--coordinate-space", "wrong"}},
 		{"invalid document selections JSON", []string{"--op", "set-document-text-selections", "--selections", "{"}},
+		{"nonzero index for first selected child", []string{"--op", "deselect-selected-child", "--index", "2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opened := 0

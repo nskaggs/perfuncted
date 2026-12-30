@@ -985,6 +985,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 	raw.Flags().Int32Var(&rawSelection, "selection", 0, "selection number")
 	raw.Flags().Int32Var(&rawPosition, "position", 0, "paste character position")
 	raw.Flags().Int32Var(&rawIndex, "index", 0, "child/row/column index")
+	raw.Long = "Invoke one typed AT-SPI primitive with an explicit handle.\ndeselect-selected-child removes the first selected child. Use deselect-child --index to target a position in the parent."
 
 	cmd.AddCommand(apps, tree, wait, focused, atPoint, events, action, focus, text, raw, semanticActionCmd(openPF, openWindowPF, false, nil), semanticActionCmd(openPF, openWindowPF, true, nil))
 	return cmd
@@ -1013,7 +1014,12 @@ type rawInvocation struct {
 // responsibility of the typed accessibility operations themselves.
 func validateRawInvocation(in rawInvocation) error {
 	switch in.op {
-	case "action", "focus", "set-size", "set-value", "set-text-contents", "insert-text", "delete-text", "copy-text", "cut-text", "paste-text", "set-caret", "set-text-selection", "add-text-selection", "remove-text-selection", "select-child", "deselect-child", "select-all", "clear-selection", "deselect-selected-child", "select-row", "deselect-row", "select-column", "deselect-column":
+	case "action", "focus", "set-size", "set-value", "set-text-contents", "insert-text", "delete-text", "copy-text", "cut-text", "paste-text", "set-caret", "set-text-selection", "add-text-selection", "remove-text-selection", "select-child", "deselect-child", "select-all", "clear-selection", "select-row", "deselect-row", "select-column", "deselect-column":
+		return nil
+	case "deselect-selected-child":
+		if in.index != 0 {
+			return fmt.Errorf("deselect-selected-child uses index 0 in the selection. Use deselect-child --index for a position in the parent")
+		}
 		return nil
 	case "scroll":
 		_, err := parseAccessibilityScrollType(in.alignment)

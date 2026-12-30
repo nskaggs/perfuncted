@@ -800,7 +800,7 @@ func (b *operationState) ClearSelection(ctx context.Context, id accessibility.No
 	})
 }
 
-// DeselectSelectedChild deselects the currently selected child in an AT-SPI Selection object.
+// DeselectSelectedChild deselects the first child in the current selection.
 func (b *operationState) DeselectSelectedChild(ctx context.Context, id accessibility.NodeID) error {
 	a, err := b.automation("deselect-selected-child")
 	if err != nil {

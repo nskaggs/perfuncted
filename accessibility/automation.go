@@ -640,7 +640,7 @@ func (b *dbusBackend) ClearSelection(ctx context.Context, id NodeID) error {
 }
 
 func (b *dbusBackend) DeselectSelectedChild(ctx context.Context, id NodeID) error {
-	return b.mutationBool(ctx, id, selectionIface, "DeselectSelectedChild")
+	return b.mutationBool(ctx, id, selectionIface, "DeselectSelectedChild", int32(0))
 }
 
 func (b *dbusBackend) SelectRow(ctx context.Context, id NodeID, row int32) error {

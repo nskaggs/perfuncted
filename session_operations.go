@@ -1117,7 +1117,7 @@ func (h AccessibilityBundle) DeselectRow(id accessibility.NodeID, row int32) (er
 	return h.backendHandle().DeselectRow(ctx, id, row)
 }
 
-// DeselectSelectedChild performs the scoped DeselectSelectedChild operation.
+// DeselectSelectedChild deselects the first child in the current selection.
 func (h AccessibilityBundle) DeselectSelectedChild(id accessibility.NodeID) (err error) {
 	ctx, op, err := h.operationScope().begin(scopeLong, 0)
 	if err != nil {
