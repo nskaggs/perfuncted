@@ -239,6 +239,8 @@ func (w *kwinWindowRow) readField(key, value string) bool {
 		w.DesktopIDs, ok = kwinText(value)
 	case `"tiled"`:
 		w.Tiled, ok = kwinFlag(value)
+	case `"visibility"`:
+		w.Visibility, ok = kwinText(value)
 	case `"frame_capture_eligible"`:
 		w.KWinFrameCaptureEligible, ok = kwinFlag(value)
 	}

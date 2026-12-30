@@ -552,6 +552,7 @@ type kwinWindowRow struct {
 	OnAllDesktops            bool    `json:"on_all_desktops"`
 	DesktopIDs               string  `json:"desktop_ids"`
 	Tiled                    bool    `json:"tiled"`
+	Visibility               string  `json:"visibility"`
 	KWinFrameCaptureEligible bool    `json:"frame_capture_eligible"`
 }
 
@@ -586,7 +587,7 @@ func parseKWinJSON(data string, rows []kwinWindowRow) ([]Info, error) {
 			return nil, fmt.Errorf("window/kwinscript: parse raw geometry: %w", err)
 		}
 		for i, fields := range rawRows {
-			for _, name := range []string{"x", "y", "width", "height", "pid", "active", "minimized", "maximized", "fullscreen", "keep_above", "keep_below", "shaded", "shadeable", "on_all_desktops", "desktop_ids", "tiled"} {
+			for _, name := range []string{"x", "y", "width", "height", "pid", "active", "minimized", "maximized", "fullscreen", "keep_above", "keep_below", "shaded", "shadeable", "on_all_desktops", "desktop_ids", "tiled", "visibility"} {
 				if string(fields[name]) == "null" {
 					return nil, fmt.Errorf("window/kwinscript: window %q has null state %s", rows[i].ID, name)
 				}
@@ -675,6 +676,11 @@ func parseKWinWindowRow(row kwinWindowRow) (Info, error) {
 	if width < 0 || height < 0 {
 		return Info{}, fmt.Errorf("window/kwinscript: window %q has negative dimensions %dx%d", row.ID, width, height)
 	}
+	switch row.Visibility {
+	case "", "visible", "hidden":
+	default:
+		return Info{}, fmt.Errorf("window/kwinscript: window %q has invalid visibility %q", row.ID, row.Visibility)
+	}
 	info := Info{
 		NativeID:      row.ID,
 		Title:         row.Title,
@@ -696,6 +702,7 @@ func parseKWinWindowRow(row kwinWindowRow) (Info, error) {
 		OnAllDesktops: row.OnAllDesktops,
 		DesktopIDs:    row.DesktopIDs,
 		Tiled:         row.Tiled,
+		Visibility:    row.Visibility,
 
 		inexactFrameX:    row.X != float64(x),
 		inexactFrameY:    row.Y != float64(y),
@@ -830,8 +837,8 @@ func (k *KWinScriptManager) RefreshWindowSelection(ctx context.Context, activeOn
 		if err != nil {
 			return "", err
 		}
-		for i := range infos {
-			infos[i].KWinOwner = owner
+		if snapshotErr := k.completeWindowSnapshot(ctx, owner, infos); snapshotErr != nil {
+			return "", snapshotErr
 		}
 		ids, err := selectIDs(infos)
 		if err != nil {
@@ -868,9 +875,8 @@ func (k *KWinScriptManager) RefreshWindowSelection(ctx context.Context, activeOn
 		if !selected["#"+infos[i].NativeID] {
 			return nil, fmt.Errorf("window/kwinscript: unexpected window %q in selected snapshot", infos[i].NativeID)
 		}
-		infos[i].KWinOwner = owner
 	}
-	if err := ctx.Err(); err != nil {
+	if err := k.completeWindowSnapshot(ctx, owner, infos); err != nil {
 		return nil, err
 	}
 	return infos, nil
@@ -890,11 +896,13 @@ func (k *KWinScriptManager) windowSnapshot(ctx context.Context, activeOnly bool,
 		// JSON quoting is also valid JavaScript string syntax.
 		target, _ := json.Marshal(selector)
 		action, retainWindow := "", ""
+		snapshot := kwinWindowSnapshot
 		if activateID != "" {
+			snapshot = kwinWindowActionSnapshot
 			retainWindow = "selected = w;"
 			action = fmt.Sprintf(kwinActivateSelectedWindow, strconv.IntSize-1, kwinActivateWindow, kwinScriptErrorPrefix)
 		}
-		return fmt.Sprintf(kwinWindowSnapshot, target, strconv.FormatBool(activeOnly), retainWindow, action, destination, iface)
+		return fmt.Sprintf(snapshot, target, strconv.FormatBool(activeOnly), retainWindow, action, destination, iface)
 	})
 
 	if err != nil {
@@ -907,10 +915,34 @@ func (k *KWinScriptManager) windowSnapshot(ctx context.Context, activeOnly bool,
 	if err != nil {
 		return nil, err
 	}
-	for i := range infos {
-		infos[i].KWinOwner = owner
+	if err := k.completeWindowSnapshot(ctx, owner, infos); err != nil {
+		return nil, err
 	}
 	return infos, nil
+}
+
+func (k *KWinScriptManager) completeWindowSnapshot(ctx context.Context, owner string, infos []Info) error {
+	var checked, showDesktopOff bool
+	for i := range infos {
+		info := &infos[i]
+		info.KWinOwner = owner
+		if info.Visibility != "visible" {
+			continue
+		}
+		if !checked {
+			checked = true
+			readCtx, cancel := kwinResultContext(ctx)
+			var state dbus.Variant
+			err := k.conn.Object(owner, "/KWin").CallWithContext(readCtx, "org.freedesktop.DBus.Properties.Get", 0, kwinScriptSvc, "showingDesktop").Store(&state)
+			cancel()
+			// The global mode does not identify which windows it hides.
+			showDesktopOff = err == nil && state.Value() == false
+		}
+		if !showDesktopOff {
+			info.Visibility = ""
+		}
+	}
+	return ctx.Err()
 }
 
 func (k *KWinScriptManager) iterateWindows(ctx context.Context, activeOnly bool, nativeID string, activate bool) iter.Seq2[Info, error] {
@@ -940,23 +972,22 @@ func (k *KWinScriptManager) iterateWindows(ctx context.Context, activeOnly bool,
 	}
 }
 
-const kwinWindowSnapshotStart = `
-var target = %s;
-` + kwinWindowSnapshotRows + "\n"
+const kwinWindowTarget = "var target = %s;\n"
 
 const kwinWindowSnapshotReport = `
 callDBus(%q, '/', %q, 'ReportWindows', result || JSON.stringify(rows));
 `
 
-const kwinWindowSnapshot = kwinWindowSnapshotStart + "%s" + kwinWindowSnapshotReport
+const kwinWindowSnapshot = kwinWindowTarget + kwinWindowLoop + kwinWindowFilter + kwinWindowSnapshotDetails + "%s" + kwinWindowSnapshotReport
+const kwinWindowActionSnapshot = kwinWindowTarget + kwinWindowSnapshotRows + "%s" + kwinWindowSnapshotReport
 
 // A full inventory never needs the selector or the action dispatch.
-const kwinInventory = kwinWindowLoop + kwinWindowDetails + kwinWindowSnapshotReport
+const kwinInventory = kwinWindowLoop + kwinWindowSnapshotDetails + kwinWindowSnapshotReport
 const kwinWindowSnapshotRows = kwinWindowLoop + kwinWindowFilter + kwinWindowDetails
 
 const kwinWindowSelection = `
 function snapshot(target, activeOnly) {
-    ` + kwinWindowSnapshotRows + `
+    ` + kwinWindowLoop + kwinWindowFilter + kwinWindowSnapshotDetails + `
     return JSON.stringify(rows);
 }
 callDBus(%q, '/', %q, 'SelectWindows', snapshot(null, %t), function(selection) {
@@ -991,6 +1022,8 @@ const kwinWindowFilter = `
 `
 
 const kwinWindowDetails = kwinWindowMatch + kwinWindowFields
+const kwinWindowSnapshotDetails = kwinWindowMatch + kwinWindowMembership + kwinWindowVisibility +
+	kwinWindowIdentity + ", visibility: visibility" + kwinWindowState + kwinWindowEnd
 
 const kwinWindowMatch = `
         var active = id === focusID;
@@ -1006,6 +1039,25 @@ const kwinWindowMembership = `
             for (var di = 0; di < memberships.length; di++) {
                 desktops.push(String(memberships[di].id));
             }
+        }`
+
+// Visibility reflects compositor membership and mapped state, independent of
+// stacking and capture permissions. Older scripting APIs may omit properties.
+const kwinWindowVisibility = `
+        var current = typeof workspace.currentDesktopForScreen === 'function' ?
+            (w.output ? workspace.currentDesktopForScreen(w.output) : null) : desktop;
+        var desktopKnown = !!current && typeof current.id !== 'undefined';
+        var onDesktop = w.onAllDesktops || (desktopKnown && desktops.indexOf(String(current.id)) !== -1);
+        var activities = w.activities;
+        var onActivity = activities && (activities.length === 0 || activities.indexOf(activity) !== -1);
+        var visibility = omitted;
+        if (w.minimized === true || w.hidden === true || w.deleted === true ||
+            (desktopKnown && memberships && w.onAllDesktops === false && !onDesktop) ||
+            (activities && activity && !onActivity)) {
+            visibility = 'hidden';
+        } else if (w.managed === true && w.minimized === false && w.hidden === false && w.deleted === false &&
+                   onDesktop && onActivity) {
+            visibility = 'visible';
         }`
 
 const kwinWindowIdentity = `

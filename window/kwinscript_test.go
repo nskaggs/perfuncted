@@ -431,7 +431,7 @@ func TestKWinListParsersRejectNullCompositorPayloads(t *testing.T) {
 func TestKWinWindowListRejectsExplicitNullState(t *testing.T) {
 	for _, field := range []string{
 		"pid", "active", "minimized", "maximized", "fullscreen", "keep_above", "keep_below",
-		"shaded", "shadeable", "on_all_desktops", "desktop_ids", "tiled",
+		"shaded", "shadeable", "on_all_desktops", "desktop_ids", "tiled", "visibility",
 	} {
 		t.Run(field, func(t *testing.T) {
 			data := `[{"id":"good","active":true},{"id":"bad","` + field + `":null}]`
@@ -441,6 +441,61 @@ func TestKWinWindowListRejectsExplicitNullState(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), field) {
 				t.Fatalf("error must identify %s: %v", field, err)
+			}
+		})
+	}
+}
+
+func TestKWinSnapshotVisibility(t *testing.T) {
+	const raw = `[{"id":"front","visibility":"visible"},{"id":"away","visibility":"hidden"},{"id":"older"}]`
+	for _, size := range []int{len(raw), kwinSnapshotViewLimit + 1} {
+		data := raw + strings.Repeat(" ", size-len(raw))
+		rows, err := parseKWinWindowList(data)
+		if err != nil || len(rows) != 3 {
+			t.Fatalf("parse visibility at size %d: %+v, %v", size, rows, err)
+		}
+		visible := Match{Visibility: "visible"}
+		hidden := Match{Visibility: "hidden"}
+		if !visible.Matches(rows[0]) || !hidden.Matches(rows[1]) || rows[2].Visibility != "" {
+			t.Fatalf("unexpected visibility at size %d: %+v", size, rows)
+		}
+		invalid := strings.Replace(data, `"hidden"`, `"covered"`, 1)
+		if _, err := parseKWinWindowList(invalid); err == nil || !strings.Contains(err.Error(), "visibility") {
+			t.Fatalf("invalid compositor visibility: %v", err)
+		}
+	}
+}
+
+func TestKWinSnapshotShowDesktop(t *testing.T) {
+	manager, service := newSyntheticKWinManager(t)
+	service.mu.Lock()
+	service.listOverride = `[{"id":"7","visibility":"visible"},{"id":"8","visibility":"hidden"}]`
+	service.mu.Unlock()
+	for _, tc := range []struct {
+		name  string
+		state any
+		want  string
+	}{
+		{name: "missing property"},
+		{name: "normal desktop", state: false, want: "visible"},
+		{name: "show desktop", state: true},
+		{name: "malformed property", state: "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.state != nil {
+				methods := map[string]any{"Get": func(iface, name string) (dbus.Variant, *dbus.Error) {
+					if iface != kwinScriptSvc || name != "showingDesktop" {
+						return dbus.Variant{}, dbus.MakeFailedError(fmt.Errorf("unexpected property %s.%s", iface, name))
+					}
+					return dbus.MakeVariant(tc.state), nil
+				}}
+				if err := service.conn.ExportMethodTable(methods, "/KWin", "org.freedesktop.DBus.Properties"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			infos, err := manager.List(context.Background())
+			if err != nil || len(infos) != 2 || infos[0].Visibility != tc.want || infos[1].Visibility != "hidden" {
+				t.Fatalf("visibility = %+v, %v", infos, err)
 			}
 		})
 	}
