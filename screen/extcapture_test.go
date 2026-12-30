@@ -21,13 +21,14 @@ import (
 	"time"
 )
 
-func TestExtCaptureReusesAndReplacesCachedBufferByGeometry(t *testing.T) {
+func extSnapshotFixture(t *testing.T, sizes [][2]uint32, stop string, cancelRetirement context.CancelFunc) (*ExtCaptureBackend, func()) {
+	t.Helper()
 	socket := testutil.ShortSocketPath(t, "wayland.sock")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	t.Cleanup(func() { _ = listener.Close() })
 
 	serverDone := make(chan error, 1)
 	go func() {
@@ -38,67 +39,7 @@ func TestExtCaptureReusesAndReplacesCachedBufferByGeometry(t *testing.T) {
 		}
 		defer conn.Close()
 		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		sizes := [][2]uint32{{2, 2}, {2, 2}, {3, 2}}
-		syncs, captures := 0, 0
-		var frameID uint32
-		for {
-			var header [8]byte
-			if _, err := io.ReadFull(conn, header[:]); err != nil {
-				if errors.Is(err, io.EOF) && syncs == len(sizes) && captures == len(sizes) {
-					serverDone <- nil
-				} else {
-					serverDone <- err
-				}
-				return
-			}
-			size := int(wl.Uint32(header[4:]) >> 16)
-			if size < 8 || size > 4096 {
-				serverDone <- io.ErrUnexpectedEOF
-				return
-			}
-			body := make([]byte, size-8)
-			if _, err := io.ReadFull(conn, body); err != nil {
-				serverDone <- err
-				return
-			}
-			sender, opcode := wl.Uint32(header[:4]), wl.Uint32(header[4:])&0xffff
-			if sender == 1 && opcode == 0 {
-				if len(body) != 4 || syncs >= len(sizes) {
-					serverDone <- io.ErrUnexpectedEOF
-					return
-				}
-				callback := wl.Uint32(body)
-				if syncs == 0 || sizes[syncs] != sizes[syncs-1] {
-					if err := writeExtSHMConstraints(conn, 3, sizes[syncs][0], sizes[syncs][1]); err != nil {
-						serverDone <- err
-						return
-					}
-				}
-				if err := writeExtTestEvent(conn, callback, 0, nil); err != nil {
-					serverDone <- err
-					return
-				}
-				syncs++
-				continue
-			}
-
-			if sender == 3 && opcode == 0 {
-				if len(body) != 4 {
-					serverDone <- io.ErrUnexpectedEOF
-					return
-				}
-				frameID = wl.Uint32(body)
-				continue
-			}
-			if frameID != 0 && sender == frameID && opcode == 3 {
-				if err := writeExtTestEvent(conn, sender, 3, nil); err != nil {
-					serverDone <- err
-					return
-				}
-				captures++
-				frameID = 0
-			}
-		}
+		serverDone <- serveExtSnapshots(conn, sizes, stop, cancelRetirement)
 	}()
 
 	wlctx, err := wl.Connect(socket)
@@ -106,24 +47,122 @@ func TestExtCaptureReusesAndReplacesCachedBufferByGeometry(t *testing.T) {
 		t.Fatal(err)
 	}
 	shm := &wl.Shm{}
-	session := &wlRawProxy{}
+	manager, source := &wlRawProxy{}, &wlRawProxy{}
 	wlctx.Register(shm)
-	wlctx.Register(session)
-	if shm.ID() != 2 || session.ID() != 3 {
-		t.Fatalf("unexpected fixture objects: shm=%d session=%d", shm.ID(), session.ID())
+	wlctx.Register(manager)
+	wlctx.Register(source)
+	if shm.ID() != 2 || manager.ID() != 3 || source.ID() != 4 {
+		t.Fatalf("unexpected fixture objects: shm=%d manager=%d source=%d", shm.ID(), manager.ID(), source.ID())
 	}
 	backend := &ExtCaptureBackend{
 		session:     &wl.Session{Sock: socket, Ctx: wlctx, Display: wl.NewDisplay(wlctx)},
 		shm:         shm,
-		sessProxy:   session,
+		mgrProxy:    manager,
+		sourceProxy: source,
 		outputScale: 1,
 	}
-	defer func() {
+	t.Cleanup(func() { _ = backend.Close() })
+	return backend, func() {
+		t.Helper()
 		if err := backend.Close(); err != nil {
-			t.Errorf("close capture backend: %v", err)
+			t.Fatal(err)
 		}
-	}()
+		select {
+		case err := <-serverDone:
+			if err != nil {
+				t.Fatalf("synthetic compositor: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("synthetic compositor did not observe session teardown")
+		}
+	}
+}
 
+func serveExtSnapshots(conn *net.UnixConn, sizes [][2]uint32, stop string, cancelRetirement context.CancelFunc) error { //nolint:gocyclo // Validate the ordered snapshot and retirement requests at the protocol boundary.
+	var sessionID, frameID, retiredID uint32
+	var fenced bool
+	sessions, captures := 0, 0
+	for {
+		var header [8]byte
+		if _, err := io.ReadFull(conn, header[:]); err != nil {
+			if errors.Is(err, io.EOF) && captures == len(sizes) {
+				return nil
+			}
+			return err
+		}
+		size := int(wl.Uint32(header[4:]) >> 16)
+		if size < 8 || size > 4096 {
+			return io.ErrUnexpectedEOF
+		}
+		body := make([]byte, size-8)
+		if _, err := io.ReadFull(conn, body); err != nil {
+			return err
+		}
+		sender, opcode := wl.Uint32(header[:4]), wl.Uint32(header[4:])&0xffff
+		switch {
+		case retiredID != 0 && sender == retiredID:
+			return fmt.Errorf("request %d repeated on retired capture session", opcode)
+		case sender == 1 && opcode == 0:
+			if len(body) != 4 {
+				return io.ErrUnexpectedEOF
+			}
+			if sessionID != 0 && captures == sessions {
+				if stop == "queued" {
+					if err := writeExtTestEvent(conn, sessionID, 5, nil); err != nil {
+						return err
+					}
+				}
+				if cancelRetirement != nil {
+					cancelRetirement()
+					cancelRetirement = nil
+				}
+			}
+			if err := writeExtTestEvent(conn, wl.Uint32(body), 0, nil); err != nil {
+				return err
+			}
+			fenced = true
+		case sender == 3 && opcode == 0:
+			if sessionID != 0 || len(body) != 12 || sessions >= len(sizes) || wl.Uint32(body[4:]) != 4 || (sessions > 0 && !fenced) {
+				return fmt.Errorf("invalid new snapshot session after %d captures", captures)
+			}
+			sessionID = wl.Uint32(body)
+			if err := writeExtSHMConstraints(conn, sessionID, sizes[sessions][0], sizes[sessions][1]); err != nil {
+				return err
+			}
+			sessions++
+			fenced = false
+		case sessionID != 0 && sender == sessionID && opcode == 1:
+			if !fenced || stop != "" {
+				return fmt.Errorf("invalid retirement after %d captures", captures)
+			}
+			// wlroots also emits stopped when handling the destroy request.
+			if err := writeExtTestEvent(conn, sessionID, 5, nil); err != nil {
+				return err
+			}
+			retiredID = sessionID
+			sessionID = 0
+		case sessionID != 0 && sender == sessionID && opcode == 0:
+			if len(body) != 4 || !fenced || captures >= sessions {
+				return io.ErrUnexpectedEOF
+			}
+			frameID = wl.Uint32(body)
+		case frameID != 0 && sender == frameID && opcode == 3:
+			object, event := frameID, uint32(3)
+			if stop == "submission" {
+				object, event = sessionID, 5
+			}
+			if err := writeExtTestEvent(conn, object, event, nil); err != nil {
+				return err
+			}
+			captures++
+			frameID = 0
+			fenced = false
+		}
+	}
+}
+
+func TestExtCaptureRenewsSnapshotSessionAndReusesBufferByGeometry(t *testing.T) {
+	backend, verifyPeer := extSnapshotFixture(t, [][2]uint32{{2, 2}, {2, 2}, {3, 2}}, "", nil)
 	capture := func() {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -153,17 +192,50 @@ func TestExtCaptureReusesAndReplacesCachedBufferByGeometry(t *testing.T) {
 		t.Fatalf("replaced mapping descriptor remained open: %v", err)
 	}
 
-	if err := backend.Close(); err != nil {
+	verifyPeer()
+}
+
+func TestExtCaptureNeverRenewsAStoppedSnapshotSession(t *testing.T) {
+	for _, stop := range []string{"submission", "queued"} {
+		t.Run(stop, func(t *testing.T) {
+			backend, verifyPeer := extSnapshotFixture(t, [][2]uint32{{2, 2}}, stop, nil)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			hash, err := backend.GrabFullHash(ctx)
+			if stop == "queued" && (err != nil || hash == 0) {
+				t.Fatalf("initial snapshot = %08x, %v", hash, err)
+			}
+			if stop == "submission" && (hash != 0 || err == nil || !strings.Contains(err.Error(), "capture session stopped")) {
+				t.Fatalf("stopped snapshot = %08x, %v", hash, err)
+			}
+			for range 2 {
+				hash, err := backend.GrabFullHash(ctx)
+				if hash != 0 || err == nil || !strings.Contains(err.Error(), "capture session stopped") {
+					t.Fatalf("retry after stopped session = %08x, %v", hash, err)
+				}
+			}
+			verifyPeer()
+		})
+	}
+}
+
+func TestExtCaptureResumesRetirementAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	retirementCtx, cancelRetirement := context.WithCancel(ctx)
+	defer cancelRetirement()
+	backend, verifyPeer := extSnapshotFixture(t, [][2]uint32{{2, 2}, {2, 2}}, "", cancelRetirement)
+	initial, err := backend.GrabFullHash(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-serverDone:
-		if err != nil {
-			t.Fatalf("synthetic compositor: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("synthetic compositor did not observe session teardown")
+	if hash, err := backend.GrabFullHash(retirementCtx); hash != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled retirement returned %08x, %v", hash, err)
 	}
+	if hash, err := backend.GrabFullHash(ctx); hash != initial || err != nil {
+		t.Fatalf("resumed snapshot = %08x, %v, want %08x", hash, err, initial)
+	}
+	verifyPeer()
 }
 
 // A canceled capture may not consult an uninitialized compositor session,

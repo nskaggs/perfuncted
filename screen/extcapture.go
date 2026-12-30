@@ -82,6 +82,7 @@ type ExtCaptureBackend struct {
 	sourceProxy    *wlRawProxy
 	sessProxy      *wlRawProxy
 	constraints    extSessionConstraints
+	frameRequested bool
 
 	// pooled shared-memory mmap to avoid creating/munmapping on every capture
 	cachedBuf   []byte
@@ -303,12 +304,7 @@ func bindExtCaptureBackend(cancel context.Context, s *wl.Session, fixed *swaySou
 			return fmt.Errorf("screen/ext: create_source: %w", err)
 		}
 
-		b.sessProxy = &wlRawProxy{dispatchFn: b.applyConstraints}
-		ctx.Register(b.sessProxy)
-		if err := sendExtCreateSession(cancel, ctx, b.mgrProxy.ID(), b.sessProxy.ID(), b.sourceProxy.ID()); err != nil {
-			return fmt.Errorf("screen/ext: create_session: %w", err)
-		}
-		return nil
+		return b.createSession(cancel, ctx)
 	})
 	if initErr != nil {
 		_ = s.Close()
@@ -459,7 +455,7 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 	// The constructor publishes all protocol objects together. A partial or
 	// disconnected backend must fail closed instead of dereferencing an absent
 	// session, shared-memory manager, or capture session proxy.
-	if b.session == nil || b.session.Ctx == nil || b.shm == nil || b.sessProxy == nil {
+	if b.session == nil || b.session.Ctx == nil || b.shm == nil {
 		return fmt.Errorf("screen/ext: backend is not initialised")
 	}
 
@@ -481,12 +477,15 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 			}
 		}()
 
-		if b.constraints.stopped {
-			return fmt.Errorf("screen/ext: capture session stopped")
+		if err := b.prepareCaptureSession(captureCtx, wlctx); err != nil {
+			return err
 		}
 		b.sessProxy.dispatchFn = b.applyConstraints
 		if err := b.session.Display.RoundTripContext(captureCtx); err != nil {
 			return fmt.Errorf("screen/ext: session round-trip: %w", err)
+		}
+		if b.constraints.stopped {
+			return fmt.Errorf("screen/ext: capture session stopped")
 		}
 		if err := captureCtx.Err(); err != nil {
 			return fmt.Errorf("screen/ext: capture canceled: %w", err)
@@ -600,6 +599,7 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 		}
 
 		frameSubmitted = true
+		b.frameRequested = true
 		if err := wlctx.DispatchUntilContext(captureCtx, func() bool {
 			return ready || failed || b.constraints.stopped || (b.fixed != nil && b.fixed.invalid())
 		}); err != nil {
@@ -622,6 +622,9 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 			if err := b.verifyWholeDesktopOutput(captureCtx, outputRevision); err != nil {
 				return err
 			}
+			if b.constraints.stopped {
+				return fmt.Errorf("screen/ext: capture session stopped")
+			}
 		}
 		if verifyGeometry {
 			if transformCount != 1 || !matchesTransform {
@@ -636,6 +639,50 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 		// Never acknowledge or publish a result after its owning request ends.
 		return errors.Join(processErr, captureCtx.Err())
 	})
+}
+
+func (b *ExtCaptureBackend) prepareCaptureSession(ctx context.Context, wlctx wl.Ctx) error {
+	if b.constraints.stopped {
+		return fmt.Errorf("screen/ext: capture session stopped")
+	}
+	// Only the first frame is guaranteed without source damage. Independent
+	// snapshots need that guarantee, while fixed streams wait for changes.
+	if b.fixed == nil && b.frameRequested && b.sessProxy != nil {
+		// Check for compositor stops before requesting retirement. wlroots
+		// also sends stopped in response to the client's own destroy.
+		if err := b.session.Display.RoundTripContext(ctx); err != nil {
+			return fmt.Errorf("screen/ext: check capture session before retirement: %w", err)
+		}
+		if b.constraints.stopped {
+			return fmt.Errorf("screen/ext: capture session stopped")
+		}
+		// ext_image_copy_capture_session_v1.destroy has opcode 1.
+		if err := sendWaylandRequest(ctx, wlctx, b.sessProxy.ID(), 1, nil); err != nil {
+			return fmt.Errorf("screen/ext: retire capture session: %w", err)
+		}
+		wl.Unregister(wlctx, b.sessProxy)
+		b.sessProxy = nil
+	}
+	if b.sessProxy == nil {
+		return b.createSession(ctx, wlctx)
+	}
+	return nil
+}
+
+func (b *ExtCaptureBackend) createSession(ctx context.Context, wlctx wl.Ctx) error {
+	if b.mgrProxy == nil || b.sourceProxy == nil {
+		return fmt.Errorf("screen/ext: backend is not initialised")
+	}
+	session := &wlRawProxy{dispatchFn: b.applyConstraints}
+	wlctx.Register(session)
+	if err := sendExtCreateSession(ctx, wlctx, b.mgrProxy.ID(), session.ID(), b.sourceProxy.ID()); err != nil {
+		wl.Unregister(wlctx, session)
+		return fmt.Errorf("screen/ext: create_session: %w", err)
+	}
+	b.sessProxy = session
+	b.constraints = extSessionConstraints{}
+	b.frameRequested = false
+	return nil
 }
 
 func (b *ExtCaptureBackend) wholeDesktopOutput() (uint64, error) {
