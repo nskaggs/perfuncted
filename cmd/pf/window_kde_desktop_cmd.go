@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/window"
@@ -265,7 +266,7 @@ func printActiveWindowInfo(ctx context.Context, pf *perfuncted.Session, out io.W
 	return newCLIJSONEncoder(out).Encode(info)
 }
 
-func writeCompositorCursor(cmd *cobra.Command, openPF sessionOpener) error {
+func writeCompositorCursor(cmd *cobra.Command, openPF sessionOpener, jsonOutput bool) error {
 	pf, err := openPF(cmd.Context())
 	if err != nil {
 		return err
@@ -274,6 +275,14 @@ func writeCompositorCursor(cmd *cobra.Command, openPF sessionOpener) error {
 	x, y, err := pf.Windows().WithContext(cmd.Context()).CursorPosition()
 	if err != nil {
 		return err
+	}
+	if jsonOutput {
+		return newCLIJSONEncoder(cmd.OutOrStdout()).Encode(input.PointerObservation{
+			X: x, Y: y,
+			CoordinateSpace: input.CoordinateSpaceInfo{Kind: input.CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1},
+			Provider:        "kwin",
+			ObservedAt:      time.Now(),
+		})
 	}
 	return writeCLIOutput(cmd.OutOrStdout(), "%d,%d\n", x, y)
 }

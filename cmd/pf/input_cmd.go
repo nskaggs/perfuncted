@@ -44,17 +44,17 @@ func inputLocationCmd(openPF, openInputWindow, openWindow sessionOpener) *cobra.
 	location := &cobra.Command{
 		Use:   "cursor",
 		Short: "Inspect pointer location or input coordinate space",
-		Long:  "Print current pointer location as x,y or JSON. JSON reports fresh GNOME global logical coordinates (1:1) or X11 root framebuffer pixels (native 1:1, not monitor scaling). Signed coordinates and origin zero are valid. observedAt is the local observation receipt time, not an atomic guarantee for subsequent input. Portal/EIS, virtual pointer, uinput and unverified KDE routes return unsupported in JSON; plain output retains its existing fallback.",
+		Long:  "Print current pointer location as x,y or JSON. JSON reports fresh GNOME global logical coordinates (1:1) or X11 root framebuffer pixels (native 1:1). Use pf cursor --compositor --json for KWin global logical coordinates (1:1). Signed coordinates and origin zero are valid. observedAt is the local receipt time. Subsequent input is a separate operation. JSON requires a supported observation provider.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if (cmd.Flags().Changed("space") && (cmd.Flags().Changed("compositor") || cmd.Flags().Changed("json"))) || (cmd.Flags().Changed("compositor") && cmd.Flags().Changed("json")) {
-				return fmt.Errorf("--json, --space and --compositor are mutually exclusive")
+			if cmd.Flags().Changed("space") && (cmd.Flags().Changed("compositor") || cmd.Flags().Changed("json")) {
+				return fmt.Errorf("--space cannot be combined with --compositor or --json")
 			}
 			if space {
 				return writePointerCoordinateSpace(cmd, openPF)
 			}
 			if compositor {
-				return writeCompositorCursor(cmd, openWindow)
+				return writeCompositorCursor(cmd, openWindow, locationOutputJSON)
 			}
 			if !locationOutputJSON {
 				return locatePointer(cmd.Context(), openPF, openInputWindow, cmd.OutOrStdout())
@@ -73,7 +73,7 @@ func inputLocationCmd(openPF, openInputWindow, openWindow sessionOpener) *cobra.
 	}
 
 	location.Flags().BoolVar(&space, "space", false, "report input backend coordinate space without querying the cursor")
-	location.Flags().BoolVar(&compositor, "compositor", false, "require cursor coordinates from the window compositor")
+	location.Flags().BoolVar(&compositor, "compositor", false, "require KWin compositor cursor coordinates")
 	addJSONFlag(location, &locationOutputJSON)
 	return location
 }

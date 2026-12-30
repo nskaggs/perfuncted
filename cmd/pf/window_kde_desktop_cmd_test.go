@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2"
@@ -506,10 +507,26 @@ func TestKDEWindowCursorCLIUsesCompositorReadAndPreservesBackendFailure(t *testi
 	if code != 0 || out != "-120,540\n" {
 		t.Fatalf("cursor response code=%d out=%q stderr=%q", code, out, stderr)
 	}
+	before := time.Now()
+	out, stderr, code = runSyntheticKDEDesktopCLI(t, m, "cursor", "--compositor", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("JSON cursor response code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	var observation input.PointerObservation
+	if err := json.Unmarshal([]byte(out), &observation); err != nil {
+		t.Fatal(err)
+	}
+	wantSpace := input.CoordinateSpaceInfo{Kind: input.CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1}
+	if observation.X != -120 || observation.Y != 540 || observation.Provider != "kwin" ||
+		observation.CoordinateSpace != wantSpace || observation.ObservedAt.Before(before) || observation.ObservedAt.After(time.Now()) {
+		t.Fatalf("unexpected cursor observation: %+v", observation)
+	}
 	m.cursorErr = errors.New("synthetic compositor read denied")
-	out, stderr, code = runSyntheticKDEDesktopCLI(t, m, "cursor", "--compositor")
-	if code == 0 || !strings.Contains(stderr, "synthetic compositor read denied") {
-		t.Fatalf("cursor failure code=%d out=%q stderr=%q", code, out, stderr)
+	for _, flags := range [][]string{{"--compositor"}, {"--compositor", "--json"}} {
+		out, stderr, code = runSyntheticKDEDesktopCLI(t, m, append([]string{"cursor"}, flags...)...)
+		if code == 0 || out != "" || !strings.Contains(stderr, "synthetic compositor read denied") {
+			t.Fatalf("cursor failure for %v code=%d out=%q stderr=%q", flags, code, out, stderr)
+		}
 	}
 }
 
