@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/shmutil"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
@@ -1651,6 +1652,11 @@ func wlrFakeCompositorWithCopySignal(conn *net.UnixConn, frameOutcome string, co
 			if err := writeExtTestEvent(conn, frameID, 2, wlUint32Payload(0, 0, 0)); err != nil {
 				return err
 			}
+			if frameOutcome == "add output after ready" {
+				if err := writeExtTestEvent(conn, registryID, 0, wlrGlobalPayload(44, "wl_output", 4)); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		_ = sawCopy
@@ -1690,6 +1696,10 @@ func TestWlrScreencopySyntheticProtocolCaptureAndErrors(t *testing.T) {
 			h, err := b.GrabFullHash(context.Background())
 			return nil, h, err
 		}},
+		{name: "whole desktop changes before publication", outcome: "add output after ready", op: func(b *WlrScreencopyBackend) (image.Image, uint32, error) {
+			h, err := b.GrabFullHash(contextutil.WithScreenWholeDesktop(context.Background()))
+			return nil, h, err
+		}, wantErr: true, wantErrText: "desktop outputs changed during capture", wantNoHash: true},
 		{name: "region hash", op: func(b *WlrScreencopyBackend) (image.Image, uint32, error) {
 			h, err := b.GrabRegionHash(context.Background(), image.Rect(0, 0, 1, 1))
 			return nil, h, err

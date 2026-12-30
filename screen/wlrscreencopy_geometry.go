@@ -83,8 +83,10 @@ func (b *WlrScreencopyBackend) prepareOutputGeometry(ctx context.Context, conn *
 	if err := conn.RoundTripContext(ctx); err != nil {
 		return 0, fmt.Errorf("screen/wlr: read output geometry: %w", err)
 	}
-	if singleOutput && len(g.outputs) != 1 {
-		return 0, fmt.Errorf("screen/wlr: whole-desktop capture requires exactly one output: %w", capability.ErrUnsupported)
+	if singleOutput {
+		if err := g.requireSingleOutput(); err != nil {
+			return 0, err
+		}
 	}
 	if _, selected := g.outputs[g.selected]; !selected {
 		return 0, fmt.Errorf("screen/wlr: selected output is no longer present: %w: %w", find.ErrUnverifiedCaptureGeometry, capability.ErrUnsupported)
@@ -93,6 +95,26 @@ func (b *WlrScreencopyBackend) prepareOutputGeometry(ctx context.Context, conn *
 		return 0, fmt.Errorf("screen/wlr: no authoritative xdg-output geometry: %w: %w", find.ErrUnverifiedCaptureGeometry, capability.ErrUnsupported)
 	}
 	return g.version, nil
+}
+
+func (g *wlrDesktopGeometry) requireSingleOutput() error {
+	if len(g.outputs) != 1 {
+		return fmt.Errorf("screen/wlr: whole-desktop capture requires exactly one output: %w", capability.ErrUnsupported)
+	}
+	return nil
+}
+
+func (g *wlrDesktopGeometry) observeSingleOutput(ctx context.Context, conn *wl.Context) error {
+	if err := conn.RoundTripContext(ctx); err != nil {
+		return fmt.Errorf("screen/wlr: read desktop outputs: %w", err)
+	}
+	if err := g.requireSingleOutput(); err != nil {
+		return err
+	}
+	if _, live := g.outputs[g.selected]; !live {
+		return fmt.Errorf("screen/wlr: selected output is no longer present: %w: %w", find.ErrUnverifiedCaptureGeometry, capability.ErrUnsupported)
+	}
+	return nil
 }
 
 type wlrCaptureGeometry struct {

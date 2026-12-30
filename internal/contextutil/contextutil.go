@@ -512,6 +512,18 @@ func ScreenResolutionStartup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(screenResolutionStartupKey{}) == true
 }
 
+type screenWholeDesktopKey struct{}
+
+// WithScreenWholeDesktop identifies a command requesting every output.
+func WithScreenWholeDesktop(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), screenWholeDesktopKey{}, true)
+}
+
+// ScreenWholeDesktop reports whether a partial desktop result must be refused.
+func ScreenWholeDesktop(ctx context.Context) bool {
+	return Default(ctx).Value(screenWholeDesktopKey{}) == true
+}
+
 type screenPointsStartupKey struct{}
 
 // WithScreenPointsStartup identifies a CLI session scoped to checked point sampling.

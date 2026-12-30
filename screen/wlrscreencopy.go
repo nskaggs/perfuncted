@@ -460,6 +460,14 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 		captureProxy, captureDesktop := b.output, &b.desktop
 		region := image.Rectangle{}
 		verifyDesktop := geometry != nil && geometry.region.Empty()
+		requireWholeDesktop := geometry == nil && contextutil.ScreenWholeDesktop(ctx)
+		var outputInventory uint64
+		if requireWholeDesktop {
+			if err := b.desktop.observeSingleOutput(operationCtx, wlctx); err != nil {
+				return err
+			}
+			outputInventory = b.desktop.outputInventory
+		}
 		if geometry != nil && !verifyDesktop {
 			var err error
 			region, geometryVersion, err = b.prepareCaptureRegion(operationCtx, wlctx, geometry.region)
@@ -641,6 +649,14 @@ func (b *WlrScreencopyBackend) captureOutput(ctx context.Context, geometry *wlrC
 		}
 		if failed {
 			return fmt.Errorf("screen/wlr: compositor signalled frame failed after copy")
+		}
+		if requireWholeDesktop {
+			if err := wlctx.RoundTripContext(operationCtx); err != nil {
+				return fmt.Errorf("screen/wlr: verify desktop outputs: %w", err)
+			}
+			if outputInventory != b.desktop.outputInventory {
+				return fmt.Errorf("screen/wlr: desktop outputs changed during capture: %w", find.ErrUnverifiedCaptureGeometry)
+			}
 		}
 		if !region.Empty() || verifyDesktop {
 			if err := wlctx.RoundTripContext(operationCtx); err != nil {
@@ -1000,6 +1016,9 @@ func (b *WlrScreencopyBackend) ResolutionWithContext(ctx context.Context) (int, 
 	if b.closed.Load() {
 		return 0, 0, errWlrClosed
 	}
+	if contextutil.ScreenWholeDesktop(ctx) {
+		return b.desktopResolution(ctx)
+	}
 	if err := b.ctxMu.lockContext(ctx, b.done); err != nil {
 		return 0, 0, err
 	}
@@ -1022,6 +1041,28 @@ func (b *WlrScreencopyBackend) ResolutionWithContext(ctx context.Context) (int, 
 	}
 	bounds := img.Bounds()
 	return bounds.Dx(), bounds.Dy(), nil
+}
+
+func (b *WlrScreencopyBackend) desktopResolution(ctx context.Context) (int, int, error) {
+	var width, height int
+	err := b.withWlrContextContext(ctx, func(conn *wl.Context, operationCtx context.Context) error {
+		if err := b.desktop.observeSingleOutput(operationCtx, conn); err != nil {
+			return err
+		}
+		width, height = b.pW, b.pH
+		return nil
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	if width > 0 && height > 0 {
+		return width, height, nil
+	}
+	img, err := b.Grab(ctx, image.Rectangle{})
+	if err != nil {
+		return 0, 0, err
+	}
+	return img.Bounds().Dx(), img.Bounds().Dy(), nil
 }
 
 // Close releases the wlr-screencopy connection and cached resources.

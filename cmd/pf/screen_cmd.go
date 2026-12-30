@@ -138,6 +138,7 @@ func writeX11ScreenHash(ctx context.Context, out io.Writer, display, region stri
 }
 
 func writeScreenResolution(ctx context.Context, openPF sessionOpener, out io.Writer) error {
+	ctx = contextutil.WithScreenWholeDesktop(ctx)
 	pf, err := openPF(contextutil.WithScreenResolutionStartup(ctx))
 	if err != nil {
 		return err
@@ -432,6 +433,9 @@ func screenCmd(
 		Short: "Print the CRC32 pixel hash of the desktop, a window, or a PNG",
 		Long: `Print the CRC32 pixel hash of the whole desktop by default.
 
+On Sway with multiple outputs, use --rect within one output or hash a named output.
+  pf screen latest --name OUTPUT --once --png - | pf screen hash --image -
+
 Use --image FILE to hash a saved PNG without desktop access, or --image -
 to read one complete PNG from stdin. With --image, --rect selects image pixels.
 
@@ -458,6 +462,9 @@ in one window, use the same --id with pf screen hash and pf wait change.`,
 				return writePNGHash(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), checksumImage, r)
 			}
 			ctx := contextutil.WithScreenHashStartup(cmd.Context(), r)
+			if r.Empty() {
+				ctx = contextutil.WithScreenWholeDesktop(ctx)
+			}
 			pf, err := openPF(ctx)
 			if err != nil {
 				return err
@@ -495,6 +502,7 @@ Output format:
 With --changes --json, emit metadata-only NDJSON.
 Whole-desktop changes require backend-attested desktop coordinates; otherwise
 use --rect or a window selector. --active selects once when the watch starts.
+On Sway with multiple outputs, use --rect within one output or select a window.
 Window capture uses the visible desktop crop.
 The initial frame and resyncs have no base frame; unchanged samples are silent.
 Dirty rectangles are desktop bounds, capped at 256 before full-frame resync.
@@ -551,6 +559,9 @@ Runs until --duration expires or Ctrl+C.`,
 				return nil
 			}
 			if !hasWindow {
+				if r.Empty() {
+					ctx = contextutil.WithScreenWholeDesktop(ctx)
+				}
 				switch {
 				case !watchChanges:
 					ctx = contextutil.WithScreenHashWaitStartup(ctx, r)
@@ -692,6 +703,7 @@ Runs until --duration expires or Ctrl+C.`,
 	resolution := &cobra.Command{
 		Use:   "resolution",
 		Short: "Print the screen resolution",
+		Long:  "Print the desktop raster dimensions. On Sway with multiple outputs, use pf output list to see each output's resolution.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return writeScreenResolution(cmd.Context(), openResolution, cmd.OutOrStdout())
@@ -861,6 +873,7 @@ may appear. Minimized, clipped, or geometry-unknown targets are rejected.
 For one Sway monitor, use pf screen latest --focused-output --once --png monitor.png
 or select a specific monitor with --name instead of --focused-output.
 On Sway, --rect uses logical desktop coordinates and must fit within one output.
+Whole-desktop screenshots require one output on Sway.
 
 With a window selector, --background requests target-only pixels. On X11
 this requires an already-redirected Composite pixmap. On KDE Wayland it
@@ -995,6 +1008,9 @@ func writeRegionScreenshot(ctx context.Context, cmd *cobra.Command, pf *perfunct
 }
 
 func captureRegionPNG(ctx context.Context, pf *perfuncted.Session, rect image.Rectangle, out string, stdout io.Writer) error {
+	if rect.Empty() {
+		ctx = contextutil.WithScreenWholeDesktop(ctx)
+	}
 	bundle := pf.Screen().WithContext(ctx)
 	if out != "-" {
 		return bundle.CaptureRegion(rect, out) //nolint:contextcheck // The screen bundle already carries ctx.
@@ -1098,7 +1114,8 @@ func pixelsCmd(openPF sessionOpener) *cobra.Command {
 		Long: `Prints the colour of each requested point in order from a bounding capture.
 On Sway, points on different outputs are sampled separately in logical
 desktop coordinates. Use --json for machine parsing. With --all, write
-packed 8-bit RGBA with premultiplied alpha to stdout.`,
+packed 8-bit RGBA with premultiplied alpha to stdout. On Sway with multiple
+outputs, use --points or capture a named output with pf screen latest.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			hasPoints := cmd.Flags().Changed("points")
 			if all == hasPoints || (cmd.Flags().Changed("all") && hasPoints) {
@@ -1174,7 +1191,7 @@ func writeAllPixels(cmd *cobra.Command, openPF sessionOpener) error {
 	if err := refuseBinaryTerminal(cmd.OutOrStdout()); err != nil {
 		return err
 	}
-	ctx := contextutil.WithScreenGrabStartup(cmd.Context(), image.Rectangle{})
+	ctx := contextutil.WithScreenGrabStartup(contextutil.WithScreenWholeDesktop(cmd.Context()), image.Rectangle{})
 	pf, err := openPF(ctx)
 	if err != nil {
 		return err

@@ -139,6 +139,31 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 		cmd.Stdin = strings.NewReader(script)
 		return cmd.Output()
 	}
+	// An image-only request must not succeed with just one monitor's pixels
+	// when the command promised the whole desktop.
+	fullPath := filepath.Join(t.TempDir(), "existing.png")
+	original := []byte("existing file")
+	if err := os.WriteFile(fullPath, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"screenshot", "--out", "-"},
+		{"screenshot", "--out", fullPath},
+		{"screen", "hash"},
+		{"screen", "pixels", "--all"},
+		{"screen", "resolution"},
+		{"screen", "watch", "--json", "--duration", "1s"},
+		{"screen", "watch", "--changes", "--json", "--duration", "1s"},
+	} {
+		out, err := screenshot(args, "")
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || len(out) != 0 || !bytes.Contains(exit.Stderr, []byte("whole-desktop capture requires exactly one output")) {
+			t.Fatalf("%v returned %d stdout bytes, error %v and exit %+v", args, len(out), err, exit)
+		}
+	}
+	if saved, err := os.ReadFile(fullPath); err != nil || !bytes.Equal(saved, original) {
+		t.Fatalf("refused capture changed the existing destination: %q, %v", saved, err)
+	}
 	const secondary = "390,22,410,42"
 	for _, args := range [][]string{{"screenshot", "--rect", secondary, "--out", "-"}, {"run", "-"}} {
 		output, err := screenshot(args, "screenshot --rect "+secondary+" --out -\n")
