@@ -40,6 +40,9 @@ func (s *screenState) CaptureWindow(ctx context.Context, target *windowState) (s
 	if after.Visibility == "hidden" {
 		return screen.WindowCapture{}, fmt.Errorf("perfuncted: window %q became hidden during capture: %w", target.id.native, ErrWindowGeometryChanged)
 	}
+	if after.KWinShowingDesktop {
+		return screen.WindowCapture{}, fmt.Errorf("perfuncted: KDE Show Desktop became active during capture of window %q: %w", target.id.native, ErrWindowGeometryChanged)
+	}
 	if err := validateWindowCaptureImage(capture); err != nil {
 		return screen.WindowCapture{}, err
 	}
@@ -97,6 +100,9 @@ func (s *screenState) visibleWindowCaptureRegion(ctx context.Context, target *wi
 	}
 	if before.Visibility == "hidden" {
 		return window.Info{}, image.Rectangle{}, fmt.Errorf("perfuncted: hidden window %q has no visible screen crop: %w", target.id.native, ErrUnsupported)
+	}
+	if before.KWinShowingDesktop {
+		return window.Info{}, image.Rectangle{}, fmt.Errorf("perfuncted: KDE Show Desktop is active; exit it before capturing the visible crop of window %q: %w", target.id.native, ErrUnsupported)
 	}
 	rect, err := windowCaptureRect(before)
 	return before, rect, err

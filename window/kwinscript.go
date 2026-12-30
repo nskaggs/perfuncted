@@ -915,6 +915,16 @@ func (k *KWinScriptManager) windowSnapshot(ctx context.Context, activeOnly bool,
 	if err != nil {
 		return nil, err
 	}
+	if activateID != "" {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// Return the action's own focus observation without a second IPC.
+		for i := range infos {
+			infos[i].KWinOwner = owner
+		}
+		return infos, nil
+	}
 	if err := k.completeWindowSnapshot(ctx, owner, infos); err != nil {
 		return nil, err
 	}
@@ -922,11 +932,11 @@ func (k *KWinScriptManager) windowSnapshot(ctx context.Context, activeOnly bool,
 }
 
 func (k *KWinScriptManager) completeWindowSnapshot(ctx context.Context, owner string, infos []Info) error {
-	var checked, showDesktopOff bool
+	var checked, showDesktopOff, showingDesktop bool
 	for i := range infos {
 		info := &infos[i]
 		info.KWinOwner = owner
-		if info.Visibility != "visible" {
+		if info.Visibility == "hidden" {
 			continue
 		}
 		if !checked {
@@ -937,7 +947,9 @@ func (k *KWinScriptManager) completeWindowSnapshot(ctx context.Context, owner st
 			cancel()
 			// The global mode does not identify which windows it hides.
 			showDesktopOff = err == nil && state.Value() == false
+			showingDesktop = err == nil && state.Value() == true
 		}
+		info.KWinShowingDesktop = showingDesktop
 		if !showDesktopOff {
 			info.Visibility = ""
 		}

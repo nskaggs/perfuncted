@@ -106,6 +106,8 @@ type Info struct {
 	Tiled bool
 	// KWinOwner is the unique D-Bus owner that supplied this snapshot.
 	KWinOwner string `json:"-"`
+	// KWinShowingDesktop reports an observed active Show Desktop mode.
+	KWinShowingDesktop bool `json:"-"`
 	// KWinFrameCaptureEligible reports that KWin confirmed a mapped,
 	// current-desktop window with integral logical frame geometry.
 	KWinFrameCaptureEligible bool `json:"-"`

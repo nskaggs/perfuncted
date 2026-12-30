@@ -494,10 +494,26 @@ func TestKWinSnapshotShowDesktop(t *testing.T) {
 				}
 			}
 			infos, err := manager.List(context.Background())
-			if err != nil || len(infos) != 2 || infos[0].Visibility != tc.want || infos[1].Visibility != "hidden" {
+			if err != nil || len(infos) != 2 || infos[0].Visibility != tc.want || infos[1].Visibility != "hidden" ||
+				infos[0].KWinShowingDesktop != (tc.state == true) {
 				t.Fatalf("visibility = %+v, %v", infos, err)
 			}
 		})
+	}
+}
+
+func TestKWinExactActivationDoesNotQueryShowDesktop(t *testing.T) {
+	manager, service := newSyntheticKWinManager(t)
+	methods := map[string]any{"Get": func(iface, name string) (dbus.Variant, *dbus.Error) {
+		t.Errorf("activation queried %s.%s after dispatch", iface, name)
+		return dbus.MakeVariant(true), nil
+	}}
+	if err := service.conn.ExportMethodTable(methods, "/KWin", "org.freedesktop.DBus.Properties"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := manager.ActivateWindowByID(t.Context(), "7")
+	if err != nil || info.NativeID != "7" || !info.Active || info.KWinOwner == "" {
+		t.Fatalf("activation observation = %+v, %v", info, err)
 	}
 }
 
