@@ -744,6 +744,77 @@ func TestWaylandSetLateCancellationReapsForegroundOwner(t *testing.T) {
 	}
 }
 
+func TestWaylandTemporaryClipboardOwnerOutlivesSetDeadlineUntilReleased(t *testing.T) {
+	original := executil.CommandContext
+	t.Cleanup(func() { executil.CommandContext = original })
+	var owner *exec.Cmd
+	executil.CommandContext = func(_ context.Context, name string, _ ...string) *exec.Cmd {
+		if name == "wl-copy" {
+			owner = exec.Command("sleep", "30")
+			return owner
+		}
+		return exec.Command("sh", "-c", "printf 'temporary-selection'")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	var release func()
+	ctx = contextutil.WithClipboardOwnerRelease(ctx, func(stop func()) { release = stop })
+	cb := &extCmdClipboard{setCmd: []string{"wl-copy", "--foreground"}, getCmd: []string{"wl-paste"}}
+	if err := cb.Set(ctx, "temporary-selection"); err != nil {
+		t.Fatal(err)
+	}
+	if release == nil {
+		t.Fatal("temporary owner was not assigned to its caller")
+	}
+	defer release()
+	if group, err := syscall.Getpgid(owner.Process.Pid); err != nil || group != owner.Process.Pid {
+		t.Fatalf("owner shares the caller's process group: group=%d err=%v", group, err)
+	}
+	<-ctx.Done()
+	if err := owner.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatalf("clipboard owner exited before independent cleanup: %v", err)
+	}
+	release()
+	if err := owner.Process.Signal(syscall.Signal(0)); !errors.Is(err, os.ErrProcessDone) {
+		t.Fatalf("clipboard owner remained after release: %v", err)
+	}
+}
+
+func TestWaylandTemporaryClipboardOwnerIsHandedOffBeforeReadinessFailure(t *testing.T) {
+	original := executil.CommandContext
+	t.Cleanup(func() { executil.CommandContext = original })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var owner *exec.Cmd
+	var release func()
+	executil.CommandContext = func(_ context.Context, name string, _ ...string) *exec.Cmd {
+		if name == "wl-copy" {
+			owner = exec.Command("sleep", "30")
+			return owner
+		}
+		if release == nil {
+			t.Error("clipboard readiness began before the caller could arrange cleanup")
+		}
+		cancel()
+		return exec.Command("sh", "-c", "printf 'temporary-selection'")
+	}
+	ctx = contextutil.WithClipboardOwnerRelease(ctx, func(stop func()) { release = stop })
+	cb := &extCmdClipboard{setCmd: []string{"wl-copy", "--foreground"}, getCmd: []string{"wl-paste"}}
+	if err := cb.Set(ctx, "temporary-selection"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled readiness: %v", err)
+	}
+	if release == nil {
+		t.Fatal("temporary owner was not assigned to its caller")
+	}
+	if err := owner.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Errorf("clipboard owner exited before independent cleanup: %v", err)
+	}
+	release()
+	if err := owner.Process.Signal(syscall.Signal(0)); !errors.Is(err, os.ErrProcessDone) {
+		t.Fatalf("clipboard owner remained after release: %v", err)
+	}
+}
+
 // An absent reader cannot establish that the compositor serves the selection.
 // Readiness is a positive protocol observation, not merely absence of failure.
 func TestWaylandReadinessRefusesMissingReader(t *testing.T) {

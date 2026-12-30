@@ -171,13 +171,13 @@ func TestClipboardlessChooserStopsOnFocusLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := typeChooserPath(t.Context(), pf, target, "/example.txt", true); !errors.Is(err, perfuncted.ErrWindowFocusUnverified) {
+	if err := typeChooserPath(t.Context(), pf, target, "/example.txt", true, false); !errors.Is(err, perfuncted.ErrWindowFocusUnverified) {
 		t.Fatalf("focus loss: %v", err)
 	}
 	if len(in.Calls) != 2 {
 		t.Fatalf("sent input after focus loss: %v", in.Calls)
 	}
-	if err := typeChooserPath(t.Context(), pf, target, "/line\nbreak", true); err == nil || len(in.Calls) != 2 {
+	if err := typeChooserPath(t.Context(), pf, target, "/line\nbreak", true, false); err == nil || len(in.Calls) != 2 {
 		t.Fatalf("control character accepted: %v %v", err, in.Calls)
 	}
 }

@@ -238,10 +238,19 @@ func isolated(t *testing.T) {
 		if err := os.WriteFile(path, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
-		log := start(t, "env", "QT_QPA_PLATFORM=wayland", "kdialog", "--title", "PFChooser", "--getopenfilename", dir+"/")
-		cli("window", "wait", "title~=PFChooser", "--active")
-		cli("input", "select-file", "--active", path)
-		wait(t, "selected filename", func() bool { return slices.Contains(strings.Split(read(log), "\n"), path) })
+		for _, mode := range []struct {
+			title string
+			flags []string
+		}{
+			{title: "PFChooserLocation"},
+			{title: "PFChooserFocused", flags: []string{"--focused-field"}},
+		} {
+			log := start(t, "env", "QT_QPA_PLATFORM=wayland", "kdialog", "--title", mode.title, "--getopenfilename", dir+"/")
+			cli("window", "wait", "title~="+mode.title, "--active")
+			args := append([]string{"input", "select-file", "--active", path}, mode.flags...)
+			cli(args...)
+			wait(t, mode.title+" selected filename", func() bool { return slices.Contains(strings.Split(read(log), "\n"), path) })
+		}
 	}
 	a := launch(target, "100", "33cc66")
 	b := launch(decoy, "640", "cc3366")

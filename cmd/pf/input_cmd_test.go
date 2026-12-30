@@ -1672,12 +1672,15 @@ func TestGuardedFileChooserDoesNotDispatchToAnotherWindow(t *testing.T) {
 		wantCalls       int
 		wantError       bool
 		wantClipboard   string
+		focusedField    bool
 	}{
-		{"focus stolen before paste", "{ctrl+l}", []window.Info{inactive}, false, 1, true, "prior"},
-		{"identity changed before paste", "{ctrl+l}", []window.Info{replaced}, false, 1, true, "prior"},
-		{"first enter closes dialog", "{enter}", nil, false, 3, false, "prior"},
-		{"focus stolen after first enter", "{enter}", []window.Info{inactive}, false, 3, true, "prior"},
-		{"clipboard changed before paste", "{ctrl+l}", nil, true, 1, true, "new owner"},
+		{"focus stolen before paste", "{ctrl+l}", []window.Info{inactive}, false, 1, true, "prior", false},
+		{"identity changed before paste", "{ctrl+l}", []window.Info{replaced}, false, 1, true, "prior", false},
+		{"first enter closes dialog", "{enter}", nil, false, 3, false, "prior", false},
+		{"focus stolen after first enter", "{enter}", []window.Info{inactive}, false, 3, true, "prior", false},
+		{"clipboard changed before paste", "{ctrl+l}", nil, true, 1, true, "new owner", false},
+		{"focused filename field", "{enter}", nil, false, 3, false, "prior", true},
+		{"focus stolen after selecting field text", "{ctrl+a}", []window.Info{inactive}, false, 1, true, "prior", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1696,7 +1699,13 @@ func TestGuardedFileChooserDoesNotDispatchToAnotherWindow(t *testing.T) {
 			}
 			opener := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, mgr, clipboard), nil }
 			cmd := inputCmd(opener, nil, nil, nil, opener)
-			cmd.SetArgs([]string{"input", "select-file", "--id", "chooser", file})
+			args := []string{"input", "select-file", "--id", "chooser", file}
+			first := "type:{ctrl+l}"
+			if tc.focusedField {
+				args = append(args, "--focused-field")
+				first = "type:{ctrl+a}"
+			}
+			cmd.SetArgs(args)
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
 			cmd.SilenceErrors = true
@@ -1704,6 +1713,9 @@ func TestGuardedFileChooserDoesNotDispatchToAnotherWindow(t *testing.T) {
 			err := cmd.ExecuteContext(context.Background())
 			if (err != nil) != tc.wantError || len(in.Calls) != tc.wantCalls || clipboard.Text != tc.wantClipboard || len(mgr.Activated) != 1 {
 				t.Fatalf("error=%v calls=%v clipboard=%q activations=%v", err, in.Calls, clipboard.Text, mgr.Activated)
+			}
+			if in.Calls[0] != first {
+				t.Fatalf("first picker action = %q, want %q", in.Calls[0], first)
 			}
 		})
 	}
@@ -1744,6 +1756,96 @@ func TestFileChooserCapturesClipboardAfterFinalFocusObservation(t *testing.T) {
 	}
 	if cb.Text != "new clipboard before staging" {
 		t.Fatalf("restored stale clipboard: %q", cb.Text)
+	}
+}
+
+func TestFocusedFileChooserRejectsAmbiguousPathBeforeOpening(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a\\b.txt", "ab.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, stderr, exit := captureRunIO(t, []string{"input", "select-file", "--active", "--focused-field", filepath.Join(dir, "a\\b.txt")}, func(*cliConfig) sessionOpener {
+		return func(context.Context) (*perfuncted.Session, error) {
+			t.Fatal("opened session for a path the chooser could interpret as another existing file")
+			return nil, nil
+		}
+	})
+	if exit == 0 || out != "" || !strings.Contains(stderr, "backslashes") {
+		t.Fatalf("unsafe filename result: code=%d out=%q stderr=%q", exit, out, stderr)
+	}
+}
+
+type scopedChooserClipboard struct {
+	*pftest.Clipboard
+	onRelease  func()
+	afterStage func() error
+}
+
+func (c *scopedChooserClipboard) Set(ctx context.Context, text string) error {
+	if err := c.Clipboard.Set(ctx, text); err != nil {
+		return err
+	}
+	if register := contextutil.ClipboardOwnerRelease(ctx); register != nil {
+		register(c.onRelease)
+		if c.afterStage != nil {
+			return c.afterStage()
+		}
+	}
+	return nil
+}
+
+func TestFileChooserRestoresClipboardWhenReadinessIsCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cb := &scopedChooserClipboard{Clipboard: &pftest.Clipboard{Text: "prior clipboard"}}
+	cb.afterStage = func() error {
+		cancel()
+		return ctx.Err()
+	}
+	var releasedText string
+	cb.onRelease = func() { releasedText = cb.Text }
+	info := window.Info{NativeID: "chooser", Title: "File Upload", AppID: "chooser", PID: 55, Active: true}
+	in := &pftest.Inputter{}
+	session := pftest.New(nil, in, &pftest.Manager{Lists: [][]window.Info{{info}}}, cb)
+	defer session.Close()
+	target, err := resolveUniqueWindowID(ctx, session.Windows(), "chooser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := selectFileGuarded(ctx, session, target, "/fixture.txt", true, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("guarded file selection after readiness cancellation: %v", err)
+	}
+	if releasedText != "prior clipboard" || len(in.Calls) != 0 {
+		t.Fatalf("release saw %q, calls=%v", releasedText, in.Calls)
+	}
+}
+
+func TestFileChooserRestoresClipboardBeforeReleasingOwnerOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cb := &scopedChooserClipboard{Clipboard: &pftest.Clipboard{Text: "prior clipboard"}}
+	var releasedText string
+	cb.onRelease = func() { releasedText = cb.Text }
+	info := window.Info{NativeID: "chooser", Title: "File Upload", AppID: "chooser", PID: 55, Active: true}
+	manager := &pftest.Manager{Lists: [][]window.Info{{info}}}
+	in := &chooserObservingInput{Inputter: &pftest.Inputter{}, after: func(sequence string) {
+		if sequence == "{ctrl+v}" {
+			cancel()
+		}
+	}}
+	session := pftest.New(nil, in, manager, cb)
+	defer session.Close()
+	target, err := resolveUniqueWindowID(ctx, session.Windows(), "chooser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := selectFileGuarded(ctx, session, target, "/fixture.txt", true, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("guarded file selection after cancellation: %v", err)
+	}
+	if releasedText != "prior clipboard" || !slices.Equal(in.Calls, []string{"type:{ctrl+a}", "type:{ctrl+v}"}) {
+		t.Fatalf("release saw %q, calls=%v", releasedText, in.Calls)
 	}
 }
 

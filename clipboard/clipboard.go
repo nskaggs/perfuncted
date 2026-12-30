@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -554,12 +555,20 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("clipboard set: %w", err)
 	}
-	if c.reuseWaylandOwner && c.nativeOwnerExecutable != "" && c.observerSocketInfo != nil && validClipboardText(text) {
+	registerRelease := contextutil.ClipboardOwnerRelease(ctx)
+	// A temporary selection uses the foreground helper we can stop after
+	// restoring the previous selection, even when the CLI is interrupted.
+	useNativeOwner := registerRelease == nil && c.nativeOwnerExecutable != ""
+	if useNativeOwner && c.reuseWaylandOwner && c.observerSocketInfo != nil && validClipboardText(text) {
 		if handled, err := c.setWithReusableWaylandOwner(ctx, text); handled {
 			return err
 		}
 	}
 	prepared := c.prepared.Swap(nil)
+	if registerRelease != nil && prepared != nil {
+		prepared.stop()
+		prepared = nil
+	}
 	if prepared != nil {
 		select {
 		case <-prepared.done:
@@ -580,7 +589,7 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 	var input *os.File
 	var err error
 	if prepared == nil {
-		if c.nativeOwnerExecutable != "" {
+		if useNativeOwner {
 			input, err = nativeWaylandInput(text)
 		} else {
 			input, err = waylandInput(text)
@@ -611,9 +620,9 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 	var process *os.Process
 	var done <-chan struct{}
 	var ownerReady *os.File
-	retained := false
+	retained, handedOff := false, false
 	defer func() {
-		if !retained {
+		if !retained && !handedOff {
 			stopClipboardOwner(process, done)
 		}
 	}()
@@ -627,7 +636,7 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 			case <-readyCtx.Done():
 			}
 		}()
-	} else if mime == waylandClipboardUTF8 && c.nativeOwnerExecutable != "" {
+	} else if mime == waylandClipboardUTF8 && useNativeOwner {
 		// Prepare the owner while the observer binds. The owner waits for
 		// permission to publish so the observer cannot miss the update.
 		process, done, ownerReady = c.startNativeWaylandOwner(input, readyCancel, "")
@@ -650,6 +659,12 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 		external, done, err = c.startWaylandOwner(ctx, input, readyCancel, mime)
 		if external != nil {
 			process = external.Process
+			if registerRelease != nil {
+				// Publication can precede readiness. Let the caller restore
+				// a published selection even when readiness is interrupted.
+				handedOff = true
+				registerRelease(func() { stopClipboardOwner(process, done) })
+			}
 		}
 	}
 	if input != nil {
@@ -697,6 +712,10 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 		return fmt.Errorf("clipboard set: owner readiness: %w", readyErr)
 	}
 
+	if handedOff {
+		retained = true
+		return nil
+	}
 	// The owner must remain alive long enough for readers to consume the
 	// selection, but its lifetime is bounded independently from the caller's
 	// readiness operation. A session deadline still caps this duration.
@@ -920,6 +939,11 @@ func (c *extCmdClipboard) startWaylandOwner(ctx context.Context, input *os.File,
 		args = append(append([]string(nil), args...), "--type", mime)
 	}
 	cmd := executil.CommandContext(context.WithoutCancel(ctx), c.setCmd[0], args...)
+	if contextutil.ClipboardOwnerRelease(ctx) != nil {
+		// A terminal interrupt can reach the CLI's whole process group.
+		// Keep this owner available for cleanup while the CLI is alive.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	}
 	cmd.Env = c.helperEnvironment()
 	cmd.Stdin = input
 	// The foreground owner can outlive the caller. Discard its diagnostics

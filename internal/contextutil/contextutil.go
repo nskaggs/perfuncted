@@ -359,8 +359,20 @@ func StandalonePointerAction(ctx context.Context) bool {
 }
 
 type clipboardOwnerExecutableKey struct{}
+type clipboardOwnerReleaseKey struct{}
 type clipboardSetStartupKey struct{}
 type clipboardOwnerReuseKey struct{}
+
+// WithClipboardOwnerRelease assigns a successful temporary Wayland owner to
+// the caller. The caller must release it after clipboard cleanup.
+func WithClipboardOwnerRelease(ctx context.Context, register func(release func())) context.Context {
+	return context.WithValue(Default(ctx), clipboardOwnerReleaseKey{}, register)
+}
+
+func ClipboardOwnerRelease(ctx context.Context) func(func()) {
+	register, _ := Default(ctx).Value(clipboardOwnerReleaseKey{}).(func(func()))
+	return register
+}
 
 // WithClipboardOwnerReuse keeps a native Wayland publisher available across
 // the sequential clipboard operations of one script.

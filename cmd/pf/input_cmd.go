@@ -822,7 +822,7 @@ A covering window can receive the click.`,
 	decimalIntVar(mouseup.Flags(), &muy, "y", 0, "y coordinate (optional)")
 	decimalIntVar(mouseup.Flags(), &muButton, "button", 1, "button number")
 
-	var confirmFile bool
+	var confirmFile, focusedField bool
 	selectFile := &cobra.Command{Use: "select-file <file>", Short: "Select a local file in an existing native file picker", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		selection, resolve, err := canonicalWindowActionSelector(cmd)
 		if err != nil {
@@ -841,6 +841,9 @@ A covering window can receive the click.`,
 		filePath, err := chooserPath(args[0])
 		if err != nil {
 			return fmt.Errorf("file chooser path: %w", err)
+		}
+		if focusedField && (strings.ContainsAny(filePath, "\\\"") || strings.IndexFunc(filePath, unicode.IsControl) >= 0 || !utf8.ValidString(filePath)) {
+			return errors.New("focused filename field cannot safely select a path with quotes, backslashes, control characters or invalid UTF-8")
 		}
 		if openInputDialog == nil {
 			return fmt.Errorf("select-file requires window and clipboard capabilities")
@@ -876,9 +879,9 @@ A covering window can receive the click.`,
 			return waitErr
 		}
 		if typePath {
-			err = typeChooserPath(cmd.Context(), pf, target, filePath, confirmFile)
+			err = typeChooserPath(cmd.Context(), pf, target, filePath, confirmFile, focusedField)
 		} else {
-			err = selectFileGuarded(cmd.Context(), pf, target, filePath, confirmFile)
+			err = selectFileGuarded(cmd.Context(), pf, target, filePath, confirmFile, focusedField)
 		}
 		if err != nil {
 			return err
@@ -888,6 +891,7 @@ A covering window can receive the click.`,
 	selectFile.Long = selectFile.Short + ". The wlroots virtual keyboard and X11 without clipboard tools type the path directly. Other configurations paste the path and try to restore clipboard text. Images and other formats may be lost."
 	addCanonicalWindowActionFlags(selectFile)
 	selectFile.Flags().BoolVar(&confirmFile, "confirm", true, "send a second Enter if the chooser stays open. The first Enter may accept the file even with --confirm=false")
+	selectFile.Flags().BoolVar(&focusedField, "focused-field", false, "replace text in the already focused filename field (for example, Name in KDE) without opening the location bar")
 	advanced.AddCommand(selectFile, keydown, keyup, mousedown, mouseup, x11OutputGestureCmd(openPF), inputSessionCmd(openPF))
 
 	cmd.AddCommand(move, click, drag, location, scrollCmd(openPointer, cfg))
@@ -1610,7 +1614,7 @@ func chooserPath(path string) (string, error) {
 }
 
 //nolint:contextcheck // The input bundle is bound to ctx for the entire interaction.
-func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, path string, confirm bool) error {
+func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, path string, confirm, focusedField bool) error {
 	if strings.IndexFunc(path, unicode.IsControl) >= 0 {
 		return errors.New("file chooser cannot type a path containing control characters")
 	}
@@ -1618,11 +1622,13 @@ func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfun
 	if err := checkChooserFocus(ctx, target); err != nil {
 		return err
 	}
-	if err := in.SendKeys("{ctrl+l}"); err != nil {
-		return err
-	}
-	if err := settledChooserFocus(ctx, target, chooserSettleDelay); err != nil {
-		return err
+	if !focusedField {
+		if err := in.SendKeys("{ctrl+l}"); err != nil {
+			return err
+		}
+		if err := settledChooserFocus(ctx, target, chooserSettleDelay); err != nil {
+			return err
+		}
 	}
 	if err := in.SendKeys("{ctrl+a}"); err != nil {
 		return err
@@ -1659,21 +1665,33 @@ func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfun
 
 // selectFileGuarded never refocuses a chooser after initial activation. A
 // successful final observation confirms disappearance, not acceptance of a file.
-func selectFileGuarded(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, path string, confirm bool) (result error) {
+func selectFileGuarded(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, path string, confirm, focusedField bool) (result error) {
 	if err := checkChooserFocus(ctx, target); err != nil {
 		return err
 	}
 	previous, err := pf.Clipboard().WithContext(ctx).Get() //nolint:contextcheck // Scoped context.
 	if err != nil {
-		return err
+		return fmt.Errorf("read previous clipboard: %w", err)
 	}
+	// Keep the temporary owner through verification and independent cleanup.
 	// Cleanup also covers uncertain staging failures; never restore if a
 	// newer clipboard value has been observed. Clipboard has no atomic CAS.
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	defer func() { result = errors.Join(result, restoreChooserClipboard(ctx, pf, path, previous)) }()
-	if err := pf.Clipboard().WithContext(ctx).Set(path); err != nil { //nolint:contextcheck // Scoped context.
+	stage := contextutil.WithClipboardOwnerRelease(ctx, func(stop func()) { release = stop })
+	if err := pf.Clipboard().WithContext(stage).Set(path); err != nil { //nolint:contextcheck // Scoped context.
 		return err
 	}
-	for _, sequence := range []string{"{ctrl+l}", "{ctrl+v}"} {
+	prepare := "{ctrl+l}"
+	if focusedField {
+		prepare = "{ctrl+a}"
+	}
+	for _, sequence := range []string{prepare, "{ctrl+v}"} {
 		if sequence == "{ctrl+v}" {
 			current, err := pf.Clipboard().WithContext(ctx).Get() //nolint:contextcheck // Scoped context.
 			if err != nil {
