@@ -71,6 +71,32 @@ func TestSwayPointBatchRejectsReplacedOutputWithSameLayout(t *testing.T) {
 	}
 }
 
+func TestSwayDesktopCompositeRejectsReplacedOutput(t *testing.T) {
+	left := swayCaptureOutput{Name: "left", Scale: 1, Active: true}
+	left.Rect.Width, left.Rect.Height = 100, 100
+	right := left
+	right.Name, right.Rect.X = "right", 100
+	layout := []swayCaptureOutput{left, right}
+	target := swayLayoutTarget{layout: layout, outputVersion: 2}
+	frames := 0
+	capture := func(_ context.Context, geometry *wlrCaptureGeometry) (Capture, error) {
+		frames++
+		geometry.swayLayout, geometry.outputVersion = layout, 2
+		if frames == 2 {
+			geometry.outputVersion = 4
+		}
+		if _, err := geometry.selectSwayOutput(); err != nil {
+			return Capture{}, err
+		}
+		geometry.generation = 1
+		return Capture{Image: image.NewRGBA(image.Rect(0, 0, 100, 100))}, nil
+	}
+	frame, err := composeSwayDesktop(t.Context(), target, capture)
+	if frames != 2 || frame.Image != nil || !errors.Is(err, find.ErrUnverifiedCaptureGeometry) {
+		t.Fatalf("replaced output yielded %+v, %v after %d frame attempts", frame, err, frames)
+	}
+}
+
 func TestSwayFlippedQuarterTurnsOrientScreenshotPixels(t *testing.T) {
 	frame := make([]byte, 3*2*4)
 	for i := range 6 {

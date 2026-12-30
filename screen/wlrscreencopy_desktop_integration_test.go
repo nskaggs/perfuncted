@@ -97,8 +97,8 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 	}
 	info := func(wantLimit bool) {
 		t.Helper()
-		const limit = "Whole-desktop capture requires exactly one output."
-		const hint = "On Sway, use pf output list to select a region within one output."
+		const limit = "exactly one output."
+		const hint = "Use pf output list to select a region within one output."
 		cmd := exec.CommandContext(ctx, binary, "info", "--json")
 		cmd.Env = session.Env()
 		raw, err := cmd.Output()
@@ -118,7 +118,8 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 			}
 			want := wantLimit && result.Available && (result.Name == "wlr-screencopy" || result.Name == "ext-image-copy-capture")
 			wantHint := want && result.Name == "wlr-screencopy"
-			if strings.Contains(result.Limitation, limit) != want || strings.Contains(result.Limitation, hint) != wantHint {
+			if strings.Contains(result.Limitation, limit) != want || strings.Contains(result.Limitation, hint) != wantHint ||
+				strings.Contains(result.Limitation, "screenshots can combine") != wantHint {
 				t.Fatalf("screen diagnostic want limit=%t, probe %+v", want, result)
 			}
 		}
@@ -370,6 +371,66 @@ func TestWlrDesktopCaptureUsesScaledOutputGeometry(t *testing.T) {
 	checkCompactMatch(image.Rect(390, 22, 410, 42), image.Rect(408, 22, 428, 42))
 	sway("output HEADLESS-2 scale 1.25 transform flipped-90")
 	checkCompactMatch(image.Rect(391, 23, 411, 42), image.Rect(405, 31, 428, 52))
+	sway("output HEADLESS-2 mode 896x640 scale 2 transform normal pos 378 12")
+	checkSwayDesktopComposite(t, screenshot, fullPath, left[0], right)
+	sway("output HEADLESS-2 pos 380 12")
+	output, err = screenshot([]string{"screenshot", "--out", "-"}, "")
+	if !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("rectangular Sway layout")) || len(output) != 0 {
+		t.Fatalf("layout with a gap emitted %d bytes: %v", len(output), err)
+	}
 	sway("output HEADLESS-2 disable")
 	info(false)
+}
+
+func checkSwayDesktopComposite(t *testing.T, screenshot func([]string, string) ([]byte, error), path string, left, right color.RGBA) {
+	t.Helper()
+	metadata := filepath.Join(t.TempDir(), "composite.json")
+	checkPNG := func(data []byte) {
+		t.Helper()
+		img, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if img.Bounds().Size() != image.Pt(1792, 640) || color.RGBAModel.Convert(img.At(20, 16)) != left ||
+			color.RGBAModel.Convert(img.At(920, 20)) != right {
+			t.Fatalf("composite bounds %v, left %v, right %v", img.Bounds(), img.At(20, 16), img.At(920, 20))
+		}
+	}
+	if _, err := screenshot([]string{"screenshot", "--out", path, "--metadata", metadata}, ""); err != nil {
+		t.Fatal(err)
+	}
+	var mapping screen.CaptureProvenance
+	raw, err := os.ReadFile(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &mapping); err != nil {
+		t.Fatal(err)
+	}
+	point, err := mapping.PixelPoint(image.Pt(390, 22))
+	if err != nil || point != image.Pt(920, 20) || mapping.DesktopRect != image.Rect(-70, 12, 826, 332) ||
+		mapping.SessionID == "" || mapping.OutputID != "" || mapping.CoordinateSpace != "wayland-logical" {
+		t.Fatalf("composite mapping %+v, right-output point %v, %v", mapping, point, err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkPNG(saved)
+	for _, args := range [][]string{{"screenshot", "--out", "-"}, {"run", "-"}} {
+		data, err := screenshot(args, "screenshot --out -\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkPNG(data)
+	}
+	watch, err := screenshot([]string{"screen", "watch", "--changes", "--json", "--duration", "300ms"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first screen.ChangeFrame
+	if err := json.NewDecoder(bytes.NewReader(watch)).Decode(&first); err != nil ||
+		!first.FullFrame || first.ScreenRect != mapping.DesktopRect || first.ImageBounds != mapping.PixelBounds {
+		t.Fatalf("desktop watch returned %+v, %v", first, err)
+	}
 }

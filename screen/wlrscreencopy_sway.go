@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/swayipc"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
@@ -26,6 +29,7 @@ import (
 
 var errNoSwayMapping = errors.New("screen/wlr: no Sway IPC output mapping")
 var errSwayRegionCoverage = fmt.Errorf("no single active output covers the region: %w", find.ErrUnverifiedCaptureGeometry)
+var errSwayDesktopLayout = fmt.Errorf("screen/wlr: whole-desktop capture requires exactly one output or a rectangular Sway layout with a shared integer scale: %w", capability.ErrUnsupported)
 
 // Typical output snapshots fit in this buffer. Larger replies keep the same
 // protocol limit and use an exact-size buffer without growing the pool.
@@ -206,33 +210,126 @@ func selectSwayCaptureOutput(outputs []swayCaptureOutput, region image.Rectangle
 	return selected, nil
 }
 
-type swayPointCapture struct {
+type swayLayoutTarget struct {
 	output        swayCaptureOutput
 	layout        []swayCaptureOutput
 	outputVersion uint64
 }
 
 func (g *wlrCaptureGeometry) selectSwayOutput() (swayCaptureOutput, error) {
-	if g.pointBatch == nil {
+	if g.layoutTarget == nil {
 		return selectSwayCaptureOutput(g.swayLayout, g.requested)
 	}
-	batch := g.pointBatch
-	if err := batch.checkLayout(g.swayLayout, g.outputVersion); err != nil {
+	target := g.layoutTarget
+	if err := target.checkLayout(g.swayLayout, g.outputVersion); err != nil {
 		return swayCaptureOutput{}, err
 	}
-	if !g.requested.In(batch.output.desktopRect()) {
-		return swayCaptureOutput{}, fmt.Errorf("screen/wlr: point batch exceeds selected output: %w", find.ErrUnverifiedCaptureGeometry)
+	if !g.requested.In(target.output.desktopRect()) {
+		return swayCaptureOutput{}, fmt.Errorf("screen/wlr: capture region exceeds selected Sway output: %w", find.ErrUnverifiedCaptureGeometry)
 	}
 	// Individual points already have unique coverage. Overlap elsewhere in
 	// this batch's rectangle does not make the requested samples ambiguous.
-	return batch.output, nil
+	return target.output, nil
 }
 
-func (s swayPointCapture) checkLayout(layout []swayCaptureOutput, outputVersion uint64) error {
+func (s swayLayoutTarget) checkLayout(layout []swayCaptureOutput, outputVersion uint64) error {
 	if s.outputVersion != outputVersion || !slices.Equal(s.layout, layout) {
-		return fmt.Errorf("screen/wlr: Sway layout changed during point sampling: %w", find.ErrUnverifiedCaptureGeometry)
+		return fmt.Errorf("screen/wlr: Sway layout changed during capture: %w", find.ErrUnverifiedCaptureGeometry)
 	}
 	return nil
+}
+
+func (b *WlrScreencopyBackend) captureSwayDesktop(ctx context.Context) (Capture, error) {
+	ctx = contextutil.Default(ctx)
+	var target swayLayoutTarget
+	err := b.withWlrContextContext(ctx, func(conn *wl.Context, operationCtx context.Context) error {
+		socket := b.swayCaptureSocket(conn)
+		if socket == "" {
+			return errWlrSingleOutput
+		}
+		if err := conn.RoundTripContext(operationCtx); err != nil {
+			return err
+		}
+		var err error
+		target.layout, err = readSwayOutputs(operationCtx, conn, socket)
+		target.outputVersion = b.desktop.outputInventory
+		return err
+	})
+	if err != nil {
+		return Capture{}, err
+	}
+	return composeSwayDesktop(ctx, target, b.captureMappedFrame)
+}
+
+// Each output contributes a separate frame. Placement is verified against
+// the same layout throughout the capture, without promising a common instant.
+func composeSwayDesktop(ctx context.Context, target swayLayoutTarget, capture func(context.Context, *wlrCaptureGeometry) (Capture, error)) (Capture, error) {
+	bounds, scale, err := swayDesktopBounds(target.layout)
+	if err != nil {
+		return Capture{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Capture{}, err
+	}
+	imageBounds := image.Rectangle{Max: bounds.Size().Mul(scale)}
+	composite := image.NewRGBA(imageBounds)
+	var generation uint64
+	for _, output := range target.layout {
+		target.output = output
+		geometry := wlrCaptureGeometry{provenance: true, requested: output.desktopRect(), layoutTarget: &target}
+		frame, err := capture(ctx, &geometry)
+		if err != nil {
+			return Capture{}, err
+		}
+		placement := output.desktopRect().Sub(bounds.Min)
+		destination := image.Rectangle{Min: placement.Min.Mul(scale), Max: placement.Max.Mul(scale)}
+		if frame.Image == nil || frame.Image.Bounds().Size() != destination.Size() || (generation != 0 && generation != geometry.generation) {
+			return Capture{}, fmt.Errorf("screen/wlr: Sway desktop changed between output frames: %w", find.ErrUnverifiedCaptureGeometry)
+		}
+		generation = geometry.generation
+		draw.Draw(composite, destination, frame.Image, frame.Image.Bounds().Min, draw.Src)
+	}
+	if err := ctx.Err(); err != nil {
+		return Capture{}, err
+	}
+	return captureWithProvenance(composite, CaptureProvenance{
+		DesktopRect: bounds, CoordinateSpace: "wayland-logical", SessionID: target.layout[0].SessionID,
+		Generation: generation, FrameID: captureFrameSequence.Add(1),
+		SourceDesktop: bounds, SourceFrame: imageBounds, SourcePixels: imageBounds,
+		SourceScaleX: float64(scale), SourceScaleY: float64(scale),
+	})
+}
+
+func swayDesktopBounds(layout []swayCaptureOutput) (image.Rectangle, int, error) {
+	if len(layout) < 2 {
+		return image.Rectangle{}, 0, errWlrSingleOutput
+	}
+	scale := layout[0].Scale
+	if scale < 1 || scale > maxCaptureAxis || scale != math.Trunc(scale) {
+		return image.Rectangle{}, 0, errSwayDesktopLayout
+	}
+	var bounds image.Rectangle
+	var area int64
+	for i, output := range layout {
+		rect := output.desktopRect()
+		if output.Scale != scale || !boundedRect(rect) {
+			return image.Rectangle{}, 0, errSwayDesktopLayout
+		}
+		for _, previous := range layout[:i] {
+			if rect.Overlaps(previous.desktopRect()) {
+				return image.Rectangle{}, 0, errSwayDesktopLayout
+			}
+		}
+		bounds = bounds.Union(rect)
+		if !boundedRect(bounds) || !validCaptureDimensions(uint64(bounds.Dx())*uint64(scale), uint64(bounds.Dy())*uint64(scale)) {
+			return image.Rectangle{}, 0, errSwayDesktopLayout
+		}
+		area += int64(rect.Dx()) * int64(rect.Dy())
+	}
+	if area != int64(bounds.Dx())*int64(bounds.Dy()) {
+		return image.Rectangle{}, 0, errSwayDesktopLayout
+	}
+	return bounds, int(scale), nil
 }
 
 func sampleSwayOutputPoints(ctx context.Context, rect image.Rectangle, points []image.Point, initial wlrCaptureGeometry,
@@ -273,7 +370,7 @@ func sampleSwayOutputPoints(ctx context.Context, rect image.Rectangle, points []
 		if batch == nil {
 			continue
 		}
-		geometry := wlrCaptureGeometry{pointBatch: &swayPointCapture{output: output, layout: layout, outputVersion: initial.outputVersion}}
+		geometry := wlrCaptureGeometry{layoutTarget: &swayLayoutTarget{output: output, layout: layout, outputVersion: initial.outputVersion}}
 		colors, err := sample(ctx, batch.bounds, batch.points, &geometry)
 		if err != nil {
 			return nil, err
@@ -399,8 +496,8 @@ func (b *WlrScreencopyBackend) finishSwayCapture(ctx context.Context, conn *wl.C
 	if err != nil {
 		return err
 	}
-	if geometry.pointBatch != nil {
-		if layoutErr := geometry.pointBatch.checkLayout(layout, b.desktop.outputInventory); layoutErr != nil {
+	if geometry.layoutTarget != nil {
+		if layoutErr := geometry.layoutTarget.checkLayout(layout, b.desktop.outputInventory); layoutErr != nil {
 			return layoutErr
 		}
 	}

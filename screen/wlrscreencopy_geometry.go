@@ -12,6 +12,8 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 )
 
+var errWlrSingleOutput = fmt.Errorf("screen/wlr: whole-desktop capture requires exactly one output: %w", capability.ErrUnsupported)
+
 // wlrDesktopGeometry is owned by the screencopy connection. Its xdg-output
 // object describes the same wl_output object used in CaptureOutput requests.
 type wlrDesktopGeometry struct {
@@ -99,7 +101,7 @@ func (b *WlrScreencopyBackend) prepareOutputGeometry(ctx context.Context, conn *
 
 func (g *wlrDesktopGeometry) requireSingleOutput() error {
 	if len(g.outputs) != 1 {
-		return fmt.Errorf("screen/wlr: whole-desktop capture requires exactly one output: %w", capability.ErrUnsupported)
+		return errWlrSingleOutput
 	}
 	return nil
 }
@@ -130,7 +132,7 @@ type wlrCaptureGeometry struct {
 	swayLayout     []swayCaptureOutput
 	generation     uint64
 	outputVersion  uint64
-	pointBatch     *swayPointCapture
+	layoutTarget   *swayLayoutTarget
 }
 
 func (g *wlrCaptureGeometry) verifiedPixelRegion(rect image.Rectangle, bi bufInfo) (image.Rectangle, uint32, error) {
@@ -234,11 +236,14 @@ func (g *wlrDesktopGeometry) captureRectangle(version uint64, buffer bufInfo, yI
 	return image.Rectangle{Min: g.position, Max: image.Pt(int(x), int(y))}, nil
 }
 
-// CaptureDesktop returns a single-output desktop capture with verified
-// logical coordinates. A single output image cannot represent a multi-output
-// desktop.
+// CaptureDesktop returns a verified capture of the full desktop. On Sway,
+// outputs with a shared integer scale and rectangular layout can be combined.
 func (b *WlrScreencopyBackend) CaptureDesktop(ctx context.Context) (Capture, error) {
-	return b.captureMappedOutput(ctx, true, image.Rectangle{})
+	frame, err := b.captureMappedOutput(ctx, true, image.Rectangle{})
+	if errors.Is(err, errWlrSingleOutput) {
+		return b.captureSwayDesktop(ctx)
+	}
+	return frame, err
 }
 
 // CaptureRegion captures a verified Sway output region. Other wlroots
@@ -296,20 +301,25 @@ func (b *WlrScreencopyBackend) GrabScanFrame(ctx context.Context, rect image.Rec
 }
 
 func (b *WlrScreencopyBackend) captureMappedOutput(ctx context.Context, singleOutput bool, rect image.Rectangle) (Capture, error) {
-	var result Capture
 	geometry := wlrCaptureGeometry{singleOutput: singleOutput, provenance: true, requested: rect, verifiedRegion: rect}
+	return b.captureMappedFrame(ctx, &geometry)
+}
+
+func (b *WlrScreencopyBackend) captureMappedFrame(ctx context.Context, geometry *wlrCaptureGeometry) (Capture, error) {
+	var result Capture
 	buffer := contextutil.ScreenWatchCaptureBuffer(ctx)
 	decode := func(pixels []byte, bi bufInfo) error {
 		var err error
 		result.Image, err = decodeSwayOutput(contextutil.Default(ctx), pixels, bi, geometry.swayOutput.Transform, buffer)
 		return err
 	}
-	if err := b.captureMappedPixels(ctx, &geometry, decode); err != nil {
+	if err := b.captureMappedPixels(ctx, geometry, decode); err != nil {
 		return Capture{}, err
 	}
 	result.ScreenRect = geometry.outputRect
 	if geometry.swaySocket != "" {
 		if !geometry.region.Empty() {
+			rect := geometry.requested
 			output := geometry.swayOutput
 			mapping := swayCaptureProvenance(output, geometry.generation, image.Rect(0, 0, int(output.CurrentMode.Width), int(output.CurrentMode.Height)))
 			mapping.DesktopRect = rect
@@ -324,7 +334,7 @@ func (b *WlrScreencopyBackend) captureMappedOutput(ctx context.Context, singleOu
 func (b *WlrScreencopyBackend) captureMappedPixels(ctx context.Context, geometry *wlrCaptureGeometry, use func([]byte, bufInfo) error) error {
 	err := b.captureOutput(ctx, geometry, use)
 	if errors.Is(err, errWlrRegionSize) {
-		*geometry = wlrCaptureGeometry{singleOutput: geometry.singleOutput, provenance: true, requested: geometry.requested}
+		*geometry = wlrCaptureGeometry{singleOutput: geometry.singleOutput, provenance: true, requested: geometry.requested, layoutTarget: geometry.layoutTarget}
 		return b.captureOutput(ctx, geometry, use)
 	}
 	return err

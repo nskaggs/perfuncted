@@ -882,7 +882,8 @@ use the desktop chooser with pf screen latest --portal window --once --png windo
 For one Sway monitor, use pf screen latest --focused-output --once --png monitor.png
 or select a specific monitor with --name instead of --focused-output.
 On Sway, --rect uses logical desktop coordinates and must fit within one output.
-Whole-desktop screenshots require one output on Sway.
+Whole-desktop Sway screenshots can combine outputs that form a rectangle and
+share one integer scale. Each output is captured separately.
 
 With a window selector, --background requests target-only pixels. On X11
 this requires an already-redirected Composite pixmap. On KDE Wayland it

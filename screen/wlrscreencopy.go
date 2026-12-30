@@ -271,7 +271,7 @@ func (b *WlrScreencopyBackend) withWlrContextContext(ctx context.Context, fn fun
 }
 
 func wlrCaptureSkipped(err error) bool {
-	return errors.Is(err, errNoSwayMapping) || errors.Is(err, errSwayRegionCoverage)
+	return errors.Is(err, errNoSwayMapping) || errors.Is(err, errSwayRegionCoverage) || errors.Is(err, errWlrSingleOutput)
 }
 
 // Diagnostics reports the serialization and connection health guarantees of
@@ -713,6 +713,10 @@ func (b *WlrScreencopyBackend) Grab(ctx context.Context, rect image.Rectangle) (
 		return nil
 	}
 	err := b.captureOutput(ctx, geometry, decode)
+	if errors.Is(err, errWlrSingleOutput) {
+		frame, captureErr := b.captureSwayDesktop(ctx)
+		return frame.Image, captureErr
+	}
 	if errors.Is(err, errWlrRegionFrame) {
 		geometry = nil
 		err = b.captureFrame(ctx, decode)
@@ -863,7 +867,7 @@ func (b *WlrScreencopyBackend) withVerifiedPixels(ctx context.Context, rect imag
 	if b == nil || rect.Empty() {
 		return fmt.Errorf("%w: empty Wlr capture region", find.ErrUnverifiedCaptureGeometry)
 	}
-	*geometry = wlrCaptureGeometry{provenance: true, requested: rect, verifiedRegion: rect, pointBatch: geometry.pointBatch}
+	*geometry = wlrCaptureGeometry{provenance: true, requested: rect, verifiedRegion: rect, layoutTarget: geometry.layoutTarget}
 	decode := func(pixels []byte, bi bufInfo) error {
 		if !geometry.region.Empty() {
 			return use(pixels, bi, image.Rect(0, 0, int(bi.width), int(bi.height)), geometry.regionScale)
@@ -883,7 +887,7 @@ func (b *WlrScreencopyBackend) withVerifiedPixels(ctx context.Context, rect imag
 	}
 	err := b.captureOutput(ctx, geometry, decode)
 	if errors.Is(err, errNoSwayMapping) {
-		if geometry.pointBatch != nil {
+		if geometry.layoutTarget != nil {
 			return fmt.Errorf("screen/wlr: Sway layout unavailable during point sampling: %w", find.ErrUnverifiedCaptureGeometry)
 		}
 		*geometry = wlrCaptureGeometry{verifiedRegion: rect}
@@ -892,7 +896,7 @@ func (b *WlrScreencopyBackend) withVerifiedPixels(ctx context.Context, rect imag
 	if errors.Is(err, errWlrRegionSize) {
 		// No regional pixels were read. Verify a fresh full frame under the
 		// same caller context on compositors that cannot provide this crop.
-		*geometry = wlrCaptureGeometry{provenance: geometry.provenance, requested: rect, pointBatch: geometry.pointBatch}
+		*geometry = wlrCaptureGeometry{provenance: geometry.provenance, requested: rect, layoutTarget: geometry.layoutTarget}
 		err = b.captureOutput(ctx, geometry, decode)
 	}
 	if errors.Is(err, errWlrRegionFrame) {
