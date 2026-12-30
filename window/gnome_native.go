@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"iter"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
@@ -129,22 +130,39 @@ func toWindowInfo(window gnomebridge.WindowInfo) Info {
 	if parsed, err := strconv.ParseUint(window.ID, 10, 64); err == nil {
 		id = parsed
 	}
-	return Info{
-		ID:         id,
-		NativeID:   window.ID,
-		Title:      window.Title,
-		AppID:      window.AppID,
-		Class:      window.Class,
-		PID:        window.PID,
-		X:          int(window.X),
-		Y:          int(window.Y),
-		W:          int(window.Width),
-		H:          int(window.Height),
-		Active:     window.Active,
-		Minimized:  window.Minimized,
-		Maximized:  window.Maximized,
-		Fullscreen: window.Fullscreen,
+	frame := observedGeometry(float64(window.X), float64(window.Y), float64(window.Width), float64(window.Height))
+	var units string
+	if frame.Available() {
+		units = "logical"
 	}
+	return Info{
+		CoordinateUnits: units,
+		FrameGeometry:   frame,
+		ID:              id,
+		NativeID:        window.ID,
+		Title:           window.Title,
+		AppID:           window.AppID,
+		Class:           window.Class,
+		PID:             window.PID,
+		X:               int(window.X),
+		Y:               int(window.Y),
+		W:               int(window.Width),
+		H:               int(window.Height),
+		Active:          window.Active,
+		Minimized:       window.Minimized,
+		Maximized:       window.Maximized,
+		Fullscreen:      window.Fullscreen,
+	}
+}
+
+func toWindowSnapshot(snapshot gnomebridge.WindowSnapshot) Info {
+	info := toWindowInfo(snapshot.Window)
+	info.ClientGeometry = observedGeometry(float64(snapshot.ClientX), float64(snapshot.ClientY),
+		float64(snapshot.ClientWidth), float64(snapshot.ClientHeight))
+	if info.ClientGeometry.Available() {
+		info.CoordinateUnits = "logical"
+	}
+	return info
 }
 
 func (m *GnomeNativeManager) checkBridge() error {
@@ -158,6 +176,17 @@ func (m *GnomeNativeManager) checkBridge() error {
 func (m *GnomeNativeManager) List(ctx context.Context) ([]Info, error) {
 	if err := m.checkBridge(); err != nil {
 		return nil, err
+	}
+	if m.bridge.HasCapability(gnomebridge.CapabilityWindowGeometry) {
+		snapshots, err := m.bridge.WindowSnapshots(ctx, "")
+		if err != nil {
+			return nil, err
+		}
+		out := make([]Info, 0, len(snapshots))
+		for _, snapshot := range snapshots {
+			out = append(out, toWindowSnapshot(snapshot))
+		}
+		return out, nil
 	}
 	windows, err := m.bridge.ListWindows(ctx)
 	if err != nil {
@@ -282,6 +311,19 @@ func (m *GnomeNativeManager) RestoreByID(ctx context.Context, id string) error {
 func (m *GnomeNativeManager) InfoByID(ctx context.Context, id string) (Info, error) {
 	if err := m.checkBridge(); err != nil {
 		return Info{}, err
+	}
+	if strings.TrimSpace(id) == "" {
+		return Info{}, ErrWindowNotFound
+	}
+	if m.bridge.HasCapability(gnomebridge.CapabilityWindowGeometry) {
+		snapshots, err := m.bridge.WindowSnapshots(ctx, id)
+		if errors.Is(err, gnomebridge.ErrObjectNotFound) {
+			return Info{}, ErrWindowNotFound
+		}
+		if err != nil {
+			return Info{}, err
+		}
+		return toWindowSnapshot(snapshots[0]), nil
 	}
 	window, err := m.bridge.GetWindow(ctx, id)
 	if errors.Is(err, gnomebridge.ErrObjectNotFound) {

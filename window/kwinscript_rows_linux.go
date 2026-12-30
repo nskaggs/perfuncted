@@ -21,7 +21,7 @@ type kwinSnapshotReader struct {
 
 var idleKWinSnapshotReader atomic.Pointer[kwinSnapshotReader]
 
-// Handle the scalar fields emitted by the script. Leave other representations
+// Handle the fields emitted by the script. Leave other representations
 // and errors to encoding/json, including its handling of names and nulls.
 func decodeKWinRows(data string, capacity int, dst []Info) ([]Info, error) {
 	if capacity < kwinInlineRows {
@@ -110,8 +110,15 @@ func (w *kwinWindowRow) readObject(data string) (string, bool) {
 		if !ok {
 			return "", false
 		}
-		value, rest := kwinScalar(trimKWinSpace(tail))
-		if len(rest) == 0 || !w.readField(trimKWinSpace(key), value) {
+		key = trimKWinSpace(key)
+		tail = trimKWinSpace(tail)
+		var value, rest string
+		if key == `"client_geometry"` {
+			value, rest = kwinClientTuple(tail)
+		} else {
+			value, rest = kwinScalar(tail)
+		}
+		if len(rest) == 0 || !w.readField(key, value) {
 			return "", false
 		}
 		switch rest[0] {
@@ -123,6 +130,26 @@ func (w *kwinWindowRow) readObject(data string) (string, bool) {
 			return "", false
 		}
 	}
+}
+
+func kwinClientTuple(s string) (string, string) {
+	end := strings.IndexByte(s, ']')
+	if end < 0 || s[0] != '[' {
+		return "", ""
+	}
+	return s[1:end], trimKWinSpace(s[end+1:])
+}
+
+func readKWinClientTuple(tuple string, dst *kwinClientGeometry) bool {
+	for i := range dst {
+		value, rest, more := strings.Cut(tuple, ",")
+		number, ok := kwinNumber(trimKWinSpace(value))
+		if !ok || more != (i < len(dst)-1) {
+			return false
+		}
+		dst[i], tuple = number, rest
+	}
+	return true
 }
 
 // kwinScalar separates a single value from its delimiter. The field
@@ -211,12 +238,16 @@ func (w *kwinWindowRow) readField(key, value string) bool {
 		w.PID, ok = kwinPID(value)
 	case `"x"`:
 		w.X, ok = kwinNumber(value)
+		w.observedX = ok
 	case `"y"`:
 		w.Y, ok = kwinNumber(value)
+		w.observedY = ok
 	case `"width"`:
 		w.Width, ok = kwinNumber(value)
 	case `"height"`:
 		w.Height, ok = kwinNumber(value)
+	case `"client_geometry"`:
+		ok = readKWinClientTuple(value, &w.Client)
 	case `"active"`:
 		w.Active, ok = kwinFlag(value)
 	case `"minimized"`:

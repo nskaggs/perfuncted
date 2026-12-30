@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"strconv"
 	"strings"
 
@@ -46,6 +47,33 @@ type DesktopInfo struct {
 	Current  bool   `json:"current"`
 }
 
+// Geometry is a desktop-global rectangle in the units reported by Info.
+// The zero value represents unavailable geometry.
+type Geometry struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+	W float64 `json:"w"`
+	H float64 `json:"h"`
+}
+
+// Available reports whether the rectangle has finite coordinates and positive dimensions.
+func (g Geometry) Available() bool {
+	return g.W > 0 && g.H > 0 && geometryFinite(g.X) && geometryFinite(g.Y) &&
+		geometryFinite(g.W) && geometryFinite(g.H)
+}
+
+func geometryFinite(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0)
+}
+
+func observedGeometry(x, y, w, h float64) Geometry {
+	g := Geometry{X: x, Y: y, W: w, H: h}
+	if !g.Available() {
+		return Geometry{}
+	}
+	return g
+}
+
 // Info describes a managed window.
 // Note: Geometry fields (X,Y,W,H) are best-effort. Wayland's foreign-toplevel
 // protocols do not always provide bounds; backends may leave them zero. Do not
@@ -65,7 +93,8 @@ type Info struct {
 	Backend string `json:",omitempty"`
 	// SessionID identifies the compositor instance that issued NativeID.
 	SessionID string `json:",omitempty"`
-	// CoordinateUnits describes the units of X, Y, W, and H, when known.
+	// CoordinateUnits describes the units of window geometry, when known.
+	// "logical" is compositor desktop units; "pixels" is X11 root pixels.
 	CoordinateUnits string `json:",omitempty"`
 	// Visibility is "visible" or "hidden" when reported by the window system.
 	Visibility string `json:",omitempty"`
@@ -81,6 +110,11 @@ type Info struct {
 	X, Y int
 	// W and H are best-effort window dimensions.
 	W, H int
+	// FrameGeometry includes compositor or window manager decorations.
+	FrameGeometry Geometry `json:",omitzero"`
+	// ClientGeometry is the area inside the compositor or window manager
+	// decorations. Client-drawn decorations can be inside this area.
+	ClientGeometry Geometry `json:",omitzero"`
 	// Runtime state gathered from the foreign-toplevel protocol.
 	// Active reports whether the window is focused.
 	Active bool

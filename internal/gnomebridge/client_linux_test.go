@@ -426,6 +426,12 @@ func (*syntheticGNOMEWindows) GetWindow(id string) (WindowInfo, *dbus.Error) {
 func (*syntheticGNOMEWindows) GetActiveWindow() (WindowInfo, *dbus.Error) {
 	return WindowInfo{ID: "7", Active: true}, nil
 }
+func (*syntheticGNOMEWindows) GetWindowSnapshots(string) ([]WindowSnapshot, *dbus.Error) {
+	return []WindowSnapshot{{
+		Window:  WindowInfo{ID: "7", Title: "Synthetic Editor", X: -10, Y: 20, Width: 800, Height: 600},
+		ClientX: -8, ClientY: 50, ClientWidth: 796, ClientHeight: 568,
+	}}, nil
+}
 func (*syntheticGNOMEWindows) Move(id string, x, y int32) *dbus.Error {
 	if id != "7" {
 		return dbus.NewError("io.github.nskaggs.perfuncted.Gnome1.Error.NotFound", []any{"synthetic missing window"})
@@ -553,6 +559,14 @@ func TestGNOMEBridgePrivateDBusNegotiationWindowsClipboardAndTypedErrors(t *test
 	win, err := client.GetWindow(ctx, "7")
 	if err != nil || win.ID != "7" || win.Width != 800 {
 		t.Fatalf("window lookup %+v %v", win, err)
+	}
+	snapshots, err := client.WindowSnapshots(ctx, "7")
+	if err != nil || len(snapshots) != 1 || snapshots[0].Window.Y != 20 ||
+		snapshots[0].ClientY != 50 || snapshots[0].ClientX != -8 || snapshots[0].ClientWidth != 796 {
+		t.Fatalf("paired window snapshot %+v %v", snapshots, err)
+	}
+	if _, err := client.WindowSnapshots(ctx, "other"); !errors.Is(err, ErrObjectNotFound) {
+		t.Fatalf("unexpected snapshot identity handling: %v", err)
 	}
 	active, err := client.GetActiveWindow(ctx)
 	if err != nil || active.ID != "7" || !active.Active {

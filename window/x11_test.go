@@ -189,6 +189,9 @@ func TestX11InfoDoesNotMatchFrameWithoutRootTranslation(t *testing.T) {
 		if exactX || exactY || info.MatchesFrameSize(300, 200) {
 			t.Fatalf("accepted unestablished root frame: %+v", info)
 		}
+		if info.FrameGeometry.Available() || info.ClientGeometry.Available() {
+			t.Fatalf("reported desktop bounds without root translation: %+v", info)
+		}
 	}
 }
 
@@ -218,6 +221,10 @@ func TestX11InfoRequiresValidDecoratedFrameExtentsForExactGeometry(t *testing.T)
 			}
 			if exactX != tc.exact || exactY != tc.exact || info.MatchesFrameSize(800, 600) != tc.exact {
 				t.Fatalf("unexpected frame evidence: %+v", info)
+			}
+			if info.FrameGeometry.Available() != tc.exact ||
+				info.ClientGeometry != (Geometry{X: 10, Y: 20, W: 800, H: 600}) {
+				t.Fatalf("unexpected frame or client bounds: %+v", info)
 			}
 		})
 	}

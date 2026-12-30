@@ -351,6 +351,19 @@ func (c *Client) GetActiveWindow(ctx context.Context) (WindowInfo, error) {
 	return window, nil
 }
 
+// WindowSnapshots returns paired frame and client observations. An empty ID
+// selects all visible windows. Callers must negotiate CapabilityWindowGeometry.
+func (c *Client) WindowSnapshots(ctx context.Context, id string) ([]WindowSnapshot, error) {
+	var snapshots []WindowSnapshot
+	if err := c.callWithArgsOut(ctx, WindowsInterface, "GetWindowSnapshots", []any{id}, &snapshots); err != nil {
+		return nil, fmt.Errorf("gnome bridge: window snapshots: %w", err)
+	}
+	if id != "" && (len(snapshots) != 1 || snapshots[0].Window.ID != id) {
+		return nil, fmt.Errorf("gnome bridge: get window %q: %w: mismatched response identity", id, ErrObjectNotFound)
+	}
+	return snapshots, nil
+}
+
 // SubscribeWindowEvents subscribes to lifecycle and focus signals from the
 // Windows interface. The returned cancel function is idempotent and must be
 // called when the subscriber is no longer needed.

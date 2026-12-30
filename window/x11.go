@@ -410,7 +410,10 @@ func windowDecorationEnabled(rep *xproto.GetPropertyReply, err error) bool {
 	return decorations != 0
 }
 
-type x11GeometryEvidence struct{ root, frame bool }
+type x11GeometryEvidence struct {
+	root, frame               bool
+	frameBounds, clientBounds Geometry
+}
 
 func (b *X11Backend) windowGeometryWithSource(win xproto.Window) (int, int, int, int, x11GeometryEvidence) {
 	return b.readWindowGeometry(win, b.conn.GetGeometry(xproto.Drawable(win)))
@@ -433,17 +436,26 @@ func (b *X11Backend) readWindowGeometryReplies(win xproto.Window, cookie x11.Get
 		return int(geo.X), int(geo.Y), int(geo.Width), int(geo.Height), x11GeometryEvidence{}
 	}
 
-	var left, right, top, bottom int
-	established := true
-	if readWindowHasDecoration(decoration) {
-		if extents == nil {
-			extents = b.requestWindowFrameExtents(win)
-		}
-		left, right, top, bottom, established = readWindowFrameExtents(extents, int(geo.Width), int(geo.Height))
+	decorated := readWindowHasDecoration(decoration)
+	if extents == nil && (decorated || trans.SameScreen) {
+		extents = b.requestWindowFrameExtents(win)
 	}
-	return int(trans.DstX) - left, int(trans.DstY) - top,
-		int(geo.Width) + left + right, int(geo.Height) + top + bottom,
-		x11GeometryEvidence{root: trans.SameScreen, frame: trans.SameScreen && established}
+	x, y, w, h := int(trans.DstX), int(trans.DstY), int(geo.Width), int(geo.Height)
+	evidence := x11GeometryEvidence{root: trans.SameScreen, frame: trans.SameScreen && !decorated}
+	if trans.SameScreen {
+		evidence.clientBounds = observedGeometry(float64(x), float64(y), float64(w), float64(h))
+	}
+	if extents != nil {
+		left, right, top, bottom, established := readWindowFrameExtents(extents, w, h)
+		if trans.SameScreen && established {
+			evidence.frameBounds = observedGeometry(float64(x-left), float64(y-top), float64(w+left+right), float64(h+top+bottom))
+		}
+		if decorated {
+			x, y, w, h = x-left, y-top, w+left+right, h+top+bottom
+			evidence.frame = trans.SameScreen && established
+		}
+	}
+	return x, y, w, h, evidence
 }
 
 // windowFrameExtents uses the same validated decoration evidence for geometry
@@ -1215,22 +1227,29 @@ func (b *X11Backend) readWindowInfo(id, activeWindow xproto.Window, request x11W
 	} else {
 		title = *knownTitle
 	}
+	var units string
+	if evidence.clientBounds.Available() {
+		units = "pixels"
+	}
 	return Info{
-		ID:         uint64(id),
-		NativeID:   strconv.FormatUint(uint64(id), 10),
-		Title:      title,
-		AppID:      appID,
-		Class:      class,
-		PID:        readWindowPID(request.pid),
-		X:          x,
-		Y:          y,
-		W:          w,
-		H:          h,
-		Minimized:  minimized,
-		Maximized:  maximized,
-		Fullscreen: fullscreen,
-		Active:     id == activeWindow,
-		Visibility: readX11WindowVisibility(request.attributes),
+		CoordinateUnits: units,
+		FrameGeometry:   evidence.frameBounds,
+		ClientGeometry:  evidence.clientBounds,
+		ID:              uint64(id),
+		NativeID:        strconv.FormatUint(uint64(id), 10),
+		Title:           title,
+		AppID:           appID,
+		Class:           class,
+		PID:             readWindowPID(request.pid),
+		X:               x,
+		Y:               y,
+		W:               w,
+		H:               h,
+		Minimized:       minimized,
+		Maximized:       maximized,
+		Fullscreen:      fullscreen,
+		Active:          id == activeWindow,
+		Visibility:      readX11WindowVisibility(request.attributes),
 
 		inexactFrameX:    request.geometry != nil && !evidence.frame,
 		inexactFrameY:    request.geometry != nil && !evidence.frame,

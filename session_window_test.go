@@ -22,6 +22,29 @@ type windowFullscreenFailureManager struct {
 	actionErr error
 }
 
+func TestWindowListInfoOmitsBothBoundsForMetadataOnly(t *testing.T) {
+	record := window.Info{
+		NativeID: "editor", Title: "Editor", X: 1, Y: 2, W: 30, H: 40,
+		FrameGeometry:  window.Geometry{X: 1, Y: 2, W: 30, H: 40},
+		ClientGeometry: window.Geometry{X: 2, Y: 8, W: 28, H: 33},
+	}
+	session := newSessionForTesting(nil, nil, newHandleWindowManager(record), nil, nil)
+	defer session.Close()
+	bundle := (&Session{core: session}).Windows().WithContext(t.Context())
+	snapshot := func(context.Context) ([]window.Info, error) { return []window.Info{record}, nil }
+	for _, read := range []func() ([]window.Info, error){
+		func() ([]window.Info, error) { return bundle.ListInfo(window.Match{}, false) },
+		func() ([]window.Info, error) { return bundle.refreshWindowList(snapshot, nil, false) },
+		func() ([]window.Info, error) { return bundle.refreshWindowList(snapshot, snapshot, false) },
+	} {
+		wins, err := read()
+		want := window.Info{NativeID: "editor", Title: "Editor"}
+		if err != nil || len(wins) != 1 || wins[0] != want {
+			t.Fatalf("metadata only: %+v, %v", wins, err)
+		}
+	}
+}
+
 func TestWindowListRefreshRejectsChangedKWinIdentity(t *testing.T) {
 	first := window.Info{NativeID: "first", PID: 101, KWinOwner: ":1.1"}
 	second := window.Info{NativeID: "second", PID: 102, KWinOwner: ":1.1"}

@@ -116,6 +116,17 @@ export class Windows {
         return visibleWindows().map(windowInfo);
     }
 
+    snapshots(id) {
+        const windows = id ? [findWindow(id)] : visibleWindows();
+        return windows.map(window => {
+            if (!window)
+                throw notFound(id);
+            const client = window.get_client_content_rect?.();
+            return [windowInfo(window), client?.x ?? 0, client?.y ?? 0,
+                client?.width ?? 0, client?.height ?? 0];
+        });
+    }
+
     get(id) {
         const window = findWindow(id);
         if (!window)

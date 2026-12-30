@@ -409,6 +409,43 @@ func TestKWinWindowParserAllowsOmittedGeometryAndExplicitZero(t *testing.T) {
 	}
 }
 
+func TestKWinWindowParserKeepsClientGeometryOptional(t *testing.T) {
+	for _, shape := range []string{`[-12.25,0,60,40]`, `[null,0,60,40]`, `[-12.25,0,60]`, `[-12.25,0,60,40,1]`} {
+		wire := `[{"id":"editor","x":-15.5,"y":-3,"width":64,"height":43,"client_geometry":` + shape + `}]`
+		for _, decode := range []func(string) ([]Info, error){parseKWinWindowList, func(data string) ([]Info, error) { return parseKWinJSON(data, nil) }} {
+			infos, err := decode(wire)
+			if err != nil || len(infos) != 1 {
+				t.Fatalf("decode %s: %v, %v", wire, infos, err)
+			}
+			want := Geometry{}
+			if shape == `[-12.25,0,60,40]` {
+				want = Geometry{X: -12.25, Y: 0, W: 60, H: 40}
+			}
+			got := infos[0]
+			if got.X != -15 || got.FrameGeometry.X != -15.5 || got.ClientGeometry != want {
+				t.Fatalf("decode %s: %+v, want client %+v", wire, got, want)
+			}
+		}
+	}
+}
+
+func TestKWinWindowParserRequiresObservedFrameOrigin(t *testing.T) {
+	for _, origin := range []string{"", `,"x":0`, `,"y":0`, `,"x":0,"y":0`} {
+		wire := `[{"id":"editor","width":60,"height":40` + origin + `}]`
+		for _, decode := range []func(string) ([]Info, error){parseKWinWindowList, func(data string) ([]Info, error) { return parseKWinJSON(data, nil) }} {
+			infos, err := decode(wire)
+			if err != nil || len(infos) != 1 {
+				t.Fatalf("decode %s: %v, %v", wire, infos, err)
+			}
+			got := infos[0]
+			if got.X != 0 || got.Y != 0 || got.W != 60 || got.H != 40 ||
+				got.FrameGeometry.Available() != (origin == `,"x":0,"y":0`) {
+				t.Fatalf("decode %s: %+v", wire, got)
+			}
+		}
+	}
+}
+
 // KWin's script explicitly serializes arrays, including [] when none exist.
 // JSON null has no corresponding successful compositor list response and must
 // not be silently treated as an empty desktop or window inventory.

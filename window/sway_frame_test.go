@@ -38,7 +38,7 @@ func TestSwayFrame(t *testing.T) {
 }
 
 func TestSwayFrameBothReadersAndReuse(t *testing.T) {
-	const decorated = `{"id":1,"type":"root","floating_nodes":[{"id":5,"type":"floating_con","name":"Editor","rect":{"x":-900,"y":-25,"width":900,"height":575},"deco_rect":{"x":100,"y":50,"width":900,"height":25}}]}`
+	const decorated = `{"id":1,"type":"root","floating_nodes":[{"id":5,"type":"floating_con","name":"Editor","rect":{"x":-900,"y":-25,"width":900,"height":575},"deco_rect":{"x":100,"y":50,"width":900,"height":25},"window_rect":{"x":2,"y":0,"width":896,"height":573}}]}`
 	const bare = `{"id":1,"type":"root","floating_nodes":[{"id":5,"type":"floating_con","name":"Editor","rect":{"x":-900,"y":-25,"width":900,"height":575}}]}`
 	var root, standard swayNode
 	if !readSwaySnapshot([]byte(decorated), &root) {
@@ -52,12 +52,32 @@ func TestSwayFrameBothReadersAndReuse(t *testing.T) {
 		if err != nil || w.X != -900 || w.Y != -50 || w.W != 900 || w.H != 600 {
 			t.Fatalf("decorated %+v: %v", w, err)
 		}
+		if w.FrameGeometry != (Geometry{X: -900, Y: -50, W: 900, H: 600}) ||
+			w.ClientGeometry != (Geometry{X: -898, Y: -25, W: 896, H: 573}) {
+			t.Fatalf("paired geometry %+v", w)
+		}
 		if err := decodeSwayTree([]byte(bare), tree); err != nil {
 			t.Fatal(err)
 		}
 		w, err = swayWindowInTree(t.Context(), tree, 5)
-		if err != nil || w.Y != -25 || w.H != 575 {
+		if err != nil || w.Y != -25 || w.H != 575 || w.ClientGeometry.Available() {
 			t.Fatalf("stale title bar %+v: %v", w, err)
 		}
+	}
+}
+
+func TestSwayTiledClientBoundsWithSharedDecoration(t *testing.T) {
+	node := swayNode{
+		Type: "con", Rect: swayRect{X: -1024, Y: 50, W: 1024, H: 718},
+		Decoration: swayRect{X: 0, Y: 25, W: 1024, H: 25},
+		WindowRect: swayRect{X: 3, Y: 0, W: 1018, H: 715},
+	}
+	got := node.windowInfo()
+	if got.FrameGeometry.Available() || got.ClientGeometry != (Geometry{X: -1021, Y: 50, W: 1018, H: 715}) {
+		t.Fatalf("shared decoration bounds %+v", got)
+	}
+	node.WindowRect.Y = 50
+	if got := node.windowInfo(); got.ClientGeometry.Available() {
+		t.Fatalf("ambiguous titlebar offset yielded client bounds %+v", got)
 	}
 }

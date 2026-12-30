@@ -58,7 +58,9 @@ func TestPerformanceX11InfoByIDReadsOnlyTargetMetadata(t *testing.T) {
 			id := strconv.FormatUint(uint64(tc.target), 10)
 			got, err := b.InfoByID(context.Background(), id)
 			if tc.found {
-				want := Info{ID: uint64(tc.target), NativeID: id, Title: "target", PID: 1, X: 10, Y: 20, W: 800, H: 600, Visibility: "visible"}
+				bounds := Geometry{X: 10, Y: 20, W: 800, H: 600}
+				want := Info{ID: uint64(tc.target), NativeID: id, Title: "target", PID: 1, X: 10, Y: 20, W: 800, H: 600,
+					Visibility: "visible", CoordinateUnits: "pixels", FrameGeometry: bounds, ClientGeometry: bounds}
 				if err != nil || got != want {
 					t.Fatalf("InfoByID(%s) = %+v, %v; want %+v", id, got, err, want)
 				}

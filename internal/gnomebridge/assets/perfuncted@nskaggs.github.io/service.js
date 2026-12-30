@@ -29,6 +29,7 @@ const WINDOWS_XML = `
 <node>
   <interface name="io.github.nskaggs.perfuncted.Gnome1.Windows">
     <method name="ListWindows"><arg name="windows" type="a(ssssiiiiibbbb)" direction="out"/></method>
+    <method name="GetWindowSnapshots"><arg name="id" type="s" direction="in"/><arg name="windows" type="a((ssssiiiiibbbb)iiii)" direction="out"/></method>
     <method name="GetWindow"><arg name="id" type="s" direction="in"/><arg name="window" type="(ssssiiiiibbbb)" direction="out"/></method>
     <method name="GetActiveWindow"><arg name="window" type="(ssssiiiiibbbb)" direction="out"/></method>
     <method name="Activate"><arg name="id" type="s" direction="in"/></method>
@@ -177,7 +178,7 @@ export class BridgeService {
     GetExtensionVersion() { return EXTENSION_VERSION; }
     GetShellVersion() { return Config.PACKAGE_VERSION ?? ''; }
     GetCapabilities() {
-        const capabilities = ['windows'];
+        const capabilities = ['windows', 'window-geometry'];
         if (this._screen)
             capabilities.push('screen');
         if (this._input && this._clipboard)
@@ -189,6 +190,7 @@ export class BridgeService {
     Ping() {}
 
     ListWindows() { return this._require(this._windows, 'windows').list(); }
+    GetWindowSnapshots(id) { return this._require(this._windows, 'windows').snapshots(id); }
     GetWindow(id) { return this._require(this._windows, 'windows').get(id); }
     GetActiveWindow() { return this._require(this._windows, 'windows').active(); }
     Activate(id) { this._require(this._windows, 'windows').activate(id); }

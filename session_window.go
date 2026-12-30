@@ -360,7 +360,7 @@ func (s WindowBundle) ListInfo(match window.Match, includeGeometry bool) ([]wind
 			return nil, err
 		}
 		if !includeGeometry {
-			info.X, info.Y, info.W, info.H = 0, 0, 0, 0
+			omitWindowGeometry(&info)
 		}
 		infos = append(infos, info)
 	}
@@ -426,7 +426,7 @@ func (s WindowBundle) refreshWindowList(discover, read func(context.Context) ([]
 	if read == nil {
 		if !includeGeometry {
 			for i := range discovered {
-				discovered[i].X, discovered[i].Y, discovered[i].W, discovered[i].H = 0, 0, 0, 0
+				omitWindowGeometry(&discovered[i])
 			}
 		}
 		return discovered, s.windowSnapshotError(ctx, "discover", nil)
@@ -458,7 +458,7 @@ func (s WindowBundle) reconcileWindowSnapshots(ctx context.Context, discovered, 
 			return nil, sessionwindow.ErrIdentityChanged
 		}
 		if !includeGeometry {
-			info.X, info.Y, info.W, info.H = 0, 0, 0, 0
+			omitWindowGeometry(&info)
 		}
 		discovered[i] = info
 	}
@@ -466,6 +466,11 @@ func (s WindowBundle) reconcileWindowSnapshots(ctx context.Context, discovered, 
 		return nil, err
 	}
 	return discovered, nil
+}
+
+func omitWindowGeometry(info *window.Info) {
+	info.X, info.Y, info.W, info.H = 0, 0, 0, 0
+	info.FrameGeometry, info.ClientGeometry = window.Geometry{}, window.Geometry{}
 }
 
 func (s WindowBundle) windowSnapshotError(ctx context.Context, operation string, readErr error) error {

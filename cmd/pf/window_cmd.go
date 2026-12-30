@@ -1167,14 +1167,30 @@ func writeWindowBounds(out io.Writer, left, top, right, bottom int) error {
 }
 
 func encodeWindowGeometry(out io.Writer, info window.Info) error {
-	var inline [256]byte
+	var inline [384]byte
 	line := strconv.AppendInt(append(inline[:0], `{"geometry":{"h":`...), int64(info.H), 10)
 	line = strconv.AppendInt(append(line, `,"w":`...), int64(info.W), 10)
 	line = strconv.AppendInt(append(line, `,"x":`...), int64(info.X), 10)
 	line = strconv.AppendInt(append(line, `,"y":`...), int64(info.Y), 10)
 	line = jsonutil.AppendString(append(line, `},"title":`...), info.Title)
+	line = appendWindowGeometry(append(line, `,"frameGeometry":`...), info.FrameGeometry)
+	line = appendWindowGeometry(append(line, `,"clientGeometry":`...), info.ClientGeometry)
+	if info.CoordinateUnits != "" {
+		line = jsonutil.AppendString(append(line, `,"coordinateUnits":`...), info.CoordinateUnits)
+	}
 	_, err := (completeCLIWriter{out}).Write(append(line, '}', '\n'))
 	return err
+}
+
+func appendWindowGeometry(dst []byte, bounds window.Geometry) []byte {
+	if !bounds.Available() {
+		return append(dst, "null"...)
+	}
+	dst = strconv.AppendFloat(append(dst, `{"x":`...), bounds.X, 'g', -1, 64)
+	dst = strconv.AppendFloat(append(dst, `,"y":`...), bounds.Y, 'g', -1, 64)
+	dst = strconv.AppendFloat(append(dst, `,"w":`...), bounds.W, 'g', -1, 64)
+	dst = strconv.AppendFloat(append(dst, `,"h":`...), bounds.H, 'g', -1, 64)
+	return append(dst, '}')
 }
 
 //nolint:gocyclo // Close verification has backend-specific admission and completion branches that share cleanup.

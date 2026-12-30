@@ -24,10 +24,11 @@ const (
 // Capability names are returned by Core.GetCapabilities and used to gate
 // calls made by each native adapter.
 const (
-	CapabilityWindows   = "windows"
-	CapabilityScreen    = "screen"
-	CapabilityInput     = "input"
-	CapabilityClipboard = "clipboard"
+	CapabilityWindows        = "windows"
+	CapabilityWindowGeometry = "window-geometry"
+	CapabilityScreen         = "screen"
+	CapabilityInput          = "input"
+	CapabilityClipboard      = "clipboard"
 )
 
 // WindowInfo is the D-Bus-native representation of window.Info. Keep the
@@ -46,6 +47,13 @@ type WindowInfo struct {
 	Minimized  bool
 	Maximized  bool
 	Fullscreen bool
+}
+
+// WindowSnapshot adds client bounds while keeping the original window and
+// event signatures available to older bridge and CLI versions.
+type WindowSnapshot struct {
+	Window                                      WindowInfo
+	ClientX, ClientY, ClientWidth, ClientHeight int32
 }
 
 // ScreenCapture describes the logical rectangle and physical PNG dimensions

@@ -486,7 +486,7 @@ func (k *KWinScriptManager) startScript(ctx context.Context, scripting dbus.BusO
 // startKWinScriptUnload transfers ownership of cancellation to the caller,
 // which waits for the asynchronous reply after removing local resources.
 func startKWinScriptUnload(ctx context.Context, scripting dbus.BusObject, plugin string, replies chan *dbus.Call) (*dbus.Call, context.CancelFunc) {
-	unloadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	unloadCtx, cancel := kwinUnloadContext(ctx)
 	return scripting.GoWithContext(unloadCtx, kwinScriptIface+".unloadScript", 0, replies, plugin), cancel
 }
 
@@ -496,12 +496,22 @@ func unloadKWinScript(ctx context.Context, scripting dbus.BusObject, plugin stri
 	if loadErr != nil && !errors.Is(loadErr, context.Canceled) && !errors.Is(loadErr, context.DeadlineExceeded) {
 		return nil
 	}
-	unloadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	unloadCtx, cancel := kwinUnloadContext(ctx)
 	defer cancel()
 	if err := scripting.CallWithContext(unloadCtx, kwinScriptIface+".unloadScript", 0, plugin).Err; err != nil {
 		return fmt.Errorf("window/kwinscript: unloadScript %s: %w", plugin, err)
 	}
 	return nil
+}
+
+type kwinUnloadBudgetKey struct{}
+
+func kwinUnloadContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	budget := 2 * time.Second
+	if limit, ok := ctx.Value(kwinUnloadBudgetKey{}).(time.Duration); ok {
+		budget = limit
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), budget)
 }
 
 func waitForKWinResult(ctx context.Context, recv *pfReceiver, scriptID int) (string, error) {
@@ -532,28 +542,74 @@ func kwinResultContext(ctx context.Context) (context.Context, context.CancelFunc
 }
 
 type kwinWindowRow struct {
-	ID                       string  `json:"id"`
-	Title                    string  `json:"title"`
-	AppID                    string  `json:"app_id"`
-	Class                    string  `json:"class"`
-	PID                      int32   `json:"pid"`
-	X                        float64 `json:"x"`
-	Y                        float64 `json:"y"`
-	Width                    float64 `json:"width"`
-	Height                   float64 `json:"height"`
-	Active                   bool    `json:"active"`
-	Minimized                bool    `json:"minimized"`
-	Maximized                bool    `json:"maximized"`
-	Fullscreen               bool    `json:"fullscreen"`
-	KeepAbove                bool    `json:"keep_above"`
-	KeepBelow                bool    `json:"keep_below"`
-	Shaded                   bool    `json:"shaded"`
-	Shadeable                bool    `json:"shadeable"`
-	OnAllDesktops            bool    `json:"on_all_desktops"`
-	DesktopIDs               string  `json:"desktop_ids"`
-	Tiled                    bool    `json:"tiled"`
-	Visibility               string  `json:"visibility"`
-	KWinFrameCaptureEligible bool    `json:"frame_capture_eligible"`
+	ID                       string             `json:"id"`
+	Title                    string             `json:"title"`
+	AppID                    string             `json:"app_id"`
+	Class                    string             `json:"class"`
+	PID                      int32              `json:"pid"`
+	X                        float64            `json:"x"`
+	Y                        float64            `json:"y"`
+	Width                    float64            `json:"width"`
+	Height                   float64            `json:"height"`
+	Client                   kwinClientGeometry `json:"client_geometry"`
+	Active                   bool               `json:"active"`
+	Minimized                bool               `json:"minimized"`
+	Maximized                bool               `json:"maximized"`
+	Fullscreen               bool               `json:"fullscreen"`
+	KeepAbove                bool               `json:"keep_above"`
+	KeepBelow                bool               `json:"keep_below"`
+	Shaded                   bool               `json:"shaded"`
+	Shadeable                bool               `json:"shadeable"`
+	OnAllDesktops            bool               `json:"on_all_desktops"`
+	DesktopIDs               string             `json:"desktop_ids"`
+	Tiled                    bool               `json:"tiled"`
+	Visibility               string             `json:"visibility"`
+	KWinFrameCaptureEligible bool               `json:"frame_capture_eligible"`
+	observedX, observedY     bool
+}
+
+func (row *kwinWindowRow) UnmarshalJSON(data []byte) error {
+	type fields kwinWindowRow
+	*row = kwinWindowRow{}
+	wire := struct {
+		*fields
+		X *float64 `json:"x"`
+		Y *float64 `json:"y"`
+	}{fields: (*fields)(row)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if wire.X != nil {
+		row.X, row.observedX = *wire.X, true
+	}
+	if wire.Y != nil {
+		row.Y, row.observedY = *wire.Y, true
+	}
+	return nil
+}
+
+func (row *kwinWindowRow) frameGeometry() Geometry {
+	if !row.observedX || !row.observedY {
+		return Geometry{}
+	}
+	return observedGeometry(row.X, row.Y, row.Width, row.Height)
+}
+
+type kwinClientGeometry [4]float64
+
+func (g *kwinClientGeometry) UnmarshalJSON(data []byte) error {
+	*g = kwinClientGeometry{}
+	var values []*float64
+	if json.Unmarshal(data, &values) == nil && len(values) == len(g) {
+		for i, value := range values {
+			if value == nil {
+				*g = kwinClientGeometry{}
+				break
+			}
+			g[i] = *value
+		}
+	}
+	return nil
 }
 
 func parseKWinWindowList(data string) ([]Info, error) {
@@ -682,27 +738,30 @@ func parseKWinWindowRow(row kwinWindowRow) (Info, error) {
 		return Info{}, fmt.Errorf("window/kwinscript: window %q has invalid visibility %q", row.ID, row.Visibility)
 	}
 	info := Info{
-		NativeID:      row.ID,
-		Title:         row.Title,
-		AppID:         row.AppID,
-		Class:         row.Class,
-		PID:           row.PID,
-		X:             x,
-		Y:             y,
-		W:             width,
-		H:             height,
-		Active:        row.Active,
-		Minimized:     row.Minimized,
-		Maximized:     row.Maximized,
-		Fullscreen:    row.Fullscreen,
-		KeepAbove:     row.KeepAbove,
-		KeepBelow:     row.KeepBelow,
-		Shaded:        row.Shaded,
-		Shadeable:     row.Shadeable,
-		OnAllDesktops: row.OnAllDesktops,
-		DesktopIDs:    row.DesktopIDs,
-		Tiled:         row.Tiled,
-		Visibility:    row.Visibility,
+		CoordinateUnits: "logical",
+		FrameGeometry:   row.frameGeometry(),
+		ClientGeometry:  observedGeometry(row.Client[0], row.Client[1], row.Client[2], row.Client[3]),
+		NativeID:        row.ID,
+		Title:           row.Title,
+		AppID:           row.AppID,
+		Class:           row.Class,
+		PID:             row.PID,
+		X:               x,
+		Y:               y,
+		W:               width,
+		H:               height,
+		Active:          row.Active,
+		Minimized:       row.Minimized,
+		Maximized:       row.Maximized,
+		Fullscreen:      row.Fullscreen,
+		KeepAbove:       row.KeepAbove,
+		KeepBelow:       row.KeepBelow,
+		Shaded:          row.Shaded,
+		Shadeable:       row.Shadeable,
+		OnAllDesktops:   row.OnAllDesktops,
+		DesktopIDs:      row.DesktopIDs,
+		Tiled:           row.Tiled,
+		Visibility:      row.Visibility,
 
 		inexactFrameX:    row.X != float64(x),
 		inexactFrameY:    row.Y != float64(y),
@@ -1073,9 +1132,13 @@ const kwinWindowVisibility = `
         }`
 
 const kwinWindowIdentity = `
+        var c = w.clientGeometry;
+        var client = c && [c.x, c.y, c.width, c.height];
+        if (client && !client.every(function (v) { return typeof v === "number" && isFinite(v); })) client = undefined;
         rows.push({id: id, title: String(w.caption || ''), app_id: String(w.resourceName || ''),
             class: String(w.resourceClass || ''), pid: Number(w.pid) || 0, active: active,
-            x: Number(g.x), y: Number(g.y), width: Number(g.width), height: Number(g.height)`
+            x: Number(g.x), y: Number(g.y), width: Number(g.width), height: Number(g.height),
+            client_geometry: client || undefined`
 
 const kwinWindowState = `,
             minimized: !!w.minimized || omitted, maximized: Number(w.maximizeMode) === 3 || omitted, fullscreen: !!w.fullScreen || omitted,
@@ -1706,8 +1769,8 @@ func (k *KWinScriptManager) GeometryByID(ctx context.Context, id string) (image.
 	return image.Rect(info.X, info.Y, info.X+info.W, info.Y+info.H), nil
 }
 
-// GeometryInfoByID reads an exact window's ID, caption, and frame bounds.
-// Fall back to scripting when the native interface cannot supply that snapshot.
+// GeometryInfoByID reads an exact window's caption and geometry. The native
+// interface supplies the legacy fields; scripting supplies the paired bounds.
 func (k *KWinScriptManager) GeometryInfoByID(ctx context.Context, id string) (Info, error) {
 	ctx = contextutil.Default(ctx)
 	if k != nil && k.conn != nil && len(id) == 38 && id[0] == '{' && id[37] == '}' {
@@ -1716,10 +1779,30 @@ func (k *KWinScriptManager) GeometryInfoByID(ctx context.Context, id string) (In
 			return Info{}, ctxErr
 		}
 		if handled && err == nil {
-			return info, nil
+			return k.enrichNativeGeometry(ctx, id, info)
 		}
 	}
 	return k.InfoByID(ctx, id)
+}
+
+func (k *KWinScriptManager) enrichNativeGeometry(ctx context.Context, id string, info Info) (Info, error) {
+	// Preserve room for cleanup and the native result when scripting stalls.
+	budget := 250 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/3)
+	}
+	if budget > 0 {
+		query, cancel := context.WithTimeout(context.WithValue(ctx, kwinUnloadBudgetKey{}, budget), budget)
+		snapshot, err := k.InfoByID(query, id)
+		cancel()
+		if err == nil && info.FrameGeometry.Available() && info.FrameGeometry == snapshot.FrameGeometry {
+			info.ClientGeometry = snapshot.ClientGeometry
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return Info{}, err
+	}
+	return info, nil
 }
 
 // GeometryMutationInfoByID obtains a stable identity for a checked geometry
@@ -1777,17 +1860,20 @@ func (k *KWinScriptManager) nativeGeometry(ctx context.Context, id string, requi
 		return Info{}, false, nil
 	}
 	var dimensions [4]int
+	var bounds [4]float64
 	var fractional [4]bool
 	for i, name := range [...]string{"x", "y", "width", "height"} {
 		switch value := fields[name].Value().(type) {
 		case int32:
 			dimensions[i] = int(value)
+			bounds[i] = float64(value)
 		case float64:
 			n, err := kwinGeometryInt(value, name)
 			if err != nil {
 				return Info{}, false, nil
 			}
 			dimensions[i] = n
+			bounds[i] = value
 			fractional[i] = value != float64(n)
 		default:
 			return Info{}, false, nil
@@ -1799,6 +1885,7 @@ func (k *KWinScriptManager) nativeGeometry(ctx context.Context, id string, requi
 	}
 	info := Info{
 		NativeID: id, Title: caption, X: x, Y: y, W: width, H: height,
+		CoordinateUnits: "logical", FrameGeometry: observedGeometry(bounds[0], bounds[1], bounds[2], bounds[3]),
 		inexactFrameX: fractional[0], inexactFrameY: fractional[1],
 		inexactFrameSize: fractional[2] || fractional[3],
 	}

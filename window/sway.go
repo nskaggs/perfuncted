@@ -52,6 +52,7 @@ type swayNode struct {
 	Type          string   `json:"type"`
 	Rect          swayRect `json:"rect"`
 	Decoration    swayRect `json:"deco_rect"`
+	WindowRect    swayRect `json:"window_rect"`
 	Focused       bool     `json:"focused"`
 	minimized     bool
 	Visible       swayVisibility `json:"visible"`
@@ -724,6 +725,20 @@ func (n *swayNode) frame() swayRect {
 
 func (n *swayNode) windowInfo() Info {
 	frame := n.frame()
+	var frameGeometry, clientGeometry Geometry
+	// The IPC rect starts below the title bar. Use the independently
+	// reported decoration height for a floating container's own bar.
+	if n.Rect.W > 0 && n.Rect.H > 0 && (n.Decoration.H == 0 || (n.Type == "floating_con" && frame.Y < n.Rect.Y)) {
+		frameGeometry = observedGeometry(float64(frame.X), float64(frame.Y), float64(frame.W), float64(frame.H))
+	}
+	client := n.WindowRect
+	// With a title bar, recent Sway reports a zero client Y offset relative
+	// to the shifted rect. Older versions can report a positive offset from
+	// the unshifted container for pixel borders in shared layouts.
+	if n.Rect.W > 0 && n.Rect.H > 0 && (n.Decoration.H == 0 || client.Y == 0) {
+		clientGeometry = observedGeometry(float64(n.Rect.X)+float64(client.X),
+			float64(n.Rect.Y)+float64(client.Y), float64(client.W), float64(client.H))
+	}
 	var pid int32
 	if n.PID > 0 && n.PID <= math.MaxInt32 {
 		pid = int32(n.PID)
@@ -734,6 +749,8 @@ func (n *swayNode) windowInfo() Info {
 		SwayToplevel:    n.Toplevel,
 		Backend:         "sway",
 		CoordinateUnits: "logical",
+		FrameGeometry:   frameGeometry,
+		ClientGeometry:  clientGeometry,
 		Visibility:      string(n.Visible),
 		Title:           n.Name,
 		AppID:           n.AppID,

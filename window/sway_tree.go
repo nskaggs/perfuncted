@@ -75,10 +75,6 @@ func (d *swayTreeReader) field(n *swayNode, key jsontext.Value) bool {
 		return d.text(&n.AppID)
 	case `"nodes"`, `"floating_nodes"`:
 		return d.children(n, key)
-	case `"rect"`:
-		return d.rectangle(&n.Rect)
-	case `"deco_rect"`:
-		return d.rectangle(&n.Decoration)
 	case `"window_properties"`:
 		return d.properties(n)
 	case `"focused"`:
@@ -89,6 +85,19 @@ func (d *swayTreeReader) field(n *swayNode, key jsontext.Value) bool {
 		return d.windowID(n)
 	case `"fullscreen_mode"`:
 		return d.integer(&n.Fullscreen)
+	default:
+		return d.geometryField(n, key)
+	}
+}
+
+func (d *swayTreeReader) geometryField(n *swayNode, key jsontext.Value) bool {
+	switch string(key) {
+	case `"rect"`:
+		return d.rectangle(&n.Rect)
+	case `"deco_rect"`:
+		return d.rectangle(&n.Decoration)
+	case `"window_rect"`:
+		return d.rectangle(&n.WindowRect)
 	default:
 		return d.unknown(key)
 	}

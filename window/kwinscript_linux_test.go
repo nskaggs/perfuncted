@@ -83,7 +83,7 @@ func TestKWinStartupPinsCompositorOwner(t *testing.T) {
 			}
 			fields := map[string]dbus.Variant{
 				"uuid": dbus.MakeVariant(requested), "caption": dbus.MakeVariant("Authenticated"),
-				"type": dbus.MakeVariant(int32(0)), "x": dbus.MakeVariant(int32(-2)),
+				"type": dbus.MakeVariant(int32(0)), "x": dbus.MakeVariant(-2.75),
 				"y": dbus.MakeVariant(int32(3)), "width": dbus.MakeVariant(int32(30)),
 				"height": dbus.MakeVariant(int32(40)),
 				"pid":    dbus.MakeVariant(int32(42)), "resourceName": dbus.MakeVariant("editor"),
@@ -97,10 +97,44 @@ func TestKWinStartupPinsCompositorOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	provider.mu.Lock()
+	provider.listOverride = `[{"id":"` + id + `","title":"Script caption","x":-2.75,"y":3,"width":30,"height":40,"client_geometry":[-2.75,5.5,30,37.5]}]`
+	provider.mu.Unlock()
 	info, err := manager.GeometryInfoByID(ctx, id)
 	if err != nil || info.NativeID != id || info.Title != "Authenticated" ||
-		info.X != -2 || info.Y != 3 || info.W != 30 || info.H != 40 {
+		info.X != -2 || info.Y != 3 || info.W != 30 || info.H != 40 ||
+		info.FrameGeometry != (Geometry{X: -2.75, Y: 3, W: 30, H: 40}) ||
+		info.ClientGeometry != (Geometry{X: -2.75, Y: 5.5, W: 30, H: 37.5}) || info.CoordinateUnits != "logical" {
 		t.Fatalf("authenticated geometry = %+v, %v", info, err)
+	}
+	provider.mu.Lock()
+	provider.listOverride = `[{"id":"` + id + `","x":-2.25,"y":3,"width":30,"height":40,"client_geometry":[-2.25,5.5,30,37.5]}]`
+	provider.mu.Unlock()
+	info, err = manager.GeometryInfoByID(ctx, id)
+	if err != nil || info.X != -2 || info.FrameGeometry.X != -2.75 || info.ClientGeometry.Available() {
+		t.Fatalf("moved window mixed observations: %+v, %v", info, err)
+	}
+	provider.mu.Lock()
+	provider.noCallback = true
+	provider.mu.Unlock()
+	bounded, stop := context.WithTimeout(ctx, time.Second)
+	info, err = manager.GeometryInfoByID(bounded, id)
+	stop()
+	if err != nil || info.X != -2 || info.FrameGeometry.X != -2.75 || info.ClientGeometry.Available() {
+		t.Fatalf("stalled script discarded native geometry: %+v, %v", info, err)
+	}
+	cancelable, cancelRead := context.WithCancel(ctx)
+	provider.mu.Lock()
+	provider.noCallback = false
+	provider.afterLoad = cancelRead
+	provider.mu.Unlock()
+	info, err = manager.GeometryInfoByID(cancelable, id)
+	cancelRead()
+	provider.mu.Lock()
+	provider.afterLoad = nil
+	provider.mu.Unlock()
+	if !errors.Is(err, context.Canceled) || info != (Info{}) {
+		t.Fatalf("canceled read returned geometry: %+v, %v", info, err)
 	}
 	owner := provider.conn.Names()[0]
 	info, err = manager.GeometryMutationInfoByID(ctx, id)

@@ -1812,8 +1812,22 @@ func TestWindowOptionalIDGeometryJSONUsesReportedTitle(t *testing.T) {
 	out, stderr, code := captureRunIO(t, []string{"window", "geometry", "--id", "target", "--json"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, m, nil), nil }
 	})
-	if code != 0 || !strings.Contains(out, `"title":"Reported title"`) || !strings.Contains(out, `"w":300`) {
+	want := `{"geometry":{"h":200,"w":300,"x":10,"y":20},"title":"Reported title","frameGeometry":null,"clientGeometry":null}`
+	if code != 0 || strings.TrimSpace(out) != want {
 		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
+	}
+}
+
+func TestWindowGeometryJSONPreservesLegacyAndFractionalBounds(t *testing.T) {
+	var out strings.Builder
+	err := encodeWindowGeometry(&out, window.Info{
+		Title: "Editor", X: -20, Y: 10, W: 300, H: 200, CoordinateUnits: "logical",
+		FrameGeometry:  window.Geometry{X: -20.5, Y: 10, W: 300, H: 200},
+		ClientGeometry: window.Geometry{X: -19.5, Y: 30.5, W: 298, H: 178.5},
+	})
+	want := `{"geometry":{"h":200,"w":300,"x":-20,"y":10},"title":"Editor","frameGeometry":{"x":-20.5,"y":10,"w":300,"h":200},"clientGeometry":{"x":-19.5,"y":30.5,"w":298,"h":178.5},"coordinateUnits":"logical"}`
+	if err != nil || strings.TrimSpace(out.String()) != want {
+		t.Fatalf("out=%q, err=%v", out.String(), err)
 	}
 }
 
