@@ -66,6 +66,25 @@ func addCanonicalWindowActionFlags(cmd *cobra.Command) {
 	cmd.Flags().String("id", "", "stable native window ID (use --window across commands for session-only wlr- IDs)")
 }
 
+// Session-local wlroots IDs cannot be resolved in a separate preflight session.
+func shouldCheckRemoteInputWindow(cfg *cliConfig, id string) bool {
+	return cfg != nil && cfg.inputBackend == "remote-desktop" && !cfg.nested &&
+		id != "" && !strings.HasPrefix(strings.TrimSpace(id), "wlr-")
+}
+
+func checkWindowBeforeInput(ctx context.Context, open sessionOpener, id string) error {
+	if open == nil {
+		return nil
+	}
+	session, err := open(ctx)
+	if err != nil {
+		return err
+	}
+	defer session.Close() //nolint:contextcheck // Cleanup must run even when the caller has canceled.
+	_, err = resolveWindowID(ctx, session.Windows(), id, true)
+	return err
+}
+
 func preflightWindowClick(ctx context.Context, open sessionOpener, resolve windowResolver, selection string) error {
 	session, err := open(ctx)
 	if err != nil {

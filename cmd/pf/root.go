@@ -388,10 +388,10 @@ func newRootCmdForGroup(openPFFactory cliOpenFactory, group string) *cobra.Comma
 		}
 	}
 	add("key", func() *cobra.Command {
-		return keyboardTextCmd(inputActionOpener(inputOpen, cfg), inputActionOpener(inputWindowOpen, cfg), lookup, inputCommandSync(cfg), true)
+		return keyboardTextCmd(inputActionOpener(inputOpen, cfg), inputActionOpener(inputWindowOpen, cfg), lookup, inputCommandSync(cfg), true, cfg)
 	})
 	add("type", func() *cobra.Command {
-		return keyboardTextCmd(inputActionOpener(inputOpen, cfg), inputActionOpener(inputWindowOpen, cfg), nil, inputCommandSync(cfg), false)
+		return keyboardTextCmd(inputActionOpener(inputOpen, cfg), inputActionOpener(inputWindowOpen, cfg), lookup, inputCommandSync(cfg), false, cfg)
 	})
 	add("paste", func() *cobra.Command {
 		open := openRequired(openPFFactory, cfg, perfuncted.CapabilityInput, perfuncted.CapabilityClipboard)

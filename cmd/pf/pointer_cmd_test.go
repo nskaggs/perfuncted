@@ -87,7 +87,7 @@ func TestKeyExpectedPointer(t *testing.T) {
 				}
 				return pftest.New(nil, inp, mgr, nil), nil
 			}
-			cmd := keyboardTextCmd(open, open, lookup, inputCommandSync(nil), true)
+			cmd := keyboardTextCmd(open, open, lookup, inputCommandSync(nil), true, nil)
 			cmd.SetArgs([]string{"--expect-pointer", string(raw), "{enter}"})
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)

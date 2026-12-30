@@ -202,7 +202,7 @@ func TestPipeCancellationDiscardsPartialStdin(t *testing.T) {
 			case "payload":
 				partial = "key --stdin\npartial"
 			case "keyboard":
-				cmd = keyboardTextCmd(open, open, nil, inputCommandSync(nil), true)
+				cmd = keyboardTextCmd(open, open, nil, inputCommandSync(nil), true, nil)
 				cmd.SetArgs([]string{"--stdin"})
 				partial = "partial"
 			}

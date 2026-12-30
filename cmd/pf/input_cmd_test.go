@@ -125,6 +125,49 @@ func TestPortalWindowClickResolvesDynamicSelectorsAfterConsent(t *testing.T) {
 	}
 }
 
+func TestPortalKeyboardRejectsMissingStableWindowBeforeAndAfterConsent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sample.txt")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range [][]string{{"key", "{escape}"}, {"type", "hello"}, {"input", "select-file", path}} {
+		for _, targetPresent := range []bool{false, true} {
+			name := fmt.Sprintf("%s/present before consent=%t", strings.Join(command[:len(command)-1], " "), targetPresent)
+			t.Run(name, func(t *testing.T) {
+				var opens []string
+				backend := &pftest.Inputter{}
+				args := append([]string{"--input-backend", "remote-desktop"}, command...)
+				args = append(args, "--id", "17")
+				out, errOut, code := captureRunIO(t, args, func(cfg *cliConfig) sessionOpener {
+					return func(context.Context) (*perfuncted.Session, error) {
+						var wins []window.Info
+						if slices.Contains(cfg.required, perfuncted.CapabilityInput) {
+							opens = append(opens, "input")
+						} else {
+							opens = append(opens, "windows")
+							if targetPresent {
+								wins = append(wins, window.Info{ID: 17, PID: 10})
+							}
+						}
+						manager := &pftest.Manager{Lists: [][]window.Info{wins}}
+						return pftest.New(nil, backend, manager, &pftest.Clipboard{}), nil
+					}
+				})
+				if code == 0 || out != "" || !strings.Contains(errOut, "window: not found") {
+					t.Fatalf("missing target: code=%d stdout=%q stderr=%q", code, out, errOut)
+				}
+				want := []string{"windows"}
+				if targetPresent {
+					want = append(want, "input")
+				}
+				if !slices.Equal(opens, want) || len(backend.Calls) != 0 {
+					t.Fatalf("opens=%v, want %v, dispatched=%v", opens, want, backend.Calls)
+				}
+			})
+		}
+	}
+}
+
 //nolint:unparam // The synthetic coordinate-space provider intentionally returns a valid contract with no error.
 func (untrustedRelativeCoordinateInput) PointerCoordinateSpace(context.Context) (input.CoordinateSpaceInfo, error) {
 	return input.CoordinateSpaceInfo{Kind: input.CoordinateSpacePhysical, ScaleX: 2, ScaleY: 2}, nil
@@ -1040,7 +1083,7 @@ func TestInputCLIRejectsMissingCapabilityAndFailedStdinWithoutAuthorization(t *t
 			cmd := inputCmd(open, nil)
 			args := tc.args
 			if args[0] == "type" {
-				cmd = keyboardTextCmd(open, nil, nil, inputCommandSync(nil), false)
+				cmd = keyboardTextCmd(open, nil, nil, inputCommandSync(nil), false, nil)
 				args = args[1:]
 			}
 			cmd.SilenceUsage = true
@@ -1647,7 +1690,7 @@ func TestKeyboardCommandsTargetAndPreflight(t *testing.T) {
 				opened++
 				return pftest.New(nil, inp, mgr, nil), nil
 			}
-			root := keyboardTextCmd(open, open, nil, inputCommandSync(nil), tc.args[0] == "key")
+			root := keyboardTextCmd(open, open, nil, inputCommandSync(nil), tc.args[0] == "key", nil)
 			root.SetArgs(tc.args[1:])
 			root.SilenceErrors = true
 			root.SilenceUsage = true
@@ -2107,7 +2150,7 @@ func TestClipboardSafeExpectedActiveIdentity(t *testing.T) {
 			inp := &pftest.Inputter{}
 			mgr := &pftest.Manager{Lists: [][]window.Info{{tc.info}}}
 			open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, inp, mgr, nil), nil }
-			root := keyboardTextCmd(open, open, nil, inputCommandSync(nil), false)
+			root := keyboardTextCmd(open, open, nil, inputCommandSync(nil), false, nil)
 			root.SetArgs([]string{"--expect-active", identity, "literal {ctrl+s}"})
 			root.SilenceErrors = true
 			root.SilenceUsage = true
@@ -2140,7 +2183,7 @@ func TestExpectedActiveReportsDeliveryBeforeFailedSync(t *testing.T) {
 	mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "editor", PID: 42, AppID: "editor", Active: true}}}}
 	open := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, inp, mgr, nil), nil }
 	syncErr := errors.New("keyboard synchronization failed")
-	cmd := keyboardTextCmd(open, open, nil, func(context.Context, *perfuncted.Session) error { return syncErr }, true)
+	cmd := keyboardTextCmd(open, open, nil, func(context.Context, *perfuncted.Session) error { return syncErr }, true, nil)
 	cmd.SetArgs([]string{"--expect-active", identity, "{enter}"})
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
@@ -2222,7 +2265,7 @@ func TestKeyExpectedActiveIdentity(t *testing.T) {
 			open := func(context.Context) (*perfuncted.Session, error) {
 				return pftest.New(nil, inp, mgr, nil), nil
 			}
-			cmd := keyboardTextCmd(open, open, nil, inputCommandSync(nil), true)
+			cmd := keyboardTextCmd(open, open, nil, inputCommandSync(nil), true, nil)
 			cmd.SetArgs([]string{"--expect-active", identity, "{enter}"})
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
@@ -2267,7 +2310,7 @@ func TestKeyboardDelayFlag(t *testing.T) {
 				}
 				return pftest.New(nil, inp, mgr, nil), nil
 			}
-			root := keyboardTextCmd(open, open, nil, inputCommandSync(nil), tc.args[0] == "key")
+			root := keyboardTextCmd(open, open, nil, inputCommandSync(nil), tc.args[0] == "key", nil)
 			root.SetArgs(tc.args[1:])
 			root.SilenceErrors, root.SilenceUsage = true, true
 			err := root.ExecuteContext(context.Background())

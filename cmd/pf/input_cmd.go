@@ -516,8 +516,7 @@ func inputCmd(
 		if openInputWindow == nil {
 			return fmt.Errorf("window-relative click requires windows capability")
 		}
-		if cfg != nil && cfg.inputBackend == "remote-desktop" && !cfg.nested && openWindowRead != nil &&
-			cmd.Flags().Changed("id") && !strings.HasPrefix(strings.TrimSpace(selection), "wlr-") {
+		if cmd.Flags().Changed("id") && openWindowRead != nil && shouldCheckRemoteInputWindow(cfg, selection) {
 			// Inspect a stable target before prompting. Selectors based on
 			// focus or title are evaluated only when the click can proceed.
 			if checkErr := preflightWindowClick(cmd.Context(), openWindowRead, resolve, selection); checkErr != nil {
@@ -853,6 +852,11 @@ A covering window can receive the click.`,
 		if openInputDialog == nil {
 			return fmt.Errorf("select-file requires window and clipboard capabilities")
 		}
+		if cmd.Flags().Changed("id") && shouldCheckRemoteInputWindow(cfg, selection) {
+			if checkErr := checkWindowBeforeInput(cmd.Context(), openWindowRead, selection); checkErr != nil {
+				return checkErr
+			}
+		}
 		pf, err := openInputDialog(contextutil.WithKeyboardCommandStartup(cmd.Context()))
 		if err != nil {
 			return err
@@ -1139,7 +1143,7 @@ func keyboardDelayContext(ctx context.Context, explicit bool, delay time.Duratio
 }
 
 // keyboardTextCmd shares validation, targeting, stdin and synchronization.
-func keyboardTextCmd(open, openWindow, lookup sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, keys bool) *cobra.Command {
+func keyboardTextCmd(open, openWindow, lookup sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, keys bool, cfg *cliConfig) *cobra.Command {
 	name, short := "type", "Type literal text without changing the clipboard"
 	if keys {
 		name, short = "key", "Send interpreted key sequences (e.g. {ctrl+s})"
@@ -1170,14 +1174,17 @@ func keyboardTextCmd(open, openWindow, lookup sessionOpener, syncIf func(context
 			if !targeted {
 				return runUntargetedKeyboardText(ctx, open, syncIf, text, keys)
 			}
-			var selectPointer sessionOpener
+			var selectPointer, checkID sessionOpener
 			if cmd.Flags().Changed("expect-pointer") {
 				if lookup == nil {
 					return fmt.Errorf("pointer selection unavailable: %w", perfuncted.ErrUnsupported)
 				}
 				selectPointer = lookup
 			}
-			return runTargetedKeyboardText(ctx, openWindow, syncIf, title, id, text, keys, expected, selectPointer)
+			if shouldCheckRemoteInputWindow(cfg, id) {
+				checkID = lookup
+			}
+			return runTargetedKeyboardText(ctx, openWindow, syncIf, title, id, text, keys, expected, selectPointer, checkID)
 		},
 	}
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
@@ -1211,7 +1218,7 @@ func withLiteralTypingHint(err error) error {
 	return fmt.Errorf("%w\nSee pf paste --help for text entry that replaces the clipboard and sends a paste shortcut", err)
 }
 
-func runTargetedKeyboardText(ctx context.Context, openWindow sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, title, id, text string, keys bool, expected *window.Info, selectPointer sessionOpener) error {
+func runTargetedKeyboardText(ctx context.Context, openWindow sessionOpener, syncIf func(context.Context, *perfuncted.Session) error, title, id, text string, keys bool, expected *window.Info, selectPointer, checkID sessionOpener) error {
 	if openWindow == nil {
 		return fmt.Errorf("targeted input requires window capability")
 	}
@@ -1222,6 +1229,9 @@ func runTargetedKeyboardText(ctx context.Context, openWindow sessionOpener, sync
 		if err != nil {
 			return err
 		}
+	}
+	if err := checkWindowBeforeInput(ctx, checkID, id); err != nil {
+		return err
 	}
 	startup := ctx
 	// --active and --expect-active both guard focus without activating a window.
