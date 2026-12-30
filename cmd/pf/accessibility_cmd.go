@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"time"
 
@@ -970,7 +971,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 		// authorization, including typed values and operation names.
 		inv := rawInvocation{op: op, actionName: rawActionName, actionIndex: rawActionIndex, alignment: rawAlignment, coord: rawCoord, x: rawX, y: rawY, width: rawWidth, height: rawHeight, value: rawValue, text: rawText, rangeText: rawRangeText, selectionsJSON: rawSelectionsJSON, start: rawStart, end: rawEnd, offset: rawOffset, selection: rawSelection, position: rawPosition, index: rawIndex}
 		if op != "reopen" {
-			if err := validateRawInvocation(inv); err != nil {
+			if err := validateRawInvocation(c, inv); err != nil {
 				return err
 			}
 		}
@@ -1007,8 +1008,8 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 	decimalIntVar(raw.Flags(), &rawY, "y", 0, "y coordinate")
 	decimalIntVar(raw.Flags(), &rawWidth, "width", 0, "component width")
 	decimalIntVar(raw.Flags(), &rawHeight, "height", 0, "component height")
-	raw.Flags().Float64Var(&rawValue, "value", 0, "new current value")
-	raw.Flags().StringVar(&rawText, "text", "", "replacement text")
+	raw.Flags().Float64Var(&rawValue, "value", 0, "new finite current value (required for set-value)")
+	raw.Flags().StringVar(&rawText, "text", "", "replacement text (required for set-text-contents; --text= clears it)")
 	raw.Flags().StringVar(&rawRangeText, "range-text", "", "range replacement text")
 	raw.Flags().StringVar(&rawSelectionsJSON, "selections", "[]", "JSON array of DocumentTextSelection values")
 	raw.Flags().Int32Var(&rawStart, "start", 0, "start character offset")
@@ -1044,9 +1045,22 @@ type rawInvocation struct {
 // validateRawInvocation rejects malformed local syntax before backend access.
 // Backend-dependent authorization, node generations and bounds remain the
 // responsibility of the typed accessibility operations themselves.
-func validateRawInvocation(in rawInvocation) error {
+func validateRawInvocation(cmd *cobra.Command, in rawInvocation) error {
 	switch in.op {
-	case "action", "focus", "set-size", "set-value", "set-text-contents", "insert-text", "delete-text", "copy-text", "cut-text", "paste-text", "set-caret", "set-text-selection", "add-text-selection", "remove-text-selection", "select-child", "deselect-child", "select-all", "clear-selection", "select-row", "deselect-row", "select-column", "deselect-column":
+	case "action", "focus", "set-size", "insert-text", "delete-text", "copy-text", "cut-text", "paste-text", "set-caret", "set-text-selection", "add-text-selection", "remove-text-selection", "select-child", "deselect-child", "select-all", "clear-selection", "select-row", "deselect-row", "select-column", "deselect-column":
+		return nil
+	case "set-value":
+		if !cmd.Flags().Changed("value") {
+			return fmt.Errorf("set-value requires --value")
+		}
+		if math.IsNaN(in.value) || math.IsInf(in.value, 0) {
+			return fmt.Errorf("--value must be finite")
+		}
+		return nil
+	case "set-text-contents":
+		if !cmd.Flags().Changed("text") {
+			return fmt.Errorf("set-text-contents requires --text")
+		}
 		return nil
 	case "deselect-selected-child":
 		if in.index != 0 {

@@ -701,7 +701,9 @@ func TestAccessibilityCLIAutomationCommands(t *testing.T) {
 		{"a11y", "raw", "--op", "focus", "--bus", "org.test", "--path", "/node", "--generation", "1"},
 		{"a11y", "raw", "--op", "scroll", "--bus", "org.test", "--path", "/node", "--generation", "1"},
 		{"a11y", "raw", "--op", "set-value", "--bus", "org.test", "--path", "/node", "--generation", "1", "--value", "0.5"},
+		{"a11y", "raw", "--op", "set-value", "--bus", "org.test", "--path", "/node", "--generation", "1", "--value=0"},
 		{"a11y", "raw", "--op", "set-text-contents", "--bus", "org.test", "--path", "/node", "--generation", "1", "--text", "updated"},
+		{"a11y", "raw", "--op", "set-text-contents", "--bus", "org.test", "--path", "/node", "--generation", "1", "--text="},
 		{"a11y", "raw", "--op", "set-text-selection", "--bus", "org.test", "--path", "/node", "--generation", "1", "--selection", "0", "--start", "0", "--end", "1"},
 		{"a11y", "raw", "--op", "add-text-selection", "--bus", "org.test", "--path", "/node", "--generation", "1", "--start", "0", "--end", "1"},
 		{"a11y", "raw", "--op", "remove-text-selection", "--bus", "org.test", "--path", "/node", "--generation", "1", "--selection", "0"},
@@ -1162,6 +1164,33 @@ func TestAccessibilityRawInvalidTypedOperationNeverAcquiresSession(t *testing.T)
 			})
 			if opened != 0 || code == 0 || out != "" || strings.Contains(errOut, "unexpected authorization") {
 				t.Fatalf("invalid typed op %v triggered %d sessions: code=%d stdout=%q stderr=%q", args, opened, code, out, errOut)
+			}
+		})
+	}
+}
+
+func TestAccessibilityRawRequiresExplicitReplacementOperands(t *testing.T) {
+	for _, tc := range []struct {
+		op   string
+		args []string
+		want string
+	}{
+		{"set-value", nil, "set-value requires --value"},
+		{"set-value", []string{"--value=NaN"}, "--value must be finite"},
+		{"set-value", []string{"--value=+Inf"}, "--value must be finite"},
+		{"set-text-contents", nil, "set-text-contents requires --text"},
+	} {
+		t.Run(tc.op+"/"+strings.Join(tc.args, ""), func(t *testing.T) {
+			opened := 0
+			args := append([]string{"a11y", "raw", "--op", tc.op, "--bus", "org.test", "--path", "/node", "--generation", "1", "--json"}, tc.args...)
+			out, errOut, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					opened++
+					return nil, errors.New("unexpected authorization")
+				}
+			})
+			if opened != 0 || code == 0 || out != "" || !strings.Contains(errOut, tc.want) {
+				t.Fatalf("%v opened %d sessions: code=%d stdout=%q stderr=%q", args, opened, code, out, errOut)
 			}
 		})
 	}
