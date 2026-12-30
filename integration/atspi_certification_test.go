@@ -683,23 +683,22 @@ func readProcessEnvironment(t *testing.T, pid int) map[string]string {
 	return env
 }
 
-// Check the raw AT-SPI ENABLED bit rather than assuming all editable
-// controls publish it. GTK4 Text Editor reports SENSITIVE without ENABLED;
-// Qt publishes ENABLED. The public wait contract is the raw bit, not a
-// prediction of whether an action will succeed. Both opposite waits must
-// fail closed, and the subsequent independently verified edit proves actionability.
+// Read the raw AT-SPI states independently of Node.Enabled. The wait contract
+// treats either ENABLED or SENSITIVE as enabled. GTK4 Text Editor reports
+// SENSITIVE alone, while Qt publishes ENABLED. Reject the opposite state and
+// verify actionability separately by editing the document.
 func certifyEditorSemanticWaits(t *testing.T, ctx context.Context, locator *perfuncted.AccessibilityLocator, id accessibility.NodeID) {
 	t.Helper()
 	observed, err := locator.WithContext(ctx).Resolve()
 	if err != nil || observed.ID != id {
 		t.Fatalf("fresh semantic-state oracle: node=%+v err=%v", observed, err)
 	}
-	enabled := slices.Contains(observed.States, "enabled")
+	enabled := slices.Contains(observed.States, "enabled") || slices.Contains(observed.States, "sensitive")
 	state, opposite := perfuncted.AccessibilityWaitEnabled, perfuncted.AccessibilityWaitDisabled
 	if !enabled {
 		state, opposite = opposite, state
 	}
-	t.Logf("raw AT-SPI enabled=%t, states=%v; certify %s and reject %s", enabled, observed.States, state, opposite)
+	t.Logf("AT-SPI states=%v, certify %s and reject %s", observed.States, state, opposite)
 	for _, waitState := range []perfuncted.AccessibilityWaitState{perfuncted.AccessibilityWaitPresent, perfuncted.AccessibilityWaitFocused, perfuncted.AccessibilityWaitVisible, state} {
 		node, evidence, waitErr := locator.WithContext(ctx).WaitForState(waitState, 5*time.Second)
 		if waitErr != nil || evidence.Evaluations == 0 || node.ID != id {
