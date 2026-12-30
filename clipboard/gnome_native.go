@@ -58,6 +58,9 @@ func (c *GnomeNativeClipboard) Set(ctx context.Context, text string) error {
 	if c == nil || c.bridge == nil {
 		return fmt.Errorf("clipboard/gnome-native: backend is not initialised")
 	}
+	if contextutil.ClipboardPlainTextWrite(ctx) {
+		return c.bridge.SetTextIfPlain(ctx, text)
+	}
 	return c.bridge.SetText(ctx, text)
 }
 

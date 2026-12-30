@@ -11,7 +11,7 @@ import {Windows} from './windows.js';
 
 const BUS_NAME = 'io.github.nskaggs.perfuncted.Gnome1';
 const OBJECT_PATH = '/io/github/nskaggs/perfuncted/Gnome1';
-const EXTENSION_VERSION = '4';
+const EXTENSION_VERSION = '5';
 const PROTOCOL_VERSION = 1;
 
 const CORE_XML = `
@@ -87,6 +87,7 @@ const CLIPBOARD_XML = `
     <method name="GetText"><arg name="text" type="s" direction="out"/></method>
     <method name="GetPrimaryText"><arg name="text" type="s" direction="out"/></method>
     <method name="SetText"><arg name="text" type="s" direction="in"/></method>
+    <method name="SetTextIfPlain"><arg name="text" type="s" direction="in"/></method>
   </interface>
 </node>`;
 
@@ -219,4 +220,5 @@ export class BridgeService {
     GetText() { return this._require(this._clipboard, 'clipboard').getText(); }
     GetPrimaryText() { return this._require(this._clipboard, 'clipboard').getText(true); }
     SetText(text) { this._require(this._clipboard, 'clipboard').setText(text); }
+    SetTextIfPlain(text) { this._require(this._clipboard, 'clipboard').setTextIfPlain(text); }
 }

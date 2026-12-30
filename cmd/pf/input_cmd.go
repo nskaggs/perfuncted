@@ -1750,7 +1750,7 @@ func stageChooserClipboard(ctx context.Context, pf *perfuncted.Session, path str
 			return observeReleasedChooserClipboard(ctx, pf, path)
 		}, err
 	}
-	stage := contextutil.WithClipboardOwnerRelease(ctx, register)
+	stage := contextutil.WithClipboardPlainTextWrite(contextutil.WithClipboardOwnerRelease(ctx, register))
 	err = pf.Clipboard().WithContext(stage).Set(path) //nolint:contextcheck // Scoped context.
 	return func() error {
 		if release != nil {
@@ -1821,7 +1821,7 @@ func checkChooserFocus(ctx context.Context, target *perfuncted.Window) error {
 func restoreChooserClipboard(ctx context.Context, pf *perfuncted.Session, path, previous string) error {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	cb := pf.Clipboard().WithContext(cleanup)
+	cb := pf.Clipboard().WithContext(contextutil.WithClipboardPlainTextWrite(cleanup))
 	current, err := cb.Get() //nolint:contextcheck // Bounded independent cleanup context.
 	if err == nil && current == path {
 		err = cb.Set(previous) //nolint:contextcheck // Bounded independent cleanup context.

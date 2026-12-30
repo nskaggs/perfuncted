@@ -375,6 +375,17 @@ type clipboardOwnerExecutableKey struct{}
 type clipboardOwnerReleaseKey struct{}
 type clipboardSetStartupKey struct{}
 type clipboardOwnerReuseKey struct{}
+type clipboardPlainTextWriteKey struct{}
+
+// WithClipboardPlainTextWrite guards a temporary write on backends that
+// can check the current selection formats at the point of replacement.
+func WithClipboardPlainTextWrite(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), clipboardPlainTextWriteKey{}, true)
+}
+
+func ClipboardPlainTextWrite(ctx context.Context) bool {
+	return Default(ctx).Value(clipboardPlainTextWriteKey{}) == true
+}
 
 type clipboardOwnerRelease struct {
 	register     func(func())

@@ -748,6 +748,11 @@ func (c *Client) SetText(ctx context.Context, text string) error {
 	return nil
 }
 
+// SetTextIfPlain replaces the clipboard only when all advertised formats are plain text.
+func (c *Client) SetTextIfPlain(ctx context.Context, text string) error {
+	return c.callWithArgs(ctx, ClipboardInterface, "SetTextIfPlain", text)
+}
+
 // Close releases the D-Bus connection and is safe to call more than once.
 func (c *Client) Close() error {
 	if c == nil {

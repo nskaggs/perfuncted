@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"github.com/godbus/dbus/v5"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
@@ -63,6 +64,10 @@ func (p *clipboardPrivateProvider) SetText(text string) *dbus.Error {
 	return nil
 }
 
+func (*clipboardPrivateProvider) SetTextIfPlain(_ string) *dbus.Error {
+	return dbus.NewError("io.github.nskaggs.perfuncted.Gnome1.Error.ClipboardWrite", []any{"selection includes rich text"})
+}
+
 func TestGnomeNativeClipboardRealPrivateBusNegotiatesAndRoundTripsUTF8(t *testing.T) { //nolint:gocyclo // Isolated bus lifecycle and clipboard text contract share the same fixture.
 	if _, err := exec.LookPath("dbus-daemon"); err != nil {
 		t.Skip("dbus-daemon unavailable")
@@ -115,6 +120,10 @@ func TestGnomeNativeClipboardRealPrivateBusNegotiatesAndRoundTripsUTF8(t *testin
 	}
 	if setErr := native.Set(ctx, "invalid\x00clipboard"); setErr == nil || !strings.Contains(setErr.Error(), "null char") {
 		t.Fatalf("D-Bus accepted an invalid embedded NUL: %v", setErr)
+	}
+	guarded := contextutil.WithClipboardPlainTextWrite(ctx)
+	if setErr := native.Set(guarded, "must-not-replace"); setErr == nil || !strings.Contains(setErr.Error(), "selection includes rich text") {
+		t.Fatalf("guarded write did not return the bridge refusal: %v", setErr)
 	}
 	provider.mu.Lock()
 	unchanged := provider.text
