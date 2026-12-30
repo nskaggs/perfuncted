@@ -38,6 +38,8 @@ mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 unset DISPLAY XAUTHORITY
 if [[ "${PF_KDE_CAPTURE_ACCEPTANCE:-0}" == 1 ]]; then
   command -v kbuildsycoca6 >/dev/null
+  # Keep compositor transitions out of the before/after pixel comparison.
+  printf '[KDE]\nAnimationDurationFactor=0\n' > "$XDG_CONFIG_HOME/kdeglobals"
   # A minimal headless KWin installation may not provide applications.menu.
   # KApplicationTrader resolves restricted interfaces through the service
   # registry, so give this private desktop a deterministic application menu.

@@ -360,16 +360,12 @@ func checkPortalDbus(ctx context.Context, rt env.Runtime) probe.Result {
 		return r
 	}
 	defer conn.Close()
-	present, err := dbusutil.HasServiceContext(ctx, conn, "org.freedesktop.portal.Desktop")
-	switch {
-	case err != nil:
-		r.Reason = "D-Bus service probe failed: " + err.Error()
-	case present:
-		r.Available = true
-		r.Reason = "org.freedesktop.portal.Desktop on session bus"
-	default:
-		r.Reason = "org.freedesktop.portal.Desktop not on session bus"
+	if err := checkScreenshotPortal(ctx, conn); err != nil {
+		r.Reason = err.Error()
+		return r
 	}
+	r.Available = true
+	r.Reason = "Screenshot interface on session bus (capture may require consent)"
 	return r
 }
 

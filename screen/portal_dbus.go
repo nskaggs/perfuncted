@@ -252,15 +252,8 @@ func NewPortalDBusBackendForBusContext(ctx context.Context, addr string) (*Porta
 	if err != nil {
 		return nil, fmt.Errorf("screen/portal: D-Bus session: %w", err)
 	}
-	hasService, err := dbusutil.HasServiceContext(ctx, conn, portalDest)
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("screen/portal: inspect session bus: %w", err), conn.Close())
-	}
-	if !hasService {
-		return nil, errors.Join(
-			fmt.Errorf("screen/portal: %s not on session bus", portalDest),
-			conn.Close(),
-		)
+	if err := checkScreenshotPortal(ctx, conn); err != nil {
+		return nil, errors.Join(fmt.Errorf("screen/portal: %w", err), conn.Close())
 	}
 	// This connection belongs to one backend. Keep its response match until
 	// Close so capture completion never has to wait for a RemoveMatch reply.
@@ -277,6 +270,27 @@ func NewPortalDBusBackendForBusContext(ctx context.Context, addr string) (*Porta
 	backend := &PortalDBusBackend{conn: conn}
 	backend.initCaptureGate()
 	return backend, nil
+}
+
+// The desktop portal's owner may expose interfaces other than Screenshot.
+// Read only the interface version here. Authorization belongs to each request.
+func checkScreenshotPortal(ctx context.Context, conn *dbus.Conn) error {
+	present, err := dbusutil.HasServiceContext(ctx, conn, portalDest)
+	if err != nil {
+		return fmt.Errorf("inspect session bus: %w", err)
+	}
+	if !present {
+		return fmt.Errorf("%s not on session bus", portalDest)
+	}
+	var version dbus.Variant
+	obj := conn.Object(portalDest, portalPath)
+	if err := obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", dbus.FlagNoAutoStart, portalSsIf, "version").Store(&version); err != nil {
+		return fmt.Errorf("Screenshot interface unavailable: %w", err)
+	}
+	if v, ok := version.Value().(uint32); !ok || v == 0 {
+		return errors.New("Screenshot interface reported an invalid version")
+	}
+	return nil
 }
 
 // Grab takes a full workspace screenshot via the portal and returns the

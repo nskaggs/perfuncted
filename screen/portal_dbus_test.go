@@ -3,9 +3,6 @@ package screen
 import (
 	"context"
 	"errors"
-	"github.com/godbus/dbus/v5"
-	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
-	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"image"
 	"image/color"
 	"image/png"
@@ -19,6 +16,12 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/godbus/dbus/v5"
+	"github.com/godbus/dbus/v5/prop"
+	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
+	"github.com/nskaggs/perfuncted/v2/internal/env"
+	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 )
 
 // A valid screenshot authorization and a valid local file path do not imply
@@ -728,12 +731,46 @@ func newSyntheticScreenshotPortal(t *testing.T) (*PortalDBusBackend, *syntheticS
 	if exportErr := service.Export(portal, portalPath, portalSsIf); exportErr != nil {
 		t.Fatal(exportErr)
 	}
+	if _, err := prop.Export(service, portalPath, prop.Map{
+		portalSsIf: {"version": {Value: uint32(1)}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	backend, err := NewPortalDBusBackendForBusContext(context.Background(), addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = backend.Close() })
 	return backend, portal
+}
+
+func TestScreenshotPortalRejectsDesktopServiceWithoutScreenshotInterface(t *testing.T) {
+	address, _ := startSyntheticKWinBus(t, false)
+	conn, err := dbusutil.SessionBusAddressContext(t.Context(), address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	reply, err := conn.RequestName(portalDest, dbus.NameFlagDoNotQueue)
+	if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
+		t.Fatalf("register desktop service: %v, %v", reply, err)
+	}
+	if _, err := prop.Export(conn, portalPath, prop.Map{
+		"org.freedesktop.portal.RemoteDesktop": {"version": {Value: uint32(2)}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	backend, err := NewPortalDBusBackendForBusContext(t.Context(), address)
+	if backend != nil {
+		t.Cleanup(func() { _ = backend.Close() })
+	}
+	if backend != nil || err == nil || !strings.Contains(err.Error(), "Screenshot interface") {
+		t.Errorf("portal without Screenshot interface opened: (%T, %v)", backend, err)
+	}
+	probed := checkPortalDbus(t.Context(), env.FromEnviron([]string{"DBUS_SESSION_BUS_ADDRESS=" + address}))
+	if probed.Available || !strings.Contains(probed.Reason, "Screenshot interface") {
+		t.Errorf("portal without Screenshot interface advertised: %+v", probed)
+	}
 }
 
 func TestSyntheticScreenshotPortalCaptureCropAndHash(t *testing.T) {
