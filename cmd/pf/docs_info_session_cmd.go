@@ -149,6 +149,11 @@ func writeInfoPlain(out io.Writer, statuses []perfuncted.CapabilityStatus, repor
 	if err := writeInfoCapabilities(out, statuses, report); err != nil {
 		return err
 	}
+	if report.Capabilities["screen"].Backend == "*screen.PortalDBusBackend" {
+		if err := writeCLIMessage(out, "  Screenshot portal detected. Run `pf screenshot --out screenshot.png` and respond to any desktop consent prompt."); err != nil {
+			return err
+		}
+	}
 	if warning := inputBackendWarning(report); warning != "" {
 		return writeCLIOutput(out, "  WARNING: %s\n", warning)
 	}

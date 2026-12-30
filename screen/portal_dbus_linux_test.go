@@ -469,7 +469,7 @@ func TestScreenshotPortalResponseMetadataMatrix(t *testing.T) {
 		{"wrong result type", uint32(0), func(string) any { return "not a variant map" }, false, "no URI", false},
 		{"missing URI", uint32(0), func(string) any { return map[string]dbus.Variant{} }, false, "no URI", false},
 		{"wrong URI variant type", uint32(0), func(string) any { return map[string]dbus.Variant{"uri": dbus.MakeVariant(true)} }, false, "unsupported URI scheme", false},
-		{"not authorized", uint32(2), func(path string) any { return map[string]dbus.Variant{"uri": dbus.MakeVariant("file://" + path)} }, false, "denied", false},
+		{"failed with a URI", uint32(2), func(path string) any { return map[string]dbus.Variant{"uri": dbus.MakeVariant("file://" + path)} }, false, "screenshot failed (portal response code 2)", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend, base := newSyntheticScreenshotPortal(t)

@@ -486,7 +486,7 @@ func TestScreenshotPortalEmptyStringReplyUsesPredictedPath(t *testing.T) {
 		code uint32
 	}{
 		{name: "authorized", code: 0},
-		{name: "denied", code: 1},
+		{name: "cancelled by the user", code: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend, portal := newSyntheticScreenshotPortal(t)
@@ -513,8 +513,8 @@ func TestScreenshotPortalEmptyStringReplyUsesPredictedPath(t *testing.T) {
 				if err != nil || got == nil || got.Bounds() != image.Rect(0, 0, 3, 2) {
 					t.Fatalf("authorized screenshot = (%v, %v)", got, err)
 				}
-			} else if err == nil || got != nil || !strings.Contains(err.Error(), "denied") {
-				t.Fatalf("denied screenshot = (%v, %v)", got, err)
+			} else if err == nil || got != nil || !strings.Contains(err.Error(), "screenshot cancelled by the user") {
+				t.Fatalf("cancelled screenshot = (%v, %v)", got, err)
 			}
 			if len(backend.captureGate) != 0 {
 				t.Fatal("screenshot request retained its capture gate")
@@ -818,7 +818,7 @@ func TestSyntheticScreenshotPortalFailsClosedOnPermissionAndFileErrors(t *testin
 		skip bool
 		want string
 	}{
-		{"permission denied", 1, "", false, "denied"},
+		{"permission denied", 2, "", false, "screenshot failed (portal response code 2)"},
 		{"non-file URI", 0, "https://invalid.example/capture.png", false, "unsupported"},
 		{"missing image", 0, missing, false, "open"},
 		{"empty URI", 0, "", false, "parse"},

@@ -255,6 +255,32 @@ func TestInfoPlainShowsResolvedBackendAndRedactsUnrelatedEnvironment(t *testing.
 		t.Fatalf("native Wayland input limitation not explained: %q", buf.String())
 	}
 }
+func TestInfoPlainExplainsHowToUseDetectedScreenshotPortal(t *testing.T) {
+	const hint = "pf screenshot --out screenshot.png"
+	for _, tc := range []struct {
+		name     string
+		backend  string
+		wantHint bool
+	}{
+		{name: "portal", backend: "*screen.PortalDBusBackend", wantHint: true},
+		{name: "native", backend: "*screen.KWinShotBackend"},
+		{name: "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := infoReport{
+				Capabilities: map[string]capabilityEntry{"screen": {Requested: true, Supported: tc.backend != "", Backend: tc.backend}},
+			}
+			var out bytes.Buffer
+			if err := writeInfoPlain(&out, []perfuncted.CapabilityStatus{{Capability: "screen"}}, report); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(out.String(), hint) != tc.wantHint {
+				t.Fatalf("want screenshot portal guidance=%v, got %q", tc.wantHint, out.String())
+			}
+		})
+	}
+}
+
 func TestInfoRenderersPropagateClosedOutputErrors(t *testing.T) {
 	report := infoReport{Target: "target", Compositor: "Wayland", Environment: map[string]string{"WAYLAND_DISPLAY": "w1", "DISPLAY": ":1"}, Capabilities: map[string]capabilityEntry{"screen": {Backend: "test", Reason: "unavailable", Supported: false}}}
 	statuses := []perfuncted.CapabilityStatus{{Capability: "screen"}}

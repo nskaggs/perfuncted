@@ -406,8 +406,12 @@ func (b *PortalDBusBackend) Grab(ctx context.Context, rect image.Rectangle) (img
 			if !ok {
 				return nil, fmt.Errorf("screen/portal: malformed screenshot authorization response")
 			}
-			if code != 0 {
-				return nil, fmt.Errorf("screen/portal: screenshot denied (code=%d)", code)
+			switch code {
+			case 0:
+			case 1:
+				return nil, errors.New("screen/portal: screenshot cancelled by the user")
+			default:
+				return nil, fmt.Errorf("screen/portal: screenshot failed (portal response code %d)", code)
 			}
 			results, _ := sig.Body[1].(map[string]dbus.Variant)
 			uriVar, ok := results["uri"]
