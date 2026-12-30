@@ -122,7 +122,7 @@ func serialProtocolCommand(args []string) bool {
 		_, exact := exactX11Scroll(args)
 		return exact
 	case "a11y":
-		return exactAccessibilityApps(args)
+		return exactAccessibilityApps(args) || len(args) > 1 && args[1] == "find"
 	case "output":
 		_, exact := exactOutputListFormat(args)
 		return exact
