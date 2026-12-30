@@ -2106,17 +2106,21 @@ func TestAccessibilityCanonicalSemanticActions(t *testing.T) {
 
 type cliFillVerificationFake struct {
 	cliSemanticActionFake
-	textAfter string
-	replace   bool
-	textError bool
-	observed  bool
-	stream    chan accessibility.Event
+	textAfter  string
+	interfaces []string
+	replace    bool
+	textError  bool
+	observed   bool
+	stream     chan accessibility.Event
 }
 
 func (f *cliFillVerificationFake) Snapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
 	result, err := f.cliSemanticActionFake.Snapshot(ctx, root, opts)
 	entry := &result.Nodes[2]
-	entry.Interfaces = []string{"org.a11y.atspi.Text", "org.a11y.atspi.EditableText"}
+	entry.Interfaces = f.interfaces
+	if entry.Interfaces == nil {
+		entry.Interfaces = []string{"org.a11y.atspi.Text", "org.a11y.atspi.EditableText"}
+	}
 	entry.ID.Incarnation = 1
 	if f.fills == 0 {
 		return result, err
@@ -2146,6 +2150,40 @@ func (f *cliFillVerificationFake) Events(_ context.Context, opts accessibility.E
 
 func (f *cliFillVerificationFake) ResolveWindowFresh(ctx context.Context, target accessibility.WindowTarget) (accessibility.WindowScope, error) {
 	return f.ResolveWindow(ctx, target)
+}
+
+func TestAccessibilitySemanticReplacementRejectsMissingEditableTextInterface(t *testing.T) {
+	for _, tc := range []struct {
+		name, iface string
+		command     []string
+	}{
+		{"text on text-only control", "org.a11y.atspi.Text", []string{"text"}},
+		{"fill on text-only control", "org.a11y.atspi.Text", []string{"fill"}},
+		{"verified fill on text-only control", "org.a11y.atspi.Text", []string{"fill", "--verify"}},
+		{"verified fill without readable text", "org.a11y.atspi.Component", []string{"fill", "--verify"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &cliFillVerificationFake{interfaces: []string{tc.iface}}
+			args := append([]string{"a11y"}, tc.command...)
+			args = append(args, "--app", "Test", "--name", "Name", "--json", "example")
+			out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, fake), nil
+				}
+			})
+			if code == 0 || fake.fills != 0 || !strings.Contains(stderr, "target does not advertise AT-SPI EditableText") {
+				t.Fatalf("exit=%d stdout=%q stderr=%q fills=%d", code, out, stderr, fake.fills)
+			}
+			if tc.command[0] == "fill" {
+				var result accessibilityActionCLIResult
+				if err := json.Unmarshal([]byte(out), &result); err != nil || result.Receipt.Dispatch != accessibility.DispatchNotSent {
+					t.Fatalf("unsupported fill result: %q (%v)", out, err)
+				}
+			} else if out != "" {
+				t.Fatalf("unsupported text replacement returned %q", out)
+			}
+		})
+	}
 }
 
 type cliFillLookupManager struct {

@@ -3,8 +3,10 @@ package sessionaccessibility
 import (
 	"errors"
 	"fmt"
-	"github.com/nskaggs/perfuncted/v2/accessibility"
+	"slices"
 	"strings"
+
+	"github.com/nskaggs/perfuncted/v2/accessibility"
 )
 
 type LocatorIdentity struct {
@@ -97,6 +99,16 @@ func LocatorObservationReady(stream <-chan accessibility.Event) error {
 
 func LocatorActionMayRetryStale(err error) bool {
 	return errors.Is(err, accessibility.ErrStaleGeneration) || errors.Is(err, accessibility.ErrStaleNode)
+}
+
+// RequireEditableText rejects semantic replacement when the provider supplied
+// an interface list and did not advertise EditableText. The editable state
+// alone can describe a control that only supports editing through the UI.
+func RequireEditableText(node accessibility.Node) error {
+	if len(node.Interfaces) > 0 && !slices.Contains(node.Interfaces, "org.a11y.atspi.EditableText") {
+		return fmt.Errorf("%w: target does not advertise AT-SPI EditableText", accessibility.ErrUnsupported)
+	}
+	return nil
 }
 
 func TextDispatchOutcome(err error) accessibility.DispatchOutcome {

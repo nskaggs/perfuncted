@@ -13,6 +13,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/accessibility"
+	"github.com/nskaggs/perfuncted/v2/internal/sessionaccessibility"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 )
@@ -929,6 +930,9 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 		}
 		node, err := pf.Accessibility().WithContext(c.Context()).FindOne(root, textQuery, textOpts.snapshot())
 		if err != nil {
+			return err
+		}
+		if err := sessionaccessibility.RequireEditableText(node); err != nil {
 			return err
 		}
 		if err := pf.Accessibility().WithContext(c.Context()).ReplaceEditableText(node.ID, value); err != nil {

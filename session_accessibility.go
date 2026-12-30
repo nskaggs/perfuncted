@@ -628,7 +628,10 @@ func (l *AccessibilityLocator) waitContext(ctx context.Context, options ...WaitO
 // InvokeActionAndWait resolves one current target, dispatches one semantic
 // action, and then waits for an independent caller-supplied postcondition.
 func (l *AccessibilityLocator) invokeActionContext(ctx context.Context, actionName string, verify bool, postcondition Condition, options ...WaitOption) (accessibility.ActionReceipt, WaitEvidence, error) { //nolint:gocyclo // unique resolution, dispatch certainty, and bounded stale handling are explicit safety gates.
-	return l.actionAndWait(ctx, "action", verify, postcondition, options, func(ctx context.Context, node accessibility.Node) locatorDispatchAttempt {
+	return l.actionAndWait(ctx, "action", verify, postcondition, options, func(ctx context.Context, root accessibility.NodeID, node accessibility.Node) locatorDispatchAttempt {
+		if err := validateLocatorActionTarget(postcondition, root, node); err != nil {
+			return locatorDispatchAttempt{err: err}
+		}
 		receipt, err := l.bundle.invokeSemanticActionOnNode(ctx, node, actionName)
 		retryable := err != nil && sessionaccessibility.LocatorActionMayRetryStale(err) &&
 			(receipt.Dispatch == "" || receipt.Dispatch == accessibility.DispatchNotSent)
@@ -658,7 +661,7 @@ func (l *AccessibilityLocator) fillContext(ctx context.Context, value string, ve
 	if !utf8.ValidString(value) {
 		return accessibility.ActionReceipt{}, WaitEvidence{}, fmt.Errorf("perfuncted: locator fill: %w: text must be valid UTF-8", ErrInvalidArgument)
 	}
-	return l.actionAndWait(ctx, "fill", verify, postcondition, options, func(ctx context.Context, node accessibility.Node) locatorDispatchAttempt {
+	return l.actionAndWait(ctx, "fill", verify, postcondition, options, func(ctx context.Context, root accessibility.NodeID, node accessibility.Node) locatorDispatchAttempt {
 		receipt := accessibility.ActionReceipt{
 			Node: node, Operation: "set-text-contents", Mechanism: "at-spi.editable-text",
 			Generation: node.ID.Generation, Dispatch: accessibility.DispatchNotSent,
@@ -666,6 +669,12 @@ func (l *AccessibilityLocator) fillContext(ctx context.Context, value string, ve
 		}
 		if contextErr := ctx.Err(); contextErr != nil {
 			return locatorDispatchAttempt{receipt: receipt, err: contextErr}
+		}
+		if err := sessionaccessibility.RequireEditableText(node); err != nil {
+			return locatorDispatchAttempt{receipt: receipt, err: err}
+		}
+		if err := validateLocatorActionTarget(postcondition, root, node); err != nil {
+			return locatorDispatchAttempt{err: err}
 		}
 		err := l.bundle.ReplaceEditableText(ctx, node.ID, value)
 		if err == nil {
@@ -691,8 +700,15 @@ func locatorRetryAllowed(attempt locatorDispatchAttempt, attemptNumber int) bool
 	return attempt.err != nil && attempt.retryableNotSent && sessionaccessibility.LocatorActionMayRetryStale(attempt.err) && attemptNumber+1 < locatorResolutionAttempts
 }
 
+func validateLocatorActionTarget(postcondition Condition, root accessibility.NodeID, node accessibility.Node) error {
+	if targetCondition, ok := postcondition.(actionTargetCondition); ok {
+		return targetCondition.validateActionTarget(root, node)
+	}
+	return nil
+}
+
 //nolint:gocyclo // Dispatch, cancellation and independent observation each fail closed.
-func (l *AccessibilityLocator) actionAndWait(ctx context.Context, operation string, verify bool, postcondition Condition, options []WaitOption, dispatch func(context.Context, accessibility.Node) locatorDispatchAttempt) (accessibility.ActionReceipt, WaitEvidence, error) {
+func (l *AccessibilityLocator) actionAndWait(ctx context.Context, operation string, verify bool, postcondition Condition, options []WaitOption, dispatch func(context.Context, accessibility.NodeID, accessibility.Node) locatorDispatchAttempt) (accessibility.ActionReceipt, WaitEvidence, error) {
 	if l == nil || l.bundle == nil || l.bundle.session == nil {
 		return accessibility.ActionReceipt{}, WaitEvidence{}, ErrUnavailable
 	}
@@ -746,17 +762,11 @@ func (l *AccessibilityLocator) actionAndWait(ctx context.Context, operation stri
 			stopObservation()
 			return accessibility.ActionReceipt{}, WaitEvidence{}, openErr
 		}
-		if targetCondition, ok := postcondition.(actionTargetCondition); ok {
-			if err := targetCondition.validateActionTarget(root, node); err != nil {
-				stopObservation()
-				return receipt, WaitEvidence{}, err
-			}
-		}
 		if err := l.checkBoundWindow(ctx); err != nil {
 			stopObservation()
 			return accessibility.ActionReceipt{}, WaitEvidence{}, err
 		}
-		dispatched := dispatch(ctx, node)
+		dispatched := dispatch(ctx, root, node)
 		stopObservation()
 		// A failed provider dispatch can carry the resolved private node in
 		// its receipt even after cancellation or session shutdown. Do not
