@@ -378,7 +378,7 @@ type clipboardOwnerReuseKey struct{}
 type clipboardPlainTextWriteKey struct{}
 
 // WithClipboardPlainTextWrite guards a temporary write on backends that
-// can check the current selection formats at the point of replacement.
+// can check the current selection formats before replacement.
 func WithClipboardPlainTextWrite(ctx context.Context) context.Context {
 	return context.WithValue(Default(ctx), clipboardPlainTextWriteKey{}, true)
 }

@@ -901,7 +901,7 @@ A covering window can receive the click.`,
 		}
 		return writeCLIOutput(cmd.OutOrStdout(), "file chooser closed after selection: %s (not proof of cloud upload)\n", target.ID().String())
 	}}
-	selectFile.Long = selectFile.Short + ". The wlroots virtual keyboard and X11 without clipboard tools type the path directly. Other configurations paste the path and try to restore the previous clipboard selection. Images and other formats may be lost."
+	selectFile.Long = selectFile.Short + ". The wlroots virtual keyboard and X11 without clipboard tools type the path directly. Other configurations paste the path and try to restore the previous clipboard selection. Wayland clipboard backends check that the current selection is plain text or unset before replacing it. On X11, clipboard formats other than plain text may be lost."
 	addCanonicalWindowActionFlags(selectFile)
 	selectFile.Flags().BoolVar(&confirmFile, "confirm", true, "send a second Enter if the chooser stays open. The first Enter may accept the file even with --confirm=false")
 	selectFile.Flags().BoolVar(&focusedField, "focused-field", false, "replace text in the already focused filename field (for example, Name in KDE) without opening the location bar")

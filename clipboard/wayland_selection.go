@@ -110,7 +110,8 @@ func (o *waylandClipboardOffer) recordType(data []byte) bool {
 		o.utf8 = true
 	case waylandClipboardPlain:
 		o.plain = true
-	case "UTF8_STRING", "STRING", "TEXT":
+	case "UTF8_STRING", "STRING", "TEXT", "COMPOUND_TEXT", "SAVE_TARGETS":
+		// X11 text aliases and the clipboard manager's marker add no format to restore.
 	case "text/html", "text/html;charset=utf-8", "text/html;charset=UTF-8",
 		"text/markdown", "text/csv", "text/tab-separated-values", "text/rtf", "application/rtf",
 		"image/png", "image/jpeg", "image/bmp",
@@ -437,6 +438,14 @@ func (t *waylandRead) readShortOffer(ctx context.Context, receive clipboardRecei
 // A null selection event confirms absence while the device remains valid.
 func (d *waylandClipboardDevice) selectionUnset() bool {
 	return d.active.cleared && !d.finished && !d.invalid
+}
+
+func (d *waylandClipboardDevice) plainTextOrUnset() bool {
+	if d.selectionUnset() {
+		return true
+	}
+	offer := d.selectedOffer()
+	return offer != nil && !offer.alternateType && offer.readMIME() != ""
 }
 
 func (d *waylandClipboardDevice) selectedOffer() *waylandClipboardOffer {

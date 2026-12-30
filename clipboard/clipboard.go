@@ -573,10 +573,11 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 		return fmt.Errorf("clipboard set: %w", err)
 	}
 	registerRelease := contextutil.ClipboardOwnerRelease(ctx)
+	requirePlain := contextutil.ClipboardPlainTextWrite(ctx)
 	// A temporary selection uses the foreground helper we can stop after
 	// restoring the previous selection, even when the CLI is interrupted.
 	useNativeOwner := registerRelease == nil && c.nativeOwnerExecutable != ""
-	if useNativeOwner && c.reuseWaylandOwner && c.observerSocketInfo != nil && validClipboardText(text) {
+	if useNativeOwner && !requirePlain && c.reuseWaylandOwner && c.observerSocketInfo != nil && validClipboardText(text) {
 		if handled, err := c.setWithReusableWaylandOwner(ctx, text); handled {
 			return err
 		}
@@ -662,7 +663,7 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 		defer ownerReady.Close()
 	}
 	requireUnset := contextutil.ClipboardRequiresUnsetSelection(ctx)
-	op, observer := c.borrowObserver(readyCtx, c.retainWriteObserver || requireUnset, false)
+	op, observer := c.borrowObserver(readyCtx, c.retainWriteObserver || requireUnset || requirePlain, false)
 	var initial uint64
 	var observed bool
 	if observer != nil {
@@ -672,10 +673,13 @@ func (c *extCmdClipboard) setWayland(ctx context.Context, text string) error {
 	if readyErr := readyCtx.Err(); readyErr != nil {
 		return fmt.Errorf("clipboard set: %w", readyErr)
 	}
-	// The compositor does not offer an atomic conditional write. Confirm
-	// absence with the latest fenced snapshot before launching the helper.
+	// The compositor does not offer an atomic conditional write. Use the
+	// latest fenced snapshot before launching or releasing the owner.
 	if requireUnset && (observer == nil || !observer.valid() || !observer.device.selectionUnset()) {
 		return errors.New("clipboard set: the selection is no longer unset or its absence could not be confirmed")
+	}
+	if requirePlain && (observer == nil || !observer.valid() || !observer.device.plainTextOrUnset()) {
+		return errors.New("clipboard set: temporary write requires a verified plain-text or unset selection")
 	}
 	if process == nil {
 		var external *exec.Cmd
