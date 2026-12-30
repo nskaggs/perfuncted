@@ -287,9 +287,9 @@ func composeSwayCapture(ctx context.Context, target swayLayoutTarget, region ima
 			continue
 		}
 		target.output = output
-		// Use the full output for the pinned layout. A native region with
-		// unexpected dimensions needs a fresh connection to retry.
-		geometry := wlrCaptureGeometry{provenance: true, requested: outputBounds, layoutTarget: &target}
+		// Keep the full wire frame on the pinned connection. A failed
+		// native region would require a fresh connection to retry.
+		geometry := wlrCaptureGeometry{provenance: true, requested: part, layoutTarget: &target}
 		frame, err := capture(ctx, &geometry)
 		if err != nil {
 			return Capture{}, err

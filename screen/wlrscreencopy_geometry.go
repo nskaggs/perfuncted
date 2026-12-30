@@ -312,8 +312,16 @@ func (b *WlrScreencopyBackend) captureMappedOutput(ctx context.Context, singleOu
 
 func (b *WlrScreencopyBackend) captureMappedFrame(ctx context.Context, geometry *wlrCaptureGeometry) (Capture, error) {
 	var result Capture
+	var cropped bool
 	buffer := contextutil.ScreenWatchCaptureBuffer(ctx)
 	decode := func(pixels []byte, bi bufInfo) error {
+		if geometry.layoutTarget != nil && geometry.swayOutput.Transform == "normal" && geometry.requested != geometry.outputRect {
+			if rect, _, err := geometry.verifiedPixelRegion(geometry.requested, bi); err == nil {
+				result.Image = decodeBGRARectInto(pixels, int(bi.width), int(bi.height), int(bi.stride), rect, buffer)
+				cropped = true
+				return nil
+			}
+		}
 		var err error
 		result.Image, err = decodeSwayOutput(contextutil.Default(ctx), pixels, bi, geometry.swayOutput.Transform, buffer)
 		return err
@@ -323,7 +331,7 @@ func (b *WlrScreencopyBackend) captureMappedFrame(ctx context.Context, geometry 
 	}
 	result.ScreenRect = geometry.outputRect
 	if geometry.swaySocket != "" {
-		if !geometry.region.Empty() {
+		if !geometry.region.Empty() || cropped {
 			rect := geometry.requested
 			output := geometry.swayOutput
 			mapping := swayCaptureProvenance(output, geometry.generation, image.Rect(0, 0, int(output.CurrentMode.Width), int(output.CurrentMode.Height)))

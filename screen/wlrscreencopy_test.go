@@ -107,8 +107,8 @@ func TestSwayRegionCompositeClipsFullOutputFrames(t *testing.T) {
 	region := image.Rect(-1, -2, 2, 0)
 	frame, err := composeSwayCapture(t.Context(), target, region, func(_ context.Context, geometry *wlrCaptureGeometry) (Capture, error) {
 		output := geometry.layoutTarget.output
-		if geometry.requested != output.desktopRect() || !geometry.verifiedRegion.Empty() {
-			t.Fatalf("composition negotiated a native region on %s: %+v", output.Name, geometry)
+		if geometry.requested != region.Intersect(output.desktopRect()) || !geometry.verifiedRegion.Empty() {
+			t.Fatalf("composition should request a software crop on %s: %+v", output.Name, geometry)
 		}
 		geometry.generation = 1
 		img := image.NewRGBA(image.Rect(0, 0, 4, 4))
