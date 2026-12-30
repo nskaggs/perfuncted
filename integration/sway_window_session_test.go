@@ -18,8 +18,81 @@ import (
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
+	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
+
+func TestSwayDesktopCLI(t *testing.T) {
+	binary := integrationCLIBinary(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	session, err := perfuncted.Open(perfuncted.WithStartupContext(ctx),
+		perfuncted.WithHeadless(sessionConfig("desktop-cli")), perfuncted.Require(perfuncted.CapabilityWindows))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	run := func(name string, args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Env = session.Env()
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s %v: %v: %s", name, args, err, out)
+		}
+		return out
+	}
+	list := func() []window.DesktopInfo {
+		t.Helper()
+		var rows []window.DesktopInfo
+		if err := json.Unmarshal(run(binary, "desktop", "list", "--json"), &rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	log, err := os.Create(filepath.Join(t.TempDir(), "wev.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	_, stop, _ := startWaylandMotionFixture(t, ctx, session.Env(), log)
+	defer stop()
+	if _, err := session.Windows().WithContext(ctx).Wait(window.Match{AppID: "wev", Active: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+	before := list()
+	if len(before) != 1 || !before[0].Current || before[0].Position != 1 || before[0].ID == "" {
+		t.Fatalf("initial desktop inventory = %+v", before)
+	}
+	run("swaymsg", "-s", session.SwaySocket(), "rename workspace to \"3: Notes\"")
+	run("swaymsg", "-s", session.SwaySocket(), "workspace \"9: Transient\"")
+	after := list()
+	if len(after) != 2 || after[0].ID != before[0].ID || after[0].Name != "3: Notes" || after[0].Current ||
+		after[1].Name != "9: Transient" || !after[1].Current {
+		t.Fatalf("inventory after rename and switch = %+v", after)
+	}
+	registry, err := wl.NewOwnedSessionContext(ctx, env.FromEnviron(session.Env()).SocketPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.Close()
+	for _, global := range registry.GlobalsSnapshot() {
+		if global.Interface == "ext_workspace_manager_v1" {
+			run(binary, "desktop", "switch", before[0].ID)
+			current := list()
+			if len(current) != 1 || current[0].ID != before[0].ID || !current[0].Current {
+				t.Fatalf("inventory after switching to notes = %+v", current)
+			}
+			cmd := exec.CommandContext(ctx, binary, "desktop", "switch", after[1].ID)
+			cmd.Env = session.Env()
+			if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "virtual desktop not found") {
+				t.Fatalf("switch to removed desktop: %v: %s", err, out)
+			}
+			return
+		}
+	}
+	t.Log("Sway does not advertise workspace activation")
+}
 
 func TestSwayScratchpadInventory(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)

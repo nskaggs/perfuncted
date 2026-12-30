@@ -30,6 +30,7 @@ var swayMagic = [6]byte{'i', '3', '-', 'i', 'p', 'c'}
 
 const (
 	swayMsgRunCommand = 0
+	swayMsgWorkspaces = 1
 	swayMsgSubscribe  = 2
 	swayMsgGetTree    = 4
 	swayMsgGetVersion = 7
@@ -101,10 +102,12 @@ var _ Manager = (*SwayManager)(nil)
 // It does not require any Wayland protocol machinery — it uses a simple
 // Unix socket with length-prefixed JSON messages.
 type SwayManager struct {
-	sock        string
-	peer        unix.Ucred // Verified display peer, or zero for standalone IPC.
-	initialTree atomic.Pointer[swayTreeScratch]
-	treeScratch atomic.Pointer[swayTreeScratch]
+	sock                string
+	peer                unix.Ucred // Verified display peer, or zero for standalone IPC.
+	displaySocket       string
+	workspaceActivation bool
+	initialTree         atomic.Pointer[swayTreeScratch]
+	treeScratch         atomic.Pointer[swayTreeScratch]
 	// gate admits one IPC round-trip at a time and protects conn. Admission is a
 	// channel rather than a mutex because a query holds the gate across a socket
 	// round-trip: with a mutex a caller whose deadline passed while another query
@@ -196,12 +199,17 @@ func NewSwayManagerRuntimeContext(ctx context.Context, rt env.Runtime) (*SwayMan
 	sock := rt.Get("SWAYSOCK")
 	if sock != "" {
 		if manager, err := probeSwayManager(ctx, sock, peer, contextutil.WindowDiscoveryStartup(ctx)); err == nil {
+			manager.displaySocket = display
 			return manager, nil
 		} else if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
 	}
-	return discoverSwayManager(ctx, rt.Get("XDG_RUNTIME_DIR"), peer)
+	manager, err := discoverSwayManager(ctx, rt.Get("XDG_RUNTIME_DIR"), peer)
+	if err == nil {
+		manager.displaySocket = display
+	}
+	return manager, err
 }
 
 func discoverSwayManager(ctx context.Context, rdir string, peer func() unix.Ucred) (*SwayManager, error) {
@@ -1081,9 +1089,9 @@ func (m *SwayManager) Sync(ctx context.Context) error {
 	return contextutil.ErrorWithCause(ctx)
 }
 
-// SupportedOperations returns operations supported by Sway IPC.
+// SupportedOperations returns operations supported by the selected Sway session.
 func (m *SwayManager) SupportedOperations() []string {
-	return []string{
+	operations := []string{
 		"discover",
 		"info",
 		"active-title",
@@ -1095,8 +1103,13 @@ func (m *SwayManager) SupportedOperations() []string {
 		"restore",
 		"fullscreen",
 		"unfullscreen",
+		"list-desktops",
 		"sync",
 	}
+	if m.workspaceActivation {
+		operations = append(operations, "switch-desktop")
+	}
+	return operations
 }
 
 // WindowChanges returns coalesced hints from a dedicated sway IPC

@@ -271,7 +271,7 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Manager, error) { 
 		pendingKWin, cancel = beginKWinWindowOpen(ctx, rt.Get("DBUS_SESSION_BUS_ADDRESS"))
 		defer cancel()
 	}
-	compositorKind, detectErr := detectWindowCompositor(ctx, rt)
+	compositorKind, workspaceActivation, detectErr := detectWindowCompositor(ctx, rt)
 	if detectErr != nil {
 		return nil, detectErr
 	}
@@ -288,6 +288,7 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Manager, error) { 
 
 	case compositor.Wlroots:
 		if m, err := NewSwayManagerRuntimeContext(ctx, rt); err == nil {
+			m.workspaceActivation = workspaceActivation && m.displaySocket != ""
 			return m, nil
 		} else if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -357,15 +358,25 @@ func openX11Runtime(ctx context.Context, display string) (Manager, error) {
 
 // One-shot Sway and KWin commands use IPC after compositor discovery. They
 // can close a private registry as soon as its compositor markers are read.
-func detectWindowCompositor(ctx context.Context, rt env.Runtime) (compositor.Session, error) {
+func detectWindowCompositor(ctx context.Context, rt env.Runtime) (compositor.Session, bool, error) {
 	if contextutil.WindowDiscoveryStartup(ctx) && rt.Get("SWAYSOCK") != "" {
-		return compositor.DetectOwnedRuntimeContext(ctx, rt)
+		kind, err := compositor.DetectOwnedRuntimeContext(ctx, rt)
+		return kind, false, err
 	}
-	if rt.Get("WAYLAND_SOCKET") == "" &&
-		(contextutil.KWinWindowCommandStartup(ctx) || contextutil.VirtualDesktopStartup(ctx)) {
-		return compositor.DetectOwnedRuntimeContext(ctx, rt)
+	if rt.Get("WAYLAND_SOCKET") == "" && contextutil.KWinWindowCommandStartup(ctx) {
+		kind, err := compositor.DetectOwnedRuntimeContext(ctx, rt)
+		return kind, false, err
 	}
-	return compositor.DetectRuntimeContext(ctx, rt)
+	inspect := compositor.InspectRuntimeContext
+	if rt.Get("WAYLAND_SOCKET") == "" && contextutil.VirtualDesktopStartup(ctx) {
+		inspect = workspaceRegistry.InspectOwnedRuntimeContext
+	}
+	kind, registry, err := inspect(ctx, rt)
+	if registry == nil {
+		return kind, false, err
+	}
+	defer registry.Close() //nolint:contextcheck // Close even after the discovery context expires.
+	return kind, kind == compositor.Wlroots && swayWorkspaceGlobal(registry) != 0, err
 }
 
 // ProbeRuntime returns availability details for rt in backend priority order.

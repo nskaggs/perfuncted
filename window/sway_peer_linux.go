@@ -50,6 +50,9 @@ func probeSwayOnWaylandPeer(ctx context.Context, ipc, wayland string, keepConnec
 	}
 	defer func() { _ = unix.Close(displayFD) }()
 	manager, _ := probeSwayManager(ctx, ipc, func() unix.Ucred { return displayPeer }, keepConnection)
+	if manager != nil {
+		manager.displaySocket = wayland
+	}
 	return manager
 }
 

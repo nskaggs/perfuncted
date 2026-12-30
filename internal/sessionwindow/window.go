@@ -104,8 +104,7 @@ func (b *ownerState) Events() (<-chan window.Event, error) {
 }
 
 // ListDesktops lists compositor-owned virtual desktops when supported.
-// On KDE it returns stable desktop IDs that can be used for switching and
-// assigning windows. Other backends fail explicitly rather than inventing IDs.
+// Desktop IDs can be used with the desktop operations reported by the backend.
 func (b *ownerState) ListDesktops(ctx context.Context) ([]window.DesktopInfo, error) {
 	if err := b.checkAvailable("list-desktops"); err != nil {
 		return nil, err
