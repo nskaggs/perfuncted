@@ -410,6 +410,8 @@ func (b *PortalDBusBackend) Grab(ctx context.Context, rect image.Rectangle) (img
 			case 0:
 			case 1:
 				return nil, errors.New("screen/portal: screenshot cancelled by the user")
+			case 2:
+				return nil, errors.New("screen/portal: screenshot failed (portal response code 2). Check your desktop's screenshot permissions and portal logs")
 			default:
 				return nil, fmt.Errorf("screen/portal: screenshot failed (portal response code %d)", code)
 			}

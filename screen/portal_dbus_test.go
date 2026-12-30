@@ -818,7 +818,8 @@ func TestSyntheticScreenshotPortalFailsClosedOnPermissionAndFileErrors(t *testin
 		skip bool
 		want string
 	}{
-		{"permission denied", 2, "", false, "screenshot failed (portal response code 2)"},
+		{"generic failure", 2, "", false, "screenshot failed (portal response code 2). Check your desktop's screenshot permissions and portal logs"},
+		{"unknown response code", 42, "", false, "screenshot failed (portal response code 42)"},
 		{"non-file URI", 0, "https://invalid.example/capture.png", false, "unsupported"},
 		{"missing image", 0, missing, false, "open"},
 		{"empty URI", 0, "", false, "parse"},
