@@ -1421,6 +1421,7 @@ func TestTypedAutomationRejectsInvalidArguments(t *testing.T) {
 
 func TestTypedAutomationFailsClosedWithoutRetry(t *testing.T) {
 	id := NodeID{BusName: "org.test", ObjectPath: "/node", Generation: 1}
+	denied := dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", []any{"UnknownMethod is not authorized"})
 	tests := []struct {
 		name      string
 		result    any
@@ -1429,7 +1430,9 @@ func TestTypedAutomationFailsClosedWithoutRetry(t *testing.T) {
 	}{
 		{name: "provider rejection", result: false, want: ErrMutationRejected},
 		{name: "malformed boolean", result: "yes"},
-		{name: "unsupported interface", callError: errors.New("org.freedesktop.DBus.Error.UnknownInterface"), want: ErrUnsupported},
+		{name: "unsupported interface", callError: dbus.NewError("org.freedesktop.DBus.Error.UnknownInterface", []any{"interface unavailable"}), want: ErrUnsupported},
+		{name: "unsupported focus with empty body text", callError: dbus.Error{Name: "org.freedesktop.DBus.Error.NotSupported", Body: []any{""}}, want: ErrUnsupported},
+		{name: "unrelated error mentioning UnknownMethod", callError: denied, want: denied},
 		{name: "transport failure", callError: errors.New("transport closed")},
 	}
 	for _, test := range tests {
@@ -1496,7 +1499,7 @@ func TestTypedActionFixtureRejectsMalformedAndUnsupportedReplies(t *testing.T) {
 		t.Fatal("malformed action metadata unexpectedly succeeded")
 	}
 	backend.callOverride = func(context.Context, NodeID, string, []any) (any, error) {
-		return nil, errors.New("org.freedesktop.DBus.Error.UnknownMethod")
+		return nil, dbus.Error{Name: "org.freedesktop.DBus.Error.UnknownMethod", Body: []any{"method unavailable"}}
 	}
 	if _, err := backend.InvokeDefaultAction(context.Background(), id); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("unsupported action error = %v", err)

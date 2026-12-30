@@ -52,7 +52,7 @@ func TestAccessibilityActionProviderFailureAndDispatchClassification(t *testing.
 		{name: "malformed integer reply", reply: int32(1), expected: DispatchUnknown, fragment: "malformed"},
 		{name: "missing reply", expected: DispatchUnknown, fragment: "malformed"},
 		{name: "transport failure", replyErr: providerErr, expected: DispatchUnknown, cause: providerErr},
-		{name: "unknown interface", replyErr: errors.New("org.freedesktop.DBus.Error.UnknownInterface"), expected: DispatchUnknown, cause: ErrUnsupported},
+		{name: "unknown interface", replyErr: dbus.Error{Name: "org.freedesktop.DBus.Error.UnknownInterface", Body: []any{"interface unavailable"}}, expected: DispatchUnknown, cause: ErrUnsupported},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -247,7 +247,7 @@ func TestDefaultActionSelectionRejectsEmptyProviderListWithoutDispatch(t *testin
 		return []actionMetadataWire{}, nil
 	}}
 	chosen, err := b.InvokeDefaultAction(context.Background(), id)
-	if !errors.Is(err, ErrNotFound) || chosen != (Action{}) || calls != 0 {
+	if !errors.Is(err, ErrUnsupported) || chosen != (Action{}) || calls != 0 {
 		t.Fatalf("empty provider authorized action %+v %v calls=%d", chosen, err, calls)
 	}
 }

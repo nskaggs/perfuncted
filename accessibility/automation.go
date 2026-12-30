@@ -97,7 +97,18 @@ func normalizeMutationError(iface, method string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if strings.Contains(err.Error(), "UnknownMethod") || strings.Contains(err.Error(), "UnknownInterface") {
+	// godbus renders the error body as text when present. Use the D-Bus
+	// error name so an empty or translated body cannot hide the capability.
+	busErr, ok := errors.AsType[dbus.Error](err)
+	if !ok {
+		if pointer, found := errors.AsType[*dbus.Error](err); found && pointer != nil {
+			busErr = *pointer
+		}
+	}
+	switch busErr.Name {
+	case "org.freedesktop.DBus.Error.UnknownMethod",
+		"org.freedesktop.DBus.Error.UnknownInterface",
+		"org.freedesktop.DBus.Error.NotSupported":
 		return fmt.Errorf("%w: %s.%s", ErrUnsupported, iface, method)
 	}
 	return fmt.Errorf("accessibility: %s.%s: %w", iface, method, err)
@@ -258,7 +269,7 @@ func (b *dbusBackend) InvokeDefaultAction(ctx context.Context, id NodeID) (Actio
 		return Action{}, err
 	}
 	if len(actions) == 0 {
-		return Action{}, ErrNotFound
+		return Action{}, fmt.Errorf("%w: target exposes no AT-SPI actions", ErrUnsupported)
 	}
 	chosen := actions[0]
 	chosen.Name, err = b.actionName(ctx, id, chosen.Index)
