@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2/find"
+	"github.com/nskaggs/perfuncted/v2/internal/capability"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 	"image"
@@ -470,6 +472,10 @@ func serveExtConstructorPeerWithGlobals(conn *net.UnixConn, skip string, additio
 }
 
 func serveExtConstructorPeerWithOutputScale(conn *net.UnixConn, skip string, additional []extConstructorAdvertisedGlobal, outputScale uint32) error {
+	return serveExtConstructorPeerWithSync(conn, skip, additional, outputScale, nil)
+}
+
+func serveExtConstructorPeerWithSync(conn *net.UnixConn, skip string, additional []extConstructorAdvertisedGlobal, outputScale uint32, onSync func(uint32, int) error) error {
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
 	var registryID uint32
@@ -511,6 +517,11 @@ func serveExtConstructorPeerWithOutputScale(conn *net.UnixConn, skip string, add
 					if err := writeExtTestEvent(conn, registryID, 0, extConstructorGlobal(global.name, global.iface, global.version)); err != nil {
 						return err
 					}
+				}
+			}
+			if onSync != nil {
+				if err := onSync(registryID, syncs); err != nil {
+					return err
 				}
 			}
 			if err := writeExtTestEvent(conn, callback, 0, wlUint32Payload(0)); err != nil {
@@ -601,6 +612,122 @@ func TestExtCaptureRealSyntheticConstructorBindsOnlyAdvertisedProtocols(t *testi
 				}
 			case <-time.After(3 * time.Second):
 				t.Fatal("backend failed to release compositor connection")
+			}
+		})
+	}
+}
+
+func TestExtCaptureWholeDesktopRejectsMultipleOutputs(t *testing.T) {
+	socket := testutil.ShortSocketPath(t, "wayland.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	peer := make(chan error, 1)
+	go func() {
+		conn, err := listener.AcceptUnix()
+		if err != nil {
+			peer <- err
+			return
+		}
+		peer <- serveExtConstructorPeerWithGlobals(conn, "", []extConstructorAdvertisedGlobal{{25, "wl_output", 4}})
+	}()
+	ctx, cancel := context.WithTimeout(contextutil.WithScreenWholeDesktop(t.Context()), 3*time.Second)
+	defer cancel()
+	backend, err := NewExtCaptureBackendForSocketContext(ctx, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+
+	img, err := backend.Grab(ctx, image.Rectangle{})
+	if img != nil || !errors.Is(err, capability.ErrUnsupported) {
+		t.Fatalf("whole-desktop image=%v err=%v", img, err)
+	}
+	hash, err := backend.GrabFullHash(ctx)
+	if hash != 0 || !errors.Is(err, capability.ErrUnsupported) {
+		t.Fatalf("whole-desktop hash=%08x err=%v", hash, err)
+	}
+	w, h, err := ResolutionWithContext(ctx, backend)
+	if w != 0 || h != 0 || !errors.Is(err, capability.ErrUnsupported) {
+		t.Fatalf("whole-desktop resolution=%dx%d err=%v", w, h, err)
+	}
+	if err := backend.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-peer:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("capture backend did not release the peer")
+	}
+}
+
+func TestExtCaptureWholeDesktopRechecksRegistryBeforePublishing(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		remove   uint32
+		wantText string
+	}{
+		{"second output arrives", 0, "requires exactly one output"},
+		{"second output arrives and leaves", 25, "registry changed"},
+		{"selected output replaced", 23, "selected output is no longer present"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socket := testutil.ShortSocketPath(t, "wayland.sock")
+			listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			peer := make(chan error, 1)
+			go func() {
+				conn, err := listener.AcceptUnix()
+				if err != nil {
+					peer <- err
+					return
+				}
+				peer <- serveExtConstructorPeerWithSync(conn, "", nil, 1, func(registry uint32, syncs int) error {
+					if syncs != 2 {
+						return nil
+					}
+					if err := writeExtTestEvent(conn, registry, 0, extConstructorGlobal(25, "wl_output", 4)); err != nil {
+						return err
+					}
+					if tc.remove != 0 {
+						return writeExtTestEvent(conn, registry, 1, wlUint32Payload(tc.remove))
+					}
+					return nil
+				})
+			}()
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			backend, err := NewExtCaptureBackendForSocketContext(ctx, socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer backend.Close()
+			revision, err := backend.wholeDesktopOutput()
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = backend.verifyWholeDesktopOutput(ctx, revision)
+			if !errors.Is(err, capability.ErrUnsupported) || !strings.Contains(err.Error(), tc.wantText) {
+				t.Fatalf("output change returned %v, want %q", err, tc.wantText)
+			}
+			if err := backend.Close(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-peer:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("capture backend did not release the peer")
 			}
 		})
 	}

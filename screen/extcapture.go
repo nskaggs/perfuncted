@@ -72,6 +72,7 @@ type ExtCaptureBackend struct {
 	sourceMgrID  uint32
 	sourceMgrVer uint32
 	targetProxy  *wlRawProxy
+	targetOutput uint32
 	outputScale  uint32
 	scaleVersion uint64
 
@@ -245,6 +246,7 @@ func bindExtCaptureBackend(cancel context.Context, s *wl.Session, fixed *swaySou
 			}
 			if selected {
 				b.targetProxy = out
+				b.targetOutput = ev.Name
 			}
 			if fixed == nil {
 				break
@@ -489,6 +491,15 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 		if err := captureCtx.Err(); err != nil {
 			return fmt.Errorf("screen/ext: capture canceled: %w", err)
 		}
+		wholeDesktop := b.fixed == nil && contextutil.ScreenWholeDesktop(captureCtx)
+		var outputRevision uint64
+		if wholeDesktop {
+			var err error
+			outputRevision, err = b.wholeDesktopOutput()
+			if err != nil {
+				return err
+			}
+		}
 		si, constraintErr := b.constraints.bufferInfo()
 		if constraintErr != nil {
 			return constraintErr
@@ -607,6 +618,11 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 		if err := captureCtx.Err(); err != nil {
 			return err
 		}
+		if wholeDesktop {
+			if err := b.verifyWholeDesktopOutput(captureCtx, outputRevision); err != nil {
+				return err
+			}
+		}
 		if verifyGeometry {
 			if transformCount != 1 || !matchesTransform {
 				return fmt.Errorf("%w: ext-image-copy frame did not report exactly one matching transform", find.ErrUnverifiedCaptureGeometry)
@@ -620,6 +636,34 @@ func (b *ExtCaptureBackend) grabInternal(ctx context.Context, verifyGeometry boo
 		// Never acknowledge or publish a result after its owning request ends.
 		return errors.Join(processErr, captureCtx.Err())
 	})
+}
+
+func (b *ExtCaptureBackend) wholeDesktopOutput() (uint64, error) {
+	var storage [4]wl.GlobalEvent
+	outputs, revision := b.session.AppendGlobalsSnapshotWithRevision(storage[:0], "wl_output")
+	if len(outputs) != 1 {
+		return 0, fmt.Errorf("screen/ext: whole-desktop capture requires exactly one output: %w", capability.ErrUnsupported)
+	}
+	if outputs[0].Name != b.targetOutput {
+		return 0, fmt.Errorf("screen/ext: selected output is no longer present: %w", capability.ErrUnsupported)
+	}
+	return revision, nil
+}
+
+func (b *ExtCaptureBackend) verifyWholeDesktopOutput(ctx context.Context, prior uint64) error {
+	// Registry events ordered after frame.ready may still invalidate its
+	// coverage. Synchronize before handing the pixels to the caller.
+	if err := b.session.Display.RoundTripContext(ctx); err != nil {
+		return fmt.Errorf("screen/ext: read desktop outputs: %w", err)
+	}
+	revision, err := b.wholeDesktopOutput()
+	if err != nil {
+		return err
+	}
+	if prior != revision {
+		return fmt.Errorf("screen/ext: capture registry changed during whole-desktop capture: %w", capability.ErrUnsupported)
+	}
+	return nil
 }
 
 func (b *ExtCaptureBackend) releaseCaptureMapping() {
