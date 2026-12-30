@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -14,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/executil"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
@@ -48,6 +51,132 @@ func TestBoundClipboardObserverRejectsReplacedSocket(t *testing.T) {
 	listen()
 	if observer.valid() {
 		t.Fatal("observer accepted the replacement socket")
+	}
+}
+
+func TestOneShotClipboardReadFallsBackAfterSocketReplacement(t *testing.T) {
+	socket := testutil.ShortSocketPath(t, "wayland")
+	addr := &net.UnixAddr{Name: socket, Net: "unix"}
+	old, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	old.SetUnlinkOnClose(false)
+	deadline := time.Now().Add(5 * time.Second)
+	if err := old.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	peerDone := make(chan error, 1)
+	go func() {
+		peer, err := old.AcceptUnix()
+		if err != nil {
+			peerDone <- err
+			return
+		}
+		defer peer.Close()
+		if err := peer.SetDeadline(deadline); err != nil {
+			peerDone <- err
+			return
+		}
+		peerDone <- serveUnsetClipboard(peer)
+	}()
+
+	tools := t.TempDir()
+	for name, script := range map[string]string{
+		"wl-copy":  "#!/bin/sh\nexit 1\n",
+		"wl-paste": "#!/bin/sh\n[ -S \"$WAYLAND_DISPLAY\" ] || exit 1\nprintf 'replacement selection'\n",
+	} {
+		if err := os.WriteFile(filepath.Join(tools, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", tools)
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	rt := env.FromEnviron([]string{"WAYLAND_DISPLAY=" + socket, "SWAYSOCK=/unused"})
+	cb, err := OpenRuntimeContext(contextutil.WithClipboardCommandStartup(ctx), rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cb.Close()
+
+	if err := os.Rename(socket, filepath.Join(filepath.Dir(socket), "retired")); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacement.Close()
+	value, readErr := cb.Get(ctx)
+	if err := <-peerDone; err != nil {
+		t.Fatal(err)
+	}
+	if readErr != nil || value != "replacement selection" {
+		t.Fatalf("Get after socket replacement = %q, %v", value, readErr)
+	}
+}
+
+// Keep the original peer alive through the read and report an explicit null
+// selection from that peer, after the caller has replaced the socket.
+func serveUnsetClipboard(peer *net.UnixConn) error {
+	var startup [24]byte // wl_display.get_registry, then wl_display.sync
+	if _, err := io.ReadFull(peer, startup[:]); err != nil {
+		return err
+	}
+	event := func(id, opcode uint32, body []byte) error {
+		data := make([]byte, 8+len(body))
+		wl.PutUint32(data[:4], id)
+		wl.PutUint32(data[4:8], uint32(len(data))<<16|opcode)
+		copy(data[8:], body)
+		_, err := peer.Write(data)
+		return err
+	}
+	registry := wl.Uint32(startup[8:12])
+	for name, iface := range []string{"wl_seat", "ext_data_control_manager_v1"} {
+		size := (len(iface) + 4) &^ 3
+		body := make([]byte, 12+size)
+		wl.PutUint32(body[:4], uint32(name+1))
+		wl.PutUint32(body[4:8], uint32(len(iface)+1))
+		copy(body[8:], iface)
+		wl.PutUint32(body[8+size:], 1)
+		if err := event(registry, 0, body); err != nil {
+			return err
+		}
+	}
+	var null [4]byte
+	if err := event(wl.Uint32(startup[20:]), 0, null[:]); err != nil {
+		return err
+	}
+	var device uint32
+	for {
+		var header [8]byte
+		if _, err := io.ReadFull(peer, header[:]); err != nil {
+			return err
+		}
+		sender, word := wl.Uint32(header[:4]), wl.Uint32(header[4:])
+		if word>>16 < 12 {
+			return fmt.Errorf("invalid fixture request header %x", header)
+		}
+		body := make([]byte, int(word>>16)-8)
+		if _, err := io.ReadFull(peer, body); err != nil {
+			return err
+		}
+		if sender == registry { // bind requests
+			continue
+		}
+		if sender != 1 && word&0xffff == 1 { // get_data_device
+			device = wl.Uint32(body)
+			continue
+		}
+		if sender != 1 || word&0xffff != 0 || device == 0 {
+			return fmt.Errorf("unexpected fixture request header %x", header)
+		}
+		if err := event(device, 1, null[:]); err != nil {
+			return err
+		}
+		return event(wl.Uint32(body), 0, null[:])
 	}
 }
 
@@ -738,6 +867,9 @@ printf 'requested selection'
 func TestWaylandObserverTracksSelectionsIndependently(t *testing.T) {
 	d := &waylandClipboardDevice{}
 	d.selectPrimary(false)
+	if d.selectionUnset() {
+		t.Fatal("an unannounced selection cannot be reported unset")
+	}
 	announce := func(event, id uint32) {
 		var data [4]byte
 		wl.PutUint32(data[:], id)
@@ -776,12 +908,21 @@ func TestWaylandObserverTracksSelectionsIndependently(t *testing.T) {
 		t.Fatal("replacement primary offer inherited a stale size hint")
 	}
 	announce(1, 0)
-	if d.active.id != next {
+	if d.active.id != next || d.selectionUnset() {
 		t.Fatal("clearing the clipboard cleared the primary selection")
 	}
 	d.selectPrimary(false)
-	if d.active != (selectionHistory{}) {
+	if d.active != (selectionHistory{cleared: true}) || !d.selectionUnset() {
 		t.Fatal("clipboard removal was lost while reading the primary selection")
+	}
+	announce(1, regular)
+	if d.selectionUnset() {
+		t.Fatal("a new selection still reports unset")
+	}
+	announce(1, 0)
+	d.Dispatch(2, -1, nil) // finished
+	if d.selectionUnset() {
+		t.Fatal("a finished device cannot confirm selection state")
 	}
 }
 
@@ -836,7 +977,7 @@ func TestWaylandRepeatReadUsesLengthOnlyAsHint(t *testing.T) {
 		t.Fatal("returned text changed after a later read")
 	}
 	device.Dispatch(1, -1, make([]byte, 4))
-	if device.active != (selectionHistory{}) {
+	if device.active != (selectionHistory{cleared: true}) {
 		t.Fatal("size hint survived selection removal")
 	}
 }

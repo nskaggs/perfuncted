@@ -4,13 +4,37 @@
 package clipboard
 
 import (
-	"github.com/nskaggs/perfuncted/v2/internal/testutil"
+	"context"
+	"errors"
 	"net"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
+
+	"github.com/nskaggs/perfuncted/v2/internal/testutil"
+	"github.com/nskaggs/perfuncted/v2/internal/x11test"
 )
+
+func TestX11ReadReportsUnsetSelection(t *testing.T) {
+	if _, err := exec.LookPath("Xvfb"); err != nil {
+		t.Skip("Xvfb unavailable")
+	}
+	display, stop, err := x11test.StartXvfb()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	for _, primary := range []bool{false, true} {
+		value, handled, err := readX11Selection(ctx, display, primary)
+		if value != "" || !handled || !errors.Is(err, errSelectionUnset) {
+			t.Fatalf("primary=%t: value=%q handled=%t error=%v", primary, value, handled, err)
+		}
+	}
+}
 
 func TestOpenCapturesSessionEnv(t *testing.T) {
 	runtimeDir := testutil.ShortSocketDir(t)

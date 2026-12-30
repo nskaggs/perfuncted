@@ -31,6 +31,7 @@ type waylandClipboard struct {
 	session atomic.Pointer[wl.Session]
 	seat    wl.GlobalEvent
 	manager wl.GlobalEvent
+	socket  *wl.SocketIdentity
 }
 
 // newWaylandClipboard takes ownership only when the discovered data-control
@@ -129,6 +130,7 @@ type selectionHistory struct {
 	changes             uint8
 	repeatedLarge       bool
 	sawIntermediate     bool
+	cleared             bool
 }
 
 // Four alternating replies establish two short/large pairs. The next
@@ -236,10 +238,10 @@ func (d *waylandClipboardDevice) Dispatch(opcode uint32, _ int, data []byte) {
 			}
 		}
 		if opcode == d.selectionEvent {
-			d.active = selectionHistory{id: id}
+			d.active = selectionHistory{id: id, cleared: id == 0}
 			d.updates++
 		} else {
-			d.other = selectionHistory{id: id}
+			d.other = selectionHistory{id: id, cleared: id == 0}
 		}
 	default:
 		d.invalid = true
@@ -372,6 +374,13 @@ func (c *waylandClipboard) read(ctx context.Context, primary bool, transfer *way
 	if device.invalid {
 		return "", true, errors.New("clipboard get: invalid Wayland data offer")
 	}
+	if device.selectionUnset() {
+		if c.socket != nil && c.socket.Matches(s.Sock) {
+			return "", true, errSelectionUnset
+		}
+		// An old connection can stay alive after its socket is replaced.
+		return "", false, nil
+	}
 
 	offer := device.selectedOffer()
 	mime := offer.readMIME()
@@ -423,6 +432,11 @@ func (t *waylandRead) readShortOffer(ctx context.Context, receive clipboardRecei
 		return readErr
 	})
 	return value, err
+}
+
+// A null selection event confirms absence while the device remains valid.
+func (d *waylandClipboardDevice) selectionUnset() bool {
+	return d.active.cleared && !d.finished && !d.invalid
 }
 
 func (d *waylandClipboardDevice) selectedOffer() *waylandClipboardOffer {

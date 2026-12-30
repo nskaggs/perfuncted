@@ -34,6 +34,8 @@ import (
 // ErrNoClipboardTool reports that no supported clipboard executable is installed.
 var ErrNoClipboardTool = errors.New("no supported clipboard tool found (install wl-clipboard or xclip)")
 
+var errSelectionUnset = errors.New("no selection is set")
+
 // PrimaryReader is an optional backend capability for reading the primary selection.
 // It must not substitute the regular clipboard for the primary selection.
 type PrimaryReader interface {
@@ -103,9 +105,9 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 			}
 		}()
 	}
-	var observerSocketInfo *wl.SocketIdentity
-	if owned && !commandStartup {
-		observerSocketInfo = wl.IdentifySocket(sock)
+	var socketInfo *wl.SocketIdentity
+	if owned {
+		socketInfo = wl.IdentifySocket(sock)
 	}
 	compositorKind, registry, err := inspect(ctx, rt)
 	if registry != nil {
@@ -161,7 +163,11 @@ func OpenRuntimeContext(ctx context.Context, rt env.Runtime) (Clipboard, error) 
 						helper.nativeWaylandReads = commandStartup
 						helper.nativeOwnerExecutable = contextutil.ClipboardOwnerExecutable(ctx)
 						helper.waylandSocket = registry.Sock
-						helper.observerSocketInfo = observerSocketInfo
+						if !commandStartup {
+							helper.observerSocketInfo = socketInfo
+						} else if registry.Sock == sock {
+							observer.socket = socketInfo
+						}
 						helper.reuseWaylandOwner = contextutil.ClipboardOwnerReuse(ctx)
 						helper.verifyReusableOwner = compositorKind == compositor.Wlroots && rt.Get("SWAYSOCK") != ""
 						// KWin benefits from keeping the bound data device alive
@@ -725,6 +731,9 @@ func (c *extCmdClipboard) readBoundSelection(ctx context.Context, primary bool) 
 	}
 	retain := false
 	defer func() { c.releaseObserver(op, observer, primary, retain) }()
+	if observer.device.selectionUnset() && observer.valid() {
+		return "", true, errSelectionUnset
+	}
 	offer := observer.device.selectedOffer()
 	mime := offer.readMIME()
 	if observer.socket == nil || mime == "" {
