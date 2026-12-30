@@ -147,6 +147,24 @@ func TestScreenWatchUnsupportedDesktopIsExplicit(t *testing.T) {
 	}
 }
 
+func TestScreenWatchPortalRegionCannotClaimDesktopCoordinates(t *testing.T) {
+	s := pftest.New(&screen.PortalDBusBackend{}, nil, nil, nil)
+	defer s.Close()
+	region := image.Rect(1040, 220, 1060, 240)
+	bundle := s.Screen().WithContext(t.Context())
+	if _, err := bundle.Capture(region); !errors.Is(err, perfuncted.ErrUnsupported) {
+		t.Fatalf("portal returned mapped region: %v", err)
+	}
+	watch, err := bundle.Watch(perfuncted.ScreenWatchOptions{Region: region})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	if _, ok := <-watch.Frames(); ok || !errors.Is(watch.Err(), perfuncted.ErrUnsupported) {
+		t.Fatalf("portal region watch frame=%v terminal error=%v", ok, watch.Err())
+	}
+}
+
 func TestScreenWatchSubscribersKeepIndependentBases(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

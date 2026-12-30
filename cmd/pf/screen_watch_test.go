@@ -550,6 +550,8 @@ func TestIdleStreamLosesReader(t *testing.T) {
 			case "latest":
 				cmd = latestCmd(nil, nil, open)
 				args = []string{"--portal", "window"}
+			case "screen":
+				args = []string{"watch", "--duration", "5s"}
 			case "window":
 				cmd = windowCmd(open, nil)
 			}
@@ -558,7 +560,7 @@ func TestIdleStreamLosesReader(t *testing.T) {
 			cmd.SilenceUsage, cmd.SilenceErrors = true, true
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
-			if err := cmd.ExecuteContext(ctx); !errors.Is(err, unix.EPIPE) || ctx.Err() != nil {
+			if err := cmd.ExecuteContext(ctx); !errors.Is(err, unix.EPIPE) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
 				t.Fatalf("reader lost: command error %v, parent error %v", err, ctx.Err())
 			}
 		})
@@ -608,6 +610,51 @@ func TestCommandCancellationInterruptsFullPipe(t *testing.T) {
 				return cmd.ExecuteContext(ctx)
 			})
 		})
+	}
+}
+
+func TestScreenWatchDurationDuringFirstPipeWrite(t *testing.T) {
+	for _, flags := range [][]string{nil, {"--changes"}, {"--changes", "--include-pixels"}} {
+		t.Run(strings.Join(flags, " "), func(t *testing.T) {
+			_, out, _ := fullOutputPipe(t)
+			args := append([]string{"screen", "watch", "--rect", "0,0,2,2", "--json", "--duration", "200ms"}, flags...)
+			err := runScreenCommandWithCapture(t, &pftest.Screenshotter{Width: 2, Height: 2}, out, args...)
+			if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, os.ErrDeadlineExceeded) ||
+				!strings.Contains(err.Error(), "did not deliver an initial sample") {
+				t.Fatalf("first write to full pipe returned %v", err)
+			}
+		})
+	}
+}
+
+func TestWatchOutputSetsStreamCauseBeforeWakingPipe(t *testing.T) {
+	reader, output, _ := fullOutputPipe(t)
+	parent, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	var samples watchSampleWriter
+	stream, closeOutput, err := openWatchOutput(parent, output, &samples)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeOutput(&err)
+	started := make(chan struct{})
+	type writeResult struct{ err, cause error }
+	result := make(chan writeResult, 1)
+	go func() {
+		close(started)
+		_, writeErr := samples.Write([]byte("first record\n"))
+		result <- writeResult{err: writeErr, cause: context.Cause(stream)}
+	}()
+	<-started
+	cancel(errScreenWatchDuration)
+	select {
+	case got := <-result:
+		if !errors.Is(got.err, os.ErrDeadlineExceeded) || !errors.Is(got.cause, errScreenWatchDuration) {
+			t.Fatalf("write returned %v with stream cause %v", got.err, got.cause)
+		}
+	case <-time.After(3 * time.Second):
+		_ = reader.Close()
+		t.Fatal("duration did not interrupt blocked output", (<-result).err)
 	}
 }
 

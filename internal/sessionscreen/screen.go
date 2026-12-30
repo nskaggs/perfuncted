@@ -754,6 +754,8 @@ func (s *state) GrabVerified(ctx context.Context, rect image.Rectangle) (find.Ve
 	})
 }
 
+var errPortalCaptureMapping = fmt.Errorf("screen: Screenshot portal image pixels lack a desktop coordinate mapping; use the ScreenCast portal for monitor or window frames: %w", capability.ErrUnsupported)
+
 // Capture captures rect and preserves the requested desktop region represented
 // by the returned image. An empty rect is rejected because the screenshot
 // backend does not expose a backend-independent desktop rectangle for an
@@ -762,10 +764,13 @@ func (s *state) Capture(ctx context.Context, rect image.Rectangle) (screen.Captu
 	if err := s.checkAvailable("capture"); err != nil {
 		return screen.Capture{}, err
 	}
-	s.traceAction(ctx, "capture rect=%s", rect)
 	if rect.Empty() {
 		return screen.Capture{}, fmt.Errorf("screen: capture provenance requires a non-empty rectangle: %w", capability.ErrInvalidArgument)
 	}
+	if _, portal := s.backend.(*screen.PortalDBusBackend); portal {
+		return screen.Capture{}, errPortalCaptureMapping
+	}
+	s.traceAction(ctx, "capture rect=%s", rect)
 	if backend, ok := s.backend.(screen.RegionCapturer); ok {
 		return s.captureVerified(ctx, func(ctx context.Context) (screen.Capture, error) {
 			result, err := backend.CaptureRegion(ctx, rect)
@@ -834,6 +839,9 @@ func (o *Owner) SavePNG(ctx context.Context, img image.Image, path string) error
 func (s *state) CaptureDesktop(ctx context.Context) (screen.Capture, error) {
 	if err := s.checkAvailable("capture"); err != nil {
 		return screen.Capture{}, err
+	}
+	if _, portal := s.backend.(*screen.PortalDBusBackend); portal {
+		return screen.Capture{}, errPortalCaptureMapping
 	}
 	backend, ok := s.backend.(screen.DesktopCapturer)
 	if !ok {

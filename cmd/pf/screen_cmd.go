@@ -499,11 +499,13 @@ understanding which parts of the screen change during an action.
 Output format:
   <timestamp>  <hash>  <label>
 
-With --changes --json, emit metadata-only NDJSON.
-Whole-desktop changes require backend-attested desktop coordinates; otherwise
-use --rect or a window selector. --active selects once when the watch starts.
+With --changes --json, emit metadata-only NDJSON using desktop coordinates.
+--active selects once when the watch starts.
 On Sway with multiple outputs, use --rect within one output or select a window.
 Window capture uses the visible desktop crop.
+With the Screenshot portal, hash-only regions use PNG pixel coordinates.
+For portal frames, use pf screen latest --portal monitor or
+pf screen latest --portal window.
 The initial frame and resyncs have no base frame; unchanged samples are silent.
 Dirty rectangles are desktop bounds, capped at 256 before full-frame resync.
 Geometry version starts at 1 and advances when screen bounds, image bounds, or
@@ -517,7 +519,8 @@ Pixel records are limited to 16 MiB serialized (including newline), and PNG
 working dimensions to 16 Mi pixels and 16384 pixels per axis. Oversized
 records fail before output. No pixels are encoded without explicit opt-in.
 
-Runs until --duration expires or Ctrl+C.`,
+Runs until --duration expires or Ctrl+C. If --duration expires before the
+first sample, the command reports an error.`,
 		RunE: func(cmd *cobra.Command, _ []string) (retErr error) {
 
 			mode := cliOutputMode(watchJSON)
@@ -550,10 +553,12 @@ Runs until --duration expires or Ctrl+C.`,
 				return err
 			}
 			ctx := cmd.Context()
-			var cancel context.CancelFunc
+			var samples watchSampleWriter
 			if dur > 0 {
-				ctx, cancel = context.WithTimeout(ctx, dur)
+				deadline, cancel := context.WithTimeoutCause(ctx, dur, errScreenWatchDuration)
 				defer cancel()
+				defer func() { samples.classifyDuration(deadline, ctx, &retErr) }()
+				ctx = deadline
 			}
 			if ctx.Err() != nil {
 				return nil
@@ -569,16 +574,13 @@ Runs until --duration expires or Ctrl+C.`,
 					ctx = contextutil.WithScreenGrabStartup(ctx, r)
 				}
 			}
-			out, closeOutput, err := cancellableOutput(ctx, cmd.OutOrStdout())
+			streamCtx, closeOutput, err := openWatchOutput(ctx, cmd.OutOrStdout(), &samples)
 			if err != nil {
 				return err
 			}
-			defer closeOutput()
-			ctx, stopReader, err := watchStreamReader(ctx, out)
-			if err != nil {
-				return err
-			}
-			defer stopReader(&retErr)
+			defer closeOutput(&retErr)
+			ctx = streamCtx
+			out := &samples
 			watchOpen := openPF
 			if hasWindow {
 				watchOpen = windowOpen

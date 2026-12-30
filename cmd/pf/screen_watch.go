@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -17,6 +18,56 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/screen"
 )
+
+var errScreenWatchDuration = fmt.Errorf("screen watch duration elapsed: %w", context.DeadlineExceeded)
+
+type watchSampleWriter struct {
+	io.Writer
+	managedPipe   bool
+	wroteSample   bool
+	writeDeadline error
+}
+
+func (w *watchSampleWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	w.wroteSample = w.wroteSample || (len(p) > 0 && n == len(p) && err == nil)
+	if w.managedPipe && errors.Is(err, os.ErrDeadlineExceeded) {
+		w.writeDeadline = err
+	}
+	return n, err
+}
+
+func (w *watchSampleWriter) classifyDuration(durationCtx, streamCtx context.Context, result *error) {
+	if w.wroteSample || !errors.Is(context.Cause(durationCtx), errScreenWatchDuration) {
+		return
+	}
+	deadline := fmt.Errorf("screen watch did not deliver an initial sample before --duration elapsed: %w", context.DeadlineExceeded)
+	if *result == nil {
+		*result = deadline
+	} else if w.writeDeadline != nil && errors.Is(*result, w.writeDeadline) &&
+		errors.Is(context.Cause(streamCtx), errScreenWatchDuration) {
+		*result = errors.Join(deadline, *result)
+	}
+}
+
+func openWatchOutput(ctx context.Context, original io.Writer, samples *watchSampleWriter) (context.Context, func(*error), error) {
+	streamCtx, stopReader, err := watchStreamReader(ctx, original)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Establish why the stream stopped before waking any blocked write.
+	out, closeOutput, err := cancellableOutput(streamCtx, original)
+	if err != nil {
+		stopReader(&err)
+		return nil, nil, err
+	}
+	pipe, isFile := out.(*os.File)
+	samples.Writer, samples.managedPipe = out, isFile && pipe != original
+	return streamCtx, func(result *error) {
+		closeOutput()
+		stopReader(result)
+	}, nil
+}
 
 type watchChangeFrame struct {
 	FrameID         uint64                    `json:"frame_id"`

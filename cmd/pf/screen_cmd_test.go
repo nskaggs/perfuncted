@@ -546,6 +546,53 @@ func TestScreenWatchCancellationDuringCaptureExitsCleanly(t *testing.T) {
 	}
 }
 
+func TestScreenWatchDurationRequiresAnInitialSample(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flags []string
+	}{
+		{"hash", nil},
+		{"changes", []string{"--changes"}},
+		{"pixel changes", []string{"--changes", "--include-pixels"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				args := append([]string{"screen", "watch", "--rect", "0,0,2,2", "--json", "--duration", "30ms"}, tc.flags...)
+				var out bytes.Buffer
+				sc := &pftest.Screenshotter{GrabFunc: func(ctx context.Context, _ image.Rectangle) (image.Image, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}}
+				err := runScreenCommandWithCapture(t, sc, &out, args...)
+				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "did not deliver an initial sample") || out.Len() != 0 {
+					t.Fatalf("unstarted watch returned %v, output=%q", err, out.String())
+				}
+				err = runScreenCommandWithCapture(t, &pftest.Screenshotter{Width: 2, Height: 2}, &out, args...)
+				if err != nil || bytes.Count(out.Bytes(), []byte("\n")) != 1 {
+					t.Fatalf("established watch returned %v, output=%q", err, out.String())
+				}
+			})
+		})
+	}
+}
+
+func TestScreenWatchPortalRejectsDesktopAndRegionChanges(t *testing.T) {
+	for _, flags := range [][]string{nil, {"--rect", "1040,220,1060,240", "--include-pixels"}} {
+		args := append([]string{"screen", "watch", "--changes", "--json"}, flags...)
+		command := screenTestRoot(func(context.Context) (*perfuncted.Session, error) {
+			return pftest.New(&screen.PortalDBusBackend{}, nil, nil, nil), nil
+		})
+		command.SilenceErrors, command.SilenceUsage = true, true
+		command.SetArgs(args)
+		var out bytes.Buffer
+		command.SetOut(&out)
+		err := command.ExecuteContext(t.Context())
+		if !errors.Is(err, perfuncted.ErrUnsupported) || !strings.Contains(err.Error(), "ScreenCast portal") || out.Len() != 0 {
+			t.Fatalf("%v returned %v, output=%q", args, err, out.String())
+		}
+	}
+}
+
 func TestSyntheticScreenCaptureCommandsWriteRealImageAndPixels(t *testing.T) {
 	pixels := pftest.SolidImage(8, 8, color.RGBA{R: 12, G: 34, B: 56, A: 255})
 	for _, tc := range []struct {

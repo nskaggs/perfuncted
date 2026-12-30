@@ -22,23 +22,7 @@ var ErrWindowGeometryChanged = errors.New("perfuncted: selected window geometry 
 // that rectangle, including any windows drawn above the target; it does not
 // retrieve hidden or minimized window contents.
 func (s *screenState) CaptureWindow(ctx context.Context, target *windowState) (screen.WindowCapture, error) {
-	if err := s.validateWindowCaptureTarget(ctx, target, "capture window"); err != nil {
-		return screen.WindowCapture{}, err
-	}
-	if _, portal := s.backend().(*screen.PortalDBusBackend); portal {
-		// Screenshot portal responses carry a PNG URI without the desktop
-		// origin or scale needed to map the window manager's bounds.
-		return screen.WindowCapture{}, fmt.Errorf("perfuncted: Screenshot portal pixels lack a managed-window coordinate mapping; select a window in the ScreenCast portal: %w", ErrUnsupported)
-	}
-
-	before, err := readWindowCaptureTarget(ctx, target, target.CachedInfo(), "capture window")
-	if err != nil {
-		return screen.WindowCapture{}, err
-	}
-	if before.Visibility == "hidden" {
-		return screen.WindowCapture{}, fmt.Errorf("perfuncted: hidden window %q has no visible screen crop: %w", target.id.native, ErrUnsupported)
-	}
-	requested, err := windowCaptureRect(before)
+	before, requested, err := s.visibleWindowCaptureRegion(ctx, target)
 	if err != nil {
 		return screen.WindowCapture{}, err
 	}
@@ -96,6 +80,26 @@ func (s *screenState) CaptureWindow(ctx context.Context, target *windowState) (s
 		InputMapping:       mapping,
 		RecordedProvenance: provenance,
 	}, nil
+}
+
+func (s *screenState) visibleWindowCaptureRegion(ctx context.Context, target *windowState) (window.Info, image.Rectangle, error) {
+	if err := s.validateWindowCaptureTarget(ctx, target, "capture window"); err != nil {
+		return window.Info{}, image.Rectangle{}, err
+	}
+	if _, portal := s.backend().(*screen.PortalDBusBackend); portal {
+		// Screenshot portal responses carry a PNG URI without the desktop
+		// origin or scale needed to map the window manager's bounds.
+		return window.Info{}, image.Rectangle{}, fmt.Errorf("perfuncted: Screenshot portal pixels lack a managed-window coordinate mapping; select a window in the ScreenCast portal: %w", ErrUnsupported)
+	}
+	before, err := readWindowCaptureTarget(ctx, target, target.CachedInfo(), "capture window")
+	if err != nil {
+		return window.Info{}, image.Rectangle{}, err
+	}
+	if before.Visibility == "hidden" {
+		return window.Info{}, image.Rectangle{}, fmt.Errorf("perfuncted: hidden window %q has no visible screen crop: %w", target.id.native, ErrUnsupported)
+	}
+	rect, err := windowCaptureRect(before)
+	return before, rect, err
 }
 
 func windowCaptureProvenance(observed screen.CaptureProvenance, ok bool, target window.Info) (*screen.CaptureProvenance, error) {
