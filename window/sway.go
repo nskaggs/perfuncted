@@ -307,20 +307,21 @@ func swayQueryInto(ctx context.Context, conn net.Conn, msgType uint32, payload s
 	// A completed Write releases the request storage. Reuse it first for
 	// the reply header and then for the body, growing only when needed.
 	buffer, err := sendSwayMessage(conn, msgType, payload, buffer)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		return nil, err
+	var body []byte
+	if err == nil {
+		body, err = readSwayResponseInto(conn, msgType, buffer)
 	}
-	body, err := readSwayResponseInto(conn, msgType, buffer)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
-	if err != nil {
-		return nil, err
+	// The socket can observe the caller's deadline before ctx.Err does.
+	// Keep independent transport timeouts distinct from caller timeouts.
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			return nil, context.DeadlineExceeded
+		}
 	}
-	return body, nil
+	return body, err
 }
 
 func writeSwayMessage(conn net.Conn, msgType uint32, payload string) error {

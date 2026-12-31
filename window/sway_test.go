@@ -1499,7 +1499,15 @@ type failingSwayConn struct {
 	stubSwayConn
 	deadlineErr error
 	writeErr    error
+	readErr     error
 	cancel      context.CancelFunc
+}
+
+func (c *failingSwayConn) Read(p []byte) (int, error) {
+	if c.readErr != nil {
+		return 0, c.readErr
+	}
+	return c.stubSwayConn.Read(p)
 }
 
 func (c *failingSwayConn) SetDeadline(deadline time.Time) error {
@@ -1519,6 +1527,34 @@ func (c *failingSwayConn) Write(p []byte) (int, error) {
 		return 0, c.writeErr
 	}
 	return len(p), nil
+}
+
+// Model a socket deadline expiring before the context timer publishes Err.
+type swayExpiredDeadline struct{ context.Context }
+
+func (swayExpiredDeadline) Deadline() (time.Time, bool) { return time.Unix(1, 0), true }
+
+func TestSwayQuerySocketDeadlineBeforeContextNotification(t *testing.T) {
+	ctx := swayExpiredDeadline{t.Context()}
+	later, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	timeout := &net.OpError{Op: "write", Net: "unix", Err: os.ErrDeadlineExceeded}
+	for _, tc := range []struct {
+		ctx               context.Context
+		write, read, want error
+	}{
+		{ctx, timeout, nil, context.DeadlineExceeded},
+		{ctx, nil, os.ErrDeadlineExceeded, context.DeadlineExceeded},
+		{ctx, io.ErrClosedPipe, nil, io.ErrClosedPipe},
+		{context.Background(), timeout, nil, os.ErrDeadlineExceeded},
+		{later, nil, os.ErrDeadlineExceeded, os.ErrDeadlineExceeded},
+	} {
+		conn := &failingSwayConn{writeErr: tc.write, readErr: tc.read}
+		_, err := swayQueryConnContext(tc.ctx, conn, swayMsgGetTree, "")
+		if !errors.Is(err, tc.want) {
+			t.Errorf("query error %v, want %v", err, tc.want)
+		}
+	}
 }
 
 // Failed admission to a transport deadline must not send any IPC request.
