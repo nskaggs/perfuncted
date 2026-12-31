@@ -1079,6 +1079,8 @@ func TestScriptAccessibilityStartup(t *testing.T) {
 		script string
 		want   scriptStartup
 	}{
+		{"a11y find --active --state editable", accessibilityScript | windowReadScript},
+		{"a11y find --app Editor --name --active", accessibilityScript},
 		{"a11y wait --active --text Ready", accessibilityScript | windowReadScript},
 		{"a11y wait --window 'Editor Pane' --text Ready", accessibilityScript | windowReadScript},
 		{"a11y action --window-contains=Editor --name Save", accessibilityScript | windowReadScript},

@@ -2885,3 +2885,49 @@ func TestScriptSelectionCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestScriptAccessibilityFind(t *testing.T) {
+	const script = "window select --active\na11y find --role button --json\na11y find --name two --json\n"
+	if err := checkScript(t.Context(), "-", strings.NewReader(script), ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{"a11y find --role button", "window select --active\na11y find --name ''", "a11y find --active --attribute broken"} {
+		if err := checkScript(t.Context(), "-", strings.NewReader(invalid), ""); err == nil {
+			t.Errorf("accepted %q", invalid)
+		}
+	}
+	manager := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "editor", PID: 123, Active: true}}}}
+	pf := perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil, cliAmbiguousFake{})
+	defer pf.Close()
+	var out bytes.Buffer
+	s := scriptRunner{ctx: t.Context(), pf: pf, out: &out}
+	if err := s.run(strings.NewReader(script)); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(&out)
+	for _, want := range [][]string{{"one", "two"}, {"two"}} {
+		var nodes []accessibility.Node
+		if err := decoder.Decode(&nodes); err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, 0, len(nodes))
+		for _, node := range nodes {
+			names = append(names, node.Name)
+		}
+		if !slices.Equal(names, want) {
+			t.Fatalf("found %v, want %v", names, want)
+		}
+	}
+}
+
+func TestScriptAccessibilityFindIncompleteStopsScript(t *testing.T) {
+	backend := &resolvedAccessibilityFailureBackend{failure: accessibility.ErrIncompleteSnapshot}
+	pf := perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, backend)
+	defer pf.Close()
+	var out bytes.Buffer
+	s := scriptRunner{ctx: t.Context(), pf: pf, out: &out}
+	err := s.run(strings.NewReader("a11y find --app Editor --json\ninfo\n"))
+	if !errors.Is(err, accessibility.ErrIncompleteSnapshot) || out.Len() != 0 {
+		t.Fatalf("error=%v output=%q", err, out.String())
+	}
+}

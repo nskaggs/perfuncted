@@ -1521,6 +1521,8 @@ func (s *scriptRunner) scopedCommand(name string) *cobra.Command {
 		return waitMatchCmd(nil, s)
 	case "wait hash":
 		return waitHashCmd(nil, s)
+	case "a11y find":
+		return accessibilityFindCmd(nil, nil, s)
 	case "a11y wait":
 		return accessibilityWaitCmd(nil, nil, s)
 	case "a11y action":

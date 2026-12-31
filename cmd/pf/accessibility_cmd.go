@@ -498,6 +498,11 @@ func (o accessibilityCLIOptions) hasWindowScope() bool {
 
 func accessibilityFindGroup(openPF, openWindowPF sessionOpener) *cobra.Command {
 	cmd := &cobra.Command{Use: "a11y", Short: "Inspect and operate the AT-SPI accessibility tree"}
+	cmd.AddCommand(accessibilityFindCmd(openPF, openWindowPF, nil))
+	return cmd
+}
+
+func accessibilityFindCmd(openPF, openWindowPF sessionOpener, script *scriptRunner) *cobra.Command {
 	var findOpts accessibilityCLIOptions
 	var findQuery accessibility.Query
 	var findAttributes []string
@@ -507,7 +512,7 @@ func accessibilityFindGroup(openPF, openWindowPF sessionOpener) *cobra.Command {
 		Long:  "Query a fresh, structurally complete AT-SPI snapshot. If a complete result is unavailable, use pf a11y tree --json with the same scope to inspect available nodes and warnings.",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			if err := findOpts.requireScopeFlags(c); err != nil {
+			if err := findOpts.requireWorkflowScope(c, script); err != nil {
 				return err
 			}
 			attributes, err := parseAccessibilityQueryFlags(c, findAttributes)
@@ -515,11 +520,14 @@ func accessibilityFindGroup(openPF, openWindowPF sessionOpener) *cobra.Command {
 				return err
 			}
 			findQuery.Attributes = attributes
-			pf, err := openAccessibilityScopeSession(c.Context(), openPF, openWindowPF, findOpts)
+			if script != nil && script.checkOnly {
+				return nil
+			}
+			pf, closeSession, err := accessibilityWorkflowSession(c.Context(), openPF, openWindowPF, findOpts, script)
 			if err != nil {
 				return err
 			}
-			defer pf.Close()
+			defer func() { _ = closeSession() }()
 			root, err := findOpts.root(c.Context(), pf)
 			if err != nil {
 				return err
@@ -538,8 +546,7 @@ func accessibilityFindGroup(openPF, openWindowPF sessionOpener) *cobra.Command {
 	addScopeFlags(find, &findOpts)
 	addSnapshotFlags(find, &findOpts)
 	addQueryFlags(find, &findQuery, &findAttributes)
-	cmd.AddCommand(find)
-	return cmd
+	return find
 }
 
 func accessibilityWaitDuration(opts accessibilityCLIOptions, state perfuncted.AccessibilityWaitState, timeout, poll time.Duration) (time.Duration, error) {
