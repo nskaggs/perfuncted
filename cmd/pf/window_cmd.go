@@ -419,6 +419,10 @@ func windowStateCmd(openPF sessionOpener, cfg *cliConfig, name string) *cobra.Co
 			if err := syncWindowCommand(ctx, cfg, pf); err != nil {
 				return err
 			}
+			// A window manager may still be processing the request at the
+			// first read. Recheck once at the activation cadence, keeping
+			// explicit intervals and geometry confirmation unchanged.
+			verification.early = !cmd.Flags().Changed("verify-poll")
 			if err := verification.run(ctx, target, action.state.Matches); err != nil {
 				return fmt.Errorf("verify %s of window %s: %w", name, target.ID().String(), err)
 			}
@@ -442,6 +446,7 @@ const (
 
 type windowVerification struct {
 	enabled       bool
+	early         bool
 	timeout, poll time.Duration
 }
 
@@ -480,17 +485,21 @@ func (v windowVerification) run(ctx context.Context, target *perfuncted.Window, 
 	if !v.enabled {
 		return nil
 	}
-	return waitForWindowState(ctx, v.timeout, v.poll, func(ctx context.Context) (bool, error) {
+	return v.wait(ctx, func(ctx context.Context) (bool, error) {
 		info, err := target.WithContext(ctx).Info() //nolint:contextcheck // The scoped handle binds the verification deadline.
 		return matches(info), err
 	})
 }
 
-func waitForWindowState(ctx context.Context, timeout, poll time.Duration, probe func(context.Context) (bool, error)) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+func (v windowVerification) wait(ctx context.Context, probe func(context.Context) (bool, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, v.timeout)
 	defer cancel()
-	ticker := time.NewTicker(poll)
+	ticker := time.NewTicker(v.poll)
 	defer ticker.Stop()
+	var early <-chan time.Time
+	if v.early {
+		early = time.After(defaultActivationVerifyPoll)
+	}
 	for {
 		if err := contextutil.ErrorWithCause(ctx); err != nil {
 			return err
@@ -510,8 +519,10 @@ func waitForWindowState(ctx context.Context, timeout, poll time.Duration, probe 
 		select {
 		case <-ctx.Done():
 			return contextutil.ErrorWithCause(ctx)
+		case <-early:
 		case <-ticker.C:
 		}
+		early = nil
 	}
 }
 

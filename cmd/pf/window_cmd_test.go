@@ -1293,6 +1293,34 @@ func TestWindowStateVerificationRequiresObservedState(t *testing.T) {
 	}
 }
 
+func TestWindowStateVerificationRechecksPendingRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		before := window.Info{NativeID: "editor", Title: "Editor"}
+		after := before
+		after.Fullscreen = true
+		for _, tc := range []struct {
+			poll string
+			want time.Duration
+		}{
+			{"", defaultActivationVerifyPoll},
+			{"--verify-poll=30ms", 30 * time.Millisecond},
+		} {
+			manager := &pftest.Manager{Lists: [][]window.Info{{before}, {before}, {before}, {after}}}
+			args := []string{"window", "fullscreen", "--window", "Editor", "--verify-timeout=50ms"}
+			if tc.poll != "" {
+				args = append(args, tc.poll)
+			}
+			start := time.Now()
+			_, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }
+			})
+			if elapsed := time.Since(start); code != 0 || elapsed != tc.want {
+				t.Errorf("%v took %v, want %v, exit=%d: %s", args, elapsed, tc.want, code, stderr)
+			}
+		}
+	})
+}
+
 func TestWindowStateVerificationRejectsUnprovableClearedState(t *testing.T) {
 	for _, action := range []string{"restore", "unfullscreen"} {
 		args := []string{"window", action, "--window", "Editor", "--verify"}

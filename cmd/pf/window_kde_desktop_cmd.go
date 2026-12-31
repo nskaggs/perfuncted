@@ -205,7 +205,8 @@ func desktopOperationResult(ctx context.Context, operation string, err error) er
 }
 
 func waitForKWinState(ctx context.Context, probe func(context.Context) (bool, error)) error {
-	return waitForWindowState(ctx, defaultWindowStateVerifyTimeout, defaultWindowStateVerifyPoll, probe)
+	v := windowVerification{timeout: defaultWindowStateVerifyTimeout, poll: defaultWindowStateVerifyPoll}
+	return v.wait(ctx, probe)
 }
 
 func writeActiveWindowInfo(ctx context.Context, openPF sessionOpener, out io.Writer) error {
