@@ -831,89 +831,7 @@ A covering window can receive the click.`,
 	decimalIntVar(mouseup.Flags(), &muy, "y", 0, "y coordinate (optional)")
 	decimalIntVar(mouseup.Flags(), &muButton, "button", 1, "button number")
 
-	var confirmFile, focusedField bool
-	selectFile := &cobra.Command{Use: "select-file <file>", Short: "Select a local file in an existing native file picker", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		selection, resolve, err := canonicalWindowActionSelector(cmd)
-		if err != nil {
-			return err
-		}
-		st, err := os.Stat(args[0])
-		if err != nil {
-			return fmt.Errorf("file chooser path: %w", err)
-		}
-		if st.IsDir() {
-			return fmt.Errorf("file chooser expects a regular file, not a directory")
-		}
-		if !st.Mode().IsRegular() {
-			return fmt.Errorf("file chooser path is not a regular file")
-		}
-		filePath, err := chooserPath(args[0])
-		if err != nil {
-			return fmt.Errorf("file chooser path: %w", err)
-		}
-		if focusedField && (strings.ContainsAny(filePath, "\\\"") || strings.IndexFunc(filePath, unicode.IsControl) >= 0 || !utf8.ValidString(filePath)) {
-			return errors.New("focused filename field cannot safely select a path with quotes, backslashes, control characters or invalid UTF-8")
-		}
-		if openInputDialog == nil {
-			return fmt.Errorf("select-file requires window and clipboard capabilities")
-		}
-		if cmd.Flags().Changed("id") && shouldCheckRemoteInputWindow(cfg, selection) {
-			if checkErr := checkWindowBeforeInput(cmd.Context(), openWindowRead, selection, nil); checkErr != nil {
-				return checkErr
-			}
-		}
-		pf, err := openInputDialog(contextutil.WithKeyboardCommandStartup(cmd.Context()))
-		if err != nil {
-			return err
-		}
-		defer pf.Close()
-		status := pf.Capability(perfuncted.CapabilityClipboard)
-		// The virtual keyboard builds a keymap for the literal filename, so
-		// even Unicode paths need no clipboard staging.
-		virtualKeyboard := pf.Capability(perfuncted.CapabilityInput).Backend == "*input.WlVirtualBackend"
-		typePath := virtualKeyboard ||
-			(errors.Is(status.Failure, clipboard.ErrNoClipboardTool) && pf.X11Display() != "" && pf.WaylandDisplay() == "")
-		if status.Failure != nil && !typePath {
-			return status.Failure
-		}
-		target, err := resolve(cmd.Context(), pf.Windows(), selection)
-		if err != nil {
-			return err
-		}
-		info := target.CachedInfo()
-		if info.PID == 0 && info.AppID == "" && info.Class == "" {
-			return fmt.Errorf("file chooser lacks independent identity: %w", perfuncted.ErrUnsupported)
-		}
-		if _, infoErr := target.WithContext(cmd.Context()).Info(); infoErr != nil {
-			return infoErr
-		}
-		if activateErr := target.WithContext(cmd.Context()).Activate(); activateErr != nil {
-			return activateErr
-		}
-		if waitErr := waitWindowActive(cmd.Context(), target, 2*time.Second, 50*time.Millisecond); waitErr != nil {
-			return waitErr
-		}
-		if virtualKeyboard {
-			// A picker on an empty Wayland seat must attach to the
-			// keyboard before it can receive the first shortcut.
-			if settleErr := settledChooserFocus(cmd.Context(), target, chooserSettleDelay); settleErr != nil {
-				return settleErr
-			}
-		}
-		if typePath {
-			err = typeChooserPath(cmd.Context(), pf, target, filePath, confirmFile, focusedField, virtualKeyboard)
-		} else {
-			err = selectFileGuarded(cmd.Context(), pf, target, filePath, confirmFile, focusedField)
-		}
-		if err != nil {
-			return err
-		}
-		return writeCLIOutput(cmd.OutOrStdout(), "file chooser closed after selection: %s (not proof of cloud upload)\n", target.ID().String())
-	}}
-	selectFile.Long = selectFile.Short + ". Uses the available input method and preserves the prior clipboard when possible. If the clipboard must be changed, its existing selection must be verified plain text or unset. The first Enter may accept the file even with --confirm=false."
-	addCanonicalWindowActionFlags(selectFile)
-	selectFile.Flags().BoolVar(&confirmFile, "confirm", true, "send a second Enter if the chooser stays open. The first Enter may accept the file even with --confirm=false")
-	selectFile.Flags().BoolVar(&focusedField, "focused-field", false, "replace text in the already focused filename field (for example, Name in KDE) without opening the location bar")
+	selectFile := selectFileCmd(openInputDialog, openWindowRead, cfg, nil)
 	advanced.AddCommand(selectFile, keydown, keyup, mousedown, mouseup, x11OutputGestureCmd(openPF), inputSessionCmd(openPF))
 
 	cmd.AddCommand(move, click, drag, location, scrollCmd(openPointer, cfg))
@@ -926,6 +844,138 @@ A covering window can receive the click.`,
 	}
 
 	return cmd
+}
+
+func selectFileCmd(openInputDialog, openWindowRead sessionOpener, cfg *cliConfig, script *scriptRunner) *cobra.Command {
+	var confirmFile, focusedField bool
+	selectFile := &cobra.Command{Use: "select-file <file>", Short: "Select a local file in an existing native file picker", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		selection, resolve, err := windowActionSelector(cmd, script)
+		if err != nil || script != nil && script.checkOnly {
+			return err
+		}
+		filePath, err := validateChooserPath(args[0], focusedField)
+		if err != nil {
+			return err
+		}
+		pf, err := openChooserSession(cmd, openInputDialog, openWindowRead, cfg, selection, script)
+		if err != nil {
+			return err
+		}
+		if script == nil {
+			defer pf.Close()
+		} else if syncErr := checkInputSync(pf, script.sync); syncErr != nil {
+			return syncErr
+		}
+		target, err := chooseLocalFile(cmd.Context(), pf, resolve, selection, filePath, confirmFile, focusedField)
+		if err != nil {
+			return err
+		}
+		if script != nil {
+			script.pendingActivation = nil
+			if syncErr := script.syncInput(); syncErr != nil {
+				return keyboardSyncResult(syncErr, true)
+			}
+		}
+		return writeCLIOutput(cmd.OutOrStdout(), "file chooser closed after selection: %s (not proof of cloud upload)\n", target.ID().String())
+	}}
+	selectFile.Long = selectFile.Short + ". Uses the available input method and preserves the prior clipboard when possible. If the clipboard must be changed, its existing selection must be verified plain text or unset. The first Enter may accept the file even with --confirm=false."
+	addCanonicalWindowActionFlags(selectFile)
+	selectFile.Flags().BoolVar(&confirmFile, "confirm", true, "send a second Enter if the chooser stays open. The first Enter may accept the file even with --confirm=false")
+	selectFile.Flags().BoolVar(&focusedField, "focused-field", false, "replace text in the already focused filename field (for example, Name in KDE) without opening the location bar")
+	return selectFile
+}
+
+func validateChooserPath(path string, focusedField bool) (string, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("file chooser path: %w", err)
+	}
+	if st.IsDir() {
+		return "", fmt.Errorf("file chooser expects a regular file, not a directory")
+	}
+	if !st.Mode().IsRegular() {
+		return "", fmt.Errorf("file chooser path is not a regular file")
+	}
+	filePath, err := chooserPath(path)
+	if err != nil {
+		return "", fmt.Errorf("file chooser path: %w", err)
+	}
+	if focusedField && (strings.ContainsAny(filePath, "\\\"") || strings.IndexFunc(filePath, unicode.IsControl) >= 0 || !utf8.ValidString(filePath)) {
+		return "", errors.New("focused filename field cannot safely select a path with quotes, backslashes, control characters or invalid UTF-8")
+	}
+	return filePath, nil
+}
+
+func openChooserSession(cmd *cobra.Command, openInputDialog, openWindowRead sessionOpener, cfg *cliConfig, selection string, script *scriptRunner) (*perfuncted.Session, error) {
+	if script != nil {
+		// Script startup accounts for later pointer operations in the shared session.
+		return script.session(cmd.Context())
+	}
+	if openInputDialog == nil {
+		return nil, fmt.Errorf("select-file requires window and clipboard capabilities")
+	}
+	if cmd.Flags().Changed("id") && shouldCheckRemoteInputWindow(cfg, selection) {
+		if checkErr := checkWindowBeforeInput(cmd.Context(), openWindowRead, selection, nil); checkErr != nil {
+			return nil, checkErr
+		}
+	}
+	return openInputDialog(contextutil.WithKeyboardCommandStartup(cmd.Context()))
+}
+
+func chooseLocalFile(ctx context.Context, pf *perfuncted.Session, resolve windowResolver, selection, filePath string, confirmFile, focusedField bool) (*perfuncted.Window, error) {
+	inputStatus := pf.Capability(perfuncted.CapabilityInput)
+	if !inputStatus.Available {
+		return nil, &perfuncted.CapabilityError{Capability: perfuncted.CapabilityInput, Operation: "keyboard", Err: errors.Join(perfuncted.ErrUnavailable, inputStatus.Failure)}
+	}
+	status := pf.Capability(perfuncted.CapabilityClipboard)
+	// The virtual keyboard builds a keymap for the literal filename, so
+	// even Unicode paths need no clipboard staging.
+	virtualKeyboard := inputStatus.Backend == "*input.WlVirtualBackend"
+	typePath := virtualKeyboard ||
+		(errors.Is(status.Failure, clipboard.ErrNoClipboardTool) && pf.X11Display() != "" && pf.WaylandDisplay() == "")
+	if status.Failure != nil && !typePath {
+		return nil, status.Failure
+	}
+	target, err := resolve(ctx, pf.Windows(), selection)
+	if err != nil {
+		return nil, err
+	}
+	if activationErr := activateChooser(ctx, target, virtualKeyboard); activationErr != nil {
+		return nil, activationErr
+	}
+	if typePath {
+		err = typeChooserPath(ctx, pf, target, filePath, confirmFile, focusedField, virtualKeyboard)
+	} else {
+		err = selectFileGuarded(ctx, pf, target, filePath, confirmFile, focusedField)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return target, nil
+}
+
+func activateChooser(ctx context.Context, target *perfuncted.Window, virtualKeyboard bool) error {
+	info := target.CachedInfo()
+	if info.PID == 0 && info.AppID == "" && info.Class == "" {
+		return fmt.Errorf("file chooser lacks independent identity: %w", perfuncted.ErrUnsupported)
+	}
+	if _, infoErr := target.WithContext(ctx).Info(); infoErr != nil { //nolint:contextcheck // WithContext binds the caller context to the window handle.
+		return infoErr
+	}
+	if activateErr := target.WithContext(ctx).Activate(); activateErr != nil { //nolint:contextcheck // WithContext binds the caller context to the window handle.
+		return activateErr
+	}
+	if waitErr := waitWindowActive(ctx, target, 2*time.Second, 50*time.Millisecond); waitErr != nil {
+		return waitErr
+	}
+	if virtualKeyboard {
+		// A picker on an empty Wayland seat must attach to the
+		// keyboard before it can receive the first shortcut.
+		if settleErr := settledChooserFocus(ctx, target, chooserSettleDelay); settleErr != nil {
+			return settleErr
+		}
+	}
+	return nil
 }
 
 // ── scroll ─────────────────────────────────────────────────────────────────────────────

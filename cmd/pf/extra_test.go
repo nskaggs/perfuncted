@@ -2727,6 +2727,8 @@ func TestRunKeyboardStartup(t *testing.T) {
 	}{
 		{"type abc\nkey {enter}", true},
 		{"paste abc\nkey {enter}", true},
+		{fmt.Sprintf("input select-file --active %q", path), true},
+		{fmt.Sprintf("input select-file --active %q\nmove --x 1 --y 2", path), false},
 		{"screen hash\ntype abc", true},
 		{"key {enter}\nclick", false},
 		{"move --x 1 --y 2\npaste abc", false},

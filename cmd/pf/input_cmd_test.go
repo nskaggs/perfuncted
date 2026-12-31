@@ -2686,3 +2686,113 @@ func TestKeyboardTextStdinBoundaries(t *testing.T) {
 		t.Fatalf("positioned file: got %d bytes, err=%v", len(got), readErr)
 	}
 }
+
+func TestScriptSelectFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "résumé 1.txt")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, selection, flags, selected string }{
+		{"selected", "title=Chooser", "", "chooser"},
+		{"override", "title=Editor", "--active", "editor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := &pftest.Manager{Lists: [][]window.Info{{
+				{NativeID: "editor", Title: "Editor", PID: 99},
+				{NativeID: "chooser", Title: "Chooser", PID: 55, Active: true},
+			}}}
+			in := chooserInputClosingAfter(&pftest.Inputter{}, mgr, 1)
+			clip := &pftest.Clipboard{Text: "before"}
+			pf := pftest.New(nil, in, mgr, clip)
+			defer pf.Close()
+			var out bytes.Buffer
+			s := scriptRunner{ctx: t.Context(), pf: pf, out: &out}
+			script := fmt.Sprintf("window select %s\ninput select-file %s %q\ntype done", tc.selection, tc.flags, file)
+			if err := s.run(strings.NewReader(script)); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(mgr.Activated, []string{"chooser"}) || s.selectedWindow.ID().String() != tc.selected || clip.Text != "before" || len(in.Calls) != 4 || !strings.Contains(out.String(), "closed after selection") {
+				t.Fatalf("activated=%v selected=%v clipboard=%q calls=%v out=%q", mgr.Activated, s.selectedWindow.ID(), clip.Text, in.Calls, out.String())
+			}
+		})
+	}
+}
+
+func TestScriptSelectFileValidation(t *testing.T) {
+	const valid = "window select --active\ninput select-file 'report 1.txt'"
+	if got, _ := classifyScriptStartup([]byte(valid), newScriptOpeners(nil, nil)); got != keyboardScript|clipboardScript|windowReadScript {
+		t.Fatalf("startup=%v", got)
+	}
+	for _, line := range []string{valid, "input select-file --active file"} {
+		s := scriptRunner{ctx: t.Context(), checkOnly: true}
+		if err := s.run(strings.NewReader(line)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, line := range []string{
+		"input select-file file",
+		"window select --active\ninput select-file --id= file",
+		"window select --active\ninput select-file --active --id=3 file",
+		"input select-file --active",
+		"input select-file --active file extra",
+		"input keydown A",
+	} {
+		s := scriptRunner{ctx: t.Context(), checkOnly: true}
+		if err := s.run(strings.NewReader(line)); err == nil {
+			t.Fatalf("accepted %s", line)
+		}
+	}
+	s := scriptRunner{ctx: t.Context(), openPF: func(context.Context) (*perfuncted.Session, error) {
+		t.Fatal("opened before path validation")
+		return nil, nil
+	}}
+	if err := s.run(strings.NewReader(fmt.Sprintf("input select-file --active %q\ntype unexpected", filepath.Join(t.TempDir(), "missing")))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
+
+func TestScriptSelectFileRejectsReplacedWindow(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, flags := range []string{"", "--active"} {
+		s, in, mgr, _ := newScriptFixture(t)
+		mgr.Lists[0][0].PID = 42
+		if err := s.run(strings.NewReader("window select title=Editor")); err != nil {
+			t.Fatal(err)
+		}
+		s.pendingActivation = s.selectedWindow
+		mgr.Lists[0][0].PID++
+		err := s.run(strings.NewReader(fmt.Sprintf("input select-file %s %q\ntype unexpected", flags, file)))
+		if !errors.Is(err, perfuncted.ErrWindowIdentityChanged) || len(in.Calls) != 0 || len(mgr.Activated) != 0 {
+			t.Errorf("flags=%q err=%v calls=%v activated=%v", flags, err, in.Calls, mgr.Activated)
+		}
+	}
+}
+
+type recordingPickerClipboard struct {
+	*pftest.Clipboard
+	writes int
+}
+
+func (c *recordingPickerClipboard) Set(ctx context.Context, text string) error {
+	c.writes++
+	return c.Clipboard.Set(ctx, text)
+}
+
+func TestScriptSelectFileWithoutInput(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	mgr := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "chooser", Title: "Chooser", PID: 55, Active: true}}}}
+	clip := &recordingPickerClipboard{Clipboard: &pftest.Clipboard{Text: "before"}}
+	pf := pftest.New(nil, nil, mgr, clip)
+	defer pf.Close()
+	s := scriptRunner{ctx: t.Context(), pf: pf, out: io.Discard}
+	err := s.run(strings.NewReader(fmt.Sprintf("input select-file --active %q", file)))
+	if !errors.Is(err, perfuncted.ErrUnavailable) || len(mgr.Activated) != 0 || clip.writes != 0 {
+		t.Fatalf("err=%v activated=%v clipboard writes=%d", err, mgr.Activated, clip.writes)
+	}
+}

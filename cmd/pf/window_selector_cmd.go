@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -32,11 +34,20 @@ func activeWindow(ctx context.Context, bundle perfuncted.WindowBundle) (*perfunc
 }
 
 func canonicalWindowActionSelector(cmd *cobra.Command) (string, windowResolver, error) {
+	return windowActionSelector(cmd, nil)
+}
+
+func windowActionSelector(cmd *cobra.Command, script *scriptRunner) (string, windowResolver, error) {
 	var selected []string
 	for _, flag := range []string{"window", "window-contains", "id", "active"} {
 		if cmd.Flags().Changed(flag) {
 			selected = append(selected, flag)
 		}
+	}
+	if len(selected) == 0 && script != nil && (script.checkedSelection || script.selectedWindow != nil) {
+		return "", func(context.Context, perfuncted.WindowBundle, string) (*perfuncted.Window, error) {
+			return script.resolveScriptWindow(screenWindowSelector{})
+		}, nil
 	}
 	if len(selected) != 1 {
 		return "", nil, fmt.Errorf("%w: choose exactly one of --active, --id, --window, or --window-contains", perfuncted.ErrInvalidArgument)
@@ -44,6 +55,10 @@ func canonicalWindowActionSelector(cmd *cobra.Command) (string, windowResolver, 
 	flag := selected[0]
 	if flag == "active" {
 		return "", func(ctx context.Context, bundle perfuncted.WindowBundle, _ string) (*perfuncted.Window, error) {
+			if script != nil && script.pendingActivation != nil {
+				target := script.pendingActivation
+				return target, waitWindowActive(contextutil.WithX11ActivationLookup(ctx), target, defaultActivationVerifyTimeout, 2*time.Millisecond)
+			}
 			return activeWindow(ctx, bundle)
 		}, nil
 	}

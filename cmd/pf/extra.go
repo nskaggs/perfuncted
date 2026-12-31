@@ -603,6 +603,8 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 			switch {
 			case scoped.optional != nil && tokens[0] == "paste":
 				commandStartup = keyboardScript | clipboardScript
+			case scoped.optional != nil && scriptSelectFile(tokens):
+				commandStartup = keyboardScript | clipboardScript | windowReadScript
 			case scoped.optional != nil && (tokens[0] == "type" || tokens[0] == "key"):
 				commandStartup = keyboardScript
 			case scoped.optional != nil && slices.Contains([]string{"cursor", "move", "click", "drag", "scroll"}, tokens[0]):
@@ -1087,6 +1089,10 @@ func (s *scriptRunner) session(ctx context.Context) (*perfuncted.Session, error)
 	return s.pf, err
 }
 
+func scriptSelectFile(tokens []string) bool {
+	return len(tokens) > 1 && tokens[0] == "input" && tokens[1] == "select-file"
+}
+
 func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 	// Observations and semantic actions cannot confirm which window will
 	// receive keyboard input. Keep the pending activation check for them.
@@ -1105,6 +1111,10 @@ func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 		return s.writePointerLocation()
 	case "screenshot":
 		return s.runScopedCommand(s.screenshotCmd(), toks[1:])
+	case "input":
+		if scriptSelectFile(toks) {
+			return s.runScopedCommand(selectFileCmd(nil, nil, nil, s), toks[2:])
+		}
 	case "find", "a11y", "wait", "screen":
 		return s.execScopedCommand(toks)
 	case "output":
