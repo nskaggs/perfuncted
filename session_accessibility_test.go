@@ -1597,15 +1597,56 @@ func TestAccessibilityFindRequiresFreshCompleteSnapshot(t *testing.T) {
 
 type findSnapshotRecoveryBackend struct {
 	*snapshotAccessibilityAutomationFake
-	first accessibility.Snapshot
+	first    accessibility.Snapshot
+	firstErr error
+	roots    []accessibility.NodeID
 }
 
 func (b *findSnapshotRecoveryBackend) Snapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
+	b.roots = append(b.roots, root)
 	snapshot, err := b.snapshotAccessibilityAutomationFake.Snapshot(ctx, root, opts)
 	if b.snapshotCalls == 1 {
-		return b.first, err
+		return b.first, b.firstErr
 	}
 	return snapshot, err
+}
+
+func TestAccessibilityFindRetriesChangedObservation(t *testing.T) {
+	changed := fmt.Errorf("%w: object removed", accessibility.ErrObservationChanged)
+	for _, tc := range []struct {
+		name                   string
+		first, second, wantErr error
+		calls                  int
+	}{
+		{"fresh result", changed, nil, nil, 2},
+		{"persistent change", changed, changed, accessibility.ErrObservationChanged, 2},
+		{"lost root on retry", changed, accessibility.ErrStaleNode, accessibility.ErrStaleNode, 2},
+		{"joined failure", errors.Join(changed, accessibility.ErrStaleNode), nil, accessibility.ErrStaleNode, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			locator, fake := newLocatorWaitFixture(t, 1, false)
+			root := fake.snapshot.Root.ID
+			fake.snapshotErr = tc.second
+			backend := &findSnapshotRecoveryBackend{
+				snapshotAccessibilityAutomationFake: fake,
+				firstErr:                            tc.first,
+				first:                               accessibility.Snapshot{Nodes: []accessibility.Node{{Role: "button", Name: "obsolete"}}},
+			}
+			locator.bundle.backend = backend
+			got, err := locator.bundle.Find(t.Context(), root, accessibility.Query{Role: "button"}, accessibility.SnapshotOptions{})
+			if !errors.Is(err, tc.wantErr) || len(backend.roots) != tc.calls || !fake.snapshotOptions.Fresh {
+				t.Fatalf("roots=%v fresh=%v err=%v", backend.roots, fake.snapshotOptions.Fresh, err)
+			}
+			for _, id := range backend.roots {
+				if id != root {
+					t.Fatalf("changed root: %v", id)
+				}
+			}
+			if err != nil && len(got) != 0 || err == nil && (len(got) != 1 || got[0].Name != "Save") {
+				t.Fatalf("unexpected matches: %+v", got)
+			}
+		})
+	}
 }
 
 func TestAccessibilityFindRecoversFromIncompleteProviderRead(t *testing.T) {

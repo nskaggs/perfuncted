@@ -169,10 +169,11 @@ func (b *operationState) accessibilityWindow(ctx context.Context, target accessi
 }
 
 // Find returns nodes matching a bounded case-insensitive query from a fresh,
-// structurally complete traversal. It retries once if provider warnings leave
-// the query incomplete. Traversal and selector text limits return
-// accessibility.ErrIncompleteSnapshot. Use a scoped AccessibilityLocator when
-// the result must be guarded against AT-SPI events during resolution and action.
+// structurally complete traversal. It retries once if the tree changes during
+// the read or provider warnings leave it incomplete. Traversal and selector
+// text limits return accessibility.ErrIncompleteSnapshot. Use a scoped
+// AccessibilityLocator when the result must be guarded against AT-SPI
+// events during resolution and action.
 func (b *operationState) Find(ctx context.Context, root accessibility.NodeID, query accessibility.Query, opts accessibility.SnapshotOptions) ([]accessibility.Node, error) {
 	if err := b.checkAvailable("find"); err != nil {
 		return nil, err
@@ -199,6 +200,9 @@ func (b *operationState) Find(ctx context.Context, root accessibility.NodeID, qu
 			return nil, errors.Join(openErr, b.operationError("find", err))
 		}
 		if err != nil {
+			if retry && onlyObservationChanged(err) {
+				continue
+			}
 			return nil, b.operationError("find", err)
 		}
 		if err := accessibility.ValidateSemanticSnapshot(snapshot, selector); err != nil {
@@ -209,6 +213,13 @@ func (b *operationState) Find(ctx context.Context, root accessibility.NodeID, qu
 		}
 		return accessibility.FilterSnapshotSelector(snapshot, selector), nil
 	}
+}
+
+// Follow single wrappers only. A joined failure can also report a lost
+// connection or stale handle, which a new traversal must not hide.
+func onlyObservationChanged(err error) bool {
+	var joined interface{ Unwrap() []error }
+	return errors.Is(err, accessibility.ErrObservationChanged) && !errors.As(err, &joined)
 }
 
 func canRetryFindSnapshot(snapshot accessibility.Snapshot, selector accessibility.Selector) bool {
