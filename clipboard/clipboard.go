@@ -562,6 +562,13 @@ func (c *extCmdClipboard) setExternalClipboard(ctx context.Context, tool, text s
 			return err
 		}
 	}
+	if tool == "xclip" && c.nativeX11SelectionAvailable() {
+		return c.publishX11(ctx, text)
+	}
+	return c.runClipboardWriter(ctx, text)
+}
+
+func (c *extCmdClipboard) runClipboardWriter(ctx context.Context, text string) error {
 	cmd := c.foregroundCommand(ctx, c.setCmd)
 
 	cmd.Stdin = strings.NewReader(text)

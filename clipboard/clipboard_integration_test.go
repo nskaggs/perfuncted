@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -20,7 +21,6 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 	"github.com/nskaggs/perfuncted/v2/internal/x11test"
-	"github.com/nskaggs/perfuncted/v2/poll"
 )
 
 func TestX11ReadReportsUnsetSelection(t *testing.T) {
@@ -92,19 +92,51 @@ func TestTemporaryX11ClipboardOwnerPreservesCompetingSelection(t *testing.T) {
 	if err := cb.Set(ctx, replacement); err != nil {
 		t.Fatal(err)
 	}
-	// Ordinary xclip writes can return before the child publishes its value.
-	if _, err := poll.WaitFunc(ctx, 5*time.Millisecond, func() (string, error) {
-		got, err := cb.Get(ctx)
-		if err == nil && got != replacement {
-			err = errors.New("replacement clipboard has not been published")
-		}
-		return got, err
-	}); err != nil {
-		t.Fatalf("waiting for newer owner before release: %v", err)
+	if got, err := cb.Get(ctx); err != nil || got != replacement {
+		t.Fatalf("clipboard immediately after Set = %q, %v", got, err)
 	}
 	release()
 	if got, err := cb.Get(ctx); err != nil || got != replacement {
 		t.Fatalf("clipboard after release = %q, %v", got, err)
+	}
+}
+
+func TestX11ClipboardSetRequiresPublication(t *testing.T) {
+	display, stop, err := x11test.StartXvfbNoReset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XAUTHORITY", "")
+	t.Setenv("XAUTHLOCALHOSTNAME", "")
+	t.Setenv("DISPLAY", display)
+	path, err := exec.LookPath("xclip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb := &extCmdClipboard{x11Display: display, x11Home: dir, setCmd: []string{path, "-selection", "clipboard"}}
+	for _, value := range []string{"first", "", "third", "third"} {
+		if err := cb.Set(t.Context(), value); err != nil {
+			t.Fatal(err)
+		}
+		got, handled, err := readX11Selection(t.Context(), display, false)
+		if err != nil || !handled || got != value {
+			t.Fatalf("immediate read = %q, %v, %v, want %q", got, handled, err, value)
+		}
+	}
+	// A successful helper exit without a new owner must not acknowledge
+	// the old selection, even when the requested text is identical.
+	stub := filepath.Join(dir, "xclip")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\ncat >/dev/null\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cb.setCmd[0] = stub
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	if err := cb.Set(ctx, "third"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unpublished write = %v, want deadline exceeded", err)
 	}
 }
 

@@ -13,9 +13,75 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2/internal/executil"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb"
+	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xfixes"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 	"github.com/nskaggs/perfuncted/v2/internal/x11"
 )
+
+// xclip forks before flushing SetSelectionOwner. Subscribe before launching
+// it so an immediate paste need not race the child. Observe only ownership,
+// never request the previous contents or consume a one-shot selection.
+func (c *extCmdClipboard) publishX11(ctx context.Context, text string) error {
+	conn, selection := observeX11Clipboard(ctx, c.x11Display)
+	if conn == nil {
+		// Preserve helper-only operation on servers without XFIXES.
+		return c.runClipboardWriter(ctx, text)
+	}
+	defer conn.Abort()
+	if err := c.runClipboardWriter(ctx, text); err != nil {
+		return err
+	}
+	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(wait, conn.Abort)
+	defer stop()
+	for {
+		event, err := conn.WaitForEvent()
+		if wait.Err() != nil {
+			return fmt.Errorf("clipboard set: waiting for X11 ownership: %w", wait.Err())
+		}
+		if err != nil || event == nil {
+			return errors.New("clipboard set: lost X11 ownership notification")
+		}
+		if change, ok := event.(xfixes.SelectionNotifyEvent); ok && change.Selection == selection && change.Owner != 0 {
+			return nil
+		}
+	}
+}
+
+func observeX11Clipboard(ctx context.Context, display string) (*xgb.Conn, xproto.Atom) {
+	setup, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	conn, err := xgb.NewConnDisplayRootSetupContext(setup, display)
+	if err != nil {
+		return nil, 0
+	}
+	stop := context.AfterFunc(setup, conn.Abort)
+	selection := subscribeX11Clipboard(conn)
+	if !stop() || selection == 0 {
+		conn.Abort()
+		return nil, 0
+	}
+	return conn, selection
+}
+
+func subscribeX11Clipboard(conn *xgb.Conn) xproto.Atom {
+	screen, ok := x11.DefaultRootGeometry(conn)
+	if !ok || xfixes.Init(conn) != nil {
+		return 0
+	}
+	if _, err := xfixes.QueryVersion(conn, 1, 0).Reply(); err != nil {
+		return 0
+	}
+	atom, err := xproto.InternAtom(conn, false, 9, "CLIPBOARD").Reply()
+	if err != nil || atom == nil {
+		return 0
+	}
+	if err := xfixes.SelectSelectionInputChecked(conn, screen.Root, atom.Atom, xfixes.SelectionEventMaskSetSelectionOwner).Check(); err != nil {
+		return 0
+	}
+	return atom.Atom
+}
 
 // readX11Selection prefers UTF8_STRING and retries an explicit refusal with the
 // same UTF8_STRING/STRING order as the xclip reader.
