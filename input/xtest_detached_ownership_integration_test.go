@@ -332,6 +332,14 @@ func TestXTestDetachedKeyOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	events("unrelated Control press", fmt.Sprintf("down:%d", ctrl))
+	// A separate CLI owns Control. Lock compensation must not add Shift
+	// to its chord, even though this backend has no local hold.
+	lockXTestFixture(t, observer, 0, xproto.ModMaskLock)
+	if err := a.TypeLiteral(ctx, "v"); err != nil {
+		t.Fatal(err)
+	}
+	events("locked Ctrl+V", "down:55", "up:55")
+	lockXTestFixture(t, observer, 0, 0)
 	run("keydown", "shift", true)
 	check("A held", byte(shift), [3]bool{true, true, false})
 	ownedByA := readBitmaps()
@@ -364,11 +372,11 @@ func TestXTestDetachedKeyOwnership(t *testing.T) {
 			[]uint32{xproto.AutoRepeatModeOff}).Check(); err != nil {
 			t.Fatal(err)
 		}
-		lockXTestFixtureGroup(t, observer, 0)
+		lockXTestFixture(t, observer, 0, 0)
 		run("keydown", "y", true)
 		check("US Y held by exited producer", 29, [3]bool{true, true, false})
 		events("US Y press", "down:29")
-		lockXTestFixtureGroup(t, observer, 1)
+		lockXTestFixture(t, observer, 1, 0)
 		run("keyup", "z", false)
 		run("keydown", "y", false)
 		check("German Z and duplicate Y preserve US hold", 29, [3]bool{true, true, false})

@@ -648,22 +648,26 @@ func TestXTestNamedKeysAcrossLayoutChanges(t *testing.T) {
 			t.Fatalf("invalid hold transition: got %v, want %q", err, op.want)
 		}
 	}
-	if _, err := xproto.GetInputFocus(client).Reply(); err != nil {
-		t.Fatal(err)
-	}
-	for {
-		event, err := client.PollForEvent()
-		if err != nil {
+	noEvents := func() {
+		t.Helper()
+		if _, err := xproto.GetInputFocus(client).Reply(); err != nil {
 			t.Fatal(err)
 		}
-		if event == nil {
-			break
-		}
-		switch event.(type) {
-		case xproto.KeyPressEvent, xproto.KeyReleaseEvent:
-			t.Fatalf("invalid hold transition emitted %v", event)
+		for {
+			event, err := client.PollForEvent()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if event == nil {
+				break
+			}
+			switch event.(type) {
+			case xproto.KeyPressEvent, xproto.KeyReleaseEvent:
+				t.Fatalf("rejected operation emitted %v", event)
+			}
 		}
 	}
+	noEvents()
 	if err := backend.KeyUp(t.Context(), "y"); err != nil {
 		t.Fatal(err)
 	}
@@ -674,6 +678,15 @@ func TestXTestNamedKeysAcrossLayoutChanges(t *testing.T) {
 	receive(keyEvent{52, 0}, false)               // German Y at the US Z position.
 	receive(keyEvent{24, xproto.ModMask5}, false) // AltGr+Q.
 	receive(keyEvent{94, 0}, false)               // ISO extra key.
+	lockXTestFixture(t, client, 0, xproto.ModMaskLock)
+	if err := backend.Type(t.Context(), "yY@<"); err != nil {
+		t.Fatal(err)
+	}
+	receive(keyEvent{52, xproto.ModMaskLock | xproto.ModMaskShift}, false)
+	receive(keyEvent{52, xproto.ModMaskLock}, false)
+	receive(keyEvent{24, xproto.ModMaskLock | xproto.ModMask5}, false)
+	receive(keyEvent{94, xproto.ModMaskLock}, false)
+	lockXTestFixture(t, client, 0, 0)
 	setLayout("fr")
 	if err := backend.Type(t.Context(), "{a}{1}{+}"); err != nil {
 		t.Fatal(err)
@@ -682,10 +695,61 @@ func TestXTestNamedKeysAcrossLayoutChanges(t *testing.T) {
 	receive(keyEvent{10, xproto.ModMaskShift}, false) // Shift required for the digit.
 	receive(keyEvent{21, xproto.ModMaskShift}, false) // Shift required for plus.
 
+	// On French AZERTY, Lock inverts A but does not invert the digit row.
+	// A lowercase é shares its key with 2 and cannot be obtained with Shift.
+	const lock = xproto.ModMaskLock
+	lockXTestFixture(t, client, 0, lock)
+	if err := backend.TypeLiteral(t.Context(), "aA1"); err != nil {
+		t.Fatal(err)
+	}
+	receive(keyEvent{24, lock | xproto.ModMaskShift}, false)
+	receive(keyEvent{24, lock}, false)
+	receive(keyEvent{10, lock | xproto.ModMaskShift}, false)
+	if err := backend.Type(t.Context(), "{ctrl+v}"); err != nil {
+		t.Fatal(err)
+	}
+	receive(keyEvent{55, lock | xproto.ModMaskControl}, false)
+	receive(keyEvent{37, lock | xproto.ModMaskControl}, true)
+	if err := backend.Type(t.Context(), "{ctrl down}v{ctrl up}a"); err != nil {
+		t.Fatal(err)
+	}
+	receive(keyEvent{55, lock | xproto.ModMaskControl}, false)
+	receive(keyEvent{24, lock | xproto.ModMaskShift}, false)
+	receive(keyEvent{50, lock | xproto.ModMaskShift}, true)
+	for _, mod := range []struct {
+		name string
+		mask uint16
+	}{{"ctrl", xproto.ModMaskControl}, {"alt", xproto.ModMask1}, {"super", xproto.ModMask4}} {
+		if err := backend.KeyDown(t.Context(), mod.name); err != nil {
+			t.Fatal(err)
+		}
+		if err := backend.TypeLiteral(t.Context(), "v"); err != nil {
+			t.Fatal(err)
+		}
+		receive(keyEvent{55, lock | mod.mask}, false)
+		if err := backend.Type(t.Context(), "{"+mod.name+" up}a"); err != nil {
+			t.Fatal(err)
+		}
+		receive(keyEvent{24, lock | xproto.ModMaskShift}, false)
+		receive(keyEvent{50, lock | xproto.ModMaskShift}, true)
+	}
+	for _, send := range []func(context.Context, string) error{backend.PreflightLiteral, backend.TypeLiteral, backend.Type} {
+		if err := send(t.Context(), "aé"); !errors.Is(err, ErrNotSupported) {
+			t.Fatalf("unreachable locked literal: %v", err)
+		}
+		noEvents()
+	}
+	lockXTestFixture(t, client, 0, 0)
+	if err := backend.TypeLiteral(t.Context(), "aé"); err != nil {
+		t.Fatal(err)
+	}
+	receive(keyEvent{24, 0}, false)
+	receive(keyEvent{11, 0}, false)
+
 	// Change the effective XKB group without replacing the map. The first
 	// two symbols of group zero must not be used for the active German group.
 	setLayout("us,de")
-	lockXTestFixtureGroup(t, client, 1)
+	lockXTestFixture(t, client, 1, 0)
 	if err := backend.Type(t.Context(), "{y}{z}"); err != nil {
 		t.Fatal(err)
 	}
@@ -694,7 +758,7 @@ func TestXTestNamedKeysAcrossLayoutChanges(t *testing.T) {
 	receive(keyEvent{29, secondGroup}, false)
 }
 
-func lockXTestFixtureGroup(t *testing.T, client *xgb.Conn, group byte) {
+func lockXTestFixture(t *testing.T, client *xgb.Conn, group, mods byte) {
 	t.Helper()
 	ext, err := xproto.QueryExtension(client, 9, "XKEYBOARD").Reply()
 	if err != nil || ext == nil || !ext.Present {
@@ -708,7 +772,7 @@ func lockXTestFixtureGroup(t *testing.T, client *xgb.Conn, group byte) {
 		t.Fatalf("enable XKEYBOARD: %v", err)
 	}
 	const xkbCoreKeyboard = 0x0100
-	lock := []byte{ext.MajorOpcode, 5, 4, 0, 0, 0, 0, 0, 1, group, 0, 0, 0, 0, 0, 0}
+	lock := []byte{ext.MajorOpcode, 5, 4, 0, 0, 0, xproto.ModMaskLock, mods, 1, group, 0, 0, 0, 0, 0, 0}
 	xgb.Put16(lock[4:], xkbCoreKeyboard)
 	cookie = client.NewCookie(true, false)
 	client.NewRequest(lock, cookie)

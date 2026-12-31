@@ -17,6 +17,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	xkb "github.com/unxed/xkb-go"
+
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	oplife "github.com/nskaggs/perfuncted/v2/internal/operation"
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
@@ -57,6 +59,7 @@ type XTestBackend struct {
 	// rest of the process, so every keystroke failed permanently.
 	keymapMu sync.Mutex
 	keymap   map[xproto.Keysym]keycodeLevel
+	layout   x11.KeyboardLayout
 
 	// heldMods records which modifier keys the caller is holding through
 	// KeyDown. A combination presses the modifiers it needs and releases them
@@ -439,11 +442,22 @@ func (b *XTestBackend) keyboardGroup() (int, int, error) {
 	if !live {
 		return 0, 1, nil
 	}
-	group, groups, err := conn.KeyboardGroup()
-	if group >= 2 {
+	layout, err := conn.KeyboardLayout()
+	if layout.Group >= 2 {
 		return 0, 0, unsupportedError("xtest", "the active XKB group has no unambiguous core keycode mapping")
 	}
-	return group, groups, err
+	// An explicit modifier makes the literal part of a chord. Track
+	// our own holds during preflight and dispatch, leaving only externally
+	// depressed modifiers (including separate CLI processes) in the snapshot.
+	if layout.LockedMap != nil {
+		for _, m := range layout.LockedMap.ModMap {
+			if b.heldMods[xproto.Keycode(m.Keycode)] {
+				layout.Depressed &^= byte(m.Mods)
+			}
+		}
+	}
+	b.layout = layout
+	return layout.Group, layout.Groups, err
 }
 
 func (b *XTestBackend) ensureKeymap() (map[xproto.Keysym]keycodeLevel, error) {
@@ -1071,6 +1085,67 @@ func literalKeysym(ch rune) xproto.Keysym {
 	return 0x01000000 | xproto.Keysym(ch)
 }
 
+// Lock affects literal text, but never changes the identity of a named
+// key or adds Shift to a shortcut. Check the actual XKB type before
+// changing Shift: Lock need not invert every level of an alphabetic key.
+func (b *XTestBackend) literalKey(ch rune, heldModifier bool) (xproto.Keycode, int, error) {
+	code, level, err := b.keycodeAndLevel(literalKeysym(ch))
+	if err != nil || b.layout.Locked&xproto.ModMaskLock == 0 || heldModifier || b.layout.Depressed != 0 {
+		return code, level, err
+	}
+	if b.layout.MapErr != nil {
+		return 0, 0, fmt.Errorf("read locked XKB map: %w", b.layout.MapErr)
+	}
+	mods := xkb.ModMask(b.layout.Locked)
+	if level >= 2 {
+		alt, err := b.altGrKeycode()
+		if err != nil {
+			return 0, 0, err
+		}
+		for _, m := range b.layout.LockedMap.ModMap {
+			if m.Keycode == xkb.Keycode(alt) {
+				mods |= m.Mods
+			}
+		}
+	}
+	for _, candidate := range [2]int{level, level ^ 1} {
+		if lockedKeyMatches(b.layout.LockedMap, code, b.layout.Group, mods|xkb.ModMask(candidate&xproto.ModMaskShift), ch) {
+			return code, candidate, nil
+		}
+	}
+	return 0, 0, unsupportedError("xtest", "literal character unavailable with XKB Lock active")
+}
+
+func lockedKeyMatches(km *xkb.X11MapReply, code xproto.Keycode, group int, mods xkb.ModMask, ch rune) bool {
+	index := int(code) - int(km.MinKeyCode)
+	if index < 0 || index >= len(km.KeySyms) {
+		return false
+	}
+	key := km.KeySyms[index]
+	if key.NumGroups == 1 {
+		group = 0
+	}
+	if group >= key.NumGroups || int(key.TypeIndex[group]) >= len(km.Types) {
+		return false
+	}
+	typ := km.Types[key.TypeIndex[group]]
+	level := 0
+	consumed := typ.Mods
+	for _, entry := range typ.Entries {
+		if entry.Mods == mods&typ.Mods {
+			level = int(entry.Level)
+			consumed &^= entry.Preserve
+			break
+		}
+	}
+	// Clients may capitalize a lowercase symbol when Lock is unconsumed.
+	if consumed&xproto.ModMaskLock == 0 && unicode.IsLower(ch) {
+		return false
+	}
+	i := group*key.Width + level
+	return level < key.Width && i < len(key.Syms) && xkb.KeysymToUTF32(key.Syms[i]) == ch
+}
+
 func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string) error {
 	b.heldMu.Lock()
 	defer b.heldMu.Unlock()
@@ -1083,7 +1158,7 @@ func (b *XTestBackend) validateTextWithHolds(ctx context.Context, s string, held
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		code, level, err := b.keycodeAndLevel(literalKeysym(ch))
+		code, level, err := b.literalKey(ch, len(heldMods) != 0)
 		if err != nil {
 			return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err))
 		}
@@ -1130,7 +1205,7 @@ func (b *XTestBackend) typeValidatedText(ctx context.Context, s string) error {
 }
 
 func (b *XTestBackend) typeTextRune(ctx context.Context, ch rune, scratch []xproto.Keycode) (err error) {
-	kc, level, err := b.keycodeAndLevel(literalKeysym(ch))
+	kc, level, err := b.literalKey(ch, len(b.heldMods) != 0)
 	if err != nil {
 		return fmt.Errorf("input/xtest: typeText character %q: %w", string(ch), err)
 	}

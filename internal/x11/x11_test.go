@@ -205,3 +205,17 @@ func TestMockConnection_GetPropertyDefault(t *testing.T) {
 // ── MockConnection satisfies Connection interface ─────────────────────────────
 
 var _ Connection = (*MockConnection)(nil)
+
+func TestParseKeyboardMapRejectsTruncatedReply(t *testing.T) {
+	for _, size := range []int{32, 39, 40, 44} {
+		raw := make([]byte, size)
+		raw[0] = 1
+		if size >= 40 {
+			raw[10], raw[11], raw[12] = 8, 8, 0x47
+			raw[15], raw[20], raw[33] = 1, 1, 1
+		}
+		if _, err := parseKeyboardMap(raw); err == nil {
+			t.Errorf("accepted %d byte truncated XKB map", size)
+		}
+	}
+}
