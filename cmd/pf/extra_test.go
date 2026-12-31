@@ -2483,6 +2483,23 @@ func TestScriptScopedCommandsPreservePendingActivation(t *testing.T) {
 	}
 }
 
+func TestScriptSwayActivationChecksRecipientBeforeInput(t *testing.T) {
+	for _, line := range []string{"type payload", "key {a}", "paste payload"} {
+		runner, in, manager, _ := newScriptFixture(t)
+		editor := &manager.Lists[0][0]
+		editor.Backend, editor.SessionID, editor.PID = "sway", "first", 100
+		if err := runner.run(strings.NewReader("window select title=Editor\nwindow activate")); err != nil {
+			t.Fatal(err)
+		}
+		// A new compositor can reuse the same window ID for the same client.
+		editor.Active, editor.SessionID = true, "second"
+		err := runner.exec(3, strings.Fields(line))
+		if !errors.Is(err, perfuncted.ErrWindowIdentityChanged) || len(in.Calls) != 0 {
+			t.Errorf("%s: error=%v input=%v", line, err, in.Calls)
+		}
+	}
+}
+
 func TestScriptGeometryPreservesPendingActivation(t *testing.T) {
 	for _, line := range []string{"window move --x 100 --y 90", "window resize --w 512 --h 224"} {
 		runner, in, manager, _ := newScriptFixture(t)

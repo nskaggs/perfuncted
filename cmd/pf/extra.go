@@ -1089,7 +1089,7 @@ func (s *scriptRunner) session(ctx context.Context) (*perfuncted.Session, error)
 
 func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 	// Observations and semantic actions cannot confirm which window will
-	// receive keyboard input. Keep the pending X11 activation check for them.
+	// receive keyboard input. Keep the pending activation check for them.
 	switch toks[0] {
 	case "type", "paste", "key":
 		return s.execInputType(toks)
@@ -1416,7 +1416,8 @@ func (s *scriptRunner) runWindowAction(
 	if err := s.syncWindows(); err != nil {
 		return err
 	}
-	if action == "activate" && s.pf.Capability(perfuncted.CapabilityWindows).Backend == "*window.X11Backend" {
+	if action == "activate" && (target.CachedInfo().Backend == "sway" ||
+		s.pf.Capability(perfuncted.CapabilityWindows).Backend == "*window.X11Backend") {
 		s.pendingActivation = target
 	}
 	return nil
@@ -1760,9 +1761,8 @@ func (s *scriptRunner) execInputType(toks []string) error {
 		return err
 	}
 	if activation != nil && (text != "" || toks[0] == "paste") {
-		// X11 acknowledges the activation request before the window
-		// manager moves focus. Keep the check pending across empty
-		// type and key steps. Even an empty paste sends a shortcut.
+		// Activation can be asynchronous or focus can change before input.
+		// An empty paste still sends a shortcut, unlike empty type and key.
 		s.pendingActivation = nil
 		ctx := contextutil.WithX11ActivationLookup(s.ctx)
 		if err := waitWindowActive(ctx, activation, defaultActivationVerifyTimeout, 2*time.Millisecond); err != nil {
