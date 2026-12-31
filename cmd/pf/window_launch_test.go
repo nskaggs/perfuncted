@@ -198,8 +198,18 @@ func TestWindowLaunchReuseShowsSwayScratchpadBeforeGeometry(t *testing.T) {
 				cmd.SetOut(&bytes.Buffer{})
 				args := append([]string{"--reuse", "--match", "title=Draft"}, tt.geometry...)
 				cmd.SetArgs(append(args, "--", "editor"))
-				if err := cmd.ExecuteContext(t.Context()); err != nil {
+				wantDuration := launchGeometryStabilization
+				if slices.Contains(tt.geometry, "--w") {
+					wantDuration += launchGeometryStabilization
+				}
+				start := time.Now()
+				ctx, cancel := context.WithTimeout(t.Context(), wantDuration+time.Millisecond)
+				defer cancel()
+				if err := cmd.ExecuteContext(ctx); err != nil {
 					t.Fatal(err)
+				}
+				if elapsed := time.Since(start); elapsed != wantDuration {
+					t.Fatalf("settled in %v, want %v", elapsed, wantDuration)
 				}
 				if !slices.Equal(manager.calls, tt.want) {
 					t.Fatalf("mutations %v, want %v", manager.calls, tt.want)

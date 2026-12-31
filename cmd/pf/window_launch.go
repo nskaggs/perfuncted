@@ -664,22 +664,25 @@ func observeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts wi
 		if err := checkLauncher(); err != nil {
 			return info, err
 		}
+		delay := launchGeometryPollInterval
 		if opts.matchesPreparedWindow(info) {
 			now := time.Now()
 			if stableSince.IsZero() || (opts.size && stableSize != image.Pt(info.W, info.H)) {
 				stableSize = image.Pt(info.W, info.H)
 				stableSince = now
 			}
-			if (!opts.position && !opts.size && !opts.activate) || now.Sub(stableSince) >= launchGeometryStabilization {
+			remaining := launchGeometryStabilization - now.Sub(stableSince)
+			if (!opts.position && !opts.size && !opts.activate) || remaining <= 0 {
 				return info, ctx.Err()
 			}
+			delay = min(delay, remaining)
 		} else {
 			stableSince = time.Time{}
 		}
 		// Schedule the next sample from this observation, not from a
 		// potentially stale tick. Do not start another read when its
 		// scheduled time would be at or beyond the deadline.
-		if waitErr := waitLaunchGeometryPoll(ctx, ticker); waitErr != nil {
+		if waitErr := waitLaunchGeometryPoll(ctx, ticker, delay); waitErr != nil {
 			if !opts.matchesSize(info) {
 				return info, fmt.Errorf("%w (requested %dx%d, observed %dx%d): %w", errLaunchGeometryUnsettled, opts.w, opts.h, info.W, info.H, waitErr)
 			}
@@ -688,11 +691,11 @@ func observeLaunchWindow(ctx context.Context, target *perfuncted.Window, opts wi
 	}
 }
 
-func waitLaunchGeometryPoll(ctx context.Context, ticker *time.Ticker) error {
-	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= launchGeometryPollInterval {
+func waitLaunchGeometryPoll(ctx context.Context, ticker *time.Ticker, delay time.Duration) error {
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= delay {
 		<-ctx.Done()
 	} else {
-		ticker.Reset(launchGeometryPollInterval)
+		ticker.Reset(delay)
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:
