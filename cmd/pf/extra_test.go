@@ -1454,6 +1454,38 @@ func TestScriptWindowMovePreservesOmittedAxes(t *testing.T) {
 	}
 }
 
+func TestScriptWindowMoveRequiresEvidenceForOmittedAxes(t *testing.T) {
+	for _, tc := range []struct {
+		name, args string
+		info       window.Info
+		want       image.Point
+		fail       bool
+	}{
+		{"unknown x", "--y 23", window.Info{}, image.Point{}, true},
+		{"unknown y", "--x 23", window.Info{}, image.Point{}, true},
+		{"explicit both with no geometry", "--x 12 --y 23", window.Info{}, image.Pt(12, 23), false},
+		{"genuine zero x", "--y 23", window.Info{W: 200, H: 100, Y: 10}, image.Pt(0, 23), false},
+		{"genuine zero y", "--x 23", window.Info{W: 200, H: 100, X: 10}, image.Pt(23, 0), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.info.NativeID, tc.info.Title = "win", "Editor"
+			manager := &scriptMoveRecorder{}
+			manager.Lists = [][]window.Info{{tc.info}}
+			session := pftest.New(nil, nil, manager, nil)
+			defer session.Close()
+			runner := &scriptRunner{ctx: t.Context(), pf: session, out: io.Discard}
+			err := runner.run(strings.NewReader("window select title=Editor\nwindow move " + tc.args + "\n"))
+			if tc.fail {
+				if err == nil || !strings.Contains(err.Error(), "specify both --x and --y") || len(manager.moves) != 0 {
+					t.Fatalf("err=%v moves=%v", err, manager.moves)
+				}
+			} else if err != nil || len(manager.moves) != 1 || manager.moves[0] != tc.want {
+				t.Fatalf("err=%v moves=%v want=%v", err, manager.moves, tc.want)
+			}
+		})
+	}
+}
+
 func TestScriptRunnerValidatesMoveResizeOptions(t *testing.T) {
 	for _, args := range [][]string{{"--window-contains"}, {"--x"}, {"--y"}, {"--x", "x"}, {"--y", "x"}, {"--x", "0x10"}, {"--y", "10x"}} {
 		if _, _, _, err := parseWindowGeometryArgs(args, "--x", "--y"); err == nil {

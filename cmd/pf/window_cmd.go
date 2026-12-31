@@ -1311,21 +1311,9 @@ func moveSelectedWindow(ctx context.Context, out io.Writer, selection string, re
 		return err
 	}
 	target = target.WithContext(ctx)
-	if keepX || keepY {
-		info, err := target.Info() //nolint:contextcheck // The window handle was scoped with WithContext(ctx) above.
-		if err != nil {
-			return err
-		}
-		frameX, frameY, exactX, exactY := info.ExactFramePosition()
-		var exactOmitted bool
-		if keepX {
-			x, exactOmitted = frameX, exactX
-		} else {
-			y, exactOmitted = frameY, exactY
-		}
-		if verification.enabled && !exactOmitted {
-			return fmt.Errorf("verify move of window %s: current frame position on the omitted axis is unavailable; specify both --x and --y", target.ID().String())
-		}
+	x, y, err = resolveOmittedWindowCoordinates(ctx, target, x, y, keepX, keepY)
+	if err != nil {
+		return err
 	}
 	if err := target.Move(x, y); err != nil { //nolint:contextcheck // The window handle was scoped with WithContext(ctx) above.
 		return err
@@ -1334,6 +1322,29 @@ func moveSelectedWindow(ctx context.Context, out io.Writer, selection string, re
 		return err
 	}
 	return confirmWindowGeometry(ctx, out, target, selection, "move", x, y, verification)
+}
+
+// An omitted coordinate must be observed exactly regardless of whether the
+// caller asks to verify the resulting move.
+func resolveOmittedWindowCoordinates(ctx context.Context, target *perfuncted.Window, x, y int, keepX, keepY bool) (int, int, error) {
+	if !keepX && !keepY {
+		return x, y, nil
+	}
+	info, err := target.WithContext(ctx).Info() //nolint:contextcheck // The scoped handle already binds the caller context.
+	if err != nil {
+		return 0, 0, err
+	}
+	frameX, frameY, exactX, exactY := info.ExactFramePosition()
+	if keepX && !exactX || keepY && !exactY {
+		return 0, 0, fmt.Errorf("move of window %s: current frame position on the omitted axis is unavailable; specify both --x and --y", target.ID().String())
+	}
+	if keepX {
+		x = frameX
+	}
+	if keepY {
+		y = frameY
+	}
+	return x, y, nil
 }
 
 func confirmWindowGeometry(ctx context.Context, out io.Writer, target *perfuncted.Window, selection, action string, a, b int, verification windowVerification) error {

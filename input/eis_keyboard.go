@@ -103,7 +103,7 @@ func addEIKeySymbol(symbols map[uint32]eiKeyStroke, sym uint32, stroke eiKeyStro
 	}
 }
 
-var eiModifierMaps = regexp.MustCompile(`(?m)^\s*modifier_map (Shift|Mod5)\s*\{([^{}]*)\};`)
+var eiModifierMaps = regexp.MustCompile(`(?m)^\s*modifier_map\s+(Shift|Mod5)\s*\{([^{}]*)\};`)
 var eiModifierKeyName = regexp.MustCompile(`<([^<>]+)>`)
 
 // Require a modifier assignment in the transmitted map as well as the

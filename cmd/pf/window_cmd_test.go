@@ -1357,15 +1357,21 @@ func TestWindowGeometryVerificationRequiresCurrentFrame(t *testing.T) {
 func TestWindowMoveDoesNotDispatchWithoutAnExactOmittedAxis(t *testing.T) {
 	info := window.Info{NativeID: "editor", Title: "Editor", PID: 42}
 	for _, axis := range []string{"--x", "--y"} {
-		t.Run(axis, func(t *testing.T) {
-			manager := &selectorRecordingManager{Manager: &pftest.Manager{Lists: [][]window.Info{{info}}}}
-			out, stderr, code := captureRunIO(t, []string{"window", "move", "--id", "editor", axis, "23", "--verify"}, func(*cliConfig) sessionOpener {
-				return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }
+		for _, verify := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/verify=%t", axis, verify), func(t *testing.T) {
+				manager := &selectorRecordingManager{Manager: &pftest.Manager{Lists: [][]window.Info{{info}}}}
+				args := []string{"window", "move", "--id", "editor", axis, "23"}
+				if verify {
+					args = append(args, "--verify")
+				}
+				out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+					return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, nil, manager, nil), nil }
+				})
+				if code == 0 || out != "" || !strings.Contains(stderr, "specify both --x and --y") || len(manager.actions) != 0 {
+					t.Fatalf("exit=%d out=%q err=%q actions=%v", code, out, stderr, manager.actions)
+				}
 			})
-			if code == 0 || out != "" || !strings.Contains(stderr, "specify both --x and --y") || len(manager.actions) != 0 {
-				t.Fatalf("exit=%d out=%q err=%q actions=%v", code, out, stderr, manager.actions)
-			}
-		})
+		}
 	}
 }
 
@@ -2085,7 +2091,7 @@ func TestExactX11MoveRetainsIdentityAndOptionalAxes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr := &moveRecordingManager{Manager: pftest.Manager{Lists: [][]window.Info{{
-				{NativeID: "41", Title: "Editor"}, {NativeID: "42", Title: "Editor", X: 11, Y: 37},
+				{NativeID: "41", Title: "Editor"}, {NativeID: "42", Title: "Editor", X: 11, Y: 37, W: 200, H: 100},
 			}}}}
 			args := append([]string{"window", "move"}, tc.args...)
 			if _, _, exact := exactWindowMove(args); exact != tc.exact {

@@ -712,6 +712,10 @@ func containsJSONNull(data string) bool {
 	return false
 }
 
+func kwinCoordinateInexact(value float64, rounded int, observed bool) bool {
+	return !observed || value != float64(rounded)
+}
+
 func parseKWinWindowRow(row kwinWindowRow) (Info, error) {
 	x, err := kwinGeometryInt(row.X, "x")
 	if err != nil {
@@ -763,8 +767,8 @@ func parseKWinWindowRow(row kwinWindowRow) (Info, error) {
 		Tiled:           row.Tiled,
 		Visibility:      row.Visibility,
 
-		inexactFrameX:    row.X != float64(x),
-		inexactFrameY:    row.Y != float64(y),
+		inexactFrameX:    kwinCoordinateInexact(row.X, x, row.observedX),
+		inexactFrameY:    kwinCoordinateInexact(row.Y, y, row.observedY),
 		inexactFrameSize: row.Width != float64(width) || row.Height != float64(height),
 	}
 	info.KWinFrameCaptureEligible = row.KWinFrameCaptureEligible && !info.inexactFrameX && !info.inexactFrameY && !info.inexactFrameSize
@@ -1456,7 +1460,7 @@ func (k *KWinScriptManager) MoveByID(ctx context.Context, id string, x, y int) e
 }
 
 func kwinMoveAction(x, y int) string {
-	return "var g = w.frameGeometry;\n            w.frameGeometry = {x: " + strconv.Itoa(x) + ", y: " + strconv.Itoa(y) + ", width: Math.round(g.width), height: Math.round(g.height)};"
+	return "var g = w.frameGeometry;\n            w.frameGeometry = {x: " + strconv.Itoa(x) + ", y: " + strconv.Itoa(y) + ", width: g.width, height: g.height};"
 }
 
 // ResizeByID resizes the window identified by id.
@@ -1478,7 +1482,7 @@ func (k *KWinScriptManager) ResizeByID(ctx context.Context, id string, width, he
 }
 
 func kwinResizeAction(width, height int) string {
-	return "var g = w.frameGeometry;\n            w.frameGeometry = {x: Math.round(g.x), y: Math.round(g.y), width: " + strconv.Itoa(width) + ", height: " + strconv.Itoa(height) + "};"
+	return "var g = w.frameGeometry;\n            w.frameGeometry = {x: g.x, y: g.y, width: " + strconv.Itoa(width) + ", height: " + strconv.Itoa(height) + "};"
 }
 
 // CloseWindowByID closes the window identified by id.

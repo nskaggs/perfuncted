@@ -54,7 +54,6 @@ type sessionInfra struct {
 	dbusCmd         *sessionruntime.SessionProcess
 	atspiCmd        *sessionruntime.SessionProcess
 	atspiAddr       string
-	wlPasteCmd      *sessionruntime.SessionProcess
 	ctx             context.Context //nolint:containedctx // infrastructure owns this context
 	cancel          context.CancelFunc
 	mu              sync.Mutex
@@ -156,23 +155,10 @@ func (s *sessionCore) startSession(
 	}); err != nil {
 		return nil, fmt.Errorf("session: sway: %w", err)
 	}
-	if err := s.startClipboardHelper(startupCtx, infra); err != nil {
+	if err := contextutil.ErrorWithCause(startupCtx); err != nil {
 		return nil, fmt.Errorf("session: startup: %w", err)
 	}
 	return infra, nil
-}
-
-func (s *sessionCore) startClipboardHelper(ctx context.Context, infra *sessionInfra) error {
-	if err := contextutil.ErrorWithCause(ctx); err != nil {
-		return err
-	}
-	_ = s.runStartupPhase(ctx, StartupPhaseClipboardHelper, func() error {
-		if err := contextutil.ErrorWithCause(ctx); err != nil {
-			return err
-		}
-		return infra.launchWlPaste()
-	})
-	return contextutil.ErrorWithCause(ctx)
 }
 
 // prepareSessionRuntimeDirs publishes the runtime path immediately after
@@ -525,20 +511,6 @@ func (i *sessionInfra) launchSway(
 	return err
 }
 
-func (i *sessionInfra) launchWlPaste() error {
-	cmd := executil.CommandContext(i.ctx, "wl-paste", "--watch", "cat")
-	cmd.Env = env.Environ(i.xdgDir, i.wlDisplay, i.dbusAddr)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	err := cmd.Start()
-	if err == nil {
-		i.wlPasteCmd = sessionruntime.NewSessionProcess(cmd)
-		i.writeChildPID("wl-paste.pid", i.wlPasteCmd.PID())
-		return nil
-	}
-	slog.Warn("wl-paste helper failed to start", "error", err)
-	return err
-}
-
 func (i *sessionInfra) writeChildPID(name string, pid int) {
 	if i == nil || i.xdgDir == "" || pid <= 0 {
 		return
@@ -644,7 +616,6 @@ func (i *sessionInfra) stop() error {
 		}
 
 		stopTimeout := i.timeouts.WithDefaults().Short
-		i.stopManagedProcess(i.wlPasteCmd, stopTimeout)
 		i.stopManagedProcess(i.swayCmd, stopTimeout)
 		i.stopManagedProcess(i.atspiCmd, stopTimeout)
 		i.stopManagedProcess(i.dbusCmd, stopTimeout)
@@ -714,13 +685,14 @@ const (
 	StartupPhaseSwayStartup                 StartupPhase = "sway_startup"
 	StartupPhaseSwayProcessSpawn            StartupPhase = "sway_process_spawn"
 	StartupPhaseSwaySocketsReady            StartupPhase = "sway_sockets_ready"
-	StartupPhaseClipboardHelper             StartupPhase = "clipboard_helper"
-	StartupPhaseCapabilityScreen            StartupPhase = "capability_screen"
-	StartupPhaseCapabilityInput             StartupPhase = "capability_input"
-	StartupPhaseCapabilityWindows           StartupPhase = "capability_windows"
-	StartupPhaseCapabilityOutputs           StartupPhase = "capability_outputs"
-	StartupPhaseCapabilityClipboard         StartupPhase = "capability_clipboard"
-	StartupPhaseCapabilityAccessibility     StartupPhase = "capability_accessibility"
+	// StartupPhaseClipboardHelper is retained for compatibility; managed startup no longer launches the helper.
+	StartupPhaseClipboardHelper         StartupPhase = "clipboard_helper"
+	StartupPhaseCapabilityScreen        StartupPhase = "capability_screen"
+	StartupPhaseCapabilityInput         StartupPhase = "capability_input"
+	StartupPhaseCapabilityWindows       StartupPhase = "capability_windows"
+	StartupPhaseCapabilityOutputs       StartupPhase = "capability_outputs"
+	StartupPhaseCapabilityClipboard     StartupPhase = "capability_clipboard"
+	StartupPhaseCapabilityAccessibility StartupPhase = "capability_accessibility"
 )
 
 func capabilityStartupPhase(capability Capability) StartupPhase {

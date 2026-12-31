@@ -34,6 +34,16 @@ func TestSwayClipboardCLIWithoutExternalTools(t *testing.T) {
 		t.Skip("wl-paste unavailable as the independent selection reader")
 	}
 	binary := integrationCLIBinary(t)
+	// A watcher must not run even when wl-paste is available. Keep the real
+	// executable as an independent reader below, outside the instrumented path.
+	wrapperDir := t.TempDir()
+	marker := filepath.Join(wrapperDir, "watcher-started")
+	t.Setenv("PF_TEST_WL_PASTE", pastePath)
+	t.Setenv("PF_TEST_WL_PASTE_WATCHER", marker)
+	if err := os.WriteFile(filepath.Join(wrapperDir, "wl-paste"), []byte("#!/bin/sh\nif [ \"$1\" = --watch ]; then printf started > \"$PF_TEST_WL_PASTE_WATCHER\"; exit 99; fi\nexec \"$PF_TEST_WL_PASTE\" \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	session, err := perfuncted.Open(perfuncted.WithStartupContext(ctx), perfuncted.WithHeadless(sessionConfig("clipboard-native")))
@@ -105,6 +115,9 @@ func TestSwayClipboardCLIWithoutExternalTools(t *testing.T) {
 	}
 	if got := string(run(binary, "", "clipboard", "selection")); got != primary {
 		t.Fatalf("native primary selection = %q", got)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("managed session started clipboard watcher: %v", err)
 	}
 }
 

@@ -272,6 +272,28 @@ func TestKWinInfoMatchesOnlyIntegralFrameComponents(t *testing.T) {
 	}
 }
 
+func TestKWinMissingFrameCoordinatesAreNotExactZero(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload  string
+		exactX, exactY bool
+	}{
+		{"missing x", "[{\"id\":\"7\",\"y\":0,\"width\":470,\"height\":260}]", false, true},
+		{"missing y", "[{\"id\":\"7\",\"x\":0,\"width\":470,\"height\":260}]", true, false},
+		{"genuine zero", "[{\"id\":\"7\",\"x\":0,\"y\":0,\"width\":470,\"height\":260}]", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseKWinWindowList(tc.payload)
+			if err != nil || len(got) != 1 {
+				t.Fatalf("window list %+v: %v", got, err)
+			}
+			x, y, exactX, exactY := got[0].ExactFramePosition()
+			if x != 0 || y != 0 || exactX != tc.exactX || exactY != tc.exactY {
+				t.Fatalf("unexpected observed position: %+v", got[0])
+			}
+		})
+	}
+}
+
 // A revoked request must never reach KWin scripting, regardless of which
 // window operation the caller selected. Each operation has a distinct
 // wrapper around the script callback and must propagate cancellation.
@@ -1342,6 +1364,19 @@ func TestObservedKWinCloseKeepsIdentityAndVerification(t *testing.T) {
 			}
 			if strings.Contains(script, "ReportWindowClosed") != tc.observing || strings.Contains(script, "workspace.windowRemoved") != tc.observing {
 				t.Fatal("incorrect observation hooks for close")
+			}
+		})
+	}
+}
+
+func TestKWinGeometryRequestsPreserveUnchangedFrameComponents(t *testing.T) {
+	for _, tc := range []struct{ name, got, want string }{
+		{"move", kwinMoveAction(23, -10), "x: 23, y: -10, width: g.width, height: g.height"},
+		{"resize", kwinResizeAction(300, 200), "x: g.x, y: g.y, width: 300, height: 200"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(tc.got, tc.want) || strings.Contains(tc.got, "Math.round") {
+				t.Fatalf("geometry mutation does not preserve unchanged components: %s", tc.got)
 			}
 		})
 	}

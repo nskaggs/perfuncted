@@ -1205,25 +1205,21 @@ func (s *scriptRunner) execWindow(
 			return err
 		}
 		target = target.WithContext(s.ctx)
-		if !x.set || !y.set {
-			info, infoErr := target.Info()
-			if infoErr != nil {
-				return infoErr
-			}
-			if !x.set {
-				x.value = info.X
-			}
-			if !y.set {
-				y.value = info.Y
-			}
+		moveX, moveY, err := resolveOmittedWindowCoordinates(s.ctx, target, x.value, y.value, !x.set, !y.set)
+		if err != nil {
+			return err
 		}
-		err = target.Move(x.value, y.value)
+		err = target.Move(moveX, moveY)
 		if s.x11GeometryLookahead != nil && s.x11GeometryLookahead.Used() && errors.Is(err, sessionwindow.ErrIdentityChanged) {
 			// The early read became stale before admission. Repeat both
 			// checks only after an explicit pre-mutation identity failure.
 			target, err = s.resolveScriptGeometryWindow(selector, true)
 			if err == nil {
-				err = target.WithContext(s.ctx).Move(x.value, y.value)
+				target = target.WithContext(s.ctx)
+				moveX, moveY, err = resolveOmittedWindowCoordinates(s.ctx, target, x.value, y.value, !x.set, !y.set)
+				if err == nil {
+					err = target.Move(moveX, moveY)
+				}
 			}
 		}
 		if err != nil {
