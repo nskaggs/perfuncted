@@ -1514,9 +1514,9 @@ func (c locatorValueCondition) evaluate(ctx context.Context, s *sessionCore) (bo
 
 // A verified fill has already resolved a unique control. Once the backend
 // proves its path to the same root, only that control's value matters.
-// Tree filters still require a walk, as does an unknown path.
+// Skipped roles, a total byte budget or an unknown path still require a walk.
 func (l *AccessibilityLocator) locatorSnapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions, exact *locatorValueCondition) (accessibility.Snapshot, bool, error) {
-	if exact != nil && exact.number == nil && !opts.VisibleOnly && len(opts.SkipRoles) == 0 && opts.MaxTotalBytes == 0 {
+	if exact != nil && exact.number == nil && len(opts.SkipRoles) == 0 && opts.MaxTotalBytes == 0 {
 		node, known, err := exact.observeControl(ctx, root, *exact.target, opts)
 		if err != nil {
 			return accessibility.Snapshot{}, false, err

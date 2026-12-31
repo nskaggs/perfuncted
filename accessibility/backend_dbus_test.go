@@ -3963,3 +3963,40 @@ func TestObserveActionNodeIgnoresUnrelatedSubtrees(t *testing.T) {
 		})
 	}
 }
+
+func TestObserveActionNodeVisiblePath(t *testing.T) {
+	const showing = 1 << 25
+	const visible = 1 << 30
+	const both = showing | visible
+	for _, tc := range []struct {
+		name          string
+		frame, target uint32
+		known         bool
+	}{
+		{"visible below unfiltered root", both, both, true},
+		{"hidden ancestor", showing, both, false},
+		{"offscreen ancestor", visible, both, false},
+		{"hidden target", both, showing, false},
+		{"offscreen target", both, visible, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frameRef := objectRef{BusName: registryName, ObjectPath: "/org/a11y/atspi/accessible/editor"}
+			targetRef := objectRef{BusName: registryName, ObjectPath: frameRef.ObjectPath + "_1"}
+			target := &syntheticATSPINode{states: []uint32{tc.target, 0}}
+			backend, frame, _ := newSyntheticATSPIBackendWithFrameSetup(t, false, func(root, editor *syntheticATSPINode) {
+				root.children = []objectRef{frameRef}
+				editor.children = []objectRef{targetRef}
+				editor.states = []uint32{tc.frame, 0}
+			}, target)
+			root := backend.refID(objectRef{BusName: registryName, ObjectPath: desktopPath})
+			backend.recordObjectParent(frame, root)
+			baseline := Node{ID: backend.refID(targetRef), Parent: frame, Visible: true, Showing: true}
+			for _, filtered := range []bool{true, false} {
+				node, known, err := backend.ObserveActionNode(t.Context(), root, baseline, SnapshotOptions{VisibleOnly: filtered})
+				if err != nil || known != (!filtered || tc.known) || (known && node.ID != baseline.ID) {
+					t.Fatalf("visibleOnly=%v: id=%v known=%v err=%v", filtered, node.ID, known, err)
+				}
+			}
+		})
+	}
+}

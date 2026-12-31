@@ -30,6 +30,12 @@ func (b *dbusBackend) ObserveActionNode(ctx context.Context, root NodeID, baseli
 				return Node{}, true, b.validateScopedObservation(ctx, path[:i], revision)
 			}
 		}
+		if opts.VisibleOnly && i > 0 && id != baseline.ID {
+			state, err := b.ReadNodeState(ctx, id)
+			if err != nil || !opts.includesNode(state, i) {
+				return Node{}, false, nil
+			}
+		}
 		parent = id
 	}
 	if err := b.validateHandle(baseline.ID); err != nil {
@@ -38,6 +44,9 @@ func (b *dbusBackend) ObserveActionNode(ctx context.Context, root NodeID, baseli
 	node, err := b.readNodeFresh(ctx, baseline.ID, baseline.Parent, opts.MaxTextBytes, opts.AllowSensitive)
 	if err != nil {
 		return Node{}, false, err
+	}
+	if !opts.includesNode(node, len(path)-1) {
+		return Node{}, false, nil
 	}
 	return node, true, b.validateScopedObservation(ctx, path, revision)
 }
