@@ -297,7 +297,7 @@ func checkWaylandTemporaryClipboardOffer(t *testing.T, formats []string, blocked
 	marker := filepath.Join(tools, "owner-started")
 	for name, script := range map[string]string{
 		"wl-copy":  "#!/bin/sh\n: > \"$MARKER\"\nexec /bin/sleep 30\n",
-		"wl-paste": "#!/bin/sh\nprintf 'staged path'\n",
+		"wl-paste": "#!/bin/sh\n[ -f \"$MARKER\" ] || exit 1\nprintf 'staged path'\n",
 	} {
 		if err := os.WriteFile(filepath.Join(tools, name), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
