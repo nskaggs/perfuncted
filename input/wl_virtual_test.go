@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/testutil"
 	"github.com/nskaggs/perfuncted/v2/internal/wl"
 )
@@ -242,13 +243,23 @@ func virtualManagerCompositorWithKeyboardCreate(conn *net.UnixConn, advertised m
 	}
 }
 
-func TestWlVirtualConstructorRejectsMissingAdvertisedProtocols(t *testing.T) {
+func TestWlVirtualConstructorRequiresRequestedProtocols(t *testing.T) {
 	full := map[string]uint32{"zwlr_virtual_pointer_manager_v1": 2, "zwp_virtual_keyboard_manager_v1": 1, "wl_seat": 7, "wl_output": 2}
-	for _, missing := range []string{"zwlr_virtual_pointer_manager_v1", "zwp_virtual_keyboard_manager_v1", "wl_seat"} {
-		t.Run(missing, func(t *testing.T) {
+	for _, tc := range []struct {
+		missing      string
+		keyboardOnly bool
+	}{
+		{"zwlr_virtual_pointer_manager_v1", false},
+		{"zwp_virtual_keyboard_manager_v1", false},
+		{"wl_seat", false},
+		{"zwlr_virtual_pointer_manager_v1", true},
+		{"zwp_virtual_keyboard_manager_v1", true},
+		{"wl_seat", true},
+	} {
+		t.Run(fmt.Sprintf("%s/keyboardOnly=%t", tc.missing, tc.keyboardOnly), func(t *testing.T) {
 			globals := make(map[string]uint32, len(full))
 			for k, v := range full {
-				if k != missing {
+				if k != tc.missing {
 					globals[k] = v
 				}
 			}
@@ -267,11 +278,28 @@ func TestWlVirtualConstructorRejectsMissingAdvertisedProtocols(t *testing.T) {
 				}
 				serverDone <- virtualManagerCompositor(conn, globals, false)
 			}()
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
+			if tc.keyboardOnly {
+				ctx = contextutil.WithKeyboardCommandStartup(ctx)
+			}
 			b, err := NewWlVirtualBackendContext(ctx, sock)
-			if b != nil || err == nil || !strings.Contains(err.Error(), "advertised") {
-				t.Fatalf("missing protocol %q was accepted: %v %v", missing, b, err)
+			if tc.keyboardOnly && tc.missing == "zwlr_virtual_pointer_manager_v1" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer b.Close()
+				if got := strings.Join(b.SupportedOperations(), ","); got != "keyboard,type-literal" {
+					t.Fatalf("keyboard-only operations: %s", got)
+				}
+				if err := b.Type(ctx, "{ctrl+v}"); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Close(); err != nil {
+					t.Fatal(err)
+				}
+			} else if b != nil || err == nil || !strings.Contains(err.Error(), "advertised") {
+				t.Fatalf("missing protocol %q was accepted: %v %v", tc.missing, b, err)
 			}
 			select {
 			case serverErr := <-serverDone:
@@ -653,6 +681,9 @@ func TestWlVirtualLiteralTypingRejectsMalformedTextAndRevokedOperations(t *testi
 	b, peer := newCapturedWlVirtualBackend(t)
 	keyboard, wire := newTestKeyboard()
 	b.kbd = keyboard
+	if err := b.TypeLiteral(t.Context(), ""); err != nil {
+		t.Fatalf("empty literal: %v", err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := b.TypeLiteral(ctx, "authorized text"); !errors.Is(err, context.Canceled) {

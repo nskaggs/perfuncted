@@ -218,7 +218,12 @@ func TestExplicitPasteCommand(t *testing.T) {
 		if len(cfg.required) != 2 {
 			t.Fatalf("paste did not request input and clipboard: %v", cfg.required)
 		}
-		return func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, nil, cb), nil }
+		return func(ctx context.Context) (*perfuncted.Session, error) {
+			if !contextutil.KeyboardCommandStartup(ctx) || contextutil.GuardedKeyboardStartup(ctx) {
+				t.Fatal("plain paste must request only unguarded keyboard input")
+			}
+			return pftest.New(nil, in, nil, cb), nil
+		}
 	})
 	if code != 0 || out != "" || stderr != "" || cb.Text != "café {ctrl+s}" || len(in.Calls) != 1 || in.Calls[0] != "type:{ctrl+v}" {
 		t.Fatalf("paste output=%q stderr=%q code=%d clipboard=%q input=%v", out, stderr, code, cb.Text, in.Calls)

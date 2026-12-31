@@ -1735,6 +1735,27 @@ func TestRemoteDesktopCLIRejectsInvalidConfigurations(t *testing.T) {
 	}
 }
 
+func TestEmptyKeyboardCommandsUseOnlyKeyboard(t *testing.T) {
+	for _, args := range [][]string{{"type", ""}, {"key", ""}, {"type", "--stdin", "--active"}, {"key", "--stdin", "--id", "editor"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			stop := errors.New("stop at session open")
+			open := func(ctx context.Context) (*perfuncted.Session, error) {
+				if !contextutil.KeyboardCommandStartup(ctx) || contextutil.GuardedKeyboardStartup(ctx) {
+					t.Fatal("empty input requested a pointer or a focus guard")
+				}
+				return nil, stop
+			}
+			cmd := keyboardTextCmd(open, open, nil, inputCommandSync(nil), args[0] == "key", nil)
+			cmd.SetArgs(args[1:])
+			cmd.SetIn(strings.NewReader(""))
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, stop) {
+				t.Fatalf("expected session open, got %v", err)
+			}
+		})
+	}
+}
+
 func TestKeyboardCommandsTargetAndPreflight(t *testing.T) {
 	for _, tc := range []struct {
 		args    []string
@@ -1763,7 +1784,10 @@ func TestKeyboardCommandsTargetAndPreflight(t *testing.T) {
 			inp := &pftest.Inputter{}
 			mgr := &pftest.Manager{Lists: [][]window.Info{tc.windows}}
 			opened := 0
-			open := func(context.Context) (*perfuncted.Session, error) {
+			open := func(ctx context.Context) (*perfuncted.Session, error) {
+				if !contextutil.KeyboardCommandStartup(ctx) || contextutil.GuardedKeyboardStartup(ctx) != slices.Contains(tc.args, "--active") {
+					t.Fatalf("incorrect keyboard startup for %v", tc.args)
+				}
 				opened++
 				return pftest.New(nil, inp, mgr, nil), nil
 			}

@@ -1241,12 +1241,14 @@ func runTargetedKeyboardText(ctx context.Context, openWindow sessionOpener, sync
 	if err := checkWindowBeforeInput(ctx, checkID, id, expected); err != nil {
 		return err
 	}
-	startup := ctx
 	// --active and --expect-active both guard focus without activating a window.
 	guardFocus := title == "" && id == ""
 	guardedInput := guardFocus && text != ""
+	var startup context.Context
 	if guardedInput {
 		startup = contextutil.WithGuardedKeyboardStartup(ctx)
+	} else {
+		startup = contextutil.WithKeyboardCommandStartup(ctx)
 	}
 	pf, err := openWindow(startup)
 	if err != nil {
@@ -1314,6 +1316,8 @@ func inputPasteCmd(open, guarded, lookup sessionOpener, cfg *cliConfig) *cobra.C
 				expected = &info
 				opener = guarded
 				ctx = contextutil.WithGuardedKeyboardStartup(ctx)
+			} else {
+				ctx = contextutil.WithKeyboardCommandStartup(ctx)
 			}
 			text, err := readKeyboardText(ctx, cmd.InOrStdin(), args, stdin)
 			if err != nil {
@@ -1355,11 +1359,7 @@ func runUntargetedKeyboardText(ctx context.Context, open sessionOpener, syncIf f
 			return err
 		}
 	}
-	startup := ctx
-	if text != "" {
-		startup = contextutil.WithKeyboardCommandStartup(ctx)
-	}
-	pf, err := open(startup)
+	pf, err := open(contextutil.WithKeyboardCommandStartup(ctx))
 	if err != nil {
 		return err
 	}

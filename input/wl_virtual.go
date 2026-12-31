@@ -207,7 +207,7 @@ func newWlVirtualFromSession(cancel context.Context, s *wl.Session, pointerOnly 
 		}
 	}
 
-	if ptrMgrID == 0 {
+	if !b.keyboardOnly && ptrMgrID == 0 {
 		_ = s.Close()
 		return nil, fmt.Errorf("input/wl-virtual: zwlr_virtual_pointer_manager_v1 not advertised")
 	}
@@ -786,6 +786,10 @@ func (b *WlVirtualBackend) TypeLiteral(ctx context.Context, s string) error {
 	return b.withOperation(ctx, func(_ wl.Ctx, opCtx context.Context) error {
 		if b.kbd == nil {
 			return contextutil.InputNotDispatched(opCtx, unsupportedError("input/wl-virtual", "virtual keyboard device unavailable"))
+		}
+		// An empty keySend denotes a named key, not a literal text run.
+		if s == "" {
+			return nil
 		}
 		if err := b.kbd.sendkeys(opCtx, []keySend{{text: s}}); err != nil {
 			return err
