@@ -69,7 +69,10 @@ const xkbFormatTextV1 = 1
 
 const acceleratorRunes = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
+const printableRunes = acceleratorRunes + " !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+
 type wlLiteralLayout struct {
+	runes  string
 	keymap string
 	slots  map[rune]uint32
 }
@@ -85,7 +88,7 @@ type wlKeyboard struct {
 	createRequest []byte
 	waitEnter     func(context.Context) error
 	startupSeat   atomic.Uint32
-	literalLayout *wlLiteralLayout // stable accelerator layout, without held keys or modifiers
+	literalLayout *wlLiteralLayout // fixed literal layout, without held keys or modifiers
 	// lastKeymap caches the most recently uploaded keymap text to avoid
 	// re-uploading identical keymaps repeatedly.
 	// lastMu protects lastKeymap.
@@ -435,9 +438,17 @@ func (k *wlKeyboard) sendkeysMode(ctx context.Context, actions []keySend, valida
 		return nil
 	}
 	actions = k.normalizeSendkeys(actions)
+	// Guarded literals arrive one grapheme at a time. Use a fixed printable
+	// layout so paths and sentences need no keymap switch at each separator.
+	baseRunes := acceleratorRunes
 	stableLiteral := !validateOnly && !k.warmupPending && len(k.held) == 0 && k.mods == 0 &&
-		len(actions) == 1 && isAcceleratorText(actions[0].text)
-	if stableLiteral && k.literalLayout != nil {
+		len(actions) == 1 && actions[0].text != ""
+	if stableLiteral && contextutil.KeyboardDispatchGuard(ctx) != nil && layoutContains(printableRunes, actions[0].text) {
+		baseRunes = printableRunes
+	} else {
+		stableLiteral = stableLiteral && layoutContains(baseRunes, actions[0].text)
+	}
+	if stableLiteral && k.literalLayout != nil && k.literalLayout.runes == baseRunes {
 		if err := k.uploadKeymapAndRestoreMods(ctx, k.literalLayout.keymap); err != nil {
 			return err
 		}
@@ -503,9 +514,9 @@ func (k *wlKeyboard) sendkeysMode(ctx context.Context, actions []keySend, valida
 	// Remapping the same keycode from e.g. 'a' to 'v' between Type("abc")
 	// and Type("{ctrl+v}") makes GTK3 miss its own keyboard bindings.
 	// Preserve the full dynamic-slot capacity for unusual Unicode-heavy input.
-	stableRunes := make([]rune, 0, len(acceleratorRunes)+len(allRunes))
-	seenStable := make(map[rune]bool, len(acceleratorRunes)+len(allRunes))
-	for _, r := range acceleratorRunes {
+	stableRunes := make([]rune, 0, len(baseRunes)+len(allRunes))
+	seenStable := make(map[rune]bool, len(baseRunes)+len(allRunes))
+	for _, r := range baseRunes {
 		stableRunes = append(stableRunes, r)
 		seenStable[r] = true
 	}
@@ -651,7 +662,7 @@ func (k *wlKeyboard) sendkeysMode(ctx context.Context, actions []keySend, valida
 	}
 	keymapText := xkbBuild(maxSlot, kc.String(), sym.String())
 	if stableLiteral {
-		k.literalLayout = &wlLiteralLayout{keymap: keymapText, slots: runeSlots}
+		k.literalLayout = &wlLiteralLayout{runes: baseRunes, keymap: keymapText, slots: runeSlots}
 	}
 	if err := k.uploadKeymapAndRestoreMods(ctx, keymapText); err != nil {
 		return err
@@ -825,12 +836,9 @@ func (k *wlKeyboard) sendkeysMode(ctx context.Context, actions []keySend, valida
 	return nil
 }
 
-func isAcceleratorText(text string) bool {
-	if text == "" {
-		return false
-	}
+func layoutContains(layout, text string) bool {
 	for i := range len(text) {
-		if strings.IndexByte(acceleratorRunes, text[i]) < 0 {
+		if strings.IndexByte(layout, text[i]) < 0 {
 			return false
 		}
 	}

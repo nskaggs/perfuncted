@@ -2380,6 +2380,36 @@ func TestWaylandRestoresHeldModifierBeforeFailedGuard(t *testing.T) {
 	}
 }
 
+func TestGuardedPrintableLiteralsReuseOneMap(t *testing.T) {
+	k, wire := newTestKeyboard()
+	send := func(ctx context.Context, text string) {
+		t.Helper()
+		if err := k.sendkeys(ctx, []keySend{{text: text}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(t.Context(), "abc")
+	original := k.lastKeymap
+	checks := 0
+	guarded := contextutil.WithKeyboardDispatchGuard(t.Context(), func(context.Context) error { checks++; return nil })
+	send(guarded, "a")
+	wire.msgs = nil
+	var want []keyboardWireEvent
+	for r := ' '; r <= '~'; r++ {
+		send(guarded, string(r))
+		slot := kcDynBase + uint32(strings.IndexRune(printableRunes, r))
+		want = append(want, keyboardWireEvent{opcode: 1, keycode: slot, state: 1}, keyboardWireEvent{opcode: 1, keycode: slot})
+	}
+	if len(wire.msgs) != len(want) || checks != 96 || !slices.Equal(keyboardEventsFromMessages(t, wire.msgs), want) {
+		t.Fatalf("printable literals: %d messages, %d guards", len(wire.msgs), checks)
+	}
+	send(guarded, "é")
+	send(t.Context(), "abc")
+	if k.lastKeymap != original {
+		t.Fatal("ordinary accelerator layout changed after guarded typing")
+	}
+}
+
 func TestWaylandLiteralLayoutKeepsDispatchGuardsAndHeldKeys(t *testing.T) {
 	k, wire := newTestKeyboard()
 	rejected := errors.New("focus changed")
