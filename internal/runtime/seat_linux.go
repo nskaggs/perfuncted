@@ -114,12 +114,21 @@ func readSeatSerial(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer unix.Close(fd)
+	return readOpenedSeatSerial(fd)
+}
+
+func readOpenedSeatSerial(fd int) ([]byte, error) {
 	var stat unix.Stat_t
 	if statErr := unix.Fstat(fd, &stat); statErr != nil {
 		return nil, statErr
 	}
-	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Size < 1 || stat.Size > 10 || stat.Nlink != 1 || stat.Uid != uint32(os.Geteuid()) {
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Size < 1 || stat.Size > 10 || stat.Nlink > 1 || stat.Uid != uint32(os.Geteuid()) {
 		return nil, errors.New("invalid seat serial file")
+	}
+	// An atomic publication or focus leave can unlink the inode after open.
+	// Wait for the next publication instead of using the retired serial.
+	if stat.Nlink == 0 {
+		return nil, os.ErrNotExist
 	}
 	var buf [10]byte
 	n, err := unix.Read(fd, buf[:])

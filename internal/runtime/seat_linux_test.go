@@ -3,13 +3,14 @@ package runtime
 import (
 	"context"
 	"errors"
-	"golang.org/x/sys/unix"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func seatFixture(t *testing.T) (string, io.Writer) {
@@ -84,12 +85,40 @@ func TestSeatObserverRejectsUntrustedPaths(t *testing.T) {
 	if err := unix.Mkfifo(sock+".keyboard", 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, device := range []string{"pointer", "keyboard"} {
+	if err := os.WriteFile(sock+".source", []byte("41"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(sock+".source", sock+".linked"); err != nil {
+		t.Fatal(err)
+	}
+	for _, device := range []string{"pointer", "keyboard", "linked"} {
 		if err := WaitSeatEnter(t.Context(), sock, 0, device); err == nil || errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("unsafe %s: %v", device, err)
 		}
 	}
 	if err := WaitSeatEnter(t.Context(), filepath.Join(t.TempDir(), "wayland-1"), 0, "pointer"); err == nil {
 		t.Fatal("unmanaged seat accepted")
+	}
+}
+
+func TestSeatSerialReplacedAfterOpen(t *testing.T) {
+	sock, _ := seatFixture(t)
+	path := sock + ".pointer"
+	if err := WriteManagedSessionFile(path, []byte("41"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	if err := WriteManagedSessionFile(path, []byte("42"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := readOpenedSeatSerial(int(old.Fd())); !errors.Is(err, os.ErrNotExist) || len(data) != 0 {
+		t.Fatalf("retired serial = %q, %v", data, err)
+	}
+	if err := WaitSeatEnter(t.Context(), sock, 41, "pointer"); err != nil {
+		t.Fatalf("replacement serial did not satisfy readiness: %v", err)
 	}
 }
