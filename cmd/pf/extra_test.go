@@ -110,7 +110,7 @@ func TestScriptRunnerUnmatchedAndMalformedCommandBoundaries(t *testing.T) {
 			_, _, _, err := parseWindowGeometryArgs([]string{"--window", "Editor", "--id", "Another"}, "--x", "--y")
 			return err
 		}, "multiple window selectors"},
-		{"missing screen subcommand", func(s *scriptRunner) error { return s.execScreen(nil) }, "missing screen subcommand"},
+		{"missing screen subcommand", func(s *scriptRunner) error { return s.execScopedCommand([]string{"screen"}) }, "missing screen subcommand"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner, input, manager, output := newScriptFixture(t)
@@ -559,6 +559,31 @@ func TestOpenScriptFileResolvesSymlinkBeforeParent(t *testing.T) {
 		file.Close()
 		if err != nil || string(got) != want || size != int64(len(want)) {
 			t.Errorf("%s: read %q, size %d, error %v, want %q", path, got, size, err, want)
+		}
+	}
+}
+
+func TestScriptWindowHash(t *testing.T) {
+	frame := image.NewGray(image.Rect(0, 0, 3, 2))
+	frame.Pix[2] = 123
+	w := window.Info{NativeID: "editor", Active: true, Title: "Notes File", PID: 42, X: 7, Y: 8, W: 3, H: 2}
+	sc := &pftest.Screenshotter{GrabFunc: func(_ context.Context, rect image.Rectangle) (image.Image, error) {
+		if rect != image.Rect(7, 8, 10, 10) {
+			t.Fatalf("unexpected grab %v", rect)
+		}
+		return frame, nil
+	}}
+	pf := pftest.New(sc, nil, &pftest.Manager{Lists: [][]window.Info{{w}}}, nil)
+	defer pf.Close()
+	var out bytes.Buffer
+	s := scriptRunner{ctx: t.Context(), pf: pf, out: &out}
+	for _, selector := range []string{"--active", "--id editor", "--window 'Notes File'", "--window-contains=Notes", "--pid 42"} {
+		out.Reset()
+		if err := s.run(strings.NewReader("screen hash " + selector + "\nwait stable --stable 1 " + selector)); err != nil {
+			t.Fatal(err)
+		}
+		if want := strings.Repeat(fmt.Sprintf("0x%08x\n", find.PixelHash(frame, nil)), 2); out.String() != want {
+			t.Fatalf("%s: got %q want %q", selector, out.String(), want)
 		}
 	}
 }
@@ -1012,8 +1037,8 @@ func TestScriptWaitStartup(t *testing.T) {
 	if got, _ := classifyScriptStartup([]byte(reads), scoped); got != screenReadScript {
 		t.Fatalf("region waits requested startup %v", got)
 	}
-	for _, selector := range []string{"--active", "--id=12", "--window 'Editor Pane'", "--window-contains=Editor", "--pid 42"} {
-		for _, wait := range []string{"wait stable ", "wait change --initial 0 "} {
+	for _, selector := range []string{"--active", "--id=12", "--window 'Editor Pane'", "--window-contains=Editor", "--pid 42", "--window --image"} {
+		for _, wait := range []string{"screen hash ", "wait stable ", "wait change --initial 0 "} {
 			if got, _ := classifyScriptStartup([]byte(reads+wait+selector), scoped); got != screenReadScript|windowReadScript {
 				t.Errorf("%s%s requested startup %v", wait, selector, got)
 			}
@@ -1671,7 +1696,7 @@ func TestScriptRunnerMultiwordInputAndInvalidGrabPath(t *testing.T) {
 	if len(backend.Calls) != 1 || backend.Calls[0] != "type:alpha beta gamma" {
 		t.Fatalf("input tokens were not joined: %v", backend.Calls)
 	}
-	if err := runner.execScreen([]string{"grab", "--rect", "invalid", "--out", t.TempDir() + "/must-not-exist.png"}); err == nil {
+	if err := runner.execScopedCommand([]string{"screen", "grab", "--rect", "invalid", "--out", t.TempDir() + "/must-not-exist.png"}); err == nil {
 		t.Fatal("invalid grab bounds accepted")
 	}
 }
@@ -2054,6 +2079,8 @@ scroll down --clicks 559240
 paste --terminal text
 key {enter}
 screen hash
+screen hash --active
+screen hash --window 'Notes File'
 a11y action --app Test --role button --name Save --expect-text Saved
 a11y fill '' --app Test --role text --name Field
 output list
@@ -2096,6 +2123,8 @@ type --stdin
 		"wait change --capture-initial --id 17 --rect 0,0,8,8",
 		"wait match", "wait match 0,0,8,8", "wait match 0,0,8,8=0x12345678 8,0,16,8=bad",
 		"wait match 0,0,8,8=0 --timeout bad",
+		"screen hash --image - --image saved.png", "screen hash --rect bad --rect 0,0,1,1",
+		"screen hash --active --id 17", "screen hash --active=false", "screen hash --id 17 --rect 0,0,8,8", "screen hash --window Editor --image saved.png",
 		"wait stable --id 17 --rect 0,0,8,8", "wait stable --stable 0", "wait stable --initial invalid",
 		"wait stable --poll invalid", "wait stable --timeout invalid", "wait settle",
 		"screenshot --background", "screenshot --background --rect 0,0,2,2",

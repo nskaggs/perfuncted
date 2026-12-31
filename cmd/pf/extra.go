@@ -621,6 +621,9 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 					continue
 				}
 				commandStartup = screenReadScript
+				if tokens[0] == "screen" {
+					commandStartup = scriptScreenStartup(tokens)
+				}
 			case scoped.optional != nil && tokens[0] == "wait":
 				commandStartup = scriptWaitStartup(tokens)
 			case scoped.optional != nil && tokens[0] == "a11y":
@@ -723,25 +726,26 @@ func scriptWaitStartup(tokens []string) scriptStartup {
 	case "hash", "match":
 		return screenReadScript
 	case "stable", "change":
-		for _, arg := range tokens[2:] {
-			flag, _, _ := strings.Cut(arg, "=")
-			if name, ok := strings.CutPrefix(flag, "--"); ok && slices.Contains(screenWindowSelectorFlags, name) {
-				return screenReadScript | windowReadScript
-			}
-		}
-		return screenReadScript
+		return scriptScreenStartup(tokens)
 	}
 	return generalScript
+}
+
+func scriptScreenStartup(tokens []string) scriptStartup {
+	for _, arg := range tokens[2:] {
+		flag, _, _ := strings.Cut(arg, "=")
+		if name, ok := strings.CutPrefix(flag, "--"); ok && slices.Contains(screenWindowSelectorFlags, name) {
+			return screenReadScript | windowReadScript
+		}
+	}
+	return screenReadScript
 }
 
 func scriptSavedImage(tokens []string) bool {
 	for _, arg := range tokens[2:] {
 		if arg == "--image" || strings.HasPrefix(arg, "--image=") {
-			if tokens[0] == "screen" {
-				return true
-			}
-			// A flag-shaped find argument can be data, for example after --.
-			cmd := (&scriptRunner{}).scopedCommand("find " + tokens[1])
+			// A flag-shaped argument can be data, including a window title.
+			cmd := (&scriptRunner{}).scopedCommand(tokens[0] + " " + tokens[1])
 			return cmd != nil && parseScriptFlags(cmd.Flags(), tokens[2:]) == nil && cmd.Flags().Changed("image")
 		}
 	}
@@ -1105,10 +1109,8 @@ func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 		return s.writePointerLocation()
 	case "screenshot":
 		return s.grabScreen(toks[1:])
-	case "find", "a11y", "wait":
+	case "find", "a11y", "wait", "screen":
 		return s.execScopedCommand(toks)
-	case "screen":
-		return s.execScreen(toks[1:])
 	case "output":
 		return s.execOutput(toks[1:])
 	case "info":
@@ -1502,6 +1504,8 @@ func writePointerCoordinates(out io.Writer, line []byte, x, y int) error {
 
 func (s *scriptRunner) scopedCommand(name string) *cobra.Command {
 	switch name {
+	case "screen hash":
+		return s.screenHashCmd()
 	case "find color":
 		return findColorCmd(s.session, s)
 	case "find image":
@@ -1533,12 +1537,19 @@ func (s *scriptRunner) execScopedCommand(toks []string) error {
 	name := toks[0] + " " + toks[1]
 	cmd := s.scopedCommand(name)
 	if cmd == nil {
+		if toks[0] == "screen" {
+			return fmt.Errorf("unsupported screen subcommand %q", toks[1])
+		}
 		return fmt.Errorf("unsupported script command %q", name)
 	}
 	cmd.SetContext(s.ctx)
 	cmd.SetOut(s.out)
 	flags := cmd.Flags()
 	if err := parseScriptFlags(flags, toks[2:]); err != nil {
+		var missing *pflag.ValueRequiredError
+		if name == "screen hash" && errors.As(err, &missing) {
+			return fmt.Errorf("--%s requires a value", missing.GetFlag().Name)
+		}
 		return err
 	}
 	if err := cmd.ValidateArgs(flags.Args()); err != nil {
@@ -1784,39 +1795,17 @@ func (s *scriptRunner) syncWindows() error {
 	return s.pf.Windows().WithContext(s.ctx).Sync()
 }
 
-func (s *scriptRunner) execScreen(toks []string) error {
-	if len(toks) == 0 {
-		return errors.New("missing screen subcommand")
-	}
-	switch toks[0] {
-	case "hash":
-		var rect image.Rectangle
-		var path string
-		for i := 1; i < len(toks); i++ {
-			flag, value, hasValue := strings.Cut(toks[i], "=")
-			if flag != "--rect" && flag != "--image" {
-				return fmt.Errorf("unknown screen hash option %q", toks[i])
-			}
-			if !hasValue {
-				i++
-				if i >= len(toks) {
-					return fmt.Errorf("%s requires a value", flag)
-				}
-				value = toks[i]
-			}
-			if flag == "--image" {
-				switch value {
-				case "", "-":
-					return errors.New("--image requires a PNG file in scripts")
-				}
-				path = value
-				continue
-			}
-			parsed, err := parseRect(value)
-			if err != nil {
-				return err
-			}
-			rect = parsed
+func (s *scriptRunner) screenHashCmd() *cobra.Command {
+	var rect image.Rectangle
+	var path string
+	var target monitorWindowFlags
+	cmd := &cobra.Command{Use: "hash", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		selector, hasWindow, err := parseScreenWindowSelector(cmd, target.id, target.pid, "")
+		if err != nil {
+			return err
+		}
+		if hasWindow && path != "" {
+			return errors.New("--image cannot be combined with a window selector")
 		}
 		if s.checkOnly {
 			return nil
@@ -1824,17 +1813,34 @@ func (s *scriptRunner) execScreen(toks []string) error {
 		if path != "" {
 			return writePNGHash(s.ctx, nil, s.out, path, rect)
 		}
-		if _, err := s.session(s.ctx); err != nil {
+		pf, err := s.session(s.ctx)
+		if err != nil {
 			return err
 		}
-		h, err := s.pf.Screen().WithContext(s.ctx).GrabRegionHash(rect)
+		if hasWindow {
+			return writeWindowHashFromSession(s.ctx, s.out, pf, selector, windowHash)
+		}
+		h, err := pf.Screen().WithContext(s.ctx).GrabRegionHash(rect)
 		if err != nil {
 			return err
 		}
 		return writeCLIOutput(s.out, "0x%08x\n", h)
-	default:
-		return fmt.Errorf("unsupported screen subcommand %q", toks[0])
-	}
+	}}
+	target.bind(cmd)
+	// Validate each occurrence before a later value can replace it.
+	cmd.Flags().Func("rect", "", func(value string) error {
+		var err error
+		rect, err = parseRect(value)
+		return err
+	})
+	cmd.Flags().Func("image", "", func(value string) error {
+		if value == "" || value == "-" {
+			return errors.New("--image requires a PNG file in scripts")
+		}
+		path = value
+		return nil
+	})
+	return cmd
 }
 
 func (s *scriptRunner) grabScreen(args []string) error {
