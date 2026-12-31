@@ -21,7 +21,7 @@ func findTextCmd(openPF sessionOpener, newRecognizer textRecognizerFactory, scri
 	var maxResults int
 	cmd := &cobra.Command{
 		Use:   "text [<text> | --extract]",
-		Short: "Find or extract rendered text with a local OCR provider",
+		Short: "Find or extract rendered text",
 		Long: `Capture one authorized screen region and recognize its visible text with the
 locally installed Tesseract provider. Tesseract is optional and is never downloaded
 automatically. The provider runs locally without a shell, network fallback, or

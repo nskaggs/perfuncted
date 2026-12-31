@@ -19,6 +19,10 @@ func TestCompatibilityOptionsStayOutOfNormalHelp(t *testing.T) {
 		{[]string{"window", "move", "--help"}, []string{"--verify-poll"}},
 		{[]string{"window", "activate", "--help"}, []string{"--verify-poll"}},
 		{[]string{"window", "close", "--help"}, []string{"--verify-poll"}},
+		{[]string{"cursor", "--help"}, []string{"--compositor"}},
+		{[]string{"wait", "--help"}, []string{"visible-change"}},
+		{[]string{"a11y", "--help"}, []string{"\n  text "}},
+		{[]string{"session", "start", "--help"}, []string{"wl-paste"}},
 		{[]string{"run", "--help"}, []string{"--terminal", "--capture-initial", "--provider"}},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {

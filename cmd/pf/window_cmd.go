@@ -824,7 +824,7 @@ to require that the window backend reports that state.`
 		Use:   "wait [--active] [match-spec ...]",
 		Short: "Wait for a window to appear or all matches to disappear",
 		Long:  "Wait for exactly one match, or use --until absent to wait for no matches. With --active --json, pass the matched identity to --expect-active without a second lookup. Focus can still change after verification." + matchHelp,
-		Example: `  pf window wait title~=Project --active --timeout 5s --json
+		Example: `  pf window wait title~=Project --active --json
   pf window wait title=Loading --until absent`,
 		Args: requireWindowMatch,
 		RunE: func(cmd *cobra.Command, args []string) error {

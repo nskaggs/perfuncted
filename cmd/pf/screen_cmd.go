@@ -1276,9 +1276,8 @@ func waitSettleCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 		Use:   "settle",
 		Short: "Wait for a screen region to change and then settle",
 		Args:  cobra.NoArgs,
-		Long: `Captures a baseline hash, yields to the caller's surrounding action model,
-then waits for the region to change and become stable again. The CLI version
-uses a no-op action so it still works as a pure readiness probe.`,
+		Long: `Capture the current region or window, wait for it to change, and then become
+stable for the requested number of consecutive samples.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			selector, hasWindow, err := parseScreenWindowSelector(cmd, settleWindow.id, settleWindow.pid, "")
 			if err != nil {

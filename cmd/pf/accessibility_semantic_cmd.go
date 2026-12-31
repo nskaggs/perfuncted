@@ -48,6 +48,9 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool, script *sc
 			return fmt.Errorf("accessibility: an explicit semantic selector is required")
 		}
 		expectText := c.Flags().Changed("expect-text")
+		if fill && c.Flags().Changed("timeout") && !c.Flags().Changed("verify") && !expectText {
+			verifyValue = true
+		}
 		if verifyValue && expectText {
 			return fmt.Errorf("accessibility: choose either --verify or --expect-text")
 		}
@@ -122,6 +125,10 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool, script *sc
 		cmd.Flags().BoolVar(&verifyValue, "verify", false, "verify the original control reports the exact replacement, including empty text")
 	}
 	cmd.Flags().StringVar(&expect, "expect-text", "", "independently observe this accessible text after dispatch; does not prove causation")
-	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Second, "maximum duration of a verified action")
+	timeoutHelp := "maximum duration of a verified action"
+	if fill {
+		timeoutHelp += " (verifies the replacement value unless another expectation is supplied)"
+	}
+	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Second, timeoutHelp)
 	return cmd
 }

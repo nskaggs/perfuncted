@@ -1931,7 +1931,7 @@ func (cliWaitAccessibilityFake) Events(context.Context, accessibility.EventOptio
 	return make(chan accessibility.Event), nil
 }
 
-func TestAccessibilityWaitCLIRequiresTimeoutBeforeOpeningSession(t *testing.T) {
+func TestAccessibilityWaitCLIRejectsInvalidTimeoutBeforeOpeningSession(t *testing.T) {
 	opened := 0
 	factory := func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
@@ -1940,7 +1940,7 @@ func TestAccessibilityWaitCLIRequiresTimeoutBeforeOpeningSession(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"a11y", "wait", "--app", "Test", "--role", "button", "--name", "Save"},
+		{"a11y", "wait", "--app", "Test", "--role", "button", "--name", "Save", "--timeout", "0s"},
 		{"a11y", "wait", "--app", "Test", "--until", "made-up", "--timeout", "1s"},
 		{"a11y", "wait", "--app", "Test", "--timeout", "1s", "--poll", "-1ms"},
 		{"a11y", "wait", "--app", "Test", "--until", "hidden", "--timeout", "1s", "--visible-only"},
@@ -1975,7 +1975,7 @@ func TestAccessibilityWaitCLIJSONUsesScopedFreshWait(t *testing.T) {
 		return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, cliWaitAccessibilityFake{}), nil
 	}
 	stdout, stderr, code := captureRunIO(t,
-		[]string{"a11y", "wait", "--app", "Test", "--pid", "123", "--role", "button", "--name", "Save", "--until", "present", "--timeout", "1s", "--json"},
+		[]string{"a11y", "wait", "--app", "Test", "--pid", "123", "--role", "button", "--name", "Save", "--until", "present", "--json"},
 		func(*cliConfig) sessionOpener { return open },
 	)
 	if code != 0 || stderr != "" {
@@ -2304,6 +2304,9 @@ func TestAccessibilityFillVerifiesOriginalControlValue(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				fake := &cliFillVerificationFake{textAfter: tc.observed, replace: tc.replaced, textError: tc.unreadable}
 				args := []string{"a11y", "fill", "--app", "Test", "--text", "current", "--verify", "--timeout", "30ms", "--json", tc.replacement}
+				if tc.name == "unicode" {
+					args = slices.Delete(args, 6, 7)
+				}
 				out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
 					return func(context.Context) (*perfuncted.Session, error) {
 						return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, fake), nil
@@ -2492,6 +2495,8 @@ func TestAccessibilityCanonicalSemanticPreflight(t *testing.T) {
 		{"a11y", "tree", "--pid", "123", "--app="},
 		{"a11y", "wait", "--app", "Test", "--pid=0", "--name", "Save", "--timeout", "1s"},
 		{"a11y", "click", "--app", "Test", "--name", "Save", "--expect-text="},
+		{"a11y", "fill", "--app", "Test", "--name", "Field", "--verify=false", "--timeout=1s", "text"},
+		{"a11y", "click", "--app", "Test", "--name", "Save", "--timeout=1s"},
 		{"a11y", "click", "--app", "Test", "--name-exact=", "--role", "button"},
 		{"a11y", "fill", "--active", "--role", "text", "--name=", "example"},
 		{"a11y", "focus", "--app", "Test", "--name", "Name", "--role", " "},
@@ -2546,9 +2551,9 @@ func TestAccessibilityReplacementRequiresExplicitText(t *testing.T) {
 	}
 }
 
-func TestAccessibilityWaitExplicitPresenceUsesDefaultTimeout(t *testing.T) {
+func TestAccessibilityWaitScopedStatesUseDefaultTimeout(t *testing.T) {
 	denied := errors.New("synthetic session startup refusal")
-	for _, condition := range [][]string{nil, {"--until", "present"}} {
+	for _, condition := range [][]string{nil, {"--until", "present"}, {"--until", "absent"}, {"--until", "focused"}} {
 		opened := 0
 		args := append([]string{"a11y", "wait", "--window", "Editor", "--text", "Ready"}, condition...)
 		out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
@@ -2562,7 +2567,7 @@ func TestAccessibilityWaitExplicitPresenceUsesDefaultTimeout(t *testing.T) {
 		}
 	}
 	for _, suffix := range [][]string{
-		{"--until", "absent"}, {"--until", "focused"}, {"--until", "present", "--timeout", "0s"},
+		{"--until", "present", "--timeout", "0s"}, {"--until", "focused", "--timeout", "-1s"},
 	} {
 		opened := 0
 		args := append([]string{"a11y", "wait", "--window", "Editor", "--text", "Ready"}, suffix...)

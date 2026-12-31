@@ -598,7 +598,7 @@ func TestScriptCommandsValidateBeforeDesktop(t *testing.T) {
 		{"paste --bad", "unsupported paste option"},
 		{"info --bogus", "info takes no arguments"},
 		{"cursor --bogus", "cursor takes no arguments"},
-		{"a11y wait --app Test --until enabled", "--timeout must be positive"},
+		{"a11y wait --app Test --until enabled --timeout 0s", "--timeout must be positive"},
 		{"a11y action --app Test --role button --expect-state changed --expect-text Saved", "choose only one"},
 		{"a11y fill --app Test --name Field --stdin", "--stdin is not supported"},
 		{"screenshot --rect bad", "--rect must be"},
@@ -2034,6 +2034,7 @@ wait hash 0x12345678 --rect 0,0,8,8 --poll 20ms --timeout 1s
 wait stable --id 17 --stable 3 --poll 20ms --timeout 1s
 a11y wait --app 'Test App' --role button --name Save --until enabled --timeout 1s
 a11y wait --window Editor --text Ready
+a11y wait --app Test --role button --name Save --until enabled
 window wait title=Missing --active
 window select --active
 window activate
@@ -2070,7 +2071,7 @@ type --stdin
 	}
 	for _, line := range []string{
 		"find image --help", "window wait -h", "window select --help", "window find --help",
-		"a11y wait --help", "a11y action --role button", "a11y raw action", "a11y wait --app Test --until enabled",
+		"a11y wait --help", "a11y action --role button", "a11y raw action", "a11y wait --app Test --until enabled --timeout 0s",
 		"a11y fill --app Test --name Field --stdin", "a11y fill --app Test --name Field",
 		"a11y wait --app Test --until absent --visible-only --timeout 1s",
 		"find image missing.png", "find image --rect 0,0,2,2", "find image file --rect 0,0,2,2 --until bad",

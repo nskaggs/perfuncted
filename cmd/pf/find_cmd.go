@@ -237,7 +237,7 @@ func waitHashCmd(openPF sessionOpener, script *scriptRunner) *cobra.Command {
 func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "wait", Short: "Wait for a visual condition",
-		Long: "Wait for a visual condition. Use pf find color, pf find image, or pf find text with --until present or --until absent.",
+		Long: "Wait for a visual condition. Use change for the first change, stable for an unchanged region, or settle for a change followed by stability. Use pf find color, pf find image, or pf find text with --until present or --until absent.",
 	}
 	cmd.AddCommand(waitHashCmd(openPF, nil), waitChangeCmd(openPF, windowOpen, nil), waitStableCmd(openPF, windowOpen, nil), waitMatchCmd(openPF, nil))
 
@@ -245,9 +245,10 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	var vfRect, vfPoll, vfTimeout string
 	var vfStable int
 	waitForVisibleChange := &cobra.Command{
-		Use:   "visible-change",
-		Short: "Wait until a region's visible content changes (useful for animations/loads)",
-		Args:  cobra.NoArgs,
+		Use:    "visible-change",
+		Hidden: true,
+		Short:  "Wait until a region's visible content changes (useful for animations/loads)",
+		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if vfStable < 1 {
 				return fmt.Errorf("--stable must be at least 1")

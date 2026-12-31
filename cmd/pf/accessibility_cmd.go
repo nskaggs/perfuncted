@@ -512,10 +512,7 @@ func accessibilityFindGroup(openPF, openWindowPF sessionOpener) *cobra.Command {
 	return cmd
 }
 
-func accessibilityWaitDuration(cmd *cobra.Command, opts accessibilityCLIOptions, query accessibility.Query, state perfuncted.AccessibilityWaitState, timeout, poll time.Duration) (time.Duration, error) {
-	if !cmd.Flags().Changed("timeout") && opts.hasWindowScope() && strings.TrimSpace(query.Text) != "" && state == perfuncted.AccessibilityWaitPresent {
-		timeout = 5 * time.Second
-	}
+func accessibilityWaitDuration(opts accessibilityCLIOptions, state perfuncted.AccessibilityWaitState, timeout, poll time.Duration) (time.Duration, error) {
 	if timeout <= 0 {
 		return 0, fmt.Errorf("accessibility: --timeout must be positive")
 	}
@@ -537,7 +534,7 @@ func accessibilityWaitCmd(openPF, openWindowPF sessionOpener, script *scriptRunn
 	wait := &cobra.Command{
 		Use:   "wait",
 		Short: "Wait for a scoped accessible control state",
-		Long:  "Wait for one uniquely matched accessible control using fresh complete snapshots. Notifications only wake the wait; they do not establish success. --state filters initial target selection using the provider's raw states, while --until names the state to wait for; after the first match, the wait follows that node identity. The enabled wait accepts AT-SPI enabled or sensitive; disabled requires both to be absent. Unselected requires a selectable item. Keyboard focus alone does not prove selection. Unchecked requires a checkable control. An indeterminate state satisfies neither checked nor unchecked. --timeout is required except for a window-scoped --text presence wait, which defaults to 5s. --visible-only cannot be used to prove absence or a hidden state.",
+		Long:  "Wait for one uniquely matched accessible control using fresh complete snapshots. Notifications only wake the wait; they do not establish success. --state filters initial target selection using the provider's raw states, while --until names the state to wait for; after the first match, the wait follows that node identity. The enabled wait accepts AT-SPI enabled or sensitive; disabled requires both to be absent. Unselected requires a selectable item. Keyboard focus alone does not prove selection. Unchecked requires a checkable control. An indeterminate state satisfies neither checked nor unchecked. The timeout defaults to 5s. --visible-only cannot be used to prove absence or a hidden state.",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			if err := opts.requireScopeFlags(c); err != nil {
@@ -547,7 +544,7 @@ func accessibilityWaitCmd(openPF, openWindowPF sessionOpener, script *scriptRunn
 			if err != nil {
 				return err
 			}
-			timeout, err := accessibilityWaitDuration(c, opts, query, state, timeoutFlag, poll)
+			timeout, err := accessibilityWaitDuration(opts, state, timeoutFlag, poll)
 			if err != nil {
 				return err
 			}
@@ -589,7 +586,7 @@ func accessibilityWaitCmd(openPF, openWindowPF sessionOpener, script *scriptRunn
 	addSnapshotFlags(wait, &opts)
 	addQueryFlags(wait, &query, &attributeFlags)
 	wait.Flags().StringVar(&until, "until", string(perfuncted.AccessibilityWaitPresent), "state to wait for: present, absent, focused, unfocused, visible, hidden, enabled, disabled, checked, unchecked, selected, unselected, value-changed, value-at-max")
-	wait.Flags().DurationVar(&timeoutFlag, "timeout", 0, "maximum wait duration (required except window-scoped text presence: 5s)")
+	wait.Flags().DurationVar(&timeoutFlag, "timeout", 5*time.Second, "maximum wait duration")
 	wait.Flags().DurationVar(&poll, "poll", 0, "fallback polling interval (defaults to the session interval)")
 	return wait
 }
@@ -617,8 +614,8 @@ accessible control, such as a slider or spin button. This option requires
 a semantic selector and cannot be combined with an action name or expectation.
 
 Examples:
-  pf a11y action --app Editor --role button --name Save --expect-text Saved --timeout 5s
-  pf a11y action --app Editor --role button --name Save --expect-state changed --timeout 5s
+  pf a11y action --app Editor --role button --name Save --expect-text Saved
+  pf a11y action --app Editor --role button --name Save --expect-state changed
   pf a11y action --window Settings --role-exact slider --name-exact Zoom --set-value 75`,
 		Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
 			var actionName string
@@ -913,7 +910,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 		node.Enabled = state.Enabled
 		return accessibilityOutput(c.OutOrStdout(), true, node)
 	}}
-	focus.Long = focus.Short + ". JSON reports the target's state immediately after the request. To wait for focus, repeat the scope and identifying selector with pf a11y wait and add --until focused --timeout 5s."
+	focus.Long = focus.Short + ". JSON reports the target's state immediately after the request. To wait for focus, repeat the scope and identifying selector with pf a11y wait and add --until focused."
 	addJSONFlag(focus, &focusOpts.json)
 	addScopeFlags(focus, &focusOpts)
 	addSnapshotFlags(focus, &focusOpts)
@@ -923,7 +920,7 @@ func accessibilityCmd(openPF, openWindowPF sessionOpener) *cobra.Command { //nol
 	var textQuery accessibility.Query
 	var textAttributes []string
 	var textStdin bool
-	text := &cobra.Command{Use: "text [TEXT | --stdin]", Short: "Resolve one editable semantic node and replace its text (empty text clears the control)", Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
+	text := &cobra.Command{Use: "text [TEXT | --stdin]", Hidden: true, Short: "Resolve one editable semantic node and replace its text (empty text clears the control)", Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
 		if err := textOpts.requireScopeFlags(c); err != nil {
 			return err
 		}

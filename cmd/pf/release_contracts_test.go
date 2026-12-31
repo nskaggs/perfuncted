@@ -51,7 +51,8 @@ func TestReleaseCommandCoverageInventory(t *testing.T) {
 	counts := map[string]int{}
 	var visit func(*cobra.Command)
 	visit = func(cmd *cobra.Command) {
-		if cmd.Hidden || cmd.Name() == "help" {
+		// Hidden compatibility commands remain runnable and require evidence.
+		if cmd.Name() == "help" {
 			return
 		}
 		if cmd.Runnable() && !cmd.HasSubCommands() {

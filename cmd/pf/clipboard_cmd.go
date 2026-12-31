@@ -29,7 +29,7 @@ func clipboardCmd(openPF sessionOpener) *cobra.Command {
 
 	var stdin bool
 	set := &cobra.Command{
-		Use:   "set <text>",
+		Use:   "set TEXT | --stdin",
 		Short: "Set clipboard contents",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !stdin {

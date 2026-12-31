@@ -33,7 +33,7 @@ func inputCommandGroup() *cobra.Command {
 	return &cobra.Command{
 		Use:   "input",
 		Short: "Advanced input control and observation",
-		Long:  "Advanced input control and observation. X11 XTEST and wlroots virtual keyboard input use zero artificial key delay by default. Use --delay on pf type or pf key to override pacing (0 to 1s); PF_X11_INPUT_DELAY and PF_WAYLAND_KEY_DELAY remain environment defaults. Other input backends and mouse hold intervals have independent timing policies.",
+		Long:  "Advanced input control and observation. Use pf type or pf key for ordinary text and keyboard input.",
 		Args:  cobra.NoArgs,
 		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
@@ -44,7 +44,7 @@ func inputLocationCmd(openPF, openInputWindow, openWindow sessionOpener) *cobra.
 	location := &cobra.Command{
 		Use:   "cursor",
 		Short: "Inspect pointer location or input coordinate space",
-		Long:  "Print current pointer location as x,y or JSON. JSON reports fresh GNOME global logical coordinates (1:1) or X11 root framebuffer pixels (native 1:1). Use pf cursor --compositor --json for KWin global logical coordinates (1:1). Signed coordinates and origin zero are valid. observedAt is the local receipt time. Subsequent input is a separate operation. JSON requires a supported observation provider.",
+		Long:  "Print current pointer location as x,y or JSON. JSON reports the observation provider and coordinate space, including KWin or GNOME global logical coordinates (1:1) and X11 root framebuffer pixels (native 1:1). Signed coordinates and origin zero are valid. observedAt is the local receipt time. Subsequent input is a separate operation. JSON requires a supported observation provider.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("space") && (cmd.Flags().Changed("compositor") || cmd.Flags().Changed("json")) {
@@ -65,6 +65,9 @@ func inputLocationCmd(openPF, openInputWindow, openWindow sessionOpener) *cobra.
 			}
 			defer pf.Close()
 			result, err := pf.Input().WithContext(cmd.Context()).ObservePointer()
+			if errors.Is(err, perfuncted.ErrUnsupported) && openWindow != nil {
+				return writeCompositorCursor(cmd, openWindow, true)
+			}
 			if err != nil {
 				return err
 			}
@@ -74,6 +77,7 @@ func inputLocationCmd(openPF, openInputWindow, openWindow sessionOpener) *cobra.
 
 	location.Flags().BoolVar(&space, "space", false, "report input backend coordinate space without querying the cursor")
 	location.Flags().BoolVar(&compositor, "compositor", false, "require KWin compositor cursor coordinates")
+	_ = location.Flags().MarkHidden("compositor")
 	addJSONFlag(location, &locationOutputJSON)
 	return location
 }
@@ -434,9 +438,10 @@ func inputCmd(
 		return writeCLIOutput(cmd.OutOrStdout(), "moved relative by %d,%d to %d,%d\n", relX, relY, destX, destY)
 	}
 	move := &cobra.Command{
-		Use:   "move",
-		Short: "Move the pointer to coordinates or by a relative offset",
-		Args:  cobra.NoArgs,
+		Use:     "move",
+		Short:   "Move the pointer to coordinates or by a relative offset",
+		Example: "pf move --x 100 --y 200\npf move --dx 10 --dy -5",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			flags := cmd.Flags()
 			if flags.Changed("dx") || flags.Changed("dy") {
@@ -483,7 +488,7 @@ func inputCmd(
 	decimalIntVar(move.Flags(), &my, "y", 0, "y coordinate")
 	decimalIntVar(move.Flags(), &relX, "dx", 0, "horizontal delta in native pointer units")
 	decimalIntVar(move.Flags(), &relY, "dy", 0, "vertical delta in native pointer units")
-	move.Flags().BoolVar(&verifyRelative, "verify", true, "confirm the observed destination; set explicitly to require verification on Wayland")
+	move.Flags().BoolVar(&verifyRelative, "verify", true, "relative movement only: confirm the destination where supported; explicitly true requires observation")
 	motion.bind(move)
 	decimalIntVar(move.Flags(), &fromX, "from-x", 0, "explicit start x (requires from-y and positive --duration)")
 	decimalIntVar(move.Flags(), &fromY, "from-y", 0, "explicit start y (requires from-x and positive --duration)")
@@ -905,7 +910,7 @@ A covering window can receive the click.`,
 		}
 		return writeCLIOutput(cmd.OutOrStdout(), "file chooser closed after selection: %s (not proof of cloud upload)\n", target.ID().String())
 	}}
-	selectFile.Long = selectFile.Short + ". The wlroots virtual keyboard and X11 without clipboard tools type the path directly. Other configurations paste the path and try to restore the previous clipboard selection. Temporary clipboard writes require a verified plain-text or unset selection."
+	selectFile.Long = selectFile.Short + ". Uses the available input method and preserves the prior clipboard when possible. If the clipboard must be changed, its existing selection must be verified plain text or unset. The first Enter may accept the file even with --confirm=false."
 	addCanonicalWindowActionFlags(selectFile)
 	selectFile.Flags().BoolVar(&confirmFile, "confirm", true, "send a second Enter if the chooser stays open. The first Enter may accept the file even with --confirm=false")
 	selectFile.Flags().BoolVar(&focusedField, "focused-field", false, "replace text in the already focused filename field (for example, Name in KDE) without opening the location bar")
@@ -1153,7 +1158,7 @@ func keyboardTextCmd(open, openWindow, lookup sessionOpener, syncIf func(context
 	var delay time.Duration
 	var title, id, expectedActive, expectedPointer string
 	cmd := &cobra.Command{
-		Use:   name + " <text>",
+		Use:   name + " TEXT | --stdin",
 		Short: short,
 		Long: short + ". Successful dispatch does not prove application acceptance. " +
 			"With guarded keys, focus can change between the check and delivery. Guarded X11 pacing is between key units.",
@@ -1191,7 +1196,7 @@ func keyboardTextCmd(open, openWindow, lookup sessionOpener, syncIf func(context
 		},
 	}
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
-	cmd.Flags().DurationVar(&delay, "delay", 0, "keyboard pacing per key (X11 XTEST and wlroots, 0 to 1s; overrides environment default)")
+	cmd.Flags().DurationVar(&delay, "delay", 0, "optional per-key delay (X11 or wlroots, 0 to 1s; overrides PF_X11_INPUT_DELAY or PF_WAYLAND_KEY_DELAY)")
 	addActiveWindowFlag(cmd.Flags(), nil)
 	if keys {
 		cmd.Flags().StringVar(&expectedPointer, "expect-pointer", "", "check window under-pointer --json before consent, then activate and guard focus (named keys and chords only)")
@@ -1293,7 +1298,7 @@ func inputPasteCmd(open, guarded, lookup sessionOpener, cfg *cliConfig) *cobra.C
 	var stdin, terminal bool
 	var expectedActive string
 	cmd := &cobra.Command{
-		Use:   "paste <text>",
+		Use:   "paste TEXT | --stdin",
 		Short: "Set the clipboard and paste text into the focused application",
 		Long:  "Replace the clipboard and dispatch a paste chord without falling back to typing. With --expect-active, check focus before replacing the clipboard and again at dispatch. A late failure can leave the clipboard changed. Focus can still change after the last check.",
 		Args:  cobra.MaximumNArgs(1),

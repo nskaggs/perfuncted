@@ -471,7 +471,7 @@ func TestTypeLiteralUsesCanonicalPositionalArgument(t *testing.T) {
 	if literal == nil {
 		t.Fatal("type-literal command is missing")
 	}
-	if got, want := literal.Use, "type <text>"; got != want {
+	if got, want := literal.Use, "type TEXT | --stdin"; got != want {
 		t.Fatalf("type-literal Use = %q, want %q", got, want)
 	}
 	if literal.Flags().Lookup("text") != nil {

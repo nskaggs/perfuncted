@@ -430,7 +430,7 @@ func sessionStartCmdWithOpener(open func(context.Context, ...perfuncted.Option) 
 		Use:   "start",
 		Short: "Start a headless sway session and print env vars",
 		Args:  cobra.NoArgs,
-		Long: `Start a new isolated headless sway session (dbus, sway, wl-paste)
+		Long: `Start a new isolated headless Sway session
 and print the environment variables needed to connect to it.
 
 The session remains foreground until interrupted or stopped by name.

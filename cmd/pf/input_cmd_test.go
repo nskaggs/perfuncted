@@ -1044,30 +1044,58 @@ func TestInputLocationFallsBackToWindowCursorWhenInjectionBackendCannotReportIt(
 	}
 }
 
-func TestInputLocationJSONDoesNotFallback(t *testing.T) {
+func TestInputLocationJSONFallsBackOnlyWhenObservationUnsupported(t *testing.T) {
 	s := pftest.New(nil, unsupportedPointerLocationInputter{Inputter: &pftest.Inputter{}}, nil, nil)
+	manager := &cursorPositionWindowManager{Manager: &pftest.Manager{}, x: -73, y: 118}
+	windowSession := pftest.New(nil, nil, manager, nil)
 	var stdout bytes.Buffer
 	cmd := inputCmd(func(context.Context) (*perfuncted.Session, error) { return s, nil }, nil, func(context.Context) (*perfuncted.Session, error) {
-		t.Fatal("unexpected window fallback")
-		return nil, nil
+		return windowSession, nil
 	})
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
 	cmd.SetArgs([]string{"cursor", "--json"})
 	cmd.SetOut(&stdout)
 	cmd.SetErr(io.Discard)
-	if err := cmd.Execute(); !errors.Is(err, perfuncted.ErrUnsupported) || stdout.Len() != 0 {
-		t.Fatalf("got %q, %v", stdout.String(), err)
+	before := time.Now()
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("fallback: %v", err)
+	}
+	var got input.PointerObservation
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	wantSpace := input.CoordinateSpaceInfo{Kind: input.CoordinateSpaceLogical, ScaleX: 1, ScaleY: 1}
+	if got.X != -73 || got.Y != 118 || got.Provider != "kwin" || got.CoordinateSpace != wantSpace || got.ObservedAt.Before(before) || got.ObservedAt.After(time.Now()) || manager.closeCalls != 1 {
+		t.Fatalf("fallback output=%+v closes=%d", got, manager.closeCalls)
+	}
+}
+
+func TestInputLocationJSONPreservesObservationFailure(t *testing.T) {
+	denied := errors.New("synthetic observation denied")
+	s := pftest.New(nil, observedPointerInputter{Inputter: &pftest.Inputter{}, err: denied}, nil, nil)
+	var stdout bytes.Buffer
+	cmd := inputCmd(func(context.Context) (*perfuncted.Session, error) { return s, nil }, nil, func(context.Context) (*perfuncted.Session, error) {
+		t.Fatal("unexpected fallback on observation failure")
+		return nil, nil
+	})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	cmd.SetArgs([]string{"cursor", "--json"})
+	cmd.SetOut(&stdout)
+	cmd.SetErr(io.Discard)
+	if err := cmd.Execute(); !errors.Is(err, denied) || stdout.Len() != 0 {
+		t.Fatalf("output=%q err=%v", stdout.String(), err)
 	}
 }
 
 type observedPointerInputter struct {
 	*pftest.Inputter
 	result input.PointerObservation
+	err    error
 }
 
 func (p observedPointerInputter) ObservePointer(context.Context) (input.PointerObservation, error) {
-	return p.result, nil
+	return p.result, p.err
 }
 
 func TestInputLocationJSONObservation(t *testing.T) {
