@@ -450,6 +450,9 @@ func runScript(
 		opener = scoped.input
 	case startup.lazyScoped():
 		opener = scoped.optional(startup.capabilities()...)
+		if startup&inputScript == keyboardScript {
+			runCtx = contextutil.WithKeyboardCommandStartup(runCtx)
+		}
 		if startup == outputListScript {
 			runCtx = contextutil.WithOutputListStartup(runCtx)
 			runCtx = contextutil.WithOutputListBuffer(runCtx, new(contextutil.OutputRows[output.Info]))
@@ -552,12 +555,15 @@ const (
 	windowReadScript
 	outputListScript
 	accessibilityScript
-	inputScript
+	keyboardScript
+	pointerInputScript
 	clipboardScript
 	kwinStateScript
 	kwinActionWorkflow
 	swayStateScript
 	x11GeometryScript
+
+	inputScript = keyboardScript | pointerInputScript
 )
 
 // classifyScriptStartup scopes scripts whose commands share a startup policy.
@@ -596,9 +602,11 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 			}
 			switch {
 			case scoped.optional != nil && tokens[0] == "paste":
-				commandStartup = inputScript | clipboardScript
-			case scoped.optional != nil && slices.Contains([]string{"type", "key", "cursor", "move", "click", "drag", "scroll"}, tokens[0]):
-				commandStartup = inputScript
+				commandStartup = keyboardScript | clipboardScript
+			case scoped.optional != nil && (tokens[0] == "type" || tokens[0] == "key"):
+				commandStartup = keyboardScript
+			case scoped.optional != nil && slices.Contains([]string{"cursor", "move", "click", "drag", "scroll"}, tokens[0]):
+				commandStartup = pointerInputScript
 			case scoped.optional != nil && tokens[0] == "screenshot":
 				commandStartup = screenReadScript
 				// A prior window select already contributes window access.

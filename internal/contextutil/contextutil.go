@@ -243,7 +243,7 @@ func InputKeyDelay(ctx context.Context) (time.Duration, bool) {
 
 type keyboardCommandStartupKey struct{}
 
-// WithKeyboardCommandStartup scopes virtual input setup to one keyboard command.
+// WithKeyboardCommandStartup scopes virtual input setup to commands that only need keyboard input.
 func WithKeyboardCommandStartup(ctx context.Context) context.Context {
 	return context.WithValue(Default(ctx), keyboardCommandStartupKey{}, true)
 }

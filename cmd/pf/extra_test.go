@@ -1033,7 +1033,7 @@ func TestScriptAccessibilityStartup(t *testing.T) {
 		{"a11y fill --id 12 --name Name value", accessibilityScript | windowReadScript},
 		{"a11y fill --pid 12 --name Name -- --active", accessibilityScript},
 		{"a11y action --app Test --name --window", accessibilityScript},
-		{"a11y wait --app Test --text Ready --timeout 1s\nkey Enter", accessibilityScript | inputScript},
+		{"a11y wait --app Test --text Ready --timeout 1s\nkey Enter", accessibilityScript | keyboardScript},
 		{"a11y wait --app Test --text Ready --timeout 1s\ninfo", generalScript},
 	} {
 		if got, _ := classifyScriptStartup([]byte(tc.script), scoped); got != tc.want {
@@ -2613,6 +2613,39 @@ func TestScriptGeometryHintsFollowAdjacentCommands(t *testing.T) {
 	}{{1, "34"}, {4, "56"}, {5, ""}, {6, ""}, {7, ""}} {
 		if got := runner.nextGeometryID(step.line); got != step.want {
 			t.Fatalf("next target after line %d = %q, want %q", step.line, got, step.want)
+		}
+	}
+}
+
+func TestRunKeyboardStartup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "input.pf")
+	for _, tc := range []struct {
+		script       string
+		keyboardOnly bool
+	}{
+		{"type abc\nkey {enter}", true},
+		{"paste abc\nkey {enter}", true},
+		{"screen hash\ntype abc", true},
+		{"key {enter}\nclick", false},
+		{"move --x 1 --y 2\npaste abc", false},
+		{"type abc\ninfo", false},
+	} {
+		if err := os.WriteFile(path, []byte(tc.script), 0600); err != nil {
+			t.Fatal(err)
+		}
+		stop := errors.New("stop at desktop startup")
+		cmd := newRootCmd(func(*cliConfig) sessionOpener {
+			return func(ctx context.Context) (*perfuncted.Session, error) {
+				if got := contextutil.KeyboardCommandStartup(ctx); got != tc.keyboardOnly {
+					t.Errorf("%q: keyboard-only startup = %t, want %t", tc.script, got, tc.keyboardOnly)
+				}
+				return nil, stop
+			}
+		})
+		cmd.SetArgs([]string{"run", path})
+		cmd.SetErr(io.Discard)
+		if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, stop) {
+			t.Errorf("%q: expected desktop startup, got %v", tc.script, err)
 		}
 	}
 }
