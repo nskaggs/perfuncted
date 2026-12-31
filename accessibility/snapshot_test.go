@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/godbus/dbus/v5"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"math"
 	"math/rand"
 	"reflect"
@@ -2442,6 +2443,19 @@ func TestSnapshotWalkerFreshFallsBackWhenReaderHasNoFreshAPI(t *testing.T) {
 	}
 	if reader.freshReads != 0 || reader.freshChildren != 0 || len(reader.parents) != 0 {
 		t.Fatalf("fallback invoked unavailable fresh/parent APIs: reads=%d children=%d parents=%v", reader.freshReads, reader.freshChildren, reader.parents)
+	}
+}
+
+func TestSnapshotWalkerStopsInvalidatedLocatorWaitInsideFolder(t *testing.T) {
+	w := newSyntheticTreeWalker(SnapshotOptions{Fresh: true, MaxNodes: 8, MaxDepth: 8})
+	reader := w.backend.(*syntheticTreeReader) //nolint:errcheck // Fixture always uses the synthetic reader.
+	ctx := contextutil.WithLocatorInvalidation(t.Context(), func() bool { return reader.freshReads >= 2 })
+	root, err := w.walk(ctx, NodeID{BusName: "org.synthetic.App", ObjectPath: "/root", Generation: 7})
+	if !errors.Is(err, ErrObservationChanged) || !errors.Is(w.err, ErrObservationChanged) || root.ID.valid() || w.providerErrors != 0 {
+		t.Fatalf("interrupted walk returned root=%v err=%v terminal=%v provider errors=%d", root.ID, err, w.err, w.providerErrors)
+	}
+	if !slices.Equal(reader.reads, []string{"/root", "/folder"}) {
+		t.Fatalf("read beyond invalidation: %v", reader.reads)
 	}
 }
 

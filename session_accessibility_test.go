@@ -3478,6 +3478,7 @@ func TestAccessibilityLocatorRejectsLostEventObservation(t *testing.T) {
 }
 
 type locatorSnapshotInvalidationBackend struct {
+	interrupted int
 	*snapshotAccessibilityAutomationFake
 	invalidations   int
 	invalidateScope bool
@@ -3490,7 +3491,11 @@ type locatorSnapshotInvalidationBackend struct {
 	t               *testing.T
 }
 
-func (b *locatorSnapshotInvalidationBackend) Events(ctx context.Context, _ accessibility.EventOptions) (<-chan accessibility.Event, error) {
+func (b *locatorSnapshotInvalidationBackend) Events(ctx context.Context, opts accessibility.EventOptions) (<-chan accessibility.Event, error) {
+	if !opts.RequireSemanticCoverage {
+		// The session's wakeup subscription is independent of locator retries.
+		return b.snapshotAccessibilityAutomationFake.Events(ctx, opts)
+	}
 	if b.previousDone != nil {
 		select {
 		case <-b.previousDone:
@@ -3521,6 +3526,10 @@ func (b *locatorSnapshotInvalidationBackend) Snapshot(ctx context.Context, root 
 	case b.invalidations > 0:
 		b.invalidations--
 		b.stream <- accessibility.Event{Kind: "object:children-changed"}
+		if contextutil.LocatorInvalidated(ctx) {
+			b.interrupted++
+			return accessibility.Snapshot{}, accessibility.ErrObservationChanged
+		}
 		if b.closedStream {
 			close(b.stream)
 		}
@@ -3531,6 +3540,16 @@ func (b *locatorSnapshotInvalidationBackend) Snapshot(ctx context.Context, root 
 		close(b.stream)
 	}
 	return snapshot, err
+}
+
+func TestAccessibilityLocatorWaitRetriesInterruptedScan(t *testing.T) {
+	locator, fake := newLocatorWaitFixture(t, 1, false)
+	backend := &locatorSnapshotInvalidationBackend{snapshotAccessibilityAutomationFake: fake, invalidations: 1, t: t}
+	locator.bundle.backend = backend
+	node, evidence, err := locator.WithContext(t.Context()).WaitForState(AccessibilityWaitPresent, time.Second, WaitFailFast())
+	if err != nil || node.ID.ObjectPath != "/save" || evidence.Evaluations != 1 || backend.interrupted != 1 || fake.snapshotCalls != 2 {
+		t.Fatalf("node=%v err=%v evaluations=%d interrupted=%d reads=%d", node.ID, err, evidence.Evaluations, backend.interrupted, fake.snapshotCalls)
+	}
 }
 
 func TestAccessibilityVerifiedFillWaitsForConsistentRead(t *testing.T) {

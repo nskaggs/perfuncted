@@ -301,6 +301,20 @@ func WindowCorrelationVerifier(ctx context.Context) func(context.Context) error 
 	return verify
 }
 
+type locatorInvalidationKey struct{}
+
+// WithLocatorInvalidation lets a fresh traversal notice a pending change
+// without consuming the event that the locator needs for its retry decision.
+func WithLocatorInvalidation(ctx context.Context, pending func() bool) context.Context {
+	return context.WithValue(ctx, locatorInvalidationKey{}, pending)
+}
+
+// LocatorInvalidated reports whether the caller will discard this traversal.
+func LocatorInvalidated(ctx context.Context) bool {
+	pending, _ := ctx.Value(locatorInvalidationKey{}).(func() bool)
+	return pending != nil && pending()
+}
+
 type keyboardRecipientKey struct{}
 type keyboardAttemptKey struct{}
 

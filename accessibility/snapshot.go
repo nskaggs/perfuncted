@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/godbus/dbus/v5"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 )
 
 func (b *dbusBackend) Snapshot(ctx context.Context, root NodeID, opts SnapshotOptions) (Snapshot, error) { //nolint:gocyclo // bounded retry, cache, traversal, and publication are one transaction.
@@ -81,6 +82,9 @@ func (b *dbusBackend) Snapshot(ctx context.Context, root NodeID, opts SnapshotOp
 				continue
 			}
 			return Snapshot{}, err
+		}
+		if walker.err != nil {
+			return Snapshot{}, walker.err
 		}
 		if err != nil && (ctx.Err() != nil || len(walker.snapshot.Nodes) == 0) {
 			return Snapshot{}, err
@@ -1417,6 +1421,12 @@ func (w *snapshotWalker) walkChildren(ctx context.Context, node *Node, id NodeID
 	}
 	var prefetched prefetchedNodeMetadata
 	for i, childRef := range children {
+		// A locator wait with a pending event must retry from the root.
+		// Never publish the partial tree, even for a nested interruption.
+		if w.opts.Fresh && contextutil.LocatorInvalidated(ctx) {
+			w.err = ErrObservationChanged
+			return w.err
+		}
 		if len(w.snapshot.Nodes) >= w.opts.MaxNodes {
 			w.markTruncated(fmt.Sprintf("max nodes %d", w.opts.MaxNodes))
 			return nil
@@ -1436,6 +1446,9 @@ func (w *snapshotWalker) walkChildren(ctx context.Context, node *Node, id NodeID
 		child, childErr := w.walkNode(ctx, childID, id, depth+1, &next)
 		prefetched = next.following
 		if childErr != nil {
+			if w.err != nil {
+				return w.err
+			}
 			if ctx.Err() != nil {
 				return nil
 			}
