@@ -398,7 +398,11 @@ func waitChangeCmd(openPF, windowOpen sessionOpener, script *scriptRunner) *cobr
 				return err
 			}
 			var initial uint32
-			if !captureInitial {
+			if cmd.Flags().Changed("capture-initial") && !captureInitial {
+				return fmt.Errorf("wait change: --capture-initial=false is not supported; supply --initial instead")
+			}
+			capture := !cmd.Flags().Changed("initial")
+			if !capture {
 				if initial, err = parseHash(initialFlag); err != nil {
 					return err
 				}
@@ -415,7 +419,7 @@ func waitChangeCmd(openPF, windowOpen sessionOpener, script *scriptRunner) *cobr
 			defer cancel()
 			if hasWindow {
 				read := func(ctx context.Context, source windowHashSource) (uint32, error) {
-					return source.waitForChange(ctx, initial, captureInitial, poll)
+					return source.waitForChange(ctx, initial, capture, poll)
 				}
 				if script != nil {
 					return writeWindowHashFromSession(ctx, cmd.OutOrStdout(), script.pf, selector, read)
@@ -433,7 +437,7 @@ func waitChangeCmd(openPF, windowOpen sessionOpener, script *scriptRunner) *cobr
 				}
 				defer pf.Close()
 			}
-			if captureInitial {
+			if capture {
 				if initial, err = pf.Screen().WithContext(ctx).GrabRegionHash(r); err != nil {
 					return err
 				}
@@ -446,13 +450,14 @@ func waitChangeCmd(openPF, windowOpen sessionOpener, script *scriptRunner) *cobr
 		},
 	}
 	cmd.Flags().StringVar(&rectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")
-	cmd.Flags().StringVar(&initialFlag, "initial", "", "hash of the same region or window (decimal or 0xhex)")
+	cmd.Flags().StringVar(&initialFlag, "initial", "", "previous hash (decimal or 0xhex); omit to capture the current region or window")
 	cmd.Flags().BoolVar(&captureInitial, "capture-initial", false,
 		"capture current region hash and wait for it to change")
 	cmd.Flags().StringVar(&pollFlag, "poll", "50ms", "poll interval")
 	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "timeout duration")
 	cmd.MarkFlagsMutuallyExclusive("initial", "capture-initial")
-	cmd.MarkFlagsOneRequired("initial", "capture-initial")
+	_ = cmd.Flags().MarkHidden("capture-initial")
+
 	windowFlags.bind(cmd)
 	return cmd
 }

@@ -1533,6 +1533,7 @@ func TestWindowHashAndChange(t *testing.T) {
 		{[]string{"screen", "hash", "--active"}, []image.Image{before}},
 		{[]string{"screen", "hash", "--pid=0089"}, []image.Image{before}},
 		{[]string{"wait", "change", "--active", "--capture-initial", "--poll", "1ms"}, []image.Image{before, before, after}},
+		{[]string{"wait", "change", "--active", "--poll", "1ms"}, []image.Image{before, before, after}},
 		{[]string{"wait", "change", "--id", "first", "--initial", hash(before), "--poll", "1ms"}, []image.Image{before, after}},
 		{[]string{"wait", "stable", "--active", "--stable", "3", "--poll", "1ms"}, []image.Image{before, before, after, after, after}},
 		{[]string{"wait", "stable", "--id", "first", "--initial", hash(before), "--stable", "2", "--poll", "1ms"}, []image.Image{before}},

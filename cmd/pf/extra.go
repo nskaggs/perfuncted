@@ -208,7 +208,6 @@ controlled input restrictions. This cannot check live targets, permissions,
 backend support or separate stdin payloads. Execution still runs line by line.
 
   type, paste, key TEXT   One operand, or --stdin. Use -- before literal flags.
-  paste --terminal TEXT   Send Ctrl+Shift+V instead of Ctrl+V.
   move --x X --y Y
   click --x X --y Y [--button N]
   drag --x1 X --y1 Y --x2 X --y2 Y [--button N] [motion options as in pf drag --help]
@@ -226,11 +225,11 @@ backend support or separate stdin payloads. Execution still runs line by line.
   find color RRGGBB --image PNG [--rect X0,Y0,X1,Y1]
   find image FILE... --rect X0,Y0,X1,Y1 [--confidence 0.95] [--until present|absent] [--timeout 5s]
   find image FILE... --image PNG [--rect X0,Y0,X1,Y1] [--confidence 0.95] [--timeout 5s]
-  find text TEXT --rect X0,Y0,X1,Y1 --provider tesseract [--until present|absent] [--timeout 5s]
-  find text TEXT --image FILE [--rect X0,Y0,X1,Y1] --provider tesseract [--json]
-  find text --extract --rect X0,Y0,X1,Y1 --provider tesseract [--json]
-  find text --extract --image FILE [--rect X0,Y0,X1,Y1] --provider tesseract [--json]
-  wait change [--rect X0,Y0,X1,Y1 | --id ID] (--initial HASH | --capture-initial)
+  find text TEXT --rect X0,Y0,X1,Y1 [--until present|absent] [--timeout 5s]
+  find text TEXT --image FILE [--rect X0,Y0,X1,Y1] [--json]
+  find text --extract --rect X0,Y0,X1,Y1 [--json]
+  find text --extract --image FILE [--rect X0,Y0,X1,Y1] [--json]
+  wait change [--rect X0,Y0,X1,Y1 | --id ID] [--initial HASH]
   wait hash HASH [--rect X0,Y0,X1,Y1] [--timeout 5s] [--poll 50ms]
   wait match RECT=HASH [RECT=HASH ...] [--timeout 5s] [--poll 50ms]
   wait stable [--rect X0,Y0,X1,Y1 | --id ID] [--stable 5] [--timeout 30s]

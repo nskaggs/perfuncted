@@ -275,6 +275,10 @@ func TestWindowCLIInvalidLocalArgumentsDoNotOpenDesktopSession(t *testing.T) {
 		{"active false", []string{"window", "close", "--active=false"}},
 		{"active close timeout", []string{"window", "close", "--active", "--verify", "--verify-timeout=0s"}},
 		{"ID close poll", []string{"window", "close", "--id", "1", "--verify", "--verify-poll=-1ms"}},
+		{"implicit close invalid poll", []string{"window", "close", "--id", "1", "--verify-poll=-1ms"}},
+		{"move verification conflict", []string{"window", "move", "--id", "1", "--x", "1", "--verify=false", "--verify-timeout=1s"}},
+		{"close verification conflict", []string{"window", "close", "--id", "1", "--verify=false", "--verify-timeout=1s"}},
+		{"activate verification conflict", []string{"window", "activate", "--id", "1", "--verify=false", "--verify-timeout=1s"}},
 		{"invalid move x", []string{"window", "move", "--window-contains", "Editor", "--x", "wrong"}},
 		{"invalid move y", []string{"window", "move", "--window-contains", "Editor", "--y", "wrong"}},
 	}
@@ -814,7 +818,7 @@ func TestWindowCLIReportsVerifiedFocusOnlyAfterSelectedWindowBecomesActive(t *te
 func TestWindowCLIReportsVerifiedCloseOnlyAfterTargetDisappears(t *testing.T) {
 	info := window.Info{NativeID: "dialog", Title: "Save dialog"}
 	mgr := &pftest.Manager{Lists: [][]window.Info{{info}, {info}, {}}}
-	out, stderr, code := captureRunIO(t, []string{"window", "close", "--id", "dialog", "--verify", "--verify-timeout=250ms", "--verify-poll=1ms"}, func(*cliConfig) sessionOpener {
+	out, stderr, code := captureRunIO(t, []string{"window", "close", "--id", "dialog", "--verify-timeout=250ms", "--verify-poll=1ms"}, func(*cliConfig) sessionOpener {
 		return func(context.Context) (*perfuncted.Session, error) {
 			return pftest.New(nil, nil, mgr, nil), nil
 		}

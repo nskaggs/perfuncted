@@ -147,6 +147,7 @@ func TestFindCommandsRejectInvalidTimingBeforeScreenshot(t *testing.T) {
 		{"wait hash invalid poll", []string{"wait", "hash", "0x12", "--poll", "invalid"}},
 		{"wait hash invalid timeout", []string{"wait", "hash", "0x12", "--timeout", "invalid"}},
 		{"wait change invalid poll", []string{"wait", "change", "--initial", "0x12", "--poll", "invalid"}},
+		{"wait change explicit false", []string{"wait", "change", "--capture-initial=false"}},
 		{"wait change invalid timeout", []string{"wait", "change", "--initial", "0x12", "--timeout", "invalid"}},
 		{"stable wait invalid poll", []string{"wait", "stable", "--poll", "invalid"}},
 		{"stable wait invalid timeout", []string{"wait", "stable", "--timeout", "invalid"}},
@@ -198,6 +199,7 @@ func TestFindCommandsRejectFailedSessionOpenWithoutPublishingResults(t *testing.
 		{"wait for", []string{"wait", "hash", "0x12"}},
 		{"wait for change", []string{"wait", "change", "--initial", "0x12"}},
 		{"wait for change capture", []string{"wait", "change", "--capture-initial"}},
+		{"wait for change default capture", []string{"wait", "change"}},
 		{"wait for no change", []string{"wait", "stable"}},
 		{"scan for", []string{"wait", "match", "0,0,8,8=0x12"}},
 		{"wait for visible change", []string{"wait", "visible-change"}},
@@ -798,7 +800,7 @@ func TestFindCommandsHonorLongCaptureTimeout(t *testing.T) {
 	}
 }
 
-func TestFindTextCLIJSONUsesExplicitProviderAndScreenCoordinates(t *testing.T) {
+func TestFindTextCLIJSONUsesDefaultProviderAndScreenCoordinates(t *testing.T) {
 	region := image.Rect(0, 0, 4, 2)
 	frame := image.NewNRGBA(image.Rect(0, 0, 4, 2))
 	provider := &commandTextRecognizer{words: []find.OCRWord{
@@ -818,7 +820,7 @@ func TestFindTextCLIJSONUsesExplicitProviderAndScreenCoordinates(t *testing.T) {
 	cmd := findTextCmd(open, factory, nil)
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"Continue", "--rect", "0,0,4,2", "--provider", "tesseract", "--json"})
+	cmd.SetArgs([]string{"Continue", "--rect", "0,0,4,2", "--json"})
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	if err := cmd.Execute(); err != nil {
@@ -933,7 +935,7 @@ func TestFindTextCLIMissingProviderAndBadRequestsDoNotOpenSession(t *testing.T) 
 	cmd := findTextCmd(open, missing, nil)
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{"Continue", "--rect", "0,0,1,1", "--provider", "tesseract"})
+	cmd.SetArgs([]string{"Continue", "--rect", "0,0,1,1"})
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	if err := cmd.Execute(); !errors.Is(err, find.ErrOCRProviderUnavailable) || openCalls != 0 || output.Len() != 0 {

@@ -389,7 +389,7 @@ func windowStateCmd(openPF sessionOpener, cfg *cliConfig, name string) *cobra.Co
 		Short: action.description,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := verification.validate(); err != nil {
+			if err := verification.validate(cmd); err != nil {
 				return err
 			}
 			selection, resolve, err := canonicalWindowActionSelector(cmd)
@@ -447,11 +447,29 @@ type windowVerification struct {
 
 func (v *windowVerification) addFlags(cmd *cobra.Command, property string) {
 	cmd.Flags().BoolVar(&v.enabled, "verify", false, "verify the window manager reports the requested "+property)
-	cmd.Flags().DurationVar(&v.timeout, "verify-timeout", defaultWindowStateVerifyTimeout, "maximum time to verify the requested "+property)
+	cmd.Flags().DurationVar(&v.timeout, "verify-timeout", defaultWindowStateVerifyTimeout, "maximum time to verify the requested "+property+" (enables verification)")
 	cmd.Flags().DurationVar(&v.poll, "verify-poll", defaultWindowStateVerifyPoll, "verification polling interval")
+	_ = cmd.Flags().MarkHidden("verify-poll")
 }
 
-func (v windowVerification) validate() error {
+// Explicit timing opts into verification; don't silently ignore a conflict.
+func resolveWindowVerification(cmd *cobra.Command, enabled bool) (bool, error) {
+	flags := cmd.Flags()
+	if !flags.Changed("verify-timeout") && !flags.Changed("verify-poll") {
+		return enabled, nil
+	}
+	if flags.Changed("verify") && !enabled {
+		return false, fmt.Errorf("verification timing conflicts with --verify=false")
+	}
+	return true, nil
+}
+
+func (v *windowVerification) validate(cmd *cobra.Command) error {
+	enabled, err := resolveWindowVerification(cmd, v.enabled)
+	if err != nil {
+		return err
+	}
+	v.enabled = enabled
 	if v.enabled && min(v.timeout, v.poll) <= 0 {
 		return fmt.Errorf("window verification requires positive durations")
 	}
@@ -593,6 +611,10 @@ func windowActivateCmd(openPF sessionOpener, cfg *cliConfig) *cobra.Command {
 			if cmd.Flags().Changed("expect-session") && (!exactID || expectedSession == "" || len(expectedSession) > 128) {
 				return fmt.Errorf("--expect-session requires a nonempty session identifier and --id")
 			}
+			verifyTitle, err = resolveWindowVerification(cmd, verifyTitle)
+			if err != nil {
+				return err
+			}
 			return activateSelectedWindow(cmd.Context(), cmd.OutOrStdout(), selection, openPF, cfg, resolver, expectedSession, exactID, verifyTitle, verifyTitleTimeout, verifyTitlePoll)
 		},
 	}
@@ -600,8 +622,9 @@ func windowActivateCmd(openPF sessionOpener, cfg *cliConfig) *cobra.Command {
 	addCanonicalWindowActionFlags(activate)
 	activate.Flags().StringVar(&expectedSession, "expect-session", "", "require the Sway SessionID from window list --json")
 	activate.Flags().BoolVar(&verifyTitle, "verify", true, "verify actual window focus")
-	activate.Flags().DurationVar(&verifyTitleTimeout, "verify-timeout", defaultActivationVerifyTimeout, "maximum time to verify focus")
+	activate.Flags().DurationVar(&verifyTitleTimeout, "verify-timeout", defaultActivationVerifyTimeout, "maximum time to verify focus (enables verification)")
 	activate.Flags().DurationVar(&verifyTitlePoll, "verify-poll", defaultActivationVerifyPoll, "verification polling interval")
+	_ = activate.Flags().MarkHidden("verify-poll")
 
 	return activate
 }
@@ -711,7 +734,7 @@ func windowCmd(
 		Long:  "Request a window move. With --verify, two consecutive compositor reads must report the exact frame position. An omitted axis must be readable as an exact integer coordinate before moving.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := moveVerification.validate(); err != nil {
+			if err := moveVerification.validate(cmd); err != nil {
 				return err
 			}
 			keepX, keepY := !cmd.Flags().Changed("x"), !cmd.Flags().Changed("y")
@@ -738,7 +761,7 @@ func windowCmd(
 		Long:  "Request a new window size. With --verify, two consecutive compositor reads must report the exact frame size. Window constraints can change the size the compositor applies.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := resizeVerification.validate(); err != nil {
+			if err := resizeVerification.validate(cmd); err != nil {
 				return err
 			}
 			selection, resolve, err := canonicalWindowActionSelector(cmd)
@@ -942,6 +965,10 @@ to require that the window backend reports that state.`
 			if err != nil {
 				return err
 			}
+			verifyClose, err = resolveWindowVerification(cmd, verifyClose)
+			if err != nil {
+				return err
+			}
 			if verifyClose && (verifyCloseTimeout <= 0 || verifyClosePoll <= 0) {
 				return fmt.Errorf("close verification requires positive durations")
 			}
@@ -976,8 +1003,9 @@ to require that the window backend reports that state.`
 
 	addCanonicalWindowActionFlags(closeWin)
 	closeWin.Flags().BoolVar(&verifyClose, "verify", false, "verify target window disappears")
-	closeWin.Flags().DurationVar(&verifyCloseTimeout, "verify-timeout", defaultCloseVerifyTimeout, "maximum time to verify disappearance")
+	closeWin.Flags().DurationVar(&verifyCloseTimeout, "verify-timeout", defaultCloseVerifyTimeout, "maximum time to verify disappearance (enables verification)")
 	closeWin.Flags().DurationVar(&verifyClosePoll, "verify-poll", defaultCloseVerifyPoll, "verification polling interval")
+	_ = closeWin.Flags().MarkHidden("verify-poll")
 
 	cmd.AddCommand(closeWin, windowStateCmd(openPF, cfg, "minimize"), windowStateCmd(openPF, cfg, "maximize"), windowStateCmd(openPF, cfg, "restore"))
 

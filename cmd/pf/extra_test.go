@@ -2022,10 +2022,12 @@ find color ef1234 --rect 0,0,8,8 --until absent --timeout 1s
 find image 'missing template.png' --image 'missing capture.png' --rect 0,0,32,32
 find text 'Ready for review' --provider tesseract --rect 0,0,400,200 --until present
 find text 'Ready for review' --provider tesseract --rect 0,0,400,200
+find text "Ready for review" --rect 0,0,400,200
 find text --extract --provider tesseract --rect 0,0,400,200
 find text 'Ready for review' --provider tesseract --image missing.png --rect 0,0,400,200 --json
 find text --extract --provider tesseract --image missing.png
 wait change --capture-initial --rect 0,0,8,8
+wait change
 wait change --initial 0x12345678 --id 17
 wait match 0,0,8,8=0x12345678 8,0,16,8=0 --poll 20ms --timeout 1s
 wait hash 0x12345678 --rect 0,0,8,8 --poll 20ms --timeout 1s
@@ -2089,7 +2091,7 @@ type --stdin
 		"find text Ready --provider tesseract --rect 0,0,400,200 --until bad",
 		"find text Ready --provider tesseract --rect 0,0,400,200 --until present --match bogus",
 		"find text 'Not  ready' --provider tesseract --rect 0,0,400,200 --until present",
-		"wait change", "wait change --initial 0 --capture-initial", "wait change --initial invalid",
+		"wait change --capture-initial=false", "wait change --initial 0 --capture-initial", "wait change --initial invalid",
 		"wait change --capture-initial --id 17 --rect 0,0,8,8",
 		"wait match", "wait match 0,0,8,8", "wait match 0,0,8,8=0x12345678 8,0,16,8=bad",
 		"wait match 0,0,8,8=0 --timeout bad",
@@ -2187,7 +2189,7 @@ func TestScriptWaitChangeUsesCapturedBaseline(t *testing.T) {
 		defer pf.Close()
 		var out bytes.Buffer
 		runner := &scriptRunner{ctx: t.Context(), pf: pf, out: &out}
-		script := "wait change --rect 0,0,8,8 --capture-initial --poll 10ms --timeout 1s\ntype ready\n"
+		script := "wait change --rect 0,0,8,8 --poll 10ms --timeout 1s\ntype ready\n"
 		if err := runner.run(strings.NewReader(script)); err != nil {
 			t.Fatal(err)
 		}

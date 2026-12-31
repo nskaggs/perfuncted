@@ -103,6 +103,9 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 				return fmt.Errorf("launch requires both --x and --y, or both --w and --h, for each requested geometry change")
 			}
 			opts.position, opts.size = flags.Changed("x"), flags.Changed("w")
+			if opts.reuse && flags.Changed("activate") && !opts.activate {
+				return fmt.Errorf("launch: --reuse requires activation and conflicts with --activate=false")
+			}
 			if flags.Changed("match") && strings.TrimSpace(matchSpec) == "" {
 				return fmt.Errorf("launch: --match must not be empty")
 			}

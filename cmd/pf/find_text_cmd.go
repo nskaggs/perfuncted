@@ -22,9 +22,9 @@ func findTextCmd(openPF sessionOpener, newRecognizer textRecognizerFactory, scri
 	cmd := &cobra.Command{
 		Use:   "text [<text> | --extract]",
 		Short: "Find or extract rendered text with a local OCR provider",
-		Long: `Capture one authorized screen region and recognize its visible text with an
-explicitly selected local provider. Tesseract is optional and is never enabled
-implicitly. The provider runs locally without a shell, network fallback, or
+		Long: `Capture one authorized screen region and recognize its visible text with the
+locally installed Tesseract provider. Tesseract is optional and is never downloaded
+automatically. The provider runs locally without a shell, network fallback, or
 temporary screenshot files. Confidence is provider-specific, not a probability.
 A one-shot search succeeds even with no match. Use --json for
 machine-readable matches with desktop and capture-pixel rectangles. Tesseract
@@ -50,7 +50,7 @@ space separators; normalize-whitespace collapses Unicode whitespace without
 changing case; normalize applies both. JSON reports screen coordinates and
 image-pixel coordinates, the source rectangle and whether --max-results
 truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
-		Example: "pf find text 'Continue' --rect 0,0,1280,720 --provider tesseract --until present\npf find text 'Invoice paid' --rect 0,0,1280,720 --provider tesseract --match normalize --json\npf find text --extract --image invoice.png --provider tesseract",
+		Example: "pf find text 'Continue' --rect 0,0,1280,720 --until present\npf find text 'Invoice paid' --rect 0,0,1280,720 --match normalize --json\npf find text --extract --image invoice.png",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if extract {
 				return cobra.NoArgs(cmd, args)
@@ -106,14 +106,14 @@ truncated the result. Tesseract confidence is on its 0–100 provider scale.`,
 			return writeTextResult(cmd, result, extract, outputJSON, script == nil)
 		},
 	}
-	cmd.Flags().StringVar(&providerName, "provider", "", "explicit local OCR provider (tesseract)")
+	cmd.Flags().StringVar(&providerName, "provider", "tesseract", "local OCR provider (tesseract)")
 	cmd.Flags().StringVar(&language, "language", "eng", "Tesseract language code or combination")
 	cmd.Flags().StringVar(&matchMode, "match", string(find.TextMatchExact), "exact|normalize-case|normalize-whitespace|normalize")
 	cmd.Flags().StringVar(&until, "until", "", "wait for recognized text to be present or absent on screen")
 	addJSONFlag(cmd, &outputJSON)
 	decimalIntVar(cmd.Flags(), &maxResults, "max-results", 256, "maximum matches to return (1..1024)")
 	cmd.Flags().StringVar(&timeoutFlag, "timeout", "5s", "capture, stdin and OCR timeout")
-	_ = cmd.MarkFlagRequired("provider")
+	_ = cmd.Flags().MarkHidden("provider")
 	cmd.Flags().BoolVar(&extract, "extract", false, "read all recognized lines without a search query")
 	addFindSourceFlags(cmd, &rectFlag, &imagePath)
 	cmd.MarkFlagsMutuallyExclusive("until", "extract")

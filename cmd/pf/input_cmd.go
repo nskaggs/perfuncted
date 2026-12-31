@@ -1338,6 +1338,7 @@ func inputPasteCmd(open, guarded, lookup sessionOpener, cfg *cliConfig) *cobra.C
 		},
 	}
 	cmd.Flags().BoolVar(&terminal, "terminal", false, "send Ctrl+Shift+V instead of Ctrl+V")
+	_ = cmd.Flags().MarkHidden("terminal")
 	cmd.Flags().StringVar(&expectedActive, "expect-active", "", "require the identity from window active --json or window wait --active --json without requesting activation")
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read text from stdin")
 	return cmd

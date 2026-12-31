@@ -234,6 +234,7 @@ func TestWindowLaunchRejectsAmbiguityAndDoesNotMutate(t *testing.T) {
 func TestWindowLaunchValidatesBeforeOpeningOrStarting(t *testing.T) {
 	for _, args := range [][]string{
 		{"--reuse", "--", "dolphin"},
+		{"--reuse", "--activate=false", "--match", "class=dolphin", "--", "dolphin"},
 		{"--match", "", "--", "dolphin"},
 		{"--match", "active", "--", "dolphin"},
 		{"--match", "pid=0", "--", "dolphin"},
