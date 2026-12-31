@@ -424,7 +424,30 @@ func (l *AccessibilityLocator) scopeRoot(ctx context.Context) (accessibility.Nod
 }
 
 func (l *AccessibilityLocator) find(ctx context.Context) ([]accessibility.Node, sessionaccessibility.LocatorIdentity, accessibility.NodeID, context.CancelFunc, error) {
-	return l.findTarget(ctx, nil, nil)
+	return l.findTarget(ctx, nil, nil, 0)
+}
+
+// A verified fill can wait out a burst of editor updates before dispatch.
+// Keep the old stream live through the pause. Only a fresh read under the
+// same scope can authorize the write.
+func waitForLocatorRead(ctx context.Context, stream <-chan accessibility.Event, poll time.Duration, failures *waitEvaluateFailures) bool {
+	if exhausted, _, _ := failures.record(); exhausted || poll <= 0 || poll >= waitEvaluateStreakBudget-time.Since(failures.since) {
+		return false
+	}
+	timer := time.NewTimer(poll)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case _, open := <-stream:
+			if !open {
+				return false
+			}
+		case <-timer.C:
+			return ctx.Err() == nil
+		}
+	}
 }
 
 // findTarget resolves the locator selector until a wait pins a target. Later
@@ -432,7 +455,7 @@ func (l *AccessibilityLocator) find(ctx context.Context) ([]accessibility.Node, 
 // accessible value, or other selector property changes.
 //
 //nolint:gocyclo // This protocol boundary explicitly handles distinct safety and error cases.
-func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessibility.NodeID, exact *locatorValueCondition) ([]accessibility.Node, sessionaccessibility.LocatorIdentity, accessibility.NodeID, context.CancelFunc, error) {
+func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessibility.NodeID, exact *locatorValueCondition, retryPoll time.Duration) ([]accessibility.Node, sessionaccessibility.LocatorIdentity, accessibility.NodeID, context.CancelFunc, error) {
 	if l == nil || l.bundle == nil {
 		return nil, sessionaccessibility.LocatorIdentity{}, accessibility.NodeID{}, nil, ErrUnavailable
 	}
@@ -449,8 +472,9 @@ func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessi
 	var initialRoot accessibility.NodeID
 	var previousStream <-chan accessibility.Event
 	var stopPreviousObservation context.CancelFunc
+	var failures waitEvaluateFailures
 	haveInitialIdentity := false
-	for attempt := 0; attempt < locatorResolutionAttempts; attempt++ {
+	for attempt := 0; ; attempt++ {
 		observationCtx, stopObservation := context.WithCancel(ctx)
 		stream, err := l.bundle.Events(observationCtx, accessibility.EventOptions{Buffer: 1, RequireSemanticCoverage: true})
 		retryingInvalidation := stopPreviousObservation != nil
@@ -462,7 +486,10 @@ func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessi
 			stopPreviousObservation()
 		}
 		retryInvalidation := func(err error) bool {
-			if attempt+1 == locatorResolutionAttempts || !errors.Is(err, sessionaccessibility.ErrLocatorObservationInvalidated) {
+			if !errors.Is(err, sessionaccessibility.ErrLocatorObservationInvalidated) {
+				return false
+			}
+			if attempt+1 >= locatorResolutionAttempts && !waitForLocatorRead(ctx, stream, retryPoll, &failures) {
 				return false
 			}
 			// Keep observation coverage until the replacement is admitted.
@@ -591,13 +618,12 @@ func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessi
 			stopObservation()
 			return nil, identity, accessibility.NodeID{}, nil, l.bundle.operationError("find", err)
 		}
-		if attempt+1 == locatorResolutionAttempts {
+		if attempt+1 >= locatorResolutionAttempts {
 			stopObservation()
 			return nil, identity, accessibility.NodeID{}, nil, l.bundle.operationError("find", err)
 		}
 		stopObservation()
 	}
-	return nil, sessionaccessibility.LocatorIdentity{}, accessibility.NodeID{}, nil, accessibility.ErrStaleGeneration
 }
 
 // Matches returns all matches from one complete, current snapshot. It preserves
@@ -772,8 +798,12 @@ func (l *AccessibilityLocator) actionAndWait(ctx context.Context, operation stri
 	var receipt accessibility.ActionReceipt
 	var firstIdentity sessionaccessibility.LocatorIdentity
 	var firstRoot accessibility.NodeID
+	var retryPoll time.Duration
+	if verify && operation == "fill" && !waitConfig.failFast {
+		retryPoll = waitConfig.interval
+	}
 	for attemptNumber := 0; attemptNumber < locatorResolutionAttempts; attemptNumber++ {
-		matches, identity, root, stopObservation, err := l.find(ctx)
+		matches, identity, root, stopObservation, err := l.findTarget(ctx, nil, nil, retryPoll)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return accessibility.ActionReceipt{}, WaitEvidence{}, errors.Join(ctxErr, err)
@@ -997,7 +1027,7 @@ func (l *AccessibilityLocator) waitForState(
 		if haveTarget && state != AccessibilityWaitAbsent {
 			pinnedTarget = &targetID
 		}
-		nodes, scope, root, stopObservation, err := l.findTarget(ctx, pinnedTarget, nil)
+		nodes, scope, root, stopObservation, err := l.findTarget(ctx, pinnedTarget, nil, 0)
 		if err != nil {
 			if errors.Is(err, accessibility.ErrNotFound) {
 				if state == AccessibilityWaitAbsent || haveScope {
@@ -1540,7 +1570,7 @@ func (c locatorValueCondition) evaluateExact(ctx context.Context) (bool, error) 
 	if !c.pinned || c.target == nil {
 		return false, ErrInvalidArgument
 	}
-	matches, _, _, stop, err := c.locator.findTarget(ctx, &c.target.ID, &c)
+	matches, _, _, stop, err := c.locator.findTarget(ctx, &c.target.ID, &c, 0)
 	if err != nil {
 		return false, err
 	}

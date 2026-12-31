@@ -3482,24 +3482,23 @@ type locatorSnapshotInvalidationBackend struct {
 	invalidations   int
 	invalidateScope bool
 	readError       error
-	replacedScope   bool
 	closedStream    bool
 	lookups         int
 	stream          chan accessibility.Event
-	firstDone       <-chan struct{}
+	previousDone    <-chan struct{}
+	replaceAt       int
 	t               *testing.T
 }
 
 func (b *locatorSnapshotInvalidationBackend) Events(ctx context.Context, _ accessibility.EventOptions) (<-chan accessibility.Event, error) {
-	if b.firstDone == nil {
-		b.firstDone = ctx.Done()
-	} else {
+	if b.previousDone != nil {
 		select {
-		case <-b.firstDone:
+		case <-b.previousDone:
 			b.t.Fatal("previous observation was stopped before opening the replacement")
 		default:
 		}
 	}
+	b.previousDone = ctx.Done()
 	b.stream = make(chan accessibility.Event, 1)
 	return b.stream, nil
 }
@@ -3507,7 +3506,7 @@ func (b *locatorSnapshotInvalidationBackend) Events(ctx context.Context, _ acces
 func (b *locatorSnapshotInvalidationBackend) FindApplicationFresh(ctx context.Context, filter accessibility.ApplicationFilter) (accessibility.Application, error) {
 	b.lookups++
 	app, err := b.snapshotAccessibilityAutomationFake.FindApplicationFresh(ctx, filter)
-	if b.replacedScope && b.lookups > 1 {
+	if b.lookups == b.replaceAt {
 		app.ID.Incarnation++
 	}
 	if b.invalidateScope && b.lookups == 1 {
@@ -3534,13 +3533,53 @@ func (b *locatorSnapshotInvalidationBackend) Snapshot(ctx context.Context, root 
 	return snapshot, err
 }
 
+func TestAccessibilityVerifiedFillWaitsForConsistentRead(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		invalidations, replaceAt int
+		timeout                  time.Duration
+		failFast                 bool
+		wantErr                  error
+	}{
+		{"burst", 3, 0, time.Second, false, nil},
+		{"deadline", 3, 0, 5 * time.Millisecond, false, context.DeadlineExceeded},
+		{"scope changed during burst", 3, 3, time.Second, false, accessibility.ErrScope},
+		{"fail fast", 3, 0, time.Second, true, accessibility.ErrObservationChanged},
+		{"persistent", 100, 0, time.Minute, false, accessibility.ErrObservationChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				locator, fake := newLocatorWaitFixture(t, 1, false)
+				backend := &locatorSnapshotInvalidationBackend{snapshotAccessibilityAutomationFake: fake, invalidations: tc.invalidations, replaceAt: tc.replaceAt, t: t}
+				locator.bundle.backend = backend
+				opts := []WaitOption{WaitEvery(10 * time.Millisecond)}
+				if tc.failFast {
+					opts = append(opts, WaitFailFast())
+				}
+				start := time.Now()
+				receipt, _, err := locator.WithTimeout(tc.timeout).FillAndWait("note", Predicate("saved", func(context.Context) (bool, error) { return fake.textValue == "note", nil }), opts...)
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("got %v, want %v", err, tc.wantErr)
+				}
+				if tc.wantErr == nil {
+					if fake.textCount != 1 || fake.snapshotCalls != 4 || time.Since(start) != 20*time.Millisecond || receipt.Dispatch != accessibility.DispatchAccepted {
+						t.Fatalf("writes=%d reads=%d elapsed=%v receipt=%+v", fake.textCount, fake.snapshotCalls, time.Since(start), receipt)
+					}
+				} else if fake.textCount != 0 || receipt.Node.ID != (accessibility.NodeID{}) || fake.snapshotCalls > waitEvaluateFailureLimit+1 {
+					t.Fatalf("writes=%d reads=%d receipt=%+v", fake.textCount, fake.snapshotCalls, receipt)
+				}
+			})
+		})
+	}
+}
+
 func TestAccessibilityLocatorRecoversFromInvalidatedSnapshotBeforeDispatch(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
 		invalidations   int
 		invalidateScope bool
 		readError       error
-		replacedScope   bool
+		replaceAt       int
 		closedStream    bool
 		wantSnapshots   int
 		wantErr         error
@@ -3550,7 +3589,7 @@ func TestAccessibilityLocatorRecoversFromInvalidatedSnapshotBeforeDispatch(t *te
 		{name: "provider also reports an inconsistent snapshot", invalidations: 1, readError: accessibility.ErrObservationChanged, wantSnapshots: 2},
 		{name: "permanent provider error", invalidations: 1, readError: ErrApplicationExited, wantSnapshots: 1, wantErr: ErrApplicationExited},
 		{name: "persistent invalidation", invalidations: 2, wantSnapshots: 2, wantErr: accessibility.ErrObservationChanged},
-		{name: "scope replaced at the same path", invalidations: 1, replacedScope: true, wantSnapshots: 1, wantErr: accessibility.ErrScope},
+		{name: "scope replaced at the same path", invalidations: 1, replaceAt: 2, wantSnapshots: 1, wantErr: accessibility.ErrScope},
 		{name: "closed observation", closedStream: true, wantSnapshots: 1, wantErr: accessibility.ErrObservationChanged},
 		{name: "buffered invalidation followed by closure", invalidations: 1, closedStream: true, wantSnapshots: 1, wantErr: accessibility.ErrObservationChanged},
 	} {
@@ -3566,7 +3605,7 @@ func TestAccessibilityLocatorRecoversFromInvalidatedSnapshotBeforeDispatch(t *te
 				invalidations:                       tc.invalidations,
 				invalidateScope:                     tc.invalidateScope,
 				readError:                           tc.readError,
-				replacedScope:                       tc.replacedScope,
+				replaceAt:                           tc.replaceAt,
 				closedStream:                        tc.closedStream,
 				t:                                   t,
 			}
