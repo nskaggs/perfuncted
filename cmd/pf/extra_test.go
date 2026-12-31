@@ -652,7 +652,7 @@ func TestScriptCommandsValidateBeforeDesktop(t *testing.T) {
 		{"cursor --bogus", "cursor takes no arguments"},
 		{"a11y wait --app Test --until enabled --timeout 0s", "--timeout must be positive"},
 		{"a11y action --app Test --role button --expect-state changed --expect-text Saved", "choose only one"},
-		{"a11y fill --app Test --name Field --stdin", "--stdin is not supported"},
+		{"a11y fill --app Test --name Field --stdin extra", "choose either text or --stdin"},
 		{"screenshot --rect bad", "--rect must be"},
 		{"screenshot --active --rect 0,0,2,2", "cannot be combined"},
 		{"screenshot --out --active", "--out requires a value"},
@@ -2114,6 +2114,7 @@ screen hash --active
 screen hash --window 'Notes File'
 a11y action --app Test --role button --name Save --expect-text Saved
 a11y fill '' --app Test --role text --name Field
+a11y fill --stdin --app Test --name Field --verify
 output list
 info
 screenshot --out ` + output + `

@@ -2761,3 +2761,62 @@ func TestAccessibilityFocusedFill(t *testing.T) {
 		})
 	}
 }
+
+func TestScriptAccessibilityFillStdin(t *testing.T) {
+	const line = "a11y fill --app Test --name Name -- '--stdin'\na11y fill --stdin --app Test --name Name\n"
+	const body = "--literal {enter}\n東京\nkey {ctrl+s}\n\n"
+	for _, streamed := range []bool{false, true} {
+		fake := &cliSemanticActionFake{}
+		open := func(context.Context) (*perfuncted.Session, error) {
+			return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, fake), nil
+		}
+		cmd := runCmd(open, nil)
+		cmd.SetOut(io.Discard)
+		if streamed {
+			cmd.SetArgs([]string{"-"})
+			cmd.SetIn(strings.NewReader(line + body))
+		} else {
+			file := t.TempDir() + "/fill.pf"
+			if err := os.WriteFile(file, []byte(line), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd.SetArgs([]string{file})
+			cmd.SetIn(strings.NewReader(body))
+		}
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if fake.fills != 2 || fake.value != body {
+			t.Fatalf("streamed=%t fills=%d last value=%q", streamed, fake.fills, fake.value)
+		}
+	}
+}
+
+func TestScriptFillStdinValidation(t *testing.T) {
+	const line = "a11y fill --stdin --app Test --name Name"
+	fake := &cliSemanticActionFake{}
+	pf := perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, fake)
+	defer pf.Close()
+	s := scriptRunner{ctx: t.Context(), pf: pf, out: io.Discard}
+	for _, body := range []string{"bad\x00text", "bad\xfftext"} {
+		s.in = strings.NewReader(body)
+		if err := s.run(strings.NewReader(line)); err == nil || fake.fills != 0 {
+			t.Fatalf("invalid fill: %v writes=%d", err, fake.fills)
+		}
+	}
+	s.in = strings.NewReader("")
+	if err := s.run(strings.NewReader(line)); err != nil || fake.fills != 1 || fake.value != "" {
+		t.Fatalf("clear: %v writes=%d value=%q", err, fake.fills, fake.value)
+	}
+}
+
+func TestScriptFillUnavailablePreservesStdin(t *testing.T) {
+	in := strings.NewReader("payload")
+	pf := perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, nil)
+	defer pf.Close()
+	s := scriptRunner{ctx: t.Context(), in: in, out: io.Discard, openPF: func(context.Context) (*perfuncted.Session, error) { return pf, nil }}
+	err := s.run(strings.NewReader("a11y fill --stdin --app Test --name Name"))
+	if err == nil || !strings.Contains(err.Error(), "accessibility: capability unavailable") || in.Len() != len("payload") {
+		t.Fatalf("error %v, %d unread bytes", err, in.Len())
+	}
+}

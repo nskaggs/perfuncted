@@ -64,12 +64,18 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool, script *sc
 		if !verify && c.Flags().Changed("timeout") {
 			return fmt.Errorf("accessibility: --timeout requires a verification option")
 		}
-		if script != nil && stdin {
-			return fmt.Errorf("accessibility: --stdin is not supported in scripts")
-		}
 		ctx := c.Context()
 		var value string
-		if fill {
+		scriptStdin := script != nil && stdin && len(args) == 0
+		if scriptStdin {
+			if script.externalLifecycle {
+				return fmt.Errorf("input --stdin is not available with workflow controls")
+			}
+			if script.checkOnly && script.scriptFromStdin {
+				_, err = readKeyboardText(ctx, script.in, nil, true)
+				return err
+			}
+		} else if fill {
 			value, err = readKeyboardText(ctx, c.InOrStdin(), args, stdin)
 			if err != nil {
 				return err
@@ -83,6 +89,14 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool, script *sc
 			return err
 		}
 		defer func() { _ = closeSession() }()
+		if scriptStdin {
+			// Optional session startup can succeed without accessibility.
+			// Only consume the payload once that capability is available.
+			value, err = readKeyboardText(ctx, script.in, nil, true)
+			if err != nil {
+				return err
+			}
+		}
 		loc, err := opts.locator(ctx, pf, query.Selector())
 		if err != nil {
 			return err
