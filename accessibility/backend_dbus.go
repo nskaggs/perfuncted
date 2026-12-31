@@ -52,7 +52,7 @@ const (
 	eventStartRetryLimit = 1
 	absMaxDepth          = 64
 	absMaxNodes          = 100000
-	absMaxText           = 1 << 20
+	absMaxText           = capability.AccessibilityTextLimit
 	absMaxTotal          = 16 << 20
 )
 

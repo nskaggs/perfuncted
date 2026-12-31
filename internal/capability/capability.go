@@ -7,6 +7,9 @@ import (
 	"slices"
 )
 
+// AccessibilityTextLimit is the per-node UTF-8 ceiling for AT-SPI observations.
+const AccessibilityTextLimit = 1 << 20
+
 // UnsupportedError describes an operation that the selected backend cannot perform.
 type UnsupportedError struct {
 	Surface string

@@ -2288,6 +2288,70 @@ func TestAccessibilityFillRejectsInvalidationDuringFinalWindowLookup(t *testing.
 	})
 }
 
+type longFillFake struct {
+	cliFillVerificationFake
+	readLimit           int
+	replaced, truncated bool
+}
+
+func (f *longFillFake) Snapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
+	if opts.MaxTextBytes > 4096 {
+		return accessibility.Snapshot{}, errors.New("expanded the whole tree")
+	}
+	s, err := f.cliFillVerificationFake.Snapshot(ctx, root, opts)
+	if f.fills > 0 {
+		s.Nodes[2].Text, s.Nodes[2].TextTruncated = f.value[:4096], true
+	}
+	return s, err
+}
+
+func (f *longFillFake) ObserveActionNode(_ context.Context, _ accessibility.NodeID, n accessibility.Node, opts accessibility.SnapshotOptions) (accessibility.Node, bool, error) {
+	f.readLimit = opts.MaxTextBytes
+	n.Text, n.TextTruncated = f.value, f.truncated
+	if f.replaced {
+		n.ID.Incarnation++
+	}
+	return n, true, nil
+}
+
+func TestAccessibilityVerifiedFillBeyondSnapshotPrefix(t *testing.T) {
+	text := strings.Repeat("a", 4096) + "東京"
+	for _, tc := range []struct {
+		name, bound         string
+		replaced, truncated bool
+	}{
+		{name: "complete"},
+		{name: "replaced", replaced: true},
+		{name: "prefix only", truncated: true},
+		{name: "explicit limit", bound: "--max-text-bytes=4096"},
+		{name: "total limit", bound: "--max-total-bytes=4096"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &longFillFake{replaced: tc.replaced, truncated: tc.truncated}
+			args := []string{"a11y", "fill", "--app", "Test", "--text", "current", "--verify", "--stdin", "--json"}
+			if tc.bound != "" {
+				args = append(args, tc.bound)
+			}
+			out, stderr, code := captureRunIOWithStdin(t, text, args, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, fake), nil
+				}
+			})
+			if tc.bound != "" {
+				if code == 0 || fake.fills != 0 || fake.readLimit != 0 || !strings.Contains(stderr, "cannot verify") {
+					t.Fatalf("exit=%d fills=%d limit=%d err=%q", code, fake.fills, fake.readLimit, stderr)
+				}
+				return
+			}
+			var result accessibilityActionCLIResult
+			want := !tc.replaced && !tc.truncated
+			if json.Unmarshal([]byte(out), &result) != nil || (code == 0) != want || (result.Status == "verified") != want || fake.readLimit != len(text) || fake.fills != 1 {
+				t.Fatalf("exit=%d status=%q fills=%d limit=%d err=%q", code, result.Status, fake.fills, fake.readLimit, stderr)
+			}
+		})
+	}
+}
+
 func TestAccessibilityFillVerifiesOriginalControlValue(t *testing.T) {
 	for _, tc := range []struct {
 		name, replacement, observed string

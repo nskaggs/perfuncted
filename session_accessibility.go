@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2/accessibility"
+	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/sessionaccessibility"
 	"github.com/nskaggs/perfuncted/v2/internal/util"
@@ -423,7 +424,7 @@ func (l *AccessibilityLocator) scopeRoot(ctx context.Context) (accessibility.Nod
 }
 
 func (l *AccessibilityLocator) find(ctx context.Context) ([]accessibility.Node, sessionaccessibility.LocatorIdentity, accessibility.NodeID, context.CancelFunc, error) {
-	return l.findTarget(ctx, nil, false)
+	return l.findTarget(ctx, nil, nil)
 }
 
 // findTarget resolves the locator selector until a wait pins a target. Later
@@ -431,7 +432,7 @@ func (l *AccessibilityLocator) find(ctx context.Context) ([]accessibility.Node, 
 // accessible value, or other selector property changes.
 //
 //nolint:gocyclo // This protocol boundary explicitly handles distinct safety and error cases.
-func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessibility.NodeID, confirmBoundWindow bool) ([]accessibility.Node, sessionaccessibility.LocatorIdentity, accessibility.NodeID, context.CancelFunc, error) {
+func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessibility.NodeID, exact *locatorValueCondition) ([]accessibility.Node, sessionaccessibility.LocatorIdentity, accessibility.NodeID, context.CancelFunc, error) {
 	if l == nil || l.bundle == nil {
 		return nil, sessionaccessibility.LocatorIdentity{}, accessibility.NodeID{}, nil, ErrUnavailable
 	}
@@ -558,7 +559,11 @@ func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessi
 						}
 					}
 				}
-				if confirmBoundWindow {
+				if exact != nil {
+					if completeErr := exact.completeObservation(ctx, identity, root, matches); completeErr != nil {
+						stopObservation()
+						return nil, identity, accessibility.NodeID{}, nil, completeErr
+					}
 					if boundErr := l.checkBoundWindow(ctx); boundErr != nil {
 						stopObservation()
 						return nil, identity, accessibility.NodeID{}, nil, boundErr
@@ -954,7 +959,7 @@ func (l *AccessibilityLocator) waitForState(
 		if haveTarget && state != AccessibilityWaitAbsent {
 			pinnedTarget = &targetID
 		}
-		nodes, scope, root, stopObservation, err := l.findTarget(ctx, pinnedTarget, false)
+		nodes, scope, root, stopObservation, err := l.findTarget(ctx, pinnedTarget, nil)
 		if err != nil {
 			if errors.Is(err, accessibility.ErrNotFound) {
 				if state == AccessibilityWaitAbsent || haveScope {
@@ -1372,6 +1377,17 @@ func (c locatorValueCondition) requiredCapabilities() ([]Capability, error) { //
 	return []Capability{CapabilityAccessibility}, nil
 }
 func (c locatorValueCondition) preflight() error {
+	if c.exact && c.number == nil {
+		limit := capability.AccessibilityTextLimit
+		for _, bound := range []int{c.locator.options.MaxTextBytes, c.locator.options.MaxTotalBytes} {
+			if bound > 0 {
+				limit = min(limit, bound)
+			}
+		}
+		if len(c.text) > limit {
+			return fmt.Errorf("perfuncted: cannot verify %d replacement bytes within the %d-byte text limit: %w", len(c.text), limit, ErrInvalidArgument)
+		}
+	}
 	if !c.exact && strings.TrimSpace(c.text) == "" {
 		return fmt.Errorf("perfuncted: text condition requires nonempty text: %w", ErrInvalidArgument)
 	}
@@ -1428,18 +1444,45 @@ func (c locatorValueCondition) evaluate(ctx context.Context, s *sessionCore) (bo
 	return len(matches) > 0, nil
 }
 
+// Read only the original control beyond the default snapshot prefix. Keep
+// this observation inside the same scope and invalidation checks.
+func (c locatorValueCondition) completeObservation(ctx context.Context, identity sessionaccessibility.LocatorIdentity, root accessibility.NodeID, matches []accessibility.Node) error {
+	if locatorWaitScopeChanged(c.identity, c.root, identity, root) {
+		return locatorScopeLost(ErrManagedScopeChanged)
+	}
+	opts := c.locator.options
+	if c.number != nil || opts.MaxTextBytes > 0 || len(matches) != 1 {
+		return nil
+	}
+	node := matches[0]
+	if !node.TextTruncated || node.Redacted || len(c.text) <= len(node.Text) || slices.Contains(node.States, "defunct") || slices.Contains(node.States, "stale") {
+		return nil
+	}
+	owner, ok := c.locator.bundle.backend.(*accessibilityBackendOwner)
+	if !ok {
+		return nil
+	}
+	opts.MaxTextBytes = len(c.text)
+	fresh, known, err := owner.ObserveActionNode(ctx, root, node, opts)
+	if err != nil || !known {
+		return err
+	}
+	if fresh.ID != node.ID || fresh.Parent != node.Parent {
+		return locatorTargetChanged(accessibility.ErrStaleNode)
+	}
+	matches[0] = fresh
+	return nil
+}
+
 func (c locatorValueCondition) evaluateExact(ctx context.Context) (bool, error) {
 	if !c.pinned {
 		return false, ErrInvalidArgument
 	}
-	matches, identity, root, stop, err := c.locator.findTarget(ctx, &c.target, true)
+	matches, _, _, stop, err := c.locator.findTarget(ctx, &c.target, &c)
 	if err != nil {
 		return false, err
 	}
 	defer stop()
-	if locatorWaitScopeChanged(c.identity, c.root, identity, root) {
-		return false, locatorScopeLost(ErrManagedScopeChanged)
-	}
 	if len(matches) != 1 || slices.Contains(matches[0].States, "defunct") {
 		return false, locatorTargetChanged(accessibility.ErrStaleNode)
 	}
