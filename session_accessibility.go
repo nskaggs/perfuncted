@@ -739,29 +739,46 @@ func (l *AccessibilityLocator) actionTarget(operation string, matches []accessib
 		}) {
 		return sessionaccessibility.UniqueLocatorMatch(matches)
 	}
-	// Qt can mark toolbar buttons and containers focused alongside the
-	// editor. Exclude a match only when its advertised interfaces rule
-	// out replacement and its state does not contradict that evidence.
-	var editor *accessibility.Node
+	return focusedFillTarget(matches)
+}
+
+// Qt can mark toolbar buttons and containers focused alongside the editor.
+// Require exactly one writable field and account for every other match.
+func focusedFillTarget(matches []accessibility.Node) (accessibility.Node, error) {
+	var editor, combo *accessibility.Node
 	for i := range matches {
 		node := &matches[i]
 		editable := slices.Contains(node.States, "editable")
 		if len(node.Interfaces) == 0 {
 			return accessibility.Node{}, accessibility.ErrAmbiguous
 		}
-		supported := sessionaccessibility.RequireEditableText(*node) == nil
-		if !supported && !editable {
+		if sessionaccessibility.RequireEditableText(*node) != nil {
+			if !editable {
+				continue
+			}
+			// An editable combo box can report focus together with its text
+			// child. Only the child can accept replacement in this case.
+			if combo != nil || node.Role != "combo-box" {
+				return accessibility.Node{}, accessibility.ErrAmbiguous
+			}
+			combo = node
 			continue
 		}
-		if editor != nil || !editable || !supported {
+		if editor != nil || !editable {
 			return accessibility.Node{}, accessibility.ErrAmbiguous
 		}
 		editor = node
 	}
-	if editor == nil {
+	if editor == nil || (combo != nil && !comboTextChild(combo, editor)) {
 		return accessibility.Node{}, accessibility.ErrAmbiguous
 	}
 	return *editor, nil
+}
+
+func comboTextChild(combo, editor *accessibility.Node) bool {
+	return !slices.Contains(combo.Interfaces, "org.a11y.atspi.Text") &&
+		editor.Role == "text" && editor.Parent == combo.ID && slices.Contains(combo.Children, editor.ID) &&
+		editor.ID.BusName == combo.ID.BusName && editor.ID.Generation == combo.ID.Generation
 }
 
 type locatorDispatchAttempt struct {

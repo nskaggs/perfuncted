@@ -4937,3 +4937,39 @@ func TestAccessibilityCheckedStateUsesControlSemantics(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessibilityLocatorFocusedComboFill(t *testing.T) {
+	locator := AccessibilityLocator{scope: locatorScope{kind: locatorWindowScope}, selector: accessibility.Selector{States: []string{"focused"}}}
+	comboID := accessibility.NodeID{BusName: ":1.2", ObjectPath: "/combo", Generation: 1, Incarnation: 1}
+	entryID := comboID
+	entryID.ObjectPath = "/entry"
+	states := []string{"focused", "editable"}
+	combo := accessibility.Node{ID: comboID, Role: "combo-box", States: states, Interfaces: []string{"org.a11y.atspi.Component"}, Children: []accessibility.NodeID{entryID}}
+	entry := accessibility.Node{ID: entryID, Parent: comboID, Role: "text", States: states, Interfaces: []string{"org.a11y.atspi.Text", "org.a11y.atspi.EditableText"}}
+	for _, matches := range [][]accessibility.Node{{combo, entry}, {entry, combo}} {
+		got, err := locator.actionTarget("fill", matches)
+		if err != nil || got.ID != entryID {
+			t.Fatalf("target=%v err=%v", got.ID, err)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*accessibility.Node, *accessibility.Node)
+	}{
+		{"unrelated editor", func(_, e *accessibility.Node) { e.Parent.ObjectPath = "/other" }},
+		{"missing child link", func(c, _ *accessibility.Node) { c.Children = nil }},
+		{"replaced child", func(_, e *accessibility.Node) { e.ID.Incarnation++ }},
+		{"other application", func(c, e *accessibility.Node) { e.ID.BusName = ":1.3"; c.Children = []accessibility.NodeID{e.ID} }},
+		{"other container", func(c, _ *accessibility.Node) { c.Role = "panel" }},
+		{"container exposes text", func(c, _ *accessibility.Node) { c.Interfaces = []string{"org.a11y.atspi.Text"} }},
+		{"two writable controls", func(c, e *accessibility.Node) { c.Interfaces = e.Interfaces }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, e := combo, entry
+			tc.change(&c, &e)
+			if _, err := locator.actionTarget("fill", []accessibility.Node{c, e}); !errors.Is(err, accessibility.ErrAmbiguous) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}
