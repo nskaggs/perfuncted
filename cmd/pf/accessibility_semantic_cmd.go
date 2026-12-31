@@ -33,7 +33,7 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool, script *sc
 		validateArgs = cobra.MaximumNArgs(1)
 	}
 	cmd := &cobra.Command{Use: use, Short: short, Args: validateArgs, RunE: func(c *cobra.Command, args []string) error {
-		if err := opts.requireScopeFlags(c); err != nil {
+		if err := opts.requireWorkflowScope(c, script); err != nil {
 			return err
 		}
 		if strings.TrimSpace(opts.window) != "" && strings.TrimSpace(opts.windowID) != "" {

@@ -2820,3 +2820,68 @@ func TestScriptFillUnavailablePreservesStdin(t *testing.T) {
 		t.Fatalf("error %v, %d unread bytes", err, in.Len())
 	}
 }
+
+type scriptSelectionFake struct {
+	cliFillVerificationFake
+	windows []string
+}
+
+func (f *scriptSelectionFake) ResolveWindowFresh(ctx context.Context, target accessibility.WindowTarget) (accessibility.WindowScope, error) {
+	f.windows = append(f.windows, target.ID)
+	return f.cliFillVerificationFake.ResolveWindowFresh(ctx, target)
+}
+
+func TestScriptSelectionAccessibility(t *testing.T) {
+	editor := window.Info{NativeID: "editor", Title: "Notes", PID: 123, Active: true}
+	renamed := editor
+	renamed.Title, renamed.Active = "Updated", false
+	other := window.Info{NativeID: "other", Title: "Second", PID: 123, Active: true}
+	backend := &scriptSelectionFake{}
+	manager := &pftest.Manager{Lists: [][]window.Info{{editor}, {renamed, other}}}
+	pf := perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil, backend)
+	defer pf.Close()
+	s := scriptRunner{ctx: t.Context(), pf: pf, out: io.Discard}
+	err := s.run(strings.NewReader("window select --active\na11y wait --active --name Name\na11y fill --name Name hello\na11y wait --name Name\n"))
+	if err != nil || backend.fills != 1 || backend.value != "hello" || len(backend.windows) < 3 || backend.windows[0] != "other" || backend.windows[len(backend.windows)-1] != "editor" {
+		t.Fatalf("err=%v fills=%d value=%q windows=%v", err, backend.fills, backend.value, backend.windows)
+	}
+}
+
+func TestScriptSelectionAction(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, after int32
+		wantErr       error
+		calls         int
+	}{
+		{"original", 123, 123, nil, 1},
+		{"replacement", 123, 456, perfuncted.ErrWindowIdentityChanged, 0},
+		{"unknown identity", 0, 0, perfuncted.ErrUnsupported, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &cliVerifiedActionFake{}
+			manager := &pftest.Manager{Lists: [][]window.Info{{{ID: 7, PID: tc.before}}, {{ID: 7, PID: tc.after}}}}
+			pf := perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil, backend)
+			defer pf.Close()
+			s := scriptRunner{ctx: t.Context(), pf: pf, out: io.Discard}
+			err := s.run(strings.NewReader("window select id=7\na11y action --role button --name Save\n"))
+			if !errors.Is(err, tc.wantErr) || backend.actionCalls != tc.calls {
+				t.Fatalf("err=%v calls=%d", err, backend.actionCalls)
+			}
+		})
+	}
+}
+
+func TestScriptSelectionCheck(t *testing.T) {
+	const selectWindow = "window select --active\n"
+	const fill = "a11y fill --name Name hello"
+	check := func(script string) error { return checkScript(t.Context(), "-", strings.NewReader(script), "") }
+	if err := check(selectWindow + fill + "\na11y wait --name Name\na11y action --name Save"); err != nil {
+		t.Fatal(err)
+	}
+	for _, script := range []string{fill, selectWindow + fill + " --id ''", selectWindow + fill + " --pid 0", selectWindow + fill + " --max-depth -1", selectWindow + fill + " --active --id editor", selectWindow + fill + " --active=false"} {
+		if err := check(script); err == nil {
+			t.Errorf("accepted %q", script)
+		}
+	}
+}

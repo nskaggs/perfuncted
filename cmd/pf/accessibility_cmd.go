@@ -23,6 +23,7 @@ import (
 // workflow commands. Protocol handles belong under raw, where they are
 // intentionally explicit and never confused with semantic selectors.
 type accessibilityCLIOptions struct {
+	selectedWindow *perfuncted.Window
 	json           bool
 	appName        string
 	pid            int32
@@ -38,6 +39,21 @@ type accessibilityCLIOptions struct {
 	allowSensitive bool
 }
 
+func (o *accessibilityCLIOptions) requireWorkflowScope(cmd *cobra.Command, script *scriptRunner) error {
+	if script != nil {
+		for _, flag := range []string{"active", "pid", "app", "window", "window-contains", "id"} {
+			if cmd.Flags().Changed(flag) {
+				return o.requireScopeFlags(cmd)
+			}
+		}
+		if script.checkOnly && script.checkedSelection {
+			return o.validateBounds()
+		}
+		o.selectedWindow = script.selectedWindow
+	}
+	return o.requireScopeFlags(cmd)
+}
+
 // An empty selector supplied alongside a valid one must not silently
 // broaden an action from a window to its entire application.
 func (o accessibilityCLIOptions) requireScopeFlags(cmd *cobra.Command) error {
@@ -50,12 +66,7 @@ func (o accessibilityCLIOptions) requireScopeFlags(cmd *cobra.Command) error {
 	return requireNonemptyAccessibilityFlags(cmd, "app", "window", "window-contains", "id")
 }
 
-// requireScope enforces the local semantic selector before any AT-SPI session
-// authorization. An incomplete query must never prompt for desktop access.
-func (o accessibilityCLIOptions) requireScope() error {
-	if o.pid < 0 {
-		return fmt.Errorf("accessibility: --pid must be positive")
-	}
+func (o accessibilityCLIOptions) validateBounds() error {
 	for _, bound := range []struct {
 		name  string
 		value int
@@ -68,6 +79,18 @@ func (o accessibilityCLIOptions) requireScope() error {
 		if bound.value < 0 {
 			return fmt.Errorf("accessibility: %s must be nonnegative", bound.name)
 		}
+	}
+	return nil
+}
+
+// requireScope enforces the local semantic selector before any AT-SPI session
+// authorization. An incomplete query must never prompt for desktop access.
+func (o accessibilityCLIOptions) requireScope() error {
+	if o.pid < 0 {
+		return fmt.Errorf("accessibility: --pid must be positive")
+	}
+	if err := o.validateBounds(); err != nil {
+		return err
 	}
 	if o.active && (o.window != "" || o.windowID != "" || o.windowContains != "") {
 		return fmt.Errorf("accessibility: --active cannot be combined with another window selector")
@@ -128,6 +151,13 @@ func (o accessibilityCLIOptions) windowRoot(ctx context.Context, pf *perfuncted.
 }
 
 func (o accessibilityCLIOptions) accessibilityWindow(ctx context.Context, pf *perfuncted.Session) (*perfuncted.Window, error) {
+	if o.selectedWindow != nil {
+		info := o.selectedWindow.CachedInfo()
+		if info.PID == 0 && info.AppID == "" && info.Class == "" {
+			return nil, perfuncted.ErrUnsupported
+		}
+		return o.selectedWindow, nil
+	}
 	windows := pf.Windows()
 	title, contains, id := strings.TrimSpace(o.window), strings.TrimSpace(o.windowContains), strings.TrimSpace(o.windowID)
 	switch {
@@ -463,7 +493,7 @@ func listAccessibleApplications(ctx context.Context, open sessionOpener, out io.
 }
 
 func (o accessibilityCLIOptions) hasWindowScope() bool {
-	return o.active || strings.TrimSpace(o.window) != "" || strings.TrimSpace(o.windowID) != "" || strings.TrimSpace(o.windowContains) != ""
+	return o.selectedWindow != nil || o.active || strings.TrimSpace(o.window) != "" || strings.TrimSpace(o.windowID) != "" || strings.TrimSpace(o.windowContains) != ""
 }
 
 func accessibilityFindGroup(openPF, openWindowPF sessionOpener) *cobra.Command {
@@ -537,7 +567,7 @@ func accessibilityWaitCmd(openPF, openWindowPF sessionOpener, script *scriptRunn
 		Long:  "Wait for one uniquely matched accessible control using fresh complete snapshots. Notifications only wake the wait; they do not establish success. --state filters initial target selection using the provider's raw states, while --until names the state to wait for; after the first match, the wait follows that node identity. The enabled wait accepts AT-SPI enabled or sensitive; disabled requires both to be absent. Unselected requires a selectable item. Keyboard focus alone does not prove selection. Unchecked requires a checkable control. An indeterminate state satisfies neither checked nor unchecked. The timeout defaults to 5s. --visible-only cannot be used to prove absence or a hidden state.",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			if err := opts.requireScopeFlags(c); err != nil {
+			if err := opts.requireWorkflowScope(c, script); err != nil {
 				return err
 			}
 			state, err := parseAccessibilityWaitState(until)
@@ -622,7 +652,7 @@ Examples:
 			if len(args) == 1 {
 				actionName = args[0]
 			}
-			if err := actionOpts.requireScopeFlags(c); err != nil {
+			if err := actionOpts.requireWorkflowScope(c, script); err != nil {
 				return err
 			}
 			setValue := c.Flags().Changed("set-value")
