@@ -179,35 +179,32 @@ jobs:
           set -euo pipefail
           test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)" = true
           subjects="$RUNNER_TEMP/perfuncted-provenance"
-          downloaded=$(mktemp -d)
-          trap 'rm -rf -- "$downloaded"' EXIT
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir "$downloaded" \
-            --pattern '*'
+          root=$(mktemp -d)
+          trap 'rm -rf -- "$root"' EXIT
+          qualified="$root/assets"
+          mkdir "$qualified"
           assets=("perfuncted_${GITHUB_REF_NAME#v}_linux_amd64.tar.gz"
             "perfuncted_${GITHUB_REF_NAME#v}_linux_arm64.tar.gz"
             "perfuncted-${GITHUB_REF_NAME#v}.tar.gz" checksums.txt
             perfuncted-attestation.json)
-          # Refuse unexpected assets, including leftovers in a retried draft.
-          diff -u <(printf '%s\n' "${assets[@]}" | LC_ALL=C sort) \
-            <(find "$downloaded" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
           for asset in "${assets[@]}"; do
-            cmp "$subjects/$asset" "$downloaded/$asset"
+            cp -- "$subjects/$asset" "$qualified/$asset"
           done
-          # Test the actual uploaded bundle with the verifier embedded in pf.
+          # Test the exact staged bundle with the verifier embedded in pf.
           for arch in amd64 arm64; do
             emulator=''
             if [ "$arch" = arm64 ]; then emulator=$(command -v qemu-aarch64); fi
-            PF_RELEASE_ARTIFACT="$downloaded/perfuncted_${GITHUB_REF_NAME#v}_linux_${arch}.tar.gz" \
-              PF_RELEASE_ATTESTATION="$downloaded/perfuncted-attestation.json" \
+            PF_RELEASE_ARTIFACT="$qualified/perfuncted_${GITHUB_REF_NAME#v}_linux_${arch}.tar.gz" \
+              PF_RELEASE_ATTESTATION="$qualified/perfuncted-attestation.json" \
               PF_RELEASE_TAG="$GITHUB_REF_NAME" PF_RELEASE_COMMIT="$(git rev-parse HEAD)" \
               PF_RELEASE_ARCH="$arch" PF_RELEASE_EMULATOR="$emulator" \
               GOWORK=off CGO_ENABLED=0 go test -tags=pf_release_updater ./internal/selfupdate -run '^TestReleaseProvenance$' -count=1
           done
           # Exercise the real installer and native updater transaction against
           # the signed draft, not against a synthetic signature or public URL.
-          bash scripts/test_signed_draft_install.sh "$GITHUB_REF_NAME" "$downloaded"
-          PF_RELEASE_ARTIFACT="$downloaded/perfuncted_${GITHUB_REF_NAME#v}_linux_amd64.tar.gz" \
-            PF_RELEASE_ATTESTATION="$downloaded/perfuncted-attestation.json" \
+          bash scripts/test_signed_draft_install.sh "$GITHUB_REF_NAME" "$qualified"
+          PF_RELEASE_ARTIFACT="$qualified/perfuncted_${GITHUB_REF_NAME#v}_linux_amd64.tar.gz" \
+            PF_RELEASE_ATTESTATION="$qualified/perfuncted-attestation.json" \
             PF_RELEASE_TAG="$GITHUB_REF_NAME" PF_RELEASE_COMMIT="$(git rev-parse HEAD)" \
             PF_RELEASE_ARCH=amd64 GOWORK=off CGO_ENABLED=0 \
             go test -tags=pf_release_updater ./internal/selfupdate -run '^TestSignedDraftUpdate$' -count=1
@@ -217,8 +214,10 @@ jobs:
           commit=$(git rev-parse HEAD)
           test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$commit"
           receipt="$RUNNER_TEMP/release-qualification"
-          bash scripts/release_qualification.sh record "$GITHUB_REF_NAME" "$commit" "$downloaded" "$receipt"
-          bash scripts/release_qualification.sh verify "$GITHUB_REF_NAME" "$commit" "$downloaded" "$receipt"
+          bash scripts/release_qualification.sh record "$GITHUB_REF_NAME" "$commit" "$qualified" "$receipt"
+          bash scripts/release_qualification.sh verify "$GITHUB_REF_NAME" "$commit" "$qualified" "$receipt"
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,assets > "$root/metadata.json"
+          bash scripts/release_qualification.sh verify-remote "$GITHUB_REF_NAME" "$commit" "$root/metadata.json" "$receipt"
           printf 'Qualified draft %s at %s. Run %s (attempt %s). Publication requires explicit dispatch.\n' \
             "$GITHUB_REF_NAME" "$commit" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
 
@@ -267,8 +266,8 @@ jobs:
           trap 'rm -rf -- "$root"' EXIT
           gh run download "$QUALIFICATION_RUN" --repo "$GITHUB_REPOSITORY" \
             --name "release-qualification-$RELEASE_TAG-$attempt" --dir "$root/receipt"
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$root/assets" --pattern '*'
-          bash scripts/release_qualification.sh verify "$RELEASE_TAG" "$commit" "$root/assets" "$root/receipt"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,assets > "$root/metadata.json"
+          bash scripts/release_qualification.sh verify-remote "$RELEASE_TAG" "$commit" "$root/metadata.json" "$root/receipt"
           # The successfully qualified receipt is tied to this run and tag;
           # publication does not rebuild or upload anything.
           git fetch --no-tags origin "+refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"

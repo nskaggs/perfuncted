@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercise the real installer and real GitHub verifier against exact draft
-# downloads in a disposable HOME. Draft URLs cannot be accessed anonymously,
-# so only the three transport reads are supplied from the downloaded assets.
+# staged assets in a disposable HOME. Draft URLs cannot be accessed anonymously,
+# so only the three transport reads are supplied from the qualified assets.
 set -euo pipefail
 [[ $# == 2 && "$1" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 2
 tag=$1
