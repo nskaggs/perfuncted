@@ -701,6 +701,38 @@ func (l *AccessibilityLocator) fillContext(ctx context.Context, value string, ve
 	})
 }
 
+func (l *AccessibilityLocator) actionTarget(operation string, matches []accessibility.Node) (accessibility.Node, error) {
+	if len(matches) < 2 || operation != "fill" || l.scope.kind != locatorWindowScope ||
+		!slices.ContainsFunc(l.selector.States, func(state string) bool {
+			return strings.EqualFold(strings.TrimSpace(state), "focused")
+		}) {
+		return sessionaccessibility.UniqueLocatorMatch(matches)
+	}
+	// Qt can mark toolbar buttons and containers focused alongside the
+	// editor. Exclude a match only when its advertised interfaces rule
+	// out replacement and its state does not contradict that evidence.
+	var editor *accessibility.Node
+	for i := range matches {
+		node := &matches[i]
+		editable := slices.Contains(node.States, "editable")
+		if len(node.Interfaces) == 0 {
+			return accessibility.Node{}, accessibility.ErrAmbiguous
+		}
+		supported := sessionaccessibility.RequireEditableText(*node) == nil
+		if !supported && !editable {
+			continue
+		}
+		if editor != nil || !editable || !supported {
+			return accessibility.Node{}, accessibility.ErrAmbiguous
+		}
+		editor = node
+	}
+	if editor == nil {
+		return accessibility.Node{}, accessibility.ErrAmbiguous
+	}
+	return *editor, nil
+}
+
 type locatorDispatchAttempt struct {
 	receipt          accessibility.ActionReceipt
 	err              error
@@ -758,7 +790,7 @@ func (l *AccessibilityLocator) actionAndWait(ctx context.Context, operation stri
 		if attemptNumber == 0 {
 			firstIdentity, firstRoot = identity, root
 		}
-		node, err := sessionaccessibility.UniqueLocatorMatch(matches)
+		node, err := l.actionTarget(operation, matches)
 		if err != nil {
 			stopObservation()
 			return receipt, WaitEvidence{}, err

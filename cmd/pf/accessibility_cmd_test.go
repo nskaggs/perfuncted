@@ -2708,3 +2708,56 @@ func TestAccessibilityWaitRequiresApplicableTarget(t *testing.T) {
 		}
 	}
 }
+
+type focusedFillFake struct {
+	cliFillVerificationFake
+	other   accessibility.Node
+	written accessibility.NodeID
+}
+
+func (f *focusedFillFake) Snapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
+	s, err := f.cliFillVerificationFake.Snapshot(ctx, root, opts)
+	s.Nodes[1].Interfaces = f.other.Interfaces
+	s.Nodes[1].States = append([]string{"focused"}, f.other.States...)
+	s.Nodes[2].States = []string{"focused", "editable"}
+	return s, err
+}
+
+func (f *focusedFillFake) SetTextContents(ctx context.Context, id accessibility.NodeID, value string) error {
+	f.written = id
+	return f.cliSemanticActionFake.SetTextContents(ctx, id, value)
+}
+
+func TestAccessibilityFocusedFill(t *testing.T) {
+	component := []string{"org.a11y.atspi.Component"}
+	for _, tc := range []struct {
+		name      string
+		other     accessibility.Node
+		wantWrite bool
+	}{
+		{"focused toolbar", accessibility.Node{Interfaces: component}, true},
+		{"unknown interfaces", accessibility.Node{}, false},
+		{"second text editor", accessibility.Node{Interfaces: []string{"org.a11y.atspi.EditableText"}, States: []string{"editable"}}, false},
+		{"editing interface without state", accessibility.Node{Interfaces: []string{"org.a11y.atspi.EditableText"}}, false},
+		{"conflicting editable state", accessibility.Node{Interfaces: component, States: []string{"editable"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &focusedFillFake{other: tc.other}
+			fake.textAfter = "new"
+			manager := &pftest.Manager{Lists: [][]window.Info{{{NativeID: "managed-id", Title: "Editor", PID: 123, Active: true}}}}
+			args := []string{"a11y", "fill", "--active", "--state", "focused", "--verify", "--json", "new"}
+			out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+				return func(context.Context) (*perfuncted.Session, error) {
+					return perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil, fake), nil
+				}
+			})
+			if tc.wantWrite {
+				if code != 0 || fake.fills != 1 || fake.written.ObjectPath != "/entry" || !fake.observed {
+					t.Fatalf("exit=%d out=%q stderr=%q writes=%d target=%v", code, out, stderr, fake.fills, fake.written)
+				}
+			} else if code == 0 || fake.fills != 0 || !strings.Contains(stderr, "ambiguous match") {
+				t.Fatalf("exit=%d out=%q stderr=%q writes=%d", code, out, stderr, fake.fills)
+			}
+		})
+	}
+}
