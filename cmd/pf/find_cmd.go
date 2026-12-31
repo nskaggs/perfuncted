@@ -294,7 +294,7 @@ func visualWaitCmd(openPF, windowOpen sessionOpener) *cobra.Command {
 	waitForVisibleChange.Flags().StringVar(&vfTimeout, "timeout", "5s", "timeout duration")
 	decimalIntVar(waitForVisibleChange.Flags(), &vfStable, "stable", 3, "consecutive identical samples required")
 
-	cmd.AddCommand(waitForVisibleChange, waitPredicateCmd(openPF), waitSettleCmd(openPF, windowOpen))
+	cmd.AddCommand(waitForVisibleChange, waitPredicateCmd(openPF), waitSettleCmd(openPF, windowOpen, nil))
 	return cmd
 }
 

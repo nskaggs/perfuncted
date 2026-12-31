@@ -1269,7 +1269,7 @@ Neither predicate requires every pixel to match.`,
 	return waitForFn
 }
 
-func waitSettleCmd(openPF, windowOpen sessionOpener) *cobra.Command {
+func waitSettleCmd(openPF, windowOpen sessionOpener, script *scriptRunner) *cobra.Command {
 	var settleRectFlag, settleStableFlag, settlePollFlag, settleTimeoutFlag string
 	var settleWindow monitorWindowFlags
 	waitForSettle := &cobra.Command{
@@ -1302,27 +1302,26 @@ stable for the requested number of consecutive samples.`,
 			if err != nil {
 				return err
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
+			open := openPF
 			if hasWindow {
-				return writeWindowHash(ctx, cmd.OutOrStdout(), windowOpen, selector, func(ctx context.Context, source windowHashSource) (uint32, error) {
-					before, grabErr := windowHash(ctx, source)
-					if grabErr != nil {
-						return 0, grabErr
-					}
-					return source.waitForStable(ctx, before, true, stable, poll)
-				})
+				open = windowOpen
 			}
-			pf, err := openPF(ctx)
-			if err != nil {
-				return err
-			}
-			defer pf.Close()
-			h, err := pf.Screen().WithContext(ctx).WithTimeout(timeout).WaitForSettle(r, func() error { return nil }, stable, poll)
-			if err != nil {
-				return err
-			}
-			return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "0x%08x\n", h)
+			return runRegionWait(cmd.Context(), timeout, open, script, func(ctx context.Context, pf *perfuncted.Session) error {
+				if hasWindow {
+					return writeWindowHashFromSession(ctx, cmd.OutOrStdout(), pf, selector, func(ctx context.Context, source windowHashSource) (uint32, error) {
+						before, grabErr := windowHash(ctx, source)
+						if grabErr != nil {
+							return 0, grabErr
+						}
+						return source.waitForStable(ctx, before, true, stable, poll)
+					})
+				}
+				h, err := pf.Screen().WithContext(ctx).WithTimeout(timeout).WaitForSettle(r, nil, stable, poll) //nolint:contextcheck // WithContext binds the wait deadline.
+				if err != nil {
+					return err
+				}
+				return writeCLIOutputContext(ctx, cmd.OutOrStdout(), "0x%08x\n", h)
+			})
 		},
 	}
 	waitForSettle.Flags().StringVar(&settleRectFlag, "rect", "0,0,100,100", "x0,y0,x1,y1")

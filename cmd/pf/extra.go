@@ -721,7 +721,7 @@ func scriptWaitStartup(tokens []string) scriptStartup {
 	switch tokens[1] {
 	case "hash", "match":
 		return screenReadScript
-	case "stable", "change":
+	case "stable", "change", "settle":
 		return scriptScreenStartup(tokens[2:])
 	}
 	return generalScript
@@ -1513,6 +1513,8 @@ func (s *scriptRunner) scopedCommand(name string) *cobra.Command {
 		return findTextCmd(s.session, defaultTextRecognizer, s)
 	case "wait stable":
 		return waitStableCmd(nil, nil, s)
+	case "wait settle":
+		return waitSettleCmd(nil, nil, s)
 	case "wait change":
 		return waitChangeCmd(nil, nil, s)
 	case "wait match":

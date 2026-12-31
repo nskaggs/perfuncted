@@ -1060,12 +1060,12 @@ func (l *changingScriptOutputs) List(ctx context.Context) ([]output.Info, error)
 
 func TestScriptWaitStartup(t *testing.T) {
 	scoped := newScriptOpeners(nil, nil)
-	const reads = "screen hash\nwait hash 0\nwait match 0,0,2,2=0\nwait change --initial 0\nwait stable --rect=0,0,2,2\n"
+	const reads = "screen hash\nwait hash 0\nwait match 0,0,2,2=0\nwait change --initial 0\nwait stable --rect=0,0,2,2\nwait settle --rect 0,0,2,2\n"
 	if got, _ := classifyScriptStartup([]byte(reads), scoped); got != screenReadScript {
 		t.Fatalf("region waits requested startup %v", got)
 	}
 	for _, selector := range []string{"--active", "--id=12", "--window 'Editor Pane'", "--window-contains=Editor", "--pid 42", "--window --image"} {
-		for _, wait := range []string{"screen hash ", "wait stable ", "wait change --initial 0 "} {
+		for _, wait := range []string{"screen hash ", "wait stable ", "wait settle ", "wait change --initial 0 "} {
 			if got, _ := classifyScriptStartup([]byte(reads+wait+selector), scoped); got != screenReadScript|windowReadScript {
 				t.Errorf("%s%s requested startup %v", wait, selector, got)
 			}
@@ -2087,6 +2087,7 @@ wait change --initial 0x12345678 --id 17
 wait match 0,0,8,8=0x12345678 8,0,16,8=0 --poll 20ms --timeout 1s
 wait hash 0x12345678 --rect 0,0,8,8 --poll 20ms --timeout 1s
 wait stable --id 17 --stable 3 --poll 20ms --timeout 1s
+wait settle --active --stable 2 --poll 34ms --timeout 3s
 a11y wait --app 'Test App' --role button --name Save --until enabled --timeout 1s
 a11y wait --window Editor --text Ready
 a11y wait --app Test --role button --name Save --until enabled
@@ -2157,7 +2158,8 @@ type --stdin
 		"screen hash --image - --image saved.png", "screen hash --rect bad --rect 0,0,1,1",
 		"screen hash --active --id 17", "screen hash --active=false", "screen hash --id 17 --rect 0,0,8,8", "screen hash --window Editor --image saved.png",
 		"wait stable --id 17 --rect 0,0,8,8", "wait stable --stable 0", "wait stable --initial invalid",
-		"wait stable --poll invalid", "wait stable --timeout invalid", "wait settle",
+		"wait stable --poll invalid", "wait stable --timeout invalid",
+		"wait settle --stable 0", "wait settle --active --rect 0,0,8,8", "wait settle --poll invalid",
 		"screenshot --background", "screenshot --background --rect 0,0,2,2",
 		"screenshot --background=false", "screenshot --pid 0", "screenshot --window ''", "screenshot --id 12 --rect 0,0,2,2",
 		"typo extra", "scroll down --clicks -1", "scroll left --clicks 559241", "type 'unterminated", "drag --x1 1 --y1 2 --x2 3", "window close", "window wait --active --timeout bad", "window wait --active --until absent --json", "screenshot --active --rect 1,2,3,4", "key {", "type --stdin",
@@ -2744,5 +2746,34 @@ func TestRunKeyboardStartup(t *testing.T) {
 		if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, stop) {
 			t.Errorf("%q: expected desktop startup, got %v", tc.script, err)
 		}
+	}
+}
+
+func TestScriptWaitSettle(t *testing.T) {
+	for _, selector := range []string{"--active", "--rect 0,0,8,8"} {
+		t.Run(selector, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				before := image.NewRGBA(image.Rect(0, 0, 8, 8))
+				changing := image.NewRGBA(before.Bounds())
+				changing.Pix[0] = 50
+				after := image.NewRGBA(before.Bounds())
+				after.Pix[0] = 100
+				sc := &pftest.Screenshotter{Frames: []image.Image{before, before, before, changing, after, after}}
+				in := &pftest.Inputter{}
+				w := window.Info{NativeID: "editor", Active: true, W: 8, H: 8}
+				pf := pftest.New(sc, in, &pftest.Manager{Lists: [][]window.Info{{w}}}, nil)
+				defer pf.Close()
+				var out bytes.Buffer
+				runner := scriptRunner{ctx: t.Context(), pf: pf, out: &out}
+				wait := "wait settle " + selector + " --stable 2 --poll 10ms --timeout 100ms\n"
+				err := runner.run(strings.NewReader(wait + "type ready\n" + wait + "type premature\n"))
+				if !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), "script line 3: ") {
+					t.Fatalf("unchanged screen should stop the second wait: %v", err)
+				}
+				if want := fmt.Sprintf("0x%08x\n", find.PixelHash(after, nil)); out.String() != want || !reflect.DeepEqual(in.Calls, []string{"type-literal:ready"}) {
+					t.Fatalf("output=%q want=%q input=%v", out.String(), want, in.Calls)
+				}
+			})
+		})
 	}
 }
