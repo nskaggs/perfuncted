@@ -608,11 +608,7 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 			case scoped.optional != nil && slices.Contains([]string{"cursor", "move", "click", "drag", "scroll"}, tokens[0]):
 				commandStartup = pointerInputScript
 			case scoped.optional != nil && tokens[0] == "screenshot":
-				commandStartup = screenReadScript
-				// A prior window select already contributes window access.
-				if slices.Contains(tokens[1:], "--active") || slices.Contains(tokens[1:], "--active=true") {
-					commandStartup |= windowReadScript
-				}
+				commandStartup = scriptScreenStartup(tokens[1:])
 			case len(tokens) < 2:
 				return generalScript, nil
 			case scoped.optional != nil && (tokens[0] == "find" || tokens[0] == "screen" && tokens[1] == "hash"):
@@ -622,7 +618,7 @@ func classifyScriptStartup(script []byte, scoped scriptOpeners) (scriptStartup, 
 				}
 				commandStartup = screenReadScript
 				if tokens[0] == "screen" {
-					commandStartup = scriptScreenStartup(tokens)
+					commandStartup = scriptScreenStartup(tokens[2:])
 				}
 			case scoped.optional != nil && tokens[0] == "wait":
 				commandStartup = scriptWaitStartup(tokens)
@@ -726,13 +722,13 @@ func scriptWaitStartup(tokens []string) scriptStartup {
 	case "hash", "match":
 		return screenReadScript
 	case "stable", "change":
-		return scriptScreenStartup(tokens)
+		return scriptScreenStartup(tokens[2:])
 	}
 	return generalScript
 }
 
-func scriptScreenStartup(tokens []string) scriptStartup {
-	for _, arg := range tokens[2:] {
+func scriptScreenStartup(args []string) scriptStartup {
+	for _, arg := range args {
 		flag, _, _ := strings.Cut(arg, "=")
 		if name, ok := strings.CutPrefix(flag, "--"); ok && slices.Contains(screenWindowSelectorFlags, name) {
 			return screenReadScript | windowReadScript
@@ -1108,7 +1104,7 @@ func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 		}
 		return s.writePointerLocation()
 	case "screenshot":
-		return s.grabScreen(toks[1:])
+		return s.runScopedCommand(s.screenshotCmd(), toks[1:])
 	case "find", "a11y", "wait", "screen":
 		return s.execScopedCommand(toks)
 	case "output":
@@ -1542,12 +1538,16 @@ func (s *scriptRunner) execScopedCommand(toks []string) error {
 		}
 		return fmt.Errorf("unsupported script command %q", name)
 	}
+	return s.runScopedCommand(cmd, toks[2:])
+}
+
+func (s *scriptRunner) runScopedCommand(cmd *cobra.Command, args []string) error {
 	cmd.SetContext(s.ctx)
 	cmd.SetOut(s.out)
 	flags := cmd.Flags()
-	if err := parseScriptFlags(flags, toks[2:]); err != nil {
+	if err := parseScriptFlags(flags, args); err != nil {
 		var missing *pflag.ValueRequiredError
-		if name == "screen hash" && errors.As(err, &missing) {
+		if (cmd.Use == "hash" || cmd.Use == "screenshot") && errors.As(err, &missing) {
 			return fmt.Errorf("--%s requires a value", missing.GetFlag().Name)
 		}
 		return err
@@ -1795,10 +1795,24 @@ func (s *scriptRunner) syncWindows() error {
 	return s.pf.Windows().WithContext(s.ctx).Sync()
 }
 
+type scriptCaptureFlags struct {
+	monitorWindowFlags
+	rect image.Rectangle
+}
+
+func (f *scriptCaptureFlags) bind(cmd *cobra.Command) {
+	f.monitorWindowFlags.bind(cmd)
+	// Validate each occurrence before a later value can replace it.
+	cmd.Flags().Func("rect", "", func(value string) error {
+		var err error
+		f.rect, err = parseRect(value)
+		return err
+	})
+}
+
 func (s *scriptRunner) screenHashCmd() *cobra.Command {
-	var rect image.Rectangle
 	var path string
-	var target monitorWindowFlags
+	var target scriptCaptureFlags
 	cmd := &cobra.Command{Use: "hash", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		selector, hasWindow, err := parseScreenWindowSelector(cmd, target.id, target.pid, "")
 		if err != nil {
@@ -1811,7 +1825,7 @@ func (s *scriptRunner) screenHashCmd() *cobra.Command {
 			return nil
 		}
 		if path != "" {
-			return writePNGHash(s.ctx, nil, s.out, path, rect)
+			return writePNGHash(s.ctx, nil, s.out, path, target.rect)
 		}
 		pf, err := s.session(s.ctx)
 		if err != nil {
@@ -1820,19 +1834,13 @@ func (s *scriptRunner) screenHashCmd() *cobra.Command {
 		if hasWindow {
 			return writeWindowHashFromSession(s.ctx, s.out, pf, selector, windowHash)
 		}
-		h, err := pf.Screen().WithContext(s.ctx).GrabRegionHash(rect)
+		h, err := pf.Screen().WithContext(s.ctx).GrabRegionHash(target.rect)
 		if err != nil {
 			return err
 		}
 		return writeCLIOutput(s.out, "0x%08x\n", h)
 	}}
 	target.bind(cmd)
-	// Validate each occurrence before a later value can replace it.
-	cmd.Flags().Func("rect", "", func(value string) error {
-		var err error
-		rect, err = parseRect(value)
-		return err
-	})
 	cmd.Flags().Func("image", "", func(value string) error {
 		if value == "" || value == "-" {
 			return errors.New("--image requires a PNG file in scripts")
@@ -1843,63 +1851,56 @@ func (s *scriptRunner) screenHashCmd() *cobra.Command {
 	return cmd
 }
 
-func (s *scriptRunner) grabScreen(args []string) error {
-	var rect image.Rectangle
-	var active, background bool
+func (s *scriptRunner) screenshotCmd() *cobra.Command {
+	var target scriptCaptureFlags
+	cmd := &cobra.Command{Use: "screenshot", Args: cobra.NoArgs}
+	target.bind(cmd)
+	flags := cmd.Flags()
+	flags.BoolFunc("background", "", func(value string) error {
+		if value != "true" {
+			return errors.New("--background requires true")
+		}
+		return nil
+	})
 	out := "/tmp/pf-grab.png"
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--active", "--active=true":
-			active = true
-		case "--background", "--background=true":
-			background = true
-		case "--rect":
-			i++
-			if i >= len(args) {
-				return fmt.Errorf("--rect requires a value")
-			}
-			parsed, err := parseRect(args[i])
-			if err != nil {
+	flags.Func("out", "", func(value string) error {
+		// A missing path must not turn a selector into a filename and capture the desktop.
+		if value == "" {
+			return errors.New("--out requires a value")
+		}
+		switch flag, _, _ := strings.Cut(value, "="); flag {
+		case "--active", "--rect", "--out", "--window", "--window-contains", "--id", "--pid", "--background", "--metadata", "--help", "-h":
+			return errors.New("--out requires a value (use ./ before a filename that matches a flag)")
+		}
+		out = value
+		return nil
+	})
+	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		if flags.ArgsLenAtDash() >= 0 {
+			return errors.New("unexpected screenshot argument")
+		}
+		selector, hasWindow, err := parseScreenWindowSelector(cmd, target.id, target.pid, "")
+		if err != nil {
+			return err
+		}
+		background := flags.Changed("background")
+		if background && !target.rect.Empty() {
+			return errors.New("--rect cannot be combined with --background")
+		}
+		if background && !hasWindow && s.selectedWindow == nil {
+			if err := s.checkTarget(selector); err != nil {
 				return err
 			}
-			rect = parsed
-		case "--out":
-			i++
-			if i >= len(args) || args[i] == "" {
-				return errors.New("--out requires a value")
-			}
-			// A standalone screenshot option copied into a script must not
-			// become a filename and silently select the entire desktop.
-			switch flag, _, _ := strings.Cut(args[i], "="); flag {
-			case "--active", "--rect", "--out", "--window", "--window-contains", "--id", "--pid",
-				"--background", "--metadata", "--help", "-h":
-				return errors.New("--out requires a value (use ./ before a filename that matches a flag)")
-			}
-			out = args[i]
-		default:
-			return fmt.Errorf("unknown screenshot option %q", args[i])
 		}
+		if s.checkOnly {
+			return nil
+		}
+		return s.writeScreenshot(out, target.rect, selector, background)
 	}
-	if err := s.validateScreenshotTarget(rect, active, background); err != nil || s.checkOnly {
-		return err
-	}
-	return s.writeScreenshot(out, rect, active, background)
+	return cmd
 }
 
-func (s *scriptRunner) validateScreenshotTarget(rect image.Rectangle, active, background bool) error {
-	if active && !rect.Empty() {
-		return errors.New("--rect cannot be combined with --active")
-	}
-	if background && !rect.Empty() {
-		return errors.New("--rect cannot be combined with --background")
-	}
-	if background && !active && s.selectedWindow == nil {
-		return s.checkTarget(screenWindowSelector{})
-	}
-	return nil
-}
-
-func (s *scriptRunner) writeScreenshot(out string, rect image.Rectangle, active, background bool) error {
+func (s *scriptRunner) writeScreenshot(out string, rect image.Rectangle, selector screenWindowSelector, background bool) error {
 	if out == "-" {
 		if err := refuseBinaryTerminal(s.out); err != nil {
 			return err
@@ -1909,11 +1910,7 @@ func (s *scriptRunner) writeScreenshot(out string, rect image.Rectangle, active,
 		return err
 	}
 	screen := s.pf.Screen().WithContext(s.ctx)
-	if active || background {
-		selector := screenWindowSelector{}
-		if active {
-			selector.kind = "active"
-		}
+	if selector.kind != "" || background {
 		target, err := s.resolveScriptWindow(selector)
 		if err != nil {
 			return err

@@ -365,7 +365,7 @@ func TestScriptScreenCommandsUseFullCaptureWhenRegionIsOmitted(t *testing.T) {
 }
 
 func TestScriptScreenshotMissingPathStopsBeforeCapture(t *testing.T) {
-	for _, args := range []string{"''", "'' --out later.png", "--rect", "--rect=0,0,2,3 --out later.png", "--window=Editor", "--background", "--help", "--out"} {
+	for _, args := range []string{"''", "'' --out later.png", "--rect", "--rect=0,0,2,3 --out later.png", "--window=Editor", "--id", "--pid=12", "--background", "--help", "--out"} {
 		t.Run(args, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			s, inp, _, _ := newScriptFixture(t)
@@ -378,6 +378,33 @@ func TestScriptScreenshotMissingPathStopsBeforeCapture(t *testing.T) {
 				t.Fatalf("files=%v err=%v input=%v", files, err, inp.Calls)
 			}
 		})
+	}
+}
+
+func TestScriptScreenshotWindowSelectors(t *testing.T) {
+	s, input, mgr, out := newScriptFixture(t)
+	mgr.Lists = [][]window.Info{{
+		{NativeID: "saved", ID: 7, Title: "Notes", Active: true, W: 1, H: 1},
+		{NativeID: "other", ID: 8, Title: "Notes File", PID: 42, X: 1, Y: 2, W: 4, H: 3},
+	}}
+	if err := s.run(strings.NewReader("window select --active")); err != nil {
+		t.Fatal(err)
+	}
+	for _, selector := range []string{"--id other", "--window 'Notes File'", "--window-contains=File", "--pid 42"} {
+		out.Reset()
+		if err := s.run(strings.NewReader("screenshot " + selector + " --out -")); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := png.DecodeConfig(out)
+		if err != nil || cfg.Width != 4 || cfg.Height != 3 || s.selectedWindow.ID().String() != "saved" {
+			t.Fatalf("%s: capture %+v selection %v error %v", selector, cfg, s.selectedWindow.ID(), err)
+		}
+	}
+	for _, selector := range []string{"--window-contains Notes", "--id missing", "--pid 999", "--id saved --active"} {
+		out.Reset()
+		if err := s.run(strings.NewReader("screenshot " + selector + " --out -\ntype unexpected")); err == nil || out.Len() != 0 || len(input.Calls) != 0 {
+			t.Fatalf("%s: err=%v bytes=%d calls=%v", selector, err, out.Len(), input.Calls)
+		}
 	}
 }
 
@@ -1186,6 +1213,9 @@ func TestScriptSavedImagesPreserveLiveReadsAndActions(t *testing.T) {
 		"window list\nscreen hash --image saved.png\nscreen hash",
 		"screenshot --active --out -",
 		"screenshot --out - --active=true",
+		"screenshot --id 12 --out -",
+		"screenshot --window-contains=Notes --out -",
+		"screenshot --background --pid 42 --out -",
 		"window select --active\nscreenshot --background --out -",
 	} {
 		if got, _ := classifyScriptStartup([]byte(script), scoped); got != screenReadScript|windowReadScript {
@@ -2088,6 +2118,7 @@ info
 screenshot --out ` + output + `
 screenshot --background --out ` + output + `
 screenshot --background --active --out ` + output + `
+screenshot --background --window 'Notes File' --out ` + output + `
 type --stdin
 `
 	if err := check(script); err != nil {
@@ -2128,6 +2159,7 @@ type --stdin
 		"wait stable --id 17 --rect 0,0,8,8", "wait stable --stable 0", "wait stable --initial invalid",
 		"wait stable --poll invalid", "wait stable --timeout invalid", "wait settle",
 		"screenshot --background", "screenshot --background --rect 0,0,2,2",
+		"screenshot --background=false", "screenshot --pid 0", "screenshot --window ''", "screenshot --id 12 --rect 0,0,2,2",
 		"typo extra", "scroll down --clicks -1", "scroll left --clicks 559241", "type 'unterminated", "drag --x1 1 --y1 2 --x2 3", "window close", "window wait --active --timeout bad", "window wait --active --until absent --json", "screenshot --active --rect 1,2,3,4", "key {", "type --stdin",
 	} {
 		err := check("type first\n# comment\n"+line+"\n", "--workflow-id", "controlled")
