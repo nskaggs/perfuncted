@@ -2258,8 +2258,19 @@ func (m cliFillLookupManager) InfoByID(ctx context.Context, id string) (window.I
 }
 
 func TestAccessibilityFillRejectsInvalidationDuringFinalWindowLookup(t *testing.T) {
+	t.Run("snapshot", func(t *testing.T) { checkFillInvalidation(t, false) })
+	t.Run("original control", func(t *testing.T) { checkFillInvalidation(t, true) })
+}
+
+func checkFillInvalidation(t *testing.T, scoped bool) {
 	synctest.Test(t, func(t *testing.T) {
-		fake := &cliFillVerificationFake{textAfter: "new"}
+		control := &scopedFillFake{}
+		fake := &control.cliFillVerificationFake
+		fake.textAfter = "new"
+		var backend accessibility.Backend = fake
+		if scoped {
+			backend = control
+		}
 		removed := false
 		manager := cliFillLookupManager{
 			Manager: &pftest.Manager{Lists: [][]window.Info{{{NativeID: "managed-id", Title: "Editor", PID: 123}}}},
@@ -2276,7 +2287,7 @@ func TestAccessibilityFillRejectsInvalidationDuringFinalWindowLookup(t *testing.
 		args := []string{"a11y", "fill", "--id", "managed-id", "--text", "current", "--verify", "--json", "new"}
 		out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
 			return func(context.Context) (*perfuncted.Session, error) {
-				return perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil, fake), nil
+				return perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil, backend), nil
 			}
 		})
 		var result accessibilityActionCLIResult
@@ -2288,27 +2299,39 @@ func TestAccessibilityFillRejectsInvalidationDuringFinalWindowLookup(t *testing.
 	})
 }
 
-type longFillFake struct {
+type scopedFillFake struct {
+	warning string
 	cliFillVerificationFake
-	readLimit           int
-	replaced, truncated bool
+	readLimit    int
+	truncated    bool
+	unknown      bool
+	reads, walks int
 }
 
-func (f *longFillFake) Snapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
+func (f *scopedFillFake) Snapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
 	if opts.MaxTextBytes > 4096 {
 		return accessibility.Snapshot{}, errors.New("expanded the whole tree")
 	}
 	s, err := f.cliFillVerificationFake.Snapshot(ctx, root, opts)
-	if f.fills > 0 {
+	if f.fills > 0 && len(f.value) > 4096 {
+		f.walks++
 		s.Nodes[2].Text, s.Nodes[2].TextTruncated = f.value[:4096], true
 	}
 	return s, err
 }
 
-func (f *longFillFake) ObserveActionNode(_ context.Context, _ accessibility.NodeID, n accessibility.Node, opts accessibility.SnapshotOptions) (accessibility.Node, bool, error) {
+func (f *scopedFillFake) ObserveActionNode(_ context.Context, _ accessibility.NodeID, n accessibility.Node, opts accessibility.SnapshotOptions) (accessibility.Node, bool, error) {
+	f.reads++
+	if f.unknown && f.walks == 0 {
+		return accessibility.Node{}, false, nil
+	}
 	f.readLimit = opts.MaxTextBytes
+	f.observed = true
 	n.Text, n.TextTruncated = f.value, f.truncated
-	if f.replaced {
+	if f.warning != "" {
+		n.Warnings = []string{f.warning}
+	}
+	if f.replace {
 		n.ID.Incarnation++
 	}
 	return n, true, nil
@@ -2319,16 +2342,28 @@ func TestAccessibilityVerifiedFillBeyondSnapshotPrefix(t *testing.T) {
 	for _, tc := range []struct {
 		name, bound         string
 		replaced, truncated bool
+		unknown, filtered   bool
+		warning             string
+		unreadable          bool
 	}{
 		{name: "complete"},
 		{name: "replaced", replaced: true},
 		{name: "prefix only", truncated: true},
+		{name: "unknown ancestry", unknown: true},
+		{name: "optional action warning", warning: "org.a11y.atspi.Action.GetActions: unavailable"},
+		{name: "text warning", warning: "org.a11y.atspi.Text: unavailable", unreadable: true},
+		{name: "explicit snapshot budget", filtered: true},
 		{name: "explicit limit", bound: "--max-text-bytes=4096"},
 		{name: "total limit", bound: "--max-total-bytes=4096"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := &longFillFake{replaced: tc.replaced, truncated: tc.truncated}
+			fake := &scopedFillFake{truncated: tc.truncated, unknown: tc.unknown}
+			fake.warning = tc.warning
+			fake.replace = tc.replaced
 			args := []string{"a11y", "fill", "--app", "Test", "--text", "current", "--verify", "--stdin", "--json"}
+			if tc.filtered {
+				args = append(args, "--max-total-bytes=65536")
+			}
 			if tc.bound != "" {
 				args = append(args, tc.bound)
 			}
@@ -2344,7 +2379,17 @@ func TestAccessibilityVerifiedFillBeyondSnapshotPrefix(t *testing.T) {
 				return
 			}
 			var result accessibilityActionCLIResult
-			want := !tc.replaced && !tc.truncated
+			want := !tc.replaced && !tc.truncated && !tc.unreadable
+			wantReads, wantWalks := 1, 0
+			if tc.unknown {
+				wantReads++
+			}
+			if tc.unknown || tc.filtered {
+				wantWalks++
+			}
+			if fake.reads != wantReads || fake.walks != wantWalks {
+				t.Errorf("control reads=%d, post-dispatch walks=%d, want %d and %d", fake.reads, fake.walks, wantReads, wantWalks)
+			}
 			if json.Unmarshal([]byte(out), &result) != nil || (code == 0) != want || (result.Status == "verified") != want || fake.readLimit != len(text) || fake.fills != 1 {
 				t.Fatalf("exit=%d status=%q fills=%d limit=%d err=%q", code, result.Status, fake.fills, fake.readLimit, stderr)
 			}

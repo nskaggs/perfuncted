@@ -37,7 +37,7 @@ const (
 	propertiesIface    = "org.freedesktop.DBus.Properties"
 	defaultMaxDepth    = 32
 	defaultMaxNodes    = 10000
-	defaultMaxText     = 4096
+	defaultMaxText     = capability.AccessibilityDefaultTextBytes
 	defaultMaxTotal    = 1 << 20
 	defaultEventBuffer = 64
 	maxApplications    = 1024

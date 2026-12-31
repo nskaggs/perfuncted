@@ -7,6 +7,9 @@ import (
 	"slices"
 )
 
+// AccessibilityDefaultTextBytes bounds ordinary AT-SPI text observations.
+const AccessibilityDefaultTextBytes = 4096
+
 // AccessibilityTextLimit is the per-node UTF-8 ceiling for AT-SPI observations.
 const AccessibilityTextLimit = 1 << 20
 

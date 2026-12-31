@@ -510,10 +510,14 @@ func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessi
 				stopObservation()
 				return nil, sessionaccessibility.LocatorIdentity{}, accessibility.NodeID{}, nil, l.bundle.operationError("find", observationErr)
 			}
+			if exact != nil && locatorWaitScopeChanged(exact.identity, exact.root, identity, root) {
+				stopObservation()
+				return nil, identity, accessibility.NodeID{}, nil, locatorScopeLost(ErrManagedScopeChanged)
+			}
 			opts := l.options
 			opts.Fresh = true
 			ctxForRead, cancel := l.bundle.operationContext(ctx)
-			snapshot, readErr := l.bundle.backend.Snapshot(ctxForRead, root, opts)
+			snapshot, scoped, readErr := l.locatorSnapshot(ctxForRead, root, opts, exact)
 			readContextErr := ctxForRead.Err()
 			cancel()
 			// A provider may return a complete snapshot concurrently with caller
@@ -541,7 +545,7 @@ func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessi
 				validationSelector := l.selector
 				if targetID != nil {
 					// The selector established identity on the first match. After
-					// that, validate the complete tree and resolve the same handle
+					// that, follow the same handle within its verified scope
 					// so a requested state/value transition cannot filter it away.
 					validationSelector = accessibility.Selector{}
 				}
@@ -560,9 +564,11 @@ func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessi
 					}
 				}
 				if exact != nil {
-					if completeErr := exact.completeObservation(ctx, identity, root, matches); completeErr != nil {
-						stopObservation()
-						return nil, identity, accessibility.NodeID{}, nil, completeErr
+					if !scoped {
+						if completeErr := exact.completeObservation(ctx, root, matches); completeErr != nil {
+							stopObservation()
+							return nil, identity, accessibility.NodeID{}, nil, completeErr
+						}
 					}
 					if boundErr := l.checkBoundWindow(ctx); boundErr != nil {
 						stopObservation()
@@ -581,7 +587,7 @@ func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessi
 			}
 			err = readErr
 		}
-		if !sessionaccessibility.LocatorResolutionMayRetry(err) {
+		if errors.Is(err, ErrAccessibilityTargetChanged) || !sessionaccessibility.LocatorResolutionMayRetry(err) {
 			stopObservation()
 			return nil, identity, accessibility.NodeID{}, nil, l.bundle.operationError("find", err)
 		}
@@ -787,7 +793,7 @@ func (l *AccessibilityLocator) actionAndWait(ctx context.Context, operation stri
 			if !verify {
 				return receipt, WaitEvidence{}, nil
 			}
-			return l.waitForOutcome(ctx, receipt, bindLocatorValueCondition(postcondition, l, identity, root, node.ID), waitConfig)
+			return l.waitForOutcome(ctx, receipt, bindLocatorValueCondition(postcondition, l, identity, root, &node), waitConfig)
 		}
 		if !locatorRetryAllowed(dispatched, attemptNumber) {
 			return receipt, WaitEvidence{}, dispatched.err
@@ -1356,7 +1362,7 @@ type locatorValueCondition struct {
 	pinned   bool
 	identity sessionaccessibility.LocatorIdentity
 	root     accessibility.NodeID
-	target   accessibility.NodeID
+	target   *accessibility.Node
 }
 
 func (c locatorValueCondition) describe() string {
@@ -1444,12 +1450,44 @@ func (c locatorValueCondition) evaluate(ctx context.Context, s *sessionCore) (bo
 	return len(matches) > 0, nil
 }
 
+// A verified fill has already resolved a unique control. Once the backend
+// proves its path to the same root, only that control's value matters.
+// Tree filters still require a walk, as does an unknown path.
+func (l *AccessibilityLocator) locatorSnapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions, exact *locatorValueCondition) (accessibility.Snapshot, bool, error) {
+	if exact != nil && exact.number == nil && !opts.VisibleOnly && len(opts.SkipRoles) == 0 && opts.MaxTotalBytes == 0 {
+		node, known, err := exact.observeControl(ctx, root, *exact.target, opts)
+		if err != nil {
+			return accessibility.Snapshot{}, false, err
+		}
+		if known {
+			return accessibility.Snapshot{
+				Root: node, Nodes: []accessibility.Node{node},
+				Warnings: node.Warnings, ProviderErrors: len(node.Warnings),
+			}, true, nil
+		}
+	}
+	snapshot, err := l.bundle.backend.Snapshot(ctx, root, opts)
+	return snapshot, false, err
+}
+
+func (c locatorValueCondition) observeControl(ctx context.Context, root accessibility.NodeID, node accessibility.Node, opts accessibility.SnapshotOptions) (accessibility.Node, bool, error) {
+	owner, ok := c.locator.bundle.backend.(*accessibilityBackendOwner)
+	if !ok {
+		return accessibility.Node{}, false, nil
+	}
+	if opts.MaxTextBytes <= 0 && len(c.text) > capability.AccessibilityDefaultTextBytes {
+		opts.MaxTextBytes = len(c.text)
+	}
+	fresh, known, err := owner.ObserveActionNode(ctx, root, node, opts)
+	if err == nil && known && (fresh.ID != node.ID || fresh.Parent != node.Parent) {
+		return accessibility.Node{}, false, locatorTargetChanged(accessibility.ErrStaleNode)
+	}
+	return fresh, known, err
+}
+
 // Read only the original control beyond the default snapshot prefix. Keep
 // this observation inside the same scope and invalidation checks.
-func (c locatorValueCondition) completeObservation(ctx context.Context, identity sessionaccessibility.LocatorIdentity, root accessibility.NodeID, matches []accessibility.Node) error {
-	if locatorWaitScopeChanged(c.identity, c.root, identity, root) {
-		return locatorScopeLost(ErrManagedScopeChanged)
-	}
+func (c locatorValueCondition) completeObservation(ctx context.Context, root accessibility.NodeID, matches []accessibility.Node) error {
 	opts := c.locator.options
 	if c.number != nil || opts.MaxTextBytes > 0 || len(matches) != 1 {
 		return nil
@@ -1458,27 +1496,19 @@ func (c locatorValueCondition) completeObservation(ctx context.Context, identity
 	if !node.TextTruncated || node.Redacted || len(c.text) <= len(node.Text) || slices.Contains(node.States, "defunct") || slices.Contains(node.States, "stale") {
 		return nil
 	}
-	owner, ok := c.locator.bundle.backend.(*accessibilityBackendOwner)
-	if !ok {
-		return nil
-	}
-	opts.MaxTextBytes = len(c.text)
-	fresh, known, err := owner.ObserveActionNode(ctx, root, node, opts)
+	fresh, known, err := c.observeControl(ctx, root, node, opts)
 	if err != nil || !known {
 		return err
-	}
-	if fresh.ID != node.ID || fresh.Parent != node.Parent {
-		return locatorTargetChanged(accessibility.ErrStaleNode)
 	}
 	matches[0] = fresh
 	return nil
 }
 
 func (c locatorValueCondition) evaluateExact(ctx context.Context) (bool, error) {
-	if !c.pinned {
+	if !c.pinned || c.target == nil {
 		return false, ErrInvalidArgument
 	}
-	matches, _, _, stop, err := c.locator.findTarget(ctx, &c.target, &c)
+	matches, _, _, stop, err := c.locator.findTarget(ctx, &c.target.ID, &c)
 	if err != nil {
 		return false, err
 	}
@@ -1502,7 +1532,7 @@ func (c locatorValueCondition) evaluateExact(ctx context.Context) (bool, error) 
 
 // Bind only a locator condition observing the action's own scope. Conditions on
 // deliberately independent scopes retain their existing semantics.
-func bindLocatorValueCondition(condition Condition, l *AccessibilityLocator, identity sessionaccessibility.LocatorIdentity, root, target accessibility.NodeID) Condition {
+func bindLocatorValueCondition(condition Condition, l *AccessibilityLocator, identity sessionaccessibility.LocatorIdentity, root accessibility.NodeID, target *accessibility.Node) Condition {
 	c, ok := condition.(locatorValueCondition)
 	if !ok || c.locator.bundle != l.bundle || c.locator.scope != l.scope {
 		return condition
