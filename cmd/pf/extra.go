@@ -1161,9 +1161,11 @@ func (s *scriptRunner) execWindow(
 			return err
 		}
 	}
-	s.pendingActivation = nil
 	switch toks[0] {
 	case "activate", "close", "minimize", "maximize", "fullscreen", "unfullscreen", "restore":
+		// Unlike window state changes, moving or resizing a window
+		// does not supersede the pending keyboard focus check.
+		s.pendingActivation = nil
 		if s.kwinActionWorkflow && toks[0] != "activate" {
 			selector, _, _, err := parseWindowGeometryArgs(toks[1:], "", "")
 			if err != nil {

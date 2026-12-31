@@ -2483,6 +2483,25 @@ func TestScriptScopedCommandsPreservePendingActivation(t *testing.T) {
 	}
 }
 
+func TestScriptGeometryPreservesPendingActivation(t *testing.T) {
+	for _, line := range []string{"window move --x 100 --y 90", "window resize --w 512 --h 224"} {
+		runner, in, manager, _ := newScriptFixture(t)
+		manager.Lists[0][0].PID = 100
+		if err := runner.execWindow(1, []string{"select", "title=Editor"}); err != nil {
+			t.Fatal(err)
+		}
+		runner.pendingActivation = runner.selectedWindow
+		if err := runner.exec(2, strings.Fields(line)); err != nil {
+			t.Fatal(err)
+		}
+		manager.Lists[0][0].PID++
+		err := runner.exec(3, []string{"type", "payload"})
+		if !errors.Is(err, perfuncted.ErrWindowIdentityChanged) || len(in.Calls) != 0 {
+			t.Errorf("%s: error=%v input=%v", line, err, in.Calls)
+		}
+	}
+}
+
 func TestScriptEmptyInputPreservesPendingActivation(t *testing.T) {
 	for _, tc := range []struct{ script, want string }{
 		{"type ''\nkey a", "type-literal:"},
