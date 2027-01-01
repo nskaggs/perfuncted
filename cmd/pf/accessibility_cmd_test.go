@@ -2247,6 +2247,36 @@ func TestAccessibilityExactClickDefaultsToGuardedActiveWindow(t *testing.T) {
 	}
 }
 
+func TestScriptAccessibilityClickKeepsWindowScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefix string
+		active       bool
+		wantClicks   int
+	}{
+		{name: "selected window", prefix: "window select title=Editor\n", wantClicks: 1},
+		{name: "active window", active: true, wantClicks: 1},
+		{name: "no active window"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := window.Info{NativeID: "managed-id", Title: "Editor", PID: 123, Active: tc.active}
+			manager := &pftest.Manager{Lists: [][]window.Info{{info}}}
+			fake := &implicitClickFixture{}
+			script := tc.prefix + "a11y click --name-exact Save --json\n"
+			_, stderr, code := captureRunIOWithStdin(t, script, []string{"run", "-"}, func(*cliConfig) sessionOpener {
+				return func(ctx context.Context) (*perfuncted.Session, error) {
+					if contextutil.NoninteractiveStartup(ctx) != (tc.prefix == "") {
+						t.Error("unexpected startup restriction for click scope")
+					}
+					return perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil, fake), nil
+				}
+			})
+			if (code == 0) != (tc.wantClicks > 0) || fake.clicks != tc.wantClicks {
+				t.Fatalf("code=%d clicks=%d stderr=%q", code, fake.clicks, stderr)
+			}
+		})
+	}
+}
+
 type cliFillVerificationFake struct {
 	cliSemanticActionFake
 	textAfter  string

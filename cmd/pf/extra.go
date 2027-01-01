@@ -714,7 +714,8 @@ func scriptAccessibilityStartup(tokens []string) scriptStartup {
 		return generalScript
 	}
 	flags := cmd.Flags()
-	if flags.Changed("active") || flags.Changed("window") || flags.Changed("window-contains") || flags.Changed("id") {
+	if flags.Changed("active") || flags.Changed("window") || flags.Changed("window-contains") || flags.Changed("id") ||
+		tokens[1] == "click" && !accessibilityScopeExplicit(cmd) {
 		return accessibilityScript | windowReadScript
 	}
 	return accessibilityScript
@@ -1557,6 +1558,8 @@ func (s *scriptRunner) scopedCommand(name string) *cobra.Command {
 		return accessibilityWaitCmd(nil, nil, s)
 	case "a11y action":
 		return accessibilityActionCmd(nil, nil, s)
+	case "a11y click":
+		return semanticActionCmd(nil, nil, false, s)
 	case "a11y fill":
 		return semanticActionCmd(nil, nil, true, s)
 	}

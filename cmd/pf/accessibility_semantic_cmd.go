@@ -35,7 +35,8 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool, script *sc
 	}
 	cmd := &cobra.Command{Use: use, Short: short, Args: validateArgs, RunE: func(c *cobra.Command, args []string) error {
 		opts := opts
-		implicitActive := !fill && script == nil && strings.TrimSpace(query.NameExact) != "" &&
+		selected := script != nil && (script.selectedWindow != nil || script.checkedSelection)
+		implicitActive := !fill && !selected && strings.TrimSpace(query.NameExact) != "" &&
 			!opts.allowSensitive && !c.Flags().Changed("expect-text") && !accessibilityScopeExplicit(c)
 		if implicitActive {
 			opts.active = true

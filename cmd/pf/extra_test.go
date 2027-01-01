@@ -1084,6 +1084,8 @@ func TestScriptAccessibilityStartup(t *testing.T) {
 		{"a11y wait --active --text Ready", accessibilityScript | windowReadScript},
 		{"a11y wait --window 'Editor Pane' --text Ready", accessibilityScript | windowReadScript},
 		{"a11y action --window-contains=Editor --name Save", accessibilityScript | windowReadScript},
+		{"a11y click --name-exact Save", accessibilityScript | windowReadScript},
+		{"a11y click --app Editor --name-exact Save", accessibilityScript},
 		{"a11y fill --id 12 --name Name value", accessibilityScript | windowReadScript},
 		{"a11y fill --pid 12 --name Name -- --active", accessibilityScript},
 		{"a11y action --app Test --name --window", accessibilityScript},
@@ -2131,7 +2133,10 @@ type --stdin
 		t.Fatal(err)
 	}
 	const launch = "launch --activate -- nonexistent-fixture --app-option\n"
-	if err := check(launch + "window activate\n"); err != nil {
+	if err := check(launch + "a11y click --name Save\nwindow activate\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := check("a11y click --name-exact Save\n"); err != nil {
 		t.Fatal(err)
 	}
 	if err := check(launch, "--workflow-id", "controlled"); err == nil || !strings.Contains(err.Error(), "launch cannot be used with --workflow-id") {
@@ -2146,6 +2151,7 @@ type --stdin
 	for _, line := range []string{
 		"find image --help", "window wait -h", "window select --help", "window find --help",
 		"a11y wait --help", "a11y action --role button", "a11y raw action", "a11y wait --app Test --until enabled --timeout 0s",
+		"a11y click --name Save", "a11y click --allow-sensitive --name-exact Save",
 		"a11y fill --app Test --name Field --stdin", "a11y fill --app Test --name Field",
 		"a11y wait --app Test --until absent --visible-only --timeout 1s",
 		"find image missing.png", "find image --rect 0,0,2,2", "find image file --rect 0,0,2,2 --until bad",
