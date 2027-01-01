@@ -182,13 +182,16 @@ func TestClipboardlessChooserStopsOnFocusLoss(t *testing.T) {
 	}
 }
 
-func TestVirtualFileChooserChecksFocusAtFirstShortcutDispatch(t *testing.T) {
+func TestTypedFileChooserChecksFocusAtFirstShortcutDispatch(t *testing.T) {
 	for _, mode := range []struct {
 		name         string
 		focusedField bool
+		virtual      bool
 	}{
-		{name: "location"},
-		{name: "focused field", focusedField: true},
+		{name: "X11 location"},
+		{name: "X11 focused field", focusedField: true},
+		{name: "virtual location", virtual: true},
+		{name: "virtual focused field", focusedField: true, virtual: true},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			chooser := window.Info{NativeID: "chooser", Title: "Fixture", PID: 42, Active: true}
@@ -207,9 +210,99 @@ func TestVirtualFileChooserChecksFocusAtFirstShortcutDispatch(t *testing.T) {
 			inactiveChooser.Active = false
 			manager.Lists = [][]window.Info{{chooser}, {inactiveChooser, decoy}}
 			manager.Reset()
-			err = typeChooserPath(t.Context(), pf, target, "/fixture.txt", true, mode.focusedField, true)
+			err = typeChooserPath(t.Context(), pf, target, "/fixture.txt", true, mode.focusedField, mode.virtual)
 			if !errors.Is(err, perfuncted.ErrWindowFocusUnverified) || len(in.Calls) != 0 {
 				t.Fatalf("focus change at dispatch: err=%v, keys=%v", err, in.Calls)
+			}
+		})
+	}
+}
+
+type chooserLiteralProbe struct {
+	*chooserObservingInput
+	preflight func(string) error
+	afterType func()
+}
+
+func (p *chooserLiteralProbe) PreflightLiteral(ctx context.Context, text string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return p.preflight(text)
+}
+
+func (p *chooserLiteralProbe) TypeLiteral(ctx context.Context, text string) error {
+	err := p.Inputter.TypeLiteral(ctx, text)
+	p.afterType()
+	return err
+}
+
+func TestX11TypedFileChooserStopsBeforeConfirmation(t *testing.T) {
+	unsupported := errors.New("test layout cannot type the final character")
+	for _, tc := range []struct {
+		name         string
+		wantErr      error
+		wantLiterals int
+	}{
+		{name: "untypeable file", wantErr: unsupported},
+		{name: "focus changes during literal", wantErr: perfuncted.ErrWindowFocusUnverified, wantLiterals: 1},
+		{name: "canceled before confirmation", wantErr: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			chooser := window.Info{NativeID: "chooser", PID: 42, Active: true}
+			decoy := window.Info{NativeID: "decoy", PID: 43, Active: true}
+			manager := &pftest.Manager{Lists: [][]window.Info{{chooser}}}
+			in := &chooserLiteralProbe{chooserObservingInput: &chooserObservingInput{Inputter: &pftest.Inputter{}}}
+			path := "/fixture.txt"
+			if errors.Is(tc.wantErr, unsupported) {
+				path += "界"
+			}
+			var planned string
+			in.preflight = func(text string) error {
+				planned = text
+				if strings.ContainsRune(text, '界') {
+					return unsupported
+				}
+				return nil
+			}
+			in.afterType = func() {
+				if errors.Is(tc.wantErr, perfuncted.ErrWindowFocusUnverified) {
+					chooser.Active = false
+					manager.Lists = [][]window.Info{{chooser, decoy}}
+				}
+			}
+			in.after = func(keys string) {
+				if keys == "{delete}" && errors.Is(tc.wantErr, context.Canceled) {
+					cancel()
+				}
+			}
+			pf := pftest.New(nil, in, manager, nil)
+			defer pf.Close()
+			target, err := resolveWindowID(ctx, pf.Windows(), "chooser", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = typeChooserPath(ctx, pf, target, path, true, true, false)
+			wantLiterals := tc.wantLiterals
+			if errors.Is(tc.wantErr, context.Canceled) {
+				if !strings.HasSuffix(planned, path) {
+					t.Fatalf("typed path was not prepared: %q", planned)
+				}
+				wantLiterals = len(planned) // This fixture path and the staging prefix are ASCII.
+			}
+			literalCount := 0
+			for _, call := range in.Calls {
+				if strings.HasPrefix(call, "type-literal:") {
+					literalCount++
+				}
+				if strings.Contains(call, "{enter}") {
+					t.Fatalf("confirmed a failed selection: %v", in.Calls)
+				}
+			}
+			if !errors.Is(err, tc.wantErr) || literalCount != wantLiterals || len(manager.Activated) != 0 {
+				t.Fatalf("err=%v literal count=%d activations=%v input=%v", err, literalCount, manager.Activated, in.Calls)
 			}
 		})
 	}

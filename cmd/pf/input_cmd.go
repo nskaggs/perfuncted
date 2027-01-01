@@ -1727,10 +1727,13 @@ func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfun
 		return errors.New("file chooser cannot type a path containing control characters")
 	}
 	in := pf.Input().WithContext(ctx)
+	sendKeys := func(keys string) error {
+		return target.WithContext(ctx).DoActive(perfuncted.SendKeys(keys))
+	}
 	if err := checkChooserFocus(ctx, target); err != nil {
 		return err
 	}
-	if err := prepareTypedChooserField(ctx, in, target, focusedField, virtualKeyboard); err != nil {
+	if err := prepareTypedChooserField(ctx, target, focusedField, sendKeys); err != nil {
 		return err
 	}
 	// GTK inserts inline directory completions between synthetic keystrokes.
@@ -1751,39 +1754,38 @@ func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfun
 	if err := checkChooserFocus(ctx, target); err != nil {
 		return err
 	}
-	if err := in.WithTimeout(30 * time.Second).Type(prefix + path); err != nil {
+	var err error
+	if virtualKeyboard {
+		err = in.WithTimeout(30 * time.Second).Type(prefix + path)
+	} else {
+		// Keep XTEST's literal events bound to the original chooser. This
+		// also checks that the layout can type the whole name before typing it.
+		err = target.WithContext(ctx).WithTimeout(30 * time.Second).DoActive(perfuncted.Type(prefix + path))
+	}
+	if err != nil {
 		return err
 	}
 	if err := checkChooserFocus(ctx, target); err != nil {
 		return err
 	}
-	if err := in.SendKeys("{home}" + strings.Repeat("{delete}", len(prefix))); err != nil {
+	if err := sendKeys("{home}" + strings.Repeat("{delete}", len(prefix))); err != nil {
 		return err
 	}
-	return finishChooser(ctx, pf, target, confirm)
+	return finishChooser(ctx, target, confirm, sendKeys)
 }
 
-//nolint:contextcheck // Both the input bundle and target dispatch use the caller's context.
-func prepareTypedChooserField(ctx context.Context, in perfuncted.InputBundle, target *perfuncted.Window, focusedField, virtualKeyboard bool) error {
+func prepareTypedChooserField(ctx context.Context, target *perfuncted.Window, focusedField bool, sendKeys func(string) error) error {
 	prepare := "{ctrl+a}"
 	if !focusedField {
 		prepare = "{ctrl+l}"
 	}
-	sendFirst := in.SendKeys
-	if virtualKeyboard {
-		// Seat readiness is checked lazily during the first dispatch.
-		// Revalidate the recipient after that wait.
-		sendFirst = func(keys string) error {
-			return target.WithContext(ctx).DoActive(perfuncted.SendKeys(keys))
-		}
-	}
-	if err := sendFirst(prepare); err != nil || focusedField {
+	if err := sendKeys(prepare); err != nil || focusedField {
 		return err
 	}
 	if err := settledChooserFocus(ctx, target, chooserSettleDelay); err != nil {
 		return err
 	}
-	return in.SendKeys("{ctrl+a}")
+	return sendKeys("{ctrl+a}")
 }
 
 // selectFileGuarded never refocuses a chooser after initial activation. A
@@ -1792,51 +1794,64 @@ func selectFileGuarded(ctx context.Context, pf *perfuncted.Session, target *perf
 	if err := checkChooserFocus(ctx, target); err != nil {
 		return err
 	}
-	cleanup, err := stageChooserClipboard(ctx, pf, path)
+	previous, err := pf.Clipboard().WithContext(ctx).Get() //nolint:contextcheck // Scoped context.
+	wasUnset := errors.Is(err, clipboard.ErrSelectionUnset)
+	if err != nil && !wasUnset {
+		// XTEST can enter the name without touching a clipboard that
+		// cannot be read as text, such as a copied image.
+		if ctx.Err() == nil && pf.WaylandDisplay() == "" && pf.Capability(perfuncted.CapabilityInput).Backend == "*input.XTestBackend" {
+			return typeChooserPath(ctx, pf, target, path, confirm, focusedField, false)
+		}
+		return fmt.Errorf("read previous clipboard: %w", err)
+	}
+	cleanup, err := stageChooserClipboard(ctx, pf, path, previous, wasUnset)
 	if cleanup != nil {
 		defer func() { result = errors.Join(result, cleanup()) }()
 	}
 	if err != nil {
 		return err
 	}
+	if pasteErr := pasteChooserPath(ctx, pf, target, path, focusedField); pasteErr != nil {
+		return pasteErr
+	}
+	return finishChooser(ctx, target, confirm, pf.Input().WithContext(ctx).SendKeys) //nolint:contextcheck // Scoped context.
+}
+
+//nolint:contextcheck // Both the clipboard and input bundle use the caller's context.
+func pasteChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, path string, focusedField bool) error {
 	prepare := "{ctrl+l}"
 	if focusedField {
 		prepare = "{ctrl+a}"
 	}
-	for _, sequence := range []string{prepare, "{ctrl+v}"} {
-		if sequence == "{ctrl+v}" {
-			current, err := pf.Clipboard().WithContext(ctx).Get() //nolint:contextcheck // Scoped context.
-			if err != nil {
-				return err
-			}
-			if current != path {
-				return errors.New("file chooser clipboard changed before paste")
-			}
-		}
-		if err := checkChooserFocus(ctx, target); err != nil {
-			return err
-		}
-		if err := pf.Input().WithContext(ctx).SendKeys(sequence); err != nil { //nolint:contextcheck // Scoped context.
-			return err
-		}
+	if err := checkChooserFocus(ctx, target); err != nil {
+		return err
 	}
-	return finishChooser(ctx, pf, target, confirm)
+	in := pf.Input().WithContext(ctx)
+	if err := in.SendKeys(prepare); err != nil {
+		return err
+	}
+	current, err := pf.Clipboard().WithContext(ctx).Get()
+	if err != nil {
+		return err
+	}
+	if current != path {
+		return errors.New("file chooser clipboard changed before paste")
+	}
+	if focusErr := checkChooserFocus(ctx, target); focusErr != nil {
+		return focusErr
+	}
+	return in.SendKeys("{ctrl+v}")
 }
 
 // stageChooserClipboard returns cleanup even if publication may have failed.
 // Previous text is restored while our owner is alive. An unset selection is
 // restored by releasing only our owner, without clearing a new selection.
-func stageChooserClipboard(ctx context.Context, pf *perfuncted.Session, path string) (func() error, error) {
-	previous, err := pf.Clipboard().WithContext(ctx).Get() //nolint:contextcheck // Scoped context.
-	wasUnset := errors.Is(err, clipboard.ErrSelectionUnset)
-	if err != nil && !wasUnset {
-		return nil, fmt.Errorf("read previous clipboard: %w", err)
-	}
+func stageChooserClipboard(ctx context.Context, pf *perfuncted.Session, path, previous string, wasUnset bool) (func() error, error) {
 	var release func()
 	register := func(stop func()) { release = stop }
 	if wasUnset {
 		stage := contextutil.WithTemporaryClipboardOwnerForUnsetSelection(ctx, register)
-		err = pf.Clipboard().WithContext(stage).Set(path) //nolint:contextcheck // Scoped context.
+		err := pf.Clipboard().WithContext(stage).Set(path) //nolint:contextcheck // Scoped context.
 		if release == nil {
 			if err == nil {
 				err = errors.New("file chooser clipboard backend did not provide a temporary owner")
@@ -1851,7 +1866,7 @@ func stageChooserClipboard(ctx context.Context, pf *perfuncted.Session, path str
 		}, err
 	}
 	stage := contextutil.WithClipboardPlainTextWrite(contextutil.WithClipboardOwnerRelease(ctx, register))
-	err = pf.Clipboard().WithContext(stage).Set(path) //nolint:contextcheck // Scoped context.
+	err := pf.Clipboard().WithContext(stage).Set(path) //nolint:contextcheck // Scoped context.
 	return func() error {
 		if release != nil {
 			defer release()
@@ -1860,8 +1875,8 @@ func stageChooserClipboard(ctx context.Context, pf *perfuncted.Session, path str
 	}, err
 }
 
-func finishChooser(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, confirm bool) error {
-	if err := sendChooserEnter(ctx, pf, target, chooserSettleDelay, false); err != nil {
+func finishChooser(ctx context.Context, target *perfuncted.Window, confirm bool, sendKeys func(string) error) error {
+	if err := sendChooserEnter(ctx, target, chooserSettleDelay, false, sendKeys); err != nil {
 		return err
 	}
 	if confirm {
@@ -1872,7 +1887,7 @@ func finishChooser(ctx context.Context, pf *perfuncted.Session, target *perfunct
 		if err := early.WaitClosed(perfuncted.WaitEvery(chooserSettleDelay)); err == nil { //nolint:contextcheck // The early window handle carries the caller context and its bounded settling deadline.
 			return ctx.Err()
 		}
-		if err := sendChooserEnter(ctx, pf, target, time.Until(secondEnter), true); err != nil {
+		if err := sendChooserEnter(ctx, target, time.Until(secondEnter), true, sendKeys); err != nil {
 			return err
 		}
 	}
@@ -1895,16 +1910,16 @@ func settledChooserFocus(ctx context.Context, target *perfuncted.Window, delay t
 	return checkChooserFocus(ctx, target)
 }
 
-func sendChooserEnter(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, delay time.Duration, allowClosed bool) error {
+func sendChooserEnter(ctx context.Context, target *perfuncted.Window, delay time.Duration, allowClosed bool, sendKeys func(string) error) error {
 	err := settledChooserFocus(ctx, target, delay)
+	if err == nil {
+		err = sendKeys("{enter}")
+	}
 	if allowClosed && errors.Is(err, perfuncted.ErrWindowNotFound) {
 		// The first Return may have accepted the selection on its own.
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	return pf.Input().WithContext(ctx).SendKeys("{enter}") //nolint:contextcheck // Scoped context.
+	return err
 }
 
 func checkChooserFocus(ctx context.Context, target *perfuncted.Window) error {

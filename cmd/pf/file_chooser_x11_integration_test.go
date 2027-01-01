@@ -4,7 +4,11 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,7 +26,7 @@ import (
 // EWMH client list or clipboard program. Window disappearance alone cannot tell
 // whether completion selected the intended filename.
 func TestSelectFileWithoutClientListOrClipboard(t *testing.T) {
-	selectFileX11(t, "", "prefix {a} %20.txt")
+	selectFileX11(t, "", "prefix {a} %20.txt", false)
 }
 
 func TestSelectFileWithUnsetX11Clipboard(t *testing.T) {
@@ -30,10 +34,18 @@ func TestSelectFileWithUnsetX11Clipboard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	selectFileX11(t, xclip, "café {a} %20 東京.txt")
+	selectFileX11(t, xclip, "café {a} %20 東京.txt", false)
 }
 
-func selectFileX11(t *testing.T, xclip, name string) {
+func TestSelectFilePreservesX11ImageClipboard(t *testing.T) {
+	xclip, err := exec.LookPath("xclip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selectFileX11(t, xclip, "March report {a} %20.txt", true)
+}
+
+func selectFileX11(t *testing.T, xclip, name string, imageClipboard bool) {
 	t.Helper()
 	display, stop, err := x11test.StartXvfbNoReset()
 	if err != nil {
@@ -99,9 +111,29 @@ func selectFileX11(t *testing.T, xclip, name string) {
 			t.Fatal(err)
 		}
 	}
-	assertUnset := func() {
+	var clipboardImage bytes.Buffer
+	if imageClipboard {
+		img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+		img.Set(0, 0, color.RGBA{R: 127, B: 255, A: 255})
+		if err := png.Encode(&clipboardImage, img); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(ctx, xclip, "-selection", "clipboard", "-target", "image/png", "-in")
+		cmd.Stdin = bytes.NewReader(clipboardImage.Bytes())
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertClipboard := func() {
 		t.Helper()
 		if xclip == "" {
+			return
+		}
+		if imageClipboard {
+			got, err := exec.CommandContext(ctx, xclip, "-selection", "clipboard", "-target", "image/png", "-out").Output()
+			if err != nil || !bytes.Equal(got, clipboardImage.Bytes()) {
+				t.Fatalf("clipboard image changed: %d bytes, %v", len(got), err)
+			}
 			return
 		}
 		stdout, stderr, rc := captureRunIOContext(ctx, t, []string{"clipboard", "get"}, defaultOpenPFFactory)
@@ -109,7 +141,7 @@ func selectFileX11(t *testing.T, xclip, name string) {
 			t.Fatalf("clipboard get = %d, stdout=%q, stderr=%q; want unset selection", rc, stdout, stderr)
 		}
 	}
-	assertUnset()
+	assertClipboard()
 	_, stderr, rc := captureRunIOContext(ctx, t, []string{"input", "select-file", "--id", id, target}, defaultOpenPFFactory)
 	if rc != 0 {
 		t.Fatalf("select-file exited %d: %s", rc, stderr)
@@ -117,5 +149,5 @@ func selectFileX11(t *testing.T, xclip, name string) {
 	if !lines.Scan() || lines.Text() != target {
 		t.Fatalf("chooser returned %q, want %q: %v", lines.Text(), target, lines.Err())
 	}
-	assertUnset()
+	assertClipboard()
 }
