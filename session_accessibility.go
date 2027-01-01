@@ -549,6 +549,9 @@ func (l *AccessibilityLocator) findTarget(ctx context.Context, targetID *accessi
 			if stateWait && attempt == 0 {
 				ctxForRead = contextutil.WithLocatorInvalidation(ctxForRead, func() bool { return len(stream) > 0 })
 			}
+			if targetID == nil && focusedStateSelector(l.selector) {
+				ctxForRead = contextutil.WithFocusedLocator(ctxForRead, l.selector.Text != "")
+			}
 			snapshot, scoped, readErr := l.locatorSnapshot(ctxForRead, root, opts, exact)
 			readContextErr := ctxForRead.Err()
 			cancel()
@@ -730,6 +733,11 @@ func (l *AccessibilityLocator) fillContext(ctx context.Context, value string, ve
 			retryableNotSent: receipt.Dispatch == accessibility.DispatchNotSent && sessionaccessibility.LocatorActionMayRetryStale(err),
 		}
 	})
+}
+
+func focusedStateSelector(s accessibility.Selector) bool {
+	return slices.Contains(s.States, "focused") && s.Name == "" && s.NameExact == "" &&
+		s.Role == "" && s.RoleExact == "" && s.Label == "" && len(s.Attributes) == 0 && len(s.Ancestors) == 0
 }
 
 func (l *AccessibilityLocator) actionTarget(operation string, matches []accessibility.Node) (accessibility.Node, error) {

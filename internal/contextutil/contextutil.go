@@ -303,6 +303,19 @@ func WindowCorrelationVerifier(ctx context.Context) func(context.Context) error 
 
 type locatorInvalidationKey struct{}
 
+type focusedLocatorKey struct{}
+
+// WithFocusedLocator limits a fresh locator read to focus discovery. Text
+// selectors still need complete text evidence even on nonmatching controls.
+func WithFocusedLocator(ctx context.Context, needsText bool) context.Context {
+	return context.WithValue(ctx, focusedLocatorKey{}, needsText)
+}
+
+func FocusedLocator(ctx context.Context) (needsText, enabled bool) {
+	needsText, enabled = ctx.Value(focusedLocatorKey{}).(bool)
+	return needsText, enabled
+}
+
 // WithLocatorInvalidation lets a fresh traversal notice a pending change
 // without consuming the event that the locator needs for its retry decision.
 func WithLocatorInvalidation(ctx context.Context, pending func() bool) context.Context {

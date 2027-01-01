@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"os"
@@ -3347,6 +3348,7 @@ func TestApplicationsRetriesOneStaleDesktopGenerationAndBoundsRepeat(t *testing.
 }
 
 type syntheticATSPINode struct {
+	negativeChildCount  bool
 	name                string
 	description         string
 	role                uint32
@@ -3454,6 +3456,9 @@ func (n *syntheticATSPINode) Get(iface, key string) (dbus.Variant, *dbus.Error) 
 	case "Description":
 		return dbus.MakeVariant(n.description), nil
 	case "ChildCount":
+		if n.negativeChildCount {
+			return dbus.MakeVariant(int32(-1)), nil
+		}
 		return dbus.MakeVariant(int32(len(n.children))), nil
 	case "Parent":
 		if n.parentLookup != nil {
@@ -3996,6 +4001,74 @@ func TestObserveActionNodeVisiblePath(t *testing.T) {
 				if err != nil || known != (!filtered || tc.known) || (known && node.ID != baseline.ID) {
 					t.Fatalf("visibleOnly=%v: id=%v known=%v err=%v", filtered, node.ID, known, err)
 				}
+			}
+		})
+	}
+}
+
+func TestFocusedLocatorSnapshot(t *testing.T) {
+	var reads atomic.Int32
+	other := &syntheticATSPINode{name: "Other", states: []uint32{0, 0}, role: 23, attributesHook: func() { reads.Add(1) }}
+	second := &syntheticATSPINode{name: "Second", states: []uint32{1 << 12, 0}, role: 23}
+	b, _, _ := newSyntheticATSPIBackendWithFrameSetup(t, false, nil, other, second)
+	root := b.desktop()
+	ctx := contextutil.WithFocusedLocator(t.Context(), false)
+	s, err := b.Snapshot(ctx, root, SnapshotOptions{Fresh: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := Selector{States: []string{"focused"}}
+	if err := ValidateSemanticSnapshot(s, query); err != nil {
+		t.Fatal(err)
+	}
+	got := FilterSnapshotSelector(s, query)
+	if len(s.Nodes) != 5 || len(got) != 2 || got[0].Text != "sensitive text" || got[1].Name != "Second" || reads.Load() != 0 {
+		t.Fatalf("nodes=%d matches=%+v optional reads=%d", len(s.Nodes), got, reads.Load())
+	}
+	full, err := b.Snapshot(t.Context(), root, SnapshotOptions{})
+	if err != nil || len(full.Nodes) != 5 || full.Nodes[3].Name != "Other" || reads.Load() != 1 {
+		t.Fatalf("ordinary snapshot lost metadata: nodes=%d reads=%d err=%v", len(full.Nodes), reads.Load(), err)
+	}
+	_, err = b.Snapshot(ctx, root, SnapshotOptions{Fresh: true, MaxTotalBytes: 1 << 20})
+	if err != nil || reads.Load() != 2 {
+		t.Fatalf("explicit budget reads=%d err=%v", reads.Load(), err)
+	}
+}
+
+func TestFocusedLocatorRejectsNegativeChildCount(t *testing.T) {
+	container := &syntheticATSPINode{
+		name: "Unfocused panel", states: []uint32{0, 0}, negativeChildCount: true,
+		children: []objectRef{{BusName: registryName, ObjectPath: "/hidden_editor"}},
+	}
+	b, _, _ := newSyntheticATSPIBackendWithFrameSetup(t, false, nil, container)
+	for _, ctx := range []context.Context{contextutil.WithFocusedLocator(t.Context(), false), t.Context()} {
+		s, err := b.Snapshot(ctx, b.desktop(), SnapshotOptions{Fresh: true})
+		if err == nil {
+			err = ValidateSemanticSnapshot(s, Selector{States: []string{"focused"}})
+		}
+		if !errors.Is(err, ErrIncompleteSnapshot) {
+			t.Errorf("negative child count allowed incomplete focus discovery: %v", err)
+		}
+	}
+}
+
+func TestFocusedLocatorIncompleteEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		other *syntheticATSPINode
+	}{
+		{"state", &syntheticATSPINode{states: []uint32{0}}},
+		{"interfaces", &syntheticATSPINode{states: []uint32{0, 0}, interfacesFailure: "unavailable"}},
+		{"truncated unfocused text", &syntheticATSPINode{states: []uint32{0, 0}, role: 23, interfaces: []string{textIface}, text: strings.Repeat("x", 100)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _, _ := newSyntheticATSPIBackendWithFrameSetup(t, false, nil, tc.other)
+			s, err := b.Snapshot(contextutil.WithFocusedLocator(t.Context(), true), b.desktop(), SnapshotOptions{Fresh: true, MaxTextBytes: 32})
+			if err == nil {
+				err = ValidateSemanticSnapshot(s, Selector{States: []string{"focused"}, Text: "sensitive"})
+			}
+			if !errors.Is(err, ErrIncompleteSnapshot) {
+				t.Fatalf("incomplete evidence: %v", err)
 			}
 		})
 	}

@@ -28,6 +28,8 @@ func (b *dbusBackend) Snapshot(ctx context.Context, root NodeID, opts SnapshotOp
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
 	}
+	needsText, focusOnly := contextutil.FocusedLocator(ctx)
+	focusOnly = focusOnly && opts.Fresh && opts.MaxTotalBytes == 0 && len(opts.SkipRoles) == 0 && !opts.VisibleOnly
 	opts = opts.normalized()
 	requestedRoot := root
 	for attempt := 0; attempt < 2; attempt++ {
@@ -69,8 +71,10 @@ func (b *dbusBackend) Snapshot(ctx context.Context, root NodeID, opts SnapshotOp
 			initialNodes = min(initialNodes, 16)
 		}
 		walker := snapshotWalker{
-			backend: b,
-			opts:    opts,
+			backend:   b,
+			focusOnly: focusOnly,
+			needsText: needsText,
+			opts:      opts,
 			snapshot: Snapshot{
 				Nodes: make([]Node, 0, initialNodes),
 			},
@@ -126,6 +130,10 @@ func (b *dbusBackend) Snapshot(ctx context.Context, root NodeID, opts SnapshotOp
 		}
 		if err := ctx.Err(); err != nil {
 			return Snapshot{}, err
+		}
+		if focusOnly {
+			// Validate the observation but never cache a partial set of fields.
+			key = ""
 		}
 		if err := b.publishSnapshot(key, expectedGeneration, expectedObservation, root, opts.Fresh, result); err != nil {
 			if requestedRoot == (NodeID{}) && errors.Is(err, ErrStaleGeneration) {
@@ -199,6 +207,9 @@ func (b *dbusBackend) publishSnapshot(key string, expectedGeneration, expectedOb
 	}
 	if err := b.observationChangesErrorLocked(expectedObservation, root, snapshot, fresh); err != nil {
 		return err
+	}
+	if key == "" {
+		return nil
 	}
 	if b.cache == nil {
 		b.cache = make(map[string]cachedSnapshot)
@@ -1282,12 +1293,13 @@ func cloneSnapshot(in Snapshot) Snapshot {
 }
 
 type snapshotWalker struct {
-	backend        snapshotBackend
-	opts           SnapshotOptions
-	snapshot       Snapshot
-	seen           map[NodeID]struct{}
-	providerErrors int
-	err            error
+	backend              snapshotBackend
+	focusOnly, needsText bool
+	opts                 SnapshotOptions
+	snapshot             Snapshot
+	seen                 map[NodeID]struct{}
+	providerErrors       int
+	err                  error
 }
 
 type snapshotBackend interface {
@@ -1336,7 +1348,16 @@ func (w *snapshotWalker) walkNode(ctx context.Context, id, parent NodeID, depth 
 	if w.opts.Fresh {
 		if backend, ok := w.backend.(*dbusBackend); ok {
 			pending.options, pending.depth = &w.opts, depth
-			node, err = backend.readNodeWithCache(ctx, id, parent, w.opts.MaxTextBytes, w.opts.AllowSensitive, false, pending)
+			if w.focusOnly && depth > 0 {
+				node, err = backend.readFocusCandidate(ctx, id, parent, w.needsText)
+				if err != nil {
+					w.err = err
+					return Node{}, err
+				}
+			}
+			if !w.focusOnly || depth == 0 || node.Focused || contains(node.Interfaces, textIface) {
+				node, err = backend.readNodeWithCache(ctx, id, parent, w.opts.MaxTextBytes, w.opts.AllowSensitive, false, pending)
+			}
 		} else if fresh, ok := w.backend.(freshSnapshotBackend); ok {
 			node, err = fresh.readNodeFresh(ctx, id, parent, w.opts.MaxTextBytes, w.opts.AllowSensitive)
 		} else {
@@ -1401,8 +1422,14 @@ func (w *snapshotWalker) snapshotChildren(ctx context.Context, id NodeID, pendin
 	return w.backend.children(ctx, id)
 }
 
-func (w *snapshotWalker) canPrefetchSibling(depth, index, count int) bool {
-	return w.opts.Fresh && depth < w.opts.MaxDepth && w.opts.MaxNodes-len(w.snapshot.Nodes) >= 2 && index+1 < count
+func (w *snapshotWalker) prepareSiblingRead(next *snapshotChildrenRead, depth, index int, children []objectRef) {
+	if !w.opts.Fresh || w.focusOnly || depth >= w.opts.MaxDepth || w.opts.MaxNodes-len(w.snapshot.Nodes) < 2 || index+1 >= len(children) {
+		return
+	}
+	if following := children[index+1]; following != children[index] {
+		next.next = following
+		next.seen = w.seen
+	}
 }
 
 func (w *snapshotWalker) walkChildren(ctx context.Context, node *Node, id NodeID, depth int, pending *dbus.Call) error {
@@ -1436,13 +1463,7 @@ func (w *snapshotWalker) walkChildren(ctx context.Context, node *Node, id NodeID
 		if childID == prefetched.id {
 			next.metadata = prefetched.reads
 		}
-		if w.canPrefetchSibling(depth, i, len(children)) {
-			following := children[i+1]
-			if following != childRef {
-				next.next = following
-				next.seen = w.seen
-			}
-		}
+		w.prepareSiblingRead(&next, depth, i, children)
 		child, childErr := w.walkNode(ctx, childID, id, depth+1, &next)
 		prefetched = next.following
 		if childErr != nil {

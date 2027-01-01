@@ -185,6 +185,37 @@ var nodeMetadataFields = [...]string{
 
 type nodeMetadataReads [len(nodeMetadataFields)]*dbus.Call
 
+// Keep the full child topology for focus discovery, including descendants
+// of unfocused containers. Only a definite nonmatch can omit other fields.
+func (b *dbusBackend) readFocusCandidate(ctx context.Context, id, parent NodeID, needsText bool) (Node, error) {
+	obj, err := b.object(id)
+	if err != nil {
+		return Node{}, err
+	}
+	count := obj.GoWithContext(ctx, propertiesIface+".Get", 0, nil, accessibleIface, "ChildCount")
+	state := obj.GoWithContext(ctx, accessibleIface+".GetState", 0, nil)
+	var interfaces *dbus.Call
+	if needsText {
+		interfaces = obj.GoWithContext(ctx, accessibleIface+".GetInterfaces", 0, nil)
+	}
+	var children int32
+	var words []uint32
+	if err := storeNodeMetadataCall(<-count.Done, nodeChildCountIndex, &children); err != nil {
+		return Node{}, fmt.Errorf("%w: ChildCount: %w", ErrIncompleteSnapshot, err)
+	}
+	if err := storeNodeMetadataCall(<-state.Done, nodeStateIndex, &words); err != nil {
+		return Node{}, fmt.Errorf("%w: GetState: %w", ErrIncompleteSnapshot, err)
+	}
+	node := Node{ID: id, Parent: parent, ChildCount: int(children)}
+	b.applyStates(words, &node)
+	if interfaces != nil {
+		if err := storeNodeMetadataCall(<-interfaces.Done, nodeInterfacesIndex, &node.Interfaces); err != nil {
+			return Node{}, fmt.Errorf("%w: GetInterfaces: %w", ErrIncompleteSnapshot, err)
+		}
+	}
+	return node, b.validateHandle(id)
+}
+
 func (b *dbusBackend) beginNodeMetadata(ctx context.Context, id NodeID) (nodeMetadataReads, error) {
 	// These metadata reads are independent. Role and interface information
 	// must be collected before deciding whether to request node content.
@@ -257,7 +288,13 @@ func storeNodeMetadataCall(call *dbus.Call, index int, out any) error {
 		if err := storeNodeCall(call, &value); err != nil {
 			return err
 		}
-		return decodeNodeProperty(value, accessibleIface, nodeMetadataFields[index], out)
+		if err := decodeNodeProperty(value, accessibleIface, nodeMetadataFields[index], out); err != nil {
+			return err
+		}
+		if count, ok := out.(*int32); index == nodeChildCountIndex && ok && *count < 0 {
+			return fmt.Errorf("%w: negative child count", ErrIncompleteSnapshot)
+		}
+		return nil
 	}
 	if err := storeNodeCall(call, out); err != nil {
 		return err
