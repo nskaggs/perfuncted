@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/accessibility"
 	"github.com/nskaggs/perfuncted/v2/clipboard"
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
@@ -1898,6 +1899,62 @@ type chooserObservingInput struct {
 	after func(string)
 }
 
+type chooserLocationActivation struct {
+	cliAutomationFake
+	node      accessibility.Node
+	activated accessibility.NodeID
+}
+
+func (f *chooserLocationActivation) Snapshot(_ context.Context, id accessibility.NodeID, _ accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
+	if id != f.node.ID {
+		return accessibility.Snapshot{}, accessibility.ErrNotFound
+	}
+	return accessibility.Snapshot{Root: f.node}, nil
+}
+
+func (f *chooserLocationActivation) InvokeActionByName(_ context.Context, id accessibility.NodeID, action string) (accessibility.Action, error) {
+	if action != "activate" {
+		return accessibility.Action{}, accessibility.ErrNotFound
+	}
+	f.activated = id
+	return accessibility.Action{Name: action}, nil
+}
+
+func TestGTKFileChooserActivatesOnlyTheVerifiedLocation(t *testing.T) {
+	path := "/owned/正しい 🛸.txt"
+	id := accessibility.NodeID{BusName: ":1.25", ObjectPath: "/original_entry", Generation: 1, Incarnation: 1}
+	for _, tc := range []struct {
+		name    string
+		text    string
+		focused bool
+	}{
+		{"verified location", path, true},
+		{"focus moved to a decoy while chooser remains active", path, false},
+		{"location changed after fill", path + ".old", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &chooserLocationActivation{node: accessibility.Node{ID: id, Text: tc.text}}
+			if tc.focused {
+				backend.node.States = []string{"focused"}
+			}
+			info := window.Info{NativeID: "chooser", Active: true, PID: 10}
+			input := &pftest.Inputter{}
+			manager := &pftest.Manager{Lists: [][]window.Info{{info}}}
+			session := perfuncted.NewSessionForTesting(nil, input, manager, nil, nil, backend)
+			defer session.Close()
+			target, err := findWindowByStableID(t.Context(), session.Windows(), "chooser")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = activateGTKChooserLocation(t.Context(), session.Accessibility().WithContext(t.Context()), target, id, path)
+			valid := tc.focused && tc.text == path
+			if valid != (err == nil) || valid != (backend.activated == id) || len(input.Calls) != 0 {
+				t.Fatalf("activation = %v, keyboard = %v, error = %v", backend.activated, input.Calls, err)
+			}
+		})
+	}
+}
+
 func (i *chooserObservingInput) Type(ctx context.Context, s string) error {
 	err := i.Inputter.Type(ctx, s)
 	if err == nil && i.after != nil {
@@ -1961,7 +2018,12 @@ func TestGuardedFileChooserDoesNotDispatchToAnotherWindow(t *testing.T) {
 				}
 			}
 			opener := func(context.Context) (*perfuncted.Session, error) { return pftest.New(nil, in, mgr, clipboard), nil }
-			cmd := inputCmd(opener, nil, nil, nil, opener)
+			cmd := newRootCmd(func(cfg *cliConfig) sessionOpener {
+				if slices.Contains(cfg.required, perfuncted.CapabilityAccessibility) || slices.Contains(cfg.optional, perfuncted.CapabilityAccessibility) {
+					t.Fatal("ordinary file chooser opened accessibility at startup")
+				}
+				return opener
+			})
 			args := []string{"input", "select-file", "--id", "chooser", file}
 			first := "type:{ctrl+l}"
 			if tc.focusedField {

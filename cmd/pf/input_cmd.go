@@ -18,12 +18,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/accessibility"
 	"github.com/nskaggs/perfuncted/v2/clipboard"
 	"github.com/nskaggs/perfuncted/v2/input"
 	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/internal/sessioninput"
+	"github.com/nskaggs/perfuncted/v2/internal/sessionwindow"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
@@ -1762,7 +1764,11 @@ func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfun
 	text := prefix + path
 	if !virtualKeyboard && !portalKeyboard {
 		if err := in.PreflightLiteral(text); err != nil {
-			return fmt.Errorf("check file chooser path before typing: %w", err)
+			preflightErr := fmt.Errorf("check file chooser path before typing: %w", err)
+			if errors.Is(err, input.ErrNotSupported) && pf.Capability(perfuncted.CapabilityInput).Backend == "*input.GnomeNativeBackend" {
+				return fillGTKChooserLocation(ctx, pf, target, path, focusedField, sendKeys, preflightErr)
+			}
+			return preflightErr
 		}
 	}
 	if err := prepareTypedChooserField(ctx, target, focusedField, sendKeys); err != nil {
@@ -1778,6 +1784,11 @@ func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfun
 			return fmt.Errorf("check file chooser path before typing: %w", err)
 		}
 	}
+	return typePreparedChooserPath(ctx, in, target, text, len(prefix), confirm, virtualKeyboard, sendKeys)
+}
+
+//nolint:contextcheck // The input bundle is already bound to the chooser context.
+func typePreparedChooserPath(ctx context.Context, in perfuncted.InputBundle, target *perfuncted.Window, text string, prefixLength int, confirm, virtualKeyboard bool, sendKeys func(string) error) error {
 	var err error
 	if virtualKeyboard {
 		err = in.WithTimeout(30 * time.Second).Type(text)
@@ -1790,10 +1801,107 @@ func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfun
 	if err := checkChooserFocus(ctx, target); err != nil {
 		return err
 	}
-	if err := sendKeys("{home}" + strings.Repeat("{delete}", len(prefix))); err != nil {
+	if err := sendKeys("{home}" + strings.Repeat("{delete}", prefixLength)); err != nil {
 		return err
 	}
 	return finishChooser(ctx, target, confirm, sendKeys)
+}
+
+//nolint:contextcheck // The accessibility bundle and locator are bound to the chooser context.
+func fillGTKChooserLocation(ctx context.Context, pf *perfuncted.Session, target *perfuncted.Window, path string, focusedField bool, sendKeys func(string) error, preflightErr error) error {
+	startup, cancel := context.WithTimeout(ctx, 2*time.Second)
+	semantic, err := perfuncted.Open(perfuncted.WithStartupContext(startup), perfuncted.WithTarget(perfuncted.EnvironmentTarget(pf.Env())), perfuncted.Require(perfuncted.CapabilityAccessibility, perfuncted.CapabilityWindows))
+	cancel()
+	if err != nil {
+		return errors.Join(preflightErr, err)
+	}
+	defer semantic.Close()
+	chooser, err := findWindowByStableID(ctx, semantic.Windows(), target.ID().String())
+	if err != nil || !sessionwindow.SameIdentity(chooser.CachedInfo(), target.CachedInfo()) {
+		return preflightErr
+	}
+	return fillVerifiedGTKChooserLocation(ctx, semantic.Accessibility(), target, chooser, path, focusedField, sendKeys, preflightErr)
+}
+
+//nolint:contextcheck // The accessibility bundle and locator are bound to the chooser context.
+func fillVerifiedGTKChooserLocation(ctx context.Context, a11y perfuncted.AccessibilityBundle, target, chooser *perfuncted.Window, path string, focusedField bool, sendKeys func(string) error, preflightErr error) error {
+	a11y = a11y.WithContext(ctx).WithTimeout(2 * time.Second)
+	scope, err := a11y.WindowRootFresh(chooser.ID().String())
+	if err != nil {
+		return preflightErr
+	}
+	tree, err := a11y.Snapshot(scope.Root, accessibility.SnapshotOptions{MaxNodes: 1, Fresh: true})
+	if err != nil || tree.Root.Role != "file-chooser" || tree.Root.Attributes["toolkit"] != "gtk" {
+		return preflightErr
+	}
+
+	focused, err := a11y.Focused(accessibility.SnapshotOptions{Fresh: true})
+	if err != nil {
+		return errors.Join(preflightErr, err)
+	}
+	placeholder := gtkChooserLocationPlaceholder(focused)
+	if !focusedField && placeholder == "" {
+		if keyErr := sendKeys("{ctrl+l}"); keyErr != nil {
+			return keyErr
+		}
+		if focusErr := settledChooserFocus(ctx, target, chooserSettleDelay); focusErr != nil {
+			return focusErr
+		}
+		focused, err = a11y.Focused(accessibility.SnapshotOptions{Fresh: true})
+		if err != nil {
+			return errors.Join(preflightErr, err)
+		}
+		placeholder = gtkChooserLocationPlaceholder(focused)
+	}
+	if placeholder == "" {
+		return preflightErr
+	}
+	// The GtkFileChooserEntry advertises a placeholder. The GtkSearchEntry
+	// in the chooser does not. Match the observed value without translating it.
+	location := accessibility.Selector{
+		RoleExact:  "text",
+		States:     []string{"editable", "enabled", "focused", "showing", "single-line", "visible"},
+		Attributes: map[string]string{"toolkit": "gtk", "placeholder-text": placeholder},
+		Ancestors:  []accessibility.AncestorSelector{{Role: "file-chooser"}},
+	}
+	if focusErr := checkChooserFocus(ctx, target); focusErr != nil {
+		return focusErr
+	}
+	field := chooser.WithContext(ctx).WithTimeout(2 * time.Second).Locator(location)
+	receipt, _, err := field.FillVerified(path)
+	if err != nil {
+		return errors.Join(preflightErr, fmt.Errorf("fill file chooser location: %w", err))
+	}
+	if activateErr := activateGTKChooserLocation(ctx, a11y, target, receipt.Node.ID, path); activateErr != nil {
+		return activateErr
+	}
+	return waitWindowGone(ctx, target, 10*time.Second, 75*time.Millisecond)
+}
+
+//nolint:contextcheck // The accessibility bundle is already bound to the chooser context.
+func activateGTKChooserLocation(ctx context.Context, a11y perfuncted.AccessibilityBundle, target *perfuncted.Window, id accessibility.NodeID, path string) error {
+	tree, err := a11y.Snapshot(id, accessibility.SnapshotOptions{Fresh: true, MaxNodes: 1, MaxTextBytes: len(path)})
+	if err != nil {
+		return err
+	}
+	current := tree.Root
+	if current.ID != id || !slices.Contains(current.States, "focused") || current.TextTruncated || current.Text != path {
+		return errors.New("file chooser location changed before activation")
+	}
+	if focusErr := checkChooserFocus(ctx, target); focusErr != nil {
+		return focusErr
+	}
+	// Activate the verified entry itself. A global Return could accept a
+	// different file if focus moved inside the chooser.
+	_, err = a11y.InvokeActionByName(id, "activate")
+	return err
+}
+
+func gtkChooserLocationPlaceholder(node accessibility.Node) string {
+	if node.Role == "text" && node.Attributes["toolkit"] == "gtk" && slices.Contains(node.States, "editable") {
+		return node.Attributes["placeholder-text"]
+	}
+	return ""
 }
 
 func prepareTypedChooserField(ctx context.Context, target *perfuncted.Window, focusedField bool, sendKeys func(string) error) error {
