@@ -587,12 +587,31 @@ func prepareLaunchWindow(ctx context.Context, target *perfuncted.Window, opts wi
 		}
 	}
 	if opts.activate {
+		return activateLaunchWindow(ctx, target, opts, checkLauncher)
+	}
+	return observeLaunchWindow(ctx, target, opts, checkLauncher)
+}
+
+func activateLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions, checkLauncher func() error) (window.Info, error) {
+	if err := checkLauncher(); err != nil {
+		return window.Info{}, err
+	}
+	// Confirm focus after discovery. If the window is already active and
+	// its geometry was left alone, there is no mutation to wait for.
+	if !opts.size && !opts.position && target.CachedInfo().Active {
+		info, err := target.WithContext(ctx).Info() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+		if err != nil {
+			return info, err
+		}
 		if err := checkLauncher(); err != nil {
-			return window.Info{}, err
+			return info, err
 		}
-		if err := target.WithContext(ctx).Activate(); err != nil { //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
-			return window.Info{}, err
+		if info.Active {
+			return info, ctx.Err()
 		}
+	}
+	if err := target.WithContext(ctx).Activate(); err != nil { //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+		return window.Info{}, err
 	}
 	return observeLaunchWindow(ctx, target, opts, checkLauncher)
 }

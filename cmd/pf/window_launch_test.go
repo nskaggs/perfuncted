@@ -968,6 +968,32 @@ func TestWindowLaunchDiscoveryOnlyInfoReads(t *testing.T) {
 	}
 }
 
+func TestWindowLaunchActivationChecksCurrentFocus(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		activeAfterQuery bool
+		wantActivation   []string
+	}{
+		{name: "already focused", activeAfterQuery: true},
+		{name: "focus changed", wantActivation: []string{"activate:editor"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := &launchTestManager{windows: []window.Info{{NativeID: "editor", PID: 123, Active: true}}}
+			session := pftest.New(nil, nil, manager, nil)
+			defer session.Close()
+			windows, err := session.Windows().List()
+			if err != nil || len(windows) != 1 {
+				t.Fatalf("fixture windows=%v err=%v", windows, err)
+			}
+			manager.windows[0].Active = tc.activeAfterQuery
+			info, err := prepareLaunchWindow(t.Context(), windows[0], windowLaunchOptions{activate: true}, func() error { return nil })
+			if err != nil || !info.Active || !slices.Equal(manager.calls, tc.wantActivation) {
+				t.Fatalf("info=%+v calls=%v err=%v", info, manager.calls, err)
+			}
+		})
+	}
+}
+
 func TestWindowLaunchSizeOnlyDoesNotRestabilize(t *testing.T) {
 	manager := &launchTestManager{}
 	session := pftest.New(nil, nil, manager, nil)
