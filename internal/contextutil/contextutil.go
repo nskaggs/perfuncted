@@ -288,6 +288,21 @@ func WithKeyboardDispatchGuard(ctx context.Context, guard func(context.Context) 
 	return context.WithValue(ctx, keyboardDispatchGuardKey{}, guard)
 }
 
+type portalNeutralKeyboardKey struct{}
+
+// WithPortalNeutralKeyboard requires neutral modifiers before EIS key dispatch.
+// Only the first field shortcut can allow a connection with no observation yet.
+func WithPortalNeutralKeyboard(ctx context.Context, allowUnobserved bool) context.Context {
+	return context.WithValue(ctx, portalNeutralKeyboardKey{}, allowUnobserved)
+}
+
+// PortalNeutralKeyboard reports whether a portal key operation requires neutral
+// modifiers and whether its caller permits the first unobserved shortcut.
+func PortalNeutralKeyboard(ctx context.Context) (required, allowUnobserved bool) {
+	allowUnobserved, required = ctx.Value(portalNeutralKeyboardKey{}).(bool)
+	return required, allowUnobserved
+}
+
 type windowCorrelationVerifierKey struct{}
 
 // WithWindowCorrelationVerifier allows a fresh AT-SPI focus tie to be checked

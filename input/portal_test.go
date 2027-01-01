@@ -132,8 +132,9 @@ func TestRemoteDesktopAdvertisesOnlyActuallyBoundEISCapabilities(t *testing.T) {
 	}{
 		{"keyboard object unavailable", func(s *eiSender) { s.keyboard = 0 }, []string{"keyboard"}},
 		{"keyboard device unavailable", func(s *eiSender) { s.keyboardDev = 0 }, []string{"keyboard"}},
-		{"text object unavailable", func(s *eiSender) { s.text = 0 }, []string{"type-literal"}},
-		{"text device unavailable", func(s *eiSender) { s.textDev = 0 }, []string{"type-literal"}},
+		{"text object and layout unavailable", func(s *eiSender) { s.text = 0; s.layout = nil }, []string{"type-literal"}},
+		{"text device and keyboard unavailable", func(s *eiSender) { s.textDev = 0; s.keyboardDev = 0 }, []string{"keyboard", "type-literal"}},
+		{"layout keyboard only", func(s *eiSender) { s.text = 0; s.textDev = 0 }, nil},
 		{"button object unavailable", func(s *eiSender) { s.button = 0 }, []string{"click", "drag"}},
 		{"button device unavailable", func(s *eiSender) { s.buttonDev = 0 }, []string{"click", "drag"}},
 		{"pointer object unavailable", func(s *eiSender) { s.pointers[0].pointer = 0 }, []string{"pointer", "click", "drag", "pointer-coordinate-space"}},

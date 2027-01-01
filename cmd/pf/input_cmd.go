@@ -1731,8 +1731,15 @@ func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfun
 		return errors.New("file chooser cannot type a path containing control characters")
 	}
 	in := pf.Input().WithContext(ctx)
+	portalKeyboard := pf.Capability(perfuncted.CapabilityInput).Backend == "*input.RemoteDesktopBackend"
+	firstShortcut := true
 	sendKeys := func(keys string) error {
-		return target.WithContext(ctx).DoActive(perfuncted.SendKeys(keys))
+		keyCtx := ctx
+		if portalKeyboard {
+			keyCtx = contextutil.WithPortalNeutralKeyboard(ctx, firstShortcut)
+			firstShortcut = false
+		}
+		return target.WithContext(keyCtx).DoActive(perfuncted.SendKeys(keys))
 	}
 	if err := checkChooserFocus(ctx, target); err != nil {
 		return err
@@ -1753,7 +1760,7 @@ func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfun
 	}
 	prefix += "/"
 	text := prefix + path
-	if !virtualKeyboard {
+	if !virtualKeyboard && !portalKeyboard {
 		if err := in.PreflightLiteral(text); err != nil {
 			return fmt.Errorf("check file chooser path before typing: %w", err)
 		}
@@ -1763,6 +1770,13 @@ func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfun
 	}
 	if err := checkChooserFocus(ctx, target); err != nil {
 		return err
+	}
+	// KWin can report its keyboard state for the first time when the
+	// field shortcut changes modifiers. Check the path before typing it.
+	if portalKeyboard {
+		if err := in.PreflightLiteral(text); err != nil {
+			return fmt.Errorf("check file chooser path before typing: %w", err)
+		}
 	}
 	var err error
 	if virtualKeyboard {
@@ -1807,6 +1821,7 @@ func selectFileGuarded(ctx context.Context, pf *perfuncted.Session, target *perf
 	if err != nil && !wasUnset {
 		backend := pf.Capability(perfuncted.CapabilityInput).Backend
 		canType := backend == "*input.GnomeNativeBackend" ||
+			backend == "*input.RemoteDesktopBackend" ||
 			(backend == "*input.XTestBackend" && pf.WaylandDisplay() == "")
 		if ctx.Err() == nil && canType {
 			return typeChooserPath(ctx, pf, target, path, confirm, focusedField, false)

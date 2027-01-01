@@ -262,6 +262,9 @@ func isolated(t *testing.T) {
 			wait(t, mode.title+" selected filename", func() bool { return slices.Contains(strings.Split(read(log), "\n"), path) })
 		}
 	}
+	if desktop == "KDE" {
+		t.Run("imageClipboard", func(t *testing.T) { certifyKDEImageClipboard(t, pf, display) })
+	}
 	a := launch(t, target, "100", "33cc66")
 	b := launch(t, decoy, "640", "cc3366")
 	if desktop == "GNOME" || desktop == "KDE" {
@@ -488,7 +491,7 @@ func setKDELayout(t *testing.T, index string) {
 	})
 }
 
-func certifyGnomeImageClipboard(t *testing.T, pf, receiverLog string) {
+func imageClipboardFixture(t *testing.T) func() {
 	t.Helper()
 	for _, tool := range []string{"wl-copy", "wl-paste"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -500,7 +503,7 @@ func certifyGnomeImageClipboard(t *testing.T, pf, receiverLog string) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	owner := exec.CommandContext(ctx, "wl-copy", "--foreground", "--type", "image/png")
 	owner.Stdin = bytes.NewReader(original.Bytes())
 	var stderr bytes.Buffer
@@ -508,13 +511,13 @@ func certifyGnomeImageClipboard(t *testing.T, pf, receiverLog string) {
 	if err := owner.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		cancel()
 		_ = owner.Wait()
 		if t.Failed() {
 			t.Logf("image selection owner: %s", stderr.String())
 		}
-	}()
+	})
 	readImage := func() ([]byte, error) {
 		return exec.CommandContext(ctx, "wl-paste", "--type", "image/png").Output()
 	}
@@ -522,6 +525,17 @@ func certifyGnomeImageClipboard(t *testing.T, pf, receiverLog string) {
 		image, err := readImage()
 		return err == nil && bytes.Equal(image, original.Bytes())
 	})
+	return func() {
+		t.Helper()
+		if image, err := readImage(); err != nil || !bytes.Equal(image, original.Bytes()) {
+			t.Fatalf("image selection changed during file selection: %v", err)
+		}
+	}
+}
+
+func certifyGnomeImageClipboard(t *testing.T, pf, receiverLog string) {
+	t.Helper()
+	checkClipboard := imageClipboardFixture(t)
 	reject(t, pf, "Could not read selection as text", "clipboard", "get")
 	path := filepath.Join(t.TempDir(), "report 🛸.txt")
 	if err := os.WriteFile(path, nil, 0600); err != nil {
@@ -532,9 +546,7 @@ func certifyGnomeImageClipboard(t *testing.T, pf, receiverLog string) {
 	if got := len(keys.FindAllString(read(receiverLog), -1)); got != before {
 		t.Fatalf("unsupported filename sent %d keys", got-before)
 	}
-	if image, err := readImage(); err != nil || !bytes.Equal(image, original.Bytes()) {
-		t.Fatalf("image selection changed after rejected file selection: %v", err)
-	}
+	checkClipboard()
 
 	picker, err := exec.LookPath("kdialog")
 	if err != nil {
@@ -553,9 +565,59 @@ func certifyGnomeImageClipboard(t *testing.T, pf, receiverLog string) {
 	run(t, pf, "window", "wait", "title~="+title, "--active")
 	run(t, pf, "input", "select-file", "--active", path)
 	wait(t, "exact filename selected", func() bool { return slices.Contains(strings.Split(read(log), "\n"), path) })
-	if image, err := readImage(); err != nil || !bytes.Equal(image, original.Bytes()) {
-		t.Fatalf("image selection changed after successful file selection: %v", err)
+	checkClipboard()
+}
+
+func certifyKDEImageClipboard(t *testing.T, pf, display string) {
+	t.Helper()
+	picker, err := exec.LookPath("kdialog")
+	if err != nil {
+		t.Skip("kdialog unavailable")
 	}
+	checkClipboard := imageClipboardFixture(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "Straße € {a} %20.txt")
+	for _, file := range []string{path, path + ".old"} {
+		if err := os.WriteFile(file, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const title = "PFChooserKDEImage"
+	openPicker := func() string {
+		t.Helper()
+		log := start(t, "env", "WAYLAND_DEBUG=client", picker, "--title", title, "--getopenfilename", dir+"/")
+		run(t, pf, "window", "wait", "title~="+title, "--active")
+		return log
+	}
+	log := openPicker()
+	out, err := portalInput(t, pf, display, true, "", "input", "select-file", "--active", path)
+	if err != nil {
+		t.Fatalf("select file: %v: %s", err, out)
+	}
+	wait(t, "exact KDE filename selected", func() bool {
+		return slices.Contains(strings.Split(read(log), "\n"), path)
+	})
+	checkClipboard()
+
+	log = openPicker()
+	pressCapsLock := func() { run(t, "env", "DISPLAY="+display, "xdotool", "key", "Caps_Lock") }
+	pressCapsLock()
+	defer pressCapsLock()
+	lockedModifiers := regexp.MustCompile(`wl_keyboard[#@]\d+\.modifiers\(\d+, 0, 0, [1-9]\d*, 0\)`)
+	wait(t, "Caps Lock on the KDE picker keyboard", func() bool { return lockedModifiers.MatchString(read(log)) })
+	before := strings.Count(read(log), ", 30, 1)")
+	out, err = portalInput(t, pf, display, true, "", "input", "select-file", "--active", path)
+	if err == nil || !strings.Contains(out, "operation unsupported") && !strings.Contains(out, "no held or locked modifiers") {
+		t.Fatalf("locked keyboard did not reject file selection: %v: %s", err, out)
+	}
+	if strings.Count(read(log), ", 30, 1)") != before {
+		t.Fatal("locked keyboard received the second field shortcut")
+	}
+	if got := strings.TrimSpace(run(t, pf, "window", "active")); got != title || strings.Contains(read(log), path) {
+		t.Fatalf("rejected file selection changed the active picker: %q", got)
+	}
+	checkClipboard()
+	run(t, pf, "window", "close", "--window", title, "--verify")
 }
 
 func certifyNativeCaptureMapping(t *testing.T, pf, desktop string) {

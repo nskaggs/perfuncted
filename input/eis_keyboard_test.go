@@ -62,6 +62,7 @@ func TestRemoteDesktopReleaseUsesOriginalCodeAfterGroupChange(t *testing.T) {
 	german := map[uint32]eiKeyStroke{'y': {code: uinput.KeyZ}, 'z': {code: uinput.KeyY}}
 	kb.groups = append(kb.groups, german)
 	b.sender.layout = kb
+	b.sender.modifiers.Store(&eiKeyboardModifiers{group: 0})
 	ctx := t.Context()
 	frame := func(wantCode, wantState uint32) {
 		t.Helper()
@@ -80,7 +81,7 @@ func TestRemoteDesktopReleaseUsesOriginalCodeAfterGroupChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	frame(uinput.KeyY, 1)
-	b.sender.group.Store(1)
+	b.sender.modifiers.Store(&eiKeyboardModifiers{group: 1})
 	if err := b.Type(ctx, "{y up}{y}"); err != nil {
 		t.Fatal(err)
 	}

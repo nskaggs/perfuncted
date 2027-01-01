@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/godbus/dbus/v5"
@@ -444,6 +445,7 @@ type RemoteDesktopBackend struct {
 	closeStarted atomic.Bool
 	revokedState atomic.Pointer[remoteStateError]
 	pendingSync  atomic.Pointer[remoteDesktopSync]
+	literalTrace atomic.Pointer[eiModifierTrace]
 	closeErr     error
 	stopping     bool // writer-owned, set before releasing input and stopping devices
 	heldKeys     map[uint32]bool
@@ -479,7 +481,7 @@ func (b *RemoteDesktopBackend) SupportedOperations() []string {
 	if !keyboard {
 		excluded = append(excluded, "keyboard")
 	}
-	if sender.text == 0 || sender.textDev == 0 {
+	if !sender.hasTextInput() && !sender.hasLayoutKeyboard() {
 		excluded = append(excluded, "type-literal")
 	}
 	if !pointer {
@@ -737,13 +739,17 @@ func (b *RemoteDesktopBackend) watchLifecycle() {
 				return
 			}
 			if message.object == b.sender.keyboard && message.opcode == 3 {
-				group, err := eiKeyboardGroup(message)
+				previous := b.sender.modifiers.Load()
+				state, err := decodeEIKeyboardModifiers(message, previous)
 				if err != nil {
 					_ = b.revoke(err)
 					return
 				}
 				b.sender.client.serial.Store(binary.NativeEndian.Uint32(message.body))
-				b.sender.group.Store(group)
+				b.sender.modifiers.Store(state)
+				if trace := b.literalTrace.Load(); trace != nil && previous != nil && previous.depressed != state.depressed {
+					trace.observe(state.depressed)
+				}
 			}
 			b.completeSync(message)
 		case <-b.sender.client.done:
@@ -886,7 +892,13 @@ func (b *RemoteDesktopBackend) Type(ctx context.Context, value string) error {
 }
 
 func (b *RemoteDesktopBackend) sendKeyActions(ctx context.Context, actions []keySend) error {
+	neutral, allowUnobserved := contextutil.PortalNeutralKeyboard(ctx)
 	return b.submit(ctx, func() error { //nolint:contextcheck // Revocation owns independent teardown.
+		if neutral {
+			if err := b.waitSync(ctx); err != nil {
+				return contextutil.InputNotDispatched(ctx, err)
+			}
+		}
 		group := b.currentKeyboardGroup(ctx, actions)
 		plans, err := b.planKeyActions(actions, group)
 		if err != nil {
@@ -894,6 +906,9 @@ func (b *RemoteDesktopBackend) sendKeyActions(ctx context.Context, actions []key
 		}
 		if err := contextutil.CheckKeyboardDispatch(ctx); err != nil {
 			return err
+		}
+		if neutral && !b.keyboardNeutral(allowUnobserved) {
+			return contextutil.InputNotDispatched(ctx, errEISModifiersActive)
 		}
 		for i, action := range actions {
 			if err := ctx.Err(); err != nil {
@@ -910,7 +925,7 @@ func (b *RemoteDesktopBackend) sendKeyActions(ctx context.Context, actions []key
 				continue
 			}
 			plan := plans[i]
-			if observed := b.sender.group.Load(); (!action.up && plan.id&physicalKeyIdentityBit == 0 || len(plan.mods) != 0) && observed != eiUnknownGroup && observed != group {
+			if observed := b.sender.keyboardGroup(); (!action.up && plan.id&physicalKeyIdentityBit == 0 || len(plan.mods) != 0) && observed != eiUnknownGroup && observed != group {
 				return errors.New("input/remote-desktop: active keyboard layout changed during key sequence")
 			}
 			if err := b.typeAction(action, plan); err != nil { //nolint:contextcheck // Transport failure revokes independently.
@@ -919,6 +934,13 @@ func (b *RemoteDesktopBackend) sendKeyActions(ctx context.Context, actions []key
 		}
 		return nil
 	})
+}
+
+var errEISModifiersActive = unsupportedError("remote-desktop", "layout typing requires known keyboard state with no held or locked modifiers")
+
+func (b *RemoteDesktopBackend) keyboardNeutral(allowUnobserved bool) bool {
+	state := b.sender.modifiers.Load()
+	return len(b.heldKeys) == 0 && (state.neutral() || state == nil && allowUnobserved)
 }
 
 type eiKeyAction struct {
@@ -1136,7 +1158,7 @@ func (b *RemoteDesktopBackend) typeAction(action keySend, plan eiKeyAction) erro
 	return nil
 }
 
-// PreflightLiteral verifies that the authorized EIS sender can encode the text.
+// PreflightLiteral checks text input on the authorized EIS connection.
 func (b *RemoteDesktopBackend) PreflightLiteral(ctx context.Context, value string) error {
 	if err := contextutil.Default(ctx).Err(); err != nil {
 		return err
@@ -1144,11 +1166,14 @@ func (b *RemoteDesktopBackend) PreflightLiteral(ctx context.Context, value strin
 	if err := b.stateError(); err != nil {
 		return err
 	}
+	if value != "" && !b.sender.hasTextInput() && b.sender.hasLayoutKeyboard() {
+		return b.layoutLiteral(contextutil.Default(ctx), value, false)
+	}
 	_, err := eiTextFrames(b.sender, value)
 	return err
 }
 
-// TypeLiteral sends unparsed UTF-8 text through the authorized EIS text interface.
+// TypeLiteral sends unparsed UTF-8 using the authorized EIS text or keyboard device.
 func (b *RemoteDesktopBackend) TypeLiteral(ctx context.Context, value string) error {
 	if ctx == nil {
 		return errors.New("input/remote-desktop: nil operation context")
@@ -1158,6 +1183,9 @@ func (b *RemoteDesktopBackend) TypeLiteral(ctx context.Context, value string) er
 	}
 	if err := b.stateError(); err != nil {
 		return err
+	}
+	if value != "" && !b.sender.hasTextInput() && b.sender.hasLayoutKeyboard() {
+		return b.layoutLiteral(ctx, value, true)
 	}
 	frames, err := eiTextFrames(b.sender, value)
 	if err != nil {
@@ -1172,6 +1200,110 @@ func (b *RemoteDesktopBackend) TypeLiteral(ctx context.Context, value string) er
 		}
 		return b.write(frames...) //nolint:contextcheck // a failed send revokes the portal session outside the operation context.
 	})
+}
+
+func (s *eiSender) hasTextInput() bool {
+	return s.text != 0 && s.textDev != 0
+}
+
+func (s *eiSender) hasLayoutKeyboard() bool {
+	return s.keyboard != 0 && s.keyboardDev != 0 && s.layout != nil
+}
+
+// Older KWin sends the first modifiers event after a shortcut changes the
+// keyboard state. Only type when the connection has observed a neutral state.
+func (b *RemoteDesktopBackend) layoutLiteral(ctx context.Context, value string, dispatch bool) error {
+	if len(value) > 4096 || !utf8.ValidString(value) {
+		return contextutil.InputNotDispatched(ctx, unsupportedError("remote-desktop", "layout typing requires valid UTF-8 of at most 4096 bytes"))
+	}
+	return b.submit(ctx, func() error {
+		if err := b.waitSync(ctx); err != nil {
+			return contextutil.InputNotDispatched(ctx, err)
+		}
+		state := b.sender.modifiers.Load()
+		if !state.neutral() || len(b.heldKeys) != 0 {
+			return contextutil.InputNotDispatched(ctx, errEISModifiersActive)
+		}
+		strokes, err := b.layoutLiteralStrokes(ctx, value, state.group)
+		if err != nil {
+			return contextutil.InputNotDispatched(ctx, err)
+		}
+		if !dispatch {
+			return nil
+		}
+		return b.sendLayoutLiteral(ctx, state, strokes)
+	})
+}
+
+func (b *RemoteDesktopBackend) sendLayoutLiteral(ctx context.Context, state *eiKeyboardModifiers, strokes []eiKeyStroke) error {
+	if err := contextutil.CheckKeyboardDispatch(ctx); err != nil {
+		return err
+	}
+	trace := &eiModifierTrace{}
+	for _, stroke := range strokes {
+		trace.expected = stroke.appendModifierTransitions(trace.expected)
+	}
+	b.literalTrace.Store(trace)
+	defer b.literalTrace.Store(nil)
+	if state != b.sender.modifiers.Load() {
+		return contextutil.InputNotDispatched(ctx, errors.New("input/remote-desktop: keyboard state changed before typing"))
+	}
+	for i, stroke := range strokes {
+		if err := ctx.Err(); err != nil {
+			if i == 0 {
+				return contextutil.InputNotDispatched(ctx, err)
+			}
+			return errors.Join(contextutil.ErrInputEffectsPossible, err)
+		}
+		if err := b.typeAction(keySend{}, eiKeyAction{eiKeyStroke: stroke}); err != nil { //nolint:contextcheck // Transport failure revokes the session and tears it down independently.
+			return errors.Join(contextutil.ErrInputEffectsPossible, err)
+		}
+	}
+	if err := b.waitSync(ctx); err != nil {
+		return errors.Join(contextutil.ErrInputEffectsPossible, err)
+	}
+	latest := b.sender.modifiers.Load()
+	if !latest.neutral() || latest.layoutEpoch != state.layoutEpoch || !trace.complete() {
+		return errors.Join(contextutil.ErrInputEffectsPossible, errors.New("input/remote-desktop: keyboard state changed during typing"))
+	}
+	return nil
+}
+
+// EIS reports depressed modifier transitions for both injected and local keys.
+// Compare the ordered transitions to the ones required by the compiled layout.
+type eiModifierTrace struct {
+	expected []uint32
+	seen     atomic.Uint32
+	mismatch atomic.Bool
+}
+
+func (trace *eiModifierTrace) observe(mask uint32) {
+	index := trace.seen.Add(1) - 1
+	if int(index) >= len(trace.expected) || mask != trace.expected[index] {
+		trace.mismatch.Store(true)
+	}
+}
+
+func (trace *eiModifierTrace) complete() bool {
+	return int(trace.seen.Load()) == len(trace.expected) && !trace.mismatch.Load()
+}
+
+func (b *RemoteDesktopBackend) layoutLiteralStrokes(ctx context.Context, value string, group uint32) ([]eiKeyStroke, error) {
+	strokes := make([]eiKeyStroke, 0, len(value))
+	for _, r := range value {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !unicode.IsPrint(r) {
+			return nil, unsupportedError("remote-desktop", "layout typing requires printable characters")
+		}
+		stroke, err := b.sender.resolveKey(string(r), uint32(literalKeysym(r)), group)
+		if err != nil {
+			return nil, err
+		}
+		strokes = append(strokes, stroke)
+	}
+	return strokes, nil
 }
 
 // ValidatePointerTarget checks whether the session authorizes a pointer

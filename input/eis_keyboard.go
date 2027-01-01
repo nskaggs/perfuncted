@@ -35,6 +35,18 @@ func evdevKey(name string) (uint32, bool, error) {
 type eiKeyStroke struct {
 	code uint32
 	mods []uint32
+	mask xkb.ModMask
+}
+
+func (stroke eiKeyStroke) appendModifierTransitions(transitions []uint32) []uint32 {
+	switch stroke.mask {
+	case 0:
+		return transitions
+	case xkb.ModShift | xkb.ModMod5:
+		return append(transitions, uint32(xkb.ModShift), uint32(stroke.mask), uint32(xkb.ModShift), 0)
+	default:
+		return append(transitions, uint32(stroke.mask), 0)
+	}
 }
 
 type eiKeyboardLayout struct {
@@ -81,7 +93,7 @@ func newEIKeyboardLayout(ctx context.Context, raw []byte) *eiKeyboardLayout {
 				if sym == xkb.KeyNoSymbol {
 					continue
 				}
-				entry := eiKeyStroke{code: uint32(code - 8), mods: level.mods}
+				entry := eiKeyStroke{code: uint32(code - 8), mods: level.mods, mask: level.mask}
 				addEIKeySymbol(symbols, uint32(sym), entry)
 				if r := xkb.KeysymToUTF32(sym); r >= ' ' {
 					addEIKeySymbol(symbols, uint32(literalKeysym(r)), entry)
@@ -178,7 +190,7 @@ func (s *eiSender) resolveKey(key string, id, group uint32) (eiKeyStroke, error)
 // the EIS keyboard exists. Its layout query is authoritative for that
 // connection only when the D-Bus owner is the actual EIS socket peer.
 func (b *RemoteDesktopBackend) currentKeyboardGroup(ctx context.Context, actions []keySend) uint32 {
-	group := b.sender.group.Load()
+	group := b.sender.keyboardGroup()
 	if group != eiUnknownGroup || b.sender.layout == nil {
 		return group
 	}

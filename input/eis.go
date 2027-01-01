@@ -415,7 +415,7 @@ type eiDevice struct {
 	done       bool
 	resumed    bool
 	keymap     []byte
-	group      uint32
+	modifiers  *eiKeyboardModifiers
 }
 
 type eiSender struct {
@@ -437,7 +437,7 @@ type eiSender struct {
 	pointers     []eiPointerDevice
 	devices      map[uint64]*eiDevice
 	layout       *eiKeyboardLayout
-	group        atomic.Uint32
+	modifiers    atomic.Pointer[eiKeyboardModifiers]
 }
 
 func setupEISender(ctx context.Context, conn *net.UnixConn) (*eiSender, error) { //nolint:gocyclo // handshake, capability binding, and resumed-device readiness form one bounded protocol state machine.
@@ -616,7 +616,7 @@ seatComplete:
 	}
 	keyboard := sender.devices[sender.keyboardDev]
 	sender.layout = newEIKeyboardLayout(ctx, keyboard.keymap)
-	sender.group.Store(keyboard.group)
+	sender.modifiers.Store(keyboard.modifiers)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -646,7 +646,7 @@ func (s *eiSender) consumeSetupEvent(message eiMessage) error { //nolint:gocyclo
 		if s.isReservedEISObject(id) {
 			return fmt.Errorf("input/eis: invalid device object %d collides with existing protocol identity", id)
 		}
-		s.devices[id] = &eiDevice{id: id, version: version, interfaces: make(map[string]uint64), group: eiUnknownGroup}
+		s.devices[id] = &eiDevice{id: id, version: version, interfaces: make(map[string]uint64)}
 		return nil
 	}
 	device, ok := s.devices[message.object]
@@ -662,12 +662,12 @@ func (s *eiSender) consumeSetupEvent(message eiMessage) error { //nolint:gocyclo
 				}
 				candidate.keymap = message.keymap
 			case 3:
-				group, err := eiKeyboardGroup(message)
+				state, err := decodeEIKeyboardModifiers(message, candidate.modifiers)
 				if err != nil {
 					return err
 				}
 				s.client.serial.Store(binary.NativeEndian.Uint32(message.body))
-				candidate.group = group
+				candidate.modifiers = state
 			}
 			break
 		}
@@ -748,11 +748,40 @@ func (s *eiSender) consumeSetupEvent(message eiMessage) error { //nolint:gocyclo
 	return nil
 }
 
-func eiKeyboardGroup(message eiMessage) (uint32, error) {
-	if len(message.body) != 20 {
-		return 0, errors.New("input/eis: malformed keyboard modifiers event")
+type eiKeyboardModifiers struct {
+	depressed, locked, latched uint32
+	group                      uint32
+	layoutEpoch                uint64
+}
+
+func (state *eiKeyboardModifiers) neutral() bool {
+	return state != nil && state.depressed|state.locked|state.latched == 0
+}
+
+func (s *eiSender) keyboardGroup() uint32 {
+	if state := s.modifiers.Load(); state != nil {
+		return state.group
 	}
-	return binary.NativeEndian.Uint32(message.body[16:]), nil
+	return eiUnknownGroup
+}
+
+func decodeEIKeyboardModifiers(message eiMessage, previous *eiKeyboardModifiers) (*eiKeyboardModifiers, error) {
+	if len(message.body) != 20 {
+		return nil, errors.New("input/eis: malformed keyboard modifiers event")
+	}
+	state := &eiKeyboardModifiers{
+		depressed: binary.NativeEndian.Uint32(message.body[4:]),
+		locked:    binary.NativeEndian.Uint32(message.body[8:]),
+		latched:   binary.NativeEndian.Uint32(message.body[12:]),
+		group:     binary.NativeEndian.Uint32(message.body[16:]),
+	}
+	if previous != nil {
+		state.layoutEpoch = previous.layoutEpoch
+		if state.group != previous.group || state.locked != previous.locked || state.latched != previous.latched {
+			state.layoutEpoch++
+		}
+	}
+	return state, nil
 }
 
 // EIS protocol object identities are connection-wide, not scoped to devices.

@@ -79,6 +79,60 @@ func TestRemoteDesktopMotionFenceRejectsStaleAndMalformedCallbacks(t *testing.T)
 	}
 }
 
+func TestRemoteDesktopChooserShortcutRejectsObservedShift(t *testing.T) {
+	backend, peer := newWireObservedRemoteDesktop(t)
+	backend.sender.client.clientID.Store(10)
+	backend.sender.modifiers.Store(&eiKeyboardModifiers{depressed: 1})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	ctx = contextutil.WithPortalNeutralKeyboard(ctx, true)
+	done := make(chan error, 1)
+	go func() { done <- backend.Type(ctx, "{ctrl+l}") }()
+	replyToRemoteKeyboardSync(ctx, t, backend, peer)
+	if err := <-done; !errors.Is(err, ErrNotSupported) {
+		t.Fatalf("shortcut with observed Shift returned %v", err)
+	}
+	assertNoEIWireRequest(t, peer)
+}
+
+func TestRemoteDesktopLayoutLiteralRejectsTransientExternalShift(t *testing.T) {
+	backend, peer := newWireObservedRemoteDesktop(t)
+	backend.sender.client.clientID.Store(10)
+	backend.sender.text = 0
+	backend.sender.modifiers.Store(&eiKeyboardModifiers{})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- backend.TypeLiteral(ctx, "a") }()
+	replyToRemoteKeyboardSync(ctx, t, backend, peer)
+	assertEISKeyEventPair(t, peer, backend.sender.keyboard, backend.sender.keyboardDev, true)
+	for _, mask := range []uint32{1, 0} {
+		body := make([]byte, 20)
+		binary.NativeEndian.PutUint32(body[4:], mask)
+		backend.sender.client.messages <- eiMessage{object: backend.sender.keyboard, opcode: 3, body: body}
+	}
+	assertEISKeyEventPair(t, peer, backend.sender.keyboard, backend.sender.keyboardDev, false)
+	replyToRemoteKeyboardSync(ctx, t, backend, peer)
+	if err := <-done; !errors.Is(err, contextutil.ErrInputEffectsPossible) {
+		t.Fatalf("literal with intervening Shift press and release returned %v", err)
+	}
+	assertNoEIWireRequest(t, peer)
+}
+
+func replyToRemoteKeyboardSync(ctx context.Context, t *testing.T, backend *RemoteDesktopBackend, peer *net.UnixConn) {
+	t.Helper()
+	deadline, _ := ctx.Deadline()
+	if err := peer.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	request, err := readSyntheticEISFrame(peer)
+	if err != nil || request.object != backend.sender.connection || request.opcode != 0 || len(request.body) != 12 {
+		t.Fatalf("keyboard sync request = %+v, %v", request, err)
+	}
+	id := binary.NativeEndian.Uint64(request.body)
+	backend.sender.client.messages <- eiMessage{object: id, opcode: 0, body: eiU64(0)}
+}
+
 type portalEISClockFault struct {
 	calls  atomic.Int32
 	failAt atomic.Int32
@@ -940,8 +994,8 @@ func TestRemoteDesktopPublicOperationAuthorizationFailureMatrix(t *testing.T) {
 	}{
 		{"keyup without keyboard object", func(s *eiSender) { s.keyboard = 0 }, func(b *RemoteDesktopBackend) error { return b.KeyUp(context.Background(), "a") }, ErrNotSupported, ""},
 		{"keyup without keyboard device", func(s *eiSender) { s.keyboardDev = 0 }, func(b *RemoteDesktopBackend) error { return b.KeyUp(context.Background(), "a") }, ErrNotSupported, ""},
-		{"type literal without text device", func(s *eiSender) { s.textDev = 0 }, func(b *RemoteDesktopBackend) error { return b.TypeLiteral(context.Background(), "private") }, ErrNotSupported, ""},
-		{"type literal without text object", func(s *eiSender) { s.text = 0 }, func(b *RemoteDesktopBackend) error { return b.TypeLiteral(context.Background(), "private") }, ErrNotSupported, ""},
+		{"type literal without text device or layout", func(s *eiSender) { s.textDev = 0; s.layout = nil }, func(b *RemoteDesktopBackend) error { return b.TypeLiteral(context.Background(), "private") }, ErrNotSupported, ""},
+		{"type literal without text object or keyboard object", func(s *eiSender) { s.text = 0; s.keyboard = 0 }, func(b *RemoteDesktopBackend) error { return b.TypeLiteral(context.Background(), "private") }, ErrNotSupported, ""},
 		{"scroll without device", func(s *eiSender) { s.scrollDev = 0 }, func(b *RemoteDesktopBackend) error { return b.ScrollLeft(context.Background(), 2) }, ErrNotSupported, ""},
 		{"scroll without interface", func(s *eiSender) { s.scroll = 0 }, func(b *RemoteDesktopBackend) error { return b.ScrollUp(context.Background(), 2) }, ErrNotSupported, ""},
 		{"click without pointer", func(s *eiSender) { s.pointers = nil }, func(b *RemoteDesktopBackend) error { return b.MouseClick(context.Background(), 10, 11, 2) }, ErrNotSupported, ""},
