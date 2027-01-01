@@ -528,10 +528,32 @@ func certifyGnomeImageClipboard(t *testing.T, pf string) {
 		t.Fatal(err)
 	}
 	// The active receiver is enough to reach clipboard staging. Refusal must
-	// happen before any keyboard input or clipboard replacement.
+	// happen before any keyboard input or clipboard replacement when direct
+	// typing cannot represent the path.
 	reject(t, pf, "read previous clipboard", "input", "select-file", "--active", path)
 	if image, err := readImage(); err != nil || !bytes.Equal(image, original.Bytes()) {
 		t.Fatalf("image selection changed after rejected file selection: %v", err)
+	}
+
+	picker, err := exec.LookPath("kdialog")
+	if err != nil {
+		t.Log("kdialog unavailable for GNOME picker success case")
+		return
+	}
+	dir := t.TempDir()
+	path = filepath.Join(dir, "March report {a} %20.txt")
+	for _, file := range []string{path, path + ".old"} {
+		if err := os.WriteFile(file, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const title = "PFChooserGNOMEImage"
+	log := start(t, "env", "QT_QPA_PLATFORM=wayland", picker, "--title", title, "--getopenfilename", dir+"/")
+	run(t, pf, "window", "wait", "title~="+title, "--active")
+	run(t, pf, "input", "select-file", "--active", path)
+	wait(t, "exact filename selected", func() bool { return slices.Contains(strings.Split(read(log), "\n"), path) })
+	if image, err := readImage(); err != nil || !bytes.Equal(image, original.Bytes()) {
+		t.Fatalf("image selection changed after successful file selection: %v", err)
 	}
 }
 

@@ -1797,9 +1797,14 @@ func selectFileGuarded(ctx context.Context, pf *perfuncted.Session, target *perf
 	previous, err := pf.Clipboard().WithContext(ctx).Get() //nolint:contextcheck // Scoped context.
 	wasUnset := errors.Is(err, clipboard.ErrSelectionUnset)
 	if err != nil && !wasUnset {
-		// XTEST can enter the name without touching a clipboard that
-		// cannot be read as text, such as a copied image.
-		if ctx.Err() == nil && pf.WaylandDisplay() == "" && pf.Capability(perfuncted.CapabilityInput).Backend == "*input.XTestBackend" {
+		backend := pf.Capability(perfuncted.CapabilityInput).Backend
+		canType := backend == "*input.XTestBackend" && pf.WaylandDisplay() == ""
+		if backend == "*input.GnomeNativeBackend" {
+			// The GNOME bridge accepts printable ASCII for literal input.
+			// Check the whole path before sending the first chooser shortcut.
+			canType = strings.IndexFunc(path, func(r rune) bool { return r < 0x20 || r > 0x7e }) < 0
+		}
+		if ctx.Err() == nil && canType {
 			return typeChooserPath(ctx, pf, target, path, confirm, focusedField, false)
 		}
 		return fmt.Errorf("read previous clipboard: %w", err)
