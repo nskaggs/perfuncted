@@ -402,6 +402,8 @@ func (s WindowBundle) ListInfo(match window.Match, includeGeometry bool) ([]wind
 			return s.refreshWindowList(backend.ListIdentities, read, includeGeometry)
 		case *window.SwayManager:
 			return s.refreshWindowList(backend.InitialWindowList, backend.List, includeGeometry)
+		case *window.GnomeNativeManager:
+			return s.refreshWindowList(backend.List, backend.List, includeGeometry)
 		}
 	}
 	handles, err := s.List(match)
