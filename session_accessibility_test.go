@@ -1598,15 +1598,18 @@ func TestAccessibilityFindRequiresFreshCompleteSnapshot(t *testing.T) {
 type findSnapshotRecoveryBackend struct {
 	*snapshotAccessibilityAutomationFake
 	first    accessibility.Snapshot
-	firstErr error
+	failures []error
 	roots    []accessibility.NodeID
 }
 
 func (b *findSnapshotRecoveryBackend) Snapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
 	b.roots = append(b.roots, root)
 	snapshot, err := b.snapshotAccessibilityAutomationFake.Snapshot(ctx, root, opts)
+	if b.snapshotCalls <= len(b.failures) {
+		return b.first, b.failures[b.snapshotCalls-1]
+	}
 	if b.snapshotCalls == 1 {
-		return b.first, b.firstErr
+		return b.first, nil
 	}
 	return snapshot, err
 }
@@ -1614,22 +1617,24 @@ func (b *findSnapshotRecoveryBackend) Snapshot(ctx context.Context, root accessi
 func TestAccessibilityFindRetriesChangedObservation(t *testing.T) {
 	changed := fmt.Errorf("%w: object removed", accessibility.ErrObservationChanged)
 	for _, tc := range []struct {
-		name                   string
-		first, second, wantErr error
-		calls                  int
+		name     string
+		failures []error
+		wantErr  error
+		calls    int
 	}{
-		{"fresh result", changed, nil, nil, 2},
-		{"persistent change", changed, changed, accessibility.ErrObservationChanged, 2},
-		{"lost root on retry", changed, accessibility.ErrStaleNode, accessibility.ErrStaleNode, 2},
-		{"joined failure", errors.Join(changed, accessibility.ErrStaleNode), nil, accessibility.ErrStaleNode, 1},
+		{"fresh result", []error{changed}, nil, 2},
+		{"save progress settles", []error{changed, changed}, nil, 3},
+		{"persistent change", []error{changed, changed, changed}, accessibility.ErrObservationChanged, 3},
+		{"lost root on retry", []error{changed, accessibility.ErrStaleNode}, accessibility.ErrStaleNode, 2},
+		{"joined failure", []error{errors.Join(changed, accessibility.ErrStaleNode)}, accessibility.ErrStaleNode, 1},
+		{"joined failure on retry", []error{changed, errors.Join(changed, accessibility.ErrStaleNode)}, accessibility.ErrStaleNode, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			locator, fake := newLocatorWaitFixture(t, 1, false)
 			root := fake.snapshot.Root.ID
-			fake.snapshotErr = tc.second
 			backend := &findSnapshotRecoveryBackend{
 				snapshotAccessibilityAutomationFake: fake,
-				firstErr:                            tc.first,
+				failures:                            tc.failures,
 				first:                               accessibility.Snapshot{Nodes: []accessibility.Node{{Role: "button", Name: "obsolete"}}},
 			}
 			locator.bundle.backend = backend

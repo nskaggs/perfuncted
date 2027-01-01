@@ -169,9 +169,10 @@ func (b *operationState) accessibilityWindow(ctx context.Context, target accessi
 }
 
 // Find returns nodes matching a bounded case-insensitive query from a fresh,
-// structurally complete traversal. It retries once if the tree changes during
-// the read or provider warnings leave it incomplete. Traversal and selector
-// text limits return accessibility.ErrIncompleteSnapshot. Use a scoped
+// structurally complete traversal. A changed observation can trigger up to
+// two retries. Only the first read can retry on provider warnings.
+// Traversal and selector text limits return accessibility.ErrIncompleteSnapshot.
+// Use a scoped
 // AccessibilityLocator when the result must be guarded against AT-SPI
 // events during resolution and action.
 func (b *operationState) Find(ctx context.Context, root accessibility.NodeID, query accessibility.Query, opts accessibility.SnapshotOptions) ([]accessibility.Node, error) {
@@ -188,7 +189,7 @@ func (b *operationState) Find(ctx context.Context, root accessibility.NodeID, qu
 	}
 	opts.Fresh = true
 	selector := query.Selector()
-	for retry := true; ; retry = false {
+	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -200,13 +201,14 @@ func (b *operationState) Find(ctx context.Context, root accessibility.NodeID, qu
 			return nil, errors.Join(openErr, b.operationError("find", err))
 		}
 		if err != nil {
-			if retry && onlyObservationChanged(err) {
+			// A save progress indicator can invalidate two successive reads.
+			if attempt < 2 && onlyObservationChanged(err) {
 				continue
 			}
 			return nil, b.operationError("find", err)
 		}
 		if err := accessibility.ValidateSemanticSnapshot(snapshot, selector); err != nil {
-			if retry && canRetryFindSnapshot(snapshot, selector) {
+			if attempt == 0 && canRetryFindSnapshot(snapshot, selector) {
 				continue
 			}
 			return nil, b.operationError("find", err)

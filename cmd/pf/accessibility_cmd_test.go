@@ -3001,13 +3001,15 @@ func TestAccessibilityLongTextSearch(t *testing.T) {
 	}
 	for _, command := range []string{"find", "wait"} {
 		t.Run(command, func(t *testing.T) {
-			args := []string{"a11y", command, "--app", "Test", "--text", body, "--json"}
 			factory := func(*cliConfig) sessionOpener { return open }
-			out, stderr, code := captureRunIO(t, args, factory)
-			if code != 0 || !strings.Contains(out, body) {
-				t.Fatalf("long search exit=%d stderr=%q", code, stderr)
+			args := []string{"a11y", command, "--app", "Test", "--json", "--text"}
+			for _, query := range []string{body, "🌙"} {
+				out, stderr, code := captureRunIO(t, append(args, query), factory)
+				if code != 0 || !strings.Contains(out, body) {
+					t.Fatalf("search for %d bytes exit=%d stderr=%q", len(query), code, stderr)
+				}
 			}
-			out, stderr, code = captureRunIO(t, append(args, "--max-text-bytes=4096"), factory)
+			out, stderr, code := captureRunIO(t, append(args, "🌙", "--max-text-bytes=4096"), factory)
 			if code == 0 || out != "" || !strings.Contains(stderr, "selector text was truncated") {
 				t.Fatalf("bounded search exit=%d stderr=%q", code, stderr)
 			}
@@ -3017,8 +3019,8 @@ func TestAccessibilityLongTextSearch(t *testing.T) {
 
 func TestAccessibilityTextSearchBounds(t *testing.T) {
 	opts := accessibilityCLIOptions{maxTotalBytes: 32768}
-	if opts.forTextSearch("short") != opts {
-		t.Fatal("short query changed snapshot bounds")
+	if opts.forTextSearch("") != opts {
+		t.Fatal("non-text query changed snapshot bounds")
 	}
 	long := strings.Repeat("x", 65536)
 	got := opts.forTextSearch(long)

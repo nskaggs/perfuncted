@@ -13,7 +13,6 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/accessibility"
-	"github.com/nskaggs/perfuncted/v2/internal/capability"
 	"github.com/nskaggs/perfuncted/v2/internal/sessionaccessibility"
 	"github.com/nskaggs/perfuncted/v2/internal/sessionwindow"
 	"github.com/nskaggs/perfuncted/v2/window"
@@ -503,13 +502,11 @@ func accessibilityFindGroup(openPF, openWindowPF sessionOpener) *cobra.Command {
 	return cmd
 }
 
-// Read-only searches should fit the supplied text and a final line ending
-// added on save. Limit automatic growth because the budget applies to every
-// node in the snapshot. Larger documents still need an explicit limit.
+// Even a short substring can occur at the end of a document. Use a bounded
+// document-sized read for text searches only, without a second tree walk.
 func (o accessibilityCLIOptions) forTextSearch(text string) accessibilityCLIOptions {
-	const ordinary = capability.AccessibilityDefaultTextBytes
-	if o.maxTextBytes == 0 && len(text)+2 > ordinary {
-		o.maxTextBytes = min(len(text)+2, 4*ordinary)
+	if o.maxTextBytes == 0 && text != "" {
+		o.maxTextBytes = 16 << 10
 	}
 	return o
 }
