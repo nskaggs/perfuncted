@@ -55,6 +55,7 @@ type swayNode struct {
 	WindowRect    swayRect `json:"window_rect"`
 	Focused       bool     `json:"focused"`
 	minimized     bool
+	desktopID     string
 	Visible       swayVisibility `json:"visible"`
 	Fullscreen    int            `json:"fullscreen_mode"`
 	Nodes         []swayNode     `json:"nodes"`
@@ -259,12 +260,16 @@ func probeSwayManager(ctx context.Context, socket string, displayPeer func() uni
 	if err != nil {
 		return nil, err
 	}
-	tree, err := initialSwayTree(body)
+	retainTree := keepConnection || contextutil.ActiveTitleStartup(ctx)
+	var sessionID string
+	if retainTree {
+		sessionID = manager.connectionSessionID(conn)
+	}
+	tree, err := initialSwayTree(body, sessionID)
 	if err != nil || ctx.Err() != nil {
 		return nil, errors.Join(err, ctx.Err())
 	}
-	if keepConnection || contextutil.ActiveTitleStartup(ctx) {
-		tree.sessionID = manager.connectionSessionID(conn)
+	if retainTree {
 		manager.initialTree.Store(tree)
 		if keepConnection {
 			manager.conn = conn
@@ -627,6 +632,7 @@ func (m *SwayManager) readWindowTree(ctx context.Context) (*swayTreeScratch, err
 	if scratch == nil {
 		scratch = new(swayTreeScratch)
 	}
+	previousSession := scratch.sessionID
 	raw, err := m.exchange(ctx, func(ctx context.Context, conn net.Conn) ([]byte, error) {
 		scratch.sessionID = m.connectionSessionID(conn)
 		return swayInterruptibleExchange(ctx, conn, func() ([]byte, error) {
@@ -641,15 +647,15 @@ func (m *SwayManager) readWindowTree(ctx context.Context) (*swayTreeScratch, err
 	}
 	scratch.body = raw
 	// Always obtain a fresh, complete IPC response. Reuse the exclusive
-	// decoded tree only when every byte matches its previous response.
+	// decoded tree only when its session and every response byte match.
 	if len(scratch.decoded) != 0 {
-		if bytes.Equal(raw, scratch.decoded) {
+		if previousSession == scratch.sessionID && bytes.Equal(raw, scratch.decoded) {
 			return scratch, nil
 		}
 		scratch.lastWindow = nil
 		resetSwayTree(&scratch.root)
 	}
-	if err := decodeSwayTree(raw, &scratch.root); err != nil {
+	if err := decodeSwayTree(raw, &scratch.root, scratch.sessionID); err != nil {
 		return nil, err
 	}
 	if cap(raw) <= swayTreeScratchLimit/2 {
@@ -749,6 +755,7 @@ func (n *swayNode) windowInfo() Info {
 		NativeID:        strconv.FormatInt(n.ID, 10),
 		SwayToplevel:    n.Toplevel,
 		Backend:         "sway",
+		DesktopIDs:      n.desktopID,
 		CoordinateUnits: "logical",
 		FrameGeometry:   frameGeometry,
 		ClientGeometry:  clientGeometry,
@@ -771,9 +778,9 @@ func (n *swayNode) windowInfo() Info {
 // Decode discovery into exclusive storage that can be handed to the next
 // read once the initial snapshot has been consumed. Keep the original frame
 // only within the normal byte-for-byte comparison budget.
-func initialSwayTree(raw []byte) (*swayTreeScratch, error) {
-	tree := new(swayTreeScratch)
-	if err := decodeSwayTree(raw, &tree.root); err != nil {
+func initialSwayTree(raw []byte, sessionID string) (*swayTreeScratch, error) {
+	tree := &swayTreeScratch{sessionID: sessionID}
+	if err := decodeSwayTree(raw, &tree.root, sessionID); err != nil {
 		return nil, err
 	}
 	if cap(raw) <= swayTreeScratchLimit/2 {
@@ -787,13 +794,13 @@ func initialSwayTree(raw []byte) (*swayTreeScratch, error) {
 
 func parseSwayTree(raw []byte) (*swayNode, error) {
 	var root swayNode
-	if err := decodeSwayTree(raw, &root); err != nil {
+	if err := decodeSwayTree(raw, &root, ""); err != nil {
 		return nil, err
 	}
 	return &root, nil
 }
 
-func decodeSwayTree(raw []byte, root *swayNode) error {
+func decodeSwayTree(raw []byte, root *swayNode, sessionID string) error {
 	if !readSwaySnapshot(raw, root) {
 		// Discard partial output before applying the full legacy merge rules.
 		*root = swayNode{}
@@ -804,22 +811,40 @@ func decodeSwayTree(raw []byte, root *swayNode) error {
 	if err := validateSwayTreeRoot(*root); err != nil {
 		return err
 	}
+	annotateSwayWorkspaces(root, sessionID)
+	return nil
+}
+
+func annotateSwayWorkspaces(root *swayNode, sessionID string) {
+	var desktopPrefix string
+	if sessionID != "" {
+		desktopPrefix = swayDesktopPrefix(sessionID)
+	}
 	for i := range root.Nodes {
 		output := &root.Nodes[i]
-		if output.Type != "output" || output.Name != "__i3" {
+		if output.Type != "output" {
 			continue
 		}
 		for j := range output.Nodes {
-			ws := &output.Nodes[j]
-			if ws.Type == "workspace" && ws.Name == "__i3_scratch" {
-				walkTree(ws, func(n *swayNode) bool {
-					n.minimized = true
-					return true
-				})
+			workspace := &output.Nodes[j]
+			if workspace.Type != "workspace" {
+				continue
 			}
+			scratchpad := output.Name == "__i3" && workspace.Name == "__i3_scratch"
+			var desktopID string
+			if output.Name != "__i3" && desktopPrefix != "" && workspace.Name != "" && workspace.ID > 0 {
+				desktopID = desktopPrefix + strconv.FormatInt(workspace.ID, 10)
+			}
+			if !scratchpad && desktopID == "" {
+				continue
+			}
+			walkTree(workspace, func(n *swayNode) bool {
+				n.minimized = scratchpad
+				n.desktopID = desktopID
+				return true
+			})
 		}
 	}
-	return nil
 }
 
 // resetSwayTree clears every old field before decoding another snapshot. The
@@ -1403,7 +1428,7 @@ func (m *SwayManager) requestActivateByID(ctx context.Context, id string, observ
 	} else {
 		resetSwayTree(tree)
 	}
-	if decodeErr := decodeSwayTree(latest, tree); decodeErr != nil {
+	if decodeErr := decodeSwayTree(latest, tree, sessionID); decodeErr != nil {
 		return Info{}, Info{}, decodeErr
 	}
 	current, err := swayWindowInTree(ctx, tree, numeric)

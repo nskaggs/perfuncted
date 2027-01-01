@@ -56,7 +56,7 @@ func TestSwayFrameBothReadersAndReuse(t *testing.T) {
 			w.ClientGeometry != (Geometry{X: -898, Y: -25, W: 896, H: 573}) {
 			t.Fatalf("paired geometry %+v", w)
 		}
-		if err := decodeSwayTree([]byte(bare), tree); err != nil {
+		if err := decodeSwayTree([]byte(bare), tree, ""); err != nil {
 			t.Fatal(err)
 		}
 		w, err = swayWindowInTree(t.Context(), tree, 5)

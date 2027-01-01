@@ -156,13 +156,33 @@ func TestSwayDesktopCLI(t *testing.T) {
 	defer log.Close()
 	_, stop, _ := startWaylandMotionFixture(t, ctx, session.Env(), log)
 	defer stop()
-	if _, err := session.Windows().WithContext(ctx).Wait(window.Match{AppID: "wev", Active: new(true)}); err != nil {
+	target, err := session.Windows().WithContext(ctx).Wait(window.Match{AppID: "wev", Active: new(true)})
+	if err != nil {
 		t.Fatal(err)
+	}
+	checkWorkspace := func(expected string) {
+		t.Helper()
+		info, infoErr := target.WithContext(ctx).Info()
+		if infoErr != nil || info.DesktopIDs != expected {
+			t.Errorf("window info desktop = %q, want %q: %v", info.DesktopIDs, expected, infoErr)
+		}
+		var windows []window.Info
+		if err := json.Unmarshal(run(binary, "window", "list", "--json"), &windows); err != nil {
+			t.Fatal(err)
+		}
+		index := slices.IndexFunc(windows, func(w window.Info) bool { return w.NativeID == target.ID().String() })
+		if index < 0 {
+			t.Fatal("window list did not include the fixture window")
+		}
+		if got := windows[index].DesktopIDs; got != expected {
+			t.Errorf("window list desktop = %q, want %q", got, expected)
+		}
 	}
 	before := list()
 	if len(before) != 1 || !before[0].Current || before[0].Position != 1 || before[0].ID == "" {
 		t.Fatalf("initial desktop inventory = %+v", before)
 	}
+	checkWorkspace(before[0].ID)
 	run("swaymsg", "-s", session.SwaySocket(), "rename workspace to \"3: Notes\"")
 	run("swaymsg", "-s", session.SwaySocket(), "workspace \"9: Transient\"")
 	after := list()
@@ -170,6 +190,7 @@ func TestSwayDesktopCLI(t *testing.T) {
 		after[1].Name != "9: Transient" || !after[1].Current {
 		t.Fatalf("inventory after rename and switch = %+v", after)
 	}
+	checkWorkspace(before[0].ID)
 	registry, err := wl.NewOwnedSessionContext(ctx, env.FromEnviron(session.Env()).SocketPath())
 	if err != nil {
 		t.Fatal(err)
@@ -187,10 +208,17 @@ func TestSwayDesktopCLI(t *testing.T) {
 			if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "virtual desktop not found") {
 				t.Fatalf("switch to removed desktop: %v: %s", err, out)
 			}
-			return
+			break
 		}
 	}
-	t.Log("Sway does not advertise workspace activation")
+	criteria := "[con_id=" + target.ID().String() + "]"
+	run("swaymsg", "-s", session.SwaySocket(), criteria, "move", "container", "to", "workspace", "11: Followup")
+	desktops := list()
+	index := slices.IndexFunc(desktops, func(d window.DesktopInfo) bool { return d.Name == "11: Followup" })
+	if index < 0 {
+		t.Fatal("fixture window did not create its destination workspace")
+	}
+	checkWorkspace(desktops[index].ID)
 }
 
 func TestSwayScratchpadInventory(t *testing.T) {
@@ -226,11 +254,9 @@ func TestSwayScratchpadInventory(t *testing.T) {
 		}
 		return out
 	}
-	read := func(visibility string) string {
+	read := func(visibility, desktopID string) string {
 		t.Helper()
-		var rows []struct {
-			NativeID, Backend, SessionID, CoordinateUnits, Visibility string
-		}
+		var rows []window.Info
 		out := run(binary, "window", "list", "--json")
 		if err := json.Unmarshal(out, &rows); err != nil {
 			t.Fatalf("inventory: %v: %s", err, out)
@@ -242,16 +268,26 @@ func TestSwayScratchpadInventory(t *testing.T) {
 			if row.Backend != "sway" || row.SessionID == "" || row.CoordinateUnits != "logical" || row.Visibility != visibility {
 				t.Errorf("window %s at %s: %+v", id, visibility, row)
 			}
+			if row.DesktopIDs != desktopID {
+				t.Errorf("window %s at %s reports desktop %q, want %q", id, visibility, row.DesktopIDs, desktopID)
+			}
 			return row.SessionID
 		}
 		t.Fatalf("window %s absent: %s", id, out)
 		return ""
 	}
+	var desktops []window.DesktopInfo
+	if err := json.Unmarshal(run(binary, "desktop", "list", "--json"), &desktops); err != nil {
+		t.Fatal(err)
+	}
+	if len(desktops) != 1 || desktops[0].ID == "" {
+		t.Fatalf("scratchpad fixture desktop inventory = %+v", desktops)
+	}
 	criteria := "[con_id=" + id + "]"
 	run("swaymsg", "-s", session.SwaySocket(), criteria, "move", "scratchpad")
-	hidden := read("hidden")
+	hidden := read("hidden", "")
 	run("swaymsg", "-s", session.SwaySocket(), criteria, "scratchpad", "show")
-	if shown := read("visible"); shown != hidden {
+	if shown := read("visible", desktops[0].ID); shown != hidden {
 		t.Fatalf("scratchpad show changed the compositor session identifier")
 	}
 }

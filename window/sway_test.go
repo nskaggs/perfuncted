@@ -2819,7 +2819,7 @@ func TestSwaySnapshotMatchesLegacyFieldsAndOwnsStrings(t *testing.T) {
 		if err := json.Unmarshal(data, &want); err != nil {
 			t.Fatal(err)
 		}
-		if err := decodeSwayTree(data, &got); err != nil {
+		if err := decodeSwayTree(data, &got, ""); err != nil {
 			t.Fatal(err)
 		}
 		clear(data)
