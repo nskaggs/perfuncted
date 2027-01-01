@@ -25,6 +25,26 @@ import (
 	"github.com/nskaggs/perfuncted/v2/window"
 )
 
+func TestScriptLaunchTimeoutIncludesSessionStartup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		runner := &scriptRunner{
+			ctx: t.Context(),
+			out: &bytes.Buffer{},
+			openPF: func(ctx context.Context) (*perfuncted.Session, error) {
+				if _, ok := ctx.Deadline(); !ok {
+					t.Fatal("launch timeout was not passed to first session startup")
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}
+		err := runner.runScopedCommand(runner.launchWindowCmd(), []string{"--timeout", "1ms", "--", "nonexistent-fixture"})
+		if !errors.Is(err, context.DeadlineExceeded) || runner.selectedWindow != nil {
+			t.Fatalf("expected launch to stop at the startup deadline, got %v", err)
+		}
+	})
+}
+
 type launchTestManager struct {
 	pftest.Manager
 	windows    []window.Info

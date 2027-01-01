@@ -2130,6 +2130,16 @@ type --stdin
 	if err := check("a11y fill --stdin --app Test --name Field --verify\n"); err != nil {
 		t.Fatal(err)
 	}
+	const launch = "launch --activate -- nonexistent-fixture --app-option\n"
+	if err := check(launch + "window activate\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(launch, "--workflow-id", "controlled"); err == nil || !strings.Contains(err.Error(), "launch cannot be used with --workflow-id") {
+		t.Fatalf("managed launch check: %v", err)
+	}
+	if err := check("launch --x 10 -- nonexistent-fixture\n"); err == nil || !strings.Contains(err.Error(), "requires both --x and --y") {
+		t.Fatalf("invalid launch geometry check: %v", err)
+	}
 	if _, err := os.Stat(output); !os.IsNotExist(err) {
 		t.Fatalf("screenshot output: %v", err)
 	}

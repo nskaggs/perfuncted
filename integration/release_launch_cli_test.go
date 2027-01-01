@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -18,6 +19,85 @@ import (
 	"github.com/nskaggs/perfuncted/v2/internal/env"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
+
+func TestReleaseLaunchScript(t *testing.T) {
+	s := mustSuite(t)
+	binary := integrationCLIBinary(t)
+	dir := t.TempDir()
+	environment := env.Merge(s.rt.EnvList(), "XDG_CONFIG_HOME="+filepath.Join(dir, "config"),
+		"XDG_CACHE_HOME="+filepath.Join(dir, "cache"), "XDG_DATA_HOME="+filepath.Join(dir, "data"))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	run := func(script string, args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, binary, args...)
+		cmd.Env = environment
+		cmd.Stdin = strings.NewReader(script)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("pf %v: %v: %s", args, err, stderr.String())
+		}
+		return out
+	}
+	target := filepath.Join(dir, "launch-script-target.txt")
+	decoy := filepath.Join(dir, "launch-script-decoy.txt")
+	for _, path := range []string{target, decoy} {
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registerCleanup := func(raw []byte) {
+		t.Helper()
+		var result struct {
+			Window window.Info `json:"window"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil || result.Window.PID <= 0 {
+			t.Fatalf("invalid fixture window: %s (%v)", raw, err)
+		}
+		t.Cleanup(func() {
+			cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			process, err := os.FindProcess(int(result.Window.PID))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if err := process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				t.Error(err)
+			}
+			if err := waitReleaseLaunchProcessExit(cleanup, result.Window.PID); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	registerCleanup(run("", "launch", "--activate", "--json", "--", "featherpad", "--standalone", decoy))
+	const text = "script launch saved this"
+	script := fmt.Sprintf("launch --json -- featherpad --standalone %q\nwindow activate\ntype %q\nkey {ctrl+s}\n", target, text)
+	run(script, "run", "--check", "-")
+	start := time.Now()
+	registerCleanup(run(script, "run", "-"))
+	for {
+		got, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) == text+"\n" || string(got) == text {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("launched editor did not save exact text: %q", got)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if got, err := os.ReadFile(decoy); err != nil || len(got) != 0 {
+		t.Fatalf("decoy changed: %q (%v)", got, err)
+	}
+	t.Logf("one invocation from launch to exact save in %s", time.Since(start))
+}
 
 // Run the actual CLI in the isolated X11 or native Wayland release desktop.
 // Independent subsequent listings verify lifetime, stable identity and geometry.

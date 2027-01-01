@@ -1108,6 +1108,8 @@ func (s *scriptRunner) dispatch(lineNo int, toks []string) error {
 	switch toks[0] {
 	case "type", "paste", "key":
 		return s.execInputType(toks)
+	case "launch":
+		return s.runScopedCommand(s.launchWindowCmd(), toks[1:])
 	case "window":
 		return s.execWindow(lineNo, toks[1:])
 	case "cursor":

@@ -64,9 +64,23 @@ type windowLaunchResult struct {
 	ID     string      `json:"id"`
 	Window window.Info `json:"window"`
 	Reused bool        `json:"reused,omitempty"`
+	target *perfuncted.Window
 }
 
 func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessStarter) *cobra.Command {
+	return windowLaunchCommand(cfg, func(cmd *cobra.Command, args []string, opts windowLaunchOptions, asJSON bool) error {
+		ctx, cancel := context.WithTimeout(cmd.Context(), opts.timeout)
+		defer cancel()
+		session, err := openPF(ctx)
+		if err != nil {
+			return err
+		}
+		result, err := launchWindow(ctx, session, args, opts, start)
+		return finishWindowLaunch(ctx, cmd, result, errors.Join(err, session.Close()), asJSON)
+	})
+}
+
+func windowLaunchCommand(cfg *cliConfig, run func(*cobra.Command, []string, windowLaunchOptions, bool) error) *cobra.Command {
 	var opts windowLaunchOptions
 	var matchSpec string
 	var asJSON bool
@@ -112,14 +126,7 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 			if err := opts.validate(matchSpec, args[0]); err != nil {
 				return err
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), opts.timeout)
-			defer cancel()
-			session, err := openPF(ctx)
-			if err != nil {
-				return err
-			}
-			result, err := launchWindow(ctx, session, args, opts, start)
-			return finishWindowLaunch(ctx, cmd, result, errors.Join(err, session.Close()), asJSON)
+			return run(cmd, args, opts, asJSON)
 		},
 	}
 	f := cmd.Flags()
@@ -133,6 +140,34 @@ func windowLaunchCmd(openPF sessionOpener, cfg *cliConfig, start windowProcessSt
 	f.BoolVar(&opts.reuse, "reuse", false, "focus one existing --match or launch and focus if absent")
 	f.BoolVar(&asJSON, "json", false, "return the window ID and observed metadata as JSON")
 	return cmd
+}
+
+func (s *scriptRunner) launchWindowCmd() *cobra.Command {
+	return windowLaunchCommand(nil, func(cmd *cobra.Command, args []string, opts windowLaunchOptions, asJSON bool) error {
+		if s.externalLifecycle {
+			return errors.New("launch cannot be used with --workflow-id because the application outlives the script")
+		}
+		if s.checkOnly {
+			s.checkedSelection = true
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(cmd.Context(), opts.timeout)
+		defer cancel()
+		session, err := s.session(ctx)
+		if err != nil {
+			return err
+		}
+		result, err := launchWindow(ctx, session, args, opts, startWindowProcess)
+		if finishErr := finishWindowLaunch(ctx, cmd, result, err, asJSON); finishErr != nil {
+			return finishErr
+		}
+		s.selectedWindow = result.target
+		s.pendingActivation = nil
+		if opts.activate {
+			s.pendingActivation = result.target
+		}
+		return nil
+	})
 }
 
 // A nonzero status after starting an application does not authorize replay.
@@ -260,7 +295,7 @@ func launchWindow(ctx context.Context, session *perfuncted.Session, args []strin
 		}
 		return result, fmt.Errorf("launch: application was started; window %s: %w", id, err)
 	}
-	return windowLaunchResult{ID: id, Window: info}, nil
+	return windowLaunchResult{ID: id, Window: info, target: target}, nil
 }
 
 func reuseLaunchWindow(ctx context.Context, target *perfuncted.Window, opts windowLaunchOptions) (windowLaunchResult, error) {
@@ -272,7 +307,7 @@ func reuseLaunchWindow(ctx context.Context, target *perfuncted.Window, opts wind
 	if !opts.match.Matches(info) {
 		return windowLaunchResult{}, fmt.Errorf("launch: existing window no longer matches: %w", window.ErrWindowNotFound)
 	}
-	result := windowLaunchResult{ID: target.ID().String(), Reused: true}
+	result := windowLaunchResult{ID: target.ID().String(), Reused: true, target: target}
 	// Sway rejects geometry changes while a window is hidden in the
 	// scratchpad. Reuse already requests activation, so show it first.
 	if opts.activate && info.Backend == "sway" && info.Minimized && (opts.size || opts.position) {
