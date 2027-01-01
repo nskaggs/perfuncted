@@ -38,6 +38,7 @@ type eiKeyStroke struct {
 }
 
 type eiKeyboardLayout struct {
+	names  []string
 	groups []map[uint32]eiKeyStroke
 }
 
@@ -51,9 +52,13 @@ func newEIKeyboardLayout(ctx context.Context, raw []byte) *eiKeyboardLayout {
 	if err != nil || kb.NumGroups() > 4 || kb.MaxKeycode() < kb.MinKeycode() {
 		return nil
 	}
-	result := &eiKeyboardLayout{groups: make([]map[uint32]eiKeyStroke, kb.NumGroups())}
+	result := &eiKeyboardLayout{
+		names:  make([]string, kb.NumGroups()),
+		groups: make([]map[uint32]eiKeyStroke, kb.NumGroups()),
+	}
 	state := kb.NewState()
 	for group := range result.groups {
+		result.names[group] = kb.GroupName(xkb.Group(group))
 		state.UpdateMask(0, 0, 0, 0, 0, xkb.Group(group))
 		shift := eiLayoutModifier(kb, state, raw, "Shift", 0xffe1, 0xffe2)
 		altGr := eiLayoutModifier(kb, state, raw, "Mod5", uint32(isoLevel3ShiftKeysym))

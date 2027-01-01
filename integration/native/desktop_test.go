@@ -615,18 +615,48 @@ func certifyExpectedFocus(t *testing.T, pf string, cli func(...string) string, r
 		t.Fatal("rejected input moved focus")
 	}
 	cli("window", "activate", "--window", target, "--verify")
-	reject(t, pf, "operation unsupported", "type", "--expect-active", expected, "Aé")
+	reject(t, pf, "operation unsupported", "type", "--expect-active", expected, "A🛸")
 	if len(keys.FindAllString(read(receiverLog), -1)) != receiverBefore {
 		t.Fatal("unsupported literal delivered a prefix")
 	}
-	cli("type", "--expect-active", expected, "A{b}")
+	checkGnomeLockedLiteral(t, pf, expected, receiverLog)
+	const direct = "z{y}@<>|ß€\n"
+	reject(t, pf, "unavailable in the active keyboard layout", "type", "UNEXPECTED🛸\n")
+	cli("type", direct)
+	const guarded = "A{b}€\n"
+	cli("type", "--expect-active", expected, strings.TrimSuffix(guarded, "\n"))
 	cli("key", "--expect-active", expected, "{enter}")
-	wait(t, "guarded terminal line", func() bool { return len(read(receivedPath)) > len(priorText) })
-	if got := read(receivedPath); got != priorText+"A{b}\n" {
+	want := priorText + direct + guarded
+	wait(t, "direct and guarded terminal lines", func() bool { return len(read(receivedPath)) >= len(want) })
+	if got := read(receivedPath); got != want {
 		t.Fatalf("guarded terminal received %q", got)
+	}
+	if got := strings.TrimSpace(cli("clipboard", "get")); got != "pf-clipboard" {
+		t.Fatalf("direct or guarded typing changed clipboard to %q", got)
 	}
 	if len(keys.FindAllString(read(receiverLog), -1)) <= receiverBefore || len(keys.FindAllString(read(decoyLog), -1)) != decoyBefore {
 		t.Fatal("guarded keyboard delivery reached an unexpected recipient")
+	}
+}
+
+func checkGnomeLockedLiteral(t *testing.T, pf, expected, receiverLog string) {
+	t.Helper()
+	const bridge = "io.github.nskaggs.perfuncted.Gnome1"
+	tapCapsLock := func() {
+		t.Helper()
+		for _, pressed := range []string{"true", "false"} {
+			run(t, "gdbus", "call", "--session", "--dest", bridge, "--object-path",
+				"/io/github/nskaggs/perfuncted/Gnome1", "--method", bridge+".Input.Key", "65509", pressed)
+		}
+	}
+	countKeys := func() int { return len(keys.FindAllString(read(receiverLog), -1)) }
+	before := countKeys()
+	tapCapsLock()
+	defer tapCapsLock()
+	wait(t, "Caps Lock in the guarded recipient", func() bool { return countKeys() >= before+2 })
+	reject(t, pf, "step 1 (type-literal):", "type", "--expect-active", expected, "a€")
+	if got := countKeys(); got != before+2 {
+		t.Fatalf("guarded literal with Caps Lock sent %d keyboard events", got-before-2)
 	}
 }
 

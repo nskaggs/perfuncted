@@ -11,7 +11,7 @@ import {Windows} from './windows.js';
 
 const BUS_NAME = 'io.github.nskaggs.perfuncted.Gnome1';
 const OBJECT_PATH = '/io/github/nskaggs/perfuncted/Gnome1';
-const EXTENSION_VERSION = '5';
+const EXTENSION_VERSION = '6';
 const PROTOCOL_VERSION = 1;
 
 const CORE_XML = `
@@ -74,6 +74,8 @@ const INPUT_XML = `
   <interface name="io.github.nskaggs.perfuncted.Gnome1.Input">
     <method name="Key"><arg name="keyval" type="u" direction="in"/><arg name="pressed" type="b" direction="in"/></method>
     <method name="Text"><arg name="text" type="s" direction="in"/></method>
+    <method name="GetKeyboardLayout"><arg name="name" type="s" direction="out"/><arg name="epoch" type="t" direction="out"/></method>
+    <method name="TypeLayoutText"><arg name="name" type="s" direction="in"/><arg name="epoch" type="t" direction="in"/><arg name="strokes" type="aau" direction="in"/></method>
     <method name="Paste"><arg name="text" type="s" direction="in"/></method>
     <method name="PointerMove"><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>
     <method name="PointerButton"><arg name="button" type="u" direction="in"/><arg name="pressed" type="b" direction="in"/></method>
@@ -120,6 +122,7 @@ export class BridgeService {
 
     enable() {
         this._windows.enable();
+        this._input?.enableLayoutText();
         this._ownerId = Gio.bus_own_name(
             Gio.BusType.SESSION,
             BUS_NAME,
@@ -131,6 +134,7 @@ export class BridgeService {
 
     disable() {
         this._windows.disable();
+        this._input?.disableLayoutText();
         this._unexport();
         if (this._ownerId) {
             Gio.bus_unown_name(this._ownerId);
@@ -183,6 +187,8 @@ export class BridgeService {
             capabilities.push('screen');
         if (this._input && this._clipboard)
             capabilities.push('input');
+        if (this._input?.supportsLayoutText)
+            capabilities.push('layout-text');
         if (this._clipboard)
             capabilities.push('clipboard');
         return capabilities;
@@ -210,6 +216,8 @@ export class BridgeService {
 
     Key(keyval, pressed) { this._require(this._input, 'input').key(keyval, pressed); }
     Text(text) { return this._require(this._input, 'input').text(text); }
+    GetKeyboardLayout() { return this._require(this._input, 'layout-text').keyboardLayout(); }
+    TypeLayoutText(name, epoch, strokes) { this._require(this._input, 'layout-text').typeLayoutText(name, epoch, strokes); }
     Paste(text) {
         return this._require(this._input, 'input').pasteText(
             text, this._require(this._clipboard, 'clipboard'));

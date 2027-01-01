@@ -38,7 +38,9 @@ type gnomeBridge interface {
 // GnomeNativeBackend resolves the public input syntax in Go and sends only
 // primitive key/pointer notifications through the GNOME bridge.
 type GnomeNativeBackend struct {
-	bridge gnomeBridge
+	bridge        gnomeBridge
+	waylandSocket string
+	layoutCache   *gnomeLayoutCache
 	// Keep the exported backend comparable as in v2.0.0, while retaining
 	// a zero-value-ready, per-backend operation lifecycle.
 	operationsOnce sync.Once
@@ -117,7 +119,7 @@ func NewGnomeNativeBackendForRuntimeContext(ctx context.Context, rt env.Runtime)
 	if err != nil {
 		return nil, fmt.Errorf("input/gnome-native: %w", err)
 	}
-	return &GnomeNativeBackend{bridge: bridge}, nil
+	return &GnomeNativeBackend{bridge: bridge, waylandSocket: rt.SocketPath()}, nil
 }
 
 func (b *GnomeNativeBackend) operationTracker() *oplife.Tracker {
@@ -329,10 +331,22 @@ func (b *GnomeNativeBackend) TypeLiteral(ctx context.Context, text string) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateGnomeDirectText(text); err != nil {
-		return contextutil.InputNotDispatched(ctx, err)
+	direct := gnomeDirectText(text)
+	var layoutBridge *gnomebridge.Client
+	if !direct {
+		var err error
+		if layoutBridge, err = b.layoutTextBridge(text); err != nil {
+			return contextutil.InputNotDispatched(ctx, err)
+		}
 	}
 	return b.operation(ctx, func(ctx context.Context) error {
+		if !direct {
+			plan, err := b.prepareLayoutText(ctx, layoutBridge, text)
+			if err != nil {
+				return contextutil.InputNotDispatched(ctx, err)
+			}
+			return layoutBridge.TypeLayoutText(ctx, plan.layout, plan.strokes)
+		}
 		if contextutil.PersistentInput(ctx) || contextutil.KeyboardDispatchGuard(ctx) != nil {
 			if err := b.validateLiteralHolds(ctx); err != nil {
 				return err
@@ -351,10 +365,21 @@ func (b *GnomeNativeBackend) PreflightLiteral(ctx context.Context, text string) 
 	if err := contextutil.Default(ctx).Err(); err != nil {
 		return err
 	}
-	if err := validateGnomeDirectText(text); err != nil {
-		return err
+	direct := gnomeDirectText(text)
+	var layoutBridge *gnomebridge.Client
+	if !direct {
+		var err error
+		if layoutBridge, err = b.layoutTextBridge(text); err != nil {
+			return err
+		}
 	}
-	return b.operation(ctx, b.validateLiteralHolds)
+	return b.operation(ctx, func(ctx context.Context) error {
+		if direct {
+			return b.validateLiteralHolds(ctx)
+		}
+		_, err := b.prepareLayoutText(ctx, layoutBridge, text)
+		return err
+	})
 }
 
 func (b *GnomeNativeBackend) validateLiteralHolds(ctx context.Context) error {

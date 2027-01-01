@@ -18,7 +18,7 @@ const (
 	// ProtocolVersion is deliberately independent of the perfuncted release
 	// version. A bridge may be upgraded without requiring a matching binary.
 	ProtocolVersion  uint32 = 1
-	ExtensionVersion        = "5"
+	ExtensionVersion        = "6"
 )
 
 // Capability names are returned by Core.GetCapabilities and used to gate
@@ -28,6 +28,7 @@ const (
 	CapabilityWindowGeometry = "window-geometry"
 	CapabilityScreen         = "screen"
 	CapabilityInput          = "input"
+	CapabilityLayoutText     = "layout-text"
 	CapabilityClipboard      = "clipboard"
 )
 

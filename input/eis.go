@@ -176,11 +176,11 @@ func (m *eiMessage) readKeymap(keyboards map[uint64]bool, pending *[]int) error 
 	if kind != 1 || size == 0 || size > eiMaximumMessage {
 		return nil
 	}
-	m.keymap = readEIKeymapFile(fd, size)
+	m.keymap = readXKBKeymapFile(fd, size)
 	return nil
 }
 
-func readEIKeymapFile(fd int, size uint32) []byte {
+func readXKBKeymapFile(fd int, size uint32) []byte {
 	// Keymaps are regular files (usually memfds). Read at offset zero
 	// without sharing the producer's offset or mapping a truncatable file.
 	var stat unix.Stat_t

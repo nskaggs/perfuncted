@@ -24,10 +24,79 @@ export class Input {
         this._pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
         if (!this._keyboard || !this._pointer)
             throw new Error('GNOME virtual input devices are unavailable');
+        this._keymap = seat.get_keymap?.();
+        this._layoutSignals = [];
+        this._heldKeys = new Set();
+    }
+
+    enableLayoutText() {
+        if (!this._keymap?.get_current_display_name || !this._keymap?.get_caps_lock_state ||
+                !this._keyboard.notify_key || !global.get_pointer)
+            return;
+        this._layoutEpoch = now();
+        try {
+            for (const signal of ['keymap-changed', 'keymap-layout-group-changed']) {
+                this._layoutSignals.push(global.backend.connect(signal, () => {
+                    this._layoutEpoch = Math.max(now(), this._layoutEpoch + 1);
+                }));
+            }
+        } catch (error) {
+            this.disableLayoutText();
+            console.warn(`perfuncted: GNOME layout typing unavailable: ${error}`);
+        }
+    }
+
+    disableLayoutText() {
+        for (const signal of this._layoutSignals.splice(0))
+            global.backend.disconnect(signal);
+    }
+
+    get supportsLayoutText() {
+        return this._layoutSignals.length === 2;
     }
 
     key(keyval, pressed) {
-        this._keyboard.notify_keyval(now(), Number(keyval), keyState(pressed));
+        keyval = Number(keyval);
+        if (pressed)
+            this._heldKeys.add(keyval);
+        this._keyboard.notify_keyval(now(), keyval, keyState(pressed));
+        if (!pressed)
+            this._heldKeys.delete(keyval);
+    }
+
+    keyboardLayout() {
+        if (!this.supportsLayoutText)
+            throw bridgeError('Unsupported', 'GNOME layout typing is unavailable');
+        // The strokes are resolved without modifiers. A mouse button in
+        // the pointer state does not affect them, but a keyboard modifier can.
+        const [, , state] = global.get_pointer();
+        if (this._heldKeys.size || !Number.isInteger(state) || (state & 0xff) ||
+                this._keymap.get_caps_lock_state())
+            throw bridgeError('Unsupported', 'Release keys and turn off keyboard locks before typing layout text');
+        return [this._keymap.get_current_display_name() ?? '', this._layoutEpoch];
+    }
+
+    typeLayoutText(expectedName, expectedEpoch, strokes) {
+        const [name, epoch] = this.keyboardLayout();
+        if (!name || expectedName !== name || expectedEpoch !== epoch)
+            throw bridgeError('Unsupported', 'GNOME keyboard layout changed before typing');
+        for (const stroke of strokes) {
+            if (stroke.length < 1 || stroke.length > 3 || new Set(stroke).size !== stroke.length ||
+                    stroke.some(key => !Number.isInteger(key) || key < 1 || key > 0x2ff))
+                throw bridgeError('Unsupported', 'Invalid physical key stroke');
+        }
+        for (const stroke of strokes) {
+            let pressed = 0;
+            try {
+                for (const code of stroke) {
+                    this._keyboard.notify_key(now(), code, keyState(true));
+                    pressed++;
+                }
+            } finally {
+                while (pressed > 0)
+                    this._keyboard.notify_key(now(), stroke[--pressed], keyState(false));
+            }
+        }
     }
 
     text(text) {
