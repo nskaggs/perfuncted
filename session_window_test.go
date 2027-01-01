@@ -1687,6 +1687,86 @@ func TestDesktopReadSuccessCancellationAndSessionClosure(t *testing.T) {
 
 type advertisedEventsWithoutSource struct{ *handleWindowManager }
 
+func TestWatchInfoReportsInitialSnapshotAndNativeChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		manager := newHandleWindowManager()
+		session := newSessionForTesting(nil, nil, manager, nil, nil)
+		defer session.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		win := window.Info{NativeID: "owned", PID: 42, Title: "Owned editor"}
+		done := errors.New("watch consumer finished")
+		calls := 0
+		err := wrapSession(session).Windows().WithContext(ctx).WatchInfo(window.Match{}, true, time.Hour, func(wins []window.Info) error {
+			calls++
+			switch calls {
+			case 1:
+				if len(wins) != 0 {
+					t.Fatalf("expected empty initial snapshot, got %v", wins)
+				}
+				manager.setWindows(true, win)
+			case 2:
+				if len(wins) != 1 || wins[0].NativeID != win.NativeID {
+					t.Fatalf("expected added window, got %v", wins)
+				}
+				manager.setWindows(true)
+			case 3:
+				if len(wins) != 0 {
+					t.Fatalf("expected removed window, got %v", wins)
+				}
+				return done
+			}
+			return nil
+		})
+		if calls != 3 || !errors.Is(err, done) {
+			t.Fatalf("expected three snapshots and consumer result, got %d and %v", calls, err)
+		}
+	})
+}
+
+func TestWatchInfoPollsAfterWindowEventFeedRetires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		manager := &callerScopeWindowEvents{
+			handleWindowManager: newHandleWindowManager(),
+			events:              make(chan window.Event),
+		}
+		session := NewSessionForTesting(nil, nil, manager, nil, nil)
+		defer session.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		windows := session.Windows().WithContext(ctx)
+		done := errors.New("watch consumer finished")
+		first := func([]window.Info) error {
+			close(manager.events)
+			synctest.Wait()
+			return done
+		}
+		if err := windows.WatchInfo(window.Match{}, true, time.Hour, first); !errors.Is(err, done) {
+			t.Fatalf("first watch: %v", err)
+		}
+		const interval = 20 * time.Millisecond
+		start := time.Now()
+		calls := 0
+		err := windows.WatchInfo(window.Match{}, true, interval, func(wins []window.Info) error {
+			calls++
+			if calls == 1 {
+				if len(wins) != 0 || time.Since(start) != 0 {
+					t.Fatalf("expected immediate empty snapshot, got %v after %v", wins, time.Since(start))
+				}
+				manager.setWindows(false, window.Info{NativeID: "owned", PID: 42, Title: "Owned editor"})
+				return nil
+			}
+			if len(wins) != 1 || wins[0].NativeID != "owned" || time.Since(start) != interval {
+				t.Fatalf("expected updated snapshot on first tick, got %v after %v", wins, time.Since(start))
+			}
+			return done
+		})
+		if calls != 2 || !errors.Is(err, done) {
+			t.Fatalf("expected two snapshots and consumer result, got %d and %v", calls, err)
+		}
+	})
+}
+
 func (*advertisedEventsWithoutSource) SupportedOperations() []string {
 	return []string{"events", "discover"}
 }
@@ -1818,7 +1898,7 @@ type callerScopeWindowEvents struct {
 }
 
 func (m *callerScopeWindowEvents) SupportedOperations() []string {
-	return []string{"events", "discover"}
+	return []string{"events", "discover", "info"}
 }
 func (m *callerScopeWindowEvents) WindowEvents() <-chan window.Event { return m.events }
 

@@ -927,40 +927,15 @@ to require that the window backend reports that state.`
 				return watchError(ctx, err)
 			}
 			defer pf.Close()
-			ticker := time.NewTicker(250 * time.Millisecond)
-			defer ticker.Stop()
 			filter := windowListMatch(cmd.Flags().Changed("active"))
-			var last []window.Info
 			enc := newCLIJSONEncoder(out)
-			for {
-				select {
-				case <-ctx.Done():
-					return nil
-				case <-ticker.C:
-				}
-				wins, err := collectWindowMatches(ctx, pf.Windows(), filter, true)
-				if errors.Is(err, window.ErrWindowNotFound) {
-					// A window closed between discovery and refresh. Keep
-					// the last complete snapshot until the next sample.
-					continue
-				}
-				if err != nil {
-					return watchError(ctx, err)
-				}
-				if last != nil && slices.Equal(wins, last) {
-					continue
-				}
-				last = wins
+			err = pf.Windows().WithContext(ctx).WatchInfo(filter, true, 250*time.Millisecond, func(wins []window.Info) error {
 				if mode == outputModeJSON {
-					if err := enc.Encode(map[string]any{"windows": wins, "count": len(wins)}); err != nil {
-						return err
-					}
-					continue
+					return enc.Encode(map[string]any{"windows": wins, "count": len(wins)})
 				}
-				if err := printWindowListPlain(out, wins); err != nil {
-					return err
-				}
-			}
+				return printWindowListPlain(out, wins)
+			})
+			return watchError(ctx, err)
 		},
 	}
 	addActiveWindowFlag(watch.Flags(), nil)

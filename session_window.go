@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -311,6 +312,74 @@ func (s WindowBundle) GeometryByID(id string) (_ image.Rectangle, err error) {
 		return image.Rectangle{}, err
 	}
 	return image.Rect(info.X, info.Y, info.X+info.W, info.Y+info.H), nil
+}
+
+// WatchInfo emits the initial window list and each subsequent changed list.
+// Backend notifications wake the watch early. The interval controls periodic
+// refreshes for changes the backend does not report.
+//
+//nolint:gocyclo // Snapshot, notification, refresh and termination share one observation loop.
+func (s WindowBundle) WatchInfo(match window.Match, includeGeometry bool, interval time.Duration, emit func([]window.Info) error) error {
+	if s.scope.core == nil {
+		return ErrNilSession
+	}
+	if interval <= 0 || emit == nil {
+		return fmt.Errorf("window watch requires a positive refresh interval and an output callback: %w", ErrInvalidArgument)
+	}
+	ctx, _, err := s.scope.begin(scopeStream, 0)
+	if err != nil {
+		return err
+	}
+	core := s.scope.core
+	var events <-chan window.Event
+	if _, ok := s.state.backend().(window.EventSource); ok {
+		streamCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		events, err = s.WithContext(streamCtx).Events()
+		if err != nil && !errors.Is(err, ErrUnsupported) && !errors.Is(err, ErrUnavailable) {
+			return err
+		}
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	var last []window.Info
+	haveSnapshot := false
+	for {
+		if err := core.waitState(ctx); err != nil {
+			return err
+		}
+		epoch := core.waitChangesFor(waitWindowSource)
+		wins, err := s.ListInfo(match, includeGeometry)
+		if err != nil && !errors.Is(err, window.ErrWindowNotFound) {
+			return err
+		}
+		if err == nil {
+			if match != (window.Match{}) {
+				wins = slices.DeleteFunc(wins, func(info window.Info) bool { return !match.Matches(info) })
+			}
+			if !haveSnapshot || !slices.Equal(wins, last) {
+				if err := core.waitState(ctx); err != nil {
+					return err
+				}
+				last, haveSnapshot = slices.Clone(wins), true
+				if err := emit(wins); err != nil {
+					return err
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return contextutil.ErrorWithCause(ctx)
+		case <-core.ctx.Done():
+			return ErrSessionClosed
+		case <-waitEpochDone(epoch):
+		case _, open := <-events:
+			if !open {
+				events = nil
+			}
+		case <-ticker.C:
+		}
+	}
 }
 
 // ListInfo refreshes the windows matched at discovery and reports their current
