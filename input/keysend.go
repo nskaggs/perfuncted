@@ -213,20 +213,20 @@ func parseCombo(name string, down, up bool) (keySend, error) {
 		return keySend{}, fmt.Errorf("invalid key combo %q", name)
 	}
 	var mod modifiers
-	start := 0
+	remaining := name
 	for {
-		separator := strings.IndexByte(name[start:], '+')
-		if separator == -1 {
-			key := strings.TrimSpace(name[start:])
-			if key == "" {
+		separator := strings.IndexByte(remaining, '+')
+		// A plus at the end of the chord is the key itself.
+		if separator == -1 || remaining == "+" {
+			if remaining == "" {
 				return keySend{}, fmt.Errorf("empty key in combo %q", name)
 			}
-			if isModifierName(key) {
+			if isModifierName(remaining) {
 				return keySend{}, fmt.Errorf("combo %q ends with a modifier; add a non-modifier key", name)
 			}
-			return keySend{key: key, down: down, up: up, modifiers: mod}, nil
+			return keySend{key: remaining, down: down, up: up, modifiers: mod}, nil
 		}
-		p := strings.TrimSpace(name[start : start+separator])
+		p := strings.TrimSpace(remaining[:separator])
 		switch p {
 		case "ctrl", "control":
 			mod.ctrl = true
@@ -239,7 +239,7 @@ func parseCombo(name string, down, up bool) (keySend, error) {
 		default:
 			return keySend{}, fmt.Errorf("unknown modifier %q in combo %q", p, name)
 		}
-		start += separator + 1
+		remaining = strings.TrimSpace(remaining[separator+1:])
 	}
 }
 
@@ -264,8 +264,9 @@ func ValidateKeySequence(ctx context.Context, sequence string) error {
 }
 
 // AtomicKeySequences preflights a targeted sequence and returns its independent
-// dispatch units. Explicit holds and nonportable named keys are rejected so
-// focus can be checked between units without leaving keys held.
+// dispatch units. It accepts portable key names and chords with printable
+// ASCII symbols. Explicit holds are rejected so focus can be checked between
+// units without leaving keys held.
 func AtomicKeySequences(ctx context.Context, sequence string) ([]string, error) {
 	return atomicKeySequences(ctx, sequence, false)
 }
@@ -300,7 +301,8 @@ func atomicKeySequences(ctx context.Context, sequence string, literalTaps bool) 
 				continue
 			}
 		}
-		if _, ok := keymap.FromString(action.key); !ok {
+		symbolChord := action.modifiers.any() && len(action.key) == 1 && action.key[0] >= '!' && action.key[0] <= '~'
+		if _, ok := keymap.FromString(action.key); !ok && !symbolChord {
 			return nil, errors.New("input: targeted sendkeys requires portable named keys")
 		}
 		var chord strings.Builder

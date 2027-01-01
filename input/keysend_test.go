@@ -107,6 +107,11 @@ func TestParseKeySend_Table(t *testing.T) {
 			want:  keySend{key: "s", modifiers: modifiers{ctrl: true}},
 		},
 		{
+			name:  "PlusWithModifiers",
+			input: "{CTRL+shift++}",
+			want:  keySend{key: "+", modifiers: modifiers{ctrl: true, shift: true}},
+		},
+		{
 			name:  "BraceComboMultipleModifiers",
 			input: "{ctrl+shift+left}",
 			want:  keySend{key: "left", modifiers: modifiers{ctrl: true, shift: true}},
@@ -229,6 +234,9 @@ func TestParseKeySend_Errors(t *testing.T) {
 		{"UnclosedBrace", "{enter"},
 		{"EmptyBraces", "{}"},
 		{"BraceComboEndsWithModifier", "{ctrl+shift}"},
+		{"BraceComboEndsWithSeparator", "{ctrl+}"},
+		{"BraceComboEmptyModifier", "{ctrl+++}"},
+		{"BraceComboPlusInModifiers", "{ctrl++a}"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -338,6 +346,10 @@ func TestAtomicKeySequences(t *testing.T) {
 	seq, err = AtomicKeySequencesWithLiteralTaps(ctx, "prefix{€}{enter}")
 	if err != nil || strings.Join(seq, "|") != "prefix|€|{enter}" {
 		t.Fatalf("standalone layout character sequence=%v err=%v", seq, err)
+	}
+	seq, err = AtomicKeySequences(ctx, "{CTRL++}{ctrl+-}{ctrl+/}")
+	if err != nil || strings.Join(seq, "|") != "{ctrl++}|{ctrl+-}|{ctrl+/}" {
+		t.Fatalf("symbol chord sequence=%v err=%v", seq, err)
 	}
 	for _, text := range []string{"{unclosed", "{ctrl down}", "{ctrl up}", "{no-such-key}", "{€}", "{ctrl+€}", "{€ down}"} {
 		if _, err := AtomicKeySequences(ctx, text); err == nil {
