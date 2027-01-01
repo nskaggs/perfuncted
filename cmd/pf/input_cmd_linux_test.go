@@ -285,6 +285,9 @@ func TestX11TypedFileChooserStopsBeforeConfirmation(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = typeChooserPath(ctx, pf, target, path, true, true, false)
+			if errors.Is(tc.wantErr, unsupported) && len(in.Calls) != 0 {
+				t.Fatalf("unsupported path sent chooser input: %v", in.Calls)
+			}
 			wantLiterals := tc.wantLiterals
 			if errors.Is(tc.wantErr, context.Canceled) {
 				if !strings.HasSuffix(planned, path) {

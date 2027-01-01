@@ -1733,9 +1733,6 @@ func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfun
 	if err := checkChooserFocus(ctx, target); err != nil {
 		return err
 	}
-	if err := prepareTypedChooserField(ctx, target, focusedField, sendKeys); err != nil {
-		return err
-	}
 	// GTK inserts inline directory completions between synthetic keystrokes.
 	// Stage beneath a nonexistent root child and remove that prefix in the
 	// field once the entire unmodified filename is present.
@@ -1751,16 +1748,23 @@ func typeChooserPath(ctx context.Context, pf *perfuncted.Session, target *perfun
 		prefix += ":"
 	}
 	prefix += "/"
+	text := prefix + path
+	if !virtualKeyboard {
+		if err := in.PreflightLiteral(text); err != nil {
+			return fmt.Errorf("check file chooser path before typing: %w", err)
+		}
+	}
+	if err := prepareTypedChooserField(ctx, target, focusedField, sendKeys); err != nil {
+		return err
+	}
 	if err := checkChooserFocus(ctx, target); err != nil {
 		return err
 	}
 	var err error
 	if virtualKeyboard {
-		err = in.WithTimeout(30 * time.Second).Type(prefix + path)
+		err = in.WithTimeout(30 * time.Second).Type(text)
 	} else {
-		// Keep XTEST's literal events bound to the original chooser. This
-		// also checks that the layout can type the whole name before typing it.
-		err = target.WithContext(ctx).WithTimeout(30 * time.Second).DoActive(perfuncted.Type(prefix + path))
+		err = target.WithContext(ctx).WithTimeout(30 * time.Second).DoActive(perfuncted.Type(text))
 	}
 	if err != nil {
 		return err
@@ -1798,12 +1802,8 @@ func selectFileGuarded(ctx context.Context, pf *perfuncted.Session, target *perf
 	wasUnset := errors.Is(err, clipboard.ErrSelectionUnset)
 	if err != nil && !wasUnset {
 		backend := pf.Capability(perfuncted.CapabilityInput).Backend
-		canType := backend == "*input.XTestBackend" && pf.WaylandDisplay() == ""
-		if backend == "*input.GnomeNativeBackend" {
-			// The GNOME bridge accepts printable ASCII for literal input.
-			// Check the whole path before sending the first chooser shortcut.
-			canType = strings.IndexFunc(path, func(r rune) bool { return r < 0x20 || r > 0x7e }) < 0
-		}
+		canType := backend == "*input.GnomeNativeBackend" ||
+			(backend == "*input.XTestBackend" && pf.WaylandDisplay() == "")
 		if ctx.Err() == nil && canType {
 			return typeChooserPath(ctx, pf, target, path, confirm, focusedField, false)
 		}

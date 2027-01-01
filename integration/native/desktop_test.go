@@ -268,7 +268,7 @@ func isolated(t *testing.T) {
 		wait(t, "decoy keyboard focus", func() bool { return keyboardEnter.MatchString(read(b)) })
 	}
 	if desktop == "GNOME" {
-		t.Run("imageClipboard", func(t *testing.T) { certifyGnomeImageClipboard(t, pf) })
+		t.Run("imageClipboard", func(t *testing.T) { certifyGnomeImageClipboard(t, pf, b) })
 	}
 	cli("clipboard", "set", "pf-clipboard")
 	if got := strings.TrimSpace(cli("clipboard", "get")); got != "pf-clipboard" {
@@ -488,7 +488,7 @@ func setKDELayout(t *testing.T, index string) {
 	})
 }
 
-func certifyGnomeImageClipboard(t *testing.T, pf string) {
+func certifyGnomeImageClipboard(t *testing.T, pf, receiverLog string) {
 	t.Helper()
 	for _, tool := range []string{"wl-copy", "wl-paste"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -523,14 +523,15 @@ func certifyGnomeImageClipboard(t *testing.T, pf string) {
 		return err == nil && bytes.Equal(image, original.Bytes())
 	})
 	reject(t, pf, "Could not read selection as text", "clipboard", "get")
-	path := filepath.Join(t.TempDir(), "café.txt")
+	path := filepath.Join(t.TempDir(), "report 🛸.txt")
 	if err := os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	// The active receiver is enough to reach clipboard staging. Refusal must
-	// happen before any keyboard input or clipboard replacement when direct
-	// typing cannot represent the path.
-	reject(t, pf, "read previous clipboard", "input", "select-file", "--active", path)
+	before := len(keys.FindAllString(read(receiverLog), -1))
+	reject(t, pf, "unavailable in the active keyboard layout", "input", "select-file", "--active", path)
+	if got := len(keys.FindAllString(read(receiverLog), -1)); got != before {
+		t.Fatalf("unsupported filename sent %d keys", got-before)
+	}
 	if image, err := readImage(); err != nil || !bytes.Equal(image, original.Bytes()) {
 		t.Fatalf("image selection changed after rejected file selection: %v", err)
 	}
@@ -541,7 +542,7 @@ func certifyGnomeImageClipboard(t *testing.T, pf string) {
 		return
 	}
 	dir := t.TempDir()
-	path = filepath.Join(dir, "March report {a} %20.txt")
+	path = filepath.Join(dir, "Straße € {a} %20.txt")
 	for _, file := range []string{path, path + ".old"} {
 		if err := os.WriteFile(file, nil, 0600); err != nil {
 			t.Fatal(err)

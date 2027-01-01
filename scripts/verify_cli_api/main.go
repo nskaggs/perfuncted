@@ -308,7 +308,11 @@ func verifyCLISync(moduleDir, docsDir string) int { //nolint:gocyclo
 	apiOnlyWhitelist := map[string]map[string]bool{
 		// Both profiles are selectable flags on existing move/drag-and-drop
 		// commands, not separate CLI subcommands.
-		"input": {"MouseMoveSmooth": true, "DragAndDropSmooth": true}, // profiles are flags
+		"input": {
+			"MouseMoveSmooth":   true, // Profiles are flags.
+			"DragAndDropSmooth": true,
+			"PreflightLiteral":  true, // Used by select-file before editing the chooser.
+		},
 		"screen": {
 			"GetPixel":                  true, // Single points use the GetMultiplePixels CLI path.
 			"Capture":                   true,

@@ -385,6 +385,17 @@ func (h InputBundle) Type(text string) (err error) {
 	return h.handle.TypeLiteral(ctx, text)
 }
 
+// PreflightLiteral checks whether the selected keyboard backend can type text
+// in its current state without sending input.
+func (h InputBundle) PreflightLiteral(text string) (err error) {
+	ctx, op, err := h.operationScope().begin(scopeShort, 0)
+	if err != nil {
+		return err
+	}
+	defer op.Finish(&err)
+	return h.handle.PreflightLiteral(ctx, text)
+}
+
 // WithContext returns a copy bound to ctx without changing the original.
 func (h InputObservationBundle) WithContext(ctx context.Context) InputObservationBundle {
 	h.scope = h.scope.withContext(ctx)
