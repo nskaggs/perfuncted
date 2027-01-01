@@ -192,6 +192,9 @@ func (f windowWaitFlags) run(ctx context.Context, out io.Writer, match window.Ma
 	if err := writeWindowMatch(out, w, f.jsonOutput); err != nil {
 		return errors.Join(err, contextutil.ErrorWithCause(ctx))
 	}
+	if script != nil && match.Active != nil && *match.Active {
+		script.waitedActive = &w
+	}
 	return nil
 }
 

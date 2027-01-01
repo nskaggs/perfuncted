@@ -10,6 +10,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/sessionwindow"
 	"github.com/nskaggs/perfuncted/v2/window"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -55,11 +56,10 @@ func windowActionSelector(cmd *cobra.Command, script *scriptRunner) (string, win
 	flag := selected[0]
 	if flag == "active" {
 		return "", func(ctx context.Context, bundle perfuncted.WindowBundle, _ string) (*perfuncted.Window, error) {
-			if script != nil && script.pendingActivation != nil {
-				target := script.pendingActivation
-				return target, waitWindowActive(contextutil.WithX11ActivationLookup(ctx), target, defaultActivationVerifyTimeout, 2*time.Millisecond)
+			if script == nil {
+				return activeWindow(ctx, bundle)
 			}
-			return activeWindow(ctx, bundle)
+			return script.activeChooser(ctx, bundle)
 		}, nil
 	}
 	value, err := cmd.Flags().GetString(flag)
@@ -73,6 +73,26 @@ func windowActionSelector(cmd *cobra.Command, script *scriptRunner) (string, win
 		selector := screenWindowSelector{kind: flag, title: value, id: value}
 		return resolveScreenWindow(ctx, bundle, selector)
 	}, nil
+}
+
+func (s *scriptRunner) activeChooser(ctx context.Context, bundle perfuncted.WindowBundle) (*perfuncted.Window, error) {
+	target := s.pendingActivation
+	var err error
+	if target != nil {
+		err = waitWindowActive(contextutil.WithX11ActivationLookup(ctx), target, defaultActivationVerifyTimeout, 2*time.Millisecond)
+	} else {
+		target, err = activeWindow(ctx, bundle)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if expected := s.waitedActive; expected != nil {
+		current := target.CachedInfo()
+		if current.Backend != expected.Backend || !sessionwindow.SameIdentity(*expected, current) {
+			return nil, fmt.Errorf("active file chooser changed after window wait: %w", perfuncted.ErrWindowIdentityChanged)
+		}
+	}
+	return target, nil
 }
 
 func addCanonicalWindowActionFlags(cmd *cobra.Command) {

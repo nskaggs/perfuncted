@@ -2796,3 +2796,47 @@ func TestScriptSelectFileWithoutInput(t *testing.T) {
 		t.Fatalf("err=%v activated=%v clipboard writes=%d", err, mgr.Activated, clip.writes)
 	}
 }
+
+func TestScriptChooserAfterActiveWait(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	picker := window.Info{NativeID: "picker", PID: 42, Title: "Open", Active: true}
+	decoy := window.Info{NativeID: "other", PID: 43, Title: "Open", Active: true}
+	recycled := picker
+	recycled.PID++
+	for _, tc := range []struct {
+		name, wait, selector string
+		next                 window.Info
+		reject               bool
+	}{
+		{"changed", "window wait title=Open --active\n# file\n", "--active", decoy, true},
+		{"recycled", "window wait title=Open active --json\n", "--active", recycled, true},
+		{"unchanged", "window wait title=Open --active\n", "--active", picker, false},
+		{"explicit override", "window wait title=Open --active\n", "--id other", decoy, false},
+		{"no focus constraint", "window wait title=Open\n", "--active", decoy, false},
+		{"intervening command", "window wait title=Open --active\nkey {ctrl+o}\n", "--active", decoy, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := &pftest.Manager{Lists: [][]window.Info{{picker}, {picker}, {tc.next}}}
+			in := &chooserObservingInput{Inputter: &pftest.Inputter{}, after: func(sequence string) {
+				if sequence == "{enter}" {
+					mgr.Lists[2] = nil
+				}
+			}}
+			clip := &recordingPickerClipboard{Clipboard: &pftest.Clipboard{Text: "before"}}
+			pf := pftest.New(nil, in, mgr, clip)
+			defer pf.Close()
+			s := scriptRunner{ctx: t.Context(), pf: pf, out: io.Discard}
+			err := s.run(strings.NewReader(fmt.Sprintf("%sinput select-file %s %q", tc.wait, tc.selector, file)))
+			if tc.reject {
+				if !errors.Is(err, perfuncted.ErrWindowIdentityChanged) || len(mgr.Activated) != 0 || len(in.Calls) != 0 || clip.writes != 0 {
+					t.Fatalf("err=%v activated=%v input=%v writes=%d", err, mgr.Activated, in.Calls, clip.writes)
+				}
+			} else if err != nil || !slices.Equal(mgr.Activated, []string{tc.next.NativeID}) || clip.Text != "before" {
+				t.Fatalf("err=%v activated=%v clipboard=%q", err, mgr.Activated, clip.Text)
+			}
+		})
+	}
+}

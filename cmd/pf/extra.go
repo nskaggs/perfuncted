@@ -123,6 +123,7 @@ type scriptRunner struct {
 	openPF               sessionOpener
 	selectedWindow       *perfuncted.Window
 	pendingActivation    *perfuncted.Window
+	waitedActive         *window.Info
 	sync                 bool
 	scriptFromStdin      bool
 	snapshot             []byte
@@ -1072,6 +1073,12 @@ func scriptLineError(lineNo int, err error) error {
 func (s *scriptRunner) exec(lineNo int, toks []string) error {
 	if len(toks) == 0 {
 		return nil
+	}
+	// Only an immediately following file selection can use this observation.
+	if !scriptSelectFile(toks) {
+		s.waitedActive = nil
+	} else {
+		defer func() { s.waitedActive = nil }()
 	}
 	if err := s.dispatch(lineNo, toks); err != nil {
 		return scriptLineError(lineNo, err)
