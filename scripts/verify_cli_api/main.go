@@ -98,6 +98,7 @@ var manualCLIAPIMethods = map[string]map[string][]string{
 	"window": {
 		"active":      {"List", "ActiveTitle"},
 		"geometry":    {"GeometryByID"},
+		"watch":       {"WatchInfo"},
 		"set-desktop": {"SetWindowDesktopByID"},
 		"keep-above":  {"SetKeepAboveByID"},
 		"keep-below":  {"SetKeepBelowByID"},
