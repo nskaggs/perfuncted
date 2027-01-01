@@ -2116,7 +2116,6 @@ screen hash --active
 screen hash --window 'Notes File'
 a11y action --app Test --role button --name Save --expect-text Saved
 a11y fill '' --app Test --role text --name Field
-a11y fill --stdin --app Test --name Field --verify
 output list
 info
 screenshot --out ` + output + `
@@ -2126,6 +2125,9 @@ screenshot --background --window 'Notes File' --out ` + output + `
 type --stdin
 `
 	if err := check(script); err != nil {
+		t.Fatal(err)
+	}
+	if err := check("a11y fill --stdin --app Test --name Field --verify\n"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(output); !os.IsNotExist(err) {

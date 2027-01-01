@@ -424,6 +424,10 @@ func (s WindowBundle) ListInfo(match window.Match, includeGeometry bool) ([]wind
 			return s.refreshWindowList(discover, backend.List, includeGeometry)
 		}
 	}
+	return readWindowHandleInfos(handles, includeGeometry)
+}
+
+func readWindowHandleInfos(handles []*Window, includeGeometry bool) ([]window.Info, error) {
 	infos := make([]window.Info, 0, len(handles))
 	for _, handle := range handles {
 		info, err := handle.Info()
