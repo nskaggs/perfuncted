@@ -421,10 +421,8 @@ func (b *XTestBackend) altGrKeycode() (xproto.Keycode, error) {
 	return 0, fmt.Errorf("input/xtest: layout maps neither ISO_Level3_Shift nor Mode_switch, so keysyms behind AltGr cannot be typed")
 }
 
-// keycodeAndLevel looks up the keycode and level for a keysym by searching
-// the X server's full GetKeyboardMapping reply. The level selects which
-// modifiers must be held; see levelModifiers. This lets the X server's actual
-// keymap dictate reachability rather than assuming a US QWERTY layout.
+// keycodeAndLevel looks up a symbol in the active layout. The level selects
+// which modifiers must be held; see levelModifiers.
 func (b *XTestBackend) keycodeAndLevel(sym xproto.Keysym) (xproto.Keycode, int, error) {
 	mapping, err := b.ensureKeymap()
 	if err != nil {
@@ -437,27 +435,24 @@ func (b *XTestBackend) keycodeAndLevel(sym xproto.Keysym) (xproto.Keycode, int, 
 	return kl.keycode, int(kl.level), nil
 }
 
-func (b *XTestBackend) keyboardGroup() (int, int, error) {
+func (b *XTestBackend) readKeyboardLayout() error {
 	conn, live := b.conn.(*x11.XgbConnection)
 	if !live {
-		return 0, 1, nil
+		return nil
 	}
 	layout, err := conn.KeyboardLayout()
-	if layout.Group >= 2 {
-		return 0, 0, unsupportedError("xtest", "the active XKB group has no unambiguous core keycode mapping")
-	}
 	// An explicit modifier makes the literal part of a chord. Track
 	// our own holds during preflight and dispatch, leaving only externally
 	// depressed modifiers (including separate CLI processes) in the snapshot.
-	if layout.LockedMap != nil {
-		for _, m := range layout.LockedMap.ModMap {
+	if layout.Map != nil {
+		for _, m := range layout.Map.ModMap {
 			if b.heldMods[xproto.Keycode(m.Keycode)] {
 				layout.Depressed &^= byte(m.Mods)
 			}
 		}
 	}
 	b.layout = layout
-	return layout.Group, layout.Groups, err
+	return err
 }
 
 func (b *XTestBackend) ensureKeymap() (map[xproto.Keysym]keycodeLevel, error) {
@@ -466,9 +461,15 @@ func (b *XTestBackend) ensureKeymap() (map[xproto.Keysym]keycodeLevel, error) {
 	if b.keymap != nil {
 		return b.keymap, nil
 	}
-	group, groups, err := b.keyboardGroup()
-	if err != nil {
+	if err := b.readKeyboardLayout(); err != nil {
 		return nil, err
+	}
+	if b.layout.Groups > 1 {
+		if b.layout.MapErr != nil {
+			return nil, fmt.Errorf("read XKB map for active layout: %w", b.layout.MapErr)
+		}
+		b.keymap = xkbGroupKeymap(b.layout.Map, b.layout.Group)
+		return b.keymap, nil
 	}
 	first, last, ok := b.conn.KeyboardRange()
 	if !ok {
@@ -501,16 +502,6 @@ func (b *XTestBackend) ensureKeymap() (map[xproto.Keysym]keycodeLevel, error) {
 			continue
 		}
 		level := coreKeyLevel(km.Keysyms, i, kpk)
-		if groups > 1 {
-			// Core columns 0–3 give the first two levels in groups
-			// zero and one. Higher levels need the full XKB map to
-			// separate layout selectors from Shift and AltGr.
-			slot := i % kpk
-			if slot/2 != group {
-				continue
-			}
-			level = uint8(slot % 2)
-		}
 		candidate := keycodeLevel{keycode: xproto.Keycode(base + i/kpk), level: level}
 		// A keysym can appear at several levels and groups. Keeping whichever came
 		// first reported a character as untypable when its first occurrence sits at a
@@ -525,6 +516,50 @@ func (b *XTestBackend) ensureKeymap() (map[xproto.Keysym]keycodeLevel, error) {
 	addLegacyCharacterAliases(m, km.Keysyms)
 	b.keymap = m
 	return m, nil
+}
+
+func xkbGroupKeymap(km *xkb.X11MapReply, group int) map[xproto.Keysym]keycodeLevel {
+	mapping := make(map[xproto.Keysym]keycodeLevel, len(km.KeySyms)*2)
+	symbols := addXKBGroupSymbols(mapping, nil, km, group, 0, 0)
+	symbols = addXKBGroupSymbols(mapping, symbols, km, group, xkb.ModShift, 1)
+	if altGr, mods := xkbGroupAltGr(km, group); mods != 0 {
+		mapping[isoLevel3ShiftKeysym] = keycodeLevel{keycode: altGr}
+		symbols = addXKBGroupSymbols(mapping, symbols, km, group, mods, 2)
+		symbols = addXKBGroupSymbols(mapping, symbols, km, group, mods|xkb.ModShift, 3)
+	}
+	addLegacyCharacterAliases(mapping, symbols)
+	return mapping
+}
+
+func xkbGroupAltGr(km *xkb.X11MapReply, group int) (xproto.Keycode, xkb.ModMask) {
+	// Start with modifier assignments so an unmapped copy of the keysym
+	// cannot hide a usable key. Mode_switch can change groups instead.
+	for _, mod := range km.ModMap {
+		index := int(mod.Keycode) - int(km.MinKeyCode)
+		if mod.Mods == 0 || mod.Mods&xkb.ModShift != 0 || index < 0 || index >= len(km.KeySyms) {
+			continue
+		}
+		sym, _ := xkbGroupSymbol(km.Types, km.KeySyms[index], group, 0)
+		if sym == xkb.Keysym(isoLevel3ShiftKeysym) {
+			return xproto.Keycode(mod.Keycode), mod.Mods
+		}
+	}
+	return 0, 0
+}
+
+func addXKBGroupSymbols(mapping map[xproto.Keysym]keycodeLevel, symbols []xproto.Keysym, km *xkb.X11MapReply, group int, mods xkb.ModMask, level uint8) []xproto.Keysym {
+	for index, key := range km.KeySyms {
+		sym, _ := xkbGroupSymbol(km.Types, key, group, mods)
+		if sym == xkb.KeyNoSymbol {
+			continue
+		}
+		keysym := xproto.Keysym(sym)
+		if _, exists := mapping[keysym]; !exists {
+			mapping[keysym] = keycodeLevel{keycode: xproto.Keycode(km.MinKeyCode) + xproto.Keycode(index), level: level}
+			symbols = append(symbols, keysym)
+		}
+	}
+	return symbols
 }
 
 func addLegacyCharacterAliases(mapping map[xproto.Keysym]keycodeLevel, symbols []xproto.Keysym) {
@@ -1102,14 +1137,14 @@ func (b *XTestBackend) literalKey(ch rune, heldModifier bool) (xproto.Keycode, i
 		if err != nil {
 			return 0, 0, err
 		}
-		for _, m := range b.layout.LockedMap.ModMap {
+		for _, m := range b.layout.Map.ModMap {
 			if m.Keycode == xkb.Keycode(alt) {
 				mods |= m.Mods
 			}
 		}
 	}
 	for _, candidate := range [2]int{level, level ^ 1} {
-		if lockedKeyMatches(b.layout.LockedMap, code, b.layout.Group, mods|xkb.ModMask(candidate&xproto.ModMaskShift), ch) {
+		if lockedKeyMatches(b.layout.Map, code, b.layout.Group, mods|xkb.ModMask(candidate&xproto.ModMaskShift), ch) {
 			return code, candidate, nil
 		}
 	}
@@ -1121,14 +1156,21 @@ func lockedKeyMatches(km *xkb.X11MapReply, code xproto.Keycode, group int, mods 
 	if index < 0 || index >= len(km.KeySyms) {
 		return false
 	}
-	key := km.KeySyms[index]
+	sym, consumed := xkbGroupSymbol(km.Types, km.KeySyms[index], group, mods)
+	// Clients may capitalize a lowercase symbol when Lock is unconsumed.
+	return (consumed&xproto.ModMaskLock != 0 || !unicode.IsLower(ch)) && xkb.KeysymToUTF32(sym) == ch
+}
+
+func xkbGroupSymbol(types []xkb.X11KeyType, key xkb.X11KeySymMap, group int, mods xkb.ModMask) (xkb.Keysym, xkb.ModMask) {
 	if key.NumGroups == 1 {
 		group = 0
 	}
-	if group >= key.NumGroups || int(key.TypeIndex[group]) >= len(km.Types) {
-		return false
+	// The parsed map does not expose the per-key wrap/clamp/redirect policy.
+	// Skip sparse multi-group keys rather than guessing their symbol.
+	if group >= key.NumGroups || int(key.TypeIndex[group]) >= len(types) {
+		return xkb.KeyNoSymbol, 0
 	}
-	typ := km.Types[key.TypeIndex[group]]
+	typ := types[key.TypeIndex[group]]
 	level := 0
 	consumed := typ.Mods
 	for _, entry := range typ.Entries {
@@ -1138,12 +1180,11 @@ func lockedKeyMatches(km *xkb.X11MapReply, code xproto.Keycode, group int, mods 
 			break
 		}
 	}
-	// Clients may capitalize a lowercase symbol when Lock is unconsumed.
-	if consumed&xproto.ModMaskLock == 0 && unicode.IsLower(ch) {
-		return false
-	}
 	i := group*key.Width + level
-	return level < key.Width && i < len(key.Syms) && xkb.KeysymToUTF32(key.Syms[i]) == ch
+	if level >= key.Width || i >= len(key.Syms) {
+		return xkb.KeyNoSymbol, 0
+	}
+	return key.Syms[i], consumed
 }
 
 func (b *XTestBackend) validateTextKeysyms(ctx context.Context, s string) error {

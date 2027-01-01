@@ -15,12 +15,12 @@ import (
 type KeyboardLayout struct {
 	Group, Groups     int
 	Depressed, Locked byte
-	// Only literal text needs the compiled map while Lock is active.
-	LockedMap *xkb.X11MapReply
-	MapErr    error
+	Map               *xkb.X11MapReply
+	MapErr            error
 }
 
-// KeyboardLayout reads the current XKB group and locked modifiers.
+// KeyboardLayout reads the current XKB group and modifier state, including
+// the XKB map when there are multiple groups or Lock is active.
 func (c *XgbConnection) KeyboardLayout() (KeyboardLayout, error) {
 	if !c.xkbChecked {
 		if err := c.initXKB(); err != nil {
@@ -44,8 +44,9 @@ func (c *XgbConnection) KeyboardLayout() (KeyboardLayout, error) {
 		return KeyboardLayout{}, fmt.Errorf("invalid XKB keyboard group %d of %d", group, groups)
 	}
 	layout := KeyboardLayout{Group: group, Groups: groups, Depressed: state[9], Locked: state[11]}
-	if layout.Locked&xproto.ModMaskLock != 0 {
-		layout.LockedMap, layout.MapErr = c.keyboardMap()
+	// The core map cannot distinguish higher levels across layout groups.
+	if groups > 1 || layout.Locked&xproto.ModMaskLock != 0 {
+		layout.Map, layout.MapErr = c.keyboardMap()
 	}
 	return layout, nil
 }

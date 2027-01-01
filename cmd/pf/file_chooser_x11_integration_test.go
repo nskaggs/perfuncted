@@ -26,7 +26,7 @@ import (
 // EWMH client list or clipboard program. Window disappearance alone cannot tell
 // whether completion selected the intended filename.
 func TestSelectFileWithoutClientListOrClipboard(t *testing.T) {
-	selectFileX11(t, "", "prefix {a} %20.txt", false)
+	selectFileX11(t, "", "prefix {a} %20.txt", false, "")
 }
 
 func TestSelectFileWithUnsetX11Clipboard(t *testing.T) {
@@ -34,7 +34,7 @@ func TestSelectFileWithUnsetX11Clipboard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	selectFileX11(t, xclip, "café {a} %20 東京.txt", false)
+	selectFileX11(t, xclip, "café {a} %20 東京.txt", false, "")
 }
 
 func TestSelectFilePreservesX11ImageClipboard(t *testing.T) {
@@ -42,10 +42,18 @@ func TestSelectFilePreservesX11ImageClipboard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	selectFileX11(t, xclip, "March report {a} %20.txt", true)
+	selectFileX11(t, xclip, "March report {a} %20.txt", true, "")
 }
 
-func selectFileX11(t *testing.T, xclip, name string, imageClipboard bool) {
+func TestSelectFileX11MultipleLayouts(t *testing.T) {
+	xclip, err := exec.LookPath("xclip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selectFileX11(t, xclip, "Straße € @ | {a} %20.txt", true, "de,us")
+}
+
+func selectFileX11(t *testing.T, xclip, name string, imageClipboard bool, layout string) {
 	t.Helper()
 	display, stop, err := x11test.StartXvfbNoReset()
 	if err != nil {
@@ -68,6 +76,11 @@ func selectFileX11(t *testing.T, xclip, name string, imageClipboard bool) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
+	if layout != "" {
+		if out, err := exec.CommandContext(ctx, "setxkbmap", "-model", "pc105", "-layout", layout).CombinedOutput(); err != nil {
+			t.Fatalf("configure isolated keyboard: %v: %s", err, out)
+		}
+	}
 	app := exec.CommandContext(ctx, "kdialog", "--title", "Fixture chooser", "--getopenfilename", dir+"/")
 	app.Stderr = os.Stderr
 	out, err := app.StdoutPipe()

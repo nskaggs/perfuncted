@@ -8,9 +8,60 @@ import (
 	"testing"
 	"time"
 
+	xkb "github.com/unxed/xkb-go"
+
 	"github.com/nskaggs/perfuncted/v2/internal/third_party/xgb/xproto"
 	"github.com/nskaggs/perfuncted/v2/internal/x11"
 )
+
+func TestXTestGroupPrefersModifierMappedAltGrKey(t *testing.T) {
+	const (
+		shiftCode   = 8
+		unusedAltGr = 9
+		mappedAltGr = 10
+		letterCode  = 11
+	)
+	km := &xkb.X11MapReply{
+		MinKeyCode: shiftCode,
+		MaxKeyCode: letterCode,
+		Types: []xkb.X11KeyType{
+			{NumLevels: 1},
+			{NumLevels: 4, Mods: xkb.ModShift | xkb.ModMod3, Entries: []xkb.X11KTMapEntry{
+				{Mods: xkb.ModShift, Level: 1},
+				{Mods: xkb.ModMod3, Level: 2},
+				{Mods: xkb.ModShift | xkb.ModMod3, Level: 3},
+			}},
+		},
+		KeySyms: []xkb.X11KeySymMap{
+			{NumGroups: 1, Width: 1, Syms: []xkb.Keysym{0xffe1}},
+			{NumGroups: 1, Width: 1, Syms: []xkb.Keysym{xkb.Keysym(isoLevel3ShiftKeysym)}},
+			{NumGroups: 1, Width: 1, Syms: []xkb.Keysym{xkb.Keysym(isoLevel3ShiftKeysym)}},
+			{NumGroups: 2, Width: 4, TypeIndex: [4]uint8{1, 1}, Syms: []xkb.Keysym{'a', 'A', '!', '?', 'q', 'Q', '@', xkb.Keysym(literalKeysym('Ω'))}},
+		},
+		ModMap: []xkb.X11KeyModMap{{Keycode: shiftCode, Mods: xkb.ModShift}, {Keycode: mappedAltGr, Mods: xkb.ModMod3}},
+	}
+	b := &XTestBackend{keymap: xkbGroupKeymap(km, 1)}
+	if got, err := b.altGrKeycode(); err != nil || got != mappedAltGr {
+		t.Fatalf("AltGr key = %d, %v; want %d, not %d", got, err, mappedAltGr, unusedAltGr)
+	}
+	for _, tc := range []struct {
+		char  rune
+		level int
+		mods  []xproto.Keycode
+	}{
+		{'@', 2, []xproto.Keycode{mappedAltGr}},
+		{'Ω', 3, []xproto.Keycode{shiftCode, mappedAltGr}},
+	} {
+		key, level, err := b.keycodeAndLevel(literalKeysym(tc.char))
+		if err != nil || key != letterCode || level != tc.level {
+			t.Fatalf("%q: key=%d level=%d err=%v", tc.char, key, level, err)
+		}
+		mods, err := b.levelModifiers(level)
+		if err != nil || !reflect.DeepEqual(mods, tc.mods) {
+			t.Fatalf("%q: mods=%v err=%v, want %v", tc.char, mods, err, tc.mods)
+		}
+	}
+}
 
 // Internal XTEST helpers must refuse canceled operations before touching an
 // uninitialized X11 connection or querying the server's keyboard map.
