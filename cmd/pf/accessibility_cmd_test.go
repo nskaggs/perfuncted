@@ -2977,3 +2977,56 @@ func TestScriptSecondStdin(t *testing.T) {
 		})
 	}
 }
+
+type cliTextSearchFake struct {
+	cliWaitAccessibilityFake
+	text string
+}
+
+func (f cliTextSearchFake) Snapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
+	s, err := f.cliWaitAccessibilityFake.Snapshot(ctx, root, opts)
+	entry := &s.Nodes[2]
+	entry.Text = f.text
+	if opts.MaxTextBytes < len(f.text) {
+		entry.Text = f.text[:4095]
+		entry.TextTruncated = true
+	}
+	return s, err
+}
+
+func TestAccessibilityLongTextSearch(t *testing.T) {
+	body := strings.Repeat("x", 4095) + "🌙"
+	open := func(context.Context) (*perfuncted.Session, error) {
+		return perfuncted.NewSessionForTesting(nil, nil, nil, nil, nil, cliTextSearchFake{text: body + "\r\n"}), nil
+	}
+	for _, command := range []string{"find", "wait"} {
+		t.Run(command, func(t *testing.T) {
+			args := []string{"a11y", command, "--app", "Test", "--text", body, "--json"}
+			factory := func(*cliConfig) sessionOpener { return open }
+			out, stderr, code := captureRunIO(t, args, factory)
+			if code != 0 || !strings.Contains(out, body) {
+				t.Fatalf("long search exit=%d stderr=%q", code, stderr)
+			}
+			out, stderr, code = captureRunIO(t, append(args, "--max-text-bytes=4096"), factory)
+			if code == 0 || out != "" || !strings.Contains(stderr, "selector text was truncated") {
+				t.Fatalf("bounded search exit=%d stderr=%q", code, stderr)
+			}
+		})
+	}
+}
+
+func TestAccessibilityTextSearchBounds(t *testing.T) {
+	opts := accessibilityCLIOptions{maxTotalBytes: 32768}
+	if opts.forTextSearch("short") != opts {
+		t.Fatal("short query changed snapshot bounds")
+	}
+	long := strings.Repeat("x", 65536)
+	got := opts.forTextSearch(long)
+	if got.maxTextBytes != 16384 || got.maxTotalBytes != opts.maxTotalBytes {
+		t.Fatalf("automatic bounds = %+v", got)
+	}
+	opts.maxTextBytes = 70000
+	if opts.forTextSearch(long) != opts {
+		t.Fatal("explicit bounds changed")
+	}
+}
