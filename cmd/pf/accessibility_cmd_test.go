@@ -2931,3 +2931,49 @@ func TestScriptAccessibilityFindIncompleteStopsScript(t *testing.T) {
 		t.Fatalf("error=%v output=%q", err, out.String())
 	}
 }
+
+func TestScriptSecondStdin(t *testing.T) {
+	const fill = "a11y fill --stdin --app Test --name Name"
+	const wantError = "script line 2: only one script command can read --stdin"
+	for _, script := range []string{
+		fill + "\n" + fill,
+		"type --stdin\n" + fill,
+		fill + "\npaste --stdin",
+		"key --stdin\ntype --stdin",
+		"paste --terminal --stdin\n" + fill,
+	} {
+		t.Run(script, func(t *testing.T) {
+			path := t.TempDir() + "/input.pf"
+			if err := os.WriteFile(path, []byte(script), 0600); err != nil {
+				t.Fatal(err)
+			}
+			const body = "note"
+			payload := strings.NewReader(body)
+			err := checkScript(t.Context(), path, payload, "")
+			if err == nil || !strings.Contains(err.Error(), wantError) || payload.Len() != len(body) {
+				t.Errorf("check err=%v unread=%d", err, payload.Len())
+			}
+			fake := &cliSemanticActionFake{}
+			in := &pftest.Inputter{}
+			clip := &recordingPickerClipboard{Clipboard: &pftest.Clipboard{Text: "before"}}
+			cmd := runCmd(func(context.Context) (*perfuncted.Session, error) {
+				return perfuncted.NewSessionForTesting(nil, in, nil, nil, clip, fake), nil
+			}, nil)
+			cmd.SetIn(strings.NewReader(body))
+			cmd.SetArgs([]string{path})
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			err = cmd.ExecuteContext(t.Context())
+			if err == nil || !strings.Contains(err.Error(), wantError) {
+				t.Fatalf("run err=%v", err)
+			}
+			wantWrites := 0
+			if strings.HasPrefix(script, "paste ") {
+				wantWrites = 1
+			}
+			if fake.fills+len(in.Calls) != 1 || clip.writes != wantWrites || fake.fills == 1 && fake.value != body {
+				t.Fatalf("run err=%v fills=%d value=%q input=%v clipboard writes=%d", err, fake.fills, fake.value, in.Calls, clip.writes)
+			}
+		})
+	}
+}

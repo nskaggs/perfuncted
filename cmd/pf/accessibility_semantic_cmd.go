@@ -68,8 +68,8 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool, script *sc
 		var value string
 		scriptStdin := script != nil && stdin && len(args) == 0
 		if scriptStdin {
-			if script.externalLifecycle {
-				return fmt.Errorf("input --stdin is not available with workflow controls")
+			if claimErr := script.claimStdin(); claimErr != nil {
+				return claimErr
 			}
 			if script.checkOnly && script.scriptFromStdin {
 				_, err = readKeyboardText(ctx, script.in, nil, true)

@@ -125,6 +125,7 @@ type scriptRunner struct {
 	waitedActive         *window.Info
 	sync                 bool
 	scriptFromStdin      bool
+	stdinUsed            bool
 	snapshot             []byte
 	outputLines          plainOutputBuffer
 	kwinActionWorkflow   bool
@@ -862,6 +863,7 @@ func parsePlainPointerSteps(script []byte) (steps []pointerStep, hasQuery bool) 
 
 //nolint:gocyclo // The script loop preserves cancellation, workflow checkpoints and command completion ordering.
 func (s *scriptRunner) run(r io.Reader) (runErr error) {
+	s.stdinUsed = false
 	originalCtx := s.ctx
 	privateLifecycle := s.lifecycle == nil
 	if privateLifecycle {
@@ -1745,15 +1747,28 @@ func (s *scriptRunner) execInputPointer(toks []string) error {
 	return s.syncInput()
 }
 
+// A payload consumes the entire remaining stream. Reading it again could
+// turn an exhausted stream into a request to clear a field or clipboard.
+func (s *scriptRunner) claimStdin() error {
+	if s.externalLifecycle {
+		return errors.New("input --stdin is not available with workflow controls")
+	}
+	if s.stdinUsed {
+		return errors.New("only one script command can read --stdin")
+	}
+	s.stdinUsed = true
+	return nil
+}
+
 //nolint:gocyclo // Keep literal versus key-sequence validation, target checks and dispatch boundaries visible together.
 func (s *scriptRunner) execInputType(toks []string) error {
 	args, terminal := pasteArgs(toks)
 	stdin := len(args) == 1 && args[0] == "--stdin"
-	if stdin && s.externalLifecycle {
-		return errors.New("input --stdin is not available with workflow controls")
-	}
 	switch {
 	case stdin:
+		if err := s.claimStdin(); err != nil {
+			return err
+		}
 		args = nil
 	case len(args) > 0 && args[0] == "--":
 		args = args[1:]
