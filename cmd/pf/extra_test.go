@@ -2782,3 +2782,26 @@ func TestScriptWaitSettle(t *testing.T) {
 		})
 	}
 }
+func TestScriptActiveRecipient(t *testing.T) {
+	editor := window.Info{NativeID: "editor", Title: "Notes", PID: 123, Active: true, W: 8, H: 8}
+	decoy := editor
+	decoy.NativeID = "other"
+	for _, command := range []string{"a11y fill --active --name Name private", "window activate --active", "screenshot --active --out -", "screen hash --active", "wait settle --active --timeout 100ms", "a11y wait --active --name Name"} {
+		t.Run(command, func(t *testing.T) {
+			mgr := &pftest.Manager{Lists: [][]window.Info{{editor}, {editor}, {decoy}}}
+			backend := &scriptSelectionFake{}
+			captures := 0
+			sc := &pftest.Screenshotter{Width: 8, Height: 8, GrabFunc: func(context.Context, image.Rectangle) (image.Image, error) {
+				captures++
+				return image.NewRGBA(image.Rect(0, 0, 8, 8)), nil
+			}}
+			pf := perfuncted.NewSessionForTesting(sc, nil, mgr, nil, nil, backend)
+			defer pf.Close()
+			s := scriptRunner{ctx: t.Context(), pf: pf, out: io.Discard}
+			err := s.run(strings.NewReader("window wait title=Notes --active\n" + command))
+			if !errors.Is(err, perfuncted.ErrWindowIdentityChanged) || captures != 0 || backend.fills != 0 || len(mgr.Activated) != 0 || len(backend.windows) != 0 {
+				t.Fatalf("err=%v captures=%d fills=%d windows=%v activated=%v", err, captures, backend.fills, backend.windows, mgr.Activated)
+			}
+		})
+	}
+}

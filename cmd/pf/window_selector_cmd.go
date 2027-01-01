@@ -31,7 +31,11 @@ func addActiveWindowFlag(flags *pflag.FlagSet, active *bool) {
 }
 
 func activeWindow(ctx context.Context, bundle perfuncted.WindowBundle) (*perfuncted.Window, error) {
-	return bundle.WithContext(ctx).Find(windowListMatch(true)) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+	target, err := bundle.WithContext(ctx).Find(windowListMatch(true)) //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+	if err != nil {
+		return nil, err
+	}
+	return target, checkWaitedActive(ctx, target)
 }
 
 func canonicalWindowActionSelector(cmd *cobra.Command) (string, windowResolver, error) {
@@ -77,20 +81,24 @@ func windowActionSelector(cmd *cobra.Command, script *scriptRunner) (string, win
 
 func (s *scriptRunner) activeInputTarget(ctx context.Context, bundle perfuncted.WindowBundle) (*perfuncted.Window, error) {
 	target := s.pendingActivation
-	var err error
-	if target != nil {
-		err = waitWindowActive(contextutil.WithX11ActivationLookup(ctx), target, defaultActivationVerifyTimeout, 2*time.Millisecond)
-	} else {
-		target, err = activeWindow(ctx, bundle)
+	if target == nil {
+		return activeWindow(ctx, bundle)
 	}
-	if err != nil {
+	if err := waitWindowActive(contextutil.WithX11ActivationLookup(ctx), target, defaultActivationVerifyTimeout, 2*time.Millisecond); err != nil {
 		return nil, err
 	}
-	return target, s.checkWaitedActive(target)
+	return target, checkWaitedActive(ctx, target)
 }
 
-func (s *scriptRunner) checkWaitedActive(target *perfuncted.Window) error {
-	if expected := s.waitedActive; expected != nil {
+type waitedActiveKey struct{}
+
+func waitedActive(ctx context.Context) *window.Info {
+	expected, _ := ctx.Value(waitedActiveKey{}).(*window.Info)
+	return expected
+}
+
+func checkWaitedActive(ctx context.Context, target *perfuncted.Window) error {
+	if expected := waitedActive(ctx); expected != nil {
 		current := target.CachedInfo()
 		if current.Backend != expected.Backend || !sessionwindow.SameIdentity(*expected, current) {
 			return fmt.Errorf("active window changed after window wait: %w", perfuncted.ErrWindowIdentityChanged)

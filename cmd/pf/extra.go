@@ -1073,13 +1073,14 @@ func (s *scriptRunner) exec(lineNo int, toks []string) error {
 	if len(toks) == 0 {
 		return nil
 	}
-	// Expire the previous observation unless this command recorded a new one.
-	previous := s.waitedActive
-	err := s.dispatch(lineNo, toks)
-	if s.waitedActive == previous {
+	// Bind the observation to this step only, including shared CLI resolvers.
+	if s.waitedActive != nil {
+		parent := s.ctx
+		s.ctx = context.WithValue(parent, waitedActiveKey{}, s.waitedActive)
 		s.waitedActive = nil
+		defer func() { s.ctx = parent }()
 	}
-	if err != nil {
+	if err := s.dispatch(lineNo, toks); err != nil {
 		return scriptLineError(lineNo, err)
 	}
 	return nil
@@ -1357,7 +1358,7 @@ func (s *scriptRunner) selectWindow(match window.Match) error {
 		return err
 	}
 	if match.Active != nil && *match.Active {
-		if err := s.checkWaitedActive(target); err != nil {
+		if err := checkWaitedActive(s.ctx, target); err != nil {
 			return err
 		}
 	}
@@ -1789,7 +1790,7 @@ func (s *scriptRunner) execInputType(toks []string) error {
 		return err
 	}
 	var activation *perfuncted.Window
-	if (s.pendingActivation != nil || s.waitedActive != nil) && (text != "" || toks[0] == "paste") {
+	if (s.pendingActivation != nil || waitedActive(s.ctx) != nil) && (text != "" || toks[0] == "paste") {
 		// Activation can be asynchronous or focus can change before input.
 		// An empty paste still sends a shortcut, unlike empty type and key.
 		target, err := s.activeInputTarget(s.ctx, s.pf.Windows())
