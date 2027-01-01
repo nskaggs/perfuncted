@@ -335,7 +335,11 @@ func TestAtomicKeySequences(t *testing.T) {
 	if err != nil || strings.Join(seq, "|") != "hello|{ctrl+alt+shift+super+a}|{enter}|tail" {
 		t.Fatalf("sequence=%v err=%v", seq, err)
 	}
-	for _, text := range []string{"{unclosed", "{ctrl down}", "{ctrl up}", "{no-such-key}"} {
+	seq, err = AtomicKeySequencesWithLiteralTaps(ctx, "prefix{€}{enter}")
+	if err != nil || strings.Join(seq, "|") != "prefix|€|{enter}" {
+		t.Fatalf("standalone layout character sequence=%v err=%v", seq, err)
+	}
+	for _, text := range []string{"{unclosed", "{ctrl down}", "{ctrl up}", "{no-such-key}", "{€}", "{ctrl+€}", "{€ down}"} {
 		if _, err := AtomicKeySequences(ctx, text); err == nil {
 			t.Fatalf("accepted %q", text)
 		}

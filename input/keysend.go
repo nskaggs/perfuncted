@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/internal/keymap"
@@ -48,6 +50,19 @@ type modifiers struct {
 	alt   bool
 	shift bool
 	super bool
+}
+
+// unicodeTapText identifies a standalone character that guarded typing can
+// handle as a literal, including keys with different names across backends.
+func (action keySend) unicodeTapText() string {
+	if action.up || action.down || action.modifiers.any() {
+		return ""
+	}
+	r, size := utf8.DecodeRuneInString(action.key)
+	if size != len(action.key) || size < 2 || !unicode.IsPrint(r) {
+		return ""
+	}
+	return action.key
 }
 
 // Named keys have a bounded grammar. Very large braced expressions cannot
@@ -249,9 +264,19 @@ func ValidateKeySequence(ctx context.Context, sequence string) error {
 }
 
 // AtomicKeySequences preflights a targeted sequence and returns its independent
-// dispatch units. Explicit key holds and nonportable named keys are rejected
-// before any input, so focus can be checked between units without leaving keys held.
+// dispatch units. Explicit holds and nonportable named keys are rejected so
+// focus can be checked between units without leaving keys held.
 func AtomicKeySequences(ctx context.Context, sequence string) ([]string, error) {
+	return atomicKeySequences(ctx, sequence, false)
+}
+
+// AtomicKeySequencesWithLiteralTaps also represents standalone Unicode taps
+// as literals. Use it when the caller preflights those literals before dispatch.
+func AtomicKeySequencesWithLiteralTaps(ctx context.Context, sequence string) ([]string, error) {
+	return atomicKeySequences(ctx, sequence, true)
+}
+
+func atomicKeySequences(ctx context.Context, sequence string, literalTaps bool) ([]string, error) {
 	ctx = contextutil.Default(ctx)
 	actions, err := parseKeySendContext(ctx, sequence)
 	if err != nil {
@@ -268,6 +293,12 @@ func AtomicKeySequences(ctx context.Context, sequence string) ([]string, error) 
 		if action.key == "" {
 			result = append(result, action.text)
 			continue
+		}
+		if literalTaps {
+			if literal := action.unicodeTapText(); literal != "" {
+				result = append(result, literal)
+				continue
+			}
 		}
 		if _, ok := keymap.FromString(action.key); !ok {
 			return nil, errors.New("input: targeted sendkeys requires portable named keys")

@@ -612,13 +612,22 @@ func certifyExpectedFocus(t *testing.T, pf string, cli func(...string) string, r
 	receiverBefore, decoyBefore := len(keys.FindAllString(read(receiverLog), -1)), len(keys.FindAllString(read(decoyLog), -1))
 	reject(t, pf, "expected active window changed", "type", "--expect-active", expected, "wrong window")
 	reject(t, pf, "expected active window changed", "key", "--expect-active", expected, "{enter}")
+	reject(t, pf, "requires portable named keys", "key", "--window", target, "prefix{🛸}{enter}")
 	if strings.TrimSpace(cli("window", "active")) != decoy {
-		t.Fatal("rejected input moved focus")
+		t.Fatal("rejected input moved focus away from the decoy")
+	}
+	if len(keys.FindAllString(read(receiverLog), -1)) != receiverBefore ||
+		len(keys.FindAllString(read(decoyLog), -1)) != decoyBefore {
+		t.Fatal("rejected input reached a terminal")
 	}
 	cli("window", "activate", "--window", target, "--verify")
 	reject(t, pf, "operation unsupported", "type", "--expect-active", expected, "A🛸")
 	if len(keys.FindAllString(read(receiverLog), -1)) != receiverBefore {
 		t.Fatal("unsupported literal delivered a prefix")
+	}
+	reject(t, pf, "operation unsupported", "key", "--expect-active", expected, "prefix{🛸}{enter}")
+	if len(keys.FindAllString(read(receiverLog), -1)) != receiverBefore {
+		t.Fatal("unsupported named key delivered a prefix")
 	}
 	checkGnomeLockedLiteral(t, pf, expected, receiverLog)
 	const direct = "z{y}@<>|ß€\n"
@@ -627,7 +636,9 @@ func certifyExpectedFocus(t *testing.T, pf string, cli func(...string) string, r
 	const guarded = "A{b}€\n"
 	cli("type", "--expect-active", expected, strings.TrimSuffix(guarded, "\n"))
 	cli("key", "--expect-active", expected, "{enter}")
-	want := priorText + direct + guarded
+	const sequence = "Straße €\n"
+	cli("key", "--expect-active", expected, "discard{ctrl+u}Straße {€}{enter}")
+	want := priorText + direct + guarded + sequence
 	wait(t, "direct and guarded terminal lines", func() bool { return len(read(receivedPath)) >= len(want) })
 	if got := read(receivedPath); got != want {
 		t.Fatalf("guarded terminal received %q", got)
@@ -656,6 +667,7 @@ func checkGnomeLockedLiteral(t *testing.T, pf, expected, receiverLog string) {
 	defer tapCapsLock()
 	wait(t, "Caps Lock in the guarded recipient", func() bool { return countKeys() >= before+2 })
 	reject(t, pf, "step 1 (type-literal):", "type", "--expect-active", expected, "a€")
+	reject(t, pf, "step 1 (type-keys):", "key", "--expect-active", expected, "a{€}")
 	if got := countKeys(); got != before+2 {
 		t.Fatalf("guarded literal with Caps Lock sent %d keyboard events", got-before-2)
 	}

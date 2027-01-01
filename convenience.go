@@ -451,7 +451,7 @@ func (s *sessionCore) preflightWindowSteps(ctx context.Context, steps []Step, gu
 	}
 	for i, step := range steps {
 		if step.kind == "type-keys" {
-			if _, err := input.AtomicKeySequences(ctx, step.text); err != nil {
+			if _, err := windowKeySequences(ctx, step.text, guardLiteral); err != nil {
 				return &StepError{Index: i, Operation: step.kind, Err: errors.Join(ErrInvalidArgument, err)}
 			}
 		}
@@ -576,7 +576,7 @@ func (s *Session) immediate(step Step) error {
 // runGuardedKeys retains complete named chords and splits guarded literal runs
 // at grapheme boundaries. A failed later guard records partial dispatch.
 func (s *sessionCore) runGuardedKeys(ctx context.Context, step Step, index int, guard func(context.Context) error, guardLiteral bool) error {
-	units, err := input.AtomicKeySequences(ctx, step.text)
+	units, err := windowKeySequences(ctx, step.text, guardLiteral)
 	if err != nil {
 		return &StepError{Index: index, Operation: step.kind, Err: errors.Join(ErrInvalidArgument, err, ctx.Err())}
 	}
@@ -607,6 +607,13 @@ func (s *sessionCore) runGuardedKeys(ctx context.Context, step Step, index int, 
 		}
 	}
 	return nil
+}
+
+func windowKeySequences(ctx context.Context, text string, guardLiteral bool) ([]string, error) {
+	if guardLiteral {
+		return input.AtomicKeySequencesWithLiteralTaps(ctx, text)
+	}
+	return input.AtomicKeySequences(ctx, text)
 }
 
 // A grapheme can contain arbitrarily many combining characters. Reject unusually

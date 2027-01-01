@@ -64,6 +64,22 @@ func TestGnomeNativeTapRetriesTransientFailedReleaseWithoutHidingError(t *testin
 	}
 }
 
+func TestGnomeNativeSequencePreservesEarlierDispatchOnRejection(t *testing.T) {
+	ctx := contextutil.WithPersistentInput(t.Context())
+	refused := errors.New("GNOME rejected the later key before dispatch")
+	bridge := &recordingGnomeBridge{failOn: func(state string, key uint32) error {
+		if state == "down" && key == 0xff09 {
+			return contextutil.InputNotDispatched(ctx, refused)
+		}
+		return nil
+	}}
+	backend := &GnomeNativeBackend{bridge: bridge}
+	err := backend.Type(ctx, "{enter}{tab}")
+	if !errors.Is(err, refused) || !errors.Is(err, contextutil.ErrInputEffectsPossible) {
+		t.Fatalf("later rejection lost earlier input effects: %v", err)
+	}
+}
+
 func TestGnomeNativeUncertainPrimaryPressCleansUpOwnedKeys(t *testing.T) {
 	ctrl, _ := gnomeKeyval("ctrl")
 	for _, tc := range []struct {

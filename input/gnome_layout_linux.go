@@ -27,11 +27,8 @@ func (b *GnomeNativeBackend) layoutTextBridge(text string) (*gnomebridge.Client,
 	if !utf8.ValidString(text) {
 		return nil, errors.New("input/gnome-native: text must be valid UTF-8")
 	}
-	if b == nil {
-		return nil, validateGnomeDirectText(text)
-	}
-	bridge, ok := b.bridge.(*gnomebridge.Client)
-	if !ok || b.waylandSocket == "" || !bridge.HasCapability(gnomebridge.CapabilityLayoutText) {
+	bridge := b.nativeLayoutBridge()
+	if bridge == nil {
 		return nil, validateGnomeDirectText(text)
 	}
 	for _, r := range text {
@@ -46,25 +43,68 @@ func (b *GnomeNativeBackend) layoutTextBridge(text string) (*gnomebridge.Client,
 	return bridge, nil
 }
 
+func (b *GnomeNativeBackend) nativeLayoutBridge() *gnomebridge.Client {
+	if b == nil || b.waylandSocket == "" {
+		return nil
+	}
+	bridge, ok := b.bridge.(*gnomebridge.Client)
+	if !ok || !bridge.HasCapability(gnomebridge.CapabilityLayoutText) {
+		return nil
+	}
+	return bridge
+}
+
 // prepareLayoutText runs under the input operation gate after validation.
 // Resolve the whole string against one layout revision before issuing input.
 func (b *GnomeNativeBackend) prepareLayoutText(ctx context.Context, bridge *gnomebridge.Client, text string) (gnomeLayoutText, error) {
 	if len(b.heldKeyMap()) != 0 || b.held.any() {
 		return gnomeLayoutText{}, errors.New("input/gnome-native: release held keys before typing layout text")
 	}
+	keymap, err := b.currentLayout(ctx, bridge)
+	if err != nil {
+		return gnomeLayoutText{}, err
+	}
+	strokes, err := gnomeLayoutStrokes(ctx, keymap.keys, text)
+	return gnomeLayoutText{layout: keymap.layout, strokes: strokes}, err
+}
+
+// currentLayout is called under the input operation gate.
+func (b *GnomeNativeBackend) currentLayout(ctx context.Context, bridge *gnomebridge.Client) (*gnomeLayoutCache, error) {
 	layout, err := bridge.GetKeyboardLayout(ctx)
 	if err != nil {
-		return gnomeLayoutText{}, fmt.Errorf("input/gnome-native: get active keyboard layout: %w", err)
+		return nil, fmt.Errorf("input/gnome-native: get active keyboard layout: %w", err)
 	}
 	if b.layoutCache == nil || b.layoutCache.layout != layout {
 		keys, keymapErr := gnomeLayoutKeys(ctx, b.waylandSocket, layout)
 		if keymapErr != nil {
-			return gnomeLayoutText{}, keymapErr
+			return nil, keymapErr
 		}
 		b.layoutCache = &gnomeLayoutCache{layout: layout, keys: keys}
 	}
-	strokes, err := gnomeLayoutStrokes(ctx, b.layoutCache.keys, text)
-	return gnomeLayoutText{layout: layout, strokes: strokes}, err
+	return b.layoutCache, nil
+}
+
+type gnomeKeySequence struct {
+	bridge  *gnomebridge.Client
+	keymap  *gnomeLayoutCache
+	strokes map[int][][]uint32
+}
+
+func (p *gnomeKeySequence) addLayoutText(ctx context.Context, backend *GnomeNativeBackend, index int, text string) error {
+	if p.keymap == nil {
+		keymap, err := backend.currentLayout(ctx, p.bridge)
+		if err != nil {
+			return err
+		}
+		p.keymap = keymap
+		p.strokes = make(map[int][][]uint32)
+	}
+	strokes, err := gnomeLayoutStrokes(ctx, p.keymap.keys, text)
+	if err != nil {
+		return err
+	}
+	p.strokes[index] = strokes
+	return nil
 }
 
 func gnomeLayoutKeys(ctx context.Context, socket string, layout gnomebridge.KeyboardLayout) (map[uint32]eiKeyStroke, error) {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -267,41 +268,20 @@ func (b *GnomeNativeBackend) Type(ctx context.Context, text string) error {
 		if err != nil {
 			return err
 		}
-		// Validate the entire sequence before dispatching any bridge command.
-		// A late unknown key or unheld release must not partially type the
-		// earlier literal or accelerator into the target desktop.
-		futureHeld := b.held
-		guarded := contextutil.KeyboardDispatchGuard(ctx) != nil
-		for _, action := range actions {
-			if action.text != "" {
-				if textErr := validateGnomeDirectText(action.text); textErr != nil {
-					return textErr
-				}
-				continue
-			}
-			keyval, keyErr := gnomeKeyval(action.key)
-			if keyErr != nil {
-				return keyErr
-			}
-			if guarded && !action.up && !action.down && b.heldKeyMap()[keyval] != "" {
-				return contextutil.InputNotDispatched(ctx, fmt.Errorf("input/gnome-native: cannot tap held key %q", action.key))
-			}
-			if action.up && len(gnomeModifierBits(action.key)) != 0 && !modifierIsHeld(futureHeld, action.key) {
-				return fmt.Errorf("input/gnome-native: modifier %q is not held", action.key)
-			}
-			if !action.up && !action.down && modifierIsHeld(futureHeld, action.key) {
-				return fmt.Errorf("input/gnome-native: cannot tap held modifier %q", action.key)
-			}
-			if action.up || action.down {
-				updateHeldModifier(&futureHeld, action.key, action.down)
-			}
+		plan, err := b.planKeySequence(ctx, actions)
+		if err != nil {
+			return contextutil.InputNotDispatched(ctx, err)
 		}
-		if checkErr := contextutil.CheckKeyboardDispatch(ctx); checkErr != nil {
-			return checkErr
+		// A layout dispatch checks the guard immediately before its own RPC.
+		if plan.strokes[0] == nil {
+			if checkErr := contextutil.CheckKeyboardDispatch(ctx); checkErr != nil {
+				return checkErr
+			}
 		}
 		// pressedByCall tracks only the modifiers this call brought down, so an
 		// error releases those and never a modifier the caller already held.
 		pressedByCall := modifiers{}
+		dispatched := false
 		defer func() {
 			if err != nil && pressedByCall.any() {
 				err = errors.Join(err, b.releaseModifierKeys(ctx, gnomeModifierKeyvals(pressedByCall)))
@@ -311,17 +291,89 @@ func (b *GnomeNativeBackend) Type(ctx context.Context, text string) error {
 				clearHeldModifiers(&b.held, pressedByCall)
 				pressedByCall = modifiers{}
 			}
+			if dispatched && errors.Is(err, contextutil.ErrInputNotDispatched) {
+				err = errors.Join(contextutil.ErrInputEffectsPossible, err)
+			}
 		}()
-		for _, action := range actions {
+		for index, action := range actions {
 			if contextErr := ctx.Err(); contextErr != nil {
 				return contextErr
 			}
-			if actionErr := b.typeAction(ctx, action, &b.held, &pressedByCall); actionErr != nil {
+			strokes := plan.strokes[index]
+			if strokes != nil {
+				if actionErr := plan.bridge.TypeLayoutText(ctx, plan.keymap.layout, strokes); actionErr != nil {
+					return actionErr
+				}
+			} else if actionErr := b.typeAction(ctx, action, &b.held, &pressedByCall); actionErr != nil {
 				return actionErr
 			}
+			dispatched = true
 		}
 		return nil
 	})
+}
+
+//nolint:gocyclo // Explicit hold, modifier ownership and key validation precede all dispatch.
+func (b *GnomeNativeBackend) planKeySequence(ctx context.Context, actions []keySend) (gnomeKeySequence, error) {
+	plan := gnomeKeySequence{bridge: b.nativeLayoutBridge()}
+	futureHeld := b.held
+	heldKeys := maps.Clone(b.heldKeyMap())
+	// A caller's existing holds prevent taking an unmodified layout snapshot.
+	startsHeld := futureHeld.any() || len(heldKeys) > 0
+	guarded := contextutil.KeyboardDispatchGuard(ctx) != nil
+	for index, action := range actions {
+		layoutAvailable := plan.bridge != nil && !startsHeld && !futureHeld.any() && len(heldKeys) == 0
+		if action.text != "" {
+			if !layoutAvailable || gnomeDirectText(action.text) {
+				if err := validateGnomeDirectText(action.text); err != nil {
+					return plan, err
+				}
+				continue
+			}
+			if _, err := b.layoutTextBridge(action.text); err != nil {
+				return plan, err
+			}
+			if err := plan.addLayoutText(ctx, b, index, action.text); err != nil {
+				return plan, err
+			}
+			continue
+		}
+		if text := action.unicodeTapText(); layoutAvailable && text != "" {
+			if err := plan.addLayoutText(ctx, b, index, text); err != nil {
+				return plan, err
+			}
+			continue
+		}
+		keyval, err := gnomeKeyval(action.key)
+		if err != nil {
+			return plan, err
+		}
+		heldModifier := modifierIsHeld(futureHeld, action.key)
+		if action.up && len(gnomeModifierBits(action.key)) != 0 && !heldModifier {
+			return plan, fmt.Errorf("input/gnome-native: modifier %q is not held", action.key)
+		}
+		if !action.up && !action.down {
+			if guarded && heldKeys[keyval] != "" {
+				return plan, fmt.Errorf("input/gnome-native: cannot tap held key %q", action.key)
+			}
+			if heldModifier {
+				return plan, fmt.Errorf("input/gnome-native: cannot tap held modifier %q", action.key)
+			}
+		}
+		if action.up {
+			delete(heldKeys, keyval)
+		}
+		if action.down && len(gnomeModifierBits(action.key)) == 0 {
+			if heldKeys == nil {
+				heldKeys = make(map[uint32]string)
+			}
+			heldKeys[keyval] = action.key
+		}
+		if action.up || action.down {
+			updateHeldModifier(&futureHeld, action.key, action.down)
+		}
+	}
+	return plan, nil
 }
 
 // TypeLiteral sends direct keyboard input, without interpreting key syntax or

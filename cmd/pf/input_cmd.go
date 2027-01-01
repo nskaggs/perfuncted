@@ -1284,8 +1284,14 @@ func runTargetedKeyboardText(ctx context.Context, openWindow sessionOpener, sync
 	if openWindow == nil {
 		return fmt.Errorf("targeted input requires window capability")
 	}
+	// --active and --expect-active both guard focus without activating a window.
+	guardFocus := title == "" && id == ""
 	var pin window.Info
-	if keys {
+	if keys && guardFocus && selectPointer == nil {
+		if _, err := input.AtomicKeySequencesWithLiteralTaps(ctx, text); err != nil {
+			return err
+		}
+	} else if keys {
 		var err error
 		pin, err = preflightTargetedKeys(ctx, text, selectPointer, expected)
 		if err != nil {
@@ -1295,8 +1301,6 @@ func runTargetedKeyboardText(ctx context.Context, openWindow sessionOpener, sync
 	if err := checkWindowBeforeInput(ctx, checkID, id, expected); err != nil {
 		return err
 	}
-	// --active and --expect-active both guard focus without activating a window.
-	guardFocus := title == "" && id == ""
 	guardedInput := guardFocus && text != ""
 	var startup context.Context
 	if guardedInput {
