@@ -888,7 +888,7 @@ func TestExtensionVersionNeedsUpdateIsMonotonic(t *testing.T) {
 		{name: "older", running: "0", bundled: ExtensionVersion, want: true},
 		{name: "same", running: ExtensionVersion, bundled: ExtensionVersion, want: false},
 		{name: "previous", running: "4", bundled: ExtensionVersion, want: true},
-		{name: "newer", running: "6", bundled: ExtensionVersion, want: false},
+		{name: "newer", running: "8", bundled: ExtensionVersion, want: false},
 		{name: "empty", running: "", bundled: ExtensionVersion, want: false},
 		{name: "development", running: "dev", bundled: ExtensionVersion, want: false},
 		{name: "invalid bundled", running: "0", bundled: "dev", want: false},
@@ -956,6 +956,26 @@ func TestConnectRuntimeUsesCurrentBridgeWithoutReinstalling(t *testing.T) {
 	}
 	if installCalls != 0 {
 		t.Fatalf("installer calls = %d, want zero for a current bridge", installCalls)
+	}
+}
+
+func TestWorkspaceStartupRefreshesOnlyWhenNeeded(t *testing.T) {
+	rt := env.FromEnviron([]string{"DBUS_SESSION_BUS_ADDRESS=unix:path=/session"})
+	client := &Client{extensionVer: minimumExtensionVersion}
+	connect := func(context.Context, string) (*Client, error) { return client, nil }
+	installCalls := 0
+	install := func(context.Context, env.Runtime) (string, error) {
+		installCalls++
+		return "/user-data/gnome-shell/extensions/" + extensionUUID, nil
+	}
+	ctx := context.Background()
+	got, err := connectRuntime(ctx, rt, connect, install)
+	if got != client || err != nil || installCalls != 0 {
+		t.Fatalf("existing window startup did not reuse the previous bridge: %p, %v, installs=%d", got, err, installCalls)
+	}
+	got, err = connectRuntime(contextutil.WithVirtualDesktopStartup(ctx), rt, connect, install)
+	if got != nil || !errors.Is(err, ErrSessionRestartRequired) || installCalls != 1 {
+		t.Fatalf("workspace startup did not stage the upgrade: %p, %v, installs=%d", got, err, installCalls)
 	}
 }
 

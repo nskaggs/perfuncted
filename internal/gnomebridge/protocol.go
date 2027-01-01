@@ -18,18 +18,23 @@ const (
 	// ProtocolVersion is deliberately independent of the perfuncted release
 	// version. A bridge may be upgraded without requiring a matching binary.
 	ProtocolVersion  uint32 = 1
-	ExtensionVersion        = "6"
+	ExtensionVersion        = "7"
+
+	// Workspace commands require the new bridge. Existing commands can
+	// continue to use version 6 until the user needs that capability.
+	minimumExtensionVersion = "6"
 )
 
 // Capability names are returned by Core.GetCapabilities and used to gate
 // calls made by each native adapter.
 const (
-	CapabilityWindows        = "windows"
-	CapabilityWindowGeometry = "window-geometry"
-	CapabilityScreen         = "screen"
-	CapabilityInput          = "input"
-	CapabilityLayoutText     = "layout-text"
-	CapabilityClipboard      = "clipboard"
+	CapabilityWindows         = "windows"
+	CapabilityWindowGeometry  = "window-geometry"
+	CapabilityVirtualDesktops = "virtual-desktops"
+	CapabilityScreen          = "screen"
+	CapabilityInput           = "input"
+	CapabilityLayoutText      = "layout-text"
+	CapabilityClipboard       = "clipboard"
 )
 
 // WindowInfo is the D-Bus-native representation of window.Info. Keep the
@@ -55,6 +60,14 @@ type WindowInfo struct {
 type WindowSnapshot struct {
 	Window                                      WindowInfo
 	ClientX, ClientY, ClientWidth, ClientHeight int32
+}
+
+// DesktopInfo is the wire representation of a GNOME workspace.
+type DesktopInfo struct {
+	ID       string
+	Name     string
+	Position int32
+	Current  bool
 }
 
 // ScreenCapture describes the logical rectangle and physical PNG dimensions

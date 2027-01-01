@@ -398,8 +398,10 @@ func (w *Target) readCurrentInfo(ctx context.Context, backend window.IDManager, 
 	if kwin, ok := backend.(*window.KWinScriptManager); ok && contextutil.KWinStackingInfo(ctx) {
 		return w.readAndValidateIdentity(ctx, kwin.StackingInfoByID, operation)
 	}
-	if kwin, ok := backend.(*window.KWinScriptManager); ok && contextutil.KWinDesktopAssignmentInfo(ctx) {
-		return w.readAndValidateIdentity(ctx, kwin.DesktopAssignmentInfoByID, operation)
+	if source, ok := backend.(interface {
+		DesktopAssignmentInfoByID(context.Context, string) (window.Info, error)
+	}); ok && contextutil.DesktopAssignmentInfo(ctx) {
+		return w.readAndValidateIdentity(ctx, source.DesktopAssignmentInfoByID, operation)
 	}
 	return w.readAndValidateIdentity(ctx, backend.InfoByID, operation)
 }

@@ -306,6 +306,10 @@ func translateDBusError(err error) error {
 		return fmt.Errorf("%w: %w", ErrUnavailable, err)
 	case "io.github.nskaggs.perfuncted.Gnome1.Error.NotFound":
 		return fmt.Errorf("%w: %w", ErrObjectNotFound, err)
+	case "io.github.nskaggs.perfuncted.Gnome1.Error.DesktopNotFound":
+		return fmt.Errorf("%w: %w", ErrDesktopNotFound, err)
+	case "io.github.nskaggs.perfuncted.Gnome1.Error.DesktopAssignmentUnsupported":
+		return fmt.Errorf("%w: %w", ErrDesktopAssignmentUnsupported, err)
 	case "io.github.nskaggs.perfuncted.Gnome1.Error.Unsupported":
 		return fmt.Errorf("%w: %w", ErrUnavailable, err)
 	default:
@@ -325,6 +329,33 @@ func (c *Client) ListWindows(ctx context.Context) ([]WindowInfo, error) {
 		return nil, fmt.Errorf("gnome bridge: list windows: %w", err)
 	}
 	return windows, nil
+}
+
+func (c *Client) ListDesktops(ctx context.Context) ([]DesktopInfo, error) {
+	var desktops []DesktopInfo
+	err := c.call(ctx, WindowsInterface, "ListDesktops", &desktops)
+	return desktops, err
+}
+
+func (c *Client) SwitchDesktop(ctx context.Context, id string) (bool, error) {
+	var current bool
+	err := c.callWithArgsOut(ctx, WindowsInterface, "SwitchDesktop", []any{id}, &current)
+	return current, err
+}
+
+func (c *Client) SetWindowDesktop(ctx context.Context, windowID, desktopID string) error {
+	return c.callWithArgsOut(ctx, WindowsInterface, "SetWindowDesktop", []any{windowID, desktopID})
+}
+
+func (c *Client) GetWindowDesktop(ctx context.Context, id string) (WindowInfo, string, bool, error) {
+	var window WindowInfo
+	var desktopID string
+	var sticky bool
+	err := c.callWithArgsOut(ctx, WindowsInterface, "GetWindowDesktop", []any{id}, &window, &desktopID, &sticky)
+	if err == nil && (id == "" || window.ID != id) {
+		err = fmt.Errorf("gnome bridge: get window %q: %w: mismatched response identity", id, ErrObjectNotFound)
+	}
+	return window, desktopID, sticky, err
 }
 
 func (c *Client) GetWindow(ctx context.Context, id string) (WindowInfo, error) {

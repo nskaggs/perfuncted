@@ -4,6 +4,7 @@ package native_test
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nskaggs/perfuncted/v2"
+	"github.com/nskaggs/perfuncted/v2/internal/gnomebridge"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
 
@@ -205,6 +208,9 @@ func (s launchDesktop) check(t *testing.T) {
 	if !t.Failed() {
 		t.Run("retarget", func(t *testing.T) { checkPriorWindow(t, pf, first, terminal) })
 	}
+	if s.name == "GNOME" {
+		t.Run("workspaces", func(t *testing.T) { checkGNOMEWorkspaces(t, pf) })
+	}
 	if s.name == "Sway" {
 		t.Run("size-limit", func(t *testing.T) {
 			// A compositor cap can look exactly like a terminal rounding to cells.
@@ -216,6 +222,99 @@ func (s launchDesktop) check(t *testing.T) {
 			}
 		})
 	}
+}
+
+func checkGNOMEWorkspaces(t *testing.T, pf string) {
+	t.Helper()
+	inventory := func() []window.DesktopInfo {
+		t.Helper()
+		var desktops []window.DesktopInfo
+		if err := json.Unmarshal([]byte(run(t, pf, "desktop", "list", "--json")), &desktops); err != nil {
+			t.Fatal(err)
+		}
+		return desktops
+	}
+	setCount := func(count int) {
+		t.Helper()
+		run(t, "gsettings", "set", "org.gnome.desktop.wm.preferences", "num-workspaces", fmt.Sprint(count))
+		wait(t, "requested workspace count", func() bool { return len(inventory()) == count })
+	}
+	run(t, "gsettings", "set", "org.gnome.mutter", "dynamic-workspaces", "false")
+	run(t, "gsettings", "set", "org.gnome.desktop.wm.keybindings", "toggle-on-all-workspaces", "['<Control><Alt>9']")
+	setCount(3)
+	run(t, pf, "desktop", "switch", "--position", "1")
+	initial := inventory()
+	seen := make(map[string]bool)
+	for i, desktop := range initial {
+		if desktop.Position != i+1 || desktop.Current != (i == 0) || desktop.ID == "" || seen[desktop.ID] {
+			t.Fatalf("unexpected initial workspace inventory: %+v", initial)
+		}
+		seen[desktop.ID] = true
+	}
+
+	const title = "PF workspace terminal"
+	start(t, "foot", "--title="+title)
+	terminalActive := func() bool {
+		out, err := exec.CommandContext(t.Context(), pf, "window", "active").Output()
+		return err == nil && strings.Contains(string(out), title)
+	}
+	wait(t, "terminal focused on the first workspace", terminalActive)
+	run(t, pf, "window", "set-desktop", "--active", "--position", "2")
+	wait(t, "terminal leaves the original workspace", func() bool { return !terminalActive() })
+	run(t, pf, "desktop", "switch", initial[1].ID)
+	wait(t, "moved terminal focused on the second workspace", terminalActive)
+	if desktops := inventory(); len(desktops) != 3 || desktops[1].ID != initial[1].ID || !desktops[1].Current {
+		t.Fatalf("workspace switch wasn't reflected in the inventory: %+v", desktops)
+	}
+
+	setCount(2)
+	setCount(3)
+	reject(t, pf, "virtual desktop not found", "desktop", "switch", initial[2].ID)
+	reject(t, pf, "virtual desktop not found", "window", "set-desktop", "--active", initial[2].ID)
+	if !terminalActive() {
+		t.Fatal("stale workspace operation displaced the focused terminal")
+	}
+	if desktops := inventory(); len(desktops) != 3 || !desktops[1].Current ||
+		desktops[1].ID != initial[1].ID || desktops[2].ID == "" || desktops[2].ID == initial[2].ID {
+		t.Fatalf("workspace identity changed or stale switch had an effect: %+v", desktops)
+	}
+	checkGNOMEStickyWindow(t, pf, initial[1].ID, initial[0].ID)
+}
+
+func checkGNOMEStickyWindow(t *testing.T, pf, homeID, destinationID string) {
+	t.Helper()
+	var active window.Info
+	if err := json.Unmarshal([]byte(run(t, pf, "window", "active", "--json")), &active); err != nil {
+		t.Fatal(err)
+	}
+	id := active.StableID()
+	bridge, err := gnomebridge.NewClientForBus(t.Context(), os.Getenv("DBUS_SESSION_BUS_ADDRESS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = bridge.Close() })
+	checkAssignment := func(wantID string, wantSticky bool) {
+		t.Helper()
+		wait(t, "window workspace assignment", func() bool {
+			_, actualID, sticky, err := bridge.GetWindowDesktop(t.Context(), id)
+			return err == nil && sticky == wantSticky && actualID == wantID
+		})
+	}
+	checkAssignment(homeID, false)
+	run(t, pf, "key", "{ctrl+alt+9}")
+	checkAssignment("", true)
+	session, err := perfuncted.Open(perfuncted.Require(perfuncted.CapabilityWindows))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	err = session.Windows().WithContext(t.Context()).SetWindowDesktopByID(id, destinationID)
+	if !errors.Is(err, perfuncted.ErrUnsupported) || errors.Is(err, perfuncted.ErrUnavailable) {
+		t.Errorf("sticky window move returned %v, want unsupported", err)
+	}
+	checkAssignment("", true)
+	run(t, pf, "key", "{ctrl+alt+9}")
+	checkAssignment(homeID, false)
 }
 
 // The original handle must still address the same window after another

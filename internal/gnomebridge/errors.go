@@ -20,6 +20,10 @@ var (
 	// ErrObjectNotFound is translated by capability adapters into their public
 	// package-specific not-found error.
 	ErrObjectNotFound = errors.New("gnome bridge object not found")
+	// ErrDesktopNotFound identifies a stale or unknown GNOME workspace.
+	ErrDesktopNotFound = errors.New("gnome bridge virtual desktop not found")
+	// ErrDesktopAssignmentUnsupported means the window cannot be assigned to one workspace.
+	ErrDesktopAssignmentUnsupported = errors.New("gnome bridge desktop assignment unsupported")
 )
 
 // ProtocolError describes the protocol values observed during negotiation.

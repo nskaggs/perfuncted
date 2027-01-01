@@ -335,9 +335,91 @@ func (m *GnomeNativeManager) InfoByID(ctx context.Context, id string) (Info, err
 	return toWindowInfo(window), nil
 }
 
+func (m *GnomeNativeManager) checkDesktopCapability() error {
+	if err := m.checkBridge(); err != nil {
+		return err
+	}
+	if !m.bridge.HasCapability(gnomebridge.CapabilityVirtualDesktops) {
+		return ErrNotSupported
+	}
+	return nil
+}
+
+// ListDesktops returns GNOME workspaces in compositor order.
+func (m *GnomeNativeManager) ListDesktops(ctx context.Context) ([]DesktopInfo, error) {
+	if err := m.checkDesktopCapability(); err != nil {
+		return nil, err
+	}
+	rows, err := m.bridge.ListDesktops(ctx)
+	if err != nil {
+		return nil, err
+	}
+	desktops := make([]DesktopInfo, len(rows))
+	for i, row := range rows {
+		desktops[i] = DesktopInfo{ID: row.ID, Name: row.Name, Position: int(row.Position), Current: row.Current}
+	}
+	return desktops, nil
+}
+
+// SwitchDesktop selects an existing GNOME workspace.
+func (m *GnomeNativeManager) SwitchDesktop(ctx context.Context, id string) error {
+	if err := m.checkDesktopCapability(); err != nil {
+		return err
+	}
+	current, err := m.bridge.SwitchDesktop(ctx, id)
+	if errors.Is(err, gnomebridge.ErrDesktopNotFound) {
+		return ErrDesktopNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if !current {
+		return fmt.Errorf("window/gnome-native: compositor did not select desktop %q", id)
+	}
+	contextutil.RecordDesktopSwitchObservation(ctx)
+	return nil
+}
+
+// SetWindowDesktopByID moves a GNOME window to an existing workspace.
+func (m *GnomeNativeManager) SetWindowDesktopByID(ctx context.Context, windowID, desktopID string) error {
+	if err := m.checkDesktopCapability(); err != nil {
+		return err
+	}
+	err := m.action(ctx, func(ctx context.Context) error { return m.bridge.SetWindowDesktop(ctx, windowID, desktopID) })
+	if errors.Is(err, gnomebridge.ErrDesktopNotFound) {
+		return ErrDesktopNotFound
+	}
+	if errors.Is(err, gnomebridge.ErrDesktopAssignmentUnsupported) {
+		return fmt.Errorf("window/gnome-native: window is visible on all workspaces: %w", ErrNotSupported)
+	}
+	return err
+}
+
+// DesktopAssignmentInfoByID returns the identity and workspace of one GNOME window.
+func (m *GnomeNativeManager) DesktopAssignmentInfoByID(ctx context.Context, id string) (Info, error) {
+	if err := m.checkDesktopCapability(); err != nil {
+		return Info{}, err
+	}
+	row, desktopID, sticky, err := m.bridge.GetWindowDesktop(ctx, id)
+	if errors.Is(err, gnomebridge.ErrObjectNotFound) {
+		return Info{}, ErrWindowNotFound
+	}
+	if err != nil {
+		return Info{}, err
+	}
+	info := toWindowInfo(row)
+	info.DesktopIDs = desktopID
+	info.OnAllDesktops = sticky
+	return info, nil
+}
+
 // SupportedOperations reports the operations supported by the GNOME backend.
 func (m *GnomeNativeManager) SupportedOperations() []string {
-	return append(capability.Operations("windows"), "events")
+	operations := append(capability.Operations("windows"), "events")
+	if m != nil && m.bridge.HasCapability(gnomebridge.CapabilityVirtualDesktops) {
+		operations = append(operations, "list-desktops", "switch-desktop", "set-window-desktop")
+	}
+	return operations
 }
 
 // Close releases the GNOME bridge connection.

@@ -11,7 +11,7 @@ import {Windows} from './windows.js';
 
 const BUS_NAME = 'io.github.nskaggs.perfuncted.Gnome1';
 const OBJECT_PATH = '/io/github/nskaggs/perfuncted/Gnome1';
-const EXTENSION_VERSION = '6';
+const EXTENSION_VERSION = '7';
 const PROTOCOL_VERSION = 1;
 
 const CORE_XML = `
@@ -32,6 +32,10 @@ const WINDOWS_XML = `
     <method name="GetWindowSnapshots"><arg name="id" type="s" direction="in"/><arg name="windows" type="a((ssssiiiiibbbb)iiii)" direction="out"/></method>
     <method name="GetWindow"><arg name="id" type="s" direction="in"/><arg name="window" type="(ssssiiiiibbbb)" direction="out"/></method>
     <method name="GetActiveWindow"><arg name="window" type="(ssssiiiiibbbb)" direction="out"/></method>
+    <method name="ListDesktops"><arg name="desktops" type="a(ssib)" direction="out"/></method>
+    <method name="SwitchDesktop"><arg name="id" type="s" direction="in"/><arg name="current" type="b" direction="out"/></method>
+    <method name="SetWindowDesktop"><arg name="window_id" type="s" direction="in"/><arg name="desktop_id" type="s" direction="in"/></method>
+    <method name="GetWindowDesktop"><arg name="id" type="s" direction="in"/><arg name="window" type="(ssssiiiiibbbb)" direction="out"/><arg name="desktop_id" type="s" direction="out"/><arg name="sticky" type="b" direction="out"/></method>
     <method name="Activate"><arg name="id" type="s" direction="in"/></method>
     <method name="Move"><arg name="id" type="s" direction="in"/><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>
     <method name="Resize"><arg name="id" type="s" direction="in"/><arg name="width" type="i" direction="in"/><arg name="height" type="i" direction="in"/></method>
@@ -182,7 +186,7 @@ export class BridgeService {
     GetExtensionVersion() { return EXTENSION_VERSION; }
     GetShellVersion() { return Config.PACKAGE_VERSION ?? ''; }
     GetCapabilities() {
-        const capabilities = ['windows', 'window-geometry'];
+        const capabilities = ['windows', 'window-geometry', 'virtual-desktops'];
         if (this._screen)
             capabilities.push('screen');
         if (this._input && this._clipboard)
@@ -199,6 +203,12 @@ export class BridgeService {
     GetWindowSnapshots(id) { return this._require(this._windows, 'windows').snapshots(id); }
     GetWindow(id) { return this._require(this._windows, 'windows').get(id); }
     GetActiveWindow() { return this._require(this._windows, 'windows').active(); }
+    ListDesktops() { return this._require(this._windows, 'windows').listDesktops(); }
+    SwitchDesktop(id) { return this._require(this._windows, 'windows').switchDesktop(id); }
+    SetWindowDesktop(windowID, desktopID) {
+        this._require(this._windows, 'windows').setWindowDesktop(windowID, desktopID);
+    }
+    GetWindowDesktop(id) { return this._require(this._windows, 'windows').getWindowDesktop(id); }
     Activate(id) { this._require(this._windows, 'windows').activate(id); }
     Move(id, x, y) { this._require(this._windows, 'windows').move(id, x, y); }
     Resize(id, width, height) { this._require(this._windows, 'windows').resize(id, width, height); }

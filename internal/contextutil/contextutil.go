@@ -878,15 +878,15 @@ func KWinStackingInfo(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(kwinStackingInfoKey{}) == true
 }
 
-type kwinDesktopAssignmentInfoKey struct{}
+type desktopAssignmentInfoKey struct{}
 
-// WithKWinDesktopAssignmentInfo limits the refresh to identity and assigned desktops.
-func WithKWinDesktopAssignmentInfo(ctx context.Context) context.Context {
-	return context.WithValue(Default(ctx), kwinDesktopAssignmentInfoKey{}, true)
+// WithDesktopAssignmentInfo limits the refresh to identity and assigned desktops.
+func WithDesktopAssignmentInfo(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), desktopAssignmentInfoKey{}, true)
 }
 
-func KWinDesktopAssignmentInfo(ctx context.Context) bool {
-	return ctx != nil && ctx.Value(kwinDesktopAssignmentInfoKey{}) == true
+func DesktopAssignmentInfo(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(desktopAssignmentInfoKey{}) == true
 }
 
 type desktopSwitchObservationKey struct{}

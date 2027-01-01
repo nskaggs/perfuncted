@@ -281,7 +281,7 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 			if cmd.Flags().Changed("id") && exactKWinWindowID(selection) {
 				lookup = contextutil.WithKWinMutationIdentity(lookup)
 			}
-			pf, err := openPF(lookup)
+			pf, err := openPF(contextutil.WithVirtualDesktopStartup(lookup))
 			if err != nil {
 				return err
 			}
@@ -300,7 +300,7 @@ func kdeWindowExtraCommands(openPF sessionOpener) []*cobra.Command {
 			}
 			if verifySet {
 				err = waitForKWinState(cmd.Context(), func(ctx context.Context) (bool, error) {
-					info, lookupErr := handle.WithContext(contextutil.WithKWinDesktopAssignmentInfo(ctx)).Info() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
+					info, lookupErr := handle.WithContext(contextutil.WithDesktopAssignmentInfo(ctx)).Info() //nolint:contextcheck // The caller context is bound explicitly by the scoped API.
 					if lookupErr != nil {
 						return false, lookupErr
 					}

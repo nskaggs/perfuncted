@@ -1,4 +1,7 @@
 import Meta from 'gi://Meta';
+import GLib from 'gi://GLib';
+
+import {bridgeError} from './errors.js';
 
 const WINDOW_INFO_SIGNATURE = '(ssssiiiiibbbb)';
 const WINDOW_CHANGE_SIGNALS = [
@@ -65,6 +68,9 @@ export class Windows {
     constructor(emit) {
         this._emit = emit;
         this._signals = [];
+        this._workspaceGeneration = GLib.uuid_string_random();
+        this._workspaceSerial = 0;
+        this._workspaceIDs = new Map();
     }
 
     enable() {
@@ -88,6 +94,7 @@ export class Windows {
     disable() {
         for (const [object, signal] of this._signals.splice(0))
             object.disconnect(signal);
+        this._workspaceIDs.clear();
     }
 
     _connect(object, signal, callback) {
@@ -114,6 +121,62 @@ export class Windows {
 
     list() {
         return visibleWindows().map(windowInfo);
+    }
+
+    _workspaces() {
+        const manager = global.workspace_manager;
+        const workspaces = new Map();
+        // Keep the wrappers for live workspaces so IDs follow the native
+        // objects even if their indices shift. Retired IDs are never reused.
+        for (let index = 0; index < manager.n_workspaces; index++) {
+            const workspace = manager.get_workspace_by_index(index);
+            const id = this._workspaceIDs.get(workspace) ??
+                `gnome:${this._workspaceGeneration}/${++this._workspaceSerial}`;
+            workspaces.set(workspace, id);
+        }
+        this._workspaceIDs = workspaces;
+        return workspaces;
+    }
+
+    listDesktops() {
+        const active = global.workspace_manager.get_active_workspace();
+        return Array.from(this._workspaces(), ([workspace, id], index) =>
+            [id, Meta.prefs_get_workspace_name(index) ?? '', index + 1, workspace === active]);
+    }
+
+    _workspaceByID(id) {
+        for (const [workspace, knownID] of this._workspaces()) {
+            if (id === knownID)
+                return workspace;
+        }
+        throw bridgeError('DesktopNotFound', `virtual desktop not found: ${id}`);
+    }
+
+    switchDesktop(id) {
+        const workspace = this._workspaceByID(id);
+        const manager = global.workspace_manager;
+        if (workspace !== manager.get_active_workspace())
+            workspace.activate(global.get_current_time());
+        return workspace === manager.get_active_workspace();
+    }
+
+    setWindowDesktop(windowID, desktopID) {
+        const workspace = this._workspaceByID(desktopID);
+        this.act(windowID, window => {
+            if (window.is_on_all_workspaces())
+                throw bridgeError('DesktopAssignmentUnsupported', 'Window is visible on all workspaces');
+            if (window.get_workspace() !== workspace)
+                window.change_workspace(workspace);
+        });
+    }
+
+    getWindowDesktop(windowID) {
+        const window = findWindow(windowID);
+        if (!window)
+            throw notFound(windowID);
+        const sticky = window.is_on_all_workspaces();
+        const id = sticky ? '' : this._workspaces().get(window.get_workspace()) ?? '';
+        return [windowInfo(window), id, sticky];
     }
 
     snapshots(id) {

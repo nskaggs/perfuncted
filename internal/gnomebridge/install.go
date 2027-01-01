@@ -119,7 +119,11 @@ func connectRuntime(
 	address := rt.Get("DBUS_SESSION_BUS_ADDRESS")
 	client, err := connect(ctx, address)
 	if err == nil {
-		if extensionVersionNeedsUpdate(client.ExtensionVersion(), ExtensionVersion) {
+		minimum := minimumExtensionVersion
+		if contextutil.VirtualDesktopStartup(ctx) {
+			minimum = ExtensionVersion
+		}
+		if extensionVersionNeedsUpdate(client.ExtensionVersion(), minimum) {
 			runningVersion := client.ExtensionVersion()
 			if contextutil.NoninteractiveStartup(ctx) {
 				_ = client.Close()
