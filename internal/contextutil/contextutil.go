@@ -134,6 +134,31 @@ func NoninteractiveStartup(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(noninteractiveStartupKey{}) == true
 }
 
+type activeAccessibilityWindowKey struct{}
+
+// WithActiveAccessibilityWindow requires a bound accessibility window to stay active during an action.
+func WithActiveAccessibilityWindow(ctx context.Context) context.Context {
+	return context.WithValue(Default(ctx), activeAccessibilityWindowKey{}, true)
+}
+
+// ActiveAccessibilityWindow reports whether the action requires the bound window to stay active.
+func ActiveAccessibilityWindow(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(activeAccessibilityWindowKey{}) == true
+}
+
+type defaultActionVerifierKey struct{}
+
+// WithDefaultActionVerifier checks the bound target after action metadata is read.
+func WithDefaultActionVerifier(ctx context.Context, verify func(context.Context) error) context.Context {
+	return context.WithValue(Default(ctx), defaultActionVerifierKey{}, verify)
+}
+
+// DefaultActionVerifier returns the final check for a guarded default action.
+func DefaultActionVerifier(ctx context.Context) func(context.Context) error {
+	verify, _ := Default(ctx).Value(defaultActionVerifierKey{}).(func(context.Context) error)
+	return verify
+}
+
 type serialPointerOperationsKey struct{}
 
 // WithSerialPointerOperations enables a private X11 request/reply connection for

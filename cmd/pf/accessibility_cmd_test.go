@@ -17,6 +17,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/accessibility"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/nskaggs/perfuncted/v2/pftest"
 	"github.com/nskaggs/perfuncted/v2/window"
 )
@@ -2165,6 +2166,87 @@ func TestAccessibilityCanonicalSemanticActions(t *testing.T) {
 	}
 }
 
+type implicitClickFixture struct {
+	cliFillVerificationFake
+	afterSnapshot  func()
+	beforeDispatch func()
+	ambiguous      bool
+}
+
+func (f *implicitClickFixture) Snapshot(ctx context.Context, root accessibility.NodeID, opts accessibility.SnapshotOptions) (accessibility.Snapshot, error) {
+	snapshot, err := f.cliSemanticActionFake.Snapshot(ctx, root, opts)
+	if f.ambiguous {
+		duplicate := snapshot.Nodes[1]
+		duplicate.ID.ObjectPath = "/other-save"
+		snapshot.Nodes = append(snapshot.Nodes, duplicate)
+	}
+	if f.afterSnapshot != nil {
+		f.afterSnapshot()
+	}
+	return snapshot, err
+}
+
+func (f *implicitClickFixture) InvokeDefaultAction(ctx context.Context, id accessibility.NodeID) (accessibility.Action, error) {
+	if f.beforeDispatch != nil {
+		f.beforeDispatch()
+	}
+	if verify := contextutil.DefaultActionVerifier(ctx); verify != nil {
+		if err := verify(ctx); err != nil {
+			return accessibility.Action{}, &accessibility.ActionInvocationError{Dispatch: accessibility.DispatchNotSent, Err: err}
+		}
+	}
+	return f.cliSemanticActionFake.InvokeDefaultAction(ctx, id)
+}
+
+func TestAccessibilityExactClickDefaultsToGuardedActiveWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantError    string
+		moveAfterSnapshot  bool
+		moveBeforeDispatch bool
+		ambiguous          bool
+	}{
+		{name: "unique"},
+		{name: "ambiguous", ambiguous: true, wantError: "ambiguous match"},
+		{name: "focus moved after observation", moveAfterSnapshot: true, wantError: "window is no longer active"},
+		{name: "focus moved during action metadata", moveBeforeDispatch: true, wantError: "window is no longer active"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initial := window.Info{NativeID: "managed-id", Title: "Editor", PID: 123, Active: true}
+			manager := &pftest.Manager{Lists: [][]window.Info{{initial}}}
+			moveFocus := func() { manager.Lists[0][0].Active = false }
+			fake := &implicitClickFixture{ambiguous: tc.ambiguous}
+			if tc.moveAfterSnapshot {
+				fake.afterSnapshot = moveFocus
+			}
+			if tc.moveBeforeDispatch {
+				fake.beforeDispatch = moveFocus
+			}
+			args := []string{"a11y", "click", "--name-exact", "Save", "--json"}
+			out, stderr, code := captureRunIO(t, args, func(*cliConfig) sessionOpener {
+				return func(ctx context.Context) (*perfuncted.Session, error) {
+					if !contextutil.NoninteractiveStartup(ctx) {
+						t.Error("implicit scope allowed interactive startup")
+					}
+					return perfuncted.NewSessionForTesting(nil, nil, manager, nil, nil, fake), nil
+				}
+			})
+			if tc.wantError == "" {
+				if code != 0 || fake.clicks != 1 {
+					t.Fatalf("code=%d out=%q stderr=%q clicks=%d", code, out, stderr, fake.clicks)
+				}
+			} else if code == 0 || fake.clicks != 0 || !strings.Contains(stderr, tc.wantError) {
+				t.Fatalf("code=%d out=%q stderr=%q clicks=%d, want %q", code, out, stderr, fake.clicks, tc.wantError)
+			}
+			if tc.moveBeforeDispatch {
+				var result accessibilityActionCLIResult
+				if err := json.Unmarshal([]byte(out), &result); err != nil || result.Receipt.Dispatch != accessibility.DispatchNotSent {
+					t.Fatalf("late focus loss receipt = %q err=%v", out, err)
+				}
+			}
+		})
+	}
+}
+
 type cliFillVerificationFake struct {
 	cliSemanticActionFake
 	textAfter  string
@@ -2611,6 +2693,10 @@ func TestAccessibilityCanonicalSemanticPreflight(t *testing.T) {
 		{"a11y", "focus", "--app", "Test", "--name", "Name", "--role", " "},
 		{"a11y", "find", "--app", "Test", "--role", "text", "--text="},
 		{"a11y", "click", "--app", "Test", "--role", "button", "--attribute", "automation-id"},
+		{"a11y", "click", "--name", "Save"},
+		{"a11y", "click", "--name-exact", "Save", "--active=false"},
+		{"a11y", "click", "--name-exact", "Save", "--allow-sensitive"},
+		{"a11y", "fill", "--name-exact", "Name", "example"},
 		{"a11y", "fill", "--app", "Test", "--name", "Name", "example", "--attribute", "id=first", "--attribute", "id=second"},
 		{"a11y", "action", "--app", "Test", "--role", "button", "--attribute", "=broken"},
 		{"a11y", "focus", "--app", "Test", "--role", "button", "--attribute", "invalid"},

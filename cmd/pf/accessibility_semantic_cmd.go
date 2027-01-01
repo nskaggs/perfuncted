@@ -8,6 +8,7 @@ import (
 
 	"github.com/nskaggs/perfuncted/v2"
 	"github.com/nskaggs/perfuncted/v2/accessibility"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 	"github.com/spf13/cobra"
 )
 
@@ -33,6 +34,12 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool, script *sc
 		validateArgs = cobra.MaximumNArgs(1)
 	}
 	cmd := &cobra.Command{Use: use, Short: short, Args: validateArgs, RunE: func(c *cobra.Command, args []string) error {
+		opts := opts
+		implicitActive := !fill && script == nil && strings.TrimSpace(query.NameExact) != "" &&
+			!opts.allowSensitive && !c.Flags().Changed("expect-text") && !accessibilityScopeExplicit(c)
+		if implicitActive {
+			opts.active = true
+		}
 		if err := opts.requireWorkflowScope(c, script); err != nil {
 			return err
 		}
@@ -84,7 +91,11 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool, script *sc
 		if script != nil && script.checkOnly {
 			return nil
 		}
-		pf, closeSession, err := accessibilityWorkflowSession(ctx, openPF, openWindowPF, opts, script)
+		startup := ctx
+		if implicitActive {
+			startup = contextutil.WithNoninteractiveStartup(ctx)
+		}
+		pf, closeSession, err := accessibilityWorkflowSession(startup, openPF, openWindowPF, opts, script)
 		if err != nil {
 			return err
 		}
@@ -100,6 +111,9 @@ func semanticActionCmd(openPF, openWindowPF sessionOpener, fill bool, script *sc
 		loc, err := opts.locator(ctx, pf, query.Selector())
 		if err != nil {
 			return err
+		}
+		if implicitActive {
+			ctx = contextutil.WithActiveAccessibilityWindow(ctx)
 		}
 		loc = loc.WithContext(ctx)
 		var receipt accessibility.ActionReceipt

@@ -41,10 +41,8 @@ type accessibilityCLIOptions struct {
 
 func (o *accessibilityCLIOptions) requireWorkflowScope(cmd *cobra.Command, script *scriptRunner) error {
 	if script != nil {
-		for _, flag := range []string{"active", "pid", "app", "window", "window-contains", "id"} {
-			if cmd.Flags().Changed(flag) {
-				return o.requireScopeFlags(cmd)
-			}
+		if accessibilityScopeExplicit(cmd) {
+			return o.requireScopeFlags(cmd)
 		}
 		if script.checkOnly && script.checkedSelection {
 			return o.validateBounds()
@@ -52,6 +50,15 @@ func (o *accessibilityCLIOptions) requireWorkflowScope(cmd *cobra.Command, scrip
 		o.selectedWindow = script.selectedWindow
 	}
 	return o.requireScopeFlags(cmd)
+}
+
+func accessibilityScopeExplicit(cmd *cobra.Command) bool {
+	for _, flag := range []string{"active", "pid", "app", "window", "window-contains", "id"} {
+		if cmd.Flags().Changed(flag) {
+			return true
+		}
+	}
+	return false
 }
 
 // An empty selector supplied alongside a valid one must not silently

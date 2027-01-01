@@ -3,14 +3,16 @@ package accessibility
 import (
 	"context"
 	"errors"
-	"github.com/godbus/dbus/v5"
-	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 	"math"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/godbus/dbus/v5"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
+	"github.com/nskaggs/perfuncted/v2/internal/dbusutil"
 )
 
 func TestActionInvocationErrorRetainsDispatchCertaintyAndCause(t *testing.T) {
@@ -249,6 +251,41 @@ func TestDefaultActionSelectionRejectsEmptyProviderListWithoutDispatch(t *testin
 	chosen, err := b.InvokeDefaultAction(context.Background(), id)
 	if !errors.Is(err, ErrUnsupported) || chosen != (Action{}) || calls != 0 {
 		t.Fatalf("empty provider authorized action %+v %v calls=%d", chosen, err, calls)
+	}
+}
+
+func TestDefaultActionGuardRefusesFocusLossDuringGetName(t *testing.T) {
+	id := NodeID{BusName: "org.synthetic.Editor", ObjectPath: "/save", Generation: 17}
+	lostFocus := errors.New("bound window lost focus")
+	active := true
+	var calls []string
+	backend := &dbusBackend{generation: 17, callOverride: func(_ context.Context, _ NodeID, method string, _ []any) (any, error) {
+		calls = append(calls, method)
+		switch method {
+		case actionIface + ".GetActions":
+			return []actionMetadataWire{{LocalizedName: "Save"}}, nil
+		case actionIface + ".GetName":
+			active = false
+			return "save", nil
+		default:
+			t.Fatalf("unexpected AT-SPI call after focus moved: %s", method)
+			return nil, nil
+		}
+	}}
+	ctx := contextutil.WithDefaultActionVerifier(t.Context(), func(context.Context) error {
+		if !active {
+			return lostFocus
+		}
+		return nil
+	})
+	chosen, err := backend.InvokeDefaultAction(ctx, id)
+	var invocation *ActionInvocationError
+	if chosen != (Action{}) || !errors.Is(err, lostFocus) ||
+		!errors.As(err, &invocation) || invocation.Dispatch != DispatchNotSent {
+		t.Fatalf("chosen=%+v err=%v, want undispatched focus loss", chosen, err)
+	}
+	if !slices.Equal(calls, []string{actionIface + ".GetActions", actionIface + ".GetName"}) {
+		t.Fatalf("AT-SPI calls = %v", calls)
 	}
 }
 

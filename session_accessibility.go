@@ -677,6 +677,9 @@ func (l *AccessibilityLocator) invokeActionContext(ctx context.Context, actionNa
 		if err := validateLocatorActionTarget(postcondition, root, node); err != nil {
 			return locatorDispatchAttempt{err: err}
 		}
+		if contextutil.ActiveAccessibilityWindow(ctx) {
+			ctx = contextutil.WithDefaultActionVerifier(ctx, l.checkBoundWindow)
+		}
 		receipt, err := l.bundle.invokeSemanticActionOnNode(ctx, node, actionName)
 		retryable := err != nil && sessionaccessibility.LocatorActionMayRetryStale(err) &&
 			(receipt.Dispatch == "" || receipt.Dispatch == accessibility.DispatchNotSent)
@@ -1336,7 +1339,10 @@ func (l *AccessibilityLocator) checkBoundWindow(ctx context.Context) error {
 	if selected.PID == 0 && selected.AppID == "" && selected.Class == "" {
 		return ErrUnsupported
 	}
-	_, err := w.Info(ctx)
+	info, err := w.Info(ctx)
+	if err == nil && contextutil.ActiveAccessibilityWindow(ctx) && !info.Active {
+		return fmt.Errorf("perfuncted: accessibility action window is no longer active: %w", ErrAccessibilityTargetChanged)
+	}
 	return err
 }
 

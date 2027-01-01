@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/godbus/dbus/v5"
+	"github.com/nskaggs/perfuncted/v2/internal/contextutil"
 )
 
 func (b *dbusBackend) mutation(ctx context.Context, id NodeID, iface, method string, args ...any) error {
@@ -275,6 +276,11 @@ func (b *dbusBackend) InvokeDefaultAction(ctx context.Context, id NodeID) (Actio
 	chosen.Name, err = b.actionName(ctx, id, chosen.Index)
 	if err != nil {
 		return Action{}, fmt.Errorf("accessibility: retrieve machine-readable action name at index %d: %w", chosen.Index, err)
+	}
+	if verify := contextutil.DefaultActionVerifier(ctx); verify != nil {
+		if err := verify(ctx); err != nil {
+			return Action{}, &ActionInvocationError{Dispatch: DispatchNotSent, Err: err}
+		}
 	}
 	if err := b.dispatchAction(ctx, id, chosen); err != nil {
 		// Canceled actions cannot publish selected provider metadata. For
