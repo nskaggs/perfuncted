@@ -35,6 +35,9 @@ type X11Backend struct {
 	atomNetActiveWindow         xproto.Atom
 	atomNetWMDesktop            xproto.Atom
 	atomNetCurrentDesktop       xproto.Atom
+	atomNetNumberOfDesktops     xproto.Atom
+	atomNetDesktopNames         xproto.Atom
+	atomNetSupportingWMCheck    xproto.Atom
 	atomNetFrameExtent          xproto.Atom
 	atomNetWMName               xproto.Atom
 	atomNetWMState              xproto.Atom
@@ -194,6 +197,9 @@ func (b *X11Backend) initialize(conn *x11.XgbConnection) error {
 		{"_NET_WM_STATE_FULLSCREEN", &b.atomNetWMStateFullscreen},
 		{"_NET_WM_DESKTOP", &b.atomNetWMDesktop},
 		{"_NET_CURRENT_DESKTOP", &b.atomNetCurrentDesktop},
+		{"_NET_NUMBER_OF_DESKTOPS", &b.atomNetNumberOfDesktops},
+		{"_NET_DESKTOP_NAMES", &b.atomNetDesktopNames},
+		{"_NET_SUPPORTING_WM_CHECK", &b.atomNetSupportingWMCheck},
 	}
 	requested := atoms[:]
 	switch {
@@ -1529,6 +1535,9 @@ func (b *X11Backend) SupportedOperations() []string {
 		"unfullscreen",
 		"restore",
 		"sync",
+		"list-desktops",
+		"switch-desktop",
+		"set-window-desktop",
 	}
 }
 

@@ -37,9 +37,9 @@ var ErrInvalidArgument = errors.New("window: invalid argument")
 // ErrDesktopNotFound indicates that a compositor-native desktop ID does not exist.
 var ErrDesktopNotFound = errors.New("window: virtual desktop not found")
 
-// DesktopInfo is one compositor-owned virtual desktop, with a stable ID.
-// Position is one-based, convenient for shells; the opaque ID remains the
-// authoritative selector across desktop rearrangements.
+// DesktopInfo is one compositor-owned virtual desktop. Position is one-based.
+// IDs follow native workspaces where the compositor exposes persistent
+// identity. X11 identifies numbered slots within an X11 window manager.
 type DesktopInfo struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`

@@ -1618,6 +1618,104 @@ func TestX11ActivateVisitsOnlyAnotherDesktop(t *testing.T) {
 	}
 }
 
+func TestX11DesktopRequestsAddressOnlyExistingSlots(t *testing.T) {
+	b, conn := newStubX11Backend(t, true, "target")
+	b.atomNetNumberOfDesktops, b.atomNetCurrentDesktop = 30, 31
+	b.atomNetSupportingWMCheck, b.atomNetDesktopNames, b.atomNetWMDesktop = 32, 33, 34
+	base := conn.GetPropertyFunc
+	count, manager := uint32(3), uint32(80)
+	managerAlive := true
+	managerSelfReference := true
+	conn.GetPropertyFunc = func(del bool, win xproto.Window, prop, kind xproto.Atom, offset, length uint32) x11.GetPropertyCookie {
+		var value uint32
+		switch prop {
+		case b.atomNetNumberOfDesktops:
+			value = count
+		case b.atomNetCurrentDesktop:
+			value = 0
+		case b.atomNetSupportingWMCheck:
+			value = manager
+			if win == xproto.Window(manager) {
+				if !managerAlive {
+					return x11.NewMockGetPropertyCookieError(xproto.WindowError{})
+				}
+				if !managerSelfReference {
+					value++
+				}
+			} else if win != b.root {
+				t.Fatalf("unexpected manager check window %d", win)
+			}
+		case b.atomNetDesktopNames:
+			return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{
+				Type: kind, Format: 8, Value: []byte("Work\x00Compare\x00Read\x00"),
+			})
+		default:
+			return base(del, win, prop, kind, offset, length)
+		}
+		return x11.NewMockGetPropertyCookie(&xproto.GetPropertyReply{
+			Type: kind, Format: 32, Value: binary.LittleEndian.AppendUint32(nil, value),
+		})
+	}
+	var sent []xproto.ClientMessageEvent
+	conn.SendEventCheckedFunc = func(_ bool, dest xproto.Window, mask uint32, payload string) x11.SendEventCookie {
+		event, ok := xproto.ClientMessageEventNew([]byte(payload)).(xproto.ClientMessageEvent)
+		if !ok || dest != b.root || mask != x11ManagerMask {
+			t.Fatalf("unexpected X11 workspace request: %v", event)
+		}
+		sent = append(sent, event)
+		return &x11.MockCheckCookie{}
+	}
+
+	ctx := t.Context()
+	desktops, err := b.ListDesktops(ctx)
+	if err != nil || len(desktops) != 3 || !desktops[0].Current || desktops[1].Name != "Compare" {
+		t.Fatalf("list desktops = %+v, %v", desktops, err)
+	}
+	if err := b.SwitchDesktop(ctx, desktops[0].ID); err != nil || len(sent) != 0 {
+		t.Fatalf("switch to current desktop = %v, requests = %v", err, sent)
+	}
+	if err := b.SwitchDesktop(ctx, desktops[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetWindowDesktopByID(ctx, "50", desktops[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 2 ||
+		sent[0].Type != b.atomNetCurrentDesktop || sent[0].Window != b.root || sent[0].Data.Data32[0] != 1 ||
+		sent[1].Type != b.atomNetWMDesktop || sent[1].Window != 50 || sent[1].Data.Data32[0] != 1 || sent[1].Data.Data32[1] != 2 {
+		t.Fatalf("wrong requests for switch and assignment: %v", sent)
+	}
+
+	count = 2
+	if err := b.SetWindowDesktopByID(ctx, "50", desktops[2].ID); !errors.Is(err, ErrDesktopNotFound) {
+		t.Fatalf("assignment to removed desktop = %v", err)
+	}
+
+	managerSelfReference = false
+	if _, err := b.ListDesktops(ctx); !errors.Is(err, ErrNotSupported) {
+		t.Fatalf("list with invalid manager self-reference = %v", err)
+	}
+	managerSelfReference = true
+	managerAlive = false
+	if _, err := b.ListDesktops(ctx); !errors.Is(err, ErrNotSupported) {
+		t.Fatalf("list with dead manager = %v", err)
+	}
+	if err := b.SwitchDesktop(ctx, desktops[0].ID); !errors.Is(err, ErrNotSupported) {
+		t.Fatalf("switch to current desktop with dead manager = %v", err)
+	}
+	if err := b.SetWindowDesktopByID(ctx, "50", desktops[1].ID); !errors.Is(err, ErrNotSupported) {
+		t.Fatalf("assignment with dead manager = %v", err)
+	}
+	managerAlive = true
+	manager++
+	if err := b.SwitchDesktop(ctx, desktops[1].ID); !errors.Is(err, ErrDesktopNotFound) {
+		t.Fatalf("switch using old manager identity = %v", err)
+	}
+	if len(sent) != 2 {
+		t.Fatalf("rejected desktops dispatched extra X11 requests: %v", sent)
+	}
+}
+
 func TestX11Backend_ActivateByID(t *testing.T) {
 	runX11ActionTest(t, "ActivateByID", func(b *X11Backend, ctx context.Context, id string) error {
 		return b.ActivateByID(ctx, id)
