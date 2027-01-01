@@ -2820,9 +2820,12 @@ func TestScriptChooserAfterActiveWait(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr := &pftest.Manager{Lists: [][]window.Info{{picker}, {picker}, {tc.next}}}
+			if strings.Contains(tc.wait, "key {ctrl+o}") {
+				mgr.Lists = [][]window.Info{{picker}, {picker}, {picker}, {tc.next}}
+			}
 			in := &chooserObservingInput{Inputter: &pftest.Inputter{}, after: func(sequence string) {
 				if sequence == "{enter}" {
-					mgr.Lists[2] = nil
+					mgr.Lists[len(mgr.Lists)-1] = nil
 				}
 			}}
 			clip := &recordingPickerClipboard{Clipboard: &pftest.Clipboard{Text: "before"}}
@@ -2836,6 +2839,49 @@ func TestScriptChooserAfterActiveWait(t *testing.T) {
 				}
 			} else if err != nil || !slices.Equal(mgr.Activated, []string{tc.next.NativeID}) || clip.Text != "before" {
 				t.Fatalf("err=%v activated=%v clipboard=%q", err, mgr.Activated, clip.Text)
+			}
+		})
+	}
+}
+
+func TestScriptInputAfterActiveWait(t *testing.T) {
+	editor := window.Info{NativeID: "editor", PID: 42, Title: "Notes", Active: true}
+	other := window.Info{NativeID: "other", PID: 43, Title: "Other", Active: true}
+	for _, tc := range []struct {
+		command string
+		next    window.Info
+		reject  bool
+	}{
+		{"key {ctrl+s}", other, true},
+		{"type private", other, true},
+		{"paste private", other, true},
+		{"window select --active", other, true},
+		{"window select title=Other", other, false},
+		{"window wait title=Other --active\nkey {ctrl+s}", other, false},
+		{"type private", editor, false},
+		{"paste private", editor, false},
+		{"window select --active", editor, false},
+	} {
+		t.Run(tc.command+"/"+tc.next.NativeID, func(t *testing.T) {
+			mgr := &pftest.Manager{Lists: [][]window.Info{{editor}, {editor}, {tc.next}}}
+			in := &pftest.Inputter{}
+			clip := &recordingPickerClipboard{Clipboard: &pftest.Clipboard{Text: "before"}}
+			pf := pftest.New(nil, in, mgr, clip)
+			defer pf.Close()
+			s := scriptRunner{ctx: t.Context(), pf: pf, out: io.Discard}
+			err := s.run(strings.NewReader("window wait title=Notes --active\n" + tc.command))
+			if tc.reject {
+				if !errors.Is(err, perfuncted.ErrWindowIdentityChanged) || s.selectedWindow != nil || len(in.Calls) != 0 || clip.writes != 0 {
+					t.Fatalf("err=%v selection=%v input=%v writes=%d", err, s.selectedWindow, in.Calls, clip.writes)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			} else if strings.HasPrefix(tc.command, "window select") {
+				if s.selectedWindow == nil || s.selectedWindow.CachedInfo().NativeID != tc.next.NativeID {
+					t.Fatal("wrong selection")
+				}
+			} else if len(in.Calls) != 1 {
+				t.Fatalf("input=%v", in.Calls)
 			}
 		})
 	}

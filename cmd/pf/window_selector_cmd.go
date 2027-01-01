@@ -59,7 +59,7 @@ func windowActionSelector(cmd *cobra.Command, script *scriptRunner) (string, win
 			if script == nil {
 				return activeWindow(ctx, bundle)
 			}
-			return script.activeChooser(ctx, bundle)
+			return script.activeInputTarget(ctx, bundle)
 		}, nil
 	}
 	value, err := cmd.Flags().GetString(flag)
@@ -75,7 +75,7 @@ func windowActionSelector(cmd *cobra.Command, script *scriptRunner) (string, win
 	}, nil
 }
 
-func (s *scriptRunner) activeChooser(ctx context.Context, bundle perfuncted.WindowBundle) (*perfuncted.Window, error) {
+func (s *scriptRunner) activeInputTarget(ctx context.Context, bundle perfuncted.WindowBundle) (*perfuncted.Window, error) {
 	target := s.pendingActivation
 	var err error
 	if target != nil {
@@ -86,13 +86,17 @@ func (s *scriptRunner) activeChooser(ctx context.Context, bundle perfuncted.Wind
 	if err != nil {
 		return nil, err
 	}
+	return target, s.checkWaitedActive(target)
+}
+
+func (s *scriptRunner) checkWaitedActive(target *perfuncted.Window) error {
 	if expected := s.waitedActive; expected != nil {
 		current := target.CachedInfo()
 		if current.Backend != expected.Backend || !sessionwindow.SameIdentity(*expected, current) {
-			return nil, fmt.Errorf("active file chooser changed after window wait: %w", perfuncted.ErrWindowIdentityChanged)
+			return fmt.Errorf("active window changed after window wait: %w", perfuncted.ErrWindowIdentityChanged)
 		}
 	}
-	return target, nil
+	return nil
 }
 
 func addCanonicalWindowActionFlags(cmd *cobra.Command) {

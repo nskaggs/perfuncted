@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -1074,13 +1073,13 @@ func (s *scriptRunner) exec(lineNo int, toks []string) error {
 	if len(toks) == 0 {
 		return nil
 	}
-	// Only an immediately following file selection can use this observation.
-	if !scriptSelectFile(toks) {
+	// Expire the previous observation unless this command recorded a new one.
+	previous := s.waitedActive
+	err := s.dispatch(lineNo, toks)
+	if s.waitedActive == previous {
 		s.waitedActive = nil
-	} else {
-		defer func() { s.waitedActive = nil }()
 	}
-	if err := s.dispatch(lineNo, toks); err != nil {
+	if err != nil {
 		return scriptLineError(lineNo, err)
 	}
 	return nil
@@ -1349,9 +1348,18 @@ func (s *scriptRunner) matchWindows(action string, args []string) error {
 	if action == "find" {
 		return writeWindowFind(s.ctx, s.pf.Windows(), s.out, match, one, jsonOutput)
 	}
+	return s.selectWindow(match)
+}
+
+func (s *scriptRunner) selectWindow(match window.Match) error {
 	target, err := s.pf.Windows().WithContext(s.ctx).Find(match)
 	if err != nil {
 		return err
+	}
+	if match.Active != nil && *match.Active {
+		if err := s.checkWaitedActive(target); err != nil {
+			return err
+		}
 	}
 	s.selectedWindow = target
 	return nil
@@ -1738,7 +1746,6 @@ func (s *scriptRunner) execInputPointer(toks []string) error {
 
 //nolint:gocyclo // Keep literal versus key-sequence validation, target checks and dispatch boundaries visible together.
 func (s *scriptRunner) execInputType(toks []string) error {
-	activation := s.pendingActivation
 	args, terminal := pasteArgs(toks)
 	stdin := len(args) == 1 && args[0] == "--stdin"
 	if stdin && s.externalLifecycle {
@@ -1781,14 +1788,16 @@ func (s *scriptRunner) execInputType(toks []string) error {
 	if err := s.prepareInput(); err != nil {
 		return err
 	}
-	if activation != nil && (text != "" || toks[0] == "paste") {
+	var activation *perfuncted.Window
+	if (s.pendingActivation != nil || s.waitedActive != nil) && (text != "" || toks[0] == "paste") {
 		// Activation can be asynchronous or focus can change before input.
 		// An empty paste still sends a shortcut, unlike empty type and key.
+		target, err := s.activeInputTarget(s.ctx, s.pf.Windows())
 		s.pendingActivation = nil
-		ctx := contextutil.WithX11ActivationLookup(s.ctx)
-		if err := waitWindowActive(ctx, activation, defaultActivationVerifyTimeout, 2*time.Millisecond); err != nil {
+		if err != nil {
 			return err
 		}
+		activation = target
 	}
 	if keys {
 		if err := s.pf.Input().WithContext(s.ctx).SendKeys(text); err != nil {
