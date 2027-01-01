@@ -866,7 +866,7 @@ func selectFileCmd(openInputDialog, openWindowRead sessionOpener, cfg *cliConfig
 		} else if syncErr := checkInputSync(pf, script.sync); syncErr != nil {
 			return syncErr
 		}
-		target, err := chooseLocalFile(cmd.Context(), pf, resolve, selection, filePath, confirmFile, focusedField)
+		target, err := chooseLocalFile(cmd.Context(), pf, resolve, selection, filePath, !cmd.Flags().Changed("active"), confirmFile, focusedField)
 		if err != nil {
 			return err
 		}
@@ -922,7 +922,7 @@ func openChooserSession(cmd *cobra.Command, openInputDialog, openWindowRead sess
 	return openInputDialog(contextutil.WithKeyboardCommandStartup(cmd.Context()))
 }
 
-func chooseLocalFile(ctx context.Context, pf *perfuncted.Session, resolve windowResolver, selection, filePath string, confirmFile, focusedField bool) (*perfuncted.Window, error) {
+func chooseLocalFile(ctx context.Context, pf *perfuncted.Session, resolve windowResolver, selection, filePath string, activate, confirmFile, focusedField bool) (*perfuncted.Window, error) {
 	inputStatus := pf.Capability(perfuncted.CapabilityInput)
 	if !inputStatus.Available {
 		return nil, &perfuncted.CapabilityError{Capability: perfuncted.CapabilityInput, Operation: "keyboard", Err: errors.Join(perfuncted.ErrUnavailable, inputStatus.Failure)}
@@ -940,8 +940,8 @@ func chooseLocalFile(ctx context.Context, pf *perfuncted.Session, resolve window
 	if err != nil {
 		return nil, err
 	}
-	if activationErr := activateChooser(ctx, target, virtualKeyboard); activationErr != nil {
-		return nil, activationErr
+	if prepareErr := prepareChooser(ctx, target, activate, virtualKeyboard); prepareErr != nil {
+		return nil, prepareErr
 	}
 	if typePath {
 		err = typeChooserPath(ctx, pf, target, filePath, confirmFile, focusedField, virtualKeyboard)
@@ -954,19 +954,23 @@ func chooseLocalFile(ctx context.Context, pf *perfuncted.Session, resolve window
 	return target, nil
 }
 
-func activateChooser(ctx context.Context, target *perfuncted.Window, virtualKeyboard bool) error {
+func prepareChooser(ctx context.Context, target *perfuncted.Window, activate, virtualKeyboard bool) error {
 	info := target.CachedInfo()
 	if info.PID == 0 && info.AppID == "" && info.Class == "" {
 		return fmt.Errorf("file chooser lacks independent identity: %w", perfuncted.ErrUnsupported)
 	}
-	if _, infoErr := target.WithContext(ctx).Info(); infoErr != nil { //nolint:contextcheck // WithContext binds the caller context to the window handle.
-		return infoErr
-	}
-	if activateErr := target.WithContext(ctx).Activate(); activateErr != nil { //nolint:contextcheck // WithContext binds the caller context to the window handle.
-		return activateErr
-	}
-	if waitErr := waitWindowActive(ctx, target, 2*time.Second, 50*time.Millisecond); waitErr != nil {
-		return waitErr
+	if activate {
+		if _, err := target.WithContext(ctx).Info(); err != nil { //nolint:contextcheck // WithContext binds the caller context to the window handle.
+			return err
+		}
+		if err := target.WithContext(ctx).Activate(); err != nil { //nolint:contextcheck // WithContext binds the caller context to the window handle.
+			return err
+		}
+		if err := waitWindowActive(ctx, target, 2*time.Second, 50*time.Millisecond); err != nil {
+			return err
+		}
+	} else if err := checkChooserFocus(ctx, target); err != nil {
+		return err
 	}
 	if virtualKeyboard {
 		// A picker on an empty Wayland seat must attach to the

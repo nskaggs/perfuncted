@@ -1984,6 +1984,53 @@ func TestGuardedFileChooserDoesNotDispatchToAnotherWindow(t *testing.T) {
 	}
 }
 
+type refocusingChooserManager struct {
+	*pftest.Manager
+	picker window.Info
+}
+
+func (m *refocusingChooserManager) ActivateByID(ctx context.Context, id string) error {
+	if err := m.Manager.ActivateByID(ctx, id); err != nil {
+		return err
+	}
+	for index := range m.Lists {
+		m.Lists[index] = []window.Info{m.picker}
+	}
+	return nil
+}
+
+func TestActiveFileChooserDoesNotTakeFocusBack(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "fixture.txt")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	picker := window.Info{NativeID: "picker", PID: 42, Title: "Open", Active: true}
+	inactive := picker
+	inactive.Active = false
+	other := window.Info{NativeID: "other", PID: 43, Title: "Editor", Active: true}
+	windows := &pftest.Manager{Lists: [][]window.Info{{picker}, {inactive, other}}}
+	manager := &refocusingChooserManager{Manager: windows, picker: picker}
+	inputter := &chooserObservingInput{Inputter: &pftest.Inputter{}, after: func(sequence string) {
+		if sequence == "{enter}" {
+			for index := range windows.Lists {
+				windows.Lists[index] = nil
+			}
+		}
+	}}
+	clip := &recordingPickerClipboard{Clipboard: &pftest.Clipboard{Text: "before"}}
+	open := func(context.Context) (*perfuncted.Session, error) {
+		return pftest.New(nil, inputter, manager, clip), nil
+	}
+	cmd := selectFileCmd(open, nil, nil, nil)
+	cmd.SetArgs([]string{"--active", file})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	err := cmd.ExecuteContext(t.Context())
+	if !errors.Is(err, perfuncted.ErrWindowFocusUnverified) || len(windows.Activated) != 0 || len(inputter.Calls) != 0 || clip.writes != 0 {
+		t.Fatalf("err=%v activated=%v input=%v clipboard writes=%d", err, windows.Activated, inputter.Calls, clip.writes)
+	}
+}
+
 type chooserClipboardChangeOnRead struct {
 	*pftest.Manager
 	clipboard *pftest.Clipboard
@@ -2711,7 +2758,11 @@ func TestScriptSelectFile(t *testing.T) {
 			if err := s.run(strings.NewReader(script)); err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(mgr.Activated, []string{"chooser"}) || s.selectedWindow.ID().String() != tc.selected || clip.Text != "before" || len(in.Calls) != 4 || !strings.Contains(out.String(), "closed after selection") {
+			var activations []string
+			if tc.flags == "" {
+				activations = []string{"chooser"}
+			}
+			if !slices.Equal(mgr.Activated, activations) || s.selectedWindow.ID().String() != tc.selected || clip.Text != "before" || len(in.Calls) != 4 || !strings.Contains(out.String(), "closed after selection") {
 				t.Fatalf("activated=%v selected=%v clipboard=%q calls=%v out=%q", mgr.Activated, s.selectedWindow.ID(), clip.Text, in.Calls, out.String())
 			}
 		})
@@ -2733,6 +2784,7 @@ func TestScriptSelectFileValidation(t *testing.T) {
 		"input select-file file",
 		"window select --active\ninput select-file --id= file",
 		"window select --active\ninput select-file --active --id=3 file",
+		"window select --active\ninput select-file --active=false file",
 		"input select-file --active",
 		"input select-file --active file extra",
 		"input keydown A",
@@ -2837,8 +2889,14 @@ func TestScriptChooserAfterActiveWait(t *testing.T) {
 				if !errors.Is(err, perfuncted.ErrWindowIdentityChanged) || len(mgr.Activated) != 0 || len(in.Calls) != 0 || clip.writes != 0 {
 					t.Fatalf("err=%v activated=%v input=%v writes=%d", err, mgr.Activated, in.Calls, clip.writes)
 				}
-			} else if err != nil || !slices.Equal(mgr.Activated, []string{tc.next.NativeID}) || clip.Text != "before" {
-				t.Fatalf("err=%v activated=%v clipboard=%q", err, mgr.Activated, clip.Text)
+			} else {
+				var activations []string
+				if tc.selector != "--active" {
+					activations = []string{tc.next.NativeID}
+				}
+				if err != nil || !slices.Equal(mgr.Activated, activations) || clip.Text != "before" {
+					t.Fatalf("err=%v activated=%v clipboard=%q", err, mgr.Activated, clip.Text)
+				}
 			}
 		})
 	}
